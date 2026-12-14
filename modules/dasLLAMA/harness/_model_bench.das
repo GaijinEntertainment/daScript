@@ -35,6 +35,7 @@ struct Settings {
     @optional arms : array<string>         //! the arms a runner starts a server for, in order; `off` is the plain one and runs the whole ladder
     @optional drafter : string             //! the draft model of the arms that take one, a path under the models directory
     @optional drafters : table<string; string>   //! an arm's own draft model, where a model has more than one
+    @optional file : string                //! the model under the models directory where it is not `<entry>.gguf`: a file in a folder, or a checkpoint's folder
     @optional cliff_share : float          //! a rate under this share of the rung before it is a cliff
     @optional stall_times : float          //! a gap between reply chunks past this many median gaps is a stall
     @optional unfair_times : float         //! a wave whose last first text comes past this many times its width times the first one's is unfair
@@ -43,9 +44,24 @@ struct Settings {
     @optional wide_server : ServerPlan     //! the wide pass's server: the streams its widest wave takes, each with room for the longest width prompt
 }
 
+//! one server start of a card's pass: `streams` streams of `ctx` tokens, every stream opening on one base of `base` tokens
+struct CardCell {
+    streams : int
+    ctx : int
+    base : int
+    @optional flags : array<string>        //! more server arguments, one an element
+    @optional arms : bool                  //! the entry's speculative arms get a start of their own at this cell
+}
+
+//! what a card holds at once, in explicit numbers: its cells run in order, and one that does not fit its card fails
+struct CardPlan {
+    cells : array<CardCell>
+}
+
 struct BenchConfig {
     defaults : Settings
     @optional arm_flags : table<string; ArmPlan>
+    @optional cards : table<string; CardPlan>   //! the card pass's profiles, a card's name each
     models : table<string; Settings>
 }
 
@@ -62,6 +78,8 @@ struct TestRow {
     @optional draft_n : int64         //! a speculative row's drafted tokens over its reps
     @optional draft_n_accepted : int64
     @optional cached_tokens : int64   //! a behind row's prompt tokens read off the cache: its rate is over the rest
+    @optional quotes : int            //! a shared-base row's replies, each asked to quote a section of the base
+    @optional quotes_right : int      //! ... and the ones that opened on their section's text
     @optional flags : string
 }
 
@@ -109,6 +127,16 @@ def drafter_of(s : Settings; arm : string) : string => s.drafters?[arm] ?? s.dra
 
 def default_config_path() : string => path_join(get_das_root(), "modules/dasLLAMA/harness/model_bench.json")
 
+//! the card pass's text under the models directory, in the order a base is cut from it: `performance/model_specs.das`
+//! pins each as a fixture, so `fetch_models.das -- -o corpus/ --fetch` brings them to a box
+let CARD_CORPUS = fixed_array("corpus/miniaudio.h", "corpus/PureDOOM.h")
+
+//! the part of a card start's file names past its side: the cell, and the arm of a start that speculates
+def card_stem(cell : CardCell; arm : string) : string {
+    let stem = "card.{cell.streams}x{cell.base}"
+    return arm == "off" || empty(arm) ? stem : "{stem}.{arm}"
+}
+
 //! `over`'s set fields of a server plan laid over `base`
 def private overlay_server(var base : ServerPlan; over : ServerPlan) {
     base.ctx = over.ctx > 0 ? over.ctx : base.ctx
@@ -145,6 +173,7 @@ def private overlay(var base : Settings; over : Settings) {
     base.unfair_times = over.unfair_times > 0.0 ? over.unfair_times : base.unfair_times
     overlay_server(base.server, over.server)
     base.drafter = !empty(over.drafter) ? over.drafter : base.drafter
+    base.file = !empty(over.file) ? over.file : base.file
     for (arm, path in keys(over.drafters), values(over.drafters)) {
         base.drafters |> insert(arm, path)
     }

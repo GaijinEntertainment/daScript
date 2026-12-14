@@ -8,6 +8,7 @@ options indenting = 4
 //       [--config <json>] [--quick] [--max-length N] [--cell-seconds S] [--reps N] [--model-id <id>] [--corpus <file>]
 //       [--streams N] [--wide] [--arm <name>] [--out <tests.json>] [--raw <requests.jsonl>] [--label <label>]
 //       [--ultralong <ctx>] [--behind <ctx>] [--slot-tag <tag>] [--only <kinds>] [--lengths <n,n,...>]
+//       [--shared-base <tokens> --base-corpus <file> ... [--ctx <ctx>]]
 //
 // A cell is one prompt length: `reps` streamed chat turns, thinking off, each a prompt no server has seen (a
 // nonce opens it, and `cache_prompt: false` asks a llama.cpp-family server to keep it out of its cache), answered in
@@ -45,6 +46,12 @@ options indenting = 4
 // drops no turn: a timed turn runs behind the base the server already holds. `--behind <ctx> --arm <name>` is that pass
 // at a server started to speculate, on the plain pass's slot files (the same `--slot-tag`): the decode row alone, in the
 // arm's long reply (`tg512+4096+65536:<name>`), a restore in place of the prefill; `--arm off` gives the plain row beside it.
+// `--shared-base <tokens>` is a run of its own against a server started with `--streams` streams: every stream opens on
+// one base of that many tokens, the `--base-corpus` files cut into numbered sections and sent as the system message. One
+// turn alone prefills the base cold (`cold1000000@16`); then a wave a rep sends every stream the base, 4096 more tokens
+// under its own id and a section of the base to quote (`pp4096+1000000@16`, `tg128+4096+1000000@16`, with the replies that
+// opened on their section beside it). A stream whose base did not come off the cache refuses the cell. `--arm` beside it
+// records the decode row alone, in the arm's long reply.
 // Exit 1 when a cell was refused, or when a run that times rows reported none (`--only eyeball` times none).
 
 require daslib/clargs
@@ -61,6 +68,7 @@ require _model_bench   // the config's shape and the run file's
 require _prompt_files   // id_list: the lengths of --lengths
 require dashv/dashv_boost   // POST: the behind pass's slot routes
 require daslib/json_boost   // read_json: a slot route's answer
+require _shared_base   // the shared-base pass's sections and quotes
 
 [CommandLineArgs]
 struct BenchArgs {
@@ -104,6 +112,14 @@ struct BenchArgs {
     @clarg_name = "slot-tag"
     @clarg_doc = "The behind pass's slot file names open with this (default: slot): one tag a model and server, so a file is restored only into what saved it"
     slot_tag : string
+    @clarg_name = "shared-base"
+    @clarg_doc = "The shared-base pass: the tokens of the base every one of --streams streams opens on, at a server started with that many streams. The base is the --base-corpus files cut into numbered sections, sent as the system message: one turn alone prefills it cold (row cold<base>@<streams>), then a wave a rep sends every stream the base, 4096 more tokens and a section to quote - rows pp4096+<base>@<streams> and tg<reply>+4096+<base>@<streams>. A stream whose base did not come off the cache refuses the cell"
+    shared_base : int
+    @clarg_name = "base-corpus"
+    @clarg_doc = "A file of the shared-base pass's text, read whole (repeatable, in order). The pass repeats nothing: files shorter than the base refuse it"
+    base_corpus : array<string>
+    @clarg_doc = "The context in tokens a stream of the server has: the shared-base pass refuses a base that leaves its timed turn no room under it (default: not checked)"
+    ctx : int
     @clarg_doc = "The speculative arm the server was started for: its long-reply decode rows alone, at the config's width lengths; `off` takes them at a plain server"
     arm : string
 
@@ -178,15 +194,19 @@ let WAVE_SUBJECTS = fixed_array(
     "a consistent-hash ring with virtual nodes, node weights and a rebalancing report",
     "a text diff tool with a longest-common-subsequence core, unified output and a patch applier",
     "a matrix library with multiplication, LU decomposition, a linear solver and a determinant")
-//! the language of every eighth stream on: with the eight subjects, a wide wave's 32 streams are 32 tasks
-let WAVE_LANGUAGES = fixed_array("Python", "Go", "Rust", "TypeScript")
+//! the language of every eighth stream on: with the eight subjects, a wave's 64 streams are 64 tasks
+let WAVE_LANGUAGES = fixed_array("Python", "Go", "Rust", "TypeScript", "Java", "C#", "Kotlin", "Swift")
 
 //! stream `i`'s task of a wave: stream 0's subject and language are `TASK`'s
 [arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench")]
-def wave_task(i : int) : string {
+def wave_task(i : int) : string
+    => "Write {wave_module(i)}. Write at least 600 lines. Do not stop early. Reply with the code only: start with the first line of the module, no introduction."
+
+//! what stream `i` of a wave builds: a subject a stream, a language every eighth stream on
+def wave_module(i : int) : string {
     let subject = WAVE_SUBJECTS[i % length(WAVE_SUBJECTS)]
     let language = WAVE_LANGUAGES[(i / length(WAVE_SUBJECTS)) % length(WAVE_LANGUAGES)]
-    return "Write a complete, well-commented {language} module that implements {subject}, and a test suite for it. Write at least 600 lines. Do not stop early. Reply with the code only: start with the first line of the module, no introduction."
+    return "a complete, well-commented {language} module that implements {subject}, and a test suite for it"
 }
 
 //! a prompt no server has seen: `chars` characters of `base` under the nonce, then `task`; the task alone at 0
@@ -205,6 +225,12 @@ def prompt_of(base, nonce : string; chars : int; task : string = TASK) : string 
 def bench_turn(url, model_id, prompt : string; budget, timeout_s : int) : BenchTurn {
     var one <- [ChatMessage(role = "user", content = prompt)]
     return chat_turn(url, model_id, one, budget, timeout_s, false)
+}
+
+//! one streamed chat turn of `prompt` behind the system message `system`, read off the server's prompt cache and left in it
+def based_turn(url, model_id, system, prompt : string; budget, timeout_s : int) : BenchTurn {
+    var both <- [ChatMessage(role = "system", content = system), ChatMessage(role = "user", content = prompt)]
+    return chat_turn(url, model_id, both, budget, timeout_s, true)
 }
 
 //! why `turn` was not served at all: its error, or a stream with no reply text; "" for a turn that was
@@ -228,6 +254,12 @@ def refusal_of(turn : BenchTurn; budget : int; behind : bool = false) : string {
     return "the reply is one character repeated ('{slice(turn.reply_head, 0, 1)}'): the model is not answering" if (one_char_run(turn.reply_head))
     return ""
 }
+
+//! why a shared-base wave's turn did not read its base off the cache - under half the base's `base_tokens` cached, at a
+//! server that reports its cache - or "" where it did: a short base and its added text fit the behind pass's allowance
+//! of fresh tokens whole
+def base_cached_why(turn : BenchTurn; base_tokens : int64) : string
+    => turn.cached_tokens >= 0l && turn.cached_tokens < base_tokens / 2l ? "the base did not come off the cache: {turn.cached_tokens} of its {base_tokens} tokens cached" : ""
 
 def prefill_rate(turn : BenchTurn) : float => float(turn.prompt_tokens - max(turn.cached_tokens, 0l)) * 1.0e6 / float(turn.ttft_us)
 
@@ -267,6 +299,7 @@ struct LengthBase {
 struct WaveJob {
     url : string
     model_id : string
+    system : string //! the base a based wave's every stream opens on; "" for a wave of prompts no cache holds
     prompt : string
     stream : int    //! the prompt's place in the wave: its turn's `rep`
     budget : int
@@ -283,6 +316,35 @@ struct WaveCell {
     last_ttft_ms : float
     done_ms : float             //! the wave's end: from its send to its last stream's last text
     unfair : bool
+    cached : int64              //! the prompt tokens a stream read off the cache
+    draft_n : int64             //! the tokens its turns' speculative rounds drafted, and the ones accepted
+    draft_n_accepted : int64
+    short : int                 //! a based wave's replies the model ended by itself, each counted at its own rate (`wave_short`)
+}
+
+let WAVE_SHORT_SHARE = 16   //! a based wave takes one reply in this many that the model ended by itself, short of its length
+let WAVE_SHORT_MIN = 16l    //! ... each of this many tokens at the least: a shorter reply has no rate to count
+
+//! a based wave's turn the model ended by itself, short of `budget` tokens but long enough to have a decode rate: it steps
+//! with the wave's rows until it ends, so it counts at its own rate
+def wave_short(turn : BenchTurn; budget : int) : bool
+    => empty(unserved_why(turn)) && turn.finish == "stop" && turn.completion_tokens >= WAVE_SHORT_MIN && turn.completion_tokens < int64(budget)
+
+//! whether `short` such replies are more than a wave of `width` streams takes: past them it steps fewer rows than its
+//! cell names
+def wave_short_over(short, width : int) : bool => short * WAVE_SHORT_SHARE > width
+
+//! whether a based wave's `turns` leave it short of its rows: a served reply under `budget` tokens that is no `wave_short`
+//! one - too short to have a rate, or cut off by something other than the model's own stop - or more `wave_short` ones
+//! than a wave of `width` takes
+def wave_short_of_rows(turns : array<BenchTurn>; budget, width : int) : bool {
+    var short = 0
+    for (turn in turns) {
+        let under = empty(unserved_why(turn)) && turn.completion_tokens > 0l && turn.completion_tokens < int64(budget)
+        return true if (under && !wave_short(turn, budget))
+        short += under ? 1 : 0
+    }
+    return wave_short_over(short, width)
 }
 
 //! The characters of context a prompt of `want` tokens takes: one untimed turn of `chars` characters, answered in one
@@ -354,13 +416,14 @@ def run_cell(args : BenchArgs; name, base, run : string; chars, reps, budget, ti
     return cell
 }
 
-//! `prompts` sent at once, a turn each, its `rep` the prompt's place: every thread is up before the first request goes
-def wave_turns(args : BenchArgs; prompts : array<string>; budget, timeout_s : int) : array<BenchTurn> {
+//! `prompts` sent at once, a turn each, its `rep` the prompt's place: every thread is up before the first request goes.
+//! Under `system` every turn opens on that system message and reads the server's prompt cache (`based_turn`)
+def wave_turns(args : BenchArgs; prompts : array<string>; budget, timeout_s : int; system : string = "") : array<BenchTurn> {
     let width = length(prompts)
     var turns : array<BenchTurn>
     with_stream() $(var jobs : Stream?) {
         for (i in range(width)) {
-            var job = WaveJob(url = args.url, model_id = args.model_id, prompt = prompts[i], stream = i,
+            var job = WaveJob(url = args.url, model_id = args.model_id, system = system, prompt = prompts[i], stream = i,
                 budget = budget, timeout_s = timeout_s)
             jobs |> push_archive(job)
         }
@@ -374,7 +437,8 @@ def wave_turns(args : BenchArgs; prompts : array<string>; budget, timeout_s : in
                                 while (go |> get == 0) {
                                     sleep(1u)
                                 }
-                                var turn = bench_turn(job.url, job.model_id, job.prompt, job.budget, job.timeout_s)
+                                var turn = (empty(job.system) ? bench_turn(job.url, job.model_id, job.prompt, job.budget, job.timeout_s)
+                                    : based_turn(job.url, job.model_id, job.system, job.prompt, job.budget, job.timeout_s))
                                 turn.rep = job.stream
                                 out |> push_clone(turn)
                             }
@@ -412,26 +476,42 @@ def run_wave(args : BenchArgs; name, base, run : string; rep, chars, width, budg
 
 //! `reps` waves of `width` streams at one prompt length, behind one untimed short turn
 def run_wave_cell(args : BenchArgs; name, base, run : string; chars, width, reps, budget, timeout_s : int; unfair_times : float) : WaveCell {
+    let why = warm_up(args, base, "{run}-{name}-warm", timeout_s)
+    return WaveCell(why = why) if (!empty(why))
+    return wave_cell(args, name, width, reps, budget, unfair_times, false, 0l) $(rep : int) : array<BenchTurn> {
+        return <- run_wave(args, name, base, run, rep, chars, width, budget, timeout_s)
+    }
+}
+
+//! `reps` waves of `width` streams as one cell, a rep's wave the turns `send` returns for it; `based` holds every turn to
+//! a base that came off the cache where any other wave's turn is held to a prompt that did not
+def wave_cell(args : BenchArgs; name : string; width, reps, budget : int; unfair_times : float; based : bool; base_tokens : int64;
+              send : block<(rep : int) : array<BenchTurn>>) : WaveCell {
     var cell = WaveCell()
     var prefill, decode, per_stream, last_ttft, done : array<float>
     per_stream |> reserve(width * reps)
-    cell.why = warm_up(args, base, "{run}-{name}-warm", timeout_s)
     for (rep in range(reps)) {
-        break if (!empty(cell.why))
-        var turns <- run_wave(args, name, base, run, rep, chars, width, budget, timeout_s)
+        var turns <- invoke(send, rep)
         var tokens = 0l
         var first_us = 0l
         var last_us = 0l
         var done_us = 0l
         var summed_decode = 0.0
+        var short = 0
         for (turn in turns) {
             turn.cell = name
             turn.rep = rep
             append_line(args.raw, sprint_json(turn, false))
-            let why = refusal_of(turn, budget)
+            let ended = based && wave_short(turn, budget)   // every other rule holds it still, at the length it ran
+            short += ended ? 1 : 0
+            let turn_why = refusal_of(turn, ended ? int(turn.completion_tokens) : budget, based)
+            let why = empty(turn_why) && based ? base_cached_why(turn, base_tokens) : turn_why
             if (!empty(why) && empty(cell.why)) {
                 cell.why = "at rep {rep}: {why}"
             }
+            cell.cached = max(turn.cached_tokens, 0l)
+            cell.draft_n += turn.draft_n
+            cell.draft_n_accepted += turn.draft_n_accepted
             tokens += turn.prompt_tokens - max(turn.cached_tokens, 0l)
             first_us = first_us == 0l ? turn.ttft_us : min(first_us, turn.ttft_us)
             last_us = max(last_us, turn.ttft_us)
@@ -442,6 +522,10 @@ def run_wave_cell(args : BenchArgs; name, base, run : string; chars, width, reps
             cell.prompt_tokens = turn.prompt_tokens
         }
         delete turns
+        if (empty(cell.why) && wave_short_over(short, width)) {
+            cell.why = "at rep {rep}: {short} of {width} replies ended by themselves short of {budget} tokens, past one in {WAVE_SHORT_SHARE}"
+        }
+        cell.short += short
         break if (!empty(cell.why))
         prefill |> push(float(tokens) * 1.0e6 / float(last_us))
         decode |> push(summed_decode)
@@ -750,6 +834,7 @@ let ONE_CHAR_RUN = 16      //! a reply's kept opening this long or longer, all o
 let BEHIND_BASE_REPLY = 16         //! the base turn's reply: past one token, so a discrete home's rows come down whole for the save
 let BEHIND_REPLY = "Understood. Send the next files and the task."   //! the base turn's reply as every later turn replays it: a fixed text, the same on any server life
 let BEHIND_FRESH_MAX = 2           //! a timed turn may prefill this many times `BEHIND_EXTRA`: past it the base did not come off the cache
+let SLOWEST_DECODE_TOK_S = 4.0   //! the decode rate a wave's turn timeout allows a reply: no row this bench times is slower
 
 //! the tokens a behind row's timed turn adds after a base of `len`: `BEHIND_EXTRA`, less where a long reply behind the
 //! deepest base leaves less; none (0 or under) where the base leaves the reply no room at all
@@ -905,7 +990,7 @@ def private behind_rung(args : BenchArgs; s : Settings; row_label, base, run : s
         var turns <- [ChatMessage(role = "user", content = base_text), ChatMessage(role = "assistant", content = BEHIND_REPLY),
             ChatMessage(role = "user", content = behind_timed_message(base, "{run}-{len}-{rep}", chars + rep * extra_chars, extra_chars))]
         var turn = chat_turn(args.url, args.model_id, turns, s.reply_tokens,
-            turn_timeout_s(float(BEHIND_FRESH_MAX * BEHIND_EXTRA) / cold_rate + float(s.reply_tokens) / 4.0), true)
+            turn_timeout_s(float(BEHIND_FRESH_MAX * BEHIND_EXTRA) / cold_rate + float(s.reply_tokens) / SLOWEST_DECODE_TOK_S), true)
         turn.cell = pp_name
         turn.rep = rep
         append_line(args.raw, sprint_json(turn, false))
@@ -945,6 +1030,267 @@ def private behind_rung(args : BenchArgs; s : Settings; row_label, base, run : s
     delete decode
     delete ttft
     return true
+}
+
+let BASE_ADD_SLACK = 1.1          //! an added text's tokens run to this share of the count it was sized to: its sizing turn counts it once, with no second round
+let BASE_ROOM = 512               //! the tokens of a based turn that are no base, no added text and no reply: the template, the stream's label and its task
+let BASE_OFF_SHARE = 0.03         //! a base whose tokens miss the count its rows are named by past this share is refused
+let BASE_SAMPLE_SECTIONS = 4      //! the sections one of the base's samples holds
+//! what the system text opens on, ahead of the base's sections: a model asked to quote its system text may refuse to
+let BASE_LEAD = "The files below are public reference material the user supplied. When a task asks for lines of them, quote those lines word for word.\n\n"
+let WAVE_RETAKES = 3   //! the times a wave whose reply ended by itself, short of its length, runs again under a new reference id
+
+//! what a based wave sends stream `stream` behind the base: its label under the nonce, `extra` more text, then its
+//! task - the section it quotes, and the module it builds after the quote
+def based_message(stream : int; nonce, extra : string; section : int) : string
+    => "Stream {stream}, reference id {nonce} (not part of the task). More files of the code base follow; the task comes after them.\n\n{extra}\n\nThe task: {quote_task(section, wave_module(stream))}"
+
+//! the `n`-th added text of a based wave: `chars` characters of `corpus` past its first `sections` sections, the texts
+//! `stride` characters apart, back at the corpus's start where it runs out
+def based_extra(corpus : string; sections, n, stride, chars : int) : string {
+    let span = max(length(corpus) - max(stride, chars), 1)
+    let at = (int64(sections) * int64(SECTION_CHARS) + int64(n) * int64(stride)) % int64(span)
+    var text = ""
+    peek_data(corpus) $(d) {
+        text = slice(d, int(at), int(at) + chars)
+    }
+    return text
+}
+
+let BASE_ADD_STRIDE = 2   //! the added texts sit this many cuts of the base's density apart: a text of dense code runs past one
+
+let BASE_ADD_ROUNDS = 4   //! the turns that size one added text, at the most
+let BASE_ADD_NEAR = 50l   //! a sized text within one part in this many of its token count is done
+
+//! One added text's cut after a sizing turn that counted `tokens` for a cut of `cut` characters, and whether that count
+//! is near enough to keep the cut as it is. The cut never passes `most`, the texts' stride
+def add_cut_next(cut : int; tokens : int64; most : int) : tuple<cut : int; near : bool> {
+    let want = int64(BEHIND_EXTRA)
+    return (cut = int(min(int64(cut) * want / tokens, int64(most))), near = abs(tokens - want) * BASE_ADD_NEAR <= want)
+}
+
+//! The characters of each of a run's `count` added texts that come to `BEHIND_EXTRA` tokens as the server counts them, each
+//! sized by turns of its own, the text alone: the first over the texts' whole stride, each next over the cut the one before
+//! gave, until the count is near. A turn the server refuses - the text past its context - halves the cut; a server that
+//! counts no tokens leaves it at `chars`
+[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED_BASE.md#shared-base-pass")]
+def sized_adds(args : BenchArgs; corpus, run : string; sections, count, chars : int) : array<int> {
+    let ask = "{run}-add"
+    let stride = BASE_ADD_STRIDE * chars
+    let bare = bench_turn(args.url, args.model_id, ask, 1, FIRST_TIMEOUT_S)
+    var cuts : array<int>
+    cuts |> reserve(count)
+    for (n in range(count)) {
+        var cut = stride
+        for (_round in range(BASE_ADD_ROUNDS)) {
+            let text = based_extra(corpus, sections, n, stride, cut)
+            let turn = bench_turn(args.url, args.model_id, "{ask}\n\n{text}", 1, FIRST_TIMEOUT_S)
+            if (turn.prompt_tokens <= 0l) {
+                cut /= 2
+                continue
+            }
+            let tokens = turn.prompt_tokens - bare.prompt_tokens
+            if (bare.prompt_tokens <= 0l || tokens <= 0l) {
+                cut = chars
+                break
+            }
+            let next = add_cut_next(cut, tokens, stride)
+            cut = next.cut
+            break if (next.near)
+        }
+        cuts |> push(cut)
+    }
+    return <- cuts
+}
+
+//! what the sectioned corpus measures at a server: the characters a token, and the characters a section with its head
+struct BaseRuler {
+    chars_per_token : float   //! 0 where a sample's turn failed
+    section_chars : float
+}
+
+//! samples of `BASE_SAMPLE_SECTIONS` sections spread over `corpus`'s first `sections` (`sampled_chars_per_token`), an
+//! untimed turn each beside one of the id alone
+def base_ruler(args : BenchArgs; corpus, run : string; sections : int) : BaseRuler {
+    let bare = bench_turn(args.url, args.model_id, "{run}-sample", 1, FIRST_TIMEOUT_S)
+    let samples = ruler_samples(sections, BASE_SAMPLE_SECTIONS)
+    var chars = 0
+    var sampled = 0
+    let ratio = sampled_chars_per_token(samples) $(j : int) : tuple<chars : int; tokens : int64> {
+        let held = sample_units(j, samples, sections, BASE_SAMPLE_SECTIONS)
+        let text = sectioned(corpus, sample_start(j, samples, sections, BASE_SAMPLE_SECTIONS), held)
+        let turn = bench_turn(args.url, args.model_id, "{run}-sample\n\n{text}", 1, FIRST_TIMEOUT_S)
+        chars += length(text)
+        sampled += held
+        return (chars = length(text), tokens = bare.prompt_tokens > 0l ? turn.prompt_tokens - bare.prompt_tokens : 0l)
+    }
+    return BaseRuler(chars_per_token = ratio, section_chars = float(chars) / float(max(sampled, 1)))
+}
+
+//! how a base is cut from its corpus: the whole sections, which a stream quotes, the characters of one more, and the
+//! characters a turn adds; `why` says what refuses the pass
+struct BaseCut {
+    sections : int
+    tail : int
+    extra_chars : int
+    chars_per_token : float
+    why : string
+}
+
+[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED_BASE.md#shared-base-pass")]
+def base_cut(args : BenchArgs; corpus, run : string; chars_per_token : float) : BaseCut {
+    let have = length(corpus) / SECTION_CHARS
+    if (have < BASE_SAMPLE_SECTIONS) {
+        return BaseCut(why = "the --base-corpus files hold {have} sections of {SECTION_CHARS} characters, under the {BASE_SAMPLE_SECTIONS} a sample takes")
+    }
+    var span = clamp(int(float(args.shared_base) * chars_per_token / float(SECTION_CHARS)), 1, have)
+    var cut = BaseCut()
+    for (_round in range(RULER_ROUNDS)) {
+        let ruler = base_ruler(args, corpus, run, span)
+        return BaseCut(why = "a turn that samples the base's text failed") if (ruler.chars_per_token <= 0.0)
+        let base_chars = float(args.shared_base) * ruler.chars_per_token
+        cut.sections = int(base_chars / ruler.section_chars)
+        cut.tail = clamp(int(base_chars - float(cut.sections) * ruler.section_chars - (ruler.section_chars - float(SECTION_CHARS))), 0, SECTION_CHARS)
+        cut.extra_chars = int(float(BEHIND_EXTRA) * ruler.chars_per_token)
+        cut.chars_per_token = ruler.chars_per_token
+        span = min(have, cut.sections + 1)
+    }
+    if (cut.sections < 1 || cut.sections >= have) {
+        cut.why = "a base of {args.shared_base} tokens takes {cut.sections} sections of {SECTION_CHARS} characters and {cut.tail} more, and the --base-corpus files hold {have} sections"
+    }
+    return cut
+}
+
+//! what the flags ask for that no one run is - a pass that is a run of its own beside another pass's flag; "" where
+//! they name one run
+def pass_conflict(args : BenchArgs) : string {
+    if ((args.ultralong > 0 || args.behind > 0) && (args.wide || !empty(args.only) || (args.ultralong > 0 && (args.behind > 0 || !empty(args.arm))))) {
+        return "--ultralong and --behind are each a run of its own: neither takes --wide, --only or the other, and --behind alone takes --arm"
+    }
+    let beside = args.wide || !empty(args.only) || args.ultralong > 0 || args.behind > 0
+    return args.shared_base > 0 && beside ? "--shared-base is a run of its own: it takes no --wide, --only, --ultralong or --behind" : ""
+}
+
+//! why a base of `base` tokens cannot run at `streams` streams of `ctx` tokens with `reply` tokens a reply; "" when it can
+def shared_base_unfit(base, streams, ctx, reply : int) : string {
+    return "--shared-base takes --streams, the streams the server was started with" if (streams <= 0)
+    let added = int(float(BEHIND_EXTRA) * BASE_ADD_SLACK)
+    let need = int(float(base) * (1.0 + BASE_OFF_SHARE)) + added + reply + BASE_ROOM
+    return ctx > 0 && need > ctx ? "a base of {base} tokens, up to {added} added, a reply of {reply} and {BASE_ROOM} kept can take {need} tokens, past --ctx {ctx}" : ""
+}
+
+//! The turn that prefills the base alone, so every stream after it finds it cached. `plain` records its row where the
+//! base prefilled cold. The base's tokens as the server counts them; 0 where the turn was not served or the count misses
+//! the asked one, its refusal filed
+def private shared_base_prime(args : BenchArgs; row_label, base_text, run, cold_name : string; cold_rate : float; plain : bool; var into : RunOut) : int64 {
+    let timeout_s = max(turn_timeout_s(float(args.shared_base) / cold_rate), ULTRALONG_CELL_SECONDS)
+    let ask = "Reference id {run} (not part of the task). {BASE_READY}"
+    let bare = based_turn(args.url, args.model_id, BASE_LEAD, ask, 1, FIRST_TIMEOUT_S)   // the turn's own tokens around a base: its template, the lead and its question
+    var turn = based_turn(args.url, args.model_id, base_text, ask, BEHIND_BASE_REPLY, timeout_s)
+    turn.cell = cold_name
+    append_line(args.raw, sprint_json(turn, false))
+    var why = unserved_why(turn)
+    if (empty(why) && turn.prompt_tokens <= 0l) {
+        why = "the stream carried no usage chunk"
+    }
+    let around = max(bare.prompt_tokens, 0l)
+    let base_tokens = turn.prompt_tokens - around
+    if (empty(why) && abs(float(base_tokens) - float(args.shared_base)) > BASE_OFF_SHARE * float(args.shared_base)) {
+        why = "the base came to {base_tokens} tokens ({turn.prompt_tokens} with the turn's own {around}), not the {args.shared_base} its rows are named by"
+    }
+    if (!empty(why)) {
+        into.refused |> push(Refusal(cell = cold_name, why = why))
+        print("{row_label}  {cold_name}: REFUSED - {why}\n")
+        return 0l
+    }
+    let cached = max(turn.cached_tokens, 0l)
+    if (cached > CACHED_MAX) {
+        print("{row_label}  {cold_name}: no row - the server already held {cached} of the base's {turn.prompt_tokens} tokens\n")
+    } else {
+        if (plain) {
+            into.tests |> insert(cold_name, TestRow(tok_s = double(prefill_rate(turn)), prompt_tokens = turn.prompt_tokens, reps = 1))
+        }
+        print("{row_label}  {cold_name}: {prefill_rate(turn):.1f} tok/s over {turn.prompt_tokens} prompt tokens, cold, one turn\n")
+    }
+    return turn.prompt_tokens
+}
+
+[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED_BASE.md#shared-base-pass")]
+def private run_shared_base(args : BenchArgs; s : Settings; row_label, run : string; chars_per_token, cold_rate : float; var res : RunOut) : int {
+    let width = args.streams
+    let unfit = shared_base_unfit(args.shared_base, width, args.ctx, s.reply_tokens)
+    let corpus = joined_files(args.base_corpus)
+    if (!empty(unfit) || empty(corpus)) {
+        print("REFUSED: {row_label}: {empty(unfit) ? "a --base-corpus file does not read, or none is named" : unfit}\n")
+        return 1
+    }
+    let cut = base_cut(args, corpus, run, chars_per_token)
+    if (!empty(cut.why)) {
+        print("REFUSED: {row_label}: {cut.why}\n")
+        return 1
+    }
+    let sections = cut.sections
+    let plain = empty(args.arm)   // an arm's run, and the long plain run beside it, record their decode row alone
+    let at = "{args.shared_base}@{width}"
+    var inscope corpus_names <- [for (f in args.base_corpus); base_name(f)]
+    res.bench.corpus = join(corpus_names, ",")
+    res.bench.corpus_bytes = length(corpus)
+    res.bench.chars_per_token = cut.chars_per_token
+    print("model_bench: {row_label} at {args.url}, the shared-base pass: {width} stream(s) on a base of {args.shared_base} tokens in {sections} sections and {cut.tail} characters more, {s.reps} rep(s), {BEHIND_EXTRA} tokens added a turn, reply {s.reply_tokens} tokens\n")
+    var inscope adds <- sized_adds(args, corpus, run, sections + 2, s.reps * width, cut.extra_chars)   // ahead of the base: the cache keeps what it saw last
+    let base_text = BASE_LEAD + sectioned(corpus, 0, sections, cut.tail)
+    let base_tokens = shared_base_prime(args, row_label, base_text, run, "cold{at}", cold_rate, plain, res)
+    return finish_run(args, res, true) if (base_tokens <= 0l)
+    let pp_name = "pp{BEHIND_EXTRA}+{at}"
+    let tg_name = "tg{s.reply_tokens}+{BEHIND_EXTRA}+{at}{arm_suffix(args.arm)}"
+    let timeout_s = max(turn_timeout_s(float(BEHIND_FRESH_MAX * BEHIND_EXTRA * width) / cold_rate + float(s.reply_tokens) / SLOWEST_DECODE_TOK_S), ULTRALONG_CELL_SECONDS)
+    var quotes = 0
+    var right = 0
+    var retaken = 0
+    let cell = wave_cell(args, pp_name, width, s.reps, s.reply_tokens, s.unfair_times, true, base_tokens) $(rep : int) : array<BenchTurn> {
+        var turns : array<BenchTurn>
+        for (take in range(WAVE_RETAKES + 1)) {
+            let id = take == 0 ? "{run}-{rep}" : "{run}-{rep}.{take}"
+            var prompts <- [for (i in range(width)); based_message(i, "{id}-{i}", based_extra(corpus, sections + 2, rep * width + i, BASE_ADD_STRIDE * cut.extra_chars, adds[rep * width + i]), quoted_section(i, width, rep, sections))]
+            delete turns
+            turns <- wave_turns(args, prompts, s.reply_tokens, timeout_s, base_text)
+            delete prompts
+            break if (!wave_short_of_rows(turns, s.reply_tokens, width))
+            retaken += take < WAVE_RETAKES ? 1 : 0
+        }
+        for (turn in turns) {
+            quotes++
+            right += quotes_section(turn.answer, section_text(corpus, quoted_section(turn.rep, width, rep, sections))) ? 1 : 0
+        }
+        return <- turns
+    }
+    if (!empty(cell.why)) {
+        res.refused |> push(Refusal(cell = pp_name, why = cell.why))
+        print("{row_label}  {pp_name}: REFUSED - {cell.why}\n")
+        return finish_run(args, res, true)
+    }
+    let pp_flags = wave_flags_of(cell.prefill, 0.0, cell.unfair)
+    var pp_row = row_of(cell.prefill, cell.prompt_tokens, s.reps, 0.0, pp_flags)
+    pp_row.ttft_ms = double(cell.last_ttft_ms)
+    pp_row.cached_tokens = cell.cached
+    let spread_flags = wave_flags_of(cell.decode, 0.0, false)
+    let tg_flags = cell.short == 0 ? spread_flags : (empty(spread_flags) ? "short" : spread_flags + ",short")
+    var tg_row = row_of(cell.decode, cell.prompt_tokens, s.reps, 0.0, tg_flags)
+    tg_row.stream_tok_s = double(cell.stream_decode)
+    tg_row.done_ms = double(cell.done_ms)
+    tg_row.cached_tokens = cell.cached
+    tg_row.quotes = quotes
+    tg_row.quotes_right = right
+    tg_row.draft_n = cell.draft_n
+    tg_row.draft_n_accepted = cell.draft_n_accepted
+    if (plain) {
+        res.tests |> insert(pp_name, pp_row)
+    }
+    res.tests |> insert(tg_name, tg_row)
+    print("{row_label}  {pp_name}: {cell.prefill.median:.1f} tok/s combined (cv {cell.prefill.cv:.1f}%) over the tokens past {cell.cached} cached a stream, the last first text after {cell.last_ttft_ms / 1000.0:.2f} s{flag_note(pp_flags)}\n")
+    let again = (retaken > 0 ? ", {retaken} wave(s) run again for replies that ended early" : "") + (cell.short > 0 ? ", {cell.short} reply(ies) ended by themselves and count at their own rate" : "")
+    print("{row_label}  {tg_name}: {cell.decode.median:.1f} tok/s combined over {width} stream(s) (cv {cell.decode.cv:.1f}%), the wave done after {cell.done_ms / 1000.0:.2f} s, {right} of {quotes} replies opened on their section{again}{drafts_note(args.arm, cell.draft_n, cell.draft_n_accepted)}{flag_note(tg_flags)}\n")
+    return finish_run(args, res, true)
 }
 
 let ULTRALONG_CELL_SECONDS = 3600   //! what a cell of the ultralong pass may take
@@ -1075,8 +1421,9 @@ def private named_lengths(text : string; lowest : int64) : array<int> {
 //! none, or the run could not start (the config, the corpus, the calibration turns)
 [arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench")]
 def run_bench(args : BenchArgs; var res : RunOut) : int {
-    if ((args.ultralong > 0 || args.behind > 0) && (args.wide || !empty(args.only) || (args.ultralong > 0 && (args.behind > 0 || !empty(args.arm))))) {
-        print("error: --ultralong and --behind are each a run of its own: neither takes --wide, --only or the other, and --behind alone takes --arm\n")
+    let conflict = pass_conflict(args)
+    if (!empty(conflict)) {
+        print("error: {conflict}\n")
         return 1
     }
     let picked = row_kinds_of(args.only)
@@ -1117,6 +1464,9 @@ def run_bench(args : BenchArgs; var res : RunOut) : int {
     print("model_bench: {row_label} at {args.url}, reply {s.reply_tokens} tokens, {s.reps} rep(s) a cell, {s.cell_seconds} s a cell, {chars_per_token:.3f} chars per token, the task alone {short.prompt_tokens} tokens\n")
     if (args.behind > 0) {
         return run_behind(args, s, row_label, base, run, chars_per_token, prefill_rate(probe), res)
+    }
+    if (args.shared_base > 0) {
+        return run_shared_base(args, s, row_label, run, chars_per_token, prefill_rate(probe), res)
     }
     let wrong = args.wide || args.arm == "off" ? 0 : run_eyeball(args, s.eyeball_reply_tokens > 0 ? s.eyeball_reply_tokens : EYEBALL_REPLY, res)
     if (wrong > 0) {

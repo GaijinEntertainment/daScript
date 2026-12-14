@@ -7,7 +7,7 @@ options indenting = 4
 //   bin/daslang modules/dasLLAMA/harness/load_bench.das -- --url http://127.0.0.1:8080 [--minutes 3] [--agents 8]
 //       [--context 32768] [--system 4096] [--chunk-min 400] [--chunk-max 12000] [--reply-min 300] [--reply-max 4000]
 //       [--terminal-min 40] [--terminal-max 2500] [--note-min 60] [--note-max 1500] [--step-tokens 4096] [--read-share 6] [--terminal-share 88]
-//       [--write-share 6] [--no-thinking] [--seed 1] [--model-id <id>] [--corpus <file>] [--out <run.json>]
+//       [--write-share 6] [--no-thinking] [--seed 1] [--model-id <id>] [--corpus <file> ...] [--out <run.json>]
 //       [--raw <turns.jsonl>] [--label <label>]
 //
 // An agent runs one conversation at a time and sends its next turn the moment the last reply ends, so the server is
@@ -31,8 +31,11 @@ options indenting = 4
 // by time from that first text. The run's answer is three totals - `pp-total`, the prompt tokens the server prefilled
 // (a turn's prompt tokens less the ones its usage chunk reports cached), `tg-total`, the reply tokens, and the turns
 // that ended inside the window. Token counts are the server's own, off each turn's closing usage chunk.
-// No turn is a warmup: every turn of the window counts, and the two calibration turns ahead of it are untimed. A run
-// with a failed turn prints the failure and no totals. Exit 1 when a turn failed or no turn was counted.
+// No turn is a warmup: every turn of the window counts, and the turns ahead of it are untimed - the calibration turns,
+// and one turn alone on the system prompt and the tool list, so the agents' first turns read that opening off the
+// server's cache and `--system` can stand for a long context every conversation runs behind. A run with a failed turn
+// prints the failure and no totals, as does one where a conversation's first turn prefilled the opening again. Exit 1
+// when a turn failed, an opening was prefilled again, or no turn was counted.
 // ARCHITECTURE_MEASUREMENT_SERVED.md#load-bench names what its totals are.
 
 require daslib/clargs
@@ -46,6 +49,7 @@ require math
 require openai/openai_chat
 require _served_turn   // stream_marked: the streamed turn, the served instruments' one
 require _corpus        // corpus_text: the text the chunks are cut from
+require _shared_base   // joined_files: the named corpus files read whole; the sampled ruler of a long text
 
 [CommandLineArgs]
 struct LoadArgs {
@@ -124,8 +128,8 @@ struct LoadArgs {
     @clarg_doc = "The request's \"model\" field (default: none - the server's own default model)"
     model_id : string
 
-    @clarg_doc = "Text the system prompt and the chunks are cut from (default: benchmarks/data/python_context.txt)"
-    corpus : string
+    @clarg_doc = "A file of the text the system prompt and the chunks are cut from, read whole (repeatable, in order; default: benchmarks/data/python_context.txt). A system prompt longer than the text refuses the run"
+    corpus : array<string>
 
     @clarg_doc = "Write the run - its settings and its totals - to this file"
     out : string
@@ -148,6 +152,7 @@ let TURN_ROOM = 512            //! tokens kept free under the context cap: the c
 let TOKENS_A_LINE = 20         //! the file a write asks for, in lines: its tokens over this
 let WORDS_A_TOKEN = 0.7        //! the note a step asks for, in words: its tokens times this
 let PROBE_TOKENS = 8           //! a calibration turn's reply
+let PRIME_TOKENS_A_SECOND = 200  //! the slowest prefill the turn that primes the system prompt is given time for
 
 let SUBJECTS = fixed_array(
     "a token-bucket rate limiter with per-key buckets and a thread-safe wrapper",
@@ -163,7 +168,7 @@ let SUBJECTS = fixed_array(
 struct AgentJob {
     url : string
     model_id : string
-    corpus : string             //! the corpus file: each thread reads its own copy
+    corpus : array<string>      //! the corpus files, none for the default: each thread reads its own copy
     agent : int
     seed : int
     window_us : int64
@@ -265,6 +270,7 @@ struct LoadRun {
     write_share : int
     seed : int
     chars_per_token : float
+    primed_tokens : int64       //! the prompt tokens of the turn that prefilled the system prompt ahead of the window
     totals : LoadTotals
     pp_per_s : float
     tg_per_s : float
@@ -288,7 +294,7 @@ def agent_tools() : array<Tool> {
     ]
 }
 
-def send_turn(url, model_id : string; var messages : array<ChatMessage>; budget : int; tools, thinking : bool) : TurnReply {
+def send_turn(url, model_id : string; var messages : array<ChatMessage>; budget : int; tools, thinking : bool; timeout_s : int = TURN_TIMEOUT_S) : TurnReply {
     var served <- TurnReply(turn = LoadTurn(cached_tokens = -1l, ttft_us = -1l, asked_tokens = budget))
     var req <- ChatCompletionRequest(model = model_id, max_tokens = budget, greedy = true, messages <- messages,
                                      stream_options = StreamOptions(include_usage = true),
@@ -298,7 +304,7 @@ def send_turn(url, model_id : string; var messages : array<ChatMessage>; budget 
         req.tools <- agent_tools()
         req.tool_choice = "auto"
     }
-    var got <- stream_marked(url, req, TURN_TIMEOUT_S)
+    var got <- stream_marked(url, req, timeout_s)
     delete req
     served.turn.prompt_tokens = int64(got.res.usage.prompt_tokens)
     served.turn.completion_tokens = int64(got.res.usage.completion_tokens)
@@ -370,9 +376,14 @@ def step_result(var seed : int4&; job : AgentJob; base : string; step : Step) : 
     return step.kind == StepKind.read ? text : "exit code 1\n{text}"
 }
 
+//! the text the system prompt and the chunks are cut from: the named files read whole and joined, else the default
+//! corpus; "" where one does not read
+def load_text(corpus : array<string>) : string
+    => empty(corpus) ? corpus_text(path_join(get_das_root(), "modules/dasLLAMA/benchmarks/data/python_context.txt")) : joined_files(corpus)
+
 def run_agent(job : AgentJob; landed : block<(turn : LoadTurn) : void>) {
     var seed = random_seed(job.seed * 7919 + job.agent)
-    let base = corpus_text(job.corpus)
+    let base = load_text(job.corpus)
     let system = system_text(base, job.system_chars)
     let t0 = ref_time_ticks()
     var conversation = 0
@@ -509,6 +520,37 @@ def totals_of(turns : array<LoadTurn>; window_us : int64) : LoadTotals {
     return totals
 }
 
+//! the conversations whose first turn read under half the opening the run primed (`primed` prompt tokens) off the
+//! cache, at a server that reports its cache: it did not serve them the opening it held. The turn's own first message
+//! is its own prefill
+[arch(at="../ARCHITECTURE_MEASUREMENT_SERVED_BASE.md#load-bench-base")]
+def unshared_openings(turns : array<LoadTurn>; primed : int64) : int {
+    var unshared = 0
+    for (turn in turns) {
+        let counted = empty(turn.error) && turn.step == 0 && turn.cached_tokens >= 0l
+        unshared += counted && turn.cached_tokens < primed / 2l ? 1 : 0
+    }
+    return unshared
+}
+
+//! the opening turn's prompt tokens, and why the server did not serve it ("" when it did)
+[arch(at="../ARCHITECTURE_MEASUREMENT_SERVED_BASE.md#load-bench-base")]
+def prime_system(url, model_id, system : string; thinking : bool; timeout_s : int) : tuple<tokens : int64; why : string> {
+    var opening <- [ChatMessage(role = "system", content = system), ChatMessage(role = "user", content = BASE_READY)]
+    var served <- send_turn(url, model_id, opening, PROBE_TOKENS, [tools = true, thinking = thinking, timeout_s = timeout_s])
+    let primed = (tokens = served.turn.prompt_tokens, why = served.turn.error)
+    delete served
+    return primed
+}
+
+//! The system prompt of `chars` characters prefilled ahead of the window (`prime_system`): its prompt tokens, and why
+//! the run cannot start - a prompt longer than the corpus's text, or a turn the server did not serve
+def primed_opening(args : LoadArgs; base : string; chars : int) : tuple<tokens : int64; why : string> {
+    return (tokens = 0l, why = "a system prompt of {args.system} tokens takes {chars} characters, and the corpus holds {length(base)}") if (chars > length(base))
+    let primed = prime_system(args.url, args.model_id, system_text(base, chars), !args.no_thinking, max(TURN_TIMEOUT_S, args.system / PRIME_TOKENS_A_SECOND))
+    return (tokens = primed.tokens, why = empty(primed.why) ? "" : "the turn that prefills the system prompt failed - {primed.why}")
+}
+
 def unfit_why(args : LoadArgs) : string {
     return "--minutes, --agents, --context and --system take a number above 0" if (args.minutes <= 0.0 || args.agents <= 0 || args.context <= 0 || args.system <= 0)
     return "--chunk-min..--chunk-max, --terminal-min..--terminal-max, --reply-min..--reply-max and --note-min..--note-max are each a range of numbers above 0" if (args.chunk_min <= 0 || args.chunk_max < args.chunk_min || args.terminal_min <= 0 || args.terminal_max < args.terminal_min || args.reply_min <= 0 || args.reply_max < args.reply_min || args.note_min <= 0 || args.note_max < args.note_min)
@@ -519,18 +561,41 @@ def unfit_why(args : LoadArgs) : string {
     return ""
 }
 
-//! characters a token of `base` at the server, off two untimed turns; 0 with `why` when they failed
-def chars_per_token_at(url, model_id, base : string) : tuple<ratio : float; why : string> {
+//! characters a token of `base` at the server, off two untimed turns; 0 with `why` when they failed. Where a system
+//! prompt of `system` tokens is longer than the fewest samples a ruler takes, the ratio is read again along it
+//! (`sampled_chars_per_token`), `RULER_ROUNDS` rounds: each over the span the ratio before it gives the prompt
+def chars_per_token_at(url, model_id, base : string; system : int = 0) : tuple<ratio : float; why : string> {
     var short <- [ChatMessage(role = "user", content = "Say hi.")]
     var long <- [ChatMessage(role = "user", content = "Say hi.\n\n{text_head(base, CALIBRATION_CHARS)}")]
     var a <- send_turn(url, model_id, short, PROBE_TOKENS, [tools = false, thinking = false])
     var b <- send_turn(url, model_id, long, PROBE_TOKENS, [tools = false, thinking = false])
     let failed = !empty(a.turn.error) || !empty(b.turn.error) || b.turn.prompt_tokens <= a.turn.prompt_tokens
-    let why = failed ? "{a.turn.error} {b.turn.error} ({a.turn.prompt_tokens} and {b.turn.prompt_tokens} prompt tokens)" : ""
-    let ratio = failed ? 0.0 : float(min(CALIBRATION_CHARS, length(base))) / float(b.turn.prompt_tokens - a.turn.prompt_tokens)
+    var why = failed ? "{a.turn.error} {b.turn.error} ({a.turn.prompt_tokens} and {b.turn.prompt_tokens} prompt tokens)" : ""
+    var ratio = failed ? 0.0 : float(min(CALIBRATION_CHARS, length(base))) / float(b.turn.prompt_tokens - a.turn.prompt_tokens)
+    let bare = a.turn.prompt_tokens
     delete a
     delete b
+    let long_prompt = !failed && int(float(system) * ratio) > RULER_MIN_SAMPLES * CALIBRATION_CHARS
+    for (_round in range(long_prompt ? RULER_ROUNDS : 0)) {
+        break if (ratio <= 0.0)
+        ratio = spread_chars_per_token(url, model_id, base, min(int(float(system) * ratio), length(base)), bare)
+        why = ratio > 0.0 ? "" : "a turn that samples the system prompt's text failed"
+    }
     return (ratio = ratio, why = why)
+}
+
+//! the characters a token over `base`'s first `span` characters, a sample of `CALIBRATION_CHARS` an untimed turn;
+//! `bare` is a turn's prompt tokens with no sample in it. 0 where a turn failed
+def private spread_chars_per_token(url, model_id, base : string; span : int; bare : int64) : float {
+    let samples = ruler_samples(span, CALIBRATION_CHARS)
+    return sampled_chars_per_token(samples) $(j : int) : tuple<chars : int; tokens : int64> {
+        let at = sample_start(j, samples, span, CALIBRATION_CHARS)
+        var one <- [ChatMessage(role = "user", content = "Say hi.\n\n{slice(base, at, at + CALIBRATION_CHARS)}")]
+        var got <- send_turn(url, model_id, one, PROBE_TOKENS, [tools = false, thinking = false])
+        let tokens = empty(got.turn.error) ? got.turn.prompt_tokens - bare : 0l
+        delete got
+        return (chars = CALIBRATION_CHARS, tokens = tokens)
+    }
 }
 
 def run_load(args : LoadArgs) : int {
@@ -539,22 +604,28 @@ def run_load(args : LoadArgs) : int {
         print("error: {unfit}\n")
         return 1
     }
-    let corpus = empty(args.corpus) ? path_join(get_das_root(), "modules/dasLLAMA/benchmarks/data/python_context.txt") : args.corpus
-    let base = corpus_text(corpus)
+    let base = load_text(args.corpus)
     if (empty(base)) {
-        print("error: no text in the corpus {corpus}\n")
+        print("error: no text in the corpus {empty(args.corpus) ? "(the default one)" : join(args.corpus, ", ")}\n")
         return 1
     }
-    let ruler = chars_per_token_at(args.url, args.model_id, base)
+    let ruler = chars_per_token_at(args.url, args.model_id, base, args.system)
     if (ruler.ratio <= 0.0) {
         print("error: the calibration turns at {args.url} failed - {ruler.why}\n")
         return 1
     }
     let row = empty(args.row_label) ? args.url : args.row_label
     let window_us = int64(args.minutes * 60.0e6)
+    let system_chars = int(float(args.system) * ruler.ratio)
+    let primed = primed_opening(args, base, system_chars)
+    if (!empty(primed.why)) {
+        print("error: {primed.why}\n")
+        return 1
+    }
+    print("load_bench: {row}, the system prompt and the tool list are {primed.tokens} prompt tokens, prefilled ahead of the window\n")
     print("load_bench: {row}, {args.agents} agents for {args.minutes:.1f} min, context {args.context}, system {args.system}, read {args.chunk_min}-{args.chunk_max}, terminal {args.terminal_min}-{args.terminal_max}, write {args.reply_min}-{args.reply_max}, note {args.note_min}-{args.note_max}, shares {args.read_share}/{args.terminal_share}/{args.write_share}, thinking {args.no_thinking ? "off" : "on"}, seed {args.seed}, {ruler.ratio:.3f} chars per token\n")
-    var jobs <- [for (i in range(args.agents)); AgentJob(url = args.url, model_id = args.model_id, corpus = corpus, agent = i, seed = args.seed,
-        window_us = window_us, context = args.context, system_chars = int(float(args.system) * ruler.ratio),
+    var jobs <- [for (i in range(args.agents)); AgentJob(url = args.url, model_id = args.model_id, corpus := args.corpus, agent = i, seed = args.seed,
+        window_us = window_us, context = args.context, system_chars = system_chars,
         chunk_min = args.chunk_min, chunk_max = args.chunk_max, terminal_min = args.terminal_min, terminal_max = args.terminal_max,
         reply_min = args.reply_min, reply_max = args.reply_max, note_min = args.note_min, note_max = args.note_max,
         step_tokens = args.step_tokens, thinking = !args.no_thinking,
@@ -571,6 +642,7 @@ def run_load(args : LoadArgs) : int {
         }
     }
     let totals = totals_of(turns, window_us)
+    let unshared = unshared_openings(turns, primed.tokens)
     for (turn in turns) {
         if (!empty(turn.error)) {
             print("{row}  FAILED agent {turn.agent} conversation {turn.conversation} step {turn.step}: {turn.error}\n")
@@ -581,12 +653,17 @@ def run_load(args : LoadArgs) : int {
         print("{row}  REFUSED: {totals.failed} turn(s) failed - the run reports no totals\n")
         return 1
     }
+    if (unshared > 0) {
+        print("{row}  REFUSED: {unshared} conversation(s) prefilled the system prompt again where the server held it - the run reports no totals\n")
+        return 1
+    }
     let seconds = args.minutes * 60.0
     let run = LoadRun(cmd = join(get_command_line_arguments(), " "), url = args.url, row_label = row, minutes = args.minutes,
         agents = args.agents, context = args.context, system = args.system, chunk_min = args.chunk_min, chunk_max = args.chunk_max,
         terminal_min = args.terminal_min, terminal_max = args.terminal_max, reply_min = args.reply_min, reply_max = args.reply_max,
         note_min = args.note_min, note_max = args.note_max, step_tokens = args.step_tokens, thinking = !args.no_thinking,
-        read_share = args.read_share, terminal_share = args.terminal_share, write_share = args.write_share, seed = args.seed, chars_per_token = ruler.ratio, totals = totals,
+        read_share = args.read_share, terminal_share = args.terminal_share, write_share = args.write_share, seed = args.seed, chars_per_token = ruler.ratio,
+        primed_tokens = primed.tokens, totals = totals,
         pp_per_s = float(totals.prefilled) / seconds, tg_per_s = float(totals.generated) / seconds)
     print("{row}  turns: {totals.turns} in the window over {totals.conversations} conversations ({totals.reads} reads, {totals.terminals} terminal, {totals.writes} writes), {totals.off_script} off script, {totals.cuts} cut, {totals.failed} failed\n")
     print("{row}  in flight at the window's end: {totals.late} turn(s), {totals.late_prefilled} prefilled and {totals.late_generated} generated tokens of the totals\n")

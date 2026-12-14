@@ -5117,14 +5117,37 @@ as a child: the ultralong pass a start `--only` picks alone, the behind pass wit
 an unfair wave, the shipped config), `test_model_bench_runner` (the command lines, the joined run files, a model's page over two sides' rows and over a
 folder's run files), `test_model_bench_runner_card` (a model run end to end against the fake as a child on port 18171:
 one card, its copy in the history folder and the page beside it) and
-`test_model_bench_runner_failures` (the runs a model fails). The runner's fake child pauses 20 ms a word.
+`test_model_bench_runner_failures` (the runs a model fails), `test_shared_base_rules` (a base's numbered sections, a
+stream's own section over the base's depth, what opens a reply on its section, the added text's wrap, a wave short of
+its rows - `wave_short_of_rows` over a wave of sixteen: whole, one reply that ended by itself, two, an unserved turn, a
+reply too short to rate, one cut off by something other than the model's stop -, the ruler) and
+`test_model_bench_shared_base` (the shared-base pass against the fake: the base primed once, a wave's streams off the
+cache, an arm's run on a held base, the refusals of a base not served from the cache and of a base past its corpus -
+refused at the cut, with no cell's refusal filed and the run's corpus not yet the base's),
+`test_model_bench_base_off_length` (a base the corpus cuts but the fake's `fakedensebase` counts at half again its
+named tokens behind a system message: refused at its cold turn by the count it came to, no row recorded) and
+`test_model_bench_wave_retakes` (a wave's retakes, in replies of 32 tokens: under `fakecut1` a reply cut at one
+token is sent again and the whole retake is the cell's wave, no short flag; under `fakestop3` stream 0 of two ends by
+itself on `WAVE_RETAKES` takes and the take after them is whole; under `fakestop4` the wave is not sent a fifth time and
+its cell is refused by the replies that ended by themselves; a wave of sixteen under `fakestop9` keeps its one such reply at
+its own length, the decode row flagged `short`). The fake's `fakecut<n>` and `fakestop<n>` end the first n replies to
+stream 0 of a based wave early, counted a server's life by the model field from the mode's name on, and count every whole
+reply at the request's `max_tokens`. The runner's
+fake child pauses 20 ms a word.
 `test_load_bench_draws` and `test_load_bench_rules`: the load bench's rules (`../harness/load_bench.das`) - a drawn length inside its range and
 log-uniform (a uniform draw the control), a step's kind by the shares; the window's totals (a turn in flight counted
 by the share of its reply inside the window, a reply with no text mark whole or not at all, a prompt less its cached
-tokens, a failed turn apart, every count) and the settings' refusals. `test_load_bench_against_a_fake_server`: a whole
+tokens, a failed turn apart, every count), the primed opening's rule (`unshared_openings`: a conversation's first turn
+that read under half the primed opening off the cache counts - a cached one, one that read it under a long first
+message of its own, one whose usage names no cache, a later step and a failed turn do not; under a short primed opening
+the same turn does not, the control) and the settings'
+refusals. `test_load_bench_against_a_fake_server`: a whole
 load run against the fake chat server - exit 0, the run file's totals, one raw line a turn, every turn off script
-where the server calls no tool - and the runs refused: a failed turn (no run file), failed calibration turns, settings
-that cannot run.
+where the server calls no tool, the system prompt and the tool list prefilled ahead of the window (the run file's
+`primed_tokens`) and every turn of the window reading its opening off the cache -, a run over the corpus files it names
+(two files written under the test's temp folder), and the runs refused: a failed turn (no run file), failed calibration
+turns, settings that cannot run, a server that prefills the system prompt again where it held it (the fake's
+`fakecoldbase`, no run file) and a system prompt longer than the corpus's text (never repeated, no run file).
 `test_prompt_files_id_list`:
 `../harness/_prompt_files.das`'s `id_list` keeping a comma list's numbers in order (an empty part and a word dropped, every
 number kept unbounded - the control), dropping numbers below `lo` and past `hi` with both bounds kept, and an absent file's

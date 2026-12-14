@@ -96,9 +96,14 @@ let LLAMA_CPP_RAW = "https://raw.githubusercontent.com/ggml-org/llama.cpp/ebd048
 //! llama2.c's repository at a commit, where its tokenizer sits
 let LLAMA2C_RAW = "https://raw.githubusercontent.com/karpathy/llama2.c/350e04fe35433e6d2941dce5a1f53308f87058eb"
 
-//! The files a test reads that are no catalog model: llama.cpp's tokenizer vocabularies, each with the `.inp` / `.out`
-//! corpora beside it, llama2.c's stories15M checkpoint and tokenizer, and the three files a snapshot's tokenizer reads
-//! (`hf-tokenizers/<name>/`), pinned at a commit. No catalog view reads this list, so no sweep loads one;
+//! miniaudio's repository at a commit, and PureDOOM's: a single source file each, the model bench's card pass cuts its base from
+let MINIAUDIO_RAW = "https://raw.githubusercontent.com/mackron/miniaudio/877ea4a7c2601c7b0f2a44e83dfac42e6470fea6"
+let PUREDOOM_RAW = "https://raw.githubusercontent.com/Daivuk/PureDOOM/355cfbd16fac119718879239336ee2ea408886bd"
+
+//! The files a test or a bench reads that are no catalog model: llama.cpp's tokenizer vocabularies, each with the `.inp` / `.out`
+//! corpora beside it, llama2.c's stories15M checkpoint and tokenizer, the three files a snapshot's tokenizer reads
+//! (`hf-tokenizers/<name>/`), and the two source files the model bench's card pass cuts a long base from (`corpus/`,
+//! `harness/_model_bench.das`'s `CARD_CORPUS`), pinned at a commit. No catalog view reads this list, so no sweep loads one;
 //! `fetch_models.das --run` plans a fixture where a run names it, its corpora beside it
 def test_fixtures() : array<ProvEntry> {
     let llama32 = "{HF}/mlx-community/Llama-3.2-1B-Instruct-8bit/resolve/d48cdf0a4ea22d893b7c63a99d6a693e24822795"
@@ -164,7 +169,11 @@ def test_fixtures() : array<ProvEntry> {
             bytes = 19989325l, sha256 = "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523"),
         ProvEntry(name = "hf-tokenizers/Qwen3.8-27B-4bit/tokenizer_config.json", root = "llm",
             url = "{qwen38}/tokenizer_config.json", bytes = 1165l,
-            sha256 = "792fa3f0cb88b111e54ef3134c873531008c4df471d108da17903426e308aa7b")
+            sha256 = "792fa3f0cb88b111e54ef3134c873531008c4df471d108da17903426e308aa7b"),
+        ProvEntry(name = "corpus/miniaudio.h", root = "llm", url = "{MINIAUDIO_RAW}/miniaudio.h", bytes = 4161918l,
+            sha256 = "6b376c7fbb1352ba1e0e432ab66069b335ea9405e45cb6c30b97ef0f3c9c3e0e"),
+        ProvEntry(name = "corpus/PureDOOM.h", root = "llm", url = "{PUREDOOM_RAW}/PureDOOM.h", bytes = 1269797l,
+            sha256 = "ec16ce721436bf3fa4c338320afedd56a93c0b563a94ebf283718503c71ca780")
     ]
 }
 
