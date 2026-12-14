@@ -80,21 +80,6 @@ namespace das {
                 delete fileInfo;
             }
         }
-        if ( writing || !moduleLibrary ) {
-            return;
-        }
-    // gather modules to delete
-        vector<Module*> modules_to_delete;
-        moduleLibrary->foreach([&]( Module * m ) {
-            if (!m->builtIn || m->promoted)
-                modules_to_delete.push_back(m);
-            return true;
-        }, "*");
-    // delete modules
-        for ( auto m : modules_to_delete ) {
-            m->builtIn = false; // created manually, don't care about flags
-            delete m;
-        }
     }
 
 
