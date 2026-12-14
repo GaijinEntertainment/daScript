@@ -19,7 +19,8 @@ PR's. When GitHub changes, fix the tool, not this file.
 
 **The last round is a round that changed nothing.** The loop exits at the first round you
 close without pushing: Copilot's latest review targets the current tip
-(`commit_id == headRefOid`), handling it required no code change - zero comments, or every
+(`commit_id == headRefOid`), or a tip only no-code pushes followed (below), handling it
+required no code change - zero comments, or every
 comment rejected or ledgered - and every thread, this round's and all earlier, has an
 accept/reject reply and is resolved. A round that changed code can never be the last one:
 the change itself is unreviewed, so re-request and go again.
@@ -32,11 +33,17 @@ prose-only finding rarely buys a round of its own. Per-finding verdicts:
 `skills/internal/review_triage.md`.
 
 Merge = this stop rule + CI green on that same tip + no pending human review. Green CI on a
-tip Copilot has not seen fails the rule; so does a quiet Copilot with old threads still open.
+tip whose code Copilot has not seen fails the rule; so does a quiet Copilot with old threads
+still open.
 
-**Any push invalidates the review.** Re-request after every push, without exception:
+**A push that changes code invalidates the review.** Re-request after every one:
 `review_on_push: true` fires nothing after PR open - Copilot auto-reviews exactly once, at
 open. CI *does* auto-run on every commit via the `pull_request` trigger.
+
+**A push that changes no code keeps the last review** - comments only, or the fix for a CI
+gate's mechanical finding (line length, formatting, a commit message). Do not re-request: the
+review of the tip before it covers the code. `--watch` then ends at exit `6`, and that green
+tip is the merge-ready report.
 
 `--watch` exit `0` means CI green, tip reviewed, zero unresolved; the replies and the
 changed-nothing judgment are yours.
@@ -62,7 +69,8 @@ matrix between rounds.
 2. ~5 min later, triage every comment and apply its disposition per `review_triage.md`.
 3. If fixes changed the branch, run focused gates for the affected surface and push.
 4. Reply to and resolve every thread of that round (see *Fix, reply, resolve*).
-5. Pushed a new tip -> re-request now. No push -> the existing review already covers the tip.
+5. Pushed a code change -> re-request now. No push, or a no-code push -> the existing review
+   already covers the tip.
 6. Repeat until the stop rule holds; **only then** wait for CI green and merge.
 
 **A push in the loop lints what the round changed, not the branch**: MCP `lint` (or
