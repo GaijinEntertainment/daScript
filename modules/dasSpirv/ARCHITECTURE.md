@@ -211,10 +211,10 @@ plain one a local, a parameter, a return and a literal take. Every copy across t
 store, a `let` or `var` initializer, a lazy ternary's temp, a by-value or by-reference argument
 in and out, a return, a struct-literal field, an array-literal element - re-types the value with
 `OpCopyLogical`, which raises the module's version floor to 1.4 (*Settled decisions*). The emitter
-records the type id each struct or array value was made as - a load, a struct or array literal, a
-call result, a lazy ternary's merge - and copies only when that id differs from the destination's,
-so a copy within one layout emits nothing, and a value whose making it did not record passes
-through as it always did.
+records the type id each struct or array load gave its value, in a table the `[spirv_inline]`
+bodies share, and copies only when that id differs from the destination's, so a copy within one
+layout emits nothing. A value no load made - a parameter, a call or inline result, a literal, a
+ternary's merge - has the plain type, and a store into an ssbo re-types it from that.
 
 ### Every load through a decode block pointer carries `Aligned` {#psb-aligned}
 

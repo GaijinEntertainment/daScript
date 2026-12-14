@@ -257,6 +257,23 @@ def rt_bump(var s : RtBlk&) {
 
 def rt_get(j : uint) : RtBlk => rt_a[j]
 
+struct RtFlat {
+    d : float
+    n : uint
+}
+
+var @ssbo @binding = 2 rt_f : array<RtFlat>
+
+def rt_put(j : uint; s : RtFlat) {
+    rt_f[j] = s
+}
+
+[spirv_inline]
+def rt_make_flat(j : uint) : RtFlat => RtFlat(d = 1.0, n = j)
+
+[spirv_inline]
+def rt_load_flat(j : uint) : RtFlat => rt_f[j]
+
 [compute_shader(local_size_x=64, name="rt_let_spv"), marker(no_coverage)]
 def rt_let {
     let i = gl_GlobalInvocationID.x
@@ -339,6 +356,24 @@ def rt_nest {
     rt_o[i] = n[1][i & 3u]
 }
 
+[compute_shader(local_size_x=64, name="rt_param_spv"), marker(no_coverage)]
+def rt_param {
+    let i = gl_GlobalInvocationID.x
+    rt_put(i + 1u, rt_f[i])
+}
+
+[compute_shader(local_size_x=64, name="rt_inline_spv"), marker(no_coverage)]
+def rt_inline {
+    let i = gl_GlobalInvocationID.x
+    rt_f[i + 1u] = rt_make_flat(i)
+}
+
+[compute_shader(local_size_x=64, name="rt_inline_load_spv"), marker(no_coverage)]
+def rt_inline_load {
+    let i = gl_GlobalInvocationID.x
+    rt_f[i + 1u] = rt_load_flat(i)
+}
+
 [compute_shader(local_size_x=64, name="rt_make_spv"), marker(no_coverage)]
 def rt_make {
     let i = gl_GlobalInvocationID.x
@@ -374,9 +409,12 @@ def test_ssbo_retype(t : T?) {
         check_retype(t, rt_ref_spv, 2, "ref")
         check_retype(t, rt_ret_spv, 1, "return")
         check_retype(t, rt_call_spv, 2, "call result into the block")
+        check_retype(t, rt_param_spv, 2, "parameter into the block")
+        check_retype(t, rt_inline_spv, 1, "inline result into the block")
         check_retype(t, rt_make_spv, 2, "make")
     }
     t |> run("one layout on both sides: no copy, SPIR-V 1.3") <| @(t : T?) {
         check_retype(t, rt_same_spv, 0, "same")
+        check_retype(t, rt_inline_load_spv, 0, "a block load through an inline helper")
     }
 }
