@@ -2667,8 +2667,11 @@ class public LlvmJitVisitor : AstVisitor {
             get_context_param(),
             get_line_info_ptr(at)
         )
-        var (tab_fun, typ) = get_string_table_at_with_hash(g_builder, g_mod, types,
-            flags.direct_builtins ? get_jit_string_table_at_with_hash_link_name() : "")
+        var link_name = ""
+        if (flags.direct_builtins) {
+            link_name = get_jit_string_table_at_with_hash_link_name()
+        }
+        var (tab_fun, typ) = get_string_table_at_with_hash(g_builder, g_mod, types, link_name)
         let ccall = LLVMBuildCall2(g_builder, typ, tab_fun, params, "")
         LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.nounwind)
         LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.willreturn)
@@ -2693,8 +2696,12 @@ class public LlvmJitVisitor : AstVisitor {
             get_context_param(),
             get_line_info_ptr(at)
         )
+        var link_name = ""
+        if (flags.direct_builtins) {
+            link_name = get_jit_string_table_at_after_packed_miss_link_name()
+        }
         var (tab_fun, typ) = get_string_table_at_after_packed_miss(g_builder, g_mod, types,
-            flags.direct_builtins ? get_jit_string_table_at_after_packed_miss_link_name() : "")
+            link_name)
         let ccall = LLVMBuildCall2(g_builder, typ, tab_fun, params, "")
         LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.nounwind)
         LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.willreturn)
