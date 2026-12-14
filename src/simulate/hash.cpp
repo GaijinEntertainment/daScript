@@ -73,6 +73,16 @@ namespace das
         virtual void VInt16 ( vint16 & t ) override { update(t); }
         virtual void VUInt8 ( vuint8 & t ) override { update(t); }
         virtual void VUInt16 ( vuint16 & t ) override { update(t); }
+        virtual void Byte32 ( byte32 & t ) override { update(t); }
+        virtual void Byte64 ( byte64 & t ) override { update(t); }
+        virtual void UByte32 ( ubyte32 & t ) override { update(t); }
+        virtual void UByte64 ( ubyte64 & t ) override { update(t); }
+        virtual void Short16 ( short16 & t ) override { update(t); }
+        virtual void Short32 ( short32 & t ) override { update(t); }
+        virtual void UShort16 ( ushort16 & t ) override { update(t); }
+        virtual void UShort32 ( ushort32 & t ) override { update(t); }
+        virtual void Half16 ( half16 & t ) override { update(t); }
+        virtual void Half32 ( half32 & t ) override { update(t); }
         virtual void VoidPtr ( void * & p ) override    { update(uint64_t(intptr_t(p))); }
         // WalkBlock
         virtual void WalkFunction ( Func * fn ) override { if ( fn && fn->PTR ) update(fn->PTR->mangledNameHash); }

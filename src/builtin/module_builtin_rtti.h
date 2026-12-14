@@ -21,7 +21,8 @@ DAS_BASE_BIND_ENUM(das::Type, Type,
     tUShort2,    tUShort3,    tUShort4,    tUShort8,
     tByte2,    tByte3,    tByte4,    tByte8,    tByte16,
     tUByte2,    tUByte3,    tUByte4,    tUByte8,    tUByte16,
-    tVFloat8,    tVFloat16,    tVInt8,    tVInt16,    tVUInt8,    tVUInt16
+    tVFloat8,    tVFloat16,    tVInt8,    tVInt16,    tVUInt8,    tVUInt16,
+    tByte32,    tByte64,    tUByte32,    tUByte64,    tShort16,    tShort32,    tUShort16,    tUShort32,    tHalf16,    tHalf32
 )
 
 DAS_BASE_BIND_ENUM(das::RefMatters,   RefMatters,   no, yes)

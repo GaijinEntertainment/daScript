@@ -1417,6 +1417,39 @@ def test_short2_conformance(t : T?) {
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
     }
+    t |> run("arithmetic") @(t : T?) {
+        let a = short2(1, 2)
+        let b = short2(2, 4)
+        t |> success(a + b == short2(3, 6), "add")
+        t |> success(b - a == short2(1, 2), "sub")
+        t |> success(a - b == short2(-1, -2), "sub below zero")
+        t |> success(a * b == short2(2, 8), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == short2(-1, -2), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = short2(32767, 32767)
+        let bottom = short2(-32768, -32768)
+        let one = short2(1, 1)
+        let two = short2(2, 2)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == short2(-2, -2), "max * 2 wraps")
+        t |> success(-one == short2(-1, -1), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = short2(-3, 107)
+        let o = ushort2(a)
+        t |> success(o == ushort2(65533u, 107u), "bits kept")
+        t |> success(short2(o) == a, "cast back")
+    }
     t |> run("shift right") @(t : T?) {
         let a = short2(-19, 26)
         t |> success(a >> 2 == short2(-5, 6), "arithmetic shift")
@@ -1550,6 +1583,39 @@ def test_short3_conformance(t : T?) {
         let a = short3(1, 2, 3)
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
+    }
+    t |> run("arithmetic") @(t : T?) {
+        let a = short3(1, 2, 3)
+        let b = short3(2, 4, 6)
+        t |> success(a + b == short3(3, 6, 9), "add")
+        t |> success(b - a == short3(1, 2, 3), "sub")
+        t |> success(a - b == short3(-1, -2, -3), "sub below zero")
+        t |> success(a * b == short3(2, 8, 18), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == short3(-1, -2, -3), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = short3(32767, 32767, 32767)
+        let bottom = short3(-32768, -32768, -32768)
+        let one = short3(1, 1, 1)
+        let two = short3(2, 2, 2)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == short3(-2, -2, -2), "max * 2 wraps")
+        t |> success(-one == short3(-1, -1, -1), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = short3(-3, 107, -13)
+        let o = ushort3(a)
+        t |> success(o == ushort3(65533u, 107u, 65523u), "bits kept")
+        t |> success(short3(o) == a, "cast back")
     }
     t |> run("shift right") @(t : T?) {
         let a = short3(-19, 26, -33)
@@ -1686,6 +1752,39 @@ def test_short4_conformance(t : T?) {
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
     }
+    t |> run("arithmetic") @(t : T?) {
+        let a = short4(1, 2, 3, 4)
+        let b = short4(2, 4, 6, 8)
+        t |> success(a + b == short4(3, 6, 9, 12), "add")
+        t |> success(b - a == short4(1, 2, 3, 4), "sub")
+        t |> success(a - b == short4(-1, -2, -3, -4), "sub below zero")
+        t |> success(a * b == short4(2, 8, 18, 32), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == short4(-1, -2, -3, -4), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = short4(32767, 32767, 32767, 32767)
+        let bottom = short4(-32768, -32768, -32768, -32768)
+        let one = short4(1, 1, 1, 1)
+        let two = short4(2, 2, 2, 2)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == short4(-2, -2, -2, -2), "max * 2 wraps")
+        t |> success(-one == short4(-1, -1, -1, -1), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = short4(-3, 107, -13, 121)
+        let o = ushort4(a)
+        t |> success(o == ushort4(65533u, 107u, 65523u, 121u), "bits kept")
+        t |> success(short4(o) == a, "cast back")
+    }
     t |> run("shift right") @(t : T?) {
         let a = short4(-19, 26, -33, 40)
         t |> success(a >> 2 == short4(-5, 6, -9, 10), "arithmetic shift")
@@ -1815,6 +1914,39 @@ def test_short8_conformance(t : T?) {
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
     }
+    t |> run("arithmetic") @(t : T?) {
+        let a = short8(1, 2, 3, 4, 5, 6, 7, 8)
+        let b = short8(2, 4, 6, 8, 10, 12, 14, 16)
+        t |> success(a + b == short8(3, 6, 9, 12, 15, 18, 21, 24), "add")
+        t |> success(b - a == short8(1, 2, 3, 4, 5, 6, 7, 8), "sub")
+        t |> success(a - b == short8(-1, -2, -3, -4, -5, -6, -7, -8), "sub below zero")
+        t |> success(a * b == short8(2, 8, 18, 32, 50, 72, 98, 128), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == short8(-1, -2, -3, -4, -5, -6, -7, -8), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = short8(32767, 32767, 32767, 32767, 32767, 32767, 32767, 32767)
+        let bottom = short8(-32768, -32768, -32768, -32768, -32768, -32768, -32768, -32768)
+        let one = short8(1, 1, 1, 1, 1, 1, 1, 1)
+        let two = short8(2, 2, 2, 2, 2, 2, 2, 2)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == short8(-2, -2, -2, -2, -2, -2, -2, -2), "max * 2 wraps")
+        t |> success(-one == short8(-1, -1, -1, -1, -1, -1, -1, -1), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = short8(-3, 107, -13, 121, -23, 135, -33, 149)
+        let o = ushort8(a)
+        t |> success(o == ushort8(65533u, 107u, 65523u, 121u, 65513u, 135u, 65503u, 149u), "bits kept")
+        t |> success(short8(o) == a, "cast back")
+    }
     t |> run("shift right") @(t : T?) {
         let a = short8(-19, 26, -33, 40, -47, 54, -61, 68)
         t |> success(a >> 2 == short8(-5, 6, -9, 10, -12, 13, -16, 17), "arithmetic shift")
@@ -1941,6 +2073,39 @@ def test_ushort2_conformance(t : T?) {
         let a = ushort2(1u, 2u)
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
+    }
+    t |> run("arithmetic") @(t : T?) {
+        let a = ushort2(1u, 2u)
+        let b = ushort2(2u, 4u)
+        t |> success(a + b == ushort2(3u, 6u), "add")
+        t |> success(b - a == ushort2(1u, 2u), "sub")
+        t |> success(a - b == ushort2(65535u, 65534u), "sub below zero")
+        t |> success(a * b == ushort2(2u, 8u), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == ushort2(65535u, 65534u), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = ushort2(65535u, 65535u)
+        let bottom = ushort2(0u, 0u)
+        let one = ushort2(1u, 1u)
+        let two = ushort2(2u, 2u)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == ushort2(65534u, 65534u), "max * 2 wraps")
+        t |> success(-one == ushort2(65535u, 65535u), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = ushort2(65533u, 107u)
+        let o = short2(a)
+        t |> success(o == short2(-3, 107), "bits kept")
+        t |> success(ushort2(o) == a, "cast back")
     }
     t |> run("shift right") @(t : T?) {
         let a = ushort2(200u, 203u)
@@ -2075,6 +2240,39 @@ def test_ushort3_conformance(t : T?) {
         let a = ushort3(1u, 2u, 3u)
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
+    }
+    t |> run("arithmetic") @(t : T?) {
+        let a = ushort3(1u, 2u, 3u)
+        let b = ushort3(2u, 4u, 6u)
+        t |> success(a + b == ushort3(3u, 6u, 9u), "add")
+        t |> success(b - a == ushort3(1u, 2u, 3u), "sub")
+        t |> success(a - b == ushort3(65535u, 65534u, 65533u), "sub below zero")
+        t |> success(a * b == ushort3(2u, 8u, 18u), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == ushort3(65535u, 65534u, 65533u), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = ushort3(65535u, 65535u, 65535u)
+        let bottom = ushort3(0u, 0u, 0u)
+        let one = ushort3(1u, 1u, 1u)
+        let two = ushort3(2u, 2u, 2u)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == ushort3(65534u, 65534u, 65534u), "max * 2 wraps")
+        t |> success(-one == ushort3(65535u, 65535u, 65535u), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = ushort3(65533u, 107u, 65523u)
+        let o = short3(a)
+        t |> success(o == short3(-3, 107, -13), "bits kept")
+        t |> success(ushort3(o) == a, "cast back")
     }
     t |> run("shift right") @(t : T?) {
         let a = ushort3(200u, 203u, 206u)
@@ -2211,6 +2409,39 @@ def test_ushort4_conformance(t : T?) {
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
     }
+    t |> run("arithmetic") @(t : T?) {
+        let a = ushort4(1u, 2u, 3u, 4u)
+        let b = ushort4(2u, 4u, 6u, 8u)
+        t |> success(a + b == ushort4(3u, 6u, 9u, 12u), "add")
+        t |> success(b - a == ushort4(1u, 2u, 3u, 4u), "sub")
+        t |> success(a - b == ushort4(65535u, 65534u, 65533u, 65532u), "sub below zero")
+        t |> success(a * b == ushort4(2u, 8u, 18u, 32u), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == ushort4(65535u, 65534u, 65533u, 65532u), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = ushort4(65535u, 65535u, 65535u, 65535u)
+        let bottom = ushort4(0u, 0u, 0u, 0u)
+        let one = ushort4(1u, 1u, 1u, 1u)
+        let two = ushort4(2u, 2u, 2u, 2u)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == ushort4(65534u, 65534u, 65534u, 65534u), "max * 2 wraps")
+        t |> success(-one == ushort4(65535u, 65535u, 65535u, 65535u), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = ushort4(65533u, 107u, 65523u, 121u)
+        let o = short4(a)
+        t |> success(o == short4(-3, 107, -13, 121), "bits kept")
+        t |> success(ushort4(o) == a, "cast back")
+    }
     t |> run("shift right") @(t : T?) {
         let a = ushort4(200u, 203u, 206u, 209u)
         t |> success(a >> 2 == ushort4(50u, 50u, 51u, 52u), "logical shift")
@@ -2340,6 +2571,39 @@ def test_ushort8_conformance(t : T?) {
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
     }
+    t |> run("arithmetic") @(t : T?) {
+        let a = ushort8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u)
+        let b = ushort8(2u, 4u, 6u, 8u, 10u, 12u, 14u, 16u)
+        t |> success(a + b == ushort8(3u, 6u, 9u, 12u, 15u, 18u, 21u, 24u), "add")
+        t |> success(b - a == ushort8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u), "sub")
+        t |> success(a - b == ushort8(65535u, 65534u, 65533u, 65532u, 65531u, 65530u, 65529u, 65528u), "sub below zero")
+        t |> success(a * b == ushort8(2u, 8u, 18u, 32u, 50u, 72u, 98u, 128u), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == ushort8(65535u, 65534u, 65533u, 65532u, 65531u, 65530u, 65529u, 65528u), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = ushort8(65535u, 65535u, 65535u, 65535u, 65535u, 65535u, 65535u, 65535u)
+        let bottom = ushort8(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u)
+        let one = ushort8(1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u)
+        let two = ushort8(2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == ushort8(65534u, 65534u, 65534u, 65534u, 65534u, 65534u, 65534u, 65534u), "max * 2 wraps")
+        t |> success(-one == ushort8(65535u, 65535u, 65535u, 65535u, 65535u, 65535u, 65535u, 65535u), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = ushort8(65533u, 107u, 65523u, 121u, 65513u, 135u, 65503u, 149u)
+        let o = short8(a)
+        t |> success(o == short8(-3, 107, -13, 121, -23, 135, -33, 149), "bits kept")
+        t |> success(ushort8(o) == a, "cast back")
+    }
     t |> run("shift right") @(t : T?) {
         let a = ushort8(200u, 203u, 206u, 209u, 212u, 215u, 218u, 221u)
         t |> success(a >> 2 == ushort8(50u, 50u, 51u, 52u, 53u, 53u, 54u, 55u), "logical shift")
@@ -2466,6 +2730,39 @@ def test_byte2_conformance(t : T?) {
         let a = byte2(1, 2)
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
+    }
+    t |> run("arithmetic") @(t : T?) {
+        let a = byte2(1, 2)
+        let b = byte2(2, 4)
+        t |> success(a + b == byte2(3, 6), "add")
+        t |> success(b - a == byte2(1, 2), "sub")
+        t |> success(a - b == byte2(-1, -2), "sub below zero")
+        t |> success(a * b == byte2(2, 8), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == byte2(-1, -2), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = byte2(127, 127)
+        let bottom = byte2(-128, -128)
+        let one = byte2(1, 1)
+        let two = byte2(2, 2)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == byte2(-2, -2), "max * 2 wraps")
+        t |> success(-one == byte2(-1, -1), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = byte2(-3, 107)
+        let o = ubyte2(a)
+        t |> success(o == ubyte2(253u, 107u), "bits kept")
+        t |> success(byte2(o) == a, "cast back")
     }
     t |> run("shift right") @(t : T?) {
         let a = byte2(-19, 26)
@@ -2600,6 +2897,39 @@ def test_byte3_conformance(t : T?) {
         let a = byte3(1, 2, 3)
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
+    }
+    t |> run("arithmetic") @(t : T?) {
+        let a = byte3(1, 2, 3)
+        let b = byte3(2, 4, 6)
+        t |> success(a + b == byte3(3, 6, 9), "add")
+        t |> success(b - a == byte3(1, 2, 3), "sub")
+        t |> success(a - b == byte3(-1, -2, -3), "sub below zero")
+        t |> success(a * b == byte3(2, 8, 18), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == byte3(-1, -2, -3), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = byte3(127, 127, 127)
+        let bottom = byte3(-128, -128, -128)
+        let one = byte3(1, 1, 1)
+        let two = byte3(2, 2, 2)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == byte3(-2, -2, -2), "max * 2 wraps")
+        t |> success(-one == byte3(-1, -1, -1), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = byte3(-3, 107, -13)
+        let o = ubyte3(a)
+        t |> success(o == ubyte3(253u, 107u, 243u), "bits kept")
+        t |> success(byte3(o) == a, "cast back")
     }
     t |> run("shift right") @(t : T?) {
         let a = byte3(-19, 26, -33)
@@ -2736,6 +3066,39 @@ def test_byte4_conformance(t : T?) {
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
     }
+    t |> run("arithmetic") @(t : T?) {
+        let a = byte4(1, 2, 3, 4)
+        let b = byte4(2, 4, 6, 8)
+        t |> success(a + b == byte4(3, 6, 9, 12), "add")
+        t |> success(b - a == byte4(1, 2, 3, 4), "sub")
+        t |> success(a - b == byte4(-1, -2, -3, -4), "sub below zero")
+        t |> success(a * b == byte4(2, 8, 18, 32), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == byte4(-1, -2, -3, -4), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = byte4(127, 127, 127, 127)
+        let bottom = byte4(-128, -128, -128, -128)
+        let one = byte4(1, 1, 1, 1)
+        let two = byte4(2, 2, 2, 2)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == byte4(-2, -2, -2, -2), "max * 2 wraps")
+        t |> success(-one == byte4(-1, -1, -1, -1), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = byte4(-3, 107, -13, 121)
+        let o = ubyte4(a)
+        t |> success(o == ubyte4(253u, 107u, 243u, 121u), "bits kept")
+        t |> success(byte4(o) == a, "cast back")
+    }
     t |> run("shift right") @(t : T?) {
         let a = byte4(-19, 26, -33, 40)
         t |> success(a >> 2 == byte4(-5, 6, -9, 10), "arithmetic shift")
@@ -2864,6 +3227,39 @@ def test_byte8_conformance(t : T?) {
         let a = byte8(1, 2, 3, 4, 5, 6, 7, 8)
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
+    }
+    t |> run("arithmetic") @(t : T?) {
+        let a = byte8(1, 2, 3, 4, 5, 6, 7, 8)
+        let b = byte8(2, 4, 6, 8, 10, 12, 14, 16)
+        t |> success(a + b == byte8(3, 6, 9, 12, 15, 18, 21, 24), "add")
+        t |> success(b - a == byte8(1, 2, 3, 4, 5, 6, 7, 8), "sub")
+        t |> success(a - b == byte8(-1, -2, -3, -4, -5, -6, -7, -8), "sub below zero")
+        t |> success(a * b == byte8(2, 8, 18, 32, 50, 72, 98, -128), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == byte8(-1, -2, -3, -4, -5, -6, -7, -8), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = byte8(127, 127, 127, 127, 127, 127, 127, 127)
+        let bottom = byte8(-128, -128, -128, -128, -128, -128, -128, -128)
+        let one = byte8(1, 1, 1, 1, 1, 1, 1, 1)
+        let two = byte8(2, 2, 2, 2, 2, 2, 2, 2)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == byte8(-2, -2, -2, -2, -2, -2, -2, -2), "max * 2 wraps")
+        t |> success(-one == byte8(-1, -1, -1, -1, -1, -1, -1, -1), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = byte8(-3, 107, -13, 121, -23, -121, -33, -107)
+        let o = ubyte8(a)
+        t |> success(o == ubyte8(253u, 107u, 243u, 121u, 233u, 135u, 223u, 149u), "bits kept")
+        t |> success(byte8(o) == a, "cast back")
     }
     t |> run("shift right") @(t : T?) {
         let a = byte8(-19, 26, -33, 40, -47, 54, -61, 68)
@@ -3002,6 +3398,39 @@ def test_byte16_conformance(t : T?) {
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
     }
+    t |> run("arithmetic") @(t : T?) {
+        let a = byte16(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
+        let b = byte16(2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32)
+        t |> success(a + b == byte16(3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45, 48), "add")
+        t |> success(b - a == byte16(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16), "sub")
+        t |> success(a - b == byte16(-1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14, -15, -16), "sub below zero")
+        t |> success(a * b == byte16(2, 8, 18, 32, 50, 72, 98, -128, -94, -56, -14, 32, 82, -120, -62, 0), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == byte16(-1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14, -15, -16), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = byte16(127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127)
+        let bottom = byte16(-128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128)
+        let one = byte16(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1)
+        let two = byte16(2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == byte16(-2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2), "max * 2 wraps")
+        t |> success(-one == byte16(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = byte16(-3, 107, -13, 121, -23, -121, -33, -107, -43, -93, -53, -79, -63, -65, -73, -51)
+        let o = ubyte16(a)
+        t |> success(o == ubyte16(253u, 107u, 243u, 121u, 233u, 135u, 223u, 149u, 213u, 163u, 203u, 177u, 193u, 191u, 183u, 205u), "bits kept")
+        t |> success(byte16(o) == a, "cast back")
+    }
     t |> run("shift right") @(t : T?) {
         let a = byte16(-19, 26, -33, 40, -47, 54, -61, 68, -75, 82, -89, 96, -103, 110, -117, 124)
         t |> success(a >> 2 == byte16(-5, 6, -9, 10, -12, 13, -16, 17, -19, 20, -23, 24, -26, 27, -30, 31), "arithmetic shift")
@@ -3125,6 +3554,39 @@ def test_ubyte2_conformance(t : T?) {
         let a = ubyte2(1u, 2u)
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
+    }
+    t |> run("arithmetic") @(t : T?) {
+        let a = ubyte2(1u, 2u)
+        let b = ubyte2(2u, 4u)
+        t |> success(a + b == ubyte2(3u, 6u), "add")
+        t |> success(b - a == ubyte2(1u, 2u), "sub")
+        t |> success(a - b == ubyte2(255u, 254u), "sub below zero")
+        t |> success(a * b == ubyte2(2u, 8u), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == ubyte2(255u, 254u), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = ubyte2(255u, 255u)
+        let bottom = ubyte2(0u, 0u)
+        let one = ubyte2(1u, 1u)
+        let two = ubyte2(2u, 2u)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == ubyte2(254u, 254u), "max * 2 wraps")
+        t |> success(-one == ubyte2(255u, 255u), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = ubyte2(253u, 107u)
+        let o = byte2(a)
+        t |> success(o == byte2(-3, 107), "bits kept")
+        t |> success(ubyte2(o) == a, "cast back")
     }
     t |> run("shift right") @(t : T?) {
         let a = ubyte2(200u, 203u)
@@ -3259,6 +3721,39 @@ def test_ubyte3_conformance(t : T?) {
         let a = ubyte3(1u, 2u, 3u)
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
+    }
+    t |> run("arithmetic") @(t : T?) {
+        let a = ubyte3(1u, 2u, 3u)
+        let b = ubyte3(2u, 4u, 6u)
+        t |> success(a + b == ubyte3(3u, 6u, 9u), "add")
+        t |> success(b - a == ubyte3(1u, 2u, 3u), "sub")
+        t |> success(a - b == ubyte3(255u, 254u, 253u), "sub below zero")
+        t |> success(a * b == ubyte3(2u, 8u, 18u), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == ubyte3(255u, 254u, 253u), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = ubyte3(255u, 255u, 255u)
+        let bottom = ubyte3(0u, 0u, 0u)
+        let one = ubyte3(1u, 1u, 1u)
+        let two = ubyte3(2u, 2u, 2u)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == ubyte3(254u, 254u, 254u), "max * 2 wraps")
+        t |> success(-one == ubyte3(255u, 255u, 255u), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = ubyte3(253u, 107u, 243u)
+        let o = byte3(a)
+        t |> success(o == byte3(-3, 107, -13), "bits kept")
+        t |> success(ubyte3(o) == a, "cast back")
     }
     t |> run("shift right") @(t : T?) {
         let a = ubyte3(200u, 203u, 206u)
@@ -3395,6 +3890,39 @@ def test_ubyte4_conformance(t : T?) {
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
     }
+    t |> run("arithmetic") @(t : T?) {
+        let a = ubyte4(1u, 2u, 3u, 4u)
+        let b = ubyte4(2u, 4u, 6u, 8u)
+        t |> success(a + b == ubyte4(3u, 6u, 9u, 12u), "add")
+        t |> success(b - a == ubyte4(1u, 2u, 3u, 4u), "sub")
+        t |> success(a - b == ubyte4(255u, 254u, 253u, 252u), "sub below zero")
+        t |> success(a * b == ubyte4(2u, 8u, 18u, 32u), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == ubyte4(255u, 254u, 253u, 252u), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = ubyte4(255u, 255u, 255u, 255u)
+        let bottom = ubyte4(0u, 0u, 0u, 0u)
+        let one = ubyte4(1u, 1u, 1u, 1u)
+        let two = ubyte4(2u, 2u, 2u, 2u)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == ubyte4(254u, 254u, 254u, 254u), "max * 2 wraps")
+        t |> success(-one == ubyte4(255u, 255u, 255u, 255u), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = ubyte4(253u, 107u, 243u, 121u)
+        let o = byte4(a)
+        t |> success(o == byte4(-3, 107, -13, 121), "bits kept")
+        t |> success(ubyte4(o) == a, "cast back")
+    }
     t |> run("shift right") @(t : T?) {
         let a = ubyte4(200u, 203u, 206u, 209u)
         t |> success(a >> 2 == ubyte4(50u, 50u, 51u, 52u), "logical shift")
@@ -3523,6 +4051,39 @@ def test_ubyte8_conformance(t : T?) {
         let a = ubyte8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u)
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
+    }
+    t |> run("arithmetic") @(t : T?) {
+        let a = ubyte8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u)
+        let b = ubyte8(2u, 4u, 6u, 8u, 10u, 12u, 14u, 16u)
+        t |> success(a + b == ubyte8(3u, 6u, 9u, 12u, 15u, 18u, 21u, 24u), "add")
+        t |> success(b - a == ubyte8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u), "sub")
+        t |> success(a - b == ubyte8(255u, 254u, 253u, 252u, 251u, 250u, 249u, 248u), "sub below zero")
+        t |> success(a * b == ubyte8(2u, 8u, 18u, 32u, 50u, 72u, 98u, 128u), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == ubyte8(255u, 254u, 253u, 252u, 251u, 250u, 249u, 248u), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = ubyte8(255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u)
+        let bottom = ubyte8(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u)
+        let one = ubyte8(1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u)
+        let two = ubyte8(2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == ubyte8(254u, 254u, 254u, 254u, 254u, 254u, 254u, 254u), "max * 2 wraps")
+        t |> success(-one == ubyte8(255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = ubyte8(253u, 107u, 243u, 121u, 233u, 135u, 223u, 149u)
+        let o = byte8(a)
+        t |> success(o == byte8(-3, 107, -13, 121, -23, -121, -33, -107), "bits kept")
+        t |> success(ubyte8(o) == a, "cast back")
     }
     t |> run("shift right") @(t : T?) {
         let a = ubyte8(200u, 203u, 206u, 209u, 212u, 215u, 218u, 221u)
@@ -3660,6 +4221,39 @@ def test_ubyte16_conformance(t : T?) {
         let a = ubyte16(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u)
         let s = "{a}"
         t |> success(!empty(s), "interpolates")
+    }
+    t |> run("arithmetic") @(t : T?) {
+        let a = ubyte16(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u)
+        let b = ubyte16(2u, 4u, 6u, 8u, 10u, 12u, 14u, 16u, 18u, 20u, 22u, 24u, 26u, 28u, 30u, 32u)
+        t |> success(a + b == ubyte16(3u, 6u, 9u, 12u, 15u, 18u, 21u, 24u, 27u, 30u, 33u, 36u, 39u, 42u, 45u, 48u), "add")
+        t |> success(b - a == ubyte16(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u), "sub")
+        t |> success(a - b == ubyte16(255u, 254u, 253u, 252u, 251u, 250u, 249u, 248u, 247u, 246u, 245u, 244u, 243u, 242u, 241u, 240u), "sub below zero")
+        t |> success(a * b == ubyte16(2u, 8u, 18u, 32u, 50u, 72u, 98u, 128u, 162u, 200u, 242u, 32u, 82u, 136u, 194u, 0u), "mul")
+        var c = a
+        c += b
+        t |> success(c == a + b, "add assign")
+        c -= b
+        t |> success(c == a, "sub assign")
+        c *= b
+        t |> success(c == a * b, "mul assign")
+        t |> success(-a == ubyte16(255u, 254u, 253u, 252u, 251u, 250u, 249u, 248u, 247u, 246u, 245u, 244u, 243u, 242u, 241u, 240u), "unary minus")
+    }
+    t |> run("arithmetic wraps at the lane edges") @(t : T?) {
+        let top = ubyte16(255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u)
+        let bottom = ubyte16(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u)
+        let one = ubyte16(1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u)
+        let two = ubyte16(2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u)
+        t |> success(top + one == bottom, "max + 1 is min")
+        t |> success(bottom - one == top, "min - 1 is max")
+        t |> success(top * two == ubyte16(254u, 254u, 254u, 254u, 254u, 254u, 254u, 254u, 254u, 254u, 254u, 254u, 254u, 254u, 254u, 254u), "max * 2 wraps")
+        t |> success(-one == ubyte16(255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u), "negate one")
+        t |> success(-bottom == bottom, "negate min")
+    }
+    t |> run("same-width sign cast") @(t : T?) {
+        let a = ubyte16(253u, 107u, 243u, 121u, 233u, 135u, 223u, 149u, 213u, 163u, 203u, 177u, 193u, 191u, 183u, 205u)
+        let o = byte16(a)
+        t |> success(o == byte16(-3, 107, -13, 121, -23, -121, -33, -107, -43, -93, -53, -79, -63, -65, -73, -51), "bits kept")
+        t |> success(ubyte16(o) == a, "cast back")
     }
     t |> run("shift right") @(t : T?) {
         let a = ubyte16(200u, 203u, 206u, 209u, 212u, 215u, 218u, 221u, 224u, 227u, 230u, 233u, 236u, 239u, 242u, 245u)

@@ -6,7 +6,8 @@ which builtins over a wide vector are such functions.
 
 ## Wide values in a C++ function {#wide-externs}
 
-A bound C++ function takes `vfloat8` .. `vuint16` by value and returns one by value. A
+A bound C++ function takes any of the sixteen wide types (`vfloat8` .. `vuint16`, `byte32` ..
+`half32`) by value and returns one by value. A
 `const T &` or `T &` argument is a pointer, as for a struct.
 
 In the interpreter the interop templates (`interop.h`) read an argument node, not a slot, so a
@@ -25,8 +26,8 @@ a pointer in its first argument. How the emitter builds that call is
 `modules/dasLLVM/ARCHITECTURE_WIDE_VECTORS.md#wide-jit-builtins` (repo root). AOT code calls
 the C++ function by name with the values.
 
-The operators `+ - * /`, unary minus, `==`, `!=` and the two lane constructors are interpreter
-nodes (`ARCHITECTURE_WIDE_VECTORS.md#wide-operations`). Every other builtin over a wide vector
+The operators `+ - * /`, unary minus, `==`, `!=` and the two lane constructors of the six
+32-bit-lane types are interpreter nodes (`ARCHITECTURE_WIDE_VECTORS.md#wide-operations`). Every other builtin over a wide vector
 is one C++ template, bound once per wide type:
 
 - **Lane-by-lane math** (`aot_builtin_math.h`) runs the 4-lane function on each 16-byte
@@ -47,7 +48,9 @@ is one C++ template, bound once per wide type:
   lane types is `wide_map1` over `quarter_int_to_float` and its three siblings, which the
   4-lane interpreter nodes call too.
 - **Bit operators** `& | ^ << >>` and their compound forms are the `das_sv_*` templates the
-  small-lane vectors use.
+  small-lane vectors use. The ten small-lane wide types' `+ - *`, unary minus and compound
+  forms are `das_sv_*` templates too, as are the lane compares (`das_vcmp`) and `select`
+  (`das_vselect`) of every wide type.
 
 Two forms are das code over those: a per-lane list of scalars of mixed types is a generic in
 `daslib/builtin.das` that casts each scalar and calls the lane constructor, as `float4` does,

@@ -138,6 +138,24 @@ def test_never_fast_math_implies_never_inline(t : T?) {
     }
 }
 
+[test(description = "[hint(no_auto_vectors)] gives the function's implementation the noimplicitfloat attribute and its loop stays scalar, while the same loop unhinted carries neither and vectorizes", timeout = 1200)]
+def test_no_auto_vectors_hint(t : T?) {
+    let out = jit_dump(t, "modules/dasLLVM/tests/_no_auto_vectors_root.das", [])
+    t |> success(find(out, "ADDS 6 6") >= 0, "both loops add: {tail(out)}")
+    let lines <- split(out, "\n")
+    let hinted = "`scalar_add 1`Lt`i`Gt`? C1`Lt`Ci`Gt`? Ci implementation"
+    let plain = "`vector_add 1`Lt`i`Gt`? C1`Lt`Ci`Gt`? Ci implementation"
+    t |> success(find(attr_group_of(lines, hinted), "noimplicitfloat") >= 0,
+        "the hinted function carries noimplicitfloat: {attr_group_of(lines, hinted)}")
+    let plain_attrs = attr_group_of(lines, plain)
+    t |> success(!empty(plain_attrs), "the dump carries vector_add: {tail(out)}")
+    t |> equal(-1, find(plain_attrs, "noimplicitfloat"),
+        "the unhinted function does not: {plain_attrs}")
+    t |> equal(-1, find(function_ir(out, hinted), "x i32>"), "the hinted loop is scalar")
+    t |> success(find(function_ir(out, plain), "x i32>") >= 0,
+        "the unhinted loop vectorizes, at the target's width")
+}
+
 let VEC3_LDU_ROOT = "modules/dasLLVM/tests/_vec3_ldu_root.das"
 
 [test(description = "under [hint(vec3_ldu)] a float3 read from an array leaves the emitter as one four-lane load and an x86-avx2 compile keeps it, and without the hint no four-lane load is emitted", timeout = 1200)]

@@ -11891,7 +11891,15 @@
     "named": false
   },
   {
+    "type": "byte32",
+    "named": false
+  },
+  {
     "type": "byte4",
+    "named": false
+  },
+  {
+    "type": "byte64",
     "named": false
   },
   {
@@ -12052,11 +12060,19 @@
     "named": false
   },
   {
+    "type": "half16",
+    "named": false
+  },
+  {
     "type": "half2",
     "named": false
   },
   {
     "type": "half3",
+    "named": false
+  },
+  {
+    "type": "half32",
     "named": false
   },
   {
@@ -12218,11 +12234,19 @@
     "named": false
   },
   {
+    "type": "short16",
+    "named": false
+  },
+  {
     "type": "short2",
     "named": false
   },
   {
     "type": "short3",
+    "named": false
+  },
+  {
+    "type": "short32",
     "named": false
   },
   {
@@ -12306,7 +12330,15 @@
     "named": false
   },
   {
+    "type": "ubyte32",
+    "named": false
+  },
+  {
     "type": "ubyte4",
+    "named": false
+  },
+  {
+    "type": "ubyte64",
     "named": false
   },
   {
@@ -12362,11 +12394,19 @@
     "named": false
   },
   {
+    "type": "ushort16",
+    "named": false
+  },
+  {
     "type": "ushort2",
     "named": false
   },
   {
     "type": "ushort3",
+    "named": false
+  },
+  {
+    "type": "ushort32",
     "named": false
   },
   {

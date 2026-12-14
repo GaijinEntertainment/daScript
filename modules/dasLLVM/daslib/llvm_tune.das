@@ -1815,6 +1815,131 @@ def private build_perm_row(args : AnnotationArgumentList) : TunePerm {
     return <- row
 }
 
+[arch(at = "../ARCHITECTURE_TUNE_TEMPLATES.md#tune-template-stamp")]
+def private tune_body_key(args : AnnotationArgumentList) : string {
+    let tv = find_arg(args, "src")
+    if (tv is tString) {
+        let bv = find_arg(args, "bind")
+        return bv is tString ? "{tv as tString} {bv as tString}" : (tv as tString)
+    }
+    let gv = find_arg(args, "gen")
+    return gv is tString ? (gv as tString) : ""
+}
+
+//! the `def template` function `key` names, null for a generator's
+//! key
+def private find_tune_template(key : string) : FunctionPtr {
+    let name_end = find(key, " ")
+    let name = name_end < 0 ? key : slice(key, 0, name_end)
+    var found = compiling_module() |> find_unique_function(name, true)
+    if (found == null) {
+        program_for_each_module(compiling_program()) $(mod) {
+            if (found == null) {
+                found = find_unique_function(mod, name, true)
+            }
+        }
+    }
+    return found != null && found.moreFlags.isTemplate ? found : default<FunctionPtr>
+}
+
+def private tune_missing_template_name(args : AnnotationArgumentList) : string {
+    let tv = find_arg(args, "src")
+    return tv is tString && find_tune_template(tv as tString) == null ? (tv as tString) : ""
+}
+
+//! the value `bind` (`name=value;name=value`, the tail of a template
+//! key) gives `name`, empty where it names none
+def private tune_bind_value(bind, name : string) : string {
+    for (pair in split(bind, ";")) {
+        let eq = find(pair, "=")
+        return slice(pair, eq + 1) if (eq > 0 && slice(pair, 0, eq) == name)
+    }
+    return ""
+}
+
+//! why `tmpl` cannot stand for `fn`, empty when it can
+[arch(at = "../ARCHITECTURE_TUNE_TEMPLATES.md#tune-template-stamp")]
+def private tune_template_mismatch(fn, tmpl : FunctionPtr) : string {
+    let own = length(fn.arguments)
+    return "takes fewer parameters than {fn.name}" if (length(tmpl.arguments) < own)
+    for (i in range(own)) {
+        if (tmpl.arguments[i].name != fn.arguments[i].name) {
+            return ("names parameter {i} `{tmpl.arguments[i].name}`, "
+                + "{fn.name} names it `{fn.arguments[i].name}`")
+        }
+    }
+    for (i in range(own, length(tmpl.arguments))) {
+        if (tmpl.arguments[i].init == null) {
+            return "gives its perm parameter `{tmpl.arguments[i].name}` no default"
+        }
+    }
+    return ""
+}
+
+//! the first name `bind` sets that is no perm parameter of `tmpl`
+//! (one past `fn`'s), empty when every name is one
+def private tune_unknown_bind(fn, tmpl : FunctionPtr; bind : string) : string {
+    for (pair in split(bind, ";")) {
+        continue if (empty(pair))
+        let eq = find(pair, "=")
+        let name = eq > 0 ? slice(pair, 0, eq) : pair
+        var known = false
+        for (i in range(length(fn.arguments), length(tmpl.arguments))) {
+            known ||= tmpl.arguments[i].name == name
+        }
+        return name if (!known)
+    }
+    return ""
+}
+
+//! the error of a template `key` names that cannot stand for `fn`,
+//! empty for a generator's key
+def private tune_template_error(fn : FunctionPtr; key : string) : string {
+    var tmpl = find_tune_template(key)
+    return "" if (tmpl == null)
+    let why = tune_template_mismatch(fn, tmpl)
+    return "[tune] template {key} {why}" if (!empty(why))
+    let bind_at = find(key, " ")
+    let unknown = bind_at < 0 ? "" : tune_unknown_bind(fn, tmpl, slice(key, bind_at + 1))
+    return empty(unknown) ? "" : ("[tune] template {tmpl.name} has no perm parameter `{unknown}` "
+        + "for bind \"{slice(key, bind_at + 1)}\" on {fn.name} to set")
+}
+
+[arch(at = "../ARCHITECTURE_TUNE_TEMPLATES.md#tune-template-stamp")]
+def private tune_template_body(fn, tmpl : FunctionPtr; perm : TunePerm;
+                               key : string) : ExpressionPtr {
+    var body = clone_expression(tmpl.body)
+    let bind_at = find(key, " ")
+    let bind = bind_at < 0 ? "" : slice(key, bind_at + 1)
+    return apply_template(fn.at, body) $(var perm_values) {
+        for (i in range(length(fn.arguments), length(tmpl.arguments))) {
+            assume param = tmpl.arguments[i]
+            var value = clone_expression(param.init)
+            let bound = tune_bind_value(bind, "{param.name}")
+            if (!empty(bound)) {
+                if (value is ExprField) {
+                    (value as ExprField).name := bound
+                } else {
+                    value = qmacro($v(bound))
+                }
+            }
+            for (a in perm.args) {
+                continue if (a.argname != param.name)
+                if (a.argvalue is tInt) {
+                    value = qmacro($v(a.argvalue as tInt))
+                } elif (a.argvalue is tBool) {
+                    value = qmacro($v(a.argvalue as tBool))
+                } elif (a.argvalue is tFloat) {
+                    value = qmacro($v(a.argvalue as tFloat))
+                } elif (a.argvalue is tString) {
+                    value = qmacro($v(a.argvalue as tString))
+                }
+            }
+            perm_values |> replaceVariable("{param.name}", value)
+        }
+    }
+}
+
 // one companion row: a sibling function stamped with the same perm as the tuned function
 struct private TuneCompanion {
     fnname : string
@@ -1889,6 +2014,7 @@ def private take_perms(func : FunctionPtr; var errors : das_string) : array<Tune
     // The appended declaration's own apply does not run for macro-added annotations, so force
     // the side effects here — without userScenario the front end const-folds constant-arg calls
     // before they reach the JIT. tune_suffix/tune_from ride along as the stamped-truth record.
+[arch(at = "../ARCHITECTURE_TUNE_TEMPLATES.md#tune-template-stamp")]
 def private stamp_llvm_code(var fn : FunctionPtr; genKey : string; perm : TunePerm;
                             from, source : string; klass : CpuClass = CpuClass.none) {
     var aargs : array<tuple<argname : string; argvalue : RttiValue>>
@@ -1905,20 +2031,39 @@ def private stamp_llvm_code(var fn : FunctionPtr; genKey : string; perm : TunePe
         aargs |> push((argname = "tune_class",
             argvalue = RttiValue(tString = cpu_class_name(klass))))
     }
+    var tmpl = find_tune_template(genKey)
+    if (tmpl != null) {
+        if (!compiling_program().policies.jit_enabled) {
+            delete aargs
+            return
+        }
+        aargs |> push((argname = "tune_template", argvalue = RttiValue(tBool = true)))
+        fn.body = tune_template_body(fn, tmpl, perm, genKey)
+    }
     fn |> append_annotation("tune", "llvm_code", aargs)
     fn.sideEffectFlags.userScenario = true
     delete aargs
 }
 
+[arch(at = "../ARCHITECTURE_TUNE_TEMPLATES.md#tune-template-stamp")]
+def private stamp_grid_row(var clone : FunctionPtr; key : string; perm : TunePerm;
+                           view : TuneView) {
+    if (find_tune_template(key) == null || perm_requires_ok(perm, view)) {
+        stamp_llvm_code(clone, key, perm, "", "grid")
+    }
+}
+
     // tune/test modes: a `<base>__<suffix>` clone a perm, companions
     // too, and `<base>_variants()`; bases keep reference bodies (oracle
     // rows); `tune_carry_annotations` copies a clone's allow-list.
-def private stamp_grid(var func : FunctionPtr; genKey : string; perms : array<TunePerm>; comps : array<TuneCompanion>; var errors : das_string) : bool {
+def private stamp_grid(var func : FunctionPtr; genKey : string; perms : array<TunePerm>;
+                       comps : array<TuneCompanion>;
+                       view : TuneView; var errors : das_string) : bool {
     var mod = compiling_module()
     for (p in perms) {
         var fclone = clone_function(func)
         fclone.name := "{func.name}__{p.suffix}"
-        stamp_llvm_code(fclone, genKey, p, "", "grid")
+        stamp_grid_row(fclone, genKey, p, view)
         fclone.flags.generated = true
         if (!(mod |> add_function(fclone))) {
             errors := "[tune] on {func.name}: failed to add variant {fclone.name}"
@@ -1932,7 +2077,7 @@ def private stamp_grid(var func : FunctionPtr; genKey : string; perms : array<Tu
         for (p in perms) {
             var cclone = clone_function(c.fn)
             cclone.name := "{c.fnname}__{p.suffix}"
-            stamp_llvm_code(cclone, c.genkey, p, "", "grid")
+            stamp_grid_row(cclone, c.genkey, p, view)
             cclone.flags.generated = true
             if (!(mod |> add_function(cclone))) {
                 errors := "[tune] on {func.name}: failed to add companion variant {cclone.name}"
@@ -2298,10 +2443,16 @@ def tune_companion_apply(var func : FunctionPtr; var _group : ModuleGroup;
     var row : TuneCompanion
     let fv = find_arg(args, "fn")
     if (fv is tString) { row.fnname = fv as tString }
-    let gv = find_arg(args, "gen")
-    if (gv is tString) { row.genkey = gv as tString }
+    row.genkey = tune_body_key(args)
+    let lost = tune_missing_template_name(args)
+    if (!empty(lost)) {
+        errors := ("[tune_companion] on {func.name}: no `def template` function named '{lost}'"
+            + " - declare it before the tuned function")
+        return false
+    }
     if (empty(row.fnname) || empty(row.genkey)) {
-        errors := "[tune_companion] on {func.name}: fn=\"<function>\" and gen=\"<generator key>\" are both required"
+        errors := ("[tune_companion] on {func.name}: fn=\"<function>\" and one of "
+            + "gen=\"<generator key>\", src=\"<def template>\" are required")
         return false
     }
     g_companion_rows[perm_key(func)] |> emplace(row)
@@ -2314,17 +2465,30 @@ def tune_companion_apply(var func : FunctionPtr; var _group : ModuleGroup;
 def tune_apply(var func : FunctionPtr; var _group : ModuleGroup; // nolint:STYLE037,STYLE038 — the [tune] resolution ladder: manifest/fallback/reference arms in precedence order
                args : AnnotationArgumentList; var errors : das_string) : bool {
     var inscope view <- tune_view(tune_process_target())
-    let gv = find_arg(args, "gen")
-    if (!(gv is tString) || empty(gv as tString)) {
-        errors := "[tune] on {func.name}: gen=\"<[llvm_code] generator key>\" is required"
+    let genKey = tune_body_key(args)
+    if (empty(genKey)) {
+        errors := ("[tune] on {func.name}: gen=\"<[llvm_code] generator key>\" or "
+            + "src=\"<def template>\" is required")
         return false
     }
-    let genKey = gv as tString
+    let lost = tune_missing_template_name(args)
+    if (!empty(lost)) {
+        errors := ("[tune] on {func.name}: no `def template` function named '{lost}'"
+            + " - declare it before the tuned function")
+        return false
+    }
     var perms <- take_perms(func, errors)
     if (empty(errors) && empty(perms)) {
         errors := "[tune] on {func.name}: no [tune_perm(...)] rows - list them BEFORE tune(...) in the same annotation bracket"
     }
     var comps <- take_companions(func, errors)
+    if (empty(errors)) {
+        errors := tune_template_error(func, genKey)
+        for (c in comps) {
+            break if (!empty(errors))
+            errors := tune_template_error(c.fn, c.genkey)
+        }
+    }
     if (!empty(errors)) {
         delete perms
         delete comps
@@ -2360,7 +2524,7 @@ def tune_apply(var func : FunctionPtr; var _group : ModuleGroup; // nolint:STYLE
         }
         let ctail = empty(comps) ? "" : " (+{length(comps)} companions each)"
         print("llvm_tune: [tune] {func.name}: stamping {length(rows)} permutations{ctail}\n")
-        let ok = stamp_grid(func, genKey, rows, comps, errors)
+        let ok = stamp_grid(func, genKey, rows, comps, view, errors)
         delete rows
         delete comps
         return ok

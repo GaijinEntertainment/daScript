@@ -42,33 +42,60 @@ the element size) and pass by value like other PODs. The fp16 family has closed 
 ``a * b + c`` on ``half4`` yields ``half4``, computed by promoting each lane to ``float``,
 computing, and rounding back — correctly rounded per operation, bit-identical to native fp16
 hardware. Division follows IEEE (``1h / 0h`` is ``inf``; ``NaN != NaN``). ``float16`` literals
-use the ``h`` suffix: ``1.5h``. The integer families carry storage, converts, and the integer
-bit surface — but no arithmetic (``byte4 + byte4`` is a compile error): widen with the wider
-ctor of matching signedness (``int4(b4)`` sign-extends, ``short8(b8)``; unsigned lanes widen
-unsigned, ``uint4(us4)`` — there is no cross-signed form such as ``int4(us4)``), narrow with
-the ctor (C truncation, ``short4(i4)``) or the saturating ``_sat`` forms (``short4_sat(i4)``,
-``byte8_sat(s8)``, clamping to the target range). The bit surface matches the 32-bit vector families:
-``<< >> & | ^`` and their compound assigns. Shifts take a scalar ``int`` count masked to the
-lane width (``b16 >> 9`` equals ``b16 >> 1``); signed lanes shift right arithmetically,
-unsigned logically; ``<<`` wraps each lane — ``shuffle(lut, nib >> 4)`` is the nibble-unpack
-shape. The fp16 family converts to and from float per arity (``half4(f4)`` rounds each lane,
-``float4(h4)`` is exact) plus ``half8_lo`` / ``half8_hi``, which unpack a ``half8`` into
-``float4`` halves, and the two-argument compose ``half8(f4lo, f4hi)``, whose operands are both
-``float4`` — there is no ``half8(half4, half4)`` form.
+use the ``h`` suffix: ``1.5h``. The fp16 family converts to and from float per arity
+(``half4(f4)`` rounds each lane, ``float4(h4)`` is exact) plus ``half8_lo`` / ``half8_hi``,
+which unpack a ``half8`` into ``float4`` halves, and the two-argument compose
+``half8(f4lo, f4hi)``, whose operands are both ``float4`` — there is no
+``half8(half4, half4)`` form.
 
-The other exception to storage-only is the 16-lane 8-bit forms, which carry exact integer
-dot-product intrinsics — the hardware dot4 class (NEON ``sdot``/``usdot``, AVX-VNNI
-``vpdpbusd``): ``idot4(a, b)`` dots ``byte16`` operands in groups of four lanes into ``int4``,
-``idot4(acc, a, b)`` accumulates, and ``idot(a, b)`` reduces all 16 lanes to one ``int``. The
-first operand may instead be ``ubyte16`` (lanes zero-extended, the quantized-kernel shape); the
-result is always signed and exact — no lane sum can overflow ``int``. ``shuffle(lut, idx)``
-selects bytes from a 16-entry table (``lut[idx & 15]`` per lane, the ``tbl``/``pshufb``
-semantic); ``lut`` is a ``byte16`` and the index operand must be a ``ubyte16`` (a ``byte16``
-index does not match). For shader code, the packed single-group forms ``sdot4``/``usdot4``
-(two ``uint`` words as 4+4 8-bit lanes) live in ``daslib/shader_lingua_franca`` and lower to
-native GPU ops.
+The integer families (``shortN``, ``ushortN``, ``byteN``, ``ubyteN``) add, subtract and
+multiply lane by lane: ``+``, ``-``, ``*``, unary ``-`` and the compound ``+=``, ``-=``,
+``*=``. Each lane wraps to its width: ``100 + 100`` in a ``byte`` lane is ``-56``.
+Division is a compile error. Widen with the wider ctor of matching signedness (``int4(b4)``
+sign-extends, ``short8(b8)``; unsigned lanes widen unsigned, ``uint4(us4)`` — the narrow
+vectors have no cross-signed form such as ``int4(us4)``, while a wide ``vintN`` also takes
+unsigned lanes, zero-extended), narrow with the ctor (C truncation, ``short4(i4)``) or
+the saturating ``_sat`` forms (``short4_sat(i4)``, ``byte8_sat(s8)``), which clamp each lane to
+the target range. The ctor of the other signedness at the same width keeps every lane's bits:
+``ubyte8(b8)``, ``byte16(ub16)``, ``ushort4(s4)``, ``short8(us8)``. The bit surface matches the
+32-bit vector families: ``<< >> & | ^`` and their compound assigns. Shifts take a scalar
+``int`` count masked to the lane width (``b16 >> 9`` equals ``b16 >> 1``); signed lanes shift
+right arithmetically, unsigned logically; ``<<`` wraps each lane — ``shuffle(lut, nib >> 4)``
+is the nibble-unpack shape. ``abs`` (``require math``) works on ``byteN`` and ``shortN``; it
+wraps like negation, so ``abs`` of ``-128`` in a byte lane is ``-128``. Unsigned lanes have
+two more operations, both lane by lane: ``avg(a, b)`` is ``(a + b + 1) >> 1`` computed without
+overflow, so it rounds up, and ``sub_sat(a, b)`` is ``a - b`` clamped at zero.
 
-Daslang's wide vectors hold 8 or 16 lanes of 32 bits:
+The 16-lane 8-bit forms carry exact integer dot products — the hardware dot4 class (NEON
+``sdot``/``usdot``, AVX-VNNI ``vpdpbusd``): ``idot4(a, b)`` dots ``byte16`` operands in groups
+of four lanes into ``int4``, ``idot4(acc, a, b)`` accumulates, and ``idot(a, b)`` reduces all
+16 lanes to one ``int``. The first operand may instead be ``ubyte16`` (lanes zero-extended, the
+quantized-kernel shape); the result is always signed. ``idot2(a, b)`` dots ``short8`` operands
+in pairs of lanes into ``int4`` (lane ``i`` is ``a[2i] * b[2i] + a[2i+1] * b[2i+1]``), and
+``idot2(acc, a, b)`` adds that to ``acc``; a pair sum that leaves the ``int`` range wraps.
+``shuffle(lut, idx)`` selects bytes from a 16-entry table (``lut[idx & 15]`` per lane, the
+``tbl``/``pshufb`` semantic); ``lut`` is a ``byte16`` and the index operand must be a
+``ubyte16`` (a ``byte16`` index does not match). Four built-in verbs interleave the bytes of
+two ``byte16``, or of two ``ubyte16``, into one of the same type: ``zip_low(a, b)`` is
+``a[0], b[0], a[1], b[1]`` up to ``a[7], b[7]``, ``zip_high(a, b)`` the same over lanes 8 to 15,
+``unzip_even(a, b)`` is the even lanes of ``a`` then the even lanes of ``b``, and
+``unzip_odd(a, b)`` the odd lanes (the NEON ``zip1``/``zip2``/``uzp1``/``uzp2`` semantic).
+``prefetch(p)`` hints that the memory at the pointer ``p`` is about to be read; it reads nothing,
+so a null or dangling ``p`` is harmless. For shader code, the packed single-group forms
+``sdot4``/``usdot4`` (two ``uint`` words as 4+4 8-bit lanes) live in
+``daslib/shader_lingua_franca`` and lower to native GPU ops.
+
+A vector of the float, int, uint, half, short, ushort, byte or ubyte family, of any lane count,
+compares lane by lane into a mask: ``cmp_eq``, ``cmp_ne``, ``cmp_lt``,
+``cmp_le``, ``cmp_gt`` and ``cmp_ge`` take two vectors of one type and return the mask vector,
+whose lane is all ones where the comparison holds and zero where it does not. The mask has the
+operands' lane count and lane width: an integer vector's mask is its own type (``cmp_lt`` of two
+``ubyte16`` is a ``ubyte16``), a ``floatN`` or ``vfloatN`` mask is ``intN`` or ``vintN``, and a
+``halfN`` mask is ``shortN``. ``select(mask, a, b)`` takes each bit from ``a`` where the mask bit
+is set and from ``b`` where it is clear, so with a compare's mask it picks whole lanes:
+``select(cmp_gt(a, b), a, b)`` is the lane-wise maximum.
+
+Daslang's wide vectors hold more lanes than a 16-byte register:
 
 .. das-doc: skip
 .. code-block:: das
@@ -76,32 +103,72 @@ Daslang's wide vectors hold 8 or 16 lanes of 32 bits:
     vfloat8, vfloat16                             - 8 and 16 float lanes
     vint8, vint16                                 - 8 and 16 int lanes
     vuint8, vuint16                               - 8 and 16 uint lanes
+    byte32, byte64                                - 32 and 64 int8 lanes
+    ubyte32, ubyte64                              - 32 and 64 uint8 lanes
+    short16, short32                              - 16 and 32 int16 lanes
+    ushort16, ushort32                            - 16 and 32 uint16 lanes
+    half16, half32                                - 16 and 32 float16 lanes
 
 A wide vector is 32 or 64 bytes, aligned to 16, and passes by value: it is a local, a field, an
 array element, an argument and a result of a function or a block like any other value.
-``vfloat8(x)`` copies one scalar to every lane and ``vfloat8(x0, x1, x2, x3, x4, x5, x6, x7)``
-takes one scalar per lane; a scalar of another numeric type is cast to the lane type.
-``vfloat8()`` is zeros. ``vfloat8(lo, hi)`` joins two ``float4``, and ``vfloat16`` joins two
-``vfloat8`` or four ``float4``. A wide vector of another lane type converts lane by lane
-(``vint8(f8)``, ``vfloat16(u16)``), and so does a small-lane vector of the same lane count
-(``vint8(s8)``, ``byte16(i16)``, ``byte16_sat(i16)``, ``half8(f8)``). ``v[i]`` reads and writes
-one lane.
-Two wide vectors of one type support ``+ - * /``, unary minus and plus, ``==`` and ``!=``, and
-integer lanes also ``& | ^`` and ``<< >>`` by a scalar count. A wide vector multiplies and
-divides with a scalar of its lane type in either order (``v * 2.0``, ``1.0 / v``), and every
-operator has its compound form (``+=``, ``*= 2.0``, ``&=``, ``<<=``). Integer lanes
-wrap, and an integer division by zero panics. The ``math`` functions of ``float4``, ``int4``
-and ``uint4`` work on the wide types lane by lane (``sin``, ``sqrt``, ``min``, ``clamp``,
-``mad``, ``floori``, ...), and ``dot``, ``hadd``, ``hmin``, ``hmax``, ``length``, ``distance``
-and ``normalize`` take all 8 or 16 lanes. Swizzles work as on other vectors (``v.s7``,
-``v.s7531``, ``v.lo`` of an 8-lane vector), and a swizzle that yields 8 or 16 lanes of
-``float``, ``int`` or ``uint`` is the wide vector of that lane type, whatever its source:
-``v8.s76543210``, ``f4.s01230123``, ``v16.hi``. The low or the high half of a 16-lane variable
-(``.lo``, ``.hi``, or the same eight lanes as digits) can be stored
-into. ``vfloat4``, ``vint4`` and ``vuint4`` are aliases of ``float4``,
-``int4`` and ``uint4``, so code written over a lane count names all three widths alike.
+``v[i]`` reads and writes one lane. A wide vector of 32-bit lanes is also a table key; one of
+8- or 16-bit lanes is not.
 
-The JIT and AOT compile a function that uses wide vectors as they compile any other function.
+The 32-bit lane types are built from scalars and halves: ``vfloat8(x)`` copies one scalar to
+every lane and ``vfloat8(x0, x1, x2, x3, x4, x5, x6, x7)`` takes one scalar per lane; a scalar
+of another numeric type is cast to the lane type. ``vfloat8()`` is zeros. ``vfloat8(lo, hi)``
+joins two ``float4``, and ``vfloat16`` joins two ``vfloat8`` or four ``float4``. A wide vector
+of another lane type converts lane by lane (``vint8(f8)``, ``vfloat16(u16)``), and so does a
+small-lane vector of the same lane count (``vint8(s8)``, ``vint8(us8)``, ``byte16(i16)``,
+``byte16_sat(i16)``, ``half8(f8)``). Two of them of one type support ``+ - * /``, unary
+minus and plus, ``==`` and ``!=``, and integer lanes also ``& | ^``, and ``<< >>`` by a scalar
+count. A wide vector multiplies and divides with a scalar of its lane type in either order
+(``v * 2.0``, ``1.0 / v``), and every operator has its compound form (``+=``, ``*= 2.0``,
+``&=``, ``<<=``). Integer lanes wrap, and an integer division by zero panics. The ``math``
+functions of ``float4``, ``int4`` and ``uint4`` work on the wide types lane by lane (``sin``,
+``sqrt``, ``min``, ``clamp``, ``mad``, ``floori``, ...), and ``dot``, ``hadd``, ``hmin``,
+``hmax``, ``length``, ``distance`` and ``normalize`` take all 8 or 16 lanes.
+
+The ``intN``, ``uintN``, ``vintN`` and ``vuintN`` types also shift by a vector of counts:
+``v << counts`` and ``v >> counts`` shift each lane by the matching lane of ``counts``, a value
+of the same type, masked to 31.
+
+The 8- and 16-bit lane types are built as ``byte32()`` (zeros), ``byte32(x)`` (one ``int`` or
+``uint`` truncated into every lane; ``half16(x)`` takes a ``float`` or a ``double``) and
+``byte32(lo, hi)``, which joins two halves (two ``byte16``, two ``short8``, two ``half8``, and
+so on). The integer ones add, subtract, multiply and negate with wrapping lanes, and carry
+``& | ^`` and ``<< >>`` by a scalar count, each with its compound form; ``avg``, ``sub_sat``,
+``abs`` and the compares work on them as on the narrow forms. These types have no ``==``
+operator; ``cmp_eq`` compares them lane by lane. The other signedness at the same
+width keeps the bits (``ubyte32(b32)``, ``short16(us16)``). They convert lane by lane at the
+same lane count: ``short16(b16)``, ``short32(b32)``, ``ushort16(ub16)``, ``ushort32(ub32)`` and
+``vint16(s16)``, ``vint16(us16)``, ``vint16(ub16)``, ``vuint16(us16)`` widen; ``byte16(s16)``,
+``byte32(s32)``, ``ubyte16(us16)``, ``ubyte32(us32)``, ``short16(i16)`` and ``ushort16(u16)``
+narrow by truncation, and the same names with ``_sat`` narrow by clamping. ``half16(f16)``
+rounds 16 floats to fp16 and ``vfloat16(h16)`` widens them back exactly; ``half16`` and
+``half32`` have no arithmetic. ``idot4(acc, a, b)`` on ``byte32`` (or ``ubyte32`` for ``a``)
+gives a ``vint8``, and on ``byte64`` / ``ubyte64`` a ``vint16``; ``idot2`` on ``short16`` gives
+a ``vint8`` and on ``short32`` a ``vint16``; the forms without ``acc`` start from zero.
+``shuffle(lut, idx)`` on ``byte32`` / ``byte64`` with a ``ubyte32`` / ``ubyte64`` index looks
+up within each 16-byte block: lane ``i`` reads ``lut`` at the start of its block plus
+``idx[i] & 15``.
+
+Swizzles work on the 32-bit lane types as on other vectors (``v.s7``, ``v.s7531``, ``v.lo`` of
+an 8-lane vector), and a swizzle that yields 8 or 16 lanes of ``float``, ``int`` or ``uint`` is
+the wide vector of that lane type, whatever its source: ``v8.s76543210``, ``f4.s01230123``,
+``v16.hi``. The low or the high half of a 16-lane variable (``.lo``, ``.hi``, or the same eight
+lanes as digits) can be stored into. ``vfloat4``, ``vint4`` and ``vuint4`` are aliases of
+``float4``, ``int4`` and ``uint4``, so code written over a lane count names all three widths
+alike.
+
+``vload(p, type<VT>)`` reads a value of type ``VT`` — any raw value: a vector of any lane type
+and count, a scalar, or a plain-data struct, tuple or fixed array — from the bytes at the pointer ``p``, and ``vstore(p, v)`` writes ``v`` there. Neither
+needs ``p`` to be aligned. Both are unsafe operations, so a call sits in ``unsafe``:
+``let v = unsafe(vload(p, type<vfloat16>))`` reads sixteen floats.
+
+The LLVM JIT and AOT compile a function that uses wide vectors as they compile any other function.
+The dasAsm JIT does not compile a function that touches a wide vector of 8-bit or 16-bit lanes; the
+interpreter runs it.
 
 Beyond ``xyzw`` (which stays capped at 4 lanes), all vectors support OpenCL-style ``.s``
 swizzles — ``s`` followed by one hex lane digit per output lane, repeats allowed: ``v.s0``,

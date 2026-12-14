@@ -4,6 +4,19 @@
 
 ### New Features
 
+#### Wide Small-Lane Vectors and Vector Verbs
+
+- **Ten wide vector types of 8- and 16-bit lanes** - `byte32`, `byte64`, `ubyte32`, `ubyte64`, `short16`, `short32`, `ushort16`, `ushort32`, `half16`, `half32`: 32 or 64 bytes, passed by value like `vfloat8`. They are built as zeros, from one scalar for every lane, or by joining two halves (`byte32(lo16, hi16)`). The integer ones take `+ - *`, unary `-`, `& | ^`, `<< >>` by a scalar and the compound forms, all wrapping; `half16` / `half32` carry storage and converts. They are not table keys.
+- **The ten names are reserved words** - code that uses `byte32`, `byte64`, `ubyte32`, `ubyte64`, `short16`, `short32`, `ushort16`, `ushort32`, `half16` or `half32` as an identifier must rename it.
+- **Small integer lanes add, subtract and multiply** - `byteN`, `ubyteN`, `shortN` and `ushortN` take `+ - *`, unary `-` and `+= -= *=`, each lane wrapping to its width; `byte4 + byte4` is no longer a compile error. `abs` (`math`) takes `byteN` / `shortN`. The ctor of the other signedness at the same width keeps the bits (`ubyte8(b8)`, `short4(us4)`). `daslib/shader_lingua_franca` no longer defines `+` and `-` on `short2` / `short3` / `short4`: the built-ins replace them, and the shader emitters lower those.
+- **Lane compares and select** - `cmp_eq`, `cmp_ne`, `cmp_lt`, `cmp_le`, `cmp_gt`, `cmp_ge` on every float, int, uint, half, short, ushort, byte and ubyte vector return a mask of all-ones / zero lanes (an integer vector's own type; `intN` / `vintN` for floats, `shortN` for halves); `select(mask, a, b)` takes each bit from `a` where the mask bit is set, else from `b`.
+- **Unsigned lane arithmetic** - `avg(a, b)` (rounds up) and `sub_sat(a, b)` (clamps at zero) on `ubyteN` and `ushortN`.
+- **Per-lane shift counts** - `intN`, `uintN`, `vintN` and `vuintN` shift by a vector of counts, `v << counts` / `v >> counts`, each count masked to 31.
+- **Dots, shuffles and converts on the wide forms** - `idot2(acc, a, b)` dots `short8` / `short16` / `short32` in pairs into `int4` / `vint8` / `vint16`; `idot4` takes `byte32` / `byte64` (first operand also unsigned) into `vint8` / `vint16`; `shuffle` on `byte32` / `byte64` looks up within each 16-byte block. Converts at the same lane count widen (`short16(b16)`, `vint16(us16)`), narrow by truncation (`byte16(s16)`) or by clamping (`byte16_sat`, `ubyte16_sat`, `byte32_sat`, `ubyte32_sat`, `short16_sat`, `ushort16_sat`), and `half16(f16)` / `vfloat16(h16)` convert floats.
+- **`vload(p, type<VT>)` and `vstore(p, v)`** - read or write a vector or scalar at a pointer that needs no alignment; both are unsafe operations.
+- **Byte interleaves and a prefetch hint are built-ins** - `zip_low`, `zip_high`, `unzip_even` and `unzip_odd` interleave or de-interleave the bytes of two `byte16` or two `ubyte16`, and `prefetch(p)` hints that the memory at `p` is read soon; the JIT lowers each to one shuffle or prefetch on every target.
+- **ABI: `DataWalker` gains ten virtuals, one per new type** - `DAS_ABI_VERSION` is 16; a shared module built against earlier headers is rebuilt.
+
 #### The JIT Driver Is a Policy
 
 - **`CodeOfPolicies::jit_driver` and `-jit-driver` name the JIT a program compiles with** - the file of a driver module; empty is no driver. `daslang -jit` asks the build for its driver when none is named: the LLVM JIT where the build has LLVM, else the x86-64 JIT of dasAsm on an x86-64 host, and an error on a build with neither. `asm/just_in_time_x64_asm` (dasAsm) is that JIT's driver, `daslib/just_in_time` the LLVM one. A host's `just_in_time` extra module still names a driver; `getDefaultJitDriver` gives a C++ host the build's pick.

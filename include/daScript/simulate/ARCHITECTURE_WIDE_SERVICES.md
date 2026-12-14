@@ -5,10 +5,12 @@ states how the services that are written per value type or that find their calle
 take a wide vector: the table, the invoke by name, the invoke in another context, a function
 bound through the C API, constant folding.
 
-## A wide vector is a table key {#wide-table-key}
+## A wide vector of 32-bit lanes is a table key {#wide-table-key}
 
-`TypeDecl::isTableKeyType()` is true for the six wide types. A wide key hashes and compares by
-its bytes, 32 or 64 of them: `hash_function` is `hash_block64` over `sizeof(key)`, and
+`TypeDecl::isTableKeyType()` is true for the six wide types of 32-bit lanes. It is false for
+the ten of 8- or 16-bit lanes, as for every small-lane vector: no table service has a row for a
+small-lane key, so the type check makes such a key a compile error. A wide key hashes and
+compares by its bytes, 32 or 64 of them: `hash_function` is `hash_block64` over `sizeof(key)`, and
 `KeyCompare<wvec<ET,N>>` is `memcmp`. A float compare would lose a key with a NaN lane, as
 `ARCHITECTURE.md`, "Table key hashing" states for the 2 to 4 lane vectors. `jit_abi.h` wraps a
 `wvec` as a pointer; `WrapsBuiltinValue` marks every `wvec`, so `KeyHash` hashes the key's own
@@ -89,7 +91,7 @@ function returns its result in a `vec4f`, so binding one with a wide result is r
 ## Folding over wide values {#wide-folding}
 
 A wide vector has no constant node: `ExprConst` holds a 16-byte `vec4f`, and
-`TypeDecl::isFoldable()` is false for the six types. So a wide value is never folded into a
+`TypeDecl::isFoldable()` is false for the sixteen types. So a wide value is never folded into a
 node, and an expression over one folds only when its own result is foldable: a compare, a
 swizzle to four lanes or fewer, a reduction. `FoldingVisitor::foldOverWide`
 (`src/ast/ast_const_folding.cpp`, repo root) builds a copy of the whole tree with no variable

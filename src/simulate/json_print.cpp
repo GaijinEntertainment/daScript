@@ -373,6 +373,30 @@ namespace das {
         virtual void VInt16 ( vint16 & value ) override { printSVecN<vint16, int32_t, 16>(value); }
         virtual void VUInt8 ( vuint8 & value ) override { printSVecN<vuint8, int64_t, 8>(value); }
         virtual void VUInt16 ( vuint16 & value ) override { printSVecN<vuint16, int64_t, 16>(value); }
+        virtual void Byte32 ( byte32 & value ) override { printSVecN<byte32, int32_t, 32>(value); }
+        virtual void Byte64 ( byte64 & value ) override { printSVecN<byte64, int32_t, 64>(value); }
+        virtual void UByte32 ( ubyte32 & value ) override { printSVecN<ubyte32, uint32_t, 32>(value); }
+        virtual void UByte64 ( ubyte64 & value ) override { printSVecN<ubyte64, uint32_t, 64>(value); }
+        virtual void Short16 ( short16 & value ) override { printSVecN<short16, int32_t, 16>(value); }
+        virtual void Short32 ( short32 & value ) override { printSVecN<short32, int32_t, 32>(value); }
+        virtual void UShort16 ( ushort16 & value ) override { printSVecN<ushort16, uint32_t, 16>(value); }
+        virtual void UShort32 ( ushort32 & value ) override { printSVecN<ushort32, uint32_t, 32>(value); }
+        virtual void Half16 ( half16 & value ) override {
+            ss << "[";
+            for ( int i = 0; i != 16; ++i ) {
+                if ( i ) ss << ",";
+                printReal(value.s[i].toFloat());
+            }
+            ss << "]";
+        }
+        virtual void Half32 ( half32 & value ) override {
+            ss << "[";
+            for ( int i = 0; i != 32; ++i ) {
+                if ( i ) ss << ",";
+                printReal(value.s[i].toFloat());
+            }
+            ss << "]";
+        }
         virtual void Range ( range & value ) override {
             ss << "[" << value.x << "," << value.y << "]";
         }

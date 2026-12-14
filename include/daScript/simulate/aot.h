@@ -2411,7 +2411,7 @@ namespace das {
             context.abiResult() = cast<void *>::from(context.abiCMRES);
             return context.abiResult();
         }
-        // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-aot
+        // include/daScript/simulate/ARCHITECTURE_WIDE_AOT.md#wide-aot
         virtual void evalTo ( Context & context, char * dst ) override {
             DAS_PROFILE_NODE
             vec4f * aa = context.abiArg;
@@ -2510,7 +2510,7 @@ namespace das {
         char * EP, * SP;
     };
 
-    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-aot
+    // include/daScript/simulate/ARCHITECTURE_WIDE_AOT.md#wide-aot
     template <typename TT, bool wide = das_is_wide<TT>::value>
     struct das_arg_slots {
         typedef TT param;
@@ -3306,7 +3306,7 @@ namespace das {
 
     DAS_API void ___noinline das_try_recover ( Context * __context__, const callable<void()> & try_block, const callable<void()> & catch_block );
 
-    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-aot
+    // include/daScript/simulate/ARCHITECTURE_WIDE_AOT.md#wide-aot
     template <typename ResType, typename ...ArgType>
     struct das_call_wide {
         typedef typename remove_const<ResType>::type ResValue;

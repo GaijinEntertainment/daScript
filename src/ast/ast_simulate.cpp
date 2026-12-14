@@ -2138,6 +2138,11 @@ namespace das
                 switch ( expr->type->baseType ) {
                     case tInt:      setE(expr, (SimNode *) context.code->makeNode<SimNode_AtWide<int32_t>>(at, prv, pidx, range, errorMessage)); break;
                     case tUInt:     setE(expr, (SimNode *) context.code->makeNode<SimNode_AtWide<uint32_t>>(at, prv, pidx, range, errorMessage)); break;
+                    case tFloat16:  setE(expr, (SimNode *) context.code->makeNode<SimNode_AtWideSmall<float16_t>>(at, prv, pidx, range, errorMessage)); break;
+                    case tInt16:    setE(expr, (SimNode *) context.code->makeNode<SimNode_AtWideSmall<int16_t>>(at, prv, pidx, range, errorMessage)); break;
+                    case tUInt16:   setE(expr, (SimNode *) context.code->makeNode<SimNode_AtWideSmall<uint16_t>>(at, prv, pidx, range, errorMessage)); break;
+                    case tInt8:     setE(expr, (SimNode *) context.code->makeNode<SimNode_AtWideSmall<int8_t>>(at, prv, pidx, range, errorMessage)); break;
+                    case tUInt8:    setE(expr, (SimNode *) context.code->makeNode<SimNode_AtWideSmall<uint8_t>>(at, prv, pidx, range, errorMessage)); break;
                     default:        setE(expr, (SimNode *) context.code->makeNode<SimNode_AtWide<float>>(at, prv, pidx, range, errorMessage)); break;
                 }
             } else if ( expr->noBoundCheck ) {
@@ -2526,8 +2531,17 @@ namespace das
                 setE(expr, context.code->makeNode<SimNode_SwizzleVecToWide>(at, getE(expr->value),
                     expr->fields.data(), uint8_t(expr->fields.size())));
             } else if ( expr->value->type->isWideVectorType() ) {
-                setE(expr, context.code->makeNode<SimNode_SwizzleWide>(at, getE(expr->value),
-                    expr->fields.data(), uint8_t(expr->fields.size())));
+                auto wideBT = expr->value->type->getVectorBaseType();
+                if ( wideBT==Type::tFloat16 || wideBT==Type::tInt16 || wideBT==Type::tUInt16 ) {
+                    setE(expr, context.code->makeNode<SimNode_SwizzleWideSmall<uint16_t,8>>(at, getE(expr->value),
+                        expr->fields.data(), uint8_t(expr->fields.size())));
+                } else if ( wideBT==Type::tInt8 || wideBT==Type::tUInt8 ) {
+                    setE(expr, context.code->makeNode<SimNode_SwizzleWideSmall<uint8_t,16>>(at, getE(expr->value),
+                        expr->fields.data(), uint8_t(expr->fields.size())));
+                } else {
+                    setE(expr, context.code->makeNode<SimNode_SwizzleWide>(at, getE(expr->value),
+                        expr->fields.data(), uint8_t(expr->fields.size())));
+                }
             } else {
                 auto srcBT = expr->value->type->getVectorBaseType();
                 if ( srcBT==Type::tFloat16 || srcBT==Type::tInt16 || srcBT==Type::tUInt16 ) {

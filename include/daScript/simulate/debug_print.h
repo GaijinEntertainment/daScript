@@ -529,6 +529,36 @@ namespace das {
         virtual void VUInt16 ( vuint16 & wv ) override {
             ss << wv;
         }
+        virtual void Byte32 ( byte32 & wv ) override {
+            ss << wv;
+        }
+        virtual void Byte64 ( byte64 & wv ) override {
+            ss << wv;
+        }
+        virtual void UByte32 ( ubyte32 & wv ) override {
+            ss << wv;
+        }
+        virtual void UByte64 ( ubyte64 & wv ) override {
+            ss << wv;
+        }
+        virtual void Short16 ( short16 & wv ) override {
+            ss << wv;
+        }
+        virtual void Short32 ( short32 & wv ) override {
+            ss << wv;
+        }
+        virtual void UShort16 ( ushort16 & wv ) override {
+            ss << wv;
+        }
+        virtual void UShort32 ( ushort32 & wv ) override {
+            ss << wv;
+        }
+        virtual void Half16 ( half16 & wv ) override {
+            ss << wv;
+        }
+        virtual void Half32 ( half32 & wv ) override {
+            ss << wv;
+        }
         virtual void FakeContext ( Context * ctx ) override {
             ss << "context 0x" << HEX << intptr_t(ctx) << DEC;
         }

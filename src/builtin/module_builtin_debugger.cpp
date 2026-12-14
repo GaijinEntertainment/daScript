@@ -793,6 +793,56 @@ namespace debugger {
                 invoke_VUInt16(context,fn_VUInt16,classPtr,value);
             }
         }
+        virtual void Byte32 ( byte32 & value ) override {
+           if ( auto fn_Byte32 = get_Byte32(classPtr) ) {
+                invoke_Byte32(context,fn_Byte32,classPtr,value);
+            }
+        }
+        virtual void Byte64 ( byte64 & value ) override {
+           if ( auto fn_Byte64 = get_Byte64(classPtr) ) {
+                invoke_Byte64(context,fn_Byte64,classPtr,value);
+            }
+        }
+        virtual void UByte32 ( ubyte32 & value ) override {
+           if ( auto fn_UByte32 = get_UByte32(classPtr) ) {
+                invoke_UByte32(context,fn_UByte32,classPtr,value);
+            }
+        }
+        virtual void UByte64 ( ubyte64 & value ) override {
+           if ( auto fn_UByte64 = get_UByte64(classPtr) ) {
+                invoke_UByte64(context,fn_UByte64,classPtr,value);
+            }
+        }
+        virtual void Short16 ( short16 & value ) override {
+           if ( auto fn_Short16 = get_Short16(classPtr) ) {
+                invoke_Short16(context,fn_Short16,classPtr,value);
+            }
+        }
+        virtual void Short32 ( short32 & value ) override {
+           if ( auto fn_Short32 = get_Short32(classPtr) ) {
+                invoke_Short32(context,fn_Short32,classPtr,value);
+            }
+        }
+        virtual void UShort16 ( ushort16 & value ) override {
+           if ( auto fn_UShort16 = get_UShort16(classPtr) ) {
+                invoke_UShort16(context,fn_UShort16,classPtr,value);
+            }
+        }
+        virtual void UShort32 ( ushort32 & value ) override {
+           if ( auto fn_UShort32 = get_UShort32(classPtr) ) {
+                invoke_UShort32(context,fn_UShort32,classPtr,value);
+            }
+        }
+        virtual void Half16 ( half16 & value ) override {
+           if ( auto fn_Half16 = get_Half16(classPtr) ) {
+                invoke_Half16(context,fn_Half16,classPtr,value);
+            }
+        }
+        virtual void Half32 ( half32 & value ) override {
+           if ( auto fn_Half32 = get_Half32(classPtr) ) {
+                invoke_Half32(context,fn_Half32,classPtr,value);
+            }
+        }
         virtual void WalkBlock ( Block * value ) override {
            if ( auto fn_WalkBlock = get_WalkBlock(classPtr) ) {
                 invoke_WalkBlock(context,fn_WalkBlock,classPtr,*value);

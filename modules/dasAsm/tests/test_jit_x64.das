@@ -6439,3 +6439,36 @@ def test_vector_reductions(t : T?) {
     }
     release(code)
 }
+
+[export, sideeffects, no_jit]
+def sums_wide_bytes(n : int) : int {
+    var v = byte32(n)
+    v += byte32(1)
+    return int(v[0]) + int(v[31])
+}
+
+[test(description = "a function that touches a 32-byte vector of byte lanes does not compile, names the type in its refusal and leaves no bytes in the blob; the interpreter answers for it")]
+def test_wide_small_lanes_decline(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var prog = JitProgram()
+    jit_globals(prog, this_context())
+    jit_into(t, prog, ["called_early"])
+    var size_before = 0
+    var size_after = 0
+    this_module() |> for_each_function("sums_wide_bytes") $(fun) {
+        size_before = length(prog.a.code)
+        let why = jit_function(prog, fun)
+        t |> success(find(why, "byte32") >= 0, "the refusal names the type: {why}")
+        size_after = length(prog.a.code)
+    }
+    t |> equal(size_after, size_before, "the refused function left no bytes in the blob")
+    var code = jit_install(prog, this_context())
+    t |> success(has_jit_fastpath(@@called_early) && !has_jit_fastpath(@@sums_wide_bytes),
+                 "the neighbour is native and the refused function is not")
+    t |> equal(sums_wide_bytes(g_seven), 16)
+    unsafe(remove_jit(@@called_early))
+    release(code)
+}

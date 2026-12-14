@@ -132,6 +132,36 @@ once, with one call ahead of the rows: `tune_library_init`, which sets a third L
 `tune_library_built()` tells code that would write a per-user file for an exe that its host owns
 the process.
 
+## A template clone compiles its always-inline callees for its class {#fat-class-copies}
+
+A clone stamped from a `def template` (`skills/tune.md`, `src=`) has no generator: the emitter
+compiles its daslang body. `try_llvm_code_function` still reads `tune_class` and gives the impl
+the class's `target-cpu`, `target-features` and `noinline`, and it sets the visitor's own
+`jit_target` to the class's copy (`class_target`), so every intrinsic row and target gate in the
+body picks the class's form (`ARCHITECTURE_TARGET_FEATURES.md`).
+
+A kernel body leans on helpers marked `[hint(alwaysinline)]`. The emitter picks a helper's
+intrinsic forms when it builds the helper's IR, once, for the module's target - the baseline. An
+inlined baseline helper carries the baseline's forms into the clone, and the clone lowers for
+its class in vain. So a clone above the baseline compiles each always-inline callee again for its
+class:
+
+- `callee_symbol` names, for a direct call from such a clone, the callee's class copy: its
+  symbol with `` `<class>`` appended (`class_copy_symbol`). On the first reference in the module
+  it declares the copy's impl and wrapper, gives the impl the class's target attributes and the
+  marks the original carries (`[never_fast_math]`, strict aliasing), and queues the callee and
+  the class on `g_class_copy_queue` (`daslib/llvm_jit_common.das`).
+- `generate_class_copies`, called at the end of `irgen_functions` (`daslib/llvm_jit_run.das`),
+  drains the queue. Each copy is `generate_llvm` again under the class's target, with
+  `copy_klass` set: it defines the body under the copy's symbol (`defined_symbol`), publishes no
+  hash global and runs no generator. A copy's own always-inline callees queue copies in turn.
+- The block symbols of a copy are salted by the class (`block_name_salt`), so a block literal in
+  the copy and the same one in the original are two symbols.
+
+A clone at the baseline class makes no copies: its callees are already compiled for that
+target. A callee without `alwaysinline` is not copied - a stamped kernel that still calls it
+fails the compile (`ARCHITECTURE_TUNE_TEMPLATES.md#stamped-kernel-calls`).
+
 ## A cross triple's class {#cross-class}
 
 A cross compile builds for a class when one serves its triple: `jit_cross_class`

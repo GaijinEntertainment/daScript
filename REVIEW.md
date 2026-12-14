@@ -7,7 +7,8 @@ doc: `ARCHITECTURE.md`.
 `REVIEW.md` of every folder between this one and each file it changes.**
 
 **A file also answers, by kind, to the checklists the folder walk finds starting from a second
-folder: a `.h` or `.inc` header under `include/daScript/<dir>/` from `src/<dir>/`; a `[test]`
+folder: a `.h` or `.inc` header under `include/daScript/` from the folder of the same path under
+`src/` (`include/daScript/<dir>/` from `src/<dir>/`, a top-level header from `src/`); a `[test]`
 file outside `modules/`, wherever the diff puts it, from `tests/`; a `.cpp` that includes doctest
 from `tests-cpp/small/`.**
 

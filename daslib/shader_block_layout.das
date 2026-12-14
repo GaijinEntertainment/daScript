@@ -40,7 +40,8 @@ def public cpu_only_lattice_width(bt : Type) : bool {
     return (bt == Type.tHalf8
         || bt == Type.tShort8 || bt == Type.tUShort8
         || bt == Type.tByte8 || bt == Type.tByte16
-        || bt == Type.tUByte8 || bt == Type.tUByte16)
+        || bt == Type.tUByte8 || bt == Type.tUByte16
+        || (int(bt) >= int(Type.tByte32) && int(bt) <= int(Type.tHalf32)))
 }
 
 def public scalar_class(bt : Type) : int {

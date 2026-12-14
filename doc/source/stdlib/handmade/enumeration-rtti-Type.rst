@@ -60,27 +60,37 @@ Packed fp16 vector of 2 lanes.
 Packed fp16 vector of 3 lanes.
 Packed fp16 vector of 4 lanes.
 Packed fp16 vector of 8 lanes.
-Packed int16 vector of 2 lanes (storage + converts, no closed arithmetic).
-Packed int16 vector of 3 lanes (storage + converts, no closed arithmetic).
-Packed int16 vector of 4 lanes (storage + converts, no closed arithmetic).
-Packed int16 vector of 8 lanes (storage + converts, no closed arithmetic).
-Packed uint16 vector of 2 lanes (storage + converts).
-Packed uint16 vector of 3 lanes (storage + converts).
-Packed uint16 vector of 4 lanes (storage + converts).
-Packed uint16 vector of 8 lanes (storage + converts).
-Packed int8 vector of 2 lanes (byte is signed; storage + converts).
-Packed int8 vector of 3 lanes (byte is signed; storage + converts).
-Packed int8 vector of 4 lanes (byte is signed; storage + converts).
-Packed int8 vector of 8 lanes (byte is signed; storage + converts).
-Packed int8 vector of 16 lanes (byte is signed; storage + converts).
-Packed uint8 vector of 2 lanes (storage + converts).
-Packed uint8 vector of 3 lanes (storage + converts).
-Packed uint8 vector of 4 lanes (storage + converts).
-Packed uint8 vector of 8 lanes (storage + converts).
-Packed uint8 vector of 16 lanes (storage + converts).
+Packed int16 vector of 2 lanes (wrapping add, subtract and multiply, bit operations, converts).
+Packed int16 vector of 3 lanes (wrapping add, subtract and multiply, bit operations, converts).
+Packed int16 vector of 4 lanes (wrapping add, subtract and multiply, bit operations, converts).
+Packed int16 vector of 8 lanes (wrapping add, subtract and multiply, bit operations, converts).
+Packed uint16 vector of 2 lanes (wrapping add, subtract and multiply, bit operations, converts).
+Packed uint16 vector of 3 lanes (wrapping add, subtract and multiply, bit operations, converts).
+Packed uint16 vector of 4 lanes (wrapping add, subtract and multiply, bit operations, converts).
+Packed uint16 vector of 8 lanes (wrapping add, subtract and multiply, bit operations, converts).
+Packed int8 vector of 2 lanes (byte is signed; wrapping add, subtract and multiply, bit operations, converts).
+Packed int8 vector of 3 lanes (byte is signed; wrapping add, subtract and multiply, bit operations, converts).
+Packed int8 vector of 4 lanes (byte is signed; wrapping add, subtract and multiply, bit operations, converts).
+Packed int8 vector of 8 lanes (byte is signed; wrapping add, subtract and multiply, bit operations, converts).
+Packed int8 vector of 16 lanes (byte is signed; wrapping add, subtract and multiply, bit operations, converts).
+Packed uint8 vector of 2 lanes (wrapping add, subtract and multiply, bit operations, converts).
+Packed uint8 vector of 3 lanes (wrapping add, subtract and multiply, bit operations, converts).
+Packed uint8 vector of 4 lanes (wrapping add, subtract and multiply, bit operations, converts).
+Packed uint8 vector of 8 lanes (wrapping add, subtract and multiply, bit operations, converts).
+Packed uint8 vector of 16 lanes (wrapping add, subtract and multiply, bit operations, converts).
 Wide float vector of 8 lanes (32 bytes, passed by value).
 Wide float vector of 16 lanes (64 bytes, passed by value).
 Wide int vector of 8 lanes (32 bytes, passed by value).
 Wide int vector of 16 lanes (64 bytes, passed by value).
 Wide uint vector of 8 lanes (32 bytes, passed by value).
 Wide uint vector of 16 lanes (64 bytes, passed by value).
+Wide int8 vector of 32 lanes (32 bytes, passed by value; byte is signed).
+Wide int8 vector of 64 lanes (64 bytes, passed by value; byte is signed).
+Wide uint8 vector of 32 lanes (32 bytes, passed by value).
+Wide uint8 vector of 64 lanes (64 bytes, passed by value).
+Wide int16 vector of 16 lanes (32 bytes, passed by value).
+Wide int16 vector of 32 lanes (64 bytes, passed by value).
+Wide uint16 vector of 16 lanes (32 bytes, passed by value).
+Wide uint16 vector of 32 lanes (64 bytes, passed by value).
+Wide fp16 vector of 16 lanes (32 bytes, passed by value).
+Wide fp16 vector of 32 lanes (64 bytes, passed by value).

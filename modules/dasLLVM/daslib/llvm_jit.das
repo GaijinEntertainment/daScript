@@ -348,6 +348,8 @@ class public LlvmJitVisitor : AstVisitor {
     ldu_hint : bool
     attributes : Attributes?
     jit_target : JitTarget
+    copy_klass : CpuClass = CpuClass.none
+    defines_copy : bool
 
     def LlvmJitVisitor(prog_ : Program?; ctx : Context?; types_ : PrimitiveTypes?; uids : UidNodes?;
                        flags_ : LlvmJitFlags; mode_ : LlvmJitMode; dib : LLVMOpaqueDIBuilder?;
@@ -560,6 +562,7 @@ class public LlvmJitVisitor : AstVisitor {
         var hot = false
         var cold = false
         var mustProgress = false
+        var noAutoVectors = false
         var minSize = false
         var noFree = false
         var noRecurse = false
@@ -583,6 +586,8 @@ class public LlvmJitVisitor : AstVisitor {
                         cold = true
                     } elif (arg.name == "mustprogress") {
                         mustProgress = true
+                    } elif (arg.name == "no_auto_vectors") {
+                        noAutoVectors = true
                     } elif (arg.name == "minsize") {
                         minSize = true
                     } elif (arg.name == "nofree") {
@@ -625,6 +630,9 @@ class public LlvmJitVisitor : AstVisitor {
         }
         if (mustProgress) {
             LLVMAddAttributeToFunction(ffunc, attributes.mustprogress)
+        }
+        if (noAutoVectors) {
+            LLVMAddAttributeToFunction(ffunc, attributes.noimplicitfloat)
         }
         if (minSize) {
             LLVMAddAttributeToFunction(ffunc, attributes.minsize)
@@ -876,12 +884,74 @@ class public LlvmJitVisitor : AstVisitor {
         return (fn = func, typ = g_fn_types[fmna.impl()])
     }
 
+    def target_for_class(var func : LLVMOpaqueValue?; klass : CpuClass) {
+        LLVMAddTargetDependentFunctionAttr(func, "target-cpu", jit_cpu_class_row(klass).cpu)
+        LLVMAddTargetDependentFunctionAttr(func, "target-features",
+            cpu_features_text(jit_cpu_class_row(klass).features, ",", "+"))
+    }
+
+    def lower_for_class(var func : LLVMOpaqueValue?; klass : CpuClass) {
+        //! `func` lowers for `klass` and stays a function of its own
+        target_for_class(func, klass)
+        LLVMAddAttributeToFunction(func, attributes.noinline)
+    }
+
+    def class_copy_symbol(base : DllName) : DllName => DllName("{base.name}`{copy_klass}")
+
+    def defined_symbol(fun : FunctionPtr) : DllName =>
+        defines_copy ? class_copy_symbol(uid.get_dll_fn_name(fun)) : uid.get_dll_fn_name(fun)
+
+    [arch(at = "../ARCHITECTURE_CPU_CLASSES.md#fat-class-copies")]
+    def callee_symbol(callee : Function?) : DllName {
+        let base = uid.get_dll_fn_name_ptr(callee)
+        if (copy_klass == CpuClass.none
+                || !has_hint_flag(callee.annotations, "alwaysinline")) return base
+        let copy = class_copy_symbol(base)
+        if (LLVMGetNamedFunction(g_mod, copy.impl()) == null) {
+            let own_impl = ffunc
+            let own_wrapper = wfunc
+            build_llvm_function_pair(copy, isCMRES(callee), callee.arguments, callee.result, null,
+                callee.annotations)
+            target_for_class(ffunc, copy_klass)
+            if (is_never_fast_math(callee.annotations)) {
+                LLVMAddTargetDependentFunctionAttr(ffunc, JIT_NEVER_FAST_MATH_ATTR, "")
+            }
+            mark_strict_aliasing(ffunc, callee)
+            mark_strict_aliasing(wfunc, callee)
+            ffunc = own_impl
+            wfunc = own_wrapper
+            g_class_copy_queue |> push((fn = callee, klass = copy_klass))
+        }
+        return copy
+    }
+
     // [llvm_code(name="key")] path: the registered das generator (llvm_jit_code registry) emits the
     // impl body wholesale; only the public wrapper comes from the signature. Returns true when fully
     // handled (generated or hard-errored via failed()); false = generator declines, caller falls to normal body codegen.
     def try_llvm_code_function(fun : FunctionPtr) : bool {
         register_user_llvm_code_generators()   // direct call: registrations land in THIS context's registry
         let ann = find_llvm_code_annotation(fun)
+        if (llvm_code_is_template(ann)) {
+            let stamped_name = uid.get_dll_fn_name(fun)
+            var impl = LLVMGetNamedFunction(g_mod, stamped_name.impl())
+            var wrapper = LLVMGetNamedFunction(g_mod, stamped_name.name)
+            let kernel = !has_hint_flag(fun.annotations, "cold")
+            if (kernel && impl != null) {
+                LLVMAddTargetDependentFunctionAttr(impl, STAMPED_KERNEL_ATTR, "")
+            }
+            if (kernel && wrapper != null) {
+                LLVMAddTargetDependentFunctionAttr(wrapper, STAMPED_KERNEL_ATTR, "")
+            }
+            let tklass = cpu_class_of(llvm_code_class_name(ann))
+            if (tklass != CpuClass.none) {
+                lower_for_class(impl, tklass)
+                if (tklass != jit_target.klass) {
+                    copy_klass = tklass
+                }
+                jit_target = class_target(jit_target, tklass)
+            }
+            return false
+        }
         let gen_name = llvm_code_generator_name(ann)
         if (empty(gen_name)) {
             failed("[llvm_code] on {fun.name}: missing name=\"...\" argument")
@@ -905,10 +975,7 @@ class public LlvmJitVisitor : AstVisitor {
             // a fat-mode clone lowers for its class and its generator sees the class's gates;
             // noinline keeps it a function - AArch64's inliner admits a callee with more features
             // when its body carries no target intrinsic, and the inlined copy would lower for the baseline
-            LLVMAddTargetDependentFunctionAttr(ffunc, "target-cpu", jit_cpu_class_row(klass).cpu)
-            LLVMAddTargetDependentFunctionAttr(ffunc, "target-features",
-                cpu_features_text(jit_cpu_class_row(klass).features, ",", "+"))
-            LLVMAddAttributeToFunction(ffunc, attributes.noinline)
+            lower_for_class(ffunc, klass)
             gc.jit.target = class_target(jit_target, klass)
             generated = invoke_llvm_code_generator(gen_name, gc)
         }
@@ -1162,7 +1229,7 @@ class public LlvmJitVisitor : AstVisitor {
         di_globals |> clear()
         mkl_extra |> clear()
         ldu_hint = LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS
-        let fnmna = uid.get_dll_fn_name(fun)
+        let fnmna = defined_symbol(fun)
         ffunc = LLVMGetNamedFunction(g_mod, fnmna.impl())
         wfunc = LLVMGetNamedFunction(g_mod, fnmna.publ())
         // build wrapper function
@@ -2240,7 +2307,7 @@ class public LlvmJitVisitor : AstVisitor {
                 if (cmresEval != null) {
                     params |> push(LLVMBuildPointerCast(g_builder, cmresEval, types.LLVMVoidPtrType(), ""))
                 }
-                let fmna = uid.get_dll_fn_name_ptr(expr.func)
+                let fmna = callee_symbol(expr.func)
                 let (func, typ) = get_or_declare_impl(expr.func, fmna)
                 var ccall = LLVMBuildCall2(g_builder, typ, func, params, "")
                 if (cmresEval != null) {
@@ -3581,6 +3648,7 @@ class public LlvmJitVisitor : AstVisitor {
     def isBinary(opType : TypeDeclPtr) =>
         isNumeric(opType) || isEnumeration(opType) || isLatticeIntVec(opType)
 
+    [arch(at = "../ARCHITECTURE_WIDE_VECTORS.md#wide-jit-builtins")]
     def visitExprOp2_NonMonade(var expr : ExprOp2?) {
         var left = getE(expr.left)
         var right = getE(expr.right)
@@ -3606,7 +3674,13 @@ class public LlvmJitVisitor : AstVisitor {
         // note: we need to handle shift operations
         // the way we do it, is we expand scalar up to vector type
         if (expr.op == "<<" || expr.op == ">>" || expr.op == ">>>" || expr.op == "<<<" || expr.op == "<<=" || expr.op == ">>=" || expr.op == ">>>=" || expr.op == "<<<=") {
-            if (shiftType.isVectorType && is_lattice_small_type(shiftType.baseType)) {
+            if (rightType.isVectorType) {
+                ir_at(g_builder, null, null) {
+                    let lane_mask = const_int(base_type_to_llvm_type(rightType.vectorBaseType), 31)
+                    right = (ir(right) & ir(build_broadcast_vector(g_builder, rightType,
+                        lane_mask.v))).v
+                }
+            } elif (isLatticeIntVec(shiftType)) {
                 // int-lattice: the count masks to the LANE width (7/15), truncated to the
                 // lane type before the splat — an i32 can't insert into <N x i8> lanes
                 let laneT = base_type_to_llvm_type(shiftType.vectorBaseType)
@@ -3675,7 +3749,7 @@ class public LlvmJitVisitor : AstVisitor {
             return
         }
         if (expr.op == "+") {
-            if (isNumeric(opType)) {
+            if (isNumeric(opType) || isLatticeIntVec(opType)) {
                 setE(expr, LLVMBuildAdd(g_builder, left, right, ""))
             } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
                 setE(expr, LLVMBuildFAdd(g_builder, left, right, ""))
@@ -3685,7 +3759,7 @@ class public LlvmJitVisitor : AstVisitor {
                 failed_E(expr, "unsupported + type {describe(opType)}")
             }
         } elif (expr.op == "+=") {
-            if (isNumeric(opType)) {
+            if (isNumeric(opType) || isLatticeIntVec(opType)) {
                 setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildAdd(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
             } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
                 setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildFAdd(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
@@ -3695,7 +3769,7 @@ class public LlvmJitVisitor : AstVisitor {
                 failed_E(expr, "unsupported += type {describe(opType)}")
             }
         } elif (expr.op == "-") {
-            if (isNumeric(opType)) {
+            if (isNumeric(opType) || isLatticeIntVec(opType)) {
                 setE(expr, LLVMBuildSub(g_builder, left, right, ""))
             } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
                 setE(expr, LLVMBuildFSub(g_builder, left, right, ""))
@@ -3703,7 +3777,7 @@ class public LlvmJitVisitor : AstVisitor {
                 failed_E(expr, "unsupported - type {describe(opType)}")
             }
         } elif (expr.op == "-=") {
-            if (isNumeric(opType)) {
+            if (isNumeric(opType) || isLatticeIntVec(opType)) {
                 setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildSub(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
             } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
                 setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildFSub(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
@@ -3711,7 +3785,7 @@ class public LlvmJitVisitor : AstVisitor {
                 failed_E(expr, "unsupported -= type {describe(opType)}")
             }
         } elif (expr.op == "*") {
-            if (isNumeric(opType)) {
+            if (isNumeric(opType) || isLatticeIntVec(opType)) {
                 setE(expr, LLVMBuildMul(g_builder, left, right, ""))
             } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
                 setE(expr, LLVMBuildFMul(g_builder, left, right, ""))
@@ -3719,7 +3793,7 @@ class public LlvmJitVisitor : AstVisitor {
                 failed_E(expr, "unsupported * type {describe(opType)}")
             }
         } elif (expr.op == "*=") {
-            if (isNumeric(opType)) {
+            if (isNumeric(opType) || isLatticeIntVec(opType)) {
                 setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildMul(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
             } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
                 setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildFMul(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
@@ -7120,7 +7194,7 @@ class public LlvmJitVisitor : AstVisitor {
                 failed_E(expr, "unsupported ! type {opType}")
             }
         } elif (expr.op == "-") {
-            if (isNumeric(opType)) {
+            if (isNumeric(opType) || isLatticeIntVec(opType)) {
                 setE(expr, LLVMBuildNeg(g_builder, sexpr, ""))
             } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)
                     || is_f16_small_type(opType.baseType)) {
@@ -8543,11 +8617,13 @@ def private add_ctor_dtor_function(target : JitTarget;
 [macro_function]
 def public generate_llvm(target : JitTarget; prog : Program?; ctx : Context?;
                          types : PrimitiveTypes?; uids : UidNodes?; attrs : Attributes?;
-                         fn : FunctionPtr; flags : LlvmJitFlags; mode : LlvmJitMode) : bool {
+                         fn : FunctionPtr; flags : LlvmJitFlags; mode : LlvmJitMode;
+                         copy_klass : CpuClass = CpuClass.none) : bool {
     verify(!(is_in_completion() || is_compiling_macros() || is_folding()))
 
     let dll_name = uids.get_dll_fn_name(fn)
-    if (mode != LlvmJitMode.EXE && !g_jit_split_exe && !flags.dll_cache) {
+    if (copy_klass == CpuClass.none && mode != LlvmJitMode.EXE && !g_jit_split_exe
+            && !flags.dll_cache) {
         // No need in public symbols when generating executable
         let globalVar = LLVMAddGlobal(g_mod, types.t_int64, dll_name.id())
         set_public_linkage(globalVar)
@@ -8556,8 +8632,10 @@ def public generate_llvm(target : JitTarget; prog : Program?; ctx : Context?;
         globalVar |> LLVMSetInitializer(types.ConstI64(aot_hash))
     }
     var astVisitor = new LlvmJitVisitor(prog, ctx, types, uids, flags, mode, null, attrs, target)
+    astVisitor.copy_klass = copy_klass
+    astVisitor.defines_copy = copy_klass != CpuClass.none
     var handled_by_generator = false
-    if (find_llvm_code_annotation(fn) != null) {
+    if (copy_klass == CpuClass.none && find_llvm_code_annotation(fn) != null) {
         ast_gc_guard() {
             handled_by_generator = astVisitor->try_llvm_code_function(fn)
         }
@@ -8582,6 +8660,21 @@ def public generate_llvm(target : JitTarget; prog : Program?; ctx : Context?;
         delete astVisitor
     }
     return has_externals
+}
+
+[macro_function, arch(at = "../ARCHITECTURE_CPU_CLASSES.md#fat-class-copies")]
+def public generate_class_copies(target : JitTarget; prog : Program?; ctx : Context?;
+                                 types : PrimitiveTypes?; var uids : UidNodes?; attrs : Attributes?;
+                                 flags : LlvmJitFlags; mode : LlvmJitMode) {
+    while (!empty(g_class_copy_queue)) {
+        let job = g_class_copy_queue |> back()
+        g_class_copy_queue |> pop()
+        let salt = uids.block_name_salt
+        uids.block_name_salt = "{salt}{job.klass}`"
+        generate_llvm(class_target(target, job.klass), prog, ctx, types, uids, attrs, job.fn, flags,
+            mode, job.klass)
+        uids.block_name_salt = salt
+    }
 }
 
 // Generates function to initialize all global variables.
@@ -9021,6 +9114,10 @@ def public run_pass_pipeline(target : JitTarget; opt_level : uint; size_level : 
             let panic_text = "LLVM pass run failed: {msg}"
             LLVMDisposeErrorMessage(msg)
             panic(panic_text)
+        }
+        let kernel_error = stamped_kernel_call_error(g_mod)
+        if (!empty(kernel_error)) {
+            panic("LLVM JIT: {kernel_error}")
         }
     }
 }

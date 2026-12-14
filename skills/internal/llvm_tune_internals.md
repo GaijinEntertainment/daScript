@@ -71,6 +71,10 @@ context - which is why the infer pass moved to `daslib/tune` with the annotation
 - `cpu_supports` must answer on arm64 as well as x86 (sysctl / `AT_HWCAP` /
   `IsProcessorFeaturePresent`, LLVM target-feature spellings). An x86-only probe that fails
   closed leaves every arm `requires=` gate silently never firing.
+- Template stamping (`src=`) lives beside the generator path in `llvm_tune.das`:
+  `modules/dasLLVM/ARCHITECTURE_TUNE_TEMPLATES.md#tune-template-stamp` names each function. The
+  emitter half is that document's `#stamped-kernel-calls` and
+  `modules/dasLLVM/ARCHITECTURE_CPU_CLASSES.md#fat-class-copies`.
 - `DAS_TUNE_POLICY=reference` is env-only by construction: the `[tune]` stamps in required
   libraries compile before the root that would declare it, so `missing = "reference"` is
   rejected at the annotation.
@@ -168,6 +172,16 @@ only because a macro in the *same* macro module reads it; the cross-macro-module
 still applies to everything else.
 
 ## Testing
+
+A template family is tested as the generator rails are, with a template whose perm value shows in
+its result (the role `add_plus_k`'s `k` plays). Its legs: each grid clone answers its own value
+under `-jit` and the reference answer without it; a grid row whose `requires=` names a feature the
+box lacks answers the reference; a template that breaks the parameter rule, or a `src=` naming no
+`def template`, fails its annotation (the `cant_tune_bad_grids.das` shape); a template body that
+calls a helper without `[hint(alwaysinline)]` fails the JIT compile naming the kernel and the
+callee; and in a fat build on the `x86-base` baseline (no F16C), an always-inline helper that answers
+`jit_converts_halves()` answers true from the clone of a class with F16C and false from the
+baseline's - the helper's class copy is what makes the two differ.
 
 `modules/dasLLVM/tests/llvm_tune_scope.das` is the end-to-end pattern: spawn the app as child
 daslang processes across the policy flavors, using the `llvm_code_selftest::add_plus_k`

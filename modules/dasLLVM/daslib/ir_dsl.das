@@ -48,6 +48,18 @@ def above(a, b : Ir) : Ir => ir(LLVMBuildICmp(g_ir.b, LLVMIntPredicate.LLVMIntUG
 def at_least(a, b : Ir) : Ir => ir(LLVMBuildICmp(g_ir.b, LLVMIntPredicate.LLVMIntUGE, a.v, b.v, ""))
 def zext64(a : Ir) : Ir => ir(LLVMBuildZExt(g_ir.b, a.v, g_prim_t.t_int64, ""))
 def zext32(a : Ir) : Ir => ir(LLVMBuildZExt(g_ir.b, a.v, g_prim_t.t_int32, ""))
+def sext(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildSExt(g_ir.b, a.v, t, ""))
+def zext(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildZExt(g_ir.b, a.v, t, ""))
+def trunc(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildTrunc(g_ir.b, a.v, t, ""))
+def bits_as(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildBitCast(g_ir.b, a.v, t, ""))
+def fptrunc(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildFPTrunc(g_ir.b, a.v, t, ""))
+def icmp(a, b : Ir; p : LLVMIntPredicate) : Ir => ir(LLVMBuildICmp(g_ir.b, p, a.v, b.v, ""))
+def fcmp(a, b : Ir; p : LLVMRealPredicate) : Ir => ir(LLVMBuildFCmp(g_ir.b, p, a.v, b.v, ""))
+def element(v, i : Ir) : Ir => ir(LLVMBuildExtractElement(g_ir.b, v.v, i.v, ""))
+def with_element(v, e, i : Ir) : Ir => ir(LLVMBuildInsertElement(g_ir.b, v.v, e.v, i.v, ""))
+def const_int(t : LLVMOpaqueType?; v : int) : Ir => ir(LLVMConstInt(t, uint64(v), 0))
+def shuffle(a, b : Ir; mask : array<int>) : Ir => ir(LLVMBuildShuffleVector(g_ir.b, g_prim_t,
+    a.v, b.v, mask, ""))
 //! the float of an unsigned 32-bit value
 def to_float(a : Ir) : Ir => ir(LLVMBuildUIToFP(g_ir.b, a.v, g_prim_t.t_float, ""))
 //! the bits of a float as a 32-bit value, and back
@@ -112,6 +124,16 @@ def call(f : LLVMOpaqueValue?; args : array<Ir>) : Ir {
 }
 
 def call(name : string; args : array<Ir>) : Ir => call(LLVMGetNamedFunction(g_mod, name), args)
+
+//! calls the intrinsic `name`; `overload` is the type an overloaded
+//! intrinsic is declared for, null for one that is not
+def intrinsic(name : string; var overload : LLVMOpaqueType?; args : array<Ir>) : Ir {
+    var types : array<LLVMOpaqueType?>
+    if (overload != null) {
+        types |> push(overload)
+    }
+    return call(LLVMGetIntrinsicDeclaration(g_mod, intrinsic_id(name), types), args)
+}
 
 def call(t : LLVMOpaqueType?; f : Ir; args : array<Ir>) : Ir {
     var vs <- [for (a in args); unsafe(reinterpret<LLVMOpaqueValue?>(a.v))]

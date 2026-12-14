@@ -41,7 +41,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0x63327d21c3884fb9ul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0xb90ffc378e2c1d3dul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -216,6 +216,7 @@ def finalize_jit(use_dll : bool; gen_exe : bool; lib_handle : DLLHandle?) : JitS
 [macro_function]
 def reset_jit_globals_after_failure() {
     di_finalize()
+    g_class_copy_queue |> clear()
     // --jit-split-modules: drain the stashed partition states (the ambient one is handled below)
     for (p in g_split_parts) {
         dispose_split_part(p, p.ctx != g_ctx)
@@ -283,6 +284,7 @@ def private irgen_functions(jit_target : JitTarget; ctx : Context?; var uids : U
             panic("Internal jit error. Failed to get IR of '{fun.name}' in module {maybe_mod}.\n")
         }
     }
+    generate_class_copies(jit_target, prog, ctx, g_prim_t, uids, attrs, jit_flags, jit_mode)
     return has_externals
 }
 
@@ -492,6 +494,9 @@ def private run_split_emit_job(job : SplitEmitJob implicit) : SplitEmitResult {
         res.error = "post-optimize verify failed for {job.obj}: {verify_msg}"
     }
     LLVMDisposeMessage(verify_msg)
+    if (empty(res.error)) {
+        res.error = stamped_kernel_call_error(mod)
+    }
     res.passes_usec = get_time_usec(t0)
     return <- res if (!empty(res.error) || empty(job.obj))
     let t1 = ref_time_ticks()

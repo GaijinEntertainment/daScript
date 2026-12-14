@@ -4,7 +4,7 @@
 // (llvm_tune.das). Each bad function fails one annotation apply with error 20800 (macro
 // failed to apply).
 options gen2
-expect 20800:12
+expect 20800:20
 
 require daslib/tune
 require llvm/daslib/llvm_tune
@@ -87,6 +87,81 @@ def bad_comp_no_result(a, b : int) : int {
 // 12. companion can't be the tuned function itself
 [tune_perm(k = 1), tune_companion(fn = "bad_comp_self", gen = "llvm_code_selftest::k_value"), tune(gen = "llvm_code_selftest::add_plus_k")]
 def bad_comp_self(a, b : int) : int {
+    return a + b
+}
+
+// 13. src= names no def template
+[tune_perm(k = 1), tune(src = "no_such_template")]
+def bad_src_missing(a, b : int) : int {
+    return a + b
+}
+
+// a template whose leading parameters are not the tuned function's
+def template swapped_template(b, a : int; k : int = 0) : int {
+    return a + b + k
+}
+
+// 14. the template's leading parameters do not match the function's
+[tune_perm(k = 1), tune(src = "swapped_template")]
+def bad_src_mismatch(a, b : int) : int {
+    return a + b
+}
+
+// a template with a perm parameter a bind can set
+def template scaled_template(a, b : int; k : int = 0; factor : int = 1) : int {
+    return (a + b + k) * factor
+}
+
+// 15. bind= names a parameter the template does not have
+[tune_perm(k = 1), tune(src = "scaled_template", bind = "scale=2")]
+def bad_bind_unknown(a, b : int) : int {
+    return a + b
+}
+
+// a template with fewer parameters than the function it would
+// stand for
+def template short_template(a : int) : int {
+    return a
+}
+
+// 16. the template takes fewer parameters than the function
+[tune_perm(k = 1), tune(src = "short_template")]
+def bad_src_short(a, b : int) : int {
+    return a + b
+}
+
+// a template whose perm parameter has no default
+def template nodefault_template(a, b : int; k : int) : int {
+    return a + b + k
+}
+
+// 17. a perm parameter with no default
+[tune_perm(k = 1), tune(src = "nodefault_template")]
+def bad_src_no_default(a, b : int) : int {
+    return a + b
+}
+
+// 18. a companion's src= names no template
+[tune_perm(k = 1), tune_companion(fn = "good_kv", src = "no_such_template"), tune(src = "scaled_template")]
+def bad_comp_src_missing(a, b : int) : int {
+    return a + b
+}
+
+// 19. a companion's template does not stand for the companion: its
+// first parameter has no default
+[tune_perm(k = 1), tune_companion(fn = "good_kv", src = "swapped_template"), tune(src = "scaled_template")]
+def bad_comp_src_mismatch(a, b : int) : int {
+    return a + b
+}
+
+// an ordinary function with a template's shape
+def plain_function(a, b : int; k : int = 0) : int {
+    return a + b + k
+}
+
+// 20. src= names a function that is no `def template`
+[tune_perm(k = 1), tune(src = "plain_function")]
+def bad_src_not_template(a, b : int) : int {
     return a + b
 }
 

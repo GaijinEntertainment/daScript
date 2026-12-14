@@ -8,17 +8,22 @@ against are in `REVIEW.md`.
 - `source/` - the Sphinx tree the site is built from; `source/conf.py` configures the build.
 - `source/stdlib/generated/` - the stdlib pages a generator writes: `reflections/das2rst.das`
   for `daslib/` and the in-tree modules, `imgui2rst` and `vulkan2rst` (under their modules) for
-  dasImgui and dasVulkan. They are tracked in git and never edited by hand.
+  dasImgui and dasVulkan. Git ignores the folder (`.gitignore`, repo root): every doc build
+  writes it again, and no one edits it by hand.
 - `source/stdlib/handmade/` - the hand-written stubs, one per module and per symbol, that
   `das2rst.das` splices into the generated pages. `das2rst.das` writes a `// stub` entry for a
-  symbol with no stub yet.
+  symbol with no stub yet. A type's stub pairs its lines with the type's members counting from
+  the file's end. The overloads of one name in one page group render one description: the stub
+  of the overload whose signature sorts first (`daslib/rst.das`, repo root); the other
+  overloads' stubs never show.
 - `reflections/das2rst.das` - the stdlib generator, run as
   `daslang -documentation doc/reflections/das2rst.das` from the repo root (the
   `check_docs_generated` target). It also writes the module digest
   `skills/daslang/references/everything.md` (repo root).
 - `check_docs_fresh.cmake` - the freshness guards the `check_docs_fresh` target runs after every
   generator: no `// stub` entry left in a handmade stub, no `Uncategorized` section in a
-  generated page, no generated page untracked in git.
+  generated page, and no file under `source/stdlib/` that git neither tracks nor ignores - a
+  stub a generator wrote that was not committed.
 - `REVIEW.das` - the mechanical half of `REVIEW.md`: every host a built page loads from without
   a click is in `ALLOWED_HOSTS`, and `daslib/rst_comment` is the first require of `das2rst.das`.
 

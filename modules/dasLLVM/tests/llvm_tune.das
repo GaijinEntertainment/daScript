@@ -62,6 +62,116 @@ def test_llvm_tune(t : T?) {
     }
 }
 
+// ARCHITECTURE_TUNE_TEMPLATES.md#tune-template-stamp: a stamp fills
+// each trailing parameter from the row, else the bind, else the
+// default. Here k: row, mode: bind, w: default, tag: row over bind.
+
+enum TplMode {
+    add
+    mul
+}
+
+def template tpl_sum_template(a, b : int; k : int = 100; mode : TplMode = TplMode.add;
+                              w : int = 1000; tag : string = "default") : int {
+    let base = mode == TplMode.mul ? a * b : a + b
+    let tagged = tag == "row" ? 10000 : (tag == "bound" ? 20000 : 0)
+    return base + k + w + tagged
+}
+
+def template tpl_kv_template(k : int = 100) : int => k
+
+def template tpl_halves_template(a : int; probe : bool = false) : int =>
+    probe && jit_converts_halves() ? a + 1 : a - 1
+
+def tpl_kv() : int => -1  // reference tier sentinel
+
+[tune_perm(k = 1), tune_perm(k = 2, tag = "row"),
+ tune_companion(fn = "tpl_kv", src = "tpl_kv_template"),
+ tune(src = "tpl_sum_template", bind = "mode=mul;tag=bound", fallback = "k2_tag_row")]
+def tpl_sum(a, b : int) : int => a + b
+
+[tune_perm(k = 1), tune(src = "tpl_sum_template", bind = "tag=bound", fallback = "k1")]
+def tpl_sum_bound(a, b : int) : int => a + b
+
+[tune_perm(suffix = "probe", probe = true), tune(src = "tpl_halves_template", fallback = "probe")]
+def tpl_halves(a : int) : int => a
+
+def template tpl_scale_template(a : int; scale : float = 1.0) : int => int(float(a) * scale)
+
+[tune_perm(suffix = "half", scale = 0.5), tune(src = "tpl_scale_template", fallback = "half")]
+def tpl_scale(a : int) : int => a
+
+[sideeffects]
+def jit_converts_halves_here() : bool => jit_converts_halves()
+
+[test(description = "a template family's stamp computes the template with the row's value, else the bind's, else the default in each trailing parameter under -jit, a float row value included, its companion follows the perm, jit_converts_halves answers inside a stamp, and the interpreter runs every reference body")]
+def test_llvm_tune_template(t : T?) {
+    var n = 2  // nolint:LINT003 - var defeats const-fold; the calls reach codegen
+    if (!jit_enabled()) {
+        t |> equal(tpl_sum(n, 3), 5, "the interpreter runs the reference body")
+        t |> equal(tpl_sum_bound(n, 3), 5)
+        t |> equal(tpl_kv(), -1)
+        t |> equal(tpl_halves(n), n)
+        t |> equal(tpl_scale(n * 4), n * 4)
+        return
+    }
+    t |> equal(tpl_sum(n, 3), n * 3 + 2 + 1000 + 10000,
+        "mode from the bind, k and tag from the row ahead of the bind, w from the default")
+    t |> equal(tpl_sum_bound(n, 3), n + 3 + 1 + 1000 + 20000,
+        "mode and w from the defaults, k from the row, tag from the bind")
+    t |> equal(tpl_kv(), 2, "the companion is stamped with the same perm")
+    t |> equal(tpl_halves(n), jit_converts_halves_here() ? n + 1 : n - 1,
+        "the stamp reads the target's own answer")
+    t |> equal(tpl_scale(n * 4), n * 2, "a float value from the row")
+}
+
+let private STAMP_CALL_ROOT = "_llvm_tune_stamp_call_root.das"
+let private STAMP_CALL_ROW = "[tune_perm(k = 1), tune("
+
+[test(description = "a template stamp that still calls a helper after the optimizer fails the JIT compile naming the kernel and the callee, a split -exe build of it fails the same way, and the same stamp hinted cold compiles and runs", timeout = 1200)]
+def test_llvm_tune_stamped_kernel_call(t : T?) {
+    if (!jit_enabled()) {
+        t |> success(true)
+        return
+    }
+    let root = "{get_this_module_dir()}/{STAMP_CALL_ROOT}"
+    let cleared <- [for (v in tune_env_vars("", "", "")); "{v._0}={v._1}"]
+    let out = jit_compile_fails(t, root, cleared)
+    t |> success(find(out, "a stamped kernel makes a call:") >= 0,
+        "the error says why: {tail(out)}")
+    t |> success(find(out, "`stamp_call Ci calls ") >= 0 &&
+            find(out, "`stamp_call_helper Ci implementation (1)") >= 0,
+        "the error names the kernel, the callee and the count: {tail(out)}")
+    let text = fread(root)
+    t |> success(find(text, STAMP_CALL_ROW) >= 0,
+        "{STAMP_CALL_ROOT} carries the row the copy marks")
+    let dirRes = create_temp_directory_result("llvm_tune_stamp_call_")
+    if (dirRes is error) {
+        t |> failure("could not create a temp dir: {dirRes as error}")
+        return
+    }
+    let work = dirRes as value
+    var split = ""
+    var split_rc = 0
+    with_child_log_info() {
+        split_rc = run_and_capture([das_exe(), "-no-module-cache", "-jit", "-exe", "-output",
+            path_join(work, "split.exe"), root, "--", "--jit-split-modules=-1"],
+            "", cleared, split, 300.0)
+    }
+    t |> success(split_rc != 0 && find(split, "a stamped kernel makes a call:") >= 0,
+        "a split -exe build checks each partition: {tail(split)}")
+    let cold = path_join(work, STAMP_CALL_ROOT)
+    t |> success(fwrite(cold, replace(text, STAMP_CALL_ROW,
+        "[tune_perm(k = 1), hint(cold), tune(")), "the cold copy is written")
+    var lines : array<string>
+    let child = ("{tune_env_prefix("", "", "")}\"{das_exe()}\"" +
+        " -no-module-cache -jit -jit-no-cache \"{cold}\"")
+    let rc = spawn_child(get_platform_name() == "windows" ? "\"{child}\"" : child, lines)
+    t |> equal(rc, 0, "the cold stamp compiles: {join(lines, "\n")}")
+    t |> success(lines |> has("CALL 1"), "and runs the template, k = 1: {join(lines, "\n")}")
+    rmdir_rec(work)
+}
+
 // The same [tune] shape as the grid-mode child fixture
 // _llvm_tune_modes_client.das, compiled here in normal mode: the
 // [test] below checks its fallback contract. The child keeps its own
@@ -99,7 +209,7 @@ def test_modes_client_fallback(t : T?) {
 // back to the reference body. The manifest round-trip is CLI-gated
 // (gen_tune_probe) — see gemm_generator_plan.md M3.
 
-[test(description = "under DAS_TUNE_MODE=test every grid perm runs its own generated body, the reference and declined rows run the reference body, and the companion's grid follows per perm", timeout = 1200)]
+[test(description = "under DAS_TUNE_MODE=test every grid perm runs its own generated body, the reference and declined rows run the reference body, the companion's grid follows per perm, and a template row whose requires= the box fails keeps the reference body", timeout = 1200)]
 def test_llvm_tune_grid_mode(t : T?) {
     if (!jit_enabled()) {
         // the generator only fires under the LLVM JIT; the child needs -jit too
@@ -119,7 +229,8 @@ def test_llvm_tune_grid_mode(t : T?) {
         }
         while (!feof(f)) {
             let ln = fgets(f)
-            if (ln |> starts_with("VARIANT ") || ln |> starts_with("KVARIANT ")) {
+            if (ln |> starts_with("VARIANT ") || ln |> starts_with("KVARIANT ") ||
+                    ln |> starts_with("TVARIANT ")) {
                 lines |> push("{ln}")
             }
         }
@@ -141,6 +252,12 @@ def test_llvm_tune_grid_mode(t : T?) {
     t |> success(seen |> key_exists("KVARIANT k1 -> 1"))
     t |> success(seen |> key_exists("KVARIANT k2 -> 2"))
     t |> success(seen |> key_exists("KVARIANT declined -> -1"))
+    // a template family's grid: the row this box can run is the
+    // template's body, the row whose requires= no box passes keeps the
+    // reference body
+    t |> success(seen |> key_exists("TVARIANT reference -> 5"))
+    t |> success(seen |> key_exists("TVARIANT k1 -> 15"))
+    t |> success(seen |> key_exists("TVARIANT k2 -> 5"))
     delete seen
     delete lines
 }
@@ -229,11 +346,15 @@ def test_llvm_tune_baseline_cross_grid(t : T?) {
 // written. Profiles are written for the ladder's lowest class (the baseline, k0) and its top
 // class (k2); which clone RESULT reports depends on whether this box is in the top class.
 
+def private tune_env_vars(mode, baseline, pin : string; forced : string = "";
+                          manifest : string = "") : array<tuple<string; string>> =>
+    <- [("DAS_TUNE_MODE", mode), ("DAS_JIT_BASELINE", baseline), ("DAS_TUNE_FAT_CLASS", pin),
+        ("DAS_TUNE_FORCE", forced), ("DAS_TUNE_MANIFEST", manifest),
+        ("DAS_TUNE_VERBOSITY", "verbose"), ("DAS_TUNE_POLICY", ""), ("DAS_LOG_LEVEL", "info")]
+
 def private tune_env_prefix(mode, baseline, pin : string;
                             forced : string = ""; manifest : string = "") : string =>
-    child_env([("DAS_TUNE_MODE", mode), ("DAS_JIT_BASELINE", baseline), ("DAS_TUNE_FAT_CLASS", pin),
-        ("DAS_TUNE_FORCE", forced), ("DAS_TUNE_MANIFEST", manifest),
-        ("DAS_TUNE_VERBOSITY", "verbose"), ("DAS_TUNE_POLICY", ""), ("DAS_LOG_LEVEL", "info")])
+    child_env(tune_env_vars(mode, baseline, pin, forced, manifest))
 
 def private has(lines : array<string>; needle : string) : bool {
     for (ln in lines) {
@@ -244,35 +365,16 @@ def private has(lines : array<string>; needle : string) : bool {
     return false
 }
 
-// the `attributes #N = { ... }` line of the IR function whose `define` line carries `needle`, "" when absent
-def private attr_group_of(lines : array<string>; needle : string) : string {
-    for (i, ln in count(), lines) {
-        continue if (!(ln |> starts_with("define")) || find(ln, needle) < 0)
-        let hashAt = rfind(ln, " #")
-        continue if (hashAt < 0)
-        let rest = slice(ln, hashAt + 1)
-        let sp = find(rest, " ")
-        let group = sp < 0 ? rest : slice(rest, 0, sp)
-        let key = "attributes {group} = "
-        for (j in range(i + 1, length(lines))) {
-            break if (lines[j] |> starts_with("; ModuleID"))
-            if (lines[j] |> starts_with(key)) {
-                return lines[j]
-            }
-        }
-    }
-    return ""
-}
-
-def private write_profile(dir, klass, winner : string) {
+def private write_profile(dir, klass, winner : string; kernel : string = "fat_add") {
     mkdir(dir)
     let features = cpu_features_text(jit_cpu_class_row(cpu_class_of(klass)).features, ";")
-    let body = ("\{ \"kernels\" : \{ \"fat_add\" : \"{winner}\" \}, " +
+    let body = ("\{ \"kernels\" : \{ \"{kernel}\" : \"{winner}\" \}, " +
         "\"provenance\" : \{ \"features\" : \"{features}\" \} \}")
     fwrite(path_join(dir, "{klass}.tune-defaults.json"), body)
 }
 
 let private WORK_DEFAULTS = "tune_defaults"
+let private STAMPED_KERNEL_MARK = "\"das-stamped-kernel\""
 let private SCOPE_FIXTURE = "_llvm_tune_fat_lib.das"
 let private DECLARED_DEFAULTS = "defaults = \"./"
 
@@ -291,11 +393,12 @@ def private redirect_defaults(src : string) : string {
     return "{slice(src, 0, at)}{DECLARED_DEFAULTS}{WORK_DEFAULTS}{slice(src, close)}"
 }
 
-def private copy_scope_fixture(t : T?; dstdir : string) {
-    let src = fread("{get_this_module_dir()}/{SCOPE_FIXTURE}")
+def private copy_scope_fixture(t : T?; dstdir : string; name : string = SCOPE_FIXTURE) {
+    let src = fread("{get_this_module_dir()}/{name}")
     let text = redirect_defaults(src)
-    t |> success(text != src, "{SCOPE_FIXTURE} declares no relative {DECLARED_DEFAULTS}...\" for the copy to redirect")
-    t |> success(fwrite(path_join(dstdir, SCOPE_FIXTURE), text), "could not copy {SCOPE_FIXTURE} into {dstdir}")
+    t |> success(text != src,
+        "{name} declares no relative {DECLARED_DEFAULTS}...\" for the copy to redirect")
+    t |> success(fwrite(path_join(dstdir, name), text), "could not copy {name} into {dstdir}")
 }
 
 [test(description = "a fat -exe stamps one clone per profiled CPU class and dispatches by cpuid at startup, DAS_TUNE_FAT_CLASS pins or refuses the pick, fat mode refuses a -jit run and a build with no baseline, a family no shipped class has a seat in gets no clone and no status row, and a fat -lib picks its classes when a host creates it", timeout = 1200)]
@@ -468,6 +571,87 @@ def test_llvm_tune_fat(t : T?) { // nolint:STYLE038 - one flat spawn-and-assert 
         delete lp
     }
 
+    delete ladder
+    rmdir_rec(work)
+}
+
+//! what a template clone of `_llvm_tune_fat_tpl_lib.das` answers
+//! under `klass` for argv length `n` and the row's `k`: its helper
+//! converts halves in hardware on aarch64 and in classes with F16C
+def private fat_tpl_answer(klass : string; n, k : int) : int {
+    let features = cpu_features_text(jit_cpu_class_row(cpu_class_of(klass)).features, ",")
+    let halves = get_architecture_name() != "x86_64" || find(features, "f16c") >= 0
+    return (n + 3) * 10 + (halves ? 1 : 0) + k * 100
+}
+
+//! the `N <n>` the template fat client printed, -1 when absent
+def private fat_tpl_n(lines : array<string>) : int {
+    for (ln in lines) {
+        let at = find(ln, " N ")
+        if (find(ln, "TPL ") >= 0 && at >= 0) return to_int(slice(ln, at + 3))
+    }
+    return -1
+}
+
+// ARCHITECTURE_CPU_CLASSES.md#fat-class-copies: a fat -exe of a
+// template over a generic always-inline helper. Box classes profiled
+// (k1 baseline, k5 above): a pinned clone runs its row, class copy.
+
+[test(description = "a fat -exe of a template family whose body calls an always-inline generic helper stamps one checked kernel clone per profiled class, and each clone pinned by DAS_TUNE_FAT_CLASS runs its own row with its class's answer from the helper", timeout = 1200)]
+def test_llvm_tune_fat_template(t : T?) {
+    if (!jit_enabled()) {
+        t |> success(true)
+        return
+    }
+    // aliases a process-global Array header - do not delete
+    let args <- get_command_line_arguments()
+    let bin = args[0]
+    let dirRes = create_temp_directory_result("llvm_tune_fat_tpl_")
+    if (dirRes is error) {
+        t |> failure("could not create a temp dir: {dirRes as error}")
+        return
+    }
+    let work = dirRes as value
+    copy_fixture(t, "_llvm_tune_fat_tpl_client.das", work)
+    copy_scope_fixture(t, work, "_llvm_tune_fat_tpl_lib.das")
+    let client = path_join(work, "_llvm_tune_fat_tpl_client.das")
+    let exe = path_join(work, "_llvm_tune_fat_tpl_client")
+    let defdir = path_join(work, WORK_DEFAULTS)
+    var ladder <- [for (c in jit_cpu_class_ladder(cpu_arch_of(get_architecture_name())));
+        cpu_class_name(c)]
+    let low = ladder[length(ladder) - 1]
+    var box_classes <- [for (c in ladder); c; where tune_fat_box_in_class(cpu_class_of(c))]
+    var winners : table<string; int>
+    for (c in box_classes) {
+        winners[c] = c == low ? 1 : 5
+        write_profile(defdir, c, "k{winners[c]}", "fat_tpl")
+    }
+    var lb : array<string>
+    let build_rc = spawn_child("{tune_env_prefix("fat", low, "")}\"{bin}\" -no-module-cache -exe "
+        + "-output \"{exe}.exe\" \"{client}\" -- --jit-dump", lb)
+    t |> equal(build_rc, 0, "the fat exe builds\n{join(lb, "\n")}")
+    let clones = join([for (c in box_classes); "{c}=k{winners?[c] ?? 0}/profile"], ", ")
+    t |> success(lb |> has("fat_tpl (DAS_TUNE_MODE=fat): fat clones {clones}"),
+        "the build names a template clone per profiled class: {clones}\n{join(lb, "\n")}")
+    for (c in box_classes) {
+        let attrs = attr_group_of(lb, "fat_tpl__fat_{replace(c, "-", "_")} Ci Ci implementation")
+        t |> success(find(attrs, STAMPED_KERNEL_MARK) >= 0,
+            "the {c} clone is a checked kernel: {attrs}")
+    }
+    if (get_platform_name() != "windows" && das_is_dll_build() && fexist("{exe}.exe")) {
+        for (c in box_classes) {
+            var inscope lr : array<string>
+            let rc = spawn_child("{tune_env_prefix("", "", c)}\"{exe}.exe\"", lr)
+            t |> equal(rc, 0, "the exe runs pinned to {c}\n{join(lr, "\n")}")
+            let n = fat_tpl_n(lr)
+            let want = fat_tpl_answer(c, n, winners?[c] ?? 0)
+            t |> success(n > 0 && lr |> has("TPL {want} N {n}"),
+                ("the {c} clone runs k{winners?[c] ?? 0} with its class's helper copy: " +
+                    "TPL {want}\n{join(lr, "\n")}"))
+        }
+    }
+    delete winners
+    delete box_classes
     delete ladder
     rmdir_rec(work)
 }

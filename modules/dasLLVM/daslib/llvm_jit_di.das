@@ -170,6 +170,16 @@ def private di_lane_shape(bt : Type) : tuple<elem : Type; count : int> {
     return (elem = Type.tInt, count = 16) if (bt == Type.tVInt16)
     return (elem = Type.tUInt, count = 8) if (bt == Type.tVUInt8)
     return (elem = Type.tUInt, count = 16) if (bt == Type.tVUInt16)
+    return (elem = Type.tInt8, count = 32) if (bt == Type.tByte32)
+    return (elem = Type.tInt8, count = 64) if (bt == Type.tByte64)
+    return (elem = Type.tUInt8, count = 32) if (bt == Type.tUByte32)
+    return (elem = Type.tUInt8, count = 64) if (bt == Type.tUByte64)
+    return (elem = Type.tInt16, count = 16) if (bt == Type.tShort16)
+    return (elem = Type.tInt16, count = 32) if (bt == Type.tShort32)
+    return (elem = Type.tUInt16, count = 16) if (bt == Type.tUShort16)
+    return (elem = Type.tUInt16, count = 32) if (bt == Type.tUShort32)
+    return (elem = Type.tFloat16, count = 16) if (bt == Type.tHalf16)
+    return (elem = Type.tFloat16, count = 32) if (bt == Type.tHalf32)
     return (elem = Type.none, count = 0)
 }
 

@@ -88,6 +88,7 @@ namespace das {
             ,"float16","half2","half3","half4","half8"
             ,"short2","short3","short4","short8","ushort2","ushort3","ushort4","ushort8"
             ,"byte2","byte3","byte4","byte8","byte16","ubyte2","ubyte3","ubyte4","ubyte8","ubyte16"
+            ,"byte32","byte64","ubyte32","ubyte64","short16","short32","ushort16","ushort32","half16","half32"
         };
         if ( !str ) return false;
         return das_kw.find(str) != das_kw.end();

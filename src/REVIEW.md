@@ -32,10 +32,11 @@ such an object, makes it a `thread_local`, a field reached through `daScriptEnvi
 lock, an atomic, or an object read and written only under one named lock
 (`ARCHITECTURE.md#static-storage-homes`).**
 
-**A diff that changes which text the grammar's `require_module`, `require_module_name` or
-`optional_require_guard` productions (`parser/ds2_parser.ypp`) accept as a `require`, or which
-text the source-text collector `getAllRequireReq` (`ast/ast_parse.cpp`) reads as one, makes both
-accept the same text, in the same change (`ARCHITECTURE.md#require-sites`).**
+**A diff that changes which text the `require_module`, `require_module_name` or `optional_require_guard`
+productions of either grammar (`parser/ds2_parser.ypp`, `parser/ds_parser.ypp`) accept as a
+`require`, or which text the source-text collector `getAllRequireReq` (`ast/ast_parse.cpp`) reads
+as one, makes the grammars and the collector accept the same text, in the same change
+(`ARCHITECTURE.md#require-sites`).**
 
 **A diff that changes how a require guard is evaluated - the `?m` in `require ?m x`, or the guard
 a member of a `require [group]` carries - makes the same change in all three evaluators, in the

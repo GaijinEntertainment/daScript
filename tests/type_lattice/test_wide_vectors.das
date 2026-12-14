@@ -2,6 +2,7 @@ options gen2
 
 require daslib/cmp
 require dastest/testing_boost public
+require daslib/ast   // jit_driver
 require daslib/rtti
 require daslib/debugger
 require strings
@@ -53,6 +54,10 @@ def private fill_u(var v : auto&; base : uint) {
         v[i] = base + uint(i)
     }
 }
+
+//! dasAsm declines a function that uses a wide small-lane type, so
+//! only the LLVM JIT compiles such a worker
+def private llvm_jit_drives() : bool => jit_enabled() && jit_driver() == "just_in_time"
 
 def private holds_u(v : auto&; base : uint) : bool {
     for (i in range(typeinfo sizeof(v) / 4)) {
@@ -871,7 +876,490 @@ def test_wide_arithmetic(t : T?) {
     }
 }
 
-[test(description = "A lane is read by index straight from a wide value that has no storage: a call result and an arithmetic result, with the index checked against the lane count.")]
+// the ten wide vectors of 8- and 16-bit lanes
+
+var g_small_seed = 3
+
+def private small_lane_bits(_t : type<auto(VT)>) : int =>
+    typeinfo sizeof(type<VT>) * 8 / typeinfo vector_dim(type<VT>)
+
+def private small_lane_signed(_t : type<auto(VT)>) : bool => int(VT(-1)[0]) < 0
+
+def private wrap_small(v : int64; bits : int; signed_lane : bool) : int {
+    let mask = (1l << int64(bits)) - 1l
+    var w = v & mask
+    if (signed_lane && w >= (1l << int64(bits - 1))) {
+        w -= 1l << int64(bits)
+    }
+    return int(w)
+}
+
+def private small_from(_t : type<auto(VT)>; lane : block<(k : int) : int>) : VT {
+    var v : VT
+    for (k in range(typeinfo vector_dim(type<VT>))) {
+        v[k] = VT(invoke(lane, k))[0]
+    }
+    return v
+}
+
+def private small_lanes_are(got : auto(VT); want : block<(k : int) : int>) : bool {
+    for (k in range(typeinfo vector_dim(type<VT>))) {
+        return false if (int(got[k]) != invoke(want, k))
+    }
+    return true
+}
+
+def private half_lanes_are(got : auto(VT); want : block<(k : int) : float>) : bool {
+    for (k in range(typeinfo vector_dim(type<VT>))) {
+        return false if (float(got[k]) != invoke(want, k))
+    }
+    return true
+}
+
+def private no_failures(t : T?; name : string; failed : array<string>) {
+    t |> equal(length(failed), 0, "{name}: {failed}")
+}
+
+[never_inline]
+def private small_roundtrip(v : auto(VT)) : VT => v
+
+[never_inline]
+def private small_bump_copy(var v : auto(VT); k : int) : int {
+    v[k] = VT(g_small_seed)[0]
+    return int(v[k])
+}
+
+struct SmallLaneHolder {
+    tag : int8
+    b32 : byte32
+    mid : int8
+    us16 : ushort16
+    h32 : half32
+    tail : int
+}
+
+def private small_storage_failures(_t : type<auto(VT)>) : array<string> {
+    var failed : array<string>
+    let bits = small_lane_bits(type<VT>)
+    let signed_lane = small_lane_signed(type<VT>)
+    let n = typeinfo vector_dim(type<VT>)
+    let lo = signed_lane ? -(1 << (bits - 1)) : 0
+    let hi = signed_lane ? (1 << (bits - 1)) - 1 : (1 << bits) - 1
+    let z : VT
+    fail_unless(failed, "zero init", small_lanes_are(z) $(_k) => 0)
+    fail_unless(failed, "default<>", small_lanes_are(default<VT>) $(_k) => 0)
+    var v = small_from(type<VT>) $(k) => wrap_small(int64(k * 3 - 7), bits, signed_lane)
+    v[0] = VT(lo)[0]
+    v[n - 1] = VT(hi)[0]
+    let want <- [for (k in range(n));
+        k == 0 ? lo : (k == n - 1 ? hi : wrap_small(int64(k * 3 - 7), bits, signed_lane))]
+    fail_unless(failed, "lane write keeps the edges and the neighbours",
+        small_lanes_are(v) $(k) => want[k])
+    v[1] = VT(hi)[0]
+    fail_unless(failed, "a lane write touches one lane",
+        int(v[0]) == lo && int(v[1]) == hi && int(v[2]) == want[2])
+    v[1] = VT(want[1])[0]
+    let copy = v
+    v[3] = VT(hi)[0]
+    fail_unless(failed, "a copy does not follow its source", small_lanes_are(copy) $(k) => want[k])
+    v = copy
+    fail_unless(failed, "assignment", small_lanes_are(v) $(k) => want[k])
+    fail_unless(failed, "pass and return by value",
+        small_lanes_are(small_roundtrip(v)) $(k) => want[k])
+    let bumped = small_bump_copy(v, n - 1)
+    fail_unless(failed, "a by-value argument is the callee's copy",
+                bumped == wrap_small(int64(g_small_seed), bits, signed_lane) && int(v[n - 1]) == hi)
+    var arr : array<VT -const>
+    arr |> push(v)
+    arr |> push(default<VT>)
+    fail_unless(failed, "array element", small_lanes_are(arr[0]) $(k) => want[k])
+    fail_unless(failed, "array neighbour", small_lanes_are(arr[1]) $(_k) => 0)
+    var fixed : VT -const[2]
+    fixed[1] = v
+    fail_unless(failed, "fixed array element", small_lanes_are(fixed[1]) $(k) => want[k])
+    fail_unless(failed, "fixed array neighbour", small_lanes_are(fixed[0]) $(_k) => 0)
+    delete arr
+    return <- failed
+}
+
+def private half_storage_failures(_t : type<auto(VT)>) : array<string> {
+    var failed : array<string>
+    let n = typeinfo vector_dim(type<VT>)
+    let z : VT
+    fail_unless(failed, "zero init", half_lanes_are(z) $(_k) => 0.0)
+    fail_unless(failed, "default<>", half_lanes_are(default<VT>) $(_k) => 0.0)
+    var v : VT
+    for (k in range(n)) {
+        v[k] = float16(float(k) * 0.5 - 2.0)
+    }
+    v[n - 1] = 65504.0h
+    v[0] = -65504.0h
+    let copy = v
+    v[1] = 7.0h
+    fail_unless(failed, "lane write",
+        float(v[1]) == 7.0 && float(v[0]) == -65504.0 && float(v[2]) == -1.0)
+    fail_unless(failed, "a copy does not follow its source",
+                half_lanes_are(copy) $(k) => k == 0 ? -65504.0 : (k == n - 1 ? 65504.0 :
+                    float(k) * 0.5 - 2.0))
+    fail_unless(failed, "pass and return by value",
+        half_lanes_are(small_roundtrip(copy)) $(k) => float(copy[k]))
+    var arr : array<VT -const>
+    arr |> push(copy)
+    arr |> push(default<VT>)
+    fail_unless(failed, "array element", half_lanes_are(arr[0]) $(k) => float(copy[k]))
+    fail_unless(failed, "array neighbour", half_lanes_are(arr[1]) $(_k) => 0.0)
+    var fixed : VT -const[2]
+    fixed[1] = copy
+    fail_unless(failed, "fixed array element", half_lanes_are(fixed[1]) $(k) => float(copy[k]))
+    fail_unless(failed, "fixed array neighbour", half_lanes_are(fixed[0]) $(_k) => 0.0)
+    delete arr
+    return <- failed
+}
+
+[test(description = "Each of the ten wide vectors of 8- and 16-bit lanes is 32 or 64 bytes aligned to 16, starts as zeros and as default<>, keeps each lane at its own place with the lane's minimum and maximum, copies whole, passes and returns by value, and is an array and fixed-array element beside its neighbours; byte32, ushort16 and half32 fields keep their lanes beside their struct neighbours.")]
+def test_wide_small_lane_storage(t : T?) {
+    t |> run("sizes and alignment") @(t : T?) {
+        t |> equal(typeinfo sizeof(type<byte32>), 32)
+        t |> equal(typeinfo sizeof(type<byte64>), 64)
+        t |> equal(typeinfo sizeof(type<ubyte32>), 32)
+        t |> equal(typeinfo sizeof(type<ubyte64>), 64)
+        t |> equal(typeinfo sizeof(type<short16>), 32)
+        t |> equal(typeinfo sizeof(type<short32>), 64)
+        t |> equal(typeinfo sizeof(type<ushort16>), 32)
+        t |> equal(typeinfo sizeof(type<ushort32>), 64)
+        t |> equal(typeinfo sizeof(type<half16>), 32)
+        t |> equal(typeinfo sizeof(type<half32>), 64)
+        t |> equal(typeinfo alignof(type<byte32>), 16)
+        t |> equal(typeinfo alignof(type<byte64>), 16)
+        t |> equal(typeinfo alignof(type<ubyte32>), 16)
+        t |> equal(typeinfo alignof(type<ubyte64>), 16)
+        t |> equal(typeinfo alignof(type<short16>), 16)
+        t |> equal(typeinfo alignof(type<short32>), 16)
+        t |> equal(typeinfo alignof(type<ushort16>), 16)
+        t |> equal(typeinfo alignof(type<ushort32>), 16)
+        t |> equal(typeinfo alignof(type<half16>), 16)
+        t |> equal(typeinfo alignof(type<half32>), 16)
+    }
+    t |> run("integer lanes") @(t : T?) {
+        no_failures(t, "byte32", small_storage_failures(type<byte32>))
+        no_failures(t, "byte64", small_storage_failures(type<byte64>))
+        no_failures(t, "ubyte32", small_storage_failures(type<ubyte32>))
+        no_failures(t, "ubyte64", small_storage_failures(type<ubyte64>))
+        no_failures(t, "short16", small_storage_failures(type<short16>))
+        no_failures(t, "short32", small_storage_failures(type<short32>))
+        no_failures(t, "ushort16", small_storage_failures(type<ushort16>))
+        no_failures(t, "ushort32", small_storage_failures(type<ushort32>))
+    }
+    t |> run("half lanes") @(t : T?) {
+        no_failures(t, "half16", half_storage_failures(type<half16>))
+        no_failures(t, "half32", half_storage_failures(type<half32>))
+    }
+    t |> run("a lane's stride is the lane size") @(t : T?) {
+        var s = short16(0)
+        s[1] = int16(0x1234)
+        let bytes = unsafe(reinterpret<ubyte32>(s))
+        t |> success(small_lanes_are(bytes) $(k) => k == 2 ? 52 : (k == 3 ? 18 : 0),
+            "short16 lane 1 is bytes 2 and 3")
+        var h = half16(0.0)
+        h[15] = 1.0h
+        let hbits = unsafe(reinterpret<ushort16>(h))
+        t |> success(small_lanes_are(hbits) $(k) => k == 15 ? 15360 : 0,
+            "half16 lane 15 is the last two bytes")
+    }
+    t |> run("struct field") @(t : T?) {
+        var w = SmallLaneHolder(tag = int8(-1), b32 = byte32(-2), mid = int8(-3),
+                                us16 = ushort16(65535u), h32 = half32(0.25), tail = 7)
+        w.b32[31] = int8(127)
+        w.us16[0] = uint16(1)
+        t |> equal(int(w.tag), -1)
+        t |> equal(int(w.mid), -3)
+        t |> equal(w.tail, 7)
+        t |> success(small_lanes_are(w.b32) $(k) => k == 31 ? 127 : -2, "byte32 field")
+        t |> success(small_lanes_are(w.us16) $(k) => k == 0 ? 1 : 65535, "ushort16 field")
+        t |> success(half_lanes_are(w.h32) $(_k) => 0.25, "half32 field")
+    }
+}
+
+
+def private temp_lane_failures(_t : type<auto(VT)>) : array<string> {
+    var failed : array<string>
+    let bits = small_lane_bits(type<VT>)
+    let signed_lane = small_lane_signed(type<VT>)
+    let n = typeinfo vector_dim(type<VT>)
+    let v = small_from(type<VT>) $(k) => wrap_small(int64(k * 5 + 3), bits, signed_lane)
+    for (k in range(n)) {
+        let got = int(small_roundtrip(v)[k])
+        let want = wrap_small(int64(k * 5 + 3), bits, signed_lane)
+        if (got != want) {
+            failed |> push("lane {k} of a temporary reads {got}, not {want}")
+        }
+    }
+    return <- failed
+}
+
+[test(description = "A lane read or a swizzle of a wide small-lane vector that is a temporary - a call's result - reads the lane it names, at every lane of each integer type")]
+def test_wide_small_lane_temporaries(t : T?) {
+    t |> run("every lane of a call's result") @(t : T?) {
+        no_failures(t, "byte32", temp_lane_failures(type<byte32>))
+        no_failures(t, "byte64", temp_lane_failures(type<byte64>))
+        no_failures(t, "ubyte32", temp_lane_failures(type<ubyte32>))
+        no_failures(t, "ubyte64", temp_lane_failures(type<ubyte64>))
+        no_failures(t, "short16", temp_lane_failures(type<short16>))
+        no_failures(t, "short32", temp_lane_failures(type<short32>))
+        no_failures(t, "ushort16", temp_lane_failures(type<ushort16>))
+        no_failures(t, "ushort32", temp_lane_failures(type<ushort32>))
+    }
+    t |> run("a half lane of a call's result") @(t : T?) {
+        var h = half32(0.0)
+        for (k in range(32)) {
+            h[k] = float16(float(k) * 0.5 - 3.0)
+        }
+        var bad = 0
+        for (k in range(32)) {
+            if (float(small_roundtrip(h)[k]) != float(k) * 0.5 - 3.0) {
+                bad++
+            }
+        }
+        t |> equal(bad, 0, "every half32 lane of a temporary")
+    }
+    t |> run("a swizzle of a call's result picks the named lanes") @(t : T?) {
+        let s = small_from(type<short16>) $(k) => k * 7 - 20
+        let four = small_roundtrip(s).s9810
+        t |> success(int(four[0]) == 43 && int(four[1]) == 36 && int(four[2]) == -13
+                     && int(four[3]) == -20, "short16 lanes 9 8 1 0: {four}")
+        let b = small_from(type<byte32>) $(k) => k * 3 - 40
+        let eight = small_roundtrip(b).s90817263
+        let lanes = fixed_array(9, 0, 8, 1, 7, 2, 6, 3)
+        var bad = 0
+        for (k in range(8)) {
+            if (int(eight[k]) != lanes[k] * 3 - 40) {
+                bad++
+            }
+        }
+        t |> equal(bad, 0, "byte32 lanes 9 0 8 1 7 2 6 3: {eight}")
+    }
+}
+
+[test(description = "A wide vector of 8- or 16-bit lanes prints its lanes joined by commas through the string builder and sprint, in lane order, with the lane minimum and maximum written as numbers.")]
+def test_wide_small_lane_print(t : T?) {
+    var b32 = byte32(1)
+    b32[0] = int8(-128)
+    b32[31] = int8(127)
+    t |> equal("{b32}", "-128{repeat(",1", 30)},127")
+    t |> equal(sprint(b32, print_flags.singleLine), "byte32 = -128{repeat(",1", 30)},127")
+    var ub64 = ubyte64(0u)
+    ub64[63] = 255u8
+    t |> equal("{ub64}", "{repeat("0,", 63)}255")
+    let s16 = short16(-32768)
+    t |> equal("{s16}", "-32768{repeat(",-32768", 15)}")
+    t |> equal("{short32(7)}", "7{repeat(",7", 31)}")
+    t |> equal("{ushort16(65535u)}", "65535{repeat(",65535", 15)}")
+    t |> equal("{ushort32(2u)}", "2{repeat(",2", 31)}")
+    t |> equal("{byte64(-1)}", "-1{repeat(",-1", 63)}")
+    t |> equal("{ubyte32(9u)}", "9{repeat(",9", 31)}")
+    t |> equal("{half16(1.5)}", "1.5{repeat(",1.5", 15)}")
+    t |> equal("{half32(-0.25)}", "-0.25{repeat(",-0.25", 31)}")
+}
+
+def private wide_small_constructor_failures(seed : int) : array<string> {
+    var failed : array<string>
+    fail_unless(failed, "byte32() is zeros", small_lanes_are(byte32()) $(_k) => 0)
+    fail_unless(failed, "ushort32() is zeros", small_lanes_are(ushort32()) $(_k) => 0)
+    fail_unless(failed, "half16() is zeros", half_lanes_are(half16()) $(_k) => 0.0)
+    fail_unless(failed, "half32() is zeros", half_lanes_are(half32()) $(_k) => 0.0)
+    fail_unless(failed, "byte32 from int truncates",
+        small_lanes_are(byte32(seed + 297)) $(_k) => 44)
+    fail_unless(failed, "byte64 from uint truncates",
+        small_lanes_are(byte64(uint(seed) + 0xffffff7du)) $(_k) => -128)
+    fail_unless(failed, "ubyte32 from int truncates",
+        small_lanes_are(ubyte32(seed - 4)) $(_k) => 255)
+    fail_unless(failed, "ubyte64 from uint truncates",
+        small_lanes_are(ubyte64(uint(seed) + 0x1fdu)) $(_k) => 0)
+    fail_unless(failed, "short16 from int truncates",
+        small_lanes_are(short16(seed + 65533)) $(_k) => 0)
+    fail_unless(failed, "short32 from uint truncates",
+        small_lanes_are(short32(uint(seed) + 0x7ffcu)) $(_k) => 32767)
+    fail_unless(failed, "ushort16 from int truncates",
+        small_lanes_are(ushort16(-seed)) $(_k) => 65533)
+    fail_unless(failed, "ushort32 from uint truncates",
+        small_lanes_are(ushort32(uint(seed) + 0x1fffcu)) $(_k) => 65535)
+    fail_unless(failed, "half16 from float", half_lanes_are(half16(float(seed) * 0.5)) $(_k) => 1.5)
+    fail_unless(failed, "half32 from double",
+        half_lanes_are(half32(double(seed) * 0.25lf)) $(_k) => 0.75)
+    fail_unless(failed, "half16 from float rounds",
+        half_lanes_are(half16(1.0 + float(seed) / 4096.0)) $(_k) => 1.0 + 1.0 / 1024.0)
+    var b32 = byte32(seed)
+    b32[31] = int8(-5)
+    fail_unless(failed, "byte32 from itself", small_lanes_are(byte32(b32)) $(k) => k == 31 ? -5 : 3)
+    let lo16 = byte16(1, -2, 3, -4, 5, -6, 7, -8, 9, -10, 11, -12, 13, -14, 15, -128)
+    let hi16 = byte16(127, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, seed)
+    let j32 = byte32(lo16, hi16)
+    fail_unless(failed, "byte32 joins two byte16",
+                small_lanes_are(j32) $(k) => int(k < 16 ? lo16[k] : hi16[k - 16]))
+    let j64 = byte64(j32, b32)
+    fail_unless(failed, "byte64 joins two byte32",
+                small_lanes_are(j64) $(k) => int(k < 32 ? j32[k] : b32[k - 32]))
+    let ulo = ubyte16(uint(seed))
+    let uj32 = ubyte32(ulo, ubyte16(255u))
+    fail_unless(failed, "ubyte32 joins two ubyte16", small_lanes_are(uj32) $(k) => k < 16 ? 3 : 255)
+    fail_unless(failed, "ubyte64 joins two ubyte32",
+                small_lanes_are(ubyte64(ubyte32(0u), uj32)) $(k) => k < 32 ? 0 : (k < 48 ? 3 : 255))
+    let s8 = short8(-32768, 2, 3, 4, 5, 6, 7, 32767)
+    let sj16 = short16(s8, short8(seed))
+    fail_unless(failed, "short16 joins two short8",
+        small_lanes_are(sj16) $(k) => k < 8 ? int(s8[k]) : 3)
+    fail_unless(failed, "short32 joins two short16",
+                small_lanes_are(short32(short16(-1), sj16)) $(k) => k < 16 ? -1 : int(sj16[k - 16]))
+    let us8 = ushort8(uint(seed), 65535u, 1u, 2u, 3u, 4u, 5u, 6u)
+    let usj16 = ushort16(ushort8(0u), us8)
+    fail_unless(failed, "ushort16 joins two ushort8",
+        small_lanes_are(usj16) $(k) => k < 8 ? 0 : int(us8[k - 8]))
+    fail_unless(failed, "ushort32 joins two ushort16",
+                small_lanes_are(ushort32(usj16, usj16)) $(k) => int(usj16[k % 16]))
+    let h8 = half8(float4(1.0, 2.0, 3.0, 4.0), float4(5.0, 6.0, 7.0, float(seed)))
+    let hj16 = half16(h8, half8(float4(-1.0), float4(-2.0)))
+    fail_unless(failed, "half16 joins two half8",
+                half_lanes_are(hj16) $(k) => k < 8 ? float(k + 1) - (k == 7 ? 5.0 : 0.0) :
+                    (k < 12 ? -1.0 : -2.0))
+    fail_unless(failed, "half32 joins two half16",
+        half_lanes_are(half32(half16(0.5), hj16)) $(k) => k < 16 ? 0.5 : float(hj16[k - 16]))
+    return <- failed
+}
+
+[test(description = "A wide vector of 8- or 16-bit lanes is built as zeros, from itself, from one int or uint truncated into every lane (a float or a double for the half lanes, rounded to fp16), and from two halves laid end to end in the order given; under the JIT the worker is compiled.")]
+def test_wide_small_lane_constructors(t : T?) {
+    let failed <- wide_small_constructor_failures(g_small_seed)
+    t |> equal(length(failed), 0, "{failed}")
+    if (llvm_jit_drives()) {
+        t |> success(is_jit_function(@@wide_small_constructor_failures),
+            "wide_small_constructor_failures is compiled")
+    }
+}
+
+def private small_int_failures(_t : type<auto(VT)>; seed : int) : array<string> {
+    var failed : array<string>
+    let bits = small_lane_bits(type<VT>)
+    let signed_lane = small_lane_signed(type<VT>)
+    let lo = signed_lane ? -(1 << (bits - 1)) : 0
+    let hi = signed_lane ? (1 << (bits - 1)) - 1 : (1 << bits) - 1
+    let n = typeinfo vector_dim(type<VT>)
+    let av <- [for (k in range(n));
+               k == 0 ? lo : (k == 1 ? hi : (k == 2 ? 0 :
+                   wrap_small(int64((k * 37 + seed) * (k % 2 == 0 ? -1 : 1)),
+                       bits, signed_lane)))]
+    let bv <- [for (k in range(n));
+               k == 0 ? 1 : (k == 1 ? 1 : (k == 2 ? wrap_small(-1l, bits, signed_lane) :
+                   wrap_small(int64(k * 53 - 29 * seed), bits, signed_lane)))]
+    let a = small_from(type<VT>) $(k) => av[k]
+    let b = small_from(type<VT>) $(k) => bv[k]
+    fail_unless(failed, "+",
+        small_lanes_are(a + b) $(k) => wrap_small(int64(av[k]) + int64(bv[k]), bits, signed_lane))
+    fail_unless(failed, "-",
+        small_lanes_are(a - b) $(k) => wrap_small(int64(av[k]) - int64(bv[k]), bits, signed_lane))
+    fail_unless(failed, "*",
+        small_lanes_are(a * b) $(k) => wrap_small(int64(av[k]) * int64(bv[k]), bits, signed_lane))
+    fail_unless(failed, "unary -",
+        small_lanes_are(-a) $(k) => wrap_small(-int64(av[k]), bits, signed_lane))
+    fail_unless(failed, "&",
+        small_lanes_are(a & b) $(k) => wrap_small(int64(av[k] & bv[k]), bits, signed_lane))
+    fail_unless(failed, "|",
+        small_lanes_are(a | b) $(k) => wrap_small(int64(av[k] | bv[k]), bits, signed_lane))
+    fail_unless(failed, "^",
+        small_lanes_are(a ^ b) $(k) => wrap_small(int64(av[k] ^ bv[k]), bits, signed_lane))
+    for (count in [0, 1, bits - 1, bits, bits + 3, seed]) {
+        let s = count & (bits - 1)
+        fail_unless(failed, "<< {count}",
+            small_lanes_are(a << count) $(k) => wrap_small(int64(av[k]) << int64(s),
+                bits, signed_lane))
+        fail_unless(failed, ">> {count}", small_lanes_are(a >> count) $(k) => av[k] >> s)
+        var c = a
+        c <<= count
+        fail_unless(failed, "<<= {count}",
+            small_lanes_are(c) $(k) => wrap_small(int64(av[k]) << int64(s), bits, signed_lane))
+        c = a
+        c >>= count
+        fail_unless(failed, ">>= {count}", small_lanes_are(c) $(k) => av[k] >> s)
+    }
+    var c = a
+    c += b
+    fail_unless(failed, "+=",
+        small_lanes_are(c) $(k) => wrap_small(int64(av[k]) + int64(bv[k]), bits, signed_lane))
+    c = a
+    c -= b
+    fail_unless(failed, "-=",
+        small_lanes_are(c) $(k) => wrap_small(int64(av[k]) - int64(bv[k]), bits, signed_lane))
+    c = a
+    c *= b
+    fail_unless(failed, "*=",
+        small_lanes_are(c) $(k) => wrap_small(int64(av[k]) * int64(bv[k]), bits, signed_lane))
+    c = a
+    c &= b
+    fail_unless(failed, "&=",
+        small_lanes_are(c) $(k) => wrap_small(int64(av[k] & bv[k]), bits, signed_lane))
+    c = a
+    c |= b
+    fail_unless(failed, "|=",
+        small_lanes_are(c) $(k) => wrap_small(int64(av[k] | bv[k]), bits, signed_lane))
+    c = a
+    c ^= b
+    fail_unless(failed, "^=",
+        small_lanes_are(c) $(k) => wrap_small(int64(av[k] ^ bv[k]), bits, signed_lane))
+    fail_unless(failed, "max + 1 wraps to min", small_lanes_are(VT(hi) + VT(1)) $(_k) => lo)
+    fail_unless(failed, "min - 1 wraps to max", small_lanes_are(VT(lo) - VT(1)) $(_k) => hi)
+    fail_unless(failed, "-min is min", small_lanes_are(-VT(lo)) $(_k) => lo)
+    return <- failed
+}
+
+[test(description = "The eight integer wide vectors of 8- and 16-bit lanes add, subtract, multiply, negate, and, or and xor lane by lane and shift by a scalar count masked to the lane width (signed lanes shift right arithmetically, unsigned logically), each with its compound form; every lane wraps to its width, at the minimum and the maximum too.")]
+def test_wide_small_lane_arithmetic(t : T?) {
+    let seed = g_small_seed
+    no_failures(t, "byte32", small_int_failures(type<byte32>, seed))
+    no_failures(t, "byte64", small_int_failures(type<byte64>, seed))
+    no_failures(t, "ubyte32", small_int_failures(type<ubyte32>, seed))
+    no_failures(t, "ubyte64", small_int_failures(type<ubyte64>, seed))
+    no_failures(t, "short16", small_int_failures(type<short16>, seed))
+    no_failures(t, "short32", small_int_failures(type<short32>, seed))
+    no_failures(t, "ushort16", small_int_failures(type<ushort16>, seed))
+    no_failures(t, "ushort32", small_int_failures(type<ushort32>, seed))
+}
+
+def private sign_cast_failures(seed : int) : array<string> {
+    var failed : array<string>
+    let b32 = small_from(type<byte32>) $(k) => wrap_small(int64(k * 9 - 128 + seed), 8, true)
+    fail_unless(failed, "ubyte32(byte32)",
+        small_lanes_are(ubyte32(b32)) $(k) => wrap_small(int64(k * 9 - 128 + seed), 8, false))
+    fail_unless(failed, "byte32(ubyte32)",
+        small_lanes_are(byte32(ubyte32(b32))) $(k) => int(b32[k]))
+    let ub64 = small_from(type<ubyte64>) $(k) => (k * 5 + seed) & 255
+    fail_unless(failed, "byte64(ubyte64)",
+        small_lanes_are(byte64(ub64)) $(k) => wrap_small(int64((k * 5 + seed) & 255), 8, true))
+    fail_unless(failed, "ubyte64(byte64)",
+        small_lanes_are(ubyte64(byte64(ub64))) $(k) => int(ub64[k]))
+    let s16 = small_from(type<short16>) $(k) => wrap_small(int64(k * 4099 - 32768 + seed), 16, true)
+    fail_unless(failed, "ushort16(short16)",
+        small_lanes_are(ushort16(s16)) $(k) => wrap_small(int64(k * 4099 - 32768 + seed),
+            16, false))
+    fail_unless(failed, "short16(ushort16)",
+        small_lanes_are(short16(ushort16(s16))) $(k) => int(s16[k]))
+    let us32 = small_from(type<ushort32>) $(k) => (k * 2111 + seed) & 65535
+    fail_unless(failed, "short32(ushort32)",
+        small_lanes_are(short32(us32)) $(k) => wrap_small(int64((k * 2111 + seed) & 65535),
+            16, true))
+    fail_unless(failed, "ushort32(short32)",
+        small_lanes_are(ushort32(short32(us32))) $(k) => int(us32[k]))
+    return <- failed
+}
+
+[test(description = "The constructor of the other signedness at the same width keeps every lane's bits on the 32- and 64-lane byte and short vectors, and casting back gives the source; under the JIT the worker is compiled.")]
+def test_wide_small_lane_sign_casts(t : T?) {
+    let failed <- sign_cast_failures(g_small_seed)
+    t |> equal(length(failed), 0, "{failed}")
+    if (llvm_jit_drives()) {
+        t |> success(is_jit_function(@@sign_cast_failures), "sign_cast_failures is compiled")
+    }
+}
+
+[test(description = "A lane is read by index straight from a wide value that has no storage: a call result and an arithmetic result, 8-bit and 16-bit lanes included, with the index checked against the lane count.")]
 def test_wide_lane_of_a_value(t : T?) {
     var a : vint16
     fill_i(a, 100)
@@ -888,6 +1376,17 @@ def test_wide_lane_of_a_value(t : T?) {
         failed = true
     }
     t |> success(failed, "index 8 of 8 lanes panics")
+    g_wide_pick = 31
+    t |> equal(int((byte32(g_wide_pick) + byte32(1))[g_wide_pick]), 32)
+    t |> equal(int((short16(g_wide_pick) + short16(1))[g_wide_pick - 16]), 32)
+    var small_failed = false
+    try {
+        g_wide_pick = 32
+        g_wide_calls = int((byte32(g_wide_pick) + byte32(1))[g_wide_pick])
+    } recover {
+        small_failed = true
+    }
+    t |> success(small_failed, "index 32 of 32 byte lanes panics")
 }
 
 [test(description = "Two wide vectors are equal when every lane is equal, and not equal when one lane differs, as a value and as a condition.")]

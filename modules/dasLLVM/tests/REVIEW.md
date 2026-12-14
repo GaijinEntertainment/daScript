@@ -19,9 +19,10 @@ its `cap` argument, or passing `tests_only = true` - is a defect.**
 makes itself.**
 
 **A test that writes - through its own filesystem calls, not a child process's and not the JIT
-cache an in-process JIT run writes - writes only to paths it created uniquely for this process (a
-temp file or a temp directory), and removes them** -
-two runs at once collide on a shared path under `build/` (repo root).
+cache an in-process JIT run writes - writes only under `test_temp_dir()` (`dastest/testing_boost`,
+repo root), which is this process's own and which dastest removes when the run ends, or to paths
+it created uniquely for this process (a temp file or a temp directory), and removes those** - two
+runs at once collide on a shared path under `build/` (repo root).
 
 **A test that deletes a directory recursively deletes only a directory it created itself, or the
 folder `round_cache_folder` (`_llvm_cache_common.das`) returns for a script it copied into such a

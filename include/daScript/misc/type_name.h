@@ -91,6 +91,16 @@ namespace das {
     template <> struct typeName<vint16>   { constexpr static const char * name() { return "vint16"; } };
     template <> struct typeName<vuint8>   { constexpr static const char * name() { return "vuint8"; } };
     template <> struct typeName<vuint16>  { constexpr static const char * name() { return "vuint16"; } };
+    template <> struct typeName<byte32>   { constexpr static const char * name() { return "byte32"; } };
+    template <> struct typeName<byte64>   { constexpr static const char * name() { return "byte64"; } };
+    template <> struct typeName<ubyte32>  { constexpr static const char * name() { return "ubyte32"; } };
+    template <> struct typeName<ubyte64>  { constexpr static const char * name() { return "ubyte64"; } };
+    template <> struct typeName<short16>  { constexpr static const char * name() { return "short16"; } };
+    template <> struct typeName<short32>  { constexpr static const char * name() { return "short32"; } };
+    template <> struct typeName<ushort16> { constexpr static const char * name() { return "ushort16"; } };
+    template <> struct typeName<ushort32> { constexpr static const char * name() { return "ushort32"; } };
+    template <> struct typeName<half16>   { constexpr static const char * name() { return "half16"; } };
+    template <> struct typeName<half32>   { constexpr static const char * name() { return "half32"; } };
     template <> struct typeName<range>    { constexpr static const char * name() { return "range"; } };
     template <> struct typeName<urange>   { constexpr static const char * name() { return "urange"; } };
     template <> struct typeName<range64>  { constexpr static const char * name() { return "range64"; } };

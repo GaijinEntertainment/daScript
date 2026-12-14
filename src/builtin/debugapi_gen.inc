@@ -109,17 +109,27 @@ protected:
     __fn_VInt16 = 105,
     __fn_VUInt8 = 106,
     __fn_VUInt16 = 107,
-    __fn_WalkBlock = 108,
-    __fn_WalkFunction = 109,
-    __fn_WalkEnumeration = 110,
-    __fn_WalkEnumeration8 = 111,
-    __fn_WalkEnumeration16 = 112,
-    __fn_WalkEnumeration64 = 113,
-    __fn_FakeContext = 114,
-    __fn_InvalidData = 115,
+    __fn_Byte32 = 108,
+    __fn_Byte64 = 109,
+    __fn_UByte32 = 110,
+    __fn_UByte64 = 111,
+    __fn_Short16 = 112,
+    __fn_Short32 = 113,
+    __fn_UShort16 = 114,
+    __fn_UShort32 = 115,
+    __fn_Half16 = 116,
+    __fn_Half32 = 117,
+    __fn_WalkBlock = 118,
+    __fn_WalkFunction = 119,
+    __fn_WalkEnumeration = 120,
+    __fn_WalkEnumeration8 = 121,
+    __fn_WalkEnumeration16 = 122,
+    __fn_WalkEnumeration64 = 123,
+    __fn_FakeContext = 124,
+    __fn_InvalidData = 125,
   };
 protected:
-  int _das_class_method_offset[116];
+  int _das_class_method_offset[126];
 public:
   DapiDataWalker_Adapter ( const StructInfo * info ) {
       _das_class_method_offset[__fn_canVisitHandle] = info->fields[2]->offset;
@@ -230,14 +240,24 @@ public:
       _das_class_method_offset[__fn_VInt16] = info->fields[107]->offset;
       _das_class_method_offset[__fn_VUInt8] = info->fields[108]->offset;
       _das_class_method_offset[__fn_VUInt16] = info->fields[109]->offset;
-      _das_class_method_offset[__fn_WalkBlock] = info->fields[110]->offset;
-      _das_class_method_offset[__fn_WalkFunction] = info->fields[111]->offset;
-      _das_class_method_offset[__fn_WalkEnumeration] = info->fields[112]->offset;
-      _das_class_method_offset[__fn_WalkEnumeration8] = info->fields[113]->offset;
-      _das_class_method_offset[__fn_WalkEnumeration16] = info->fields[114]->offset;
-      _das_class_method_offset[__fn_WalkEnumeration64] = info->fields[115]->offset;
-      _das_class_method_offset[__fn_FakeContext] = info->fields[116]->offset;
-      _das_class_method_offset[__fn_InvalidData] = info->fields[117]->offset;
+      _das_class_method_offset[__fn_Byte32] = info->fields[110]->offset;
+      _das_class_method_offset[__fn_Byte64] = info->fields[111]->offset;
+      _das_class_method_offset[__fn_UByte32] = info->fields[112]->offset;
+      _das_class_method_offset[__fn_UByte64] = info->fields[113]->offset;
+      _das_class_method_offset[__fn_Short16] = info->fields[114]->offset;
+      _das_class_method_offset[__fn_Short32] = info->fields[115]->offset;
+      _das_class_method_offset[__fn_UShort16] = info->fields[116]->offset;
+      _das_class_method_offset[__fn_UShort32] = info->fields[117]->offset;
+      _das_class_method_offset[__fn_Half16] = info->fields[118]->offset;
+      _das_class_method_offset[__fn_Half32] = info->fields[119]->offset;
+      _das_class_method_offset[__fn_WalkBlock] = info->fields[120]->offset;
+      _das_class_method_offset[__fn_WalkFunction] = info->fields[121]->offset;
+      _das_class_method_offset[__fn_WalkEnumeration] = info->fields[122]->offset;
+      _das_class_method_offset[__fn_WalkEnumeration8] = info->fields[123]->offset;
+      _das_class_method_offset[__fn_WalkEnumeration16] = info->fields[124]->offset;
+      _das_class_method_offset[__fn_WalkEnumeration64] = info->fields[125]->offset;
+      _das_class_method_offset[__fn_FakeContext] = info->fields[126]->offset;
+      _das_class_method_offset[__fn_InvalidData] = info->fields[127]->offset;
   }
   __forceinline Func get_canVisitHandle ( void * self ) const {
     return getDasClassMethod(self,_das_class_method_offset[__fn_canVisitHandle]);
@@ -1208,6 +1228,96 @@ public:
   __forceinline void invoke_VUInt16 ( Context * __context__, Func __funcCall__, void * self, vuint16 & value ) const {
     das_invoke_function<void>::invoke
       <void *,vuint16 &>
+        (__context__,nullptr,__funcCall__,
+          self,value);
+  }
+  __forceinline Func get_Byte32 ( void * self ) const {
+    return getDasClassMethod(self,_das_class_method_offset[__fn_Byte32]);
+  }
+  __forceinline void invoke_Byte32 ( Context * __context__, Func __funcCall__, void * self, byte32 & value ) const {
+    das_invoke_function<void>::invoke
+      <void *,byte32 &>
+        (__context__,nullptr,__funcCall__,
+          self,value);
+  }
+  __forceinline Func get_Byte64 ( void * self ) const {
+    return getDasClassMethod(self,_das_class_method_offset[__fn_Byte64]);
+  }
+  __forceinline void invoke_Byte64 ( Context * __context__, Func __funcCall__, void * self, byte64 & value ) const {
+    das_invoke_function<void>::invoke
+      <void *,byte64 &>
+        (__context__,nullptr,__funcCall__,
+          self,value);
+  }
+  __forceinline Func get_UByte32 ( void * self ) const {
+    return getDasClassMethod(self,_das_class_method_offset[__fn_UByte32]);
+  }
+  __forceinline void invoke_UByte32 ( Context * __context__, Func __funcCall__, void * self, ubyte32 & value ) const {
+    das_invoke_function<void>::invoke
+      <void *,ubyte32 &>
+        (__context__,nullptr,__funcCall__,
+          self,value);
+  }
+  __forceinline Func get_UByte64 ( void * self ) const {
+    return getDasClassMethod(self,_das_class_method_offset[__fn_UByte64]);
+  }
+  __forceinline void invoke_UByte64 ( Context * __context__, Func __funcCall__, void * self, ubyte64 & value ) const {
+    das_invoke_function<void>::invoke
+      <void *,ubyte64 &>
+        (__context__,nullptr,__funcCall__,
+          self,value);
+  }
+  __forceinline Func get_Short16 ( void * self ) const {
+    return getDasClassMethod(self,_das_class_method_offset[__fn_Short16]);
+  }
+  __forceinline void invoke_Short16 ( Context * __context__, Func __funcCall__, void * self, short16 & value ) const {
+    das_invoke_function<void>::invoke
+      <void *,short16 &>
+        (__context__,nullptr,__funcCall__,
+          self,value);
+  }
+  __forceinline Func get_Short32 ( void * self ) const {
+    return getDasClassMethod(self,_das_class_method_offset[__fn_Short32]);
+  }
+  __forceinline void invoke_Short32 ( Context * __context__, Func __funcCall__, void * self, short32 & value ) const {
+    das_invoke_function<void>::invoke
+      <void *,short32 &>
+        (__context__,nullptr,__funcCall__,
+          self,value);
+  }
+  __forceinline Func get_UShort16 ( void * self ) const {
+    return getDasClassMethod(self,_das_class_method_offset[__fn_UShort16]);
+  }
+  __forceinline void invoke_UShort16 ( Context * __context__, Func __funcCall__, void * self, ushort16 & value ) const {
+    das_invoke_function<void>::invoke
+      <void *,ushort16 &>
+        (__context__,nullptr,__funcCall__,
+          self,value);
+  }
+  __forceinline Func get_UShort32 ( void * self ) const {
+    return getDasClassMethod(self,_das_class_method_offset[__fn_UShort32]);
+  }
+  __forceinline void invoke_UShort32 ( Context * __context__, Func __funcCall__, void * self, ushort32 & value ) const {
+    das_invoke_function<void>::invoke
+      <void *,ushort32 &>
+        (__context__,nullptr,__funcCall__,
+          self,value);
+  }
+  __forceinline Func get_Half16 ( void * self ) const {
+    return getDasClassMethod(self,_das_class_method_offset[__fn_Half16]);
+  }
+  __forceinline void invoke_Half16 ( Context * __context__, Func __funcCall__, void * self, half16 & value ) const {
+    das_invoke_function<void>::invoke
+      <void *,half16 &>
+        (__context__,nullptr,__funcCall__,
+          self,value);
+  }
+  __forceinline Func get_Half32 ( void * self ) const {
+    return getDasClassMethod(self,_das_class_method_offset[__fn_Half32]);
+  }
+  __forceinline void invoke_Half32 ( Context * __context__, Func __funcCall__, void * self, half32 & value ) const {
+    das_invoke_function<void>::invoke
+      <void *,half32 &>
         (__context__,nullptr,__funcCall__,
           self,value);
   }

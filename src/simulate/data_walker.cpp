@@ -265,6 +265,16 @@ namespace das {
                 case Type::tVInt16:     VInt16(*((vint16 *)pa)); break;
                 case Type::tVUInt8:     VUInt8(*((vuint8 *)pa)); break;
                 case Type::tVUInt16:    VUInt16(*((vuint16 *)pa)); break;
+                case Type::tByte32:      Byte32(*((byte32 *)pa)); break;
+                case Type::tByte64:      Byte64(*((byte64 *)pa)); break;
+                case Type::tUByte32:     UByte32(*((ubyte32 *)pa)); break;
+                case Type::tUByte64:     UByte64(*((ubyte64 *)pa)); break;
+                case Type::tShort16:     Short16(*((short16 *)pa)); break;
+                case Type::tShort32:     Short32(*((short32 *)pa)); break;
+                case Type::tUShort16:    UShort16(*((ushort16 *)pa)); break;
+                case Type::tUShort32:    UShort32(*((ushort32 *)pa)); break;
+                case Type::tHalf16:      Half16(*((half16 *)pa)); break;
+                case Type::tHalf32:      Half32(*((half32 *)pa)); break;
                 case Type::tEnumeration:    WalkEnumeration(*((int32_t *)pa), info->enumType); break;
                 case Type::tEnumeration8:   WalkEnumeration8(*((int8_t *)pa),  info->enumType); break;
                 case Type::tEnumeration16:  WalkEnumeration16(*((int16_t *)pa), info->enumType); break;

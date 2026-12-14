@@ -2003,3 +2003,63 @@ def test_argument_address_cast(t : T?) {
     }
     t |> success(outer != 4369l)
 }
+
+def private byte_ramp() : array<uint8> => <- [for (i in range(96)); uint8(i)]
+
+[test(description = "vload reads a wide vector, a narrow small-lane vector and a scalar from bytes at an unaligned pointer, in little-endian lane order, and vstore writes them back there without touching a byte outside the value")]
+def test_vload_vstore_unaligned(t : T?) {
+    var bytes <- byte_ramp()
+    unsafe {
+        let ub = vload(addr(bytes[3]), type<ubyte32>)
+        for (k in range(32)) {
+            t |> equal(int(ub[k]), 3 + k)
+        }
+        let s = vload(addr(bytes[1]), type<short16>)
+        for (k in range(16)) {
+            t |> equal(int(s[k]), (1 + 2 * k) | ((2 + 2 * k) << 8))
+        }
+        let w = vload(addr(bytes[5]), type<vint8>)
+        for (k in range(8)) {
+            let b0 = 5 + 4 * k
+            t |> equal(w[k], b0 | ((b0 + 1) << 8) | ((b0 + 2) << 16) | ((b0 + 3) << 24))
+        }
+        let n = vload(addr(bytes[7]), type<byte4>)
+        t |> success(n == byte4(7, 8, 9, 10), "byte4")
+        t |> equal(vload(addr(bytes[9]), type<int>), 9 | (10 << 8) | (11 << 16) | (12 << 24))
+        vstore(addr(bytes[9]), half16(1.5))
+        let h = vload(addr(bytes[9]), type<half16>)
+        for (k in range(16)) {
+            t |> equal(float(h[k]), 1.5)
+        }
+        t |> equal(int(bytes[8]), 8)
+        t |> equal(int(bytes[41]), 41)
+        vstore(addr(bytes[43]), vfloat8(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, -8.0))
+        let f = vload(addr(bytes[43]), type<vfloat8>)
+        t |> success(f == vfloat8(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, -8.0), "vfloat8 round trip")
+        t |> equal(int(bytes[42]), 42)
+        t |> equal(int(bytes[75]), 75)
+        vstore(addr(bytes[77]), -2.5)
+        t |> equal(vload(addr(bytes[77]), type<float>), -2.5)
+        t |> equal(int(bytes[76]), 76)
+        t |> equal(int(bytes[81]), 81)
+    }
+}
+
+[sideeffects]
+def private sum_with_prefetch(var buf : array<int>) : int {
+    var s = 0
+    for (i in range(length(buf))) {
+        let ahead = i + 16 < length(buf) ? i + 16 : length(buf) - 1
+        prefetch(unsafe(addr<void?>(buf[ahead])))
+        s += buf[i]
+    }
+    return s
+}
+
+[test(description = "prefetch is a hint: a loop that prefetches ahead of each read sums its buffer unchanged, and a null pointer is safe to pass")]
+def test_prefetch_is_a_hint(t : T?) {
+    var buf <- [for (i in range(1000)); i * 3 + 7]
+    t |> equal(sum_with_prefetch(buf), 3 * 999 * 1000 / 2 + 7000)
+    t |> equal(buf[999], 2997 + 7, "the buffer is unchanged")
+    prefetch(null)
+}

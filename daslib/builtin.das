@@ -2837,6 +2837,37 @@ def vuint16(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p) : vuint16 const {
         uint(j), uint(k), uint(l), uint(m), uint(n), uint(o), uint(p))
 }
 
+//! Reads one value of type `VT` - a vector of any lane type and
+//! count, or a scalar - from the bytes at `p`, which needs no
+//! alignment. `vload(p, type<vfloat16>)` reads sixteen floats.
+[unsafe_operation]
+def vload(p : auto(ET) const?; _t : type<auto(VT)>) : VT -const -# {
+    concept_assert(typeinfo is_raw(type<VT>), "vload reads a raw value: a vector or a scalar")
+    var v : VT -const -#
+    unsafe {
+        memcpy(addr(v), p, typeinfo sizeof(type<VT>))
+    }
+    return v
+}
+
+//! Writes `v` - a vector of any lane type and count, or a scalar -
+//! to the bytes at `p`, which needs no alignment.
+[unsafe_operation]
+def vstore(var p : auto(ET)?; v : auto(VT)) {
+    concept_assert(typeinfo is_raw(type<VT>), "vstore writes a raw value: a vector or a scalar")
+    unsafe {
+        memcpy(p, addr(v), typeinfo sizeof(type<VT>))
+    }
+}
+
+//! True in code the LLVM JIT compiled for a target that converts
+//! between half and float in hardware - any aarch64, x86-64 with
+//! F16C. False on every other tier and target.
+[sideeffects]
+def jit_converts_halves() : bool {
+    return false
+}
+
 def consume_argument(var a : auto(TT)&) : TT& {
     unsafe {
         return <- a

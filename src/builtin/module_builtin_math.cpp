@@ -784,6 +784,22 @@ namespace das {
             ADD_WIDE_COMMON(vint16, int4)
             ADD_WIDE_COMMON(vuint8, uint4)
             ADD_WIDE_COMMON(vuint16, uint4)
+#define ADD_SVEC_ABS(VT, ET) \
+            addExternInline<DAS_BIND_FUN((das_sv_abs<VT,ET>))>(*this, lib, "abs", SideEffects::none, "das_sv_abs<" #VT "," #ET ">")->args({"x"});
+            ADD_SVEC_ABS(byte2, int8_t)
+            ADD_SVEC_ABS(byte3, int8_t)
+            ADD_SVEC_ABS(byte4, int8_t)
+            ADD_SVEC_ABS(byte8, int8_t)
+            ADD_SVEC_ABS(byte16, int8_t)
+            ADD_SVEC_ABS(byte32, int8_t)
+            ADD_SVEC_ABS(byte64, int8_t)
+            ADD_SVEC_ABS(short2, int16_t)
+            ADD_SVEC_ABS(short3, int16_t)
+            ADD_SVEC_ABS(short4, int16_t)
+            ADD_SVEC_ABS(short8, int16_t)
+            ADD_SVEC_ABS(short16, int16_t)
+            ADD_SVEC_ABS(short32, int16_t)
+#undef ADD_SVEC_ABS
 #undef ADD_WIDE_FLOAT
 #undef ADD_WIDE_COMMON
 #undef ADD_WIDE_PLAIN

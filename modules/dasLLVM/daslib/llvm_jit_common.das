@@ -109,7 +109,50 @@ def public for_each_instruction(fn : LLVMOpaqueValue?; blk : block<(inst : LLVMO
         bb = LLVMGetNextBasicBlock(bb)
     }
 }
+
+let public STAMPED_KERNEL_ATTR = "das-stamped-kernel"
+
+[arch(at = "../ARCHITECTURE_TUNE_TEMPLATES.md#stamped-kernel-calls")]
+def public stamped_kernel_calls(mod : LLVMOpaqueModule?) : array<string> {
+    var counts : table<string; int>
+    var fn = LLVMGetFirstFunction(mod)
+    while (fn != null) {
+        let stamped = (LLVMIsDeclaration(fn) == 0
+            && LLVMGetStringAttributeAtIndex(fn, 0xFFFFFFFFu, STAMPED_KERNEL_ATTR,
+                uint(length(STAMPED_KERNEL_ATTR))) != null)
+        if (stamped) {
+            var kernel_len = 0ul
+            let kernel = LLVMGetValueName2(fn, safe_addr(kernel_len))
+            for_each_instruction(fn) $(inst) {
+                if (LLVMIsACallInst(inst) != null) {
+                    let callee = LLVMGetCalledValue(inst)
+                    var callee_len = 0ul
+                    let name = (LLVMIsAFunction(callee) != null
+                        ? LLVMGetValueName2(callee, safe_addr(callee_len)) : "a function pointer")
+                    let allowed = ((name |> starts_with("llvm.")) || name == "jit_get_shared_mnh"
+                        || name == "jit_exception" || name == "{kernel} implementation")
+                    if (!allowed) {
+                        counts["{kernel} calls {name}"]++
+                    }
+                }
+            }
+        }
+        fn = LLVMGetNextFunction(fn)
+    }
+    return <- [for (line, count in keys(counts), values(counts)); "{line} ({count})"]
+}
+
+//! the error a module whose stamped kernels still make calls fails
+//! with, empty when none does
+def public stamped_kernel_call_error(mod : LLVMOpaqueModule?) : string {
+    var calls <- stamped_kernel_calls(mod)
+    return "" if (empty(calls))
+    sort(calls)
+    return "a stamped kernel makes a call:\n  " + join(calls, "\n  ")
+}
+
 var public g_errors : array<string>
+var public g_class_copy_queue : array<tuple<fn : Function?; klass : CpuClass>>
 
 var public g_t_simFunction : LLVMOpaqueType?
 var public g_t_function : LLVMOpaqueType?
@@ -140,6 +183,7 @@ class public Attributes {
     hot : LLVMOpaqueAttributeRef?
     cold : LLVMOpaqueAttributeRef?
     mustprogress : LLVMOpaqueAttributeRef?
+    noimplicitfloat : LLVMOpaqueAttributeRef?
     minsize : LLVMOpaqueAttributeRef?
     nofree : LLVMOpaqueAttributeRef?
     norecurse : LLVMOpaqueAttributeRef?
@@ -172,6 +216,7 @@ class public Attributes {
         hot = ctx |> LLVMGetEnumAttribute("hot")
         cold = ctx |> LLVMGetEnumAttribute("cold")
         mustprogress = ctx |> LLVMGetEnumAttribute("mustprogress")
+        noimplicitfloat = ctx |> LLVMGetEnumAttribute("noimplicitfloat")
         minsize = ctx |> LLVMGetEnumAttribute("minsize")
         nofree = ctx |> LLVMGetEnumAttribute("nofree")
         norecurse = ctx |> LLVMGetEnumAttribute("norecurse")
@@ -1553,6 +1598,16 @@ def public base_type_to_llvm_type(t : Type) {  // nolint:STYLE037 - exact-type d
     return LLVMVectorType(g_prim_t.t_float, 16u) if (t == Type.tVFloat16)
     return LLVMVectorType(g_prim_t.t_int32, 8u) if (t == Type.tVInt8 || t == Type.tVUInt8)
     return LLVMVectorType(g_prim_t.t_int32, 16u) if (t == Type.tVInt16 || t == Type.tVUInt16)
+    return g_prim_t.LLVMByteVecType(32u) if (t == Type.tByte32)
+    return g_prim_t.LLVMByteVecType(64u) if (t == Type.tByte64)
+    return g_prim_t.LLVMByteVecType(32u) if (t == Type.tUByte32)
+    return g_prim_t.LLVMByteVecType(64u) if (t == Type.tUByte64)
+    return g_prim_t.LLVMShortVecType(16u) if (t == Type.tShort16)
+    return g_prim_t.LLVMShortVecType(32u) if (t == Type.tShort32)
+    return g_prim_t.LLVMShortVecType(16u) if (t == Type.tUShort16)
+    return g_prim_t.LLVMShortVecType(32u) if (t == Type.tUShort32)
+    return g_prim_t.LLVMHalfVecType(16u) if (t == Type.tHalf16)
+    return g_prim_t.LLVMHalfVecType(32u) if (t == Type.tHalf32)
     failed("base_type_to_llvm_type: unsupported type {t}")
     return g_prim_t.t_int32
 }

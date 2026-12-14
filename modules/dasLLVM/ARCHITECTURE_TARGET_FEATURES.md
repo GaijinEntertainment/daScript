@@ -46,9 +46,9 @@ bit of `x64_tiers(f) : X64Tiers` where it combines several: `avx2`, `f16c`, `vnn
 VEX AVX-VNNI or EVEX AVX512-VNNI+VL), `avx512bw` (zmm byte ops - BW, not merely F), `avx512vnni`
 (zmm VPDPBUSD; implies bw, the sign trick around it is BW), `avx512vbmi` (VPERMI2B / VPERMB /
 VPMULTISHIFTQB - the grid formats' symbol lattice), `vnniint8` (VEX VPDPBSSD, native s8 x s8),
-`amx` (both amx-tile and amx-int8; the per-process XTILEDATA grant is a separate runtime step
-the family's own witness performs) and `amx_bf16` (amx-tile, amx-bf16 and avx512bf16 -
-TDPBF16PS and the panel's VCVTNEPS2BF16, the bf16 tile family; `amx-fp16` is probed for the Granite Rapids fp16 tiles but gates nothing yet). `make_jit_target` decides `avx2` and `f16c` from cpuid
+`amx` (both amx-tile and amx-int8; the per-process XTILEDATA grant is a separate runtime step,
+`x64_amx::tile_permission`, `#isa-verb-rows`) and `amx_bf16` (amx-tile, amx-bf16 and avx512bf16 on
+top of `avx512bw` - the gate of the `x64_amx` tile rows, the bf16 tile family's; `amx-fp16` is probed for the Granite Rapids fp16 tiles but gates nothing yet). `make_jit_target` decides `avx2` and `f16c` from cpuid
 alone on a host target, and every other tier from cpuid truth OR'd with the `DAS_JIT_X64_FORCE_FEATURES`
 emission-only override; a cross triple or a generic target
 (`host_features = false`) drops to forced-only truth - cpuid is not consulted, the force env is
@@ -61,6 +61,10 @@ A tier feature usually lands as three parts: its cpuid line there, its bit in
 checked against), and - when the emitters branch on a combination - an `X64Tiers` bit. The cpuid line
 is the load-bearing one: a name missing from the table answers false on every box, so the perm
 that requires it declines everywhere and no error names the cause.
+
+One name is ruled to have no cpuid line: `llvm-tune-test-no-such-feature`, the `requires=` of a
+test fixture's row under `tests/`. A test that needs a row every box declines names it, so the
+decline the missing line causes is what the test asserts.
 
 ## The idot family's target lowerings {#idot-lowerings}
 
@@ -82,6 +86,60 @@ path instead of the 16-lane generic IR; the i16 product still holds every value 
 the feature out of the string: its second operand is 7-bit, so the sign trick that
 would feed it (`dot(w, x) == dot(sign(x)*w, |x|)`) wraps at -128 in either operand and answers the
 wrong sign there - an operand a caller can bound to 7 bits is a different op, not this one.
+
+The wider forms are x86-64's and the generic IR's. `idot4` over 32 or 64 bytes into 8 or 16 int
+lanes (`wide_idot4`) is one VPDPBUSD where the first operand is unsigned and the target has it at
+that width - `vnni256` for 256 bits, `avx512vnni` for 512 - because the instruction multiplies
+unsigned bytes by signed ones. Every other wide `idot4` widens both operands to 32-bit lanes,
+multiplies, and sums each four products with shuffles (`ir_group_sums`). `idot2` - lane j is
+`a[2j] * b[2j] + a[2j+1] * b[2j+1]` over 16-bit lanes, wrapping, plus the accumulator's lane - is
+PMADDWD (`sse2` at 128 bits, `avx2` at 256, `avx512bw` at 512), `llvm.wasm.dot` at 128 bits on
+wasm, and products summed in pairs everywhere else. `shuffle` picks each byte from its own
+16-byte group by the low four bits of its index, which is PSHUFB's rule at every width. It is
+one PSHUFB under `avx2` at 16 and 32 bytes and under `avx512bw` at 64, `tbl1` at 16 bytes on
+aarch64, and a lane-by-lane extract and insert everywhere else.
+
+`avg` (unsigned lanes, rounded up) is `urhadd` on a 128-bit aarch64 vector and PAVG on x86-64
+where the width has one (`sse2` at 16 bytes, `avx2` at 32, `avx512bw` at 64). Elsewhere it is the
+sum a lane width wider, plus one, halved and narrowed - the shape a backend reads as one rounding
+average. The target's own call comes first because the optimizer keeps a call whole, while it may
+reshape the generic form before the backend sees it. `sub_sat` (unsigned lanes) is
+`llvm.usub.sat` on every target.
+
+## The rows of the ISA verb modules {#isa-verb-rows}
+
+`daslib/x64_avx`, `daslib/x64_amx` and `daslib/aarch64_neon` declare verbs named after one
+instruction each. Five more are built-in functions, bound in C++
+(`src/builtin/module_builtin_vector_ctor.cpp`, repo root): `zip_low`, `zip_high`, `unzip_even`
+and `unzip_odd`, each for `byte16` and `ubyte16`, and `prefetch`. `get_intrinsic`
+(`daslib/llvm_jit_intrin.das`) reads the generic table and then each ISA table whose gate the
+target passes; a call whose row it does not find compiles the verb's own daslang body, or calls
+the built-in's C++ function. That body is a loop for an `x64_avx` or `aarch64_neon` verb, and the
+C++ function a loop too, so the answer is the same on every tier and only the speed differs.
+
+| Verb | Lowers to | Gate |
+|---|---|---|
+| `x64_avx::maddubs` (32 bytes) | VPMADDUBSW, `llvm.x86.avx2.pmadd.ub.sw` | `avx2` |
+| `x64_avx::sign_apply` (32 bytes) | VPSIGNB, `llvm.x86.avx2.psign.b` | `avx2` |
+| `x64_avx::multishift`, `x64_avx::permute2` (64 bytes) | VPMULTISHIFTQB, VPERMI2B | `avx512vbmi` tier |
+| `x64_avx::to_bf16` (16 floats) | an `fptrunc` to `bfloat`, VCVTNEPS2BF16 | `avx512bw` tier and the `avx512bf16` feature |
+| `x64_amx::tile_config`, `tile_zero`, `tile_load`, `tile_store`, `tile_dot_bf16` | LDTILECFG, TILEZERO, TILELOADD, TILESTORED, TDPBF16PS | `amx_bf16` tier |
+| `x64_amx::tile_permission` | `syscall(158, 0x1023, 18) == 0` | `amx_bf16` tier on a Linux target (`os_linux`) |
+| `aarch64_neon::ushl` (16 bytes) | `llvm.aarch64.neon.ushl` | aarch64 |
+| built-in `zip_low`, `zip_high`, `unzip_even`, `unzip_odd` (rows `$::zip_low` .. `$::unzip_odd`) | one `shufflevector` | every target |
+| built-in `prefetch` (row `$::prefetch`) | `llvm.prefetch`: a read, every cache level, data | every target |
+| `builtin::jit_converts_halves` | the constant `target_has_half_converts` | every target |
+
+A shuffle and a prefetch are generic IR every backend lowers, so those rows sit in the generic
+table: aarch64 makes ZIP1, ZIP2, UZP1 and UZP2 of the shuffles, and another target its own.
+A tile has no value in the language: an `x64_amx` verb names its register by a literal 0 .. 7,
+and a tile argument that is not a constant integer fails the compile (`tile_number`). The
+`x64_amx` bodies have no portable form, so they panic, and `tile_permission`'s body answers
+false. `tile_permission` is Linux's `arch_prctl(ARCH_REQ_XCOMP_PERM, XTILEDATA)`, the request a
+process makes once before its first tile instruction; on another OS the row is absent and the
+body answers false. `jit_converts_halves()` answers whether compiled code converts half to float
+in hardware (`#wasm-lowerings`); its daslang body answers false and is `[sideeffects]`, so the
+front end does not fold that false into the caller before the JIT sees the call.
 
 ## The wasm target's feature string {#wasm-feature-string}
 
