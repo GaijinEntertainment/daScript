@@ -106,6 +106,8 @@ static bool useAot = false;
 
 static bool version2syntax = true;
 static bool gen2MakeSyntax = false;
+static bool exitOnLeaks = true;
+static bool quietModuleCache = false;
 static bool trackAllocations = false;
 static bool heapReportAtExit = false;
 static bool logModuleCompileTime = false;
@@ -583,7 +585,7 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
     string explicitCache = noModuleCache ? string() : moduleCacheFile;
     string cacheReadPath = !deserFile.empty() ? deserFile : explicitCache;
     string cacheWritePath = !serFile.empty() ? serFile : explicitCache;
-    bool cacheQuiet = false;
+    bool cacheQuiet = quietModuleCache;
     if ( !moduleCacheExplicit && !noModuleCache && serFile.empty() && deserFile.empty()
         && jitEnabled != JitMode::Executable && !compileOnly && !buildingDocumentation && !debuggerRequired && !useAot ) {
         cacheReadPath = cacheWritePath = ModuleFileCache::defaultPath(fn, hostBinary, hostOptions);
@@ -953,6 +955,8 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
     version2syntax = options.version2syntax;
     gen2MakeSyntax = options.gen2MakeSyntax;
     aotMacros = options.aotMacros;
+    exitOnLeaks = options.exitOnLeaks;
+    quietModuleCache = options.quietModuleCache;
 #if defined(_WIN32) && defined(_DEBUG)
     // Suppress all CRT assertion/error dialogs — print to stderr instead
     _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
@@ -1436,7 +1440,7 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
     }
     // das::dump_alloc_leaks registers itself as the FIRST atexit handler, so it
     // fires after all static destructors — cleaner than dumping here.
-    if ( g_smart_ptr_total!=0 ) {
+    if ( exitOnLeaks && g_smart_ptr_total!=0 ) {
         // The exit is unconditional but the explanation used to sit inside `if (dumpLeaks)`, so
         // `-no-dump-leaks` turned this into a bare exit(1) -- indistinguishable from a script that
         // simply returned 1. Announce the reason either way; only the per-pointer dump is optional.
