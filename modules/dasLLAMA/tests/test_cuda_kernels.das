@@ -100,6 +100,12 @@ def q8_gemv_run(t : T?; nreg, d, nb : int) {
     delete f
 }
 
+//! why a stamp of the FP4 tensor rung is absent: the rung, on a card the home arms below it; `absent` on any other
+def private fp4_stamp_skip(absent : string) : string {
+    return "the FP4 tensor rung needs compute capability {FP4_RUNG_SM}: this card is {g_cud.sm}" if (g_cud.sm > 0 && g_cud.sm < FP4_RUNG_SM)
+    return absent
+}
+
 [test(description = "The CUDA q8 GEMV class kernel stores every row and matches the CPU q8 oracle within 1e-3 of the larger magnitude on one, two and three interleaved regions with partial blocks, and the launch census counts it.")]
 def test_cud_q8_gemv(t0 : T?) {
     t0 |> run("CUDA q8 GEMV class kernel == the CPU oracle") <| @(t : T?) {
@@ -567,7 +573,7 @@ def private fp4_moe_bucket_idx(counts : int[3]) : array<uint> {
 def test_cud_nv4_mmq(t0 : T?) {
     t0 |> run("CUDA NVFP4 GEMM on the FP4 tensor rung == the e2m1 x UE4M3 CPU reference under the row scales and the site scale") <| @(t : T?) {
         if (!ensure_nv4_mmq()) {
-            t |> skip("no CUDA device with NVRTC")
+            t |> skip(fp4_stamp_skip("no CUDA device with NVRTC"))
             return
         }
         for (k in fixed_array(1024, 256)) {   // four superblocks (four steps, the two-deep ring wraps twice), then one: a step with none to read ahead
@@ -2554,7 +2560,7 @@ def private fp4_feed_compare(t : T?; tag : string; bufs : uint64[5]; qi, si, ri 
 def test_cud_fp4_feeds(t0 : T?) {
     t0 |> run("CUDA FP4 feed kernels (fp4_rows, fp4_actrows, cls_ar_fp4_b) == the CPU feed") <| @(t : T?) {
         if (!ensure_fp4_rows() || !ensure_fp4_actrows() || !ensure_cls_ar_fp4_b()) {
-            t |> skip("no CUDA device with NVRTC")
+            t |> skip(fp4_stamp_skip("no CUDA device with NVRTC"))
             return
         }
         var s = g_cud.stream
@@ -2636,7 +2642,7 @@ def test_cud_moe_mmq_fits(t : T?) {
 def test_cud_mx4_feeds(t0 : T?) {
     t0 |> run("CUDA MXFP4 feed kernels (mx4_rows, mx4_actrows, mx4_actrows_b) == the CPU feed") <| @(t : T?) {
         if (!ensure_mx4_rows() || !ensure_mx4_actrows() || !ensure_mx4_actrows_b()) {
-            t |> skip("no CUDA device with NVRTC")
+            t |> skip(fp4_stamp_skip("no CUDA device with NVRTC"))
             return
         }
         var s = g_cud.stream
@@ -3224,7 +3230,7 @@ def test_cud_q8_da_attn(t0 : T?) {
 def test_cud_nv4_da_attn(t0 : T?) {
     t0 |> run("CUDA decode attention's nvfp4 stamps (float-query and product) == the CPU attention over the dequantized mirror rows") <| @(t : T?) {
         if (!(ensure_da_attn_nv4_cls() && ensure_da_attn_nv4_g2_cls() && ensure_da_attn_nv4_sink_cls() && ensure_da_attn_nv4m_cls())) {
-            t |> skip("no CUDA device with NVRTC and the e2m1 converts")
+            t |> skip(fp4_stamp_skip("no CUDA device with NVRTC and the e2m1 converts"))
             return
         }
         let nv4 = KVDtype.nvfp4
@@ -3244,7 +3250,7 @@ def test_cud_nv4_da_attn(t0 : T?) {
 def test_cud_nv4_da_attn_qsa(t0 : T?) {
     t0 |> run("CUDA decode attention's nvfp4 pick-list stamps (float-query and product) == the CPU attention over the listed cells") <| @(t : T?) {
         if (!(ensure_da_attn_nv4_qsa_cls() && ensure_da_attn_nv4m_qsa_cls())) {
-            t |> skip("no CUDA device with NVRTC and the e2m1 converts")
+            t |> skip(fp4_stamp_skip("no CUDA device with NVRTC and the e2m1 converts"))
             return
         }
         let nv4 = KVDtype.nvfp4
@@ -3470,7 +3476,7 @@ def private cud_fa_window_fp4_arm(t : T?; masked, f16out : bool) {
 def test_cud_fa_gather_fp4(t0 : T?) {
     t0 |> run("CUDA gather tile's e2m1-product stamps and the f16 stamps under the quantized query == the CPU attention over the listed cells") <| @(t : T?) {
         if (!(ensure_fa_gather_h256_g_cls() && ensure_fa_gather_h256_g_f16_cls() && ensure_fa_gather_h256_g_fp4_cls() && ensure_fa_gather_h256_g_f16_fp4_cls())) {
-            t |> skip("no CUDA device with NVRTC and the e2m1 product")
+            t |> skip(fp4_stamp_skip("no CUDA device with NVRTC and the e2m1 product"))
             return
         }
         cud_fa_window_fp4_arm(t, false, false)
@@ -3482,7 +3488,7 @@ def test_cud_fa_gather_fp4(t0 : T?) {
 def test_cud_fa_masked_fp4(t0 : T?) {
     t0 |> run("CUDA masked wide tile's e2m1-product stamps and the f16 stamps under the quantized query == the CPU attention over the kept cells") <| @(t : T?) {
         if (!(ensure_fa_mma_h256_g_qsa_cls() && ensure_fa_mma_h256_g_f16_qsa_cls() && ensure_fa_mma_h256_g_qsa_fp4_cls() && ensure_fa_mma_h256_g_f16_qsa_fp4_cls())) {
-            t |> skip("no CUDA device with NVRTC and the e2m1 product")
+            t |> skip(fp4_stamp_skip("no CUDA device with NVRTC and the e2m1 product"))
             return
         }
         cud_fa_window_fp4_arm(t, true, false)
