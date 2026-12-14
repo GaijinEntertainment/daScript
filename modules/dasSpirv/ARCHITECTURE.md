@@ -203,6 +203,19 @@ calls, at 6.1 us where the same words with the calls inlined beforehand (`spirv-
 that cost it are the one-instruction subgroup wrappers (`subgroupAdd` behind a helper): with every method inlined but
 those, the body still reads 6.1 us, and with them inlined too, 4.4.
 
+### Every load through a decode block pointer carries `Aligned` {#psb-aligned}
+
+A cm2 decode function reads its block through a `PhysicalStorageBuffer` pointer, and Vulkan
+requires every memory access through one to carry the `Aligned` operand. Each `OpLoad` rooted in
+that pointer - a scalar or vector member, a 64-bit int, a whole nested struct, array or matrix,
+the block itself - carries the std430 alignment of the type it loads: a power of two, where the
+size of a 3-lane vector is not.
+
+The decode function binds its block parameter as a local whose recorded storage class is
+`PhysicalStorageBuffer`. A load reads that class back from the local its access chain roots in,
+so every chain through the block - however many member and index steps - loads `Aligned`, and
+no access arm records anything for the load to find.
+
 ## Test architecture - "every emitted instruction has a test" {#test-architecture}
 
 The behavioral layers, then the enforcement gates (all in main-tree `tests/spirv/` except the

@@ -3423,7 +3423,6 @@ class SpirvEmit : AstVisitor {
     e2id    : table<uint64; uint>        // intptr(Expression) -> rvalue SSA result-id
     e2ptr   : table<uint64; uint>        // intptr(Expression) -> lvalue pointer result-id
     e2pty   : table<uint64; uint>        // intptr(Expression) -> pointee type-id (paired with e2ptr)
-    e2align : table<uint64; uint>        // intptr(Expression) -> Aligned literal for the OpLoad (set only for PhysicalStorageBuffer-rooted chains — PSB loads REQUIRE the Aligned memory operand)
     id2sty  : table<uint; uint>          //!< struct value id -> the OpTypeStruct it was loaded as
     ite_ids : table<uint64; IteIds>      // intptr(ExprIfThenElse) -> its {merge, then, else} labels
     lazy_ids : table<uint64; IteIds>     //!< intptr(ExprOp3 / ExprOp2 &&,||) lowered as a branch (ctx.lazy_temps) -> its labels
@@ -3452,9 +3451,9 @@ class SpirvEmit : AstVisitor {
             }
             var bm & = unsafe(*m)
             let res = alloc_id(bm)
-            if (key_exists(e2align, k)) {
-                // a PhysicalStorageBuffer-rooted pointer: the load must carry Aligned <literal>
-                var lops <- [pty, res, pid, uint(SpvMemoryAccess.Aligned), e2align?[k] ?? 4u]
+            if (root_storage_of(e) == SpvStorageClass.PhysicalStorageBuffer) {
+                let align = uint(block_member_align(e._type, BlockLayoutRules.std430))
+                var lops <- [pty, res, pid, uint(SpvMemoryAccess.Aligned), align]
                 emit_n(bm, SEC_FUNCS, SpvOp.Load, lops)
                 delete lops
             } else {
@@ -4126,11 +4125,6 @@ class SpirvEmit : AstVisitor {
                 emit(bm, SEC_FUNCS, SpvOp.AccessChain, ptr_t, res, base.id, idx)
                 e2ptr[k] = res
                 e2pty[k] = pointee
-                if (storage == SpvStorageClass.PhysicalStorageBuffer && scalar_class(result_expr._type.baseType) >= 0) {
-                    // the Aligned literal must be a POWER OF TWO — the std430 alignment, not the size
-                    // (a 3-lane vector's size is 6/12, its alignment 8/16)
-                    e2align[k] = uint(block_scalar_align(result_expr._type.baseType, BlockLayoutRules.std430))
-                }
                 return
             }
             errs |> push("indexing is only supported on a global ssbo array, a local fixed array, or an array field inside a @uniform/@push_constant/@ssbo block")
@@ -4749,10 +4743,6 @@ class SpirvEmit : AstVisitor {
                 emit(bm, SEC_FUNCS, SpvOp.AccessChain, ptr_t, res, base.id, const_uint(bm, uint(midx)))
                 e2ptr[k] = res
                 e2pty[k] = pointee
-                if (storage == SpvStorageClass.PhysicalStorageBuffer && scalar_class(expr._type.baseType) >= 0) {
-                    // power-of-two Aligned literal — std430 alignment, not size (see the ExprAt twin)
-                    e2align[k] = uint(block_scalar_align(expr._type.baseType, BlockLayoutRules.std430))
-                }
                 return expr
             }
             // member of a local struct VALUE (e.g. `let inst = instances[i]; inst.pos_scale`): the let
@@ -7887,11 +7877,9 @@ def private validate_decode_func(var m : SpirvModule; ctx : EmitCtx; f : Functio
     return <- df
 }
 
-// Emit one registered decode function: OpFunction with the PSB block pointer decorated Aliased
-// (PhysicalStorageBuffer function parameters require Aliased or Restrict; the same block is decoded
-// by many invocations), the two uint[2] coordinate params bound as SSA values, then the das body via
-// the normal walk — reads through the block param chain as PhysicalStorageBuffer and load Aligned
-// (LocalVar.storage + e2align carry that through ptr_of/value_of).
+// A PhysicalStorageBuffer function parameter takes Aliased (or
+// Restrict): many invocations decode the same block.
+[arch(at="../ARCHITECTURE.md#psb-aligned")]
 def private emit_decode_function(var m : SpirvModule; var ctx : EmitCtx; df : DecodeFn; var errors : array<string>) {
     let f = unsafe(reinterpret<FunctionPtr>(df.fn))   // read-only emission; strip pointee const
     // the class-method form: the leading self exists only at das level — bind it as the body's

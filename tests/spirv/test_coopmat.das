@@ -8,6 +8,7 @@ require spirv/spirv_shader
 require spirv/spirv_builtins
 require spirv/spirv_builder
 require strings
+require math
 
 // Cooperative-matrix gate (SPV_KHR_cooperative_matrix — Tensor-Core MMA). The coopmat_kernel fixture is
 // an f16 x f16 -> f32 GEMM tile: it loads a 16x16 A (row-major) and B (column-major) from f16 SSBOs into
@@ -354,6 +355,94 @@ def test_coopmat2_cls(t : T?) {
         if (r.ran) {
             t |> success(r.ok, "spirv-val (vulkan1.3): {r.msg}")
         }
+    }
+}
+
+struct Cm2WideInner {
+    s : float16
+    t : float16
+}
+
+struct Cm2WideBlk {
+    m : float4x4
+    big : uint64
+    inn : Cm2WideInner
+    d : float16
+    qs : uint16[4]
+}
+
+var @ssbo @binding = 0 wide_a : array<Cm2WideBlk>
+
+[spirv_decode, unused_argument(bc, cib)]
+def cm2_wide_decode(blk : Cm2WideBlk; bc, cib : uint2) : float16 {
+    let whole = blk
+    let inn = blk.inn
+    let m = blk.m
+    return whole.d * inn.s * float16(m[1].x + float(uint(blk.big >> 32ul)))
+}
+
+[compute_shader(local_size_x=128, name="cm2_wide_spv"), marker(no_coverage)]
+def cm2_wide_kernel {
+    var tla : tensorLayout2DPad
+    tensorLayoutCreate(tla)
+    tensorLayoutSetBlockSize(tla, 1u, 32u)
+    tensorLayoutSetDimension(tla, 64u, 64u)
+    tensorLayoutSetStride(tla, 2u, 1u)
+    var a : coopmatWgA_f16_64x16
+    coopmatLoadTensorDecode(a, wide_a, 0u, tla, 0u, 64u, 0u, 16u, @@cm2_wide_decode)
+}
+
+//! Aligned literals of the OpLoads whose type `pred` takes; 0 = none
+def private load_aligns(words : array<uint>; pred : block<(ty : uint) : bool>) : table<uint> {
+    var aligns : table<uint>
+    foreach_inst(words) $(opcode : uint; w : array<uint>; s, n : int) {
+        if (opcode == uint(SpvOp.Load) && invoke(pred, w[s])) {
+            aligns |> insert(n >= 5 && w[s + 3] == uint(SpvMemoryAccess.Aligned) ? w[s + 4] : 0u)
+        }
+    }
+    return <- aligns
+}
+
+def private type_ids_of(words : array<uint>; op : SpvOp) : table<uint> {
+    var ids : table<uint>
+    foreach_inst(words) $(opcode : uint; w : array<uint>; s, n : int) {
+        if (opcode == uint(op) && n >= 1) {
+            ids |> insert(w[s])
+        }
+    }
+    return <- ids
+}
+
+def private check_cm2_wide_words(t : T?) {
+    t |> equal(cm2_wide_spv[1], SPV_VERSION_1_6, "SPIR-V header version floored to 1.6")
+    validate_or_skip(t, cm2_wide_spv, "cm2_wide")
+}
+
+[test(description = "A decode function's PhysicalStorageBuffer loads of a 64-bit member, a whole nested struct, a whole matrix and the whole block carry Aligned at their std430 alignment.", timeout = 1200)]
+def test_coopmat2_psb_aligned(t : T?) {
+    t |> run("PSB loads: uint64 member, nested struct, matrix, whole block") <| @(t : T?) {
+        for (cap in [SpvCapability.Int64, SpvCapability.Int16, SpvCapability.Float16,
+                     SpvCapability.StorageBuffer16BitAccess, SpvCapability.VulkanMemoryModel,
+                     SpvCapability.CooperativeMatrixKHR,
+                     SpvCapability.PhysicalStorageBufferAddresses, SpvCapability.TensorAddressingNV,
+                     SpvCapability.CooperativeMatrixTensorAddressingNV,
+                     SpvCapability.CooperativeMatrixBlockLoadsNV]) {
+            t |> success(op_has_operand(cm2_wide_spv, SpvOp.Capability, uint(cap)),
+                "OpCapability {cap}")
+        }
+        let ul = int_type_id(cm2_wide_spv, 64u, 0u)
+        var inscope ul_al <- load_aligns(cm2_wide_spv) $(ty : uint) : bool => ty == ul
+        t |> success(length(ul_al) == 1 && key_exists(ul_al, 8u),
+            "every uint64 load carries Aligned 8")
+        var inscope mats <- type_ids_of(cm2_wide_spv, SpvOp.TypeMatrix)
+        var inscope mat_al <- load_aligns(cm2_wide_spv) $(ty : uint) : bool => key_exists(mats, ty)
+        t |> success(length(mat_al) == 1 && key_exists(mat_al, 16u),
+            "every float4x4 load carries Aligned 16")
+        var inscope stys <- type_ids_of(cm2_wide_spv, SpvOp.TypeStruct)
+        var inscope st_al <- load_aligns(cm2_wide_spv) $(ty : uint) : bool => key_exists(stys, ty)
+        t |> success(length(st_al) == 2 && key_exists(st_al, 2u) && key_exists(st_al, 16u),
+            "the two-half struct loads Aligned 2 and the whole block Aligned 16")
+        check_cm2_wide_words(t)
     }
 }
 
