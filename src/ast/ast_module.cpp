@@ -1318,6 +1318,17 @@ namespace das {
         return ptr;
     }
 
+    vector<ExprCallFactory *> ModuleLibrary::findCall ( const string & moduleName, const string & funcName, Module * inWhichModule ) const {
+        vector<ExprCallFactory *> ptr;
+        foreach([&](Module * pm) -> bool {
+            if ( inWhichModule->isVisibleDirectly(pm) ) {
+                if ( auto pp = pm->findCall(funcName) ) ptr.push_back(pp);
+            }
+            return true;
+        }, moduleName);
+        return ptr;
+    }
+
     vector<TypeInfoMacro*> ModuleLibrary::findTypeInfoMacro ( const string & name, Module * inWhichModule ) const {
         vector<TypeInfoMacro*> ptr;
         string moduleName, annName;

@@ -376,12 +376,7 @@ namespace das {
         string moduleName, funcName;
         splitTypeName(name, moduleName, funcName);
         if ( moduleName != "_" && moduleName != "__" ) {    // those are never found. in reality we may want to support this one day with "*" and "thisModuleName" accordingly
-            library.foreach([&](Module * pm) -> bool {
-                if ( auto pp = pm->findCall(funcName) ) {
-                    ptr.push_back(pp);
-                }
-                return true;
-            }, moduleName);
+            ptr = library.findCall(moduleName, funcName, thisModule.get());
         }
         if ( ptr.size()==1 ) {
             return (*ptr.back())(at);

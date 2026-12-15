@@ -15,6 +15,7 @@ require dasllama/dasllama_gpu_math   // kv_ring_row: a region position's row
 require dasllama/dasllama_ple   // ple_plane: the per-layer-embedding planes
 require dasllama/dasllama_metal_common public
 require dasllama/dasllama_metal_kernels public
+require dasllama/dasllama_metal_lens   // release_handles
 require dasllama/dasllama_metal_prefill   // pf_enc_kq_mm8 / pf_enc_q8_mm8: the eight-row tensor stamps the rows sites take
 require daslib/typemacro_boost   // [template_struct_instance] — the layer encoder's row-shape stamps
 

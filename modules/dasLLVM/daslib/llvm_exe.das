@@ -11,6 +11,7 @@ options stack = 4_194_304 // On huge files we need huge stack for jit
 module llvm_exe shared private
 
 require llvm/daslib/llvm_boost
+require llvm/daslib/llvm_dsl
 require llvm/daslib/llvm_jit
 require llvm/daslib/llvm_jit_intrin
 require llvm/daslib/llvm_jit_common

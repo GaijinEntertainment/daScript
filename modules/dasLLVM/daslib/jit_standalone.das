@@ -16,6 +16,7 @@ require llvm/daslib/llvm_dll_utils
 require llvm/daslib/llvm_dsl
 require daslib/ast_boost
 require daslib/option
+require daslib/match
 require daslib/c_api_header
 require daslib/safe_addr
 require daslib/defer

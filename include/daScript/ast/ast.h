@@ -1420,6 +1420,7 @@ namespace das
         vector<AnnotationPtr> findAnnotation ( const string & name, Module * inWhichModule ) const;
         vector<AnnotationPtr> findStaticAnnotation ( const string & name ) const;
         vector<TypeInfoMacro*> findTypeInfoMacro ( const string & name, Module * inWhichModule ) const;
+        vector<ExprCallFactory *> findCall ( const string & moduleName, const string & funcName, Module * inWhichModule ) const;
         void findEnum ( vector<EnumerationPtr> & ptr, Module * pm, const string & enumName, Module * inWhichModule ) const;
         vector<EnumerationPtr> findEnum ( const string & name, Module * inWhichModule ) const;
         void findStructure ( vector<StructurePtr> & ptr, Module * pm, const string & funcName, Module * inWhichModule ) const;

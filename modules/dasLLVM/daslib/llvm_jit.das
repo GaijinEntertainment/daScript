@@ -21,6 +21,7 @@ require llvm/daslib/llvm_jit_lower
 require llvm/daslib/llvm_jit_common
 require llvm/daslib/llvm_jit_runtime
 require llvm/daslib/ir_dsl
+require llvm/daslib/llvm_dsl
 require llvm/daslib/llvm_jit_di
 require llvm/daslib/llvm_jit_code
 require llvm/daslib/llvm_cpu_class

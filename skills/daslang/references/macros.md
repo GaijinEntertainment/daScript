@@ -96,9 +96,10 @@ for expressions subclass `AstVisitor` (prefix/postfix callbacks per expression k
 return a replacement) and run `make_visitor(*v) $(adapter) { visit(prog, adapter) }`. `visit`
 accepts `ProgramPtr`, `FunctionPtr`, `ExpressionPtr` or `TypeDeclPtr`, **not** `Module?`.
 
-A call macro's `visit` runs *after* its arguments, so inner macros have expanded and
-sub-expressions carry a resolved `_type`. Fail with `macro_verify` (`daslib/macro_boost`);
-returning null instead re-queues the macro.
+A call macro applies in a module that requires the macro's module, directly or through a
+`public` require; elsewhere the name is an ordinary call. A call macro's `visit` runs *after* its
+arguments, so inner macros have expanded and sub-expressions carry a resolved `_type`. Fail with
+`macro_verify` (`daslib/macro_boost`); returning null instead re-queues the macro.
 
 ```das
 [call_macro(name="twice")]
