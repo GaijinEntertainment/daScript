@@ -1,6 +1,7 @@
 options gen2
 require dastest/testing_boost public
 require daslib/json_boost
+require daslib/templates
 
 def test_equ(t : T?; x : auto(TT)) {
     var jv = JV(x)

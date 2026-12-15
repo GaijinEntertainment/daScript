@@ -1716,18 +1716,11 @@ namespace das {
         return Visitor::visit(expr);
     }
     ExprLooksLikeCall *InferTypes::makeCallMacro(const LineInfo &at, const string &funcName) {
-        vector<ExprCallFactory *> ptr;
         Module *currentModule = thisModule;
         if (func && func->fromGeneric) {
             currentModule = func->getOrigin()->module;
         }
-        program->library.foreach ([&](Module *pm) -> bool {
-                if ( currentModule->isVisibleDirectly(pm) ) {
-                    if ( auto pp = pm->findCall(funcName) ) {
-                        ptr.push_back(pp);
-                    }
-                }
-                return true; }, "*");
+        auto ptr = program->library.findCall("*", funcName, currentModule);
         if (ptr.size() == 1) {
             return (*ptr.back())(at);
         } else if (ptr.size() > 1) {

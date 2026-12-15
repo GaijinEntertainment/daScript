@@ -399,3 +399,11 @@ def test_extra_module_shared_failed_dependency(t : T?) {
         t |> success(find(text, "circular dependency") < 0)
     }
 }
+
+[test(description = "a call macro of a module the script does not require leaves the script's function of that name alone", timeout = 1200)]
+def test_call_macro_needs_a_visible_module(t : T?) {
+    let base = "{get_das_root()}/tests/module_tests/_modules/call_macro_scope"
+    t |> run("the script's `apply` is called, not a hidden module's macro") @(t : T?) {
+        t |> success(run_module_test(base, "main.das", false))
+    }
+}
