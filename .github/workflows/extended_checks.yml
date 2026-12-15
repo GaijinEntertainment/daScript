@@ -64,8 +64,7 @@ jobs:
       (github.event_name == 'schedule' && github.repository == 'GaijinEntertainment/daScript')
       || (github.event_name != 'schedule' && needs.pre_job.outputs.should_skip != 'true')
     name: "extended_checks (${{ matrix.target }}, ${{ matrix.role }})"
-    # a nightly a pull request armed stays hosted: it would hold a slot the per-PR jobs wait for
-    runs-on: ${{ (matrix.self_hosted_label && (inputs.lane != 'extended_nightly' || github.event_name != 'pull_request') && vars.DASCI_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(format('["self-hosted","{0}"]', matrix.self_hosted_label)) || matrix.runner }}
+    runs-on: ${{ (matrix.self_hosted_label && vars.DASCI_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(format('["self-hosted","{0}"]', matrix.self_hosted_label)) || matrix.runner }}
     timeout-minutes: 300
     # actions: write needed for `gh cache delete` in the sccache refresh step.
     permissions:
