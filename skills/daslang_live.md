@@ -383,7 +383,7 @@ require audio/audio_live     // audio sample persistence across reloads
 
 ## Debugging
 
-- **Failed reload**: host pauses, old context re-initializes. Check `GET /error` for the compilation error.
+- **Failed reload**: host pauses with no context; the old one is dropped. Check `GET /error` for the compilation error.
 - **Exception in update()**: host pauses. Fix the script, save -> auto-reload.
 - **GC**: host runs `collectHeap` automatically between frames when heap fragmentation is high.
 - **Persistent heap**: `policies.persistent_heap = true` is set by the host - string builders work without `unsafe`.

@@ -212,8 +212,8 @@ Lifecycle
 6. ``init()`` is called in the new context.
 
 **Failed reload:**
-The host reverts to the old context, re-runs ``[after_reload]`` and
-``init()`` on it, pauses execution, and stores the compilation error.
+The host drops the old context (its program and modules are already
+released), pauses execution, and stores the compilation error.
 Retrieve it via ``GET /error``, the ``last_error`` stdio command, or
 ``get_last_error()``.  The next successful reload unpauses
 automatically.
