@@ -52,20 +52,15 @@ compile on the main thread after the jobs (`#walk-order-tail`), where no other m
 
 ## Program extra modules {#program-extra-modules}
 
-The host's extra modules (`FileAccess::addExtraModule`) are walked ahead of the script's modules:
-each is in the library of every module compiled after it, and the DAG holds an edge from it to
-each of them. The JIT driver (`#jit-driver`) is walked ahead of them all, so its simulate macro
-is in the library of every module of the program and can own the macro context of each
-(`ARCHITECTURE_SIMULATE.md#simulate-owner`). The driver named `just_in_time`, the LLVM JIT's, is
-the exception: under `jit_enabled` it is walked after the script's modules
-(`addExtraModulesWalkedAfterScript`, `ast_parse.cpp`), so its modules are the walk's last. It
-requires `llvm_jit_link`, whose simulate macro nests a compile; walked ahead of the script, it
-would put every one of the script's modules in the walk-order tail (`#walk-order-tail`), and the
-script would compile on one thread. Its simulate macro compiles the finished program and returns
-at once for a macro context, so none of the script's modules reads it.
+The host's extra modules (`FileAccess::addExtraModule`) are walked ahead of the script's modules
+(`addExtraModules`, `ast_parse.cpp`): each is in the library of every module compiled after it,
+and the DAG holds an edge from it to each of them. A JIT driver the `jit_driver` policy names
+(`#jit-driver`) is walked ahead of them all, and a driver the host names as an extra module in
+its place among them, so the driver's simulate macro is in the library of every module of the
+script and can own the macro context of each (`ARCHITECTURE_SIMULATE.md#simulate-owner`).
 
-A script that requires another file under a driver's module name fails the compile, two
-modules of one name, wherever the driver is walked.
+A script that requires another file under an extra module's name fails the compile, two modules
+of one name.
 
 ## The JIT driver {#jit-driver}
 

@@ -9,8 +9,8 @@ require daslib/fio
 
 //! Shared JIT command-line option schema.
 //!
-//! Declared here (rather than inside `llvm_macro`) so both the `jit_llvm`
-//! simulate-macro and the repo's `jit` driver parse the exact same flags.
+//! Declared here so both the `jit_llvm` simulate-macro and the
+//! repo's `jit` driver parse the exact same flags.
 
 [CommandLineArgs]
 struct public JitCliOptions {

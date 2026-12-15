@@ -9,11 +9,13 @@ options no_global_variables = false
 
 module llvm_jit_plan shared private
 
-//! The half of the JIT driver a cache hit needs, with no emitter behind it: the option
-//! resolution, the candidate set, the DLL key, the DLL probe and the install phase.
-//! `llvm_jit_link` runs a hit from here alone and brings the emitter (`llvm_jit_run`) in for
-//! a miss; the emitter builds on the same plan and the same install. The three host queries
-//! the key folds - triple, CPU name, CPU features - are the one use of the LLVM bindings here.
+//! The half of the JIT driver a cache hit needs, with no emitter
+//! behind it: the option resolution, the candidate set, the DLL key,
+//! the DLL probe and the install phase. `llvm_jit_link` runs a hit
+//! from here alone and calls the emitter (`llvm_jit_run`) for a miss;
+//! the emitter builds on the same plan and the same install. The
+//! one use of the LLVM bindings here is the three host queries the
+//! key folds: triple, CPU name, CPU features.
 
 require llvm/bindings/llvm_host
 require llvm/daslib/llvm_dll_utils public
@@ -30,10 +32,10 @@ require jit
 
 // Bump this constant whenever LLVM codegen / linking logic changes in
 // a way that invalidates cached DLLs (e.g. edits to llvm_jit.das,
-// llvm_macro.das, llvm_jit_common.das, runtime helper ABI, default
+// llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xF5ul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xF6ul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 

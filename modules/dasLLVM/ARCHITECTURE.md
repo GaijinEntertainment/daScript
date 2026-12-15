@@ -14,8 +14,8 @@ the split obj cache), `ARCHITECTURE_VECTOR_MATH.md` (the inline-polynomial vecto
 ## The jit backend pipeline
 
 `run_jit_linked` (`llvm_jit_link.das`) takes a DLL cache hit by itself - **hash**, **probe**,
-**install**, **finalize** - and hands every other run to `run_jit` (`llvm_jit_run.das`) in the
-emitter's macro context (`ARCHITECTURE_JIT_ENTRY.md`). `run_jit` drives one linear pipeline per
+**install**, **finalize** - and calls `run_jit` (`llvm_jit_run.das`) for every other run
+(`ARCHITECTURE_JIT_ENTRY.md`). `run_jit` drives one linear pipeline per
 program: **hash** (the DLL key over the candidate set: per-function AOT hashes plus the hint
 folds), **init** (engine + target machine), **declare** (LLVM function declarations for the jit
 set), **probe** (open the cached DLL, compare per-function hashes), **irgen** (the das IR emitter

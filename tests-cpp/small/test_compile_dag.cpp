@@ -90,7 +90,7 @@ static int32_t modulePosition ( ModuleGroup & libGroup, const string & name ) {
     return -1;
 }
 
-TEST_CASE("compile DAG: under jit_enabled the just_in_time extra module is walked after the script's modules, any other extra module ahead of them") {
+TEST_CASE("compile DAG: an extra module is walked ahead of the script's modules, the just_in_time one under jit_enabled as well") {
     struct ExtraModuleWalk {
         bool    leafAheadOfNesting;
         size_t  nestingAt;
@@ -120,16 +120,16 @@ TEST_CASE("compile DAG: under jit_enabled the just_in_time extra module is walke
         return walk;
     };
     auto jitWalk = compileWithExtraModule(true, "just_in_time", "test_compile_dag_just_in_time.das");
-    CHECK(jitWalk.leafAheadOfNesting);
+    CHECK_FALSE(jitWalk.leafAheadOfNesting);
     CHECK_NE(jitWalk.logs.find("from test_compile_dag_nesting on, the modules compile in walk order"), string::npos);
     CHECK_EQ(jitWalk.logs.find("just_in_time ("), string::npos);
     auto plainWalk = compileWithExtraModule(false, "just_in_time", "test_compile_dag_just_in_time.das");
     CHECK_FALSE(plainWalk.leafAheadOfNesting);
-    CHECK_GT(jitWalk.nestingAt, plainWalk.nestingAt);
+    CHECK_EQ(jitWalk.nestingAt, plainWalk.nestingAt);
     CHECK_FALSE(compileWithExtraModule(true, "test_compile_dag_nesting", "test_compile_dag_nesting.das").leafAheadOfNesting);
 }
 
-TEST_CASE("compile DAG: a driver the jit_driver policy names is walked ahead of the script's modules and of the host's extra modules, and after the script's modules when its module is just_in_time") {
+TEST_CASE("compile DAG: a driver the jit_driver policy names is walked ahead of the script's modules and of the host's extra modules, whatever its module is named") {
     auto walkUnder = []( const string & driverFile, ModuleGroup & libGroup ) {
         auto fAccess = make_smart<FsFileAccess>();
         fAccess->addExtraModule("test_compile_dag_sibling", getDasRoot() + "/tests-cpp/small/test_compile_dag_sibling.das");
@@ -154,11 +154,13 @@ TEST_CASE("compile DAG: a driver the jit_driver policy names is walked ahead of 
         walkUnder("test_compile_dag_twin/just_in_time.das", libGroup);
         int32_t leaf = modulePosition(libGroup, "test_compile_dag_leaf");
         REQUIRE_GE(leaf, 0);
-        CHECK_GT(modulePosition(libGroup, "just_in_time"), leaf);
+        int32_t driver = modulePosition(libGroup, "just_in_time");
+        REQUIRE_GE(driver, 0);
+        CHECK_LT(driver, leaf);
     }
 }
 
-TEST_CASE("compile DAG: a script that requires another file as module just_in_time fails under jit_enabled, two modules of one name") {
+TEST_CASE("compile DAG: a script that requires another file as module just_in_time fails, two modules of one name") {
     auto fAccess = make_smart<FsFileAccess>();
     fAccess->addExtraModule("just_in_time", getDasRoot() + "/tests-cpp/small/test_compile_dag_just_in_time.das");
     TextWriter logs;
@@ -170,7 +172,7 @@ TEST_CASE("compile DAG: a script that requires another file as module just_in_ti
     REQUIRE(program->failed());
     string errors = logs.str();
     for ( auto & err : program->errors ) errors += err.what + "\n" + err.extra + "\n";
-    CHECK_MESSAGE(errors.find("several modules with the same name 'just_in_time'") != string::npos, errors);
+    CHECK_MESSAGE(errors.find("several modules with the same name 'test_compile_dag_twin/just_in_time'") != string::npos, errors);
 }
 
 TEST_CASE("compile DAG: the two compile entry points beside compileDaScript walk the just_in_time extra module under jit_enabled") {

@@ -32,16 +32,17 @@ require jit
 
 module llvm_jit_run shared private
 
-//! JIT codegen driver shared by the `jit_llvm` simulate-macro (llvm_macro) and
-//! the repo's `jit` tool. `run_jit` performs the whole compile->IR->optimize->
-//! emit(.dll/.exe/.wasm) sequence for an already-simulated program+context, so
-//! callers do not need to inject the `just_in_time` module at runtime.
+//! JIT codegen driver shared by the `jit_llvm` simulate-macro
+//! (llvm_jit_link) and the repo's `jit` tool. `run_jit` performs the
+//! whole compile->IR->optimize->emit(.dll/.exe/.wasm) sequence for an
+//! already-simulated program+context, so callers do not need to
+//! inject the `just_in_time` module at runtime.
 
 var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole library; when false, only against runtime
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0x15ca2207f78826b9ul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0xdc980419126100e8ul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
