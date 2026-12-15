@@ -409,13 +409,14 @@ struct LcmFoo {
 }
 
 var g_lcm_counter = 0
+var g_lcm_deleted_dummy = 0
 
-[unused_argument(f)]
 def operator delete(f : LcmFoo) {
     g_lcm_counter++
+    g_lcm_deleted_dummy = f.dummy
 }
 
-[test(description = "capture(& x) shares the outer variable, capture(<- x) moves it out and capture(:= x) clones it, and deleting the lambda finalizes the moved capture once")]
+[test(description = "capture(& x) shares the outer variable, capture(<- x) moves it out and capture(:= x) clones it, and deleting the lambda deletes the one struct it cloned and none of the structs behind its raw pointers")]
 def test_lambda_capture_modes(t : T?) {
     t |> run("capture ref, move, clone") @(t : T?) {
         var a1 <- array<int>(1, 2)
@@ -437,16 +438,69 @@ def test_lambda_capture_modes(t : T?) {
         g_lcm_counter = 0
         var pA = new LcmFoo
         var pB = new LcmFoo
-        var C = LcmFoo() // nolint:LINT003 -- captured by clone; const-let changes capture semantics
-        var lam <- @ capture(<- pB, := pC) {
+        let C = LcmFoo(dummy = 7)
+        var lam <- @ capture(<- pB, := C) {
             assert(pA.dummy == 0)
             assert(pB.dummy == 0)
-            assert(C.dummy == 0)
+            assert(C.dummy == 7)
         }
         t |> equal(pB == null, true)
         invoke(lam)
         unsafe { delete lam; }
         t |> equal(g_lcm_counter, 1)
+        t |> equal(g_lcm_deleted_dummy, 7)
+    }
+}
+
+var g_lcm_finalized = 0
+
+struct LcmTracker {
+    id : int
+}
+
+def finalize(var tracker : LcmTracker) {
+    tracker.id = 0
+    g_lcm_finalized ++
+}
+
+def lcm_trackers() : array<LcmTracker> =>
+    <- [LcmTracker(id = 1), LcmTracker(id = 2), LcmTracker(id = 3)]
+
+def lcm_lambda_moving_trackers() : lambda<() : int> {
+    var trackers <- lcm_trackers()
+    return <- @ capture(<- trackers) () : int {
+        return length(trackers)
+    }
+}
+
+def lcm_lambda_cloning_trackers(trackers : array<LcmTracker>) : lambda<() : int> {
+    var lam <- @ capture(:= trackers) () : int {
+        return length(trackers)
+    }
+    return <- lam
+}
+
+[test(description = "deleting a lambda finalizes an array it captured with <- or with := - from a const source too - and leaves the cloned source intact")]
+def test_lambda_finalizes_moved_and_cloned_captures(t : T?) {
+    t |> run("moved array") @(t : T?) {
+        g_lcm_finalized = 0
+        var lam <- lcm_lambda_moving_trackers()
+        t |> equal(invoke(lam), 3)
+        unsafe {
+            delete lam
+        }
+        t |> equal(g_lcm_finalized, 3)
+    }
+    t |> run("array cloned from a const parameter") @(t : T?) {
+        var trackers <- lcm_trackers()
+        g_lcm_finalized = 0
+        var lam <- lcm_lambda_cloning_trackers(trackers)
+        unsafe {
+            delete lam
+        }
+        t |> equal(g_lcm_finalized, 3)
+        t |> equal(length(trackers), 3)
+        delete trackers
     }
 }
 

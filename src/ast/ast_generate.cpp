@@ -541,7 +541,7 @@ namespace das {
             // stage 0 is iterators, stage 1 is everything else
             for ( size_t fi=firstOwnField, fis=ls->fields.size(); fi!=fis; ++fi ) {
                 const auto & fl = ls->fields[fi];
-                if ( !fl.type->constant && !fl.capturedConstant && fl.type->needDelete() ) {
+                if ( !fl.type->constant && fl.type->needDelete() ) {
                     if ( !fl.doNotDelete && !fl.capturedRef ) {
                         if ( stage==0 && !fl.type->isIterator() ) continue;
                         if ( stage==1 && fl.type->isIterator() ) continue;
@@ -813,9 +813,6 @@ namespace das {
                 pStruct->fields.emplace_back(var->name, td, nullptr, AnnotationArgumentList(), false, var->at);
                 auto & bfld = pStruct->fields.back();
                 bfld.capturedConstant = var->type->constant;
-                if ( mode==CaptureMode::capture_by_move || mode==CaptureMode::capture_by_clone ) {
-                    bfld.doNotDelete = true;
-                }
                 bfld.type->sanitize();
             }
         }
