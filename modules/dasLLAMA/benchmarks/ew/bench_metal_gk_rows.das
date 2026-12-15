@@ -304,7 +304,7 @@ def private seam_rows : array<Reading> {
 }
 
 //! the q/k norm, rope and K/V store at a qwen3 shape: the split pair it replaced on the one row and on four rows, the fused pass on
-//! both mirrors and four rows, and the window's fused pass with its q twin
+//! both regions and four rows, and the window's fused pass with its q twin
 def private qkn_rows : array<Reading> {
     let nh = 32
     let nkv = 8

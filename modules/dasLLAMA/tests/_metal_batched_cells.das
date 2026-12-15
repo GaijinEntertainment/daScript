@@ -14,7 +14,9 @@ require dasllama/dasllama_lever   // nolint:STYLE030,LINT019 - with_put_back, in
 require dasllama/dasllama_batch   // nolint:STYLE030,LINT019 - batch_step_census, inside the das_metal halves
 require dasllama/dasllama_bench   // nolint:STYLE030,LINT019 - bench_tg_batched_rep, inside the das_metal halves
 require dasllama/dasllama_scheduler   // nolint:STYLE030,LINT019 - the scheduler the joint cell drives, inside the das_metal halves
+require dasllama/dasllama_gpu_tier   // nolint:STYLE030,LINT019 - gpu_kv_regions_ask, inside the das_metal halves
 require _scheduler_rig   // nolint:STYLE030,LINT019 - toks_of, inside the das_metal halves
+require _compares   // nolint:STYLE030,LINT019 - logits_maxdiff, inside the das_metal halves
 require ?das_metal dasllama/dasllama_metal_common   // metal_batch_decode_stats - the batched driver's own count
 require ?das_metal dasllama/dasllama_metal_decode   // nolint:STYLE030,LINT019 - the pre-encode lever and its taken count, inside the das_metal halves
 require ?das_metal dasllama/dasllama_metal_prefill   // nolint:STYLE030,LINT019 - metal_prefill_shutdown before the leak gate, inside the das_metal halves
@@ -24,12 +26,13 @@ require daslib/jobque_boost
 require math   // nolint:STYLE030,LINT019 - max, min, inside the das_metal halves
 require _model_tier
 require _model_form   // with_ctx_cut: a cell's own context on the form's one load
+require _scratch_dir   // nolint:STYLE030,LINT019 - scratch_path, inside the das_metal halves
 require _resident_feed   // nolint:STYLE029,LINT019 - batched_logits_rows, inside the das_metal half
 
 // The batched bench row on the Metal batched driver: `bench_tg_batched_rep` homes its streams on the
 // host where no whole-model driver homes them, and every timed step goes through ONE batched
 // dispatch - the llama carrier, the E-series (PLE rows form), the shared-expert MoE (rows site),
-// the deltanet hybrid (recurrent rows against per-session mirrors) and the NextN carrier (GPU
+// the deltanet hybrid (recurrent rows against per-session slots) and the NextN carrier (GPU
 // logits, the carry landed per row) each serve at a rate; the self-speculative streams tick through
 // their own rounds, token-exact against each stream alone; a two-row sampled tick the driver declines steps its rows one at a
 // time, each stream token-exact against sampling right after its own forward. The refusal contract lives in
@@ -47,7 +50,9 @@ def private metal_cell(t : T?; name, family : string; var tr : Model; cap : int6
         t |> run(name) @capture(& tr)(t : T ?) {
             return if (!family_on(t, family))
             with_ctx_cut(tr, cap) {
-                invoke(cell, t, tr)
+                with_kv_regions(METAL_CELL_REGIONS) {
+                    invoke(cell, t, tr)
+                }
             }
         }
     }
@@ -187,7 +192,7 @@ def private batched_row_shexp_sameslab(t : T?; tr : Model) {   // nolint:LINT012
         var ws <- create_batch_workspace_(tr)
         let before = metal_batch_decode_stats().steps
         var one <- [parallel_argmax(sa.logits, vocab)]
-        eval_(tr, sa, one)   // the mirror-building step on both
+        eval_(tr, sa, one)   // the region-building step on both
         eval_(tr, sb, one)
         finish_pending_step()
         var prev := sa.logits
@@ -367,98 +372,58 @@ def private pick_ask(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the bod
     }
 }
 
-//! one stream's prompt in 64-row windows past two doublings of a mirror slice: under a scheduler with no stated context the
-//! slice is rebuilt as the session outgrows it (the control); under one that states it (`kv_fixed`) the slice is made once at
-//! the model's context and never rebuilt, and both streams emit the same tokens
-def private mirror_fixed_room_cell(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        let was = metal_mirror_fixed_room()
-        t |> success(was.sessions == 0l && was.rows == 0l, "no scheduler holds a stated context ahead of the cell")
-        var prompt <- encode(tr, repeat("The lamp in the hall is on and the door to the garden is shut. ", 48), true, false)
-        t |> success(length(prompt) > 600 && long_length(prompt) + 16l < tr.config.seq_len, "the prompt passes two doublings of a 256-row slice inside the context ({length(prompt)} ids)")
-        var none : array<int64>
-        var outs : array<array<int64>>
-        outs |> reserve(2)
-        for (leg in range(2)) {
-            let fixed = leg == 1
-            let grew0 = metal_mirror_regrows()
-            let pf0 = metal_prefill_stats().prefills
-            var sch <- create_scheduler(tr, 1l, 4l, 64l, 0l, 0l, KVDtype.f16, false, 64l, DEFAULT_PREFIX_STATES, 0l, true, fixed)
-            let room = metal_mirror_fixed_room()
-            t |> success(fixed ? (room.sessions == 1l && room.rows == tr.config.seq_len) : (room.sessions == 0l && room.rows == 0l),
-                fixed ? "the scheduler stated its one stream and the model's context ({room.rows} rows)" : "a scheduler that states no context leaves the room unset")
-            var events : array<SchedEvent>
-            t |> success(submit(tr, sch, make_req(int64(leg + 1), prompt, SamplingParams(), 8l, none)), "the stream is queued")
-            drain(tr, sch, events)
-            let grew = metal_mirror_regrows() - grew0
-            t |> success(metal_prefill_stats().prefills - pf0 >= 8l, "the prompt went in windows of 64 rows on the device ({metal_prefill_stats().prefills - pf0} windows)")
-            t |> success(fixed ? grew == 0l : grew >= 2l,
-                fixed ? "under the stated context no slice was rebuilt" : "with none stated the slice was rebuilt as the session outgrew it ({grew} times, the control)")
-            var got <- toks_of(events, int64(leg + 1))
-            outs |> emplace(got)
-            delete sch
-            delete events
-        }
-        log_gen_texts(tr, "mirror room (doubling, stated)", outs[0], outs[1])
-        t |> success(length(outs[0]) == 8 && ids_equal(outs[0], outs[1]), "both streams emit the same eight tokens")
-        delete outs
-        delete prompt
-    }
-}
-
-let MIRROR_SHORT_CTX = 512l   //! the rooms cell's short context: its prompt passes it, inside MIRROR_ROOM_CTX
-
-//! a scheduler that states its context (`kv_fixed`) at `streams` streams on `tr` cut to `ctx` rows
-def private fixed_room_scheduler(var tr : Model; streams, ctx : int64) : Scheduler {
+//! a scheduler of `streams` streams on `tr` cut to `ctx` rows
+def private streams_scheduler(var tr : Model; streams, ctx : int64) : Scheduler {
     let seq = tr.config.seq_len
     tr.config.seq_len = min(seq, ctx)
-    var sch <- create_scheduler(tr, streams, 4l, 64l, 0l, 0l, KVDtype.f16, false, 64l, DEFAULT_PREFIX_STATES, 0l, true, true)
+    var sch <- create_scheduler(tr, streams, 4l, 64l, 0l, 0l, KVDtype.f16, false, 64l)
     tr.config.seq_len = seq
     return <- sch
 }
 
-//! one order's leg of the rooms cell over the two schedulers it stated: the room, the long stream's walk, each withdrawal
-def private mirror_rooms_leg(t : T?; var tr : Model; var long_s, short_s : Scheduler; leg : int; prompt : array<int64>) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+//! a Metal scheduler states its streams ahead of their sessions, and two schedulers' streams add up: the K/V arena is cut for
+//! every stated stream, each stream of both steps in a region of its own, and each scheduler's delete withdraws its streams;
+//! the two-stream scheduler runs in device mode, its two prompts prefilled in one segmented window, against the one-stream
+//! scheduler with the mode off
+def private kv_regions_stated_cell(t : T?; var tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let order = leg == 0 ? "the long context stated first" : "the short context stated first"
-        let room = metal_mirror_fixed_room()
-        t |> success(room.sessions == 3l && room.rows == MIRROR_ROOM_CTX,
-            "{order}: the room holds all three stated streams at the widest context ({room.sessions} sessions of {room.rows} rows)")
-        let grew0 = metal_mirror_regrows()
-        var none : array<int64>
-        var events : array<SchedEvent>
-        with_ctx_cut(tr, MIRROR_ROOM_CTX) {
-            t |> success(submit(tr, long_s, make_req(int64(leg + 1), prompt, SamplingParams(), 4l, none)), "{order}: the long context's stream is queued")
-            drain(tr, long_s, events)
+        with_kv_regions(1l) {
+            t |> equal(metal_kv_sessions_asked(), 1l, "no scheduler holds a stream ahead of the cell: one region asked")
+            var prompt <- encode(tr, "Count from one to forty: one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve,", true, false)   //! the count dictates the next tokens: no near tie flips between the two modes' windows
+            var one_s <- streams_scheduler(tr, 1l, KV_REGIONS_CTX)
+            var two_s <- streams_scheduler(tr, 2l, KV_REGIONS_CTX)
+            t |> equal(metal_kv_sessions_asked(), 3l, "both schedulers' streams are stated: three regions asked")
+            t |> success(set_device_kv(two_s, true), "the idle two-stream scheduler takes device mode")
+            var none : array<int64>
+            var events : array<SchedEvent>
+            with_ctx_cut(tr, KV_REGIONS_CTX) {
+                t |> success(submit(tr, one_s, make_req(1l, prompt, SamplingParams(), 4l, none)), "the one-stream scheduler's stream is queued")
+                t |> success(submit(tr, two_s, make_req(2l, prompt, SamplingParams(), 4l, none)), "the two-stream scheduler's first stream is queued")
+                t |> success(submit(tr, two_s, make_req(3l, prompt, SamplingParams(), 4l, none)), "and its second")
+                scheduler_step(tr, one_s, events)
+                let seg0 = metal_prefill_segment_windows()
+                scheduler_step(tr, two_s, events)
+                t |> equal(metal_prefill_segment_windows() - seg0, 1l, "the device-mode scheduler's two prompts prefill in one segmented window")
+                t |> equal(metal_decode_region_stats().regions, 3l, "the three live streams hold a region each")
+                drain(tr, one_s, events)
+                drain(tr, two_s, events)
+            }
+            var a <- toks_of(events, 1l)
+            var b <- toks_of(events, 2l)
+            var c <- toks_of(events, 3l)
+            log_gen_texts(tr, "one prompt, mode off against a device-mode stream", a, b)
+            t |> success(length(a) == 4 && ids_equal(a, b) && ids_equal(a, c), "the device-mode scheduler's two streams emit the mode-off stream's four tokens of the one prompt")
+            delete one_s
+            t |> equal(metal_kv_sessions_asked(), 2l, "the one-stream scheduler's delete withdraws its stream")
+            delete two_s
+            t |> equal(metal_kv_sessions_asked(), 1l, "the two-stream scheduler's delete withdraws the rest")
+            t |> equal(metal_decode_region_stats().regions, 0l, "and no region is held")
+            delete a
+            delete b
+            delete c
+            delete events
+            delete prompt
         }
-        t |> equal(metal_mirror_regrows() - grew0, 0l, "{order}: the long context's stream walked past the short context with no slice rebuilt")
-        delete long_s
-        let left = metal_mirror_fixed_room()
-        t |> success(left.sessions == 2l && left.rows == MIRROR_SHORT_CTX,
-            "{order}: the long scheduler's delete withdraws its room ({left.sessions} sessions of {left.rows} rows left)")
-        delete short_s
-        let none_left = metal_mirror_fixed_room()
-        t |> success(none_left.sessions == 0l && none_left.rows == 0l, "{order}: the short scheduler's delete withdraws the last room")
-        delete events
-    }
-}
-
-//! two schedulers that state their contexts side by side - one stream at MIRROR_ROOM_CTX, two at MIRROR_SHORT_CTX - in
-//! both orders: the room is every stated stream at the widest context, the long one's stream walks a prompt past the
-//! short context with no slice rebuilt, and each scheduler's delete withdraws its room
-def private mirror_fixed_rooms_cell(t : T?; var tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        let was = metal_mirror_fixed_room()
-        t |> success(was.sessions == 0l && was.rows == 0l, "no scheduler holds a stated context ahead of the cell")
-        var prompt <- encode(tr, repeat("The lamp in the hall is on and the door to the garden is shut. ", 48), true, false)
-        t |> success(long_length(prompt) > MIRROR_SHORT_CTX && long_length(prompt) + 16l < MIRROR_ROOM_CTX, "the prompt passes the short context inside the long one ({length(prompt)} ids)")
-        var long_s <- fixed_room_scheduler(tr, 1l, MIRROR_ROOM_CTX)
-        var short_s <- fixed_room_scheduler(tr, 2l, MIRROR_SHORT_CTX)
-        mirror_rooms_leg(t, tr, long_s, short_s, 0, prompt)
-        var short_s2 <- fixed_room_scheduler(tr, 2l, MIRROR_SHORT_CTX)
-        var long_s2 <- fixed_room_scheduler(tr, 1l, MIRROR_ROOM_CTX)
-        mirror_rooms_leg(t, tr, long_s2, short_s2, 1, prompt)
-        delete prompt
     }
 }
 
@@ -595,69 +560,12 @@ def private batched_row_deltanet(t : T?; tr : Model) {   // nolint:LINT012,LINT0
         let halves = dn_state_half(tr)
         let halves_ran = dn_half_state_dispatches() - halves0
         t |> equal(halves_ran, halves ? calls * nrec : 0l, "every recurrent dispatch ran on the stamp of the state's element the load keeps (halves: {halves}, recurrent_state {recurrent_state_named()})")
-        // nine streams: more rows than the mirror cache's resting size
+        // nine streams: more rows than the region cache's resting size
         let wide = bench_tg_batched_rep(tr, 9l, 32l, 8l, 2l)
         t |> equal(wide.why, "", "the nine-stream row is served: {wide.why}")
         t |> success(wide.tps > 0.0lf, "... at a rate ({wide.tps:.1f} tok/s summed over 9 streams)")
         let census2 = batch_step_census()
         t |> success(census2.device - census1.device >= 8l, "its timed steps went through the device batched driver ({census2.device - census1.device} device steps)")
-    }
-}
-
-let private PAGED_PROMPT = 40l
-let private PAGED_NEW = 40l   //! prompt plus reply is 80 rows: past one 64-row page, so a stream's rows span two pages
-
-//! every stream's greedy tokens after `nst` requests of `nnew` tokens each run to the end on a scheduler of `page_rows`-row pages (0 = flat sessions)
-[cold_path]
-def private served_tokens(tr : Model; nst, page_rows, nnew : int64) : array<array<int64>> {
-    var sch <- create_scheduler(tr, nst, nst, 64l, page_rows, 0l, KVDtype.f16, false)
-    var events : array<SchedEvent>
-    for (i in range64(nst)) {
-        var req <- PendingReq(id = i + 1l, prompt <- bench_prompt(PAGED_PROMPT, i + 1l), max_new = nnew)
-        verify(submit(tr, sch, req), "the queue holds the streams")
-    }
-    drain(tr, sch, events)
-    var toks <- [for (i in range64(nst)); toks_of(events, i + 1l)]
-    delete events
-    delete sch
-    return <- toks
-}
-
-// Both sides run `served_tokens` on the same blob model through the same Metal drivers, and the
-// mirror gathers a paged session's pool rows byte for byte, so the two streams are one code path
-// over one set of bytes: the compare is exact. Each side's driver steps are counted on their own.
-def private paged_deltanet(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        for (nst in [1l, 2l]) {
-            let steps0 = metal_decode_stats().decodes + metal_batch_decode_stats().steps
-            let segw0 = metal_prefill_segment_windows()
-            var flat <- served_tokens(tr, nst, 0l, PAGED_NEW)
-            let steps1 = metal_decode_stats().decodes + metal_batch_decode_stats().steps
-            var paged <- served_tokens(tr, nst, 64l, PAGED_NEW)
-            let steps2 = metal_decode_stats().decodes + metal_batch_decode_stats().steps
-            //! two streams submitted together prefill as one window on the flat and the paged scheduler alike
-            t |> equal(metal_prefill_segment_windows() - segw0, nst == 2l ? 2l : 0l, "{nst} stream(s): the prompts rode {nst == 2l ? "one window a scheduler" : "windows of their own"}")
-            var first <- served_tokens(tr, nst, 64l, 1l)   // the control: a reply of one token takes it off the prefill
-            let steps3 = metal_decode_stats().decodes + metal_batch_decode_stats().steps
-            to_log(LOG_INFO, "{nst} stream(s): Metal decode steps - flat {steps1 - steps0}, paged {steps2 - steps1}, a one-token reply {steps3 - steps2}\n")
-            t |> success(steps1 - steps0 >= PAGED_NEW - 1l, "{nst} stream(s): the Metal drivers served the flat sessions' steps ({steps1 - steps0})")
-            t |> success(steps2 - steps1 >= PAGED_NEW - 1l, "{nst} stream(s): the Metal drivers served the paged sessions' steps ({steps2 - steps1})")
-            t |> success(steps3 - steps2 < PAGED_NEW - 1l, "{nst} stream(s): a one-token reply stays under the floor ({steps3 - steps2} steps)")
-            for (i in range64(nst)) {
-                t |> equal(long_length(flat[i]), PAGED_NEW, "{nst} stream(s), stream {i + 1l}: the flat session emitted every token")
-                var diverged = empty(flat[i])
-                for (a in flat[i]) {
-                    diverged ||= a != flat[i][0]
-                }
-                to_log(LOG_INFO, "{nst} stream(s), stream {i + 1l}, flat text: {eyeball_text(tr, flat[i])}\n")
-                to_log(LOG_INFO, "{nst} stream(s), stream {i + 1l}, paged text: {eyeball_text(tr, paged[i])}\n")
-                t |> success(ids_equal(flat[i], paged[i]), "{nst} stream(s), stream {i + 1l}: the paged session's tokens are the flat session's")
-                t |> success(diverged, "{nst} stream(s), stream {i + 1l}: the stream is more than one token repeated, so a dead session would show")
-            }
-            delete flat
-            delete paged
-            delete first
-        }
     }
 }
 
@@ -706,54 +614,116 @@ def private segments_deltanet(t : T?; tr : Model) {   // nolint:LINT012,LINT019 
     }
 }
 
-//! A recurrent mirror evicted between two steps leaves its live state in a host stash, and the session's next step
-//! rebuilds the device state from it (`ARCHITECTURE_GPU_MTP.md#dn-mirror-pool`): on a blob-only load there is no CPU
-//! chain to fall to, so the steps after the eviction must serve on the device and read what an unevicted session reads.
-def private deltanet_evicted_mirror(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+//! A recurrent model's parked claim hands its rows over only where its state stands (`ARCHITECTURE_GPU_MTP.md#dn-slot-pool`):
+//! at the position it was parked at, and at a checkpoint the session kept - there the state comes off the checkpoint row on
+//! the device. Either way the adopter's tail lands the logits of one session over the opening and the tail, bit for bit.
+def private deltanet_device_checkpoints(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let pa <- encode(tr, "The quick brown fox jumps over the lazy dog while the farmer counts his sheep one by one, and then the", true, false)
-        let np = long_length(pa)
-        var sa = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
-        var sb = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
-        eval_(tr, sa, pa)
-        eval_(tr, sb, pa)
-        var sc = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
-        eval_(tr, sc, pa)
-        var ref <- greedy_from(tr, sa, np, 12l)
-        var head <- greedy_from(tr, sb, np, 4l)
-        var twin <- greedy_from(tr, sc, np, 4l)
-        let r0 = dn_mirror_region_offs(sb.uid, 0l)
-        let r1 = dn_mirror_region_offs(sb.uid, 1l)
-        t |> equal(r1.state_off - r0.state_off, uint64(long_length(sb.dn_state)) * dn_pool_state_elem() + uint64(long_length(sb.dn_conv_state) * 4l),
-            "a region holds the state in the pool's element ({dn_pool_state_elem()} bytes) and the history as floats")
-        let rest0 = dn_mirror_restores()
-        let dec0 = metal_decode_stats().decodes
-        dn_mirror_evict_now(sb.uid)
-        //! the evicted session's state reaches the host off its stash, the twin's off its live mirror: one state, both routes
-        var inscope stashed <- dn_snapshot_take(sb)
-        var inscope live <- dn_snapshot_take(sc)
-        t |> success(ids_equal(head, twin) && stashed.pos == live.pos, "the twin stands where the evicted session stood ({stashed.pos} and {live.pos})")
-        t |> equal(mismatch_exact(stashed.state, live.state), 0, "the stash hands the host the state the live mirror hands it, element for element")
-        t |> equal(mismatch_exact(stashed.conv, live.conv), 0, "... and the conv history")
-        var inscope later <- dn_snapshot_take(sa)
-        t |> success(all_finite(live.state) && all_finite(later.state), "control: every state element compared is finite")
-        let apart = mismatch_exact(stashed.state, later.state)
-        t |> success(apart * 2 > length(later.state), "control: the reference session's state, eight steps on, differs on most elements ({apart} of {length(later.state)})")
-        var tail <- greedy_from(tr, sb, np + 4l, 8l)
-        t |> equal(dn_mirror_restores() - rest0, 1l, "the step after the eviction rebuilt the mirror from the stash")
-        t |> equal(metal_decode_stats().decodes - dec0, 8l, "every step after the eviction was the device's")
-        var got <- [for (i in range64(12l)); i < 4l ? head[i] : tail[i - 4l]]
-        to_log(LOG_INFO, "unevicted: {eyeball_text(tr, ref)}\n")
-        to_log(LOG_INFO, "evicted:   {eyeball_text(tr, got)}\n")
-        t |> success(ids_equal(ref, got), "the evicted session's 12 greedy steps are the unevicted session's")
-        delete ref
-        delete head
+        var opening <- encode(tr, "The lamp in the hall is on and the door to the garden is shut, and the cat", true, false)
+        var mid <- encode(tr, " that nobody ever fed", false, false)
+        var tail <- encode(tr, " sleeps on the warm step by the kitchen", false, false)
+        let n = long_length(opening)
+        with_dasllama_jobque() {
+            var whole <- device_prefilled(t, tr, opening)
+            eval_(tr, whole, tail)
+            var donor <- device_prefilled(t, tr, opening)
+            let copies0 = dn_ckpt_copies()
+            t |> success(gpu_device_kv_checkpoint(donor), "a live recurrent session keeps its state at its position")
+            t |> equal(dn_ckpt_copies() - copies0, 1l, "the checkpoint is one device copy")
+            eval_(tr, donor, mid)
+            let claim = gpu_device_kv_park(donor)
+            delete donor
+            t |> equal(gpu_device_kv_parked_pos(claim), n + long_length(mid), "the parked state stands at the session's last position")
+            var kept <- gpu_device_kv_checkpoints(claim)
+            t |> success(length(kept) == 1 && kept[0] == n, "the claim keeps the one checkpoint, at the opening's end ({kept})")
+            delete kept
+            var taker <- create_device_session(tr, KVDtype.f16)
+            t |> success(!gpu_device_kv_adopt(taker, claim, n + 1l), "rows the claim holds are refused where no state stands (the control)")
+            t |> success(gpu_device_kv_adopt(taker, claim, n), "the claim is adopted at its checkpoint")
+            t |> equal(dn_ckpt_copies() - copies0, 2l, "the state came off the checkpoint row on the device")
+            eval_(tr, taker, tail)
+            t |> equal(logits_maxdiff(taker.logits, whole.logits), 0.0, "the checkpoint's adopter lands the logits of one session over the opening and the tail")
+            delete taker
+            var donor2 <- device_prefilled(t, tr, opening)
+            let claim2 = gpu_device_kv_park(donor2)
+            delete donor2
+            var taker2 <- create_device_session(tr, KVDtype.f16)
+            t |> success(gpu_device_kv_adopt(taker2, claim2, n), "a claim is adopted where its state was parked")
+            t |> equal(dn_ckpt_copies() - copies0, 2l, "... with no copy: the state stands in its slot")
+            eval_(tr, taker2, tail)
+            t |> equal(logits_maxdiff(taker2.logits, whole.logits), 0.0, "the parked state's adopter lands the same logits")
+            delete taker2
+            delete whole
+        }
+        delete opening
+        delete mid
         delete tail
-        delete twin
-        delete got
-        delete sa
-        delete sb
-        delete sc
+    }
+}
+
+//! Three turns through a device-mode scheduler on a recurrent model: the second, which goes on from the first, adopts the
+//! state where it was parked; the third shares the system opening alone and adopts the checkpoint the first turn's prefill
+//! kept there. Each turn emits what a scheduler with the mode off emits, where nothing is cached (the control).
+def private deltanet_device_mode_turns(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var sys <- encode(tr, "You answer in one short sentence and never ask questions back.", true, false)
+        var ask_a <- encode(tr, " Count from one to twenty: one, two, three,", false, false)
+        var ask_b <- encode(tr, " Name the days of the week: Monday, Tuesday,", false, false)
+        var more <- encode(tr, " and then", false, false)
+        let nsys = long_length(sys)
+        var none : array<int64>
+        var outs : array<array<array<int64>>>
+        outs |> resize(2)
+        for (device, o in [true, false], outs) {
+            let kind = device ? "device mode" : "the mode off"
+            var sch <- create_scheduler(tr, 1l, 4l, 64l, 0l, 0l, KVDtype.f16, false, 64l)
+            t |> equal(set_device_kv(sch, device), device, "{kind}: an idle scheduler takes the mode")
+            var events : array<SchedEvent>
+            var first := sys
+            first |> push_from(ask_a)
+            var r1 <- make_req(1l, first, SamplingParams(), 8l, none)
+            r1.system_at = nsys
+            let copies0 = dn_ckpt_copies()
+            t |> success(submit(tr, sch, r1), "{kind}: the first turn is queued")
+            drain(tr, sch, events)
+            o |> emplace(toks_of(events, 1l))
+            t |> equal(dn_ckpt_copies() - copies0, device ? 1l : 0l, device ? "device mode: the first turn's prefill kept the state at the system opening's end" : "the mode off: no checkpoint row is written")
+            var second := first
+            second |> push_from(o[0], more)
+            var r2 <- make_req(2l, second, SamplingParams(), 8l, none)
+            r2.system_at = nsys
+            var cached0 = sch.cached_tokens
+            t |> success(submit(tr, sch, r2), "{kind}: the second turn is queued")
+            drain(tr, sch, events)
+            o |> emplace(toks_of(events, 2l))
+            var cached = sch.cached_tokens - cached0
+            t |> success(device ? cached >= long_length(first) : cached == 0l,
+                device ? "device mode: the second turn adopts the first turn's rows and state ({cached} of {length(second)} tokens cached)" : "the mode off: nothing is cached (the control)")
+            var third := sys
+            third |> push_from(ask_b)
+            var r3 <- make_req(3l, third, SamplingParams(), 8l, none)
+            r3.system_at = nsys
+            cached0 = sch.cached_tokens
+            t |> success(submit(tr, sch, r3), "{kind}: the third turn is queued")
+            drain(tr, sch, events)
+            o |> emplace(toks_of(events, 3l))
+            cached = sch.cached_tokens - cached0
+            t |> equal(cached, device ? nsys : 0l, device ? "device mode: the third turn adopts the system opening at its checkpoint" : "the mode off: nothing is cached (the control)")
+            delete first
+            delete second
+            delete third
+            delete events
+            delete sch
+        }
+        for (k in range(3)) {
+            log_gen_texts(tr, "turn {k + 1} (device mode, the mode off)", outs[0][k], outs[1][k])
+            t |> success(length(outs[0][k]) == 8 && ids_equal(outs[0][k], outs[1][k]), "turn {k + 1}'s eight tokens are the same either way")
+        }
+        delete outs
+        delete sys
+        delete ask_a
+        delete ask_b
+        delete more
     }
 }
 
@@ -788,65 +758,74 @@ def private deltanet_precision_latch(t : T?; tr : Model) {   // nolint:LINT012,L
     }
 }
 
-//! A released session's recurrent mirror and stash leave the pool (`ARCHITECTURE_GPU_MTP.md#dn-mirror-pool`), and a live
-//! session's evicted state stays in its stash however many sessions step in turn: on a blob-only load a lost state has no
-//! CPU chain to fall to, so a dropped live entry would decline `dn_state` and panic.
-def private deltanet_released_sessions(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+//! The recurrent state pool is cut a slot a K/V region asked (`ARCHITECTURE_GPU_MTP.md#dn-slot-pool`): a session's state
+//! is held while it lives and leaves with its release, and as many live sessions as regions step in turn, each token for
+//! token itself alone, every step on the device.
+def private deltanet_state_slots(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let n = 2l * dn_mirrors_cap() + 1l
+        let n = 3l
         let steps = 6l
-        var prompts : array<array<int64>>
-        prompts |> reserve(n)
-        for (i in range64(n)) {
-            var p <- encode(tr, "Session {i} counts slowly: {i}, {i + 1l}, {i + 2l}, {i + 3l}, and then", true, false)
-            prompts |> emplace(p)
-        }
-        var refs : array<array<int64>>
-        refs |> reserve(n)
-        for (i in range64(n)) {
-            var s = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
-            eval_(tr, s, prompts[i])
-            var r <- greedy_from(tr, s, long_length(prompts[i]), steps)
-            refs |> emplace(r)
-            let uid = s.uid
-            t |> success(dn_mirror_holds(uid), "session {i}'s state is held while it lives")
-            delete s
-            t |> success(!dn_mirror_holds(uid), "session {i}'s mirror and stash left with its release")
-        }
-        var inscope live : array<Session>
-        live |> reserve(n)
-        for (i in range64(n)) {
-            var s = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
-            eval_(tr, s, prompts[i])
-            live |> emplace(s)
-        }
-        var got : array<array<int64>>
-        got |> resize(n)
-        for (g in got) {
-            g |> resize(steps)
-        }
-        let rest0 = dn_mirror_restores()
-        let dec0 = metal_decode_stats().decodes
-        for (k in range64(steps)) {
+        metal_decode_shutdown()   // every region and state slot of the cells before goes: the next pool is cut for the ask
+        metal_prefill_shutdown()
+        with_kv_regions(n) {
+            var prompts : array<array<int64>>
+            prompts |> reserve(n)
             for (i in range64(n)) {
-                let next = argmax(live[i], tr.config.vocab_size)
-                got[i][k] = next
-                forward(tr, live[i], next, long_length(prompts[i]) + k)
+                var p <- encode(tr, "Session {i} counts slowly: {i}, {i + 1l}, {i + 2l}, {i + 3l}, and then", true, false)
+                prompts |> emplace(p)
             }
+            var refs : array<array<int64>>
+            refs |> reserve(n)
+            for (i in range64(n)) {
+                var s = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
+                eval_(tr, s, prompts[i])
+                var r <- greedy_from(tr, s, long_length(prompts[i]), steps)
+                refs |> emplace(r)
+                let uid = s.uid
+                t |> success(dn_slot_holds(uid), "session {i}'s state is held while it lives")
+                if (i == 0l) {
+                    let r0 = dn_slot_region_offs(uid, 0l)
+                    let r1 = dn_slot_region_offs(uid, 1l)
+                    t |> equal(r1.state_off - r0.state_off, uint64(long_length(s.dn_state)) * dn_pool_state_elem() + uint64(long_length(s.dn_conv_state) * 4l),
+                        "a region holds the state in the pool's element ({dn_pool_state_elem()} bytes) and the history as floats")
+                }
+                delete s
+                t |> success(!dn_slot_holds(uid), "session {i}'s state left with its release")
+            }
+            t |> equal(dn_pool_slots(), n, "the pool is cut a slot a region asked")
+            var inscope live : array<Session>
+            live |> reserve(n)
+            for (i in range64(n)) {
+                var s = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
+                eval_(tr, s, prompts[i])
+                live |> emplace(s)
+            }
+            var got : array<array<int64>>
+            got |> resize(n)
+            for (g in got) {
+                g |> resize(steps)
+            }
+            let dec0 = metal_decode_stats().decodes
+            for (k in range64(steps)) {
+                for (i in range64(n)) {
+                    let next = argmax(live[i], tr.config.vocab_size)
+                    got[i][k] = next
+                    forward(tr, live[i], next, long_length(prompts[i]) + k)
+                }
+            }
+            t |> equal(metal_decode_stats().decodes - dec0, n * steps, "every step of {n} sessions in turn was the device's")
+            for (i in range64(n)) {
+                to_log(LOG_INFO, "session {i} alone:   {eyeball_text(tr, refs[i])}\n")
+                to_log(LOG_INFO, "session {i} in turn: {eyeball_text(tr, got[i])}\n")
+                t |> success(ids_equal(refs[i], got[i]), "session {i}'s {steps} steps in turn are its steps alone")
+            }
+            let uid0 = live[0].uid
+            delete live
+            t |> success(!dn_slot_holds(uid0), "the live sessions' states left with their release")
+            delete prompts
+            delete refs
+            delete got
         }
-        t |> equal(metal_decode_stats().decodes - dec0, n * steps, "every step of {n} sessions in turn was the device's")
-        t |> success(dn_mirror_restores() - rest0 >= n * (steps - 1l), "the sessions past the cap rebuilt their mirrors from their stashes")
-        for (i in range64(n)) {
-            to_log(LOG_INFO, "session {i} alone:   {eyeball_text(tr, refs[i])}\n")
-            to_log(LOG_INFO, "session {i} in turn: {eyeball_text(tr, got[i])}\n")
-            t |> success(ids_equal(refs[i], got[i]), "session {i}'s {steps} steps in turn are its steps alone")
-        }
-        let uid0 = live[0].uid
-        delete live
-        t |> success(!dn_mirror_holds(uid0), "the live sessions' states left with their release")
-        delete prompts
-        delete refs
-        delete got
     }
 }
 
@@ -910,9 +889,9 @@ def private deltanet_greedy_chain(t : T?; tr : Model) {   // nolint:LINT012,LINT
 
 let private CHAIN_STEPS = 24l   //! the steps a chain cell feeds
 
-let private PAGED_MTP_NEW = 150l   //! past two 64-row pages, so rounds land on a page's last row
+let private PAGED_MTP_NEW = 150l
 
-//! A round verifies the row past its token, so a round at a page's last row writes the next page's first.
+//! A scheduler asked for pages over a Metal-image model takes no page for its streams - the pool stands behind their regions: its stream is the flat scheduler's.
 def private paged_mtp(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let prev_spec = get_mtp_spec()
@@ -927,6 +906,7 @@ def private paged_mtp(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the bo
         for (page_rows in [0l, 64l]) {
             let kind = page_rows == 0l ? "flat" : "paged"
             var sch <- create_scheduler(tr, 1l, 4l, 64l, page_rows, 0l, KVDtype.f16, true)
+            t |> success(!sch.paged && sch.pooled == (page_rows > 0l), "{kind}: a Metal-image model's streams take no page - their K/V lives on the device - and the pages asked stand behind the regions")
             var events : array<SchedEvent>
             t |> success(submit(tr, sch, make_req(1l, prompt, greedy, PAGED_MTP_NEW, none)), "{kind} stream queued")
             drain(tr, sch, events)
@@ -937,328 +917,10 @@ def private paged_mtp(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the bo
             delete events
         }
         set_mtp_spec(prev_spec)
-        t |> success(long_length(prompt) + PAGED_MTP_NEW > 128l, "the stream's rows span three pages ({long_length(prompt)} prompt tokens)")
         log_gen_texts(tr, "speculative stream (flat, paged)", toks[0], toks[1])
-        t |> success(ids_equal(toks[0], toks[1]), "the paged stream's tokens are the flat stream's")
+        t |> success(ids_equal(toks[0], toks[1]), "the stream asked for pages emits the flat stream's tokens")
         delete toks
         delete prompt
-    }
-}
-
-struct private Served {
-    toks : array<int64>
-    cached : int64
-}
-
-//! one greedy request through `sch`, alone: its reply and the tokens its admit attached
-def private serve_one(t : T?; tr : Model; var sch : Scheduler; id : int64; prompt : array<int64>; max_new : int64; stable_at : int64 = 0l) : Served {
-    var events : array<SchedEvent>
-    var none : array<int64>
-    var req <- make_req(id, prompt, SamplingParams(), max_new, none)
-    req.stable_at = stable_at
-    t |> success(submit(tr, sch, req), "request {id} queued")
-    drain(tr, sch, events)
-    var res <- Served(toks <- toks_of(events, id), cached = finished_of(events, id).n_cached)
-    delete events
-    return <- res
-}
-
-def private opening_of(a, b : array<int64>) : int64 {
-    var n = 0l
-    while (n < long_length(a) && n < long_length(b) && a[n] == b[n]) {
-        n ++
-    }
-    return n
-}
-
-let private CKPT_NEW = 24l
-
-//! A recurrent model's prefix cache is a checkpoint at one exact position: the second prompt with an opening leaves it, the third attaches it.
-def private prefix_checkpoint(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        let prev_spec = get_mtp_spec()
-        set_mtp_spec(true)
-        let opening = repeat("You are a careful assistant. Answer briefly and precisely. ", 12)
-        var pa <- encode(tr, "{opening}Alpha: repeat the word apple five times:", true, false)
-        var pb <- encode(tr, "{opening}Beta: count from one to ten: one, two,", true, false)
-        var pc <- encode(tr, "{opening}Gamma: list the days of the week: Monday,", true, false)
-        let cut = opening_of(pa, pb)
-        t |> success(cut >= 128l && cut % 64l != 0l, "the prompts share {cut} tokens - past two 64-row pages and off a page boundary, so the attach copies a partial page")
-        t |> equal(opening_of(pa, pc), cut, "the third prompt leaves the opening where the second did")
-        var sch <- create_scheduler(tr, 1l, 4l, 64l, 64l, 0l, KVDtype.f16, true)
-        var ra <- serve_one(t, tr, sch, 1l, pa, CKPT_NEW)
-        var rb <- serve_one(t, tr, sch, 2l, pb, CKPT_NEW)
-        let seam_declines = mtp_seam_declines()
-        var rc <- serve_one(t, tr, sch, 3l, pc, CKPT_NEW)
-        t |> equal(ra.cached, 0l, "the first prompt attaches nothing")
-        t |> equal(rb.cached, 0l, "the second attaches nothing: no checkpoint stands at the opening yet")
-        t |> equal(rc.cached, cut, "the third attaches the opening")
-        t |> equal(mtp_seam_declines(), seam_declines, "the continuation window's seam row was written on the device, not declined")
-        t |> equal(sch.prefix.n_state_hits, 1l, "one checkpoint hit")
-        t |> success(sch.mtp_accepted > 0l, "the rounds drafted and accepted ({sch.mtp_accepted} of {sch.mtp_drafted})")
-        // the reference prefills every prompt as [0, cut) and the rest, with no cache: the cached run's own cuts
-        var ref_sch <- create_scheduler(tr, 1l, 4l, cut, 64l, 0l, KVDtype.f16, true, 0l, 0l)
-        var xb <- serve_one(t, tr, ref_sch, 2l, pb, CKPT_NEW)
-        var xc <- serve_one(t, tr, ref_sch, 3l, pc, CKPT_NEW)
-        t |> equal(xc.cached, 0l, "the reference scheduler keeps no checkpoint")
-        log_gen_texts(tr, "third prompt (whole, attached)", xc.toks, rc.toks)
-        log_gen_texts(tr, "second prompt (whole, checkpointed)", xb.toks, rb.toks)
-        t |> equal(long_length(rc.toks), CKPT_NEW, "the attached stream emitted every token")
-        t |> success(ids_equal(xc.toks, rc.toks), "the attached stream's tokens are the whole prefill's")
-        t |> success(ids_equal(xb.toks, rb.toks), "the stream that left the checkpoint emits what it emits with no cache")
-        t |> success(!ids_equal(rb.toks, rc.toks), "the second and third replies differ, so a replayed session would show")
-        let chunk = cut * 3l / 4l
-        var near <- create_scheduler(tr, 1l, 4l, chunk, 64l, 0l, KVDtype.f16, true, 0l)
-        var events : array<SchedEvent>
-        var none : array<int64>
-        var req <- make_req(7l, pb, SamplingParams(), CKPT_NEW, none)
-        req.stable_at = cut
-        t |> success(submit(tr, near, req), "the request marked at its opening queued")
-        scheduler_step(tr, near, events)
-        let first = window_take(long_length(pb), chunk)   //! a prompt past one window sends its odd part first
-        t |> equal(near.prefill_tokens, first, "the first window is the prompt's odd part past whole {chunk}-token chunks ({first} tokens): a checkpoint {cut} tokens out does not end it")
-        t |> equal(near.prefix.n_state_inserts, 0l, "... and no checkpoint stands yet")
-        scheduler_step(tr, near, events)
-        t |> success(near.prefix.n_state_inserts >= 1l, "the second window carried the stop at {cut} inside it and left its checkpoint ({near.prefix.n_state_inserts} standing)")
-        drain(tr, near, events)
-        to_log(LOG_INFO, "near: {near.prefix.n_state_inserts} checkpoints inserted over the prompt and the finished turn\n")
-        t |> equal(near.prefix.n_state_inserts, 2l, "the opening's checkpoint stands, and the finished turn's after it")
-        delete events
-        delete near
-        delete sch
-        delete ref_sch
-        delete ra
-        delete rb
-        delete rc
-        delete xb
-        delete xc
-        delete pa
-        delete pb
-        delete pc
-        set_mtp_spec(prev_spec)
-    }
-}
-
-//! A caller that marks its prompt's stable opening gets the checkpoint from the first request on.
-def private prefix_checkpoint_hinted(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        let prev_spec = get_mtp_spec()
-        set_mtp_spec(true)
-        let opening = repeat("You are a careful assistant. Answer briefly and precisely. ", 12)
-        var pa <- encode(tr, "{opening}Alpha: repeat the word apple five times:", true, false)
-        var pc <- encode(tr, "{opening}Gamma: list the days of the week: Monday,", true, false)
-        let cut = opening_of(pa, pc)
-        var sch <- create_scheduler(tr, 1l, 4l, 64l, 64l, 0l, KVDtype.f16, true)
-        var ra <- serve_one(t, tr, sch, 1l, pa, CKPT_NEW, cut)
-        t |> equal(sch.prefix.n_state_inserts, 2l, "the first request leaves two checkpoints: its opening, and its finished turn")
-        var rc <- serve_one(t, tr, sch, 2l, pc, CKPT_NEW, cut)
-        t |> equal(rc.cached, cut, "the second prompt attaches the opening ({cut} tokens)")
-        var plain <- create_scheduler(tr, 1l, 4l, 64l, 64l, 0l, KVDtype.f16, true)
-        var rn <- serve_one(t, tr, plain, 1l, pa, CKPT_NEW)
-        t |> equal(plain.prefix.n_state_inserts, 2l, "an unmarked first request leaves its prompt's end and its finished turn, no opening")
-        var at_cut = 0
-        for (st in plain.prefix.states) {
-            if (long_length(st.tokens) == cut) {
-                at_cut++
-            }
-        }
-        t |> equal(0, at_cut, "none of the unmarked request's checkpoints stands at the opening ({cut} tokens)")
-        var ref_sch <- create_scheduler(tr, 1l, 4l, cut, 64l, 0l, KVDtype.f16, true, 0l, 0l)
-        var xc <- serve_one(t, tr, ref_sch, 2l, pc, CKPT_NEW)
-        log_gen_texts(tr, "second prompt (whole, attached)", xc.toks, rc.toks)
-        t |> success(ids_equal(xc.toks, rc.toks), "the attached stream's tokens are the whole prefill's at the same cut")
-        delete sch
-        delete plain
-        delete ref_sch
-        delete ra
-        delete rc
-        delete rn
-        delete xc
-        delete pa
-        delete pc
-        set_mtp_spec(prev_spec)
-    }
-}
-
-//! The reply to a strongly prompted tail survives a lost recurrent state, so the checkpoint's contents are held on the logits.
-def private prefix_checkpoint_logits(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        let prev_spec = get_mtp_spec()
-        set_mtp_spec(true)
-        let opening = repeat("You are a careful assistant. Answer briefly and precisely. ", 12)
-        var prompt <- encode(tr, "{opening}Gamma: list the days of the week: Monday,", true, false)
-        let np = long_length(prompt)
-        let cut = np - 11l
-        t |> success(cut > 64l && cut % 64l != 0l, "the cut sits past one 64-row page and off a page boundary ({cut} of {np} tokens)")
-        var head <- [for (i in range64(cut)); prompt[i]]
-        var tail <- [for (i in range64(cut, np)); prompt[i]]
-        var pool <- create_kv_pool(tr, 64l, KVDtype.f16)
-        var cache <- create_prefix_cache()
-        var donor <- create_session(tr, pool)
-        eval(tr, donor, head)
-        t |> equal(donor.mtp_h_pos1, cut, "the prefill left the draft head's carry at the cut")
-        prefix_insert(cache, pool, donor, prompt)
-        eval(tr, donor, tail)
-        var warm <- create_session(tr, pool)
-        t |> equal(prefix_attach(cache, pool, warm, prompt), cut, "the checkpoint attaches at the cut ({cut} of {np} tokens, off a page boundary)")
-        t |> equal(warm.mtp_h_pos1, cut, "the attach restores the carry's position")
-        t |> equal(length(warm.block_table), length(donor.block_table) - (np > (cut / 64l + 1l) * 64l ? 1 : 0), "the attached session holds the checkpoint's pages")
-        t |> success(warm.block_table[length(warm.block_table) - 1] != donor.block_table[int(cut / 64l)], "the partial page is the attached session's own copy")
-        eval(tr, warm, tail)
-        to_log(LOG_INFO, "next token after the tail - donor: '{eyeball_text(tr, [argmax_of(donor.logits)])}' attached: '{eyeball_text(tr, [argmax_of(warm.logits)])}'\n")
-        check_exact(t, "attached logits against the donor's", warm.logits, donor.logits)
-        for (st in cache.states) {
-            for (v in st.snap.state) {
-                v = 0.0
-            }
-        }
-        var blank <- create_session(tr, pool)
-        t |> equal(prefix_attach(cache, pool, blank, prompt), cut, "the zeroed checkpoint attaches too")
-        eval(tr, blank, tail)
-        let off = logits_maxdiff(blank.logits, donor.logits)
-        let top = logits_maxabs(donor.logits)
-        to_log(LOG_INFO, "zeroed recurrent state: logits off by {off} of a largest {top}, next token '{eyeball_text(tr, [argmax_of(blank.logits)])}'\n")
-        t |> success(off > 0.05 * top, "a checkpoint with its recurrent state zeroed lands other logits ({off} of {top})")
-        release_kv_pages(donor)
-        release_kv_pages(warm)
-        release_kv_pages(blank)
-        prefix_release(cache, pool)
-        t |> equal(long_length(pool.free_groups), pool.capacity_groups, "every page is back in the pool")
-        delete donor
-        delete warm
-        delete blank
-        delete cache
-        delete pool
-        delete head
-        delete tail
-        delete prompt
-        set_mtp_spec(prev_spec)
-    }
-}
-
-//! one request marked at `cut` through `sch`, its whole prompt one prefill window: the checkpoint at `cut` is the window's
-//! capture
-def private serve_marked_one_window(t : T?; tr : Model; var sch : Scheduler; prompt : array<int64>; cut : int64) {
-    let np = long_length(prompt)
-    t |> success(chunk_defaults(tr).idle >= np, "the idle quantum ({chunk_defaults(tr).idle}) takes the whole {np}-token prompt as one window")
-    var events : array<SchedEvent>
-    var none : array<int64>
-    var req <- make_req(1l, prompt, SamplingParams(), CKPT_NEW, none)
-    req.stable_at = cut
-    t |> success(submit(tr, sch, req), "the request marked at {cut} queued")
-    scheduler_step(tr, sch, events)
-    t |> equal(sch.prefill_evals, 1l, "the prompt took one prefill call")
-    t |> equal(sch.prefill_tokens, np, "... over the whole prompt, the stop at {cut} inside it")
-    t |> equal(sch.prefix.n_state_inserts, 1l, "the window left the checkpoint at its stop: a capture")
-    drain(tr, sch, events)
-    var at_cut = 0
-    for (st in sch.prefix.states) {
-        if (long_length(st.tokens) == cut) {
-            at_cut++
-        }
-    }
-    t |> equal(at_cut, 1, "one checkpoint stands at the stop ({length(sch.prefix.states)} standing)")
-    delete events
-}
-
-//! the capture cell's bar, of the largest logit: the capture stands inside a window of the whole prompt and the reference's
-//! state at the end of a window of the opening alone, so the two scans and the GEMM tiles round apart - 0.055 % on the M5
-//! Max, the prompt as one window 0.049 % off the reference, the capture with its state zeroed 17.5 %
-let private CAPTURE_BAR_REL = 0.002
-
-//! A checkpoint a stop inside one prefill window leaves is the arena's capture, not the window's end state, so its contents
-//! are held on the logits.
-def private prefix_checkpoint_capture_logits(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        let prev_spec = get_mtp_spec()
-        set_mtp_spec(true)
-        let opening = repeat("You are a careful assistant. Answer briefly and precisely. ", 12)
-        var prompt <- encode(tr, "{opening}Gamma: list the days of the week: Monday,", true, false)
-        let np = long_length(prompt)
-        let cut = np - 11l
-        t |> success(cut > 128l && cut % 64l != 0l, "the stop sits past two 64-row pages and off a page boundary ({cut} of {np} tokens)")
-        var head <- [for (i in range64(cut)); prompt[i]]
-        var tail <- [for (i in range64(cut, np)); prompt[i]]
-        var sch <- create_scheduler(tr, 1l, 4l, 64l, 64l, 0l, KVDtype.f16, true)
-        serve_marked_one_window(t, tr, sch, prompt, cut)
-        var cold <- create_session(tr, sch.pool)
-        eval(tr, cold, head)
-        eval(tr, cold, tail)
-        var warm <- create_session(tr, sch.pool)
-        t |> equal(prefix_attach(sch.prefix, sch.pool, warm, prompt), cut, "the capture attaches at the stop ({cut} of {np} tokens)")
-        eval(tr, warm, tail)
-        to_log(LOG_INFO, "next token after the tail - uncached: '{eyeball_text(tr, [argmax_of(cold.logits)])}' attached: '{eyeball_text(tr, [argmax_of(warm.logits)])}'\n")
-        var whole <- create_session(tr, sch.pool)
-        eval(tr, whole, prompt)
-        let top = logits_maxabs(cold.logits)
-        let bar = CAPTURE_BAR_REL * top
-        let near = logits_maxdiff(warm.logits, cold.logits)
-        to_log(LOG_INFO, "attached at the capture: logits off the uncached prefill's by {near} of a largest {top} (bar {bar}); the prompt as one window sits {logits_maxdiff(whole.logits, cold.logits)} off it\n")
-        t |> success(near <= bar, "the logits attached at the capture sit within {bar} of the uncached prefill's ({near})")
-        release_kv_pages(whole)
-        delete whole
-        for (st in sch.prefix.states) {
-            if (long_length(st.tokens) == cut) {
-                for (v in st.snap.state) {
-                    v = 0.0
-                }
-            }
-        }
-        var blank <- create_session(tr, sch.pool)
-        t |> equal(prefix_attach(sch.prefix, sch.pool, blank, prompt), cut, "the zeroed capture attaches too")
-        eval(tr, blank, tail)
-        t |> success(all_finite(blank.logits), "the zeroed capture's logits are finite")
-        let off = logits_maxdiff(blank.logits, cold.logits)
-        to_log(LOG_INFO, "zeroed captured state: logits off by {off} of a largest {top}, next token '{eyeball_text(tr, [argmax_of(blank.logits)])}'\n")
-        t |> success(off > 0.05 * top, "a capture with its recurrent state zeroed lands logits past the bar ({off} of {top})")
-        release_kv_pages(cold)
-        release_kv_pages(warm)
-        release_kv_pages(blank)
-        delete cold
-        delete warm
-        delete blank
-        delete sch
-        delete head
-        delete tail
-        delete prompt
-        set_mtp_spec(prev_spec)
-    }
-}
-
-//! A finished turn leaves a checkpoint past its reply, so the conversation's next turn prefills only what is new.
-def private prefix_checkpoint_next_turn(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        let prev_spec = get_mtp_spec()
-        set_mtp_spec(true)
-        var prompt <- encode(tr, "Count from one to one hundred: one, two, three,", true, false)
-        var ref_sch <- create_scheduler(tr, 1l, 4l, 64l, 64l, 0l, KVDtype.f16, true, -1l, 0l)
-        var whole <- serve_one(t, tr, ref_sch, 1l, prompt, 80l)
-        t |> equal(long_length(whole.toks), 80l, "the uncached stream emitted every token")
-        var sch <- create_scheduler(tr, 1l, 4l, 64l, 64l, 0l, KVDtype.f16, true)
-        var first <- serve_one(t, tr, sch, 1l, prompt, 40l)
-        var next : array<int64> := prompt
-        next |> reserve(length(prompt) + 41)
-        for (i in range(41)) {
-            next |> push(whole.toks[i])
-        }
-        var second <- serve_one(t, tr, sch, 2l, next, 39l)
-        var tail <- [for (i in range(41, 80)); whole.toks[i]]
-        var head <- [for (i in range(40)); whole.toks[i]]
-        log_gen_texts(tr, "the count's head (uncached, first turn)", head, first.toks)
-        log_gen_texts(tr, "the count's tail (uncached, next turn)", tail, second.toks)
-        t |> success(ids_equal(head, first.toks), "the first turn is the uncached stream's first 40 tokens")
-        t |> equal(second.cached, long_length(prompt) + 40l, "the next turn attaches the finished turn: its prompt and its 40 tokens")
-        t |> success(ids_equal(tail, second.toks), "the next turn continues the count token for token")
-        delete sch
-        delete ref_sch
-        delete whole
-        delete first
-        delete second
-        delete next
-        delete tail
-        delete head
-        delete prompt
-        set_mtp_spec(prev_spec)
     }
 }
 
@@ -1419,21 +1081,10 @@ def private landing_release(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - 
 
 let private PAIR_STEPS = 12l
 
-//! one f16 session's K/V mirror on `tr`: both planes of every layer that keeps rows of its own, a row each of its context
-def private session_mirror_bytes(tr : Model) : int64 {
-    var row_bytes = 0l
-    for (l in range64(tr.config.n_layers)) {
-        if (layer_kv_source(tr.config, l) == l) {
-            row_bytes += 2l * kv_row_bytes(KVDtype.f16, layer_kv_dim(tr.config, l))
-        }
-    }
-    return row_bytes * tr.config.seq_len
-}
-
 //! two sampled f16 streams over `prompts`, `PAIR_STEPS` steps each on the Metal decode override: each row samples right after
-//! its own forward, or - `batched` - both rows step through one `eval_batch_` call and sample after it, the device's largest
-//! buffer stood in for by `device_max` around the tick (0 = the device's own)
-def private sampled_pair(tr : Model; prompts : array<array<int64>>; var sp : SamplingParams; batched : bool; device_max : uint64) : array<array<int64>> {   // nolint:LINT012,LINT019 — the body is the das_metal half
+//! its own forward, or - `batched` - both rows step through one `eval_batch_` call and sample after it, the batched driver
+//! declining the tick under `decline` (the probe seam)
+def private sampled_pair(tr : Model; prompts : array<array<int64>>; var sp : SamplingParams; batched : bool; decline : bool) : array<array<int64>> {   // nolint:LINT012,LINT019 — the body is the das_metal half
     var got : array<array<int64>>
     static_if (typeinfo builtin_module_exists(das_metal)) {
         var flat : array<int64>   //! step-major: both rows' tokens a step
@@ -1451,10 +1102,10 @@ def private sampled_pair(tr : Model; prompts : array<array<int64>>; var sp : Sam
         var toks <- [sample(sa, sp), sample(sb, sp)]
         for (_ in range64(PAIR_STEPS)) {
             if (batched) {
-                let prior_max = get_metal_mirror_device_max_probe_()
-                set_metal_mirror_device_max_probe_(device_max)
+                let prior = get_metal_batch_decline_()
+                set_metal_batch_decline_(decline)
                 eval_batch_(tr, ws, both, toks)
-                set_metal_mirror_device_max_probe_(prior_max)
+                set_metal_batch_decline_(prior)
                 for (i in range(2)) {
                     toks[i] = sample(*both[i], sp)
                 }
@@ -1479,11 +1130,10 @@ def private sampled_pair(tr : Model; prompts : array<array<int64>>; var sp : Sam
     return <- got
 }
 
-//! the selection landing is one a process: a two-row tick the batched driver declines (both rows' mirrors past the device's
-//! largest buffer, stood in for by the probe seam at one and a half sessions' mirrors - one row's alone fits) steps its rows one
+//! the selection landing is one a process: a two-row tick the batched driver declines (the probe seam) steps its rows one
 //! at a time (`batch_rows_one_at_a_time`) and lands each row's selection into its own logits before the next row's forward
 //! overwrites it. Both sides run each row through the one `forward` entry point on the same session state, so their logits are
-//! bit-identical and the streams token-exact; the device's own bound (the batched driver serves the tick) and the landing off
+//! bit-identical and the streams token-exact; the probe off (the batched driver serves the tick) and the landing off
 //! are the census's and the selection count's controls
 def private per_row_tick_sampled(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -1492,12 +1142,10 @@ def private per_row_tick_sampled(t : T?; tr : Model) {   // nolint:LINT012,LINT0
         var prompts <- [ <- encode(tr, "Once upon a time", true, false),
                          <- encode(tr, "The capital of France is", true, false)]
         var sp = SamplingParams(temp = 0.8, top_k = 40l)
-        let one = session_mirror_bytes(tr)
-        let one_fits = uint64(one + one / 2l)
-        var solo <- sampled_pair(tr, prompts, sp, false, 0ul)
+        var solo <- sampled_pair(tr, prompts, sp, false, false)
         let census0 = batch_step_census()
         let sel0 = sel_selections()
-        var rows <- sampled_pair(tr, prompts, sp, true, one_fits)
+        var rows <- sampled_pair(tr, prompts, sp, true, true)
         let census1 = batch_step_census()
         let landed = sel_selections() - sel0
         t |> equal(census1.per_row - census0.per_row, PAIR_STEPS, "every two-row tick stepped its rows one at a time")
@@ -1508,13 +1156,13 @@ def private per_row_tick_sampled(t : T?; tr : Model) {   // nolint:LINT012,LINT0
         }
         set_select_landing(false)
         let sel1 = sel_selections()
-        var unlanded <- sampled_pair(tr, prompts, sp, true, one_fits)
+        var unlanded <- sampled_pair(tr, prompts, sp, true, true)
         t |> equal(sel_selections() - sel1, 0l, "with the landing off no step landed a selection: the count's control")
         set_select_landing(true)
         let census2 = batch_step_census()
-        var device <- sampled_pair(tr, prompts, sp, true, 0ul)
+        var device <- sampled_pair(tr, prompts, sp, true, false)
         let census3 = batch_step_census()
-        t |> equal(census3.per_row - census2.per_row, 0l, "under the device's own bound no tick stepped a row at a time: the census's control")
+        t |> equal(census3.per_row - census2.per_row, 0l, "with the probe off no tick stepped a row at a time: the census's control")
         delete device
         delete unlanded
         delete rows
@@ -1524,10 +1172,373 @@ def private per_row_tick_sampled(t : T?; tr : Model) {   // nolint:LINT012,LINT0
     }
 }
 
-let MIRROR_ROOM_CTX = 2048l   //! the mirror room cell's context: its prompt passes two doublings of a 256-row slice inside it
+let KV_REGIONS_CTX = 512l   //! the stated-regions cell's context
 let METAL_ROW_CTX = 256l   //! the context most cells cut to: the Llama, E2B and shared-expert files' Metal forms'
 let METAL_DELTANET_CTX = 512l   //! the Qwen3.5-0.8B Q8_0 Metal form's: its paged and segmented cells' context
 let METAL_NEXTN_CTX = 1024l   //! the Qwen3.5-0.8B-MTP Q8_0 Metal form's: the staggered cell's deep prompt
+
+//! a device-home session over `prompt` on `tr`, prefilled: the Metal home pins its region and keeps no host cache
+def private device_prefilled(t : T?; tr : Model; prompt : array<int64>) : Session {
+    var s <- create_device_session(tr, KVDtype.f16)
+    t |> success(s.kv_pinned && !s.device_kv && empty(s.key_cache), "a Metal device-home session is pinned to its region and holds no host cache")
+    eval_(tr, s, prompt)
+    return <- s
+}
+
+//! A finished Metal session parks its rows under a claim and a fresh session adopts them: the adopter's tail lands the logits
+//! of one session over the opening and the tail, bit for bit, with no prefill of the opening; a claim hands over no more rows
+//! than it holds, is spent by its adoption, and dies when another session takes its region.
+def private device_park_adopt(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var opening <- encode(tr, "The lamp in the hall is on and the door to the garden is shut, and the cat", true, false)
+        var tail <- encode(tr, " sleeps on the warm step by the kitchen", false, false)
+        let n = long_length(opening)
+        with_dasllama_jobque() {
+            var whole <- device_prefilled(t, tr, opening)
+            eval_(tr, whole, tail)
+            var donor <- device_prefilled(t, tr, opening)
+            t |> equal(gpu_device_kv_claim(donor), -int64(donor.uid), "a live session holds its region under a Metal claim")
+            let parked0 = metal_kv_parked_()
+            let claim = gpu_device_kv_park(donor)
+            t |> success(claim < 0l && metal_kv_parked_() == parked0 + 1l, "the park answers a Metal claim and keeps the slice ({claim})")
+            delete donor
+            t |> equal(metal_kv_parked_(), parked0 + 1l, "the parked slice outlives its session")
+            var other <- create_device_session(tr, KVDtype.q8_0)
+            t |> success(!gpu_device_kv_adopt(other, claim, n), "a claim's rows are no other codec's session's")
+            delete other
+            var taker <- create_device_session(tr, KVDtype.f16)
+            t |> success(!gpu_device_kv_adopt(taker, claim, n + 1l), "a claim hands over no more rows than it holds")
+            let rows0 = metal_prefill_stats().prefills
+            t |> success(gpu_device_kv_adopt(taker, claim, n), "the claim's rows are adopted")
+            t |> success(taker.n_past == n && metal_kv_holds_(taker.uid) && metal_kv_parked_() == parked0, "the adopter stands at the opening's end in the claim's slice")
+            eval_(tr, taker, tail)
+            t |> equal(metal_prefill_stats().prefills - rows0, 1l, "the adopter prefilled its tail alone")
+            t |> equal(logits_maxdiff(taker.logits, whole.logits), 0.0, "the adopter's logits are the logits of one session over the opening and the tail")
+            var again <- create_device_session(tr, KVDtype.f16)
+            t |> success(!gpu_device_kv_adopt(again, claim, n), "a claim is spent by its adoption")
+            delete again
+            let left = gpu_device_kv_park(taker)
+            t |> equal(metal_kv_parked_(), parked0 + 1l, "the adopter parks in its turn")
+            bump_weights_epoch()
+            t |> equal(metal_kv_parked_(), 0l, "a weights drop gives back every parked slice")
+            var late <- create_device_session(tr, KVDtype.f16)
+            t |> success(!gpu_device_kv_adopt(late, left, n), "... and the claim it stood under is gone")
+            delete late
+            delete taker
+            delete whole
+        }
+        delete opening
+        delete tail
+    }
+}
+
+//! With one region asked: a parked claim dies when a fresh session takes its region, and a live device-home session's region
+//! is taken by no one - an outsider's first step panics and the pinned session steps on.
+def private device_pin_and_claim_loss(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        metal_decode_shutdown()   // every region of the cells before goes with the arena: the next one is cut for the one asked
+        metal_prefill_shutdown()
+        var prompt <- encode(tr, "The lamp in the hall is on and the door to the garden is shut.", true, false)
+        with_kv_regions(1l) {
+            with_dasllama_jobque() {
+                var donor <- device_prefilled(t, tr, prompt)
+                let claim = gpu_device_kv_park(donor)
+                delete donor
+                var live <- device_prefilled(t, tr, prompt)   //! takes the one region, the parked claim's
+                var late <- create_device_session(tr, KVDtype.f16)
+                t |> success(!gpu_device_kv_adopt(late, claim, long_length(prompt)), "a claim whose region another session took is dead")
+                var outsider <- create_session(tr, KVDtype.f16)
+                var refused = false
+                try {
+                    eval_(tr, outsider, prompt)
+                } recover {
+                    refused = true
+                }
+                t |> success(refused && metal_kv_holds_(live.uid), "an outsider finds the one region pinned: its first step panics, the region stays its holder's")
+                var ids <- greedy_eval_steps(tr, live, 4)
+                t |> equal(length(ids), 4, "the pinned session steps on")
+                delete ids
+                delete outsider
+                delete late
+                delete live
+            }
+        }
+        delete prompt
+    }
+}
+
+//! With one region asked and held, a second region asked grows the arena under the held one - and a recurrent model's state
+//! pool with it: the fresh session takes the room added, and the session that held its region across the grow lands, after
+//! its tail, the logits of one session over the opening and the tail, bit for bit.
+def private device_arena_grows(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        metal_decode_shutdown()   // every region of the cells before goes with the arena: the next one is cut for the one asked
+        metal_prefill_shutdown()
+        var opening <- encode(tr, "The lamp in the hall is on and the door to the garden is shut, and the cat", true, false)
+        var tail <- encode(tr, " sleeps on the warm step by the kitchen", false, false)
+        with_kv_regions(1l) {
+            with_dasllama_jobque() {
+                var whole <- device_prefilled(t, tr, opening)
+                eval_(tr, whole, tail)
+                var want := whole.logits
+                delete whole
+                let grows0 = metal_kv_arena_grows_()
+                let pool0 = metal_dn_pool_grows_()
+                var held <- device_prefilled(t, tr, opening)
+                t |> success(metal_kv_arena_grows_() == grows0 && metal_dn_pool_grows_() == pool0, "a session the arena was cut for grows nothing (the control)")
+                gpu_kv_regions_ask(2l)
+                var fresh <- device_prefilled(t, tr, opening)
+                t |> equal(metal_kv_arena_grows_() - grows0, 1l, "a region asked while the one cut is held grows the arena once")
+                t |> equal(metal_dn_pool_grows_() - pool0, recurrent_layer_count(tr.config) > 0l ? 1l : 0l, "... and a recurrent model's state pool with it, a model with no recurrent layer's none")
+                t |> success(metal_kv_holds_(held.uid) && metal_kv_holds_(fresh.uid), "the holder keeps its region and the fresh session takes the room added")
+                eval_(tr, held, tail)
+                t |> equal(logits_maxdiff(held.logits, want), 0.0, "the session that held its region across the grow lands the logits of one session over the opening and the tail")
+                delete want
+                delete fresh
+                delete held
+            }
+        }
+        delete opening
+        delete tail
+    }
+}
+
+//! The state pool holds one state shape: a session whose recurrent state is another shape's is refused while a live device-home
+//! session holds its state, which stands - the holder steps on.
+def private deltanet_pool_one_shape(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var prompt <- encode(tr, "Count from one to ten: one, two, three,", true, false)
+        with_dasllama_jobque() {
+            var held <- device_prefilled(t, tr, prompt)
+            var odd <- create_device_session(tr, KVDtype.f16)
+            odd.dn_state |> reserve(length(odd.dn_state) + 64)
+            odd.dn_state |> resize(length(odd.dn_state) + 64)
+            var refused = false
+            try {
+                eval_(tr, odd, prompt)
+            } recover {
+                refused = true
+            }
+            t |> success(refused, "a state of another shape is refused while a live device-home session holds its state in the pool")
+            delete odd
+            var ids <- greedy_eval_steps(tr, held, 4)
+            t |> equal(length(ids), 4, "the holder's state stands: it steps on")
+            delete ids
+            delete held
+        }
+        delete prompt
+    }
+}
+
+//! A conversation's second turn through a device-mode scheduler adopts the rows its first turn parked - its opening is cached,
+//! not prefilled - and emits what a scheduler with the mode off emits, where nothing is cached (the control).
+def private device_mode_next_turn(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var first <- encode(tr, "Count from one to twenty: one, two, three,", true, false)
+        var none : array<int64>
+        var outs : array<array<int64>>
+        outs |> reserve(2)
+        for (device in [true, false]) {
+            let kind = device ? "device mode" : "the mode off"
+            var sch <- create_scheduler(tr, 1l, 4l, 64l, 0l, 0l, KVDtype.f16, false, 64l)
+            t |> equal(set_device_kv(sch, device), device, "{kind}: an idle scheduler takes the mode")
+            var events : array<SchedEvent>
+            t |> success(submit(tr, sch, make_req(1l, first, SamplingParams(), 8l, none)), "{kind}: the first turn is queued")
+            drain(tr, sch, events)
+            var reply <- toks_of(events, 1l)
+            var second := first   //! the conversation so far: the count goes on
+            second |> push_from(reply)
+            let cached0 = sch.cached_tokens
+            t |> success(submit(tr, sch, make_req(2l, second, SamplingParams(), 8l, none)), "{kind}: the second turn is queued")
+            drain(tr, sch, events)
+            let cached = sch.cached_tokens - cached0
+            t |> success(device ? cached >= long_length(first) : cached == 0l,
+                device ? "device mode: the second turn adopts the first turn's rows ({cached} of {length(second)} tokens cached)" : "the mode off: nothing is cached (the control)")
+            outs |> emplace(toks_of(events, 2l))
+            delete second
+            delete reply
+            delete events
+            delete sch
+        }
+        log_gen_texts(tr, "second turn (device mode, the mode off)", outs[0], outs[1])
+        t |> success(length(outs[0]) == 8 && ids_equal(outs[0], outs[1]), "the second turn's eight tokens are the same either way")
+        delete outs
+        delete first
+    }
+}
+
+//! More conversations than regions (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena`): with one region asked, a second
+//! conversation takes the first one's region - the device copies its rows down into the pool's pages first - and the first
+//! conversation's next turn comes back up out of the pool, its opening cached. Each turn emits what a scheduler with the
+//! mode off emits, where nothing is cached and no row moves (the control).
+def private device_pool_turns(t : T?; tr : Model) {
+    device_pool_turns_of(t, tr, false)
+}
+
+//! ... through a speculating scheduler: the draft head's rows go down and come back with the trunk's, and the returning
+//! conversation still drafts - its verify accepts drafts as the mode-off scheduler's does
+def private device_pool_turns_mtp(t : T?; tr : Model) {
+    device_pool_turns_of(t, tr, true)
+}
+
+def private device_pool_turns_of(t : T?; tr : Model; mtp : bool) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        metal_decode_shutdown()   // every region of the cells before goes with the arena: the next one is cut for the one asked
+        metal_prefill_shutdown()
+        var ask_a <- encode(tr, "Count from one to twenty: one, two, three,", true, false)
+        var ask_b <- encode(tr, "The days of the week are Monday, Tuesday,", true, false)
+        var more <- encode(tr, " and then", false, false)
+        var outs : array<array<array<int64>>>
+        outs |> resize(2)
+        var accepted : array<int64>   //! the returning turn's accepted drafts, device mode then the mode off
+        with_kv_regions(1l) {
+            for (device, o in [true, false], outs) {
+                let kind = device ? "device mode" : "the mode off"
+                var sch <- create_scheduler(tr, 1l, 4l, 64l, 64l, 0l, KVDtype.f16, mtp, 64l, 256l)
+                t |> success(sch.pooled && !sch.paged && sch.mtp == mtp, "{kind}: the scheduler keeps a pool, its streams take no page{mtp ? ", and it speculates" : ""}")
+                t |> equal(set_device_kv(sch, device), device, "{kind}: an idle scheduler takes the mode")
+                let rows0 = metal_kv_pool_rows_()
+                var a1 <- sched_turn(tr, sch, 1l, ask_a)
+                var b1 <- sched_turn(tr, sch, 2l, ask_b)
+                let down = metal_kv_pool_rows_().down - rows0.down
+                t |> success(device ? down >= long_length(ask_a) : down == 0l,
+                    device ? "device mode: the first conversation's rows went down into the pool before its region was taken ({down} rows)" : "the mode off: no row goes down (the control)")
+                var second := ask_a
+                second |> push_from(a1.toks, more)
+                let acc0 = sch.mtp_accepted
+                var a2 <- sched_turn(tr, sch, 3l, second, mtp ? 24l : 8l)
+                accepted |> push(sch.mtp_accepted - acc0)
+                let up = metal_kv_pool_rows_().up - rows0.up
+                t |> success(device ? a2.cached >= long_length(ask_a) && up >= a2.cached : a2.cached == 0l && up == 0l,
+                    device ? "device mode: the first conversation's next turn came back up out of the pool ({a2.cached} of {length(second)} tokens cached, {up} rows up)" : "the mode off: nothing is cached and no row comes up (the control)")
+                o |> emplace(a1.toks)
+                o |> emplace(b1.toks)
+                o |> emplace(a2.toks)
+                delete second
+                delete sch
+            }
+        }
+        for (k in range(3)) {
+            log_gen_texts(tr, "turn {k + 1} (device mode, the mode off)", outs[0][k], outs[1][k])
+            t |> success(!empty(outs[0][k]) && ids_equal(outs[0][k], outs[1][k]), "turn {k + 1}'s {length(outs[0][k])} tokens are the same either way")
+        }
+        if (mtp) {
+            t |> success(accepted[1] > 0l && accepted[0] * 2l >= accepted[1],
+                "the turn that came back out of the pool still drafts: {accepted[0]} drafts accepted, {accepted[1]} with the mode off")
+        }
+        delete accepted
+        delete outs
+        delete ask_a
+        delete ask_b
+        delete more
+    }
+}
+
+//! A device-mode scheduler's finished turn through a context file (`ARCHITECTURE_ENGINE_SERVING.md#context-file`): the save
+//! brings down the rows the region alone holds, another scheduler restores the file, and the conversation's next turn starts
+//! from it, token for token the turn of the scheduler that kept the rows; a scheduler that restored nothing caches nothing.
+def private device_context_file(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let path = scratch_path("dasllama_ctx_metal_device.bin")
+        var first <- encode(tr, "Count from one to twenty: one, two, three,", true, false)
+        var more <- encode(tr, " and then", false, false)
+        var a <- create_scheduler(tr, 1l, 4l, 64l, 64l, 0l, KVDtype.f16, false, 64l, 256l)
+        var unmoded <- context_save(tr, a, path)
+        t |> success(find(unmoded.why, "not in device mode") >= 0, "a Metal scheduler outside device mode keeps no context to save: '{unmoded.why}'")
+        delete unmoded
+        set_device_kv(a, true)
+        var inscope a1 <- sched_turn(tr, a, 1l, first)
+        var saved <- context_save(tr, a, path)
+        t |> equal(saved.why, "", "the save ran")
+        t |> success(saved.tokens >= long_length(first), "it holds the prompt and what the turn added ({saved.tokens} tokens of a {length(first)}-token prompt)")
+        var second := first
+        second |> push_from(a1.toks, more)
+        var inscope kept <- sched_turn(tr, a, 2l, second)
+        var b <- create_scheduler(tr, 1l, 4l, 64l, 64l, 0l, KVDtype.f16, false, 64l, 256l)
+        set_device_kv(b, true)
+        var got <- context_restore(tr, b, path)
+        t |> equal(got.why, "", "the restore ran")
+        t |> equal(got.tokens, saved.tokens, "it took the tokens the save wrote")
+        var inscope back <- sched_turn(tr, b, 2l, second)
+        var c <- create_scheduler(tr, 1l, 4l, 64l, 64l, 0l, KVDtype.f16, false, 64l, 256l)
+        set_device_kv(c, true)
+        var inscope cold <- sched_turn(tr, c, 2l, second)
+        t |> success(back.cached >= long_length(first), "the next turn started from the restored file ({back.cached} of {length(second)} tokens cached)")
+        t |> equal(cold.cached, 0l, "control: a scheduler that restored nothing prefills the turn whole")
+        log_gen_texts(tr, "next turn (the scheduler that kept the rows, the one that restored the file)", kept.toks, back.toks)
+        t |> success(length(kept.toks) == 8 && ids_equal(kept.toks, back.toks) && ids_equal(kept.toks, cold.toks), "the next turn's eight tokens are the same from the kept rows, the restored file and a whole prefill")
+        delete got
+        delete saved
+        delete a
+        delete b
+        delete c
+        delete first
+        delete more
+        delete second
+    }
+}
+
+//! one media turn through `sch`: `prompt` with the rows [lo, hi) handed as media rows - the embedding rows of `media`'s
+//! tokens there; the tokens it emitted and the prompt positions it found cached
+def private media_turn(t : T?; tr : Model; var sch : Scheduler; id : int64; prompt, media : array<int64>; lo, hi : int64) : tuple<toks : array<int64>; cached : int64> {
+    var events : array<SchedEvent>
+    var over := prompt
+    for (k in range64(lo, hi)) {
+        over[k] = media[k]
+    }
+    let cached0 = sch.cached_tokens
+    t |> success(submit(tr, sch, media_req(tr, id, over, lo, hi, false, SamplingParams(), 8l)), "request {id} is queued")
+    drain(tr, sch, events)
+    var toks <- toks_of(events, id)
+    delete events
+    delete over
+    return <- (toks <- toks, cached = sch.cached_tokens - cached0)
+}
+
+//! A media turn through a device-mode scheduler: the next turn of the conversation adopts the parked rows across the media
+//! span, and a turn that carries other media at the same place shares only the text ahead of it. Each turn emits what a
+//! scheduler with the mode off emits, and the first what the same prompt emits as tokens alone - the media rows are the
+//! span's own embedding rows.
+def private device_media_turns(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var first <- encode(tr, "The lamp in the hall is on and the door to the garden is shut, and the cat sleeps on the warm step by the", true, false)
+        var other <- encode(tr, "A train left the station at noon with nine cars, two engines and a crew of eleven on the way to the", true, false)
+        var more <- encode(tr, " and then", false, false)
+        let lo = 6l
+        let hi = 10l
+        var outs : array<array<array<int64>>>
+        outs |> resize(2)
+        for (device, o in [true, false], outs) {
+            let kind = device ? "device mode" : "the mode off"
+            var sch <- create_scheduler(tr, 1l, 4l, 64l, 0l, 0l, KVDtype.f16, false, 64l)
+            t |> equal(set_device_kv(sch, device), device, "{kind}: an idle scheduler takes the mode")
+            var plain <- sched_turn(tr, sch, 1l, first)
+            var m1 <- media_turn(t, tr, sch, 2l, first, first, lo, hi)
+            t |> success(ids_equal(plain.toks, m1.toks), "{kind}: the media turn emits what the same prompt emits as tokens alone")
+            var second := first
+            second |> push_from(m1.toks, more)
+            var m2 <- media_turn(t, tr, sch, 3l, second, second, lo, hi)
+            t |> success(device ? m2.cached >= long_length(first) : m2.cached == 0l,
+                device ? "device mode: the next turn adopts the parked rows across the media span ({m2.cached} of {length(second)} positions cached)" : "the mode off: nothing is cached (the control)")
+            var m3 <- media_turn(t, tr, sch, 4l, second, other, lo, hi)
+            t |> equal(m3.cached, device ? lo : 0l, device ? "device mode: other media at the same place shares the text ahead of it alone" : "the mode off: nothing is cached (the control)")
+            o |> emplace(m1.toks)
+            o |> emplace(m2.toks)
+            o |> emplace(m3.toks)
+            delete plain
+            delete second
+            delete sch
+        }
+        for (k in range(3)) {
+            log_gen_texts(tr, "media turn {k + 1} (device mode, the mode off)", outs[0][k], outs[1][k])
+            t |> success(length(outs[0][k]) == 8 && ids_equal(outs[0][k], outs[1][k]), "media turn {k + 1}'s eight tokens are the same either way")
+        }
+        delete outs
+        delete first
+        delete other
+        delete more
+    }
+}
 
 //! the Llama-3.2-1B Q8_0 Metal form's cells on its model `tr`, a blob twin of 256 positions or more
 def metal_llama_1b_cells(t : T?; var tr : Model) {
@@ -1541,12 +1552,24 @@ def metal_llama_1b_cells(t : T?; var tr : Model) {
         "llama", tr, METAL_ROW_CTX, @@landing_release)
     metal_cell(t, "a two-row tick stepped one row at a time on Metal: each sampled stream emits what it emits sampling right after its own forward (Llama-3.2-1B Q8)",
         "llama", tr, METAL_ROW_CTX, @@per_row_tick_sampled)
-    metal_cell(t, "a scheduler that states its context makes a stream's K/V mirror slice once; one that states none rebuilds it as the stream grows (Llama-3.2-1B Q8)",
-        "llama", tr, MIRROR_ROOM_CTX, @@mirror_fixed_room_cell)
+    metal_cell(t, "a parked Metal session's rows are adopted by a fresh one with no prefill, and a claim is spent, bounded and mortal (Llama-3.2-1B Q8)",
+        "llama", tr, METAL_ROW_CTX, @@device_park_adopt)
+    metal_cell(t, "a parked claim dies with its region and a pinned Metal session's region is taken by no outsider (Llama-3.2-1B Q8)",
+        "llama", tr, METAL_ROW_CTX, @@device_pin_and_claim_loss)
+    metal_cell(t, "a region asked while the arena's one is held grows the arena, and the holder's rows stand (Llama-3.2-1B Q8)",
+        "llama", tr, METAL_ROW_CTX, @@device_arena_grows)
+    metal_cell(t, "a device-mode scheduler's second turn adopts the first turn's parked rows and emits the mode-off scheduler's tokens (Llama-3.2-1B Q8)",
+        "llama", tr, METAL_ROW_CTX, @@device_mode_next_turn)
+    metal_cell(t, "a media turn through a device-mode scheduler parks its rows: the next turn adopts them across the media span, other media shares the text ahead alone (Llama-3.2-1B Q8)",
+        "llama", tr, METAL_ROW_CTX, @@device_media_turns)
+    metal_cell(t, "with one region, a second conversation pushes the first one's rows down into the pool and the first one's next turn comes back up out of it (Llama-3.2-1B Q8)",
+        "llama", tr, METAL_ROW_CTX, @@device_pool_turns)
+    metal_cell(t, "a device-mode scheduler's turn saves to a context file, and another scheduler restores it and serves the next turn from it (Llama-3.2-1B Q8)",
+        "llama", tr, METAL_ROW_CTX, @@device_context_file)
     unsafe {
-        t |> run("two schedulers that state their contexts hold every stated stream at the widest context in either order, and each delete withdraws its room (Llama-3.2-1B Q8)") @capture(& tr)(t : T ?) {
+        t |> run("two Metal schedulers' streams add up to the K/V regions asked, each stream steps in a region of its own, and each delete withdraws its streams (Llama-3.2-1B Q8)") @capture(& tr)(t : T ?) {
             return if (!family_on(t, "llama"))
-            mirror_fixed_rooms_cell(t, tr)
+            kv_regions_stated_cell(t, tr)
         }
     }
 }
@@ -1581,18 +1604,10 @@ def metal_qwen35_mtp_cells(t : T?; var tr : Model) {
         "qwen35", tr, 512l, @@batched_row_mtp_joint_invariance)
     metal_cell(t, "three speculating streams at different depths across a 64-row chunk boundary emit what each emits alone (Qwen3.5-0.8B-MTP Q8)",
         "qwen35", tr, METAL_NEXTN_CTX, @@batched_row_mtp_joint_staggered)
-    metal_cell(t, "a paged self-speculative stream emits what a flat one emits across page boundaries (Qwen3.5-0.8B-MTP Q8)",
+    metal_cell(t, "a scheduler asked for pages over a Metal-image model takes no page for its streams, and its self-speculative stream emits what the flat one emits (Qwen3.5-0.8B-MTP Q8)",
         "qwen35", tr, 512l, @@paged_mtp)
-    metal_cell(t, "the third prompt on a shared opening attaches the checkpoint the second left, and replies as it does prefilled whole at the same cut (Qwen3.5-0.8B-MTP Q8)",
-        "qwen35", tr, 512l, @@prefix_checkpoint)
-    metal_cell(t, "a request marked with its stable opening leaves the checkpoint at once, and the second prompt attaches it (Qwen3.5-0.8B-MTP Q8)",
-        "qwen35", tr, 512l, @@prefix_checkpoint_hinted)
-    metal_cell(t, "a session attached at a checkpoint lands the logits of the session that left it, and a checkpoint with its recurrent state zeroed does not (Qwen3.5-0.8B-MTP Q8)",
-        "qwen35", tr, 512l, @@prefix_checkpoint_logits)
-    metal_cell(t, "a session attached at a checkpoint captured inside one prefill window lands an uncached prefill's logits, and the capture with its recurrent state zeroed does not (Qwen3.5-0.8B-MTP Q8)",
-        "qwen35", tr, 512l, @@prefix_checkpoint_capture_logits)
-    metal_cell(t, "the next turn of a conversation attaches the finished turn's checkpoint and continues the count (Qwen3.5-0.8B-MTP Q8)",
-        "qwen35", tr, 512l, @@prefix_checkpoint_next_turn)
+    metal_cell(t, "a speculating scheduler's conversation goes down into the pool and comes back up still drafting, its tokens the mode-off scheduler's (Qwen3.5-0.8B-MTP Q8)",
+        "qwen35", tr, 512l, @@device_pool_turns_mtp)
 }
 
 //! the Qwen3.5-0.8B Q8_0 Metal form's cells on its model `tr`, a blob twin of 512 positions or more
@@ -1601,14 +1616,22 @@ def metal_qwen35_cells(t : T?; var tr : Model) {
         "qwen35", tr, METAL_ROW_CTX, @@batched_row_deltanet)
     metal_cell(t, "the recurrent state's precision is read once a load: another named under the model moves nothing until a weights drop (Qwen3.5-0.8B Q8)",
         "qwen35", tr, 512l, @@deltanet_precision_latch)
-    metal_cell(t, "paged sessions on a deltanet hybrid emit what flat sessions emit - the recurrent layers own no K/V rows (Qwen3.5-0.8B Q8)",
-        "qwen35", tr, 512l, @@paged_deltanet)
     metal_cell(t, "two sessions' chunks as one window on a deltanet hybrid emit what single windows emit - each segment's state its own (Qwen3.5-0.8B Q8)",
         "qwen35", tr, 512l, @@segments_deltanet)
-    metal_cell(t, "a deltanet session whose mirror is evicted mid-stream steps on the device from its stash, token for token the unevicted session (Qwen3.5-0.8B Q8)",
-        "qwen35", tr, METAL_ROW_CTX, @@deltanet_evicted_mirror)
-    metal_cell(t, "after as many sessions were released, more than twice the mirror cap's deltanet sessions stepping in turn serve every step on the device, each token for token itself alone (Qwen3.5-0.8B Q8)",
-        "qwen35", tr, METAL_ROW_CTX, @@deltanet_released_sessions)
+    metal_cell(t, "a recurrent model's parked claim is adopted where its state stands - where it was parked, or at a kept checkpoint off a device copy - and nowhere else (Qwen3.5-0.8B Q8)",
+        "qwen35", tr, METAL_ROW_CTX, @@deltanet_device_checkpoints)
+    metal_cell(t, "a device-mode scheduler on a recurrent model adopts the parked state for the next turn and the system opening's checkpoint for another conversation, emitting the mode-off scheduler's tokens (Qwen3.5-0.8B Q8)",
+        "qwen35", tr, 512l, @@deltanet_device_mode_turns)
+    metal_cell(t, "with one region, a second conversation pushes a recurrent one's rows and state down into the pool and its next turn comes back up out of it (Qwen3.5-0.8B Q8)",
+        "qwen35", tr, 512l, @@device_pool_turns)
+    metal_cell(t, "a device-mode scheduler's turn on a recurrent model saves to a context file, and another scheduler restores it and serves the next turn from it (Qwen3.5-0.8B Q8)",
+        "qwen35", tr, 512l, @@device_context_file)
+    metal_cell(t, "the recurrent state pool is cut a slot a region: released sessions give theirs back and three live sessions stepping in turn are each token for token itself alone (Qwen3.5-0.8B Q8)",
+        "qwen35", tr, METAL_ROW_CTX, @@deltanet_state_slots)
+    metal_cell(t, "a region asked while the arena's one is held grows the arena and the recurrent state pool, and the holder's rows and state stand (Qwen3.5-0.8B Q8)",
+        "qwen35", tr, METAL_ROW_CTX, @@device_arena_grows)
+    metal_cell(t, "the recurrent state pool holds one state shape: another shape is refused while a live session holds its state (Qwen3.5-0.8B Q8)",
+        "qwen35", tr, METAL_ROW_CTX, @@deltanet_pool_one_shape)
     metal_cell(t, "the greedy chain serves a deltanet hybrid: chained steps token for token the plain steps, and a mispredicted step's rerun reads the state the chain did not touch (Qwen3.5-0.8B Q8)",
         "qwen35", tr, METAL_ROW_CTX, @@deltanet_greedy_chain)
     metal_cell(t, "four greedy streams on a deltanet hybrid emit the same tokens with the batched step pre-encoded under the one before (Qwen3.5-0.8B Q8)",

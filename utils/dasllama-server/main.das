@@ -119,7 +119,7 @@ struct ServerArgs {
     @clarg_doc = "Long-lived asynchronous ASR worker threads (default 1; 2 permits two parallel transcriptions; with several ASR models, the first one's)"
     asr_workers : int
 
-    @clarg_doc = "Context length in tokens, served whole: the whole-model GPU driver holds it for every stream or the load fails (the load log names the room). Default: the model's trained context_length, shortened to what the card holds. A Metal model served from its image alone (no host weights) is cut to the rows its device KV mirror holds (DASLLAMA_METAL_KV_MIRROR_MB), with a warning."
+    @clarg_doc = "Context length in tokens, served whole: the whole-model GPU driver holds it for every stream or the load fails (the load log names the room). Default: the model's trained context_length, shortened to what the card holds. A Metal model served from its image alone (no host weights) is cut to the rows of K/V the device's largest buffer holds, with a warning."
     ctx : int
 
     @clarg_doc = "Default reply token budget when a request omits max_tokens (default 16384; clamped to ctx per request)"

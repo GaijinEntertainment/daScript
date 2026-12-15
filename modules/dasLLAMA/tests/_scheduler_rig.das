@@ -8,6 +8,7 @@ module _scheduler_rig shared public
 require dasllama/dasllama_lint public
 require dasllama/dasllama_scheduler public
 require dasllama/dasllama public
+require dasllama/dasllama_common   // embed_text_rows: a media request's rows
 
 def make_req(id : int64; prompt : array<int64>; params : SamplingParams; max_new : int64;
              stop_ids : array<int64>; seed : int = 0) : PendingReq {
@@ -75,4 +76,36 @@ def finished_of(events : array<SchedEvent>; id : int64) : SchedEvent {
         }
     }
     return SchedEvent(stream = -1l)
+}
+
+// Build a media request whose ROWS are the prompt's own embedding rows for [lo, hi): the tokens
+// outside the span stay ids, so the stream must reproduce the all-token reference exactly. Any
+// splice bug — wrong position, a head chunk running past media_at, rows evaled twice or never —
+// changes the KV and diverges.
+def media_req(m : Model; id : int64; prompt : array<int64>; lo, hi : int64;
+              non_causal : bool; params : SamplingParams; max_new : int64;
+              grid : int2 = int2(0)) : PendingReq {
+    let np = long_length(prompt)
+    var r <- PendingReq(id = id, params = params, max_new = max_new,
+                        media_at = lo, n_media = hi - lo, media_non_causal = non_causal,
+                        media_grid = grid)
+    r.prompt <- [for (k in range64(np)); prompt[k]; where k < lo || k >= hi]
+    var mid <- [for (k in range64(lo, hi)); prompt[k]]
+    r.media_embd |> resize((hi - lo) * m.config.dim)
+    embed_text_rows(m, mid, r.media_embd, 0l)
+    delete mid
+    return <- r
+}
+
+//! one turn through `sch`: request `id` over `prompt`, `max_new` tokens; the tokens it emitted and the prompt positions it
+//! found cached
+def sched_turn(m : Model; var sch : Scheduler; id : int64; prompt : array<int64>; max_new : int64 = 8l) : tuple<toks : array<int64>; cached : int64> {
+    var none : array<int64>
+    var events : array<SchedEvent>
+    let cached0 = sch.cached_tokens
+    submit(m, sch, make_req(id, prompt, SamplingParams(), max_new, none))
+    drain(m, sch, events)
+    var toks <- toks_of(events, id)
+    delete events
+    return <- (toks <- toks, cached = sch.cached_tokens - cached0)
 }

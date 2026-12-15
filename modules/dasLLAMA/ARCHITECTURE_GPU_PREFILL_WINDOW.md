@@ -2,8 +2,8 @@
 
 Companion to `ARCHITECTURE_GPU_PREFILL.md`; a section is cited by its anchor. This document
 carries the third form of the prefill attention - the pair of device-direct tensor GEMMs around a
-row softmax written in place - the mirror-fed window that pair reads its keys from and the
-adoption of a released session's mirror, the mirror arena's growth and route entries, the segmented window that holds several sessions' chunks,
+row softmax written in place - the region-fed window that pair reads its keys from and the
+adoption of a released session's region, the region arena's growth and route entries, the segmented window that holds several sessions' chunks,
 the recurrent scan over half rows, and how a kernel's hot loads are addressed. The score slab the attention pair shares with the other two forms, and their
 kernels, stay in `ARCHITECTURE_GPU_PREFILL.md#prefill-attn-slab`.
 
@@ -32,7 +32,7 @@ lane shuffles. Three things follow.
   rows' halves beside their f32 rows (`MetalDnConvHX`, `MetalDnL2NormHX`: the norm's halves over
   the conv's on the q/k heads), so the walk reads half the bytes and no pass converts the rows -
   the convert cost the 35B's 4096-token window 12 ms, the twin stores 6; the fused short-row forms
-  store f32 alone and the window converts after them. The state is the mirror pool's element - halves or floats, `ARCHITECTURE_GPU_MTP.md#dn-mirror-pool` - widened into the lanes' float registers. The decode step's
+  store f32 alone and the window converts after them. The state is the region pool's element - halves or floats, `ARCHITECTURE_GPU_MTP.md#dn-slot-pool` - widened into the lanes' float registers. The decode step's
   stamp (`MetalDnScan`) keeps f32 rows: one row is no stream.
 - **The gates are prepared, not walked.** `MetalDnPrep` writes beta and the decay over the raw
   projections once a (position, value head); the decode stamp computes them in every lane of
@@ -58,14 +58,14 @@ the multiply - is what a window on a long context pays for (`harness/attn_depth_
 both forms). The device pair hands `matmul2d` device tensors of half on both sides - the kernel DSL's `devab`
 steps, which take a row stride and a run-time reduction width - so nothing is staged and no barrier runs.
 It serves under the `attn_dev` crown. Over the f32 K/V panels it asks both attention classes on
-the 64 lattice (`mmattn`) and a query panel of 256 rows or more; the mirror-fed window asks the 32
-lattice and no row floor, since its keys are the mirror's.
+the 64 lattice (`mmattn`) and a query panel of 256 rows or more; the region-fed window asks the 32
+lattice and no row floor, since its keys are the region's.
 
 Five dispatches a layer replace the trio's three:
 
 - **The K/V twin passes** (`enc_kv_twin`, `MetalHalfRows` twice) convert the layer's K and V
   panels to halves over all `nk64` rows, the softmax scale folded into K, for a segment with a row
-  that reads them (`#prefill-kv-mirror`). The twins are one
+  that reads them (`#prefill-kv-region`). The twins are one
   scratch pair every layer rewrites: the K/V panels are themselves rebuilt each window, so no
   twin outlives its layer.
 - **QK** (`MetalAttnQKDev`) multiplies the Q twin by the K twin into the score slab, a tile of
@@ -96,12 +96,12 @@ over a shorter panel would read and write past it.
 
 ### The one-pass window attention at a head of 256 {#prefill-attn-flash}
 
-**A mirror-fed segment whose layer has a head of 256 and plain causal rows - no window, soft cap, sinks, uniform span or
+**A region-fed segment whose layer has a head of 256 and plain causal rows - no window, soft cap, sinks, uniform span or
 ring - runs its attention as one dispatch with no score slab** (`MetalAttnFlash`, `pf_attn_flash_serves`,
 `DASLLAMA_METAL_PF_ATTN_FLASH`). A panel-fed segment takes the form's masked stamp alone, over its panels' twins, where an
 indexer's picks mask its rows (`ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa-mask`). A threadgroup is four simdgroups: two pairs, a pair a tile of sixteen rows of one query
 head, each simdgroup one half of the head's 256 dims. A lane keeps its part of Q in the score product's left operand for
-the whole walk and 64 floats of O in registers; a step is sixteen keys, read straight off the mirror's K and V halves by
+the whole walk and 64 floats of O in registers; a step is sixteen keys, read straight off the region's K and V halves by
 each pair. The pair's two partial score tiles meet in threadgroup memory, each simdgroup runs the row softmax across its
 lanes - a row's four lanes differ in bits 0 and 3 - under a running max and sum, and P, a lane's own eight scores, is the
 left operand of eight 16-dim products against V, O rescaled as the max moves.
@@ -116,7 +116,7 @@ left operand of eight 16-dim products against V, O rescaled as the max moves.
   row that is one of the eight heads sharing a KV head time the same; a step's K and V tiles copied once a threadgroup
   into threadgroup memory run 15 to 20% slower than each pair's own read, and K and V laid head-major time the same.
 - **No step reads a row past the tile's last key.** The last step of a tile whose key count is not a multiple of sixteen
-  starts sixteen keys before its last and masks the keys the step before took: the mirror's rows past the window's last
+  starts sixteen keys before its last and masks the keys the step before took: the region's rows past the window's last
   key are stale pool bytes, and a zero weight times a non-finite value is not zero. A segment whose keys do not fill one
   step stays on the pair.
 - **A window this form serves whole takes no score slab.** The slab is 512 MB per 4096 keys of a 4096-row window of 16
@@ -129,100 +129,106 @@ left operand of eight 16-dim products against V, O rescaled as the max moves.
   geometry (`rows8_m0`, `rows8_kq`); `pf_attn_flash_probe` runs the stamp on one head against a double reference at
   init, and a box where it misses keeps the pair.
 
-### The mirror-fed window {#prefill-kv-mirror}
+### The region-fed window {#prefill-kv-region}
 
-A host-cached session with f16 K and V keeps no K/V panel past the window's own rows. Each layer's
-K and V rows convert to halves straight into the session's KV mirror (`MetalHalfRows`, at the
-window's first row of the layer's slab), and the device pair reads every key there, the slab bound
-at its byte offset in the arena. It serves at any row count: the pair's 256-row floor prices the
-whole-panel twin pass, and this form has none. The mirror's K carries no softmax scale, so the Q
-twin does - `QkRopeArgs.hscale` on the fused rope, a `MetalHalfRows` pass after the unfused one.
-The host cache takes the window's rows from the mirror byte for byte and the watermark moves to
-the window's end, so a continuation gathers no cached row and the first decode step uploads none. A
-window that fails leaves the watermark at its own first row: the prepare uploaded the rows
-before it, so they stand. It needs the forward's twin scratch panels, key rows that pad to 64 inside `seq_len`, and a
-form to read the mirror's keys: the `attn_dev` crown's pair, or none where no row attends densely - an indexer model's
-window whose segments all start past the dense rows, every row over its picks (`pf_qsa_all_picked`,
-`ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa`), which a box without the tensor lane takes too. `DASLLAMA_METAL_PF_MIRROR=0`
-keeps the panels.
+A window's K/V rows land in the session's region of the device arena (`#kv-region-arena`) - the session's only K/V - and no
+row of them comes to the host. Two forms store them.
 
-**The panel forms feed the mirror too.** An f16 host-cached session whose window the mirror-fed
-form does not take reads its attention off the K/V panels, f32 or their half twins on the device
-pair. A continuation fills the panels with every cached row from the host. After each layer's rope
-the whole panel, the gathered rows and the window's, converts to halves into the mirror's slab
-from its first row (`mirw`: the same `MetalHalfRows` pair, from element zero), the mirror prepared
-for the capacity alone (`mirror_prepare_rows` at position zero uploads nothing). The gathered rows
-round-trip through f32 exactly, so host and mirror agree byte for byte. The host store then takes
-the window's rows from the mirror as the mirror-fed form does, and the watermark moves to the
-window's end; a window that fails leaves it at zero, since the panel wrote every row. Without this
-the first decode step after a window uploads the whole context's rows into the mirror, a cost
-that grows with the context and that the client reads as a slow second token.
+**The region-fed form: an f16 session's window keeps no K/V panel past its own rows.** Each layer's K and V rows convert to
+halves straight into the region (`MetalHalfRows`, at the window's first row of the layer's slab), and the device pair reads
+every key there, the slab bound at its byte offset in the arena. It serves at any row count: the pair's 256-row floor prices
+the whole-panel twin pass, and this form has none. The region's K carries no softmax scale, so the Q twin does -
+`QkRopeArgs.hscale` on the fused rope, a `MetalHalfRows` pass after the unfused one. It needs the forward's twin scratch
+panels, key rows that pad to 64 inside `seq_len`, and a form to read the region's keys: the `attn_dev` crown's pair, or none
+where no row attends densely - an indexer model's window whose segments all start past the dense rows, every row over its
+picks (`pf_qsa_all_picked`, `ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa`), which a box without the tensor lane takes too. On a
+model with ringed layers the window is at most the ring's slack (`kv_region_ring_slack`), so its rows sit in a ring whole while
+its queries read them (`ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring`). `DASLLAMA_METAL_PF_REGION=0` takes the panel form.
 
-**A q8_0, tq4, nvfp4 or f32 session's window feeds its mirror through the codec's store.** The window's
-attention reads the f32 panels as it does for any codec. Under a block codec a continuation's cached rows come into
-the panels off the mirror, on the device, through the codec's load stamp (`pf_cached_on_device`, decided once a layer
-a window; `set_metal_prefill_cached_dev(false)` keeps the host's gather, the same row to the bit), so the window reads
-no row of the host cache. The load runs where a row of the segment reads the panel's keys - a row that attends to
-every key, or one the masked flash serves: a segment whose rows all attend over their picks, which read the mirror,
-brings no cached row in and converts no twin, and the draft head's layer, which attends in no window, none either. An
-f32 session's rows, and a ringed layer's, whose slots are not their positions, are the
-host's gather (`pf_gather_cached_host`, which counts every row it reads: `REVIEW.das`'s
-`check_metal_host_kv_codec` fails a Metal driver function that decodes host K/V rows and counts none; it licenses no
-name).
-After each layer's rope its own rows - not
-the cached ones, which the mirror already holds byte for byte - go from the panel into the mirror's
-slab at the window's first row, prepared there (`mirror_prepare_rows` at the window's position): a
-q8_0 slab through `MetalKvRowsQ8`, a simdgroup a 32-block and a lane an element on the decode's q8 store shell
-(`quantize_q8kv_row`'s scale and rounding), a tq4 slab through `MetalKvRowsTq4`, a threadgroup a
-(head, row) rotating the head by the signed transform and quantizing it on the decode's tq4 shell, an
-nvfp4 slab through `MetalKvRowsNv4` on the q8 feed's grid (`quantize_nvfp4kv_row`'s bytes), an
-f32 slab a row copy (`pf_enc_kv_feed`). Under a block codec the window then decodes those rows back into the panels
-(`pf_enc_kv_load`: `MetalKvLoadQ8`, `MetalKvLoadTq4` - which rotates a head back out of the store's basis -,
-`MetalKvLoadNv4`), so its attention reads its own rows as the mirror stores them, as the CPU chain's and every later
-step's does: one window over a prompt and the same prompt in several land the same row. The rows are the bytes the CPU codec store writes, so the host
-store takes them from the mirror byte for byte, the watermark moves to the window's end, and a window
-that fails leaves it at the window's first row. A tq4 head is a power of two of 32 to 512 elements -
-the rotation's span inside one threadgroup (`pf_kv_feed_codec_ok`).
+**The panel form: the window's attention reads the K/V panels and the window's own rows go from the panels into the
+region.** An f16 session whose window the region-fed form does not take, and every q8_0, tq4, nvfp4 and f32 session, reads
+its attention off the f32 panels (or their half twins on the device pair). After each layer's rope the window's rows - not
+the cached ones, which the region already holds - go from the panel into the region's slab at the window's first row: an f16
+slab through the `MetalHalfRows` pair, a q8_0 slab through `MetalKvRowsQ8`, a simdgroup a 32-block and a lane an element on
+the decode's q8 store shell (`quantize_q8kv_row`'s scale and rounding), a tq4 slab through `MetalKvRowsTq4`, a threadgroup a
+(head, row) rotating the head by the signed transform and quantizing it on the decode's tq4 shell, an nvfp4 slab through
+`MetalKvRowsNv4` on the q8 feed's grid (`quantize_nvfp4kv_row`'s bytes), an f32 slab a row copy (`pf_enc_kv_feed`). Under a
+block codec the window then decodes those rows back into the panels (`pf_enc_kv_load`: `MetalKvLoadQ8`, `MetalKvLoadTq4` -
+which rotates a head back out of the store's basis -, `MetalKvLoadNv4`), so its attention reads its own rows as the region
+stores them, as the CPU chain's and every later step's does: one window over a prompt and the same prompt in several land the
+same row. A tq4 head is a power of two of 32 to 512 elements - the rotation's span inside one threadgroup
+(`pf_kv_feed_codec_ok`). A ringed layer's rows land in ring pieces (`kv_region_ring_pieces`), so a window of more rows than the
+ring leaves the ring holding its last positions.
 
-A prepare that moves an arena slice or uploads rows first retires every step encoded ahead
-(`mirror_quiesce`); one that finds the mirror standing at the window's first row
-(`mirror_stands`) leaves them. The panel form's prepare at row zero on a standing mirror moves
-nothing and uploads nothing either, and its conversion is GPU work on the one queue, ordered
-after every step committed before it, so the rows below the window are rewritten with the bytes
-they already hold and no step reads a moved slice or a half-written row.
+**A continuation's cached rows come into the panels off the region.** Under a block codec they come on the device, through
+the codec's load stamp (`pf_cached_on_device`, decided once a layer a window; `set_metal_prefill_cached_dev(false)` takes the
+host's decode, the same row to the bit). The load runs where a row of the segment reads the panel's keys - a row that attends
+to every key, or one the masked flash serves: a segment whose rows all attend over their picks, which read the region, brings
+no cached row in and converts no twin, and the draft head's layer, which attends in no window, none either. An f16 and an f32
+session's rows, and a ringed layer's, whose slots are not their positions, the host decodes off the region's memory into the
+panels once every step that writes the region has retired (`pf_gather_cached_host`, which counts every row it reads:
+`REVIEW.das`'s `check_metal_host_kv_codec` fails a Metal driver function that decodes K/V rows on the host and counts none;
+it licenses no name). A ringed layer brings its last `ring` positions, the rows its queries' windows reach.
 
-**A released session's mirror goes to the next session on the same pages.** `release_kv_pages_`
-announces a paged session before its groups return to the pool, and its mirror stays under a
-signature: the allocation stamp (`KVPool.gen`) of each whole page below its watermark. A new
-session's first prepare takes the released mirror that shares the most leading stamps with its
-own block table, the watermark at their end (`mirror_adopt`). A stamp is process-wide and moves
-each time a group is allocated, so a group freed and taken again matches nothing. The pages a
-prefix-cache hit attaches are a finished stream's, so the rows a warm turn skips on the host it
-skips on the device too; `DASLLAMA_METAL_MIRROR_ADOPT=0` uploads them.
+**The watermark moves to the window's end, and a window that fails leaves it at the window's first row** - the rows before it
+stand. A window that stores no row - an output-only window (`keep_hidden` with the logits skipped), a codec no store stamp
+serves - serves from a history's start alone and declines a continuation (`kv_rows`).
 
-### The mirror arena and its route entries {#kv-mirror-arena}
+### The region arena and its route entries {#kv-region-arena}
 
-Every session's KV mirror is a slice of one device buffer, the arena, which grows by a release-all
-rebuild. The arena has one bound, the device's largest buffer, since it is one buffer: a live step's
-demand - a session's slice, a batch step's or a segmented window's reservation - grows the arena to
-itself up to that bound (`mirror_fits_device`), because on unified memory what fits, serves. A batch step's demand past
-it declines the batched step with one logged line and its rows step one at a time on the device; a single row's past it
-fails the call naming `mirror` under the Metal mode. A Metal-image session whose whole context's slice passes the device's
-own bound is refused at its creation naming the rows it holds (`mirror_session_admit`), so the single row's refusal is met
-only under the tests' stand-in bound or an arena whose live pinned slices fill it. The cap (`DASLLAMA_METAL_KV_MIRROR_MB`,
-`set_metal_decode_mirror_cap_mb`) is the idle budget alone: the size the mirrors no step holds evict
-down to after a step is served (`mirror_evict_to_cap`), and the arena stays at the high-water mark it
-grew to. A slice is the session's rows rounded up to a power of two, never past its context, so a
-session's context in unified memory is what sizes its mirror. The rows-capacity sizes the flat
-layers alone: a sliding layer holds a ring of its window past them (`ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring`).
+**A Metal-image model's session holds no host K/V: its region - a slice of one device buffer, the arena - is its only copy.**
+`create_session` allocates no cache for it (the paged constructor takes no page), every step and window writes its rows in
+the region, and nothing reads them back. The slice is cut at the session's first step (`kv_region_prepare`) for the model's
+whole context - a flat layer's rows at `seq_len`, a sliding layer's ring past them
+(`ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring`), an indexer model's key planes behind the V plane - and held until the
+session's release gives it back (`kv_region_session_released`) or another session takes it. A session's history is the rows the
+device wrote, `[0, watermark)`: a call under the watermark steps the history back, which moves nothing since a row sits at its
+position; a call past it panics (`kv_region_gap_panic`), because no copy exists to bring the rows between from - and a session
+that holds no slice panics there before it takes one, so a call that cannot be served costs no other session its rows.
 
-**A stated context sizes a slice once.** A session that outgrows its slice has it rebuilt at twice the rows and every
-earlier row copied from the host cache again (`metal_mirror_regrows`), and an arena that outgrows its buffer is wired
-anew. A scheduler that states its context (`create_scheduler`'s `kv_fixed`, `gpu_kv_fixed_room`, `mirror_fixed_room`) - a
-server's slot does - has every slice made at the model's context, the arena opened for its streams' slices at once, and
-that many idle slices kept past the idle budget: no prompt pays a rebuild. The stated rooms add up, since every slot's
-sessions share the one arena: slices at the widest context stated, each model's own context bounding its own, and the
-arena opened for every stated stream; a scheduler's delete withdraws its room (`KvFixedRoom`).
+**The arena is cut for the sessions asked, and under a held slice it grows by a device copy.** It is one buffer, so the device's largest
+buffer bounds every asked session's slice together, and its whole length weighs on the process once a pass binds it,
+whatever rows were written - an arena of 48 slices with one in use weighs 48 - so it is cut for the asked sessions and no
+more, at the slice of the session that opens it. The count is the regions a program asked (`set_gpu_resident_regions`,
+one by default) or the streams the live schedulers stated (`gpu_kv_fixed_room`; `create_scheduler` states a Metal-image
+model's streams, and its delete withdraws them, `KvFixedRoom`), whichever is more (`metal_kv_sessions_asked`). The arena is
+made anew at a first slice while no slice is held (`arena_open`); a session that finds no room while fewer slices are held than
+sessions asked - a scheduler stated its streams since - grows it (`arena_grow`: a new buffer, each held slice copied across at its own offset). A session that finds every asked slice held takes the least recently prepared session's (`kv_region_bind`), as a discrete home's
+session takes the least recently used region: the loser's rows are gone with its slice, so it starts again from position 0
+or its next step panics naming the ask, and a session kept alive but never stepped again costs no region. One command's
+sessions - a batched step's rows, a window's segments - never take a slice from each other (`kv_region_joint_begin`), and a
+command over more sessions than slices panics. A Metal-image session whose whole
+context's slice passes the device's own bound is refused at its creation naming the rows the device holds
+(`kv_region_session_admit`), and an arena for the asked count past it panics at its opening.
+
+**A device-home session on Metal is pinned to its slice, and a finished one parks its rows under a claim.**
+`create_device_session` on a Metal-image model makes the host-less session with `Session.kv_pinned` set and not the whole-model
+driver's `device_kv`, whose riders (streams made on the card, no window captures) are that driver's: no other session takes a
+pinned slice, so an outsider that finds every slice pinned panics and the holder steps on. The device-home verbs reach the
+Metal home through the facade by what they are handed (`DeviceHomeSeat`: a pinned session, or a negative claim - the driver's
+are positive): `gpu_device_kv_park` moves the slice from the session's uid to its claim (`g_parked`), where it outlives the
+session until a session takes it, least recently prepared first with the unpinned live ones, or a weights drop gives it back (`parked_drop_all`); `gpu_device_kv_adopt` hands a
+fresh session the claim's first `npos` rows by re-keying the slice - no row moves - and refuses more rows than the claim holds,
+another codec's, a position under the claim's ring floor, and a claim already adopted or taken. The scheduler's device mode
+(`ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan`) rides that on Metal with the home's own prompt window and the
+scheduler's codec: a conversation's next turn adopts the rows the turn before parked and prefills its new suffix alone. A
+recurrent model's state is parked with the rows and adopted where it stands (`ARCHITECTURE_GPU_MTP.md#dn-slot-pool`); its
+prefill window ends at each checkpoint stop, where the window's end keeps the state. A prompt's media rows park with the
+rest: a span's positions are ids of its rows' content, so a claim matches a later prompt across the same media and stops at
+other media's first row; a hit that ends inside a span is no hit, and the session starts at its region's first row.
+
+**A page pool stands behind the regions** (`ARCHITECTURE_ENGINE_SERVING.md#device-home-pool`, `Scheduler.pooled`). A scheduler
+asked for pages over a Metal-image model keeps its `KVPool` and prefix cache while its streams take no page, and in device mode
+the scheduler's pool path runs as on the discrete homes: a parked claim's rows go down into the pool's pages before another
+session takes its region (`DeviceHomeSeat.victims`, `pool_down`), and a returning conversation's opening comes up into a
+fresh region (`pool_up`). The pool's blobs are wrapped in place as device buffers for a move (`pool_blob_buffer`), so the rows move as
+device copies (`MetalCopyBytes` through `register_device_copy`, a run a span of pages back to back, cut at a ring's wrap) and stand once. A recurrent
+state enters the prefix cache as a host snapshot off its slot or its checkpoint row (`dn_slot_snapshot`) and returns
+through the session's host arrays, which its next step syncs into the slot. A context file saves and restores that pool. A
+draft head's rows are a layer among the rest and move with them. An indexer slice's raw keys ride the moves as the pool's key
+plane holds them, a position's slots together (`MetalQsaRowsMove` through `register_qsa_pool_keys`), and its pooled keys are
+built off them once they are up (`MetalQsaKeyPool`); rows that go down with no keys mark the pool keyless, and an indexer slice
+takes no rows up from a keyless pool (`KVPool.qsa_keyless`).
 
 **A route entry counts 32-byte steps from the arena's start.** A route table - the batch step's, the verify's and
 the single row's fused attention - names each row's K and V slice, or under a per-layer table the layer's slab inside
@@ -231,9 +237,8 @@ device holds, so every slice is addressed wherever it lies and no step asks whet
 moves its arena planes to the row's entry once a thread, the product taken in 64 bits (the shader DSL's `arena_step`),
 and indexes inside the slice in 32 bits as its body is written; the index inside one K or V plane is what a 32-bit
 element index still bounds, 8 GiB of halves a plane. Every slice starts on a step (`arena_alloc`) and every layer's
-slab lies on one: a K/V row is a multiple of 32 elements, a slice's rows a power of two and a ring a multiple of 32
-rows. The window's half-row conversion binds each plane's destination at its own byte offset, so neither plane's rows
-count from the other's.
+slab lies on one: a K/V row is a multiple of 32 elements and a ring a multiple of 32 rows. The window's half-row conversion
+binds each plane's destination at its own byte offset, so neither plane's rows count from the other's.
 
 ### The segmented window {#prefill-segments}
 
@@ -269,17 +274,15 @@ at a time inside the layer:
   sized for the largest; a segment's tiles read up to 31 query rows past its own, so the Q, output
   and twin panels carry 32 rows of slack past the window and the segments run in order, each
   overwriting the output rows the one before it padded into.
-- **K/V.** The window's K/V panel takes every chunk's rows at the window rows. The mirror-fed form
-  converts each segment's rows into that session's own mirror slab at the chunk's position. The
+- **K/V.** The window's K/V panel takes every chunk's rows at the window rows. The region-fed form
+  converts each segment's rows into that session's own region slab at the chunk's position. The
   panel form over several segments keeps a gathered panel a segment, filled with its cached rows
-  as a window of one session fills its panel (`#prefill-kv-mirror`: off the mirror under a block codec, from the host
-  otherwise), and copies the chunk's roped rows into it behind the rope (`enc_copy_row`), so
+  as a window of one session fills its panel (`#prefill-kv-region`: off the region on the device under a block codec,
+  decoded off it on the host otherwise), and copies the chunk's roped rows into it behind the rope (`enc_copy_row`), so
   one segment's gathered panel is the window's panel, as a window of one session has it.
-  The host store reads each segment's slab or panel into its own cache.
-- **Mirrors.** Every segment's slice is reserved before any is prepared and the uids are pinned
-  meanwhile (`mirror_reserve`, `g_pin`, the batched decode's pattern), so one session's prepare
-  never evicts another's rows; a reservation or a prepare that fails sends the whole window to the
-  panels. The recurrent mirrors are prepared a segment at a time under `dn_mirror_room`.
+- **Regions.** Every segment's session holds its own region (`#kv-region-arena`), prepared at the segment's first row. The
+  recurrent state slots are prepared a segment at a time; the window stamps every segment's region and slot into its
+  command first (`kv_region_joint_hold`), so no segment takes another's.
 - **The recurrent scan.** The conv, its history and the scan dispatch a segment at a time with
   `DnArgs.row` at the segment's first row and that session's state and history slices: the conv
   reads no row before the segment's first, the scan its own state. The row-wise passes between

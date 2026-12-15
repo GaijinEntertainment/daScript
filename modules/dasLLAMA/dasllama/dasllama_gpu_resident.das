@@ -2227,6 +2227,7 @@ var private g_rdec_regions_want = 1l
 //! Ask the resident driver for `n` mirror regions on the models this process loads next: `n` sessions then keep their K/V on the device at once.
 def set_gpu_resident_regions_(n : int64) {
     g_rdec_regions_want = max(n, 1l)
+    gpu_kv_regions_ask(n)
 }
 
 //! The mirror regions the next load asks for (`set_gpu_resident_regions_`).

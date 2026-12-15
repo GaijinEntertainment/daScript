@@ -1066,6 +1066,9 @@ def private gstep_collect(t : T?; trg : Model; dr : GemmaDrafter; prompt : array
         skipped_rounds_uncounted(t, trg, s, row, tag)
     }
     moe_gpu_hydrate_session(trg, s)   //! the rows come off the host cache: the resident driver's device-only rows come down first
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        metal_rows_to_host(trg, s, s.n_past)   //! ... and the Metal region's, which the host keeps no copy of
+    }
     if (window_control && oracle_q8()) {
         dev_window_witness(t, trg, dr, s, prompt, row.seed, row.anchor, row.h, row.lg, tag)
     }
@@ -1218,12 +1221,8 @@ def private gdraft_verify_decline_cell(t : T?; trg : Model) {
         let depth_pin = mtp_depth_pin()
         set_mtp_depth(1l)
         var prompt <- encode(trg, "Count from 1 to 60, separated by commas: {counting_prompt(1, 23)}", true, false)
-        var probe <- make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
-        let slice = mirror_arena_demand(trg, probe, long_length(prompt) + 2l)
-        delete probe
-        //! room for six f16 slices: the tick's two streams beside the dead sessions' slices the LRU keeps - an arena that holds
-        //! fewer evicts a live stream's mirror, and a stream with none steps plain before any verify
-        t |> success(mirror_reserve(6ul * slice, slice), "the mirror arena holds six slices")
+        let regions0 = gpu_kv_regions_asked()
+        gpu_kv_regions_ask(4l)   //! the tick's two streams and their plain twins hold a region each
         for (mixed in [false, true]) {
             var inscope kvs <- [KVDtype.f16, mixed ? KVDtype.q8_0 : KVDtype.f16]
             var sa <- stepped_session(trg, prompt, kvs[0])
@@ -1231,7 +1230,7 @@ def private gdraft_verify_decline_cell(t : T?; trg : Model) {
             var spec <- [unsafe(addr(sa)), unsafe(addr(sb))]
             var toks <- [for (sp in spec); argmax_of(sp.logits, trg.config.vocab_size)]
             for (sp in spec) {
-                t |> success(mirror_stands(*sp, sp.n_past, sp.n_past + 2l), "{kvs}: the stream's mirror holds its rows - the round finds it warm")
+                t |> success(!mtp_region_short(*sp, sp.n_past, 1l), "{kvs}: the stream's region holds its rows - the round finds it warm")
             }
             var acc : array<int64>
             let st0 = mtp_drafter_stats(trg)
@@ -1271,6 +1270,7 @@ def private gdraft_verify_decline_cell(t : T?; trg : Model) {
             delete pb
         }
         restore_mtp_depth(depth_pin)
+        gpu_kv_regions_ask(regions0)
         delete prompt
     }
 }
@@ -1443,7 +1443,7 @@ def private gdraft_capture_ring(trg : Model; dr : GemmaDrafter) : int64 {
     for (l in range64(dr.n_layers)) {
         continue if (!dr.sliding[l])
         static_if (typeinfo builtin_module_exists(das_metal)) {
-            return mirror_ring(trg, dr.kv.layer[l])
+            return kv_region_ring(trg, dr.kv.layer[l])
         } else {
             let slack = gpu_resident_kv_ring_slack()
             return slack > 0l ? round_up(trg.config.sliding_window + slack, 64l) : 0l

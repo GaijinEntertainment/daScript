@@ -33,7 +33,7 @@ require dasllama/dasllama_math
 require dasllama/dasllama_common
 require dasllama/dasllama_tokenizer
 require ?das_metal dasllama/dasllama_metal_decode
-require ?das_metal dasllama/dasllama_metal_common   // mirror_qsa_planes, g_arena: the stream's device planes
+require ?das_metal dasllama/dasllama_metal_common   // kv_region_qsa_planes, g_arena: the stream's device planes
 require ?das_metal dasllama/dasllama_metal_prefill   // the masked flash's knee, the pick trace
 require ?das_metal metal/das_metal_boost   // metal_buffer_contents: the arena's bytes
 require dasllama/dasllama_convert   // nolint:STYLE030,LINT019 - cvt_f16_to_f32, inside the Apple half alone
@@ -141,7 +141,7 @@ struct Args {
     feed : bool
 
     @clarg_name = "kv-fixed"
-    @clarg_doc = "The gen side's stated context in positions: every stream's slice made once at it, none rebuilt as it grows (0: slices double as they grow)"
+    @clarg_doc = "The gen side's stated room: four streams at this context in positions, stated to the device ahead of them (0: none stated, the arena opens for the regions asked)"
     kv_fixed : int = 0
 
     @clarg_short = "?"
@@ -465,7 +465,7 @@ def run_planes(cfg : Args) : int {
             eval_(tr, s, one)
         }
         static_if (typeinfo builtin_module_exists(das_metal)) {
-            let mq = mirror_qsa_planes(s.uid)
+            let mq = kv_region_qsa_planes(s.uid)
             let hs = c.indexer_head_size
             let slots = qsa_slot_count(c)
             let blocks = (np + nsteps) / c.indexer_ratio
@@ -685,7 +685,7 @@ def planes_check(tag : string; tr : Model; s : Session) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         metal_decode_flush()
         let c = tr.config
-        let mq = mirror_qsa_planes(s.uid)
+        let mq = kv_region_qsa_planes(s.uid)
         if (!mq.on) {
             print("PLANES {tag}: the slice holds no indexer planes\n")
             return
@@ -841,10 +841,6 @@ def run_gen(cfg : Args) : int {   // nolint:STYLE038 - the walks' arms, forms an
                 for (n, prompt in lengths, prompts) {
                     let tag = "form={form} qsa={arm} len={n}"
                     var inscope c0 <- census_now()
-                    var regrows0 = 0l
-                    static_if (typeinfo builtin_module_exists(das_metal)) {
-                        regrows0 = metal_mirror_regrows()
-                    }
                     var s = make_run_state(tr.config, cfg.kv, cfg.kv)
                     var w <- form == "plain" ? walk_plain(tr, s, prompt, steps) : walk_spec(tr, s, prompt, steps)
                     if (form == "plain") {
@@ -856,9 +852,6 @@ def run_gen(cfg : Args) : int {   // nolint:STYLE038 - the walks' arms, forms an
                     print("TEXT {tag}: {one_line(decode(tr.tok, w.ids))}\n")
                     planes_check(tag, tr, s)
                     census_say(c0)
-                    static_if (typeinfo builtin_module_exists(das_metal)) {
-                        print("REGROW {tag}: {metal_mirror_regrows() - regrows0} slices rebuilt from the host\n")
-                    }
                     delete s
                     if (form == "plain") {
                         plain[n] <- w

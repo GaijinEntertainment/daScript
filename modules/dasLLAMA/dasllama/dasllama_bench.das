@@ -108,7 +108,7 @@ def public bench_warm_sanity(t : Model; s : Session) : tuple<ok : bool; detail :
 //! row's writes inside the cache, so a caller never asks it for fewer rows than its `plen`.
 def public bench_session(var t : Model; plen, ngen : int64; kdt, vdt : KVDtype) : Session {
     t.config.seq_len = min(t.config.seq_len, plen + ngen)
-    return <- make_run_state(t.config, kdt, vdt)
+    return <- make_run_state(t.config, kv_codec_for(t.config, kdt), kv_codec_for(t.config, vdt), !t.metal_blob)   //! the codec as every constructor serves it (`automatic` names one); a Metal-image model's rows live on the device
 }
 
 //! the pp row's untimed warmup: one full-size prefill, as llama-bench does before timing

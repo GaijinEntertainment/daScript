@@ -2348,22 +2348,6 @@ var g_moe_gpu_dn_flush = @@moe_gpu_noop_dn_flush
 var g_moe_gpu_dn_invalidate = @@moe_gpu_noop_dn_invalidate
 var g_moe_gpu_dn_release = @@moe_gpu_noop_dn_release
 
-//! How many sessions' recurrent state a driver keeps device-resident at once: a scheduler names
-//! its stream count before the first prefill, so no stream's state evicts under the batch it rides
-typedef MoeGpuDnRoomFn = function<(n : int64) : void>
-[unused_argument(n)]
-def private moe_gpu_noop_dn_room(n : int64) {}
-var g_moe_gpu_dn_room = @@moe_gpu_noop_dn_room
-
-def gpu_dn_room_(n : int64) {
-    invoke(g_moe_gpu_dn_room, n)
-}
-
-//! Tier registration of the room seam (beside set_moe_gpu_dn_state_hooks).
-def public set_moe_gpu_dn_room_hook(room : MoeGpuDnRoomFn) {
-    g_moe_gpu_dn_room = room
-}
-
 //! A serving context stated ahead of its sessions: `sessions` of them, each `rows` of K/V. A driver whose device K/V
 //! grows with a session sizes it once for that instead
 typedef GpuKvFixedRoomFn = function<(sessions : int64; rows : int64) : void>
@@ -2379,6 +2363,16 @@ def gpu_kv_fixed_room_(sessions : int64; rows : int64) {
 def public set_gpu_kv_fixed_room_hook(room : GpuKvFixedRoomFn) {
     g_gpu_kv_fixed_room = room
 }
+
+var private g_gpu_kv_regions_asked = 1l
+
+//! The K/V regions asked of the GPU home (`set_gpu_resident_regions`): the sessions that hold their K/V on the device at once
+def public gpu_kv_regions_ask(n : int64) {
+    g_gpu_kv_regions_asked = max(n, 1l)
+}
+
+//! the regions asked, one where no program asked
+def public gpu_kv_regions_asked : int64 => g_gpu_kv_regions_asked
 
 //! How many rows of context the armed driver holds a session's K/V for, given the bytes a row takes
 //! over every layer's two planes; a driver with no bound answers the largest count

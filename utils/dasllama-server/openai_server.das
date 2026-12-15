@@ -619,6 +619,9 @@ def slot_wants_device_kv(s : ModelSlot) : bool => empty(slot_device_kv_why(s))
 
 //! why slot `s`'s streams cannot all live on the card, "" where every stream is device-home; read with the slot's marks installed
 def slot_device_kv_why(s : ModelSlot) : string {
+    if (slot_flavor(s) == "metal") {   //! a Metal slot's streams hold a region each, media turns and recurrent state with them
+        return ""
+    }
     if (s.backend_effective != "gpu:resident") {
         return "the whole-model driver is not armed for it ({empty(s.resident_decline) ? "no reason recorded" : s.resident_decline})"
     }
@@ -632,10 +635,11 @@ def slot_device_kv_why(s : ModelSlot) : string {
 }
 
 def private sync_slot_device_kv(var s : ModelSlot; holds_gpu : bool) {
-    let want = holds_gpu && slot_wants_device_kv(s)   // a slot the tier is not armed for keeps host-cached sessions until it holds the card again
+    let want = (holds_gpu || slot_flavor(s) == "metal") && slot_wants_device_kv(s)   // a slot the tier is not armed for keeps host-cached sessions until it holds the card again; a Metal slot always holds its device
     let was = s.sched.device_kv
     if (set_device_kv(s.sched, want) != was) {
-        let kind = want ? "device-home sessions: every stream's K/V stays on the GPU, {gpu_device_session_ctx()} positions each" : "host-cached sessions"
+        let kind = (!want ? "host-cached sessions" : (slot_flavor(s) == "metal" ? "device-home sessions: a finished stream parks its rows for the next turn"
+            : "device-home sessions: every stream's K/V stays on the GPU, {gpu_device_session_ctx()} positions each"))
         to_log(LOG_INFO, "dasllama-server: {s.name} admits {kind}\n")
     }
 }
@@ -1483,7 +1487,7 @@ def private ibench_step() {
     if (g_ibench_phase == IBENCH_PHASE_BIND) {
         let device = slot_flavor(g_slots[si]) == "metal" ? "metal" : g_slots[si].backend_effective   // the tier's word speaks only of Vulkan and reads `cpu` under Metal
         ibench_log("in-process: pp{BENCH_PP_TOKENS}/tg{BENCH_TG_TOKENS} x {IBENCH_REPS} reps on {g_slots[si].name} ({device}, kv {g_slots[si].opts.kv_dtype}, {g_ibench_threads} lanes), llama-bench shape - the text, audio and speech routes hold until it finishes")
-        let device_home = slot_wants_device_kv(g_slots[si])
+        let device_home = device != "metal" && slot_wants_device_kv(g_slots[si])   // a Metal slot's rows run in a region whatever the session's kind: its bench takes the slot's own codec and streams
         let served_ctx = g_slots[si].model.config.seq_len   //! read before the flat rows' session narrows it
         if (!device_home) {   // a device-home run takes its region's context, which the slot's seq_len already is: nothing to put back
             g_ibench_full_seq = served_ctx
@@ -8424,7 +8428,7 @@ def clamp_ctx_to_device_room(var m : Model; name : string; kdt : KVDtype) {
     return if (!m.metal_blob)
     let room = device_kv_max_rows(m, kdt, kdt)
     if (room < m.config.seq_len) {
-        to_log(LOG_WARNING, "dasllama-server: {name} ctx {m.config.seq_len} -> {room}: the device KV mirror holds that many rows of this model under DASLLAMA_METAL_KV_MIRROR_MB (hard max 4096 MB)\n")
+        to_log(LOG_WARNING, "dasllama-server: {name} ctx {m.config.seq_len} -> {room}: the device's largest buffer holds that many rows of this model's K/V\n")
         m.config.seq_len = room
     }
 }
@@ -8650,7 +8654,9 @@ def init_server(port : int; max_streams : int64 = 4l; max_queue : int64 = 32l; c
     compose_hardware_line()
     var names <- [for (s in g_slots); s.is_default && length(g_slots) > 1 ? "{s.name}*" : s.name]
     let kv_name = kv_dtype == KVDtype.automatic ? "auto" : "{kv_dtype}"
-    let kv_mode = page_rows > 0l ? "{kv_name} paged P={page_rows}" : "{kv_name} flat"
+    let on_device = !empty(g_slots) && g_slots[g_active].sched.device_kv
+    let paged = page_rows > 0l && (empty(g_slots) || g_slots[g_active].sched.paged)
+    let kv_mode = on_device ? "{kv_name} device regions" : paged ? "{kv_name} paged P={page_rows}" : "{kv_name} flat"
     let chunk_note = empty(g_slots) ? "none" : "{g_slots[g_active].sched.chunk_tokens}, {g_slots[g_active].sched.idle_chunk_tokens} idle"
     to_log(LOG_INFO, "dasllama-server listening on http://127.0.0.1:{port}/v1  (models: {join(names, ", ")}; streams: {max_streams}, prefill chunk: {chunk_note}, kv: {kv_mode})\n")
     delete names

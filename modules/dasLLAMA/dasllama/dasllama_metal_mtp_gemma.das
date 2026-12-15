@@ -30,7 +30,7 @@ struct GemmaStreamIn {
 
 //! The attached gemma-4 assistant drafter on the GPU: the q8 weights uploaded once, persistent
 //! activation buffers, and a stream slot's chain inputs. The drafter has no K/V of its own - its
-//! four Q-only layers read the TARGET's K/V mirror at the two capture layers.
+//! four Q-only layers read the TARGET's K/V region at the two capture layers.
 struct GemmaDrafterGpu {
     ready : bool
     bblob : MetalBuffer?
@@ -270,7 +270,7 @@ def private gemma_rope_rows(t : Model; var g : GemmaDrafterGpu; si, anchor : int
     sl.rope_pos = anchor
 }
 
-//! the round's K/V codecs: the decode's every mirror codec on both sides alike (the attention stamps read each; tq4's query rotates
+//! the round's K/V codecs: the decode's every region codec on both sides alike (the attention stamps read each; tq4's query rotates
 //! into the stored rows' basis and its output rotates back)
 def private gemma_kv_ok(s : Session) : bool {
     let k = s.kv_dtype_k
@@ -278,7 +278,7 @@ def private gemma_kv_ok(s : Session) : bool {
 }
 
 [arch(at="../ARCHITECTURE_GPU_MTP_ASSISTANT.md#assistant-drafter-step")]
-def private encode_gemma_layer(t : Model; s : Session; enc : MetalComputeEncoder?; var g : GemmaDrafterGpu; si, l, cnt : int64; mr : KVMirror) {
+def private encode_gemma_layer(t : Model; s : Session; enc : MetalComputeEncoder?; var g : GemmaDrafterGpu; si, l, cnt : int64; mr : KvRegion) {
     let c = t.config
     let dr & = g_gemma_drafter
     let dim = dr.dim
@@ -304,7 +304,7 @@ def private encode_gemma_layer(t : Model; s : Session; enc : MetalComputeEncoder
             var rka = gk_rope_kv_args(qd, 0l, hs, qd / 2l, qd / 2l, c.rope_neox, false, hs)
             enc_rope_store(enc, true, g.bq, 0ul, g_arena, g_arena, 0ul, 0ul, bcos, bsin, 0ul, g_one, rka, qd / 2l)
         }
-        let lb = uint64(mirror_lbase(t, kdt, mr.cap_rows, kvl))
+        let lb = uint64(kv_region_lbase(t, kdt, mr.cap_rows, kvl))
         let lkoff = mr.koff + lb
         let lvoff = mr.voff + lb
         let kstride = uint(kdt == KVDtype.f16 || kdt == KVDtype.f32 ? layer_kv_dim(c, kvl) : layer_kv_dim(c, kvl) / 32l)
@@ -319,7 +319,7 @@ def private encode_gemma_layer(t : Model; s : Session; enc : MetalComputeEncoder
                 g.bpart_bytes = need
             }
             var pka = SqAttnPartArgs(cnt = uint(cnt), kstride = kstride, nheads = uint(dr.n_heads), kv_mul = kv_mul, hs = uint(hs),
-                scale = 1.0, nchunks = uint(nchunks), softcap = 0.0, window = window, ring = uint(mirror_ring(t, kvl)))
+                scale = 1.0, nchunks = uint(nchunks), softcap = 0.0, window = window, ring = uint(kv_region_ring(t, kvl)))
             enc_attn_part(enc, kdt, g_arena, g_arena, lkoff, lvoff, g.bq, g.bpart, pka, dr.n_heads * nchunks, hs)
             let chlo = window > 0u && cnt > int64(window) ? uint((cnt - int64(window)) / ATTN_CHUNK_ROWS) : 0u
             var cka = SqAttnCombArgs(nch = uint(nchunks), nheads = uint(dr.n_heads), hs = uint(hs), chlo = chlo, window = window, hass = 0u)
@@ -389,7 +389,7 @@ def public gemma_drafter_last_logits(var dst : array<float>) {
 }
 
 [arch(at="../ARCHITECTURE_GPU_MTP_ASSISTANT.md#assistant-drafter-step")]
-def private encode_gemma_draft(t : Model; s : Session; enc : MetalComputeEncoder?; var g : GemmaDrafterGpu; si, anchor : int64; mr : KVMirror) {
+def private encode_gemma_draft(t : Model; s : Session; enc : MetalComputeEncoder?; var g : GemmaDrafterGpu; si, anchor : int64; mr : KvRegion) {
     let dr & = g_gemma_drafter
     let dim = dr.dim
     enc_gemv(enc, g.bblob, uint64(dr.pre_proj_off), g.bx, g.bxin, g.u_cat, g.u_dim, dim)
@@ -409,7 +409,7 @@ def private encode_gemma_draft(t : Model; s : Session; enc : MetalComputeEncoder
 [arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-round-one-join")]
 def private encode_gemma_chain(t : Model; s : Session; var g : GemmaDrafterGpu; enc : MetalComputeEncoder?; si, row0, seed : int64; h : array<float>; anchor, k : int64) {
     let dr & = g_gemma_drafter
-    let mr = g_mirrors[s.uid]
+    let mr = g_kv_regions[s.uid]
     if (long_length(g.slots) <= si) {
         gemma_slot(g, dr, si)
     }
@@ -529,10 +529,10 @@ def private gemma_plain_step(t : Model; var s : Session; tok, pos : int64) {
 }
 
 //! a stream that cannot speculate this round: no Metal blob or device, no carried hidden at its position, a round past the
-//! context, a K/V codec the round does not serve, or a mirror short of the position or of the round's rows
+//! context, a K/V codec the round does not serve, or a region short of the position or of the round's rows
 def private gemma_round_cold(t : Model; s : Session; pos, k : int64) : bool {
     return (g_dev == null || !t.metal_blob || mtp_round_cold_host(t, s, pos, k, g_gemma_drafter.tdim) || !gemma_kv_ok(s)
-        || mtp_mirror_short(s, pos, k))
+        || mtp_region_short(s, pos, k))
 }
 
 var private @scratch g_gw : MtpRoundGather   //! the tick's warm streams, a verify group each

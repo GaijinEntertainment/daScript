@@ -3233,7 +3233,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `caps` - What `model` honestly supports at the chat layer (see LlmCaps) — e.g.
 - `create_batch_workspace` - Create the caller-owned scratch that `eval_batch` steps through — one per concurrent batch, reused across calls (buffers grow to the largest batch seen).
 - `create_kv_pool` - Create a caller-owned PAGED KV pool over `model`'s cache geometry: sessions over it allocate pages of `page_rows` positions on demand instead of the full `seq_len` slab, so many sessions share one elastic pool; keep it alive as long as sessions live.
-- `create_session` - Create a fresh session (KV cache + scratch) sized to `model.config.seq_len` — one model, many independent conversations.
+- `create_session` - Create a fresh session (KV cache + scratch; a Metal-image model's K/V is a device region, `set_gpu_resident_regions`) sized to `model.config.seq_len`.
 - `default_kv_dtype` - The codec `KVDtype.automatic` names on this machine - what a session, a pool, a chat and the GPU mirror take where none is asked: `f16`, or `q8_0` where the CPU converts half floats in software (WebAssembly, x86 without F16C), where an `f16` cache pays a convert on every read.
 - `detach_block_drafter` - Detach the process's block drafter, if one is attached; plain decode serves.
 - `detach_mtp_drafter` - Detach `model`'s assistant drafter, if one is attached; its rounds stop and plain decode serves.
@@ -3286,7 +3286,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `gpu_device_kv_pool_armed` - Whether a paged scheduler keeps its device-home streams' openings in its prefix cache too (`DASLLAMA_DEVICE_POOL`, on unless set to 0).
 - `gpu_device_kv_pool_moves` - The rows `gpu_device_kv_export` brought down and `gpu_device_kv_import` took up since the process started, with the wall each direction took, and the wall `gpu_device_kv_snapshot` spent on states.
 - `gpu_device_kv_snapshot` - The recurrent state a live device-home `session` held at `at` (where it stands, or a kept checkpoint) copied off its region into `into` (moved in), the region left as it stands - a session the driver does not hold flushes as `dn_snapshot_take` does; `pos` -1 where no state stands at `at`.
-- `gpu_device_kv_victim_claims` - The claims whose regions the next `n` fresh device-home sessions bind - the least recently used regions no live session holds - and so lose.
+- `gpu_device_kv_victim_claims` - The claims whose regions the next `n` fresh device-home sessions bind - the least recently used regions no live session holds - and so lose, on the home that serves `model`'s device-home sessions.
 - `gpu_resident_mtp_device_home` - Whether `model`'s self-speculation (MTP/NextN) serves device-home sessions: the draft head, its verify and a rejected round's rollback all run on the device, so a speculating scheduler may keep its streams' caches there.
 
 ### Tokenizer
@@ -3421,6 +3421,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 ### Operations: serving from the device
 
 - `create_device_session` - Create a DEVICE-HOME session: its K/V cache lives only in the armed GPU driver's region - no host cache, nothing over the bus per token.
+- `create_pool_carrier` - A paged session over `pool` that holds no K/V of its own: the page table a prefix cache's rows are moved through - `gpu_device_kv_export` writes its pages, `gpu_device_kv_import` reads them.
 - `device_kv_max_rows` - The rows of context the armed GPU driver holds a session's K/V for under these codecs - the model's own context where no driver bounds it.
 - `gpu_cpu_passes` - Calls the armed GPU path did not serve since the model armed (each failed by name), one row per reason that fired: its name, the same in words a status page prints, the count.
 - `gpu_ctx_pins` - The in-process context pins as set (`set_gpu_ctx_max`, `set_gpu_ctx_strict`), apart from the environment's knobs: a fixture reads them before it pins and puts them back after its load.
@@ -3433,10 +3434,9 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `gpu_device_session_ctx` - The positions one device-home session holds - the armed driver's per-region context.
 - `gpu_device_session_dtype` - The K/V codec a device-home session must carry: the armed driver's.
 - `gpu_device_sessions` - How many DEVICE-HOME sessions (`create_device_session`) the installed model serves at once: the armed driver's region count, 0 when the model is not served whole from the device.
-- `gpu_dn_room` - Tell the GPU driver how many sessions' recurrent state it keeps device-resident at once: a scheduler names its stream count before the first prefill, so no stream's deltanet state evicts under the batched step it rides.
 - `gpu_host_layers_pin` - The host-layers pin as set (`set_gpu_host_layers`), or -1 where none is - what a caller reads before it pins and hands back to `set_gpu_host_layers` after.
 - `gpu_kv_dtype_pin` - The in-process ask as `set_gpu_kv_dtype` left it: `pinned` false where no caller asked and `DASLLAMA_GPU_KV` decides.
-- `gpu_kv_fixed_room` - State a serving context ahead of its sessions - `sessions` of them, each `rows` of K/V - so a driver whose device K/V grows with a session (the Metal mirror) sizes it once; rooms add up (the widest rows, every session), a negative `sessions` withdraws one stated before (a scheduler's delete does), and a driver with fixed regions ignores it.
+- `gpu_kv_fixed_room` - State a serving context ahead of its sessions - `sessions` of them, each `rows` of K/V - so the Metal home cuts its K/V arena for them: a Metal session's K/V is a region of its own.
 - `gpu_resident_decline` - Why the whole-model GPU driver does not serve the model loaded last: its decline reason (with the remedy where one exists), or why it was never attempted.
 - `gpu_resident_experts_host` - Whether the whole-model driver serving the model loaded last sums some routed layers' experts on the host (a hyper-connection MoE, a plain MoE the card does not hold whole, or one whose host-layers ask - `set_gpu_host_layers`, `DASLLAMA_GPU_HOST_LAYERS` - moved them): the form whose speculative round pays at the NextN depth alone (`mtp_auto_arms`).
 - `reset_gpu_kv_dtype` - Lift the in-process ask `set_gpu_kv_dtype` made: `DASLLAMA_GPU_KV` decides the next load's mirror codec again.
@@ -3445,7 +3445,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `set_gpu_host_layers` - Serve at least `n` routed layers' experts on the host - the first in layer order - on the whole-model GPU driver of a plain MoE loaded next, whatever the card holds (DASLLAMA_GPU_HOST_LAYERS in the environment): the host-layers form reached on any card.
 - `set_gpu_kv_dtype` - Ask the whole-model GPU driver to hold its K/V mirror in codec `dt` for the models loaded next - the codec of their sessions (`gpu_device_session_dtype` reads what armed; `q8_0` is about half the `f16` mirror's bytes, `tq4` a quarter; `f32` reads as `f16`).
 - `set_gpu_resident_block_rounds` - Tell the whole-model GPU driver the models loaded next take a block drafter (`attach_block_drafter`): a model with its own NextN head then verifies the drafter's whole round on the device, for more device scratch - without the ask its round stops at the head's depth.
-- `set_gpu_resident_regions` - Ask the whole-model GPU driver for `n` K/V regions on the models loaded next, so `n` sessions keep their K/V on the device at once - a server's stream count.
+- `set_gpu_resident_regions` - Ask the GPU home for `n` K/V regions, so `n` sessions keep their K/V on the device at once - a server's stream count.
 - `set_gpu_resident_speculation` - Tell the whole-model GPU driver what speculates on the models loaded next, so its memory plan holds that and no more: the block drafter file `drafter` where one is named (`attach_block_drafter` after the load) - the round's widest verify rows, and the drafter's own planes and context ring set aside on the card - else the model's own NextN head (`nextn`) at its depth, else nothing, which prepares no verify rows.
 - `set_ngram_table` - Name where a hyper-connection model's n-gram table sits for a GPU home's gather, ahead of the model's load: `host` (the host gathers each row and sends it, on every GPU home), `card` (the table's bytes on the card, which hashes and gathers), `pinned` (on the CUDA home page-locked host memory the card reads; on the Vulkan home `card`) or `auto` (the card where the table fits with room to spare, else on the CUDA home pinned and on the Vulkan home the host's gather).
 - `set_qsa_indexer` - Name whether a GPU home with a choice serves a model's QSA indexer, ahead of the model's load: `off` (its attention layers attend to every key) or `on` (an indexer layer's keys ride the device and its rows attend over the blocks the indexer picks).
@@ -6482,6 +6482,17 @@ The JSON module implements JSON parsing and serialization. It provides `read_jso
 
 - `JsValue` - Single JSON element.
 - `Token` - JSON input stream token.
+- `MaybeError`
+- `PlainEnd`
+- `MaybeToken`
+- `LexResult`
+- `ValueResult`
+- `MemberResult`
+- `MaybeMember`
+- `NextMember`
+- `NextElement`
+- `SeparatorResult`
+- `StepResult`
 
 ### Structures
 
@@ -6505,6 +6516,7 @@ The JSON module implements JSON parsing and serialization. It provides `read_jso
 ### Memory management
 
 - `delete_json` - Free a JsonValue tree.
+- `finalize` - frees the tree under `jv` from a heap stack, without recursion
 - `json_null_sentinel` - Shared, per-context `null` JsonValue returned by `operator ?[]` / `?.` when a key/index is absent — so missing-key navigation allocates nothing (a fresh `JVNull()` per miss was a steady GC-pressure source).
 - `update` - Set object field `key` to `jsv`, first freeing (via `delete_json`) whatever JsonValue was stored at `key`.
 

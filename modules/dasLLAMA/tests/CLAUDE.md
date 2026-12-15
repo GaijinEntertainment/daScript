@@ -283,16 +283,15 @@ failed assert still FAILS the test (dastest: `failed` beats `skipped`), so filte
 never mask a red.
 
 Arm names - decode parity: `arm1-basic arm2-hybrid arm3-step arm4-paged arm5-rewind
-arm6-churn arm6b-capfit arm6c-capfit-refuse arm7-q8kv arm7b-tq4kv arm7c-nv4kv arm9-reload arm10-kq arm11-depth arm12-dim
+arm6-churn arm6b-regions arm6c-region-taken arm7-q8kv arm7b-tq4kv arm7c-nv4kv arm9-reload arm10-kq arm11-depth arm12-dim
 arm13-conc arm14-poison arm15-spec-hint arm16-sel-ask` (arm16 = twelve single-row steps sampled at temp 0.5, top-k off and
 top-p 0.9 under a presence penalty, the decode chain pinned off, its own `[test]` block: every landed step - at least eight,
 the single row's landing slot alternating between them - holds its denominator within 1e-3 of the host's at temp 0.5, the
 host's at temp 1 outside that bar as the control, and every recent id's landed raw logit the row's; arm14 = the shared-region collision gate: a foreign GPU
-prefill must not degrade a later forced-feed decode - Qwen2.5-0.5B, its own `[test]` block; arm6b = two streams whose K/V passes a 1 MiB idle mirror cap many times
-over still take the batched GPU step, token for token with the CPU control, the cap put back as found, and with the device up the room `device_kv_max_rows`
-answers is the model's own context; arm6c = the device's largest buffer stood in for at 1 MiB by the probe seam
-(`set_metal_mirror_device_max_probe_`): the batched step declines by name, the refusal said once and cleared by the
-mirrors' reset, the streams still the CPU control's off the declined step; arm15 =
+prefill must not degrade a later forced-feed decode - Qwen2.5-0.5B, its own `[test]` block; arm6 = three sessions in turn, each holding a region while it lives (`metal_kv_holds_`) and giving it back at its delete; arm6b = two live streams hold a region each
+and take the batched GPU step, token for token with the CPU control, and with the device up the room `device_kv_max_rows`
+answers is the model's own context; arm6c = with one region asked a second session takes the first one's region: the
+first one's next step panics, its rows gone, and the second steps on; arm15 =
 a decode sampled at temp > 0 rides the single-row driver's sampled chain where the landing serves its
 sampler - the device's draw the host's, token for token the chain-off stream - a penalized sampled
 decode stands the chain down, and a greedy one rides it; arm11 = the 2030-token depth cell, which also holds the single row's attention form by
@@ -359,7 +358,7 @@ step earlier 49% away. `mtp-far-<tag>` = a stream whose slice lies apart
 from two standing streams' in the mirror arena, wherever the free list places it: its window feeds the mirror and its six
 rounds draft, each round's next token a near stream's plain step's (the control: its slice starts past the arena's first,
 so a route entry of zero would read another slice's rows), both streams' picks decoded in the log; a window with the mirror
-knob off (`set_metal_prefill_mirror(false)`, put back) feeds no mirror and the plain stream drafts none (the counters'
+knob off (`set_metal_prefill_region(false)`, put back) feeds no mirror and the plain stream drafts none (the counters'
 control). `mtp-draftrows-<tag>` = the draft's row cut (`DASLLAMA_METAL_DRAFT_ROWS`, the
 home's own 98304 rows where unset; the cell sets it through `set_metal_draft_rows_` and puts back what
 `get_metal_draft_rows_` read): a draft step under a cut of 4096 rows lands the draft's logits with the cut off (0) on the
@@ -428,9 +427,7 @@ at B=2/B=4 on identical real-text tokens plus one CPU reference row (the batch r
 the support matrix's batch cell only proves ENGAGE); `mtp-vff-<tag>` takes both tag families;
 `mtp-vff1-<tag>` = one row through the batch driver (the encoder alone, no row mixing);
 `mtp-vff5-<tag>` = five rows through the batch driver; `mtp-vff9-<tag>` = nine rows, the deepest
-verify the round can ask for (MTP_MAX_ROWS); `mtp-vffc-<tag>` = the nine rows again under a 64 MB
-idle mirror cap, the drivers shut down first so the arena comes back sized by the rows' own demand -
-the rows share one slice, and the step must serve;
+verify the round can ask for (MTP_MAX_ROWS);
 `mtp-dff8-<tag>` = distinct sessions at B=5 and B=8. `mtp-count-<tag>` on a verify tag attaches the `mtp-*` assistant sidecar beside a
 gemma-4 target first (skips when none) and runs the counting free-run at depth 1, 2, 4; the
 diagnostic arms `mtp-count-cpu` (drafts through the CPU oracle), `mtp-count-trace` (drafts vs
@@ -673,7 +670,7 @@ then a 20-row window on the tensor twins over the gather panel, then with the pa
 simdgroup base form - each leg's last-row logits within the carrier's bar of the CPU chain's largest, the base kernel's
 census count rising on the base leg alone, the control a window whose last token differs landing outside the bar; segs = the segmented
 window: two sessions' chunks as ONE window against the same chunks as two windows on one blob twin - Llama-3.2-1B at
-Q8_0, Q4_K_M and IQ4_XS, the three formats the window's GEMM ladder serves apart - on the mirror-fed form and the
+Q8_0, Q4_K_M and IQ4_XS, the three formats the window's GEMM ladder serves apart - on the region-fed form and the
 panel form: the continuations' last-row logits within the mirror arm's bar, eight greedy steps off each session token
 for token and every one of them a device decode (`metal_decode_stats().decodes`), then both openings as one window
 from position zero the same way; every segmented window counted by `metal_prefill_segment_windows` and as one device
@@ -710,28 +707,23 @@ counter by two on the route and on the tiles leg, the same windows with the knee
 beside them and the counter unmoved, the control a window whose last token differs landing outside the bar,
 the arms' argmax pieces decoded in the log; a window the device declines skips loudly;
 mirror-codec = a q8_0, tq4, nvfp4 and f32 session's two windows (300 and 20 rows, Llama-3.2-1B Q8) feeding the mirror through
-the codec's store stamp - both windows counted on `metal_prefill_mirror_panel_served`, the q8_0 / tq4 / nvfp4 store stamps counted,
+the codec's store stamp - both windows counted on `metal_prefill_region_panel_served`, the q8_0 / tq4 / nvfp4 store stamps counted,
 a block codec's continuation taking its cached rows off the mirror on the device, a row a layer
-(`metal_prefill_dev_cached_rows`), and none off the host cache (`metal_prefill_host_gathered_rows`), an f32 session's the
-host cache's, a decoy session's window run between each leg's two so the continuation's pooled panels hold another
+(`metal_prefill_dev_cached_rows`), and none decoded on the host (`metal_prefill_host_gathered_rows`), an f32 session's
+decoded off the region on the host, a decoy session's window run between each leg's two so the continuation's pooled panels hold another
 prompt's rows, and two block-codec sessions' tails as one window behind a decoy pair's - both segments' cached rows off
 the device, each session's eight greedy steps its own two windows' -,
-the twelve decode steps after them uploading no row (`metal_mirror_uploaded_rows`) and every one a device decode, greedy
-token for token the CPU chain on the same codec; the mirror knob off the control (no window fed, the continuation's cached rows the
-host cache's and none the device's, every prompt row uploaded by the first step, the same tokens); mirror-cap = a slice past the mirror cap serving: under a 64 MiB cap an f32 session of
-1100-odd rows (a 128 MiB slice) prefills and steps on the device token for token the CPU chain, its slice resident past
-the cap, then at the default cap Llama-3.2-3B Q8_0 at f16 over a counting prompt of 43000-odd rows (its K/V past
+the twelve decode steps after them every one a device decode, greedy
+token for token the CPU chain on the same codec; mirror-cap = Llama-3.2-3B Q8_0 at f16 over a counting prompt of 43000-odd rows (its K/V past
 4096 MiB, asserted) in 1024-row calls under the `attn_dev` crown - every call a device prefill, six device steps, the
-mirror past 4096 MiB and the continuation counting on;
-mirror = the mirror-fed window
+continuation counting on;
+mirror = the region-fed window
 against the f32 panels on one blob twin under the pair's pinned crown - a 300-row window and a
 20-row continuation, the last row's logits within 0.4% of the largest and the census naming each
 form's kernels; the same windows with the score slab's reach probed down to 256 rows land the whole
 windows' logits to the bit on both forms, the 300-row window's first piece on the 128-row stamp (the whole
 window takes none - the control) and the pieced window one token off outside the bar; the decode step after
-them uploads no row on the mirror-fed form and every row on the panels form; a paged taker adopts a released donor's mirror for the whole pages a prefix cache
-hands it and uploads the copied partial page's rows alone, to the bit of the same run with adoption off, and a reused group id under a
-new stamp adopts nothing; attn-dev = the device attention pair
+them lands within the bar across the two forms, and the panel form under no `attn_dev` crown stores both windows' rows in the region; attn-dev = the device attention pair
 against the staged trio on one blob twin under the pair's pinned crown - a 300-row window on the
 32-row stamps, then a 384-row continuation on the 128-row ones, the last row's logits within
 0.4% of the largest, the continuation started one token later as the control, the same next
@@ -779,9 +771,12 @@ the same cell closes every ENGAGE row of a head-96 carrier (`fam-phi3`), its cen
 fam-gemma3 (gemma-3-1b) and fam-gemma4e (E2B) carry the Metal ring row (`ring_cells`, `_metal_matrix_cells.das`): a counting prompt past the window
 prefilled in 256-row windows and 24 greedy steps on the blob twin with the ring pinned on, then off, token for token, every
 window and step on the device, the ringed layout holding rings that wrap under the prompt and the flat one none, and the
-ringed mirror feeding every window the flat one feeds (`metal_prefill_mirror_served`); then the same walk on q8_0
-sessions, whose windows are panel-fed - a ringed layer's cached rows the host cache's and a flat layer's off the mirror on
-the device, a row a layer a continuation, the ring pinned off every layer's off the device, the two walks token for token;
+ringed mirror feeding every window the flat one feeds (`metal_prefill_region_served`); then the same walk on q8_0
+sessions, whose windows are panel-fed - a ringed layer's cached rows the rows its ring holds, decoded on the host off the
+region, and a flat layer's off the region on the device, a row a layer a continuation, the ring pinned off every layer's off the device, the two walks token for token; then the ringed region
+through the page pool (`ring_pool_leg`): with one region asked, the counting prompt's conversation - longer than the ring -
+goes down into the pool when a second conversation takes its region and its next turn comes back up, each turn the mode-off
+scheduler's tokens, which moves no row;
 `fam-gemma4e-release` (E2B Q8_0) is the release row (`test_gpu_resident_gemma4_e2b_release`, `test_gpu_resident_gemma4_e2b.das`): three load-serve-delete cycles of the blob twin,
 each closed at both drivers' shutdown, every cycle's four steps served on the device, the process footprint once the
 device's deferred frees land (`metal_footprint_settled`) at the second and third close within 512 MB of the first and the
@@ -830,11 +825,16 @@ key, 64 rows from the prompt's end, whose rows all attend over their picks, and 
 flash over the panel's twins -, a decoy session's window between them: the continuation one device prefill taking its cached
 rows off the mirror on the device, a row a layer that owns rows, at the first and third cuts and bringing none at the second,
 none off the host cache at any, its last row within 0.0001 of the same windows' with the
-cached-rows seat off (`set_metal_prefill_cached_dev`: the host cache's rows, the draft head's layer among them, under the
-same mirror feed; reads 0) and the mirror knob off outside that bar (the control), each leg's last row the same tokens'
-pick as one window within the cell's bar and the decoy's last row outside it; two tq4 streams past the dense rows in one
+cached-rows seat off (`set_metal_prefill_cached_dev`: the rows the host reads off the region, the draft head's layer among
+them; reads 0), each leg's last row the same tokens'
+pick as one window within the cell's bar and the decoy's last row outside it (the control); two tq4 streams past the dense rows in one
 batched step, each row its single-row step's pick and within the bar of it, the batched step and the tq4 pick-list stamp
-counted; then `mtp_deep_codec_metal`, the depth-2 counting walk behind the same prompt on tq4 - speculative == plain
+counted; then `qsa-pool` (`qsa_pool_metal`, tq4 here and nvfp4 on Qwen4-35B-A3B), the same prompt through the page pool with
+one region asked: a session's rows and raw keys go down into a pool's pages, a decoy session's window leaves other keys in
+the region (their hash the control), and a fresh session takes the pages up with its raw and pooled key planes hashing as the
+first session's (`metal_kv_qsa_sums_`), every position's keys counted both ways (`metal_kv_pool_rows_`); then a scheduler's
+conversation whose region a second one takes comes back up out of the pool past the dense rows, each turn the mode-off
+scheduler's tokens, which moves no row; then `mtp_deep_codec_metal`, the depth-2 counting walk behind the same prompt on tq4 - speculative == plain
 token for token with drafts accepted, the rounds' rows on the tq4 pick-list stamp; `test_metal_qwen4_35b_kv_codecs` runs the
 walks on all four codecs and the legs on nvfp4 on Qwen4-35B-A3B's served image, where an unnamed codec resolves to nvfp4). The E2B Q4_0 file has its own row, `fam-gemma4e-q40`; `--arm fam-gemma4e` selects it with the others.
 
@@ -1090,7 +1090,13 @@ obligation is `REVIEW_KERNEL_CELLS.md`'s. The misc file's vision stem gates run 
 homes stamp against `_kernel_oracles.das` and the engine's own walks: `pos_add_gate` (the 2-axis
 position add on a non-square grid, bit-exact in the CPU's order), `q3v_stem_gate` (the merge-walk
 gather over `q3v_reorder_src` at a width off the 64-thread group) and `patch_im2col_gate` (the
-patch columns under the pixel map, the padded stride). The misc file also
+patch columns under the pixel map, the padded stride). Its `copy_bytes_gate` holds the byte copy (`MetalCopyBytes`) at
+offsets and a count off the 4-byte grid: the bytes land where asked, the bytes around them keep the fill, and the source read one
+byte early is another run (the control). The decode file's `qsa_key_pool_gate` holds the pool-only key stamp
+(`MetalQsaKeyPool`) over two whole blocks and over two blocks and a part of a third: each whole block the mean of its raw keys
+normed and roped, the part and the raw plane untouched, the same blocks over the first slot's keys the control; its
+`qsa_rows_move_gate` holds the raw keys' move between a plane and a page's rows (`MetalQsaRowsMove`) down and up over three
+slots and up over one: the keys land where asked and nothing around them moves, the move one position on the control. The misc file also
 carries `test_lens_tgmem_gate` - not a CPU-oracle unit: it spawns two `daslang -compile-only`
 child builds (up to 120 s each) proving the lens refuses a `[metal_dispatch]` class with
 `@workgroup` members and no `tgmem=`, twin fixture as the must-compile control; its siblings
@@ -1189,9 +1195,7 @@ keeps it), `test_metal_moe_kq_twin_pick` (the K-quant MoE twins' pick: a crowned
 shape, an uncrowned box at or under the knee's mean rows an expert and never past it, the knob
 answering what it replaced), `test_metal_region_cat_keys` (the concatenated weight regions key on
 every piece: two concats over one first piece and two different second pieces each hold their own
-bytes, a repeat of either is its cached buffer, two cached regions counted) and
-`test_metal_ring_slack_reload` (a model swap returns the mirror rings' slack to its floor and stales
-the steps encoded over the old layout; a swap with the slack at its floor moves no epoch), and the prefill file's `test_moe_padded_bound` (the bucket panel's
+bytes, a repeat of either is its cached buffer, two cached regions counted), and the prefill file's `test_moe_padded_bound` (the bucket panel's
 row bound against the rail's own padded prefix over seeded routings, reached exactly where every
 routed expert is distinct, a bound for one row fewer sitting under the rail's pad as the control), `test_pf_bf16_tile_pick`
 (the window's pre-step projection takes the bf16 tile at a dim of whole 32-element chunks and layers x ple of whole 64-row
@@ -2405,11 +2409,12 @@ on a GPU is the wider of the 2048 floor and the driver's prompt window (`idle_ch
 `metal_form(image = true, ctx = HC_METAL_CTX, mtp_head = FN_HEAD)`; family `qwen4exp`, arm `fam-qwen4exp`, large tier, a
 das_metal build): on the served Qwen3.8-Flash-Next UD-IQ4_XS image with its split head (speculation off, the Metal prefill
 and decode overrides selected) `hc_capture_stops_legs` runs
-the one-window and window-ending-on-96 legs of `capture_stops_leg` (`_scheduler_cells.das`) on 60 numbers (240 tokens); the n-gram side input captured at 96 holds the
-last tokens bit for bit and the conv history within a hundredth of its largest magnitude (reads 5e-3 on a magnitude of 12:
-the Metal window's tiles and scan groups round a 240-row window apart from a 96-row one) of the window ending there, the
-stop at 48's history outside the bar the control (reads 3.5); the
-recurrent state's distance is logged (0.24 against the control's 2.0).
+`capture_stops_leg` (`_scheduler_cells.das`) in device mode on 60 numbers (240 tokens), with the first stop at 48 and then
+at 32 - a device-home stream's window ends at a stop alone, so the two legs reach the stop at 96 by different windows:
+every stop ends a window, the two shared openings go to the prefix cache when the turn parks, and a prompt
+sharing each interior stop's opening attaches there and continues as a fresh prefill does; the n-gram side input the region
+keeps at 96 holds the last tokens bit for bit and the conv history within a hundredth of its largest magnitude across the
+two legs, the stop at 48's history outside the bar the control; the recurrent state's distance is logged.
 `_scheduler_cells.das` - the scheduler's model cells, each on a loaded model and its own schedulers and sessions. On
 SmolLM2-135M's q8 CPU form (`test_gpu_resident_smollm2`, `test_gpu_resident_llama.das`), whose load drops its device
 state, so the bit-exact claims hold on one lane under `DASLLAMA_GPU=1` too (the tier's device prefill, resident batch
@@ -3672,19 +3677,41 @@ solo streams' sums, the solo rounds accept more than half their drafts; and its 
 (`batched_row_mtp_joint_staggered`): the same three streams with the LAST one on a prompt past
 200 tokens across three 64-row chunk boundaries, each round's chunk count and attention form its own
 stream's, and the paged cell (`paged_mtp`): one speculative stream of 150 reply
-tokens on a scheduler of 64-row pages - the server's session kind - emits token for token what a
-flat session emits, drafts accepted on both sides, the stream's rows asserted to span three pages
-so rounds cross page boundaries, and a Metal-served model's `chunk_defaults` read as
+tokens on a scheduler asked for 64-row pages keeps no page pool (`Scheduler.paged` off: a Metal-image model's K/V lives on
+the device) and emits token for token what the flat scheduler's emits, drafts accepted on both sides, and a Metal-served model's `chunk_defaults` read as
 `GPU_IDLE_CHUNK_TOKENS` idle and `DEFAULT_CHUNK_TOKENS` chunk; the Llama carrier also
 runs the pre-encode cell: four greedy streams through the scheduler with the batched driver's
 pre-encoded step off (the reference, its taken count pinned at zero) and on (the taken count at
 sixteen or more; the shipped default reads off), token for token per stream, then the rail's
 retire under a parked step and the drivers' shutdown against the Metal live-object count, and the per-row tick cell
 (`per_row_tick_sampled`): two sampled streams (temp 0.8, top-k 40) through twelve two-row ticks the batched driver
-declines (the probe seam `set_metal_mirror_device_max_probe_` at one and a half sessions' mirrors), every tick a per-row step
+declines (the probe seam `set_metal_batch_decline_`), every tick a per-row step
 by `batch_step_census` and every row's selection landed, each stream token for token what it emits sampling right after its
 own forward - the landing is one a process, so each row's lands into its own logits before the next row's forward - with
-the device's own bound (no per-row tick) and the landing off (no selection) as the controls, and the landing
+the probe off (no per-row tick) and the landing off (no selection) as the controls, the stated-regions cell
+(`kv_regions_stated_cell`): a one-stream and a two-stream scheduler state three K/V regions between them
+(`metal_kv_sessions_asked`), the two-stream one in device mode - its two prompts prefill in one segmented window
+(`metal_prefill_segment_windows`) - their three live streams hold a region each and emit the mode-off stream's four tokens
+of a counting prompt, and each scheduler's delete withdraws its streams, the device-home cells - `device_park_adopt`: a finished Metal session parks its rows
+under a negative claim that outlives it, a fresh session adopts them and lands, after its tail alone, the logits of one
+session over the opening and the tail bit for bit, a claim handing over no more rows than it holds and spent by its
+adoption; `device_pin_and_claim_loss`: with one region asked a parked claim dies when a session takes its region, and an
+outsider's first step panics against a pinned session's region, whose holder steps on; `device_arena_grows`: with one region
+asked and held, a second asked grows the arena once (`metal_kv_arena_grows_`) - on the Qwen3.5-0.8B carrier the recurrent
+state pool with it (`metal_dn_pool_grows_`) - and the holder's tail lands one session's logits bit for bit;
+`deltanet_pool_one_shape` (Qwen3.5-0.8B): a session whose recurrent state is another shape's panics while a live device-home
+session holds its state in the pool, and the holder steps on; `device_mode_next_turn`: a
+device-mode scheduler's second turn adopts the rows its first turn parked (`Scheduler.cached_tokens`) and emits the
+mode-off scheduler's tokens, where nothing is cached; `device_pool_turns` (also on the Qwen3.5-0.8B carrier): with one region
+asked, a second conversation takes the first one's region after its rows went down into the pool (`metal_kv_pool_rows_`),
+and the first one's next turn comes back up out of the pool with its opening cached, each turn the mode-off scheduler's
+tokens, which moves no row - on the Qwen3.5-0.8B-MTP carrier through a speculating scheduler too (`device_pool_turns_mtp`),
+where the turn that came back still has drafts accepted, half the mode-off scheduler's count or more; `device_context_file` (also on Qwen3.5-0.8B): a device-mode scheduler's turn saved to a context
+file, restored by another scheduler whose next turn starts from it, the tokens those of the scheduler that kept the rows
+and of one that restored nothing and caches nothing, a save outside device mode refused by name; `device_media_turns`: a
+media turn whose rows are its span's own embedding rows emits what the prompt emits as tokens alone, the next turn adopts
+the parked rows across the span, and a turn with other media at the same place shares exactly the text ahead of it, each
+turn the mode-off scheduler's tokens -, and the landing
 release cell (`landing_release`): two greedy streams held by value in an array through
 `eval_batch_` - a step over both, a second after the array moved them, the first deleted and erased, three steps
 of the second alone - with every step built at its call (the reference), with the pre-encode rail on (the
@@ -3695,45 +3722,14 @@ deltanet carrier also runs the greedy chain cell (`deltanet_greedy_chain`): 24 s
 chain off and forced on, fed the greedy pick and then fed off the pick every third step - the chain's hits counted
 on both feeds and its misses on the off-pick one, every step a device decode, the tokens and every step's logits
 bit for bit the plain run's (a mispredicted chained step that wrote the live recurrent state would part them), the
-released-sessions cell (`deltanet_released_sessions`): sessions one more than twice the mirror cap
-(`dn_mirrors_cap`) each stepped alone and deleted - its state held while it lives and gone from the mirrors and the
-stash after (`dn_mirror_holds`) - then as many live sessions stepping in turn, every step a device decode, the stashes
-rebuilding the evicted mirrors, each session's tokens its own alone, and the
-paged cell (`paged_deltanet`): one and two greedy
-streams of 40 prompt and 40 reply tokens on a scheduler of 64-row pages - the server's session
-kind, each stream's rows past one page - emit token for token what flat sessions emit (one code
-path over one set of bytes: the mirror gathers the pool's rows verbatim), each side's Metal
-decode steps counted on their own with a one-token reply as the floor's control, both streams
-decoded in the log (a recurrent layer owns no K/V rows, so its pool blob is empty and the
-mirror's walk reads no base for it); the MTP carrier also runs the prefix checkpoint cells
-(`ARCHITECTURE_ENGINE_SERVING.md#prefix-recurrent-checkpoints`): `prefix_checkpoint` - three
-prompts on one shared opening (asserted past two 64-row pages and off a page boundary) through one speculative scheduler: the first two attach nothing,
-the second's prefill leaves the checkpoint at the opening inside its window, the third attaches it, and the
-second and third reply token for token as on a scheduler with no cache whose chunk is the opening
-(the cached run's own cuts), the two replies differing, then a marked request on a scheduler whose
-chunk is three quarters of the opening with the idle quantum off: the first tick prefills the whole
-opening: the first tick's window is the chunk alone and leaves no checkpoint, the second carries the opening's stop inside
-it and leaves the checkpoint captured at the stop's row, the run ending on two (the opening's and the finished turn's);
-`prefix_checkpoint_hinted` - a
-request marked with its stable opening (`PendingReq.stable_at`) leaves the checkpoint at once, the
-second prompt attaches it; a marked first request leaves two checkpoints (its opening and its
-finished turn), an unmarked one its prompt's end and its finished turn, and the attached reply is token for
-token the uncached reply at the same cut;
-`prefix_checkpoint_logits` - the verbs direct: a session attached at a checkpoint off a
-page boundary lands the donor's logits bit for bit after the same tail (the carry's position
-restored, the partial page its own copy), a checkpoint with its recurrent state zeroed lands
-logits 5% of the largest or more away, every page back in the pool - the reply to a strongly
-prompted tail survives a lost state, which is why this cell holds the logits;
-`prefix_checkpoint_capture_logits` - a checkpoint captured inside one window: a request marked at a stop past two
-pages and off a page boundary, its whole prompt one prefill call (`prefill_evals` 1, one checkpoint standing after that
-window), then a fresh session attached at the capture and fed the tail lands within 0.2% of the largest logit of an uncached
-session prefilled over the opening and then the tail (the capture stands inside a window of the whole prompt, the reference's
-state at the end of a window of the opening alone, so the scans and GEMM tiles round apart: reads 0.055%, the prompt as one
-window 0.049% off the reference), the capture with its recurrent state zeroed landing finite logits 5% of the largest or more
-away (reads 17.5%);
-`prefix_checkpoint_next_turn` - a finished turn's checkpoint: the prompt plus its 40
-counted tokens attach for the next turn, which continues the count token for token against an
-uncached 80-token stream. The cells run where their hosts do (the
+state-slots cell (`deltanet_state_slots`, three regions asked): three sessions each stepped alone and deleted - its state
+held while it lives and gone after (`dn_slot_holds`), the pool cut a slot a region (`dn_pool_slots`) - then three live
+sessions stepping in turn, every step a device decode, each session's tokens its own alone; the device-home cells
+(`deltanet_device_checkpoints`: a parked claim adopted at a kept checkpoint - the state off the checkpoint row, two device
+copies counted by `dn_ckpt_copies` - and where it was parked, no copy, each adopter's tail the logits of one session over
+the opening and the tail bit for bit, an adopt at a row with no state refused as the control;
+`deltanet_device_mode_turns`: three turns through a device-mode scheduler - the second adopts the parked state, the third
+the system opening's checkpoint - each turn's tokens the mode-off scheduler's, which caches nothing). The cells run where their hosts do (the
 stocked suite); a carrier's Metal form is one skipped cell on a build without das_metal, and the block skips off the JIT or
 without the carrier. The row's refusal contract - a timed step that ran its rows one at a time refuses by
 name and reads 0 - lives in `test_batch_decode.das` on the SmolLM2 fixture with the rope table
@@ -5397,9 +5393,7 @@ the installed room seam (`set_gpu_kv_room_hook`, put back) over the model's K/V 
 planes of every layer that keeps rows of its own (a `kv_src` layer owns none), f32 halving the f16
 count, no codec named reading the automatic one - f16 where the target converts halves, q8_0 where it serves float rows
 (`with_rows_f32`, `_model_tier.das`) - never past the model's context, and no seam bounding nothing but the context; on a Metal
-box the installed seam itself - the device's largest buffer over the row's bytes: the idle mirror cap
-(`set_metal_decode_mirror_cap_mb`, put back) bounds no room, so 64 and 128 MiB read the same rows, past the 65536
-that 128 MiB of 2048-byte rows would hold.
+box the installed seam itself - the device's largest buffer over the row's bytes, past 65536 rows of 2048 bytes.
 `test_pp_rows_capacity` (stories15M, skips without it): the bench rows' contracts on a
 real model - the pp rows' capacity refusal (a warmup or a timed rep on a session sized under its
 prompt panics before it writes; a session that fits runs the row).

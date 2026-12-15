@@ -146,7 +146,7 @@ def private room_of_a_megabyte(row_bytes : int64) : int64 => 1000000l / row_byte
 
 //! The rows a device holds a session's K/V for: the installed room seam over the model's K/V bytes a row, both planes of every
 //! layer that keeps rows of its own, never past the model's context; no seam bounds nothing.
-[test(description = "`device_kv_max_rows` divides the installed room seam by K/V bytes a row over the layers owning rows (488 f16, 244 f32 in a megabyte), reads the automatic codec as f16 where the target converts halves and q8_0 where it serves float rows, caps at the model context, and on Metal ignores the idle mirror cap")]
+[test(description = "`device_kv_max_rows` divides the installed room seam by K/V bytes a row over the layers owning rows (488 f16, 244 f32 in a megabyte), reads the automatic codec as f16 where the target converts halves and q8_0 where it serves float rows, and caps at the model context")]
 def test_facade_device_kv_rows(t : T?) {
     var m = Model()
     m.config.n_layers = 3l
@@ -171,16 +171,10 @@ def test_facade_device_kv_rows(t : T?) {
     m.config.seq_len = 1000l
     t |> success(device_kv_max_rows(m, KVDtype.f16, KVDtype.f16) <= 1000l, "the installed seam bounds a model by its own context at most")
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        //! the Metal seam itself: the device's largest buffer over the row's bytes - the idle cap bounds no room, so 64 MiB and
-        //! 128 MiB read the same rows, past what 128 MiB of 2048-byte rows would hold
-        let prev_cap = get_metal_decode_mirror_cap_mb()
+        //! the Metal seam itself: the device's largest buffer over the row's bytes
         m.config.seq_len = 1000000l
-        set_metal_decode_mirror_cap_mb(64)
-        let rows64 = device_kv_max_rows(m, KVDtype.f16, KVDtype.f16)
-        set_metal_decode_mirror_cap_mb(128)
-        t |> equal(device_kv_max_rows(m, KVDtype.f16, KVDtype.f16), rows64, "the idle cap bounds no room: 64 and 128 MiB read the same rows")
-        t |> success(rows64 > 65536l, "the room is the device's largest buffer over 2048-byte rows (unbounded before a device is up), past 65536 ({rows64})")
-        set_metal_decode_mirror_cap_mb(prev_cap)
+        let rows = device_kv_max_rows(m, KVDtype.f16, KVDtype.f16)
+        t |> success(rows > 65536l, "the room is the device's largest buffer over 2048-byte rows (unbounded before a device is up), past 65536 ({rows})")
     }
     delete m
 }

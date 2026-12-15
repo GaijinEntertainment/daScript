@@ -57,7 +57,7 @@ kernel's batched arm clamps a row's chunk count to the dispatched plane besides,
 than the plane reads a prefix rather than its neighbours' partials. A buffer sized for the first
 row's count is short by one chunk per (row, head) whenever the rows straddle a 64-row boundary,
 and the chunked attention then writes past its end into the pool's neighbour - a corruption that
-surfaces rounds later, on whatever the heap put there. Each group's layer bases inside its mirror
+surfaces rounds later, on whatever the heap put there. Each group's layer bases inside its region
 slice follow that group's own cap (`group_routes`): a deeper stream's slice is taller than group
 0's, and a base computed from another group's cap addresses the wrong layer.
 
@@ -68,8 +68,8 @@ caller arrives with the tokens.** A batched step's landing state is a `BatchLand
 buffers, the command buffers, the rows' sessions, positions and slice offsets, and the poke
 handles) in one of two slots: the pending step's and the pre-encoded step's, never the same slot.
 After a step commits, `batch_pre_encode_next` builds the step at every row's position plus one into
-the free slot with every command buffer ended and none committed, and only while each row's mirror
-slice is on `mirror_prepare`'s fast path (the slice holds the position, the codec matches, the
+the free slot with every command buffer ended and none committed, and only while each row's region
+slice is on `kv_region_prepare_row`'s fast path (the slice holds the position, the codec matches, the
 watermark covers it) - a grow, an eviction or an upload would touch arena slices the in-flight
 step is writing; the watermark must sit exactly at the row's position, since below it a prepare
 uploads and above it a rewind re-uploads from row 0. The next call matches the pre-encoded step
@@ -80,10 +80,10 @@ was encoded - pokes the token-dependent inputs the caller's CPU pre-step produce
 embeds, their rope rows, the E-series' per-layer side rows - commits the command buffers in order
 and lands the step like a freshly built one; a step that does not match is retired unrun. The
 same-slab verify, a hyper-connection model's rows and a knockout run stay on the build-at-call path.
-A recurrent row's mirror moves with the K/V watermark at commit (`mark_rows_committed`), so the
+A recurrent row's slot moves with the K/V watermark at commit (`mark_rows_committed`), so the
 pre-encoded step's group table names each row's state where it will stand
 (`ARCHITECTURE_GPU_MTP.md#dn-group-stages`); the match also holds the pool's generation and every
-row's live state base, and a failed step drops its rows' mirrors, whose state is then neither live
+row's live state base, and a failed step drops its rows' regions, whose state is then neither live
 nor re-derivable. The single-row driver, the speculative round's draft and verify
 steps, a knob setter that changes what a step encodes, a dispatch failure's CPU rerun and
 `metal_decode_flush` all retire the pre-encoded step: each advances the rows past the positions it
@@ -101,10 +101,10 @@ pointers (`batch_take_pre`): the match is by uid, and a session the caller's arr
 new address. A step in flight has no such call, so the pipelined rail's caller keeps its sessions
 in place until the step lands. The watermark marks read the uids alone.
 
-**The mirror watermark moves at commit, not at landing.** `batch_mark_committed` marks every
-row's mirror at its position plus one the moment the step's command buffers are committed. The
-queue is in order, so the step writes each row before any later-committed work reads the mirror,
-and the next step's `mirror_prepare` therefore finds the position covered and stays on its fast
+**The region watermark moves at commit, not at landing.** `batch_mark_committed` marks every
+row's region at its position plus one the moment the step's command buffers are committed. The
+queue is in order, so the step writes each row before any later-committed work reads the region,
+and the next step's `kv_region_prepare_row` therefore finds the position covered and stays on its fast
 path. A watermark moved only when the step lands would put every pre-encode behind a re-upload of
 rows from a CPU cache the landing has not written back yet - the one thing the fast path exists
 to avoid.
@@ -124,7 +124,7 @@ expert args, rope plus store, attention, the recurrent layer, the fused gate+up 
 panels. Three stamps exist - `SingleLayerEnc` (one row), `VerifyLayerEnc` (the MTP verify's k+1 rows
 over one slab) and `BatchLayerEnc` (the batch step's B rows). `SINGLE` is the template's one
 `@template_constant`: the single row alone serves the fused QKV form, the QK-norm prepass skip on an
-f16 mirror, the fused pre-norm, PLE and the shared expert's single-row GEMV over its own `bh12s`
+f16 region, the fused pre-norm, PLE and the shared expert's single-row GEMV over its own `bh12s`
 panel - a rows driver at one row keeps the rows forms, since only the single-row step acquires that
 panel. What differs between row shapes is how a weight site
 dispatches and which kernel family serves a phase, never the phase order, so the order cannot drift
@@ -153,8 +153,8 @@ move no time on Flash-Next: its step is body-bound (the kernels summed alone run
 not link-bound as the 35B's chain was. The n-gram side input runs before layer `ple_layer`'s attention mixer
 (`ple_side_step`): the key and value GEMVs read the heads in `StepRes.bple_emb` - gathered on the device off the step's contexts (`ARCHITECTURE_GPU_MTP_ROUND.md#ngram-device-gather`),
 or by the arch's CPU pre-stack hook and poked -, the per-stream gate writes the gated rows and the ring's slot, the
-dilated conv adds its row. The conv history ring sits once in the session's `DnMirror` past every
-region (`dn_mirror_prepare`'s `ple_off`), synced from the CPU prefix with the state and conv
+dilated conv adds its row. The conv history ring sits once in the session's `DnSlot` past every
+region (`dn_slot_prepare`'s `ple_off`), synced from the CPU prefix with the state and conv
 planes; the ring is exactly the conv window, so slot `pos` aliases the oldest tap of `pos - 1`. The
 single row writes its slot before its conv reads (the aliased tap belongs to a conv already run);
 the verify's rows take the prefill's panel form (`direct = 1`: the gate lands every row's conv input
@@ -280,10 +280,10 @@ and alpha at their byte offsets in the slot (`DnStages.cv_off`, `qkv_off`, `b_of
 `@off` binds) - so a layer replays as the history advance and the scan alone, with no copy back into the stage planes
 (`DASLLAMA_METAL_REPLAY_TAPE`; 0 copies). A state kept a verify row instead would select the accepted row's state with no replay,
 but it writes k copies of every recurrent layer's state a verify - more bytes than the replay's scans read and write - and holds k
-mirror-pool slots besides, so the round replays. The replay's command buffer is committed with no host wait
+region-pool slots besides, so the round replays. The replay's command buffer is committed with no host wait
 (`DASLLAMA_METAL_REPLAY_UNWAITED`): the next pass and verify queue behind it on the device while the host encodes them, and the spent
 parked step stays parked - its tape is what the replay reads, so its buffers must not return to the pool - until the next seat, plain
-step, quiesce or shutdown unparks it, which waits the replay first; a host read or write of a mirror slot runs that quiesce. An
+step, quiesce or shutdown unparks it, which waits the replay first; a host read or write of a region slot runs that quiesce. An
 n-gram model's rollback waits its replay, since the ring's restore follows it on the host, unless the restore rides the replay's
 buffer (`ARCHITECTURE_GPU_MTP_ROUND.md#commit-one`).
 
@@ -295,4 +295,4 @@ the NEOX pairs `(j, j + rot/2)` of the head's first `rot` dims and passes `[rot,
 unchanged - still adding the bias there - which is the CPU leaf `rope_scaled_neox_tab_part`'s rule,
 and a partial carrier takes the pair form whatever `neox` says. The cos/sin table row is `rot / 2`
 wide on a partial carrier and `hs / 2` otherwise, so a batched kernel strides its per-row table by
-that width. The f16, q8_0, tq4 and nvfp4 mirrors take the same arm.
+that width. The f16, q8_0, tq4 and nvfp4 regions take the same arm.

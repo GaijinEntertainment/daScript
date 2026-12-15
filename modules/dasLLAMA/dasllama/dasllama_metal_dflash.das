@@ -1355,10 +1355,10 @@ def public metal_dflash_joint_rounds() : tuple<rounds : int64; streams_max : int
 def private df_joint_serves(t : Model) : bool
     => g_dev != null && t.metal_blob
 
-//! a stream the joint round cannot carry at `pos`: no mirror, a round past the context, or a mirror short of the position or
+//! a stream the joint round cannot carry at `pos`: no region, a round past the context, or a region short of the position or
 //! of the round's rows
 def private df_round_cold(t : Model; s : Session; pos, k : int64) : bool =>
-    pos + k + 1l > t.config.seq_len || mtp_mirror_short(s, pos, k)
+    pos + k + 1l > t.config.seq_len || mtp_region_short(s, pos, k)
 
 def private df_plain_step(t : Model; var s : Session; tok, pos : int64) {
     forward(t, s, tok, pos)
@@ -2477,7 +2477,7 @@ def private df_trace_split(gs, ge, ks, ke : double; land_wait_us : int) {
     let gap = g_df_trace_prev_end > 0.0lf ? (gs - g_df_trace_prev_end) * ms : -1.0lf
     let cgap = g_df_trace_prev_end > 0.0lf ? (ks - g_df_trace_prev_end) * ms : -1.0lf
     g_df_trace_prev_end = v.gpu_end
-    print("  held round host: pass submit {double(g_df_held_submit_us) / ms} ms, to seat {double(v.to_seat_us) / ms}, seat prep {double(v.prep_us) / ms} (retire {double(v.retire_us) / ms}, recurrent mirror {double(v.dn_us) / ms}), verify encode {double(v.enc_us) / ms}, verify wait {double(v.wait_us) / ms}, verify land {double(v.land_us) / ms}, pass wait at land {double(land_wait_us) / ms} | GPU: last verify to pass {gap} ms (pass drv {(ke - ks) * ms}, queue {(gs - ke) * ms}, last verify to pass commit {cgap}), pass {(ge - gs) * ms} ms, idle to verify {(v.gpu_start - ge) * ms} ms, verify drv {(v.kernel_end - v.kernel_start) * ms} ms, verify queue {(v.gpu_start - v.kernel_end) * ms} ms, verify {(v.gpu_end - v.gpu_start) * ms} ms\n")
+    print("  held round host: pass submit {double(g_df_held_submit_us) / ms} ms, to seat {double(v.to_seat_us) / ms}, seat prep {double(v.prep_us) / ms} (retire {double(v.retire_us) / ms}, recurrent slot {double(v.dn_us) / ms}), verify encode {double(v.enc_us) / ms}, verify wait {double(v.wait_us) / ms}, verify land {double(v.land_us) / ms}, pass wait at land {double(land_wait_us) / ms} | GPU: last verify to pass {gap} ms (pass drv {(ke - ks) * ms}, queue {(gs - ke) * ms}, last verify to pass commit {cgap}), pass {(ge - gs) * ms} ms, idle to verify {(v.gpu_start - ge) * ms} ms, verify drv {(v.kernel_end - v.kernel_start) * ms} ms, verify queue {(v.gpu_start - v.kernel_end) * ms} ms, verify {(v.gpu_end - v.gpu_start) * ms} ms\n")
 }
 
 //! the held pass's device times, for the round's split: its GPU window, its driver window, the host's wait for it

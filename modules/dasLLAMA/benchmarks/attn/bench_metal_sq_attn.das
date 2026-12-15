@@ -18,7 +18,7 @@ require strings
 
 // Single-query decode attention microbench — the emission arc's P1c detector and the one
 // genuinely NEW piece of GPU math (prefill's attention kernels are batch-tiled and read f32
-// pre-codec K/V; decode reads the f16 KV mirror one query at a time). Shape: one threadgroup
+// pre-codec K/V; decode reads the f16 KV region one query at a time). Shape: one threadgroup
 // per (stream, head), 128 threads; pass 1 scores the whole context into a threadgroup slab
 // (depth <= 2048 fits 8KB), pass 2 softmax (simd butterfly + cross-simdgroup reduce), pass 3
 // per-lane V column accumulate. GQA: head h reads kv head h/kv_mul.
@@ -30,7 +30,7 @@ require strings
 //   bin/daslang -jit dastest/dastest.das -- --bench --test modules/dasLLAMA/benchmarks/attn/bench_metal_sq_attn.das
 
 class MetalSqAttnLab {
-    @ssbo @binding = 0 kc : array<float16>  // [rows x kv_dim] K, f16 (the mirror contract)
+    @ssbo @binding = 0 kc : array<float16>  // [rows x kv_dim] K, f16 (the region contract)
     @ssbo @binding = 1 vc : array<float16>  // [rows x kv_dim] V, f16
     @ssbo @binding = 2 q : array<float>     // [B x qd] roped queries (qd = nheads * head_size)
     @ssbo @binding = 3 yo : array<float>    // [B x qd] attention out
@@ -774,7 +774,7 @@ class MetalSqAttnCombLabP {
 def private at_f(a : array<float16>; i : int64) : float => float(a[i])
 def private at_f(a : array<float>; i : int64) : float => a[i]
 
-// generic over the K/V element type (f16 mirror or a dequantized-f32 codec oracle)
+// generic over the K/V element type (f16 region or a dequantized-f32 codec oracle)
 def private cpu_sq_attn(kc, vc; q : array<float>; nb, cnt, nheads, head_size, kv_dim, kv_mul : int64;
                         scale : float) : array<float> {
     var yo : array<float>
@@ -978,7 +978,7 @@ def private run_attn_b2_sidebyside(b) {
         // the tgmem-resident accumulator loop amortizes; the knob is for re-sweeps
         let nsgsd = min(nch32, int64(g_env_bench.lab_attn_nsgs))
         var nsgsdbuf = upload_u32(dev, uint(nsgsd))
-        // rt row: (kbase, vbase, capacity, cnt) — flat single-layer mirror at base 0
+        // rt row: (kbase, vbase, capacity, cnt) — flat single-layer region at base 0
         var rte <- [0u, 0u, uint(depth), uint(depth), 0u, 0u, uint(depth), uint(depth)]
         var rtbuf = upload_array(dev, rte, nb * 16l)
         var yref <- cpu_sq_attn(kc, vc, q, nb, depth, nheads, head_size, kv_dim, kv_mul, scale)

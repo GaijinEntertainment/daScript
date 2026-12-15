@@ -29,6 +29,7 @@ def private ring_shell(window : int64) : Model {
     t.config.dim = 64l
     t.config.sliding_window = window
     t.config.swa_pattern = 2l
+    t.config.seq_len = 8192l   // past a Metal ring's window and slack: the sliding layers ring
     t.kv_row_prefix <- [0l, 64l, 128l, 192l]
     return <- t
 }
@@ -50,11 +51,11 @@ def private ring_cases {
         static_if (typeinfo builtin_module_exists(das_metal)) {
             mark("metal_ring_twice")
             set_gpu_kv_ring(1)
-            mirror_rings(sliding)
-            mirror_rings(sliding)
+            kv_region_rings(sliding)
+            kv_region_rings(sliding)
             mark("metal_ring_flat")
             set_gpu_kv_ring(0)
-            mirror_rings(sliding)
+            kv_region_rings(sliding)
         }
     }
     delete flat

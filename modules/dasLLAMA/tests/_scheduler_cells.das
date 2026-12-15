@@ -1779,7 +1779,7 @@ def counting_prompt(m : Model; numbers : int) : array<int64> {
 
 //! the kind each checkpoint stands as after the window, by its token count: the head and the system opening are shared
 //! openings; the stable stop (the request's own opening, `ckpt_at_tail`), the message end and the finished turn are tails
-def private check_capture_kinds(t : T?; sch : Scheduler; stops : array<int64>; tag : string) {
+def private check_capture_kinds(t : T?; sch : Scheduler; stops : array<int64>; tag : string; held : int) {
     var seen = 0
     for (ps in sch.prefix.states) {
         let n = long_length(ps.tokens)
@@ -1789,7 +1789,22 @@ def private check_capture_kinds(t : T?; sch : Scheduler; stops : array<int64>; t
         t |> success(ps.kind == want, "{tag}: {what} stands as {want == PrefixStateKind.opening ? "an opening" : "a tail"} (reads {ps.kind == PrefixStateKind.opening ? "opening" : "tail"})")
         seen += at >= 0 ? 1 : 0
     }
-    t |> equal(seen, length(stops), "{tag}: every stop stands as a checkpoint")
+    t |> equal(seen, held, "{tag}: {held} of the stops stand as checkpoints")
+}
+
+//! the windows a prompt of `np` rows takes in calls of `chunk` rows where every stop ends one
+def private stop_windows(np, chunk : int64; stops : array<int64>) : int64 {
+    var n = 0l
+    var pos = 0l
+    while (pos < np) {
+        var hi = min(pos + chunk, np)
+        for (at in stops) {
+            hi = at > pos && at < hi ? at : hi
+        }
+        pos = hi
+        n++
+    }
+    return n
 }
 
 //! the recurrent state, conv history and n-gram side input a leg's checkpoint at stop `at` holds, copied out of the prefix cache
@@ -1815,9 +1830,14 @@ def private stop_state(sch : Scheduler; at : int64) : StopState {
 //! an uncached scheduler's, and a prompt sharing each interior stop's opening attaches that checkpoint whole and continues as an
 //! uncached one-window prefill does. Answers the states the first two stops' checkpoints hold.
 //! With `cut` the first window must end at that row - the stop past the rows a region keeps - the rest riding the windows after it.
-def capture_stops_leg(t : T?; m : Model; prompt, stops : array<int64>; chunk : int64; tag : string; cut : int64 = 0l) : array<StopState> {
+//! With `device` the scheduler runs in device mode on a home that keeps a region for itself: every stop ends a window, the
+//! two shared openings go to the prefix cache when the turn parks, and the tails stay the region's until a prompt takes it.
+def capture_stops_leg(t : T?; m : Model; prompt, stops : array<int64>; chunk : int64; tag : string; cut : int64 = 0l; device : bool = false) : array<StopState> {
     let np = long_length(prompt)
     var sch <- create_scheduler(m, 1l, 4l, chunk, 16l, [idle_chunk_tokens = 0l])
+    if (device) {
+        t |> success(set_device_kv(sch, true), "{tag}: an idle scheduler takes device mode")
+    }
     var none : array<int64>
     var req <- make_req(1l, prompt, SamplingParams(), 6l, none)
     req.system_head_at = stops[0]
@@ -1833,10 +1853,14 @@ def capture_stops_leg(t : T?; m : Model; prompt, stops : array<int64>; chunk : i
         t |> equal(sch.prefill_tokens - rows0, cut, "{tag}: the first window ends at row {cut}, the stop past the rows a region keeps")
     }
     drain(m, sch, events)
-    let windows = cut > 0l ? 1l + (np - cut + chunk - 1l) / chunk : (np + chunk - 1l) / chunk
-    t |> equal(sch.prefill_evals - evals0, windows, "{tag}: the prompt prefilled in {windows} window(s) of {chunk} rows")
-    t |> equal(long_length(sch.prefix.states), 5l, "{tag}: four stops captured and the finished turn kept ({length(sch.prefix.states)} checkpoints)")
-    check_capture_kinds(t, sch, stops, tag)
+    let windows = device ? stop_windows(np, chunk, stops) : cut > 0l ? 1l + (np - cut + chunk - 1l) / chunk : (np + chunk - 1l) / chunk
+    t |> equal(sch.prefill_evals - evals0, windows, "{tag}: the prompt prefilled in {windows} window(s) of {chunk} rows{device ? ", every stop ending one" : ""}")
+    if (device) {
+        t |> equal(long_length(sch.prefix.states), 2l, "{tag}: the two shared openings went to the prefix cache at the park ({length(sch.prefix.states)} checkpoints)")
+    } else {
+        t |> equal(long_length(sch.prefix.states), 5l, "{tag}: four stops captured and the finished turn kept ({length(sch.prefix.states)} checkpoints)")
+    }
+    check_capture_kinds(t, sch, stops, tag, device ? 2 : length(stops))
     var held <- [stop_state(sch, stops[0]), stop_state(sch, stops[1])]
     var first <- toks_of(events, 1l)
     var want1 <- plain_reply(m, prompt, 6l, 101l, 1024l)
@@ -2070,25 +2094,6 @@ def test_scheduler_paged_sampled(t : T?; m : Model) {
 }
 
 // ===== media splice: soft-token rows prefill between two token spans =====
-
-// Build a media request whose ROWS are the prompt's own embedding rows for [lo, hi): the tokens
-// outside the span stay ids, so the stream must reproduce the all-token reference exactly. Any
-// splice bug — wrong position, a head chunk running past media_at, rows evaled twice or never —
-// changes the KV and diverges.
-def private media_req(m : Model; id : int64; prompt : array<int64>; lo, hi : int64;
-                      non_causal : bool; params : SamplingParams; max_new : int64;
-                      grid : int2 = int2(0)) : PendingReq {
-    let np = long_length(prompt)
-    var r <- PendingReq(id = id, params = params, max_new = max_new,
-                        media_at = lo, n_media = hi - lo, media_non_causal = non_causal,
-                        media_grid = grid)
-    r.prompt <- [for (k in range64(np)); prompt[k]; where k < lo || k >= hi]
-    var mid <- [for (k in range64(lo, hi)); prompt[k]]
-    r.media_embd |> resize((hi - lo) * m.config.dim)
-    embed_text_rows(m, mid, r.media_embd, 0l)
-    delete mid
-    return <- r
-}
 
 // The whole prompt as embedding rows — `generate_embd`'s non-causal-span form is the reference
 // the scheduler's non-causal media arm must reproduce (chat.das's image turn runs on it).

@@ -13,7 +13,7 @@ require dastest/testing_boost public
 require dasllama/dasllama   // nolint:STYLE029,LINT019 - the public facade
 require dasllama/dasllama_math   // get_dispatch_gpu_served - the spin window witness
 require ?das_metal dasllama/dasllama_metal_prefill   // the prefill's knobs and stats
-require ?das_metal dasllama/dasllama_metal_decode   // the decode's stats and its mirror cap
+require ?das_metal dasllama/dasllama_metal_decode   // the decode's stats and its region cap
 require ?das_metal dasllama/dasllama_metal_common   // g_dev and the residency set
 require ?das_metal das_metal   // metal_new_residency_set, metal_release
 require dasllama/dasllama_env   // nolint:STYLE030,LINT019 - g_env_metal, das_metal halves
@@ -49,7 +49,7 @@ let PREFILL_QWEN3_30B_7L_Q3KXL_CTX = 512l
 let PREFILL_QWEN3_30B_7L_IQ2XXS_CTX = 512l
 
 let private HYBRID_CTX = 512l    //! a cell whose session the CPU form decodes
-let private MIRROR_CTX = 2048l   //! the mirror cells: a 128 MiB f32 slice
+let private REGION_CTX = 2048l   //! the region cells: a 128 MiB f32 slice
 let private WINDOW_CTX = 512l    //! the short-window and scratch cells
 let private LASTROW_CTX = 256l   //! the 48-row and 24-row windows
 
@@ -58,7 +58,7 @@ let private ATTN_DEV_COUNT_TO = 260   //! past 684 llama-3 BPE tokens
 let private ATTN_DEV_W1 = 300   //! pads to 320 query rows: off the 128-row stamps
 let private ATTN_DEV_W2 = 384   //! a whole number of 128-row tiles
 let private ATTN_DEV_BAR = 0.004   //! of the row's largest logit
-let private MIRROR_STEP_W = 20   //! the mirror arm's short window
+let private REGION_STEP_W = 20   //! the region arm's short window
 let private CODEC_FEED_STEPS = 12   //! the greedy steps after a codec session's windows
 let private LONG_COUNT_TO = 11000   //! f16 K/V past 4096 MiB on Llama-3.2-3B
 let private LONG_WINDOW = 1024l   //! the long prompt's window
@@ -77,7 +77,7 @@ let private SCRATCH_GRID_FLOOR = 1l << 40l   //! a grid floor no site's tile rea
 let private SCRATCH_HMM_KNEE = 4096l   //! the dev-W half tile's split-K knee, widened
 let private BF16_SPLIT_ROWS = 24l   //! one 32-row tile
 let private BF16_SPLIT_KNEE = 1024l   //! wide enough that the E2B projection splits
-let private CROWN_MIRROR = "mulmm_q8,attn_qkmm,attn_dev"
+let private CROWN_REGION = "mulmm_q8,attn_qkmm,attn_dev"
 let private CROWN_PANEL = "mulmm_q8,attn_qkmm"
 
 //! the short-window form under test: the routed block's gathered
@@ -218,7 +218,7 @@ struct PrefillRow {
     cont40 : string   //!< the 40-token continuation arm: kq, dim, ""
     segs : string     //!< the segs arm's format name, "" none
     smol : bool       //!< the mm-tail arm's alignment-guard leg
-    mirror_long : bool   //!< the mirror-cap arm's long-context leg
+    region_long : bool   //!< the region-cap arm's long-context leg
     short_tag : string   //!< the short-window cell's tag, "" none
     short_bar : float
     short_form : ShortForm
@@ -392,6 +392,7 @@ def private metal_leg(m : Model; var cell : PrefillCell; text, log_tag : string)
     with_dasllama_jobque() {
         cell_prefill(m, leg.s, cell.replay, cell.chunks, cell.grid, true)
     }
+    metal_rows_to_host(m, leg.s, leg.s.n_past)   // the CPU form's decode steps the kept session off its host cache
     cell.legs |> emplace(leg)
 }
 
@@ -758,7 +759,7 @@ def private fused_metal(t : T?; m : Model; var kept : PrefillKept;
         t |> success(ntarget % 64l == 32l && ntarget >= 96l,
             "fused-turn shape pins the ceil32 tail block (npos = {ntarget})")
         var inscope chunks <- cut_chunks(prompt, [ntarget * 2l / 5l, ntarget * 4l / 5l, ntarget])
-        //! clean = 0 on every codec, the window attending its rows as the mirror stores them; a poisoned mask ~5.1
+        //! clean = 0 on every codec, the window attending its rows as the region stores them; a poisoned mask ~5.1
         let fbar = 1e-4
         kept.cells |> reserve(length(kept.cells) + 4)
         for (kdt in [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]) {
@@ -932,7 +933,7 @@ def private attn_dev_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - da
         var inscope w2 <- slice_ids(longp, w1e, w2e)
         var inscope w2_off <- slice_ids(longp, w1e + 1l, w2e + 1l)
         let crowns = crown_seat()
-        pin_metal_tensor_crowns(CROWN_MIRROR)
+        pin_metal_tensor_crowns(CROWN_REGION)
         metal_prefill_shutdown()
         var inscope staged, device, device_off : array<float>
         with_metal_rails(MetalRails(decode = false)) {
@@ -954,7 +955,7 @@ def private attn_dev_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - da
     }
 }
 
-struct private MirrorWins {
+struct private RegionWins {
     w1 : array<int64>
     w2 : array<int64>
     w2_off : array<int64>
@@ -962,11 +963,11 @@ struct private MirrorWins {
     step_tok : int64
 }
 
-def private mirror_wins(m : Model) : MirrorWins {
-    var mw : MirrorWins
+def private region_wins(m : Model) : RegionWins {
+    var mw : RegionWins
     var inscope longp <- encode(m, counting_prompt(ATTN_DEV_COUNT_TO), true, false)
     let w1e = int64(ATTN_DEV_W1)
-    let w2e = int64(ATTN_DEV_W1 + MIRROR_STEP_W)
+    let w2e = int64(ATTN_DEV_W1 + REGION_STEP_W)
     mw.w1 <- slice_ids(longp, 0l, w1e)
     mw.w2 <- slice_ids(longp, w1e, w2e)
     mw.w2_off <- slice_ids(longp, w1e + 1l, w2e + 1l)
@@ -975,50 +976,50 @@ def private mirror_wins(m : Model) : MirrorWins {
     return <- mw
 }
 
-struct private MirrorRows {
+struct private RegionRows {
     panels : array<float>
-    mirror : array<float>
+    region : array<float>
     mag : float
 }
 
-//! the panels form against the mirror-fed form over the two windows
+//! the panels form against the region-fed form over the two windows
 [unused_argument(t, m, mw)]
-def private mirror_forms(t : T?; m : Model;
-                         mw : MirrorWins) : MirrorRows {
-    var r : MirrorRows
+def private region_forms(t : T?; m : Model;
+                         mw : RegionWins) : RegionRows {
+    var r : RegionRows
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let n_attn = m.config.n_layers
         let slab_reach = get_metal_attn_slab_reach_probe_()
         set_metal_attn_slab_reach_probe_(0ul)   //! the whole-window legs under the slab's own reach
-        set_metal_prefill_mirror(false)
+        set_metal_prefill_region(false)
         metal_kernel_coverage_reset()
-        let served0 = metal_prefill_mirror_served()
+        let served0 = metal_prefill_region_served()
         r.panels <- two_window_logits(m, mw.w1, mw.w2)
-        t |> equal(metal_prefill_mirror_served() - served0, 0l,
-            "the knob off serves no window on the mirror-fed form")
+        t |> equal(metal_prefill_region_served() - served0, 0l,
+            "the knob off serves no window on the region-fed form")
         let half_panels = metal_kernel_count("metal_half_rows")
         t |> equal(metal_kernel_count("MetalAttnQKDev_metal_attn_qk_dev"), n_attn,
             "the device pair serves the 300-row window alone - 20 rows sit under its floor")
-        set_metal_prefill_mirror(true)
+        set_metal_prefill_region(true)
         metal_kernel_coverage_reset()
-        r.mirror <- two_window_logits(m, mw.w1, mw.w2)
-        t |> equal(metal_prefill_mirror_served() - served0, 2l,
-                   "both windows ran the mirror-fed form")
-        t |> equal(metal_kernel_count("metal_half_rows") - half_panels, n_attn * 2l, ("the " +
-            "continuation's K and V rows convert too: a layer's two passes more than the panels " +
-            "form's"))
+        r.region <- two_window_logits(m, mw.w1, mw.w2)
+        t |> equal(metal_prefill_region_served() - served0, 2l,
+                   "both windows ran the region-fed form")
+        t |> equal(half_panels - metal_kernel_count("metal_half_rows"), n_attn * 2l, ("the panel " +
+            "form's 300-row window converts its rows for the device pair and again into the " +
+            "region: a layer's two passes more than the region-fed form's"))
         t |> equal(metal_kernel_count("MetalAttnQKDev_metal_attn_qk_dev"), n_attn * 2l,
             "the device pair serves the 20-row continuation too")
         t |> equal(metal_kernel_count("MetalAttnQKDev128_metal_attn_qk_dev"), 0l,
             "the whole 300-row window takes no 128-row stamp (the pieced legs' control)")
-        var inscope mirror_off <- two_window_logits(m, mw.w1, mw.w2_off)
+        var inscope region_off <- two_window_logits(m, mw.w1, mw.w2_off)
         r.mag = logits_maxabs(r.panels)
-        let diff = logits_maxdiff(r.mirror, r.panels)
-        let diff_off = logits_maxdiff(mirror_off, r.panels)
+        let diff = logits_maxdiff(r.region, r.panels)
+        let diff_off = logits_maxdiff(region_off, r.panels)
         to_log(LOG_INFO,
-               ("mirror: mirror-fed vs panels, last-row logits max difference {diff} of " +
+               ("region: region-fed vs panels, last-row logits max difference {diff} of " +
             "max {r.mag} (bar {ATTN_DEV_BAR * r.mag}); one token off {diff_off}\n"))
-        t |> success(diff <= ATTN_DEV_BAR * r.mag, ("the mirror-fed form's logits sit within the " +
+        t |> success(diff <= ATTN_DEV_BAR * r.mag, ("the region-fed form's logits sit within the " +
             "bar of the panels form's ({diff} of {r.mag})"))
         t |> success(diff_off > ATTN_DEV_BAR * r.mag,
             "the prompt one token off lands outside the bar ({diff_off})")
@@ -1028,8 +1029,8 @@ def private mirror_forms(t : T?; m : Model;
 }
 
 //! the window taken in score-slab pieces against the whole window
-def private mirror_pieced(t : T?; m : Model; mw : MirrorWins;
-                          r : MirrorRows) {   // nolint:LINT012,LINT019 - das_metal half
+def private region_pieced(t : T?; m : Model; mw : RegionWins;
+                          r : RegionRows) {   // nolint:LINT012,LINT019 - das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let n_attn = m.config.n_layers
         let slab_reach = get_metal_attn_slab_reach_probe_()
@@ -1041,181 +1042,100 @@ def private mirror_pieced(t : T?; m : Model; mw : MirrorWins;
             "the 300-row window's first piece is 256 rows, on the 128-row stamp")
         t |> equal(metal_kernel_count("MetalAttnQKDev_metal_attn_qk_dev"), n_attn * 2l,
             "its 44 rows left and the 20-row window take the 32-row stamp")
-        let diff_pieced = logits_maxdiff(pieced, r.mirror)
+        let diff_pieced = logits_maxdiff(pieced, r.region)
         var inscope pieced_off <- two_window_logits(m, mw.w1, mw.w2_off)
-        let diff_pieced_off = logits_maxdiff(pieced_off, r.mirror)
-        let prior_mirror = get_metal_prefill_mirror()
-        set_metal_prefill_mirror(false)
+        let diff_pieced_off = logits_maxdiff(pieced_off, r.region)
+        let prior_region = get_metal_prefill_region()
+        set_metal_prefill_region(false)
         metal_kernel_coverage_reset()
         var inscope pieced_panels <- two_window_logits(m, mw.w1, mw.w2)
         t |> equal(metal_kernel_count("MetalAttnQKDev128_metal_attn_qk_dev"), n_attn,
             "the panels form's 300-row window goes in the same pieces")
         let diff_pieced_panels = logits_maxdiff(pieced_panels, r.panels)
         set_metal_attn_slab_reach_probe_(slab_reach)
-        set_metal_prefill_mirror(prior_mirror)
+        set_metal_prefill_region(prior_region)
         var pick_pieced, pick_whole = 0l
         with_dasllama_jobque() {
             pick_pieced = argmax_of(pieced)
-            pick_whole = argmax_of(r.mirror)
+            pick_whole = argmax_of(r.region)
         }
-        to_log(LOG_INFO, ("pieced window vs whole, last-row logits max difference: mirror-fed " +
+        to_log(LOG_INFO, ("pieced window vs whole, last-row logits max difference: region-fed " +
             "{diff_pieced}, panels {diff_pieced_panels}, one token off {diff_pieced_off}; next " +
             "token '{eyeball_text(m, [pick_pieced])}' vs '{eyeball_text(m, [pick_whole])}'\n"))
         t |> equal(diff_pieced, 0.0,
-                   "the mirror-fed window in pieces lands the whole window's logits to the bit")
+                   "the region-fed window in pieces lands the whole window's logits to the bit")
         t |> equal(diff_pieced_panels, 0.0, "and the panels form's")
         t |> success(diff_pieced_off > ATTN_DEV_BAR * r.mag, ("the pieced window one token off " +
             "lands outside the bar ({diff_pieced_off}): the pieces carry the window"))
     }
 }
 
-//! the first decode step after each form: the uploads it takes
+//! the first decode step after each form reads the same rows: its
+//! logits sit within the bar across the two
 [unused_argument(t, m, mw)]
-def private mirror_steps(t : T?; m : Model;
-                         mw : MirrorWins) : array<float> {
+def private region_steps(t : T?; m : Model;
+                         mw : RegionWins) : array<float> {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         select_decode_override("metal")
-        set_metal_prefill_mirror(false)
-        let up0 = metal_mirror_uploaded_rows()
+        set_metal_prefill_region(false)
         var step_panels <- two_window_logits(m, mw.w1, mw.w2, mw.step_tok)
-        let up_panels = metal_mirror_uploaded_rows() - up0
-        set_metal_prefill_mirror(true)
-        var inscope step_mirror <- two_window_logits(m, mw.w1, mw.w2, mw.step_tok)
-        let up_mirror = metal_mirror_uploaded_rows() - up0 - up_panels
-        t |> equal(up_panels, int64(ATTN_DEV_W1 + MIRROR_STEP_W),
-            "after a panels prefill the first decode step uploads every row")
-        t |> equal(up_mirror, 0l, "after a mirror-fed prefill it uploads none")
+        set_metal_prefill_region(true)
+        var inscope step_region <- two_window_logits(m, mw.w1, mw.w2, mw.step_tok)
         let smag = logits_maxabs(step_panels)
-        let sdiff = logits_maxdiff(step_mirror, step_panels)
-        var pick_mirror = 0l
+        let sdiff = logits_maxdiff(step_region, step_panels)
+        var pick_region = 0l
         var pick_panels = 0l
         with_dasllama_jobque() {
-            pick_mirror = argmax_of(step_mirror)
+            pick_region = argmax_of(step_region)
             pick_panels = argmax_of(step_panels)
         }
         t |> success(sdiff <= ATTN_DEV_BAR * smag, ("the step's logits sit within the bar across " +
-            "the two forms ({sdiff} of {smag}; argmax {pick_mirror} / {pick_panels})"))
+            "the two forms ({sdiff} of {smag}; argmax {pick_region} / {pick_panels})"))
         return <- step_panels
     } else {
         return <- array<float>()
     }
 }
 
-//! the panel form feeding the mirror, no attn_dev crown
+//! the panel form feeding the region, no attn_dev crown
 [unused_argument(t, m, mw, step_panels)]
-def private mirror_panel_feed(t : T?; m : Model; mw : MirrorWins;
+def private region_panel_feed(t : T?; m : Model; mw : RegionWins;
                               step_panels : array<float>) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         pin_metal_tensor_crowns(CROWN_PANEL)
         metal_prefill_shutdown()
-        let pserved0 = metal_prefill_mirror_panel_served()
-        let mserved0 = metal_prefill_mirror_served()
-        let up_pm0 = metal_mirror_uploaded_rows()
+        let pserved0 = metal_prefill_region_panel_served()
+        let mserved0 = metal_prefill_region_served()
         var inscope step_pm <- two_window_logits(m, mw.w1, mw.w2, mw.step_tok)
-        t |> equal(metal_prefill_mirror_panel_served() - pserved0, 2l,
-            "both windows ran the panel form into the mirror")
-        t |> equal(metal_prefill_mirror_served() - mserved0, 0l, "and neither the mirror-fed form")
-        t |> equal(metal_mirror_uploaded_rows() - up_pm0, 0l,
-            "after a panel-form prefill into the mirror the first decode step uploads none")
+        t |> equal(metal_prefill_region_panel_served() - pserved0, 2l,
+            "both windows ran the panel form into the region")
+        t |> equal(metal_prefill_region_served() - mserved0, 0l, "and neither the region-fed form")
         let smag = logits_maxabs(step_panels)
         let pdiff = logits_maxdiff(step_pm, step_panels)
         t |> success(pdiff <= ATTN_DEV_BAR * smag, ("the step's logits after the panel form into " +
-            "the mirror sit within the bar of the panels form's ({pdiff} of {smag})"))
+            "the region sit within the bar of the panels form's ({pdiff} of {smag})"))
     }
 }
 
-struct private AdoptRun {
-    logits : array<float>
-    matched : int64
-    adopted : int64     //!< rows the taker's mirror took from the donor's
-    uploaded : int64    //!< rows the taker's mirror took from the host cache
-}
-
-//! a paged donor evals `opening` and returns its pages - donated to a
-//! prefix cache where `donate` - then a paged taker attaches what the
-//! cache holds of `whole` and evals the rest
-def private adopt_run(trp : Model; opening, whole : array<int64>;
-                      donate : bool) : AdoptRun {   // nolint:LINT012,LINT019 - das_metal half
-    var res : AdoptRun
+//! the region arm: region-fed against panels, pieced windows, the
+//! first decode step after each form and the panel form into the
+//! region; the drivers rebuilt under the arm's crowns and again
+//! under the form's after
+def private region_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - das_metal half
+    return if (!arm_on(t, "region"))
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        with_dasllama_jobque() {
-            var pool <- create_kv_pool_(trp.config, 64l, KVDtype.f16, KVDtype.f16)
-            var cache <- create_prefix_cache_()
-            var donor <- make_run_state_paged(trp.config, pool)
-            eval_(trp, donor, opening)
-            if (donate) {
-                prefix_insert_(cache, pool, donor, opening)
-            }
-            release_kv_pages_(donor)
-            delete donor
-            var taker <- make_run_state_paged(trp.config, pool)
-            res.matched = prefix_attach_(cache, pool, taker, whole)
-            let adopted0 = metal_mirror_adopted_rows()
-            let uploaded0 = metal_mirror_uploaded_rows()
-            var rest <- slice_ids(whole, res.matched, long_length(whole))
-            eval_(trp, taker, rest)
-            delete rest
-            res.adopted = metal_mirror_adopted_rows() - adopted0
-            res.uploaded = metal_mirror_uploaded_rows() - uploaded0
-            res.logits := taker.logits
-            release_kv_pages_(taker)
-            delete taker
-            prefix_release_(cache, pool)
-            delete cache
-            delete pool
-        }
-    }
-    return <- res
-}
-
-//! the prefix cache's pages adopted by the taker's mirror
-def private mirror_adopt(t : T?; m : Model;
-                         mw : MirrorWins) {   // nolint:LINT012,LINT019 - das_metal half
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        let prev_adopt = get_metal_mirror_adopt()
-        pin_metal_tensor_crowns(CROWN_MIRROR)
-        metal_prefill_shutdown()
-        set_metal_mirror_adopt(true)
-        var inscope took <- adopt_run(m, mw.w1, mw.whole, true)
-        t |> equal(took.matched, 300l,
-                   ("the cache hands the taker the opening's four whole pages " +
-            "and a copy of the fifth for its 44 rows"))
-        t |> equal(took.adopted, 256l,
-                   "the taker's mirror takes the whole pages' rows from the donor's")
-        t |> equal(took.uploaded, 44l, "and uploads the copied page's rows alone")
-        set_metal_mirror_adopt(false)
-        var inscope copied <- adopt_run(m, mw.w1, mw.whole, true)
-        set_metal_mirror_adopt(prev_adopt)
-        t |> equal(copied.adopted, 0l, "the knob off adopts nothing")
-        t |> equal(copied.uploaded, copied.matched, "and uploads the attached rows")
-        t |> equal(logits_maxdiff(took.logits, copied.logits), 0.0,
-            "the adopted rows are the uploaded rows: the logits agree to the bit")
-        var inscope fresh <- adopt_run(m, mw.w1, mw.whole, false)
-        t |> equal(fresh.matched, 0l, "nothing donated, nothing attached")
-        t |> equal(fresh.adopted, 0l, "a reused group id under a new stamp adopts nothing")
-    }
-}
-
-//! the mirror arm: mirror-fed against panels, pieced windows, the
-//! first decode step's uploads, the panel form into the mirror and
-//! adopted prefix pages; the drivers rebuilt under the arm's crowns
-//! and again under the form's after
-def private mirror_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - das_metal half
-    return if (!arm_on(t, "mirror"))
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        var inscope mw <- mirror_wins(m)
+        var inscope mw <- region_wins(m)
         let crowns = crown_seat()
-        pin_metal_tensor_crowns(CROWN_MIRROR)
+        pin_metal_tensor_crowns(CROWN_REGION)
         metal_prefill_shutdown()
-        let prev_mirror = get_metal_prefill_mirror()
+        let prev_region = get_metal_prefill_region()
         with_metal_rails(MetalRails(decode = false)) {
-            var inscope rows <- mirror_forms(t, m, mw)
-            mirror_pieced(t, m, mw, rows)
-            var inscope step_panels <- mirror_steps(t, m, mw)
-            mirror_panel_feed(t, m, mw, step_panels)
-            mirror_adopt(t, m, mw)
+            var inscope rows <- region_forms(t, m, mw)
+            region_pieced(t, m, mw, rows)
+            var inscope step_panels <- region_steps(t, m, mw)
+            region_panel_feed(t, m, mw, step_panels)
         }
-        set_metal_prefill_mirror(prev_mirror)
+        set_metal_prefill_region(prev_region)
         restore_crowns(crowns)
         metal_prefill_shutdown()
         metal_decode_shutdown()
@@ -1224,53 +1144,33 @@ def private mirror_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - das_
 
 struct private CodecFeed {
     fed : int64
-    up : int64
     dec : int64
     stores : int64
-    fed_off : int64
-    up_off : int64
-    dev_rows : int64       //!< cached rows the continuation window took off the mirror on the device, a row a layer
-    host_rows : int64      //!< ... and off the host cache
-    host_rows_off : int64  //!< the knob off: the host cache's
-    dev_rows_off : int64   //!< the knob off: the device's
+    dev_rows : int64       //!< cached rows the continuation window took off the region on the device, a row a layer
+    host_rows : int64      //!< ... and decoded off it on the host
 }
 
-//! one codec's mirror feed, knob on then off, on the seated rails,
-//! a decoy session's window between each leg's two; both legs'
-//! tokens kept
+//! one codec's feed of its region on the seated rails, a decoy
+//! session's window between the leg's two; the tokens kept
 [unused_argument(m, cell, w1, w2)]
 def private codec_feed(m : Model; var cell : PrefillCell;
                        w1, w2 : array<int64>) : CodecFeed {
     var f : CodecFeed
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let kdt = cell.kdt
-        set_metal_prefill_mirror(true)
         metal_kernel_coverage_reset()
-        let fed0 = metal_prefill_mirror_panel_served()
-        let up0 = metal_mirror_uploaded_rows()
+        let fed0 = metal_prefill_region_panel_served()
         let dec0 = metal_decode_stats().decodes
         let dev0 = metal_prefill_dev_cached_rows()
         let host0 = metal_prefill_host_gathered_rows()
         var inscope gpu <- codec_two_window_greedy(m, w1, w2, kdt, CODEC_FEED_STEPS, true)
         f.dev_rows = metal_prefill_dev_cached_rows() - dev0
         f.host_rows = metal_prefill_host_gathered_rows() - host0
-        f.fed = metal_prefill_mirror_panel_served() - fed0 - 1l   //! less the decoy's one window
-        f.up = metal_mirror_uploaded_rows() - up0
+        f.fed = metal_prefill_region_panel_served() - fed0 - 1l   //! less the decoy's one window
         f.dec = metal_decode_stats().decodes - dec0
         f.stores = metal_kernel_count("metal_kv_rows_q8") + metal_kernel_count("metal_kv_rows_tq4") + metal_kernel_count("metal_kv_rows_nv4")
-        set_metal_prefill_mirror(false)
-        let fed1 = metal_prefill_mirror_panel_served()
-        let up1 = metal_mirror_uploaded_rows()
-        let host1 = metal_prefill_host_gathered_rows()
-        let dev1 = metal_prefill_dev_cached_rows()
-        var inscope gpu_off <- codec_two_window_greedy(m, w1, w2, kdt, CODEC_FEED_STEPS, true)
-        f.host_rows_off = metal_prefill_host_gathered_rows() - host1
-        f.dev_rows_off = metal_prefill_dev_cached_rows() - dev1
-        f.fed_off = metal_prefill_mirror_panel_served() - fed1
-        f.up_off = metal_mirror_uploaded_rows() - up1
         ids_leg(cell, "{kdt}: the device's greedy tokens are the CPU chain's on the same codec",
-            "mirror-codec {kdt}", gpu)
-        ids_leg(cell, "{kdt} control: the knob off reads the same tokens", "", gpu_off)
+            "region-codec {kdt}", gpu)
     }
     return f
 }
@@ -1288,7 +1188,6 @@ def private codec_segments_leg(t : T?; m : Model; kdt : KVDtype; a1, a2, longp :
         var inscope ga, gb : array<int64>
         var dev = 0l
         var host = 0l
-        set_metal_prefill_mirror(true)   //! the knob-off control ran last; the arm puts the knob back
         with_dasllama_jobque() {
             var sa = make_run_state(m.config, kdt, kdt)
             var sb = make_run_state(m.config, kdt, kdt)
@@ -1311,7 +1210,7 @@ def private codec_segments_leg(t : T?; m : Model; kdt : KVDtype; a1, a2, longp :
             delete sa
             delete sb
         }
-        t |> equal(dev, (long_length(a1) + long_length(b1)) * m.config.n_layers, "{kdt} segments: both segments' cached rows off the mirror on the device")
+        t |> equal(dev, (long_length(a1) + long_length(b1)) * m.config.n_layers, "{kdt} segments: both segments' cached rows off the region on the device")
         t |> equal(host, 0l, "{kdt} segments: none off the host cache")
         var inscope ra <- codec_two_window_greedy(m, a1, a2, kdt, 8, true)
         var inscope rb <- codec_two_window_greedy(m, b1, b2, kdt, 8, true)
@@ -1322,91 +1221,46 @@ def private codec_segments_leg(t : T?; m : Model; kdt : KVDtype; a1, a2, longp :
     }
 }
 
-//! the mirror-codec arm: a q8_0, tq4, nvfp4 and f32 session's windows
-//! feed the mirror through the codec's store, a block codec's
-//! continuation takes its cached rows off the mirror on the device -
-//! one session's, and two sessions' as one window -, the steps after
-//! them upload no row; the knob off the control
+//! the region-codec arm: a q8_0, tq4, nvfp4 and f32 session's windows
+//! store their rows in the region through the codec's store, a block
+//! codec's continuation takes its cached rows off the region on the
+//! device - one session's, and two sessions' as one window -, an
+//! f32 session's are decoded off it on the host
 [unused_argument(m, kept)]
-def private mirror_codec_metal(t : T?; m : Model;
+def private region_codec_metal(t : T?; m : Model;
                                var kept : PrefillKept) {
-    return if (!arm_on(t, "mirror-codec"))
+    return if (!arm_on(t, "region-codec"))
     static_if (typeinfo builtin_module_exists(das_metal)) {
         var inscope longp <- encode(m, counting_prompt(ATTN_DEV_COUNT_TO), true, false)
         let w1e = int64(ATTN_DEV_W1)
         var inscope chunks <- cut_chunks(longp, [w1e, w1e + 20l])
-        let prev_mirror = get_metal_prefill_mirror()
         kept.cells |> reserve(length(kept.cells) + 4)
-        with_metal_rails(MetalRails()) {
-            for (kdt in [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4, KVDtype.f32]) {
-                var cell <- new_cell(m, PrefillReplay.codec_windows, kdt, CODEC_FEED_STEPS)
-                cell.chunks := chunks
-                let f = codec_feed(m, cell, chunks[0], chunks[1])
-                t |> equal(f.fed, 2l,
-                    "{kdt}: both windows fed the mirror through the codec's store")
-                t |> equal(f.up, 0l, "{kdt}: the decode steps after the windows upload no row")
-                t |> equal(f.dec, int64(CODEC_FEED_STEPS), "{kdt}: every step a device decode")
-                if (kdt == KVDtype.f32) {
-                    t |> equal(f.stores, 0l, "{kdt}: the rows copy across, no quantizing store")
-                } else {
-                    t |> success(f.stores > 0l,
-                        "{kdt}: the quantizing store stamp ran ({f.stores} dispatches)")
+        with_kv_regions(4l) {   // the segments leg holds two sessions and a decoy pair
+            with_metal_rails(MetalRails()) {
+                for (kdt in [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4, KVDtype.f32]) {
+                    var cell <- new_cell(m, PrefillReplay.codec_windows, kdt, CODEC_FEED_STEPS)
+                    cell.chunks := chunks
+                    let f = codec_feed(m, cell, chunks[0], chunks[1])
+                    t |> equal(f.fed, 2l,
+                        "{kdt}: both windows fed the region through the codec's store")
+                    t |> equal(f.dec, int64(CODEC_FEED_STEPS), "{kdt}: every step a device decode")
+                    if (kdt == KVDtype.f32) {
+                        t |> equal(f.stores, 0l, "{kdt}: the rows copy across, no quantizing store")
+                    } else {
+                        t |> success(f.stores > 0l,
+                            "{kdt}: the quantizing store stamp ran ({f.stores} dispatches)")
+                    }
+                    let cached = int64(ATTN_DEV_W1) * m.config.n_layers   //! the first window's rows, a row a layer
+                    let on_dev = kv_block_codec(kdt)   //! an f32 region's cached rows are decoded on the host
+                    t |> equal(f.dev_rows, on_dev ? cached : 0l, "{kdt}: the continuation's cached rows off the region on the device")
+                    t |> equal(f.host_rows, on_dev ? 0l : cached, "{kdt}: the continuation's cached rows decoded off the region on the host")
+                    if (on_dev) {
+                        codec_segments_leg(t, m, kdt, chunks[0], chunks[1], longp)
+                    }
+                    kept.cells |> emplace(cell)
                 }
-                let cached = int64(ATTN_DEV_W1) * m.config.n_layers   //! the first window's rows, a row a layer
-                let on_dev = kv_block_codec(kdt)   //! an f32 mirror's cached rows are the host cache's
-                t |> equal(f.dev_rows, on_dev ? cached : 0l, "{kdt}: the continuation's cached rows off the mirror on the device")
-                t |> equal(f.host_rows, on_dev ? 0l : cached, "{kdt}: the continuation's cached rows off the host cache")
-                t |> equal(f.host_rows_off, cached, "{kdt} control: the knob off, the host cache gives the continuation its cached rows")
-                t |> equal(f.dev_rows_off, 0l, "{kdt} control: the knob off, no cached row comes off the device")
-                if (on_dev) {
-                    codec_segments_leg(t, m, kdt, chunks[0], chunks[1], longp)
-                }
-                t |> equal(f.fed_off, 0l,
-                    "{kdt} control: the knob off feeds no window into the mirror")
-                t |> equal(f.up_off, int64(ATTN_DEV_W1 + 20),
-                    "{kdt} control: the first decode step uploads every prompt row")
-                kept.cells |> emplace(cell)
             }
         }
-        set_metal_prefill_mirror(prev_mirror)
-    }
-}
-
-//! the mirror-cap arm's 1B leg: under a 64 MiB cap an f32 session of
-//! 1100-odd rows prefills and steps on the device, its slice resident
-//! past the cap; the decode driver rebuilt under the cap and again
-//! under the form's after
-def private mirror_cap_metal(t : T?; m : Model;
-                             var kept : PrefillKept) {   // nolint:LINT012,LINT019 - das_metal half
-    return if (!arm_on(t, "mirror-cap"))
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        let prev_cap = get_metal_decode_mirror_cap_mb()
-        let row_bytes = kv_row_bytes(KVDtype.f32, kv_row_total(m)) * 2l
-        var inscope midp <- encode(m, counting_prompt(420), true, false)
-        let np = long_length(midp)
-        var cell <- new_cell(m, PrefillReplay.codec_windows, KVDtype.f32, CODEC_FEED_STEPS)
-        cell.chunks <- cut_chunks(midp, [np - 20l, np])
-        metal_decode_shutdown()
-        metal_prefill_shutdown()
-        set_metal_decode_mirror_cap_mb(64)
-        with_metal_rails(MetalRails()) {
-            let dec0 = metal_decode_stats().decodes
-            var inscope gpu <- codec_two_window_greedy(m, cell.chunks[0], cell.chunks[1],
-                KVDtype.f32, CODEC_FEED_STEPS)
-            let mir = metal_decode_mirror_stats()
-            t |> success(np * row_bytes > 64l * 1024l * 1024l,
-                "the session's rows pass the 64 MiB cap ({np} rows of {row_bytes} bytes)")
-            t |> success(mir.bytes > 64ul * 1024ul * 1024ul,
-                "the slice stands resident past the cap ({mir.bytes} bytes)")
-            t |> equal(metal_decode_stats().decodes - dec0, int64(CODEC_FEED_STEPS),
-                "every step past the cap is the device's")
-            ids_leg(cell, "past the cap the device's greedy tokens are the CPU chain's",
-                "mirror-cap 64 MiB", gpu)
-            set_metal_decode_mirror_cap_mb(prev_cap)
-            metal_decode_shutdown()
-            metal_prefill_shutdown()
-        }
-        kept.cells |> emplace(cell)
     }
 }
 
@@ -1431,15 +1285,15 @@ def private long_run(m : Model; longp : array<int64>) : array<int64> {
     return <- ids
 }
 
-//! the mirror-cap arm's 3B leg: an f16 session past 4096 MiB of K/V
+//! the region-cap arm: an f16 session past 4096 MiB of K/V
 //! prefills and steps on the device and counts on; the drivers
 //! rebuilt under the arm's crowns and again under the form's after
-def private mirror_long_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - das_metal half
-    return if (!arm_on(t, "mirror-cap"))
+def private region_long_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - das_metal half
+    return if (!arm_on(t, "region-cap"))
     static_if (typeinfo builtin_module_exists(das_metal)) {
         with_metal_rails(MetalRails()) {
             let crowns = crown_seat()
-            pin_metal_tensor_crowns(CROWN_MIRROR)
+            pin_metal_tensor_crowns(CROWN_REGION)
             metal_prefill_shutdown()
             let lrow = kv_row_bytes(KVDtype.f16, kv_row_total(m)) * 2l
             let last = LONG_COUNT_TO
@@ -1450,16 +1304,12 @@ def private mirror_long_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 -
             let pf0 = metal_prefill_stats().prefills
             let ldec0 = metal_decode_stats().decodes
             var inscope ids <- long_run(m, longp)
-            let lmir = metal_decode_mirror_stats()
             let text = decode_(m, ids)
-            to_log(LOG_INFO, ("mirror-cap long: {np} rows, mirror " +
-                "{int64(lmir.bytes / (1024ul * 1024ul))} MiB, continuation '{text}'\n"))
+            to_log(LOG_INFO, "region-cap long: {np} rows, continuation '{text}'\n")
             t |> equal(metal_prefill_stats().prefills - pf0, (np + LONG_WINDOW - 1l) / LONG_WINDOW,
                 "every window of the long prompt prefilled on the device")
             t |> equal(metal_decode_stats().decodes - ldec0, int64(LONG_STEPS),
                 "every step over the long context is the device's")
-            t |> success(lmir.bytes > 4096ul * 1024ul * 1024ul,
-                "the mirror holds the session's slice past 4096 MiB ({lmir.bytes} bytes)")
             t |> success(starts_with(text, " {last + 1},"),
                 "the continuation counts on from {last} ('{text}')")
             restore_crowns(crowns)
@@ -1536,7 +1386,7 @@ def private segs_openings(t : T?; m : Model; form : string; a1, a2, b1, b2 : arr
 }
 
 //! the segs arm on the format `fmt`: two sessions' chunks as ONE
-//! window against two, on the mirror-fed and the panel form; the
+//! window against two, on the region-fed and the panel form; the
 //! drivers rebuilt under each form's crowns and the form's after
 def private segs_metal(t : T?; m : Model;
                        fmt : string) {   // nolint:LINT012,LINT019 - das_metal half
@@ -1550,8 +1400,8 @@ def private segs_metal(t : T?; m : Model;
             var inscope a2 <- slice_ids(longp, 300l, 500l)
             var inscope b1 <- slice_ids(longp, 40l, 190l)
             var inscope b2 <- slice_ids(longp, 190l, 310l)
-            for (crown in [CROWN_MIRROR, CROWN_PANEL]) {
-                let form = "{fmt} {crown == CROWN_MIRROR ? "mirror-fed" : "panel"}"
+            for (crown in [CROWN_REGION, CROWN_PANEL]) {
+                let form = "{fmt} {crown == CROWN_REGION ? "region-fed" : "panel"}"
                 pin_metal_tensor_crowns(crown)
                 metal_prefill_shutdown()
                 with_dasllama_jobque() {
@@ -1568,12 +1418,11 @@ def private segs_metal(t : T?; m : Model;
     }
 }
 
-//! the 1B Q8 file's mirror and attention arms on the 2048 context
-def private q8_mirror_metal(t : T?; m : Model; var kept : PrefillKept) {
-    mirror_codec_metal(t, m, kept)
+//! the 1B Q8 file's region and attention arms on the 2048 context
+def private q8_region_metal(t : T?; m : Model; var kept : PrefillKept) {
+    region_codec_metal(t, m, kept)
     attn_dev_metal(t, m)
-    mirror_metal(t, m)
-    mirror_cap_metal(t, m, kept)
+    region_metal(t, m)
 }
 
 //! the 1B Q8 file's arms; a declined base prefill skips the rest
@@ -1588,8 +1437,8 @@ def private q8_metal(t : T?; var m : Model; var kept : PrefillKept; prompt : arr
         }
     }
     return if (!go)
-    with_ctx_cut(m, MIRROR_CTX) {
-        q8_mirror_metal(t, m, kept)
+    with_ctx_cut(m, REGION_CTX) {
+        q8_region_metal(t, m, kept)
     }
 }
 
@@ -2203,7 +2052,7 @@ def private main_metal(t : T?; var m : Model; p : PrefillRow; var kept : Prefill
         }
     }
     if (!empty(p.segs)) {
-        with_ctx_cut(m, MIRROR_CTX) {
+        with_ctx_cut(m, REGION_CTX) {
             segs_metal(t, m, p.segs)
         }
     }
@@ -2212,15 +2061,15 @@ def private main_metal(t : T?; var m : Model; p : PrefillRow; var kept : Prefill
             smol_metal(t, m)
         }
     }
-    if (p.mirror_long) {
-        mirror_long_metal(t, m)
+    if (p.region_long) {
+        region_long_metal(t, m)
     }
 }
 
 //! every Metal cell of the row `p` on the blob twin `m`
 //! (`metal_form(ctx = p.ctx)`), each cut to its own context; the
 //! sessions, tokens and logits the CPU form and the verdict read go
-//! into `kept`; the attention, mirror, segs, span-fused, kq-scratch
+//! into `kept`; the attention, region, segs, span-fused, kq-scratch
 //! and bf16-split cells shut the drivers down
 [cold_path]
 def prefill_parity_metal(t : T?; var m : Model; form : ModelForm; p : PrefillRow;
@@ -2514,7 +2363,7 @@ def prefill_llama_1b_q51() : PrefillRow =>
     scratch_twin_long = true)
 
 def prefill_llama_3b() : PrefillRow => PrefillRow(file = "Llama-3.2-3B-Instruct-Q8_0.gguf",
-    family = "llama", ctx = PREFILL_LLAMA_3B_CTX, main = true, mirror_long = true)
+    family = "llama", ctx = PREFILL_LLAMA_3B_CTX, main = true, region_long = true)
 
 def prefill_llama31_8b() : PrefillRow => PrefillRow(file = "Meta-Llama-3.1-8B-Instruct-Q8_0.gguf",
     family = "llama", ctx = PREFILL_LLAMA31_8B_CTX, main = true, cont40 = "dim")

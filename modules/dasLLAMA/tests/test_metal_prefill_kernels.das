@@ -6112,7 +6112,7 @@ def private dn_fold_gate(t : T?; var dev, queue; nkh, nvh, n, keep, n2 : int; zs
         var inscope fx <- dn_fused_fix(nkh, nvh, max(n, n2), dconv)   //! the first verify's rows are the fixture's first `n`
         var inscope x1 <- span_of(fx.xr, 0, n * cd)
         var inscope x2 <- [for (k in range(n2 * cd)); float((k * 5 + 9 + 13 * (k / cd)) % 31 - 15) / 64.0]
-        //! the fold's pool as the engine lays a mirror slot: [state A | state B | history A | history B], B unwritten
+        //! the fold's pool as the engine lays a state slot: [state A | state B | history A | history B], B unwritten
         var inscope pool0 <- [for (k in range(2 * (sf + hf))); k < sf ? fx.st0[k] : (k >= 2 * sf && k < 2 * sf + hf ? fx.hist[k - 2 * sf] : NAN_SENTINEL)]
         var ka = DnArgs(cd = uint(cd), dconv = uint(dconv), kd = uint(kd), ds = uint(ds), nvh = uint(nvh), nkh = uint(nkh), di = uint(di),
             eps = EPS, qscale = 0.5, bstr = uint(nvh), zsig = zsig ? 1u : 0u)

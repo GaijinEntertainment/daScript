@@ -29,7 +29,7 @@ require math
 // the build, or with no Metal device, every check skips.
 
 let private BAR_Q8_APPROX = Bar(rel = 1e-4)   //! the fused W1|W3 outputs: the activation's transcendentals against the double oracle
-let private BAR_F16_STORE = Bar(rel = 1e-3, poison_scaled = true)   //! the f16 mirrors: the store rounds at 2^-11 relative
+let private BAR_F16_STORE = Bar(rel = 1e-3, poison_scaled = true)   //! the f16 regions: the store rounds at 2^-11 relative
 
 //! the single-stream kq GEMV stamp of a variant: a format's own stamp, the compact k5 twin (`k5c`) or a grid format's f4
 //! twin (the `f4` suffix)
@@ -1331,7 +1331,7 @@ def private moe_gu_live_gate(t : T?; var dev, queue; n, d, net, k, nst, live : i
 // ===== the fused QKV rope-store pair (MetalQ8GemvQkvRsF16/F32) =====
 
 // One dispatch = q8 GEMV over all three QKV segments + rope + segment stores: q rows to qo
-// (f32), k rows roped into the mirror (f16 clamped / f32), v rows straight. Segments bind ONE
+// (f32), k rows roped into the region (f16 clamped / f32), v rows straight. Segments bind ONE
 // blob at per-segment byte offsets — the production @off scheme. The exact-arithmetic fixture
 // makes qo (and the f32 twin's k/v) BIT-exact; the f16 twin's k/v differ only by store rounding.
 def private qkv_rs_gate(t : T?; var dev, queue; f16 : bool; neox, has_bias : bool; ndim, qd, kvd, hs : int) {
@@ -2135,7 +2135,7 @@ def test_metal_kq_gemv_kernels(t : T?) {
                 moe_kq_gemv_gate(t, dev, queue, 33, 512, 9, 5, 3, 2, true, true)
                 moe_kq_gemv_gate(t, dev, queue, 33, 2048, 512, 4, 2, 2, false, true)
                 moe_kq_gemv_gate(t, dev, queue, 33, 512, 2048, 4, 2, 1, true, true)
-                // the fused QKV rope-store pair: norm/neox x bias x f16/f32 mirror
+                // the fused QKV rope-store pair: norm/neox x bias x f16/f32 region
                 qkv_rs_gate(t, dev, queue, true, false, true, 64, 16, 8, 8)
                 qkv_rs_gate(t, dev, queue, true, true, false, 64, 16, 8, 8)
                 qkv_rs_gate(t, dev, queue, false, true, true, 64, 16, 8, 8)

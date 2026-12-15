@@ -8,14 +8,14 @@ module dasllama_metal_common shared public
 require dasllama/dasllama_lint public
 require math
 require strings
+require daslib/cmp   // cmp_by: the victims' order
 require daslib/strings_boost   // split: the kernel knockout's fragment list
 require dasllama/dasllama_env  // the g_env_* knob globals ([EnvConfig] declarations; ENVIRONMENT.md is generated from them)
 require metal/das_metal_boost
 require dasllama/dasllama_common
-require dasllama/dasllama_qsa   // qsa_host_keys, qsa_pool_halves: a slice's indexer keys between its planes and the session's host rows
-require dasllama/dasllama_gpu_tier   // set_moe_gpu_dn_room_hook: the scheduler's stream count reaches the mirror cache
+require dasllama/dasllama_gpu_tier
 require dasllama/dasllama_math
-require dasllama/dasllama_gpu_math   // kv_ring_row / kv_ring_runs: a mirror position's row, a span's runs
+require dasllama/dasllama_gpu_math   // kv_ring_row / kv_ring_runs: a region position's row, a span's runs
 require dasllama/dasllama_gpu_kernels_common   // iq4_lut: the IQ4_NL codebook value every home reads
 require dasllama/dasllama_gpu_knee   // vk_draft_rows_of: the draft cut's rule, one for both GPU homes
 require dasllama/dasllama_kv_codec  // tq4_fill_signs — GPU and CPU must share the exact sign vector
@@ -25,7 +25,7 @@ require dasllama/dasllama_metal_shapes public   // the extracted portable shape 
 
 // Shared infrastructure for the dasMetal resident drivers (the format-matrix arc's W1 split):
 // device/queue init, buffer pools, the weight-region + block_q8_0-blob + cat-blob caches, the
-// per-session KV mirror arena (watermark/LRU/rewind contract — see dasllama_metal_decode's
+// per-session KV region arena (watermark/LRU/rewind contract — see dasllama_metal_decode's
 // header), HazTrack, the pending-step (encode-ahead) machinery + metal_decode_flush, upload +
 // uniform helpers, and the decline observability layer (all three GPU paths' reason enums,
 // declines-by-reason tables, and the stage report). The kernel/PSO registry
@@ -131,37 +131,36 @@ var @scratch g_step_trace : array<MetalDecodeStepTrace>   // capacity-capped tra
 var g_step_trace_cap = 0l
 var g_step_trace_t0 = 0l
 
-// per-session logical KV mirror record (see module header). Mirrors are SLICES of one shared
-// arena buffer (g_arena): the batched kernel reaches every row via a per-row offset table; the
-// single-stream path binds at byte offsets. Fields copyable — slice returns to free list first.
-struct KVMirror {
+//! A session's K/V region: a slice of the one arena buffer (`g_arena`), cut at the session's first step for the model's whole
+//! context and held until the session's release. It is the session's only K/V - the host keeps no copy.
+struct KvRegion {
     uid : uint64
     kdt : KVDtype
     vdt : KVDtype
-    cap_rows : int64      // logical rows allocated per layer (grows by rebuild + re-upload)
-    watermark : int64     // logical rows [0, watermark) are mirrored; pos < watermark = rewind
-    layout : int64        //! the `mirror_layout` key the slice was cut under: another key re-cuts it
-    ring_stale : bool     //! the rings hold another history's rows (an adopted mirror): the next prepare brings their windows up whole
-    tick : int64          // LRU stamp
-    koff : uint64         // arena byte offset of the K plane (n_layers slabs of cap_rows rows)
-    voff : uint64         // ... and the V plane (koff + bytes/2 — one slice carries both)
-    bytes : uint64        // slice size (k + v planes, the indexer's planes behind them)
+    cap_rows : int64      //! the rows a flat layer holds: the model's context
+    watermark : int64     //! the device wrote rows [0, watermark); a call under it steps the history back, one past it has no rows to read
+    hw : int64            //! the most rows a command reached since the history's start: a ring's slots hold the window under it
+    tick : int64          //! LRU stamp: `g_tick` at its last prepare
+    layout : int64        //! the layout key the slice was cut under: a context or a prompt window changed since strands its rows
+    ring_slack : int64    //! the slack its rings were cut with (0 = no layer ringed): the floor a parked slice's adopter starts from
+    pinned : bool         //! a live device-home session holds it (`Session.kv_pinned`): no other session takes it
+    koff : uint64         //! arena byte offset of the K plane (a slab a layer)
+    voff : uint64         //! ... and the V plane's: one slice carries both
+    bytes : uint64        //! slice size (k + v planes, the indexer's planes behind them)
     qsa : bool            //! the slice holds an indexer model's key planes
     qoff : uint64         //! ... the raw keys', a slot after a slot of `cap_rows` positions
     qpool : uint64        //! ... and the pooled keys', a slot after a slot of the positions' blocks
 }
 
-var @scratch g_mirrors : table<uint64; KVMirror>   // per-session mirrors; hot [] after key_exists is a hit
-var g_mirror_bytes = 0ul
+var @scratch g_kv_regions : table<uint64; KvRegion>   // per-session regions; hot [] after key_exists is a hit
+var g_parked : table<int64; KvRegion>   //! the slices finished device-home sessions left, by claim (`metal_kv_park`): theirs until a session takes one
+var g_kv_region_bytes = 0ul
 var g_tick = 0l
-var g_mirror_cap_mb = -1   //! <0 = unset: DASLLAMA_METAL_KV_MIRROR_MB reads at use
-                           // — a CEILING (M2.7): the arena starts at 256MB and grows on demand
 
-// the mirror arena: one buffer, first-fit free-list suballocation (slices are per-session and
-// coarse, so fragmentation stays trivial; a failed fit evicts LRU mirrors and retries)
+//! the K/V arena: one buffer, opened for every asked session's slice while no slice is held, first-fit suballocated
 var g_arena : MetalBuffer?
 var g_arena_bytes = 0ul
-var g_arena_epoch = 0l   // bumps on every grow-rebuild — pre-encoded steps referencing the old buffer are stale
+var g_arena_epoch = 0l   //! bumps when the arena's buffer is made anew: a pre-encoded step over the old buffer is stale
 var @scratch g_arena_free : array<tuple<off : uint64; size : uint64>>   // sorted by off, coalesced
 
 // ===== decode PSO + resource globals (declared here, not kernels.das, so [metal_dispatch]-generated
@@ -226,9 +225,9 @@ var g_zero : MetalBuffer?                   // persistent 0u — the sink/hass i
 var g_one_u : MetalBuffer?                  //! persistent 1u — the routed twins' gated-store switch
 var g_pso_attn16 : MetalComputePipeline?
 var g_pso_attn32 : MetalComputePipeline?
-var g_pso_attn_q8 : MetalComputePipeline?   // q8_0-mirror twin (dual-view block reads)
-var g_pso_attn_tq4 : MetalComputePipeline?  // tq4-mirror twin (rotated-basis nibble reads)
-var g_pso_attn_nv4 : MetalComputePipeline?  //! the nvfp4-mirror twin: e2m1 nibbles under a scale byte a sixteen elements
+var g_pso_attn_q8 : MetalComputePipeline?   // q8_0-region twin (dual-view block reads)
+var g_pso_attn_tq4 : MetalComputePipeline?  // tq4-region twin (rotated-basis nibble reads)
+var g_pso_attn_nv4 : MetalComputePipeline?  //! the nvfp4-region twin: e2m1 nibbles under a scale byte a sixteen elements
 var g_pso_attnp16 : MetalComputePipeline?
 var g_pso_attnp32 : MetalComputePipeline?
 var g_pso_attnp_q8 : MetalComputePipeline?
@@ -236,7 +235,7 @@ var g_pso_attnp_tq4 : MetalComputePipeline?
 var g_pso_attnp_nv4 : MetalComputePipeline?
 var g_pso_attncomb : MetalComputePipeline?
 var g_pso_rpst16 : MetalComputePipeline?
-var g_pso_qkn16 : MetalComputePipeline?    //! the fused q/k norm + rope + store (`GkQknRopeKv`): f16 / f32 mirrors, one row and rows
+var g_pso_qkn16 : MetalComputePipeline?    //! the fused q/k norm + rope + store (`GkQknRopeKv`): f16 / f32 regions, one row and rows
 var g_pso_qkn32 : MetalComputePipeline?
 var g_pso_qknb16 : MetalComputePipeline?
 var g_pso_qknb32 : MetalComputePipeline?
@@ -256,6 +255,7 @@ var g_pso_argmax_merge : MetalComputePipeline?    //!< ... and the slices folded
 var g_argmax_pv : MetalBuffer?   //!< the slices' maxima, `ARGMAX_PART_ROWS` rows of them
 var g_argmax_pi : MetalBuffer?   //!< ... and the ids holding them
 var g_pso_copy_row : MetalComputePipeline?   // zero-copy logits: staging row -> wrapped session storage
+var g_pso_copy_bytes : MetalComputePipeline?   //! a byte run between two buffers: K/V rows region <-> pool page, a recurrent checkpoint row
 var g_pso_emb : MetalComputePipeline?
 var g_pso_emb_kq_k4 : MetalComputePipeline?     //! the token-table gather, one stamp a superblock format
 var g_pso_emb_kq_k5 : MetalComputePipeline?
@@ -856,7 +856,7 @@ var g_pso_attn_all_q : MetalComputePipeline?    //! ... and its Q table's pass
 var g_attn_all_ok = false                       //! ... both built and the form's probe passed on this box
 var g_pso_attn_gather16 : MetalComputePipeline? //! the attention over a row's QSA pick list (`MetalSqAttnGatherF16`); null where it failed to build
 var g_pso_attn_gather128 : MetalComputePipeline? //! ... at a head of 128 (`MetalSqAttnGather128F16`)
-var g_pso_attn_all_q8, g_pso_attn_all_tq4, g_pso_attn_all_nv4 : MetalComputePipeline?   //! the all-queries form over a block codec's mirror; null where it failed to build
+var g_pso_attn_all_q8, g_pso_attn_all_tq4, g_pso_attn_all_nv4 : MetalComputePipeline?   //! the all-queries form over a block codec's region; null where it failed to build
 var g_pso_attn_gather_q8, g_pso_attn_gather_tq4, g_pso_attn_gather_nv4 : MetalComputePipeline?   //! ... its pick-list stamps at a head of 256
 var g_pso_attn_gather128_q8, g_pso_attn_gather128_tq4, g_pso_attn_gather128_nv4 : MetalComputePipeline?   //! ... and of 128
 var g_pso_attn_gather_q : MetalComputePipeline?  //! ... and their Q table's pass (`MetalSqAttnGatherQ`)
@@ -877,17 +877,13 @@ var g_pso_rpstb16 : MetalComputePipeline?
 var g_pso_rpstb32 : MetalComputePipeline?
 var g_pso_rpstb_q8 : MetalComputePipeline?
 var g_pso_rpstb_tq4 : MetalComputePipeline?
-var g_pso_kv_rows_q8 : MetalComputePipeline?    //! the prefill window's K/V rows into a q8_0 mirror
-var g_pso_kv_rows_tq4 : MetalComputePipeline?   //! the same into a tq4 mirror
-var g_pso_kv_rows_nv4 : MetalComputePipeline?   //! the same into an nvfp4 mirror
-var g_pso_kv_load_q8, g_pso_kv_load_tq4, g_pso_kv_load_nv4 : MetalComputePipeline?   //! a mirror slab's rows decoded back into the window's panels
+var g_pso_kv_rows_q8 : MetalComputePipeline?    //! the prefill window's K/V rows into a q8_0 region
+var g_pso_kv_rows_tq4 : MetalComputePipeline?   //! the same into a tq4 region
+var g_pso_kv_rows_nv4 : MetalComputePipeline?   //! the same into an nvfp4 region
+var g_pso_kv_load_q8, g_pso_kv_load_tq4, g_pso_kv_load_nv4 : MetalComputePipeline?   //! a region slab's rows decoded back into the window's panels
 var g_pso_rpstb_nv4 : MetalComputePipeline?
 var g_pso_attnb_nv4, g_pso_attnpb_nv4 : MetalComputePipeline?   //! the batched pair's nvfp4 twins
 var g_pso_attnd_nv4, g_pso_attndw_nv4, g_pso_attndx_nv4 : MetalComputePipeline?   //! the fused attention's nvfp4 trio
-// uids a batch step is actively encoding against — eviction must never free a batch row's slice
-// out from under the step being assembled (the single path's `keep` protects only one uid)
-var g_pin : table<uint64>
-
 def arena_alloc(size : uint64) : int64 {
     let sz = (size + ROUTE_STEP_BYTES - 1ul) & ~(ROUTE_STEP_BYTES - 1ul)   //! every slice starts on a route step
     for (i in range(length(g_arena_free))) {
@@ -926,15 +922,6 @@ def arena_free_slice(off : uint64; size : uint64) {
     }
 }
 
-//! The KV-mirror cap in MiB: the raw resident-bytes target idle mirrors evict down to (a tiny value is a legitimate
-//! evict-aggressively policy); a live step's demand is bounded by the device's largest buffer alone, never by the cap.
-//! Negative restores the env default (`DASLLAMA_METAL_KV_MIRROR_MB`).
-def public set_metal_decode_mirror_cap_mb(v : int) {
-    g_mirror_cap_mb = v
-}
-
-//! The cap as set: negative = the env default stands.
-def public get_metal_decode_mirror_cap_mb() : int => g_mirror_cap_mb
 
 
 
@@ -1088,29 +1075,6 @@ def upload_rows_strided(var buf : MetalBuffer?; src : float const?; rows, width,
     }
 }
 
-//! One mirror row of layer `l` - K and V - copied from the arena back into the session's CPU KV: the slab's row `mrow` (a
-//! position's, or its ring slot - `kv_ring_row`) to the cache's physical row `prow`.
-def mirror_row_writeback(var s : Session; seq_len, l, mrow, prow, rowb, lb : int64; ab : uint8?; koff, voff : uint64) {
-    unsafe {
-        memcpy(reinterpret<void?>(kv_layer_kbase(s, l, seq_len) + prow * rowb), reinterpret<void?>(ab + koff + lb + mrow * rowb), rowb)
-        memcpy(reinterpret<void?>(kv_layer_vbase(s, l, seq_len) + prow * rowb), reinterpret<void?>(ab + voff + lb + mrow * rowb), rowb)
-    }
-}
-
-//! The least recently touched mirror in `tab` other than `keep`, skipping the pinned ones when
-//! `honor_pin`; 0 when nothing is evictable.
-def lru_victim(tab : table<uint64; auto(TM)>; keep : uint64; honor_pin : bool) : uint64 {
-    var victim = 0ul
-    var vtick = 0l
-    for (uid, mr in keys(tab), values(tab)) {
-        if (uid != keep && !(honor_pin && key_exists(g_pin, uid)) && (victim == 0ul || mr.tick < vtick)) {
-            victim = uid
-            vtick = mr.tick
-        }
-    }
-    return victim
-}
-
 // the stages the single-row and batch decode drivers honor as a knockout (g_skip != "<stage>")
 let DECODE_SKIP_STAGES <- ["gemv", "attn", "ew", "moe_rt", "moe_sh", "qkv", "wo", "cls", "cls_epi"]
 
@@ -1174,9 +1138,9 @@ def public metal_decode_stage_stats() : tuple<steps : int64; setup_us : int64; e
         wait_us = g_us_wait, gpu_us = g_gpu_ms * 1000.0lf, readback_us = g_us_readback)
 }
 
-//! (live KV mirrors, resident mirror bytes) — the churn / LRU-cap gates read this.
-def public metal_decode_mirror_stats() : tuple<mirrors : int64; bytes : uint64> =>
-    (mirrors = long_length(g_mirrors), bytes = g_mirror_bytes)
+//! (the sessions holding a K/V region, their slices' bytes)
+def public metal_decode_region_stats() : tuple<regions : int64; bytes : uint64> =>
+    (regions = long_length(g_kv_regions), bytes = g_kv_region_bytes)
 
 //! Arm the per-step single-stream decode trace for the next `cap` retired steps (0 disarms) — the
 //! bimodality diagnostic. Recording stops when full; batch/prefill steps are never recorded; a spec
@@ -1233,18 +1197,14 @@ def public metal_decode_stage_report {
 }
 
 
-def mirror_release(var mr : KVMirror) {
-    mirror_sig_drop(mr.uid)
+def kv_region_release(var mr : KvRegion) {
     if (mr.bytes > 0ul) {
         arena_free_slice(mr.koff, mr.bytes)
     }
-    g_mirror_bytes -= mr.bytes
+    g_kv_region_bytes -= mr.bytes
     mr.bytes = 0ul
 }
 
-//! Release every GPU object the driver holds — mirrors, weight regions, pools, PSOs, queue,
-//! device (the tests' leak-gate rail, same contract as metal_prefill_shutdown). Lazily
-//! re-initializes on the next served step; all mirrors rebuild from the CPU caches on demand.
 
 
 // ===== the residency pin (the mechanism + figures: ARCHITECTURE_RUNTIME.md, the post-CPU-burn GPU ramp section) =====
@@ -1267,7 +1227,7 @@ def private residency_ensure : bool {
 }
 
 //! Pin one buffer that lives until the next reset (weight regions/planes, pool buffers — the
-//! binding has no remove, so per-session mirrors and the rebuild-prone arena stay out). Cheap
+//! binding has no remove, so per-session regions and the rebuild-prone arena stay out). Cheap
 //! and idempotent; the first note makes the set, so a region cached before any flush is pinned.
 def residency_note(buf : MetalBuffer?) {
     if (buf == null || !residency_ensure()) {
@@ -1706,41 +1666,33 @@ def ubuf_f32(v : float) : MetalBuffer? => scalar_buffer(metal_new_buffer_untrack
 // npos window (the model/config half, shared by the single-stream and batched drivers). Returns
 // the FIRST failing clause; .none = supported.
 
-def mirror_evict_to_cap(cap_bytes : uint64; keep : uint64) {
-    while (g_mirror_bytes > cap_bytes) {
-        let victim = lru_victim(g_mirrors, keep, true)
-        if (victim == 0ul) {   // only the live session's mirror remains
-            return
-        }
-        mirror_release(g_mirrors[victim])
-        g_mirrors |> erase(victim)
-    }
-}
+let METAL_PF_WINDOW = 4096l   //! the Metal home's prompt window where no program names one
 
+//! the rows past a ringed layer's window a slice's ring holds - the home's prompt window: the one a program pinned or the knob
+//! names (`pf_window_rows`), else `METAL_PF_WINDOW`; a window of more rows reads its keys off its own panels
+def kv_region_ring_slack : int64 => pf_window_rows_unasked() ? METAL_PF_WINDOW : pf_window_rows()
 
-var g_mirror_ring_slack = MIRROR_RING_SLACK_MIN   //! the rows past a ringed layer's window a slice's ring holds: the most one window of the process wrote, a power of two
-let MIRROR_RING_SLACK_MIN = 512l   //! ... at the least: the window's floor, past every verify's and batch step's rows
-
-//! a mirror slice's layout on model `t`: per layer (the NextN head last) its ring rows (0 = a row a position) and the element
+//! a region slice's layout on model `t`: per layer (the NextN head last) its ring rows (0 = a row a position) and the element
 //! prefixes of the flat layers' rows and of the rings' rows ahead of it - a sharer reads its donor's
-struct MirrorLayout {
+struct KvRegionLayout {
     @exact_size ring : array<int64>
     @exact_size flat_pre : array<int64>
     @exact_size ring_pre : array<int64>
     flat_total : int64   //! a position's elements over the flat layers
     ring_total : int64   //! every ring's rows' elements
-    slack : int64
-    key : int64          //! the model the layout is of: its prefix sum and layer count with the slack
+    slack : int64        //! the ring slack the layout was built under (`kv_region_ring_slack`)
+    key : int64          //! the model the layout is of: its prefix sum, layer count, window, context and slack
 }
 
-var @scratch g_mirror_layout : MirrorLayout
+var @scratch g_kv_region_layout : KvRegionLayout
 
-var private g_mirror_ring_said = 0l   //! the layout key, at the floor slack, whose rings the run announced
+var private g_kv_region_ring_said = 0l   //! the layout key whose rings the run announced
 
-//! the layout's identity for `t` under `slack`
-def private mirror_layout_key(t : Model; slack : int64) : int64 {
+//! the layout's identity for `t`
+def private kv_region_layout_key(t : Model) : int64 {
     let n = long_length(t.kv_row_prefix)
-    var k = hash_combine64(hash_combine64(uint64(n), uint64(slack)), uint64(t.config.sliding_window))
+    var k = hash_combine64(hash_combine64(uint64(n), uint64(t.config.seq_len)), uint64(t.config.sliding_window))
+    k = hash_combine64(k, uint64(kv_region_ring_slack()))
     k = hash_combine64(k, gpu_kv_ring_on() ? 1ul : 0ul)
     for (l in range64(n)) {
         k = hash_combine64(k, uint64(t.kv_row_prefix[l]))
@@ -1748,20 +1700,20 @@ def private mirror_layout_key(t : Model; slack : int64) : int64 {
     return int64(k)
 }
 
-//! model `t`'s slice layout under the current slack (`kv_ring_rows` a sliding layer, ringed at every context); cached per model
+//! model `t`'s slice layout (`kv_ring_rows` a sliding layer: a ring that would reach the context is a row a position); cached per model
 [arch(at="../ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring")]
-def mirror_layout_ensure(t : Model) {
-    let key = mirror_layout_key(t, g_mirror_ring_slack)
-    if (g_mirror_layout.key != key || empty(g_mirror_layout.ring)) {
-        mirror_layout_build(t, key)
+def kv_region_layout_ensure(t : Model) {
+    let key = kv_region_layout_key(t)
+    if (g_kv_region_layout.key != key || empty(g_kv_region_layout.ring)) {
+        kv_region_layout_build(t, key)
     }
 }
 
-[cold_path]   // once per model and slack
-def private mirror_layout_build(t : Model; key : int64) {
+[cold_path]   // once per model
+def private kv_region_layout_build(t : Model; key : int64) {
     let c = t.config
     let n = long_length(t.kv_row_prefix)
-    var m & = unsafe(g_mirror_layout)
+    var m & = unsafe(g_kv_region_layout)
     m.ring |> reserve_resize(n)
     m.flat_pre |> reserve_resize(n)
     m.ring_pre |> reserve_resize(n)
@@ -1776,7 +1728,7 @@ def private mirror_layout_build(t : Model; key : int64) {
             continue
         }
         let kvd = layer_kv_dim(c, l)
-        m.ring[l] = l < c.n_layers ? kv_ring_rows(c, l, 2147483647l, g_mirror_ring_slack) : 0l
+        m.ring[l] = l < c.n_layers ? kv_ring_rows(c, l, c.seq_len, kv_region_ring_slack()) : 0l
         m.flat_pre[l] = m.flat_total
         m.ring_pre[l] = m.ring_total
         if (m.ring[l] > 0l) {
@@ -1785,80 +1737,66 @@ def private mirror_layout_build(t : Model; key : int64) {
             m.flat_total += kvd
         }
     }
-    m.slack = g_mirror_ring_slack
+    m.slack = kv_region_ring_slack()
     m.key = key
-    let said = mirror_layout_key(t, MIRROR_RING_SLACK_MIN)
-    if (said != g_mirror_ring_said) {
-        g_mirror_ring_said = said
-        kv_ring_announce(c, "metal decode", "their window plus the rows the longest window of the process writes ({m.slack} now)")
+    if (key != g_kv_region_ring_said) {
+        g_kv_region_ring_said = key
+        kv_ring_announce(c, "metal decode", "their window plus the {m.slack} rows of a prompt window",
+            m.ring_total == 0l && gpu_kv_ring_on() ? "a ring of their window and a {m.slack}-row prompt window reaches the context" : "")
     }
 }
 
-//! model `t`'s current slice layout key (`mirror_layout_ensure`): a slice cut under another key re-cuts
-def mirror_layout_key_of(t : Model) : int64 {
-    mirror_layout_ensure(t)
-    return g_mirror_layout.key
+//! model `t`'s slice layout key (`kv_region_layout_ensure`)
+def kv_region_layout_key_of(t : Model) : int64 {
+    kv_region_layout_ensure(t)
+    return g_kv_region_layout.key
 }
 
 //! every ring's rows' elements on model `t`'s current layout: 0 = no layer ringed
-def mirror_rings(t : Model) : int64 {
-    mirror_layout_ensure(t)
-    return g_mirror_layout.ring_total
+def kv_region_rings(t : Model) : int64 {
+    kv_region_layout_ensure(t)
+    return g_kv_region_layout.ring_total
 }
 
-//! layer l's slab base (bytes) within a mirror K or V plane of cap rows: the flat layers' rows ahead of it at the slice's cap,
-//! then the rings' (`mirror_layout`); every KV codec is linear bytes-per-element for kvd % 32 == 0, so an element prefix scales
+//! layer l's slab base (bytes) within a region K or V plane of cap rows: the flat layers' rows ahead of it at the slice's cap,
+//! then the rings' (`kv_region_layout`); every KV codec is linear bytes-per-element for kvd % 32 == 0, so an element prefix scales
 //! straight to bytes (gemma4's two kv-head classes included)
 [arch(at="../ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring")]
-def mirror_lbase(t : Model; dt : KVDtype; cap, l : int64) : int64 {
-    mirror_layout_ensure(t)
-    let m & = unsafe(g_mirror_layout)
+def kv_region_lbase(t : Model; dt : KVDtype; cap, l : int64) : int64 {
+    kv_region_layout_ensure(t)
+    let m & = unsafe(g_kv_region_layout)
     return cap * kv_row_bytes(dt, m.flat_pre[l]) + kv_row_bytes(dt, m.ring_pre[l])
 }
 
 //! position `pos`'s row of layer l, its byte offset past the layer's slab base: its slot of a ring (`kv_ring_row`), or the position
 [arch(at="../ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring")]
-def mirror_row_at(t : Model; dt : KVDtype; l, pos : int64) : int64 {
-    mirror_layout_ensure(t)
-    let m & = unsafe(g_mirror_layout)
+def kv_region_row_at(t : Model; dt : KVDtype; l, pos : int64) : int64 {
+    kv_region_layout_ensure(t)
+    let m & = unsafe(g_kv_region_layout)
     return kv_ring_row(pos, m.ring[l]) * kv_row_bytes(dt, layer_kv_dim(t.config, l))
 }
 
 //! layer l's ring rows on the current layout; 0 = a row a position
-def mirror_ring(t : Model; l : int64) : int64 {
-    mirror_layout_ensure(t)
-    return g_mirror_layout.ring[l]
+def kv_region_ring(t : Model; l : int64) : int64 {
+    kv_region_layout_ensure(t)
+    return g_kv_region_layout.ring[l]
 }
 
-//! the K/V codecs a Metal mirror stores and the attention stamps read: the scalar pair and every block codec
+//! the K/V codecs a Metal region stores and the attention stamps read: the scalar pair and every block codec
 def metal_kv_served(dt : KVDtype) : bool => dt == KVDtype.f16 || dt == KVDtype.f32 || kv_block_codec(dt)
 
 //! layer l's flat-row prefix and ring-row prefix in a codec's route units (elements, or bytes under a block codec): the per-row
 //! route forms step a stream's slice to the layer as `lay * cap + layr`
-def mirror_route_lay(t : Model; dt : KVDtype; l : int64) : uint2 {
-    mirror_layout_ensure(t)
-    let m & = unsafe(g_mirror_layout)
+def kv_region_route_lay(t : Model; dt : KVDtype; l : int64) : uint2 {
+    kv_region_layout_ensure(t)
+    let m & = unsafe(g_kv_region_layout)
     let blockc = kv_block_codec(dt)
     return uint2(uint(blockc ? kv_row_bytes(dt, m.flat_pre[l]) : m.flat_pre[l]), uint(blockc ? kv_row_bytes(dt, m.ring_pre[l]) : m.ring_pre[l]))
 }
 
-//! the slack a window of `npos` rows asks of model `t`'s rings: where it grows, every slice relayouts at its next prepare
-//! (`mirror_prepare_rows`, the layout key) and no step encoded over the old layout runs
-[arch(at="../ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring")]
-def mirror_ring_ask(t : Model; npos : int64) {
-    return if (npos <= g_mirror_ring_slack || mirror_rings(t) == 0l)
-    var s = g_mirror_ring_slack
-    while (s < npos) {
-        s *= 2l
-    }
-    mirror_quiesce()
-    g_mirror_ring_slack = s
-    g_arena_epoch++
-}
-
 //! layer l's positions [lo, hi) as `kv_ring_runs` over its ring
-def mirror_ring_pieces(t : Model; l, lo, hi : int64; blk : block<(p0, n, slot : int64) : void>) {
-    kv_ring_runs(lo, hi, mirror_ring(t, l), blk)
+def kv_region_ring_pieces(t : Model; l, lo, hi : int64; blk : block<(p0, n, slot : int64) : void>) {
+    kv_ring_runs(lo, hi, kv_region_ring(t, l), blk)
 }
 
 var private g_metal_qsa = true
@@ -1928,8 +1866,8 @@ def public get_metal_moe_rem_wide : bool => g_metal_moe_rem_wide
 //! the routed remainder dispatches the wide stamp encoded since load (the form's witness)
 def public metal_moe_rem_wide_served : int64 => g_moe_rem_wide_served
 
-//! whether the Metal home serves a model's QSA indexer over a mirror of these codecs: the indexer kernels built, the projection
-//! halves in the blob, an f16 mirror, a key of whole 32-lanes
+//! whether the Metal home serves a model's QSA indexer over a region of these codecs: the indexer kernels built, the projection
+//! halves in the blob, an f16 region, a key of whole 32-lanes
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
 def metal_qsa_on(t : Model; kdt, vdt : KVDtype) : bool {
     let c = t.config
@@ -1937,7 +1875,7 @@ def metal_qsa_on(t : Model; kdt, vdt : KVDtype) : bool {
         && c.indexer_head_size % 32l == 0l && g_pso_qsa_select != null)
 }
 
-//! whether the indexer's pick-list attention reads a mirror of codec `kdt`: its stamps at both heads built (f32 has none)
+//! whether the indexer's pick-list attention reads a region of codec `kdt`: its stamps at both heads built (f32 has none)
 def qsa_gather_codec_ok(kdt : KVDtype) : bool {
     if (kdt == KVDtype.f16) {
         return g_pso_attn_gather16 != null
@@ -1951,7 +1889,7 @@ def qsa_gather_codec_ok(kdt : KVDtype) : bool {
     return false
 }
 
-//! whether the all-queries form reads a mirror of codec `kdt`: the f16 stamp, or a block codec's where it built
+//! whether the all-queries form reads a region of codec `kdt`: the f16 stamp, or a block codec's where it built
 def attn_all_codec_ok(kdt : KVDtype) : bool {
     return true if (kdt == KVDtype.f16)
     return g_pso_attn_all_q8 != null if (kdt == KVDtype.q8_0)
@@ -1972,113 +1910,49 @@ def qsa_score_cap(c : Config; keys : int64) : int64 => (keys / c.indexer_ratio +
 def qsa_list_words(c : Config) : int64 => (c.indexer_top_k / c.indexer_ratio + 2l + 15l) / 16l * 16l
 
 //! the bytes of a slice's indexer planes at `cap` rows: the raw keys, then the pooled keys; none where no indexer is served
-def private mirror_qsa_bytes(t : Model; s : Session; cap : int64) : tuple<raw : uint64; pool : uint64> {
+def private kv_region_qsa_bytes(t : Model; s : Session; cap : int64) : tuple<raw : uint64; pool : uint64> {
     return (raw = 0ul, pool = 0ul) if (!metal_qsa_on(t, s.kv_dtype_k, s.kv_dtype_v))
     let c = t.config
     let key = qsa_slot_count(c) * c.indexer_head_size * 2l
     return (raw = uint64(cap * key), pool = uint64(qsa_blocks_of(c, cap) * key))
 }
 
-// the slice mirror_prepare would build for (s, pos): chunked high-water cap (pow2 from 256, never past the session's own
-// seq cap; a ring holds its own rows) and the K/V plane sizes - `vbytes` the V plane and the indexer's planes behind it
-def private mirror_slice_shape(t : Model; s : Session; needed : int64) : tuple<cap : int64; kbytes : uint64; vbytes : uint64; qraw : uint64; qpool : uint64> {
-    mirror_layout_ensure(t)
-    let m & = unsafe(g_mirror_layout)
-    var cap = 256l
-    if (g_mirror_fixed_rows > 0l) {   //! a stated context: the slice is made once at it
-        cap = g_mirror_fixed_rows
-    } else {
-        while (cap < needed) {
-            cap *= 2l
-        }
-    }
-    cap = clamp(cap, needed, t.config.seq_len)
-    let q = mirror_qsa_bytes(t, s, cap)
+//! the slice a session of `t` holds: a flat layer's rows at the model's context, a ring's own rows past them - `vbytes` the V
+//! plane and the indexer's planes behind it
+def private kv_region_shape(t : Model; s : Session) : tuple<cap : int64; kbytes : uint64; vbytes : uint64; qraw : uint64; qpool : uint64> {
+    kv_region_layout_ensure(t)
+    let m & = unsafe(g_kv_region_layout)
+    let cap = t.config.seq_len
+    let q = kv_region_qsa_bytes(t, s, cap)
     return (cap = cap, kbytes = uint64(cap * kv_row_bytes(s.kv_dtype_k, m.flat_total) + kv_row_bytes(s.kv_dtype_k, m.ring_total)),
             vbytes = uint64(cap * kv_row_bytes(s.kv_dtype_v, m.flat_total) + kv_row_bytes(s.kv_dtype_v, m.ring_total)) + q.raw + q.pool,
             qraw = q.raw, qpool = q.pool)
 }
 
-var private g_mirror_fixed_rows = 0l       //!< the widest stated context's rows: every slice is made at them, a model's own context bounding its slices; 0 = a slice doubles as its session grows
-var private g_mirror_fixed_sessions = 0l   //!< ... and every stated session, which the arena opens for
-var private g_mirror_fixed_rooms : array<tuple<sessions : int64; rows : int64>>   //!< each stated context still held
+var private g_kv_region_fixed_sessions = 0l   //!< every session the stated rooms hold
+var private g_kv_region_fixed_rooms : array<tuple<sessions : int64; rows : int64>>   //!< each stated room still held
 
-//! a serving context stated ahead of its sessions (`gpu_kv_fixed_room`), or one stated before withdrawn by its negated
-//! `sessions`: the slices at the widest context held, the arena opened for every held session - every slot's sessions
-//! share the one arena - and that many idle slices kept past the idle budget
-def mirror_fixed_room(sessions : int64; rows : int64) {
+//! a scheduler's streams stated ahead of its sessions (`gpu_kv_fixed_room`), or a room stated before withdrawn by its negated
+//! `sessions`: the arena opens for every held session - a slice is a model's whole context, so `rows` only names the room
+def kv_region_fixed_room(sessions : int64; rows : int64) {
     let r = max(rows, 0l)
     if (sessions >= 0l) {
-        g_mirror_fixed_rooms |> push((sessions = sessions, rows = r))
+        g_kv_region_fixed_rooms |> push((sessions = sessions, rows = r))
     } else {
-        let i = find_index_if(g_mirror_fixed_rooms) $(h) => h.sessions == -sessions && h.rows == r
+        let i = find_index_if(g_kv_region_fixed_rooms) $(h) => h.sessions == -sessions && h.rows == r
         if (i >= 0) {
-            g_mirror_fixed_rooms |> erase(i)
+            g_kv_region_fixed_rooms |> erase(i)
         }
     }
-    g_mirror_fixed_sessions = 0l
-    g_mirror_fixed_rows = 0l
-    for (h in g_mirror_fixed_rooms) {
-        g_mirror_fixed_sessions += h.sessions
-        g_mirror_fixed_rows = max(g_mirror_fixed_rows, h.rows)
+    g_kv_region_fixed_sessions = 0l
+    for (h in g_kv_region_fixed_rooms) {
+        g_kv_region_fixed_sessions += h.sessions
     }
 }
 
-var private g_mirror_regrows = 0l
-
-//! Lifetime mirror slices rebuilt because their session outgrew them - none under a stated context.
-def public metal_mirror_regrows : int64 => g_mirror_regrows
-
-//! the stated contexts held: (every session, the widest rows), zeros where none is held
-def public metal_mirror_fixed_room : tuple<sessions : int64; rows : int64> => (sessions = g_mirror_fixed_sessions, rows = g_mirror_fixed_rows)
-
-var private g_mirror_device_max_probe = 0ul   //! a test's stand-in for the device's largest buffer; 0 = the device's
-
-//! the device's largest buffer - the arena is one buffer, so neither a slice nor the arena grows past it
-def private mirror_device_max_bytes : uint64 {
-    return g_mirror_device_max_probe if (g_mirror_device_max_probe != 0ul)
-    return g_dev != null ? metal_max_buffer_length(g_dev) : 0xFFFFFFFFFFFFFFFFul
-}
-
-//! a test's stand-in for the device's largest buffer (`bytes`; 0 reads the device's again): the refusal leg's seam
-def public set_metal_mirror_device_max_probe_(bytes : uint64) {
-    g_mirror_device_max_probe = bytes
-}
-
-//! the stand-in as set: 0 = the device's own bound
-def public get_metal_mirror_device_max_probe_ : uint64 => g_mirror_device_max_probe
-
-//! whether the device-bound refusal has been said since the mirrors' last reset
-def public metal_mirror_refusal_said : bool => g_mirror_refusal_said
-
-var private g_mirror_refusal_said = false   //! the device-bound refusal is logged once a model (the mirrors' reset clears it)
-
-[cold_path]   // the refusal leg alone
-def private mirror_refusal_say(total, ceil_bytes : uint64) {
-    g_mirror_refusal_said = true
-    to_log(LOG_WARNING, "dasLLAMA metal decode: a step's K/V mirror demand of {total >> 20ul} MiB passes the device's largest buffer ({ceil_bytes >> 20ul} MiB) - the batched step declines, its rows step one at a time\n")
-}
-
-//! the one-row prepare's refusal with nothing left to evict: a batch step's pinned rows (the batch driver's `mirror_reserve`
-//! pre-grows for that case, silently), else a slice past the device's largest buffer or an arena already at it - the live
-//! mirrors and the slice pass the device bound, said once
-def private prepare_refused(kbytes, vbytes, ceil_bytes : uint64) : bool {
-    return true if (!empty(g_pin))
-    return false if (g_arena_bytes < ceil_bytes && kbytes + vbytes <= ceil_bytes)
-    mirror_fits_device(kbytes + vbytes > ceil_bytes ? kbytes + vbytes : g_mirror_bytes + kbytes + vbytes)
-    return true
-}
-
-//! a live demand of `total` bytes against the one bound the arena has - the device's largest buffer; false logs why once
-[arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-mirror-arena")]
-def private mirror_fits_device(total : uint64) : bool {
-    let ceil_bytes = mirror_device_max_bytes()
-    return true if (total <= ceil_bytes)
-    if (!g_mirror_refusal_said) {
-        mirror_refusal_say(total, ceil_bytes)
-    }
-    return false
-}
+//! the sessions the arena opens for: the regions a program asked (`set_gpu_resident_regions`) or the stated rooms' streams,
+//! one at the least
+def public metal_kv_sessions_asked : int64 => max(max(gpu_kv_regions_asked(), g_kv_region_fixed_sessions), 1l)
 
 let INDEX_REACH = 0x100000000ul   //! what a 32-bit index reaches: a span may end at it, its last unit the last index
 
@@ -2086,7 +1960,7 @@ let INDEX_REACH = 0x100000000ul   //! what a 32-bit index reaches: a span may en
 let ROUTE_STEP_BYTES = 32ul
 
 //! arena byte offset `off` as a route entry: a slice's start, or a layer's slab inside it - both lie on a route step
-[arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-mirror-arena")]
+[arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
 def route_entry(off : uint64) : uint {
     assert((off & (ROUTE_STEP_BYTES - 1ul)) == 0ul)
     return uint(off / ROUTE_STEP_BYTES)
@@ -2110,481 +1984,634 @@ def metal_draft_rows(vocab : int64) : int64 {
     return vk_draft_rows_of(ask < 0l ? -1l : (ask + 255l) & ~255l, VK_DRAFT_ROWS_AMD, vocab)
 }
 
+//! layer `l`'s K and V rows of position `pos` in `s`'s region, as pointers into the arena's memory: a test's witness of a stored
+//! row, read once every step that writes it has retired; nulls where `s` holds no region
+def public metal_kv_row_(t : Model; s : Session; l, pos : int64) : tuple<k : uint8?; v : uint8?> {
+    var none : tuple<k : uint8?; v : uint8?>
+    return none if (!key_exists(g_kv_regions, s.uid))
+    kv_region_quiesce()
+    let mr = g_kv_regions[s.uid]
+    unsafe {
+        let ab = reinterpret<uint8?>(metal_buffer_contents(g_arena))
+        return (k = ab + mr.koff + uint64(kv_region_lbase(t, mr.kdt, mr.cap_rows, l) + kv_region_row_at(t, mr.kdt, l, pos)),
+                v = ab + mr.voff + uint64(kv_region_lbase(t, mr.vdt, mr.cap_rows, l) + kv_region_row_at(t, mr.vdt, l, pos)))
+    }
+}
+
+//! whether session `uid` holds a region: a test's witness of a bind, a take-over and a release
+def public metal_kv_holds_(uid : uint64) : bool => key_exists(g_kv_regions, uid)
+
 //! the arena byte `uid`'s slice starts at (0 = the arena's first slice, or no slice): a test's witness that a stream's slice
 //! lies past another's
-def public metal_mirror_slice_start_(uid : uint64) : uint64 => key_exists(g_mirrors, uid) ? g_mirrors[uid].koff : 0ul
+def public metal_kv_region_start_(uid : uint64) : uint64 => key_exists(g_kv_regions, uid) ? g_kv_regions[uid].koff : 0ul
 
-//! the arena's buffer at `g_arena_bytes`, every byte of it free
-def private arena_open {
-    g_arena = metal_new_buffer(g_dev, g_arena_bytes)
-    g_arena_free |> clear()
-    g_arena_free |> push((off = 0ul, size = g_arena_bytes))
-}
+//! `s`'s region with room for row `pos`, its history standing at `pos` (`kv_region_prepare`)
+def kv_region_prepare_row(t : Model; var s : Session; pos : int64) : tuple<ok : bool; koff : uint64; voff : uint64; cap : int64> =>
+    kv_region_prepare(t, s, pos, pos + 1l)
 
-// release-all rebuild at `want` (clamped to the ceiling): every mirror re-uploads via its
-// watermark, and the epoch bump invalidates any pre-encoded step whose kernels reference the
-// OLD arena buffer. Callers must ensure nothing is pinned and no step is in flight.
-[cold_path]   // arena (re)construction — the grow event, not the per-step path
-def private arena_rebuild(want : uint64; ceil_bytes : uint64) {
-    for (mr in values(g_mirrors)) {
-        mirror_release(mr)
-    }
-    delete g_mirrors
-    g_mirror_bytes = 0ul
-    g_mirror_refusal_said = false
-    metal_release(g_arena)
-    g_arena_bytes = min(want, ceil_bytes)
-    arena_open()
-    g_arena_epoch++
-    to_log(LOG_INFO, "dasLLAMA metal decode: KV mirror arena grown to {int(g_arena_bytes / (1024ul * 1024ul))}MB (ceiling {int(ceil_bytes / (1024ul * 1024ul))}MB)\n")
-}
-
-// the arena bytes session s will occupy after mirror_prepare(t, s, pos): its existing slice
-// when capacity + dtypes already fit, else the rebuilt slice's size
-def mirror_arena_demand(t : Model; s : Session; pos : int64) : uint64 {
-    if (key_exists(g_mirrors, s.uid)) {
-        let mr0 = g_mirrors[s.uid]
-        if (mr0.cap_rows >= pos + 1l && mr0.kdt == s.kv_dtype_k && mr0.vdt == s.kv_dtype_v) {
-            return mr0.bytes
-        }
-    }
-    let shp = mirror_slice_shape(t, s, pos + 1l)
-    return shp.kbytes + shp.vbytes
-}
-
-//! grow the arena until it can hold `total` bytes of slices, `largest` the biggest of them - the batch driver reserves its whole
-//! step's demand through this before pinning any row (growth is a release-all rebuild, forbidden under pins); false = past the ceiling
-[unused_argument(largest)]
-def mirror_reserve(total, largest : uint64) : bool {
-    let ceil_bytes = mirror_device_max_bytes()
-    if (!mirror_fits_device(total)) {
-        return false
-    }
-    if (g_arena == null) {
-        g_arena_bytes = clamp(256ul * 1024ul * 1024ul, total, ceil_bytes)   // total <= ceiling here
-        arena_open()
-        return true
-    }
-    if (g_arena_bytes >= total) {
-        return true
-    }
-    if (!empty(g_pin)) {
-        return false
-    }
-    var want = g_arena_bytes
-    while (want < total) {
-        want *= 2ul
-    }
-    arena_rebuild(want, ceil_bytes)
-    return true
-}
-
-// release-all rebuild sized for `total` — the batch driver's fragmentation fallback when the
-// per-session prepares can't pack a step that DOES fit capacity-wise (exact-fit demand around
-// older residents can strand contiguity). Callers unpin first; false = past the ceiling.
-[cold_path, unused_argument(largest)]   // arena defrag = the occasional rebuild leg
-def mirror_defrag(total, largest : uint64) : bool {
-    let ceil_bytes = mirror_device_max_bytes()
-    if (!mirror_fits_device(total) || !empty(g_pin) || g_arena == null) {
-        return false
-    }
-    arena_rebuild(max(g_arena_bytes, total), ceil_bytes)
-    return true
-}
-
-// Ensure s.uid's mirror exists, is big enough, and holds logical rows [0, pos) — the watermark
-// contract (module header). Returns arena byte offsets; caller writes row `pos` GPU-side and
-// advances the watermark only after the step + writeback complete. ok=false ⇒ decline to CPU.
-def mirror_prepare(t : Model; var s : Session; pos : int64) : tuple<ok : bool; koff : uint64; voff : uint64; cap : int64> =>
-    mirror_prepare_rows(t, s, pos, pos + 1l)
-
-//! A released paged session's mirror stays for the next session whose leading pages are the same groups:
-//! page i's allocation stamp, by the released session's uid.
-var @scratch g_mirror_sigs : table<uint64; array<uint64>>
-var private g_mirror_adopted_rows = 0l
-
-//! Lifetime rows a session took over from a released session's mirror instead of uploading them.
-def public metal_mirror_adopted_rows : int64 => g_mirror_adopted_rows
-
-[cold_path]   //! a released mirror's signature goes once: at its adoption or its eviction
-def private mirror_sig_drop(uid : uint64) {
-    if (key_exists(g_mirror_sigs, uid)) {
-        delete g_mirror_sigs[uid]
-        g_mirror_sigs |> erase(uid)
-    }
-}
-
-[cold_path]   // a session's release, reached through the pool's listener
-def private mirror_orphan(var s : Session) {
-    mirror_quiesce()
-    if (!key_exists(g_mirrors, s.uid)) {
-        return
-    }
-    let pr = s.kv_pool.page_rows
-    let pages = min(min(g_mirrors[s.uid].watermark, s.n_past) / pr, long_length(s.block_table))
-    if (pages > 0l && g_mirror_adopt) {
-        g_mirror_sigs[s.uid] <- [for (i in range64(pages)); s.kv_pool.gen[s.block_table[i]]]
-    }
-}
-
-var private g_mirror_adopt = true
-var private g_mirror_uploaded_rows = 0l
-
-//! A/B seat: a released session's mirror kept for the next session on the same pages - `DASLLAMA_METAL_MIRROR_ADOPT`'s setter twin.
-def public set_metal_mirror_adopt(v : bool) {
-    g_mirror_adopt = v
-}
-
-def public get_metal_mirror_adopt() : bool => g_mirror_adopt
-
-//! Lifetime rows copied from a host KV cache into a mirror - what adoption and the mirror-fed prefill leave out.
-def public metal_mirror_uploaded_rows : int64 => g_mirror_uploaded_rows
+//! the device's largest buffer: the arena is one buffer, so it bounds every asked session's slice together
+def private kv_region_device_max_bytes : uint64 => g_dev != null ? metal_max_buffer_length(g_dev) : 0xFFFFFFFFFFFFFFFFul
 
 //! The rows a session of `row_bytes` a row fits in the arena at its one bound, the device's largest buffer - one slice holds both
 //! planes; before a device is up nothing bounds them
-def private mirror_rows_within_ceiling(row_bytes : int64) : int64 {
-    let bound = mirror_device_max_bytes()
+def private kv_region_rows_within_ceiling(row_bytes : int64) : int64 {
+    let bound = kv_region_device_max_bytes()
     return int64(0x7FFFFFFFFFFFFFFFul) if (bound == 0xFFFFFFFFFFFFFFFFul)
     return int64(bound) / max(row_bytes, 1l)
 }
 
-def private mirror_install_kv_room {
-    set_gpu_kv_room_hook(@@mirror_rows_within_ceiling)
+def private kv_region_install_room {
+    set_gpu_kv_room_hook(@@kv_region_rows_within_ceiling)
 }
 
 //! A Metal-image model's session whose whole context's K/V slice passes the device's own largest buffer - the one bound the
-//! mirror arena has - refused at its creation, naming the rows the device holds: its decode would refuse mid-conversation
-[cold_path, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-mirror-arena")]
-def private mirror_session_admit(model : Model; kdt, vdt : KVDtype) {
+//! region arena has - refused at its creation, naming the rows the device holds: its decode would refuse mid-conversation
+[cold_path, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
+def private kv_region_session_admit(model : Model; kdt, vdt : KVDtype) {
     return if (!model.metal_blob || !metal_common_init())
-    mirror_layout_ensure(model)
-    let m & = unsafe(g_mirror_layout)
+    kv_region_layout_ensure(model)
+    let m & = unsafe(g_kv_region_layout)
     let flat = uint64(kv_row_bytes(kdt, m.flat_total) + kv_row_bytes(vdt, m.flat_total))
     let ring = uint64(kv_row_bytes(kdt, m.ring_total) + kv_row_bytes(vdt, m.ring_total))
     let bound = metal_max_buffer_length(g_dev)
     let need = uint64(model.config.seq_len) * flat + ring
     return if (need <= bound)
     let rows = bound > ring ? (bound - ring) / max(flat, 1ul) : 0ul
-    panic("dasLLAMA metal: a session of {model.config.seq_len} rows of context needs {need >> 20ul} MiB of {kdt}/{vdt} K/V mirror, past the device's largest buffer ({bound >> 20ul} MiB) - the device holds {rows} rows of this model: cut the context (config.seq_len) to at most that")
+    panic("dasLLAMA metal: a session of {model.config.seq_len} rows of context needs {need >> 20ul} MiB of {kdt}/{vdt} K/V region, past the device's largest buffer ({bound >> 20ul} MiB) - the device holds {rows} rows of this model: cut the context (config.seq_len) to at most that")
 }
 
 [init]
-def private mirror_orphan_register {
-    register_kv_release_listener(@@mirror_orphan)
-    register_gpu_home_shared(@@mirror_install_kv_room)
-    mirror_install_kv_room()
-    register_session_admit(@@mirror_session_admit)
-    register_reload_prep(@@mirror_sigs_drop_all)
-    register_reload_prep(@@mirror_ring_slack_reset)
-    g_mirror_adopt = g_env_metal.mirror_adopt
-    if (!g_mirror_adopt) {
-        to_log(LOG_WARNING, "dasLLAMA metal decode: DASLLAMA_METAL_MIRROR_ADOPT=0 - a released session's mirror goes back to the arena and the next session uploads its rows\n")
-    }
+def private kv_region_register {
+    register_session_release_listener(@@kv_region_session_released)
+    register_device_home_seat(DeviceHomeSeat(park = @@metal_kv_park, adopt = @@metal_kv_adopt, claim = @@metal_kv_claim,
+        parked_pos = @@metal_kv_parked_pos, checkpoint = @@metal_kv_checkpoint, checkpoints = @@metal_kv_checkpoints,
+        pool_down = @@metal_kv_pool_down, pool_up = @@metal_kv_pool_up, victims = @@metal_kv_victim_claims,
+        snapshot = @@metal_kv_snapshot, parked_snapshot = @@metal_kv_parked_snapshot))
+    register_gpu_home_shared(@@kv_region_install_room)
+    kv_region_install_room()
+    register_session_admit(@@kv_region_session_admit)
 }
 
-//! a model swap: the next model's rings are cut at its own windows from the floor, and no step encoded over the old layout runs
-[cold_path]
-def private mirror_ring_slack_reset {
-    return if (g_mirror_ring_slack == MIRROR_RING_SLACK_MIN)
-    g_mirror_ring_slack = MIRROR_RING_SLACK_MIN
-    g_arena_epoch++
+//! a byte run the device copies from one buffer to another
+struct DeviceCopy {
+    src : MetalBuffer?
+    soff : uint64
+    dst : MetalBuffer?
+    doff : uint64
+    bytes : uint64
 }
 
-[cold_path]   // a model swap: the released mirrors' signatures name pages of the model going out
-def private mirror_sigs_drop_all {
-    delete g_mirror_sigs
+var private g_device_copy : function<(spans : array<DeviceCopy>) : void>
+var private @scratch g_copy_spans : array<DeviceCopy>   //! the runs of the copy in hand
+
+//! Subscribe the decode driver's run of `spans` as one command, waited: every copy between device buffers goes through it
+def register_device_copy(f : function<(spans : array<DeviceCopy>) : void>) {
+    g_device_copy = f
 }
 
-//! Hand the released mirror sharing the most leading pages with `s` to `s`, its watermark at their end.
-[arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror")]
-def private mirror_adopt(s : Session; needed : int64) {
-    if (s.kv_pool == null || empty(g_mirror_sigs)) {
-        return
-    }
-    var best = 0ul
-    var best_pages = 0l
-    for (uid, sig in keys(g_mirror_sigs), values(g_mirror_sigs)) {
-        continue if (!key_exists(g_mirrors, uid) || key_exists(g_pin, uid))
-        let mr = g_mirrors[uid]
-        continue if (mr.kdt != s.kv_dtype_k || mr.vdt != s.kv_dtype_v || mr.cap_rows < needed)
-        let top = min(long_length(sig), long_length(s.block_table))
-        var n = 0l
-        while (n < top && sig[n] == s.kv_pool.gen[s.block_table[n]]) {
-            n ++
-        }
-        if (n > best_pages) {
-            best = uid
-            best_pages = n
-        }
-    }
-    if (best_pages == 0l) {
-        return
-    }
-    var mr = g_mirrors[best]
-    g_mirrors |> erase(best)
-    mirror_sig_drop(best)
-    mr.uid = s.uid
-    mr.watermark = best_pages * s.kv_pool.page_rows
-    mr.ring_stale = true   //! the rings hold the released session's last rows, not the shared opening's
-    g_mirrors[s.uid] = mr
-    g_mirror_adopted_rows += mr.watermark
+//! a run of the pool's indexer rows: positions [pos0, pos0 + rows) at byte `boff` of the pool's raw-key plane `buf`
+struct QsaPageRun {
+    buf : MetalBuffer?
+    boff : uint64
+    pos0 : int64
+    rows : int64
 }
 
-var private g_mirror_quiesce : array<function<void>>
+var private g_qsa_pool_keys : function<(t : Model; runs : array<QsaPageRun>; qoff, qpool : uint64; cap, pooled : int64; up : bool) : bool>
+var private @scratch g_qsa_runs : array<QsaPageRun>   //! the runs of the key move in hand
 
-//! Subscribe a driver's retire-what-is-encoded-ahead step: `mirror_quiesce` runs it before the arena's slices move.
-def register_mirror_quiesce(f : function<void>) {
-    g_mirror_quiesce |> push(f)
+//! Subscribe the decode driver's move of `runs` between pool pages and the indexer planes at `qoff` and `qpool`, a slot `cap`
+//! positions, as one command, waited: down out of the raw plane, or `up` into it and then the blocks of positions
+//! [0, pooled) pooled off it. It answers false, nothing moved, where its stamps did not build
+def register_qsa_pool_keys(f : function<(t : Model; runs : array<QsaPageRun>; qoff, qpool : uint64; cap, pooled : int64; up : bool) : bool>) {
+    g_qsa_pool_keys = f
 }
 
-//! No step that could still write a mirror row is in flight or encoded ahead.
-def mirror_quiesce {
-    for (f in g_mirror_quiesce) {
+var private g_kv_region_quiesce : array<function<void>>
+
+//! Subscribe a driver's retire-what-is-encoded-ahead step: `kv_region_quiesce` runs it before the arena's slices move.
+def register_kv_region_quiesce(f : function<void>) {
+    g_kv_region_quiesce |> push(f)
+}
+
+//! No step that could still write a region row is in flight or encoded ahead.
+def kv_region_quiesce {
+    for (f in g_kv_region_quiesce) {
         invoke(f)
     }
     finish_pending_step()
 }
 
-//! `s` has a mirror of its codecs with room for `needed` rows, holding exactly rows [0, pos): preparing it moves nothing.
-def mirror_stands(s : Session; pos, needed : int64) : bool {
-    if (!key_exists(g_mirrors, s.uid)) {
-        return false
-    }
-    let mr = g_mirrors[s.uid]
-    return mr.cap_rows >= needed && mr.kdt == s.kv_dtype_k && mr.vdt == s.kv_dtype_v && mr.watermark == pos
-}
-
-//! The rows `uid`'s mirror holds after a driver wrote them device-side: [0, rows).
-def mirror_set_watermark(uid : uint64; rows : int64) {
-    if (key_exists(g_mirrors, uid)) {
-        g_mirrors[uid].watermark = rows
+//! The rows `uid`'s region holds after a driver wrote them device-side: [0, rows).
+def kv_region_set_watermark(uid : uint64; rows : int64) {
+    if (key_exists(g_kv_regions, uid)) {
+        g_kv_regions[uid].watermark = rows
     }
 }
 
 //! the record of a slice cut at arena offset `off`: the K plane, the V plane behind it, and in the V plane's tail the indexer's
 //! raw keys (`qraw` bytes) then pooled keys (`qpool` bytes)
-def private mirror_cut(t : Model; s : Session; off : uint64; cap : int64; kbytes, vbytes, qraw, qpool : uint64) : KVMirror
-    => KVMirror(uid = s.uid, kdt = s.kv_dtype_k, vdt = s.kv_dtype_v, cap_rows = cap, koff = off, voff = off + kbytes,
-        bytes = kbytes + vbytes, layout = mirror_layout_key_of(t), qsa = qraw > 0ul,
+def private kv_region_cut(t : Model; s : Session; off : uint64; cap : int64; kbytes, vbytes, qraw, qpool : uint64) : KvRegion
+    => KvRegion(uid = s.uid, kdt = s.kv_dtype_k, vdt = s.kv_dtype_v, cap_rows = cap, koff = off, voff = off + kbytes,
+        bytes = kbytes + vbytes, layout = kv_region_layout_key_of(t), ring_slack = kv_region_rings(t) > 0l ? g_kv_region_layout.slack : 0l,
+        pinned = s.kv_pinned, qsa = qraw > 0ul,
         qoff = off + kbytes + vbytes - qraw - qpool, qpool = off + kbytes + vbytes - qpool)
 
-//! `mirror_prepare` with the capacity asked apart from the rows held: rows [0, pos) mirrored, room for `needed` rows.
-//! the arena's first buffer, for a session whose slice is `slice_bytes` of `cap` rows: 256 MiB, or every stated session's slice
-def private arena_open_for(slice_bytes : uint64; cap : int64; ceil_bytes : uint64) {
-    g_arena_bytes = clamp(uint64(g_mirror_fixed_sessions) * slice_bytes, min(256ul * 1024ul * 1024ul, ceil_bytes), ceil_bytes)
-    arena_open()
-    if (g_mirror_fixed_rows > 0l) {
-        mirror_fixed_said(cap, slice_bytes)
+//! the arena made anew for every asked session's slice of `slice_bytes`; only while no slice is held - a slice is its
+//! session's only K/V, so under one the arena grows by a device copy instead (`arena_grow`)
+[cold_path, arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#metal-kv-arena-bytes")]
+def private arena_open(slice_bytes : uint64) {
+    let step = (slice_bytes + ROUTE_STEP_BYTES - 1ul) & ~(ROUTE_STEP_BYTES - 1ul)
+    let want = uint64(metal_kv_sessions_asked()) * step
+    let bound = kv_region_device_max_bytes()
+    if (want > bound) {
+        panic("dasLLAMA metal: the K/V of {metal_kv_sessions_asked()} session(s) at this context is {int64(want >> 20ul)} MiB, past the device's largest buffer ({int64(bound >> 20ul)} MiB) - ask fewer sessions or cut the context (config.seq_len)")
+    }
+    kv_region_quiesce()
+    if (g_arena != null) {
+        metal_release(g_arena)
+    }
+    g_arena_bytes = want
+    g_arena = metal_new_buffer(g_dev, g_arena_bytes)
+    g_arena_free |> clear()
+    g_arena_free |> push((off = 0ul, size = g_arena_bytes))
+    g_arena_epoch++
+    to_log(LOG_INFO, "dasLLAMA metal decode: K/V arena of {int64(g_arena_bytes >> 20ul)} MB for {metal_kv_sessions_asked()} session(s), {int64(step >> 20ul)} MB a session\n")
+}
+
+let private ARENA_COPY_RUN = 0x40000000ul   //! a device copy's run at the most, the arena's and the state pool's alike: its length rides one 32-bit uniform
+var private g_arena_grows = 0l
+
+//! the times the arena grew under held slices since the process started: a test's witness
+def public metal_kv_arena_grows_ : int64 => g_arena_grows
+
+//! `bytes` of `src` at `off` to the same offset of `grown`, as runs of `g_copy_spans`: what a buffer that grows carries over
+def private grown_copy_spans(var src, grown : MetalBuffer?; off, bytes : uint64) {
+    var at = 0ul
+    while (at < bytes) {
+        let n = min(bytes - at, ARENA_COPY_RUN)
+        g_copy_spans |> push(DeviceCopy(src = src, soff = off + at, dst = grown, doff = off + at, bytes = n))
+        at += n
     }
 }
 
-//! the arena opened for a stated context, on one INFO line
+//! The arena made `add` bytes longer under held slices - more sessions were stated than it was cut for: a new buffer, every
+//! live and parked slice copied across on the device at its own offset, the room added free behind them. No session's rows
+//! move, and the old buffer goes once the copy ran.
+[cold_path, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
+def private arena_grow(add : uint64) {
+    kv_region_quiesce()   //! no step in flight or encoded ahead reads or writes the buffer that goes
+    var grown = metal_new_buffer(g_dev, g_arena_bytes + add)
+    g_copy_spans |> clear()
+    for (mr in values(g_kv_regions)) {
+        grown_copy_spans(g_arena, grown, mr.koff, mr.bytes)
+    }
+    for (mr in values(g_parked)) {
+        grown_copy_spans(g_arena, grown, mr.koff, mr.bytes)
+    }
+    invoke(g_device_copy, g_copy_spans)
+    g_copy_spans |> clear()
+    metal_release(g_arena)
+    g_arena = grown
+    arena_free_slice(g_arena_bytes, add)
+    g_arena_bytes += add
+    g_arena_epoch++
+    g_arena_grows++
+    to_log(LOG_INFO, "dasLLAMA metal decode: K/V arena grown to {int64(g_arena_bytes >> 20ul)} MB for {metal_kv_sessions_asked()} session(s), {length(g_kv_regions) + length(g_parked)} slice(s) carried over\n")
+}
+
+var private g_kv_region_cmd_tick = 0l   //! `g_tick` as the command in hand began: a slice stamped past it is one of the command's own
+
+//! A command over several sessions begins (a batched step, a window of segments): its sessions' prepares pass `joint`, and
+//! none of them takes a slice another of them holds - `kv_region_joint_hold` stamps each session's slice into the command first
+def kv_region_joint_begin {
+    g_kv_region_cmd_tick = g_tick
+}
+
+//! `uid`'s slice and its recurrent state slot, where it holds them, belong to the command in hand: no session the command
+//! binds takes either
+def kv_region_joint_hold(uid : uint64) {
+    if (key_exists(g_kv_regions, uid)) {
+        g_kv_regions[uid].tick = ++g_tick
+    }
+    if (key_exists(g_dn_slots, uid)) {
+        g_dn_slots[uid].tick = ++g_tick
+    }
+}
+
+//! A command over the first `n` of `sessions` begins: each one's slice and state slot is stamped into it
+def kv_region_joint_sessions(sessions : array<Session?>; n : int64) {
+    kv_region_joint_begin()
+    for (i in range64(n)) {
+        kv_region_joint_hold(sessions[i].uid)
+    }
+}
+
+//! What a session with none takes of `live` and `parked` - K/V slices, or recurrent state slots: the least recently prepared
+//! one no command in hand and no live device-home session holds - a parked claim's (`claim` under 0) or a session's
+//! (`uid`); `found` false where every one is held so
+def private lru_takable(live : table<uint64; auto(TM)>; parked : table<int64; TM>) : tuple<found : bool; uid : uint64; claim : int64> {
+    var best = (found = false, uid = 0ul, claim = 0l)
+    var btick = 0l
+    for (uid, mr in keys(live), values(live)) {
+        if (!mr.pinned && mr.tick <= g_kv_region_cmd_tick && (!best.found || mr.tick < btick)) {
+            best = (found = true, uid = uid, claim = 0l)
+            btick = mr.tick
+        }
+    }
+    for (claim, mr in keys(parked), values(parked)) {
+        if (!best.found || mr.tick < btick) {
+            best = (found = true, uid = 0ul, claim = claim)
+            btick = mr.tick
+        }
+    }
+    return best
+}
+
 [cold_path]
-def private mirror_fixed_said(rows : int64; slice_bytes : uint64) {
-    to_log(LOG_INFO, "dasLLAMA metal decode: KV mirror sized once for {g_mirror_fixed_sessions} session(s) of {rows} rows: {int64(slice_bytes >> 20ul)} MB a session, arena {int64(g_arena_bytes >> 20ul)} MB\n")
+def private kv_no_region_panic {
+    panic("dasLLAMA metal: no K/V region is left for a session - the {length(g_kv_regions)} session(s) of one step or of a scheduler's live streams hold the arena, cut for {metal_kv_sessions_asked()}: a Metal session's K/V lives only on the device, a region a session that steps. Ask for the count before the first session (set_gpu_resident_regions; a scheduler states its streams)")
 }
 
-//! a mirror slice rebuilt for more rows, and the rows it took from the host cache again, on one INFO line
+//! `s` takes its slice at its first step. The arena is cut for the asked sessions while none holds a slice and grows for
+//! the sessions stated after (`arena_grow`); with every asked slice held `s` takes the least recently prepared session's, whose rows are gone with it - that session starts again from
+//! position 0 or its next step panics (`kv_region_gap_panic`)
 [cold_path]
-def private mirror_regrow_said(cap0, cap1, rows, us : int64) {
-    return if (!g_env_gpu.gpu_prof)
-    to_log(LOG_INFO, "dasLLAMA metal decode: KV mirror slice outgrown at {cap0} rows, rebuilt at {cap1}: {rows} row(s) copied from the host cache again, {fmt(":.1f", double(us) / 1000.0lf)} ms\n")
+def private kv_region_bind(t : Model; s : Session) {
+    let shp = kv_region_shape(t, s)
+    let bytes = shp.kbytes + shp.vbytes
+    let step = (bytes + ROUTE_STEP_BYTES - 1ul) & ~(ROUTE_STEP_BYTES - 1ul)
+    var off = -1l
+    while (off < 0l) {
+        if (empty(g_kv_regions) && empty(g_parked) && (g_arena == null || g_arena_bytes != uint64(metal_kv_sessions_asked()) * step)) {
+            arena_open(bytes)   //! also where the last slice of another shape just went: the arena is cut for this one
+        }
+        off = arena_alloc(bytes)
+        break if (off >= 0l)
+        let unheld = metal_kv_sessions_asked() - long_length(g_kv_regions) - long_length(g_parked)
+        if (unheld > 0l && g_arena_bytes + uint64(unheld) * step <= kv_region_device_max_bytes()) {
+            arena_grow(uint64(unheld) * step)   //! sessions stated since the arena was cut: it grows for them, and none loses a slice
+            continue
+        }
+        let victim = lru_takable(g_kv_regions, g_parked)
+        if (!victim.found) {
+            kv_no_region_panic()
+        }
+        kv_region_quiesce()   //! no step in flight or encoded ahead writes the slice that changes hands
+        if (victim.claim != 0l) {
+            kv_region_release(g_parked[victim.claim])
+            g_parked |> erase(victim.claim)
+        } else {
+            kv_region_release(g_kv_regions[victim.uid])
+            g_kv_regions |> erase(victim.uid)
+        }
+    }
+    g_kv_regions[s.uid] = kv_region_cut(t, s, uint64(off), shp.cap, shp.kbytes, shp.vbytes, shp.qraw, shp.qpool)
+    g_kv_region_bytes += bytes
 }
 
-def mirror_prepare_rows(t : Model; var s : Session; pos, needed : int64) : tuple<ok : bool; koff : uint64; voff : uint64; cap : int64> {
+//! the claim a live session's slice stands under, and its parked slice after: the session's uid, negated - the Metal home's
+//! claims are negative (`DeviceHomeSeat`)
+def private kv_region_claim_of(uid : uint64) : int64 => -int64(uid)
+
+//! `DeviceHomeSeat.park`: a finished session's slice leaves its uid for its claim, the rows it holds kept until a session
+//! takes the slice; 0 where the session holds none
+[cold_path, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
+def private metal_kv_park(var s : Session) : int64 {
+    return 0l if (!key_exists(g_kv_regions, s.uid))
+    kv_region_quiesce()
+    var mr = g_kv_regions[s.uid]
+    g_kv_regions |> erase(s.uid)
+    mr.pinned = false
+    let claim = kv_region_claim_of(s.uid)
+    g_parked[claim] = mr
+    dn_slot_park(s.uid, claim)
+    return claim
+}
+
+//! `DeviceHomeSeat.adopt`: the first `npos` rows parked `claim` holds become fresh session `s`'s, its slice pinned under
+//! it; false where the slice was taken, holds fewer rows or another codec's, `npos` sits under its ring floor, or - on a
+//! recurrent model - its state stands at `npos` neither where it was parked nor in a checkpoint row
+[cold_path, arch(at="../ARCHITECTURE_GPU_KV_RING.md#kv-ring-floor")]
+def private metal_kv_adopt(var s : Session; claim, npos : int64) : bool {
+    return false if (!key_exists(g_parked, claim) || key_exists(g_kv_regions, s.uid))
+    var mr = g_parked[claim]
+    let floor = mr.ring_slack > 0l ? max(mr.hw - mr.ring_slack, 0l) : 0l
+    return false if (mr.watermark < npos || mr.kdt != s.kv_dtype_k || mr.vdt != s.kv_dtype_v || (npos > 0l && npos < floor))
+    let recurrent = !empty(s.dn_state_prefix)
+    return false if (recurrent && !dn_parked_stands(claim, npos))
+    g_parked |> erase(claim)
+    if (recurrent) {
+        dn_slot_adopt(s, claim, npos)
+    }
+    mr.uid = s.uid
+    mr.watermark = npos
+    mr.pinned = s.kv_pinned
+    mr.tick = ++g_tick
+    g_kv_regions[s.uid] = mr
+    s.n_past = npos
+    s.kv_ring_floor = npos > 0l ? floor : 0l
+    return true
+}
+
+//! `DeviceHomeSeat.claim`: the claim live `s` holds its slice under, 0 where it holds none
+def private metal_kv_claim(s : Session) : int64 => key_exists(g_kv_regions, s.uid) ? kv_region_claim_of(s.uid) : 0l
+
+//! the slices parked claims hold: a test's witness of a park, an adopt and a take-over
+def public metal_kv_parked_ : int64 => long_length(g_parked)
+
+var private g_pool_wraps : table<uint64; MetalBuffer?>   //! a pool blob's device buffer by the blob's address, for the one move that wraps it
+var private g_pool_wrap_said = false
+
+//! A page pool blob's memory as a device buffer over the bytes it holds now, wrapped in place: the device copies rows into
+//! and out of the pool's own pages, and no second copy of them stands. Null where the blob does not sit on device pages
+//! with room to its last page's end - said once.
+[cold_path, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
+def private pool_blob_buffer(blob : array<uint8>) : MetalBuffer? {
+    return null if (empty(blob))
+    let p : uint64 = intptr(unsafe(addr(blob[0])))
+    let bytes = (uint64(long_length(blob)) + 16383ul) & ~16383ul
+    return g_pool_wraps[p] if (key_exists(g_pool_wraps, p))
+    var buf : MetalBuffer?
+    if ((p & 16383ul) == 0ul && uint64(long_capacity(blob)) >= bytes) {
+        unsafe {
+            buf = metal_new_buffer_no_copy(g_dev, reinterpret<void?>(p), bytes)
+        }
+    } elif (!g_pool_wrap_said) {
+        g_pool_wrap_said = true
+        to_log(LOG_WARNING, "dasLLAMA metal: a page pool blob is not device-page memory with room to its last page's end - the pool takes no rows off the device (said once)\n")
+    }
+    g_pool_wraps[p] = buf
+    return buf
+}
+
+def private pool_wraps_release {
+    for (w in values(g_pool_wraps)) {
+        if (w != null) {
+            metal_release(w)
+        }
+    }
+    g_pool_wraps |> clear()
+}
+
+var private @scratch g_pool_runs : array<KVRun>   //! the page runs of the pool move in hand
+
+//! room in `g_pool_runs` for the page runs of any span inside [lo, hi) of the paged `host`
+def private pool_runs_room(host : Session; lo, hi : int64) {
+    let pr = host.kv_pool.page_rows
+    g_pool_runs |> resize((max(hi - lo, 0l) + pr - 1l) / pr + 1l)
+}
+
+//! The device copies of rows [lo, hi) between slice `mr` and the pages of the paged `host` over its pool - down into the
+//! pages, or `up` out of them - a layer at a time, a run a span of pages that sit back to back (`kv_runs`) cut at a ring's
+//! wrap; a ringed layer moves only the rows its ring holds under `hw`. False where a pool blob has no device buffer.
+[cold_path, arch(at="../ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring")]
+def private kv_pool_spans(t : Model; mr : KvRegion; host : Session; lo, hi, hw : int64; up : bool; var spans : array<DeviceCopy>) : bool {
     let c = t.config
-    let t_prep = ref_time_ticks()
-    var outgrown = -1l   //!< the capacity of a slice this call rebuilt for more rows
-    if (!key_exists(g_mirrors, s.uid)) {
-        mirror_adopt(s, needed)
-    }
-    if (key_exists(g_mirrors, s.uid)) {
-        // uid is never reused, so dtype can't legitimately change — a mismatch means a stale
-        // record; capacity growth rebuilds too (watermark 0 → full re-upload from the CPU cache)
-        let mr0 = g_mirrors[s.uid]   // cheap copy — fields tested off it, one lookup per statement
-        if (mr0.cap_rows < needed || mr0.kdt != s.kv_dtype_k || mr0.vdt != s.kv_dtype_v || mr0.layout != mirror_layout_key_of(t)) {
-            outgrown = mr0.cap_rows < needed ? mr0.cap_rows : -1l
-            mirror_release(g_mirrors[s.uid])
-            g_mirrors |> erase(s.uid)
-        }
-    }
-    if (!key_exists(g_mirrors, s.uid)) {
-        //! the arena grows on demand to the device's largest buffer - the cap bounds what idle mirrors keep, never a live slice;
-        //! growth releases every mirror and rebuilds (re-mirror cost only) and never runs while pins are held
-        let shp = mirror_slice_shape(t, s, needed)
-        let cap = shp.cap
-        let kbytes = shp.kbytes
-        let vbytes = shp.vbytes
-        let ceil_bytes = mirror_device_max_bytes()
-        if (g_arena == null) {
-            arena_open_for(kbytes + vbytes, cap, ceil_bytes)
-        }
-        var off = arena_alloc(kbytes + vbytes)
-        while (off < 0l) {   // arena full — evict LRU until the slice fits (or nothing evictable)
-            let victim = lru_victim(g_mirrors, s.uid, true)
-            if (victim == 0ul) {
-                if (prepare_refused(kbytes, vbytes, ceil_bytes)) {   // nothing left to evict: grow toward the ceiling, or refuse
-                    return (ok = false, koff = 0ul, voff = 0ul, cap = 0l)
-                }
-                arena_rebuild(max(g_arena_bytes * 2ul, kbytes + vbytes), ceil_bytes)
-            } else {
-                mirror_release(g_mirrors[victim])
-                g_mirrors |> erase(victim)
-            }
-            off = arena_alloc(kbytes + vbytes)
-        }
-        let mr = mirror_cut(t, s, uint64(off), cap, kbytes, vbytes, shp.qraw, shp.qpool)
-        g_mirror_bytes += mr.bytes
-        g_mirrors[s.uid] = mr
-        // the evict target honors the RAW knob (a tiny cap is legitimate idle-eviction policy - the LRU churn tests rely on it)
-        let cap_mb = uint64(g_mirror_cap_mb >= 0 ? g_mirror_cap_mb : g_mirror_cap_env)
-        mirror_evict_to_cap(max(cap_mb * 1024ul * 1024ul, uint64(g_mirror_fixed_sessions) * mr.bytes), s.uid)   //! a stated context's slices are its room
-    }
-    g_tick++
-    g_mirrors[s.uid].tick = g_tick
-    if (pos < g_mirrors[s.uid].watermark) {   // rewind detected → re-mirror from scratch
-        g_mirrors[s.uid].watermark = 0l
-    }
-    let wm = g_mirrors[s.uid].watermark
-    let cap = g_mirrors[s.uid].cap_rows
-    let koff = g_mirrors[s.uid].koff
-    let voff = g_mirrors[s.uid].voff
-    let ring_lo = g_mirrors[s.uid].ring_stale ? 0l : wm   //! the position the rings hold this history's rows from
-    if (wm < pos || ring_lo < wm) {
-        // gather logical rows [wm, pos) from the CPU cache (source of truth) — flat sessions are
-        // one run, paged sessions gather through kv_runs; bytes move verbatim (same dtype); a ring takes its window alone
-        mirror_layout_ensure(t)
-        let m & = unsafe(g_mirror_layout)
-        for (l in range64(c.n_layers + c.n_layer_nextn)) {   // draft slab rides the watermark contract
-            continue if (kv_shared_layer(t, l))   // aliases the source slab — its upload covers l
-            mirror_upload_layer(t, s, l, m.ring[l] > 0l ? max(ring_lo, pos - m.ring[l]) : wm, pos, koff + uint64(mirror_lbase(t, s.kv_dtype_k, cap, l)),
-                voff + uint64(mirror_lbase(t, s.kv_dtype_v, cap, l)))
-        }
-        mirror_upload_qsa(t, s, wm, pos)
-        g_mirror_uploaded_rows += pos - wm
-        g_mirrors[s.uid].watermark = pos
-        g_mirrors[s.uid].ring_stale = false
-        if (outgrown >= 0l) {
-            g_mirror_regrows++
-            mirror_regrow_said(outgrown, cap, pos - wm, int64(get_time_usec(t_prep)))
-        }
-    }
-    return (ok = true, koff = koff, voff = voff, cap = cap)
-}
-
-//! layer l's positions [lo, hi) from `s`'s cache into its slab at arena offsets `klb` / `vlb`: a flat cache's one run, a paged
-//! cache's a physical run at a time, each cut where a ring's slots wrap (`mirror_row_at`)
-[arch(at="../ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring")]
-def private mirror_upload_layer(t : Model; var s : Session; l, lo, hi : int64; klb, vlb : uint64) {
-    return if (hi <= lo)
-    let c = t.config
-    let kvd = layer_kv_dim(c, l)
-    let krow = kv_row_bytes(s.kv_dtype_k, kvd)
-    let vrow = kv_row_bytes(s.kv_dtype_v, kvd)
-    let ring = mirror_ring(t, l)
-    let nrun = kv_runs(s, lo, hi, s.kv_runs)
-    unsafe {
-        let ab = reinterpret<uint8?>(metal_buffer_contents(g_arena))
-        let kbase = kv_layer_kbase(s, l, c.seq_len)
-        let vbase = kv_layer_vbase(s, l, c.seq_len)
-        for (r in range64(nrun)) {
-            let j0 = s.kv_runs[r].j0
-            let row0 = s.kv_runs[r].row0
-            kv_ring_runs(j0, s.kv_runs[r].j1, ring) $(p0, n, slot) {
-                let prow = row0 + (p0 - j0)
-                memcpy(reinterpret<void?>(ab + klb + uint64(slot * krow)), reinterpret<void?>(kbase + prow * krow), n * krow)
-                memcpy(reinterpret<void?>(ab + vlb + uint64(slot * vrow)), reinterpret<void?>(vbase + prow * vrow), n * vrow)
-            }
-        }
-    }
-}
-
-
-
-var private @scratch g_mirror_qsa_keys : array<uint16>   //!< a move's raw keys between a slice and its session's host rows
-
-//! the indexer layer of slot `slot`
-def private qsa_slot_layer(c : Config; slot : int64) : int64 {
-    var n = 0l
+    pool_runs_room(host, lo, hi)
     for (l in range64(c.n_layers + c.n_layer_nextn)) {
-        continue if (!layer_is_qsa(c, l))
-        return l if (n == slot)
-        n++
-    }
-    return -1l
-}
-
-//! The raw indexer keys of positions [lo, hi) from `s`'s host rows into its slice's key plane at `qoff`, and the blocks they
-//! complete pooled into the plane at `qpool` on the host - the planes are host-visible memory. A session that brings rows up
-//! holds their keys, else the call refuses by name: past the dense rows its attention would pick off another history's keys.
-[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
-def private mirror_upload_qsa(t : Model; var s : Session; lo, hi : int64) {
-    let mq = g_mirrors[s.uid]   // a copy: the planes' offsets off one lookup
-    return if (hi <= lo || !mq.qsa)
-    let qoff = mq.qoff
-    let qpool = mq.qpool
-    let cap = mq.cap_rows
-    let c = t.config
-    let held = s.kv_pool != null ? s.kv_pool.qsa_plane && !s.kv_pool.qsa_keyless : qsa_host_rows_hold(s, hi)
-    if (!held) {
-        panic("dasLLAMA metal: a session at position {hi} brings no indexer keys of its own to its mirror - past {qsa_dense_rows(c)} positions its attention would pick from keys no row of it wrote")
-    }
-    let hs = c.indexer_head_size
-    let slots = qsa_slot_count(c)
-    let ratio = c.indexer_ratio
-    let n = hi - lo
-    g_mirror_qsa_keys |> grow_resize(slots * n * hs)
-    unsafe {
-        var keys = addr(g_mirror_qsa_keys[0])
-        qsa_host_keys(t, s, lo, hi, keys, false)
-        var ab = reinterpret<uint8?>(metal_buffer_contents(g_arena))
-        var raw = reinterpret<uint16?>(ab + qoff)
-        var pool = reinterpret<uint16?>(ab + qpool)
-        let blocks = qsa_blocks_of(c, cap)
-        for (slot in range64(slots)) {
-            memcpy(reinterpret<void?>(raw + (slot * cap + lo) * hs), reinterpret<void?>(keys + slot * n * hs), n * hs * 2l)
-            let l = qsa_slot_layer(c, slot)
-            for (b in range64(lo / ratio, hi / ratio)) {   //! the blocks a row of the span completes
-                qsa_pool_halves(t, l, b, raw + (slot * cap + b * ratio) * hs, pool + (slot * blocks + b) * hs)
+        let kvd = layer_kv_dim(c, l)
+        continue if (kvd == 0l || kv_shared_layer(t, l))
+        let b = host.kv_pool.blob_of[l]
+        var kb = pool_blob_buffer(host.kv_pool.kblobs[b])
+        var vb = pool_blob_buffer(host.kv_pool.vblobs[b])
+        return false if (kb == null || vb == null)
+        let rk = kv_row_bytes(mr.kdt, kvd)
+        let rv = kv_row_bytes(mr.vdt, kvd)
+        let kbase = mr.koff + uint64(kv_region_lbase(t, mr.kdt, mr.cap_rows, l))
+        let vbase = mr.voff + uint64(kv_region_lbase(t, mr.vdt, mr.cap_rows, l))
+        let ring = kv_region_ring(t, l)
+        kv_ring_runs(ring > 0l ? max(lo, hw - ring) : lo, hi, ring) $(p0, n, slot) {
+            let nruns = kv_runs(host, p0, p0 + n, g_pool_runs)
+            for (i in range64(nruns)) {
+                let run = g_pool_runs[i]
+                let rows = run.j1 - run.j0
+                let ks = kbase + uint64((slot + run.j0 - p0) * rk)
+                let vs = vbase + uint64((slot + run.j0 - p0) * rv)
+                if (up) {
+                    spans |> push(DeviceCopy(src = kb, soff = uint64(run.row0 * rk), dst = g_arena, doff = ks, bytes = uint64(rows * rk)))
+                    spans |> push(DeviceCopy(src = vb, soff = uint64(run.row0 * rv), dst = g_arena, doff = vs, bytes = uint64(rows * rv)))
+                } else {
+                    spans |> push(DeviceCopy(src = g_arena, soff = ks, dst = kb, doff = uint64(run.row0 * rk), bytes = uint64(rows * rk)))
+                    spans |> push(DeviceCopy(src = g_arena, soff = vs, dst = vb, doff = uint64(run.row0 * rv), bytes = uint64(rows * rv)))
+                }
             }
         }
     }
+    return true
 }
 
-//! The raw indexer keys of positions [lo, hi) from `s`'s slice back into its host rows: the host is the keys' source of truth,
-//! as it is the K/V rows'
-[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
-def mirror_qsa_writeback(t : Model; var s : Session; lo, hi : int64) {
-    return if (hi <= lo || !key_exists(g_mirrors, s.uid) || !g_mirrors[s.uid].qsa)
+//! The raw indexer keys of positions [lo, hi) between slice `mr`'s planes and the pages of the paged `host`, whose pool
+//! holds the keys' plane - down into the pages, or `up` out of them and the blocks under `hi` pooled - a run a span of
+//! pages that sit back to back; false, no key moved, where the plane has no device buffer or the move's stamps did not build
+[cold_path, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
+def private kv_pool_qsa_move(t : Model; mr : KvRegion; host : Session; lo, hi : int64; up : bool) : bool {
+    let qb = kv_pool_qsa_blob(*host.kv_pool)
+    var kb = pool_blob_buffer(host.kv_pool.kblobs[qb])
+    return false if (kb == null)
+    let rb = host.kv_pool.krow_bytes[qb]
+    pool_runs_room(host, lo, hi)
+    let nruns = kv_runs(host, lo, hi, g_pool_runs)
+    g_qsa_runs |> clear()
+    g_qsa_runs |> reserve(nruns)
+    for (i in range64(nruns)) {
+        let run = g_pool_runs[i]
+        g_qsa_runs |> push(QsaPageRun(buf = kb, boff = uint64(run.row0 * rb), pos0 = run.j0, rows = run.j1 - run.j0))
+    }
+    let ok = invoke(g_qsa_pool_keys, t, g_qsa_runs, mr.qoff, mr.qpool, mr.cap_rows, up ? hi : 0l, up)
+    g_qsa_runs |> clear()
+    if (ok && up) {
+        g_pool_keys_up += hi - lo
+    } elif (ok) {
+        g_pool_keys_down += hi - lo
+    }
+    return ok
+}
+
+var private g_pool_rows_down = 0l
+var private g_pool_rows_up = 0l
+var private g_pool_keys_down = 0l
+var private g_pool_keys_up = 0l
+
+//! the rows the device copied down into pool pages and up out of them since the process started, and the positions whose
+//! raw indexer keys went with them: a test's witness
+def public metal_kv_pool_rows_ : tuple<down : int64; up : int64; keys_down : int64; keys_up : int64>
+    => (down = g_pool_rows_down, up = g_pool_rows_up, keys_down = g_pool_keys_down, keys_up = g_pool_keys_up)
+
+//! a hash of the raw indexer keys of positions [0, npos) and of the pooled keys of the blocks under `npos` that live
+//! `uid`'s slice holds, every slot's, a zero of either sign one value: a test's witness; zeros where it holds no planes
+def public metal_kv_qsa_sums_(t : Model; uid : uint64; npos : int64) : tuple<raw : uint64; pooled : uint64> {
+    let mq = kv_region_qsa_planes(uid)
+    return (raw = 0ul, pooled = 0ul) if (!mq.on)
+    kv_region_quiesce()
     let c = t.config
     let hs = c.indexer_head_size
-    let slots = qsa_slot_count(c)
-    let n = hi - lo
-    let cap = g_mirrors[s.uid].cap_rows
-    let qoff = g_mirrors[s.uid].qoff
-    g_mirror_qsa_keys |> grow_resize(slots * n * hs)
+    var sums = (raw = 14695981039346656037ul, pooled = 14695981039346656037ul)
     unsafe {
-        var keys = addr(g_mirror_qsa_keys[0])
-        let raw = reinterpret<uint16?>(reinterpret<uint8?>(metal_buffer_contents(g_arena)) + qoff)
-        for (slot in range64(slots)) {
-            memcpy(reinterpret<void?>(keys + slot * n * hs), reinterpret<void?>(raw + (slot * cap + lo) * hs), n * hs * 2l)
+        let base = reinterpret<uint8?>(metal_buffer_contents(g_arena))
+        let raw = reinterpret<uint16?>(base + int64(mq.qoff))
+        let pooled = reinterpret<uint16?>(base + int64(mq.qpool))
+        for (slot in range64(qsa_slot_count(c))) {
+            for (i in range64(slot * mq.cap * hs, (slot * mq.cap + npos) * hs)) {
+                let v = uint64(raw[i])
+                sums.raw = (sums.raw ^ ((v & 0x7ffful) == 0ul ? 0ul : v)) * 1099511628211ul
+            }
+            let b0 = slot * qsa_blocks_of(c, mq.cap) * hs
+            for (i in range64(b0, b0 + npos / c.indexer_ratio * hs)) {
+                let v = uint64(pooled[i])
+                sums.pooled = (sums.pooled ^ ((v & 0x7ffful) == 0ul ? 0ul : v)) * 1099511628211ul
+            }
         }
-        qsa_host_keys(t, s, lo, hi, keys, true)
     }
+    return sums
 }
 
-//! a session's slice's indexer planes: their arena byte offsets and the rows a slot holds; `on` false on a mirror with none
-def mirror_qsa_planes(uid : uint64) : tuple<on : bool; qoff : uint64; qpool : uint64; cap : int64> {
-    return (on = false, qoff = 0ul, qpool = 0ul, cap = 0l) if (!key_exists(g_mirrors, uid) || !g_mirrors[uid].qsa)
-    let mr = g_mirrors[uid]
+//! `DeviceHomeSeat.pool_down`: rows [lo, hi) of a live or parked `claim`'s slice copied down into the pages of the paged `host`,
+//! grown to `hi`, an indexer slice's raw keys beside them (rows down with no keys mark the pool keyless); false where the claim
+//! is gone, holds fewer rows or another codec's, `hi` sits under its ring floor, or the pool's memory takes no device copy
+[cold_path, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
+def private metal_kv_pool_down(t : Model; claim : int64; var host : Session; lo, hi : int64) : bool {
+    let live = claim < 0l && key_exists(g_kv_regions, uint64(-claim))
+    return false if (host.kv_pool == null || (!live && !key_exists(g_parked, claim)))
+    let mr = live ? g_kv_regions[uint64(-claim)] : g_parked[claim]
+    let floor = mr.ring_slack > 0l ? max(mr.hw - mr.ring_slack, 0l) : 0l
+    return false if (mr.layout != kv_region_layout_key_of(t) || host.kv_pool.kdt != mr.kdt || host.kv_pool.vdt != mr.vdt || mr.watermark < hi || hi < floor)
+    kv_region_quiesce()   //! no step in flight still writes the rows that go down
+    kv_ensure(host, hi)
+    g_copy_spans |> clear()
+    let ok = kv_pool_spans(t, mr, host, lo, hi, mr.hw, false, g_copy_spans)
+    if (ok) {
+        invoke(g_device_copy, g_copy_spans)
+        if (host.kv_pool.qsa_plane && !(mr.qsa && kv_pool_qsa_move(t, mr, host, lo, hi, false))) {
+            host.kv_pool.qsa_keyless = true
+        }
+        host.kv_ring_floor = max(host.kv_ring_floor, floor)
+        host.n_past = hi
+        g_pool_rows_down += max(hi - lo, 0l)
+    }
+    g_copy_spans |> clear()
+    pool_wraps_release()
+    return ok
+}
+
+//! `DeviceHomeSeat.pool_up`: the first `npos` rows of the paged `host` copied up into a slice the fresh device-home `s` binds,
+//! pinned under it, an indexer slice's raw keys with them and its pooled keys built off those; false where the pages are another
+//! codec's, hold fewer rows or - an indexer slice - not every writer's keys, `npos` sits under their ring floor, or no device copy
+[cold_path, arch(at="../ARCHITECTURE_GPU_KV_RING.md#kv-ring-floor")]
+def private metal_kv_pool_up(t : Model; var s : Session; var host : Session; npos : int64) : bool {
+    return false if (!s.kv_pinned || key_exists(g_kv_regions, s.uid) || host.kv_pool == null || npos <= 0l || npos > t.config.seq_len
+        || host.kv_pool.kdt != s.kv_dtype_k || host.kv_pool.vdt != s.kv_dtype_v
+        || (metal_qsa_on(t, s.kv_dtype_k, s.kv_dtype_v) && (!host.kv_pool.qsa_plane || host.kv_pool.qsa_keyless))
+        || long_length(host.block_table) * host.kv_pool.page_rows < npos || npos < host.kv_ring_floor)
+    kv_region_bind(t, s)
+    var mr = g_kv_regions[s.uid]
+    let hw = max(npos, host.kv_ring_floor > 0l ? host.kv_ring_floor + mr.ring_slack : 0l)   //! the rows the pages' rings hold end where the claim that filled them stood
+    g_copy_spans |> clear()
+    var ok = kv_pool_spans(t, mr, host, 0l, npos, hw, true, g_copy_spans)
+    if (ok) {
+        invoke(g_device_copy, g_copy_spans)
+        ok = !mr.qsa || kv_pool_qsa_move(t, mr, host, 0l, npos, true)
+    }
+    if (ok) {
+        mr.watermark = npos
+        mr.tick = ++g_tick
+        if (mr.ring_slack > 0l) {
+            mr.hw = hw
+            s.kv_ring_floor = max(hw - mr.ring_slack, 0l)
+        }
+        g_kv_regions[s.uid] = mr
+        s.n_past = npos
+        g_pool_rows_up += npos
+    } else {
+        kv_region_release(mr)
+        g_kv_regions |> erase(s.uid)
+    }
+    g_copy_spans |> clear()
+    pool_wraps_release()
+    return ok
+}
+
+//! `DeviceHomeSeat.victims`: the parked claims whose slices the next `n` fresh sessions take - the free slices go first,
+//! then the least recently prepared slice no live device-home session holds, a live session's adding no claim
+[cold_path]
+def private metal_kv_victim_claims(n : int) : array<int64> {
+    var order <- [for (mr in values(g_kv_regions)); (tick = mr.tick, claim = 0l); where !mr.pinned]
+    for (claim, mr in keys(g_parked), values(g_parked)) {
+        order |> push((tick = mr.tick, claim = claim))
+    }
+    sort(order) <| cmp_by(_.tick)
+    let taken = int64(n) - max(metal_kv_sessions_asked() - long_length(g_kv_regions) - long_length(g_parked), 0l)
+    var out <- [for (o, k in order, count()); o.claim; where int64(k) < taken && o.claim != 0l]
+    delete order
+    return <- out
+}
+
+//! a session's release gives its slice back: no step that could write it is in flight or encoded ahead
+[cold_path]
+def private kv_region_session_released(uid : uint64) {
+    return if (!key_exists(g_kv_regions, uid))
+    kv_region_quiesce()
+    kv_region_release(g_kv_regions[uid])
+    g_kv_regions |> erase(uid)
+}
+
+[cold_path]
+def private kv_region_gap_panic(pos, rows : int64) {
+    let why = rows == 0l ? "its region went to another session (ask for a region a session that steps: set_gpu_resident_regions), its window stored no row (an embedding reads the rows' outputs alone), the model's context or the prompt window changed under it, or the drivers shut down" : "the rows between were never written"
+    panic("dasLLAMA metal: a call at position {pos} of a session whose device K/V holds {rows} row(s) - {why}. A Metal session's K/V lives only on the device: prefill the session again from the rows it holds")
+}
+
+//! `s`'s region (cut here where it holds none) with room for `needed` rows, its history standing at `pos`: a call under the
+//! rows held steps the history back, one past them panics, and a ringed model's floor rises with the most rows a command
+//! reached. `ok` is false where `needed` passes the context; `joint` is a prepare inside `kv_region_joint_begin`'s command.
+[arch(at="../ARCHITECTURE_GPU_KV_RING.md#kv-ring-floor")]
+def kv_region_prepare(t : Model; var s : Session; pos, needed : int64; joint : bool = false) : tuple<ok : bool; koff : uint64; voff : uint64; cap : int64> {
+    if (!joint) {
+        g_kv_region_cmd_tick = g_tick
+    }
+    if (key_exists(g_kv_regions, s.uid) && g_kv_regions[s.uid].layout != kv_region_layout_key_of(t)) {
+        kv_region_session_released(s.uid)   //! a slice cut under another layout goes back: its rows sit where the layout in force does not look
+    }
+    if (!key_exists(g_kv_regions, s.uid)) {
+        if (pos > 0l) {   //! a session with no rows to continue from takes no other session's slice on its way out
+            kv_region_gap_panic(pos, 0l)
+        }
+        kv_region_bind(t, s)
+    }
+    var mr & = unsafe(g_kv_regions[s.uid])
+    mr.tick = ++g_tick
+    if (needed > mr.cap_rows) {
+        return (ok = false, koff = 0ul, voff = 0ul, cap = 0l)
+    }
+    if (pos > mr.watermark) {
+        kv_region_gap_panic(pos, mr.watermark)
+    }
+    if (kv_region_rings(t) > 0l) {
+        if (pos == 0l) {
+            mr.hw = 0l
+        }
+        let slack = g_kv_region_layout.slack
+        s.kv_ring_floor = max(mr.hw - slack, 0l)
+        kv_ring_floor_check(s, pos)
+        mr.hw = max(mr.hw, needed)
+        s.kv_ring_floor = max(mr.hw - slack, 0l)
+    }
+    mr.watermark = pos
+    return (ok = true, koff = mr.koff, voff = mr.voff, cap = mr.cap_rows)
+}
+
+//! a session's slice's indexer planes: their arena byte offsets and the rows a slot holds; `on` false on a region with none
+def kv_region_qsa_planes(uid : uint64) : tuple<on : bool; qoff : uint64; qpool : uint64; cap : int64> {
+    return (on = false, qoff = 0ul, qpool = 0ul, cap = 0l) if (!key_exists(g_kv_regions, uid) || !g_kv_regions[uid].qsa)
+    let mr = g_kv_regions[uid]
     return (on = true, qoff = mr.qoff, qpool = mr.qpool, cap = mr.cap_rows)
 }
 
 //! whether a session's slice holds the indexer's planes: its record's own answer, or - no slice cut yet - what the cut gives it
-def mirror_holds_qsa(t : Model; s : Session) : bool
-    => key_exists(g_mirrors, s.uid) ? g_mirrors[s.uid].qsa : metal_qsa_on(t, s.kv_dtype_k, s.kv_dtype_v)
+def kv_region_holds_qsa(t : Model; s : Session) : bool
+    => key_exists(g_kv_regions, s.uid) ? g_kv_regions[s.uid].qsa : metal_qsa_on(t, s.kv_dtype_k, s.kv_dtype_v)
 
-var private g_qsa_tab_cos, g_qsa_tab_sin : MetalBuffer?   //!< the rope table of every position a mirror's rows reach
+var private g_qsa_tab_cos, g_qsa_tab_sin : MetalBuffer?   //!< the rope table of every position a region's rows reach
 var private g_qsa_tab_rows = 0l
 var private g_qsa_tab_rot = 0l      //!< the rope the table was built for: its rotated dims, ...
 var private g_qsa_tab_rope : float3  //!< ... its base, frequency scale and magnitude scale
@@ -2647,38 +2674,34 @@ def private qsa_rope_tab_release {
     g_qsa_tab_rows = 0l
 }
 
-// ===== deltanet recurrent-state mirrors (Wave D) — per-session GPU S + conv state =====
-// Forward-only, NOT re-derivable: pos 0 zeroes, s.dn_pos == pos syncs from CPU, an evicted session's stash restores, else decline;
-// every mirror is a slot of one pool buffer (the KV arena's rebuild re-uploads from CPU — impossible for state); layout == Session's.
+// ===== deltanet recurrent state — per-session GPU S + conv state =====
 
-[arch(at="../ARCHITECTURE_GPU_MTP.md#dn-mirror-pool")]
-struct DnMirror {
+[arch(at="../ARCHITECTURE_GPU_MTP.md#dn-slot-pool")]
+struct DnSlot {
     uid : uint64
-    slot : int64                        //! the mirror's slot in the pool
+    slot : int64                        //! its slot in the pool
     conv_off : uint64                   // byte offset of the conv-history region within a region
     region_bytes : uint64
-    regions : int64                     // 2 for MTP-verify dual-store (cur flips on reject), else 1
+    regions : int64
     cur : int64                         // live region index
     bytes : uint64                      //! the slot: regions * region_bytes + the n-gram ring
     pos : int64                         // next position the GPU state expects (forward-only)
     tick : int64
+    pinned : bool                       //! a live device-home session's: no other session takes the slot
+    ckpt_pos : int64[RDEC_DN_SNAPS]     //! the position each checkpoint row holds the state at, 0 = none
+    ckpt_used : int64[RDEC_DN_SNAPS]    //! `g_tick` at the row's last save or load: the least recent gives way
 }
-var @scratch g_dn_mirrors : table<uint64; DnMirror>   // per-session; hot [] after key_exists is a hit
-let DN_MIRRORS_MAX = 4      //! per-session state is big (35B: ~60MB) — the least recent mirror evicts into its stash
-var private g_dn_mirrors_max = int64(DN_MIRRORS_MAX)   // grows to the widest batch served (dn_mirror_room)
-var private g_dn_pool : MetalBuffer?   //! every mirror's slot, back to back
+var @scratch g_dn_slots : table<uint64; DnSlot>   // per-session; hot [] after key_exists is a hit
+var private g_dn_parked : table<int64; DnSlot>      //! a parked claim's state, beside its K/V slice in `g_parked`
+var private g_dn_pool : MetalBuffer?   //! every session's slot, back to back
 var private g_dn_pool_slots = 0l
 var private g_dn_slot_bytes = 0ul
 var private g_dn_pool_half = false   //! the pool's state planes are half floats; the history and the n-gram ring stay floats
 var g_dn_pool_epoch = 0l   //! bumps when the pool moves - a step encoded over the old buffer is stale
-
-//! An evicted mirror's live region and n-gram ring on the host, at the position it expects next.
-struct private DnStash {
-    pos : int64
-    bytes : array<uint8>
-}
-var private @scratch g_dn_stash : table<uint64; DnStash>
-var private g_dn_restores = 0l
+var private g_dn_ckpt : MetalBuffer?   //! every slot's checkpoint rows, made at the first checkpoint
+var private g_dn_ckpt_bytes = 0ul
+var private g_dn_pool_grows = 0l
+var private g_dn_ckpt_copies = 0l
 
 //! the pool's state planes hold half floats: the recurrent stamps bound to it are the `_st16` ones
 def dn_pool_state_half() : bool => g_dn_pool_half
@@ -2690,7 +2713,7 @@ var private g_dn_half_weights = 0ul   //! the loaded model (`model_planes_key`) 
 var private g_dn_half = false
 
 //! Whether a load of `t` keeps its recurrent state as halves on this home: the precision asked (`set_recurrent_state`), read
-//! once a load - at the first recurrent step over the model - so naming another under live sessions moves no mirror
+//! once a load - at the first recurrent step over the model - so naming another under live sessions moves no slot
 def dn_state_half(t : Model) : bool {
     let weights = model_planes_key(t)
     if (g_dn_half_weights != weights) {
@@ -2715,30 +2738,25 @@ def private dn_state_half_forget {
     g_dn_half_weights = 0ul
 }
 
-[arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
-def dn_mirror_room(n : int64) {
-    g_dn_mirrors_max = max(g_dn_mirrors_max, n)
-}
-
-//! every mirror carries three regions: a step that must not touch the live state - a verify's shadow, the greedy chain's next
+//! every slot carries three regions: a step that must not touch the live state - a verify's shadow, the greedy chain's next
 //! step - reads one and writes the next, and the chain's second step in flight writes a third while the first is unverified
 let DN_REGIONS = 3l
 
 //! the region a step reading `region` writes
 def dn_region_next(region : int64) : int64 => (region + 1l) % DN_REGIONS
 
-var private g_dn_owed = false                    //! a landed verify owes a mirror its kept rows' fold
+var private g_dn_owed = false                    //! a landed verify owes a slot its kept rows' fold
 var private g_dn_owed_settle : function<void>
 
-//! Subscribe the decode driver's settle of the fold a mirror is owed (`dn_mirror_owes`).
+//! Subscribe the decode driver's settle of the fold a slot is owed (`dn_slot_owes`).
 def register_dn_owed_settle(f : function<void>) {
     g_dn_owed_settle = f
 }
 
-//! A mirror's stored state stands short of its position by rows a verify's tape holds (true), or none does: while one does,
-//! every reader of a mirror region settles the fold first.
+//! A slot's stored state stands short of its position by rows a verify's tape holds (true), or none does: while one does,
+//! every reader of a slot's region settles the fold first.
 [arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#mtp-dn-fold")]
-def dn_mirror_owes(on : bool) {
+def dn_slot_owes(on : bool) {
     g_dn_owed = on
 }
 
@@ -2748,58 +2766,58 @@ def private dn_owed_settle {
     }
 }
 
-//! `uid`'s mirror is resident at `pos` with both regions - asked without settling a fold it is owed
-def dn_mirror_resident_at(uid : uint64; pos : int64) : bool {
-    return false if (!key_exists(g_dn_mirrors, uid))
-    let mr = g_dn_mirrors[uid]
+//! `uid`'s slot is resident at `pos` with both regions - asked without settling a fold it is owed
+def dn_slot_resident_at(uid : uint64; pos : int64) : bool {
+    return false if (!key_exists(g_dn_slots, uid))
+    let mr = g_dn_slots[uid]
     return mr.pos == pos && mr.regions == DN_REGIONS
 }
 
-//! the live region of `uid`'s resident mirror - asked without settling a fold it is owed
-def dn_mirror_cur(uid : uint64) : int64 => g_dn_mirrors[uid].cur
+//! the live region of `uid`'s resident slot - asked without settling a fold it is owed
+def dn_slot_cur(uid : uint64) : int64 => g_dn_slots[uid].cur
 
-//! the region `uid`'s mirror holds live, and its state and history bases in the pool for region `region`
-def dn_mirror_region_offs(uid : uint64; region : int64) : tuple<state_off : uint64; conv_off : uint64> {
-    let mr = g_dn_mirrors[uid]
+//! the region `uid`'s slot holds live, and its state and history bases in the pool for region `region`
+def dn_slot_region_offs(uid : uint64; region : int64) : tuple<state_off : uint64; conv_off : uint64> {
+    let mr = g_dn_slots[uid]
     let base = dn_slot_base(mr) + uint64(region) * mr.region_bytes
     return (state_off = base, conv_off = base + mr.conv_off)
 }
 
-//! the n-gram ring's base in the pool for `uid`'s mirror: past its regions, where `dn_mirror_prepare` places it
-def dn_mirror_ple_off(uid : uint64) : uint64 {
-    let mr = g_dn_mirrors[uid]
+//! the n-gram ring's base in the pool for `uid`'s slot: past its regions, where `dn_slot_prepare` places it
+def dn_slot_ple_off(uid : uint64) : uint64 {
+    let mr = g_dn_slots[uid]
     return dn_slot_base(mr) + mr.region_bytes * uint64(mr.regions)
 }
 
-//! `uid`'s live region, while its mirror is resident at `pos` with both regions; -1 otherwise
-def dn_mirror_cur_at(uid : uint64; pos : int64) : int64 {
+//! `uid`'s live region, while its slot is resident at `pos` with both regions; -1 otherwise
+def dn_slot_cur_at(uid : uint64; pos : int64) : int64 {
     dn_owed_settle()
-    return dn_mirror_resident_at(uid, pos) ? dn_mirror_cur(uid) : -1l
+    return dn_slot_resident_at(uid, pos) ? dn_slot_cur(uid) : -1l
 }
 
-//! the step that wrote region `region` landed: the region is live, the mirror at `pos`
-def dn_mirror_land(uid : uint64; region : int64; pos : int64) {
-    if (key_exists(g_dn_mirrors, uid)) {
-        g_dn_mirrors[uid].cur = region
-        g_dn_mirrors[uid].pos = pos
+//! the step that wrote region `region` landed: the region is live, the region at `pos`
+def dn_slot_land(uid : uint64; region : int64; pos : int64) {
+    if (key_exists(g_dn_slots, uid)) {
+        g_dn_slots[uid].cur = region
+        g_dn_slots[uid].pos = pos
     }
 }
 
-//! the pool every mirror's offsets index; it moves only inside `dn_mirror_prepare`
+//! the pool every slot's offsets index; it moves only inside `dn_slot_prepare`
 def dn_pool_buffer() : MetalBuffer? => g_dn_pool
 
-//! the evicted mirrors a later prepare rebuilt on the device from their stash
-def dn_mirror_restores() : int64 => g_dn_restores
+//! `uid`'s recurrent state is held for it on the device
+def dn_slot_holds(uid : uint64) : bool => key_exists(g_dn_slots, uid)
 
-//! `uid`'s recurrent state is held for it on the device or in its stash
-def dn_mirror_holds(uid : uint64) : bool => key_exists(g_dn_mirrors, uid) || key_exists(g_dn_stash, uid)
+//! the state slots the pool is cut for: the K/V regions asked when it was made
+def dn_pool_slots() : int64 => g_dn_pool_slots
 
-//! the mirrors resident at once before the least recent evicts
-def dn_mirrors_cap() : int64 => g_dn_mirrors_max
+//! the checkpoint rows saved or loaded on the device since the process started
+def dn_ckpt_copies() : int64 => g_dn_ckpt_copies
 
-def private dn_slot_base(mr : DnMirror) : uint64 => uint64(mr.slot) * g_dn_slot_bytes
+def private dn_slot_base(mr : DnSlot) : uint64 => uint64(mr.slot) * g_dn_slot_bytes
 
-def private dn_slot_dev(mr : DnMirror) : uint8? {
+def private dn_slot_dev(mr : DnSlot) : uint8? {
     unsafe {
         return reinterpret<uint8?>(metal_buffer_contents(g_dn_pool)) + dn_slot_base(mr)
     }
@@ -2807,47 +2825,80 @@ def private dn_slot_dev(mr : DnMirror) : uint8? {
 
 //! every step that may still write a recurrent slot landed or retired - the pool moving, a slot changing hands, the host writing one
 [cold_path]
-def private dn_mirror_quiesce {
-    mirror_quiesce()
+def private dn_slot_quiesce {
+    kv_region_quiesce()
 }
 
-//! Drops `uid`'s mirror and its stash: its slot is free for the next session.
-def dn_mirror_drop(uid : uint64) {
-    g_dn_mirrors |> erase(uid)
-    g_dn_stash |> erase(uid)
+//! Drops `uid`'s slot: it is free for the next session.
+def dn_slot_drop(uid : uint64) {
+    g_dn_slots |> erase(uid)
 }
 
-//! The pool at `slots` slots of `slot_bytes`, its state planes halves under `half` - the slots it held keep their bytes; a new
-//! slot size or state element drops every mirror.
-[cold_path]   // the pool moves when the cap grows or the model changes
-def private dn_pool_fit(slots : int64; slot_bytes : uint64; half : bool) {
-    if (g_dn_pool != null && g_dn_slot_bytes == slot_bytes && g_dn_pool_half == half && g_dn_pool_slots >= slots) {
-        return
+def private dn_ckpt_release {
+    if (g_dn_ckpt != null) {
+        metal_release(g_dn_ckpt)
+        g_dn_ckpt = null
     }
-    dn_mirror_quiesce()   //! no step encoded ahead may write the pool that moves
-    var nb = metal_new_buffer(g_dev, uint64(slots) * slot_bytes)
+    g_dn_ckpt_bytes = 0ul
+}
+
+//! the times the state pool grew under held states since the process started: a test's witness
+def public metal_dn_pool_grows_ : int64 => g_dn_pool_grows
+
+//! The pool made longer for the sessions stated since it was cut, under held states: a new buffer, the slots it held copied
+//! across on the device where they stand and the checkpoint rows with them, the slots added free.
+[cold_path, arch(at="../ARCHITECTURE_GPU_MTP.md#dn-slot-pool")]
+def private dn_pool_grow {
+    dn_slot_quiesce()   //! no step encoded ahead reads or writes the pool that goes
+    let slots = metal_kv_sessions_asked()
+    var grown = metal_new_buffer(g_dev, uint64(slots) * g_dn_slot_bytes)
+    g_copy_spans |> clear()
+    grown_copy_spans(g_dn_pool, grown, 0ul, uint64(g_dn_pool_slots) * g_dn_slot_bytes)
+    var rows : MetalBuffer?
+    let rows_bytes = g_dn_ckpt_bytes / uint64(g_dn_pool_slots) * uint64(slots)
+    if (g_dn_ckpt != null) {
+        rows = metal_new_buffer(g_dev, rows_bytes)
+        grown_copy_spans(g_dn_ckpt, rows, 0ul, g_dn_ckpt_bytes)
+    }
+    invoke(g_device_copy, g_copy_spans)
+    g_copy_spans |> clear()
+    metal_release(g_dn_pool)
+    g_dn_pool = grown
+    if (rows != null) {
+        metal_release(g_dn_ckpt)
+        g_dn_ckpt = rows
+        g_dn_ckpt_bytes = rows_bytes
+    }
+    g_dn_pool_slots = slots
+    g_dn_pool_epoch++
+    g_dn_pool_grows++
+}
+
+//! The pool made anew, a slot of `slot_bytes` for every K/V region asked, its state planes halves under `half`: every
+//! state it held is gone, so it is made only while none is held or under another model's slot shape
+[cold_path]
+def private dn_pool_open(slot_bytes : uint64; half : bool) {
+    dn_slot_quiesce()   //! no step encoded ahead may write the pool that goes
     if (g_dn_pool != null) {
-        if (g_dn_slot_bytes == slot_bytes && g_dn_pool_half == half) {
-            unsafe(memcpy(metal_buffer_contents(nb), metal_buffer_contents(g_dn_pool), int64(uint64(g_dn_pool_slots) * slot_bytes)))
-        } else {
-            delete g_dn_mirrors
-            delete g_dn_stash
-        }
         metal_release(g_dn_pool)
     }
-    g_dn_pool = nb
-    g_dn_pool_slots = slots
+    dn_ckpt_release()
+    delete g_dn_slots
+    delete g_dn_parked
+    g_dn_pool_slots = metal_kv_sessions_asked()
+    g_dn_pool = metal_new_buffer(g_dev, uint64(g_dn_pool_slots) * slot_bytes)
     g_dn_slot_bytes = slot_bytes
     g_dn_pool_half = half
     g_dn_pool_epoch++
 }
 
-//! a model swap frees a pool no live session holds a slot or stash in
-[cold_path, arch(at="../ARCHITECTURE_GPU_MTP.md#dn-mirror-pool")]
+//! a model swap frees a pool no live session holds a slot in
+[cold_path, arch(at="../ARCHITECTURE_GPU_MTP.md#dn-slot-pool")]
 def private dn_pool_drop_idle {
-    return if (g_dn_pool == null || !empty(g_dn_mirrors) || !empty(g_dn_stash))
-    dn_mirror_quiesce()   //! no step encoded ahead may write the pool that goes
+    return if (g_dn_pool == null || !empty(g_dn_slots) || !empty(g_dn_parked))
+    dn_slot_quiesce()   //! no step encoded ahead may write the pool that goes
     metal_release(g_dn_pool)
+    dn_ckpt_release()
     g_dn_pool = null
     g_dn_pool_slots = 0l
     g_dn_slot_bytes = 0ul
@@ -2855,69 +2906,76 @@ def private dn_pool_drop_idle {
     g_dn_pool_epoch++
 }
 
+//! a model swap gives back every parked slice and state: their rows are the going model's, and no claim outlives them
+[cold_path]
+def private parked_drop_all {
+    return if (empty(g_parked) && empty(g_dn_parked))
+    kv_region_quiesce()
+    dn_slot_quiesce()
+    for (mr in values(g_parked)) {
+        kv_region_release(mr)
+    }
+    g_parked |> clear()
+    delete g_dn_parked
+}
+
 [init]
 def private dn_pool_reload_register {
+    register_reload_prep(@@parked_drop_all)
     register_reload_prep(@@dn_pool_drop_idle)
     register_reload_prep(@@dn_state_half_forget)
 }
 
-//! A free slot of `slot_bytes`, the pool grown when every slot holds a mirror.
-def private dn_slot_alloc(slot_bytes : uint64; half : bool) : int64 {
-    if (g_dn_pool == null || g_dn_slot_bytes != slot_bytes) {
-        dn_pool_fit(1l, slot_bytes, half)
-    }
+[cold_path]
+def private dn_no_slot_panic {
+    panic("dasLLAMA metal: no recurrent state slot is left for a session - the {length(g_dn_slots)} session(s) of one step or of a scheduler's live streams hold the pool, cut for {g_dn_pool_slots}: a Metal session's recurrent state lives only on the device, a slot a session that steps. Ask for the count before the first session (set_gpu_resident_regions; a scheduler states its streams)")
+}
+
+//! The slot a session with none takes: a free one, one the pool grows by where more sessions are stated than it was cut
+//! for, else the least recently prepared state no command in hand and no live device-home session holds, which is gone
+//! with it - that session starts again from position 0
+[cold_path]
+def private dn_slot_take : int64 {
     for (slot in range64(g_dn_pool_slots)) {
         var used = false
-        for (mr in values(g_dn_mirrors)) {
-            used = used || mr.slot == slot
+        for (mr in values(g_dn_slots)) {
+            used ||= mr.slot == slot
+        }
+        for (mr in values(g_dn_parked)) {
+            used ||= mr.slot == slot
         }
         return slot if (!used)
     }
-    let slot = g_dn_pool_slots
-    dn_pool_fit(clamp(2l * g_dn_pool_slots, slot + 1l, max(slot + 1l, g_dn_mirrors_max)), slot_bytes, half)
+    if (g_dn_pool_slots < metal_kv_sessions_asked()) {   //! sessions stated since the pool was cut: it grows for them, and none loses its state
+        let added = g_dn_pool_slots
+        dn_pool_grow()
+        return added
+    }
+    let victim = lru_takable(g_dn_slots, g_dn_parked)
+    if (!victim.found) {
+        dn_no_slot_panic()
+    }
+    dn_slot_quiesce()   //! a step encoded ahead may still write the slot that changes hands
+    var slot = 0l
+    if (victim.claim != 0l) {
+        slot = g_dn_parked[victim.claim].slot
+        g_dn_parked |> erase(victim.claim)
+    } else {
+        slot = g_dn_slots[victim.uid].slot
+        g_dn_slots |> erase(victim.uid)
+    }
     return slot
 }
 
-//! The least recent mirror leaves the pool for the host: its live region and ring land in its stash.
-[cold_path]   // past the cap alone
-def private dn_mirror_evict(victim : uint64) {
-    let mr = g_dn_mirrors[victim]
-    if (mr.pos > 0l) {
-        let rb = mr.region_bytes
-        let ring = mr.bytes - rb * uint64(mr.regions)
-        var st = DnStash(pos = mr.pos)
-        st.bytes |> reserve(int64(rb + ring))
-        st.bytes |> resize(int64(rb + ring))
-        unsafe {
-            let dev = dn_slot_dev(mr)
-            memcpy(addr<void?>(st.bytes[0]), reinterpret<void?>(dev + uint64(mr.cur) * rb), int64(rb))
-            if (ring > 0ul) {
-                memcpy(addr<void?>(st.bytes[int64(rb)]), reinterpret<void?>(dev + rb * uint64(mr.regions)), int64(ring))
-            }
-        }
-        g_dn_stash |> emplace(victim, st)
-    }
-    g_dn_mirrors |> erase(victim)
-}
+//! `uid`'s slot is resident at `pos`
+def dn_slot_at(uid : uint64; pos : int64) : bool => key_exists(g_dn_slots, uid) && g_dn_slots[uid].pos == pos
 
-//! `uid`'s mirror is resident at `pos`, or its stash stands there to rebuild it
-def dn_mirror_at(uid : uint64; pos : int64) : bool => (key_exists(g_dn_mirrors, uid) && g_dn_mirrors[uid].pos == pos) || (key_exists(g_dn_stash, uid) && g_dn_stash[uid].pos == pos)
-
-//! `uid`'s live state base in the pool while its mirror stands resident at `pos`, else ~0
-def dn_mirror_live_off(uid : uint64; pos : int64) : uint64 {
+//! `uid`'s live state base in the pool while its slot stands resident at `pos`, else ~0
+def dn_slot_live_off(uid : uint64; pos : int64) : uint64 {
     dn_owed_settle()
-    return ~0ul if (!key_exists(g_dn_mirrors, uid) || g_dn_mirrors[uid].pos != pos)
-    let mr = g_dn_mirrors[uid]
+    return ~0ul if (!key_exists(g_dn_slots, uid) || g_dn_slots[uid].pos != pos)
+    let mr = g_dn_slots[uid]
     return dn_slot_base(mr) + uint64(mr.cur) * mr.region_bytes
-}
-
-//! Test seam: `uid`'s mirror evicts as the LRU would evict it.
-def dn_mirror_evict_now(uid : uint64) {
-    dn_owed_settle()
-    if (key_exists(g_dn_mirrors, uid)) {
-        dn_mirror_quiesce()
-        dn_mirror_evict(uid)
-    }
 }
 
 def private dn_span_copy(var host : array<float>; var dev : uint8?; to_host : bool) {
@@ -2960,9 +3018,9 @@ def private dn_state_span_copy(var host : array<float>; var dev : uint8?; to_hos
     }
 }
 
-//! The session's host state and conv arrays against the mirror's region `region`, and the n-gram ring against
-//! its one copy past the regions: mirror to host under `to_host`, host to mirror otherwise.
-def private dn_mirror_copy(var s : Session; mr : DnMirror; region : int64; to_host : bool) {
+//! The session's host state and conv arrays against the slot's region `region`, and the n-gram ring against
+//! its one copy past the regions: slot to host under `to_host`, host to slot otherwise.
+def private dn_slot_copy(var s : Session; mr : DnSlot; region : int64; to_host : bool) {
     var dev = dn_slot_dev(mr)
     let base = uint64(region) * mr.region_bytes
     unsafe {
@@ -2971,10 +3029,15 @@ def private dn_mirror_copy(var s : Session; mr : DnMirror; region : int64; to_ho
     }
 }
 
+[cold_path]
+def private dn_pool_shape_panic(live : int) {
+    panic("dasLLAMA metal: a recurrent state of another shape asks for the state pool while {live} live device-home session(s) hold their state in it - the pool holds one state shape, so two recurrent models of different shapes do not serve device-home streams at once on Metal: finish the other model's streams first, or serve one of them")
+}
+
 //! A region is [state planes][conv planes]; the n-gram PLE conv ring sits ONCE past every region - it rides
-//! the recurrent mirror because it is the same kind of state (forward-only, per session, synced from the CPU
+//! the recurrent slot because it is the same kind of state (forward-only, per session, synced from the CPU
 //! prefix), but the verify's shadow flip must never retire it: its rows land only for committed positions
-def dn_mirror_prepare(var s : Session; pos : int64; half : bool) : tuple<ok : bool; buf : MetalBuffer?; state_off : uint64; conv_off : uint64; state_alt : uint64; conv_alt : uint64; ple_off : uint64> {
+def dn_slot_prepare(var s : Session; pos : int64; half : bool; joint : bool = false) : tuple<ok : bool; buf : MetalBuffer?; state_off : uint64; conv_off : uint64; state_alt : uint64; conv_alt : uint64; ple_off : uint64> {
     dn_owed_settle()
     let regions = DN_REGIONS
     let sbytes = uint64(long_length(s.dn_state) * rdec_dn_state_elem_bytes(half))
@@ -2985,62 +3048,57 @@ def dn_mirror_prepare(var s : Session; pos : int64; half : bool) : tuple<ok : bo
     if (sbytes == 0ul) {
         return (ok = false, buf = null, state_off = 0ul, conv_off = 0ul, state_alt = 0ul, conv_alt = 0ul, ple_off = 0ul)
     }
-    if (g_dn_pool != null && (g_dn_slot_bytes != total || g_dn_pool_half != half)) {
-        dn_pool_fit(1l, total, half)
+    if (!joint) {
+        g_kv_region_cmd_tick = g_tick
     }
-    let have = key_exists(g_dn_mirrors, s.uid)
+    let idle = empty(g_dn_slots) && empty(g_dn_parked)
+    if (g_dn_pool != null && (g_dn_slot_bytes != total || g_dn_pool_half != half)) {
+        var live = 0
+        for (mr in values(g_dn_slots)) {
+            live += mr.pinned ? 1 : 0
+        }
+        if (live > 0) {   //! the pool holds one state shape: made anew for this one it would drop the states live streams step on
+            dn_pool_shape_panic(live)
+        }
+    }
+    if (g_dn_pool == null || g_dn_slot_bytes != total || g_dn_pool_half != half || (idle && g_dn_pool_slots != metal_kv_sessions_asked())) {
+        dn_pool_open(total, half)
+    }
+    let have = key_exists(g_dn_slots, s.uid)
     let cpu_prefix = s.dn_pos == pos
-    let stashed = !have && pos != 0l && key_exists(g_dn_stash, s.uid) && g_dn_stash[s.uid].pos == pos
-    if (!have && pos != 0l && !cpu_prefix && !stashed) {
+    if (!have && pos != 0l && !cpu_prefix) {
         return (ok = false, buf = null, state_off = 0ul, conv_off = 0ul, state_alt = 0ul, conv_alt = 0ul, ple_off = 0ul)
     }
     if (!have) {
-        if (long_length(g_dn_mirrors) >= g_dn_mirrors_max) {
-            dn_mirror_quiesce()   //! a step encoded ahead may still write the slot the eviction hands to this session
-        }
-        while (long_length(g_dn_mirrors) >= g_dn_mirrors_max) {
-            dn_mirror_evict(lru_victim(g_dn_mirrors, 0ul, false))
-        }
-        let slot = dn_slot_alloc(total, half)
-        g_dn_mirrors[s.uid] = DnMirror(uid = s.uid, slot = slot,
-            conv_off = sbytes, region_bytes = rb, regions = regions, cur = 0l, bytes = total, pos = -1l)
-        if (stashed) {
-            let mr = g_dn_mirrors[s.uid]
-            unsafe {
-                let dev = dn_slot_dev(mr)
-                memcpy(reinterpret<void?>(dev), addr<void?>(g_dn_stash[s.uid].bytes[0]), int64(rb))
-                if (pbytes > 0ul) {
-                    memcpy(reinterpret<void?>(dev + rb * uint64(regions)), addr<void?>(g_dn_stash[s.uid].bytes[int64(rb)]), int64(pbytes))
-                }
-            }
-            g_dn_mirrors[s.uid].pos = pos
-            g_dn_restores++
-        }
+        let slot = dn_slot_take()
+        g_dn_slots[s.uid] = DnSlot(uid = s.uid, slot = slot, conv_off = sbytes, region_bytes = rb, regions = regions,
+            cur = 0l, bytes = total, pos = -1l, pinned = s.kv_pinned)
     }
-    g_dn_stash |> erase(s.uid)
-    if (pos == 0l || g_dn_mirrors[s.uid].pos != pos) {
-        dn_mirror_quiesce()   //! the host writes the slot below: no step encoded ahead may still write any region
+    if (pos == 0l || g_dn_slots[s.uid].pos != pos) {
+        dn_slot_quiesce()   //! the host writes the slot below: no step encoded ahead may still write any region
     }
     if (pos == 0l) {
         // fresh conversation: zero every region (dn_reset's GPU half). Safe on unified memory —
         // no step of this session is in flight at pos 0 (spec is clipped for recurrent models)
         unsafe {
-            memset8(dn_slot_dev(g_dn_mirrors[s.uid]), 0u8, int(total))
+            memset8(dn_slot_dev(g_dn_slots[s.uid]), 0u8, int(total))
         }
-        g_dn_mirrors[s.uid].cur = 0l
-        g_dn_mirrors[s.uid].pos = 0l
-    } elif (g_dn_mirrors[s.uid].pos != pos) {
+        g_dn_slots[s.uid].cur = 0l
+        g_dn_slots[s.uid].pos = 0l
+        dn_ckpt_keep(g_dn_slots[s.uid], 0l)
+    } elif (g_dn_slots[s.uid].pos != pos) {
         if (!cpu_prefix) {
             return (ok = false, buf = null, state_off = 0ul, conv_off = 0ul, state_alt = 0ul, conv_alt = 0ul, ple_off = 0ul)
         }
         // the CPU ran positions [0, pos) — its state is the source of truth; sync it into region 0
-        dn_mirror_copy(s, g_dn_mirrors[s.uid], 0l, false)
-        g_dn_mirrors[s.uid].cur = 0l
-        g_dn_mirrors[s.uid].pos = pos
+        dn_slot_copy(s, g_dn_slots[s.uid], 0l, false)
+        g_dn_slots[s.uid].cur = 0l
+        g_dn_slots[s.uid].pos = pos
+        dn_ckpt_keep(g_dn_slots[s.uid], pos)
     }
     g_tick++
-    g_dn_mirrors[s.uid].tick = g_tick
-    let mr = g_dn_mirrors[s.uid]   // cheap copy — one lookup per statement (table re-hash safety)
+    g_dn_slots[s.uid].tick = g_tick
+    let mr = g_dn_slots[s.uid]   // cheap copy — one lookup per statement (table re-hash safety)
     let sb = dn_slot_base(mr)
     let base = sb + uint64(mr.cur) * mr.region_bytes
     let alt = sb + uint64(dn_region_next(mr.cur)) * mr.region_bytes
@@ -3048,68 +3106,244 @@ def dn_mirror_prepare(var s : Session; pos : int64; half : bool) : tuple<ok : bo
         state_alt = alt, conv_alt = alt + mr.conv_off, ple_off = sb + mr.region_bytes * uint64(mr.regions))
 }
 
-//! the mirror's live region into the session's host arrays, `dn_pos` the mirror's position: the host
-//! copy is what a snapshot reads, and the Metal drivers leave it where the session started; an
-//! evicted session's stash lands there the same way
-def private dn_mirror_to_host(var s : Session) {
+//! the slot's live region into the session's host arrays, `dn_pos` the slot's position: the host
+//! copy is what a snapshot reads, and the Metal drivers leave it where the session started
+def private dn_slot_to_host(var s : Session) {
     dn_owed_settle()
-    if (!key_exists(g_dn_mirrors, s.uid)) {
-        if (key_exists(g_dn_stash, s.uid) && g_dn_stash[s.uid].pos != s.dn_pos) {
-            let sbytes = long_length(s.dn_state) * int64(dn_pool_state_elem())
-            let cbytes = long_length(s.dn_conv_state) * 4l
-            unsafe {
-                var st = addr(g_dn_stash[s.uid].bytes[0])   //! a stash is a region in the pool's own layout
-                dn_state_span_copy(s.dn_state, st, true)
-                dn_spans_copy(s.dn_conv_state, s.ple_conv_hist, st + sbytes, st + sbytes + cbytes, true)
-            }
-            s.dn_pos = g_dn_stash[s.uid].pos
-        }
-        return
-    }
-    let mr = g_dn_mirrors[s.uid]
+    return if (!key_exists(g_dn_slots, s.uid))
+    let mr = g_dn_slots[s.uid]
     if (mr.pos < 0l || mr.pos == s.dn_pos) {
         return
     }
-    dn_mirror_copy(s, mr, mr.cur, true)
+    dn_slot_copy(s, mr, mr.cur, true)
     s.dn_pos = mr.pos
 }
 
-//! A released session's mirror and stash leave: no step reads them again, and the slot is the next session's.
+//! A released session's slot leaves: no step reads it again, and it is the next session's.
 [cold_path]   // a session's release
-def private dn_mirror_released(uid : uint64) {
-    if (key_exists(g_dn_mirrors, uid)) {
-        dn_mirror_quiesce()   //! a step encoded ahead may still write the slot the next session takes
+def private dn_slot_released(uid : uint64) {
+    if (key_exists(g_dn_slots, uid)) {
+        dn_slot_quiesce()   //! a step encoded ahead may still write the slot the next session takes
     }
-    dn_mirror_drop(uid)
+    dn_slot_drop(uid)
 }
 
 [init]
-def private dn_mirror_host_sync_register {
-    register_dn_host_sync(@@dn_mirror_to_host)
-    register_session_release_listener(@@dn_mirror_released)
+def private dn_slot_host_sync_register {
+    register_dn_host_sync(@@dn_slot_to_host)
+    register_session_release_listener(@@dn_slot_released)
+}
+
+//! the checkpoint rows of `mr` at or under `pos` stay: the ones past it hold a history the state no longer follows
+def private dn_ckpt_keep(var mr : DnSlot&; pos : int64) {
+    for (p in mr.ckpt_pos) {
+        if (p > pos) {
+            p = 0l
+        }
+    }
+}
+
+//! the checkpoint row of `mr` that holds position `pos`, -1 where none does
+def private dn_ckpt_at(mr : DnSlot; pos : int64) : int {
+    for (p, i in mr.ckpt_pos, count()) {
+        return i if (pos > 0l && p == pos)
+    }
+    return -1
+}
+
+//! Checkpoint row `row` of `mr`'s slot against its state on the device, a row the live region and the n-gram ring: the live
+//! region and ring into the row under `save`, the row into region 0 and the ring otherwise. The copy is the device's own.
+[cold_path, arch(at="../ARCHITECTURE_GPU_MTP.md#dn-slot-pool"), arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#metal-kv-arena-bytes")]
+def private dn_ckpt_copy(mr : DnSlot; row : int; save : bool) {
+    dn_slot_quiesce()   //! no step in flight writes the region the copy reads or the one it writes
+    let rb = mr.region_bytes
+    let ring = mr.bytes - rb * uint64(mr.regions)
+    if (g_dn_ckpt == null) {
+        g_dn_ckpt_bytes = uint64(g_dn_pool_slots * int64(RDEC_DN_SNAPS)) * (rb + ring)
+        g_dn_ckpt = metal_new_buffer(g_dev, g_dn_ckpt_bytes)
+    }
+    let slot = dn_slot_base(mr)
+    let live = slot + uint64(save ? mr.cur : 0l) * rb
+    let kept = uint64(mr.slot * int64(RDEC_DN_SNAPS) + int64(row)) * (rb + ring)
+    let ring_at = slot + rb * uint64(mr.regions)
+    g_copy_spans |> clear()
+    if (save) {
+        g_copy_spans |> push(DeviceCopy(src = g_dn_pool, soff = live, dst = g_dn_ckpt, doff = kept, bytes = rb))
+    } else {
+        g_copy_spans |> push(DeviceCopy(src = g_dn_ckpt, soff = kept, dst = g_dn_pool, doff = live, bytes = rb))
+    }
+    if (ring > 0ul && save) {
+        g_copy_spans |> push(DeviceCopy(src = g_dn_pool, soff = ring_at, dst = g_dn_ckpt, doff = kept + rb, bytes = ring))
+    } elif (ring > 0ul) {
+        g_copy_spans |> push(DeviceCopy(src = g_dn_ckpt, soff = kept + rb, dst = g_dn_pool, doff = ring_at, bytes = ring))
+    }
+    invoke(g_device_copy, g_copy_spans)
+    g_copy_spans |> clear()
+    g_dn_ckpt_copies++
+}
+
+//! `DeviceHomeSeat.checkpoint`: live `s`'s recurrent state at its position kept in a checkpoint row of its slot, the least
+//! recently touched row giving way; false where `s` holds no state past position 0
+[cold_path]
+def private metal_kv_checkpoint(s : Session) : bool {
+    dn_owed_settle()
+    return false if (!key_exists(g_dn_slots, s.uid) || g_dn_slots[s.uid].pos <= 0l)
+    var mr & = unsafe(g_dn_slots[s.uid])
+    var row = dn_ckpt_at(mr, mr.pos)
+    if (row < 0) {
+        row = 0
+        for (p, used, i in mr.ckpt_pos, mr.ckpt_used, count()) {
+            if (p == 0l || (mr.ckpt_pos[row] != 0l && used < mr.ckpt_used[row])) {
+                row = i
+            }
+            break if (p == 0l)
+        }
+    }
+    dn_ckpt_copy(mr, row, true)
+    mr.ckpt_pos[row] = mr.pos
+    mr.ckpt_used[row] = ++g_tick
+    return true
+}
+
+//! `DeviceHomeSeat.checkpoints`: the positions parked `claim`'s checkpoint rows hold its state at
+def private metal_kv_checkpoints(claim : int64) : array<int64> {
+    var out : array<int64>
+    return <- out if (!key_exists(g_dn_parked, claim))
+    let mr = g_dn_parked[claim]
+    for (p in mr.ckpt_pos) {
+        if (p > 0l) {
+            out |> push(p)
+        }
+    }
+    return <- out
+}
+
+//! `DeviceHomeSeat.parked_pos`: the position parked `claim`'s recurrent state stands at, 0 where it holds none
+def private metal_kv_parked_pos(claim : int64) : int64 => key_exists(g_dn_parked, claim) ? g_dn_parked[claim].pos : 0l
+
+//! The recurrent state `mr` holds at `at` - its live region where it stands there, else its checkpoint row at `at` - copied
+//! off the device into `into` (moved in) shaped as `like`; position -1 where neither holds `at`
+[cold_path]
+def private dn_slot_snapshot(mr : DnSlot; at : int64; like : Session; var into : DnSnapshot) : DnSnapshot {
+    var snap <- into
+    let row = mr.pos == at ? -1 : dn_ckpt_at(mr, at)
+    if (at <= 0l || (mr.pos != at && row < 0)) {
+        delete snap
+        return <- DnSnapshot(pos = -1l)
+    }
+    dn_slot_quiesce()   //! no step in flight still writes the state the host reads
+    let rb = mr.region_bytes
+    let ring = mr.bytes - rb * uint64(mr.regions)
+    snap.state |> reserve(long_length(like.dn_state))
+    snap.state |> resize(long_length(like.dn_state))
+    snap.conv |> reserve(long_length(like.dn_conv_state))
+    snap.conv |> resize(long_length(like.dn_conv_state))
+    snap.ple_hist |> reserve(long_length(like.ple_conv_hist))
+    snap.ple_hist |> resize(long_length(like.ple_conv_hist))
+    snap.ple_prev |> clear()
+    snap.mtp_h |> clear()
+    unsafe {
+        var base = dn_slot_dev(mr) + uint64(mr.cur) * rb
+        var ringp = dn_slot_dev(mr) + rb * uint64(mr.regions)
+        if (row >= 0) {
+            base = reinterpret<uint8?>(metal_buffer_contents(g_dn_ckpt)) + uint64(mr.slot * int64(RDEC_DN_SNAPS) + int64(row)) * (rb + ring)
+            ringp = base + rb
+        }
+        dn_state_span_copy(snap.state, base, true)
+        dn_spans_copy(snap.conv, snap.ple_hist, base + mr.conv_off, ringp, true)
+    }
+    snap.pos = at
+    return <- snap
+}
+
+//! `DeviceHomeSeat.snapshot`: live `s`'s recurrent state at `at`, its n-gram id window with it
+[cold_path]
+def private metal_kv_snapshot(var s : Session; at : int64; var into : DnSnapshot) : DnSnapshot {
+    dn_owed_settle()
+    if (!key_exists(g_dn_slots, s.uid)) {
+        delete into
+        return <- DnSnapshot(pos = -1l)
+    }
+    let mr = g_dn_slots[s.uid]
+    var snap <- dn_slot_snapshot(mr, at, s, into)
+    if (snap.pos == at) {
+        snap.ple_prev := s.ple_prev
+        if (s.mtp_h_pos1 == at) {   //! the draft head's carry stands at the state's position: it rides the snapshot
+            snap.mtp_h := s.mtp_h
+        }
+    }
+    return <- snap
+}
+
+//! `DeviceHomeSeat.parked_snapshot`: parked `claim`'s recurrent state at `at`, shaped as `like`
+[cold_path]
+def private metal_kv_parked_snapshot(claim, at : int64; like : Session; var into : DnSnapshot) : DnSnapshot {
+    if (!key_exists(g_dn_parked, claim)) {
+        delete into
+        return <- DnSnapshot(pos = -1l)
+    }
+    let mr = g_dn_parked[claim]
+    return <- dn_slot_snapshot(mr, at, like, into)
+}
+
+//! a parked session's state leaves its uid for `claim`, beside its K/V slice
+def private dn_slot_park(uid : uint64; claim : int64) {
+    dn_owed_settle()
+    return if (!key_exists(g_dn_slots, uid))
+    var mr = g_dn_slots[uid]
+    g_dn_slots |> erase(uid)
+    mr.pinned = false
+    g_dn_parked[claim] = mr
+}
+
+//! parked `claim`'s state stands at `npos`: where it was parked, or at one of its checkpoint rows
+def private dn_parked_stands(claim, npos : int64) : bool {
+    return false if (!key_exists(g_dn_parked, claim))
+    let mr = g_dn_parked[claim]
+    return mr.pos == npos || dn_ckpt_at(mr, npos) >= 0
+}
+
+//! parked `claim`'s state becomes fresh session `s`'s at `npos` (`dn_parked_stands`): a checkpoint row's is copied into the
+//! live region on the device, and the rows past `npos` drop
+[cold_path]
+def private dn_slot_adopt(s : Session; claim, npos : int64) {
+    var mr = g_dn_parked[claim]
+    g_dn_parked |> erase(claim)
+    if (mr.pos != npos) {
+        let row = dn_ckpt_at(mr, npos)
+        dn_ckpt_copy(mr, row, false)
+        mr.ckpt_used[row] = ++g_tick
+        mr.cur = 0l
+        mr.pos = npos
+    }
+    dn_ckpt_keep(mr, npos)
+    mr.uid = s.uid
+    mr.pinned = s.kv_pinned
+    mr.tick = ++g_tick
+    g_dn_slots[s.uid] = mr
 }
 
 // the step served and its command buffer completed — the GPU state now holds position pos's update
-def dn_mirror_advance(uid : uint64; pos : int64) {
-    if (key_exists(g_dn_mirrors, uid)) {
-        let p0 = g_dn_mirrors[uid].pos
-        g_dn_mirrors[uid].pos = max(p0, pos + 1l)
+def dn_slot_advance(uid : uint64; pos : int64) {
+    if (key_exists(g_dn_slots, uid)) {
+        let p0 = g_dn_slots[uid].pos
+        g_dn_slots[uid].pos = max(p0, pos + 1l)
     }
 }
 
 //! the live region's position moved with no flip: a reject's replay rewrote the live region in place for a shorter accept
-def dn_mirror_set_pos(uid : uint64; pos : int64) {
-    if (key_exists(g_dn_mirrors, uid)) {
-        g_dn_mirrors[uid].pos = pos
+def dn_slot_set_pos(uid : uint64; pos : int64) {
+    if (key_exists(g_dn_slots, uid)) {
+        g_dn_slots[uid].pos = pos
     }
 }
 
 // MTP verify reject: the shadow region holds the post-row0 state — make it live (zero copies)
-def dn_mirror_flip(uid : uint64; pos : int64) {
-    if (key_exists(g_dn_mirrors, uid)) {
-        let cur = g_dn_mirrors[uid].cur
-        g_dn_mirrors[uid].cur = dn_region_next(cur)
-        g_dn_mirrors[uid].pos = pos
+def dn_slot_flip(uid : uint64; pos : int64) {
+    if (key_exists(g_dn_slots, uid)) {
+        let cur = g_dn_slots[uid].cur
+        g_dn_slots[uid].cur = dn_region_next(cur)
+        g_dn_slots[uid].pos = pos
     }
 }
 
@@ -3134,7 +3368,7 @@ def signs_buffer() : MetalBuffer? {
     return g_signs
 }
 
-// tq4-mirror rope+store: one threadgroup per head (the FWHT spans it); mirror rows bind twice
+// tq4-region rope+store: one threadgroup per head (the FWHT spans it); region rows bind twice
 // each (half-scale + byte views at the same row offset)
 
 // one MoE weight stack's (fmt, offset) serve check: base offset = the format's BIND alignment
@@ -3158,7 +3392,6 @@ let HZ_WHOLE = 0xFFFFFFFFFFFFFFFFul   // whole-buffer p1 — for binds whose spa
 var g_hz_on = false                 // gating armed for the encoder being built
 var g_hz_paranoid = false           // DASLLAMA_METAL_HAZARD_PARANOID: barrier every dispatch
 var private g_pipe_debug = false    // DASLLAMA_METAL_PIPE_DEBUG, resolved once — the read sits in the per-step path
-var private g_mirror_cap_env = 4096   // DASLLAMA_METAL_KV_MIRROR_MB, resolved at init; the default stands until then
 var g_hz_strict = false             // DASLLAMA_METAL_HAZARD_STRICT: undeclared dispatch panics
 var g_hz_dirty = false              // an undeclared dispatch ran — the next gate must barrier
 var @scratch g_hz_stage : array<MemRange>    // the next dispatch's declared ranges (clear()-recycled)
@@ -3820,7 +4053,7 @@ struct BatchLanding {
     xb_bytes : int64
     @pool sessions : array<Session?>     //!< read by the call that lands the step; a session's release empties it (`landing_session_released`)
     @scratch positions : array<int64>
-    @scratch dn_uids : array<uint64>   //!< the recurrent rows: each session's DnMirror advances when the step commits
+    @scratch dn_uids : array<uint64>   //!< the recurrent rows: each session's DnSlot advances when the step commits
     @scratch dn_pos : array<int64>
     @scratch dn_soffs : array<uint64>   //!< each recurrent row's live state base in the pool the step was encoded over
     dn_epoch : int64                    //!< the pool generation those bases index
@@ -3831,10 +4064,6 @@ struct BatchLanding {
     layers : int64
     seq : int64
     vocab : int64
-    @scratch @exact_size lrowb : array<int64>      //!< hetero (gemma4): per-layer row bytes; uniform models read one value per layer
-    @scratch @exact_size lring : array<int64>      //!< per-layer ring rows: a sliding layer's row at `kv_ring_row` of its position
-    @scratch @exact_size lkbase : array<int64>     //!< per (row i, layer l) flattened i * n_layers + l (caps differ per row)
-    @scratch @exact_size lvbase : array<int64>
     bx : MetalBuffer?             //!< the poke targets: the rows' embeds ...
     poke_x : bool                 //!< ... unless the step gathers them on the GPU off the rows' ids
     bcos : MetalBuffer?           //!< ... the rows' rope tables, per class ...
@@ -3851,7 +4080,6 @@ struct BatchLanding {
     epoch : int64
     @scratch uids : array<uint64> //!< the rows' session uids (never reused) - a session pointer is not identity: the scheduler's reap moves streams
     gpu_logits : bool             //!< the classifier rode the step (landing scatter or zero-copy); the pre rail needs it
-    qsa_model : Model const?      //!< the model whose indexer keys the step's rows wrote, landed with their K/V rows; null = none
     nc_all : bool                 //!< every row's logits scatter went to its session's zero-copy wrap ...
     @scratch ncbufs : array<MetalBuffer?>   //!< ... these (borrowed from the nc cache); a re-resolve that differs voids a pre-encoded step
 }
@@ -3917,7 +4145,6 @@ def release_landing(var L : BatchLanding&) {
     L.dn_uids |> clear()
     L.dn_pos |> clear()
     L.dn_soffs |> clear()
-    L.qsa_model = null
     L.active = false
     L.pre_valid = false
 }
@@ -3930,18 +4157,18 @@ def discard_batch_pre {
 }
 
 //! The optimistic watermark at commit: the in-order queue writes row pos before any later-committed
-//! work reads the mirror, so the next step's prepare must not re-upload it from the (not yet
-//! written back) CPU cache; the landing calls it again, never regressing the mark.
+//! work reads the region, so the next step's prepare reads a watermark that already counts it; the
+//! landing calls it again, never regressing the mark.
 [arch(at="../ARCHITECTURE_GPU_MTP_DECODE.md#batch-pre-encode")]
 def mark_rows_committed(L : BatchLanding) {
     for (uid, pos in L.uids, L.positions) {
-        if (key_exists(g_mirrors, uid)) {
-            let wm0 = g_mirrors[uid].watermark
-            g_mirrors[uid].watermark = max(wm0, pos + 1l)
+        if (key_exists(g_kv_regions, uid)) {
+            let wm0 = g_kv_regions[uid].watermark
+            g_kv_regions[uid].watermark = max(wm0, pos + 1l)
         }
     }
-    for (u, p in L.dn_uids, L.dn_pos) {   //! the recurrent mirrors move with the K/V watermark: queue order writes the state first
-        dn_mirror_advance(u, p)
+    for (u, p in L.dn_uids, L.dn_pos) {   //! the recurrent slots move with the K/V watermark: queue order writes the state first
+        dn_slot_advance(u, p)
     }
 }
 
@@ -4019,7 +4246,7 @@ def private land_row_carry(L : BatchLanding; var s : Session; i, pos : int64) {
     }
 }
 
-def finish_pending_step {   // nolint:STYLE038 — the pipeline join: wait/error/stats/release/readback share the step's locals
+def finish_pending_step {
     var L & = g_land[g_lp_i]
     if (!L.active) {
         return
@@ -4055,29 +4282,14 @@ def finish_pending_step {   // nolint:STYLE038 — the pipeline join: wait/error
             if (L.xb != null) {   // sync CPU-classifier path only — pipe skips it (stale)
                 memcpy(L.xb_dst, metal_buffer_contents(L.xb), L.xb_bytes)
             }
-            let ab = reinterpret<uint8?>(metal_buffer_contents(g_arena))
             let lgp = L.blog != null ? reinterpret<uint8?>(metal_buffer_contents(L.blog)) : null
             for (i in range64(L.nrows)) {
                 var sp = L.sessions[i]
-                let pos = L.positions[i]
-                let prow = kv_phys_row(*sp, pos)
-                for (l in range64(L.layers)) {
-                    let rowb_l = L.lrowb[l]
-                    let fb = i * L.layers + l
-                    let mrow = kv_ring_row(pos, L.lring[l])
-                    memcpy(reinterpret<void?>(kv_layer_kbase(*sp, l, L.seq) + prow * rowb_l),
-                        reinterpret<void?>(ab + (L.koffs[i] + uint64(L.lkbase[fb] + mrow * rowb_l))), rowb_l)
-                    memcpy(reinterpret<void?>(kv_layer_vbase(*sp, l, L.seq) + prow * rowb_l),
-                        reinterpret<void?>(ab + (L.voffs[i] + uint64(L.lvbase[fb] + mrow * rowb_l))), rowb_l)
-                }
                 if (lgp != null && !L.sameslab) {
                     memcpy(addr < void? >(sp.logits[0]),
                         reinterpret<void?>(lgp + i * L.vocab * 4l), L.vocab * 4l)
                 }
-                land_row_carry(L, *sp, i, pos)
-                if (L.qsa_model != null) {
-                    mirror_qsa_writeback(*L.qsa_model, *sp, pos, pos + 1l)
-                }
+                land_row_carry(L, *sp, i, L.positions[i])
             }
             if (L.sameslab && L.nrows > 0l) {
                 land_sameslab_rows(L, lgp)
@@ -4086,21 +4298,21 @@ def finish_pending_step {   // nolint:STYLE038 — the pipeline join: wait/error
         mark_rows_committed(L)   // never regress the optimistic commit-time mark
         g_us_breadback += int64(get_time_usec(ts_rb))
         for (u, p in L.dn_uids, L.dn_pos) {   // the GPU state now holds each recurrent row's update
-            dn_mirror_advance(u, p)
+            dn_slot_advance(u, p)
         }
         g_batch_steps++
         g_batch_rows += L.nrows
     } else {
-        to_log(LOG_ERROR, "dasLLAMA metal batch decode: dispatch failed ({err}) - pipelined step lost\n")   // nolint:PERF028,PERF026,LINT019 — error path; the re-upload it triggers dwarfs the log
-        // the optimistic commit-time watermark now overstates the mirror (its rows are garbage at
-        // and above this step's positions) — force a full re-upload from the CPU truth
+        to_log(LOG_ERROR, "dasLLAMA metal batch decode: dispatch failed ({err}) - pipelined step lost\n")   // nolint:PERF028,PERF026,LINT019 — error path; a lost step dwarfs the log
+        // the optimistic commit-time watermark now overstates the region (its rows are garbage at
+        // and above this step's positions): the sessions start again from position 0, or their next step panics
         for (uid in L.uids) {
-            if (key_exists(g_mirrors, uid)) {
-                g_mirrors[uid].watermark = 0l
+            if (key_exists(g_kv_regions, uid)) {
+                g_kv_regions[uid].watermark = 0l
             }
         }
         for (u in L.dn_uids) {   //! a failed step leaves the recurrent state neither live nor re-derivable
-            dn_mirror_drop(u)
+            dn_slot_drop(u)
         }
         g_land_err = true
         batch_decline(MetalDecodeDecline.gpu_error)
@@ -4108,8 +4320,8 @@ def finish_pending_step {   // nolint:STYLE038 — the pipeline join: wait/error
     release_landing(L)
 }
 
-//! Complete any in-flight pipelined GPU decode step (the encode-ahead rails), landing its logits
-//! and KV writeback. Benches call this before closing a timing window; no-op when nothing pends.
+//! Complete any in-flight pipelined GPU decode step (the encode-ahead rails), landing its logits.
+//! Benches call this before closing a timing window; no-op when nothing pends.
 def public metal_decode_flush {
     discard_batch_pre()   // both rails: the parked pre-encoded step holds the same borrowed sessions
     finish_pending_step()
@@ -4151,7 +4363,6 @@ def metal_common_init : bool {
     g_queue = metal_new_command_queue(g_dev)
     g_attn_single_max = clamp(int64(g_env_metal.attn_single), ATTN_CHUNK_ROWS, 128l)
     g_pipe_debug = g_env_metal.pipe_debug
-    g_mirror_cap_env = g_env_metal.kv_mirror_mb
     g_hz_paranoid = g_env_metal.hazard_paranoid
     g_hz_strict = g_env_metal.hazard_strict
     return true
@@ -4186,17 +4397,16 @@ def private metal_spin_window_register {
     register_reload_prep(@@metal_spin_window_reset)
 }
 
-def private metal_install_dn_room {
-    set_moe_gpu_dn_room_hook(@@dn_mirror_room)
-    set_gpu_kv_fixed_room_hook(@@mirror_fixed_room)
+def private metal_install_kv_room {
+    set_gpu_kv_fixed_room_hook(@@kv_region_fixed_room)
 }
 
 [init]
 def private metal_weights_listener_register {
     register_weights_epoch_listener(@@metal_weights_drop)
     register_weights_release_listener(@@metal_weights_released)
-    register_gpu_home_shared(@@metal_install_dn_room)
-    metal_install_dn_room()
+    register_gpu_home_shared(@@metal_install_kv_room)
+    metal_install_kv_room()
 }
 
 //! whether a cached region - a plain one or a concat's piece - reads a byte of [lo, hi)
@@ -4273,20 +4483,22 @@ def metal_common_release {
     delete g_gr_scheds
     nc_logits_release()
     qsa_rope_tab_release()
-    for (mr in values(g_mirrors)) {
-        mirror_release(mr)
+    for (mr in values(g_kv_regions)) {
+        kv_region_release(mr)
     }
-    delete g_mirrors
-    delete g_dn_mirrors
-    delete g_dn_stash
+    delete g_kv_regions
+    delete g_parked   //! the arena goes below: a parked claim's rows go with it
+    delete g_dn_slots
+    delete g_dn_parked
     if (g_dn_pool != null) {
         metal_release(g_dn_pool)
         g_dn_pool = null
     }
+    dn_ckpt_release()
+    pool_wraps_release()
     g_dn_pool_slots = 0l
     g_dn_slot_bytes = 0ul
-    g_mirror_bytes = 0ul
-    g_mirror_refusal_said = false
+    g_kv_region_bytes = 0ul
     if (g_arena != null) {
         metal_release(g_arena)
         g_arena = null

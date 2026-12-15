@@ -90,6 +90,7 @@ var private FACADE_DEFS_WITHOUT_TUTORIAL <- {
     "finalize", "tts_finish_styletts2", "tts_ru_stress_model_path",   //! the runtime or a loader chain calls them, never a user - `ARCHITECTURE_TTS.md#text-to-speech` lists them
     "gpu_resident_mtp_device_home", "gpu_device_prefill_segments",   //! the scheduler's device-mode and segmented-window decisions; a user's program asks the scheduler
     "gpu_device_prefill_ride", "session_strip_buffers",   //! the scheduler's: whether a prompt's short part rides its last window, and a finished session's buffers handed to the next
+    "create_pool_carrier",   //! the scheduler's: the paged session its pool moves go through
     "file_has_nextn_head", "set_gpu_resident_speculation", "set_ngram_table",   //! a server slot's load asks them ahead of the model: the head a file carries, what speculates, where the n-gram table sits
     "set_qsa_indexer", "set_recurrent_state", "set_token_table",   //! ... whether the CUDA home serves the QSA indexer, the precision a GPU home keeps the recurrent state in, and where the token table sits
     "gpu_device_kv_claim", "gpu_device_kv_victim_claims", "gpu_device_kv_parked_pos",   //! the scheduler's region bookkeeping behind park and adopt
@@ -1518,7 +1519,7 @@ def private is_archive_serializer(header : string) : bool =>
 def private is_meta_serializer(header : string) : bool =>
     is_archive_serializer(header) && find(header, "array<") < 0
 
-//! the `*_prepare` mints that place image bytes are the TTS block file's (`conv1d_prepare`, `linear_prepare`); a driver's prepare (`vk_rdec_prepare`, `mirror_prepare`) places none
+//! the `*_prepare` mints that place image bytes are the TTS block file's (`conv1d_prepare`, `linear_prepare`); a driver's prepare (`vk_rdec_prepare`, `kv_region_prepare_row`) places none
 def private is_layout_function(file : string; header : string) : bool {
     return true if (is_archive_serializer(header))
     let name = def_decl_name(header)
@@ -2557,7 +2558,7 @@ let private HOST_KV_CALLS = ["kv_load_row(", "tq4_sides("]
 let private HOST_KV_COUNTER = "g_pf_host_gathered_rows +="
 
 //! a Metal driver (a `dasllama_metal_*.das` file) decodes K/V rows off the host cache only in a function that counts them
-//! on the host-gather counter, which the window cells read (ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror); it
+//! on the host-gather counter, which the window cells read (ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region); it
 //! licenses no name - a function passes by counting
 def private check_metal_host_kv_codec(files : array<string>) {
     for (p in files) {
@@ -2570,7 +2571,7 @@ def private check_metal_host_kv_codec(files : array<string>) {
             for (line, li in split(fn.body, "\n"), count()) {
                 for (call in HOST_KV_CALLS) {
                     if (find(line, call) >= 0) {
-                        gate_finding(p, fn.line + li, "a Metal driver decodes K/V rows off the host cache in a function that does not count them - take the rows off the mirror on the device (pf_enc_kv_load), or count every row read on g_pf_host_gathered_rows in the same function, so a cell holding metal_prefill_host_gathered_rows at zero sees it (ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror)")
+                        gate_finding(p, fn.line + li, "a Metal driver decodes K/V rows off the host cache in a function that does not count them - take the rows off the mirror on the device (pf_enc_kv_load), or count every row read on g_pf_host_gathered_rows in the same function, so a cell holding metal_prefill_host_gathered_rows at zero sees it (ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region)")
                         break
                     }
                 }

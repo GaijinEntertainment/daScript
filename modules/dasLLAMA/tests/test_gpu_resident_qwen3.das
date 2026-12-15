@@ -330,12 +330,12 @@ let private EMB_METAL_CTX = 4096l   //! the Metal form's context: the Metal cell
 //! (`embeddings_metal_window_rows`)
 def private qwen3_emb_metal_cell(t : T?; var r : EmbMetalRows; var m : Model) {
     unsafe {
-        t |> run("an embedding's Metal window runs no classifier and feeds no decode mirror, and the card's matrix holds (0.6B Q8_0)") @capture(& r, & m)(tt : T ?) {
+        t |> run("an embedding's Metal window runs no classifier and feeds no decode region, and the card's matrix holds (0.6B Q8_0)") @capture(& r, & m)(tt : T ?) {
             static_if (typeinfo builtin_module_exists(das_metal)) {
-                let prior_mirror = get_metal_prefill_mirror()
-                set_metal_prefill_mirror(true)   // the no-mirror read is asked with the mirror on
+                let prior_region = get_metal_prefill_region()
+                set_metal_prefill_region(true)   // the read with no region is asked with the region feed on
                 embeddings_metal_window_rows(tt, m, r)
-                set_metal_prefill_mirror(prior_mirror)
+                set_metal_prefill_region(prior_region)
             }
         }
     }

@@ -31,14 +31,3 @@ page-locked host memory.
 **Done when:** The table's shards bind from host-visible or imported host memory (`VK_EXT_external_memory_host`) where
 the device copy has no room, that form is measured against the host's gather on an integrated and a discrete device,
 and `pinned` takes it.
-
-# Metal home
-
-## Metal sessions keep two copies of their K/V
-
-**Code:** `create_device_session`, `gpu_device_sessions` (`dasllama/dasllama_core.das`), `slot_device_kv_why`
-(`utils/dasllama-server/openai_server.das`).
-**Problem:** Every Metal session is host-cached: the host K/V is the source of truth and the device holds a mirror, so
-each stream keeps two copies, copies every new row down, and uploads again whenever a mirror slice is dropped.
-**Done when:** The device-home contract dispatches to a Metal seat, and a text-only Metal slot serves regions with no
-host K/V - recurrent state, checkpoints and speculative rounds on the device - with Metal twins of the contract cells.
