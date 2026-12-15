@@ -139,6 +139,33 @@ has no observable effects and no later argument has an effect, and binds a local
 argument have an effect - and its `stableGlobals` argument says whether a global read counts
 as stable.
 
+## The order of an assignment's two sides {#inline-assignment-order}
+
+`childrenInEvalOrder` lists an assignment's sides in the order the simulated node evaluates
+them, so a splice in one side moves past the other side only where the run would. A copy, a
+move or a clone evaluates its value first: a workhorse value is computed, a reference is
+resolved to its address, and only then is the destination's address taken - the interpreter's
+`SimNode_Set`, `SimNode_CopyRefValue` and `SimNode_MoveRefValue`. A value read through a
+reference is loaded after the destination, so a value side that reads storage the splice writes
+binds a reference, not a copy, and the load still happens last.
+
+A value built in the destination takes the destination first: a structure, tuple, variant or
+array literal whose copy takes over the right side's stack (`SimNode_SetLocalRefAndEval`), and
+a call or an invoke handed the destination's address as its result (`allowCmresSkip`). Whether
+the value is built there is decided after the inliner runs: `deriveAliases` marks a literal
+`alwaysAlias`, and a call or an invoke `cmresAlias`, when the value can read what the
+destination names, and then the value is built in a temporary and copied, value first. The
+inliner asks the same question before the splice, of the statement as written:
+`AssignmentBuildOracle` runs the alias pass's own checks on that one assignment
+(`mayReadDestination`, `callResultAliases`, `invokeResultAliases`). The call and invoke checks
+read per-function facts and symbol-use marks that are stale while the inliner runs, so the
+oracle derives them once per inline pass, at the first assignment whose callee returns into its
+destination, and restores the marks when the pass ends (`SymbolUseScope`, which `checkAliases`
+also uses). A clone keeps the destination first: inference rewrites every clone but a handled
+type's into a copy or a call, and a handled type's clone is its own `simulateClone`, whose
+order the inliner cannot see. Compound assignments (`+=` and the rest) evaluate the destination
+first in every form, and are listed that way.
+
 ## A function over the heuristic budget {#over-budget-log}
 
 The heuristic tier takes a plain call or an operator site when the callee is a candidate

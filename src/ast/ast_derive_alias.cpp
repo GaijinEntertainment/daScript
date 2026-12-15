@@ -434,6 +434,7 @@ namespace das {
         }
     }
 
+    // src/ast/ARCHITECTURE_ALIASING.md#in-place-build-aliases
     static bool invokeResultAliases ( const ProgramPtr & program, const LoopSources & loopSources,
             ExprInvoke * expr, Expression * resOut, bool checkAliasing ) {
         auto argT = expr->arguments[0]->type;
@@ -526,6 +527,7 @@ namespace das {
         return false;
     }
 
+    // src/ast/ARCHITECTURE_ALIASING.md#in-place-build-aliases
     static bool callResultAliases ( const ProgramPtr & program, const LoopSources & loopSources,
             ExprCall * expr, Expression * resOut, bool checkAliasing ) {
         ExpressionSources resSrc;
@@ -764,5 +766,43 @@ namespace das {
         deriveFunctionAliasing(this, logs, false);
         AliasMarker marker(this, false, false, true, logs);
         visit(marker);
+    }
+
+    class LoopSourceCollector : public Visitor {
+    public:
+        LoopSources loopSources;
+    protected:
+        virtual void preVisit ( ExprFor * expr ) override {
+            Visitor::preVisit(expr);
+            recordLoopSources(expr, loopSources);
+        }
+    };
+
+    void AssignmentBuildOracle::deriveAliasFacts () {
+        if ( marks ) return;
+        marks = make_unique<SymbolUseScope>(program);
+        TextWriter quiet;
+        deriveFunctionAliasing(program, quiet, false);
+    }
+
+    bool AssignmentBuildOracle::buildsInDestination ( Function * enclosing, ExprOp2 * assign ) {
+        bool allowConstantLValue = assign->rtti_isCopy() ? static_cast<ExprCopy *>(assign)->allowConstantLValue
+            : static_cast<ExprMove *>(assign)->allowConstantLValue;
+        Expression * value = assign->right;
+        Expression * dest = assign->left;
+        if ( value->rtti_isMakeLocal() ) {
+            return allowConstantLValue || !mayReadDestination(value, dest);
+        }
+        auto call = value->rtti_isCall() ? static_cast<ExprCall *>(value) : nullptr;
+        auto inv = value->rtti_isInvoke() ? static_cast<ExprInvoke *>(value) : nullptr;
+        if ( call ? !call->allowCmresSkip() : !(inv && inv->allowCmresSkip()) ) return false;
+        if ( allowConstantLValue || (call && call->func->neverAliasCMRES) ) return true;
+        deriveAliasFacts();
+        if ( call && call->func->resultAliases.empty() && call->func->resultAliasesGlobals.empty() ) return true;
+        LoopSourceCollector loops;
+        if ( enclosing && enclosing->body ) enclosing->body->visit(loops);
+        ProgramPtr programPtr(program);
+        if ( call ) return !callResultAliases(programPtr, loops.loopSources, call, dest, false);
+        return !invokeResultAliases(programPtr, loops.loopSources, inv, dest, false);
     }
 }
