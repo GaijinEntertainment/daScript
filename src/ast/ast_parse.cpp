@@ -2426,11 +2426,6 @@ namespace das {
 
     static const char * JIT_DRIVER_MODULE = "just_in_time";
 
-    // src/ast/ARCHITECTURE_COMPILE_MODULES.md#program-extra-modules
-    static bool isWalkedAfterScript ( const string & moduleName, const CodeOfPolicies & policies ) {
-        return policies.jit_enabled && moduleName == JIT_DRIVER_MODULE;
-    }
-
     static bool hostIsX64 () {
 #ifdef DAS_ARCH_X64
         return true;
@@ -2484,48 +2479,22 @@ namespace das {
         return driver;
     }
 
-    static bool scriptTookModuleName ( const PrerequisiteWalk & walk, const pair<string,string> & extraModule, const FileAccessPtr & access ) {
-        auto fileInfo = access->getFileInfo(extraModule.second);
-        if ( !fileInfo ) return false;
-        for ( auto & mod : walk.req ) {
-            if ( mod.moduleName == extraModule.first && mod.fileName != fileInfo->name ) return true;
-        }
-        return false;
-    }
-
-    static bool addExtraModule ( PrerequisiteWalk & walk, const FileAccessPtr & access, ModuleGroup & libGroup,
-            const CodeOfPolicies & policies, const pair<string,string> & em, bool afterScript ) {
-        if ( afterScript && scriptTookModuleName(walk, em, access) ) {
-            ModuleInfo taken;
-            taken.fileName = access->getFileInfo(em.second)->name;
-            taken.moduleName = em.first;
-            taken.extraDepModule = true;
-            walk.req.push_back(taken);
-            return true;
-        }
-        return addExtraDependency(em.first, em.second, walk.missing, walk.circular, walk.notAllowed, walk.req,
-            walk.dependencies, walk.namelessReq, walk.namelessMismatches, access, libGroup, policies, nullptr);
-    }
-
     // src/ast/ARCHITECTURE_COMPILE_MODULES.md#program-extra-modules
     static bool addExtraModules ( PrerequisiteWalk & walk, const FileAccessPtr & access, ModuleGroup & libGroup,
-            const CodeOfPolicies & policies, bool afterScript ) {
+            const CodeOfPolicies & policies ) {
+        auto addExtraModule = [&]( const string & moduleName, const string & fileName ) {
+            return addExtraDependency(moduleName, fileName, walk.missing, walk.circular, walk.notAllowed, walk.req,
+                walk.dependencies, walk.namelessReq, walk.namelessMismatches, access, libGroup, policies, nullptr);
+        };
         bool allGood = true;
         auto driver = getJitDriver(access, policies);
-        if ( !driver.fileName.empty() && !driver.hostNamed && isWalkedAfterScript(driver.moduleName, policies) == afterScript ) {
-            allGood = addExtraModule(walk, access, libGroup, policies, {driver.moduleName, driver.fileName}, afterScript);
+        if ( !driver.fileName.empty() && !driver.hostNamed ) {
+            allGood = addExtraModule(driver.moduleName, driver.fileName);
         }
         for ( const auto & em : access->getExtraModules() ) {
-            if ( isWalkedAfterScript(em.first, policies) != afterScript ) continue;
-            allGood = addExtraModule(walk, access, libGroup, policies, em, afterScript) && allGood;
+            allGood = addExtraModule(em.first, em.second) && allGood;
         }
         return allGood;
-    }
-
-    static ProgramPtr addExtraModulesWalkedAfterScript ( const string & fileName, PrerequisiteWalk & walk, const FileAccessPtr & access,
-            ModuleGroup & libGroup, const CodeOfPolicies & policies ) {
-        if ( addExtraModules(walk, access, libGroup, policies, true) ) return nullptr;
-        return reportPrerequisitesErrors(fileName, walk.missing, walk.circular, walk.notAllowed, walk.namelessMismatches, libGroup, policies);
     }
 
     static ProgramPtr addDefaultDependencies ( const string & fileName, PrerequisiteWalk & walk, const FileAccessPtr & access,
@@ -2546,7 +2515,7 @@ namespace das {
                 res->error(driver.error, "", "", LineInfo(), CompilationError::lookup_module);
                 return res;
             }
-            allGood = addExtraModules(walk, access, libGroup, policies, false);
+            allGood = addExtraModules(walk, access, libGroup, policies);
         }
         if ( !allGood ) {
             return reportPrerequisitesErrors(fileName, walk.missing, walk.circular, walk.notAllowed, walk.namelessMismatches, libGroup, policies);
@@ -2584,9 +2553,6 @@ namespace das {
         if ( !getPrerequisits(fileName, access, modName, walk.req, walk.missing, walk.circular, walk.notAllowed, chain,
                 walk.dependencies, walk.namelessReq, walk.namelessMismatches, libGroup, nullptr, 1, !policies.ignore_shared_modules) ) {
             return reportPrerequisitesErrors(fileName, walk.missing, walk.circular, walk.notAllowed, walk.namelessMismatches, libGroup, policies);
-        }
-        if ( auto failed = addExtraModulesWalkedAfterScript(fileName, walk, access, libGroup, policies) ) {
-            return failed;
         }
         if ( auto failed = checkModuleNamesUnique(walk.req, logs) ) {
             return failed;
@@ -2727,9 +2693,6 @@ namespace das {
         if ( auto failed = addDefaultDependencies("", walk, access, logs, libGroup, policies, true) ) {
             return failed;
         }
-        if ( auto failed = addExtraModulesWalkedAfterScript("", walk, access, libGroup, policies) ) {
-            return failed;
-        }
         if ( auto failed = checkModuleNamesUnique(walk.req, logs) ) {
             return failed;
         }
@@ -2808,9 +2771,6 @@ namespace das {
         }
         if ( getPrerequisits(fileName, access, modName, walk.req, walk.missing, walk.circular, walk.notAllowed, chain,
                 walk.dependencies, walk.namelessReq, walk.namelessMismatches, libGroup, nullptr, 1, !policies.ignore_shared_modules) ) {
-            if ( auto failed = addExtraModulesWalkedAfterScript(fileName, walk, access, libGroup, policies) ) {
-                return failed;
-            }
             preqT = get_time_usec(time0);
             disableSerializationOnDebugger(walk.req, stream);
             if ( auto failed = checkModuleNamesUnique(walk.req, logs) ) {

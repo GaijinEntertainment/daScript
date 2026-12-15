@@ -23,7 +23,6 @@ static const char * EMITTER_FILES[] = {
     "ir_dsl.das",
     "llvm_jit_runtime.das",
     "llvm_boost.das",
-    "llvm_macro.das",
     "llvm_jit_code.das",
     "llvm_code.das",
     "llvm_dsl.das",

@@ -5,21 +5,20 @@ options stack = 4_194_304
 
 module llvm_jit_link shared private
 
-//! The JIT's entry, and the whole of a DLL cache hit. `just_in_time` requires this module and
-//! nothing of the emitter: the `jit_llvm` simulate macro computes the plan, opens the
-//! content-addressed DLL and binds the functions it holds. A miss, and every artifact but a
-//! cached DLL - an exe, a wasm, an AOT object, compile-only, an in-memory run, a pinned output
-//! path - brings the emitter's macro module in through `require_module_now` and runs `run_jit`
-//! there, so a warm run never loads the emitter's contexts.
+//! The JIT's entry: `just_in_time` requires this module. The
+//! `jit_llvm` simulate macro computes the plan, opens the
+//! content-addressed DLL and binds the functions it holds - the
+//! whole of a DLL cache hit. A miss, and every artifact but a
+//! cached DLL - an exe, a wasm, an AOT object, compile-only, an
+//! in-memory run, a pinned output path - calls `run_jit`.
 
 require llvm/daslib/llvm_jit_plan
 require llvm/daslib/llvm_jit_sweep
 require llvm/daslib/llvm_jit_cli
+require llvm/daslib/llvm_jit_run
+require llvm/bindings/llvm_func
 require daslib/ast_boost
-require daslib/cross_context
 require jit
-
-let private EMITTER_MODULE = "llvm/daslib/llvm_macro"
 
 [simulate_macro(name="jit_llvm")]
 class JIT_LLVM : AstSimulateMacro {
@@ -29,22 +28,14 @@ class JIT_LLVM : AstSimulateMacro {
     }
 }
 
-//! the link side's plan, its probe and the emitter's load are JIT work the emitter's own report
-//! never covers, so the miss path prints them on one line
-def private run_jit_in_emitter(prog : Program?; ctx : Context?; log_jit_time : bool; t_plan, t_probe : int) : bool {
-    let load_tm = ref_time_ticks()
-    let mctx = macro_context_of(EMITTER_MODULE)
-    if (mctx == null) {
-        panic("LLVM JIT: the emitter module {EMITTER_MODULE} did not load")
-    }
+//! the link side's plan and its probe are JIT work the emitter's own
+//! report never covers, so the codegen path prints them on one line
+def private run_jit_codegen(prog : Program?; var ctx : Context?; log_jit_time : bool;
+                            t_plan, t_probe : int) : bool {
     if (log_jit_time) {
-        to_log(LOG_INFO, "LLVM JIT time: plan {jit_sec(t_plan)} probe {jit_sec(t_probe)} emitter load {jit_sec(get_time_usec(load_tm))}\n")
+        to_log(LOG_INFO, "LLVM JIT time: plan {jit_sec(t_plan)} probe {jit_sec(t_probe)}\n")
     }
-    var ok = false
-    unsafe {
-        invoke_in_context(mctx, "run_jit_codegen", prog, ctx, addr(ok))
-    }
-    return ok
+    return run_jit(prog, ctx).ok
 }
 
 def private drop_probe(var dll : DLLHandle?; var uids : UidNodes?) {
@@ -73,7 +64,7 @@ def public run_jit_linked(prog : Program?; var ctx : Context?) : bool {
     return false if (report_collect_errors(plan))
     let t_hash = get_time_usec(phase_tm)
     if (!plan.use_dll || plan.dump_ir || plan.remarks) {
-        return run_jit_in_emitter(prog, ctx, plan.log_jit_time, t_hash, 0)
+        return run_jit_codegen(prog, ctx, plan.log_jit_time, t_hash, 0)
     }
     if (empty(plan.candidates) && !plan.gen_lib) {
         to_log(LOG_INFO, "LLVM JIT: 0 functions to jit ({length(plan.disabled)} marked no_jit) - the WHOLE program runs interpreted\n")
@@ -88,7 +79,7 @@ def public run_jit_linked(prog : Program?; var ctx : Context?) : bool {
     // `-output` path another program wrote
     if (dll.handle == null || probe.mismatched != 0 || empty(probe.bound)) {
         drop_probe(dll, uids)
-        return run_jit_in_emitter(prog, ctx, plan.log_jit_time, t_hash, t_probe)
+        return run_jit_codegen(prog, ctx, plan.log_jit_time, t_hash, t_probe)
     }
     phase_tm = ref_time_ticks()
     mark_jit_selection(prog, probe.bound)
@@ -102,7 +93,7 @@ def public run_jit_linked(prog : Program?; var ctx : Context?) : bool {
         }
         to_log(LOG_WARNING, "LLVM JIT: the cached {plan.output_path}.dll cannot be linked into this process - {length(errors)} extern(s) unresolved, codegen\n")
         drop_probe(dll, uids)
-        return run_jit_in_emitter(prog, ctx, plan.log_jit_time, t_hash, t_probe)
+        return run_jit_codegen(prog, ctx, plan.log_jit_time, t_hash, t_probe)
     }
     to_log(LOG_INFO, "LLVM JIT: DLL cache hit {plan.output_path}.dll\n")
     jit_manifest_record(plan.output_path, plan.dll_hash_basename)
@@ -119,10 +110,14 @@ def public run_jit_linked(prog : Program?; var ctx : Context?) : bool {
     return true
 }
 
-//! Frees the jit state when the last context sharing it goes:
-//! the cached DLL closes, an in-memory engine is disposed. One
+//! Frees the jit state when the last context sharing it goes, and
+//! LLVM's process globals with this module's own macro context. One
 //! function, so a jitted program carries one finalizer only.
 [finalize(late), no_jit]
 def public free_jit_context {
     release_jit_state()
+    let category = this_context().category
+    if (category.macro_context && !category.job_clone && !category.thread_clone) {
+        LLVMShutdown()
+    }
 }

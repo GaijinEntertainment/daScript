@@ -1079,7 +1079,7 @@ def public collect_standalone_functions(prog : Program?; strict : bool) : Standa
     var any_pinvoke = false
     var used_modules : table<string; bool>
     prog |> for_each_module() $(m) {
-        if (m.name == "llvm_func" || m.name == "llvm_macro" || m.name == "llvm_jit_link") return
+        if (m.name == "llvm_func" || m.name == "llvm_jit_link") return
         m |> for_each_function("") $(fun) {
             if (is_used(prog, fun)) {
                 if (!fun.flags.builtIn && fun.moreFlags.requestNoJit) {
