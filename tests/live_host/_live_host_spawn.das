@@ -23,6 +23,7 @@ let PORT_SPAN = 10
 //! /status answers the loser's ready wait
 let PORT_BAND_READY = PORT_FIRST
 let PORT_BAND_AUDIO = PORT_FIRST + PORT_SPAN
+let PORT_BAND_FAILED_RELOAD = PORT_FIRST + 2 * PORT_SPAN
 
 //! the daslang-live beside the daslang running dastest; empty where the tree has not built it
 def live_exe() : string {

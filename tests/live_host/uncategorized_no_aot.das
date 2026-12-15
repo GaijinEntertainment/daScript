@@ -92,3 +92,57 @@ def test_host_serves_status(t : T?) {
         t |> success(spawned, "no port to spawn on:\n{join(lines, "\n")}")
     }
 }
+
+def private live_fixture(marker_path : string; broken : bool) : string {
+    let marker = replace(marker_path, "\\", "/")
+    return build_string() $(var w) {
+        w |> write("options gen2\nrequire live/live_api\nrequire live_host\nrequire daslib/fio\n\n")
+        w |> write("[export]\ndef init() \{\n    if (is_reload()) \{\n")
+        w |> write("        fopen(\"{marker}\", \"wb\") $(f) \{\n")
+        w |> write("            fwrite(f, \"init\")\n        \}\n    \}\n\}\n\n")
+        w |> write("[export]\ndef update() \{\n\}\n\n[export]\ndef shutdown() \{\n\}\n")
+        if (broken) {
+            w |> write("\ndef broken( \{\n")
+        }
+    }
+}
+
+[test(description = "a reload of a spawned daslang-live host that fails to compile drops the old context without running its init() again, and /shutdown still ends the host with 0")]
+def test_failed_reload_drops_old_context(t : T?) {
+    let exe = live_exe()
+    if (empty(exe)) {
+        t |> skip("no daslang-live beside {get_das_exe()}")
+        return
+    }
+    if (free_port(PORT_BAND_FAILED_RELOAD) < 0) {
+        let last = PORT_BAND_FAILED_RELOAD + PORT_SPAN - 1
+        t |> skip("a host answers on every port from {PORT_BAND_FAILED_RELOAD} to {last}")
+        return
+    }
+    t |> run("the failed reload runs no init(), and /shutdown ends the host with 0") @(t : T?) {
+        let script = path_join(test_temp_dir(), "failed_reload.das")
+        let marker = path_join(test_temp_dir(), "failed_reload_init")
+        fopen(script, "wb") $(f) {
+            fwrite(f, live_fixture(marker, false))
+        }
+        let no_args : array<string>
+        var lines : array<string>
+        let band = PORT_BAND_FAILED_RELOAD
+        let spawned = with_ready_host(exe, script, band, no_args, lines) $(var host; port; ready) {
+            let log = join(lines, "\n")
+            t |> success(ready >= 0.0, "daslang-live did not serve /status within 30 s:\n{log}")
+            if (ready >= 0.0) {
+                fopen(script, "wb") $(f) {
+                    fwrite(f, live_fixture(marker, true))
+                }
+                let done = post_and_wait_generation(host, port, "/reload", 1, 30.0, lines)
+                t |> success(done, "/reload did not complete within 30 s:\n{join(lines, "\n")}")
+                t |> success(!fexist(marker), "the old context ran init() after the failed reload")
+                post_shutdown(port)
+                let rc = wait_exit_draining(host, 20.0, lines)
+                t |> equal(rc, 0, "the host exited with 0 after /shutdown:\n{join(lines, "\n")}")
+            }
+        }
+        t |> success(spawned, "no port to spawn on:\n{join(lines, "\n")}")
+    }
+}
