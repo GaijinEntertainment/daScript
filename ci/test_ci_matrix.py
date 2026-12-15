@@ -263,8 +263,7 @@ class WorkflowShapes(unittest.TestCase):
         self.assertIn("          LANE: ${{ inputs.lane || (" + switch
                       + " && 'extended' || 'extended_hosted' }}\n", text)
         self.assertIn('matrix=$(python3 ci/ci_matrix.py "$LANE")\n', text)
-        self.assertIn("runs-on: ${{ (matrix.self_hosted_label && (inputs.lane != 'extended_nightly' || "
-                      "github.event_name != 'pull_request') && " + switch + " && fromJSON(", text)
+        self.assertIn("runs-on: ${{ (matrix.self_hosted_label && " + switch + " && fromJSON(", text)
 
     def nightly_llvm_job(self):
         text = self.read("nightly.yml")
