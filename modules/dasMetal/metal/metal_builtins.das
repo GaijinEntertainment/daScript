@@ -144,18 +144,11 @@ def public tg_store_float4(var dst; idx : uint; v : float4) {
 
 // simdgroup_store(m, dst, offset, stride): the tile back out — @ssbo (device) or @workgroup
 // (threadgroup) destinations, the latter writing the tile into a staged slab.
-def public simdgroup_store(m : simdgroup_float8x8; var dst; offset : uint; stride : uint) {
+// One body for both tile types and for a 32-bit or a 64-bit offset.
+def public simdgroup_store(m : auto(M); var dst; offset : auto(OT); stride : uint) {
     for (r in range(8)) {
         for (c in range(8)) {
-            dst[int(offset) + r * int(stride) + c] = m.data[r * 8 + c]
-        }
-    }
-}
-
-def public simdgroup_store(m : simdgroup_half8x8; var dst; offset : uint; stride : uint) {
-    for (r in range(8)) {
-        for (c in range(8)) {
-            dst[int(offset) + r * int(stride) + c] = m.data[r * 8 + c]
+            dst[int64(offset) + int64(r * int(stride) + c)] = m.data[r * 8 + c]
         }
     }
 }
@@ -170,7 +163,7 @@ def public sgmat_to_half(var d : simdgroup_half8x8; s : simdgroup_float8x8) {
 
 //! one q8_0 32-block of two weight rows against two token rows:
 //! float4(q0 . x0, q0 . x1, q1 . x0, q1 . x1), unscaled
-[unused_argument(lane), arch(at="../ARCHITECTURE.md#sgmma-q8-blk2")]
+[unused_argument(lane), arch(at="../ARCHITECTURE_MATRIX_UNIT.md#sgmma-q8-blk2")]
 def public sgmma_q8_blk2(wq; q0, q1 : uint; x; x0, x1 : uint; lane : uint) : float4 {
     var r = float4(0.0)
     for (k in range(32)) {
@@ -685,11 +678,10 @@ let public ARENA_STEP_BYTES = 32ul
 
 //! the buffer member `buf` moved `units` steps of `ARENA_STEP_BYTES`
 //! on for this thread, the product taken in 64 bits: every later
-//! index of `buf`, a helper's included, counts from there. A 32-bit
-//! entry reaches 2^32 steps where a 32-bit element index reaches 2^32
-//! elements - GPU-only, the twin is inert
+//! index of `buf`, a helper's included, counts from there. `units`
+//! is a 32-bit or a 64-bit count - GPU-only, the twin is inert
 [unused_argument(buf, units), sideeffects]
-def public arena_step(buf; units : uint) {}
+def public arena_step(buf; units : auto(UT)) {}
 
 //! the four int8 left elements `i0` .. `i0 + 3` of a
 //! `tmm2d_rx_begin_i8` product from the bytes of `u`, lowest first

@@ -44,7 +44,7 @@ class SgMatGpu {
         simdgroup_load(hy, hb, 0u, 8u)
         var hacc = make_filled_simdgroup_half8x8(0.5h)
         simdgroup_multiply_accumulate(hacc, hx, hy, hacc)
-        simdgroup_store(hacc, hc, 0u, 8u)
+        simdgroup_store(hacc, hc, 0ul, 8u)
     }
 }
 
@@ -189,7 +189,7 @@ class SgMatRolledGpu {
             kk += 8u
         }
         for [unroll_full] (i in range(2)) {
-            simdgroup_store(mc[i], yo, uint(i) * 64u, 8u)
+            simdgroup_store(mc[i], yo, uint64(i) * 64ul, 8u)
         }
     }
 }

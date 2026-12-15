@@ -1,9 +1,9 @@
 # Shader Emitters Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `dasMetal/ARCHITECTURE.md`, `dasMetal/ARCHITECTURE_PARITY.md`, `dasSpirv/ARCHITECTURE.md`,
-`dasSpirv/ARCHITECTURE_COOPMAT.md`, `dasCUDA/ARCHITECTURE.md`, `dasCUDA/ARCHITECTURE_EMIT.md`,
-`dasCUDA/ARCHITECTURE_EMIT_TILES.md`.
+docs: `dasMetal/ARCHITECTURE.md`, `dasMetal/ARCHITECTURE_PARITY.md`, `dasMetal/ARCHITECTURE_MATRIX_UNIT.md`,
+`dasSpirv/ARCHITECTURE.md`, `dasSpirv/ARCHITECTURE_COOPMAT.md`, `dasCUDA/ARCHITECTURE.md`,
+`dasCUDA/ARCHITECTURE_EMIT.md`, `dasCUDA/ARCHITECTURE_EMIT_TILES.md`.
 
 A kernel, in every rule below, is a function carrying `[metal_kernel]`, `[spirv_kernel]`,
 `[cuda_kernel]`, or a `dasSpirv`, `dasVulkan` or `dasMetal` annotation whose name ends in `_shader`;

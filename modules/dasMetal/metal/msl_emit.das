@@ -1247,7 +1247,7 @@ let private MSL_DOT_HELPERS : table<string; string> <- {
         "\}"
 }
 
-[arch(at="../ARCHITECTURE.md#sgmma-q8-blk2")]
+[arch(at="../ARCHITECTURE_MATRIX_UNIT.md#sgmma-q8-blk2")]
 def private emit_sgmma_q8_blk2(var ctx : MslCtx; ec : ExprCall?) : string {
     let wmem = member_lookup(ctx, ec.arguments[0])
     let xmem = member_lookup(ctx, ec.arguments[3])
@@ -2381,7 +2381,7 @@ def private tmm2d_const_uint(var ctx : MslCtx; e : Expression?; what : string) :
     return 0u
 }
 
-[arch(at="../ARCHITECTURE.md#tmm2d-staging")]
+[arch(at="../ARCHITECTURE_MATRIX_UNIT.md#tmm2d-staging")]
 def private tmm2d_helper_text(kind : string; m, n, sgs : uint; bk : uint = 32u) : string {
     let name = bk == 32u ? "__das_tmm2d_{kind}_{int(m)}_{int(n)}_{int(sgs)}" : "__das_tmm2d_{kind}_{int(m)}_{int(n)}_{int(sgs)}_k{int(bk)}"
     let ct = "tensor<device int8_t, dextents<int32_t, 2>, tensor_inline>"
@@ -2883,7 +2883,7 @@ def private emit_tmm2d_tg_begin_deva(var ctx : MslCtx; ec : ExprCall?; indent : 
     lines |> push("{indent}auto __tgf_{acc} = __tgop_{acc}.template get_destination_cooperative_tensor<__tgta_{acc}, __tgt_{acc}, float>();")
 }
 
-[arch(at="../ARCHITECTURE.md#tmm2d-staging")]
+[arch(at="../ARCHITECTURE_MATRIX_UNIT.md#tmm2d-staging")]
 def private emit_tmm2d_tg_step_deva(var ctx : MslCtx; ec : ExprCall?; indent : string; var lines : array<string>) {
     if (length(ec.arguments) != 7) {
         shader_error(ctx, ec.at, "tmm2d_tg_step_deva takes exactly 7 arguments")
@@ -2926,7 +2926,7 @@ def private tmm2d_devab_half(var ctx : MslCtx; e : Expression?; what : string) {
     }
 }
 
-[arch(at="../ARCHITECTURE.md#tmm2d-device-pair")]
+[arch(at="../ARCHITECTURE_MATRIX_UNIT.md#tmm2d-device-pair")]
 def private emit_tmm2d_tg_begin_devab(var ctx : MslCtx; ec : ExprCall?; indent : string; var lines : array<string>; natural_b : bool) {
     let cname = natural_b ? "tmm2d_tg_begin_devabnt" : "tmm2d_tg_begin_devab"
     if (length(ec.arguments) != 4) {
@@ -2954,7 +2954,7 @@ def private emit_tmm2d_tg_begin_devab(var ctx : MslCtx; ec : ExprCall?; indent :
     lines |> push("{indent}auto __tgf_{acc} = __tgop_{acc}.template get_destination_cooperative_tensor<__tgta_{acc}, __tgta_{acc}, float>();")
 }
 
-[arch(at="../ARCHITECTURE.md#tmm2d-device-pair")]
+[arch(at="../ARCHITECTURE_MATRIX_UNIT.md#tmm2d-device-pair")]
 def private emit_tmm2d_tg_step_devab(var ctx : MslCtx; ec : ExprCall?; indent : string; var lines : array<string>; natural_b : bool) {
     let cname = natural_b ? "tmm2d_tg_step_devabnt" : "tmm2d_tg_step_devab"
     if (length(ec.arguments) != 8) {
@@ -2983,7 +2983,7 @@ def private emit_tmm2d_tg_step_devab(var ctx : MslCtx; ec : ExprCall?; indent : 
     lines |> push("{indent}\}")
 }
 
-[arch(at="../ARCHITECTURE.md#tmm2d-register-left")]
+[arch(at="../ARCHITECTURE_MATRIX_UNIT.md#tmm2d-register-left")]
 def private emit_tmm2d_rx_begin(var ctx : MslCtx; ec : ExprCall?; indent : string;
                                 var lines : array<string>; int8_left : bool) {
     let cname = int8_left ? "tmm2d_rx_begin_i8" : "tmm2d_rx_begin"
@@ -3149,7 +3149,7 @@ def private emit_tmm2d_rxp_run(var ctx : MslCtx; ec : ExprCall?; indent : string
 
 //! the dt and rr begins: the operator, the operand types a run binds
 //! or the lanes fill, and the destination
-[arch(at="../ARCHITECTURE.md#tmm2d-register-left")]
+[arch(at="../ARCHITECTURE_MATRIX_UNIT.md#tmm2d-register-left")]
 def private emit_tmm2d_dtrr_begin(var ctx : MslCtx; ec : ExprCall?; indent : string;
                                   var lines : array<string>; rr : bool) {
     let cname = rr ? "tmm2d_rr_begin" : "tmm2d_dt_begin"
