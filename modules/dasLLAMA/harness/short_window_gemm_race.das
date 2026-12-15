@@ -20,6 +20,7 @@ require metal/das_metal_boost
 require ?das_metal das_metal
 require dasllama/dasllama_metal_common
 require dasllama/dasllama_metal_prefill
+require dasllama/dasllama_metal_lens      // race_stems
 require dasllama/dasllama_metal_kernels   // MetalSkReduce, the knee races' scaffold (knee_pair_ms, knee_ring, knee_pso)
 require dasllama/dasllama_kqformat   // KqFmt.q8: the ring's planes
 require _race_fixture
