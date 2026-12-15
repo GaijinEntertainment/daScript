@@ -6482,6 +6482,17 @@ The JSON module implements JSON parsing and serialization. It provides `read_jso
 
 - `JsValue` - Single JSON element.
 - `Token` - JSON input stream token.
+- `MaybeError`
+- `PlainEnd`
+- `MaybeToken`
+- `LexResult`
+- `ValueResult`
+- `MemberResult`
+- `MaybeMember`
+- `NextMember`
+- `NextElement`
+- `SeparatorResult`
+- `StepResult`
 
 ### Structures
 
@@ -6505,6 +6516,7 @@ The JSON module implements JSON parsing and serialization. It provides `read_jso
 ### Memory management
 
 - `delete_json` - Free a JsonValue tree.
+- `finalize` - frees the tree under `jv` from a heap stack, without recursion
 - `json_null_sentinel` - Shared, per-context `null` JsonValue returned by `operator ?[]` / `?.` when a key/index is absent — so missing-key navigation allocates nothing (a fresh `JVNull()` per miss was a steady GC-pressure source).
 - `update` - Set object field `key` to `jsv`, first freeing (via `delete_json`) whatever JsonValue was stored at `key`.
 
