@@ -724,9 +724,11 @@ continuation counting on;
 region = the region-fed window
 against the f32 panels on one blob twin under the pair's pinned crown - a 300-row window and a
 20-row continuation, the last row's logits within 0.4% of the largest and the census naming each
-form's kernels; the same windows with the score slab's reach probed down to 256 rows land the whole
+form's kernels; the same windows with the scores a slab holds probed down to 256 rows land the whole
 windows' logits to the bit on both forms, the 300-row window's first piece on the 128-row stamp (the whole
-window takes none - the control) and the pieced window one token off outside the bar; the decode step after
+window takes none - the control) and the pieced window one token off outside the bar; the scores probed under one
+256-row step (`attn_slab_rows`' floor) serve both windows on the device in the same pieces, the whole windows' logits to
+the bit; the decode step after
 them lands within the bar across the two forms, and the panel form under no `attn_dev` crown stores both windows' rows in the region; attn-dev = the device attention pair
 against the staged trio on one blob twin under the pair's pinned crown - a 300-row window on the
 32-row stamps, then a 384-row continuation on the 128-row ones, the last row's logits within
@@ -1100,7 +1102,26 @@ byte early is another run (the control). The decode file's `qsa_key_pool_gate` h
 (`MetalQsaKeyPool`) over two whole blocks and over two blocks and a part of a third: each whole block the mean of its raw keys
 normed and roped, the part and the raw plane untouched, the same blocks over the first slot's keys the control; its
 `qsa_rows_move_gate` holds the raw keys' move between a plane and a page's rows (`MetalQsaRowsMove`) down and up over three
-slots and up over one: the keys land where asked and nothing around them moves, the move one position on the control. The misc file also
+slots and up over one: the keys land where asked and nothing around them moves, the move one position on the control. The decode
+file's far cells run a route-table form again over a far slice - a layer base 4 MiB past 2^32 of the plane's unit (`FAR_LAY` x
+`FAR_CAP`: elements of a float plane, bytes of a block codec's), the rows behind bytes the device gave zero and no cell touches
+(`in_far`, `out_far`): the batched, split, fused, tile, all-queries and pick-list attention on each codec against their CPU
+rows; the batched rope stores and the q/k-norm rows form, each arena whole against its expectation and the bytes an offset
+cut to 32 bits reaches still zero (`row_low_untouched`, which logs the non-zero words it finds and the first one's offset); the indexer's keys stored, pooled, moved and scored on each score
+form at keys past 2^32 elements (`qsa_far_keys`). The one-stream attention forms run over a far layer too - a row a far
+stride apart (`in_strided`: `FAR_KV_ELEMS`, `FAR_ROW_BLOCKS`), so the later of its `FAR_ROWS` keys sit past 2^32 elements
+or 4 GiB - each cell with its control: the attention over the near rows alone is outside the bar of the whole. The window's
+attention gates run far too (the gemm file's `attn_qk_mm_gate`, `attn_av_mm_gate`, `attn_dev_pair_gate`, `attn_flash_gate`
+and the prefill file's `attn_trio_gate`, under `far_kv` and `far_slab`): K or V rows a far stride apart - `FAR_KV_ELEMS`,
+or `FAR_KV_TILE_ELEMS` where a stamp hands the matrix unit a tile of rows in place - and a score slab whose second head
+starts past 2^32 scores (`FAR_QROWS`, `out_strided`, `dense_rows`). The kernels that take a row where the caller binds it run at a far bind (`FAR_BIND`, `bind_at`, `row_out`, `row_in`,
+`row_seen`): the row's plane 4 GiB and 4 MiB into its buffer, each store holding the bytes an offset cut to 32 bits reaches to
+the device's zeros (`row_low_untouched`) - the one-row rope stores on f16, f32 and each block codec, the q/k-norm one-row
+form, the fused projection-and-store (`qkv_rs_gate`), the window's row stores (`kvrows_gate` on q8_0, nvfp4 and tq4, the bytes the
+CPU codec's, tq4's control the row quantized without its rotation), the panel loads (`kvload_gate`),
+the half-row store and the row copy, and the masked flash with its gather's route (`qsa_mask_flash_gate`). The indexer's pool-only key stamp runs far too
+(`qsa_key_pool_gate`). A far cell skips by name where the device makes no buffer of one of its planes' length or cannot hold
+them all, and where an allocation comes back null (`far_room`, `MetalCell.short`). The misc file also
 carries `test_lens_tgmem_gate` - not a CPU-oracle unit: it spawns two `daslang -compile-only`
 child builds (up to 120 s each) proving the lens refuses a `[metal_dispatch]` class with
 `@workgroup` members and no `tgmem=`, twin fixture as the must-compile control; its siblings
@@ -3702,7 +3723,9 @@ session over the opening and the tail bit for bit, a claim handing over no more 
 adoption; `device_pin_and_claim_loss`: with one region asked a parked claim dies when a session takes its region, and an
 outsider's first step panics against a pinned session's region, whose holder steps on; `device_arena_grows`: with one region
 asked and held, a second asked grows the arena once (`metal_kv_arena_grows_`) - on the Qwen3.5-0.8B carrier the recurrent
-state pool with it (`metal_dn_pool_grows_`) - and the holder's tail lands one session's logits bit for bit;
+state pool with it (`metal_dn_pool_grows_`) - and the holder's tail lands one session's logits bit for bit; then the same grow
+with the device copy cut to 4096-byte runs (`set_metal_device_copy_run_probe_`, put back as read), the held rows spanning
+more than one run, the holder's logits the default run's bit for bit;
 `deltanet_pool_one_shape` (Qwen3.5-0.8B): a session whose recurrent state is another shape's panics while a live device-home
 session holds its state in the pool, and the holder steps on; `device_mode_next_turn`: a
 device-mode scheduler's second turn adopts the rows its first turn parked (`Scheduler.cached_tokens`) and emits the

@@ -49,15 +49,17 @@ require dasllama/dasllama_gpu_math   // nolint:STYLE030,LINT019 - the row stamps
 // buffers compared WHOLE, so a write outside the target span is a red. Without das_metal in the
 // build, or with no Metal device, every check skips; a Metal-4 tensor stamp's cell also skips
 // without the Metal-4 tensor toolchain, and the eight-row mixer cell where the rows8 layout probe
-// finds the matrix unit's cooperative layout another generation's (the engine keeps the form off).
+// finds the matrix unit's cooperative layout another generation's (the engine keeps the form off); a far cell skips by name
+// where the device makes no buffer of its planes' length or cannot hold them all.
 
 let private EPS = 1.0e-5
 let private PAD_SENTINEL = -1000.0   //! the fill of an output's pad slots: the compare holds it unmoved
 let private BAR_BITS = Bar(exact = true, poison_scaled = true)   //! bit-exact; the poisoned last element moves 0.5 of its magnitude floored at 1, so no magnitude absorbs it
 let private BAR_TIGHT = Bar(rel = 1e-4, poison_scaled = true)   //! the shared 1e-4 bar: simd_sum reassociation and the device transcendentals
 
-def private copy_row_gate(t : T?; var dev, queue; n : int) {
-    let tag = "copy_row n={n}"
+def private copy_row_gate(t : T?; var dev, queue; n : int; far : bool = false) {
+    let tag = "copy_row n={n}{far ? " far" : ""}"
+    return if (far && !far_room(t, dev, tag, [FAR_BIND_ROOM]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = stamp_of(@@enc_copy_row)
@@ -74,15 +76,16 @@ def private copy_row_gate(t : T?; var dev, queue; n : int) {
             want[i] = i < n ? src[i] : PAD_SENTINEL   // the guard must leave the pad untouched
         }
         let bs = mc |> in_(src)
-        let bd = mc |> out_words(n + 16, PAD_SENTINEL)
+        let bd = mc |> row_out(n + 16, PAD_SENTINEL, bind_at(far))
         let bn = mc |> in_plain([uint(n)])
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             stamp_run(st, pso) {
-                invoke(st.enc, enc, mc.buf[bs], 0ul, mc.buf[bd], 0ul, mc.buf[bn], int64(n))
+                invoke(st.enc, enc, mc.buf[bs], 0ul, mc.buf[bd], bind_at(far), mc.buf[bn], int64(n))
             }
         }
         return if (!ran)
-        check_buf(t, tag, mc.buf[bd], want, BAR_BITS, FLAT_SHAPE)
+        check_buf(t, tag, mc.buf[mc |> row_seen(bd, bind_at(far))], want, BAR_BITS, FLAT_SHAPE)
+        row_low_untouched(t, mc, tag, [bd], (n + 16) * 4, 1, bind_at(far))
     }
 }
 
@@ -4005,6 +4008,7 @@ def test_metal_misc_kernels(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
             with_metal_gate(t) $(var dev : MetalDevice?; var queue : MetalCommandQueue?) {
                 copy_row_gate(t, dev, queue, 1000)
+                copy_row_gate(t, dev, queue, 1000, far = true)
                 copy_bytes_gate(t, dev, queue, 1000, 4, 8)
                 copy_bytes_gate(t, dev, queue, 1027, 3, 6)   //! both offsets and the count off the 4-byte grid: a 102-byte codec row's run
                 dn_tape_gate(t, dev, queue, false, 96, 16, 4, 3)

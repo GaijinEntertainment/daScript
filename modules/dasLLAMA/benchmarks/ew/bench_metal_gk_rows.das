@@ -318,11 +318,7 @@ def private qkn_rows : array<Reading> {
     var bkm = fill_buf(64 * kvd, 0.0)
     var bvm = fill_buf(64 * kvd, 0.0)
     var bcs = fill_buf(4 * hs, 0.01)
-    var brt = metal_new_buffer(g_dev, uint64(4 * 16))
-    var prt = unsafe(reinterpret<uint4?>(metal_buffer_contents(brt)))
-    for (r in range(4)) {
-        unsafe(prt[r]) = uint4(route_entry(uint64(r * kvd) * 4ul), route_entry(uint64(r * kvd) * 4ul), 0u, uint(r + 1))
-    }
+    var brt = route_table_buffer(g_dev, [for (r in range(4)); RouteAt(koff = uint64(r * kvd) * 4ul, voff = uint64(r * kvd) * 4ul, cnt = int64(r + 1))])
     var bpq = fill_buf(npf * qd, 1.0)
     var bpk = fill_buf(npf * kvd, 1.0)
     var bph = metal_new_buffer(g_dev, uint64(npf * qd * 2))

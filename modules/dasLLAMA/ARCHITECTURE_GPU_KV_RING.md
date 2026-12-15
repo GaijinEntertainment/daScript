@@ -2,7 +2,7 @@
 
 Companion to `ARCHITECTURE_GPU.md`; a section is cited by its anchor. This document carries how both GPU homes hold a
 sliding-window layer's K/V region rows as a ring, and the floor a ringed history continues from. The regions themselves are
-`ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan` (Vulkan) and `ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena` (Metal).
+`ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan` (Vulkan) and `ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena` (Metal).
 
 ### A sliding layer's region rows are a ring of its window and one command's rows {#kv-sliding-ring}
 

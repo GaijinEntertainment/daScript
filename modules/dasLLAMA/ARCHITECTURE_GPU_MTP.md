@@ -279,7 +279,7 @@ concatenated, each row's [beta; alpha] landing in one plane the scan reads at a 
 state.** A slot holds three regions and the n-gram ring: the live region, and the next one a step that
 must leave the live state whole writes - a verify's shadow, the greedy chain's step - with a third for the
 chained step behind it (`DN_REGIONS`, `dn_region_next`). **The pool is cut a slot a K/V region asked**
-(`metal_kv_sessions_asked`, `ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena`), made anew only while no state is
+(`metal_kv_sessions_asked`, `ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena`), made anew only while no state is
 held (`dn_pool_open`) and grown by a device copy for the sessions stated after (`dn_pool_grow`); a slot size that changes
 (another model) drops every state, and panics naming the cause where a live device-home session holds one. **A region's state planes hold the element the load keeps** (`dn_state_half`, read once a load at the model's first recurrent step): halves where `ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels`' rule keeps them - the `_st16` stamps of `MetalDnStepT` and `MetalDnScanT` are then the ones bound (`dn_pool_state_half`), and the group table's state bases count state elements - while the history, the n-gram ring and the capture arena stay floats under either. The host's f32 state narrows on its way into a region and widens on its way out (`dn_slot_copy`), a stash keeps the region's own bytes, a pool whose element changes drops every mirror as a slot size does, and a fold's rows walk on from the state as it stored it, so a verify with a fold reads what one without reads.
 **A slot follows the K/V region's rule.** A session takes a free slot at its first recurrent step; with every slot held it

@@ -18,7 +18,7 @@ its slices then holding no indexer planes. The indexer's own planes are halves u
 both half floats. They are part of the slice, cut and given back with the K/V rows, and like the rows they live on the
 device alone: a step and a window write a row's raw key and pool the block it completes there (`enc_qsa_key`), and no key
 comes to the host. A page pool's key plane takes the raw keys by device copy and gives them back, the pooled keys built again
-off them (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena`).
+off them (`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena`).
 
 **The key and query kernels rotate by the model's rope table over every position a slice reaches**
 (`metal_qsa_rope_tab`): a block's key rotates at the block's first position, which a step's own rope rows do not hold.

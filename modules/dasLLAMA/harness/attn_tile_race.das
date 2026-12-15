@@ -179,13 +179,14 @@ def main : int {   // nolint:STYLE037 - one race sweep: shapes x depths x arms s
                 var rts : array<MetalBuffer?>   // released below; the array holds borrowed handles, so it is cleared, never deleted
                 rts |> reserve(nslots)
                 for (slot in range(nslots)) {
-                    var inscope rt <- [for (r in range(nrows)); uint4(route_entry(uint64(slot * depth * sh.kv_dim) * 2ul), route_entry(uint64(slot * depth * sh.kv_dim) * 2ul), uint(depth), uint(depth - TAIL_SHY - nrows + 1 + r))]
-                    rts |> push(metal_buffer_from(dev, uint64(nrows) * 16ul, unsafe(addr<void?>(rt[0]))))
+                    let at = uint64(slot * depth * sh.kv_dim) * 2ul
+                    rts |> push(route_table_buffer(dev, [for (r in range(nrows));
+                        RouteAt(koff = at, voff = at, cap = int64(depth), cnt = int64(depth - TAIL_SHY - nrows + 1 + r))]))
                 }
-                var kad = SqAttnDArgs(lay = 0u, layr = 0u, ring = 0u, kstride = uint(sh.kv_dim), nheads = uint(sh.heads), kv_mul = uint(sh.kv_mul),
+                var kad = SqAttnDArgs(lay = 0u, layr = 0ul, ring = 0u, kstride = uint(sh.kv_dim), nheads = uint(sh.heads), kv_mul = uint(sh.kv_mul),
                     hs = uint(sh.hs), scale = scale, qstride = uint(sh.qstride), nsgs = uint(nsgs), window = 0u, softcap = 0.0, qhs = 0u, gated = 0u)
                 var kacd = SqAttnCombDArgs(nchmax = uint(nsgs), nheads = uint(sh.heads * halves), hs = uint(sh.hs / halves), hass = 0u, hdiv = uint(halves))
-                var kat = SqAttnTileArgs(lay = 0u, layr = 0u, kstride = uint(sh.kv_dim), nheads = uint(sh.heads), kv_mul = uint(sh.kv_mul),
+                var kat = SqAttnTileArgs(lay = 0u, layr = 0ul, kstride = uint(sh.kv_dim), nheads = uint(sh.heads), kv_mul = uint(sh.kv_mul),
                     hs = uint(sh.hs), scale = scale, qstride = uint(sh.qstride), keys = uint(depth), rows = uint(nrows), np = uint(pieces))
                 var kact = SqAttnCombDArgs(nchmax = uint(pieces), nheads = uint(sh.heads * halves), hs = uint(sh.hs / halves), hass = 0u, hdiv = uint(halves))
                 var td = -1.0lf

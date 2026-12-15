@@ -131,7 +131,7 @@ def private make_planes(dev : MetalDevice?; c : Case) : Planes {
     let cap = (c.seen + 32) / 32 * 32
     var p = Planes(plane = LEAD + PBASE + (cap + 64) * HS)
     p.pa = GkQsaArgs(hs = uint(HS), nh = uint(NH), ratio = uint(RATIO), rows = uint(c.rows), pos0 = uint(pos_last - c.rows + 1),
-        pbase = uint(PBASE), prow = uint(PROW), cap = uint(cap), row0 = uint(ROW0), wscale = 1.0 / sqrt(float(HS)))
+        pbase = 1u, pstride = uint(PBASE / HS), prow = uint(PROW), cap = uint(cap), row0 = uint(ROW0), wscale = 1.0 / sqrt(float(HS)))
     var yh <- [for (_ in range((ROW0 + c.rows + 2) * PROW)); nan_f()]
     var inscope qf <- race_fill(c.rows * NH * HS, 1, 2.0, 0.0, 3u)
     for (r in range(c.rows)) {

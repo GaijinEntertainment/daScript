@@ -46,7 +46,8 @@ require math
 // fadd both sides); the blob GEMV gets exact-arithmetic data (pow2 scales). Without das_metal in
 // the build, or with no Metal device, every check skips; a Metal-4 twin leg also skips without
 // the Metal-4 tensor toolchain, and the affine eight-row mixer cell where the rows8 layout probe
-// finds the matrix unit's cooperative layout another generation's (the engine keeps the form off).
+// finds the matrix unit's cooperative layout another generation's (the engine keeps the form off); a far cell skips by name
+// where the device makes no buffer of its planes' length or cannot hold them all.
 
 // attention shape: GQA with 2 queries per kv head, small enough to hand-oracle; NPOS is
 // deliberately NOT a 32-multiple (np32 = 64) so the padded-slab rails are exercised
@@ -198,14 +199,19 @@ struct private AttnKeys {
 }
 
 //! The sgmat attention trio (QK^T -> rowstat -> P.V) vs `attn_row_oracle` over the driver's padded rows: queries to 32, keys (context + chunk) to 64.
-def private attn_trio_gate(t : T?; var dev, queue; head_size, n_heads, n_kv_heads, npos : int; mm : bool; keys : AttnKeys = AttnKeys()) {
+//! `far_kv`: the K and V panels' rows a far stride apart; `far_slab`: the score slab and its stats a far row extent a head
+def private attn_trio_gate(t : T?; var dev, queue; head_size, n_heads, n_kv_heads, npos : int; mm : bool; keys : AttnKeys = AttnKeys();
+                           far_kv : bool = false; far_slab : bool = false) {
     let kv_mul = n_heads / n_kv_heads
     let qd = n_heads * head_size
     let kv_dim = n_kv_heads * head_size
     let nk = keys.qoff + npos
     let nkp = (nk + 63) / 64 * 64           // 64-padded key extent (the driver's nk64)
     let qp = (npos + 31) / 32 * 32          // padded query rows (continuation: != nkp)
-    let tag = "attention trio (hs={head_size}, mm={mm}, qoff={keys.qoff}, w={keys.window}, span=[{keys.ulo},{keys.uend}), cap={keys.softcap}, sink={keys.hass})"
+    let tag = "attention trio (hs={head_size}, mm={mm}, qoff={keys.qoff}, w={keys.window}, span=[{keys.ulo},{keys.uend}), cap={keys.softcap}, sink={keys.hass}){far_kv ? " far K and V" : ""}{far_slab ? " far slab" : ""}"
+    let kv_stride = uint64(FAR_KV_ELEMS) * 4ul
+    let slab_stride = uint64(FAR_QROWS) * uint64(nkp) * 2ul
+    return if (!attn_far_room(t, dev, tag, far_kv, far_slab, 2, nkp, 4, n_heads, nkp, 8))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let ksc = mm ? kernel_of(@@enc_qk_mm_c) : kernel_of(@@enc_qk)
@@ -245,16 +251,17 @@ def private attn_trio_gate(t : T?; var dev, queue; head_size, n_heads, n_kv_head
             }
         }
         let baq = mc |> in_(aq)
-        let bak = mc |> in_(ak)
-        let bav = mc |> in_(av)
+        let bak = far_kv ? (mc |> in_strided(ak, nkp, kv_stride)) : (mc |> in_(ak))
+        let bav = far_kv ? (mc |> in_strided(av, nkp, kv_stride)) : (mc |> in_(av))
         // +1000 poison: production leaves QK-skipped slab positions as pool garbage — a mask hole
         // in rowstat/pf_p_weight EXPLODES through exp() and reds the compare (0 or -1000 would hide)
-        let batt = mc |> out_words(n_heads * qp * nkp, float16(1000.0))
-        let bstat = mc |> out_(n_heads * qp * 2)
+        let batt = (far_slab ? (mc |> out_strided(n_heads, qp * nkp, float16(1000.0), slab_stride))
+            : (mc |> out_words(n_heads * qp * nkp, float16(1000.0))))
+        let bstat = far_slab ? (mc |> out_strided(n_heads, qp * 2, NAN_SENTINEL, uint64(FAR_QROWS) * 8ul)) : (mc |> out_(n_heads * qp * 2))
         let bxb = mc |> out_(qp * qd)
-        var ka = AttnArgs(qd = uint(qd), kv_dim = uint(kv_dim), head_size = uint(head_size),
+        var ka = AttnArgs(qd = uint(qd), kv_dim = uint(far_kv ? FAR_KV_ELEMS : kv_dim), head_size = uint(head_size),
             kv_mul = uint(kv_mul), npos = uint(nk), np32 = uint(nkp), scale = scale,
-            qoff = uint(keys.qoff), qrows = uint(qp), window = uint(keys.window), softcap = keys.softcap, hass = uint(keys.hass),
+            qoff = uint(keys.qoff), qrows = uint(far_slab ? FAR_QROWS : qp), window = uint(keys.window), softcap = keys.softcap, hass = uint(keys.hass),
             uend = uint(keys.uend), ulo = uint(keys.ulo))
         let bcap0 = keys.hass != 0 ? (mc |> in_(sinks)) : (mc |> in_plain([0.0]))   // the sink plane (hass = 0: never read)
         let aran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
@@ -3012,6 +3019,10 @@ def test_metal_prefill_kernels(t : T?) {
                 attn_trio_gate(t, dev, queue, HEAD_SIZE, N_HEADS, N_KV_HEADS, NPOS, false, AttnKeys(qoff = 32, window = 40, ulo = 32 + 5, uend = 32 + NPOS - 11))
                 attn_trio_gate(t, dev, queue, 64, 4, 2, NPOS, true, AttnKeys(ulo = 5, uend = NPOS - 11))
                 attn_trio_gate(t, dev, queue, 64, 4, 2, NPOS, true, AttnKeys(qoff = 32, ulo = 32 + 5, uend = 32 + NPOS - 11))
+                for (mm in fixed_array(false, true)) {
+                    attn_trio_gate(t, dev, queue, 64, 2, 1, 40, mm, AttnKeys(qoff = 24), far_kv = true)
+                    attn_trio_gate(t, dev, queue, 64, 2, 1, 40, mm, AttnKeys(qoff = 24), far_slab = true)
+                }
 
                 // ===== swiglu + residual add =====
                 {
@@ -3275,6 +3286,7 @@ def test_metal_prefill_kernels(t : T?) {
                 qsa_mask_flash_gate(t, dev, queue, 2, 12, 60, 40, 7, 5)   //! Flash-Next's heads; rows under and past the line, tiles off 32, the last step off 16
                 qsa_mask_flash_gate(t, dev, queue, 2, 8, 120, 70, 0, 9)   //! every row masked, seen blocks across a mask word's edge
                 qsa_mask_flash_gate(t, dev, queue, 1, 4, 129, 35, 33, 3)  //! one masked row past a whole tile of every-key rows
+                qsa_mask_flash_gate(t, dev, queue, 2, 12, 60, 40, 7, 5, far = true)
                 dn_scan_half_gate(t, dev, queue, 4, 4, 1)
                 dn_scan_half_gate(t, dev, queue, 2, 2, 37)   // npos x nvh off the prepare pass's 64-wide groups
                 // the fused deltanet step: two kv heads under four value heads, silu gate; one under three, sigmoid gate, state in plane two
@@ -6365,7 +6377,7 @@ let private MASK_FLASH_BAR = Bar(rel = 2e-3, poison_scaled = true)   //! a weigh
 //! bar (the control). Q, K and V bound past NaN rows, the keys past the deepest NaN, the mask plane past a lead of all-ones
 //! words, the output rows past sentinel rows and before more: the sentinels left as they were. Skips where the matrix unit's
 //! lane layout is another generation's (`rows8_probe_ok`)
-def private qsa_mask_flash_gate(t : T?; var dev, queue; kvh, kvmul, qoff, rows, mrow, nsel : int) {
+def private qsa_mask_flash_gate(t : T?; var dev, queue; kvh, kvmul, qoff, rows, mrow, nsel : int; far : bool = false) {
     let hs = 256
     let heads = kvh * kvmul
     let qd = heads * hs
@@ -6378,7 +6390,8 @@ def private qsa_mask_flash_gate(t : T?; var dev, queue; kvh, kvmul, qoff, rows, 
     let mrows = rows - mrow
     let pieces = 1   //! the gather's split of a row's cells: these lists are short, the engine's a piece a 64-cell run at least
     let nanf = uint_bits_to_float(0x7FC00000u)
-    let tag = "qsa_mask_flash kvh={kvh} kv_mul={kvmul} qoff={qoff} rows={rows} masked from row {mrow} keep {nsel}"
+    let tag = "qsa_mask_flash kvh={kvh} kv_mul={kvmul} qoff={qoff} rows={rows} masked from row {mrow} keep {nsel}{far ? " far" : ""}"
+    return if (far && !far_room(t, dev, tag, [FAR_BIND_ROOM, FAR_BIND_ROOM]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         if (!rows8_probe_ok(t, mc, err)) {
@@ -6450,8 +6463,9 @@ def private qsa_mask_flash_gate(t : T?; var dev, queue; kvh, kvmul, qoff, rows, 
             np32 = uint((nk + 15) / 16 * 16), scale = 1.0, qoff = uint(qoff), qrows = uint(rows))
         var ma = attn_flash_mask_args(ka, uint(mw), uint(qoff + mrow), 2u)
         let bq = mc |> in_plain(qh)
-        let bk = mc |> in_plain(kh)
-        let bv = mc |> in_plain(vh)
+        let bk = mc |> row_in(kh, bind_at(far))
+        let bv = mc |> row_in(vh, bind_at(far))
+        let kvat = bind_at(far) + uint64(lead * kvd * 2)
         let bm = mc |> in_plain(mask)
         let bx = mc |> out_words((lead + rows + lead) * qd, -1000.0)
         let bxp = mc |> out_words((lead + rows + lead) * qd, -1000.0)
@@ -6462,18 +6476,19 @@ def private qsa_mask_flash_gate(t : T?; var dev, queue; kvh, kvmul, qoff, rows, 
         let bpart = mc |> out_words(int(attn_d_part_floats(int64(mrows), int64(heads), int64(hs), int64(pieces))), -1000.0)
         let byg = mc |> out_words(mrows * qd, -1000.0)
         let halves = int(attn_d_halves(int64(hs)))
-        var inscope routes <- [for (r in range(mrows)); uint4(route_entry(uint64(lead * kvd * 2)), route_entry(uint64(lead * kvd * 2)), 0u, uint(qoff + mrow + r + 1))]
+        var inscope rows_at <- [for (r in range(mrows)); RouteAt(koff = kvat, voff = kvat, cnt = int64(qoff + mrow + r + 1))]
+        var inscope routes <- route_table(rows_at)
         let brt = mc |> in_plain(routes)
         let bsink = mc |> in_(plane_of(heads * halves, 0.0))
-        var ga = SqAttnTileArgs(lay = 0u, layr = 0u, kstride = uint(kvd), nheads = uint(heads), kv_mul = uint(kvmul), hs = uint(hs),
+        var ga = SqAttnTileArgs(lay = 0u, layr = 0ul, kstride = uint(kvd), nheads = uint(heads), kv_mul = uint(kvmul), hs = uint(hs),
             scale = 1.0, qstride = uint(qd), qhs = 0u, gated = 0u, np = uint(pieces), lw = uint(lw), ratio = uint(ratio))
         var kac = SqAttnCombDArgs(nchmax = uint(pieces), nheads = uint(heads * halves), hs = uint(hs / halves), hass = 0u, hdiv = uint(halves))
         let tiles = int64((rows + 31) / 32)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             let (qb, k, v) = (mc.buf[bq], mc.buf[bk], mc.buf[bv])
-            invoke(kf.enc, enc, pso, qb, uint64(lead * qd * 2), k, uint64(lead * kvd * 2), v, uint64(lead * kvd * 2), mc.buf[bx], uint64(lead * qd * 4),
+            invoke(kf.enc, enc, pso, qb, uint64(lead * qd * 2), k, kvat, v, kvat, mc.buf[bx], uint64(lead * qd * 4),
                 ma, mc.buf[bm], uint64(mlead * 4), tiles, int64(heads))
-            invoke(kp.enc, enc, pso_p, qb, uint64(lead * qd * 2), k, uint64(lead * kvd * 2), v, uint64(lead * kvd * 2), mc.buf[bxp], uint64(lead * qd * 4),
+            invoke(kp.enc, enc, pso_p, qb, uint64(lead * qd * 2), k, kvat, v, kvat, mc.buf[bxp], uint64(lead * qd * 4),
                 ka, tiles, int64(heads))
             stamp_run(sgq, pso_q) {
                 invoke(sgq.enc, enc, mc.buf[bqf], uint64(mrow * qd * 4), mc.buf[bqt], ga, int64(heads), int64(mrows))

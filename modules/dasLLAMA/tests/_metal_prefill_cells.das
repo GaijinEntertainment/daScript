@@ -990,8 +990,8 @@ def private region_forms(t : T?; m : Model;
     var r : RegionRows
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let n_attn = m.config.n_layers
-        let slab_reach = get_metal_attn_slab_reach_probe_()
-        set_metal_attn_slab_reach_probe_(0ul)   //! the whole-window legs under the slab's own reach
+        let slab_scores = get_metal_attn_slab_scores_probe_()
+        set_metal_attn_slab_scores_probe_(0ul)   // the whole-window legs under the slab's own size
         set_metal_prefill_region(false)
         metal_kernel_coverage_reset()
         let served0 = metal_prefill_region_served()
@@ -1024,7 +1024,7 @@ def private region_forms(t : T?; m : Model;
             "bar of the panels form's ({diff} of {r.mag})"))
         t |> success(diff_off > ATTN_DEV_BAR * r.mag,
             "the prompt one token off lands outside the bar ({diff_off})")
-        set_metal_attn_slab_reach_probe_(slab_reach)
+        set_metal_attn_slab_scores_probe_(slab_scores)
     }
     return <- r
 }
@@ -1034,9 +1034,9 @@ def private region_pieced(t : T?; m : Model; mw : RegionWins;
                           r : RegionRows) {   // nolint:LINT012,LINT019 - das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let n_attn = m.config.n_layers
-        let slab_reach = get_metal_attn_slab_reach_probe_()
+        let slab_scores = get_metal_attn_slab_scores_probe_()
         //! a 300-row slab over 320 keys: 256 a piece, whole tiles
-        set_metal_attn_slab_reach_probe_(uint64(m.config.n_heads * 320l * 300l))
+        set_metal_attn_slab_scores_probe_(uint64(m.config.n_heads * 320l * 300l))
         metal_kernel_coverage_reset()
         var inscope pieced <- two_window_logits(m, mw.w1, mw.w2)
         t |> equal(metal_kernel_count("MetalAttnQKDev128_metal_attn_qk_dev"), n_attn,
@@ -1053,7 +1053,7 @@ def private region_pieced(t : T?; m : Model; mw : RegionWins;
         t |> equal(metal_kernel_count("MetalAttnQKDev128_metal_attn_qk_dev"), n_attn,
             "the panels form's 300-row window goes in the same pieces")
         let diff_pieced_panels = logits_maxdiff(pieced_panels, r.panels)
-        set_metal_attn_slab_reach_probe_(slab_reach)
+        set_metal_attn_slab_scores_probe_(slab_scores)
         set_metal_prefill_region(prior_region)
         var pick_pieced, pick_whole = 0l
         with_dasllama_jobque() {
@@ -1068,6 +1068,41 @@ def private region_pieced(t : T?; m : Model; mw : RegionWins;
         t |> equal(diff_pieced_panels, 0.0, "and the panels form's")
         t |> success(diff_pieced_off > ATTN_DEV_BAR * r.mag, ("the pieced window one token off " +
             "lands outside the bar ({diff_pieced_off}): the pieces carry the window"))
+    }
+}
+
+//! the window under a slab probed below one step: the slab holds the
+//! step's rows at the least, and the window is served on the device
+def private region_slab_floor(t : T?; m : Model; mw : RegionWins;
+                              r : RegionRows) {   // nolint:LINT012,LINT019 - das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let n_attn = m.config.n_layers
+        let slab_scores = get_metal_attn_slab_scores_probe_()
+        var inscope floored : array<float>
+        var served, qk128, qk32 = 0l
+        with_put_back($ { set_metal_attn_slab_scores_probe_(slab_scores) }) {
+            //! a 100-row slab over 320 keys: under one step, the floor's 256 rows a piece
+            set_metal_attn_slab_scores_probe_(uint64(m.config.n_heads * 320l * 100l))
+            metal_kernel_coverage_reset()
+            let served0 = metal_prefill_region_served()
+            floored <- two_window_logits(m, mw.w1, mw.w2) // nolint:PERF030 - fresh; the block runs once
+            served = metal_prefill_region_served() - served0
+            qk128 = metal_kernel_count("MetalAttnQKDev128_metal_attn_qk_dev")
+            qk32 = metal_kernel_count("MetalAttnQKDev_metal_attn_qk_dev")
+        }
+        let diff = logits_maxdiff(floored, r.region)
+        var pick_floor, pick_whole = 0l
+        with_dasllama_jobque() {
+            pick_floor = argmax_of(floored)
+            pick_whole = argmax_of(r.region)
+        }
+        to_log(LOG_INFO, ("slab floor: a slab probed to 100 rows, windows served on the region-fed form {served}, " +
+            "128-row stamp {qk128}, 32-row stamp {qk32}; last-row logits max difference to the whole window {diff}; next " +
+            "token '{eyeball_text(m, [pick_floor])}' vs '{eyeball_text(m, [pick_whole])}'\n"))
+        t |> equal(served, 2l, "a slab probed under one step serves both windows on the device: no decline")
+        t |> equal(qk128, n_attn, "the floor served: the 300-row window's first piece is the step's 256 rows, on the 128-row stamp")
+        t |> equal(qk32, n_attn * 2l, "its 44 rows left and the 20-row window take the 32-row stamp")
+        t |> equal(diff, 0.0, "the floor served: the window under a slab below one step lands the whole window's logits to the bit")
     }
 }
 
@@ -1133,6 +1168,7 @@ def private region_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - das_
         with_metal_rails(MetalRails(decode = false)) {
             var inscope rows <- region_forms(t, m, mw)
             region_pieced(t, m, mw, rows)
+            region_slab_floor(t, m, mw, rows)
             var inscope step_panels <- region_steps(t, m, mw)
             region_panel_feed(t, m, mw, step_panels)
         }

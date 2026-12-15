@@ -3,9 +3,11 @@
 Companion to `ARCHITECTURE_GPU_PREFILL.md`; a section is cited by its anchor. This document
 carries the third form of the prefill attention - the pair of device-direct tensor GEMMs around a
 row softmax written in place - the region-fed window that pair reads its keys from and the
-adoption of a released session's region, the region arena's growth and route entries, the segmented window that holds several sessions' chunks,
+adoption of a released session's region, the segmented window that holds several sessions' chunks,
 the recurrent scan over half rows, and how a kernel's hot loads are addressed. The score slab the attention pair shares with the other two forms, and their
-kernels, stay in `ARCHITECTURE_GPU_PREFILL.md#prefill-attn-slab`.
+kernels, stay in `ARCHITECTURE_GPU_PREFILL.md#prefill-attn-slab`. Its companion:
+
+- `ARCHITECTURE_GPU_METAL_KV_REGION.md` - the region arena: its growth, the pinned and parked slices, the page pool behind it and the route entries.
 
 ### A hot load is a pointer and a constant offset {#kernel-load-addressing}
 
@@ -80,6 +82,11 @@ Five dispatches a layer replace the trio's three:
   head would write the next head's columns); a head off the 64 lattice (phi-3's 96) takes its last
   32 columns through the TAIL stamp (`MetalAttnAVDevTail`), one 32-column tile at the head's
   last whole-64 boundary. QK needs no tail: its reduction width is the head, a run-time extent.
+  A row tile's key span goes to the tensor a run at a time: `matmul2d` takes only `int`-indexed views (the dasMetal
+  matrix-unit document's rule), so one view counts its extents, strides and offsets in 32 bits, and a long context's
+  span times the K/V width passes them. One view of V spans `AV_VIEW_ELEMS` (2^25) elements at the most. That is not
+  the 32-bit bound: views of 2^28 elements and up gave wrong results over more than one row at a wide stride, and why
+  is not known; 2^25 is the size cells and served windows have run.
 
 **The reduction span is live rows only.** An AV tile reduces over `[pf_av_lo, pf_av_hi)`: from
 the first key the tile's first row's window admits to the tile's causal reach, clamped to `npos`.
@@ -131,7 +138,7 @@ left operand of eight 16-dim products against V, O rescaled as the max moves.
 
 ### The region-fed window {#prefill-kv-region}
 
-A window's K/V rows land in the session's region of the device arena (`#kv-region-arena`) - the session's only K/V - and no
+A window's K/V rows land in the session's region of the device arena (`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena`) - the session's only K/V - and no
 row of them comes to the host. Two forms store them.
 
 **The region-fed form: an f16 session's window keeps no K/V panel past its own rows.** Each layer's K and V rows convert to
@@ -174,72 +181,6 @@ it licenses no name). A ringed layer brings its last `ring` positions, the rows 
 stand. A window that stores no row - an output-only window (`keep_hidden` with the logits skipped), a codec no store stamp
 serves - serves from a history's start alone and declines a continuation (`kv_rows`).
 
-### The region arena and its route entries {#kv-region-arena}
-
-**A Metal-image model's session holds no host K/V: its region - a slice of one device buffer, the arena - is its only copy.**
-`create_session` allocates no cache for it (the paged constructor takes no page), every step and window writes its rows in
-the region, and nothing reads them back. The slice is cut at the session's first step (`kv_region_prepare`) for the model's
-whole context - a flat layer's rows at `seq_len`, a sliding layer's ring past them
-(`ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring`), an indexer model's key planes behind the V plane - and held until the
-session's release gives it back (`kv_region_session_released`) or another session takes it. A session's history is the rows the
-device wrote, `[0, watermark)`: a call under the watermark steps the history back, which moves nothing since a row sits at its
-position; a call past it panics (`kv_region_gap_panic`), because no copy exists to bring the rows between from - and a session
-that holds no slice panics there before it takes one, so a call that cannot be served costs no other session its rows.
-
-**The arena is cut for the sessions asked, and under a held slice it grows by a device copy.** It is one buffer, so the device's largest
-buffer bounds every asked session's slice together, and its whole length weighs on the process once a pass binds it,
-whatever rows were written - an arena of 48 slices with one in use weighs 48 - so it is cut for the asked sessions and no
-more, at the slice of the session that opens it. The count is the regions a program asked (`set_gpu_resident_regions`,
-one by default) or the streams the live schedulers stated (`gpu_kv_fixed_room`; `create_scheduler` states a Metal-image
-model's streams, and its delete withdraws them, `KvFixedRoom`), whichever is more (`metal_kv_sessions_asked`). The arena is
-made anew at a first slice while no slice is held (`arena_open`); a session that finds no room while fewer slices are held than
-sessions asked - a scheduler stated its streams since - grows it (`arena_grow`: a new buffer, each held slice copied across at its own offset). A session that finds every asked slice held takes the least recently prepared session's (`kv_region_bind`), as a discrete home's
-session takes the least recently used region: the loser's rows are gone with its slice, so it starts again from position 0
-or its next step panics naming the ask, and a session kept alive but never stepped again costs no region. One command's
-sessions - a batched step's rows, a window's segments - never take a slice from each other (`kv_region_joint_begin`), and a
-command over more sessions than slices panics. A Metal-image session whose whole
-context's slice passes the device's own bound is refused at its creation naming the rows the device holds
-(`kv_region_session_admit`), and an arena for the asked count past it panics at its opening.
-
-**A device-home session on Metal is pinned to its slice, and a finished one parks its rows under a claim.**
-`create_device_session` on a Metal-image model makes the host-less session with `Session.kv_pinned` set and not the whole-model
-driver's `device_kv`, whose riders (streams made on the card, no window captures) are that driver's: no other session takes a
-pinned slice, so an outsider that finds every slice pinned panics and the holder steps on. The device-home verbs reach the
-Metal home through the facade by what they are handed (`DeviceHomeSeat`: a pinned session, or a negative claim - the driver's
-are positive): `gpu_device_kv_park` moves the slice from the session's uid to its claim (`g_parked`), where it outlives the
-session until a session takes it, least recently prepared first with the unpinned live ones, or a weights drop gives it back (`parked_drop_all`); `gpu_device_kv_adopt` hands a
-fresh session the claim's first `npos` rows by re-keying the slice - no row moves - and refuses more rows than the claim holds,
-another codec's, a position under the claim's ring floor, and a claim already adopted or taken. The scheduler's device mode
-(`ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan`) rides that on Metal with the home's own prompt window and the
-scheduler's codec: a conversation's next turn adopts the rows the turn before parked and prefills its new suffix alone. A
-recurrent model's state is parked with the rows and adopted where it stands (`ARCHITECTURE_GPU_MTP.md#dn-slot-pool`); its
-prefill window ends at each checkpoint stop, where the window's end keeps the state. A prompt's media rows park with the
-rest: a span's positions are ids of its rows' content, so a claim matches a later prompt across the same media and stops at
-other media's first row; a hit that ends inside a span is no hit, and the session starts at its region's first row.
-
-**A page pool stands behind the regions** (`ARCHITECTURE_ENGINE_SERVING.md#device-home-pool`, `Scheduler.pooled`). A scheduler
-asked for pages over a Metal-image model keeps its `KVPool` and prefix cache while its streams take no page, and in device mode
-the scheduler's pool path runs as on the discrete homes: a parked claim's rows go down into the pool's pages before another
-session takes its region (`DeviceHomeSeat.victims`, `pool_down`), and a returning conversation's opening comes up into a
-fresh region (`pool_up`). The pool's blobs are wrapped in place as device buffers for a move (`pool_blob_buffer`), so the rows move as
-device copies (`MetalCopyBytes` through `register_device_copy`, a run a span of pages back to back, cut at a ring's wrap) and stand once. A recurrent
-state enters the prefix cache as a host snapshot off its slot or its checkpoint row (`dn_slot_snapshot`) and returns
-through the session's host arrays, which its next step syncs into the slot. A context file saves and restores that pool. A
-draft head's rows are a layer among the rest and move with them. An indexer slice's raw keys ride the moves as the pool's key
-plane holds them, a position's slots together (`MetalQsaRowsMove` through `register_qsa_pool_keys`), and its pooled keys are
-built off them once they are up (`MetalQsaKeyPool`); rows that go down with no keys mark the pool keyless, and an indexer slice
-takes no rows up from a keyless pool (`KVPool.qsa_keyless`).
-
-**A route entry counts 32-byte steps from the arena's start.** A route table - the batch step's, the verify's and
-the single row's fused attention - names each row's K and V slice, or under a per-layer table the layer's slab inside
-it, as a 32-bit count of 32-byte steps (`route_entry`, `ROUTE_STEP_BYTES`): 2^32 steps are 128 GiB, past any arena a
-device holds, so every slice is addressed wherever it lies and no step asks whether its streams fit a table. A kernel
-moves its arena planes to the row's entry once a thread, the product taken in 64 bits (the shader DSL's `arena_step`),
-and indexes inside the slice in 32 bits as its body is written; the index inside one K or V plane is what a 32-bit
-element index still bounds, 8 GiB of halves a plane. Every slice starts on a step (`arena_alloc`) and every layer's
-slab lies on one: a K/V row is a multiple of 32 elements and a ring a multiple of 32 rows. The window's half-row conversion
-binds each plane's destination at its own byte offset, so neither plane's rows count from the other's.
-
 ### The segmented window {#prefill-segments}
 
 A window holds several sessions' chunks at once: its rows are the segments' back to back, a
@@ -280,7 +221,7 @@ at a time inside the layer:
   as a window of one session fills its panel (`#prefill-kv-region`: off the region on the device under a block codec,
   decoded off it on the host otherwise), and copies the chunk's roped rows into it behind the rope (`enc_copy_row`), so
   one segment's gathered panel is the window's panel, as a window of one session has it.
-- **Regions.** Every segment's session holds its own region (`#kv-region-arena`), prepared at the segment's first row. The
+- **Regions.** Every segment's session holds its own region (`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena`), prepared at the segment's first row. The
   recurrent state slots are prepared a segment at a time; the window stamps every segment's region and slot into its
   command first (`kv_region_joint_hold`), so no segment takes another's.
 - **The recurrent scan.** The conv, its history and the scan dispatch a segment at a time with

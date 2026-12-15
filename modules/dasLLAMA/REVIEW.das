@@ -853,6 +853,33 @@ def private check_metal_kernel_load_addressing {
     }
 }
 
+//! ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena: outside the engine a route table is built whole by `route_table` /
+//! `route_table_buffer` - a harness, bench or test that writes rows itself keeps a layout the kernels may have left
+def private check_route_table_builder {
+    gate_banned_tokens(["modules/dasLLAMA/harness", "modules/dasLLAMA/benchmarks", "modules/dasLLAMA/tests"], "", ["route_row_put(", "ROUTE_ROW_WORDS"],
+        "a route row written by hand - build the table with `route_table` or `route_table_buffer` over `RouteAt` rows, the one builder the engine keeps in step with its kernels (ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena)") $(_line) {
+        return false
+    }
+}
+
+//! ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena: Metal kernel code takes a row's offset from `kv_at` - a 64-bit
+//! product of two casts written out by hand is the address a site gets wrong unseen. A host allocation's size is exempt.
+def private check_metal_row_address {
+    let token = ") * uint64("
+    gate_banned_tokens_in(["modules/dasLLAMA/dasllama/dasllama_metal_kernels.das", "modules/dasLLAMA/dasllama/dasllama_metal_prefill.das"],
+        "", [token], "a row's address written out as `uint64(a) * uint64(b)` - kernel code takes it from `kv_at(row, width, e)`, the one place the product is written (ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena)") $(line) {
+        return (find(line, "def kv_at(") >= 0 || find(line, "def attn_slab_at(") >= 0 || find(line, "metal_new_buffer(") >= 0
+            || find(line, "uint64(") == find(line, token) + 4)   //! the left operand is no cast: a `kv_at` result or a 64-bit local
+    }
+}
+
+//! the Metal home's addressing gates: a kernel's hot loads, its row addresses, and who builds a route table
+def private check_metal_addressing {
+    check_metal_kernel_load_addressing()
+    check_metal_row_address()
+    check_route_table_builder()
+}
+
 //! every Metal GEMM form a format family stamps, every member stamps
 def private check_kq_form_matrix {
     var inscope forms_by_fmt, family_forms : table<string; table<string>>
@@ -3892,7 +3919,7 @@ def main() : int {
     check_class_files_inline_off()
     check_mirror_slab_access()
     check_per_call_buffers()
-    check_metal_kernel_load_addressing()
+    check_metal_addressing()
     check_image_backing_release()
     check_khr_stage16_abstract()
     check_ar_max_dim_triple()

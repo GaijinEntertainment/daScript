@@ -271,8 +271,7 @@ def private make_planes(dev : MetalDevice?; c : Case; recent : bool) : Planes {
     p.bbias = metal_buffer_from(dev, uint64(CHUNK) * uint64(p.nk) * 4ul, null)
     p.gqt = metal_buffer_from(dev, uint64(attn_gather_q_halves(int64(CHUNK), int64(KVH), int64(HS))) * 2ul, null)
     p.gpart = metal_buffer_from(dev, uint64(attn_d_part_floats(int64(CHUNK), int64(NH), int64(HS), PIECES)) * 4ul, null)
-    var inscope rt <- [for (r in range(c.rows)); uint4(route_entry(0ul), route_entry(0ul), 0u, uint(c.p0 + r + 1))]
-    p.brt = metal_buffer_from(dev, uint64(c.rows) * 16ul, unsafe(addr<void?>(rt[0])))
+    p.brt = route_table_buffer(dev, [for (r in range(c.rows)); RouteAt(cnt = int64(c.p0 + r + 1))])
     p.bref = metal_buffer_from(dev, uint64(qrows) * uint64(QD) * 4ul, null)
     p.bo = metal_buffer_from(dev, uint64(qrows) * uint64(QD) * 4ul, null)
     var ones <- [for (_ in range(NH * 2)); 1.0]
@@ -300,11 +299,11 @@ def private enc_select(enc : MetalComputeEncoder?; pp : Pipes; p : Planes; ch : 
 def private enc_gather(enc : MetalComputeEncoder?; pp : Pipes; p : Planes; ch : int; bout : MetalBuffer?) {
     let r0 = ch * CHUNK
     let n = int64(min(CHUNK, p.c.rows - r0))
-    var ga = SqAttnTileArgs(lay = 0u, layr = 0u, kstride = uint(KVD), nheads = uint(NH), kv_mul = uint(KV_MUL), hs = uint(HS),
+    var ga = SqAttnTileArgs(lay = 0u, layr = 0ul, kstride = uint(KVD), nheads = uint(NH), kv_mul = uint(KV_MUL), hs = uint(HS),
         scale = 1.0 / sqrt(float(HS)), qstride = uint(QD), qhs = 0u, gated = 0u, np = uint(PIECES), lw = uint(p.lw), ratio = uint(RATIO))
     var cka = SqAttnCombDArgs(nchmax = uint(PIECES), nheads = uint(NH * 2), hs = uint(HS / 2), hass = 0u, hdiv = 2u)
     let xoff = uint64(LEAD + r0) * uint64(QD) * 4ul
-    let rtoff = uint64(r0) * 16ul
+    let rtoff = uint64(r0) * ROUTE_ROW_BYTES
     enc_attn_gather_q_c_pso(enc, pp.gq, p.bq, xoff, p.gqt, ga, int64(NH), n)
     enc_attn_gather16_c_pso(enc, pp.gat, p.bk, p.bv, p.bq, p.gpart, p.brt, rtoff, ga, p.gqt, p.lists[ch], PIECES, int64(KVH), n)
     enc_attncombd_c_pso(enc, pp.comb, p.gpart, bout, xoff, p.brt, rtoff, cka, p.bsink, int64(NH * 2), n)

@@ -26,7 +26,8 @@ require math
 // so the compare bar rides each output's DOT ENVELOPE (sum |w·x| — the test_metal_gemm_vs_portable
 // precedent): |gpu-cpu| <= max(2e-4 * env, 1e-3). y buffers are sentinel-filled and compared
 // WHOLE, so a write outside the guarded rows/columns is a red, not silence. Without das_metal in
-// the build, or with no Metal device, every check skips.
+// the build, or with no Metal device, every check skips; a far cell skips by name where the device makes no buffer of its
+// planes' length or cannot hold them all.
 
 let private BAR_Q8_APPROX = Bar(rel = 1e-4)   //! the fused W1|W3 outputs: the activation's transcendentals against the double oracle
 let private BAR_F16_STORE = Bar(rel = 1e-3, poison_scaled = true)   //! the f16 regions: the store rounds at 2^-11 relative
@@ -1334,8 +1335,9 @@ def private moe_gu_live_gate(t : T?; var dev, queue; n, d, net, k, nst, live : i
 // (f32), k rows roped into the region (f16 clamped / f32), v rows straight. Segments bind ONE
 // blob at per-segment byte offsets — the production @off scheme. The exact-arithmetic fixture
 // makes qo (and the f32 twin's k/v) BIT-exact; the f16 twin's k/v differ only by store rounding.
-def private qkv_rs_gate(t : T?; var dev, queue; f16 : bool; neox, has_bias : bool; ndim, qd, kvd, hs : int) {
-    let tag = "qkv_rs{f16 ? 16 : 32}{neox ? " neox" : ""}{has_bias ? " bias" : ""} n={ndim} qd={qd} kvd={kvd}"
+def private qkv_rs_gate(t : T?; var dev, queue; f16 : bool; neox, has_bias : bool; ndim, qd, kvd, hs : int; far : bool = false) {
+    let tag = "qkv_rs{f16 ? 16 : 32}{neox ? " neox" : ""}{has_bias ? " bias" : ""} n={ndim} qd={qd} kvd={kvd}{far ? " far" : ""}"
+    return if (far && !far_room(t, dev, tag, [FAR_BIND_ROOM, FAR_BIND_ROOM]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = f16 ? stamp_of(@@enc_qkvrs16_c) : stamp_of(@@enc_qkvrs32_c)
@@ -1406,28 +1408,31 @@ def private qkv_rs_gate(t : T?; var dev, queue; f16 : bool; neox, has_bias : boo
         let bw = mc |> in_plain(blob)
         let bx = mc |> in_(xf)
         let bqo = mc |> out_words(qd, -1000.0)
-        let bkd = f16 ? (mc |> out_words(kvd, float16(-1000.0))) : (mc |> out_words(kvd, -1000.0))
-        let bvd = f16 ? (mc |> out_words(kvd, float16(-1000.0))) : (mc |> out_words(kvd, -1000.0))
+        let bkd = f16 ? (mc |> row_out(kvd, float16(-1000.0), bind_at(far))) : (mc |> row_out(kvd, -1000.0, bind_at(far)))
+        let bvd = f16 ? (mc |> row_out(kvd, float16(-1000.0), bind_at(far))) : (mc |> row_out(kvd, -1000.0, bind_at(far)))
         let bcos = mc |> in_(tcos)
         let bsin = mc |> in_(tsin)
         let bbias = mc |> in_(bias)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             let w = mc.buf[bw]   // one blob: the q, k and v segments' byte and half-scale views at their segment offsets
             stamp_run(st, pso) {
-                invoke(st.enc, enc, w, 0ul, w, mc.buf[bx], mc.buf[bqo], mc.buf[bkd], 0ul, mc.buf[bvd], 0ul, mc.buf[bcos], mc.buf[bsin], mc.buf[bbias],
+                invoke(st.enc, enc, w, 0ul, w, mc.buf[bx], mc.buf[bqo], mc.buf[bkd], bind_at(far), mc.buf[bvd], bind_at(far), mc.buf[bcos], mc.buf[bsin], mc.buf[bbias],
                     w, koffb, w, w, voffb, w, ka, int64(ddim / 2))
             }
         }
         return if (!ran)
         let heads = Shape(row_width = hs)
         check_buf(t, "{tag} q", mc.buf[bqo], qwant, BAR_EXACT, heads)
+        let ck = mc |> row_seen(bkd, bind_at(far))
+        let cv = mc |> row_seen(bvd, bind_at(far))
         if (f16) {
-            check_buf_h(t, "{tag} k", mc.buf[bkd], kwant, BAR_F16_STORE, heads)
-            check_buf_h(t, "{tag} v", mc.buf[bvd], vwant, BAR_F16_STORE, heads)
+            check_buf_h(t, "{tag} k", mc.buf[ck], kwant, BAR_F16_STORE, heads)
+            check_buf_h(t, "{tag} v", mc.buf[cv], vwant, BAR_F16_STORE, heads)
         } else {
-            check_buf(t, "{tag} k", mc.buf[bkd], kwant, BAR_EXACT, heads)
-            check_buf(t, "{tag} v", mc.buf[bvd], vwant, BAR_EXACT, heads)
+            check_buf(t, "{tag} k", mc.buf[ck], kwant, BAR_EXACT, heads)
+            check_buf(t, "{tag} v", mc.buf[cv], vwant, BAR_EXACT, heads)
         }
+        row_low_untouched(t, mc, tag, [bkd, bvd], kvd * 4, 1, bind_at(far))
     }
 }
 
@@ -2140,6 +2145,8 @@ def test_metal_kq_gemv_kernels(t : T?) {
                 qkv_rs_gate(t, dev, queue, true, true, false, 64, 16, 8, 8)
                 qkv_rs_gate(t, dev, queue, false, true, true, 64, 16, 8, 8)
                 qkv_rs_gate(t, dev, queue, false, false, false, 64, 16, 8, 8)
+                qkv_rs_gate(t, dev, queue, true, true, true, 64, 16, 8, 8, far = true)
+                qkv_rs_gate(t, dev, queue, false, true, true, 64, 16, 8, 8, far = true)
                 // production-depth reduction: nb=128 blocks puts work on all 4 simdgroups AND
                 // wraps the 32-block round - a gate-shape ndim leaves sgs 1-3 idle and the
                 // wrap unexecuted (both were mutation-deletable with the suite green)

@@ -103,12 +103,12 @@ def private run_rope_sidebyside(b) {   // nolint:STYLE038 — flat lab driver: b
             tsin[bb * half_hs + j] = sin(float(pos + bb) * f)
         }
     }
-    var rte <- [0u, 0u, uint(cap), uint(pos + 1l), uint(cap * 4l), uint(cap * 4l), uint(cap), uint(pos + 2l)]
-    // row 1 gets its own arena region (element offsets cap*kv_dim x4 fits one arena of 8*cap*kv)
+    // row 1 gets its own arena region: its planes start cap*kv_dim*4 halves in, inside the 8*cap*kv_dim-half arenas
+    var routes <- [for (bb in range64(nb)); RouteAt(koff = uint64(bb * cap * kv_dim * 4l * 2l), voff = uint64(bb * cap * kv_dim * 4l * 2l), cap = cap, cnt = pos + 1l + bb)]
     var qkbuf = upload_array(dev, qk, nb * qkvd * 4l)
     var tcosbuf = upload_array(dev, tcos, nb * half_hs * 4l)
     var tsinbuf = upload_array(dev, tsin, nb * half_hs * 4l)
-    var rtbuf = upload_array(dev, rte, nb * 16l)
+    var rtbuf = route_table_buffer(dev, routes)
     var karena = metal_new_buffer(dev, uint64(8l * cap * kv_dim * 2l))
     var varena = metal_new_buffer(dev, uint64(8l * cap * kv_dim * 2l))
     let npairs_q = qd / 2l
@@ -132,7 +132,7 @@ def private run_rope_sidebyside(b) {   // nolint:STYLE038 — flat lab driver: b
         var pv = reinterpret<float16?>(metal_buffer_contents(varena))
         for (bb in range64(nb)) {
             let qbase = bb * qkvd
-            let kdst = int64(rte[int(bb * 4l)]) + (pos + 1l + bb - 1l + 0l) * kv_dim   // (cnt-1)*kv_dim + base
+            let kdst = int64(routes[bb].koff) / 2l + (routes[bb].cnt - 1l) * kv_dim
             for (lgid in range64(npairs)) {
                 let isK = lgid >= npairs_q
                 let lg = isK ? lgid - npairs_q : lgid
@@ -190,7 +190,7 @@ def private run_rope_sidebyside(b) {   // nolint:STYLE038 — flat lab driver: b
     delete qk
     delete tcos
     delete tsin
-    delete rte
+    delete routes
     assert_no_metal_leaks()
 }
 

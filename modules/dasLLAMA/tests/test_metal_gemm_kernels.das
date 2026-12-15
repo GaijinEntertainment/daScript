@@ -35,7 +35,8 @@ require strings
 // Metal-4 tensor support (metal4_tensor_available); with the toolchain proven, a PSO that
 // fails to compile is a RED, and the simdgroup bases always assert. A rows8 cell skips where the
 // rows8 layout probe finds the matrix unit's cooperative layout another generation's (the engine
-// keeps the form off). Without das_metal in the build, or with no Metal device, every check skips.
+// keeps the form off). A far cell skips by name where the device makes no buffer of its planes' length or cannot hold them
+// all. Without das_metal in the build, or with no Metal device, every check skips.
 
 def private kq_mulmm_gate(t : T?; var dev, queue; fmt : int; tensor : bool; m, kdim, ndim : int; halfx : bool = false; tall : bool = false; m8 : bool = false) {
     let tag = "kq_mulmm_k{fmt}{tensor ? "t" : ""}{tall ? " tall" : ""}{m8 ? " m8" : ""}{halfx ? " halfx" : ""} m={m} k={kdim} n={ndim}"
@@ -1471,6 +1472,8 @@ def private moe_mulmm_mx4_gate(t : T?; var dev, queue; tensor : bool; kdim, ndim
 
 // ===== the prefill attention GEMM pair + Metal-4 tensor twins =====
 
+let private FAR_KV_TILE_ELEMS = 16_777_216   //! a far K or V plane's row stride (`FAR_KV_ELEMS`) for a stamp that hands the matrix unit a tile of K or V rows in place, whose view counts in 32 bits: key row 256 starts at element 2^32
+
 // MetalAttnQKMm[T]: raw scores att[h x qrows x np32] = scale * q · k over surviving 32x64
 // blocks — blocks fully above the causal diagonal (or fully outside the sliding window) exit
 // without writing, which the sentinel whole-slab compare asserts. QK arms keep npos == np32:
@@ -1481,11 +1484,17 @@ def private moe_mulmm_mx4_gate(t : T?; var dev, queue; tensor : bool; kdim, ndim
 // magnitude each, under the bar's 2e-3 of the envelope.
 //! `klead` > 0 puts that many foreign rows ahead of the device pair's K halves and binds K past them - a layer's slab inside a shared buffer.
 def private attn_qk_mm_gate(t : T?; var dev, queue; tensor : bool; heads, hs, kv_mul, mp, np32, qoff, window : int;
-                            uend : int = 0; halfq : bool = false; pair_mt : int = 0; klead : int = 0) {
+                            uend : int = 0; halfq : bool = false; pair_mt : int = 0; klead : int = 0; far_kv : bool = false; far_slab : bool = false) {
     let pair = pair_mt > 0
     let mt = pair ? pair_mt : 32
     let form = pair ? "_dev mt={mt}" : "_mm{tensor ? "t" : ""}{halfq ? " halfq" : ""}"
-    let tag = "attn_qk{form} h={heads} hs={hs} m={mp} n={np32} qoff={qoff} w={window} u={uend} klead={klead}"
+    let tag = "attn_qk{form} h={heads} hs={hs} m={mp} n={np32} qoff={qoff} w={window} u={uend} klead={klead}{far_kv ? " far K" : ""}{far_slab ? " far slab" : ""}"
+    assert(klead == 0 || !far_kv, "a far K plane starts at its first row")
+    let far_elems = pair ? FAR_KV_TILE_ELEMS : FAR_KV_ELEMS
+    assert(!far_kv || uint64(np32) * uint64(far_elems) > 4_294_967_296ul, "a far K plane's last keys sit past 2^32 elements")
+    let kv_bytes = far_kv ? uint64(np32) * uint64(far_elems) * (pair ? 2ul : 4ul) : 0ul
+    let slab_bytes = far_slab ? uint64(heads) * uint64(FAR_QROWS) * uint64(np32) * 2ul : 0ul
+    return if ((far_kv || far_slab) && !far_room(t, dev, tag, [kv_bytes, slab_bytes]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         var pso : MetalComputePipeline?
@@ -1544,9 +1553,11 @@ def private attn_qk_mm_gate(t : T?; var dev, queue; tensor : bool; heads, hs, kv
                 }
             }
         }
-        var ka = AttnArgs(qd = uint(qd), kv_dim = uint(kvd), head_size = uint(hs), kv_mul = uint(kv_mul),
-            npos = uint(np32), np32 = uint(np32), scale = scale, qoff = uint(qoff), qrows = uint(mp),
+        var ka = AttnArgs(qd = uint(qd), kv_dim = uint(far_kv ? far_elems : kvd), head_size = uint(hs), kv_mul = uint(kv_mul),
+            npos = uint(np32), np32 = uint(np32), scale = scale, qoff = uint(qoff), qrows = uint(far_slab ? FAR_QROWS : mp),
             window = uint(window), uend = uint(uend))
+        let kv_stride = uint64(far_elems) * (pair ? 2ul : 4ul)
+        let slab_stride = uint64(FAR_QROWS) * uint64(np32) * 2ul
         var inscope qh <- [for (v in qv); float16(v)]
         var inscope kh : array<float16>
         kh |> reserve((klead + np32) * kvd)
@@ -1557,8 +1568,10 @@ def private attn_qk_mm_gate(t : T?; var dev, queue; tensor : bool; heads, hs, kv
             kh |> push(float16(v * scale))   // k x scale is f16-exact here: the K twin's own values
         }
         let bq = halfq || pair ? (mc |> in_plain(qh)) : (mc |> in_(qv))
-        let bk = pair ? (mc |> in_plain(kh)) : (mc |> in_(kv))
-        let batt = mc |> out_words(heads * mp * np32, float16(-1000.0))   // f16 slab; the sentinel is f16-exact
+        let bk = (far_kv ? (pair ? (mc |> in_strided(kh, np32, kv_stride)) : (mc |> in_strided(kv, np32, kv_stride)))
+            : (pair ? (mc |> in_plain(kh)) : (mc |> in_(kv))))
+        let batt = (far_slab ? (mc |> out_strided(heads, mp * np32, float16(-1000.0), slab_stride))
+            : (mc |> out_words(heads * mp * np32, float16(-1000.0))))   // f16 slab; the sentinel is f16-exact
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             if (pair_mt == 128) {
                 enc_qk_dev128_c_pso(enc, pso, mc.buf[bq], 0ul, mc.buf[bk], uint64(klead * kvd * 2), mc.buf[batt], ka, int64(mp), int64(np32), int64(heads))
@@ -1573,7 +1586,8 @@ def private attn_qk_mm_gate(t : T?; var dev, queue; tensor : bool; heads, hs, kv
             }
         }
         return if (!ran)
-        check_buf_h(t, tag, mc.buf[batt], want, env_bar(2e-3, env), Shape(row_width = np32), env)
+        let catt = far_slab ? (mc |> dense_rows(batt, heads, int64(mp * np32 * 2), slab_stride)) : batt
+        check_buf_h(t, tag, mc.buf[catt], want, env_bar(2e-3, env), Shape(row_width = np32), env)
     }
 }
 
@@ -1581,8 +1595,10 @@ def private attn_qk_mm_gate(t : T?; var dev, queue; tensor : bool; heads, hs, kv
 // at staging — the gate feeds RAW scores + CPU-minted stats and oracles the same transform.
 // The tensor twin zero-guards V rows >= npos — the npos < np32 arm fills the pad rows with
 // garbage to prove the guard is live (their P weights are zero past each row's live length).
-def private attn_av_mm_gate(t : T?; var dev, queue; tensor : bool; heads, hs, kv_mul, mp, np32, npos, qoff : int; uend : int = 0; padfree : bool = false) {
-    let tag = "attn_av_mm{tensor ? "t" : ""}{padfree ? " padfree" : ""} h={heads} hs={hs} m={mp} n={np32} npos={npos} u={uend}"
+def private attn_av_mm_gate(t : T?; var dev, queue; tensor : bool; heads, hs, kv_mul, mp, np32, npos, qoff : int; uend : int = 0; padfree : bool = false;
+                            far_kv : bool = false; far_slab : bool = false) {
+    let tag = "attn_av_mm{tensor ? "t" : ""}{padfree ? " padfree" : ""} h={heads} hs={hs} m={mp} n={np32} npos={npos} u={uend}{far_kv ? " far V" : ""}{far_slab ? " far slab" : ""}"
+    return if (!attn_far_room(t, dev, tag, far_kv, far_slab, 1, np32, 4, heads, np32, 8))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let kav = (tensor ? (padfree ? kernel_of(@@enc_av_mm_tp_c) : kernel_of(@@enc_av_mm_t_c))
@@ -1641,12 +1657,12 @@ def private attn_av_mm_gate(t : T?; var dev, queue; tensor : bool; heads, hs, kv
                 }
             }
         }
-        var ka = AttnArgs(qd = uint(qd), kv_dim = uint(kvd), head_size = uint(hs), kv_mul = uint(kv_mul),
-            npos = uint(npos), np32 = uint(np32), scale = 1.0, qoff = uint(qoff), qrows = uint(mp),
+        var ka = AttnArgs(qd = uint(qd), kv_dim = uint(far_kv ? FAR_KV_ELEMS : kvd), head_size = uint(hs), kv_mul = uint(kv_mul),
+            npos = uint(npos), np32 = uint(np32), scale = 1.0, qoff = uint(qoff), qrows = uint(far_slab ? FAR_QROWS : mp),
             uend = uint(uend))
-        let batt = mc |> in_plain(attf)
-        let bstat = mc |> in_(stats)
-        let bv = mc |> in_(vv)
+        let batt = far_slab ? (mc |> in_strided(attf, heads, uint64(FAR_QROWS) * uint64(np32) * 2ul)) : (mc |> in_plain(attf))
+        let bstat = far_slab ? (mc |> in_strided(stats, heads, uint64(FAR_QROWS) * 8ul)) : (mc |> in_(stats))
+        let bv = far_kv ? (mc |> in_strided(vv, np32, uint64(FAR_KV_ELEMS) * 4ul)) : (mc |> in_(vv))
         let bxb = mc |> out_words(mp * qd, -1000.0)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             invoke(kav.enc, enc, pso, mc.buf[batt], mc.buf[bv], mc.buf[bxb], 0ul, ka, mc.buf[bstat], int64(mp), int64(heads), int64(hs))
@@ -1703,6 +1719,18 @@ def private half_rows_gate(t : T?; var dev, queue) {
                 }
             }
         }
+        return if (!far_room(t, dev, "{tag} far", [FAR_BIND_ROOM]))
+        var inscope xf <- [for (i in range(total + slack)); float(float16(0.07 * float((i * 13) % 41) - 1.3))]
+        var inscope wantf <- [for (i in range(lead + total + slack)); i >= lead && i < lead + total ? xf[i - lead] : -77.0]
+        let bxf = mc |> in_(xf)
+        let bhf = mc |> row_out(lead + total + slack, float16(-77.0), FAR_BIND)
+        var kaf = GkClampArgs(nelem = uint(total), lo = -65504.0, hi = 65504.0, scale = 1.0, hoff = uint(lead - 160))
+        let ranf = mc |> cell_record(t, "{tag} far") $(enc : MetalComputeEncoder?) {
+            invoke(kh.enc, enc, pso, mc.buf[bxf], mc.buf[bhf], FAR_BIND + 320ul, kaf, int64((total + slack + 3) / 4))
+        }
+        return if (!ranf)
+        check_buf_h(t, "{tag} far", mc.buf[mc |> row_seen(bhf, FAR_BIND)], wantf, Bar(rel = 0.0), Shape(row_width = 256))
+        row_low_untouched(t, mc, "{tag} far", [bhf], (lead + total + slack) * 2, 1, FAR_BIND)
     }
 }
 
@@ -1710,8 +1738,11 @@ def private half_rows_gate(t : T?; var dev, queue) {
 //! The bar: each weight is stored a half (2^-11 of its magnitude) and the products accumulate in half, under 2e-3 of the envelope
 //! `vlead` > 0 puts that many foreign rows ahead of the V halves and binds V past them.
 def private attn_dev_pair_gate(t : T?; var dev, queue; mt, heads, hs, kv_mul, mp, np32, npos, qoff, window : int;
-                               uend : int = 0; softcap : float = 0.0; hass : bool = false; ulo : int = 0; vlead : int = 0) {
-    let tag = "attn_pexp+av_dev mt={mt} h={heads} hs={hs} m={mp} n={np32} npos={npos} qoff={qoff} w={window} u={ulo}..{uend} cap={softcap} sink={hass} vlead={vlead}"
+                               uend : int = 0; softcap : float = 0.0; hass : bool = false; ulo : int = 0; vlead : int = 0;
+                               far_kv : bool = false; far_slab : bool = false) {
+    let tag = "attn_pexp+av_dev mt={mt} h={heads} hs={hs} m={mp} n={np32} npos={npos} qoff={qoff} w={window} u={ulo}..{uend} cap={softcap} sink={hass} vlead={vlead}{far_kv ? " far V" : ""}{far_slab ? " far slab" : ""}"
+    assert(vlead == 0 || !far_kv, "a far V plane starts at its first row")
+    return if (!attn_far_room(t, dev, tag, far_kv, far_slab, 1, np32, 2, heads, np32, 4))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let kpx = kernel_of(@@enc_attn_pexp)
@@ -1776,8 +1807,8 @@ def private attn_dev_pair_gate(t : T?; var dev, queue; mt, heads, hs, kv_mul, mp
                 }
             }
         }
-        var ka = AttnArgs(qd = uint(qd), kv_dim = uint(kvd), head_size = uint(hs), kv_mul = uint(kv_mul),
-            npos = uint(npos), np32 = uint(np32), scale = 1.0, qoff = uint(qoff), qrows = uint(mp),
+        var ka = AttnArgs(qd = uint(qd), kv_dim = uint(far_kv ? FAR_KV_ELEMS : kvd), head_size = uint(hs), kv_mul = uint(kv_mul),
+            npos = uint(npos), np32 = uint(np32), scale = 1.0, qoff = uint(qoff), qrows = uint(far_slab ? FAR_QROWS : mp),
             window = uint(window), softcap = softcap, hass = hass ? 1u : 0u, uend = uint(uend), ulo = uint(ulo))
         var inscope vh : array<float16>
         vh |> reserve((vlead + np32) * kvd)
@@ -1787,10 +1818,10 @@ def private attn_dev_pair_gate(t : T?; var dev, queue; mt, heads, hs, kv_mul, mp
         for (v in vv) {
             vh |> push(float16(v))
         }
-        let batt = mc |> in_plain(attf)
-        let bstat = mc |> out_words(heads * mp, -1000.0)
+        let batt = far_slab ? (mc |> in_strided(attf, heads, uint64(FAR_QROWS) * uint64(np32) * 2ul)) : (mc |> in_plain(attf))
+        let bstat = far_slab ? (mc |> out_strided(heads, mp, -1000.0, uint64(FAR_QROWS) * 4ul)) : (mc |> out_words(heads * mp, -1000.0))
         let bsink = mc |> in_(sinks)
-        let bv = mc |> in_plain(vh)
+        let bv = far_kv ? (mc |> in_strided(vh, np32, uint64(FAR_KV_ELEMS) * 2ul)) : (mc |> in_plain(vh))
         let bxb = mc |> out_words(mp * qd, -1000.0)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             invoke(kpx.enc, enc, pso_px, mc.buf[batt], ka, mc.buf[bstat], mc.buf[bsink], int64(mp), int64(heads))
@@ -1809,8 +1840,12 @@ def private attn_dev_pair_gate(t : T?; var dev, queue; mt, heads, hs, kv_mul, mp
 //! weight a half, the products accumulated in float; Q, K and V bound past `lead` foreign rows, every K and V row past the
 //! last key non-finite - a step that read one would turn its rows non-finite; skips where the matrix unit's lane layout is
 //! another generation's (`rows8_probe_ok`), the layout the stamp assumes
-def private attn_flash_gate(t : T?; var dev, queue; heads, kv_mul, rows, qoff, lead : int) {
-    let tag = "attn_flash h={heads} kv_mul={kv_mul} rows={rows} qoff={qoff} lead={lead}"
+def private attn_flash_gate(t : T?; var dev, queue; heads, kv_mul, rows, qoff, lead : int; far_kv : bool = false) {
+    let tag = "attn_flash h={heads} kv_mul={kv_mul} rows={rows} qoff={qoff} lead={lead}{far_kv ? " far K and V" : ""}"
+    assert(lead == 0 || !far_kv, "a far K or V plane starts at its first row")
+    assert(!far_kv || uint64(qoff + rows) * uint64(FAR_KV_TILE_ELEMS) > 4_294_967_296ul, "a far plane's last keys sit past 2^32 elements")
+    let kv_bytes = uint64(qoff + rows + 32) * uint64(FAR_KV_TILE_ELEMS) * 2ul
+    return if (far_kv && !far_room(t, dev, tag, [kv_bytes, kv_bytes]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         if (!rows8_probe_ok(t, mc, err)) {
@@ -1874,11 +1909,11 @@ def private attn_flash_gate(t : T?; var dev, queue; heads, kv_mul, rows, qoff, l
                 }
             }
         }
-        var ka = AttnArgs(qd = uint(qd), kv_dim = uint(kvd), head_size = uint(hs), kv_mul = uint(kv_mul),
+        var ka = AttnArgs(qd = uint(qd), kv_dim = uint(far_kv ? FAR_KV_TILE_ELEMS : kvd), head_size = uint(hs), kv_mul = uint(kv_mul),
             npos = uint(nk), np32 = uint(nkp), scale = 1.0, qoff = uint(qoff), qrows = uint(rows))
         let bq = mc |> in_plain(qh)
-        let bk = mc |> in_plain(kh)
-        let bv = mc |> in_plain(vh)
+        let bk = far_kv ? (mc |> in_strided(kh, nkp + 16, uint64(FAR_KV_TILE_ELEMS) * 2ul)) : (mc |> in_plain(kh))
+        let bv = far_kv ? (mc |> in_strided(vh, nkp + 16, uint64(FAR_KV_TILE_ELEMS) * 2ul)) : (mc |> in_plain(vh))
         let mp = (rows + 31) / 32 * 32   //! the output padded to whole 32-row tiles: a dead row's write lands in the pad
         let bxb = mc |> out_words(mp * qd, -1000.0)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
@@ -2804,6 +2839,24 @@ def test_metal_gemm_kernels(t : T?) {
                 attn_dev_pair_gate(t, dev, queue, 32, 4, 96, 2, 32, 96, 96, 64, 0, uend = 96)                      // ... and over a uniform span
                 attn_dev_pair_gate(t, dev, queue, 128, 4, 96, 2, 128, 256, 200, 0, 0, uend = 128, softcap = 0.5, ulo = 32)
                 attn_dev_pair_gate(t, dev, queue, 128, 4, 64, 2, 128, 256, 256, 128, 0)
+                for (far_slab in fixed_array(false, true)) {
+                    let far_kv = !far_slab
+                    attn_qk_mm_gate(t, dev, queue, false, 2, 128, 1, 32, 64, 32, 0, far_kv = far_kv, far_slab = far_slab)
+                    attn_qk_mm_gate(t, dev, queue, true, 2, 128, 1, 32, 64, 32, 0, far_kv = far_kv, far_slab = far_slab)
+                    attn_qk_mm_gate(t, dev, queue, true, 2, 128, 1, 32, 64, 32, 0, halfq = true, far_kv = far_kv, far_slab = far_slab)
+                    if (far_slab) {
+                        attn_qk_mm_gate(t, dev, queue, true, 2, 128, 1, 32, 64, 32, 0, pair_mt = 32, far_slab = true)
+                        attn_qk_mm_gate(t, dev, queue, true, 2, 128, 1, 128, 256, 128, 0, pair_mt = 128, far_slab = true)
+                    } else {   // the device stamp's K tile is a view in place: a stride its 32-bit view holds, more keys
+                        attn_qk_mm_gate(t, dev, queue, true, 2, 128, 1, 32, 320, 288, 0, pair_mt = 32, far_kv = true)
+                        attn_qk_mm_gate(t, dev, queue, true, 2, 128, 1, 128, 448, 320, 0, pair_mt = 128, far_kv = true)
+                    }
+                    attn_av_mm_gate(t, dev, queue, false, 2, 128, 1, 32, 64, 64, 32, far_kv = far_kv, far_slab = far_slab)
+                    attn_av_mm_gate(t, dev, queue, true, 2, 128, 1, 32, 64, 64, 32, far_kv = far_kv, far_slab = far_slab)
+                    attn_dev_pair_gate(t, dev, queue, 32, 2, 128, 1, 32, 64, 64, 32, 0, far_kv = far_kv, far_slab = far_slab)
+                    attn_dev_pair_gate(t, dev, queue, 128, 2, 128, 1, 128, 256, 256, 128, 0, far_kv = far_kv, far_slab = far_slab)
+                }
+                attn_flash_gate(t, dev, queue, 2, 1, 40, 280, 0, far_kv = true)
                 attn_dev_pair_gate(t, dev, queue, 128, 2, 128, 1, 128, 320, 300, 172, 0)   // the last tile's span ends at npos
                 attn_dev_pair_gate(t, dev, queue, 32, 4, 64, 2, 32, 256, 256, 224, 128)    // a sliding window
                 attn_dev_pair_gate(t, dev, queue, 128, 4, 64, 2, 128, 384, 384, 256, 160)

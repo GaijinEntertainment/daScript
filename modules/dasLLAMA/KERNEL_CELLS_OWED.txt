@@ -330,7 +330,6 @@ enc_kq_mvb8h_nv4_c
 enc_kq_mvb8h_q40_c
 enc_kq_mvb8h_tq1_c
 enc_kq_mvb8h_tq2_c
-enc_kv_rows_tq4
 enc_q3a_logmel_t
 enc_q3a_pow
 enc_rms

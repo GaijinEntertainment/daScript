@@ -21,7 +21,7 @@ release call that names it, and licenses none.
 regions sit in `dasllama_metal_common`'s address-keyed tables, and a `Model` holds no Metal handle, so `delete` of a model
 frees its host planes and its image, and the release drops the regions cached over them
 (`ARCHITECTURE_RUNTIME.md#weights-drop-on-release`); the drivers' shutdown drops the rest. The K/V arena (cut for the sessions asked,
-`ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena`), the deltanet slot pool and the buffer pools live until `metal_decode_shutdown` /
+`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena`), the deltanet slot pool and the buffer pools live until `metal_decode_shutdown` /
 `metal_prefill_shutdown`, bounded by the largest shape the process served; a boundary that must hand the device back calls
 both, and a context's end calls both for it (`metal_context_shutdown`, a `[finalize]`, where the device came up; the
 GEMM driver's `metal_gemm_context_shutdown` is its twin for that driver's own device, pipelines and caches; the

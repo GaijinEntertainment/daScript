@@ -6,7 +6,7 @@ dual-store, the last-layer FFN tail, the hidden-only window and the hyper-connec
 
 - `ARCHITECTURE_GPU_PREFILL_GEMM.md` - the GEMM form ladder, the short window's split-K form, the dev-W panel knee map, the GEMV tail peel and the dense-KQ tensor mul_mm scaffold.
 - `ARCHITECTURE_GPU_PREFILL_MOE.md` - the routed block: the MoE bucket rail, its tensor-twin scaffold, the split-format expert twins, the K-quant twins' pick, the short window's gathered route and the gemma-4 MoE tail as one step (`#metal-g4-moe-step`).
-- `ARCHITECTURE_GPU_PREFILL_WINDOW.md` - the device attention pair, the region-fed window, the segmented window, the recurrent scan and hot-load addressing.
+- `ARCHITECTURE_GPU_PREFILL_WINDOW.md` - the device attention pair, the region-fed window, the segmented window, the recurrent scan and hot-load addressing; its companion `ARCHITECTURE_GPU_METAL_KV_REGION.md` - the region arena and its route entries.
 
 ### The prefill attention slab {#prefill-attn-slab}
 
@@ -19,10 +19,15 @@ serve it: the tiled QK/AV GEMM pair (the default, needing `head_size % 64` on BO
 classes) and the scalar 32x32 trio, which serves when that gate fails or `DASLLAMA_METAL_ATTN=0`
 pins it. A third form over the same slab is `ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-device`.
 
-**A window's rows go a slab at a time.** The stamps index the slab in 32 bits, so a slab holds the
-query rows whose heads x padded keys fit 2^32 elements, a multiple of 256 that keeps every stamp's
-row tile whole (`attn_slab_rows`, `ATTN_SLAB_STEP`): a window past that runs the pipeline once a
-piece of its rows over the same K and V, and a context where not one piece fits declines the driver.
+**A window's rows go a slab at a time.** The slab is scratch memory: a score for every head, query
+row and padded key, as halves. A window runs the pipeline once a piece of its query rows over the
+same K and V, each piece the rows whose scores fit `ATTN_SLAB_SCORES` - 2^32 scores, 8 GiB - in
+multiples of 256 that keep every stamp's row tile whole (`attn_slab_rows`, `ATTN_SLAB_STEP`). The
+smallest piece is one 256-row step whatever its size: at many heads over a long context that one
+step is larger than `ATTN_SLAB_SCORES` (64 heads over 1M keys: 34 GiB), and the slab takes it.
+`ATTN_SLAB_SCORES` is the reach a 32-bit index had, kept as the budget; it is not a figure chosen
+for the device's memory. The stamps take a score's index in 64 bits (`attn_slab_at`), so no context
+declines for its slab.
 
 - **A pad row of K or V stages as 0.** `pf_p_weight` zeroes P columns past each row's live
   length exactly, so the P side needs no guard; the K and V sides do.

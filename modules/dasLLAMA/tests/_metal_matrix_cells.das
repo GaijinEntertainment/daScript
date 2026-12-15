@@ -1254,7 +1254,7 @@ def private ring_codec_legs(t : T?; m : Model; tag : string; prompt : array<int6
     }
 }
 
-//! The ringed region through the page pool (`../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena`): with one region
+//! The ringed region through the page pool (`../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena`): with one region
 //! asked, a second conversation takes the first one's region after its rows - a ringed layer's last ring of them - went
 //! down into the pool, and the first one's next turn comes back up out of it; each turn the mode-off scheduler's tokens
 def private ring_pool_leg(t : T?; m : Model; tag : string; prompt : array<int64>) {   // nolint:LINT012,LINT019
@@ -3332,7 +3332,7 @@ def private qsa_cached_rows(t : T?; m : Model; tag0 : string; kdt : KVDtype; pro
     }
 }
 
-//! An indexer model's rows through the page pool (`../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena`) on `kdt`, a prompt
+//! An indexer model's rows through the page pool (`../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena`) on `kdt`, a prompt
 //! past the dense rows, one region asked. A session's rows and raw keys go down into a pool's pages, a decoy session's window
 //! fills the region - its key planes another hash, the control - and a fresh session takes the pages up: its raw and pooled
 //! key planes hash as the first session's. Then a scheduler's conversation: a second one takes its region and its next turn

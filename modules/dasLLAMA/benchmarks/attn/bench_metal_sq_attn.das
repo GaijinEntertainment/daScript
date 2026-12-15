@@ -978,9 +978,10 @@ def private run_attn_b2_sidebyside(b) {
         // the tgmem-resident accumulator loop amortizes; the knob is for re-sweeps
         let nsgsd = min(nch32, int64(g_env_bench.lab_attn_nsgs))
         var nsgsdbuf = upload_u32(dev, uint(nsgsd))
-        // rt row: (kbase, vbase, capacity, cnt) — flat single-layer region at base 0
+        var rtbuf = route_table_buffer(dev, [for (_r in range64(nb)); RouteAt(cap = depth, cnt = depth)])
+        // the lab kernels' own rt rows: four `uint` (kbase, vbase, capacity, cnt), a flat single-layer region at base 0
         var rte <- [0u, 0u, uint(depth), uint(depth), 0u, 0u, uint(depth), uint(depth)]
-        var rtbuf = upload_array(dev, rte, nb * 16l)
+        var rtlab = upload_array(dev, rte, nb * 16l)
         var yref <- cpu_sq_attn(kc, vc, q, nb, depth, nheads, head_size, kv_dim, kv_mul, scale)
         // the production pair binds ONE kargs (llama-shape: no soft cap, no window, no sinks)
         var kapbuf = upload_kargs(dev, SqAttnPartBArgs(lay = 0u, kstride = uint(kv_dim),
@@ -989,13 +990,13 @@ def private run_attn_b2_sidebyside(b) {
         var kacbuf = upload_kargs(dev, SqAttnCombArgs(nch = uint(nch), nheads = uint(nheads),
             hs = uint(head_size), hass = 0u))
         var bufs_part <- [kbuf, vbuf, qbuf, partbuf, rtbuf, kapbuf]
-        var bufs_partf <- [kbuf, vbuf, qbuf, partbuf, rtbuf, laybuf, kvdimbuf, nheadsbuf, kvmulbuf, hsbuf, scalebuf, qstridebuf, nchmax32buf]
-        var bufs_partg <- [kbuf, vbuf, qbuf, partbuf, rtbuf, laybuf, kvdimbuf, nheadsbuf, kvmulbuf, hsbuf, scalebuf, qstridebuf, nsgsbuf]
-        var bufs_partd <- [kbuf, vbuf, qbuf, partbuf, rtbuf, laybuf, kvdimbuf, nheadsbuf, kvmulbuf, hsbuf, scalebuf, qstridebuf, nsgsdbuf]
+        var bufs_partf <- [kbuf, vbuf, qbuf, partbuf, rtlab, laybuf, kvdimbuf, nheadsbuf, kvmulbuf, hsbuf, scalebuf, qstridebuf, nchmax32buf]
+        var bufs_partg <- [kbuf, vbuf, qbuf, partbuf, rtlab, laybuf, kvdimbuf, nheadsbuf, kvmulbuf, hsbuf, scalebuf, qstridebuf, nsgsbuf]
+        var bufs_partd <- [kbuf, vbuf, qbuf, partbuf, rtlab, laybuf, kvdimbuf, nheadsbuf, kvmulbuf, hsbuf, scalebuf, qstridebuf, nsgsdbuf]
         var bufs_comb <- [partbuf, ybuf, kacbuf, rtbuf]   // production layout ka@2, rt@3; sink@20 unbound (hass=0, never read)
-        var bufs_combp <- [partbuf, ybuf, rtbuf, nchmax32buf, nheadsbuf, hsbuf]
-        var bufs_combg <- [partbuf, ybuf, rtbuf, nsgsbuf, nheadsbuf, hsbuf]
-        var bufs_combd <- [partbuf, ybuf, rtbuf, nsgsdbuf, nheadsbuf, hsbuf]
+        var bufs_combp <- [partbuf, ybuf, rtlab, nchmax32buf, nheadsbuf, hsbuf]
+        var bufs_combg <- [partbuf, ybuf, rtlab, nsgsbuf, nheadsbuf, hsbuf]
+        var bufs_combd <- [partbuf, ybuf, rtlab, nsgsdbuf, nheadsbuf, hsbuf]
         let groups_part = uint3(uint(nheads * nch * nb), 1u, 1u)
         let groups_partf = uint3(uint(nheads), uint((nch32 + 3l) / 4l), uint(nb))
         let groups_partg = uint3(uint(nheads), uint((nch64 + 3l) / 4l), uint(nb))
@@ -1088,6 +1089,7 @@ def private run_attn_b2_sidebyside(b) {
         metal_release(nsgsbuf)
         metal_release(nsgsdbuf)
         metal_release(rtbuf)
+        metal_release(rtlab)
         delete rte
         delete yref
     }

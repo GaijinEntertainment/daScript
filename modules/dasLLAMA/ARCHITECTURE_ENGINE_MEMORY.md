@@ -151,7 +151,7 @@ freed when the load, or the mint, returns.
 ### The Metal home's K/V arena and checkpoint rows hold a session's whole state on the device {#metal-kv-arena-bytes}
 
 The Metal home keeps every session's K/V in one device buffer (`arena_open`,
-`ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena`) and the host holds no copy of it. The arena is `sessions x slice`: a
+`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena`) and the host holds no copy of it. The arena is `sessions x slice`: a
 slice is the model's whole context, `context x row` bytes over every layer's K and V planes - a ringed layer's rows counted to
 its ring alone, an indexer model's raw and pooled key planes behind them - rounded up to the route step. Llama-3.2-1B under
 f16 K/V is 32,768 bytes a position (sixteen layers of 512 halves, a K and a V plane each): 128 MiB a session at a context of

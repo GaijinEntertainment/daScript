@@ -72,11 +72,9 @@ def main : int {
         var bq = metal_buffer_from(dev, uint64(long_length(qf)) * 4ul, unsafe(addr<void?>(qf[0])))
         var bl = metal_buffer_from(dev, uint64(long_length(lst)) * 4ul, unsafe(addr<void?>(lst[0])))
         var bqh = metal_buffer_from(dev, uint64(attn_gather_q_halves(int64(maxr), int64(sh.kvh), 256l)) * 2ul, null)
-        var rt <- [for (_ in range(maxr)); uint4(route_entry(0ul), route_entry(0ul), 0u, uint(COUNT))]
-        var brt = metal_buffer_from(dev, uint64(maxr) * 16ul, unsafe(addr<void?>(rt[0])))
         let plane_bytes = uint64(COUNT * sh.kv_dim) * 2ul
-        var rts <- [for (r in range(maxr)); uint4(route_entry(uint64(r) * plane_bytes), route_entry(uint64(r) * plane_bytes), 0u, uint(COUNT))]
-        var brts = metal_buffer_from(dev, uint64(maxr) * 16ul, unsafe(addr<void?>(rts[0])))
+        var brt = route_table_buffer(dev, [for (_r in range(maxr)); RouteAt(cnt = int64(COUNT))])
+        var brts = route_table_buffer(dev, [for (r in range(maxr)); RouteAt(koff = uint64(r) * plane_bytes, voff = uint64(r) * plane_bytes, cnt = int64(COUNT))])
         let part_bytes = uint64(maxr * sh.heads * 2 * 64 * 132 * 4)
         var bpart_a = metal_buffer_from(dev, part_bytes, null)
         var bpart_b = metal_buffer_from(dev, part_bytes, null)
@@ -93,7 +91,7 @@ def main : int {
             var brow = own ? brts : brt
             let gp = metal_qsa_gather_pieces(int64(BLOCKS * RATIO + RATIO - 1), 64l)
             for (ap in [4l, 8l, 16l, 64l]) {
-                var kag = SqAttnTileArgs(lay = 0u, layr = 0u, kstride = uint(sh.kv_dim), nheads = uint(sh.heads), kv_mul = uint(sh.kv_mul),
+                var kag = SqAttnTileArgs(lay = 0u, layr = 0ul, kstride = uint(sh.kv_dim), nheads = uint(sh.heads), kv_mul = uint(sh.kv_mul),
                     hs = uint(sh.hs), scale = scale, qstride = uint(sh.qstride), np = uint(gp), lw = uint(lw), ratio = uint(RATIO))
                 var kacg = SqAttnCombDArgs(nchmax = uint(gp), nheads = uint(sh.heads * 2), hs = 128u, hass = 0u, hdiv = 2u)
                 var kaa = kag
