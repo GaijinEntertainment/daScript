@@ -271,9 +271,10 @@ def tile_panics(tile : block) : bool {
 
 [test(description = "off a target with the matrix unit tile_permission answers false and every x64_amx tile verb panics")]
 def test_x64_amx_off_target(t : T?) {
-    if (jit_enabled() && get_architecture_name() == "x86_64") {
-        t |> skip(("an x86_64 JIT may carry the matrix unit; the off-target answer " +
-            "is checked on another arch or the interpreter"))
+    if (get_architecture_name() == "x86_64" && (jit_enabled() || cpu_supports("amx-tile"))) {
+        t |> skip(("an x86_64 JIT may carry the matrix unit, and LLVM AOT code does on a " +
+            "CPU that has it; the off-target answer is checked on another arch, or on a " +
+            "CPU without the unit"))
         return
     }
     t |> success(!tile_permission(), "no matrix unit: the permission request answers false")
