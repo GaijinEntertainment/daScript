@@ -307,7 +307,7 @@ def test_cuda_wg_tiles(t : T?) {
     }
 }
 
-[test(description = "The CUDA-only tier emits cp.async, ldmatrix, the scaled accumulate, the named barrier, byte_perm, clock32 and inline PTX, and the FP4 rung emits e2m1 fragments and the block-scaled mma.")]
+[test(description = "The CUDA-only tier emits cp.async, ldmatrix, the scaled accumulate, the named barrier, byte_perm, clock32 and inline PTX, the FP4 rung emits e2m1 fragments and the block-scaled mma, and the FP8 converts carry their target gate.")]
 def test_cuda_intrinsics(t : T?) {
     t |> run("the CUDA-only tier: cp.async, ldmatrix, the scaled accumulate, the named barrier, byte_perm, clock32, inline PTX") <| @(t : T?) {
         has(t, intrin_cuda, "asm volatile(\"cp.async.cg.shared.global [%0], [%1], 16;\" :: \"r\"((unsigned)__cvta_generic_to_shared(dst)), \"l\"(src) : \"memory\");", "cp.async of 16 bytes, the shared destination converted")
@@ -344,6 +344,12 @@ def test_cuda_intrinsics(t : T?) {
         has(t, intrin_fp4_cuda, "f.r[k] *= c[((k >> 2) << 1) | (k & 1)];", "the column scale's element map")
         has(t, intrin_fp4_cuda, "cvt.rn.satfinite.e2m1x2.f32 t, %1, %2; cvt.u16.u8 %0, t; \}\" : \"=h\"(d) : \"f\"(hi), \"f\"(lo)", "the e2m1 pair conversion through a byte register, the low nibble from the first argument")
         has(t, intrin_fp4_cuda, "cvt.rn.satfinite.e4m3x2.f32 %0, %1, %1;\" : \"=h\"(d) : \"f\"(p)", "the UE4M3 conversion off the low byte, no immediate operand")
+    }
+    t |> run("the FP8 converts: the hardware cvt under the target gate, the software body elsewhere") <| @(t : T?) {
+        has(t, intrin_fp8_cuda, "#if __CUDA_ARCH__ >= 900 || (__CUDA_ARCH__ >= 890 && (__CUDACC_VER_MAJOR__ > 12 || (__CUDACC_VER_MAJOR__ == 12 && __CUDACC_VER_MINOR__ >= 1)))\n#define __DAS_FP8_CVT__ 1", "the gate: sm_90, or sm_89 under NVRTC 12.1 and up")
+        has(t, intrin_fp8_cuda, "#if __DAS_FP8_CVT__\n    unsigned d; unsigned short s = (unsigned short)p; asm(\"cvt.rn.f16x2.e4m3x2 %0, %1;\"", "the pair decode's hardware cvt under the gate")
+        has(t, intrin_fp8_cuda, "#else\n    return __das_e4m3_to_f16(p & 0xffu) | (__das_e4m3_to_f16((p >> 8) & 0xffu) << 16);", "the pair decode's software body elsewhere")
+        has(t, intrin_fp8_cuda, "#else\n    return __das_f32_to_ue4m3(x);", "the UE4M3 encode's software body elsewhere")
     }
 }
 

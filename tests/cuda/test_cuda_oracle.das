@@ -1200,6 +1200,11 @@ struct IntrinParams {
     o16 : uint64
 }
 
+struct IntrinFp8Params {
+    xin : uint64
+    cvt_out : uint64
+}
+
 struct IntrinFp4Params {
     a4 : uint64
     b4 : uint64
@@ -1247,10 +1252,8 @@ def private fp4_cvt_cells(t : T?; cvt_out : array<uint>; xin : array<float>) {
     for (l in range(32)) {
         badc += cvt_out[l] == cvt_e2m1x2(xin[2 * l], xin[2 * l + 1]) ? 0 : 1
         badc += cvt_out[32 + l] == cvt_e2m1x2(xin[64 + 2 * l], xin[64 + 2 * l + 1]) ? 0 : 1
-        badc += cvt_out[int(FP4_CV_UE4M3) + l] == cvt_ue4m3(xin[int(FP4_XIN_UE4M3) + l]) ? 0 : 1
-        badc += cvt_out[int(FP4_CV_UE4M3) + 32 + l] == cvt_ue4m3(xin[int(FP4_XIN_UE4M3) + 32 + l]) ? 0 : 1
     }
-    t |> equal(badc, 0, "cvt_e2m1x2 and cvt_ue4m3 match their CPU bodies over the sweep (ties to even, saturation, the subnormals)")
+    t |> equal(badc, 0, "cvt_e2m1x2 matches its CPU body over the sweep (ties to even, saturation)")
     var badh = 0
     for (b in range(256)) {
         badh += cvt_out[int(FP4_CV_F16X2) + b] == cvt_e2m1x2_f16x2(uint(b)) ? 0 : 1
@@ -1258,9 +1261,19 @@ def private fp4_cvt_cells(t : T?; cvt_out : array<uint>; xin : array<float>) {
     t |> equal(badh, 0, "cvt_e2m1x2_f16x2 matches its CPU body at every byte value: both nibbles' halves, the signed zeros kept")
     t |> equal(cvt_e2m1x2_f16x2(0x77u), 0x46004600u, "the body's own values: nibble 7 is 6.0 as a half, in both halves")
     t |> equal(cvt_e2m1x2_f16x2(0x91u), 0xB8003800u, "... nibble 1 is 0.5 in the low half, nibble 9 is -0.5 in the high")
+    fp8_cvt_cells(t, cvt_out, int(FP4_CV_UE4M3), int(FP4_CV_E4M3), xin)
+}
+
+//! the FP8 converts' codes in `cvt_out` - 64 UE4M3 codes from `ue_at`, the 256 e4m3 pair words from `e4_at` - against their CPU bodies
+def private fp8_cvt_cells(t : T?; cvt_out : array<uint>; ue_at, e4_at : int; xin : array<float>) {
+    var badu = 0
+    for (l in range(64)) {
+        badu += cvt_out[ue_at + l] == cvt_ue4m3(xin[int(FP4_XIN_UE4M3) + l]) ? 0 : 1
+    }
+    t |> equal(badu, 0, "cvt_ue4m3 matches its CPU body over the sweep (ties to even, saturation, the subnormals, a negative or NaN input as 0)")
     var bad8 = 0
     for (b in range(256)) {
-        bad8 += cvt_out[int(FP4_CV_E4M3) + b] == cvt_e4m3x2_f16x2(uint(b) | (uint(255 - b) << 8u)) ? 0 : 1
+        bad8 += cvt_out[e4_at + b] == cvt_e4m3x2_f16x2(uint(b) | (uint(255 - b) << 8u)) ? 0 : 1
     }
     t |> equal(bad8, 0, "cvt_e4m3x2_f16x2 matches its CPU body at every code in both bytes: the subnormals, the signed zeros, 0x7FFF at both NaN codes")
     t |> equal(cvt_e4m3x2_f16x2(0xB87Eu), 0xBC005F00u, "the body's own values: 0x7E is 448.0 as a half, 0xB8 is -1.0")
@@ -1282,6 +1295,25 @@ def private fp8_frag_cells(t : T?; go : array<float>) {
         }
     }
     t |> equal(bad, 0, "the f16 product off mma_frag_set words (rows g, g + 8 and columns g, g + 8 at k 2t and 8 + 2t) is the CPU sum, element for element")
+}
+
+[test(description = "The FP8 converts compile on every card - the hardware cvt where the target has it, the software body elsewhere - and equal their CPU bodies.")]
+def test_intrin_fp8_gpu(t : T?) {
+    t |> run("the FP8 converts on this card: cvt_ue4m3 over the sweep and cvt_e4m3x2_f16x2 at every code == their CPU bodies") <| @(t : T?) {
+        with_cuda_context() $(cc : CudaContext?) {
+            return if (!gpu_text_ready(cc, "intrin_fp8"))
+            var inscope xin <- fp4_cvt_inputs()
+            var err : string
+            var p = IntrinFp8Params(xin = buf_upload(xin), cvt_out = buf_fill(320, 0.0))
+            t |> success(launch(cc, intrin_fp8_cuda, "intrin_fp8", intrin_fp8_cuda_entry, p, 32u, err, intrin_fp8_cuda_smem, 32u), "intrin_fp8 launch: {err}")
+            let cvt_out <- buf_download(p.cvt_out, 320, type<uint>)
+            fp8_cvt_cells(t, cvt_out, 0, int(FP8_CV_E4M3), xin)
+            for (q in [p.xin, p.cvt_out]) {
+                cuda_mem_free(q)
+            }
+        }
+        t |> equal(cuda_log_leaks_if_any(), 0l)
+    }
 }
 
 [test(description = "The FP4 tensor rung block-scaled e2m1 product through cp.async and ldmatrix equals the CPU sum, the same product off fragments set word by word equals it bit for bit, and its conversions equal their CPU bodies.")]
