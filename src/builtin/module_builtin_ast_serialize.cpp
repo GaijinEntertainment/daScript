@@ -1702,6 +1702,7 @@ namespace das {
             module.builtIn = wasBuiltIn;
             throw;
         }
+        if ( !already_exists ) collectFileInfo(module.cachedFileInfos);
         return *this;
     }
 
@@ -4046,6 +4047,7 @@ namespace das {
                 if ( mod ) program->usedTypedefModules.insert(mod);
             }
         }
+        if ( !writing && program->thisModule ) collectFileInfo(program->thisModule->cachedFileInfos);
         endCoder();
         // the node table is per program
         clearNodeIds();

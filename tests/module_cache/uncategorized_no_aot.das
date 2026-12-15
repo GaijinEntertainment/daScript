@@ -136,3 +136,41 @@ def test_rtti_serializer_round_trip(t : T?) {
         }
     }
 }
+
+[test(description = "A program read back from a serialized stream keeps its file infos after the deserializer is deleted", timeout = 1200)]
+def test_deserialized_program_owns_file_infos(t : T?) {
+    var inscope access <- make_file_access("")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.ignore_shared_modules = true
+            cop.version_2_syntax = true
+            let hello = path_join(get_das_root(), "examples/hello_world.das")
+            compile_file(hello, access, unsafe(addr(mg)), cop) $(ok, program, issues) {
+                if (!ok) {
+                    t |> failure("the fixture does not compile: {issues}")
+                    return
+                }
+                var bytes : array<uint8>
+                var ser = create_ast_serializer()
+                t |> success(serialize_program(ser, program), "the program serializes")
+                ast_serializer_get_data(ser) $(data) {
+                    bytes := data
+                }
+                delete_ast_serializer(ser)
+                var deser = create_ast_deserializer(bytes)
+                deserialize_program(deser, unsafe(addr(mg))) $(dok, restored, err) {
+                    delete_ast_serializer(deser)
+                    if (!dok) {
+                        t |> failure("deserialize_program: {err}")
+                        return
+                    }
+                    var files : array<string>
+                    for_each_function(get_this_module(restored), "main") $(fn) {
+                        files |> push(base_name(string(fn.at.fileInfo.name)))
+                    }
+                    t |> equal(files, ["hello_world.das"], "main still names its file")
+                }
+            }
+        }
+    }
+}
