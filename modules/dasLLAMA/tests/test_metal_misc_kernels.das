@@ -30,6 +30,7 @@ require ?das_metal _metal_kernel_common   // the MetalCell record, check_buf, th
 require ?das_metal _rows8_probe   // rows8_probe_ok: the eight-row mixer cell's layout skip
 require _attn_oracle
 require _compares   // Bar: the cells' bars
+require dasllama/dasllama_env   // nolint:STYLE030,LINT019 - set_pf_window_rows_pin, PF_WINDOW_MIN, inside the das_metal half
 require ?das_metal _mtl_toy               // the [metal_dispatch] multi-kernel fixture
 require ?das_metal dasllama/dasllama_metal_lens   // the requires= tripwire observer: captured, set, restored
 require daslib/f16_cvt              // f32_to_f16 — packing the synthetic scale planes
@@ -82,6 +83,60 @@ def private copy_row_gate(t : T?; var dev, queue; n : int) {
         }
         return if (!ran)
         check_buf(t, tag, mc.buf[bd], want, BAR_BITS, FLAT_SHAPE)
+    }
+}
+
+//! the byte copy at offsets off the 4-byte grid on both sides: `n` bytes land, the bytes around them stay the fill, and the
+//! source read one byte early (the control) misses
+def private copy_bytes_gate(t : T?; var dev, queue; n, soff, doff : int) {
+    let tag = "copy_bytes n={n} soff={soff} doff={doff}"
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let st = stamp_of(@@enc_copy_bytes)
+        var pso = mc |> keep_stamp(st, err)
+        return if (!pso_ok(t, tag, pso, err))
+        let words = (max(soff, doff) + n + 16 + 3) / 4
+        var inscope src : array<uint>
+        src |> resize(words)
+        for (i in range(words)) {
+            src[i] = (uint(i) * 2654435761u + 0x9e3779b9u) & 0x7F7F7F7Fu   //! no source byte holds the top bit every fill byte does
+        }
+        let fill = 0xA5A5A5A5u
+        var inscope want : array<uint>
+        want |> resize(words)
+        var inscope early : array<uint>
+        early |> resize(words)
+        for (i in range(words)) {
+            want[i] = fill
+            early[i] = fill
+        }
+        unsafe {
+            var sb = addr<uint8?>(src[0])
+            var wb = addr<uint8?>(want[0])
+            var eb = addr<uint8?>(early[0])
+            for (i in range(n)) {
+                wb[doff + i] = sb[soff + i]
+                eb[doff + i] = sb[soff + i - 1]
+            }
+        }
+        let bs = mc |> in_plain(src)
+        let bd = mc |> out_words(words, fill)
+        let bn = mc |> in_plain([uint(n)])
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            stamp_run(st, pso) {
+                invoke(st.enc, enc, mc.buf[bs], uint64(soff), mc.buf[bd], uint64(doff), mc.buf[bn], int64(n))
+            }
+        }
+        return if (!ran)
+        var inscope got : array<uint>
+        got |> resize(words)
+        unsafe {
+            memcpy(addr(got[0]), metal_buffer_contents(mc.buf[bd]), words * 4)
+        }
+        let bad = mismatch_exact(got, want)
+        let off_early = mismatch_exact(got, early)
+        t |> equal(bad, 0, "{tag}: the bytes landed where asked and the bytes around them kept the fill ({bad} words off, the first at {first_mismatch(got, want)})")
+        t |> success(off_early > 0, "{tag}: control - the source read one byte early is another run ({off_early} words off)")
     }
 }
 
@@ -3473,7 +3528,7 @@ def private dispatch_align_gate(t : T?; var dev, queue) {
                 want |> want_trips(["enc_kv_rows_nv4", "enc_kv_load_nv4"], "ka.nblk % 2")
             }
         }
-        //! the all-queries and pick-list stamps over a block codec's mirror: a head of 256 trips none, 128 the 256-wide six, 192 all nine
+        //! the all-queries and pick-list stamps over a block codec's region: a head of 256 trips none, 128 the 256-wide six, 192 all nine
         for (hsv in fixed_array(256u, 128u, 192u)) {
             var tk = SqAttnTileArgs(hs = hsv)
             enc_attn_all_q8_c(null, b, b, b, b, b, 0ul, tk, b, b, b, 1l, 1l, 1l)
@@ -3950,6 +4005,8 @@ def test_metal_misc_kernels(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
             with_metal_gate(t) $(var dev : MetalDevice?; var queue : MetalCommandQueue?) {
                 copy_row_gate(t, dev, queue, 1000)
+                copy_bytes_gate(t, dev, queue, 1000, 4, 8)
+                copy_bytes_gate(t, dev, queue, 1027, 3, 6)   //! both offsets and the count off the 4-byte grid: a 102-byte codec row's run
                 dn_tape_gate(t, dev, queue, false, 96, 16, 4, 3)
                 dn_tape_gate(t, dev, queue, true, 96, 16, 4, 3)
                 dn_tape_gate(t, dev, queue, true, 40, 72, 7, 2)   //! the beta rows wider than the conv rows: the grid follows the wider
@@ -4395,27 +4452,6 @@ def test_metal_region_drop_follows_its_backing(t : T?) {
     }
 }
 
-//! a model swap returns the mirror rings' slack to its floor: the next model's rings are cut at its own windows, not the
-//! outgoing model's widest, and the steps encoded over the old layout are stale
-[test(description = "A weights reload drops the mirror ring slack back to `MIRROR_RING_SLACK_MIN` and bumps the arena epoch to stale old encoded steps; a reload already at the floor leaves the epoch where it was.")]
-def test_metal_ring_slack_reload(t : T?) {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        let was = g_mirror_ring_slack
-        g_mirror_ring_slack = 4l * MIRROR_RING_SLACK_MIN
-        let epoch0 = g_arena_epoch
-        bump_weights_epoch()
-        t |> equal(g_mirror_ring_slack, MIRROR_RING_SLACK_MIN, "the reload returns the slack to its floor")
-        t |> success(g_arena_epoch > epoch0, "the reload's slack drop stales the steps encoded over the old layout")
-        let epoch1 = g_arena_epoch
-        bump_weights_epoch()
-        t |> equal(g_mirror_ring_slack, MIRROR_RING_SLACK_MIN, "a reload at the floor leaves the slack there")
-        t |> equal(g_arena_epoch, epoch1, "a reload at the floor moves no row, so no encoded step goes stale")
-        g_mirror_ring_slack = was
-    } else {
-        t |> skip("das_metal is not built on this platform; the Metal drivers are not compiled")
-    }
-}
-
 //! a four-layer shell, every other layer sliding at `window`, one 64-wide K/V head a layer
 def private layout_shell(window : int64) : Model {
     var t = Model()
@@ -4430,31 +4466,41 @@ def private layout_shell(window : int64) : Model {
     return <- t
 }
 
-//! device-free: the mirror's layout key names its layout - one field moved, the key moves
-[test(description = "`mirror_layout_key_of` is equal for two shells of one layout and moves when the sliding window, a row prefix, the layer count, the KV ring pin or the ring slack changes, returning when the slack is restored.")]
-def test_metal_mirror_layout_key(t : T?) {
+//! device-free: the region's layout key names its layout - one field moved, the key moves
+[test(description = "`kv_region_layout_key_of` is equal for two shells of one layout and moves when the sliding window, a row prefix, the layer count, the context, the KV ring pin or the prompt window changes; a ring that reaches the context lays flat.")]
+def test_metal_region_layout_key(t : T?) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let slack0 = g_mirror_ring_slack
         var a <- layout_shell(512l)
         var b <- layout_shell(512l)
         with_gpu_kv_ring(1) {
-            let ka = mirror_layout_key_of(a)
-            t |> equal(mirror_layout_key_of(b), ka, "two shells of one layout share a key (the control)")
+            let ka = kv_region_layout_key_of(a)
+            t |> equal(kv_region_layout_key_of(b), ka, "two shells of one layout share a key (the control)")
             b.config.sliding_window = 256l
-            t |> success(mirror_layout_key_of(b) != ka, "another sliding window is another key")
+            t |> success(kv_region_layout_key_of(b) != ka, "another sliding window is another key")
             b.config.sliding_window = 512l
             b.kv_row_prefix[3] = 256l
-            t |> success(mirror_layout_key_of(b) != ka, "another row prefix is another key")
+            t |> success(kv_region_layout_key_of(b) != ka, "another row prefix is another key")
             b.kv_row_prefix[3] = 192l
             b.kv_row_prefix |> push(256l)
-            t |> success(mirror_layout_key_of(b) != ka, "another layer count is another key")
+            t |> success(kv_region_layout_key_of(b) != ka, "another layer count is another key")
             set_gpu_kv_ring(0)
-            t |> success(mirror_layout_key_of(a) != ka, "the ring pin off is another key")
+            t |> success(kv_region_layout_key_of(a) != ka, "the ring pin off is another key")
             set_gpu_kv_ring(1)
-            g_mirror_ring_slack = 2l * MIRROR_RING_SLACK_MIN
-            t |> success(mirror_layout_key_of(a) != ka, "another slack is another key")
-            g_mirror_ring_slack = slack0
-            t |> equal(mirror_layout_key_of(a), ka, "the slack put back is the first key again")
+            a.config.seq_len += 64l
+            t |> success(kv_region_layout_key_of(a) != ka, "another context is another key")
+            a.config.seq_len -= 64l
+            t |> equal(kv_region_layout_key_of(a), ka, "the context put back is the first key again")
+            let pin0 = pf_window_rows_pin()
+            set_pf_window_rows_pin(2l * PF_WINDOW_MIN)
+            t |> success(kv_region_layout_key_of(a) != ka, "another prompt window - the rings' slack - is another key")
+            let seq0 = a.config.seq_len
+            a.config.seq_len = 8192l
+            t |> success(kv_region_rings(a) > 0l, "a ring of the window and the prompt window under the context rings its layers")
+            a.config.seq_len = 512l + 2l * PF_WINDOW_MIN
+            t |> equal(kv_region_rings(a), 0l, "a ring that reaches the context lays its layers flat")
+            a.config.seq_len = seq0
+            set_pf_window_rows_pin(pin0)
+            t |> equal(kv_region_layout_key_of(a), ka, "the window put back is the first key again")
         }
         delete a
         delete b

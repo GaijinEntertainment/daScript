@@ -13,7 +13,7 @@ require strings
 
 // Kernel 3 of the B=2 walkthrough: rope + KV-store. OURS is ONE fused dispatch per layer
 // (MetalRopeStoreBF16: q ropes in place in the fused QKV row, k ropes with the f16 clamp
-// straight into the mirror, v copies alongside; cos/sin PRECOMPUTED per row). The upstream
+// straight into the region, v copies alongside; cos/sin PRECOMPUTED per row). The upstream
 // reference runs FOUR dispatches (a neox rope on Q, one on K — theta via pow() per pair —
 // then an f32->f16 copy for K and for V into the cache). Same logical work, wildly different
 // dispatch/transcendental budgets; per-layer cost is launch-overhead territory, which is
@@ -116,12 +116,12 @@ def private run_rope_sidebyside(b) {   // nolint:STYLE038 — flat lab driver: b
     // bias is dummy-bound (has_bias = 0, never read); full rope (rot == head_size), adjacent pairs
     var biasbuf = metal_new_buffer(dev, uint64(qkvd * 4l))
     var kabuf = upload_kargs(dev, gk_rope_kv_args(qd, kv_dim, hs, npairs_q, npairs, false, false, hs, 0l, 0l, nb, qkvd, qkvd, half_hs, 0l))
-    //! the shared template's slots: the fused rows as the q, k and v views, the mirror K and V arenas, the bias, the cos and sin rows, the row table, the kargs
+    //! the shared template's slots: the fused rows as the q, k and v views, the region K and V arenas, the bias, the cos and sin rows, the row table, the kargs
     var psos_ours <- [pso_ours]
     var bufss_ours <- [[qkbuf, qkbuf, qkbuf, karena, varena, biasbuf, tcosbuf, tsinbuf, rtbuf, kabuf]]
     var groups_ours <- [uint3(uint((npairs + 63l) / 64l), uint(nb), 1u)]
     var threads_ours <- [64u]
-    // correctness: ours vs the adjacent-pair CPU twin (q in place + mirror rows)
+    // correctness: ours vs the adjacent-pair CPU twin (q in place + region rows)
     let ms0_ours = time_seq(queue, psos_ours, bufss_ours, groups_ours, threads_ours, 1)
     var okq = true
     var okk = true
@@ -156,8 +156,8 @@ def private run_rope_sidebyside(b) {   // nolint:STYLE038 — flat lab driver: b
         }
     }
     b |> success(okq, "ours: q ropes in place")
-    b |> success(okk, "ours: k ropes into the mirror")
-    b |> success(okv, "ours: v copies into the mirror")
+    b |> success(okk, "ours: k ropes into the region")
+    b |> success(okv, "ours: v copies into the region")
     // best-of timing
     var best_ours = 1.0e30lf
     for (_round in range(rounds)) {

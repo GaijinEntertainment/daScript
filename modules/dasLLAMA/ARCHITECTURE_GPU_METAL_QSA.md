@@ -2,26 +2,23 @@
 
 Companion to `ARCHITECTURE_GPU_PREFILL_WINDOW.md`; a section is cited by its anchor. This document carries the QSA
 indexer as the Metal home serves it (`ARCHITECTURE_ENGINE.md#qsa` states the indexer itself): its planes in a stream's
-mirror slice, the keys' moves between the slice and the session's host rows, the dispatches of a decode step's rows,
+region slice, the keys' moves between the slice and the session's host rows, the dispatches of a decode step's rows,
 and the attention over a row's pick list.
 
 ### The indexer's planes and a step's dispatches {#metal-qsa}
 
-**The Metal home serves an indexer model over an f16 mirror and over each block codec's** (`metal_qsa_on`: the indexer
-kernels built, the pick-list stamps of the session's codec built - `qsa_gather_codec_ok`; an f32 mirror has none -, the
+**The Metal home serves an indexer model over an f16 region and over each block codec's** (`metal_qsa_on`: the indexer
+kernels built, the pick-list stamps of the session's codec built - `qsa_gather_codec_ok`; an f32 region has none -, the
 projection rows in the blob as halves - `Model.qsa16blob`, the plane the Vulkan image holds - and a key of whole
 32-lanes). Elsewhere an indexer layer attends to every key, and so does every layer under the seat off (`set_metal_qsa`),
 its slices then holding no indexer planes. The indexer's own planes are halves under every K/V codec.
 
-**A stream's mirror slice holds the indexer's two planes behind its V plane** (`KVMirror.qoff`, `qpool`;
-`mirror_slice_shape`): the raw key of every position and the pooled key of every block, a slot an indexer layer,
-both half floats. They are part of the slice, so the arena's allocation, eviction, regrow and adoption carry them with
-the K/V rows. The host is the keys' source of truth as it is the rows': a step's and a window's raw keys are written
-back to the session's host rows - a flat session's own, a paged one's plane of its pool (`mirror_qsa_writeback`,
-`qsa_host_keys`) - and a slice that takes rows up from the host takes their raw keys with them and pools the blocks
-they complete on the host, the planes being host-visible memory (`mirror_upload_qsa`, `qsa_pool_halves`). Only raw keys
-are stored off the slice. A session that brings rows up with no keys of its own - pages a writer that kept none wrote -
-is refused by name: past the dense rows its attention would pick off keys no row of it wrote.
+**A stream's slice holds the indexer's two planes behind its V plane** (`KvRegion.qoff`, `qpool`;
+`kv_region_shape`): the raw key of every position and the pooled key of every block, a slot an indexer layer,
+both half floats. They are part of the slice, cut and given back with the K/V rows, and like the rows they live on the
+device alone: a step and a window write a row's raw key and pool the block it completes there (`enc_qsa_key`), and no key
+comes to the host. A page pool's key plane takes the raw keys by device copy and gives them back, the pooled keys built again
+off them (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena`).
 
 **The key and query kernels rotate by the model's rope table over every position a slice reaches**
 (`metal_qsa_rope_tab`): a block's key rotates at the block's first position, which a step's own rope rows do not hold.
@@ -36,7 +33,7 @@ stamps, `MetalQsaSelect` writing a row's pick list, `MetalQsaSelectRouted` the l
 each beside their plain one. The
 projection is a stamp of the shared router GEMV. The discrete homes' indexer templates stay theirs: the Metal kernel file cannot require the
 discrete kernel file (both define the lane reductions), those templates index a plane from its buffer's start in 32
-bits where a stream's planes sit at an offset in the mirror, and their key and query rows take no window row offset.
+bits where a stream's planes sit at an offset in the region, and their key and query rows take no window row offset.
 The score keeps its dispatch name on both homes (`qsa_score`), each with its own body, and `REVIEW.das`'s
 twin-body check (`TWIN_BODY_RULED`) names it with this section.
 
@@ -61,18 +58,18 @@ dispatch and attends to every key on every stream. The draft head's layer is an 
 draft step, its rows of a verify round and its prompt warm, which writes keys alone. Past the dense rows the layer's
 attention is the gather (`metal_qsa_enc_gather`): the queries staged as halves (`MetalSqAttnGatherQ`), then the
 all-queries template under `QSA` at a head of 128 or 256, one row a group, walking the cells of the row's pick list in
-pieces of 64 keys (`metal_qsa_gather_pieces`), its records joined as the tile form's. Over a block codec's mirror the
+pieces of 64 keys (`metal_qsa_gather_pieces`), its records joined as the tile form's. Over a block codec's region the
 stamp is that codec's (`enc_attn_gather`), which decodes a picked cell's elements at its staging
 (`ARCHITECTURE_GPU_BATCH.md#metal-attn-all`).
 
 **A window's rows past the dense rows take their picks a chunk at a time** (`PfQsaPick`, `pf_qsa_pick_acquire`): a
 chunk's rows are what a 16 MiB score plane holds at the deepest segment, 256 at most, and the gather splits a row's walk
 into eight pieces at most, the chunk's rows filling the grid. A segment's keys are written ahead of its attention
-(`pf_enc_qsa_keys`). The window attends to every key past the dense rows, said once, where the mirror does not hold
-its keys ahead of its attention in a codec the pick-list stamps read - the mirror-fed form and a panel-fed window of an
-f16 or block-codec session all do (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror`) -, the attention head is not
+(`pf_enc_qsa_keys`). The window attends to every key past the dense rows, said once, where the region does not hold
+its keys ahead of its attention in a codec the pick-list stamps read - the region-fed form and a panel-fed window of an
+f16 or block-codec session all do (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region`) -, the attention head is not
 128 or 256, or a K/V head carries more than sixteen q heads (`pf_qsa_dense_why`). A picked row of a block-codec window
-so attends its keys as the mirror stores them. A tq4 mirror's rows are rotated and the window's queries are not, so a
+so attends its keys as the region stores them. A tq4 region's rows are rotated and the window's queries are not, so a
 tq4 window rotates a chunk's queries into a scratch plane ahead of the gather (`MetalFwhtSign`) and rotates the chunk's
 sums back after the combine (`MetalFwhtUnsign` at the rows' offset).
 
@@ -122,10 +119,10 @@ flash serves the layer, its stamps built, the one-pass probe passed and a block 
 lane's four keys then span two blocks at most - and where the seat is on (`set_metal_qsa_mask`,
 `DASLLAMA_METAL_QSA_MASK`). The queries enter as halves, as the flash's dense rows' do, where the gather reads f32 queries.
 
-**The masked form reads K and V halves: the mirror's rows on a mirror-fed window, the panels' twins on a panel-fed one.** A
-block codec's window is panel-fed: its panels hold the cached rows and its own rows as the mirror stores them
-(`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror`), and the device pair's twin pass (`enc_kv_twin`) has their halves
-with the softmax scale on K, where a mirror-fed window's Q carries it. So a block codec's picked rows take the masked flash
+**The masked form reads K and V halves: the region's rows on a region-fed window, the panels' twins on a panel-fed one.** A
+block codec's window is panel-fed: its panels hold the cached rows and its own rows as the region stores them
+(`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region`), and the device pair's twin pass (`enc_kv_twin`) has their halves
+with the softmax scale on K, where a region-fed window's Q carries it. So a block codec's picked rows take the masked flash
 for the segments an f16 window's do, with no stamp of their own and no rotation under tq4, and a panel-fed segment with no
 row to mask keeps the device pair.
 

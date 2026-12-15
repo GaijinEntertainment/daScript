@@ -14,6 +14,7 @@ asymmetries a stamp family ledgers - stays in `ARCHITECTURE_GPU.md#gpu-backends`
 - **The speculation ask is the discrete homes' alone** (`set_gpu_resident_speculation`, its unsized block-drafter spelling `set_gpu_resident_block_rounds`; `ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-verify-command`): the shared resident driver sizes a trunk's verify rows and a block drafter's room by it, where Metal's verify prepares `MTP_MAX_ROWS` on every trunk (`metal_mtp_verify_rows_cap`) and has nothing to ask.
 - **`metal_tower_mel_encodes` is Metal's mel counter, a function of its own**: it rises once a mel the device mel seat served (`register_whisper_mel_gpu`), the qwen3a mel and the chat towers' chunked mel alike. Vulkan counts the same seat as the `mels` field of `vulkan_tower_stats()`, where Metal's `metal_tower_stats()` carries no mel field. The caller outside the backend is `test_log_mel_chunks_gpu` (`tests/test_audio.das`).
 - **The Zapformer's attention reads f32 K and V panels on Metal, halves on the discrete homes** (`rail_fa_kv32`): Metal's rail attention is its tower trio over f32 panels, where the discrete homes' flash tile reads K and V as halves, so the shared chain body pads K and V straight to f32 on Metal (`tower_attn_pad_kv`) and stages no halfword panel there (`ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md#zap-metal-seat`).
+- **The device-home seat is Metal's alone** (`register_device_home_seat`, `DeviceHomeSeat`): the facade's device-home verbs - park, adopt, claim, checkpoint and the pool moves - reach the whole-model driver's region table on the discrete homes (`gpu_device_kv_*_`), which has no entry for a Metal session: the Metal home cuts its sessions' regions from an arena of its own (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena`), so the same verbs reach it through the seat, its claims negative where the driver's are positive.
 - **The streaming lane mint and the trimmed lane are Vulkan-only** (`vulkan_mint_begin` / `vulkan_mint_end`): the Vulkan lane carries a device twin the GPU
   walk collects, so its mint streams the walk's entries into the save and drops the planar families the arena holds
   whole; the Metal flavor bakes device-form blobs the CPU planes convert into, with no walk to collect from and no
@@ -86,11 +87,6 @@ asymmetries a stamp family ledgers - stays in `ARCHITECTURE_GPU.md#gpu-backends`
   whole from unified memory (`ARCHITECTURE_GPU_MTP_DECODE.md`) and splits nothing. The CUDA verify writes no
   n-gram ring slot - the round's commit lands the kept rows in the ring (`crd_ring_commit`) - where Vulkan's
   commits every row and copies the ring aside for a reject.
-- **The deltanet mirror room seat is Metal-only.** `set_moe_gpu_dn_room_hook` (the engine half
-  `gpu_dn_room_`, the facade's `gpu_dn_room`) carries a scheduler's stream count to whatever
-  keeps sessions' recurrent state device-resident; `_common`'s `dn_mirror_room` is its one
-  registrant, because Metal's per-session `DnMirror` cache evicts by LRU and Vulkan's resident
-  driver homes state per region with no cache to size.
 - **Metal sits ABOVE `dasllama_common`** (typed `Model`/`Session` access, shapes unconditional);
   **Vulkan sits BELOW it** (untyped pointer/array seams - the family never requires common).
   Both tiers ENTER from the transformer umbrella (`?das_metal` requires; the single `?vulkan`
@@ -173,13 +169,12 @@ asymmetries a stamp family ledgers - stays in `ARCHITECTURE_GPU.md#gpu-backends`
   staged for its gather and its rope row built on the host at its own position - so the draft command lands its ids on the host first, one join a round
   (`ARCHITECTURE_GPU_VULKAN_MTP.md#resident-assistant-drafter`).
 - **The device KV room seat is Metal-only.** `set_gpu_kv_room_hook` has one registrant, the Metal mirror's ceiling
-  (`mirror_rows_within_ceiling`); `gpu_kv_room_rows` reads unbounded elsewhere and `device_kv_max_rows` the model's
+  (`kv_region_rows_within_ceiling`); `gpu_kv_room_rows` reads unbounded elsewhere and `device_kv_max_rows` the model's
   own context, since the Vulkan plan sizes its regions at the load (`set_gpu_ctx_max`).
-- **The mirror-fed prefill window, the panel forms' mirror feed and mirror adoption are Metal-only**
-  (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror`, the knobs `DASLLAMA_METAL_PF_MIRROR` and
-  `DASLLAMA_METAL_MIRROR_ADOPT`, the counters `metal_prefill_mirror_served`, `metal_prefill_mirror_panel_served`,
-  `metal_mirror_uploaded_rows` and `metal_mirror_adopted_rows`): the Vulkan resident driver's window chain writes its
-  K/V into the region the decode reads, so it has no mirror to feed or adopt.
+- **The window's two forms of storing its rows are Metal-only** (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region`:
+  the region-fed form and the panel form, the knob `DASLLAMA_METAL_PF_REGION`, the counters `metal_prefill_region_served`
+  and `metal_prefill_region_panel_served`): the Vulkan resident driver's window chain has the one form, which writes its K/V
+  into the region the decode reads.
 - **The NextN draft seat is the discrete homes'.** `register_mtp_draft_override("vulkan", ...)` has one registrant, the resident driver's head (`ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head`), which the Vulkan and the CUDA home fill through the tier's seats (`install_rdec_draft`, `install_rdec_verify`, `install_rdec_rollback`, `install_rdec_dn_snaps`, `install_rdec_head_warm`; the CUDA home's forms in `ARCHITECTURE_GPU.md#gpu-backends`); Metal drafts inside its round seat. Each backend's owner (`register_mtp_seat_owner`, `mtp_seats_own`) claims the round its own way: Metal's a blob model alone, so a planar one under the metal overrides runs the CPU round, Vulkan's the resident driver armed on a NextN model. The head's prompt warm is a seat on the discrete homes (`install_rdec_head_warm`: the window chain's extra layer, `ARCHITECTURE_GPU_VULKAN_MTP.md#resident-head-prompt-warm`), where Metal's prefill driver warms the slab inside its own loop; the CPU warm stands down behind either once the driver landed the logits (`prefill_override_logits_done`).
 - **Lens depth**: both lenses generate `enc_*` builders from kernel classes - Metal via
   `[metal_dispatch]`, Vulkan via `[vk_dispatch]` (per-class set layouts + push constants, and

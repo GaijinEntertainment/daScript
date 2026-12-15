@@ -445,7 +445,7 @@ def private walk_attn_asserts(t : T?; m : Model; tag, kind : string; count : arr
                               depth : int64; kdt : KVDtype) {
     let c = m.config
     let fused_shape = fused_attn_shape(c)
-    //! the mirror codec's stamps
+    //! the region codec's stamps
     let cs = (kdt == KVDtype.q8_0 ? "Q8"
         : (kdt == KVDtype.tq4 ? "Tq4" : (kdt == KVDtype.nvfp4 ? "Nv4" : (kdt == KVDtype.f32 ? "F32" : "F16"))))
     let chunked = metal_kernel_count("MetalSqAttnPartB{cs}_metal_sq_attn_part_b")
@@ -746,9 +746,6 @@ def private dff_pair(m : Model; prompts : array<array<int64>>; nsteps : int64; v
             var sa, sb : array<Session>
             sa |> reserve(nb)
             sb |> reserve(nb)
-            //! a recurrent carrier: every session keeps a live mirror
-            //! and a prefill mints one - the room comes before them
-            dn_mirror_room(2l * nb + 1l)
             for (i in range64(nb)) {
                 sa |> emplace <| make_run_state(c, KVDtype.f16, KVDtype.f16)
                 sb |> emplace <| make_run_state(c, KVDtype.f16, KVDtype.f16)
@@ -1045,7 +1042,7 @@ def private tile_pack_cell(t : T?; m : Model; tag : string; count : array<int64>
     }
 }
 
-//! The all-queries form over each block codec's mirror under the depth-2 counting walk, the form pinned on from two rows
+//! The all-queries form over each block codec's region under the depth-2 counting walk, the form pinned on from two rows
 //! at every depth: where the f16 walk's verify takes the form on this carrier and box, each codec's verify takes its own
 //! stamp and the walk still emits the plain walk's tokens; pinned off - the control - a codec's walk dispatches none
 def private all_codec_cell(t : T?; m : Model; tag : string; count : array<int64>) {
@@ -1066,7 +1063,7 @@ def private all_codec_cell(t : T?; m : Model; tag : string; count : array<int64>
                     }
                     let served = metal_kernel_count(stamp)
                     if (on) {
-                        t |> success(served > 0l, "{tag} {kdt}: the verify's rows took the all-queries form over the codec's mirror ({served} dispatches)")
+                        t |> success(served > 0l, "{tag} {kdt}: the verify's rows took the all-queries form over the codec's region ({served} dispatches)")
                     } else {
                         t |> equal(served, 0l, "{tag} {kdt} control: the form pinned off dispatches none")
                     }
@@ -1077,7 +1074,7 @@ def private all_codec_cell(t : T?; m : Model; tag : string; count : array<int64>
 }
 
 //! the Metal home's opening of a sampled stream: the prompt through
-//! the Metal prefill and one eval - the mirror-building step a round
+//! the Metal prefill and one eval - the region-building step a round
 //! needs live
 def private metal_sampled_open(m : Model; var s : Session; prompt : array<int64>) {
     metal_prefill_eval(m, s, prompt)
@@ -1116,7 +1113,7 @@ def private select_cell(t : T?; m : Model; tag : string; prompt : array<int64>) 
     }
 }
 
-//! the walk arms: counting at depth 1, 2, 4 and 8, the other mirror
+//! the walk arms: counting at depth 1, 2, 4 and 8, the other region
 //! codecs, the half-x crowns, the sampled walk, the selection
 //! landing, the packed tile
 //! the bar two device producers of one carry row hold: the verify's
@@ -1238,7 +1235,7 @@ def private carry_cell(t : T?; m : Model; tag : string; prompt : array<int64>; b
 }
 
 //! a stream whose slice lies apart from two standing streams' in the arena, wherever the free list places it
-//! (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-mirror-arena`): its window feeds the mirror and its rounds draft, the route entries
+//! (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena`): its window feeds the region and its rounds draft, the route entries
 //! naming its own slice - every round's next token is a near stream's plain step's (the control: the slice starts past the
 //! arena's first, so an entry of zero would read another slice's rows)
 def private far_slice_cell(t : T?; m : Model; tag : string; prompt : array<int64>) {   // nolint:LINT012,LINT019 - das_metal half
@@ -1250,22 +1247,22 @@ def private far_slice_cell(t : T?; m : Model; tag : string; prompt : array<int64
             var sb = make_run_state(c, KVDtype.f16, KVDtype.f16)
             metal_prefill_eval(m, sa, prompt)
             metal_prefill_eval(m, sb, prompt)
-            let fed0 = metal_prefill_mirror_served()
+            let fed0 = metal_prefill_region_served()
             var sc = make_run_state(c, KVDtype.f16, KVDtype.f16)   //! a stream of its own: its slice past both standing ones
             metal_prefill_eval(m, sc, prompt)
-            let fed = metal_prefill_mirror_served() - fed0
-            let ka = metal_mirror_slice_start_(sa.uid)
-            let kb = metal_mirror_slice_start_(sb.uid)
-            let kc = metal_mirror_slice_start_(sc.uid)
+            let fed = metal_prefill_region_served() - fed0
+            let ka = metal_kv_region_start_(sa.uid)
+            let kb = metal_kv_region_start_(sb.uid)
+            let kc = metal_kv_region_start_(sc.uid)
             t |> success(kc > 0ul && kc != ka && kc != kb && ka != kb,
                 "{tag} far slice: the third stream's slice starts past the arena's first, apart from the two standing streams' ({ka}, {kb}, {kc})")
-            let mirror0 = get_metal_prefill_mirror()
-            set_metal_prefill_mirror(false)   //! the control: a window with the mirror knob off feeds no mirror
+            let region0 = get_metal_prefill_region()
+            set_metal_prefill_region(false)   //! the control: a window with the region knob off feeds no region
             var sd = make_run_state(c, KVDtype.f16, KVDtype.f16)
-            let fed_off0 = metal_prefill_mirror_served()
+            let fed_off0 = metal_prefill_region_served()
             metal_prefill_eval(m, sd, prompt)
-            let fed_off = metal_prefill_mirror_served() - fed_off0
-            set_metal_prefill_mirror(mirror0)
+            let fed_off = metal_prefill_region_served() - fed_off0
+            set_metal_prefill_region(region0)
             delete sd
             var agree = 0
             var inscope far_toks, near_toks : array<int64>
@@ -1290,8 +1287,8 @@ def private far_slice_cell(t : T?; m : Model; tag : string; prompt : array<int64
             log_gen_texts(m, "{tag} far slice: the near stream's plain picks (CPU) against the far stream's rounds (GPU)", near_toks, far_toks)
             let drafted = sc.mtp_drafted
             t |> equal(agree, 6, "{tag} far slice: every round's next token is the near stream's plain step's")
-            t |> success(fed > 0l && drafted > 0l, "{tag} far slice: the window feeds the mirror ({fed}) and the rounds draft ({drafted})")
-            t |> success(fed_off == 0l && sa.mtp_drafted == 0l, ("{tag} far slice control: a window with the mirror knob " +
+            t |> success(fed > 0l && drafted > 0l, "{tag} far slice: the window feeds the region ({fed}) and the rounds draft ({drafted})")
+            t |> success(fed_off == 0l && sa.mtp_drafted == 0l, ("{tag} far slice control: a window with the region knob " +
                 "off feeds none ({fed_off}) and the plain stream drafts none ({sa.mtp_drafted})"))
             delete sc
             delete sa
@@ -1378,7 +1375,7 @@ def private walk_arms(t : T?; m : Model; p : MtpParityRow;
             for (kdt in [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4, KVDtype.f32]) {
                 let drafted = count_cell(t, m, "{p.tag} {kdt}", count, 2l, false, kdt)
                 t |> success(drafted > 0l && g_last_accepted > 0l, ("{p.tag} {kdt}: the verify " +
-                    "accepted drafts on the codec's mirror ({g_last_accepted} of {drafted})"))
+                    "accepted drafts on the codec's region ({g_last_accepted} of {drafted})"))
             }
             all_codec_cell(t, m, p.tag, count)
         }
@@ -1451,7 +1448,7 @@ def private parity_arms(t : T?; m : Model;
     }
 }
 
-//! The NextN rounds past an indexer's dense rows on a block codec `kdt`'s mirror, on a form loaded past the prompt: the
+//! The NextN rounds past an indexer's dense rows on a block codec `kdt`'s region, on a form loaded past the prompt: the
 //! depth-2 counting walk behind `numbers` counted numbers, speculative == plain token for token, rounds drafted and the
 //! verify's rows attending over their picks on the codec's stamp, drafts accepted
 [cold_path]
@@ -1581,20 +1578,6 @@ def private vff1_cells(t : T?; m : Model; tag : string; prompt : array<int64>; t
     }
 }
 
-//! the nine-row verify under a 64 MB idle cap, the drivers shut down
-//! first so the arena comes back sized by the rows' own demand
-def private vffc_cell(t : T?; m : Model; tag : string; prompt : array<int64>;
-                      tol : float) {   // nolint:LINT012,LINT019 - das_metal half
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        metal_decode_shutdown()
-        metal_prefill_shutdown()
-        let prev_cap = get_metal_decode_mirror_cap_mb()
-        set_metal_decode_mirror_cap_mb(64)
-        vff_cell(t, m, "{tag} ceiling 64MB", prompt, m.kquant_native ? max(tol, MM_TOL) : tol, 9l)
-        set_metal_decode_mirror_cap_mb(prev_cap)
-    }
-}
-
 //! the same-slab verify arms by row count
 def private vff_arms(t : T?; m : Model; p : MtpVerifyRow; prompt : array<int64>) {
     if (arm_on(t, "mtp-vff-{p.tag}")) {
@@ -1608,9 +1591,6 @@ def private vff_arms(t : T?; m : Model; p : MtpVerifyRow; prompt : array<int64>)
     }
     if (arm_on(t, "mtp-vff9-{p.tag}")) {
         vff9_cell(t, m, p.tag, prompt, p.tol, p.expect_decline)
-    }
-    if (arm_on(t, "mtp-vffc-{p.tag}") && empty(p.expect_decline)) {
-        vffc_cell(t, m, p.tag, prompt, p.tol)
     }
 }
 
@@ -1680,7 +1660,7 @@ def private verify_arms_on(t : T?; var m : Model; p : MtpVerifyRow) {
 
 //! the batch rail's same-slab verify arms for the row `p` on the
 //! served image `m` (`metal_form(image = true)`), cut to
-//! `METAL_MTP_CELLS_CTX`; `vffc_cell` shuts the drivers down
+//! `METAL_MTP_CELLS_CTX`
 [cold_path]
 def mtp_verify_metal(t : T?; var m : Model; form : ModelForm;
                      p : MtpVerifyRow) {   // nolint:LINT012,LINT019 - das_metal half
@@ -1731,7 +1711,7 @@ def mtp_verify_gemma4_12b_cut() : MtpVerifyRow => MtpVerifyRow(
     file = "gemma-4-12B-12L-Q4_K_M-local.gguf", tag = "g12", tol = G12_CUT_TOL, blocks = 12l)
 
 //! a same-slab verify's recurrent rows are one group walking the
-//! session's mirror (`ARCHITECTURE_GPU_MTP.md#dn-group-stages`)
+//! session's region (`ARCHITECTURE_GPU_MTP.md#dn-group-stages`)
 def mtp_verify_qwen38_27b() : MtpVerifyRow => MtpVerifyRow(
     file = "Qwen3.8-27B-Q4_K_M.gguf", tag = "q38", tol = 2.0)
 

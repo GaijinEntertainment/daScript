@@ -81,7 +81,7 @@ def load_model_on_cpu_home(path : string; mode : QuantMode = QuantMode.q8) : Mod
 }
 
 def create_session(model : Model; kv_dtype : KVDtype = KVDtype.automatic) : Session {
-    //! Create a fresh session (KV cache + scratch) sized to ``model.config.seq_len`` — one model, many independent conversations.
+    //! Create a fresh session (KV cache + scratch; a Metal-image model's K/V is a device region, ``set_gpu_resident_regions``) sized to ``model.config.seq_len``.
     //! ``kv_dtype`` picks the KV-cache codec: ``automatic`` (default: ``default_kv_dtype``), ``f16``, ``q8_0`` (32-blocks a head), ``tq4`` (a power-of-two head).
     //! A codec the model cannot serve steps down to ``q8_0``, else ``f16``, with one logged line - ``kv_codec_served`` says which.
     return <- create_session_(model, kv_dtype, kv_dtype)
@@ -972,17 +972,10 @@ def device_kv_max_rows(model : Model; kdt : KVDtype = KVDtype.automatic; vdt : K
     return device_kv_max_rows_(model, kdt, vdt)
 }
 
-def gpu_dn_room(n : int64) {
-    //! Tell the GPU driver how many sessions' recurrent state it keeps device-resident at once:
-    //! a scheduler names its stream count before the first prefill, so no stream's deltanet state
-    //! evicts under the batched step it rides. A driver with no such cache ignores it.
-    gpu_dn_room_(n)
-}
-
 def gpu_kv_fixed_room(sessions : int64; rows : int64) {
-    //! State a serving context ahead of its sessions - ``sessions`` of them, each ``rows`` of K/V - so a driver whose device
-    //! K/V grows with a session (the Metal mirror) sizes it once; rooms add up (the widest rows, every session), a negative
-    //! ``sessions`` withdraws one stated before (a scheduler's delete does), and a driver with fixed regions ignores it.
+    //! State a serving context ahead of its sessions - ``sessions`` of them, each ``rows`` of K/V - so the Metal home cuts
+    //! its K/V arena for them: a Metal session's K/V is a region of its own. Rooms add up, a negative ``sessions`` withdraws
+    //! one stated before (a scheduler's delete does), and a home whose regions are cut at the load ignores it.
     gpu_kv_fixed_room_(sessions, rows)
 }
 
@@ -1028,8 +1021,9 @@ def moe_gpu_drop_model() {
 }
 
 def set_gpu_resident_regions(n : int64) {
-    //! Ask the whole-model GPU driver for ``n`` K/V regions on the models loaded next, so ``n``
-    //! sessions keep their K/V on the device at once - a server's stream count. One by default.
+    //! Ask the GPU home for ``n`` K/V regions, so ``n`` sessions keep their K/V on the device at once - a server's stream
+    //! count. One by default. A discrete home cuts them at the next load; the Metal home at the first session's first step
+    //! while no session holds one. A session past the count takes the least recently used session's region, whose rows go with it.
     set_gpu_resident_regions_(n)
 }
 
@@ -1122,49 +1116,49 @@ def gpu_device_sessions() : int64 {
 def gpu_resident_mtp_device_home(model : Model) : bool {
     //! Whether ``model``'s self-speculation (MTP/NextN) serves device-home sessions: the draft head, its verify
     //! and a rejected round's rollback all run on the device, so a speculating scheduler may keep its streams'
-    //! caches there. False keeps a speculating slot's sessions host-cached.
-    return gpu_resident_mtp_device_home_(model)
+    //! caches there. False keeps a speculating slot's sessions host-cached. The Metal home runs its round on the device.
+    return model.metal_blob || gpu_resident_mtp_device_home_(model)
 }
 
 def gpu_device_prefill_continues(model : Model) : bool {
     //! A device-home session of ``model`` prefills from a position past zero - a prompt in chunks,
     //! a turn over the turns before it. True for every model the driver serves: a recurrent hyper-connection
     //! model's n-gram ring rides its checkpoints and snapshots, so its continuation reads the history too.
-    return gpu_device_prefill_continues_(model)
+    return model.metal_blob || gpu_device_prefill_continues_(model)
 }
 
 def gpu_device_prefill_segments(model : Model) : bool {
     //! A device-home scheduler's tick hands ``model``'s prefilling streams to one segmented window
     //! (``eval_segments``): the armed driver has the form and the model's chain holds several
     //! sessions a window. False where the driver would run each stream's chunk as its own window.
-    return gpu_device_prefill_segments_(model)
+    return model.metal_blob ? active_prefill_serves_segments() : gpu_device_prefill_segments_(model)
 }
 
 def gpu_device_kv_park(var session : Session) : int64 {
     //! A FINISHED device-home session lets go of its K/V region and answers the claim its rows stay
     //! under (0 = none) - call it before every such session's ``delete``. Keep the claim and
     //! ``gpu_device_kv_adopt`` hands the rows to a later session: a prefix cache with no copy.
-    return gpu_device_kv_park_(session)
+    return session.kv_pinned ? device_home_park(session) : gpu_device_kv_park_(session)
 }
 
 def gpu_device_kv_adopt(var session : Session; claim : int64; npos : int64) : bool {
     //! Hand the first ``npos`` rows a kept ``claim`` holds to the fresh device-home ``session``, whose
     //! ``n_past`` becomes ``npos``. False when the rows are gone (another session took the region).
-    return gpu_device_kv_adopt_(session, claim, npos)
+    return claim < 0l ? device_home_adopt(session, claim, npos) : gpu_device_kv_adopt_(session, claim, npos)
 }
 
 def gpu_device_kv_parked_pos(claim : int64) : int64 {
     //! The position a kept ``claim``'s recurrent state stands at - the one row count
     //! ``gpu_device_kv_adopt`` may take on a recurrent model; 0 where the claim is gone or the
     //! model keeps no recurrent state.
-    return gpu_device_kv_parked_pos_(claim)
+    return claim < 0l ? device_home_parked_pos(claim) : gpu_device_kv_parked_pos_(claim)
 }
 
 def gpu_device_kv_checkpoint(session : Session) : bool {
     //! Keep a device-home recurrent ``session``'s state at its position beside its rows, so a later
     //! request that opens with exactly those tokens adopts it from the parked claim. False where the
     //! model keeps no recurrent state or the driver no checkpoints.
-    return gpu_device_kv_checkpoint_(session)
+    return session.kv_pinned ? device_home_checkpoint(session) : gpu_device_kv_checkpoint_(session)
 }
 
 def gpu_device_kv_checkpoint_rows() : int64 {
@@ -1175,6 +1169,7 @@ def gpu_device_kv_checkpoint_rows() : int64 {
 
 def gpu_device_kv_checkpoints(claim : int64) : array<int64> {
     //! The positions a parked ``claim``'s checkpoints hold its recurrent state at (empty where it is dead).
+    return <- device_home_checkpoints(claim) if (claim < 0l)
     return <- gpu_device_kv_checkpoints_(claim)
 }
 
@@ -1182,12 +1177,12 @@ def gpu_device_kv_export(model : Model; claim : int64; var host : Session; lo : 
     //! Copy the rows ``[lo, hi)`` the region of a live or parked ``claim`` holds down into the paged ``host``
     //! session's pages (grown to ``hi``), so a prefix cache keeps them past the region. False where the claim is
     //! gone, holds fewer rows, or the pool is not the driver's codec.
-    return gpu_device_kv_export_(model, claim, host, lo, hi)
+    return claim < 0l ? device_home_pool_down(model, claim, host, lo, hi) : gpu_device_kv_export_(model, claim, host, lo, hi)
 }
 
 def gpu_device_kv_claim(session : Session) : int64 {
     //! The claim a live device-home ``session`` holds its region under (0 = none).
-    return gpu_device_kv_claim_(session)
+    return session.kv_pinned ? device_home_claim(session) : gpu_device_kv_claim_(session)
 }
 
 def gpu_device_kv_victim_claims(n : int) : array<int64> {
@@ -1196,10 +1191,25 @@ def gpu_device_kv_victim_claims(n : int) : array<int64> {
     return <- gpu_device_kv_victim_claims_(n)
 }
 
+def gpu_device_kv_victim_claims(model : Model; n : int) : array<int64> {
+    //! The claims whose regions the next ``n`` fresh device-home sessions bind - the least recently used regions
+    //! no live session holds - and so lose, on the home that serves ``model``'s device-home sessions.
+    return <- device_home_victims(n) if (model.metal_blob)
+    return <- gpu_device_kv_victim_claims_(n)
+}
+
+def create_pool_carrier(model : Model; var pool : KVPool) : Session {
+    //! A paged session over ``pool`` that holds no K/V of its own: the page table a prefix cache's rows are moved
+    //! through - ``gpu_device_kv_export`` writes its pages, ``gpu_device_kv_import`` reads them. Call
+    //! ``release_kv_pages`` before ``delete``.
+    return <- create_pool_carrier_(model, pool)
+}
+
 def gpu_device_kv_parked_snapshot(claim : int64; at : int64; like : Session; var into : DnSnapshot) : DnSnapshot {
     //! The recurrent state a parked ``claim`` keeps at position ``at`` (where its state stands, or a checkpoint),
     //! copied off the device into ``into`` (moved in; ``prefix_take_spare`` hands one whose arrays keep their room)
     //! shaped as ``like``; ``pos`` -1 where none stands at ``at``.
+    return <- device_home_parked_snapshot(claim, at, like, into) if (claim < 0l)
     return <- gpu_device_kv_parked_snapshot_(claim, at, like, into)
 }
 
@@ -1213,7 +1223,7 @@ def gpu_device_kv_import(model : Model; var session : Session; var host : Sessio
     //! Bring the first ``npos`` rows of the paged ``host`` session up into a region for the fresh device-home
     //! ``session``, whose ``n_past`` becomes ``npos``; a recurrent state goes in the session's host arrays first.
     //! False where no region is free or the pool is not the driver's codec.
-    return gpu_device_kv_import_(model, session, host, npos)
+    return session.kv_pinned ? device_home_pool_up(model, session, host, npos) : gpu_device_kv_import_(model, session, host, npos)
 }
 
 def gpu_device_kv_pool_armed() : bool {
@@ -1233,6 +1243,7 @@ def gpu_device_kv_snapshot(var session : Session; at : int64; var into : DnSnaps
     //! The recurrent state a live device-home ``session`` held at ``at`` (where it stands, or a kept checkpoint) copied
     //! off its region into ``into`` (moved in), the region left as it stands - a session the driver does not hold
     //! flushes as ``dn_snapshot_take`` does; ``pos`` -1 where no state stands at ``at``.
+    return <- device_home_snapshot(session, at, into) if (session.kv_pinned)
     return <- gpu_device_kv_snapshot_(session, at, into)
 }
 

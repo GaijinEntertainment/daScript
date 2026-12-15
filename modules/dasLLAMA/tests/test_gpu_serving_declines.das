@@ -3016,6 +3016,7 @@ def test_resident_speculation_plan(t : T?) {
         let mb = 1_048_576l
         let need = RdecDrafterNeed(fixed = 500l * mb, ring_base = 40l * mb, ring_pos = 2048l)
         set_gpu_resident_regions_(2l)
+        t |> equal(gpu_kv_regions_asked(), 2l, "the regions asked of the resident driver are the regions asked of the home that keeps its own")
         set_rdec_spec_plan(RdecSpec.drafter, need)
         t |> equal(rdec_drafter_bytes(1000l), 500l * mb + 2l * (40l * mb + 1000l * 2048l), "the planes and rows once, a ring a region at the context")
         t |> equal(rdec_drafter_pos_bytes(), 2l * 2048l, "a position adds its ring's bytes a region")
@@ -3029,6 +3030,7 @@ def test_resident_speculation_plan(t : T?) {
         set_gpu_resident_block_rounds_(false)
         t |> equal(rdec_spec_plan(), RdecSpec.unsaid, "... and off puts back no ask")
         set_gpu_resident_regions_(regions0)
+        t |> equal(gpu_kv_regions_asked(), regions0, "... and the ask put back is put back there")
         set_rdec_spec_plan(spec0, need0)
     }
 }

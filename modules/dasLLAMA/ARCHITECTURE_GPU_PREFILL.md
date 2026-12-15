@@ -6,7 +6,7 @@ dual-store, the last-layer FFN tail, the hidden-only window and the hyper-connec
 
 - `ARCHITECTURE_GPU_PREFILL_GEMM.md` - the GEMM form ladder, the short window's split-K form, the dev-W panel knee map, the GEMV tail peel and the dense-KQ tensor mul_mm scaffold.
 - `ARCHITECTURE_GPU_PREFILL_MOE.md` - the routed block: the MoE bucket rail, its tensor-twin scaffold, the split-format expert twins, the K-quant twins' pick, the short window's gathered route and the gemma-4 MoE tail as one step (`#metal-g4-moe-step`).
-- `ARCHITECTURE_GPU_PREFILL_WINDOW.md` - the device attention pair, the mirror-fed window, the segmented window, the recurrent scan and hot-load addressing.
+- `ARCHITECTURE_GPU_PREFILL_WINDOW.md` - the device attention pair, the region-fed window, the segmented window, the recurrent scan and hot-load addressing.
 
 ### The prefill attention slab {#prefill-attn-slab}
 
@@ -121,12 +121,12 @@ carrier whose `dim` or hidden width is off 256 keeps the full panel) - whatever 
 
 A forward whose caller passes `skip_logits` and whose session sets `keep_hidden` is read through its hidden plane
 alone - the embedding forwards (`embed_forward`, the batch's `embed_window`) are the ones that set both. The Metal
-window then runs no classifier and converts no K/V row into a decode mirror: its stage line reads `logits=none
+window then runs no classifier and converts no K/V row into a decode region: its stage line reads `logits=none
 kv=panels`, and it marks the session's logits done so no CPU final step follows. Neither half alone names it:
-`skip_logits` alone is an image quantum's inner slice, whose session decodes next and wants its mirror, and
+`skip_logits` alone is an image quantum's inner slice, whose session decodes next and wants its region, and
 `keep_hidden` alone is a probe that reads the plane and the logits both. The host K/V store still runs, since the
-session is left filled; a decode that follows anyway uploads the rows to its mirror at its first step, so the
-mirror's absence costs time, never correctness. The override receives the flag through `prefill_logits_skipped`.
+session is left filled; a decode that follows anyway uploads the rows to its region at its first step, so the
+region's absence costs time, never correctness. The override receives the flag through `prefill_logits_skipped`.
 On the M5 Max it takes an embedding query from 3.71 to 3.39 ms (`harness/embed_query_probe.das`).
 
 ### The hyper-connection window {#prefill-hc-window}

@@ -67,7 +67,7 @@ def test_slot_served(t : T?) {
     }
 }
 
-[test(description = "the reason a slot's streams cannot all live on the card names the term that failed: the driver, a media projector, self-speculation, fewer regions than streams; none when every term holds")]
+[test(description = "the reason a slot's streams cannot all live on the card names the term that failed: the driver, a media projector, self-speculation, fewer regions than streams; none when every term holds, and none on a Metal slot")]
 def test_slot_device_kv_why(t : T?) {
     t |> run("each failed term is its own reason, and every term holding is none") @(t : T?) {
         var s <- gpu_slot("gpu:resident")
@@ -86,6 +86,13 @@ def test_slot_device_kv_why(t : T?) {
         s.gpu_regions = 2l
         let short = slot_device_kv_why(s)
         t |> success(find(short, "4 streams") >= 0 && find(short, "2 regions") >= 0, "fewer regions than streams names both counts: {short}")
+        s.backend_effective = "cpu"
+        s.audio_armed = true
+        s.sched.mtp = true
+        s.model.metal_blob = true
+        t |> equal(slot_device_kv_why(s), "", "a Metal slot's streams hold a region each whatever the tier reads, a media projector and self-speculation with them")
+        s.model.metal_blob = false
+        t |> success(!empty(slot_device_kv_why(s)), "control: the same slot off the Metal image is refused")
         drop(s)
     }
 }

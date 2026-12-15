@@ -142,8 +142,8 @@ Each companion's sections are anchored by topic; a citation spells `<doc>.md#<an
   (`ARCHITECTURE_GPU_PREFILL_MOE.md#metal-g4-moe-step`).
 - `ARCHITECTURE_GPU_PREFILL_WINDOW.md` - the Metal prefill driver's device attention pair (the
   K/V twins, the device-direct QK and AV with the tail stamp of a head off the 64 lattice, the row
-  softmax written in place), the mirror-fed window and mirror adoption
-  (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror`), the segmented window over several
+  softmax written in place), the region-fed window and mirror adoption
+  (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region`), the segmented window over several
   sessions' chunks (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-segments`), the recurrent scan over
   half rows, and how a kernel's hot loads are addressed; `ARCHITECTURE_GPU_METAL_QSA.md` - the QSA indexer on the Metal home.
 - `ARCHITECTURE_GPU_SHARED_ATTN.md` - the attention bodies both discrete homes (Vulkan and CUDA) stamp: the token

@@ -316,7 +316,7 @@ def verify_batch_groups(t : Model; var ws : BatchWorkspace; var sessions : array
             g_verify_sessions[row] = sessions[g]
             ws.positions[row] = pos[g] + i
             ws.rope_positions[row] = pos[g] + i + s.rope_pos_delta
-            if (s.kv_pool == null) {
+            if (s.kv_pool == null && !empty(s.key_cache)) {
                 unsafe {
                     ws.kbase[row] = addr(s.key_cache[0])
                     ws.vbase[row] = addr(s.value_cache[0])
@@ -407,7 +407,7 @@ def eval_batch_(t : Model; var ws : BatchWorkspace; var sessions : array<Session
         kv_ensure(*sp, sp.n_past + 1l)
         ws.positions[i] = sp.n_past
         ws.rope_positions[i] = sp.n_past + sp.rope_pos_delta   // post-image mrope streams rope ahead of their KV index
-        if (s0.kv_pool == null && !sp.device_kv) {
+        if (s0.kv_pool == null && !empty(sp.key_cache)) {
             unsafe {
                 ws.kbase[i] = addr(sp.key_cache[0])
                 ws.vbase[i] = addr(sp.value_cache[0])

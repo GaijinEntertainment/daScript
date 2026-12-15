@@ -265,7 +265,7 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--ctx``
      -
      - *model*
-     - Context length in tokens, served whole: the whole-model GPU driver holds it for every stream or the load fails, and the load log names the room. Default: the model's trained ``context_length``, shortened to what the card holds (the log says by how much and why). A Metal model served from its image alone (no host weights) is cut to the rows its device KV mirror holds (``DASLLAMA_METAL_KV_MIRROR_MB``), with a warning --- a boot load and a live ``/v1/models/load`` alike.
+     - Context length in tokens, served whole: the whole-model GPU driver holds it for every stream or the load fails, and the load log names the room. Default: the model's trained ``context_length``, shortened to what the card holds (the log says by how much and why). A Metal model served from its image alone (no host weights) is cut to the rows of K/V the device's largest buffer holds, with a warning --- a boot load and a live ``/v1/models/load`` alike.
    * - ``--max-tokens``
      -
      - ``16384``

@@ -3,7 +3,7 @@
 Companion to `ARCHITECTURE_GPU.md`; a section is cited by its anchor. This document
 carries the Metal seats of the common speculative round, the box knob that sets the depth a round drafts, the
 draft chain and the verify that commits it, and the recurrent layer's stages over groups of rows
-with the mirror pool they read; the assistant drafter on both homes is `ARCHITECTURE_GPU_MTP_ASSISTANT.md`,
+with the region pool they read; the assistant drafter on both homes is `ARCHITECTURE_GPU_MTP_ASSISTANT.md`,
 and a sampled stream's three acceptances, the drafter distribution a rejection-sampling round records
 and the chain cut are `ARCHITECTURE_GPU_MTP_ACCEPT.md`; the DFlash2 round's host seams are `ARCHITECTURE_GPU_MTP_ROUND.md`, its attention's key tiles `ARCHITECTURE_GPU_SHARED_DRAFTER.md`.
 `ARCHITECTURE_GPU_MTP_DECODE.md` beside it carries the decode driver's layer encoder, the row-buffer pad a
@@ -18,13 +18,13 @@ sections build on, the assistant-drafter driver's role row included, stays in
 
 **The speculative round is the common one on every home (`mtp_spec_round_k`), and the Metal decode driver fills its
 seats.** The round drafts its k tokens through the draft seat (`metal_mtp_draft_seat`: the single-row draft forward,
-`metal_mtp_draft_forward`, the mirror held at the round's base), verifies them as k+1 same-slab rows through the verify
+`metal_mtp_draft_forward`, the region held at the round's base), verifies them as k+1 same-slab rows through the verify
 seat (`metal_mtp_verify_seat`: one group over the session's slab, `encode_verify_step`), walks and commits on the host as
 every home does, and rejects through the rollback seat (`metal_mtp_rollback_seat`, `#mtp-dn-shadow-replay`, `ARCHITECTURE_GPU_MTP_ROUND.md#mtp-dn-fold`). The cold seat
 (`metal_mtp_cold_why`) names why a round steps plain before any seat is reached - the verify's shape gate, the recurrent
-mirror's position, the slab's rows - since a blob model has no CPU rails for a declined seat to fall to. The
+region's position, the slab's rows - since a blob model has no CPU rails for a declined seat to fall to. The
 verify seat lands every row's pick (`mtp_picks`, the device argmax), post-norm hidden (`mtp_hrows`) and logits - none under
-the round's pick ask - the last row's as the session's, leaves the mirror's watermark at the round's full depth and parks its step for the rollback seat; the plain
+the round's pick ask - the last row's as the session's, leaves the region's watermark at the round's full depth and parks its step for the rollback seat; the plain
 step, the next seat and the reload prep release a parked step. The gemma assistant drafter's round is one command buffer
 at every depth: the verify encodes every speculating stream's k steps itself, as a serial pass at the
 head of its first command buffer (`set_batch_same_slab_chain`, the two passes ordered by the
@@ -42,7 +42,7 @@ arena reservation (`batch_rows_prepare`) counts that session's slice once, not o
 session's slice is a 16384-row cap, and k+1 of it would pass the arena ceiling a single one fits.
 The continuation window's seam - the draft head's row `start_pos - 1`, written ahead of the window
 by the Metal seam seat (`metal_mtp_seam_row`, the draft forward with no logits) - prepares the
-session's mirror to the seam first: a new session's mirror is adopted or built by that prepare,
+session's region to the seam first: a new session's region is adopted or built by that prepare,
 an attached one stands at its whole pages, and the rows to the seam come up from the cache as a
 step's would. A seam the seat declines on a blob model stays stale and dents the window's first
 draft (`mtp_seam_declines` counts them).
@@ -75,7 +75,7 @@ takes `a` = the length of the leading run where a row's argmax equals the draft 
 round commits rows 0..a: row a's logits become `s.logits` (the token sampled next), row a's
 post-final-norm hidden becomes `s.mtp_h` (the next round's carry, and the assistant drafter's h
 input), `s.mtp_h_pos1` moves to `pos + a + 1`, and `n_past` advances by `a + 1`. The rollback seat cuts
-the mirror's watermark to `pos + a + 1` with the recurrent state; a dense model's reject reaches no rollback
+the slot's watermark to `pos + a + 1` with the recurrent state; a dense model's reject reaches no rollback
 seat and leaves the watermark at the round's full depth. The rows above the committed one are the rejected
 drafts' - garbage the next round rewrites - and `n_past` is what the next step reads. The walk ends on a draft among
 the caller's stop ids (`Session.spec_stops`, the scheduler's stream stop list, `mtp_accept_cut_at_stop`): the finishing
@@ -147,7 +147,7 @@ base.** The chain fills the verify batch: `vbatch[0]` is the committed token, `v
 `d_i` decoded from `(d_{i-1}, the draft head's own h)`, and `d_1` alone comes from `(tok, the
 trunk's stashed h)` - which the round saves in `s.mtp_xb_save` before the first draft, because the
 chain overwrites `s.mtp_h`. Each step runs `metal_mtp_draft_forward` at `pos + i` against the trunk
-mirror (the draft seat passes the round's base, `s.n_past`, as `wm_pos`), and it is gated on that base, not on `pos + i`: the trunk
+region (the draft seat passes the round's base, `s.n_past`, as `wm_pos`), and it is gated on that base, not on `pos + i`: the trunk
 watermark only has to cover the base, since a draft at `pos + i` reads exactly the slab rows its own
 chain wrote above it, while the slab capacity must still cover the row being written. Gating on the
 drafted position refuses every round past the first draft.
@@ -194,17 +194,17 @@ head's block opens on a wide residual of its own; the head mixer's own weights
 
 **Recurrent layers under a verify never touch their live state, so a partial accept costs one replay instead of a re-forward - where the verify's kept rows do not fold (`ARCHITECTURE_GPU_MTP_ROUND.md#mtp-dn-fold`): the joint verify, an n-gram trunk's, the fold's lever off, a step the fused rows step does not serve (`dn_fold_serves`).** When
 `r.dn_split` is set, every deltanet store of the verify - the conv-history store and the scan's final state - lands in the
-DnMirror's alias (shadow) region (`dn_state_alt` / `dn_conv_alt`, the kernels' `split = 1`), and the live region keeps the
+DnSlot's alias (shadow) region (`dn_state_alt` / `dn_conv_alt`, the kernels' `split = 1`), and the live region keeps the
 pre-verify state. The same pass tapes each recurrent layer's scan inputs into `btape` as `[cv rows | qkv rows | beta rows | alpha
-rows]`, `tape_slot` bytes per taped layer. The verify seat flips the shadow live at `pos + k + 1` as it lands (`dn_mirror_flip`) and
+rows]`, `tape_slot` bytes per taped layer. The verify seat flips the shadow live at `pos + k + 1` as it lands (`dn_slot_flip`) and
 parks the step; when the walk accepted a < k, the rollback seat's `encode_dn_replay` re-runs the history and scan kernels over rows
 0..a of the tape, reading the pre-verify state in the region the flip left behind and writing the live region again - the same
 kernels over the same inputs, so the boundary state is bit for bit what the verify produced for that prefix - and moves the live
-position to `pos + a + 1` (`dn_mirror_set_pos`); how the replay binds the tape and queues is
+position to `pos + a + 1` (`dn_slot_set_pos`); how the replay binds the tape and queues is
 `ARCHITECTURE_GPU_MTP_DECODE.md#mtp-replay-form`. An n-gram model's conv ring is
 copied whole before the verify's rows commit into it and put back whole by the rollback seat, which commits rows 0..a again and
 re-advances the host window (`mtp_ple_window_restore`, `mtp_ple_window_commit`). A verify whose dispatch failed mid-scan leaves the
-mirror neither live nor re-derivable, so the seat drops the mirror and declines the round.
+region neither live nor re-derivable, so the seat drops the region and declines the round.
 
 ### The batch driver's same-slab mode {#batch-same-slab}
 
@@ -213,14 +213,14 @@ stream, no layer kind batched across streams - and the scheduler's census counts
 no batched step (the server arms speculation single-stream).
 
 **In same-slab mode the batch rows are groups of ONE session's consecutive positions, so each
-group's mirror is prepared once and each group lands on its session.** `verify_batch_groups` fills
+group's region is prepared once and each group lands on its session.** `verify_batch_groups` fills
 the workspace with each group's session handle at its `pos .. pos+nr-1` (`verify_batch_step` is the
 one group), names the groups (`set_batch_same_groups`) and arms `set_batch_same_slab(true)`; the
-Metal batch driver then calls `mirror_prepare` only for a group's first row, at its base position,
+Metal batch driver then calls `kv_region_prepare_row` only for a group's first row, at its base position,
 its demand at the group's last, and the group's rows share that slab - the rows above the base are
 exactly what this step writes, so row i attends the rows below it that the same step produced. A
-hybrid's recurrent rows are one group over the session's one mirror, walked row after row in place
-(`ARCHITECTURE_GPU_MTP.md#dn-group-stages`); every row commits, so the mirror lands at the last row's
+hybrid's recurrent rows are one group over the session's one slot, walked row after row in place
+(`ARCHITECTURE_GPU_MTP.md#dn-group-stages`); every row commits, so the region lands at the last row's
 position plus one. The landing side follows: the zero-copy per-session logits scatter stands down,
 and `land_sameslab_rows` copies each group's logits into its session's `s.mtp_logits_b` (its row 0
 also into `s.mtp_logits`, which only a NextN-headed session has sized) and its post-final-norm
@@ -250,7 +250,7 @@ encode, so the round keeps the serial encoder and pays no hazard-tracker work pe
 ### The recurrent stages run over groups of rows {#dn-group-stages}
 
 **A recurrent layer's conv, history advance, q/k L2, scan and gate are one dispatch each, whatever the
-rows - a verify's groups aside, whose conv, scan and gate are one.** A group is one session's rows against its mirror: the single row is one group of one row, the
+rows - a verify's groups aside, whose conv, scan and gate are one.** A group is one session's rows against its region: the single row is one group of one row, the
 batch step a group a row (a row a session), the same-slab step and the verify seat's rows a
 group of its k+1 rows, the prefill window a group a segment. The rows sit back to back in the planes,
 and a small table names each group's first row, its row count, its live and shadow state and
@@ -273,25 +273,26 @@ layer of a step. F32-on-disk beta and alpha planes (the 35B) run as one router G
 concatenated, each row's [beta; alpha] landing in one plane the scan reads at a doubled row stride
 (`DnArgs.bstr`, `goff`); a tagged pair keeps a site and a plane each.
 
-### The recurrent mirrors are slots of one pool {#dn-mirror-pool}
+### The recurrent slots are slots of one pool {#dn-slot-pool}
 
-**Every session's `DnMirror` is a slot of one device buffer, so one dispatch binds every group's
+**Every session's `DnSlot` is a slot of one device buffer, so one dispatch binds every group's
 state.** A slot holds three regions and the n-gram ring: the live region, and the next one a step that
 must leave the live state whole writes - a verify's shadow, the greedy chain's step - with a third for the
-chained step behind it (`DN_REGIONS`, `dn_region_next`). The pool grows by doubling to the mirror cap
-(`dn_mirror_room`) once every step that may still write a slot has landed or retired (`mirror_quiesce`, which an
-eviction and a host write into a slot run too), copying the slots it held, and a slot size that changes
-(another model) drops every mirror. **A region's state planes hold the element the load keeps** (`dn_state_half`, read once a load at the model's first recurrent step): halves where `ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels`' rule keeps them - the `_st16` stamps of `MetalDnStepT` and `MetalDnScanT` are then the ones bound (`dn_pool_state_half`), and the group table's state bases count state elements - while the history, the n-gram ring and the capture arena stay floats under either. The host's f32 state narrows on its way into a region and widens on its way out (`dn_mirror_copy`), a stash keeps the region's own bytes, a pool whose element changes drops every mirror as a slot size does, and a fold's rows walk on from the state as it stored it, so a verify with a fold reads what one without reads.
-The cap is an LRU over the slots: the least recent mirror evicts into a host stash of its live
-region and ring at the position it expects, and that session's next prepare at that position
-rebuilds the slot from the stash (`dn_mirror_restores` counts them) - the state is forward-only and
-a blob-only load has no CPU chain to rebuild it, so an eviction keeps it. The stash has no cap: an entry
-leaves with its rebuild or with its session, whose `delete` - the facade's and the scheduler's stream release alike -
-runs `SessionOwner`'s finalizer, which tells every `register_session_release_listener` subscriber the uid is gone, and
-the Metal driver drops that uid's mirror and stash (`dn_mirror_released`). So every entry is a live session's and no
-live session's state is ever dropped, however many sessions step in turn; a session never deleted keeps its entry. A
-snapshot of an evicted session reads the stash into the host arrays.
-A weights reload (`register_reload_prep`, `dn_pool_drop_idle`) frees the pool only when no mirror
-and no stash is left in it: every model load bumps the epoch, a second model's included, so a live
+chained step behind it (`DN_REGIONS`, `dn_region_next`). **The pool is cut a slot a K/V region asked**
+(`metal_kv_sessions_asked`, `ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena`), made anew only while no state is
+held (`dn_pool_open`) and grown by a device copy for the sessions stated after (`dn_pool_grow`); a slot size that changes
+(another model) drops every state, and panics naming the cause where a live device-home session holds one. **A region's state planes hold the element the load keeps** (`dn_state_half`, read once a load at the model's first recurrent step): halves where `ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels`' rule keeps them - the `_st16` stamps of `MetalDnStepT` and `MetalDnScanT` are then the ones bound (`dn_pool_state_half`), and the group table's state bases count state elements - while the history, the n-gram ring and the capture arena stay floats under either. The host's f32 state narrows on its way into a region and widens on its way out (`dn_slot_copy`), a stash keeps the region's own bytes, a pool whose element changes drops every mirror as a slot size does, and a fold's rows walk on from the state as it stored it, so a verify with a fold reads what one without reads.
+**A slot follows the K/V region's rule.** A session takes a free slot at its first recurrent step; with every slot held it
+takes the least recently prepared one that no command in hand and no live device-home session holds (`lru_takable`, the rule a K/V region changes hands by), and the state it held is gone: that session starts again from position 0, or its next
+step declines `dn_state`. No copy of a state is kept on the host. A session's `delete` - the facade's and the scheduler's stream release alike - runs `SessionOwner`'s finalizer, which tells every `register_session_release_listener` subscriber
+the uid is gone, and the Metal driver drops that uid's slot (`dn_slot_released`). A command over several sessions stamps
+each one's slot first (`kv_region_joint_hold`), so none takes another's.
+**A parked claim keeps its state beside its rows.** A park moves the session's slot under its claim (`dn_slot_park`), and
+an adopt hands it to the fresh session where the state stands at the adopted row count: where it was parked, or at a checkpoint row. A slot keeps `RDEC_DN_SNAPS` checkpoint rows, each the live region and the n-gram ring at one position, in
+a second buffer made at the first checkpoint; `DeviceHomeSeat.checkpoint` saves the live state into the least recently
+touched row and an adopt at a checkpoint loads the row into region 0, both as device copies (`dn_ckpt_copy`, `MetalCopyBytes` through `register_device_copy`). A state that steps back - a new history from position 0, an
+adopt under the parked position - drops the checkpoint rows past it (`dn_ckpt_keep`).
+A weights reload (`register_reload_prep`) gives back every parked state (`parked_drop_all`) and frees the pool
+only when no live state is left in it (`dn_pool_drop_idle`): every model load bumps the epoch, a second model's included, so a live
 session's entries stay and leave with the session, and a new session's uid, never reused, can
 adopt no entry an earlier model wrote.

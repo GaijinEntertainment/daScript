@@ -147,3 +147,17 @@ experts. The draft head's fused float stack adds a run entry an expert for each 
 table one a row shard. The meta's own buffer holds what it synthesizes: the 1 + w gains, the stacks' `.scale` vectors, the
 deltanet's smalls and the joined head projection in the checkpoint's dtype. All of it lives for the load alone - the meta is
 freed when the load, or the mint, returns.
+
+### The Metal home's K/V arena and checkpoint rows hold a session's whole state on the device {#metal-kv-arena-bytes}
+
+The Metal home keeps every session's K/V in one device buffer (`arena_open`,
+`ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena`) and the host holds no copy of it. The arena is `sessions x slice`: a
+slice is the model's whole context, `context x row` bytes over every layer's K and V planes - a ringed layer's rows counted to
+its ring alone, an indexer model's raw and pooled key planes behind them - rounded up to the route step. Llama-3.2-1B under
+f16 K/V is 32,768 bytes a position (sixteen layers of 512 halves, a K and a V plane each): 128 MiB a session at a context of
+4096, 512 MiB for four sessions, 1 GiB for four at 8192. An arena that grows under held slices (`arena_grow`), and a state pool
+that grows under held states (`dn_pool_grow`), hold the old and the new buffer until the copy ran. A recurrent model's device checkpoints (`dn_ckpt_copy`, the buffer
+made at the first checkpoint) take `sessions x RDEC_DN_SNAPS x (state + n-gram ring)` bytes beside the state pool
+(`ARCHITECTURE_GPU_MTP.md#dn-slot-pool`): four rows a session, each one whole recurrent state. A recurrent layer of rank 48
+and state 128 holds 786,432 state elements, 1.5 MiB of halves; thirty such layers make a 45 MiB row, so the rows are 180 MiB
+for one session and 720 MiB for four.

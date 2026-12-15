@@ -9,6 +9,7 @@ require dasllama/dasllama_kv_dtype   // KVDtype
 require dasllama/dasllama_kqformat   // KqFmt, kq_dense_b32: the plane census
 require daslib/fio   // base_name
 require math   // min
+require dasllama/dasllama_gpu_tier   // gpu_kv_regions_ask: the K/V regions a Metal-image model's cells hold
 
 //! one form of `with_cpu_and_gpu_model`: where the model loads and the knobs its load applies. `kv` is the K/V codec the form's
 //! sessions take - the device mirror's as it armed, on a CPU form the codec of the device forms it answers
@@ -205,12 +206,27 @@ def asking(f : ModelForm; kv : KVDtype) : ModelForm {
     return g
 }
 
-//! `m`'s sessions' context cut to at most `cap` for `body`, put back after it: a CPU form's cell that runs on a shorter context
-//! than the block's
+let METAL_CELL_REGIONS = 16l   //! the K/V regions a Metal-image model's cells are given, a region a live session: sixteen f16 sessions step in turn, or eight f32 ones
+let private METAL_CELL_ARENA = 2l * 1024l * 1024l * 1024l   //! ... while the arena they cut stays under this: its whole length is real memory once bound
+
+//! the K/V regions asked for the cells of Metal-image model `m` at its context in force (`METAL_CELL_REGIONS`, fewer where
+//! a session's whole context is large)
+def metal_cell_regions(m : Model) : int64 {
+    let region_bytes = 2l * kv_row_bytes(KVDtype.f16, kv_row_total(m)) * max(m.config.seq_len, 1l)
+    return clamp(METAL_CELL_ARENA / region_bytes, 1l, METAL_CELL_REGIONS)
+}
+
+//! `m`'s sessions' context cut to at most `cap` for `body`, put back after it: a cell that runs on a shorter context than the
+//! block's; on a Metal-image model the K/V regions asked follow the cut (`metal_cell_regions`)
 def with_ctx_cut(var m : Model; cap : int64; body : block<void>) {
     let seq = m.config.seq_len
+    let regions = gpu_kv_regions_asked()
     m.config.seq_len = min(seq, cap)
+    if (m.metal_blob) {
+        gpu_kv_regions_ask(metal_cell_regions(m))
+    }
     invoke(body)
+    gpu_kv_regions_ask(regions)
     m.config.seq_len = seq
 }
 

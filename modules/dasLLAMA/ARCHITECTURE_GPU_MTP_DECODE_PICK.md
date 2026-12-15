@@ -34,11 +34,11 @@ rows at `emb_q8_off` (`MetalEmbedQ8`), the table's K-quant plane in its own form
 `MetalRowGather` under the embed scale, the plane wrapped zero-copy through `plane_of`). The same gather opens every unchained
 single-row step, off the token `forward()` pokes, and the MTP round's depth-1 chain takes every table
 (`ARCHITECTURE_GPU_MTP.md#mtp-nextn-chain`). A recurrent model chains on its mirror's three regions: a chained step reads the
-region the step in flight writes and writes the next, so a miss lands the region it read live again (`dn_mirror_land`) and
+region the step in flight writes and writes the next, so a miss lands the region it read live again (`dn_slot_land`) and
 the rerun steps from the state the chain never touched. An n-gram model whose heads the host gathers has its step encoded
 ahead and held, never chained (`StepRes.png`): its heads are the host's hash gather, poked with the token like the embed row, and the held step writes
 its one ring slot on the confirmed token alone, so the ring needs no second copy. The held step binds the session's ring
-at the mirror's base (`dn_mirror_ple_off`) exactly as the slow path does: every step a session takes, held or slow,
+at the mirror's base (`dn_slot_ple_off`) exactly as the slow path does: every step a session takes, held or slow,
 reads the conv taps the previous step wrote. Where the heads gather on the device the step chains (below).
 
 **The step wait spins on the GPU end time, then blocks.** `finish_step` polls the command

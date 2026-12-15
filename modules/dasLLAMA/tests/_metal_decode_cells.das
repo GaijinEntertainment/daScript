@@ -170,7 +170,7 @@ def private paged_greedy(m : Model; prompt : array<int64>; page_rows : int64;
 }
 
 //! decode, rewind to 0 (the ASR session reuse), a SHORTER different
-//! prompt, decode again: stale mirror rows past the rewind would
+//! prompt, decode again: stale region rows past the rewind would
 //! poison the tokens
 def private rewind_greedy(m : Model; prompt, prompt2 : array<int64>; n : int) : array<int64> {
     var got : array<int64>
@@ -188,7 +188,7 @@ def private rewind_greedy(m : Model; prompt, prompt2 : array<int64>; n : int) : 
 }
 
 //! paged sessions' prompts in alternating page-sized chunks
-//! (multi-run mirror gathers), then batched greedy steps
+//! (multi-run region gathers), then batched greedy steps
 def private paged_batch_greedy(m : Model; prompts : array<array<int64>>; page_rows : int64;
                                nsteps : int) : array<array<int64>> {
     let c = m.config
@@ -275,8 +275,10 @@ def private run_kind(m : Model; r : DecodeRun) : array<array<int64>> {
 def private run_streams(var m : Model; r : DecodeRun) : array<array<int64>> {
     var got : array<array<int64>>
     with_ctx_cut(m, r.ctx) {
-        with_metal_rails(home_rails(m)) {
-            got <- run_kind(m, r) // nolint:PERF030 - fresh; the block runs once
+        with_kv_regions(max(long_length(r.prompts), 2l)) {   // a region a live session: a paged run holds two
+            with_metal_rails(home_rails(m)) {
+                got <- run_kind(m, r) // nolint:PERF030 - fresh; the block runs once
+            }
         }
     }
     return <- got
@@ -346,8 +348,10 @@ def private rows_match(a, b : array<array<int64>>; rows : int) : bool {
 }
 
 //! one session's stored K/V row `pos`: every layer's K row, then its
-//! V row, in the session's codecs
-def private kv_row_of(s : Session; c : Config; pos : int64) : array<uint8> {
+//! V row, in the session's codecs - off the session's device region on
+//! a Metal-image model, off its host cache elsewhere
+def private kv_row_of(m : Model; s : Session; pos : int64) : array<uint8> {
+    let c = m.config
     var row : array<uint8>
     for (l in range64(c.n_layers)) {
         let kv_dim = layer_kv_dim(c, l)
@@ -356,9 +360,19 @@ def private kv_row_of(s : Session; c : Config; pos : int64) : array<uint8> {
         let at = long_length(row)
         row |> resize(at + rk + rv)
         unsafe {
-            memcpy(addr(row[at]), addr(s.key_cache[kv_base_k(s, l, c.seq_len) + pos * rk]), rk)
-            let bv = kv_base_v(s, l, c.seq_len) + pos * rv
-            memcpy(addr(row[at + rk]), addr(s.value_cache[bv]), rv)
+            var kp, vp : uint8 const?
+            if (m.metal_blob) {
+                static_if (typeinfo builtin_module_exists(das_metal)) {
+                    let dev = metal_kv_row_(m, s, l, pos)
+                    kp = dev.k
+                    vp = dev.v
+                }
+            } else {
+                kp = addr(s.key_cache[kv_base_k(s, l, c.seq_len) + pos * rk])
+                vp = addr(s.value_cache[kv_base_v(s, l, c.seq_len) + pos * rv])
+            }
+            memcpy(addr(row[at]), kp, rk)
+            memcpy(addr(row[at + rk]), vp, rv)
         }
     }
     return <- row
@@ -406,7 +420,7 @@ def private gate_step(m : Model; var ss : array<Session>; ids : array<int64>;
     side.kv |> reserve(length(ss))
     for (s in ss) {
         side.logits |> push_clone(s.logits)
-        side.kv |> emplace <| kv_row_of(s, m.config, s.n_past - 1l)
+        side.kv |> emplace <| kv_row_of(m, s, s.n_past - 1l)
     }
     return <- side
 }
@@ -435,6 +449,9 @@ def private gate_metal(t : T?; var m : Model; var kept : DecodeKept; tag : strin
                     }
                 }
                 g.gpu <- gate_step(m, g.ss, ids, batched)
+                for (sk in g.ss) {   // the CPU replay steps the kept sessions off their host caches
+                    metal_rows_to_host(m, sk, sk.n_past - 1l)
+                }
                 delete ids
             }
         }
@@ -626,7 +643,7 @@ def private batch_b1_arms(var m : Model; var kept : DecodeKept;
 }
 
 //! arms B2 (B=6, the M-pad-32 GEMM path) and B3 (interleaved one-row
-//! steps: batch <-> single mirror consistency)
+//! steps: batch <-> single region consistency)
 def private batch_b2_b3_arms(t : T?; var m : Model; var kept : DecodeKept;
                              prompts3, prompts6 : array<array<int64>>) {
     served_batch_leg(t, m, kept, "cpu6", ("B=6: batched greedy streams match the CPU control " +
@@ -638,7 +655,7 @@ def private batch_b2_b3_arms(t : T?; var m : Model; var kept : DecodeKept;
 }
 
 //! arm B4: one-step logits + stored-K/V-row tolerance, both paths x
-//! every mirror codec (tq4 at its quant-step-scale envelopes)
+//! every region codec (tq4 at its quant-step-scale envelopes)
 def private batch_b4_arm(t : T?; var m : Model; var kept : DecodeKept) {
     batch_gate(t, m, kept, 3, KVDtype.f16, 0.5, 0.25, "B=3 f16", BATCH_CTX)
     batch_gate(t, m, kept, 6, KVDtype.f16, 0.5, 0.25, "B=6 f16", BATCH_CTX)
@@ -763,8 +780,8 @@ def private main_arm13(t : T?; var m : Model; var kept : DecodeKept;
     }
 }
 
-//! arms 4 (paged: interleaved page tables, multi-run mirror gathers)
-//! and 5 (rewind: an n_past = 0 reuse re-mirrors from scratch)
+//! arms 4 (paged: interleaved page tables, multi-run region gathers)
+//! and 5 (rewind: an n_past = 0 reuse rewrites its region from scratch)
 def private main_paged_rewind(t : T?; var m : Model; var kept : DecodeKept;
                               prompt, prompt2 : array<int64>) {
     if (arm_on(t, "arm4-paged")) {
@@ -786,12 +803,10 @@ def private main_paged_rewind(t : T?; var m : Model; var kept : DecodeKept;
     }
 }
 
-//! arm 6: session churn under a 1 MiB LRU cap - the retired
-//! sessions' mirrors evict
+//! arm 6: session churn - a session holds a K/V region while it
+//! lives and its delete gives the region back
 def private main_arm6(t : T?; var m : Model; prompt2 : array<int64>) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let prev_cap = get_metal_decode_mirror_cap_mb()
-        set_metal_decode_mirror_cap_mb(1)
         with_metal_rails(home_rails(m)) {
             with_dasllama_jobque() {
                 for (_i in range(3)) {
@@ -799,17 +814,26 @@ def private main_arm6(t : T?; var m : Model; prompt2 : array<int64>) {
                     eval_(m, s, prompt2)
                     var ids <- greedy_eval_steps(m, s, 4)
                     delete ids
+                    let uid = s.uid
+                    t |> success(metal_kv_holds_(uid), "the live session holds a region")
                     delete s
+                    t |> success(!metal_kv_holds_(uid), "a deleted session's region went back")
                 }
             }
         }
-        t |> equal(metal_decode_mirror_stats().mirrors, 1l)
-        set_metal_decode_mirror_cap_mb(prev_cap)
+        var held <- create_session(m, KVDtype.f16)
+        t |> success(empty(held.key_cache) && empty(held.value_cache), "a Metal-image model's session holds no host K/V cache")
+        delete held
+        var pool <- create_kv_pool_(m.config, 64l, KVDtype.f16, KVDtype.f16)
+        var paged <- create_session_(m, pool)
+        t |> success(paged.kv_pool == null && empty(paged.block_table), "and the paged constructor takes no page for it")
+        delete paged
+        delete pool
     }
 }
 
-//! the two streams arms 6b and 6c run: the second prompt, then the
-//! first, six batched steps
+//! the two streams arm 6b runs: the second prompt, then the first,
+//! six batched steps
 def private two_streams(prompt, prompt2 : array<int64>) : DecodeRun {
     var two : array<array<int64>>
     two |> push_clone(prompt2)
@@ -817,29 +841,16 @@ def private two_streams(prompt, prompt2 : array<int64>) : DecodeRun {
     return <- run_of(DecodeRunKind.batch, two, 6, MAIN_CTX)
 }
 
-//! arm 6b: the idle cap bounds no live step - two streams past a
-//! 1 MiB cap many times over still take the batched GPU step
+//! arm 6b: two live streams hold a region each and take the batched
+//! GPU step
 def private main_arm6b(t : T?; var m : Model; var kept : DecodeKept;
                        r : DecodeRun) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let prev_cap = get_metal_decode_mirror_cap_mb()
-        set_metal_decode_mirror_cap_mb(1)
-        var row_bytes = 0l
-        for (l in range64(m.config.n_layers)) {
-            if (layer_kv_source(m.config, l) == l) {
-                row_bytes += 2l * kv_row_bytes(KVDtype.f16, layer_kv_dim(m.config, l))
-            }
-        }
-        let demand = row_bytes * (long_length(r.prompts[0]) + long_length(r.prompts[1]) + 12l)
-        t |> success(demand > 8l * 1048576l, ("the two streams' K/V ({demand} bytes) passes the " +
-            "1 MiB " +
-            "cap many times over"))
         let bst0 = metal_batch_decode_stats()
         var gpu_two <- run_streams(m, r)
         let bst1 = metal_batch_decode_stats()
-        t |> success(bst1.steps - bst0.steps >= 6l, ("the batched steps served on the GPU under " +
-            "a 1 MiB " +
-            "idle cap ({bst1.steps - bst0.steps} of 6)"))
+        t |> success(bst1.steps - bst0.steps >= 6l, ("the batched steps served on the GPU " +
+            "({bst1.steps - bst0.steps} of 6)"))
         t |> equal(bst1.declines - bst0.declines, 0l, "and none declined")
         let i = push_check(kept, "cpu-two", "both streams match the CPU control", r, gpu_two,
             "arm6b", 2)
@@ -849,47 +860,48 @@ def private main_arm6b(t : T?; var m : Model; var kept : DecodeKept;
                 ("with the device up the room is the model's own context: the device's largest " +
                 "buffer holds far more rows"))
         }
-        set_metal_decode_mirror_cap_mb(prev_cap)
     }
 }
 
-//! arm 6c: a batched step whose mirror demand passes the device's
-//! largest buffer (the probe seam at 1 MiB) declines by name, once,
-//! its rows stepping one at a time on the device; again after the
-//! mirrors' reset
-def private main_arm6c(t : T?; var m : Model; var kept : DecodeKept;
-                       r : DecodeRun) {
+//! arm 6c: with one region asked a second session takes the first
+//! one's region - the first one's next step panics by name, its rows
+//! gone, and the second steps on
+def private main_arm6c(t : T?; var m : Model; prompt2 : array<int64>) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let prev_probe = get_metal_mirror_device_max_probe_()
-        set_metal_mirror_device_max_probe_(1ul << 20ul)
-        t |> success(!metal_mirror_refusal_said(), "nothing refused yet")
-        let bst0 = metal_batch_decode_stats()
-        var gpu_two <- run_streams(m, r)
-        let bst1 = metal_batch_decode_stats()
-        t |> success(metal_mirror_refusal_said(), "the device-bound refusal was said")
-        t |> success(bst1.declines - bst0.declines >= 1l, ("the batched step declined under a 1 " +
-            "MiB " +
-            "device bound ({bst1.declines - bst0.declines} declines)"))
-        push_check(kept, "cpu-two",
-            "the streams still match the CPU control off the declined step", r,
-            gpu_two, "arm6c", 1)
-        metal_decode_shutdown()
+        metal_decode_shutdown()   // every region of the cells before goes with the arena: the next one is cut for the one asked
         metal_prefill_shutdown()
-        t |> success(!metal_mirror_refusal_said(),
-            "the mirrors' reset clears the refusal, so the next model says its own")
-        set_metal_mirror_device_max_probe_(prev_probe)
-        var gpu_again <- run_streams(m, r)
-        let said = metal_mirror_refusal_said()
-        let i = push_check(kept, "cpu-two", ("with the device's own bound back the step serves " +
-            "and " +
-            "nothing is refused"), r, gpu_again)
-        kept.checks[i].rows = 1
-        kept.checks[i].metal_bad = said
+        with_ctx_cut(m, MAIN_CTX) {
+            with_kv_regions(1l) {
+                with_metal_rails(home_rails(m)) {
+                    with_dasllama_jobque() {
+                        var a = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
+                        var b = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
+                        eval_(m, a, prompt2)
+                        eval_(m, b, prompt2)
+                        t |> success(metal_kv_holds_(b.uid) && !metal_kv_holds_(a.uid), "the one region asked went to the second session")
+                        var one <- [prompt2[0]]
+                        var refused = false
+                        try {
+                            eval_(m, a, one)
+                        } recover {
+                            refused = true
+                        }
+                        t |> success(refused, "the session whose region was taken panics at its next step")
+                        var ids <- greedy_eval_steps(m, b, 4)
+                        t |> equal(length(ids), 4, "the session that took the region steps on")
+                        delete one
+                        delete ids
+                        delete b
+                        delete a
+                    }
+                }
+            }
+        }
     }
 }
 
-//! arms 7 (q8_0 mirror: rope+quantize store, block-dequant attention)
-//! and 7b (tq4 mirror: FWHT store, nibble attention, envelopes at
+//! arms 7 (q8_0 region: rope+quantize store, block-dequant attention)
+//! and 7b (tq4 region: FWHT store, nibble attention, envelopes at
 //! ~2x the q8_0 arm's)
 def private main_codec_arms(t : T?; var m : Model; var kept : DecodeKept; prompt : array<int64>) {
     if (arm_on(t, "arm7-q8kv")) {
@@ -934,7 +946,7 @@ def private fused_census(t : T?; m : Model; fused, chunked, what : string) {
 }
 
 //! arm 11 (1B part): ~2030 prompt tokens + 40 steps across depth
-//! 2048, f16 and q8_0 mirrors, the fused attention under ATTN_D on,
+//! 2048, f16 and q8_0 regions, the fused attention under ATTN_D on,
 //! the chunked pair under off (the control)
 def private main_deep_1b(t : T?; var m : Model;
                          var kept : DecodeKept) {
@@ -1113,12 +1125,11 @@ def private main_late_arms_l1b(t : T?; var m : Model; var kept : DecodeKept;
         if (arm_on(t, "arm6-churn")) {
             main_arm6(t, m, prompt2)
         }
-        let two <- two_streams(prompt, prompt2)
-        if (arm_on(t, "arm6b-capfit")) {
-            main_arm6b(t, m, kept, two)
+        if (arm_on(t, "arm6b-regions")) {
+            main_arm6b(t, m, kept, two_streams(prompt, prompt2))
         }
-        if (arm_on(t, "arm6c-capfit-refuse")) {
-            main_arm6c(t, m, kept, two)
+        if (arm_on(t, "arm6c-region-taken")) {
+            main_arm6c(t, m, prompt2)
         }
         main_codec_arms(t, m, kept, prompt)
         if (arm_on(t, "arm12-dim")) {
@@ -1473,7 +1484,7 @@ def private partd_batch_arm(t : T?; var m : Model; var kept : DecodeKept) {
 }
 
 //! arm 11 (3B part): partD's 16-simdgroup slice loop past depth 2048,
-//! the context's mirror (~470 MB) growing the fresh 256 MB arena
+//! the context's region (~470 MB) growing the fresh 256 MB arena
 def private partd_deep_arm(t : T?; var m : Model; var kept : DecodeKept) {
     with_ctx_cut(m, DEEP3_CTX) {
         var inscope deep_p3 <- deep_prompt(t, m, "deep partD prompt reaches 2030 tokens")

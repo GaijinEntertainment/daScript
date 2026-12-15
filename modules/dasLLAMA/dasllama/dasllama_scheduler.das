@@ -177,6 +177,9 @@ def private any_stream_in(sch : Scheduler; state : StreamState) : bool {
     return false
 }
 
+//! the least a device-home stream of `m` prefills a call: the Metal home's chunk, else the armed driver's prompt window
+def private device_chunk_floor(m : Model) : int64 => m.metal_blob ? METAL_IDLE_CHUNK_TOKENS : gpu_device_prefill_window()
+
 //! on a host-cached stream `chunk_tokens` while a stream decodes between two calls (`prefill_decode_steps` above 0) and at least `idle_chunk_tokens` where none does; on a device-home stream at least the device's window, and the whole head at once for a model whose device prefill cannot continue past zero (a recurrent hyper-connection model)
 def private prefill_chunk(m : Model; sch : Scheduler; head_end : int64) : int64 {
     let stalls = !prefills_first(sch) && any_stream_in(sch, StreamState.decoding)
@@ -184,7 +187,7 @@ def private prefill_chunk(m : Model; sch : Scheduler; head_end : int64) : int64 
     if (!sch.device_kv) {
         return chunk
     }
-    return gpu_device_prefill_continues(m) ? max(chunk, gpu_device_prefill_window()) : head_end   // a chunk under the device's window is one submit per chunk for no bounded-stall gain
+    return gpu_device_prefill_continues(m) ? max(chunk, device_chunk_floor(m)) : head_end   // a chunk under the device's window is one submit per chunk for no bounded-stall gain
 }
 
 let DEFAULT_CHUNK_TOKENS = 512l   //! one prefill window: a window's cost is mostly fixed, so a smaller chunk runs a prompt at a fraction of the window's rate
@@ -242,6 +245,7 @@ struct Scheduler {
     // paged serving (page_rows > 0 at create): sessions page KV out of the pool, and finished
     // streams donate their pages to the prefix cache so repeat prefixes skip their prefill
     paged : bool
+    pooled : bool                           //! a Metal-image model's scheduler asked for pages: `pool` and `prefix` stand behind its device-home streams' regions alone
     turn_close : int = TURN_CLOSE_BY_KIND   //! a finished turn's close: `turn_closes` reads it
     pool : KVPool
     prefix : PrefixCache
@@ -358,15 +362,16 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
     sch.turn_close = turn_close
     sch.mtp_calls_only = mtp_calls_only
     sch.prefill_decode_steps = max(prefill_decode_steps, 0l)
-    gpu_dn_room(sch.max_streams)   //! every stream's recurrent state device-resident at once, before the first prefill
-    if (kv_fixed) {   //! a server's stated context: every stream's device K/V sized once at it
+    if (kv_fixed || model.metal_blob) {   //! the streams' device K/V stated ahead of them: a Metal-image model's streams hold a region each
         gpu_kv_fixed_room(sch.max_streams, model.config.seq_len)
         sch.kv_room = KvFixedRoom(sessions = sch.max_streams, rows = model.config.seq_len)
     }
     if (page_rows > 0l) {
-        sch.paged = true
+        sch.paged = !model.metal_blob   //! a Metal-image model's streams take no page: their K/V is a device region each
+        sch.pooled = model.metal_blob
         sch.pool <- create_kv_pool(model, page_rows, kv_dtype)
-        kv_pool_reserve(sch.pool, sch.max_streams * (model.config.seq_len + page_rows) + prefix_groups * page_rows)
+        let stream_rows = sch.paged ? sch.max_streams * (model.config.seq_len + page_rows) : model.config.seq_len + page_rows   //! the pooled form holds the carrier's one context beside the cache's pages
+        kv_pool_reserve(sch.pool, stream_rows + prefix_groups * page_rows)
         sch.prefix <- create_prefix_cache(prefix_groups, prefix_states, prefix_state_bytes)
     }
     return <- sch
@@ -378,7 +383,7 @@ def set_device_kv(var sch : Scheduler; on : bool) : bool {
     if (sch.device_kv != on && empty(sch.streams)) {
         sch.device_kv = on
         to_log(LOG_INFO, "dasLLAMA scheduler: streams admitted from here on are {on ? "device-home (their K/V lives only on the GPU)" : "host-cached"} (set_device_kv)\n")
-        if (on && sch.paged) {
+        if (on && (sch.paged || sch.pooled)) {
             let pool_words = (gpu_device_kv_pool_armed()
                 ? "keeps their openings in host RAM too (DASLLAMA_DEVICE_POOL=0 turns it off)"
                 : "is off (DASLLAMA_DEVICE_POOL=0): the regions' claims alone hold openings")
@@ -433,12 +438,17 @@ def splice_to_span(var req : PendingReq) {
     req.media_grid = int2(0)
 }
 
+//! a media request under device mode: the Metal home's window serves a span, the whole-model driver's device-home session none
+def private device_media_check(model : Model; sch : Scheduler; id : int64) {
+    if (sch.device_kv && !model.metal_blob) {
+        panic("dasllama_scheduler: a media request in device mode (stream {id}) - the whole-model driver's device-home session serves no media span; the wiring keeps `set_device_kv` off for a model that takes media")
+    }
+}
+
 //! a request's inline spans: in prompt order, over position ids, each with rows of the model's width or none
 def private check_spans(model : Model; sch : Scheduler; req : PendingReq) {
     return if (empty(req.spans))
-    if (sch.device_kv) {
-        panic("dasllama_scheduler: a media request in device mode (stream {req.id}) - a device-home session serves no media span; the wiring keeps `set_device_kv` off for a model that takes media")
-    }
+    device_media_check(model, sch, req.id)
     var floor = 0l
     for (sp in req.spans) {
         if (sp.n <= 0l || sp.at < floor || sp.at + sp.n > long_length(req.prompt)) {
@@ -466,8 +476,8 @@ def submit(model : Model; var sch : Scheduler; var req : PendingReq) : bool {
     if (req.n_media < 0l) {
         panic("dasllama_scheduler: negative n_media {req.n_media} (stream {req.id})")
     }
-    if (req.n_media > 0l && sch.device_kv) {
-        panic("dasllama_scheduler: a media request in device mode (stream {req.id}) - a device-home session serves no media span; the wiring keeps `set_device_kv` off for a model that takes media")
+    if (req.n_media > 0l) {
+        device_media_check(model, sch, req.id)
     }
     if (req.n_media > 0l) {
         if (req.media_at < 0l || req.media_at > np) {
@@ -854,7 +864,7 @@ def private device_session_in_spare(m : Model; var sch : Scheduler) : Session {
     var kept <- spare_buffers_take(sch)
     let t_make = ref_time_ticks()
     let held = kept.bytes
-    var s <- create_device_session(m, gpu_device_session_dtype(), kept)
+    var s <- create_device_session(m, m.metal_blob ? sch.kv_dtype : gpu_device_session_dtype(), kept)   //! the Metal home serves the scheduler's codec, the driver its armed one
     if (g_env_gpu.gpu_prof) {
         to_log(LOG_INFO, "device session made in {get_time_usec(t_make) / 1000} ms inside {held >> 20l} MB of a reaped session's buffers\n")
     }
@@ -881,7 +891,7 @@ def private reap_finished(m : Model; var sch : Scheduler) {
             let t_reap = ref_time_ticks()
             let reaped_id = sch.streams[i].id
             var close_us = 0l
-            if (sch.streams[i].session.device_kv) {
+            if (sch.device_kv) {
                 let t_park = prof_ticks()
                 park_stream(m, sch, sch.streams[i])
                 prof_add("sched_park", t_park)
@@ -893,7 +903,7 @@ def private reap_finished(m : Model; var sch : Scheduler) {
                 release_kv_pages(sch.streams[i].session)
             }
             let pages_us = int64(get_time_usec(t_reap))
-            if (sch.streams[i].session.device_kv && long_length(sch.spare_buffers) < sch.max_streams) {
+            if (sch.device_kv && long_length(sch.spare_buffers) < sch.max_streams) {
                 var kept <- session_strip_buffers(sch.streams[i].session)
                 sch.spare_buffers |> emplace(kept)
             }
@@ -909,7 +919,8 @@ def private reap_finished(m : Model; var sch : Scheduler) {
 
 //! why the scheduler cannot save or restore a context now; "" where it can
 def private context_file_why(m : Model; sch : Scheduler) : string {
-    return "the scheduler keeps no prefix cache: paged serving is off" if (!sch.paged)
+    return "the scheduler keeps no prefix cache: paged serving is off" if (!sch.paged && !sch.pooled)
+    return "the scheduler's streams keep their rows in their own device regions and it is not in device mode: no prefix cache holds a row" if (sch.pooled && !sch.device_kv)
     return "a request is in flight ({length(sch.streams)} active, {length(sch.queue)} queued)" if (!empty(sch.streams) || !empty(sch.queue))
     if (sch.device_kv && !device_pool_on(m, sch, sch.pool_host)) {
         return "the streams are device-home and keep no host pool (DASLLAMA_DEVICE_POOL=0, or a scheduler whose streams cannot use one): their rows live on the GPU alone"
@@ -980,7 +991,12 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
             st.session <- device_session_in_spare(m, sch)
             let hit = device_attach(m, sch, st.session, st.prompt)
             prof_add("sched_device_attach", t_attach)
-            let matched = hit.n
+            var matched = hit.n
+            if (cuts_a_span(st.spans, matched)) {   //! a span evals whole: a hit that ends inside one is no hit, and the session starts at its region's first row
+                matched = 0l
+                st.session.n_past = 0l
+            }
+            adopt_spans(st, matched)
             device_checkpoints_plan(st, sch.queue[0], matched)
             st.n_prefilled = matched
             st.n_cached = matched
@@ -1258,11 +1274,12 @@ def take_within_stops(stops : int64[4]; lo, take, rows : int64) : int64 {
 }
 
 //! `take` rows of a recurrent stream's next window, cut where it would hold more checkpoint stops than a region keeps rows: the
-//! window ends at the stop past that count, which the window's end files
+//! window ends at the stop past that count, which the window's end files. A region a home keeps for itself (`kv_pinned`)
+//! takes no stop inside a window: its window ends at the first one
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefix-recurrent-checkpoints")]
 def private take_within_rows(st : Stream; take : int64) : int64 {
     return take if (empty(st.session.dn_state_prefix))
-    return take_within_stops(ckpt_stops(st), st.n_prefilled, take, gpu_device_kv_checkpoint_rows())
+    return take_within_stops(ckpt_stops(st), st.n_prefilled, take, st.session.kv_pinned ? 0l : gpu_device_kv_checkpoint_rows())
 }
 
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefix-recurrent-checkpoints")]
@@ -1294,7 +1311,7 @@ def private file_captures(m : Model; var sch : Scheduler; i : int64) {
 def private file_checkpoint(m : Model; var sch : Scheduler; i, at, cap : int64) {
     var st & = unsafe(sch.streams[i])
     let site = cap >= 0l ? "inside the window" : "at the window's end"
-    if (st.session.device_kv) {
+    if (sch.device_kv) {
         let kept = cap >= 0l || gpu_device_kv_checkpoint(st.session)
         if (kept && device_pool_on(m, sch, st.session)) {   //! the host pool's copy waits for the park: nothing crosses the bus before the first token
             st.pool_stops |> push((at = at, opening = at <= st.ckpt_shared_to))
@@ -1415,7 +1432,7 @@ def private prefill_one_chunk(m : Model; var sch : Scheduler; var events : array
             let head_end = si >= 0 ? sch.streams[i].spans[si].at : np   //! never past the next media span's start: a stop inside or past a span waits for the span's own eval
             var quantum = prefill_chunk(m, sch, head_end)
             var whole = false
-            if (sch.device_kv && quantum >= gpu_device_prefill_window()) {   // a short part that can ride a window's layers goes last, in one call with the window before it: whole windows until then
+            if (sch.device_kv && !m.metal_blob && quantum >= gpu_device_prefill_window()) {   // the armed driver's window chain: a short part that can ride a window's layers goes last, in one call with the window before it: whole windows until then
                 let left = head_end - sch.streams[i].n_prefilled
                 let odd = left % quantum
                 if (left > quantum && odd != 0l && odd <= gpu_device_prefill_ride()) {
@@ -1623,16 +1640,20 @@ def private parked_adopt(var sch : Scheduler; var session : Session; at : int; n
 //! The host pool serves device mode: a paged scheduler, the pool's pages in the device's codec, a draft head only where the
 //! driver runs its whole round on the device (its rows ride the moves beside the trunk's), and a model whose device prefill
 //! continues past zero (a hyper-connection model's n-gram ring rides its checkpoints and snapshots)
-def private device_pool_on(m : Model; sch : Scheduler; session : Session) : bool
-    => (gpu_device_kv_pool_armed() && sch.paged && (!sch.mtp || gpu_resident_mtp_device_home(m)) && sch.pool.kdt == gpu_device_session_dtype()
-        && gpu_device_prefill_continues(m)
-        && (empty(session.dn_state_prefix) || sch.prefix.max_states > 0l))
+def private device_pool_on(m : Model; sch : Scheduler; session : Session) : bool {
+    let states = empty(session.dn_state_prefix) || sch.prefix.max_states > 0l
+    if (m.metal_blob) {   //! the Metal home's pool: the scheduler's codec, a draft head's rows a layer among the rest
+        return gpu_device_kv_pool_armed() && sch.pooled && states
+    }
+    return (gpu_device_kv_pool_armed() && sch.paged && (!sch.mtp || gpu_resident_mtp_device_home(m)) && sch.pool.kdt == gpu_device_session_dtype()
+        && gpu_device_prefill_continues(m) && states)
+}
 
 //! the scheduler's carrier session, made at its first move and pointed at the pool where the scheduler stands now (a moved
 //! scheduler moves its pool), holding no pages
 def private pool_carrier(m : Model; var sch : Scheduler) {
     if (!sch.pool_host_made) {
-        sch.pool_host <- create_session(m, sch.pool)
+        sch.pool_host <- create_pool_carrier(m, sch.pool)
         sch.pool_host_made = true
     }
     sch.pool_host.kv_pool = unsafe(addr(sch.pool))
@@ -1707,11 +1728,11 @@ def private flush_parked(m : Model; var sch : Scheduler; at : int; above : int64
 def private flush_victims(m : Model; var sch : Scheduler) {
     var fresh = 1
     for (st in sch.streams) {
-        if (st.session.device_kv && gpu_device_kv_claim(st.session) == 0l) {
+        if ((st.session.device_kv || st.session.kv_pinned) && gpu_device_kv_claim(st.session) == 0l) {
             fresh ++
         }
     }
-    var victims <- gpu_device_kv_victim_claims(fresh)
+    var victims <- gpu_device_kv_victim_claims(m, fresh)
     for (claim in victims) {
         for (p, pi in sch.parked, count()) {
             if (p.claim == claim) {

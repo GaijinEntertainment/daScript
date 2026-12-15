@@ -422,14 +422,15 @@ let private HC_CTX = 2048l
 //! the served image's cells' context past the indexer's: the n-gram capture cell's one window
 let private HC_METAL_CTX = 1024l
 
-//! On the head-pinned served image, speculation off: four stops in one
-//! window attach and continue as a fresh prefill, and the side input
-//! captured at a stop is the one a window ending there leaves; the
-//! overrides and the speculation knob put back as found
+//! On the head-pinned served image in device mode, speculation off:
+//! four stops, each ending a window, attach and continue as a fresh
+//! prefill, and the side input the region keeps at a stop is the same
+//! whichever windows led to it; the overrides and the speculation knob
+//! put back as found
 def private hc_capture_stops_cell(t : T?; var m : Model) {
     unsafe {   //! the cell reads the block's model by reference
-        let title = ("Metal prefill: the four stops ride ONE window on the n-gram side-input " +
-            "carrier, each attaches and continues as a fresh prefill does (needs " +
+        let title = ("Metal prefill: the four stops each end a window on the n-gram side-input " +
+            "carrier in device mode, each attaches and continues as a fresh prefill does (needs " +
             "Qwen3.8-Flash-Next, --category flash-next)")
         t |> run(title) @capture(& m)(t : T ?) {
             static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -462,21 +463,20 @@ def private hc_capture_stops_legs(t : T?; m : Model) {   // nolint:LINT012,LINT0
                 "the prompt holds every stop with room past the last ({np} tokens)")
             let stops <- [48l, 96l, 160l, np - 1l]
             var inscope cap <- capture_stops_leg(t, m, prompt, stops, HC_METAL_CTX,
-                "ngram, one window")
-            var inscope live <- capture_stops_leg(t, m, prompt, stops, stops[1],
-                "ngram, a window ending on stop {stops[1]}")
+                "ngram, a first window of {stops[0]} rows", [device = true])
+            //! a device-home stream's window ends at a stop alone: another
+            //! first stop is another pair of windows under the second
+            let early <- [32l, stops[1], stops[2], stops[3]]
+            var inscope live <- capture_stops_leg(t, m, prompt, early, HC_METAL_CTX,
+                "ngram, a first window of {early[0]} rows", [device = true])
             //! the n-gram side input at the second stop - the last
-            //! tokens and the conv history the pre-step reads - captured
-            //! inside the window against what a window ending there
-            //! leaves: the tokens bit for bit; the history rows are the
-            //! gated projections of rows the trunk's stream gates, and the
-            //! Metal window's tiles and scan groups round a 240-row window
-            //! apart from a 96-row one (the recurrent state reads 0.9
-            //! apart on a magnitude of 6, logged below), so the history
-            //! within a hundredth of its largest magnitude (reads 5e-3 on a
-            //! magnitude of 12), the first stop's history outside that bar
-            //! the control (reads 3.5). The CPU legs of
-            //! `test_scheduler_capture_stops` hold the state bit for bit.
+            //! tokens and the conv history the pre-step reads - as the
+            //! region keeps it at a window's end, whichever two windows
+            //! led there: the tokens bit for bit, the history within a hundredth of
+            //! its largest magnitude, the first stop's history outside
+            //! that bar the control. The CPU legs of
+            //! `test_scheduler_capture_stops` hold a capture inside a
+            //! window to the state a window ending there leaves.
             let at = stops[1]
             t |> success(!empty(live[1].ple_prev) && !empty(live[1].ple_hist),
                 "ngram: stop {at} carries the side input")
@@ -511,6 +511,7 @@ def private hc_metal_cells(t : T?; var m : Model; form : ModelForm) {
     with_ctx_cut(m, QSA_CODEC_CTX) {
         //! tq4 is the block codec this carrier is checked under: it was not trained for nvfp4
         qsa_codec_metal(t, m, "Flash-Next", [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4], KVDtype.tq4)
+        qsa_pool_metal(t, m, "Flash-Next", KVDtype.tq4)
         mtp_deep_codec_metal(t, m, "Flash-Next", 760, KVDtype.tq4)
     }
     with_ctx_cut(m, HC_METAL_CTX) {
@@ -827,6 +828,7 @@ def test_metal_qwen4_35b_kv_codecs(t : T?) {
             let asked = kv_codec_served(m.config, KVDtype.tq4, why)
             t |> equal(asked, KVDtype.tq4, "Qwen4-35B: an indexer model serves a block codec as asked on the Metal home ({why})")
             qsa_codec_metal(t, m, "Qwen4-35B", [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4], KVDtype.nvfp4)
+            qsa_pool_metal(t, m, "Qwen4-35B", KVDtype.nvfp4)
             mtp_deep_codec_metal(t, m, "Qwen4-35B", 760, KVDtype.nvfp4)
         }
     }

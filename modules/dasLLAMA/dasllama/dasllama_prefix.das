@@ -879,7 +879,7 @@ def prefix_file_save_(c : Config; var cache : PrefixCache; var pool : KVPool; va
 
 //! ... over a carrier the call makes off `model` and drops
 def prefix_file_save_(model : Model; var cache : PrefixCache; var pool : KVPool; tokens : array<int64>; path : string) : ContextFile {
-    var s <- create_session_(model, pool)
+    var s <- create_pool_carrier_(model, pool)
     var out <- prefix_file_save_(model.config, cache, pool, s, tokens, path, context_model_mark(model))
     delete s
     return <- out
@@ -926,7 +926,7 @@ def prefix_file_restore_(c : Config; var cache : PrefixCache; var pool : KVPool;
 
 //! ... over a carrier the call makes off `model` and drops
 def prefix_file_restore_(model : Model; var cache : PrefixCache; var pool : KVPool; path : string) : ContextFile {
-    var s <- create_session_(model, pool)
+    var s <- create_pool_carrier_(model, pool)
     var out <- prefix_file_restore_(model.config, cache, pool, s, path, context_model_mark(model))
     delete s
     return <- out

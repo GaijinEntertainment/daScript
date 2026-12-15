@@ -12,7 +12,7 @@ require dasllama/dasllama_math   // kernel_backend_needs_repack / active_kernel_
 // enum, the feature-bit derivation, and every pure-Model serve gate the mint-time servable
 // predicate needs. This is what lets a PC bake an M1's metal-flavor .dlim — the blob transform
 // (dasllama_layout) was always pure bytes; only these gates were build-locked to Apple.
-// The RUNTIME gates (device, PSO, planar, mirrors) stay in the metal modules.
+// The RUNTIME gates (device, PSO, planar, regions) stay in the metal modules.
 
 // why a step declined to the CPU path — every gate reports its FIRST failing clause, and the
 // declines-by-reason tables make silent coverage regressions observable (the support-matrix test
@@ -32,15 +32,15 @@ enum MetalDecodeDecline {
                         // implement — each missing bit records a `need_*` key alongside
     shape               // head/dim alignment outside the kernel grids
     layers              // per-layer non-uniformity (kv_dim/head_size/hidden/sliding/missing wv)
-    kv_dtype            // session KV codec not uniform f16/f32 (the mirror moves raw row bytes)
+    kv_dtype            // session KV codec not uniform f16/f32 (the region moves raw row bytes)
     depth               // RETIRED (M2.4): the chunked/partD attention scans any depth — capacity
-                        // limits surface as `mirror` (the arena cannot hold the session's slice)
-    no_uid              // session without a real uid (mirror keying)
+                        // limits surface as `region` (the arena cannot hold the session's slice)
+    no_uid              // session without a real uid (region keying)
     rope_rows           // the position's rope row not built
     batch_dim_cap       // RETIRED (M2.6): the batch add+rms falls back to the unfused pair past
                         // the fused slab, and the GEMM's fixed K-tiles serve any dim at B > 4
     device              // metal_decode_init failed (no device / PSO build failure)
-    mirror              // the mirror arena cannot hold the KV slice
+    region              // the region arena cannot hold the KV slice
     gpu_error           // dispatch failed at execution time
     planar              // weights not in the blob-image form (the drivers are blob-only —
                         // load_model under metal mode transforms/maps the metal flavor)
@@ -97,6 +97,7 @@ enum MetalPrefillDecline {
     gpu_error           // dispatch failed at execution time
     planar              // weights not in the blob-image form (the drivers are blob-only)
     dn_state            // recurrent state not GPU-resident and no CPU prefix to sync from
+    kv_rows             //! no form stores the window's K/V rows in the session's region: an output-only window that continues, or the K/V codec
 }
 
 //! Layer-stack features a model's graph needs beyond the base llama dense block — ONE derivation
@@ -311,7 +312,7 @@ def private kq_fmts_b32_any(a : array<KqFmt>) : bool {
 }
 
 //! Cross-layer KV sharing (gemma-4 E-series): does layer l either own its rows or share a
-//! byte-compatible source? A shared layer aliases its source's mirror slab / prefill panel via
+//! byte-compatible source? A shared layer aliases its source's region slab / prefill panel via
 //! kv_row_prefix, so the source must own rows and match l's class geometry exactly.
 def kv_share_ok(t : Model; l : int64) : bool {
     if (l >= long_length(t.kv_src)) {   // the MTP draft slab owns its rows

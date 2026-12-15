@@ -3304,7 +3304,7 @@ struct SessionOwner {
     uid : uint64
 }
 
-[arch(at="../ARCHITECTURE_GPU_MTP.md#dn-mirror-pool")]
+[arch(at="../ARCHITECTURE_GPU_MTP.md#dn-slot-pool")]
 def finalize(var o : SessionOwner) {
     if (o.uid != 0ul) {
         for (f in g_session_release_listeners) {
@@ -3418,6 +3418,7 @@ struct Session {
     rdec_region : int64         //! the mirror region the claim above sits in (meaningful only while `rdec_gen` matches that region's)
     rdec_host_current : bool
     device_kv : bool            //! the K/V lives ONLY in the armed GPU driver's mirror region: no host cache is allocated
+    kv_pinned : bool            //! a device-home session of a home that keeps its own regions (`DeviceHomeSeat`): no other session takes its region while it lives
     kv_ring_floor : int64       //! the earliest position a continuation may start at: a GPU mirror that rings the sliding layers holds their history from there on (0 = everywhere)
     kv_signs : array<float>   // tq4 rotation signs (±1, max head_size; smaller heads use a prefix)
     @exact_size key_cache : array<uint8>
@@ -4115,13 +4116,98 @@ def private device_session_check(t : Model; s : Session; what : string) {
 }
 
 //! Create a fresh session (KV cache + scratch) sized to `model`: one model, many independent conversations. `kdt`/`vdt` pick
-//! the KV-cache codec (per-session state, no globals); a codec the model cannot serve steps down here (`kv_codec_for`), so
-//! every constructor over this one - the facade's, the chat's, the ASR's - serves what the model can.
+//! the KV-cache codec; a codec the model cannot serve steps down here (`kv_codec_for`), so every constructor over this one
+//! serves what the model can. A Metal-image model's session holds no host cache: its K/V is its region of the device arena.
 def create_session_(model : Model; kdt : KVDtype = KVDtype.f32; vdt : KVDtype = KVDtype.f32) : Session {
     let k = kv_codec_for(model.config, kdt)
     let v = kv_codec_for(model.config, vdt)
     session_admit(model, k, v)
-    return <- make_run_state(model.config, k, v)
+    return <- make_run_state(model.config, k, v, !model.metal_blob)
+}
+
+//! The device-home verbs of a GPU home that keeps its sessions' regions outside the whole-model driver's table (the Metal
+//! home): a finished session's rows kept under a claim, handed to a fresh session, and a recurrent model's state with them.
+//! Its claims are negative, the driver's positive, so a claim names its home.
+struct DeviceHomeSeat {
+    park : function<(var s : Session) : int64>
+    adopt : function<(var s : Session; claim, npos : int64) : bool>
+    claim : function<(s : Session) : int64>
+    parked_pos : function<(claim : int64) : int64>
+    checkpoint : function<(s : Session) : bool>
+    checkpoints : function<(claim : int64) : array<int64>>
+    pool_down : function<(t : Model; claim : int64; var host : Session; lo, hi : int64) : bool>   //! a claim's rows into a paged session's pages
+    pool_up : function<(t : Model; var s : Session; var host : Session; npos : int64) : bool>     //! a paged session's rows into a fresh session's region
+    victims : function<(n : int) : array<int64>>                                                  //! the claims the next `n` fresh sessions take the regions of
+    snapshot : function<(var s : Session; at : int64; var into : DnSnapshot) : DnSnapshot>        //! a live session's recurrent state at `at`, off the device
+    parked_snapshot : function<(claim, at : int64; like : Session; var into : DnSnapshot) : DnSnapshot>
+}
+
+var private g_device_home_seat : DeviceHomeSeat
+
+//! Seat the home that serves a `kv_pinned` session's device-home verbs
+def public register_device_home_seat(seat : DeviceHomeSeat) {
+    g_device_home_seat = seat
+}
+
+[cold_path]
+def private device_home_unseated {
+    panic("dasLLAMA: a device-home call on a session or claim of a home that keeps its own regions, and no such home is seated - require dasllama/dasllama_metal_common")
+}
+
+//! the seated home's verbs, or the panic that names the module that seats them
+def private device_home_seat : DeviceHomeSeat {
+    if (g_device_home_seat.park == null) {
+        device_home_unseated()
+    }
+    return g_device_home_seat
+}
+
+//! the seated home's park of `s` (`DeviceHomeSeat.park`)
+def device_home_park(var s : Session) : int64 => invoke(device_home_seat().park, s)
+
+//! the seated home's adopt (`DeviceHomeSeat.adopt`)
+def device_home_adopt(var s : Session; claim, npos : int64) : bool => invoke(device_home_seat().adopt, s, claim, npos)
+
+//! the seated home's claim of a live `s` (`DeviceHomeSeat.claim`)
+def device_home_claim(s : Session) : int64 => invoke(device_home_seat().claim, s)
+
+//! where the seated home's parked `claim` holds its recurrent state (`DeviceHomeSeat.parked_pos`)
+def device_home_parked_pos(claim : int64) : int64 => invoke(device_home_seat().parked_pos, claim)
+
+//! the seated home's checkpoint of a live `s` (`DeviceHomeSeat.checkpoint`)
+def device_home_checkpoint(s : Session) : bool => invoke(device_home_seat().checkpoint, s)
+
+//! the seated home's copy of a claim's rows `[lo, hi)` into `host`'s pages (`DeviceHomeSeat.pool_down`)
+def device_home_pool_down(t : Model; claim : int64; var host : Session; lo, hi : int64) : bool
+    => invoke(device_home_seat().pool_down, t, claim, host, lo, hi)
+
+//! the seated home's copy of `host`'s first `npos` rows into a region for `s` (`DeviceHomeSeat.pool_up`)
+def device_home_pool_up(t : Model; var s : Session; var host : Session; npos : int64) : bool
+    => invoke(device_home_seat().pool_up, t, s, host, npos)
+
+//! the claims the seated home's next `n` fresh sessions take the regions of (`DeviceHomeSeat.victims`)
+def device_home_victims(n : int) : array<int64>
+    => <- invoke(device_home_seat().victims, n)
+
+//! live `s`'s recurrent state at `at` off the seated home (`DeviceHomeSeat.snapshot`)
+def device_home_snapshot(var s : Session; at : int64; var into : DnSnapshot) : DnSnapshot
+    => <- invoke(device_home_seat().snapshot, s, at, into)
+
+//! a parked `claim`'s recurrent state at `at` off the seated home (`DeviceHomeSeat.parked_snapshot`)
+def device_home_parked_snapshot(claim, at : int64; like : Session; var into : DnSnapshot) : DnSnapshot
+    => <- invoke(device_home_seat().parked_snapshot, claim, at, like, into)
+
+//! the positions the seated home's parked `claim` keeps its state at (`DeviceHomeSeat.checkpoints`)
+def device_home_checkpoints(claim : int64) : array<int64>
+    => <- invoke(device_home_seat().checkpoints, claim)
+
+//! A paged session over `pool` a scheduler's pool moves and a context file read and write through, on every home. A
+//! Metal-image model's steps no row - its own sessions take no page (`create_session_`) - so it is admitted for none.
+def create_pool_carrier_(model : Model; var pool : KVPool) : Session {
+    if (!model.metal_blob) {
+        session_admit(model, pool.kdt, pool.vdt)
+    }
+    return <- make_run_state_paged(model.config, pool)
 }
 
 //! Create a DEVICE-HOME session: scratch and no host cache - its K/V lives only in the armed GPU driver's mirror
@@ -4137,7 +4223,11 @@ def create_device_session_(model : Model; kdt : KVDtype; var kept : SessionBuffe
     let kdt_served = kv_codec_for(model.config, kdt)   // the serving rule, as create_session_ applies it
     session_admit(model, kdt_served, kdt_served)
     var s <- make_run_state(model.config, kdt_served, kdt_served, false, kept)
-    s.device_kv = true
+    if (model.metal_blob) {   //! the Metal home keeps the region itself: the session is pinned there, and the driver's `device_kv` contract is not its
+        s.kv_pinned = true
+    } else {
+        s.device_kv = true
+    }
     return <- s
 }
 
@@ -4165,9 +4255,11 @@ def make_run_state_paged(c : Config; var pool : KVPool) : Session {
     return <- s
 }
 
-//! `create_session_`'s paged twin — see make_run_state_paged / create_kv_pool_.
+//! `create_session_`'s paged twin — see make_run_state_paged / create_kv_pool_. A Metal-image model's session takes no page:
+//! it is the flat session in the pool's codecs, its K/V on the device.
 def create_session_(model : Model; var pool : KVPool) : Session {
     session_admit(model, pool.kdt, pool.vdt)
+    return <- make_run_state(model.config, pool.kdt, pool.vdt, false) if (model.metal_blob)
     return <- make_run_state_paged(model.config, pool)
 }
 

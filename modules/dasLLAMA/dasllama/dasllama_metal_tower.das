@@ -49,7 +49,7 @@ require dasllama/dasllama_metal_rail   // MtRail, mtl_rail_shot: the Zapformer s
 require dasllama/dasllama_metal_classes_tower   // the tower stamps the Zapformer's chain body dispatches on the Metal rail
 require dasllama/dasllama_gpu_tier   // TILE_READ_SLACK: the Zapformer's f16 feed's read slack
 
-// The tower/embedder Metal driver: feed-forward encodes with no session and no mirror - one shot a
+// The tower/embedder Metal driver: feed-forward encodes with no session and no region - one shot a
 // call, the Pocket frame loop's per-voice device K/V slot the one state kept across calls. Serves the
 // vision and audio block loops, the StyleTTS2 synthesis and the Pocket TTS codec and frame loop.
 // Declines by its hook's refusal value (false, or a count below zero); under the Metal mode every decline

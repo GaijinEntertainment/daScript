@@ -303,7 +303,7 @@ struct public GpuTierEnv {
     @clarg_doc = "Hot expert slots a layer: on the whole-model driver with the routed experts on the host (a hyper-connection MoE, or a plain MoE's host layers), the slots of the hot expert pool - unset = every slot that fits beside the weights, the token table and the mirror, else up to 32 out of the mirror's context; a count asks that many; 0 keeps every routed expert on the host."
     gpu_heat : Option<int64>
 
-    @clarg_doc = "Report lifetime GPU queue submissions (real commands plus staging round-trips), and trace every routed row the host sums - the split token command's host segment and the CPU forward alike - as one moe_k line (the layer, the session, the first pick, the L1 of the feed row and of the routed sum). The tower chains' and the TTS seats' device time by profile role, a report a chain (`<home> tower <chain> gpu:`): the Vulkan tower's chains and every home's TTS seats - Vulkan, CUDA and Metal. Also the host spans of a millisecond or more: a Metal window's host marks, a Metal residency commit, a K/V mirror slice's regrow, a scheduler stream's reap."
+    @clarg_doc = "Report lifetime GPU queue submissions (real commands plus staging round-trips), and trace every routed row the host sums - the split token command's host segment and the CPU forward alike - as one moe_k line (the layer, the session, the first pick, the L1 of the feed row and of the routed sum). The tower chains' and the TTS seats' device time by profile role, a report a chain (`<home> tower <chain> gpu:`): the Vulkan tower's chains and every home's TTS seats - Vulkan, CUDA and Metal. Also the host spans of a millisecond or more: a Metal window's host marks, a Metal residency commit, a scheduler stream's reap."
     gpu_prof : bool = false
 
     @clarg_doc = "Report the decode thread's time across the whole-model driver's token command on the CUDA home, split by what the thread was doing - the segments' launch calls, the waits for their ends, the routed layers' picks, the cache's split and offers, the hit chains' launch calls, the host's sum of the misses - as one `decode clock` line every 64 tokens (LOG_INFO): a token's parts in microseconds, which sum to its wall, and its segment, hit and miss counts. It traces nothing else, so the token's speed stands."
@@ -545,19 +545,13 @@ struct public MetalEnv {
     @clarg_doc = "The decode step's fused dispatches: 0 the plain chain, 1 the fat-threadgroup iq4xs GEMV shape at every single-row site it serves and the deltanet conv + scan + gate as one dispatch wherever a group holds one row (the single row, the batch's rows), 2 the single row's fused chain as well - the layer norms in the GEMV prologues, the residual adds in the wo / deltanet-out epilogues, the router under its own norm, the routed gate, up and act in one dispatch and the routed down with the shared expert's and the combine onto the residual in one, no seam dispatch (a model every layer of which the chain serves; the plain chain elsewhere), 3 that chain over a two-row verify's rows too, its dense sites on the row-grid family (the affine members: an x row a threadgroup, four weight rows a simdgroup, the norm folded into the x read)."
     kq_fat : int = 3
 
+    @clarg_doc = "An f16-KV prefill window's attention reads every key in the session's K/V region, where the window's rows land as halves (the device pair, at any row count); 0 reads the keys off the window's own f32 panels, which store the rows in the region after - the A/B rail."
+    pf_region : bool = true
+
     @clarg_doc = "The all-queries form of a step's attention: the rows from which a one-stream step past the tile form's far count attends, on a full-context layer at a head of 256 with eight q heads a K/V head, on the form that stages each 32-key tile of K and V once for every query of the head. 0 keeps the tile forms."
     attn_all : int = 2
 
-    @clarg_doc = "The device-side KV mirror's idle budget in MiB: the bytes idle mirrors evict down to once a step is served. A live step's demand is bounded by the device's largest buffer alone (unified memory: what fits, serves), and a batched step past that steps its rows one at a time with one logged line."
-    kv_mirror_mb : int = 4096
-
-    @clarg_doc = "A released paged session's KV mirror goes to the next session whose leading pages are the same pool groups, its rows not uploaded again; 0 uploads every attached row - the A/B rail."
-    mirror_adopt : bool = true
-
-    @clarg_doc = "An f16-KV prefill writes its K/V rows into the session's KV mirror and its attention reads the cached rows there (the device pair, at any row count), so a continuation gathers nothing on the CPU and the first decode step uploads nothing; without the attn_dev crown the attention keeps its f32 panels and the gather, and the whole panel still converts into the mirror, so that first step uploads nothing there either; 0 keeps the panels and leaves the mirror to the decode step's upload - the A/B rail."
-    pf_mirror : bool = true
-
-    @clarg_doc = "A mirror-fed window's attention at a head of 256 runs one pass - scores, row softmax and P V a 16-key step on simdgroup-scope products, no score slab - on a layer with no window, soft cap, sinks, ring or uniform span, where the box's probe of the form passes; 0 keeps the three-pass device pair - the A/B rail."
+    @clarg_doc = "A region-fed window's attention at a head of 256 runs one pass - scores, row softmax and P V a 16-key step on simdgroup-scope products, no score slab - on a layer with no window, soft cap, sinks, ring or uniform span, where the box's probe of the form passes; 0 keeps the three-pass device pair - the A/B rail."
     pf_attn_flash : bool = true
 
     @clarg_doc = "The fewest rows of a window segment the one-pass attention serves; a shorter segment takes the three-pass device pair. One tile of the one-pass form walks every key in series, so a few tiles behind a long context pay the whole walk with nothing beside them, where the pair's cost follows the rows."

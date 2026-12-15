@@ -353,7 +353,10 @@ def private metal_form_run(t : T?; src : BlockSource; ctx : int64; form : ModelF
     if (served) {
         m.config.seq_len = min(m.config.seq_len, ctx)
         let t1 = ref_time_ticks()
+        let regions = gpu_kv_regions_asked()
+        gpu_kv_regions_ask(metal_cell_regions(m))
         invoke(body, m, form)
+        gpu_kv_regions_ask(regions)
         log_form_seconds(form_name(form), get_time_usec(t0) - get_time_usec(t1), get_time_usec(t1))
     }
     restore_metal_home(seat)

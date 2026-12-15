@@ -110,5 +110,5 @@ rows and mirror rows of one codec.** A cross-codec copy corrupts the host's auth
 **A diff that adds or changes a GPU path that runs a recurrent (deltanet) forward itself makes it
 zero the deltanet state on a call at position zero, and decline every call at a nonzero position
 other than the next position the state it advances expects - `Session.dn_pos` for the host
-state, `DnMirror.pos` for a device mirror.** It runs the whole forward itself, so the engine's
+state, `DnSlot.pos` for a device mirror.** It runs the whole forward itself, so the engine's
 own forward-only guard never runs.

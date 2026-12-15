@@ -644,10 +644,10 @@ struct SqAttnCombDArgs {
 // the context simdgroup-cooperatively so every K load coalesces (per-lane-per-row form gathered
 // cache lines 2KB apart — measured 27us/layer at depth 24). Pass 2 softmax, pass 3 V-accumulate.
 
-// One template for both float KV mirror codecs — KT is the K/V element type; each stamped instance emits its own MSL (globals MetalSqAttn*_metal_sq_attn_msl*)
+// One template for both float KV region codecs — KT is the K/V element type; each stamped instance emits its own MSL (globals MetalSqAttn*_metal_sq_attn_msl*)
 [ |> template_struct_instance]
 class template MetalSqAttnKvT {
-    @ssbo @binding = 0 @off = "koff" kc : array<KT>  // this layer's K mirror slab (bound at the layer's byte offset)
+    @ssbo @binding = 0 @off = "koff" kc : array<KT>  // this layer's K region slab (bound at the layer's byte offset)
     @ssbo @binding = 1 @off = "voff" vc : array<KT>
     @ssbo @binding = 2 q : array<float>     // [B x qd] roped queries
     @ssbo @binding = 3 yo : array<float>    // [B x qd] attention out
@@ -686,18 +686,18 @@ class MetalSqAttnF16 : MetalSqAttnKvT {
     typedef KT = float16
 }
 
-// f32-mirror twin (sessions created with f32 KV) — same math, f32 loads.
+// f32-region twin (sessions created with f32 KV) — same math, f32 loads.
 [metal_dispatch(name = "enc_attn32_c", pso = "g_pso_attn32", tgmem = "MetalSqAttnF32_metal_sq_attn_msl_tgmem", tg = "head_size", grid = "nheads", params = "nheads : int64, head_size : int64")]
 class MetalSqAttnF32 : MetalSqAttnKvT {
     typedef KT = float
 }
 
-// Quantized-mirror twin pair — K/V rows are quant blocks; the mirror slab binds twice (half view
+// Quantized-region twin pair — K/V rows are quant blocks; the region slab binds twice (half view
 // for scale, byte view for quants — the dual-view pattern) and dequant rides the stream. QB is the
 // byte-view element type; the fill/vacc stage calls are @template_call slots the instances route.
 [ |> template_struct_instance]
 class template MetalSqAttnQuantT {
-    @ssbo @binding = 0 @off = "koff" ksh : array<float16> // K mirror slab, HALF-SCALE view (bound at the layer's byte offset)
+    @ssbo @binding = 0 @off = "koff" ksh : array<float16> // K region slab, HALF-SCALE view (bound at the layer's byte offset)
     @ssbo @binding = 1 @role = "alias" @off = "koff" kqb : array<QB>    // the SAME K slab, BYTE view
     @ssbo @binding = 2 @off = "voff" vsh : array<float16>
     @ssbo @binding = 3 @role = "alias" @off = "voff" vqb : array<QB>
@@ -764,7 +764,7 @@ class MetalSqAttnNv4 : MetalSqAttnQuantT {
 // 128-row chunk, writes an unnormalized partial (acc[hs] + chunk max + expsum); a comb kernel
 // rescales across chunks. The single-tg form is latency-bound (measured 7.5ms/token at depth 512).
 
-// One template for both float KV mirror codecs — KT is the K/V element type
+// One template for both float KV region codecs — KT is the K/V element type
 [ |> template_struct_instance]
 class template MetalSqAttnPartKvT {
     @ssbo @binding = 0 @off = "koff" kc : array<KT>
@@ -824,7 +824,7 @@ class MetalSqAttnPartF16 : MetalSqAttnPartKvT {
     typedef KT = float16
 }
 
-// f32-mirror twin — same math, f32 K/V loads.
+// f32-region twin — same math, f32 K/V loads.
 [metal_dispatch(name = "enc_attnp32_c", pso = "g_pso_attnp32", tgmem = "MetalSqAttnPartF32_metal_sq_attn_part_msl_tgmem", tg = "head_size", grid = "ntg", params = "ntg : int64, head_size : int64", requires = "ka.ring % 64")]
 class MetalSqAttnPartF32 : MetalSqAttnPartKvT {
     typedef KT = float
@@ -978,7 +978,7 @@ class MetalSqAttnComb : MetalSqAttnCombT {
 
 // The fused QKV GEMV + rope + KV-row store, one THREADGROUP per rope pair — rows adjacent
 // (2p, 2p+1) under NORM, (r, r+hs/2) in-head under NEOX — reduction split across the 4 sgs
-// (the MetalQ8Gemv discipline); KT/CLAMP16 = the mirror codec axis (the GkRopeKvStore stamps' shape).
+// (the MetalQ8Gemv discipline); KT/CLAMP16 = the region codec axis (the GkRopeKvStore stamps' shape).
 [ |> template_struct_instance]
 class template MetalQ8GemvQkvRsT {
     @ssbo @binding = 0 @role = "weight" @off = "wqoff" wqbq : array<int8>   // wq blob, byte view @ the q tensor's byte offset
@@ -986,7 +986,7 @@ class template MetalQ8GemvQkvRsT {
                                             // separately — kind-major layout keeps q/k/v apart
     @ssbo @binding = 2 x : array<float4>
     @ssbo @binding = 3 qo : array<float>    // q out, roped ([0, qd) of the QKV buffer)
-    @ssbo @binding = 4 @off = "koff" kd : array<KT>  // mirror K row (bound at the row offset)
+    @ssbo @binding = 4 @off = "koff" kd : array<KT>  // region K row (bound at the row offset)
     @ssbo @binding = 5 @off = "voff" vd : array<KT>
     @ssbo @binding = 6 @role = "weight" tcos : array<float>  // [hs/2] this position's rope row
     @ssbo @binding = 7 @role = "weight" tsin : array<float>
@@ -1108,7 +1108,7 @@ class MetalQ8GemvQkvRsF16 : MetalQ8GemvQkvRsT {
     typedef KT = float16
 }
 
-// f32-mirror twin — straight stores, no clamp.
+// f32-region twin — straight stores, no clamp.
 [metal_dispatch(name = "enc_qkvrs32_c", pso = "g_pso_qkvrs32", tgmem = "MetalQ8GemvQkvRsF32_metal_q8_gemv_qkv_rs_msl_tgmem", tg = 128, grid = "pairs", params = "pairs : int64")]
 class MetalQ8GemvQkvRsF32 : MetalQ8GemvQkvRsT {
     typedef KT = float
@@ -1229,6 +1229,23 @@ class MetalCopyRow {
 
     [metal_kernel(name="metal_copy_row_msl")]
     def metal_copy_row {
+        let i = gl_GlobalInvocationID.x
+        if (i < n) {
+            dst[i] = src[i]
+        }
+    }
+}
+
+//! `n` bytes of `src` at `soff` to `dst` at `doff`, any offsets: a K/V row run between a session's region and a pool page,
+//! a recurrent checkpoint row
+[metal_dispatch(name = "enc_copy_bytes", pso = "g_pso_copy_bytes", tg = 256, grid = "n/256", params = "n : int64")]
+class MetalCopyBytes {
+    @ssbo @binding = 0 @off = "soff" @span = "n" src : array<uint8>
+    @ssbo @binding = 1 @off = "doff" @span = "n" dst : array<uint8>
+    @uniform @binding = 2 n : uint
+
+    [metal_kernel(name="metal_copy_bytes_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
+    def metal_copy_bytes {
         let i = gl_GlobalInvocationID.x
         if (i < n) {
             dst[i] = src[i]
@@ -2171,8 +2188,8 @@ class MetalPreAddXT : MetalAddRmsT {
     }
 }
 
-//! The fused rope and K/V store at one row, the f16-mirror stamp of the template both homes stamp (`GkRopeKvStore`): the q and
-//! k projections in the one QKV buffer (ksrc its second view, vsrc its view at the v offset), the mirror K and V rows bound at
+//! The fused rope and K/V store at one row, the f16-region stamp of the template both homes stamp (`GkRopeKvStore`): the q and
+//! k projections in the one QKV buffer (ksrc its second view, vsrc its view at the v offset), the region K and V rows bound at
 //! their (layer, pos) offsets, this position's rope row bound at its offset.
 [metal_dispatch(name = "enc_rpst16_c", pso = "g_pso_rpst16", tg = 64, grid = "npairs/64", params = "npairs : int64")]
 class MetalRopeStoreF16 : GkRopeKvStore {
@@ -2185,7 +2202,7 @@ class MetalRopeStoreF16 : GkRopeKvStore {
     }
 }
 
-//! the f32-mirror stamp of `GkRopeKvStore`: straight stores, no clamp
+//! the f32-region stamp of `GkRopeKvStore`: straight stores, no clamp
 [metal_dispatch(name = "enc_rpst32_c", pso = "g_pso_rpst32", tg = 64, grid = "npairs/64", params = "npairs : int64")]
 class MetalRopeStoreF32 : GkRopeKvStore {
     typedef KT = float
@@ -2198,7 +2215,7 @@ class MetalRopeStoreF32 : GkRopeKvStore {
     }
 }
 
-//! the fused q/k norm, rope and K/V store on the template both homes stamp (`GkQknRopeKv`) at one row: the mirror K and V rows
+//! the fused q/k norm, rope and K/V store on the template both homes stamp (`GkQknRopeKv`) at one row: the region K and V rows
 //! bound at the row's offsets, the position's cos and sin rows bound at theirs; a threadgroup a q head, then a k head with its V
 [ |> template_struct_instance]
 class template MetalQknRopeOneT : GkQknRopeKv {
@@ -2234,7 +2251,7 @@ class MetalQknRope32 : MetalQknRopeOneT {
     }
 }
 
-//! the rows form of the same template over the route table: row b's mirror K and V bases its table entry's, the per-layer stride
+//! the rows form of the same template over the route table: row b's region K and V bases its table entry's, the per-layer stride
 //! `layerbase` layers of which sit ahead, at depth - 1; the cos and sin rows `cosrow` apart
 //! derives GkQknRopeKv, the template both homes stamp
 [ |> template_struct_instance]
@@ -2250,7 +2267,7 @@ class template MetalQknRopeRowsT : GkQknRopeKv {
     //! the planes stand at the row's slice (`route_planes`): a row's bases are its layer's and its depth's alone
     def override mir_base(rowi : uint) : uint2 => uint2(row_ahead(rt[rowi].z, rt[rowi].w), row_ahead(rt[rowi].z, rt[rowi].w))
 
-    //! the mirror planes moved to row `rowi`'s slice, once a thread ahead of its head
+    //! the region planes moved to row `rowi`'s slice, once a thread ahead of its head
     def route_planes(rowi : uint) {
         arena_step(kmir, rt[rowi].x)
         arena_step(vmir, rt[rowi].y)
@@ -2282,7 +2299,7 @@ class MetalQknRopeB32 : MetalQknRopeRowsT {
     }
 }
 
-// Shared q8_0-mirror rope+store stages, spliced by the single and batched kernels below: the
+// Shared q8_0-region rope+store stages, spliced by the single and batched kernels below: the
 // q pair rope, the 3-arm K/V vals fill (V copy / NEOX per-element / NORM pair), the amax scale,
 // and the 34B-block store. Base offsets parameterize the single (0) vs batched (row) layouts.
 class MetalRopeStoreQ8Base {
@@ -2305,7 +2322,7 @@ class MetalRopeStoreQ8Base {
         dst[qkb + i2] = v0 * fci + v1 * fcr
     }
 
-    //! one K/V element of the new row as the mirror stores it: a K element roped against its pair partner (the adjacent
+    //! one K/V element of the new row as the region stores it: a K element roped against its pair partner (the adjacent
     //! element, or the one `halfr` away on a NEOX or partial rope; past the rotated prefix the element itself), a V element raw
     def q8_kv_elem(src : array<float>; vsrc : array<float>; tc, ts, bs : array<float>;
                    kbase, vbase, tb, ge, head_size, half, qd, kvd, neox, has_bias, rot : uint; isV : bool; var v : float&) {
@@ -2376,14 +2393,14 @@ class MetalRopeStoreQ8Base {
     }
 }
 
-// q8_0-mirror rope + KV-row store: q pairs rope in place; K/V rows quantize per 32-block, a simdgroup a block (a lane an
+// q8_0-region rope + KV-row store: q pairs rope in place; K/V rows quantize per 32-block, a simdgroup a block (a lane an
 // element, the block max a simd reduction) matching quantize_q8kv_row's exact semantics, so CPU fallback steps read the
 // same codec. K lanes rope against their pair partner first; V lanes copy raw.
 [metal_dispatch(name = "enc_rpst_q8_c", pso = "g_pso_rpst_q8", tg = 64, grid = "nthreads/64", params = "nthreads : int64")]
 class MetalRopeStoreQ8 : MetalRopeStoreQ8Base {
     @ssbo @binding = 0 @role = "read" qk : array<float>    //! k at [qd, qd + kvd) of the projection row (q ropes in `qr`)
     @ssbo @binding = 1 @role = "alias" @off = "vsoff" vs : array<float>    // raw v (the QKV buffer at the v offset)
-    @ssbo @binding = 2 @role = "write" @off = "koff" ksh : array<float16> // mirror K row, HALF-SCALE view (bound at the (layer, pos) row offset)
+    @ssbo @binding = 2 @role = "write" @off = "koff" ksh : array<float16> // region K row, HALF-SCALE view (bound at the (layer, pos) row offset)
     @ssbo @binding = 3 @role = "alias" @off = "koff" kqb : array<int8>    // the SAME K row, BYTE view
     @ssbo @binding = 4 @role = "write" @off = "voff" vsh : array<float16>
     @ssbo @binding = 5 @role = "alias" @off = "voff" vqb : array<int8>
@@ -2437,13 +2454,13 @@ class MetalRopeStoreNv4Base : MetalRopeStoreQ8Base {
     }
 }
 
-//! The nvfp4-mirror rope + KV-row store, one row
+//! The nvfp4-region rope + KV-row store, one row
 [metal_dispatch(name = "enc_rpst_nv4_c", pso = "g_pso_rpst_nv4", tg = 64, grid = "nthreads/64", params = "nthreads : int64",
     requires = "ka.head_size % 64")]
 class MetalRopeStoreNv4 : MetalRopeStoreNv4Base {
     @ssbo @binding = 0 @role = "read" qk : array<float>    //! k at [qd, qd + kvd) of the projection row (q ropes in `qr`)
     @ssbo @binding = 1 @role = "alias" @off = "vsoff" vs : array<float>
-    @ssbo @binding = 2 @role = "write" @off = "koff" kqb : array<uint8>   //! the mirror K row's bytes, bound at the (layer, pos) row offset
+    @ssbo @binding = 2 @role = "write" @off = "koff" kqb : array<uint8>   //! the region K row's bytes, bound at the (layer, pos) row offset
     @ssbo @binding = 3 @role = "write" @off = "voff" vqb : array<uint8>
     @ssbo @binding = 4 @role = "weight" tcos : array<float>
     @ssbo @binding = 5 @role = "weight" tsin : array<float>
@@ -2471,7 +2488,7 @@ class MetalRopeStoreNv4 : MetalRopeStoreNv4Base {
     }
 }
 
-// Shared tq4-mirror rope+store stages, spliced by the single and batched kernels below: the
+// Shared tq4-region rope+store stages, spliced by the single and batched kernels below: the
 // buf-resident FWHT butterfly, the per-32-block signed-max quantize scalars, and the packed
 // nibble store. Base byte offsets parameterize the single (0) vs batched (arena row) layouts.
 class template MetalRopeStoreTq4Base : GkTq4Wht {
@@ -2530,14 +2547,14 @@ class template MetalRopeStoreTq4Base : GkTq4Wht {
     }
 }
 
-// tq4-mirror rope + KV-row store: one threadgroup per head (head_size threads — the FWHT spans
-// the head). Q heads rope + rotate in place; K heads rope + rotate + quantize into the mirror
+// tq4-region rope + KV-row store: one threadgroup per head (head_size threads — the FWHT spans
+// the head). Q heads rope + rotate in place; K heads rope + rotate + quantize into the region
 // row; V heads rotate + quantize, matching the CPU seam's fwht_signs_row / quantize_tq4kv_row bit-for-bit.
 [metal_dispatch(name = "enc_rpst_tq4_c", pso = "g_pso_rpst_tq4", tgmem = "metal_rope_store_tq4_msl_tgmem", tg = "head_size", grid = "ntg", params = "ntg : int64, head_size : int64")]
 class MetalRopeStoreTq4 : MetalRopeStoreTq4Base {
     @ssbo @binding = 0 qk : array<float>    // q at [0, qd) ropes + rotates in place, k at [qd, qd + kvd)
     @ssbo @binding = 1 @role = "alias" @off = "vsoff" vs : array<float>    // raw v (the QKV buffer at the v offset)
-    @ssbo @binding = 2 @off = "koff" ksh : array<float16> // mirror K row, HALF-SCALE view (bound at the (layer, pos) row offset)
+    @ssbo @binding = 2 @off = "koff" ksh : array<float16> // region K row, HALF-SCALE view (bound at the (layer, pos) row offset)
     @ssbo @binding = 3 @role = "alias" @off = "koff" kqb : array<uint8>   // the SAME row, BYTE view
     @ssbo @binding = 4 @off = "voff" vsh : array<float16>
     @ssbo @binding = 5 @role = "alias" @off = "voff" vqb : array<uint8>
@@ -2621,7 +2638,7 @@ class MetalFwhtUnsign : MetalRopeStoreTq4Base {
 }
 
 //! The tq4 rotation of query rows, a threadgroup a (head, row): `fwht_signs_row` over each head of `src` from its offset
-//! into `dst` - the queries a window's pick-list attention over a tq4 mirror reads, whose rows no tq4 store roped
+//! into `dst` - the queries a window's pick-list attention over a tq4 region reads, whose rows no tq4 store roped
 [metal_dispatch(name = "enc_fwht_sign_c", pso = "g_pso_fwht_sign", tgmem = "metal_fwht_sign_msl_tgmem", tg = "head_size", grid = "nheads, nrows", params = "nheads : int64, nrows : int64, head_size : int64")]
 class MetalFwhtSign : MetalRopeStoreTq4Base {
     @ssbo @binding = 0 @role = "read" @off = "soff" src : array<float>
@@ -3197,11 +3214,11 @@ class MetalQ8Gemm64B : MetalMmTileBase {
 }
 
 // Batched single-query attention, single-tg form: grid (nheads x B), same simdgroup-cooperative
-// math as MetalSqAttnF16, but each row reads its mirror slice through the row table and its
+// math as MetalSqAttnF16, but each row reads its region slice through the row table and its
 // roped q lives in the fused QKV buffer at stride qstride.
 [ |> template_struct_instance]
 class template MetalSqAttnBKvT {
-    @ssbo @binding = 0 @role = "read" kc : array<KT>  // the whole mirror arena, f16 view
+    @ssbo @binding = 0 @role = "read" kc : array<KT>  // the whole region arena, f16 view
     @ssbo @binding = 1 @role = "read" vc : array<KT>
     @ssbo @binding = 2 @role = "read" q : array<float>     // [B x qstride] roped queries (the fused QKV rows)
     @ssbo @binding = 3 @role = "write" yo : array<float>    // [B x nheads*hs] attention out
@@ -3247,7 +3264,7 @@ class MetalSqAttnBF16 : MetalSqAttnBKvT {
     typedef KT = float16
 }
 
-// f32-mirror twin.
+// f32-region twin.
 [metal_dispatch(name = "enc_attnb32_c", pso = "g_pso_attnb32", tgmem = "MetalSqAttnBF32_metal_sq_attn_b_msl_tgmem", tg = "head_size", grid = "wgs", params = "wgs : int64, head_size : int64")]
 class MetalSqAttnBF32 : MetalSqAttnBKvT {
     typedef KT = float
@@ -3258,7 +3275,7 @@ class MetalSqAttnBF32 : MetalSqAttnBKvT {
 // indexes at byte/2 exactly.
 [ |> template_struct_instance]
 class template MetalSqAttnBQuantT {
-    @ssbo @binding = 0 @role = "read" ksh : array<float16> // the whole mirror arena, half-scale view
+    @ssbo @binding = 0 @role = "read" ksh : array<float16> // the whole region arena, half-scale view
     @ssbo @binding = 1 @role = "read" kqb : array<QB>    // the SAME arena, byte view
     @ssbo @binding = 2 @role = "read" vsh : array<float16>
     @ssbo @binding = 3 @role = "read" vqb : array<QB>
@@ -3313,7 +3330,7 @@ class MetalSqAttnBQ8 : MetalSqAttnBQuantT {
     typedef QB = int8
 }
 
-// tq4-mirror batch twin (nibble reads over the byte-offset row table; rowb = nblk*18).
+// tq4-region batch twin (nibble reads over the byte-offset row table; rowb = nblk*18).
 [metal_dispatch(name = "enc_attnb_tq4_c", pso = "g_pso_attnb_tq4", tgmem = "MetalSqAttnBTq4_metal_sq_attn_b_msl_tgmem", tg = "head_size", grid = "wgs", params = "wgs : int64, head_size : int64")]
 class MetalSqAttnBTq4 : MetalSqAttnBQuantT {
     typedef QB = uint8
@@ -3399,7 +3416,7 @@ class MetalSqAttnPartBF16 : MetalSqAttnPartBKvT {
     typedef KT = float16
 }
 
-// f32-mirror twin.
+// f32-region twin.
 [metal_dispatch(name = "enc_attnpb32_c", pso = "g_pso_attnpb32", tgmem = "MetalSqAttnPartBF32_metal_sq_attn_part_b_msl_tgmem", tg = "head_size", grid = "wgs", params = "wgs : int64, head_size : int64", requires = "ka.ring % 64")]
 class MetalSqAttnPartBF32 : MetalSqAttnPartBKvT {
     typedef KT = float
@@ -3579,7 +3596,7 @@ struct MoeGemvArgs {
     yadd : uint    //! ... the sum added onto y's row (the residual stream), else stored (the FFN-out panel a seam adds)
 }
 
-// The q8_0 mirror counts its K/V work in 32-element blocks (`nblk`), not in rope pairs.
+// The q8_0 region counts its K/V work in 32-element blocks (`nblk`), not in rope pairs.
 struct RopeStoreQ8Args {
     qd : uint
     head_size : uint
@@ -3607,7 +3624,7 @@ struct RopeStoreBQ8Args {
     ring : uint     //! a sliding layer's ring rows: a key's row is its `kv_ring_row` slot; 0 = a row a position
 }
 
-// The tq4 mirror is head-cooperative (the FWHT spans a whole head), so it counts heads.
+// The tq4 region is head-cooperative (the FWHT spans a whole head), so it counts heads.
 struct RopeStoreTq4Args {
     qd : uint
     head_size : uint
@@ -3660,7 +3677,7 @@ struct DnArgs {
     tnew : uint     //! ... and of this verify's
 }
 
-// The fused q8 QKV-GEMV + rope + KV-store twins share one kargs — f16 and f32 mirrors differ
+// The fused q8 QKV-GEMV + rope + KV-store twins share one kargs — f16 and f32 regions differ
 // only in the destination views, never in the geometry.
 struct Q8QkvRsArgs {
     ndim : uint
@@ -3979,7 +3996,7 @@ class MetalSqAttnDF16 : MetalSqAttnDKvT {
     typedef KT = half4
 }
 
-// f32-mirror twin — float4 view, no conversion.
+// f32-region twin — float4 view, no conversion.
 [metal_dispatch(name = "enc_attnd32_c", pso = "g_pso_attnd32", tgmem = "MetalSqAttnDF32_metal_sq_attn_d_msl_tgmem", tg = 128, grid = "nheads, nsgs/4, nrows", params = "nheads : int64, nsgs : int64, nrows : int64", requires = "ka.ring % 32")]
 class MetalSqAttnDF32 : MetalSqAttnDKvT {
     typedef KT = float4
@@ -4072,7 +4089,7 @@ def attn_tile_layer_ok(head_size, kv_mul : int64; window, ring : uint; pack : bo
 //! the packed stamp's chunks of eight over `nrows` rows of `kv_mul` q heads a K/V head
 def attn_tile_pack_chunks(nrows, kv_mul : int64) : int64 => (nrows * kv_mul + 7l) / 8l
 
-//! whether a model's attention has a tile stamp: an f16 mirror, no sinks, no logit cap, and a gated q on the packed stamp
+//! whether a model's attention has a tile stamp: an f16 region, no sinks, no logit cap, and a gated q on the packed stamp
 //! alone, where the gate is read in place (`gate_direct`)
 def attn_tile_model_ok(f16, sinks, softcap, gated, gate_direct, pack : bool) : bool
     => f16 && !sinks && !softcap && (!gated || (pack && gate_direct))
@@ -4084,7 +4101,7 @@ def attn_tile_model_ok(f16, sinks, softcap, gated, gate_direct, pack : bool) : b
 def attn_tile_step_ok(nrows, streams, kv_mul, keys, far : int64; pack : bool) : bool
     => far >= 0l && keys >= far && (!pack || (streams == 1l && nrows * kv_mul >= SQ_TILE_PACK_QUERIES))
 
-//! The tile form of a full-context layer's fused attention over an f16 mirror: a threadgroup eight queries of one K/V head
+//! The tile form of a full-context layer's fused attention over an f16 region: a threadgroup eight queries of one K/V head
 //! over a key piece, 64 keys a step, a piece's record the fused form's (`MetalSqAttnCombDT` joins them). The eight are a row's
 //! chunk of the head's q heads; under `PACK`, eight (row, q head) queries of ONE stream in `sq`, each masked at its row's count
 [ |> template_struct_instance]
@@ -4420,7 +4437,7 @@ class MetalSqAttnGatherQ : MetalSqAttnAllQT {
     }
 }
 
-//! Eight elements from element `e0` of the K/V row at byte `rb` of a q8_0 mirror, decoded to halves at `kvt[dst ..]`: the
+//! Eight elements from element `e0` of the K/V row at byte `rb` of a q8_0 region, decoded to halves at `kvt[dst ..]`: the
 //! all-queries form's staging under a block codec (`MetalSqAttnAllT` under `BLK`); zeros where the key is not `live`
 def private all_stage8_q8(var kvt : auto(TG); dst : uint; sh : array<float16>; qb : array<uint8>; rb, e0 : uint; live : bool) {
     let blk = rb + (e0 / 32u) * KV_Q8_BLOCK_BYTES
@@ -4431,7 +4448,7 @@ def private all_stage8_q8(var kvt : auto(TG); dst : uint; sh : array<float16>; q
     }
 }
 
-//! ... of a tq4 mirror: a byte's two nibbles, the rows in the rotated basis the store left them in
+//! ... of a tq4 region: a byte's two nibbles, the rows in the rotated basis the store left them in
 def private all_stage8_tq4(var kvt : auto(TG); dst : uint; sh : array<float16>; qb : array<uint8>; rb, e0 : uint; live : bool) {
     let blk = rb + (e0 / 32u) * KV_TQ4_BLOCK_BYTES
     let d = live ? float(sh[blk / 2u]) : 0.0
@@ -4442,7 +4459,7 @@ def private all_stage8_tq4(var kvt : auto(TG); dst : uint; sh : array<float16>; 
     }
 }
 
-//! ... of an nvfp4 mirror: the eight elements sit in one sub-block, under its scale byte, and a value is exact in a half
+//! ... of an nvfp4 region: the eight elements sit in one sub-block, under its scale byte, and a value is exact in a half
 [unused_argument(sh), arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
 def private all_stage8_nv4(var kvt : auto(TG); dst : uint; sh : array<float16>; qb : array<uint8>; rb, e0 : uint; live : bool) {
     let gb = nv4_group_at(rb, e0 / 32u)
@@ -4462,7 +4479,7 @@ def private all_stage8_nv4(var kvt : auto(TG); dst : uint; sh : array<float16>; 
 class template MetalSqAttnAllT {
     @template_constant QSA : bool = false
     @template_constant HS : uint = 256u
-    @template_constant BLK : bool = false     //! a block codec's mirror: the tiles staged by a decode (`all_stage8`), bases and strides in bytes
+    @template_constant BLK : bool = false     //! a block codec's region: the tiles staged by a decode (`all_stage8`), bases and strides in bytes
     @template_constant BLKB : uint = 34u      //! ... its bytes a 32-element block
     @ssbo @binding = 0 @role = "read" kc : array<float16>   //! under `BLK` the K arena's halfword view: a q8_0 or tq4 block's scale
     @ssbo @binding = 1 @role = "read" vc : array<float16>
@@ -4679,7 +4696,7 @@ class MetalSqAttnAllF16 : MetalSqAttnAllT {
     }
 }
 
-//! A stream's rows' attention on the f16 mirror over the cells their pick lists walk, the all-queries form's `QSA` stamp at a
+//! A stream's rows' attention on the f16 region over the cells their pick lists walk, the all-queries form's `QSA` stamp at a
 //! head of 256 (`MetalSqAttnAllT`): a threadgroup a (piece, K/V head, row), 16 q heads a K/V head at most
 [metal_dispatch(name = "enc_attn_gather16_c", pso = "g_pso_attn_gather16", tgmem = "metal_sq_attn_gather_msl_tgmem", tg = 256,
     grid = "pieces, kvheads, nrows", params = "pieces : int64, kvheads : int64, nrows : int64", requires = "ka.hs % 256")]
@@ -4705,7 +4722,7 @@ class MetalSqAttnGather128F16 : MetalSqAttnAllT {
     }
 }
 
-//! the all-queries form over a q8_0 mirror, and its `QSA` stamps at a head of 256 and of 128
+//! the all-queries form over a q8_0 region, and its `QSA` stamps at a head of 256 and of 128
 [metal_dispatch(name = "enc_attn_all_q8_c", pso = "g_pso_attn_all_q8", tgmem = "metal_sq_attn_all_q8_msl_tgmem", tg = 256,
     grid = "pieces, kvheads, rgroups", params = "pieces : int64, kvheads : int64, rgroups : int64", requires = "ka.hs % 256")]
 class MetalSqAttnAllQ8 : MetalSqAttnAllT {
@@ -4742,7 +4759,7 @@ class MetalSqAttnGather128Q8 : MetalSqAttnAllT {
     }
 }
 
-//! the all-queries form over a tq4 mirror, and its `QSA` stamps at a head of 256 and of 128
+//! the all-queries form over a tq4 region, and its `QSA` stamps at a head of 256 and of 128
 [metal_dispatch(name = "enc_attn_all_tq4_c", pso = "g_pso_attn_all_tq4", tgmem = "metal_sq_attn_all_tq4_msl_tgmem", tg = 256,
     grid = "pieces, kvheads, rgroups", params = "pieces : int64, kvheads : int64, rgroups : int64", requires = "ka.hs % 256")]
 class MetalSqAttnAllTq4 : MetalSqAttnAllT {
@@ -4785,7 +4802,7 @@ class MetalSqAttnGather128Tq4 : MetalSqAttnAllT {
     }
 }
 
-//! the all-queries form over a nvfp4 mirror, and its `QSA` stamps at a head of 256 and of 128
+//! the all-queries form over a nvfp4 region, and its `QSA` stamps at a head of 256 and of 128
 [metal_dispatch(name = "enc_attn_all_nv4_c", pso = "g_pso_attn_all_nv4", tgmem = "metal_sq_attn_all_nv4_msl_tgmem", tg = 256,
     grid = "pieces, kvheads, rgroups", params = "pieces : int64, kvheads : int64, rgroups : int64", requires = "ka.hs % 256")]
 class MetalSqAttnAllNv4 : MetalSqAttnAllT {
@@ -5527,6 +5544,63 @@ class MetalQsaKey : MetalQsaKeyT {
     }
 }
 
+var g_pso_qsa_key_pool, g_pso_qsa_rows_move : MetalComputePipeline?   //! the page pool's indexer stamps; null where one did not build
+
+//! The blocks `nrows` positions from `pa.pos0` complete, pooled off the raw keys the stream's plane holds (`MetalQsaKeyT`
+//! with no store): the pooled keys of rows a page pool brought up. A threadgroup a row
+[metal_dispatch(name = "enc_qsa_key_pool", pso = "g_pso_qsa_key_pool", tgmem = "metal_qsa_key_pool_msl_tgmem", tg = 128, grid = "nrows",
+    params = "nrows : int64", requires = "pa.hs % 32")]
+class MetalQsaKeyPool : MetalQsaKeyT {
+    @ssbo @binding = 1 @role = "read" @off = "roff" raw : array<float16>   //! the stream's raw-key plane
+    override RSQRT = true
+    override STORE = false
+
+    [unused_argument(row)]
+    def override raw_base(row : uint) : uint => pa.rbase
+    def override raw_at(e : uint) : float => float(raw[e])
+    [unused_argument(e, v)]
+    def override raw_put(e : uint; v : float) {
+    }
+
+    [metal_kernel(name = "metal_qsa_key_pool_msl")]
+    def metal_qsa_key_pool {
+        qsa_key_body()
+    }
+}
+
+//! the raw-key move's push
+struct QsaMoveArgs {
+    hs : uint      //! an indexer key's width
+    slots : uint   //! the indexer layers: the keys a position holds
+    seq : uint     //! the positions a slot of the region's plane holds
+    pos0 : uint    //! the first position moved
+    rows : uint    //! the positions moved
+    up : uint      //! 1 = the page's rows into the region; 0 = the region's into the page
+}
+
+//! The raw indexer keys of `pa.rows` positions between a stream's plane (a slot after a slot of `pa.seq` positions) and a
+//! pool page's rows (a position's slots together), as the halves they are: `n` halves, one a thread
+[metal_dispatch(name = "enc_qsa_rows_move", pso = "g_pso_qsa_rows_move", tg = 256, grid = "n/256", params = "n : int64")]
+class MetalQsaRowsMove {
+    @ssbo @binding = 0 @role = "readwrite" @off = "roff" raw : array<uint16>     //! the stream's raw-key plane
+    @ssbo @binding = 1 @role = "readwrite" @off = "poff" page : array<uint16>   //! the page's rows from the run's first
+    @kargs pa : QsaMoveArgs
+
+    [metal_kernel(name = "metal_qsa_rows_move_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
+    def metal_qsa_rows_move {
+        let i = gl_GlobalInvocationID.x
+        if (i < pa.rows * pa.slots * pa.hs) {
+            let ps = i / pa.hs
+            let r = ((ps % pa.slots) * pa.seq + pa.pos0 + ps / pa.slots) * pa.hs + i % pa.hs
+            if (pa.up != 0u) {
+                raw[r] = page[i]
+            } else {
+                page[i] = raw[r]
+            }
+        }
+    }
+}
+
 //! The indexer's query heads in place in the projected rows, the stamp of `MetalQsaQueryT`: row
 //! `r` at `pos0 + r`, the query's gain row bound at its own offset, the rope off the model's table rows. A threadgroup a
 //! (row, head), `heads` of them
@@ -5861,8 +5935,8 @@ class MetalQsaSelectBits : MetalQsaPickT {
     }
 }
 
-//! The window's fused rope and K/V store, the f16-mirror stamp of the template both homes stamp (`GkRopeKvStore`), the stores
-//! clamped: the grid (pairs x rows), row b's q pairs roped in place in the [q | k | v] rows, its k pairs roped into the mirror row
+//! The window's fused rope and K/V store, the f16-region stamp of the template both homes stamp (`GkRopeKvStore`), the stores
+//! clamped: the grid (pairs x rows), row b's q pairs roped in place in the [q | k | v] rows, its k pairs roped into the region row
 //! its row-table entry names at depth cnt - 1 and its v pairs copied beside (`rope_kv_tabled`; `pa.mirbase` the layer index)
 [metal_dispatch(name = "enc_rpstb16_c", pso = "g_pso_rpstb16", tg = 64, grid = "npairs/64, nrows", params = "npairs : int64, nrows : int64")]
 class MetalRopeStoreBF16 : GkRopeKvStore {
@@ -5879,7 +5953,7 @@ class MetalRopeStoreBF16 : GkRopeKvStore {
     }
 }
 
-//! the f32-mirror stamp of the same form on `GkRopeKvStore`: straight stores, no clamp
+//! the f32-region stamp of the same form on `GkRopeKvStore`: straight stores, no clamp
 [metal_dispatch(name = "enc_rpstb32_c", pso = "g_pso_rpstb32", tg = 64, grid = "npairs/64, nrows", params = "npairs : int64, nrows : int64")]
 class MetalRopeStoreBF32 : GkRopeKvStore {
     typedef KT = float
@@ -6045,12 +6119,12 @@ class MetalSqAttnDXNv4 : MetalSqAttnDQuantT {
     override PARTS = 4u
 }
 
-// q8_0-mirror batched rope + KV-row store: the RopeStoreQ8 shape (a simdgroup a block) with the byte-offset row table
+// q8_0-region batched rope + KV-row store: the RopeStoreQ8 shape (a simdgroup a block) with the byte-offset row table
 // (grid y = batch row; the new KV row lands at cnt-1). Same quantize_q8kv_row semantics.
 [metal_dispatch(name = "enc_rpstb_q8_c", pso = "g_pso_rpstb_q8", tg = 64, grid = "nthreads/64, nrows", params = "nthreads : int64, nrows : int64")]
 class MetalRopeStoreBQ8 : MetalRopeStoreQ8Base {
     @ssbo @binding = 0 @role = "read" qk : array<float>    //! [B x qstride] fused QKV rows (q ropes in `qr`)
-    @ssbo @binding = 1 @role = "write" ksh : array<float16> // the whole mirror arena, half-scale view (k dest)
+    @ssbo @binding = 1 @role = "write" ksh : array<float16> // the whole region arena, half-scale view (k dest)
     @ssbo @binding = 2 @role = "write" kqb : array<int8>    // the SAME arena, byte view
     @ssbo @binding = 3 @role = "write" vsh : array<float16>
     @ssbo @binding = 4 @role = "write" vqb : array<int8>
@@ -6093,7 +6167,7 @@ class MetalRopeStoreBQ8 : MetalRopeStoreQ8Base {
     }
 }
 
-//! nvfp4-mirror batched rope + KV-row store: the q8_0 batched store's grid and row table over the nvfp4 lane
+//! nvfp4-region batched rope + KV-row store: the q8_0 batched store's grid and row table over the nvfp4 lane
 [metal_dispatch(name = "enc_rpstb_nv4_c", pso = "g_pso_rpstb_nv4", tg = 64, grid = "nthreads/64, nrows", params = "nthreads : int64, nrows : int64",
     requires = "ka.head_size % 64")]
 class MetalRopeStoreBNv4 : MetalRopeStoreNv4Base {
@@ -6134,12 +6208,12 @@ class MetalRopeStoreBNv4 : MetalRopeStoreNv4Base {
     }
 }
 
-// tq4-mirror batched rope + KV-row store: the RopeStoreTq4 shape (threadgroup per head) with the
+// tq4-region batched rope + KV-row store: the RopeStoreTq4 shape (threadgroup per head) with the
 // byte-offset row table — grid (heads, batch rows); the new KV row lands at cnt-1.
 [metal_dispatch(name = "enc_rpstb_tq4_c", pso = "g_pso_rpstb_tq4", tgmem = "metal_rope_store_b_tq4_msl_tgmem", tg = "head_size", grid = "ntg, nrows", params = "ntg : int64, nrows : int64, head_size : int64")]
 class MetalRopeStoreBTq4 : MetalRopeStoreTq4Base {
     @ssbo @binding = 0 @role = "read" qk : array<float>    //! [B x qstride] fused QKV rows (q ropes + rotates in `qr`)
-    @ssbo @binding = 1 @role = "write" ksh : array<float16> // the whole mirror arena, half-scale view (k dest)
+    @ssbo @binding = 1 @role = "write" ksh : array<float16> // the whole region arena, half-scale view (k dest)
     @ssbo @binding = 2 @role = "write" kqb : array<uint8>   // the SAME arena, byte view
     @ssbo @binding = 3 @role = "write" vsh : array<float16>
     @ssbo @binding = 4 @role = "write" vqb : array<uint8>
@@ -6218,7 +6292,7 @@ struct KvRowsArgs {
     hs : uint      //!< a head's elements (the tq4 rotation's span)
 }
 
-//! A prefill window's roped K and V panel rows into a q8_0 mirror slab, a simdgroup a 32-block and a lane an element:
+//! A prefill window's roped K and V panel rows into a q8_0 region slab, a simdgroup a 32-block and a lane an element:
 //! `quantize_q8kv_row`'s scale and rounding through the store shell the rope-store stamps share, the rope already done
 [metal_dispatch(name = "enc_kv_rows_q8", pso = "g_pso_kv_rows_q8", tg = 64, grid = "nthreads/64", params = "nthreads : int64")]
 class MetalKvRowsQ8 : MetalRopeStoreQ8Base {
@@ -6230,7 +6304,7 @@ class MetalKvRowsQ8 : MetalRopeStoreQ8Base {
     @ssbo @binding = 5 @role = "alias" @off = "mvoff" vqb : array<int8>
     @uniform @binding = 6 ka : KvRowsArgs
 
-    [metal_kernel(name = "metal_kv_rows_q8_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror")]
+    [metal_kernel(name = "metal_kv_rows_q8_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
     def metal_kv_rows_q8 {
         let nblk = ka.nblk
         let total = ka.rows * nblk * 32u   // the K elements; the V elements follow
@@ -6252,7 +6326,7 @@ class MetalKvRowsQ8 : MetalRopeStoreQ8Base {
     }
 }
 
-//! A prefill window's roped K and V panel rows into an nvfp4 mirror slab, the q8_0 feed's grid over the nvfp4 lane
+//! A prefill window's roped K and V panel rows into an nvfp4 region slab, the q8_0 feed's grid over the nvfp4 lane
 [metal_dispatch(name = "enc_kv_rows_nv4", pso = "g_pso_kv_rows_nv4", tg = 64, grid = "nthreads/64", params = "nthreads : int64", requires = "ka.nblk % 2")]
 class MetalKvRowsNv4 : MetalRopeStoreNv4Base {
     @ssbo @binding = 0 @role = "read" @off = "koff" ks : array<float>
@@ -6261,7 +6335,7 @@ class MetalKvRowsNv4 : MetalRopeStoreNv4Base {
     @ssbo @binding = 3 @role = "write" @off = "mvoff" vqb : array<uint8>
     @uniform @binding = 4 ka : KvRowsArgs
 
-    [metal_kernel(name = "metal_kv_rows_nv4_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror")]
+    [metal_kernel(name = "metal_kv_rows_nv4_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
     def metal_kv_rows_nv4 {
         let nblk = ka.nblk
         let total = ka.rows * nblk * 32u
@@ -6281,7 +6355,7 @@ class MetalKvRowsNv4 : MetalRopeStoreNv4Base {
     }
 }
 
-//! A prefill window's roped K and V panel rows into a tq4 mirror slab, a threadgroup a (head, row): the head rotated by the
+//! A prefill window's roped K and V panel rows into a tq4 region slab, a threadgroup a (head, row): the head rotated by the
 //! signed FWHT, then quantized - `fwht_signs_row` and `quantize_tq4kv_row` through the store shell the rope-store stamps share
 [metal_dispatch(name = "enc_kv_rows_tq4", pso = "g_pso_kv_rows_tq4", tgmem = "metal_kv_rows_tq4_msl_tgmem", tg = "head_size", grid = "ntg, rows", params = "ntg : int64, rows : int64, head_size : int64")]
 class MetalKvRowsTq4 : MetalRopeStoreTq4Base {
@@ -6294,7 +6368,7 @@ class MetalKvRowsTq4 : MetalRopeStoreTq4Base {
     @ssbo @binding = 6 @role = "weight" signs : array<float>
     @uniform @binding = 7 ka : KvRowsArgs
 
-    [metal_kernel(name = "metal_kv_rows_tq4_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror")]
+    [metal_kernel(name = "metal_kv_rows_tq4_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
     def metal_kv_rows_tq4 {
         let hs = ka.hs
         let kvd = ka.nblk * 32u
@@ -6337,8 +6411,8 @@ def private kv_load_tq4_elem(sh : array<float16>; qb : array<uint8>; b0b, e : ui
     return float(sh[blk / 2u]) * float(int((e & 1u) != 0u ? by >> 4u : by & 15u) - 8)
 }
 
-//! A q8_0 mirror slab's rows decoded back into the window's K and V panels, a lane an element: the rows a block-codec
-//! window's attention reads are the rows its mirror stores (`cvt_q8kv_to_f32`)
+//! A q8_0 region slab's rows decoded back into the window's K and V panels, a lane an element: the rows a block-codec
+//! window's attention reads are the rows its region stores (`cvt_q8kv_to_f32`)
 [metal_dispatch(name = "enc_kv_load_q8", pso = "g_pso_kv_load_q8", tg = 64, grid = "nthreads/64", params = "nthreads : int64")]
 class MetalKvLoadQ8 {
     @ssbo @binding = 0 @role = "write" @off = "koff" ks : array<float>
@@ -6349,7 +6423,7 @@ class MetalKvLoadQ8 {
     @ssbo @binding = 5 @role = "read" @off = "mvoff" vqb : array<int8>
     @uniform @binding = 6 ka : KvRowsArgs
 
-    [metal_kernel(name = "metal_kv_load_q8_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror")]
+    [metal_kernel(name = "metal_kv_load_q8_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
     def metal_kv_load_q8 {
         let total = ka.rows * ka.nblk * 32u   // the K elements; the V elements follow
         let gid = gl_GlobalInvocationID.x
@@ -6405,7 +6479,7 @@ class MetalKvLoadTq4 : MetalRopeStoreTq4Base {
     @ssbo @binding = 6 @role = "weight" signs : array<float>
     @uniform @binding = 7 ka : KvRowsArgs
 
-    [metal_kernel(name = "metal_kv_load_tq4_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror")]
+    [metal_kernel(name = "metal_kv_load_tq4_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
     def metal_kv_load_tq4 {
         let hs = ka.hs
         let kvd = ka.nblk * 32u
@@ -6888,6 +6962,7 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
         }
     }
     g_pso_copy_row = compile_stamp(metal_copy_row_msl, ok)
+    g_pso_copy_bytes = compile_stamp(metal_copy_bytes_msl, ok)
     g_pso_emb = compile_stamp(metal_embed_q8_msl, ok)
     g_pso_emb_kq_k4 = compile_stamp(MetalEmbedK4_metal_embed_kq_msl, ok)
     g_pso_emb_kq_k5 = compile_stamp(MetalEmbedK5_metal_embed_kq_msl, ok)
@@ -7250,6 +7325,9 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
     g_pso_qsa_select = compile_stamp(metal_qsa_select_msl, qsa_ok)
     g_pso_qsa_select_routed = compile_stamp(metal_qsa_select_routed_msl, qsa_ok)
     g_pso_qsa_query_routed = compile_stamp(metal_qsa_query_routed_msl, qsa_ok)
+    var pool_ok = true   //! its own flag: without them an indexer model's rows stay off the page pool
+    g_pso_qsa_key_pool = compile_stamp(metal_qsa_key_pool_msl, pool_ok)
+    g_pso_qsa_rows_move = compile_stamp(metal_qsa_rows_move_msl, pool_ok)
     var bits_ok = true   //! its own flag: without it the window keeps the gather everywhere
     g_pso_qsa_select_bits = compile_stamp(metal_qsa_select_bits_msl, bits_ok)
     var mt_ok = true   //! its own flag: a box without the Metal 4 tensor toolchain keeps the stamp
@@ -8386,7 +8464,7 @@ def enc_rope_store(enc : MetalComputeEncoder?; f16 : bool; bqkv : MetalBuffer?; 
 }
 
 //! the fused q/k norm, rope and K/V store at one row (`GkQknRopeKv`): `nwg` head threadgroups over the [q | k | v] row of bqkv,
-//! the mirror K and V rows bound at koff / voff, the position's cos and sin rows at toff
+//! the region K and V rows bound at koff / voff, the position's cos and sin rows at toff
 def enc_qkn_rope(enc : MetalComputeEncoder?; f16 : bool; bqkv, kmb, vmb : MetalBuffer?; koff, voff : uint64;
                  bcos, bsin : MetalBuffer?; toff : uint64; bqkw, bbias : MetalBuffer?; var ka : GkQknRopeArgs; nwg : int64; bq : MetalBuffer? = null) {
     let bqr = bq != null ? bq : bqkv
@@ -8397,7 +8475,7 @@ def enc_qkn_rope(enc : MetalComputeEncoder?; f16 : bool; bqkv, kmb, vmb : MetalB
     }
 }
 
-//! ... and its rows form over the route table at rtoff, the mirror planes bound whole
+//! ... and its rows form over the route table at rtoff, the region planes bound whole
 def enc_qkn_rope_b(enc : MetalComputeEncoder?; f16 : bool; bqkv, bcos, bsin, brt, bqkw, bbias : MetalBuffer?; var ka : GkQknRopeArgs;
                    nwg, nrows : int64; rtoff : uint64 = 0ul; bq : MetalBuffer? = null) {
     let bqr = bq != null ? bq : bqkv
@@ -8429,12 +8507,12 @@ def enc_fwht_sign(enc : MetalComputeEncoder?; bsrc : MetalBuffer?; soff : uint64
     enc_fwht_sign_c(enc, bsrc, soff, bdst, signs_buffer(), bhs, bqs, nheads, nrows, head_size)
 }
 
-// q8_0-mirror rope+store: the K/V mirror rows bind TWICE each (half-scale + byte views at the
+// q8_0-region rope+store: the K/V region rows bind TWICE each (half-scale + byte views at the
 // same row offset); grid covers the q pairs, then a lane an element of the K and V rows (q8_store_threads)
 //! the q8_0 store's threads: a thread a q pair, then - from the next simdgroup boundary - a lane an element of the K and V rows
 def q8_store_threads(qd, kv_dim : int64) : int64 => (qd / 2l + 31l) / 32l * 32l + 2l * kv_dim
 
-//! the nvfp4 store's dispatch: the q8_0 store's threads (`q8_store_threads`) and arguments, the mirror rows bound once each
+//! the nvfp4 store's dispatch: the q8_0 store's threads (`q8_store_threads`) and arguments, the region rows bound once each
 
 //! the lane-an-element rope + store of one row under a block codec `kdt`: q8_0, or nvfp4 on the same grid and args
 def enc_rope_store_lanes(enc : MetalComputeEncoder?; kdt : KVDtype; bqkv : MetalBuffer?; vsoff : uint64;
@@ -9454,7 +9532,7 @@ def enc_attn_part_b(enc : MetalComputeEncoder?; kdt : KVDtype; bq, bpart, brt : 
     }
 }
 
-//! the all-queries form over a mirror of codec `kdt`: a block codec binds the arena's bytes beside its halfword view
+//! the all-queries form over a region of codec `kdt`: a block codec binds the arena's bytes beside its halfword view
 def enc_attn_all(enc : MetalComputeEncoder?; kdt : KVDtype; bq, bpart, brt : MetalBuffer?; rtoff : uint64; var ka : SqAttnTileArgs; bqh : MetalBuffer?;
                  pieces, kvh, rgroups : int64) {
     if (kdt == KVDtype.q8_0) {
@@ -9468,7 +9546,7 @@ def enc_attn_all(enc : MetalComputeEncoder?; kdt : KVDtype; bq, bpart, brt : Met
     }
 }
 
-//! the pick-list attention over a mirror of codec `kdt`, at the head `ka.hs` names: 256, else 128
+//! the pick-list attention over a region of codec `kdt`, at the head `ka.hs` names: 256, else 128
 def enc_attn_gather(enc : MetalComputeEncoder?; kdt : KVDtype; bq, bpart, brt : MetalBuffer?; rtoff : uint64; var ka : SqAttnTileArgs;
                     bqh, blst : MetalBuffer?; np, kvh, nrows : int64) {
     let wide = ka.hs == 256u
@@ -9499,7 +9577,7 @@ def enc_attn_gather(enc : MetalComputeEncoder?; kdt : KVDtype; bq, bpart, brt : 
 
 // HEAD-FASTEST launch (grid.x = heads): consecutive tgs share position rows (SLC locality at depth)
 //! Whether the fused attention has a stamp for a head: 64, 96 and 128 on the narrow stamps (a lane a quad, the lanes past a
-//! narrow head idle), the wide 256 and 512, on every mirror codec. A block codec needs a whole number of 32-element blocks a head.
+//! narrow head idle), the wide 256 and 512, on every region codec. A block codec needs a whole number of 32-element blocks a head.
 def attn_d_head_ok(head_size : int64) : bool
     => head_size == 64l || head_size == 96l || head_size == 128l || head_size == 256l || head_size == 512l
 
@@ -9561,7 +9639,7 @@ def enc_rope_store_b(enc : MetalComputeEncoder?; f16 : bool; bqkv, bcos, bsin, b
     }
 }
 
-// tq4-mirror batched rope+store: one threadgroup per (head, batch row), arena bound four ways
+// tq4-region batched rope+store: one threadgroup per (head, batch row), arena bound four ways
 def enc_rope_store_b_tq4(enc : MetalComputeEncoder?; bqkv, bcos, bsin, brt, bbias : MetalBuffer?; var ka : RopeStoreBTq4Args; ntg, nrows, head_size : int64; rtoff : uint64 = 0ul;
                          bq : MetalBuffer? = null) {
     enc_rpstb_tq4_c(enc, bqkv, g_arena, g_arena, g_arena, g_arena, bcos, bsin, signs_buffer(), brt, rtoff, bbias,
@@ -9691,7 +9769,7 @@ def metal_kernels_release {   // nolint:STYLE038 - flat one-release-per-PSO list
     release_handles(g_pso_qkn32, g_pso_qknb16, g_pso_qknb32)
     release_handles(g_pso_attn_nv4, g_pso_attnp_nv4, g_pso_rpst_nv4)
     release_handles(g_pso_rpst32, g_pso_argmax_rows, g_pso_copy_row, g_pso_emb, g_pso_emb_kq_k6)
-    release_handles(g_pso_argmax_slices, g_pso_argmax_merge)
+    release_handles(g_pso_argmax_slices, g_pso_argmax_merge, g_pso_copy_bytes)
     if (g_argmax_pv != null) {
         metal_release(g_argmax_pv)
         g_argmax_pv = null
@@ -9737,6 +9815,7 @@ def metal_kernels_release {   // nolint:STYLE038 - flat one-release-per-PSO list
     g_attn_all_ok = false
     release_handles(g_pso_qsa_proj, g_pso_qsa_key, g_pso_qsa_query, g_pso_qsa_score, g_pso_qsa_select, g_pso_attn_gather16)
     release_handles(g_pso_qsa_select_routed, g_pso_qsa_query_routed, g_pso_qsa_score_mt_routed)
+    release_handles(g_pso_qsa_key_pool, g_pso_qsa_rows_move)
     release_handles(g_pso_attn_gather_q, g_pso_attn_gather128, g_pso_qsa_score_mt, g_pso_qsa_select_bits)
     release_handles(g_pso_attn_all_q8, g_pso_attn_all_tq4, g_pso_attn_all_nv4, g_pso_attn_gather_q8, g_pso_attn_gather_tq4, g_pso_attn_gather_nv4)
     release_handles(g_pso_attn_gather128_q8, g_pso_attn_gather128_tq4, g_pso_attn_gather128_nv4)
@@ -22771,7 +22850,7 @@ def enc_cls_epi_rows(enc : MetalComputeEncoder?; by, bsupp : MetalBuffer?; vocab
 class template MetalDnConvT {
     @template_constant HX : bool = false   //!< the rows' f16 twin stored beside the f32 rows (the window's half-row walk reads it)
     @ssbo @binding = 0 x : array<float>     //! [rows x cd] fused qkv projection rows
-    @ssbo @binding = 1 hist : array<float>  //! the mirror pool: [cd x taps] channel-major history at each group's base
+    @ssbo @binding = 1 hist : array<float>  //! the slot pool: [cd x taps] channel-major history at each group's base
     @ssbo @binding = 2 @role = "weight" w : array<float>     // [cd x dconv] conv taps (raw fblob layout)
     @ssbo @binding = 3 y : array<float>     //! [rows x cd] conv output, silu'd
     @ssbo @binding = 4 grp : array<uint>    //! the group table, eight words a group (dn_grp_push)
@@ -22821,7 +22900,7 @@ class MetalDnConvHX : MetalDnConvT {
 [metal_dispatch(name = "enc_dn_conv_hist", pso = "g_pso_dn_hist", tg = 256, grid = "cd/256, ng", params = "cd : int64, ng : int64")]
 class MetalDnConvHist {
     @ssbo @binding = 0 @off = "xoff" x : array<float>     //! [rows x cd] the fused qkv rows
-    @ssbo @binding = 1 hist : array<float>  //! the mirror pool: each group's live history
+    @ssbo @binding = 1 hist : array<float>  //! the slot pool: each group's live history
     @ssbo @binding = 2 @role = "alias" histm : array<float> //! dual-store: the history one row short of the group's (verify shadow region)
     @ssbo @binding = 3 grp : array<uint>    //! the group table, eight words a group (dn_grp_push), then its capture records
     @uniform @binding = 4 ka : DnArgs
@@ -22937,11 +23016,11 @@ class MetalDnL2NormHX : MetalDnL2NormT {
 }
 
 //! the conv front on the template both homes stamp (`GkDnConv`): every group's rows over its own channel-major history in the
-//! mirror pool, the group table's eight words a group (`dn_grp_push`), up to eight taps
+//! slot pool, the group table's eight words a group (`dn_grp_push`), up to eight taps
 [ |> template_struct_instance]
 class template MetalDnConvNT : GkDnConv {
     override RING = 8
-    @ssbo @binding = 2 @role = "read" hist : array<float>     //! the mirror pool: [cd x taps] channel-major history at each group's base
+    @ssbo @binding = 2 @role = "read" hist : array<float>     //! the slot pool: [cd x taps] channel-major history at each group's base
     @ssbo @binding = 3 @role = "weight" w : array<float>      //! [cd x dconv] conv taps
     @ssbo @binding = 4 @role = "read" grp : array<uint>
 
@@ -22984,7 +23063,7 @@ def dn_conv_n_wgs(cd, npmax : int64; pb : int64 = 1l) : int64 => ((cd + 255l) / 
 class template MetalDnScanT {
     @template_constant PREP : bool = false   //! braw / graw hold beta and the decay (MetalDnPrep wrote them), not the raw projections
     @ssbo @binding = 0 @off = "cvoff" cv : array<CT>       //! [rows x cd] conv rows: q at 0 / k at kd / v at 2kd
-    @ssbo @binding = 1 st : array<StateT>   //! the mirror pool: each group's state layer [nvh x ds x ds] row-major (i·ds + j), in the stamp's element type
+    @ssbo @binding = 1 st : array<StateT>   //! the slot pool: each group's state layer [nvh x ds x ds] row-major (i·ds + j), in the stamp's element type
     @ssbo @binding = 2 @off = "boff" braw : array<float>  //! [rows x nvh] raw beta projections
     @ssbo @binding = 3 @off = "aoff" graw : array<float>  //! [rows x nvh] raw alpha projections
     @ssbo @binding = 4 @role = "weight" aa : array<float>    // [nvh] ssm_a = -exp(A_log) (fblob row)
@@ -23192,9 +23271,9 @@ class MetalDnGateHX : MetalDnGateT {
 [ |> template_struct_instance]
 class template MetalDnStepT {
     @ssbo @binding = 0 x : array<float>       //! [rows x cd] the projected qkv rows
-    @ssbo @binding = 1 hist : array<float>    //! the mirror pool: the group's channel-major history
+    @ssbo @binding = 1 hist : array<float>    //! the slot pool: the group's channel-major history
     @ssbo @binding = 2 @role = "weight" w : array<float>     //! [cd x dconv] conv taps
-    @ssbo @binding = 3 st : array<StateT>     //! the mirror pool: the group's state layer [nvh x ds x ds], in the stamp's element type
+    @ssbo @binding = 3 st : array<StateT>     //! the slot pool: the group's state layer [nvh x ds x ds], in the stamp's element type
     @ssbo @binding = 4 braw : array<float>    //! [rows x nvh] raw beta projections
     @ssbo @binding = 5 graw : array<float>    //! [rows x nvh] raw alpha projections
     @ssbo @binding = 6 @role = "weight" aa : array<float>
@@ -23682,7 +23761,7 @@ def enc_dn_zgate(enc : MetalComputeEncoder?; c : Config; bo, bz, bwn : MetalBuff
     }
 }
 
-//! One recurrent layer's planes over every group of rows - a group is one session's rows against its mirror's slot, rows
+//! One recurrent layer's planes over every group of rows - a group is one session's rows against its slot's slot, rows
 //! back to back in the planes - with the group table and the shapes the stages dispatch over
 struct DnStages {
     qkv : MetalBuffer?   //! [rows x cd] the projections
@@ -24555,7 +24634,7 @@ def metal_attn_tgs_race(dev : MetalDevice?; queue : MetalCommandQueue?) : tuple<
     let kv_bytes = keys * 512l * 2l
     var bk = metal_new_buffer(dev, uint64(kv_bytes))
     var bv = metal_new_buffer(dev, uint64(kv_bytes))
-    unsafe {   //! a small finite half in every element: the rows are pages of their own, as a served mirror's are
+    unsafe {   //! a small finite half in every element: the rows are pages of their own, as a served region's are
         memset8(metal_buffer_contents(bk), 0x3cu8, int(kv_bytes))
         memset8(metal_buffer_contents(bv), 0x3cu8, int(kv_bytes))
     }

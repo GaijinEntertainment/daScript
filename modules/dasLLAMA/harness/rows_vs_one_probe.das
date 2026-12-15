@@ -188,7 +188,7 @@ def private one_arm(m : Model; name : string; np, npos : int64) : ArmRun {
         one[0] = g_forced_seq[np + j - 1l]
         static_if (typeinfo builtin_module_exists(das_metal)) {
             if (g_one_unencoded) {
-                mirror_quiesce()
+                kv_region_quiesce()
             }
         }
         eval_(m, s, one)

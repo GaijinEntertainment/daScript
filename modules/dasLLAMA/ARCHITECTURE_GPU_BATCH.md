@@ -23,13 +23,11 @@ down as rows forms by each plane's tag over the expert panel once the routed W2 
 deltanet hybrid's recurrent layer runs its projections as rows sites, each plane by its tag on the step's own forms (the
 eight-row forms from `DASLLAMA_METAL_ROWS8_MIN` rows, row tiles past eight:
 `ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#rows8-matrix-unit`), then the conv, history,
-norm, scan and gate once each over every row, a row a session against that session's own `DnMirror`
-(`recurrent_batch`, `ARCHITECTURE_GPU_MTP.md#dn-group-stages`), and the mirrors advance when the step lands
-(`BatchLanding.dn_uids`); a step whose rows have no resident, stashed or CPU-synced state declines `dn_state`. The
-mirror cache (`g_dn_mirrors`, an LRU over the pool's slots, `ARCHITECTURE_GPU_MTP.md#dn-mirror-pool`) rests at four
-sessions and grows to whatever a scheduler names through the tier's `gpu_dn_room_` seam at its creation
-(`create_scheduler` -> the facade's `gpu_dn_room`), and the batch build names its own row count too: a cache narrower
-than the batch would evict a row of the step it prepares. Every plane a weight site lands in - the recurrent
+norm, scan and gate once each over every row, a row a session against that session's own `DnSlot`
+(`recurrent_batch`, `ARCHITECTURE_GPU_MTP.md#dn-group-stages`), and the slots advance when the step lands
+(`BatchLanding.dn_uids`); a step whose rows have no resident or CPU-synced state declines `dn_state`. The
+state slots (`g_dn_slots`, `ARCHITECTURE_GPU_MTP.md#dn-slot-pool`) are a slot a K/V region asked, and the batch build
+stamps every row's slot into its command before it prepares one, so no row takes another's. Every plane a weight site lands in - the recurrent
 projections' and the gated q projection's among them - is sized to the step's padded rows (the wider of the four-row
 tile reach `mr` and the panel `mp`), because an eight-row form writes its whole panel past the live rows. `eval_batch_` hands a
 hybrid's rows to an armed device driver first and to the CPU stack's own hybrid form
@@ -37,7 +35,7 @@ hybrid's rows to an armed device driver first and to the CPU stack's own hybrid 
 blob-only model's declined step falls to the single-row forward. The batch's split single-pass
 attention (`MetalSqAttnDKvT` and its combine) takes the head width at run time from one
 compiled variant - a lane owns one quad of the head, a head of 128 fills the simdgroup and a
-head of 64 or 96 idles the lanes past it (zero query, no store) - serving all three on every mirror codec
+head of 64 or 96 idles the lanes past it (zero query, no store) - serving all three on every region codec
 with no per-head stamp (the block codecs' twin template, `MetalSqAttnDQuantT`, reads a lane's
 quad as four quants of a 32-element block and its scale). A head of 256 or 512 takes the WIDE
 stamps of either template: a threadgroup is one slice group, and its two or four simdgroups each
@@ -79,14 +77,14 @@ the context grows until it is gone. The tile form's threadgroup is one row, one 
 share a K/V head. Its four simdgroups take 64 keys a step: Q K^T as 8x8 matrix products (`simdgroup_multiply_accumulate`,
 the float q rows against the half K rows loaded transposed), the online softmax over the step's scores in threadgroup
 memory, and P V accumulated the same way, so a key's row is loaded once for the eight heads. A row's last step slides
-back onto its last 64 keys with the keys it shares with the step before masked, so no mirror row past the row's count is
+back onto its last 64 keys with the keys it shares with the step before masked, so no region row past the row's count is
 read and no key of a deep row is scored outside a matrix product; a row under 64 keys, which only a far count under the
 shipped one reaches, goes a lane a key.
 
 A row's keys split into at most 128 pieces of whole steps (`attn_tile_pieces`; the 128 bounds the partial plane's
 bytes, and the count under it is the box's - `#metal-attn-pieces`), and a piece writes the record the fused form's slice group writes - a head of 128's sums, the piece's max and its sum - so the combine is the fused form's with
 the piece count as its entry count, and the partial plane is sized for the wider of the two counts
-(`attn_d_entries`). The form serves an f16 mirror, a head of 128, 256 or 512 with a multiple of eight q heads a K/V head,
+(`attn_d_entries`). The form serves an f16 region, a head of 128, 256 or 512 with a multiple of eight q heads a K/V head,
 on a model with no attention sinks, no logit cap and no gated q; a layer with a window or a ring keeps the fused form in
 the same step (gemma-4: the tile form on the full-context layers of 512, the fused WIDE stamp on the sliding ones).
 Where the pipeline does not build, every layer keeps the fused form.
@@ -131,12 +129,12 @@ A piece is the tile form's piece and writes the tile form's record, the max as a
 partial plane are the tile form's. The form serves a head of 256 with sixteen q heads a K/V head or fewer on a
 model the packed tile stamp serves, the gate read in place; any other layer of the step keeps its tile or fused form.
 
-**The form reads a block codec's mirror by decoding at its staging** (`BLK`; `MetalSqAttnAllQ8`, `Tq4`, `Nv4`;
+**The form reads a block codec's region by decoding at its staging** (`BLK`; `MetalSqAttnAllQ8`, `Tq4`, `Nv4`;
 `attn_all_codec_ok`). The staging is the one place the form reads K and V, so under q8_0, tq4 or nvfp4 a thread decodes
 its eight elements to halves into the tile (`all_stage8`) where the f16 stamp copies a 16-byte word, and everything
 after the staging is the f16 stamp's. A q8_0 or tq4 value rounds to a half there; an nvfp4 value is exact in one. A tq4
 row is staged in the rotated basis the store left it in: the queries reach the Q table rotated, and the step's
-un-rotation follows the combine as it follows every tq4 form. The tile stamps read an f16 mirror alone.
+un-rotation follows the combine as it follows every tq4 form. The tile stamps read an f16 region alone.
 The kernel assumes the matrix unit's lane layout, which is the device's: `attn_all_probe` runs the form against a
 double reference when the pipelines build, and a box that misses the bar keeps the tile forms.
 

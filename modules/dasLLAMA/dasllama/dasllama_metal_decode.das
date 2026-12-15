@@ -11,7 +11,7 @@ require dasllama/dasllama_env  // the g_env_* knob globals ([EnvConfig] declarat
 require metal/das_metal_boost
 require dasllama/dasllama_common
 require dasllama/dasllama_math
-require dasllama/dasllama_gpu_math   // kv_ring_row: a mirror position's row
+require dasllama/dasllama_gpu_math   // kv_ring_row: a region position's row
 require dasllama/dasllama_ple   // ple_plane: the per-layer-embedding planes
 require dasllama/dasllama_metal_common public
 require dasllama/dasllama_metal_kernels public
@@ -26,27 +26,21 @@ require daslib/typemacro_boost   // [template_struct_instance] — the layer enc
 //                             (MetalQ8Gemv_metal_q8_gemv_msl, f32 activations) over CONCATENATED weight
 //                             regions (upload_region_cat) into one output buffer each —
 //                             downstream dispatches bind at byte offsets
-//   metal_sq_attn16/32        single-query attention over the KV mirror, one threadgroup per
+//   metal_sq_attn16/32        single-query attention over the KV region, one threadgroup per
 //                             (stream, head), simdgroup-cooperative coalesced K scoring; depth
 //                             > 128 rows takes the fused single-pass metal_sq_attn_d where it
 //                             serves the model, else metal_sq_attn_part16/32 + metal_sq_attn_comb
 //                             (chunked split-K: occupancy scales with depth)
 //   metal_rope_store16/32     fused rope + KV-row store: q ropes in place, k ropes straight
-//                             into the mirror with cvt_f32_to_f16's exact ±65504 clamp (CPU
+//                             into the region with cvt_f32_to_f16's exact ±65504 clamp (CPU
 //                             fallback steps read byte-identical KV), v copies alongside
 //   metal_add_rms             fused residual add + rmsnorm (the trailing one feeds the NEXT
 //                             layer's attention norm; layer 0 gets a prologue rms)
 // rmsnorm / add / swiglu / the classifier GEMV reuse the prefill module's MSL sources verbatim
 // (own PSOs, zero copy drift).
 //
-// GPU-resident KV = a lazy LOGICAL mirror per session, keyed by Session.uid (address keying is
-// unsound: scheduler churn ABAs same-geometry sessions, paged sessions have no flat base,
-// kv_pool_grow reallocs blobs in place, Stream erase memmoves Sessions). The CPU session cache
-// stays the source of truth: uploads gather logical rows [watermark, pos) through kv_runs,
-// pos < watermark = rewind detected (the ASR release_kv_pages + n_past = 0 pattern) → re-upload
-// from 0, and after each step the GPU's row bytes memcpy VERBATIM back into the CPU cache (the
-// CPU never re-encodes — mirror dtype == session dtype by the f16/f32 gate). Flat and paged
-// sessions are the same driver code: the GPU kernels only ever see a dense logical slab.
+// A session's K/V is its region of the device arena, keyed by Session.uid (`kv_region_prepare`,
+// `ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena`): the host holds no copy.
 
 
 [finalize, arch(at="../ARCHITECTURE_GPU_METAL_LIFECYCLE.md#metal-family-lifecycle")]
@@ -56,9 +50,9 @@ def private metal_context_shutdown {
     metal_prefill_shutdown()
 }
 
-//! Release every GPU object the driver family holds — mirrors, weight regions, pools, PSOs,
+//! Release every GPU object the driver family holds — regions, weight regions, pools, PSOs,
 //! queue, device (the tests' leak-gate rail, same contract as metal_prefill_shutdown). Lazily
-//! re-initializes on the next served step; all mirrors rebuild from the CPU caches on demand.
+//! re-initializes on the next served step; a live session's K/V goes with the arena, so it starts again from position 0.
 def public metal_decode_shutdown {
     model_verdicts_forget()
     discard_pre()
@@ -75,7 +69,7 @@ def public metal_decode_shutdown {
 // ... plus the decode-specific gates (uniform f16/f32 KV, attention depth, a real session uid)
 [unused_argument(pos)]   // depth retired (M2.4) — pos stays in the gate signature for future clauses
 def private decode_decline(t : Model; s : Session; pos : int64) : MetalDecodeDecline {
-    // mirror + writeback move raw row bytes, so the session codec must equal the mirror dtype; depth is capacity-bounded by the mirror arena, not gated here
+    // the region stores raw row bytes, so the session codec must equal the region dtype; depth is capacity-bounded by the region arena, not gated here
     if (s.kv_dtype_k != s.kv_dtype_v || !metal_kv_served(s.kv_dtype_k)) {
         return MetalDecodeDecline.kv_dtype
     }
@@ -133,7 +127,7 @@ struct private StepRes {
     pos : int64
     chain_pos : int64   // the position the layer chain's row 0 encodes at - the single row's own, the verify's step position (its StepRes sits one ahead), the batch's first row
     uid : uint64
-    kdt : KVDtype         // the session/mirror KV codec (kdt == vdt gated)
+    kdt : KVDtype         // the session/region KV codec (kdt == vdt gated)
     s16 : bool
     gpu_logits : bool
     chunked : bool
@@ -155,7 +149,7 @@ struct private StepRes {
     spec_draw : bool         //! the chain opened on the device's draw over the previous step's landing (a sampled session), not on its argmax
     brng : MetalBuffer?      //! the session's LCG state the draw steps, poked at the pre-encode
     draw_args : MetalSelDrawArgs
-    koff : uint64         // mirror arena offsets captured at encode time; arena_epoch pins the
+    koff : uint64         // region arena offsets captured at encode time; arena_epoch pins the
     voff : uint64         // BUFFER those offsets index (a grow-rebuild frees it — stale pre-steps discard)
     arena_epoch : int64
     cap : int64
@@ -253,7 +247,7 @@ struct private StepRes {
     u_qkvd_sw : MetalBuffer?
     u_scale_sw : MetalBuffer?
     // scalar twins of the attention uniforms, for the kargs binds. Set beside the buffers with
-    // the SAME expressions, so `het ? k_x_sw : k_x` mirrors `het ? u_x_sw : u_x` value for value.
+    // the SAME expressions, so `het ? k_x_sw : k_x` regions `het ? u_x_sw : u_x` value for value.
     k_hs : uint
     k_hs_sw : uint
     k_kstride : uint
@@ -368,7 +362,7 @@ struct private StepRes {
     bytes_hcd : uint64         // one wide row
     bytes_lr : uint64
     bytes_hc : uint64
-    // the n-gram PLE side input (config.ple_layer >= 0): the heads gather on the device or poke in from the CPU's gather; the ring rides the DnMirror
+    // the n-gram PLE side input (config.ple_layer >= 0): the heads gather on the device or poke in from the CPU's gather; the ring rides the DnSlot
     png : bool
     bple_emb : MetalBuffer?    // the gathered heads: the gather kernel's output, or poked and GPU-read-only
     ple_gather_dev : bool      //! the heads are gathered on the device off `bple_ids`, into `bple_emb`
@@ -387,7 +381,7 @@ struct private StepRes {
     bytes_ple_in : uint64
     // deltanet (Wave D) — recurrent-layer scratch + the gated-attention twins; dn steps only
     dn : bool
-    bdn_state : MetalBuffer?   //! the DnMirror pool (mirror-owned, never released here)
+    bdn_state : MetalBuffer?   //! the DnSlot pool (slot-owned, never released here)
     bdn_qkv : MetalBuffer?     // [cd] fused qkv projection row
     bdn_cv : MetalBuffer?      // [cd] conv output (l2-normed in place)
     bdn_z : MetalBuffer?       // [di] z gate row
@@ -407,8 +401,8 @@ struct private StepRes {
     fold_tp : MetalBuffer?     //! the previous verify's tape, whose kept rows this verify folds; null where none is owed
     fold_pslot : uint64        //! a layer's slot of it, bytes
     bfold_pend : MetalBuffer?  //! the groups' owed table
-    dn_rd : int64              //! the single row's mirror region its recurrent stages read
-    dn_wr : int64              //! the single row's mirror region its recurrent stores land in, live once the step lands
+    dn_rd : int64              //! the single row's slot region its recurrent stages read
+    dn_wr : int64              //! the single row's slot region its recurrent stores land in, live once the step lands
     dn_epoch : int64           //! the pool generation the single row's group table was built over
     btape : MetalBuffer?
     tape_slot : uint64
@@ -562,7 +556,7 @@ def private qsa_rows_of_groups() : bool {
     g_qsa_rows |> clear()
     g_qsa_rows |> reserve(length(g_v_groups))
     for (g in g_v_groups) {
-        let mq = mirror_qsa_planes(g.uid)
+        let mq = kv_region_qsa_planes(g.uid)
         if (!mq.on) {
             g_qsa_rows |> clear()
             return false
@@ -580,7 +574,7 @@ def private qsa_rows_of_batch(ws : BatchWorkspace; sessions : array<Session?>; n
     g_qsa_rows |> reserve(nrows)
     for (i in range64(nrows)) {
         continue if (g_b_grp_nr[i] == 0l)
-        let mq = mirror_qsa_planes(sessions[i].uid)
+        let mq = kv_region_qsa_planes(sessions[i].uid)
         if (!mq.on) {
             g_qsa_rows |> clear()
             return false
@@ -596,7 +590,7 @@ def private qsa_rows_of_batch(ws : BatchWorkspace; sessions : array<Session?>; n
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
 def private acquire_qsa(t : Model; s : Session; var r : StepRes; top, nrows, streams : int64; draft : bool) {
     let c = t.config
-    let mq = mirror_qsa_planes(s.uid)
+    let mq = kv_region_qsa_planes(s.uid)
     let multi = streams > 1l
     r.qsa = multi ? long_length(g_qsa_rows) == streams : mq.on
     r.qsa_multi = multi
@@ -1353,7 +1347,7 @@ def private add_single(var e : SingleLayerEnc; enc : MetalComputeEncoder?; bg : 
 def private moe_args_single(e : SingleLayerEnc; ndim, ddim, eplane, xs, hasb : uint; down : bool) : MoeGemvArgs
     => MoeGemvArgs(ndim = ndim, ddim = ddim, eplane = eplane, xs = xs, ss = e.r.k_moe_ss, bxs = 0u, bys = 0u, hasb = hasb)
 
-//! whether a layer's q/k norm, rope and K/V store run as the one fused pass (`GkQknRopeKv`): a q/k-norm model on a scalar mirror
+//! whether a layer's q/k norm, rope and K/V store run as the one fused pass (`GkQknRopeKv`): a q/k-norm model on a scalar region
 def private qkn_fused(c : Config; kdt : KVDtype) : bool => c.qk_norm && (kdt == KVDtype.f16 || kdt == KVDtype.f32)
 
 //! whether a gated layer's q stays in its [q | gate] rows (`bdn_qg`, a head 2 hs apart): the rope and the attention read it there
@@ -1378,7 +1372,7 @@ def private qkn_weights(t : Model; l, head_size : int64) : MetalBuffer? {
     }
 }
 
-//! the single row's rope + KV store: the codec's form over the mirror's byte offsets
+//! the single row's rope + KV store: the codec's form over the region's byte offsets
 [unused_argument(rowb)]
 def private rope_store_single(var e : SingleLayerEnc; t : Model; enc : MetalComputeEncoder?; l : int64; het, kvsh : bool;
                               bbias, bcos_l, bsin_l : MetalBuffer?; lkoff, lvoff : uint64; rowb, qd, kv_dim, head_size, n_heads : int64) {
@@ -1392,7 +1386,7 @@ def private rope_store_single(var e : SingleLayerEnc; t : Model; enc : MetalComp
     let k_npall_l = het ? r.k_npall_sw : r.k_npall
     let k_nblk_l = het ? r.k_nblk_sw : r.k_nblk
     let pos = r.pos
-    // shared-KV layers dispatch the Q rows only — no K rope, no mirror row store
+    // shared-KV layers dispatch the Q rows only — no K rope, no region row store
     let rs_rot = r.k_rot != 0u ? r.k_rot : k_hs_l   // 0 = full rope, i.e. this layer's head size
     let gd = qg_direct(c, r.kdt)
     let bq = gd ? r.bdn_qg : null
@@ -1402,25 +1396,25 @@ def private rope_store_single(var e : SingleLayerEnc; t : Model; enc : MetalComp
             var qka = RopeStoreQ8Args(qd = k_qd_l, head_size = k_hs_l, npairs_q = k_npq_l,
                 nblk = k_nblk_l, neox = r.k_neox, has_bias = r.k_hasb, rot = rs_rot, qhs = qhs)
             enc_rope_store_lanes(enc, r.kdt, r.bqkv, uint64((qd + kv_dim) * 4l), g_arena, g_arena,
-                lkoff + uint64(mirror_row_at(t, r.kdt, l, pos)), lvoff + uint64(mirror_row_at(t, r.kdt, l, pos)),
+                lkoff + uint64(kv_region_row_at(t, r.kdt, l, pos)), lvoff + uint64(kv_region_row_at(t, r.kdt, l, pos)),
                 bcos_l, bsin_l, bbias, qka,
                 kvsh ? qd / 2l : q8_store_threads(qd, kv_dim), bq)
         } elif (r.kdt == KVDtype.tq4) {
             var tka = RopeStoreTq4Args(qd = k_qd_l, head_size = k_hs_l, nheads = r.k_nh,
                 kv_mul = k_kvm_l, neox = r.k_neox, has_bias = r.k_hasb, rot = rs_rot, qhs = qhs)
             enc_rope_store_tq4(enc, r.bqkv, uint64((qd + kv_dim) * 4l), g_arena, g_arena,
-                lkoff + uint64(mirror_row_at(t, r.kdt, l, pos)), lvoff + uint64(mirror_row_at(t, r.kdt, l, pos)),
+                lkoff + uint64(kv_region_row_at(t, r.kdt, l, pos)), lvoff + uint64(kv_region_row_at(t, r.kdt, l, pos)),
                 bcos_l, bsin_l, bbias, tka,
                 kvsh ? n_heads : n_heads + 2l * (kv_dim / head_size), head_size, bq)
         } elif (qkn_fused(c, r.kdt)) {
             var qka = qkn_args(t, l, qd, kv_dim, head_size, int64(rs_rot), r.k_neox != 0u, r.k_hasb != 0u, r.k_eps, 0l, 0l, 0l)
             qka.qstride = qhs
-            enc_qkn_rope(enc, f16v, r.bqkv, g_arena, g_arena, lkoff + uint64(mirror_row_at(t, r.kdt, l, pos)), lvoff + uint64(mirror_row_at(t, r.kdt, l, pos)),
+            enc_qkn_rope(enc, f16v, r.bqkv, g_arena, g_arena, lkoff + uint64(kv_region_row_at(t, r.kdt, l, pos)), lvoff + uint64(kv_region_row_at(t, r.kdt, l, pos)),
                 bcos_l, bsin_l, 0ul, qkn_weights(t, l, head_size), bbias, qka, kvsh ? n_heads : n_heads + kv_dim / head_size, bq)
         } else {
             var rka = gk_rope_kv_args(int64(k_qd_l), kv_dim, int64(k_hs_l), int64(k_npq_l), int64(k_npall_l), r.k_neox != 0u, r.k_hasb != 0u, int64(rs_rot))
             enc_rope_store(enc, f16v, r.bqkv, uint64((qd + kv_dim) * 4l), g_arena, g_arena,
-                lkoff + uint64(mirror_row_at(t, r.kdt, l, pos)), lvoff + uint64(mirror_row_at(t, r.kdt, l, pos)),
+                lkoff + uint64(kv_region_row_at(t, r.kdt, l, pos)), lvoff + uint64(kv_region_row_at(t, r.kdt, l, pos)),
                 bcos_l, bsin_l, 0ul, bbias, rka,
                 kvsh ? qd / 2l : (qd + kv_dim) / 2l)
         }
@@ -1489,7 +1483,7 @@ def private encode_qsa_rows(t : Model; r : StepRes; enc : MetalComputeEncoder?; 
 }
 
 //! Whether the fused single-pass attention serves a model's rows: a lane owns one quad of the head (a head of 64, 96 or 128),
-//! a simdgroup 128 dims of a wide one (a head of 256 or 512), on every mirror codec. A model's two head classes each
+//! a simdgroup 128 dims of a wide one (a head of 256 or 512), on every region codec. A model's two head classes each
 //! need their stamp: `hs_sw` is the sliding class's head, the base head where there is one class.
 [arch(at="../ARCHITECTURE_GPU_BATCH.md#metal-batch-row-shapes")]
 def private attn_d_serves(head_size, hs_sw : int64) : bool
@@ -1535,10 +1529,10 @@ def private encode_attn_d(t : Model; r : StepRes; enc : MetalComputeEncoder?; l,
     let blockc = kv_block_codec(r.kdt)
     let c = t.config
     let kvd = uint(layer_kv_dim(c, l))
-    let lays = route_per_layer ? uint2(0u, 0u) : mirror_route_lay(t, r.kdt, l)
+    let lays = route_per_layer ? uint2(0u, 0u) : kv_region_route_lay(t, r.kdt, l)
     //! the layer's own head class: `head_size` and the K/V row are its, so its heads a K/V head and its score scale follow
     let gd = qg_direct(c, r.kdt)
-    var dka = SqAttnDArgs(lay = lays.x, layr = lays.y, ring = uint(mirror_ring(t, l)), kstride = blockc ? kvd / 32u : kvd, nheads = uint(n_heads),
+    var dka = SqAttnDArgs(lay = lays.x, layr = lays.y, ring = uint(kv_region_ring(t, l)), kstride = blockc ? kvd / 32u : kvd, nheads = uint(n_heads),
         kv_mul = uint(n_heads * head_size) / kvd, hs = uint(head_size),
         scale = c.attn_scale > 0.0 ? c.attn_scale : 1.0 / sqrt(float(head_size)),
         qstride = gd ? uint(2l * n_heads * head_size) : uint(n_heads * head_size) + 2u * kvd, nsgs = uint(r.d_nsgs),
@@ -1585,7 +1579,7 @@ def private encode_attn_d(t : Model; r : StepRes; enc : MetalComputeEncoder?; l,
 }
 
 //! the attention combine writes the out projection's rows8 table: the step carries the tables, the combine's lanes are whole
-//! 32-blocks of a head, and no pass stands between the combine and the projection (the rotated mirror's un-rotate, the gate)
+//! 32-blocks of a head, and no pass stands between the combine and the projection (the rotated region's un-rotate, the gate)
 def private attn_d_tables(t : Model; r : StepRes; head_size : int64) : bool {
     let c = t.config
     return (r.bxt != null && (head_size / attn_d_halves(head_size)) % 32l == 0l
@@ -1614,7 +1608,7 @@ def private attention_single(var e : SingleLayerEnc; t : Model; enc : MetalCompu
     } elif (r.chunked) {
         var pka = SqAttnPartArgs(cnt = cnt, kstride = kstride_l, nheads = uint(n_heads),
             kv_mul = kvm_u, hs = hs_u, scale = scale_u, nchunks = uint(nchunks),
-            softcap = c.attn_logit_softcap, window = lsl ? uint(c.sliding_window) : 0u, qhs = qhs_u, gated = gated_u, ring = uint(mirror_ring(t, l)))
+            softcap = c.attn_logit_softcap, window = lsl ? uint(c.sliding_window) : 0u, qhs = qhs_u, gated = gated_u, ring = uint(kv_region_ring(t, l)))
         enc_attn_part(enc, r.kdt, g_arena, g_arena, lkoff, lvoff, bq, r.bpart, pka, n_heads * nchunks, head_size)
         var cka = SqAttnCombArgs(nch = uint(nchunks), nheads = uint(n_heads), hs = hs_u,
             chlo = lsl ? r.k_chlo : 0u, hass = hass_u)
@@ -1836,7 +1830,7 @@ def private hc_draft_prelude(t : Model; var r : StepRes; enc : MetalComputeEncod
 
 //! The device gather binds the n-gram table whole, so the image - the table among its planes - then stands on the device entire:
 //! it serves where an image of `image_bytes` leaves a quarter of the device's working set of `working_set` bytes for what a
-//! serving model binds past its image - the K/V mirror, a prefill window's scratch, a drafter
+//! serving model binds past its image - the K/V region, a prefill window's scratch, a drafter
 [arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#ngram-device-gather")]
 def metal_ngram_dev_fits(image_bytes, working_set : uint64) : bool => image_bytes <= working_set / 4ul * 3ul
 
@@ -1966,7 +1960,7 @@ def private ple_side_step(r : StepRes; t : Model; enc : MetalComputeEncoder?) {
         if (nr == 1l) {
             enc_ple_side_rows(enc, t, r.bhc, 0ul, r.bple_key, 0ul, r.bple_val, 0ul, r.bple_gated, 0ul, r.bdn_state, r.ple_ring_base,
                 r.bdn_state, r.ple_ring_base, r.chain_pos, 1l, false)
-        } elif (r.batch_rows) {   // one row a session: each writes its own mirror's ring in place, as the single row does
+        } elif (r.batch_rows) {   // one row a session: each writes its own region's ring in place, as the single row does
             for (i in range64(nr)) {
                 let rb = uint64(i) * r.bytes_hcd
                 let pos_i = int64(g_b_rte[i * 4l + 3l]) - 1l   // the route table's cnt is the row's position + 1
@@ -2088,8 +2082,8 @@ struct template LayerEncT {
             let qd = n_heads * head_size
             let qkvd = qd + 2l * kv_dim
             let rowb = kv_row_bytes(r.kdt, kv_dim)
-            let lkoff = r.koff + uint64(mirror_lbase(t, r.kdt, cap, l))
-            let lvoff = r.voff + uint64(mirror_lbase(t, r.kdt, cap, l))
+            let lkoff = r.koff + uint64(kv_region_lbase(t, r.kdt, cap, l))
+            let lvoff = r.voff + uint64(kv_region_lbase(t, r.kdt, cap, l))
             var u_hs_l = het ? r.u_hs_sw : r.u_hs
             var u_kvd_l = het ? r.u_kvd_sw : r.u_kvd
             var u_qd_l = het ? r.u_qd_sw : r.u_qd
@@ -2133,7 +2127,7 @@ struct template LayerEncT {
                     enc_gemv_qkv_rs(enc, f16v, bwq_.buf, bwq_.boff,
                         uint64((t.wk_offs[l] / 32l) * 34l), uint64((t.wv_offs[l] / 32l) * 34l),
                         r.bxb, r.bqkv, g_arena, g_arena,
-                        lkoff + uint64(mirror_row_at(t, r.kdt, l, pos)), lvoff + uint64(mirror_row_at(t, r.kdt, l, pos)),
+                        lkoff + uint64(kv_region_row_at(t, r.kdt, l, pos)), lvoff + uint64(kv_region_row_at(t, r.kdt, l, pos)),
                         bcos_l, bsin_l, bbias, fka, qkvd)
                 } else {
                     if (c.q_gated) {
@@ -2617,7 +2611,7 @@ def private encode_cls_tail(t : Model; var r : StepRes; enc : MetalComputeEncode
     enc_cls_tail_rows(t, r, enc, norm_off, bcls, 1l, hc_norm_off, hc_down_off, hc_up_off, true)
     enc_sel_tail(t, r, enc, bcls, 1l)
     if (r.blog_zero_copy != null && r.blog != null) {
-        // spec-capable step: mirror zero-copy logits into pooled staging — the next step's speculative argmax reads that, never session memory
+        // spec-capable step: region zero-copy logits into pooled staging — the next step's speculative argmax reads that, never session memory
         enc_copy_row(enc, r.blog_zero_copy, 0ul, r.blog, 0ul, r.u_vocab, c.vocab_size)
     }
 }
@@ -2662,7 +2656,7 @@ def private encode_draft_step(t : Model; var r : StepRes; with_cls : bool = true
 
 let private DRAFT_UNSCORED = -1.0e30   //! a landed draft row's logit past the draft's cut
 
-// land the draft step: the draft-slab KV row back to the CPU cache, logits + mtp_h handoff
+// land the draft step: logits + mtp_h handoff
 // (the seam variant lands the KV row ONLY). NO watermark/dn-cursor touch — the draft rewrites
 // a row BELOW the watermark in its OWN slab and never runs the recurrent branch
 def private finish_draft_step(t : Model; var s : Session; r : StepRes; seam : bool = false) : bool {
@@ -2672,8 +2666,7 @@ def private finish_draft_step(t : Model; var s : Session; r : StepRes; seam : bo
     g_msel_landed_slot = r.sel_slot
     if (ok) {
         unsafe {
-            land_draft_row(t, s, r.pos, r.cap, r.koff, r.voff, reinterpret<uint8?>(metal_buffer_contents(g_arena)),
-                seam ? null : metal_buffer_contents(r.hc ? r.bhc_save : r.bxf),
+            land_draft_row(t, s, seam ? null : metal_buffer_contents(r.hc ? r.bhc_save : r.bxf),
                 (seam || r.blog_zero_copy != null) ? null : metal_buffer_contents(r.blog))
         }
         if (!seam && r.cls_rows < t.config.vocab_size) {   //! the rows past the draft's cut hold an earlier step's logits: no draft scored them
@@ -2688,7 +2681,7 @@ def private finish_draft_step(t : Model; var s : Session; r : StepRes; seam : bo
     return ok
 }
 
-//! the draft step at head row `pos - 1` opened and poked, the mirror held through `wm_pos` (the trunk position where none is
+//! the draft step at head row `pos - 1` opened and poked, the region held through `wm_pos` (the trunk position where none is
 //! given); a step whose `gpu_logits` is off declined, the caller releasing it either way
 def private metal_draft_step_open(t : Model; var s : Session; token, pos, wm_pos : int64) : StepRes {
     let c = t.config
@@ -2699,10 +2692,8 @@ def private metal_draft_step_open(t : Model; var s : Session; token, pos, wm_pos
     discard_batch_pre()   // the round advances the rows a pre-encoded batch step was built for
     let dpos = pos - 1l
     let need_wm = wm_pos >= 0l ? wm_pos : pos
-    if (!key_exists(g_mirrors, s.uid) || g_mirrors[s.uid].watermark < need_wm) {
-        return none if (!mirror_prepare(t, s, need_wm).ok)
-    }
-    let mr = g_mirrors[s.uid]
+    return none if (!key_exists(g_kv_regions, s.uid) || g_kv_regions[s.uid].watermark < need_wm)
+    let mr = g_kv_regions[s.uid]
     return none if (mr.cap_rows < pos || mr.kdt != s.kv_dtype_k || mr.vdt != s.kv_dtype_v)
     var r = acquire_step(t, s, dpos, mr.koff, mr.voff, mr.cap_rows, [draft = true])
     return r if (!r.gpu_logits)
@@ -2722,7 +2713,7 @@ def private metal_draft_step_open(t : Model; var s : Session; token, pos, wm_pos
 }
 
 //! forward_mtp's GPU twin: the draft head against a resident blob model. `pos` is the trunk position (n_past); the draft row
-//! lands at pos-1 (rotary is delta-invariant). Prepares the session's mirror to rows [0, pos) itself (adopted, built or
+//! lands at pos-1 (rotary is delta-invariant). Prepares the session's region to rows [0, pos) itself (adopted, built or
 //! uploaded from the cache); needs GPU logits. false = declined.
 [hot_path, arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-nextn-chain"), arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-round-one-join")]
 def metal_mtp_draft_forward(t : Model; var s : Session; token, pos : int64; seam : bool = false; wm_pos : int64 = -1l) : bool {
@@ -2751,8 +2742,8 @@ def metal_mtp_seam_row(t : Model; var s : Session; token, pos : int64) : bool =>
 var private @scratch g_vrt : array<uint>   // per-layer 2-row route entries: uint4(koff_el+lbase, voff_el+lbase, cap, cnt_i)
 
 //! the verify seat's rows: the session's uid (a session pointer is not identity, and a parked group
-//! outlives the call that held its session), its k+1 rows at `row0`, its slab and its recurrent mirror
-//! (mirror-owned), and its tape slots
+//! outlives the call that held its session), its k+1 rows at `row0`, its slab and its recurrent slot
+//! (slot-owned), and its tape slots
 struct private MtpVerifyGroup {
     uid : uint64
     ple_hist : int64   // the session's n-gram conv ring width, as the verify saved it
@@ -2768,7 +2759,7 @@ struct private MtpVerifyGroup {
     dn_cbase : uint64
     dn_salt : uint64
     dn_calt : uint64
-    ple_base : uint64   // the n-gram conv ring inside the mirror (qwen4exp)
+    ple_base : uint64   // the n-gram conv ring inside the region (qwen4exp)
     tape_base : uint64
 }
 var private @pool g_v_groups : array<MtpVerifyGroup>   //! the verify being encoded: the layer encoders read the rows' groups here
@@ -2781,7 +2772,7 @@ def public metal_mtp_chained_rounds() : int64 => g_chain_rounds
 //! before it seats a verify
 def metal_mtp_seat_shape_ok(t : Model; s : Session) : bool => metal_mtp_verify_ok(t, s)
 
-//! the verify's shape gate: one K/V codec on both sides (every mirror codec the decode serves), a silu FFN (dense or routed MoE with
+//! the verify's shape gate: one K/V codec on both sides (every region codec the decode serves), a silu FFN (dense or routed MoE with
 //! or without the shared expert), no epilogue exotics; a missing attn_v and the moe_with_dense / mx4 MoE forms have no verify arm
 def private metal_mtp_verify_ok(t : Model; s : Session) : bool {
     let c = t.config
@@ -2962,15 +2953,15 @@ def private rope_store_verify(var e : VerifyLayerEnc; t : Model; enc : MetalComp
     let qrow = gd ? uint(2l * qd) : 0u
     if (r.kdt == KVDtype.tq4) {
         var tka = RopeStoreBTq4Args(lay = 0u, qd = uint(qd), head_size = uint(head_size), nheads = uint(n_heads), kv_mul = r.k_kvm,
-            qstride = qkvd, neox = r.k_neox, has_bias = r.k_hasb, rot = uint(vrot), qhs = qhs, qrow = qrow, ring = uint(mirror_ring(t, l)))
+            qstride = qkvd, neox = r.k_neox, has_bias = r.k_hasb, rot = uint(vrot), qhs = qhs, qrow = qrow, ring = uint(kv_region_ring(t, l)))
         enc_rope_store_b_tq4(enc, r.bqkv, bcos_l, bsin_l, r.brt, bbias, tka, n_heads + 2l * (kv_dim / head_size), r.nrows, head_size, rtoff, bq)
     } elif (kv_block_codec(r.kdt)) {
         var qka = RopeStoreBQ8Args(lay = 0u, nblk = uint(kv_dim / 32l), qd = uint(qd), head_size = uint(head_size), npairs_q = uint(qd / 2l),
-            qstride = qkvd, neox = r.k_neox, has_bias = r.k_hasb, rot = uint(vrot), qhs = qhs, qrow = qrow, ring = uint(mirror_ring(t, l)))
+            qstride = qkvd, neox = r.k_neox, has_bias = r.k_hasb, rot = uint(vrot), qhs = qhs, qrow = qrow, ring = uint(kv_region_ring(t, l)))
         enc_rope_store_b_lanes(enc, r.kdt, r.bqkv, bcos_l, bsin_l, r.brt, bbias, qka, q8_store_threads(qd, kv_dim), r.nrows, rtoff, bq)
     } elif (qkn_fused(t.config, r.kdt)) {
         var nka = qkn_args(t, l, qd, kv_dim, head_size, vrot, r.k_neox != 0u, r.k_hasb != 0u, r.k_eps, int64(qkvd), vrot / 2l, 0l)
-        nka.ring = uint(mirror_ring(t, l))
+        nka.ring = uint(kv_region_ring(t, l))
         if (gd) {
             nka.qstride = qhs
             nka.qrow = qrow
@@ -2979,7 +2970,7 @@ def private rope_store_verify(var e : VerifyLayerEnc; t : Model; enc : MetalComp
             n_heads + 2l * (kv_dim / head_size), r.nrows, rtoff, bq)
     } else {
         var vrka = gk_rope_kv_args(int64(r.k_qd), int64(r.k_kvd), int64(r.k_hs), int64(r.k_npq), int64(r.k_npall), r.k_neox != 0u, r.k_hasb != 0u, vrot,
-            0l, 0l, r.nrows, int64(qkvd), int64(qkvd), vrot / 2l, 0l, mirror_ring(t, l))
+            0l, 0l, r.nrows, int64(qkvd), int64(qkvd), vrot / 2l, 0l, kv_region_ring(t, l))
         enc_rope_store_b(enc, r.kdt == KVDtype.f16, r.bqkv, bcos_l, bsin_l, r.brt, bbias, vrka, (qd + kv_dim) / 2l, r.nrows, rtoff)
     }
 }
@@ -3008,7 +2999,7 @@ def private attention_verify(var e : VerifyLayerEnc; t : Model; enc : MetalCompu
     } elif (r.chunked) {
         var pka = SqAttnPartBArgs(lay = 0u, kstride = kstride, nheads = uint(n_heads),
             kv_mul = uint(n_heads / c.n_kv_heads), hs = uint(head_size), scale = vscale,
-            qstride = qstride, nchmax = uint(nchunks), softcap = c.attn_logit_softcap, window = 0u, qhs = qhs, gated = gated, ring = uint(mirror_ring(t, l)))
+            qstride = qstride, nchmax = uint(nchunks), softcap = c.attn_logit_softcap, window = 0u, qhs = qhs, gated = gated, ring = uint(kv_region_ring(t, l)))
         enc_attn_part_b(enc, r.kdt, bq, r.bpart, r.brt, pka, r.nrows, nchunks, n_heads, head_size, [rtoff = rtoff])
         var cka = SqAttnCombArgs(nch = uint(nchunks), nheads = uint(n_heads),
             hs = uint(head_size), window = 0u, hass = 0u)
@@ -3416,7 +3407,7 @@ def private wait_cb_spun(cb : MetalCommandBuffer?) {
 }
 
 //! waits the verify `r`; false = it failed, logged and declined. Each group's rows then land through
-//! `verify_group_writeback`, by the caller that holds the group's session
+//! `verify_group_land`, by the caller that holds the group's session
 def private finish_verify_step(r : StepRes) : bool {
     let ts_wait = prof_ticks()
     wait_cb_spun(r.cb)
@@ -3431,22 +3422,12 @@ def private finish_verify_step(r : StepRes) : bool {
     return ok
 }
 
-//! lands group `g`'s KV rows into its stream `s` and its rows' logits into the stream's verify rows;
-//! accept/reject bookkeeping is the caller's
-def private verify_group_writeback(t : Model; var s : Session; r : StepRes; g : MtpVerifyGroup; land_logits, head : bool) {
+//! lands group `g`'s rows' logits into its stream `s`'s verify rows; accept/reject bookkeeping is the caller's
+def private verify_group_land(t : Model; var s : Session; r : StepRes; g : MtpVerifyGroup; land_logits : bool) {
     let c = t.config
     unsafe {
-        let ab = reinterpret<uint8?>(metal_buffer_contents(g_arena))
         var lg = reinterpret<uint8?>(metal_buffer_contents(r.blog))
         let vb = c.vocab_size * 4l
-        for (l in range64(c.n_layers + (head ? c.n_layer_nextn : 0l))) {   // + the warmed draft-slab rows
-            let rowb = kv_row_bytes(s.kv_dtype_k, layer_kv_dim(c, l))
-            let lb = mirror_lbase(t, s.kv_dtype_k, g.cap, l)
-            for (i in range64(g.nr)) {
-                mirror_row_writeback(s, c.seq_len, l, kv_ring_row(g.pos + i, mirror_ring(t, l)), kv_phys_row(s, g.pos + i), rowb, lb, ab, g.koff, g.voff)
-            }
-        }
-        mirror_qsa_writeback(t, s, g.pos, g.pos + g.nr)
         s.mtp_logits_b |> ensure_length(g.nr * c.vocab_size)
         if (land_logits) {
             memcpy(addr < void? >(s.mtp_logits_b[0]), reinterpret<void?>(lg + g.row0 * vb), uint64(g.nr * vb))
@@ -3524,9 +3505,9 @@ def private encode_dn_replay(t : Model; var r : StepRes; gi : int64; nrun : int6
     pool_release(g_upool, tab.buf, tab.bytes)
 }
 
-//! The round's commit at `pos` after `a` of `k` drafts: the host half (`mtp_round_commit_host`) and the mirror's watermark
+//! The round's commit at `pos` after `a` of `k` drafts: the host half (`mtp_round_commit_host`) and the region's watermark
 def mtp_round_commit(var s : Session; pos, k, a : int64) {
-    g_mirrors[s.uid].watermark = pos + a + 1l
+    g_kv_regions[s.uid].watermark = pos + a + 1l
     mtp_round_commit_host(s, pos, k, a)
 }
 
@@ -3542,10 +3523,10 @@ def mtp_round_accept(c : Config; var s : Session; pos, kd, r0 : int64; trace : s
     return a
 }
 
-//! `s` has no mirror, or one short of `pos` or of a round's `k` drafts past it
-def mtp_mirror_short(s : Session; pos, k : int64) : bool {
-    return true if (!key_exists(g_mirrors, s.uid))
-    let mr = g_mirrors[s.uid]
+//! `s` has no region, or one short of `pos` or of a round's `k` drafts past it
+def mtp_region_short(s : Session; pos, k : int64) : bool {
+    return true if (!key_exists(g_kv_regions, s.uid))
+    let mr = g_kv_regions[s.uid]
     return mr.watermark < pos || mr.cap_rows < pos + k + 1l
 }
 
@@ -3557,9 +3538,9 @@ def private group_routes(t : Model; r : StepRes; nr : int64) : tuple<buf : Metal
     g_vrt |> grow_resize((c.n_layers + c.n_layer_nextn) * 4l * nr)
     for (l in range64(c.n_layers + c.n_layer_nextn)) {
         for (g in g_v_groups) {
-            //! each group's layer bases follow ITS mirror's cap - a deeper stream's slice is taller than group 0's
-            let lb = route_entry(g.koff + uint64(mirror_lbase(t, r.kdt, g.cap, l)))
-            let vb = route_entry(g.voff + uint64(mirror_lbase(t, r.kdt, g.cap, l)))
+            //! each group's layer bases follow ITS region's cap - a deeper stream's slice is taller than group 0's
+            let lb = route_entry(g.koff + uint64(kv_region_lbase(t, r.kdt, g.cap, l)))
+            let vb = route_entry(g.voff + uint64(kv_region_lbase(t, r.kdt, g.cap, l)))
             for (i in range64(g.nr)) {
                 let e = (l * nr + g.row0 + i) * 4l
                 g_vrt[e] = lb
@@ -3590,18 +3571,11 @@ def private group_routes(t : Model; r : StepRes; nr : int64) : tuple<buf : Metal
     return (buf = brt, bytes = bytes_rt)
 }
 
-//! lands a draft row: its draft-slab KV row back to the stream's cache, then - when `hx` is given - the
-//! head's own h_nextn as the stream's carry hidden (NOT a trunk hidden: the warm's seam row must not
-//! consume it) and, when `lg` is given, the row's logits
-def private land_draft_row(t : Model; var s : Session; pos : int64; cap : int64; koff, voff : uint64;
-                           ab : uint8?; hx, lg : void?) {
+//! lands a draft row: when `hx` is given the head's own h_nextn as the stream's carry hidden (NOT a trunk hidden: the
+//! warm's seam row must not consume it) and, when `lg` is given, the row's logits
+def private land_draft_row(t : Model; var s : Session; hx, lg : void?) {
     let c = t.config
-    let l = c.n_layers
     unsafe {
-        let rowb = kv_row_bytes(s.kv_dtype_k, layer_kv_dim(c, l))
-        let lb = mirror_lbase(t, s.kv_dtype_k, cap, l)
-        mirror_row_writeback(s, c.seq_len, l, kv_ring_row(pos, mirror_ring(t, l)), kv_phys_row(s, pos), rowb, lb, ab, koff, voff)
-        mirror_qsa_writeback(t, s, pos, pos + 1l)   //! the head's indexer key of the row goes down beside its K/V row
         if (hx != null) {
             memcpy(addr < void? >(s.mtp_h[0]), hx, mtp_h_dim(c) * 4l)
             s.mtp_h_pos1 = 0l
@@ -3722,8 +3696,84 @@ var private g_v_replays_tape = 0l
 var private g_v_commit_one = g_env_metal.commit_one   //! an n-gram model's ring save and rows ride the verify's buffer, its restore the replay's
 var private g_v_commit_one_rounds = 0l
 
-//! The fold a landed verify owes its session's recurrent mirror: the verify's tape and the rows of it the walk kept. The
-//! mirror's stored state stands at `pos`, its position at `pos + pend`.
+var private g_copy_sizes : table<uint64; MetalBuffer?>   //! a copy command's uniforms, one a distinct run length: a pool page's rows repeat one
+
+//! `spans` copied on the device as one command, run to its end (`register_device_copy`): K/V rows between a region and a
+//! pool page, a recurrent checkpoint row
+[cold_path]
+def private device_copy_run(spans : array<DeviceCopy>) {
+    return if (empty(spans))
+    if (!metal_decode_init()) {
+        panic("dasLLAMA metal: a device copy found no decode kernels")
+    }
+    var cb = metal_new_command_buffer_unretained(g_queue)
+    var enc = metal_new_compute_encoder(cb)
+    g_copy_sizes |> clear()
+    for (sp in spans) {
+        if (!key_exists(g_copy_sizes, sp.bytes)) {
+            g_copy_sizes[sp.bytes] = uniform_u32(uint(sp.bytes))
+        }
+        var un = g_copy_sizes[sp.bytes]
+        enc_copy_bytes(enc, sp.src, sp.soff, sp.dst, sp.doff, un, int64(sp.bytes))
+    }
+    metal_end_encoding(enc)
+    metal_release(enc)
+    metal_commit(cb)
+    metal_wait_until_completed(cb)
+    if (metal_command_buffer_failed(cb)) {
+        panic("dasLLAMA metal: a device copy failed: {cb_error_text(cb)}")
+    }
+    metal_release(cb)
+    for (un in values(g_copy_sizes)) {
+        pool_release(g_upool, un, 4ul)
+    }
+    g_copy_sizes |> clear()
+}
+
+//! `runs` of raw indexer keys moved between pool pages and the planes at `qoff` and `qpool` as one command, run to its end
+//! (`register_qsa_pool_keys`): down out of the raw plane, or `up` into it and then every indexer layer's blocks of
+//! positions [0, pooled) pooled off it; false, nothing moved, where the stamps did not build
+[cold_path, arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def private qsa_pool_keys_run(t : Model; runs : array<QsaPageRun>; qoff, qpool : uint64; cap, pooled : int64; up : bool) : bool {
+    return false if (!metal_decode_init() || g_pso_qsa_rows_move == null || g_pso_qsa_key_pool == null)
+    return true if (empty(runs))
+    let c = t.config
+    let slots = qsa_slot_count(c)
+    var cb = metal_new_command_buffer_unretained(g_queue)
+    var enc = metal_new_compute_encoder(cb)
+    for (run in runs) {
+        var ma = QsaMoveArgs(hs = uint(c.indexer_head_size), slots = uint(slots), seq = uint(cap), pos0 = uint(run.pos0),
+            rows = uint(run.rows), up = up ? 1u : 0u)
+        enc_qsa_rows_move(enc, g_arena, qoff, run.buf, run.boff, ma, run.rows * slots * c.indexer_head_size)
+    }
+    if (up && pooled > 0l) {
+        let tab = metal_qsa_rope_tab(t, pooled)
+        for (l in range64(c.n_layers + c.n_layer_nextn)) {
+            continue if (!layer_is_qsa(c, l))
+            let gk = plane_of(g_dev, t, t.fblob, t.idx_kn_offs[l])
+            var pa = metal_qsa_args(c, qsa_layer_slot(c, l), cap, 0l, pooled, 0l, 0l)
+            enc_qsa_key_pool(enc, g_arena, qoff, g_arena, qpool, gk.buf, gk.boff, tab.bcos, 0ul, tab.bsin, 0ul, pa, pooled)
+        }
+    }
+    metal_end_encoding(enc)
+    metal_release(enc)
+    metal_commit(cb)
+    metal_wait_until_completed(cb)
+    if (metal_command_buffer_failed(cb)) {
+        panic("dasLLAMA metal: an indexer key move failed: {cb_error_text(cb)}")
+    }
+    metal_release(cb)
+    return true
+}
+
+[init]
+def private device_copy_register {
+    register_device_copy(@@device_copy_run)
+    register_qsa_pool_keys(@@qsa_pool_keys_run)
+}
+
+//! The fold a landed verify owes its session's recurrent slot: the verify's tape and the rows of it the walk kept. The
+//! slot's stored state stands at `pos`, its position at `pos + pend`.
 struct DnOwed {
     tape : MetalBuffer?
     bytes : uint64     //! the tape's pool size
@@ -3778,36 +3828,36 @@ def private dn_fold_take(fold : bool; uid : uint64; pos : int64) : DnOwed {
     return DnOwed() if (!fold || !dn_fold_adoptable(uid, pos))
     var carry = g_v_owed
     g_v_owed = DnOwed()
-    dn_mirror_owes(false)
+    dn_slot_owes(false)
     return carry
 }
 
-//! the finished verify's head folded the rows of `carry` into the mirror's second region: it is `uid`'s state at `pos`
+//! the finished verify's head folded the rows of `carry` into the slot's second region: it is `uid`'s state at `pos`
 def private dn_fold_taken(var carry : DnOwed&; uid : uint64; pos : int64) {
     return if (carry.tape == null)
-    dn_mirror_flip(uid, pos)
+    dn_slot_flip(uid, pos)
     dn_owed_release(carry)
     g_v_folds++
 }
 
-//! the owed fold is `uid`'s, up to `pos`, not begun alone, over a mirror resident there: a verify of `uid` at `pos` folds it at its head
+//! the owed fold is `uid`'s, up to `pos`, not begun alone, over a slot resident there: a verify of `uid` at `pos` folds it at its head
 def private dn_fold_adoptable(uid : uint64; pos : int64) : bool
-    => g_v_owed.tape != null && g_v_owed.cb == null && g_v_owed.uid == uid && g_v_owed.pos + g_v_owed.pend == pos && dn_mirror_resident_at(uid, pos)
+    => g_v_owed.tape != null && g_v_owed.cb == null && g_v_owed.uid == uid && g_v_owed.pos + g_v_owed.pend == pos && dn_slot_resident_at(uid, pos)
 
-//! the landed verify `r`'s tape leaves the step: its `n` rows are owed to `uid`'s mirror, whose stored state stands at `pos`
+//! the landed verify `r`'s tape leaves the step: its `n` rows are owed to `uid`'s slot, whose stored state stands at `pos`
 def private dn_fold_owe(c : Config; var r : StepRes; uid : uint64; pos, n : int64) {
     g_v_owed = DnOwed(tape = r.btape, bytes = r.tape_slot * uint64(r.n_dn_taped), slot = r.tape_slot, rows = n, pend = n, uid = uid,
         pos = pos, layers = r.n_dn_taped, ka = dn_args(c, 0l, false))
     r.btape = null
-    dn_mirror_owes(true)
+    dn_slot_owes(true)
 }
 
-//! The fold `o` begun alone: its kept rows into the mirror's live region in place, one buffer committed with no wait. A mirror
+//! The fold `o` begun alone: its kept rows into the region's live region in place, one buffer committed with no wait. A region
 //! no longer resident at the owed position takes nothing.
 [arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#mtp-dn-fold")]
 def private dn_fold_alone_commit(var o : DnOwed&) {
-    return if (o.cb != null || o.pend <= 0l || !dn_mirror_resident_at(o.uid, o.pos + o.pend))
-    let offs = dn_mirror_region_offs(o.uid, dn_mirror_cur(o.uid))
+    return if (o.cb != null || o.pend <= 0l || !dn_slot_resident_at(o.uid, o.pos + o.pend))
+    let offs = dn_slot_region_offs(o.uid, dn_slot_cur(o.uid))
     let sw = uint(offs.state_off / dn_pool_state_elem())
     let cw = uint(offs.conv_off / 4ul)
     o.bgrp = scalar_buffer(pool_acquire_untracked(g_upool, g_dev, 32ul), fixed_array(0u, 0u, sw, sw, cw, cw, 0u, 0u))
@@ -3827,7 +3877,7 @@ def private dn_fold_alone_commit(var o : DnOwed&) {
     g_v_fold_alone++
 }
 
-//! the fold begun alone waited and its tables handed back; a failed one drops the session's recurrent mirror
+//! the fold begun alone waited and its tables handed back; a failed one drops the session's recurrent slot
 def private dn_fold_alone_retire(var o : DnOwed&) {
     return if (o.cb == null)
     dn_cb_retire(o.cb, o.uid, "MTP: the recurrent fold")
@@ -3835,14 +3885,14 @@ def private dn_fold_alone_retire(var o : DnOwed&) {
     pool_release(g_upool, o.bpend, 16ul)
 }
 
-//! The owed fold settled - run alone where it was not begun, waited - and its tape handed back: what any reader of the mirror
+//! The owed fold settled - run alone where it was not begun, waited - and its tape handed back: what any reader of the region
 //! takes but the session's next verify, which folds a fold not yet begun at its own head.
 [hot_path, arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#mtp-dn-fold")]
 def private dn_fold_settle {
     return if (g_v_owed.tape == null)
     var o = g_v_owed
     g_v_owed = DnOwed()
-    dn_mirror_owes(false)
+    dn_slot_owes(false)
     dn_fold_alone_commit(o)
     dn_fold_alone_retire(o)
     dn_owed_release(o)
@@ -3853,7 +3903,7 @@ def private dn_fold_decline(var carry : DnOwed&) {
     if (carry.tape != null) {
         g_v_owed = carry
         carry.tape = null
-        dn_mirror_owes(true)
+        dn_slot_owes(true)
     }
     dn_fold_settle()
 }
@@ -3901,14 +3951,14 @@ def public get_metal_replay_unwaited : bool => g_v_replay_unwaited
 //! the recurrent replays the rollback seat encoded, and of them those committed unwaited, since the process began
 def public metal_verify_replays : tuple<total : int64; unwaited : int64> => (total = g_v_replays, unwaited = g_v_replays_unwaited)
 
-//! the failed recurrent buffer `cb` logged as `what` and `uid`'s recurrent mirror dropped
+//! the failed recurrent buffer `cb` logged as `what` and `uid`'s recurrent slot dropped
 [cold_path]
 def private dn_cb_failed_drop(cb : MetalCommandBuffer?; uid : uint64; what : string) {
-    to_log(LOG_ERROR, "dasLLAMA metal {what} failed ({cb_error_text(cb)}) - the session's recurrent mirror drops\n")
-    dn_mirror_drop(uid)
+    to_log(LOG_ERROR, "dasLLAMA metal {what} failed ({cb_error_text(cb)}) - the session's recurrent slot drops\n")
+    dn_slot_drop(uid)
 }
 
-//! the recurrent buffer `cb` waited and released; a failed one logged as `what` and `uid`'s recurrent mirror dropped
+//! the recurrent buffer `cb` waited and released; a failed one logged as `what` and `uid`'s recurrent slot dropped
 def private dn_cb_retire(var cb : MetalCommandBuffer?&; uid : uint64; what : string) {
     metal_wait_until_completed(cb)
     if (metal_command_buffer_failed(cb)) {
@@ -3918,7 +3968,7 @@ def private dn_cb_retire(var cb : MetalCommandBuffer?&; uid : uint64; what : str
     cb = null
 }
 
-//! the unwaited replay waited and its table handed back; a failed one drops the session's recurrent mirror, which is then
+//! the unwaited replay waited and its table handed back; a failed one drops the session's recurrent slot, which is then
 //! neither live nor re-derivable
 [arch(at="../ARCHITECTURE_GPU_MTP_DECODE.md#mtp-replay-form")]
 def private replay_retire {
@@ -3952,7 +4002,7 @@ def private mtp_verify_released(uid : uint64) {
         dn_fold_alone_retire(g_v_owed)
         dn_owed_release(g_v_owed)
         g_v_owed = DnOwed()
-        dn_mirror_owes(false)
+        dn_slot_owes(false)
     }
     return if (!g_v_parked)
     var live = 0
@@ -3980,14 +4030,14 @@ def private metal_mtp_cold_why(t : Model; s : Session; pos, k : int64) : string 
         why = "no device"
     } elif (!metal_mtp_verify_ok(t, s)) {
         why = COLD_SHAPE
-    } elif (c.recr_mask != 0ul && !dn_mirror_at(s.uid, pos)) {
-        why = "the recurrent mirror does not stand at the round's position"   //! the verify scans the decode mirror's live region
-    } elif (!key_exists(g_mirrors, s.uid)) {
-        why = "the session has no K/V mirror"
+    } elif (c.recr_mask != 0ul && !dn_slot_at(s.uid, pos)) {
+        why = "the recurrent slot does not stand at the round's position"   //! the verify scans the decode slot's live region
+    } elif (!key_exists(g_kv_regions, s.uid)) {
+        why = "the session has no K/V region"
     } else {
-        let kmr = g_mirrors[s.uid]
+        let kmr = g_kv_regions[s.uid]
         if (kmr.watermark < pos) {
-            why = "the mirror's watermark sits below the round"
+            why = "the region's watermark sits below the round"
         } elif (kmr.cap_rows < pos + k + 1l) {
             why = "the slab holds fewer rows than the round's"
         }
@@ -3997,8 +4047,8 @@ def private metal_mtp_cold_why(t : Model; s : Session; pos, k : int64) : string 
         to_log(LOG_WARNING, "dasLLAMA metal: a stream's speculative rounds run as plain steps - {why} (said once)\n")
     }
     if (!empty(why) && g_env_mtp_debug == "cold") {
-        let dnp = c.recr_mask != 0ul && key_exists(g_dn_mirrors, s.uid) ? g_dn_mirrors[s.uid].pos : -1l
-        let wm = key_exists(g_mirrors, s.uid) ? g_mirrors[s.uid].watermark : -1l
+        let dnp = c.recr_mask != 0ul && key_exists(g_dn_slots, s.uid) ? g_dn_slots[s.uid].pos : -1l
+        let wm = key_exists(g_kv_regions, s.uid) ? g_kv_regions[s.uid].watermark : -1l
         to_log(LOG_INFO, "mtp cold: {why} (pos={pos} k={k} h_pos1={s.mtp_h_pos1} dn_pos={dnp} watermark={wm})\n")
     }
     return why
@@ -4093,7 +4143,7 @@ struct MetalVerifySplit {
     rows : int64   //! the verify's rows: the anchor and the round's drafts
     to_seat_us : int64
     retire_us : int64   //! ... of the prep: the parked step and its replay retired, the pending step finished
-    dn_us : int64       //! ... the recurrent mirror's prepare
+    dn_us : int64       //! ... the recurrent slot's prepare
     prep_us : int64
     enc_us : int64
     wait_us : int64
@@ -4203,7 +4253,7 @@ def private chain_draft_slow(t : Model; var s : Session) {
     if (g_v_chain_on && g_v_chain_held) {   //! the draft ran: its winner and its row land as the slow draft's do
         metal_wait_until_completed(g_v_chain.cb)
         if (!metal_command_buffer_failed(g_v_chain.cb)) {
-            chain_draft_winner(t, s)
+            chain_draft_winner(s)
             chain_draft_drop()
             return
         }
@@ -4214,19 +4264,18 @@ def private chain_draft_slow(t : Model; var s : Session) {
     }
 }
 
-//! the parked draft's winner into `s.mtp_vbatch[1]` and its K/V row to the host cache
-def private chain_draft_winner(t : Model; var s : Session) {
+//! the parked draft's winner into `s.mtp_vbatch[1]`
+def private chain_draft_winner(var s : Session) {
     unsafe {
         let tokp = reinterpret<uint?>(metal_buffer_contents(g_v_chain.btok))
         s.mtp_vbatch[1] = int64(tokp[0])
-        land_draft_row(t, s, g_v_chain.pos, g_v_chain.cap, g_v_chain.koff, g_v_chain.voff, reinterpret<uint8?>(metal_buffer_contents(g_arena)), null, null)
     }
 }
 
 [arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-nextn-chain")]
-def private chain_draft_land(t : Model; var s : Session) {
+def private chain_draft_land(var s : Session) {
     return if (!g_v_chain_on)
-    chain_draft_winner(t, s)
+    chain_draft_winner(s)
     if (g_v_chain_held) {
         g_chain_held_rounds++
     } else {
@@ -4315,29 +4364,11 @@ def private verify_late_commit(t : Model; var s : Session; var r : StepRes; n, p
     g_v_late_rounds++
 }
 
-//! a slice about to grow: no step in flight writes it
-[cold_path]
-def private slice_grow_quiesce() {
-    finish_pending_step()
-}
-
-//! room in `s`'s slice for the verify's `n` rows from `pos`: a slice short of them grows first, the host's rows taken up again;
-//! `ok` false where it cannot
-[cold_path]   //! the fast return aside, a slice's rebuild
-def private verify_room(t : Model; var s : Session; n, pos : int64) : tuple<ok : bool; grown : bool> {
-    return (ok = true, grown = false) if (g_mirrors[s.uid].cap_rows >= pos + n)
-    return (ok = mirror_prepare_rows(t, s, pos, pos + n).ok, grown = true)
-}
-
-//! `verify_room` with the round's chain draft settled around it: a held draft lands before its slice grows, and a draft whose
-//! arena moved under the verify's acquire (stale offsets), or whose verify is not two rows, runs the slow draft
+//! room in `s`'s slice for the verify's `n` rows from `pos`, the round's chain draft settled: a draft whose arena was made anew
+//! under the verify's acquire (stale offsets), or whose verify is not two rows, runs the slow draft
 def private verify_room_chain(t : Model; var s : Session; n, pos : int64) : bool {
-    if (g_v_chain_on && g_v_chain_held && g_mirrors[s.uid].cap_rows < pos + n) {
-        chain_draft_slow(t, s)
-    }
-    let room = verify_room(t, s, n, pos)
-    return false if (!room.ok)
-    if (g_v_chain_on && (room.grown || n != 2l || g_v_chain.arena_epoch != g_arena_epoch)) {
+    return false if (g_kv_regions[s.uid].cap_rows < pos + n)
+    if (g_v_chain_on && (n != 2l || g_v_chain.arena_epoch != g_arena_epoch)) {
         chain_draft_slow(t, s)
     }
     return true
@@ -4363,7 +4394,7 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
     finish_pending_step()
     discard_batch_pre()   // the round advances the rows a pre-encoded batch step was built for
     g_v_split.retire_us = int64(get_time_usec(ts_seat))
-    if (n < 2l || n > MTP_MAX_ROWS || !key_exists(g_mirrors, s.uid)) {
+    if (n < 2l || n > MTP_MAX_ROWS || !key_exists(g_kv_regions, s.uid)) {
         chain_draft_drop()
         dn_fold_settle()
         return false
@@ -4381,7 +4412,7 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
     } else {
         mtp_verify_prep_n(t, s, toks, n, pos)
     }
-    let mr = g_mirrors[s.uid]
+    let mr = g_kv_regions[s.uid]
     g_v_groups |> clear()
     g_v_groups |> push(MtpVerifyGroup(uid = s.uid, ple_hist = long_length(s.ple_conv_hist), tok = toks[0], pos = pos, trunk = pos, nr = n, row0 = 0l,
         koff = mr.koff, voff = mr.voff, cap = mr.cap_rows))
@@ -4396,8 +4427,7 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
         carry = dn_fold_take(fold, s.uid, pos)
         let group_tape = verify_dn_tape(c, r, n, 1l, fold)
         let ts_dn = ref_time_ticks()
-        dn_mirror_room(1l)
-        let dm = dn_mirror_prepare(s, pos, dn_state_half(t))
+        let dm = dn_slot_prepare(s, pos, dn_state_half(t))
         g_v_split.dn_us = int64(get_time_usec(ts_dn))
         refused = !dm.ok
         if (!refused) {
@@ -4455,7 +4485,7 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
     let finished = finish_verify_step(r)
     if (finished) {
         let ts_land = prof_ticks()
-        verify_group_writeback(t, s, r, g_v_groups[0], !pick_only && !dev_accept, head)
+        verify_group_land(t, s, r, g_v_groups[0], !pick_only && !dev_accept)
         prof_add("mtp.verify.land", ts_land)
     }
     g_v_split.wait_us = int64(get_time_usec(ts_wait_us))
@@ -4469,27 +4499,27 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
         ple_ring_release()
         chain_draft_drop()
         if (c.recr_mask != 0ul) {
-            dn_mirror_drop(s.uid)
+            dn_slot_drop(s.uid)
         }
         g_v_groups |> clear()
         return false
     }
     dn_fold_taken(carry, s.uid, pos)
     let ts_land_us = ref_time_ticks()
-    chain_draft_land(t, s)
+    chain_draft_land(s)
     metal_verify_land(t, s, r, n, pos, pick_only, dev_accept, ple_tail)
     g_v_split.land_us = int64(get_time_usec(ts_land_us))
     return true
 }
 
 //! a group's landing off the joint verify `r`: its picks, its post-norm rows, the drafter's captures, its last row's logits, its
-//! shadow recurrent region flipped live at `g.pos + g.nr`, its mirror's watermark
+//! shadow recurrent region flipped live at `g.pos + g.nr`, its slot's watermark
 def private verify_land_group(t : Model; var s : Session; r : StepRes; g : MtpVerifyGroup) {
     unsafe {
         verify_land_picks(s, reinterpret<uint?>(metal_buffer_contents(r.bvarg)) + int(g.row0), g.nr)
     }
     verify_land_rows(t, s, r, g.row0, g.nr, g.pos, true)
-    g_mirrors[s.uid].watermark = g.pos + g.nr
+    g_kv_regions[s.uid].watermark = g.pos + g.nr
 }
 
 //! the recurrent tape of a verify `r` over `ng` groups of `n` rows - a layer's slot one share a group, the copies a group at a
@@ -4549,9 +4579,9 @@ def private verify_land_rows(t : Model; var s : Session; r : StepRes; row0, n, p
         copy_floats(s.mtp_logits_b, (n - 1l) * c.vocab_size, s.logits, 0l, c.vocab_size)
     }
     if (r.dn_fold) {
-        dn_mirror_set_pos(s.uid, pos + n)   //! the rows stored no state: the mirror's position runs ahead of it by the fold it is owed
+        dn_slot_set_pos(s.uid, pos + n)   //! the rows stored no state: the slot's position runs ahead of it by the fold it is owed
     } elif (r.dn) {
-        dn_mirror_flip(s.uid, pos + n)
+        dn_slot_flip(s.uid, pos + n)
     }
 }
 
@@ -4562,7 +4592,7 @@ var private g_v_group_rounds = 0l
 def public metal_mtp_group_verifies : int64 => g_v_group_rounds
 
 //! The verify seat over several streams: every session's `n` rows (`mtp_vbatch[0 .. n)`) from pos[i] a group of one step, each
-//! over its own mirror slab and - on a hybrid - its own shadow recurrent region and tape slot, so a stream's reject replays
+//! over its own slot slab and - on a hybrid - its own shadow recurrent region and tape slot, so a stream's reject replays
 //! its group alone; an n-gram trunk's group saves its own conv ring. False = declined, nothing changed: a stream a round
 [arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-dn-shadow-replay")]
 def public metal_mtp_verify_groups(t : Model; var sessions : array<Session?>; pos : array<int64>; n : int64) : bool {   // nolint:STYLE038 — the seat's prep, tape, poke, encode and land over the groups share the step's locals
@@ -4570,8 +4600,8 @@ def public metal_mtp_verify_groups(t : Model; var sessions : array<Session?>; po
     let ng = long_length(sessions)
     return false if (g_dev == null || ng < 1l || n < 2l || n > MTP_MAX_ROWS || ng * n > max(MTP_MAX_ROWS, metal_verify_pass_rows()))
     for (i in range64(ng)) {
-        return false if (!key_exists(g_mirrors, sessions[i].uid) || g_mirrors[sessions[i].uid].cap_rows < pos[i] + n || !metal_mtp_verify_ok(t, *sessions[i])
-            || sessions[i].kv_dtype_k != sessions[0].kv_dtype_k || c.recr_mask != 0ul && !dn_mirror_at(sessions[i].uid, pos[i]))
+        return false if (!key_exists(g_kv_regions, sessions[i].uid) || g_kv_regions[sessions[i].uid].cap_rows < pos[i] + n || !metal_mtp_verify_ok(t, *sessions[i])
+            || sessions[i].kv_dtype_k != sessions[0].kv_dtype_k || c.recr_mask != 0ul && !dn_slot_at(sessions[i].uid, pos[i]))
     }
     g_v_dev_rows = null
     g_v_dev_accept = false
@@ -4587,12 +4617,12 @@ def public metal_mtp_verify_groups(t : Model; var sessions : array<Session?>; po
     for (i in range64(ng)) {
         var s & = unsafe(*sessions[i])
         kv_ensure(s, pos[i] + n)
-        let mr = g_mirrors[s.uid]
+        let mr = g_kv_regions[s.uid]
         g_v_groups |> push(MtpVerifyGroup(uid = s.uid, ple_hist = long_length(s.ple_conv_hist), tok = s.mtp_vbatch[0], pos = pos[i], trunk = pos[i], nr = n, row0 = i * n,
             koff = mr.koff, voff = mr.voff, cap = mr.cap_rows))
         deepest = max(deepest, pos[i])
     }
-    let mr0 = g_mirrors[sessions[0].uid]
+    let mr0 = g_kv_regions[sessions[0].uid]
     let total = ng * n
     qsa_rows_of_groups()
     var r = acquire_step(t, *sessions[0], pos[0] + 1l, mr0.koff, mr0.voff, mr0.cap_rows, [nrows = total, deepest = deepest + 1l, streams = ng])
@@ -4602,9 +4632,9 @@ def public metal_mtp_verify_groups(t : Model; var sessions : array<Session?>; po
     }
     if (!refused && r.dn) {
         let group_tape = verify_dn_tape(c, r, n, ng)
-        dn_mirror_room(ng)
+        kv_region_joint_sessions(sessions, ng)
         for (i in range64(ng)) {
-            let dm = dn_mirror_prepare(*sessions[i], pos[i], dn_state_half(t))
+            let dm = dn_slot_prepare(*sessions[i], pos[i], dn_state_half(t), true)
             refused = refused || !dm.ok
             verify_dn_group(i, n, dm, group_tape)
         }
@@ -4645,7 +4675,7 @@ def public metal_mtp_verify_groups(t : Model; var sessions : array<Session?>; po
         release_step(r)
         if (c.recr_mask != 0ul) {
             for (g in g_v_groups) {
-                dn_mirror_drop(g.uid)
+                dn_slot_drop(g.uid)
             }
         }
         g_v_groups |> clear()
@@ -4653,7 +4683,7 @@ def public metal_mtp_verify_groups(t : Model; var sessions : array<Session?>; po
     }
     let ts_land = prof_ticks()
     for (i in range64(ng)) {
-        verify_group_writeback(t, *sessions[i], r, g_v_groups[i], true, false)
+        verify_group_land(t, *sessions[i], r, g_v_groups[i], true)
     }
     prof_add("mtp.verify.land", ts_land)
     if (r.png) {
@@ -4678,7 +4708,7 @@ def public metal_mtp_verify_groups(t : Model; var sessions : array<Session?>; po
 }
 
 //! A joint verify's reject for `s` after `a` accepted drafts at `pos`: its group's recurrent replay over rows 0 .. a and its
-//! mirror's watermark; the parked step stays for the tick's other groups. False = no joint verify parked this stream at `pos`
+//! region's watermark; the parked step stays for the tick's other groups. False = no joint verify parked this stream at `pos`
 [arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-dn-shadow-replay")]
 def public metal_mtp_rollback_group(t : Model; var s : Session; pos, a : int64) : bool {
     return false if (!g_v_parked || !g_v_park_multi)
@@ -4687,7 +4717,7 @@ def public metal_mtp_rollback_group(t : Model; var s : Session; pos, a : int64) 
         continue if (g.uid != s.uid || g.pos != pos)
         if (g_v_rd.dn) {
             encode_dn_replay(t, g_v_rd, gi, a + 1l, false)
-            dn_mirror_set_pos(s.uid, pos + a + 1l)
+            dn_slot_set_pos(s.uid, pos + a + 1l)
         }
         if (g_v_rd.png) {   //! the group's ring back as it stood, the accepted rows into it, the window over them
             ple_ring_copy(false, gi)
@@ -4695,7 +4725,7 @@ def public metal_mtp_rollback_group(t : Model; var s : Session; pos, a : int64) 
             mtp_ple_window_restore(s)
             mtp_ple_window_commit(t, s, a + 1l, pos)
         }
-        g_mirrors[s.uid].watermark = pos + a + 1l
+        g_kv_regions[s.uid].watermark = pos + a + 1l
         return true
     }
     return false
@@ -4809,7 +4839,7 @@ def private metal_verify_land(t : Model; var s : Session; var r : StepRes; n, po
         }
         mtp_ple_window_commit(t, s, n, pos)
     }
-    g_mirrors[s.uid].watermark = pos + n
+    g_kv_regions[s.uid].watermark = pos + n
     if (r.dn_fold) {
         dn_fold_owe(c, r, s.uid, pos, n)
     }
@@ -4867,7 +4897,7 @@ def private metal_mtp_rollback_seat(t : Model; var s : Session; pos, a : int64) 
         //! a fold run whole ahead of the reject holds every row: nothing puts the state back, and the seat declines
         return false if (g_v_owed.tape == null || g_v_owed.uid != s.uid || g_v_owed.pos != pos || a + 1l > g_v_owed.pend)
         g_v_owed.pend = a + 1l
-        dn_mirror_set_pos(s.uid, pos + a + 1l)
+        dn_slot_set_pos(s.uid, pos + a + 1l)
         //! the fold runs while the host walks and encodes the next pass, so the verify behind it stores no state; with that pass
         //! already behind the verify the device has no such window, and the next verify's head folds it
         if (g_v_replay_unwaited && !g_v_next_ran) {
@@ -4875,7 +4905,7 @@ def private metal_mtp_rollback_seat(t : Model; var s : Session; pos, a : int64) 
         }
     } elif (g_v_rd.dn) {
         encode_dn_replay(t, g_v_rd, 0l, a + 1l, unwaited, ple_tail)
-        dn_mirror_set_pos(s.uid, pos + a + 1l)
+        dn_slot_set_pos(s.uid, pos + a + 1l)
     }
     if (g_v_rd.png) {
         if (ple_tail) {
@@ -4887,7 +4917,7 @@ def private metal_mtp_rollback_seat(t : Model; var s : Session; pos, a : int64) 
         mtp_ple_window_restore(s)
         mtp_ple_window_commit(t, s, a + 1l, pos)
     }
-    g_mirrors[s.uid].watermark = pos + a + 1l
+    g_kv_regions[s.uid].watermark = pos + a + 1l
     if (unwaited) {
         g_v_park_pos = -1l   //! spent: the next seat, step or quiesce unparks it, waiting the replay first
     } else {
@@ -4980,7 +5010,7 @@ def private encode_step(t : Model; var r : StepRes; commit_now : bool; var prev_
             enc_rms(enc, r.bx, 0ul, bw_att0, r.bxb, r.u_dim, r.u_eps)
         }
     }
-    var dnli = 0l   // recurrent-layer index — addresses the dn state/conv mirror slices in order
+    var dnli = 0l   // recurrent-layer index — addresses the dn state/conv slot slices in order
     for (l in range64(c.n_layers)) {
         encode_layer(t, r, enc, l, dnli)
     }
@@ -5006,8 +5036,7 @@ def private encode_step(t : Model; var r : StepRes; commit_now : bool; var prev_
     r.cb = cb
 }
 
-// wait for the step's cb, then hand results back: s.x, the mirrored KV row VERBATIM into the CPU
-// cache (the CPU never re-encodes), s.logits when the GPU classifier ran, watermark advance
+// wait for the step's cb, then hand results back: s.x, s.logits when the GPU classifier ran, watermark advance
 def private finish_step(t : Model; var s : Session; r : StepRes) : bool {
     let ts_wait = ref_time_ticks()
     wait_cb_spun(r.cb)
@@ -5021,22 +5050,12 @@ def private finish_step(t : Model; var s : Session; r : StepRes) : bool {
         let ts_rb = ref_time_ticks()
         let c = t.config
         let pos = r.pos
-        let cap = r.cap
         land_block_capture_rows(s, r.bcap, r.nrows, 0l, 1l, pos, c.dim)
         unsafe {
             memcpy(addr < void? >(s.x[0]), metal_buffer_contents(r.bx), r.bytes_x)
             if (r.hc) {   // the wide residual is the session's state the CPU path would continue from
                 memcpy(addr < void? >(s.hc_res[0]), metal_buffer_contents(r.bhc), r.bytes_hcd)
             }
-            let ab = reinterpret<uint8?>(metal_buffer_contents(g_arena))
-            let prow = kv_phys_row(s, pos)
-            for (l in range64(c.n_layers)) {
-                continue if (kv_shared_layer(t, l))   // no rows of its own — the source's copy covers it
-                let rowb = kv_row_bytes(s.kv_dtype_k, layer_kv_dim(c, l))
-                let lb = mirror_lbase(t, s.kv_dtype_k, cap, l)
-                mirror_row_writeback(s, c.seq_len, l, kv_ring_row(pos, mirror_ring(t, l)), prow, rowb, lb, ab, r.koff, r.voff)
-            }
-            mirror_qsa_writeback(t, s, pos, pos + 1l)
             let pick = r.pick_ask && s.pick_asked
             if (r.gpu_logits && r.blog_zero_copy == null && !pick) {   // zero-copy steps: the GPU already wrote s.logits
                 memcpy(addr < void? >(s.logits[0]), metal_buffer_contents(r.blog), r.bytes_log)
@@ -5057,9 +5076,9 @@ def private finish_step(t : Model; var s : Session; r : StepRes) : bool {
         if (r.gpu_logits) {
             decode_override_logits_done()
         }
-        g_mirrors[s.uid].watermark = r.pos + 1l
-        if (r.dn) {   //! the region the step wrote holds pos's update: it is live, the mirror at pos + 1
-            dn_mirror_land(s.uid, r.dn_wr, r.pos + 1l)
+        g_kv_regions[s.uid].watermark = r.pos + 1l
+        if (r.dn) {   //! the region the step wrote holds pos's update: it is live, the region at pos + 1
+            dn_slot_land(s.uid, r.dn_wr, r.pos + 1l)
         }
         g_us_readback += int64(get_time_usec(ts_rb))
         g_decodes++
@@ -5263,7 +5282,7 @@ def private release_step(var r : StepRes) {   // nolint:STYLE037,STYLE038 — fl
             pool_release(g_upool, r.bdn_grp, r.bytes_dn_grp)
             r.bdn_grp = null
         }
-        r.bdn_state = null   // mirror-owned
+        r.bdn_state = null   // slot-owned
     }
     if (r.bdn_qg != null) {
         pool_release(g_pool, r.bdn_qg, 2ul * r.bytes_q)
@@ -5335,7 +5354,7 @@ def private discard_pre {
 }
 
 //! Both drivers' pre-encoded steps retired: the single-row chain's and the batch driver's.
-[cold_path]   // a mirror move or upload, reached through the prefill's quiesce hook
+[cold_path]   // a region move or upload, reached through the prefill's quiesce hook
 def private discard_pre_encoded_steps {
     discard_pre()
     discard_batch_pre()
@@ -5357,27 +5376,27 @@ def private sampled_chain_ok(t : Model; s : Session; prev_sel : int64) : bool {
 // CPU poke); otherwise it stays uncommitted. Quietly declines when gates fail — slow path serves those.
 [arch(at="../ARCHITECTURE_GPU_MTP_DECODE_PICK.md#greedy-chain")]
 def private pre_encode_next(t : Model; s : Session; npos : int64; var prev_blog : MetalBuffer?; prev_dn_wr, prev_sel : int64) {
-    if (decode_decline(t, s, npos) != MetalDecodeDecline.none || !key_exists(g_mirrors, s.uid)) {
+    if (decode_decline(t, s, npos) != MetalDecodeDecline.none || !key_exists(g_kv_regions, s.uid)) {
         return
     }
     //! a recurrent step reads the region the step in flight writes and writes the next one, so a miss leaves the state it read
     //! whole; an n-gram model's step is encoded ahead and held (`r.png` keeps the chain off below), so its one ring slot is
     //! written on the confirmed token alone
     let dn = t.config.recr_mask != 0ul
-    if (dn && (prev_dn_wr < 0l || dn_mirror_cur_at(s.uid, npos - 1l) < 0l)) {
+    if (dn && (prev_dn_wr < 0l || dn_slot_cur_at(s.uid, npos - 1l) < 0l)) {
         return
     }
-    let mr = g_mirrors[s.uid]   // cheap copy, capacity check ONLY — row npos-1 is in flight on the GPU
+    let mr = g_kv_regions[s.uid]   // cheap copy, capacity check ONLY — row npos-1 is in flight on the GPU
     if (mr.cap_rows < npos + 1l || mr.kdt != s.kv_dtype_k || mr.vdt != s.kv_dtype_v) {
         return
     }
     let ts_enc = ref_time_ticks()
     var r = acquire_step(t, s, npos, mr.koff, mr.voff, mr.cap_rows)
     if (dn) {
-        let rd = dn_mirror_region_offs(s.uid, prev_dn_wr)
-        let wr = dn_mirror_region_offs(s.uid, dn_region_next(prev_dn_wr))
+        let rd = dn_slot_region_offs(s.uid, prev_dn_wr)
+        let wr = dn_slot_region_offs(s.uid, dn_region_next(prev_dn_wr))
         r.bdn_state = dn_pool_buffer()
-        r.ple_ring_base = dn_mirror_ple_off(s.uid)   //! the held step's side input reads and writes the session's ring, as the slow path's does
+        r.ple_ring_base = dn_slot_ple_off(s.uid)   //! the held step's side input reads and writes the session's ring, as the slow path's does
         r.dn_split = true
         r.dn_rd = prev_dn_wr
         r.dn_wr = dn_region_next(prev_dn_wr)
@@ -5442,18 +5461,18 @@ def private pick_arm(s : Session; var r : StepRes) {
     r.bpick = pool_acquire(g_pool, g_dev, 64ul)
 }
 
-// the non-pipelined step: mirror catch-up + encode-now + wait; the NEXT step's pre-encode still
+// the non-pipelined step: encode-now + wait; the NEXT step's pre-encode still
 // overlaps this step's GPU run. Serves window starts, prediction misses, and speculation reruns.
 def private metal_decode_slow(t : Model; var s : Session; token, pos : int64) : bool {
     let ts_all = ref_time_ticks()
-    let mir = mirror_prepare(t, s, pos)
+    let mir = kv_region_prepare_row(t, s, pos)
     if (!mir.ok) {
-        decline(MetalDecodeDecline.mirror)
+        decline(MetalDecodeDecline.region)
         return false
     }
     var r = acquire_step(t, s, pos, mir.koff, mir.voff, mir.cap)
     if (r.dn) {
-        var dm = dn_mirror_prepare(s, pos, dn_state_half(t))
+        var dm = dn_slot_prepare(s, pos, dn_state_half(t))
         if (!dm.ok) {   // state not resident and no CPU prefix to sync from — decline this step
             release_step(r)
             decline(MetalDecodeDecline.dn_state)
@@ -5461,7 +5480,7 @@ def private metal_decode_slow(t : Model; var s : Session; token, pos : int64) : 
         }
         r.bdn_state = dm.buf
         r.ple_ring_base = dm.ple_off
-        r.dn_wr = dn_mirror_cur_at(s.uid, pos)
+        r.dn_wr = dn_slot_cur_at(s.uid, pos)
         r.dn_rd = r.dn_wr
         r.dn_epoch = g_dn_pool_epoch
         dn_grp_clear()
@@ -5481,7 +5500,7 @@ def private metal_decode_slow(t : Model; var s : Session; token, pos : int64) : 
 }
 
 //! The DecodeOverrideFn: runs one token step's whole llama layer stack GPU-resident against the
-//! session's KV mirror. true = done (KV row stored CPU-side too, s.x = final residual, s.logits
+//! session's KV region. true = done (KV row stored CPU-side too, s.x = final residual, s.logits
 //! when the GPU classifier gates pass); false = declined, the caller runs the CPU layer loop.
 def metal_decode_forward(t : Model; var s : Session; token, pos : int64) : bool {
     // mixed batch/single schedules: a pipelined batch step may still own this session's KV row
@@ -5509,7 +5528,7 @@ def metal_decode_forward(t : Model; var s : Session; token, pos : int64) : bool 
     if (!(g_pre.valid && g_pre.uid == s.uid && g_pre.pos == pos &&
             g_pre.kdt == s.kv_dtype_k && g_pre.s16 == t.wscale_f16 &&
             g_pre.arena_epoch == g_arena_epoch &&
-            (!g_pre.dn || (g_pre.dn_epoch == g_dn_pool_epoch && dn_mirror_cur_at(s.uid, pos) == g_pre.dn_rd)))) {
+            (!g_pre.dn || (g_pre.dn_epoch == g_dn_pool_epoch && dn_slot_cur_at(s.uid, pos) == g_pre.dn_rd)))) {
         discard_pre()
         return metal_decode_slow(t, s, token, pos)
     }
@@ -5529,15 +5548,13 @@ def metal_decode_forward(t : Model; var s : Session; token, pos : int64) : bool 
             r.t_commit = int64(get_time_usec(g_step_trace_t0))
         }
     }
-    g_tick++
-    g_mirrors[s.uid].tick = g_tick   // keep the live session hot for the LRU
     g_us_setup += int64(get_time_usec(ts_all))
     pre_encode_next(t, s, pos + 1l, r.blog, r.dn ? r.dn_wr : -1l, r.sel_rows == 1l ? r.sel_slot : -1l)
     let ok = finish_step(t, s, r)
     if (ok && r.spec) {
         // verify the GPU's greedy pick against the caller's actual token — a miss means this whole
-        // step ran on the wrong embedding: drop the chained pre-step and rerun (the garbage KV row
-        // sits at/above the rewound watermark, so mirror_prepare's re-upload repairs it).
+        // step ran on the wrong embedding: drop the chained pre-step and rerun (the rerun writes the
+        // row at `pos` again).
         let tokp = unsafe(reinterpret<uint?>(metal_buffer_contents(r.btok)))
         let picked = int64(unsafe(tokp[0]))
         if (picked != token) {
@@ -5545,7 +5562,7 @@ def metal_decode_forward(t : Model; var s : Session; token, pos : int64) : bool 
             g_spec_cooldown = g_spec_backoff
             g_spec_backoff = min(g_spec_backoff * 2, 256)
             if (r.dn) {   //! the region the step read still holds the state at pos: it is live again
-                dn_mirror_land(s.uid, r.dn_rd, pos)
+                dn_slot_land(s.uid, r.dn_rd, pos)
             }
             discard_pre()
             release_step(r)
@@ -5680,7 +5697,7 @@ def public set_metal_moe_g4_unfused(v : bool) : bool {
 // sessions hold the PREVIOUS step's logits until the next call. WRONG for logit-gated sampling
 // (eval_batch's contract) — OPT-IN for benches only: DASLLAMA_METAL_BATCH_PIPE=1, gpu-logits only.
 var private g_b_pipe = false
-// per-step scratch reused across calls (row table image + per-row mirror slices)
+// per-step scratch reused across calls (row table image + per-row region slices)
 var private @scratch g_b_rte : array<uint>
 var private @scratch g_b_koffs : array<uint64>
 var private @scratch g_b_voffs : array<uint64>
@@ -5688,7 +5705,7 @@ var private @scratch g_b_caps : array<int64>
 //! the step being built: each recurrent group's live state base, and the group count (a row a session, or the same-slab rows as one)
 var private @scratch g_b_dn_soffs : array<uint64>
 var private g_b_dn_ng = 0l
-var private @scratch g_b_ple_bases : array<uint64>   //! each row's n-gram conv ring inside its session's mirror (qwen4exp)
+var private @scratch g_b_ple_bases : array<uint64>   //! each row's n-gram conv ring inside its session's region (qwen4exp)
 
 // the model half is decode_shape_decline; per batch: uniform f16/f32 KV, every row within the
 // attention depth cap with a real uid, per-row rope rows built, and dim within the add+rms row
@@ -5827,9 +5844,9 @@ def private rope_store_batch(var e : BatchLayerEnc; t : Model; enc : MetalComput
                              bbias, bcos_l, bsin_l : MetalBuffer?; lkoff, lvoff : uint64; rowb, qd, kv_dim, head_size, n_heads : int64) {
     var r & = unsafe(*e.r)
     let blockc = kv_block_codec(r.kdt)
-    let lays = mirror_route_lay(t, r.kdt, l)
+    let lays = kv_region_route_lay(t, r.kdt, l)
     let lay_l = lays.x
-    let ring_l = uint(mirror_ring(t, l))
+    let ring_l = uint(kv_region_ring(t, l))
     let qkvd = uint(qd + 2l * kv_dim)
     let kvm_l = het ? r.k_kvm_sw : r.k_kvm
     // 0 = full rope; a partial carrier (qwen35: rope 64 of head 256) rotates rot/2 pairs, the rest identity
@@ -5881,7 +5898,7 @@ def private attention_batch(var e : BatchLayerEnc; t : Model; enc : MetalCompute
     let blockc = kv_block_codec(r.kdt)
     let kvd = uint(layer_kv_dim(c, l))
     let qkvd = uint(n_heads * head_size) + 2u * kvd
-    let lays = mirror_route_lay(t, r.kdt, l)
+    let lays = kv_region_route_lay(t, r.kdt, l)
     let lay_l = lays.x
     let kstride_l = blockc ? kvd / 32u : kvd
     let kvm_l = het ? r.k_kvm_sw : r.k_kvm
@@ -5902,7 +5919,7 @@ def private attention_batch(var e : BatchLayerEnc; t : Model; enc : MetalCompute
         var pka = SqAttnPartBArgs(lay = lay_l, kstride = kstride_l, nheads = uint(n_heads),
             kv_mul = kvm_l, hs = uint(head_size), scale = scale_l, qstride = qstride,
             nchmax = uint(r.nchmax), softcap = c.attn_logit_softcap, window = window_l, qhs = qhs, gated = gated, layr = lays.y,
-            ring = uint(mirror_ring(t, l)))
+            ring = uint(kv_region_ring(t, l)))
         enc_attn_part_b(enc, r.kdt, bq, r.bpart, r.brt, pka, r.nrows, r.nchmax, n_heads, head_size)
         var cka = SqAttnCombArgs(nch = uint(r.nchmax), nheads = uint(n_heads),
             hs = uint(head_size), window = window_l, hass = hass_u)
@@ -5941,7 +5958,7 @@ struct private BatchLayerEnc : LayerEncT {
 }
 
 //! The BatchDecodeOverrideFn (P4): one eval_batch step's whole layer stack GPU-resident — B rows
-//! through ONE weight pass. STACK-ONLY: on true every row's KV is stored (mirror + CPU cache) and
+//! through ONE weight pass. STACK-ONLY: on true every row's KV is stored (in its region) and
 //! ws.scr.x_b holds the final residuals; false = declined, CPU loop recomputes from clean state.
 [arch(at="../ARCHITECTURE_GPU_MTP.md#batch-same-slab"), arch(at="../ARCHITECTURE_GPU_MTP_DECODE.md#metal-dispatch-requires")]
 def metal_batch_decode_forward(t : Model; var ws : BatchWorkspace; var sessions : array<Session?>; nrows : int64) : bool {
@@ -5961,20 +5978,20 @@ def metal_batch_decode_forward(t : Model; var ws : BatchWorkspace; var sessions 
         return false
     }
     residency_flush()   // pin/commit before the step's submission (the post-CPU-window slack)
-    // a parked single-stream pre-step may reference a batch row's mirror slice — retire it first
+    // a parked single-stream pre-step may reference a batch row's region slice — retire it first
     discard_pre()
     if (batch_pre_matches(t, ws, sessions, nrows)) {
         return batch_take_pre(t, ws, sessions, nrows)
     }
     discard_batch_pre()
-    // encode-ahead readiness: with a step in flight, mirror_prepare must stay on its fast path - any
+    // encode-ahead readiness: with a step in flight every row's slice must stand at its position - any
     // miss completes the pending step first and takes this one synchronously
-    if (pending_active() && !rows_mirror_ready(ws, sessions, nrows, 0l)) {
+    if (pending_active() && !rows_region_ready(ws, sessions, nrows, 0l)) {
         finish_pending_step()
     }
-    // the recurrent rows' state: each session's DnMirror at its own position - a cold mirror syncs
+    // the recurrent rows' state: each session's DnSlot at its own position - a cold slot syncs
     // from the CPU prefix under the previous step's completion, a session with neither declines the step;
-    // the same-slab rows are one session's consecutive positions, one group over its one mirror
+    // the same-slab rows are one session's consecutive positions, one group over its one slot
     if (t.config.recr_mask != 0ul) {
         finish_pending_step()
         if (!batch_dn_rows(ws, sessions, nrows, 0l, dn_state_half(t))) {
@@ -5984,11 +6001,11 @@ def metal_batch_decode_forward(t : Model; var ws : BatchWorkspace; var sessions 
         }
     }
     let ts_all = ref_time_ticks()
-    let rp = batch_rows_prepare(t, ws, sessions, nrows, 0l)
+    let rp = g_b_decline_probe ? (ok = false, maxcnt = 0l) : batch_rows_prepare(t, ws, sessions, nrows, 0l)
     if (!rp.ok) {
-        finish_pending_step()   // fall back synchronously — the CPU loop needs completed KV state
+        finish_pending_step()   // fall back synchronously: the rows step one at a time over completed K/V
         g_land_err = false
-        batch_decline(MetalDecodeDecline.mirror)
+        batch_decline(MetalDecodeDecline.region)
         return false
     }
     var L & = g_land[1 - g_lp_i]
@@ -6001,21 +6018,21 @@ def metal_batch_decode_forward(t : Model; var ws : BatchWorkspace; var sessions 
     return batch_step_land(t, ws, sessions, nrows, L)
 }
 
-//! The recurrent rows' group table words at `positions + poff`: a row a session against its own mirror, or the same-slab
-//! rows as one group over their one session's (`ARCHITECTURE_GPU_MTP.md#dn-group-stages`), the mirrors' state halves under `half`;
+//! The recurrent rows' group table words at `positions + poff`: a row a session against its own slot, or the same-slab
+//! rows as one group over their one session's (`ARCHITECTURE_GPU_MTP.md#dn-group-stages`), the regions' state halves under `half`;
 //! false = a row with no state
 def private batch_dn_rows(ws : BatchWorkspace; var sessions : array<Session?>; nrows, poff : int64; half : bool) : bool {
     let ng = batch_row_groups(nrows)
     dn_grp_clear()
     g_b_ple_bases |> clear()
     g_b_dn_soffs |> clear()
-    dn_mirror_room(ng)
+    kv_region_joint_sessions(sessions, nrows)
     g_b_ple_bases |> reserve(ng)
     g_b_dn_soffs |> reserve(ng)
     for (i in range64(nrows)) {
         continue if (g_b_grp_nr[i] == 0l)
         var sp = sessions[i]
-        var dm = dn_mirror_prepare(*sp, ws.positions[i] + poff, half)
+        var dm = dn_slot_prepare(*sp, ws.positions[i] + poff, half, true)
         return false if (!dm.ok)
         dn_grp_push(i, g_b_grp_nr[i], dm.state_off, dm.state_off, dm.conv_off, dm.conv_off)
         g_b_ple_bases |> push(dm.ple_off)
@@ -6077,81 +6094,36 @@ def private batch_step_land(t : Model; ws : BatchWorkspace; var sessions : array
     return true
 }
 
-//! `maxcnt` is the deepest row's count; `ok = false` is a failed reserve or prepare - the caller chooses between declining and standing down.
+//! `maxcnt` is the deepest row's count; `ok = false` is a row past its session's context - the caller chooses between declining and standing down.
 [arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-round-one-join")]
 def batch_rows_prepare(t : Model; ws : BatchWorkspace; var sessions : array<Session?>; nrows, poff : int64) : tuple<ok : bool; maxcnt : int64> {
-    // reserve the whole step's arena demand BEFORE pinning — growth is a release-all rebuild
-    // and cannot run once the batch's rows are pinned (the readiness check above already
-    // finished any in-flight step when a session needs a new slice)
     batch_row_groups(nrows)
-    var demand = 0ul
-    var largest = 0ul
-    for (i in range64(nrows)) {
-        continue if (g_b_grp_nr[i] == 0l)
-        let d = mirror_arena_demand(t, *sessions[i], ws.positions[i + g_b_grp_nr[i] - 1l] + poff)
-        demand += d
-        largest = max(largest, d)
-    }
-    if (!mirror_reserve(demand, largest)) {
-        return (ok = false, maxcnt = 0l)
-    }
-    // pin the batch's uids: a later row's mirror alloc must never evict an earlier row's slice
-    for (i in range64(nrows)) {
-        g_pin |> insert(sessions[i].uid)
-    }
+    kv_region_joint_sessions(sessions, nrows)
     g_b_rte |> resize(nrows * 4l)
     g_b_koffs |> resize(nrows)
     g_b_voffs |> resize(nrows)
     g_b_caps |> resize(nrows)
     var maxcnt = 0l
-    var rows_ok = false
-    var mir_same = (ok = false, koff = 0ul, voff = 0ul, cap = 0l)
-    for (attempt in range(2)) {
-        rows_ok = true
-        maxcnt = 0l
-        for (i in range64(nrows)) {
-            var sp = sessions[i]
-            if (g_b_grp_nr[i] > 0l) {
-                let room = ws.positions[i + g_b_grp_nr[i] - 1l] + poff + 1l   //! the group's last row
-                if (key_exists(g_mirrors, sp.uid) && g_mirrors[sp.uid].cap_rows < room) {
-                    slice_grow_quiesce()
-                }
-                mir_same = mirror_prepare_rows(t, *sp, ws.positions[i] + poff, room)
-            }
-            let mir = mir_same
-            if (!mir.ok) {
-                rows_ok = false
-                break
-            }
-            g_b_koffs[i] = mir.koff
-            g_b_voffs[i] = mir.voff
-            g_b_caps[i] = mir.cap
+    var reg_same = (ok = false, koff = 0ul, voff = 0ul, cap = 0l)
+    for (i in range64(nrows)) {
+        if (g_b_grp_nr[i] > 0l) {
+            reg_same = kv_region_prepare(t, *sessions[i], ws.positions[i] + poff, ws.positions[i + g_b_grp_nr[i] - 1l] + poff + 1l, true)   //! room through the group's last row
         }
-        for (i in range64(nrows)) {
-            break if (!rows_ok)
-            let cnt = ws.positions[i] + poff + 1l
-            maxcnt = max(maxcnt, cnt)
-            g_b_rte[i * 4l] = route_entry(g_b_koffs[i])
-            g_b_rte[i * 4l + 1l] = route_entry(g_b_voffs[i])
-            g_b_rte[i * 4l + 2l] = uint(g_b_caps[i])
-            g_b_rte[i * 4l + 3l] = uint(cnt)
-        }
-        if (rows_ok) {
-            break
-        }
-        // an exact-fit step can strand contiguity around older residents — retry ONCE on an
-        // empty arena (re-uploads ride the watermark contract; sequential packing then holds
-        // whenever the demand fits capacity-wise)
-        g_pin |> clear()
-        if (attempt != 0 || !mirror_defrag(demand, largest)) {
-            break
-        }
-        for (i in range64(nrows)) {
-            g_pin |> insert(sessions[i].uid)
-        }
+        let reg = reg_same
+        return (ok = false, maxcnt = 0l) if (!reg.ok)
+        g_b_koffs[i] = reg.koff
+        g_b_voffs[i] = reg.voff
+        g_b_caps[i] = reg.cap
     }
-    g_pin |> clear()
-    return (ok = rows_ok, maxcnt = maxcnt)
+    for (i in range64(nrows)) {
+        let cnt = ws.positions[i] + poff + 1l
+        maxcnt = max(maxcnt, cnt)
+        g_b_rte[i * 4l] = route_entry(g_b_koffs[i])
+        g_b_rte[i * 4l + 1l] = route_entry(g_b_voffs[i])
+        g_b_rte[i * 4l + 2l] = uint(g_b_caps[i])
+        g_b_rte[i * 4l + 3l] = uint(cnt)
+    }
+    return (ok = true, maxcnt = maxcnt)
 }
 
 def private batch_step_poke(L : BatchLanding; ws : BatchWorkspace) {
@@ -6177,21 +6149,31 @@ def private batch_step_poke(L : BatchLanding; ws : BatchWorkspace) {
     }
 }
 
-//! Every row's mirror slice sits on `mirror_prepare`'s fast path at `positions + poff`: the slice
-//! holds the position, the codec is the session's, and the watermark sits EXACTLY there - below it
-//! a prepare uploads, above it a rewind re-uploads from row 0, both under an in-flight step's writes.
-def private rows_mirror_ready(ws : BatchWorkspace; sessions : array<Session?>; nrows, poff : int64) : bool {
+//! Every row's slice stands at `positions + poff`: the slice holds the position, the codec is the session's, and the
+//! watermark sits EXACTLY there - a session with no slice yet cuts one, and a call under the watermark steps the history
+//! back under an in-flight step's writes.
+def private rows_region_ready(ws : BatchWorkspace; sessions : array<Session?>; nrows, poff : int64) : bool {
     for (i in range64(nrows)) {
         let sp = sessions[i]
         let pos = ws.positions[i] + poff
-        return false if (!key_exists(g_mirrors, sp.uid))
-        let mr = g_mirrors[sp.uid]   // cheap copy — fields tested off it
+        return false if (!key_exists(g_kv_regions, sp.uid))
+        let mr = g_kv_regions[sp.uid]   // cheap copy — fields tested off it
         return false if (mr.cap_rows < pos + 1l || mr.kdt != sp.kv_dtype_k || mr.vdt != sp.kv_dtype_v || mr.watermark != pos)
     }
     return true
 }
 
 var private g_b_pre = false   //!< DASLLAMA_METAL_BATCH_PRE: the next batched step pre-encodes under this one's GPU run
+
+var private g_b_decline_probe = false   //! PROBE SEAM (`set_metal_batch_decline_`): the batched driver declines every tick
+
+//! PROBE SEAM: the batched driver declines every tick it is handed, so the tick's rows step one at a time on the device
+def public set_metal_batch_decline_(on : bool) {
+    g_b_decline_probe = on
+}
+
+//! the probe as set
+def public get_metal_batch_decline_ : bool => g_b_decline_probe
 
 //! Test and A/B lever over `DASLLAMA_METAL_BATCH_PRE`.
 def public set_metal_batch_pre(on : bool) {
@@ -6235,10 +6217,10 @@ def private batch_pre_encode_next(t : Model; ws : BatchWorkspace; var sessions :
     for (i in range64(nrows)) {
         return if (ws.positions[i] + 2l > t.config.seq_len)
     }
-    return if (!rows_mirror_ready(ws, sessions, nrows, 1l))
-    //! a recurrent row's mirror stands at its next position from the commit-time mark: the prepare touches no state
+    return if (!rows_region_ready(ws, sessions, nrows, 1l))
+    //! a recurrent row's slot stands at its next position from the commit-time mark: the prepare touches no state
     for (i in range64(nrows)) {
-        return if (t.config.recr_mask != 0ul && dn_mirror_live_off(sessions[i].uid, ws.positions[i] + 1l) == ~0ul)
+        return if (t.config.recr_mask != 0ul && dn_slot_live_off(sessions[i].uid, ws.positions[i] + 1l) == ~0ul)
     }
     return if (t.config.recr_mask != 0ul && !batch_dn_rows(ws, sessions, nrows, 1l, dn_state_half(t)))
     let ts_all = ref_time_ticks()
@@ -6263,12 +6245,12 @@ def private batch_pre_matches(t : Model; ws : BatchWorkspace; var sessions : arr
     if (c.recr_mask != 0ul) {   //! the pool has not moved and every row's state still sits where the step was encoded
         return false if (P.dn_epoch != g_dn_pool_epoch)
         for (i in range64(nrows)) {
-            return false if (dn_mirror_live_off(sessions[i].uid, ws.positions[i]) != P.dn_soffs[i])
+            return false if (dn_slot_live_off(sessions[i].uid, ws.positions[i]) != P.dn_soffs[i])
         }
     }
-    return false if (!rows_mirror_ready(ws, sessions, nrows, 0l))   // a prepare off the fast path would touch the arena under the pending step
+    return false if (!rows_region_ready(ws, sessions, nrows, 0l))   // a prepare off the fast path would touch the arena under the pending step
     for (i in range64(nrows)) {
-        let mir = mirror_prepare(t, *sessions[i], ws.positions[i])
+        let mir = kv_region_prepare_row(t, *sessions[i], ws.positions[i])
         return false if (!mir.ok || mir.koff != P.koffs[i] || mir.voff != P.voffs[i] || mir.cap != P.caps[i])
     }
     if (P.nc_all) {
@@ -6439,7 +6421,7 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
     var bmg4rt = g4moe ? pool_acquire(g_pool, g_dev, bytes_mg4x) : null
     var bmgh = g4moe ? pool_acquire(g_pool, g_dev, bytes_mgh) : null
     var bmgh2 = g4moe ? pool_acquire(g_pool, g_dev, bytes_mgh) : null
-    // the recurrent rows' planes (nrows deep) and the gated-attention pair; the mirrors are the sessions'
+    // the recurrent rows' planes (nrows deep) and the gated-attention pair; the slots are the sessions'
     let cd = dn ? dn_conv_dim(c) : 0l
     let di = dn ? c.ssm_d_inner : 0l
     let nvh = dn ? c.ssm_dt_rank : 0l
@@ -6713,8 +6695,7 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
     r.qsa = qsa_rows_of_batch(ws, sessions, nrows, poff)
     r.qsa_multi = true
     qsa_step_bufs(t, r, maxcnt - nrows, nrows)
-    L.qsa_model = r.qsa ? unsafe(addr(t)) : null
-    qsa_census_add(MetalQsaStep.batch, mirror_qsa_planes(sessions[0].uid).on, maxcnt > qsa_dense_rows(c), r)
+    qsa_census_add(MetalQsaStep.batch, kv_region_qsa_planes(sessions[0].uid).on, maxcnt > qsa_dense_rows(c), r)
     var le = BatchLayerEnc(r = unsafe(addr(r)))
     var dnli = 0l
     let tiled_was = g_rows_tiled
@@ -6758,8 +6739,8 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
         if (g_skip != "cls_epi" && (c.final_logit_softcap > 0.0 || bsupp != null)) {   //! the final softcap, then the suppressed ids, over the live rows
             enc_cls_epi_rows(enc, blog, bsupp, c.vocab_size, nrows, c.final_logit_softcap, nsupp)
         }
-        // zero-copy logits: scatter each staging row into its session's wrapped storage ON the cb
-        // (the KV writeback stays). All-or-nothing per step: one unwrappable session keeps the whole
+        // zero-copy logits: scatter each staging row into its session's wrapped storage ON the cb.
+        // All-or-nothing per step: one unwrappable session keeps the whole
         // step on the landing scatter. Pipe mode writes s.logits ASYNCHRONOUSLY — fixed-token-only.
         if (same) {
             let bytes_arg = uint64(max(nrows, 16l) * 4l)
@@ -7013,20 +6994,6 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
     L.kdt = kdt
     L.epoch = g_arena_epoch
     L.gpu_logits = gpu_logits
-    // hetero (gemma4): per-layer row bytes + per-(row, layer) slab bases — uniform models
-    // capture the same values the old l * cap * rowb arithmetic produced
-    L.lrowb |> grow_resize(c.n_layers)
-    L.lring |> grow_resize(c.n_layers)
-    L.lkbase |> grow_resize(nrows * c.n_layers)
-    L.lvbase |> grow_resize(nrows * c.n_layers)
-    for (l in range64(c.n_layers)) {
-        L.lrowb[l] = kv_row_bytes(kdt, layer_kv_dim(c, l))
-        L.lring[l] = mirror_ring(t, l)
-        for (i in range64(nrows)) {
-            L.lkbase[i * c.n_layers + l] = mirror_lbase(t, kdt, L.caps[i], l)
-            L.lvbase[i * c.n_layers + l] = mirror_lbase(t, kdt, L.caps[i], l)
-        }
-    }
     if (!pre) {
         mark_rows_committed(L)
     }
@@ -7132,7 +7099,7 @@ def dasllama_metal_decode_register() {
     register_ple_gpu_decode_gate(@@metal_ple_decode_gate)
     register_reload_prep(@@model_verdicts_forget)
     register_reload_prep(@@discard_pre_encoded_steps)   // a reload orphans the pre-encoded steps — retire them before the regions drop
-    register_mirror_quiesce(@@discard_pre_encoded_steps)
+    register_kv_region_quiesce(@@discard_pre_encoded_steps)
     register_dn_owed_settle(@@dn_fold_settle)
     register_mtp_draft_override("metal", @@metal_mtp_draft_seat)
     register_mtp_verify_override("metal", @@metal_mtp_verify_seat)

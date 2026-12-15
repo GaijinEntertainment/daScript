@@ -8,10 +8,11 @@ require dasllama/dasllama   // load_model_ - the engine load (a tokenizer rides 
 require dasllama/dasllama_image   // load_model_metal_memory - the Metal image minted into memory
 require dasllama/dasllama_gemm_schema   // Q8_QPB, Q8_SPB, Q8_BLOCK_ELEMS - the blob block's shape
 require daslib/f16_cvt   // f32_to_f16 - a float scale plane's halfword
-require dasllama/dasllama_kv_dtype   // KVDtype: a K/V stamp's kernel name by mirror codec
+require dasllama/dasllama_kv_dtype   // KVDtype: a K/V stamp's kernel name by region codec
 require dasllama/dasllama_common   // get_metal_mode / set_metal_mode: the home's mode a Metal form puts back
 require dasllama/dasllama_math   // kernel_backend_seat: the backend pin a Metal mode leaves
 require dasllama/dasllama_env   // g_env_metal.kq_fat: the fused chain's knob a pick reads
+require dasllama/dasllama_gpu_tier   // gpu_kv_regions_ask: the K/V regions a cell's live sessions hold
 require ?das_metal dasllama/dasllama_metal_common   // metal_kernel_coverage_of - the dispatch census
 require ?das_metal dasllama/dasllama_metal_decode   // the fused attention's knob
 require ?das_metal dasllama/dasllama_metal_prefill   // metal_prefill_segment_windows, metal_prefill_stats - the segmented window's witnesses
@@ -69,10 +70,10 @@ def metal_kernel_count_prefix(prefix : string) : int64 {
     }
 }
 
-//! the suffix a Metal K/V stamp's kernel name carries for mirror codec `kdt`: "_q8", "_tq4", "_nv4", none on a float mirror
+//! the suffix a Metal K/V stamp's kernel name carries for region codec `kdt`: "_q8", "_tq4", "_nv4", none on a float region
 def metal_kv_stamp_suffix(kdt : KVDtype) : string => kdt == KVDtype.q8_0 ? "_q8" : (kdt == KVDtype.tq4 ? "_tq4" : (kdt == KVDtype.nvfp4 ? "_nv4" : ""))
 
-//! the indexer's pick-list stamp of mirror codec `kdt` at a head of `hs`, by its kernel name
+//! the indexer's pick-list stamp of region codec `kdt` at a head of `hs`, by its kernel name
 def metal_qsa_gather_kernel(kdt : KVDtype; hs : int64) : string => "metal_sq_attn_gather{hs == 128l ? "128" : ""}{metal_kv_stamp_suffix(kdt)}"
 
 //! whether the single row's fused chain serves `m`'s steps: `DASLLAMA_METAL_KQ_FAT` read off the environment at its chain level,
@@ -215,13 +216,49 @@ struct private RailsSelected {
 
 def private select_rails(rails : MetalRails) : RailsSelected {
     var got = RailsSelected(prefill = true, decode = true)
-    if (rails.prefill) {
-        got.prefill = select_prefill_override(rails.rail)
+    let both = rails.rail == "metal" && (rails.prefill || rails.decode)   // a Metal session's K/V lives on the device: the home's two drivers serve it together
+    if (rails.prefill || both) {
+        let ok = select_prefill_override(rails.rail)
+        got.prefill = !rails.prefill || ok
     }
-    if (rails.decode) {
-        got.decode = select_decode_override(rails.rail)
+    if (rails.decode || both) {
+        let ok = select_decode_override(rails.rail)
+        got.decode = !rails.decode || ok
     }
     return got
+}
+
+//! a Metal-image model's session's rows [0, n) off its device region
+//! into its host cache: what a CPU replay of a kept session reads -
+//! the session was made with a host cache (`make_run_state`)
+[unused_argument(m, s, n)]
+def metal_rows_to_host(m : Model; var s : Session; n : int64) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        return if (!m.metal_blob || empty(s.key_cache))
+        let c = m.config
+        for (l in range64(c.n_layers + c.n_layer_nextn)) {
+            let kv_dim = layer_kv_dim(c, l)
+            continue if (kv_dim == 0l || kv_shared_layer(m, l))
+            let rk = kv_row_bytes(s.kv_dtype_k, kv_dim)
+            let rv = kv_row_bytes(s.kv_dtype_v, kv_dim)
+            for (pos in range64(n)) {
+                let dev = metal_kv_row_(m, s, l, pos)
+                unsafe {
+                    memcpy(addr(s.key_cache[kv_base_k(s, l, c.seq_len) + pos * rk]), dev.k, rk)
+                    memcpy(addr(s.value_cache[kv_base_v(s, l, c.seq_len) + pos * rv]), dev.v, rv)
+                }
+            }
+        }
+    }
+}
+
+//! `body` with `n` K/V regions asked of the GPU home - a Metal
+//! session's K/V is a region of its own - the ask put back after
+def with_kv_regions(n : int64; body : block<void>) {
+    let was = gpu_kv_regions_asked()
+    gpu_kv_regions_ask(n)
+    invoke(body)
+    gpu_kv_regions_ask(was)
 }
 
 //! `body` under `rails`: both overrides put back from the seat after,
