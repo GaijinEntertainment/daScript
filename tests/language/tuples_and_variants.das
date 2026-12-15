@@ -742,3 +742,64 @@ def test_variant_of_empty_tuple(t : T?) {
     t |> success(v is only)
     t |> equal(typeinfo sizeof(v), 4)
 }
+
+struct MemberFinTag {
+    id : int
+}
+
+struct ElementFinTag {
+    id : int
+}
+
+var g_member_overload_calls = 0
+var g_element_finalized = 0
+
+[unused_argument(a)]
+def finalize(var a : array<MemberFinTag>) {
+    g_member_overload_calls ++
+}
+
+def finalize(var tag : ElementFinTag) {
+    tag.id = 0
+    g_element_finalized ++
+}
+
+struct MemberFinHolder {
+    overloaded : array<MemberFinTag>
+    plain : array<ElementFinTag>
+}
+
+[test(description = "deleting a struct, tuple or variant finalizes an array member through _::finalize: the module's own finalize overload for the member's type is called once per member, and an array type with no overload goes through builtin`finalize, which finalizes each element")]
+def test_member_finalize_takes_the_module_overload(t : T?) {
+    t |> run("struct members") @(t : T?) {
+        g_member_overload_calls = 0
+        g_element_finalized = 0
+        var holder <- MemberFinHolder(overloaded <- [MemberFinTag(id = 1)],
+            plain <- [ElementFinTag(id = 1), ElementFinTag(id = 2)])
+        delete holder
+        t |> equal(g_member_overload_calls, 1)
+        t |> equal(g_element_finalized, 2)
+    }
+    t |> run("tuple members") @(t : T?) {
+        g_member_overload_calls = 0
+        g_element_finalized = 0
+        var pair : tuple<overloaded : array<MemberFinTag>; plain : array<ElementFinTag>>
+        pair.overloaded |> push(MemberFinTag(id = 1))
+        pair.plain |> push(ElementFinTag(id = 1))
+        delete pair
+        t |> equal(g_member_overload_calls, 1)
+        t |> equal(g_element_finalized, 1)
+    }
+    t |> run("variant cases") @(t : T?) {
+        g_member_overload_calls = 0
+        g_element_finalized = 0
+        var overloaded <- variant<n : int; tags : array<MemberFinTag>>(
+            tags <- [MemberFinTag(id = 1)])
+        var plain <- variant<n : int; tags : array<ElementFinTag>>(
+            tags <- [ElementFinTag(id = 1)])
+        delete overloaded
+        delete plain
+        t |> equal(g_member_overload_calls, 1)
+        t |> equal(g_element_finalized, 1)
+    }
+}
