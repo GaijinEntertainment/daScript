@@ -3910,6 +3910,7 @@ namespace das {
         // the function scope. Declared before the reading block's ActiveRootGuard, so the
         // guard repoints the active root before this dies.
         gc_root throwaway_root;
+        vector<unique_ptr<Module>> throwawayModules;
 
         if ( writing ) {
             moduleLibrary = &program->library;  // Module::serialize binds *moduleLibrary (finalizeModule)
@@ -4033,11 +4034,9 @@ namespace das {
                     deser->setModuleName(name);
                     if ( existing ) {
                         program->library.addModule(existing);
-                        // throwaway read into a temp module — keep nodes off its root
-                        // (they may be referenced through the patch maps past `delete deser`)
                         ser.serializeModule(*deser, /*already_exists*/true);
                         deser->builtIn = false; // suppress dtor unlink assert
-                        delete deser;
+                        throwawayModules.emplace_back(deser);
                         continue;
                     }
                     program->library.addModule(deser);
