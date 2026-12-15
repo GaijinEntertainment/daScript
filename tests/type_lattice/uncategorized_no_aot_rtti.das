@@ -35,6 +35,8 @@ class ArgumentWalker : DapiStackWalker {
     def override onCorruptStack(pp : Prologue) : void {}
 }
 
+def private lanes(text : string) : string => replace(text, ",", VEC_SEP)
+
 //! the stack walk reads arguments from interpreter frames, so the
 //! workers of both stack walk tests stay interpreted under the JIT
 [never_inline, no_jit]
@@ -74,9 +76,11 @@ def test_wide_stack_walk_arguments(t : T?) {
         w[15] = 6
         t |> equal(walk_from(1, vfloat8(1.5), 2, w, "end", walker), 1 + 2 + 1 + 5 + 3)
         t |> success(has_value(walker.seen, "walk_from|0|tag|1"), "tag")
-        t |> success(has_value(walker.seen, "walk_from|1|v|1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5"), "v")
+        t |> success(has_value(walker.seen,
+                               "walk_from|1|v|{lanes("1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5")}"), "v")
         t |> success(has_value(walker.seen, "walk_from|2|mid|2"), "mid")
-        t |> success(has_value(walker.seen, "walk_from|3|w|5,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6"), "w")
+        t |> success(has_value(walker.seen,
+                               "walk_from|3|w|{lanes("5,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6")}"), "w")
         t |> success(has_value(walker.seen, "walk_from|4|tail|end"), "tail")
         unsafe {
             delete walker
@@ -88,7 +92,7 @@ def test_wide_stack_walk_arguments(t : T?) {
         var first, wide, last : bool
         for (s in walker.seen) {
             first ||= ends_with(s, "|0|first|1")
-            wide ||= ends_with(s, "|1|v|40,41,42,43,44,45,46,47")
+            wide ||= ends_with(s, "|1|v|{lanes("40,41,42,43,44,45,46,47")}")
             last ||= ends_with(s, "|2|last|2")
         }
         t |> success(first, "first")

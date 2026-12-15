@@ -23,6 +23,8 @@ var g_wide_f16 : vfloat16
 var g_wide_u8 : vuint8
 var g_wide_pick = 0
 
+def private lanes(text : string) : string => replace(text, ",", VEC_SEP)
+
 def private fill_f(var v : auto&; base : float) {
     for (i in range(typeinfo sizeof(v) / 4)) {
         v[i] = base + float(i)
@@ -1145,20 +1147,21 @@ def test_wide_small_lane_print(t : T?) {
     var b32 = byte32(1)
     b32[0] = int8(-128)
     b32[31] = int8(127)
-    t |> equal("{b32}", "-128{repeat(",1", 30)},127")
-    t |> equal(sprint(b32, print_flags.singleLine), "byte32 = -128{repeat(",1", 30)},127")
+    let b32_text = "-128" + repeat(VEC_SEP + "1", 30) + VEC_SEP + "127"
+    t |> equal("{b32}", b32_text)
+    t |> equal(sprint(b32, print_flags.singleLine), "byte32 = {b32_text}")
     var ub64 = ubyte64(0u)
     ub64[63] = 255u8
-    t |> equal("{ub64}", "{repeat("0,", 63)}255")
+    t |> equal("{ub64}", repeat("0" + VEC_SEP, 63) + "255")
     let s16 = short16(-32768)
-    t |> equal("{s16}", "-32768{repeat(",-32768", 15)}")
-    t |> equal("{short32(7)}", "7{repeat(",7", 31)}")
-    t |> equal("{ushort16(65535u)}", "65535{repeat(",65535", 15)}")
-    t |> equal("{ushort32(2u)}", "2{repeat(",2", 31)}")
-    t |> equal("{byte64(-1)}", "-1{repeat(",-1", 63)}")
-    t |> equal("{ubyte32(9u)}", "9{repeat(",9", 31)}")
-    t |> equal("{half16(1.5)}", "1.5{repeat(",1.5", 15)}")
-    t |> equal("{half32(-0.25)}", "-0.25{repeat(",-0.25", 31)}")
+    t |> equal("{s16}", "-32768" + repeat(VEC_SEP + "-32768", 15))
+    t |> equal("{short32(7)}", "7" + repeat(VEC_SEP + "7", 31))
+    t |> equal("{ushort16(65535u)}", "65535" + repeat(VEC_SEP + "65535", 15))
+    t |> equal("{ushort32(2u)}", "2" + repeat(VEC_SEP + "2", 31))
+    t |> equal("{byte64(-1)}", "-1" + repeat(VEC_SEP + "-1", 63))
+    t |> equal("{ubyte32(9u)}", "9" + repeat(VEC_SEP + "9", 31))
+    t |> equal("{half16(1.5)}", "1.5" + repeat(VEC_SEP + "1.5", 15))
+    t |> equal("{half32(-0.25)}", "-0.25" + repeat(VEC_SEP + "-0.25", 31))
 }
 
 def private wide_small_constructor_failures(seed : int) : array<string> {
@@ -1595,7 +1598,7 @@ def test_wide_half_swizzle(t : T?) {
         t |> equal(a.s89abcdef == hi, true)
         t |> equal(a.hi.lo, float4(11.0, 12.0, 13.0, 14.0))
         t |> equal(sum_ends_f8(a.hi), 29.0)
-        t |> equal("{b.hi}", "108,109,110,111,112,113,114,115")
+        t |> equal("{b.hi}", "{lanes("108,109,110,111,112,113,114,115")}")
     }
     t |> run("of a value") @(t : T?) {
         let lo = (a + a).lo
@@ -1630,14 +1633,14 @@ def test_wide_as_any_value(t : T?) {
     fill_i(a, 1)
     let f = vfloat8(1.5)
     t |> run("string builder") @(t : T?) {
-        t |> equal("{a}", "1,2,3,4,5,6,7,8")
-        t |> equal("{f}", "1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5")
-        t |> equal("[{a + a}] {a[0]}", "[2,4,6,8,10,12,14,16] 1")
-        t |> equal("{a[7]} [{make_i8(10)}]", "8 [10,11,12,13,14,15,16,17]")
+        t |> equal("{a}", "1{VEC_SEP}2{VEC_SEP}3{VEC_SEP}4{VEC_SEP}5{VEC_SEP}6{VEC_SEP}7{VEC_SEP}8")
+        t |> equal("{f}", "{lanes("1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5")}")
+        t |> equal("[{a + a}] {a[0]}", "[{lanes("2,4,6,8,10,12,14,16")}] 1")
+        t |> equal("{a[7]} [{make_i8(10)}]", "8 [{lanes("10,11,12,13,14,15,16,17")}]")
     }
     t |> run("sprint") @(t : T?) {
-        t |> equal(sprint(a, print_flags.singleLine), "vint8 = 1,2,3,4,5,6,7,8")
-        t |> equal(sprint(a + a, print_flags.singleLine), "vint8 = 2,4,6,8,10,12,14,16")
+        t |> equal(sprint(a, print_flags.singleLine), "vint8 = {lanes("1,2,3,4,5,6,7,8")}")
+        t |> equal(sprint(a + a, print_flags.singleLine), "vint8 = {lanes("2,4,6,8,10,12,14,16")}")
     }
     t |> run("debug hands its argument on") @(t : T?) {
         let d = debug(make_i8(3))
@@ -1756,7 +1759,7 @@ def test_wide_writers_and_loops(t : T?) {
             writer |> write("|")
             writer |> write(a + a)
         }
-        t |> equal(text, "1,2,3,4,5,6,7,8|2,4,6,8,10,12,14,16")
+        t |> equal(text, "{lanes("1,2,3,4,5,6,7,8")}|{lanes("2,4,6,8,10,12,14,16")}")
     }
     t |> run("json") @(t : T?) {
         t |> equal(sprint_json(a, false), "[1,2,3,4,5,6,7,8]")
@@ -1914,12 +1917,12 @@ def test_wide_walker_rows(t : T?) {
         t |> success(copy.u8 == base.u8 && copy.u16 == base.u16, "uint lanes")
     }
     t |> run("string builder") @(t : T?) {
-        let halves = "0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5"
-        let twos = "-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2"
+        let halves = "{lanes("0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5")}"
+        let twos = "{lanes("-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2")}"
         t |> equal("{vfloat16(0.5)}", halves)
         t |> equal("{vint16(-2)}", twos)
-        t |> equal("{vuint8(7u)}", "7,7,7,7,7,7,7,7")
-        t |> equal("{vuint16(9u)}", "9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9")
+        t |> equal("{vuint8(7u)}", "{lanes("7,7,7,7,7,7,7,7")}")
+        t |> equal("{vuint16(9u)}", "{lanes("9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9")}")
     }
     t |> run("json print and scan") @(t : T?) {
         let halves = "0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5"

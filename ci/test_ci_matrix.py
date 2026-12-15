@@ -114,6 +114,12 @@ class BuildMatrix(unittest.TestCase):
         with open(os.path.join(tree, "modules", "dasLLVM", "daslib", "llvm_cpu_class.das"), encoding="utf-8") as f:
             self.assertIn("JitCpuClass(klass = CpuClass.x86_avx2,", f.read())
 
+    def test_one_per_pr_cell_prints_vector_lanes_with_a_host_separator(self):
+        # a test that pins das's default "," passes everywhere else and fails only in a host
+        cells = [c for c in ci_matrix.build_cells(False) if "-DDAS_PRINT_VEC_SEPARATOR=" in c["cmake_extra"]]
+        self.assertEqual([(c["target"], c["cmake_preset"]) for c in cells], [("linux", "Debug")])
+        self.assertIn(""" '-DDAS_PRINT_VEC_SEPARATOR=", "'""", cells[0]["cmake_extra"])
+
     def test_half_speed_sweeps_carry_raised_watchdogs(self):
         # the sanitizer cells run their sweeps at half speed and lose the default whole-suite
         # watchdog to runner variance; every other cell keeps the defaults, so a hang still

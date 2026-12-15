@@ -23,6 +23,8 @@ WINDOWS_EXTRA = ("-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNC
 # sanitizers) and then rides the hosted runner's ~1.4x swing; every other cell keeps
 # tests/CMakeLists.txt's defaults, so a hang there still fails fast
 SLOW_SWEEP_BUDGETS = " -DDAS_TEST_TIMEOUT=3600 -DDAS_TEST_TIMEOUT_ISOLATED=7200 -DDAS_TEST_TIMEOUT_AOT=3600"
+# the separator a host's das_config.h prints vector lanes with, where it is not das's ","
+HOST_VEC_SEPARATOR = """ '-DDAS_PRINT_VEC_SEPARATOR=", "'"""
 
 
 SANITIZERS = ("asan", "tsan", "ubsan")
@@ -47,6 +49,10 @@ def build_cells(nightly):
     cells = []
     cells += _cells("linux", 64, ["Debug", "Release"], release_target="linux", release_arch="x86_64",
                     runner="ubuntu-latest", archive_ext="tar.gz", cmake_extra=CLANG + JIT_X86_CLASS, **cmake)
+    # a host can print vector lanes with its own separator: one cell per PR does, so no test pins ","
+    for cell in cells:
+        if cell["cmake_preset"] == "Debug":
+            cell["cmake_extra"] += HOST_VEC_SEPARATOR
     if not nightly:
         for cell in cells:
             if cell["cmake_preset"] == "Release":

@@ -10,7 +10,7 @@ def private compile_issues(t : T?; name : string) : string {
     using() $(var cop : CodeOfPolicies) {
         using() $(var mg : ModuleGroup) {
             var inscope access <- make_file_access("")
-            let path = "tests/reader_macro/{name}"
+            let path = "{get_das_root()}/tests/reader_macro/{name}"
             compile_file(path, access, unsafe(addr(mg)), cop) $(ok; _program; issues) {
                 t |> success(!ok, "{name} must not compile")
                 text = clone_string(string(issues))

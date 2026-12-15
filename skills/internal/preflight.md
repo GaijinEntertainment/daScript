@@ -64,7 +64,7 @@ working-tree copy.
 
 | Workflow | Trigger | Jobs |
 |---|---|---|
-| `build.yml` (per-PR) | every PR commit (`pull_request`) + pushes to `master`, `workflow_dispatch` | `build` matrix (`build_matrix.yml`, lane `build`: Debug + Release on linux, linux_arm, darwin15, darwin26; windows 32 Release, windows 64 Release (self-hosted label `dasci-win` - section `Self-hosted runners`)), `bundle_smoke`, `build_linux_gcc` |
+| `build.yml` (per-PR) | every PR commit (`pull_request`) + pushes to `master`, `workflow_dispatch` | `build` matrix (`build_matrix.yml`, lane `build`: Debug + Release on linux (linux Debug prints vector lanes with `", "`, a host's separator), linux_arm, darwin15, darwin26; windows 32 Release, windows 64 Release (self-hosted label `dasci-win` - section `Self-hosted runners`)), `bundle_smoke`, `build_linux_gcc` |
 | `nightly.yml` | `schedule` cron (daily 02:00 UTC), `workflow_dispatch`, and a `pull_request` whose body says `#nightly`, that carries `run-nightly` / `nightly-failure`, or that changes a file under `include/` or `src/` | `build` matrix (`build_matrix.yml`, lane `build_nightly`: the per-PR Release cells running `run_build_nightly` - the full AOT sweep and the three backend sweeps - plus the sanitizer cells - each three jobs, `tests`, `slow`, `backend`; `tests` and `backend` share one sccache slot, `slow` keeps its own - the fast-math cell, which runs `run_build` alone, and windows 64 Debug, which compiles and runs no test), `build_windows_relwithdebinfo_nightly`, `build_windows_release_llvm_nightly`, `build_windows_mingw`, `build_windows_clangcl`, `dasllama_seed` (the linux and macOS sccache slots of `dasllama_server_release.yml`; never on a pull request), and calls to `extended_checks.yml` (lane `extended_nightly`, and `extended_seed` when the linux job runs on the self-hosted runner), `nightly_daspkg_index.yml`, `nightly_imgui.yml`, `nightly_playground.yml` and `nightly_vulkan.yml` - the only cron. `nightly_playground.yml` drives the deployed site, which no pull request's tree reaches before a deploy, so a pull request armed only by its `include/` or `src/` paths does not run it; the cron, a manual run and a pull request armed by tag or label do. Breaks surface within ~24 h, not at PR time |
 | `build_matrix.yml` | `workflow_call` from `build.yml` and `nightly.yml`, with the lane | the build matrix job - section below |
 | `nightly_imgui.yml` | `workflow_call` from `nightly.yml` + `workflow_dispatch` | dasImgui playwright suite on ubuntu + macos - section below |
@@ -135,7 +135,10 @@ lane the per-PR Release cells run `run_build_nightly` (`run_tests_slow`, `run_ba
 `test_aot_subset`, `run_tests_watchdog`) instead, the fast-math cell runs `run_build`, and a
 sanitizer cell's `tests` job runs `run_build_sanitizers` (`run_tests_interpreter`,
 `test-small`).** The members of each group are its `das_lane_group` line in
-`ci/CMakeLists.txt`. The retry is the workflow's `||`, not a cmake target. The sanitizer cells
+`ci/CMakeLists.txt`. The retry is the workflow's `||`, not a cmake target. The linux Debug cell
+configures with `-DDAS_PRINT_VEC_SEPARATOR='", "'`, the C literal with its quotes (`HOST_VEC_SEPARATOR` in `ci/ci_matrix.py`): a host's
+`das_config.h` can print vector lanes with its own separator, so a test builds its expected text
+with `VEC_SEP`, never a literal `,`. Mirror: add the flag to any local configure. The sanitizer cells
 configure with raised watchdogs (`SLOW_SWEEP_BUDGETS` in `ci/ci_matrix.py`: 3600 s for a sweep
 and the full AOT suite, 7200 s isolated) - their sweeps run at half speed on their own and the
 default budgets fired on runner variance alone. The windows 64 Debug cell runs the `Compile`
