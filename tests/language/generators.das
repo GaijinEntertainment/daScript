@@ -1238,3 +1238,93 @@ def test_generator_loop_leaves_the_owner_its_contents(t : T?) {
         }), 3414)
     }
 }
+
+var g_captured_finalized = 0
+
+struct CapturedTracker {
+    id : int
+}
+
+def finalize(var tracker : CapturedTracker) {
+    tracker.id = 0
+    g_captured_finalized ++
+}
+
+def make_trackers() : array<CapturedTracker> =>
+    <- [CapturedTracker(id = 1), CapturedTracker(id = 2), CapturedTracker(id = 3)]
+
+def generator_moving_trackers() : iterator<int> {
+    var trackers <- make_trackers()
+    return <- generator<int> capture(<- trackers) {
+        yield length(trackers)
+        return false
+    }
+}
+
+def generator_cloning_trackers(trackers : array<CapturedTracker>) : iterator<int> {
+    return <- generator<int> capture(:= trackers) {
+        yield length(trackers)
+        return false
+    }
+}
+
+def generator_with_let_trackers() : iterator<int> {
+    return <- generator<int> {
+        let trackers <- make_trackers()
+        yield length(trackers)
+        return false
+    }
+}
+
+def generator_moving_inner() : iterator<int> {
+    var src <- generator_moving_trackers()
+    return <- generator<int> capture(<- src) {
+        for (x in src) {
+            yield x
+        }
+        return false
+    }
+}
+
+[test(description = "a generator finalizes an array it captured with <- whether it is deleted unread or read to its end, an array it cloned with := from a const parameter when deleted unread while the source keeps its length, and an inner generator it captured with <- (closing it) when deleted unread; a let array local of its body is finalized once it is read to its end")]
+def test_generator_finalizes_moved_and_cloned_captures(t : T?) {
+    t |> run("moved array, deleted unread") @(t : T?) {
+        g_captured_finalized = 0
+        var it <- generator_moving_trackers()
+        delete it
+        t |> equal(g_captured_finalized, 3)
+    }
+    t |> run("moved array, read to its end") @(t : T?) {
+        g_captured_finalized = 0
+        var total = 0
+        for (v in generator_moving_trackers()) {
+            total += v
+        }
+        t |> equal(total, 3)
+        t |> equal(g_captured_finalized, 3)
+    }
+    t |> run("array cloned from a const parameter, deleted unread") @(t : T?) {
+        var trackers <- make_trackers()
+        g_captured_finalized = 0
+        var it <- generator_cloning_trackers(trackers)
+        delete it
+        t |> equal(g_captured_finalized, 3)
+        t |> equal(length(trackers), 3)
+        delete trackers
+    }
+    t |> run("let array local, read to its end") @(t : T?) {
+        g_captured_finalized = 0
+        var total = 0
+        for (v in generator_with_let_trackers()) {
+            total += v
+        }
+        t |> equal(total, 3)
+        t |> equal(g_captured_finalized, 3)
+    }
+    t |> run("moved inner generator, deleted unread") @(t : T?) {
+        g_captured_finalized = 0
+        var it <- generator_moving_inner()
+        delete it
+        t |> equal(g_captured_finalized, 3)
+    }
+}
