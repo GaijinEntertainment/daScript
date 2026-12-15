@@ -126,7 +126,6 @@ if(NOT DAS_TOOLS_DISABLED)
             utils/dasllama-server/test_server_flags.das
             utils/dasllama-server/test_cache_probe.das
             utils/dasllama-server/test_openai_server_translate.das
-        JIT_FILES
             utils/dasllama-server/uncategorized__dasllama_internal_stack_524288.das
             utils/dasllama-server/test_constraints.das)
     
