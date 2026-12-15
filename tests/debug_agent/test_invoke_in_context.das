@@ -6,6 +6,7 @@ options no_unused_block_arguments = false
 
 require dastest/testing_boost public
 require daslib/debugger
+require strings
 
 // Module-level variables — agent context gets its own copy
 var invoke_counter : int = 0
@@ -33,6 +34,16 @@ def agent_reset() {
 [export, pinvoke]
 def agent_read_counter(var result : int?) {
     *result = invoke_counter
+}
+
+[export, pinvoke]
+def agent_pick(var result : int?) {
+    *result = 1
+}
+
+[export, pinvoke]
+def agent_pick(a : int; var result : int?) {
+    *result = a
 }
 
 def setup_invoke_agent(_ctx : Context) {
@@ -121,6 +132,29 @@ def test_local_unchanged(t : T?) {
         unsafe(invoke_in_context(get_debug_agent_context("invoke_test"), "agent_add", 100))
         // local copy should still be 0
         t |> equal(invoke_counter, 0)
+    }
+}
+
+[test(description = "invoke_in_context refuses a name the target context holds twice")]
+def test_invoke_ambiguous_name(t : T?) {
+    t |> run("a by-name call of an overloaded function is an error, either overload") @(t : T?) {
+        ensure_invoke_agent()
+        var result = 0
+        let one = panic_text() {
+            unsafe {
+                invoke_in_context(get_debug_agent_context("invoke_test"), "agent_pick",
+                                  addr(result))
+            }
+        }
+        let two = panic_text() {
+            unsafe {
+                invoke_in_context(get_debug_agent_context("invoke_test"), "agent_pick", 7,
+                                  addr(result))
+            }
+        }
+        t |> success(find(one, "'agent_pick' is ambiguous") >= 0, "one argument is refused: {one}")
+        t |> success(find(two, "'agent_pick' is ambiguous") >= 0, "two are refused: {two}")
+        t |> equal(result, 0, "neither agent_pick ran")
     }
 }
 

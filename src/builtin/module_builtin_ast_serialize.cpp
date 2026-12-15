@@ -4210,12 +4210,7 @@ namespace das {
         return string(".cache/daslang/module_cache/") + stem + "-" + string(hex, 8) + ".dascache";
     }
 
-    static bool namesDasFile ( const char * arg ) {
-        size_t len = strlen(arg);
-        return arg[0] != '-' && len > 4 && strcmp(arg + len - 4, ".das") == 0;
-    }
-
-    string ModuleFileCache::embeddedHostOptions ( const CodeOfPolicies & policies, bool hostScripts ) {
+    string ModuleFileCache::embeddedHostOptions ( const CodeOfPolicies & policies ) {
         string key;
         Array args;
         getCommandLineArguments(args);
@@ -4224,7 +4219,6 @@ namespace das {
             const char * a = argv[i] ? argv[i] : "";
             if ( strcmp(a, "--") == 0 ) break;
             if ( int skip = das_dep_flag_argc(a) ) { i += uint32_t(skip) - 1; continue; }
-            if ( !hostScripts && namesDasFile(a) ) continue;
             key += a;
             key += '\n';
         }
@@ -4245,10 +4239,10 @@ namespace das {
         return key;
     }
 
-    string ModuleFileCache::embeddedPath ( const string & scriptPath, const CodeOfPolicies & policies, bool hostScripts ) {
+    string ModuleFileCache::embeddedPath ( const string & scriptPath, const CodeOfPolicies & policies ) {
         char exePath[4096];
         size_t exeLen = getExecutablePathName(exePath, sizeof(exePath));
-        return defaultPath(scriptPath, exeLen ? string(exePath, exeLen) : string(), embeddedHostOptions(policies, hostScripts));
+        return defaultPath(scriptPath, exeLen ? string(exePath, exeLen) : string(), embeddedHostOptions(policies));
     }
 
     void ModuleFileCache::install ( const string & readFrom, const string & writeTo, bool quiet ) {
@@ -4398,7 +4392,7 @@ namespace das {
             const TBlock<void,bool,smart_ptr<Program>,const string> & block,
             Context * context, LineInfoArg * at ) {
         auto prog = make_smart<Program>();
-        prog->access = access;      // the reader's: a stream carries none (src/ast/ARCHITECTURE.md#require-after-walk)
+        prog->access = access;      // the reader's: a stream carries none (src/ast/ARCHITECTURE.md#program-access)
         state->serializer->thisModuleGroup = libGroup;
         {
             gc_guard deserialize_gc_scope;

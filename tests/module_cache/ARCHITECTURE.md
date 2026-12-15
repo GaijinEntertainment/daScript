@@ -152,22 +152,10 @@ this document states what the folder is and why its tests take the shape they do
   module cache, a member joining the group after a requirer's record was written cuts the cache
   off at that requirer (`require set changed`) while the unchanged tree and the rewritten cache
   serve.
-- `test_require_module_now` in `test_module_loading.das` - a `require` issued after the walk (`daslib/cross_context`),
-  from the test module's own `[init]` for the API - a require after the walk is a compile's, and
-  a test body runs after the compile - and in a child for the cache: a `shared` fixture with a
-  macro context compiles at the call and the same module answers after; `macro_context_of` and
-  `invoke_in_context` reach an `[export]`ed function there by name, the result through a pointer,
-  and a name two of the context's functions share is refused rather than picked;
-  a shared module without a macro context is required and `macro_context_of` answers null for
-  it; a file nothing serves, a module that is not `shared`, one that does not compile and one
-  whose declared name is not its file's answer null with the reason in the issues; a child whose
-  `[init]` requires the fixture under an explicit `-module-cache` writes the fixture's record
-  into that one file (no `late~` cache beside it), serves it from there on the second run
-  without rewriting, and compiles it under `-no-module-cache`, read off the fixture's own
-  per-module compile-time lines; a child calling the wrapper or the block form from `main`
-  fails with the no-compile reason; and a child whose call macro issues the late require during
-  its own compile reads clean on two warm runs, rewrites nothing, and keeps the good cache when
-  a later edit breaks the compile.
+- `test_init_compile_keeps_global_offsets` in `test_module_loading.das` - the test module requires
+  `_mc_global_offset_solid`, a `solid_context` shared module of globals, and its `[init]` compiles
+  `_mc_global_offset_root`, whose macro module `_mc_global_offset_late` requires the same globals:
+  the simulate of that macro context leaves the offsets the test program reads its globals by.
 - `_fixtures/` - the driver and module scripts the spawned children compile (`mc_dep_*`,
   `mc_generic_origin_*`, `mc_backref_*` - the two scripts one process compiles over `json_boost`, `mc_generic_call_macro` - a script whose `[mc_kind]`
   annotation registers a call macro into it and whose generic body still holds that call,
@@ -176,9 +164,7 @@ this document states what the folder is and why its tests take the shape they do
   `mc_gcm_mod` with `mc_gcm_drv` - the same shape as a shared module and the script that requires
   it, `mc_cf_drv` - the `compile_file` driver, the file it compiles and
   whether it caches on its argv; `mc_hidden_require_*` - a driver compiling one file under one
-  cache key first with every require allowed, then under the project forbidding a public `fio_core`; the `mc_late_*` set a late require targets: a shared module with a
-  macro context, one without, one that is not shared, one that does not compile, one declaring
-  another name, and a macro module whose call macro requires the first from inside a compile);
+  cache key first with every require allowed, then under the project forbidding a public `fio_core`);
   a case needing a macro-bearing module graph puts it here instead of writing the script inline.
 - `_mc_common.das` - the spawn helpers every test here shares (the name is the folder's, since
   a sweep worker holds every shared module it met under one name and `tests/linq` has a

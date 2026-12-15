@@ -244,12 +244,6 @@ it.** A broken slot left in place trips every later pass that walks the same nod
 **Never sum a range's start and count as `uint64` before proving both non-negative** - a signed sum
 wraps, the bounds test passes, and the walk leaves the array silently.
 
-**A diff that adds a function to `cross_context.das` wrapping `invoke_in_context` - taking the
-`unsafe` and the `addr` off the caller - is a defect; the caller writes the call itself.** The
-wrapper's signature checks nothing the call does not: the target is found by name and argument
-count, and a pointer crosses into a context that holds its lock for the whole run, so the `unsafe`
-belongs at the site that hands the pointer over.
-
 **A diff that adds or changes a function that takes `addr(buf[0])` of an array or string argument
 returns before taking it on an empty buffer.** The address is out of bounds and the call sits inside
 `unsafe`, so an overload without the guard passes every non-empty test.

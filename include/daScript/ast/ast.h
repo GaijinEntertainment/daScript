@@ -1898,9 +1898,6 @@ namespace das
         ModuleGroup & libGroup, CodeOfPolicies & policies, const callable<void (Program *)> & fill );
     DAS_CC_API ProgramPtr buildDaScriptProgram ( const FileAccessPtr & access, TextWriter & logs, ModuleGroup & libGroup,
         CodeOfPolicies policies, const callable<void (Program *)> & fill );
-    // src/ast/ARCHITECTURE.md#require-after-walk
-    DAS_CC_API Module * requireModuleNow ( const string & requireName, const FileAccessPtr & access,
-        TextWriter & logs, CodeOfPolicies policies = CodeOfPolicies() );
 
     // optimization pass (compiler lib); runs after type inference
     void optimizeProgram ( Program * program, TextWriter & logs, ModuleGroup & libGroup );
@@ -2002,7 +1999,7 @@ namespace das
     };
 
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#shared-module-vintage
-    #define DAS_ABI_VERSION 16
+    #define DAS_ABI_VERSION 17
     constexpr DAS_ABI_LOCAL uint64_t das_abi_vintage () {
         constexpr uint64_t sizes[] = {
             uint64_t(DAS_BUILD_ID), uint64_t(DAS_ABI_VERSION),

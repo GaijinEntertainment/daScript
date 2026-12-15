@@ -1703,7 +1703,7 @@ if (NOT ${DAS_TOOLS_DISABLED})
     if(DEFINED TEST_AOT_INCLUDE_DIRS AND NOT (DAS_AOT_COMPILER_BACKEND STREQUAL "LLVM" AND DAS_LLVM_DISABLED))
         FILE(GLOB _aot_files RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/daslib/*.das"
             "${PROJECT_SOURCE_DIR}/modules/dasPEG/peg/*.das" "${PROJECT_SOURCE_DIR}/modules/dasPEG/peg/detail/*.das")
-        list(FILTER _aot_files EXCLUDE REGEX "daslib/(cross_context|just_in_time|aot_macro)[.]das")
+        list(FILTER _aot_files EXCLUDE REGEX "daslib/(just_in_time|aot_macro)[.]das")
         if(NOT DAS_PUGIXML_DISABLED)
             list(APPEND _aot_files modules/dasPUGIXML/daslib/linq_fold_xml.das modules/dasPUGIXML/daslib/PUGIXML_boost.das)
         endif()

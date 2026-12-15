@@ -1010,7 +1010,6 @@ namespace das {
         // threshold, so a line here prints once per warm module; the verdict line and the
         // failure branches below carry everything a human needs
         deriveSourcePolicies(access, fileName, program->policies);
-        serializer_read->readingRecord ++;
 #if DAS_SERIALIZE_PROFILE
         auto profT0 = ref_time_ticks();
 #endif
@@ -1023,7 +1022,6 @@ namespace das {
 #if DAS_SERIALIZE_PROFILE
         serializer_read->profRecords.push_back({fileName, 0, payload_size, get_time_usec(profT0)});
 #endif
-        serializer_read->readingRecord --;
 
         if ( read_ok && !program->failed() && !serializer_read->failed ) {
             serializer_read->servedModules ++;
@@ -1472,7 +1470,7 @@ namespace das {
         }
     };
 
-    // src/ast/ARCHITECTURE.md#require-after-walk - what a nested compile rebinds on the environment, put back on every exit
+    // src/ast/ARCHITECTURE.md#nested-compile
     struct CompileEnvScope {
         daScriptEnvironment *   env;
         ProgramPtr              program;
@@ -2160,8 +2158,6 @@ namespace das {
             *serializer_write << magic;
             *serializer_write << version;
         }
-        // from the cursor: a late walk (requireModuleNow) writes back mid-compile, and the host's
-        // writeback at its end must not repeat those records
         for ( size_t pi = serializer_write->writtenModules; pi < serializer_write->parsedModules.size(); ++pi ) {
             auto & [fileName, fileHash, fileSize, program, thisModule, requireNames, requireDecls] = serializer_write->parsedModules[pi];
             *serializer_write << fileHash;
@@ -2498,7 +2494,7 @@ namespace das {
     }
 
     static ProgramPtr addDefaultDependencies ( const string & fileName, PrerequisiteWalk & walk, const FileAccessPtr & access,
-            TextWriter & logs, ModuleGroup & libGroup, const CodeOfPolicies & policies, bool withExtraModules ) {
+            TextWriter & logs, ModuleGroup & libGroup, const CodeOfPolicies & policies ) {
         [[maybe_unused]] auto builtinModule = Module::require("$");
         DAS_ASSERTF(builtinModule, "Somehow `builtin` module is missing.");
         bool allGood = addExtraDependency("builtin", get_builtin_path(access), walk.missing, walk.circular, walk.notAllowed, walk.req,
@@ -2508,15 +2504,13 @@ namespace das {
             res->error("internal error: failed to build builtin.das", logs.str(), "", LineInfo(), CompilationError::internal_module);
             return res;
         }
-        if ( withExtraModules ) {
-            auto driver = getJitDriver(access, policies);
-            if ( !driver.error.empty() ) {
-                auto res = make_smart<Program>();
-                res->error(driver.error, "", "", LineInfo(), CompilationError::lookup_module);
-                return res;
-            }
-            allGood = addExtraModules(walk, access, libGroup, policies);
+        auto driver = getJitDriver(access, policies);
+        if ( !driver.error.empty() ) {
+            auto res = make_smart<Program>();
+            res->error(driver.error, "", "", LineInfo(), CompilationError::lookup_module);
+            return res;
         }
+        allGood = addExtraModules(walk, access, libGroup, policies);
         if ( !allGood ) {
             return reportPrerequisitesErrors(fileName, walk.missing, walk.circular, walk.notAllowed, walk.namelessMismatches, libGroup, policies);
         }
@@ -2547,7 +2541,7 @@ namespace das {
         PrerequisiteWalk walk;
         vector<FileInfo *> chain;
         string modName;
-        if ( auto failed = addDefaultDependencies(fileName, walk, access, logs, libGroup, policies, true) ) {
+        if ( auto failed = addDefaultDependencies(fileName, walk, access, logs, libGroup, policies) ) {
             return failed;
         }
         if ( !getPrerequisits(fileName, access, modName, walk.req, walk.missing, walk.circular, walk.notAllowed, chain,
@@ -2560,88 +2554,6 @@ namespace das {
         auto errors = compileModules(walk.req, access, logs, libGroup, policies, false);
         if ( !errors.empty() ) return programWithErrors(errors);
         return parseDaScriptNoInfer(fileName, modName, access, logs, libGroup, policies.export_all, false, policies);
-    }
-
-    static recursive_mutex g_requireModuleNowMutex;
-
-    static void logErrors ( const vector<Error> & errors, TextWriter & logs ) {
-        for ( auto & err : errors ) {
-            logs << err.at.describe() << ": " << err.what << "\n";
-            if ( !err.extra.empty() ) logs << err.extra << "\n";
-        }
-    }
-
-    // src/ast/ARCHITECTURE.md#require-after-walk
-    Module * requireModuleNow ( const string & requireName, const FileAccessPtr & access, TextWriter & logs, CodeOfPolicies policies ) {
-        lock_guard<recursive_mutex> guard(g_requireModuleNowMutex);
-        verifyCodeOfPoliciesStamp(policies);
-        policies.ignore_shared_modules = false;     // src/ast/ARCHITECTURE.md#require-after-walk
-        auto env = daScriptEnvironment::getBound();
-        // a relative target resolves against the file issuing the require, as a written require would
-        auto info = access->getModuleInfo(requireName, env->g_Program ? env->g_Program->thisModule->fileName : string());
-        string modName = info.moduleName.empty() ? requireName : info.moduleName;
-        if ( auto mod = Module::requireEx(modName, true, requireName, info.fileName) ) return mod;
-        if ( info.fileName.empty() ) {
-            if ( auto loader = getDeferredModuleLoader(); loader && loader(modName) ) {
-                return Module::requireEx(modName, true, requireName, info.fileName);
-            }
-            logs << "require_module_now: module '" << requireName << "' not found\n";
-            return nullptr;
-        }
-        CompileEnvScope envScope(env);
-        ModuleFileCache lateCache;
-        if ( policies.module_cache ) {
-            auto path = ModuleFileCache::embeddedPath(info.fileName, policies, false);
-            lateCache.install(path, path, true);
-        }
-        ModuleCacheStream stream = lateCache.stream();
-        Module * result = nullptr;
-        {
-            gc_guard compile_gc_scope;
-            GcCollectOnExit compile_gc_collect(compile_gc_scope);
-            ReuseCacheGuard rcg;
-            ModuleGroup libGroup;
-            PrerequisiteWalk walk;
-            vector<FileInfo *> chain;
-            string fileModName;
-            bool ok = true;
-            if ( auto failed = addDefaultDependencies(info.fileName, walk, access, logs, libGroup, policies, false) ) {
-                logErrors(failed->errors, logs);
-                ok = false;
-            } else if ( !getPrerequisits(info.fileName, access, fileModName, walk.req, walk.missing, walk.circular, walk.notAllowed, chain,
-                    walk.dependencies, walk.namelessReq, walk.namelessMismatches, libGroup, nullptr, 1, !policies.ignore_shared_modules) ) {
-                logErrors(reportPrerequisitesErrors(info.fileName, walk.missing, walk.circular, walk.notAllowed, walk.namelessMismatches, libGroup, policies)->errors, logs);
-                ok = false;
-            } else if ( !verifyModuleNamesUnique(walk.req, logs) ) {
-                ok = false;
-            } else if ( !fileModName.empty() && fileModName != modName ) {
-                logs << "require_module_now: '" << info.fileName << "' declares module '" << fileModName
-                     << "' - a module required after the walk is named by its file, so it declares `module " << modName << "`\n";
-                ok = false;
-            }
-            if ( ok ) {
-                auto target = info;
-                target.moduleName = modName;
-                target.requireName = requireName;
-                walk.req.push_back(target);
-                disableSerializationOnDebugger(walk.req, stream);
-                auto errors = compileModules(walk.req, access, logs, libGroup, policies, true, false, stream);
-                auto mod = libGroup.findModule(modName);
-                if ( !errors.empty() ) {
-                    logErrors(errors, logs);
-                } else if ( !mod || !mod->promoted ) {
-                    logs << "require_module_now: module '" << requireName << "' is not shared - a module required after the walk needs `module " << modName << " shared`\n";
-                } else {
-                    result = mod;
-                    if ( stream.write != nullptr
-                        && (!stream.read || stream.read->failed || stream.read->resumedCorrupt != 0) ) {
-                        writebackModules(libGroup, stream.write);
-                    }
-                }
-            }
-            lateCache.finish();
-        }
-        return result;
     }
 
     static void finalizeCompiledProgram ( const ProgramPtr & res, const string & fileName, const FileAccessPtr & access,
@@ -2690,7 +2602,7 @@ namespace das {
         GcCollectOnExit require_gc_collect(require_gc_scope);
         ReuseCacheGuard rcg;
         PrerequisiteWalk walk;
-        if ( auto failed = addDefaultDependencies("", walk, access, logs, libGroup, policies, true) ) {
+        if ( auto failed = addDefaultDependencies("", walk, access, logs, libGroup, policies) ) {
             return failed;
         }
         if ( auto failed = checkModuleNamesUnique(walk.req, logs) ) {
@@ -2766,7 +2678,7 @@ namespace das {
         uint64_t preqT = 0;
         string modName;
         auto prereqOptions = detectPrereqOptions(fileName, access);
-        if ( auto failed = addDefaultDependencies(fileName, walk, access, logs, libGroup, policies, true) ) {
+        if ( auto failed = addDefaultDependencies(fileName, walk, access, logs, libGroup, policies) ) {
             return failed;
         }
         if ( getPrerequisits(fileName, access, modName, walk.req, walk.missing, walk.circular, walk.notAllowed, chain,

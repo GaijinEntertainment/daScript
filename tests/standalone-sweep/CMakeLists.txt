@@ -29,14 +29,14 @@ if(DAS_USE_SANITIZER AND NOT DAS_USE_SANITIZER STREQUAL "none")
     list(FILTER _sweep_in INCLUDE REGEX "/tests/language/")
 endif()
 
-# `options no_aot`, a quote and require_module_now each leave a file with no standalone form;
+# `options no_aot` and a quote each leave a file with no standalone form;
 # a stem another file already claimed would emit one namespace twice and collide at link
 set(_sweep_files "")
 set(_sweep_stems "")
 set(_skipped 0)
 foreach(_f IN LISTS _sweep_in)
     get_filename_component(_stem ${_f} NAME_WE)
-    file(STRINGS ${_f} _no_form REGEX "^[ \t]*options[ \t].*no_aot|\\[[A-Za-z0-9_, ]*no_aot[A-Za-z0-9_, ]*\\]|qmacro|qmatch|qblock|quote\\(|require_module_now")
+    file(STRINGS ${_f} _no_form REGEX "^[ \t]*options[ \t].*no_aot|\\[[A-Za-z0-9_, ]*no_aot[A-Za-z0-9_, ]*\\]|qmacro|qmatch|qblock|quote\\(")
     if(_no_form OR (_stem IN_LIST _sweep_stems))
         math(EXPR _skipped "${_skipped} + 1")
         file(RELATIVE_PATH _rel ${PROJECT_SOURCE_DIR} ${_f})
