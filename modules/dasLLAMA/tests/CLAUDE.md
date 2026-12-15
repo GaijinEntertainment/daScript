@@ -715,6 +715,9 @@ prompt's rows, and two block-codec sessions' tails as one window behind a decoy 
 the device, each session's eight greedy steps its own two windows' -,
 the twelve decode steps after them every one a device decode, greedy
 token for token the CPU chain on the same codec;
+then each codec's two windows again with the window's row stores and panel loads cut to 64 rows a dispatch
+(`set_metal_pf_kv_lanes_probe_`, put back as read): both windows feeding the mirror, the store, load and copy dispatches
+more than the unprobed leg's, and the twelve steps the unprobed leg's token for token, both sides decoded in the log;
 region-cap = Llama-3.2-3B Q8_0 at f16 over a counting prompt of 43000-odd rows (its K/V past
 4096 MiB, asserted) in 1024-row calls under the `attn_dev` crown - every call a device prefill, six device steps, the
 continuation counting on;

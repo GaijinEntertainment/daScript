@@ -266,11 +266,55 @@ def tw_half(enc : MetalComputeEncoder?; bx, bxh : MetalBuffer?; n : int64; scale
     enc_half_rows(enc, bx, bxh, hbase, a, ((grid_n < 0l ? n : grid_n) + 3l) / 4l)
 }
 
+let private PF_KV_LANES = 2_147_483_648l   //! the lanes one row-store or panel-load dispatch takes at the most: a grid counts them in 32 bits
+var private g_pf_kv_lanes = PF_KV_LANES   //! ... as a cell probes it: a window of test size in several dispatches
+
+//! Test probe: the lanes one row-store or panel-load dispatch takes (0 = `PF_KV_LANES`)
+def public set_metal_pf_kv_lanes_probe_(lanes : int64) {
+    g_pf_kv_lanes = lanes == 0l ? PF_KV_LANES : lanes
+}
+
+def public get_metal_pf_kv_lanes_probe_() : int64 => g_pf_kv_lanes
+
+//! the rows one such dispatch takes of a panel `kvd` wide - two lanes an element, K's and V's - one at the least
+def private pf_kv_rows_run(kvd : int64) : int64 => max(g_pf_kv_lanes / (2l * kvd), 1l)
+
+var private @scratch g_pf_piece_counts : array<MetalBuffer?>   //! the count uniforms a window's pieced f32 copies took, its to release
+
+//! a count uniform of `v` for one piece of a window's rows, released with the window's (`pf_piece_counts_release`)
+def private pf_piece_count(v : uint) : MetalBuffer? {
+    var u = uniform_u32(v)
+    g_pf_piece_counts |> push(u)
+    return u
+}
+
+def private pf_piece_counts_release {
+    for (u in g_pf_piece_counts) {
+        pool_release(g_pf_upool, u, 4ul)
+    }
+    g_pf_piece_counts |> clear()
+}
+
 //! The window's `rows` roped K and V rows from row `src_row` of the layer's panels into a region slab of codec `dt` at byte
-//! offsets `mkoff` / `mvoff`: q8_0, tq4 and nvfp4 through their store stamps, f32 a copy (`u_n` holds the rows' elements)
+//! offsets `mkoff` / `mvoff`, a run of rows a dispatch (`pf_kv_rows_run`); `u_n` holds the whole rows' elements, null
+//! where the caller has no such uniform - the f32 copy, the one form that reads a count, then takes a piece's own
 [arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
 def private pf_enc_kv_feed(enc : MetalComputeEncoder?; dt : KVDtype; bk, bv : MetalBuffer?; src_row, rows, kvd, hs : int64;
                            mkoff, mvoff : uint64; u_n : MetalBuffer?) {
+    let run = pf_kv_rows_run(kvd)
+    let rowb = uint64(kv_row_bytes(dt, kvd))
+    var at = 0l
+    while (at < rows) {
+        let n = min(rows - at, run)
+        let count = (dt != KVDtype.f32 ? null : (n == rows && u_n != null ? u_n : pf_piece_count(uint(n * kvd))))
+        pf_enc_kv_feed_run(enc, dt, bk, bv, src_row + at, n, kvd, hs, mkoff + uint64(at) * rowb, mvoff + uint64(at) * rowb, count)
+        at += n
+    }
+}
+
+//! ... one run of them: q8_0, tq4 and nvfp4 through their store stamps, f32 a copy (`u_n` holds the run's elements)
+def private pf_enc_kv_feed_run(enc : MetalComputeEncoder?; dt : KVDtype; bk, bv : MetalBuffer?; src_row, rows, kvd, hs : int64;
+                               mkoff, mvoff : uint64; u_n : MetalBuffer?) {
     let soff = uint64(src_row * kvd * 4l)
     if (dt == KVDtype.f32) {
         enc_copy_row(enc, bk, soff, g_arena, mkoff, u_n, rows * kvd)
@@ -291,6 +335,17 @@ def private pf_enc_kv_feed(enc : MetalComputeEncoder?; dt : KVDtype; bk, bv : Me
 //! window's attention reads its own rows as the region stores them, as the CPU chain's and every later step's does
 [arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
 def private pf_enc_kv_load(enc : MetalComputeEncoder?; dt : KVDtype; bk, bv : MetalBuffer?; src_row, rows, kvd, hs : int64; mkoff, mvoff : uint64) {
+    let run = pf_kv_rows_run(kvd)
+    let rowb = uint64(kv_row_bytes(dt, kvd))
+    var at = 0l
+    while (at < rows) {
+        let n = min(rows - at, run)
+        pf_enc_kv_load_run(enc, dt, bk, bv, src_row + at, n, kvd, hs, mkoff + uint64(at) * rowb, mvoff + uint64(at) * rowb)
+        at += n
+    }
+}
+
+def private pf_enc_kv_load_run(enc : MetalComputeEncoder?; dt : KVDtype; bk, bv : MetalBuffer?; src_row, rows, kvd, hs : int64; mkoff, mvoff : uint64) {
     let soff = uint64(src_row * kvd * 4l)
     var ka = KvRowsArgs(rows = uint(rows), nblk = uint(kvd / 32l), hs = uint(hs))
     if (dt == KVDtype.tq4) {
@@ -15226,7 +15281,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                                     sg.reg_koff + lb + rows_off, sg.reg_voff + lb + rows_off, uint64(src * kvd_l))
                             } else {
                                 pf_enc_kv_feed(enc, kvdt, pan.k, pan.v, src, n, kvd_l, hs_l, sg.reg_koff + lb + rows_off, sg.reg_voff + lb + rows_off,
-                                    n == sg.npos ? (het ? sg.u_kv_sw : sg.u_kv) : uniform_u32(uint(n * kvd_l)))
+                                    n == sg.npos ? (het ? sg.u_kv_sw : sg.u_kv) : null)
                                 if (pf_kv_load_ok(kvdt)) {
                                     pf_enc_kv_load(enc, kvdt, pan.k, pan.v, src, n, kvd_l, hs_l, sg.reg_koff + lb + rows_off, sg.reg_voff + lb + rows_off)
                                 }
@@ -15986,6 +16041,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     }
     pool_release(g_pf_pool, bstats, bytes_stat)
     pf_qsa_pick_release(qpick)
+    pf_piece_counts_release()
     if (seg_counts) {
         for (sg in segs) {
             pool_release(g_pf_upool, sg.u_kv, 4ul)

@@ -17,6 +17,7 @@ require ?das_metal dasllama/dasllama_metal_decode   // the decode's stats and it
 require ?das_metal dasllama/dasllama_metal_common   // g_dev and the residency set
 require ?das_metal das_metal   // metal_new_residency_set, metal_release
 require dasllama/dasllama_env   // nolint:STYLE030,LINT019 - g_env_metal, das_metal halves
+require dasllama/dasllama_lever   // nolint:STYLE030,LINT019 - with_put_back, das_metal halves
 require daslib/jobque_boost
 require math
 require strings
@@ -1148,6 +1149,22 @@ struct private CodecFeed {
     stores : int64
     dev_rows : int64       //!< cached rows the continuation window took off the region on the device, a row a layer
     host_rows : int64      //!< ... and decoded off it on the host
+    row_runs : int64       //!< the window rows' store, panel-load and copy dispatches, a run of rows each
+    ids : array<int64>
+}
+
+let private CODEC_RUN_ROWS = 64l   //! the rows a store or panel-load dispatch takes under the lanes probe: a 300-row window in five
+
+//! the dispatches the window's row stores, panel loads and f32 row copies took since the coverage reset
+def private kv_row_runs : int64 {
+    var n = 0l
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        for (k in ["metal_kv_rows_q8", "metal_kv_rows_tq4", "metal_kv_rows_nv4", "metal_kv_load_q8", "metal_kv_load_tq4",
+                   "metal_kv_load_nv4", "metal_copy_row"]) {
+            n += metal_kernel_count(k)
+        }
+    }
+    return n
 }
 
 //! one codec's feed of its region on the seated rails, a decoy
@@ -1169,10 +1186,40 @@ def private codec_feed(m : Model; var cell : PrefillCell;
         f.fed = metal_prefill_region_panel_served() - fed0 - 1l   //! less the decoy's one window
         f.dec = metal_decode_stats().decodes - dec0
         f.stores = metal_kernel_count("metal_kv_rows_q8") + metal_kernel_count("metal_kv_rows_tq4") + metal_kernel_count("metal_kv_rows_nv4")
+        f.row_runs = kv_row_runs()
         ids_leg(cell, "{kdt}: the device's greedy tokens are the CPU chain's on the same codec",
             "region-codec {kdt}", gpu)
+        f.ids <- gpu
     }
-    return f
+    return <- f
+}
+
+//! the same leg with the window's row stores and panel loads cut to
+//! `CODEC_RUN_ROWS` rows a dispatch: both windows still feed the
+//! region, and the greedy steps are the unprobed leg's
+def private codec_runs_leg(t : T?; m : Model; kdt : KVDtype; w1, w2 : array<int64>;
+                           f : CodecFeed) {   // nolint:LINT012,LINT019 - das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let lanes = get_metal_pf_kv_lanes_probe_()
+        var inscope ids : array<int64>
+        var fed, dec, runs = 0l
+        with_put_back($ { set_metal_pf_kv_lanes_probe_(lanes) }) {
+            set_metal_pf_kv_lanes_probe_(CODEC_RUN_ROWS * 2l * m.config.kv_dim)
+            metal_kernel_coverage_reset()
+            let fed0 = metal_prefill_region_panel_served()
+            let dec0 = metal_decode_stats().decodes
+            ids <- codec_two_window_greedy(m, w1, w2, kdt, CODEC_FEED_STEPS, true) // nolint:PERF030 - fresh; the block runs once
+            fed = metal_prefill_region_panel_served() - fed0 - 1l   //! less the decoy's one window
+            dec = metal_decode_stats().decodes - dec0
+            runs = kv_row_runs()
+        }
+        log_gen_texts(m, "{kdt} rows in runs of {CODEC_RUN_ROWS}: unprobed (cpu side) vs probed (gpu side)", f.ids, ids)
+        to_log(LOG_INFO, "{kdt} rows in runs of {CODEC_RUN_ROWS}: store, load and copy dispatches {runs} probed, {f.row_runs} unprobed\n")
+        t |> equal(fed, 2l, "{kdt} rows in runs: both windows fed the region")
+        t |> equal(dec, int64(CODEC_FEED_STEPS), "{kdt} rows in runs: every step a device decode")
+        t |> success(runs > f.row_runs, "{kdt} rows in runs: the windows' rows went in more dispatches than unprobed ({runs} against {f.row_runs})")
+        t |> success(ids_equal(f.ids, ids), "{kdt} rows in runs: the twelve greedy steps are the unprobed leg's token for token")
+    }
 }
 
 //! two `kdt` sessions' tails as ONE window behind their own first
@@ -1240,7 +1287,7 @@ def private region_codec_metal(t : T?; m : Model;
                 for (kdt in [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4, KVDtype.f32]) {
                     var cell <- new_cell(m, PrefillReplay.codec_windows, kdt, CODEC_FEED_STEPS)
                     cell.chunks := chunks
-                    let f = codec_feed(m, cell, chunks[0], chunks[1])
+                    var inscope f <- codec_feed(m, cell, chunks[0], chunks[1])
                     t |> equal(f.fed, 2l,
                         "{kdt}: both windows fed the region through the codec's store")
                     t |> equal(f.dec, int64(CODEC_FEED_STEPS), "{kdt}: every step a device decode")
@@ -1254,6 +1301,7 @@ def private region_codec_metal(t : T?; m : Model;
                     let on_dev = kv_block_codec(kdt)   //! an f32 region's cached rows are decoded on the host
                     t |> equal(f.dev_rows, on_dev ? cached : 0l, "{kdt}: the continuation's cached rows off the region on the device")
                     t |> equal(f.host_rows, on_dev ? 0l : cached, "{kdt}: the continuation's cached rows decoded off the region on the host")
+                    codec_runs_leg(t, m, kdt, chunks[0], chunks[1], f)
                     if (on_dev) {
                         codec_segments_leg(t, m, kdt, chunks[0], chunks[1], longp)
                     }
