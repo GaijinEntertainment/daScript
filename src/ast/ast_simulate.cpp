@@ -3990,6 +3990,12 @@ namespace das
             return false;
         }
     #endif
+        if ( !folding && (context.functions || context.globalVariables || context.code->totalNodesAllocated) ) {
+            DAS_FATAL_ERROR("Program::simulate into a context that already holds a program; simulate into a fresh context\n");
+        }
+        if ( !folding && !isCompilingMacros && functionStates.empty() ) {
+            markFinalSymbolUse();
+        }
         if ( policies.keep_alive ) {
             updateKeepAliveFlags();
         }

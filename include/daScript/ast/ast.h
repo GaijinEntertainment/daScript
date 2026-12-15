@@ -1709,6 +1709,7 @@ namespace das
         void markModuleSymbolUse(TextWriter * logs = nullptr);
         void markMacroSymbolUse(TextWriter * logs = nullptr);
         void markExecutableSymbolUse(TextWriter * logs = nullptr);
+        void markFinalSymbolUse();
         void markFoldingSymbolUse(const vector<Function *> & needRun, TextWriter * logs = nullptr);
         void markFunctionDependencies(Function * fun);
         void removeUnusedSymbols();

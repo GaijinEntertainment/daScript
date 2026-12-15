@@ -404,6 +404,15 @@ namespace das {
         }
     }
 
+    void Program::markFinalSymbolUse() {
+        if ( policies.aot_module && (promoteToBuiltin || thisModule->isModule || policies.export_all) ) {
+            if ( policies.export_all ) markSymbolUse(false, true, true, nullptr);
+            else markModuleSymbolUse();
+        } else {
+            markExecutableSymbolUse();
+        }
+    }
+
     void Program::markFoldingSymbolUse(const vector<Function *> & needRun, TextWriter * logs) {
         clearSymbolUse();
         MarkSymbolUse vis(this, false);
