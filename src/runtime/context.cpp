@@ -178,8 +178,7 @@ namespace das
         code = ctx.code;
         constStringHeap = ctx.constStringHeap;
         debugInfo = ctx.debugInfo;
-        thisProgram = ctx.thisProgram;
-        thisHelper = ctx.thisHelper;
+        thisProgram = ctx.thisProgram && !ctx.thisProgram->isSimulating ? ctx.thisProgram : nullptr;
         category.value = ctx.category.value;
         maxFastCallDepth = ctx.maxFastCallDepth;
         maxFramedCallDepth = ctx.maxFramedCallDepth;
@@ -263,8 +262,7 @@ namespace das
         code = ctx.code;
         constStringHeap = ctx.constStringHeap;
         debugInfo = ctx.debugInfo;
-        thisProgram = ctx.thisProgram;
-        thisHelper = ctx.thisHelper;
+        thisProgram = ctx.thisProgram && !ctx.thisProgram->isSimulating ? ctx.thisProgram : nullptr;
         name = "clone of " + ctx.name;
         category.value = opts.category;
         skipInitShutdownScript = opts.skipInitScript;
