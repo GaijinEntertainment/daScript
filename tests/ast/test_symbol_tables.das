@@ -7,6 +7,8 @@ require dastest/testing_boost public
 require daslib/ast
 require daslib/ast_boost
 require daslib/rtti
+require debugapi
+require strings
 
 def private keep_fixture_path() : string =>
     "{get_das_root()}/tests/ast/_keep_symbol_tables_fixture.das"
@@ -70,5 +72,53 @@ def test_builtin_functions_hold_no_index_record(t : T?) {
         t |> success(builtins > 0, "the fixture's library holds builtin functions")
         let main_fn = find_unique_function(get_this_module(program), "main")
         t |> success(function_index(program, main_fn) >= 0, "main holds a slot")
+    }
+}
+
+def private simulate_twice(t : T?; keep : bool; var seeds : array<int>;
+                           var errors : array<string>) {
+    var inscope access <- make_file_access("")
+    let src = ("options gen2\nvar g_base = 40\n"
+        + "def seed() : int \{ g_base += 2; return g_base; \}\nvar g_seed = seed()\n"
+        + "[export]\ndef main() : int \{ return g_seed; \}\n")
+    set_file_source(access, "twice.das", src)
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.ignore_shared_modules = true
+            cop.keep_symbol_tables = keep
+            compile_file("twice.das", access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                t |> success(ok, "the program compiles: {issues}")
+                for (_ in range(2)) {
+                    simulate(program) $(sok; ctx; serrors) {
+                        if (sok) {
+                            let seed = unsafe(get_context_global_variable(*ctx, "g_seed"))
+                            seeds |> push(*unsafe(reinterpret<int?>(seed)))
+                        } else {
+                            errors |> push(string(serrors))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+[test(description = "with keep_symbol_tables a program simulates into two fresh contexts, and each runs its global initializer")]
+def test_simulate_twice_keeping_tables(t : T?) {
+    var seeds : array<int>
+    var errors : array<string>
+    simulate_twice(t, true, seeds, errors)
+    t |> equal(seeds, [42, 42], "both contexts ran the initializer: {errors}")
+}
+
+[test(description = "without keep_symbol_tables a second simulate is refused with an error naming the policy")]
+def test_simulate_twice_without_tables(t : T?) {
+    var seeds : array<int>
+    var errors : array<string>
+    simulate_twice(t, false, seeds, errors)
+    t |> equal(seeds, [42], "the first simulate ran the initializer")
+    t |> equal(length(errors), 1, "the second simulate failed")
+    if (length(errors) == 1) {
+        t |> success(find(errors[0], "keep_symbol_tables") >= 0, errors[0])
     }
 }
