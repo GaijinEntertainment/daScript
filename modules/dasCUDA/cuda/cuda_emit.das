@@ -2965,6 +2965,7 @@ def private need_clamp(var ctx : CudaCtx; ctype : string) : string {
     return hname
 }
 
+let private SDOT4_PRELUDE = "__device__ __forceinline__ int __das_sdot4(int a, int b) \{ int r; asm(\"dp4a.s32.s32 %0, %1, %2, %3;\" : \"=r\"(r) : \"r\"(a), \"r\"(b), \"r\"(0)); return r; \}"
 let private USDOT4_PRELUDE = "__device__ __forceinline__ int __das_usdot4(unsigned a, unsigned b) \{ int r = 0; for (int k = 0; k < 4; ++k) \{ r += int((a >> (8 * k)) & 0xffu) * int((signed char)((b >> (8 * k)) & 0xffu)); \} return r; \}"
 
 //! `e` as `member[expr]` over a kernel-class buffer, else null
@@ -3798,7 +3799,8 @@ def private emit_call_value(var ctx : CudaCtx; ec : ExprCall?) : string {
         let b = emit_value(ctx, ec.arguments[1])
         census_kind(ctx, "call.{cname}")
         if (cname == "sdot4") {
-            return "__dp4a(int({a}), int({b}), 0)"
+            register_helper(ctx, "sdot4", SDOT4_PRELUDE)
+            return "__das_sdot4(int({a}), int({b}))"
         }
         register_helper(ctx, "usdot4", USDOT4_PRELUDE)
         return "__das_usdot4({a}, {b})"
