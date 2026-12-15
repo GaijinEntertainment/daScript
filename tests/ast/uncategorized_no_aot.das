@@ -466,3 +466,33 @@ def test_access_addr_flag(t : T?) {
         }
     }
 }
+
+[test(description = "removing unused functions drops the infer history of the functions it keeps, so no history points at a removed caller")]
+def test_infer_history_cleared_on_removal(t : T?) {
+    var inscope access <- make_file_access("")
+    let src = ("options gen2\ndef g(x) \{ return x + 1; \}\n"
+        + "def unused_caller() \{ return g(1); \}\n"
+        + "[export]\ndef main() \{ print(\"\{g(2)\}\"); \}\n")
+    set_file_source(access, "history.das", src)
+    var instances = 0
+    var removed = true
+    var history = 0
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.ignore_shared_modules = true
+            cop.auto_inline_functions = false
+            cop.no_optimizations = true
+            compile_file("history.das", access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                t |> success(ok, "the program compiles: {issues}")
+                for_each_function(get_this_module(program), "") $(var func : FunctionPtr) {
+                    removed &&= func.name != "unused_caller"
+                    instances += func.fromGeneric != null ? 1 : 0
+                    history += length(func.inferStack)
+                }
+            }
+        }
+    }
+    t |> success(removed, "the unused caller is removed")
+    t |> equal(1, instances)
+    t |> equal(0, history)
+}
