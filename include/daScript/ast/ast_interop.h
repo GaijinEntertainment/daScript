@@ -6,6 +6,13 @@
 #include "daScript/simulate/jit_abi.h"
 #include "daScript/simulate/aot.h"
 
+// bound functions are stored as ExternFnAddress and cast back to their exact
+// type before the call, so the C4191 round trip is intended
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable:4191)
+#endif
+
 namespace das
 {
     class ExternalFnBase : public BuiltInFunction {
@@ -436,4 +443,8 @@ namespace das
 #undef VERIFY_JIT_ARGUMENTS
 #endif
 }
+
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
