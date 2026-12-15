@@ -119,53 +119,27 @@ every program it read, das reading them back through `ast_serializer_finalize_us
 `ast_serializer_setup_usec`, and the decode is the read minus both; `-log-compile-time`'s cache
 line prints decode against finalize, with the macro simulate named inside finalize.
 
-## A require after the walk (`requireModuleNow`, `ast_parse.cpp`) {#require-after-walk}
+## A compile nested in a compile (`CompileEnvScope`, `ast_parse.cpp`) {#nested-compile}
 
-`requireModuleNow(requireName, access, logs, policies)` is a `require` issued by code that runs
-after the prerequisite walk - a macro, a simulate macro, an `[init]` - for a module the walk
-never saw. It is a compile's: the das entry (`daslib/cross_context`, the `ast` module's
-`require_module_now`) refuses a call with no program compiling or simulating, since a running
-script has no compile whose stream, policies and access the walk could join, and a null access
-is the compiling program's own (`Program::access`, set by `parseDaScriptEx` for a parse and by
-`deserialize_program`'s access argument for a program a reader restores - a stream carries no
-access, so a reader that gives none leaves a late require nothing to walk with), so a
-`-project` mapping or a host's custom access reaches the late walk as it reaches the host's; a
-caller restricts by passing an access of its own. It answers the module already in the process when
-there is one (a promoted shared module, a linked C++ module, or a deferred manifest row, which
-it loads), and otherwise walks the target's own prerequisites, compiles the missing ones the way
-`compileDaScript` does - each parsed as a dependency, promoted when its program asks to be
-shared, the debugger switching serialization off as it does for the host - and then the target
-itself, which must be `shared`: a module that is not promoted lives only in the walk's
-`ModuleGroup` and dies with it, so a non-shared target is refused by name rather than returned
-dangling. The target is named by its file: the already-there answer looks the module up by the
-file's stem before any parse, so a file declaring another name would compile and promote a new
-module on every call, and the walk refuses the mismatch by name instead. The answer is the
-module or null, and every error the walk, the dependency parses and the target's parse produced
-is written to the caller's `logs`, so a caller reports the text it got rather than the compiler's
-own log. The module is not a dependency of any program: its symbols are not visible to the
-caller and its macros do not apply to the caller's program; the caller reaches it through its
-macro context (`Module::macroContext`, `daslib/cross_context`'s `macro_context_of`). Every macro
-context carries a context mutex from its creation (`makeMacroModule`), because
+A macro, a simulate macro or an `[init]` can start a compile while another program is bound to
+the environment: `compile`, `compile_file`, `make_program`, `make_module`, `make_main_module`.
+Every compile entry (`compileDaScript`, `requireDefaultModules`, `buildDaScriptModule`) holds the
+bound program in a scope object and puts it back on every exit, an unwind included. The compile
+log and the compiling file and module names are the program's own, so they come back with it, and
+a simulate macro of the outer program that runs after the nested compile finds its program bound.
+The symbol state the nested compile's passes compute lives on its own `Program`
+(`#program-scoped-symbol-state`), so the outer program's is untouched.
+
+Every macro context carries a context mutex from its creation (`makeMacroModule`), because
 `invoke_in_context` locks its target and a mutex created at the first call would be created
-twice by two callers. The call saves and restores the environment's bound program around the walk
-in a scope object, since it may run mid-parse of another module and an unwind must put it
-back - the compile log and the compiling file and module names are the program's own, so they
-come back with it; the symbol state its passes compute lives on its own
-`Program` (`#program-scoped-symbol-state`), so the caller's - which may be mid-simulate with a JIT reading it - is
-untouched. One recursive mutex serializes every late require in the process. The late walk is
-a compile of its own and never joins another compile's stream: under `CodeOfPolicies::module_cache`
-it reads and writes its own `ModuleFileCache` at the default path keyed by the target's file, as a
-script's `compile_file` does - less the host's script arguments
-(`src/builtin/ARCHITECTURE.md#default-module-cache-path`): the target compiles the same whichever
-script requires it, so every script a host runs under one set of flags reads one record. A module
-whose parse failed pushes no record.
+twice by two callers.
 
-The late walk compiles with `ignore_shared_modules` off, whatever its caller set. That policy
-makes the parser read `module X shared` as not shared, and a late require's target must be
-shared to outlive the walk, as must every module it requires (`canShareModule`). The walk's
-policies are its own copy, so the caller's program, its dependencies and every later compile
-keep the policy: a host that ignores shared modules still gets the JIT emitter, promoted
-beside its privately compiled program.
+## The file access a program holds (`Program::access`) {#program-access}
+
+A program holds the file access it was compiled through: `parseDaScriptEx` sets it for a parse,
+and `deserialize_program`'s access argument for a program a reader restores, since a stream
+carries none. `get_jit_driver`, a module group's member guard and a `.das_project` access
+(`ModuleFileAccess`, `ast_file_access.cpp`) read it.
 
 ## Program-scoped symbol state (`ast.h`, `ast_export.cpp`, `ast_link.cpp`, `ast_allocate_stack.cpp`) {#program-scoped-symbol-state}
 
@@ -198,7 +172,7 @@ that context has none, putting back what was there. A context that still has no 
 read, nothing is used and nothing holds a slot. The index tables are per link: `linkProgram`
 clears both before numbering, so -1 means this link keeps no record of the object, and a
 folding round's slots do not survive into the final pass. A compile nested inside another - a
-macro calling `compile`, a late `require` (`#require-after-walk`), the folding program - fills its own tables
+macro calling `compile` (`#nested-compile`), the folding program - fills its own tables
 and leaves the outer program's answers standing. The stream a module-cache record carries has
 no flag, slot or hash: the reading program recomputes them. Three per-compile
 values still live on the objects: `Variable::stackTop` and `Function::totalStackSize` /

@@ -38,7 +38,6 @@ One section per module: what the module is for, then its public symbols grouped 
 - [contracts](#contracts) - The CONTRACTS module provides compile-time type constraints for generic function arguments.
 - [coroutines](#coroutines) - The COROUTINES module provides coroutine infrastructure including the `[coroutine]` function annotation, `yield_from` for delegating to sub-coroutines, and `co_await` for composing asynchronous generators.
 - [cpp_bind](#cpp_bind) - The CPP_BIND module provides utilities for generating daslang bindings to C++ code.
-- [cross_context](#cross_context) - The CROSS_CONTEXT module requires a `shared` module after the prerequisite walk - from a macro, a simulate macro or an `[init]`, never from a running script, which has no compile for the module to join - and calls into its macro context by function name, so a module that is expensive to bring up and only sometimes needed comes in at the point that decides it needs it.
 - [crypto](#crypto) - Native OpenSSL cryptographic primitives.
 - [cuckoo_hash_table](#cuckoo_hash_table) - The CUCKOO_HASH_TABLE module implements a cuckoo hash table data structure.
 - [dap](#dap) - The DAP module implements the Debug Adapter Protocol (DAP) for integrating daslang with external debuggers.
@@ -4263,7 +4262,6 @@ The AST module provides access to the abstract syntax tree representation of das
 - `module_cache_verdict` - Returns the cache read verdict of the last `compile_file` that used this module group with an explicit module-cache path: `none`, `clean`, `partial` or `fallback`.
 - `parse_file` - Parses a daslang file and stops there — no type inference, no optimization, no simulation.
 - `parse_file_no_prerequisites` - Parses one file alone and stops there: no prerequisite walk, no type inference, no macro run, and the host's module-cache stream is hidden for the duration.
-- `require_module_now` - Compiles `module_name` - a `shared` module, named by its file - and its prerequisites into the process at the point of the call, or answers the module already there, under `codeOfPolicies`; a null `fileAccess` means the compiling program's own.
 - `set_file_source` - Registers a source code `string` for the given file name inside the `FileAccess` object, allowing in-memory compilation without disk files.
 - `set_policies` - Sets on `policies` each of `items` in order - the `name=value` items `set_policy` takes - and stops at the first one refused: the items before it stay set.
 - `set_policy` - Sets one field of `policies` from text: `name=value`, or a bare `name` to turn a bool on - the form `daslang -policy` takes.
@@ -4278,7 +4276,7 @@ The AST module provides access to the abstract syntax tree representation of das
 - `create_ast_deserializer` - Creates deserializer.
 - `create_ast_serializer` - Creates serializer object.
 - `delete_ast_serializer` - Frees memory for ast_serializer.
-- `deserialize_program` - Deserializes the next program from the stream and calls `block` with it, the way the three-argument form does, and gives the restored program `access` as its own: a stream carries no file access, and a `require_module_now` issued from the program's macros or `[init]` walks through its program's access, so a reader that restores programs whose code requires modules late passes the access it would have compiled them with.
+- `deserialize_program` - Deserializes the next program from the stream and calls `block` with it, the way the three-argument form does, and gives the restored program `access` as its file access.
 - `serialize_program` - Serializes program to serializer object.
 
 ### Building programs from AST nodes
@@ -4401,11 +4399,9 @@ The AST module provides access to the abstract syntax tree representation of das
 - `clear_jit_selection` - Empties `program`'s JIT selection - the state `mark_jit_selection` rebuilds before it marks the functions a DLL holds.
 - `compiling_module` - Returns the module currently being compiled.
 - `compiling_program` - Returns the program currently being compiled.
-- `find_macro_context` - Returns the macro context of `module` - every macro context carries the mutex `invoke_in_context` locks from its creation.
 - `function_hash` - The semantic hash `program` computed for `function` when it simulated, from the nodes it built for the body, so it says how this program calls what the body calls; `0` before simulate, and `0` in a program a JIT compiled before its bodies were built.
 - `function_index` - The slot `function` holds in `program`'s context: `-1` when the program never allocated it, `-2` when the allocation found it unused, its function-table index otherwise.
 - `get_jit_driver` - Returns the module name of the JIT driver that compiles `program`, such as `just_in_time` for the LLVM JIT, and an empty string where no driver compiles it: `jit_enabled` off, or the `jit_driver` policy empty.
-- `has_macro_context` - Returns true when `module` has a macro context - it declares a macro (a `[_macro]` function is the smallest) and was compiled with one.
 - `is_jit_selected` - True when `program`'s JIT selected `function` - the DLL the program runs holds it, so a call to it from jitted code goes into the DLL rather than through an interpreter slot.
 - `is_typedef_used` - True when `program`'s own module named a typedef that `module` declares.
 - `is_used` - True when `program`'s symbol-use pass reached `function`.
@@ -4979,16 +4975,6 @@ The APPLY_IN_CONTEXT module extends apply operations to work across different ex
 ### Function annotations
 
 - `apply_in_context` - [apply_in_context] function annotation.
-
-## cross_context
-
-The CROSS_CONTEXT module requires a `shared` module after the prerequisite walk - from a macro, a simulate macro or an `[init]`, never from a running script, which has no compile for the module to join - and calls into its macro context by function name, so a module that is expensive to bring up and only sometimes needed comes in at the point that decides it needs it.
-
-
-### Late require
-
-- `macro_context_of` - The macro context of the shared module `name`, required now when the process lacks it; null, logged, when the module has no macros.
-- `require_module_now` - Compiles `name` - a `shared` module - and its prerequisites now, under the compiling program's policies and file access, or answers the one already in the process; a panic outside a compile (a macro, a simulate macro, an `[init]`).
 
 ## module_group
 

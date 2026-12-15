@@ -41,8 +41,8 @@ order. A warm compile is a sequential read.
 
 ## Deadlock prevention {#deadlock-prevention}
 
-A macro call holds its context's lock. A macro that calls `compile`, `require_module_now`,
-`invoke_in_context` or a similar builtin can need a second context, so two such macros on two
+A macro call holds its context's lock. A macro that calls `compile`, `invoke_in_context`
+or a similar builtin can need a second context, so two such macros on two
 threads could wait for each other.
 
 Such builtins are marked `nestsCompile` where they are registered; a function that calls one gets

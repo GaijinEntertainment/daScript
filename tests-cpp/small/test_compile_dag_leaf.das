@@ -5,7 +5,6 @@ module test_compile_dag_leaf public
 // a comment a reader loaded before the compile must see
 
 require daslib/ast_boost
-require daslib/cross_context
 require test_compile_dag_base
 
 [function_macro(name="deadlock_leaf_probe")]

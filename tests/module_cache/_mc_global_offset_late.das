@@ -8,3 +8,5 @@ require _mc_global_offset_solid
 def late_macro_init() {
     g_a += g_c
 }
+
+def late_sum() : int => g_a + g_c

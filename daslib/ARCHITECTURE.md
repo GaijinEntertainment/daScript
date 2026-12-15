@@ -251,15 +251,6 @@ Companion documents carry separate concerns.
   host that never registered the witness still runs the JIT through the LLVM library, and the
   group would switch it off.
 
-## cross_context
-
-- **A function reached by name in the context `macro_context_of` answers is `[export]`ed, a pair
-  with `Program::markMacroSymbolUse` (`src/ast/ast_export.cpp`), whose roots are `exports`, `init`,
-  `shutdown` and `macroInit` - every other function is dropped from the macro context.** Nothing
-  fails when one side moves alone: the tests name an `[export]`ed function, so a narrower or wider
-  C++ root set passes them. The module itself is not the caller's dependency (`src/ast/ARCHITECTURE.md#require-after-walk`):
-  its macro context is the caller's only handle on it.
-
 ## ast
 
 - **Every `[macro_interface]` hook's `args` in `ast.das` is `var` because its C++ twin takes

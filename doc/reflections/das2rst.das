@@ -34,7 +34,6 @@ require daslib/jobque_boost
 require daslib/jobque_profile
 require daslib/runtime_memory
 require daslib/apply_in_context
-require daslib/cross_context
 require daslib/module_group
 require daslib/contracts
 require daslib/defer
@@ -507,7 +506,7 @@ def document_module_rtti(_root : string) {
 def document_module_ast(_root : string) {
     var mod = [get_module("ast_core"), find_module("ast")]
     var groups <- array<DocGroup>(
-        group_by_regex("Compilation and file access", mod, %regex~(compile|compile_file|module_cache_path|module_cache_verdict|module_cache_record|parse_file|parse_file_no_prerequisites|make_file_access|require_module_now|simulate|clone_context|set_file_source|set_policy|set_policies|set_project_policies)$%%),
+        group_by_regex("Compilation and file access", mod, %regex~(compile|compile_file|module_cache_path|module_cache_verdict|module_cache_record|parse_file|parse_file_no_prerequisites|make_file_access|simulate|clone_context|set_file_source|set_policy|set_policies|set_project_policies)$%%),
         group_by_regex("AST serialization", mod, %regex~(create_ast_serializer|create_ast_deserializer|delete_ast_serializer|serialize_program|deserialize_program|ast_serializer_get_data|ast_serializer_finalize_usec|ast_serializer_setup_usec)$%%),
         group_by_regex("Building programs from AST nodes", mod, %regex~(make_program|make_module|make_main_module)$%%),
         group_by_regex("Call generation", mod, %regex~(make_call)$%%),
@@ -516,7 +515,7 @@ def document_module_ast(_root : string) {
         group_by_regex("Adapter generation", mod, %regex~make_.*%%),
         group_by_regex("Adapter application", mod, %regex~(add_.*_(annotation|macro)|add_new_comment_reader|add_comment_reader|add_module_option)%%),
         group_by_regex("Adding objects to objects", mod, %regex~add_.*%%),
-        group_by_regex("Program and module access", mod, %regex~(this_program|this_module|compiling_program|jit_driver|get_jit_driver|compiling_module|has_macro_context|find_macro_context|is_used|is_typedef_used|function_index|variable_index|function_hash|is_jit_selected|set_jit_selected|clear_jit_selection)$%%),
+        group_by_regex("Program and module access", mod, %regex~(this_program|this_module|compiling_program|jit_driver|get_jit_driver|compiling_module|is_used|is_typedef_used|function_index|variable_index|function_hash|is_jit_selected|set_jit_selected|clear_jit_selection)$%%),
         group_by_regex("Textual descriptions of the objects", mod, %regex~(describe.*|das_to_string)%%),
         group_by_regex("Searching", mod, %regex~find.*%%),
         group_by_regex("Iterating", mod, %regex~(for_each.*|.*_foreach)%%),
@@ -757,15 +756,6 @@ def document_module_apply_in_context(_root : string) {
     var groups <- array<DocGroup>(
     )
     document("Cross-context evaluation helpers", mod, "apply_in_context.rst", groups)
-}
-
-def document_module_cross_context(_root : string) {
-    var mod = find_module("cross_context")
-    var groups <- array<DocGroup>(
-        group_by_regex("Late require", mod, %regex~(require_module_now|macro_context_of)$%%),
-        group_by_regex("Calls into a macro context", mod, %regex~(call_in_context)$%%)
-    )
-    document("A module required after the walk, and calls into its macro context", mod, "cross_context.rst", groups)
 }
 
 def document_module_module_group(_root : string) {
@@ -2099,7 +2089,6 @@ def main {  // nolint:STYLE038 — flat one-call-per-documented-module dispatch 
     document_module_ansi_colors(root)
     document_module_tty(root)
     document_module_apply_in_context(root)
-    document_module_cross_context(root)
     document_module_module_group(root)
     document_module_apply(root)
     document_module_archive(root)

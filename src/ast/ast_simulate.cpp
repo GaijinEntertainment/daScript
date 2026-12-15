@@ -3919,7 +3919,7 @@ namespace das
         int macroStackSize = getContextStackSize();
         thisModule->macroContext = get_context(macroStackSize);
         thisModule->macroContext->category = das::Bitfield(uint32_t(das::ContextCategory::macro_context));
-        thisModule->macroContext->contextMutex = new recursive_mutex;    // invoke_in_context locks its target (src/ast/ARCHITECTURE.md#require-after-walk)
+        thisModule->macroContext->contextMutex = new recursive_mutex;    // invoke_in_context locks its target (src/ast/ARCHITECTURE.md#nested-compile)
         auto oldAot = policies.aot;
         auto oldHeap = policies.persistent_heap;
         policies.aot = false;

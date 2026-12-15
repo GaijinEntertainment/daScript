@@ -155,7 +155,6 @@ namespace das {
         bool                quietCache = false;
         int32_t             recordDepth = 0;
         uint64_t            servedModules = 0;
-        int                 readingRecord = 0;      // >0 while a record's payload deserializes (a late require nested in it cannot read)
         string              cutoffFile;
         string              cutoffReason;
         bool                policyMismatch = false;
@@ -603,8 +602,8 @@ namespace das {
         ModuleCacheStream stream () const { return ModuleCacheStream { reader.get(), writer.get() }; }
         Result finish ();
         static string defaultPath ( const string & scriptPath, const string & hostBinary, const string & hostOptions );
-        static string embeddedHostOptions ( const CodeOfPolicies & policies, bool hostScripts = true );   // hostOptions for a script's compile_file: argv up to `--` (less its .das names when !hostScripts) + policies hash
-        static string embeddedPath ( const string & scriptPath, const CodeOfPolicies & policies, bool hostScripts = true );
+        static string embeddedHostOptions ( const CodeOfPolicies & policies );   // hostOptions for a script's compile_file: argv up to `--` + policies hash
+        static string embeddedPath ( const string & scriptPath, const CodeOfPolicies & policies );
         SerializationStorageVector  readStorage, writeStorage;
         unique_ptr<AstSerializer>   reader, writer;
         string                      writePath;
@@ -636,7 +635,7 @@ namespace das {
             AstSerializerState * state, ModuleGroup * libGroup,
             const TBlock<void,bool,smart_ptr<Program>,const string> & block,
             Context * context, LineInfoArg * at );
-    // the same, with the access the restored program's late requires walk through
+    // the same, with the access the restored program holds
     void ast_serializer_deserialize_program_ex (
             AstSerializerState * state, smart_ptr<FileAccess> access, ModuleGroup * libGroup,
             const TBlock<void,bool,smart_ptr<Program>,const string> & block,

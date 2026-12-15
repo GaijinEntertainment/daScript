@@ -39,6 +39,8 @@
 #### The LLVM JIT Is a Plain Simulate Macro
 
 - **The LLVM driver, `just_in_time`, is walked ahead of the script's modules too** - `daslib/just_in_time` requires the whole JIT, and its simulate macro calls the emitter directly. A `-jit` start reads the emitter's modules from the module cache whether or not the DLL cache answers.
+- **`require_module_now`, `has_macro_context`, `find_macro_context` and `daslib/cross_context` (`macro_context_of`) are removed** - the require after the walk existed for the LLVM JIT's emitter. A module a macro needs is a `require`.
+- **ABI: `requireModuleNow` is removed, `AstSerializer` loses a member, `ModuleFileCache::embeddedHostOptions` / `embeddedPath` lose a parameter** - `DAS_ABI_VERSION` is 17; a shared module built against earlier headers is rebuilt.
 
 #### A Limit on the Native Stack of JIT Code
 
