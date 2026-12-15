@@ -304,9 +304,8 @@ diagnostic in any tier.
   struct parameter is passed by reference even without `&`, so
   `def f(var dst : P&; src : P) { dst = P(a = 1, c = src.a) }` called as `f(q, q)` writes `q.a`
   and then reads the new value as `src.a`; a global or a block argument the right side reads
-  does the same when the caller passes that storage as `dst`. It never checks a block call:
-  `g = invoke(blk)` where `blk` reads `g` reads the half-written `g`. It traces nothing that
-  needs `unsafe`: `q = P(a = 1, c = pq.a)` with `pq = addr(q)` reads the half-written `q`.
+  does the same when the caller passes that storage as `dst`. The compiler traces nothing
+  that needs `unsafe`: `q = P(a = 1, c = pq.a)` with `pq = addr(q)` reads the half-written `q`.
 
 ### Code style - prefer idiomatic forms
 

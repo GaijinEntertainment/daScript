@@ -762,6 +762,281 @@ def test_auto_inline_functions_behavior(t : T?) {
     }
 }
 
+var g_slot : int
+var g_cells : int[4]
+var g_wides : Wide[4]
+let g_source = fixed_array(10, 11, 12, 13)
+
+struct Wide {
+    a : int
+    b : int
+    c : int
+    d : int
+}
+
+struct Box {
+    a : int
+    arr : array<int>
+}
+
+struct Row {
+    w : Wide[4]
+}
+
+var g_boxes : Box[4]
+var g_box_src : Box[4]
+var g_rows : Row[2]
+var g_scale : float
+
+def private reset_slots {
+    g_slot = 0
+    g_scale = 1.0
+    for (j in range(4)) {
+        g_cells[j] = 0
+        g_wides[j] = Wide()
+        delete g_boxes[j]
+        g_box_src[j].a = 10 + j
+    }
+    for (row in g_rows) {
+        for (j in range(4)) {
+            row.w[j] = Wide()
+        }
+    }
+}
+
+def private set_slot_value : int {
+    g_slot = 3
+    return 5
+}
+
+def private set_slot_wide : Wide {
+    g_slot = 3
+    return Wide(a = 5)
+}
+
+def private set_slot_index : int {
+    g_slot = 7
+    return 2
+}
+
+def private set_scale_index : int {
+    g_scale = 7.0
+    return 2
+}
+
+def private set_slot_wide_from(w : Wide) : Wide {
+    g_slot = 3
+    return Wide(a = w.a + 5)
+}
+
+def private set_slot_wide_from_row(w : Wide) : Wide {
+    g_slot = 3
+    return Wide(a = w.a + 5)
+}
+
+[never_alias_cmres, never_inline]
+def private pinned_from(w : Wide) : Wide => Wide(a = w.a + int(g_scale))
+
+[alias_cmres, never_inline]
+def private scaled_wide : Wide => Wide(a = int(g_scale))
+
+def private slot_reader : int => g_slot + 1
+
+def private wide_reader : Wide => Wide(a = int(g_scale) + g_wides[1].a)
+
+def private splices(t : T?; target, callee : string) {
+    let body = body_of(t, target)
+    t |> success(!has(body, "{callee}("), "{callee} spliced into {target}: {body}")
+}
+
+def private keeps(t : T?; target, callee : string) {
+    let body = body_of(t, target)
+    t |> success(has(body, "{callee}("), "{callee} kept in {target}: {body}")
+}
+
+[export]
+def target_value_side_call {
+    g_cells[g_slot] = set_slot_value()
+}
+
+[export]
+def target_wide_value_side_call {
+    g_wides[g_slot] = set_slot_wide()
+}
+
+[export]
+def target_destination_side_call {
+    g_cells[set_slot_index()] = g_slot + 1
+}
+
+[export]
+def target_value_read_through_call {
+    g_cells[g_slot] = g_source[set_slot_value() - 4]
+}
+
+[export]
+def target_literal_built_in_destination {
+    g_wides[set_scale_index()] = Wide(a = int(g_scale))
+}
+
+[export]
+def target_call_result_aliases_destination {
+    g_wides[g_slot] = set_slot_wide_from(g_wides[1])
+}
+
+[export]
+def target_invoke_result_aliases_destination {
+    let reader = @@wide_reader
+    g_wides[set_scale_index()] = invoke(reader)
+}
+
+[export]
+def target_move_value_side_call {
+    g_boxes[g_slot] <- g_box_src[set_slot_value() - 4]
+}
+
+[export]
+def target_literal_reads_destination {
+    g_wides[set_scale_index()] = Wide(a = int(g_scale) + g_wides[1].a)
+}
+
+[export]
+def target_never_alias_call {
+    g_wides[set_scale_index()] = pinned_from(g_wides[1])
+}
+
+[export]
+def target_alias_call {
+    g_wides[set_scale_index()] = scaled_wide()
+}
+
+[export]
+def target_value_invoke {
+    let reader = @@slot_reader
+    g_cells[set_slot_index()] = invoke(reader)
+}
+
+[export]
+def target_loop_source_alias {
+    for (row in g_rows) {
+        row.w[g_slot] = set_slot_wide_from_row(g_rows[0].w[1])
+    }
+}
+
+[export]
+def target_compound_value_call {
+    g_cells[g_slot] += set_slot_value()
+}
+
+[test(description = "an assignment whose value or destination holds a spliced call evaluates its two sides in the order the call would: the value first, unless the value is built straight into the destination")]
+def test_assignment_side_order_survives_splice(t : T?) {
+    ast_gc_guard() {
+        t |> run("the call in the value moves the destination's index") @(t : T?) {
+            splices(t, "target_value_side_call", "set_slot_value")
+            reset_slots()
+            target_value_side_call()
+            t |> equal(g_cells[0], 0)
+            t |> equal(g_cells[3], 5)
+        }
+        t |> run("a call result built in the destination binds the destination first") @(t : T?) {
+            splices(t, "target_wide_value_side_call", "set_slot_wide")
+            reset_slots()
+            target_wide_value_side_call()
+            t |> equal(g_wides[0].a, 5)
+            t |> equal(g_wides[3].a, 0)
+        }
+        t |> run("the value is computed before the call in the destination runs") @(t : T?) {
+            splices(t, "target_destination_side_call", "set_slot_index")
+            reset_slots()
+            target_destination_side_call()
+            t |> equal(g_cells[2], 1)
+        }
+        t |> run("a value read through an index the call writes") @(t : T?) {
+            splices(t, "target_value_read_through_call", "set_slot_value")
+            reset_slots()
+            target_value_read_through_call()
+            t |> equal(g_cells[0], 0)
+            t |> equal(g_cells[3], 11)
+        }
+        t |> run("a literal built in the destination binds it first") @(t : T?) {
+            splices(t, "target_literal_built_in_destination", "set_scale_index")
+            reset_slots()
+            g_scale = 1.0
+            target_literal_built_in_destination()
+            t |> equal(g_wides[2].a, 7)
+        }
+        t |> run("a call result that reads the destination is built in a temporary") @(t : T?) {
+            splices(t, "target_call_result_aliases_destination", "set_slot_wide_from")
+            reset_slots()
+            target_call_result_aliases_destination()
+            t |> equal(g_wides[0].a, 0)
+            t |> equal(g_wides[3].a, 5)
+        }
+        t |> run("an invoke that can read the destination is built in a temporary") @(t : T?) {
+            splices(t, "target_invoke_result_aliases_destination", "set_scale_index")
+            keeps(t, "target_invoke_result_aliases_destination", "invoke")
+            reset_slots()
+            g_scale = 1.0
+            target_invoke_result_aliases_destination()
+            t |> equal(g_wides[2].a, 1)
+        }
+    }
+}
+
+[test(description = "the assignment-order rule under a spliced call covers moves, the cmres annotations, a value-returning invoke, a loop-variable destination and a compound assignment")]
+def test_assignment_side_order_forms_survive_splice(t : T?) {
+    ast_gc_guard() {
+        t |> run("a move evaluates its value first") @(t : T?) {
+            splices(t, "target_move_value_side_call", "set_slot_value")
+            reset_slots()
+            target_move_value_side_call()
+            t |> equal(g_boxes[0].a, 0)
+            t |> equal(g_boxes[3].a, 11)
+        }
+        t |> run("a literal that reads its destination evaluates first") @(t : T?) {
+            splices(t, "target_literal_reads_destination", "set_scale_index")
+            reset_slots()
+            target_literal_reads_destination()
+            t |> equal(g_wides[2].a, 1)
+        }
+        t |> run("a [never_alias_cmres] call binds the destination first") @(t : T?) {
+            splices(t, "target_never_alias_call", "set_scale_index")
+            keeps(t, "target_never_alias_call", "pinned_from")
+            reset_slots()
+            target_never_alias_call()
+            t |> equal(g_wides[2].a, 7)
+        }
+        t |> run("an [alias_cmres] call is built in a temporary, value first") @(t : T?) {
+            splices(t, "target_alias_call", "set_scale_index")
+            keeps(t, "target_alias_call", "scaled_wide")
+            reset_slots()
+            target_alias_call()
+            t |> equal(g_wides[2].a, 1)
+        }
+        t |> run("an invoke that returns a value evaluates it first") @(t : T?) {
+            splices(t, "target_value_invoke", "set_slot_index")
+            keeps(t, "target_value_invoke", "invoke")
+            reset_slots()
+            target_value_invoke()
+            t |> equal(g_cells[2], 1)
+        }
+        t |> run("a destination named through a loop variable aliases its loop source") @(t : T?) {
+            splices(t, "target_loop_source_alias", "set_slot_wide_from_row")
+            reset_slots()
+            target_loop_source_alias()
+            t |> equal(g_rows[0].w[0].a, 0)
+            t |> equal(g_rows[0].w[3].a, 5)
+        }
+        t |> run("a compound assignment evaluates its destination first") @(t : T?) {
+            splices(t, "target_compound_value_call", "set_slot_value")
+            reset_slots()
+            target_compound_value_call()
+            t |> equal(g_cells[0], 5)
+            t |> equal(g_cells[3], 0)
+        }
+    }
+}
+
 [test(description = "an auto-inlined var parameter binds a reference to a cast, upcast or reinterpret of the argument, and materializes rvalue arguments into a temp before splicing")]
 def test_auto_inline_writable_ref_args(t : T?) {
     ast_gc_guard() {

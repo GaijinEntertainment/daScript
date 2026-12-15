@@ -7,10 +7,12 @@ This document follows `ARCHITECTURE_COMMON.md`.
 A struct, tuple, variant or array literal assigned to an existing target is built in the
 target's own storage, one field after another. A call or an invoke that returns by value writes
 its result straight into the target. Each saves one copy, and each is wrong when the right side
-reads the target after the first write. So `AliasMarker` compares what the two sides read. When
-they share a variable, or when either side dereferences a pointer with `*`, the value is built
-in a temporary and copied: `alwaysAlias` on the literal, `cmresAlias` on the call or invoke.
-Under `options no_aliasing` the same assignment is a compile error.
+reads the target after the first write. So `AliasMarker` compares what the two sides read -
+`mayReadDestination` for a literal and for an invoke of a block, `callResultAliases` and
+`invokeResultAliases` for the rest. When they share a variable, or when either side
+dereferences a pointer with `*`, the value is built in a temporary and copied: `alwaysAlias` on
+the literal, `cmresAlias` on the call or invoke. Under `options no_aliasing` the same
+assignment is a compile error.
 
 A call is compared only when the called function carries neither annotation: `[alias_cmres]`
 always builds in a temporary, `[never_alias_cmres]` always builds in place. Of its arguments,
@@ -23,8 +25,9 @@ in a temporary.
 
 An invoke of a function or a lambda compares every reference or pointer argument, and the
 globals used by every function or lambda whose signature matches. In a module, such an invoke
-assigned to a global always builds in a temporary. An invoke of a block is never compared: it
-builds in place.
+assigned to a global always builds in a temporary. An invoke of a block is compared the way a
+literal is: into a plain local the block's body is read for the local, and into any other
+target the invoke counts as a read of it.
 
 `SourceCollector` lists the variables an expression reads. It answers two questions:
 
@@ -55,7 +58,6 @@ an iterator that a function hands out into a global is not traced back to that g
 `unsafe` is written, what a pointer or a handed-out reference reaches is the author's to know,
 and following it flags every pointer read in code that cannot alias.
 
-Inside that scope two things stay unseen. A reference argument of the enclosing function
+Inside that scope one thing stays unseen. A reference argument of the enclosing function
 resolves to nothing: the caller can bind it to storage the right side reaches by another
-route - another reference argument, a global, or a block argument. A block that is invoked
-reads what it likes: its result is built in place even when the block reads the target.
+route - another reference argument, a global, or a block argument.

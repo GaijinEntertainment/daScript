@@ -7,6 +7,7 @@
 #include "ast_effects.h"
 #include "ast_generate_typed.h"
 #include "ast_inscope_pod.h"
+#include "ast_derive_alias.h"
 
 namespace das {
 
@@ -1069,10 +1070,24 @@ namespace das {
             Unlowerable,    // conditionally, without one (??, safe navigation)
         };
 
-        // children of `e` in evaluation order. statement kinds list only their
-        // same-statement expressions (an if statement lists its condition; nested
-        // blocks anchor their own statements)
-        void childrenInEvalOrder ( Expression * e, vector<pair<Expression *,EvalKind>> & out ) {
+        // src/ast/ARCHITECTURE_INLINE.md#inline-assignment-order
+        struct AssignmentOrder {
+            AssignmentOrder ( Program * prog ) : oracle(prog) {}
+            AssignmentBuildOracle oracle;
+            Function * enclosing = nullptr;
+            bool valueFirst ( ExprOp2 * op2 ) {
+                if ( !op2->rtti_isCopy() && strcmp(op2->__rtti, "ExprMove")!=0 ) return false;
+                return !oracle.buildsInDestination(enclosing, op2);
+            }
+        };
+
+        // src/ast/ARCHITECTURE_INLINE.md#inline-assignment-order
+        // children of `e` in evaluation order; an assignment's two sides follow it only
+        // when `order` is given. statement kinds list only their same-statement
+        // expressions (an if statement lists its condition; nested blocks anchor their
+        // own statements)
+        void childrenInEvalOrder ( Expression * e, vector<pair<Expression *,EvalKind>> & out,
+                AssignmentOrder * order = nullptr ) {
             out.clear();
             if ( e->rtti_isOp3() ) {
                 // a user-overloaded op3 evaluates as a call - every operand eager;
@@ -1082,8 +1097,11 @@ namespace das {
                 out.emplace_back(op3->subexpr, EvalKind::Eager);
                 out.emplace_back(op3->left, condArm);
                 out.emplace_back(op3->right, condArm);
+            } else if ( e->rtti_isOp2() && order && order->valueFirst(static_cast<ExprOp2 *>(e)) ) {
+                auto op2 = static_cast<ExprOp2 *>(e);
+                out.emplace_back(op2->right, EvalKind::Eager);
+                out.emplace_back(op2->left, EvalKind::Eager);
             } else if ( e->rtti_isOp2() ) {
-                // covers copy/move/clone too: destination address first, then the value.
                 // &&/|| (and their &&=/||= assignment forms) short-circuit only in
                 // builtin form - a user overload is a call
                 auto op2 = static_cast<ExprOp2 *>(e);
@@ -1443,14 +1461,15 @@ namespace das {
         // maximal side-effecting subexpressions evaluated strictly before `call`, in
         // evaluation order - hoisting them whole keeps the spliced temps from jumping
         // ahead of earlier effects (and a global read from crossing a later write)
-        void collectSideEffectPrefix ( Expression * root, Expression * call, vector<Expression *> & prefix ) {
+        void collectSideEffectPrefix ( Expression * root, Expression * call, vector<Expression *> & prefix,
+                AssignmentOrder & order ) {
             if ( root==call ) return;
             vector<pair<Expression *,EvalKind>> kids;
-            childrenInEvalOrder(root, kids);
+            childrenInEvalOrder(root, kids, &order);
             for ( auto & k : kids ) {
                 if ( !k.first ) continue;
                 if ( exprContains(k.first, call) ) {
-                    collectSideEffectPrefix(k.first, call, prefix);
+                    collectSideEffectPrefix(k.first, call, prefix, order);
                     return;
                 }
                 if ( !isReorderSafe(k.first) ) prefix.push_back(k.first);
@@ -2093,7 +2112,7 @@ namespace das {
 
         struct InlinePatch {
             InlinePatch ( Program * prog, TextWriter * log, bool logOptimization, bool must, const AutoInlineCfg & cfg )
-                : program(prog), logs(log), logOpt(logOptimization), mustEnabled(must), moduleAutoCfg(cfg) {
+                : program(prog), assignOrder(prog), logs(log), logOpt(logOptimization), mustEnabled(must), moduleAutoCfg(cfg) {
                 tempPolicies.relaxedPointerConst = prog->options.getBoolOption("relaxed_pointer_const", prog->policies.relaxed_pointer_const);
                 tempPolicies.unsafeTableLookup = prog->options.getBoolOption("unsafe_table_lookup", prog->policies.unsafe_table_lookup);
                 TypeDecl boolType(Type::tBool, LineInfo());
@@ -2101,6 +2120,7 @@ namespace das {
             }
             Program * program = nullptr;
             TempPolicies tempPolicies;
+            AssignmentOrder assignOrder;
             Function * notFn = nullptr;
             das_hash_set<Function *> splicedCallers;
             das_hash_set<Expression *> keptCalls;   // src/ast/ARCHITECTURE_INLINE.md#inline-forwarding-body
@@ -3090,7 +3110,8 @@ namespace das {
             auto & indexShift = state.indexShift;
             auto & temps = plan.temps;
             vector<Expression *> prefix;
-            collectSideEffectPrefix(site.stmt, callLike, prefix);
+            assignOrder.enclosing = caller;
+            collectSideEffectPrefix(site.stmt, callLike, prefix, assignOrder);
             for ( auto pe : prefix ) {
                 if ( pe->type && pe->type->isVoid() ) {
                     siteFail(site, "can't inline " + subjName + " here: void expression in the evaluation prefix", callLike->at);
