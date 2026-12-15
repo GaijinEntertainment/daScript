@@ -3825,6 +3825,14 @@ namespace das
             return false;
         }
     #endif
+        if ( !folding && (context.functions || context.globalVariables || context.code->totalNodesAllocated) ) {
+            DAS_FATAL_ERROR("Program::simulate into a context that already holds a program; simulate into a fresh context\n");
+        }
+        if ( totalFunctions && functionStates.empty() ) {
+            error("an earlier simulate freed this program's symbol tables; compile with keep_symbol_tables to simulate it again",
+                "", "", LineInfo(), CompilationError::invalid_options);
+            return false;
+        }
         if ( policies.keep_alive ) {
             updateKeepAliveFlags();
         }
