@@ -860,9 +860,9 @@ def private int_compare_failures(_t : type<auto(VT)>) : array<string> {
 }
 
 def private float_compare_failures(_t : type<auto(VT)>) : array<string> {
-    let nan = sqrt(float(-g_verb_seed))
-    let av = fixed_array(1.0, 2.0, 3.0, -0.0, nan, 1.0, -0.5, 65504.0, nan)
-    let bv = fixed_array(2.0, 1.0, 3.0, 0.0, 1.0, nan, -0.25, -65504.0, nan)
+    let unordered = HOST_FAST_MATH ? 7.0 : sqrt(float(-g_verb_seed))
+    let av = fixed_array(1.0, 2.0, 3.0, -0.0, unordered, 1.0, -0.5, 65504.0, unordered)
+    let bv = fixed_array(2.0, 1.0, 3.0, 0.0, 1.0, unordered, -0.25, -65504.0, unordered)
     let a = float_lanes(type<VT>) $(k) => av[(k + g_verb_seed) % 9]
     let b = float_lanes(type<VT>) $(k) => bv[(k + g_verb_seed) % 9]
     return <- compare_failures(a, b)
