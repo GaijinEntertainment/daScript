@@ -742,6 +742,28 @@ def private ufx_pick(sel : array<int8>; xs : array<float>; blk : uint) : float =
 [unused_argument(sel)]
 def private ufx_pick(sel : array<uint8>; xs : array<float>; blk : uint) : float => xs[blk * 18u]
 
+// The 64-bit address forms: a member stepped by a 64-bit and by
+// a 32-bit count, a tile of each type stored at a 64-bit offset
+class FarStep {
+    @ssbo @binding = 0 fa : array<float>
+    @ssbo @binding = 1 fw : array<uint64>
+    @ssbo @binding = 2 fu : array<uint>
+    @ssbo @binding = 3 fc : array<float>
+    @ssbo @binding = 4 hc : array<float16>
+
+    [metal_kernel(name="farstep_msl"), marker(no_coverage)]
+    def farstep {
+        let i = gl_GlobalInvocationID.x
+        arena_step(fa, fw[i])
+        arena_step(fc, fu[i])
+        var mf = make_filled_simdgroup_float8x8(1.0)
+        var mh = make_filled_simdgroup_half8x8(0.5h)
+        simdgroup_store(mf, fc, fw[i], 8u)
+        simdgroup_store(mh, hc, fw[i] + 64ul, 8u)
+        fc[i] = fa[i]
+    }
+}
+
 class UkStride {
     @ssbo @binding = 0 xs : array<float>
     @ssbo @binding = 1 sa : array<int8>
@@ -1314,6 +1336,7 @@ def public declared_msl_census : table<string> {   // nolint:STYLE038 — one fl
         "call.barrier",
         "call.memory_barrier_shared",
         "call.memory_barrier_buffer",
+        "call.arena_step",
         // atomics
         "call.atomic_add.dev.i32",
         "call.atomic_add.dev.u32",
@@ -1385,6 +1408,7 @@ def public declared_msl_census : table<string> {   // nolint:STYLE038 — one fl
         "cvt.u64.u32",
         "cvt.u64.i64",
         "op.eq.i64",
+        "op.add.u64",
         "op.mul.u64",
         "op.mod.u64",
         "op.bxor.u64",
@@ -1695,7 +1719,8 @@ def public all_msl_censuses : array<string> {
         halfarith_msl_census, latconv_msl_census, packed3_msl_census, sgmat_msl_census,
         sgmat_tiled_msl_census, sgmat_rolled_msl_census, mathcalls_msl_census,
         unpackwords_msl_census, userfns_msl_census,
-        ufxcls_msl_census, ukargs_msl_census, ukstride_msl_census, tmpl_call_msl_census,
+        ufxcls_msl_census, ukargs_msl_census, ukstride_msl_census, farstep_msl_census,
+        tmpl_call_msl_census,
         consttab_msl_census,
         statearr_msl_census, pvkid_msl_census, pbkid_msl_census,
         tmmhw_msl_census, tmmhwh_msl_census, tmmq8u_msl_census, tmmq8uh_msl_census,

@@ -112,6 +112,19 @@ class FnStep {
     }
 }
 
+class FnStep64 {
+    @ssbo @binding = 0 sa : array<float>
+    @ssbo @binding = 1 sb : array<uint64>
+    @ssbo @binding = 2 sc : array<float>
+
+    [metal_kernel(name="fnstep64_msl"), marker(no_coverage)]
+    def fnstep64 {
+        let i = gl_GlobalInvocationID.x
+        arena_step(sa, sb[i])
+        sc[i] = sa[i] + fk_step_pair(sa, 2u)
+    }
+}
+
 class FnBase {
     @ssbo @binding = 0 fa : array<float>
     @ssbo @binding = 1 fc : array<float>
@@ -406,7 +419,7 @@ def test_pointer_param_gpu(t : T?) {
     }
 }
 
-[test(description = "A buffer member stepped by a lane's own count reads from there, in the kernel and in a helper handed the member.")]
+[test(description = "A buffer member stepped by a lane's own count reads from there, in the kernel and in a helper handed the member, the count 32 bits wide and 64.")]
 def test_arena_step_gpu(t : T?) {
     t |> run("arena_step: each lane's indices and its helper's count " +
             "from the lane's own step") <| @(t : T?) {
@@ -429,46 +442,53 @@ def test_arena_step_gpu(t : T?) {
         t |> success(unstepped > N / 2,
             "the control: an unstepped read differs on {unstepped} of {N} lanes")
         static_if (typeinfo builtin_module_exists(das_metal)) {
-            var gpu_bad = -1
-            with_metal_device() $(dev : MetalDevice?) {
-                if (dev == null) {
-                    feint("no Metal device on this box; GPU compare skipped\n")
-                    return
+            let sb64 <- [for (v in sb); uint64(v)]
+            for (wide in fixed_array(false, true)) {
+                var gpu_bad = -1
+                with_metal_device() $(dev : MetalDevice?) {
+                    if (dev == null) {
+                        t |> skip("no Metal device on this box")
+                        return
+                    }
+                    var perr : string
+                    var pso = (wide
+                        ? pipeline_from_source(dev, fnstep64_msl, fnstep64_msl_entry,
+                            fnstep64_msl_fastmath, perr)
+                        : pipeline_from_source(dev, fnstep_msl, fnstep_msl_entry,
+                            fnstep_msl_fastmath, perr))
+                    t |> success(pso != null, "pipeline_from_source: {perr}")
+                    if (pso == null) {
+                        return
+                    }
+                    var queue = metal_new_command_queue(dev)
+                    var ba = buf_upload(dev, sa)
+                    var bb = wide ? buf_upload(dev, sb64) : buf_upload(dev, sb)
+                    var bc = buf_fill(dev, N, -1000.0)
+                    var bufs <- [ba, bb, bc]
+                    var rerr : string
+                    let tgmem = wide ? fnstep64_msl_tgmem : fnstep_msl_tgmem
+                    let ran = run_compute_1d(queue, pso, bufs, uint(N), TPG, rerr, tgmem)
+                    t |> success(ran, "run_compute_1d: {rerr}")
+                    if (ran) {
+                        gpu_bad = buf_mismatch_exact(bc, want)
+                    }
+                    bufs |> clear()             // non-owning handles — clear() skips pointee finalize
+                    unsafe {
+                        delete bufs
+                    }
+                    metal_release(ba)
+                    metal_release(bb)
+                    metal_release(bc)
+                    metal_release(pso)
+                    metal_release(queue)
                 }
-                var perr : string
-                var pso = pipeline_from_source(dev, fnstep_msl, fnstep_msl_entry,
-                                               fnstep_msl_fastmath, perr)
-                t |> success(pso != null, "pipeline_from_source: {perr}")
-                if (pso == null) {
-                    return
+                if (gpu_bad >= 0) {
+                    t |> equal(gpu_bad, 0, "a {wide ? 64 : 32}-bit count")
                 }
-                var queue = metal_new_command_queue(dev)
-                var ba = buf_upload(dev, sa)
-                var bb = buf_upload(dev, sb)
-                var bc = buf_fill(dev, N, -1000.0)
-                var bufs <- [ba, bb, bc]
-                var rerr : string
-                let ran = run_compute_1d(queue, pso, bufs, uint(N), TPG, rerr, fnstep_msl_tgmem)
-                t |> success(ran, "run_compute_1d: {rerr}")
-                if (ran) {
-                    gpu_bad = buf_mismatch_exact(bc, want)
-                }
-                bufs |> clear()             // non-owning handles — clear() skips pointee finalize
-                unsafe {
-                    delete bufs
-                }
-                metal_release(ba)
-                metal_release(bb)
-                metal_release(bc)
-                metal_release(pso)
-                metal_release(queue)
-            }
-            if (gpu_bad >= 0) {
-                t |> equal(gpu_bad, 0)
             }
             t |> equal(metal_live_object_count(), 0l)
         } else {
-            feint("das_metal is not built on this platform; the MSL text twin covers the emission\n")
+            t |> skip("das_metal is not built on this platform")
         }
     }
 }

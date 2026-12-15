@@ -279,3 +279,22 @@ def test_msl_shape_stays_literal(t : T?) {
         }
     }
 }
+
+[test(description = "arena_step widens its count to size_t ahead of the product, and a tile stores at a 64-bit offset.")]
+def test_msl_far_address_forms(t : T?) {
+    t |> run("arena_step: the count widens to size_t, whatever its width") <| @(t : T?) {
+        t |> success(find(farstep_msl, "device const ulong* fw [[buffer(1)]]") >= 0,
+            "the 64-bit counts are a ulong buffer")
+        t |> success(find(farstep_msl, "fa += size_t(fw[i]) * (32 / sizeof(fa[0]));") >= 0,
+            "a 64-bit count steps its member")
+        t |> success(find(farstep_msl, "fc += size_t(fu[i]) * (32 / sizeof(fc[0]));") >= 0,
+            "a 32-bit count steps its member the same way")
+    }
+    t |> run("simdgroup_store: a 64-bit offset is added to the buffer as written") <| @(t : T?) {
+        t |> success(find(farstep_msl, "simdgroup_store(mf, fc + fw[i], 8u);") >= 0,
+            "the f32 tile at a 64-bit offset")
+        t |> success(find(farstep_msl, "simdgroup_store(mh, hc + (fw[i] + 64ul), 8u);") >= 0,
+            "the f16 tile at a 64-bit offset")
+        t |> success(find(farstep_msl, "uint(fw[i]") < 0, "no offset narrows to 32 bits")
+    }
+}

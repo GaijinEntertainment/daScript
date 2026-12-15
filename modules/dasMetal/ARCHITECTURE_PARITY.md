@@ -78,7 +78,7 @@ Cross-GPU parity of one source is secondary. Current entries:
 - **The simdgroup-matrix family is Metal-only by hardware.** The marker structs
   `simdgroup_float8x8` and `simdgroup_half8x8`, their `simdgroup_load` / `simdgroup_store` /
   `simdgroup_multiply` / `simdgroup_multiply_accumulate` overloads with `sgmat_to_half`, and the
-  q8 block product `sgmma_q8_blk2` ([ARCHITECTURE.md](ARCHITECTURE.md#sgmma-q8-blk2)) lower
+  q8 block product `sgmma_q8_blk2` ([ARCHITECTURE_MATRIX_UNIT.md](ARCHITECTURE_MATRIX_UNIT.md#sgmma-q8-blk2)) lower
   Metal's simdgroup matrices; they are declared in this module, and neither the SPIR-V nor the
   CUDA emitter has a lowering for them. The CPU bodies of the same declarations are the
   reference a kernel is held to. A body that calls one is a Metal-only kernel (dasLLAMA's rows8 matrix
