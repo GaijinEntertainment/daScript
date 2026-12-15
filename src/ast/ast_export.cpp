@@ -172,6 +172,7 @@ namespace das {
             // mod.globals.clear();
             for ( auto & fn : functions.each() ) {
                 if ( fn->builtIn || program->isUsed(fn) ) {
+                    fn->inferStack.clear();
                     if ( !mod.addFunction(fn, true) ) {
                         program->error("internal error, failed to add function " + fn->name,"","", fn->at, CompilationError::internal_function );
                     }
