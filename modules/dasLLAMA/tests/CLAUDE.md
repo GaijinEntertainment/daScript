@@ -663,7 +663,7 @@ sandwich, each branch under its post norm, the E-series' per-layer embedding bra
 control), the same argmax on the whole files (a cut row logs both picks), both picks decoded, the narrowed
 residual's row 0 off the full one's and `keep_hidden` restoring the full plane bit for bit - `lastrow_ab`, the mm-tail arm's
 SmolLM2 legs' form), `base mm-tail s16
-kq cont attn-dev mirror mirror-codec mirror-cap segs span span-fused span-mrope span-ds dim qkv moe-gemv moe-base kq-tail kq-scratch bf16-split` (moe-base = the routed
+kq cont attn-dev region region-codec region-cap segs span span-fused span-mrope span-ds dim qkv moe-gemv moe-base kq-tail kq-scratch bf16-split` (moe-base = the routed
 block's two GEMM forms on split-format expert carriers (`moe_base_metal`, family `qwen3moe`: the seven-block
 cuts of Qwen3-30B-A3B UD-Q3_K_XL and UD-IQ2_XXS, loaded under the Metal mode so IQ3_S planes read their grid form): a 280-row
 then a 20-row window on the tensor twins over the gather panel, then with the panel off - the gate and up sites on the
@@ -671,7 +671,7 @@ simdgroup base form - each leg's last-row logits within the carrier's bar of the
 census count rising on the base leg alone, the control a window whose last token differs landing outside the bar; segs = the segmented
 window: two sessions' chunks as ONE window against the same chunks as two windows on one blob twin - Llama-3.2-1B at
 Q8_0, Q4_K_M and IQ4_XS, the three formats the window's GEMM ladder serves apart - on the region-fed form and the
-panel form: the continuations' last-row logits within the mirror arm's bar, eight greedy steps off each session token
+panel form: the continuations' last-row logits within the region arm's bar, eight greedy steps off each session token
 for token and every one of them a device decode (`metal_decode_stats().decodes`), then both openings as one window
 from position zero the same way; every segmented window counted by `metal_prefill_segment_windows` and as one device
 prefill by `metal_prefill_stats().prefills` (`segments_window` in `_metal_blob_twin.das`, the two-window reference
@@ -706,7 +706,7 @@ within the carrier's bar of the CPU chain's largest, the route's window counter 
 counter by two on the route and on the tiles leg, the same windows with the knee at 0 (the tiles) logged
 beside them and the counter unmoved, the control a window whose last token differs landing outside the bar,
 the arms' argmax pieces decoded in the log; a window the device declines skips loudly;
-mirror-codec = a q8_0, tq4, nvfp4 and f32 session's two windows (300 and 20 rows, Llama-3.2-1B Q8) feeding the mirror through
+region-codec = a q8_0, tq4, nvfp4 and f32 session's two windows (300 and 20 rows, Llama-3.2-1B Q8) feeding the mirror through
 the codec's store stamp - both windows counted on `metal_prefill_region_panel_served`, the q8_0 / tq4 / nvfp4 store stamps counted,
 a block codec's continuation taking its cached rows off the mirror on the device, a row a layer
 (`metal_prefill_dev_cached_rows`), and none decoded on the host (`metal_prefill_host_gathered_rows`), an f32 session's
@@ -714,10 +714,11 @@ decoded off the region on the host, a decoy session's window run between each le
 prompt's rows, and two block-codec sessions' tails as one window behind a decoy pair's - both segments' cached rows off
 the device, each session's eight greedy steps its own two windows' -,
 the twelve decode steps after them every one a device decode, greedy
-token for token the CPU chain on the same codec; mirror-cap = Llama-3.2-3B Q8_0 at f16 over a counting prompt of 43000-odd rows (its K/V past
+token for token the CPU chain on the same codec;
+region-cap = Llama-3.2-3B Q8_0 at f16 over a counting prompt of 43000-odd rows (its K/V past
 4096 MiB, asserted) in 1024-row calls under the `attn_dev` crown - every call a device prefill, six device steps, the
 continuation counting on;
-mirror = the region-fed window
+region = the region-fed window
 against the f32 panels on one blob twin under the pair's pinned crown - a 300-row window and a
 20-row continuation, the last row's logits within 0.4% of the largest and the census naming each
 form's kernels; the same windows with the score slab's reach probed down to 256 rows land the whole
