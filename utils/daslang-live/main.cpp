@@ -539,10 +539,6 @@ static int run_lifecycle(const string & fn) {
             if (dll_set_is_reload) dll_set_is_reload(true);
 
             // Call [before_reload] functions and shutdown (skip if no context, e.g. initial compile failed)
-            // Reload teardown always starts from a clean context: restart()
-            // clears any stale exception/stopFlags left by an unchecked eval
-            // (the failed-reload re-init below used to leave them behind), so
-            // before_reload/shutdown never run on a corrupted frame.
             if (ctx) {
                 ctx->restart();
                 if (!call_annotated_list(ctx, g_annotated.before_reload)) {
@@ -584,6 +580,9 @@ static int run_lifecycle(const string & fn) {
                 ctx = cr.ctx.get();
             } else {
                 // Recompile
+                if (dll_set_dispatch_context) dll_set_dispatch_context(nullptr);
+                ctx = nullptr;
+                cr.ctx.reset();
                 cr.program = nullptr;
                 cr.moduleGroup.reset();
                 if (dll_full_reload && dll_full_reload()) {
@@ -593,32 +592,10 @@ static int run_lifecycle(const string & fn) {
                 }
                 auto newCr = compile_script(fn, hotReload);
                 if (!newCr.ctx) {
-                    tout << "daslang-live: reload FAILED, keeping old context (paused)\n";
+                    tout << "daslang-live: reload FAILED, paused\n";
                     if (dll_set_last_error) dll_set_last_error(newCr.errors.c_str());
                     if (dll_set_paused) dll_set_paused(true);
                     if (dll_clear_reload_flags) dll_clear_reload_flags();
-                    // Re-init old context if we have one (shutdown was already called).
-                    // Every eval here is exception-checked: leaving a throw
-                    // unrecorded meant the next reload ran teardown on a
-                    // corrupted context ("stack overflow while calling
-                    // __before_reload_live_vars" and the crash that followed).
-                    if (ctx && !ctx_had_exception) {
-                        if (dll_set_is_reload) dll_set_is_reload(true);
-                        ctx->restart();
-                        bool reinit_ok = call_annotated_list(ctx, g_annotated.after_reload);
-                        if (reinit_ok && fnInit) {
-                            ctx->evalWithCatch(fnInit, nullptr);
-                            if (auto ex = ctx->getException()) {
-                                tout << "EXCEPTION in init() after failed reload: " << ex
-                                     << " at " << ctx->exceptionAt.describe() << "\n";
-                                reinit_ok = false;
-                            }
-                        }
-                        if (!reinit_ok) {
-                            if (dll_clear_store) dll_clear_store();
-                            ctx_had_exception = true;
-                        }
-                    }
                     bumpGen();
                     continue;
                 }
@@ -632,6 +609,8 @@ static int run_lifecycle(const string & fn) {
             fnInit = find_void_function(ctx, "init");
             fnUpdate = find_void_function(ctx, "update");
             fnShutdown = find_void_function(ctx, "shutdown");
+            if (dll_set_dispatch_context) dll_set_dispatch_context(ctx);
+            g_annotated.build(ctx);
 
             if (!fnInit || !fnUpdate) {
                 tout << "ERROR: reloaded script missing init() or update()\n";
@@ -643,9 +622,7 @@ static int run_lifecycle(const string & fn) {
 
             // Reset state
             bool isFullReload = dll_full_reload && dll_full_reload();
-            if (dll_set_dispatch_context) dll_set_dispatch_context(ctx);
             set_watched_files(hotReload);
-            g_annotated.build(ctx);
             if (dll_set_is_reload) dll_set_is_reload(true);
             if (dll_set_paused) dll_set_paused(false);
             if (dll_clear_reload_flags) dll_clear_reload_flags();
