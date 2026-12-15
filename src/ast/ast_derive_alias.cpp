@@ -428,6 +428,175 @@ namespace das {
         return DestinationReads(dest).readBy(value);
     }
 
+    static void recordLoopSources ( ExprFor * expr, LoopSources & loopSources ) {
+        for ( size_t i=0, is=das::min(expr->iteratorVariables.size(), expr->sources.size()); i!=is; ++i ) {
+            loopSources[expr->iteratorVariables[i]] = expr->sources[i];
+        }
+    }
+
+    static bool invokeResultAliases ( const ProgramPtr & program, const LoopSources & loopSources,
+            ExprInvoke * expr, Expression * resOut, bool checkAliasing ) {
+        auto argT = expr->arguments[0]->type;
+        if ( argT->isGoodBlockType() ) {
+            return mayReadDestination(expr, resOut);
+        }
+        if ( !(argT->firstType->isRefType() && !argT->firstType->ref) ) {
+            return false; // not a CMRES
+        }
+        // everything can alias on the right
+        ExpressionSources resSrc;
+        if ( collectSources(program, loopSources, resOut, resSrc, false, true) ) {
+            if ( checkAliasing ) {
+                program->error("invoke result always aliases",
+                    "some form of ... *ptr ... = invoke( ... ) where we don't know where pointer came from", "",
+                        expr->at, CompilationError::invalid_argument);
+            } else {
+                return true;
+            }
+        }
+        // check if there are any globals
+        bool anyGlobals = false;
+        for ( auto v : resSrc ) {
+            if ( v->global ) {
+                anyGlobals = true;
+                break;
+            }
+        }
+        // invoke arguments can only alias invoke of function or lambda
+        for ( size_t ai=0, ais=expr->arguments.size(); ai!=ais; ++ai ) {
+            if ( !(expr->arguments[ai]->type->isRef() || expr->arguments[ai]->type->baseType==Type::tPointer) ) {
+                continue;
+            }
+            ExpressionSources argSrc;
+            if ( collectSources(program, loopSources, expr->arguments[ai], argSrc, false, anyGlobals) ) {
+                if ( checkAliasing ) {
+                    program->error("invoke result aliases argument " + to_string(ai),
+                        "some form of ... = invoke( ... *ptr ... ) where we don't know where pointer came from", "",
+                            expr->at, CompilationError::invalid_argument);
+                } else {
+                    return true;
+                }
+            } else if ( auto aliasVar = intersectSources ( resSrc, argSrc ) ) {
+                if ( checkAliasing ) {
+                    program->error("invoke result aliases argument " + to_string(ai),
+                        "some form of ... " + aliasVar->name + " ... = invoke( ... " + aliasVar->name + " ... )", "",
+                            expr->at, CompilationError::invalid_argument);
+                } else {
+                    return true;
+                }
+            }
+        }
+        // we never get invoke(@@....,....) because its converted into a call
+        // we can analyze functions by signature, and collect all global variables referenced by matching functions
+        if ( anyGlobals && program->thisModule->isModule ) {
+            if ( checkAliasing ) {
+                program->error("invoke result potentially aliases a global through a function of a module that requires this one",
+                    "some form of ... global ... = invoke( ... ) in a module", "",
+                        expr->at, CompilationError::invalid_argument_global);
+            } else {
+                return true;
+            }
+            return false;
+        }
+        if ( anyGlobals) {
+            IndirectSources globSrc;
+            if ( argT->isGoodFunctionType() ) {
+                collectInvokeIndVariables(program, expr->arguments[0]->type, globSrc);
+            } else {
+                collectInvokeIndLambdaVariables(program, expr->arguments[0]->type, globSrc);
+            }
+            for ( auto gIt : globSrc ) {
+                if ( resSrc.find(gIt.first)!=resSrc.end() ) {
+                    if ( checkAliasing ) {
+                        if ( argT->isGoodFunctionType() ) {
+                            program->error("invoke result potentially aliases global " + gIt.first->name + " through function " + gIt.second->getMangledName(),
+                                "some form of ... " + gIt.first->name + " ... = invoke( ... " + gIt.first->name + " ... )", "",
+                                    expr->at, CompilationError::invalid_argument_global);
+                        } else {
+                            program->error("invoke result potentially aliases global " + gIt.first->name + " through lambda at " + gIt.second->at.describe(),
+                                "some form of ... " + gIt.first->name + " ... = invoke( ... " + gIt.first->name + " ... )", "",
+                                    expr->at, CompilationError::invalid_argument_global);
+                        }
+                    } else {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    static bool callResultAliases ( const ProgramPtr & program, const LoopSources & loopSources,
+            ExprCall * expr, Expression * resOut, bool checkAliasing ) {
+        ExpressionSources resSrc;
+        if ( collectSources(program, loopSources, resOut, resSrc, false, true) ) {
+            if ( checkAliasing ) {
+                program->error("function " + expr->func->describeName() + " result always aliases",
+                    "some form of ... *ptr ... = " + expr->func->name + "( ... ) where we don't know where pointer came from", "",
+                        expr->at, CompilationError::invalid_argument);
+            } else {
+                return true;
+            }
+        }
+        // check if there are any globals
+        bool anyGlobals = false;
+        for ( auto v : resSrc ) {
+            if ( v->global ) {
+                anyGlobals = true;
+                break;
+            }
+        }
+        // now go thorough all arguments, which are potential aliases
+        for ( auto ai : expr->func->resultAliases ) {
+            ExpressionSources argSrc;
+            if ( collectSources(program, loopSources, expr->arguments[ai], argSrc, false, anyGlobals) ) {
+                if ( checkAliasing ) {
+                    program->error("function " + expr->func->describeName() + " result aliases argument " + expr->func->arguments[ai]->name,
+                        "some form of ... = " + expr->func->name + "( ... *ptr ... ) where we don't know where pointer came from", "",
+                            expr->at, CompilationError::invalid_argument);
+                } else {
+                    return true;
+                }
+            } else if ( auto aliasVar = intersectSources ( resSrc, argSrc ) ) {
+                if ( checkAliasing ) {
+                    program->error("function " + expr->func->describeName() + " result aliases argument " + expr->func->arguments[ai]->name,
+                        "some form of ... " + aliasVar->name + " ... = " + expr->func->name + "( ... " + aliasVar->name + " ... )", "",
+                            expr->at, CompilationError::invalid_argument);
+                } else {
+                    return true;
+                }
+            }
+        }
+        for ( auto & vit : expr->func->resultAliasesGlobals) {
+            ExpressionSources argSrc;
+            argSrc.insert(vit.var);
+            if ( vit.viaPointer ) {
+                if ( checkAliasing ) {
+                    program->error("function " + expr->func->describeName() + " result aliases global variable " + vit.var->getMangledName() + " through function " + vit.func->getMangledName(),
+                        "some form of ... = " + expr->func->name + "(...) where we don't know where the pointer in " + vit.var->name + " came from", "",
+                            expr->at, CompilationError::invalid_argument_global);
+                } else {
+                    return true;
+                }
+            } else if ( auto aliasVar = intersectSources ( resSrc, argSrc ) ) {
+                if ( checkAliasing ) {
+                    string whereMessage;
+                    if ( vit.func == expr->func ) {
+                        whereMessage = expr->func->name + "() uses " + vit.var->name;
+                    } else {
+                        whereMessage = expr->func->name + "() indirectly calls " + vit.func->name + "() which uses " + vit.var->name;
+                    }
+                    program->error("function " + expr->func->describeName() + " result aliases global variable " + vit.var->getMangledName() + " through function " + vit.func->getMangledName(),
+                        "some form of ... " + aliasVar->name + " ... = " + expr->func->name + "(...) where " + whereMessage, "",
+                            expr->at, CompilationError::invalid_argument_global);
+                } else {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     // src/ast/ARCHITECTURE_ALIASING.md#in-place-build-aliases
     class AliasMarker : public Visitor {
     public:
@@ -479,9 +648,7 @@ namespace das {
         }
         virtual void preVisit ( ExprFor * expr ) override {
             Visitor::preVisit(expr);
-            for ( size_t i=0, is=das::min(expr->iteratorVariables.size(), expr->sources.size()); i!=is; ++i ) {
-                loopSources[expr->iteratorVariables[i]] = expr->sources[i];
-            }
+            recordLoopSources(expr, loopSources);
         }
         virtual void preVisit ( Function * fn ) override {
             Visitor::preVisit(fn);
@@ -527,102 +694,9 @@ namespace das {
             Visitor::preVisit(expr);
             auto it = cmresDest.find(expr);
             if ( it!=cmresDest.end() ) {
-                auto argT = expr->arguments[0]->type;
-                if ( argT->isGoodBlockType() ) {
-                    if ( mayReadDestination(expr, it->second) ) {
-                        expr->cmresAlias = true;
-                    }
-                    return;
+                if ( invokeResultAliases(program, loopSources, expr, it->second, checkAliasing) ) {
+                    expr->cmresAlias = true;
                 }
-                if ( !(argT->firstType->isRefType() && !argT->firstType->ref) ) {
-                    return; // not a CMRES
-                }
-                // everything can alias on the right
-                auto resOut = it->second;
-                ExpressionSources resSrc;
-                if ( collectSources(program, loopSources, resOut, resSrc, false, true) ) {
-                    if ( checkAliasing ) {
-                        program->error("invoke result always aliases",
-                            "some form of ... *ptr ... = invoke( ... ) where we don't know where pointer came from", "",
-                                expr->at, CompilationError::invalid_argument);
-                    } else {
-                        expr->cmresAlias = true;
-                        return;
-                    }
-                }
-                // check if there are any globals
-                bool anyGlobals = false;
-                for ( auto v : resSrc ) {
-                    if ( v->global ) {
-                        anyGlobals = true;
-                        break;
-                    }
-                }
-                // invoke arguments can only alias invoke of function or lambda
-                for ( size_t ai=0, ais=expr->arguments.size(); ai!=ais; ++ai ) {
-                    if ( !(expr->arguments[ai]->type->isRef() || expr->arguments[ai]->type->baseType==Type::tPointer) ) {
-                        continue;
-                    }
-                    ExpressionSources argSrc;
-                    if ( collectSources(program, loopSources, expr->arguments[ai], argSrc, false, anyGlobals) ) {
-                        if ( checkAliasing ) {
-                            program->error("invoke result aliases argument " + to_string(ai),
-                                "some form of ... = invoke( ... *ptr ... ) where we don't know where pointer came from", "",
-                                    expr->at, CompilationError::invalid_argument);
-                        } else {
-                            expr->cmresAlias = true;
-                            return;
-                        }
-                    } else if ( auto aliasVar = intersectSources ( resSrc, argSrc ) ) {
-                        if ( checkAliasing ) {
-                            program->error("invoke result aliases argument " + to_string(ai),
-                                "some form of ... " + aliasVar->name + " ... = invoke( ... " + aliasVar->name + " ... )", "",
-                                    expr->at, CompilationError::invalid_argument);
-                        } else {
-                            expr->cmresAlias = true;
-                            return;
-                        }
-                    }
-                }
-                // we never get invoke(@@....,....) because its converted into a call
-                // we can analyze functions by signature, and collect all global variables referenced by matching functions
-                if ( anyGlobals && program->thisModule->isModule ) {
-                    if ( checkAliasing ) {
-                        program->error("invoke result potentially aliases a global through a function of a module that requires this one",
-                            "some form of ... global ... = invoke( ... ) in a module", "",
-                                expr->at, CompilationError::invalid_argument_global);
-                    } else {
-                        expr->cmresAlias = true;
-                    }
-                    return;
-                }
-                if ( anyGlobals) {
-                    IndirectSources globSrc;
-                    if ( argT->isGoodFunctionType() ) {
-                        collectInvokeIndVariables(program, expr->arguments[0]->type, globSrc);
-                    } else {
-                        collectInvokeIndLambdaVariables(program, expr->arguments[0]->type, globSrc);
-                    }
-                    for ( auto gIt : globSrc ) {
-                        if ( resSrc.find(gIt.first)!=resSrc.end() ) {
-                            if ( checkAliasing ) {
-                                if ( argT->isGoodFunctionType() ) {
-                                    program->error("invoke result potentially aliases global " + gIt.first->name + " through function " + gIt.second->getMangledName(),
-                                        "some form of ... " + gIt.first->name + " ... = invoke( ... " + gIt.first->name + " ... )", "",
-                                            expr->at, CompilationError::invalid_argument_global);
-                                } else {
-                                    program->error("invoke result potentially aliases global " + gIt.first->name + " through lambda at " + gIt.second->at.describe(),
-                                        "some form of ... " + gIt.first->name + " ... = invoke( ... " + gIt.first->name + " ... )", "",
-                                            expr->at, CompilationError::invalid_argument_global);
-                                }
-                            } else {
-                                expr->cmresAlias = true;
-                                goto bailout;
-                            }
-                        }
-                    }
-                }
-                bailout:;
             }
         }
     // call
@@ -640,77 +714,8 @@ namespace das {
             if ( !expr->func->neverAliasCMRES && (expr->func->resultAliases.size() || expr->func->resultAliasesGlobals.size()) ) {
                 auto it = cmresDest.find(expr);
                 if ( it!=cmresDest.end() ) {
-                    auto resOut = it->second;
-                    ExpressionSources resSrc;
-                    if ( collectSources(program, loopSources, resOut, resSrc, false, true) ) {
-                        if ( checkAliasing ) {
-                            program->error("function " + expr->func->describeName() + " result always aliases",
-                                "some form of ... *ptr ... = " + expr->func->name + "( ... ) where we don't know where pointer came from", "",
-                                    expr->at, CompilationError::invalid_argument);
-                        } else {
-                            expr->cmresAlias = true;
-                            goto bailout;
-                        }
-                    }
-                    // check if there are any globals
-                    bool anyGlobals = false;
-                    for ( auto v : resSrc ) {
-                        if ( v->global ) {
-                            anyGlobals = true;
-                            break;
-                        }
-                    }
-                    // now go thorough all arguments, which are potential aliases
-                    for ( auto ai : expr->func->resultAliases ) {
-                        ExpressionSources argSrc;
-                        if ( collectSources(program, loopSources, expr->arguments[ai], argSrc, false, anyGlobals) ) {
-                            if ( checkAliasing ) {
-                                program->error("function " + expr->func->describeName() + " result aliases argument " + expr->func->arguments[ai]->name,
-                                    "some form of ... = " + expr->func->name + "( ... *ptr ... ) where we don't know where pointer came from", "",
-                                        expr->at, CompilationError::invalid_argument);
-                            } else {
-                                expr->cmresAlias = true;
-                                goto bailout;
-                            }
-                        } else if ( auto aliasVar = intersectSources ( resSrc, argSrc ) ) {
-                            if ( checkAliasing ) {
-                                program->error("function " + expr->func->describeName() + " result aliases argument " + expr->func->arguments[ai]->name,
-                                    "some form of ... " + aliasVar->name + " ... = " + expr->func->name + "( ... " + aliasVar->name + " ... )", "",
-                                        expr->at, CompilationError::invalid_argument);
-                            } else {
-                                expr->cmresAlias = true;
-                                goto bailout;
-                            }
-                        }
-                    }
-                    for ( auto & vit : expr->func->resultAliasesGlobals) {
-                        ExpressionSources argSrc;
-                        argSrc.insert(vit.var);
-                        if ( vit.viaPointer ) {
-                            if ( checkAliasing ) {
-                                program->error("function " + expr->func->describeName() + " result aliases global variable " + vit.var->getMangledName() + " through function " + vit.func->getMangledName(),
-                                    "some form of ... = " + expr->func->name + "(...) where we don't know where the pointer in " + vit.var->name + " came from", "",
-                                        expr->at, CompilationError::invalid_argument_global);
-                            } else {
-                                expr->cmresAlias = true;
-                                goto bailout;
-                            }
-                        } else if ( auto aliasVar = intersectSources ( resSrc, argSrc ) ) {
-                            if ( checkAliasing ) {
-                                string whereMessage;
-                                if ( vit.func == expr->func ) {
-                                    whereMessage = expr->func->name + "() uses " + vit.var->name;
-                                } else {
-                                    whereMessage = expr->func->name + "() indirectly calls " + vit.func->name + "() which uses " + vit.var->name;
-                                }
-                                program->error("function " + expr->func->describeName() + " result aliases global variable " + vit.var->getMangledName() + " through function " + vit.func->getMangledName(),
-                                    "some form of ... " + aliasVar->name + " ... = " + expr->func->name + "(...) where " + whereMessage, "",
-                                        expr->at, CompilationError::invalid_argument_global);
-                            } else {
-                                expr->cmresAlias = true;
-                                goto bailout;
-                            }
-                        }
+                    if ( callResultAliases(program, loopSources, expr, it->second, checkAliasing) ) {
+                        expr->cmresAlias = true;
                     }
                 }
             }
@@ -739,19 +744,25 @@ namespace das {
         if ( logAliasing ) logs << "\n";
     }
 
+    SymbolUseScope::SymbolUseScope ( Program * prog )
+            : program(prog), savedFunctions(prog->functionStates), savedVariables(prog->variableStates) {
+        if ( program->thisModule->isModule || program->policies.export_all ) {
+            program->markModuleSymbolUse();
+        } else {
+            program->markExecutableSymbolUse();
+        }
+    }
+
+    SymbolUseScope::~SymbolUseScope () {
+        program->functionStates = das::move(savedFunctions);
+        program->variableStates = das::move(savedVariables);
+    }
+
     void Program::checkAliases(TextWriter & logs) {
         aliasesChecked = true;
-        auto savedFunctions = functionStates;
-        auto savedVariables = variableStates;
-        if ( thisModule->isModule || policies.export_all ) {
-            markModuleSymbolUse();
-        } else {
-            markExecutableSymbolUse();
-        }
+        SymbolUseScope marks(this);
         deriveFunctionAliasing(this, logs, false);
         AliasMarker marker(this, false, false, true, logs);
         visit(marker);
-        functionStates = das::move(savedFunctions);
-        variableStates = das::move(savedVariables);
     }
 }
