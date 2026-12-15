@@ -3429,6 +3429,12 @@ def private need_arch_a(var ctx : CudaCtx) {
     register_helper(ctx, "{HELPER_RANK_INTRINSIC}arch_a", "#define __DAS_ARCH_A__ 1")
 }
 
+let private FP8_CVT_PRELUDE = "#if __CUDA_ARCH__ >= 900 || (__CUDA_ARCH__ >= 890 && (__CUDACC_VER_MAJOR__ > 12 || (__CUDACC_VER_MAJOR__ == 12 && __CUDACC_VER_MINOR__ >= 1)))\n#define __DAS_FP8_CVT__ 1\n#endif\n__device__ __forceinline__ unsigned __das_e4m3_to_f16(unsigned c) \{\n    unsigned a = c & 0x7fu; unsigned e = a >> 3; unsigned m = a & 7u;\n    if (a == 0x7fu) return 0x7fffu;\n    unsigned sub = m == 0u ? 0u : (m == 1u ? 0x1800u : (m < 4u ? (0x1c00u | ((m & 1u) << 9)) : (0x2000u | ((m & 3u) << 8))));\n    return (e == 0u ? sub : (((e + 8u) << 10) | (m << 7))) | ((c & 0x80u) << 8);\n\}\n__device__ __forceinline__ unsigned __das_f32_to_ue4m3(float x) \{\n    if (!(x > 0.0f)) return 0u;\n    unsigned b = __float_as_uint(x); int e = (int)(b >> 23) - 127;\n    if (e < -6) \{ float q = x * 512.0f; float f = floorf(q); float d = q - f; int fi = (int)f; return (unsigned)(fi + ((d > 0.5f || (d == 0.5f && (fi & 1))) ? 1 : 0)); \}\n    unsigned m3 = (b >> 20) & 7u; unsigned rem = b & 0xfffffu;\n    if (rem > 0x80000u || (rem == 0x80000u && (m3 & 1u))) m3++;\n    unsigned r = ((unsigned)(e + 7) << 3) + m3;\n    return r < 0x7eu ? r : 0x7eu;\n\}"
+
+def private need_fp8_cvt(var ctx : CudaCtx) {
+    register_helper(ctx, "{HELPER_RANK_INTRINSIC}0fp8_cvt", FP8_CVT_PRELUDE)
+}
+
 //! the address space a pointer expression reaches: "shared" for a @workgroup member, "global" for a buffer, "" when unknown
 def private ptr_space(ctx : CudaCtx; e : Expression?) : string {
     var x = e
@@ -3624,7 +3630,8 @@ def private cuda_intrinsic_call(var ctx : CudaCtx; ec : ExprCall?; cname : strin
             shader_error(ctx, ec.at, "cvt_e4m3x2_f16x2(pair)")
             return "/*cvt_e4m3x2_f16x2*/"
         }
-        register_helper(ctx, "{HELPER_RANK_INTRINSIC}cvt_e4m3x2_f16x2", "__device__ __forceinline__ unsigned __das_cvt_e4m3x2_f16x2(unsigned p) \{ unsigned d; unsigned short s = (unsigned short)p; asm(\"cvt.rn.f16x2.e4m3x2 %0, %1;\" : \"=r\"(d) : \"h\"(s)); return d; \}")
+        need_fp8_cvt(ctx)
+        register_helper(ctx, "{HELPER_RANK_INTRINSIC}cvt_e4m3x2_f16x2", "__device__ __forceinline__ unsigned __das_cvt_e4m3x2_f16x2(unsigned p) \{\n#if __DAS_FP8_CVT__\n    unsigned d; unsigned short s = (unsigned short)p; asm(\"cvt.rn.f16x2.e4m3x2 %0, %1;\" : \"=r\"(d) : \"h\"(s)); return d;\n#else\n    return __das_e4m3_to_f16(p & 0xffu) | (__das_e4m3_to_f16((p >> 8) & 0xffu) << 16);\n#endif\n\}")
         census_kind(ctx, "call.cvt_e4m3x2_f16x2")
         return "__das_cvt_e4m3x2_f16x2({emit_value(ctx, ec.arguments[0])})"
     }
@@ -3633,7 +3640,8 @@ def private cuda_intrinsic_call(var ctx : CudaCtx; ec : ExprCall?; cname : strin
             shader_error(ctx, ec.at, "cvt_ue4m3(x)")
             return "/*cvt_ue4m3*/"
         }
-        register_helper(ctx, "{HELPER_RANK_INTRINSIC}cvt_ue4m3", "__device__ __forceinline__ unsigned __das_cvt_ue4m3(float x) \{ float p = x > 0.0f ? x : 0.0f; unsigned short d; asm(\"cvt.rn.satfinite.e4m3x2.f32 %0, %1, %1;\" : \"=h\"(d) : \"f\"(p)); return (unsigned)d & 0xffu; \}")
+        need_fp8_cvt(ctx)
+        register_helper(ctx, "{HELPER_RANK_INTRINSIC}cvt_ue4m3", "__device__ __forceinline__ unsigned __das_cvt_ue4m3(float x) \{\n#if __DAS_FP8_CVT__\n    float p = x > 0.0f ? x : 0.0f; unsigned short d; asm(\"cvt.rn.satfinite.e4m3x2.f32 %0, %1, %1;\" : \"=h\"(d) : \"f\"(p)); return (unsigned)d & 0xffu;\n#else\n    return __das_f32_to_ue4m3(x);\n#endif\n\}")
         census_kind(ctx, "call.cvt_ue4m3")
         return "__das_cvt_ue4m3({emit_value(ctx, ec.arguments[0])})"
     }

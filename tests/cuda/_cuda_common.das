@@ -1484,6 +1484,7 @@ let FP4_XIN_COL_FACTORS = 192u
 let FP4_CV_UE4M3 = 64u
 let FP4_CV_F16X2 = 128u   //! the e2m1 pair's halves, a word a byte value: all 256 of them, eight a lane
 let FP4_CV_E4M3 = 384u    //! the e4m3 pair's halves, a word a byte value `b` paired with `255 - b`: every code in both bytes
+let FP8_CV_E4M3 = 64u     //! the `IntrinFp8` fixture's e4m3 pair words in `cvt_out`, past its 64 UE4M3 codes
 let FP4_O_F16 = 512u      //! the f16 product's 16x16 landing in `o`: fragments set from converted e4m3 pairs
 
 //! element (`i`, `k`)'s e4m3 code in the f16 product's tiles: a magnitude in [0.5, 2), the sign alternating, so sixteen products sum exactly in a float
@@ -1584,6 +1585,23 @@ class IntrinFp4 {
         let hf = coopmatMulAdd(ha, hb, hzero)
         coopmatStore(hf, o, int(FP4_O_F16), 16, 0)
         marks[lane] = 0x5Au8
+    }
+}
+
+//! the FP8 converts alone, on every card: the UE4M3 codes of the `IntrinFp4` sweep's inputs, then the halves of every e4m3 code in both bytes
+class IntrinFp8 {
+    @ssbo @binding = 0 xin : array<float>     //! the `IntrinFp4` sweep's inputs, the UE4M3 ones from `FP4_XIN_UE4M3`
+    @ssbo @binding = 1 cvt_out : array<uint>  //! 64 UE4M3 codes, then from `FP8_CV_E4M3` the 256 pair words `IntrinFp4` lands at `FP4_CV_E4M3`
+
+    [cuda_kernel(name="intrin_fp8_cuda", local_size_x = 32), marker(no_coverage)]
+    def intrin_fp8 {
+        let lane = gl_SubgroupInvocationID
+        cvt_out[lane] = cvt_ue4m3(xin[FP4_XIN_UE4M3 + lane])
+        cvt_out[32u + lane] = cvt_ue4m3(xin[FP4_XIN_UE4M3 + 32u + lane])
+        for [unroll] (k in range(8)) {
+            let code = lane * 8u + uint(k)
+            cvt_out[FP8_CV_E4M3 + code] = cvt_e4m3x2_f16x2(code | ((255u - code) << 8u))
+        }
     }
 }
 
@@ -2138,7 +2156,7 @@ def public all_cuda_censuses : array<string> {
         precise_cuda_census, nofastmath_cuda_census, vecarith_cuda_census, control_cuda_census, mathcalls_cuda_census, reduce_cuda_census, halfarith_cuda_census,
         userfns_cuda_census, atomics_cuda_census, consttab_cuda_census, lattice_cuda_census, ptrs_cuda_census,
         alias_cuda_census, blocks_cuda_census, packs_cuda_census, coop_cuda_census, cm2_cuda_census, cm2flash_cuda_census, cm2flash_loads_first_cuda_census, cm2w8_cuda_census,
-        cm2dec_cuda_census, cm2deck_cuda_census, cm2raw_cuda_census, cm2i8_cuda_census, intrin_cuda_census, intrin_fp4_cuda_census,
+        cm2dec_cuda_census, cm2deck_cuda_census, cm2raw_cuda_census, cm2i8_cuda_census, intrin_cuda_census, intrin_fp4_cuda_census, intrin_fp8_cuda_census,
         intrin_k16_cuda_census, diverge_cuda_census, pins_cuda_census, pvkid_cuda_census, pbkid_cuda_census, wide_cuda_census,
         far_index_cuda_census, wide_ops_cuda_census]
 }
@@ -2181,6 +2199,7 @@ def public all_cuda_texts : array<tuple<name : string; text : string; entry : st
         (name = "cm2i8", text = cm2i8_cuda, entry = cm2i8_cuda_entry, min_cc = 80),
         (name = "intrin", text = intrin_cuda, entry = intrin_cuda_entry, min_cc = 80),
         (name = "intrin_fp4", text = intrin_fp4_cuda, entry = intrin_fp4_cuda_entry, min_cc = 120),
+        (name = "intrin_fp8", text = intrin_fp8_cuda, entry = intrin_fp8_cuda_entry, min_cc = 0),
         (name = "intrin_k16", text = intrin_k16_cuda, entry = intrin_k16_cuda_entry, min_cc = 80),
         (name = "diverge", text = diverge_cuda, entry = diverge_cuda_entry, min_cc = 0),
         (name = "pins", text = pins_cuda, entry = pins_cuda_entry, min_cc = 0)]
