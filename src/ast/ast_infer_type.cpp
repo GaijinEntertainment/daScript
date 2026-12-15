@@ -6864,17 +6864,16 @@ namespace das {
         // inferPassesUsed is NOT reset here — parseDaScript resets it once per module
         // before the restartInfer: loop, so multiple inferTypes legs accumulate properly.
         inferTypesDirty(program, logs, false, hasLintMacros);
+        const bool quietInferFailed = program->failed();
         bool anyMacrosDidWork = false;
-        bool anyMacrosFailedToInfer = false;
         int pass = 0;
         int32_t maxInferPasses = program->options.getIntOption("max_infer_passes", program->policies.max_infer_passes);
-        if (program->failed())
+        if (quietInferFailed)
             goto failed_to_infer;
         do {
             if (pass++ >= maxInferPasses)
                 goto failed_to_infer;
             anyMacrosDidWork = false;
-            anyMacrosFailedToInfer = false;
             auto modMacro = [&](Module *mod) -> bool { // we run all macros for each module
                 if (program->thisModule->isVisibleDirectly(mod) && mod != program->thisModule.get()) {
                     for (const auto &pm : mod->macros) {
@@ -6891,7 +6890,6 @@ namespace das {
                             program->reportingInferErrors = false;
                             if (program->failed()) { // if it failed to infer types after, we report it
                                 program->error("macro '" + mod->name + "::" + pm->name + "' failed to infer", "", "", LineInfo(), CompilationError::runtime_macro_infer);
-                                anyMacrosFailedToInfer = true;
                                 return false;
                             }
                             anyMacrosDidWork = true; // if any work been done, we start over
@@ -6929,7 +6927,7 @@ namespace das {
             }
         } while (!program->failed() && anyMacrosDidWork);
     failed_to_infer:;
-        if (program->failed() && !anyMacrosFailedToInfer && !program->macroException) {
+        if (quietInferFailed && !program->macroException) {
             program->reportingInferErrors = true;
             inferTypesDirty(program, logs, true, hasLintMacros);
             program->reportingInferErrors = false;

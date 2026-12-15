@@ -1,15 +1,17 @@
 options gen2
 options no_aot
 
-// Fixtures for the failed_* malformed-tree tests: each macro produces one specific
-// malformation that infer must report (sticky error) instead of crashing or silently
-// repairing. Trigger is the source call name, so one module serves all the tests.
+// Fixtures for the failed_* tests: each macro either malforms the
+// tree or raises an error on a valid one, and the compile must still
+// fail. The trigger is a call or function name in the test source, so
+// one module serves all the tests.
 
 module _malformed_tree_macros
 
 require daslib/ast
 require daslib/ast_boost
 require daslib/templates_boost
+require strings
 
 def find_named_source(expr : ExprFor?; nm : string) : int {
     for (index, src in count(), expr.sources) {
@@ -108,5 +110,77 @@ class NullResultFn : AstStructureAnnotation {
         fn.result = default<TypeDeclPtr>
         add_function(st._module, fn)
         return true
+    }
+}
+
+// a plain macro_error from a pass macro fails the compile: no
+// re-infer at the infer loop's exit may clear it
+[infer_macro]
+class InferPassRefuses : AstPassMacro {
+    def override apply(prog : ProgramPtr; mod : Module?) : bool {
+        if (find_unique_function(prog.getThisModule, "infer_pass_refuses", true) != null) {
+            macro_error(prog, LineInfo(), "infer_pass_refuses: a plain infer macro error")
+        }
+        return false
+    }
+}
+
+// does work once, so the post-rewrite macros run
+[infer_macro]
+class PostRewriteTrigger : AstPassMacro {
+    def override apply(prog : ProgramPtr; mod : Module?) : bool {
+        let this_mod = prog.getThisModule
+        let wanted = find_unique_function(this_mod, "post_rewrite_refuses", true) != null
+        let added = find_unique_function(this_mod, "post_rewrite_refuses`added", true) != null
+        if (!wanted || added) return false
+        var fn = qmacro_function("post_rewrite_refuses`added") $() {
+            pass
+        }
+        add_function(this_mod, fn)
+        return true
+    }
+}
+
+[post_rewrite_macro]
+class PostRewriteRefuses : AstPassMacro {
+    def override apply(prog : ProgramPtr; mod : Module?) : bool {
+        if (find_unique_function(prog.getThisModule, "post_rewrite_refuses", true) != null) {
+            macro_error(prog, LineInfo(), "post_rewrite_refuses: a plain post-rewrite macro error")
+        }
+        return false
+    }
+}
+
+def private relocated(fn : Function?) : bool {
+    if (!(fn.body is ExprBlock)) return false
+    let blk = fn.body as ExprBlock
+    if (empty(blk.list) || !(blk.list[0] is ExprLet)) return false
+    return find(string((blk.list[0] as ExprLet).variables[0].name), "`at`") >= 0
+}
+
+def private has_to_array_temp(mod : Module?) : bool {
+    var found = false
+    for_each_function(mod, "") $(fn) {
+        found ||= starts_with(string(fn.name), "builtin`to_array_temp`")
+    }
+    return found
+}
+
+// refuses the tree a relocation or an in-scope pod rewrite leaves,
+// so the infer loop's re-infer after that rewrite fails and the
+// loop's internal error must be kept
+[dirty_infer_macro]
+class ReinferRefuses : AstPassMacro {
+    def override apply(prog : ProgramPtr; mod : Module?) : bool {
+        let this_mod = prog.getThisModule
+        let reloc = find_unique_function(this_mod, "relocate_reinfer_refuses", true)
+        if (reloc != null && relocated(reloc)) {
+            macro_error(prog, LineInfo(), "relocate_reinfer_refuses: the relocated tree is refused")
+        }
+        let pod = find_unique_function(this_mod, "pod_reinfer_refuses", true)
+        if (pod != null && has_to_array_temp(this_mod)) {
+            macro_error(prog, LineInfo(), "pod_reinfer_refuses: the in-scope pod tree is refused")
+        }
+        return false
     }
 }
