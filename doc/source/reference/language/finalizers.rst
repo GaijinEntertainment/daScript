@@ -206,10 +206,14 @@ This expands to:
         if ( __this is f ) {
             _::finalize(__this.f)
         } elif ( __this is ai ) {
-            __::builtin`finalize(__this.ai)
+            _::finalize(__this.ai)
         }
         memzero(__this)
     }
+
+A member of a structure, tuple or variant is finalized through ``_::finalize``, so a module that
+defines its own ``finalize`` for the member's type has it called. An ``array`` or ``table``
+member reaches ``builtin`finalize`` only when the deleting module defines no such overload.
 
 Lambdas and generators have their capture structure finalized.
 Lambdas can have custom finalizers defined as well (see :ref:`Lambdas <lambdas_finalizer>`).
