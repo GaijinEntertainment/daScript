@@ -1267,39 +1267,69 @@ def private device_pin_and_claim_loss(t : T?; tr : Model) {   // nolint:LINT012,
     }
 }
 
+let private ARENA_COPY_RUN = 4096ul   //! the bytes a device copy dispatch moves under the copy-run probe: a slice in thousands of runs
+
 //! With one region asked and held, a second region asked grows the arena under the held one - and a recurrent model's state
-//! pool with it: the fresh session takes the room added, and the session that held its region across the grow lands, after
-//! its tail, the logits of one session over the opening and the tail, bit for bit.
-def private device_arena_grows(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+//! pool with it - its device copy in runs of `run` bytes (0 = the default run): the fresh session takes the room added, and the
+//! session that held its region across the grow lands, after its tail, the logits of one session over the opening and the
+//! tail, bit for bit. Returns those logits
+def private arena_grow_leg(t : T?; tr : Model; opening, tail : array<int64>; run : uint64;
+                           tag : string) : array<float> {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    var got : array<float>
     static_if (typeinfo builtin_module_exists(das_metal)) {
         metal_decode_shutdown()   // every region of the cells before goes with the arena: the next one is cut for the one asked
         metal_prefill_shutdown()
-        var opening <- encode(tr, "The lamp in the hall is on and the door to the garden is shut, and the cat", true, false)
-        var tail <- encode(tr, " sleeps on the warm step by the kitchen", false, false)
-        with_kv_regions(1l) {
-            with_dasllama_jobque() {
-                var whole <- device_prefilled(t, tr, opening)
-                eval_(tr, whole, tail)
-                var want := whole.logits
-                delete whole
-                let grows0 = metal_kv_arena_grows_()
-                let pool0 = metal_dn_pool_grows_()
-                var held <- device_prefilled(t, tr, opening)
-                t |> success(metal_kv_arena_grows_() == grows0 && metal_dn_pool_grows_() == pool0, "a session the arena was cut for grows nothing (the control)")
-                gpu_kv_regions_ask(2l)
-                var fresh <- device_prefilled(t, tr, opening)
-                t |> equal(metal_kv_arena_grows_() - grows0, 1l, "a region asked while the one cut is held grows the arena once")
-                t |> equal(metal_dn_pool_grows_() - pool0, recurrent_layer_count(tr.config) > 0l ? 1l : 0l, "... and a recurrent model's state pool with it, a model with no recurrent layer's none")
-                t |> success(metal_kv_holds_(held.uid) && metal_kv_holds_(fresh.uid), "the holder keeps its region and the fresh session takes the room added")
-                eval_(tr, held, tail)
-                t |> equal(logits_maxdiff(held.logits, want), 0.0, "the session that held its region across the grow lands the logits of one session over the opening and the tail")
-                delete want
-                delete fresh
-                delete held
+        let prior_run = get_metal_device_copy_run_probe_()
+        with_put_back($ { set_metal_device_copy_run_probe_(prior_run) }) {
+            set_metal_device_copy_run_probe_(run)
+            with_kv_regions(1l) {
+                with_dasllama_jobque() {
+                    var whole <- device_prefilled(t, tr, opening)
+                    eval_(tr, whole, tail)
+                    var want := whole.logits
+                    delete whole
+                    let grows0 = metal_kv_arena_grows_()
+                    let pool0 = metal_dn_pool_grows_()
+                    var held <- device_prefilled(t, tr, opening)
+                    t |> success(metal_kv_arena_grows_() == grows0 && metal_dn_pool_grows_() == pool0, "{tag}a session the arena was cut for grows nothing (the control)")
+                    gpu_kv_regions_ask(2l)
+                    var fresh <- device_prefilled(t, tr, opening)
+                    t |> equal(metal_kv_arena_grows_() - grows0, 1l, "{tag}a region asked while the one cut is held grows the arena once")
+                    t |> equal(metal_dn_pool_grows_() - pool0, recurrent_layer_count(tr.config) > 0l ? 1l : 0l, "{tag}... and a recurrent model's state pool with it, a model with no recurrent layer's none")
+                    t |> success(metal_kv_holds_(held.uid) && metal_kv_holds_(fresh.uid), "{tag}the holder keeps its region and the fresh session takes the room added")
+                    eval_(tr, held, tail)
+                    t |> equal(logits_maxdiff(held.logits, want), 0.0, "{tag}the session that held its region across the grow lands the logits of one session over the opening and the tail")
+                    got := held.logits
+                    delete want
+                    delete fresh
+                    delete held
+                }
             }
         }
-        delete opening
-        delete tail
+    }
+    return <- got
+}
+
+//! the grow under the default copy run, then under `ARENA_COPY_RUN`: the held rows past the first run read back by the tail
+//! land the default grow's logits bit for bit
+def private device_arena_grows(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var inscope opening <- encode(tr, "The lamp in the hall is on and the door to the garden is shut, and the cat", true, false)
+        var inscope tail <- encode(tr, " sleeps on the warm step by the kitchen", false, false)
+        var inscope plain <- arena_grow_leg(t, tr, opening, tail, 0ul, "")
+        var inscope cut <- arena_grow_leg(t, tr, opening, tail, ARENA_COPY_RUN, "copy runs of {ARENA_COPY_RUN} bytes: ")
+        let held_bytes = long_length(opening) * kv_row_bytes(KVDtype.f16, kv_row_total(tr)) * 2l   //! the held rows' K and V, every layer
+        let diff = logits_maxdiff(cut, plain)
+        var pick_cut, pick_plain = 0l
+        with_dasllama_jobque() {
+            pick_cut = argmax_of(cut)
+            pick_plain = argmax_of(plain)
+        }
+        to_log(LOG_INFO, ("arena grow in copy runs of {ARENA_COPY_RUN} bytes: the held rows alone {held_bytes} bytes, " +
+            "{int64(uint64(held_bytes) / ARENA_COPY_RUN)} runs at the least; logits max difference to the default run's grow " +
+            "{diff}; next token '{eyeball_text(tr, [pick_cut])}' vs '{eyeball_text(tr, [pick_plain])}'\n"))
+        t |> success(uint64(held_bytes) > ARENA_COPY_RUN, "the held rows span more than one copy run ({held_bytes} bytes)")
+        t |> equal(diff, 0.0, "the grow's copy in runs carries every run to its own offset: the holder's logits are the default run's bit for bit")
     }
 }
 
@@ -1367,7 +1397,7 @@ def private device_mode_next_turn(t : T?; tr : Model) {   // nolint:LINT012,LINT
     }
 }
 
-//! More conversations than regions (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena`): with one region asked, a second
+//! More conversations than regions (`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena`): with one region asked, a second
 //! conversation takes the first one's region - the device copies its rows down into the pool's pages first - and the first
 //! conversation's next turn comes back up out of the pool, its opening cached. Each turn emits what a scheduler with the
 //! mode off emits, where nothing is cached and no row moves (the control).

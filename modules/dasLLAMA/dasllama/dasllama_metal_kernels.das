@@ -47,9 +47,21 @@ require dasllama/dasllama_metal_lens
 // `scores`/`red` are the caller's @workgroup slabs; `red` is written by both softmax halves, so
 // the caller must barrier between them.
 
+//! row `row`'s element `e` in a plane of `width` elements a row, taken in 64 bits: the one address a kernel reaches a K/V
+//! row, a codec block or an indexer key by
+def kv_at(row, width, e : uint) : uint64 => uint64(row) * uint64(width) + uint64(e)
+
+//! ... `row` a 64-bit count
+def kv_at(row : uint64; width, e : uint) : uint64 => row * uint64(width) + uint64(e)
+
+//! the score slab's element at head `h`, query row `row`, key column `col` - [heads x `qrows` x `np32`] - taken in 64 bits
+def attn_slab_at(qrows, np32, h, row, col : uint) : uint64 => kv_at(h, qrows, row) * uint64(np32) + uint64(col)
+
+let AV_VIEW_ELEMS = 0x2000000u   //! the elements one tensor view of the V plane spans at the most (`MetalAttnAVDevT`): 2^25, inside what a window has run
+
 // f16/f32 codecs — one generic, instantiated per KV element type.
 def private sq_fill_scores(kc : array<auto(KT)>; q : array<float>; var scores : auto(SS);   // nolint:STYLE037 — MSL stage body; the epl register-hoist ladder is the point
-                           kbase, row0, n, kv_dim, khoff, qoff, hs : uint; scale, softcap : float) {
+                           kbase : uint64; row0, n, kv_dim, khoff, qoff, hs : uint; scale, softcap : float) {
     // simdgroup sg dots q[head] against K row j so every K load coalesces; the lane's q elements
     // are loop-invariant and hoist to registers (device loads can't — buffers may alias)
     let sg = gl_SubgroupID
@@ -74,40 +86,40 @@ def private sq_fill_scores(kc : array<auto(KT)>; q : array<float>; var scores : 
     let q15 = epl > 15u ? q[qb + 15u] : 0.0
     var j = sg
     while (j < n) {
-        let kb = kbase + (row0 + j) * kv_dim + khoff + sl * epl
+        let kb = kbase + kv_at(row0 + j, kv_dim, khoff + sl * epl)
         var s = q0 * float(kc[kb])
         if (epl > 1u) {
-            s += q1 * float(kc[kb + 1u])
+            s += q1 * float(kc[kb + 1ul])
         }
         if (epl > 2u) {
-            s += q2 * float(kc[kb + 2u])
+            s += q2 * float(kc[kb + 2ul])
         }
         if (epl > 3u) {
-            s += q3 * float(kc[kb + 3u])
+            s += q3 * float(kc[kb + 3ul])
         }
         if (epl > 4u) {
-            s += q4 * float(kc[kb + 4u])
+            s += q4 * float(kc[kb + 4ul])
         }
         if (epl > 5u) {
-            s += q5 * float(kc[kb + 5u])
+            s += q5 * float(kc[kb + 5ul])
         }
         if (epl > 6u) {
-            s += q6 * float(kc[kb + 6u])
+            s += q6 * float(kc[kb + 6ul])
         }
         if (epl > 7u) {
-            s += q7 * float(kc[kb + 7u])
+            s += q7 * float(kc[kb + 7ul])
         }
         if (epl > 8u) {
-            s += q8 * float(kc[kb + 8u])
-            s += q9 * float(kc[kb + 9u])
-            s += q10 * float(kc[kb + 10u])
-            s += q11 * float(kc[kb + 11u])
+            s += q8 * float(kc[kb + 8ul])
+            s += q9 * float(kc[kb + 9ul])
+            s += q10 * float(kc[kb + 10ul])
+            s += q11 * float(kc[kb + 11ul])
         }
         if (epl > 12u) {
-            s += q12 * float(kc[kb + 12u])
-            s += q13 * float(kc[kb + 13u])
-            s += q14 * float(kc[kb + 14u])
-            s += q15 * float(kc[kb + 15u])
+            s += q12 * float(kc[kb + 12ul])
+            s += q13 * float(kc[kb + 13ul])
+            s += q14 * float(kc[kb + 14ul])
+            s += q15 * float(kc[kb + 15ul])
         }
         s = simd_sum(s)
         if (sl == 0u) {
@@ -120,7 +132,7 @@ def private sq_fill_scores(kc : array<auto(KT)>; q : array<float>; var scores : 
 // q8_0 codec — 34B blocks read through the dual view (half scale + byte quants); the lane's epl
 // elements sit in ONE block, so the scale is loaded once per row and rides the simd sum.
 def private sq_fill_scores_q8(ksh : array<float16>; kqb : array<int8>; q : array<float>; var scores : auto(SS);   // nolint:STYLE037 — MSL stage body; the epl register-hoist ladder is the point
-                              kb0h, kb0b, row0, n, nblk, khblk, qoff, hs : uint; scale, softcap : float) {
+                              kb0h, kb0b : uint64; row0, n, nblk, khblk, qoff, hs : uint; scale, softcap : float) {
     let sg = gl_SubgroupID
     let sl = gl_SubgroupInvocationID
     let epl = hs / 32u
@@ -145,42 +157,42 @@ def private sq_fill_scores_q8(ksh : array<float16>; kqb : array<int8>; q : array
     let ib = (sl * epl) % 32u               // lane's quant offset within the block
     var j = sg
     while (j < n) {
-        let blk = (row0 + j) * nblk + khblk + hb
-        let d = float(ksh[kb0h + blk * 17u])
-        let kb = kb0b + blk * 34u + 2u + ib
+        let blk = kv_at(row0 + j, nblk, khblk + hb)
+        let d = float(ksh[kb0h + blk * 17ul])
+        let kb = kb0b + blk * 34ul + uint64(2u + ib)
         var s = q0 * float(kqb[kb])
         if (epl > 1u) {
-            s += q1 * float(kqb[kb + 1u])
+            s += q1 * float(kqb[kb + 1ul])
         }
         if (epl > 2u) {
-            s += q2 * float(kqb[kb + 2u])
+            s += q2 * float(kqb[kb + 2ul])
         }
         if (epl > 3u) {
-            s += q3 * float(kqb[kb + 3u])
+            s += q3 * float(kqb[kb + 3ul])
         }
         if (epl > 4u) {
-            s += q4 * float(kqb[kb + 4u])
+            s += q4 * float(kqb[kb + 4ul])
         }
         if (epl > 5u) {
-            s += q5 * float(kqb[kb + 5u])
+            s += q5 * float(kqb[kb + 5ul])
         }
         if (epl > 6u) {
-            s += q6 * float(kqb[kb + 6u])
+            s += q6 * float(kqb[kb + 6ul])
         }
         if (epl > 7u) {
-            s += q7 * float(kqb[kb + 7u])
+            s += q7 * float(kqb[kb + 7ul])
         }
         if (epl > 8u) {
-            s += q8 * float(kqb[kb + 8u])
-            s += q9 * float(kqb[kb + 9u])
-            s += q10 * float(kqb[kb + 10u])
-            s += q11 * float(kqb[kb + 11u])
+            s += q8 * float(kqb[kb + 8ul])
+            s += q9 * float(kqb[kb + 9ul])
+            s += q10 * float(kqb[kb + 10ul])
+            s += q11 * float(kqb[kb + 11ul])
         }
         if (epl > 12u) {
-            s += q12 * float(kqb[kb + 12u])
-            s += q13 * float(kqb[kb + 13u])
-            s += q14 * float(kqb[kb + 14u])
-            s += q15 * float(kqb[kb + 15u])
+            s += q12 * float(kqb[kb + 12ul])
+            s += q13 * float(kqb[kb + 13ul])
+            s += q14 * float(kqb[kb + 14ul])
+            s += q15 * float(kqb[kb + 15ul])
         }
         s = simd_sum(s * d)
         if (sl == 0u) {
@@ -193,7 +205,7 @@ def private sq_fill_scores_q8(ksh : array<float16>; kqb : array<int8>; q : array
 // tq4 codec — 18B rotated 4-bit blocks; q arrives already rotated, so this runs in the rotated
 // basis and yo needs one fwht-unsign pass downstream. epl == 1 reads a single nibble by parity.
 def private sq_fill_scores_tq4(ksh : array<float16>; kqb : array<uint8>; q : array<float>; var scores : auto(SS);   // nolint:STYLE037 — MSL stage body; the epl register-hoist ladder is the point
-                               kb0h, kb0b, row0, n, nblk, khblk, qoff, hs : uint; scale, softcap : float) {
+                               kb0h, kb0b : uint64; row0, n, nblk, khblk, qoff, hs : uint; scale, softcap : float) {
     let sg = gl_SubgroupID
     let sl = gl_SubgroupInvocationID
     let epl = hs / 32u
@@ -218,9 +230,9 @@ def private sq_fill_scores_tq4(ksh : array<float16>; kqb : array<uint8>; q : arr
     let inb = (sl * epl) % 32u          // this lane's element offset inside its block
     var j = sg
     while (j < n) {
-        let blk = (row0 + j) * nblk + khblk + hb
-        let d = float(ksh[kb0h + blk * 9u])
-        let kb = kb0b + blk * 18u + 2u + inb / 2u
+        let blk = kv_at(row0 + j, nblk, khblk + hb)
+        let d = float(ksh[kb0h + blk * 9ul])
+        let kb = kb0b + blk * 18ul + uint64(2u + inb / 2u)
         let by0 = uint(kqb[kb])
         var s = 0.0
         if (epl == 1u) {
@@ -230,31 +242,31 @@ def private sq_fill_scores_tq4(ksh : array<float16>; kqb : array<uint8>; q : arr
             s = q0 * float(int(by0 & 15u) - 8)
             s += q1 * float(int(by0 >> 4u) - 8)
             if (epl > 2u) {
-                let by1 = uint(kqb[kb + 1u])
+                let by1 = uint(kqb[kb + 1ul])
                 s += q2 * float(int(by1 & 15u) - 8)
                 s += q3 * float(int(by1 >> 4u) - 8)
             }
             if (epl > 4u) {
-                let by2 = uint(kqb[kb + 2u])
+                let by2 = uint(kqb[kb + 2ul])
                 s += q4 * float(int(by2 & 15u) - 8)
                 s += q5 * float(int(by2 >> 4u) - 8)
             }
             if (epl > 6u) {
-                let by3 = uint(kqb[kb + 3u])
+                let by3 = uint(kqb[kb + 3ul])
                 s += q6 * float(int(by3 & 15u) - 8)
                 s += q7 * float(int(by3 >> 4u) - 8)
             }
             if (epl > 8u) {
-                let by4 = uint(kqb[kb + 4u])
-                let by5 = uint(kqb[kb + 5u])
+                let by4 = uint(kqb[kb + 4ul])
+                let by5 = uint(kqb[kb + 5ul])
                 s += q8 * float(int(by4 & 15u) - 8)
                 s += q9 * float(int(by4 >> 4u) - 8)
                 s += q10 * float(int(by5 & 15u) - 8)
                 s += q11 * float(int(by5 >> 4u) - 8)
             }
             if (epl > 12u) {
-                let by6 = uint(kqb[kb + 6u])
-                let by7 = uint(kqb[kb + 7u])
+                let by6 = uint(kqb[kb + 6ul])
+                let by7 = uint(kqb[kb + 7ul])
                 s += q12 * float(int(by6 & 15u) - 8)
                 s += q13 * float(int(by6 >> 4u) - 8)
                 s += q14 * float(int(by7 & 15u) - 8)
@@ -375,21 +387,21 @@ def private sq_exp_sum(var scores : auto(SS); var red : float[16]; mm : float; n
 
 // Lane `lid` owns one V column; 4 rows in flight so device-load latency overlaps. Returns the
 // unnormalized column sum — the caller divides (single/batched) or banks it as a partial (split-K).
-def private sq_vacc(vc : array<auto(VT)>; scores : auto(SS); vbase, row0, n, kv_dim, khoff, lid : uint) : float {
+def private sq_vacc(vc : array<auto(VT)>; scores : auto(SS); vbase : uint64; row0, n, kv_dim, khoff, lid : uint) : float {
     var acc0 = 0.0
     var acc1 = 0.0
     var acc2 = 0.0
     var acc3 = 0.0
     var j = 0u
     while (j + 4u <= n) {
-        acc0 += scores[j] * float(vc[vbase + (row0 + j) * kv_dim + khoff + lid])
-        acc1 += scores[j + 1u] * float(vc[vbase + (row0 + j + 1u) * kv_dim + khoff + lid])
-        acc2 += scores[j + 2u] * float(vc[vbase + (row0 + j + 2u) * kv_dim + khoff + lid])
-        acc3 += scores[j + 3u] * float(vc[vbase + (row0 + j + 3u) * kv_dim + khoff + lid])
+        acc0 += scores[j] * float(vc[vbase + kv_at(row0 + j, kv_dim, khoff + lid)])
+        acc1 += scores[j + 1u] * float(vc[vbase + kv_at(row0 + j + 1u, kv_dim, khoff + lid)])
+        acc2 += scores[j + 2u] * float(vc[vbase + kv_at(row0 + j + 2u, kv_dim, khoff + lid)])
+        acc3 += scores[j + 3u] * float(vc[vbase + kv_at(row0 + j + 3u, kv_dim, khoff + lid)])
         j += 4u
     }
     while (j < n) {
-        acc0 += scores[j] * float(vc[vbase + (row0 + j) * kv_dim + khoff + lid])
+        acc0 += scores[j] * float(vc[vbase + kv_at(row0 + j, kv_dim, khoff + lid)])
         j++
     }
     return acc0 + acc1 + acc2 + acc3
@@ -397,7 +409,7 @@ def private sq_vacc(vc : array<auto(VT)>; scores : auto(SS); vbase, row0, n, kv_
 
 // q8_0 twin — dequant rides the weighted sum.
 def private sq_vacc_q8(vsh : array<float16>; vqb : array<int8>; scores : auto(SS);
-                       vb0h, vb0b, row0, n, nblk, khblk, lid : uint) : float {
+                       vb0h, vb0b : uint64; row0, n, nblk, khblk, lid : uint) : float {
     let vblk0 = khblk + lid / 32u
     let vin = lid % 32u
     var acc0 = 0.0
@@ -406,19 +418,19 @@ def private sq_vacc_q8(vsh : array<float16>; vqb : array<int8>; scores : auto(SS
     var acc3 = 0.0
     var j = 0u
     while (j + 4u <= n) {
-        let b0 = (row0 + j) * nblk + vblk0
-        let b1 = (row0 + j + 1u) * nblk + vblk0
-        let b2 = (row0 + j + 2u) * nblk + vblk0
-        let b3 = (row0 + j + 3u) * nblk + vblk0
-        acc0 += scores[j] * float(vqb[vb0b + b0 * 34u + 2u + vin]) * float(vsh[vb0h + b0 * 17u])
-        acc1 += scores[j + 1u] * float(vqb[vb0b + b1 * 34u + 2u + vin]) * float(vsh[vb0h + b1 * 17u])
-        acc2 += scores[j + 2u] * float(vqb[vb0b + b2 * 34u + 2u + vin]) * float(vsh[vb0h + b2 * 17u])
-        acc3 += scores[j + 3u] * float(vqb[vb0b + b3 * 34u + 2u + vin]) * float(vsh[vb0h + b3 * 17u])
+        let b0 = kv_at(row0 + j, nblk, vblk0)
+        let b1 = kv_at(row0 + j + 1u, nblk, vblk0)
+        let b2 = kv_at(row0 + j + 2u, nblk, vblk0)
+        let b3 = kv_at(row0 + j + 3u, nblk, vblk0)
+        acc0 += scores[j] * float(vqb[vb0b + b0 * 34ul + uint64(2u + vin)]) * float(vsh[vb0h + b0 * 17ul])
+        acc1 += scores[j + 1u] * float(vqb[vb0b + b1 * 34ul + uint64(2u + vin)]) * float(vsh[vb0h + b1 * 17ul])
+        acc2 += scores[j + 2u] * float(vqb[vb0b + b2 * 34ul + uint64(2u + vin)]) * float(vsh[vb0h + b2 * 17ul])
+        acc3 += scores[j + 3u] * float(vqb[vb0b + b3 * 34ul + uint64(2u + vin)]) * float(vsh[vb0h + b3 * 17ul])
         j += 4u
     }
     while (j < n) {
-        let b0 = (row0 + j) * nblk + vblk0
-        acc0 += scores[j] * float(vqb[vb0b + b0 * 34u + 2u + vin]) * float(vsh[vb0h + b0 * 17u])
+        let b0 = kv_at(row0 + j, nblk, vblk0)
+        acc0 += scores[j] * float(vqb[vb0b + b0 * 34ul + uint64(2u + vin)]) * float(vsh[vb0h + b0 * 17ul])
         j++
     }
     return acc0 + acc1 + acc2 + acc3
@@ -427,31 +439,31 @@ def private sq_vacc_q8(vsh : array<float16>; vqb : array<int8>; scores : auto(SS
 // tq4 twin — nibble parity picks the half-byte; one row in flight (the nibble unpack already
 // serializes the dependent loads, so the 4-way form measured no better).
 def private sq_vacc_tq4(vsh : array<float16>; vqb : array<uint8>; scores : auto(SS);
-                        vb0h, vb0b, row0, n, nblk, khblk, lid : uint) : float {
+                        vb0h, vb0b : uint64; row0, n, nblk, khblk, lid : uint) : float {
     let vblk0 = khblk + lid / 32u
     let vbyte = (lid % 32u) / 2u
     let hi = (lid & 1u) == 1u
     var acc0 = 0.0
     var j = 0u
     while (j < n) {
-        let blk = (row0 + j) * nblk + vblk0
-        let by = uint(vqb[vb0b + blk * 18u + 2u + vbyte])
+        let blk = kv_at(row0 + j, nblk, vblk0)
+        let by = uint(vqb[vb0b + blk * 18ul + uint64(2u + vbyte)])
         let nib = hi ? (by >> 4u) : (by & 15u)
-        acc0 += scores[j] * float(int(nib) - 8) * float(vsh[vb0h + blk * 9u])
+        acc0 += scores[j] * float(int(nib) - 8) * float(vsh[vb0h + blk * 9ul])
         j++
     }
     return acc0
 }
 
 //! the byte offset of the nvfp4 group holding 32-element unit `blk` of a slab bound at byte `b0b`: a group is two units
-def private nv4_group_at(b0b, blk : uint) : uint => b0b + (blk >> 1u) * KV_NVFP4_GROUP_BYTES
+def private nv4_group_at(b0b, blk : uint64) : uint64 => b0b + (blk >> 1ul) * uint64(KV_NVFP4_GROUP_BYTES)
 
 //! a pair of e2m1 nibbles of one byte against the two query elements they score, in the doubled codebook
 def private nv4_pair_dot(by : uint; q0, q1 : float) : float => q0 * nvfp4kv_quant2(by & 15u) + q1 * nvfp4kv_quant2(by >> 4u)
 
 [unused_argument(ksh, kb0h), arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
 def private sq_fill_scores_nv4(ksh : array<float16>; kqb : array<uint8>; q : array<float>; var scores : auto(SS);
-                               kb0h, kb0b, row0, n, nblk, khblk, qoff, hs : uint; scale, softcap : float) {
+                               kb0h, kb0b : uint64; row0, n, nblk, khblk, qoff, hs : uint; scale, softcap : float) {
     let sg = gl_SubgroupID
     let sl = gl_SubgroupInvocationID
     let epl = hs / 32u
@@ -476,25 +488,25 @@ def private sq_fill_scores_nv4(ksh : array<float16>; kqb : array<uint8>; q : arr
     let ge0 = (sl * epl) % 32u
     var j = sg
     while (j < n) {
-        let blk = (row0 + j) * nblk + khblk + hb
+        let blk = kv_at(row0 + j, nblk, khblk + hb)
         let gb = nv4_group_at(kb0b, blk)
-        let ge = (blk & 1u) * 32u + ge0
-        let kb = gb + ge / 2u
+        let ge = uint(blk & 1ul) * 32u + ge0
+        let kb = gb + uint64(ge / 2u)
         var s = nv4_pair_dot(uint(kqb[kb]), q0, q1)
         if (epl > 2u) {
-            s += nv4_pair_dot(uint(kqb[kb + 1u]), q2, q3)
+            s += nv4_pair_dot(uint(kqb[kb + 1ul]), q2, q3)
         }
         if (epl > 4u) {
-            s += nv4_pair_dot(uint(kqb[kb + 2u]), q4, q5)
-            s += nv4_pair_dot(uint(kqb[kb + 3u]), q6, q7)
+            s += nv4_pair_dot(uint(kqb[kb + 2ul]), q4, q5)
+            s += nv4_pair_dot(uint(kqb[kb + 3ul]), q6, q7)
         }
         if (epl > 8u) {
-            s += nv4_pair_dot(uint(kqb[kb + 4u]), q8, q9)
-            s += nv4_pair_dot(uint(kqb[kb + 5u]), q10, q11)
-            s += nv4_pair_dot(uint(kqb[kb + 6u]), q12, q13)
-            s += nv4_pair_dot(uint(kqb[kb + 7u]), q14, q15)
+            s += nv4_pair_dot(uint(kqb[kb + 4ul]), q8, q9)
+            s += nv4_pair_dot(uint(kqb[kb + 5ul]), q10, q11)
+            s += nv4_pair_dot(uint(kqb[kb + 6ul]), q12, q13)
+            s += nv4_pair_dot(uint(kqb[kb + 7ul]), q14, q15)
         }
-        s = simd_sum(s * nvfp4kv_scale_half(uint(kqb[gb + 32u + ge / 16u])))
+        s = simd_sum(s * nvfp4kv_scale_half(uint(kqb[gb + uint64(32u + ge / 16u)])))
         if (sl == 0u) {
             scores[j] = sq_score_entry(s, scale, softcap)
         }
@@ -504,12 +516,12 @@ def private sq_fill_scores_nv4(ksh : array<float16>; kqb : array<uint8>; q : arr
 
 [unused_argument(vsh, vb0h), arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
 def private sq_vacc_nv4(vsh : array<float16>; vqb : array<uint8>; scores : auto(SS);
-                        vb0h, vb0b, row0, n, nblk, khblk, lid : uint) : float {
+                        vb0h, vb0b : uint64; row0, n, nblk, khblk, lid : uint) : float {
     let e0 = (khblk + lid / 32u) * 32u + lid % 32u
     var acc0 = 0.0
     var j = 0u
     while (j < n) {
-        acc0 += scores[j] * kv_load_nv4_elem(vqb, vb0b, (row0 + j) * nblk * 32u + e0)
+        acc0 += scores[j] * kv_load_nv4_elem(vqb, vb0b, kv_at(row0 + j, nblk * 32u, e0))
         j++
     }
     return acc0
@@ -573,7 +585,7 @@ struct SqAttnBArgs {
     hass : uint
     qhs : uint
     gated : uint
-    layr : uint     //! the rings' rows ahead of the layer in a stream's slice (elements, or bytes under a block codec): its base is `lay * cap + layr`
+    layr : uint64     //! the rings' rows ahead of the layer in a stream's slice (elements, or bytes under a block codec): its base is `lay * cap + layr`
 }
 
 struct SqAttnPartBArgs {
@@ -589,7 +601,7 @@ struct SqAttnPartBArgs {
     window : uint
     qhs : uint
     gated : uint
-    layr : uint     //! the rings' rows ahead of the layer in a stream's slice (elements, or bytes under a block codec): its base is `lay * cap + layr`
+    layr : uint64     //! the rings' rows ahead of the layer in a stream's slice (elements, or bytes under a block codec): its base is `lay * cap + layr`
     ring : uint     //! a sliding layer's ring rows: a key's row is its `kv_ring_row` slot; 0 = a row a position
 }
 
@@ -608,7 +620,7 @@ struct SqAttnDArgs {
     softcap : float //! the attention-logit soft cap, 0 where the model has none
     qhs : uint
     gated : uint
-    layr : uint     //! the rings' rows ahead of the layer in a stream's slice (elements, or bytes under a block codec): its base is `lay * cap + layr`
+    layr : uint64     //! the rings' rows ahead of the layer in a stream's slice (elements, or bytes under a block codec): its base is `lay * cap + layr`
     ring : uint     //! a sliding layer's ring rows: a key's row is its `kv_ring_row` slot; 0 = a row a position
 }
 
@@ -674,9 +686,9 @@ class template MetalSqAttnKvT {
         let khoff = (h / kv_mul) * hs
         let qhs = sq_qhs(ka.qhs, hs)
         let qoff = bb * (nheads * qhs) + h * qhs
-        sq_fill_scores(kc, q, scores, 0u, 0u, cnt, kv_dim, khoff, qoff, hs, scale, softcap)
+        sq_fill_scores(kc, q, scores, 0ul, 0u, cnt, kv_dim, khoff, qoff, hs, scale, softcap)
         let tot = sq_softmax_sink(scores, red, cnt, lid, nt, hass, hass != 0u ? sink[h] : 0.0)
-        let o = sq_vacc(vc, scores, 0u, 0u, cnt, kv_dim, khoff, lid) / tot
+        let o = sq_vacc(vc, scores, 0ul, 0u, cnt, kv_dim, khoff, lid) / tot
         yo[bb * (nheads * hs) + h * hs + lid] = sq_gated(o, q, qoff + lid, hs, ka.gated)
     }
 }
@@ -728,9 +740,9 @@ class template MetalSqAttnQuantT {
         let khblk = (h / kv_mul) * (hs / 32u)   // kv head offset in BLOCKS
         let qhs = sq_qhs(ka.qhs, hs)
         let qoff = bb * (nheads * qhs) + h * qhs
-        sq_fill_scores_q(ksh, kqb, q, scores, 0u, 0u, 0u, cnt, nblk, khblk, qoff, hs, scale, softcap)
+        sq_fill_scores_q(ksh, kqb, q, scores, 0ul, 0ul, 0u, cnt, nblk, khblk, qoff, hs, scale, softcap)
         let tot = sq_softmax_sink(scores, red, cnt, lid, nt, hass, hass != 0u ? sink[h] : 0.0)
-        let o = sq_vacc_q(vsh, vqb, scores, 0u, 0u, 0u, cnt, nblk, khblk, lid) / tot
+        let o = sq_vacc_q(vsh, vqb, scores, 0ul, 0ul, 0u, cnt, nblk, khblk, lid) / tot
         yo[bb * (nheads * hs) + h * hs + lid] = sq_gated(o, q, qoff + lid, hs, ka.gated)
     }
 }
@@ -804,14 +816,14 @@ class template MetalSqAttnPartKvT {
         if (c1 <= wstart) {
             return
         }
-        sq_fill_scores(kc, q, scores, 0u, kv_ring_row(c0, ka.ring), nrows, kv_dim, khoff, qoff, hs, scale, softcap)
+        sq_fill_scores(kc, q, scores, 0ul, kv_ring_row(c0, ka.ring), nrows, kv_dim, khoff, qoff, hs, scale, softcap)
         barrier()
         sq_mask_window(scores, c0, nrows, wstart, lid, nt)
         let mm = sq_score_max(scores, red, nrows, lid, nt)
         barrier()                           // red[] is reused for the sum below
         let tot = sq_exp_sum(scores, red, mm, nrows, lid, nt)
         let pbase = ((bb * nheads + h) * nchunks + ci) * (hs + 2u)
-        part[pbase + lid] = sq_gated(sq_vacc(vc, scores, 0u, kv_ring_row(c0, ka.ring), nrows, kv_dim, khoff, lid), q, qoff + lid, hs, ka.gated)   //! the gate is linear, so a chunk's partial takes it
+        part[pbase + lid] = sq_gated(sq_vacc(vc, scores, 0ul, kv_ring_row(c0, ka.ring), nrows, kv_dim, khoff, lid), q, qoff + lid, hs, ka.gated)   //! the gate is linear, so a chunk's partial takes it
         if (lid == 0u) {
             part[pbase + hs] = mm
             part[pbase + hs + 1u] = tot
@@ -875,14 +887,14 @@ class template MetalSqAttnPartQuantT {
         if (c1 <= wstart) {
             return
         }
-        sq_fill_scores_q(ksh, kqb, q, scores, 0u, 0u, kv_ring_row(c0, ka.ring), nrows, nblk, khblk, qoff, hs, scale, softcap)
+        sq_fill_scores_q(ksh, kqb, q, scores, 0ul, 0ul, kv_ring_row(c0, ka.ring), nrows, nblk, khblk, qoff, hs, scale, softcap)
         barrier()
         sq_mask_window(scores, c0, nrows, wstart, lid, nt)
         let mm = sq_score_max(scores, red, nrows, lid, nt)
         barrier()                           // red[] is reused for the sum below
         let tot = sq_exp_sum(scores, red, mm, nrows, lid, nt)
         let pbase = ((bb * nheads + h) * nchunks + ci) * (hs + 2u)
-        part[pbase + lid] = sq_gated(sq_vacc_q(vsh, vqb, scores, 0u, 0u, kv_ring_row(c0, ka.ring), nrows, nblk, khblk, lid), q, qoff + lid, hs, ka.gated)
+        part[pbase + lid] = sq_gated(sq_vacc_q(vsh, vqb, scores, 0ul, 0ul, kv_ring_row(c0, ka.ring), nrows, nblk, khblk, lid), q, qoff + lid, hs, ka.gated)
         if (lid == 0u) {
             part[pbase + hs] = mm
             part[pbase + hs + 1u] = tot
@@ -913,6 +925,25 @@ class MetalSqAttnPartNv4 : MetalSqAttnPartQuantT {
     override sq_vacc_q = @@sq_vacc_nv4
 }
 
+let ROUTE_WORDS = uint(ROUTE_ROW_WORDS)   //! a route row's 64-bit words (`route_row_put`): its K and V planes' starts in route steps, its slice's rows, its key count
+
+//! route row `r`'s K plane start, a count of the steps a kernel moves its plane by (`arena_step`)
+def rt_k(rt : array<uint64>; r : uint) : uint64 => rt[r * ROUTE_WORDS]
+
+//! ... its V plane start (the pooled-key plane's on an indexer route)
+def rt_v(rt : array<uint64>; r : uint) : uint64 => rt[r * ROUTE_WORDS + 1u]
+
+//! ... the rows of its stream's slice
+def rt_cap(rt : array<uint64>; r : uint) : uint => uint(rt[r * ROUTE_WORDS + 2u])
+
+//! ... its key count: the row's position + 1
+def rt_cnt(rt : array<uint64>; r : uint) : uint => uint(rt[r * ROUTE_WORDS + 3u])
+
+//! the offset, inside route row `r`'s slice, of the row a store writes - the one at the row's depth less one - in a plane of
+//! `units` a row: the layer's base (`sq_route_base` over the prefix `lay` and the rings' `layr`) and the rows ahead of it
+def rt_store_at(rt : array<uint64>; r, lay : uint; layr : uint64; ring, units : uint) : uint64
+    => sq_route_base(lay, layr, rt_cap(rt, r)) + kv_at(kv_ring_row(rt_cnt(rt, r) - 1u, ring), units, 0u)
+
 // Cross-chunk combine: one threadgroup per (stream, head), hs threads — rescale each chunk's
 // unnormalized partial to the global max, sum, normalize. Dtype-agnostic (partials are f32).
 // BATCHED gates the per-row chunk-count table rt@3: each row combines its OWN bounds.
@@ -921,7 +952,7 @@ class template MetalSqAttnCombT {
     @ssbo @binding = 0 part : array<float>
     @ssbo @binding = 1 yo : array<float>
     @uniform @binding = 2 ka : SqAttnCombArgs
-    @ssbo @binding = 3 @role = "read" @off = "rtoff" @template_gate = BATCHED rt : array<uint4>
+    @ssbo @binding = 3 @role = "read" @off = "rtoff" @template_gate = BATCHED rt : array<uint64>
     @ssbo @binding = 20 @role = "weight" @default = g_one sink : array<float> // [nheads] this layer's attention sinks (hass models)
     @template_constant BATCHED : bool = false
 
@@ -940,7 +971,7 @@ class template MetalSqAttnCombT {
         static_if (BATCHED) {
             // holes past a shallow row's last chunk are never read; sliding layers skip the
             // row's below-window chunks
-            let cnt = rt[bb].w
+            let cnt = rt_cnt(rt, bb)
             nch = min((cnt + 63u) / 64u, nchmax)   // a row deeper than the dispatch's plane reads a prefix, never its neighbours' partials
             let wstart = sqd_window_start(ka.window, cnt)
             chlo = wstart / 64u
@@ -1244,7 +1275,7 @@ class MetalCopyBytes {
     @ssbo @binding = 1 @off = "doff" @span = "n" dst : array<uint8>
     @uniform @binding = 2 n : uint
 
-    [metal_kernel(name="metal_copy_bytes_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
+    [metal_kernel(name="metal_copy_bytes_msl"), arch(at = "../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena")]
     def metal_copy_bytes {
         let i = gl_GlobalInvocationID.x
         if (i < n) {
@@ -2257,20 +2288,37 @@ class MetalQknRope32 : MetalQknRopeOneT {
 [ |> template_struct_instance]
 class template MetalQknRopeRowsT : GkQknRopeKv {
     @ssbo @binding = 6 @role = "read" @off = "soff" tsin : array<float>
-    @ssbo @binding = 8 @role = "read" @off = "rtoff" rt : array<uint4>   //! a row's [k base, v base, per-layer stride, depth]
+    @ssbo @binding = 8 @role = "read" @off = "rtoff" rt : array<uint64>   //! a row's route words (`rt_k`, `rt_v`, `rt_cap`, `rt_cnt`)
     override LANES = 256u
     override EPT = 1
     override V_WG = true
 
-    def row_ahead(lay, depth : uint) : uint => pa.layerbase * lay + pa.layr + kv_ring_row(depth - 1u, pa.ring) * pa.kvd
+    def row_ahead : uint64 => rt_store_at(rt, gl_WorkGroupID.y, pa.layerbase, pa.layr, pa.ring, pa.kvd)
 
-    //! the planes stand at the row's slice (`route_planes`): a row's bases are its layer's and its depth's alone
-    def override mir_base(rowi : uint) : uint2 => uint2(row_ahead(rt[rowi].z, rt[rowi].w), row_ahead(rt[rowi].z, rt[rowi].w))
+    //! the planes stand at the row's slice (`route_planes`) and the two stores add `row_ahead`: a head's base is its own
+    [unused_argument(rowi)]
+    def override mir_base(rowi : uint) : uint2 => uint2(0u, 0u)
+
+    def override st_k(i : uint; v : float) {
+        static_if (CLAMP16) {
+            kmir[row_ahead() + uint64(i)] = half_sat(v)
+        } else {
+            kmir[row_ahead() + uint64(i)] = v
+        }
+    }
+
+    def override st_v(i : uint; v : float) {
+        static_if (CLAMP16) {
+            vmir[row_ahead() + uint64(i)] = half_sat(v)
+        } else {
+            vmir[row_ahead() + uint64(i)] = v
+        }
+    }
 
     //! the region planes moved to row `rowi`'s slice, once a thread ahead of its head
     def route_planes(rowi : uint) {
-        arena_step(kmir, rt[rowi].x)
-        arena_step(vmir, rt[rowi].y)
+        arena_step(kmir, rt_k(rt, rowi))
+        arena_step(vmir, rt_v(rt, rowi))
     }
 
     def override rope_sin(cb, j : uint) : float => tsin[cb + j]
@@ -2353,14 +2401,14 @@ class MetalRopeStoreQ8Base {
 
     //! a simdgroup is one 32-block: its lanes hold the block's elements, the block max is a simd reduction, lane 0 writes the
     //! scale and every lane its quant - quantize_q8kv_row's exact semantics, so CPU fallback steps read the same codec
-    def q8_store_lane(var sh : array<float16>; var qb : array<int8>; v : float; shb, qbb, blk, lane : uint) {
+    def q8_store_lane(var sh : array<float16>; var qb : array<int8>; v : float; shb, qbb : uint64; blk, lane : uint) {
         let amax = simd_max(abs(v))
         let d = amax / 127.0
         let id = d != 0.0 ? 1.0 / d : 0.0
         if (lane == 0u) {
-            sh[shb + blk * 17u] = float16(min(d, 65504.0))   // the half's largest finite, as the CPU codec clamps
+            sh[shb + uint64(blk) * 17ul] = float16(min(d, 65504.0))   // the half's largest finite, as the CPU codec clamps
         }
-        qb[qbb + blk * 34u + 2u + lane] = int8(round(v * id))
+        qb[qbb + uint64(blk) * 34ul + uint64(2u + lane)] = int8(round(v * id))
     }
 
     //! the first K/V lane: the q pairs' threads rounded up to a simdgroup boundary, so a block never straddles two simdgroups
@@ -2423,9 +2471,9 @@ class MetalRopeStoreQ8 : MetalRopeStoreQ8Base {
             return
         }
         if (isV) {
-            q8_store_lane(vsh, vqb, v, 0u, 0u, ge / 32u, ge % 32u)
+            q8_store_lane(vsh, vqb, v, 0ul, 0ul, ge / 32u, ge % 32u)
         } else {
-            q8_store_lane(ksh, kqb, v, 0u, 0u, ge / 32u, ge % 32u)
+            q8_store_lane(ksh, kqb, v, 0ul, 0ul, ge / 32u, ge % 32u)
         }
     }
 }
@@ -2434,22 +2482,22 @@ class MetalRopeStoreQ8 : MetalRopeStoreQ8Base {
 //! lanes a sub-block whose largest magnitude sets its scale byte - `quantize_nvfp4kv_row`'s bytes, the row at byte `b0b`
 [arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-bytes")]
 class MetalRopeStoreNv4Base : MetalRopeStoreQ8Base {
-    def nv4_store_lane(var qb : array<uint8>; v : float; b0b, blk, lane : uint) {
+    def nv4_store_lane(var qb : array<uint8>; v : float; b0b : uint64; blk, lane : uint) {
         var amax = abs(v)
         amax = max(amax, simd_shuffle_xor(amax, 1u))
         amax = max(amax, simd_shuffle_xor(amax, 2u))
         amax = max(amax, simd_shuffle_xor(amax, 4u))
         amax = max(amax, simd_shuffle_xor(amax, 8u))
         let code = nvfp4kv_scale_code(amax)
-        let gb = nv4_group_at(b0b, blk)
+        let gb = nv4_group_at(b0b, uint64(blk))
         let ge = (blk & 1u) * 32u + lane
         let mine = int(f32_to_e2m1(v * nvfp4kv_scale_inv(code)))
         let other = simd_shuffle_xor(mine, 1u)
         if ((lane & 15u) == 0u) {
-            qb[gb + 32u + ge / 16u] = uint8(code)
+            qb[gb + uint64(32u + ge / 16u)] = uint8(code)
         }
         if ((lane & 1u) == 0u) {
-            qb[gb + ge / 2u] = uint8(uint(mine) | (uint(other) << 4u))
+            qb[gb + uint64(ge / 2u)] = uint8(uint(mine) | (uint(other) << 4u))
         }
     }
 }
@@ -2481,9 +2529,9 @@ class MetalRopeStoreNv4 : MetalRopeStoreNv4Base {
             return
         }
         if (isV) {
-            nv4_store_lane(vqb, v, 0u, ge / 32u, ge % 32u)
+            nv4_store_lane(vqb, v, 0ul, ge / 32u, ge % 32u)
         } else {
-            nv4_store_lane(kqb, v, 0u, ge / 32u, ge % 32u)
+            nv4_store_lane(kqb, v, 0ul, ge / 32u, ge % 32u)
         }
     }
 }
@@ -2537,12 +2585,12 @@ class template MetalRopeStoreTq4Base : GkTq4Wht {
         qother = simd_shuffle_xor(qv, 1u)
     }
 
-    def tq4_store(var sh : array<float16>; var qb : array<uint8>; d : float; qv, qother : int; b0b, blk, lid, sl : uint) {
+    def tq4_store(var sh : array<float16>; var qb : array<uint8>; d : float; qv, qother : int; b0b : uint64; blk, lid, sl : uint) {
         if (sl == 0u) {
-            sh[b0b / 2u + blk * 9u] = float16(d)
+            sh[b0b / 2ul + uint64(blk) * 9ul] = float16(d)
         }
         if ((lid & 1u) == 0u) {
-            qb[b0b + blk * 18u + 2u + (lid % 32u) / 2u] = uint8(uint(qv) | (uint(qother) << 4u))
+            qb[b0b + uint64(blk) * 18ul + uint64(2u + (lid % 32u) / 2u)] = uint8(uint(qv) | (uint(qother) << 4u))
         }
     }
 }
@@ -2607,9 +2655,9 @@ class MetalRopeStoreTq4 : MetalRopeStoreTq4Base {
         tq4_quant(v, d, qv, qother, sl)
         let blk = hh * (hs / 32u) + lid / 32u   // block within the K/V row
         if (isK) {
-            tq4_store(ksh, kqb, d, qv, qother, 0u, blk, lid, sl)
+            tq4_store(ksh, kqb, d, qv, qother, 0ul, blk, lid, sl)
         } else {
-            tq4_store(vsh, vqb, d, qv, qother, 0u, blk, lid, sl)
+            tq4_store(vsh, vqb, d, qv, qother, 0ul, blk, lid, sl)
         }
     }
 }
@@ -3222,7 +3270,7 @@ class template MetalSqAttnBKvT {
     @ssbo @binding = 1 @role = "read" vc : array<KT>
     @ssbo @binding = 2 @role = "read" q : array<float>     // [B x qstride] roped queries (the fused QKV rows)
     @ssbo @binding = 3 @role = "write" yo : array<float>    // [B x nheads*hs] attention out
-    @ssbo @binding = 4 @role = "read" @off = "rtoff" rt : array<uint4>    // per-row (k base, v base, cap_rows, cnt) — arena elems
+    @ssbo @binding = 4 @role = "read" @off = "rtoff" rt : array<uint64>    //! a row's route words (`rt_k`, `rt_v`, `rt_cap`, `rt_cnt`)
     @uniform @binding = 5 ka : SqAttnBArgs
     @ssbo @binding = 20 @role = "weight" sink : array<float> // [nheads] this layer's attention sinks (hass models)
     @workgroup scores : float[128]
@@ -3244,12 +3292,11 @@ class template MetalSqAttnBKvT {
         let bb = wg / nheads
         let lid = gl_LocalInvocationID.x
         let nt = gl_WorkGroupSize.x
-        let rrow = rt[bb]
-        let cnt = rrow.w
-        arena_step(kc, rrow.x)
-        let kb0 = sq_route_base(lay, ka.layr, rrow.z)   // lay = the layer's flat KV-row ELEMENT prefix, layr the rings' rows ahead
-        arena_step(vc, rrow.y)
-        let vb0 = sq_route_base(lay, ka.layr, rrow.z)
+        let cnt = rt_cnt(rt, bb)
+        arena_step(kc, rt_k(rt, bb))
+        let kb0 = sq_route_base(lay, ka.layr, rt_cap(rt, bb))   // lay = the layer's flat KV-row ELEMENT prefix, layr the rings' rows ahead
+        arena_step(vc, rt_v(rt, bb))
+        let vb0 = sq_route_base(lay, ka.layr, rt_cap(rt, bb))
         let khoff = (h / kv_mul) * hs
         let qoff = bb * qstride + h * sq_qhs(ka.qhs, hs)
         let yoff = bb * (nheads * hs) + h * hs
@@ -3281,7 +3328,7 @@ class template MetalSqAttnBQuantT {
     @ssbo @binding = 3 @role = "read" vqb : array<QB>
     @ssbo @binding = 4 @role = "read" q : array<float>     // [B x qstride] roped queries (the fused QKV rows)
     @ssbo @binding = 5 @role = "write" yo : array<float>    // [B x nheads*hs] attention out
-    @ssbo @binding = 6 @role = "read" @off = "rtoff" rt : array<uint4>    // per-row (k base BYTES, v base BYTES, cap_rows, cnt)
+    @ssbo @binding = 6 @role = "read" @off = "rtoff" rt : array<uint64>    //! a row's route words (`rt_k`, `rt_v`, `rt_cap`, `rt_cnt`)
     @uniform @binding = 7 ka : SqAttnBArgs
     @ssbo @binding = 20 @role = "weight" sink : array<float> // [nheads] this layer's attention sinks (hass models)
     @workgroup scores : float[128]
@@ -3305,16 +3352,15 @@ class template MetalSqAttnBQuantT {
         let bb = wg / nheads
         let lid = gl_LocalInvocationID.x
         let nt = gl_WorkGroupSize.x
-        let rrow = rt[bb]
-        let cnt = rrow.w
-        arena_step(ksh, rrow.x)
-        arena_step(kqb, rrow.x)
-        let kb0b = sq_route_base(lay, ka.layr, rrow.z)   // layer slab base, BYTES (lay = the layer's flat row-BYTE prefix, layr the rings')
-        arena_step(vsh, rrow.y)
-        arena_step(vqb, rrow.y)
-        let vb0b = sq_route_base(lay, ka.layr, rrow.z)
-        let kb0h = kb0b / 2u                      // ... and HALFWORDS for the scale view
-        let vb0h = vb0b / 2u
+        let cnt = rt_cnt(rt, bb)
+        arena_step(ksh, rt_k(rt, bb))
+        arena_step(kqb, rt_k(rt, bb))
+        let kb0b = sq_route_base(lay, ka.layr, rt_cap(rt, bb))   // layer slab base, BYTES (lay = the layer's flat row-BYTE prefix, layr the rings')
+        arena_step(vsh, rt_v(rt, bb))
+        arena_step(vqb, rt_v(rt, bb))
+        let vb0b = sq_route_base(lay, ka.layr, rt_cap(rt, bb))
+        let kb0h = kb0b / 2ul                      // ... and HALFWORDS for the scale view
+        let vb0h = vb0b / 2ul
         let khblk = (h / kv_mul) * (hs / 32u)
         let qoff = bb * qstride + h * sq_qhs(ka.qhs, hs)
         let yoff = bb * (nheads * hs) + h * hs
@@ -3353,7 +3399,7 @@ class template MetalSqAttnPartBKvT {
     @ssbo @binding = 1 @role = "read" vc : array<KT>
     @ssbo @binding = 2 @role = "read" q : array<float>
     @ssbo @binding = 3 @role = "write" part : array<float>  // [B x nheads x nchmax x (hs+2)]
-    @ssbo @binding = 4 @role = "read" @off = "rtoff" rt : array<uint4>
+    @ssbo @binding = 4 @role = "read" @off = "rtoff" rt : array<uint64>
     @uniform @binding = 5 ka : SqAttnPartBArgs
     @workgroup scores : float[64]   // == ATTN_CHUNK_ROWS
     @workgroup red : float[16]
@@ -3374,18 +3420,17 @@ class template MetalSqAttnPartBKvT {
         let h = wg % nheads
         let ci = (wg / nheads) % nchmax
         let bb = wg / (nheads * nchmax)
-        let rrow = rt[bb]
-        let cnt = rrow.w
+        let cnt = rt_cnt(rt, bb)
         let c0 = ci * 64u
         if (c0 >= cnt) {   // this row is shallower than the chunk — whole tg exits together
             return
         }
         let lid = gl_LocalInvocationID.x
         let nt = gl_WorkGroupSize.x
-        arena_step(kc, rrow.x)
-        let kb0 = sq_route_base(lay, ka.layr, rrow.z)   // lay = the layer's flat KV-row ELEMENT prefix, layr the rings' rows ahead
-        arena_step(vc, rrow.y)
-        let vb0 = sq_route_base(lay, ka.layr, rrow.z)
+        arena_step(kc, rt_k(rt, bb))
+        let kb0 = sq_route_base(lay, ka.layr, rt_cap(rt, bb))   // lay = the layer's flat KV-row ELEMENT prefix, layr the rings' rows ahead
+        arena_step(vc, rt_v(rt, bb))
+        let vb0 = sq_route_base(lay, ka.layr, rt_cap(rt, bb))
         let khoff = (h / kv_mul) * hs
         let qoff = bb * qstride + h * sq_qhs(ka.qhs, hs)
         let c1 = min(c0 + 64u, cnt)
@@ -3432,7 +3477,7 @@ class template MetalSqAttnPartBQuantT {
     @ssbo @binding = 3 @role = "read" vqb : array<QB>
     @ssbo @binding = 4 @role = "read" q : array<float>
     @ssbo @binding = 5 @role = "write" part : array<float>  // [B x nheads x nchmax x (hs+2)]
-    @ssbo @binding = 6 @role = "read" @off = "rtoff" rt : array<uint4>    // per-row (k base BYTES, v base BYTES, cap_rows, cnt)
+    @ssbo @binding = 6 @role = "read" @off = "rtoff" rt : array<uint64>    //! a row's route words (`rt_k`, `rt_v`, `rt_cap`, `rt_cnt`)
     @uniform @binding = 7 ka : SqAttnPartBArgs
     @workgroup scores : float[64]   // == ATTN_CHUNK_ROWS
     @workgroup red : float[16]
@@ -3455,22 +3500,21 @@ class template MetalSqAttnPartBQuantT {
         let h = wg % nheads
         let ci = (wg / nheads) % nchmax
         let bb = wg / (nheads * nchmax)
-        let rrow = rt[bb]
-        let cnt = rrow.w
+        let cnt = rt_cnt(rt, bb)
         let c0 = ci * 64u
         if (c0 >= cnt) {   // this row is shallower than the chunk — whole tg exits together
             return
         }
         let lid = gl_LocalInvocationID.x
         let nt = gl_WorkGroupSize.x
-        arena_step(ksh, rrow.x)
-        arena_step(kqb, rrow.x)
-        let kb0b = sq_route_base(lay, ka.layr, rrow.z)   // lay = the layer's flat row-BYTE prefix, layr the rings'
-        arena_step(vsh, rrow.y)
-        arena_step(vqb, rrow.y)
-        let vb0b = sq_route_base(lay, ka.layr, rrow.z)
-        let kb0h = kb0b / 2u
-        let vb0h = vb0b / 2u
+        arena_step(ksh, rt_k(rt, bb))
+        arena_step(kqb, rt_k(rt, bb))
+        let kb0b = sq_route_base(lay, ka.layr, rt_cap(rt, bb))   // lay = the layer's flat row-BYTE prefix, layr the rings'
+        arena_step(vsh, rt_v(rt, bb))
+        arena_step(vqb, rt_v(rt, bb))
+        let vb0b = sq_route_base(lay, ka.layr, rt_cap(rt, bb))
+        let kb0h = kb0b / 2ul
+        let vb0h = vb0b / 2ul
         let khblk = (h / kv_mul) * (hs / 32u)
         let qoff = bb * qstride + h * sq_qhs(ka.qhs, hs)
         let c1 = min(c0 + 64u, cnt)
@@ -3620,7 +3664,7 @@ struct RopeStoreBQ8Args {
     rot : uint
     qhs : uint
     qrow : uint         //! a q row's stride in `qr` (0: `qstride`)
-    layr : uint     //! the rings' rows ahead of the layer in a stream's slice (elements, or bytes under a block codec): its base is `lay * cap + layr`
+    layr : uint64     //! the rings' rows ahead of the layer in a stream's slice (elements, or bytes under a block codec): its base is `lay * cap + layr`
     ring : uint     //! a sliding layer's ring rows: a key's row is its `kv_ring_row` slot; 0 = a row a position
 }
 
@@ -3648,7 +3692,7 @@ struct RopeStoreBTq4Args {
     rot : uint
     qhs : uint
     qrow : uint
-    layr : uint     //! the rings' rows ahead of the layer in a stream's slice (elements, or bytes under a block codec): its base is `lay * cap + layr`
+    layr : uint64     //! the rings' rows ahead of the layer in a stream's slice (elements, or bytes under a block codec): its base is `lay * cap + layr`
     ring : uint     //! a sliding layer's ring rows: a key's row is its `kv_ring_row` slot; 0 = a row a position
 }
 
@@ -3745,24 +3789,24 @@ def private sqd_score_blk(var kp : auto(KP) const?; q4 : float4; keep0 : float; 
 // per-codec overloads as literals — nothing about the block layout reaches the GPU as a value.
 
 // this lane's 4 K/V elements of block `blk` — q8_0 blocks are 34B (f16 d, then 32 int8 quants)
-def private sqd_quants(qb : array<int8>; b0b, blk, inb : uint) : float4 {
-    let o = b0b + blk * 34u + 2u + inb
-    return float4(float(qb[o]), float(qb[o + 1u]), float(qb[o + 2u]), float(qb[o + 3u]))
+def private sqd_quants(qb : array<int8>; b0b : uint64; blk, inb : uint) : float4 {
+    let o = b0b + uint64(blk) * 34ul + uint64(2u + inb)
+    return float4(float(qb[o]), float(qb[o + 1ul]), float(qb[o + 2ul]), float(qb[o + 3ul]))
 }
 
 // tq4 twin: 18B blocks, and the lane's 4 elements are the nibbles of 2 bytes
-def private sqd_quants(qb : array<uint8>; b0b, blk, inb : uint) : float4 {
-    let o = b0b + blk * 18u + 2u + inb
+def private sqd_quants(qb : array<uint8>; b0b : uint64; blk, inb : uint) : float4 {
+    let o = b0b + uint64(blk) * 18ul + uint64(2u + inb)
     let by0 = uint(qb[o])
-    let by1 = uint(qb[o + 1u])
+    let by1 = uint(qb[o + 1ul])
     return float4(float(int(by0 & 15u) - 8), float(int(by0 >> 4u) - 8),
         float(int(by1 & 15u) - 8), float(int(by1 >> 4u) - 8))
 }
 
 //! nvfp4's view is halfwords (a 36-byte group is whole halfwords): the lane's 4 elements are one halfword's nibbles, doubled
 [arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
-def private sqd_quants(qb : array<uint16>; b0b, blk, inb : uint) : float4 {
-    let w = uint(qb[nv4_group_at(b0b, blk) / 2u + (blk & 1u) * 8u + inb / 2u])
+def private sqd_quants(qb : array<uint16>; b0b : uint64; blk, inb : uint) : float4 {
+    let w = uint(qb[nv4_group_at(b0b, uint64(blk)) / 2ul + uint64((blk & 1u) * 8u + inb / 2u)])
     return float4(nvfp4kv_quant2(w), nvfp4kv_quant2(w >> 4u), nvfp4kv_quant2(w >> 8u), nvfp4kv_quant2(w >> 12u))
 }
 
@@ -3770,20 +3814,20 @@ def private sqd_quants(qb : array<uint16>; b0b, blk, inb : uint) : float4 {
 // the scale plane strides with the block size: 17 f16 per q8_0 block, 9 per tq4. `qb` names the
 // codec (it is the overload discriminator), not data.
 [unused_argument(qb, inb)]
-def private sqd_dscale(qb : array<int8>; sh : array<float16>; b0h, blk, inb : uint) : float => float(sh[b0h + blk * 17u])
+def private sqd_dscale(qb : array<int8>; sh : array<float16>; b0h : uint64; blk, inb : uint) : float => float(sh[b0h + uint64(blk) * 17ul])
 
 [unused_argument(qb, inb)]
-def private sqd_dscale(qb : array<uint8>; sh : array<float16>; b0h, blk, inb : uint) : float => float(sh[b0h + blk * 9u])
+def private sqd_dscale(qb : array<uint8>; sh : array<float16>; b0h : uint64; blk, inb : uint) : float => float(sh[b0h + uint64(blk) * 9ul])
 
 //! nvfp4's scale is a byte a sixteen elements, so the lane's byte offset picks it: a block's two bytes are one halfword
 [unused_argument(sh), arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
-def private sqd_dscale(qb : array<uint16>; sh : array<float16>; b0h, blk, inb : uint) : float {
-    let w = uint(qb[b0h + nv4_group_at(0u, blk) / 2u + 16u + (blk & 1u)])
+def private sqd_dscale(qb : array<uint16>; sh : array<float16>; b0h : uint64; blk, inb : uint) : float {
+    let w = uint(qb[b0h + nv4_group_at(0ul, uint64(blk)) / 2ul + uint64(16u + (blk & 1u))])
     return nvfp4kv_scale_half((w >> ((inb / 8u) * 8u)) & 255u)
 }
 
 def private sqd_score_blk_q(qb : array<auto(QT)>; sh : array<float16>; q4 : float4; keep0 : float;
-                            c0, nrows, nblk, blkoff, b0b, b0h, inb, sl : uint) : float {
+                            c0, nrows, nblk, blkoff : uint; b0b, b0h : uint64; inb, sl : uint) : float {
     var keep = keep0
     if (nrows == 32u) {
         for [unroll_full] (i in range(32)) {
@@ -3806,7 +3850,7 @@ def private sqd_score_blk_q(qb : array<auto(QT)>; sh : array<float16>; q4 : floa
 }
 
 def private sqd_vacc_blk_q(qb : array<auto(QT)>; sh : array<float16>; w : float;
-                           c0, nrows, nblk, blkoff, b0b, b0h, inb : uint) : float4 {
+                           c0, nrows, nblk, blkoff : uint; b0b, b0h : uint64; inb : uint) : float4 {
     var bacc = float4(0.0)
     if (nrows == 32u) {
         for [unroll_full] (i in range(32)) {
@@ -3921,7 +3965,7 @@ class template MetalSqAttnDKvT {
     @ssbo @binding = 1 @role = "read" vc : array<KT>
     @ssbo @binding = 2 @role = "read" q : array<float4>
     @ssbo @binding = 3 @role = "write" part : array<float>
-    @ssbo @binding = 4 @role = "read" @off = "rtoff" rt : array<uint4>
+    @ssbo @binding = 4 @role = "read" @off = "rtoff" rt : array<uint64>
     @uniform @binding = 5 ka : SqAttnDArgs
     @workgroup wacc : float[512]
     @workgroup @template_gate = WIDE wsc : float[128]   // a slice's scores, a simdgroup's share of each key
@@ -3942,16 +3986,15 @@ class template MetalSqAttnDKvT {
         let bb = gl_WorkGroupID.z
         let hp = WIDE ? gl_SubgroupID : 0u   // the part of a wide head this simdgroup owns
         let gsg = WIDE ? gl_WorkGroupID.y : gl_WorkGroupID.y * 4u + gl_SubgroupID
-        let rrow = rt[bb]
-        let cnt = rrow.w
+        let cnt = rt_cnt(rt, bb)
         if (gsg >= nsgs || gsg * 32u >= cnt) {
             return
         }
         let sl = gl_SubgroupInvocationID
-        arena_step(kc, rrow.x)
-        let kb0 = sq_route_base(lay, ka.layr, rrow.z)   // lay = the layer's flat KV-row ELEMENT prefix, layr the rings' rows ahead
-        arena_step(vc, rrow.y)
-        let vb0 = sq_route_base(lay, ka.layr, rrow.z)
+        arena_step(kc, rt_k(rt, bb))
+        let kb0 = sq_route_base(lay, ka.layr, rt_cap(rt, bb))   // lay = the layer's flat KV-row ELEMENT prefix, layr the rings' rows ahead
+        arena_step(vc, rt_v(rt, bb))
+        let vb0 = sq_route_base(lay, ka.layr, rt_cap(rt, bb))
         let khoff = (h / kv_mul) * hs
         let qoff = bb * qstride + h * sq_qhs(ka.qhs, hs)
         let kv4 = kv_dim / 4u
@@ -3970,8 +4013,8 @@ class template MetalSqAttnDKvT {
             let c0 = ss * 32u
             let nrows = min(c0 + 32u, cnt) - c0
             let cr = kv_ring_row(c0, ka.ring)   //! a 32-key slice sits whole in a ring: the slice and the ring are multiples of 32
-            var kp = unsafe(addr(kc[(kb0 + cr * kv_dim + khoff) / 4u + hp * 32u + slc]))
-            var vp = unsafe(addr(vc[(vb0 + cr * kv_dim + khoff) / 4u + hp * 32u + slc]))
+            var kp = unsafe(addr(kc[(kb0 + kv_at(cr, kv_dim, khoff)) / 4ul + uint64(hp * 32u + slc)]))
+            var vp = unsafe(addr(vc[(vb0 + kv_at(cr, kv_dim, khoff)) / 4ul + uint64(hp * 32u + slc)]))
             // invalid tail lanes keep the -inf seed -> weight 0
             var keep = sqd_score_blk(kp, q4, WIDE ? 0.0 : -3.0e38, nrows, kv4, sl)
             static_if (WIDE) {
@@ -4035,7 +4078,7 @@ class MetalSqAttnDXF32 : MetalSqAttnDKvT {
 //! the tile attention's arguments (`MetalSqAttnTileF16`): a row's keys `[0, cnt)` of its route entry in `pieces`
 struct SqAttnTileArgs {
     lay : uint      //! the layer's flat K/V-row element prefix, as `SqAttnDArgs.lay`
-    layr : uint     //! the rings' rows ahead of the layer
+    layr : uint64     //! the rings' rows ahead of the layer
     kstride : uint  //! a K/V row's elements
     nheads : uint
     kv_mul : uint   //! q heads a K/V head, a multiple of eight
@@ -4065,7 +4108,7 @@ def sq_part_rec(row, head, part, nheads, parts, np, piece : uint) : uint => (((r
 
 //! a route entry's layer base in a K/V plane the kernel stepped to the entry (`arena_step`): the layer's prefix `lay` a row of
 //! the entry's `z` rows, then the rings' `layr` rows ahead of it
-def sq_route_base(lay, layr, z : uint) : uint => lay * z + layr
+def sq_route_base(lay : uint; layr : uint64; z : uint) : uint64 => kv_at(lay, z, 0u) + layr
 
 //! the key pieces a tile-form dispatch splits `keys` keys into under a box's raced threadgroup count `tgs` (0 = none raced):
 //! the most pieces whose count times `factor` - the grid's other dimensions - stays at or under it, `attn_tile_pieces` at most
@@ -4110,7 +4153,7 @@ class template MetalSqAttnTileT {
     @ssbo @binding = 1 @role = "read" vc : array<float16>
     @ssbo @binding = 2 @role = "read" q : array<float>
     @ssbo @binding = 3 @role = "write" part : array<float>
-    @ssbo @binding = 4 @role = "read" @off = "rtoff" rt : array<uint4>
+    @ssbo @binding = 4 @role = "read" @off = "rtoff" rt : array<uint64>
     @uniform @binding = 5 ka : SqAttnTileArgs
     @workgroup so : float[4096]    //! the chunk's eight weighted V rows, a head of 512 at most
     @workgroup ss : float[512]     //! their scores, then their weights, over a step's 64 keys
@@ -4137,22 +4180,21 @@ class template MetalSqAttnTileT {
         let hq0 = packed ? u0 % ka.kv_mul : u0
         let hq1 = packed ? u1 % ka.kv_mul : u1
         let rbase = packed ? (chunk * 8u) / ka.kv_mul : gl_WorkGroupID.z
-        let rrow = rt[rbase]
-        var cnt = rrow.w   //! the chunk's deepest count: its steps run to it
+        var cnt = rt_cnt(rt, rbase)   //! the chunk's deepest count: its steps run to it
         static_if (PACK) {
             let rlast = min((chunk * 8u + 7u) / ka.kv_mul, ka.rows - 1u)
             var rr = rbase + 1u
             while (rr <= rlast) {
-                cnt = max(cnt, rt[rr].w)
+                cnt = max(cnt, rt_cnt(rt, rr))
                 rr++
             }
         }
-        let cnt0 = live0 ? rt[rw0].w : 0u
-        let cnt1 = live1 ? rt[rw1].w : 0u
-        arena_step(kc, rrow.x)
-        let kb0 = sq_route_base(ka.lay, ka.layr, rrow.z) + kvh * hs
-        arena_step(vc, rrow.y)
-        let vb0 = sq_route_base(ka.lay, ka.layr, rrow.z) + kvh * hs
+        let cnt0 = live0 ? rt_cnt(rt, rw0) : 0u
+        let cnt1 = live1 ? rt_cnt(rt, rw1) : 0u
+        arena_step(kc, rt_k(rt, rbase))
+        let kb0 = sq_route_base(ka.lay, ka.layr, rt_cap(rt, rbase)) + uint64(kvh * hs)
+        arena_step(vc, rt_v(rt, rbase))
+        let vb0 = sq_route_base(ka.lay, ka.layr, rt_cap(rt, rbase)) + uint64(kvh * hs)
         let h0 = kvh * ka.kv_mul
         let qb = rw0 * ka.qstride + (h0 + chunk * 8u) * hs   //! the plain stamp's chunk in `q`
         for (jj in range(2)) {
@@ -4184,7 +4226,7 @@ class template MetalSqAttnTileT {
             if (lanes) {   //! four of the chunk's queries a lane
                 let kk = lane + 32u * (sg & 1u)
                 if (kk < cnt) {
-                    let kr = kb0 + kk * kvd
+                    let kr = kb0 + kv_at(kk, kvd, 0u)
                     for (jq in range(4)) {
                         let j = (sg >> 1u) * 4u + uint(jq)
                         var dot = 0.0
@@ -4196,7 +4238,7 @@ class template MetalSqAttnTileT {
                             } else {
                                 qv = q[qb + j * hs + d]
                             }
-                            dot += qv * float(kc[kr + d])
+                            dot += qv * float(kc[kr + uint64(d)])
                             d++
                         }
                         ss[j * 64u + kk] = dot
@@ -4205,11 +4247,11 @@ class template MetalSqAttnTileT {
             } else {
                 for (cc in range(2)) {
                     let key0 = sg * 8u + uint(cc) * 32u
-                    let kr0 = kb0 + (pb + key0) * kvd
+                    let kr0 = kb0 + kv_at(pb + key0, kvd, 0u)
                     var mqk : simdgroup_float8x8
                     var d = 0u
                     while (d < hs) {
-                        let pk = unsafe(addr(kc[kr0 + d]))
+                        let pk = unsafe(addr(kc[kr0 + uint64(d)]))
                         static_if (PACK) {
                             for [unroll_full] (i in range(4)) {
                                 var mk : simdgroup_half8x8
@@ -4272,7 +4314,7 @@ class template MetalSqAttnTileT {
                         var acc = 0.0
                         var k = 0u
                         while (k < cnt) {
-                            acc += ss[j * 64u + k] * float(vc[vb0 + k * kvd + i])
+                            acc += ss[j * 64u + k] * float(vc[vb0 + kv_at(k, kvd, i)])
                             k++
                         }
                         so[j * hs + i] += acc
@@ -4289,7 +4331,7 @@ class template MetalSqAttnTileT {
                     for (cc in range(8)) {
                         var vs : simdgroup_float8x8
                         simdgroup_load(vs, ss, uint(cc) * 8u, 64u)
-                        let pv = unsafe(addr(vc[vb0 + (pb + uint(cc) * 8u) * kvd + g + sg * 8u]))
+                        let pv = unsafe(addr(vc[vb0 + kv_at(pb + uint(cc) * 8u, kvd, g + sg * 8u)]))
                         for [unroll_full] (ii in range(4)) {
                             var mv : simdgroup_half8x8
                             simdgroup_load(mv, pv, uint(ii) * 32u, kvd)
@@ -4439,21 +4481,21 @@ class MetalSqAttnGatherQ : MetalSqAttnAllQT {
 
 //! Eight elements from element `e0` of the K/V row at byte `rb` of a q8_0 region, decoded to halves at `kvt[dst ..]`: the
 //! all-queries form's staging under a block codec (`MetalSqAttnAllT` under `BLK`); zeros where the key is not `live`
-def private all_stage8_q8(var kvt : auto(TG); dst : uint; sh : array<float16>; qb : array<uint8>; rb, e0 : uint; live : bool) {
-    let blk = rb + (e0 / 32u) * KV_Q8_BLOCK_BYTES
-    let d = live ? float(sh[blk / 2u]) : 0.0
+def private all_stage8_q8(var kvt : auto(TG); dst : uint; sh : array<float16>; qb : array<uint8>; rb : uint64; e0 : uint; live : bool) {
+    let blk = rb + uint64((e0 / 32u) * KV_Q8_BLOCK_BYTES)
+    let d = live ? float(sh[blk / 2ul]) : 0.0
     for [unroll_full] (j in range(8)) {
-        let b = live ? uint(qb[blk + 2u + e0 % 32u + uint(j)]) : 0u
+        let b = live ? uint(qb[blk + uint64(2u + e0 % 32u + uint(j))]) : 0u
         kvt[dst + uint(j)] = float16(d * float(int(b ^ 128u) - 128))
     }
 }
 
 //! ... of a tq4 region: a byte's two nibbles, the rows in the rotated basis the store left them in
-def private all_stage8_tq4(var kvt : auto(TG); dst : uint; sh : array<float16>; qb : array<uint8>; rb, e0 : uint; live : bool) {
-    let blk = rb + (e0 / 32u) * KV_TQ4_BLOCK_BYTES
-    let d = live ? float(sh[blk / 2u]) : 0.0
+def private all_stage8_tq4(var kvt : auto(TG); dst : uint; sh : array<float16>; qb : array<uint8>; rb : uint64; e0 : uint; live : bool) {
+    let blk = rb + uint64((e0 / 32u) * KV_TQ4_BLOCK_BYTES)
+    let d = live ? float(sh[blk / 2ul]) : 0.0
     for [unroll_full] (j in range(4)) {
-        let b = live ? uint(qb[blk + 2u + (e0 % 32u) / 2u + uint(j)]) : 136u
+        let b = live ? uint(qb[blk + uint64(2u + (e0 % 32u) / 2u + uint(j))]) : 136u
         kvt[dst + uint(2 * j)] = float16(d * float(int(b & 15u) - 8))
         kvt[dst + uint(2 * j + 1)] = float16(d * float(int(b >> 4u) - 8))
     }
@@ -4461,12 +4503,12 @@ def private all_stage8_tq4(var kvt : auto(TG); dst : uint; sh : array<float16>; 
 
 //! ... of an nvfp4 region: the eight elements sit in one sub-block, under its scale byte, and a value is exact in a half
 [unused_argument(sh), arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
-def private all_stage8_nv4(var kvt : auto(TG); dst : uint; sh : array<float16>; qb : array<uint8>; rb, e0 : uint; live : bool) {
-    let gb = nv4_group_at(rb, e0 / 32u)
+def private all_stage8_nv4(var kvt : auto(TG); dst : uint; sh : array<float16>; qb : array<uint8>; rb : uint64; e0 : uint; live : bool) {
+    let gb = nv4_group_at(rb, uint64(e0 / 32u))
     let ge = e0 % 64u
-    let sc = live ? nvfp4kv_scale_half(uint(qb[gb + 32u + ge / 16u])) : 0.0
+    let sc = live ? nvfp4kv_scale_half(uint(qb[gb + uint64(32u + ge / 16u)])) : 0.0
     for [unroll_full] (j in range(4)) {
-        let b = live ? uint(qb[gb + ge / 2u + uint(j)]) : 0u
+        let b = live ? uint(qb[gb + uint64(ge / 2u + uint(j))]) : 0u
         kvt[dst + uint(2 * j)] = float16(sc * nvfp4kv_quant2(b & 15u))
         kvt[dst + uint(2 * j + 1)] = float16(sc * nvfp4kv_quant2(b >> 4u))
     }
@@ -4485,7 +4527,7 @@ class template MetalSqAttnAllT {
     @ssbo @binding = 1 @role = "read" vc : array<float16>
     @ssbo @binding = 2 @role = "read" q : array<float>         //! the gate's plane, read where `ka.gated`
     @ssbo @binding = 3 @role = "write" part : array<float>
-    @ssbo @binding = 4 @role = "read" @off = "rtoff" rt : array<uint4>
+    @ssbo @binding = 4 @role = "read" @off = "rtoff" rt : array<uint64>
     @uniform @binding = 5 ka : SqAttnTileArgs
     @ssbo @binding = 6 @role = "read" qh : array<float16>      //! `MetalSqAttnAllQT`'s table
     @ssbo @binding = 7 @role = "read" @template_gate = QSA lst : array<uint>   //! the rows' pick lists, `lw` words a row
@@ -4514,7 +4556,7 @@ class template MetalSqAttnAllT {
         var lb = 0u
         static_if (QSA) {
             lb = rg * ka.lw
-            let cr = rt[rg].w
+            let cr = rt_cnt(rt, rg)
             cntmax = lst[lb] * ka.ratio - (ka.ratio - cr % ka.ratio) % ka.ratio   //! the unfinished block's cells past the count unwalked
             for [unroll_full] (i in range(2)) {
                 let g = pi * 16u + m0 + 8u * uint(i)
@@ -4526,7 +4568,7 @@ class template MetalSqAttnAllT {
         } else {
             var rr = 0u
             while (rr < ka.rows) {
-                cntmax = max(cntmax, rt[rr].w)
+                cntmax = max(cntmax, rt_cnt(rt, rr))
                 rr++
             }
             let rtg = 64u / m
@@ -4535,18 +4577,18 @@ class template MetalSqAttnAllT {
                 trow[i] = g < rtg * m ? rg * rtg + g / m : ka.rows
                 thead[i] = g % m
                 live[i] = trow[i] < ka.rows
-                cnt[i] = live[i] ? rt[trow[i]].w : 0u
+                cnt[i] = live[i] ? rt_cnt(rt, trow[i]) : 0u
             }
         }
-        let r0 = rt[QSA ? rg : 0u]
+        let plane_row = QSA ? rg : 0u
         let kvd = BLK ? ka.kstride * BLKB : ka.kstride   //! a row's stride: elements, or bytes under a block codec (`kstride` its blocks)
-        arena_step(kc, r0.x)
-        let kb0 = sq_route_base(ka.lay, ka.layr, r0.z) + (BLK ? 0u : kvh * HS)
-        arena_step(vc, r0.y)
-        let vb0 = sq_route_base(ka.lay, ka.layr, r0.z) + (BLK ? 0u : kvh * HS)
+        arena_step(kc, rt_k(rt, plane_row))
+        let kb0 = sq_route_base(ka.lay, ka.layr, rt_cap(rt, plane_row)) + uint64(BLK ? 0u : kvh * HS)
+        arena_step(vc, rt_v(rt, plane_row))
+        let vb0 = sq_route_base(ka.lay, ka.layr, rt_cap(rt, plane_row)) + uint64(BLK ? 0u : kvh * HS)
         static_if (BLK) {
-            arena_step(kqb, r0.x)
-            arena_step(vqb, r0.y)
+            arena_step(kqb, rt_k(rt, plane_row))
+            arena_step(vqb, rt_v(rt, plane_row))
         }
         let h0 = kvh * ka.kv_mul
         let qt0 = (((rg * (ka.nheads / m) + kvh) * 4u + pi) * 16u) * HS
@@ -4585,11 +4627,11 @@ class template MetalSqAttnAllT {
                 let col = (w % rw) * 8u
                 let c = QSA ? cellk[w / rw] : key
                 static_if (BLK) {
-                    all_stage8(kvt, (w / rw) * HS + col, kc, kqb, kb0 + c * kvd, kvh * HS + col, key < cntmax)
-                    all_stage8(kvt, (32u + w / rw) * HS + col, vc, vqb, vb0 + c * kvd, kvh * HS + col, key < cntmax)
+                    all_stage8(kvt, (w / rw) * HS + col, kc, kqb, kb0 + kv_at(c, kvd, 0u), kvh * HS + col, key < cntmax)
+                    all_stage8(kvt, (32u + w / rw) * HS + col, vc, vqb, vb0 + kv_at(c, kvd, 0u), kvh * HS + col, key < cntmax)
                 } else {
-                    tg_copy_half8(kvt, (w / rw) * HS + col, unsafe(addr(kc[kb0 + c * kvd + col])), key < cntmax)
-                    tg_copy_half8(kvt, (32u + w / rw) * HS + col, unsafe(addr(vc[vb0 + c * kvd + col])), key < cntmax)
+                    tg_copy_half8(kvt, (w / rw) * HS + col, unsafe(addr(kc[kb0 + kv_at(c, kvd, col)])), key < cntmax)
+                    tg_copy_half8(kvt, (32u + w / rw) * HS + col, unsafe(addr(vc[vb0 + kv_at(c, kvd, col)])), key < cntmax)
                 }
                 w += 256u
             }
@@ -4873,14 +4915,14 @@ def private attn_all_probe() : bool {   // nolint:STYLE038 - one reference atten
     var vh <- probe_halves(nk * 256, 0x3141592u, 1.0)
     var qh <- probe_halves(rows * 2048, 0x1234567u, 0.0625)
     var qf <- [for (x in qh); float(x)]
-    var routes <- [for (r in range(rows)); uint4(0u, 0u, uint(nk), uint(ALL_PROBE_KEYS + r))]
+    var routes <- [for (r in range(rows)); RouteAt(cap = int64(nk), cnt = int64(ALL_PROBE_KEYS + r))]
     var bk = metal_buffer_from(g_dev, uint64(nk * 512), unsafe(addr<void?>(kh[0])))
     var bv = metal_buffer_from(g_dev, uint64(nk * 512), unsafe(addr<void?>(vh[0])))
     var bq = metal_buffer_from(g_dev, uint64(rows * 2048 * 4), unsafe(addr<void?>(qf[0])))
-    var brt = metal_buffer_from(g_dev, uint64(rows * 16), unsafe(addr<void?>(routes[0])))
+    var brt = route_table_buffer(g_dev, routes)
     var bqt = metal_new_buffer(g_dev, uint64(attn_all_q_halves(int64(rows), 1l, 8l) * 2l))
     var bpart = metal_new_buffer(g_dev, uint64(rows * 16 * pieces * 132 * 4))
-    var ka = SqAttnTileArgs(lay = 0u, layr = 0u, kstride = 256u, nheads = 8u, kv_mul = 8u, hs = 256u, scale = 1.0, qstride = 2048u,
+    var ka = SqAttnTileArgs(lay = 0u, layr = 0ul, kstride = 256u, nheads = 8u, kv_mul = 8u, hs = 256u, scale = 1.0, qstride = 2048u,
         keys = uint(nk), rows = uint(rows), qhs = 0u, gated = 0u, np = uint(pieces))
     var err = ""
     var ms = 0.0lf
@@ -4956,7 +4998,7 @@ def private attn_all_probe() : bool {   // nolint:STYLE038 - one reference atten
 class template MetalSqAttnCombDT {
     @ssbo @binding = 0 @role = "read" part : array<float4>
     @ssbo @binding = 1 @role = "write" @off = "yoff" yo : array<float>   //! the rows from their first at a byte offset
-    @ssbo @binding = 2 @role = "read" @off = "rtoff" rt : array<uint4>
+    @ssbo @binding = 2 @role = "read" @off = "rtoff" rt : array<uint64>
     @uniform @binding = 3 ka : SqAttnCombDArgs
     @ssbo @binding = 14 @role = "write" @template_gate = XT yt : array<float16>   //! the rows in the rows8 x table's k-slot order
     @ssbo @binding = 15 @role = "write" @template_gate = XT ys : array<float>     //! ... and their token sums
@@ -4974,7 +5016,7 @@ class template MetalSqAttnCombDT {
         let sg = gl_SubgroupID
         let sl = gl_SubgroupInvocationID
         let lid = gl_LocalInvocationID.x
-        let cnt = rt[bb].w
+        let cnt = rt_cnt(rt, bb)
         let nch = min((cnt + 31u) / 32u, nchmax)
         let s4 = (hs + 4u) / 4u
         let base4 = (bb * nheads + h) * nchmax * s4
@@ -5124,11 +5166,11 @@ class template MetalQsaRowT : GkWgReduce {
     @workgroup xv : float[HSMAX]
     @ssbo @binding = 4 @role = "read" @off = "coff" tcos : array<float>   //! the rope table's cos rows
     @ssbo @binding = 5 @role = "read" @off = "soff" tsin : array<float>   //! ... and its sin rows
-    @ssbo @binding = 6 @role = "read" @template_gate = ROUTED rt : array<uint4>   //! a row's indexer route (`qsa_routes`)
+    @ssbo @binding = 6 @role = "read" @template_gate = ROUTED rt : array<uint64>   //! a row's indexer route (`qsa_routes`)
 
     def row_pos(row : uint) : uint {
         static_if (ROUTED) {
-            return rt[row].w - 1u
+            return rt_cnt(rt, row) - 1u
         } else {
             return pa.pos0 + row
         }
@@ -5174,11 +5216,12 @@ class template MetalQsaKeyT : MetalQsaRowT {
     @ssbo @binding = 2 @role = "write" @off = "poff" @template_gate = POOL pool : array<float16>   //! the pooled-key plane
     @ssbo @binding = 3 @role = "weight" @off = "gnoff" @template_gate = POOL gain : array<float>  //! the key's gain row at `nbase`
 
-    def abstract raw_base(row : uint) : uint               //! row `row`'s first element in the raw-key plane
     [unused_argument(row)]
-    def pool_base(row : uint) : uint => pa.pbase           //! ... and in the pooled-key plane
-    def abstract raw_at(e : uint) : float                  //! the raw-key plane's element `e`
-    def abstract raw_put(e : uint; v : float) : void       //! ... written as a half
+    def raw_base(row : uint) : uint64 => kv_at(pa.rbase, pa.rstride, 0u) * uint64(pa.hs)    //! row `row`'s first element in the raw-key plane: slot `rbase` of `rstride` keys a slot
+    [unused_argument(row)]
+    def pool_base(row : uint) : uint64 => kv_at(pa.pbase, pa.pstride, 0u) * uint64(pa.hs)   //! ... and in the pooled-key plane: slot `pbase` of `pstride` blocks a slot
+    def abstract raw_at(e : uint64) : float                  //! the raw-key plane's element `e`
+    def abstract raw_put(e : uint64; v : float) : void       //! ... written as a half
 
     def override gain_at(e : uint) : float {
         static_if (POOL) {
@@ -5197,7 +5240,7 @@ class template MetalQsaKeyT : MetalQsaRowT {
         static_if (STORE) {
             var i = tid
             while (i < pa.hs) {
-                raw_put(rb + pos * pa.hs + i, y[(pa.row0 + row) * pa.prow + i])
+                raw_put(rb + kv_at(pos, pa.hs, i), y[(pa.row0 + row) * pa.prow + i])
                 i += nt
             }
         }
@@ -5213,9 +5256,9 @@ class template MetalQsaKeyT : MetalQsaRowT {
                     while (c < pa.ratio) {
                         let pm = p0 + c
                         static_if (STORE) {
-                            m += pm >= pa.pos0 ? float(float16(y[(pa.row0 + pm - pa.pos0) * pa.prow + i])) : raw_at(rb + pm * pa.hs + i)
+                            m += pm >= pa.pos0 ? float(float16(y[(pa.row0 + pm - pa.pos0) * pa.prow + i])) : raw_at(rb + kv_at(pm, pa.hs, i))
                         } else {
-                            m += raw_at(rb + pm * pa.hs + i)
+                            m += raw_at(rb + kv_at(pm, pa.hs, i))
                         }
                         c++
                     }
@@ -5225,12 +5268,12 @@ class template MetalQsaKeyT : MetalQsaRowT {
                     i += nt
                 }
                 norm_staged(ss, pa.nbase)
-                let pb = pool_base(row) + b * pa.hs
+                let pb = pool_base(row) + kv_at(b, pa.hs, 0u)
                 i = tid
                 while (i < pa.hs) {
                     var o = 0.0
                     roped_into(i, p0, o)
-                    pool[pb + i] = float16(o)
+                    pool[pb + uint64(i)] = float16(o)
                     i += nt
                 }
             }
@@ -5293,7 +5336,7 @@ class template MetalQsaScoreT {
 
     def row_pos(row : uint) : uint => pa.pos0 + row   //! row `row`'s position
     [unused_argument(row)]
-    def pool_base(row : uint) : uint => pa.pbase      //! row `row`'s first element in the pooled-key plane
+    def pool_base(row : uint) : uint64 => kv_at(pa.pbase, pa.pstride, 0u) * uint64(pa.hs)   //! row `row`'s first element in the pooled-key plane: slot `pbase` of `pstride` blocks a slot
 
     def qsa_score_body {
         let item = gl_GlobalInvocationID.x / LANES
@@ -5305,13 +5348,13 @@ class template MetalQsaScoreT {
             if (b < (row_pos(row) + 1u) / pa.ratio) {
                 s = 0.0
                 let qb = (pa.row0 + row) * pa.prow + pa.hs
-                let kb = pool_base(row) + b * pa.hs
+                let kb = pool_base(row) + kv_at(b, pa.hs, 0u)
                 var hh = 0u
                 while (hh < pa.nh) {
                     var acc = 0.0
                     var d = lane
                     while (d < pa.hs) {
-                        acc = mad(y[qb + hh * pa.hs + d], float(pool[kb + d]), acc)
+                        acc = mad(y[qb + hh * pa.hs + d], float(pool[kb + uint64(d)]), acc)
                         d += LANES
                     }
                     static_if (LANES > 1u) {
@@ -5340,13 +5383,13 @@ class template MetalQsaPickT : MetalWgRadix {
     @template_constant LIST : bool = false
     @template_constant ROUTED : bool = false   //!< the rows are several streams': a row's position is its route row's count less one
     @ssbo @binding = 0 @role = "read" score : array<float>   //! the scores [rows x cap]
-    @ssbo @binding = 1 @role = "read" @template_gate = ROUTED rt : array<uint4>   //! a row's indexer route (`qsa_routes`): its raw and pooled planes, its slice's rows, its position + 1
+    @ssbo @binding = 1 @role = "read" @template_gate = ROUTED rt : array<uint64>   //! a row's indexer route (`qsa_routes`): its raw and pooled planes, its slice's rows, its position + 1
     @ssbo @binding = 2 @role = "write" picks : array<uint>   //! the rows' lists or masks
     @kargs pa : GkQsaArgs
 
     def row_pos(row : uint) : uint {
         static_if (ROUTED) {
-            return rt[row].w - 1u
+            return rt_cnt(rt, row) - 1u
         } else {
             return pa.pos0 + row
         }
@@ -5503,24 +5546,21 @@ class template MetalQsaPickT : MetalWgRadix {
 
 
 //! the indexer kernels' arguments over `rows` rows at positions `pos0` on: slot `slot` of a stream's planes of `seq` positions
-//! a slot, the rope table's rows `crow` apart, the scores `sw` a row and the pick lists `lw`
+//! a slot (`rbase` and `pbase` the slot, `rstride` and `pstride` its raw keys and its blocks), the scores `sw` a row, the picks `lw`
+[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena")]
 def metal_qsa_args(c : Config; slot, seq, pos0, rows, sw, lw : int64) : GkQsaArgs {
     let hs = uint(c.indexer_head_size)
     let half = uint((c.rope_dim > 0l ? c.rope_dim : c.head_size) / 2l)
     return GkQsaArgs(dim = uint(c.dim), hs = hs, nh = uint(c.indexer_n_head), ratio = uint(c.indexer_ratio),
-        keep = uint(c.indexer_top_k / c.indexer_ratio), rows = uint(rows), pos0 = uint(pos0), rbase = uint(slot * seq) * hs,
-        pbase = uint(slot * (seq / c.indexer_ratio)) * hs, prow = hs + uint(c.indexer_n_head) * hs, half = half,
+        keep = uint(c.indexer_top_k / c.indexer_ratio), rows = uint(rows), pos0 = uint(pos0), rbase = uint(slot), rstride = uint(seq),
+        pbase = uint(slot), pstride = uint(seq / c.indexer_ratio), prow = hs + uint(c.indexer_n_head) * hs, half = half,
         eps = c.norm_eps, wscale = 1.0 / sqrt(float(hs)), cap = uint(sw), lw = uint(lw))
 }
 
 //! the indexer kernels' arguments of a routed dispatch over `rows` rows of several streams, the scores `sw` a row and the pick
-//! lists `lw`: a row's position and planes are its indexer route row's, `pbase` the layer's slot `slot` in keys, which the
-//! routed scores scale by the blocks of the row's slice
-def metal_qsa_routed_args(c : Config; slot, rows, sw, lw : int64) : GkQsaArgs {
-    var pa = metal_qsa_args(c, slot, 0l, 0l, rows, sw, lw)
-    pa.pbase = uint(slot * c.indexer_head_size)
-    return pa
-}
+//! lists `lw`: a row's position and planes are its indexer route row's, and a slot's blocks its slice's rows over the ratio
+def metal_qsa_routed_args(c : Config; slot, rows, sw, lw : int64) : GkQsaArgs
+    => metal_qsa_args(c, slot, 0l, 0l, rows, sw, lw)
 
 //! The indexer's raw keys and the blocks they complete in one dispatch, the stamp of the template both homes stamp
 //! (`MetalQsaKeyT`): row `r` at `pos0 + r`, the stream's planes at `rbase` and `pbase`, the rope off the model's table rows,
@@ -5531,10 +5571,8 @@ class MetalQsaKey : MetalQsaKeyT {
     @ssbo @binding = 1 @role = "readwrite" @off = "roff" raw : array<float16>   //! the stream's raw-key plane
     override RSQRT = true
 
-    [unused_argument(row)]
-    def override raw_base(row : uint) : uint => pa.rbase
-    def override raw_at(e : uint) : float => float(raw[e])
-    def override raw_put(e : uint; v : float) {
+    def override raw_at(e : uint64) : float => float(raw[e])
+    def override raw_put(e : uint64; v : float) {
         raw[e] = float16(v)
     }
 
@@ -5555,11 +5593,9 @@ class MetalQsaKeyPool : MetalQsaKeyT {
     override RSQRT = true
     override STORE = false
 
-    [unused_argument(row)]
-    def override raw_base(row : uint) : uint => pa.rbase
-    def override raw_at(e : uint) : float => float(raw[e])
+    def override raw_at(e : uint64) : float => float(raw[e])
     [unused_argument(e, v)]
-    def override raw_put(e : uint; v : float) {
+    def override raw_put(e : uint64; v : float) {
     }
 
     [metal_kernel(name = "metal_qsa_key_pool_msl")]
@@ -5586,12 +5622,12 @@ class MetalQsaRowsMove {
     @ssbo @binding = 1 @role = "readwrite" @off = "poff" page : array<uint16>   //! the page's rows from the run's first
     @kargs pa : QsaMoveArgs
 
-    [metal_kernel(name = "metal_qsa_rows_move_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
+    [metal_kernel(name = "metal_qsa_rows_move_msl"), arch(at = "../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena")]
     def metal_qsa_rows_move {
         let i = gl_GlobalInvocationID.x
         if (i < pa.rows * pa.slots * pa.hs) {
             let ps = i / pa.hs
-            let r = ((ps % pa.slots) * pa.seq + pa.pos0 + ps / pa.slots) * pa.hs + i % pa.hs
+            let r = kv_at(kv_at(ps % pa.slots, pa.seq, pa.pos0 + ps / pa.slots), pa.hs, i % pa.hs)
             if (pa.up != 0u) {
                 raw[r] = page[i]
             } else {
@@ -5655,7 +5691,7 @@ class template MetalQsaScoreMtT {
     @template_constant RUNS : uint = 2u    //!< runs of sixteen blocks a simdgroup
     @template_constant ROUTED : bool = false   //!< the rows are several streams': a threadgroup one row, its position and its stream's pooled keys its indexer route row's
     @ssbo @binding = 0 @role = "read" y : array<float>                      //! the projected rows: the roped query heads
-    @ssbo @binding = 1 @role = "read" @template_gate = ROUTED rt : array<uint4>   //! a row's indexer route (`qsa_routes`)
+    @ssbo @binding = 1 @role = "read" @template_gate = ROUTED rt : array<uint64>   //! a row's indexer route (`qsa_routes`)
     @ssbo @binding = 2 @role = "read" @off = "poff" pool : array<float16>   //! the pooled-key plane; under `ROUTED` the arena, stepped to the row's plane
     @ssbo @binding = 3 @role = "write" @off = "scoff" score : array<float>  //! the scores [rows x cap], from the dispatch's first row
     @kargs pa : GkQsaArgs
@@ -5663,18 +5699,18 @@ class template MetalQsaScoreMtT {
 
     def row_pos(row : uint) : uint {
         static_if (ROUTED) {
-            return rt[row].w - 1u
+            return rt_cnt(rt, row) - 1u
         } else {
             return pa.pos0 + row
         }
     }
 
-    def pool_base(row : uint) : uint {
+    def pool_base(row : uint) : uint64 {
         static_if (ROUTED) {
-            // `pbase` is the layer's slot in keys: a block a key of the row's slice
-            return pa.pbase * (rt[row].z / pa.ratio)
+            // a slot's blocks are the row's slice's: its rows over the cells a block
+            return kv_at(pa.pbase, rt_cap(rt, row) / pa.ratio, 0u) * uint64(pa.hs)
         } else {
-            return pa.pbase
+            return kv_at(pa.pbase, pa.pstride, 0u) * uint64(pa.hs)
         }
     }
 
@@ -5710,7 +5746,7 @@ class template MetalQsaScoreMtT {
         let r0 = tile_row0()
         let rn = tile_rows(r0)
         static_if (ROUTED) {
-            arena_step(pool, rt[r0].y)
+            arena_step(pool, rt_v(rt, r0))
         }
         var e = gl_LocalInvocationID.x
         while (e < 32u * HS) {   //! a pad row stages as zero
@@ -5731,7 +5767,7 @@ class template MetalQsaScoreMtT {
             let b0 = ((gl_WorkGroupID.x * SG + sg) * RUNS + u) * 16u
             if (b0 < seenmax) {   //! the simdgroup takes this branch alike
                 let rb = min(b0, seenmax - 16u)
-                tmm2d_dt_run(acc, unsafe(addr(pool[kb + rb * HS])), HS, unsafe(addr(qt[0])), HS)
+                tmm2d_dt_run(acc, unsafe(addr(pool[kb + kv_at(rb, HS, 0u)])), HS, unsafe(addr(qt[0])), HS)
                 for [unroll_full] (f in range(2)) {
                     let ri = 4u * uint(f) + kq
                     if (ri < rn) {
@@ -5812,6 +5848,7 @@ def metal_qsa_score_mt_serves(pa : GkQsaArgs) : bool => qsa_score_mt_shape_ok(pa
 def metal_qsa_enc_score(enc : MetalComputeEncoder?; pa : GkQsaArgs; by : MetalBuffer?; qpool : uint64; bsc : MetalBuffer?; srow0 : int64 = 0l) {
     let rows = int64(pa.rows)
     var qa = pa
+    verify(rows * int64(pa.cap) * 32l <= 4_294_967_295l, "dasLLAMA metal: an indexer score dispatch past a 32-bit grid - the caller chunks its rows")
     let scoff = uint64(srow0 * int64(pa.cap) * 4l)
     if (metal_qsa_score_mt_serves(pa)) {
         g_qsa_score_mt_served++
@@ -5935,38 +5972,61 @@ class MetalQsaSelectBits : MetalQsaPickT {
     }
 }
 
-//! The window's fused rope and K/V store, the f16-region stamp of the template both homes stamp (`GkRopeKvStore`), the stores
-//! clamped: the grid (pairs x rows), row b's q pairs roped in place in the [q | k | v] rows, its k pairs roped into the region row
-//! its row-table entry names at depth cnt - 1 and its v pairs copied beside (`rope_kv_tabled`; `pa.mirbase` the layer index)
-[metal_dispatch(name = "enc_rpstb16_c", pso = "g_pso_rpstb16", tg = 64, grid = "npairs/64, nrows", params = "npairs : int64, nrows : int64")]
-class MetalRopeStoreBF16 : GkRopeKvStore {
-    typedef KT = float16
+//! The window's fused rope and K/V store on the template both homes stamp (`GkRopeKvStore`) over the route table: the grid
+//! (pairs x rows), row b's q pairs roped in place, its k pairs roped into the region row its table entry names at depth
+//! cnt - 1, its v pairs copied beside; the planes stand at the row's slice, the stores add the row's 64-bit offset inside it
+[ |> template_struct_instance]
+class template MetalRopeStoreRowsT : GkRopeKvStore {
     override SPLIT_TABLES = true
-    @ssbo @binding = 8 @role = "read" @off = "rtoff" rt : array<uint4>   //! a row's [k slice, v slice, per-layer stride, depth]
+    @ssbo @binding = 8 @role = "read" @off = "rtoff" rt : array<uint64>   //! a row's route words (`rt_k`, `rt_v`, `rt_cap`, `rt_cnt`)
 
-    [metal_kernel]
-    def metal_rope_store_b {
-        let rrow = rt[gl_WorkGroupID.y]
-        arena_step(kd, rrow.x)
-        arena_step(vd, rrow.y)
-        rope_kv_tabled(gl_GlobalInvocationID.x, gl_WorkGroupID.y, uint4(0u, 0u, rrow.z, rrow.w))
+    def row_ahead : uint64 => rt_store_at(rt, gl_WorkGroupID.y, pa.mirbase, pa.layr, pa.ring, pa.kvd)
+
+    def override st_k(i : uint; v : float) {
+        static_if (CLAMP16) {
+            kd[row_ahead() + uint64(i)] = half_sat(v)
+        } else {
+            kd[row_ahead() + uint64(i)] = v
+        }
+    }
+
+    def override st_v(i : uint; v : float) {
+        static_if (CLAMP16) {
+            vd[row_ahead() + uint64(i)] = half_sat(v)
+        } else {
+            vd[row_ahead() + uint64(i)] = v
+        }
+    }
+
+    def rope_store_rows {
+        arena_step(kd, rt_k(rt, gl_WorkGroupID.y))
+        arena_step(vd, rt_v(rt, gl_WorkGroupID.y))
+        if (gl_GlobalInvocationID.x < pa.npairs) {
+            rope_kv_pair(gl_WorkGroupID.y, gl_GlobalInvocationID.x, 0u, 0u)
+        }
     }
 }
 
-//! the f32-region stamp of the same form on `GkRopeKvStore`: straight stores, no clamp
-[metal_dispatch(name = "enc_rpstb32_c", pso = "g_pso_rpstb32", tg = 64, grid = "npairs/64, nrows", params = "npairs : int64, nrows : int64")]
-class MetalRopeStoreBF32 : GkRopeKvStore {
-    typedef KT = float
-    override CLAMP16 = false
-    override SPLIT_TABLES = true
-    @ssbo @binding = 8 @role = "read" @off = "rtoff" rt : array<uint4>   //! a row's [k slice, v slice, per-layer stride, depth]
+//! the f16-region stamp of `MetalRopeStoreRowsT` on `GkRopeKvStore`, the stores clamped
+[metal_dispatch(name = "enc_rpstb16_c", pso = "g_pso_rpstb16", tg = 64, grid = "npairs/64, nrows", params = "npairs : int64, nrows : int64")]
+class MetalRopeStoreBF16 : MetalRopeStoreRowsT {
+    typedef KT = float16
 
     [metal_kernel]
     def metal_rope_store_b {
-        let rrow = rt[gl_WorkGroupID.y]
-        arena_step(kd, rrow.x)
-        arena_step(vd, rrow.y)
-        rope_kv_tabled(gl_GlobalInvocationID.x, gl_WorkGroupID.y, uint4(0u, 0u, rrow.z, rrow.w))
+        rope_store_rows()
+    }
+}
+
+//! the f32-region stamp of `MetalRopeStoreRowsT` on `GkRopeKvStore`: straight stores, no clamp
+[metal_dispatch(name = "enc_rpstb32_c", pso = "g_pso_rpstb32", tg = 64, grid = "npairs/64, nrows", params = "npairs : int64, nrows : int64")]
+class MetalRopeStoreBF32 : MetalRopeStoreRowsT {
+    typedef KT = float
+    override CLAMP16 = false
+
+    [metal_kernel]
+    def metal_rope_store_b {
+        rope_store_rows()
     }
 }
 // Quant partD twin pair (the DF16 shape over block codecs): one sg per (row, head, 32-position
@@ -5980,7 +6040,7 @@ class template MetalSqAttnDQuantT {
     @ssbo @binding = 3 @role = "read" vqb : array<QB>
     @ssbo @binding = 4 @role = "read" q : array<float4>
     @ssbo @binding = 5 @role = "write" part : array<float>
-    @ssbo @binding = 6 @role = "read" @off = "rtoff" rt : array<uint4>    // per-row (k base BYTES, v base BYTES, cap_rows, cnt)
+    @ssbo @binding = 6 @role = "read" @off = "rtoff" rt : array<uint64>    //! a row's route words (`rt_k`, `rt_v`, `rt_cap`, `rt_cnt`)
     @uniform @binding = 7 ka : SqAttnDArgs
     @workgroup wacc : float[512]
     @workgroup @template_gate = WIDE wsc : float[128]   // a slice's scores, a simdgroup's share of each key
@@ -6002,20 +6062,19 @@ class template MetalSqAttnDQuantT {
         let bb = gl_WorkGroupID.z
         let hp = WIDE ? gl_SubgroupID : 0u   // the part of a wide head this simdgroup owns
         let gsg = WIDE ? gl_WorkGroupID.y : gl_WorkGroupID.y * 4u + gl_SubgroupID
-        let rrow = rt[bb]
-        let cnt = rrow.w
+        let cnt = rt_cnt(rt, bb)
         if (gsg >= nsgs || gsg * 32u >= cnt) {
             return
         }
         let sl = gl_SubgroupInvocationID
-        arena_step(ksh, rrow.x)
-        arena_step(kqb, rrow.x)
-        let kb0b = sq_route_base(lay, ka.layr, rrow.z)   // lay = the layer's flat row-BYTE prefix, layr the rings'
-        arena_step(vsh, rrow.y)
-        arena_step(vqb, rrow.y)
-        let vb0b = sq_route_base(lay, ka.layr, rrow.z)
-        let kb0h = kb0b / 2u
-        let vb0h = vb0b / 2u
+        arena_step(ksh, rt_k(rt, bb))
+        arena_step(kqb, rt_k(rt, bb))
+        let kb0b = sq_route_base(lay, ka.layr, rt_cap(rt, bb))   // lay = the layer's flat row-BYTE prefix, layr the rings'
+        arena_step(vsh, rt_v(rt, bb))
+        arena_step(vqb, rt_v(rt, bb))
+        let vb0b = sq_route_base(lay, ka.layr, rt_cap(rt, bb))
+        let kb0h = kb0b / 2ul
+        let vb0h = vb0b / 2ul
         let khblk = (h / kv_mul) * (hs / 32u) + hp * 4u
         let qoff = bb * qstride + h * sq_qhs(ka.qhs, hs)
         let ld = hs / 4u
@@ -6130,7 +6189,7 @@ class MetalRopeStoreBQ8 : MetalRopeStoreQ8Base {
     @ssbo @binding = 4 @role = "write" vqb : array<int8>
     @ssbo @binding = 5 @role = "weight" tcos : array<float>  // [B x head_size/2] per-row rope rows
     @ssbo @binding = 6 @role = "weight" tsin : array<float>
-    @ssbo @binding = 7 @role = "read" @off = "rtoff" rt : array<uint4>    // per-row (k base BYTES, v base BYTES, cap_rows, cnt)
+    @ssbo @binding = 7 @role = "read" @off = "rtoff" rt : array<uint64>    //! a row's route words (`rt_k`, `rt_v`, `rt_cap`, `rt_cnt`)
     @ssbo @binding = 8 @role = "weight" bias : array<float> // [qd | kvd | kvd] QKV bias (dummy-bound when has_bias == 0)
     @uniform @binding = 9 ka : RopeStoreBQ8Args
     @ssbo @binding = 10 @role = "write" qr : array<float>   //! the q rows roped in place, `qrow` apart (0: `qk`'s `qstride`)
@@ -6139,7 +6198,6 @@ class MetalRopeStoreBQ8 : MetalRopeStoreQ8Base {
     def metal_rope_store_b_q8 {
         let kvd = ka.nblk * 32u
         let bb = gl_WorkGroupID.y
-        let rrow = rt[bb]
         let qbase = bb * ka.qstride
         let tcb = bb * ((ka.rot != 0u && ka.rot != ka.head_size) ? ka.rot / 2u : ka.head_size / 2u)
         var stores = false
@@ -6154,15 +6212,15 @@ class MetalRopeStoreBQ8 : MetalRopeStoreQ8Base {
         let lay = ka.lay
         let rowb = ka.nblk * 34u
         if (isV) {
-            arena_step(vsh, rrow.y)
-            arena_step(vqb, rrow.y)
-            let vb0b = sq_route_base(lay, ka.layr, rrow.z) + kv_ring_row(rrow.w - 1u, ka.ring) * rowb   // lay = the flat row-byte prefix, layr the rings'
-            q8_store_lane(vsh, vqb, v, vb0b / 2u, vb0b, ge / 32u, ge % 32u)
+            arena_step(vsh, rt_v(rt, bb))
+            arena_step(vqb, rt_v(rt, bb))
+            let vb0b = rt_store_at(rt, bb, lay, ka.layr, ka.ring, rowb)   // lay = the flat row-byte prefix, layr the rings'
+            q8_store_lane(vsh, vqb, v, vb0b / 2ul, vb0b, ge / 32u, ge % 32u)
         } else {
-            arena_step(ksh, rrow.x)
-            arena_step(kqb, rrow.x)
-            let kb0b = sq_route_base(lay, ka.layr, rrow.z) + kv_ring_row(rrow.w - 1u, ka.ring) * rowb
-            q8_store_lane(ksh, kqb, v, kb0b / 2u, kb0b, ge / 32u, ge % 32u)
+            arena_step(ksh, rt_k(rt, bb))
+            arena_step(kqb, rt_k(rt, bb))
+            let kb0b = rt_store_at(rt, bb, lay, ka.layr, ka.ring, rowb)
+            q8_store_lane(ksh, kqb, v, kb0b / 2ul, kb0b, ge / 32u, ge % 32u)
         }
     }
 }
@@ -6176,7 +6234,7 @@ class MetalRopeStoreBNv4 : MetalRopeStoreNv4Base {
     @ssbo @binding = 2 @role = "write" vqb : array<uint8>
     @ssbo @binding = 3 @role = "weight" tcos : array<float>
     @ssbo @binding = 4 @role = "weight" tsin : array<float>
-    @ssbo @binding = 5 @role = "read" @off = "rtoff" rt : array<uint4>
+    @ssbo @binding = 5 @role = "read" @off = "rtoff" rt : array<uint64>
     @ssbo @binding = 6 @role = "weight" bias : array<float>
     @uniform @binding = 7 ka : RopeStoreBQ8Args
     @ssbo @binding = 8 @role = "write" qr : array<float>
@@ -6185,7 +6243,6 @@ class MetalRopeStoreBNv4 : MetalRopeStoreNv4Base {
     def metal_rope_store_b_nv4 {
         let kvd = ka.nblk * 32u
         let bb = gl_WorkGroupID.y
-        let rrow = rt[bb]
         let qbase = bb * ka.qstride
         let tcb = bb * ((ka.rot != 0u && ka.rot != ka.head_size) ? ka.rot / 2u : ka.head_size / 2u)
         var stores = false
@@ -6197,12 +6254,12 @@ class MetalRopeStoreBNv4 : MetalRopeStoreNv4Base {
         if (!stores) {
             return
         }
-        let row = sq_route_base(ka.lay, ka.layr, rrow.z) + kv_ring_row(rrow.w - 1u, ka.ring) * ka.nblk * KV_NVFP4_BLOCK_BYTES
+        let row = rt_store_at(rt, bb, ka.lay, ka.layr, ka.ring, ka.nblk * KV_NVFP4_BLOCK_BYTES)
         if (isV) {
-            arena_step(vqb, rrow.y)
+            arena_step(vqb, rt_v(rt, bb))
             nv4_store_lane(vqb, v, row, ge / 32u, ge % 32u)
         } else {
-            arena_step(kqb, rrow.x)
+            arena_step(kqb, rt_k(rt, bb))
             nv4_store_lane(kqb, v, row, ge / 32u, ge % 32u)
         }
     }
@@ -6220,7 +6277,7 @@ class MetalRopeStoreBTq4 : MetalRopeStoreTq4Base {
     @ssbo @binding = 5 @role = "weight" tcos : array<float>  // [B x head_size/2] per-row rope rows
     @ssbo @binding = 6 @role = "weight" tsin : array<float>
     @ssbo @binding = 7 @role = "weight" signs : array<float>
-    @ssbo @binding = 8 @role = "read" @off = "rtoff" rt : array<uint4>    // per-row (k base BYTES, v base BYTES, cap_rows, cnt)
+    @ssbo @binding = 8 @role = "read" @off = "rtoff" rt : array<uint64>    //! a row's route words (`rt_k`, `rt_v`, `rt_cap`, `rt_cnt`)
     @ssbo @binding = 9 @role = "weight" bias : array<float> // [qd | kvd | kvd] QKV bias (dummy-bound when has_bias == 0)
     @uniform @binding = 10 ka : RopeStoreBTq4Args
     @ssbo @binding = 11 @role = "readwrite" qr : array<float>   //! the q rows roped and rotated in place, `qrow` apart (0: `qk`'s `qstride`)
@@ -6241,7 +6298,6 @@ class MetalRopeStoreBTq4 : MetalRopeStoreTq4Base {
         let lid = gl_LocalInvocationID.x
         let hs = head_size
         let nkvh = nheads / kv_mul
-        let rrow = rt[bb]
         let qbase = bb * qstride
         let kv_dim = nkvh * hs
         let isQ = tgid < nheads
@@ -6273,14 +6329,14 @@ class MetalRopeStoreBTq4 : MetalRopeStoreTq4Base {
         let rowb = (kv_dim / 32u) * 18u
         let blk = hh * (hs / 32u) + lid / 32u   // block within the K/V row
         if (isK) {
-            arena_step(ksh, rrow.x)
-            arena_step(kqb, rrow.x)
-            let kb0b = sq_route_base(lay, ka.layr, rrow.z) + kv_ring_row(rrow.w - 1u, ka.ring) * rowb   // lay = the flat row-byte prefix, layr the rings'
+            arena_step(ksh, rt_k(rt, bb))
+            arena_step(kqb, rt_k(rt, bb))
+            let kb0b = rt_store_at(rt, bb, lay, ka.layr, ka.ring, rowb)   // lay = the flat row-byte prefix, layr the rings'
             tq4_store(ksh, kqb, d, qv, qother, kb0b, blk, lid, sl)
         } else {
-            arena_step(vsh, rrow.y)
-            arena_step(vqb, rrow.y)
-            let vb0b = sq_route_base(lay, ka.layr, rrow.z) + kv_ring_row(rrow.w - 1u, ka.ring) * rowb
+            arena_step(vsh, rt_v(rt, bb))
+            arena_step(vqb, rt_v(rt, bb))
+            let vb0b = rt_store_at(rt, bb, lay, ka.layr, ka.ring, rowb)
             tq4_store(vsh, vqb, d, qv, qother, vb0b, blk, lid, sl)
         }
     }
@@ -6319,9 +6375,9 @@ class MetalKvRowsQ8 : MetalRopeStoreQ8Base {
         let blk = bi % nblk
         let v = isV ? vs[e] : ks[e]
         if (isV) {
-            q8_store_lane(vsh, vqb, v, row * nblk * 17u, row * nblk * 34u, blk, e % 32u)
+            q8_store_lane(vsh, vqb, v, kv_at(row, nblk * 17u, 0u), kv_at(row, nblk * 34u, 0u), blk, e % 32u)
         } else {
-            q8_store_lane(ksh, kqb, v, row * nblk * 17u, row * nblk * 34u, blk, e % 32u)
+            q8_store_lane(ksh, kqb, v, kv_at(row, nblk * 17u, 0u), kv_at(row, nblk * 34u, 0u), blk, e % 32u)
         }
     }
 }
@@ -6346,7 +6402,7 @@ class MetalKvRowsNv4 : MetalRopeStoreNv4Base {
         let isV = gid >= total
         let e = isV ? gid - total : gid
         let bi = e / 32u
-        let row = (bi / nblk) * nblk * KV_NVFP4_BLOCK_BYTES
+        let row = kv_at(bi / nblk, nblk * KV_NVFP4_BLOCK_BYTES, 0u)
         if (isV) {
             nv4_store_lane(vqb, vs[e], row, bi % nblk, e % 32u)
         } else {
@@ -6378,7 +6434,7 @@ class MetalKvRowsTq4 : MetalRopeStoreTq4Base {
         let lid = gl_LocalInvocationID.x
         let isV = tgid >= nkvh
         let hh = isV ? tgid - nkvh : tgid
-        let at = row * kvd + hh * hs + lid
+        let at = kv_at(row, kvd, hh * hs + lid)
         var v = isV ? vs[at] : ks[at]
         tq4_fwht_signs_row(v, signs, lid, hs)
         let sl = gl_SubgroupInvocationID
@@ -6387,7 +6443,7 @@ class MetalKvRowsTq4 : MetalRopeStoreTq4Base {
         var qother = 0
         tq4_quant(v, d, qv, qother, sl)
         let blk = hh * (hs / 32u) + lid / 32u
-        let b0b = row * ka.nblk * 18u
+        let b0b = kv_at(row, ka.nblk * 18u, 0u)
         if (isV) {
             tq4_store(vsh, vqb, d, qv, qother, b0b, blk, lid, sl)
         } else {
@@ -6397,18 +6453,18 @@ class MetalKvRowsTq4 : MetalRopeStoreTq4Base {
 }
 
 //! element `e` of the nvfp4 rows at byte `b0b`
-def private kv_load_nv4_elem(qb : array<uint8>; b0b, e : uint) : float {
-    let gb = nv4_group_at(b0b, e / 32u)
-    let ge = e % 64u
-    let by = uint(qb[gb + ge / 2u])
-    return nvfp4kv_quant2((ge & 1u) != 0u ? by >> 4u : by & 15u) * nvfp4kv_scale_half(uint(qb[gb + 32u + ge / 16u]))
+def private kv_load_nv4_elem(qb : array<uint8>; b0b, e : uint64) : float {
+    let gb = nv4_group_at(b0b, e / 32ul)
+    let ge = uint(e % 64ul)
+    let by = uint(qb[gb + uint64(ge / 2u)])
+    return nvfp4kv_quant2((ge & 1u) != 0u ? by >> 4u : by & 15u) * nvfp4kv_scale_half(uint(qb[gb + uint64(32u + ge / 16u)]))
 }
 
 //! element `e` of the tq4 row at byte `b0b`, in the store's rotated basis
-def private kv_load_tq4_elem(sh : array<float16>; qb : array<uint8>; b0b, e : uint) : float {
-    let blk = b0b + (e / 32u) * KV_TQ4_BLOCK_BYTES
-    let by = uint(qb[blk + 2u + (e % 32u) / 2u])
-    return float(sh[blk / 2u]) * float(int((e & 1u) != 0u ? by >> 4u : by & 15u) - 8)
+def private kv_load_tq4_elem(sh : array<float16>; qb : array<uint8>; b0b : uint64; e : uint) : float {
+    let blk = b0b + uint64((e / 32u) * KV_TQ4_BLOCK_BYTES)
+    let by = uint(qb[blk + uint64(2u + (e % 32u) / 2u)])
+    return float(sh[blk / 2ul]) * float(int((e & 1u) != 0u ? by >> 4u : by & 15u) - 8)
 }
 
 //! A q8_0 region slab's rows decoded back into the window's K and V panels, a lane an element: the rows a block-codec
@@ -6432,11 +6488,11 @@ class MetalKvLoadQ8 {
         }
         let isV = gid >= total
         let e = isV ? gid - total : gid
-        let blk = e / 32u
+        let blk = uint64(e / 32u)
         if (isV) {
-            vs[e] = float(vsh[blk * 17u]) * float(vqb[blk * 34u + 2u + e % 32u])
+            vs[e] = float(vsh[blk * 17ul]) * float(vqb[blk * 34ul + uint64(2u + e % 32u)])
         } else {
-            ks[e] = float(ksh[blk * 17u]) * float(kqb[blk * 34u + 2u + e % 32u])
+            ks[e] = float(ksh[blk * 17ul]) * float(kqb[blk * 34ul + uint64(2u + e % 32u)])
         }
     }
 }
@@ -6459,9 +6515,9 @@ class MetalKvLoadNv4 {
             return
         }
         if (gid >= total) {
-            vs[gid - total] = kv_load_nv4_elem(vqb, 0u, gid - total)
+            vs[gid - total] = kv_load_nv4_elem(vqb, 0ul, uint64(gid - total))
         } else {
-            ks[gid] = kv_load_nv4_elem(kqb, 0u, gid)
+            ks[gid] = kv_load_nv4_elem(kqb, 0ul, uint64(gid))
         }
     }
 }
@@ -6489,14 +6545,14 @@ class MetalKvLoadTq4 : MetalRopeStoreTq4Base {
         let lid = gl_LocalInvocationID.x
         let isV = tgid >= nkvh
         let hh = isV ? tgid - nkvh : tgid
-        let b0b = row * ka.nblk * KV_TQ4_BLOCK_BYTES
+        let b0b = kv_at(row, ka.nblk * KV_TQ4_BLOCK_BYTES, 0u)
         let e = hh * hs + lid
         var o = isV ? kv_load_tq4_elem(vsh, vqb, b0b, e) : kv_load_tq4_elem(ksh, kqb, b0b, e)
         tq4_fwht_unsign_row(o, signs, lid, hs)
         if (isV) {
-            vs[row * kvd + e] = o
+            vs[kv_at(row, kvd, e)] = o
         } else {
-            ks[row * kvd + e] = o
+            ks[kv_at(row, kvd, e)] = o
         }
     }
 }
@@ -24641,9 +24697,9 @@ def metal_attn_tgs_race(dev : MetalDevice?; queue : MetalCommandQueue?) : tuple<
     var bq = metal_new_buffer(dev, uint64(SQ_ALL_ROWS_TG * 4096l * 4l))
     var bqt = metal_new_buffer(dev, uint64(attn_all_q_halves(SQ_ALL_ROWS_TG, 2l, 8l) * 2l))
     var bpart = metal_new_buffer(dev, uint64(attn_d_part_floats(SQ_ALL_ROWS_TG, 16l, 256l, 128l) * 4l))
-    var routes <- [for (r in range64(SQ_ALL_ROWS_TG)); uint4(0u, 0u, uint(keys), uint(keys - SQ_ALL_ROWS_TG + 1l + r))]
-    var brt = metal_buffer_from(dev, uint64(SQ_ALL_ROWS_TG * 16l), unsafe(addr<void?>(routes[0])))
-    var ka = SqAttnTileArgs(lay = 0u, layr = 0u, kstride = 512u, nheads = 16u, kv_mul = 8u, hs = 256u, scale = 0.0625, qstride = 4096u,
+    var routes <- [for (r in range64(SQ_ALL_ROWS_TG)); RouteAt(cap = keys, cnt = keys - SQ_ALL_ROWS_TG + 1l + r)]
+    var brt = route_table_buffer(dev, routes)
+    var ka = SqAttnTileArgs(lay = 0u, layr = 0ul, kstride = 512u, nheads = 16u, kv_mul = 8u, hs = 256u, scale = 0.0625, qstride = 4096u,
         keys = uint(keys), rows = 1u, qhs = 0u, gated = 0u, np = 128u)
     var rungs <- [for (k in range(1, int(128l / ATTN_TGS_STEP) + 1)); int64(k) * ATTN_TGS_STEP]
     var t_tile <- [for (_ in rungs); -1.0lf]

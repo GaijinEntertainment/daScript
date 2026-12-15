@@ -41,7 +41,7 @@ require daslib/typemacro_boost   // [template_struct_instance] — the layer enc
 // (own PSOs, zero copy drift).
 //
 // A session's K/V is its region of the device arena, keyed by Session.uid (`kv_region_prepare`,
-// `ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena`): the host holds no copy.
+// `ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena`): the host holds no copy.
 
 
 [finalize, arch(at="../ARCHITECTURE_GPU_METAL_LIFECYCLE.md#metal-family-lifecycle")]
@@ -118,7 +118,6 @@ struct private BatchTier {
     tiled : bool   //! a same-slab verify: its sites past eight rows take the rows8 form over row tiles
 }
 
-let private ROUTE_ROW_BYTES = 16ul   //! one KV route row: k base, v base, cap, key count
 
 // Everything one step's command buffer owns. The encode-ahead rail (g_pre) keeps ONE pre-encoded
 // for the predicted next position; forward() pokes the token-dependent bytes (embed row + rope
@@ -607,29 +606,28 @@ def private acquire_qsa(t : Model; s : Session; var r : StepRes; top, nrows, str
     }
 }
 
-//! row `i` of a stream's rows `g` as its indexer route: the stream's raw and pooled planes as route entries, its slice's rows
-//! and the row's position + 1
-def private qsa_route(g : QsaRows; i : int64) : uint4
-    => uint4(route_entry(g.qraw), route_entry(g.qpool), uint(g.cap), uint(g.pos0 + i + 1l))
+//! row `i` of a stream's rows `g` as indexer route row `row` of `rt`: the stream's raw and pooled planes, its slice's rows and
+//! the row's position + 1
+def private qsa_route_put(var rt : uint64?; row : int64; g : QsaRows; i : int64) {
+    route_row_put(rt, row, g.qraw, g.qpool, g.cap, g.pos0 + i + 1l)
+}
 
-//! The indexer routes of a step over several streams (`g_qsa_rows`), a `qsa_route` a row of its `nrows` in a buffer of
+//! The indexer routes of a step over several streams (`g_qsa_rows`), a `qsa_route_put` a row of its `nrows` in a buffer of
 //! `bytes`; the rows past the streams' take the first stream's first row's. One table serves every indexer layer: the
 //! layer's slot is the dispatch's.
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
 def private qsa_routes(nrows : int64; bytes : uint64) : MetalBuffer? {
     var brt = pool_acquire_untracked(g_upool, g_dev, bytes)
-    unsafe {
-        var rte = reinterpret<uint4?>(metal_buffer_contents(brt))
-        var held = 0l
-        for (g in g_qsa_rows) {
-            for (i in range64(g.nrows)) {
-                rte[g.row0 + i] = qsa_route(g, i)
-            }
-            held += g.nrows
+    var rte = unsafe(reinterpret<uint64?>(metal_buffer_contents(brt)))
+    var held = 0l
+    for (g in g_qsa_rows) {
+        for (i in range64(g.nrows)) {
+            qsa_route_put(rte, g.row0 + i, g, i)
         }
-        for (i in range64(held, nrows)) {
-            rte[i] = qsa_route(g_qsa_rows[0], 0l)
-        }
+        held += g.nrows
+    }
+    for (i in range64(held, nrows)) {
+        qsa_route_put(rte, i, g_qsa_rows[0], 0l)
     }
     return brt
 }
@@ -981,10 +979,7 @@ def private acquire_step(t : Model; s : Session; pos : int64; koff, voff : uint6
     }
     if (r.attn_d && nrows == 1l) {
         r.brt = pool_acquire_untracked(g_upool, g_dev, ROUTE_ROW_BYTES)
-        var route = fixed_array(route_entry(koff), route_entry(voff), uint(cap), uint(pos + 1l))
-        unsafe {
-            memcpy(metal_buffer_contents(r.brt), addr<void?>(route[0]), int64(ROUTE_ROW_BYTES))
-        }
+        route_row_put(unsafe(reinterpret<uint64?>(metal_buffer_contents(r.brt))), 0l, koff, voff, cap, pos + 1l)
     } elif (r.chunked && !r.attn_d) {
         r.bpart = pool_acquire(g_pool, g_dev, r.bytes_part)
         r.u_nch = uniform_u32(uint(nchunks))
@@ -1530,10 +1525,10 @@ def private encode_attn_d(t : Model; r : StepRes; enc : MetalComputeEncoder?; l,
     let blockc = kv_block_codec(r.kdt)
     let c = t.config
     let kvd = uint(layer_kv_dim(c, l))
-    let lays = route_per_layer ? uint2(0u, 0u) : kv_region_route_lay(t, r.kdt, l)
+    let lays = route_per_layer ? RouteLay() : kv_region_route_lay(t, r.kdt, l)
     //! the layer's own head class: `head_size` and the K/V row are its, so its heads a K/V head and its score scale follow
     let gd = qg_direct(c, r.kdt)
-    var dka = SqAttnDArgs(lay = lays.x, layr = lays.y, ring = uint(kv_region_ring(t, l)), kstride = blockc ? kvd / 32u : kvd, nheads = uint(n_heads),
+    var dka = SqAttnDArgs(lay = lays.lay, layr = lays.layr, ring = uint(kv_region_ring(t, l)), kstride = blockc ? kvd / 32u : kvd, nheads = uint(n_heads),
         kv_mul = uint(n_heads * head_size) / kvd, hs = uint(head_size),
         scale = c.attn_scale > 0.0 ? c.attn_scale : 1.0 / sqrt(float(head_size)),
         qstride = gd ? uint(2l * n_heads * head_size) : uint(n_heads * head_size) + 2u * kvd, nsgs = uint(r.d_nsgs),
@@ -1547,12 +1542,12 @@ def private encode_attn_d(t : Model; r : StepRes; enc : MetalComputeEncoder?; l,
     let gather = r.qsa_picked && layer_is_qsa(c, l)   //! an indexer layer past the dense rows: the rows' picks alone
     let entries = gather ? r.q_np : all || tile || pack ? attn_d_tile_pieces(r, all, pack, tkeys, kvh, int64(dka.kv_mul), n_heads) : r.d_nsgs
     if (gather) {
-        var ga = SqAttnTileArgs(lay = lays.x, layr = lays.y, kstride = dka.kstride, nheads = uint(n_heads), kv_mul = dka.kv_mul, hs = uint(head_size),
+        var ga = SqAttnTileArgs(lay = lays.lay, layr = lays.layr, kstride = dka.kstride, nheads = uint(n_heads), kv_mul = dka.kv_mul, hs = uint(head_size),
             scale = dka.scale, qstride = dka.qstride, qhs = dka.qhs, gated = dka.gated, np = uint(r.q_np), lw = uint(r.q_lw),
             ratio = uint(c.indexer_ratio))
         metal_qsa_enc_gather(enc, r.kdt, gd ? r.bdn_qg : r.bqkv, 0ul, r.bqh, r.bpart, r.brt, rtoff, ga, r.bqlst, r.q_np, n_heads, kvh, r.nrows)
     } elif (all || tile || pack) {
-        var tka = SqAttnTileArgs(lay = lays.x, layr = lays.y, kstride = dka.kstride, nheads = uint(n_heads), kv_mul = dka.kv_mul, hs = uint(head_size),
+        var tka = SqAttnTileArgs(lay = lays.lay, layr = lays.layr, kstride = dka.kstride, nheads = uint(n_heads), kv_mul = dka.kv_mul, hs = uint(head_size),
             scale = dka.scale, qstride = dka.qstride, keys = uint(tkeys), rows = uint(r.nrows), qhs = dka.qhs, gated = dka.gated,
             np = uint(entries))
         if (all) {
@@ -1964,7 +1959,7 @@ def private ple_side_step(r : StepRes; t : Model; enc : MetalComputeEncoder?) {
         } elif (r.batch_rows) {   // one row a session: each writes its own region's ring in place, as the single row does
             for (i in range64(nr)) {
                 let rb = uint64(i) * r.bytes_hcd
-                let pos_i = int64(g_b_rte[i * 4l + 3l]) - 1l   // the route table's cnt is the row's position + 1
+                let pos_i = route_row_cnt(g_b_rte, i) - 1l   // the route table's cnt is the row's position + 1
                 enc_ple_side_rows(enc, t, r.bhc, rb, r.bple_key, rb, r.bple_val, uint64(i) * uint64(c.dim * 4l), r.bple_gated, rb,
                     dn_pool_buffer(), g_b_ple_bases[i], dn_pool_buffer(), g_b_ple_bases[i], pos_i, 1l, false)
             }
@@ -2740,7 +2735,7 @@ def metal_mtp_seam_row(t : Model; var s : Session; token, pos : int64) : bool =>
 
 // ===== MTP B=2 same-slab verify (the spec step's trunk forward) =====
 
-var private @scratch g_vrt : array<uint>   // per-layer 2-row route entries: uint4(koff_el+lbase, voff_el+lbase, cap, cnt_i)
+var private @scratch @exact_size g_vrt : array<uint64>   //! the verify's route rows, a table a layer: each row's planes at the layer's slab
 
 //! the verify seat's rows: the session's uid (a session pointer is not identity, and a parked group
 //! outlives the call that held its session), its k+1 rows at `row0`, its slab and its recurrent slot
@@ -2946,7 +2941,7 @@ def private rope_store_verify(var e : VerifyLayerEnc; t : Model; enc : MetalComp
                               bbias, bcos_l, bsin_l : MetalBuffer?; lkoff, lvoff : uint64; rowb, qd, kv_dim, head_size, n_heads : int64) {
     let r & = unsafe(*e.r)
     let qkvd = uint(qd + 2l * kv_dim)
-    let rtoff = uint64(l * 16l * r.nrows)
+    let rtoff = uint64(l * r.nrows) * ROUTE_ROW_BYTES
     let vrot = int64(r.k_rot != 0u ? r.k_rot : r.k_hs)
     let gd = qg_direct(t.config, r.kdt)
     let bq = gd ? r.bdn_qg : null
@@ -2986,7 +2981,7 @@ def private attention_verify(var e : VerifyLayerEnc; t : Model; enc : MetalCompu
     let kv_dim = uint(c.n_kv_heads * head_size)
     let kstride = kv_block_codec(r.kdt) ? kv_dim / 32u : kv_dim
     let qkvd = uint(n_heads * head_size) + 2u * kv_dim
-    let rtoff = uint64(l * 16l * r.nrows)
+    let rtoff = uint64(l * r.nrows) * ROUTE_ROW_BYTES
     let vscale = c.attn_scale > 0.0 ? c.attn_scale : 1.0 / sqrt(float(head_size))
     let gd = qg_direct(c, r.kdt)
     let bq = gd ? r.bdn_qg : r.bqkv
@@ -3536,18 +3531,13 @@ def mtp_region_short(s : Session; pos, k : int64) : bool {
 //! pooled buffer and its byte size for the release
 def private group_routes(t : Model; r : StepRes; nr : int64) : tuple<buf : MetalBuffer?; bytes : uint64> {
     let c = t.config
-    g_vrt |> grow_resize((c.n_layers + c.n_layer_nextn) * 4l * nr)
+    g_vrt |> grow_resize((c.n_layers + c.n_layer_nextn) * ROUTE_ROW_WORDS * nr)
     for (l in range64(c.n_layers + c.n_layer_nextn)) {
         for (g in g_v_groups) {
             //! each group's layer bases follow ITS region's cap - a deeper stream's slice is taller than group 0's
-            let lb = route_entry(g.koff + uint64(kv_region_lbase(t, r.kdt, g.cap, l)))
-            let vb = route_entry(g.voff + uint64(kv_region_lbase(t, r.kdt, g.cap, l)))
+            let lb = uint64(kv_region_lbase(t, r.kdt, g.cap, l))
             for (i in range64(g.nr)) {
-                let e = (l * nr + g.row0 + i) * 4l
-                g_vrt[e] = lb
-                g_vrt[e + 1l] = vb
-                g_vrt[e + 2l] = uint(g.cap)
-                g_vrt[e + 3l] = uint(g.pos + 1l + i)
+                route_row_put(unsafe(addr(g_vrt[0])), l * nr + g.row0 + i, g.koff + lb, g.voff + lb, g.cap, g.pos + 1l + i)
             }
         }
     }
@@ -3557,14 +3547,14 @@ def private group_routes(t : Model; r : StepRes; nr : int64) : tuple<buf : Metal
     }
     for (l in range64(c.n_layers + c.n_layer_nextn)) {
         for (i in range64(covered, nr)) {
-            let e = (l * nr + i) * 4l
-            let e0 = (l * nr) * 4l
-            for (k in range64(4l)) {
+            let e = (l * nr + i) * ROUTE_ROW_WORDS
+            let e0 = (l * nr) * ROUTE_ROW_WORDS
+            for (k in range64(ROUTE_ROW_WORDS)) {
                 g_vrt[e + k] = g_vrt[e0 + k]
             }
         }
     }
-    let bytes_rt = uint64((c.n_layers + c.n_layer_nextn) * 16l * nr)
+    let bytes_rt = uint64((c.n_layers + c.n_layer_nextn) * nr) * ROUTE_ROW_BYTES
     var brt = pool_acquire_untracked(g_upool, g_dev, bytes_rt)
     unsafe {
         memcpy(metal_buffer_contents(brt), addr < void? >(g_vrt[0]), bytes_rt)
@@ -3698,10 +3688,19 @@ var private g_v_commit_one = g_env_metal.commit_one   //! an n-gram model's ring
 var private g_v_commit_one_rounds = 0l
 
 var private g_copy_sizes : table<uint64; MetalBuffer?>   //! a copy command's uniforms, one a distinct run length: a pool page's rows repeat one
+let private DEVICE_COPY_RUN = 0x40000000ul   //! the bytes one copy dispatch moves at the most
+var private g_copy_run = DEVICE_COPY_RUN     //! ... as a cell probes it: a copy of test size in several dispatches
+
+//! Test probe: the bytes one copy dispatch moves (0 = `DEVICE_COPY_RUN`), a multiple of 4
+def public set_metal_device_copy_run_probe_(bytes : uint64) {
+    g_copy_run = bytes == 0ul ? DEVICE_COPY_RUN : bytes
+}
+
+def public get_metal_device_copy_run_probe_() : uint64 => g_copy_run
 
 //! `spans` copied on the device as one command, run to its end (`register_device_copy`): K/V rows between a region and a
 //! pool page, a recurrent checkpoint row
-[cold_path]
+[cold_path, arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena")]
 def private device_copy_run(spans : array<DeviceCopy>) {
     return if (empty(spans))
     if (!metal_decode_init()) {
@@ -3711,11 +3710,16 @@ def private device_copy_run(spans : array<DeviceCopy>) {
     var enc = metal_new_compute_encoder(cb)
     g_copy_sizes |> clear()
     for (sp in spans) {
-        if (!key_exists(g_copy_sizes, sp.bytes)) {
-            g_copy_sizes[sp.bytes] = uniform_u32(uint(sp.bytes))
+        var at = 0ul
+        while (at < sp.bytes) {
+            let n = min(sp.bytes - at, g_copy_run)
+            if (!key_exists(g_copy_sizes, n)) {
+                g_copy_sizes[n] = uniform_u32(uint(n))
+            }
+            var un = g_copy_sizes[n]
+            enc_copy_bytes(enc, sp.src, sp.soff + at, sp.dst, sp.doff + at, un, int64(n))
+            at += n
         }
-        var un = g_copy_sizes[sp.bytes]
-        enc_copy_bytes(enc, sp.src, sp.soff, sp.dst, sp.doff, un, int64(sp.bytes))
     }
     metal_end_encoding(enc)
     metal_release(enc)
@@ -5699,7 +5703,7 @@ def public set_metal_moe_g4_unfused(v : bool) : bool {
 // (eval_batch's contract) — OPT-IN for benches only: DASLLAMA_METAL_BATCH_PIPE=1, gpu-logits only.
 var private g_b_pipe = false
 // per-step scratch reused across calls (row table image + per-row region slices)
-var private @scratch g_b_rte : array<uint>
+var private @scratch g_b_rte : array<uint64>
 var private @scratch g_b_koffs : array<uint64>
 var private @scratch g_b_voffs : array<uint64>
 var private @scratch g_b_caps : array<int64>
@@ -5846,7 +5850,7 @@ def private rope_store_batch(var e : BatchLayerEnc; t : Model; enc : MetalComput
     var r & = unsafe(*e.r)
     let blockc = kv_block_codec(r.kdt)
     let lays = kv_region_route_lay(t, r.kdt, l)
-    let lay_l = lays.x
+    let lay_l = lays.lay
     let ring_l = uint(kv_region_ring(t, l))
     let qkvd = uint(qd + 2l * kv_dim)
     let kvm_l = het ? r.k_kvm_sw : r.k_kvm
@@ -5860,18 +5864,18 @@ def private rope_store_batch(var e : BatchLayerEnc; t : Model; enc : MetalComput
     if (r.kdt == KVDtype.tq4) {
         var tka = RopeStoreBTq4Args(lay = lay_l, qd = uint(qd), head_size = uint(head_size),
             nheads = uint(n_heads), kv_mul = kvm_l, qstride = qkvd,
-            neox = r.k_neox, has_bias = r.k_hasb, rot = rot_l, qhs = qhs, qrow = qrow, layr = lays.y, ring = ring_l)
+            neox = r.k_neox, has_bias = r.k_hasb, rot = rot_l, qhs = qhs, qrow = qrow, layr = lays.layr, ring = ring_l)
         enc_rope_store_b_tq4(enc, r.bqkv, bcos_l, bsin_l, r.brt, bbias, tka,
             kvsh ? n_heads : n_heads + 2l * (kv_dim / head_size), r.nrows, head_size, 0ul, bq)
     } elif (blockc) {
         var qka = RopeStoreBQ8Args(lay = lay_l, nblk = uint(kv_dim / 32l), qd = uint(qd),
             head_size = uint(head_size), npairs_q = uint(qd / 2l), qstride = qkvd,
-            neox = r.k_neox, has_bias = r.k_hasb, rot = rot_l, qhs = qhs, qrow = qrow, layr = lays.y, ring = ring_l)
+            neox = r.k_neox, has_bias = r.k_hasb, rot = rot_l, qhs = qhs, qrow = qrow, layr = lays.layr, ring = ring_l)
         enc_rope_store_b_lanes(enc, r.kdt, r.bqkv, bcos_l, bsin_l, r.brt, bbias, qka,
             kvsh ? qd / 2l : q8_store_threads(qd, kv_dim), r.nrows, 0ul, bq)
     } elif (qkn_fused(t.config, r.kdt)) {
         var nka = qkn_args(t, l, qd, kv_dim, head_size, int64(rot_l), r.k_neox != 0u, r.k_hasb != 0u, r.k_eps, int64(qkvd), int64(rot_l) / 2l, int64(lay_l))
-        nka.layr = lays.y
+        nka.layr = lays.layr
         nka.ring = ring_l
         if (gd) {
             nka.qstride = qhs
@@ -5882,8 +5886,7 @@ def private rope_store_batch(var e : BatchLayerEnc; t : Model; enc : MetalComput
     } else {
         let npairs = kvsh ? qd / 2l : (qd + kv_dim) / 2l
         var rka = gk_rope_kv_args(qd, kv_dim, head_size, qd / 2l, npairs, r.k_neox != 0u, r.k_hasb != 0u, int64(rot_l),
-            0l, 0l, r.nrows, int64(qkvd), int64(qkvd), int64(rot_l) / 2l, int64(lay_l), int64(ring_l))
-        rka.layr = lays.y
+            0l, 0l, r.nrows, int64(qkvd), int64(qkvd), int64(rot_l) / 2l, int64(lay_l), int64(ring_l), lays.layr)
         enc_rope_store_b(enc, r.kdt == KVDtype.f16, r.bqkv, bcos_l, bsin_l, r.brt, bbias, rka,
             npairs, r.nrows)
     }
@@ -5900,7 +5903,7 @@ def private attention_batch(var e : BatchLayerEnc; t : Model; enc : MetalCompute
     let kvd = uint(layer_kv_dim(c, l))
     let qkvd = uint(n_heads * head_size) + 2u * kvd
     let lays = kv_region_route_lay(t, r.kdt, l)
-    let lay_l = lays.x
+    let lay_l = lays.lay
     let kstride_l = blockc ? kvd / 32u : kvd
     let kvm_l = het ? r.k_kvm_sw : r.k_kvm
     let scale_l = het ? r.k_scale_sw : r.k_scale
@@ -5919,7 +5922,7 @@ def private attention_batch(var e : BatchLayerEnc; t : Model; enc : MetalCompute
         // each row derives wstart from its own cnt; the comb skips that row's below-window chunks
         var pka = SqAttnPartBArgs(lay = lay_l, kstride = kstride_l, nheads = uint(n_heads),
             kv_mul = kvm_l, hs = uint(head_size), scale = scale_l, qstride = qstride,
-            nchmax = uint(r.nchmax), softcap = c.attn_logit_softcap, window = window_l, qhs = qhs, gated = gated, layr = lays.y,
+            nchmax = uint(r.nchmax), softcap = c.attn_logit_softcap, window = window_l, qhs = qhs, gated = gated, layr = lays.layr,
             ring = uint(kv_region_ring(t, l)))
         enc_attn_part_b(enc, r.kdt, bq, r.bpart, r.brt, pka, r.nrows, r.nchmax, n_heads, head_size)
         var cka = SqAttnCombArgs(nch = uint(r.nchmax), nheads = uint(n_heads),
@@ -5928,7 +5931,7 @@ def private attention_batch(var e : BatchLayerEnc; t : Model; enc : MetalCompute
     } else {
         var bka = SqAttnBArgs(lay = lay_l, kstride = kstride_l, nheads = uint(n_heads),
             kv_mul = kvm_l, hs = uint(head_size), scale = scale_l, qstride = qstride,
-            softcap = c.attn_logit_softcap, hass = hass_u, qhs = qhs, gated = gated, layr = lays.y)
+            softcap = c.attn_logit_softcap, hass = hass_u, qhs = qhs, gated = gated, layr = lays.layr)
         enc_attn_b(enc, r.kdt, bq, r.bxb, r.brt, bka, r.nrows, n_heads, head_size, bsnk)
     }
 }
@@ -6100,7 +6103,7 @@ def private batch_step_land(t : Model; ws : BatchWorkspace; var sessions : array
 def batch_rows_prepare(t : Model; ws : BatchWorkspace; var sessions : array<Session?>; nrows, poff : int64) : tuple<ok : bool; maxcnt : int64> {
     batch_row_groups(nrows)
     kv_region_joint_sessions(sessions, nrows)
-    g_b_rte |> resize(nrows * 4l)
+    g_b_rte |> resize(nrows * ROUTE_ROW_WORDS)
     g_b_koffs |> resize(nrows)
     g_b_voffs |> resize(nrows)
     g_b_caps |> resize(nrows)
@@ -6119,10 +6122,7 @@ def batch_rows_prepare(t : Model; ws : BatchWorkspace; var sessions : array<Sess
     for (i in range64(nrows)) {
         let cnt = ws.positions[i] + poff + 1l
         maxcnt = max(maxcnt, cnt)
-        g_b_rte[i * 4l] = route_entry(g_b_koffs[i])
-        g_b_rte[i * 4l + 1l] = route_entry(g_b_voffs[i])
-        g_b_rte[i * 4l + 2l] = uint(g_b_caps[i])
-        g_b_rte[i * 4l + 3l] = uint(cnt)
+        route_row_put(unsafe(addr(g_b_rte[0])), i, g_b_koffs[i], g_b_voffs[i], g_b_caps[i], cnt)
     }
     return (ok = true, maxcnt = maxcnt)
 }
@@ -6369,7 +6369,7 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
     let bytes_h = uint64(max(max(mp * hid_mx, mr * knfe), max(mr, mp) * 2l * nsh) * 4l)   //! the wider FFN width, the PLE gate rows (ple <= hidden) and the shared expert's gate|up pair all fit
     let bytes_tab = uint64(nrows * ((c.rope_dim > 0l ? c.rope_dim : head_size) / 2l) * 4l)   //! the rows are built at the ROTATED width (a partial carrier: rope_dim/2) - the copy below reads exactly them
     let bytes_tab_sw = uint64(nrows * half_sw * 4l)   // the swa pair's rows are ITS class's hs/2
-    let bytes_rt = uint64(nrows * 16l)
+    let bytes_rt = uint64(nrows) * ROUTE_ROW_BYTES
     let bytes_part = uint64(use_attn_d ? attn_d_part_floats(nrows, n_heads, hs_mx, attn_d_entries(d_nsgs, d_tile)) * 4l :
         nrows * n_heads * nchmax * (hs_mx + 2l) * 4l)
     var bx = pool_acquire(g_pool, g_dev, bytes_x)

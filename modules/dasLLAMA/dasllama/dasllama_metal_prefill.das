@@ -6352,18 +6352,19 @@ def pf_enc_qkn(enc : MetalComputeEncoder?; bq, bk, bv : MetalBuffer?; koff : uin
     }
 }
 
-var private g_attn_slab_reach = INDEX_REACH   //! the elements a score slab's 32-bit index reaches
+let private ATTN_SLAB_SCORES = 0x100000000ul   //! the scores a slab holds at the most past one step of rows: 8 GiB of halves
+var private g_attn_slab_scores = ATTN_SLAB_SCORES
 
-//! a test's stand-in for the score slab's reach (`elements`; 0 = the index's own 2^32): the pieced window's seam
-def public set_metal_attn_slab_reach_probe_(elements : uint64) {
-    g_attn_slab_reach = elements == 0ul ? INDEX_REACH : elements
+//! a test's stand-in for the scores a slab holds (0 = `ATTN_SLAB_SCORES`): the pieced window's seam
+def public set_metal_attn_slab_scores_probe_(scores : uint64) {
+    g_attn_slab_scores = scores == 0ul ? ATTN_SLAB_SCORES : scores
 }
 
-def public get_metal_attn_slab_reach_probe_() : uint64 => g_attn_slab_reach
+def public get_metal_attn_slab_scores_probe_() : uint64 => g_attn_slab_scores
 
-//! the query rows of one score slab over `nk64` keys a head, a multiple of `ATTN_SLAB_STEP`; 0 where not one step fits
+[arch(at="../ARCHITECTURE_GPU_PREFILL.md#prefill-attn-slab")]
 def attn_slab_rows(n_heads, nk64 : int64) : int64
-    => (int64(g_attn_slab_reach) / (n_heads * nk64) / ATTN_SLAB_STEP) * ATTN_SLAB_STEP
+    => max((int64(g_attn_slab_scores) / (n_heads * nk64) / ATTN_SLAB_STEP) * ATTN_SLAB_STEP, ATTN_SLAB_STEP)
 
 let ATTN_SLAB_STEP = 256l   //! a piece's rows keep every attention stamp's row tile whole
 
@@ -6418,7 +6419,7 @@ class MetalAttnQK {
                 ta[e] = c < kslab ? q[(qi0 + r) * ka.qd + h * ka.head_size + ks + c] * ka.scale : 0.0
                 let jr = e % 32u
                 let kc = e / 32u
-                tb[e] = (kc < kslab && j0 + jr < ka.npos) ? k[(j0 + jr) * ka.kv_dim + kvhoff + ks + kc] : 0.0
+                tb[e] = (kc < kslab && j0 + jr < ka.npos) ? k[kv_at(j0 + jr, ka.kv_dim, kvhoff + ks + kc)] : 0.0
                 e += 128u
             }
             barrier()
@@ -6438,16 +6439,15 @@ class MetalAttnQK {
             barrier()
             ks += 64u
         }
-        let row0 = (h * ka.qrows + qi0 + qm) * ka.np32 + (j0 + qn)
         var hc : simdgroup_half8x8
         sgmat_to_half(hc, c00)
-        simdgroup_store(hc, att, row0, ka.np32)
+        simdgroup_store(hc, att, attn_slab_at(ka.qrows, ka.np32, h, qi0 + qm, j0 + qn), ka.np32)
         sgmat_to_half(hc, c01)
-        simdgroup_store(hc, att, row0 + 8u, ka.np32)
+        simdgroup_store(hc, att, attn_slab_at(ka.qrows, ka.np32, h, qi0 + qm, j0 + qn + 8u), ka.np32)
         sgmat_to_half(hc, c10)
-        simdgroup_store(hc, att, row0 + 8u * ka.np32, ka.np32)
+        simdgroup_store(hc, att, attn_slab_at(ka.qrows, ka.np32, h, qi0 + qm + 8u, j0 + qn), ka.np32)
         sgmat_to_half(hc, c11)
-        simdgroup_store(hc, att, row0 + 8u * ka.np32 + 8u, ka.np32)
+        simdgroup_store(hc, att, attn_slab_at(ka.qrows, ka.np32, h, qi0 + qm + 8u, j0 + qn + 8u), ka.np32)
     }
 }
 
@@ -6494,11 +6494,11 @@ class template MetalAttnRowT {
         let qpos = ka.qoff + qi
         let cnt = (ka.uend > 0u && qpos >= ka.ulo && qpos < ka.uend) ? ka.uend : qpos + 1u
         let jlo = pf_av_lo(ka.window, qpos)
-        let rowbase = (h * ka.qrows + qi) * ka.np32
+        let rowbase = attn_slab_at(ka.qrows, ka.np32, h, qi, 0u)
         var m = -1.0e30
         var j = jlo + lid
         while (j < cnt) {
-            let sr = float(att[rowbase + j])
+            let sr = float(att[rowbase + uint64(j)])
             m = max(m, ka.softcap > 0.0 ? softcap_exp(sr, ka.softcap) : sr)
             j += nthreads
         }
@@ -6513,17 +6513,17 @@ class template MetalAttnRowT {
             while (j < hi) {
                 var e = 0.0
                 if (j >= jlo && j < cnt) {
-                    let sr = float(att[rowbase + j])
+                    let sr = float(att[rowbase + uint64(j)])
                     e = exp((ka.softcap > 0.0 ? softcap_exp(sr, ka.softcap) : sr) - rowmax)
                     sum += e
                 }
-                att[rowbase + j] = float16(e)
+                att[rowbase + uint64(j)] = float16(e)
                 j += nthreads
             }
         } else {
             j = jlo + lid
             while (j < cnt) {
-                let sr = float(att[rowbase + j])
+                let sr = float(att[rowbase + uint64(j)])
                 sum += exp((ka.softcap > 0.0 ? softcap_exp(sr, ka.softcap) : sr) - rowmax)
                 j += nthreads
             }
@@ -6593,9 +6593,9 @@ class MetalAttnAV {
                 let qpos = ka.qoff + qi0 + r
                 let sbase = (h * ka.qrows + qi0 + r) * 2u
                 //! jlimit is np32-clamped and jb steps by 32, so jb + c is always a live score column
-                let sr = float(att[(h * ka.qrows + qi0 + r) * ka.np32 + jb + c])
+                let sr = float(att[attn_slab_at(ka.qrows, ka.np32, h, qi0 + r, jb + c)])
                 ta[e] = pf_p_weight(sr, jb + c, qpos, ka.window, ka.softcap, ka.uend, ka.ulo, stat[sbase], stat[sbase + 1u])
-                tb[e] = jb + r < ka.npos ? v[(jb + r) * ka.kv_dim + kvhoff + d0 + c] : 0.0
+                tb[e] = jb + r < ka.npos ? v[kv_at(jb + r, ka.kv_dim, kvhoff + d0 + c)] : 0.0
                 e += 128u
             }
             barrier()
@@ -6644,7 +6644,7 @@ class template MetalAttnQKMmTensorT {
         let qhoff = h * ka.head_size
         let lid = gl_LocalInvocationID.x
         var acc : float[2048]
-        var cp = unsafe(addr(att[h * ka.qrows * ka.np32 + mBase * ka.np32 + nBase]))
+        var cp = unsafe(addr(att[attn_slab_at(ka.qrows, ka.np32, h, mBase, nBase)]))
         tmm2d_tg_begin_deva(acc, unsafe(addr(q[0])), 32u, 64u, 4u, 32u)
         var kb = 0u
         while (kb * 32u < ka.head_size) {
@@ -6652,7 +6652,7 @@ class template MetalAttnQKMmTensorT {
             while (work < 128u) {
                 let j = work >> 1u
                 let kh = (work & 1u) * 16u
-                let kp = unsafe(addr(k[(nBase + j) * ka.kv_dim + kvhoff + kb * 32u + kh]))
+                let kp = unsafe(addr(k[kv_at(nBase + j, ka.kv_dim, kvhoff + kb * 32u + kh)]))
                 for [unroll_full] (t in range(16)) {
                     twb[j * 32u + kh + uint(t)] = float16(unsafe(kp[t]) * ka.scale)
                 }
@@ -6716,11 +6716,11 @@ class MetalAttnQKMm : MetalMmTileBase {
         var mb : simdgroup_half8x8[2]
         var kb = 0u
         while (kb * 32u < ka.head_size) {
-            let srcA = (nBase + lr0) * kvd4 + kvhoff4 + (kb * 32u + il0 * 16u) / 4u
+            let srcA = kv_at(nBase + lr0, kvd4, kvhoff4 + (kb * 32u + il0 * 16u) / 4u)
             let a0 = k[srcA]
-            let a1 = k[srcA + 1u]
-            let a2 = k[srcA + 2u]
-            let a3 = k[srcA + 3u]
+            let a1 = k[srcA + 1ul]
+            let a2 = k[srcA + 2ul]
+            let a3 = k[srcA + 3ul]
             let srcB = (mBase + lr1) * qd4 + qoff4 + (kb * 32u + iy) / 4u
             let b0 = q[srcB] * ka.scale
             let b1 = q[srcB + 1u] * ka.scale
@@ -6751,13 +6751,12 @@ class MetalAttnQKMm : MetalMmTileBase {
             acc_quad(aB, bB, ma, mb, mc)
             kb++
         }
-        let base = h * ka.qrows * ka.np32
         let row0 = mBase + (sg / 2u) * 16u  //! accumulator rows = queries
         let col0 = nBase + (sg % 2u) * 32u  //! accumulator cols = keys
         var hc : simdgroup_half8x8
         for [unroll_full] (i in range(8)) {
             sgmat_to_half(hc, mc[i])
-            simdgroup_store(hc, att, base + (row0 + uint(i / 4) * 8u) * ka.np32 + col0 + uint(i % 4) * 8u, ka.np32)
+            simdgroup_store(hc, att, attn_slab_at(ka.qrows, ka.np32, h, row0 + uint(i / 4) * 8u, col0 + uint(i % 4) * 8u), ka.np32)
         }
     }
 }
@@ -6795,7 +6794,7 @@ class template MetalAttnAVMmTensorT {
                 let sbase = (h * ka.qrows + mBase + r) * 2u
                 let sm = stat[sbase]
                 let sinv = stat[sbase + 1u]
-                let ap = unsafe(addr(att[(h * ka.qrows + mBase + r) * ka.np32 + kb * 64u + ph]))
+                let ap = unsafe(addr(att[attn_slab_at(ka.qrows, ka.np32, h, mBase + r, kb * 64u + ph)]))
                 for [unroll_full] (t in range(16)) {
                     let jg = kb * 64u + ph + uint(t)
                     //! jg stays below np32 on both stamps, so only the V-row guard below varies with PADFREE
@@ -6809,7 +6808,7 @@ class template MetalAttnAVMmTensorT {
                 let p = work >> 1u
                 let ch = (work & 1u) * 32u
                 let pos = kb * 64u + p
-                let vp = unsafe(addr(v[pos * ka.kv_dim + kvhoff + vBase + ch]))
+                let vp = unsafe(addr(v[kv_at(pos, ka.kv_dim, kvhoff + vBase + ch)]))
                 for [unroll_full] (t in range(32)) {
                     twb[p * 64u + ch + uint(t)] = PADFREE ? float16(unsafe(vp[t])) : (pos < ka.npos ? float16(unsafe(vp[t])) : float16(0.0))
                 }
@@ -6873,26 +6872,26 @@ class template MetalAttnAVMmSgT : MetalMmTileBase {
         var kb = 0u
         while (kb * 32u < klimit) {
             let posg = kb * 32u + pr
-            let srcA = vok ? posg * kvd4 + kvhoff4 + (vBase + vc16) / 4u : 0u
+            let srcA = vok ? kv_at(posg, kvd4, kvhoff4 + (vBase + vc16) / 4u) : 0ul
             let zero = float4(0.0)
             let a0 = vok && (PADFREE || posg < ka.npos) ? v[srcA] : zero
-            let a1 = vok && (PADFREE || posg < ka.npos) ? v[srcA + 1u] : zero
-            let a2 = vok && (PADFREE || posg < ka.npos) ? v[srcA + 2u] : zero
-            let a3 = vok && (PADFREE || posg < ka.npos) ? v[srcA + 3u] : zero
-            let srcB = (h * ka.qrows + mBase + lr1) * ka.np32 + kb * 32u + iy
+            let a1 = vok && (PADFREE || posg < ka.npos) ? v[srcA + 1ul] : zero
+            let a2 = vok && (PADFREE || posg < ka.npos) ? v[srcA + 2ul] : zero
+            let a3 = vok && (PADFREE || posg < ka.npos) ? v[srcA + 3ul] : zero
+            let srcB = attn_slab_at(ka.qrows, ka.np32, h, mBase + lr1, kb * 32u + iy)
             let qpos = ka.qoff + mBase + lr1
             let sbase = (h * ka.qrows + mBase + lr1) * 2u
             let sm = stat[sbase]
             let sinv = stat[sbase + 1u]
             let jg = kb * 32u + iy
             let b0 = float4(pf_p_weight(float(att[srcB]), jg, qpos, ka.window, ka.softcap, ka.uend, ka.ulo, sm, sinv),
-                pf_p_weight(float(att[srcB + 1u]), jg + 1u, qpos, ka.window, ka.softcap, ka.uend, ka.ulo, sm, sinv),
-                pf_p_weight(float(att[srcB + 2u]), jg + 2u, qpos, ka.window, ka.softcap, ka.uend, ka.ulo, sm, sinv),
-                pf_p_weight(float(att[srcB + 3u]), jg + 3u, qpos, ka.window, ka.softcap, ka.uend, ka.ulo, sm, sinv))
-            let b1 = float4(pf_p_weight(float(att[srcB + 4u]), jg + 4u, qpos, ka.window, ka.softcap, ka.uend, ka.ulo, sm, sinv),
-                pf_p_weight(float(att[srcB + 5u]), jg + 5u, qpos, ka.window, ka.softcap, ka.uend, ka.ulo, sm, sinv),
-                pf_p_weight(float(att[srcB + 6u]), jg + 6u, qpos, ka.window, ka.softcap, ka.uend, ka.ulo, sm, sinv),
-                pf_p_weight(float(att[srcB + 7u]), jg + 7u, qpos, ka.window, ka.softcap, ka.uend, ka.ulo, sm, sinv))
+                pf_p_weight(float(att[srcB + 1ul]), jg + 1u, qpos, ka.window, ka.softcap, ka.uend, ka.ulo, sm, sinv),
+                pf_p_weight(float(att[srcB + 2ul]), jg + 2u, qpos, ka.window, ka.softcap, ka.uend, ka.ulo, sm, sinv),
+                pf_p_weight(float(att[srcB + 3ul]), jg + 3u, qpos, ka.window, ka.softcap, ka.uend, ka.ulo, sm, sinv))
+            let b1 = float4(pf_p_weight(float(att[srcB + 4ul]), jg + 4u, qpos, ka.window, ka.softcap, ka.uend, ka.ulo, sm, sinv),
+                pf_p_weight(float(att[srcB + 5ul]), jg + 5u, qpos, ka.window, ka.softcap, ka.uend, ka.ulo, sm, sinv),
+                pf_p_weight(float(att[srcB + 6ul]), jg + 6u, qpos, ka.window, ka.softcap, ka.uend, ka.ulo, sm, sinv),
+                pf_p_weight(float(att[srcB + 7ul]), jg + 7u, qpos, ka.window, ka.softcap, ka.uend, ka.ulo, sm, sinv))
             barrier()
             let tbase = sxyA + (vc16 / 8u) * 64u            //! first col-tile this thread touches
             tg_store_half4(ta, tbase, a0)
@@ -6949,10 +6948,10 @@ class template MetalAttnQKDevT {
         }
         let h = gl_WorkGroupID.z
         var acc : float[8192]
-        var cp = unsafe(addr(att[(h * ka.qrows + mBase) * ka.np32 + nBase]))
+        var cp = unsafe(addr(att[attn_slab_at(ka.qrows, ka.np32, h, mBase, nBase)]))
         tmm2d_tg_begin_devab(acc, MT, 64u, 4u)
         tmm2d_tg_step_devab(acc, unsafe(addr(q[mBase * ka.qd + h * ka.head_size])), ka.qd,
-            unsafe(addr(k[kv_ring_row(nBase, ka.ring) * ka.kv_dim + (h / ka.kv_mul) * ka.head_size])), ka.kv_dim, MT, 64u, ka.head_size)   //! 64 keys from a 64-row step: one ring piece
+            unsafe(addr(k[kv_at(kv_ring_row(nBase, ka.ring), ka.kv_dim, (h / ka.kv_mul) * ka.head_size)])), ka.kv_dim, MT, 64u, ka.head_size)   //! 64 keys from a 64-row step: one ring piece
         tmm2d_tg_store_half(acc, cp, MT, 64u, ka.np32)
     }
 }
@@ -6979,7 +6978,7 @@ class template MetalAttnAVDevT {
     @uniform @binding = 3 ka : AttnArgs
     @ssbo @binding = 4 @role = "read" stat : array<float>   //!< [n_heads x qrows] 1/sum
 
-    [metal_kernel]
+    [metal_kernel, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-device")]
     def metal_attn_av_dev {
         let mBase = gl_WorkGroupID.x * MT
         let vBase = TAIL ? (ka.head_size / 64u) * 64u : gl_WorkGroupID.y * 64u
@@ -6988,13 +6987,16 @@ class template MetalAttnAVDevT {
         let hi = pf_av_hi(ka.uend, ka.ulo, ka.npos, ka.qoff + mBase, MT)
         var acc : float[8192]
         var cp = unsafe(addr(xb[mBase * ka.qd + h * ka.head_size + vBase]))
-        let wrap = ka.ring == 0u ? hi : min(hi, (lo / ka.ring + 1u) * ka.ring)   //! a ring's keys run back to back up to its wrap, then from slot 0
+        let reach = max(AV_VIEW_ELEMS / ka.kv_dim, 1u)
         tmm2d_tg_begin_devabnt(acc, MT, NT, 4u)
-        tmm2d_tg_step_devabnt(acc, unsafe(addr(att[(h * ka.qrows + mBase) * ka.np32 + lo])), ka.np32,
-            unsafe(addr(v[kv_ring_row(lo, ka.ring) * ka.kv_dim + (h / ka.kv_mul) * ka.head_size + vBase])), ka.kv_dim, MT, NT, wrap - lo)
-        if (wrap < hi) {
-            tmm2d_tg_step_devabnt(acc, unsafe(addr(att[(h * ka.qrows + mBase) * ka.np32 + wrap])), ka.np32,
-                unsafe(addr(v[kv_ring_row(wrap, ka.ring) * ka.kv_dim + (h / ka.kv_mul) * ka.head_size + vBase])), ka.kv_dim, MT, NT, hi - wrap)
+        var key = lo
+        while (key < hi) {
+            // a run stops at the span's end, at its ring's wrap - the ring's keys go on from slot 0 - or at the view's reach
+            let wrap = ka.ring == 0u ? hi : min(hi, (key / ka.ring + 1u) * ka.ring)
+            let run = min(wrap - key, reach)
+            tmm2d_tg_step_devabnt(acc, unsafe(addr(att[attn_slab_at(ka.qrows, ka.np32, h, mBase, key)])), ka.np32,
+                unsafe(addr(v[kv_at(kv_ring_row(key, ka.ring), ka.kv_dim, (h / ka.kv_mul) * ka.head_size + vBase)])), ka.kv_dim, MT, NT, run)
+            key += run
         }
         tmm2d_tg_rowscale(acc, unsafe(addr(stat[h * ka.qrows + mBase])), MT, NT)
         tmm2d_tg_store(acc, cp, MT, NT, ka.qd)
@@ -7083,7 +7085,7 @@ class template MetalAttnFlashT {
         while (nb <= tgl) {
             barrier()
             let kb = nb + 15u <= tgl ? nb : tgl - 15u   //! the last step ends on the tile's last key: it reads no row past it, and masks the keys the step before took
-            tmm2d_rxp_run(sacc, unsafe(addr(k[kb * ka.kv_dim + khead])), ka.kv_dim)
+            tmm2d_rxp_run(sacc, unsafe(addr(k[kv_at(kb, ka.kv_dim, khead)])), ka.kv_dim)
             var s : float[8]
             for [unroll_full] (d in range(8)) {
                 s[d] = tmm2d_rx_dest(sacc, uint(d))
@@ -7154,7 +7156,7 @@ class template MetalAttnFlashT {
             for [unroll_full] (e in range(8)) {
                 tmm2d_rx_left(pacc, uint(e), float16(s[e]))
             }
-            let vp = unsafe(addr(v[kb * ka.kv_dim + khead]))
+            let vp = unsafe(addr(v[kv_at(kb, ka.kv_dim, khead)]))
             for [unroll_full] (c in range(8)) {
                 tmm2d_rxp_run(pacc, unsafe(vp + c * 16), ka.kv_dim)
                 for [unroll_full] (e in range(8)) {
@@ -13994,7 +13996,7 @@ def private pf_qsa_pick_acquire(t : Model; segs : array<PfSeg>; npos : int64; re
     q.bytes_lst = uint64(q.rows * q.lw * 4l)
     q.bytes_qh = uint64(attn_gather_q_halves(q.rows, c.n_kv_heads, c.head_size) * 2l)
     q.bytes_part = uint64(attn_d_part_floats(q.rows, c.n_heads, c.head_size, q.np) * 4l)
-    q.bytes_rt = uint64(npos * 16l)
+    q.bytes_rt = uint64(npos) * ROUTE_ROW_BYTES
     q.bsc = pool_acquire_pinned(g_pf_pool, g_dev, q.bytes_sc)
     q.blst = pool_acquire_pinned(g_pf_pool, g_dev, q.bytes_lst)
     q.bqh = pool_acquire_pinned(g_pf_pool, g_dev, q.bytes_qh)
@@ -14009,14 +14011,10 @@ def private pf_qsa_pick_acquire(t : Model; segs : array<PfSeg>; npos : int64; re
         q.bqrot = pool_acquire_pinned(g_pf_pool, g_dev, q.bytes_qrot)
     }
     pf_qsa_trace_arm(npos, q.lw, sw / 32l)
-    unsafe {
-        var rt = reinterpret<uint4?>(metal_buffer_contents(q.brt))
-        for (sg in segs) {
-            let ke = route_entry(sg.reg_koff)
-            let ve = route_entry(sg.reg_voff)
-            for (p in range64(sg.npos)) {
-                rt[sg.row0 + p] = uint4(ke, ve, uint(sg.reg_cap), uint(sg.start_pos + p + 1l))
-            }
+    var rt = unsafe(reinterpret<uint64?>(metal_buffer_contents(q.brt)))
+    for (sg in segs) {
+        for (p in range64(sg.npos)) {
+            route_row_put(rt, sg.row0 + p, sg.reg_koff, sg.reg_voff, sg.reg_cap, sg.start_pos + p + 1l)
         }
     }
     return q
@@ -14243,7 +14241,7 @@ def private pf_enc_qsa_attend(t : Model; enc : MetalComputeEncoder?; q : PfQsaPi
     let tab = metal_qsa_rope_tab(t, sg.nk)
     let kdt = sg.s.kv_dtype_k
     let lays = kv_region_route_lay(t, kdt, l)
-    var ga = SqAttnTileArgs(lay = lays.x, layr = lays.y, kstride = uint(kv_row_units(kdt, kvd)), nheads = uint(n_heads), kv_mul = uint(kv_mul), hs = uint(hs),
+    var ga = SqAttnTileArgs(lay = lays.lay, layr = lays.layr, kstride = uint(kv_row_units(kdt, kvd)), nheads = uint(n_heads), kv_mul = uint(kv_mul), hs = uint(hs),
         scale = scale, qstride = uint(qd), qhs = 0u, gated = 0u, np = uint(q.np), lw = uint(q.lw), ratio = uint(c.indexer_ratio))
     var cka = SqAttnCombDArgs(nchmax = uint(q.np), nheads = uint(n_heads * halves), hs = uint(hs / halves),
         hass = bsnk != null ? 1u : 0u, hdiv = uint(halves))
@@ -14255,7 +14253,7 @@ def private pf_enc_qsa_attend(t : Model; enc : MetalComputeEncoder?; q : PfQsaPi
         pa.row0 = uint(row)
         metal_qsa_enc_picks(t, enc, l, pa, g_pf_qsa_y, mq.qpool, q.bsc, q.blst, tab.bcos, tab.bsin, 0l)
         pf_qsa_trace_chunk(enc, q, l, pa)
-        let rtoff = uint64(row * 16l)
+        let rtoff = uint64(row) * ROUTE_ROW_BYTES
         let xoff = uint64(row * qd * 4l)
         if (kdt == KVDtype.tq4) {   //! a tq4 region's rows are rotated: the chunk's queries rotate into a scratch plane, its sums rotate back
             enc_fwht_sign(enc, bq, xoff, q.bqrot, u_hs, u_qd, n_heads, n, hs)
@@ -14401,9 +14399,6 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     var why = MetalPrefillDecline.none
     for (sg in segs) {
         why = prefill_decline(t, *sg.s, sg.npos, sg.start_pos)
-        if (why == MetalPrefillDecline.none && sg.slab_rows == 0l) {
-            why = MetalPrefillDecline.shape   //! not one step of the window's rows indexes its score slab
-        }
         break if (why != MetalPrefillDecline.none)
     }
     if (why == MetalPrefillDecline.none && nseg > 1l) {
@@ -15378,7 +15373,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                             pf_mark(ts_all, "encode: score slab MB", int(bytes_att >> 20ul))
                         }
                         var p0 = 0l
-                        while (p0 < pk0) {   //! the segment's rows a score slab at a time: one piece wherever the slab indexes whole
+                        while (p0 < pk0) {
                             let pn = min(sg.npos - p0, sg.slab_rows)
                             let pmp = ((pn + 31l) / 32l) * 32l
                             let pnk64 = ((sg.start_pos + p0 + pn + 63l) / 64l) * 64l

@@ -1235,7 +1235,7 @@ def private carry_cell(t : T?; m : Model; tag : string; prompt : array<int64>; b
 }
 
 //! a stream whose slice lies apart from two standing streams' in the arena, wherever the free list places it
-//! (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena`): its window feeds the region and its rounds draft, the route entries
+//! (`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena`): its window feeds the region and its rounds draft, the route entries
 //! naming its own slice - every round's next token is a near stream's plain step's (the control: the slice starts past the
 //! arena's first, so an entry of zero would read another slice's rows)
 def private far_slice_cell(t : T?; m : Model; tag : string; prompt : array<int64>) {   // nolint:LINT012,LINT019 - das_metal half

@@ -2703,7 +2703,7 @@ struct GkRopeKvArgs {
     mirbase : uint     //! the layer's base in the mirror planes, ahead of a row's own (the Vulkan token block's; Metal binds the row), or the
                        //! layer index where a row table carries the per-layer stride (Metal's window form)
     ring : uint        //! a sliding layer's ring rows: a row lands at `kv_ring_row` of its position; 0 = the flat slab
-    layr : uint        //! the row-table form: the rings' rows ahead of the layer in a stream's slice, past `mirbase` layers of its stride
+    layr : uint64        //! the row-table form: the rings' rows ahead of the layer in a stream's slice, past `mirbase` layers of its stride
     qhs : uint         //! a head's stride in a q row (0 reads as `hs`): 2 x hs on a gated [q | gate] row
     voff : uint        //! the window form: the v rows' element base in vsrc, a row's v at `voff` plus its `kvrow`
     pos0 : uint        //! the window form: the first row's position, its mirror row
@@ -2714,11 +2714,11 @@ struct GkRopeKvArgs {
 //! base bound at their own offsets), and the N-row form's strides and bases where a home passes them
 def gk_rope_kv_args(qd, kvd, hs, npairs_q, npairs : int64; neox, has_bias : bool; rot : int64; boff : int64 = 0l; cbase : int64 = 0l;
                     rows : int64 = 1l; kvrow : int64 = 0l; qrow : int64 = 0l; cosrow : int64 = 0l; mirbase : int64 = 0l;
-                    ring : int64 = 0l) : GkRopeKvArgs
+                    ring : int64 = 0l; layr : uint64 = 0ul) : GkRopeKvArgs
     => GkRopeKvArgs(qd = uint(qd), kvd = uint(kvd), hs = uint(hs), npairs_q = uint(npairs_q), npairs = uint(npairs),
         neox = neox ? 1u : 0u, has_bias = has_bias ? 1u : 0u, rot = uint(rot),
         qrow = uint(qrow), kvrow = uint(kvrow), boff = uint(boff), cstride = uint(cosrow), ccos = uint(cbase),
-        rows = uint(rows), mirbase = uint(mirbase), ring = uint(ring))
+        rows = uint(rows), mirbase = uint(mirbase), ring = uint(ring), layr = layr)
 
 //! The fused rope and K/V store, an invocation a rotation pair of a row: a q pair ropes in place, a k pair ropes into the mirror
 //! K row and copies its v pair into the V row, the bias rows added first, the f16 stamps clamped into the half range, the pairs
@@ -2805,15 +2805,6 @@ class template GkRopeKvStore {
         }
     }
 
-    //! the row-table form a kernel over (`npairs` x rows) invocations takes: pair `gid` of row `row`, whose table entry `rrow` holds
-    //! its mirror K and V bases, the per-layer stride `pa.mirbase` layers of which sit ahead, and its depth (the row lands at depth - 1)
-    def rope_kv_tabled(gid, row : uint; rrow : uint4) {
-        if (gid < pa.npairs) {
-            let ahead = pa.mirbase * rrow.z + pa.layr + kv_ring_row(rrow.w - 1u, pa.ring) * pa.kvd
-            rope_kv_pair(row, gid, rrow.x + ahead, rrow.y + ahead)
-        }
-    }
-
     //! the window form a kernel over (`npairs` x `rows`) invocations takes: pair `gid` of row `p`, the window's row `row0 + p`
     //! at position `pos0 + p` of the layer's mirror (`mirbase`)
     def rope_kv_window(gid, p : uint) {
@@ -2893,7 +2884,7 @@ struct GkQknRopeArgs {
     skipnorm : uint    //! the rope alone, no per-head norm
     hscale : float     //! the q twin's scale (`HX` stamps)
     ring : uint        //! a sliding layer's ring rows: a row lands at `kv_ring_row` of its position; 0 = the flat slab
-    layr : uint        //! Metal's rows form: the rings' rows ahead of the layer in a stream's slice, past its `layerbase` stride
+    layr : uint64        //! Metal's rows form: the rings' rows ahead of the layer in a stream's slice, past its `layerbase` stride
 }
 
 //! The fused per-head q/k RMSNorm, rope and K/V store, a workgroup of `LANES` a head (`ARCHITECTURE_GPU_SHARED_KERNELS.md`):
@@ -4593,8 +4584,8 @@ struct GkQsaArgs {
     rows : uint     //! the rows of the dispatch
     wbase : uint    //! the layer's first element in the projection weights: `hs` key rows then `nh * hs` query rows, `dim` each
     nbase : uint    //! the layer's first element in the gains: the key's `hs`, then the query's
-    rbase : uint    //! the layer's first element in the region's raw-key rows, `hs` a position
-    pbase : uint    //! ... and in its pooled-key rows, `hs` a block
+    rbase : uint    //! the layer's first element in the region's raw-key rows, `hs` a position; on Metal the layer's slot, `rstride` keys a slot (`metal_qsa_args`)
+    pbase : uint    //! ... and in its pooled-key rows, `hs` a block; on Metal the slot again, `pstride` blocks a slot
     prow : uint     //! a row's stride in the projected rows: `hs + nh * hs`
     cap : uint      //! the blocks a row's scores hold, `QSA_SEL_WG` times a multiple of 32
     wtok : uint     //! 1 = a row's position is its token block's; 0 = the rows are a window's, row `r` at `pos0 + r`

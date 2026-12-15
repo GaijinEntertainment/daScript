@@ -24,6 +24,12 @@ require daslib/command_line
 require dasllama/dasllama_env   // parity_full_mode: the full suite's flag
 require _daslang_argv   // daslang_argv: a spawned compile leaves out the modules its parent leaves out
 
+//! The far kernel cells' geometry - plain numbers, so a build without a GPU module reads them
+let FAR_BIND = 4_299_161_600ul   //! a far cell's offset: 4 GiB and 4 MiB of a plane's unit - the bytes a row's plane is bound at, the elements, halves or route units a far layout counts in
+let FAR_BIND_ROOM = FAR_BIND + 16_777_216ul   //! ... and the buffer a row's plane asks the device for: the bind and 16 MiB of rows
+let FAR_KV_ELEMS = 134_217_728   //! a far K or V plane's row stride in elements: key row 32 starts at element 2^32
+let FAR_QROWS = 67_108_864       //! a far score slab's row extent: at 64 keys a row the second head starts at score 2^32
+
 let POISON = 7.5   //! the slots a kernel must never read or write: a large finite value, so a stray read lands in the sum
 let SLAB_GAP = 3   //! the poisoned slots `put_run` leaves before a run of a slab plane
 

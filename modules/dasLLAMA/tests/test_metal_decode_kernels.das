@@ -30,7 +30,8 @@ require math
 // are gated token-for-token by the decode parity arms (arm7-q8kv / arm7b-tq4kv / arm7c-nv4kv).
 //
 // Skips: without das_metal in the build or a Metal device every cell skips; the QSA indexer's matrix-unit score cells
-// skip by name on a box whose toolchain has no Metal-4 tensor ops (`tensor_pso_or_skip`).
+// skip by name on a box whose toolchain has no Metal-4 tensor ops (`tensor_pso_or_skip`), and a far cell skips by name where the
+// device makes no buffer of its planes' length or cannot hold them all (`far_room`, `cell_record`).
 
 let HS = 64                             // head_size == threads per group; epl = HS/32 = 2
 let N_HEADS = 4
@@ -39,6 +40,9 @@ let KV_DIM = (N_HEADS / KV_MUL) * HS
 let QD = N_HEADS * HS
 let NBLK = KV_DIM / 32                  // q8/tq4 blocks per KV row
 let CHUNK = 64                          // the split-K chunk height the part kernels hardcode
+let private FAR_ROW_BLOCKS = 4_194_304     //! a far layer's row stride in 32-element blocks under a block codec (`FAR_KV_ELEMS` in elements): its rows pass 4 GiB by row 31 under q8, by row 57 under tq4 and nv4
+let private FAR_ROWS = 100                 //! the keys a far one-stream cell holds: the later of them past what 32 bits reach
+let private FAR_NEAR_ROWS = 30             //! ... and the first of them, which a 32-bit offset still reaches under either stride
 
 let private BAR_ATTN = Bar(rel = 2e-3, poison_scaled = true)   //! reduction-order noise against the f16-exact fixture and the dequant truth; the poisoned last element moves 0.5 of its magnitude floored at 1
 
@@ -72,7 +76,9 @@ def private gate_want(t : T?; tag : string; var want : array<float>; gate : arra
 }
 
 // the single-threadgroup form: one dispatch, the whole context in one pass
-def private sq_single_gate(t : T?; var dev, queue; tag : string; cnt : int; softcap : float; hass : bool; gated : bool = false) {
+def private sq_single_gate(t : T?; var dev, queue; tag : string; cnt : int; softcap : float; hass : bool; gated : bool = false; far : bool = false) {
+    let far_stride = uint64(FAR_KV_ELEMS) * 2ul
+    return if (far && !far_room(t, dev, tag, [uint64(cnt) * far_stride]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = stamp_of(@@enc_attn16_c)
@@ -82,12 +88,12 @@ def private sq_single_gate(t : T?; var dev, queue; tag : string; cnt : int; soft
         let sink_v = 0.375
         var inscope kc <- kv_f16(cnt)
         var inscope gate <- attn_gate_row(QD)
-        let bk = mc |> in_plain(kc)
-        let bv = mc |> in_plain(kc)            // V reads the same slab — the oracle mirrors that
+        let bk = far ? (mc |> in_strided(kc, cnt, far_stride)) : (mc |> in_plain(kc))
+        let bv = bk            // V reads the same slab — the oracle mirrors that
         let bq = gated ? (mc |> in_(q_gate_plane(attn_q_row(QD), gate, HS))) : (mc |> in_(attn_q_row(QD)))
         let by = mc |> out_words(QD, -1000.0)
         let bsink = mc |> in_(plane_of(N_HEADS, sink_v))
-        var ka = SqAttnArgs(cnt = uint(cnt), kstride = uint(KV_DIM), nheads = uint(N_HEADS),
+        var ka = SqAttnArgs(cnt = uint(cnt), kstride = uint(far ? FAR_KV_ELEMS : KV_DIM), nheads = uint(N_HEADS),
             kv_mul = uint(KV_MUL), hs = uint(HS), scale = scale, softcap = softcap,
             hass = hass ? 1u : 0u, qhs = gated ? uint(2 * HS) : 0u, gated = gated ? 1u : 0u)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
@@ -101,12 +107,18 @@ def private sq_single_gate(t : T?; var dev, queue; tag : string; cnt : int; soft
             gate_want(t, tag, want, gate)
         }
         check_buf(t, "decode {tag}", mc.buf[by], want, BAR_ATTN, Shape(row_width = HS))
+        if (far) {
+            var inscope kf <- [for (h in kc); float(h)]
+            near_rows_control(t, "decode {tag}", kf, kf, attn_q_row(QD), scale, softcap, hass, sink_v, 0, want)
+        }
     }
 }
 
 // the split-K pair: one threadgroup per (head, chunk) writes an unnormalized partial, the comb
 // kernel rescales across chunks. `window` > 0 also exercises the chunk mask + the chlo skip.
-def private sq_part_gate(t : T?; var dev, queue; tag : string; cnt, window : int; gated : bool = false) {
+def private sq_part_gate(t : T?; var dev, queue; tag : string; cnt, window : int; gated : bool = false; far : bool = false) {
+    let far_stride = uint64(FAR_KV_ELEMS) * 2ul
+    return if (far && !far_room(t, dev, tag, [uint64(cnt) * far_stride]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let sp = stamp_of(@@enc_attnp16_c)
@@ -121,13 +133,13 @@ def private sq_part_gate(t : T?; var dev, queue; tag : string; cnt, window : int
         let chlo = wstart / CHUNK             // the driver's first live chunk
         var inscope kc <- kv_f16(cnt)
         var inscope gate <- attn_gate_row(QD)
-        let bk = mc |> in_plain(kc)
-        let bv = mc |> in_plain(kc)
+        let bk = far ? (mc |> in_strided(kc, cnt, far_stride)) : (mc |> in_plain(kc))
+        let bv = bk
         let bq = gated ? (mc |> in_(q_gate_plane(attn_q_row(QD), gate, HS))) : (mc |> in_(attn_q_row(QD)))
         let bpart = mc |> out_words(N_HEADS * nchunks * (HS + 2), -1000.0)
         let by = mc |> out_words(QD, -1000.0)
         let bsink = mc |> in_(plane_of(N_HEADS, 0.0))
-        var kap = SqAttnPartArgs(cnt = uint(cnt), kstride = uint(KV_DIM), nheads = uint(N_HEADS),
+        var kap = SqAttnPartArgs(cnt = uint(cnt), kstride = uint(far ? FAR_KV_ELEMS : KV_DIM), nheads = uint(N_HEADS),
             kv_mul = uint(KV_MUL), hs = uint(HS), scale = scale, nchunks = uint(nchunks),
             softcap = 0.0, window = uint(window), qhs = gated ? uint(2 * HS) : 0u, gated = gated ? 1u : 0u)
         var kac = SqAttnCombArgs(nch = uint(nchunks), nheads = uint(N_HEADS), hs = uint(HS),
@@ -146,6 +158,10 @@ def private sq_part_gate(t : T?; var dev, queue; tag : string; cnt, window : int
             gate_want(t, tag, want, gate)
         }
         check_buf(t, "decode {tag}", mc.buf[by], want, BAR_ATTN, Shape(row_width = HS))
+        if (far) {
+            var inscope kf <- [for (h in kc); float(h)]
+            near_rows_control(t, "decode {tag}", kf, kf, attn_q_row(QD), scale, 0.0, false, 0.0, window, want)
+        }
     }
 }
 
@@ -161,6 +177,8 @@ def test_metal_sq_attn_kernels(t : T?) {
                 sq_part_gate(t, dev, queue, "window", 100, 48)
                 sq_single_gate(t, dev, queue, "gated sink", 40, 0.0, true, true)
                 sq_part_gate(t, dev, queue, "gated window", 100, 48, true)
+                sq_single_gate(t, dev, queue, "far", FAR_ROWS, 0.0, false, far = true)
+                sq_part_gate(t, dev, queue, "far splitk", FAR_ROWS, 0, far = true)
             }
         } else {
             t |> skip("das_metal is not built on this platform; attention kernel checks skipped")
@@ -199,6 +217,16 @@ def private oracle_all(kdeq, vdeq : array<float>; kvbase : int; q : array<float>
         attn_row_oracle(q, qbase + h * HS, kdeq, kvbase, vdeq, kvbase, KV_DIM, h, HS, KV_MUL, cnt, scale, want, obase + h * HS,
             wstart, softcap, hass, sink)
     }
+}
+
+//! a far one-stream cell's control: the attention over its first `FAR_NEAR_ROWS` keys alone - the rows a 32-bit offset still
+//! reaches - outside the bar of the whole row `want`
+def private near_rows_control(t : T?; tag : string; k, v, q : array<float>; scale, softcap : float; hass : bool; sink : float; window : int;
+                              want : array<float>) {
+    var inscope near : array<float>
+    near |> resize(QD)
+    oracle_all(k, v, 0, q, 0, FAR_NEAR_ROWS, scale, softcap, hass, sink, window, near, 0)
+    check_exceeds(t, "{tag}: the attention over the near rows alone (the far rows' control)", near, want, BAR_ATTN)
 }
 
 // Build one codec's K or V fixture: the pre-quant floats, the quantized slab bytes (empty for
@@ -247,9 +275,24 @@ def private codec_rows(codec : string; seed, cnt : int; var slab : array<uint8>;
     delete raw
 }
 
+//! a far one-stream cell's row stride under `codec`: its units a row (`kstride`) and its bytes
+def private far_row_units(codec : string) : int => codec == "f32" ? FAR_KV_ELEMS : FAR_ROW_BLOCKS
+
+def private far_row_bytes(codec : string) : uint64
+    => codec == "f32" ? uint64(FAR_KV_ELEMS) * 4ul : uint64(FAR_ROW_BLOCKS) * uint64(codec_block_bytes(codec))
+
+//! the K or V rows of a one-stream codec cell as its read plane; under `far` a row a far stride apart
+def private codec_plane(var mc; codec : string; slab : array<uint8>; deq : array<float>; cnt : int; far : bool) : int {
+    if (far) {
+        return codec == "f32" ? (mc |> in_strided(deq, cnt, far_row_bytes(codec))) : (mc |> in_strided(slab, cnt, far_row_bytes(codec)))
+    }
+    return codec == "f32" ? (mc |> in_(deq)) : (mc |> in_plain(slab))
+}
+
 // the single-threadgroup codec twins: one dispatch, the whole context in one pass
-def private sq_codec_single_gate(t : T?; var dev, queue; codec : string; cnt : int; softcap : float; hass : bool; gated : bool = false) {
-    let tag = "sq_attn_{codec} cnt={cnt} softcap={softcap} sink={hass} gated={gated}"
+def private sq_codec_single_gate(t : T?; var dev, queue; codec : string; cnt : int; softcap : float; hass : bool; gated : bool = false; far : bool = false) {
+    let tag = "sq_attn_{codec} cnt={cnt} softcap={softcap} sink={hass} gated={gated}{far ? " far" : ""}"
+    return if (far && !far_room(t, dev, tag, [uint64(cnt) * far_row_bytes(codec), uint64(cnt) * far_row_bytes(codec)]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let quant = codec != "f32"
@@ -275,12 +318,12 @@ def private sq_codec_single_gate(t : T?; var dev, queue; codec : string; cnt : i
         var inscope want : array<float>
         want |> resize(QD)
         oracle_all(kdeq, vdeq, 0, q, 0, cnt, scale, softcap, hass, sink_v, 0, want, 0)
-        let bk = codec == "f32" ? (mc |> in_(kdeq)) : (mc |> in_plain(kslab))
-        let bv = codec == "f32" ? (mc |> in_(vdeq)) : (mc |> in_plain(vslab))
+        let bk = mc |> codec_plane(codec, kslab, kdeq, cnt, far)
+        let bv = mc |> codec_plane(codec, vslab, vdeq, cnt, far)
         let bq = gated ? (mc |> in_(gated_batch(t, tag, q, 1, QD, QD, HS, QD, want))) : (mc |> in_(q))
         let by = mc |> out_words(QD, -1000.0)
         let bsink = mc |> in_(plane_of(N_HEADS, sink_v))
-        var ka = SqAttnArgs(cnt = uint(cnt), kstride = uint(codec == "f32" ? KV_DIM : NBLK),
+        var ka = SqAttnArgs(cnt = uint(cnt), kstride = uint(far ? far_row_units(codec) : (codec == "f32" ? KV_DIM : NBLK)),
             nheads = uint(N_HEADS), kv_mul = uint(KV_MUL), hs = uint(HS), scale = scale,
             softcap = softcap, hass = hass ? 1u : 0u, qhs = gated ? uint(2 * HS) : 0u, gated = gated ? 1u : 0u)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
@@ -297,13 +340,17 @@ def private sq_codec_single_gate(t : T?; var dev, queue; codec : string; cnt : i
         }
         return if (!ran)
         check_buf(t, tag, mc.buf[by], want, BAR_ATTN, Shape(row_width = HS))
+        if (far) {
+            near_rows_control(t, tag, kdeq, vdeq, q, scale, softcap, hass, sink_v, 0, want)
+        }
     }
 }
 
 // the split-K pair: codec part kernel writes unnormalized chunk partials, the dtype-agnostic
 // comb rescales across chunks; window > 0 also exercises the chunk mask + the chlo skip
-def private sq_codec_part_gate(t : T?; var dev, queue; codec : string; cnt, window : int; gated : bool = false) {
-    let tag = "sq_attn_part_{codec} cnt={cnt} window={window} gated={gated}"
+def private sq_codec_part_gate(t : T?; var dev, queue; codec : string; cnt, window : int; gated : bool = false; far : bool = false) {
+    let tag = "sq_attn_part_{codec} cnt={cnt} window={window} gated={gated}{far ? " far" : ""}"
+    return if (far && !far_room(t, dev, tag, [uint64(cnt) * far_row_bytes(codec), uint64(cnt) * far_row_bytes(codec)]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let quant = codec != "f32"
@@ -326,13 +373,13 @@ def private sq_codec_part_gate(t : T?; var dev, queue; codec : string; cnt, wind
         var inscope want : array<float>
         want |> resize(QD)
         oracle_all(kdeq, vdeq, 0, q, 0, cnt, scale, 0.0, false, 0.0, window, want, 0)
-        let bk = codec == "f32" ? (mc |> in_(kdeq)) : (mc |> in_plain(kslab))
-        let bv = codec == "f32" ? (mc |> in_(vdeq)) : (mc |> in_plain(vslab))
+        let bk = mc |> codec_plane(codec, kslab, kdeq, cnt, far)
+        let bv = mc |> codec_plane(codec, vslab, vdeq, cnt, far)
         let bq = gated ? (mc |> in_(gated_batch(t, tag, q, 1, QD, QD, HS, QD, want))) : (mc |> in_(q))
         let bpart = mc |> out_words(N_HEADS * nchunks * (HS + 2), -1000.0)
         let by = mc |> out_words(QD, -1000.0)
         let bsink = mc |> in_(plane_of(N_HEADS, 0.0))
-        var kap = SqAttnPartArgs(cnt = uint(cnt), kstride = uint(codec == "f32" ? KV_DIM : NBLK),
+        var kap = SqAttnPartArgs(cnt = uint(cnt), kstride = uint(far ? far_row_units(codec) : (codec == "f32" ? KV_DIM : NBLK)),
             nheads = uint(N_HEADS), kv_mul = uint(KV_MUL), hs = uint(HS), scale = scale,
             nchunks = uint(nchunks), softcap = 0.0, window = uint(window), qhs = gated ? uint(2 * HS) : 0u, gated = gated ? 1u : 0u)
         var kac = SqAttnCombArgs(nch = uint(nchunks), nheads = uint(N_HEADS), hs = uint(HS),
@@ -355,6 +402,9 @@ def private sq_codec_part_gate(t : T?; var dev, queue; codec : string; cnt, wind
         }
         return if (!ran)
         check_buf(t, tag, mc.buf[by], want, BAR_ATTN, Shape(row_width = HS))
+        if (far) {
+            near_rows_control(t, tag, kdeq, vdeq, q, scale, 0.0, false, 0.0, window, want)
+        }
     }
 }
 
@@ -379,13 +429,34 @@ let private B_LAY = 1
 let private B_LAYSTRIDE = 4000      // element arenas (f16/f32)
 let private B_LAYSTRIDE_B = 2048    // byte arenas (q8/tq4)
 
+//! A far slice: `FAR_LAY` units of layer prefix a row over `FAR_CAP` rows put the layer's base `FAR_BIND`, 4 MiB past 2^32, of the plane's
+//! unit - its elements, or its bytes under a block codec - so a base taken in 32 bits lands 4 MiB into the plane, on rows no
+//! cell wrote
+let private FAR_LAY = 65536
+let private FAR_CAP = int(FAR_BIND / uint64(FAR_LAY))
+let private FAR_PLANE_SLACK = 16_777_216ul   //! past a far cell's shift: more than any fixture's own planes
+
 //! the bytes a fixture's route base counts in under `codec`: an element, or a byte under a block codec
 def private codec_unit(codec : string) : int => codec == "f32" ? 4 : codec == "f16" ? 2 : 1
 
+//! the layer prefix a cell's kernels take: the fixture's, the far slice's, or none where the far base rides the ring prefix
+def private slice_lay(far : bool; ring : bool = false) : uint => far ? (ring ? 0u : uint(FAR_LAY)) : uint(B_LAY)
+
+//! the ring prefix a cell's kernels take: the far slice's whole base where `ring` carries it (`lay` 0, the prefix past 2^32), else none
+def private slice_layr(far, ring : bool) : uint64 => far && ring ? uint64(FAR_LAY) * uint64(FAR_CAP) : 0ul
+
+//! the bytes a far cell's planes sit past the fixture's own layout, whose layer base is `near` units of `unit` bytes
+def private far_shift(unit, near : int) : uint64 => (FAR_BIND - uint64(near)) * uint64(unit)
+
+def private batch_far_shift(codec : string) : uint64
+    => far_shift(codec_unit(codec), B_LAY * (block_codec(codec) ? B_LAYSTRIDE_B : B_LAYSTRIDE))
+
 //! a fixture's route rows - its bases in `unit` bytes, as its oracle reads them - as the kernels read them: every base a route
 //! entry (`route_entry`), a count of the steps a kernel moves its arena planes by; `unit` untyped: the Apple half alone instantiates it
-def private route_rows(rt : array<uint4>; unit) : array<uint4>
-    => [for (r in rt); uint4(route_entry(uint64(r.x) * uint64(unit)), route_entry(uint64(r.y) * uint64(unit)), r.z, r.w)]
+def private route_rows(rt : array<uint4>; unit; far : bool = false) : array<uint64> {
+    var inscope at <- [for (r in rt); RouteAt(koff = uint64(r.x) * uint64(unit), voff = uint64(r.y) * uint64(unit), cap = int64(far ? FAR_CAP : int(r.z)), cnt = int64(r.w))]
+    return <- route_table(at)
+}
 
 def private build_batch_fix(codec : string; cnts : array<int>; qstride : int; var fx : BatchAttnFix) {
     let nb2 = length(cnts)
@@ -480,14 +551,16 @@ def private batch_want(fx : BatchAttnFix; cnts : array<int>; qstride : int; scal
     return <- want
 }
 
-//! the fixture's K and V arenas as the cell's two read planes: the codec's slab bytes, halves or floats
-def private kv_planes(var mc; codec : string; fx : BatchAttnFix) : int2 {
+//! the fixture's K and V arenas as the cell's two read planes: the codec's slab bytes, halves or floats; under `far` each
+//! behind the far slice's bytes
+def private kv_planes(var mc; codec : string; fx : BatchAttnFix; far : bool = false) : int2 {
+    let shift = far ? batch_far_shift(codec) : 0ul
     if (block_codec(codec)) {
-        return int2(mc |> in_plain(fx.kslab), mc |> in_plain(fx.vslab))
+        return int2(mc |> row_in(fx.kslab, shift), mc |> row_in(fx.vslab, shift))
     } elif (codec == "f16") {
-        return int2(mc |> in_plain(fx.kh), mc |> in_plain(fx.vh))
+        return int2(mc |> row_in(fx.kh, shift), mc |> row_in(fx.vh, shift))
     }
-    return int2(mc |> in_(fx.kf), mc |> in_(fx.vf))
+    return int2(mc |> row_in(fx.kf, shift), mc |> row_in(fx.vf, shift))
 }
 
 //! the gated arm over `nrows` query rows `qstride` apart: their `qd` q elements as a [q | gate] plane, rows 2 qd apart, and
@@ -508,7 +581,8 @@ def private gated_batch(t : T?; tag : string; q : array<float>; nrows, qstride, 
 //! the gate's head, so a block codec's score and accumulate stages run their wide-head arms (a lane holds `hs / 32` elements);
 //! `mc` untyped: the Apple half alone instantiates it
 def private sq_d_stream_leg(t : T?; var mc; tag, codec : string; kv : int2; bq, brt, bsink : int; rtoff : uint64;
-                            want : array<float>; nb2, nheads, kvmul, hs, kstride, qstride : int; scale, softcap : float; sinks : bool) {
+                            want : array<float>; nb2, nheads, kvmul, hs, kstride, qstride : int; scale, softcap : float; sinks : bool;
+                            far : bool = false; ring : bool = false) {
     var err : string
     let quant = block_codec(codec)
     let sp = codec == "f16" ? stamp_of(@@enc_attnb16_c) : stamp_of(@@enc_attnb32_c)
@@ -516,7 +590,7 @@ def private sq_d_stream_leg(t : T?; var mc; tag, codec : string; kv : int2; bq, 
     var pso = quant ? (mc |> keep_stamp(sq, err)) : (mc |> keep_stamp(sp, err))
     return if (!pso_ok(t, "{tag} stream", pso, err))
     let by = mc |> out_words(nb2 * nheads * hs, -1000.0)
-    var ka = SqAttnBArgs(lay = uint(B_LAY), kstride = uint(kstride), nheads = uint(nheads), kv_mul = uint(kvmul), hs = uint(hs), scale = scale,
+    var ka = SqAttnBArgs(lay = slice_lay(far, ring), layr = slice_layr(far, ring), kstride = uint(kstride), nheads = uint(nheads), kv_mul = uint(kvmul), hs = uint(hs), scale = scale,
         qstride = uint(qstride), softcap = softcap, hass = sinks ? 1u : 0u, qhs = 0u, gated = 0u)
     let ran = mc |> cell_record(t, "{tag} stream") $(enc : MetalComputeEncoder?) {
         let (k, v, q, y, rt, sk) = (mc.buf[kv.x], mc.buf[kv.y], mc.buf[bq], mc.buf[by], mc.buf[brt], mc.buf[bsink])
@@ -535,8 +609,10 @@ def private sq_d_stream_leg(t : T?; var mc; tag, codec : string; kv : int2; bq, 
     check_buf(t, "{tag} stream", mc.buf[by], want, BAR_ATTN, Shape(row_width = nheads * hs, head_width = hs))
 }
 
-def private sq_b_gate(t : T?; var dev, queue; codec : string; cnts : array<int>; softcap : float; hass : bool; gated : bool = false) {
-    let tag = "sq_attn_b_{codec} B={length(cnts)} softcap={softcap} sink={hass} gated={gated}"
+def private sq_b_gate(t : T?; var dev, queue; codec : string; cnts : array<int>; softcap : float; hass : bool; gated : bool = false;
+                      far : bool = false; ring : bool = false) {
+    let tag = "sq_attn_b_{codec} B={length(cnts)} softcap={softcap} sink={hass} gated={gated}{far ? " far" : ""}{ring ? " ring" : ""}"
+    return if (far && !far_room(t, dev, tag, [batch_far_shift(codec) + FAR_PLANE_SLACK, batch_far_shift(codec) + FAR_PLANE_SLACK]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let quant = block_codec(codec)
@@ -557,13 +633,13 @@ def private sq_b_gate(t : T?; var dev, queue; codec : string; cnts : array<int>;
         let sink_v = 0.375
         let scale = 1.0 / sqrt(float(HS))
         var inscope want <- batch_want(fx, cnts, qstride, scale, softcap, hass, sink_v, 0)
-        let kv = mc |> kv_planes(codec, fx)
+        let kv = mc |> kv_planes(codec, fx, far)
         let bq = gated ? (mc |> in_(gated_batch(t, tag, fx.q, nb2, qstride, QD, HS, QD, want))) : (mc |> in_(fx.q))
         let by = mc |> out_words(nb2 * QD, -1000.0)
-        var inscope krt <- route_rows(fx.rt, codec_unit(codec))
+        var inscope krt <- route_rows(fx.rt, codec_unit(codec), far)
         let brt = mc |> in_plain(krt)
         let bsink = mc |> in_(plane_of(N_HEADS, sink_v))
-        var ka = SqAttnBArgs(lay = uint(B_LAY), kstride = uint(quant ? NBLK : KV_DIM), nheads = uint(N_HEADS),
+        var ka = SqAttnBArgs(lay = slice_lay(far, ring), layr = slice_layr(far, ring), kstride = uint(quant ? NBLK : KV_DIM), nheads = uint(N_HEADS),
             kv_mul = uint(KV_MUL), hs = uint(HS), scale = scale, qstride = uint(gated ? 2 * QD : qstride),
             softcap = softcap, hass = hass ? 1u : 0u, qhs = gated ? uint(2 * HS) : 0u, gated = gated ? 1u : 0u)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
@@ -584,8 +660,10 @@ def private sq_b_gate(t : T?; var dev, queue; codec : string; cnts : array<int>;
     }
 }
 
-def private sq_partb_gate(t : T?; var dev, queue; codec : string; cnts : array<int>; window : int; hass : bool; gated : bool = false) {
-    let tag = "sq_attn_part_b_{codec} B={length(cnts)} window={window} sink={hass} gated={gated}"
+def private sq_partb_gate(t : T?; var dev, queue; codec : string; cnts : array<int>; window : int; hass : bool; gated : bool = false;
+                          far : bool = false) {
+    let tag = "sq_attn_part_b_{codec} B={length(cnts)} window={window} sink={hass} gated={gated}{far ? " far" : ""}"
+    return if (far && !far_room(t, dev, tag, [batch_far_shift(codec) + FAR_PLANE_SLACK, batch_far_shift(codec) + FAR_PLANE_SLACK]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let quant = block_codec(codec)
@@ -608,14 +686,14 @@ def private sq_partb_gate(t : T?; var dev, queue; codec : string; cnts : array<i
         let sink_v = 0.375
         let scale = 1.0 / sqrt(float(HS))
         var inscope want <- batch_want(fx, cnts, qstride, scale, 0.0, hass, sink_v, window)
-        let kv = mc |> kv_planes(codec, fx)
+        let kv = mc |> kv_planes(codec, fx, far)
         let bq = gated ? (mc |> in_(gated_batch(t, tag, fx.q, nb2, qstride, QD, HS, QD, want))) : (mc |> in_(fx.q))
         let bpart = mc |> out_words(nb2 * N_HEADS * nchmax * (HS + 2), -1000.0)
         let by = mc |> out_words(nb2 * QD, -1000.0)
-        var inscope krt <- route_rows(fx.rt, codec_unit(codec))
+        var inscope krt <- route_rows(fx.rt, codec_unit(codec), far)
         let brt = mc |> in_plain(krt)
         let bsink = mc |> in_(plane_of(N_HEADS, sink_v))
-        var kap = SqAttnPartBArgs(lay = uint(B_LAY), kstride = uint(quant ? NBLK : KV_DIM), nheads = uint(N_HEADS),
+        var kap = SqAttnPartBArgs(lay = slice_lay(far), kstride = uint(quant ? NBLK : KV_DIM), nheads = uint(N_HEADS),
             kv_mul = uint(KV_MUL), hs = uint(HS), scale = scale, qstride = uint(gated ? 2 * QD : qstride),
             nchmax = uint(nchmax), softcap = 0.0, window = uint(window), qhs = gated ? uint(2 * HS) : 0u, gated = gated ? 1u : 0u)
         var kac = SqAttnCombArgs(nch = uint(nchmax), nheads = uint(N_HEADS), hs = uint(HS),
@@ -660,7 +738,7 @@ let private D_CAP = 0.05   //! a logit cap inside the fixture's score range: an 
 //! x table those rows' halves at their k-slots, the sums within 1e-5, the rows read in their own order the control.
 def private sq_d_gate(t : T?; var dev, queue; codec : string; cnts : array<int>; nsgs : int; hs : int = D_HS; lead : int = 0;
                       window : int = 0; sinks : bool = false; softcap : float = 0.0; gated : bool = false; xtab : bool = false;
-                      stream : bool = false) {
+                      stream : bool = false; far : bool = false; ring : bool = false) {
     let halves = hs > D_HS ? hs / D_HS : 1
     let wide = halves > 1
     let rowx = wide ? halves : (D_HS % hs == 0 ? 1 : 3)   //! fixture rows read as ONE kernel row: a wide head's halves, three for a head of 96 (four K/V heads of 96)
@@ -668,7 +746,8 @@ def private sq_d_gate(t : T?; var dev, queue; codec : string; cnts : array<int>;
     let kvmul = wide ? 1 : D_KVMUL
     let nheads = wide ? 1 : (kvdim / hs) * kvmul   //! a narrower head keeps the slab's bytes: more heads over the same rows
     let qd_row = max(QD, nheads * hs)
-    let tag = "sq_attn_d_{codec} B={length(cnts)} nsgs={nsgs} hs={hs} lead={lead} window={window} sinks={sinks} cap={softcap} gated={gated}"
+    let tag = "sq_attn_d_{codec} B={length(cnts)} nsgs={nsgs} hs={hs} lead={lead} window={window} sinks={sinks} cap={softcap} gated={gated}{far ? " far" : ""}{ring ? " ring" : ""}"
+    return if (far && !far_room(t, dev, tag, [batch_far_shift(codec) + FAR_PLANE_SLACK, batch_far_shift(codec) + FAR_PLANE_SLACK]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let quant = block_codec(codec)
@@ -700,17 +779,17 @@ def private sq_d_gate(t : T?; var dev, queue; codec : string; cnts : array<int>;
             }
         }
         let bsink = mc |> in_(snk)
-        let kv = mc |> kv_planes(codec, fx)
+        let kv = mc |> kv_planes(codec, fx, far)
         let qd = nheads * hs
         let bq = gated ? (mc |> in_(gated_batch(t, tag, fx.q, nb2, qstride, qd, hs, qd_row, want))) : (mc |> in_(fx.q))
         let bpart = mc |> out_words(nb2 * nheads * halves * nsgs * (hs / halves + 4), -1000.0)
         let by = mc |> out_words(nb2 * qd_row, -1000.0)
         var inscope routes <- [for (_ in range(lead)); uint4(fx.rt[0].x, fx.rt[0].y, fx.rt[0].z, 1u)]
         routes |> push_from([for (row in fx.rt); uint4(row.x, row.y, row.z, row.w / uint(rowx))])
-        var inscope krt <- route_rows(routes, codec_unit(codec))
+        var inscope krt <- route_rows(routes, codec_unit(codec), far)
         let brt = mc |> in_plain(krt)
-        let rtoff = uint64(lead * 16)
-        var kad = SqAttnDArgs(lay = uint(B_LAY), kstride = uint(quant ? NBLK * rowx : kvdim), nheads = uint(nheads),
+        let rtoff = uint64(lead) * ROUTE_ROW_BYTES
+        var kad = SqAttnDArgs(lay = slice_lay(far, ring), layr = slice_layr(far, ring), kstride = uint(quant ? NBLK * rowx : kvdim), nheads = uint(nheads),
             kv_mul = uint(kvmul), hs = uint(hs), scale = scale, qstride = uint(gated ? 2 * qd : qstride), nsgs = uint(nsgs), window = uint(window),
             softcap = softcap, qhs = gated ? uint(2 * hs) : 0u, gated = gated ? 1u : 0u)
         var kac = SqAttnCombDArgs(nchmax = uint(nsgs), nheads = uint(nheads * halves), hs = uint(hs / halves),
@@ -736,7 +815,7 @@ def private sq_d_gate(t : T?; var dev, queue; codec : string; cnts : array<int>;
         if (stream) {
             t |> success(qd == qd_row && window == 0 && !gated, "{tag}: the stream leg reads the fused gate's rows at their own width, whole context, ungated")
             sq_d_stream_leg(t, mc, tag, codec, kv, bq, brt, bsink, rtoff, want, nb2, nheads, kvmul, hs, quant ? NBLK * rowx : kvdim, qstride,
-                scale, softcap, sinks)
+                scale, softcap, sinks, far, ring)
         }
         return if (!xtab)
         let width = nheads * hs
@@ -776,7 +855,7 @@ def private sq_d_gate(t : T?; var dev, queue; codec : string; cnts : array<int>;
 //! the all-queries form (`enc_attn_all_q_c` then `enc_attn_all16_c`) over the packed stamp's fixture: a step of 32 keys, a
 //! row group of eight rows, its queries halves
 def private sq_tile_gate(t : T?; var dev, queue; pack : bool; keys : array<int>; hs, kvh, kvmul : int; lead : int = 0; gated : bool = false;
-                         all : bool = false; tgs : int = 0; codec : string = "f16") {
+                         all : bool = false; tgs : int = 0; codec : string = "f16"; far : bool = false; ring : bool = false) {
     assert(codec == "f16" || all, "the tile stamps read an f16 region: a block codec has the all-queries form alone")
     let blocks = block_codec(codec)
     let rowx = kvh * hs / KV_DIM
@@ -790,7 +869,8 @@ def private sq_tile_gate(t : T?; var dev, queue; pack : bool; keys : array<int>;
         deepest = max(deepest, k)
     }
     let pieces = int(attn_step_pieces(int64(deepest), int64(tgs), 1l))
-    let tag = "sq_attn_{all ? "all" : "tile"}{pack && !all ? "_pk" : ""}_{codec} keys={keys} hs={hs} kvh={kvh} kv_mul={kvmul} lead={lead} gated={gated} tgs={tgs}"
+    let tag = "sq_attn_{all ? "all" : "tile"}{pack && !all ? "_pk" : ""}_{codec} keys={keys} hs={hs} kvh={kvh} kv_mul={kvmul} lead={lead} gated={gated} tgs={tgs}{far ? " far" : ""}{ring ? " ring" : ""}"
+    return if (far && !far_room(t, dev, tag, [batch_far_shift(codec) + FAR_PLANE_SLACK, batch_far_shift(codec) + FAR_PLANE_SLACK]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let stt = stamp_of(@@enc_attn_tile16_c)
@@ -828,7 +908,7 @@ def private sq_tile_gate(t : T?; var dev, queue; pack : bool; keys : array<int>;
                 attn_row_oracle(q, r * qstride + h * hs, fx.kdeq, slab, fx.vdeq, slab, kvdim, h, hs, kvmul, keys[r], scale, want, r * qd + h * hs)
             }
         }
-        let kv = mc |> kv_planes(codec, fx)
+        let kv = mc |> kv_planes(codec, fx, far)
         let bq = gated ? (mc |> in_(gated_batch(t, tag, q, nrows, qstride, qd, hs, qd, want))) : (mc |> in_(q))
         let bpart = mc |> out_words(nrows * nheads * halves * pieces * 132, -1000.0)
         let by = mc |> out_words(nrows * qd, -1000.0)
@@ -836,11 +916,11 @@ def private sq_tile_gate(t : T?; var dev, queue; pack : bool; keys : array<int>;
         let bqh = mc |> out_words(int(attn_all_q_halves(int64(nrows), int64(kvh), int64(kvmul)) / 2l), -1000.0)
         var inscope routes <- [for (_ in range(lead)); uint4(fx.rt[0].x, fx.rt[0].y, fx.rt[0].z, 1u)]
         routes |> push_from([for (r in range(nrows)); uint4(fx.rt[pack ? 0 : r].x, fx.rt[pack ? 0 : r].y, fx.rt[pack ? 0 : r].z, uint(keys[r]))])
-        var inscope krt <- route_rows(routes, codec_unit(codec))
+        var inscope krt <- route_rows(routes, codec_unit(codec), far)
         let brt = mc |> in_plain(krt)
-        let rtoff = uint64(lead * 16)
+        let rtoff = uint64(lead) * ROUTE_ROW_BYTES
         let bsink = mc |> in_(plane_of(nheads * halves, 0.0))
-        var kat = SqAttnTileArgs(lay = uint(B_LAY), layr = 0u, kstride = uint(blocks ? kvdim / 32 : kvdim), nheads = uint(nheads), kv_mul = uint(kvmul), hs = uint(hs),
+        var kat = SqAttnTileArgs(lay = slice_lay(far, ring), layr = slice_layr(far, ring), kstride = uint(blocks ? kvdim / 32 : kvdim), nheads = uint(nheads), kv_mul = uint(kvmul), hs = uint(hs),
             scale = scale, qstride = uint(gated ? 2 * qd : qstride), keys = uint(deepest), rows = uint(nrows),
             qhs = gated ? uint(2 * hs) : 0u, gated = gated ? 1u : 0u, np = uint(pieces))
         var kac = SqAttnCombDArgs(nchmax = uint(pieces), nheads = uint(nheads * halves), hs = uint(D_HS), hass = 0u, hdiv = uint(halves))
@@ -1020,6 +1100,25 @@ def test_metal_attn_codec_kernels(t : T?) {
                 sq_d_gate(t, dev, queue, "f16", [42, 128, 200], 3, hs = 256, gated = true)
                 sq_d_gate(t, dev, queue, "q8", [42, 128, 200], 2, hs = 256, window = 30, sinks = true, gated = true)
                 sq_d_gate(t, dev, queue, "f32", [160, 132], 2, hs = 512, gated = true)
+                for (codec in ["f32", "q8", "tq4", "nv4"]) {
+                    sq_codec_single_gate(t, dev, queue, codec, FAR_ROWS, 0.0, false, far = true)
+                    sq_codec_part_gate(t, dev, queue, codec, FAR_ROWS, 0, far = true)
+                }
+                for (codec in ["f16", "f32", "q8", "tq4", "nv4"]) {
+                    sq_b_gate(t, dev, queue, codec, [21, 64, 127], 0.0, false, far = true)
+                    sq_partb_gate(t, dev, queue, codec, [30, 100, 200], 80, false, far = true)
+                    sq_d_gate(t, dev, queue, codec, [21, 64, 200], 3, lead = 2, far = true)
+                    sq_d_gate(t, dev, queue, codec, [42, 128, 200], 3, hs = 256, stream = codec == "nv4", far = true)
+                    sq_b_gate(t, dev, queue, codec, [21, 64, 127], 0.0, false, far = true, ring = true)
+                    sq_d_gate(t, dev, queue, codec, [42, 128, 200], 3, hs = 256, stream = codec == "nv4", far = true, ring = true)
+                }
+                sq_tile_gate(t, dev, queue, false, [21, 64, 200], 128, 1, 8, far = true)
+                sq_tile_gate(t, dev, queue, true, [98, 99, 100], 256, 1, 6, lead = 1, far = true)
+                for (codec in ["f16", "q8", "tq4", "nv4"]) {
+                    sq_tile_gate(t, dev, queue, true, [21, 64, 65, 97, 98, 99, 100, 101], 256, 2, 8, all = true, codec = codec, far = true)
+                    sq_tile_gate(t, dev, queue, true, [21, 64, 65, 97, 98, 99, 100, 101], 256, 2, 8, all = true, codec = codec, far = true,
+                        ring = true)
+                }
             }
         } else {
             t |> skip("das_metal is not built on this platform; attention codec kernel checks skipped")
@@ -1042,8 +1141,31 @@ let private BAR_FP = Bar(rel = 1e-4, poison_scaled = true)   //! the f32 rope ou
 let private BAR_F16 = Bar(rel = 1e-3, abs_floor = 1e-3, poison_scaled = true)   //! the f16 regions: the store rounds at 2^-11 relative
 
 
-def private rpst_flat_gate(t : T?; var dev, queue; f16dst : bool; hs, nheads, kv_mul, rot : int; neox, hasbias : bool) {
-    let tag = "rpst{f16dst ? 16 : 32} hs={hs} nh={nheads} kvm={kv_mul} rot={rot} neox={neox} bias={hasbias}"
+//! a block codec's store arena `barena` against its whole expectation; a far cell's read past its `shift`, the bytes an offset
+//! cut to 32 bits reaches held to the device's zeros
+def private byte_arena_checks(t : T?; var mc; tag : string; barena : int; want_a : array<uint8>; shift : uint64) {
+    check_buf_exact(t, "{tag} arena", mc.buf[mc |> row_seen(barena, shift)], want_a)
+    row_low_untouched(t, mc, tag, [barena], length(want_a), 1, shift)
+}
+
+//! the arenas `bka` and `bva` against their whole expectations; a far cell's read past its `shift`, the bytes an offset cut
+//! to 32 bits reaches held to the device's zeros
+def private rope_arena_checks(t : T?; var mc; tag : string; f16dst : bool; bka, bva : int; want_ka, want_va : array<float>; shift : uint64) {
+    let ck = mc |> row_seen(bka, shift)
+    let cv = mc |> row_seen(bva, shift)
+    if (f16dst) {
+        check_buf_h(t, "{tag} karena", mc.buf[ck], want_ka, BAR_F16, FLAT_SHAPE)
+        check_buf_h(t, "{tag} varena", mc.buf[cv], want_va, BAR_F16, FLAT_SHAPE)
+    } else {
+        check_buf(t, "{tag} karena", mc.buf[ck], want_ka, BAR_FP, FLAT_SHAPE)
+        check_buf(t, "{tag} varena", mc.buf[cv], want_va, BAR_FP, FLAT_SHAPE)
+    }
+    row_low_untouched(t, mc, tag, [bka, bva], length(want_ka), f16dst ? 2 : 4, shift)
+}
+
+def private rpst_flat_gate(t : T?; var dev, queue; f16dst : bool; hs, nheads, kv_mul, rot : int; neox, hasbias : bool; far : bool = false) {
+    let tag = "rpst{f16dst ? 16 : 32} hs={hs} nh={nheads} kvm={kv_mul} rot={rot} neox={neox} bias={hasbias}{far ? " far" : ""}"
+    return if (far && !far_room(t, dev, tag, [FAR_BIND_ROOM, FAR_BIND_ROOM]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = f16dst ? stamp_of(@@enc_rpst16_c) : stamp_of(@@enc_rpst32_c)
@@ -1100,8 +1222,8 @@ def private rpst_flat_gate(t : T?; var dev, queue; f16dst : bool; hs, nheads, kv
         }
         let bqk = mc |> io_(qk)
         let bvs = mc |> in_(vsrc)
-        let bkd = f16dst ? (mc |> out_words(kvd, float16(-1000.0))) : (mc |> out_words(kvd, -1000.0))
-        let bvd = f16dst ? (mc |> out_words(kvd, float16(-1000.0))) : (mc |> out_words(kvd, -1000.0))
+        let bkd = f16dst ? (mc |> row_out(kvd, float16(-1000.0), bind_at(far))) : (mc |> row_out(kvd, -1000.0, bind_at(far)))
+        let bvd = f16dst ? (mc |> row_out(kvd, float16(-1000.0), bind_at(far))) : (mc |> row_out(kvd, -1000.0, bind_at(far)))
         let btc = mc |> in_(tcos)
         let bts = mc |> in_(tsin)
         let bbias = mc |> in_(bias)
@@ -1109,20 +1231,23 @@ def private rpst_flat_gate(t : T?; var dev, queue; f16dst : bool; hs, nheads, kv
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             stamp_run(st, pso) {
                 //! the shared template's binds: q, the k view of the same buffer, the v rows, the region K and V rows, the bias, the cos and sin rows
-                invoke(st.enc, enc, mc.buf[bqk], mc.buf[bqk], mc.buf[bvs], 0ul, mc.buf[bkd], 0ul, mc.buf[bvd], 0ul, mc.buf[bbias], mc.buf[btc], 0ul, mc.buf[bts], ka, int64(npairs))
+                invoke(st.enc, enc, mc.buf[bqk], mc.buf[bqk], mc.buf[bvs], 0ul, mc.buf[bkd], bind_at(far), mc.buf[bvd], bind_at(far), mc.buf[bbias], mc.buf[btc], 0ul, mc.buf[bts], ka, int64(npairs))
             }
         }
         return if (!ran)
         let heads = Shape(row_width = hs)
         t |> success(abs(want_qk[3] - qk[3]) > 1e-3, "{tag}: the roped q row differs from its input at a rotated index (the in-place compare has teeth)")
         check_buf(t, "{tag} q", mc.buf[bqk], want_qk, BAR_FP, heads)
+        let ck = mc |> row_seen(bkd, bind_at(far))
+        let cv = mc |> row_seen(bvd, bind_at(far))
         if (f16dst) {
-            check_buf_h(t, "{tag} k", mc.buf[bkd], want_k, BAR_F16, heads)
-            check_buf_h(t, "{tag} v", mc.buf[bvd], v_exp, BAR_F16, heads)
+            check_buf_h(t, "{tag} k", mc.buf[ck], want_k, BAR_F16, heads)
+            check_buf_h(t, "{tag} v", mc.buf[cv], v_exp, BAR_F16, heads)
         } else {
-            check_buf(t, "{tag} k", mc.buf[bkd], want_k, BAR_FP, heads)
-            check_buf(t, "{tag} v", mc.buf[bvd], v_exp, BAR_FP, heads)
+            check_buf(t, "{tag} k", mc.buf[ck], want_k, BAR_FP, heads)
+            check_buf(t, "{tag} v", mc.buf[cv], v_exp, BAR_FP, heads)
         }
+        row_low_untouched(t, mc, tag, [bkd, bvd], kvd * 4, 1, bind_at(far))
     }
 }
 
@@ -1168,8 +1293,12 @@ def private qkn_record_one(t : T?; var mc : MetalCell; tag : string; st : auto(S
     }
 }
 
-def private qkn_gate(t : T?; var dev, queue; f16dst, rows : bool; hs, nheads, kv_mul, rot, nb : int; neox, hasbias : bool; vmode : int) {
-    let tag = "qkn{rows ? "_b" : ""}{f16dst ? 16 : 32} hs={hs} nh={nheads} kvm={kv_mul} rot={rot} nb={nb} neox={neox} bias={hasbias} v={vmode}"
+def private qkn_gate(t : T?; var dev, queue; f16dst, rows : bool; hs, nheads, kv_mul, rot, nb : int; neox, hasbias : bool; vmode : int;
+                     far : bool = false; ring : bool = false) {
+    let tag = "qkn{rows ? "_b" : ""}{f16dst ? 16 : 32} hs={hs} nh={nheads} kvm={kv_mul} rot={rot} nb={nb} neox={neox} bias={hasbias} v={vmode}{far ? " far" : ""}{ring ? " ring" : ""}"
+    let unit = f16dst ? 2 : 4
+    let shift = !far ? 0ul : rows ? far_shift(unit, 9000) : FAR_BIND
+    return if (far && !far_room(t, dev, tag, [shift + FAR_PLANE_SLACK, shift + FAR_PLANE_SLACK]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         let nkvh = nheads / kv_mul
         let qd = nheads * hs
@@ -1242,17 +1371,17 @@ def private qkn_gate(t : T?; var dev, queue; f16dst, rows : bool; hs, nheads, kv
             }
         }
         let bqk = mc |> io_(qk)
-        let bka = f16dst ? (mc |> out_words(asz, float16(-1000.0))) : (mc |> out_words(asz, -1000.0))
-        let bva = f16dst ? (mc |> out_words(asz, float16(-1000.0))) : (mc |> out_words(asz, -1000.0))
+        let bka = f16dst ? (mc |> row_out(asz, float16(-1000.0), shift)) : (mc |> row_out(asz, -1000.0, shift))
+        let bva = f16dst ? (mc |> row_out(asz, float16(-1000.0), shift)) : (mc |> row_out(asz, -1000.0, shift))
         let btc = mc |> in_(tcos)
         let bts = mc |> in_(tsin)
         let bw = mc |> in_(w)
-        var inscope krt <- route_rows(rt, f16dst ? 2 : 4)
+        var inscope krt <- route_rows(rt, unit, far)
         let brt = mc |> in_plain(krt)
         let bbias = mc |> in_(bias)
         let esz = f16dst ? 2ul : 4ul
         var ka = GkQknRopeArgs(qd = uint(qd), kvd = uint(kvd), hs = uint(hs), half = uint(halfr), neox = neox ? 1u : 0u, nh = uint(nheads),
-            layerbase = uint(lay), kwoff = uint(hs), eps = eps, hasb = hasbias ? 1u : 0u, vfk = vmode == QKN_VFK ? 1u : 0u,
+            layerbase = far && rows ? slice_lay(true, ring) : uint(lay), layr = slice_layr(far && rows, ring), kwoff = uint(hs), eps = eps, hasb = hasbias ? 1u : 0u, vfk = vmode == QKN_VFK ? 1u : 0u,
             vnorm = vmode == QKN_VNORM ? 1u : 0u, kvrow = uint(qkvd), qrow = uint(qkvd), cosrow = uint(halfr))
         let nwg = int64(nheads + (rows ? 2 : 1) * nkvh)   //! the rows stamps give the V rows workgroups of their own
         let b = fixed_array(bqk, bka, bva, btc, bw, bts, bbias, brt)
@@ -1261,19 +1390,14 @@ def private qkn_gate(t : T?; var dev, queue; f16dst, rows : bool; hs, nheads, kv
             ran = (f16dst ? qkn_record_rows(t, mc, tag, stamp_of(@@enc_qkn_rope_b16), b, ka, nwg, int64(nb))
                 : qkn_record_rows(t, mc, tag, stamp_of(@@enc_qkn_rope_b32), b, ka, nwg, int64(nb)))
         } else {
-            ran = (f16dst ? qkn_record_one(t, mc, tag, stamp_of(@@enc_qkn_rope16), b, ka, nwg, uint64(k_one_row_off) * esz, uint64(v_one_row_off) * esz)
-                : qkn_record_one(t, mc, tag, stamp_of(@@enc_qkn_rope32), b, ka, nwg, uint64(k_one_row_off) * esz, uint64(v_one_row_off) * esz))
+            let (kat, vat) = (uint64(k_one_row_off) * esz + shift, uint64(v_one_row_off) * esz + shift)
+            ran = (f16dst ? qkn_record_one(t, mc, tag, stamp_of(@@enc_qkn_rope16), b, ka, nwg, kat, vat)
+                : qkn_record_one(t, mc, tag, stamp_of(@@enc_qkn_rope32), b, ka, nwg, kat, vat))
         }
         return if (!ran)
         t |> success(moved_off(want_qk, qk, 3, BAR_FP), "{tag}: the normed q row differs from its input past the bar (the in-place compare has teeth)")
         check_buf(t, "{tag} q", mc.buf[bqk], want_qk, BAR_FP, Shape(row_width = hs))
-        if (f16dst) {
-            check_buf_h(t, "{tag} karena", mc.buf[bka], want_ka, BAR_F16, FLAT_SHAPE)
-            check_buf_h(t, "{tag} varena", mc.buf[bva], want_va, BAR_F16, FLAT_SHAPE)
-        } else {
-            check_buf(t, "{tag} karena", mc.buf[bka], want_ka, BAR_FP, FLAT_SHAPE)
-            check_buf(t, "{tag} varena", mc.buf[bva], want_va, BAR_FP, FLAT_SHAPE)
-        }
+        rope_arena_checks(t, mc, tag, f16dst, bka, bva, want_ka, want_va, shift)
     }
 }
 
@@ -1286,8 +1410,10 @@ def private gated_q_rows(src : array<float>; nrows, sstride, nheads, hs : int) :
 
 
 [arch(at="../ARCHITECTURE_GPU_MTP_DECODE.md#metal-rope-store-rot")]
-def private rpst_q8_gate(t : T?; var dev, queue; hs, nheads, kv_mul : int; neox, hasbias : bool; rot : int = 0; gated : bool = false; nv4 : bool = false) {
-    let tag = "rpst_{nv4 ? "nv4" : "q8"} hs={hs} nh={nheads} kvm={kv_mul} neox={neox} bias={hasbias} rot={rot} gated={gated}"
+def private rpst_q8_gate(t : T?; var dev, queue; hs, nheads, kv_mul : int; neox, hasbias : bool; rot : int = 0; gated : bool = false; nv4 : bool = false;
+                         far : bool = false) {
+    let tag = "rpst_{nv4 ? "nv4" : "q8"} hs={hs} nh={nheads} kvm={kv_mul} neox={neox} bias={hasbias} rot={rot} gated={gated}{far ? " far" : ""}"
+    return if (far && !far_room(t, dev, tag, [FAR_BIND_ROOM, FAR_BIND_ROOM]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = stamp_of(@@enc_rpst_q8_c)
@@ -1347,8 +1473,8 @@ def private rpst_q8_gate(t : T?; var dev, queue; hs, nheads, kv_mul : int; neox,
         }
         let bqk = mc |> io_(qk)
         let bvs = mc |> in_(vsrc)
-        let bkrow = mc |> out_words(nblk * blkb, uint8(0xA5))
-        let bvrow = mc |> out_words(nblk * blkb, uint8(0xA5))
+        let bkrow = mc |> row_out(nblk * blkb, uint8(0xA5), bind_at(far))
+        let bvrow = mc |> row_out(nblk * blkb, uint8(0xA5), bind_at(far))
         let btc = mc |> in_(tcos)
         let bts = mc |> in_(tsin)
         let bbias = mc |> in_(bias)
@@ -1361,12 +1487,12 @@ def private rpst_q8_gate(t : T?; var dev, queue; hs, nheads, kv_mul : int; neox,
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             if (nv4) {
                 stamp_run(sn, pso) {
-                    invoke(sn.enc, enc, mc.buf[bqk], mc.buf[bvs], 0ul, mc.buf[bkrow], 0ul, mc.buf[bvrow], 0ul, mc.buf[btc], mc.buf[bts], mc.buf[bbias], ka,
+                    invoke(sn.enc, enc, mc.buf[bqk], mc.buf[bvs], 0ul, mc.buf[bkrow], bind_at(far), mc.buf[bvrow], bind_at(far), mc.buf[btc], mc.buf[bts], mc.buf[bbias], ka,
                         gated ? mc.buf[bqg] : mc.buf[bqk], int64(nthreads))
                 }
             } else {
                 stamp_run(st, pso) {
-                    invoke(st.enc, enc, mc.buf[bqk], mc.buf[bvs], 0ul, mc.buf[bkrow], 0ul, mc.buf[bkrow], mc.buf[bvrow], 0ul, mc.buf[bvrow], mc.buf[btc], mc.buf[bts], mc.buf[bbias], ka,
+                    invoke(st.enc, enc, mc.buf[bqk], mc.buf[bvs], 0ul, mc.buf[bkrow], bind_at(far), mc.buf[bkrow], mc.buf[bvrow], bind_at(far), mc.buf[bvrow], mc.buf[btc], mc.buf[bts], mc.buf[bbias], ka,
                         gated ? mc.buf[bqg] : mc.buf[bqk], int64(nthreads))
                 }
             }
@@ -1378,16 +1504,18 @@ def private rpst_q8_gate(t : T?; var dev, queue; hs, nheads, kv_mul : int; neox,
         } else {
             check_buf(t, "{tag} q", mc.buf[bqk], want_qk, BAR_FP, Shape(row_width = hs))
         }
-        check_buf_exact(t, "{tag} kbytes", mc.buf[bkrow], kwant)
-        check_buf_exact(t, "{tag} vbytes", mc.buf[bvrow], vwant)
+        check_buf_exact(t, "{tag} kbytes", mc.buf[mc |> row_seen(bkrow, bind_at(far))], kwant)
+        check_buf_exact(t, "{tag} vbytes", mc.buf[mc |> row_seen(bvrow, bind_at(far))], vwant)
+        row_low_untouched(t, mc, tag, [bkrow, bvrow], length(kwant), 1, bind_at(far))
     }
 }
 
 
 //! A region slab's `rows` K and V rows of `kvd` under block `codec` decoded back into panels (`enc_kv_load_*`) against the
 //! CPU decode of the same bytes - a tq4 row rotated back out of its basis a head of `hs` - the panels past the rows the fill
-def private kvload_gate(t : T?; var dev, queue; codec : string; rows, kvd, hs : int) {
-    let tag = "kvload_{codec} rows={rows} kvd={kvd} hs={hs}"
+def private kvload_gate(t : T?; var dev, queue; codec : string; rows, kvd, hs : int; far : bool = false) {
+    let tag = "kvload_{codec} rows={rows} kvd={kvd} hs={hs}{far ? " far" : ""}"
+    return if (far && !far_room(t, dev, tag, [FAR_BIND_ROOM, FAR_BIND_ROOM]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let sq = stamp_of(@@enc_kv_load_q8)
@@ -1420,8 +1548,8 @@ def private kvload_gate(t : T?; var dev, queue; codec : string; rows, kvd, hs : 
         }
         let bk = mc |> out_words((rows + 1) * kvd, fill)
         let bv = mc |> out_words((rows + 1) * kvd, fill)
-        let bkb = mc |> in_plain(kb)
-        let bvb = mc |> in_plain(vb)
+        let bkb = mc |> row_in(kb, bind_at(far))
+        let bvb = mc |> row_in(vb, bind_at(far))
         let bsg = mc |> in_(signs)
         var ka = KvRowsArgs(rows = uint(rows), nblk = uint(kvd / 32), hs = uint(hs))
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
@@ -1429,15 +1557,15 @@ def private kvload_gate(t : T?; var dev, queue; codec : string; rows, kvd, hs : 
             let lanes = 2l * int64(rows) * int64(kvd)
             if (codec == "q8") {
                 stamp_run(sq, pso) {
-                    invoke(sq.enc, enc, k, 0ul, v, 0ul, mk, 0ul, mk, mv, 0ul, mv, ka, lanes)
+                    invoke(sq.enc, enc, k, 0ul, v, 0ul, mk, bind_at(far), mk, mv, bind_at(far), mv, ka, lanes)
                 }
             } elif (codec == "nv4") {
                 stamp_run(sn, pso) {
-                    invoke(sn.enc, enc, k, 0ul, v, 0ul, mk, 0ul, mv, 0ul, ka, lanes)
+                    invoke(sn.enc, enc, k, 0ul, v, 0ul, mk, bind_at(far), mv, bind_at(far), ka, lanes)
                 }
             } else {
                 stamp_run(st, pso) {
-                    invoke(st.enc, enc, k, 0ul, v, 0ul, mk, 0ul, mk, mv, 0ul, mv, mc.buf[bsg], ka, 2l * int64(kvd / hs), int64(rows), int64(hs))
+                    invoke(st.enc, enc, k, 0ul, v, 0ul, mk, bind_at(far), mk, mv, bind_at(far), mv, mc.buf[bsg], ka, 2l * int64(kvd / hs), int64(rows), int64(hs))
                 }
             }
         }
@@ -1447,57 +1575,85 @@ def private kvload_gate(t : T?; var dev, queue; codec : string; rows, kvd, hs : 
     }
 }
 
-def private kvrows_q8_gate(t : T?; var dev, queue; rows, kvd : int; nv4 : bool = false) {
-    let tag = "kvrows_{nv4 ? "nv4" : "q8"} rows={rows} kvd={kvd}"
+//! The window's roped K and V panel rows into a region slab of block `codec` (`enc_kv_rows_*`): the slab's bytes the CPU codec's
+//! (`kv_store_row`) byte for byte - under tq4 each head of `hs` rotated by the signed FWHT first (`fwht_signs_row`), the first
+//! row quantized without its rotation other bytes (the rotation's control)
+def private kvrows_gate(t : T?; var dev, queue; codec : string; rows, kvd, hs : int; far : bool = false) {
+    let tq4 = codec == "tq4"
+    let head = tq4 ? " hs={hs}" : ""   //! only the tq4 stamp reads the head: its rotation's width
+    let tag = "kvrows_{codec} rows={rows} kvd={kvd}{head}{far ? " far" : ""}"
+    return if (far && !far_room(t, dev, tag, [FAR_BIND_ROOM, FAR_BIND_ROOM]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
-        let st = stamp_of(@@enc_kv_rows_q8)
+        let sq = stamp_of(@@enc_kv_rows_q8)
         let sn = stamp_of(@@enc_kv_rows_nv4)
-        var pso = nv4 ? (mc |> keep_stamp(sn, err)) : (mc |> keep_stamp(st, err))
-        let blkb = codec_block_bytes(nv4 ? "nv4" : "q8")
+        let st = stamp_of(@@enc_kv_rows_tq4)
+        var pso = codec == "q8" ? (mc |> keep_stamp(sq, err)) : (codec == "nv4" ? (mc |> keep_stamp(sn, err)) : (mc |> keep_stamp(st, err)))
         return if (!pso_ok(t, tag, pso, err))
-        let nblk = kvd / 32
-        var inscope ks, vs : array<float>
-        ks |> resize(rows * kvd)
-        vs |> resize(rows * kvd)
-        for (k in range(rows * kvd)) {
-            ks[k] = 0.17 * float(k % 43) - 2.7
-            vs[k] = 0.11 * float(k % 27) - 1.5
-        }
+        let rowb = kvd / 32 * codec_block_bytes(codec)
+        var inscope ks <- [for (k in range(rows * kvd)); 0.17 * float(k % 43) - 2.7]
+        var inscope vs <- [for (k in range(rows * kvd)); 0.11 * float(k % 27) - 1.5]
+        var inscope signs : array<float>
+        tq4_fill_signs(signs, int64(hs))
+        var inscope krot := ks
+        var inscope vrot := vs
         var inscope kwant, vwant : array<uint8>
-        kwant |> resize(rows * nblk * blkb)
-        vwant |> resize(rows * nblk * blkb)
-        unsafe {   // the rows are contiguous: one call quantizes every block
-            let dt = nv4 ? KVDtype.nvfp4 : KVDtype.q8_0
-            kv_store_row(addr(kwant[0]), dt, int64(kvd), 0l, 0l, int64(rows * kvd), addr<float const?>(ks[0]))
-            kv_store_row(addr(vwant[0]), dt, int64(kvd), 0l, 0l, int64(rows * kvd), addr<float const?>(vs[0]))
+        kwant |> resize(rows * rowb)
+        vwant |> resize(rows * rowb)
+        unsafe {
+            if (tq4) {
+                for (h in range(rows * kvd / hs)) {
+                    fwht_signs_row(addr(krot[h * hs]), addr<float const?>(signs[0]), int64(hs))
+                    fwht_signs_row(addr(vrot[h * hs]), addr<float const?>(signs[0]), int64(hs))
+                }
+            }
+            for (r in range(rows)) {
+                kv_store_row(addr(kwant[0]), codec_dtype(codec), int64(kvd), int64(r), 0l, int64(kvd), addr<float const?>(krot[r * kvd]))
+                kv_store_row(addr(vwant[0]), codec_dtype(codec), int64(kvd), int64(r), 0l, int64(kvd), addr<float const?>(vrot[r * kvd]))
+            }
         }
+        let shift = bind_at(far)
         let bks = mc |> in_(ks)
         let bvs = mc |> in_(vs)
-        let bkrow = mc |> out_words(rows * nblk * blkb, uint8(0xA5))
-        let bvrow = mc |> out_words(rows * nblk * blkb, uint8(0xA5))
-        var ka = KvRowsArgs(rows = uint(rows), nblk = uint(nblk), hs = 64u)
+        let bkrow = mc |> row_out(rows * rowb, uint8(0xA5), shift)
+        let bvrow = mc |> row_out(rows * rowb, uint8(0xA5), shift)
+        let bsg = mc |> in_(signs)
+        var ka = KvRowsArgs(rows = uint(rows), nblk = uint(kvd / 32), hs = uint(hs))
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            let (k, v, kr, vr) = (mc.buf[bks], mc.buf[bvs], mc.buf[bkrow], mc.buf[bvrow])
             let lanes = 2l * int64(rows) * int64(kvd)   // the window's own count: a lane an element
-            if (nv4) {
+            if (codec == "q8") {
+                stamp_run(sq, pso) {
+                    invoke(sq.enc, enc, k, 0ul, v, 0ul, kr, shift, kr, vr, shift, vr, ka, lanes)
+                }
+            } elif (codec == "nv4") {
                 stamp_run(sn, pso) {
-                    invoke(sn.enc, enc, mc.buf[bks], 0ul, mc.buf[bvs], 0ul, mc.buf[bkrow], 0ul, mc.buf[bvrow], 0ul, ka, lanes)
+                    invoke(sn.enc, enc, k, 0ul, v, 0ul, kr, shift, vr, shift, ka, lanes)
                 }
             } else {
                 stamp_run(st, pso) {
-                    invoke(st.enc, enc, mc.buf[bks], 0ul, mc.buf[bvs], 0ul, mc.buf[bkrow], 0ul, mc.buf[bkrow], mc.buf[bvrow], 0ul, mc.buf[bvrow], ka, lanes)
+                    invoke(st.enc, enc, k, 0ul, v, 0ul, kr, shift, kr, vr, shift, vr, mc.buf[bsg], ka, 2l * int64(kvd / hs), int64(rows), int64(hs))
                 }
             }
         }
         return if (!ran)
-        check_buf_exact(t, "{tag} kbytes", mc.buf[bkrow], kwant)
-        check_buf_exact(t, "{tag} vbytes", mc.buf[bvrow], vwant)
+        check_buf_exact(t, "{tag} kbytes", mc.buf[mc |> row_seen(bkrow, shift)], kwant)
+        check_buf_exact(t, "{tag} vbytes", mc.buf[mc |> row_seen(bvrow, shift)], vwant)
+        row_low_untouched(t, mc, tag, [bkrow, bvrow], length(kwant), 1, shift)
+        return if (!tq4)
+        var inscope raw_k : array<uint8>
+        raw_k |> resize(rowb)
+        unsafe {
+            kv_store_row(addr(raw_k[0]), KVDtype.tq4, int64(kvd), 0l, 0l, int64(kvd), addr<float const?>(ks[0]))
+        }
+        var inscope first <- [for (i in range(rowb)); kwant[i]]
+        t |> success(mismatch_exact(first, raw_k) > 0, "{tag}: the first row quantized without its rotation is other bytes (the rotation's control)")
     }
 }
 
-
-def private rpst_tq4_gate(t : T?; var dev, queue; hs, nheads, kv_mul : int; neox, hasbias : bool; rot : int = 0; gated : bool = false) {
-    let tag = "rpst_tq4 hs={hs} nh={nheads} kvm={kv_mul} neox={neox} bias={hasbias} rot={rot} gated={gated}"
+def private rpst_tq4_gate(t : T?; var dev, queue; hs, nheads, kv_mul : int; neox, hasbias : bool; rot : int = 0; gated : bool = false; far : bool = false) {
+    let tag = "rpst_tq4 hs={hs} nh={nheads} kvm={kv_mul} neox={neox} bias={hasbias} rot={rot} gated={gated}{far ? " far" : ""}"
+    return if (far && !far_room(t, dev, tag, [FAR_BIND_ROOM, FAR_BIND_ROOM]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = stamp_of(@@enc_rpst_tq4_c)
@@ -1560,8 +1716,8 @@ def private rpst_tq4_gate(t : T?; var dev, queue; hs, nheads, kv_mul : int; neox
         }
         let bqk = mc |> io_(qk)
         let bvs = mc |> in_(vsrc)
-        let bkrow = mc |> out_words(rowb, uint8(0xA5))
-        let bvrow = mc |> out_words(rowb, uint8(0xA5))
+        let bkrow = mc |> row_out(rowb, uint8(0xA5), bind_at(far))
+        let bvrow = mc |> row_out(rowb, uint8(0xA5), bind_at(far))
         let btc = mc |> in_(tcos)
         let bts = mc |> in_(tsin)
         let bsg = mc |> in_(signs)
@@ -1574,7 +1730,7 @@ def private rpst_tq4_gate(t : T?; var dev, queue; hs, nheads, kv_mul : int; neox
         let ntg = nheads + 2 * nkvh
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             stamp_run(st, pso) {
-                invoke(st.enc, enc, mc.buf[bqk], mc.buf[bvs], 0ul, mc.buf[bkrow], 0ul, mc.buf[bkrow], mc.buf[bvrow], 0ul, mc.buf[bvrow], mc.buf[btc], mc.buf[bts], mc.buf[bsg], mc.buf[bbias], ka,
+                invoke(st.enc, enc, mc.buf[bqk], mc.buf[bvs], 0ul, mc.buf[bkrow], bind_at(far), mc.buf[bkrow], mc.buf[bvrow], bind_at(far), mc.buf[bvrow], mc.buf[btc], mc.buf[bts], mc.buf[bsg], mc.buf[bbias], ka,
                     gated ? mc.buf[bqg] : mc.buf[bqk], int64(ntg), int64(hs))
             }
         }
@@ -1585,14 +1741,18 @@ def private rpst_tq4_gate(t : T?; var dev, queue; hs, nheads, kv_mul : int; neox
         } else {
             check_buf(t, "{tag} q", mc.buf[bqk], want_qk, BAR_FP, Shape(row_width = hs))
         }
-        check_buf_exact(t, "{tag} kbytes", mc.buf[bkrow], kwant)
-        check_buf_exact(t, "{tag} vbytes", mc.buf[bvrow], vwant)
+        check_buf_exact(t, "{tag} kbytes", mc.buf[mc |> row_seen(bkrow, bind_at(far))], kwant)
+        check_buf_exact(t, "{tag} vbytes", mc.buf[mc |> row_seen(bvrow, bind_at(far))], vwant)
+        row_low_untouched(t, mc, tag, [bkrow, bvrow], length(kwant), 1, bind_at(far))
     }
 }
 
 
-def private rpst_b_gate(t : T?; var dev, queue; f16dst : bool; hs, nheads, kv_mul, rot, nb : int; neox, hasbias : bool) {
-    let tag = "rpst_b{f16dst ? 16 : 32} hs={hs} nh={nheads} kvm={kv_mul} rot={rot} nb={nb} neox={neox} bias={hasbias}"
+def private rpst_b_gate(t : T?; var dev, queue; f16dst : bool; hs, nheads, kv_mul, rot, nb : int; neox, hasbias : bool; far : bool = false; ring : bool = false) {
+    let tag = "rpst_b{f16dst ? 16 : 32} hs={hs} nh={nheads} kvm={kv_mul} rot={rot} nb={nb} neox={neox} bias={hasbias}{far ? " far" : ""}{ring ? " ring" : ""}"
+    let unit = f16dst ? 2 : 4
+    let shift = far ? far_shift(unit, 9000) : 0ul
+    return if (far && !far_room(t, dev, tag, [shift + FAR_PLANE_SLACK, shift + FAR_PLANE_SLACK]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = f16dst ? stamp_of(@@enc_rpstb16_c) : stamp_of(@@enc_rpstb32_c)
@@ -1659,15 +1819,15 @@ def private rpst_b_gate(t : T?; var dev, queue; f16dst : bool; hs, nheads, kv_mu
             }
         }
         let bqk = mc |> io_(qk)
-        let bka = f16dst ? (mc |> out_words(asz, float16(-1000.0))) : (mc |> out_words(asz, -1000.0))
-        let bva = f16dst ? (mc |> out_words(asz, float16(-1000.0))) : (mc |> out_words(asz, -1000.0))
+        let bka = f16dst ? (mc |> row_out(asz, float16(-1000.0), shift)) : (mc |> row_out(asz, -1000.0, shift))
+        let bva = f16dst ? (mc |> row_out(asz, float16(-1000.0), shift)) : (mc |> row_out(asz, -1000.0, shift))
         let btc = mc |> in_(tcos)
         let bts = mc |> in_(tsin)
-        var inscope krt <- route_rows(rt, f16dst ? 2 : 4)
+        var inscope krt <- route_rows(rt, unit, far)
         let brt = mc |> in_plain(krt)
         let bbias = mc |> in_(bias)
         var ka = gk_rope_kv_args(int64(qd), int64(kvd), int64(hs), int64(npairs_q), int64(npairs), neox, hasbias, int64(rot),
-            0l, 0l, int64(nb), int64(qstride), int64(qstride), int64(rot / 2), int64(lay))
+            0l, 0l, int64(nb), int64(qstride), int64(qstride), int64(rot / 2), far ? int64(slice_lay(true, ring)) : int64(lay), layr = slice_layr(far, ring))
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             stamp_run(st, pso) {
                 //! the shared template's binds: the fused rows as q, k and v views, the region K and V arenas, the bias, the cos and sin rows, the row table
@@ -1677,19 +1837,16 @@ def private rpst_b_gate(t : T?; var dev, queue; f16dst : bool; hs, nheads, kv_mu
         return if (!ran)
         t |> success(moved_off(want_qk, qk, 3, BAR_FP), "{tag}: the roped q row differs from its input at a rotated index past the bar (the in-place compare has teeth)")
         check_buf(t, "{tag} q", mc.buf[bqk], want_qk, BAR_FP, Shape(row_width = qstride))
-        if (f16dst) {
-            check_buf_h(t, "{tag} karena", mc.buf[bka], want_ka, BAR_F16, FLAT_SHAPE)
-            check_buf_h(t, "{tag} varena", mc.buf[bva], want_va, BAR_F16, FLAT_SHAPE)
-        } else {
-            check_buf(t, "{tag} karena", mc.buf[bka], want_ka, BAR_FP, FLAT_SHAPE)
-            check_buf(t, "{tag} varena", mc.buf[bva], want_va, BAR_FP, FLAT_SHAPE)
-        }
+        rope_arena_checks(t, mc, tag, f16dst, bka, bva, want_ka, want_va, shift)
     }
 }
 
 
-def private rpst_bq8_gate(t : T?; var dev, queue; hs, nheads, kv_mul, nb : int; neox, hasbias : bool; rot : int = 0; gated : bool = false; nv4 : bool = false) {
-    let tag = "rpst_b_{nv4 ? "nv4" : "q8"} hs={hs} nh={nheads} kvm={kv_mul} nb={nb} neox={neox} bias={hasbias} rot={rot} gated={gated}"
+def private rpst_bq8_gate(t : T?; var dev, queue; hs, nheads, kv_mul, nb : int; neox, hasbias : bool; rot : int = 0; gated : bool = false; nv4 : bool = false;
+                          far : bool = false; ring : bool = false) {
+    let tag = "rpst_b_{nv4 ? "nv4" : "q8"} hs={hs} nh={nheads} kvm={kv_mul} nb={nb} neox={neox} bias={hasbias} rot={rot} gated={gated}{far ? " far" : ""}{ring ? " ring" : ""}"
+    let shift = far ? far_shift(1, 8192) : 0ul
+    return if (far && !far_room(t, dev, tag, [shift + FAR_PLANE_SLACK]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = stamp_of(@@enc_rpstb_q8_c)
@@ -1760,13 +1917,13 @@ def private rpst_bq8_gate(t : T?; var dev, queue; hs, nheads, kv_mul, nb : int; 
             }
         }
         let bqk = mc |> io_(qk)
-        let barena = mc |> out_words(asz, uint8(0xA5))
+        let barena = mc |> row_out(asz, uint8(0xA5), shift)
         let btc = mc |> in_(tcos)
         let bts = mc |> in_(tsin)
-        var inscope krt <- route_rows(rt, 1)
+        var inscope krt <- route_rows(rt, 1, far)
         let brt = mc |> in_plain(krt)
         let bbias = mc |> in_(bias)
-        var ka = RopeStoreBQ8Args(lay = uint(lay), nblk = uint(nblk), qd = uint(qd), head_size = uint(hs),
+        var ka = RopeStoreBQ8Args(lay = far ? slice_lay(true, ring) : uint(lay), layr = slice_layr(far, ring), nblk = uint(nblk), qd = uint(qd), head_size = uint(hs),
             npairs_q = uint(npairs_q), qstride = uint(qstride), neox = neox ? 1u : 0u, has_bias = hasbias ? 1u : 0u, rot = uint(rot),
             qhs = gated ? uint(2 * hs) : 0u, qrow = gated ? uint(2 * qd) : 0u)
         var inscope qg <- gated_q_rows(qk, nb, qstride, nheads, hs)
@@ -1775,12 +1932,12 @@ def private rpst_bq8_gate(t : T?; var dev, queue; hs, nheads, kv_mul, nb : int; 
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             if (nv4) {
                 stamp_run(sn, pso) {
-                    invoke(sn.enc, enc, mc.buf[bqk], mc.buf[barena], mc.buf[barena], mc.buf[btc], mc.buf[bts], mc.buf[brt], 16ul, mc.buf[bbias], ka,
+                    invoke(sn.enc, enc, mc.buf[bqk], mc.buf[barena], mc.buf[barena], mc.buf[btc], mc.buf[bts], mc.buf[brt], ROUTE_ROW_BYTES, mc.buf[bbias], ka,
                         gated ? mc.buf[bqg] : mc.buf[bqk], int64(nthreads), int64(nb))
                 }
             } else {
                 stamp_run(st, pso) {
-                    invoke(st.enc, enc, mc.buf[bqk], mc.buf[barena], mc.buf[barena], mc.buf[barena], mc.buf[barena], mc.buf[btc], mc.buf[bts], mc.buf[brt], 16ul, mc.buf[bbias], ka,
+                    invoke(st.enc, enc, mc.buf[bqk], mc.buf[barena], mc.buf[barena], mc.buf[barena], mc.buf[barena], mc.buf[btc], mc.buf[bts], mc.buf[brt], ROUTE_ROW_BYTES, mc.buf[bbias], ka,
                         gated ? mc.buf[bqg] : mc.buf[bqk], int64(nthreads), int64(nb))
                 }
             }
@@ -1792,13 +1949,16 @@ def private rpst_bq8_gate(t : T?; var dev, queue; hs, nheads, kv_mul, nb : int; 
         } else {
             check_buf(t, "{tag} q", mc.buf[bqk], want_qk, BAR_FP, Shape(row_width = qstride))
         }
-        check_buf_exact(t, "{tag} arena", mc.buf[barena], want_a)
+        byte_arena_checks(t, mc, tag, barena, want_a, shift)
     }
 }
 
 
-def private rpst_btq4_gate(t : T?; var dev, queue; hs, nheads, kv_mul, nb : int; neox, hasbias : bool; rot : int = 0; gated : bool = false) {
-    let tag = "rpst_b_tq4 hs={hs} nh={nheads} kvm={kv_mul} nb={nb} neox={neox} bias={hasbias} rot={rot} gated={gated}"
+def private rpst_btq4_gate(t : T?; var dev, queue; hs, nheads, kv_mul, nb : int; neox, hasbias : bool; rot : int = 0; gated : bool = false;
+                           far : bool = false; ring : bool = false) {
+    let tag = "rpst_b_tq4 hs={hs} nh={nheads} kvm={kv_mul} nb={nb} neox={neox} bias={hasbias} rot={rot} gated={gated}{far ? " far" : ""}{ring ? " ring" : ""}"
+    let shift = far ? far_shift(1, 8192) : 0ul
+    return if (far && !far_room(t, dev, tag, [shift + FAR_PLANE_SLACK]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = stamp_of(@@enc_rpstb_tq4_c)
@@ -1872,14 +2032,14 @@ def private rpst_btq4_gate(t : T?; var dev, queue; hs, nheads, kv_mul, nb : int;
             }
         }
         let bqk = mc |> io_(qk)
-        let barena = mc |> out_words(asz, uint8(0xA5))
+        let barena = mc |> row_out(asz, uint8(0xA5), shift)
         let btc = mc |> in_(tcos)
         let bts = mc |> in_(tsin)
         let bsg = mc |> in_(signs)
-        var inscope krt <- route_rows(rt, 1)
+        var inscope krt <- route_rows(rt, 1, far)
         let brt = mc |> in_plain(krt)
         let bbias = mc |> in_(bias)
-        var ka = RopeStoreBTq4Args(lay = uint(lay), qd = uint(qd), head_size = uint(hs), nheads = uint(nheads),
+        var ka = RopeStoreBTq4Args(lay = far ? slice_lay(true, ring) : uint(lay), layr = slice_layr(far, ring), qd = uint(qd), head_size = uint(hs), nheads = uint(nheads),
             kv_mul = uint(kv_mul), qstride = uint(qstride), neox = neox ? 1u : 0u, has_bias = hasbias ? 1u : 0u, rot = uint(rot),
             qhs = gated ? uint(2 * hs) : 0u, qrow = gated ? uint(2 * qd) : 0u)
         var inscope qg <- gated_q_rows(qk, nb, qstride, nheads, hs)
@@ -1888,7 +2048,7 @@ def private rpst_btq4_gate(t : T?; var dev, queue; hs, nheads, kv_mul, nb : int;
         let ntg = nheads + 2 * nkvh
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             stamp_run(st, pso) {
-                invoke(st.enc, enc, mc.buf[bqk], mc.buf[barena], mc.buf[barena], mc.buf[barena], mc.buf[barena], mc.buf[btc], mc.buf[bts], mc.buf[bsg], mc.buf[brt], 16ul, mc.buf[bbias], ka,
+                invoke(st.enc, enc, mc.buf[bqk], mc.buf[barena], mc.buf[barena], mc.buf[barena], mc.buf[barena], mc.buf[btc], mc.buf[bts], mc.buf[bsg], mc.buf[brt], ROUTE_ROW_BYTES, mc.buf[bbias], ka,
                     gated ? mc.buf[bqg] : mc.buf[bqk], int64(ntg), int64(nb), int64(hs))
             }
         }
@@ -1899,7 +2059,7 @@ def private rpst_btq4_gate(t : T?; var dev, queue; hs, nheads, kv_mul, nb : int;
         } else {
             check_buf(t, "{tag} q", mc.buf[bqk], want_qk, BAR_FP, Shape(row_width = qstride))
         }
-        check_buf_exact(t, "{tag} arena", mc.buf[barena], want_a)
+        byte_arena_checks(t, mc, tag, barena, want_a, shift)
     }
 }
 
@@ -2079,10 +2239,12 @@ def test_metal_rope_store_kernels(t : T?) {
                 rpst_q8_gate(t, dev, queue, 96, 3, 3, true, false)
                 rpst_bq8_gate(t, dev, queue, 96, 3, 3, 2, false, true)
                 // the window rows' store: a lane an element over the rows, the dispatcher's count
-                kvrows_q8_gate(t, dev, queue, 3, 128)
-                kvrows_q8_gate(t, dev, queue, 5, 96)
-                kvrows_q8_gate(t, dev, queue, 3, 128, true)
-                kvrows_q8_gate(t, dev, queue, 5, 192, true)
+                kvrows_gate(t, dev, queue, "q8", 3, 128, 64)
+                kvrows_gate(t, dev, queue, "q8", 5, 96, 64)
+                kvrows_gate(t, dev, queue, "nv4", 3, 128, 64)
+                kvrows_gate(t, dev, queue, "nv4", 5, 192, 64)
+                kvrows_gate(t, dev, queue, "tq4", 3, 128, 64)
+                kvrows_gate(t, dev, queue, "tq4", 5, 512, 256)
                 for (codec in ["q8", "nv4", "tq4"]) {   //! the stored rows back into the window's panels
                     kvload_gate(t, dev, queue, codec, 3, 128, 64)
                     kvload_gate(t, dev, queue, codec, 5, 512, 256)
@@ -2134,6 +2296,30 @@ def test_metal_rope_store_kernels(t : T?) {
                 rpst_btq4_gate(t, dev, queue, 256, 2, 2, 2, true, false, 64, true)
                 unsign_gate(t, dev, queue, 256, 2, 3, 0, true)
                 unsign_gate(t, dev, queue, 64, 4, 2, 32, true)
+                for (f16dst in fixed_array(true, false)) {
+                    rpst_b_gate(t, dev, queue, f16dst, 64, 4, 2, 64, 3, true, true, far = true)
+                    qkn_gate(t, dev, queue, f16dst, true, 128, 4, 2, 128, 3, false, false, QKN_VPLAIN, far = true)
+                    rpst_b_gate(t, dev, queue, f16dst, 64, 4, 2, 64, 3, true, true, far = true, ring = true)
+                    qkn_gate(t, dev, queue, f16dst, true, 128, 4, 2, 128, 3, false, false, QKN_VPLAIN, far = true, ring = true)
+                }
+                rpst_bq8_gate(t, dev, queue, 64, 4, 2, 3, true, false, far = true)
+                for (f16dst in fixed_array(true, false)) {
+                    rpst_flat_gate(t, dev, queue, f16dst, 64, 4, 2, 64, true, true, far = true)
+                    qkn_gate(t, dev, queue, f16dst, false, 128, 4, 2, 128, 1, false, false, QKN_VPLAIN, far = true)
+                }
+                rpst_q8_gate(t, dev, queue, 64, 4, 2, true, true, far = true)
+                rpst_q8_gate(t, dev, queue, 64, 4, 2, true, true, nv4 = true, far = true)
+                rpst_tq4_gate(t, dev, queue, 64, 4, 2, true, true, far = true)
+                for (codec in ["q8", "nv4", "tq4"]) {
+                    kvrows_gate(t, dev, queue, codec, 3, 128, 64, far = true)
+                }
+                for (codec in ["q8", "tq4", "nv4"]) {
+                    kvload_gate(t, dev, queue, codec, 3, 128, 64, far = true)
+                }
+                rpst_bq8_gate(t, dev, queue, 64, 4, 2, 3, true, false, nv4 = true, far = true)
+                rpst_btq4_gate(t, dev, queue, 64, 4, 2, 2, true, true, far = true)
+                rpst_bq8_gate(t, dev, queue, 64, 4, 2, 3, true, false, nv4 = true, far = true, ring = true)
+                rpst_btq4_gate(t, dev, queue, 64, 4, 2, 2, true, true, far = true, ring = true)
             }
         } else {
             t |> skip("das_metal is not built on this platform; rope-store kernel checks skipped")
@@ -2156,6 +2342,12 @@ let private QSA_EPS = 1e-6
 let private QSA_KEEP = 512
 let private QSA_POS_UNSEATED = 0x40000000   //! a first position no row sits at: a routed stamp that read the arguments' would misplace every row
 let private QSA_SLOT = 1      //! every cell's planes hold two slots and the dispatch takes the second
+
+//! the keys of `hs` halves ahead of a far cell's keys in their plane: `FAR_BIND` halves, 4 MiB of them past 2^32
+def private qsa_far_keys(hs : int) : int => int(FAR_BIND / uint64(hs))
+
+//! the bytes a far cell's key plane sits past the fixture's own layout, whose keys start `near` keys of `hs` halves in
+def private qsa_far_shift(near, hs : int) : uint64 => far_shift(2, near * hs)
 let private BAR_QSA_F32 = Bar(rel = 1e-5, abs_floor = 1e-5)    //! an f32 row against its double form: a few ulps of its sums
 let private BAR_QSA_HALF = Bar(rel = 1e-3, abs_floor = 1e-3, poison_scaled = true)   //! a pooled key stored as a half: one half step off the double form's rounding
 
@@ -2200,7 +2392,7 @@ def private qsa_row_norm_rope(var v : array<float>; gain : array<float>; tb : Qs
 //! instantiates only inside the Apple static_if
 def private qsa_args(pos0, rows, seq)
     => GkQsaArgs(dim = 2560u, hs = uint(QSA_HS), nh = uint(QSA_NH), ratio = uint(QSA_RATIO), keep = uint(QSA_KEEP), pos0 = uint(pos0),
-        rows = uint(rows), rbase = uint(QSA_SLOT * seq * QSA_HS), pbase = uint(QSA_SLOT * (seq / QSA_RATIO) * QSA_HS),
+        rows = uint(rows), rbase = uint(QSA_SLOT), rstride = uint(seq), pbase = uint(QSA_SLOT), pstride = uint(seq / QSA_RATIO),
         prow = uint(QSA_NOUT), half = uint(QSA_ROT / 2), eps = QSA_EPS, wscale = 1.0 / sqrt(float(QSA_HS)))
 
 //! The projection over the slot's 640 half rows of 2560 against the double dot, within the f32 sum's envelope; the weights
@@ -2251,10 +2443,13 @@ def private qsa_proj_gate(t : T?; var dev, queue; rows : int) {
 //! plane holds a junk value at and past `pos0`, so the pool of a block whose members straddle the dispatch reads them off the
 //! projected rows - the same block over the plane's junk members outside the bar is the control. The dispatch's rows sit from
 //! projected row `row0`, the rows ahead of it NaN
-def private qsa_key_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 0) {
+def private qsa_key_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 0; far : bool = false) {
     let cap = 64
     let nblk = cap / QSA_RATIO
-    let tag = "qsa_key pos0={pos0} rows={rows} row0={row0}"
+    let tag = "qsa_key pos0={pos0} rows={rows} row0={row0}{far ? " far" : ""}"
+    let rshift = far ? qsa_far_shift(QSA_SLOT * cap, QSA_HS) : 0ul
+    let pshift = far ? qsa_far_shift(QSA_SLOT * nblk, QSA_HS) : 0ul
+    return if (far && !far_room(t, dev, tag, [rshift + FAR_PLANE_SLACK, pshift + FAR_PLANE_SLACK]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = stamp_of(@@enc_qsa_key)
@@ -2274,13 +2469,19 @@ def private qsa_key_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 
         var inscope gain <- qsa_gain(31)
         var inscope tb <- qsa_tables(cap)
         let by = mc |> in_plain(y)
-        let braw = mc |> in_plain(rawh)
-        let bpool = mc |> out_words(plen, float16(-1000.0))
+        let braw = mc |> row_in(rawh, rshift)
+        let bpool = mc |> row_out(plen, float16(-1000.0), pshift)
         let bc = mc |> in_plain(tb.c)
         let bs = mc |> in_plain(tb.s)
         let bg = mc |> in_plain(gain)
         var qa = qsa_args(pos0, rows, cap)
         qa.row0 = uint(row0)
+        if (far) {
+            qa.rbase = 1u
+            qa.rstride = uint(qsa_far_keys(QSA_HS))
+            qa.pbase = 1u
+            qa.pstride = uint(qsa_far_keys(QSA_HS))
+        }
         let hb = uint64(QSA_LEAD * 2)
         let fb = uint64(QSA_LEAD * 4)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
@@ -2295,7 +2496,11 @@ def private qsa_key_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 
                 raw_want[QSA_LEAD + (QSA_SLOT * cap + pos0 + r) * QSA_HS + i] = float(float16(y[lead + r * QSA_NOUT + i]))
             }
         }
-        check_buf_h(t, "{tag} raw", mc.buf[braw], raw_want, BAR_EXACT, Shape(row_width = QSA_HS))
+        let craw = mc |> row_seen(braw, rshift)
+        let cpool = mc |> row_seen(bpool, pshift)
+        check_buf_h(t, "{tag} raw", mc.buf[craw], raw_want, BAR_EXACT, Shape(row_width = QSA_HS))
+        row_low_untouched(t, mc, tag, [braw], rlen, 2, rshift)
+        row_low_untouched(t, mc, tag, [bpool], plen, 2, pshift)
         var inscope pool_want <- [for (_ in range(plen)); -1000.0]
         var inscope pool_ctl := pool_want
         var pooled = 0
@@ -2328,9 +2533,9 @@ def private qsa_key_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 
                 }
             }
         }
-        check_buf_h(t, "{tag} pool", mc.buf[bpool], pool_want, BAR_QSA_HALF, Shape(row_width = QSA_HS))
+        check_buf_h(t, "{tag} pool", mc.buf[cpool], pool_want, BAR_QSA_HALF, Shape(row_width = QSA_HS))
         if (pooled > 0) {
-            var inscope ph <- buf_download(mc.buf[bpool], plen, type<float16>)
+            var inscope ph <- buf_download(mc.buf[cpool], plen, type<float16>)
             var inscope pf <- [for (h in ph); float(h)]
             check_exceeds(t, "{tag}: the pool over the plane's junk members (the straddle's control)", pf, pool_ctl, BAR_QSA_HALF)
         }
@@ -2339,11 +2544,15 @@ def private qsa_key_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 
 
 //! The pool-only key stamp over rows [0, rows): every block they complete the double form's mean of its members as the plane
 //! holds them, normed and roped, within a half step; a block they do not complete and the raw plane untouched. The control:
-//! the same blocks over the first slot's members
-def private qsa_key_pool_gate(t : T?; var dev, queue; rows : int) {
+//! the same blocks over the first slot's members. Under `far` the slot sits at keys past 2^32 elements (`qsa_far_keys`), the raw
+//! and pooled planes behind far shifts and the bytes an offset cut to 32 bits reaches the device's zeros still
+def private qsa_key_pool_gate(t : T?; var dev, queue; rows : int; far : bool = false) {
     let cap = 64
     let nblk = cap / QSA_RATIO
-    let tag = "qsa_key_pool rows={rows}"
+    let tag = "qsa_key_pool rows={rows}{far ? " far" : ""}"
+    let rshift = far ? qsa_far_shift(QSA_SLOT * cap, QSA_HS) : 0ul
+    let pshift = far ? qsa_far_shift(QSA_SLOT * nblk, QSA_HS) : 0ul
+    return if (far && !far_room(t, dev, tag, [rshift + FAR_PLANE_SLACK, pshift + FAR_PLANE_SLACK]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = stamp_of(@@enc_qsa_key_pool)
@@ -2355,12 +2564,16 @@ def private qsa_key_pool_gate(t : T?; var dev, queue; rows : int) {
         let plen = QSA_LEAD + 2 * nblk * QSA_HS
         var inscope gain <- qsa_gain(31)
         var inscope tb <- qsa_tables(cap)
-        let braw = mc |> in_plain(rawh)
-        let bpool = mc |> out_words(plen, float16(-1000.0))
+        let braw = mc |> row_in(rawh, rshift)
+        let bpool = mc |> row_out(plen, float16(-1000.0), pshift)
         let bc = mc |> in_plain(tb.c)
         let bs = mc |> in_plain(tb.s)
         let bg = mc |> in_plain(gain)
         var qa = qsa_args(0, rows, cap)
+        if (far) {
+            qa.rstride = uint(qsa_far_keys(QSA_HS))
+            qa.pstride = uint(qsa_far_keys(QSA_HS))
+        }
         let hb = uint64(QSA_LEAD * 2)
         let fb = uint64(QSA_LEAD * 4)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
@@ -2369,7 +2582,10 @@ def private qsa_key_pool_gate(t : T?; var dev, queue; rows : int) {
             }
         }
         return if (!ran)
-        check_buf_h(t, "{tag} raw", mc.buf[braw], raw0, BAR_EXACT, Shape(row_width = QSA_HS))
+        let cpool = mc |> row_seen(bpool, pshift)
+        check_buf_h(t, "{tag} raw", mc.buf[mc |> row_seen(braw, rshift)], raw0, BAR_EXACT, Shape(row_width = QSA_HS))
+        row_low_untouched(t, mc, tag, [braw], rlen, 2, rshift)
+        row_low_untouched(t, mc, tag, [bpool], plen, 2, pshift)
         var inscope pool_want <- [for (_ in range(plen)); -1000.0]
         var inscope pool_ctl := pool_want
         for (b in range(rows / QSA_RATIO)) {
@@ -2392,8 +2608,8 @@ def private qsa_key_pool_gate(t : T?; var dev, queue; rows : int) {
                 }
             }
         }
-        check_buf_h(t, "{tag} pool", mc.buf[bpool], pool_want, BAR_QSA_HALF, Shape(row_width = QSA_HS))
-        var inscope ph <- buf_download(mc.buf[bpool], plen, type<float16>)
+        check_buf_h(t, "{tag} pool", mc.buf[cpool], pool_want, BAR_QSA_HALF, Shape(row_width = QSA_HS))
+        var inscope ph <- buf_download(mc.buf[cpool], plen, type<float16>)
         var inscope pf <- [for (h in ph); float(h)]
         check_exceeds(t, "{tag}: the pool over the first slot's members (the raw bind's control)", pf, pool_ctl, BAR_QSA_HALF)
     }
@@ -2402,10 +2618,13 @@ def private qsa_key_pool_gate(t : T?; var dev, queue; rows : int) {
 //! The raw keys of `rows` positions from `pos0` between a plane of `slots` slots, `cap` positions each, and a page's rows, a
 //! position's slots together: down, the page holds the plane's keys and the plane stands; `up`, the plane holds the page's at
 //! those positions and nothing else moved. Both planes sit behind a lead no bind reads. The control: the move one position on
-def private qsa_rows_move_gate(t : T?; var dev, queue; pos0, rows, slots : int; up : bool) {
+def private qsa_rows_move_gate(t : T?; var dev, queue; pos0, rows, slots : int; up : bool; far : bool = false) {
+    assert(!far || slots == 1, "a far move is one slot's: the positions sit past the far keys, a second slot a slot's keys further")
     let cap = 40
     let hs = 32
-    let tag = "qsa_rows_move pos0={pos0} rows={rows} slots={slots} up={up}"
+    let tag = "qsa_rows_move pos0={pos0} rows={rows} slots={slots} up={up}{far ? " far" : ""}"
+    let rshift = far ? qsa_far_shift(0, hs) : 0ul
+    return if (far && !far_room(t, dev, tag, [rshift + FAR_PLANE_SLACK]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = stamp_of(@@enc_qsa_rows_move)
@@ -2417,9 +2636,10 @@ def private qsa_rows_move_gate(t : T?; var dev, queue; pos0, rows, slots : int; 
         let raw_top = up ? 0x8000u : 0u
         var inscope raw0 <- [for (i in range(rlen)); uint16((((uint(i) * 2654435761u) >> 16u) & 0x7FFFu) | raw_top)]
         var inscope page0 <- [for (i in range(plen)); uint16(((uint(i) * 40503u + 0x9E37u) & 0x7FFFu) | (0x8000u - raw_top))]
-        let braw = mc |> in_plain(raw0)
+        let braw = mc |> row_in(raw0, rshift)
         let bpage = mc |> in_plain(page0)
-        var ma = QsaMoveArgs(hs = uint(hs), slots = uint(slots), seq = uint(cap), pos0 = uint(pos0), rows = uint(rows), up = up ? 1u : 0u)
+        var ma = QsaMoveArgs(hs = uint(hs), slots = uint(slots), seq = uint(cap), pos0 = uint(far ? qsa_far_keys(hs) + pos0 : pos0),
+            rows = uint(rows), up = up ? 1u : 0u)
         let hb = uint64(QSA_LEAD * 2)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             stamp_run(st, pso) {
@@ -2445,7 +2665,8 @@ def private qsa_rows_move_gate(t : T?; var dev, queue; pos0, rows, slots : int; 
                 }
             }
         }
-        var inscope raw_got <- buf_download(mc.buf[braw], rlen, type<uint16>)
+        var inscope raw_got <- buf_download(mc.buf[mc |> row_seen(braw, rshift)], rlen, type<uint16>)
+        row_low_untouched(t, mc, tag, [braw], rlen, 2, rshift)
         var inscope page_got <- buf_download(mc.buf[bpage], plen, type<uint16>)
         let bad_raw = mismatch_exact(raw_got, raw_want)
         let bad_page = mismatch_exact(page_got, page_want)
@@ -2475,7 +2696,7 @@ def private qsa_query_stamp_gate(t : T?; var dev, queue; tag : string; st : auto
         var inscope y <- [for (i in range(lead + rows * QSA_NOUT)); i < lead ? -7.0 : qsa_rand(i - lead, 41 + ps[0], -2.0, 2.0)]
         var inscope gain <- qsa_gain(43)
         var inscope tb <- qsa_tables(deepest + 3)
-        var inscope rt <- [for (i in range(rows * 4)); i % 4 != 3 ? 0xDEADBEEFu : uint(ps[i / 4] + 1)]
+        var inscope rt <- [for (i in range(rows * 4)); i % 4 != 3 ? 0xDEADBEEFul : uint64(ps[i / 4] + 1)]
         let by = mc |> in_plain(y)
         let bc = mc |> in_plain(tb.c)
         let bs = mc |> in_plain(tb.s)
@@ -2536,11 +2757,13 @@ def private qsa_query_routed_gate(t : T?; var dev, queue; ps : array<int>) {
 //! row's seen blocks against the double form, every other block of its row -1, the rows ahead of the plane's row `srow0`, where
 //! the dispatch's scores start, and the row past the dispatch at the sentinel; the scores without the heads' rectification are
 //! the control
-def private qsa_score_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 0; srow0 : int = 0) {
+def private qsa_score_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 0; srow0 : int = 0; far : bool = false) {
     let cap = 256
     let nblk = cap / QSA_RATIO
     let sw = nblk + 6
-    let tag = "qsa_score pos0={pos0} rows={rows} row0={row0} srow0={srow0}"
+    let tag = "qsa_score pos0={pos0} rows={rows} row0={row0} srow0={srow0}{far ? " far" : ""}"
+    let pshift = far ? qsa_far_shift(QSA_SLOT * nblk, QSA_HS) : 0ul
+    return if (far && !far_room(t, dev, tag, [pshift + FAR_PLANE_SLACK]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = stamp_of(@@enc_qsa_score)
@@ -2552,12 +2775,16 @@ def private qsa_score_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int 
         }
         var inscope y <- [for (i in range((row0 + rows) * QSA_NOUT)); i < row0 * QSA_NOUT || i % QSA_NOUT < QSA_HS ? NAN_SENTINEL : qsa_rand(i, 53, -1.0, 1.0)]
         let bq = mc |> in_plain(y)
-        let bp = mc |> in_plain(ph)
+        let bp = mc |> row_in(ph, pshift)
         let nsc = (srow0 + rows + 1) * sw
         let bs = mc |> out_words(nsc, -1000.0)
         var qa = qsa_args(pos0, rows, cap)
         qa.cap = uint(sw)
         qa.row0 = uint(row0)
+        if (far) {
+            qa.pbase = 1u
+            qa.pstride = uint(qsa_far_keys(QSA_HS))
+        }
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             stamp_run(st, pso) {
                 invoke(st.enc, enc, mc.buf[bq], mc.buf[bp], uint64(QSA_LEAD * 2), mc.buf[bs], uint64(srow0 * sw * 4), qa, int64(rows * sw))
@@ -2609,15 +2836,19 @@ def private qsa_mt_fix(pos0, rows, row0) : QsaMtFix {   //! untyped: the Apple h
 //! the scores of the fixture `fx` through `pso`, dispatched by `run` (a score stamp's dispatch over the bound rows, keys and
 //! scores), into a fresh plane of `srow0 + rows + 1` rows at the sentinel: the plane read back, empty where the dispatch did
 //! not run
-def private qsa_mt_run(t : T?; var mc; tag : string; st : auto(ST); var pso; fx : QsaMtFix; pos0, rows, row0, srow0 : int;
+def private qsa_mt_run(t : T?; var mc; tag : string; st : auto(ST); var pso; fx : QsaMtFix; pos0, rows, row0, srow0 : int; far : bool;
                        run : block<(enc : MetalComputeEncoder?; by, bp, bs : MetalBuffer?; var qa : GkQsaArgs) : void>) : array<float> {
     var got : array<float>
     let bq = mc |> in_plain(fx.y)
-    let bp = mc |> in_plain(fx.ph)
+    let bp = mc |> row_in(fx.ph, far ? qsa_far_shift(QSA_SLOT * fx.nblk, QSA_HS) : 0ul)
     let bs = mc |> out_words((srow0 + rows + 1) * fx.cap, -1000.0)
     var qa = qsa_args(pos0, rows, fx.nblk * QSA_RATIO)
     qa.cap = uint(fx.cap)
     qa.row0 = uint(row0)
+    if (far) {
+        qa.pbase = 1u
+        qa.pstride = uint(qsa_far_keys(QSA_HS))
+    }
     let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
         stamp_run(st, pso) {
             invoke(run, enc, mc.buf[bq], mc.buf[bp], mc.buf[bs], qa)
@@ -2634,15 +2865,16 @@ def private qsa_mt_run(t : T?; var mc; tag : string; st : auto(ST); var pso; fx 
 //! of its row -1, the rows ahead of the plane's row `srow0`, where the dispatch's scores start, and the row past the dispatch
 //! at the sentinel; the scores without the heads' rectification are the control. A box whose toolchain has no Metal 4 tensor
 //! ops skips by name
-def private qsa_score_mt_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 0; srow0 : int = 0) {
-    let tag = "qsa_score_mt pos0={pos0} rows={rows} row0={row0} srow0={srow0}"
+def private qsa_score_mt_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 0; srow0 : int = 0; far : bool = false) {
+    let tag = "qsa_score_mt pos0={pos0} rows={rows} row0={row0} srow0={srow0}{far ? " far" : ""}"
+    return if (far && !far_room(t, dev, tag, [qsa_far_shift(0, QSA_HS) + FAR_PLANE_SLACK]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = stamp_of(@@enc_qsa_score_mt)
         var pso = mc |> keep_stamp(st, err)
         return if (!tensor_pso_or_skip(t, tag, pso, dev, err))
         var inscope fx <- qsa_mt_fix(pos0, rows, row0)
-        var inscope got <- qsa_mt_run(t, mc, tag, st, pso, fx, pos0, rows, row0, srow0) $(enc; by, bp, bs; qa) {
+        var inscope got <- qsa_mt_run(t, mc, tag, st, pso, fx, pos0, rows, row0, srow0, far) $(enc; by, bp, bs; qa) {
             invoke(st.enc, enc, by, bp, uint64(QSA_LEAD * 2), bs, uint64(srow0 * fx.cap * 4), qa, int64(fx.cap), int64(rows))
         }
         return if (empty(got))
@@ -2669,9 +2901,11 @@ def private qsa_score_mt_gate(t : T?; var dev, queue; pos0, rows : int; row0 : i
 //! it keeps holds its seen blocks' scores against the double form over the queries rounded to half and -1 past them; a row
 //! that keeps every block it sees is -1 throughout, and the row past the dispatch stays at the sentinel. The control: the
 //! scores without the heads' rectification. A box whose toolchain has no Metal 4 tensor ops skips by name
-def private qsa_score_mt_routed_gate(t : T?; var dev, queue; ps : array<int>) {
-    let tag = "qsa_score_mt_routed positions={ps}"
+def private qsa_score_mt_routed_gate(t : T?; var dev, queue; ps : array<int>; far : bool = false) {
+    assert(!far || length(ps) == 1, "a far routed cell is one stream's: a slot's keys ahead are the stream's own blocks a slot")
+    let tag = "qsa_score_mt_routed positions={ps}{far ? " far" : ""}"
     let rows = length(ps)
+    return if (far && !far_room(t, dev, tag, [qsa_far_shift(0, QSA_HS) + FAR_PLANE_SLACK]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = stamp_of(@@enc_qsa_score_mt_routed)
@@ -2700,16 +2934,17 @@ def private qsa_score_mt_routed_gate(t : T?; var dev, queue; ps : array<int>) {
             }
         }
         var inscope y <- [for (i in range(rows * QSA_NOUT)); i % QSA_NOUT < QSA_HS ? NAN_SENTINEL : qsa_rand(i, 73, -1.0, 1.0)]
-        var inscope rt : array<uint>
+        var inscope rt : array<uint64>
         for (r in range(rows)) {
-            rt |> push_from([0xDEADBEEFu, route_entry(uint64(base[r]) * 2ul), uint(nblk[r] * QSA_RATIO), uint(ps[r] + 1)])
+            rt |> push_from([0xDEADBEEFul, route_entry(uint64(base[r]) * 2ul), uint64(nblk[r] * QSA_RATIO), uint64(ps[r] + 1)])
         }
+        let far_slot = qsa_far_keys(QSA_HS) / nblk[0] + 1   // the slots ahead of a far cell's: their blocks' keys pass the far keys
         let bq = mc |> in_plain(y)
-        let bp = mc |> in_plain(ph)
+        let bp = mc |> row_in(ph, far ? uint64(far_slot - QSA_SLOT) * uint64(nblk[0] * QSA_HS * 2) : 0ul)
         let brt = mc |> in_plain(rt)
         let bs = mc |> out_words((rows + 1) * cap, -1000.0)
         var qa = qsa_args(QSA_POS_UNSEATED, rows, QSA_RATIO)
-        qa.pbase = uint(QSA_SLOT * QSA_HS)
+        qa.pbase = uint(far ? far_slot : QSA_SLOT)
         qa.cap = uint(cap)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             stamp_run(st, pso) {
@@ -2747,10 +2982,10 @@ def private qsa_score_mt_vs_stamp(t : T?; var dev, queue; pos0, rows : int) {
         var pst = mc |> keep_stamp(sst, err)
         return if (!pso_ok(t, tag, pst, err))
         var inscope fx <- qsa_mt_fix(pos0, rows, 1)
-        var inscope got <- qsa_mt_run(t, mc, tag, smt, pmt, fx, pos0, rows, 1, 0) $(enc; by, bp, bs; qa) {
+        var inscope got <- qsa_mt_run(t, mc, tag, smt, pmt, fx, pos0, rows, 1, 0, false) $(enc; by, bp, bs; qa) {
             invoke(smt.enc, enc, by, bp, uint64(QSA_LEAD * 2), bs, 0ul, qa, int64(fx.cap), int64(rows))
         }
-        var inscope ref <- qsa_mt_run(t, mc, "{tag} (the stamp)", sst, pst, fx, pos0, rows, 1, 0) $(enc; by, bp, bs; qa) {
+        var inscope ref <- qsa_mt_run(t, mc, "{tag} (the stamp)", sst, pst, fx, pos0, rows, 1, 0, false) $(enc; by, bp, bs; qa) {
             invoke(sst.enc, enc, by, bp, uint64(QSA_LEAD * 2), bs, 0ul, qa, int64(rows * fx.cap))
         }
         return if (empty(got) || empty(ref))
@@ -2868,7 +3103,7 @@ def private qsa_select_stamp_gate(t : T?; var dev, queue; tag : string; st : aut
         var pso = mc |> keep_stamp(st, err)
         return if (!pso_ok(t, tag, pso, err))
         var inscope sc <- qsa_select_scores(ps, sw, kind)
-        var inscope rt <- [for (i in range(rows * 4)); i % 4 != 3 ? sent : uint(ps[i / 4] + 1)]
+        var inscope rt <- [for (i in range(rows * 4)); i % 4 != 3 ? uint64(sent) : uint64(ps[i / 4] + 1)]
         let bs = mc |> in_plain(sc)
         let brt = mc |> in_plain(rt)
         let bl = mc |> out_words((lrow0 + rows) * lw, sent)
@@ -2944,6 +3179,10 @@ def test_metal_qsa_rows_kernels(t : T?) {
                 qsa_rows_move_gate(t, dev, queue, 5, 7, 3, false)   //! a page's run down: three slots, positions off a block's grid
                 qsa_rows_move_gate(t, dev, queue, 5, 7, 3, true)    //! ... and up
                 qsa_rows_move_gate(t, dev, queue, 0, 9, 1, true)    //! one slot: the plane and the page laid out alike
+                qsa_key_gate(t, dev, queue, 2, 8, far = true)
+                qsa_key_pool_gate(t, dev, queue, 11, far = true)
+                qsa_rows_move_gate(t, dev, queue, 5, 7, 1, false, far = true)
+                qsa_rows_move_gate(t, dev, queue, 5, 7, 1, true, far = true)
                 qsa_query_gate(t, dev, queue, 13, 1)
                 qsa_query_gate(t, dev, queue, 13, 5)
                 qsa_query_gate(t, dev, queue, 13, 5, 2)   //! the rows two projected rows in
@@ -2975,6 +3214,9 @@ def test_metal_qsa_select_kernels(t : T?) {
                 qsa_score_mt_vs_stamp(t, dev, queue, 2049, 9)  //! a verify's rows at the dense line
                 var inscope streams <- [2051, 8203, 2047, 4099, 2055]   //! five streams' rows: 513, 2051, 512 - every block kept, unscored -, 1025 and 514 blocks
                 qsa_score_mt_routed_gate(t, dev, queue, streams)
+                qsa_score_gate(t, dev, queue, 150, 5, far = true)
+                qsa_score_mt_gate(t, dev, queue, 150, 5, 2, far = true)
+                qsa_score_mt_routed_gate(t, dev, queue, [4 * (QSA_KEEP + 88) - 1], far = true)
                 let k4 = 4 * QSA_KEEP
                 qsa_select_gate(t, dev, queue, k4 - 5, 8, QsaScores.spread)          //! keep - 1 and keep blocks: every block
                 qsa_select_gate(t, dev, queue, k4 + 3, 5, QsaScores.spread)          //! keep + 1, then keep + 2
@@ -3021,8 +3263,9 @@ def private gather_row_cnt(pos0, r : int; two : bool) : int => pos0 + r + 1 - (t
 //! turn, each stream's K/V planes its own region of the arena and its rows eleven positions apart from the other's
 //! `codec`: a block codec's region, the planes' rows quantized and the compare over their decoded values as halves
 def private qsa_gather_gate(t : T?; var dev, queue; kvh, kvmul, hs, pos0, rows, pieces : int; dense : bool; gated : bool = false; lead_rows : int = 0;
-                            two : bool = false; codec : string = "f16") {
+                            two : bool = false; codec : string = "f16"; far : bool = false) {
     assert(codec == "f16" || !dense, "the dense compare runs the packed tile stamp, which reads an f16 region")
+    assert(!far || !dense, "a far cell runs the pick-list stamp alone")
     let blocks = block_codec(codec)
     let nheads = kvh * kvmul
     let kvdim = kvh * hs
@@ -3034,7 +3277,9 @@ def private qsa_gather_gate(t : T?; var dev, queue; kvh, kvmul, hs, pos0, rows, 
     let nsel = 8
     let lw = (dense ? ncell / QSA_RATIO : nsel) + 3
     let scale = 1.0 / sqrt(float(hs))
-    let tag = "qsa_gather_{codec} kvh={kvh} kv_mul={kvmul} hs={hs} pos0={pos0} rows={rows} pieces={pieces} dense={dense} gated={gated} lead={lead_rows} two={two}"
+    let tag = "qsa_gather_{codec} kvh={kvh} kv_mul={kvmul} hs={hs} pos0={pos0} rows={rows} pieces={pieces} dense={dense} gated={gated} lead={lead_rows} two={two}{far ? " far" : ""}"
+    let shift = far ? far_shift(block_codec(codec) ? 1 : 2, 0) : 0ul
+    return if (far && !far_room(t, dev, tag, [shift + FAR_PLANE_SLACK, shift + FAR_PLANE_SLACK]))
     assert(lead_rows == 0 || !gated, "the gather stamp reads a gate off the queries' first row: an offset query plane carries none")
     assert(!two || !dense, "the tile form reads its first row's planes alone: two streams' rows compare against the CPU attention")
     let ns = two ? 2 : 1
@@ -3126,8 +3371,8 @@ def private qsa_gather_gate(t : T?; var dev, queue; kvh, kvmul, hs, pos0, rows, 
             var inscope gate <- attn_gate_row(rows * qd)
             gate_rows(ctl, gate)
         }
-        let bk = blocks ? (mc |> in_plain(kb)) : (mc |> in_plain(kh))
-        let bv = blocks ? (mc |> in_plain(vb)) : (mc |> in_plain(vh))
+        let bk = blocks ? (mc |> row_in(kb, shift)) : (mc |> row_in(kh, shift))
+        let bv = blocks ? (mc |> row_in(vb, shift)) : (mc |> row_in(vh, shift))
         var inscope qlead <- [for (_ in range(lead_rows * qstride)); NAN_SENTINEL]
         qlead |> push_from(q)
         let bq = gated ? (mc |> in_(gated_batch(t, tag, q, rows, qstride, qd, hs, qd, want))) : (mc |> in_(qlead))
@@ -3143,16 +3388,17 @@ def private qsa_gather_gate(t : T?; var dev, queue; kvh, kvmul, hs, pos0, rows, 
         let by = mc |> out_words((lead_rows + rows) * qd, -1000.0)
         let by2 = mc |> out_words(rows * qd, -1000.0)
         let by3 = mc |> out_words(rows * qd, -1000.0)
-        var inscope routes <- [uint4(0u, 0u, 0u, 1u)]
+        var inscope rows_at <- [RouteAt(cnt = 1l)]
         for (r in range(rows)) {
-            let ent = route_entry(uint64(2 * lead + (two ? r % 2 : 0) * ncell * (blocks ? rowb : 2 * kvdim)))
-            routes |> push(uint4(ent, ent, 0u, uint(gather_row_cnt(pos0, r, two))))
+            let at = uint64(2 * lead + (two ? r % 2 : 0) * ncell * (blocks ? rowb : 2 * kvdim))
+            rows_at |> push(RouteAt(koff = at, voff = at, cap = int64(far ? FAR_CAP : 0), cnt = int64(gather_row_cnt(pos0, r, two))))
         }
+        var inscope routes <- route_table(rows_at)
         let brt = mc |> in_plain(routes)
-        let rtoff = 16ul
+        let rtoff = ROUTE_ROW_BYTES
         let bsink = mc |> in_(plane_of(nheads * parts, 0.0))
         let qs = gated ? 2 * qd : qstride
-        var ga = SqAttnTileArgs(lay = 0u, layr = 0u, kstride = uint(blocks ? kvdim / 32 : kvdim), nheads = uint(nheads), kv_mul = uint(kvmul), hs = uint(hs),
+        var ga = SqAttnTileArgs(lay = far ? uint(FAR_LAY) : 0u, layr = 0ul, kstride = uint(blocks ? kvdim / 32 : kvdim), nheads = uint(nheads), kv_mul = uint(kvmul), hs = uint(hs),
             scale = scale, qstride = uint(qs), qhs = gated ? uint(2 * hs) : 0u, gated = gated ? 1u : 0u, np = uint(pieces), lw = uint(lw),
             ratio = uint(QSA_RATIO))
         var kac = SqAttnCombDArgs(nchmax = uint(pieces), nheads = uint(nheads * parts), hs = uint(D_HS), hass = 0u, hdiv = uint(parts))
@@ -3182,7 +3428,7 @@ def private qsa_gather_gate(t : T?; var dev, queue; kvh, kvmul, hs, pos0, rows, 
                 stamp_run(sc, pso_c) {
                     invoke(sc.enc, enc, p3, mc.buf[by3], 0ul, rt, rtoff, kac, mc.buf[bsink], int64(nheads * parts), int64(rows))
                 }
-                var kat = SqAttnTileArgs(lay = 0u, layr = 0u, kstride = uint(kvdim), nheads = uint(nheads), kv_mul = uint(kvmul), hs = uint(hs),
+                var kat = SqAttnTileArgs(lay = 0u, layr = 0ul, kstride = uint(kvdim), nheads = uint(nheads), kv_mul = uint(kvmul), hs = uint(hs),
                     scale = scale, qstride = uint(qs), keys = uint(ncell), rows = uint(rows), qhs = ga.qhs, gated = ga.gated, np = uint(tp))
                 var kat_c = kac
                 kat_c.nchmax = uint(tp)
@@ -3290,6 +3536,9 @@ def test_metal_qsa_gather_kernels(t : T?) {
                     qsa_gather_gate(t, dev, queue, 2, 12, 256, 195, 5, 4, false, codec = codec)
                     qsa_gather_gate(t, dev, queue, 2, 8, 256, 195, 5, 4, false, false, 3, codec = codec)
                     qsa_gather_gate(t, dev, queue, 2, 4, 128, 195, 5, 4, false, true, 0, true, codec = codec)
+                }
+                for (codec in ["f16", "q8", "tq4", "nv4"]) {
+                    qsa_gather_gate(t, dev, queue, 2, 12, 256, 195, 5, 4, false, codec = codec, far = true)
                 }
             }
         } else {

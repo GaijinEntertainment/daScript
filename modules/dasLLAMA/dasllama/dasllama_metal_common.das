@@ -1785,13 +1785,20 @@ def kv_region_ring(t : Model; l : int64) : int64 {
 //! the K/V codecs a Metal region stores and the attention stamps read: the scalar pair and every block codec
 def metal_kv_served(dt : KVDtype) : bool => dt == KVDtype.f16 || dt == KVDtype.f32 || kv_block_codec(dt)
 
-//! layer l's flat-row prefix and ring-row prefix in a codec's route units (elements, or bytes under a block codec): the per-row
-//! route forms step a stream's slice to the layer as `lay * cap + layr`
-def kv_region_route_lay(t : Model; dt : KVDtype; l : int64) : uint2 {
+//! a layer's place in a stream's slice in a codec's route units (elements, or bytes under a block codec): `lay` the flat
+//! layers' row width ahead of it, `layr` the rings ahead of it - an offset into the slice, so 64 bits
+struct RouteLay {
+    lay : uint
+    layr : uint64
+}
+
+//! layer l's `RouteLay`: the per-row route forms step a stream's slice to the layer as `lay * cap + layr`
+def kv_region_route_lay(t : Model; dt : KVDtype; l : int64) : RouteLay {
     kv_region_layout_ensure(t)
     let m & = unsafe(g_kv_region_layout)
     let blockc = kv_block_codec(dt)
-    return uint2(uint(blockc ? kv_row_bytes(dt, m.flat_pre[l]) : m.flat_pre[l]), uint(blockc ? kv_row_bytes(dt, m.ring_pre[l]) : m.ring_pre[l]))
+    return RouteLay(lay = uint(blockc ? kv_row_bytes(dt, m.flat_pre[l]) : m.flat_pre[l]),
+        layr = uint64(blockc ? kv_row_bytes(dt, m.ring_pre[l]) : m.ring_pre[l]))
 }
 
 //! layer l's positions [lo, hi) as `kv_ring_runs` over its ring
@@ -1954,16 +1961,49 @@ def kv_region_fixed_room(sessions : int64; rows : int64) {
 //! one at the least
 def public metal_kv_sessions_asked : int64 => max(max(gpu_kv_regions_asked(), g_kv_region_fixed_sessions), 1l)
 
-let INDEX_REACH = 0x100000000ul   //! what a 32-bit index reaches: a span may end at it, its last unit the last index
-
 //! the bytes a route entry counts in: the step a route-table kernel moves its arena planes by (`arena_step`)
 let ROUTE_STEP_BYTES = 32ul
 
 //! arena byte offset `off` as a route entry: a slice's start, or a layer's slab inside it - both lie on a route step
-[arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
-def route_entry(off : uint64) : uint {
+[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena")]
+def route_entry(off : uint64) : uint64 {
     assert((off & (ROUTE_STEP_BYTES - 1ul)) == 0ul)
-    return uint(off / ROUTE_STEP_BYTES)
+    return off / ROUTE_STEP_BYTES
+}
+
+let ROUTE_ROW_WORDS = 4l     //! a route row's 64-bit words: its K and V planes' entries, its slice's rows, its key count
+let ROUTE_ROW_BYTES = uint64(ROUTE_ROW_WORDS) * 8ul   //! ... and its bytes
+
+//! route row `row` of the table `rt`: the planes at arena bytes `koff` and `voff`, a slice of `cap` rows, `cnt` keys
+[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena")]
+def route_row_put(var rt : uint64?; row : int64; koff, voff : uint64; cap, cnt : int64) {
+    unsafe {
+        rt[row * ROUTE_ROW_WORDS] = route_entry(koff)
+        rt[row * ROUTE_ROW_WORDS + 1l] = route_entry(voff)
+        rt[row * ROUTE_ROW_WORDS + 2l] = uint64(cap)
+        rt[row * ROUTE_ROW_WORDS + 3l] = uint64(cnt)
+    }
+}
+
+//! route row `row`'s key count in a host table `rt`
+def route_row_cnt(rt : array<uint64>; row : int64) : int64 => int64(rt[row * ROUTE_ROW_WORDS + 3l])
+
+//! a route row as a caller states it: its planes' arena bytes, its slice's rows and its key count
+struct RouteAt {
+    koff : uint64
+    voff : uint64
+    cap : int64
+    cnt : int64
+}
+
+//! `rows` as the kernels' route table, `ROUTE_ROW_WORDS` words a row: the one builder of a whole table
+def route_table(rows : array<RouteAt>) : array<uint64> {
+    var rt : array<uint64>
+    rt |> resize(long_length(rows) * ROUTE_ROW_WORDS)
+    for (r, i in rows, count()) {
+        route_row_put(unsafe(addr(rt[0])), int64(i), r.koff, r.voff, r.cap, r.cnt)
+    }
+    return <- rt
 }
 
 var private g_metal_draft_rows_probe = -1l   //! PROBE SEAM (`set_metal_draft_rows_`): a cell's ask in the knob's place; under 0 = none
@@ -2026,7 +2066,7 @@ def private kv_region_install_room {
 
 //! A Metal-image model's session whose whole context's K/V slice passes the device's own largest buffer - the one bound the
 //! region arena has - refused at its creation, naming the rows the device holds: its decode would refuse mid-conversation
-[cold_path, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
+[cold_path, arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena")]
 def private kv_region_session_admit(model : Model; kdt, vdt : KVDtype) {
     return if (!model.metal_blob || !metal_common_init())
     kv_region_layout_ensure(model)
@@ -2139,26 +2179,20 @@ def private arena_open(slice_bytes : uint64) {
     to_log(LOG_INFO, "dasLLAMA metal decode: K/V arena of {int64(g_arena_bytes >> 20ul)} MB for {metal_kv_sessions_asked()} session(s), {int64(step >> 20ul)} MB a session\n")
 }
 
-let private ARENA_COPY_RUN = 0x40000000ul   //! a device copy's run at the most, the arena's and the state pool's alike: its length rides one 32-bit uniform
 var private g_arena_grows = 0l
 
 //! the times the arena grew under held slices since the process started: a test's witness
 def public metal_kv_arena_grows_ : int64 => g_arena_grows
 
-//! `bytes` of `src` at `off` to the same offset of `grown`, as runs of `g_copy_spans`: what a buffer that grows carries over
+//! `bytes` of `src` at `off` to the same offset of `grown`, a span of `g_copy_spans`: what a buffer that grows carries over
 def private grown_copy_spans(var src, grown : MetalBuffer?; off, bytes : uint64) {
-    var at = 0ul
-    while (at < bytes) {
-        let n = min(bytes - at, ARENA_COPY_RUN)
-        g_copy_spans |> push(DeviceCopy(src = src, soff = off + at, dst = grown, doff = off + at, bytes = n))
-        at += n
-    }
+    g_copy_spans |> push(DeviceCopy(src = src, soff = off, dst = grown, doff = off, bytes = bytes))
 }
 
 //! The arena made `add` bytes longer under held slices - more sessions were stated than it was cut for: a new buffer, every
 //! live and parked slice copied across on the device at its own offset, the room added free behind them. No session's rows
 //! move, and the old buffer goes once the copy ran.
-[cold_path, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
+[cold_path, arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena")]
 def private arena_grow(add : uint64) {
     kv_region_quiesce()   //! no step in flight or encoded ahead reads or writes the buffer that goes
     var grown = metal_new_buffer(g_dev, g_arena_bytes + add)
@@ -2276,7 +2310,7 @@ def private kv_region_claim_of(uid : uint64) : int64 => -int64(uid)
 
 //! `DeviceHomeSeat.park`: a finished session's slice leaves its uid for its claim, the rows it holds kept until a session
 //! takes the slice; 0 where the session holds none
-[cold_path, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
+[cold_path, arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena")]
 def private metal_kv_park(var s : Session) : int64 {
     return 0l if (!key_exists(g_kv_regions, s.uid))
     kv_region_quiesce()
@@ -2326,7 +2360,7 @@ var private g_pool_wrap_said = false
 //! A page pool blob's memory as a device buffer over the bytes it holds now, wrapped in place: the device copies rows into
 //! and out of the pool's own pages, and no second copy of them stands. Null where the blob does not sit on device pages
 //! with room to its last page's end - said once.
-[cold_path, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
+[cold_path, arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena")]
 def private pool_blob_buffer(blob : array<uint8>) : MetalBuffer? {
     return null if (empty(blob))
     let p : uint64 = intptr(unsafe(addr(blob[0])))
@@ -2404,7 +2438,7 @@ def private kv_pool_spans(t : Model; mr : KvRegion; host : Session; lo, hi, hw :
 //! The raw indexer keys of positions [lo, hi) between slice `mr`'s planes and the pages of the paged `host`, whose pool
 //! holds the keys' plane - down into the pages, or `up` out of them and the blocks under `hi` pooled - a run a span of
 //! pages that sit back to back; false, no key moved, where the plane has no device buffer or the move's stamps did not build
-[cold_path, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
+[cold_path, arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena")]
 def private kv_pool_qsa_move(t : Model; mr : KvRegion; host : Session; lo, hi : int64; up : bool) : bool {
     let qb = kv_pool_qsa_blob(*host.kv_pool)
     var kb = pool_blob_buffer(host.kv_pool.kblobs[qb])
@@ -2469,7 +2503,7 @@ def public metal_kv_qsa_sums_(t : Model; uid : uint64; npos : int64) : tuple<raw
 //! `DeviceHomeSeat.pool_down`: rows [lo, hi) of a live or parked `claim`'s slice copied down into the pages of the paged `host`,
 //! grown to `hi`, an indexer slice's raw keys beside them (rows down with no keys mark the pool keyless); false where the claim
 //! is gone, holds fewer rows or another codec's, `hi` sits under its ring floor, or the pool's memory takes no device copy
-[cold_path, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-region-arena")]
+[cold_path, arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena")]
 def private metal_kv_pool_down(t : Model; claim : int64; var host : Session; lo, hi : int64) : bool {
     let live = claim < 0l && key_exists(g_kv_regions, uint64(-claim))
     return false if (host.kv_pool == null || (!live && !key_exists(g_parked, claim)))
@@ -4579,6 +4613,12 @@ def metal_buffer_from(dev : MetalDevice?; bytes : uint64; src : void?) : MetalBu
         unsafe(memcpy(metal_buffer_contents(b), src, bytes))
     }
     return b
+}
+
+//! `rows` as a route table in a new buffer on `dev` (`route_table`)
+def route_table_buffer(dev : MetalDevice?; rows : array<RouteAt>) : MetalBuffer? {
+    var inscope rt <- route_table(rows)
+    return metal_buffer_from(dev, uint64(long_length(rows)) * ROUTE_ROW_BYTES, unsafe(addr<void?>(rt[0])))
 }
 
 def race_uniform_u32(dev : MetalDevice?; v : uint) : MetalBuffer? => scalar_buffer(metal_new_buffer(dev, 4ul), v)

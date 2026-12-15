@@ -41,11 +41,11 @@ def private tiled(src : array<float>; copies : int) : array<float> {
 //! a K or V slab of `rows` keys a stream over `nrows` streams, every element pseudo-random in [-0.5, 0.5)
 def private slab_rows(nrows, rows, kv_dim, salt : int) : array<float> => race_fill(nrows * rows * kv_dim, salt, 0.5, 0.0, uint(3 * salt + 1))
 
-//! the rows' route table on the device: row r's K and V base at `base + r * stride` (elements under f16, bytes under a block
-//! codec), its capacity `cap` and its count `cnt`
-def private route_buf(dev : MetalDevice?; nrows, stride, cap, cnt, base : int) : MetalBuffer? {
-    var inscope rt <- [for (r in range(nrows)); uint4(uint(base + r * stride), uint(base + r * stride), uint(cap), uint(cnt))]
-    return metal_buffer_from(dev, uint64(nrows) * 16ul, unsafe(addr<void?>(rt[0])))
+//! the rows' route table on the device: row r's K and V planes at unit `base + r * stride` of `unit` bytes (2 under f16, 1 under
+//! a block codec), its capacity `cap` and its count `cnt`
+def private route_buf(dev : MetalDevice?; nrows, stride, cap, cnt, base, unit : int) : MetalBuffer? {
+    return route_table_buffer(dev, [for (r in range(nrows));
+        RouteAt(koff = uint64(base + r * stride) * uint64(unit), voff = uint64(base + r * stride) * uint64(unit), cap = int64(cap), cnt = int64(cnt))])
 }
 
 //! the slab quantized through the shipped codec store: the rows are contiguous, so one call quantizes every block
@@ -126,19 +126,19 @@ def main {
         for (depth in DEPTHS) {
             let nsgs = int(attn_d_groups(int64(depth)))
             let nslots = RING_SLABS * maxd / depth   // the ring's slots at this depth: a slot a row's region of `depth` keys
-            var ka16 = SqAttnDArgs(lay = 0u, layr = 0u, ring = 0u, kstride = uint(kv_dim), nheads = uint(heads), kv_mul = uint(kv_mul), hs = uint(hs),
+            var ka16 = SqAttnDArgs(lay = 0u, layr = 0ul, ring = 0u, kstride = uint(kv_dim), nheads = uint(heads), kv_mul = uint(kv_mul), hs = uint(hs),
                 scale = scale, qstride = uint(qstride), nsgs = uint(nsgs), window = 0u, softcap = 0.0, qhs = 0u, gated = 0u)
             var kaq = ka16
             kaq.kstride = uint(kv_dim / 32)
             var kac = SqAttnCombDArgs(nchmax = uint(nsgs), nheads = uint(heads), hs = uint(hs), hass = 0u, hdiv = 1u)
             // a route table a slot: the rows' K and V bases (elements under f16, bytes under a block codec), capacity and count
-            var rt16 <- [for (slot in range(nslots)); route_buf(dev, nrows, depth * kv_dim, depth, depth, slot * nrows * depth * kv_dim)]
+            var rt16 <- [for (slot in range(nslots)); route_buf(dev, nrows, depth * kv_dim, depth, depth, slot * nrows * depth * kv_dim, 2)]
             var tf = -1.0lf
             var tq, gbq : double[3]
             let keys = double(nrows * depth)
             for (dt, ai in CODECS, count()) {
                 let rowb = int(kv_row_bytes(dt, int64(kv_dim)))   // a row's bytes under the codec
-                var rtq <- [for (slot in range(nslots)); route_buf(dev, nrows, depth * rowb, depth, depth, slot * nrows * depth * rowb)]
+                var rtq <- [for (slot in range(nslots)); route_buf(dev, nrows, depth * rowb, depth, depth, slot * nrows * depth * rowb, 1)]
                 var t16 = -1.0lf
                 tq[ai] = -1.0lf
                 var sa = 0   // each arm walks the ring on its own count: the two arms' last rounds land on the same slot

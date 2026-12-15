@@ -59,6 +59,7 @@ struct MetalCell {
     run : array<int>
     sentinel : array<array<uint8>>
     pso : array<MetalComputePipeline?>
+    short : string   //! the far plane the device made no buffer for: `cell_record` skips the cell by it
 }
 
 def private add_plane(var mc : MetalCell; var buf : MetalBuffer?; bytes : int64; base, run : int; var sentinel : array<uint8>) : int {
@@ -84,6 +85,163 @@ def in_(var mc : MetalCell; a : array<float>; base : int = 0; slack : int = 0) :
 def in_plain(var mc : MetalCell; a : array<auto(TT)>) : int {
     var none : array<uint8>
     return mc |> add_plane(buf_upload(mc.dev, a), long_length(a) * int64(typeinfo sizeof(type<TT>)), 0, length(a), none)
+}
+
+//! a buffer of `bytes` for a far plane; null where the device makes none, the cell's `short` then naming it
+def private far_buffer(var mc : MetalCell; bytes : uint64) : MetalBuffer? {
+    var buf = metal_new_buffer(mc.dev, bytes)
+    if (buf == null && empty(mc.short)) {
+        mc.short = "the device made no buffer of {int64(bytes >> 20ul)} MiB for a far plane"
+    }
+    return buf
+}
+
+//! a plane the kernels read `shift` bytes into: `a` behind device zeros no cell touches, a far cell's rows past a 32-bit offset
+def in_far(var mc : MetalCell; a : array<auto(TT)>; shift : uint64) : int {
+    var none : array<uint8>
+    let bytes = long_length(a) * int64(typeinfo sizeof(type<TT>))
+    var buf = mc |> far_buffer(shift + uint64(bytes))
+    if (buf != null) {
+        unsafe {
+            memcpy(reinterpret<uint8?>(metal_buffer_contents(buf)) + int64(shift), addr(a[0]), bytes)
+        }
+    }
+    return mc |> add_plane(buf, int64(shift) + bytes, 0, length(a), none)
+}
+
+//! the `rows` equal rows of `a` on a zeroed plane, row j at byte `j * stride`: a far stride's later rows past a 32-bit offset
+def in_strided(var mc : MetalCell; a : array<auto(TT)>; rows : int; stride : uint64) : int {
+    var none : array<uint8>
+    let row_bytes = long_length(a) * int64(typeinfo sizeof(type<TT>)) / int64(rows)
+    let bytes = uint64(rows - 1) * stride + uint64(row_bytes)
+    var buf = mc |> far_buffer(bytes)
+    if (buf != null) {
+        unsafe {
+            let dst = reinterpret<uint8?>(metal_buffer_contents(buf))
+            let src = addr<uint8 const?>(a[0])
+            for (j in range(rows)) {
+                memcpy(dst + int64(uint64(j) * stride), src + int64(j) * row_bytes, row_bytes)
+            }
+        }
+    }
+    return mc |> add_plane(buf, int64(bytes), 0, length(a), none)
+}
+
+//! a plane the kernels write: `rows` rows of `row_elems` `sentinel`s, `stride` bytes apart over the device's zeros
+def out_strided(var mc : MetalCell; rows, row_elems : int; sentinel : auto(TT); stride : uint64) : int {
+    var inscope fill <- [for (_ in range(rows * row_elems)); sentinel]
+    return mc |> in_strided(fill, rows, stride)
+}
+
+//! strided plane `p`'s `rows` rows of `row_bytes`, `stride` bytes apart, gathered dense: what a check reading from the start reads
+def dense_rows(var mc : MetalCell; p, rows : int; row_bytes : int64; stride : uint64) : int {
+    var none : array<uint8>
+    var buf = mc |> far_buffer(uint64(int64(rows) * row_bytes))
+    if (buf != null) {
+        unsafe {
+            let src = reinterpret<uint8 const?>(metal_buffer_contents(mc.buf[p]))
+            let dst = reinterpret<uint8?>(metal_buffer_contents(buf))
+            for (j in range(rows)) {
+                memcpy(dst + int64(j) * row_bytes, src + int64(uint64(j) * stride), row_bytes)
+            }
+        }
+    }
+    return mc |> add_plane(buf, int64(rows) * row_bytes, 0, int(int64(rows) * row_bytes), none)
+}
+
+//! a plane the kernels write `shift` bytes into: `n` elements of `sentinel` behind `shift` bytes the device gave zero
+def out_far(var mc : MetalCell; n : int; sentinel : auto(TT); shift : uint64) : int {
+    var inscope fill <- [for (_ in range(n)); sentinel]
+    return mc |> in_far(fill, shift)
+}
+
+//! a far plane's own bytes - those past its `shift` - as a plane of their own: what a check that reads a buffer from its start reads
+def far_window(var mc : MetalCell; p : int; shift : uint64) : int {
+    var none : array<uint8>
+    let bytes = mc.bytes[p] - int64(shift)
+    var buf = mc |> far_buffer(uint64(bytes))
+    if (buf != null) {
+        unsafe {
+            memcpy(metal_buffer_contents(buf), reinterpret<uint8?>(metal_buffer_contents(mc.buf[p])) + int64(shift), bytes)
+        }
+    }
+    return mc |> add_plane(buf, bytes, 0, mc.run[p], none)
+}
+
+//! the non-zero 8-byte words among the first `n` bytes of far plane `p`, and the first one's byte offset (-1 where none)
+def far_low_nonzero(mc : MetalCell; p : int; n : uint64) : tuple<count : int64; first : int64> {
+    let src = unsafe(reinterpret<uint64 const?>(metal_buffer_contents(mc.buf[p])))
+    var count = 0l
+    var first = -1l
+    for (i in range64(int64(n / 8ul))) {
+        if (unsafe(src[i]) != 0ul) {
+            first = count == 0l ? i * 8l : first
+            count++
+        }
+    }
+    return (count = count, first = first)
+}
+
+//! the bytes from a far plane's start an offset cut to 32 bits reaches: `FAR_BIND` units of `unit` bytes wrapped, and the
+//! plane's own `n` units past them
+def far_reach(unit, n : int) : uint64 => (FAR_BIND - 4_294_967_296ul + uint64(n)) * uint64(unit)
+
+//! the bind offset of a cell's row plane: `FAR_BIND` under `far`, 0 for a near cell
+def bind_at(far : bool) : uint64 => far ? FAR_BIND : 0ul
+
+//! a plane a cell writes: `n` elements of `sentinel`, behind `shift` bytes of device zeros where `shift` is set
+def row_out(var mc : MetalCell; n : int; sentinel : auto(TT); shift : uint64) : int
+    => shift != 0ul ? (mc |> out_far(n, sentinel, shift)) : (mc |> out_words(n, sentinel))
+
+//! ... one a cell reads: `a`, behind `shift` bytes where set
+def row_in(var mc : MetalCell; a : array<auto(TT)>; shift : uint64) : int => shift != 0ul ? (mc |> in_far(a, shift)) : (mc |> in_plain(a))
+
+//! the plane a check reads plane `p` through: `p`, or where `shift` is set its own bytes past it
+def row_seen(var mc : MetalCell; p : int; shift : uint64) : int => shift != 0ul ? (mc |> far_window(p, shift)) : p
+
+//! a far cell's control over the planes it wrote past `shift`: the bytes an offset cut to 32 bits reaches - `far_reach` of `n`
+//! units of `unit` bytes - are the device's zeros still, each plane's count of non-zero words and the first one's offset logged;
+//! nothing for a near cell
+def row_low_untouched(t : T?; mc : MetalCell; tag : string; planes : array<int>; n, unit : int; shift : uint64) {
+    return if (shift == 0ul)
+    let reach = far_reach(unit, n)
+    for (p in planes) {
+        let nz = far_low_nonzero(mc, p, reach)
+        let first = nz.count == 0l ? "none" : "{nz.first}"
+        let verdict = "{nz.count} non-zero 8-byte words in the {int64(reach)} bytes a 32-bit offset reaches in plane {p}, the first at byte {first}"
+        to_log(LOG_INFO, "{tag}: {verdict}\n")
+        t |> success(nz.count == 0l, "{tag}: {verdict}")
+    }
+}
+
+//! whether the device holds a far cell's planes of `planes` bytes: each one buffer no longer than its longest, all of them within
+//! its recommended working set; where it does not, the cell's skip by name
+def far_room(t : T?; dev : MetalDevice?; what : string; planes : array<uint64>) : bool {
+    let longest = metal_max_buffer_length(dev)
+    let budget = metal_device_recommended_max_working_set_size(dev)
+    var sum = 0ul
+    var widest = 0ul
+    for (b in planes) {
+        sum += b
+        widest = max(widest, b)
+    }
+    return true if (widest <= longest && sum <= budget)
+    t |> skip("{what}: far planes of {int64(sum >> 20ul)} MiB, the widest {int64(widest >> 20ul)} MiB, past the device's longest buffer ({int64(longest >> 20ul)} MiB) or its working set ({int64(budget >> 20ul)} MiB)")
+    return false
+}
+
+//! the far window attention cells' room: under `far_kv` `kv_planes` K or V planes of `keys` rows of `unit` bytes a far stride
+//! apart; under `far_slab` the score slab - `heads` rows a far extent apart of `np32` halves - and, where `stat_unit` is set,
+//! its stats plane of `stat_unit` bytes a row
+def attn_far_room(t : T?; dev; tag : string; far_kv, far_slab : bool; kv_planes, keys, unit, heads, np32, stat_unit : int) : bool {
+    var inscope planes <- [for (_ in range(far_kv ? kv_planes : 0)); uint64(keys) * uint64(FAR_KV_ELEMS) * uint64(unit)]
+    if (far_slab) {
+        planes |> push(uint64(heads) * uint64(FAR_QROWS) * uint64(np32) * 2ul)
+        if (stat_unit > 0) {
+            planes |> push(uint64(heads) * uint64(FAR_QROWS) * uint64(stat_unit))
+        }
+    }
+    return far_room(t, dev, tag, planes)
 }
 
 //! a plane the kernels write: `n` elements of `sentinel`, the value a cell reads where no run wrote
@@ -162,8 +320,14 @@ def queue_record(t : T?; queue : MetalCommandQueue?; tag : string; rec : block<(
     return ran
 }
 
-//! `queue_record` on the cell's queue
-def cell_record(mc : MetalCell; t : T?; tag : string; rec : block<(enc : MetalComputeEncoder?) : void>) : bool => queue_record(t, mc.queue, tag, rec)
+//! `queue_record` on the cell's queue; a skip by name where the device made no buffer for one of the cell's far planes
+def cell_record(mc : MetalCell; t : T?; tag : string; rec : block<(enc : MetalComputeEncoder?) : void>) : bool {
+    if (!empty(mc.short)) {
+        t |> skip("{tag}: {mc.short}")
+        return false
+    }
+    return queue_record(t, mc.queue, tag, rec)
+}
 
 //! a kernel cell's planes on `dev`, recording on `queue`, for the length of `blk`; every buffer and kept pipeline released after it
 def with_metal_cell(var dev : MetalDevice?; var queue : MetalCommandQueue?; blk : block<(var mc : MetalCell) : void>) {
