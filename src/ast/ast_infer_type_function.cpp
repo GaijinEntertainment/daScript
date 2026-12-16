@@ -171,11 +171,9 @@ namespace das {
         }
         return true;
     }
-    bool InferTypes::isCloseEnoughName(const string &s, const string &t, bool identical) const {
+    bool InferTypes::isCloseEnoughName(const string &s, const string &t) const {
         if (s == t)
             return true;
-        if (identical)
-            return false;
         auto ls = s.size();
         auto lt = t.size();
         if (ls - lt > 3 || lt - ls > 3)
@@ -209,38 +207,31 @@ namespace das {
             return false;
         }
     }
-    MatchingFunctions InferTypes::findMissingCandidates(const string &name, bool identicalName) const {
+    MatchingFunctions InferTypes::findCloseCandidates(const string &name, bool identicalName, bool generics) const {
         string moduleName, funcName;
         splitTypeName(name, moduleName, funcName);
         MatchingFunctions result;
         getSearchModule(moduleName);
+        const bool exact = identicalName || isOperator(funcName);
+        auto check = [&](Function *fn) {
+            if ( (generics || !fn->isTemplate) && (exact ? fn->name == funcName : isCloseEnoughName(fn->name, funcName)) ) {
+                result.push_back(fn);
+            }
+        };
         program->library.foreach ([&](Module *mod) -> bool {
-                mod->functions.foreach([&](const FunctionPtr & fn) -> bool {
-                    if ( fn->isTemplate ) return true;
-                    if ( isCloseEnoughName(fn->name,funcName,identicalName) ) {
-                        isCloseEnoughName(fn->name,funcName,identicalName);
-                        result.push_back(fn);
-                    }
-                    return true;
-                });
+                if ( !exact ) {
+                    (generics ? mod->generics : mod->functions).foreach([&](const FunctionPtr & fn) -> bool { check(fn); return true; });
+                } else if ( auto itFnList = (generics ? mod->genericsByName : mod->functionsByName).find(hash64z(funcName.c_str())) ) {
+                    for ( auto fn : itFnList->second ) check(fn);
+                }
                 return true; }, moduleName);
         return result;
     }
+    MatchingFunctions InferTypes::findMissingCandidates(const string &name, bool identicalName) const {
+        return findCloseCandidates(name, identicalName, false);
+    }
     MatchingFunctions InferTypes::findMissingGenericCandidates(const string &name, bool identicalName) const {
-        // TODO: better error reporting
-        string moduleName, funcName;
-        splitTypeName(name, moduleName, funcName);
-        MatchingFunctions result;
-        getSearchModule(moduleName);
-        program->library.foreach ([&](Module *mod) -> bool {
-                mod->generics.foreach([&](const FunctionPtr & fn) -> bool {
-                    if ( isCloseEnoughName(fn->name,funcName,identicalName) ) {
-                        result.push_back(fn);
-                    }
-                    return true;
-                });
-                return true; }, moduleName);
-        return result;
+        return findCloseCandidates(name, identicalName, true);
     }
     bool InferTypes::hasTypeExpression(const TypeDecl *type) {
         return anyTypeNode(type, [](const TypeDecl *node) {

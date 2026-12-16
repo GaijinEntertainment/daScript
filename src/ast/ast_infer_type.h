@@ -500,7 +500,8 @@ namespace das {
 
         bool isOperator(const string &s) const;
 
-        bool isCloseEnoughName(const string &s, const string &t, bool identical) const;
+        bool isCloseEnoughName(const string &s, const string &t) const;
+        MatchingFunctions findCloseCandidates(const string &name, bool identicalName, bool generics) const;
 
         MatchingFunctions findMissingCandidates(const string &name, bool identicalName) const;
 
