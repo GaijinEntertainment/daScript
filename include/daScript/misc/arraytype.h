@@ -124,27 +124,18 @@ namespace das {
     struct DAS_API GcRootLambda : Lambda {
         GcRootLambda() = default;
         GcRootLambda(const GcRootLambda &) = delete;
-        GcRootLambda(GcRootLambda &&other) : Lambda(other.capture), context(other.context) {
-            other.capture = nullptr;
-            other.context = nullptr;
-        }
+        GcRootLambda(GcRootLambda &&other) { take(other); }
         GcRootLambda &operator=(const GcRootLambda &) = delete;
-        __forceinline GcRootLambda &operator=(GcRootLambda &&l) {
-            if (this == &l)
-                return *this;
-            capture = l.capture;
-            context = l.context;
-            l.capture = nullptr;
-            l.context = nullptr;
-            return *this;
-        }
+        GcRootLambda &operator=(GcRootLambda &&other);
         GcRootLambda(const Lambda &that, Context *_context);
-        ~GcRootLambda();
-        void reset() {
-            capture = nullptr;
-            context = nullptr;
-        }
+        ~GcRootLambda() { reset(); }
+        void reset();
         Context *context = nullptr;
+    private:
+        void take ( GcRootLambda & other );
+        GcRootLambda * prev = nullptr;
+        GcRootLambda * next = nullptr;
+        friend class Context;
     };
 
     struct Tuple {

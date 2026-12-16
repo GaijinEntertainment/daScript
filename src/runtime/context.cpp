@@ -69,6 +69,7 @@ namespace das
     }
 
     void Context::strip() {
+        releaseGcRootLambdas();
         stringHeap.reset();
         heap.reset();
         stack.strip();
@@ -391,6 +392,12 @@ namespace das
         gcRoots.erase(ptr);
     }
 
+    void Context::releaseGcRootLambdas() {
+        while ( gcRootLambdas ) {
+            gcRootLambdas->reset();
+        }
+    }
+
     Context::~Context() {
         // src/builtin/ARCHITECTURE.md#thread-leaves-count-last
         while ( forkContextsBorrowed.load(std::memory_order_acquire) ) {
@@ -414,6 +421,7 @@ namespace das
             // shutdown (skipped for pure-data forks that never ran the init script)
             runShutdownScript();
         }
+        releaseGcRootLambdas();
         // and free memory
         if ( globals && globalsOwner ) {
             das_aligned_free16(globals);

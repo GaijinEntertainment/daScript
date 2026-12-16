@@ -11,14 +11,45 @@
 namespace das
 {
     GcRootLambda::GcRootLambda( const Lambda & that, Context * _context ) : Lambda(that.capture) {
-        context = _context;
-        context->addGcRoot( (void *)capture, nullptr );
+        if ( capture && _context ) {
+            context = _context;
+            context->addGcRoot( (void *)capture, nullptr );
+            next = context->gcRootLambdas;
+            if ( next ) next->prev = this;
+            context->gcRootLambdas = this;
+        }
     }
 
-    GcRootLambda::~GcRootLambda() {
-        if ( capture && context && (context->category.value & uint32_t(das::ContextCategory::dead)) == 0u ) {
-            context->removeGcRoot( (void *)capture );
+    GcRootLambda & GcRootLambda::operator = ( GcRootLambda && other ) {
+        if ( this != &other ) {
+            reset();
+            take(other);
         }
+        return *this;
+    }
+
+    void GcRootLambda::take ( GcRootLambda & other ) {
+        capture = other.capture;
+        context = other.context;
+        prev = other.prev;
+        next = other.next;
+        if ( context ) {
+            if ( prev ) prev->next = this; else context->gcRootLambdas = this;
+            if ( next ) next->prev = this;
+        }
+        other.capture = nullptr;
+        other.context = nullptr;
+        other.prev = other.next = nullptr;
+    }
+
+    void GcRootLambda::reset() {
+        if ( context ) {
+            context->removeGcRoot( (void *)capture );
+            if ( prev ) prev->next = next; else context->gcRootLambdas = next;
+            if ( next ) next->prev = prev;
+        }
+        context = nullptr;
+        prev = next = nullptr;
     }
 
     SimNode * SimNode::copyNode ( Context &, NodeAllocator * code ) {
