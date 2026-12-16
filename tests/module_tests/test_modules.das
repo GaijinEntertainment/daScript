@@ -33,7 +33,9 @@ options no_unused_block_arguments = false
 require daslib/ast
 require daslib/debugger
 require daslib/rtti
+require daslib/fio
 require strings
+require daslib/strings_boost
 require dastest/testing_boost public
 
 
@@ -406,4 +408,47 @@ def test_call_macro_needs_a_visible_module(t : T?) {
     t |> run("the script's `apply` is called, not a hidden module's macro") @(t : T?) {
         t |> success(run_module_test(base, "main.das", false))
     }
+}
+
+[test(description = "a require path takes a keyword as its first, middle or last piece, `include` among them", timeout = 1200)]
+def test_module_keyword_paths(t : T?) {
+    let base = "{get_das_root()}/tests/module_tests/_modules/keyword_paths"
+    t |> success(run_module_test(base, "main.das", false))
+}
+
+def private gen2_lexer_keywords() : array<string> {
+    let text = fread("{get_das_root()}/src/parser/ds2_lexer.lpp")
+    let prefix = "<normal>\""
+    var words : array<string>
+    for (line in split(text, "\n")) {
+        continue if (!starts_with(line, prefix))
+        let close = find(line, "\"", length(prefix))
+        continue if (close < 0)
+        if (starts_with(strip(slice(line, close + 1)), "return DAS_")) {
+            words |> push(slice(line, length(prefix), close))
+        }
+    }
+    return <- words
+}
+
+[test(description = "every keyword of the gen2 lexer parses as a piece of a require path", timeout = 1200)]
+def test_every_keyword_is_a_require_piece(t : T?) {
+    let base = "{get_das_root()}/tests/module_tests/_modules/keyword_paths/every_keyword"
+    var words <- gen2_lexer_keywords()
+    t |> success(length(words) > 100, "the lexer's keyword rules are read: {length(words)}")
+    var inscope access <- make_file_access("")
+    var paths <- [for (word in words); is_cpp_keyword(word) ? "kw/{word}/m_{word}" : "kw/{word}"]
+    paths |> push("include/kw_include")
+    let main = build_string() $(var w) {
+        w |> write("options gen2\n")
+        for (path in paths) {
+            w |> write("require {path}\n")
+        }
+    }
+    for (path in paths) {
+        set_file_source(access, "{base}/{path}.das", "options gen2\n")
+    }
+    set_file_source(access, "{base}/main.das", main)
+    let compiled = compile_issues("{base}/main.das", access)
+    t |> success(compiled.ok, compiled.issues)
 }

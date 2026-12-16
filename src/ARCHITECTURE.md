@@ -67,8 +67,17 @@ disagreement is a module that is missing at run time:
 - a group member the member walk takes but the require did not is a call into a module that is
   not there.
 
-One disagreement is ruled acceptable: a keyword built into the lexers, a type name such as
-`half16` among them, is never a path segment. Each lexer returns such a keyword as its own token,
-which no `require_module_name` takes, so the grammars reject `require half16` or `require x/byte32` with a parse error, while
-the collector, which reads any run of letters, digits, `_`, `.` and `/`, still collects it. The
-parse error stops the compile, so no module goes missing without a message.
+The gen-2 grammar takes a keyword as a path piece: `require_name_piece` lists every keyword token
+of `parser/ds2_lexer.lpp` beside `NAME`, and that lexer returns `include` followed by `/` or `.`
+as a name, so `require struct/x` and `require a/include/b` read as the collector reads them. The
+`test_every_keyword_is_a_require_piece` test in `tests/module_tests/test_modules.das` reads the
+keyword rules from the lexer, so a keyword added without its `require_name_piece` alternative
+fails it.
+
+One disagreement is ruled acceptable: the gen-1 lexer returns a keyword, a type name such as
+`half16` among them, as its own token, which its `require_module_name` never takes, and both
+lexers read `include` as the last piece of a path as the include directive. The gen-1 grammar rejects
+`require half16` or `require x/byte32`, and `require a/include` reads the next word as an include
+file name, while the collector, which reads any run of letters, digits, `_`, `.` and `/`, still
+collects the path. Either way the compile stops with an error, so no module goes missing without
+a message.

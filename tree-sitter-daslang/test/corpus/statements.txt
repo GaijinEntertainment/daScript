@@ -609,6 +609,31 @@ def f() {
             name: (identifier)))))))
 
 ================================================================================
+With a module path of keyword pieces
+================================================================================
+
+def f() {
+    with (module struct/include.options) {
+        c()
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    body: (block_expression
+      (with_expression
+        module_name: (module_path
+          (require_name_piece)
+          (identifier)
+          (require_name_piece))
+        body: (block_expression
+          (call
+            name: (identifier)))))))
+
+================================================================================
 Unsafe block
 ================================================================================
 

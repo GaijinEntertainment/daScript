@@ -175,6 +175,8 @@ let CANARY_SECTIONS : array<CanarySection> <- [
         snippet = "def can_local_annotation() \{\n    var @exact_size buf : array<int>\n    let @exact_size @other = 3 two = 2\n    buf |> reserve(two)\n    buf |> resize(two)\n    print(\"\{length(buf)\}\\n\")\n\}"),
     CanarySection(name = "guarded require with a %/ path",
         snippet = "require ?%/zz_absent_pct_guard daslib/algorithm"),
+    CanarySection(name = "keywords as require path pieces",
+        snippet = "require ?zz_absent_kw_guard struct/include/options.finally"),
     CanarySection(name = "generic type arguments",
         snippet = "require daslib/option\n\nstruct CanHolder \{\n    maybe : Option<int>\n\}\n\ntypedef CanMaybe = Option<string>"),
     CanarySection(name = "move into an array element",

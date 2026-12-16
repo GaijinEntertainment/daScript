@@ -15,6 +15,11 @@ require daslib/strings_boost as sb
 //            ^ punctuation.delimiter
 //                           ^ keyword.import
 //                              ^ module
+require ?struct struct/options.finally
+//       ^ module
+//              ^ module
+//                     ^ module
+//                             ^ module
 expect 30101:2
 // <- keyword.directive
 //     ^ number

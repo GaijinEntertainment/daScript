@@ -192,7 +192,8 @@ on those copies.
 - The compiler lexer reads `include`, skips blanks and line breaks, and replaces the directive and the next run of
   non-blank characters with the text of that file; at the end of the text, the directive has no file name. The
   scanner returns that span as the extra `include_directive`, and the grammar reads the text around it as if the
-  included text were empty. A word that only starts with `include` is a name.
+  included text were empty. A word that only starts with `include` is a name, and so is `include` followed by `/` or
+  `.`, a piece of a require path.
 - An internal token that matches the same text as `identifier`, such as a bare `include`, stops keyword extraction in
   every state where both are valid: the lexer then reads a keyword as the start of a longer name, so `deffoo` reads
   as `def foo`. The scanner reads such a token. The `:error` corpus tests with a keyword joined to a name fail when this
@@ -218,6 +219,10 @@ on those copies.
   reserved word must be a token of a rule.
 - `module_path` takes each `.` and `/` after a name, as the compiler does: a require guard ends only before a word, so
   `require ?guard ./mod` is an error.
+- A keyword that is a piece of a `module_path` is a `require_name_piece`. An alias of a keyword to `identifier`, the
+  `word` token, makes the generator read that keyword as a name in every state, so a reserved word stops being an
+  error as a name. `break`, `continue`, and `null` appear in `require_name_piece` as their own rules, because a rule
+  that is one string gets that string as a child once the string appears elsewhere.
 - In `queries/highlights.scm`, a later pattern overrides an earlier one in both tree-sitter-highlight and Neovim. Put a
   specific pattern after the general pattern, and give each pattern one capture: tree-sitter-highlight drops every
   capture of an earlier match that shares a node with a later match.

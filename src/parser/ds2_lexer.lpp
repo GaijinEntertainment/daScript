@@ -422,6 +422,7 @@ CHAR_ESCAPE     \\([abfnrtv\\\'\"?]|x[0-9a-fA-F]{1,2}|[0-3][0-7]{0,2}|[4-7][0-7]
 <normal>"ushort32"                                 return DAS_TUSHORT32;
 <normal>"half16"                                   return DAS_THALF16;
 <normal>"half32"                                   return DAS_THALF32;
+<normal>"include"/[/.] |
 <normal>[_[:alpha:]][_[:alnum:]\`]* {
     yylval_param->s = new string(yytext);
     #if DAS_TRACK_ALLOC

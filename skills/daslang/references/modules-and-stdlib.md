@@ -90,9 +90,9 @@ require [sql_provider]                  // every module registered under the gro
 - **Without `public`** a require is visible only inside the requiring file.
 - **`as`** takes effect for the *path* forms under the default (no-project) resolver; otherwise the
   host project's resolver decides.
-- **A require path is `NAME` tokens joined by `/ . % ..`** - so `require ../my-tools/x.das` parses
-  as `../my` and fails, and a directory named after a keyword (`shared`, `block`, `where`, ...) is
-  unreachable; use a same-directory bare require instead.
+- **A require path is names and keywords joined by `/ . % ..`** - so `require ../my-tools/x.das`
+  parses as `../my` and fails, while `require shared/x` reaches a directory named after a keyword.
+  `include` as the last piece starts the include directive instead (`require a/include` fails).
 - **`?guard` skips silently** when the guard module is unavailable - no dependency, no error, even
   if the target does not exist; with the guard present a missing target errors normally. A guard
   containing `/` is satisfied when that path resolves, a plain name when that module is registered.
