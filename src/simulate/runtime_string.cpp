@@ -592,11 +592,16 @@ namespace das
     }
 
     string to_cpp_double ( double val ) {
-        if ( val==DBL_MIN ) return "DBL_MIN";
+        if ( disnan(val) ) {
+            char buf[64];
+            auto result = fmt::format_to(buf, FMT_STRING("wide_bits<double>(UINT64_C(0x{:016x}))"), wide_bits<uint64_t>(val));
+            *result = 0;
+            return buf;
+        }
+        else if ( val==DBL_MIN ) return "DBL_MIN";
         else if ( val==-DBL_MIN ) return "(-DBL_MIN)";
         else if ( val==DBL_MAX ) return "DBL_MAX";
         else if ( val==-DBL_MAX ) return "(-DBL_MAX)";
-        else if ( disnan(val) ) return "((double)NAN)";
         else if ( !disfinite(val) ) return val > 0 ? "((double)INFINITY)" : "((double)(-INFINITY))";
         else {
             char buf[256];
@@ -626,11 +631,16 @@ namespace das
     }
 
     string to_cpp_float ( float val ) {
-        if ( val==FLT_MIN ) return "FLT_MIN";
+        if ( fisnan(val) ) {
+            char buf[64];
+            auto result = fmt::format_to(buf, FMT_STRING("wide_bits<float>(0x{:08x}u)"), wide_bits<uint32_t>(val));
+            *result = 0;
+            return buf;
+        }
+        else if ( val==FLT_MIN ) return "FLT_MIN";
         else if ( val==-FLT_MIN ) return "(-FLT_MIN)";
         else if ( val==FLT_MAX ) return "FLT_MAX";
         else if ( val==-FLT_MAX ) return "(-FLT_MAX)";
-        else if ( fisnan(val) ) return "NAN";
         else if ( !fisfinite(val) ) return val > 0 ? "INFINITY" : "(-INFINITY)";
         else {
             char buf[256];

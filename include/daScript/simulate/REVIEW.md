@@ -70,7 +70,7 @@ expression in the shipped build is a defect.**
 **A diff that adds hot-path work - an added load, branch, call, copy or counter, a direct call
 made indirect, a static dispatch made virtual, an unboxed value made a boxed round-trip, or an
 operation replaced by one costlier in the shipped build - lands its entry under
-`ARCHITECTURE.md#sanctioned-hot-path-additions` in the same diff: every piece of that work,
+`ARCHITECTURE_HOT_PATH.md#sanctioned-hot-path-additions` in the same diff: every piece of that work,
 where it sits, why correctness requires it, and the rejected alternative, even when the
 optimizer of the shipped build removes it.**
 

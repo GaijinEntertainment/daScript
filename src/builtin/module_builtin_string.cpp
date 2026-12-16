@@ -564,6 +564,10 @@ namespace das
         return context->allocateMaybeTempString(to_cpp_float(val), at);
     }
 
+    const char * das_to_cpp_double ( double val, Context * context, LineInfoArg * at ) {
+        return context->allocateMaybeTempString(to_cpp_double(val), at);
+    }
+
     char * builtin_build_string ( const TBlock<void,StringBuilderWriter> & block, Context * context, LineInfoArg * at ) {
         StringBuilderWriter writer;
         vec4f args[1];
@@ -1345,6 +1349,8 @@ namespace das
                 SideEffects::none, "fast_to_uint64")->args({"value","hex"})->arg_init(1,new ExprConstBool(false));
             addExternInline<DAS_BIND_FUN(das_to_cpp_float)>(*this, lib, "to_cpp_float",
                 SideEffects::modifyExternal, "das_to_cpp_float")->args({"value","context", "at"})->setTempStringResult();
+            addExternInline<DAS_BIND_FUN(das_to_cpp_double)>(*this, lib, "to_cpp_double",
+                SideEffects::modifyExternal, "das_to_cpp_double")->args({"value","context", "at"})->setTempStringResult();
             addExternInline<DAS_BIND_FUN(fast_to_float)>(*this, lib, "to_float",
                 SideEffects::none, "fast_to_float")->arg("value");
             addExternInline<DAS_BIND_FUN(fast_to_double)>(*this, lib, "to_double",

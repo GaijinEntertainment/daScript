@@ -2773,16 +2773,6 @@ class public CppAot : AstVisitor {
         return c;
     }
 
-    def to_cpp_double(val : double) : string {
-        if (val == DBL_MIN) return "DBL_MIN"
-        if (val == -DBL_MIN) return "(-DBL_MIN)"
-        if (val == DBL_MAX) return "DBL_MAX"
-        if (val == -DBL_MAX) return "(-DBL_MAX)"
-        if (is_nan(val)) return "((double)NAN)"
-        if (!is_finite(val)) return val > 0lf ? "((double)INFINITY)" : "((double)(-INFINITY))"
-        return "{val:.17e}"
-    }
-
     def writeOutDouble(val : double) {
         write(*ss, to_cpp_double(val));
     }

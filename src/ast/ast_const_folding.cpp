@@ -1283,7 +1283,7 @@ namespace das {
                 }
             }
             // algebraic identities. only for the builtin operators on basic types; laxity per fold:
-            //   exact           - always on (bit-identical for every input)
+            //   exact           - always on (bit-identical for every input but a NaN, whose sign IEEE 754 leaves unspecified)
             //   zeroSignLaxOk   - sign-of-zero-only difference (float32 always, double under fast_math)
             //   valueChangeOk   - inf/NaN results change (FP under fast_math only)
             if ( expr->func->builtIn && expr->type && !expr->type->ref ) {

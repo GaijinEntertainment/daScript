@@ -413,3 +413,35 @@ def test_append_and_resize(t : T?) {
         }
     }
 }
+
+[test(description = "to_cpp_float and to_cpp_double write the limits and infinities by name, a NaN by its bits and any other value in digits that read back exactly")]
+def test_to_cpp_float_and_double(t : T?) {
+    t |> run("double") @@(t : T?) {
+        let inf = unsafe(reinterpret<double>(0x7FF0000000000000ul))
+        t |> equal(to_cpp_double(DBL_MAX), "DBL_MAX")
+        t |> equal(to_cpp_double(-DBL_MAX), "(-DBL_MAX)")
+        t |> equal(to_cpp_double(DBL_MIN), "DBL_MIN")
+        t |> equal(to_cpp_double(-DBL_MIN), "(-DBL_MIN)")
+        t |> equal(to_cpp_double(inf), "((double)INFINITY)")
+        t |> equal(to_cpp_double(-inf), "((double)(-INFINITY))")
+        let nan = unsafe(reinterpret<double>(0xFFF8000000000123ul))
+        t |> equal(to_cpp_double(nan), "wide_bits<double>(UINT64_C(0xfff8000000000123))")
+        let third = 1.0lf / 3.0lf
+        let read_back = to_double(to_cpp_double(third))
+        t |> equal(unsafe(reinterpret<uint64>(read_back)), unsafe(reinterpret<uint64>(third)))
+    }
+    t |> run("float") @@(t : T?) {
+        let inf = unsafe(reinterpret<float>(0x7F800000u))
+        t |> equal(to_cpp_float(FLT_MAX), "FLT_MAX")
+        t |> equal(to_cpp_float(-FLT_MAX), "(-FLT_MAX)")
+        t |> equal(to_cpp_float(FLT_MIN), "FLT_MIN")
+        t |> equal(to_cpp_float(-FLT_MIN), "(-FLT_MIN)")
+        t |> equal(to_cpp_float(inf), "INFINITY")
+        t |> equal(to_cpp_float(-inf), "(-INFINITY)")
+        let nan = unsafe(reinterpret<float>(0xFFC00123u))
+        t |> equal(to_cpp_float(nan), "wide_bits<float>(0xffc00123u)")
+        let third = 1.0 / 3.0
+        let read_back = to_float(to_cpp_float(third))
+        t |> equal(unsafe(reinterpret<uint>(read_back)), unsafe(reinterpret<uint>(third)))
+    }
+}

@@ -1824,7 +1824,7 @@ namespace das
         return sv_trySimulate(expr->subexpr, extraOffset, r2vType);
     }
 
-    // include/daScript/simulate/ARCHITECTURE.md#sanctioned-hot-path-additions
+    // include/daScript/simulate/ARCHITECTURE_HOT_PATH.md#sanctioned-hot-path-additions
     static bool answersOnlyItsOwnEval ( const Expression * expr ) {
         if ( expr->rtti_isOp3() ) {
             auto op3 = static_cast<const ExprOp3 *>(expr);
@@ -1842,7 +1842,7 @@ namespace das
         return false;
     }
 
-    // include/daScript/simulate/ARCHITECTURE.md#sanctioned-hot-path-additions
+    // include/daScript/simulate/ARCHITECTURE_HOT_PATH.md#sanctioned-hot-path-additions
     static bool readsThroughAnotherSlot ( const ExprCast * expr ) {
         const auto & fromType = expr->subexpr->type;
         const auto & toType = expr->type;

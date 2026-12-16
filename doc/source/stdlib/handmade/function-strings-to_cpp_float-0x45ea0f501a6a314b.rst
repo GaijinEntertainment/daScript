@@ -1,1 +1,1 @@
-Converts a float value to its string representation using C++ fmt::format_to, correctly handling special constants like FLT_MIN and FLT_MAX.
+Converts a float value to C++ source text that reads back to the same bits: a named constant for FLT_MIN, FLT_MAX and the infinities, a bit pattern for a NaN, and enough decimal digits to read back exactly otherwise.
