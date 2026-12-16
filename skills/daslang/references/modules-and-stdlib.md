@@ -184,7 +184,7 @@ register their own.
 | `unsafe_table_lookup` | bool | false | Make every `tab[key]` require `unsafe`. |
 | `force_inscope_pod` | bool | false | Scope exit / move-assign collect POD-like contents; arms container collect on `erase`/`clear`/shrink; builds an array literal whose elements own no heap on the stack where it is passed to a non-`var` `array<T>` parameter of a function whose result cannot hold the array. |
 | `no_unused_function_arguments`, `no_unused_block_arguments`, `no_deprecated`, `no_aliasing`, `no_init`, `no_global_variables`, `strict_properties`, `multiple_contexts`, `no_aot`, `debugger`, `profiler` | bool | false | Opt-in strictness and tooling. |
-| `strict_smart_pointers`, `strict_unsafe_delete`, `no_unsafe_uninitialized_structures`, `no_writing_to_nameless`, `no_local_class_members`, `lint`, `optimize`, `fusion`, `scoped_stack_allocator`, `remove_unused_symbols` | bool | true | On by default; `no_optimization = true` inverts `optimize`, and `remove_unused_symbols` must be `false` for a module fed to an AOT tool. |
+| `strict_smart_pointers`, `strict_unsafe_delete`, `no_unsafe_uninitialized_structures`, `no_writing_to_nameless`, `no_local_class_members`, `lint`, `optimize`, `fusion`, `scoped_stack_allocator`, `remove_unused_symbols` | bool | true | On by default; `no_optimization = true` inverts `optimize`, and `remove_unused_symbols` must be `false` for a module fed to an AOT tool; with `false` every non-generic function and every global of the program compiles as if used. |
 | `max_infer_passes` (50), `indenting` (0) | int | - | Inference-pass cap; indentation-sensitive parsing (`0`, `2`, `4`, `8`). |
 
 Diagnostic dumps (`log`, `log_infer_passes`, `log_compile_time`, ...) are all bool, default false.

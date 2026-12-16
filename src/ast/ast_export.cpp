@@ -397,6 +397,10 @@ namespace das {
         if ( policies.export_public_functions ) vis.exportPublicFunctions(thisModule.get());
         vis.markUsedFunctions(library, false, false, nullptr);
         vis.markVarsUsed(library, false);
+        if ( !options.getBoolOption("remove_unused_symbols",true) ) {
+            vis.markModuleUsedFunctions(library, thisModule.get());
+            vis.markModuleVarsUsed(library, thisModule.get());
+        }
     }
 
     void Program::markFoldingSymbolUse(const vector<Function *> & needRun, TextWriter * logs) {
