@@ -421,6 +421,7 @@ namespace das
             // shutdown (skipped for pure-data forks that never ran the init script)
             runShutdownScript();
         }
+        uninstallContextDebugAgents(this, sharedOwner);
         releaseGcRootLambdas();
         // and free memory
         if ( globals && globalsOwner ) {
