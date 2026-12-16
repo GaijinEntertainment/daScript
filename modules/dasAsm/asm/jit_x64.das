@@ -5076,7 +5076,8 @@ class JitVisitor : JitFrame {
             return
         }
         let target = get_builtin_function_address(unsafe(reinterpret<Function?>(expr.func)))
-        if (target == null) {
+        let late = target == null && is_dasbind_extern(expr.func)
+        if (target == null && !late) {
             fail("call of builtin {expr.name}", expr.at)
             return
         }
@@ -5102,7 +5103,8 @@ class JitVisitor : JitFrame {
             c_context(args, signs, expr.at)
         }
         arm_temp_string(expr)
-        return if (!c_invoke(args, signs, lent, target, string(expr.name), expr.at))
+        return if (!c_invoke(args, signs, lent, target, string(expr.name), expr.at,
+                             late ? expr.func : null))
         if (built.kind == LocKind.none) {
             returned(expr, false)
             return
@@ -5121,16 +5123,54 @@ class JitVisitor : JitFrame {
 
     //! the call of the C function `target`, its arguments loaded where
     //! the host's convention wants them; the copies lent to it are given
-    //! back first. False when the arguments could not be loaded
+    //! back first. False when the arguments could not be loaded. A
+    //! `late` extern is called through its slot instead of `target`
     def c_invoke(args : array<Loc>; signs, lent : array<int>; target : void?; name : string;
-                 at : LineInfo) : bool {
+                 at : LineInfo; late : Function const? = null) : bool {
         spill_pool()
+        let slot = late != null ? resolve_late(late, at) : -1
         return false if (!c_arguments(args, signs, name, at))
         for (s in lent) {
             slots[s] = false
         }
-        call_runtime(target, name)
+        if (slot < 0) {
+            call_runtime(target, name)
+            return true
+        }
+        about_to_call(name)
+        load_slot(Reg.rax, slot)
+        prog.a |> call(Reg.rax)
         return true
+    }
+
+    //! the slot of the late extern `func`, filled ahead of its call: the
+    //! call that finds it empty has the runtime look the function up,
+    //! loading its library, and panic at `at` when it is not there. Every
+    //! argument is in memory by now, so the lookup call clobbers none
+    def resolve_late(func : Function const?; at : LineInfo) : int {
+        let slot = extern_slot(*prog, func)
+        let resolved = new_label(prog.a)
+        load_slot(Reg.rax, slot)
+        prog.a |> test(Reg.rax, Reg.rax)
+        prog.a |> jcc(Cond.ne, resolved)
+        arg_label(0, text_of(*prog, get_mangled_name(unsafe(reinterpret<Function?>(func)))))
+        let d = arg_target(1)
+        prog.a |> lea(d, prog.slot_block)
+        prog.a |> mov(d, mem(d))
+        prog.a |> lea(d, mem(d, 8 * slot))
+        arg_settle(1)
+        arg_reg(2, CTX)
+        arg_label(3, place(at))
+        call_runtime(get_jit_bind_late_extern(), "jit_bind_late_extern")
+        prog.a |> bind(resolved)
+        return slot
+    }
+
+    //! the address the slot `slot` of the late externs holds
+    def load_slot(r : Reg; slot : int) {
+        prog.a |> lea(r, prog.slot_block)
+        prog.a |> mov(r, mem(r))
+        prog.a |> mov(r, mem(r, 8 * slot))
     }
 
     //! Windows passes a vector by the address of a copy the caller keeps:
@@ -6194,6 +6234,9 @@ def private roll_back(var prog : JitProgram; mark : BlobMark; labels : int) {
     forget_labels(prog.entries, labels)
     forget_labels(prog.natives, labels)
     forget_labels(prog.texts, labels)
+    if (prog.slot_block.id >= labels) {
+        prog.slot_block = Label()
+    }
 }
 
 //! one go at compiling `fun`; with `call_free` a variable that has no
@@ -6323,6 +6366,23 @@ def private lay_texts(var prog : JitProgram) {
     prog.text_bytes |> clear()
 }
 
+//! the writable block of the late externs' slots; its address is a
+//! table of one the code reads. The block is zeroed: each slot stays
+//! null until its extern's first call. The native code owns it and
+//! frees it on release
+def private slot_block_table(var prog : JitProgram) : tuple<slots : void?; size : int> {
+    return (slots = null, size = 0) if (prog.slot_block.id < 0)
+    let size = 8 * length(prog.extern_slots)
+    let slots = alloc_jit_code(uint64(size))
+    if (slots == null) {
+        panic("jit_x64: no memory for the slots of the late externs")
+    }
+    prog.tables |> push(PointerTable(target = prog.slot_block, first = length(prog.pointers),
+                                     count = 1))
+    prog.pointers |> push(intptr(slots))
+    return (slots = slots, size = size)
+}
+
 //! did not compile gets a few bytes at its label that hand the call
 //! to the interpreter
 def jit_install(var prog : JitProgram; var ctx : Context) : NativeCode {
@@ -6359,6 +6419,7 @@ def jit_install(var prog : JitProgram; var ctx : Context) : NativeCode {
         }
     }
     prog.wide |> clear()
+    let slot_block = slot_block_table(prog)
     for (t in prog.tables) {
         prog.a |> align(8, false)
         prog |> note(MapKind.wide, "")
@@ -6372,6 +6433,8 @@ def jit_install(var prog : JitProgram; var ctx : Context) : NativeCode {
     lay_texts(prog)
     let frames = lay_unwind(prog)
     var code = make_native(prog.a)
+    code.data = slot_block.slots
+    code.data_size = slot_block.size
     if (frames.records != 0 && !add_unwind(code, frames.at, frames.records)) {
         panic("jit_x64: Windows did not take the table of the code's frames")
     }

@@ -248,6 +248,8 @@ struct NativeCode {
     //! under Windows, the table inside the code that tells the system how
     //! to walk its frames
     unwind : void?
+    data : void?        //! writable memory the code reads, freed with it
+    data_size : int
 }
 
 //! the general register of `bits` (8, 16, 32 or 64) and index 0..15
@@ -1131,5 +1133,10 @@ def release(var n : NativeCode) {
         unsafe(free_jit_code(n.code, uint64(n.size)))
         n.code = null
         n.size = 0
+    }
+    if (n.data != null) {
+        unsafe(free_jit_code(n.data, uint64(n.data_size)))
+        n.data = null
+        n.data_size = 0
     }
 }
