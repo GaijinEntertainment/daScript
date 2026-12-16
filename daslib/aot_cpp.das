@@ -4994,7 +4994,9 @@ def public aot(input : string; paranoid_validation : bool, cross_platform : bool
     using() $(var mg : ModuleGroup) {
         var inscope access <- make_file_access("")
         compile_and_simulate(input, access, unsafe(addr(mg)), cop) $(program : ProgramPtr; var pctx : smart_ptr<Context>) {
-            result = run_aot(program.get_ptr(), pctx.get_ptr(), cop)
+            ast_gc_guard() {
+                result = run_aot(program.get_ptr(), pctx.get_ptr(), cop)
+            }
         }
     }
     return result
