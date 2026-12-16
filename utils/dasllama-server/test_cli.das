@@ -5,7 +5,8 @@ options stack = 524288   // every dasLLAMA program root takes this budget (optio
 // dasllama-cli end to end, one child process per cell: every subcommand on the fastest small
 // models, a second column on the next size up, and the tower cell on gemma-4-E2B. Model-gated
 // and JIT-only: skips by name where a model is absent, so it runs on a stocked box at release
-// time and compiles everywhere else. cli.das is spawned exactly as a user runs it.
+// time and compiles everywhere else. cli.das is built once a run into the exe a bundle ships, and
+// every cell starts it.
 
 require dastest/testing_boost public
 require _server_rig                                     // models_dir / model_missing (sibling)
@@ -41,11 +42,40 @@ def private model(name : string) : string => get_full_file_name(path_join(models
 
 def private scratch(name : string) : string => path_join(test_temp_dir(), "dasllama_cli_{name}_{ref_time_ticks()}")
 
-//! The cell's argv: the daslang this test runs under, -jit, cli.das, then the subcommand and its flags.
-def private cli_argv(args : array<string>) : array<string> {
+let CLI_BUILD_TIMEOUT_SEC = 600.0
+var private g_cli_exe : string    //! the run's CLI exe, "" until built
+var private g_cli_build_error : string
+
+//! cli.das from source: the daslang this test runs under, -jit, cli.das, then the subcommand and its flags.
+def private cli_source_argv(args : array<string>) : array<string> {
     var full <- ["--"]
     full |> push_from(args)
     return <- child_daslang_argv(path_join(get_this_module_dir(), "cli.das"), full)
+}
+
+//! the CLI as a bundle ships it, built once a run (`-exe`, split codegen): a start costs no parse or JIT analysis
+def private cli_exe() : string {
+    return g_cli_exe if (!empty(g_cli_exe) || !empty(g_cli_build_error))
+    let path = path_join(path_join(test_temp_dir(), "dasllama_cli_exe"),
+        "dasllama-cli{get_platform_name() == "windows" ? ".exe" : ""}")
+    let argv <- [get_host_binary(), "-dasroot", get_full_file_name(get_das_root()), "-exe", "-output", path,
+        get_full_file_name(path_join(get_this_module_dir(), "cli.das")), "--", "--jit-split-modules=-1"]
+    var out = ""
+    let no_env : array<string>
+    let rc = run_and_capture(argv, test_temp_dir(), no_env, out, CLI_BUILD_TIMEOUT_SEC)
+    if (rc != 0 || !stat(path).is_valid) {
+        g_cli_build_error = "the CLI exe did not build (exit {rc}): {tail_of(out)}"
+        return ""
+    }
+    g_cli_exe = path
+    return g_cli_exe
+}
+
+//! The cell's argv: the run's CLI exe, then the subcommand and its flags.
+def private cli_argv(args : array<string>) : array<string> {
+    var full <- [cli_exe()]
+    full |> push_from(args)
+    return <- full
 }
 
 struct private CellResult {
@@ -55,6 +85,7 @@ struct private CellResult {
 
 //! One dasllama-cli invocation as a user runs it, from the test's own temp folder.
 def private run_cli(args : array<string>) : CellResult {
+    return CellResult(rc = -1, out = g_cli_build_error) if (empty(cli_exe()))
     let run <- child_in_temp_dir(cli_argv(args), NO_IMAGE_ENV)
     var out = ""
     let rc = run_child(run, out, CELL_TIMEOUT_SEC)
@@ -413,7 +444,7 @@ def test_preload(t : T?) {
 [test(description = "without the JIT the CLI refuses rather than running the kernels interpreted", timeout = 1200)]
 def test_preload_hosts(t : T?) {
     t |> run("without the JIT the CLI refuses rather than runs the kernels interpreted") @(t : T?) {
-        var argv <- cli_argv(["complete", "-m", "x.gguf", "hi"])
+        var argv <- cli_source_argv(["complete", "-m", "x.gguf", "hi"])
         argv |> erase(1)   // drop the -jit
         var out = ""
         let no_env : array<string>

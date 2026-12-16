@@ -979,7 +979,9 @@ absent; set `DASLLAMA_MODELS_DIR`):
   parses to, the bare-token walk, the help surfaces, the config file's keys and roster, the
   model-path resolution, and the chat loop's line logic (commands, the `"""` block, the saved
   transcript).
-- `test_cli.das` - dasllama-cli end to end, one child process per cell as a user runs it: every
+- `test_cli.das` - dasllama-cli end to end, one child process per cell as a user runs it, off the
+  exe a bundle ships - built once a run with `-exe` and split codegen, so a start costs no parse
+  or JIT analysis: every
   command on the fastest small models (`SmolLM2-135M-Instruct-Q8_0.gguf`, `kitten-nano.gguf`,
   `Qwen3-ASR-0.6B-Q8_0.gguf` with its mmproj), the `talk` chain on those and on
   `Qwen3.5-0.8B-Q8_0.gguf` + `kokoro-82m.gguf`, the speaker cells (`speak`, `talk` and a
