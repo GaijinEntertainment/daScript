@@ -12,6 +12,7 @@ require math
 require strings
 require daslib/apply
 require daslib/fio
+require dasbind
 
 var g_n = 27
 var g_loop = 6511134
@@ -6470,5 +6471,96 @@ def test_wide_small_lanes_decline(t : T?) {
                  "the neighbour is native and the refused function is not")
     t |> equal(sums_wide_bytes(g_seven), 16)
     unsafe(remove_jit(@@called_early))
+    release(code)
+}
+
+//! a late extern: its library loads at the first call, so it has no
+//! address while the JIT compiles
+[extern(cdecl, late, name="dasbind_probe_dbl_at45", library="dasbind_probe")]
+def probe_late_at45(a0, a1, a2, a3 : int64; a4, a5 : double) : double => 0.0lf
+
+[extern(cdecl, late, name="dasbind_probe_dbl_at67", library="dasbind_probe")]
+def probe_late_at67(a0, a1, a2, a3, a4, a5 : int64; a6, a7 : double) : double => 0.0lf
+
+[export, sideeffects]
+def late_extern_calls(n : int64) : double {
+    let first = probe_late_at45(n, 2l, 3l, 4l, 1.5lf, 2.5lf)
+    let other = probe_late_at67(1l, n, 3l, 4l, 5l, 6l, 1.5lf, 2.5lf)
+    return first + other + probe_late_at45(1l, n, 3l, 4l, 0.5lf, 2.5lf)
+}
+
+[test(description = "a function that calls two late externs compiles to native code, each extern answers through its own slot, and a second run of the function returns the interpreter's answer again")]
+def test_late_extern(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = late_extern_calls(5l)
+    t |> equal(want, 663056.5lf)
+    var code = jit_these(t, ["late_extern_calls"])
+    t |> success(has_jit_fastpath(@@late_extern_calls), "late_extern_calls runs native code")
+    t |> equal(late_extern_calls(5l), want)
+    t |> equal(late_extern_calls(5l), want)
+    unsafe(remove_jit(@@late_extern_calls))
+    release(code)
+}
+
+//! a late extern whose function the library does not have
+[extern(cdecl, late, name="dasbind_probe_no_such_function", library="dasbind_probe")]
+def probe_late_missing(a : int64) : int64 => 0l
+
+[export, sideeffects]
+def late_extern_missing(n : int64) : int64 => probe_late_missing(n) + 1l
+
+[test(description = "a late extern the library does not have raises a recoverable panic at its call that names the function, instead of stopping the process")]
+def test_late_extern_missing(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var code = jit_these(t, ["late_extern_missing"])
+    t |> success(has_jit_fastpath(@@late_extern_missing), "late_extern_missing runs native code")
+    var message = ""
+    try {
+        late_extern_missing(1l)
+    } recover {
+        message = clone_string(this_context().last_exception)
+    }
+    t |> success(find(message, "dasbind_probe_no_such_function") >= 0,
+                 "the panic names the function: {message}")
+    unsafe(remove_jit(@@late_extern_missing))
+    release(code)
+}
+
+[export, sideeffects, no_jit]
+def late_then_wide(n : int) : int {
+    let d = probe_late_at45(1l, 2l, 3l, 4l, 0.5lf, 0.5lf)
+    var v = byte32(n)
+    v += byte32(1)
+    return int(v[0]) + int(d)
+}
+
+[test(description = "a function refused after it laid a late extern call takes its slot table label back, and a neighbour that calls the same extern installs and answers natively")]
+def test_late_extern_rolled_back(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = late_extern_calls(5l)
+    var prog = JitProgram()
+    jit_globals(prog, this_context())
+    this_module() |> for_each_function("late_then_wide") $(fun) {
+        let why = jit_function(prog, fun)
+        t |> success(find(why, "byte32") >= 0, "the refusal names the type: {why}")
+    }
+    t |> equal(length(prog.extern_slots), 1, "the late call was laid before the refusal")
+    t |> equal(prog.slot_block.id, -1, "the refusal took the slot table label back")
+    jit_into(t, prog, ["late_extern_calls"])
+    var code = jit_install(prog, this_context())
+    t |> success(has_jit_fastpath(@@late_extern_calls) && !has_jit_fastpath(@@late_then_wide),
+                 "the neighbour is native and the refused function is not")
+    t |> equal(late_extern_calls(5l), want)
+    t |> equal(late_then_wide(g_seven), 8 + 4323)
+    unsafe(remove_jit(@@late_extern_calls))
     release(code)
 }

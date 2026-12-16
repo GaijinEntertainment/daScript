@@ -378,6 +378,24 @@ struct JitProgram {
     map : array<MapRow>
     //! with `dump`, the name of every runtime address the code loads
     externs : table<uint64; string>
+    //! by function, the slot of a bound extern whose library loads at
+    //! its first call: the runtime fills it then
+    extern_slots : table<uint64; int>
+    //! the address of the writable block of those slots, laid at install
+    slot_block : Label = Label()
+}
+
+//! the slot of the late-bound extern `func`
+def extern_slot(var prog : JitProgram; func : Function const?) : int {
+    if (prog.slot_block.id < 0) {
+        prog.slot_block = late_label(prog)
+    }
+    let key = intptr(func)
+    let known = prog.extern_slots?[key] ?? -1
+    return known if (known >= 0)
+    let slot = length(prog.extern_slots)
+    prog.extern_slots |> insert(key, slot)
+    return slot
 }
 
 //! the runtime address `address` as the code loads it; the map
