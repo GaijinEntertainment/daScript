@@ -4295,6 +4295,14 @@ def public dumpDependencies(program : ProgramPtr; var aotVisitor : CppAot?; prun
             }
         }
     }
+    // every structure here is emitted, so the enums its fields name are
+    program.getThisModule |> for_each_structure($(ps) {
+        for (fld in ps.fields) {
+            if (fld._type.enumType != null) {
+                utm.useEnums |> insert(fld._type.enumType)
+            }
+        }
+    })
     let remUS = program._options  |> find_arg("remove_unused_symbols") ?as tBool ?? true;
     let kept <- prune_to_used ? collectUsedModules(program) : table<Module?>()
     program.get_ptr() |> for_each_module_no_order($(pm) {

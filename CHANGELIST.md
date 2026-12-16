@@ -172,6 +172,7 @@
 
 ### Bug Fixes
 
+- **An AOT library declares a foreign enum its structures name** - `-aotlib` emits every structure of the module but declared another module's enum only when code used it, so a field of that enum type (`TowerGemmSeat.fmt`) did not compile and `dasllama_aot` failed to build.
 - **A call macro applies only in a module that requires the macro's module** - the parser took a call macro by name from any module of the program, so a script's own function was captured by a macro of a module it never required. A script that used a call macro without the `require` now fails with `no matching functions or generics`; add the `require`
 - **A `return`, `break` or `continue` out of a `try` or `recover` arm works on every tier** (#4472, #4534) - the JIT left the arm and answered wrong, or panicked the emitter on a cold cache
 - **JIT: `void?` puns, pointer alignment, a solid global's self-address store** (#4534) - a typed view taken through a `void?` parameter is not strict-aliasing-tagged, an odd pointer value does not fold on an alignment the language never promised, and a solid-context global assigned its own address keeps the store; `reinterpret<uint8>(true)` reads 1, `a = default<int[4]>` zeroes every element and `reinterpret<uint>(p)` no longer emits `trunc ptr` (#4472)
