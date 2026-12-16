@@ -193,7 +193,8 @@ Optimization
    * - ``remove_unused_symbols``
      - bool
      - true
-     - Removes unused symbols from the compiled program. Must be ``false`` for modules
+     - Removes unused symbols from the compiled program. With ``false``, every non-generic
+       function and every global of the program is kept and compiled as if it were used. Must be ``false`` for modules
        compiled for AOT, otherwise the AOT tool will not find all necessary symbols.
    * - ``no_fast_call``
      - bool

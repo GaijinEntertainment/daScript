@@ -73,3 +73,29 @@ def test_make_struct_emit(t : T?) {
     t |> success(find(cpp, ".x),(1));") >= 0, "field x is copied")
     t |> success(find(cpp, ".y),(2));") >= 0, "field y is copied")
 }
+
+[test(description = "With remove_unused_symbols = false, every uncalled function gets one C++ wrapper of its own and an unused global's initializer is emitted as code", timeout = 1200)]
+def test_kept_unused_symbols_emit(t : T?) {
+    var cpp = ""
+    using() $(var cop : CodeOfPolicies) {
+        cpp = aot("{get_das_root()}/tests/aot/_unused_symbols_kept_fixture.das", false, false, cop)
+    }
+    t |> success(!empty(cpp), "emitter produced output")
+    t |> success(find(cpp, "/* das_global") < 0, "no global initializer is commented out")
+    t |> success(find(cpp, "das_fn_by_mnh(__context__,/*twice") >= 0,
+        "g_unused = @@twice is emitted")
+    var wraps : table<string>
+    peek_data(cpp) $(text) {
+        var at = find(text, "static vec4f __wrap_")
+        while (at >= 0) {
+            let name = slice(text, at, find(text, " (", at))
+            t |> success(!key_exists(wraps, name), "{name} is defined once")
+            wraps |> insert(name)
+            at = find(text, "static vec4f __wrap_", at + 1)
+        }
+    }
+    //! twice, show, half x2 and the two doubled instances
+    let keptFunctions = 6
+    t |> success(length(wraps) >= keptFunctions,
+        "at least {keptFunctions} wrappers, got {length(wraps)}")
+}

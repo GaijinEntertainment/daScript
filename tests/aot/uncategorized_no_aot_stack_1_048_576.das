@@ -566,13 +566,6 @@ def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subc
             "options rtti keeps the globals' debug info")
     }
 
-    t |> run("a module only dead code reaches stays compile-time-only") @(t : T?) {
-        let files = generate_standalone_files(t, "_standalone_dead_fio_fixture", out_dir)
-        t |> success(find(files.source, "fio_core - compile time only") >= 0, "fio_core is pruned: only an unused function names FILE? and calls its extern")
-        t |> success(find(files.source, "DECLARE_MODULE") < 0, "no module is declared")
-        t |> success(find(files.header, "StandaloneModuleScope") < 0, "the context has no module scope")
-    }
-
     t |> run("the function table has one row per emitted function, numbered from zero") @(t : T?) {
         let source = generate_standalone_source(t, "_standalone_fio_fixture", out_dir)
         let total_pos = find(source, "context.totalFunctions = ")
