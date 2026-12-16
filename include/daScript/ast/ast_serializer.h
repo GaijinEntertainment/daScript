@@ -132,6 +132,7 @@ namespace das {
     struct DAS_CC_API AstSerializer {
         ~AstSerializer ();
         AstSerializer ( SerializationStorage * storage, bool isWriting );
+        AstSerializer ( SerializationStorage * storage, ModuleLibrary * library, FileAccess * access, bool isParsedForm );
 
         AstSerializer ( const AstSerializer & from ) = delete;
         AstSerializer ( AstSerializer && from ) = default;
@@ -145,6 +146,7 @@ namespace das {
         Module *            thisModule = nullptr;
         bool                writing = false;
         bool                failed = false;
+        bool                parsedForm = false;
         SerializationStorage * buffer = nullptr;
         SerializationStorageVector * bufferAsVector = nullptr;
         bool                seenNewModule = false;
@@ -393,6 +395,7 @@ namespace das {
    // Top-level
         AstSerializer & operator << ( Module & module );
         AstSerializer & serializeModule ( Module & module, bool already_exists );
+        bool beginRecord ();
         void beginCoder ();
         void endCoder ();
         void dropCoder ();
@@ -579,6 +582,11 @@ namespace das {
     #define DAS_SER_PROFILE_HASHED(ser, name, hash)  das::SerContextScope DAS_SER_PROFILE_CAT(_serCtxScope_, __LINE__)((ser), (hash))
 #endif
     #define DAS_SER_PROFILE(ser, name)      DAS_SER_PROFILE_HASHED(ser, name, (std::integral_constant<uint32_t, das::serCtxHash(name)>::value))
+
+    DAS_CC_API vector<uint8_t> serialize_expr ( const ExpressionPtr & expr );
+    DAS_CC_API vector<uint8_t> serialize_type ( const TypeDeclPtr & type );
+    DAS_CC_API ExpressionPtr deserialize_expr ( const uint8_t * data, uint32_t size, ModuleLibrary * library, FileAccess * access );
+    DAS_CC_API TypeDeclPtr deserialize_type ( const uint8_t * data, uint32_t size, ModuleLibrary & library, FileAccess * access );
 
     struct DAS_CC_API ModuleFileCache {
         enum class ReadVerdict {
