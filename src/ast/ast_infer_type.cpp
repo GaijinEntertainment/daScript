@@ -6138,11 +6138,26 @@ namespace das {
     }
     void InferTypes::preVisit(ExprCallMacro *expr) {
         expr->inFunction = func;
-        canFoldResult = expr->macro->canFoldReturnResult(expr) && canFoldResult;
-        expr->macro->preVisit(program, thisModule, expr); // pre-visit is allowed to do nothing and not report errors.
+        if (expr->macro) {
+            canFoldResult = expr->macro->canFoldReturnResult(expr) && canFoldResult;
+            expr->macro->preVisit(program, thisModule, expr); // pre-visit is allowed to do nothing and not report errors.
+        }
         return Visitor::preVisit(expr);
     }
     ExpressionPtr InferTypes::visit(ExprCallMacro *expr) {
+        if (!expr->macro) {
+            if (auto mcall = makeCallMacro(expr->at, expr->name)) {
+                mcall->arguments = das::move(expr->arguments);
+                mcall->pipedCallArgument = expr->pipedCallArgument;
+                mcall->atEnclosure = expr->atEnclosure;
+                mcall->genFlags = expr->genFlags;
+                reportAstChanged();
+                return mcall;
+            }
+            error("call macro '" + expr->name + "' is not found", "possibly missing require", "",
+                  expr->at, CompilationError::function_not_found);
+            return Visitor::visit(expr);
+        }
         auto errc = program->errors.size();
         auto substitute = expr->macro->visit(program, thisModule, expr);
         if (substitute) {

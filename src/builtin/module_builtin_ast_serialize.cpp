@@ -46,6 +46,13 @@ namespace das {
         bufferAsVector = storage->asVector();
     }
 
+    AstSerializer::AstSerializer ( SerializationStorage * storage, ModuleLibrary * library, FileAccess * access, bool isParsedForm )
+        : AstSerializer(storage, false) {
+        moduleLibrary = library;
+        fileAccess = access;
+        parsedForm = isParsedForm;
+    }
+
     void AstSerializer::collectFileInfo ( vector<FileInfoPtr> & fileInfos ) {
         for ( auto fileInfo : deleteUponFinish ) {
             if ( doNotDelete.count(fileInfo) == 0 ) {
@@ -908,6 +915,10 @@ namespace das {
         // by name when the default expr is cloned at a call site), a null type pointer is
         // never re-resolved and crashes later -- so fail the read; the boundary catches
         // the exception and the caller falls back to text parsing
+        if ( !mod && parsedForm ) {
+            ptr = nullptr;
+            return;
+        }
         SERIALIZER_VERIFYF(mod, "module for enumeration '%llu' is not found", mangledNameHash);
         ptr = mod->findEnumByMangledNameHash(mangledNameHash);
         SERIALIZER_VERIFYF(ptr!=nullptr, "enumeration '%llu' is not found", mangledNameHash);
@@ -916,6 +927,10 @@ namespace das {
     void AstSerializer::findExternal ( Structure * & ptr ) {
         auto [mod, mangledNameHash] = readModuleAndNameHash();
         // missing external module under ignoreEmptyExternal - see findExternal(Enumeration*&)
+        if ( !mod && parsedForm ) {
+            ptr = nullptr;
+            return;
+        }
         SERIALIZER_VERIFYF(mod, "module for structure '%llu' is not found", mangledNameHash);
         ptr = mod->findStructureByMangledNameHash(mangledNameHash);
         SERIALIZER_VERIFYF(ptr!=nullptr, "structure '%llu' is not found", mangledNameHash);
@@ -1210,6 +1225,10 @@ namespace das {
                 } else {
                     Module * mod = nullptr;
                     ser << mod;
+                    if ( !mod && ser.parsedForm ) {
+                        anno = nullptr;
+                        return;
+                    }
                     SERIALIZER_VERIFYF(mod!=nullptr, "module of annotation '%s' is not found", name.c_str());
                     anno = mod->findAnnotation(name);
                     SERIALIZER_VERIFYF(anno!=nullptr, "annotation '%s' is not found", name.c_str());
@@ -1379,11 +1398,11 @@ namespace das {
             serializeFileName(*this, info->name);
             *this << info->tabSize;
             deleteUponFinish.push_back(info);
+            FileInfo * live = nullptr;
             if ( fileAccess && !info->name.empty() && !isCppBindingAt(LineInfo(info, 0, 0, 0, 0)) ) {
-                if ( FileInfo * live = fileAccess->getFileInfo(info->name) ) {
-                    info = live;
-                }
+                live = fileAccess->getFileInfo(info->name);
             }
+            if ( live || parsedForm ) info = live;
             readFileInfos.push_back(info);
         }
         return *this;
@@ -1551,15 +1570,15 @@ namespace das {
             }
             if ( number <= readModules.size() ) {
                 module = readModules[number - 1].first;
-                SERIALIZER_VERIFYF(module || ignoreEmptyExternal, "expected to fetch module %llu from library",
+                SERIALIZER_VERIFYF(module || ignoreEmptyExternal || parsedForm, "expected to fetch module %llu from library",
                     (unsigned long long) readModules[number - 1].second);
                 return *this;
             }
             SERIALIZER_VERIFYF(number == readModules.size() + 1, "corrupt stream: module #%u past the %u numbered so far",
                 number, unsigned(readModules.size()));
             uint64_t nameHash = 0; *this << nameHash;
-            module = moduleLibrary->findModuleByMangledNameHash(nameHash);
-            SERIALIZER_VERIFYF(module || ignoreEmptyExternal, "expected to fetch module %llu from library", nameHash);
+            module = moduleLibrary ? moduleLibrary->findModuleByMangledNameHash(nameHash) : nullptr;
+            SERIALIZER_VERIFYF(module || ignoreEmptyExternal || parsedForm, "expected to fetch module %llu from library", nameHash);
             readModules.push_back({module, nameHash});
         }
         return *this;
@@ -1716,6 +1735,16 @@ namespace das {
         }
         ser << header;
         if ( header & HasAlias ) ser << alias;
+        string parsedName;
+        if ( ser.parsedForm ) {
+            if ( ser.writing ) {
+                parsedName = structType ? structType->getMangledName()
+                    : enumType ? enumType->getMangledName()
+                    : annotation ? annotation->getMangledName()
+                    : string();
+            }
+            ser << parsedName;
+        }
         switch ( baseType ) {
             case Type::typeMacro:
             case Type::typeDecl:
@@ -1830,18 +1859,18 @@ namespace das {
                 ser << crossModule;
                 if ( crossModule ) ser.serializePointer(structType);
                 else               ser << structType;
-                DAS_VERIFYF_MULTI(!annotation, !!structType, !enumType, !firstType, !secondType,
+                DAS_VERIFYF_MULTI(!annotation, !!structType || ser.parsedForm, !enumType, !firstType, !secondType,
                                 argTypes.empty(), argNames.empty());
                 break;
             }
             case tHandle:
                 ser << annotation;
-                DAS_VERIFYF_MULTI(!!annotation, !structType, !enumType, !firstType, !secondType,
+                DAS_VERIFYF_MULTI(!!annotation || ser.parsedForm, !structType, !enumType, !firstType, !secondType,
                                 argTypes.empty(), argNames.empty());
                 break;
             case tDistinct:
                 ser << annotation << firstType;
-                DAS_VERIFYF_MULTI(!!annotation, !structType, !enumType, !secondType,
+                DAS_VERIFYF_MULTI(!!annotation || ser.parsedForm, !structType, !enumType, !secondType,
                                 argTypes.empty(), argNames.empty());
                 break;
             case tEnumeration:
@@ -1853,7 +1882,7 @@ namespace das {
                 ser << crossModule;
                 if ( crossModule ) ser.serializePointer(enumType);
                 else               ser << enumType;
-                DAS_VERIFYF_MULTI(!annotation, !structType, !!enumType, !firstType, !secondType,
+                DAS_VERIFYF_MULTI(!annotation, !structType, !!enumType || ser.parsedForm, !firstType, !secondType,
                                 argTypes.empty(), argNames.empty());
                 break;
             }
@@ -1891,6 +1920,11 @@ namespace das {
             default:
                 SERIALIZER_VERIFYF(false,  "not expected to be here");
                 break;
+        }
+        if ( !parsedName.empty() && !structType && !enumType && !annotation ) {
+            baseType = Type::alias;
+            alias = parsedName;
+            firstType = nullptr;
         }
 
         if ( header & HasTypeMacro ) ser << typeMacroExpr;
@@ -2849,6 +2883,10 @@ namespace das {
             string name;
             *this << mod;
             serializeTemp(name);
+            if ( !mod && parsedForm ) {
+                ptr = nullptr;
+                return *this;
+            }
             SERIALIZER_VERIFYF(mod!=nullptr, "module of call macro '%s' not found", name.c_str());
         // perform a litte dance to access the internal macro;
         // for details see: src/builtin/module_builtin_ast_adapters.cpp
@@ -3752,23 +3790,25 @@ namespace das {
         coder->leave();
     }
 
+    bool AstSerializer::beginRecord () {
+        uint32_t version = getVersion();
+        *this << version;
+        if ( !writing && version != getVersion() ) {
+            failed = true;
+            return false;
+        }
+        clearNodeIds();
+        beginCoder();
+        return true;
+    }
+
     void AstSerializer::serializeProgramImpl ( ProgramPtr program, ModuleGroup & libGroup, const CodeOfPolicies * expected ) {
         auto & ser = *this;
         SerializerRecordScope record(ser);
-        // version gate — the module-cache path (trySerializeProgramModule) checks only the
-        // file name and content stamp before this; a cache written by a different serializer version must
-        // fail cleanly here (the caller falls back to a full parse on ser.failed), not misparse
-        // every field after the first layout difference
-        uint32_t version = getVersion();
-        ser << version;
-        if ( !ser.writing && version != getVersion() ) {
-            if ( !ser.quietCache ) LOG(LogLevel::warning) << "das: deserialize: module cache version " << version
-                << " does not match serializer version " << getVersion() << "\n";
-            ser.failed = true;
+        if ( !ser.beginRecord() ) {
+            if ( !quietCache ) LOG(LogLevel::warning) << "das: deserialize: module cache was written by another serializer version, current is " << getVersion() << "\n";
             return;
         }
-        ser.clearNodeIds();             // numbering restarts with every program, on both sides
-        ser.beginCoder();
         struct CoderGuard { AstSerializer & ser; ~CoderGuard () { ser.dropCoder(); } } coderGuard { ser };
 
         DAS_SER_PROFILE(ser, "Program");
@@ -4458,6 +4498,53 @@ namespace das {
             uint64_t(state->storage->buffer.size()), uint64_t(state->storage->buffer.size()));
         vec4f args[1] = { cast<Array *>::from(&arr) };
         context->invoke(block, args, nullptr, at);
+    }
+
+
+    template <typename TT>
+    static vector<uint8_t> serializeNode ( TT node ) {
+        SerializationStorageVector storage;
+        {
+            AstSerializer ser(&storage, true);
+            ser.parsedForm = true;
+            SerializerRecordScope record(ser);
+            ser.beginRecord();
+            ser << node;
+            ser.endCoder();
+        }
+        storage.flush();
+        return das::move(storage.buffer);
+    }
+
+    vector<uint8_t> serialize_expr ( const ExpressionPtr & expr ) {
+        return serializeNode(expr);
+    }
+
+    vector<uint8_t> serialize_type ( const TypeDeclPtr & type ) {
+        return serializeNode(type);
+    }
+
+    template <typename TT>
+    static TT deserializeNode ( const uint8_t * data, uint32_t size, ModuleLibrary * library, FileAccess * access ) {
+        SerializationStorageVector storage;
+        storage.buffer.assign(data, data + size);
+        AstSerializer ser(&storage, library, access, true);
+        SerializerRecordScope record(ser);
+        SERIALIZER_VERIFYF(ser.beginRecord(), "written by another serializer version");
+        TT node = nullptr;
+        ser << node;
+        ser.patch();
+        ser.endCoder();
+        SERIALIZER_VERIFYF(node, "no node in the stream");
+        return node;
+    }
+
+    ExpressionPtr deserialize_expr ( const uint8_t * data, uint32_t size, ModuleLibrary * library, FileAccess * access ) {
+        return deserializeNode<ExpressionPtr>(data, size, library, access);
+    }
+
+    TypeDeclPtr deserialize_type ( const uint8_t * data, uint32_t size, ModuleLibrary & library, FileAccess * access ) {
+        return deserializeNode<TypeDeclPtr>(data, size, &library, access);
     }
 
 }
