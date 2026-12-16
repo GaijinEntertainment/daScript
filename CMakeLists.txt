@@ -1665,6 +1665,9 @@ if (NOT ${DAS_TOOLS_DISABLED})
             DEPENDS $<TARGET_FILE:${lib_name}>
             COMMENT "Relinking ${target_name} after ${lib_name}")
         target_sources(${target_name} PRIVATE ${_stub_stamp})
+        if(EMSCRIPTEN)
+            target_sources(${target_name} PRIVATE src/hal/wasm_thread_malloc.cpp)
+        endif()
         if(NOT WIN32)
             # the leak tracker's global operator new has to live in the executable to win the
             # symbol lookup; the stub binds it to the runtime's hooks after loading
