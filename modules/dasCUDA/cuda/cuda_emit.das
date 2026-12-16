@@ -467,7 +467,7 @@ def private scan_members(var ctx : CudaCtx; fn : FunctionPtr) {
         }
         if (isKargs) {
             if (fld._type == null || fld._type.baseType != Type.tStructure) {
-                shader_error(ctx, fld.at, "@kargs member `{fld.name}` must be a struct of 4-byte scalars; got {fld._type == null ? "?" : describe(fld._type)}")
+                shader_error(ctx, fld.at, "@kargs member `{fld.name}` must be a struct of int/uint/float fields and 64-bit integers; got {fld._type == null ? "?" : describe(fld._type)}")
                 continue
             }
             for (existing, m in keys(ctx.members), values(ctx.members)) {
@@ -475,7 +475,9 @@ def private scan_members(var ctx : CudaCtx; fn : FunctionPtr) {
                     shader_error(ctx, fld.at, "members `{existing}` and `{fname}` are both @kargs - a kernel takes one args struct")
                 }
             }
-            let sname = scalar_args_struct(ctx, fld._type.structType, fld.at, CUDA_RESERVED, "@kargs", "CUDA", "struct __align__(8)")
+            let sname = scalar_args_struct(ctx, fld._type.structType, fld.at, CUDA_RESERVED, "@kargs", "CUDA", "struct __align__(8)") $(t) {
+                return type_name(ctx, t)
+            }
             if (empty(sname)) {
                 continue
             }

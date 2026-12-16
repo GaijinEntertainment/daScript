@@ -40,7 +40,7 @@ A `[cuda_kernel]` class method lowers to one self-contained CUDA C++ text:
   (`shader_block_layout`'s `compute_block_layout` is the witness; a 3-lane vector field is
   refused because the two rules part there). The `@kargs` member (also accepted spelled `@uniform` or
   `@push_constant`, the forms the other homes' lenses add) is the second parameter, a struct of
-  int/uint/float fields declared `__align__(8)` so its parameter-space size is the size das gives
+  int/uint/float fields and 64-bit integers declared `__align__(8)` so its parameter-space size is the size das gives
   the host's `(pointers, args)` struct, which pads to 8. The entry point is `Class_method`
   (`entry=` overrides), unique per class so a family's texts can share one NVRTC program.
 - **Builtins are prologue locals.** A referenced `gl_*` ID is declared once at entry from

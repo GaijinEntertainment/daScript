@@ -48,7 +48,7 @@ struct LensScan {
     ord : int                   //! the instance's arrival ordinal within its family
     bufs : array<LensBuf>       //! the @ssbo members in declaration order
     @do_not_delete args_t : TypeDeclPtr   //! the args struct's type, cloned; null when the class has none
-    args_fields : int
+    args_bytes : int            //! the args struct's bytes as das lays it: the push range a Vulkan class declares
     wg_bytes : int              //! the @workgroup members' footprint
     blist : array<int>          //! the distinct bindings, ascending
 }
@@ -101,7 +101,8 @@ def private lens_args(args : AnnotationArgumentList; w : LensWords; var fam_coun
     return <- s
 }
 
-//! the args member's struct: 4-byte scalar fields alone, cloned into `s.args_t`; false with `errors` set at the first refusal
+//! the args member's struct: 4-byte scalar fields and 64-bit integers, cloned into `s.args_t`; false with
+//! `errors` set at the first refusal
 def private lens_push_member(field : FieldDeclaration; var s : LensScan; w : LensWords; var errors : das_string) : bool {
     if (s.args_t != null) {
         errors := "{w.lens} {s.base}: {w.args_many}"
@@ -113,12 +114,13 @@ def private lens_push_member(field : FieldDeclaration; var s : LensScan; w : Len
     }
     for (pf in field._type.structType.fields) {
         let bt = pf._type != null ? pf._type.baseType : Type.none
-        if (bt != Type.tInt && bt != Type.tUInt && bt != Type.tFloat) {
-            errors := "{w.lens} {s.base}: {w.args_word} field '{pf.name}' must be a 4-byte scalar (int/uint/float)"
+        let wide = bt == Type.tInt64 || bt == Type.tUInt64
+        if (!(wide || bt == Type.tInt || bt == Type.tUInt || bt == Type.tFloat)) {
+            errors := "{w.lens} {s.base}: {w.args_word} field '{pf.name}' must be a 4-byte scalar (int/uint/float) or a 64-bit integer"
             return false
         }
-        s.args_fields++
     }
+    s.args_bytes = field._type.structType.sizeOf
     s.args_t = clone_type(unsafe(reinterpret<TypeDeclPtr>(field._type)))
     return true
 }

@@ -1,4 +1,5 @@
-// Fail-closed fixture: a @uniform struct field that is not a 4-byte scalar. The whole point of
+// Fail-closed fixture: a @uniform struct field that is a vector -
+// neither a 4-byte scalar nor a 64-bit integer. The whole point of
 // the kargs form is that the das struct and the MSL struct are the same bytes, and a field whose
 // size or alignment differs across the seam silently misreads every field after it.
 

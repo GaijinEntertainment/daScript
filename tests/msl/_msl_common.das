@@ -833,13 +833,15 @@ class ConstTab {
 
 // ===== @uniform structs (the kargs form) =====
 // A kernel with a dozen scalars costs a dozen binds; one struct costs one. Fields are 4-byte
-// scalars only, so the das layout IS the MSL layout and the host writes its struct straight
+// scalars and 64-bit integers, each aligned to its size, so the das
+// layout IS the MSL layout and the host writes its struct straight
 // through setBytes.
 
 struct UkArgs {
     n : uint
     gain : float
     bias : int
+    ofs : uint64   //! past the three 4-byte fields: das and MSL both put it at 16
 }
 
 class UkKern {
@@ -853,7 +855,7 @@ class UkKern {
         if (i >= ka.n) {
             return
         }
-        ys[i] = xs[i] * ka.gain + float(ka.bias)
+        ys[i] = xs[i] * ka.gain + float(ka.bias) + float(ka.ofs >> 32ul) + float(uint(ka.ofs))
     }
 }
 
@@ -1407,6 +1409,7 @@ def public declared_msl_census : table<string> {   // nolint:STYLE038 — one fl
         "cvt.u32.u64",
         "cvt.u64.u32",
         "cvt.u64.i64",
+        "cvt.u64.f32",
         "op.eq.i64",
         "op.add.u64",
         "op.mul.u64",
@@ -1476,6 +1479,7 @@ def public declared_msl_census : table<string> {   // nolint:STYLE038 — one fl
         "cvt.i16.i32",
         "cvt.i8.i32",
         "cvt.i32.f32",
+        "cvt.u32.f32",
         "cvt.i32.u32",
         "cvt.u32.i32",
         "cvt.u32.i16",

@@ -229,6 +229,7 @@ def test_msl_uniform_struct(t : T?) {
         hasu(t, "    uint n;")
         hasu(t, "    float gain;")
         hasu(t, "    int bias;")
+        hasu(t, "    ulong ofs;")
         let def_at = find(ukargs_msl, "struct UkArgs \{")
         let kern_at = find(ukargs_msl, "kernel void ukargs(")
         t |> success(def_at >= 0 && kern_at > def_at, "the struct definition precedes the kernel")
@@ -236,7 +237,8 @@ def test_msl_uniform_struct(t : T?) {
         hasu(t, "constant UkArgs& ka [[buffer(2)]]")
         // field access is one hop: no scalar ever becomes its own parameter
         hasu(t, "if ((i >= ka.n))")
-        hasu(t, "ys[i] = ((xs[i] * ka.gain) + float(ka.bias));")
+        hasu(t, "ys[i] = ((((xs[i] * ka.gain) + float(ka.bias)) + " +
+            "float((ka.ofs >> 32ul))) + float(uint(ka.ofs)));")
         t |> success(find(ukargs_msl, "constant uint& n") < 0,
                      "no per-scalar uniform parameter survives")
         t |> success(find(ukargs_msl, "buffer(3)") < 0,

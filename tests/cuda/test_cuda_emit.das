@@ -126,7 +126,7 @@ def test_cuda_constructs(t : T?) {
         has(t, wide_cuda, "float((uint(y) & 255u))", "narrowing cast")
         has(t, wide_cuda, "o[at] = ", "a 64-bit index")
         has(t, wide_cuda, "__device__ __forceinline__ uint64 wide_at(const WideArgs& ka, uint i)", "the args struct as a function's parameter")
-        has(t, wide_cuda, "struct __align__(8) WideArgs ", "the args struct's own declaration")
+        has(t, wide_cuda, "struct __align__(8) WideArgs \{\n    uint nelem;\n    uint64 base;\n\};", "the args struct's own declaration, a 64-bit field among its fields")
         lacks(t, wide_cuda, "\nstruct WideArgs", "no second declaration as a plain struct")
         has(t, far_index_cuda, "near[i] = uint(big[uint(at)]);", "the index narrowed to 32 bits")
         has(t, wide_ops_cuda, "int64 lo = llmin(s, r);", "signed min")

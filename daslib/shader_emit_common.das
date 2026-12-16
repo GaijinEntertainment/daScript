@@ -262,12 +262,13 @@ def public reject_cpu_only_width(var ctx : auto(CT); at : LineInfo; t : TypeDecl
     return false
 }
 
-//! the kernel's args struct of int/uint/float fields - the same
-//! bytes in das and the shader - recorded in `ctx.arg_structs` once;
+//! the kernel's args struct (int/uint/float, 64-bit integers named
+//! by `wide_name`), its bytes das's, into `ctx.arg_structs` once;
 //! its name, or "" after an error
 def public scalar_args_struct(var ctx : auto(CT); st : StructurePtr; at : LineInfo;
                               reserved : table<string>;
-                              annotation_name, target_name, struct_keyword : string) : string {
+                              annotation_name, target_name, struct_keyword : string;
+                              wide_name : block<(t : TypeDecl?) : string>) : string {
     if (st == null) {
         shader_error(ctx, at, "{annotation_name} struct member has no structure type")
         return ""
@@ -278,11 +279,16 @@ def public scalar_args_struct(var ctx : auto(CT); st : StructurePtr; at : LineIn
     var bad = false
     for (f in st.fields) {
         let ft = f._type
-        let tn = ft == null ? "" : shader_type_name(ft)
-        if (empty(tn) || !(tn == "int" || tn == "uint" || tn == "float")) {
+        let wide = ft != null && (ft.baseType == Type.tInt64 || ft.baseType == Type.tUInt64)
+        var tn = ""
+        if (ft != null) {
+            tn = wide ? invoke(wide_name, ft) : shader_type_name(ft)
+        }
+        if (empty(tn) || !(wide || tn == "int" || tn == "uint" || tn == "float")) {
             shader_error(ctx, at, "{annotation_name} struct `{st.name}` field `{f.name}` is " +
-                "{ft == null ? "?" : describe(ft)} - only int/uint/float fields lower (a " +
-                "4-byte-scalar struct is the same bytes in das and {target_name})")
+                "{ft == null ? "?" : describe(ft)} - only int/uint/float fields " +
+                "and 64-bit integers lower " +
+                "(each the same bytes in das and {target_name})")
             bad = true
             continue
         }
