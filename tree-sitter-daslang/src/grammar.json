@@ -470,7 +470,7 @@
             "members": [
               {
                 "type": "SYMBOL",
-                "name": "identifier"
+                "name": "_module_path_piece"
               },
               {
                 "type": "REPEAT",
@@ -492,7 +492,7 @@
                     },
                     {
                       "type": "SYMBOL",
-                      "name": "identifier"
+                      "name": "_module_path_piece"
                     }
                   ]
                 }
@@ -501,6 +501,596 @@
           }
         ]
       }
+    },
+    "_module_path_piece": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "SYMBOL",
+          "name": "identifier"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "require_name_piece"
+        }
+      ]
+    },
+    "require_name_piece": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "bool"
+        },
+        {
+          "type": "STRING",
+          "value": "string"
+        },
+        {
+          "type": "STRING",
+          "value": "int"
+        },
+        {
+          "type": "STRING",
+          "value": "int8"
+        },
+        {
+          "type": "STRING",
+          "value": "int16"
+        },
+        {
+          "type": "STRING",
+          "value": "int64"
+        },
+        {
+          "type": "STRING",
+          "value": "int2"
+        },
+        {
+          "type": "STRING",
+          "value": "int3"
+        },
+        {
+          "type": "STRING",
+          "value": "int4"
+        },
+        {
+          "type": "STRING",
+          "value": "uint"
+        },
+        {
+          "type": "STRING",
+          "value": "uint8"
+        },
+        {
+          "type": "STRING",
+          "value": "uint16"
+        },
+        {
+          "type": "STRING",
+          "value": "uint64"
+        },
+        {
+          "type": "STRING",
+          "value": "uint2"
+        },
+        {
+          "type": "STRING",
+          "value": "uint3"
+        },
+        {
+          "type": "STRING",
+          "value": "uint4"
+        },
+        {
+          "type": "STRING",
+          "value": "float"
+        },
+        {
+          "type": "STRING",
+          "value": "float2"
+        },
+        {
+          "type": "STRING",
+          "value": "float3"
+        },
+        {
+          "type": "STRING",
+          "value": "float4"
+        },
+        {
+          "type": "STRING",
+          "value": "float16"
+        },
+        {
+          "type": "STRING",
+          "value": "half2"
+        },
+        {
+          "type": "STRING",
+          "value": "half3"
+        },
+        {
+          "type": "STRING",
+          "value": "half4"
+        },
+        {
+          "type": "STRING",
+          "value": "half8"
+        },
+        {
+          "type": "STRING",
+          "value": "short2"
+        },
+        {
+          "type": "STRING",
+          "value": "short3"
+        },
+        {
+          "type": "STRING",
+          "value": "short4"
+        },
+        {
+          "type": "STRING",
+          "value": "short8"
+        },
+        {
+          "type": "STRING",
+          "value": "ushort2"
+        },
+        {
+          "type": "STRING",
+          "value": "ushort3"
+        },
+        {
+          "type": "STRING",
+          "value": "ushort4"
+        },
+        {
+          "type": "STRING",
+          "value": "ushort8"
+        },
+        {
+          "type": "STRING",
+          "value": "byte2"
+        },
+        {
+          "type": "STRING",
+          "value": "byte3"
+        },
+        {
+          "type": "STRING",
+          "value": "byte4"
+        },
+        {
+          "type": "STRING",
+          "value": "byte8"
+        },
+        {
+          "type": "STRING",
+          "value": "byte16"
+        },
+        {
+          "type": "STRING",
+          "value": "ubyte2"
+        },
+        {
+          "type": "STRING",
+          "value": "ubyte3"
+        },
+        {
+          "type": "STRING",
+          "value": "ubyte4"
+        },
+        {
+          "type": "STRING",
+          "value": "ubyte8"
+        },
+        {
+          "type": "STRING",
+          "value": "ubyte16"
+        },
+        {
+          "type": "STRING",
+          "value": "vfloat8"
+        },
+        {
+          "type": "STRING",
+          "value": "vfloat16"
+        },
+        {
+          "type": "STRING",
+          "value": "vint8"
+        },
+        {
+          "type": "STRING",
+          "value": "vint16"
+        },
+        {
+          "type": "STRING",
+          "value": "vuint8"
+        },
+        {
+          "type": "STRING",
+          "value": "vuint16"
+        },
+        {
+          "type": "STRING",
+          "value": "byte32"
+        },
+        {
+          "type": "STRING",
+          "value": "byte64"
+        },
+        {
+          "type": "STRING",
+          "value": "ubyte32"
+        },
+        {
+          "type": "STRING",
+          "value": "ubyte64"
+        },
+        {
+          "type": "STRING",
+          "value": "short16"
+        },
+        {
+          "type": "STRING",
+          "value": "short32"
+        },
+        {
+          "type": "STRING",
+          "value": "ushort16"
+        },
+        {
+          "type": "STRING",
+          "value": "ushort32"
+        },
+        {
+          "type": "STRING",
+          "value": "half16"
+        },
+        {
+          "type": "STRING",
+          "value": "half32"
+        },
+        {
+          "type": "STRING",
+          "value": "void"
+        },
+        {
+          "type": "STRING",
+          "value": "range"
+        },
+        {
+          "type": "STRING",
+          "value": "urange"
+        },
+        {
+          "type": "STRING",
+          "value": "range64"
+        },
+        {
+          "type": "STRING",
+          "value": "urange64"
+        },
+        {
+          "type": "STRING",
+          "value": "double"
+        },
+        {
+          "type": "STRING",
+          "value": "bitfield"
+        },
+        {
+          "type": "STRING",
+          "value": "module"
+        },
+        {
+          "type": "STRING",
+          "value": "public"
+        },
+        {
+          "type": "STRING",
+          "value": "private"
+        },
+        {
+          "type": "STRING",
+          "value": "shared"
+        },
+        {
+          "type": "STRING",
+          "value": "inscope"
+        },
+        {
+          "type": "STRING",
+          "value": "options"
+        },
+        {
+          "type": "STRING",
+          "value": "require"
+        },
+        {
+          "type": "STRING",
+          "value": "as"
+        },
+        {
+          "type": "STRING",
+          "value": "is"
+        },
+        {
+          "type": "STRING",
+          "value": "expect"
+        },
+        {
+          "type": "STRING",
+          "value": "type"
+        },
+        {
+          "type": "STRING",
+          "value": "in"
+        },
+        {
+          "type": "STRING",
+          "value": "default"
+        },
+        {
+          "type": "STRING",
+          "value": "true"
+        },
+        {
+          "type": "STRING",
+          "value": "false"
+        },
+        {
+          "type": "STRING",
+          "value": "let"
+        },
+        {
+          "type": "STRING",
+          "value": "var"
+        },
+        {
+          "type": "STRING",
+          "value": "def"
+        },
+        {
+          "type": "STRING",
+          "value": "template"
+        },
+        {
+          "type": "STRING",
+          "value": "operator"
+        },
+        {
+          "type": "STRING",
+          "value": "auto"
+        },
+        {
+          "type": "STRING",
+          "value": "typedecl"
+        },
+        {
+          "type": "STRING",
+          "value": "smart_ptr"
+        },
+        {
+          "type": "STRING",
+          "value": "array"
+        },
+        {
+          "type": "STRING",
+          "value": "fixed_array"
+        },
+        {
+          "type": "STRING",
+          "value": "table"
+        },
+        {
+          "type": "STRING",
+          "value": "iterator"
+        },
+        {
+          "type": "STRING",
+          "value": "block"
+        },
+        {
+          "type": "STRING",
+          "value": "function"
+        },
+        {
+          "type": "STRING",
+          "value": "lambda"
+        },
+        {
+          "type": "STRING",
+          "value": "tuple"
+        },
+        {
+          "type": "STRING",
+          "value": "variant"
+        },
+        {
+          "type": "STRING",
+          "value": "const"
+        },
+        {
+          "type": "STRING",
+          "value": "implicit"
+        },
+        {
+          "type": "STRING",
+          "value": "explicit"
+        },
+        {
+          "type": "STRING",
+          "value": "capture"
+        },
+        {
+          "type": "STRING",
+          "value": "generator"
+        },
+        {
+          "type": "STRING",
+          "value": "struct"
+        },
+        {
+          "type": "STRING",
+          "value": "class"
+        },
+        {
+          "type": "STRING",
+          "value": "enum"
+        },
+        {
+          "type": "STRING",
+          "value": "static"
+        },
+        {
+          "type": "STRING",
+          "value": "override"
+        },
+        {
+          "type": "STRING",
+          "value": "sealed"
+        },
+        {
+          "type": "STRING",
+          "value": "abstract"
+        },
+        {
+          "type": "STRING",
+          "value": "new"
+        },
+        {
+          "type": "STRING",
+          "value": "delete"
+        },
+        {
+          "type": "STRING",
+          "value": "cast"
+        },
+        {
+          "type": "STRING",
+          "value": "upcast"
+        },
+        {
+          "type": "STRING",
+          "value": "reinterpret"
+        },
+        {
+          "type": "STRING",
+          "value": "addr"
+        },
+        {
+          "type": "STRING",
+          "value": "deref"
+        },
+        {
+          "type": "STRING",
+          "value": "typeinfo"
+        },
+        {
+          "type": "STRING",
+          "value": "uninitialized"
+        },
+        {
+          "type": "STRING",
+          "value": "unsafe"
+        },
+        {
+          "type": "STRING",
+          "value": "for"
+        },
+        {
+          "type": "STRING",
+          "value": "while"
+        },
+        {
+          "type": "STRING",
+          "value": "if"
+        },
+        {
+          "type": "STRING",
+          "value": "static_if"
+        },
+        {
+          "type": "STRING",
+          "value": "elif"
+        },
+        {
+          "type": "STRING",
+          "value": "static_elif"
+        },
+        {
+          "type": "STRING",
+          "value": "else"
+        },
+        {
+          "type": "STRING",
+          "value": "with"
+        },
+        {
+          "type": "STRING",
+          "value": "aka"
+        },
+        {
+          "type": "STRING",
+          "value": "assume"
+        },
+        {
+          "type": "STRING",
+          "value": "typedef"
+        },
+        {
+          "type": "STRING",
+          "value": "try"
+        },
+        {
+          "type": "STRING",
+          "value": "recover"
+        },
+        {
+          "type": "STRING",
+          "value": "label"
+        },
+        {
+          "type": "STRING",
+          "value": "goto"
+        },
+        {
+          "type": "STRING",
+          "value": "return"
+        },
+        {
+          "type": "STRING",
+          "value": "yield"
+        },
+        {
+          "type": "STRING",
+          "value": "pass"
+        },
+        {
+          "type": "STRING",
+          "value": "where"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "break_expression"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "continue_expression"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "constant_pointer"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_finally"
+        }
+      ]
     },
     "expect_declaration": {
       "type": "SEQ",

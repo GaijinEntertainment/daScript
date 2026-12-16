@@ -180,6 +180,84 @@ require ?guard real
       (identifier))))
 
 ================================================================================
+Require paths with keyword pieces
+================================================================================
+
+require struct/helper
+require foo/include/helper
+require include.helper
+require a.options.finally
+require ?module real public
+require break/x
+require a.continue.null
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (require_declaration
+    name: (module_path
+      (require_name_piece)
+      (identifier)))
+  (require_declaration
+    name: (module_path
+      (identifier)
+      (identifier)
+      (identifier)))
+  (require_declaration
+    name: (module_path
+      (identifier)
+      (identifier)))
+  (require_declaration
+    name: (module_path
+      (identifier)
+      (require_name_piece)
+      (require_name_piece)))
+  (require_declaration
+    guard: (module_path
+      (require_name_piece))
+    name: (module_path
+      (identifier)))
+  (require_declaration
+    name: (module_path
+      (require_name_piece
+        (break_expression))
+      (identifier)))
+  (require_declaration
+    name: (module_path
+      (identifier)
+      (require_name_piece
+        (continue_expression))
+      (require_name_piece
+        (constant_pointer)))))
+
+================================================================================
+Include as a name before a dot or a slash
+================================================================================
+
+let a = b.include.c
+let d = include/2
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (global_let
+    variables: (variable_declaration
+      name: (identifier)
+      init: (field
+        value: (field
+          value: (variable
+            name: (identifier))
+          name: (identifier))
+        name: (identifier))))
+  (global_let
+    variables: (variable_declaration
+      name: (identifier)
+      init: (binary_operation
+        left: (variable
+          name: (identifier))
+        right: (constant_integer)))))
+
+================================================================================
 Expect declarations
 ================================================================================
 

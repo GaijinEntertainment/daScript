@@ -51,9 +51,16 @@ def public fapprox(x, y : float) : bool => abs(x - y) <= 1e-4 * max(1.0, max(abs
 //! its errors and its log lines. It runs under a thread-locked
 //! context, and none of the file's code runs.
 def public compile_issues(file_path : string) : tuple<ok : bool; issues : string> {
+    var inscope access <- make_file_access("")
+    return compile_issues(file_path, access)
+}
+
+//! `compile_issues` reading its files through `access`, which can
+//! carry sources set with `set_file_source`.
+def public compile_issues(file_path : string;
+                          var access : smart_ptr<FileAccess>) : tuple<ok : bool; issues : string> {
     var compiled = false
     var text = ""
-    var inscope access <- make_file_access("")
     using() $(var mg : ModuleGroup) {
         using() $(var cop : CodeOfPolicies) {
             cop.threadlock_context = true

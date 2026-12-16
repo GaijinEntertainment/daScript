@@ -7172,6 +7172,10 @@
         {
           "type": "identifier",
           "named": true
+        },
+        {
+          "type": "require_name_piece",
+          "named": true
         }
       ]
     }
@@ -9142,6 +9146,29 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "require_name_piece",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "break_expression",
+          "named": true
+        },
+        {
+          "type": "constant_pointer",
+          "named": true
+        },
+        {
+          "type": "continue_expression",
+          "named": true
+        }
+      ]
     }
   },
   {

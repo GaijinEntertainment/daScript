@@ -522,3 +522,8 @@
     "{"
     "}"
   ] @punctuation.special)
+
+(require_name_piece) @module
+
+(require_name_piece
+  _ @module)

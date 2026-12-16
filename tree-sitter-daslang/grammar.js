@@ -57,6 +57,8 @@ const KEYWORDS = [
   'goto', 'return', 'yield', 'break', 'continue', 'pass', 'where',
 ];
 
+const KEYWORD_RULES = {break: 'break_expression', continue: 'continue_expression', null: 'constant_pointer'};
+
 const ASSIGNMENT_OPERATORS = ['&=', '|=', '^=', '&&=', '||=', '^^=', '+=', '-=', '*=', '/=', '%=', '<<=', '<<<='];
 
 /**
@@ -282,8 +284,17 @@ export default grammar({
     // constraint: the compiler continues a path at each `.` or `/` after a name, also the path of a require guard
     module_path: $ => prec.right(seq(
       repeat(choice('%', seq(choice('.', '..', '%'), '/'))),
-      sepBy1($.identifier, choice('.', '/')),
+      sepBy1($._module_path_piece, choice('.', '/')),
     )),
+
+    // constraint: require_name_piece of the compiler parser
+    _module_path_piece: $ => choice($.identifier, $.require_name_piece),
+
+    require_name_piece: $ => choice(
+      ...KEYWORDS.filter(word => !Object.hasOwn(KEYWORD_RULES, word)),
+      ...Object.values(KEYWORD_RULES).map(rule => $[rule]),
+      $._finally,
+    ),
 
     expect_declaration: $ => seq('expect', sepBy1($.expected_error, ',')),
 

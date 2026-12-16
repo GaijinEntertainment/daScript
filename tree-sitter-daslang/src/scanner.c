@@ -939,6 +939,9 @@ static bool is_blank(int32_t c) { return c == ' ' || c == '\t' || c == '\r' || c
 
 // The compiler lexer reads `include`, skips blanks and line breaks, and takes the next run of non-blank characters as
 // the name of the file whose text replaces the directive; at the end of the text, the directive has no file name.
+// constraint: the compiler lexer reads `include` followed by `/` or `.` as a name, a piece of a require path
+static bool continues_path(int32_t c) { return c == '/' || c == '.'; }
+
 static bool accept_include(TSLexer *lexer) {
   // The caller read the word `include`.
   while (is_blank(lexer->lookahead)) {
@@ -979,7 +982,7 @@ static bool scan_word(Scanner *scanner, TSLexer *lexer, const bool *valid_symbol
     char word[16];
     lexer->mark_end(lexer);
     unsigned length = read_word(lexer, word, sizeof word);
-    if (length == 7 && strcmp(word, "include") == 0) {
+    if (length == 7 && strcmp(word, "include") == 0 && !continues_path(lexer->lookahead)) {
       *matched = true;
       return accept_include(lexer);
     }
