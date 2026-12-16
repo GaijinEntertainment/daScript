@@ -289,26 +289,78 @@ def private structEnumNsKey(moduleName : string; name : string) : string => "{mo
 def private structEnumNsKey(pm : Module?; name : string) : string =>
     structEnumNsKey(aotModuleName(pm), name)
 
+//! runtime and std names the emitted C++ spells unqualified
+let private AOT_RUNTIME_NAMES <- {
+    "AnnotationArgumentInfo", "AnnotationInfo", "AotFactory", "AotFunction", "AotLibrary",
+    "aotLibraryEmplace", "aotLibraryEmplaceByName", "AotListBase", "Array", "Bitfield",
+    "Bitfield16", "Bitfield64", "Bitfield8", "Block", "builtin_array_resize", "cast_aot_arg",
+    "char16_t", "char32_t", "char8_t", "CodeOfPolicies", "Context", "DECLARE_MODULE", "EnumInfo",
+    "EnumValueInfo", "float16_t", "Func", "FuncInfo", "FunctionInfo", "functions", "int16_t",
+    "int32_t", "INT64_C", "INT64_MIN", "int64_t", "int8_t", "intptr_t", "invoke", "invoke_cmres",
+    "Lambda", "LineInfo", "LineInfoArg", "make_shared", "memcpy", "memset", "Module", "NameLookup",
+    "NULL", "nullptr_t", "pair", "recursive_mutex", "registerAotFunctions", "resolveAnnotation",
+    "resolveTypeInfoAnnotations", "safe_as", "safe_at", "safe_index", "Sequence", "shared_ptr",
+    "SimFunction", "SimNode", "SimNode_AotInterop", "SimPolicy", "size_t", "smart_ptr_raw",
+    "Standalone", "StandaloneModule", "StandaloneModuleScope", "std", "StructInfo", "Table",
+    "TArray", "TDim", "threadlock_context", "TTable", "TTuple", "Tuple", "TVariant", "Type",
+    "TypeInfo", "TypeSize", "uint16_t", "uint32_t", "UINT64_C", "uint64_t", "uint8_t", "uintptr_t",
+    "unique_ptr", "Variant", "VarInfo", "vec4f", "vec4i", "vector"
+}
+
+//! unqualified C++ spelling minus template args; "" if qualified
+def private cppLookupName(cpp : string) : string {
+    let lt = find(cpp, "<")
+    let base = lt < 0 ? cpp : slice(cpp, 0, lt)
+    return find(base, "::") < 0 ? base : ""
+}
+
+//! the C++ names of bound functions, handled types and enums
+def private boundCppNames(program : ProgramPtr) : table<string> {
+    var names : table<string>
+    program.get_ptr() |> for_each_module_no_order($(pm) {
+        return if (!isCppModule(pm))
+        pm |> for_each_function("") $(fn) {
+            if (fn.flags.builtIn) {
+                names |> insert(cppLookupName(string((fn as BuiltInFunction).cppName)))
+            }
+        }
+        module_for_each_annotation(pm) $(ann) {
+            names |> insert(cppLookupName(string(ann.cppName)))
+        }
+        pm |> for_each_enumeration($(penum) {
+            names |> insert(cppLookupName(string(penum.cppName)))
+        })
+    })
+    names |> erase("")
+    return <- names
+}
+
+def private isRuntimeName(name : string; boundNames : table<string>) : bool {
+    return (AOT_RUNTIME_NAMES |> key_exists(name) || boundNames |> key_exists(name)
+        || starts_with(name, "das_") || starts_with(name, "DAS_") || starts_with(name, "v_"))
+}
+
 def buildStructEnumCollisions(program : ProgramPtr) {
     g_struct_enum_collide |> clear();
+    var boundNames <- boundCppNames(program)
     program.get_ptr() |> for_each_module_no_order($(pm) {
         var enumNames : table<string>;
         let ns = aotModuleName(pm)
         pm |> for_each_enumeration($(penum) {
             enumNames |> insert(string(penum.name));
-            if (penum.name == ns) {
-                g_struct_enum_collide |> insert(structEnumNsKey(ns, ns));
+            if (penum.name == ns || isRuntimeName(string(penum.name), boundNames)) {
+                g_struct_enum_collide |> insert(structEnumNsKey(pm, string(penum.name)));
             }
         });
-        if (!empty(enumNames)) {
-            pm |> for_each_structure($(ps) {
-                if (enumNames |> key_exists(string(ps.name))) {
-                    g_struct_enum_collide |> insert(structEnumNsKey(pm, string(ps.name)));
-                }
-            });
-        }
+        pm |> for_each_structure($(ps) {
+            let name = string(ps.name)
+            if (enumNames |> key_exists(name) || isRuntimeName(name, boundNames)) {
+                g_struct_enum_collide |> insert(structEnumNsKey(pm, name));
+            }
+        });
         delete enumNames;
     });
+    delete boundNames;
 }
 
 def aotStructName(st : Structure?) {

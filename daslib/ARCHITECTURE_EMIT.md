@@ -69,11 +69,12 @@ Companion to `ARCHITECTURE.md` in this folder.
   and the JIT's `emit_arm_exit` (`modules/dasLLVM/daslib/llvm_jit.das`, whose arm visitor
   starts with an empty loop stack) read the same level. The pair moves together; a mismatch
   shows only under a JIT or full `test_aot` run of `tests/language/control_flow.das`.
-- **C++ identifier mangling**: `aotSuffixNameEx` prepends `_S`/`_E`/`_V`/`_f_` when a das
-  name is a C++ keyword, holds a non-alnum char, or is `DELETE` (winnt.h). Structs and
-  enums share ONE C++ namespace while daslang keeps separate tables, so `struct X` +
-  `enum X` in one module is legal das and a C++ redefinition - `buildStructEnumCollisions`
-  finds the pairs per module and forces both suffixes.
+- **C++ identifier mangling**: `aotSuffixNameEx` prepends `_S`/`_E`/`_V`/`_f_` to a C++ keyword,
+  a name with a non-alnum char, or `DELETE` (winnt.h). `buildStructEnumCollisions` forces the
+  suffix on a struct and an enum of one name (one C++ namespace, two das tables) and on a name the
+  C++ spells unqualified: a bound function's, handled type's or enum's C++ name, `das_`/`DAS_`/`v_`,
+  and `AOT_RUNTIME_NAMES` - a pair with the `CppAot` emit strings and the headers they spell
+  (`include/daScript/simulate/aot*.h`, the std ones); a new unqualified name there joins the list.
 - **A struct's C++ name is built at two sites in `aot_cpp.das`**: `aotStructName`, and the inline
   `aotSuffixNameEx(info.name, "_S", ...)` in `describeCppStructInfoFields`, whose namespace comes
   from `aotModuleNameFromString`. The pair moves together; one site changed alone writes

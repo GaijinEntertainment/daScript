@@ -68,6 +68,13 @@ enum Mode {
 [export]
 def make_pair(x, y : int) : Pair => Pair(a = x, b = y)
 
+struct pair {
+    first : int
+}
+
+[export]
+def runtime_named_pair : int => pair(first = 6).first
+
 [export]
 def pair_sum(p : Pair) : int => p.a + p.b
 

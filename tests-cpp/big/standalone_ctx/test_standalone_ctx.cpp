@@ -28,6 +28,7 @@ int main( int, char * [] ) {
     expect("make_pair(3,4).a", madePair.a, 3);
     expect("make_pair(3,4).b", madePair.b, 4);
     expect("pair_sum(make_pair(3,4))", ctx.pair_sum(madePair), 7);
+    expect("runtime_named_pair() - a struct named pair", ctx.runtime_named_pair(), 6);
     ctx_standalone_init_fixture::Pair embedderPair;
     embedderPair.a = 20;
     embedderPair.b = 22;
