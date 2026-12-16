@@ -1,5 +1,6 @@
 options gen2
 require dastest/testing_boost public
+require daslib/fio
 
 // Coverage: AOT codegen for daslang names that collide with C++ keywords.
 // Includes function names (the 2026-05-14 baseline) plus the broader sites
@@ -181,5 +182,44 @@ def test_lambda_arg(t : T?) {
         var f <- @(char : int) => char * 3
         t |> equal(invoke(f, 4), 12)
         unsafe { delete f; }
+    }
+}
+
+struct pair {
+    first : int
+}
+
+struct Type {
+    kind : int
+}
+
+struct FILE {
+    handle : int
+}
+
+enum vector {
+    one
+    two
+}
+
+[test(description = "A struct or enum named like a runtime or std C++ name compiles and runs in AOT")]
+def test_runtime_named_types(t : T?) {
+    t |> run("struct pair") @(t : T?) {
+        var items : array<pair>
+        items |> push(pair(first = 40))
+        t |> equal(items[0].first + 2, 42)
+    }
+    t |> run("struct Type") @(t : T?) {
+        t |> equal(Type(kind = 7).kind, 7)
+    }
+    t |> run("struct FILE beside a file handle") @(t : T?) {
+        var opened = false
+        fopen("{get_das_root()}/README.md", "rb") $(f) {
+            opened = f != null && !empty(fread(f))
+        }
+        t |> success(opened)
+    }
+    t |> run("enum vector") @(t : T?) {
+        t |> equal(int(vector.two), 1)
     }
 }

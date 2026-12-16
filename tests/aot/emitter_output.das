@@ -99,3 +99,23 @@ def test_kept_unused_symbols_emit(t : T?) {
     t |> success(length(wraps) >= keptFunctions,
         "at least {keptFunctions} wrappers, got {length(wraps)}")
 }
+
+[test(description = "A program struct or enum named like a runtime, std or bound C++ name gets the _S or _E prefix in AOT C++; any other name stays as written", timeout = 1200)]
+def test_runtime_names_are_prefixed(t : T?) {
+    var cpp = ""
+    using() $(var cop : CodeOfPolicies) {
+        cpp = aot("{get_das_root()}/tests/aot/_runtime_names_fixture.das", false, false, cop)
+    }
+    t |> success(!empty(cpp), "emitter produced output")
+    t |> success(find(cpp, "struct _Spair") >= 0, "a std name is prefixed")
+    t |> success(find(cpp, "struct _Sbuiltin_print") >= 0,
+        "a bound function's C++ name is prefixed")
+    t |> success(find(cpp, "struct _Sbuiltin_sort") >= 0, "a bound template's name is prefixed")
+    t |> success(find(cpp, "struct _SFILE") >= 0, "a handled type's C++ name is prefixed")
+    t |> success(find(cpp, "struct _Sdas_local") >= 0, "a das_ name is prefixed")
+    t |> success(find(cpp, "struct _SDAS_LOCAL") >= 0, "a DAS_ name is prefixed")
+    t |> success(find(cpp, "struct _Sv_local") >= 0, "a v_ name is prefixed")
+    t |> success(find(cpp, "_EContext") >= 0, "an enum named like a runtime type is prefixed")
+    t |> success(find(cpp, "struct Point") >= 0,
+        "a name the runtime does not spell stays as written")
+}
