@@ -276,15 +276,17 @@ class WorkflowShapes(unittest.TestCase):
         start = text.index("\n  build_windows_release_llvm_nightly:\n")
         return text[start:text.index("\n  ####", text.index("    steps:\n", start))]
 
-    def test_the_nightly_takes_the_windows_slot_for_one_llvm_job_and_never_for_a_pull_request(self):
+    def test_the_nightly_takes_the_windows_slot_for_both_llvm_jobs_and_never_for_a_fork(self):
         job = self.nightly_llvm_job()
         self.assertIn("    runs-on: ${{ matrix.self_hosted_label && fromJSON(format('[\"self-hosted\",\"{0}\"]',"
                       " matrix.self_hosted_label)) || 'windows-latest' }}\n", job)
         rows = re.search(r"include: >-\n +\$\{\{ fromJSON\(\((.*)\)\n +&& '(.*)'\n +\|\| '(.*)'\) \}\}\n", job)
-        self.assertEqual(rows.group(1), "github.event_name != 'pull_request' && vars.DASCI_RUNNERS == 'on'")
+        self.assertEqual(rows.group(1), "vars.DASCI_RUNNERS == 'on' && (github.event_name != 'pull_request'"
+                         " || github.event.pull_request.head.repo.full_name == github.repository)")
         off = {"exceptions": "OFF", "slot": ""}
         on = {"exceptions": "ON", "slot": "-eh"}
-        self.assertEqual(json.loads(rows.group(2)), [off, dict(on, self_hosted_label="dasci-win"), dict(on, seed="ON")])
+        box = {"self_hosted_label": "dasci-win"}
+        self.assertEqual(json.loads(rows.group(2)), [dict(off, **box), dict(on, **box)])
         self.assertEqual(json.loads(rows.group(3)), [off, on])
 
     def test_the_nightly_seeds_the_linux_slot_exactly_when_its_linux_job_is_off_github(self):
