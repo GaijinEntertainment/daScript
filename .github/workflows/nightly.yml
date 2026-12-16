@@ -266,10 +266,10 @@ jobs:
     - uses: mozilla-actions/sccache-action@v0.0.10
 
     - name: "Configure sccache"
-      # 2000M: one full windows build is ~1G of objects; unbounded, the slot grows to sccache's 10G
+      # 1500M: one full windows build is ~1G of objects; unbounded, the slot grows to sccache's 10G
       run: |
         echo "SCCACHE_DIR=${{ runner.temp }}/sccache" >> $GITHUB_ENV
-        echo "SCCACHE_CACHE_SIZE=2000M" >> $GITHUB_ENV
+        echo "SCCACHE_CACHE_SIZE=1500M" >> $GITHUB_ENV
 
     # Its own slot, same shape as the matrix cells: this job is the only writer of the key.
     - name: "Restore sccache objects"
@@ -413,7 +413,8 @@ jobs:
     - uses: mozilla-actions/sccache-action@v0.0.10
 
     - name: "Configure sccache"
-      # 2000M: one full windows build is ~1G of objects; unbounded, the slot grows to sccache's 10G
+      # 2000M: an LTO build's objects are larger than the ~1G of a plain windows build; unbounded,
+      # the slot grows to sccache's 10G
       run: |
         echo "SCCACHE_DIR=${{ runner.temp }}/sccache" >> $GITHUB_ENV
         echo "SCCACHE_CACHE_SIZE=2000M" >> $GITHUB_ENV
@@ -570,7 +571,7 @@ jobs:
       run: |
         echo "SCCACHE_DIR=${{ runner.temp }}/sccache" >> $GITHUB_ENV
         echo "SCCACHE_GHA_ENABLED=false" >> $GITHUB_ENV
-        echo "SCCACHE_CACHE_SIZE=2000M" >> $GITHUB_ENV
+        echo "SCCACHE_CACHE_SIZE=1500M" >> $GITHUB_ENV
     - name: "Restore sccache objects"
       uses: actions/cache/restore@v4
       with:
@@ -716,7 +717,7 @@ jobs:
       run: |
         echo "SCCACHE_DIR=${{ runner.temp }}/sccache" >> $GITHUB_ENV
         echo "SCCACHE_GHA_ENABLED=false" >> $GITHUB_ENV
-        echo "SCCACHE_CACHE_SIZE=2000M" >> $GITHUB_ENV
+        echo "SCCACHE_CACHE_SIZE=1500M" >> $GITHUB_ENV
     - name: "Restore sccache objects"
       uses: actions/cache/restore@v4
       with:

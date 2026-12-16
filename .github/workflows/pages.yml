@@ -139,7 +139,7 @@ jobs:
       with:
         mode: restore
         key: sccache-pages-linux-Release
-        sccache-size: 3000M
+        sccache-size: 1500M
         ccache-size: 1500M
 
     # Host daslang — one games-capable build (dasLLVM for cross-compile + dasGlfw

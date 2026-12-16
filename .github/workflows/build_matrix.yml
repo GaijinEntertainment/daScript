@@ -193,7 +193,7 @@ jobs:
         if [ '${{ matrix.target }}-${{ matrix.cmake_preset }}' = windows-Debug ]; then
           echo "SCCACHE_CACHE_SIZE=3000M" >> $GITHUB_ENV
         else
-          echo "SCCACHE_CACHE_SIZE=2000M" >> $GITHUB_ENV
+          echo "SCCACHE_CACHE_SIZE=1500M" >> $GITHUB_ENV
         fi
         # DASCI_CACHE is the self-hosted runner's own disk; the repository's cache quota does not bound it.
         if [ -n "${DASCI_CACHE:-}" ]; then

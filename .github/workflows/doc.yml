@@ -79,7 +79,7 @@ jobs:
       with:
         mode: restore
         key: sccache-doc-linux-Release
-        sccache-size: 2000M
+        sccache-size: 1500M
 
     - name: "Build: Daslang (for das2rst + imgui2rst + vulkan2rst)"
       run: |

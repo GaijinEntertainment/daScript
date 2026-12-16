@@ -72,7 +72,7 @@ jobs:
         with:
           mode: restore
           key: sccache-fatman-linux-Release
-          sccache-size: 2000M
+          sccache-size: 1500M
 
       - name: "Configure (externals absorbed by the modules glob)"
         run: |
