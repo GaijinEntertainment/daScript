@@ -211,6 +211,7 @@
 
 ### Build / CI
 
+- **The threaded wasm64 `daslang.js` links** (#4847) - the build wraps `emscripten_futex_wait` on every link, and the `daslang` stub now carries the wrapper (`src/hal/wasm_thread_malloc.cpp`), so the dasLLAMA node host builds in the site configuration.
 - **The bundle smoke compiles `simulate.h` against the installed `include/` alone** (#4456) - one `-fsyntax-only` translation unit catches a header the install rules forget when only `daScript/` paths appear in includes; a Windows bundle or a box without a C++ compiler skips the row
 - **The SDK ships dasImgui's C++ headers** (#4622) - the module's binding headers, its generated `.inc` files and the Dear ImGui headers install beside `dasModuleImgui.lib`, so `daspkg install dasImguiImplot` and `dasImguiNodeEditor` build against an installed SDK; before, the import library shipped without the headers those packages include
 - **The daspkg-index sweep compiles what each package registers** (#4622) - after an install, `utils/daspkg/index_compile.das` compiles every module the package's `.das_module` registers, so a package whose C++ half builds and whose daslang half does not is a red row; the install alone had let two such packages pass since 0.6.5
