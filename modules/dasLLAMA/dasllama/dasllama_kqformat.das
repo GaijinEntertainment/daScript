@@ -112,6 +112,16 @@ struct KqTag_iq1m {}
 struct KqTag_tq2 {}
 struct KqTag_tq1 {}
 
+[call_macro(name = "standalone_context_build")]
+class StandaloneContextBuild : AstCallMacro {
+    //! ``standalone_context_build()``: the `standalone_context` policy as a constant - true while the program compiles
+    //! into a standalone context (`-ctx`), so a ``static_if`` on it drops what that build must not emit
+    def override visit(prog : ProgramPtr; mod : Module?; var expr : ExprCallMacro?) : ExpressionPtr {
+        macro_verify(empty(expr.arguments), prog, expr.at, "standalone_context_build takes no arguments")
+        return qmacro($v(prog.policies.standalone_context))
+    }
+}
+
 [call_macro(name = "kq_fmt_stamp")]
 class KqFmtStamp : AstCallMacro {
     //! ``kq_fmt_stamp(fmt) <| $(F) { ... }`` stamps the block once per ``KqFmt`` member behind a ladder on

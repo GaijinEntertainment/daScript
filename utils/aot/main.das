@@ -207,6 +207,7 @@ def main() {
             panic("-bindings names one output, so it takes exactly one -ctx input")
         }
         let shards = to_int(find_argument_or(args, "-ctx_shards", "0"))
+        cop.standalone_context = true
         for ((ctx_in, ctx_out) in ctx_files) {
             ast_gc_guard() {
                 let is_ok = standalone_aot(ctx_in, ctx_out, bindings, bindings_library,
