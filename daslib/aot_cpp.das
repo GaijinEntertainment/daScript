@@ -811,6 +811,12 @@ class public AotDebugInfoHelper {
             helper |> debug_helper_iter_types($(_name, ti){
                 write(writer, "extern TypeInfo {typeInfoName(ti)};\n");
             })
+            helper |> debug_helper_iter_funcs($(_name, ti){
+                write(writer, "extern FuncInfo {funcInfoName(ti)};\n");
+            })
+            helper |> debug_helper_iter_enums($(_name, ti){
+                write(writer, "extern EnumInfo {enumInfoName(ti)};\n");
+            })
             write(writer, "\n");
             writeHandledAnnotations(unsafe(addr(writer)));
             helper |> debug_helper_iter_enums($(_name, ti){
@@ -1371,6 +1377,7 @@ class public CppAot : AstVisitor {
         cachedTi.clear();
     }
     ss : StringBuilderWriter ?;
+    inlineFunctions : bool = true   //! false when other translation units call the bodies
     declarations : string
     type_info : array<string>;
     aot_prefixes : array<string>;
@@ -1564,7 +1571,7 @@ class public CppAot : AstVisitor {
         if (fastMath) {
             write(*ss, "\nDAS_FAST_MATH_PUSH");
         }
-        write(*ss, "\ninline ");
+        write(*ss, inlineFunctions ? "\ninline " : "\n");
         describeLocalCppType(ss, fn.result, cross_platform, CpptSubstitureRef.no, CpptSkipConst.yes);
         write(*ss, " {aotFuncName(program, fn)} ( Context * __context__");
     }
@@ -4457,7 +4464,9 @@ def public collectProgramUsedFunctions(program : ProgramPtr; all_modules : bool;
     return collectUsedFunctions(program, modules, program.totalFunctions, program.getThisModule, all_modules, is_all)
 }
 
-def registerAotCpp(var logs : StringBuilderWriter?; program : ProgramPtr; var context : Context; cross_platform; headers, all_modules : bool = false) {
+def registerAotCpp(var logs : StringBuilderWriter?; program : ProgramPtr; var context : Context;
+                   cross_platform; headers, all_modules : bool = false;
+                   hash_comments : bool = true) {
     let fnn = collectProgramUsedFunctions(program, all_modules, false);
     var visitor = new ArgsConverter(logs, cross_platform, program);
     make_visitor(*visitor) $(adapter_marker) {
@@ -4490,7 +4499,9 @@ def registerAotCpp(var logs : StringBuilderWriter?; program : ProgramPtr; var co
         for (fn in fnn) {
             let is_cmres = returnsByAddress(fn) ? "true" : "false";
             let fn_name = aotFuncName(program, fn);
-            write(*logs, "    // {get_aot_hash_comment(program, fn)}\n");
+            if (hash_comments) {
+                write(*logs, "    // {get_aot_hash_comment(program, fn)}\n");
+            }
             let aot_hash = get_function_aot_hash(program, fn)
             let wrap = "&__wrap_{fn_name}"
             let mnh = hash(get_mangled_name(fn))
@@ -4522,9 +4533,11 @@ def registerAotCpp(var logs : StringBuilderWriter?; program : ProgramPtr; var co
     }
 }
 
-def public dumpRegisterAot(var tw : StringBuilderWriter?; program : ProgramPtr; var context : Context; allModules : bool; cross_platform : bool) {
+def public dumpRegisterAot(var tw : StringBuilderWriter?; program : ProgramPtr;
+                           var context : Context; allModules : bool; cross_platform : bool;
+                           hash_comments : bool = true) {
     //! Writes the AOT registration code and function list to the string builder.
-    registerAotCpp(tw, program, context, cross_platform, false, allModules);
+    registerAotCpp(tw, program, context, cross_platform, false, allModules, hash_comments);
     write(*tw, "\n");
     write(*tw, "static AotListBase impl(registerAotFunctions);\n");
 }

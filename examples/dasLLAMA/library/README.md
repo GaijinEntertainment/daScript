@@ -20,13 +20,13 @@ main.das           a daslang host    (the -lib backend, through generated bindin
 
 | | `daslang -lib` | `daslang ... -ctx` |
 |---|---|---|
-| what it emits | a native shared library, or a static archive, with a C ABI | a C++ header + one translation unit |
+| what it emits | a native shared library, or a static archive, with a C ABI | a C++ header + the context's translation unit + its function bodies in 16 more |
 | who compiles the engine | the daslang JIT (LLVM) | your C++ compiler |
 | in the artifact | no compiler, no interpreter | no compiler, no interpreter, no JIT |
 | C host | yes | yes |
 | C++ host | proxies over C | yes - the context's own class, in native C++ types |
 | daslang host | yes, through the generated bindings | needs a shared build of the generated TU |
-| build cost here | ~2 min of codegen | ~10 min and ~6 GB to compile a ~110 MB TU |
+| build cost here | ~2 min of codegen | ~2 min to emit and compile 17 units, in parallel |
 
 The C surface is identical either way, because one describer writes both headers. The C++
 surface is not: a jitted library has no C++ source to put underneath, so its C++ half is inline

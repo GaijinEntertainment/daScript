@@ -1,7 +1,7 @@
 ###########################################################
 # dasLLAMA as a library, through both standalone backends. Opt-in (EXCLUDE_FROM_ALL): each one
-# compiles the whole engine - the -lib codegen about two minutes, the -ctx translation unit
-# ~50 MB, ten minutes and ~6 GB to compile. README.md lists the targets and how to run them.
+# compiles the whole engine - the -lib codegen about two minutes, the -ctx units about two
+# minutes in parallel. README.md lists the targets and how to run them.
 ###########################################################
 
 if(NOT DAS_LLAMA_INCLUDED)
@@ -20,22 +20,29 @@ file(GLOB DASLLAMA_LIB_ENGINE CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/modules/d
 set(DASLLAMA_LIB_DEPS daslang "${DASLLAMA_LIB_SRC}" ${DASLLAMA_LIB_ENGINE}
     "${PROJECT_SOURCE_DIR}/daslib/c_api_header.das")
 
-### -ctx: a standalone context - one header plus one translation unit
+### -ctx: a standalone context - one header, the context's translation unit, and the function
+### bodies split over DASLLAMA_CTX_SHARDS more, which compile in parallel
+set(DASLLAMA_CTX_SHARDS 16)
+set(DASLLAMA_CTX_SOURCES "${DASLLAMA_CTX_GEN}/dasllama_lib.das.cpp")
+math(EXPR _last "${DASLLAMA_CTX_SHARDS} - 1")
+foreach(_k RANGE ${_last})
+    list(APPEND DASLLAMA_CTX_SOURCES "${DASLLAMA_CTX_GEN}/dasllama_lib.das.${_k}.cpp")
+endforeach()
 add_custom_command(
-    OUTPUT "${DASLLAMA_CTX_GEN}/dasllama_lib.das.cpp" "${DASLLAMA_CTX_GEN}/dasllama_lib.das.h"
+    OUTPUT ${DASLLAMA_CTX_SOURCES} "${DASLLAMA_CTX_GEN}/dasllama_lib.das.h"
     # both emissions drop dasVulkan; this one drops dasLLVM and dasCUDA too, which have no
     # AOT form - ARCHITECTURE.md#library-two-backends
     COMMAND $<TARGET_FILE:daslang> --disable-module dasLLVM --disable-module dasVulkan
         --disable-module dasCUDA
         "${PROJECT_SOURCE_DIR}/utils/aot/main.das" -- -ctx "${DASLLAMA_LIB_SRC}" "${DASLLAMA_CTX_GEN}/"
-        -policy force_inscope_pod
+        -ctx_shards ${DASLLAMA_CTX_SHARDS} -policy force_inscope_pod
     DEPENDS ${DASLLAMA_LIB_DEPS} "${PROJECT_SOURCE_DIR}/utils/aot/main.das"
         "${PROJECT_SOURCE_DIR}/daslib/aot_standalone.das" "${PROJECT_SOURCE_DIR}/daslib/aot_cpp.das"
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
     COMMENT "dasLLAMA standalone context (C++): dasllama_lib.das"
     VERBATIM)
 
-add_library(dasllama_lib_ctx OBJECT EXCLUDE_FROM_ALL "${DASLLAMA_CTX_GEN}/dasllama_lib.das.cpp")
+add_library(dasllama_lib_ctx OBJECT EXCLUDE_FROM_ALL ${DASLLAMA_CTX_SOURCES})
 target_link_libraries(dasllama_lib_ctx PRIVATE libDaScript ${SRC_LIBRARIES} libDasModuleAudio)
 SETUP_CPP11(dasllama_lib_ctx)
 set_target_properties(dasllama_lib_ctx PROPERTIES FOLDER "examples/dasLLAMA")
