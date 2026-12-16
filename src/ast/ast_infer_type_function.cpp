@@ -174,8 +174,8 @@ namespace das {
     bool InferTypes::isCloseEnoughName(const string &s, const string &t) const {
         if (s == t)
             return true;
-        auto ls = s.size();
-        auto lt = t.size();
+        const auto ls = int64_t(s.size());
+        const auto lt = int64_t(t.size());
         if (ls - lt > 3 || lt - ls > 3)
             return false; // too much difference in length, no way its typo
         if (isOperator(s) || isOperator(t))
