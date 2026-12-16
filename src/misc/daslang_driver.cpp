@@ -1329,6 +1329,9 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
             } else if ( !scriptArgs && (cmd=="h" || cmd=="-help") ) {
                 print_help();
                 return 0;
+            } else if ( !scriptArgs && (cmd=="version" || cmd=="-version") ) {
+                tout << DAS_VERSION_MAJOR << "." << DAS_VERSION_MINOR << "." << DAS_VERSION_PATCH << "\n";
+                return 0;
             } else if ( !scriptArgs) {
                 printf("unknown command line option %s\n", cmd.c_str());
                 print_help();
