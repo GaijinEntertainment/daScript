@@ -396,15 +396,14 @@ Operators like ``+`` and ``*`` are deliberately excluded: ``x + x`` is the
 common way to double a value and ``x * x`` is squaring, both of which are
 intentional.
 
-**NaN idiom.** ``x != x`` on ``float`` or ``double`` is the canonical IEEE 754
-NaN check — daslang has no dedicated ``is_nan`` helper for scalar floats.
-Suppress LINT007 on the one line that needs it:
+**NaN idiom.** ``is_nan(x)`` (``require math``) checks a ``float`` or ``double`` for NaN. Code that
+spells the IEEE 754 check ``x != x`` instead suppresses LINT007 on that line:
 
 .. das-doc: alt
 .. code-block:: das
 
-    def is_nan(x : float) : bool {
-        return x != x // nolint:LINT007 — canonical IEEE 754 NaN check
+    def is_nan_by_compare(x : float) : bool {
+        return x != x // nolint:LINT007 — IEEE 754 NaN check
     }
 
 **Note on constant folding.** The paranoid lint runs after optimization.

@@ -70,7 +70,7 @@ Containers own their elements' lifetime: resize and fresh table slots get ``defa
 Enables strict property checks.
 Disables all optimizations.
 Keeps the ``unsafe { }`` scope in the AST after inference, which ``foldUnsafe`` otherwise replaces with its body. A tool that walks a compiled program - the standalone linter, the MCP lint subtool - needs the scope to still be there.
-Allows float optimizations with major bit differences (x*0, x-x, reciprocal division, NaN-compare flips, reassociation); also stamps JIT fast-math flags. Doubles stay bit-exact unless enabled.
+Allows float optimizations with major bit differences (x*0, x-x, reciprocal division, NaN-compare flips, reassociation); also stamps JIT fast-math flags. Doubles stay bit-exact unless enabled, apart from the sign and payload of a NaN an operation produces.
 Disables the dead-store-elimination optimizer pass. Host-side counterpart of ``options disable_dse`` (the option overrides the policy).
 Disables the common-subexpression-elimination optimizer pass. Host-side counterpart of ``options disable_cse`` (the option overrides the policy).
 Disables the sink pass, which moves a local with a pure initializer into the one ``if`` arm that reads it. Host-side counterpart of ``options disable_sink`` (the option overrides the policy).

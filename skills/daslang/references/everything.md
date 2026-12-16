@@ -4716,7 +4716,8 @@ The STRINGS module implements string formatting, conversion, searching, and modi
 - `int8` - Converts a string to an int8, panicking on failure; an overload accepts `result`, `offset`, and optional `hex` flag to report the ConversionResult status and parsed position instead of panicking.
 - `string` - Constructs and returns a new string from the contents of a uint8 byte array.
 - `to_char` - Converts an integer character code to a single-character string.
-- `to_cpp_float` - Converts a float value to its string representation using C++ fmt::format_to, correctly handling special constants like FLT_MIN and FLT_MAX.
+- `to_cpp_double` - Converts a double value to C++ source text that reads back to the same bits: a named constant for DBL_MIN, DBL_MAX and the infinities, a bit pattern for a NaN, and enough decimal digits to read back exactly otherwise.
+- `to_cpp_float` - Converts a float value to C++ source text that reads back to the same bits: a named constant for FLT_MIN, FLT_MAX and the infinities, a bit pattern for a NaN, and enough decimal digits to read back exactly otherwise.
 - `to_double` - Converts a string to a double value, returning 0.0lf if the conversion fails.
 - `to_float` - Converts a string to a float value, returning 0.0 if the conversion fails.
 - `to_int` - Converts a string to an int value with optional hexadecimal parsing when `hex` is true, returning 0 if the conversion fails.

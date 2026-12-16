@@ -83,6 +83,7 @@ namespace das {
     DAS_API int64_t fast_to_int64 ( const char *str, bool hex );
     DAS_API uint64_t fast_to_uint64 ( const char *str, bool hex );
     DAS_API const char * das_to_cpp_float ( float val, Context * context, LineInfoArg * at );
+    DAS_API const char * das_to_cpp_double ( double val, Context * context, LineInfoArg * at );
     DAS_API void builtin_append_char_to_string(string & str, int32_t Ch);
     DAS_API bool builtin_string_ends_with(const string &str, char * substr, Context * context);
     DAS_API bool builtin_string_starts_with(const string &str, const char * cmp, Context * context);

@@ -126,6 +126,20 @@ def test_inf_and_nan(t : T?) {
     }
 }
 
+[test(description = "a NaN constant the folder produced keeps its sign bit in every tier")]
+def test_folded_nan_constant_keeps_its_bits(t : T?) {
+    t |> run("float") @@(t : T?) {
+        let nan_bits = unsafe(reinterpret<uint>(opaque(0.0f / 0.0f)))
+        let negated_bits = unsafe(reinterpret<uint>(opaque(-(0.0f / 0.0f))))
+        t |> equal(nan_bits ^ negated_bits, 0x80000000u)
+    }
+    t |> run("double") @@(t : T?) {
+        let nan_bits = unsafe(reinterpret<uint64>(opaque(0.0lf / 0.0lf)))
+        let negated_bits = unsafe(reinterpret<uint64>(opaque(-(0.0lf / 0.0lf))))
+        t |> equal(nan_bits ^ negated_bits, 0x8000000000000000ul)
+    }
+}
+
 // bit-built values, so no arithmetic a finite-math host could fold; this test never skips
 [test(description = "is_nan and is_finite answer correctly for float and double on every host")]
 def test_is_nan_and_is_finite_hold_on_every_host(t : T?) {
