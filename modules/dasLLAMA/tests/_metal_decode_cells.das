@@ -498,6 +498,12 @@ def private batch_gate(t : T?; var m : Model; var kept : DecodeKept; nb : int; k
     gate_metal(t, m, kept, tag, prompts, kdt, tol_logits, tol_kv, true, ctx)
 }
 
+//! the stored-row bar under q8_0: both sides attend over the same
+//! quantized history in their own arithmetic, so a K value lands up
+//! to 2.2% apart - 0.256 on a block's largest element, which either
+//! side stores near exact; the f16 rows read 0.13
+let private Q8_ROW_BAR = 0.4
+
 //! the stored-row bar under nvfp4: tq4's 2.0 scaled by the codecs' coarsest steps - a sub-block's top e2m1 step (4 to 6 of
 //! its scale) is a third of its largest magnitude, where a tq4 step is a block's largest over 7.5
 let private NV4_ROW_BAR = 5.0
@@ -661,8 +667,8 @@ def private batch_b4_arm(t : T?; var m : Model; var kept : DecodeKept) {
     batch_gate(t, m, kept, 6, KVDtype.f16, 0.5, 0.25, "B=6 f16", BATCH_CTX)
     batch_gate(t, m, kept, 3, KVDtype.f32, 0.5, 0.25, "B=3 f32", BATCH_CTX)
     batch_gate(t, m, kept, 6, KVDtype.f32, 0.5, 0.25, "B=6 f32", BATCH_CTX)
-    batch_gate(t, m, kept, 3, KVDtype.q8_0, 0.5, 0.25, "B=3 q8_0", BATCH_CTX)
-    batch_gate(t, m, kept, 6, KVDtype.q8_0, 0.5, 0.25, "B=6 q8_0", BATCH_CTX)
+    batch_gate(t, m, kept, 3, KVDtype.q8_0, 0.5, Q8_ROW_BAR, "B=3 q8_0", BATCH_CTX)
+    batch_gate(t, m, kept, 6, KVDtype.q8_0, 0.5, Q8_ROW_BAR, "B=6 q8_0", BATCH_CTX)
     batch_gate(t, m, kept, 3, KVDtype.tq4, 1.0, 2.0, "B=3 tq4", BATCH_CTX)
     batch_gate(t, m, kept, 6, KVDtype.tq4, 1.0, 2.0, "B=6 tq4", BATCH_CTX)
     batch_gate(t, m, kept, 3, KVDtype.nvfp4, 1.0, NV4_ROW_BAR, "B=3 nvfp4", BATCH_CTX)
@@ -1477,7 +1483,7 @@ def private partd_batch_arm(t : T?; var m : Model; var kept : DecodeKept) {
             "hs=128 partD arm served on the GPU")
         batch_gate(t, m, kept, 3, KVDtype.f16, 0.5, 0.25, "B=3 hs128 f16", BATCH_CTX)
         batch_gate(t, m, kept, 3, KVDtype.f32, 0.5, 0.25, "B=3 hs128 f32", BATCH_CTX)
-        batch_gate(t, m, kept, 3, KVDtype.q8_0, 0.5, 0.25, "B=3 hs128 q8_0", BATCH_CTX)
+        batch_gate(t, m, kept, 3, KVDtype.q8_0, 0.5, Q8_ROW_BAR, "B=3 hs128 q8_0", BATCH_CTX)
         batch_gate(t, m, kept, 3, KVDtype.tq4, 1.0, 2.0, "B=3 hs128 tq4", BATCH_CTX)
         batch_gate(t, m, kept, 3, KVDtype.nvfp4, 1.0, NV4_ROW_BAR, "B=3 hs128 nvfp4", BATCH_CTX)
     }
