@@ -407,7 +407,7 @@ FastCallWrapper getExtraWrapper ( int nargs, int res, int perm ) {
                 libhandle = searchDynamicLibraryWithExtension(candidate, settings);
                 if ( libhandle ) break;
             }
-            g_dasBindLib[library] = libhandle;
+            if ( libhandle ) g_dasBindLib[library] = libhandle;
             return libhandle;
         }
     }

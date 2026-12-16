@@ -2,6 +2,7 @@
 #include "daScript/daScript.h"
 #include "daScript/misc/das_root.h"
 #include "daScript/ast/dyn_modules.h"
+#include "daScript/simulate/aot_builtin_dasbind.h"
 
 using namespace das;
 
@@ -50,12 +51,12 @@ TEST_CASE("jit driver: a host's just_in_time extra module is the driver whatever
     CHECK_EQ(getJitDriver(fAccess, policies).fileName, twinFile());
 }
 
-TEST_CASE("jit driver: the build's pick is the LLVM driver where lib/LLVM.dll is, else the dasAsm one on an x86-64 host and an error elsewhere, and only the LLVM one for an executable") {
+TEST_CASE("jit driver: the build's pick is the LLVM driver where dasbind loads the library the LLVM bindings name, else the dasAsm one on an x86-64 host and an error elsewhere, and only the LLVM one for an executable") {
     auto fAccess = make_smart<FsFileAccess>();
     TextWriter scanLog;
     REQUIRE_MESSAGE(require_dynamic_modules(fAccess, getDasRoot(), getDasRoot(), {}, scanLog), scanLog.str());
     CodeOfPolicies policies;
-    bool hasLlvm = dasIsFile((getDasRoot() + "/lib/LLVM.dll").c_str());
+    bool hasLlvm = dasbind_get_library("llvm=LLVM.dll") != nullptr;
     string expected = hasLlvm ? "just_in_time" : "";
 #ifdef DAS_ARCH_X64
     if ( !hasLlvm ) expected = "just_in_time_x64_asm";
