@@ -3111,6 +3111,7 @@ def private zap_device_front_clips(t : T?; m : GigaamModel; kind : string) {
     for (clip in split(ZAP_CLIPS, ",")) {
         let dir = dump_dir(clip, kind)
         let tag = "{clip}_{kind} device front"
+        continue if (!dumps_present(t, clip, kind))
         t |> success(stat("{dir}/front.npy").is_valid, "{tag}: the oracle dumped the front")
         continue if (!stat("{dir}/front.npy").is_valid)
         let want <- read_npy("{dir}/front.npy")
@@ -3445,6 +3446,10 @@ def private zap_kq_form_cell(t : T?; m : GigaamModel; var k : GaKept) {
 [cold_path]
 def private zap_kq_rows_held(t : T?; k : GaKept) {
     let file = k.strs?["file"] ?? ""
+    if (!asr_clip_present("ru_short.wav")) {
+        t |> skip("ru_short.wav not present - the rows compare")
+        return
+    }
     return if (!ga_all_kept(t, k, ["ru_short/exact", "ru_short/kq", "ru_short/q8+pinned", "ru_short/f32+pinned"]))
     let ex = ga_kept_at(k, "ru_short/exact")
     let kq = ga_kept_at(k, "ru_short/kq")
@@ -3465,6 +3470,10 @@ def private zap_kq_rows_held(t : T?; k : GaKept) {
 [cold_path]
 def private zap_kq_twin_held(t : T?; k : GaKept) {
     let file = k.strs?["file"] ?? ""
+    if (!asr_clip_present("ru_short.wav")) {
+        t |> skip("ru_short.wav not present - the rows compare")
+        return
+    }
     return if (!ga_all_kept(t, k, ["ru_short/exact", "ru_short/kq", "ru_short/kq@dev", "ru_short/f32+pinned"]))
     let home = zap_image_home()
     let ex = ga_kept_at(k, "ru_short/exact")
