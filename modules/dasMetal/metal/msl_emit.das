@@ -334,7 +334,7 @@ def private scan_members(var ctx : MslCtx; fn : FunctionPtr) {
             // the kargs form: ONE bound value carrying many scalars, so a kernel with a dozen
             // uniforms costs one bind instead of a dozen
             elem = scalar_args_struct(ctx, fld._type.structType, fld.at, MSL_RESERVED,
-                "@uniform", "MSL", "struct")
+                "@uniform", "MSL", "struct") $(t) => msl_type_name(t)
             if (empty(elem)) {
                 continue
             }

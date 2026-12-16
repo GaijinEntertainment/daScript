@@ -162,8 +162,9 @@ A kernel with a dozen scalars would otherwise cost a dozen binds.
 definition emits into the MSL preamble, the member becomes `constant KArgs& ka [[buffer(N)]]`,
 and `ka.field` is one hop.
 
-**Fields are `int`/`uint`/`float` only.** That restriction is the whole feature: a struct of
-4-byte scalars is the same bytes in das and in MSL, with no padding rules to keep in sync, so
+**Fields are `int`/`uint`/`float` and the 64-bit integers only.** That restriction is the whole feature: a
+struct of scalars, each aligned to its own size, is the same bytes in das and in MSL (`ulong` sits at 8 bytes in both,
+behind the same hole), so
 the host writes its own struct straight through `setBytes` (`metal_set_bytes`, already bound -
 Metal caps it at 4KB and a kargs struct is well under). A `float4` field would be 16-byte
 aligned in MSL and shift every field after it; a nested struct brings its own alignment. Both

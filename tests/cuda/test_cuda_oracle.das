@@ -181,7 +181,7 @@ def test_wide_int_gpu_vs_cpu(t : T?) {
         w.o |> resize(N + WIDE_BASE)
         w.recs |> resize(N)
         w.f |> resize(N)
-        w.ka = WideArgs(nelem = uint(N - 6), base_hi = 0u, base_lo = uint(WIDE_BASE))
+        w.ka = WideArgs(nelem = uint(N - 6), base = uint64(WIDE_BASE))
         for (k in range(N)) {
             w.a[k] = uint(k) * 2654435761u + 0x80000001u
         }
@@ -309,7 +309,7 @@ def test_far_index_gpu(t : T?) {
                 return
             }
             var p = FarParams(big = cuda_mem_alloc(big_bytes), got = buf_fill(FAR_ROWS, 0u), near = buf_fill(FAR_ROWS, 0u),
-                ka = FarArgs(nelem = uint(FAR_ROWS), base_hi = uint(FAR_BASE >> 32ul), base_lo = uint(FAR_BASE), store = 1u))
+                ka = FarArgs(nelem = uint(FAR_ROWS), base = FAR_BASE, store = 1u))
             t |> success(p.big != 0ul, "the buffer past 4 GiB allocates")
             if (p.big != 0ul) {
                 t |> success(cuda_memset_d8(p.big, 0xa5u8, big_bytes), "the buffer fills")

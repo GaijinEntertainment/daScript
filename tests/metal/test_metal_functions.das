@@ -581,6 +581,7 @@ struct UkArgs {
     n : uint
     gain : float
     bias : int
+    ofs : uint64   //! at 16 in das and in MSL; both halves read
 }
 
 class UkKern {
@@ -595,8 +596,8 @@ class UkKern {
             return
         }
         // every field is read, and each one differently — a shifted layout
-        // cannot pass all three
-        ys[i] = xs[i] * ka.gain + float(ka.bias)
+        // cannot pass all four
+        ys[i] = xs[i] * ka.gain + float(ka.bias) + float(ka.ofs >> 32ul) + float(uint(ka.ofs))
     }
 }
 
@@ -607,7 +608,7 @@ def test_uniform_struct_gpu_vs_cpu(t : T?) {
         oracle.xs |> resize(N)
         oracle.ys |> resize(N)
         // n < N proves the guard reads n
-        oracle.ka = UkArgs(n = uint(N) - 17u, gain = 3.0, bias = -5)
+        oracle.ka = UkArgs(n = uint(N) - 17u, gain = 3.0, bias = -5, ofs = (3ul << 32ul) | 7ul)
         for (i in range(N)) {
             oracle.xs[i] = float(i % 23)
             oracle.ys[i] = -1000.0
@@ -616,7 +617,7 @@ def test_uniform_struct_gpu_vs_cpu(t : T?) {
             gl_GlobalInvocationID = uint3(uint(i), 0u, 0u)
             oracle->ukk()
         }
-        t |> equal(oracle.ys[9], float(9 % 23) * 3.0 - 5.0)
+        t |> equal(oracle.ys[9], float(9 % 23) * 3.0 - 5.0 + 10.0)
         t |> equal(oracle.ys[N - 1], -1000.0)      // past n: untouched
         static_if (typeinfo builtin_module_exists(das_metal)) {
             var gpu_bad = -1
@@ -635,7 +636,7 @@ def test_uniform_struct_gpu_vs_cpu(t : T?) {
                 var bx = buf_upload(dev, oracle.xs)
                 var by = buf_fill(dev, N, -1000.0)
                 var bufs <- [bx, by]
-                var ka = UkArgs(n = uint(N) - 17u, gain = 3.0, bias = -5)
+                var ka = UkArgs(n = uint(N) - 17u, gain = 3.0, bias = -5, ofs = (3ul << 32ul) | 7ul)
                 var rerr : string
                 let ran = run_compute_1d_kargs(queue, pso, bufs, ka, 2, uint(N), TPG, rerr)
                 t |> success(ran, "run_compute_1d_kargs: {rerr}")

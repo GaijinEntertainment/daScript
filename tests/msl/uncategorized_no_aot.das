@@ -65,8 +65,8 @@ def test_fail_closed_rejections(t : T?) {
         check_rejects(t, "_fc_ptr_space_tg", "is `threadgroup` but the argument points into device memory")
         check_rejects(t, "_fc_ptr_space_dev", "is `device` but the argument points into threadgroup memory")
         check_rejects(t, "_fc_ptr_untraceable", "has no traceable address space")
-        check_rejects(t, "_fc_ustruct_field", "only int/uint/float fields lower")
-        check_rejects(t, "_fc_ustruct_nested", "only int/uint/float fields lower")
+        check_rejects(t, "_fc_ustruct_field", "fields and 64-bit integers lower")
+        check_rejects(t, "_fc_ustruct_nested", "fields and 64-bit integers lower")
         check_rejects(t, "_fc_method_recursion", "method `mrec` is recursive")
         check_rejects(t, "_fc_method_abstract", "has no resolvable body")
         check_rejects(t, "_fc_base_method_call",

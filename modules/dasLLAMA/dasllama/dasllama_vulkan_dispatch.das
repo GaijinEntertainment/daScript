@@ -308,7 +308,7 @@ class VkDispatch : AstStructureAnnotation {
         var ci = new ExprCall(at = at, name := "vkd_class_init")
         ci.arguments |> emplace_new <| mk_gvar(at, gname)
         ci.arguments |> emplace_new <| bl
-        ci.arguments |> emplace_new <| new ExprConstInt(at = at, value = scan.args_fields * 4)
+        ci.arguments |> emplace_new <| new ExprConstInt(at = at, value = scan.args_bytes)
         var cp = new ExprCall(at = at, name := "vkd_class_pipe")
         cp.arguments |> emplace_new <| mk_gvar(at, gname)
         cp.arguments |> emplace_new <| new ExprConstInt(at = at, value = scan.ord)

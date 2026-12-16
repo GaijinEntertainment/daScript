@@ -154,8 +154,7 @@ class FArith {
 
 struct WideArgs {
     nelem : uint
-    base_hi : uint   //! the high word of the base the kernel's 64-bit index starts at
-    base_lo : uint
+    base : uint64   //! the base the kernel's 64-bit index starts at
 }
 
 struct WideRec {
@@ -168,7 +167,7 @@ let WIDE_MASK = 0x00ffffff00fffffful
 def wide_mix(x : uint64; s : int64) : uint64 => (x ^ (x >> 29ul)) * 0x9e3779b97f4a7c15ul + uint64(s)
 
 //! the args struct handed to a function: the kernel's own declaration serves the parameter
-def wide_at(ka : WideArgs; i : uint) : uint64 => ((uint64(ka.base_hi) << 32ul) | uint64(ka.base_lo)) + uint64(i)
+def wide_at(ka : WideArgs; i : uint) : uint64 => ka.base + uint64(i)
 
 //! the 64-bit integer scalars: buffer elements, a struct's fields, a shared array, a constant table, locals, literals, a
 //! function's parameters and result, the casts across the 32-bit line, the integer operators and a buffer's 64-bit index
@@ -275,8 +274,7 @@ class WideOps {
 
 struct FarArgs {
     nelem : uint
-    base_hi : uint   //! the high word of the first byte the kernel reaches
-    base_lo : uint
+    base : uint64    //! the first byte the kernel reaches, past a 4-byte hole das and CUDA both leave
     store : uint     //! 1: the pattern into the bytes from the base; 0: those bytes back, and the bytes a 32-bit index reaches
 }
 
@@ -292,7 +290,7 @@ class FarIndex {
     def far_index {
         let i = gl_GlobalInvocationID.x
         return if (i >= ka.nelem)
-        let at = ((uint64(ka.base_hi) << 32ul) | uint64(ka.base_lo)) + uint64(i)
+        let at = ka.base + uint64(i)
         if (ka.store != 0u) {
             big[at] = uint8(i * 7u + 1u)
         } else {

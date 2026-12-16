@@ -1,6 +1,7 @@
 // Fail-closed fixture: a @uniform struct holding another struct. Only one hop of field access
-// lowers, and a nested struct's own alignment is exactly what the 4-byte-scalar rule exists to
-// keep out — so the nested field must be refused, not flattened by guesswork.
+// lowers, and a nested struct's own alignment is exactly what the
+// scalar-field rule exists to keep out — so the nested field must be
+// refused, not flattened by guesswork.
 
 expect 50501
 
