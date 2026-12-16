@@ -140,14 +140,35 @@ def private factory_hashes(source : string) : table<string> {
     return <- out
 }
 
-//! the AOT hash of every FunctionInfo row - the 2nd `0x` argument; the strings ahead of it may
-//! carry commas, so it is read positionally
+//! the rows of the constructor's `usedFunctions` table, one line each
+def private function_rows(source : string) : array<string> {
+    var out : array<string>
+    var inside = false
+    for (line in split(source, "\n")) {
+        if (find(line, "static const FunctionRow usedFunctions[]") >= 0) {
+            inside = true
+        } elif (inside && strip(line) == "\};") {
+            break
+        } elif (inside) {
+            out |> push(strip(line))
+        }
+    }
+    return <- out
+}
+
+//! whether any function row holds `needle`
+def private any_row(rows : array<string>; needle : string) : bool {
+    for (r in rows) {
+        return true if (find(r, needle) >= 0)
+    }
+    return false
+}
+
+//! the AOT hash of every function row - the 2nd `0x` field; the
+//! strings ahead of it may carry commas, so it is read positionally
 def private row_aot_hashes(source : string) : array<string> {
     var out : array<string>
-    for (line in split(source, "\n")) {
-        let at = find(line, "FunctionInfo(")
-        continue if (at < 0)
-        let tail = slice(line, at)
+    for (tail in function_rows(source)) {
         let first = find(tail, ", 0x")
         continue if (first < 0)
         let rest = slice(tail, first + 2)
@@ -162,11 +183,16 @@ def private row_aot_hashes(source : string) : array<string> {
 }
 
 def private function_table_row(source, name : string) : string {
-    let at = find(source, "FunctionInfo(\"{name}\", ")
-    return "" if (at < 0)
-    let rest = slice(source, at)
-    let eol = find(rest, "\n")
-    return eol < 0 ? rest : slice(rest, 0, eol)
+    for (row in function_rows(source)) {
+        return row if (find(row, ", \"{name}\", ") >= 0)
+    }
+    return ""
+}
+
+//! the wide flag: the last field before the row's debug info
+def private row_is_wide(row : string) : string {
+    let fields <- split(row, ", ")
+    return length(fields) < 2 ? "" : fields[length(fields) - 2]
 }
 
 [test(description = "The standalone AOT emitter produces one translation unit with the right init, module, hint, table and signature text for each case")]
@@ -247,8 +273,13 @@ def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subc
 
     t |> run("a required module's used functions emit into the one translation unit, and link their externs' modules") @(t : T?) {
         let source = generate_standalone_source(t, "_standalone_foreign_call_fixture", out_dir)
-        t |> success(find(source, "// @_standalone_dep_call::dep_probe ") >= 0, "the foreign function has a row in the function table")
-        t |> success(find(source, "// @_standalone_dep_call::DepProbe`method ") >= 0, "the foreign class method has a row: it dispatches through its Func slot")
+        let rows <- function_rows(source)
+        let foreign_row = "\"@_standalone_dep_call::dep_probe"
+        let method_row = "\"@_standalone_dep_call::DepProbe`method"
+        t |> success(any_row(rows, foreign_row),
+            "the foreign function has a row in the function table")
+        t |> success(any_row(rows, method_row),
+            "the foreign class method has a row: it dispatches through its Func slot")
         t |> success(find(source, "__cwd_rename_at") >= 0 || find(source, "builtin_getcwd") >= 0, "the foreign function's body is emitted, not just declared")
         t |> success(find(source, "\"fio_core\", &::register_Module_FIO") >= 0, "an extern reached only from the foreign function still registers its module")
         // the ctor sizes context.functions by one count and fills one info row per function; with
@@ -259,16 +290,11 @@ def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subc
         if (alloc_at >= 0) {
             let after = slice(source, alloc_at + length(alloc_marker), length(source))
             let declared = to_int(slice(after, 0, find(after, "/*")))
-            var rows = 0
-            peek_data(source) $(d) {
-                var at = find(d, ", FunctionInfo(\"")
-                while (at >= 0) {
-                    rows++
-                    at = find(d, ", FunctionInfo(\"", at + 1)
-                }
-            }
-            t |> equal(rows, declared, "the table is sized by exactly the rows it fills, foreign rows included")
-            t |> success(rows >= 4, "the foreign function, its class's method, ctor and finalizer are rows: {rows}")
+            let row_count = length(rows)
+            t |> equal(row_count, declared,
+                "the table is sized by exactly the rows it fills, foreign rows included")
+            t |> success(row_count >= 4,
+                "the foreign function, its class's method, ctor and finalizer: {row_count}")
         }
         t |> equal(brace_balance(source), 0, "unbalanced braces in the generated C++")
     }
@@ -366,9 +392,9 @@ def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subc
         let method = "auto entry ( const vfloat8 & v, float k ) -> vfloat8;"
         t |> success(find(files.header, method) >= 0,
             "the method takes a wide argument by const reference and returns one by value")
-        t |> success(find(function_table_row(files.source, "scale_wide"), ", true), ") >= 0,
+        t |> equal(row_is_wide(function_table_row(files.source, "scale_wide")), "true",
             "a wide signature sets the last flag of its row")
-        t |> success(find(function_table_row(files.source, "scale_plain"), ", false), ") >= 0,
+        t |> equal(row_is_wide(function_table_row(files.source, "scale_plain")), "false",
             "a plain signature leaves it clear")
     }
 
@@ -519,7 +545,7 @@ def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subc
         t |> success(find(source, "context.gcEnabled = true;") >= 0, "the collector's own flag is on")
         t |> success(find(source, "VarInfo __gvar_info_") >= 0,
             "a global that can hold heap data gets a debug info the collector walks")
-        t |> equal(length(split(source, "].debugInfo = &__gvar_info_")) - 1, 1,
+        t |> equal(length(split(source, ", &__gvar_info_")) - 1, 1,
             "only that one: the int global carries none")
         t |> success(find(source, "__func_info__") < 0, "a collect reads no function info")
         let plain = generate_standalone_source(t, "_standalone_gc_free_fixture", out_dir)
@@ -536,7 +562,7 @@ def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subc
         t |> success(find(finalizers, "__func_info__") < 0,
             "and they need no function info to be found")
         let forced = generate_standalone_source(t, "_standalone_rtti_fixture", out_dir)
-        t |> success(find(forced, "].debugInfo = &__gvar_info_") >= 0,
+        t |> success(find(forced, ", &__gvar_info_") >= 0,
             "options rtti keeps the globals' debug info")
     }
 
@@ -553,10 +579,11 @@ def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subc
         t |> success(total_pos >= 0, "totalFunctions is emitted")
         let digits_from = total_pos + length("context.totalFunctions = ")
         let total = to_int(slice(source, digits_from, find(source, "/*totalFunctions*/;", digits_from)))
-        let rows = length(split(source, ", FunctionInfo(")) - 1
-        t |> equal(rows, total, "one row per slot")
-        t |> success(find(source, "\{0, FunctionInfo(") >= 0, "rows are numbered from zero")
-        t |> success(find(source, "\{{total}, FunctionInfo(") < 0, "no row past the table")
+        let rows <- function_rows(source)
+        t |> equal(length(rows), total, "one row per slot")
+        t |> success(!empty(rows) && starts_with(rows[0], "\{0, \""), "rows are numbered from zero")
+        t |> success(!any_row(rows, "\{{total}, \""),
+            "no row past the table")
     }
 
     t |> run("registration lists the builtin modules first with non-decreasing ranks") @(t : T?) {
