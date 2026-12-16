@@ -7,6 +7,7 @@ options _function_length = 0   // kernel stub bodies are the domain shape
 
 require dasllama/dasllama_lint public
 require dasllama/dasllama_math
+require dasllama/dasllama_kqformat  // standalone_context_build: a -ctx build registers no generated family
 require dasllama/dasllama_math_aarch64_neon
 require dasllama/dasllama_math_default  // the row-major tail dots of the slot walks
 require dasllama/dasllama_gpu_math      // ue4m3_half_f32 - the nv4 sub-block scale's one decode
@@ -5910,31 +5911,34 @@ def dasllama_math_gen_register() {
         to_log(LOG_WARNING, "dasLLAMA: DASLLAMA_ALLOW_UNTUNED=1 - tune mint suppressed; untuned kernels run fallback, numbers are not publishable\n")
         tune_suppress_mint("DASLLAMA_ALLOW_UNTUNED=1")
     }
-    // the cross-box override's q51 reach: x64-gen keeps disk-order q51 slots, so the generic
-    // grp<mr> q51 repack registers here for bakes whose TARGET has grp q51 planes
-    set_bake_b32_repack(KqFmt.q51, @@repack_q51_bake)
-    set_bake_b32_repack(KqFmt.iq4nl32, @@repack_iq4nl32_bake)
-    set_bake_b32_repack(KqFmt.q4032, @@repack_q4032_bake)
-    set_bake_b32_repack(KqFmt.q5032, @@repack_q5032_bake)
-    set_bake_q8q8_repack(@@repack_q8q8_bake)
-    set_bf16_batch_gen(@@bf16w_batch)
-    set_kq_gemm_gen(@@kqx16_batch)
-    set_q8_batch_gen(@@q8x16_batch, @@q8x16_batch_s16)
-    set_bake_mx4_repack(@@repack_mx4_bake)
-    set_bake_kq_repack(@@repack_kq_bake)
-    // needs_repack keeps this out of auto-select (direct callers stay on arm64-sdot). q8_layout
-    // must be evaluated at selection time, not [init] — [init]s run before the JIT installs
-    // stamped code; arm64 needs no availability predicate.
-    if (get_target_architecture_name() == "arm64" && jit_enabled()) {
-        register_kernel_backend(gen_backend("arm64-gen"))
-    }
-    // x64 twin: the ONLY x64-specific wiring is the availability predicate — the witness must
-    // be true only if the family stamped (a perm whose `requires=` fails falls back to slow NEON
-    // scalar bodies here). avx2 is the family's minimum tier.
-    if (get_target_architecture_name() == "x86_64" && jit_enabled() && cpu_supports("avx2")) {
-        var x64 = gen_backend("x64-gen")
-        x64.available = @@q8q8_family_live
-        register_kernel_backend(x64)
+    // a standalone context runs the portable kernels: the generated families are not emitted
+    static_if (!standalone_context_build()) {
+        // the cross-box override's q51 reach: x64-gen keeps disk-order q51 slots, so the generic
+        // grp<mr> q51 repack registers here for bakes whose TARGET has grp q51 planes
+        set_bake_b32_repack(KqFmt.q51, @@repack_q51_bake)
+        set_bake_b32_repack(KqFmt.iq4nl32, @@repack_iq4nl32_bake)
+        set_bake_b32_repack(KqFmt.q4032, @@repack_q4032_bake)
+        set_bake_b32_repack(KqFmt.q5032, @@repack_q5032_bake)
+        set_bake_q8q8_repack(@@repack_q8q8_bake)
+        set_bf16_batch_gen(@@bf16w_batch)
+        set_kq_gemm_gen(@@kqx16_batch)
+        set_q8_batch_gen(@@q8x16_batch, @@q8x16_batch_s16)
+        set_bake_mx4_repack(@@repack_mx4_bake)
+        set_bake_kq_repack(@@repack_kq_bake)
+        // needs_repack keeps this out of auto-select (direct callers stay on arm64-sdot). q8_layout
+        // must be evaluated at selection time, not [init] — [init]s run before the JIT installs
+        // stamped code; arm64 needs no availability predicate.
+        if (get_target_architecture_name() == "arm64" && jit_enabled()) {
+            register_kernel_backend(gen_backend("arm64-gen"))
+        }
+        // x64 twin: the ONLY x64-specific wiring is the availability predicate — the witness must
+        // be true only if the family stamped (a perm whose `requires=` fails falls back to slow NEON
+        // scalar bodies here). avx2 is the family's minimum tier.
+        if (get_target_architecture_name() == "x86_64" && jit_enabled() && cpu_supports("avx2")) {
+            var x64 = gen_backend("x64-gen")
+            x64.available = @@q8q8_family_live
+            register_kernel_backend(x64)
+        }
     }
 }
 
