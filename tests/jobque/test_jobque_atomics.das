@@ -6,6 +6,7 @@ require dastest/testing_boost public
 require jobque
 require daslib/jobque_boost
 require daslib/fio
+require strings
 
 [test(description = "with_atomic32 scopes an atomic through set, get, inc and dec, starting at 0 and holding negative and large values")]
 def test_atomic32_with(t : T?) {
@@ -163,5 +164,37 @@ def test_spin_wait_word(t : T?) {
             }
         }
         t |> equal(1u, word)
+    }
+}
+
+[test(description = "A process word a thread's context stores is the value this context reads, and a slot outside 0..15 panics naming the slot")]
+def test_process_word(t : T?) {
+    t |> run("a word a thread's context stores reaches this context") @(t : T?) {
+        process_word_set(15, 0)
+        with_job_que() {
+            with_job_status(1) $(done) {
+                new_thread() <| @capture(= done) {
+                    process_word_set(15, 42)
+                    done |> notify_and_release()
+                }
+                done |> join()
+            }
+        }
+        t |> equal(42, process_word(15))
+        process_word_set(15, 0)
+    }
+    t |> run("a slot outside the table panics") @(t : T?) {
+        let high = panic_text() {
+            let _w = process_word(16)
+        }
+        t |> success(find(high, "slot 16") >= 0, "a read past the table names the slot: {high}")
+        let low = panic_text() {
+            let _w = process_word(-1)
+        }
+        t |> success(find(low, "slot -1") >= 0, "a negative slot names the slot: {low}")
+        let store = panic_text() {
+            process_word_set(16, 0)
+        }
+        t |> success(find(store, "slot 16") >= 0, "a store past the table names the slot: {store}")
     }
 }

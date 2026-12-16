@@ -549,6 +549,11 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 - `is_standalone_exe` - Returns `true` when the current binary was produced by `daslang -exe` (a standalone executable).
 - `jit_converts_halves` - True in code the LLVM JIT compiled for a target that converts between half and float in hardware - any aarch64, x86-64 with F16C.
 
+### Process words
+
+- `process_word` - Returns the process word at `slot` (0..15): one `int` every context of the process shares, pooled forks included.
+- `process_word_set` - Stores `value` in the process word at `slot` (0..15), which every context of the process then reads.
+
 ### String formatting
 
 - `fmt` - Formats a `double` value as a string using the given `format` specifier (following libfmt / C++20 `std::format` syntax).

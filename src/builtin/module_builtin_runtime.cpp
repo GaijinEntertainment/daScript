@@ -3,6 +3,8 @@
 #include "daScript/misc/env_cfg.h"
 #include "module_builtin.h"
 
+#include <atomic>
+
 #include "daScript/ast/ast_serializer.h"
 #include "daScript/ast/ast_interop.h"
 #include "daScript/ast/ast_handle.h"
@@ -1502,6 +1504,24 @@ namespace das
         return false;
     }
 
+    static constexpr int32_t PROCESS_WORD_COUNT = 16;
+    static std::atomic<int32_t> g_process_words[PROCESS_WORD_COUNT];
+
+    static std::atomic<int32_t> & process_word_at ( int32_t slot, Context * context, LineInfoArg * at ) {
+        if ( slot < 0 || slot >= PROCESS_WORD_COUNT ) {
+            context->throw_error_at(at, "process word slot %i is out of range 0..%i", slot, PROCESS_WORD_COUNT - 1);
+        }
+        return g_process_words[slot];
+    }
+
+    int32_t builtin_process_word ( int32_t slot, Context * context, LineInfoArg * at ) {
+        return process_word_at(slot, context, at).load(std::memory_order_relaxed);
+    }
+
+    void builtin_process_word_set ( int32_t slot, int32_t value, Context * context, LineInfoArg * at ) {
+        process_word_at(slot, context, at).store(value, std::memory_order_relaxed);
+    }
+
     // DAS_SAFE_HASH of the host binary (anyhash.h). When 0, string hashing uses the
     // fast 16-bit-over-read load; the JIT can then inline a matching hash. When 1
     // (e.g. ASAN), the runtime reads byte-by-byte and the JIT must not over-read, so
@@ -2360,6 +2380,12 @@ namespace das
                 ->arg("arguments");
         addExternInline<DAS_BIND_FUN(is_standalone_exe)>(*this, lib, "is_standalone_exe",
             SideEffects::accessExternal, "is_standalone_exe");
+        addExternInline<DAS_BIND_FUN(builtin_process_word)>(*this, lib, "process_word",
+            SideEffects::accessExternal, "builtin_process_word")
+                ->args({"slot","context","at"});
+        addExternInline<DAS_BIND_FUN(builtin_process_word_set)>(*this, lib, "process_word_set",
+            SideEffects::modifyExternal, "builtin_process_word_set")
+                ->args({"slot","value","context","at"});
         addExternInline<DAS_BIND_FUN(is_safe_hash)>(*this, lib, "is_safe_hash",
             SideEffects::none, "is_safe_hash");
         addExternInline<DAS_BIND_FUN(withCommandLineArguments)>(*this, lib,  "with_argv",
