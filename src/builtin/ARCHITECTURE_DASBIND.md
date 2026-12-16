@@ -39,8 +39,12 @@ pass it. A layout lives for the process - `computeArm64Layout` keeps every layou
 vector it never frees - because a re-applied `[extern]` replaces the module's function object
 while an earlier context's call node, which carries the layout pointer, may still run.
 
-The JIT uses neither: `modules/dasLLVM/daslib/llvm_jit.das` (repo root) emits an extern call
-with the function's own LLVM types, so a compiled call is right on every platform. The wrapper
+The JITs use neither: `modules/dasLLVM/daslib/llvm_jit.das` and
+`modules/dasAsm/asm/jit_x64.das` (repo root) emit an extern call with the function's own types,
+so a compiled call is right on every platform. A late extern - `late`, or any OpenGL one - has
+no address while a JIT compiles: its call reads a slot that `jit_bind_late_extern`
+(`jit_runtime.cpp`) fills at the first call, and that raises the interpreter's error in the
+context when the library or the function is not there. The wrapper
 table and the layout are the interpreter's alone, which is why an ABI defect there shows only
 in interpreted code - a macro context, a `[no_jit]` function, a plain run. `tests/dasbind`
 probes both paths against `tests/dasbind/probe`, a library whose functions sum their arguments

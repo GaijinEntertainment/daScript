@@ -10,6 +10,7 @@ require daslib/rtti
 require daslib/fio
 require daslib/clargs
 require strings
+require jit
 require _extern_library_module
 
 //! every probe sums its arguments under distinct multipliers, so one argument landing in the
@@ -56,6 +57,12 @@ def probe_dbl_at45_candidates(a0, a1, a2, a3 : int64; a4, a5 : double) : double 
 [extern(cdecl, name="dasbind_probe_ref_write", library="dasbind_probe")]
 def probe_ref_write(var out : int64&; v : int64) : int => 0
 
+[extern(cdecl, late, name="dasbind_probe_no_such_function", library="dasbind_probe")]
+def probe_late_missing(a : int64) : int64 => 0l
+
+[export, sideeffects]
+def late_missing_call(n : int64) : int64 => probe_late_missing(n) + 1l
+
 [extern(stdcall, late, name="GetTickCount64", library="kernel32")]
 def windows_tick_count64() : uint64 => 0ul
 
@@ -91,6 +98,21 @@ def probe_ref_result(a0, a1, a2, a3, a4, a5, a6 : int64; src : float const&) : f
 [extern(cdecl, name="dasbind_probe_stack_dbl_result", library="dasbind_probe")]
 def probe_stack_dbl_result(a0 : double; a1, a2, a3, a4, a5, a6, a7, a8 : int64; a9 : int) : double =>
     0.0lf
+
+[test(description = "a late [extern] whose library lacks the function panics at its call with the interpreter's message naming it; under -jit the calling function is native code")]
+def test_late_extern_missing(t : T?) {
+    if (jit_enabled()) {
+        t |> success(has_jit_fastpath(@@late_missing_call), "a JIT compiled the call")
+    }
+    var message = ""
+    try {
+        late_missing_call(1l)
+    } recover {
+        message = clone_string(this_context().last_exception)
+    }
+    t |> success(find(message, "dasbind_probe_no_such_function") >= 0,
+                 "the panic names the function: {message}")
+}
 
 [test(description = "interpreted [extern] calls place every argument in the right register or stack slot for mixed widths, doubles, references and results, and bind through library candidates and system names")]
 def test_extern_argument_passing(t : T?) {

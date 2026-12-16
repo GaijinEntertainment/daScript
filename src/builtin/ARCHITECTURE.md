@@ -117,11 +117,12 @@ jump is a `longjmp`, which unwinds nothing, so a heap-owning local alive at the 
 catches, and the ASan lane reports it. A builtin that composes its message in a `string` before
 the throw releases it first: the text moves to a stack buffer of `throw_error_at`'s own size,
 the string's storage is swapped away, and the throw runs with nothing owning heap on the frame.
-The pinvoke family - `pinvoke_named`, `pinvoke_impl2_core` and `pinvoke_impl3` in
-`module_builtin_debugger.cpp` - does it through `throw_pinvoke_error`; the `[extern]` binder's
-refusal (`crash_and_burn` in `module_builtin_dasbind.cpp`, thrown at the first call) does it
-inline. The same discipline is the `FMT_THROW` stash in `include/daScript/das_config.h`, where
-the temporary dies when the stash statement ends.
+`Context::throw_owned_error` (`src/runtime/context.cpp`, repo root) is that sequence, and every
+such builtin calls it: the pinvoke family - `pinvoke_named`, `pinvoke_impl2_core` and
+`pinvoke_impl3` in `module_builtin_debugger.cpp` -, the `[extern]` binder's refusal
+(`crash_and_burn` in `module_builtin_dasbind.cpp`, thrown at the first call) and the JITs' late
+bind (`jit_bind_late_extern` in `jit_runtime.cpp`). The same discipline is the `FMT_THROW` stash
+in `include/daScript/das_config.h`, where the temporary dies when the stash statement ends.
 
 ## A spawned child's stdout pipe {#spawned-child-stdout-pipe}
 

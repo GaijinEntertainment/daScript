@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xFBul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xFCul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -849,16 +849,6 @@ def public jit_log_report(funcs : array<FunctionPtr>; recompiled : bool; opt_lev
     }
 }
 
-// Check if a function is a late-bound dasbind function (null builtin address, resolvable at runtime)
-def public is_dasbind_late(func : Function?) : bool {
-    if (func == null || !func.flags.builtIn) return false
-    var hit = false
-    peek(func.name) $(s) {
-        hit = starts_with(s, "__dasbind__")
-    }
-    return hit
-}
-
 def public handle_each_is_jitable(src : ExpressionPtr) : bool {
     assume srcT = src._type
     if (srcT == null || !srcT.isHandle || srcT.annotation == null) {
@@ -1050,7 +1040,8 @@ class public DllExternResolver : AstVisitor {
         return if (folded(slot))
         if (expr.func.flags.builtIn) {
             let FUNC_PTR = get_builtin_function_address(expr.func)
-            if (dll.set_glob_address(slot, FUNC_PTR) && FUNC_PTR == null && !is_dasbind_late(expr.func)) {
+            if (dll.set_glob_address(slot, FUNC_PTR) && FUNC_PTR == null
+                    && !is_dasbind_extern(expr.func)) {
                 fail("missing interop function pointer for {expr.func._module.name}::{expr.func.name} // {get_mangled_name(expr.func)} at {describe(expr.at)}")
             }
         } elif (!is_jit_selected(prog, expr.func)) {

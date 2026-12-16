@@ -1222,15 +1222,6 @@ namespace debugger {
 
     // pinvoke(context,"function",....)
 
-    // src/builtin/ARCHITECTURE.md#message-crosses-panic-jump
-    DAS_NORETURN_PREFIX static void throw_pinvoke_error ( Context & context, const LineInfo & at, string & text ) DAS_NORETURN_SUFFIX;
-    static void throw_pinvoke_error ( Context & context, const LineInfo & at, string & text ) {
-        char message[8192];
-        snprintf(message, sizeof(message), "%s", text.c_str());
-        string().swap(text);
-        context.throw_error_at(at, "%s", message);
-    }
-
     // include/daScript/simulate/ARCHITECTURE_WIDE_SERVICES.md#wide-pinvoke
     struct PinvokeLayout {
         vec4f   slots[DAS_MAX_FUNCTION_ARGUMENTS];
@@ -1324,7 +1315,7 @@ namespace debugger {
         } else {
             invCtx->threadlock_context(body);
         }
-        if ( !exText.empty() ) throw_pinvoke_error(context, exAt, exText);
+        if ( !exText.empty() ) context.throw_owned_error(&exAt, exText);
         return true;
     }
 
@@ -1352,7 +1343,7 @@ namespace debugger {
         string mismatch = layout.fill(passed, args+2, nUserArgs, simFn);
         if ( !mismatch.empty() ) {
             mismatch = "pinvoke function, " + mismatch;
-            throw_pinvoke_error(context, call->debugInfo, mismatch);
+            context.throw_owned_error(&call->debugInfo, mismatch);
         }
         vec4f res = v_zero();
         LineInfo exAt;
@@ -1375,7 +1366,7 @@ namespace debugger {
                 exText = invCtx->exception;
             }
         });
-        if ( !exText.empty() ) throw_pinvoke_error(context, exAt, exText);
+        if ( !exText.empty() ) context.throw_owned_error(&exAt, exText);
         return res;
     }
 
@@ -1397,7 +1388,7 @@ namespace debugger {
         string mismatch = layout.fill(call->types ? call->types+1 : nullptr, args+1, call->nArguments-1, simFn);
         if ( !mismatch.empty() ) {
             mismatch = "pinvoke function, " + mismatch;
-            throw_pinvoke_error(context, call->debugInfo, mismatch);
+            context.throw_owned_error(&call->debugInfo, mismatch);
         }
         if ( !invCtx->contextMutex ) context.throw_error_at(call->debugInfo,"threadlock_context is not set");
         vec4f res = v_zero();
@@ -1421,7 +1412,7 @@ namespace debugger {
                 exText = invCtx->exception;
             }
         });
-        if ( !exText.empty() ) throw_pinvoke_error(context, exAt, exText);
+        if ( !exText.empty() ) context.throw_owned_error(&exAt, exText);
         return res;
     }
 

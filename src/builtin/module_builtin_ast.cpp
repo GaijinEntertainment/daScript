@@ -10,6 +10,7 @@
 
 #include "module_builtin_rtti.h"
 
+#include "daScript/simulate/aot_builtin_dasbind.h"
 #include "daScript/simulate/simulate_visit_op.h"
 #include "daScript/ast/ast_policy_types.h"
 #include "daScript/ast/ast_expressions.h"
@@ -2035,6 +2036,9 @@ namespace das {
         addExtern<DAS_BIND_FUN(das_get_builtin_function_address)>(*this, lib,  "get_builtin_function_address",
             SideEffects::none, "das_get_builtin_function_address")
                 ->args({"fn","context","at"});
+        addExtern<DAS_BIND_FUN(dasbind_is_extern)>(*this, lib,  "is_dasbind_extern",
+            SideEffects::none, "dasbind_is_extern")
+                ->args({"func"});
         addExtern<DAS_BIND_FUN(das_get_builtin_function_link_name)>(*this, lib,  "get_builtin_function_link_name",
             SideEffects::none, "das_get_builtin_function_link_name")
                 ->args({"fn","context","at"});
@@ -2539,6 +2543,7 @@ namespace das {
     ModuleAotType Module_Ast::aotRequire ( TextWriter & tw ) const {
         tw << "#include \"daScript/ast/ast.h\"\n";
         tw << "#include \"daScript/simulate/aot_builtin_ast.h\"\n";
+        tw << "#include \"daScript/simulate/aot_builtin_dasbind.h\"\n";
         return ModuleAotType::cpp;
     }
 }

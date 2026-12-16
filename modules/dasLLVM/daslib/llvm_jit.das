@@ -1882,7 +1882,7 @@ class public LlvmJitVisitor : AstVisitor {
         if (!(g_fn_types |> key_exists(mangled_name.publ()))) {
             g_fn_types[mangled_name.publ()] = extern_fn_type(expr.func)   //! a slot the entry partition declared ahead of this module's first call carries no signature yet
         }
-        if (ofunc == null && flags.direct_builtins && !is_dasbind_late(expr.func)) {
+        if (ofunc == null && flags.direct_builtins && !is_dasbind_extern(expr.func)) {
             let link_name = get_builtin_function_link_name(expr.func)
             if (!empty(link_name)) {
                 let fn_type = g_fn_types[mangled_name.publ()]
@@ -1897,7 +1897,7 @@ class public LlvmJitVisitor : AstVisitor {
             let fn_type = g_fn_types[mangled_name.publ()]
             let fn_ptr_type = LLVMPointerType(fn_type, 0u)
             let FUNC_PTR = get_builtin_function_address(expr.func)
-            if (is_dasbind_late(expr.func)) {
+            if (is_dasbind_extern(expr.func)) {
                 // Late-bind: create global with null init, NO invariant load
                 ofunc = LLVMAddGlobal(g_mod, fn_ptr_type, mangled_name.glob())
                 if (mode != LlvmJitMode.JIT) {
@@ -1915,7 +1915,7 @@ class public LlvmJitVisitor : AstVisitor {
             ofunc = save_address_global(mangled_name, FUNC_PTR, fn_ptr_type)
             return tuple(ofunc, fn_type)
         } else {
-            if (is_dasbind_late(expr.func)) return tuple(ofunc, g_fn_types[mangled_name.publ()])
+            if (is_dasbind_extern(expr.func)) return tuple(ofunc, g_fn_types[mangled_name.publ()])
             ofunc = get_address_global(mangled_name, LLVMPointerType(g_fn_types[mangled_name.publ()], 0u))
             return tuple(ofunc, g_fn_types[mangled_name.publ()])
         }
@@ -1926,7 +1926,7 @@ class public LlvmJitVisitor : AstVisitor {
         var ofunc = LLVMGetNamedGlobal(g_mod, mangled_name.glob())
         var fn_type = types.LLVMInteropFunctionType()
         let funcPtrType = LLVMPointerType(fn_type, 0u)
-        if (ofunc == null && flags.direct_builtins && !is_dasbind_late(expr.func)) {
+        if (ofunc == null && flags.direct_builtins && !is_dasbind_extern(expr.func)) {
             let direct = declare_linked_hook(get_builtin_function_link_name(expr.func), fn_type)
             if (direct != null) return direct
         }
@@ -2143,24 +2143,24 @@ class public LlvmJitVisitor : AstVisitor {
 
     def resolve_late_bind(var func : LLVMOpaqueValue?; expr : ExprCallFunc?; typ : LLVMOpaqueType?) : LLVMOpaqueValue? {
         let mangled_name = uid.get_dll_fn_name_ptr(expr.func)
-        let global = LLVMGetNamedGlobal(g_mod, mangled_name.glob())
+        let slot = ir(LLVMGetNamedGlobal(g_mod, mangled_name.glob()))
         let fn_ptr_type = LLVMPointerType(typ, 0u)
-        func = LLVMBuildLoad2(g_builder, fn_ptr_type, global, "dasbind_fptr")
-        let init_fn = LLVMGetNamedFunction(g_mod, FN_JIT_INIT_EXTERN)
-        if (init_fn != null) {
-            let resolve_bb = LLVMAppendBasicBlockInContext(g_ctx, ffunc, "dasbind_resolve")
-            let call_bb = LLVMAppendBasicBlockInContext(g_ctx, ffunc, "dasbind_call")
-            LLVMBuildCondBr(g_builder, LLVMBuildIsNull(g_builder, func, ""), resolve_bb, call_bb)
-            LLVMPositionBuilderAtEnd(g_builder, resolve_bb)
-            LLVMBuildCall2(g_builder, g_fn_types[FN_JIT_INIT_EXTERN], init_fn,
-                fixed_array(
-                    get_string_constant_ptr(g_builder, string(expr.func._module.name)),
-                    get_string_constant_ptr(g_builder, get_mangled_name(expr.func)),
-                    LLVMBuildPointerCast(g_builder, global, types.LLVMVoidPtrType(), "")
-                ), "")
-            LLVMBuildBr(g_builder, call_bb)
-            LLVMPositionBuilderAtEnd(g_builder, call_bb)
-            func = LLVMBuildLoad2(g_builder, fn_ptr_type, global, "dasbind_fptr_resolved")
+        let has_bind = LLVMGetNamedFunction(g_mod, FN_JIT_BIND_LATE_EXTERN) != null
+        let name = ir(get_string_constant_ptr(g_builder, get_mangled_name(expr.func)))
+        let ctx = ir(get_context_param())
+        let at = ir(get_line_info_ptr(expr.at))
+        ir_at(g_builder, null, null) {
+            let bound = load(slot, fn_ptr_type)
+            func = bound.v
+            if (has_bind) {
+                func = if_value(is_null(bound), $() : Ir {
+                    let void_slot = bits_as(slot, types.LLVMVoidPtrType())
+                    call(FN_JIT_BIND_LATE_EXTERN, [name, void_slot, ctx, at])
+                    return load(slot, fn_ptr_type)
+                }, $() : Ir {
+                    return bound
+                }).v
+            }
         }
         return func
     }
@@ -2269,7 +2269,7 @@ class public LlvmJitVisitor : AstVisitor {
             } else {
                 var params <- build_call_params(expr, expr.func)
                 var (func, typ) = register_extern_function(expr)
-                if (is_dasbind_late(expr.func)) {
+                if (is_dasbind_extern(expr.func)) {
                     func = resolve_late_bind(func, expr, typ)
                 }
                 if (expr.func.moreFlags.jitContextAndLineInfo) {
@@ -9232,7 +9232,7 @@ class public DisableJitVisitor : AstVisitor {
         }
         let no_intrinsic = !has_intrinsic(jit_target, expr)
         if (expr.func.flags.builtIn && !expr.func.flags.interopFn && get_builtin_function_address(expr.func) == null) {
-            if (no_intrinsic && !is_dasbind_late(expr.func)) {
+            if (no_intrinsic && !is_dasbind_extern(expr.func)) {
                 decline("unsupported builtin `{expr.func._module.name}::{expr.func.name}` " +
                     "at {describe(expr.at)}")
             }

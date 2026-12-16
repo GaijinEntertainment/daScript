@@ -76,6 +76,7 @@ namespace das {
         DAS_API void * das_get_jit_simnode_interop ();
         DAS_API void * das_get_jit_free_simnode_interop ();
         DAS_API void * das_get_jit_init_extern_function ();
+        DAS_API void * das_get_jit_bind_late_extern ();
         DAS_API void * das_get_jit_new ( TypeAnnotation * annotation );
         DAS_API void * das_get_jit_delete ( TypeAnnotation * annotation );
         DAS_API void * das_get_jit_clone ( TypeAnnotation * annotation );
