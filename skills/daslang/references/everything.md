@@ -4831,7 +4831,7 @@ The JOBQUE module provides low-level job queue and threading primitives. It incl
 - `get_jobque_worker_limit` - Returns the current worker limit set by set_jobque_worker_limit.
 - `is_thread_loop_capture` - Returns whether an address lies inside this thread's active repeated-lambda capture.
 - `jobque_try_run_one` - Pop one queued job off the fifo and run it on the calling thread (the same cloned-closure job a worker would run — full capture semantics), returning false if the fifo is empty; any batch pending on this thread (see set_jobque_batch_dispatch) is flushed first.
-- `new_debugger_thread` - Creates a new debugger tick thread for servicing debug connections.
+- `new_debugger_thread_invoke` - Internal dispatch used by new_debugger_thread.
 - `new_job_invoke` - Clones the current context, moves the attached lambda into it, and submits it to the job queue.
 - `new_thread_invoke` - Clones the current context, moves the attached lambda into it, and runs it on a new dedicated thread.
 - `new_thread_loop_invoke` - Internal dispatch used by new_thread_loop.
@@ -6288,6 +6288,7 @@ The JOBQUE_BOOST module provides high-level job queue abstractions built on the 
 
 ### Invocations
 
+- `new_debugger_thread`
 - `new_job` - Create a new job.
 - `new_thread` - Creates a new thread with a cloned context and invokes the cloned lambda on that thread.
 - `new_thread_loop` - Runs steps on a cloned-context thread.

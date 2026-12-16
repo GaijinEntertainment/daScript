@@ -2,14 +2,14 @@ options gen2
 
 require debugapi
 require daslib/fio
-require jobque
+require daslib/jobque_boost
 
 [export]
 def main() {
     let args <- get_command_line_arguments()
     let first_marker = args[length(args) - 2]
     let second_marker = args[length(args) - 1]
-    new_debugger_thread() {
+    new_debugger_thread() @() {
         let worker_args <- get_command_line_arguments()
         fwrite(worker_args[length(worker_args) - 2], "done")
         print("DAP_LIFECYCLE_WORKER=1\n")
@@ -21,7 +21,7 @@ def main() {
     var started = false
     while (!started) {
         try {
-            new_debugger_thread() {
+            new_debugger_thread() @() {
                 let worker_args <- get_command_line_arguments()
                 fwrite(worker_args[length(worker_args) - 1], "done")
                 print("DAP_LIFECYCLE_WORKER=2\n")

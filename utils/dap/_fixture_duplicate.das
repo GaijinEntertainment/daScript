@@ -1,11 +1,11 @@
 options gen2
 
-require jobque
+require daslib/jobque_boost
 
 [export]
 def main() {
-    new_debugger_thread() {
+    new_debugger_thread() @() {
     }
-    new_debugger_thread() {
+    new_debugger_thread() @() {
     }
 }
