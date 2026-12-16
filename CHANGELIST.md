@@ -212,6 +212,7 @@
 
 ### Build / CI
 
+- **The web build leaves dasCUDA out** - it compiled the C++ module but not its das files, so `require ?cuda` answered true and the dasLLAMA node host failed to find `cuda/cuda_kernel`.
 - **The threaded wasm64 `daslang.js` links** (#4847) - the build wraps `emscripten_futex_wait` on every link, and the `daslang` stub now carries the wrapper (`src/hal/wasm_thread_malloc.cpp`), so the dasLLAMA node host builds in the site configuration.
 - **The bundle smoke compiles `simulate.h` against the installed `include/` alone** (#4456) - one `-fsyntax-only` translation unit catches a header the install rules forget when only `daScript/` paths appear in includes; a Windows bundle or a box without a C++ compiler skips the row
 - **The SDK ships dasImgui's C++ headers** (#4622) - the module's binding headers, its generated `.inc` files and the Dear ImGui headers install beside `dasModuleImgui.lib`, so `daspkg install dasImguiImplot` and `dasImguiNodeEditor` build against an installed SDK; before, the import library shipped without the headers those packages include
