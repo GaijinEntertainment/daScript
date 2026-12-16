@@ -249,13 +249,24 @@ def writeStandaloneCtor(cfg : StandaloneContextCfg; initFunctions : string; var 
     }
 
     write(tw, "     // start totalVariables\n");
-    for (pvar in lookupVariableTable) {
-        let vindex = variable_index(program, pvar)
-        write(tw, "    InitGlobalVar(context, &context.globalVariables[{vindex}/*pvar->index*/], GlobalVarInfo(\"")
-        write(tw, "{pvar.name}\", \"{pvar |> get_mangled_name()}\", {pvar._type.sizeOf}, {pvar.flags.global_shared}));\n");
-        if (keepGlobalRtti(program, pvar, fullRtti)) {
-            write(tw, "    context.globalVariables[{vindex}].debugInfo = &__gvar_info_{vindex};\n");
+    if (!empty(lookupVariableTable)) {
+        write(tw, "    struct GlobalRow \{ int idx; const char * name; const char * mangledName; ")
+        write(tw, "uint32_t typeSize; bool shared; VarInfo * debugInfo; \};\n")
+        write(tw, "    static const GlobalRow usedGlobals[] = \{\n")
+        for (pvar in lookupVariableTable) {
+            let vindex = variable_index(program, pvar)
+            let info = keepGlobalRtti(program, pvar, fullRtti) ? "&__gvar_info_{vindex}" : "nullptr"
+            let mangled = pvar |> get_mangled_name()
+            write(tw, "        \{{vindex}, \"{pvar.name}\", \"{mangled}\", {pvar._type.sizeOf}, ")
+            write(tw, "{pvar.flags.global_shared}, {info}\},\n")
         }
+        write(tw, "    \};\n")
+        write(tw, "    for (const auto & row : usedGlobals) \{\n")
+        write(tw, "        InitGlobalVar(context, &context.globalVariables[row.idx], ")
+        write(tw, "GlobalVarInfo(row.name, row.mangledName, row.typeSize, row.shared));\n")
+        write(tw, "        if (row.debugInfo) ")
+        write(tw, "context.globalVariables[row.idx].debugInfo = row.debugInfo;\n")
+        write(tw, "    \}\n")
     }
     write(tw, "     // end totalVariables\n\n");
     write(tw, "    context.allocateGlobalsAndShared();\n");
@@ -275,15 +286,24 @@ def writeStandaloneCtor(cfg : StandaloneContextCfg; initFunctions : string; var 
 
     if (!empty(initFunctions)) {
         write(tw, "     // start totalFunctions\n");
-        write(tw, "    struct FunctionStorage \{ int idx; FunctionInfo funcInfo; FuncInfo* debugInfo; \};\n");
-        write(tw, "    FunctionStorage usedFunctions[] = \{\n");
+        write(tw, "    struct FunctionRow \{ int idx; const char * name; ")
+        write(tw, "const char * mangledName; ")
+        write(tw, "uint64_t mnh; uint64_t aotHash; uint32_t stackSize; ")
+        write(tw, "bool unsafeOperation, fastCall, builtin, promoted, res_ref, pinvoke, wide; ")
+        write(tw, "FuncInfo * debugInfo; \};\n")
+        write(tw, "    static const FunctionRow usedFunctions[] = \{\n");
         write(tw, "{initFunctions}");
         write(tw, "    \};\n");
         write(tw, "    // end totalFunctions\n");
         write(tw, "    vector<pair<uint64_t, SimFunction*>> id_to_funcs;\n");
-        write(tw, "    for (const auto& [index, func_info, debug_info]: usedFunctions) \{\n");
+        write(tw, "    id_to_funcs.reserve({usedFunctionCount});\n");
+        write(tw, "    for (const auto & row : usedFunctions) \{\n");
+        write(tw, "        const int index = row.idx;\n");
+        write(tw, "        FunctionInfo func_info(row.name, row.mangledName, row.mnh, ")
+        write(tw, "row.aotHash, row.stackSize, row.unsafeOperation, row.fastCall, ")
+        write(tw, "row.builtin, row.promoted, row.res_ref, row.pinvoke, row.wide);\n")
         write(tw, "        InitAotFunction(context, &context.functions[index], func_info);\n");
-        write(tw, "        context.functions[index].debugInfo = debug_info;\n");
+        write(tw, "        context.functions[index].debugInfo = row.debugInfo;\n");
         write(tw, "        DAS_VERIFYF(context.functionLookup->valueByMnh(func_info.mnh)==uint32_t(index), \"standalone function '%s' sits at index %d, its emitted lookup says %u\", func_info.name.c_str(), int(index), context.functionLookup->valueByMnh(func_info.mnh));\n");
         write(tw, "        id_to_funcs.emplace_back(func_info.aotHash, &context.functions[index]);\n");
         write(tw, "        anyPInvoke |= func_info.pinvoke;\n");
@@ -441,7 +461,7 @@ def GetFunctionInfo(program : ProgramPtr; pfun : Function?; index : int; info : 
                     "{pfun.result.isRefType && !pfun.result.flags.ref}",
                     "{pfun.moreFlags.pinvoke}",
                     "{pfun.hasWideSignature}"]
-        write(tw, "        \{{index}, FunctionInfo({args|>join(", ")}), {info}\},\n");
+        write(tw, "        \{{index}, {args|>join(", ")}, {info}\},\n");
     }
 }
 
