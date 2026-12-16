@@ -107,12 +107,12 @@ jobs:
 
     # Its own sccache slot, same local-disk shape as the matrix cells: the release-modules
     # configure compiles a surface no matrix cell does (dasHV, dasLLVM, dasAudio, dasSQLITE,
-    # dasGLFW, ...), so a matrix slot would serve it few hits. 2000M holds the full object set.
+    # dasGLFW, ...), so a matrix slot would serve it few hits. 1500M holds the full object set.
     - uses: mozilla-actions/sccache-action@v0.0.10
     - run: |
         echo "SCCACHE_DIR=${{ runner.temp }}/sccache" >> $GITHUB_ENV
         echo "SCCACHE_GHA_ENABLED=false" >> $GITHUB_ENV
-        echo "SCCACHE_CACHE_SIZE=2000M" >> $GITHUB_ENV
+        echo "SCCACHE_CACHE_SIZE=1500M" >> $GITHUB_ENV
         # DASCI_CACHE is the self-hosted runner's own disk; the repository's cache quota does not bound it.
         if [ -n "${DASCI_CACHE:-}" ]; then
           echo "SCCACHE_DIR=$DASCI_CACHE/sccache/bundle-linux-64-Release" >> $GITHUB_ENV
@@ -202,7 +202,7 @@ jobs:
       with:
         mode: restore
         key: sccache-linux-gcc-Release
-        sccache-size: 2000M
+        sccache-size: 1500M
 
     - name: "Configure: tools disabled"
       run: |
