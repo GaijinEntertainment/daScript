@@ -182,12 +182,12 @@ if(NOT DAS_TOOLS_DISABLED)
                   modules/dasLLVM/tests/llvm_jit_cache.das modules/dasLLVM/tests/llvm_jit_debug_info.das
                   modules/dasLLVM/tests/llvm_jit_hints.das modules/dasLLVM/tests/llvm_jit_sanitize.das
                   modules/dasLLVM/tests/uncategorized.das modules/dasLLVM/tests/llvm_ir_dsl_loop.das)
-    das_lane_dastest_target(run_tests_llvm_tune COMMENT "Testing the llvm_tune framework"
+    das_lane_dastest_target(run_tests_llvm_tune COMMENT "Testing the tune framework"
         JIT_FILES modules/dasLLVM/tests/llvm_tune.das modules/dasLLVM/tests/llvm_cpu_class.das
                   modules/dasLLVM/tests/llvm_tune_manifest.das modules/dasLLVM/tests/llvm_tune_progress.das
                   modules/dasLLVM/tests/llvm_tune_requires.das modules/dasLLVM/tests/llvm_tune_stats.das
                   modules/dasLLVM/tests/test_tune.das modules/dasLLVM/tests/test_tuned.das)
-    das_lane_dastest_target(run_tests_llvm_tune_slow COMMENT "Testing the llvm_tune framework (slow tuner runs)"
+    das_lane_dastest_target(run_tests_llvm_tune_slow COMMENT "Testing the tune framework (slow tuner runs)"
         JIT_FILES modules/dasLLVM/tests/llvm_tune_scope.das)
     das_lane_dastest_target(run_tests_llvm_exe COMMENT "Testing the standalone exe"
         JIT_FILES modules/dasLLVM/tests/llvm_exe.das)

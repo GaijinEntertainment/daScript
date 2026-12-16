@@ -12,7 +12,7 @@ options no_global_variables = false
 module llvm_jit_intrin shared private
 
 require llvm/daslib/llvm_boost
-require llvm/daslib/llvm_cpu_class
+require daslib/cpu_class
 require llvm/daslib/llvm_jit_common
 require llvm/daslib/llvm_jit_runtime
 require llvm/daslib/ir_dsl

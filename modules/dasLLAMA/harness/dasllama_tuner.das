@@ -8,7 +8,7 @@ require strings   // find — the NOISE GATE refusal detector in run_half
 require daslib/jobque_boost   // get_total_hw_cores: the measurement-regime lane count
 require daslib/json
 require daslib/json_boost
-require llvm/daslib/llvm_tune   // tune_history_archive + tune_median — the mint diff/archive
+require daslib/tune   // tune_history_archive + tune_median — the mint diff/archive
 require tuner_cli               // --tune-paranoid, shared with both halves
 require math
 require dasllama/dasllama_env

@@ -1,7 +1,7 @@
 options gen2
 
 require _llvm_tune_profiles_lib
-require llvm/daslib/llvm_env
+require daslib/jit_env
 
 // App-face fixture for the defaults-profile test of
 // llvm_tune_scope.das: default policy (auto), so an untuned start

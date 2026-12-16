@@ -27,8 +27,7 @@ require dasllama/dasllama_common // the runtime-knob getters (the profile's "run
 require dasllama/dasllama_fat_start   // dasllama_runtime_snapshot + dasllama_metal_crown_race - the runtime section's writer and race, shared with a fat exe's first start
 require dasllama/dasllama_mtp_gemma   // gemma_drafter_sidecar - the assistant-depth confirm's vehicle test
 require dasllama/dasllama_tune   // [dasllama_grid] emitter
-require llvm/daslib/llvm_tune    // tune_sidecar_merge — the app-sidecar upsert writer
-require daslib/tune              // [tune_policy] - inert without dasLLVM
+require daslib/tune    // tune_sidecar_merge — the app-sidecar upsert writer
 require ?das_metal dasllama/dasllama_metal_prefill  // the Metal prefill constants the runtime snapshot records (Apple static_if half)
 require tuner_cli               // the shared tuner CLI
 require tuner_noise             // the noise gate + the measured floor, shared with the other half
@@ -2162,7 +2161,7 @@ def main : int { // nolint:STYLE037,STYLE038 — flat one-bench-per-kernel rail;
     // join the "kernels" section next to the [tune] generator perms, "runtime" is replaced —
     // this tuner owns it — and everything else (other scopes' keys) survives
     noise_provenance_stamp()
-    let ppath = box_profile_path()
+    let ppath = tune_manifest_path()
     var wrote = tune_sidecar_merge(winners, runtime)
     wrote = tune_sidecar_section_merge("race", g_race) && wrote
     if (kneesOnly) {   // the knees' keys alone: every other runtime knob stays as the sidecar holds it

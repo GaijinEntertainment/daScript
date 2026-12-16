@@ -8,9 +8,9 @@ require strings
 require _spawn_common
 require daslib/json
 require daslib/json_boost
-require llvm/daslib/llvm_tune
-require llvm/daslib/llvm_cpu_class
-require llvm/daslib/llvm_jit_cli
+require daslib/tune
+require daslib/cpu_class
+require daslib/jit_cli
 require daslib/option
 
 // [tune_scope]/[tune_policy]/--tune/tune_status round-trip through child daslang processes
@@ -62,7 +62,7 @@ def test_llvm_tune_scope_documentation(t : T?) {
     remove(docsSidecar)
     var ldocs : array<string>
     t |> equal(spawn_child("{tune_env("error")}\"{bin}\" -no-module-cache -documentation \"{docsClient}\"", ldocs), 0)
-    t |> success(!(ldocs |> has("llvm_tune:")))
+    t |> success(!(ldocs |> has("tune: ")))
     t |> success(!(ldocs |> has("untuned")))
     t |> success(ldocs |> has("RESULT 5"))
     t |> success(!fexist(docsSidecar))
@@ -172,7 +172,7 @@ def test_llvm_tune_scope_policy(t : T?) {   // nolint:STYLE038 - flat numbered p
     let aotOut = outRes as value
     var l7 : array<string>
     t |> equal(spawn_child("{tune_env("error")}\"{bin}\" -aot \"{client}\" \"{aotOut}\"", l7), 0)
-    t |> success(!(l7 |> has("llvm_tune:")))
+    t |> success(!(l7 |> has("tune: ")))
     t |> success(!(l7 |> has("untuned")))
 
     // 8. -exe gate: stamping runs (fallback, no sidecar) but the policy rail is dead

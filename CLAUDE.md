@@ -143,7 +143,7 @@ Task-specific instructions are split into skill files under `skills/`. You MUST 
 | `skills/internal/writing_skills.md` | Adding a `skills/*.md` file, moving content between skills, or reviewing a skill change |
 | `skills/internal/aot_testing.md` | AOT test files, `test_aot` binary, `Module::aotRequire()`, AOT hash mismatches |
 | `skills/tune.md` | The `[tune]` kernel-tuning framework - `[tune_perm]`/`[tune_scope]`/`[tune_policy]`/`--tune`, sidecars, kernel families |
-| `skills/internal/llvm_tune_internals.md` | Maintaining `modules/dasLLVM/daslib/llvm_tune.das` itself |
+| `skills/internal/tune_internals.md` | Maintaining `daslib/tune.das` itself |
 | `skills/internal/visitor_gen_bind.md` | Adding `Visitor` virtual methods / `canVisit*` gates / `gen_bind.das` regen |
 | `skills/daslang_live.md` | `daslang-live`, live-reload lifecycle, `[live_command]`, `[before_reload]`/`[after_reload]` |
 | `skills/internal/daslang_lsp.md` | Working on `utils/lsp/` (the LSP server) - locked architecture, coordinate conventions, protocol tests |

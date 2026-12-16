@@ -1,9 +1,9 @@
 options gen2
 options indenting = 4
 
-module llvm_cpu_class shared public
+module cpu_class shared public
 
-require llvm/daslib/llvm_jit_cli
+require daslib/jit_cli
 require daslib/option
 require daslib/match
 require daslib/strings_boost
@@ -267,7 +267,6 @@ bitfield public X64Tiers {
     amx_bf16
 }
 
-[arch(at = "../ARCHITECTURE_TARGET_FEATURES.md#x64-tier-gates")]
 def public x64_tiers(f : CpuFeatures) : X64Tiers {
     var t : X64Tiers
     t.vnni256 = f.avx2 && (f.avxvnni || (f.avx512vnni && f.avx512vl))
@@ -301,7 +300,7 @@ def public any_row_runs(row_requires : array<string>; set : CpuFeatures) : bool 
 //! The class a cross compile to `triple` builds for: wasm-simd128
 //! for a wasm64 triple, the named `baseline` for another; none for
 //! a native compile and a triple with no class named.
-[arch(at = "../ARCHITECTURE_CPU_CLASSES.md#cross-class")]
+[arch(at = "ARCHITECTURE_CPU_CLASSES.md#cross-class")]
 def public jit_cross_class(triple : string; baseline : CpuClass) : CpuClass {
     return CpuClass.none if (empty(triple))
     return starts_with(triple, "wasm64") ? CpuClass.wasm_simd128 : baseline
@@ -309,13 +308,13 @@ def public jit_cross_class(triple : string; baseline : CpuClass) : CpuClass {
 
 //! The `--jit-target-arch` class, else `env_baseline`
 //! (`DAS_JIT_BASELINE`); "" when the build targets the running box.
-[arch(at = "../ARCHITECTURE_CPU_CLASSES.md#cpu-classes")]
+[arch(at = "ARCHITECTURE_CPU_CLASSES.md#cpu-classes")]
 def public jit_baseline_class(cli : JitCliOptions; env_baseline : string) : string =>
     strip(cli.target_arch |> unwrap_or(env_baseline))
 
 //! "" when the baseline is unset or names a class of `arch` (an
 //! arch's generic class); else the refusal text.
-[arch(at = "../ARCHITECTURE_CPU_CLASSES.md#cpu-classes")]
+[arch(at = "ARCHITECTURE_CPU_CLASSES.md#cpu-classes")]
 def public jit_baseline_error(baseline : string; arch : CpuClass) : string {
     if (empty(baseline)) {
         return ""

@@ -1,6 +1,6 @@
 options gen2
 
-require llvm/daslib/llvm_tune
+require daslib/tune
 
 // Fake tuner for scope llvm_tune_scope_probe2 (no [test] on purpose): upserts ONLY its own
 // key into the shared app sidecar — running after tuner 1 it must not clobber scope_add

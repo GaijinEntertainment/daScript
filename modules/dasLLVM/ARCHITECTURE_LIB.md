@@ -76,6 +76,6 @@ with different ones fails at link or traps at run time.
 pipeline and the DLL path's codegen-side target machine. A shipped artifact and AOT-object
 emission (`emit_object_only`) deliberately stay at codegen level 3: shipped artifacts are not
 content-addressed, so a tier change there has no cache guard to catch it. At level 0 the
-injected tune-policy default becomes `fallback` (`jit_cli_opt_level()` in `llvm_tune.das`):
+injected tune-policy default becomes `fallback` (`jit_cli_opt_level()` in `daslib/tune.das`, repo root):
 tune winners are raced under O3 codegen, so an O0 run cannot represent them and must not block
 on the tuner to mint them.

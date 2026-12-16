@@ -3,7 +3,6 @@ options gen2
 module _llvm_tune_profiles_lib public
 
 require daslib/tune public
-require llvm/daslib/llvm_tune public
 
 // Library-side fixture for the defaults-profile test of
 // llvm_tune_scope.das: a scope that

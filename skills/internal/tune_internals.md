@@ -1,20 +1,18 @@
-# llvm_tune internals (repo-only)
+# tune internals (repo-only)
 
-Read before touching `modules/dasLLVM/daslib/llvm_tune.das` or its tests. The framework
+Read before touching `daslib/tune.das` or its tests in `modules/dasLLVM/tests/` (`llvm_tune_*`,
+`test_tuned*`, `cant_tune*`). The framework
 itself - every annotation, the policy rail, the sidecar contract - is `skills/tune.md`; this
 file is only what maintaining the implementation needs on top of it.
 
-`llvm_tune.das` registers one annotation of its own, `[tune_policy_default_applied]`, the
-marker the default-policy pass stamps. The six user-facing names plus the default-policy
-infer pass are registered by `daslib/tune`, whose shells forward here - `tune_apply`,
-`tune_perm_apply`, `tune_companion_apply`, `tune_scope_apply`, `tune_policy_apply`,
-`tune_default_policy_apply`, and `llvm_code_apply` in `llvm_code.das`, plus `[tune]`'s
-`patch` forwarding to `tune_carry_annotations` - under
-`static_if (typeinfo module_exists(llvm_tune))`, and do nothing when the guard is
-false. Adding an annotation, or a hook of one (`apply`, `patch`), means adding both halves. A shell may not stay behind in this
-module: **a module's macro state is per-module**, so `g_scopes`, `g_perm_rows` and
-`g_companion_rows` are only consistent while every writer and reader runs in one macro
-context - which is why the infer pass moved to `daslib/tune` with the annotations.
+`tune.das` registers every user-facing annotation, the default-policy infer pass and
+`[tune_policy_default_applied]`, the marker that pass stamps; each annotation class forwards to
+its `*_apply` function (`tune_apply`, `tune_perm_apply`, `tune_companion_apply`,
+`tune_scope_apply`, `tune_policy_apply`, `tune_default_policy_apply`, `llvm_code_apply`), and
+`[tune]`'s `patch` to `tune_carry_annotations`. **An annotation or a pass that touches `g_scopes`,
+`g_perm_rows` or `g_companion_rows` registers in `tune.das`, never in a module of its own** - a
+module's macro state is per-module, so those tables stay consistent only while every writer and
+reader runs in one macro context.
 
 ## Macro-context traps
 
@@ -34,7 +32,7 @@ context - which is why the infer pass moved to `daslib/tune` with the annotation
   question walks `compiling_program() |> for_each_module()` (`module_compiled`).
 - **`get_command_line_arguments()` aliases a process-global locked array.** Never `delete` it.
 - **A shared macro-module global is a per-requiring-module copy.** `llvm_exe` calling an
-  `llvm_tune` function reads `llvm_exe`'s own (empty) copy of `g_scopes` - the same trap as
+  `tune` function reads `llvm_exe`'s own (empty) copy of `g_scopes` - the same trap as
   the `[llvm_code]` generator registry. Anything a second macro module must read travels
   through the AST, a file, or the environment. Hence `tune_scopes_status(prog, view)` walks
   `[tune_scope]` structure annotations plus `[tune]` functions rather than the bank, and
@@ -42,7 +40,7 @@ context - which is why the infer pass moved to `daslib/tune` with the annotation
 - **The bank holds nothing for a module the module cache served.** A cached module replays its
   AST and runs no apply, so a policy banks the program's scopes off their `[tune_scope]`
   annotations before it reads the bank (`bank_declared_scopes`;
-  `modules/dasLLVM/ARCHITECTURE_CPU_CLASSES.md#tune-scope-bank`). `scope_of_annotation` builds
+  `daslib/ARCHITECTURE_CPU_CLASSES.md#tune-scope-bank`). `scope_of_annotation` builds
   the record for the apply and for that walk: a new `[tune_scope]` argument is read there, once.
   A test of a policy runs it over a module cache too - a child under `-no-module-cache` never
   takes this path.
@@ -71,10 +69,10 @@ context - which is why the infer pass moved to `daslib/tune` with the annotation
 - `cpu_supports` must answer on arm64 as well as x86 (sysctl / `AT_HWCAP` /
   `IsProcessorFeaturePresent`, LLVM target-feature spellings). An x86-only probe that fails
   closed leaves every arm `requires=` gate silently never firing.
-- Template stamping (`src=`) lives beside the generator path in `llvm_tune.das`:
-  `modules/dasLLVM/ARCHITECTURE_TUNE_TEMPLATES.md#tune-template-stamp` names each function. The
-  emitter half is that document's `#stamped-kernel-calls` and
-  `modules/dasLLVM/ARCHITECTURE_CPU_CLASSES.md#fat-class-copies`.
+- Template stamping (`src=`) lives beside the generator path in `tune.das`:
+  `daslib/ARCHITECTURE_TUNE_TEMPLATES.md#tune-template-stamp` names each function. The
+  emitter half is `modules/dasLLVM/ARCHITECTURE_STAMPED_KERNELS.md#stamped-kernel-calls` and
+  `#fat-class-copies`.
 - `DAS_TUNE_POLICY=reference` is env-only by construction: the `[tune]` stamps in required
   libraries compile before the root that would declare it, so `missing = "reference"` is
   rejected at the annotation.
@@ -107,7 +105,7 @@ plus the `llvm_code_selftest::host_features` probe in `modules/dasLLVM/tests/llv
 
 ## The fat mode
 
-Mechanism: `modules/dasLLVM/ARCHITECTURE_CPU_CLASSES.md#fat-mode`. Maintenance notes:
+Mechanism: `daslib/ARCHITECTURE_CPU_CLASSES.md#fat-mode`. Maintenance notes:
 
 - `stamp_fat` runs INSTEAD of the normal-mode pick, so a rule that changes how a winner is
   resolved (eligibility, companions' own entries, the fallback chain) has two homes: `tune_apply`
@@ -123,24 +121,22 @@ Mechanism: `modules/dasLLVM/ARCHITECTURE_CPU_CLASSES.md#fat-mode`. Maintenance n
   `DAS_JIT_BASELINE` of the build or a `DAS_JIT_*_FORCE_FEATURES` override for the pick.
 - Every `pin_profile_chain` under fat pins the WHOLE ladder, because the ship set reads classes
   above the baseline.
-- Every runtime word `llvm_tune` sets at `[init]` and reads later (`tune_fat_mask`,
-  `tune_fat_built`, `tune_library_built`, and their setters) is an `[llvm_code]` stub over an
-  LLVM-side global (`llvm_tune_fat_word.das`), never a plain das global - a new word takes the
-  same shape: an engine's
-  pooled job contexts are forked with the init script skipped, and a das global there is zero,
-  which dispatches every worker to the baseline clone. The fixture's `FORK` value is that cell.
-  The stubs' `[llvm_code]` spelling is `llvm_code_shell.das` - `llvm_tune` cannot require
-  `daslib/tune` - and that require must stay non-public, or a program sees two annotations of
-  the name.
-- `llvm_tune` must never require the LLVM bindings (`llvm_boost`, `llvm_jit_code`, anything
+- Every runtime word `tune` sets at `[init]` and reads later (`tune_fat_mask`,
+  `tune_fat_built`, `tune_library_built`) is a process word - one of the process-global `int`
+  slots the builtins `process_word(slot)` / `process_word_set(slot, value)` share across every
+  context - never a plain das global: an engine's pooled job contexts are forked with the init
+  script skipped, and a das global there is zero, which dispatches every worker to the baseline
+  clone. A new word takes a new `TUNE_WORD_*` constant beside the others in `tune.das`, on a slot
+  no other `process_word` caller uses. The fixture's `FORK` value is that cell.
+- `tune` must never require the LLVM bindings (`llvm_boost`, `llvm_jit_code`, anything
   under `bindings/`): its closure reaches every `[tune_policy]` program, JIT or not, and the
   bindings' `[extern]` stubs land in the `dasbind` builtin in a per-process set and order, which
   the module cache reads as a builtin hash drift (`test_tuned.das`'s cache cell reds first).
-  Generators live in modules `llvm_user_modules` requires; the annotation shell is its own module.
+  Generators live in modules `llvm_user_modules` requires.
 
 ## The forced file
 
-Mechanism: `modules/dasLLVM/ARCHITECTURE_CPU_CLASSES.md#tune-forced-file`. Maintenance notes:
+Mechanism: `daslib/ARCHITECTURE_CPU_CLASSES.md#tune-forced-file`. Maintenance notes:
 
 - `tune_force_path()` is the only reader of the forced-file knob, `DAS_TUNE_FORCE`. `tune_manifest_path` answers the in-process
   override first, then the forced file, then `DAS_TUNE_MANIFEST`, then the default beside the app.

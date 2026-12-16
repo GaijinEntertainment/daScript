@@ -12,8 +12,8 @@ require user_state                    // write_config - the /config save
 require dashv/dashv_boost public
 require daslib/json_boost
 require daslib/toml             // write_toml: POST /config persists the authoritative config
-require ?llvm dasllama/dasllama_exchange   // nolint:STYLE030,LINT019 — OPTIONAL: the /exchange surface + submit rails, which ride the tune framework
-require [tune_framework]   // nolint:STYLE030,LINT019 — OPTIONAL: tune_manifest_path, the /exchange apply target, reached only inside the exchange arms
+require ?llvm dasllama/dasllama_exchange   // nolint:STYLE030,LINT019 — OPTIONAL: the /exchange surface + submit rails, built only with dasLLVM
+require daslib/tune   // tune_manifest_path, the /exchange apply target
 require daslib/defer            // defer() { delete js } — free the parsed request JSON on every exit path
 require model_catalog           // the curated list + the /catalog download rail
 require serving_knobs public    // the serving spellings shared with dasllama-cli (quant / kv / metal / tts lane + file set / the --gpu pick)
@@ -1340,24 +1340,20 @@ def private ibench_backend(si : int) : string {
 }
 
 //! the tune state the rows measured on - `fat` (the shipped class clones), `tuned` (every kernel
-//! from a manifest or a profile), `untuned (N of M on fallback)`, or `none` without the framework
+//! from a manifest or a profile), `untuned (N of M on fallback)`, or `none` when nothing was stamped
 def private ibench_tune_state() : string {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        if (tune_fat_built()) {
-            return "fat"
-        }
-        var inscope rows <- tune_status()
-        if (empty(rows)) {
-            return "none"
-        }
-        var fallback = 0
-        for (r in rows) {
-            fallback += (r.source == "manifest" || r.source == "profile") ? 0 : 1
-        }
-        return fallback == 0 ? "tuned" : "untuned ({fallback} of {length(rows)} on fallback)"
-    } else {
+    if (tune_fat_built()) {
+        return "fat"
+    }
+    var inscope rows <- tune_status()
+    if (empty(rows)) {
         return "none"
     }
+    var fallback = 0
+    for (r in rows) {
+        fallback += (r.source == "manifest" || r.source == "profile") ? 0 : 1
+    }
+    return fallback == 0 ? "tuned" : "untuned ({fallback} of {length(rows)} on fallback)"
 }
 
 def private ibench_log(text : string) {
@@ -5287,8 +5283,8 @@ def private handle_config_save(req : FrontReq; var resp : Reply) : http_status {
 
 // ===== the exchange surface (GET /exchange + the apply/submit/retune levers) =====
 
-def private exchange_absent(var resp : Reply) : http_status {   // nolint:LINT022,LINT019 — reached only from the no-framework static_if arm, which a build with dasLLVM drops; on a host without dasLLVM the arm compiles and the rule is silent
-    return resp |> JSON(error_body("the sidecar exchange is not in this build (no tune framework)", "not_found"), http_status.NOT_FOUND)
+def private exchange_absent(var resp : Reply) : http_status {   // nolint:LINT022,LINT019 — reached only from the no-exchange static_if arm, which a build with dasLLVM drops; on a host without dasLLVM the arm compiles and the rule is silent
+    return resp |> JSON(error_body("the sidecar exchange is not in this build (no dasLLVM)", "not_found"), http_status.NOT_FOUND)
 }
 
 // The exchange control routes are an operator surface reached through the loopback control
@@ -5368,13 +5364,9 @@ def private handle_exchange_matches(req : FrontReq; var resp : Reply) : http_sta
 
 // A fat release bakes one kernel clone per CPU class and never tunes, so the exchange has nothing
 // to apply, share or redo on it; the read-only status and matches stay, the levers answer this.
-def private fat_exe_exchange_refusal(var resp : Reply) : http_status {   // nolint:LINT012,LINT022,LINT019 — resp and every caller sit in llvm_tune static_if halves; a host without dasLLVM compiles the bare-OK arm alone
-    static_if (typeinfo module_exists(llvm_tune)) {
-        if (!tune_fat_built()) return http_status.OK
-        return resp |> JSON(error_body("this is a fat release: the kernels are baked per CPU class, so there is no tune of this box to share, apply or redo - the SDK's daslang -jit run tunes the box", "invalid_request_error"), http_status.BAD_REQUEST)
-    } else {
-        return http_status.OK
-    }
+def private fat_exe_exchange_refusal(var resp : Reply) : http_status {   // nolint:LINT022,LINT019 — every caller sits in a dasllama_exchange static_if half
+    if (!tune_fat_built()) return http_status.OK
+    return resp |> JSON(error_body("this is a fat release: the kernels are baked per CPU class, so there is no tune of this box to share, apply or redo - the SDK's daslang -jit run tunes the box", "invalid_request_error"), http_status.BAD_REQUEST)
 }
 
 def private handle_exchange_apply(req : FrontReq; var resp : Reply) : http_status {

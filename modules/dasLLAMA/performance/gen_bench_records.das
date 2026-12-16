@@ -8,7 +8,6 @@ require profile_common
 require dasllama/dasllama_env   // the g_env_* knob globals ([EnvConfig] declarations; ENVIRONMENT.md is generated from them)
 require dasllama/dasllama_image   // dlim_wipe + dlim_inventory — the batch lifecycle and the re-mint tripwire
 require daslib/tune             // [tune_policy]: the orchestrator never measures — it must never self-tune
-require llvm/daslib/llvm_tune   // the framework the annotation forwards to, and the visibility the auto-policy pass needs
 require daslib/clargs
 require daslib/command_line   // get_das_exe - the --jit child's daslang
 require daslib/fio

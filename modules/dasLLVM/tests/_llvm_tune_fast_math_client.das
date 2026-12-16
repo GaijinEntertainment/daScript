@@ -81,16 +81,14 @@ def main {
     print("HAND {bits(precise_sum__fat_handwritten(p, n))}\n")
     print("DIRECT {bits(precise_sum(p, n))}\n")
     print("REFERENCE {bits(precise_ref_sum(p, n))}\n")
-    static_if (typeinfo module_exists(llvm_tune)) {
-        var vs <- precise_sum_variants()
-        for (v in vs) {
-            print("VARIANT {v._0} {bits(invoke(v._1, p, n))}\n")
-        }
-        delete vs
-        var rs <- precise_ref_sum_variants()
-        for (v in rs) {
-            print("RVARIANT {v._0} {bits(invoke(v._1, p, n))}\n")
-        }
-        delete rs
+    var vs <- precise_sum_variants()
+    for (v in vs) {
+        print("VARIANT {v._0} {bits(invoke(v._1, p, n))}\n")
     }
+    delete vs
+    var rs <- precise_ref_sum_variants()
+    for (v in rs) {
+        print("RVARIANT {v._0} {bits(invoke(v._1, p, n))}\n")
+    }
+    delete rs
 }

@@ -2,7 +2,7 @@
 
 Companion of `ARCHITECTURE.md` (contract: `../../ARCHITECTURE_COMMON.md`): its aarch64 feature
 truth, x64 tier gates and idot lowerings sections moved here. Each section is cited by the code
-that embodies it. The CPU classes, the fat mode and tune under a class: `ARCHITECTURE_CPU_CLASSES.md`.
+that embodies it. The CPU classes, the fat mode and tune under a class: `../../daslib/ARCHITECTURE_CPU_CLASSES.md`.
 
 ## Host CPU feature truth on aarch64 {#aarch64-feature-truth}
 
@@ -29,7 +29,7 @@ run without a DLL cache ends on, a static daslang build always - is created thro
 with no cpu and no feature string, so its subtarget is the generic one, and `stamp_default_target_attrs`
 puts the default machine's cpu and string (the host's, or a baseline class's) on every defined function as `target-cpu` / `target-features`
 attributes, which the per-function subtarget lookup honors (the route the fat-mode clones of
-`ARCHITECTURE_CPU_CLASSES.md#fat-mode` already ride). A module the gates emitted SDOT into and the generic subtarget selects
+`daslib/ARCHITECTURE_CPU_CLASSES.md` (repo root) already ride). A module the gates emitted SDOT into and the generic subtarget selects
 aborts codegen with `Cannot select`; the attributes are what let the two agree.
 
 The two ways a feature reaches the target machine's string license different things. A
@@ -57,7 +57,7 @@ the only tier source there.
 The cpuid truth is `das_cpu_supports` (`src/builtin/module_builtin_runtime.cpp`), a hand-kept table
 keyed by the LLVM target-feature spelling - so the force env and `llc -mattr` take the same names.
 A tier feature usually lands as three parts: its cpuid line there, its bit in
-`CpuFeatures` (`daslib/llvm_cpu_class.das`, the profile fingerprint the `requires=` gates are
+`CpuFeatures` (`daslib/cpu_class.das`, the profile fingerprint the `requires=` gates are
 checked against), and - when the emitters branch on a combination - an `X64Tiers` bit. The cpuid line
 is the load-bearing one: a name missing from the table answers false on every box, so the perm
 that requires it declines everywhere and no error names the cause.

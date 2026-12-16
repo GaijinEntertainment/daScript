@@ -278,14 +278,9 @@ writes into one, this folder's `THIRD_PARTY_NOTICES.md`, or the `LICENSE.*` file
 text - docs, comments, or string data - it is a defect.**
 
 **A diff that writes a CPU feature name in a `[tune_perm]` `requires=` argument that
-the `CpuFeatures` bitfield (`modules/dasLLVM/daslib/llvm_cpu_class.das`, repo root) does not
+the `CpuFeatures` bitfield (`daslib/cpu_class.das`, repo root) does not
 carry adds its bit there in the same change.** A sidecar's `features` fingerprint records the box's
 pass/fail over that bitfield alone, so a box adopting a shipped profile re-runs the tuning the profile carries.
-
-**A diff that names a `[tune]` family's generated `<fn>_variants()` registry in a file under `dasllama/`
-puts that reference inside a `static_if (typeinfo module_exists(llvm_tune))` branch whose other branch
-compiles without it.** The tune framework generates those registries only when dasLLVM is built, so a
-build without it - the doc lane - fails to compile the engine module.
 
 **Every diff under this folder applies `REVIEW_FOLLOWUP.md` (beside this file) too.** Its rules bind a diff
 that fixes a problem, renames code, adds a rule or times a kernel form, whatever files the diff touches.

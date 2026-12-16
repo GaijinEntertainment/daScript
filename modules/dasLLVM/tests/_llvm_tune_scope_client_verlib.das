@@ -3,7 +3,6 @@ options gen2
 module _llvm_tune_scope_client_verlib public
 
 require daslib/tune public
-require llvm/daslib/llvm_tune public
 require _llvm_tune_scope_verlib  // nolint:STYLE030 — version_of= below names TESTVER by string
 
 // Version-pinned scope fixture for llvm_tune_scope.das: winners are

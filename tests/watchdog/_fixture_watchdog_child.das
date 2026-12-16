@@ -144,8 +144,8 @@ def main() : int {
     }
     if (mode == "tune-then-ok") {
         if (run == 1) {
-            print("llvm_tune: tuning scope 'fixture'\n")
-            print("llvm_tune: restart to apply the winners\n")
+            print("tune: tuning scope 'fixture'\n")
+            print("tune: restart to apply the winners\n")
             return 3
         }
         return 0

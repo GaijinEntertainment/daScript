@@ -11,9 +11,9 @@ require dasllama/dasllama_math_gen
 require dasllama/dasllama_math
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_gemm_schema
-require llvm   // nolint:STYLE030 - the witness, unguarded on purpose: the `_variants()` registries this bench runs exist only with dasLLVM, so a host without it skips this program as missing its prerequisite
-require llvm/daslib/llvm_env
-require llvm/daslib/llvm_tune
+require llvm   // nolint:STYLE030 - the witness, unguarded on purpose: the `_variants()` rows this bench runs are stamped only under the LLVM JIT, so a host without it skips this program as missing its prerequisite
+require daslib/jit_env
+require daslib/tune
 require math
 require strings
 require daslib/strings_boost

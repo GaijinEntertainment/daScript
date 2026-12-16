@@ -2151,8 +2151,7 @@ cards a git listing names, their `git add` and the commit's message.
 `test_exchange_schema.das` - model-free: the exchange validator, sweeping the ENTIRE in-tree
 records/sidecar corpus, so a writer-schema change reds here first; and hostile documents refused
 by named path - among them a `held` annotation that is a number or past its length bound, a
-ledger-row hold the control; and the exchange module compiled and run with dasLLVM left out
-(`_exchange_no_framework_root.das`, a child of its own: the claim is its compile).
+ledger-row hold the control.
 `test_fat_start.das` - model-free: the runtime section's writer and a fat exe's first-start race
 (`dasllama_fat_start`) - the snapshot's crowns and knobs, the writer (`dasllama_write_runtime_section`) writing the
 redirected sidecar's runtime section and the checked apply reading it back, and the same asserts over the race itself
@@ -5315,7 +5314,7 @@ inside a checkpoint or holding another model's, and every refusal by name with n
 reference cache's load (`test_parity_cache_roundtrip`, `test_parity_cache_rejects_corruption`), the `.dlim` wipe
 (`test_dlim_wipe`), the `[from_template]` stamp, a twin's held verdict on synthetic rows (`test_twin_rows_owed_poison`:
 a twin that owes its input poison and kept none fails one assert, one that kept it or owes none holds), the kernel
-report (`test_kernel_report`: `kernel_report` names the stamped kernel families or the reference kernels, and
+report (`test_kernel_report`: `kernel_report` names the stamped kernel families, and
 `prepared_image_alignment` is the image page), the GPU homes' one profile report (`test_rail_prof_report`:
 `rail_prof_lines` charges each stamp to its role and prints the chain's line under the home's tag, then a line a stamped
 role in role order with its share, an unstamped role left out and an empty ledger printing its chain line alone;

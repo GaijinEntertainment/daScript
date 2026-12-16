@@ -4,7 +4,7 @@ options _dasllama_internal = true
 module _child_metal_tensor shared
 
 require dasllama/dasllama_common
-require llvm/daslib/llvm_tune   // tune_box_identity: the fixture is this box's, so the verdict reads it
+require daslib/tune   // tune_box_identity: the fixture is this box's, so the verdict reads it
 require daslib/fio
 
 // the box-profile fixture test_box_profile.das spawns: a sidecar of this box crowning mulmm_q8, applied through the

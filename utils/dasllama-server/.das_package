@@ -42,7 +42,6 @@ def release() {
     release_include_from("modules/dasVulkan/vendor/Vulkan-Headers/LICENSE.md", "licenses/VULKAN_HEADERS.LICENSE")
     release_include_from("modules/dasVulkan/vendor/volk/LICENSE.md", "licenses/VOLK.LICENSE")
     release_include_from("modules/dasSpirv/SPIRV_HEADERS.LICENSE", "licenses/SPIRV_HEADERS.LICENSE")
-    release_include_from("modules/dasLLVM/LICENSE.TXT", "licenses/LLVM.LICENSE")
     release_include_from("modules/dasLLAMA/THIRD_PARTY_NOTICES.md", "licenses/DASLLAMA_THIRD_PARTY_NOTICES.md")
     release_include_from("modules/dasLLAMA/LICENSE.LLAMA_CPP", "licenses/LLAMA_CPP.LICENSE")
     release_include_from("modules/dasLLAMA/LICENSE.PARAKEET", "licenses/PARAKEET.LICENSE")

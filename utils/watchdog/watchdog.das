@@ -575,7 +575,7 @@ def public stage_rules() : array<StageRule> {
         StageRule(name = "jit_codegen", rank = 1, pattern = "LLVM JIT: DLL cache miss, codegen for"),
         StageRule(name = "jit_linked", rank = 2, pattern = "Library .+ linked - ok"),
         StageRule(name = "exchange_lookup", rank = 3, pattern = "exchange: scope .+ looking up a sidecar"),
-        StageRule(name = "tuning", rank = 4, pattern = "llvm_tune: tuning scope"),
+        StageRule(name = "tuning", rank = 4, pattern = "tune: tuning scope"),
         StageRule(name = "tune_restart", rank = TUNE_RESTART_RANK, pattern = "restart to apply the winners"),
         StageRule(name = "model_load", rank = 6, pattern = "dasLLAMA: prepared image mapped"),
         StageRule(name = "asr_init", rank = 7, pattern = "starting \\d+ asynchronous ASR worker"),
@@ -633,8 +633,9 @@ def private round_to(v : float; digits : int) : float {
 }
 
 // ---------------------------------------------------------------------------------------------
-// `@tune <kind> k=v ...` lines from llvm_tune: a supervised child never owns a terminal, so it
-// forwards structured progress instead of drawing a bar; the kernel boundaries are logged
+// `@tune <kind> k=v ...` lines from daslib/tune: a supervised child
+// never owns a terminal, so it forwards structured progress instead
+// of drawing a bar; the kernel boundaries are logged
 
 //! `(kind, fields)` for a `<prefix><kind> k=v ...` line; kind is empty when the line is not one.
 def public parse_child_event(message, prefix : string) : tuple<kind : string; fields : table<string; string>> {

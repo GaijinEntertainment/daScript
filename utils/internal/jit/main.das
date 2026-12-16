@@ -8,8 +8,8 @@ require daslib/strings_boost
 require dastest/folder_filter
 require dastest/fs
 
-require llvm/daslib/llvm_env
-require llvm/daslib/llvm_jit_cli
+require daslib/jit_env
+require daslib/jit_cli
 require llvm/daslib/llvm_jit_sweep
 require llvm/daslib/llvm_jit_run // nolint:STYLE030 registration side effect: bakes the native llvm module into a standalone -exe build (see simulate() comment below)
 

@@ -417,7 +417,7 @@ def private write_stub_tuner(root, scope, tuner_requires, tuner_body,
         "options gen2\nrequire daslib/fio\n{tuner_requires}" +
         "[export]\ndef main() \{\n{tuner_body}" +
         "    fwrite(get_env_variable(\"DAS_TUNE_MANIFEST\"), fread({payload_expr}))\n\}\n")
-    return ("require daslib/tune\nrequire llvm/daslib/llvm_tune\n" +
+    return ("require daslib/tune\n" +
         "[tune_scope(name=\"{scope}\", tuner=\"stub_tuner.das\")]\n" +
         "struct StubScope \{\n    unused : int\n\}\n")
 }
@@ -443,8 +443,8 @@ def private write_tunestub_fixture(tmp_root : string) {
 [test(description = "a tune scope ships its resolved manifest beside the exe, and an exported DAS_TUNE_MANIFEST takes neither the mint nor the ship", timeout = 1200)]
 def test_cmd_release_ships_minted_scope_manifest(t : T?) {
     t |> run("a tune scope's RESOLVED manifest ships beside the exe") @(tt : T?) {
-        let tmp_root = "{get_das_root()}/_test_release_tunescope"
-        let out_dir = "{get_das_root()}/_test_release_tunescope_out"
+        let tmp_root = replace("{test_temp_dir()}/_test_release_tunescope", "\\", "/")
+        let out_dir = replace("{test_temp_dir()}/_test_release_tunescope_out", "\\", "/")
         force_rmdir(tmp_root)
         force_rmdir(out_dir)
         write_tunestub_fixture(tmp_root)
@@ -470,8 +470,8 @@ def test_cmd_release_ships_minted_scope_manifest(t : T?) {
         force_rmdir(out_dir)
     }
     t |> run("an exported DAS_TUNE_MANIFEST takes neither the mint nor the ship") @(tt : T?) {
-        let tmp_root = "{get_das_root()}/_test_release_tunescope_env"
-        let out_dir = "{get_das_root()}/_test_release_tunescope_env_out"
+        let tmp_root = replace("{test_temp_dir()}/_test_release_tunescope_env", "\\", "/")
+        let out_dir = replace("{test_temp_dir()}/_test_release_tunescope_env_out", "\\", "/")
         force_rmdir(tmp_root)
         force_rmdir(out_dir)
         write_tunestub_fixture(tmp_root)
@@ -505,7 +505,22 @@ def private write_fat_fixture(tmp_root : string; with_profile : bool) {
         fwrite("{tmp_root}/defaults/{low}.tune-defaults.json",
             "\{ \"kernels\" : \{ \"fat_kernel\" : \"k2\" \}, \"provenance\" : \{ \"features\" : \"{features}\" \} \}")
     }
-    fwrite("{tmp_root}/main.das", "options gen2\nrequire daslib/tune\nrequire llvm/daslib/llvm_tune\n[tune_scope(name=\"fatscope\", defaults=\"./defaults\")]\nstruct FatScope \{\n    unused : int\n\}\n[tune_perm(k = 0), tune_perm(k = 1), tune_perm(k = 2), tune(gen = \"llvm_code_selftest::add_plus_k\", fallback = \"k1\")]\ndef fat_kernel(a, b : int) : int \{\n    return a + b\n\}\n[export, tune_policy(missing = \"fallback\")]\ndef main() \{\n    print(\"R \{fat_kernel(length(get_command_line_arguments()), 3)}\\n\")\n\}\n")
+    fwrite("{tmp_root}/main.das", (
+        "options gen2\n" +
+        "require daslib/tune\n" +
+        "[tune_scope(name=\"fatscope\", defaults=\"./defaults\")]\n" +
+        "struct FatScope \{\n" +
+        "    unused : int\n" +
+        "\}\n" +
+        "[tune_perm(k = 0), tune_perm(k = 1), tune_perm(k = 2), " +
+        "tune(gen = \"llvm_code_selftest::add_plus_k\", fallback = \"k1\")]\n" +
+        "def fat_kernel(a, b : int) : int \{\n" +
+        "    return a + b\n" +
+        "\}\n" +
+        "[export, tune_policy(missing = \"fallback\")]\n" +
+        "def main() \{\n" +
+        "    print(\"R \{fat_kernel(length(get_command_line_arguments()), 3)}\\n\")\n" +
+        "\}\n"))
     fwrite("{tmp_root}/.das_package", "options gen2\nrequire daslib/daspkg\n[export]\ndef package() \{\n    package_name(\"fatstub\")\n\}\n[export]\ndef release() \{\n    release_main(\"main.das\")\n\}\n")
 }
 
@@ -514,8 +529,8 @@ def test_cmd_release_fat(t : T?) {
     let arch = get_architecture_name()
     let low = arch == "x86_64" ? "x86-avx2" : "arm-neon"
     t |> run("--fat ships the class profile's clones, mints nothing, and ships no sidecar") @(tt : T?) {
-        let tmp_root = "{get_das_root()}/_test_release_fat"
-        let out_dir = "{get_das_root()}/_test_release_fat_out"
+        let tmp_root = replace("{test_temp_dir()}/_test_release_fat", "\\", "/")
+        let out_dir = replace("{test_temp_dir()}/_test_release_fat_out", "\\", "/")
         force_rmdir(tmp_root)
         force_rmdir(out_dir)
         write_fat_fixture(tmp_root, true)
@@ -529,8 +544,8 @@ def test_cmd_release_fat(t : T?) {
         force_rmdir(out_dir)
     }
     t |> run("--fat refuses a kernel the baseline class has no profile entry for") @(tt : T?) {
-        let tmp_root = "{get_das_root()}/_test_release_fat_none"
-        let out_dir = "{get_das_root()}/_test_release_fat_none_out"
+        let tmp_root = replace("{test_temp_dir()}/_test_release_fat_none", "\\", "/")
+        let out_dir = replace("{test_temp_dir()}/_test_release_fat_none_out", "\\", "/")
         force_rmdir(tmp_root)
         force_rmdir(out_dir)
         write_fat_fixture(tmp_root, false)
@@ -542,8 +557,8 @@ def test_cmd_release_fat(t : T?) {
         force_rmdir(out_dir)
     }
     t |> run("--fat refuses a class name that is not a name before anything builds") @(tt : T?) {
-        let tmp_root = "{get_das_root()}/_test_release_fat_unsafe"
-        let out_dir = "{get_das_root()}/_test_release_fat_unsafe_out"
+        let tmp_root = replace("{test_temp_dir()}/_test_release_fat_unsafe", "\\", "/")
+        let out_dir = replace("{test_temp_dir()}/_test_release_fat_unsafe_out", "\\", "/")
         force_rmdir(tmp_root)
         force_rmdir(out_dir)
         write_fat_fixture(tmp_root, true)
@@ -565,8 +580,8 @@ def test_cmd_release_fat(t : T?) {
 def test_cmd_release_speed(t : T?) {
     let low = get_architecture_name() == "x86_64" ? "x86-avx2" : "arm-neon"
     t |> run("--compile-threads and --split build a fat exe that runs") @(tt : T?) {
-        let tmp_root = "{get_das_root()}/_test_release_fat_speed"
-        let out_dir = "{get_das_root()}/_test_release_fat_speed_out"
+        let tmp_root = replace("{test_temp_dir()}/_test_release_fat_speed", "\\", "/")
+        let out_dir = replace("{test_temp_dir()}/_test_release_fat_speed_out", "\\", "/")
         force_rmdir(tmp_root)
         force_rmdir(out_dir)
         write_fat_fixture(tmp_root, true)

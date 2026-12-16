@@ -80,7 +80,7 @@ the interpreter.
 
 `get_jit_driver` gives a macro the driver's module name: the tune framework stamps nothing
 under a driver that is not `just_in_time` (`tune_other_jit_gate`,
-`modules/dasLLVM/daslib/llvm_tune.das`).
+`daslib/tune.das`).
 
 ## Comment readers {#comment-readers}
 

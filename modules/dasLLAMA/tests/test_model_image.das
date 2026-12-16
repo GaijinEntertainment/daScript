@@ -1190,7 +1190,7 @@ def test_image_mechanics(t : T?) {
         static_if (typeinfo builtin_module_exists(llvm)) {
             t |> equal(image_lane_name(), "cpu-{cpu_class_name(tune_native_target().klass)}", "the planar lane names the box's tune class")
         } else {
-            t |> equal(image_lane_name(), "cpu-{get_architecture_name()}", "the planar lane names the architecture where no tune framework is built")
+            t |> equal(image_lane_name(), "cpu-{get_architecture_name()}", "the planar lane names the architecture where dasLLVM is not built")
         }
         let eight = "v{IMAGE_VERSION}|q8|arm64-gen|s16|q8 mr8 b0 g4|kq 8/8/4/8|q51 mr4|nat 1101"
         t |> equal(dlim_identity_lane(eight), eight, "an identity short of DLIM_IDENTITY_FIELDS is its own lane, never cross-matched")

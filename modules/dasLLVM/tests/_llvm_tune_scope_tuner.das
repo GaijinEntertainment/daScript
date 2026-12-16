@@ -1,6 +1,6 @@
 options gen2
 
-require llvm/daslib/llvm_tune
+require daslib/tune
 
 // Instant fake tuner for llvm_tune_scope.das (no [test] on purpose): records k2 for
 // scope_add via the upsert API — the framework points it at the app sidecar through

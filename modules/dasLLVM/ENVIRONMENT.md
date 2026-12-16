@@ -1,6 +1,6 @@
 # dasLLVM environment variables
 
-GENERATED from the `[EnvConfig]` declarations in `daslib/llvm_env.das` - do not edit by
+GENERATED from the `[EnvConfig]` declarations in `daslib/jit_env.das` - do not edit by
 hand. It is regenerated in the daslang source tree (`modules/dasLLVM/harness/
 gen_env_doc.das`; `modules/dasLLVM/tests/llvm_env_registry.das` fails on drift and on any
 variable read in the module without a declaration).
@@ -23,7 +23,7 @@ Loaded once at context init into `g_env_jit`. The force-features pair exists to 
 | `DAS_JIT_DUMP_HASHES` | flag | off | Split-JIT key forensics: log every (partition, mangled name, aot hash) the obj-cache chain folds. Diff two runs to locate WHERE a key diverged - distinguishes a changed hash from a changed fold order. |
 | `DAS_JIT_X64_FORCE_FEATURES` | text | unset | Comma-separated x64 CPU features to force on (e.g. avx2,f16c), bypassing detection; LLVM target-feature spellings. Also satisfies cpu_supports-based tune eligibility. Executing a forced instruction the host lacks is an illegal instruction, not a diagnostic. |
 | `DAS_JIT_ARM64_FORCE_FEATURES` | text | unset | The arm64 twin (e.g. dotprod,i8mm). |
-| `DAS_JIT_BASELINE` | text | unset (the build targets the running box) | Build for a CPU class (llvm_cpu_class) of the build's arch, not this box |
+| `DAS_JIT_BASELINE` | text | unset (the build targets the running box) | Build for a CPU class (cpu_class) of the build's arch, not this box |
 | `DAS_JIT_MANIFEST` | path | unset (nothing is recorded) | Record every cached JIT DLL this process loads or writes, as an empty file <folder>.<key> in this directory. A cache sweep keeps what the directory names and deletes the rest. |
 
 ## Kernel tuning

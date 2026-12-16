@@ -884,7 +884,7 @@ let LLVM_HASH_FILE = "modules/dasLLVM/daslib/llvm_jit_run.das"
 let LLVM_TOY_PIN_TEST = ("static const char * EMITTER_FILES[] = \{\n" +
     "    \"llvm_toy.das\",   // \"llvm_commented.das\" must not count\n\};\n")
 
-let LLVM_TUNE_FILE = "modules/dasLLVM/daslib/llvm_tune.das"
+let LLVM_TUNE_FILE = "daslib/tune.das"
 let LLVM_TOY_TUNE = ("options gen2\nlet private CLONE_CARRIED_ANNOTATIONS = " +
     "fixed_array<string>(\"never_fast_math\", \"hint\")\n")
 
@@ -903,7 +903,7 @@ def make_llvm_fixture(t : T?; tree, root : string) {
     write_at(t, root, "modules/dasLLVM/bindings/llvm_toy_bind.das", "options gen2\n")
     write_at(t, root, LLVM_TUNE_FILE, LLVM_TOY_TUNE)
     write_at(t, root, "modules/dasLLVM/.das_module",
-        "\"llvm\", \"llvm_toy\", \"llvm_toy_bind\", \"llvm_jit_run\", \"llvm_tune\"\n")
+        "\"llvm\", \"llvm_toy\", \"llvm_toy_bind\", \"llvm_jit_run\"\n")
     write_at(t, root, "modules/dasLLVM/REVIEW.md", "rules\n")
     write_at(t, root, "modules/dasLLVM/tests/llvm_tune_profiles_defaults/arm64.tune-defaults.json", "\{\}\n")
     write_at(t, root, "modules/dasLLVM/tests/llvm_toy_profiles.das", LLVM_TESTS_GREEN)
@@ -964,7 +964,7 @@ def test_llvm_gate_clone_carried(t : T?) {
     make_llvm_fixture(t, tree, fixture)
     let gate = [path_join(fixture, "modules/dasLLVM/REVIEW.das")]
     write_at(t, fixture, "modules/dasLLVM/.das_module",
-        "\"llvm\", \"llvm_toy\", \"llvm_toy_bind\", \"llvm_jit_run\", \"llvm_tune\", " +
+        "\"llvm\", \"llvm_toy\", \"llvm_toy_bind\", \"llvm_jit_run\", " +
         "\"llvm_jit_reads\"\n")
 
     let carried_reads = ("options gen2\ndef private reads(fn : FunctionPtr) : bool \{\n" +

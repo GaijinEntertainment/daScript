@@ -8,14 +8,12 @@ running tuned code. A permutation's body comes from an `[llvm_code]` generator
 function (`src=`), so the family only *generates* under the LLVM JIT; on every
 other tier the reference body runs verbatim.
 
-`daslib/tune` registers all six annotations - `[tune]`, `[tune_perm]`,
-`[tune_companion]`, `[tune_scope]`, `[tune_policy]`, `[llvm_code]` - and the
-default-policy pass; the framework behind them is `llvm/daslib/llvm_tune`,
-which `daslib/tune` reaches as a member of the `tune_framework` group (dasLLVM joins it exactly when the build is configured with it) and re-exports; a direct `require llvm/daslib/llvm_tune` marks a program as framework-only - without dasLLVM its files still compile, but the shells are inert and no `<name>_variants()` registry exists. **Any program
-that reaches the framework through `daslib/tune` alone can spell the annotations and compile whether or not dasLLVM is configured.**
-Without dasLLVM every one of them does nothing at all - no sidecar read, no
-stamp, no `<name>_variants()` registry, no tuner spawn - and the reference
-body IS the function.
+`daslib/tune` is the framework: it registers the annotations - `[tune]`,
+`[tune_perm]`, `[tune_companion]`, `[tune_scope]`, `[tune_policy]`, `[llvm_code]` -
+and the default-policy pass, and needs no LLVM. **A program that requires
+`daslib/tune` compiles on every tier, with or without dasLLVM in the build**;
+without the LLVM JIT a template family stamps nothing and the reference body IS the
+function.
 
 The design goal is that a shipped application reaches *its own box's* floor
 with **defaults that are data** - a small JSON sidecar - rather than a fork

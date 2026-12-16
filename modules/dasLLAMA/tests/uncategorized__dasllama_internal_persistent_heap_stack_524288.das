@@ -280,12 +280,11 @@ def test_vad_from_memory(t : T?) {
     }
 }
 
-[test(description = "`kernel_report` names the kernels this run stamped - a count of kernel families under the JIT, the reference kernels in a build with no tune framework - and `prepared_image_alignment` is the image page")]
+[test(description = "`kernel_report` names the kernel families this run stamped, counted by source, and `prepared_image_alignment` is the image page")]
 def test_kernel_report(t : T?) {
     let report = kernel_report()
     to_log(LOG_INFO, "kernel report: {report}\n")
-    t |> success(find(report, "kernel families - ") >= 0 || find(report, "reference kernels") >= 0,
-        "the report names the stamped families or the reference kernels: '{report}'")
+    t |> success(find(report, "kernel families - ") >= 0, "the report names the stamped families: '{report}'")
     t |> equal(prepared_image_alignment(), IMAGE_PAGE, "an image in memory starts on the image page")
 }
 

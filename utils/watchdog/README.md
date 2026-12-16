@@ -91,7 +91,7 @@ backoff. The timeout is armed only after the first healthy poll, so a cold start
 never cut short, and the window is never shorter than one poll interval, so a single failed poll
 never decides on its own - the next poll sees a recovery first.
 
-`llvm_tune` emits structured progress as `@tune <kind> k=v ...` lines; the watchdog logs a
+`daslib/tune` emits structured progress as `@tune <kind> k=v ...` lines; the watchdog logs a
 `tune` event at the kernel boundaries (`plan`, `end`, `abort`) and drops the hundreds of steps
 between them.
 

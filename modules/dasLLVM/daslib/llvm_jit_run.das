@@ -8,7 +8,7 @@ require llvm/daslib/llvm_boost
 require llvm/daslib/llvm_dll_utils
 require llvm/daslib/llvm_jit_plan public
 require llvm/daslib/llvm_jit_sweep
-require llvm/daslib/llvm_jit_cli
+require daslib/jit_cli
 require llvm/daslib/llvm_exe
 require llvm/daslib/jit_standalone
 require daslib/c_api_header
@@ -16,7 +16,7 @@ require llvm/daslib/llvm_aot
 require llvm/daslib/llvm_jit
 require llvm/daslib/llvm_jit_common
 require llvm/daslib/llvm_jit_di
-require llvm/daslib/llvm_env
+require daslib/jit_env
 
 require daslib/ast_boost
 require daslib/strings_boost
@@ -42,7 +42,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0x2531da20de998e52ul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0x619530123a881054ul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)

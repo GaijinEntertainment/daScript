@@ -11,7 +11,7 @@ module tuner_noise shared public
 //!          is what keeps weather out of the winners
 
 require dasllama/dasllama_lint public
-require llvm/daslib/llvm_tune
+require daslib/tune
 require dasllama/dasllama_version  // DASLLAMA_RELEASE — stamped into sidecar provenance (zero-require leaf)
 require tuner_phrases  // provenance phrase leaf — render-charset-pinned by test_exchange_schema
 require daslib/strings_boost

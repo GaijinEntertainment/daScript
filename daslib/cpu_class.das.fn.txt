@@ -1,0 +1,6 @@
+def public any_row_runs(row_requires : array<string>; set : CpuFeatures) : bool {
+    for (row in row_requires) {
+        return true if (cpu_features_pass(set, row))
+    }
+    return false
+}

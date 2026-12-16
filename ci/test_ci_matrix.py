@@ -111,7 +111,7 @@ class BuildMatrix(unittest.TestCase):
         with open(os.path.join(tree, "tests", "CMakeLists.txt"), encoding="utf-8") as f:
             self.assertIn("        if(DAS_TEST_JIT_CPU_CLASS)\n"
                           "            list(APPEND _DAS_JIT_FLAGS --jit-target-arch=${DAS_TEST_JIT_CPU_CLASS})\n", f.read())
-        with open(os.path.join(tree, "modules", "dasLLVM", "daslib", "llvm_cpu_class.das"), encoding="utf-8") as f:
+        with open(os.path.join(tree, "daslib", "cpu_class.das"), encoding="utf-8") as f:
             self.assertIn("JitCpuClass(klass = CpuClass.x86_avx2,", f.read())
 
     def test_one_per_pr_cell_prints_vector_lanes_with_a_host_separator(self):

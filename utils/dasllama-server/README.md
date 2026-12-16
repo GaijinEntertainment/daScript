@@ -598,8 +598,8 @@ authoritative TOML`.
 Closed by default: the three config-only keys `exchange_accept` (`verified | any | off`, default
 `off`), `exchange_submit` (`ask | always | never`, default `never`) and `exchange_url` are the
 only way in, and every `/exchange*` route resolves them from `g_config_save_path`, the path a
-`POST /config` writes, whether or not that file exists yet. The client rides the tune framework:
-a build without dasLLVM registers none of it and every `/exchange*` route answers 404, and a fat
+`POST /config` writes, whether or not that file exists yet. The client is built only with dasLLVM:
+a build without it registers none of it and every `/exchange*` route answers 404, and a fat
 release refuses the levers (its kernels are the shipped class clones).
 
 ### The gpu key {#gpu-key}

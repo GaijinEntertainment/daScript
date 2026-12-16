@@ -7,7 +7,6 @@ options _dasllama_internal = true
 require dasllama/dasllama_transformer   // umbrella fires each arch [init] registration; requiring dasllama_common directly would drop them
 require dasllama/dasllama_math  // with_dasllama_jobque_ + apply_box_profile_runtime
 require daslib/tune             // [tune_policy]: the confirm arm measures WHAT THE MANIFEST SAYS — never self-tune
-require llvm/daslib/llvm_tune   // the framework the annotation forwards to, and the visibility the auto-policy pass needs
 require daslib/jobque_boost
 require strings
 require math
@@ -17,7 +16,7 @@ require math
 // microbench winner has to prove itself in the production regime (dispatch, lanes, DRAM,
 // box_profile knobs) before it may displace the fallback in the manifest. One line of
 // output matters: `CONFIRM_PP: <tok/s>` (best of PP_REPS batched prefills of PP_TOKENS
-// synthetic ids). The `llvm_tune: q8q8_tile_gen <- ...` stamp line this child prints at
+// synthetic ids). The `tune: q8q8_tile_gen <- ...` stamp line this child prints at
 // compile is the parent's consistency check that the arm stamped what it intended.
 //   usage: daslang -jit tune_confirm_prefill.das -- <model-q8.gguf>
 

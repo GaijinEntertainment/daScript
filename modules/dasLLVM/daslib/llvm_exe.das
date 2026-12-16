@@ -27,10 +27,10 @@ require daslib/strings_boost
 require daslib/defer
 require daslib/lpipe
 require daslib/rtti
-require llvm/daslib/llvm_jit_cli
+require daslib/jit_cli
 require daslib/option
-require llvm/daslib/llvm_tune   // tune_scopes_status for the release-deps JSON
-require llvm/daslib/llvm_cpu_class
+require daslib/tune   // tune_scopes_status for the release-deps JSON
+require daslib/cpu_class
 require daslib/json_boost
 require jit
 require daslib/fio
@@ -949,7 +949,6 @@ def private push_shared_unique(entry : SharedModuleEntry; var seen : table<strin
     deps.shared_modules |> push(entry)
 }
 
-[arch(at = "../ARCHITECTURE_CPU_CLASSES.md#cross-class")]
 def private write_release_deps(prog : Program?; cross : bool) {
     let cfg <- jit_cli_options_or_default()
     let dst_path = cfg.list_shared_modules |> unwrap_or("")

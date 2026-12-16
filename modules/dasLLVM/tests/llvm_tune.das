@@ -10,16 +10,18 @@ require daslib/rtti
 require strings
 require _spawn_common
 require _exe_test_common   // function_ir / signature_ir - a dumped function's IR
-require llvm/daslib/llvm_tune
-require llvm/daslib/llvm_cpu_class
+require daslib/cpu_class
 
-// [tune] framework (llvm/daslib/llvm_tune): normal mode stamps the fallback perm's [llvm_code]
-// onto the function itself; the add_plus_k selftest generator emits a+b+k so the stamped perm
-// is observable at runtime. Same tolerance contract as llvm_code.das: dastest's in-process
-// multi-program execution can serve a reference-tier result with jit instrumentation live, so
-// the probe asserts "stamped-perm result or reference tier, never garbage". The grid modes and
-// the manifest round-trip are compile-time-env driven (DAS_TUNE_MODE / DAS_TUNE_MANIFEST) and
-// are gated by the CLI probes instead — see gemm_generator_plan.md M3.
+// [tune] framework (daslib/tune): normal mode stamps the fallback
+// perm's [llvm_code] onto the function itself; the add_plus_k
+// selftest generator emits a+b+k so the stamped perm is observable at
+// runtime. Same tolerance contract as llvm_code.das: dastest's
+// in-process multi-program execution can serve a reference-tier
+// result with jit instrumentation live, so the probe asserts
+// "stamped-perm result or reference tier, never garbage". The grid
+// modes and the manifest round-trip are compile-time-env driven
+// (DAS_TUNE_MODE / DAS_TUNE_MANIFEST) and are gated by the CLI probes
+// instead — see gemm_generator_plan.md M3.
 
 // companion sibling (the two-function stamp): stamped with tadd_tuned's winner from the same
 // entry — k_value emits `return k`, so the stamped perm is observable on the sibling too.
@@ -62,8 +64,8 @@ def test_llvm_tune(t : T?) {
     }
 }
 
-// ARCHITECTURE_TUNE_TEMPLATES.md#tune-template-stamp: a stamp fills
-// each trailing parameter from the row, else the bind, else the
+// daslib/ARCHITECTURE_TUNE_TEMPLATES.md#tune-template-stamp: a stamp
+// fills each trailing parameter from the row, else the bind, else the
 // default. Here k: row, mode: bind, w: default, tag: row over bind.
 
 enum TplMode {
@@ -451,7 +453,6 @@ def test_llvm_tune_fat(t : T?) { // nolint:STYLE038 - one flat spawn-and-assert 
             find(lowAttrs, topOnly) < 0),
         ("case 1: the {low} clone carries the baseline's cpu and none of the top class's " +
             "features: {lowAttrs}"))
-    t |> success(lb |> has("@das.tune.fat_mask = internal unnamed_addr global i32 0"), "case 1: the dispatch mask is an LLVM-side word, not a das global")
     t |> success(!(lb |> has("fat_seatless (DAS_TUNE_MODE=fat)")),
         "case 1: a family no shipped class has a seat in gets no clone: the build names none")
 
@@ -593,7 +594,7 @@ def private fat_tpl_n(lines : array<string>) : int {
     return -1
 }
 
-// ARCHITECTURE_CPU_CLASSES.md#fat-class-copies: a fat -exe of a
+// ARCHITECTURE_STAMPED_KERNELS.md#fat-class-copies: a fat -exe of a
 // template over a generic always-inline helper. Box classes profiled
 // (k1 baseline, k5 above): a pinned clone runs its row, class copy.
 

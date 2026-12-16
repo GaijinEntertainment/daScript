@@ -1,6 +1,6 @@
 # dasLLVM tune tests
 
-These module-owned tests cover the `llvm_tune` permutation, manifest, policy, tuner,
+These module-owned tests cover the `daslib/tune` permutation, manifest, policy, tuner,
 and re-execution integration paths. They are intentionally outside the core `tests/jit_tests`
 sweep because several cases spawn nested `daslang` processes and full JIT compilations.
 

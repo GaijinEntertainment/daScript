@@ -3,13 +3,15 @@
 The design document `REVIEW.md` cites. A section's `{#anchor}` is its stable reference target;
 usage and installation live in `README.md`, the debugger rail and its roadmap in `DEBUGGING.md`.
 Companions: `ARCHITECTURE_TARGET_FEATURES.md` (CPU feature truth, the tier gates, the ISA verb rows),
-`ARCHITECTURE_CPU_CLASSES.md` (the CPU classes, the fat mode, tune under a class), `ARCHITECTURE_DEBUG_INFO.md`
+`ARCHITECTURE_DEBUG_INFO.md`
 (the `--jit-debug` DWARF rail), `ARCHITECTURE_JIT_ENTRY.md` (the entry module, the emitter-free cache hit,
 the candidate-set key), `ARCHITECTURE_EXE.md` (the standalone exe's link decision and startup),
 `ARCHITECTURE_FAST_MATH.md` (`[never_fast_math]`), `ARCHITECTURE_CODEGEN_IDENTITY.md` (the DLL cache key and
 the split obj cache), `ARCHITECTURE_VECTOR_MATH.md` (the inline-polynomial vector math rail),
 `ARCHITECTURE_SOLID_CONTEXT.md` (a solid array's hidden base), `ARCHITECTURE_WIDE_VECTORS.md` (the 32-byte and
-64-byte vector types) and `ARCHITECTURE_TUNE_TEMPLATES.md` (`def template` stamps, the stamped-kernel check).
+64-byte vector types) and `ARCHITECTURE_STAMPED_KERNELS.md` (the stamped-kernel check, a class clone's callees).
+The CPU classes and the tune framework are daslib's: `../../daslib/ARCHITECTURE_CPU_CLASSES.md`,
+`../../daslib/ARCHITECTURE_TUNE_TEMPLATES.md`.
 
 ## The jit backend pipeline
 
@@ -103,10 +105,10 @@ cache's positional invalidation).
 The backend's override knobs - the escapes that change what a run compiles, tunes, or emits
 beyond its defaults - are: `DAS_TUNE_POLICY` (replaces the declared/injected tune policy),
 `DAS_TUNE_MODE` (grid/tuner compile modes, and `fat` - one clone per shipped CPU class in a
-standalone exe or library; `ARCHITECTURE_CPU_CLASSES.md#fat-mode`), `DAS_TUNE_FAT_CLASS` (pins
+standalone exe or library; `../../daslib/ARCHITECTURE_CPU_CLASSES.md#fat-mode`), `DAS_TUNE_FAT_CLASS` (pins
 the class a fat exe runs at startup, or a fat library when its host creates it),
 `DAS_TUNE_MANIFEST` (pins the sidecar), `set_tune_manifest_in_memory()` (the runtime setter that keeps the sidecar a text in the process, ahead of every file knob), `DAS_TUNE_FORCE` (stamps from one named file with no box
-or age check, and no saver writes that file; `ARCHITECTURE_CPU_CLASSES.md#tune-forced-file`),
+or age check, and no saver writes that file; `../../daslib/ARCHITECTURE_CPU_CLASSES.md#tune-forced-file`),
 `DAS_TUNE_NOISE_CV` (recalibrates the tuner noise gate), `DAS_TUNE_NOISE_OVERRIDE` (mints
 through a failing gate), `--tune` (forced re-mint), `--tune-only` / `DAS_TUNE_ONLY` (re-mints
 only the named families; the policy guard arms it itself for a profile's residue),
@@ -115,10 +117,10 @@ partition to re-emit, bypassing the obj cache), `--jit-lto` (a host-target `-exe
 with LTO; off by default), `--jit-wrappers` (names what a JIT function nothing outside JIT code needs gets for a wrapper, over the mode's choice; `ARCHITECTURE_JIT_ENTRY.md#panic-wrappers`), `DAS_JIT_PROBE_LTO` (the DLL path's twin: split partitions emit
 bitcode and the link runs lld LTO - a dev probe artifact), `DAS_JIT_X64_FORCE_FEATURES` /
 `DAS_JIT_ARM64_FORCE_FEATURES` (force CPU features past detection - emission, the cache keys,
-and `cpu_supports`-based tune eligibility all follow), `--jit-target=<triple>` (a cross compile; under a triple a CPU class serves - wasm64, or any triple built under a baseline - the tune framework builds for that class: the sidecar beside the app does not stamp, a tune or test build keeps the rows the class can run, and a release ships no `llvm` module; `ARCHITECTURE_CPU_CLASSES.md#cross-class`), `DAS_JIT_BASELINE` (build for a CPU class
+and `cpu_supports`-based tune eligibility all follow), `--jit-target=<triple>` (a cross compile; under a triple a CPU class serves - wasm64, or any triple built under a baseline - the tune framework builds for that class: the sidecar beside the app does not stamp, a tune or test build keeps the rows the class can run, and a release ships no `llvm` module; `../../daslib/ARCHITECTURE_CPU_CLASSES.md#cross-class`), `DAS_JIT_BASELINE` (build for a CPU class
 instead of the box - the machine, the gates, the tune ladder, the cache keys, a mint's sidecar feature stamp and the class its profile exports as all follow;
 a tune or test build keeps the rows the class can run, and under a `--jit-target` triple it names the class the cross artifact is tuned for;
-`ARCHITECTURE_CPU_CLASSES.md#cpu-classes`), `--jit-debug` / `-g` (emit DWARF or CodeView debug
+`../../daslib/ARCHITECTURE_CPU_CLASSES.md#cpu-classes`), `--jit-debug` / `-g` (emit DWARF or CodeView debug
 info and promote every argument to a stack slot for it; `ARCHITECTURE_DEBUG_INFO.md#di-one-cu-per-module`), `--jit-remarks` / `--jit-remarks-missed` / `--jit-remarks-analysis` (LLVM's `-pass-remarks*` regexes, parsed once per process with the other JIT cl::opts: the matching passes' optimization remarks print to stderr, and codegen runs past the DLL and obj caches so every function's passes run), `--jit-compile-only` / `options jit_compile_only` (build, verify and optimize, then write, load and install nothing - the program runs interpreted; under a `--jit-target` cross triple it also keeps the `[tune]` grid a cross artifact would stamp as reference bodies, which is what the emission dump inspects), `--jit-sanitize` / `options jit_sanitize` (`address` runs LLVM's `asan` pass after the optimizer on functions marked `sanitize_address`; `undefined` runs `bounds-checking`; a sanitizer host defaults to its own, `none` to nothing; an exe or a library links with `-fsanitize=` for the host's sanitizers and the requested ones, through `clang++` unless a linker is named; an ASan host lowers every array push to the runtime call, which keeps the buffer's container annotation - `src/misc/ARCHITECTURE.md`, the section "Under AddressSanitizer the das heap tells ASan what it hands out"), and the
 runtime escape API `tune_suppress_mint(knob)` (a library `[init]` suppresses the auto/restart mint; the
 caller passes the knob name it acts for). The announce contract: an override announces at the point it
@@ -137,34 +139,7 @@ In-process overrides therefore go through the tune setters (`tune_set_verbosity`
 ## Host CPU feature truth on aarch64
 
 Moved to `ARCHITECTURE_TARGET_FEATURES.md#aarch64-feature-truth`, with the x64 tier gates
-(`ARCHITECTURE_TARGET_FEATURES.md#x64-tier-gates`); CPU classes and `DAS_JIT_BASELINE` are `ARCHITECTURE_CPU_CLASSES.md#cpu-classes`.
-
-## The tune sidecar is a module-cache dependency {#tune-sidecar-cache-pin}
-
-`[tuned]` and `[tune_policy]` stamp a function's hints at macro time out of the tune sidecar,
-and the module cache stores the stamped AST. A re-mint therefore has to invalidate the cached
-record, or a later run serves stamps minted against the old sidecar until some source file
-changes. The stamping paths (`tune_apply`, `tune_kernel_pick`) register the sidecar path with
-`add_module_cache_dependency` through `pin_module_cache_dependency` before they read it; the
-record carries the path with the file's byte size and content hash, and the reader re-validates both
-before it trusts the payload. Content, not mtime: an app that rewrites its sidecar byte-identically on exit must not churn the cache.
-
-The registration runs before the staleness gate, and for a path that does not exist yet,
-because the mints that matter most produce no successful read - the first mint has no sidecar,
-and a re-mint replaces one the gate rejected. An absent file registers as size -1 and hash 0,
-which the next run's re-validation sees change. The pin sits beside the read, not inside
-`read_manifest`: the runtime shares that reader (the box-profile pin at load, `tune_status`),
-and a standalone exe binds every extern its functions name at startup, so a reader carrying the
-`ast_core` extern would drag the compiler module into every exe - and a wasm cross-link, which
-sees only the compiler-free runtime archive, has nothing to bind it to.
-
-The shipped defaults profiles are the same kind of input: with no sidecar entry a kernel
-stamps its class entry out of `<defaults>/<class>.tune-defaults.json`, so `pin_profile_chain`
-registers every candidate on the class ladder it tries, existing or not - a profile that
-appears, or is re-exported after a re-mint, must invalidate the stamps minted without it. The
-staleness gate itself compares the sidecar's mtime with the running binary's, which no content
-hash sees; the host closes that hole by keying its default module cache on the binary's
-mtime and size, so a rebuild is a fresh cache rather than a hit on pre-rebuild stamps.
+(`ARCHITECTURE_TARGET_FEATURES.md#x64-tier-gates`); CPU classes and `DAS_JIT_BASELINE` are `../../daslib/ARCHITECTURE_CPU_CLASSES.md#cpu-classes`.
 
 ## The x64 kernel-matrix tier gates
 
@@ -215,7 +190,7 @@ computed once per function in the entry block.
 ## A macro-time line prints once per module-cache record {#macro-line-cache-replay}
 
 A compile that hits a front-end module-cache record replays the cached AST and runs no macro
-again. A line a macro prints at compile time - the `llvm_tune:` apply lines, a `[tune]`-family
+again. A line a macro prints at compile time - the `tune:` apply lines, a `[tune]`-family
 compile error - therefore prints on the run that wrote the record and on no later run, and an
 assertion that such a line is absent passes on a hit whatever the macro would do. A line printed
 after the front end - by the backend or by the runtime guard, such as the `LLVM JIT:` announce,

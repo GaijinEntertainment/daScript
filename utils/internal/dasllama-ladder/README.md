@@ -101,7 +101,7 @@ Plain dastest - the same lane `extended_checks` runs the dasweb-playground suite
 ## The client side
 
 The consuming half lives with dasLLAMA: `modules/dasLLAMA/dasllama/dasllama_exchange.das`
-(boot-time sidecar lookup/apply as llvm_tune's scope resolver, the privacy-stripped submit
+(boot-time sidecar lookup/apply as daslib/tune's scope resolver, the privacy-stripped submit
 rails, the control-page surface), wired into `utils/dasllama-server` (the `/exchange`
 endpoints + `exchange_*` config keys) and `lcpp_bench --submit`. Partial re-race, the cross-box
 matrix and version diff are ledgered follow-ups.

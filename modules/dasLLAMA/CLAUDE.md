@@ -140,7 +140,7 @@ Read `BRINGUP.md` before bringing a profiling box up from zero (the records rig;
 | Skill file | Read BEFORE... |
 |---|---|
 | `skills/tune.md` | Touching any `[tune]` / `[tune_perm]` kernel family or the sidecar |
-| `skills/internal/llvm_tune_internals.md` | Editing the tune framework itself |
+| `skills/internal/tune_internals.md` | Editing the tune framework itself |
 | `skills/perf_lint.md` / `skills/style_lint.md` | Suppressing any lint finding here |
 | `skills/internal/tests_in_repo.md` | Adding a test (the deep-engine rules: `options stack`, `T?`-free helpers) |
 | `skills/internal/dasllama_testing.md` | Planning a PR's test runs - an intermediate PR of an arc runs its scope report, the arc's final PR runs everything |

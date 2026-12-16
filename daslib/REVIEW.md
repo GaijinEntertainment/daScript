@@ -1,12 +1,13 @@
 # daslib Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE.md`, `ARCHITECTURE_CAPI.md`, `ARCHITECTURE_CURSOR.md`, `ARCHITECTURE_EMIT.md`,
-`ARCHITECTURE_JOBQUE.md`, `ARCHITECTURE_LINQ.md`, `ARCHITECTURE_LINQ_FOLD.md`,
-`ARCHITECTURE_LINQ_FOLD_SOURCES.md`, `ARCHITECTURE_LINT.md`, `ARCHITECTURE_MEMORY.md`,
-`ARCHITECTURE_REGEX.md`, `ARCHITECTURE_RST.md`, `ARCHITECTURE_SHADER.md`,
-`ARCHITECTURE_SQL_LINQ.md`, `ARCHITECTURE_STYLE_LINT.md`, `ARCHITECTURE_SYNTAX.md`. A diff touching
-the linq family - `linq*.das`, `sql_*.das` - applies `REVIEW_LINQ.md` too. A diff that changes
+docs: `ARCHITECTURE.md`, `ARCHITECTURE_CAPI.md`, `ARCHITECTURE_CPU_CLASSES.md`,
+`ARCHITECTURE_CURSOR.md`, `ARCHITECTURE_EMIT.md`, `ARCHITECTURE_JOBQUE.md`, `ARCHITECTURE_LINQ.md`,
+`ARCHITECTURE_LINQ_FOLD.md`, `ARCHITECTURE_LINQ_FOLD_SOURCES.md`, `ARCHITECTURE_LINT.md`,
+`ARCHITECTURE_MEMORY.md`, `ARCHITECTURE_REGEX.md`, `ARCHITECTURE_RST.md`, `ARCHITECTURE_SHADER.md`,
+`ARCHITECTURE_SQL_LINQ.md`, `ARCHITECTURE_STYLE_LINT.md`, `ARCHITECTURE_SYNTAX.md`,
+`ARCHITECTURE_TUNE_TEMPLATES.md`. A diff touching `tune.das` or `cpu_class.das` applies
+`REVIEW_TUNE.md` too. A diff touching the linq family - `linq*.das`, `sql_*.das` - applies `REVIEW_LINQ.md` too. A diff that changes
 compile-time AST-building code - a class deriving an `Ast*Annotation` or `Ast*Macro`; an
 `AstVisitor` a macro or an annotation runs at compile time whose visit method creates an AST node or
 returns a node other than the one it received; any `AstVisitor` in `aot_cpp.das`; a
@@ -291,3 +292,8 @@ computes the same math as another function in that file on a wider or newer inst
 its fallback - the body that runs when the CPU lacks that set - call that function, never a
 hand-written scalar loop.** A CPU without the newer set then runs the recognized narrower path
 instead of scalar code.
+
+**A change to a `daslib/` file that `EMITTER_FILES` (`tests-cpp/small/test_jit_emitter_pin.cpp`,
+repo root) names runs `dastest/dastest.das -jit -- --test tests` (repo root)** - the JIT's cached
+DLLs are keyed on the user program's hashes only, so a change to such a file reaches no JIT run
+until this suite runs.

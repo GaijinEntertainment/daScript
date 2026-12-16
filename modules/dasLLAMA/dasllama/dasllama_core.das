@@ -42,7 +42,7 @@ require dasllama/dasllama_translate public     // the translation surface (Berga
 require dasllama/dasllama_config public        // the explicit .dlim bake configuration — the --config / identity contract
 require dasllama/dasllama_dflash               // the DFlash block drafter's attach (wrapped below, not re-exported)
 require dasllama/dasllama_math                 // engine-level knobs (wrapped below, not re-exported)
-require dasllama/dasllama_tune                 // the kernel report (wrapped below, not re-exported)
+require dasllama/dasllama_common               // the kernel report (wrapped below, not re-exported)
 require dasllama/dasllama_par                  // the single-thread gate of the dispatch macros (wrapped below, not re-exported)
 require dasllama/dasllama_gguf                 // the nextn_head_ lever (wrapped below, not re-exported)
 require dasllama/dasllama_gpu_tier             // GPU tier status + marks (wrapped below, not re-exported)

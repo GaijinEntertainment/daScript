@@ -1,10 +1,13 @@
 options gen2
 
-//! Shared scaffolding for a module's environment-knob registry. A registry module declares its
-//! knobs as `[EnvConfig]` structs (daslib/clargs) and loads them once into `g_env_*` globals;
-//! this module carries everything around that declaration that is the same for every adopter:
-//! the ENVIRONMENT.md renderers, the enforcement-test scanners, and the sanctioned dynamic-name
-//! readers. Worked examples: `dasllama/dasllama_env.das`, `llvm/daslib/llvm_env.das`.
+//! Shared scaffolding for a module's environment-knob registry. A
+//! registry module declares its knobs as `[EnvConfig]` structs
+//! (daslib/clargs) and loads them once into `g_env_*` globals; this
+//! module carries everything around that declaration that is the same
+//! for every adopter: the ENVIRONMENT.md renderers, the
+//! enforcement-test scanners, and the sanctioned dynamic-name
+//! readers. Worked examples: `dasllama/dasllama_env.das`,
+//! `daslib/jit_env.das`.
 
 module env_registry shared public
 
@@ -151,6 +154,11 @@ def private skip_path(path : string; skip : array<string>) : bool {
 }
 
 def private walk_das(dirpath : string; skip : array<string>; blk : block<(path : string; text : string) : void>) {
+    if (ends_with(dirpath, ".das") && !stat(dirpath).is_dir) {
+        let text = fread(dirpath)
+        blk |> invoke(dirpath, text) if (!empty(text) && !skip_path(dirpath, skip))
+        return
+    }
     dir(dirpath) $(name : string) {
         return if (name == "." || name == "..")
         let full = "{dirpath}/{name}"
@@ -186,9 +194,8 @@ def private collect_names(text : string; markers : array<string>; var out : tabl
     }
 }
 
-//! Files under `roots` (das-root-relative) that read the environment raw — for the strict
-//! "knobs are `g_env_*` fields" check. `skip` = path substrings to exempt (the registry file,
-//! the test itself).
+//! Files under `roots` (folders or `.das` files) reading the env raw.
+//! `skip` = path substrings to exempt (the registry, the test).
 def public scan_env_raw_reads(roots, skip : array<string>) : array<string> {
     var offenders : array<string>
     for (root in roots) {

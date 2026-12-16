@@ -31,7 +31,7 @@ an unmarked caller - so the annotation implies `[never_inline]` and refuses `[in
 lambda or a generator in the body is a function of its own and takes its own annotation. A
 `[tune]` function's grid and fat clones are functions of their own too, made before the
 declared annotations attach; `[tune]`'s patch copies this annotation and `hint(...)` onto them
-(`tune_carry_annotations`, `daslib/llvm_tune.das`), so every clone, generator output or
+(`tune_carry_annotations`, `daslib/tune.das`), so every clone, generator output or
 reference body, keeps the stamp off as its source does. The IR
 the annotation changes is invisible to the AOT hash, so `fold_function_hints` folds it into both
 cache keys (`ARCHITECTURE_CODEGEN_IDENTITY.md`, the section "Codegen identity - the DLL cache").

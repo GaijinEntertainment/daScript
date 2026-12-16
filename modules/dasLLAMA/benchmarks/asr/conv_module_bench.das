@@ -13,7 +13,6 @@ options _dasllama_internal = true
 // Single-threaded on purpose — the engine wraps both loops in maybe_parallel_for over t;
 // the loop-form decision is per-row and carries over.
 
-require dasllama/dasllama_common // nolint:STYLE029,STYLE030,LINT019 — jit_enabled() via the ?-conditional llvm_tune re-export; a direct require would hard-require dasLLVM
 require dasllama/dasllama_math
 require daslib/clargs
 require math

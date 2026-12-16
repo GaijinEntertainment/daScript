@@ -1,7 +1,6 @@
 options gen2
 
 require daslib/tune
-require llvm/daslib/llvm_tune
 
 // Template fixture for llvm_tune_manifest.das. The test COPIES this
 // file into a temp directory and spawns it there: the per-app sidecar

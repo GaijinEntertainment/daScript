@@ -1,7 +1,7 @@
 options gen2
 
 require dastest/testing_boost
-require llvm/daslib/llvm_tune
+require daslib/tune
 require strings
 
 // The progress protocol, driven through its own front-end seam (tune_progress_feed +

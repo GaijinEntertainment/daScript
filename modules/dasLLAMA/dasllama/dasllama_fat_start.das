@@ -6,14 +6,14 @@ module dasllama_fat_start shared private
 
 require dasllama/dasllama_lint public
 require dasllama/dasllama_common
-require dasllama/dasllama_env   // nolint:STYLE030,LINT019 - dasllama_home_dir, tune_policy_keeps_crowns, used only inside the llvm_tune static_if half
+require dasllama/dasllama_env   // nolint:STYLE030,LINT019 - dasllama_home_dir, tune_policy_keeps_crowns, used only inside the dasLLVM static_if half
 require daslib/fio
 require dasllama/dasllama_math   // the runtime knob getters the snapshot records
 require dasllama/dasllama_par    // get_total_hw_jobs - the advisory "threads" entry
 require daslib/json_boost
-require daslib/strings_boost   // nolint:STYLE030,LINT019 - join, used only inside the llvm_tune static_if half
+require daslib/strings_boost   // nolint:STYLE030,LINT019 - join, used only inside the dasLLVM static_if half
 require daslib/module_path   // get_this_module_dir, is_standalone_exe - the engine's own source directory, for the kernel digest
-require [tune_framework]
+require daslib/tune
 require ?das_metal dasllama/dasllama_metal_prefill  // metal_tensor_race (Apple static_if half)
 require ?das_metal dasllama/dasllama_metal_kernels  // metal_tensor_race_decode (Apple static_if half)
 require ?vulkan dasllama/dasllama_vulkan_classes  // vk_split_knee_race: the Vulkan short window's knee (a build with dasVulkan)
@@ -212,7 +212,7 @@ def public dasllama_knee_races() : table<string; JsonValue?> {
 //! keeps the crowns for the process.
 [arch(at = "../ARCHITECTURE_MEASUREMENT_FAT_START.md#fat-first-start")]
 def public dasllama_write_runtime_section(crowns : string) : bool {
-    static_if (typeinfo module_exists(llvm_tune)) {
+    static_if (typeinfo builtin_module_exists(llvm)) {
         var runtime = dasllama_runtime_snapshot(crowns)
         let noKernels : table<string; string>
         let wrote = tune_sidecar_merge(noKernels, runtime)
@@ -229,7 +229,7 @@ def public dasllama_write_runtime_section(crowns : string) : bool {
 //! Metal twins and every home's knees under the tune progress display. True when the sidecar was written.
 [arch(at = "../ARCHITECTURE_MEASUREMENT_FAT_START.md#fat-first-start")]
 def public dasllama_race_runtime_section() : bool {
-    static_if (typeinfo module_exists(llvm_tune)) {
+    static_if (typeinfo builtin_module_exists(llvm)) {
         let path = tune_manifest_path()
         to_log(LOG_INFO, "dasLLAMA: first start on this box - minting the runtime section (the Metal twin kernels race where a Metal device exists); it is kept in {path} and the next start reads it\n")
         tune_progress_plan("dasllama_first_start", 1)
@@ -262,7 +262,7 @@ var private g_fat_start_ran = false
 //! The first-start hook a fat exe fires, once per process: a build that is not fat has a policy
 //! rail and a tuner for its runtime section and does nothing here.
 def public dasllama_fat_first_start() : bool {
-    static_if (typeinfo module_exists(llvm_tune)) {
+    static_if (typeinfo builtin_module_exists(llvm)) {
         return false if (!tune_fat_built() || tune_library_built() || g_fat_start_ran)
         g_fat_start_ran = true
         return dasllama_race_runtime_section()
@@ -292,7 +292,7 @@ def public dasllama_adopt_sidecar(beside, home_path : string) {
 //! copied there once.
 [arch(at = "../ARCHITECTURE_MEASUREMENT_FAT_START.md#fat-first-start")]
 def public dasllama_place_fat_sidecar {
-    static_if (typeinfo module_exists(llvm_tune)) {
+    static_if (typeinfo builtin_module_exists(llvm)) {
         return if (!tune_fat_built() || tune_library_built() || tune_manifest_explicit())
         let beside = tune_manifest_path()
         let home_path = dasllama_fat_sidecar_path(dasllama_home_dir(), beside)
@@ -348,7 +348,7 @@ def public dasllama_kernel_sources_digest() : string {
 //! key this box's identity folded as the sidecar staleness rule folds it.
 def public dasllama_box_runtime_path_from(dasllama_home : string) : string {
     var key : string
-    static_if (typeinfo module_exists(llvm_tune)) {
+    static_if (typeinfo builtin_module_exists(llvm)) {
         key = "{fnv1a(box_match_key(tune_box_identity()))}"
     } else {
         key = "nobox"
@@ -370,7 +370,7 @@ def public dasllama_box_runtime_valid(path, digest : string) : bool {
     let kl : string = doc?["kernel_library"] ?? ""
     let rt = doc?["runtime"]
     var same_box : bool
-    static_if (typeinfo module_exists(llvm_tune)) {
+    static_if (typeinfo builtin_module_exists(llvm)) {
         same_box = !empty(box) && box_match_key(box) == box_match_key(tune_box_identity())
     } else {
         same_box = false
@@ -385,7 +385,7 @@ def public dasllama_box_runtime_valid(path, digest : string) : bool {
 //! alone: the knobs a process holds at its first apply are its own, not the box's. True when the file was written, in
 //! one rename, so a reader never sees a half-written file
 def public dasllama_box_runtime_write(path, digest, crowns : string; knees : bool) : bool {
-    static_if (typeinfo module_exists(llvm_tune)) {
+    static_if (typeinfo builtin_module_exists(llvm)) {
         var doc = JV((kernel_library = digest, provenance = JV((box = tune_box_identity(),
             platform = get_platform_name(), arch = get_architecture_name())),
             runtime = (knees ? JV((metal_tensor = crowns, metal_split_k_tgs = metal_split_k_tgs(),
@@ -396,7 +396,7 @@ def public dasllama_box_runtime_write(path, digest, crowns : string; knees : boo
                 metal_attn_all_tgs = metal_attn_all_tgs()))
                 : JV((metal_tensor = crowns)))))
         mkdir_rec(dir_name(path))
-        let tmp = "{path}.{get_time_usec(0l)}.tmp"
+        let tmp = "{path}.{get_time_usec(0l)}.tmp"   // clock: control - a unique temp name
         var wrote = fwrite(tmp, write_json(doc))
         if (wrote) {
             let moved = rename_result(tmp, path)
@@ -415,7 +415,7 @@ def public dasllama_box_runtime_write(path, digest, crowns : string; knees : boo
 //! Race the Metal twin crowns and knees on this box and write them to `path` (`dasllama_box_runtime_write`) - the
 //! per-box file every run on the box reads from then on. True when the file was written.
 def public dasllama_box_runtime_race(path, digest : string) : bool {
-    static_if (typeinfo module_exists(llvm_tune)) {
+    static_if (typeinfo builtin_module_exists(llvm)) {
         let t0 = get_clock()
         to_log(LOG_INFO, "dasLLAMA: first run on this box with these kernels - racing the Metal twin crowns, kept in {path} for every run on it\n")
         tune_progress_plan("dasllama_box_start", 1)
@@ -448,7 +448,7 @@ var private g_box_race_ran = false
 //! file's path, raced and written first when none valid for these kernels exists.
 [arch(at = "../ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file")]
 def public dasllama_box_runtime_file() : string {
-    static_if (typeinfo module_exists(llvm_tune)) {
+    static_if (typeinfo builtin_module_exists(llvm)) {
         return "" if (tune_fat_built() || tune_manifest_explicit() || is_standalone_exe()
             || !tune_policy_keeps_crowns(tune_policy_env()))
         let path = dasllama_box_runtime_path()

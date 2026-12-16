@@ -3,7 +3,7 @@ options persistent_heap
 options stack = 524288   // every dasLLAMA program root takes this budget (options stack does not unify up from libs)
 options _dasllama_internal = true
 
-require llvm/daslib/llvm_tune   // the tune-manifest seat the image identity reads
+require daslib/tune   // the tune-manifest seat the image identity reads
 require dasllama/dasllama_vision_embedder
 require dasllama/dasllama_vision
 require dasllama/dasllama_vision_io

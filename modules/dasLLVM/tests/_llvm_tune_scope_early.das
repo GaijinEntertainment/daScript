@@ -3,7 +3,6 @@ options gen2
 module _llvm_tune_scope_early public
 
 require daslib/tune public
-require llvm/daslib/llvm_tune public
 
 // Helper for cant_tune_scope_after_covered.das: a kernel module with no scope of its own, so the
 // scope that covers it can only arrive after it compiled. No [test] on purpose - the suite just

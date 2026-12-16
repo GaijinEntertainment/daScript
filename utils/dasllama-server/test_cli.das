@@ -76,7 +76,7 @@ def private run_doc(args : array<string>) : CellResult {
 def private answer_lines(out : string) : array<string> {
     var lines : array<string>
     for (ln in split(out, "\n")) {
-        continue if (empty(strip(ln)) || starts_with(ln, "dasllama-cli:") || starts_with(ln, "llvm_tune:")
+        continue if (empty(strip(ln)) || starts_with(ln, "dasllama-cli:") || starts_with(ln, "tune:")
                      || starts_with(ln, "[W]") || starts_with(ln, "remark:") || starts_with(ln, "warning:")
                      || starts_with(ln, "> "))
         lines |> push(ln)
@@ -703,7 +703,7 @@ def test_doc_scenarios(t : T?) {
         var non_empty = 0
         for (ln in split(out, "\n")) {
             // the tune policy guard speaks before main from the source tree; the shipped exe has no guard
-            non_empty += (empty(strip(ln)) || starts_with(ln, "llvm_tune:")) ? 0 : 1
+            non_empty += (empty(strip(ln)) || starts_with(ln, "tune:")) ? 0 : 1
         }
         t |> equal(non_empty, 1, "stdout carries one line, the answer: {out}")
         t |> success(find(out, "dasllama-cli:") < 0 && find(out, "[W]") < 0, "no progress line and no engine notice on stdout")

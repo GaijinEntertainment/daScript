@@ -3,7 +3,6 @@ options gen2
 module _llvm_tune_scope_client_lib public
 
 require daslib/tune public
-require llvm/daslib/llvm_tune public
 
 // Library-side fixture for llvm_tune_scope.das: declares the scope
 // that _llvm_tune_scope_client.das inherits by requiring

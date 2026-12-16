@@ -14,7 +14,7 @@ module llvm_jit_link shared private
 
 require llvm/daslib/llvm_jit_plan
 require llvm/daslib/llvm_jit_sweep
-require llvm/daslib/llvm_jit_cli
+require daslib/jit_cli
 require llvm/daslib/llvm_jit_run
 require llvm/bindings/llvm_func
 require daslib/ast_boost

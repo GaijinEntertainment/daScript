@@ -3,7 +3,7 @@ options persistent_heap
 options stack = 524288
 options _dasllama_internal = true
 
-require llvm/daslib/llvm_tune
+require daslib/tune
 require ../performance/profile_common.das   // tune_gate — the standing pre-measure stack
 require _race_fixture                       // time_rounds - the warmup-dropped round loop
 require ../tests/_kq_fixtures.das          // build_q4k_block - the synthetic Q4_K superblock the pool transcodes

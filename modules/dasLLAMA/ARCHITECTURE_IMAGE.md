@@ -44,7 +44,7 @@ A `.dlim` sits beside its source as `<file>.<lane>.dlim`, and the lane is what a
 between on one box: `metal` (the blob flavor), `vulkan` and `cuda` (the discrete homes' lanes, each
 minted by its own home's walk - the tag's first word names the home, `#image-vulkan-mint`; one lane
 serves every host-layer split of a routed model),
-`cpu-<class>` (the planar flavor under the box's tune class - `cpu-arm-i8mm`, `cpu-x86-vnni512`; a build without the tune framework spells the
+`cpu-<class>` (the planar flavor under the box's tune class - `cpu-arm-i8mm`, `cpu-x86-vnni512`; a build without dasLLVM spells the
 architecture alone, never the active backend, which is a pin the identity supersedes), a family's
 own tag (`whisper-f32`), with `-lut` / `-grid` on the CPU and metal lanes where the IQ3_S serve mode
 (`iq3s_serve_mode`: the pin, else `DASLLAMA_IQ3S_SERVE`) names the served form, `-yarn<s>` / `-linear<s>` / `-norope` where the rope scaling override rides (on the

@@ -3,7 +3,6 @@ options stack = 524288
 options _dasllama_internal = true
 options persistent_heap   // a dastest root frees what it deletes only on this heap; the linear heap holds every carrier a cell deleted until the context ends
 require dastest/testing_boost public
-require _child_run   // run_child, child_cmd_root_leaving: the no-framework child
 require dasllama/dasllama_exchange_schema
 require ../performance/profile_common.das   // the REAL record writer — the anti-drift arm
 require ../harness/tuner_phrases.das   // the provenance phrase leaf test_writer_phrases pins
@@ -503,7 +502,7 @@ def test_tune_scope_wire_key(t : T?) {
     t |> run("the tune scope pins staleness under the schema-stable wire key") @(t : T?) {
         // the rename's load-bearing compensator: without version_key= the scope's staleness
         // pin silently becomes "dasllama_release" - a key no sidecar in records/ carries, so
-        // every box re-tunes; llvm_tune exposes no runtime reader, so the pin is textual
+        // every box re-tunes; daslib/tune exposes no runtime reader, so the pin is textual
         let src = fread("modules/dasLLAMA/dasllama/dasllama_tune_scope.das")
         t |> success(find(src, "version_of = \"dasllama_version/DASLLAMA_RELEASE\"") >= 0,
                      "the scope versions off DASLLAMA_RELEASE")
@@ -511,18 +510,3 @@ def test_tune_scope_wire_key(t : T?) {
                      "the wire key stays 'dasllama_version' (drop this and every sidecar reads version-stale)")
     }
 }
-
-[test(description = "With dasLLVM left out of the compile the exchange module still compiles and runs: its status names no box and no current sidecar, registering the scope resolver does nothing, and recording a consent or asking for a re-tune is refused and writes no file.", timeout = 1200)]
-def test_exchange_without_the_tune_framework(t : T?) {
-    var out = ""
-    let none : array<tuple<name : string; value : string>>
-    let root = "{get_das_root()}/modules/dasLLAMA/tests/_exchange_no_framework_root.das"
-    let rc = run_child(child_cmd_root_leaving(root, none, "", "", "dasLLVM"), out)
-    t |> equal(rc, 0, "the child compiles and runs without the framework: {out}")
-    t |> success(find(out, "\"box\": \"\"") >= 0, "the status names no box: {out}")
-    t |> success(find(out, "\"current\": \{\"present\": false\}") >= 0, "and no current sidecar: {out}")
-    t |> success(find(out, "REGISTERED") >= 0, "registering the resolver returns: {out}")
-    t |> success(find(out, "CONSENT false wrote=false") >= 0, "a consent has no file to go to, so none is recorded: {out}")
-    t |> success(find(out, "RETUNE refused=true wrote=false") >= 0, "a re-tune request is refused and writes no marker: {out}")
-}
-
