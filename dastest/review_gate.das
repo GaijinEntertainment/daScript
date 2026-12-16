@@ -275,6 +275,26 @@ def private strip_to_line_comment(text : string; script_quotes : bool) : string 
 //! single quote does too, `script_urls` is the scanner that reads it correctly.
 def strip_line_comments(text : string) : string => strip_to_line_comment(text, false)
 
+def gen2_lexer_keywords(lexer_text : string) : table<string; string> {
+    //! The reserved words of the gen2 lexer source `lexer_text`: each
+    //! `<normal>"word"` rule that returns a DAS_ token maps the word to
+    //! that token, and one that switches lexer state maps it to "".
+    var words : table<string; string>
+    let prefix = "<normal>\""
+    for (line in split(lexer_text, "\n")) {
+        continue if (!(line |> starts_with(prefix)))
+        let close = find(line, "\"", length(prefix))
+        continue if (close < 0)
+        let action = strip(slice(line, close + 1))
+        if (action |> starts_with("return DAS_")) {
+            words[slice(line, length(prefix), close)] = slice(action, 7, find(action, ";"))
+        } elif (action |> starts_with("BEGIN(")) {
+            words[slice(line, length(prefix), close)] = ""
+        }
+    }
+    return <- words
+}
+
 def quoted_segments(text : string; quote : string = "\"") : array<string> {
     //! Every run of `text` between an opening `quote` and the `quote`
     //! that closes it, in order, empty runs included. No escape is
