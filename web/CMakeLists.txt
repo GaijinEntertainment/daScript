@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(DAS_FLEX_BISON_DISABLED "Disable FLEX/BISON stage" ON)
 option(DAS_CLANG_BIND_DISABLED "Disable dasClangBind (libclang bindings, C/C++ parsing)" ON)
 option(DAS_LLVM_DISABLED "Disable dasLLVM (llvm bindings)" ON)
+option(DAS_CUDA_DISABLED "Disable dasCUDA (a browser has no CUDA driver)" ON)
 option(DAS_HV_DISABLED "Disable dasHV (websokets,http server and client)" ON)
 # dasGLFW + dasOpenGL are ENABLED on web: dasGLFW binds glfw* at link-time (emcc
 # -sUSE_GLFW=3 supplies the symbols; the module's CMakeLists takes its EMSCRIPTEN
