@@ -2274,7 +2274,7 @@ def private auto_start_debug() {
     set_single_step(this_context(), !use_instruments() || wait_debugger())
     if (!has_debug_agent_context("~debug")) {
         if (start_agent()) {
-            new_debugger_thread() {
+            new_debugger_thread() @() {
                 this_context().category.debugger_attached = false
                 this_context().category.debugger_tick = true
                 set_single_step(this_context(), false)

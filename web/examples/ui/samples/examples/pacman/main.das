@@ -1315,7 +1315,7 @@ def main() {
     parse_args()
     init()
     var frame_count = 0
-    eval_main_loop() {
+    eval_main_loop() @capture(<- frame_count) () {
         update()
         maybe_collect_gc()
         frame_count++

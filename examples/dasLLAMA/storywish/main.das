@@ -503,7 +503,7 @@ def done_for_smoke() : bool {
 [export, unsafe_heap_collect, arch(at = "../ARCHITECTURE.md#one-source-two-builds")]
 def main() {
     init()
-    eval_main_loop() {
+    eval_main_loop() @() {
         update()
         harness_maybe_collect_gc()
         return false if (done_for_smoke())

@@ -320,7 +320,7 @@ namespace das {
 
     LineInfo rtti_get_line_info ( int depth, Context * context, LineInfoArg * at );
 
-    void builtin_main_loop ( const TBlock<bool> & block, Context * context, LineInfoArg * at );
+    void builtin_main_loop ( TLambda<bool> lambda, Context * context, LineInfoArg * at );
 
     vec4f _builtin_hash ( Context & context, SimNode_CallBase * call, vec4f * args );
 

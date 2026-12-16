@@ -633,7 +633,7 @@ def shutdown() {
 [export]
 def main() {
     init()
-    eval_main_loop() {
+    eval_main_loop() @() {
         update()
         maybe_collect_gc()
         return !exit_requested()

@@ -21,9 +21,17 @@ math(EXPR _last "${_count} - 1")
 string(TOLOWER "${CMAKE_HOST_SYSTEM_NAME}" _host)
 set(_failed "")
 set(_summary "")
+# dasSDL3 copies a block; back in once spiiin/dasSDL3 PR 14 (block by pointer) merges
+set(_excluded dasSDL3)
 foreach(_i RANGE ${_last})
     string(JSON _name GET "${_json}" ${_i} name)
     string(JSON _url GET "${_json}" ${_i} url)
+    list(FIND _excluded "${_name}" _excluded_at)
+    if(NOT _excluded_at EQUAL -1)
+        message(NOTICE "skip ${_name}: excluded from the sweep")
+        string(APPEND _summary "| ${_name} | :fast_forward: excluded |\n")
+        continue()
+    endif()
     string(REGEX REPLACE "^github.com/" "" _repo "${_url}")
     # an entry declaring platforms this host is not among is skipped, not installed: the
     # sweep exists for ABI breakage, and a package that never builds here cannot show it

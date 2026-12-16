@@ -1,10 +1,10 @@
 options gen2
 
-require jobque
+require daslib/jobque_boost
 
 [export]
 def main() {
-    new_debugger_thread() {
+    new_debugger_thread() @() {
         panic("cancelled debugger worker ran")
     }
     print("DAP_CANCEL_READY\n")
