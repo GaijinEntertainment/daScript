@@ -528,22 +528,11 @@ namespace das
         return result;
     }
 
-    static string getFewLines ( const char* st, uint32_t stlen, int ROW, int COL, int /*LROW*/, int LCOL, int TAB ) {
+    static string getFewLines ( const char* st, uint32_t stlen, int COL, int LCOL, int TAB ) {
         TextWriter text;
-        int col=0, row=1;
+        int col=0;
         auto it = st;
         auto itend = st + stlen;
-        if ( ROW>1 ) {
-            while ( it!=itend && *it ) {
-                auto CH = *it++;
-                if ( CH=='\n' ) {
-                    row++;
-                    col=0;
-                    if ( row==ROW ) break;
-                }
-            }
-        }
-        if ( row!=ROW ) return "";
         auto beginOfLine = it;
         for (;;) {
             if (it == itend || *it == 0)
@@ -560,8 +549,6 @@ namespace das
                 }
                 continue;
             } else if ( CH=='\n' ) {
-                row++;
-                col=0;
                 text << "\n";
                 break;
             } else {
@@ -570,6 +557,7 @@ namespace das
             col ++;
         }
         it = beginOfLine;
+        col = 0;
         const char * tail = it + COL;
         while ( it!=tail && it!=itend && *it ) {
             auto CH = *it++;
@@ -661,21 +649,8 @@ namespace das
         }
     }
 
-    string reportError(const struct LineInfo & at, const string & message,
-        const string & extra, const string & fixme, CompilationError erc) {
-        const char * src = nullptr;
-        uint32_t len = 0;
-        if ( at.fileInfo ) at.fileInfo->getSourceAndLength(src, len);
-        return reportError(
-                src, len,
-                at.fileInfo ? at.fileInfo->name.c_str() : nullptr,
-                at.line, at.column, at.last_line, at.last_column,
-                at.fileInfo ? at.fileInfo->tabSize : 4,
-                message, extra, fixme, erc );
-    }
-
-    string reportError ( const char * st, uint32_t stlen, const char * fileName,
-        int row, int col, int lrow, int lcol, int tabSize, const string & message,
+    static string formatError ( const char * line, uint32_t lineLen, const char * fileName,
+        int row, int col, int lcol, int tabSize, const string & message,
         const string & extra, const string & fixme, CompilationError erc ) {
         TextWriter ssw;
         if (erc != CompilationError::unspecified)
@@ -683,7 +658,7 @@ namespace das
         else
             ssw << "error: ";
         if ( row ) {
-            auto text = st ? getFewLines(st, stlen, row, col, lrow, lcol, tabSize) : "";
+            auto text = line ? getFewLines(line, lineLen, col, lcol, tabSize) : "";
             ssw << message << "\n" << fileName << ":" << row << ":" << col << "\n" << text;
         } else {
             ssw << message << "\n";
@@ -691,6 +666,35 @@ namespace das
         if (!extra.empty()) ssw << extra << "\n";
         if (!fixme.empty()) ssw << "\t" << fixme << "\n";
         return ssw.str();
+    }
+
+    string reportError(const struct LineInfo & at, const string & message,
+        const string & extra, const string & fixme, CompilationError erc) {
+        const char * line = nullptr;
+        uint32_t lineLen = 0;
+        if ( at.fileInfo ) at.fileInfo->getLine(at.line, line, lineLen);
+        return formatError(
+                line, lineLen,
+                at.fileInfo ? at.fileInfo->name.c_str() : nullptr,
+                at.line, at.column, at.last_column,
+                at.fileInfo ? at.fileInfo->tabSize : 4,
+                message, extra, fixme, erc );
+    }
+
+    string reportError ( const char * st, uint32_t stlen, const char * fileName,
+        int row, int col, int, int lcol, int tabSize, const string & message,
+        const string & extra, const string & fixme, CompilationError erc ) {
+        const char * line = nullptr;
+        if ( st ) {
+            auto it = st;
+            auto itend = st + stlen;
+            int r = 1;
+            while ( r<row && it!=itend && *it ) {
+                if ( *it++=='\n' ) r++;
+            }
+            if ( r==row ) line = it;
+        }
+        return formatError(line, line ? uint32_t(st + stlen - line) : 0, fileName, row, col, lcol, tabSize, message, extra, fixme, erc);
     }
 
     // string iteration
