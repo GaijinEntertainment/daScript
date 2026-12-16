@@ -4557,6 +4557,7 @@ The AST module provides access to the abstract syntax tree representation of das
 - `has_field` - Returns true if a structure, variant, tuple, handled type, or pointer to any of those has the specified field.
 - `is_cpp_keyword` - Returns true if the string is a reserved C++ keyword (including contextual keywords like override and final).
 - `is_das_keyword` - Returns true if the string is a built-in daScript language keyword.
+- `is_dasbind_extern` - Returns true when the function is one an `[extern]` (daslib dasbind) binds, whether its address is known or comes at its first call (`late`, or any OpenGL one).
 - `is_distinct_type_private` - Returns true if a distinct type annotation was declared `typedef private distinct`, so no other module can name it.
 - `is_expr_const` - Returns true if the expression is or inherits from ExprConst.
 - `is_expr_like_call` - Returns true if the expression is or inherits from ExprLooksLikeCall.

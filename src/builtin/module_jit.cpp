@@ -704,6 +704,8 @@ namespace das {
                 SideEffects::none, "das_get_jit_free_simnode_interop");
             addExternInline<DAS_BIND_FUN(das_get_jit_init_extern_function)>(*this, lib, "get_jit_init_extern_function",
                 SideEffects::none, "get_jit_init_extern_function");
+            addExternInline<DAS_BIND_FUN(das_get_jit_bind_late_extern)>(*this, lib, "get_jit_bind_late_extern",
+                SideEffects::none, "das_get_jit_bind_late_extern");
             addExternInline<DAS_BIND_FUN(das_get_jit_get_global_mnh)>(*this, lib, "get_jit_get_global_mnh",
                 SideEffects::none, "das_get_jit_get_global_mnh");
             addExternInline<DAS_BIND_FUN(das_get_jit_get_shared_mnh)>(*this, lib, "get_jit_get_shared_mnh",

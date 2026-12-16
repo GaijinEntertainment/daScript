@@ -619,20 +619,10 @@ extern "C" {
             }
             return true;
         });
-        if ( !found && strstr(funcMangledName, "__dasbind__") ) {
-            Module::foreach([&](Module * module) -> bool {
-                if ( module->name != "dasbind" ) return true;
-                auto resolverFn = module->findUniqueFunction("__dasbind_resolve");
-                if ( resolverFn && resolverFn->builtIn ) {
-                    auto resolver = (void * (*)(const char *))
-                        static_cast<BuiltInFunction *>(resolverFn)->getBuiltinAddress();
-                    if ( resolver ) {
-                        *dllGlobal = resolver(funcMangledName);
-                        found = *dllGlobal != nullptr;
-                    }
-                }
-                return false;
-            });
+        if ( !found ) {
+            string err;
+            *dllGlobal = dasbind_resolve_or_error(funcMangledName, err);
+            found = *dllGlobal != nullptr;
         }
         if (!found) {
             if ( !jit_module_is_registered(moduleName) ) {
@@ -642,6 +632,16 @@ extern "C" {
             DAS_FATAL_ERROR("Failed to find %s in module %s.%s%s\n", funcMangledName, moduleName,
                 pending.empty() ? "" : " Dynamic modules still pending: ", pending.c_str());
         }
+    }
+
+    DAS_API void * jit_bind_late_extern ( const char * mangledName, void ** slot, Context * context, LineInfoArg * at ) {
+        string err;
+        void * fn = dasbind_resolve_or_error(mangledName, err);
+        if ( !fn ) {
+            context->throw_owned_error(at, err);
+        }
+        *slot = fn;
+        return fn;
     }
 
     DAS_API Annotation *jit_get_annotation ( const char * moduleName,
@@ -668,6 +668,10 @@ extern "C" {
 
     DAS_API void *das_get_jit_init_extern_function() {
         return (void *) &jit_init_extern_function;
+    }
+
+    DAS_API void *das_get_jit_bind_late_extern() {
+        return (void *) &jit_bind_late_extern;
     }
 
     DAS_API void * jit_get_global_mnh ( uint64_t mnh, Context & context ) {

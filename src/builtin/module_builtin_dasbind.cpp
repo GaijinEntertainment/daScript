@@ -75,6 +75,8 @@ extern "C" void das_arm64_call ( void * fn, const uint64_t * gpr, const uint64_t
 
 namespace das {
 
+    static const char DASBIND_PREFIX[] = "__dasbind__";
+
     struct DasBindSettings {
         das_hash_map<string, string> libraries;
         vector<string> searchPaths;
@@ -446,10 +448,7 @@ FastCallWrapper getExtraWrapper ( int nargs, int res, int perm ) {
                 }
             });
             if ( !crash_and_burn.empty() ) {
-                char message[8192];   // src/builtin/ARCHITECTURE.md#message-crosses-panic-jump
-                snprintf(message, sizeof(message), "%s", crash_and_burn.c_str());
-                string().swap(crash_and_burn);
-                context.throw_error_at(debugInfo, "%s", message);
+                context.throw_owned_error(&debugInfo, crash_and_burn);
             }
         }
         vec4f DAS_EVAL_ABI eval ( Context & context ) override {
@@ -511,7 +510,7 @@ FastCallWrapper getExtraWrapper ( int nargs, int res, int perm ) {
     };
 
     static string mangleFunction(const string &fun, const string &lib, ApiType api) {
-        return "__dasbind__" + fun + "@@" + lib + "#" + to_string(int(api));
+        return DASBIND_PREFIX + fun + "@@" + lib + "#" + to_string(int(api));
     }
 
     struct DemangledFunction {
@@ -521,9 +520,9 @@ FastCallWrapper getExtraWrapper ( int nargs, int res, int perm ) {
     };
 
     static DemangledFunction demangleFunction(const char * mangledName) {
-        const char * prefix = strstr(mangledName, "__dasbind__");
+        const char * prefix = strstr(mangledName, DASBIND_PREFIX);
         if ( !prefix ) return {};
-        const char * symbolStart = prefix + 11;
+        const char * symbolStart = prefix + sizeof(DASBIND_PREFIX) - 1;
         const char * sep = strstr(symbolStart, "@@");
         if ( !sep ) return {};
         string symbol(symbolStart, sep - symbolStart);
@@ -872,22 +871,29 @@ FastCallWrapper getExtraWrapper ( int nargs, int res, int perm ) {
         return (char *)(str ? str : "");
     }
 
-    // Resolver for JIT exe mode: parses __dasbind__<symbol>@@<library> from mangled name,
+    // Resolver for the JITs: parses __dasbind__<symbol>@@<library> from mangled name,
     // loads DLL and returns function address.
 #if DAS_BIND_EXTERNAL
     static const DasBindSettings * boundSettings ();
 #endif
 
-    void * dasbind_resolve ( const char * mangledName ) {
+    void * dasbind_resolve_or_error ( const char * mangledName, string & err ) {
 #if DAS_BIND_EXTERNAL
         auto dm = demangleFunction(mangledName);
-        if ( dm.symbol.empty() ) return nullptr;
-        string err;
+        if ( dm.symbol.empty() ) {
+            err = string("not a bound extern: ") + mangledName;
+            return nullptr;
+        }
         return getDllAddress(dm.library, dm.symbol, dm.api == ApiType::api_opengl, err, boundSettings());
 #else
         (void)mangledName;
+        err = "this build binds no [extern] functions";
         return nullptr;
 #endif
+    }
+
+    bool dasbind_is_extern ( const Function * fn ) {
+        return fn && fn->builtIn && strncmp(fn->name.c_str(), DASBIND_PREFIX, sizeof(DASBIND_PREFIX) - 1)==0;
     }
 
     // The library handle dasbind's own extern machinery resolves (already-loaded check +
@@ -923,9 +929,6 @@ FastCallWrapper getExtraWrapper ( int nargs, int res, int perm ) {
             addExtern<DAS_BIND_FUN(safe_pass_string)>(*this, lib, "safe_pass_string",
                 SideEffects::accessExternal, "safe_pass_string")
                     ->args({"string"});
-            addExtern<DAS_BIND_FUN(dasbind_resolve)>(*this, lib, "__dasbind_resolve",
-                SideEffects::accessExternal, "dasbind_resolve")
-                    ->args({"mangledName"});
             addExtern<DAS_BIND_FUN(dasbind_get_library)>(*this, lib, "__dasbind_get_library",
                 SideEffects::accessExternal, "dasbind_get_library")
                     ->args({"library"});

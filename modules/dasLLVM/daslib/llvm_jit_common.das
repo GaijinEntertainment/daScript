@@ -80,6 +80,7 @@ let public FN_JIT_DEBUG_ENTER       = "jit_debug_enter"
 let public FN_JIT_DEBUG_EXIT        = "jit_debug_exit"
 let public FN_JIT_DEBUG_LINE        = "jit_debug_line"
 let public FN_JIT_INIT_EXTERN       = "jit_init_extern_function"
+let public FN_JIT_BIND_LATE_EXTERN  = "jit_bind_late_extern"
 
 var public g_ctx : LLVMContextRef
 var public g_prim_t : PrimitiveTypes?
@@ -1050,6 +1051,9 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
         ast_constant_address(), fixed_array(nounwind, willreturn), (nocapture, [0, 3, 4]))
     jit_add_extern(FN_JIT_INIT_EXTERN, jit_fn_type($(moduleName, funcMangledName, dllGlobal : void?) : void {}),
         get_jit_init_extern_function(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
+    jit_add_extern(FN_JIT_BIND_LATE_EXTERN,
+        jit_fn_type($(funcMangledName, dllGlobal, ctx, at : void?) : void? {}),
+        get_jit_bind_late_extern(), (nocapture, [0, 1, 3]))
 }
 
 def private build_jit_types {

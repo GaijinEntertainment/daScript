@@ -808,6 +808,14 @@ namespace das
         throw_fatal_error(buffer, at);
     }
 
+    // src/builtin/ARCHITECTURE.md#message-crosses-panic-jump
+    void Context::throw_owned_error ( const LineInfo * at, string & text ) {
+        char buffer[8192];
+        snprintf(buffer, sizeof(buffer), "%s", text.c_str());
+        string().swap(text);
+        throw_fatal_error(buffer, at ? *at : LineInfo());
+    }
+
     void Context::throw_out_of_memory ( bool isStringHeap, uint64_t size, const LineInfo * at ) {
 #ifdef __EMSCRIPTEN__
         // Wasm-only escape: reporting an out-of-memory must not itself allocate.
