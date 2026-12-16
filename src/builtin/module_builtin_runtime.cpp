@@ -2697,10 +2697,10 @@ namespace das
                 ->args({"table","size"});
         // array and table free
         addExternInline<DAS_BIND_FUN(builtin_array_free)>(*this, lib, "__builtin_array_free",
-            SideEffects::modifyArgumentAndExternal, "builtin_array_free")
+            SideEffects::modifyArgument, "builtin_array_free")
                 ->args({"array","stride","context","at"});
         addExternInline<DAS_BIND_FUN(builtin_table_free)>(*this, lib, "__builtin_table_free",
-            SideEffects::modifyArgumentAndExternal, "builtin_table_free")
+            SideEffects::modifyArgument, "builtin_table_free")
                 ->args({"table","sizeOfKey","sizeOfValue","context","at"});
         addExternInline<DAS_BIND_FUN(builtin_table_insert_temp_string)>(*this, lib, "__builtin_table_insert_temp_string",
             SideEffects::modifyArgumentAndExternal, "builtin_table_insert_temp_string")
