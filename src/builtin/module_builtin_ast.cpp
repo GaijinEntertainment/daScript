@@ -2486,15 +2486,18 @@ namespace das {
         addExtern<DAS_BIND_FUN(ast_function_hash_sp)>(*this, lib,  "function_hash",
             SideEffects::accessExternal, "ast_function_hash_sp")
                 ->args({"program","function","context","at"});
-        addExtern<DAS_BIND_FUN(getQuoteKey)>(*this, lib,  "get_quote_key",
-            SideEffects::none, "getQuoteKey")
-                ->args({"function","quote"});
-        addExtern<DAS_BIND_FUN(functionHasAstConstants)>(*this, lib,  "function_has_ast_constants",
-            SideEffects::none, "functionHasAstConstants")
-                ->args({"function"});
-        addExtern<DAS_BIND_FUN(linkAstConstants)>(*this, lib,  "link_ast_constants",
-            SideEffects::modifyArgumentAndExternal, "linkAstConstants")
-                ->args({"context","function"});
+        addExtern<DAS_BIND_FUN(das_ast_constant)>(*this, lib,  "ast_constant",
+            SideEffects::modifyExternal, "das_ast_constant")
+                ->args({"blob","size","is_type","context","lineinfo"});
+        addExtern<DAS_BIND_FUN(ast_write_constant_expression)>(*this, lib,  "write_ast_constant",
+            SideEffects::modifyArgument, "ast_write_constant_expression")
+                ->args({"writer","expression","context","lineinfo"});
+        addExtern<DAS_BIND_FUN(ast_constant_data_expression)>(*this, lib,  "ast_constant_data",
+            SideEffects::invoke, "ast_constant_data_expression")
+                ->args({"expression","block","context","lineinfo"});
+        addExtern<DAS_BIND_FUN(ast_constant_data_typedecl)>(*this, lib,  "ast_constant_data",
+            SideEffects::invoke, "ast_constant_data_typedecl")
+                ->args({"type","block","context","lineinfo"});
         addExtern<DAS_BIND_FUN(ast_function_aot_hash)>(*this, lib,  "get_function_aot_hash",
             SideEffects::modifyExternal, "ast_function_aot_hash")
                 ->args({"program","function","context","at"});

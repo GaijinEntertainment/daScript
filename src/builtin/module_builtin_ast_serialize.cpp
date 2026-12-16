@@ -16,6 +16,7 @@
 #include "daScript/misc/sysos.h"
 #include "daScript/misc/env_cfg.h"
 #include "daScript/simulate/aot_builtin.h"
+#include "daScript/simulate/aot_builtin_ast.h"
 #include <cstdarg>
 #include <cstdio>
 #include <sys/stat.h>
@@ -4545,6 +4546,69 @@ namespace das {
 
     TypeDeclPtr deserialize_type ( const uint8_t * data, uint32_t size, ModuleLibrary & library, FileAccess * access ) {
         return deserializeNode<TypeDeclPtr>(data, size, &library, access);
+    }
+
+    static void astConstantData ( vector<uint8_t> bytes, const TBlock<void,TTemporary<TArray<uint8_t> const>> & block, Context * context, LineInfoArg * at ) {
+        Array arr;
+        array_mark_locked(arr, bytes.data(), uint64_t(bytes.size()), uint64_t(bytes.size()));
+        vec4f args[1] = { cast<Array *>::from(&arr) };
+        context->invoke(block, args, nullptr, at);
+    }
+
+    void ast_constant_data_expression ( Expression * expr, const TBlock<void,TTemporary<TArray<uint8_t> const>> & block, Context * context, LineInfoArg * at ) {
+        if ( !expr ) context->throw_error_at(at, "expecting an expression, not null");
+        auto bytes = serialize_expr(expr);
+        try {
+            gc_guard scratch;
+            deserialize_expr(bytes.data(), uint32_t(bytes.size()), nullptr, nullptr);
+        } catch ( const dasException & ) {
+            bytes.clear();
+        }
+        astConstantData(das::move(bytes), block, context, at);
+    }
+
+    void ast_constant_data_typedecl ( TypeDecl * type, const TBlock<void,TTemporary<TArray<uint8_t> const>> & block, Context * context, LineInfoArg * at ) {
+        if ( !type ) context->throw_error_at(at, "expecting a type, not null");
+        astConstantData(serialize_type(type), block, context, at);
+    }
+
+    void * das_ast_constant ( const uint8_t * blob, uint32_t size, uint32_t isType, Context * context, LineInfoArg * at ) {
+        void * node = nullptr;
+        string error;
+        auto env = daScriptEnvironment::getBound();
+        Program * program = env && env->g_Program ? env->g_Program.get() : context->thisProgram;
+        try {
+            auto library = program ? &program->library : nullptr;
+            auto access = program ? program->access.get() : nullptr;
+            if ( !isType ) {
+                node = deserialize_expr(blob, size, library, access);
+            } else if ( program ) {
+                node = deserialize_type(blob, size, program->library, access);
+            } else {
+                error = "typeinfo ast_typedecl needs options rtti";
+            }
+        } catch ( const dasException & e ) {
+            error = e.what();
+        }
+        if ( !node ) context->throw_error_at(at, "can't read an AST constant: %s", error.c_str());
+        return node;
+    }
+
+    void writeAstConstant ( TextWriter & ss, const vector<uint8_t> & blob, bool isType ) {
+        ss << "das::das_ast_constant((const uint8_t *)\"";
+        for ( size_t i = 0; i != blob.size(); ++i ) {
+            if ( i && i % 64 == 0 ) ss << "\"\"";
+            char hex[8];
+            snprintf(hex, sizeof(hex), "\\x%02x", unsigned(blob[i]));
+            ss << hex;
+        }
+        ss << "\"," << uint32_t(blob.size()) << "u," << (isType ? "1u" : "0u")
+            << ",__context__,((LineInfoArg *)(&LineInfo::g_LineInfoNULL)))";
+    }
+
+    void ast_write_constant_expression ( StringBuilderWriter * ss, Expression * expr, Context * context, LineInfoArg * at ) {
+        if ( !ss || !expr ) context->throw_error_at(at, "expecting a writer and an expression, not null");
+        writeAstConstant(*ss, serialize_expr(expr), false);
     }
 
 }

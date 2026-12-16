@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xF7ul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xFAul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -984,6 +984,16 @@ def public mark_jit_selection(prog : Program?; var selected : array<FunctionPtr>
 //! Fills the DLL's extern slots for the functions it holds - interop addresses of the builtins
 //! called, interpreter addresses of the callees the DLL lacks, the handled-type and table helpers.
 //! A slot the DLL lacks was lowered inline and is skipped; one nothing can fill lands in `errors`.
+let public FN_JIT_AST_CONSTANT      = "das_ast_constant"
+
+def public ast_constant_address() : void? {
+    var address : void?
+    get_module("ast_core") |> for_each_function("ast_constant") $(fn) {
+        address = get_builtin_function_address(fn)
+    }
+    return address
+}
+
 class public DllExternResolver : AstVisitor {
     @do_not_delete prog : Program?
     @do_not_delete dll : DLLHandle?
@@ -1142,6 +1152,24 @@ class public DllExternResolver : AstVisitor {
             set_slot(slot, get_jit_new(firstT.annotation)) {
                 return "new`handle function pointer for {describe(firstT)}"
             }
+        }
+    }
+
+    def bind_ast_constant() {
+        let slot = DllName(FN_JIT_AST_CONSTANT)
+        return if (folded(slot))
+        set_slot(slot, ast_constant_address()) {
+            return "ast_constant function pointer"
+        }
+    }
+
+    def override preVisitExprQuote(expr : ExprQuote?) : void {
+        bind_ast_constant()
+    }
+
+    def override preVisitExprTypeInfo(expr : ExprTypeInfo?) : void {
+        if (expr.trait == "ast_typedecl") {
+            bind_ast_constant()
         }
     }
 

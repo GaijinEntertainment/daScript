@@ -35,7 +35,7 @@
 - **`CodeOfPolicies::jit_self` / `jit_macro_modules`, `-jit-self` / `-jit-macro-modules`** - the x86-64 JIT of dasAsm compiles its own macro context, and the macro contexts made after it; both off by default.
 - **ABI: `CodeOfPolicies` gains `jit_self` and `jit_macro_modules`** - `DAS_ABI_VERSION` is 14.
 - **ABI: `AstSerializer` gains `parsedForm`, a reader constructor and `beginRecord`** - `DAS_ABI_VERSION` is 18; a shared module built against earlier headers is rebuilt.
-- **`link_ast_constants(context, function)`** - fills the table of AST constants of a context for a function a JIT installs, as the ahead-of-time link does.
+- **`quote( )` and `typeinfo ast_typedecl` compile to a call that reads their serialized node** - `link_ast_constants` and `get_quote_key` are removed, `Context` loses its table of AST constants; `DAS_ABI_VERSION` is 19.
 
 #### The LLVM JIT Is a Plain Simulate Macro
 

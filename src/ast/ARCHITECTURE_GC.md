@@ -45,7 +45,7 @@ see dangles - a lookup cache, or a macro's global. The program's overload cache
 (`Program::functionLookups`) is dropped at the same point. A type slot the walk collects with a plain `gc_collect` stays
 correct: its node survives, it is just not shared. `ExprTypeInfo::typeexpr` is collected that
 way: `typeinfo ast_typedecl` bakes that exact node into the simulated macro code
-(`SimNode_AstGetTypeDecl`) and into `Program::astTypeInfo`, and the macro reads it after its
+(`SimNode_AstGetTypeDecl`), and the macro reads it after its
 module ends.
 
 The table pays because most live types are flat primitives on expressions - `const int`, `void`,

@@ -27,12 +27,7 @@ def private embed_module_record(ctor_builder : LLVMOpaqueBuilder?; types : Primi
     let file_name = get_full_file_name(string(prog.getThisModule.fileName))
     let found = module_cache_record(record_stream, file_name) $(data) {
         let size = uint64(long_length(data))
-        let record_type = LLVMArrayType2(types.t_int8, size)
-        var record = LLVMAddGlobal(g_mod, record_type, "das_aot_module_record")
-        let bytes = unsafe(reinterpret<string>(addr(data[0])))
-        LLVMSetInitializer(record, LLVMConstStringInContext2(g_ctx, bytes, size, 1))
-        LLVMSetGlobalConstant(record, 1)
-        LLVMSetLinkage(record, LLVMLinkage.LLVMPrivateLinkage)
+        var record = build_bytes_constant(data, "das_aot_module_record")
         let regType = LLVMFunctionType(types.t_void,
             fixed_array<LLVMTypeRef>(types.LLVMVoidPtrType(), types.t_int64))
         let regFn = declare_extern_fn("das_aot_register_module_stream", regType)

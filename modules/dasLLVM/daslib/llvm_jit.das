@@ -4374,15 +4374,32 @@ class public LlvmJitVisitor : AstVisitor {
     }
 
 // ExprQuote
+    def ast_constant_call(data : array<uint8>#; is_type : uint; at : LineInfo) : LLVMOpaqueValue? {
+        let blob = build_bytes_constant(data, ".ast")
+        let ctx = get_context_param()
+        let line = get_line_info_ptr(at)
+        var fn = LLVMGetNamedFunction(g_mod, FN_JIT_AST_CONSTANT)
+        let fn_type = LLVMGlobalGetValueType(fn)
+        if (mode == LlvmJitMode.JIT) {
+            let slot = DllName(FN_JIT_AST_CONSTANT)
+            let fn_ptr_type = LLVMPointerType(fn_type, 0u)
+            fn = get_address_global(slot, fn_ptr_type)
+            if (fn == null) {
+                fn = save_address_global(slot, ast_constant_address(), fn_ptr_type)
+            }
+        }
+        let size = uint(length(data))
+        var res : LLVMOpaqueValue?
+        ir_at(g_builder, null, null) {
+            res = call(fn_type, ir(fn), [ir(blob), ir(size), ir(is_type), ir(ctx), ir(line)]).v
+        }
+        return res
+    }
+
     def override visitExprQuote(expr : ExprQuote?) : ExpressionPtr {
-        var params = fixed_array(
-            types.ConstI64(get_quote_key(thisFunc, expr)),
-            get_context_param(),
-            get_line_info_ptr(expr.at)
-        )
-        var typ = g_fn_types[FN_JIT_AST_QUOTE]
-        let quote_fn = LLVMGetNamedFunction(g_mod, FN_JIT_AST_QUOTE)
-        setE(expr, LLVMBuildCall2(g_builder, typ, quote_fn, params, ""))
+        ast_constant_data(expr.arguments[0]) $(data) {
+            setE(expr, ast_constant_call(data, 0u, expr.at))
+        }
         return expr
     }
 
@@ -7990,16 +8007,9 @@ class public LlvmJitVisitor : AstVisitor {
 
     def override visitExprTypeInfo(expr : ExprTypeInfo?) : ExpressionPtr {
         if (expr.trait == "ast_typedecl") {
-            let mangled_name = expr.typeexpr |> get_mangled_name()
-            let hash_value = hash(mangled_name)
-            var params = fixed_array(
-                types.ConstI64(hash_value), // hash
-                get_context_param(),                    // context
-                get_line_info_ptr(expr.at)              // lineinfo
-            )
-            var typ = g_fn_types[FN_JIT_AST_TYPEDECL]
-            var cll = LLVMBuildCall2(g_builder, typ, LLVMGetNamedFunction(g_mod, FN_JIT_AST_TYPEDECL), params, "")
-            setE(expr, cll)
+            ast_constant_data(expr.typeexpr) $(data) {
+                setE(expr, ast_constant_call(data, 1u, expr.at))
+            }
         } elif (expr.trait == "rtti_classinfo" || expr.trait == "rtti_typeinfo") {
             var tptr = create_type_info_global(make_type_info_structure(*jit_context, expr.typeexpr))
             setE(expr, tptr)
@@ -9168,7 +9178,11 @@ class public DisableJitVisitor : AstVisitor {
     }
 
     def override preVisitExprQuote(expr : ExprQuote?) : void {
-        if (!g_emit_aot_object_globals) {
+        var readable = false
+        ast_constant_data(expr.arguments[0]) $(data) {
+            readable = !empty(data)
+        }
+        if (!readable) {
             decline("quote( ) at {describe(expr.at)}")
         }
     }

@@ -7,6 +7,7 @@
 #include "daScript/ast/ast_expressions.h"
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/simulate/aot_builtin_ast.h"
+#include "daScript/ast/ast_serializer.h"
 #include "daScript/simulate/aot_builtin_string.h"
 #include "daScript/misc/performance_time.h"
 
@@ -245,22 +246,12 @@ namespace das {
                 }
             }
             auto exprTypeInfo = static_cast<ExprTypeInfo*>(expr);
-            auto tName = exprTypeInfo->typeexpr->getMangledName();
-            auto hashValue = hash_blockz64((uint8_t *)tName.c_str());
-            if ( auto oldType = context->thisProgram->astTypeInfo[hashValue] ) {
-                if ( !oldType->isSameType(*exprTypeInfo->typeexpr,RefMatters::yes,ConstMatters::yes,TemporaryMatters::yes,AllowSubstitute::no,false,false) ) {
-                    error = "internal compiler error: type name collision in ast_typedecl. " + oldType->describe() + " vs " + exprTypeInfo->typeexpr->describe();
-                    return nullptr;
-                }
-            }
-            context->thisProgram->astTypeInfo[hashValue] = exprTypeInfo->typeexpr;
             char * descr = context->code->allocateName(exprTypeInfo->typeexpr->getMangledName());
             return context->code->makeNode<SimNode_AstGetTypeDecl>(expr->at, exprTypeInfo->typeexpr, descr);
         }
         virtual void aotPrefix ( TextWriter & ss, ExpressionPtr expr ) override {
-            auto tName = static_cast<ExprTypeInfo *>(expr)->typeexpr->getMangledName();
-            ss << "(TypeDecl *)das::das_ast_typedecl(0x" << HEX << hash_blockz64((uint8_t *)tName.c_str()) << DEC
-                << "ul,__context__,(LineInfoArg *)(&LineInfo::g_LineInfoNULL))";
+            ss << "(TypeDecl *)";
+            writeAstConstant(ss, serialize_type(static_cast<ExprTypeInfo *>(expr)->typeexpr), true);
         }
         virtual bool noAot ( ExpressionPtr ) const override {
             auto env = daScriptEnvironment::getBound();

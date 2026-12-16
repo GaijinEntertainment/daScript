@@ -70,13 +70,6 @@ is refuted.
   (`src/ast/ARCHITECTURE_EFFECTS.md#variable-address-uses`, repo root). The change: a lane
   write to a variable in a register is an insert into that register.
 
-- **A quote is not compiled.** `quote(...)` hands out a copy of an expression the program
-  holds. The runtime's `das_ast_quote` finds that expression by key in the context's table,
-  and the compiler fills the table only for a function linked ahead of time
-  (`linkAstConstants`, `src/ast/ast_simulate.cpp`, repo root), so a function with a quote
-  stays with the interpreter - under the LLVM JIT too. The change: the table is filled for a
-  function this JIT compiles, and the quote is one call of the runtime.
-
 - **`new` of three shapes stays with the interpreter.** `new <T[N]>`, which makes N objects
   and hands back a fixed array of their pointers; `new` of an array literal; and `new` of a
   bound type that names no function to make one (`bound_new`, `asm/jit_x64.das`).

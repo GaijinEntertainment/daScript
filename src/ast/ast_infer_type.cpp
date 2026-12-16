@@ -1660,12 +1660,6 @@ namespace das {
         expr->type = new TypeDecl(Type::tPointer, expr->at);
         expr->type->firstType = new TypeDecl(Type::tHandle, expr->at);
         expr->type->firstType->annotation = (TypeAnnotation *)Module::require("ast_core")->findAnnotation("Expression");
-        if (func) {
-            if (!program->policies.aot_macros
-                    && !program->options.getBoolOption("aot_macros", false)) {
-                func->noAot = true;
-            }
-        }
         return Visitor::visit(expr);
     }
     ExpressionPtr InferTypes::visit(ExprDebug *expr) {

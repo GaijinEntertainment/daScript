@@ -1028,9 +1028,6 @@ namespace das
     DAS_API uint64_t getFunctionHash ( Function * fun, SimNode * node, Context * context );
 
     DAS_CC_API uint64_t getFunctionAotHash ( Program * program, const Function * fun );
-    DAS_CC_API uint64_t getQuoteKey ( Function * fun, const Expression * quote );
-    DAS_CC_API bool functionHasAstConstants ( Function * fun );
-    DAS_CC_API void linkAstConstants ( Context & context, Function * fun );
     DAS_CC_API string getAotHashComment ( const Program * program, const Function * fun );
     uint64_t getVariableListAotHash ( const Program * program, const vector<const Variable *> & globs, uint64_t initHash );
 
@@ -1838,7 +1835,6 @@ namespace das
         __forceinline bool isTypedefUsed ( const Module * mod ) const { return usedTypedefModules.find(mod) != usedTypedefModules.end(); }
         das_hash_set<string>        inScopePodLogged;
         vector<tuple<Module *,string,string,bool,LineInfo>> allRequireDecl;
-        das_hash_map<uint64_t,TypeDecl *> astTypeInfo;
         // compile-time inputs: (path, byte size, content hash, is source).
         // True marks textual includes read through the compile's FileAccess;
         // false marks file and virtual inputs a compile-time consumer pins.
@@ -1999,7 +1995,7 @@ namespace das
     };
 
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#shared-module-vintage
-    #define DAS_ABI_VERSION 18
+    #define DAS_ABI_VERSION 19
     constexpr DAS_ABI_LOCAL uint64_t das_abi_vintage () {
         constexpr uint64_t sizes[] = {
             uint64_t(DAS_BUILD_ID), uint64_t(DAS_ABI_VERSION),

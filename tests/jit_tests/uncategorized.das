@@ -5,6 +5,9 @@ require daslib/rtti
 require daslib/fuzzer
 require daslib/faker
 require daslib/constant_expression
+require daslib/ast_boost
+require daslib/linq_das
+require daslib/stringify
 
 [sideeffects]
 def jit_assert(expr : bool) {
@@ -1044,5 +1047,58 @@ def test_type_constructors_samples(t : T?) {
         test_uint16(t, 3)
         test_int64(t, 3)
         test_uint64(t, 3)
+    }
+}
+
+[sideeffects]
+def quote_foreign_call_macro => quote(from_in(x))
+
+[test(description = "a quote of a call macro from a non-shared module reads back in compiled code without rtti, with its name and its argument")]
+def test_quote_foreign_call_macro(t : T?) {
+    ast_gc_guard() {
+        t |> success(!jit_enabled() || is_jit_function(@@quote_foreign_call_macro))
+        let expr = quote_foreign_call_macro()
+        var name = ""
+        var args = -1
+        if (expr is ExprCall) {
+            name = string((expr as ExprCall).name)
+            args = length((expr as ExprCall).arguments)
+        } elif (expr is ExprCallMacro) {
+            name = string((expr as ExprCallMacro).name)
+            args = length((expr as ExprCallMacro).arguments)
+        }
+        t |> equal(name, "from_in")
+        t |> equal(args, 1)
+    }
+}
+
+[sideeffects]
+def quote_handled_type => quote(type<Expression?>)
+
+[test(description = "a quote of a handled type compiles and reads back resolved with a program, else as the alias the parser makes")]
+def test_quote_handled_type(t : T?) {
+    ast_gc_guard() {
+        t |> success(!jit_enabled() || is_jit_function(@@quote_handled_type))
+        let expr = quote_handled_type()
+        t |> success(expr is ExprTypeDecl)
+        let ptr = (expr as ExprTypeDecl).typeexpr
+        t |> success(ptr.baseType == Type.tPointer)
+        let inner = ptr.firstType
+        let handle = inner.baseType == Type.tHandle && inner.annotation != null
+        let resolved = handle && inner.annotation.name == "Expression"
+        let parsed = inner.baseType == Type.alias && inner.alias == "ast_core::Expression"
+        t |> success(resolved || parsed)
+    }
+}
+
+[sideeffects]
+def quote_reader_macro => quote(%stringify~hello%%)
+
+[test(description = "a quote holding a reader macro cannot be read without its module, so its function stays interpreted and hands out the reader node")]
+def test_quote_reader_macro(t : T?) {
+    ast_gc_guard() {
+        t |> success(!is_jit_function(@@quote_reader_macro))
+        let expr = quote_reader_macro()
+        t |> success(expr is ExprReader)
     }
 }

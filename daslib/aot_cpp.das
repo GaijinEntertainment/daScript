@@ -518,7 +518,7 @@ def expectsLocalTemp(expr : ExprMakeLocal?) : bool {
 class public NoAotMarker : AstVisitor {
     //! AST visitor that marks functions containing non-AOT-compatible types as noAot.
     //! Run it before anything reads `flags.noAot`. It also mutates the AST: `invoke` of a
-    //! block literal gets `aotSkipMakeBlock`, and a surviving `quote()` logs an error.
+    //! block literal gets `aotSkipMakeBlock`.
     @do_not_delete func : Function? <- null;
 
     def override preVisitTypeDecl(typeDecl : TypeDeclPtr) {
@@ -536,6 +536,16 @@ class public NoAotMarker : AstVisitor {
     }
     def override preVisitExpression(expr : ExpressionPtr) {
         if (func != null && expr._type != null && !expr._type.canAot) {
+            func.flags.noAot = true
+        }
+    }
+    def override preVisitExprQuote(expr : ExprQuote?) {
+        return if (func == null)
+        var readable = false
+        ast_constant_data(expr.arguments[0]) $(data) {
+            readable = !empty(data)
+        }
+        if (!readable) {
             func.flags.noAot = true
         }
     }
@@ -1968,8 +1978,9 @@ class public CppAot : AstVisitor {
     }
     def override visitExprQuote(var that : ExprQuote?) : ExpressionPtr {
         let qtype = describeCppType(that._type, DescribeConfig(cross_platform = cross_platform))
-        let qkey = fmt(":x", get_quote_key(bodyFunction, that))
-        write(*ss, "(({qtype})das::das_ast_quote(0x{qkey}ul,__context__,{AOT_FAKE_LINE_INFO}))")
+        write(*ss, "(({qtype})")
+        ss |> write_ast_constant(that.arguments[0])
+        write(*ss, ")")
         return that;
     }
     def outPolicy(decl : TypeDeclPtr) {
