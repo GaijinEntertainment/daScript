@@ -432,9 +432,9 @@ verify the round can ask for (MTP_MAX_ROWS);
 gemma-4 target first (skips when none) and runs the counting free-run at depth 1, 2, 4; the
 diagnostic arms `mtp-count-cpu` (drafts through the CPU oracle), `mtp-count-trace` (drafts vs
 truth logged per round) and `mtp-count-pre` (the pre-norm residual as the drafter's h) ride along
-with the fixture arm. Bars: 0.5 dense, 2.0 plain MoE, 24.0 gemma-MoE = the support matrix's own
-Q4_K_M forced-step bar (the routed experts amplify a float-class difference at a near-tie into
-the K/V history: floor 0.003-0.01, isolated spikes to 11, argmax never flips); a K-quant carrier's nine-row verify, and its
+with the fixture arm. Bars: 0.5 dense, 2.0 plain MoE, 12.0 the whole gemma-4-26B file's and 24.0 its cut's (the
+routed experts amplify a float-class difference at a near-tie into the K/V history: the whole
+file's compares read up to 10, its rows a step back from 14.7); a K-quant carrier's nine-row verify, and its
 two-to-eight-row verify where a rows site's half-x forms serve on the box, hold `MM_TOL` (1.5: both stage x to half) at the
 least, each such bar with its control - the same verify with its GEMV stage knocked out outside it; a bar past the plain
 MoE bar (the 12B and 26B gemma rows') holds its controls on every compare: each dff batch row against the single step's row

@@ -1677,10 +1677,15 @@ def mtp_verify_metal(t : T?; var m : Model; form : ModelForm;
     }
 }
 
-//! the routed experts amplify any float-class difference at a
-//! near-tie: the support matrix's gemma4moe Q4_K_M forced-step bar
+//! the whole file's bar: the routed experts amplify any float-class
+//! difference at a near-tie - the distinct sessions read 4.5 to 9.1
+//! off the single step, the same-slab verify 5.8 to 10.0 at nine rows;
+//! a row against the plain row a step back reads 14.7 and past, the
+//! GEMV stage knocked out 59 and past
+let private G26_TOL = 12.0
+
 def mtp_verify_gemma4_26b() : MtpVerifyRow => MtpVerifyRow(
-    file = "gemma-4-26B-A4B-it-Q4_K_M.gguf", tag = "g26", tol = 24.0, count_agree = G26_COUNT_AGREE)
+    file = "gemma-4-26B-A4B-it-Q4_K_M.gguf", tag = "g26", tol = G26_TOL, count_agree = G26_COUNT_AGREE)
 
 //! the 12B cut's bar: its rows run to a 1000 peak past the lifted
 //! cap - the same-slab verify reads 3.54 on nine rows, its GEMV stage
