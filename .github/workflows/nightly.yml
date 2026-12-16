@@ -345,14 +345,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A nightly a pull request armed stays hosted: the box has one Windows slot, and the per-PR job
-        # needs it. The ON job on the box saves no GitHub slot, so a seed row compiles on a hosted runner
-        # and saves the one those pull requests restore.
+        # Both jobs take the box's Windows slot, a pull request's nightly included: a hosted runner
+        # restores a slot the scheduled nightly saved once a day, and every header change on master
+        # since then recompiles nearly the whole tree on its four cores. A fork's pull request stays hosted.
         include: >-
-          ${{ fromJSON((github.event_name != 'pull_request' && vars.DASCI_RUNNERS == 'on')
-          && '[{"exceptions":"OFF","slot":""},{"exceptions":"ON","slot":"-eh","self_hosted_label":"dasci-win"},{"exceptions":"ON","slot":"-eh","seed":"ON"}]'
+          ${{ fromJSON((vars.DASCI_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))
+          && '[{"exceptions":"OFF","slot":"","self_hosted_label":"dasci-win"},{"exceptions":"ON","slot":"-eh","self_hosted_label":"dasci-win"}]'
           || '[{"exceptions":"OFF","slot":""},{"exceptions":"ON","slot":"-eh"}]') }}
-    name: build_windows_release_llvm_nightly (exceptions ${{ matrix.exceptions }}${{ matrix.seed == 'ON' && ', seed' || '' }})
+    name: build_windows_release_llvm_nightly (exceptions ${{ matrix.exceptions }})
     permissions:
       contents: read
       actions: write
@@ -445,18 +445,13 @@ jobs:
           -DDAS_CPP_EXCEPTIONS=${{ matrix.exceptions }} \
           -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 
-    - name: "Compile"
-      if: matrix.seed == 'ON'
-      run: cmake --build ./build --config Release --target das_build_products tests-cpp-small test_aot_subset --parallel
-
     - name: "Test"
-      if: matrix.seed != 'ON'
       run: |
         cmake --build ./build --config Release --target run_build --parallel \
           || cmake --build ./build --config Release --target run_build_isolated --parallel
 
     - name: "Test: in-memory JIT"
-      if: matrix.exceptions == 'ON' && matrix.seed != 'ON'
+      if: matrix.exceptions == 'ON'
       run: cmake --build ./build --config Release --target run_tests_jit_in_memory --parallel
 
     - name: "Build time by target"
