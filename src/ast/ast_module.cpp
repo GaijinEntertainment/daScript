@@ -1226,11 +1226,20 @@ namespace das {
         DAS_ASSERTF(module, "module not found? or you have forgotten to NEED_MODULE(Module_<name>) be called first before addModule(require(<name>))");
         if ( module ) {
             thisModule = thisModule ? thisModule : module;
-            if ( find(modules.begin(),modules.end(),module)==modules.end() ) {
-                for ( auto dep : ordered(module->requireModule, [](auto m1, auto m2){ return m1->name < m2->name; }) ) {
+            auto known = moduleLookupByHash.find(module->nameHash);
+            if ( known==moduleLookupByHash.end() || known->second!=module ) {
+                vector<Module *> missing;
+                for ( auto & dep : module->requireModule ) {
                     if ( dep.first != module ) {
-                        addModule ( dep.first );
+                        auto it = moduleLookupByHash.find(dep.first->nameHash);
+                        if ( it==moduleLookupByHash.end() || it->second!=dep.first ) {
+                            missing.push_back(dep.first);
+                        }
                     }
+                }
+                sort(missing.begin(), missing.end(), [](Module * m1, Module * m2){ return m1->name < m2->name; });
+                for ( auto dep : missing ) {
+                    addModule ( dep );
                 }
                 modules.push_back(module);
                 if ( moduleLookupByHash.find(module->nameHash)!=moduleLookupByHash.end() ) {
