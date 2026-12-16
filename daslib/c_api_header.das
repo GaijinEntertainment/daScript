@@ -23,6 +23,7 @@ struct public StandaloneContextCfg {
     registers_modules : bool;
     das_bindings_path : string;
     das_bindings_library : string
+    shards : int    //! function-body files beside the main `.cpp`; 0 = none
 };
 
 

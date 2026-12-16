@@ -11,6 +11,7 @@ require daslib/strings_boost
 require daslib/ast_boost
 require daslib/templates_boost
 require daslib/functional
+require daslib/cmp
 
 require daslib/aot_constants
 require daslib/aot_cpp
@@ -365,6 +366,25 @@ class StandaloneContextGen : CppAot {
 
     used_functions : table<string>;
     emittedForeignHashes : table<uint64>;
+    sharding : bool                 //! bodies leave the main unit, one piece per function
+    pieceKind : string = "protos"   //! the writer holds `protos`, `main`, or `fn:<module>`
+    pieces : array<tuple<kind : string; text : string>>
+
+    def flushPiece(next : string) {
+        let text = ss |> string_builder_str()
+        ss |> string_builder_clear()
+        if (!empty(text)) {
+            pieces |> push((kind = pieceKind, text = text))
+        }
+        pieceKind = next
+    }
+
+    def override preVisitFunction(fn : FunctionPtr) {
+        if (sharding) {
+            flushPiece("fn:{fn._module.name}")
+        }
+        CppAot`preVisitFunction(self, fn)
+    }
 
     def override emitsForeignBody(func : Function?) : bool =>
         emittedForeignHashes |> key_exists(func.getMangledNameHash)
@@ -400,12 +420,16 @@ class StandaloneContextGen : CppAot {
         for (pfun in fnn) {
             let name = aotFuncName(prog, pfun)
             if (used_functions |> key_exists(name)) continue
-            inline_fns.push(describeCppFunc(prog, pfun, collector, cross_platform, true, true));
+            inline_fns.push(describeCppFunc(prog, pfun, collector, cross_platform, true,
+                                            inlineFunctions));
             used_functions.insert(name);
         }
         let sep = ";\n";
         let maybe_sem = inline_fns |> empty() ? "" : sep;
         write(*ss, "{inline_fns |> join(sep)}{maybe_sem}\n")
+        if (sharding) {
+            flushPiece("main")
+        }
     }
     tw : StringBuilderWriter ?
 };
@@ -441,7 +465,7 @@ def writeRegistration(var source : StringBuilderWriter;
                       var context : Context) {
     write(source, "using namespace {program.thisNamespace};\n");
     write(source, "namespace {cfg.context_name} \{\n");
-    dumpRegisterAot(unsafe(addr(source)), program, context, true, cfg.cross_platform);
+    dumpRegisterAot(unsafe(addr(source)), program, context, true, cfg.cross_platform, false);
     writeModuleRegistration(source, registrations);
     writeStandaloneContext(program, initFunctions, source, cfg, globals, context);
     write(source, "\} // namespace {cfg.context_name}\n");
@@ -487,11 +511,109 @@ def addFunctionInfo(program : ProgramPtr; fnn : array<Function?>;
 }
 
 
+//! the main unit keeps the emitter's order minus the bodies; a shard
+//! shares the RTTI externs, its own copy of the call type-info
+//! arrays, the AOT prefixes and the prototypes
+def private shardSplit(var gen : StandaloneContextGen?) : tuple<main : string; common : string> {
+    let rtti = gen.helper->str()
+    let cut = find(rtti, "\n\n")
+    let externs = cut >= 0 ? slice(rtti, 0, cut + 1) : ""
+    let prefixes = join(gen.aot_prefixes, "")
+    let protos = build_string() $(w) {
+        for (p in gen.pieces) {
+            write(w, p.text) if (p.kind == "protos")
+        }
+    }
+    let main = build_string() $(w) {
+        write(w, "\n{rtti}{join(gen.type_info, "\n")}\n{prefixes}{protos}")
+        for (p in gen.pieces) {
+            write(w, p.text) if (p.kind == "main")
+        }
+    }
+    let common = build_string() $(w) {
+        write(w, externs)
+        for (t in gen.type_info) {
+            write(w, "static {t}\n")
+        }
+        write(w, "{prefixes}{protos}")
+    }
+    return (main = main, common = common)
+}
+
+//! the body pieces in `shards` files of even size: a module's pieces
+//! stay together unless the module alone outweighs a file, then its
+//! runs pack largest first onto the lightest file
+def private shardBodies(pieces : array<tuple<kind : string; text : string>>;
+                        shards : int) : array<string> {
+    var groupOf : table<string; int>
+    var groups : array<array<int>>
+    var total = 0l
+    for (p, i in pieces, count()) {
+        continue if (!(p.kind |> starts_with("fn:")))
+        total += long_length(p.text)
+        var gi = groupOf?[p.kind] ?? -1
+        if (gi < 0) {
+            gi = length(groups)
+            groupOf |> insert(p.kind, gi)
+            groups |> resize(gi + 1)
+        }
+        groups[gi] |> push(i)
+    }
+    let target = total / int64(shards) + 1l
+    var items : array<array<int>>
+    var sizes : array<int64>
+    for (g in groups) {
+        var inscope run : array<int>
+        run |> reserve(length(g))
+        var runSize = 0l
+        for (i in g) {
+            let s = long_length(pieces[i].text)
+            if (runSize > 0l && runSize + s > target) {
+                items |> emplace(run)
+                sizes |> push(runSize)
+                run |> reserve(length(g))
+                runSize = 0l
+            }
+            run |> push(i)
+            runSize += s
+        }
+        if (runSize > 0l) {
+            items |> emplace(run)
+            sizes |> push(runSize)
+        }
+    }
+    var order <- [for (i in range(length(items))); i]
+    sort(order) <| cmp_by(-sizes[_])
+    var bins : array<array<int>>
+    bins |> resize(shards)
+    var loads : array<int64>
+    loads |> resize(shards)
+    for (it in order) {
+        var best = 0
+        for (b in range(shards)) {
+            if (loads[b] < loads[best]) {
+                best = b
+            }
+        }
+        bins[best] |> push_from(items[it])
+        loads[best] += sizes[it]
+    }
+    return <- [for (bin in bins); build_string() $(w) {
+        var inscope sorted := bin
+        sort(sorted)
+        for (i in sorted) {
+            write(w, pieces[i].text)
+        }
+    }]
+}
+
 def genStandaloneSrc(var program : ProgramPtr;
                      var source : StringBuilderWriter; cfg : StandaloneContextCfg;
                      var coll : BlockVariableCollector?; globals : array<Variable?>) {
     var initFunctions : string;
     var type_defs = "";
+    var shard_shared = ""
+    var shard_bodies : array<string>
     let ctx_generated = build_string() $(tw) {
         type_defs = build_string() $(tmp_writer) {
             var cpp_aot = new CppAot(program := program, collector = coll, ss = unsafe(addr(tmp_writer)), cross_platform = cfg.cross_platform);
@@ -506,6 +628,8 @@ def genStandaloneSrc(var program : ProgramPtr;
         build_string() $(tmp_writer) {
             var foreign <- foreignUsedFunctions(program, false)
             var gen = new StandaloneContextGen(program, unsafe(addr(tmp_writer)), coll, cfg.cross_platform, foreign);
+            gen.sharding = cfg.shards > 0
+            gen.inlineFunctions = !gen.sharding
             make_visitor(*gen) $(adapter) {
                 gen.adapter := adapter
                 program |> visit_module(adapter, program.getThisModule, true);
@@ -528,7 +652,15 @@ def genStandaloneSrc(var program : ProgramPtr;
             let globalInfos <- makeGlobalVarInfos(program, gen.helper, globals, fullRtti)
             type_defs += gen.declarations;
             gen.declarations = "";
-            write(tw, gen.str());
+            if (gen.sharding) {
+                gen->flushPiece("main")
+                let split = shardSplit(gen)
+                write(tw, split.main)
+                shard_shared = split.common
+                shard_bodies |> push_from(shardBodies(gen.pieces, cfg.shards))
+            } else {
+                write(tw, gen.str());
+            }
             writeGlobalVarInfos(gen.helper, globalInfos, tw)
             unsafe {
                 delete gen.collector
@@ -540,7 +672,8 @@ def genStandaloneSrc(var program : ProgramPtr;
     write(source, "namespace {program.thisNamespace} \{\n");
     write(source, "{ctx_generated}");
     write(source, "\} // namespace {program.thisNamespace}\n");
-    return <- (init_functions = initFunctions, type_defs = type_defs)
+    return <- (init_functions = initFunctions, type_defs = type_defs,
+        shard_shared = shard_shared, shard_bodies <- shard_bodies)
 }
 
 def private moduleIsNoAot(var pmod : Module?) : bool {
@@ -767,10 +900,14 @@ def public runStandaloneVisitor(var program : ProgramPtr, modules : array<string
         to_log(LOG_ERROR, "{r.message}\n")
     }
     var type_defs = ""
+    var shard_shared = ""
+    var shard_bodies : array<string>
     let bodies = build_string() $(source) {
         write(source, "namespace das \{\n");
-            let gen <- genStandaloneSrc(program, source, cfg, coll, globals);
+            var gen <- genStandaloneSrc(program, source, cfg, coll, globals);
             type_defs = gen.type_defs
+            shard_shared = gen.shard_shared
+            shard_bodies |> push_from(gen.shard_bodies)
             writeRegistration(source, gen.init_functions, program, cfg, registrations, globals, context);
         writeCApiBodies(source, selected.exports, names, cfg);
         write(source, "\} // namespace das\n");
@@ -804,21 +941,37 @@ def public runStandaloneVisitor(var program : ProgramPtr, modules : array<string
     }
 
     let outputFile = "{cfg.cpp_output_dir}/{cfg.file_stem}.das";
-        fopen("{outputFile}.h", "wb") $(fw) {
-            if (fw != null) {
-                fwrite(fw, header_content)
-            } else {
-                print("Couldn't create output file {outputFile}.h")
-            }
-        }
-    fopen("{outputFile}.cpp", "wb") $(fw) {
-        if (fw != null) {
-            fwrite(fw, source_content)
-        } else {
-            print("Couldn't create output file {outputFile}.cpp")
-        }
+    writeOutputFile("{outputFile}.h", header_content)
+    writeOutputFile("{outputFile}.cpp", source_content)
+    let ns = "{program.thisNamespace}"
+    writeShardSources(outputFile, ns, shard_shared, shard_bodies) $(body) {
+        return writeStandaloneSource(mod_name, cur_mod, modules, registrations, header_content,
+                                     body)
     }
     return true
+}
+
+//! `<outputFile>.<k>.cpp` for each shard: the source prelude around
+//! the shared declarations and the shard's bodies, inside the
+//! program's namespace
+def private writeShardSources(outputFile, ns, shared_decls : string; shard_bodies : array<string>;
+                              prelude : block<(body : string) : string>) {
+    for (body, k in shard_bodies, count()) {
+        let wrapped = ("namespace das \{\nnamespace {ns} \{\n{shared_decls}{body}"
+            + "\} // namespace {ns}\n\} // namespace das\n")
+        let content = invoke(prelude, wrapped)
+        writeOutputFile("{outputFile}.{k}.cpp", content)
+    }
+}
+
+def private writeOutputFile(path, content : string) {
+    fopen(path, "wb") $(fw) {
+        if (fw != null) {
+            fwrite(fw, content)
+        } else {
+            print("Couldn't create output file {path}")
+        }
+    }
 }
 
 [export]
@@ -829,20 +982,24 @@ def public standalone_aot(input : string; output_dir : string; cross_platform : 
 
 [export]
 def public standalone_aot(input, output_dir, bindings_path, bindings_library : string;
-                          cross_platform : bool, paranoid_validation : bool; cop : CodeOfPolicies) {
+                          cross_platform : bool, paranoid_validation : bool; cop : CodeOfPolicies;
+                          shards : int = 0) {
+    //! `shards` > 0 writes the function bodies to that many more files
     return standalone_aot(input, output_dir, bindings_path, bindings_library,
-                          cross_platform, paranoid_validation, cop) $(var _program : ProgramPtr) {}
+                          cross_platform, paranoid_validation, cop,
+                          shards) $(var _program : ProgramPtr) {}
 }
 
 [export, unused_argument(paranoid_validation)]
 def public standalone_aot(input : string; output_dir : string; cross_platform : bool, paranoid_validation : bool; cop : CodeOfPolicies; before_emit : block<(var program : ProgramPtr) : void>) =>
-    standalone_aot(input, output_dir, "", "", cross_platform, paranoid_validation, cop, before_emit)
+    standalone_aot(input, output_dir, "", "", cross_platform, paranoid_validation, cop, 0,
+                   before_emit)
 
 
 [export, unused_argument(paranoid_validation)]
 def public standalone_aot(input, output_dir, bindings_path, bindings_library : string;
                           cross_platform : bool, paranoid_validation : bool; cop : CodeOfPolicies;
-                          before_emit : block<(var program : ProgramPtr) : void>) {
+                          shards : int; before_emit : block<(var program : ProgramPtr) : void>) {
     //! Compiles a daslang file and generates standalone AOT C++ code in the given output directory.
     //! `before_emit` receives the compiled program, so a driver can read annotations
     //! without compiling the program a second time.
@@ -854,7 +1011,8 @@ def public standalone_aot(input, output_dir, bindings_path, bindings_library : s
                                    cpp_output_dir = output_dir,
                                    cross_platform = cross_platform,
                                    das_bindings_path = bindings_path,
-                                   das_bindings_library = bindings_library)
+                                   das_bindings_library = bindings_library,
+                                   shards = shards)
     var ok = false
     using() $(var mg : ModuleGroup) {
         var inscope access <- make_file_access("")
