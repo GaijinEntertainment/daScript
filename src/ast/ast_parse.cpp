@@ -23,6 +23,7 @@
 #include "daScript/simulate/aot_builtin.h"
 #include "daScript/simulate/aot_builtin_string.h"
 #include "daScript/simulate/aot_builtin_uriparser.h"
+#include "daScript/simulate/aot_builtin_dasbind.h"
 #include "daScript/misc/env_cfg.h"
 #include "daScript/simulate/fs_file_info.h"
 #include "daScript/das_project_specific.h"
@@ -2395,6 +2396,7 @@ namespace das {
     };
 
     static const char * JIT_DRIVER_MODULE = "just_in_time";
+    static const char * LLVM_EXTERN_LIBRARY = "llvm=LLVM.dll";
 
     static bool hostIsX64 () {
 #ifdef DAS_ARCH_X64
@@ -2435,7 +2437,7 @@ namespace das {
         JitDriver driver;
         bool llvmOnly = policies.jit_exe_mode || policies.jit_emit_object;
         string asmDriver = hostIsX64() && !llvmOnly && access ? access->getModuleInfo("asm/just_in_time_x64_asm", "").fileName : "";
-        if ( dasIsFile((getDasRoot() + "/lib/LLVM.dll").c_str()) ) {
+        if ( dasbind_get_library(LLVM_EXTERN_LIBRARY) ) {
             driver.moduleName = JIT_DRIVER_MODULE;
             driver.fileName = daslibFile(access, driver.moduleName);
         } else if ( !asmDriver.empty() ) {
