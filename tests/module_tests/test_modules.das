@@ -37,6 +37,7 @@ require daslib/fio
 require strings
 require daslib/strings_boost
 require dastest/testing_boost public
+require dastest/review_gate
 
 
 // Helper: compile a module test scenario and invoke its "test" function.
@@ -416,25 +417,11 @@ def test_module_keyword_paths(t : T?) {
     t |> success(run_module_test(base, "main.das", false))
 }
 
-def private gen2_lexer_keywords() : array<string> {
-    let text = fread("{get_das_root()}/src/parser/ds2_lexer.lpp")
-    let prefix = "<normal>\""
-    var words : array<string>
-    for (line in split(text, "\n")) {
-        continue if (!starts_with(line, prefix))
-        let close = find(line, "\"", length(prefix))
-        continue if (close < 0)
-        if (starts_with(strip(slice(line, close + 1)), "return DAS_")) {
-            words |> push(slice(line, length(prefix), close))
-        }
-    }
-    return <- words
-}
-
 [test(description = "every keyword of the gen2 lexer parses as a piece of a require path", timeout = 1200)]
 def test_every_keyword_is_a_require_piece(t : T?) {
     let base = "{get_das_root()}/tests/module_tests/_modules/keyword_paths/every_keyword"
-    var words <- gen2_lexer_keywords()
+    let lexer <- gen2_lexer_keywords(fread("{get_das_root()}/src/parser/ds2_lexer.lpp"))
+    var words <- [for (word, token in keys(lexer), values(lexer)); word; where !empty(token)]
     t |> success(length(words) > 100, "the lexer's keyword rules are read: {length(words)}")
     var inscope access <- make_file_access("")
     var paths <- [for (word in words); is_cpp_keyword(word) ? "kw/{word}/m_{word}" : "kw/{word}"]
