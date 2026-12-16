@@ -31,8 +31,7 @@ require dasllama/dasllama       // load_model / QuantMode / load_asr_model
 require dasllama/dasllama_scheduler
 require daslib/enum_trait   // to_enum: --mtp-accept by the MtpAccept member's name
 require daslib/tune             // [tune_policy] + log_tune_status (the injected guard resolves here)
-require [tune_framework]   // nolint:STYLE030,LINT019 — OPTIONAL: tune_suppress_mint, reached under module_exists(llvm_tune)
-require ?llvm dasllama/dasllama_exchange   // nolint:STYLE030,LINT019 — OPTIONAL: the sidecar exchange (boot resolver + submit check), which rides the tune framework
+require ?llvm dasllama/dasllama_exchange   // nolint:STYLE030,LINT019 — OPTIONAL: the sidecar exchange (boot resolver + submit check), built only with dasLLVM
 require jobque                  // set_jobque_threads_cap / set_jobque_affinity
 require daslib/clargs
 require daslib/toml
@@ -287,10 +286,8 @@ def suppress_tune_for_setup {
         }
     }
     delete args
-    static_if (typeinfo module_exists(llvm_tune)) {
-        if (!configured && empty(discover_config(get_this_module_dir()))) {
-            tune_suppress_mint("no model configured - setup mode boots on fallback kernels")
-        }
+    if (!configured && empty(discover_config(get_this_module_dir()))) {
+        tune_suppress_mint("no model configured - setup mode boots on fallback kernels")
     }
 }
 
@@ -1356,12 +1353,10 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
     log_tune_status("dasllama-server")
     // a fresh local tune that has not been shared: submit now (always) or surface the offer
     // (ask — the watchdog balloon + the control page's exchange card); quiet otherwise
-    static_if (typeinfo module_exists(llvm_tune)) {
-        // a fat release has no tune of its own to offer - its kernels are the shipped class clones
-        if (!tune_fat_built()) {
-            static_if (typeinfo module_exists(dasllama_exchange)) {
-                exchange_boot_submit_check(exchange_policy_from_config(g_cfg.config))
-            }
+    // a fat release has no tune of its own to offer - its kernels are the shipped class clones
+    if (!tune_fat_built()) {
+        static_if (typeinfo module_exists(dasllama_exchange)) {
+            exchange_boot_submit_check(exchange_policy_from_config(g_cfg.config))
         }
     }
     // GPU backend lands BEFORE the load: the metal mode pins the row-major backend the GPU

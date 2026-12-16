@@ -2,7 +2,6 @@ options gen2
 
 require daslib/tune
 require daslib/strings_boost
-require llvm/daslib/llvm_tune
 
 // The child fixture of llvm_tune.das's cross-grid tests, spawned
 // under DAS_TUNE_MODE=test: main prints each family's registry rows

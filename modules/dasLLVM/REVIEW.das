@@ -15,7 +15,7 @@ let private DESCRIPTOR = "modules/dasLLVM/.das_module"
 let private EMITTER_PIN_TEST = "tests-cpp/small/test_jit_emitter_pin.cpp"
 let private EMITTER_HASH_FILE = "modules/dasLLVM/daslib/llvm_jit_run.das"
 let private EMITTER_DIR = "modules/dasLLVM/daslib"
-let private TUNE_SOURCE = "modules/dasLLVM/daslib/llvm_tune.das"
+let private TUNE_SOURCE = "daslib/tune.das"
 // the annotation every [tune] clone carries of its own
 // (stamp_llvm_code), never copied from its source
 let private CLONE_OWN_ANNOTATION = "llvm_code"

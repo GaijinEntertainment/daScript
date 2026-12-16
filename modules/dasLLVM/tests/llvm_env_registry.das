@@ -1,33 +1,38 @@
 options gen2
 
 require dastest/testing_boost public
-require llvm/daslib/llvm_env
+require daslib/jit_env
 require daslib/fio
 require strings
 require daslib/strings_boost
 
-// Keeps ENVIRONMENT.md and the [EnvConfig] declarations honest: dasLLVM code may not read the
-// environment outside llvm_env.das — JIT knobs are g_env_jit fields, tune knobs go through the
-// live-read env_value_of/env_is_set (the set-then-latch contract), and every literal name must
-// be declared. The scanners and marker lists are daslib/env_registry's; this file supplies the
+// Keeps ENVIRONMENT.md and the [EnvConfig] declarations honest:
+// dasLLVM code may not read the environment outside
+// daslib/jit_env.das — JIT knobs are g_env_jit fields, tune knobs go
+// through the live-read env_value_of/env_is_set (the set-then-latch
+// contract), and every literal name must be declared. The scanners
+// and marker lists are daslib/env_registry's; this file supplies the
 // roots.
 
 let STRICT_ROOTS = [
-    "modules/dasLLVM"
+    "modules/dasLLVM", "daslib/tune.das", "daslib/cpu_class.das", "daslib/jit_cli.das",
+    "daslib/jit_env.das"
 ]
 
 // The declarations themselves name every knob but read none of them; the test names them all.
 let SKIP_FILES = [
-    "llvm_env.das",
+    "jit_env.das",
     "llvm_env_registry.das"
 ]
 
-[test(description = "no dasLLVM source outside llvm_env.das reads the environment raw")]
+[test(description = "no dasLLVM source outside daslib/jit_env.das reads the environment raw")]
 def test_no_env_reads_outside_the_declarations(t : T?) {
     t |> run("dasLLVM reads knobs as g_env_jit fields or the sanctioned live-read helpers") @(t : T?) {
         var offenders <- scan_env_raw_reads(STRICT_ROOTS, SKIP_FILES)
         t |> success(empty(offenders),
-            "raw environment read(s) outside llvm_env.das: {join(offenders, "; ")} - declare the knob as an [EnvConfig] field; read g_env_jit (or env_value_of/env_is_set for the live-read tune knobs)")
+            ("raw environment read(s) outside daslib/jit_env.das: {join(offenders, "; ")} - " +
+                "declare the knob as an [EnvConfig] field; read g_env_jit (or env_value_of/" +
+                "env_is_set for the live-read tune knobs)"))
         delete offenders
     }
 }
@@ -42,7 +47,8 @@ def test_every_env_read_is_declared(t : T?) {
         var names <- registered_env_names()
         var missing <- env_undeclared_names(used, names)
         t |> success(empty(missing),
-            "undeclared environment variable(s): {join(missing, ", ")} - add the field to the area struct in llvm_env.das (ambient names get an ambient_rows entry)")
+            ("undeclared environment variable(s): {join(missing, ", ")} - add the field to " +
+                "the area struct in daslib/jit_env.das (ambient names get an ambient_rows entry)"))
         delete names
         delete missing
     }
@@ -53,7 +59,8 @@ def test_no_ad_hoc_env_helpers(t : T?) {
     t |> run("nobody re-declares a private env reader") @(t : T?) {
         var offenders <- scan_env_banned_helpers(STRICT_ROOTS, SKIP_FILES)
         t |> success(empty(offenders),
-            "re-declared env helper(s): {join(offenders, "; ")} - knobs are [EnvConfig] fields in llvm_env.das")
+            ("re-declared env helper(s): {join(offenders, "; ")} - knobs are [EnvConfig] " +
+                "fields in daslib/jit_env.das"))
         delete offenders
     }
 }

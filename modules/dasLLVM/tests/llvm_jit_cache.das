@@ -8,7 +8,7 @@ require daslib/ast_boost
 require daslib/rtti
 require daslib/strings_boost
 require llvm/daslib/llvm_jit_plan
-require llvm/daslib/llvm_cpu_class
+require daslib/cpu_class
 require llvm/daslib/llvm_jit_sweep
 require _llvm_cache_common
 

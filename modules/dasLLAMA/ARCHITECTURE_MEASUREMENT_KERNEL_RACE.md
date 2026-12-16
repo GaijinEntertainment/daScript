@@ -148,7 +148,7 @@ the answer (k3 on Granite Rapids: the 256 seat wins at n=2048 and loses at 14336
 `benchmarks/matmul/kq_kernel_bench.das`, tune mode, seats pinned, d=32768). The seat fixture is
 a 512-row build at the ffn width tiled 320 times, past the largest L3 a socket lends a slice of,
 and the seat takes the MEDIAN of seven rounds, which discards a round that finds the plane in
-L3. In normal mode `llvm_tune` stamps a companion from its own manifest entry when one exists
+L3. In normal mode `daslib/tune` stamps a companion from its own manifest entry when one exists
 and is a perm this box can run, else from the tile's.
 
 ### The row-major families race on the streamed shape alone {#rm-family-race}

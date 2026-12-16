@@ -25,14 +25,13 @@ require dasllama/dasllama_convert   // cvt_f32_to_f16/cvt_f16_to_f32 — the f16
 require dasllama/dasllama_math_default  // registers the portable Q8·Q8 backend at [init] (the fallback everywhere)
 require dasllama/dasllama_math_aarch64_neon  // registers the arm64 SDOT Q8·Q8 backend at [init] under arm64 + JIT alone; compiles everywhere (daslib/aarch64_neon carries scalar fallbacks)
 require dasllama/dasllama_math_gen  // [init]-only: registers "arm64-gen" / "x64-gen" (the generated GEMM family) under the JIT alone; compiles everywhere - its reference bodies are the portable tier's kq kernels
-require daslib/tune public  // the tune annotations + the auto-policy pass, inert without dasLLVM; PUBLIC for the same reach as the line below
-require [tune_framework] public  // re-export ONLY llvm_tune (not math_gen's whole public surface — its jobque_boost would flood requirers with ambiguities): tune_status reaches every app that requires this module
+require daslib/tune public  // the tune annotations + the auto-policy pass; PUBLIC so the pass and tune_status reach every app that requires this module
 require ?das_metal dasllama/dasllama_metal_gemm  // [init]-only: registers the Metal home's device witness. STRICT guard: the C++ das_metal module exists on Apple builds only, so non-Apple lanes never compile the Metal driver
 require ?das_accelerate dasllama/dasllama_math_accelerate  // [init]-only: arms the "+AMX" float-batch override when DASLLAMA_ACCEL=1. Same Apple-only guard shape as the metal driver
 require dasllama/dasllama_gguf
 require dasllama/dasllama_tokenizer  // Model owns its tokenizer; load_model populates it
 require dasllama/dasllama_par  // maybe_parallel_for (+ get_total_hw_jobs): thread the prefill attention over heads
-require dasllama/dasllama_tune  // box_profile_path: the runtime half of the app tune sidecar applies at load_model
+require dasllama/dasllama_tune  // [tuned]
 require daslib/json_boost  // read_json / read_json_field for the box profile's "runtime" section
 require math
 require daslib/random  // int4 RNG state + random_float for token sampling
@@ -2669,7 +2668,7 @@ def public box_profile_runtime_declined() : string => g_box_profile_runtime_decl
 //! The default (no path) route checks the sidecar's standing; an explicit path applies as given.
 def apply_box_profile_runtime(path : string = "") {
     if (path == "") {
-        if (box_profile_in_library()) {
+        if (tune_library_built()) {
             if (g_box_profile_runtime_declined != "library") {
                 to_log(LOG_INFO, "dasLLAMA: a library build reads no tune sidecar - the runtime knobs stay at their defaults\n")
             }
@@ -2680,11 +2679,46 @@ def apply_box_profile_runtime(path : string = "") {
         if (g_sidecar_place_hook != null) {
             invoke(g_sidecar_place_hook)
         }
-        apply_box_profile_runtime_checked(box_profile_path(), true)
+        apply_box_profile_runtime_checked(tune_manifest_path(), true)
     } else {
         apply_box_profile_runtime_at(path)
     }
 }
+
+//! `kernel_report`'s engine half (`dasllama_core`).
+def kernel_report_() : string {
+    var inscope rows <- tune_status()
+    var inscope families : table<string>
+    var inscope classes : array<CpuClass>
+    var inscope sources : table<string; int>
+    var manifest_file = ""
+    for (r in rows) {
+        families |> insert(r.fname)
+        sources[r.source]++
+        if (r.klass != CpuClass.none && find_index(classes, r.klass) < 0) {
+            classes |> push(r.klass)
+        }
+        if (r.source == "manifest") {
+            manifest_file = r.manifestPath
+        }
+    }
+    if (tune_fat_built()) {
+        let mask = tune_fat_mask()
+        var inscope all <- [for (c in classes); cpu_class_name(c)]
+        var inscope picked <- [for (c in classes); cpu_class_name(c); where 0 != (tune_fat_class_bit(c) & mask)]
+        return "fat build - kernels for {join(all, ", ")}; this box runs {join(picked, ", ")}"
+    }
+    var inscope parts <- [for (k, n in keys(sources), values(sources)); "{n} {k}"]
+    sort(parts)
+    let from = empty(manifest_file) ? "" : " ({base_name(manifest_file)})"
+    return "{length(families)} kernel families - {join(parts, ", ")}{from}"
+}
+
+//! Why the sidecar at `path` would not serve this box, as the `TuneSidecarReason` NAME - `stale_binary`
+//! (a rebuild killed the kernel winners; the runtime knobs are still this box's state), `foreign_box` /
+//! `unreadable`, `absent`; anything else reads as fresh and ours.
+def box_profile_verdict_at(path : string) : string =>
+    "{tune_sidecar_verdict(path, "runtime").reason}"
 
 //! A sidecar another box minted, or one that does not read as a sidecar, is somewhere else's box state and applies
 //! nothing; one that merely predates the binary keeps its runtime section - the knobs are this box's state, only the

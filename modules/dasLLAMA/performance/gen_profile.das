@@ -13,9 +13,7 @@ options _dasllama_internal = true
 
 require dasllama/dasllama_transformer   // the umbrella fires each arch [init] registration; requiring dasllama_common directly would drop them
 require dasllama/dasllama_math          // with_dasllama_jobque_ + apply_box_profile_runtime knobs (engine-level, not re-exported)
-require dasllama/dasllama_tune          // box_profile_path (the applied per-box manifest, recorded in the platform block)
-require daslib/tune                     // [tune_policy] - inert without dasLLVM
-require llvm/daslib/llvm_tune           // log_tune_status — the box tunes itself before measuring
+require daslib/tune                     // [tune_policy] + tune_manifest_path
 require daslib/jobque_boost
 require profile_common
 require daslib/clargs
@@ -102,7 +100,7 @@ def private measure(var t : Model; prefill_ctx, emission_ctx : int) : tuple<pref
 
 // The applied per-box profile filename (or "default" when none is on disk) for the platform block.
 def private box_profile_tag() : string {
-    let bp = box_profile_path()
+    let bp = tune_manifest_path()
     return stat(bp).is_valid ? base_name(bp) : "default"
 }
 

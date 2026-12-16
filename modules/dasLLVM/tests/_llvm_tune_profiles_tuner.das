@@ -1,6 +1,6 @@
 options gen2
 
-require llvm/daslib/llvm_tune
+require daslib/tune
 
 // Instant fake tuner for the defaults-profile test of
 // llvm_tune_scope.das: prints the

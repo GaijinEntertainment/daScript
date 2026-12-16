@@ -7,7 +7,7 @@ require daslib/fio
 require strings
 require daslib/json
 require daslib/json_boost
-require llvm/daslib/llvm_tune   // tune_box_identity — the applied_box adoption arm
+require daslib/tune   // tune_box_identity — the applied_box adoption arm
 
 // Per-app sidecar round-trip, declaration-free: copy the client template into a temp
 // directory (the sidecar resolves beside the ROOT SCRIPT — <client>.tune.json), spawn it
@@ -19,8 +19,9 @@ require llvm/daslib/llvm_tune   // tune_box_identity — the applied_box adoptio
 // default cache, while an identical-content back-date alone would be a cache hit.
 
 def private spawn_client(cmd : string; var lines : array<string>) : int {
-    // verbose: the `llvm_tune: <fn> <- <perm>` stamp lines this test reads are the stamped-truth
-    // proof, and they are verbose-only now (one per kernel is a wall in front of a real app)
+    // verbose: the `tune: <fn> <- <perm>` stamp lines this test reads
+    // are the stamped-truth proof, and they are verbose-only now (one
+    // per kernel is a wall in front of a real app)
     //! the client reads its own sidecar: a manifest or a forced file
     //! the caller's shell names would serve it instead
     let env = (get_platform_name() == "windows"
@@ -36,7 +37,8 @@ def private spawn_client(cmd : string; var lines : array<string>) : int {
         while (!feof(f)) {
             let ln = fgets(f)
             if (ln |> starts_with("WRITE ") || ln |> starts_with("RESULT ") || ln |> starts_with("KV ")
-                    || ln |> starts_with("OTHER ") || ln |> starts_with("REF ") || ln |> starts_with("llvm_tune:")) {
+                    || ln |> starts_with("OTHER ") || ln |> starts_with("REF ")
+                    || ln |> starts_with("tune:")) {
                 lines |> push(strip("{ln}"))
             }
         }
@@ -84,7 +86,7 @@ def test_llvm_tune_manifest_roundtrip(t : T?) {   // nolint:STYLE038 - flat sequ
     var other6 = false
     var ref5 = false
     for (ln in rlines) {
-        stamped ||= ln |> starts_with("llvm_tune: man_add <- k2")
+        stamped ||= ln |> starts_with("tune: man_add <- k2")
         result7 ||= ln == "RESULT 7"
         kv2 ||= ln == "KV 2"
         other6 ||= ln == "OTHER 6"
@@ -121,7 +123,7 @@ def test_llvm_tune_manifest_roundtrip(t : T?) {   // nolint:STYLE038 - flat sequ
     var staleStampedK2 = false
     var staleResult6 = false
     for (ln in slines) {
-        staleStampedK2 ||= ln |> starts_with("llvm_tune: man_add <- k2")
+        staleStampedK2 ||= ln |> starts_with("tune: man_add <- k2")
         staleResult6 ||= ln == "RESULT 6"
     }
     t |> success(!staleStampedK2)  // stale winners must not stamp
@@ -157,7 +159,7 @@ def test_llvm_tune_manifest_roundtrip(t : T?) {   // nolint:STYLE038 - flat sequ
     var foreignStampedK2 = false
     var foreignResult6 = false
     for (ln in flines) {
-        foreignStampedK2 ||= ln |> starts_with("llvm_tune: man_add <- k2")
+        foreignStampedK2 ||= ln |> starts_with("tune: man_add <- k2")
         foreignResult6 ||= ln == "RESULT 6"
     }
     t |> success(!foreignStampedK2)  // foreign-box winners must not stamp
@@ -182,7 +184,7 @@ def test_llvm_tune_manifest_roundtrip(t : T?) {   // nolint:STYLE038 - flat sequ
     var adoptedStampedK2 = false
     var adoptedResult7 = false
     for (ln in alines) {
-        adoptedStampedK2 ||= ln |> starts_with("llvm_tune: man_add <- k2")
+        adoptedStampedK2 ||= ln |> starts_with("tune: man_add <- k2")
         adoptedResult7 ||= ln == "RESULT 7"
     }
     t |> success(adoptedStampedK2)  // applied_box naming this box re-admits the winners

@@ -4,7 +4,6 @@ options _dasllama_internal = true
 
 require gen_tune_probe
 require tune_kernels
-require llvm/daslib/llvm_tune
 require daslib/tune
 require daslib/export_c
 require class_mint_text

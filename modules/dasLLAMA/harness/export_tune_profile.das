@@ -1,6 +1,6 @@
 options gen2
 
-require llvm/daslib/llvm_tune
+require daslib/tune
 require daslib/clargs
 require daslib/fio
 require daslib/module_path

@@ -2,7 +2,7 @@ options gen2
 
 require _llvm_tune_scope_client_lib
 require _llvm_tune_scope_client_lib2
-require llvm/daslib/llvm_tune
+require daslib/tune
 
 // App-face fixture for llvm_tune_scope.das proving tune_suppress_mint: a library's [init]
 // (the dev-run escape, e.g. DASLLAMA_ALLOW_UNTUNED=1) suppresses the auto-default MINT —

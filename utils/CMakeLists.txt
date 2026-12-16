@@ -338,7 +338,7 @@ set(DAS_UTILS
 )
 
 # Collect daslib and LLVM daslib sources as dependencies. jit is a compiler-
-# driver: edits anywhere under modules/dasLLVM/ (llvm_exe.das, llvm_jit_cli.das,
+# driver: edits anywhere under modules/dasLLVM/ (llvm_exe.das,
 # llvm_jit_run.das, bindings/*.das) must trigger a jit.exe rebuild. Use a
 # recursive glob so subdirs are covered.
 file(GLOB DASLIB_SOURCES ${PROJECT_SOURCE_DIR}/daslib/*.das)

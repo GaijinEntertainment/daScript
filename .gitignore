@@ -182,7 +182,7 @@ imgui.ini
 # per-box kernel tuning output (dasLLAMA tune_dot harness) + local snapshots
 box_profile*.json
 
-# per-box llvm_tune scope manifests ([tune_scope] / [tune_manifest])
+# per-box tune scope manifests ([tune_scope] / [tune_manifest])
 *.tune.json
 *.tune.json.bak
 

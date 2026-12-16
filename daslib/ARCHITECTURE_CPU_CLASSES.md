@@ -1,13 +1,15 @@
-# dasLLVM architecture - CPU classes and tune under a class
+# daslib architecture - CPU classes and tune under a class
 
-Companion of `ARCHITECTURE.md` (contract: `../../ARCHITECTURE_COMMON.md`); the CPU feature truth and
-the tier gates a class is read through are `ARCHITECTURE_TARGET_FEATURES.md`. Each section is cited by the code that embodies it.
+Companion of `ARCHITECTURE.md` (contract: `../ARCHITECTURE_COMMON.md`): the CPU classes `cpu_class` defines and
+how the `tune` framework builds for one. The JIT side - the feature gates a class lowers through,
+and a clone's callees copied for its class - is `modules/dasLLVM/ARCHITECTURE_TARGET_FEATURES.md`
+and `modules/dasLLVM/ARCHITECTURE_STAMPED_KERNELS.md`. Each section is cited by the code that embodies it.
 
 ## CPU classes and the baseline {#cpu-classes}
 
 A CPU class is a feature set, never a box model: the set every box of the class carries, spelled
 in LLVM's target-feature names. The classes are the rows of `JIT_CPU_CLASSES`
-(`daslib/llvm_cpu_class.das`): `x86-base`, `x86-avx`, `x86-avx2`, `x86-vnni256`, `x86-vnni512`,
+(`daslib/cpu_class.das`): `x86-base`, `x86-avx`, `x86-avx2`, `x86-vnni256`, `x86-vnni512`,
 `x86-amx`, `arm-neon`, `arm-i8mm`, `arm-sve`, and `wasm-simd128`, the one class a cross triple
 implies (the cross-class section below). `x86-avx` is the AVX parts with no AVX2 - Jaguar, Ivy
 Bridge, Piledriver: hardware half converts, integer SIMD at 128 bits. The rows above it do not
@@ -55,7 +57,7 @@ Beside `--jit-target` the class is the cross build's: the triple names the arch,
 features. A cross target's default machine is the target's own - its triple, the class's cpu (none without
 a class), its feature string (`create_default_target_machine`) - so the optimizer runs on the target's cost model and
 no host machine is ever handed a set that belongs to another machine. A wasm compile is the exception: its
-passes run under the host's generic machine (`ARCHITECTURE_TARGET_FEATURES.md#wasm-feature-string`), which carries no feature string at all.
+passes run under the host's generic machine (`modules/dasLLVM/ARCHITECTURE_TARGET_FEATURES.md`, repo root), which carries no feature string at all.
 
 At the runtime of a built artifact the variable is inert for dispatch: the class an exe runs on
 is read from cpuid, never from an environment a build left behind.
@@ -63,7 +65,7 @@ is read from cpuid, never from an environment a build left behind.
 ## The fat mode - one clone per class, picked from cpuid {#fat-mode}
 
 `DAS_TUNE_MODE=fat` is the third `[tune]` mode (the other two: `skills/tune.md`). It is a
-standalone-artifact mode under a baseline: `stamp_fat` (`daslib/llvm_tune.das`) refuses a build that
+standalone-artifact mode under a baseline: `stamp_fat` (`daslib/tune.das`) refuses a build that
 is neither `-exe` nor `-lib` and one with no `DAS_JIT_BASELINE`. The command line sets one compile
 policy for both (`jit_exe_mode`), which is what the macros read (`tune_exe_gate`): the option that
 tells the JIT to emit a library is set after the compile, too late for a macro. The ship set is every class of the baseline's
@@ -89,28 +91,25 @@ calls - no function pointer, no `invoke`. A bit is the class's position on its a
 (`tune_fat_class_bit`); the mask starts at zero, so a kernel called before the `[init]` filled
 it runs the baseline clone, which is always correct.
 
-The mask is an LLVM-side word, not a das global: `tune_fat_mask()` and its setter are
-`[llvm_code]` stubs whose generators (`daslib/llvm_tune_fat_word.das`) emit a load and a store
-of one module global, `das.tune.fat_mask` (`tune_fat_built()` rides a second one). A das global
-lives per context, and an engine's job contexts are pooled forks cloned with the init script
-skipped (`set_jobque_fork_pool(keep, skipInit)`), so their copy would stay zero and every
-kernel dispatched from a worker would run the baseline clone against planes the main context
-laid out for its own class. Process memory has one copy, so a fork reads what the main
-context's `[init]` stored, and the chain's guard is a plain load the backend hoists. The stubs'
-das bodies (the das globals) serve the interpreter and AOT, where there is no fat exe. The
-spelling `[llvm_code]` inside `llvm_tune` comes from `daslib/llvm_code_shell.das`, an
-annotation-only module required non-publicly: `daslib/tune` carries the user-facing annotation
-and requires `llvm_tune`, so `llvm_tune` cannot see it, and a program must never see both. The
-shell is its own module rather than a corner of the generator module because `llvm_tune`'s
-closure reaches every program with a `[tune_policy]`, JIT or not: pulling the LLVM bindings in
-there applies their `[extern]` stubs to the `dasbind` builtin in a different set and order per
-process, and the module cache reads that as a builtin hash drift and reparses.
+The mask is a process word, not a das global: `tune_fat_mask()` and its setter read and write
+a slot of the runtime's process word table (`process_word` / `process_word_set`,
+`src/builtin/module_builtin_runtime.cpp`, repo root), and `tune_fat_built()` and
+`tune_library_built()` ride two more. A das global lives per context, and an engine's job
+contexts are pooled forks cloned with the init script skipped
+(`set_jobque_fork_pool(keep, skipInit)`), so their copy would stay zero and every kernel
+dispatched from a worker would run the baseline clone against planes the main context laid out
+for its own class. The table has one copy per process, so a fork reads what the main context's
+`[init]` stored, on every tier. A word is a relaxed atomic: it publishes nothing beside itself,
+and a relaxed load is a plain load on x64 and arm64. The framework never requires the LLVM
+bindings: its closure reaches every program with a `[tune_policy]`, JIT or not, and the
+bindings' `[extern]` stubs apply to the `dasbind` builtin in a different set and order per
+process, which the module cache reads as a builtin hash drift and reparses.
 
-The emitter (`try_llvm_code_function`, `daslib/llvm_jit.das`) reads `tune_class` off the
+The emitter (`try_llvm_code_function`, `modules/dasLLVM/daslib/llvm_jit.das`) reads `tune_class` off the
 annotation and gives the clone's impl three things: the `target-cpu` and `target-features`
 attributes of the class row, so the backend lowers this one function for the class inside a
 module that targets the baseline; the generator's `JitTarget` (`gc.jit.target`) as the class's
-copy (`class_target`, `daslib/llvm_jit_common.das`), so a generator that branches on the
+copy (`class_target`, `modules/dasLLVM/daslib/llvm_jit_common.das`), so a generator that branches on the
 `x64_*` gates emits the class's form; and `noinline`. The last one is
 load-bearing: x86's inliner refuses a callee whose features exceed the caller's, but AArch64's
 admits one whose body carries no target intrinsic, and the inlined copy would then lower for
@@ -127,48 +126,18 @@ a rebuild.
 
 The status `[init]` hangs on the default-policy pass, which finds a program root by its `main`. A
 library has none, so a standalone root with no `main` gets the `[init]` from `library_status_init`,
-once, with one call ahead of the rows: `tune_library_init`, which sets a third LLVM-side word,
-`das.tune.library_built`. The pick then runs when the host creates the library's context, and
+once, with one call ahead of the rows: `tune_library_init`, which sets a third process word,
+`TUNE_WORD_LIBRARY_BUILT`. The pick then runs when the host creates the library's context, and
 `tune_library_built()` tells code that would write a per-user file for an exe that its host owns
 the process.
-
-## A template clone compiles its always-inline callees for its class {#fat-class-copies}
-
-A clone stamped from a `def template` (`skills/tune.md`, `src=`) has no generator: the emitter
-compiles its daslang body. `try_llvm_code_function` still reads `tune_class` and gives the impl
-the class's `target-cpu`, `target-features` and `noinline`, and it sets the visitor's own
-`jit_target` to the class's copy (`class_target`), so every intrinsic row and target gate in the
-body picks the class's form (`ARCHITECTURE_TARGET_FEATURES.md`).
-
-A kernel body leans on helpers marked `[hint(alwaysinline)]`. The emitter picks a helper's
-intrinsic forms when it builds the helper's IR, once, for the module's target - the baseline. An
-inlined baseline helper carries the baseline's forms into the clone, and the clone lowers for
-its class in vain. So a clone above the baseline compiles each always-inline callee again for its
-class:
-
-- `callee_symbol` names, for a direct call from such a clone, the callee's class copy: its
-  symbol with `` `<class>`` appended (`class_copy_symbol`). On the first reference in the module
-  it declares the copy's impl and wrapper, gives the impl the class's target attributes and the
-  marks the original carries (`[never_fast_math]`, strict aliasing), and queues the callee and
-  the class on `g_class_copy_queue` (`daslib/llvm_jit_common.das`).
-- `generate_class_copies`, called at the end of `irgen_functions` (`daslib/llvm_jit_run.das`),
-  drains the queue. Each copy is `generate_llvm` again under the class's target, with
-  `copy_klass` set: it defines the body under the copy's symbol (`defined_symbol`), publishes no
-  hash global and runs no generator. A copy's own always-inline callees queue copies in turn.
-- The block symbols of a copy are salted by the class (`block_name_salt`), so a block literal in
-  the copy and the same one in the original are two symbols.
-
-A clone at the baseline class makes no copies: its callees are already compiled for that
-target. A callee without `alwaysinline` is not copied - a stamped kernel that still calls it
-fails the compile (`ARCHITECTURE_TUNE_TEMPLATES.md#stamped-kernel-calls`).
 
 ## A cross triple's class {#cross-class}
 
 A cross compile builds for a class when one serves its triple: `jit_cross_class`
-(`daslib/llvm_cpu_class.das`) answers `wasm-simd128` for a wasm64 triple, the baseline's class
+(`daslib/cpu_class.das`) answers `wasm-simd128` for a wasm64 triple, the baseline's class
 for any other triple built under `DAS_JIT_BASELINE`, and nothing for a triple with neither. The
 wasm class's set is the wasm runtime archive's own - `simd128`, the feature string of
-`ARCHITECTURE_TARGET_FEATURES.md#wasm-feature-string` - so every wasm64 artifact is in the class and no box is asked. A baseline under
+`modules/dasLLVM/ARCHITECTURE_TARGET_FEATURES.md` (repo root) - so every wasm64 artifact is in the class and no box is asked. A baseline under
 a triple is how a target of fixed hardware gets its class: the build names the class the
 platform is, and nothing reads a cpuid. `tune_build_target` - which `tune_process_target` calls
 with this process's own flags and triple - takes the named class when one is set and the cross
@@ -185,7 +154,7 @@ so every artifact of one triple and class carries the same identity.
 Under a cross class the tune framework stamps as it does for a standalone exe: each `[tune]`
 function takes its class profile's winner, else the first `fallback=` entry the class's set
 passes, else its reference body. The sidecar beside the app does not stamp
-(`stamp_manifest_path`, `daslib/llvm_tune.das`): the build box measured it, for its own silicon.
+(`stamp_manifest_path`, `daslib/tune.das`): the build box measured it, for its own silicon.
 `DAS_TUNE_FORCE` still stamps - it is how a sidecar minted on the target reaches a build. A
 cross triple no class serves stamps reference bodies (`tune_aot_gate`), and
 `--jit-compile-only` keeps its grid for an emission dump.
@@ -211,7 +180,7 @@ the entry the section below leaves off the demand.
 ## A family with no seat the class can run demands no entry {#seatless-families}
 
 A scope's demand is the list of kernels a sidecar or a profile owes an entry for
-(`module_kernel_fnames`, `daslib/llvm_tune.das`). A `[tune]` family is on it only when the class
+(`module_kernel_fnames`, `daslib/tune.das`). A `[tune]` family is on it only when the class
 the compile builds for has a seat in the family: a `[tune_perm]` row with no `requires=`, or one
 whose `requires=` the class passes. A family whose every row is gated on features the class
 lacks stamps its reference body there whatever a file says, so an entry for it would decide
@@ -225,7 +194,7 @@ reference body.
 ## A mint with no file system keeps its sidecar in memory {#tune-memory-sidecar}
 
 A target whose file IO is its host's own - a console - cannot hand the tuners a sidecar path.
-`set_tune_manifest_in_memory` (`daslib/llvm_tune.das`) points the sidecar at a text the process
+`set_tune_manifest_in_memory` (`daslib/tune.das`) points the sidecar at a text the process
 holds: `tune_manifest_path` answers a name no file carries, and the one reader and the one
 writer of a sidecar's bytes (`sidecar_read`, `sidecar_write`) serve that name from memory, so
 every get, set, merge and export runs as on a file and nothing is opened. The checks that
@@ -256,7 +225,7 @@ the file is a decision and there is no box to measure. The file sets no baseline
 
 `[tune_scope]`'s apply records its scope in a macro global, the scope bank (`g_scopes`), when the
 declaring module compiles. A module the front-end module cache serves replays its cached AST and
-runs no macro (`ARCHITECTURE.md#macro-line-cache-replay`), so its scope never reaches the bank.
+runs no macro (`modules/dasLLVM/ARCHITECTURE.md`, repo root), so its scope never reaches the bank.
 
 An edit that leaves the scope's module alone - to the root, or to any module after it - is such
 a compile: the scope's library is served and the root is compiled. A policy that read the bank
@@ -269,4 +238,4 @@ of the program's modules and bank each scope they find (`bank_declared_scopes`),
 one function the apply builds it with (`scope_of_annotation`); the scope report reads the same
 walk. An AOT compile banks nothing, as its apply banks nothing. The program a compile builds is
 then the same whichever of its modules the cache served, and that program is what the JIT's
-partition keys are made of (`ARCHITECTURE_CODEGEN_IDENTITY.md#split-obj-cache`).
+partition keys are made of (`modules/dasLLVM/ARCHITECTURE_CODEGEN_IDENTITY.md`, repo root).

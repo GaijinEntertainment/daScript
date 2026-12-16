@@ -1669,9 +1669,10 @@ def private read_release_deps(path : string; var deps : ReleaseDeps) : bool {
     return true
 }
 
-// the exact env+cmd shape llvm_tune's policy rail uses for scope tuners (the env prefix
-// leads so the line never starts with a quote — cmd.exe strips a LEADING one)
-// the one-line provenance of what a scope ships: noise verdict, mode, engine sha, when, box
+// the exact env+cmd shape daslib/tune's policy rail uses for scope
+// tuners (the env prefix leads so the line never starts with a quote
+// — cmd.exe strips a LEADING one) the one-line provenance of what a
+// scope ships: noise verdict, mode, engine sha, when, box
 def private sidecar_provenance_line(manifest : string) : string {
     var err = ""
     var doc = read_json(fread(manifest), err)

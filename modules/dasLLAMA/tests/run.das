@@ -19,7 +19,7 @@ require strings
 require math
 require dasllama/dasllama_env
 require dasllama/dasllama_gguf   // model_tier_skip_reason, gguf_shard_paths: the model files a run opens
-require llvm/daslib/llvm_env   // g_env_tune.tune_force: a tune file the caller forced already
+require daslib/jit_env   // g_env_tune.tune_force: a tune file the caller forced already
 require _child_run   // child_exe_ensure: the test child's exe, built before the run's first child
 require _model_categories   // the model categories a run names with --category
 require dastest/kill_switch   // KILL_SWITCH_EXIT_CODE: the exit of a child its test wall ended
@@ -1101,7 +1101,7 @@ def private tune_vars(cfg : RunArgs) : array<tuple<name : string; value : string
 // CPU_PREFILL: the suites' CPU truth halves and parity controls prefill on the CPU by intent.
 // HAZARD_STRICT: the scheduling-unification ratchet's runtime half — an undeclared dispatch
 // on an armed hazard oracle PANICS here, so declaration gaps can never ship quietly.
-// cmd.exe has no VAR=val prefix — `set "VAR=val"&&` is the safe form (llvm_tune's tuner_cmd)
+// cmd.exe has no VAR=val prefix — `set "VAR=val"&&` is the safe form (daslib/tune's tuner_cmd)
 //! `child_envs` over the run's tune variables `tune` (`tune_vars`), read once a run
 def private child_envs_of(cfg : RunArgs; win : bool; tune : array<tuple<name : string; value : string>>;
                           media : bool = false; scratch : string = "") : string {

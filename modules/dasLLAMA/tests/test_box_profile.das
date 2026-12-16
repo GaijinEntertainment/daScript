@@ -9,8 +9,7 @@ require dasllama/dasllama_math  // the knob setters/getters (incl. set/get_q8_to
 require daslib/fio
 require dasllama/dasllama_env
 require dasllama/dasllama_gpu_knee   // vk_split_k_tgs: the Vulkan short window's knee the runtime section applies
-require dasllama/dasllama_tune   // box_profile_verdict_at
-require llvm/daslib/llvm_tune    // tune_box_identity
+require daslib/tune    // tune_box_identity
 require _child_run   // the metal_tensor knob is read at context init, so a child shows what it leaves unapplied
 require strings
 

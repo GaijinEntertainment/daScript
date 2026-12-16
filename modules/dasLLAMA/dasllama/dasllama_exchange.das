@@ -8,7 +8,7 @@ require dasllama/dasllama_lint public
 require dasllama/dasllama_exchange_schema public   // SidecarInfo/BoxIdentity + the validators
 require dasllama/dasllama_version      // DASLLAMA_RELEASE — the exchange lookup key
 require dasllama/dasllama_env          // g_env_exchange — the env override rail
-require [tune_framework]               // OPTIONAL: box identity, sidecar path, the scope-resolver seam
+require daslib/tune                    // box identity, sidecar path, the scope-resolver seam
 require dashv/dashv_boost              // outbound HTTP + url_encode
 require daslib/clargs                  // get_user_args — the --config discovery scan
 require daslib/defer
@@ -22,7 +22,7 @@ require strings
 
 // The dasllama.io exchange client: at an untuned boot, download a matching per-box tune
 // sidecar instead of paying ~12 quiet-box minutes; after a local tune, offer/submit it back.
-// Registered as llvm_tune's scope resolver by dasllama-server ([init] — before the guard);
+// Registered as daslib/tune's scope resolver by dasllama-server ([init] — before the guard);
 // lcpp_bench uses only the submit half. The service contract lives in the repo's
 // dasllama-ladder README, Routes; validation is dasllama_exchange_schema, shared with the service.
 
@@ -58,51 +58,6 @@ struct ExchangePolicy {
 //! lookup transmits the box identity, and the server sees the connection's IP like any web
 //! server). PLACEHOLDER wording — Gaijin legal owns the final text.
 let public EXCHANGE_CONSENT_NOTICE = "dasLLAMA can download a ready performance-tuning preset (a \"sidecar\") for this machine from dasllama.io, instead of tuning locally.\nThe request sends only your hardware class - platform, CPU model and OS build. No serial numbers, user names or other personal data; no cookies. Sharing your own tuning results back is always confirmed separately.\nDetails: https://legal.gaijin.net/privacypolicy"
-
-//! this box's identity for the exchange lookup; empty in a build with no tune framework
-def private local_box_identity() : string {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return tune_box_identity()
-    } else {
-        return ""
-    }
-}
-
-//! the key two box identities are compared by; the identity itself in a build with no tune framework
-def private local_box_key(box : string) : string {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return box_match_key(box)
-    } else {
-        return box
-    }
-}
-
-//! the app's sidecar path; empty in a build with no tune framework
-def private local_sidecar_path() : string {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return tune_manifest_path()
-    } else {
-        return ""
-    }
-}
-
-//! the app's root script; empty in a build with no tune framework
-def private local_app_script() : string {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return tune_app_script()
-    } else {
-        return ""
-    }
-}
-
-//! true where the sidecar at `path` no longer matches the code that reads it
-def private local_sidecar_stale(path : string) : bool {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return tune_sidecar_stale(path)
-    } else {
-        return false
-    }
-}
 
 // structured events for the watchdog (same contract as @tune): folded into supervisor STATE
 def private sc_event(kind : string; kv : string) {
@@ -233,7 +188,7 @@ def private exchange_download(base_url : string; sha : string) : string {
 }
 
 // stamp provenance and write: origin/exchange_sha always; applied_box only when adopting a
-// sibling box's mint (provenance.box keeps naming the box that measured it — see llvm_tune)
+// sibling box's mint (provenance.box keeps naming the box that measured it — see daslib/tune)
 def private exchange_write_applied(text : string; sha, doc_box, manifest_path, local_box : string) : bool {
     var jerr = ""
     var doc = read_json(text, jerr)
@@ -249,7 +204,7 @@ def private exchange_write_applied(text : string; sha, doc_box, manifest_path, l
     update(prov, "exchange_sha", JV(sha))
     // applied_box only for a genuinely different box — a same-box-modulo-UBR download (this box
     // after a Windows patch) is not a cross-box adoption, so it needs no applied_box override
-    if (local_box_key(doc_box) != local_box_key(local_box)) {
+    if (box_match_key(doc_box) != box_match_key(local_box)) {
         update(prov, "applied_box", JV(local_box))
     }
     let ok = fwrite(manifest_path, write_json(doc))
@@ -287,7 +242,7 @@ def exchange_fetch_and_apply(base_url : string; sha : string; manifest_path : st
     if (!empty(expected_box) && info.box != expected_box) {
         return "box does not match the listing"
     }
-    if (!exchange_write_applied(text, sha, info.box, manifest_path, local_box_identity())) {
+    if (!exchange_write_applied(text, sha, info.box, manifest_path, tune_box_identity())) {
         return "could not write {manifest_path}"
     }
     return ""
@@ -315,7 +270,7 @@ def exchange_discover_config(app_config_name : string) : string {
     if (!empty(found)) {
         return found
     }
-    return dasllama_find_config(app_config_name, dasllama_home_dir(), dir_name(local_app_script()))
+    return dasllama_find_config(app_config_name, dasllama_home_dir(), dir_name(tune_app_script()))
 }
 
 //! Resolve the exchange policy: baked defaults < the TOML at `config_path` < env overrides.
@@ -396,7 +351,7 @@ def private sidecar_sibling_path(manifest : string; ext : string) : string {
 // config (any exchange_* key, TOML or env) is itself consent, so the file only governs the
 // zero-config default path.
 def private exchange_consent_path() : string =>
-    sidecar_sibling_path(local_sidecar_path(), "consent")
+    sidecar_sibling_path(tune_manifest_path(), "consent")
 
 //! The recorded first-contact choice: "accepted" | "declined" | "" (never asked).
 def exchange_consent_status() : string {
@@ -408,7 +363,6 @@ def exchange_consent_status() : string {
 //! Record the first-contact choice (console prompt, control page — every surface lands
 //! here). Emits the `@sidecar consent` event so the supervisor state follows.
 def exchange_record_consent(accept : bool) : bool {
-    return false if (empty(local_sidecar_path()))   // no tune framework, so no sidecar the consent could sit beside
     let word = accept ? "accepted" : "declined"
     if (!fwrite(exchange_consent_path(), "{word}\n")) {
         return false
@@ -461,7 +415,7 @@ def private exchange_consent_gate() : bool {
     return false
 }
 
-// ===== the boot resolver (llvm_tune scope-resolver seam) =====
+// ===== the boot resolver (daslib/tune scope-resolver seam) =====
 
 var private g_resolver_config = ""
 var private g_resolve_attempted = false
@@ -472,9 +426,7 @@ var private g_resolve_applied = false
 //! config FILE NAME the app auto-discovers (e.g. "dasllama-server.toml").
 def exchange_register_resolver(app_config_name : string) {
     g_resolver_config = app_config_name
-    static_if (typeinfo module_exists(llvm_tune)) {
-        tune_set_scope_resolver(@@exchange_scope_resolver)
-    }
+    tune_set_scope_resolver(@@exchange_scope_resolver)
 }
 
 //! The pre-request decision the boot resolver enforces: nothing leaves for the exchange
@@ -511,7 +463,7 @@ def private exchange_scope_resolver(scope_name : string; manifest_path : string;
     if (!exchange_may_contact(policy)) {
         return false
     }
-    let box = local_box_identity()
+    let box = tune_box_identity()
     print("exchange: scope '{scope_name}' is untuned - looking up a sidecar for this box (dasllama version {DASLLAMA_RELEASE})\n")
     sc_event("lookup", "version={DASLLAMA_RELEASE}")
     var hits : array<ExchangeHit>
@@ -654,7 +606,7 @@ def exchange_submit_records_doc(base_url : string; text : string) : string {
 //! Submit this box's CURRENT sidecar (privacy-stripped). Refuses anything not measured here:
 //! exchange-sourced files and foreign boxes never go back up. "" on success, else the reason.
 def exchange_submit_current(policy : ExchangePolicy) : string {
-    let manifest = local_sidecar_path()
+    let manifest = tune_manifest_path()
     let text = fread(manifest)
     if (empty(text)) {
         return "no sidecar at {manifest}"
@@ -663,7 +615,7 @@ def exchange_submit_current(policy : ExchangePolicy) : string {
     if (!parse_sidecar_info(text, info)) {
         return "sidecar is malformed"
     }
-    if (local_box_key(info.box) != local_box_key(local_box_identity())) {
+    if (box_match_key(info.box) != box_match_key(tune_box_identity())) {
         return "sidecar was not measured on this box"
     }
     if (sidecar_origin(text) == "exchange") {
@@ -688,8 +640,7 @@ def exchange_submit_current(policy : ExchangePolicy) : string {
 //! marker write leaves the sidecar intact and returns the error, so the box is never left with
 //! no sidecar AND no re-tune armed (which would silently fall back to the exchange). "" on success.
 def exchange_request_retune() : string {
-    let manifest = local_sidecar_path()
-    return "this build has no tune framework - there is no sidecar to re-tune" if (empty(manifest))
+    let manifest = tune_manifest_path()
     if (!fwrite("{manifest}.retune", "retune requested\n")) {
         return "could not arm the re-tune (marker write failed) - the current sidecar is unchanged"
     }
@@ -702,7 +653,8 @@ def exchange_request_retune() : string {
 //! Policy + the current sidecar's identity and share state, one JSON document. No network —
 //! the matches list is a separate, explicitly-requested call (exchange_matches_json).
 def exchange_status_json(policy : ExchangePolicy) : string {
-    let manifest = local_sidecar_path()
+    let manifest = tune_manifest_path()
+    let box = tune_box_identity()
     let text = fread(manifest)
     var cur_tab : table<string; JsonValue?>
     if (empty(text)) {
@@ -711,7 +663,7 @@ def exchange_status_json(policy : ExchangePolicy) : string {
         var info : SidecarInfo
         let parsed = parse_sidecar_info(text, info)
         cur_tab |> insert("present", JV(true))
-        cur_tab |> insert("stale", JV(local_sidecar_stale(manifest)))
+        cur_tab |> insert("stale", JV(tune_sidecar_stale(manifest)))
         cur_tab |> insert("sha", JV(sha256_hex(text)))
         cur_tab |> insert("box", JV(info.box))
         cur_tab |> insert("engine_sha", JV(info.engine_sha))
@@ -728,7 +680,7 @@ def exchange_status_json(policy : ExchangePolicy) : string {
             delete_json(doc)
         }
         cur_tab |> insert("shared", JV(state_submitted_for(manifest) == sha256_hex(text)))
-        cur_tab |> insert("local", JV(parsed && local_box_key(info.box) == local_box_key(local_box_identity()) && sidecar_origin(text) != "exchange"))
+        cur_tab |> insert("local", JV(parsed && box_match_key(info.box) == box_match_key(box) && sidecar_origin(text) != "exchange"))
         cur_tab |> insert("version_ok", JV(info.dasllama_version == DASLLAMA_RELEASE))
     }
     var top <- {
@@ -737,7 +689,7 @@ def exchange_status_json(policy : ExchangePolicy) : string {
         "consent" => JV(exchange_consent_status()),
         "consent_notice" => JV(EXCHANGE_CONSENT_NOTICE),
         "engine_version" => JV(int64(DASLLAMA_RELEASE)),
-        "box" => JV(local_box_identity()),
+        "box" => JV(box),
         "manifest" => JV(manifest),
         "current" => JV(cur_tab)
     }
@@ -751,7 +703,7 @@ def exchange_status_json(policy : ExchangePolicy) : string {
 //! owns when that is acceptable). `{reachable, version, hits:[...]}` in the ladder's order.
 def exchange_matches_json(policy : ExchangePolicy) : string {
     var hits : array<ExchangeHit>
-    let ok = exchange_lookup(policy.url, DASLLAMA_RELEASE, local_box_identity(), hits)
+    let ok = exchange_lookup(policy.url, DASLLAMA_RELEASE, tune_box_identity(), hits)
     var arr : array<JsonValue?>
     arr |> reserve(length(hits))
     for (h in hits) {
@@ -773,11 +725,11 @@ def exchange_boot_submit_check(policy : ExchangePolicy) {
     if (policy.submit == "never") {
         return
     }
-    let manifest = local_sidecar_path()
+    let manifest = tune_manifest_path()
     let text = fread(manifest)
     var info : SidecarInfo
-    if (empty(text) || local_sidecar_stale(manifest) || !parse_sidecar_info(text, info)
-            || local_box_key(info.box) != local_box_key(local_box_identity())
+    if (empty(text) || tune_sidecar_stale(manifest) || !parse_sidecar_info(text, info)
+            || box_match_key(info.box) != box_match_key(tune_box_identity())
             || sidecar_origin(text) == "exchange") {
         return
     }

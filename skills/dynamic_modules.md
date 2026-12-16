@@ -103,10 +103,7 @@ The requirer calls its members without naming them through `daslib/module_group`
 through; a member without the entry is a compile error naming the call. A group is two names -
 the group a member joins, and the entry every member defines - and both belong in the
 requirer's documentation. Members in this tree: `sql_provider` / `register_provider`
-(`daslib/sql_boost`), `linq_fold_source` / `register_linq_fold_source` (`daslib/linq_fold`),
-`llvm_code_generator` / `register_llvm_code_generators` (`llvm/daslib/llvm_user_modules`);
-`tune_framework` (`llvm_tune`, which re-exports `llvm_code`, guarded on the `llvm` witness) has
-no entry - `daslib/tune` shells its member under `static_if (typeinfo module_exists(...))`. An
+(`daslib/sql_boost`), `linq_fold_source` / `register_linq_fold_source` (`daslib/linq_fold`). An
 entry is a plain `def` with the arguments the requirer passes, public or default visibility; no
 annotation is required.
 

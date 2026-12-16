@@ -14,7 +14,7 @@ require daslib/debugger public
 require daslib/module_path
 require daslib/option public
 require daslib/rtti public
-require llvm/daslib/llvm_jit_cli public
+require daslib/jit_cli public
 require llvm/daslib/llvm_jit_run public
 require llvm/daslib/llvm_jit_sweep
 require strings

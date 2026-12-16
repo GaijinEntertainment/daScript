@@ -1,7 +1,7 @@
 options gen2
 options indenting = 4
 
-module llvm_jit_cli shared private
+module jit_cli shared private
 
 require daslib/clargs
 require daslib/ast_boost

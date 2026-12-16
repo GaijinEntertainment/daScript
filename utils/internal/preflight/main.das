@@ -936,12 +936,13 @@ def gate_docs(ctx : PreflightCtx; var results : array<GateResult>&) { // nolint:
         docs_skip_all("daslang lacks the module '{missing}' the generator requires — rebuild with it enabled (its DAS_*_DISABLED=OFF; HV, PUGIXML and CRYPTO are the usual ones)", results)
         return
     }
-    let tuned_docs = find(r1.out, "llvm_tune:") >= 0
+    let tuned_docs = find("\n{r1.out}", "\ntune: ") >= 0
     let das2rst_ok = r1.rc == 0 && !tuned_docs
     results |> emplace(GateResult(name = "docs/das2rst", status = das2rst_ok ? GateStatus.Pass : GateStatus.Fail,
         seconds = seconds_since(t0),
         detail = (das2rst_ok ? "" : (tuned_docs
-            ? "documentation compile entered llvm_tune — keep -documentation/is_building_documentation wired"
+            ? ("documentation compile entered daslib/tune — keep -documentation/" +
+                "is_building_documentation wired")
             : "handmade-doc validation panic — fix and re-run; CI stops at the FIRST panic, more may follow")),
         output = r1.out))
 

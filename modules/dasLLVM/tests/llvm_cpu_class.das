@@ -12,7 +12,7 @@ require dastest/testing_boost
 require daslib/fio
 require daslib/strings_boost
 require strings
-require llvm/daslib/llvm_cpu_class
+require daslib/cpu_class
 require _spawn_common
 
 [test(description = "the arm64 class ladder runs arm-sve, arm-i8mm, arm-neon, each class carrying every feature of the class below it, with sve splitting the top two")]
@@ -37,7 +37,7 @@ def test_arm_ladder_nests(t : T?) {
 }
 
 //! what a child prints for `expr` (a string expression over
-//! llvm_tune) under the `baseline` pin and the `forced` features,
+//! daslib/tune) under the `baseline` pin and the `forced` features,
 //! `prelude`'s statements run first
 def private probe_target(t : T?; baseline, forced, expr : string; prelude : string = "") : string {
     let dirRes = create_temp_directory_result("llvm_cpu_class_")
@@ -49,7 +49,7 @@ def private probe_target(t : T?; baseline, forced, expr : string; prelude : stri
     let script = path_join(work, "probe.das")
     fopen(script, "w") $(f) {
         if (f != null) {
-            fprint(f, "options gen2\nrequire llvm/daslib/llvm_tune\nrequire strings\n")
+            fprint(f, "options gen2\nrequire daslib/tune\nrequire strings\n")
             fprint(f, ("[export] def main() \{ {prelude}" +
                 "print(\"CLASS=[\{{expr}}]\\n\"); \}\n"))
         }

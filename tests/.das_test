@@ -38,6 +38,7 @@ def can_visit_folder(folder_name : string; var result : bool?) {
     }
     if (folder_name == "watchdog") {
         // run_tests_watchdog and preflight's watchdog lanes name it
+        // nothing stops an AOT build of it - its cells spawn and supervise children for minutes, so it runs only in those lanes
         *result = false
         return
     }

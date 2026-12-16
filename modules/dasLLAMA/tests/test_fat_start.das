@@ -6,8 +6,7 @@ require dastest/testing_boost public
 require dasllama/dasllama_common
 require dasllama/dasllama_math   // the knob getters/setters the snapshot records
 require dasllama/dasllama_fat_start
-require dasllama/dasllama_tune   // box_profile_path
-require llvm/daslib/llvm_tune    // set_tune_manifest_runtime_path, tune_sidecar_merge
+require daslib/tune    // set_tune_manifest_runtime_path, tune_sidecar_merge
 require daslib/json_boost
 require daslib/jobque_boost   // with_job_que - the snapshot's lane count and the race both need a queue
 require daslib/fio

@@ -13,7 +13,7 @@ module llvm_jit_sweep shared private
 
 require daslib/fio
 require daslib/strings_boost
-require llvm/daslib/llvm_env
+require daslib/jit_env
 
 //! true for the name of a script's folder in the JIT cache
 def public is_jit_cache_folder_name(name : string) : bool => name |> starts_with("_anon_")

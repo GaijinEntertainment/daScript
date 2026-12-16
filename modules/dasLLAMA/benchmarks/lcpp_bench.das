@@ -39,7 +39,7 @@ require daslib/jobque_profile   // JOBQUE_PROFILING_ENABLED — --prof refuses o
 require ?das_accelerate dasllama/dasllama_math_accelerate   // the --accel leg; Apple-only C++ module
 require ../performance/bench_cards.das   // write_bench_card: the run's card in the bench history folder
 require ../performance/profile_common.das   // profile_threads + affinity_on + bench records — the standing per-box methodology
-require ?llvm dasllama/dasllama_exchange   // nolint:STYLE030,LINT019 — OPTIONAL: --submit POSTs the stamped records to the exchange, which rides the tune framework
+require ?llvm dasllama/dasllama_exchange   // nolint:STYLE030,LINT019 — OPTIONAL: --submit POSTs the stamped records to the exchange, built only with dasLLVM
 require daslib/jobque_boost
 require daslib/clargs
 require daslib/enum_trait   // to_enum: --mtp-accept by the MtpAccept member's name
@@ -1608,7 +1608,7 @@ def main() : int {
         return 1
     }
     if (cfg.submit && !exchange_compiled_in()) {
-        print("error: --submit refused - this build carries no sidecar exchange client (no tune framework)\n")
+        print("error: --submit refused - this build carries no sidecar exchange client (no dasLLVM)\n")
         return 1
     }
     if (cfg.submit && cfg.npl > 1 && cfg.ngl == 0) {

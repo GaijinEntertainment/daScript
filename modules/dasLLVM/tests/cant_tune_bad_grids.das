@@ -7,7 +7,6 @@ options gen2
 expect 20800:20
 
 require daslib/tune
-require llvm/daslib/llvm_tune
 
 // 1. missing gen=
 [tune_perm(k = 1), tune(fallback = "k1")]

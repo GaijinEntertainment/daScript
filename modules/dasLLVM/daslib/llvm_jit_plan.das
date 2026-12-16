@@ -19,10 +19,10 @@ module llvm_jit_plan shared private
 
 require llvm/bindings/llvm_host
 require llvm/daslib/llvm_dll_utils public
-require llvm/daslib/llvm_env
+require daslib/jit_env
 require llvm/daslib/llvm_jit_sweep
-require llvm/daslib/llvm_cpu_class
-require llvm/daslib/llvm_jit_cli
+require daslib/cpu_class
+require daslib/jit_cli
 require daslib/ast_boost
 require daslib/strings_boost
 require daslib/fio
@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xF6ul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xF7ul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 

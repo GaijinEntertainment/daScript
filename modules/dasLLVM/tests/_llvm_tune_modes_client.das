@@ -7,10 +7,7 @@ require daslib/tune
 // result); llvm_tune.das checks the same shape's normal-mode fallback
 // contract in its own program. The variants registry exists in every
 // mode - reference-row-only under normal - so the fixture compiles in
-// either. The framework is reached through `daslib/tune` alone, so
-// `module_exists(llvm_tune)` below is the witness answer: in a build
-// without it the shells are inert, no registry exists, and main
-// prints nothing.
+// either.
 
 // companion sibling — grid modes clone it per perm too (modes_kv__k0 ... ), so the child run
 // proves per-perm args reach the companion generator and the declined row falls back with it
@@ -32,22 +29,20 @@ def modes_tpl(a, b : int) : int => a + b
 
 [export]
 def main {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        var n = 2  // nolint:LINT003,LINT019 — var defeats const-fold so the calls survive to codegen; the line sits in the llvm_tune static_if half, so a host without dasLLVM never compiles it
-        var vs <- modes_add_variants()
-        for (v in vs) {
-            print("VARIANT {v._0} -> {invoke(v._1, n, 3)}\n")
-        }
-        delete vs
-        var kvs <- modes_kv_variants()
-        for (v in kvs) {
-            print("KVARIANT {v._0} -> {invoke(v._1)}\n")
-        }
-        delete kvs
-        var tvs <- modes_tpl_variants()
-        for (v in tvs) {
-            print("TVARIANT {v._0} -> {invoke(v._1, n, 3)}\n")
-        }
-        delete tvs
+    var n = 2  // nolint:LINT003 - var defeats const-fold for codegen
+    var vs <- modes_add_variants()
+    for (v in vs) {
+        print("VARIANT {v._0} -> {invoke(v._1, n, 3)}\n")
     }
+    delete vs
+    var kvs <- modes_kv_variants()
+    for (v in kvs) {
+        print("KVARIANT {v._0} -> {invoke(v._1)}\n")
+    }
+    delete kvs
+    var tvs <- modes_tpl_variants()
+    for (v in tvs) {
+        print("TVARIANT {v._0} -> {invoke(v._1, n, 3)}\n")
+    }
+    delete tvs
 }

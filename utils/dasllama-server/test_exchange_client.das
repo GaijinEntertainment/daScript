@@ -6,7 +6,7 @@ require _server_rig                                     // serve_clients (siblin
 require dasllama/dasllama_exchange
 require dasllama/dasllama   // DASLLAMA_RELEASE — the fixture stamps (facade-public)
 require dashv/dashv_boost
-require llvm/daslib/llvm_tune
+require daslib/tune
 require daslib/jobque_boost
 require daslib/json_boost
 require daslib/sha_256

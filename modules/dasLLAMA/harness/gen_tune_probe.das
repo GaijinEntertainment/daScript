@@ -58,9 +58,8 @@ require dasllama/dasllama_repack
 require dasllama/dasllama_gemm_schema
 require dasllama/dasllama_convert
 require dasllama/dasllama_gguf   // kq_transcode_superblock — the kq fixture pack rail
-require llvm   // nolint:STYLE030 - the witness, unguarded on purpose: the `_variants()` registries this probe races exist only with dasLLVM, so a host without it skips this program as missing its prerequisite
-require llvm/daslib/llvm_tune
-require daslib/tune             // [tune_policy] - inert without dasLLVM
+require llvm   // nolint:STYLE030 - the witness, unguarded on purpose: the `_variants()` rows this probe races are stamped only under the LLVM JIT, so a host without it skips this program as missing its prerequisite
+require daslib/tune
 require daslib/json   // JsonValue — the null runtime arg of the deferred sidecar merge
 require daslib/json_boost   // JV over tuples — the per-variant race rows
 require daslib/fio   // fread/fopen — the probe's transcript capture
@@ -1867,7 +1866,7 @@ def private run_child(cmd : string) : string {
 
 def private harness_dir() : string => "{get_das_root()}/modules/dasLLAMA/harness"
 
-def private parse_stamp_suffix(outp : string) : string => value_after(outp, "llvm_tune: q8q8_tile_gen <- ")
+def private parse_stamp_suffix(outp : string) : string => value_after(outp, "tune: q8q8_tile_gen <- ")
 
 def private compile_fallback(fname : string) : string {
     for (entry in split(g_env_core.tune_compile_fallbacks, ";")) {
@@ -1887,7 +1886,7 @@ def private discover_fallback_stamp() : string {
         print("confirm: using q8q8 fallback '{inherited}' from the release compile on this host\n")
         return inherited
     }
-    // verbose is MANDATORY on this child: the `llvm_tune: <fn> <- <perm>` stamp line this
+    // verbose is MANDATORY on this child: the `tune: <fn> <- <perm>` stamp line this
     // parses is verbose-only, so at inherited-normal the discovery reads nothing and the
     // confirm gate silently degrades to unguarded-keep
     var envs <- [("DAS_TUNE_MODE" => "normal"), ("DAS_TUNE_MANIFEST" => ""),

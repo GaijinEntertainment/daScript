@@ -1,6 +1,6 @@
 options gen2
 
-require llvm/daslib/llvm_tune
+require daslib/tune
 
 // Saver fixture for the forced-file test of llvm_tune.das: asks the
 // tune framework to write a winner into the sidecar this run names.

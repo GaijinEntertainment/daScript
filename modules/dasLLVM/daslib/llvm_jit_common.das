@@ -13,12 +13,12 @@ module llvm_jit_common shared private
 require llvm/daslib/llvm_boost
 require llvm/daslib/llvm_dll_utils
 require llvm/daslib/llvm_jit_plan public
-require llvm/daslib/llvm_jit_cli
+require daslib/jit_cli
 require llvm/daslib/llvm_targets
 
 require llvm/daslib/llvm_dsl
-require llvm/daslib/llvm_env
-require llvm/daslib/llvm_cpu_class
+require daslib/jit_env
+require daslib/cpu_class
 require daslib/ast_boost
 require daslib/strings
 require daslib/safe_addr
@@ -112,7 +112,7 @@ def public for_each_instruction(fn : LLVMOpaqueValue?; blk : block<(inst : LLVMO
 
 let public STAMPED_KERNEL_ATTR = "das-stamped-kernel"
 
-[arch(at = "../ARCHITECTURE_TUNE_TEMPLATES.md#stamped-kernel-calls")]
+[arch(at = "../ARCHITECTURE_STAMPED_KERNELS.md#stamped-kernel-calls")]
 def public stamped_kernel_calls(mod : LLVMOpaqueModule?) : array<string> {
     var counts : table<string; int>
     var fn = LLVMGetFirstFunction(mod)
@@ -607,7 +607,6 @@ def private host_llvm_features() : CpuFeatures {
     return cpu_features_of(join(on, ";"))
 }
 
-[arch(at = "../ARCHITECTURE_CPU_CLASSES.md#cpu-classes")]
 def public forced_plus_features(target : JitTarget) : string {
     let plus <- [for (part in split(force_env(target), ",")); "+{part}"; where !empty(part)]
     return join_plus_features(cpu_features_text(jit_cpu_class_row(target.klass).features, ",", "+"),
@@ -814,7 +813,6 @@ def public make_jit_target(target_triple : string; baseline : CpuClass;
 //! `target` with its tier gates at one CPU class's set - what a
 //! fat-mode clone's generator emits for, not the baseline the process
 //! targets
-[arch(at = "../ARCHITECTURE_CPU_CLASSES.md#fat-mode")]
 def public class_target(target : JitTarget; klass : CpuClass) : JitTarget {
     var t = target
     let sameArch = cpu_class_arch(klass) == cpu_class_arch(t.klass)

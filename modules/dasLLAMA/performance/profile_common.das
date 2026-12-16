@@ -24,7 +24,7 @@ require dasllama/dasllama_exchange_schema // the board policy the recorder, the 
 require dasllama/dasllama_math            // active_kernel_backend — the exec_fmt layout receipt
 require dasllama/dasllama_bench           // bench_row — the batched reference row's fold over its runs
 require daslib/strings_convert            // try_to_float — the batched reference exe's table cells
-require [tune_framework]                  // nolint:STYLE030,LINT019 — tune_status, the stamp provenance; empty without the framework
+require daslib/tune                       // tune_status, the stamp provenance
 require model_specs public                // the model-set table + its llm/official views
 require ../harness/tts_corpus.das public   // tts_corpus_path / tts_corpus_head - the TTS cells' sentences
 require ../harness/_corpus.das public     // load_corpus - the prompt corpus reader the served instrument shares
@@ -420,16 +420,12 @@ def private tune_row_str(r) : string {
 //! One-line gen-kernel stamp provenance — "" (omitted from JSON) when the driver declares no
 //! `[tune_policy]` (tune_status is empty then).
 def tune_summary() : string {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        var st <- tune_status()
-        var parts <- [for (r in st); tune_row_str(r)]
-        let s = join(parts, "; ")
-        delete parts
-        delete st
-        return s
-    } else {
-        return ""
-    }
+    var st <- tune_status()
+    var parts <- [for (r in st); tune_row_str(r)]
+    let s = join(parts, "; ")
+    delete parts
+    delete st
+    return s
 }
 
 //! The bench cells' provenance gate: REFUSE to measure on fallback kernel winners. A
@@ -444,8 +440,8 @@ def tune_summary() : string {
 //! * **``DAS_TUNE_MANIFEST`` pinned**: stamps apply, status stays empty (framework gap,
 //!   ledgered) — gate on the FILE: present, newer than the binary, carrying kernels.
 //! * **plain script**: the policy rail ran, so every row must stamp a manifest winner.
-//! A build without the framework (no dasLLVM, the portable tier) has no winners at all - every
-//! kernel is its reference body - and the gate refuses by name.
+//! A build without dasLLVM (the portable tier) has no winners at all - every
+//! kernel is its reference body.
 //! ``DASLLAMA_ALLOW_UNTUNED=1`` is the dev-run escape in every world (it also suppresses the
 //! auto-mint at ``[init]`` — see ``dasllama_math_gen_register`` — so the gate is reached at all).
 var private g_tune_gate_bypassed = false
@@ -454,13 +450,7 @@ var private g_tune_gate_bypassed = false
 //! carries it so no such number reads as a tuned one.
 def tune_gate_bypassed() : bool => g_tune_gate_bypassed
 
-def tune_gate() : bool {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return tune_gate_verdict(tune_gate_why(0))
-    } else {
-        return tune_gate_verdict("this build carries no tune framework (dasLLVM absent) - every kernel runs its reference body")
-    }
-}
+def tune_gate() : bool => tune_gate_verdict(tune_gate_why())
 
 def private tune_gate_verdict(why : string) : bool {
     if (empty(why)) {
@@ -475,14 +465,12 @@ def private tune_gate_verdict(why : string) : bool {
     return false
 }
 
-//! The four-world refusal text, "" when the cell may measure. Generic on purpose (the unused
-//! parameter is what keeps it one): it names framework functions, so its body must instantiate
-//! only from `tune_gate`'s framework arm - a plain function would compile in every build.
-def private tune_gate_why(_) : string {
+//! The four-world refusal text, "" when the cell may measure.
+def private tune_gate_why() : string {
     var why = ""
     let mpath = g_env_core.tune_manifest
     if (is_standalone_exe() && tune_fat_built()) {
-        why = fat_gate_why(0)
+        why = fat_gate_why()
     } elif (is_standalone_exe()) {
         // the release ships <exe>.tune.json from the same mint that baked the winners in
         let sc = tune_manifest_path()
@@ -527,8 +515,8 @@ def private tune_gate_why(_) : string {
 }
 
 // the fat exe's world: of each kernel's clones, the one this box runs is the most capable class
-// of the mask, and it must have come from a profile. Generic for the same reason as tune_gate_why.
-def private fat_gate_why(_) : string {
+// of the mask, and it must have come from a profile
+def private fat_gate_why() : string {
     var st <- tune_status()
     var bestBit : table<string; int>
     var bestSrc : table<string; string>
@@ -813,24 +801,12 @@ var private g_sha_cache : table<string; string>
 //! gap is visible in the record rather than silently absent.
     //! sha256 of this process's tune sidecar — the sidecar GENERATION a measurement runs under.
     //! Rows minted under different generations are not comparable; "" when the sidecar is absent.
-def tune_manifest_sha() : string {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return sidecar_generation_sha(tune_manifest_path())
-    } else {
-        return ""
-    }
-}
+def tune_manifest_sha() : string => sidecar_generation_sha(tune_manifest_path())
 
 //! The mint's noise verdict from the sidecar provenance ("ok" | "overridden"; "" when the
-//! sidecar or its provenance is absent, and in a build without the framework) — records copy it
+//! sidecar or its provenance is absent) — records copy it
 //! so a mint taken through a failing noise gate is visible on the board, not only inside the sidecar.
-def tune_manifest_noise() : string {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return sidecar_noise_verdict(tune_manifest_path())
-    } else {
-        return ""
-    }
-}
+def tune_manifest_noise() : string => sidecar_noise_verdict(tune_manifest_path())
 
 def private sidecar_noise_verdict(path : string) : string {
     if (!stat(path).is_valid) {

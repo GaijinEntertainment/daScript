@@ -9,9 +9,9 @@ require daslib/debugger
 require strings
 require math
 require llvm/daslib/llvm_jit_common
-require llvm/daslib/llvm_cpu_class
+require daslib/cpu_class
 require llvm/bindings/llvm_func
-require llvm/daslib/llvm_jit_cli
+require daslib/jit_cli
 require llvm/daslib/llvm_jit_run
 require _llvm_cache_common
 require _spawn_common

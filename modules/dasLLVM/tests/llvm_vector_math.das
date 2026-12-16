@@ -2,9 +2,9 @@ options gen2
 
 require dastest/testing_boost
 require math
-require llvm/daslib/llvm_cpu_class
-require llvm/daslib/llvm_jit_cli
-require llvm/daslib/llvm_env
+require daslib/cpu_class
+require daslib/jit_cli
+require daslib/jit_env
 require llvm/daslib/llvm_jit_common
 
 // Accuracy and rail-consistency contract for the inline vector transcendentals the JIT emits

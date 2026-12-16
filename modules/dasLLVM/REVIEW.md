@@ -1,29 +1,17 @@
 # dasLLVM Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE.md`, `ARCHITECTURE_CODEGEN_IDENTITY.md`, `ARCHITECTURE_CPU_CLASSES.md`,
+docs: `ARCHITECTURE.md`, `ARCHITECTURE_CODEGEN_IDENTITY.md`,
 `ARCHITECTURE_DEBUG_INFO.md`, `ARCHITECTURE_EXE.md`, `ARCHITECTURE_FAST_MATH.md`,
 `ARCHITECTURE_JIT_ENTRY.md`, `ARCHITECTURE_LIB.md`, `ARCHITECTURE_SOLID_CONTEXT.md`,
-`ARCHITECTURE_TARGET_FEATURES.md`, `ARCHITECTURE_TUNE_TEMPLATES.md`, `ARCHITECTURE_VECTOR_MATH.md`,
+`ARCHITECTURE_STAMPED_KERNELS.md`, `ARCHITECTURE_TARGET_FEATURES.md`, `ARCHITECTURE_VECTOR_MATH.md`,
 `ARCHITECTURE_WIDE_VECTORS.md`. Planned work: `LEDGER.md`.
 The `tests/` subfolder has its own checklist, `tests/REVIEW.md`: a `[test]` file, or a file that
 exists only for tests to build, run or require (a program root, a client, a fixture module),
 answers to it wherever the diff puts it under this module, and to this checklist as well.
 
-- **A diff that changes how the compile handles a function because it carries `[tune]`,
-  `[tune_perm]`, `[tune_companion]`, `[tune_scope]`, `[tune_policy]` or `[llvm_code]` - the body
-  it emits for it, which permutation it picks for it - is reviewed with `skills/tune.md`.**
-
-- **A diff that changes how a read or a save of `<app>.tune.json` treats a file that is stale
-  (its mtime is older than the running binary) or that another machine wrote is reviewed with
-  `skills/tune.md`.**
-
-- **A change to the tune framework - `daslib/llvm_tune.das`, `cpu_features_pass` or `any_row_runs`
-  in `daslib/llvm_cpu_class.das`, a test under `tests/` here that carries a
-  `require llvm/daslib/llvm_tune` line of its own or spawns a child on a script that carries
-  one, the `registerModuleGroupMember("tune_framework", ...)` row in `src/dasLLVM.cpp`, or the
-  `register_module_group("tune_framework", ...)` row in `.das_module` - is reviewed with
-  `skills/internal/llvm_tune_internals.md`.**
+- **A diff that changes the body the JIT emits for a function carrying `[llvm_code]` is reviewed
+  with `skills/tune.md`.**
 
 - **A change to any file under this module but a `.md` runs the module-owned suite (command
   and build gate: `tests/README.md` here).** CI runs some test files of that suite only nightly,
@@ -96,12 +84,6 @@ answers to it wherever the diff puts it under this module, and to this checklist
   (`ARCHITECTURE_JIT_ENTRY.md#hint-folds`). A `LLVM_JIT_CODEGEN_VERSION` bump re-keys once, so
   adding or removing the input on a function afterwards still serves the old machine code back.
 
-- **A diff that adds a `require` line naming a `[llvm_code]` generator module outside this
-  module to `daslib/llvm_user_modules.das` is a defect; that module's package
-  joins the `llvm_code_generator` group from its own descriptor instead.**
-  `daslib/llvm_user_modules.das` names no package, so a build that does not carry the package
-  registers nothing and compiles unchanged.
-
 - **A diff that puts a function on the jit finalizer's path - `free_jit_context`
   (`daslib/llvm_jit_link.das`) and every function it calls - marks that function `[no_jit]`.**
   The finalizer is program code, so a function without `[no_jit]` on its path joins every
@@ -119,9 +101,9 @@ answers to it wherever the diff puts it under this module, and to this checklist
   folded into one but not the other links stale objects.
 
 - **A macro under this module's `daslib/` that reads a file at compile time registers it with
-  `add_module_cache_dependency` before any early return, in the same change**
-  (`ARCHITECTURE.md#tune-sidecar-cache-pin`). An unpinned compile-time file read serves stale
-  macro output from the module cache until an unrelated source file changes - silently.
+  `add_module_cache_dependency` before any early return, in the same change.** An unpinned
+  compile-time file read serves stale macro output from the module cache until an unrelated
+  source file changes - silently.
 
 - **A diff that adds a `-lib` entry point, or work to one, keeps three behaviors (`<P>` is
   the library's export prefix): a raise reaches the caller as a return value, never as an unwind;
@@ -134,12 +116,6 @@ answers to it wherever the diff puts it under this module, and to this checklist
   exit non-zero instead.** A build rule reads the exit code, and a silent success lets
   it link the previous run's library against this run's header.
 
-- **A diff that adds a top-level section to the tune sidecar (`<app>.tune.json`, written by
-  `daslib/llvm_tune.das`) updates `modules/dasLLAMA/dasllama/dasllama_exchange_schema.das` in
-  the same change and keeps `modules/dasLLAMA/tests/test_exchange_schema.das` green** - the
-  validator allow-lists sections, so a section it does not know fails every sidecar written
-  after the diff at submission, and the checked-in corpus the test sweeps cannot show it.
-
 - **A diff that adds an override knob, or gives one a new effect, adds the knob or the effect
   to the inventory in `ARCHITECTURE.md#override-knobs` and logs a line naming the knob where it
   takes effect (where a caller acts on it, when the diff only adds a way to read it) in the
@@ -149,11 +125,6 @@ answers to it wherever the diff puts it under this module, and to this checklist
   choosing the target machine, or making a build write nothing, is. An argument of `[tune]`,
   `[tune_perm]`, `[tune_companion]`, `[tune_scope]`, `[tune_policy]`, `[llvm_code]` or `[hint]`,
   written in source, is not a knob.
-
-- **A host path a diff writes into the tune sidecar (`<app>.tune.json`, written by
-  `daslib/llvm_tune.das`) goes through `tilde_home` (`daslib/fio.das`, repo root); a host path
-  it passes to a filesystem call stays raw.** No filesystem call resolves `~`, and a recorded
-  path is read by other people, so it must not name the user whose run wrote it.
 
 - **A diff that emits an instruction into the entry block of a function whose body das
   statements emit - the impl half of a generated function pair (the body the wrapper half
@@ -174,10 +145,9 @@ answers to it wherever the diff puts it under this module, and to this checklist
   `ConstantExpr`, and the setter's cast writes through the wrong type into it
   (`ARCHITECTURE.md#gep-constant-fold`).
 
-- **A feature name a file under this module, `tests/` included, uses in a `requires=` list or a
-  `JitTarget.features` / `x64_tiers` tier gate (`daslib/llvm_jit_common.das`,
-  `daslib/llvm_cpu_class.das`) has its cpuid line in `das_cpu_supports`
-  (`src/builtin/module_builtin_runtime.cpp`, repo root) in the same diff**
+- **A feature name a diff under this module, `tests/` included, adds to a `requires=` list has
+  its cpuid line in `das_cpu_supports` (`src/builtin/module_builtin_runtime.cpp`, repo root) in
+  the same diff**
   (`ARCHITECTURE_TARGET_FEATURES.md#x64-tier-gates`, which ledgers the one test sentinel). A
   name the cpuid table does not know answers false on every box, so every perm that requires it
   silently declines to its fallback and no error names the cause.
@@ -206,7 +176,7 @@ answers to it wherever the diff puts it under this module, and to this checklist
 - **A diff that lets a class copy - a callee `generate_class_copies` (`daslib/llvm_jit.das`)
   compiles again for a fat clone's class - be emitted in a compile the JIT cache serves (the DLL
   cache or the split-obj cache) is a defect; class copies stay in the `-exe` and `-lib` builds a
-  fat clone is made for** (`ARCHITECTURE_CPU_CLASSES.md#fat-class-copies`). A copy reads its
+  fat clone is made for** (`ARCHITECTURE_STAMPED_KERNELS.md#fat-class-copies`). A copy reads its
   callee's marks into its caller's code, and the cache keys fold only each function's own, so a
   cached copy would outlive a change to its callee.
 

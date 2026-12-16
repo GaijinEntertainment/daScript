@@ -1,9 +1,12 @@
 options gen2
 
-//! dasLLVM's environment knobs, declared as `[EnvConfig]` structs (daslib/clargs) — one field
-//! per variable, the doc line on the declaration. `ENVIRONMENT.md` is GENERATED from these
-//! (`harness/gen_env_doc.das`) and `tests/llvm_env_registry.das` fails when a variable is read
-//! anywhere in the module without a declaration here.
+//! The JIT's and the tune framework's environment knobs, declared as
+//! `[EnvConfig]` structs (daslib/clargs) — one field per variable,
+//! the doc line on the declaration. `modules/dasLLVM/ENVIRONMENT.md`
+//! is GENERATED from these
+//! (`modules/dasLLVM/harness/gen_env_doc.das`) and
+//! `modules/dasLLVM/tests/llvm_env_registry.das` fails on a read
+//! without a declaration here.
 //!
 //! Both structs load ONCE at context init (`g_env_jit`, `g_env_tune`); `set_env_variable`
 //! after startup is invisible to this process and arms CHILDREN only (the tuner's re-exec
@@ -12,7 +15,7 @@ options gen2
 //! `tune_set_noise_override`, `tune_set_history_dir`), which also arm the child environment.
 //! Ambient variables the module lists but does not own stay live-read via `env_value_of`.
 
-module llvm_env shared public
+module jit_env shared public
 
 require daslib/clargs
 require daslib/env_registry public
@@ -41,7 +44,7 @@ struct public JitEnv {
     // features, so the -exe runs class-wide. Env-only: the module cache
     // keys on DAS*; a flag would serve stamps minted for another class.
     @clarg_default_doc = "unset (the build targets the running box)"
-    @clarg_doc = "Build for a CPU class (llvm_cpu_class) of the build's arch, not this box"
+    @clarg_doc = "Build for a CPU class (cpu_class) of the build's arch, not this box"
     jit_baseline : string = ""
 
     @clarg_path
@@ -139,7 +142,8 @@ def private ambient_rows() : array<EnvDocRow> {
 def public env_markdown() : string {
     return build_string() $(var w) {
         w |> write("# dasLLVM environment variables\n\n")
-        w |> write("GENERATED from the `[EnvConfig]` declarations in `daslib/llvm_env.das` - do not edit by\n")
+        w |> write("GENERATED from the `[EnvConfig]` declarations in `daslib/jit_env.das` - " +
+            "do not edit by\n")
         w |> write("hand. It is regenerated in the daslang source tree (`modules/dasLLVM/harness/\n")
         w |> write("gen_env_doc.das`; `modules/dasLLVM/tests/llvm_env_registry.das` fails on drift and on any\n")
         w |> write("variable read in the module without a declaration).\n\n")

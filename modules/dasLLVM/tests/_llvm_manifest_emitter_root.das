@@ -4,7 +4,7 @@ require daslib/ast_boost
 require daslib/fio
 require daslib/module_path
 require daslib/rtti
-require llvm/daslib/llvm_env
+require daslib/jit_env
 require llvm/daslib/llvm_jit_sweep
 require _llvm_cache_common
 

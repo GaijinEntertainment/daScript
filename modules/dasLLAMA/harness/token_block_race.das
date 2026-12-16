@@ -3,7 +3,7 @@ options persistent_heap
 options stack = 524288   // every dasLLAMA program root takes this budget (options stack does not unify up from libs)
 options _dasllama_internal = true
 
-require llvm/daslib/llvm_tune
+require daslib/tune
 require ../performance/profile_common.das   // tune_gate - the standing pre-measure stack
 require ../tests/_kq_fixtures.das          // q4k_disk_superblock - the K-quant superblock the planes transcode; dot_kq - the disk-order dot, the CPU reference
 require _race_fixture                       // the round loop, the poison, the compare and the refusal tally

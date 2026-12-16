@@ -7,7 +7,6 @@ options gen2
 expect 20800:1
 
 require daslib/tune
-require llvm/daslib/llvm_tune
 require _llvm_tune_scope_early
 
 [tune_scope(name = "late_probe", covers = "_llvm_tune_scope_early", defaults = "./llvm_tune_profiles_defaults")]

@@ -10,6 +10,7 @@ Companion documents carry separate concerns.
 - `ARCHITECTURE_CURSOR.md` - ast_cursor, the cursor module the LSP and MCP navigation tools share.
 - `ARCHITECTURE_SYNTAX.md` - the raw assignment spellings, the formatter / printer / builtin sides of the lexer, parser and inference pairs.
 - `ARCHITECTURE_REGEX.md` - regex, the backtracking matcher and its captures.
+- `ARCHITECTURE_CPU_CLASSES.md` - cpu_class and tune under a class; `ARCHITECTURE_TUNE_TEMPLATES.md` - tune's template stamps and its sidecar as a module-cache dependency.
 - `ARCHITECTURE_MEMORY.md` - runtime memory snapshots; `ARCHITECTURE_RST.md` - rst_comment, the `//!` reader's require closure.
 
 ## ast_verify {#ast-verify}
@@ -223,33 +224,6 @@ Companion documents carry separate concerns.
   `BuiltinSortFunctionAnnotation::transformCall` names it by a string, and `sortsInline`
   beside it admits only the element types the das sort can hold by value
   (`src/builtin/ARCHITECTURE_SORT.md#sort-inline-under-jit`).
-
-## tune {#tune-shells-module-exists}
-
-- **Every tune annotation - `[tune]`, `[tuned]`, `[tune_perm]`, `[tune_scope]`, `[tune_policy]`,
-  `[llvm_code]` - registers HERE and nowhere else, as a shell that forwards to the framework in
-  `llvm/daslib/llvm_tune` when that module is visible and answers "unchanged" when it is not.** A
-  module's macro state is per module, so a shell and the `[tune_scope]` bank it reads have to
-  share one macro context; `tune_status` and `log_tune_status` are shells of the same kind.
-- **The shells decide with `typeinfo module_exists(llvm_tune)`, a pair with the trait's C++ half
-  in `src/ast/ast_infer_type.cpp` (`module_exists`): visible from the compiling module, which is
-  what the `require [tune_framework] public` line above them decided.** Nothing fails
-  when the two sides drift - `tests/language/optional_require.das` pins the trait's visibility
-  half on fixtures, and `tests/daslib/test_tune_shells.das` is tier-agnostic by design - so the pair
-  is recorded here: a trait that answered off the process registry instead would take the
-  framework arm inside a tool's nested compile, where the framework is not mounted.
-- **The `llvm/daslib/*` files resolve in every build that carries `modules/dasLLVM/`; only a
-  build configured with dasLLVM joins the `tune_framework` group with `llvm_tune` - the `llvm`
-  witness module's constructor for a static host, the descriptor's row guarded on `llvm` for a
-  DLL build - so the group, and with it `module_exists(llvm_tune)`, follows the configure and
-  never the das files on disk.** `llvm_code` is not a member: `llvm_tune` requires
-  it `public`, so every requirer of the group sees the `[llvm_code]` annotation through it, as
-  every requirer of `llvm_tune` always did. The framework's das files compile without their C++ module, so a direct
-  `require llvm/daslib/llvm_tune` in a build without dasLLVM compiles with the shells inert and no
-  `<name>_variants()` registry - a program that reads one is framework-only and says so with that
-  direct require. `daslib/just_in_time` keeps its direct require for the opposite reason: a static
-  host that never registered the witness still runs the JIT through the LLVM library, and the
-  group would switch it off.
 
 ## ast
 

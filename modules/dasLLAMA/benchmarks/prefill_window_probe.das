@@ -9,7 +9,7 @@ require dasllama/dasllama_scheduler   // nolint:STYLE030,LINT019 - the served de
 require ?das_metal dasllama/dasllama_metal_prefill   // the driver's per-window stage report
 require ?das_metal dasllama/dasllama_metal_common    // the decode stage report, the per-kernel profile
 require ../performance/profile_common.das   // nolint:STYLE029,LINT019 - tune_gate, used only inside the das_metal static_if halves
-require llvm/daslib/llvm_tune   // nolint:STYLE030,LINT019 - tune_median, tune_cv_pct, used only inside the das_metal static_if halves
+require daslib/tune   // nolint:STYLE030,LINT019 - tune_median, tune_cv_pct, used only inside the das_metal static_if halves
 require daslib/clargs
 require daslib/fio   // the --corpus read and the --dump-ids write
 require daslib/cmp   // nolint:STYLE030,LINT019 - cmp_by, used only inside the das_metal static_if halves

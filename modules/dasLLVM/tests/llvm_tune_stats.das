@@ -1,7 +1,7 @@
 options gen2
 
 require dastest/testing_boost
-require llvm/daslib/llvm_tune
+require daslib/tune
 require daslib/fio
 require daslib/json
 require daslib/json_boost

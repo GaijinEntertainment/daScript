@@ -170,7 +170,7 @@ the documentation and to the registry test. The sanctioned forms beyond a plain 
 read <-> registered, writes included).
 
 **Override announces.** `DASLLAMA_ALLOW_UNTUNED`, and the `DAS_TUNE_NOISE_*` pair and
-`DAS_TUNE_POLICY` that llvm_tune's accessors read, each announce at every site where they
+`DAS_TUNE_POLICY` that daslib/tune's accessors read, each announce at every site where they
 change the outcome - the `[init]` wire, the gate they bypass, a tool banner - and stay silent
 when set but inert. Thread counts, rail selection and format knobs report their state in the
 tools' existing config and status lines instead.

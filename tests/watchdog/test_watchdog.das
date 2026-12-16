@@ -874,12 +874,23 @@ def test_stages_are_ranked_and_monotonic(t : T?) {
         }
         moved = detector->advance(stage, "LLVM JIT: DLL cache miss, codegen for bar.dll", 3.0)
         t |> success(moved == null, "a lower-ranked line mid-tune does not flap the stage back")
-        moved = detector->advance(stage, "llvm_tune: restart to apply the winners", 4.0)
+        moved = detector->advance(stage, "tune: restart to apply the winners", 4.0)
         t |> success(moved != null && (moved?["stage"] ?? "") == "tune_restart", "the restart marker is a move")
         t |> equal(stage.rank, 0, "and it resets the rank so the sequence can replay")
         moved = detector->advance(stage, "LLVM JIT: DLL cache hit foo.dll", 5.0)
         t |> success(moved != null && (moved?["stage"] ?? "") == "jit_cached", "the replay advances again")
         t |> success(detector->advance(stage, "nothing to see here", 6.0) == null, "an unmatched line is not a stage")
+        unsafe {
+            delete detector
+        }
+    }
+    t |> run("the line daslib/tune prints when a tuner starts is the tuning stage") @(t : T?) {
+        var detector = new StageDetector()
+        var stage = Stage(name = "", rank = 0, since = 0.0)
+        let line = "tune: tuning scope 'dasllama' -> /tmp/app.tune.json"
+        let moved = detector->advance(stage, line, 1.0)
+        t |> success(moved != null && (moved?["stage"] ?? "") == "tuning",
+            "the tuner's start line moves to tuning")
         unsafe {
             delete detector
         }

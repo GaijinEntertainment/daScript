@@ -37,7 +37,7 @@ environment wins over both, which is what makes them usable for an A/B without t
 
 dasLLVM's knobs - the four `DAS_JIT_*` (force-features pair, `DAS_JIT_PROBE_LTO`,
 `DAS_JIT_DUMP_HASHES`) and the `DAS_TUNE_*` family - are declared as `[EnvConfig]` structs in
-`modules/dasLLVM/daslib/llvm_env.das` and documented in the GENERATED
+`daslib/jit_env.das` and documented in the GENERATED
 `modules/dasLLVM/ENVIRONMENT.md`; that file is the reference, this one just points at it. The
 `[tune]` framework itself is `skills/tune.md`. Loading discipline note worth repeating: both
 families load once at context init (`g_env_jit`, `g_env_tune`); `set_env_variable` arms tuner
@@ -146,7 +146,7 @@ knob or two graduates to a **registry module**: one file holding every `[EnvConf
 a GENERATED `ENVIRONMENT.md`, and a registry test that fails on any raw read outside it or on doc
 drift. The scaffolding for all three is shared - `daslib/env_registry` carries the doc renderers,
 the enforcement scanners, and the sanctioned dynamic-name readers (`env_is_set`/`env_value_of`);
-worked examples: `dasllama/dasllama_env.das` and `llvm/daslib/llvm_env.das`, each with the
+worked examples: `dasllama/dasllama_env.das` and `daslib/jit_env.das`, each with the
 matching REVIEW rule banning raw reads outside the registry.
 
 On the C++ side every core read goes through an accessor declared in

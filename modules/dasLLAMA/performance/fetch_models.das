@@ -24,7 +24,6 @@ require daslib/fio
 require strings
 require profile_common
 require daslib/tune             // [tune_policy]: provisioning only — never auto-tune
-require llvm/daslib/llvm_tune   // the framework the annotation forwards to, and the visibility the auto-policy pass needs
 require dasllama/dasllama_env
 require ../../../utils/common/verified_download.das   // verified_download: the one curl-resume, size and sha256 rail
 require ../../../utils/common/disk_room.das   // space_refusal, free_under, gb_text: the room a plan needs

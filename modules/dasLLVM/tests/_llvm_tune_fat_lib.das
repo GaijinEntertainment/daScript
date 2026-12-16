@@ -3,7 +3,6 @@ options gen2
 module _llvm_tune_fat_lib public
 
 require daslib/tune public
-require llvm/daslib/llvm_tune public
 
 // Library-side fixture for the fat-mode test of llvm_tune.das: a
 // scope shipping class profiles. The test writes the profiles into

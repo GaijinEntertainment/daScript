@@ -3,7 +3,6 @@ options gen2
 module _llvm_tune_fat_tpl_lib public
 
 require daslib/tune public
-require llvm/daslib/llvm_tune public
 
 // Library of llvm_tune.das's fat-mode template tests: a class-profile
 // scope, a template over a generic always-inline helper. A fat clone

@@ -64,8 +64,8 @@ cmake --build build --target daslang -j 16
 ls -la bin/daslang lib/LLVM.dll
 ```
 
-`-DDAS_LLVM_DISABLED=OFF` is the JIT (default off), and the tune framework exists only in a build
-with it (`ARCHITECTURE_ENGINE_FORMATS.md#cpu-kernel-tiers`, the `dasllama_tune.das` charter). The
+`-DDAS_LLVM_DISABLED=OFF` is the JIT (default off), and only the JIT stamps tuned kernels
+(`../../daslib/ARCHITECTURE_TUNE_TEMPLATES.md#tune-template-stamp`). The
 dasLLVM module is das-only; the configure step downloads the prebuilt `lib/LLVM.dll` for the
 platform (that name on every OS) - if `ls` does not show it, nothing below runs. Only `daslang`
 needs building: dasLLAMA is das, its native needs are builtins. On a box whose image already
@@ -229,8 +229,8 @@ Then run a model-level sanity row on the vehicle against the reference build:
 
 A class with no shipped profile needs the class first, on the branch the box clones:
 its row in `JIT_CPU_CLASSES` and its place in `jit_cpu_class_ladder`
-(`modules/dasLLVM/daslib/llvm_cpu_class.das`), the new class above the one it supersedes, its arm
-in `tune_native_target().klass` (`modules/dasLLVM/daslib/llvm_tune.das`) and every feature a `requires=` names
+(`daslib/cpu_class.das`, `../../daslib/ARCHITECTURE_CPU_CLASSES.md#cpu-classes`), the new class above the one it supersedes, its arm
+in `tune_native_target().klass` (`daslib/tune.das`) and every feature a `requires=` names
 in `CpuFeatures`. Until its profile ships, a box of the new class adopts the class below
 it (the chain) and races only the seats that class could not answer. Then the same mint and export
 produce `<class>.tune-defaults.json`, and that one IS committed. Box differences the walk carries:
@@ -316,7 +316,7 @@ aws ec2 terminate-instances --instance-ids <id>
 ## The wasm profile
 
 A wasm64 artifact is its own class, `wasm-simd128`, whatever box built it
-(`../dasLLVM/ARCHITECTURE_CPU_CLASSES.md#cross-class`), so its profile is minted inside the
+(`../../daslib/ARCHITECTURE_CPU_CLASSES.md#cross-class`), so its profile is minted inside the
 artifact: both tuners and the export are built as wasm releases and run under node. The steps from *The box*
 through *The mint* do not apply - no reference exe, no kernel ladder, no vehicle model. The files are the three
 packages under `harness/wasm_mint/` - `tuner/` (the generator families, `gen_tune_probe.das`),
@@ -344,7 +344,7 @@ cp ~/mint_wasm/io/wasm-simd128.tune-defaults.json modules/dasLLAMA/performance/d
 Trap: the export runs in wasm too - a native `export_tune_profile.das` reads this sidecar as another box's and refuses it with "no kernels".
 
 `DAS_TUNE_MODE=tune` at a tuner's build stamps its grid; a cross build's generator grid is the
-rows the class can run (`../dasLLVM/ARCHITECTURE_CPU_CLASSES.md#cross-grid`), and the
+rows the class can run (`../../daslib/ARCHITECTURE_CPU_CLASSES.md#cross-grid`), and the
 generator tuner races the families that have one
 (`ARCHITECTURE_MEASUREMENT_KERNEL_RACE.md#seated-families`). `run.cjs` mounts the host directory
 at `/out` and puts the sidecar at `/out/wasm.tune.json`: the two tuners write into the one file,
@@ -364,10 +364,10 @@ profile landed (`ARCHITECTURE_MEASUREMENT_KERNEL_RACE.md#x16-served-race`).
 
 A class no box at hand belongs to is minted on a box above it, under `DAS_JIT_BASELINE=<class>`:
 the build targets the class, the tune grid holds the rows the class can run
-(`../dasLLVM/ARCHITECTURE_CPU_CLASSES.md#cross-grid`), and the tuner races those. *The reference exe* and
+(`../../daslib/ARCHITECTURE_CPU_CLASSES.md#cross-grid`), and the tuner races those. *The reference exe* and
 *The kernel ladder* do not apply, and of *The mint* only the provenance line and the export - no reference exe, no
 ladder, no vehicle model. Run it in a tree that
-already carries the class row (`JIT_CPU_CLASSES`, `../dasLLVM/daslib/llvm_cpu_class.das`):
+already carries the class row (`JIT_CPU_CLASSES`, `../../daslib/cpu_class.das`):
 
 ```
 export DAS_JIT_BASELINE=x86-avx DAS_JOBQUE_THREADS=8
@@ -390,7 +390,7 @@ profile is a stand-in until a box of the class runs these same commands.
 
 A target with no compiler, no tuner process and its own file IO - a console - takes the mint as
 one library call, `class_mint()` of `harness/class_mint.das`, built with the pin and the
-target's triple (`../dasLLVM/ARCHITECTURE_CPU_CLASSES.md#cross-class`):
+target's triple (`../../daslib/ARCHITECTURE_CPU_CLASSES.md#cross-class`):
 
 ```
 DAS_TUNE_MODE=tune DAS_JIT_BASELINE=x86-avx bin/daslang -lib -output out/classmint \
@@ -402,7 +402,7 @@ DAS_TUNE_MODE=tune DAS_JIT_BASELINE=x86-avx bin/daslang -lib -output out/classmi
 It writes `out/classmint.o` and `out/classmint.h`; the target's link brings the runtime archive.
 The host calls `classmint_create()`, then `classmint_class_mint(ctx)`: the test gate, both
 tuners, the sidecar kept in memory, no file touched
-(`../dasLLVM/ARCHITECTURE_CPU_CLASSES.md#tune-memory-sidecar`). The text it returns is one JSON object -
+(`../../daslib/ARCHITECTURE_CPU_CLASSES.md#tune-memory-sidecar`). The text it returns is one JSON object -
 `profile`, the file to commit as `performance/defaults/<class>.tune-defaults.json`, and
 `sidecar`, the whole mint with its race tables - or `error` alone. Send the whole text home:
 the race tables are the evidence a winner is read against.

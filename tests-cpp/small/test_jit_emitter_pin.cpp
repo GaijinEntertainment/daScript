@@ -13,7 +13,7 @@ using namespace das;
 
 // files whose text change can alter what a silently cached DLL carries - emitted machine code,
 // or the debug metadata beside it - without changing the user program's AOT hashes.
-// llvm_tune.das stays out by design (selection only); x64_avx/aarch64_neon/f16_cvt are plain
+// daslib/tune.das stays out by design (selection, and front-end flags the AOT hash sees); x64_avx/aarch64_neon/f16_cvt are plain
 // das reference bodies, visible to the AOT hash; llvm_aot/llvm_exe emit explicit artifacts,
 // not silently cached DLLs.
 static const char * EMITTER_FILES[] = {
@@ -24,15 +24,12 @@ static const char * EMITTER_FILES[] = {
     "llvm_jit_runtime.das",
     "llvm_boost.das",
     "llvm_jit_code.das",
-    "llvm_code.das",
     "llvm_dsl.das",
     "llvm_jit_intrin.das",
     "llvm_jit_lower.das",
     "llvm_targets.das",
     "llvm_user_modules.das",
-    "llvm_cpu_class.das",
-    "llvm_tune_fat_word.das",
-    "llvm_code_shell.das",
+    "/daslib/cpu_class.das",
     "llvm_jit_plan.das",
     "llvm_jit_link.das",
     "/daslib/try_exits.das",   // root-relative: the arm-exit scan decides what the JIT lowers

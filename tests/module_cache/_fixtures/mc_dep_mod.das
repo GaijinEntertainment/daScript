@@ -7,8 +7,9 @@ require daslib/ast
 require daslib/ast_boost
 require daslib/fio
 
-//! the module-cache dependency gate's fixture macro - it pins MC_DEP_FILE exactly the way a
-//! tune-sidecar read does (llvm_tune's read_manifest calls add_module_cache_dependency)
+//! the module-cache dependency gate's fixture macro - it pins
+//! MC_DEP_FILE exactly the way a tune-sidecar read does (daslib/tune
+//! registers its sidecar through add_module_cache_dependency)
 [function_macro(name = "dep_probe")]
 class private DepProbe : AstFunctionAnnotation {
     def override apply(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool {

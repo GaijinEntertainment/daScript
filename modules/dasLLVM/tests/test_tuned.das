@@ -7,7 +7,7 @@ require daslib/fio
 require daslib/module_path
 require strings
 require math
-require llvm/daslib/llvm_tune
+require daslib/tune
 
 def private reference(a, b : array<float>) : float {
     var s = 0f
@@ -86,13 +86,13 @@ def private spawn_capture(cmd : string; var outp : string&) : int {
     return rc
 }
 
-// The module-cache pin is the mechanism's ONLY production wiring (read_manifest ->
-// add_module_cache_dependency,
-// ARCHITECTURE.md#tune-sidecar-cache-pin): a [tuned] client compiled
-// under
-// -module-cache with a tune sidecar must REPARSE when the sidecar's content changes -
-// served-from-cache stamps minted against the old sidecar are the silent failure this exists
-// to prevent.
+// The module-cache pin is the mechanism's ONLY production wiring
+// (read_manifest -> add_module_cache_dependency,
+// daslib/ARCHITECTURE_TUNE_TEMPLATES.md#tune-sidecar-cache-pin): a
+// [tuned] client compiled under -module-cache with a tune sidecar
+// must REPARSE when the sidecar's content changes - served-from-cache
+// stamps minted against the old sidecar are the silent failure this
+// exists to prevent.
 [test(description = "a [tuned] client compiled under -module-cache is served from the cache while its tune sidecar is unchanged and reparsed once the sidecar's content changes", timeout = 1200)]
 def test_tuned_sidecar_invalidates_module_cache(t : T?) {
     let args <- get_command_line_arguments()

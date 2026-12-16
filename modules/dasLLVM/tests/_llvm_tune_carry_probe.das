@@ -5,7 +5,7 @@ module _llvm_tune_carry_probe shared private
 
 require daslib/ast
 require daslib/ast_boost
-require llvm/daslib/llvm_tune
+require daslib/tune
 
 // The macro half of llvm_tune.das's carry test: `[carry_twice(from =
 // "<function>")]` runs tune_carry_into from the named function onto

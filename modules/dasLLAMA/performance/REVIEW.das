@@ -6,7 +6,7 @@ require daslib/defer
 require daslib/json_boost
 require daslib/strings_boost
 require dastest/review_gate
-require llvm/daslib/llvm_cpu_class   // any_row_runs - the framework's own `requires=` grammar
+require daslib/cpu_class   // any_row_runs - the framework's own `requires=` grammar
 require dasllama/dasllama_exchange_schema   // RETIRED_BOXES - the one list the site projection reads too
 
 // The mechanical half of modules/dasLLAMA/performance/REVIEW.md (contract: REVIEW_COMMON.md

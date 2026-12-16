@@ -24,7 +24,7 @@ require llvm/daslib/ir_dsl
 require llvm/daslib/llvm_dsl
 require llvm/daslib/llvm_jit_di
 require llvm/daslib/llvm_jit_code
-require llvm/daslib/llvm_cpu_class
+require daslib/cpu_class
 require llvm/daslib/llvm_user_modules  // nolint:STYLE030,LINT019 - side-effect require: [llvm_code] generator modules must be in THIS module's closure so their [init] registration runs in the context that reads the registry; STYLE030 is policy-gated, so the keep only fires under a require-analysis run
 require llvm/daslib/llvm_dll_utils
 require llvm/daslib/llvm_jit_plan
@@ -902,7 +902,7 @@ class public LlvmJitVisitor : AstVisitor {
     def defined_symbol(fun : FunctionPtr) : DllName =>
         defines_copy ? class_copy_symbol(uid.get_dll_fn_name(fun)) : uid.get_dll_fn_name(fun)
 
-    [arch(at = "../ARCHITECTURE_CPU_CLASSES.md#fat-class-copies")]
+    [arch(at = "../ARCHITECTURE_STAMPED_KERNELS.md#fat-class-copies")]
     def callee_symbol(callee : Function?) : DllName {
         let base = uid.get_dll_fn_name_ptr(callee)
         if (copy_klass == CpuClass.none
@@ -8670,7 +8670,7 @@ def public generate_llvm(target : JitTarget; prog : Program?; ctx : Context?;
     return has_externals
 }
 
-[macro_function, arch(at = "../ARCHITECTURE_CPU_CLASSES.md#fat-class-copies")]
+[macro_function, arch(at = "../ARCHITECTURE_STAMPED_KERNELS.md#fat-class-copies")]
 def public generate_class_copies(target : JitTarget; prog : Program?; ctx : Context?;
                                  types : PrimitiveTypes?; var uids : UidNodes?; attrs : Attributes?;
                                  flags : LlvmJitFlags; mode : LlvmJitMode) {

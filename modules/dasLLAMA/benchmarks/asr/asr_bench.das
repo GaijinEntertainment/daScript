@@ -56,22 +56,12 @@ struct BenchArgs {
     help : bool
 }
 
-//! Where this run's kernel winners come from: the manifest DAS_TUNE_MANIFEST names, the
-//! class profile the box applied, or the program's own sidecar; "none" without the framework.
-def private tune_source() : string {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return tune_manifest_path()
-    } else {
-        return "none"
-    }
-}
-
 //! One clip's timed reps, a BENCH row each, or a REFUSED row where a rep transcribed nothing; answers the last rep's
 //! text and whether every rep transcribed.
 def private bench_clip(m : AsrModel; samples : array<float>; reps : int;
                        lang, model_name, wav_name : string) : tuple<ok : bool; text : string> {
     let audio_s = double(length(samples)) / double(AUDIO_SAMPLE_RATE)
-    let tune = tune_source()
+    let tune = tune_manifest_path()
     var ok = true
     var text = ""
     for (rep in range(reps)) {

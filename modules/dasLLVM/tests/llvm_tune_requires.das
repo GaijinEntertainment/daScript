@@ -1,7 +1,7 @@
 options gen2
 
 require dastest/testing_boost
-require llvm/daslib/llvm_tune
+require daslib/tune
 
 // The per-ISA fallback rail: `requires=` feature expressions and the `;`-chain that lets ONE
 // annotation ship a different default per target. Nothing here asserts WHICH features this box

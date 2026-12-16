@@ -1,6 +1,6 @@
 options gen2
 
-require llvm/daslib/llvm_tune
+require daslib/tune
 require _llvm_tune_scope_verlib
 
 // Instant fake tuner for the version_key= scope (no [test] on purpose): stamps the pin under

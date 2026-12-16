@@ -12,7 +12,6 @@ options _dasllama_internal = true
 //
 // ta = 1500 encoder positions (30 s window), hs = 64 on every whisper size.
 
-require dasllama/dasllama_common // nolint:STYLE029,STYLE030,LINT019 — jit_enabled() via the ?-conditional llvm_tune re-export; a direct require would hard-require dasLLVM
 require daslib/clargs
 require math
 

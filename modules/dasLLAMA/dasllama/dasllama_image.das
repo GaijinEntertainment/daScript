@@ -83,7 +83,7 @@ def image_config_for(tag : string; quant : string = "q8") : DlimConfiguration {
 def image_identity_of(c : DlimConfiguration; tag : string = ""; version : int = IMAGE_VERSION) : string =>
     dlim_identity(c, version, tag, PACK_VERSION)
 
-//! the CPU lane's spelling: the box's tune class where the tune framework is built, the architecture alone otherwise -
+//! the CPU lane's spelling: the box's tune class where dasLLVM is built, the architecture alone otherwise -
 //! never the active backend, which is a pin the identity supersedes
 def private image_cpu_class() : string {
     static_if (typeinfo builtin_module_exists(llvm)) {

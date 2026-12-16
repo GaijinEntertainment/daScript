@@ -12,7 +12,7 @@ options stack = 524288   // every dasLLAMA program root takes this budget (optio
 //   bin/daslang -jit utils/dasllama-server/cli.das -- talk --asr <asr.gguf> --model <llm.gguf> --tts <tts.gguf> --in q.wav --out a.wav
 
 require dasllama/dasllama       // the public facade — everything this tool touches
-require daslib/tune             // [tune_policy] + log_tune_status - the shells; the framework rides in when the build has dasLLVM
+require daslib/tune             // [tune_policy] + log_tune_status
 require jobque                  // set_jobque_threads_cap
 require daslib/jobque_boost
 require daslib/clargs           // get_user_args

@@ -15,8 +15,7 @@ require dasllama/dasllama_tune  // [from_template]: the slot walks stamped per s
 require dasllama/dasllama_repack  // the grp<mr> repack family + kq panel unpack (pure transforms; the _gen/_bake twins below feed them numbers)
 require daslib/f16_cvt  // the kq reference bodies widen the f16 (s, o) scale pairs
 require daslib/enum_trait  // for (kf in type<KqFmt>) - the family census walk
-require daslib/tune public  // [tune]/[tune_perm]/[tune_companion], inert without dasLLVM; PUBLIC so the auto-policy infer pass reaches app roots that require this module
-require [tune_framework] public  // PUBLIC so tune_status reaches app roots that require this module; the one framework call below sits under static_if
+require daslib/tune public  // [tune]/[tune_perm]/[tune_companion]; PUBLIC so the auto-policy infer pass reaches app roots that require this module
 require dasllama/dasllama_tune_scope  // nolint:STYLE029,LINT019 — an ORDER dependency, not a symbol use: the dasllama [tune_scope] must be on the AST before this module's [tune] kernels pick their perms
 require dasllama/dasllama_gemm_schema
 require dasllama/dasllama_gemm_rows_x16  // nolint:STYLE030 — its `def template` bodies are named by this module's [tune] rows (`src=`), not by a symbol
@@ -4764,111 +4763,53 @@ def rm_family_fmts() : array<KqFmt> {
 
 def kq_registries(_f : KqTag_q8) : KqRegistries => <- KqRegistries()
 
-def kq_registries(_f : KqTag_q51) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(rm_gemv <- q51q8_rm_gemv_gen_variants(), rm_tile4 <- q51q8_rm_tile4_gen_variants(), rm_witness <- q51q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
-}
+def kq_registries(_f : KqTag_q51) : KqRegistries =>
+    <- KqRegistries(rm_gemv <- q51q8_rm_gemv_gen_variants(), rm_tile4 <- q51q8_rm_tile4_gen_variants(), rm_witness <- q51q8_rm_witness_gen_variants())
 
-def kq_registries(_f : KqTag_iq4nl32) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(rm_gemv <- iq4nl32q8_rm_gemv_gen_variants(), rm_tile4 <- iq4nl32q8_rm_tile4_gen_variants(), rm_witness <- iq4nl32q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
-}
+def kq_registries(_f : KqTag_iq4nl32) : KqRegistries =>
+    <- KqRegistries(rm_gemv <- iq4nl32q8_rm_gemv_gen_variants(), rm_tile4 <- iq4nl32q8_rm_tile4_gen_variants(), rm_witness <- iq4nl32q8_rm_witness_gen_variants())
 
-def kq_registries(_f : KqTag_q4032) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(rm_gemv <- q4032q8_rm_gemv_gen_variants(), rm_tile4 <- q4032q8_rm_tile4_gen_variants(), rm_witness <- q4032q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
-}
+def kq_registries(_f : KqTag_q4032) : KqRegistries =>
+    <- KqRegistries(rm_gemv <- q4032q8_rm_gemv_gen_variants(), rm_tile4 <- q4032q8_rm_tile4_gen_variants(), rm_witness <- q4032q8_rm_witness_gen_variants())
 
 //! the affine members' registries: the row-major family alone - their dense planes serve on the portable per-32 kernels,
 //! and no kq-lattice or panel stamp exists for them
-def kq_registries(_f : KqTag_mlx4) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(rm_gemv <- mlx4q8_rm_gemv_gen_variants(), rm_tile4 <- mlx4q8_rm_tile4_gen_variants(), rm_witness <- mlx4q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
-}
+def kq_registries(_f : KqTag_mlx4) : KqRegistries =>
+    <- KqRegistries(rm_gemv <- mlx4q8_rm_gemv_gen_variants(), rm_tile4 <- mlx4q8_rm_tile4_gen_variants(), rm_witness <- mlx4q8_rm_witness_gen_variants())
 
-def kq_registries(_f : KqTag_mlx8) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(rm_gemv <- mlx8q8_rm_gemv_gen_variants(), rm_tile4 <- mlx8q8_rm_tile4_gen_variants(), rm_witness <- mlx8q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
-}
+def kq_registries(_f : KqTag_mlx8) : KqRegistries =>
+    <- KqRegistries(rm_gemv <- mlx8q8_rm_gemv_gen_variants(), rm_tile4 <- mlx8q8_rm_tile4_gen_variants(), rm_witness <- mlx8q8_rm_witness_gen_variants())
 
-def kq_registries(_f : KqTag_mlx4b) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(rm_gemv <- mlx4bq8_rm_gemv_gen_variants(), rm_tile4 <- mlx4bq8_rm_tile4_gen_variants(), rm_witness <- mlx4bq8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
-}
+def kq_registries(_f : KqTag_mlx4b) : KqRegistries =>
+    <- KqRegistries(rm_gemv <- mlx4bq8_rm_gemv_gen_variants(), rm_tile4 <- mlx4bq8_rm_tile4_gen_variants(), rm_witness <- mlx4bq8_rm_witness_gen_variants())
 
-def kq_registries(_f : KqTag_mlx8b) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(rm_gemv <- mlx8bq8_rm_gemv_gen_variants(), rm_tile4 <- mlx8bq8_rm_tile4_gen_variants(), rm_witness <- mlx8bq8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
-}
+def kq_registries(_f : KqTag_mlx8b) : KqRegistries =>
+    <- KqRegistries(rm_gemv <- mlx8bq8_rm_gemv_gen_variants(), rm_tile4 <- mlx8bq8_rm_tile4_gen_variants(), rm_witness <- mlx8bq8_rm_witness_gen_variants())
 
-def kq_registries(_f : KqTag_mlx6b) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(rm_gemv <- mlx6bq8_rm_gemv_gen_variants(), rm_tile4 <- mlx6bq8_rm_tile4_gen_variants(), rm_witness <- mlx6bq8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
-}
+def kq_registries(_f : KqTag_mlx6b) : KqRegistries =>
+    <- KqRegistries(rm_gemv <- mlx6bq8_rm_gemv_gen_variants(), rm_tile4 <- mlx6bq8_rm_tile4_gen_variants(), rm_witness <- mlx6bq8_rm_witness_gen_variants())
 
 //! q20's registries: the row-major family alone, as the affine members' - its planes serve on the portable per-32 kernels
-def kq_registries(_f : KqTag_q20) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(rm_gemv <- q20q8_rm_gemv_gen_variants(), rm_tile4 <- q20q8_rm_tile4_gen_variants(), rm_witness <- q20q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
-}
+def kq_registries(_f : KqTag_q20) : KqRegistries =>
+    <- KqRegistries(rm_gemv <- q20q8_rm_gemv_gen_variants(), rm_tile4 <- q20q8_rm_tile4_gen_variants(), rm_witness <- q20q8_rm_witness_gen_variants())
 
 //! q10's registries: the row-major family alone, as q20's
-def kq_registries(_f : KqTag_q10) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(rm_gemv <- q10q8_rm_gemv_gen_variants(), rm_tile4 <- q10q8_rm_tile4_gen_variants(), rm_witness <- q10q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
-}
+def kq_registries(_f : KqTag_q10) : KqRegistries =>
+    <- KqRegistries(rm_gemv <- q10q8_rm_gemv_gen_variants(), rm_tile4 <- q10q8_rm_tile4_gen_variants(), rm_witness <- q10q8_rm_witness_gen_variants())
 
 //! the 1-bit members' registries: the grp tile family over a decoded panel and the row-major family over the device planes
 def kq_registries(_f : KqTag_iq1s) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- iq1sq8_tile_gen_variants(), tile4 <- iq1sq8_tile4_gen_variants(), gemv <- iq1sq8_gemv_gen_variants(),
-            layout <- iq1sq8_layout_gen_variants(), tileform <- iq1sq8_tileform_gen_variants(), amx_cfg <- iq1sq8_amx_cfg_gen_variants(),
-            witness <- iq1sq8_witness_gen_variants(), panel <- iq1sq8_panel_gen_variants(),
-            rm_gemv <- iq1sq8_rm_gemv_gen_variants(), rm_tile4 <- iq1sq8_rm_tile4_gen_variants(), rm_witness <- iq1sq8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- iq1sq8_tile_gen_variants(), tile4 <- iq1sq8_tile4_gen_variants(), gemv <- iq1sq8_gemv_gen_variants(),
+        layout <- iq1sq8_layout_gen_variants(), tileform <- iq1sq8_tileform_gen_variants(), amx_cfg <- iq1sq8_amx_cfg_gen_variants(),
+        witness <- iq1sq8_witness_gen_variants(), panel <- iq1sq8_panel_gen_variants(),
+        rm_gemv <- iq1sq8_rm_gemv_gen_variants(), rm_tile4 <- iq1sq8_rm_tile4_gen_variants(), rm_witness <- iq1sq8_rm_witness_gen_variants())
 }
 
 def kq_registries(_f : KqTag_iq1m) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- iq1mq8_tile_gen_variants(), tile4 <- iq1mq8_tile4_gen_variants(), gemv <- iq1mq8_gemv_gen_variants(),
-            layout <- iq1mq8_layout_gen_variants(), tileform <- iq1mq8_tileform_gen_variants(), amx_cfg <- iq1mq8_amx_cfg_gen_variants(),
-            witness <- iq1mq8_witness_gen_variants(), panel <- iq1mq8_panel_gen_variants(),
-            rm_gemv <- iq1mq8_rm_gemv_gen_variants(), rm_tile4 <- iq1mq8_rm_tile4_gen_variants(), rm_witness <- iq1mq8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- iq1mq8_tile_gen_variants(), tile4 <- iq1mq8_tile4_gen_variants(), gemv <- iq1mq8_gemv_gen_variants(),
+        layout <- iq1mq8_layout_gen_variants(), tileform <- iq1mq8_tileform_gen_variants(), amx_cfg <- iq1mq8_amx_cfg_gen_variants(),
+        witness <- iq1mq8_witness_gen_variants(), panel <- iq1mq8_panel_gen_variants(),
+        rm_gemv <- iq1mq8_rm_gemv_gen_variants(), rm_tile4 <- iq1mq8_rm_tile4_gen_variants(), rm_witness <- iq1mq8_rm_witness_gen_variants())
 }
 
 def private kq_tileform(_f : KqTag_mlx4 | KqTag_mlx8 | KqTag_mlx4b | KqTag_mlx8b | KqTag_mlx6b | KqTag_q20 | KqTag_q10) : int => 0
@@ -4902,207 +4843,129 @@ def private kq_panel_gen(_kqg : uint8 const?; _ksg : uint8 const?; _mr, _nsb, _n
     panic("an affine or low-bit member has no bf16 panel")
 }
 
-def kq_registries(_f : KqTag_q5032) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(rm_gemv <- q5032q8_rm_gemv_gen_variants(), rm_tile4 <- q5032q8_rm_tile4_gen_variants(), rm_witness <- q5032q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
-}
+def kq_registries(_f : KqTag_q5032) : KqRegistries =>
+    <- KqRegistries(rm_gemv <- q5032q8_rm_gemv_gen_variants(), rm_tile4 <- q5032q8_rm_tile4_gen_variants(), rm_witness <- q5032q8_rm_witness_gen_variants())
 
-def kq_registries(_f : KqTag_mx4) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(rm_gemv <- mx4q8_rm_gemv_gen_variants(), rm_tile4 <- mx4q8_rm_tile4_gen_variants(), rm_witness <- mx4q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
-}
+def kq_registries(_f : KqTag_mx4) : KqRegistries =>
+    <- KqRegistries(rm_gemv <- mx4q8_rm_gemv_gen_variants(), rm_tile4 <- mx4q8_rm_tile4_gen_variants(), rm_witness <- mx4q8_rm_witness_gen_variants())
 
 def kq_registries(_f : KqTag_k4) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- k4q8_tile_gen_variants(), tile4 <- k4q8_tile4_gen_variants(), gemv <- k4q8_gemv_gen_variants(),
-            layout <- k4q8_layout_gen_variants(), tileform <- k4q8_tileform_gen_variants(), amx_cfg <- k4q8_amx_cfg_gen_variants(),
-            witness <- k4q8_witness_gen_variants(), panel <- k4q8_panel_gen_variants(),
-            rm_gemv <- k4q8_rm_gemv_gen_variants(), rm_tile4 <- k4q8_rm_tile4_gen_variants(), rm_witness <- k4q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- k4q8_tile_gen_variants(), tile4 <- k4q8_tile4_gen_variants(), gemv <- k4q8_gemv_gen_variants(),
+        layout <- k4q8_layout_gen_variants(), tileform <- k4q8_tileform_gen_variants(), amx_cfg <- k4q8_amx_cfg_gen_variants(),
+        witness <- k4q8_witness_gen_variants(), panel <- k4q8_panel_gen_variants(),
+        rm_gemv <- k4q8_rm_gemv_gen_variants(), rm_tile4 <- k4q8_rm_tile4_gen_variants(), rm_witness <- k4q8_rm_witness_gen_variants())
 }
 
 def kq_registries(_f : KqTag_k5) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- k5q8_tile_gen_variants(), tile4 <- k5q8_tile4_gen_variants(), gemv <- k5q8_gemv_gen_variants(),
-            layout <- k5q8_layout_gen_variants(), tileform <- k5q8_tileform_gen_variants(), amx_cfg <- k5q8_amx_cfg_gen_variants(),
-            witness <- k5q8_witness_gen_variants(), panel <- k5q8_panel_gen_variants(),
-            rm_gemv <- k5q8_rm_gemv_gen_variants(), rm_tile4 <- k5q8_rm_tile4_gen_variants(), rm_witness <- k5q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- k5q8_tile_gen_variants(), tile4 <- k5q8_tile4_gen_variants(), gemv <- k5q8_gemv_gen_variants(),
+        layout <- k5q8_layout_gen_variants(), tileform <- k5q8_tileform_gen_variants(), amx_cfg <- k5q8_amx_cfg_gen_variants(),
+        witness <- k5q8_witness_gen_variants(), panel <- k5q8_panel_gen_variants(),
+        rm_gemv <- k5q8_rm_gemv_gen_variants(), rm_tile4 <- k5q8_rm_tile4_gen_variants(), rm_witness <- k5q8_rm_witness_gen_variants())
 }
 
 def kq_registries(_f : KqTag_k6) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- k6q8_tile_gen_variants(), tile4 <- k6q8_tile4_gen_variants(), gemv <- k6q8_gemv_gen_variants(),
-            layout <- k6q8_layout_gen_variants(), tileform <- k6q8_tileform_gen_variants(), amx_cfg <- k6q8_amx_cfg_gen_variants(),
-            witness <- k6q8_witness_gen_variants(), panel <- k6q8_panel_gen_variants(),
-            rm_gemv <- k6q8_rm_gemv_gen_variants(), rm_tile4 <- k6q8_rm_tile4_gen_variants(), rm_witness <- k6q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- k6q8_tile_gen_variants(), tile4 <- k6q8_tile4_gen_variants(), gemv <- k6q8_gemv_gen_variants(),
+        layout <- k6q8_layout_gen_variants(), tileform <- k6q8_tileform_gen_variants(), amx_cfg <- k6q8_amx_cfg_gen_variants(),
+        witness <- k6q8_witness_gen_variants(), panel <- k6q8_panel_gen_variants(),
+        rm_gemv <- k6q8_rm_gemv_gen_variants(), rm_tile4 <- k6q8_rm_tile4_gen_variants(), rm_witness <- k6q8_rm_witness_gen_variants())
 }
 
 def kq_registries(_f : KqTag_q40) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- q40q8_tile_gen_variants(), tile4 <- q40q8_tile4_gen_variants(), gemv <- q40q8_gemv_gen_variants(),
-            layout <- q40q8_layout_gen_variants(), tileform <- q40q8_tileform_gen_variants(), amx_cfg <- q40q8_amx_cfg_gen_variants(),
-            witness <- q40q8_witness_gen_variants(), panel <- q40q8_panel_gen_variants(),
-            rm_gemv <- q40q8_rm_gemv_gen_variants(), rm_tile4 <- q40q8_rm_tile4_gen_variants(), rm_witness <- q40q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- q40q8_tile_gen_variants(), tile4 <- q40q8_tile4_gen_variants(), gemv <- q40q8_gemv_gen_variants(),
+        layout <- q40q8_layout_gen_variants(), tileform <- q40q8_tileform_gen_variants(), amx_cfg <- q40q8_amx_cfg_gen_variants(),
+        witness <- q40q8_witness_gen_variants(), panel <- q40q8_panel_gen_variants(),
+        rm_gemv <- q40q8_rm_gemv_gen_variants(), rm_tile4 <- q40q8_rm_tile4_gen_variants(), rm_witness <- q40q8_rm_witness_gen_variants())
 }
 
 def kq_registries(_f : KqTag_iq4xs) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- iq4xsq8_tile_gen_variants(), tile4 <- iq4xsq8_tile4_gen_variants(), gemv <- iq4xsq8_gemv_gen_variants(),
-            layout <- iq4xsq8_layout_gen_variants(), tileform <- iq4xsq8_tileform_gen_variants(), amx_cfg <- iq4xsq8_amx_cfg_gen_variants(),
-            witness <- iq4xsq8_witness_gen_variants(), panel <- iq4xsq8_panel_gen_variants(),
-            rm_gemv <- iq4xsq8_rm_gemv_gen_variants(), rm_tile4 <- iq4xsq8_rm_tile4_gen_variants(), rm_witness <- iq4xsq8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- iq4xsq8_tile_gen_variants(), tile4 <- iq4xsq8_tile4_gen_variants(), gemv <- iq4xsq8_gemv_gen_variants(),
+        layout <- iq4xsq8_layout_gen_variants(), tileform <- iq4xsq8_tileform_gen_variants(), amx_cfg <- iq4xsq8_amx_cfg_gen_variants(),
+        witness <- iq4xsq8_witness_gen_variants(), panel <- iq4xsq8_panel_gen_variants(),
+        rm_gemv <- iq4xsq8_rm_gemv_gen_variants(), rm_tile4 <- iq4xsq8_rm_tile4_gen_variants(), rm_witness <- iq4xsq8_rm_witness_gen_variants())
 }
 
 def kq_registries(_f : KqTag_iq3s4) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- iq3s4q8_tile_gen_variants(), tile4 <- iq3s4q8_tile4_gen_variants(), gemv <- iq3s4q8_gemv_gen_variants(),
-            layout <- iq3s4q8_layout_gen_variants(), tileform <- iq3s4q8_tileform_gen_variants(), amx_cfg <- iq3s4q8_amx_cfg_gen_variants(),
-            witness <- iq3s4q8_witness_gen_variants(), panel <- iq3s4q8_panel_gen_variants(),
-            rm_gemv <- iq3s4q8_rm_gemv_gen_variants(), rm_tile4 <- iq3s4q8_rm_tile4_gen_variants(), rm_witness <- iq3s4q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- iq3s4q8_tile_gen_variants(), tile4 <- iq3s4q8_tile4_gen_variants(), gemv <- iq3s4q8_gemv_gen_variants(),
+        layout <- iq3s4q8_layout_gen_variants(), tileform <- iq3s4q8_tileform_gen_variants(), amx_cfg <- iq3s4q8_amx_cfg_gen_variants(),
+        witness <- iq3s4q8_witness_gen_variants(), panel <- iq3s4q8_panel_gen_variants(),
+        rm_gemv <- iq3s4q8_rm_gemv_gen_variants(), rm_tile4 <- iq3s4q8_rm_tile4_gen_variants(), rm_witness <- iq3s4q8_rm_witness_gen_variants())
 }
 
 def kq_registries(_f : KqTag_nv4) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- nv4q8_tile_gen_variants(), tile4 <- nv4q8_tile4_gen_variants(), gemv <- nv4q8_gemv_gen_variants(),
-            layout <- nv4q8_layout_gen_variants(), tileform <- nv4q8_tileform_gen_variants(), amx_cfg <- nv4q8_amx_cfg_gen_variants(),
-            witness <- nv4q8_witness_gen_variants(), panel <- nv4q8_panel_gen_variants(),
-            rm_gemv <- nv4q8_rm_gemv_gen_variants(), rm_tile4 <- nv4q8_rm_tile4_gen_variants(), rm_witness <- nv4q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- nv4q8_tile_gen_variants(), tile4 <- nv4q8_tile4_gen_variants(), gemv <- nv4q8_gemv_gen_variants(),
+        layout <- nv4q8_layout_gen_variants(), tileform <- nv4q8_tileform_gen_variants(), amx_cfg <- nv4q8_amx_cfg_gen_variants(),
+        witness <- nv4q8_witness_gen_variants(), panel <- nv4q8_panel_gen_variants(),
+        rm_gemv <- nv4q8_rm_gemv_gen_variants(), rm_tile4 <- nv4q8_rm_tile4_gen_variants(), rm_witness <- nv4q8_rm_witness_gen_variants())
 }
 
 def kq_registries(_f : KqTag_k3) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- k3q8_tile_gen_variants(), tile4 <- k3q8_tile4_gen_variants(), gemv <- k3q8_gemv_gen_variants(),
-            layout <- k3q8_layout_gen_variants(), tileform <- k3q8_tileform_gen_variants(), amx_cfg <- k3q8_amx_cfg_gen_variants(),
-            witness <- k3q8_witness_gen_variants(), panel <- k3q8_panel_gen_variants(),
-            rm_gemv <- k3q8_rm_gemv_gen_variants(), rm_tile4 <- k3q8_rm_tile4_gen_variants(), rm_witness <- k3q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- k3q8_tile_gen_variants(), tile4 <- k3q8_tile4_gen_variants(), gemv <- k3q8_gemv_gen_variants(),
+        layout <- k3q8_layout_gen_variants(), tileform <- k3q8_tileform_gen_variants(), amx_cfg <- k3q8_amx_cfg_gen_variants(),
+        witness <- k3q8_witness_gen_variants(), panel <- k3q8_panel_gen_variants(),
+        rm_gemv <- k3q8_rm_gemv_gen_variants(), rm_tile4 <- k3q8_rm_tile4_gen_variants(), rm_witness <- k3q8_rm_witness_gen_variants())
 }
 
 def kq_registries(_f : KqTag_iq3s) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- iq3sq8_tile_gen_variants(), tile4 <- iq3sq8_tile4_gen_variants(), gemv <- iq3sq8_gemv_gen_variants(),
-            layout <- iq3sq8_layout_gen_variants(), tileform <- iq3sq8_tileform_gen_variants(), amx_cfg <- iq3sq8_amx_cfg_gen_variants(),
-            witness <- iq3sq8_witness_gen_variants(), panel <- iq3sq8_panel_gen_variants(),
-            rm_gemv <- iq3sq8_rm_gemv_gen_variants(), rm_tile4 <- iq3sq8_rm_tile4_gen_variants(), rm_witness <- iq3sq8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- iq3sq8_tile_gen_variants(), tile4 <- iq3sq8_tile4_gen_variants(), gemv <- iq3sq8_gemv_gen_variants(),
+        layout <- iq3sq8_layout_gen_variants(), tileform <- iq3sq8_tileform_gen_variants(), amx_cfg <- iq3sq8_amx_cfg_gen_variants(),
+        witness <- iq3sq8_witness_gen_variants(), panel <- iq3sq8_panel_gen_variants(),
+        rm_gemv <- iq3sq8_rm_gemv_gen_variants(), rm_tile4 <- iq3sq8_rm_tile4_gen_variants(), rm_witness <- iq3sq8_rm_witness_gen_variants())
 }
 
 def kq_registries(_f : KqTag_iq3xxs) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- iq3xxsq8_tile_gen_variants(), tile4 <- iq3xxsq8_tile4_gen_variants(), gemv <- iq3xxsq8_gemv_gen_variants(),
-            layout <- iq3xxsq8_layout_gen_variants(), tileform <- iq3xxsq8_tileform_gen_variants(), amx_cfg <- iq3xxsq8_amx_cfg_gen_variants(),
-            witness <- iq3xxsq8_witness_gen_variants(), panel <- iq3xxsq8_panel_gen_variants(),
-            rm_gemv <- iq3xxsq8_rm_gemv_gen_variants(), rm_tile4 <- iq3xxsq8_rm_tile4_gen_variants(), rm_witness <- iq3xxsq8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- iq3xxsq8_tile_gen_variants(), tile4 <- iq3xxsq8_tile4_gen_variants(), gemv <- iq3xxsq8_gemv_gen_variants(),
+        layout <- iq3xxsq8_layout_gen_variants(), tileform <- iq3xxsq8_tileform_gen_variants(), amx_cfg <- iq3xxsq8_amx_cfg_gen_variants(),
+        witness <- iq3xxsq8_witness_gen_variants(), panel <- iq3xxsq8_panel_gen_variants(),
+        rm_gemv <- iq3xxsq8_rm_gemv_gen_variants(), rm_tile4 <- iq3xxsq8_rm_tile4_gen_variants(), rm_witness <- iq3xxsq8_rm_witness_gen_variants())
 }
 
 def kq_registries(_f : KqTag_iq4nl) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- iq4nlq8_tile_gen_variants(), tile4 <- iq4nlq8_tile4_gen_variants(), gemv <- iq4nlq8_gemv_gen_variants(),
-            layout <- iq4nlq8_layout_gen_variants(), tileform <- iq4nlq8_tileform_gen_variants(), amx_cfg <- iq4nlq8_amx_cfg_gen_variants(),
-            witness <- iq4nlq8_witness_gen_variants(), panel <- iq4nlq8_panel_gen_variants(),
-            rm_gemv <- iq4nlq8_rm_gemv_gen_variants(), rm_tile4 <- iq4nlq8_rm_tile4_gen_variants(), rm_witness <- iq4nlq8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- iq4nlq8_tile_gen_variants(), tile4 <- iq4nlq8_tile4_gen_variants(), gemv <- iq4nlq8_gemv_gen_variants(),
+        layout <- iq4nlq8_layout_gen_variants(), tileform <- iq4nlq8_tileform_gen_variants(), amx_cfg <- iq4nlq8_amx_cfg_gen_variants(),
+        witness <- iq4nlq8_witness_gen_variants(), panel <- iq4nlq8_panel_gen_variants(),
+        rm_gemv <- iq4nlq8_rm_gemv_gen_variants(), rm_tile4 <- iq4nlq8_rm_tile4_gen_variants(), rm_witness <- iq4nlq8_rm_witness_gen_variants())
 }
 
 def kq_registries(_f : KqTag_k2) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- k2q8_tile_gen_variants(), tile4 <- k2q8_tile4_gen_variants(), gemv <- k2q8_gemv_gen_variants(),
-            layout <- k2q8_layout_gen_variants(), tileform <- k2q8_tileform_gen_variants(), amx_cfg <- k2q8_amx_cfg_gen_variants(),
-            witness <- k2q8_witness_gen_variants(), panel <- k2q8_panel_gen_variants(),
-            rm_gemv <- k2q8_rm_gemv_gen_variants(), rm_tile4 <- k2q8_rm_tile4_gen_variants(), rm_witness <- k2q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- k2q8_tile_gen_variants(), tile4 <- k2q8_tile4_gen_variants(), gemv <- k2q8_gemv_gen_variants(),
+        layout <- k2q8_layout_gen_variants(), tileform <- k2q8_tileform_gen_variants(), amx_cfg <- k2q8_amx_cfg_gen_variants(),
+        witness <- k2q8_witness_gen_variants(), panel <- k2q8_panel_gen_variants(),
+        rm_gemv <- k2q8_rm_gemv_gen_variants(), rm_tile4 <- k2q8_rm_tile4_gen_variants(), rm_witness <- k2q8_rm_witness_gen_variants())
 }
 
 def kq_registries(_f : KqTag_tq2) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- tq2q8_tile_gen_variants(), tile4 <- tq2q8_tile4_gen_variants(), gemv <- tq2q8_gemv_gen_variants(),
-            layout <- tq2q8_layout_gen_variants(), tileform <- tq2q8_tileform_gen_variants(), amx_cfg <- tq2q8_amx_cfg_gen_variants(),
-            witness <- tq2q8_witness_gen_variants(), panel <- tq2q8_panel_gen_variants(),
-            rm_gemv <- tq2q8_rm_gemv_gen_variants(), rm_tile4 <- tq2q8_rm_tile4_gen_variants(), rm_witness <- tq2q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- tq2q8_tile_gen_variants(), tile4 <- tq2q8_tile4_gen_variants(), gemv <- tq2q8_gemv_gen_variants(),
+        layout <- tq2q8_layout_gen_variants(), tileform <- tq2q8_tileform_gen_variants(), amx_cfg <- tq2q8_amx_cfg_gen_variants(),
+        witness <- tq2q8_witness_gen_variants(), panel <- tq2q8_panel_gen_variants(),
+        rm_gemv <- tq2q8_rm_gemv_gen_variants(), rm_tile4 <- tq2q8_rm_tile4_gen_variants(), rm_witness <- tq2q8_rm_witness_gen_variants())
 }
 
 def kq_registries(_f : KqTag_tq1) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- tq1q8_tile_gen_variants(), tile4 <- tq1q8_tile4_gen_variants(), gemv <- tq1q8_gemv_gen_variants(),
-            layout <- tq1q8_layout_gen_variants(), tileform <- tq1q8_tileform_gen_variants(), amx_cfg <- tq1q8_amx_cfg_gen_variants(),
-            witness <- tq1q8_witness_gen_variants(), panel <- tq1q8_panel_gen_variants(),
-            rm_gemv <- tq1q8_rm_gemv_gen_variants(), rm_tile4 <- tq1q8_rm_tile4_gen_variants(), rm_witness <- tq1q8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- tq1q8_tile_gen_variants(), tile4 <- tq1q8_tile4_gen_variants(), gemv <- tq1q8_gemv_gen_variants(),
+        layout <- tq1q8_layout_gen_variants(), tileform <- tq1q8_tileform_gen_variants(), amx_cfg <- tq1q8_amx_cfg_gen_variants(),
+        witness <- tq1q8_witness_gen_variants(), panel <- tq1q8_panel_gen_variants(),
+        rm_gemv <- tq1q8_rm_gemv_gen_variants(), rm_tile4 <- tq1q8_rm_tile4_gen_variants(), rm_witness <- tq1q8_rm_witness_gen_variants())
 }
 
 def kq_registries(_f : KqTag_iq2s) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- iq2sq8_tile_gen_variants(), tile4 <- iq2sq8_tile4_gen_variants(), gemv <- iq2sq8_gemv_gen_variants(),
-            layout <- iq2sq8_layout_gen_variants(), tileform <- iq2sq8_tileform_gen_variants(), amx_cfg <- iq2sq8_amx_cfg_gen_variants(),
-            witness <- iq2sq8_witness_gen_variants(), panel <- iq2sq8_panel_gen_variants(),
-            rm_gemv <- iq2sq8_rm_gemv_gen_variants(), rm_tile4 <- iq2sq8_rm_tile4_gen_variants(), rm_witness <- iq2sq8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- iq2sq8_tile_gen_variants(), tile4 <- iq2sq8_tile4_gen_variants(), gemv <- iq2sq8_gemv_gen_variants(),
+        layout <- iq2sq8_layout_gen_variants(), tileform <- iq2sq8_tileform_gen_variants(), amx_cfg <- iq2sq8_amx_cfg_gen_variants(),
+        witness <- iq2sq8_witness_gen_variants(), panel <- iq2sq8_panel_gen_variants(),
+        rm_gemv <- iq2sq8_rm_gemv_gen_variants(), rm_tile4 <- iq2sq8_rm_tile4_gen_variants(), rm_witness <- iq2sq8_rm_witness_gen_variants())
 }
 
 def kq_registries(_f : KqTag_iq2xs) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- iq2xsq8_tile_gen_variants(), tile4 <- iq2xsq8_tile4_gen_variants(), gemv <- iq2xsq8_gemv_gen_variants(),
-            layout <- iq2xsq8_layout_gen_variants(), tileform <- iq2xsq8_tileform_gen_variants(), amx_cfg <- iq2xsq8_amx_cfg_gen_variants(),
-            witness <- iq2xsq8_witness_gen_variants(), panel <- iq2xsq8_panel_gen_variants(),
-            rm_gemv <- iq2xsq8_rm_gemv_gen_variants(), rm_tile4 <- iq2xsq8_rm_tile4_gen_variants(), rm_witness <- iq2xsq8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- iq2xsq8_tile_gen_variants(), tile4 <- iq2xsq8_tile4_gen_variants(), gemv <- iq2xsq8_gemv_gen_variants(),
+        layout <- iq2xsq8_layout_gen_variants(), tileform <- iq2xsq8_tileform_gen_variants(), amx_cfg <- iq2xsq8_amx_cfg_gen_variants(),
+        witness <- iq2xsq8_witness_gen_variants(), panel <- iq2xsq8_panel_gen_variants(),
+        rm_gemv <- iq2xsq8_rm_gemv_gen_variants(), rm_tile4 <- iq2xsq8_rm_tile4_gen_variants(), rm_witness <- iq2xsq8_rm_witness_gen_variants())
 }
 
 def kq_registries(_f : KqTag_iq2xxs) : KqRegistries {
-    static_if (typeinfo module_exists(llvm_tune)) {
-        return <- KqRegistries(tile <- iq2xxsq8_tile_gen_variants(), tile4 <- iq2xxsq8_tile4_gen_variants(), gemv <- iq2xxsq8_gemv_gen_variants(),
-            layout <- iq2xxsq8_layout_gen_variants(), tileform <- iq2xxsq8_tileform_gen_variants(), amx_cfg <- iq2xxsq8_amx_cfg_gen_variants(),
-            witness <- iq2xxsq8_witness_gen_variants(), panel <- iq2xxsq8_panel_gen_variants(),
-            rm_gemv <- iq2xxsq8_rm_gemv_gen_variants(), rm_tile4 <- iq2xxsq8_rm_tile4_gen_variants(), rm_witness <- iq2xxsq8_rm_witness_gen_variants())
-    } else {
-        return <- KqRegistries()
-    }
+    return <- KqRegistries(tile <- iq2xxsq8_tile_gen_variants(), tile4 <- iq2xxsq8_tile4_gen_variants(), gemv <- iq2xxsq8_gemv_gen_variants(),
+        layout <- iq2xxsq8_layout_gen_variants(), tileform <- iq2xxsq8_tileform_gen_variants(), amx_cfg <- iq2xxsq8_amx_cfg_gen_variants(),
+        witness <- iq2xxsq8_witness_gen_variants(), panel <- iq2xxsq8_panel_gen_variants(),
+        rm_gemv <- iq2xxsq8_rm_gemv_gen_variants(), rm_tile4 <- iq2xxsq8_rm_tile4_gen_variants(), rm_witness <- iq2xxsq8_rm_witness_gen_variants())
 }
 
 //! the format's stamped panel companion over grp16 planes, for a caller holding the format as a run-time id
@@ -6044,12 +5907,8 @@ def dasllama_math_gen_register() {
     // untuned box still pays the minutes-long auto-tune before the gate ever runs. The log
     // line is unconditional-when-set — active overrides announce themselves
     if (g_env_bench.allow_untuned) {
-        static_if (typeinfo module_exists(llvm_tune)) {
-            to_log(LOG_WARNING, "dasLLAMA: DASLLAMA_ALLOW_UNTUNED=1 - tune mint suppressed; untuned kernels run fallback, numbers are not publishable\n")
-            tune_suppress_mint("DASLLAMA_ALLOW_UNTUNED=1")
-        } else {
-            to_log(LOG_WARNING, "dasLLAMA: DASLLAMA_ALLOW_UNTUNED=1 - no tune framework in this build; every kernel runs its reference body, numbers are not publishable\n")
-        }
+        to_log(LOG_WARNING, "dasLLAMA: DASLLAMA_ALLOW_UNTUNED=1 - tune mint suppressed; untuned kernels run fallback, numbers are not publishable\n")
+        tune_suppress_mint("DASLLAMA_ALLOW_UNTUNED=1")
     }
     // the cross-box override's q51 reach: x64-gen keeps disk-order q51 slots, so the generic
     // grp<mr> q51 repack registers here for bakes whose TARGET has grp q51 planes

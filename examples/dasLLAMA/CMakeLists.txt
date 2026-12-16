@@ -12,7 +12,7 @@
 ### subdirectory): the repo's HOST daslang generates the C++ (the `daslang` target is a .wasm
 ### there), em++ compiles it, and the engine's das files embed into MEMFS beside daslib -
 ### web/output64/dasllama_aot.{js,wasm}, driven by examples/dasLLAMA/wasm/run_node.js. No
-### LLVM module is embedded, so `require ?llvm` is false and no tune framework exists in it.
+### LLVM module is embedded, so `require ?llvm` is false and nothing in it is JIT-stamped.
 ### wasm32 is out: the host bakes 8-byte-pointer layouts into the generated C++.
 
 IF(DAS_LLAMA_INCLUDED AND NOT ${DAS_AOT_EXAMPLES_DISABLED} AND NOT (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4) AND NOT (EMSCRIPTEN AND NOT DAS_WASM_MEMORY64))

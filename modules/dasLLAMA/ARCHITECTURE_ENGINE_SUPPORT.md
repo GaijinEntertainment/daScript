@@ -76,7 +76,7 @@ anchor.
 - **`dasllama/dasllama_exchange.das`** - the sidecar-exchange client (a sanctioned public entry
   point, and the engine's only `dashv` requirer: `performance/REVIEW.das` walks `dasllama/` for a
   second one; a measurement harness under `harness/` talking HTTP to a reference engine's server
-  sits outside that walk by design): the boot-time lookup/apply (llvm_tune's scope resolver - a
+  sits outside that walk by design): the boot-time lookup/apply (daslib/tune's scope resolver - a
   verified per-box match downloads instead of a ~12-minute tune), the privacy-stripped submit
   rails, and the control-page surface dasllama-server serves at `/exchange`. The exchange is
   closed: both policies default to `off`, so no boot contacts it and no consent question is asked
@@ -88,7 +88,7 @@ anchor.
   records "accepted". The client is meaningless without a sidecar, so every requirer takes it
   through the guard `require ?llvm dasllama/dasllama_exchange` (`llvm` is the C++ witness module
   dasLLVM compiles in exactly when the build is configured with it) and wraps each use in
-  `static_if (typeinfo module_exists(dasllama_exchange))`: with no tune framework in the build the
+  `static_if (typeinfo module_exists(dasllama_exchange))`: in a build without dasLLVM the
   server's `/exchange` routes answer `not_found`, the boot resolver and submit check are never
   registered, and `lcpp_bench --submit` refuses before it measures.
 - **`benchmarks/asr/mem_census.sh`** - the peak-memory census (`/usr/bin/time -l` around one
@@ -121,8 +121,8 @@ hook stands down in the test child (`ARCHITECTURE_MEASUREMENT_FAT_START.md#box-r
 `OWN_ROOTS` licenses a program whose claim a verb cannot carry - the program's own compile, the
 process it runs in, a model a stocked test loads, or a server or runner started by its command line:
 `_child_root.das`, `_tuned_fallbacks_root.das`, `_exe_smoke_root.das`, `_box_runtime_root.das`,
-`_audio_lane_whisper_root.das`, `_mx4_mint_root.das`, `_fake_chat_root.das`, `run.das` and
-`dastest.das`. `ROOT_CMD_CALLERS` licenses a test file that names its child's root itself:
+`_audio_lane_whisper_root.das`, `_mx4_mint_root.das`, `_fake_chat_root.das`, `_rm_row_jam_ir_root.das`,
+`_ladder_unnamed_root.das`, `run.das` and `dastest.das`. `ROOT_CMD_CALLERS` licenses a test file that names its child's root itself:
 `test_f32_batch_tile_perms.das`, whose root is a copy it writes. The same gate's
 `check_child_binary_flags` reds a line starting the daslang binary (`BINARY_CALLS`) without the
 flags leaving out the modules `DASLLAMA_DISABLE_MODULES` names (`BINARY_FLAGS`): a child compiling

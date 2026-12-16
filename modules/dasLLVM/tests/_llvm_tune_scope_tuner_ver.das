@@ -1,6 +1,6 @@
 options gen2
 
-require llvm/daslib/llvm_tune
+require daslib/tune
 require _llvm_tune_scope_verlib
 
 // Instant fake tuner for the version-pinned scope (no [test] on purpose): records the winner

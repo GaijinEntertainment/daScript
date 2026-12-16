@@ -10,7 +10,7 @@ kernel's perm is picked in at its own compile, and what a pick the grid does not
 policy (the kill switch - the template's own loops, no hints stamped), a `perm=` pin on the
 annotation, this box's sidecar `"kernels"` entry, this box's class entry in the shipped defaults
 profile (`performance/defaults`), the annotation's `fallback` `;`-chain, then `DEFAULT_PERM`.
-`tune_kernel_pick` (llvm_tune) reads the sidecar and the profile in that order and hands back the
+`tune_kernel_pick` (daslib/tune) reads the sidecar and the profile in that order and hands back the
 FILE its answer came from, so a verbose compile names which of the two stamped each kernel. A box
 the shipped profile covers therefore compiles tuned kernels without racing anything, and a box it
 does not cover falls to the fallback chain - never to another box's winners. With no tune

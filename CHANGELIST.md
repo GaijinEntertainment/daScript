@@ -46,6 +46,13 @@
 
 - **`process_word(slot)` / `process_word_set(slot, value)`** - sixteen `int` words every context of a process shares, pooled forks included; a slot outside 0..15 panics.
 
+#### The Tune Framework Is daslib
+
+- **`daslib/tune` is the tune framework itself** - `llvm/daslib/llvm_tune` and `llvm/daslib/llvm_code` are gone into it, and a program that requires `daslib/tune` gets the same framework in every build, with or without dasLLVM. Without the LLVM JIT a template family stamps nothing and the reference body runs, as under `-jit` off before.
+- **`llvm/daslib/llvm_cpu_class`, `llvm_jit_cli` and `llvm_env` are `daslib/cpu_class`, `daslib/jit_cli` and `daslib/jit_env`** - a `require` of an old path is changed to the new one; the old paths are gone.
+- **The `tune_framework` and `llvm_code_generator` module groups are removed** - `require [tune_framework]` becomes `require daslib/tune`; `require [group]` itself stays.
+- **The tune log lines start `tune:`** - they started `llvm_tune:`.
+
 #### A Limit on the Native Stack of JIT Code
 
 - **`options jit_max_stack_size` turns a runaway recursion in JIT code into a panic** - a number of bytes of native stack, counted from where the host enters JIT code; a function that begins below it panics with `stack overflow, jit_max_stack_size <limit> exceeded in <function>`, which `recover` can catch. It covers calls by name, through function pointers, lambdas and class methods, in the LLVM JIT and the x86-64 JIT. `0`, the default, checks nothing. Host side: `CodeOfPolicies::jit_max_stack_size`.
