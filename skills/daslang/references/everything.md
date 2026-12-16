@@ -4549,7 +4549,6 @@ The AST module provides access to the abstract syntax tree representation of das
 - `get_handled_type_field_type` - Returns the runtime type information for a field within a handled (C++-bound) type annotation.
 - `get_handled_type_field_type_declaration` - Returns the type declaration for a field within a handled (C++-bound) type annotation, optionally as const.
 - `get_handled_type_index_type_declaration` - Returns the type declaration of the index operator for a handled type.
-- `get_quote_key` - The key of `quote` in the table of AST constants of a context: the mangled-name hash of `function` folded with the source location of `quote` and its number among the quotes of `function` at that location.
 - `get_struct_aot_prefix` - Returns the AOT prefix string for the specified structure.
 - `get_structure_alias` - Finds and returns a structure alias type by its alias name.
 - `get_underlying_value_type` - Returns the daslang type aliased by a ManagedValue handled type.
@@ -4596,14 +4595,15 @@ The AST module provides access to the abstract syntax tree representation of das
 - `aot_require` - Writes data to the require section of an AOT module.
 - `aot_type_ann_get_field_ptr` - Returns the access symbol string for a field, such as `->` for pointer types or `.` for value types.
 - `aot_visit_get_field` - Performs the visit step for field access during AOT code generation.
-- `function_has_ast_constants` - True when the body of `function` holds a `quote( )` or a `typeinfo ast_typedecl`: compiled ahead of time, such a function needs the link to fill the table of AST constants of its context.
+- `ast_constant` - A copy of the expression or type serialized in `blob`.
+- `ast_constant_data` - Serializes `expression` or `type` and calls `block` with the bytes.
 - `getInitSemanticHashWithDep` - Returns the initialization semantic hash including dependencies for the entire program.
-- `link_ast_constants` - Fills the table of AST constants of `context` for `function`, where native code finds by key what the interpreter holds as a node: the type of a `typeinfo ast_typedecl`.
 - `macro_aot_infix` - Returns true if the macro requires an AOT infix operator for the specified handled type.
 - `write_aot_body` - Writes the AOT (ahead-of-time compilation) body section for the given structure annotation, outputting generated C++ code to the string builder writer.
 - `write_aot_macro_prefix` - Writes the AOT macro prefix code for the specified TypeInfoMacro.
 - `write_aot_macro_suffix` - Writes the AOT macro suffix code for the specified TypeInfoMacro.
 - `write_aot_suffix` - Writes the AOT (ahead-of-time compilation) suffix section for the given structure annotation, outputting generated C++ code to the string builder writer.
+- `write_ast_constant` - Writes the C++ call that reads `expression`, serialized, back at run time.
 
 ### String builder writer
 

@@ -4012,7 +4012,6 @@ namespace das
             context.maxFastCallDepth = FOLDING_MAX_FAST_CALL_DEPTH;
         }
         context.maxFramedCallDepth = uint32_t(options.getIntOption("max_framed_call_depth", int32_t(policies.max_framed_call_depth)));
-        astTypeInfo.clear();    // this is to be filled via typeinfo(ast_typedecl and such)
         auto disableInit = options.getBoolOption("no_init", policies.no_init);
         context.thisProgram = this;
         context.breakOnException |= policies.debugger;
@@ -4160,7 +4159,6 @@ namespace das
         buildMNLookup(context, lookupFunctionTable, logs);
         buildGMNLookup(context, logs);
         buildADLookup(context, logs);
-        context.astConstants.reset();
         bool aot_hint = policies.aot && !folding && !thisModule->isModule;
         auto eachSimulateMacro = [&]( auto && ask ) {
             library.foreach_in_order([&](Module * pm) -> bool {
@@ -4522,68 +4520,6 @@ namespace das
         }
     }
 
-    struct AstConstantWalk : Visitor {
-        vector<ExprQuote *> quotes;
-        vector<ExprTypeInfo *> typeDecls;
-        virtual void preVisit ( ExprQuote * expr ) override {
-            Visitor::preVisit(expr);
-            quotes.push_back(expr);
-        }
-        virtual void preVisit ( ExprTypeInfo * expr ) override {
-            Visitor::preVisit(expr);
-            if ( expr->trait=="ast_typedecl" && expr->typeexpr ) typeDecls.push_back(expr);
-        }
-    };
-
-    template <typename TT>
-    static void forEachQuoteKey ( Function * fun, const vector<ExprQuote *> & quotes, TT && cb ) {
-        uint64_t mnh = fun->getMangledNameHash();
-        for ( size_t i=0, is=quotes.size(); i!=is; ++i ) {
-            const auto & at = quotes[i]->at;
-            uint64_t ordinal = 0;
-            for ( size_t j=0; j!=i; ++j ) {
-                const auto & bt = quotes[j]->at;
-                if ( bt.line==at.line && bt.column==at.column && bt.last_line==at.last_line && bt.last_column==at.last_column ) ordinal++;
-            }
-            uint64_t key = mnh;
-            for ( uint64_t v : { uint64_t(at.line), uint64_t(at.column), uint64_t(at.last_line), uint64_t(at.last_column), ordinal } ) {
-                key = (key ^ v) * 0x100000001b3ull;
-            }
-            cb(quotes[i], key);
-        }
-    }
-
-    uint64_t getQuoteKey ( Function * fun, const Expression * quote ) {
-        AstConstantWalk walk;
-        fun->visit(walk);
-        uint64_t res = 0;
-        forEachQuoteKey(fun, walk.quotes, [&]( ExprQuote * q, uint64_t key ) {
-            if ( q==quote ) res = key;
-        });
-        return res;
-    }
-
-    bool functionHasAstConstants ( Function * fun ) {
-        AstConstantWalk walk;
-        fun->visit(walk);
-        return !walk.quotes.empty() || !walk.typeDecls.empty();
-    }
-
-    void linkAstConstants ( Context & context, Function * fun ) {
-        AstConstantWalk walk;
-        fun->visit(walk);
-        if ( walk.quotes.empty() && walk.typeDecls.empty() ) return;
-        if ( !context.astConstants ) context.astConstants = make_shared<das_hash_map<uint64_t,void *>>();
-        auto & table = *context.astConstants;
-        forEachQuoteKey(fun, walk.quotes, [&]( ExprQuote * q, uint64_t key ) {
-            table[key] = q->arguments[0];
-        });
-        for ( auto ti : walk.typeDecls ) {
-            auto tName = ti->typeexpr->getMangledName();
-            table[hash_blockz64((uint8_t *)tName.c_str())] = ti->typeexpr;
-        }
-    }
-
     static void linkAotCode ( SimFunction & fn, SimNode * code ) {
         fn.code = code;
         if ( code->rtti_node_isJit() ) {
@@ -4604,7 +4540,6 @@ namespace das
             return false;
         }
         linkAotCode(gfun, it->second(context));
-        linkAstConstants(context, fn);
         return true;
     }
 
@@ -4635,7 +4570,6 @@ namespace das
                 } else if ( it != aotLib.end() ) {
                     linkAotCode(fn, (it->second)(context));
                     linkedPerModule[fnn[fni]->module] += 1;
-                    if ( policies.aot_macros ) linkAstConstants(context, fnn[fni]);
                     if ( logIt ) logs << fn.mangledName << " AOT=0x" << HEX << semHash << DEC << "\n";
                 } else {
                     if ( logIt ) logs << "NOT FOUND " << fn.mangledName << " AOT=0x" << HEX << semHash << DEC << "\n";

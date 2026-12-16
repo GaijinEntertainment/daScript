@@ -5,6 +5,7 @@ options rtti
 require dastest/testing_boost
 require daslib/rtti
 require daslib/ast
+require daslib/ast_boost
 
 def take_it(t : auto(TT)) {
     let tt = typeinfo typename(type<TT>)
@@ -63,7 +64,10 @@ def test_rtti : StructInfo const? {
 [sideeffects]
 def test_ast_typedecl => <- typeinfo ast_typedecl(type<int const>)
 
-[test(description = "typeinfo reports the expected type names, no-JIT flags and ast_typedecl descriptions")]
+[sideeffects]
+def test_quote => quote(a + 1)
+
+[test(description = "typeinfo reports the expected type names, no-JIT flags and ast_typedecl descriptions, and quote hands out its expression")]
 def test_type_info(t : T?) {
     t |> run("typeinfo") @(t : T?) {
         test_typeinfo()
@@ -83,6 +87,19 @@ def test_type_info(t : T?) {
             t |> equal(ccc.baseType, Type.tInt)
             t |> equal(ccc.flags.constant, true)
             t |> equal("int const", ccc |> describe)
+        }
+    }
+    t |> run("quote") @(t : T?) {
+        ast_gc_guard() {
+            t |> success(!jit_enabled() || is_jit_function(@@test_quote))
+            for (_ in range(2)) {
+                var expr = test_quote()
+                t |> success(expr is ExprOp2, "quote hands out the + node")
+                let op2 = expr as ExprOp2
+                t |> success(op2.left is ExprVar, "left side is the variable")
+                t |> success(op2.right is ExprConstInt, "right side is the constant")
+                t |> equal((op2.right as ExprConstInt).value, 1)
+            }
         }
     }
 }

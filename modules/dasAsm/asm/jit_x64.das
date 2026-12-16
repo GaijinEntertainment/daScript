@@ -1276,6 +1276,35 @@ class JitVisitor : JitFrame {
         return (prog.program._options |> find_arg("rtti")) ?as tBool ?? policy
     }
 
+    def ast_constant(expr : Expression const?; data : array<uint8>#; is_type : uint) {
+        var target : void?
+        get_module("ast_core") |> for_each_function("ast_constant") $(fn) {
+            target = get_builtin_function_address(fn)
+        }
+        var kept = TextBytes(target = late_label(*prog))
+        kept.bytes := data
+        spill_pool()
+        arg_label(0, kept.target)
+        prog.a |> mov(ca(1), uint64(long_length(data)))
+        arg_int(2, int(is_type))
+        arg_reg(3, CTX)
+        arg_label(4, place(expr.at))
+        call_runtime(target, "das_ast_constant")
+        result(expr, Reg.rax, 64)
+        prog.text_bytes |> emplace(kept)
+    }
+
+    def override visitExprQuote(expr : ExprQuote const?) : void {
+        return if (!empty(failed))
+        ast_constant_data(unsafe(reinterpret<Expression?>(expr.arguments[0]))) $(data) {
+            if (empty(data)) {
+                fail("quote( ) with a reader macro or an annotation", expr.at)
+            } else {
+                ast_constant(expr, data, 0u)
+            }
+        }
+    }
+
     def override visitExprTypeInfo(expr : ExprTypeInfo const?) : void {
         return if (!empty(failed))
         if (expr.trait == "ast_typedecl" && expr.typeexpr != null) {
@@ -1283,15 +1312,9 @@ class JitVisitor : JitFrame {
                 fail("typeinfo ast_typedecl in a program without rtti", expr.at)
                 return
             }
-            //! a fresh copy of the type's declaration, which the runtime finds by
-            //! the hash of its mangled name
-            spill_pool()
-            prog.a |> mov(ca(0),
-                          hash(get_mangled_name(unsafe(reinterpret<TypeDecl?>(expr.typeexpr)))))
-            arg_reg(1, CTX)
-            arg_label(2, place(expr.at))
-            call_runtime(get_jit_ast_typedecl(), "das_ast_typedecl")
-            result(expr, Reg.rax, 64)
+            ast_constant_data(unsafe(reinterpret<TypeDecl?>(expr.typeexpr))) $(data) {
+                ast_constant(expr, data, 1u)
+            }
             return
         }
         if ((expr.trait != "rtti_classinfo" && expr.trait != "rtti_typeinfo")
@@ -6357,7 +6380,6 @@ def jit_install(var prog : JitProgram; var ctx : Context) : NativeCode {
         let entry = unsafe(reinterpret<void?>(intptr(code.code) + uint64(at)))
         let simfun = get_function_by_mangled_name_hash(hash(get_mangled_name(fun)), ctx)
         unsafe(instrument_jit(entry, simfun, fun.at, ctx))
-        link_ast_constants(ctx, fun)
     }
     return code
 }

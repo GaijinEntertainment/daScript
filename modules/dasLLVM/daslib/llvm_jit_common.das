@@ -79,8 +79,6 @@ let public FN_JIT_ITERATOR_NEXT     = "jit_iterator_next"
 let public FN_JIT_DEBUG_ENTER       = "jit_debug_enter"
 let public FN_JIT_DEBUG_EXIT        = "jit_debug_exit"
 let public FN_JIT_DEBUG_LINE        = "jit_debug_line"
-let public FN_JIT_AST_TYPEDECL      = "das_ast_typedecl"
-let public FN_JIT_AST_QUOTE         = "das_ast_quote"
 let public FN_JIT_INIT_EXTERN       = "jit_init_extern_function"
 
 var public g_ctx : LLVMContextRef
@@ -1047,10 +1045,9 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
         get_jit_debug_exit(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
     jit_add_extern(FN_JIT_DEBUG_LINE, jit_fn_type($(message, ctx, at : void?) : void {}),
         get_jit_debug_line(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
-    jit_add_extern(FN_JIT_AST_TYPEDECL, jit_fn_type($(hash : int64; ctx, at : void?) : void? {}),
-        get_jit_ast_typedecl(), fixed_array(nounwind, willreturn), (nocapture, [1, 2]))
-    jit_add_extern(FN_JIT_AST_QUOTE, jit_fn_type($(key : int64; ctx, at : void?) : void? {}),
-        get_jit_ast_quote(), fixed_array(nounwind, willreturn), (nocapture, [1, 2]))
+    jit_add_extern(FN_JIT_AST_CONSTANT,
+        jit_fn_type($(blob : void?; size, is_type : uint; ctx, at : void?) : void? {}),
+        ast_constant_address(), fixed_array(nounwind, willreturn), (nocapture, [0, 3, 4]))
     jit_add_extern(FN_JIT_INIT_EXTERN, jit_fn_type($(moduleName, funcMangledName, dllGlobal : void?) : void {}),
         get_jit_init_extern_function(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
 }
@@ -1512,6 +1509,17 @@ def public build_string_constant(message : string implicit; msg_size : uint) {
     LLVMSetUnnamedAddress(str, LLVMUnnamedAddr.LLVMGlobalUnnamedAddr)
     LLVMSetAlignment(str, 1u)
     return str
+}
+
+def public build_bytes_constant(data : array<uint8>#; name : string) : LLVMOpaqueValue? {
+    let size = uint64(long_length(data))
+    var blob = LLVMAddGlobal(g_mod, LLVMArrayType2(g_prim_t.t_int8, size), name)
+    let text = unsafe(reinterpret<string>(addr(data[0])))
+    LLVMSetInitializer(blob, LLVMConstStringInContext2(g_ctx, text, size, 1))
+    LLVMSetGlobalConstant(blob, 1)
+    LLVMSetLinkage(blob, LLVMLinkage.LLVMPrivateLinkage)
+    LLVMSetAlignment(blob, 1u)
+    return blob
 }
 
 def public get_basetype_pointer(t : Type) : LLVMOpaqueType? =>

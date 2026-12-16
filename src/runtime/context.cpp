@@ -203,7 +203,6 @@ namespace das
         functionLookup = ctx.functionLookup;
         variableLookup = ctx.variableLookup;
         tabAdLookup = ctx.tabAdLookup;
-        astConstants = ctx.astConstants;
     }
 
     void Context::freeGlobalsAndShared() {
@@ -305,7 +304,6 @@ namespace das
         functionLookup = ctx.functionLookup;
         variableLookup = ctx.variableLookup;
         tabAdLookup = ctx.tabAdLookup;
-        astConstants = ctx.astConstants;
         // jit init script
         jitInitScript = ctx.jitInitScript;
         // threadlock_context

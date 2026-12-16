@@ -1091,8 +1091,6 @@ extern "C" {
     void *das_get_jit_debug_line() { return (void *)&jit_debug_line; }
     void *das_get_jit_initialize_fileinfo () { return (void*)&jit_initialize_fileinfo; }
     void *das_get_jit_free_fileinfo () { return (void*)&jit_free_fileinfo; }
-    void *das_get_jit_ast_typedecl () { return (void*)&das_ast_typedecl; }
-    void *das_get_jit_ast_quote () { return (void*)&das_ast_quote; }
 
 #if DAS_JIT_WIN64
     struct JitSehMemory {

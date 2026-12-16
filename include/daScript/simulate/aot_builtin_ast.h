@@ -7,9 +7,12 @@
 #include "daScript/simulate/debug_agent.h"
 
 namespace das {
-    extern "C" DAS_API void * das_ast_quote ( uint64_t key, Context * context, LineInfoArg * at );
-    extern "C" DAS_API void * das_ast_typedecl ( uint64_t hash, Context * context, LineInfoArg * at );
+    extern "C" DAS_CC_API void * das_ast_constant ( const uint8_t * blob, uint32_t size, uint32_t isType, Context * context, LineInfoArg * at );
+    DAS_CC_API void writeAstConstant ( TextWriter & ss, const vector<uint8_t> & blob, bool isType );
+    DAS_CC_API void ast_write_constant_expression ( StringBuilderWriter * ss, Expression * expr, Context * context, LineInfoArg * at );
     DAS_CC_API void ast_gc_collect_scope ( FunctionPtr fn, const TBlock<void> & block, Context * context, LineInfoArg * at );
+    DAS_CC_API void ast_constant_data_expression ( Expression * expr, const TBlock<void,TTemporary<TArray<uint8_t> const>> & block, Context * context, LineInfoArg * at );
+    DAS_CC_API void ast_constant_data_typedecl ( TypeDecl * type, const TBlock<void,TTemporary<TArray<uint8_t> const>> & block, Context * context, LineInfoArg * at );
     DAS_CC_API char * ast_describe_typedecl ( TypeDecl * t, bool d_extra, bool d_contracts, bool d_module, Context * context, LineInfoArg * at );
     DAS_CC_API char * ast_describe_typedecl_cpp ( TypeDecl * t, bool d_substitureRef, bool d_skipRef, bool d_skipConst, bool d_redundantConst, bool d_ChooseSmartPtr, Context * context, LineInfoArg * at );
     DAS_CC_API char * ast_describe_expression ( Expression * t, Context * context, LineInfoArg * at );
