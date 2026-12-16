@@ -2000,47 +2000,29 @@ namespace das
         return allocFromMod(Module::require(name ? name : ""));
     }
 
-// emscripten browser-loop for eval_main_loop: drives a daslang block once per
-// requestAnimationFrame instead of a blocking while loop. Enables standalone
-// cross-compiled graphics apps (glfw/opengl) to run in the browser.
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
-    // Heap-allocated and the block copied BY VALUE so both survive the
-    // emscripten_set_main_loop_arg(..., simulate_infinite_loop=true) stack
-    // unwind: that flag throws to unwind the C++ stack (so builtin_main_loop
-    // never returns), which would otherwise destroy a stack-local arg + the
-    // caller's TBlock. The daslang context stack the block captures is separate
-    // and persists across the unwind, so the copied Block stays valid.
     struct MainLoopArg {
         Context * context;
         LineInfoArg * at;
-        Block block;
+        GcRootLambda lambda;
     };
 
     void main_loop_arg ( void * arg ) {
         auto mla = (MainLoopArg *) arg;
-        vec4f args[1];
-        args[0] = v_zero();
-        if ( !cast<bool>::to(mla->context->invoke(mla->block, args, nullptr, mla->at)) ) {
+        if ( !das_invoke_lambda<bool>::invoke(mla->context, mla->at, mla->lambda) ) {
             emscripten_cancel_main_loop();
+            delete mla;
         }
     }
 #endif
 
-    void builtin_main_loop ( const TBlock<bool> & block, Context * context, LineInfoArg * at ) {
+    void builtin_main_loop ( TLambda<bool> lambda, Context * context, LineInfoArg * at ) {
 #ifndef __EMSCRIPTEN__
-        vec4f args[1];
-        args[0] = v_zero();
-        while ( true ) {
-            auto res = context->invoke(block, args, nullptr, at);
-            if ( !cast<bool>::to(res) ) break;
-        }
+        GcRootLambda root(lambda, context);
+        while ( das_invoke_lambda<bool>::invoke(context, at, root) ) {}
 #else
-        // simulate_infinite_loop=true → never returns, so the standalone-exe
-        // entry's jit_shutdown() after the daslang main is never reached and the
-        // runtime/context stay alive for the rAF callbacks. arg leaks by design
-        // (lives for the whole program). 0 = browser rAF cadence.
-        auto * arg = new MainLoopArg{ context, at, block };
+        auto * arg = new MainLoopArg{ context, at, GcRootLambda(lambda, context) };
         emscripten_set_main_loop_arg(main_loop_arg, arg, 0, true);
 #endif
     }
@@ -3002,7 +2984,7 @@ namespace das
         // main-loop
         addExternInline<DAS_BIND_FUN(builtin_main_loop)>(*this, lib, "eval_main_loop",
             SideEffects::invoke, "builtin_main_loop")
-                ->args({"block","context","at"});
+                ->args({"lambda","context","at"});
         // jit
         addExternInline<DAS_BIND_FUN(das_is_jit_function)>(*this, lib, "is_jit_function",
                 SideEffects::worstDefault, "das_is_jit_function")

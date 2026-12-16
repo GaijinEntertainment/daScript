@@ -23,19 +23,19 @@ void peek_CXString ( const CXString & cxs, const TBlock<void,TTemporary<const ch
 }
 
 struct vchGoo {
-    Block           blk;
+    const Block *   blk;
     Context *       ctx;
     LineInfoArg *   at;
 };
 
 void das_clangVisitChildren ( CXCursor cursor, const TBlock<CXChildVisitResult,CXCursor,CXCursor> & block, Context * ctx, LineInfoArg * at ) {
-    vchGoo goo {block, ctx, at};
+    vchGoo goo {&block, ctx, at};
     clang_visitChildren(
         cursor,
         [](CXCursor c, CXCursor parent, CXClientData client_data)
         {
             vchGoo * goo = (vchGoo *) client_data;
-            return das_invoke<CXChildVisitResult>::invoke<const CXCursor &,const CXCursor &>(goo->ctx,goo->at,goo->blk,c,parent);
+            return das_invoke<CXChildVisitResult>::invoke<const CXCursor &,const CXCursor &>(goo->ctx,goo->at,*goo->blk,c,parent);
         },
         &goo
     );

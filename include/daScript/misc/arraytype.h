@@ -23,6 +23,9 @@ namespace das {
         }
     };
 
+    template <typename Result, typename... Args>
+    struct TBlock;
+
     struct Block {
         uint32_t stackOffset;
         uint32_t argumentsOffset;
@@ -31,6 +34,13 @@ namespace das {
         JitFn jitFunction;
         vec4f *functionArguments;
         FuncInfo *info;
+        Block() = default;
+        Block(const Block &) = delete;
+        Block & operator=(const Block &) = delete;
+        template <typename Result, typename... Args>
+        __forceinline operator const TBlock<Result,Args...> & () const {
+            return static_cast<const TBlock<Result,Args...> &>(*this);
+        }
         __forceinline bool operator==(const Block &b) const {
             return b.stackOffset == stackOffset && b.argumentsOffset == argumentsOffset && b.body == body && b.functionArguments == functionArguments;
         }
@@ -44,8 +54,6 @@ namespace das {
     template <typename Result, typename... Args>
     struct TBlock : Block {
         TBlock() {}
-        TBlock(const TBlock &) = default;
-        TBlock(const Block &that) { *(Block *)this = that; }
     };
 
     struct Func {

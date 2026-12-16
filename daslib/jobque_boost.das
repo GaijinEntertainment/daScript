@@ -36,6 +36,11 @@ def new_thread(var l : lambda) {
 }
 
 [tag_function(new_job_tag)]
+def new_debugger_thread(var l : lambda) {
+    invoke(l)
+}
+
+[tag_function(new_job_tag)]
 def new_thread_loop(var l : lambda<bool>) {
     //! Runs steps on a cloned-context thread. True continues; false finishes.
     //! Collection may run between steps, after all step-local frames return.
