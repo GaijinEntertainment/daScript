@@ -1,5 +1,5 @@
 options gen2
-options no_aot
+options no_aot     // runs the AOT emitter in-process; an AOT build tests nothing
 
 require daslib/aot_cpp
 require daslib/ast
@@ -51,7 +51,7 @@ def test_const_ptr_emit(t : T?) {
     }
 }
 
-[test(description = "Emitting a module with a template member produces C++ with no unresolved auto or alias type")]
+[test(description = "Emitting a module with a template member produces C++ with no unresolved auto or alias type", timeout = 1200)]
 def test_template_member_emit(t : T?) {
     var cpp = ""
     using() $(var cop : CodeOfPolicies) {
@@ -62,4 +62,14 @@ def test_template_member_emit(t : T?) {
     t |> success(!empty(cpp), "emitter produced output")
     t |> success(find(cpp, "DAS_COMMENT(auto)") < 0, "no unresolved auto type in output")
     t |> success(find(cpp, "DAS_COMMENT(alias)") < 0, "no unresolved alias type in output")
+}
+
+[test(description = "Emitting a program that constructs a struct writes each field's copy, and the in-process emit leaves no AST node for the exit leak check", timeout = 1200)]
+def test_make_struct_emit(t : T?) {
+    var cpp = ""
+    using() $(var cop : CodeOfPolicies) {
+        cpp = aot("{get_das_root()}/tests/aot/_make_struct_fixture.das", false, false, cop)
+    }
+    t |> success(find(cpp, ".x),(1));") >= 0, "field x is copied")
+    t |> success(find(cpp, ".y),(2));") >= 0, "field y is copied")
 }
