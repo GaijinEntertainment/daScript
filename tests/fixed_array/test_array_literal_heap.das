@@ -53,3 +53,17 @@ def test_large_literal_no_stack_overflow(t : T?) {
     t |> equal(a[9].data[100], 12345)
     delete a
 }
+
+struct HalfCell {
+    data : int[1024]
+}
+
+[test(description = "a table literal of sixteen large struct values builds on the heap without overflowing the stack")]
+def test_large_table_literal_no_stack_overflow(t : T?) {
+    var m <- {1 => HalfCell(), 2 => HalfCell(), 3 => HalfCell(), 4 => HalfCell(),
+              5 => HalfCell(), 6 => HalfCell(), 7 => HalfCell(), 8 => HalfCell(),
+              9 => HalfCell(), 10 => HalfCell(), 11 => HalfCell(), 12 => HalfCell(),
+              13 => HalfCell(), 14 => HalfCell(), 15 => HalfCell(), 16 => HalfCell()}
+    t |> equal(m |> length, 16)
+    delete m
+}

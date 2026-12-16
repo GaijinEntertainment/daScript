@@ -1290,8 +1290,8 @@ static const yytype_int16 yyrline[] =
     4432,  4432,  4432,  4439,  4439,  4439,  4449,  4455,  4455,  4455,
     4468,  4486,  4486,  4486,  4496,  4496,  4496,  4509,  4509,  4509,
     4522,  4531,  4531,  4531,  4549,  4556,  4556,  4556,  4566,  4569,
-    4580,  4586,  4608,  4616,  4634,  4657,  4658,  4662,  4663,  4667,
-    4668,  4673,  4676,  4686
+    4580,  4586,  4609,  4618,  4637,  4661,  4662,  4666,  4667,  4671,
+    4672,  4677,  4680,  4690
 };
 #endif
 
@@ -14013,6 +14013,7 @@ yyreduce:
             auto mka = new ExprMakeArray(tokAt(scanner,(yyloc)));
             mka->values = sequenceToList((yyvsp[-1].pExpression));
             mka->makeType = new TypeDecl(Type::autoinfer, tokAt(scanner,(yyloc)));
+            mka->gen2 = true;
             auto ttm = yyextra->g_Program->makeCall(tokAt(scanner,(yyloc)),"to_table_move");
             ttm->arguments.push_back(mka);
             (yyval.pExpression) = ttm;
@@ -14033,6 +14034,7 @@ yyreduce:
         auto mka = new ExprMakeArray(tokAt(scanner,(yyloc)));
         mka->values = sequenceToList((yyvsp[-2].pExpression));
         mka->makeType = new TypeDecl(Type::autoinfer, tokAt(scanner,(yyloc)));
+        mka->gen2 = true;
         auto ttm = yyextra->g_Program->makeCall(tokAt(scanner,(yyloc)),"to_table_move");
         ttm->arguments.push_back(mka);
         (yyval.pExpression) = ttm;
@@ -14045,6 +14047,7 @@ yyreduce:
             auto mka = new ExprMakeArray(tokAt(scanner,(yyloc)));
             mka->values = sequenceToList((yyvsp[-1].pExpression));
             mka->makeType = (yyvsp[-4].pTypeDecl);
+            mka->gen2 = true;
             auto ttm = yyextra->g_Program->makeCall(tokAt(scanner,(yyloc)),"to_table_move");
             ttm->arguments.push_back(mka);
             (yyval.pExpression) = ttm;
@@ -14068,6 +14071,7 @@ yyreduce:
             mka->makeType = new TypeDecl(Type::tTuple, tokAt(scanner,(yyloc)));
             mka->makeType->argTypes.push_back((yyvsp[-6].pTypeDecl));
             mka->makeType->argTypes.push_back((yyvsp[-4].pTypeDecl));
+            mka->gen2 = true;
             auto ttm = yyextra->g_Program->makeCall(tokAt(scanner,(yyloc)),"to_table_move");
             ttm->arguments.push_back(mka);
             (yyval.pExpression) = ttm;

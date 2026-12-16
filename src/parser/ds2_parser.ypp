@@ -4589,6 +4589,7 @@ make_table_decl
             auto mka = new ExprMakeArray(tokAt(scanner,@$));
             mka->values = sequenceToList($arguments);
             mka->makeType = new TypeDecl(Type::autoinfer, tokAt(scanner,@$));
+            mka->gen2 = true;
             auto ttm = yyextra->g_Program->makeCall(tokAt(scanner,@$),"to_table_move");
             ttm->arguments.push_back(mka);
             $$ = ttm;
@@ -4609,6 +4610,7 @@ make_table_call
         auto mka = new ExprMakeArray(tokAt(scanner,@$));
         mka->values = sequenceToList($arguments);
         mka->makeType = new TypeDecl(Type::autoinfer, tokAt(scanner,@$));
+        mka->gen2 = true;
         auto ttm = yyextra->g_Program->makeCall(tokAt(scanner,@$),"to_table_move");
         ttm->arguments.push_back(mka);
         $$ = ttm;
@@ -4618,6 +4620,7 @@ make_table_call
             auto mka = new ExprMakeArray(tokAt(scanner,@$));
             mka->values = sequenceToList($arguments);
             mka->makeType = $decl;
+            mka->gen2 = true;
             auto ttm = yyextra->g_Program->makeCall(tokAt(scanner,@$),"to_table_move");
             ttm->arguments.push_back(mka);
             $$ = ttm;
@@ -4638,6 +4641,7 @@ make_table_call
             mka->makeType = new TypeDecl(Type::tTuple, tokAt(scanner,@$));
             mka->makeType->argTypes.push_back($decl);
             mka->makeType->argTypes.push_back($to_decl);
+            mka->gen2 = true;
             auto ttm = yyextra->g_Program->makeCall(tokAt(scanner,@$),"to_table_move");
             ttm->arguments.push_back(mka);
             $$ = ttm;
