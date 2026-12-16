@@ -42,6 +42,10 @@
 - **`require_module_now`, `has_macro_context`, `find_macro_context` and `daslib/cross_context` (`macro_context_of`) are removed** - the require after the walk existed for the LLVM JIT's emitter. A module a macro needs is a `require`.
 - **ABI: `requireModuleNow` is removed, `AstSerializer` loses a member, `ModuleFileCache::embeddedHostOptions` / `embeddedPath` lose a parameter** - `DAS_ABI_VERSION` is 17; a shared module built against earlier headers is rebuilt.
 
+#### Process Words
+
+- **`process_word(slot)` / `process_word_set(slot, value)`** - sixteen `int` words every context of a process shares, pooled forks included; a slot outside 0..15 panics.
+
 #### A Limit on the Native Stack of JIT Code
 
 - **`options jit_max_stack_size` turns a runaway recursion in JIT code into a panic** - a number of bytes of native stack, counted from where the host enters JIT code; a function that begins below it panics with `stack overflow, jit_max_stack_size <limit> exceeded in <function>`, which `recover` can catch. It covers calls by name, through function pointers, lambdas and class methods, in the LLVM JIT and the x86-64 JIT. `0`, the default, checks nothing. Host side: `CodeOfPolicies::jit_max_stack_size`.
