@@ -218,6 +218,9 @@ could invalidate, and the arms never both run. A lookup in the condition does no
 one in an arm, and the arms do not collide with each other; all three still collide with the
 rest of the statement.
 
+An `if` condition is a statement of its own: it is a `bool` before any branch runs, so its lookups
+collide only with each other, never with the next `elif` condition or a branch.
+
 ## Lint before rewrites (`inferAndFinalizeModule`, `ast_parse.cpp`) {#lint-before-rewrites}
 
 A module's diagnostics read the program as written. Once infer converges and the annotation

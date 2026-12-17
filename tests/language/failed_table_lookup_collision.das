@@ -2,7 +2,7 @@
 //! not compile, since one insert can move the other's slot - in
 //! initializers, copy, clone, move and field-access forms
 options gen2
-expect 30250:12
+expect 30250:13
 
 def take_two_ret(var a : int&; var b : int&) : int {
     return a + b
@@ -124,4 +124,29 @@ def test_ternary_sequenced(flag : bool) {
     var tab : table<int; Slot>
     let a = tab[1].on ? tab[1].v : tab[2].v
     feint("{a}\n")
+}
+
+// collision: two lookups inside one elif condition
+def test_elif_condition_inside(flag : bool) {
+    var tab : table<int; Slot>
+    if (flag) {
+        feint("a\n")
+    } elif (tab[1].v == tab[2].v) {
+        feint("b\n")
+    }
+}
+
+// ok: each condition, each branch and an else holding a reference
+def test_elif_sequenced() {
+    var tab : table<int; Slot>
+    if (tab[1].on) {
+        feint("{tab[1].v}\n")
+    } elif (tab[2].on) {
+        feint("{tab[2].v}\n")
+    } elif (tab[3].on) {
+        feint("{tab[3].v}\n")
+    } else {
+        var r & = unsafe(tab[4])
+        r.v = 1
+    }
 }

@@ -951,6 +951,23 @@ def test_ternary_table_lookups(t : T?) {
     t |> equal(either, "r", "both arms")
 }
 
+def lookup_first_linked(var ctx : LookupCtx; a, b : string) : string {
+    if (ctx.members[a].linked) {
+        return ctx.members[a].root
+    } elif (ctx.members[b].linked) {
+        return ctx.members[b].root
+    }
+    return ""
+}
+
+[test(description = "an if and its elif conditions may each look up one table")]
+def test_elif_table_lookups(t : T?) {
+    var ctx : LookupCtx
+    ctx.members["a"] = LookupMember(linked = false, root = "ra")
+    ctx.members["b"] = LookupMember(linked = true, root = "rb")
+    t |> equal(lookup_first_linked(ctx, "a", "b"), "rb")
+}
+
 def make_name_set(n : int) : table<string> {
     return <- {for (i in range(n)); "name{i}"}
 }
