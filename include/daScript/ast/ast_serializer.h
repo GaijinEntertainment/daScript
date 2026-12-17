@@ -216,6 +216,7 @@ namespace das {
         AstSerializer & serializeString ( string & str, bool temp );
         //! a string with no home past the call: the table gets a copy of it; any other value streams as usual
         AstSerializer & serializeTemp ( string & str ) { return serializeString(str, true); }
+        void serializeFileName ( string & name );
         template <typename T>
         void serializeTemp ( T & value ) { *this << value; }
     // profile data

@@ -1346,13 +1346,13 @@ namespace das {
             && (name[root.size()] == '/' || name[root.size()] == '\\');
     }
 
-    static void serializeFileName ( AstSerializer & ser, string & name ) {
+    void AstSerializer::serializeFileName ( string & name ) {
         const string & root = getDasRoot();
-        if ( ser.writing ) {
+        if ( writing ) {
             string stored = isUnderDasRoot(name, root) ? UnderDasRoot + name.substr(root.size()) : name;
-            ser.serializeTemp(stored);
+            serializeTemp(stored);
         } else {
-            ser.serializeTemp(name);
+            serializeTemp(name);
             if ( !name.empty() && name[0] == UnderDasRoot ) name = root + name.substr(1);
         }
     }
@@ -1375,7 +1375,7 @@ namespace das {
             if ( number == 0 ) {
                 number = uint32_t(writeFileInfos.size());
                 serializeAdaptiveSize32(number);
-                serializeFileName(*this, info->name);
+                serializeFileName(info->name);
                 *this << info->tabSize;
             } else {
                 serializeAdaptiveSize32(number);
@@ -1396,7 +1396,7 @@ namespace das {
             SERIALIZER_VERIFYF(number == readFileInfos.size() + 1, "corrupt stream: file info #%u past the %u numbered so far",
                 number, unsigned(readFileInfos.size()));
             info = new FileInfo;
-            serializeFileName(*this, info->name);
+            serializeFileName(info->name);
             *this << info->tabSize;
             deleteUponFinish.push_back(info);
             FileInfo * live = nullptr;
@@ -3317,7 +3317,7 @@ namespace das {
             fromBinary = false;
         }
         ser << name << nameHash << moduleFlags << inlineTempIndex;
-        serializeFileName(ser, fileName);
+        ser.serializeFileName(fileName);
         ser.serializeTemp(promotedRequire);
         builtIn = selfBuiltIn;
         promoted = selfPromoted;
