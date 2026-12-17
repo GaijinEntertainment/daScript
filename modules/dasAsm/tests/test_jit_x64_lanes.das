@@ -5,6 +5,7 @@ options rtti
 require dastest/testing_boost public
 require asm/asm_x64
 require jit
+require math
 require _jit_x64_common
 
 [export, sideeffects, no_jit]
@@ -299,5 +300,48 @@ def test_lanes_shifted_by_lanes(t : T?) {
     t |> success(has_jit_fastpath(@@shifted_lanes), "the function is native")
     t |> equal(shifted_lanes(v, c, u, cu), want)
     unsafe(remove_jit(@@shifted_lanes))
+    release(code)
+}
+
+[sideeffects]
+def lane_madd(u : ubyte32; s : byte32) : short16 {
+    var r : short16
+    for (j in range(16)) {
+        let sum = int(u[2 * j]) * int(s[2 * j]) + int(u[2 * j + 1]) * int(s[2 * j + 1])
+        r[j] = int16(clamp(sum, -32768, 32767))
+    }
+    return r
+}
+
+[export, sideeffects]
+def lanes_in_one_sum(k : int) : int {
+    var u : ubyte32
+    var s : byte32
+    for (i in range(32)) {
+        u[i] = uint8(i * 7 + k)
+        s[i] = int8(i - 16)
+    }
+    let r = lane_madd(u, s)
+    var h = 0
+    for (j in range(16)) {
+        h = h * 31 + int(r[j])
+    }
+    return h
+}
+
+[test(description = "lane reads by index that fill the register pool in one expression compile to the interpreter's answer")]
+def test_lane_reads_fill_the_pool(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = lanes_in_one_sum(g_seven)
+    var code = jit_these(t, ["lane_madd", "lanes_in_one_sum"])
+    t |> success(has_jit_fastpath(@@lanes_in_one_sum), "lanes_in_one_sum runs native code")
+    t |> equal(lanes_in_one_sum(g_seven), want)
+    unsafe {
+        remove_jit(@@lane_madd)
+        remove_jit(@@lanes_in_one_sum)
+    }
     release(code)
 }

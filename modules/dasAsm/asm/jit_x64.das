@@ -1762,7 +1762,9 @@ class JitVisitor : JitFrame {
         //! register
         let value = !is_place(base) || base.slot >= 0
         base = in_memory(base)
-        let p = alloc_gp(64)
+        //! the lanes other reads left waiting in the pool go to slots when
+        //! it is full
+        let p = pool_reg(64, false)
         if (p == Reg.none || index.fp || index.bits < 32 || !is_place(base)) {
             fail("no register for the address of a lane, or an index of an unsupported type",
                  expr.at)
