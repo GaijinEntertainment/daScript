@@ -276,3 +276,28 @@ def test_unsigned_lanes_from_floats(t : T?) {
     unsafe(remove_jit(@@uints_from_floats))
     release(code)
 }
+
+[export, sideeffects, no_jit]
+def shifted_lanes(v : int4; c : int4; u : uint3; cu : int3) : uint64 {
+    var h = fold(14695981039346656037ul, v << c)
+    h = fold(fold(h, v >> c), int2(v.x, v.y) << int2(c.z, c.w))
+    return fold(fold(h, u >> uint3(cu)), u << uint3(cu))
+}
+
+[test(description = "a vector of integers shifted by a vector of counts shifts each lane by its own count masked to 31: a left shift is logical, a right shift is arithmetic for signed lanes and logical for unsigned ones; the answers are the interpreter's")]
+def test_lanes_shifted_by_lanes(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let v = int4(-7, 0x40000001, INT_MIN, 12345)
+    let c = int4(1, 31, 33, -1)
+    let u = uint3(0x80000001u, 7u, 0xffffffffu)
+    let cu = int3(31, 32, 4)
+    let want = shifted_lanes(v, c, u, cu)
+    var code = jit_these(t, ["shifted_lanes"])
+    t |> success(has_jit_fastpath(@@shifted_lanes), "the function is native")
+    t |> equal(shifted_lanes(v, c, u, cu), want)
+    unsafe(remove_jit(@@shifted_lanes))
+    release(code)
+}
