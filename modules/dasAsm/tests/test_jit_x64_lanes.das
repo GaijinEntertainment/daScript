@@ -103,3 +103,176 @@ def test_wrapping_wide_small_lanes(t : T?) {
     release(code)
 }
 
+[export, sideeffects, no_jit]
+def lanes_from_doubles(a, b : double) : float =>
+    (float2(a, b).x * 3.0 + float2(a, b).y + float(int4(a, b, -a, 0.5lf).z) * 7.0
+        + float(uint2(b, a).x))
+
+[export, sideeffects, no_jit]
+def lanes_narrowed(v : int4; w : uint4) : int {
+    let b = byte4(v)
+    let s = byte4_sat(v)
+    let u = ubyte4_sat(w)
+    let h = short4_sat(v)
+    return (int(b.x) + int(b.w) * 3 + int(s.y) * 5 + int(s.z) * 7 + int(u.x) * 11 + int(u.w) * 13
+        + int(h.z) * 17)
+}
+
+[export, sideeffects, no_jit]
+def lanes_widened(v : byte8; w : ubyte16) : int {
+    let s = short8(v)
+    let u = ushort16(w)
+    let i = vint16(w)
+    return int(s[0]) + int(s[7]) * 3 + int(u[15]) * 5 + i[9] * 7
+}
+
+[export, sideeffects, no_jit]
+def lanes_joined(a, b : float2; c : int3; n : int) : float {
+    let f = float4(a, b)
+    let k = int4(n, c)
+    let w = byte32(byte16(n), byte16(-n))
+    let x = vfloat8(f, float4(b, a))
+    return f.w + float(k.y + k.w * 3) + float(int(w[3]) + int(w[30]) * 5) + x[5] * 7.0
+}
+
+[test(description = "a vector built from scalars and vectors whose lanes add up to its own converts each lane as C converts it: doubles to float and integer lanes, integer lanes narrowed to their low bits or with _sat clamped to the lane's range, small lanes widened by their sign, and vectors joined into a longer one; the answers are the interpreter's")]
+def test_lane_conversions(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let v = int4(300, -300, 70000, -5)
+    let w = uint4(255u, 256u, 7u, 4000000000u)
+    var bytes : byte8
+    var ubytes : ubyte16
+    for (i in range(16)) {
+        ubytes[i] = uint8(250 - i * 13)
+        bytes[i & 7] = int8(i * 37 - 128)
+    }
+    let want_doubles = lanes_from_doubles(2.75lf, 1e9lf)
+    let want_narrowed = lanes_narrowed(v, w)
+    let want_widened = lanes_widened(bytes, ubytes)
+    let want_joined = lanes_joined(float2(1.5, -2.25), float2(8.0, 0.125), int3(4, -9, 12), 77)
+    var code = jit_these(t, ["lanes_from_doubles", "lanes_narrowed", "lanes_widened",
+                             "lanes_joined"])
+    t |> equal(lanes_from_doubles(2.75lf, 1e9lf), want_doubles)
+    t |> equal(lanes_narrowed(v, w), want_narrowed)
+    t |> equal(lanes_widened(bytes, ubytes), want_widened)
+    t |> equal(lanes_joined(float2(1.5, -2.25), float2(8.0, 0.125), int3(4, -9, 12), 77),
+               want_joined)
+    unsafe {
+        remove_jit(@@lanes_from_doubles)
+        remove_jit(@@lanes_narrowed)
+        remove_jit(@@lanes_widened)
+        remove_jit(@@lanes_joined)
+    }
+    release(code)
+}
+
+//! leaves bytes of all ones on the machine stack where the next
+//! compiled call lays its frame
+[export, sideeffects, no_jit]
+def dirty_stack(k : int) : int {
+    var cells : int[64]
+    for (i in range(64)) {
+        cells[i] = -1 - k
+    }
+    return cells[k & 63]
+}
+
+[export, sideeffects, no_jit]
+def zero_and_joined(a, b : half8; k : int) : uint64 {
+    var z = byte32()
+    z[k & 31] = int8(k)
+    let h = half16(a, b)
+    let w = half32(h, h)
+    return fold(fold(fold(14695981039346656037ul, z), h), w)
+}
+
+[test(description = "a wide vector of small lanes built from nothing over a dirty stack is zero in every lane but the one written, and a vector of half floats joined from two shorter ones keeps every lane's bits; the answers are the interpreter's")]
+def test_zero_and_joined_halves(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var a, b : half8
+    for (i in range(8)) {
+        a[i] = float16(float(i) * 1.25)
+        b[i] = float16(float(i) * -0.75)
+    }
+    let want = zero_and_joined(a, b, 11)
+    var code = jit_these(t, ["zero_and_joined", "dirty_stack"])
+    t |> equal(dirty_stack(11), -12)
+    t |> equal(zero_and_joined(a, b, 11), want)
+    unsafe {
+        remove_jit(@@zero_and_joined)
+        remove_jit(@@dirty_stack)
+    }
+    release(code)
+}
+
+struct WideHolder {
+    w : byte32
+    v : vfloat8
+}
+
+[export, sideeffects, no_jit]
+def built_behind_pointers(var h : WideHolder; n : int; f : float4) : byte32 {
+    h.w = byte32(byte16(-n), byte16(n * 3))
+    h.v = vfloat8(f, float4(f.w, f.z, f.y, f.x))
+    return byte32(byte16(n), byte16(-n))
+}
+
+[test(description = "a wide vector built from two shorter ones into a field of a struct behind a pointer, or into the result the caller passes, lands where its consumer reads it; the answers are the interpreter's")]
+def test_vectors_built_behind_pointers(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let f = float4(1.5, -2.25, 8.0, 0.125)
+    var want_h : WideHolder
+    let want_r = built_behind_pointers(want_h, 77, f)
+    var code = jit_these(t, ["built_behind_pointers"])
+    var got_h : WideHolder
+    let got_r = built_behind_pointers(got_h, 77, f)
+    let basis = 14695981039346656037ul
+    t |> equal(fold(basis, got_r), fold(basis, want_r))
+    t |> equal(fold(basis, got_h.w), fold(basis, want_h.w))
+    t |> equal(fold(basis, got_h.v), fold(basis, want_h.v))
+    unsafe(remove_jit(@@built_behind_pointers))
+    release(code)
+}
+
+[export, sideeffects, no_jit]
+def floats_from_ints(n : int) : uint64 =>
+    fold(fold(14695981039346656037ul, vfloat8(n)), vfloat16(-n * 3))
+
+[test(description = "a wide vector of floats built from one int converts it to a float in every lane; the answers are the interpreter's")]
+def test_wide_floats_from_ints(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = floats_from_ints(-37)
+    var code = jit_these(t, ["floats_from_ints"])
+    t |> equal(floats_from_ints(-37), want)
+    unsafe(remove_jit(@@floats_from_ints))
+    release(code)
+}
+
+[export, sideeffects, no_jit]
+def uints_from_floats(x, y : float; d, e : double) : uint64 =>
+    fold(fold(14695981039346656037ul, uint2(x, y)), uint4(d, e, d * 0.5lf, 7.0lf))
+
+[test(description = "an unsigned 32-bit lane converted from a float or a double of 2^31 and up keeps its high bit; the answers are the interpreter's")]
+def test_unsigned_lanes_from_floats(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = uints_from_floats(3.5e9, 1.75e9, 4.1e9lf, 2.5e9lf)
+    var code = jit_these(t, ["uints_from_floats"])
+    t |> equal(uints_from_floats(3.5e9, 1.75e9, 4.1e9lf, 2.5e9lf), want)
+    unsafe(remove_jit(@@uints_from_floats))
+    release(code)
+}

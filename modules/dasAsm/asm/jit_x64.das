@@ -3392,112 +3392,6 @@ class JitVisitor : JitFrame {
         done(expr)
     }
 
-    //! how wide one lane of a vector of small lanes is: 16 bits for half
-    //! floats and shorts, 8 for bytes
-    def small_lane_bits(b : Type) : int {
-        return 8 if (b == Type.tByte3 || b == Type.tUByte3 || b == Type.tByte2 || b == Type.tUByte2
-                     || b == Type.tByte4 || b == Type.tUByte4 || b == Type.tByte8
-            || b == Type.tUByte8 || b == Type.tByte16 || b == Type.tUByte16)
-        return 16
-    }
-
-    //! a vector of small lanes from one scalar for every lane or from one
-    //! a lane. A scalar is a float, a double, an int, a uint or a half
-    //! float; it becomes a lane as C narrows it - an integer lane keeps
-    //! the low bits of the whole number, a half float lane is the float
-    //! rounded by the runtime. The lanes are laid in a slot and read back
-    //! as one value
-    def small_constructor(expr : ExprCall const?) : bool {
-        let base = value_base(expr._type)
-        let three = is_small3(expr._type)
-        let bits = small_bits(base)
-        return false if ((bits == 0 && !three) || base == Type.tFloat16)
-        let lane = small_lane_bits(base)
-        let lanes = three ? 3 : bits / lane
-        let count = length(expr.arguments)
-        let halves = half_lanes(expr._type) != 0
-        //! no scalar at all is the zero of the type
-        return false if (count > 1 && count != lanes)
-        for (arg in expr.arguments) {
-            let a = value_base(arg._type)
-            return false if (arg._type.flags.ref
-                             || (a != Type.tFloat && a != Type.tDouble && a != Type.tInt
-                                 && a != Type.tUInt && a != Type.tFloat16) || a == Type.tFloat16
-                && !halves)
-        }
-        var given : array<Loc>
-        given |> reserve(count)
-        for (arg in expr.arguments) {
-            given |> push(parked(take(arg)))
-        }
-        spill_pool()
-        let laid = alloc_slot()
-        prog.a |> sse(Sse.xorps, Reg.xmm0, Reg.xmm0)
-        prog.a |> sse_store(Sse.movups, slot_mem(laid), Reg.xmm0)
-        for (arg, v, i in expr.arguments, given, count()) {
-            small_lane(arg, v, halves)
-            for (at in range(count == 1 ? 0 : i, count == 1 ? lanes : i + 1)) {
-                prog.a |> mov(sized(shifted(slot_mem(laid), at * lane / 8), lane), gp(lane, 0))
-            }
-        }
-        if (three) {
-            prog.a |> sse(Sse.movups, Reg.xmm0, slot_mem(laid))
-            slots[laid] = false
-            small3_place(expr)
-        } elif (bits == 128) {
-            let d = alloc(32, true)
-            prog.a |> sse(Sse.movups, d, slot_mem(laid))
-            slots[laid] = false
-            finish(expr, d, 128, 4)
-        } else {
-            let d = alloc(wide(bits), false)
-            if (bits == 16) {
-                prog.a |> movzx(d, word_ptr(slot_mem(laid)))
-            } else {
-                prog.a |> mov(d, sized(slot_mem(laid), bits))
-            }
-            slots[laid] = false
-            finish(expr, d, bits)
-        }
-        return true
-    }
-
-    //! one scalar as a lane's bits, in eax. A half float lane of a half
-    //! float is the runtime's trip through a float and back, which keeps
-    //! every value but sets the lowest bit of a NaN
-    def small_lane(arg : Expression const?; v : Loc; halves : bool) {
-        let a = value_base(arg._type)
-        if (a == Type.tFloat16 || (!halves && (a == Type.tInt || a == Type.tUInt))) {
-            load(Reg.eax, v)
-            release(v)
-            if (a == Type.tFloat16) {
-                let number = new_label(prog.a)
-                prog.a |> mov(Reg.ecx, Reg.eax)
-                prog.a |> alu(Alu.and, Reg.ecx, 32767)
-                prog.a |> alu(Alu.cmp, Reg.ecx, 31744)
-                prog.a |> jcc(Cond.be, number)
-                prog.a |> alu(Alu.or, Reg.eax, 1)
-                prog.a |> bind(number)
-            }
-            return
-        }
-        if (a == Type.tFloat || a == Type.tDouble) {
-            load(Reg.xmm0, v)
-        } else {
-            load(Reg.eax, v)
-            prog.a |> sse(Sse.cvtsi2ss, Reg.xmm0, a == Type.tInt ? Reg.eax : Reg.rax)
-        }
-        release(v)
-        if (!halves) {
-            prog.a |> sse(sized_sse(Sse.cvttss2si, a == Type.tFloat ? 32 : 64), Reg.eax, Reg.xmm0)
-            return
-        }
-        if (a == Type.tDouble) {
-            prog.a |> sse(Sse.cvtsd2ss, Reg.xmm0, Reg.xmm0)
-        }
-        call_runtime(get_jit_float_to_half(), "jit_float_to_half")
-    }
-
     //! `float(h)` and `float16(f)`: the runtime's own conversion, one
     //! call
     def half_conversion(expr : ExprCall const?) : bool {
@@ -5977,7 +5871,7 @@ class JitVisitor : JitFrame {
             return
         }
         if (expr.func.flags.builtIn) {
-            if (!half_conversion(expr) && !small_constructor(expr) && !jit_intrinsic(self, expr)) {
+            if (!half_conversion(expr) && !jit_intrinsic(self, expr)) {
                 c_call(expr)
             }
             return

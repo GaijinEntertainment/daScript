@@ -111,6 +111,13 @@ is refuted.
   divides inline and the other reaches host code that a fast-math build compiles to a
   reciprocal multiply. The change: both spellings take one division, the host's.
 
+- **Half floats convert through the runtime.** A half-float lane to or from a float, of a scalar
+  or of a vector, is a call of the runtime's software conversion (`half_conversion`,
+  `asm/jit_x64.das`; `half_lane`, `asm/jit_x64_intrin_convert.das`), and a builtin that converts
+  a vector of them stays a call. The instructions that convert them, F16C, have only a VEX
+  encoding, which the assembler does not emit. The change: VEX encodings in the assembler, and
+  the conversions in place on a host that has F16C.
+
 - **The wide vectors are worked 16 bytes at a time.** A vector of 32 or 64 bytes lives in memory
   and every operation on it runs as two or four SSE steps (`asm/jit_x64.das`); an operator on
   one of 8-bit or 16-bit lanes is a call of the runtime's function. The change: VEX and EVEX
