@@ -2,6 +2,8 @@ options gen2
 
 module _with_module_helper
 
+require daslib/result
+
 def private secret_add(a, b : int) : int => a + b
 
 def private who_am_i() : int => 1
@@ -25,3 +27,5 @@ enum private SecretEnum {
 }
 
 typedef private SecretAlias = int
+
+typedef private SecretOption = Option<int>

@@ -1376,7 +1376,7 @@ namespace das {
 
     void ModuleLibrary::findAlias ( vector<TypeDeclPtr> & ptr, Module * pm, const string & aliasName, Module * inWhichModule ) const {
         if ( auto pp = pm->findAlias(aliasName) ) {
-            if ( !pp->isPrivateAlias || pp->module==inWhichModule ) {
+            if ( !pp->isPrivateAlias || pm==inWhichModule ) {
                 if ( pp->isEnumT() ) {
                     if ( !pp->enumType->isPrivate || pp->enumType->module==inWhichModule ) {
                         ptr.push_back(das::move(pp));

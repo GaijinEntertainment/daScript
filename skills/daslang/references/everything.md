@@ -6480,17 +6480,6 @@ The JSON module implements JSON parsing and serialization. It provides `read_jso
 
 - `JsValue` - Single JSON element.
 - `Token` - JSON input stream token.
-- `MaybeError`
-- `PlainEnd`
-- `MaybeToken`
-- `LexResult`
-- `ValueResult`
-- `MemberResult`
-- `MaybeMember`
-- `NextMember`
-- `NextElement`
-- `SeparatorResult`
-- `StepResult`
 
 ### Structures
 

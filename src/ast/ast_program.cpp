@@ -707,6 +707,10 @@ namespace das {
             if ( alssv ) alssv = vis.visit(alssv);
             if ( alssv ) alssv = vis.visitAlias(alssv, alssv->alias);
             if ( alssv!=alsv ) {
+                if ( alssv->isPrivateAlias!=alsv->isPrivateAlias ) {
+                    alssv = new TypeDecl(*alssv);
+                    alssv->isPrivateAlias = alsv->isPrivateAlias;
+                }
                 thatModule->aliasTypes.replace(alssv->alias, alssv);
                 alsv = alssv;
             }
