@@ -83,10 +83,20 @@ endif()
 # single-config generators ignore the flag harmlessly.
 set(_lane_lsan "LSAN_OPTIONS=suppressions=${PROJECT_SOURCE_DIR}/.github/lsan_suppressions.txt")
 
-add_custom_target(test-small
-    COMMAND ${CMAKE_COMMAND} -E env ${_lane_lsan} ${CMAKE_CTEST_COMMAND} --build-config $<CONFIG> -L small --output-on-failure
-    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-    DEPENDS tests-cpp-small)
+set(_test_small_result ${CMAKE_BINARY_DIR}/test-small.result)
+file(REMOVE ${_test_small_result})
+foreach(_mode record replay)
+    set(_target test-small)
+    if(_mode STREQUAL "replay")
+        set(_target test-small_isolated)
+    endif()
+    add_custom_target(${_target}
+        COMMAND ${CMAKE_COMMAND} -E env ${_lane_lsan} ${CMAKE_COMMAND} -DMODE=${_mode}
+            -DCTEST=${CMAKE_CTEST_COMMAND} -DCONFIG=$<CONFIG> -DBINARY_DIR=${CMAKE_BINARY_DIR}
+            -DRESULT=${_test_small_result} -P ${CMAKE_CURRENT_SOURCE_DIR}/run_test_small.cmake
+        WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+        DEPENDS tests-cpp-small)
+endforeach()
 
 add_custom_target(test-big
     COMMAND ${CMAKE_COMMAND} -E env ${_lane_lsan} ${CMAKE_CTEST_COMMAND} --build-config $<CONFIG> -L big -E memory_model_4gb --output-on-failure

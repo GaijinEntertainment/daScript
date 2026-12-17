@@ -164,11 +164,18 @@ das_lane_group(run_build_clangcl "Running the clang-cl lane"
 das_lane_group(run_build_mingw "Running the mingw lane"
     run_build run_tests_aot check_clangbind_fresh run_tests_cbind_const_preproc)
 # The isolated retry of a lane whose sweep failed: the workflow chains `<lane> || <lane>_isolated`
-# (cmake has no retry primitive inside one target).
+# (cmake has no retry primitive inside one target). ctest is not retried: test-small_isolated
+# replays the result the first pass recorded, and runs ctest only when the first pass never did.
+if(TARGET test-small_isolated)
+    get_target_property(_test_small_deps test-small MANUALLY_ADDED_DEPENDENCIES)
+    if(_test_small_deps)
+        add_dependencies(test-small_isolated ${_test_small_deps})
+    endif()
+endif()
 das_lane_group(run_build_isolated "Retrying the build lane's sweeps in isolated mode"
-    run_tests_sweeps_isolated test-small run_tests_aot_subset ${DAS_BUILD_LANE_APPLE})
+    run_tests_sweeps_isolated test-small_isolated run_tests_aot_subset ${DAS_BUILD_LANE_APPLE})
 das_lane_group(run_build_sanitizers_isolated "Retrying the sanitizer lane's sweep in isolated mode"
-    run_tests_interpreter_isolated test-small)
+    run_tests_interpreter_isolated test-small_isolated)
 das_lane_group(run_build_mingw_isolated "Retrying the mingw lane's sweeps in isolated mode"
     run_build_isolated run_tests_aot check_clangbind_fresh run_tests_cbind_const_preproc)
 das_lane_group(run_site "Running the site lane's checks"
@@ -202,7 +209,7 @@ endforeach()
 das_lane_group(run_extended_seed "Compiling what the extended checks run"
     das_build_products daslang_static)
 foreach(_lane ${DAS_EXTENDED_CORE} ${DAS_EXTENDED_MODULES} ${DAS_EXTENDED_NIGHTLY}
-              test-small test-big check_bundle_smoke
+              test-small test-small_isolated test-big check_bundle_smoke
               run_tests_interpreter run_tests_interpreter_isolated
               run_tests_jit run_tests_jit_isolated run_tests_watchdog
               run_tests_jit_asm run_tests_jit_asm_isolated
