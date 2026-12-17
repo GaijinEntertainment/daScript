@@ -311,48 +311,47 @@ namespace das {
         }
     };
 
+    static const Structure * fieldStructure ( const TypeDecl * type ) {
+        while ( type->baseType==Type::tFixedArray && type->firstType ) type = type->firstType;
+        return ( type->baseType==Type::tStructure && type->structType && !type->structType->circular ) ? type->structType : nullptr;
+    }
+
+    template <typename TT>
+    static bool allDistinctFieldTypes ( const Structure * st, TT && pred ) {
+        const Structure * seen[8];
+        int numSeen = 0;
+        for ( const auto & fd : st->fields ) {
+            if ( auto fs = fieldStructure(fd.type) ) {
+                if ( find(seen, seen + numSeen, fs) != seen + numSeen ) continue;
+                if ( numSeen < 8 ) seen[numSeen++] = fs;
+            }
+            if ( !pred(fd.type) ) return false;
+        }
+        return true;
+    }
+
     bool Structure::canCopy(bool tempMatters) const {
         StructureWalkGuard guard(this);
         if ( !guard.entered ) return true;
-        for ( const auto & fd : fields ) {
-            if ( !fd.type->canCopy(tempMatters) ) {
-                return false;
-            }
-        }
-        return true;
+        return allDistinctFieldTypes(this, [&]( const TypeDecl * type ) { return type->canCopy(tempMatters); });
     }
 
     bool Structure::canMove() const {
         StructureWalkGuard guard(this);
         if ( !guard.entered ) return true;
-        for ( const auto & fd : fields ) {
-            if ( !fd.type->canMove() ) {
-                return false;
-            }
-        }
-        return true;
+        return allDistinctFieldTypes(this, [&]( const TypeDecl * type ) { return type->canMove(); });
     }
 
     bool Structure::canCloneFromConst() const {
         StructureWalkGuard guard(this);
         if ( !guard.entered ) return true;
-        for ( const auto & fd : fields ) {
-            if ( !fd.type->canCloneFromConst() ) {
-                return false;
-            }
-        }
-        return true;
+        return allDistinctFieldTypes(this, [&]( const TypeDecl * type ) { return type->canCloneFromConst(); });
     }
 
     bool Structure::canClone() const {
         StructureWalkGuard guard(this);
         if ( !guard.entered ) return true;
-        for ( const auto & fd : fields ) {
-            if ( !fd.type->canClone() ) {
-                return false;
-            }
-        }
-        return true;
+        return allDistinctFieldTypes(this, [&]( const TypeDecl * type ) { return type->canClone(); });
     }
 
     bool Structure::canAot( das_set<Structure *> & recAot ) const {
@@ -369,27 +368,15 @@ namespace das {
     }
 
     bool Structure::isNoHeapType() const {
-        for ( const auto & fd : fields ) {
-            if ( !fd.type->isNoHeapType() )
-                return false;
-        }
-        return true;
+        return allDistinctFieldTypes(this, []( const TypeDecl * type ) { return type->isNoHeapType(); });
     }
 
     bool Structure::isPod() const {
-        for ( const auto & fd : fields ) {
-            if ( !fd.type->isPod() )
-                return false;
-        }
-        return true;
+        return allDistinctFieldTypes(this, []( const TypeDecl * type ) { return type->isPod(); });
     }
 
     bool Structure::isRawPod() const {
-        for ( const auto & fd : fields ) {
-            if ( !fd.type->isRawPod() )
-                return false;
-        }
-        return true;
+        return allDistinctFieldTypes(this, []( const TypeDecl * type ) { return type->isRawPod(); });
     }
 
     int Structure::getSizeOf() const {
@@ -400,11 +387,30 @@ namespace das {
 
     static void structLayout ( const Structure * st, bool * failed, uint64_t & size, int & align );
 
-    static void fieldLayout ( const TypeDecl * type, bool * failed, uint64_t & size, int & align ) {
+    struct StructSizeAlign {
+        const Structure * st;
+        uint64_t size;
+        int align;
+    };
+
+    struct KnownLayouts {
+        StructSizeAlign entries[8];
+        int count = 0;
+    };
+
+    static void fieldLayout ( const TypeDecl * type, bool * failed, uint64_t & size, int & align, KnownLayouts & known ) {
         const TypeDecl * elem = type;
         while ( elem->baseType==Type::tFixedArray && elem->firstType && elem->fixedDim>0 ) elem = elem->firstType;
         if ( elem->baseType==Type::tStructure && elem->structType && !elem->structType->circular ) {
-            structLayout(elem->structType, failed, size, align);
+            auto st = elem->structType;
+            auto it = find_if(known.entries, known.entries + known.count, [&](const StructSizeAlign & e){ return e.st==st; });
+            if ( it!=known.entries + known.count ) {
+                size = it->size;
+                align = it->align;
+            } else {
+                structLayout(st, failed, size, align);
+                if ( known.count < 8 ) known.entries[known.count++] = StructSizeAlign{st, size, align};
+            }
             size *= type->getCountOf64();
         } else if ( failed ) {
             align = type->getAlignOfFailed(*failed);
@@ -422,10 +428,11 @@ namespace das {
         if ( !guard.entered ) return;
         size = 0;
         const Structure * cppLayoutParent = nullptr;
+        KnownLayouts known;
         for ( const auto & fd : st->fields ) {
             uint64_t fieldSize = 0;
             int fieldAlign = 1;
-            fieldLayout(fd.type, failed, fieldSize, fieldAlign);
+            fieldLayout(fd.type, failed, fieldSize, fieldAlign, known);
             align = das::max(fieldAlign, align);
             int al = fieldAlign - 1;
             if ( st->cppLayout ) {
@@ -462,9 +469,10 @@ namespace das {
         StructureWalkGuard guard(this);
         if ( !guard.entered ) return 1;
         int align = 1;
-        for ( const auto & fd : fields ) {
-            align = das::max ( fd.type->getAlignOf(), align );
-        }
+        allDistinctFieldTypes(this, [&]( const TypeDecl * type ) {
+            align = das::max ( type->getAlignOf(), align );
+            return true;
+        });
         return align;
     }
 
@@ -472,9 +480,10 @@ namespace das {
         StructureWalkGuard guard(this);
         if ( !guard.entered ) return 1;
         int align = 1;
-        for ( const auto & fd : fields ) {
-            align = das::max ( fd.type->getAlignOfFailed(failed), align );
-        }
+        allDistinctFieldTypes(this, [&]( const TypeDecl * type ) {
+            align = das::max ( type->getAlignOfFailed(failed), align );
+            return true;
+        });
         return align;
     }
 
