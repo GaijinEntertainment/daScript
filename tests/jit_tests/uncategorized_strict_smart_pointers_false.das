@@ -7,8 +7,11 @@ require UnitTest
 def test_new(t : T?) {
     var f = new FancyClass()
     t |> equal(13, f.value)
+    var g = new FancyClass(3, 4)
+    t |> equal(7, g.value)
     unsafe {
         delete f
+        delete g
     }
 }
 

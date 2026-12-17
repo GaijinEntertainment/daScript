@@ -1685,6 +1685,12 @@ class public LlvmJitVisitor : AstVisitor {
         if (expr.typeexpr.isHandle) {
             var new_ptr = alloc_handle_type(expr.typeexpr)
             check_ptr_zero(new_ptr, expr.at, "new returned null")
+            if (expr.initializer) {
+                // the constructor builds over the object new made,
+                // as the interpreter's call does
+                call2cmres[get_expr_ptr(expr)] = new_ptr
+                make_call(expr, false)
+            }
             new_ptr = LLVMBuildPointerCast(g_builder, new_ptr, LLVMPointerType(type_to_llvm_type(expr.typeexpr), 0u), "")
             setE(expr, new_ptr)
         } else {
