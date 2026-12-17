@@ -184,11 +184,12 @@ ENDIF()
 
 SETUP_COMPILER()
 option(DAS_PGO "Build with profile-guided optimization (Clang): an instrumented daslang_static the bootstrap build in <build>/bootstrap makes runs the tests" OFF)
+option(DAS_PREBUILT_DASLIB "daslang carries daslib AOT stubs and module-cache records the bootstrap build in <build>/bootstrap writes" OFF)
 set(DAS_BOOTSTRAP_DIR ${CMAKE_BINARY_DIR}/bootstrap)
 if(DAS_PGO_INSTRUMENT)
     add_compile_options(-fprofile-generate=${CMAKE_BINARY_DIR}/raw)
     add_link_options(-fprofile-generate=${CMAKE_BINARY_DIR}/raw)
-elseif(DAS_PGO)
+elseif(DAS_PGO OR DAS_PREBUILT_DASLIB)
     get_cmake_property(_vars CACHE_VARIABLES)
     list(FILTER _vars INCLUDE REGEX "^(DAS_.*_DISABLED|CMAKE_BUILD_TYPE|CMAKE_C_COMPILER|CMAKE_CXX_COMPILER|CMAKE_OSX_ARCHITECTURES)$")
     foreach(_v IN LISTS _vars)
@@ -1708,6 +1709,40 @@ if (NOT ${DAS_TOOLS_DISABLED})
     ENDMACRO()
 
     SETUP_HOST_LIBRARY(daslang_main DAS_DASCRIPT_HOST_LIBRARY_SRC)
+    set(_prebuilt_aot strings_boost json_boost json regex utf8_utils math_bits rtti fio jobque_boost archive algorithm
+        functional array_boost)
+    set(_prebuilt ${_prebuilt_aot} ast_boost templates_boost macro_boost typemacro_boost match ast_match linq_boost
+        regex_boost defer cmp option result contracts class_boost enum_trait ast match_solver templates apply
+        static_let constant_expression linq linq_fold network apply_in_context dap debug_eval sort_boost linq_fold_common
+        linq_fold_array linq_fold_decs linq_fold_json linq_fold_table linq_fold_sql module_group)
+    list(TRANSFORM _prebuilt REPLACE "(.+)" "daslib/\\1.das" OUTPUT_VARIABLE _prebuilt_files)
+    list(TRANSFORM _prebuilt_aot REPLACE "(.+)" "daslib/\\1.das" OUTPUT_VARIABLE _prebuilt_aot_files)
+    if(DAS_PREBUILT_DASLIB)
+        set(_records ${DAS_BOOTSTRAP_DIR}/daslib_records)
+        list(TRANSFORM _prebuilt_aot REPLACE "(.+)"
+            "${PROJECT_SOURCE_DIR}/daslib/_aot_generated/daslib_prebuilt_\\1.das.cpp"
+            OUTPUT_VARIABLE _prebuilt_gen)
+        ADD_CUSTOM_TARGET(daslib_prebuilt BYPRODUCTS ${_prebuilt_gen} ${_records}.cpp
+            COMMAND ${CMAKE_COMMAND} --build ${DAS_BOOTSTRAP_DIR} --config $<CONFIG> --target daslib_prebuilt)
+        if(DAS_PGO)
+            ADD_DEPENDENCIES(daslib_prebuilt das_pgo_profile)
+        endif()
+        ADD_DEPENDENCIES(daslang_main daslib_prebuilt)
+        target_sources(daslang_main PRIVATE ${_prebuilt_gen} ${_records}.cpp)
+    elseif(DAS_BOOTSTRAP)
+        set(_records ${CMAKE_BINARY_DIR}/daslib_records)
+        list(TRANSFORM _prebuilt REPLACE "(.+)" "require daslib/\\1 public\n" OUTPUT_VARIABLE _root)
+        string(JOIN "" _root "options gen2\n" ${_root})
+        file(CONFIGURE OUTPUT ${_records}.das CONTENT "${_root}")
+        ADD_CUSTOM_COMMAND(OUTPUT ${_records}.cpp
+            DEPENDS daslang_static ${_records}.das ${_prebuilt_files} utils/aot/embed_module_cache.das
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+            COMMAND ${CMAKE_COMMAND} -E rm -f ${_records}.dascache
+            COMMAND daslang_static -module-cache ${_records}.dascache -compile-only ${_records}.das
+            COMMAND daslang_static utils/aot/embed_module_cache.das -- ${_records}.dascache ${_records}.cpp)
+        ADD_CUSTOM_TARGET(daslib_prebuilt DEPENDS ${_records}.cpp)
+        DAS_AOT_LIB("${_prebuilt_aot_files}" _prebuilt_gen daslib_prebuilt daslang_static)
+    endif()
     SETUP_STUB_BINARY(daslang daslang_main)
     # Export daslang target, so it can be found
     # as a target (for example in aot).

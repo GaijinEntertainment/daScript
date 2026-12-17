@@ -301,7 +301,7 @@ jobs:
                   # elaborated `struct Profile` to avoid that — keeping clang consistent
                   # across CI eliminates the divergence.
                   CC=clang CXX=clang++ cmake --no-warn-unused-cli -B./build -DCMAKE_BUILD_TYPE:STRING=${{ matrix.cmake_preset }} \
-                    -G "${{ matrix.cmake_generator }}" $ACTIVE_MODULES $DAS_TEST_BUDGETS -DDAS_PGO=ON
+                    -G "${{ matrix.cmake_generator }}" $ACTIVE_MODULES $DAS_TEST_BUDGETS -DDAS_PGO=ON -DDAS_PREBUILT_DASLIB=ON
                   cmake --build ./build --config ${{ matrix.cmake_preset }} --parallel
                   ;;
                 *)
@@ -309,7 +309,7 @@ jobs:
 
                   CC=clang CXX=clang++ cmake --no-warn-unused-cli -B./build -DCMAKE_OSX_ARCHITECTURES="${{ matrix.architecture_string }}" \
                     -DCMAKE_BUILD_TYPE:STRING=${{ matrix.cmake_preset }} -DCMAKE_CXX_FLAGS="$CXXFLAGS" \
-                    -G "${{ matrix.cmake_generator }}" $ACTIVE_MODULES $DAS_TEST_BUDGETS -DDAS_PGO=ON
+                    -G "${{ matrix.cmake_generator }}" $ACTIVE_MODULES $DAS_TEST_BUDGETS -DDAS_PGO=ON -DDAS_PREBUILT_DASLIB=ON
 
                   cmake --build ./build --config ${{ matrix.cmake_preset }} --parallel
                   ;;
