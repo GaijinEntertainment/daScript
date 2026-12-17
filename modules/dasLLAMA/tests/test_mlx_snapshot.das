@@ -35,7 +35,8 @@ require _metal_mtp_cells   // mtp_parity_qwen36_35b_mlx_cut, METAL_MTP_CELLS_CTX
 // not stocked, where the snapshot sits above the large tier without
 // DASLLAMA_PARITY_FULL=1, and the Metal forms where the build carries
 // no dasMetal, the run is interpreted (`jit_only`) or the arm filter
-// reaches none of their cells. The Llama-3.2-1B 8-bit snapshot's
+// reaches none of their cells; the 35B cut's wide legs skip where the
+// key-split flash does not serve (`metal_prefill_attn_split_on`). The Llama-3.2-1B 8-bit snapshot's
 // block runs beside its GGUF twin's, in that twin's test
 // (`test_gpu_resident_llama.das`); the Qwen3.8-27B 4-bit snapshot's
 // cells ride its trunk's block (`mlx_qwen38_27b_forms`,
@@ -382,10 +383,10 @@ def private wide_windows_metal(t : T?; var trg : Model) {
         var inscope wide : array<array<float>>
         var inscope wide3 : array<array<float>>   //! the staged trio's wide rows: their compare's control
         let flash_knob = get_metal_prefill_attn_flash()
-        let flash = metal_prefill_attn_flash_on()
-        let flash_say = "DASLLAMA_METAL_PF_ATTN_FLASH {flash_knob}, the one-pass probe {flash}"
-        if (!flash) {
-            t |> skip("metal-35b-cut: the one-pass attention does not serve on this box ({flash_say}) - its legs do not run")
+        let split_on = metal_prefill_attn_split_on()
+        let flash_say = "DASLLAMA_METAL_PF_ATTN_FLASH {flash_knob}, the key split ready {split_on}"
+        if (!split_on) {
+            t |> skip("metal-35b-cut: the key-split flash does not serve on this box ({flash_say}) - its legs do not run")
         }
         with_dasllama_jobque_() {
             with_metal_rails(MetalRails(decode = false)) {
@@ -400,7 +401,7 @@ def private wide_windows_metal(t : T?; var trg : Model) {
                     let fl0 = metal_prefill_attn_flash_served()
                     eval_(trg, sg, ids)
                     t |> equal(metal_prefill_stats().prefills - pf0, 1l, "a {n}-row call was one window the device served")
-                    if (flash) {   //! the one-pass attention, then the same window on the staged trio
+                    if (split_on) {   //! the one-pass attention, then the same window on the staged trio
                         t |> equal(metal_prefill_attn_flash_served() - fl0, natt, "... its {natt} attention layer(s) on the one-pass form ({flash_say})")
                         set_metal_prefill_attn_flash(false)
                         var s3 = make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
@@ -428,7 +429,7 @@ def private wide_windows_metal(t : T?; var trg : Model) {
                     delete sg
                     delete sp
                 }
-                if (flash) {
+                if (split_on) {
                     short_window_takes_the_split(t, trg, all, natt)
                 }
             }

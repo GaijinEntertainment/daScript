@@ -551,7 +551,7 @@ struct public MetalEnv {
     @clarg_doc = "The all-queries form of a step's attention: the rows from which a one-stream step past the tile form's far count attends, on a full-context layer at a head of 256 with eight q heads a K/V head, on the form that stages each 32-key tile of K and V once for every query of the head. 0 keeps the tile forms."
     attn_all : int = 2
 
-    @clarg_doc = "A window's f16 attention runs one pass - scores, row softmax and P V a 16-key step on simdgroup-scope products, no score slab - at every head the key-split flash stamps (64, 96, 128, 256, 512), where the box's probe of the form passes; 0 takes the score slab's staged trio and the panel forms, the region-fed form off with it - the A/B rail."
+    @clarg_doc = "A window's f16 attention runs one pass - scores, row softmax and P V a key step at a time, no score slab - at every head the key-split flash stamps (64, 96, 128, 256, 512): on the matrix unit where the box's probe of its form passes, else on 8x8 simdgroup matrices; 0 takes the score slab's staged trio and the panel forms, the region-fed form off with it - the A/B rail."
     pf_attn_flash : bool = true
 
     @clarg_doc = "The fewest rows of a window segment the masked one-pass flash serves on an indexer layer (`MetalAttnFlashMask`, unsplit: one tile walks every key in series); a shorter segment's dense rows take the key-split flash."

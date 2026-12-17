@@ -31,3 +31,13 @@ page-locked host memory.
 **Done when:** The table's shards bind from host-visible or imported host memory (`VK_EXT_external_memory_host`) where
 the device copy has no room, that form is measured against the host's gather on an integrated and a discrete device,
 and `pinned` takes it.
+
+# Metal
+
+## An f16 window still copies its history where the region-fed form declines
+
+**Code:** `region_fed` in `metal_prefill_window`, `pf_gather_cached_host`, `pf_enc_kv_feed` (`dasllama/dasllama_metal_prefill.das`).
+**Problem:** An f16 window the region-fed form declines - `DASLLAMA_METAL_PF_REGION=0`, a ringed window past the ring's
+slack, key rows that do not pad to 64 inside `seq_len`, an output-only window - reads its keys off f32 panels the host
+fills from the region, and short ones through the score slab.
+**Done when:** Every f16 window reads its keys in place in the region, and no f16 row is copied into a panel.

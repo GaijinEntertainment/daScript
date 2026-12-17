@@ -329,7 +329,7 @@ routed stacks) - the teacher-forced logits on the Metal rails against mlx-lm's o
 then a counting window twice, every routed site on the member's tensor twins and then, the twin knee pinned to 0, on its base
 tile, each window's last row within 3.0 of the CPU rails' (reads 1.69 / 1.70, the prompt one token short outside), and eight
 greedy device steps from the base leg the CPU rails' ids with every routed stack read through the member's routed stamps -
-the routed pair's affine arms where the pair's knob is on, the expert-indexed GEMV's wide stamp otherwise; `metal-35b-cut` (family `qwen35moe`, small tier: `Qwen3.6-35B-A3B-4L-MLX-4bit-local`, the first four blocks of the 35B pack whose router is 8-bit, a snapshot folder under the models directory made by `harness/mlx_cut_layers.py <pack> <folder> 4`) - the blob holds the router in the pack's own format alone (`router_kq`, mlx8b, no half and no f32 row), the load asserting its four blocks, then `metal-35b`'s window on both tile forms - every recurrent layer's beta and alpha planes one site (`metal_prefill_dn_ba_one_sites`) - and its eight greedy steps against the CPU rails', the fused chain serving them (`metal_fat_chain_why` empty, the mlx4b fat stamps counted three a layer an encoded step), two more steps with the chain off (`with_metal_kq_fat(0)`) reading no fat stamp and the steps counting no beta and alpha site (the counters' control); then the wide windows, a driver-against-itself compare: the first 4096 and the first 8192 ids of a counting prompt each one device window, its last row within 0.05 of the same ids' row in 2048-row windows (reads 0.0015), the two wide rows outside that bar of each other (the control); where the one-pass attention serves (`DASLLAMA_METAL_PF_ATTN_FLASH` and its probe, both named in the asserts; a box where it does not registers a skip naming both) each wide window with the knob off - the staged trio, no one-pass segment counted - within that bar of the one-pass row, the trio's two wide rows outside it of each other (the control), and a 64-row window behind 2048 rows on the key-split flash, a split segment an attention layer, the same window with the knob off on the staged trio with none counted, the two last rows within that bar, the split's row against the 2048-row head's own outside it (the control); every compare logs both argmax pieces. The CPU
+the routed pair's affine arms where the pair's knob is on, the expert-indexed GEMV's wide stamp otherwise; `metal-35b-cut` (family `qwen35moe`, small tier: `Qwen3.6-35B-A3B-4L-MLX-4bit-local`, the first four blocks of the 35B pack whose router is 8-bit, a snapshot folder under the models directory made by `harness/mlx_cut_layers.py <pack> <folder> 4`) - the blob holds the router in the pack's own format alone (`router_kq`, mlx8b, no half and no f32 row), the load asserting its four blocks, then `metal-35b`'s window on both tile forms - every recurrent layer's beta and alpha planes one site (`metal_prefill_dn_ba_one_sites`) - and its eight greedy steps against the CPU rails', the fused chain serving them (`metal_fat_chain_why` empty, the mlx4b fat stamps counted three a layer an encoded step), two more steps with the chain off (`with_metal_kq_fat(0)`) reading no fat stamp and the steps counting no beta and alpha site (the counters' control); then the wide windows, a driver-against-itself compare: the first 4096 and the first 8192 ids of a counting prompt each one device window, its last row within 0.05 of the same ids' row in 2048-row windows (reads 0.0015), the two wide rows outside that bar of each other (the control); where the key-split flash serves (`metal_prefill_attn_split_on`: `DASLLAMA_METAL_PF_ATTN_FLASH` and a back end's stamps, both named in the asserts; a box where it does not registers a skip naming both) each wide window with the knob off - the staged trio, no one-pass segment counted - within that bar of the one-pass row, the trio's two wide rows outside it of each other (the control), and a 64-row window behind 2048 rows on the key-split flash, a split segment an attention layer, the same window with the knob off on the staged trio with none counted, the two last rows within that bar, the split's row against the 2048-row head's own outside it (the control); every compare logs both argmax pieces. The CPU
 cell beside them (`test_mlx_qwen36_35b_a3b_4bit`, the same tier) holds the expert geometry, the mlx4b routed and shared planes,
 the teacher-forced CPU logits within 0.4 of mlx-lm's (reads 0.25; each row against the next position's oracle as the control)
 and a greedy count. The whole test is gated on
@@ -663,7 +663,7 @@ sandwich, each branch under its post norm, the E-series' per-layer embedding bra
 control), the same argmax on the whole files (a cut row logs both picks), both picks decoded, the narrowed
 residual's row 0 off the full one's and `keep_hidden` restoring the full plane bit for bit - `lastrow_ab`, the mm-tail arm's
 SmolLM2 legs' form), `base mm-tail s16
-kq cont attn-dev region region-codec region-cap segs span span-fused span-mrope span-ds dim qkv moe-gemv moe-base kq-tail kq-scratch bf16-split` (moe-base = the routed
+kq cont attn-dev attn-sg region region-codec region-cap segs span span-fused span-mrope span-ds dim qkv moe-gemv moe-base kq-tail kq-scratch bf16-split` (moe-base = the routed
 block's two GEMM forms on split-format expert carriers (`moe_base_metal`, family `qwen3moe`: the seven-block
 cuts of Qwen3-30B-A3B UD-Q3_K_XL and UD-IQ2_XXS, loaded under the Metal mode so IQ3_S planes read their grid form): a 280-row
 then a 20-row window on the tensor twins over the gather panel, then with the panel off - the gate and up sites on the
@@ -731,13 +731,24 @@ layer (`metal_prefill_attn_tiny_served`), its continuation's logits within the b
 the continuation started one token later outside it, the one window counting no fused-attention window; an 8-row non-causal span
 from position 0 on the same fused attention, its continuation within the bar of the same rows as one window, the span read
 causally outside it; the decode step
-after them within the bar across the two forms; and the panel form under no `attn_dev` crown storing both windows' rows
-in the region;
+after them within the bar across the two forms; and the panel form under no `attn_dev` crown with the region knob off storing both windows' rows
+in the region; the arm skips by name where the key-split flash does not serve (`metal_prefill_attn_split_on`), and its short
+windows where the box's split runs on simdgroup matrices, whose 64-key step takes the 29-row window to the fused attention too;
 attn-dev = the key-split flash against the staged trio (the flash knob off) on one blob twin under the pinned `attn_dev`
 crown - a 300-row window, then a 384-row continuation, the last row's logits within 0.4% of the largest, the continuation
 started one token later as the control, the same next token on both forms, and the census counting the key-split flash
 stamp for the model's head size (`metal_attn_flash_split<hs>`) once per attention layer in each window and its merge
 (`metal_attn_flash_comb`) in each window the split plan cuts into more than one split, no pair stamp, and the flash knob off counting no key-split stamp;
+attn-sg = attn-dev's windows under crowns without `attn_dev` - the path of a box without the matrix unit's flash: the key
+split on simdgroup matrices (`metal_prefill_attn_back_end`), the region-fed form pinned on, its stamp (`metal_attn_flash_sg<hs>`)
+once per attention layer in each window and the back end's witness (`metal_prefill_attn_sg_served`) counting the same, no trio
+and no pair stamp, its logits within attn-dev's bar of the staged trio's; then the same two windows on a forward that wants no
+twin panel (`set_metal_prefill_twin_panels_off_probe_`: a box whose toolchain builds no twin stamp), every window still
+region-fed on the window's own Q scratch and within the bar of the twin panel's rows, the continuation one token off outside it;
+then a 40-row window from position 0 - under the 64 keys a block reads - on the decode's fused attention once per attention
+layer and no key-split stamp, within the bar of the same rows on the matrix unit's split flash (the crowns with `attn_dev`
+back for that window) and the rows one token on outside it; a box without the unit skips that compare by name; every compare
+asserts its rows finite and logs both argmax pieces;
 mm-tail = the GEMV-tail residue peel -
 four fixtures, npos % 32 == 1 (the lone row rides the reduction-split GEMV), == 2 (the b4
 form at 2 rows), == 5 (two b4 dispatches, 4 rows + 1) and npos == 4 (the pure-tail leg,

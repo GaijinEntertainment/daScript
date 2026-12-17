@@ -274,6 +274,15 @@ def with_flash_pinned(body : block<void>) {
     }
 }
 
+//! the census name of the key-split flash's stamp at head `hs` on the box's back end (`metal_prefill_attn_back_end`) - ask it after a window ran
+def attn_split_stamp(hs : int64) : string {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        return metal_prefill_attn_back_end() == AttnSplitBackEnd.simdgroup ? "metal_attn_flash_sg{hs}" : "metal_attn_flash_split{hs}"
+    } else {
+        return "metal_attn_flash_split{hs}"
+    }
+}
+
 //! true, the cell skipped under `tag`, where the box's probe of the one-pass flash missed the matrix unit's lane layout
 //! (`metal_prefill_attn_flash_on`) - asked after a window ran, which runs the probe
 def flash_probe_missed(t : T?; tag : string) : bool {

@@ -126,6 +126,19 @@ def ptr_maxrel(a, want : float const?; n : int64) : float {
     return m
 }
 
+//! the largest difference of `a` from `want` over `n` floats, over `want`'s largest magnitude - a row that cancels toward zero
+//! weighs as little as it reads
+def ptr_peak_rel(a, want : float const?; n : int64) : float {
+    var diff = 0.0
+    var peak = 0.0
+    for (i in range64(n)) {
+        let w = unsafe(want[i])
+        diff = max(diff, abs(unsafe(a[i]) - w))
+        peak = max(peak, abs(w))
+    }
+    return diff / max(peak, 1e-30)
+}
+
 //! an arm's time, its ratio to the baseline's, and WRONG with the difference past `bar`
 def race_cell(ms, base_ms : double; rel, bar : float) : string {
     let bad = rel <= bar ? "" : " WRONG {rel}"
@@ -140,4 +153,12 @@ def race_pso(dev : MetalDevice?; src, entry : string; fm : bool) : MetalComputeP
         print("pso {entry}: {err}\n")
     }
     return p
+}
+
+//! the command-line argument after `key`, "0" where none follows it
+def find_value_after(args : array<string>; key : string) : string {
+    for (i in range(length(args) - 1)) {
+        return args[i + 1] if (args[i] == key)
+    }
+    return "0"
 }
