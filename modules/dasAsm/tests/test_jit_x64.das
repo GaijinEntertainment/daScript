@@ -1424,6 +1424,14 @@ def mark_twice(a : int) : int => a * 2
 var g_mark_fns : table<string; MarkFn>
 var g_mark_fn : MarkFn
 
+//! seven parameters before it put `fn` past the argument registers:
+//! the call passes it in the argument array
+[export, sideeffects, no_jit]
+def mark_fn_is_none(_a, _b, _c, _d, _e, _f, _g : int; fn : MarkFn) : bool => fn == null
+
+[export, sideeffects]
+def mark_fn_passed() : bool => mark_fn_is_none(1, 2, 3, 4, 5, 6, 7, default<MarkFn>)
+
 [export, sideeffects]
 def mark_fn_or_none(name : string) : int {
     g_mark_fn = g_mark_fns?[name] ?? MarkFn()
@@ -2704,7 +2712,7 @@ def test_blocks_and_finally(t : T?) {
     }
 }
 
-[test(description = "a dynamic array literal, delete of an object, a returned reference, ?? over a value in memory or a function value and a variant's field by name compile to the interpreter's answers")]
+[test(description = "a dynamic array literal, delete of an object, a returned reference, ?? over a value in memory or a function value, a zero function value passed in the argument array and a variant's field by name compile to the interpreter's answers")]
 def test_tail(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -2712,7 +2720,7 @@ def test_tail(t : T?) {
     }
     var code = jit_these(t,
                          ["Gauge`Gauge", "gauge_marks", "last_mark", "tagged_or", "tagged_pick",
-                          "shape_fields", "guarded_rem", "mark_fn_or_none"])
+                          "shape_fields", "guarded_rem", "mark_fn_or_none", "mark_fn_passed"])
     t |> equal(gauge_marks(g_seven), 309)
     var marks <- [Tagged(name = "first"), Tagged(name = "second", pair = (a = 2, b = ""))]
     last_mark(marks).name = "changed"
@@ -2725,6 +2733,7 @@ def test_tail(t : T?) {
     g_mark_fns |> insert("twice", @@mark_twice)
     t |> equal(mark_fn_or_none("twice"), 608)
     g_mark_fns |> clear()
+    t |> success(mark_fn_passed(), "a zero function in the argument array is all eight bytes")
     t |> equal(shape_fields(Shape(box = float2(1.5, 2.5))), 4.)
     t |> equal(guarded_rem(g_seven, 4), 32, "a try that ran to its end")
     t |> equal(guarded_rem(g_seven, g_zero), -1009,
@@ -2738,6 +2747,7 @@ def test_tail(t : T?) {
         remove_jit(@@shape_fields)
         remove_jit(@@guarded_rem)
         remove_jit(@@mark_fn_or_none)
+        remove_jit(@@mark_fn_passed)
     }
     release(code)
 }

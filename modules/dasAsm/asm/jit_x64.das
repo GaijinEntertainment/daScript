@@ -1672,7 +1672,7 @@ class JitVisitor : JitFrame {
             arg_reg(2, CTX)
             call_runtime(get_jit_invoke_block(), "jit_invoke_block")
         }
-        set_loc(expr, home)
+        set_loc(expr, read_from_own_place(expr) ? typed(home, expr.makeType) : home)
     }
 
     //! a variant literal: its memory is zeroed, then the number of its
