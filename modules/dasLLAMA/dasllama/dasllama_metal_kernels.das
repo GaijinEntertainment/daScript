@@ -3963,7 +3963,7 @@ def private sqd_part_base(bb, nheads, h, hp, gsg, nsgs, hs : uint; wide : bool; 
 class template MetalSqAttnDKvT {
     @ssbo @binding = 0 @role = "read" kc : array<KT>
     @ssbo @binding = 1 @role = "read" vc : array<KT>
-    @ssbo @binding = 2 @role = "read" q : array<float4>
+    @ssbo @binding = 2 @role = "read" @off = "qoff" q : array<float4>   //! the rows from their first at a byte offset
     @ssbo @binding = 3 @role = "write" part : array<float>
     @ssbo @binding = 4 @role = "read" @off = "rtoff" rt : array<uint64>
     @uniform @binding = 5 ka : SqAttnDArgs
@@ -4998,7 +4998,7 @@ def private attn_all_probe() : bool {   // nolint:STYLE038 - one reference atten
 class template MetalSqAttnCombDT {
     @ssbo @binding = 0 @role = "read" part : array<float4>
     @ssbo @binding = 1 @role = "write" @off = "yoff" yo : array<float>   //! the rows from their first at a byte offset
-    @ssbo @binding = 2 @role = "read" @off = "rtoff" rt : array<uint64>
+    @ssbo @binding = 2 @role = "read" @off = "rtoff" @template_gate = "!NO_ROUTE" rt : array<uint64>
     @uniform @binding = 3 ka : SqAttnCombDArgs
     @ssbo @binding = 14 @role = "write" @template_gate = XT yt : array<float16>   //! the rows in the rows8 x table's k-slot order
     @ssbo @binding = 15 @role = "write" @template_gate = XT ys : array<float>     //! ... and their token sums
@@ -5006,6 +5006,7 @@ class template MetalSqAttnCombDT {
     @workgroup wacc : float[512]
     @workgroup wml : float[8]
     @template_constant XT : bool = false   //!< the rows8 table beside the rows: a head of whole 32-blocks, at most eight rows
+    @template_constant NO_ROUTE : bool = false   //!< every row merges `nchmax` entries - the key-split flash's splits - and reads no route
 
     def comb_d {
         let nchmax = ka.nchmax
@@ -5016,8 +5017,10 @@ class template MetalSqAttnCombDT {
         let sg = gl_SubgroupID
         let sl = gl_SubgroupInvocationID
         let lid = gl_LocalInvocationID.x
-        let cnt = rt_cnt(rt, bb)
-        let nch = min((cnt + 31u) / 32u, nchmax)
+        var nch = nchmax
+        static_if (!NO_ROUTE) {
+            nch = min((rt_cnt(rt, bb) + 31u) / 32u, nchmax)
+        }
         let s4 = (hs + 4u) / 4u
         let base4 = (bb * nheads + h) * nchmax * s4
         let ld = hs / 4u   // the lanes that own a quad of this head; the 128-thread group merges four subgroups whatever the head
@@ -6038,7 +6041,7 @@ class template MetalSqAttnDQuantT {
     @ssbo @binding = 1 @role = "read" kqb : array<QB>
     @ssbo @binding = 2 @role = "read" vsh : array<float16>
     @ssbo @binding = 3 @role = "read" vqb : array<QB>
-    @ssbo @binding = 4 @role = "read" q : array<float4>
+    @ssbo @binding = 4 @role = "read" @off = "qoff" q : array<float4>   //! the rows from their first at a byte offset
     @ssbo @binding = 5 @role = "write" part : array<float>
     @ssbo @binding = 6 @role = "read" @off = "rtoff" rt : array<uint64>    //! a row's route words (`rt_k`, `rt_v`, `rt_cap`, `rt_cnt`)
     @uniform @binding = 7 ka : SqAttnDArgs
@@ -9649,41 +9652,42 @@ def attn_d_part_floats(nrows, n_heads, head_size, nsgs : int64) : int64 {
     return nrows * n_heads * halves * nsgs * (head_size / halves + 4l)
 }
 
-def enc_attn_d(enc : MetalComputeEncoder?; kdt : KVDtype; bq, bpart, brt : MetalBuffer?; var ka : SqAttnDArgs; nsgs, nrows, nheads : int64; rtoff : uint64 = 0ul) {
+def enc_attn_d(enc : MetalComputeEncoder?; kdt : KVDtype; bq, bpart, brt : MetalBuffer?; var ka : SqAttnDArgs; nsgs, nrows, nheads : int64; rtoff : uint64 = 0ul;
+               qoff : uint64 = 0ul) {
     if (ka.hs == 512u) {
         if (kdt == KVDtype.q8_0) {
-            enc_attndx_q8_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+            enc_attndx_q8_c(enc, g_arena, g_arena, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         } elif (kdt == KVDtype.tq4) {
-            enc_attndx_tq4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+            enc_attndx_tq4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         } elif (kdt == KVDtype.nvfp4) {
-            enc_attndx_nv4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+            enc_attndx_nv4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         } elif (kdt == KVDtype.f16) {
-            enc_attndx16_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+            enc_attndx16_c(enc, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         } else {
-            enc_attndx32_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+            enc_attndx32_c(enc, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         }
     } elif (ka.hs == 256u) {
         if (kdt == KVDtype.q8_0) {
-            enc_attndw_q8_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+            enc_attndw_q8_c(enc, g_arena, g_arena, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         } elif (kdt == KVDtype.tq4) {
-            enc_attndw_tq4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+            enc_attndw_tq4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         } elif (kdt == KVDtype.nvfp4) {
-            enc_attndw_nv4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+            enc_attndw_nv4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         } elif (kdt == KVDtype.f16) {
-            enc_attndw16_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+            enc_attndw16_c(enc, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         } else {
-            enc_attndw32_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+            enc_attndw32_c(enc, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         }
     } elif (kdt == KVDtype.q8_0) {
-        enc_attnd_q8_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+        enc_attnd_q8_c(enc, g_arena, g_arena, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
     } elif (kdt == KVDtype.tq4) {
-        enc_attnd_tq4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+        enc_attnd_tq4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
     } elif (kdt == KVDtype.nvfp4) {
-        enc_attnd_nv4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+        enc_attnd_nv4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
     } elif (kdt == KVDtype.f16) {
-        enc_attnd16_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+        enc_attnd16_c(enc, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
     } else {
-        enc_attnd32_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+        enc_attnd32_c(enc, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
     }
 }
 

@@ -9,6 +9,7 @@ module _metal_race_fixture shared public
 //! A figure drops the caller's `RaceClock.burn` warmup chains and is computed over the `rounds` timed after them.
 
 require math
+require daslib/f16_cvt
 require metal/das_metal_boost
 require dasllama/dasllama_metal_common   // race_uniform_u32
 require _race_fixture   // held: the largest difference and its magnitude bound
@@ -96,4 +97,47 @@ def rounds_in_turn(queue : MetalCommandQueue?; clk : RaceClock; narms : int; ste
         }
     }
     return <- us
+}
+
+//! `n` halves off a fixed generator, each a multiple of 1/64 in [-amp, amp)
+def race_halves(n : int64; seed : uint; amp : float) : array<uint16> {
+    var a : array<uint16>
+    a |> reserve(n)
+    a |> resize(n)
+    var s = seed
+    for (i in range64(n)) {
+        s = s * 1664525u + 1013904223u
+        let u = float((s >> 12u) & 1023u) / 512.0 - 1.0
+        a[i] = uint16(f32_to_f16(floor(u * amp * 64.0) / 64.0))
+    }
+    return <- a
+}
+
+//! a shared buffer's contents as floats, read in place
+def floats_of(b : MetalBuffer?) : float const? => unsafe(reinterpret<float const?>(metal_buffer_contents(b)))
+
+//! the largest relative difference of `a` from `want` over `n` floats, under a floor of 1e-3
+def ptr_maxrel(a, want : float const?; n : int64) : float {
+    var m = 0.0
+    for (i in range64(n)) {
+        let w = unsafe(want[i])
+        m = max(m, abs(unsafe(a[i]) - w) / max(abs(w), 1e-3))
+    }
+    return m
+}
+
+//! an arm's time, its ratio to the baseline's, and WRONG with the difference past `bar`
+def race_cell(ms, base_ms : double; rel, bar : float) : string {
+    let bad = rel <= bar ? "" : " WRONG {rel}"
+    return "{fmt(":.3f", ms)} ({fmt(":.2f", ms / base_ms)}{bad})"
+}
+
+//! a pipeline built from `src`, its error printed where it does not build
+def race_pso(dev : MetalDevice?; src, entry : string; fm : bool) : MetalComputePipeline? {
+    var err = ""
+    var p = pipeline_from_source(dev, src, entry, fm, err)
+    if (p == null) {
+        print("pso {entry}: {err}\n")
+    }
+    return p
 }

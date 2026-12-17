@@ -545,16 +545,16 @@ struct public MetalEnv {
     @clarg_doc = "The decode step's fused dispatches: 0 the plain chain, 1 the fat-threadgroup iq4xs GEMV shape at every single-row site it serves and the deltanet conv + scan + gate as one dispatch wherever a group holds one row (the single row, the batch's rows), 2 the single row's fused chain as well - the layer norms in the GEMV prologues, the residual adds in the wo / deltanet-out epilogues, the router under its own norm, the routed gate, up and act in one dispatch and the routed down with the shared expert's and the combine onto the residual in one, no seam dispatch (a model every layer of which the chain serves; the plain chain elsewhere), 3 that chain over a two-row verify's rows too, its dense sites on the row-grid family (the affine members: an x row a threadgroup, four weight rows a simdgroup, the norm folded into the x read)."
     kq_fat : int = 3
 
-    @clarg_doc = "An f16-KV prefill window's attention reads every key in the session's K/V region, where the window's rows land as halves (the device pair, at any row count); 0 reads the keys off the window's own f32 panels, which store the rows in the region after - the A/B rail."
+    @clarg_doc = "An f16-KV prefill window's attention reads every key in the session's K/V region, where the window's rows land as halves (the key-split flash, at any row count); 0 reads the keys off the window's own f32 panels, which store the rows in the region after - the A/B rail."
     pf_region : bool = true
 
     @clarg_doc = "The all-queries form of a step's attention: the rows from which a one-stream step past the tile form's far count attends, on a full-context layer at a head of 256 with eight q heads a K/V head, on the form that stages each 32-key tile of K and V once for every query of the head. 0 keeps the tile forms."
     attn_all : int = 2
 
-    @clarg_doc = "A region-fed window's attention at a head of 256 runs one pass - scores, row softmax and P V a 16-key step on simdgroup-scope products, no score slab - on a layer with no window, soft cap, sinks, ring or uniform span, where the box's probe of the form passes; 0 keeps the three-pass device pair - the A/B rail."
+    @clarg_doc = "A window's f16 attention runs one pass - scores, row softmax and P V a 16-key step on simdgroup-scope products, no score slab - at every head the key-split flash stamps (64, 96, 128, 256, 512), where the box's probe of the form passes; 0 takes the score slab's staged trio and the panel forms, the region-fed form off with it - the A/B rail."
     pf_attn_flash : bool = true
 
-    @clarg_doc = "The fewest rows of a window segment the one-pass attention serves; a shorter segment takes the three-pass device pair. One tile of the one-pass form walks every key in series, so a few tiles behind a long context pay the whole walk with nothing beside them, where the pair's cost follows the rows."
+    @clarg_doc = "The fewest rows of a window segment the masked one-pass flash serves on an indexer layer (`MetalAttnFlashMask`, unsplit: one tile walks every key in series); a shorter segment's dense rows take the key-split flash."
     pf_attn_flash_min_rows : int = 256
 
     @clarg_doc = "Pin the served working set (weight regions, planes, the recycled pool buffers) in an MTLResidencySet, macOS 15+: the per-commit residency pass stays a no-op, so the first submission after a CPU-only window stops repaying it (~15 ms/encode on the M1 Max released-rig image cell; 0 is the A/B rail."

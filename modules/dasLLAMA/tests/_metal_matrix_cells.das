@@ -910,7 +910,7 @@ let private HEAD96_STAMP = "MetalSqAttnDF16_metal_sq_attn_d"
 let private HEAD96_BAR = 4.0
 
 //! the metal-overrides generate with its witnesses: the greedy chain
-//! on the fp32 token table, the device pair's tail stamp past 64
+//! on the fp32 token table, the key-split flash at a head off the 64 lattice, region-fed and panel-fed
 def private family_gen_metal(t : T?; m : Model; tag : string;
                              var gpu : array<int64>) {   // nolint:LINT012,LINT019
     static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -919,7 +919,9 @@ def private family_gen_metal(t : T?; m : Model; tag : string;
         let region_before = metal_prefill_region_served()
         let spec_before = metal_decode_spec_stats().hits
         delete gpu
-        gpu <- metal_generate(m, prompt, length(prompt) + 8)
+        with_flash_pinned() {
+            gpu <- metal_generate(m, prompt, length(prompt) + 8)
+        }
         if (!m.emb_q8 && !cls_kq(m) && !m.planes_trimmed) {
             let hits = metal_decode_spec_stats().hits - spec_before
             t |> success(hits > 0l,
@@ -927,16 +929,43 @@ def private family_gen_metal(t : T?; m : Model; tag : string;
         }
         if (m.config.head_size % 64l != 0l) {
             if (metal_prefill_region_served() > region_before) {
-                let tails = (metal_kernel_count("MetalAttnAVDevTail_metal_attn_av_dev")
-                    + metal_kernel_count("MetalAttnAVDev128Tail_metal_attn_av_dev"))
-                t |> success(tails > 0l, ("{tag}: the device pair's tail stamp served the head's " +
-                    "columns past its 64-wide tiles ({tails} dispatches)"))
+                let fl = metal_kernel_count("metal_attn_flash_split{m.config.head_size}")
+                t |> success(fl > 0l, "{tag}: the key-split flash's stamp at the head off the 64 lattice served it ({fl} dispatches)")
+                let was = get_metal_prefill_attn_flash()
+                set_metal_prefill_attn_flash(false)
+                metal_kernel_coverage_reset()
+                let sp0 = metal_prefill_attn_split_served()
+                var inscope off <- metal_generate(m, prompt, length(prompt) + 1)
+                set_metal_prefill_attn_flash(was)
+                t |> equal(metal_kernel_count("metal_attn_flash_split{m.config.head_size}") + metal_prefill_attn_split_served() - sp0, 0l,
+                    "{tag}: the control: the flash knob off serves no window on the key-split flash")
+                panel_split_leg(t, m, tag)
             } else {
-                t |> skip(
-                    ("{tag}: the region-fed window did not serve (no attn_dev crown on this " +
-                    "box) - the tail stamp's witness stands down"))
+                t |> skip("{tag}: the region-fed window did not serve on this box - the head's flash witness stands down")
             }
         }
+    }
+}
+
+let private PANEL_SPLIT_ROWS = 300   //! a window past the twins' floor (`CVT_MIN_ROWS`)
+
+//! the panel form at a head off the 64 lattice: with the region knob off, a window past the twins' floor takes the key-split
+//! flash at the head through the panels' f16 twins, and the staged trio - the score slab's form - serves none of it
+def private panel_split_leg(t : T?; m : Model; tag : string) {   // nolint:LINT012,LINT019
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var inscope prompt <- encode(m, counting_prompt(1, 400), true, false)
+        t |> success(length(prompt) >= PANEL_SPLIT_ROWS, "{tag}: the panel prompt holds {PANEL_SPLIT_ROWS} ids ({length(prompt)})")
+        return if (length(prompt) < PANEL_SPLIT_ROWS)
+        var inscope ids <- [for (i in range(PANEL_SPLIT_ROWS)); prompt[i]]
+        let was = get_metal_prefill_region()
+        set_metal_prefill_region(false)
+        metal_kernel_coverage_reset()
+        var inscope row <- window_last_logits(m, ids)
+        set_metal_prefill_region(was)
+        let fl = metal_kernel_count("metal_attn_flash_split{m.config.head_size}")
+        t |> success(fl > 0l, "{tag}: the panel form's {PANEL_SPLIT_ROWS}-row window on the key-split flash at the head ({fl} dispatches)")
+        t |> equal(metal_kernel_count("metal_attn_rowstat"), 0l, "{tag}: ... and the staged trio serves none of it - no score slab")
+        t |> success(all_finite(row), "{tag}: the panel window's last row is finite")
     }
 }
 
@@ -1197,10 +1226,15 @@ def private ring_leg(t : T?; m : Model; tag : string; prompt : array<int64>; rin
             let de0 = metal_decode_count()
             let pf0 = metal_prefill_count()
             let mf0 = metal_prefill_region_served()
+            let sp0 = metal_prefill_attn_split_served()
             let dev0 = metal_prefill_dev_cached_rows()
             let host0 = metal_prefill_host_gathered_rows()
             var s = make_run_state(m.config, kdt, kdt)
-            var got <- ring_row_walk(m, s, prompt, 256l, 24)
+            var got : array<int64>
+            with_flash_pinned() {
+                var inscope walk <- ring_row_walk(m, s, prompt, 256l, 24)
+                got |> push_from(walk)
+            }
             legs.dev |> push(metal_prefill_dev_cached_rows() - dev0)
             legs.host |> push(metal_prefill_host_gathered_rows() - host0)
             var nring = 0l   //! among the layers that own rows
@@ -1209,6 +1243,10 @@ def private ring_leg(t : T?; m : Model; tag : string; prompt : array<int64>; rin
             }
             legs.ringed |> push(nring)
             legs.fed |> push(metal_prefill_region_served() - mf0)
+            if (kdt == KVDtype.f16 && !flash_probe_missed(t, "{tag}/ring {ringed}")) {
+                t |> success(metal_prefill_attn_split_served() > sp0,
+                    "{tag}/ring {ringed}: the region-fed windows' attention, the sliding layers' among it, on the key-split flash")
+            }
             legs.rings |> push(kv_region_rings(m))
             if (ringed == 1) {
                 let ring = kv_region_ring(m, 0l)

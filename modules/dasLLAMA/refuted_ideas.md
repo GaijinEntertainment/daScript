@@ -501,6 +501,26 @@ loads.
 the unpack adds ALU.
 **Where it lost:** Apple M1 Max, gemma3-1b one-row decode - about 2% slower.
 
+## Other layouts for the window flash at a head of 512
+
+**Code:** `harness/flash_split_race.das`, `harness/_flash_split_kernels.das`; the engine's stamp is `MetalAttnFlashSplit512`.
+**Idea:** beat the score slab's pair at gemma-4's head-512 layers with another one-pass layout than four simdgroups of 128
+dims summing their partial scores every sixteen keys: the scores exchanged once per 64 keys (`KS = 4`); the tile's rows the
+query heads that share one K/V head; each simdgroup scoring its own sixteen keys over the whole head; the
+step's K and V staged into threadgroup memory once for 32 or 48 rows (the CUDA home's wide tile).
+**Lost because:** the 64-key exchange holds 32 scores a lane and spills; head-sharing gains nothing, the cache already serves
+the K/V re-reads; a whole-head score row is a 256-element left operand a lane and spills; staging takes four barriers a
+step, and 32 KB of threadgroup memory leaves no room to double-buffer it.
+**Where it lost:** Metal, the M5 Max, 16 query heads over 2 KV heads, 64 to 4096 rows behind 8K and 120K keys - 1.1 to 4.6 times
+the four-part stamp.
+
+## A sixteen-row tile for the window flash's small heads
+
+**Code:** `harness/flash_split_race.das`.
+**Idea:** halve the key-split flash's tile to sixteen rows at heads of 128 and 256, for more threadgroups on short windows.
+**Lost because:** every row group re-reads the step's K and V, and the split rule already fills the grid.
+**Where it lost:** Metal, the M5 Max, 64 to 4096 rows behind 8K and 120K keys - 1.1 to 1.36 times the 32-row tile.
+
 # Towers and media
 
 ## Folding TowerRms into ClsArAddRms

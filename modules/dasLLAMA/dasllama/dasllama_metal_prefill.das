@@ -7025,28 +7025,35 @@ class MetalAttnAVDev128Tail : MetalAttnAVDevT {
     override TAIL = true
 }
 
-//! One-pass causal attention of a window's rows at a head of 256: a pair of simdgroups a tile of sixteen rows of one query
-//! head, a step sixteen keys off the K and V halves, no score slab and no row stat. The lane layout is the rows8 matrix
-//! unit's (`rows8_m0`, `rows8_kq`); `pf_attn_flash_probe` holds it on the box.
+//! One-pass causal attention of a window's rows, no score slab: `RG` tiles of sixteen rows of one query head, a tile `SPD`
+//! simdgroups of `DS` dims; under `SPLIT` one `ka.split_keys`-key split, its partials for `MetalAttnFlashComb`. The lane layout is the
+//! rows8 matrix unit's, which `pf_attn_flash_probe` holds on the box.
 [ |> template_struct_instance]
 class template MetalAttnFlashT {
     @template_constant MASK : bool = false   //!< a row drops the keys of a block it sees whole whose mask bit is clear (`qmask`)
+    @template_constant SPLIT : bool = false  //!< a threadgroup a key split, partials out
+    @template_constant DS : uint = 128u      //!< a simdgroup's head dims: 64, 96 or 128
+    @template_constant SPD : int = 2         //!< simdgroups a head
+    @template_constant RG : int = 2          //!< sixteen-row tiles a threadgroup
     @ssbo @binding = 0 @role = "read" @off = "qboff" q : array<float16>    //!< [rows x qd] roped Q halves, the softmax scale folded; a segment's rows at its byte offset
     @ssbo @binding = 1 @role = "read" @off = "koff" k : array<float16>     //!< [keys x kv_dim] roped K halves; no step reads a row past the tile's last key
     @ssbo @binding = 2 @role = "read" @off = "voff" v : array<float16>
-    @ssbo @binding = 3 @role = "write" @off = "xboff" xb : array<float>   //!< [rows x qd]
-    @uniform @binding = 4 ka : FKA   //!< a stamp's `AttnArgs` (or their fields and the mask's): `qrows` the live rows; the first tile's last key is 15 or past it
+    @ssbo @binding = 3 @role = "write" @off = "xboff" xb : array<float>   //!< [rows x qd], or under `SPLIT` the partial plane
+    @uniform @binding = 4 ka : FKA   //!< `AttnArgs`' fields (and the mask's, the split's): `qrows` the live rows; the first tile's last key is 15 or past it
     @workgroup xs : float[1024]    //!< a simdgroup's partial scores, a lane's eight at lane 8
 
     def attn_flash_body {   // nolint:STYLE037,STYLE038 — one kernel body, barrier-coupled
         let sg = gl_SubgroupID
         let lane = gl_SubgroupInvocationID
-        let d0 = (sg & 1u) * 128u
+        let dpart = sg % uint(SPD)
+        let rgi = sg / uint(SPD)
+        let hs = DS * uint(SPD)
+        let d0 = dpart * DS
         let h = gl_WorkGroupID.y
-        let tile0 = gl_WorkGroupID.x * 32u
-        let r0 = tile0 + (sg >> 1u) * 16u + rows8_m0(lane)
+        let tile0 = gl_WorkGroupID.x * uint(RG * 16)
+        let r0 = tile0 + rgi * 16u + rows8_m0(lane)
         let kc = 4u * rows8_kq(lane)
-        var tk, lim, qb : uint[2]
+        var tk, lim, jlo, qb : uint[2]
         var mcw : uint[2]     //! under `MASK` a row's mask word the lane holds, word `mci` of the row, eight steps a word
         var mci : uint[2]
         var mkeep : uint[2]   //! ... and the step's four keys the row keeps, a bit a key
@@ -7054,23 +7061,32 @@ class template MetalAttnFlashT {
             let r = r0 + 8u * uint(i)
             let t = min(r, ka.qrows - 1u)
             tk[i] = r
-            lim[i] = ka.qoff + t
-            qb[i] = t * ka.qd + h * 256u + d0
+            let qpos = ka.qoff + t
+            lim[i] = (ka.uend > 0u && qpos >= ka.ulo && qpos < ka.uend) ? ka.uend - 1u : qpos
+            jlo[i] = pf_av_lo(ka.window, qpos)
+            qb[i] = t * ka.qd + h * hs + d0
             static_if (MASK) {
                 mci[i] = 0xFFFFFFFFu
             }
         }
-        let tgl = ka.qoff + min(tile0 + 31u, ka.qrows - 1u)
+        let tile_last_key = pf_av_hi(ka.uend, ka.ulo, ka.npos, ka.qoff + tile0, uint(RG * 16)) - 1u
+        let tile_first_key = pf_av_lo(ka.window, ka.qoff + tile0) & ~15u
+        var walk_begin = tile_first_key
+        var walk_end = tile_last_key + 1u   //! one past the walk's last key
+        static_if (SPLIT) {
+            walk_begin = tile_first_key + gl_WorkGroupID.z * ka.split_keys
+            walk_end = min(walk_begin + ka.split_keys, tile_last_key + 1u)
+        }
         var sacc : float[256]
-        tmm2d_rxp_begin(sacc, 16u, 16u, 128u)
-        for [unroll_full] (e in range(64)) {
+        tmm2d_rxp_begin(sacc, 16u, 16u, DS)
+        for [unroll_full] (e in range(int(DS) / 2)) {
             let kd = 32u * uint(e >> 4) + 16u * uint((e >> 3) & 1) + kc + uint(e & 3)
             tmm2d_rx_left(sacc, uint(e), q[qb[(e >> 2) & 1] + kd])
         }
         var pacc : float[256]
         tmm2d_rxp_begin_nt(pacc, 16u, 16u, 16u)
-        var o : float[64]
-        for [unroll_full] (c in range(64)) {
+        var o : float[int(DS) / 2]
+        for [unroll_full] (c in range(int(DS) / 2)) {
             o[c] = 0.0
         }
         var mx, ls : float[2]
@@ -7078,23 +7094,28 @@ class template MetalAttnFlashT {
             mx[i] = -1.0e30
             ls[i] = 0.0
         }
-        let khead = (h / ka.kv_mul) * 256u + d0
+        let khead = (h / ka.kv_mul) * hs + d0
         let xme = sg * 256u + lane * 8u
-        let xpp = unsafe(addr(xs[(sg ^ 1u) * 256u + lane * 8u]))
-        var nb = 0u
-        while (nb <= tgl) {
+        var nb = walk_begin
+        while (nb < walk_end) {
             barrier()
-            let kb = nb + 15u <= tgl ? nb : tgl - 15u   //! the last step ends on the tile's last key: it reads no row past it, and masks the keys the step before took
-            tmm2d_rxp_run(sacc, unsafe(addr(k[kv_at(kb, ka.kv_dim, khead)])), ka.kv_dim)
+            let kb = nb + 16u <= walk_end || (ka.ring > 0u && walk_end > ka.ring) ? nb : walk_end - 16u
+            let krow = ka.ring > 0u ? kb % ka.ring : kb   // a ring is whole 64-row runs: no step straddles its wrap
+            tmm2d_rxp_run(sacc, unsafe(addr(k[kv_at(krow, ka.kv_dim, khead)])), ka.kv_dim)
             var s : float[8]
             for [unroll_full] (d in range(8)) {
                 s[d] = tmm2d_rx_dest(sacc, uint(d))
                 xs[xme + uint(d)] = s[d]
             }
             barrier()
+            for [unroll_full] (pp in range(SPD - 1)) {
+                let xo = unsafe(addr(xs[(rgi * uint(SPD) + (dpart + uint(pp) + 1u) % uint(SPD)) * 256u + lane * 8u]))
+                for [unroll_full] (d in range(8)) {
+                    s[d] += unsafe(xo[d])
+                }
+            }
             static_if (MASK) {
-                //! a block the row sees whole by its bit, the unfinished block always; four keys span two blocks only on the
-                //! tile's last, unaligned step
+                // a block the row sees whole by its bit, the unfinished block always; four keys span two blocks only on the walk's last, unaligned step
                 for [unroll_full] (i in range(2)) {
                     let row_lim = lim[i]
                     let k0 = kb + kc
@@ -7114,8 +7135,8 @@ class template MetalAttnFlashT {
                         if (bb != ba) {
                             keep_b = bb >= seen || ((qmask[mrow + (bb >> 5u)] >> (bb & 31u)) & 1u) != 0u
                         }
-                        let lo = (1u << ((bb << ka.rsh) - k0)) - 1u   //! the keys in block `ba` when the four span two
-                        keep = bb != ba ? ((keep_a ? lo : 0u) | (keep_b ? (15u & ~lo) : 0u)) : (keep_a ? 15u : 0u)
+                        let ba_keys = (1u << ((bb << ka.rsh) - k0)) - 1u
+                        keep = bb != ba ? ((keep_a ? ba_keys : 0u) | (keep_b ? (15u & ~ba_keys) : 0u)) : (keep_a ? 15u : 0u)
                     }
                     mkeep[i] = keep
                 }
@@ -7124,14 +7145,14 @@ class template MetalAttnFlashT {
             for [unroll_full] (i in range(2)) {
                 var m = -1.0e30
                 for [unroll_full] (j in range(4)) {
-                    var val = s[4 * i + j] + unsafe(xpp[4 * i + j])
+                    var val = ka.softcap > 0.0 ? softcap_exp(s[4 * i + j], ka.softcap) : s[4 * i + j]
                     let key = kb + kc + uint(j)
                     static_if (MASK) {
-                        if (key > lim[i] || key < nb || ((mkeep[i] >> uint(j)) & 1u) == 0u) {
+                        if (key > lim[i] || key < nb || key < jlo[i] || key >= walk_end || ((mkeep[i] >> uint(j)) & 1u) == 0u) {
                             val = -1.0e30
                         }
                     } else {
-                        if (key > lim[i] || key < nb) {
+                        if (key > lim[i] || key < nb || key < jlo[i] || key >= walk_end) {
                             val = -1.0e30
                         }
                     }
@@ -7145,7 +7166,7 @@ class template MetalAttnFlashT {
                 mx[i] = mn
                 var ps = 0.0
                 for [unroll_full] (j in range(4)) {
-                    let pv = exp(s[4 * i + j] - mn)
+                    let pv = s[4 * i + j] > -1.0e29 ? exp(s[4 * i + j] - mn) : 0.0   // a row with no key in the step keeps no weight
                     s[4 * i + j] = pv
                     ps += pv
                 }
@@ -7156,8 +7177,8 @@ class template MetalAttnFlashT {
             for [unroll_full] (e in range(8)) {
                 tmm2d_rx_left(pacc, uint(e), float16(s[e]))
             }
-            let vp = unsafe(addr(v[kv_at(kb, ka.kv_dim, khead)]))
-            for [unroll_full] (c in range(8)) {
+            let vp = unsafe(addr(v[kv_at(krow, ka.kv_dim, khead)]))
+            for [unroll_full] (c in range(int(DS) / 16)) {
                 tmm2d_rxp_run(pacc, unsafe(vp + c * 16), ka.kv_dim)
                 for [unroll_full] (e in range(8)) {
                     o[c * 8 + e] = o[c * 8 + e] * corr[e >> 2] + tmm2d_rx_dest(pacc, uint(e))
@@ -7167,10 +7188,31 @@ class template MetalAttnFlashT {
         }
         for [unroll_full] (i in range(2)) {
             if (tk[i] < ka.qrows) {
-                let inv = ls[i] > 0.0 ? 1.0 / ls[i] : 0.0
-                for [unroll_full] (c in range(8)) {
-                    for [unroll_full] (j in range(4)) {
-                        xb[qb[i] + uint(c) * 16u + kc + uint(j)] = o[c * 8 + 4 * i + j] * inv
+                var writes_rows = true   //! one split over every key writes the rows themselves: no merge to run
+                static_if (SPLIT) {
+                    writes_rows = ka.nsplit == 1u && ka.hass == 0u
+                }
+                if (writes_rows) {
+                    let inv = ls[i] > 0.0 ? 1.0 / ls[i] : 0.0
+                    for [unroll_full] (c in range(int(DS) / 16)) {
+                        for [unroll_full] (j in range(4)) {
+                            xb[qb[i] + uint(c) * 16u + kc + uint(j)] = o[c * 8 + 4 * i + j] * inv
+                        }
+                    }
+                }
+                static_if (SPLIT) {
+                    if (!writes_rows) {
+                        // entry ((row x heads x SPD + head x SPD + part) x nsplit + split): `DS` sums, then the max and the total
+                        let eb = ((tk[i] * (ka.qd / DS) + h * uint(SPD) + dpart) * ka.nsplit + gl_WorkGroupID.z) * (DS + 4u)
+                        for [unroll_full] (c in range(int(DS) / 16)) {
+                            for [unroll_full] (j in range(4)) {
+                                xb[eb + uint(c) * 16u + kc + uint(j)] = o[c * 8 + 4 * i + j]
+                            }
+                        }
+                        if (kc == 0u) {
+                            xb[eb + DS] = mx[i]
+                            xb[eb + DS + 1u] = ls[i]
+                        }
                     }
                 }
             }
@@ -7178,20 +7220,10 @@ class template MetalAttnFlashT {
     }
 }
 
-[metal_dispatch(name = "enc_attn_flash_c", pso = "g_pf_pso_attn_flash", tgmem = "metal_attn_flash_msl_tgmem", tg = 128, grid = "tiles, heads",
-    params = "tiles : int64, heads : int64", requires = "ka.head_size % 256"), arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash")]
-class MetalAttnFlash : MetalAttnFlashT {
-    typedef FKA = AttnArgs
-
-    [metal_kernel(name="metal_attn_flash_msl")]
-    def metal_attn_flash {
-        attn_flash_body()
-    }
-}
-
-//! the masked flash's uniform: `AttnArgs`' fields, then the row masks - a row's `mw` words in the mask plane from the row at
-//! position `mpos0`, a bit a block of `1 << rsh` keys; a row at a position under `mpos0` keeps every key
-struct AttnFlashMaskArgs {
+//! the flash's uniform beyond `AttnArgs`' fields: the row masks - a row's `mw` words in the mask plane from the row at position
+//! `mpos0`, a bit a block of `1 << rsh` keys; a row at a position under `mpos0` keeps every key - and the key split: `split_keys`
+//! keys a split, `nsplit` splits
+struct AttnFlashArgs {
     qd : uint
     kv_dim : uint
     head_size : uint
@@ -7210,13 +7242,38 @@ struct AttnFlashMaskArgs {
     mw : uint
     mpos0 : uint
     rsh : uint
+    split_keys : uint
+    nsplit : uint
 }
 
-//! `ka`'s fields under the row masks `mw`, `mpos0`, `rsh`
-def attn_flash_mask_args(ka : AttnArgs; mw, mpos0, rsh : uint) : AttnFlashMaskArgs {
-    return AttnFlashMaskArgs(qd = ka.qd, kv_dim = ka.kv_dim, head_size = ka.head_size, kv_mul = ka.kv_mul, npos = ka.npos, np32 = ka.np32,
+let ATTN_FLASH_ALL_KEYS = 0xFFFFFFF0u   //! `AttnFlashArgs.split_keys` of the unsplit stamps: one walk over every key
+let ATTN_FLASH_NO_MASK = 0xFFFFFFFFu    //! `AttnFlashArgs.mpos0` of a stamp no row mask reaches
+
+def private attn_flash_args(ka : AttnArgs; mw, mpos0, rsh, split_keys, nsplit : uint) : AttnFlashArgs {
+    return AttnFlashArgs(qd = ka.qd, kv_dim = ka.kv_dim, head_size = ka.head_size, kv_mul = ka.kv_mul, npos = ka.npos, np32 = ka.np32,
         scale = ka.scale, qoff = ka.qoff, qrows = ka.qrows, window = ka.window, softcap = ka.softcap, hass = ka.hass, uend = ka.uend,
-        ulo = ka.ulo, ring = ka.ring, mw = mw, mpos0 = mpos0, rsh = rsh)
+        ulo = ka.ulo, ring = ka.ring, mw = mw, mpos0 = mpos0, rsh = rsh, split_keys = split_keys, nsplit = nsplit)
+}
+
+//! `ka`'s fields under the row masks `mw`, `mpos0`, `rsh`, one walk over every key
+def attn_flash_mask_args(ka : AttnArgs; mw, mpos0, rsh : uint) : AttnFlashArgs => attn_flash_args(ka, mw, mpos0, rsh, ATTN_FLASH_ALL_KEYS, 1u)
+
+//! `ka`'s fields over `nsplit` splits of `split_keys` keys
+def attn_flash_split_args(ka : AttnArgs; split_keys, nsplit : uint) : AttnFlashArgs
+    => attn_flash_args(ka, 0u, ATTN_FLASH_NO_MASK, 0u, split_keys, nsplit)
+
+//! `ka`'s fields for the unmasked, unsplit stamp: one walk over every key
+def attn_flash_whole_args(ka : AttnArgs) : AttnFlashArgs => attn_flash_args(ka, 0u, ATTN_FLASH_NO_MASK, 0u, ATTN_FLASH_ALL_KEYS, 1u)
+
+[metal_dispatch(name = "enc_attn_flash_c", pso = "g_pf_pso_attn_flash", tgmem = "metal_attn_flash_msl_tgmem", tg = 128, grid = "tiles, heads",
+    params = "tiles : int64, heads : int64", requires = "ka.head_size % 256"), arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash")]
+class MetalAttnFlash : MetalAttnFlashT {
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_msl")]
+    def metal_attn_flash {
+        attn_flash_body()
+    }
 }
 
 //! The one-pass window attention with a block mask a row: a window's indexer rows past the dense line attend over the blocks
@@ -7226,12 +7283,109 @@ def attn_flash_mask_args(ka : AttnArgs; mw, mpos0, rsh : uint) : AttnFlashMaskAr
     arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa-mask")]
 class MetalAttnFlashMask : MetalAttnFlashT {
     override MASK = true
-    typedef FKA = AttnFlashMaskArgs
+    typedef FKA = AttnFlashArgs
     @ssbo @binding = 5 @role = "read" @off = "moff" qmask : array<uint>   //!< [rows x mw] a row's kept blocks, the select's bits
 
     [metal_kernel(name="metal_attn_flash_mask_msl")]
     def metal_attn_flash_mask {
         attn_flash_body()
+    }
+}
+
+//! the key-split flash at a head of 64
+[metal_dispatch(name = "enc_attn_flash_split64_c", pso = "g_pf_pso_attn_flash_split64", tgmem = "metal_attn_flash_split64_msl_tgmem", tg = 64,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 64, ka.ring % 16, ka.split_keys % 16")]
+class MetalAttnFlashSplit64 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 64u
+    override SPD = 1
+    override RG = 2
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_split64_msl")]
+    def metal_attn_flash_split64 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash at a head of 96
+[metal_dispatch(name = "enc_attn_flash_split96_c", pso = "g_pf_pso_attn_flash_split96", tgmem = "metal_attn_flash_split96_msl_tgmem", tg = 64,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 96, ka.ring % 16, ka.split_keys % 16")]
+class MetalAttnFlashSplit96 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 96u
+    override SPD = 1
+    override RG = 2
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_split96_msl")]
+    def metal_attn_flash_split96 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash at a head of 128
+[metal_dispatch(name = "enc_attn_flash_split128_c", pso = "g_pf_pso_attn_flash_split128", tgmem = "metal_attn_flash_split128_msl_tgmem", tg = 64,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 128, ka.ring % 16, ka.split_keys % 16")]
+class MetalAttnFlashSplit128 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 128u
+    override SPD = 1
+    override RG = 2
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_split128_msl")]
+    def metal_attn_flash_split128 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash at a head of 256
+[metal_dispatch(name = "enc_attn_flash_split256_c", pso = "g_pf_pso_attn_flash_split256", tgmem = "metal_attn_flash_split256_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 256, ka.ring % 16, ka.split_keys % 16")]
+class MetalAttnFlashSplit256 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 128u
+    override SPD = 2
+    override RG = 2
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_split256_msl")]
+    def metal_attn_flash_split256 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash at a head of 512
+[metal_dispatch(name = "enc_attn_flash_split512_c", pso = "g_pf_pso_attn_flash_split512", tgmem = "metal_attn_flash_split512_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 512, ka.ring % 16, ka.split_keys % 16")]
+class MetalAttnFlashSplit512 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 128u
+    override SPD = 4
+    override RG = 1
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_split512_msl")]
+    def metal_attn_flash_split512 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash's merge: every row's `nchmax` split entries a head part into the rows (`MetalSqAttnCombDT` under `NO_ROUTE`)
+[metal_dispatch(name = "enc_attn_flash_comb_c", pso = "g_pf_pso_attn_flash_comb", tgmem = "metal_attn_flash_comb_msl_tgmem", tg = 128,
+    grid = "nheads, nrows", params = "nheads : int64, nrows : int64")]
+class MetalAttnFlashComb : MetalSqAttnCombDT {
+    override NO_ROUTE = true
+
+    [metal_kernel(name="metal_attn_flash_comb_msl")]
+    def metal_attn_flash_comb {
+        comb_d()
     }
 }
 
@@ -8633,6 +8787,12 @@ var private g_pf_pso_qk_dev128 : MetalComputePipeline?
 var private g_pf_pso_attn_flash : MetalComputePipeline?   //!< the one-pass window attention at a head of 256
 var private g_pf_attn_flash_ok = false   //!< ... its probe passed on this box
 var private g_pf_pso_attn_flash_mask : MetalComputePipeline?   //!< ... its masked stamp, a window's indexer rows'
+var private g_pf_pso_attn_flash_split64 : MetalComputePipeline?    //!< the key-split flash at a head of 64
+var private g_pf_pso_attn_flash_split96 : MetalComputePipeline?    //!< ... of 96
+var private g_pf_pso_attn_flash_split128 : MetalComputePipeline?   //!< ... of 128
+var private g_pf_pso_attn_flash_split256 : MetalComputePipeline?   //!< ... of 256
+var private g_pf_pso_attn_flash_split512 : MetalComputePipeline?   //!< ... of 512
+var private g_pf_pso_attn_flash_comb : MetalComputePipeline?       //!< ... the merge of its splits
 var private g_pf_pso_pexp : MetalComputePipeline?
 var private g_pf_pso_av_dev : MetalComputePipeline?
 var private g_pf_pso_av_dev128 : MetalComputePipeline?
@@ -8780,7 +8940,7 @@ def public get_metal_prefill_cached_dev() : bool => g_pf_cached_dev_seat
 
 var private g_pf_env_attn_flash = true
 
-//! A/B seat: the one-pass window attention against the three-pass device pair - `DASLLAMA_METAL_PF_ATTN_FLASH`'s setter twin
+//! A/B seat: the one-pass window attention against the score slab's staged trio - `DASLLAMA_METAL_PF_ATTN_FLASH`'s setter twin
 def public set_metal_prefill_attn_flash(v : bool) {
     g_pf_env_attn_flash = v
 }
@@ -8789,7 +8949,7 @@ def public get_metal_prefill_attn_flash() : bool => g_pf_env_attn_flash
 
 var private g_pf_attn_flash_min_rows = 256u
 
-//! The fewest rows of a segment the one-pass form serves - `DASLLAMA_METAL_PF_ATTN_FLASH_MIN_ROWS`'s setter twin
+//! The fewest rows of a segment the masked one-pass flash serves - `DASLLAMA_METAL_PF_ATTN_FLASH_MIN_ROWS`'s setter twin
 def public set_metal_prefill_attn_flash_min_rows(v : int) {
     g_pf_attn_flash_min_rows = uint(max(v, 0))
 }
@@ -8804,13 +8964,188 @@ def public metal_prefill_attn_flash_served : int64 => g_pf_attn_flash_served
 //! whether the one-pass form serves on this box: its knob and its probe
 def public metal_prefill_attn_flash_on : bool => g_pf_env_attn_flash && g_pf_attn_flash_ok
 
-//! the one-pass form serves a segment's attention: its knob, its probe, a head of 256 over causal rows - no window,
+//! the unsplit one-pass flash serves a segment's masked rows: its knob, its probe, a head of 256 over causal rows - no window,
 //! soft cap, sinks, uniform span or ring - whose keys (`ka.npos`, one past the segment's last) fill a step and whose rows
-//! reach the knee: a tile walks every key in series, so under it the pair, whose cost follows the rows, is faster
+//! reach the knee: a tile walks every key in series, so under it the key-split flash is faster
 def private pf_attn_flash_serves(ka : AttnArgs) : bool {
     return (g_pf_env_attn_flash && g_pf_attn_flash_ok && !pf_held("attn_flash") && ka.head_size == 256u && ka.window == 0u
         && ka.softcap == 0.0 && ka.hass == 0u && ka.uend == 0u && ka.ring == 0u && ka.npos >= 16u   //! a step is sixteen live keys
         && ka.qrows >= g_pf_attn_flash_min_rows)   //! the dispatch site sets `qrows` to the segment's rows
+}
+
+//! threadgroups the key-split flash's grid aims for (`harness/flash_split_race.das`)
+let PF_ATTN_SPLIT_TGS = 1024l
+
+//! the fewest keys a split walks over `tiles` row tiles - a shorter split's setup and merge outweigh its walk, more so the more
+//! tiles share the grid; a short walk (a sliding window's) takes fewer splits (`harness/flash_split_race.das -- floors`)
+def attn_flash_split_floor(tiles : int64) : int64 => tiles == 1l ? 128l : 256l
+
+var private g_pf_attn_split_served = 0l
+var private g_pf_attn_tiny_served = 0l
+
+//! Lifetime attention segments under one key step the decode's fused attention served - the form's witness.
+def public metal_prefill_attn_tiny_served : int64 => g_pf_attn_tiny_served
+
+//! Lifetime attention segments the key-split flash served - the form's witness.
+def public metal_prefill_attn_split_served : int64 => g_pf_attn_split_served
+
+//! the key-split flash's stamp at a head of `hs` and its layout - a simdgroup's dims, simdgroups a head, sixteen-row tiles a
+//! threadgroup, the `DS`/`SPD`/`RG` its class overrides; a null stamp at a head it has none for. The encoders stay one a
+//! stamp in `pf_enc_attn_split`: each binds its own threadgroup memory size
+def private attn_flash_split_stamp(hs : int64) : tuple<pso : MetalComputePipeline?; ds : int64; spd : int64; rg : int64> {
+    return (hs == 64l ? (pso = g_pf_pso_attn_flash_split64, ds = 64l, spd = 1l, rg = 2l)
+        : hs == 96l ? (pso = g_pf_pso_attn_flash_split96, ds = 96l, spd = 1l, rg = 2l)
+        : hs == 128l ? (pso = g_pf_pso_attn_flash_split128, ds = 128l, spd = 1l, rg = 2l)
+        : hs == 256l ? (pso = g_pf_pso_attn_flash_split256, ds = 128l, spd = 2l, rg = 2l)
+        : hs == 512l ? (pso = g_pf_pso_attn_flash_split512, ds = 128l, spd = 4l, rg = 1l)
+        : (pso = null, ds = 0l, spd = 0l, rg = 0l))
+}
+
+def private pf_attn_split_pso(hs : int64) : MetalComputePipeline? => attn_flash_split_stamp(hs).pso
+
+//! the stamp's head layout at `hs` (`attn_flash_split_stamp`)
+def attn_flash_split_layout(hs : int64) : tuple<ds : int64; spd : int64; rg : int64> {
+    let st = attn_flash_split_stamp(hs)
+    return (ds = st.ds, spd = st.spd, rg = st.rg)
+}
+
+//! the key-split flash can serve a window on this box: its knob, the rows8 probe, every head's stamp and the merge
+def private pf_attn_split_ready() : bool {
+    return (g_pf_env_attn_flash && g_pf_attn_flash_ok && g_pf_pso_attn_flash_comb != null && g_pf_pso_attn_flash_split64 != null
+        && g_pf_pso_attn_flash_split96 != null && g_pf_pso_attn_flash_split128 != null && g_pf_pso_attn_flash_split256 != null
+        && g_pf_pso_attn_flash_split512 != null)
+}
+
+//! a run of window rows a route row each: their output bytes `xoff`, their route rows' `rtoff`, `n` rows of `n_heads` heads of
+//! `hs` dims merged in `halves`
+struct PfRouteRows {
+    xoff : uint64
+    rtoff : uint64
+    n : int64
+    n_heads : int64
+    hs : int64
+    halves : int64
+}
+
+//! Route-row attention of `rows` into `bxb`: `attend` writes the partials of the queries it is handed into `bpart`, the merge
+//! folds them; a tq4 slice's rows are rotated, so its queries rotate into `brot` first and the sums rotate back
+def private pf_enc_route_attend(enc : MetalComputeEncoder?; kdt : KVDtype; bq, brot, bpart, brt, bxb, bsnk : MetalBuffer?; cka : SqAttnCombDArgs;
+                                rows : PfRouteRows; u_hs, u_qd : MetalBuffer?; attend : block<(bqx : MetalBuffer?; qoff : uint64) : void>) {
+    if (kdt == KVDtype.tq4) {
+        enc_fwht_sign(enc, bq, rows.xoff, brot, u_hs, u_qd, rows.n_heads, rows.n, rows.hs)
+        invoke(attend, brot, 0ul)
+    } else {
+        invoke(attend, bq, rows.xoff)
+    }
+    var ck = cka
+    enc_attncombd_c(enc, bpart, bxb, rows.xoff, brt, rows.rtoff, ck, bsnk, rows.n_heads * rows.halves, rows.n)
+    if (kdt == KVDtype.tq4) {
+        enc_fwht_unsign(enc, bxb, u_hs, u_qd, rows.n_heads, rows.n, rows.hs, null, null, rows.xoff)
+    }
+}
+
+//! the key-split flash can serve a window whose attention layers carry heads of `head_size` and `hs_sw`
+def private pf_attn_split_heads(head_size, hs_sw : int64) : bool
+    => pf_attn_split_ready() && pf_attn_split_pso(head_size) != null && pf_attn_split_pso(hs_sw) != null
+
+//! A segment under one key step from its history's start through the decode's fused attention, a route row a window row
+//! (`btrt`), each row's keys read off the slice in its codec; a tq4 slice's queries rotate into `btqrot` and the sums back
+[arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash")]
+def private pf_enc_attn_tiny(t : Model; enc : MetalComputeEncoder?; sg : PfSeg; l : int64; bq, btpart, btrt, btqrot, bxb, bsnk : MetalBuffer?;
+                             ka : AttnArgs; scale : float; u_hs, u_qd : MetalBuffer?) {
+    let kdt = sg.s.kv_dtype_k
+    let hs = int64(ka.head_size)
+    let n_heads = int64(ka.qd) / hs
+    let kvd = int64(ka.kv_dim)
+    let lays = kv_region_route_lay(t, kdt, l)
+    let halves = attn_d_halves(hs)
+    var dka = SqAttnDArgs(lay = lays.lay, layr = lays.layr, ring = ka.ring, kstride = uint(kv_row_units(kdt, kvd)), nheads = uint(n_heads),
+        kv_mul = ka.kv_mul, hs = uint(hs), scale = scale, qstride = ka.qd, nsgs = 1u, window = ka.window, softcap = ka.softcap, qhs = 0u, gated = 0u)
+    let rtoff = uint64(sg.row0) * ROUTE_ROW_BYTES
+    let cka = SqAttnCombDArgs(nchmax = 1u, nheads = uint(n_heads * halves), hs = uint(hs / halves), hass = ka.hass, hdiv = uint(halves))
+    let rows = PfRouteRows(xoff = uint64(sg.row0 * int64(ka.qd) * 4l), rtoff = rtoff, n = sg.npos, n_heads = n_heads, hs = hs, halves = halves)
+    pf_enc_route_attend(enc, kdt, bq, btqrot, btpart, btrt, bxb, bsnk, cka, rows, u_hs, u_qd) $(bqx; qoff) {
+        enc_attn_d(enc, kdt, bqx, btpart, btrt, dka, 1l, sg.npos, n_heads, rtoff, qoff)
+    }
+    g_pf_attn_tiny_served++
+}
+
+//! the key-split flash serves a segment's attention: its knob, the rows8 probe, a stamp at the head, a ring of whole steps,
+//! keys (`ka.npos`) that fill a step
+def private pf_attn_split_serves(ka : AttnArgs) : bool {
+    return (g_pf_env_attn_flash && g_pf_attn_flash_ok && pf_attn_split_pso(int64(ka.head_size)) != null && g_pf_pso_attn_flash_comb != null
+        && ka.ring % 16u == 0u && ka.npos >= 16u)
+}
+
+//! a segment's split: the splits, counted from a tile's first key, the keys a split walks, the row tiles, the partial plane's bytes
+struct AttnFlashSplitPlan {
+    nsplit : int64
+    split_keys : int64
+    tiles : int64
+    part_bytes : uint64
+}
+
+//! the sliding window a split plan bounds a tile's walk by: none under a media span, whose rows reach keys past their window
+def attn_flash_plan_window(ka : AttnArgs) : int64 => ka.uend > 0u ? 0l : int64(ka.window)
+
+//! the keys a tile of `rg` sixteen-row groups walks over `nk` keys: its sliding `window`'s, or every key
+def attn_flash_walk_keys(nk, window, rg : int64) : int64 => window > 0l ? min(nk, window + rg * 16l + 16l) : nk
+
+//! the keys a split walks, on a step: `walk_keys` over `nsplit` splits
+def attn_flash_split_keys(walk_keys, nsplit : int64) : int64 => ((walk_keys + nsplit - 1l) / nsplit + 15l) / 16l * 16l
+
+//! the split of `rows` rows of `heads` heads of `hs` over `nk` keys under a sliding `window`, the grid aiming at `tgs`
+//! threadgroups
+def attn_flash_split_plan(hs, heads, rows, nk, window : int64; tgs : int64 = PF_ATTN_SPLIT_TGS;
+                          min_keys : int64 = 0l) : AttnFlashSplitPlan {
+    let lay = attn_flash_split_layout(hs)
+    let tiles = (rows + lay.rg * 16l - 1l) / (lay.rg * 16l)
+    let walk_keys = attn_flash_walk_keys(nk, window, lay.rg)
+    let floor = min_keys > 0l ? min_keys : attn_flash_split_floor(tiles)   //! a race pins its own floor
+    let nsplit = clamp((tgs + tiles * heads - 1l) / (tiles * heads), 1l, max(1l, walk_keys / floor))
+    return AttnFlashSplitPlan(nsplit = nsplit, split_keys = attn_flash_split_keys(walk_keys, nsplit), tiles = tiles, part_bytes = uint64(rows * heads * lay.spd * nsplit * (lay.ds + 4l) * 4l))
+}
+
+//! the largest partial plane a split of the first rows of `rows` rows can ask - fewer rows can take more splits - over the
+//! keys behind the last of them, `nk`
+def attn_flash_split_bytes_max(hs, heads, rows, nk : int64) : uint64 {
+    let tile = attn_flash_split_layout(hs).rg * 16l
+    var most = 0ul
+    for (t in range64(1l, (rows + tile - 1l) / tile + 1l)) {
+        most = max(most, attn_flash_split_plan(hs, heads, min(rows, t * tile), nk, 0l).part_bytes)
+    }
+    return most
+}
+
+//! A segment's `ka.qrows` rows through the key-split flash into `bpart`, merged into `bxb` at `xoff`: Q's halves at `qhoff`, K and
+//! V at `koff` / `voff`
+[arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash")]
+def private pf_enc_attn_split(enc : MetalComputeEncoder?; bqh : MetalBuffer?; qhoff : uint64; bk : MetalBuffer?; koff : uint64; bv : MetalBuffer?;
+                              voff : uint64; bpart, bxb : MetalBuffer?; xoff : uint64; ka : AttnArgs; heads : int64; bsnk : MetalBuffer?) {
+    let hs = int64(ka.head_size)
+    let sp = attn_flash_split_plan(hs, heads, int64(ka.qrows), int64(ka.npos), attn_flash_plan_window(ka))
+    var sa = attn_flash_split_args(ka, uint(sp.split_keys), uint(sp.nsplit))
+    let writes_rows = sp.nsplit == 1l && ka.hass == 0u   //! the stamp writes the rows: no partial plane, no merge
+    let bout = writes_rows ? bxb : bpart
+    let ooff = writes_rows ? xoff : 0ul
+    if (hs == 64l) {
+        enc_attn_flash_split64_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+    } elif (hs == 96l) {
+        enc_attn_flash_split96_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+    } elif (hs == 128l) {
+        enc_attn_flash_split128_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+    } elif (hs == 256l) {
+        enc_attn_flash_split256_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+    } else {
+        enc_attn_flash_split512_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+    }
+    if (!writes_rows) {
+        let lay = attn_flash_split_layout(hs)
+        var cka = SqAttnCombDArgs(nchmax = uint(sp.nsplit), nheads = uint(heads * lay.spd), hs = uint(lay.ds), hass = ka.hass, hdiv = uint(lay.spd))
+        enc_attn_flash_comb_c(enc, bpart, bxb, xoff, cka, bsnk, heads * lay.spd, int64(ka.qrows))
+    }
+    g_pf_attn_split_served++
+    g_pf_attn_flash_served++   // the one-pass form's witness counts its split stamps too
 }
 
 let private FLASH_PROBE_ROWS = 40      //! rows off the 32-row tile: the second tile's rows past the last are dead
@@ -8836,8 +9171,8 @@ def private pf_attn_flash_probe() : bool {
     var bk = metal_buffer_from(g_dev, uint64(nkp * 256 * 2), unsafe(addr<void?>(kh[0])))
     var bv = metal_buffer_from(g_dev, uint64(nkp * 256 * 2), unsafe(addr<void?>(vh[0])))
     var bo = metal_new_buffer(g_dev, uint64(rows * 256 * 4))
-    var ka = AttnArgs(qd = 256u, kv_dim = 256u, head_size = 256u, kv_mul = 1u, npos = uint(nk), np32 = uint(nkp), scale = 1.0,
-        qoff = uint(FLASH_PROBE_QOFF), qrows = uint(rows))
+    var ka = attn_flash_whole_args(AttnArgs(qd = 256u, kv_dim = 256u, head_size = 256u, kv_mul = 1u, npos = uint(nk), np32 = uint(nkp),
+        scale = 1.0, qoff = uint(FLASH_PROBE_QOFF), qrows = uint(rows)))
     var err = ""
     var ms = 0.0lf
     let ran = with_compute_encoder_timed(g_queue, err, ms) $(enc) {
@@ -9113,6 +9448,8 @@ def public metal_prefill_shutdown {   // nolint:STYLE038 - flat one-release-per-
     release_handles(g_pf_pso_avmm, g_pf_pso_avmm_p, g_pf_pso_avmm_t, g_pf_pso_avmm_tp)
     release_handles(g_pf_pso_qk_dev, g_pf_pso_qk_dev128, g_pf_pso_pexp, g_pf_pso_av_dev, g_pf_pso_av_dev128)
     release_handles(g_pf_pso_av_dev_t, g_pf_pso_av_dev128_t, g_pf_pso_attn_flash, g_pf_pso_attn_flash_mask)
+    release_handles(g_pf_pso_attn_flash_split64, g_pf_pso_attn_flash_split96, g_pf_pso_attn_flash_split128, g_pf_pso_attn_flash_split256)
+    release_handles(g_pf_pso_attn_flash_split512, g_pf_pso_attn_flash_comb)
     g_pf_attn_flash_ok = false
     release_handles(g_pf_pso_fc_twin, g_pf_pso_fc_pexp)
     release_handles(g_pf_pso_mm_t, g_pf_pso_mm_th, g_pf_pso_mm_t128, g_pf_pso_mm_th128, g_pf_pso_mm_thdb, g_pf_pso_mm_thdb128)
@@ -9743,6 +10080,12 @@ def private metal_prefill_init : bool {   // nolint:STYLE037,STYLE038 — flat o
         g_pf_attn_flash_ok = g_pf_pso_attn_flash != null && pf_attn_flash_probe()
         var mask_ok = true   //! its own flag: without it the window keeps the gather everywhere
         g_pf_pso_attn_flash_mask = compile_stamp(metal_attn_flash_mask_msl, mask_ok)
+        g_pf_pso_attn_flash_split64 = compile_stamp(metal_attn_flash_split64_msl, ok)
+        g_pf_pso_attn_flash_split96 = compile_stamp(metal_attn_flash_split96_msl, ok)
+        g_pf_pso_attn_flash_split128 = compile_stamp(metal_attn_flash_split128_msl, ok)
+        g_pf_pso_attn_flash_split256 = compile_stamp(metal_attn_flash_split256_msl, ok)
+        g_pf_pso_attn_flash_split512 = compile_stamp(metal_attn_flash_split512_msl, ok)
+        g_pf_pso_attn_flash_comb = compile_stamp(metal_attn_flash_comb_msl, ok)
         g_pf_pso_fc_twin = compile_stamp(metal_fc_twin_msl, ok)
         g_pf_pso_fc_pexp = compile_stamp(metal_fc_pexp_msl, ok)
     }
@@ -13791,6 +14134,7 @@ struct PfSeg {
     ple_ring_base : uint64
     u_kv : MetalBuffer?   //!< the chunk's K or V elements, the base class
     u_kv_sw : MetalBuffer?
+    tiny : bool           //!< under one key step from its history's start, its rows stored: the decode's fused attention serves it
 }
 
 var private g_pf_qsa_y : MetalBuffer?   //!< a segment's projected indexer rows
@@ -14243,7 +14587,7 @@ def private pf_enc_qsa_attend(t : Model; enc : MetalComputeEncoder?; q : PfQsaPi
     let lays = kv_region_route_lay(t, kdt, l)
     var ga = SqAttnTileArgs(lay = lays.lay, layr = lays.layr, kstride = uint(kv_row_units(kdt, kvd)), nheads = uint(n_heads), kv_mul = uint(kv_mul), hs = uint(hs),
         scale = scale, qstride = uint(qd), qhs = 0u, gated = 0u, np = uint(q.np), lw = uint(q.lw), ratio = uint(c.indexer_ratio))
-    var cka = SqAttnCombDArgs(nchmax = uint(q.np), nheads = uint(n_heads * halves), hs = uint(hs / halves),
+    let cka = SqAttnCombDArgs(nchmax = uint(q.np), nheads = uint(n_heads * halves), hs = uint(hs / halves),
         hass = bsnk != null ? 1u : 0u, hdiv = uint(halves))
     var p = p0
     while (p < sg.npos) {
@@ -14254,20 +14598,17 @@ def private pf_enc_qsa_attend(t : Model; enc : MetalComputeEncoder?; q : PfQsaPi
         metal_qsa_enc_picks(t, enc, l, pa, g_pf_qsa_y, mq.qpool, q.bsc, q.blst, tab.bcos, tab.bsin, 0l)
         pf_qsa_trace_chunk(enc, q, l, pa)
         let rtoff = uint64(row) * ROUTE_ROW_BYTES
-        let xoff = uint64(row * qd * 4l)
-        if (kdt == KVDtype.tq4) {   //! a tq4 region's rows are rotated: the chunk's queries rotate into a scratch plane, its sums rotate back
-            enc_fwht_sign(enc, bq, xoff, q.bqrot, u_hs, u_qd, n_heads, n, hs)
-            metal_qsa_enc_gather(enc, kdt, q.bqrot, 0ul, q.bqh, q.bpart, q.brt, rtoff, ga, q.blst, q.np, n_heads, kvh, n)
-        } else {
-            metal_qsa_enc_gather(enc, kdt, bq, xoff, q.bqh, q.bpart, q.brt, rtoff, ga, q.blst, q.np, n_heads, kvh, n)
-        }
-        enc_attncombd_c(enc, q.bpart, bxb, xoff, q.brt, rtoff, cka, bsnk, n_heads * halves, n)
-        if (kdt == KVDtype.tq4) {
-            enc_fwht_unsign(enc, bxb, u_hs, u_qd, n_heads, n, hs, null, null, xoff)
+        let rows = PfRouteRows(xoff = uint64(row * qd * 4l), rtoff = rtoff, n = n, n_heads = n_heads, hs = hs, halves = halves)
+        pf_enc_route_attend(enc, kdt, bq, q.bqrot, q.bpart, q.brt, bxb, bsnk, cka, rows, u_hs, u_qd) $(bqx; qoff) {
+            metal_qsa_enc_gather(enc, kdt, bqx, qoff, q.bqh, q.bpart, q.brt, rtoff, ga, q.blst, q.np, n_heads, kvh, n)
         }
         p += n
     }
 }
+
+//! a segment under one key step from its history's start: the flash walks whole steps, and a slice's rows past its last key are
+//! no store's
+def private pf_seg_under_step(sg : PfSeg) : bool => sg.start_pos + sg.npos < 16l
 
 //! a segment's K and V panels at layer `l`: its own gathered pair under the panel form over several segments, the window's otherwise
 def private pf_seg_panels(seg_panels : bool; i, nl_kv, l : int64; sbks, sbvs, bks, bvs : array<MetalBuffer?>) : tuple<k : MetalBuffer?; v : MetalBuffer?> {
@@ -14502,7 +14843,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         att_slab_mx = max(att_slab_mx, min(sg.mp, sg.slab_rows) * sg.nk64)
         seq_ok = seq_ok && sg.nk64 <= c.seq_len
     }
-    //! the region-fed form: the chunk's K/V rows land in the session's region as halves and the device pair reads every key there,
+    //! the region-fed form: the chunk's K/V rows land in the session's region as halves and the key-split flash reads every key there,
     //! a ringed layer's through `kv_ring_row` (`AttnArgs.ring`) while the window's rows sit in the ring whole
     var npos_seg = 0l
     var continues = false   //! a segment starts past its session's first row
@@ -14512,10 +14853,11 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     }
     pf_mark(ts_all, "setup: recurrent slots")
     let hidden_only = prefill_logits_skipped() && s.keep_hidden   //! the segments share keep_hidden (`pf_segments_servable`)
+    let split_heads = pf_attn_split_heads(head_size, hs_sw)
     let region_fed = (!hidden_only && g_pf_env_region && s.kv_dtype_k == KVDtype.f16 && s.kv_dtype_v == KVDtype.f16
         && (head_size % 32l) == 0l && (hs_sw % 32l) == 0l && g_pf_env_attn
         && (kv_region_rings(t) == 0l || npos_seg <= kv_region_ring_slack())
-        && (pf_attn_dev_ready() || pf_qsa_all_picked(t, segs))   //! the device pair takes a head off the 64 lattice through its tail stamp; a window of picked rows alone asks no pair
+        && (split_heads || pf_qsa_all_picked(t, segs))
         && seq_ok && g_pf_env_half_x && pf_twin_panels_wanted())   //! the Q twin rides a scratch panel, which covers the widest A panel
     //! the panel forms store the window's rows in the region too: an f16 session's as halves, another codec's through its store stamp
     let panel_stores = !region_fed && !hidden_only && pf_kv_feed_codec_ok(t, s) && psos_ready(fixed_array(g_pf_pso_half_rows))
@@ -14535,9 +14877,14 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     pf_mark(ts_all, "setup: K/V region")
     let seg_panels = nseg > 1l && !region_fed
     var kvrows_mx = 0l
+    var has_tiny_seg = false
+    let f16_kv = s.kv_dtype_k == KVDtype.f16 && s.kv_dtype_v == KVDtype.f16   //! another codec's short window keeps the staged trio
+    let tiny_heads = attn_d_head_ok(head_size) && attn_d_head_ok(hs_sw)   //! the fused attention's own head classes
     for (sg in segs) {
         sg.kvrows = region_fed ? sg.mp : max(sg.nk64, sg.start_pos + sg.mp)
         kvrows_mx = max(kvrows_mx, sg.kvrows)
+        sg.tiny = (region_fed || panel_stores) && f16_kv && tiny_heads && pf_seg_under_step(sg)
+        has_tiny_seg ||= sg.tiny
     }
     let kvrows_w = (region_fed || seg_panels) ? mp : segs[0].kvrows   //! the window's own K/V panel rows
     let bytes_x = uint64(mp * dim * 4l)
@@ -14644,6 +14991,33 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     var bdngate = c.q_gated ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_q) : null
     pf_mark(ts_all, "setup: pool buffers")
     var batt : MetalBuffer?   //!< the score slab, taken when the first three-pass piece is encoded: a window the one-pass form serves whole asks for none
+    var bytes_part = 0ul   //! the key-split flash's partial plane: the widest plan of any segment's row prefix at either head class
+    if (split_heads) {
+        for (sg in segs) {
+            for (hsx in [head_size, hs_sw]) {
+                bytes_part = max(bytes_part, attn_flash_split_bytes_max(hsx, n_heads, sg.npos, sg.start_pos + sg.npos))
+            }
+        }
+    }
+    var bpart = bytes_part > 0ul ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_part) : null
+    //! a segment under one key step takes the decode's fused attention, a route row a window row
+    let bytes_trt = has_tiny_seg ? uint64(mp) * ROUTE_ROW_BYTES : 0ul
+    let bytes_tpart = has_tiny_seg ? uint64(attn_d_part_floats(mp, n_heads, max(head_size, hs_sw), 1l) * 4l) : 0ul
+    var btrt = has_tiny_seg ? pool_acquire_untracked_pinned(g_pf_upool, g_dev, bytes_trt) : null
+    var btpart = has_tiny_seg ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_tpart) : null
+    let bytes_tqrot = has_tiny_seg && kvdt == KVDtype.tq4 ? uint64(mp * n_heads * max(head_size, hs_sw) * 4l) : 0ul   //! a tq4 slice's rotated queries
+    var btqrot = bytes_tqrot > 0ul ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_tqrot) : null
+    if (has_tiny_seg) {
+        var rt = unsafe(reinterpret<uint64?>(metal_buffer_contents(btrt)))
+        for (sg in segs) {
+            continue if (!sg.tiny)
+            for (p in range64(sg.npos)) {
+                let qpos = sg.start_pos + p
+                let span = sg.s.attn_uniform_end > 0l && qpos >= sg.s.attn_uniform_lo && qpos < sg.s.attn_uniform_end
+                route_row_put(rt, sg.row0 + p, sg.reg_koff, sg.reg_voff, sg.reg_cap, span ? sg.s.attn_uniform_end : qpos + 1l)   //! a span's rows see it whole
+            }
+        }
+    }
     var bstats = pool_acquire_pinned(g_pf_pool, g_dev, bytes_stat)
     //! either feed leaves the layer's keys in the region ahead of its attention, in the codec the pick-list stamps read
     var qpick = pf_qsa_pick_acquire(t, segs, npos, region_fed || (panel_stores && qsa_gather_codec_ok(kvdt) && (kvdt != KVDtype.tq4 || g_pso_fwht_sign != null)))
@@ -14909,9 +15283,8 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     }
     //! the tiled QK/AV pair needs hs % 64 on BOTH classes; DASLLAMA_METAL_ATTN=0 pins the trio
     let mmattn = (head_size % 64l) == 0l && (hs_sw % 64l) == 0l && g_pf_env_attn
-    //! the device pair's K and V twins are one scratch pair every layer rewrites
-    let attn_dev = region_fed || (mmattn && mp >= CVT_MIN_ROWS && pf_attn_dev_ready())
-    let kv_twins = attn_dev && !region_fed
+    let attn_split = region_fed || (g_pf_env_attn && mp >= CVT_MIN_ROWS && split_heads)   //! the split's own heads, not the tiled pair's
+    let kv_twins = attn_split && !region_fed
     let bytes_kvh = uint64(kvrows_mx * max(kv_dim, kvd_sw) * 2l)
     var bkh = kv_twins ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_kvh) : null
     var bvh = kv_twins ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_kvh) : null
@@ -15301,10 +15674,10 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                     } elif (region_fed) {   //! the unfused rope left no twin: Q's halves carry the softmax scale
                         bqh_l = pf_twin_panel(mp_q, qd_l)
                         tw_half(enc, bq, bqh_l, mp_q * qd_l, scale_l)
-                    } elif (mmattn) {
+                    } elif (mmattn || attn_split) {
                         bqh_l = pf_cvt_panel(enc, bq, mp_q, qd_l, g_pf_skip == "act_cvt")
                     }
-                    let dev = attn_dev && bqh_l != null
+                    let split_ok = attn_split && bqh_l != null
                     var bsnk : MetalBuffer?
                     if (c.attn_sinks && g_pf_skip != "attn_sm") {
                         bsnk = upload_region(unsafe(addr < void? >(t.fblob[t.sinks_off + l * n_heads])), uint64(n_heads * 4l))
@@ -15332,10 +15705,11 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                         var fka = atka
                         fka.qrows = uint(sg.npos)
                         fka.npos = uint(sg.start_pos + sg.npos)
-                        //! the one-pass form: the segment's rows one dispatch, no slab piece; the picked rows to `pkn` on its masked
-                        //! stamp, the rows past it on the gather. A region-fed window takes it for every segment it serves; a
-                        //! panel-fed one, whose twins hold the same halves, for a segment with rows to mask
-                        let flash = dev && pf_attn_flash_serves(fka) && g_pf_skip != "attn_qk" && g_pf_skip != "attn_sm" && g_pf_skip != "attn_av"
+                        if (sg.tiny) {
+                            pf_enc_attn_tiny(t, enc, sg, l, bq, btpart, btrt, btqrot, bxb, bsnk, atka, scale_l, u_hs_l, u_qd_l)
+                            continue
+                        }
+                        let flash = split_ok && pf_attn_flash_serves(fka) && g_pf_skip != "attn_qk" && g_pf_skip != "attn_sm" && g_pf_skip != "attn_av"
                         let pkn = flash && pk0 < sg.npos && qpick.bmask != null ? pf_qsa_mask_end(c, sg, pk0) : pk0
                         //! the rows to `pkn` read the panel's keys - the rows that attend to every key and the masked ones; the rows
                         //! past it read the region over their picks, so a segment with none brings no cached row into the panel
@@ -15348,22 +15722,34 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                                 g_pf_dev_cached_rows += sg.start_pos
                                 cached_loaded[at] = true
                             }
-                            if (dev) {
+                            if (split_ok) {
                                 enc_kv_twin(enc, kpan, vpan, bkh, bvh, atka.scale, sg.nk64 * kvd_l)
                             }
                         }
-                        if (flash && (region_fed || pkn > pk0)) {
-                            if (pkn > pk0) {
-                                pf_enc_qsa_mask(t, enc, qpick, sg, l, pk0, pkn, bqh_l, uint64(sg.row0 * qd_l * 2l), region_fed ? g_arena : bkh, reg_kb,
-                                    region_fed ? g_arena : bvh, reg_vb, bxb, uint64(sg.row0 * qd_l * 4l), fka, n_heads)
-                                g_pf_attn_flash_served++
-                            } elif (pk0 > 0l) {
-                                enc_attn_flash_c(enc, bqh_l, uint64(sg.row0 * qd_l * 2l), g_arena, reg_kb, g_arena, reg_vb, bxb, uint64(sg.row0 * qd_l * 4l),
-                                    fka, (pk0 + 31l) / 32l, n_heads)
-                                g_pf_attn_flash_served++
-                            }
+                        if (flash && pkn > pk0) {
+                            pf_enc_qsa_mask(t, enc, qpick, sg, l, pk0, pkn, bqh_l, uint64(sg.row0 * qd_l * 2l), region_fed ? g_arena : bkh, reg_kb,
+                                region_fed ? g_arena : bvh, reg_vb, bxb, uint64(sg.row0 * qd_l * 4l), fka, n_heads)
+                            g_pf_attn_flash_served++
                             if (pkn < sg.npos) {
                                 pf_enc_qsa_attend(t, enc, qpick, sg, l, pkn, bq, bxb, bsnk, scale_l, u_hs_l, u_qd_l)
+                            }
+                            continue
+                        }
+                        var dka = fka
+                        dka.qrows = uint(pk0)
+                        dka.npos = uint(sg.start_pos + pk0)
+                        //! a panel-fed segment the split cannot take - under one key step with no store - takes the staged trio below
+                        let split_serves = bpart != null && pf_attn_split_serves(dka)
+                        if (split_ok && (region_fed || pk0 == 0l || split_serves)) {
+                            if (pk0 > 0l && g_pf_skip != "attn_qk" && g_pf_skip != "attn_sm" && g_pf_skip != "attn_av") {
+                                if (!split_serves) {
+                                    panic("dasLLAMA metal prefill: no window attention form serves layer {l}'s {pk0} rows over {dka.npos} keys at head {dka.head_size}, ring {dka.ring}{bpart == null ? ", no partial plane" : ""}")
+                                }
+                                pf_enc_attn_split(enc, bqh_l, uint64(sg.row0 * qd_l * 2l), region_fed ? g_arena : bkh, reg_kb, region_fed ? g_arena : bvh,
+                                    reg_vb, bpart, bxb, uint64(sg.row0 * qd_l * 4l), dka, n_heads, bsnk)
+                            }
+                            if (pk0 < sg.npos) {
+                                pf_enc_qsa_attend(t, enc, qpick, sg, l, pk0, bq, bxb, bsnk, scale_l, u_hs_l, u_qd_l)
                             }
                             continue
                         }
@@ -15386,25 +15772,17 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                             let qhoff = uint64((sg.row0 + p0) * qd_l * 2l)
                             let xboff = uint64((sg.row0 + p0) * qd_l * 4l)
                             if (g_pf_skip != "attn_qk") {
-                                if (dev) {
-                                    enc_qk_dev(enc, bqh_l, region_fed ? g_arena : bkh, batt, pka, pmp, pnk64, n_heads, reg_kb, qhoff)
-                                } elif (mmattn) {
+                                if (mmattn) {
                                     enc_qk_mm(enc, bq, kpan, batt, pka, pmp, pnk64, n_heads, bqh = bqh_l, qboff = qboff, qhoff = qhoff)
                                 } else {
                                     enc_qk(enc, bq, qboff, kpan, batt, pka, pmp, pnk64, n_heads)
                                 }
                             }
                             if (g_pf_skip != "attn_sm") {
-                                if (dev) {
-                                    enc_attn_pexp(enc, batt, pka, bstats, bsnk, pn, n_heads)
-                                } else {
-                                    enc_rowstat(enc, batt, pka, bstats, bsnk, pn, n_heads)
-                                }
+                                enc_rowstat(enc, batt, pka, bstats, bsnk, pn, n_heads)
                             }
                             if (g_pf_skip != "attn_av") {
-                                if (dev) {
-                                    enc_av_dev(enc, batt, region_fed ? g_arena : bvh, bxb, pka, bstats, pmp, n_heads, hs_l, reg_vb, xboff)
-                                } elif (mmattn) {
+                                if (mmattn) {
                                     enc_av_mm(enc, batt, vpan, bxb, pka, bstats, pmp, n_heads, hs_l, xboff)
                                 } else {
                                     enc_av(enc, batt, vpan, bxb, xboff, pka, bstats, pmp, n_heads, hs_l)
@@ -16030,6 +16408,16 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     if (batt != null) {
         pool_release(g_pf_pool, batt, bytes_att)
     }
+    if (bpart != null) {
+        pool_release(g_pf_pool, bpart, bytes_part)
+    }
+    if (has_tiny_seg) {
+        pool_release(g_pf_upool, btrt, bytes_trt)
+        pool_release(g_pf_pool, btpart, bytes_tpart)
+    }
+    if (btqrot != null) {
+        pool_release(g_pf_pool, btqrot, bytes_tqrot)
+    }
     if (kv_twins) {
         pool_release(g_pf_pool, bkh, bytes_kvh)
         pool_release(g_pf_pool, bvh, bytes_kvh)
@@ -16349,10 +16737,10 @@ def dasllama_metal_prefill_register() {
     g_pf_env_attn_flash = g_env_metal.pf_attn_flash
     g_pf_attn_flash_min_rows = uint(max(g_env_metal.pf_attn_flash_min_rows, 0))
     if (!g_pf_env_attn_flash) {
-        to_log(LOG_WARNING, "dasLLAMA metal prefill: DASLLAMA_METAL_PF_ATTN_FLASH=0 - a region-fed window's attention at a head of 256 keeps the three-pass device pair (numerics move with the form)\n")
+        to_log(LOG_WARNING, "dasLLAMA metal prefill: DASLLAMA_METAL_PF_ATTN_FLASH=0 - a window's f16 attention takes the score slab's staged trio at every head, the region-fed form off (numerics move with the form)\n")
     }
     if (g_env_metal.pf_attn_flash_min_rows != 256) {
-        to_log(LOG_WARNING, "dasLLAMA metal prefill: DASLLAMA_METAL_PF_ATTN_FLASH_MIN_ROWS={g_env_metal.pf_attn_flash_min_rows} - a window segment takes the one-pass attention from that many rows (numerics move with the form)\n")
+        to_log(LOG_WARNING, "dasLLAMA metal prefill: DASLLAMA_METAL_PF_ATTN_FLASH_MIN_ROWS={g_env_metal.pf_attn_flash_min_rows} - an indexer layer's segment takes the masked one-pass flash from that many rows (numerics move with the form)\n")
     }
     g_pf_env_mm_tail = g_env_metal.mm_tail
     if (!g_pf_env_mm_tail) {

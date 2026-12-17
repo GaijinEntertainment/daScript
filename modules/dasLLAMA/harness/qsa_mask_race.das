@@ -170,20 +170,20 @@ def private flash_src(form, lab : string; var ok : bool&) : string {
     var s = metal_attn_flash_msl
     s = patch_once(s, "uint rows8_kq(uint lane);", "#define LAB_FLASH 1\n{lab}\nuint rows8_kq(uint lane);", ok)
     s = patch_once(s, "kernel void metal_attn_flash(", "kernel void lab_flash(", ok)
-    s = patch_once(s, "constant AttnArgs& ka [[buffer(4)]],",
-        "constant AttnArgs& ka [[buffer(4)]],\n        device const uint* qmask [[buffer(5)]],\n        device const float* qbias [[buffer(6)]],\n        constant LabMask& lm [[buffer(7)]],", ok)
-    s = patch_once(s, "uint nb = 0u;",
-        "uint nb = 0u;\n    uint lab_cw[2] = \{0u, 0u\};\n    uint lab_cwi[2] = \{0xffffffffu, 0xffffffffu\};\n    uint lab_tw = 0u;\n    uint lab_twi = 0xffffffffu;", ok)
-    let test = "if (((key > lim[i]) || (key < nb))) \{"
+    s = patch_once(s, "constant AttnFlashArgs& ka [[buffer(4)]],",
+        "constant AttnFlashArgs& ka [[buffer(4)]],\n        device const uint* qmask [[buffer(5)]],\n        device const float* qbias [[buffer(6)]],\n        constant LabMask& lm [[buffer(7)]],", ok)
+    s = patch_once(s, "uint nb = walk_begin;",
+        "uint nb = walk_begin;\n    uint lab_cw[2] = \{0u, 0u\};\n    uint lab_cwi[2] = \{0xffffffffu, 0xffffffffu\};\n    uint lab_tw = 0u;\n    uint lab_twi = 0xffffffffu;", ok)
+    let test = "if (((((key > lim[i]) || (key < nb)) || (key < jlo[i])) || (key >= walk_end))) \{"
     if (form == "bias") {
         s = patch_once(s, test, "val += lab_bias(qbias, lm, lim[i], key);\n                {test}", ok)
     } else {
         s = patch_once(s, "float m = -1e+30f;", "float m = -1e+30f;\n            uint lab_keep = lab_lane_keep(qmask, lm, lim[i], kb + kc, lab_cw[i], lab_cwi[i]);", ok)
-        s = patch_once(s, test, "if (((key > lim[i]) || (key < nb)) || ((lab_keep >> uint(j)) & 1u) == 0u) \{", ok)
+        s = patch_once(s, test, "if (((((key > lim[i]) || (key < nb)) || (key < jlo[i])) || (key >= walk_end)) || ((lab_keep >> uint(j)) & 1u) == 0u) \{", ok)
     }
     if (form == "skip") {
-        let kb = "uint kb = (((nb + 15u) <= tgl) ? nb : (tgl - 15u));"
-        s = patch_once(s, kb, "nb = lab_next(qmask, lm, tile0, ka.qrows, nb, tgl, lane, lab_tw, lab_twi);\n        if (nb > tgl) \{\n            break;\n        \}\n        {kb}", ok)
+        let kb = "uint kb = ((((nb + 16u) <= walk_end) || ((ka.ring > 0u) && (walk_end > ka.ring))) ? nb : (walk_end - 16u));"
+        s = patch_once(s, kb, "nb = lab_next(qmask, lm, tile0, ka.qrows, nb, walk_end - 1u, lane, lab_tw, lab_twi);\n        if (nb >= walk_end) \{\n            break;\n        \}\n        {kb}", ok)
     }
     return s
 }
@@ -325,8 +325,8 @@ def private enc_bias_build(enc : MetalComputeEncoder?; pp : Pipes; p : Planes; c
 //! a flash over rows `[r0, r0 + n)`: the engine's (`pso` = pp.flash) or a masked one, the masks from row r0, the bias plane
 //! (`kvlen` keys a row) the chunk's
 def private enc_flash(enc : MetalComputeEncoder?; pso : MetalComputePipeline?; p : Planes; r0, n, kvlen : int; masked : bool; bout : MetalBuffer?) {
-    var ka = AttnArgs(qd = uint(QD), kv_dim = uint(KVD), head_size = uint(HS), kv_mul = uint(KV_MUL), npos = uint(p.c.p0 + r0 + n),
-        np32 = uint((p.c.p0 + r0 + n + 63) / 64 * 64), scale = 1.0, qoff = uint(p.c.p0 + r0), qrows = uint(n))
+    var ka = attn_flash_whole_args(AttnArgs(qd = uint(QD), kv_dim = uint(KVD), head_size = uint(HS), kv_mul = uint(KV_MUL),
+        npos = uint(p.c.p0 + r0 + n), np32 = uint((p.c.p0 + r0 + n + 63) / 64 * 64), scale = 1.0, qoff = uint(p.c.p0 + r0), qrows = uint(n)))
     metal_set_pipeline(enc, pso)
     metal_set_buffer(enc, p.bqh, uint64(LEAD + r0) * uint64(QD) * 2ul, 0)
     metal_set_buffer(enc, p.bk, 0ul, 1)
