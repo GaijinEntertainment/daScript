@@ -18,6 +18,7 @@ IF(NOT DAS_ASM_INCLUDED)
             FILES
                 modules/dasAsm/tests/test_asm_x64.das
                 modules/dasAsm/tests/test_jit_x64.das
+                modules/dasAsm/tests/test_jit_x64_intrin.das
                 modules/dasAsm/tests/test_jit_x64_lanes.das
         )
     endif()
