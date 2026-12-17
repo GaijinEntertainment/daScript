@@ -33,7 +33,7 @@ namespace das {
     };
     typedef smart_ptr<DebugAgent> DebugAgentPtr;
 
-    void dapiReportContextState ( Context & ctx, const char * category, const char * name, const TypeInfo * info, void * data );
+    DAS_API void dapiReportContextState ( Context & ctx, const char * category, const char * name, const TypeInfo * info, void * data );
     DAS_API void dapiSimulateContext ( Context & ctx );
     void dapiUserCommand ( const char * command );
     void dapiOnBeforeGC ( Context & ctx );

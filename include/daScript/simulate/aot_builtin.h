@@ -157,7 +157,7 @@ namespace das {
     DAS_API void toLog ( int level, const char * text, Context * context, LineInfoArg * at );
     DAS_API void diagnosticsToStderr();
     DAS_API bool diagnosticsToFile ( const char * path );
-    void toCompilerLog ( const char * text, Context * context, LineInfoArg * at );
+    DAS_API void toCompilerLog ( const char * text, Context * context, LineInfoArg * at );
 
     DAS_API bool builtin_iterator_first ( Sequence & it, void * data, Context * context, LineInfoArg * at );
     DAS_API bool builtin_iterator_next  ( Sequence & it, void * data, Context * context, LineInfoArg * at );
@@ -323,7 +323,7 @@ namespace das {
 
     vec4f _builtin_hash ( Context & context, SimNode_CallBase * call, vec4f * args );
 
-    const char * das_get_platform_name();
+    DAS_API const char * das_get_platform_name();
     DAS_API const char * das_get_cross_platform_name();
     const char * das_get_architecture_name();
     DAS_API const char * das_get_target_triple();

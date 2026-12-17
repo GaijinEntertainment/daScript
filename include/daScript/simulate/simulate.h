@@ -104,7 +104,7 @@ namespace das
                 bool    wide : 1;
             };
         };
-        const LineInfo * getLineInfo() const;
+        DAS_API const LineInfo * getLineInfo() const;
     };
 
     template <typename TT>
@@ -301,7 +301,7 @@ namespace das
     };
     typedef StackWalker * StackWalkerPtr;
 
-    void dapiStackWalk ( StackWalkerPtr walker, Context & context, const LineInfo & at );
+    DAS_API void dapiStackWalk ( StackWalkerPtr walker, Context & context, const LineInfo & at );
     int32_t dapiStackDepth ( Context & context );
 
     void os_keepalive_call ( Context * );
