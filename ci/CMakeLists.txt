@@ -147,6 +147,15 @@ list(REMOVE_ITEM _extended_all_core ${_extended_all_modules})
 das_lane_group(run_extended_all_core "Running every extended check but the module suites" ${_extended_all_core})
 das_lane_group(run_extended_all_modules "Running the module suites of every extended check" ${_extended_all_modules})
 
+if(TARGET daslang_static-aot)
+    add_custom_target(check_aot_prebuilt
+        COMMAND ${CMAKE_COMMAND} -DAOT_COMPILER=$<TARGET_FILE:daslang_static-aot>
+            -DRECORDS_ROOT=${CMAKE_BINARY_DIR}/daslang_static-aot_records.das -DDAS_ROOT=${PROJECT_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/check_aot_prebuilt.cmake
+        DEPENDS daslang_static-aot
+        COMMENT "Checking that daslang_static-aot serves every daslib function prebuilt")
+endif()
+
 # The dasLLVM vector-math rail pins vecmath's answers on Apple silicon; the extended checks have
 # no macOS cell, so the darwin build cells run it.
 set(DAS_BUILD_LANE_APPLE "")
@@ -154,7 +163,7 @@ if(APPLE AND TARGET run_tests_llvm_vector_math AND NOT CMAKE_BUILD_TYPE STREQUAL
     list(APPEND DAS_BUILD_LANE_APPLE run_tests_llvm_vector_math)
 endif()
 das_lane_group(run_build "Running the build lane"
-    run_tests_sweeps test-small run_tests_aot_subset ${DAS_BUILD_LANE_APPLE})
+    run_tests_sweeps test-small run_tests_aot_subset check_aot_prebuilt ${DAS_BUILD_LANE_APPLE})
 das_lane_group(run_build_nightly "Running the build lane's nightly sweeps"
     run_tests_slow run_backend_sweeps test_aot_subset run_tests_watchdog run_tests_dasllama_compile)
 das_lane_group(run_build_sanitizers "Running the sanitizer lane"
@@ -173,7 +182,8 @@ if(TARGET test-small_isolated)
     endif()
 endif()
 das_lane_group(run_build_isolated "Retrying the build lane's sweeps in isolated mode"
-    run_tests_sweeps_isolated test-small_isolated run_tests_aot_subset ${DAS_BUILD_LANE_APPLE})
+    run_tests_sweeps_isolated test-small_isolated run_tests_aot_subset check_aot_prebuilt
+    ${DAS_BUILD_LANE_APPLE})
 das_lane_group(run_build_sanitizers_isolated "Retrying the sanitizer lane's sweep in isolated mode"
     run_tests_interpreter_isolated test-small_isolated)
 das_lane_group(run_build_mingw_isolated "Retrying the mingw lane's sweeps in isolated mode"
@@ -209,7 +219,7 @@ endforeach()
 das_lane_group(run_extended_seed "Compiling what the extended checks run"
     das_build_products daslang_static)
 foreach(_lane ${DAS_EXTENDED_CORE} ${DAS_EXTENDED_MODULES} ${DAS_EXTENDED_NIGHTLY}
-              test-small test-small_isolated test-big check_bundle_smoke
+              test-small test-small_isolated test-big check_bundle_smoke check_aot_prebuilt
               run_tests_interpreter run_tests_interpreter_isolated
               run_tests_jit run_tests_jit_isolated run_tests_watchdog
               run_tests_jit_asm run_tests_jit_asm_isolated
