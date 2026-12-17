@@ -5150,11 +5150,19 @@ class JitVisitor : JitFrame {
         homes |> reserve(length(args))
         var ints = 0
         var floats = 0
+        var stacked = 0
         for (l in args) {
             let position = prog.win64 ? ints + floats : (l.fp ? floats : ints)
             let in_register = (l.fp ? position < (prog.win64 ? 4 : 8)
                 : c_reg(*prog, position) != Reg.none)
-            homes |> push(in_register ? position : -1 - position)
+            if (in_register || prog.win64) {
+                homes |> push(in_register ? position : -1 - position)
+            } else {
+                //! System V lays the arguments past the registers on the stack in
+                //! their order, floats and integers alike
+                homes |> push(-1 - (length(SYSV_ARGS) + stacked))
+                stacked ++
+            }
             if (l.fp) {
                 floats ++
             } else {
@@ -5166,10 +5174,7 @@ class JitVisitor : JitFrame {
             continue if (at >= 0)
             let position = -1 - at
             on_stack = max(on_stack, position + 1)
-            if (l.fp && !prog.win64) {
-                fail("builtin {name} takes float arguments on the stack", site)
-                return false
-            } elif (l.fp) {
+            if (l.fp) {
                 load(Reg.xmm0, l)
                 prog.a |> sse_store(sized_sse(Sse.movss, l.bits), c_stack(*prog, position),
                                     Reg.xmm0)
