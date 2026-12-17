@@ -1029,3 +1029,70 @@ def test_variant_cases_and_hints(t : T?) {
     unsafe(remove_jit(@@variant_cases))
     release(code)
 }
+
+[export, sideeffects, no_jit]
+def counts_and_products(x : uint; y : uint64; a, b : uint64) : uint64 {
+    let p = mul128(a, b)
+    let q = mul128(0xfffffffffffffffful, 0xfffffffffffffffful)
+    return (uint64(popcnt(x)) + popcnt(y) * 100ul + uint64(popcnt(0xf0f0f0f0u)) * 10000ul
+        + popcnt(0x8000000000000001ul) * 1000000ul + p.x * 3ul + p.y * 5ul + q.x * 7ul + q.y * 11ul)
+}
+
+[test(description = "popcnt and mul128 compile in place: popcnt of 32 and 64 bits is the count of set bits, and mul128 is the full 128-bit product split into its low and high halves, for constants and values alike")]
+def test_bit_counts_and_wide_products(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let xs = fixed_array(0u, 1u, 0xffffffffu, 0x80000000u, 0x12345678u)
+    let ys = fixed_array(0ul, 0xfffffffffffffffful, 0x8000000000000000ul, 0x0123456789abcdeful,
+                         1ul)
+    let want <- [for (x, y in xs, ys); counts_and_products(x, y, y, ~y + 3ul)]
+    var code = jit_in_place(t, ["counts_and_products"], ["popcnt", "mul128"])
+    for (x, y, w in xs, ys, want) {
+        t |> equal(counts_and_products(x, y, y, ~y + 3ul), w, "{x} {y}")
+    }
+    unsafe(remove_jit(@@counts_and_products))
+    release(code)
+}
+
+[export, sideeffects, no_jit]
+def hashes_of(s : string; i8 : int8; u8 : uint8; i16 : int16; u16 : uint16; i : int; u : uint;
+              i64 : int64; u64 : uint64; f : float; d : double; p : void?) : array<uint64> {
+    return <- [hash(s), hash(i8), hash(u8), hash(i16), hash(u16), hash(i), hash(u), hash(i64),
+               hash(u64), hash(f), hash(d), hash(p)]
+}
+
+[test(description = "hash compiles in place: hash of a string is the runtime's FNV-1a over pairs of bytes, null and empty strings included, and hash of a number of every width is the runtime's wyhash of its bytes; every answer is the interpreter's")]
+def test_hashes(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let strings = fixed_array("", "a", "ab", "abc", "\xff\x80", "the quick brown fox jumps over",
+                              "0123456789abcdef0123456789abcdef!")
+    let none : string
+    var args : array<string>
+    args |> push(none)
+    args |> push_from(strings)
+    var rows : array<array<uint64>>
+    rows |> reserve(length(args))
+    for (s, k in args, count()) {
+        let v = int64(k) * 320255973501901l - 3l
+        rows |> emplace(hashes_of(s, int8(v), uint8(v), int16(v), uint16(v), int(v), uint(v), v,
+                                  uint64(v), float(v) * 0.25, double(v) * 0.125lf,
+                                  unsafe(reinterpret<void?>(v))))
+    }
+    var code = jit_in_place(t, ["hashes_of"], ["hash"])
+    for (s, k, w in args, count(), rows) {
+        let v = int64(k) * 320255973501901l - 3l
+        var inscope g <- hashes_of(s, int8(v), uint8(v), int16(v), uint16(v), int(v), uint(v), v,
+                           uint64(v), float(v) * 0.25, double(v) * 0.125lf,
+                           unsafe(reinterpret<void?>(v)))
+        for (x, y, j in g, w, count()) {
+            t |> equal(x, y, "string {k}, hash {j}")
+        }
+    }
+    unsafe(remove_jit(@@hashes_of))
+    release(code)
+}
