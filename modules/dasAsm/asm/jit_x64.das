@@ -557,16 +557,7 @@ class JitVisitor : JitFrame {
                         fp = true, lanes = 2))
             return
         }
-        let target = late_label(*prog)
-        var c = WideConst(target = target)
-        c.lanes[0] = x
-        c.lanes[1] = y
-        c.lanes[2] = z
-        c.lanes[3] = w
-        prog.wide |> push(c)
-        set_loc(expr,
-                Loc(kind = LocKind.place, bits = 128, fp = true, lanes = lanes,
-                    then_id = target.id))
+        set_loc(expr, blob(x, y, z, w, lanes))
     }
 
     //! a half float constant is its 16 bits
@@ -630,16 +621,6 @@ class JitVisitor : JitFrame {
 
     def override visitExprConstFloat4(expr : ExprConstFloat4 const?) : void {
         wide_const(expr, expr.value.x, expr.value.y, expr.value.z, expr.value.w, 4)
-    }
-
-    //! `l` as a place in memory: a value in a register or a constant
-    //! moves to a slot
-    def in_memory(l : Loc) : Loc {
-        return l if (is_place(l))
-        return parked(l) if (l.kind == LocKind.reg)
-        let r = l.fp ? Reg.xmm0 : gp(wide(l.bits), 0)
-        load(r, l)
-        return into_slot(r, l.bits, l.lanes)
     }
 
     //! true when the lanes a swizzle picks follow one another
@@ -733,7 +714,7 @@ class JitVisitor : JitFrame {
         if (count == 1 && ints) {
             let g = alloc(32, false)
             prog.a |> movd(g, d)
-            release(Loc(kind = LocKind.reg, reg = d, bits = 32, fp = true))
+            release_reg(d)
             finish(expr, g, 32)
         } else {
             finish(expr, d, count == 1 ? 32 : scalar_bits(expr._type), count == 1 ? 0 : count)
@@ -951,7 +932,7 @@ class JitVisitor : JitFrame {
         if (p.kind == LocKind.place || p.kind == LocKind.imm) {
             //! a constant pointer - the bytes of a string, a fixed address -
             //! goes into a register and is a pointer like any other
-            let r = alloc_address()
+            let r = pool_reg(64, false)
             if (r != Reg.none) {
                 load(r, p)
                 p = Loc(kind = LocKind.reg, reg = r, bits = 64)
@@ -1711,7 +1692,7 @@ class JitVisitor : JitFrame {
         }
         let index = take_operand(expr.index)
         let base = take_ref(expr.subexpr)
-        let p = alloc_address()
+        let p = pool_reg(64, false)
         if (p == Reg.none || index.fp || index.bits < 32 || !is_place(base)) {
             fail("no register for the address of an element, or an index of an unsupported type",
                  expr.at)
@@ -1824,7 +1805,7 @@ class JitVisitor : JitFrame {
     def pointer_at(expr : ExprAt const?) {
         let index = take_operand(expr.index)
         let base = take(expr.subexpr)
-        let p = alloc_address()
+        let p = pool_reg(64, false)
         if (p == Reg.none || index.fp || index.bits < 32) {
             fail("no register for the address of an element, or an index of an unsupported type",
                  expr.at)
@@ -2148,7 +2129,7 @@ class JitVisitor : JitFrame {
                 return
             }
             kept = parked(kept)
-            in_xmm0(kept, kept.fp)
+            in_xmm(Reg.xmm0, kept, kept.fp)
         }
         var args : array<Loc>
         args |> reserve(5)
@@ -2519,8 +2500,7 @@ class JitVisitor : JitFrame {
         if (row.stores && (scalar_left || (l.kind != LocKind.mem && !l.homed))) {
             fail("operator {expr.op} on an unsupported target", expr.at)
         } elif (row.stores) {
-            load(Reg.xmm1, r)
-            prog.a |> shufps(Reg.xmm1, Reg.xmm1, 0)
+            spread(Reg.xmm1, r)
             load(Reg.xmm0, l)
             prog.a |> sse(op, Reg.xmm0, Reg.xmm1)
             store_back(l, Reg.xmm0)
@@ -2533,8 +2513,7 @@ class JitVisitor : JitFrame {
             finish(expr, d, 32 * r.lanes, r.lanes)
         } else {
             let d = own_reg(l)
-            load(Reg.xmm1, r)
-            prog.a |> shufps(Reg.xmm1, Reg.xmm1, 0)
+            spread(Reg.xmm1, r)
             prog.a |> sse(op, d, Reg.xmm1)
             release(r)
             finish(expr, d, 32 * l.lanes, l.lanes)
@@ -2833,7 +2812,7 @@ class JitVisitor : JitFrame {
     //! side may write the variable the left side names, the left side is
     //! read before the right side runs, as the interpreter reads it
     def read_now(e : Expression const?; may_write : bool = true) {
-        let l = locs?[key(e)] ?? Loc()
+        let l = peek(e)
         if (isWideValue(e._type)) {
             //! a wide vector read from a place is that place until it is used: it
             //! is copied aside now
@@ -2997,19 +2976,12 @@ class JitVisitor : JitFrame {
     //! the answer of a lane by lane comparison left in `d`: true when
     //! every one of the `lanes` lanes is set
     def every_lane(expr : Expression const?; d : Reg; lanes : int; cond : Cond) {
-        let every = (1 << lanes) - 1
+        let all_set = (1 << lanes) - 1
         prog.a |> sse(Sse.movmskps, Reg.eax, d)
-        release(Loc(kind = LocKind.reg, reg = d, bits = 32, fp = true))
-        prog.a |> alu(Alu.and, Reg.eax, every)
-        prog.a |> alu(Alu.cmp, Reg.eax, every)
+        release_reg(d)
+        prog.a |> alu(Alu.and, Reg.eax, all_set)
+        prog.a |> alu(Alu.cmp, Reg.eax, all_set)
         flags_value(expr, cond, false)
-    }
-
-    //! the integer `l` in every lane of a fresh xmm register
-    def splat(l : Loc) : Reg {
-        let d = alloc(32, true)
-        broadcast(d, l)
-        return d
     }
 
     //! the packed instruction of an operator on integer lanes; movss for
@@ -3063,7 +3035,8 @@ class JitVisitor : JitFrame {
             if (l.lanes != 0) {
                 d = own_reg(l)
             } else {
-                d = splat(l)
+                d = alloc(32, true)
+                spread(d, l)
                 release(l)
             }
         }
@@ -3081,7 +3054,7 @@ class JitVisitor : JitFrame {
             if (r.lanes != 0) {
                 other = read_reg(r, 1)
             } else {
-                broadcast(Reg.xmm1, r)
+                spread(Reg.xmm1, r)
             }
             if (multiplying) {
                 prog.a |> pmulld(d, other)
@@ -3141,7 +3114,7 @@ class JitVisitor : JitFrame {
         if (count == 1) {
             let g = alloc(64, false)
             prog.a |> movd(g, d)
-            release(Loc(kind = LocKind.reg, reg = d, bits = 32, fp = true))
+            release_reg(d)
             finish(expr, g, 64)
         } else {
             finish(expr, d, 128, 4)
@@ -3177,13 +3150,12 @@ class JitVisitor : JitFrame {
     //! two wide vectors are equal when every lane is: 16 bytes of each at
     //! a time, the answers of the lanes gathered in edx
     def wide_equal(expr : ExprOp2 const?; row : Op2; t : TypeDeclPtr; l, r : Loc) {
-        address(Reg.rax, l)
-        address(Reg.rcx, r)
-        release(l)
-        release(r)
+        var ops <- [Lanes(l = l, placed = true), Lanes(l = r, placed = true)]
         let lanes = gp(32, index_of(ADDR))
         prog.a |> mov(Reg.edx, 15)
-        wide_chunks(t.sizeOf) $(_offset) {
+        lane_chunks(ops, Loc(), t.sizeOf / 16, expr.at) $(o, k) {
+            read_lanes(o[0], k, Reg.xmm0)
+            read_lanes(o[1], k, Reg.xmm1)
             if (wide_floats(t)) {
                 prog.a |> cmpps(Reg.xmm0, Reg.xmm1, 0)
             } else {
@@ -3191,19 +3163,12 @@ class JitVisitor : JitFrame {
             }
             prog.a |> sse(Sse.movmskps, lanes, Reg.xmm0)
             prog.a |> alu(Alu.and, Reg.edx, lanes)
+            return Reg.xmm0
         }
+        release(l)
+        release(r)
         prog.a |> alu(Alu.cmp, Reg.edx, 15)
         flags_value(expr, row.cond, false)
-    }
-
-    //! for each 16 bytes of `size`: those at rax into xmm0 and those at
-    //! rcx into xmm1, then `blk` with their offset
-    def wide_chunks(size : int; blk : block<(offset : int) : void>) {
-        for (k in range(size / 16)) {
-            prog.a |> sse(Sse.movups, Reg.xmm0, mem(Reg.rax, 16 * k))
-            prog.a |> sse(Sse.movups, Reg.xmm1, mem(Reg.rcx, 16 * k))
-            invoke(blk, 16 * k)
-        }
     }
 
     //! `+ - * /` of two wide vectors, into the memory the result is
@@ -3211,18 +3176,12 @@ class JitVisitor : JitFrame {
     //! a time; integers divide a lane at a time, in the result, after the
     //! left side was copied there
     def wide_binary(expr : ExprOp2 const?; row : Op2; t : TypeDeclPtr; l, r : Loc) {
-        let home = wide_home(expr)
         let floats = wide_floats(t)
-        if (row.what == Do2.divide && !floats) {
-            copy_bytes(home, l, t.sizeOf)
-            address(Reg.rcx, home)
-            address(ADDR, r)
-            divide_lanes(mem(Reg.rcx), mem(ADDR), t.sizeOf / 4, wide_signed(t), false, expr.at)
-        } else {
-            address(Reg.rax, l)
-            address(Reg.rcx, r)
-            address(Reg.rdx, home)
-            wide_chunks(t.sizeOf) $(offset) {
+        if (row.what != Do2.divide || floats) {
+            var ops <- [Lanes(l = l, placed = true), Lanes(l = r, placed = true)]
+            lanes_over(expr, ops, Reg.none, 0u) $(o, k, _t) {
+                read_lanes(o[0], k, Reg.xmm0)
+                read_lanes(o[1], k, Reg.xmm1)
                 if (floats) {
                     prog.a |> sse(packed(row.sse), Reg.xmm0, Reg.xmm1)
                 } elif (row.what == Do2.multiply) {
@@ -3230,9 +3189,15 @@ class JitVisitor : JitFrame {
                 } else {
                     prog.a |> sse(row.alu == Alu.add ? Sse.paddd : Sse.psubd, Reg.xmm0, Reg.xmm1)
                 }
-                prog.a |> sse_store(Sse.movups, mem(Reg.rdx, offset), Reg.xmm0)
+                return Reg.xmm0
             }
+            return
         }
+        let home = wide_home(expr)
+        copy_bytes(home, l, t.sizeOf)
+        address(Reg.rcx, home)
+        address(ADDR, r)
+        divide_lanes(mem(Reg.rcx), mem(ADDR), t.sizeOf / 4, wide_signed(t), false, expr.at)
         release(l)
         release(r)
         set_loc(expr, home)
@@ -3244,25 +3209,19 @@ class JitVisitor : JitFrame {
         let l = place_ref(expr.subexpr,
                           "operator {expr.op} on a wide vector with no place in memory", expr.at)
         return if (!is_place(l))
-        let home = wide_home(expr)
-        if (wide_floats(t)) {
-            broadcast(Reg.xmm1, Loc(kind = LocKind.imm, imm = int64(INT_MIN), bits = 32))
-        }
-        address(Reg.rax, l)
-        address(Reg.rdx, home)
-        release(l)
-        for (k in range(t.sizeOf / 16)) {
-            if (wide_floats(t)) {
-                prog.a |> sse(Sse.movups, Reg.xmm0, mem(Reg.rax, 16 * k))
+        let floats = wide_floats(t)
+        var ops <- [Lanes(l = l, placed = true)]
+        lanes_over(expr, ops, Reg.xmm1, floats ? uint(INT_MIN) : 0u) $(o, k, _t) {
+            if (floats) {
+                read_lanes(o[0], k, Reg.xmm0)
                 prog.a |> sse(Sse.xorps, Reg.xmm0, Reg.xmm1)
             } else {
-                prog.a |> sse(Sse.movups, Reg.xmm1, mem(Reg.rax, 16 * k))
+                read_lanes(o[0], k, Reg.xmm1)
                 prog.a |> sse(Sse.pxor, Reg.xmm0, Reg.xmm0)
                 prog.a |> sse(Sse.psubd, Reg.xmm0, Reg.xmm1)
             }
-            prog.a |> sse_store(Sse.movups, mem(Reg.rdx, 16 * k), Reg.xmm0)
+            return Reg.xmm0
         }
-        set_loc(expr, home)
     }
 
     //! lanes picked out of a vector when either side of the pick is wide.
@@ -3319,26 +3278,13 @@ class JitVisitor : JitFrame {
         }
     }
 
-    //! how many half floats a type holds: 1 for the scalar, the lane
-    //! count for a vector of them the JIT has a form for, 0 for any other
-    //! type
-    def half_lanes(t : TypeDeclPtr) : int {
-        let b = value_base(t)
-        return 1 if (b == Type.tFloat16)
-        return 2 if (b == Type.tHalf2)
-        return 3 if (b == Type.tHalf3)
-        return 4 if (b == Type.tHalf4)
-        return 8 if (b == Type.tHalf8)
-        return 0
-    }
-
     //! a half float or a vector of small lanes as the 16 bytes a function
     //! of the runtime takes: its bytes at the bottom of a vector
     //! register, kept in a slot
     def small_vector(v : Loc) : Loc {
         return v if (v.fp && v.lanes != 0 && v.kind != LocKind.ind)
         let m = direct(v)
-        in_xmm0(m, m.fp && m.lanes != 0)
+        in_xmm(Reg.xmm0, m, m.fp && m.lanes != 0)
         release(v)
         return into_slot(Reg.xmm0, 128, 4)
     }
@@ -3774,12 +3720,12 @@ class JitVisitor : JitFrame {
     }
 
     //! one side of an operator in `x`: a vector as it is, and with
-    //! `spread` an integer in every lane
-    def lanes_in(x : Reg; l : Loc; spread : bool) {
-        if (l.lanes != 0 || !spread) {
+    //! `scalar_spread` an integer in every lane
+    def lanes_in(x : Reg; l : Loc; scalar_spread : bool) {
+        if (l.lanes != 0 || !scalar_spread) {
             load(x, l)
         } else {
-            broadcast(x, l)
+            spread(x, l)
         }
     }
 
@@ -3928,17 +3874,6 @@ class JitVisitor : JitFrame {
         }
     }
 
-    //! an argument of a C call that sits in a pool register moves to a
-    //! slot: loading the argument registers overwrites the pool
-    def parked(l : Loc) : Loc {
-        return l if (l.kind != LocKind.reg || l.reg == CTX)
-        let s = alloc_slot()
-        put(slot_mem(s), l.reg, wide(l.bits))
-        release(l)
-        return Loc(kind = LocKind.mem, mem = slot_mem(s), bits = l.bits, fp = l.fp, lanes = l.lanes,
-                   slot = s)
-    }
-
     def float_op2(expr : ExprOp2 const?; row : Op2) {
         if (row.what == Do2.compare) {
             fcompare(expr, row)
@@ -4064,11 +3999,10 @@ class JitVisitor : JitFrame {
         let l = take(expr.subexpr)
         let d = own_reg(l)
         if (floats) {
-            broadcast(Reg.xmm1, Loc(kind = LocKind.imm, imm = int64(INT_MIN), bits = 32))
+            spread(Reg.xmm1, every(uint(INT_MIN)))
             prog.a |> sse(Sse.xorps, d, Reg.xmm1)
         } elif (expr.op == "~") {
-            prog.a |> sse(Sse.pcmpeqd, Reg.xmm1, Reg.xmm1)
-            prog.a |> sse(Sse.pxor, d, Reg.xmm1)
+            invert(d, Reg.xmm1)
         } else {
             prog.a |> sse(Sse.pxor, Reg.xmm1, Reg.xmm1)
             prog.a |> sse(Sse.psubd, Reg.xmm1, d)
@@ -5238,7 +5172,7 @@ class JitVisitor : JitFrame {
             }
         }
         if (sixteen) {
-            in_xmm0(l, l.fp)
+            in_xmm(Reg.xmm0, l, l.fp)
             release(l)
             return into_slot(Reg.xmm0, 128, 4)
         }
