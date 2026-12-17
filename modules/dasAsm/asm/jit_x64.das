@@ -1467,7 +1467,8 @@ class JitVisitor : JitFrame {
         let unnamed = expr.makeFlags.useCMRES && !(making |> key_exists(key(expr)))
         //! a literal of no values is the zero of its type, whatever type
         //! lives in memory
-        let zero = length(expr.structs) == 0 && (scalar_bits(t) == 0 || t.isArray)
+        let zero = (length(expr.structs) == 0
+            && (scalar_bits(t) == 0 || t.isArray || read_from_own_place(expr)))
         //! several values are the elements of a fixed array, one after
         //! another
         let several = (length(expr.structs) > 1 && t.baseType == Type.tStructure && !t.isArray
@@ -1505,7 +1506,7 @@ class JitVisitor : JitFrame {
     //! was to name one
     def own_place(expr : ExprMakeLocal const?) : bool {
         return true if (making |> key_exists(key(expr)))
-        if (expr.makeFlags.useStackRef || expr.makeFlags.useCMRES) {
+        if (built_through_ref(expr)) {
             fail("literal built in memory its parent did not name", expr.at)
             return false
         }
@@ -1631,7 +1632,15 @@ class JitVisitor : JitFrame {
     //! that value's zero, in a register
     def zero_value(expr : ExprMakeStruct const?) : bool =>
         (length(expr.structs) == 0 && expr._block == null && scalar_bits(expr.makeType) != 0
-            && !expr.makeType.isArray)
+            && !expr.makeType.isArray && !read_from_own_place(expr))
+
+    //! a literal the compiler marked to be built through a reference
+    def built_through_ref(expr : ExprMakeLocal const?) : bool =>
+        expr.makeFlags.useStackRef || expr.makeFlags.useCMRES
+
+    //! a literal read by reference from its own place in the frame
+    def read_from_own_place(expr : ExprMakeLocal const?) : bool =>
+        expr._type.flags.ref && !built_through_ref(expr)
 
     def override visitExprMakeStruct(expr : ExprMakeStruct const?) : void {
         return if (!empty(failed))

@@ -1417,6 +1417,23 @@ def tagged_or(p : Tagged?; fallback : Tagged) : int {
 [export, sideeffects]
 def tagged_pick(first : bool; a, b : Tagged) : int => length((first ? a : b).name)
 
+typedef MarkFn = function<(a : int) : int>
+
+def mark_twice(a : int) : int => a * 2
+
+var g_mark_fns : table<string; MarkFn>
+var g_mark_fn : MarkFn
+
+[export, sideeffects]
+def mark_fn_or_none(name : string) : int {
+    g_mark_fn = g_mark_fns?[name] ?? MarkFn()
+    let own = g_mark_fns?[name] ?? default<MarkFn>
+    let first = g_mark_fn != null ? invoke(g_mark_fn, 3) : -1
+    let second = own != null ? invoke(own, 4) : -1
+    g_mark_fn = default<MarkFn>
+    return first * 100 + second + (g_mark_fn == null ? 0 : 50)
+}
+
 [export, sideeffects]
 def shape_fields(s : Shape) : float {
     unsafe {
@@ -2687,7 +2704,7 @@ def test_blocks_and_finally(t : T?) {
     }
 }
 
-[test(description = "a dynamic array literal, delete of an object, a returned reference, ?? over a value in memory and a variant's field by name compile to the interpreter's answers")]
+[test(description = "a dynamic array literal, delete of an object, a returned reference, ?? over a value in memory or a function value and a variant's field by name compile to the interpreter's answers")]
 def test_tail(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -2695,7 +2712,7 @@ def test_tail(t : T?) {
     }
     var code = jit_these(t,
                          ["Gauge`Gauge", "gauge_marks", "last_mark", "tagged_or", "tagged_pick",
-                          "shape_fields", "guarded_rem"])
+                          "shape_fields", "guarded_rem", "mark_fn_or_none"])
     t |> equal(gauge_marks(g_seven), 309)
     var marks <- [Tagged(name = "first"), Tagged(name = "second", pair = (a = 2, b = ""))]
     last_mark(marks).name = "changed"
@@ -2704,6 +2721,10 @@ def test_tail(t : T?) {
     t |> equal(tagged_or(null, marks[0]), 5)
     t |> equal(tagged_pick(true, marks[0], marks[1]), 5, "?: over values in memory picks the place")
     t |> equal(tagged_pick(false, marks[0], marks[1]), 7)
+    t |> equal(mark_fn_or_none("twice"), -101, "a missing key gives the zero function")
+    g_mark_fns |> insert("twice", @@mark_twice)
+    t |> equal(mark_fn_or_none("twice"), 608)
+    g_mark_fns |> clear()
     t |> equal(shape_fields(Shape(box = float2(1.5, 2.5))), 4.)
     t |> equal(guarded_rem(g_seven, 4), 32, "a try that ran to its end")
     t |> equal(guarded_rem(g_seven, g_zero), -1009,
@@ -2716,6 +2737,7 @@ def test_tail(t : T?) {
         remove_jit(@@tagged_pick)
         remove_jit(@@shape_fields)
         remove_jit(@@guarded_rem)
+        remove_jit(@@mark_fn_or_none)
     }
     release(code)
 }
