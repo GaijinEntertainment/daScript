@@ -6533,3 +6533,25 @@ def test_late_extern_rolled_back(t : T?) {
     unsafe(remove_jit(@@late_extern_calls))
     release(code)
 }
+[extern(cdecl, late, name="dasbind_probe_stack_narrow", library="dasbind_probe")]
+def probe_stack_floats(a0, a1, a2, a3, a4, a5, a6, a7 : float; a8, a9, a10, a11, a12, a13, a14,
+                       a15 : int64; a16 : int8; a17 : int16; a18 : float; a19 : int) : float => 0.0
+
+[export, sideeffects]
+def floats_on_the_stack(k : int) : float =>
+    probe_stack_floats(0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8l, 9l, 10l, 11l, 12l, 13l, 14l,
+                       15l, int8(16), int16(17), 18.5 + float(k), 19)
+
+[test(description = "a C call with a float past the float registers, after integers on the stack, compiles to the interpreter's answer")]
+def test_floats_on_the_stack(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = floats_on_the_stack(g_seven)
+    var code = jit_these(t, ["floats_on_the_stack"])
+    t |> success(has_jit_fastpath(@@floats_on_the_stack), "floats_on_the_stack runs native code")
+    t |> equal(floats_on_the_stack(g_seven), want)
+    unsafe(remove_jit(@@floats_on_the_stack))
+    release(code)
+}
