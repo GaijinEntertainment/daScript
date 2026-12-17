@@ -9,6 +9,9 @@ require asm/jit_x64_intrin_common
 require daslib/ast_boost
 require daslib/rtti
 require daslib/math_bits
+require daslib/strings_boost
+require jit
+require strings
 
 //! the intrinsics that convert: numbers to numbers, scalars and
 //! vectors to vectors, ranges and wide vectors built from their parts
@@ -73,7 +76,7 @@ def private unsigned_to_floats(var f : JitFrame; at : Mem) {
 //! many lanes, converted lane by lane. unpcklps interleaves the low
 //! lanes of two registers whatever they hold: x with z, y with w,
 //! then the two pairs give x y z w
-def make_vector(var f : JitFrame; expr : ExprCall const?) : bool {
+def private make_vector(var f : JitFrame; expr : ExprCall const?) : bool {
     let lanes = lanes_of(expr._type)
     let count = length(expr.arguments)
     let ints = is_int_vector(expr._type)
@@ -311,6 +314,10 @@ def private range_end(var f : JitFrame; arg : Expression const?; long_ends : boo
 def make_range(var f : JitFrame; expr : ExprCall const?) : bool {
     let count = length(expr.arguments)
     return false if (count != 1 && count != 2)
+    if (count == 1 && expr.arguments[0]._type.baseType == expr._type.baseType) {
+        f->set_loc(expr, f->take(expr.arguments[0]))
+        return true
+    }
     for (arg in expr.arguments) {
         return false if (!is_integer(arg._type) && arg._type.baseType != Type.tFloat
                          && arg._type.baseType != Type.tDouble)
@@ -341,7 +348,7 @@ def make_range(var f : JitFrame; expr : ExprCall const?) : bool {
 //! a wide vector from no scalars, which is zero, from one scalar for
 //! every lane, or from one a lane. The scalars are of the lane's
 //! type; any other constructor is a function of the runtime
-def make_wide(var f : JitFrame; expr : ExprCall const?) : bool {
+def private make_wide(var f : JitFrame; expr : ExprCall const?) : bool {
     let t = expr._type
     let lanes = t.sizeOf / 4
     let count = length(expr.arguments)
@@ -380,3 +387,257 @@ def make_wide(var f : JitFrame; expr : ExprCall const?) : bool {
     return true
 }
 
+//! how many lanes a value of `t` has, one for a scalar
+def private lane_count(t : TypeDeclPtr; k : LaneKind) : int => t.sizeOf / k.bytes
+
+//! the lane at `m` of kind `k` into rax, an integer widened to 64
+//! bits by its sign, or into xmm0, a float
+def private lane_in(var f : JitFrame; m : Mem; k : LaneKind) {
+    assume a = f.prog.a
+    if (k.fp) {
+        a |> sse(k.bytes == 8 ? Sse.movsd : Sse.movss, Reg.xmm0, m)
+    } elif (k.bytes == 4) {
+        if (k.signed) {
+            a |> movsxd(Reg.rax, dword_ptr(m))
+        } else {
+            a |> mov(Reg.eax, dword_ptr(m))
+        }
+    } else {
+        let at = sized(m, 8 * k.bytes)
+        if (k.signed) {
+            a |> movsx(Reg.eax, at)
+            a |> movsxd(Reg.rax, Reg.eax)
+        } else {
+            a |> movzx(Reg.eax, at)
+        }
+    }
+}
+
+//! the scalar `l` of kind `k` into rax or xmm0, as `lane_in` leaves a
+//! lane
+def private scalar_in(var f : JitFrame; l : Loc; k : LaneKind) {
+    if (k.fp) {
+        f->load(Reg.xmm0, l)
+    } else {
+        f->load(Reg.eax, l)
+        if (k.signed) {
+            f.prog.a |> movsxd(Reg.rax, Reg.eax)
+        }
+    }
+}
+
+//! the lane `lane_in` left, of kind `from`, made a lane of kind `to`
+//! as C converts it, in rax or xmm0. A saturating conversion clamps
+//! the whole number to the range of the lane first
+def private lane_convert(var f : JitFrame; from, to : LaneKind; sat : bool) {
+    assume a = f.prog.a
+    if (!from.fp && !to.fp) {
+        if (sat && to.bytes < 4) {
+            let hi = to.signed ? (1 << (8 * to.bytes - 1)) - 1 : (1 << (8 * to.bytes)) - 1
+            let lo = to.signed ? -(1 << (8 * to.bytes - 1)) : 0
+            a |> mov(Reg.rcx, int64(lo))
+            a |> alu(Alu.cmp, Reg.rax, Reg.rcx)
+            a |> cmov(Cond.l, Reg.rax, Reg.rcx)
+            a |> mov(Reg.rcx, int64(hi))
+            a |> alu(Alu.cmp, Reg.rax, Reg.rcx)
+            a |> cmov(Cond.g, Reg.rax, Reg.rcx)
+        }
+    } elif (!from.fp) {
+        a |> sse(Sse.cvtsi2ss, Reg.xmm0, Reg.rax)
+    } elif (!to.fp) {
+        let op = sized_sse(Sse.cvttss2si, 8 * from.bytes)
+        a |> sse(op, to.bytes == 4 && !to.signed ? Reg.rax : Reg.eax, Reg.xmm0)
+    } elif (from.bytes == 8) {
+        a |> sse(Sse.cvtsd2ss, Reg.xmm0, Reg.xmm0)
+    }
+}
+
+//! the lane `lane_convert` made, stored at `m`
+def private lane_out(var f : JitFrame; m : Mem; k : LaneKind) {
+    if (k.fp) {
+        f.prog.a |> sse_store(Sse.movss, m, Reg.xmm0)
+    } else {
+        f.prog.a |> mov(sized(m, 8 * k.bytes), gp(8 * k.bytes, 0))
+    }
+}
+
+//! how a vector constructor's lanes come: the kind of the result's
+//! lanes, how many it has, whether one scalar fills them all, and
+//! whether each lane is a half float the runtime rounds a scalar to.
+//! No lane bytes when the arguments are not lanes that add up to the
+//! result's, or are lanes this JIT does not convert
+struct LaneShape {
+    to : LaneKind
+    total : int
+    splat : bool
+    rounds : bool
+}
+
+def private lane_shape(expr : ExprCall const?) : LaneShape {
+    let to = lane_kind(expr._type)
+    return LaneShape() if (to.bytes == 0 || to.bytes == 8)
+    let total = lane_count(expr._type, to)
+    return LaneShape(to = to, total = total) if (empty(expr.arguments))
+    let rounds = to.half && halves_of_scalars(expr)
+    var given = 0
+    for (arg in expr.arguments) {
+        let k = lane_kind(arg._type)
+        return LaneShape() if (k.bytes == 0 || (k.bytes == 8 && !k.fp)
+                               || (k.half != to.half && !rounds))
+        let n = lane_count(arg._type, k)
+        //! half float lanes move only from vectors of them, unless rounded
+        return LaneShape() if (to.half && !rounds && n == 1)
+        given += n
+    }
+    let splat = length(expr.arguments) == 1 && given == 1
+    return LaneShape() if (!splat && given != total)
+    return LaneShape(to = to, total = total, splat = splat, rounds = rounds)
+}
+
+//! a vector of half floats up to 16 bytes from scalars the runtime
+//! rounds to half floats one at a time: floats, doubles, ints, uints
+//! and half floats
+def private halves_of_scalars(expr : ExprCall const?) : bool {
+    return false if (isWideValue(expr._type))
+    for (arg in expr.arguments) {
+        let a = value_base(arg._type)
+        return false if (a != Type.tFloat && a != Type.tDouble && a != Type.tInt && a != Type.tUInt
+                         && a != Type.tFloat16)
+    }
+    return true
+}
+
+//! the scalar `scalar_in` left, of kind `k`, as a half float's bits
+//! in eax: the runtime's rounding of it as a float, or of a half
+//! float its trip through a float and back, which keeps every value
+//! but sets the lowest bit of a NaN
+def private half_lane(var f : JitFrame; k : LaneKind) {
+    assume a = f.prog.a
+    if (k.half) {
+        let number = new_label(a)
+        a |> mov(Reg.ecx, Reg.eax)
+        a |> alu(Alu.and, Reg.ecx, 32767)
+        a |> alu(Alu.cmp, Reg.ecx, 31744)
+        a |> jcc(Cond.be, number)
+        a |> alu(Alu.or, Reg.eax, 1)
+        a |> bind(number)
+        return
+    }
+    lane_convert(f, k, LaneKind(bytes = 4, fp = true), false)
+    f->call_runtime(get_jit_float_to_half(), "jit_float_to_half")
+}
+
+//! where a vector is built: a slot of zeros, or a wide vector's home;
+//! `into` is that memory, through `base`, a register of the pool,
+//! when the home is behind a pointer. No scratch use of a register
+//! touches the pool
+struct VectorHome {
+    home : Loc = Loc()
+    laid : int
+    into : Mem = Mem()
+    base : Reg
+}
+
+def private vector_home(var f : JitFrame; expr : ExprCall const?) : VectorHome {
+    var res = VectorHome(laid = -1, base = Reg.none)
+    if (isWideValue(expr._type)) {
+        res.home = f->wide_home(expr)
+    } else {
+        f->spill_pool()
+        res.laid = f->zeroed_slot()
+        res.home = Loc(kind = LocKind.mem, mem = f->slot_mem(res.laid))
+    }
+    res.into = res.home.mem
+    if (res.home.kind != LocKind.mem) {
+        res.base = f->pool_reg(64, false)
+        f->address(res.base, res.home)
+        res.into = mem(res.base, 0)
+    }
+    return res
+}
+
+//! the vector built at `at` becomes the value of `expr`: a wide one
+//! where it is, three small lanes in bytes of the frame, any other
+//! read from its slot
+def private vector_done(var f : JitFrame; expr : ExprCall const?; at : VectorHome) {
+    if (at.base != Reg.none) {
+        f->release_reg(at.base)
+    }
+    if (isWideValue(expr._type)) {
+        f->set_loc(expr, at.home)
+    } elif (is_small3(expr._type)) {
+        f.prog.a |> sse(Sse.movups, Reg.xmm0, at.home.mem)
+        f.slots[at.laid] = false
+        f->small3_place(expr)
+    } else {
+        f->set_loc(expr, typed(Loc(kind = LocKind.mem, mem = at.home.mem, slot = at.laid),
+                               expr._type))
+    }
+}
+
+//! a vector from scalars and vectors whose lanes add up to its own,
+//! or from one scalar for every lane, each lane converted as C
+//! converts it: the integers of the narrower lanes keep their low
+//! bits, or with `_sat` in the name are clamped to the lane's range,
+//! the floats are cut toward zero. The lanes are laid in memory - a
+//! slot, or a wide vector's home - and the vector is read from there.
+//! A half float lane moves from a vector of them as it is, or is the
+//! runtime's rounding of a scalar, whose operands wait in slots
+//! across its calls
+def lane_vector(var f : JitFrame; expr : ExprCall const?) : bool {
+    if (length(expr.arguments) == 1 && expr.arguments[0]._type.baseType == expr._type.baseType) {
+        same_vector(f, expr)
+        return true
+    }
+    let shape = lane_shape(expr)
+    return false if (shape.to.bytes == 0)
+    if (empty(expr.arguments)) {
+        let at = vector_home(f, expr)
+        if (isWideValue(expr._type)) {
+            f->zero_bytes(at.home, expr._type.sizeOf)
+        }
+        vector_done(f, expr, at)
+        return true
+    }
+    let sat = ends_with(string(expr.func.name), "_sat")
+    var froms <- [for (arg in expr.arguments); lane_count(arg._type, lane_kind(arg._type)) != 1
+        ? f->in_memory(f->take_ref(arg)) : (shape.rounds ? f->parked(f->take(arg)) : f->take(arg))]
+    let at = vector_home(f, expr)
+    var lane = 0
+    for (arg, l in expr.arguments, froms) {
+        let k = lane_kind(arg._type)
+        let n = lane_count(arg._type, k)
+        if (n == 1) {
+            scalar_in(f, l, k)
+            if (shape.rounds) {
+                half_lane(f, k)
+            } else {
+                lane_convert(f, k, shape.to, sat)
+            }
+            for (i in range(shape.splat ? shape.total : 1)) {
+                lane_out(f, shifted(at.into, (lane + i) * shape.to.bytes), shape.to)
+            }
+        } else {
+            let src = f->direct(l)
+            for (i in range(n)) {
+                lane_in(f, shifted(src.mem, i * k.bytes), k)
+                lane_convert(f, k, shape.to, sat)
+                lane_out(f, shifted(at.into, (lane + i) * shape.to.bytes), shape.to)
+            }
+        }
+        f->release(l)
+        lane += n
+    }
+    vector_done(f, expr, at)
+    return true
+}
+
+//! a vector of 32-bit lanes from the shapes `make_vector` lays
+//! itself, or else lane by lane
+def vector_of(var f : JitFrame; expr : ExprCall const?) : bool =>
+    make_vector(f, expr) || lane_vector(f, expr)
+
+//! a wide vector from the shapes `make_wide` lays itself, or else
+//! lane by lane
+def wide_of(var f : JitFrame; expr : ExprCall const?) : bool =>
+    make_wide(f, expr) || lane_vector(f, expr)

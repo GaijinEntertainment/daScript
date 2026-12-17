@@ -20,3 +20,16 @@ def one_instruction(var f : JitFrame; expr : ExprCall const?; op : Sse) {
     f->finish(expr, d, bits)
 }
 
+//! a vector of its own type: the same value, a wide one copied to
+//! where its consumer wants it. So is `abs` of unsigned lanes
+def same_vector(var f : JitFrame; expr : ExprCall const?) {
+    if (!isWideValue(expr._type)) {
+        f->set_loc(expr, f->take(expr.arguments[0]))
+        return
+    }
+    let from = f->take_ref(expr.arguments[0])
+    let home = f->wide_home(expr)
+    f->copy_bytes(home, from, expr._type.sizeOf)
+    f->release(from)
+    f->set_loc(expr, home)
+}
