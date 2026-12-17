@@ -5297,9 +5297,11 @@ def private ascii_strings_for(prog : ProgramPtr) : bool {
     return is_shipped_library_source(prog)
 }
 
-//! infer falls back to the host's policy, which lint cannot read; the policy header's default is on.
-def private strict_smart_pointers_for(prog : ProgramPtr) : bool =>
-    prog._options |> find_arg("strict_smart_pointers") ?as tBool ?? true
+//! a policy option infer reads, or `fallback` when the program
+//! does not set it - the policy header's default, since infer
+//! falls back to the host's policy, which lint cannot read
+def private policy_option_for(prog : ProgramPtr; name : string; fallback : bool = true) : bool =>
+    prog._options |> find_arg(name) ?as tBool ?? fallback
 
 def private duplicate_regions_for(prog : ProgramPtr) : bool {
     let configured = prog._options |> find_arg("_duplicate_regions")
@@ -5326,26 +5328,22 @@ def public style_lint(prog : ProgramPtr; compile_time_errors : bool; comment_hyg
     return style_lint(prog, compile_time_errors, empty_set, [comment_hygiene = comment_hygiene])
 }
 
-def public style_lint(prog : ProgramPtr; compile_time_errors : bool; disabled_codes : table<string>; comment_hygiene : bool = false) : int {
-    //! Filter-aware compile-time variant. ``disabled_codes`` suppresses
-    //! the listed rule IDs (e.g. "STYLE005") alongside the usual
-    //! ``// nolint:CODE`` directives.
-    let hygiene = comment_hygiene_for(prog, comment_hygiene)
-    var astVisitor = new StyleLintVisitor(compile_time_errors = compile_time_errors, comment_hygiene = hygiene)
+def private run_style_walk(var astVisitor : StyleLintVisitor?; prog : ProgramPtr;
+                           disabled_codes, enabled_codes : table<string>) : void {
     astVisitor.disabled_codes := disabled_codes
+    astVisitor.enabled_codes := enabled_codes
     astVisitor.max_complexity = max_complexity_for(prog)
     astVisitor.max_function_length = max_function_length_for(prog)
     astVisitor.ascii_strings = ascii_strings_for(prog)
-    astVisitor.strict_smart_pointers = strict_smart_pointers_for(prog)
-    astVisitor.with_module_is_unsafe = (prog._options |> find_arg("with_module_is_unsafe")) ?as tBool ?? false
+    astVisitor.strict_smart_pointers = policy_option_for(prog, "strict_smart_pointers")
+    astVisitor.with_module_is_unsafe = policy_option_for(prog, "with_module_is_unsafe", false)
     astVisitor.this_module = prog.getThisModule
     astVisitor.st048_sees_match = st048_requires_match(prog, astVisitor.this_module)
-    let empty_enabled : table<string>
-    astVisitor.analyze_requires = astVisitor.this_module != null && require_analysis_enabled(disabled_codes, empty_enabled)
+    astVisitor.analyze_requires = astVisitor.this_module != null && require_analysis_enabled(disabled_codes, enabled_codes)
     make_visitor(*astVisitor) $(astVisitorAdapter) {
         visit_with_generics(prog, astVisitorAdapter)
     }
-    if (hygiene) {
+    if (astVisitor.comment_hygiene) {
         astVisitor->scan_long_comment_blocks(prog)
     }
     astVisitor->st029_check_requires(prog)
@@ -5354,6 +5352,16 @@ def public style_lint(prog : ProgramPtr; compile_time_errors : bool; disabled_co
     if (!empty(astVisitor.unsafe_stack)) {
         panic("style_lint internal: unsafe_stack not balanced after walk (size={length(astVisitor.unsafe_stack)})")
     }
+}
+
+def public style_lint(prog : ProgramPtr; compile_time_errors : bool; disabled_codes : table<string>; comment_hygiene : bool = false) : int {
+    //! Filter-aware compile-time variant. ``disabled_codes`` suppresses
+    //! the listed rule IDs (e.g. "STYLE005") alongside the usual
+    //! ``// nolint:CODE`` directives.
+    let hygiene = comment_hygiene_for(prog, comment_hygiene)
+    var astVisitor = new StyleLintVisitor(compile_time_errors = compile_time_errors, comment_hygiene = hygiene)
+    let empty_enabled : table<string>
+    run_style_walk(astVisitor, prog, disabled_codes, empty_enabled)
     let count = astVisitor.warning_count
     unsafe { delete astVisitor; }
     return count
@@ -5374,28 +5382,7 @@ def public style_lint_collect(prog : ProgramPtr; var warnings : array<string>;
     //! is a whitelist (empty == all). Codes use the bare form (e.g. "STYLE024").
     let hygiene = comment_hygiene_for(prog, comment_hygiene)
     var astVisitor = new StyleLintVisitor(compile_time_errors = false, collect_warnings = true, comment_hygiene = hygiene)
-    astVisitor.disabled_codes := disabled_codes
-    astVisitor.enabled_codes := enabled_codes
-    astVisitor.max_complexity = max_complexity_for(prog)
-    astVisitor.max_function_length = max_function_length_for(prog)
-    astVisitor.ascii_strings = ascii_strings_for(prog)
-    astVisitor.strict_smart_pointers = strict_smart_pointers_for(prog)
-    astVisitor.with_module_is_unsafe = (prog._options |> find_arg("with_module_is_unsafe")) ?as tBool ?? false
-    astVisitor.this_module = prog.getThisModule
-    astVisitor.st048_sees_match = st048_requires_match(prog, astVisitor.this_module)
-    astVisitor.analyze_requires = astVisitor.this_module != null && require_analysis_enabled(disabled_codes, enabled_codes)
-    make_visitor(*astVisitor) $(astVisitorAdapter) {
-        visit_with_generics(prog, astVisitorAdapter)
-    }
-    if (hygiene) {
-        astVisitor->scan_long_comment_blocks(prog)
-    }
-    astVisitor->st029_check_requires(prog)
-    astVisitor->st040_check_duplicates(prog)
-    astVisitor->st047_report(prog)
-    if (!empty(astVisitor.unsafe_stack)) {
-        panic("style_lint internal: unsafe_stack not balanced after walk (size={length(astVisitor.unsafe_stack)})")
-    }
+    run_style_walk(astVisitor, prog, disabled_codes, enabled_codes)
     let count = astVisitor.warning_count
     warnings |> push_from(astVisitor.warnings)
     unsafe { delete astVisitor; }
@@ -5409,28 +5396,7 @@ def public style_lint_collect_issues(prog : ProgramPtr; var issues : array<LintI
     //! ``LintIssue`` records (rule code + position) instead of display strings.
     let hygiene = comment_hygiene_for(prog, comment_hygiene)
     var astVisitor = new StyleLintVisitor(compile_time_errors = false, collect_warnings = true, comment_hygiene = hygiene)
-    astVisitor.disabled_codes := disabled_codes
-    astVisitor.enabled_codes := enabled_codes
-    astVisitor.max_complexity = max_complexity_for(prog)
-    astVisitor.max_function_length = max_function_length_for(prog)
-    astVisitor.ascii_strings = ascii_strings_for(prog)
-    astVisitor.strict_smart_pointers = strict_smart_pointers_for(prog)
-    astVisitor.with_module_is_unsafe = (prog._options |> find_arg("with_module_is_unsafe")) ?as tBool ?? false
-    astVisitor.this_module = prog.getThisModule
-    astVisitor.st048_sees_match = st048_requires_match(prog, astVisitor.this_module)
-    astVisitor.analyze_requires = astVisitor.this_module != null && require_analysis_enabled(disabled_codes, enabled_codes)
-    make_visitor(*astVisitor) $(astVisitorAdapter) {
-        visit_with_generics(prog, astVisitorAdapter)
-    }
-    if (hygiene) {
-        astVisitor->scan_long_comment_blocks(prog)
-    }
-    astVisitor->st029_check_requires(prog)
-    astVisitor->st040_check_duplicates(prog)
-    astVisitor->st047_report(prog)
-    if (!empty(astVisitor.unsafe_stack)) {
-        panic("style_lint internal: unsafe_stack not balanced after walk (size={length(astVisitor.unsafe_stack)})")
-    }
+    run_style_walk(astVisitor, prog, disabled_codes, enabled_codes)
     let count = astVisitor.warning_count
     issues |> push_from(astVisitor.issues)
     unsafe { delete astVisitor; }
