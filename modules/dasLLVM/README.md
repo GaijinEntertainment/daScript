@@ -227,7 +227,7 @@ location pass `--jit-runtime-lib=<path>` after `--`:
     --jit-runtime-lib=/opt/daslang/wasm/liblibDaScript_runtime.a
 ```
 
-Equivalent script-level option: `options jit_runtime_lib = "..."`. CLI wins
+Equivalent script-level option: `options _jit_runtime_lib = "..."`. CLI wins
 when both are set.
 
 ### Example
@@ -242,7 +242,7 @@ are optional - CLI wins when both present):
 
 **Script-level option:**
 ```
-options jit_target = "wasm32-unknown-emscripten"
+options _jit_target = "wasm32-unknown-emscripten"
 ```
 then:
 ```sh

@@ -137,7 +137,7 @@ a carried `float2` packed, which is the code this section replaces, never a slow
 
 ## A float3 read four lanes wide {#vec3-wide-read}
 
-A `float3` is 12 bytes. Under `[hint(vec3_ldu)]` or `options jit_vec3_ldu` its read is one
+A `float3` is 12 bytes. Under `[hint(vec3_ldu)]` or `options _jit_vec3_ldu` its read is one
 four-lane load with the last lane dropped (`LLVMBuildLoadVector3Wide`, `llvm_boost.das`), which
 reads 4 bytes past the vector; without them it is three scalar loads. `LLVMBuildLoadData2Aligned`
 (`llvm_jit_common.das`) takes the wide form for memory behind a pointer - an array element, a

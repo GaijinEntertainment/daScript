@@ -396,3 +396,38 @@ def test_asm_jit_owns_only_a_context_it_compiled(t : T?) {
     t |> equal(asm_main_hash(t, true), 0ul, "an owned context has no semantic hash")
     t |> success(asm_main_hash(t, false) != 0ul, "a context nothing compiled in is not owned")
 }
+
+//! the size of the code the x86-64 JIT of dasAsm reports in `lines`,
+//! or -1 when it reports none
+def private asm_code_bytes(lines : array<string>) : int {
+    for (ln in lines) {
+        continue if (find(ln, "functions native") < 0)
+        for (part in split(ln, ", ")) {
+            return to_int(slice(part, 0, length(part) - 6)) if (ends_with(part, " bytes"))
+        }
+    }
+    return -1
+}
+
+[test(description = "the options _jit_align and _jit_function_align script pins of the x86-64 JIT of dasAsm take effect with no command-line flag: loop heads at 256 bytes grow the code, functions at no alignment shrink it", timeout = 1200)]
+def test_asm_jit_alignment_pins(t : T?) {
+    if (!asm_jit_host()) {
+        t |> skip("the x86-64 JIT of dasAsm needs an x86_64 host that is not macOS")
+        return
+    }
+    let no_flags : array<string>
+    var sizes : table<string; int>
+    for (pin in ["plain", "align", "function_align"]) {
+        let cache = path_join(OUTPUT_DIR, "asm_pins_{pin}_{ref_time_ticks()}.cache")
+        var inscope lines <- asm_fixture_lines("_fixture_jit_asm_pins_{pin}.das", no_flags, cache)
+        t |> success(has(lines, "pins="), "the {pin} fixture runs: {join(lines, " | ")}")
+        sizes |> insert(pin, asm_code_bytes(lines))
+        var terr : string
+        remove(cache, terr)
+    }
+    let plain = sizes?["plain"] ?? -1
+    t |> success(plain > 0, "the JIT reports the size of its code")
+    t |> success((sizes?["align"] ?? -1) > plain, "the _jit_align pin pads the loop heads: {sizes}")
+    t |> success((sizes?["function_align"] ?? -1) < plain,
+        "the _jit_function_align pin packs the functions: {sizes}")
+}

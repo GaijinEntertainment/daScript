@@ -23,11 +23,11 @@ struct public JitCliOptions {
     size_level : Option<int>
 
     @clarg_name = "jit-split-modules"
-    @clarg_doc = "JIT (dll mode, and a host-target -exe on request - an exe's default stays one unit): partition codegen per das-module - one .o per module, linked into the ONE cached DLL (an exe links them once, no cache, the entry in a partition of its own). -1 = split + auto threads (JobQue count; the default); 1 = split with serial emit; N>1 = split + N optimize/emit threads; 0 = monolithic emission, one context with full cross-module inlining, which split partitions lose (thread count never changes the artifact - split DLLs cache under one distinct key). Script-level pin for the DLL path: options jit_split_modules = N; an exe splits only when its build command asks"
+    @clarg_doc = "JIT (dll mode, and a host-target -exe on request - an exe's default stays one unit): partition codegen per das-module - one .o per module, linked into the ONE cached DLL (an exe links them once, no cache, the entry in a partition of its own). -1 = split + auto threads (JobQue count; the default); 1 = split with serial emit; N>1 = split + N optimize/emit threads; 0 = monolithic emission, one context with full cross-module inlining, which split partitions lose (thread count never changes the artifact - split DLLs cache under one distinct key). Script-level pin for the DLL path: options _jit_split_modules = N; an exe splits only when its build command asks"
     split_modules : Option<int>
 
     @clarg_name = "jit-obj-cache"
-    @clarg_doc = "JIT (dll mode, with --jit-split-modules): reuse cached per-module partition objects, keyed by a chained module-prefix hash - a changed das-module re-emits itself and every module after it in program order; unchanged prefix modules link their cached .o. Require order is therefore the cache layout: place hot-edit modules as late in the require chain as their dependencies allow. 1 = on (default under split; off under a pinned jit_output_path, where no GC runs); 0 = always re-emit with positional object names. Script-level pin: options jit_obj_cache = false"
+    @clarg_doc = "JIT (dll mode, with --jit-split-modules): reuse cached per-module partition objects, keyed by a chained module-prefix hash - a changed das-module re-emits itself and every module after it in program order; unchanged prefix modules link their cached .o. Require order is therefore the cache layout: place hot-edit modules as late in the require chain as their dependencies allow. 1 = on (default under split; off under a pinned jit_output_path, where no GC runs); 0 = always re-emit with positional object names. Script-level pin: options _jit_obj_cache = false"
     obj_cache : Option<int>
 
     @clarg_name = "jit-lto"
@@ -94,7 +94,7 @@ struct public JitCliOptions {
     check_abi : Option<bool>
 
     @clarg_name = "jit-sanitize"
-    @clarg_doc = "JIT: instrument the emitted IR - address runs LLVM's asan pass, undefined runs LLVM's bounds check on every access to an object of known size, which reports through the ubsan runtime; address,undefined combines them and none turns both off. With no list, a daslang built under a sanitizer instruments with its own. The code calls the sanitizer runtime, so the host daslang must be built with it (-DDAS_USE_SANITIZER); an -exe or -lib links with -fsanitize= for the host's sanitizers and the requested ones, through clang++ unless --jit-path-to-linker names another driver. Script-level pin: options jit_sanitize = \"address\""
+    @clarg_doc = "JIT: instrument the emitted IR - address runs LLVM's asan pass, undefined runs LLVM's bounds check on every access to an object of known size, which reports through the ubsan runtime; address,undefined combines them and none turns both off. With no list, a daslang built under a sanitizer instruments with its own. The code calls the sanitizer runtime, so the host daslang must be built with it (-DDAS_USE_SANITIZER); an -exe or -lib links with -fsanitize= for the host's sanitizers and the requested ones, through clang++ unless --jit-path-to-linker names another driver. Script-level pin: options _jit_sanitize = \"address\""
     sanitize : Option<string>
 
     @clarg_name = "jit-wrappers"
@@ -110,11 +110,11 @@ struct public JitCliOptions {
     path_to_linker : Option<string>
 
     @clarg_name = "jit-lib"
-    @clarg_doc = "JIT: emit a C-ABI native library plus its C header instead of running the program. Script-level pin: options jit_lib = true"
+    @clarg_doc = "JIT: emit a C-ABI native library plus its C header instead of running the program. Script-level pin: options _jit_lib = true"
     lib : Option<bool>
 
     @clarg_name = "jit-lib-export-marked"
-    @clarg_doc = "JIT (-lib): export every function the program already marks [export], not only the [export_c] ones. Selection only - unlike -lib-export-all it marks nothing itself, so a non-representable signature is still a hard error. Script-level pin: options jit_lib_export_marked = true"
+    @clarg_doc = "JIT (-lib): export every function the program already marks [export], not only the [export_c] ones. Selection only - unlike -lib-export-all it marks nothing itself, so a non-representable signature is still a hard error. Script-level pin: options _jit_lib_export_marked = true"
     lib_export_marked : Option<bool>
 
     @clarg_name = "jit-embed-module-cache"
@@ -185,6 +185,7 @@ def public jit_cli_gate() : bool {
     return true
 }
 
-//! `--jit-compile-only` over `options jit_compile_only`
+//! `--jit-compile-only` over `options _jit_compile_only`
 def public jit_compile_only(cli : JitCliOptions; prog : Program?) : bool =>
-    cli.compile_only |> unwrap_or((prog._options |> find_arg("jit_compile_only")) ?as tBool ?? false)
+    cli.compile_only |> unwrap_or(
+        (prog._options |> find_arg("_jit_compile_only")) ?as tBool ?? false)

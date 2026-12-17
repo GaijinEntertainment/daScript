@@ -30,15 +30,6 @@ struct JitX64CliOptions {
     function_align : int = -1
 }
 
-[_macro, macro_function]
-def private init_jit_x64_options() {
-    if (is_compiling_macros_in_module("jit_x64_link")) {
-        this_module() |> add_module_option("jit_dump", Type.tBool)
-        this_module() |> add_module_option("jit_align", Type.tInt)
-        this_module() |> add_module_option("jit_function_align", Type.tInt)
-    }
-}
-
 //! true when the macro context being made is one the policies ask
 //! for: this module's own under `jit_self`, any other under
 //! `jit_macro_modules`
@@ -121,13 +112,13 @@ def private jit_program(prog : Program?; var ctx : Context; before_bodies : bool
     var jit = JitProgram()
     let cli <- parse_args(type<JitX64CliOptions>, get_program_args())
     jit.dump = ((cli |> is_ok() && (cli |> unwrap).dump)
-        || ((prog._options |> find_arg("jit_dump")) ?as tBool ?? false))
-    let align = asked(prog, cli |> is_ok() ? (cli |> unwrap).align : 0, "jit_align")
+        || ((prog._options |> find_arg("_jit_dump")) ?as tBool ?? false))
+    let align = asked(prog, cli |> is_ok() ? (cli |> unwrap).align : 0, "_jit_align")
     if (is_alignment(align)) {
         jit.align = align
     }
     let function_align = asked(prog, cli |> is_ok() ? (cli |> unwrap).function_align : 0,
-                               "jit_function_align")
+                               "_jit_function_align")
     if (is_alignment(function_align)) {
         jit.function_align = function_align
     }

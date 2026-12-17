@@ -653,7 +653,7 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
             }
 
             if ( jitEnabled==JitMode::Library ) {
-                program->options.push_back(AnnotationArgument("jit_lib", true));
+                program->options.push_back(AnnotationArgument("_jit_lib", true));
             }
             auto simulate0 = ref_time_ticks();
             auto pctx = SimulateWithErrReport(program, tout);

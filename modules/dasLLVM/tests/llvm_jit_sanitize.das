@@ -75,7 +75,7 @@ def private with_temp_dir(t : T?; tag : string; blk : block<(dir : string) : voi
     rmdir_rec_result(dir)
 }
 
-[test(description = "--jit-sanitize instruments the IR for address, none, the host's own default and address,undefined, and refuses an unknown name and address on the in-memory engine", timeout = 1200)]
+[test(description = "--jit-sanitize instruments the IR for address, none, the host's own default and address,undefined, the options _jit_sanitize script pin instruments with no flag, and the flag refuses an unknown name and address on the in-memory engine", timeout = 1200)]
 def test_jit_sanitize_options(t : T?) {
     with_child_env() {
         t |> run("--jit-sanitize=address instruments the emitted IR on a module that carries the target triple") @(t : T?) {
@@ -83,6 +83,11 @@ def test_jit_sanitize_options(t : T?) {
             t |> success(find(out, "--jit-sanitize=address") >= 0, "the knob announces itself: {tail(out)}")
             t |> success(find(out, "@__asan_") >= 0 && find(out, "sanitize_address") >= 0, "the functions are instrumented: {tail(out)}")
             t |> success(find(out, "target triple = ") >= 0, "the triple the shadow mapping is read from: {tail(out)}")
+        }
+        t |> run("the _jit_sanitize script pin instruments the IR with no flag") @(t : T?) {
+            let out = dump_ir(t, "_sanitize_pin_root.das", [])
+            t |> success(find(out, "sanitize_address") >= 0,
+                "the pinned script is instrumented: {tail(out)}")
         }
         t |> run("--jit-sanitize=none leaves the IR uninstrumented, on any host") @(t : T?) {
             let out = dump_ir(t, "_sanitize_root.das", ["--jit-sanitize=none"])
