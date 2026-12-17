@@ -3004,6 +3004,35 @@ class JitVisitor : JitFrame {
     //! an operator on vectors of integers: lane by lane, an integer on
     //! either side spread to every lane. The lanes shift by one count;
     //! two vectors are equal when every lane is
+    //! `v << c` and `v >> c` with a count for every lane: each lane is
+    //! shifted on its own by its count masked to 31, as the runtime's
+    //! function does and as a shift by cl masks it - a logical shift
+    //! left, and to the right an arithmetic or a logical one by the
+    //! lanes' sign. The vector is copied to a slot of its own and
+    //! shifted there a lane at a time
+    def shift_lanes(expr : ExprOp2 const?; row : Op2; t : TypeDeclPtr) {
+        let counts = in_memory(take_ref(expr.right))
+        let l = take(expr.left)
+        load(Reg.xmm0, l)
+        release(l)
+        let s = alloc_slot()
+        let at = slot_mem(s)
+        prog.a |> sse_store(Sse.movups, at, Reg.xmm0)
+        let from = direct(counts)
+        let op = expr.op == "<<" ? Shift.shl : (signed_lanes(t) ? Shift.sar : Shift.shr)
+        for (i in range(lanes_of(t))) {
+            prog.a |> mov(Reg.eax, dword_ptr(shifted(at, 4 * i)))
+            prog.a |> mov(Reg.ecx, dword_ptr(shifted(from.mem, 4 * i)))
+            prog.a |> shift(op, Reg.eax, Reg.cl)
+            prog.a |> mov(dword_ptr(shifted(at, 4 * i)), Reg.eax)
+        }
+        release(counts)
+        let d = alloc(32, true)
+        prog.a |> sse(Sse.movups, d, at)
+        slots[s] = false
+        finish(expr, d, scalar_bits(t), lanes_of(t))
+    }
+
     def ivec_op2(expr : ExprOp2 const?; row : Op2) {
         let t = is_int_vector(expr.left._type) ? expr.left._type : expr.right._type
         let shifting = row.what == Do2.shift || row.what == Do2.assign_shift
@@ -3017,6 +3046,11 @@ class JitVisitor : JitFrame {
         }
         if (op == Sse.movss && !multiplying) {
             fail("operator {expr.op} on a vector of integers", expr.at)
+            return
+        }
+        if (shifting && lanes_of(expr.right._type) != 0 && is_int_vector(expr.left._type)
+                && !storing && (expr.op == "<<" || expr.op == ">>")) {
+            shift_lanes(expr, row, t)
             return
         }
         if (shifting && (lanes_of(expr.right._type) != 0 || !is_int_vector(expr.left._type))) {
