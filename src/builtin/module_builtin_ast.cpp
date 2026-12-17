@@ -1832,6 +1832,8 @@ namespace das {
         addExtern<DAS_BIND_FUN(ast_clone_context)>(*this, lib, "clone_context",
             SideEffects::modifyExternal, "ast_clone_context")
                 ->args({"source","block","context","line"});
+        addExtern<DAS_BIND_FUN(ast_serializer_version)>(*this, lib, "ast_serializer_version",
+            SideEffects::none, "ast_serializer_version");
         addExtern<DAS_BIND_FUN(ast_create_serializer)>(*this, lib, "create_ast_serializer",
             SideEffects::modifyExternal, "ast_create_serializer");
         addExtern<DAS_BIND_FUN(ast_create_deserializer)>(*this, lib, "create_ast_deserializer",

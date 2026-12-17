@@ -4383,6 +4383,10 @@ namespace das {
         return res;
     }
 
+    uint32_t ast_serializer_version () {
+        return AstSerializer::getVersion();
+    }
+
     AstSerializerState * ast_create_serializer () {
         auto state = new AstSerializerState();
         state->storage = make_unique<SerializationStorageVector>();

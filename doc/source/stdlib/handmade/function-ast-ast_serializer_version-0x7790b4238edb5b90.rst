@@ -1,0 +1,1 @@
+Returns the version the AST serializer writes into every stream it produces; a stream written under another version does not deserialize.
