@@ -209,6 +209,42 @@ enum Sse : uint {
     cvtdq2ps = 0x00005bu
     cvttps2dq = 0x00f35bu
     movmskps = 0x000050u
+    pcmpeqb = 0x006674u
+    pmovmskb = 0x0066d7u
+    pcmpeqw = 0x006675u
+    pcmpgtb = 0x006664u
+    pcmpgtw = 0x006665u
+    pcmpgtd = 0x006666u
+    pandn = 0x0066dfu
+    pminub = 0x0066dau
+    pmaxub = 0x0066deu
+    pavgb = 0x0066e0u
+    pavgw = 0x0066e3u
+    psubusb = 0x0066d8u
+    psubusw = 0x0066d9u
+    pmaddwd = 0x0066f5u
+    punpcklbw = 0x006660u
+    punpckhbw = 0x006668u
+    packuswb = 0x006667u
+    cvtps2dq = 0x00665bu
+}
+
+//! a 66-prefixed row of opcode map 0F38, SSSE3 and SSE4.1, by its
+//! opcode
+enum Sse38 : uint {
+    pshufb = 0x00u
+    phaddd = 0x02u
+    pabsb = 0x1cu
+    pabsw = 0x1du
+    pabsd = 0x1eu
+    pmovsxbw = 0x20u
+    pmovzxbw = 0x30u
+    pminsd = 0x39u
+    pminuw = 0x3au
+    pminud = 0x3bu
+    pmaxsd = 0x3du
+    pmaxuw = 0x3eu
+    pmaxud = 0x3fu
 }
 
 //! a memory operand `[base + index * scale + disp]`; `bits` is the
@@ -628,6 +664,17 @@ def bsr(var a : Asm; dst, src : Reg) {
     gp_reg(a, 1u, 0xbd, c, idx_of(dst), src)
 }
 
+//! the number of set bits of `src` into `dst`, both 32 or both 64
+//! bits
+def popcnt(var a : Asm; dst, src : Reg) {
+    let c = pair_class(dst, src)
+    if (c < 2u) {
+        panic("asm_x64: popcnt is of 32 or 64 bits")
+    }
+    head(a, 0xf3, c == 3u, idx_of(dst), 0u, idx_of(src), false, 1u, 0xb8)
+    modrm_reg(a, idx_of(dst), idx_of(src))
+}
+
 //! three-operand signed multiply, `dst = src * imm`
 def imul(var a : Asm; dst, src : Reg; imm : int) {
     let c = pair_class(dst, src)
@@ -1033,6 +1080,31 @@ def cmpps(var a : Asm; dst, src : Reg; imm : int) {
     db(a, uint(imm))
 }
 
+//! `op dst, src` of an `Sse38` row
+def sse38(var a : Asm; op : Sse38; dst, src : Reg) {
+    xmm_pair(a, 0x66, 2u, uint(op), dst, src)
+}
+
+//! `cmppd dst, src, imm`: `cmpps` of the two doubles of each register
+def cmppd(var a : Asm; dst, src : Reg; imm : int) {
+    xmm_pair(a, 0x66, 1u, 0xc2, dst, src)
+    db(a, uint(imm))
+}
+
+//! `roundps dst, src, imm`: every float lane of src rounded to a
+//! whole number, the mode in the low two bits of imm; 8 keeps the
+//! inexact flag clear
+def roundps(var a : Asm; dst, src : Reg; imm : int) {
+    xmm_pair(a, 0x66, 3u, 0x08, dst, src)
+    db(a, uint(imm))
+}
+
+//! `roundsd dst, src, imm`: `roundps` of the low double
+def roundsd(var a : Asm; dst, src : Reg; imm : int) {
+    xmm_pair(a, 0x66, 3u, 0x0b, dst, src)
+    db(a, uint(imm))
+}
+
 //! `pshufd dst, src, imm`: each 32-bit lane of dst picked from src,
 //! two bits of imm a lane
 def pshufd(var a : Asm; dst, src : Reg; imm : int) {
@@ -1055,6 +1127,13 @@ def pshift(var a : Asm; op : Sse; dst : Reg; imm : int) {
     head(a, 0x66, false, ext, 0u, xmm_idx(dst), false, 1u, 0x72)
     modrm_reg(a, ext, idx_of(dst))
     db(a, uint(imm))
+}
+
+//! `prefetcht0`: a hint to bring the line at `src` into every cache
+//! level; it never faults
+def prefetcht0(var a : Asm; src : Mem) {
+    head(a, 0u, false, 1u, ridx(src.index), ridx(src.base), false, 1u, 0x18)
+    modrm_mem(a, 1u, src)
 }
 
 //! `op dst, [rip + target]`: an operand kept in the blob
