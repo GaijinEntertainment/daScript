@@ -1299,6 +1299,14 @@ namespace das {
             ternaryLookups.pop_back();
             return Visitor::visit(expr);
         }
+        virtual void preVisit ( ExprIfThenElse * expr ) override {
+            Visitor::preVisit(expr);
+            tableLookupCollision.push_back(das_hash_set<uint64_t>());
+        }
+        virtual void preVisitIfBlock ( ExprIfThenElse * expr, Expression * if_true ) override {
+            Visitor::preVisitIfBlock(expr, if_true);
+            tableLookupCollision.pop_back();
+        }
         virtual void preVisit ( ExprAt * expr ) override {
             Visitor::preVisit(expr);
             // we look for table at, and check 'subexpr' of it, which is the table.
