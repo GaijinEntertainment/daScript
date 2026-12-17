@@ -49,7 +49,9 @@ each with an optional `comment_hygiene` flag. STYLE005 is gated by the shared po
   `get_file_source_line()` / `source_line_between()`, column-precise where the shapes differ by one
   byte (`expr.at.column` points at the `-` of `->`, at the `.`, or at the identifier). Two special
   cases: a generator is lowered to `ExprMakeStruct` + `each`, so STYLE001/002 match in
-  `preVisitExprMakeStruct` after verifying the source starts with `generator<`; `defer` erases its
+  `preVisitExprMakeStruct` after verifying the source starts with `generator<`, and in
+  `preVisitExprMakeGenerator` for a generic body nothing instantiated - both call
+  `st001_generator_pipe`; `defer` erases its
   call node before the pass, so `preVisitFunction` scans body lines for `defer` followed by `<|`
   and a block opener.
 - **The `ExprLet` run scan** (STYLE012, STYLE013, STYLE021, STYLE027, STYLE031, STYLE032,

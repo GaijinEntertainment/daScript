@@ -41,11 +41,25 @@ def pipes() : string {
     takes_block() {   // a trailing comment stays
         total++
     }
-    var gen <- generator<int>() <| $() {
+    var gen <- generator<int> {
         yield 1
         return false
     }
     for (g in gen) {
+        total += g
+    }
+    var captured <- generator<int> capture(= total) {
+        yield total
+        return false
+    }
+    for (g in captured) {
+        total += g
+    }
+    var bare <- generator<int> {
+        yield 2
+        return false
+    }
+    for (g in bare) {
         total += g
     }
     return build_string() $(var w) {

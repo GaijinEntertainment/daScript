@@ -48,7 +48,7 @@ def holds_lambdas() : int {
 }
 
 def yields_literal() : iterator<int> {
-    return <- generator<int>() <| $() {   // nolint:STYLE002 piped block only
+    return <- generator<int> {
         for (x in [g, 2]) {
             yield x
         }

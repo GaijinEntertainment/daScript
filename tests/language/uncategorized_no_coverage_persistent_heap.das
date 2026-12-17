@@ -153,7 +153,7 @@ def loop_literal_wide(v : int) : LoopLiteralWide {
 }
 
 def loop_literal_yields() : iterator<int> {
-    return <- generator<int>() <| $() {   // nolint:STYLE002 piped block only
+    return <- generator<int> {
         for (x in [g_loop_literal, 2, 3]) {
             yield x
         }
@@ -209,7 +209,7 @@ def test_array_literal_loop_source(t : T?) {
 }
 
 def loop_literal_sums_between_yields() : iterator<int> {
-    return <- generator<int>() <| $() {   // nolint:STYLE002 piped block only
+    return <- generator<int> {
         var sum = 0
         for (x in [g_loop_literal, 2, 3]) {
             sum += x
@@ -224,7 +224,7 @@ def loop_literal_sums_between_yields() : iterator<int> {
 }
 
 def loop_literal_yields_nested() : iterator<int> {
-    return <- generator<int>() <| $() {   // nolint:STYLE002 piped block only
+    return <- generator<int> {
         for (x in [g_loop_literal, 2]) {
             for (y in [10, 20, 30 + g_loop_literal]) {
                 yield x * y
@@ -235,7 +235,7 @@ def loop_literal_yields_nested() : iterator<int> {
 }
 
 def loop_literal_yields_pairs() : iterator<int> {
-    return <- generator<int>() <| $() {   // nolint:STYLE002 piped block only
+    return <- generator<int> {
         for (x, y in [g_loop_literal, 2, 3], [100, 200, 300]) {
             yield x + y
         }
