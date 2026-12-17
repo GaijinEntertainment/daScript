@@ -130,7 +130,8 @@ is the nightly's.
 
 **On the build lane a cell runs `run_build` (`run_tests_sweeps`, `test-small`,
 `run_tests_aot_subset`, and on darwin Release `run_tests_llvm_vector_math`), retried as
-`run_build_isolated` (the same with `run_tests_sweeps_isolated`) when it fails. On the nightly
+`run_build_isolated` (the same with `run_tests_sweeps_isolated`, and `test-small_isolated`, which
+replays the first pass's ctest result instead of rerunning it) when it fails. On the nightly
 lane the per-PR Release cells run `run_build_nightly` (`run_tests_slow`, `run_backend_sweeps`,
 `test_aot_subset`, `run_tests_watchdog`) instead, the fast-math cell runs `run_build`, and a
 sanitizer cell's `tests` job runs `run_build_sanitizers` (`run_tests_interpreter`,
