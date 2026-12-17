@@ -78,8 +78,8 @@ The reviewer checks every write `REVIEW.das` does not flag.
 
 **A diff that adds or changes a test that starts a daslang child either starts it in a working
 directory inside `<dir>`, or passes it `-no-module-cache` or `-module-cache <dir>/...` when it
-runs with none of `-exe`, `-compile-only`, `-documentation`, `-ser`, `-deser`,
-`--das-wait-debugger` and an AOT-linked binary (such a run compiles through the front-end module cache),
+runs with none of `-exe`, `-compile-only`, `-documentation`, `-ser`, `-deser`
+and `--das-wait-debugger` (such a run compiles through the front-end module cache),
 and passes a `-jit` child `-jit-no-cache` or `-output <dir>/...` - where `<dir>` is
 `test_temp_dir()` or a `create_temp_directory` directory.** A child writes its front-end module
 cache and its JIT DLL cache relative to its working directory otherwise, which is the tree two
