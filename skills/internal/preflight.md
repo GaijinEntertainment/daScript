@@ -451,6 +451,18 @@ diff. A commit message line `Allow-Cpp-Clone: <reason>` anywhere in the PR lets 
 |---|---|---|
 | `cpp_dupes` (job) | `bash ci/check_cpp_dup.sh origin/master HEAD` | needs curl, unzip and java |
 
+## extended_checks.yml - cpp_tidy
+
+One ubuntu job on a direct `pull_request` run only: a clang configure (no build) gives
+`compile_commands.json`, then `clang-tidy-diff` with the root `.clang-tidy` checks the lines the PR
+adds to `.c`/`.cc`/`.cpp` files under `src` and `utils`. Headers are not checked (a daScript
+header does not compile on its own), nor are `modules` (a module off or without its sources
+has no compile command).
+
+| CI step | Local mirror | Notes |
+|---|---|---|
+| `cpp_tidy` (job) | `git diff -U0 origin/master...HEAD -- src utils \| clang-tidy-diff -p1 -path <build> -quiet -iregex '.*\.(c\|cc\|cpp)'` | `<build>` configured with clang (`CC=clang CXX=clang++`); exits 1 on a finding |
+
 ## doc.yml - the gates
 
 **Any** daslib edit runs them all, and so does a daslang prerelease (a `dasllama-*` tag is
