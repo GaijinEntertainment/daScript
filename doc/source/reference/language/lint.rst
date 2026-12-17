@@ -3019,8 +3019,9 @@ no operation that actually requires unsafe is pure noise. Drop the wrap.
 
 The check walks the wrapped subtree for inherently-unsafe leaves
 (reinterpret / upcast casts, ``delete``, ``addr``, table indexing, variant
-writes, calls flagged ``unsafeOperation``). When none are present, the wrap
-is flagged. Macro-generated subtrees are skipped by design.
+writes, calls flagged ``unsafeOperation``, an ``uninitialized`` constructor of
+a structure that has field initializers and is not
+``[safe_when_uninitialized]``). When none are present, the wrap is flagged. Macro-generated subtrees are skipped by design.
 
 .. das-doc: alt
 .. code-block:: das
