@@ -110,3 +110,9 @@ is refuted.
   skips its `test_div_equ` fuzz under this JIT where `HOST_FAST_MATH` is set: one spelling
   divides inline and the other reaches host code that a fast-math build compiles to a
   reciprocal multiply. The change: both spellings take one division, the host's.
+
+- **The wide vectors are worked 16 bytes at a time.** A vector of 32 or 64 bytes lives in memory
+  and every operation on it runs as two or four SSE steps (`asm/jit_x64.das`); an operator on
+  one of 8-bit or 16-bit lanes is a call of the runtime's function. The change: VEX and EVEX
+  encodings in the assembler, the wide vectors in ymm and zmm registers on a host that has
+  them, and the operators on the small lanes in place.
