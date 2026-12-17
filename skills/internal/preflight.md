@@ -68,7 +68,7 @@ working-tree copy.
 | `nightly.yml` | `schedule` cron (daily 02:00 UTC), `workflow_dispatch`, and a `pull_request` whose body says `#nightly`, that carries `run-nightly` / `nightly-failure`, or that changes a file under `include/` or `src/` | `build` matrix (`build_matrix.yml`, lane `build_nightly`: the per-PR Release cells running `run_build_nightly` - the full AOT sweep and the three backend sweeps - plus the sanitizer cells - each three jobs, `tests`, `slow`, `backend`; `tests` and `backend` share one sccache slot, `slow` keeps its own - the fast-math cell, which runs `run_build` alone, and windows 64 Debug, which compiles and runs no test), `build_windows_relwithdebinfo_nightly`, `build_windows_release_llvm_nightly`, `build_windows_mingw`, `build_windows_clangcl`, `dasllama_seed` (the linux and macOS sccache slots of `dasllama_server_release.yml`; never on a pull request), and calls to `extended_checks.yml` (lane `extended_nightly`, and `extended_seed` when the linux job runs on the self-hosted runner), `nightly_daspkg_index.yml`, `nightly_imgui.yml`, `nightly_playground.yml` and `nightly_vulkan.yml` - the only cron. `nightly_playground.yml` drives the deployed site, which no pull request's tree reaches before a deploy, so a pull request armed only by its `include/` or `src/` paths does not run it; the cron, a manual run and a pull request armed by tag or label do. Breaks surface within ~24 h, not at PR time |
 | `build_matrix.yml` | `workflow_call` from `build.yml` and `nightly.yml`, with the lane | the build matrix job - section below |
 | `nightly_imgui.yml` | `workflow_call` from `nightly.yml` + `workflow_dispatch` | dasImgui playwright suite on ubuntu + macos - section below |
-| `extended_checks.yml` (per-PR) | every PR, a push to `master`, `workflow_dispatch` | linux x86_64, ALL release modules ON: one job, `pr`, on the self-hosted label `dasci` (`ci/ci_matrix.py extended` - section `Self-hosted runners`), or two, `core` and `modules`, when the run goes to hosted runners (`ci/ci_matrix.py extended_hosted`); plus `commit_messages` and `no_merge_commits` (ubuntu, no build) - section below |
+| `extended_checks.yml` (per-PR) | every PR, a push to `master`, `workflow_dispatch` | linux x86_64, ALL release modules ON: one job, `pr`, on the self-hosted label `dasci` (`ci/ci_matrix.py extended` - section `Self-hosted runners`), or two, `core` and `modules`, when the run goes to hosted runners (`ci/ci_matrix.py extended_hosted`); plus small ubuntu jobs with no build (`commit_messages` and the others) - sections below |
 | `extended_checks.yml` (nightly) | `workflow_call` from `nightly.yml` | one job on linux (role `all`) and two on windows (`all_core`, `all_modules`), the windows jobs leaving out the platform-independent checks; between them every step runs, including the ones too slow for a PR: tutorial dry-runs, the run form of examples, coverage, the nano cross-compile, the AST verify tree sweep, doc-verify. Lane `extended_seed` is one linux job that only compiles (section `Self-hosted runners`) |
 | `wasm_build.yml` | every PR | emscripten build of `web/` on 3 OSes, the vecmath backend battery and `tests/language` under node, + `wasm_cross` |
 | `build_eastl.yml` | every PR | EASTL shadow-config build + no-fileio build (linux clang) |
@@ -439,6 +439,17 @@ END { done_() }'
 ```
 
 The numbers repeat `ci/commitlint.json`'s; a limit changes in both.
+
+## extended_checks.yml - cpp_dupes
+
+One ubuntu job on a direct `pull_request` run only, no build: `ci/check_cpp_dup.sh` downloads PMD
+(version and sha256 pinned in the script), counts the clones of 100+ tokens in `src` and `include`
+at the merge base and at the PR head, and fails when the head has more, printing the clone list
+diff. A commit message line `Allow-Cpp-Clone: <reason>` anywhere in the PR lets it pass.
+
+| CI step | Local mirror | Notes |
+|---|---|---|
+| `cpp_dupes` (job) | `bash ci/check_cpp_dup.sh origin/master HEAD` | needs curl, unzip and java |
 
 ## doc.yml - the gates
 
