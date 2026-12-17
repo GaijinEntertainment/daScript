@@ -1,0 +1,1 @@
+Returns the debug info the interpreter gives the block literal ``expr`` of ``function`` in the context at address ``target``, which ``program`` is simulating into: the block's arguments and, under the debugger or the garbage collector, its locals with the positions where each is live. A JIT that runs blocks in interpreter frames passes it to the block it makes.

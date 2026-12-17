@@ -676,6 +676,9 @@ namespace das {
             addExternInline<DAS_BIND_FUN(das_remove_jit)>(*this, lib, "remove_jit",
                 SideEffects::worstDefault, "das_remove_jit")
                     ->takesWideInvokeSignature()->args({"function"})->unsafeOperation = true;
+            addExternInline<DAS_BIND_FUN(das_drop_jit_fastpath)>(*this, lib, "drop_jit_fastpath",
+                SideEffects::worstDefault, "das_drop_jit_fastpath")
+                    ->args({"function"})->unsafeOperation = true;
             addExternInline<DAS_BIND_FUN(das_has_jit_fastpath)>(*this, lib, "has_jit_fastpath",
                 SideEffects::none, "das_has_jit_fastpath")
                     ->args({"function"});
@@ -692,6 +695,16 @@ namespace das {
                 SideEffects::none, "das_get_jit_call_wide");
             addExternInline<DAS_BIND_FUN(das_get_jit_invoke_block)>(*this, lib, "get_jit_invoke_block",
                 SideEffects::none, "das_get_jit_invoke_block");
+            addExternInline<DAS_BIND_FUN(das_get_jit_call_or_fastcall_at)>(*this, lib, "get_jit_call_or_fastcall_at",
+                SideEffects::none, "das_get_jit_call_or_fastcall_at");
+            addExternInline<DAS_BIND_FUN(das_get_jit_call_with_cmres_at)>(*this, lib, "get_jit_call_with_cmres_at",
+                SideEffects::none, "das_get_jit_call_with_cmres_at");
+            addExternInline<DAS_BIND_FUN(das_get_jit_call_wide_at)>(*this, lib, "get_jit_call_wide_at",
+                SideEffects::none, "das_get_jit_call_wide_at");
+            addExternInline<DAS_BIND_FUN(das_get_jit_invoke_block_at)>(*this, lib, "get_jit_invoke_block_at",
+                SideEffects::none, "das_get_jit_invoke_block_at");
+            addExternInline<DAS_BIND_FUN(das_get_jit_single_step)>(*this, lib, "get_jit_single_step",
+                SideEffects::none, "das_get_jit_single_step");
             addExternInline<DAS_BIND_FUN(das_get_jit_invoke_block_with_cmres)>(*this, lib, "get_jit_invoke_block_with_cmres",
                 SideEffects::none, "das_get_jit_invoke_block_with_cmres");
             addExternInline<DAS_BIND_FUN(das_get_jit_string_builder)>(*this, lib, "get_jit_string_builder",
@@ -887,6 +900,7 @@ namespace das {
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_FAST_CALL_DEPTH", uint32_t(offsetof(Context, fastCallDepth)));
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_FRAMED_CALL_DEPTH", uint32_t(offsetof(Context, framedCallDepth)));
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_JIT_STACK_FLOOR", uint32_t(offsetof(Context, jitStackFloor)));
+            addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_SINGLE_STEP_MODE", Context::singleStepModeOffset());
             // lets make sure its all aot ready
             verifyAotReady();
         }

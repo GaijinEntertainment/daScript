@@ -237,6 +237,7 @@ struct BlockInfo {
     body : Label = Label()
     over : Label = Label()
     home : Mem = Mem()
+    made : ExprMakeBlock const?     //! the block literal, none for an arm of a try
 }
 
 //! how a `return`, a `break` or a `continue` inside an arm of a try
@@ -386,7 +387,39 @@ struct JitProgram {
     extern_slots : table<uint64; int>
     //! the address of the writable block of those slots, laid at install
     slot_block : Label = Label()
+    //! the program runs under the debugger or the profiler: each function
+    //! keeps its locals in the frame the interpreter's call pushed on the
+    //! context stack, every das call and block invoke goes the
+    //! interpreter's way, and each statement calls the step routine
+    debug_frames : bool = false
+    //! by called function, the code that hands a call to the interpreter
+    //! with the call's place
+    debug_thunks : table<uint64; Label>
+    //! the step routine, and its twin that steps on every statement of a
+    //! loop body, laid at install
+    step_entry : Label = Label()
+    step_force_entry : Label = Label()
 }
+
+//! the step routine, made on first use: `force` for a statement of a
+//! loop body
+def step_routine(var prog : JitProgram; force : bool) : Label {
+    if (prog.step_entry.id < 0) {
+        prog.step_entry = late_label(prog)
+        prog.step_force_entry = late_label(prog)
+    }
+    return force ? prog.step_force_entry : prog.step_entry
+}
+
+//! the code that hands a call of `fun` to the interpreter, under the
+//! debugger
+def debug_thunk_of(var prog : JitProgram; fun : uint64) : Label =>
+    late_of(prog, prog.debug_thunks, fun)
+
+//! `native_arguments` of `fun` in `prog`: none under the debugger,
+//! where no function has a native entry
+def native_arguments(prog : JitProgram; fun : Function const?) : int =>
+    prog.debug_frames ? -1 : native_arguments(fun)
 
 //! the slot of the late-bound extern `func`
 def extern_slot(var prog : JitProgram; func : Function const?) : int {
@@ -478,6 +511,9 @@ let CTX = Reg.r12
 let SLOTS = Reg.r13
 //! the arguments of the block whose body is running
 let BLOCK_ARGS = Reg.r14
+//! under the debugger, the frame the interpreter pushed on the
+//! context stack: the locals are at its offsets
+let FRAME = Reg.r15
 //! the registers a variable may live in for its whole scope. The
 //! first KEPT_HOMES every callee keeps, so a call leaves them alone,
 //! and a body saves the ones its variables use. A block body has its
@@ -1130,6 +1166,12 @@ class JitFrame : AstConstVisitor {
     //! that block's arguments
     block_args : table<uint64; Mem>
     top_block : uint64                  //! the function's own body
+    compiling : Function const?         //! the function being compiled
+    //! under the debugger, by expression, the position the interpreter's
+    //! node for it carries, and the `last_line` that marks those
+    frame_pos : table<uint64; uint>
+    frame_space : uint
+    loop_bodies : table<uint64; bool>   //! the bodies of loops: each statement steps
     top_final : bool                    //! that body has a finally section
     //! by block, the slot its result waits in while its finally section
     //! runs
@@ -1599,8 +1641,43 @@ class JitFrame : AstConstVisitor {
         return mem(Reg.frame, -saved - locals - extra)
     }
 
+    //! under the debugger, the bit of the register that holds the frame:
+    //! a function and a block body both keep it
+    def debug_kept() : int => prog.debug_frames ? 1 << index_of(FRAME) : 0
+
     def local_mem(stack_top : uint) : Mem =>
-        mem(Reg.rbp, -saved - locals + int(stack_top))
+        (prog.debug_frames ? mem(FRAME, int(stack_top))
+            : mem(Reg.rbp, -saved - locals + int(stack_top)))
+
+    //! where `e` is, as the interpreter's node for it says, its frame
+    //! position with it under the debugger
+    def stamped(e : Expression const?) : Label {
+        var at = e.at
+        let pos = frame_pos?[key(e)] ?? 0u
+        if (pos != 0u) {
+            at.last_line = frame_space
+            at.last_column = pos
+        }
+        return place(at)
+    }
+
+    //! under the debugger, the position the interpreter's node for each
+    //! expression of `fun` carries
+    def take_frame_positions(fun : Function const?) {
+        return if (!prog.debug_frames)
+        jit_frame_positions(prog.program, fun) $(e, line, pos) {
+            frame_pos |> insert(intptr(e), pos)
+            frame_space = line
+        }
+    }
+
+    //! under the debugger, the step before `e`, as the interpreter's
+    //! debug nodes take it
+    def step_at(e : Expression const?; force : bool) {
+        return if (!prog.debug_frames || e == null)
+        prog.a |> lea(Reg.rax, stamped(e))
+        prog.a |> call(step_routine(*prog, force))
+    }
 
     //! the arguments of a C call, each by where the host's convention
     //! wants it: a register, or the stack by way of rax. So the value of
@@ -2685,8 +2762,11 @@ class JitFrame : AstConstVisitor {
         //! the interpreter's entry saves the context's register; the others
         //! are saved only when a variable lives there or rbx holds the
         //! argument array
-        native_args = native_arguments(fun)
-        let kept = (kept_bodies?[0ul] ?? 0) | (native_args < 0 ? 1 << index_of(ARGS) : 0)
+        native_args = native_arguments(*prog, fun)
+        compiling = fun
+        take_frame_positions(fun)
+        let kept = ((kept_bodies?[0ul] ?? 0) | (native_args < 0 ? 1 << index_of(ARGS) : 0)
+            | debug_kept())
         var fixed : array<Reg>
         if (native_args < 0) {
             fixed |> push(CTX)
@@ -2707,6 +2787,9 @@ class JitFrame : AstConstVisitor {
         rax_result = native_args >= 0 && native_in_rax(fun.result)
         if (native_args < 0) {
             prog.a |> mov(CTX, ca(0))
+        }
+        if (prog.debug_frames) {
+            prog.a |> mov(FRAME, mem(CTX, int(CONTEXT_OFFSET_OF_EVAL_TOP)))
         }
         if (prog.stack_size != 0u) {
             //! the floor is zero until a wrapper sets it, and no stack is
@@ -2878,6 +2961,11 @@ class JitFrame : AstConstVisitor {
         frame_at = prog.a |> alu_wide(Alu.sub, Reg.rsp, 0)
         frame_taken()
         prog.a |> mov(CTX, ca(0))
+        if (prog.debug_frames) {
+            //! the interpreter's invoke points the context's frame at the
+            //! frame of the function that made the block
+            prog.a |> mov(FRAME, mem(CTX, int(CONTEXT_OFFSET_OF_EVAL_TOP)))
+        }
         prog.a |> mov(BLOCK_ARGS, ca(1))
         prog.a |> mov(Reg.rbp, mem(ca(3)))
         prog.a |> mov(ARGS, mem(ca(3), 8))
@@ -2915,8 +3003,8 @@ class JitFrame : AstConstVisitor {
         //! a variable of its own lives there: twice, so that the stack stays
         //! a multiple of 16
         act.saves <- saves
-        saves <- frame_saves([ARGS, CTX, SLOTS, BLOCK_ARGS], kept_bodies?[body] ?? 0, [Reg.r15], 2,
-                             true)
+        let kept = (kept_bodies?[body] ?? 0) | debug_kept()
+        saves <- frame_saves([ARGS, CTX, SLOTS, BLOCK_ARGS], kept, [Reg.r15], 2, true)
         act.call_free_live = call_free_live
         call_free_live = 0
         act.slots <- slots

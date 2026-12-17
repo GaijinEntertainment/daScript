@@ -547,6 +547,7 @@ namespace das {
             addFieldEx ( "flags", "flags", offsetof(Program, flags), makeProgramFlags() );
             addProperty<DAS_BIND_MANAGED_PROP(getThisModule)>("getThisModule");
             addProperty<DAS_BIND_MANAGED_PROP(getDebugger)>("getDebugger");
+            addProperty<DAS_BIND_MANAGED_PROP(getProfiler)>("getProfiler");
             addProperty<DAS_BIND_MANAGED_PROP(getOptimize)>("getOptimize");
             addProperty<DAS_BIND_MANAGED_PROP(failed)>("failed");
             addField<DAS_BIND_MANAGED_FIELD(errors)>("errors");

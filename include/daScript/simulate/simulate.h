@@ -885,6 +885,7 @@ namespace das
         }
 
         __forceinline void setSingleStep ( bool step ) { singleStepMode = step; }
+        static uint32_t singleStepModeOffset () { return uint32_t(offsetof(Context, singleStepMode)); }
         void triggerHwBreakpoint ( void * addr, int index );
 
         __forceinline bool isGlobalPtr ( char * ptr ) const { return globals<=ptr && ptr<(globals+globalsSize); }

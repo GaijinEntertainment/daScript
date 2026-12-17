@@ -715,6 +715,37 @@ namespace das {
         func->notInferred();
     }
 
+    void jit_frame_positions ( Program * program, const Function * fn, const TBlock<void,const Expression *,uint32_t,uint32_t> & block, Context * context, LineInfoArg * at ) {
+        if ( !program || !fn || !fn->body ) return;
+        auto index = program->indexOf(fn);
+        if ( index < 0 ) return;
+        uint32_t lastLine = LINEINFO_FRAME_POS_TAG | frameSpaceId(index);
+        daslang_dense_map<const Expression *, uint32_t> positions;
+        DebugInfoHelper::collectFramePositions(fn->body, positions);
+        positions.foreach([&]( const Expression * expr, uint32_t pos ) {
+            vec4f args[3];
+            args[0] = cast<const Expression *>::from(expr);
+            args[1] = cast<uint32_t>::from(lastLine);
+            args[2] = cast<uint32_t>::from(pos);
+            context->invoke(block, args, nullptr, at);
+        });
+    }
+
+    void * jit_block_debug_info ( uint64_t target, Program * program, const ExprMakeBlock * expr, const Function * fn ) {
+        auto context = (Context *) target;
+        gc_guard gc_scope;
+        auto helper = context ? context->thisHelper : nullptr;
+        if ( !program || !helper || !expr || !fn || !fn->body ) return nullptr;
+        auto index = program->indexOf(fn);
+        if ( index < 0 ) return nullptr;
+        auto debuggerOrGC = context->gcEnabled || context->debugger;
+        auto space = frameSpaceId(index);
+        if ( debuggerOrGC && !(helper->framePosStamping && helper->currentSpaceId == space) ) {
+            helper->stampFramePositions(context->getFunction(index)->debugInfo, fn->body, space);
+        }
+        return helper->makeBlockDebugInfo(expr, debuggerOrGC);
+    }
+
     char * get_mangled_name ( Function * func, Context * context, LineInfoArg * at ) {
         if ( !func ) context->throw_error_at(at,"expecting function");
         return context->allocateString(func->getMangledName(),at);
@@ -2035,6 +2066,12 @@ namespace das {
         addExtern<DAS_BIND_FUN(get_mangled_name_t)>(*this, lib,  "get_mangled_name",
             SideEffects::none, "get_mangled_name_t")
                 ->args({"type","context","line"})->setTempStringResult();
+        addExtern<DAS_BIND_FUN(jit_frame_positions)>(*this, lib,  "jit_frame_positions",
+            SideEffects::worstDefault, "jit_frame_positions")
+                ->args({"program","function","block","context","at"});
+        addExtern<DAS_BIND_FUN(jit_block_debug_info)>(*this, lib,  "jit_block_debug_info",
+            SideEffects::worstDefault, "jit_block_debug_info")
+                ->args({"target","program","expr","function"});
         addExtern<DAS_BIND_FUN(das_get_builtin_function_address)>(*this, lib,  "get_builtin_function_address",
             SideEffects::none, "das_get_builtin_function_address")
                 ->args({"fn","context","at"});

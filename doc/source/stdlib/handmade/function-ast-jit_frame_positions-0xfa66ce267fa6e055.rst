@@ -1,0 +1,1 @@
+Calls ``block`` with each expression of ``function``'s body, the ``last_line`` and the ``last_column`` that the interpreter's node for it carries under the debugger: the position space of ``function`` in ``program``, and the expression's frame position in it. A JIT stamps its own line info with them so that stack walks and the debugger see the locals in scope.

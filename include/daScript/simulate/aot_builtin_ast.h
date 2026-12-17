@@ -209,6 +209,8 @@ namespace das {
     DAS_CC_API void forceAtRaw ( Expression * expr, const LineInfo & at );
     DAS_CC_API void getAstContext ( smart_ptr_raw<Program> prog, Expression * expr, const TBlock<void,bool,AstContext> & block, Context * context, LineInfoArg * at );
     DAS_CC_API char * get_mangled_name ( Function * func, Context * context, LineInfoArg * at );
+    DAS_CC_API void jit_frame_positions ( Program * program, const Function * fn, const TBlock<void,const Expression *,uint32_t,uint32_t> & block, Context * context, LineInfoArg * at );
+    DAS_CC_API void * jit_block_debug_info ( uint64_t target, Program * program, const ExprMakeBlock * expr, const Function * fn );
     DAS_CC_API char * get_mangled_name_t ( TypeDecl * typ, Context * context, LineInfoArg * at );
     DAS_CC_API char * get_mangled_name_v ( Variable * var, Context * context, LineInfoArg * at );
     DAS_CC_API char * get_mangled_name_b ( ExprBlock * expr, Context * context, LineInfoArg * at );

@@ -6566,6 +6566,41 @@ def test_late_extern_rolled_back(t : T?) {
     release(code)
 }
 
+//! under the debugger the call of `mark_twice` lays its thunk, then
+//! the string builder is refused
+[export, sideeffects]
+def debug_then_refused(n : int) : int {
+    let k = mark_twice(n)
+    let s = "{n}"
+    return length(s) + k
+}
+
+[export, sideeffects]
+def debug_neighbour(n : int) : int => mark_twice(n) + 1
+
+[test(description = "under the debugger a function refused after it asked for the step routine and a call's thunk takes both labels back, and a neighbour compiled after it installs, steps and calls the interpreter's way")]
+def test_debug_labels_rolled_back(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var prog = JitProgram()
+    prog.debug_frames = true
+    jit_globals(prog, this_context())
+    this_module() |> for_each_function("debug_then_refused") $(fun) {
+        t |> success(!empty(jit_function(prog, fun)), "the refusal gives a reason")
+    }
+    t |> equal(prog.step_entry.id, -1, "the refusal took the step routine's label back")
+    t |> equal(length(prog.debug_thunks), 0, "the refusal took the thunk's label back")
+    jit_into(t, prog, ["debug_neighbour"])
+    var code = jit_install(prog, this_context())
+    t |> success(is_jit_function(@@debug_neighbour) && !has_jit_fastpath(@@debug_neighbour),
+                 "the neighbour is native and a call from C++ goes through its node")
+    t |> equal(debug_neighbour(g_seven), 15)
+    unsafe(remove_jit(@@debug_neighbour))
+    release(code)
+}
+
 struct NewBox {
     value : int
     twice : int

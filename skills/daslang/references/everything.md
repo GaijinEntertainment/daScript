@@ -3657,6 +3657,7 @@ The RTTI module exposes runtime type information and program introspection facil
 
 - `Program.getThisModule` - Property-like accessor that returns the `Module` pointer for the module currently being inferred in the given `Program`.
 - `Program.getDebugger` - Property-like accessor that returns `true` if the debugger is attached and enabled for the given `Program`.
+- `Program.getProfiler` - Property-like accessor that returns `true` if the profiler is enabled for the given `Program`, by policy or by `options profiler`.
 - `Program.getOptimize` - Property-like accessor that returns `true` when the optimizer runs for the given `Program`: false under the host's `no_optimizations` policy or any of the program's `options optimize = false`, `options no_optimization`, `options no_optimizations`.
 - `Program.failed` - Property-like accessor that returns `true` when the `Program` failed to compile; its errors are in `Program.errors`.
 - `Program` - Object representing full information about Daslang program during and after compilation (but not the simulated result of the program).
@@ -4588,6 +4589,8 @@ The AST module provides access to the abstract syntax tree representation of das
 - `debug_helper_iter_structs` - Iterates through all structures in the DebugInfoHelper, invoking the provided block for each one.
 - `debug_helper_iter_types` - Iterates through all types in the DebugInfoHelper, invoking the provided block for each one.
 - `debug_helper_iter_vars` - Iterates through all variables in the DebugInfoHelper, invoking the provided block for each one.
+- `jit_block_debug_info` - Returns the debug info the interpreter gives the block literal `expr` of `function` in the context at address `target`, which `program` is simulating into: the block's arguments and, under the debugger or the garbage collector, its locals with the positions where each is live.
+- `jit_frame_positions` - Calls `block` with each expression of `function`'s body, the `last_line` and the `last_column` that the interpreter's node for it carries under the debugger: the position space of `function` in `program`, and the expression's frame position in it.
 
 ### AOT support
 
