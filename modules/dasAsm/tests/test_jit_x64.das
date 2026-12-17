@@ -18,7 +18,6 @@ require _jit_x64_common
 var g_n = 27
 var g_loop = 6511134
 var g_primes = 2000
-var g_seven = 7
 var g_zero = 0
 var g_a64 = 123456789012l
 var g_b64 = -9876543l
@@ -6414,14 +6413,13 @@ def test_vector_reductions(t : T?) {
 }
 
 [export, sideeffects, no_jit]
-def sums_wide_bytes(n : int) : int {
-    var v = byte32(n)
-    v += byte32(1)
-    return int(v[0]) + int(v[31])
+def builds_a_string(n : int) : int {
+    let s = "{n}"
+    return length(s) + n
 }
 
-[test(description = "a function that touches a 32-byte vector of byte lanes does not compile, names the type in its refusal and leaves no bytes in the blob; the interpreter answers for it")]
-def test_wide_small_lanes_decline(t : T?) {
+[test(description = "a function with a string builder, which compiles only while its program simulates, is refused with a reason and leaves no bytes in the blob; the interpreter answers for it")]
+def test_refused_function_leaves_no_bytes(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
         return
@@ -6431,17 +6429,17 @@ def test_wide_small_lanes_decline(t : T?) {
     jit_into(t, prog, ["called_early"])
     var size_before = 0
     var size_after = 0
-    this_module() |> for_each_function("sums_wide_bytes") $(fun) {
+    this_module() |> for_each_function("builds_a_string") $(fun) {
         size_before = length(prog.a.code)
         let why = jit_function(prog, fun)
-        t |> success(find(why, "byte32") >= 0, "the refusal names the type: {why}")
+        t |> success(!empty(why), "the refusal gives a reason")
         size_after = length(prog.a.code)
     }
     t |> equal(size_after, size_before, "the refused function left no bytes in the blob")
     var code = jit_install(prog, this_context())
-    t |> success(has_jit_fastpath(@@called_early) && !has_jit_fastpath(@@sums_wide_bytes),
+    t |> success(has_jit_fastpath(@@called_early) && !has_jit_fastpath(@@builds_a_string),
                  "the neighbour is native and the refused function is not")
-    t |> equal(sums_wide_bytes(g_seven), 16)
+    t |> equal(builds_a_string(g_seven), 8)
     unsafe(remove_jit(@@called_early))
     release(code)
 }
@@ -6505,11 +6503,10 @@ def test_late_extern_missing(t : T?) {
 }
 
 [export, sideeffects, no_jit]
-def late_then_wide(n : int) : int {
+def late_then_refused(n : int) : int {
     let d = probe_late_at45(1l, 2l, 3l, 4l, 0.5lf, 0.5lf)
-    var v = byte32(n)
-    v += byte32(1)
-    return int(v[0]) + int(d)
+    let s = "{n}"
+    return length(s) + int(d)
 }
 
 [test(description = "a function refused after it laid a late extern call takes its slot table label back, and a neighbour that calls the same extern installs and answers natively")]
@@ -6521,18 +6518,18 @@ def test_late_extern_rolled_back(t : T?) {
     let want = late_extern_calls(5l)
     var prog = JitProgram()
     jit_globals(prog, this_context())
-    this_module() |> for_each_function("late_then_wide") $(fun) {
+    this_module() |> for_each_function("late_then_refused") $(fun) {
         let why = jit_function(prog, fun)
-        t |> success(find(why, "byte32") >= 0, "the refusal names the type: {why}")
+        t |> success(!empty(why), "the refusal gives a reason")
     }
     t |> equal(length(prog.extern_slots), 1, "the late call was laid before the refusal")
     t |> equal(prog.slot_block.id, -1, "the refusal took the slot table label back")
     jit_into(t, prog, ["late_extern_calls"])
     var code = jit_install(prog, this_context())
-    t |> success(has_jit_fastpath(@@late_extern_calls) && !has_jit_fastpath(@@late_then_wide),
+    t |> success(has_jit_fastpath(@@late_extern_calls) && !has_jit_fastpath(@@late_then_refused),
                  "the neighbour is native and the refused function is not")
     t |> equal(late_extern_calls(5l), want)
-    t |> equal(late_then_wide(g_seven), 8 + 4323)
+    t |> equal(late_then_refused(g_seven), 1 + 4323)
     unsafe(remove_jit(@@late_extern_calls))
     release(code)
 }

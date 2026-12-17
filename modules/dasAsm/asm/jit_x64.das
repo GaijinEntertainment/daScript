@@ -167,9 +167,6 @@ class JitVisitor : JitFrame {
 
     def override preVisitExpression(expr : Expression const?) : void {
         panicked()
-        if (expr._type != null && wide_small_lanes(expr._type)) {
-            fail("a value of type {describe(expr._type)}", expr.at)
-        }
         entered = expr
         prefer = Reg.none
         if (!empty(asked_in)) {
@@ -658,7 +655,7 @@ class JitVisitor : JitFrame {
     //! are the same memory read as fewer lanes, any other pick is copied
     //! lane by lane into a slot
     def small_swizzle(expr : ExprSwizzle const?) {
-        let lane = small_lane_bits(value_base(expr.value._type)) / 8
+        let lane = lane_bytes(expr.value._type)
         let count = length(expr.fields)
         let first = int(expr.fields[0])
         let l = in_memory(take_ref(expr.value))
@@ -684,6 +681,10 @@ class JitVisitor : JitFrame {
     //! offset, in a register it moves to lane 0
     def override visitExprSwizzle(expr : ExprSwizzle const?) : void {
         return if (!empty(failed))
+        if (wide_small_lanes(expr.value._type)) {
+            small_swizzle(expr)
+            return
+        }
         if (expr.value._type.isWideVectorType || expr._type.isWideVectorType) {
             wide_swizzle(expr)
             return
@@ -1694,8 +1695,8 @@ class JitVisitor : JitFrame {
             handled_at(expr)
             return
         }
-        if (is_small(t)) {
-            let lane = small_lane_bits(value_base(t)) / 8
+        if (is_small(t) || wide_small_lanes(t)) {
+            let lane = lane_bytes(t)
             vector_at(expr, t.sizeOf / lane, lane)
             return
         }
@@ -2068,7 +2069,7 @@ class JitVisitor : JitFrame {
             prog.a |> jcc(Cond.ae, none)
             prog.a |> mov(Reg.rax, mem(Reg.rax, ARRAY_DATA))
         } elif (t.isArray || lanes_of(t) != 0 || t.isWideVectorType) {
-            stride = t.isArray ? t.stride : (is_range64(t) ? 8 : 4)
+            stride = t.isArray ? t.stride : (is_range64(t) ? 8 : lane_bytes(t))
             prog.a |> alu(Alu.cmp, Reg.rcx, t.sizeOf / stride)
             prog.a |> jcc(Cond.ae, none)
         } elif (!through) {
@@ -2934,6 +2935,8 @@ class JitVisitor : JitFrame {
                           expr.stackTop)
         } elif (is_small(expr.left._type) || is_small(expr.right._type)) {
             half_op2(expr, row)
+        } elif (wide_small_lanes(expr.left._type) || wide_small_lanes(expr.right._type)) {
+            operator_call(expr, expr.func, array<Expression const?>(expr.left, expr.right))
         } elif (expr.left._type.isWideVectorType || expr.right._type.isWideVectorType) {
             wide_op2(expr, row)
         } elif (is_range64(expr.left._type) || is_range64(expr.right._type)) {
@@ -4118,7 +4121,8 @@ class JitVisitor : JitFrame {
             let v = half_operand(expr.subexpr)
             half_call(expr, v, v, 9, half_lanes(expr.subexpr._type))
             returned(expr, false)
-        } elif (is_small(expr.subexpr._type) || is_range64(expr.subexpr._type)) {
+        } elif (is_small(expr.subexpr._type) || is_range64(expr.subexpr._type)
+                || wide_small_lanes(expr.subexpr._type)) {
             operator_call(expr, expr.func, array<Expression const?>(expr.subexpr))
         } elif (expr.subexpr._type.isWideVectorType) {
             if (row.what == Do1.negate && isWideValue(expr.subexpr._type)) {

@@ -754,6 +754,55 @@ def is_int_vector(t : TypeDeclPtr) : bool {
         || b == Type.tRange || b == Type.tURange)
 }
 
+//! one lane of a vector: its bytes, whether it is signed, whether it
+//! is a float or a half float. A half float lane is 2 bytes, and its
+//! bits move as an unsigned 16-bit lane's do. No bytes for a type
+//! that is not a lane of one: a 64-bit integer, a range, anything
+//! else
+struct LaneKind {
+    bytes : int
+    signed : bool
+    fp : bool
+    half : bool
+}
+
+def lane_kind(t : TypeDeclPtr) : LaneKind {
+    let b = value_base(t)
+    if (b == Type.tFloat || b == Type.tFloat2 || b == Type.tFloat3 || b == Type.tFloat4
+            || b == Type.tVFloat8 || b == Type.tVFloat16) {
+        return LaneKind(bytes = 4, fp = true)
+    } elif (b == Type.tDouble) {
+        return LaneKind(bytes = 8, fp = true)
+    } elif (b == Type.tInt || b == Type.tInt2 || b == Type.tInt3 || b == Type.tInt4
+            || b == Type.tVInt8 || b == Type.tVInt16) {
+        return LaneKind(bytes = 4, signed = true)
+    } elif (b == Type.tUInt || b == Type.tUInt2 || b == Type.tUInt3 || b == Type.tUInt4
+            || b == Type.tVUInt8 || b == Type.tVUInt16) {
+        return LaneKind(bytes = 4)
+    } elif (b == Type.tInt16 || b == Type.tShort2 || b == Type.tShort3 || b == Type.tShort4
+            || b == Type.tShort8 || b == Type.tShort16 || b == Type.tShort32) {
+        return LaneKind(bytes = 2, signed = true)
+    } elif (b == Type.tUInt16 || b == Type.tUShort2 || b == Type.tUShort3 || b == Type.tUShort4
+            || b == Type.tUShort8 || b == Type.tUShort16 || b == Type.tUShort32) {
+        return LaneKind(bytes = 2)
+    } elif (b == Type.tFloat16 || b == Type.tHalf2 || b == Type.tHalf3 || b == Type.tHalf4
+            || b == Type.tHalf8 || b == Type.tHalf16 || b == Type.tHalf32) {
+        return LaneKind(bytes = 2, half = true)
+    } elif (b == Type.tInt8 || b == Type.tByte2 || b == Type.tByte3 || b == Type.tByte4
+            || b == Type.tByte8 || b == Type.tByte16 || b == Type.tByte32 || b == Type.tByte64) {
+        return LaneKind(bytes = 1, signed = true)
+    } elif (b == Type.tUInt8 || b == Type.tUByte2 || b == Type.tUByte3 || b == Type.tUByte4
+            || b == Type.tUByte8 || b == Type.tUByte16 || b == Type.tUByte32
+            || b == Type.tUByte64) {
+        return LaneKind(bytes = 1)
+    }
+    return LaneKind()
+}
+
+//! the bytes of one lane of a vector: of 8-bit or 16-bit lanes their
+//! size, of any other 4
+def lane_bytes(t : TypeDeclPtr) : int => is_small(t) || wide_small_lanes(t) ? lane_kind(t).bytes : 4
+
 //! true for a vector whose lanes are signed integers
 def signed_lanes(t : TypeDeclPtr) : bool {
     let b = value_base(t)
@@ -787,8 +836,9 @@ def wide_floats(t : TypeDeclPtr) : bool =>
 
 def wide_signed(t : TypeDeclPtr) : bool => t.baseType == Type.tVInt8 || t.baseType == Type.tVInt16
 
-//! a 32- or 64-byte vector of 8-bit or 16-bit lanes: no code here
-//! works on one
+//! a 32- or 64-byte vector of 8-bit or 16-bit lanes. It lives in
+//! memory as every wide vector does; its lanes are read and written
+//! at their own width, and every operator on one is the runtime's
 def wide_small_lanes(t : TypeDeclPtr) : bool =>
     int(t.baseType) >= int(Type.tByte32) && int(t.baseType) <= int(Type.tHalf32)
 
