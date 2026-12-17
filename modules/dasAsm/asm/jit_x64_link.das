@@ -56,8 +56,15 @@ let private LLVM_DRIVER = "just_in_time"
 //! have
 def private jit_wanted(prog : Program?) : bool {
     return false if (is_in_completion() || is_folding()
-                     || !prog.policies.jit_enabled || !host_is_x64()
+                     || !prog.policies.jit_enabled
                      || get_jit_driver(compiling_program()) == LLVM_DRIVER)
+    if (!host_is_x64()) {
+        if (host_is_x64_abi()) {
+            to_log(LOG_WARNING, "jit_x64: the program stays interpreted: the CPU has no SSE4.2, " +
+                "and the code this JIT writes needs the x86-64-v2 level\n")
+        }
+        return false
+    }
     return !is_compiling_macros() || wants_macro_context(prog)
 }
 

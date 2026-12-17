@@ -282,8 +282,15 @@ def sized(m : Mem; bits : int) : Mem =>
 def host_is_win64() : bool =>
     get_architecture_name() == "x86_64" && get_platform_name() == "windows"
 
-//! true on an x86-64 host this assembler's code can run on
-def host_is_x64() : bool => host_is_sysv_x64() || host_is_win64()
+//! true on an x86-64 host under either calling convention, whatever
+//! its instruction set
+def host_is_x64_abi() : bool => host_is_sysv_x64() || host_is_win64()
+
+//! true on an x86-64 host this JIT's code can run on: one of the two
+//! calling conventions, and the x86-64-v2 level the code is written
+//! for - SSSE3, SSE4.1, SSE4.2 and POPCNT - which every CPU with
+//! SSE4.2 has
+def host_is_x64() : bool => host_is_x64_abi() && cpu_supports("sse4.2")
 
 //! true on an x86-64 host under the System V calling convention
 def host_is_sysv_x64() : bool =>
