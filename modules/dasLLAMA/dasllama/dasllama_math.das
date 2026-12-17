@@ -31,10 +31,6 @@ require daslib/f16_cvt  // f16_to_f32: the half-weight GEMM reference widens B a
 // can be passed zero-copy as views into one big model blob and outputs can be written
 // straight into a view (e.g. the KV cache). Dims/indices are int64 for large models.
 
-//! True when the engine's kernels are the C++ the AOT emitter produced - the host linked this
-//! module's stubs (examples/dasLLAMA, `-use-aot`). A runtime probe of one kernel's binding, not
-//! `aot_enabled()`: that one folds at compile time, differently under AOT generation and the
-//! AOT-consuming run, and would desync every caller's semantic hash (error[50101]).
 def aot_kernels_linked() : bool =>
     is_aot_function(@@ < (var x : float?; size : int64) : void > silu)
 
@@ -43,7 +39,7 @@ def aot_kernels_linked() : bool =>
 //! scaffolding that only parses or peeks never crosses it.
 def guard_interp_inference(what : string) {
     if (!jit_enabled() && !is_standalone_exe() && !aot_kernels_linked()) {
-        panic("dasLLAMA: {what} requires -jit, a compiled exe, or an AOT host with the engine's stubs (-use-aot) - interpreted inference runs the kernels 10-40x slower")
+        panic("dasLLAMA: {what} requires -jit, a compiled exe, or an AOT host with the engine's stubs - interpreted inference runs the kernels 10-40x slower")
     }
 }
 

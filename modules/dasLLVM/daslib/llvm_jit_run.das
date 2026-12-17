@@ -42,7 +42,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0x2c55c2ee8a9e57bbul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0xa59480c68188078ul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -838,9 +838,6 @@ def public run_jit(prog : Program?; var ctx : Context?) : JitRun =>
 [macro_function]
 def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions) : JitRun {  // nolint:STYLE037,STYLE038 - the JIT backend driver: one linear codegen pipeline over the plan; the phases share the module/target state and do not survive a split
     var run = JitRun(ok = true)
-    if (prog.policies.aot && !prog.policies.jit_emit_object && !prog.policies.jit_enabled) {
-        return run
-    }
     let totalTime = ref_time_ticks()
     var phase_tm = ref_time_ticks()
     var plan <- make_jit_plan(prog, ctx, false, cli_opts)

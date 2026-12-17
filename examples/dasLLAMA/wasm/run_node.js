@@ -1,7 +1,3 @@
-// Runs the wasm64 dasllama_aot host under node: the repo mounts at /repo and the model's
-// directory at /models through NODEFS, daslib and the engine's das files are embedded in
-// the module, and main runs with -use-aot so the engine's AOT stubs bind.
-//
 //   node examples/dasLLAMA/wasm/run_node.js <output-dir> <script.das> <model.gguf> [args...]
 //
 //   output-dir  - the directory holding dasllama_aot.js + dasllama_aot.wasm (web/output64)
@@ -47,7 +43,7 @@ const Module = {
     onRuntimeInitialized: function() {
         const mounted = path.posix.join('/models', path.basename(model));
         const scriptArgs = extra.length ? extra.map((a) => a.replace(/@model/g, mounted)) : [mounted];
-        Module.callMain(['-use-aot', path.posix.join('/repo', script), '--', ...scriptArgs]);
+        Module.callMain([path.posix.join('/repo', script), '--', ...scriptArgs]);
     },
 };
 global.Module = Module;

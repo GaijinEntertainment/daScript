@@ -208,9 +208,6 @@ def check_off_modes(t : T?; base, b, c, sb, sc : string) {
     let coRc = run_child("{base} -compile-only {c}", co)
     t |> success(coRc == 0, "-compile-only compiles:\n{co}")
     t |> equal(cache_files(sc), 0, "-compile-only writes no cache")
-    var aot : string
-    run_child("{base} -use-aot {c}", aot)
-    t |> equal(cache_files(sc), 0, "-use-aot writes no cache, whether or not the binary carries AOT stubs")
 }
 
 def count_lines_with(text, needle : string) : int {

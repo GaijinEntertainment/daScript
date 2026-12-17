@@ -3993,7 +3993,6 @@ namespace das
         buildMNLookup(context, lookupFunctionTable, logs);
         buildGMNLookup(context, logs);
         buildADLookup(context, logs);
-        bool aot_hint = policies.aot && !folding && !thisModule->isModule;
         auto eachSimulateMacro = [&]( auto && ask ) {
             library.foreach_in_order([&](Module * pm) -> bool {
                 for ( auto & sm : pm->simulateMacros ) {
@@ -4007,12 +4006,13 @@ namespace das
             return false;
         };
         bool owned = false;
-        if ( !folding && !aot_hint ) {
+        if ( !folding ) {
             eachSimulateMacro([&]( Module *, SimulateMacro * sm ) {
                 owned = sm->simulateFunctions(this, &context);
                 return !owned;
             });
         }
+        bool aot_hint = policies.aot && !folding && !thisModule->isModule && !owned;
         ExprSimMap e2v;
         if ( totalFunctions ) {
             for ( auto pfun : lookupFunctionTable ) {
@@ -4378,7 +4378,6 @@ namespace das
 
     void Program::linkCppAot ( Context & context, AotLibrary & aotLib, TextWriter & logs ) {
         bool logIt = options.getBoolOption("log_aot",false);
-        bool isLlvmAot = !aotLib.empty() && aotLib.begin()->second.is_jit;
         // make list of functions
         vector<Function *> fnn; fnn.reserve(totalFunctions);
         for (auto & pm : library.modules) {
@@ -4392,8 +4391,9 @@ namespace das
         vector<pair<int,uint64_t>> misses;
         vector<pair<int,const char *>> declined;
         das_hash_map<Module *,int> linkedPerModule;
+        das_hash_set<Module *> llvmModules;
         for ( int fni=0, fnis=context.totalFunctions; fni!=fnis; ++fni ) {
-            if ( !fnn[fni]->noAot && !(isLlvmAot && fnn[fni]->requestNoJit) ) {
+            if ( !fnn[fni]->noAot ) {
                 SimFunction & fn = context.functions[fni];
                 uint64_t semHash = getFunctionAotHash(this, fnn[fni]);
                 auto it = aotLib.find(semHash);
@@ -4403,6 +4403,7 @@ namespace das
                 } else if ( it != aotLib.end() ) {
                     linkAotCode(fn, (it->second)(context));
                     linkedPerModule[fnn[fni]->module] += 1;
+                    if ( it->second.is_jit ) llvmModules.insert(fnn[fni]->module);
                     if ( logIt ) logs << fn.mangledName << " AOT=0x" << HEX << semHash << DEC << "\n";
                 } else {
                     if ( logIt ) logs << "NOT FOUND " << fn.mangledName << " AOT=0x" << HEX << semHash << DEC << "\n";
@@ -4414,6 +4415,7 @@ namespace das
             int fni = miss.first;
             SimFunction & fn = context.functions[fni];
             auto fnModule = fnn[fni]->module;
+            if ( fnn[fni]->requestNoJit && llvmModules.count(fnModule) ) continue;
             TextWriter tp;
             tp << "semantic hash is " << HEX << miss.second << DEC << "\n";
             if ( linkedPerModule.find(fnModule) == linkedPerModule.end() ) {

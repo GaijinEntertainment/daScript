@@ -1,6 +1,6 @@
 # Debugging AOT Hash Desync (`error[50101]: AOT link failed`)
 
-When `test_aot.exe -use-aot` (or any binary that links pre-built AOT stubs) reports `error[50101]: AOT link failed on <fn>`, it means the runtime computed a different semantic hash for `<fn>` than the AOT generator recorded. The AOT stub map has entries keyed by hash; lookup miss -> link fails.
+When `test_aot.exe` (or any binary that links pre-built AOT stubs) reports `error[50101]: AOT link failed on <fn>`, it means the runtime computed a different semantic hash for `<fn>` than the AOT generator recorded. The AOT stub map has entries keyed by hash; lookup miss -> link fails.
 
 Background on the hash machinery is in [`skills/internal/aot_testing.md`](aot_testing.md). This skill is the playbook for *finding why* the hashes disagree.
 
@@ -172,7 +172,7 @@ After fixing:
 2. **Rebuild and re-run**:
    ```
    cmake --build build --config Release --target test_aot -- /nodeReuse:false
-   bin/Release/test_aot.exe -use-aot dastest/dastest.das -- --use-aot --test tests/<area>
+   bin/Release/test_aot.exe dastest/dastest.das -- --use-aot --test tests/<area>
    ```
 3. **Strip the debug options** from the test file before committing.
 
