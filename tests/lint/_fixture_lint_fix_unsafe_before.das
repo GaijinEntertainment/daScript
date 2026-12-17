@@ -109,3 +109,43 @@ def kept_name_reused(a : int) : int {
     let y = 3
     return x + y
 }
+
+struct Fields {
+    a : int
+    b : int = -1
+}
+
+struct Plain {
+    a : int
+}
+
+[safe_when_uninitialized]
+struct SafeFields {
+    a : int
+    b : int = -1
+}
+
+def uninitialized_fields(a : int) : int {
+    let f = unsafe(Fields(uninitialized a = a))
+    return f.a + f.b
+}
+
+def initialized_fields(a : int) : int {
+    let f = unsafe(Fields(a = a))
+    return f.a + f.b
+}
+
+def uninitialized_plain(a : int) : int {
+    let p = unsafe(Plain(uninitialized a = a))
+    return p.a
+}
+
+def uninitialized_safe_fields(a : int) : int {
+    let s = unsafe(SafeFields(uninitialized a = a))
+    return s.a + s.b
+}
+
+def uninitialized_fields_array(a : int) : int {
+    let arr = unsafe(struct<Fields[2]>(uninitialized (a = a), (a = a)))
+    return arr[0].a + arr[1].b
+}

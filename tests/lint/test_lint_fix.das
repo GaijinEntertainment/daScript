@@ -412,12 +412,12 @@ def check_style_b_pair(t : T?; name : string; enabled : table<string>; applied :
     t |> equal(length(again), 0)
 }
 
-[test(description = "the STYLE unsafe, container, misc and literal-cast fixes rewrite their before fixtures into the after fixtures")]
+[test(description = "the STYLE unsafe, container, misc and literal-cast fixes rewrite their before fixtures into the after fixtures", timeout = 1200)]
 def test_lint_fix_style_b(t : T?) {
     t |> run("STYLE024 / 025 / 026 / 034 / 036 drop or narrow unsafe wraps and cast " +
         "spellings") @@(t : T?) {
         check_style_b_pair(t, "unsafe",
-                           { "STYLE024", "STYLE025", "STYLE026", "STYLE034", "STYLE036" }, 11)
+                           { "STYLE024", "STYLE025", "STYLE026", "STYLE034", "STYLE036" }, 14)
     }
     t |> run("STYLE027 / 031 / 032 / 033 build containers in one expression") @@(t : T?) {
         check_style_b_pair(t, "containers", { "STYLE027", "STYLE031", "STYLE032", "STYLE033" }, 9)

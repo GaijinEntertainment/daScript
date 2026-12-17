@@ -70,8 +70,13 @@ Companion to `ARCHITECTURE.md` in this folder. The rest of the lint family - per
 - **Collapse checks partition their overlaps**: STYLE021 owns the const-key run over STYLE031,
   STYLE032 owns fresh-empty declarations over STYLE033, and STYLE033's chain-receiver check leaves
   a plain-variable receiver to STYLE033's variable-form check.
-- **C++ mirror pairs**: the STYLE024/025 unsafe map <-> infer's `unsafe_*` rules;
-  `style036_inert_contract` <-> infer's contract clearing. Nothing fails when one side moves alone.
+- **C++ mirror pairs**: the STYLE024/025 unsafe map <-> infer's `unsafe_*` rules - within it,
+  `st024_needs_unsafe_uninitialized` <-> the `unsafe_structure_uninitialized` test in
+  `InferTypes::preVisit(ExprMakeStruct *)` (`src/ast/ast_infer_type_make.cpp`), condition for
+  condition, `isLambda` included though a lambda's structure has no field initializers;
+  `policy_option_for`'s `fallback` at each call <-> that option's default in `CodeOfPolicies`
+  (`include/daScript/simulate/code_of_policies.h`); `style036_inert_contract` <-> infer's
+  contract clearing. Nothing fails when one side moves alone.
 
 ### STYLE029/030 over a require group {#style-lint-require-group}
 

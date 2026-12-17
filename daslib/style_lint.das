@@ -981,6 +981,7 @@ class StyleLintVisitor : AstVisitor {
     comment_hygiene : bool = false
     ascii_strings : bool = false
     strict_smart_pointers : bool = true
+    no_unsafe_uninitialized_structures : bool = true
     with_module_is_unsafe : bool = false
     warning_count : int = 0
     collect_warnings : bool = false
@@ -2315,10 +2316,24 @@ class StyleLintVisitor : AstVisitor {
         check_block_pipe(expr.at, expr.arguments, false)
     }
 
+    def st024_needs_unsafe_uninitialized(expr : ExprMakeStruct?) : bool {
+        // the compiler's error 31031 test, condition for condition
+        if (!no_unsafe_uninitialized_structures || expr.makeStructFlags.useInitializer
+            || expr.makeStructFlags.usedInitializer) return false
+        var base = expr.makeType
+        while (base.baseType == Type.tFixedArray && base.firstType != null) {
+            base = base.firstType
+        }
+        let st = base.structType
+        return (st != null && !st.flags.safeWhenUninitialized && !st.flags.isLambda
+            && st.flags.hasInitFields)
+    }
+
     def override preVisitExprMakeStruct(var expr : ExprMakeStruct?) : void {
         st029_record_func(expr.constructor)
         if (!expr.genFlags.generated && !expr.makeStructFlags.isNewClass
-                && expr.makeType != null && expr.makeType.isClass) {
+                && expr.makeType != null
+                && (expr.makeType.isClass || st024_needs_unsafe_uninitialized(expr))) {
             mark_unsafe_in_stack()
         }
         if (expr.at.fileInfo == null || expr.at.line == 0u) return
@@ -5339,6 +5354,8 @@ def private run_style_walk(var astVisitor : StyleLintVisitor?; prog : ProgramPtr
     astVisitor.with_module_is_unsafe = policy_option_for(prog, "with_module_is_unsafe", false)
     astVisitor.this_module = prog.getThisModule
     astVisitor.st048_sees_match = st048_requires_match(prog, astVisitor.this_module)
+    astVisitor.no_unsafe_uninitialized_structures = policy_option_for(prog,
+        "no_unsafe_uninitialized_structures")
     astVisitor.analyze_requires = astVisitor.this_module != null && require_analysis_enabled(disabled_codes, enabled_codes)
     make_visitor(*astVisitor) $(astVisitorAdapter) {
         visit_with_generics(prog, astVisitorAdapter)
