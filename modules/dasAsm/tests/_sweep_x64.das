@@ -317,7 +317,7 @@ def private sweep_sse(var a : Asm; mems : array<Mem>; // nolint:STYLE037 one arm
     for (op in each(Sse.movss)) {
         let from_gp = op == Sse.cvtsi2ss || op == Sse.cvtsi2sd
         let to_gp = op == Sse.cvttss2si || op == Sse.cvttsd2si
-        continue if (op == Sse.movmskps)
+        continue if (op == Sse.movmskps || op == Sse.pmovmskb)
         for (di in GP_IDX) {
             for (si in GP_IDX) {
                 for (bits in fixed_array(32, 64)) {
@@ -364,6 +364,8 @@ def private sweep_sse(var a : Asm; mems : array<Mem>; // nolint:STYLE037 one arm
             report(a, "pmulld {xmm(di)}, {xmm(si)}", blk)
             a |> sse(Sse.movmskps, gp(32, di), xmm(si))
             report(a, "movmskps {gp(32, di)}, {xmm(si)}", blk)
+            a |> sse(Sse.pmovmskb, gp(32, di), xmm(si))
+            report(a, "pmovmskb {gp(32, di)}, {xmm(si)}", blk)
         }
         for (op in fixed_array(Sse.pslld, Sse.psrld, Sse.psrad)) {
             for (imm in fixed_array(0, 1, 16, 31)) {
@@ -386,6 +388,43 @@ def private sweep_sse(var a : Asm; mems : array<Mem>; // nolint:STYLE037 one arm
     }
 }
 
+def private sweep_count_and_hint(var a : Asm; mems : array<Mem>;
+                                 blk : block<(text : string; code : string) : void>) {
+    for (bits in fixed_array(32, 64)) {
+        for (di in GP_IDX) {
+            for (si in GP_IDX) {
+                a |> popcnt(gp(bits, di), gp(bits, si))
+                report(a, "popcnt {gp(bits, di)}, {gp(bits, si)}", blk)
+            }
+        }
+    }
+    for (m in mems) {
+        a |> prefetcht0(m)
+        report(a, "prefetcht0 {mem_text(sized(m, 8))}", blk)
+    }
+}
+
+def private sweep_sse_rows(var a : Asm; blk : block<(text : string; code : string) : void>) {
+    for (di in GP_IDX) {
+        for (si in GP_IDX) {
+            for (op in each(Sse38.pshufb)) {
+                a |> sse38(op, xmm(di), xmm(si))
+                report(a, "{op} {xmm(di)}, {xmm(si)}", blk)
+            }
+            for (imm in fixed_array(0, 1, 2, 4)) {
+                a |> cmppd(xmm(di), xmm(si), imm)
+                report(a, "cmppd {xmm(di)}, {xmm(si)}, {imm}", blk)
+            }
+            for (imm in fixed_array(0, 1, 2, 3, 8, 9)) {
+                a |> roundps(xmm(di), xmm(si), imm)
+                report(a, "roundps {xmm(di)}, {xmm(si)}, {imm}", blk)
+                a |> roundsd(xmm(di), xmm(si), imm)
+                report(a, "roundsd {xmm(di)}, {xmm(si)}, {imm}", blk)
+            }
+        }
+    }
+}
+
 //! every label-free form the assembler has, as Intel-syntax text and
 //! the bytes it assembled
 def sweep_x64(blk : block<(text : string; code : string) : void>) {
@@ -399,4 +438,6 @@ def sweep_x64(blk : block<(text : string; code : string) : void>) {
     sweep_cond(a, few, blk)
     sweep_misc(a, blk)
     sweep_sse(a, mems, blk)
+    sweep_count_and_hint(a, mems, blk)
+    sweep_sse_rows(a, blk)
 }

@@ -150,8 +150,8 @@ def test_sweep_matches_llvm_mc(t : T?) {
         h = (h ^ hash(text) ^ (hash(code) << 1ul)) * 1099511628211ul
         count ++
     }
-    t |> equal(count, 209470)
-    t |> equal(h, 0xe5538d675c1c56bbul)
+    t |> equal(count, 245897)
+    t |> equal(h, 0x5e79749339ca4ea7ul)
 }
 
 [test(description = "the old floating point stack's remainder loop and the packed comparison assemble to their bytes")]
