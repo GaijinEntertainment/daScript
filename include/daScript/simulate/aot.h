@@ -2632,7 +2632,6 @@ namespace das {
         }
         BlockFn blockFunction;
     };
-    DAS_SIMNODE_CLASSES_END
 
 #ifdef _MSC_VER
 #pragma warning(pop)
@@ -2701,6 +2700,7 @@ namespace das {
         }
         BlockFn blockFunction;
     };
+    DAS_SIMNODE_CLASSES_END
 
     __forceinline Func getDasClassMethod ( void * self, int offset ) {
         return *(Func *)(((char *)self) + offset);
