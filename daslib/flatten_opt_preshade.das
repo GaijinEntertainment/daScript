@@ -250,9 +250,9 @@ def private extract_preshader(func : FunctionPtr; var blk : ExprBlock?; barriers
 }
 
 class private CseTally : AstVisitor {
-    collectSample : bool
     counts : table<string; int>
-    sample : table<string; ExpressionPtr>
+    sampleKey : string
+    sample : ExpressionPtr
     mutableVars : table<string>
     def override preVisitExpression(expr : ExpressionPtr) : void {
         if (expr is ExprRef2Value) {
@@ -261,8 +261,8 @@ class private CseTally : AstVisitor {
         if (psh_has_compute(expr) && !reads_mutable(expr, mutableVars)) {
             let k = "{describe(expr)}"
             counts[k] = (counts?[k] ?? 0) + 1
-            if (collectSample && !key_exists(sample, k)) {
-                sample[k] = clone_expression(expr)
+            if (sample == null && k == sampleKey) {
+                sample = clone_expression(expr)
             }
         }
     }
@@ -341,12 +341,9 @@ def private cse_body(var blk : ExprBlock?; var counter : int&) : bool {   // nol
     var mutableVars <- collect_mutable(blk)
     while (guard < 4096) {
         guard ++
-        var inscope counts : table<string; int>
-        var sample : table<string; ExpressionPtr>
-        var inscope firstStmt : table<string; int>
+        var inscope counts, firstStmt : table<string; int>
         for (i in range(length(blk.list))) {
             var ct = new CseTally()
-            ct.collectSample = true
             ct.mutableVars := mutableVars
             make_visitor(*ct) $(a) {
                 cse_tally_stmt(blk.list[i], a)
@@ -355,7 +352,6 @@ def private cse_body(var blk : ExprBlock?; var counter : int&) : bool {   // nol
                 counts[k] = (counts?[k] ?? 0) + (ct.counts?[k] ?? 0)
                 if (!key_exists(firstStmt, k)) {
                     firstStmt[k] = i
-                    sample[k] = ct.sample?[k] ?? null
                 }
             }
             unsafe {
@@ -373,16 +369,22 @@ def private cse_body(var blk : ExprBlock?; var counter : int&) : bool {   // nol
         if (bestKey == "") {
             delete counts
             delete firstStmt
-            unsafe {
-                delete sample
-            }
             break
         }
         let fi = firstStmt?[bestKey] ?? 0
         let uniform = fi < preshader_prefix_len(blk)
         let nm = uniform ? "_preshader_cse_{counter}" : "_cse_{counter}"
         counter ++
-        var src = sample?[bestKey] ?? null
+        var finder = new CseTally()
+        finder.sampleKey = bestKey
+        finder.mutableVars := mutableVars
+        make_visitor(*finder) $(a) {
+            cse_tally_stmt(blk.list[fi], a)
+        }
+        var src = finder.sample
+        unsafe {
+            delete finder
+        }
         for (s in blk.list) {
             cse_replace_stmt(s, bestKey, nm)
         }
@@ -404,7 +406,6 @@ def private cse_body(var blk : ExprBlock?; var counter : int&) : bool {   // nol
         delete counts
         delete firstStmt
         unsafe {
-            delete sample
             delete newlist
         }
         anyChange = true
