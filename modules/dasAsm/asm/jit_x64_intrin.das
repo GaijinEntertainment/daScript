@@ -8,6 +8,7 @@ require asm/jit_x64_intrin_bits
 require asm/jit_x64_intrin_convert
 require asm/jit_x64_intrin_math
 require asm/jit_x64_intrin_mem
+require asm/jit_x64_intrin_simd
 require daslib/ast_boost
 
 //! a builtin lowered to instructions instead of a call. The table
@@ -132,6 +133,23 @@ let private INTRINSICS <- {
     intrinsic_key("math", "hmin") => @@vector_reduce,
     intrinsic_key("math", "hmax") => @@vector_reduce,
     intrinsic_key("math", "cross") => @@vector_cross,
+    intrinsic_key("$", "cmp_eq") => @@lane_compare,
+    intrinsic_key("$", "cmp_ne") => @@lane_compare,
+    intrinsic_key("$", "cmp_lt") => @@lane_compare,
+    intrinsic_key("$", "cmp_le") => @@lane_compare,
+    intrinsic_key("$", "cmp_gt") => @@lane_compare,
+    intrinsic_key("$", "cmp_ge") => @@lane_compare,
+    intrinsic_key("$", "select") => @@lane_select,
+    intrinsic_key("$", "avg") => @@unsigned_lanes,
+    intrinsic_key("$", "sub_sat") => @@unsigned_lanes,
+    intrinsic_key("$", "idot4") => @@integer_dot,
+    intrinsic_key("$", "idot") => @@integer_dot,
+    intrinsic_key("$", "idot2") => @@integer_dot,
+    intrinsic_key("$", "shuffle") => @@byte_shuffle,
+    intrinsic_key("$", "zip_low") => @@byte_interleave,
+    intrinsic_key("$", "zip_high") => @@byte_interleave,
+    intrinsic_key("$", "unzip_even") => @@byte_interleave,
+    intrinsic_key("$", "unzip_odd") => @@byte_interleave,
     intrinsic_key("math", "abs") => @@abs_of,
     intrinsic_key("math", "sign") => @@sign_of,
     intrinsic_key("math", "min") => @@min_max,

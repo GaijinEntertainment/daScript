@@ -395,3 +395,435 @@ def test_math_powers(t : T?) {
     release(code)
 }
 
+[export, sideeffects, no_jit]
+def compares_32(f, g : float4; p, q : float3; i, j : int2; u, v : uint4) : uint64 {
+    var h = 14695981039346656037ul
+    h = fold(h, cmp_eq(f, g))
+    h = fold(h, cmp_ne(f, g))
+    h = fold(h, cmp_lt(f, g))
+    h = fold(h, cmp_le(f, g))
+    h = fold(h, cmp_gt(f, g))
+    h = fold(h, cmp_ge(f, g))
+    h = fold(h, cmp_eq(p, q))
+    h = fold(h, cmp_ne(p, q))
+    h = fold(h, cmp_lt(p, q))
+    h = fold(h, cmp_le(p, q))
+    h = fold(h, cmp_gt(p, q))
+    h = fold(h, cmp_ge(p, q))
+    h = fold(h, cmp_eq(i, j))
+    h = fold(h, cmp_ne(i, j))
+    h = fold(h, cmp_lt(i, j))
+    h = fold(h, cmp_le(i, j))
+    h = fold(h, cmp_gt(i, j))
+    h = fold(h, cmp_ge(i, j))
+    h = fold(h, cmp_eq(u, v))
+    h = fold(h, cmp_ne(u, v))
+    h = fold(h, cmp_lt(u, v))
+    h = fold(h, cmp_le(u, v))
+    h = fold(h, cmp_gt(u, v))
+    h = fold(h, cmp_ge(u, v))
+    h = fold(h, cmp_lt(u, uint4(0x80000000u, 1u, 0xffffffffu, 0u)))
+    h = fold(h, cmp_ge(f, float4(0.0, -0.0, 1.0, -1.0)))
+    h = fold(h, cmp_gt(int2(-1, 7), i))
+    return h
+}
+
+[export, sideeffects, no_jit]
+def compares_small(s, t : short8; w, x : ushort4; m, n : ushort2; b, c : byte2; d, e : byte3;
+                   k, l : ubyte16; o, r : ubyte8; y, z : short3) : uint64 {
+    var h = 14695981039346656037ul
+    h = fold(h, cmp_eq(s, t))
+    h = fold(h, cmp_ne(s, t))
+    h = fold(h, cmp_lt(s, t))
+    h = fold(h, cmp_le(s, t))
+    h = fold(h, cmp_gt(s, t))
+    h = fold(h, cmp_ge(s, t))
+    h = fold(h, cmp_eq(w, x))
+    h = fold(h, cmp_ne(w, x))
+    h = fold(h, cmp_lt(w, x))
+    h = fold(h, cmp_le(w, x))
+    h = fold(h, cmp_gt(w, x))
+    h = fold(h, cmp_ge(w, x))
+    h = fold(h, cmp_eq(m, n))
+    h = fold(h, cmp_ne(m, n))
+    h = fold(h, cmp_lt(m, n))
+    h = fold(h, cmp_le(m, n))
+    h = fold(h, cmp_gt(m, n))
+    h = fold(h, cmp_ge(m, n))
+    h = fold(h, cmp_eq(b, c))
+    h = fold(h, cmp_ne(b, c))
+    h = fold(h, cmp_lt(b, c))
+    h = fold(h, cmp_le(b, c))
+    h = fold(h, cmp_gt(b, c))
+    h = fold(h, cmp_ge(b, c))
+    h = fold(h, cmp_eq(d, e))
+    h = fold(h, cmp_ne(d, e))
+    h = fold(h, cmp_lt(d, e))
+    h = fold(h, cmp_le(d, e))
+    h = fold(h, cmp_gt(d, e))
+    h = fold(h, cmp_ge(d, e))
+    h = fold(h, cmp_eq(k, l))
+    h = fold(h, cmp_ne(k, l))
+    h = fold(h, cmp_lt(k, l))
+    h = fold(h, cmp_le(k, l))
+    h = fold(h, cmp_gt(k, l))
+    h = fold(h, cmp_ge(k, l))
+    h = fold(h, cmp_eq(o, r))
+    h = fold(h, cmp_ne(o, r))
+    h = fold(h, cmp_lt(o, r))
+    h = fold(h, cmp_le(o, r))
+    h = fold(h, cmp_gt(o, r))
+    h = fold(h, cmp_ge(o, r))
+    h = fold(h, cmp_eq(y, z))
+    h = fold(h, cmp_ne(y, z))
+    h = fold(h, cmp_lt(y, z))
+    h = fold(h, cmp_le(y, z))
+    h = fold(h, cmp_gt(y, z))
+    h = fold(h, cmp_ge(y, z))
+    h = fold(h, cmp_le(w, ushort4(32768, 32767, 0, 65535)))
+    h = fold(h, cmp_gt(k, ubyte16(128)))
+    return h
+}
+
+[export, sideeffects, no_jit]
+def compares_wide(f, g : vfloat8; i, j : vint16; u, v : vuint8) : uint64 {
+    var h = 14695981039346656037ul
+    h = fold(h, cmp_eq(f, g))
+    h = fold(h, cmp_ne(f, g))
+    h = fold(h, cmp_lt(f, g))
+    h = fold(h, cmp_le(f, g))
+    h = fold(h, cmp_gt(f, g))
+    h = fold(h, cmp_ge(f, g))
+    h = fold(h, cmp_eq(i, j))
+    h = fold(h, cmp_ne(i, j))
+    h = fold(h, cmp_lt(i, j))
+    h = fold(h, cmp_le(i, j))
+    h = fold(h, cmp_gt(i, j))
+    h = fold(h, cmp_ge(i, j))
+    h = fold(h, cmp_eq(u, v))
+    h = fold(h, cmp_ne(u, v))
+    h = fold(h, cmp_lt(u, v))
+    h = fold(h, cmp_le(u, v))
+    h = fold(h, cmp_gt(u, v))
+    h = fold(h, cmp_ge(u, v))
+    h = fold(h, cmp_lt(u, vuint8(0x80000000u)))
+    return h
+}
+
+[export, sideeffects, no_jit]
+def compares_wide_small(s, t : short16; w, x : ushort32; b, c : byte32; k, l : ubyte64) : uint64 {
+    var h = 14695981039346656037ul
+    h = fold(h, cmp_eq(s, t))
+    h = fold(h, cmp_ne(s, t))
+    h = fold(h, cmp_lt(s, t))
+    h = fold(h, cmp_le(s, t))
+    h = fold(h, cmp_gt(s, t))
+    h = fold(h, cmp_ge(s, t))
+    h = fold(h, cmp_eq(w, x))
+    h = fold(h, cmp_ne(w, x))
+    h = fold(h, cmp_lt(w, x))
+    h = fold(h, cmp_le(w, x))
+    h = fold(h, cmp_gt(w, x))
+    h = fold(h, cmp_ge(w, x))
+    h = fold(h, cmp_eq(b, c))
+    h = fold(h, cmp_ne(b, c))
+    h = fold(h, cmp_lt(b, c))
+    h = fold(h, cmp_le(b, c))
+    h = fold(h, cmp_gt(b, c))
+    h = fold(h, cmp_ge(b, c))
+    h = fold(h, cmp_eq(k, l))
+    h = fold(h, cmp_ne(k, l))
+    h = fold(h, cmp_lt(k, l))
+    h = fold(h, cmp_le(k, l))
+    h = fold(h, cmp_gt(k, l))
+    h = fold(h, cmp_ge(k, l))
+    return h
+}
+
+[test(description = "cmp_eq, cmp_ne, cmp_lt, cmp_le, cmp_gt and cmp_ge of float, int and uint lanes, of 16-bit and 8-bit lanes signed and unsigned, of three small lanes and of wide vectors compile in place: each lane is -1 where the comparison holds and 0 where not, a NaN lane unequal to everything, an unsigned lane ordered as unsigned; the answers are the interpreter's")]
+def test_lane_compares(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let nan = unsafe(reinterpret<float>(0x7fc00000))
+    let f = float4(nan, -0.0, 2.5, -7.0)
+    let g = float4(1.0, 0.0, 2.5, nan)
+    let fw = vfloat8(f, g)
+    let gw = vfloat8(g, float4(3.0, -0.0, nan, -7.0))
+    let want32 = compares_32(f, g, float3(nan, 1.0, -2.0), float3(nan, 1.0, 3.0),
+                             patterned(int2(), 2), patterned(int2(), 3), patterned(uint4(), 4),
+                             patterned(uint4(), 5))
+    let want_small = compares_small(patterned(short8(), 2), patterned(short8(), 3),
+                                    patterned(ushort4(), 4), patterned(ushort4(), 5),
+                                    patterned(ushort2(), 6), patterned(ushort2(), 7),
+                                    patterned(byte2(), 8), patterned(byte2(), 9),
+                                    patterned(byte3(), 10), patterned(byte3(), 11),
+                                    patterned(ubyte16(), 12), patterned(ubyte16(), 13),
+                                    patterned(ubyte8(), 14), patterned(ubyte8(), 15),
+                                    patterned(short3(), 16), patterned(short3(), 17))
+    let want_wide = compares_wide(fw, gw, patterned(vint16(), 2), patterned(vint16(), 3),
+                                  patterned(vuint8(), 4), patterned(vuint8(), 5))
+    let want_wide_small = compares_wide_small(patterned(short16(), 6), patterned(short16(), 7),
+                                              patterned(ushort32(), 8), patterned(ushort32(), 9),
+                                              patterned(byte32(), 10), patterned(byte32(), 11),
+                                              patterned(ubyte64(), 12), patterned(ubyte64(), 13))
+    var code = jit_in_place(t, ["compares_32", "compares_small", "compares_wide",
+                                "compares_wide_small"],
+                         ["cmp_eq", "cmp_ne", "cmp_lt", "cmp_le", "cmp_gt", "cmp_ge"])
+    t |> equal(compares_32(f, g, float3(nan, 1.0, -2.0), float3(nan, 1.0, 3.0),
+                           patterned(int2(), 2), patterned(int2(), 3), patterned(uint4(), 4),
+                           patterned(uint4(), 5)), want32)
+    t |> equal(compares_small(patterned(short8(), 2), patterned(short8(), 3),
+                              patterned(ushort4(), 4), patterned(ushort4(), 5),
+                              patterned(ushort2(), 6), patterned(ushort2(), 7),
+                              patterned(byte2(), 8), patterned(byte2(), 9),
+                              patterned(byte3(), 10), patterned(byte3(), 11),
+                              patterned(ubyte16(), 12), patterned(ubyte16(), 13),
+                              patterned(ubyte8(), 14), patterned(ubyte8(), 15),
+                              patterned(short3(), 16), patterned(short3(), 17)), want_small)
+    t |> equal(compares_wide(fw, gw, patterned(vint16(), 2), patterned(vint16(), 3),
+                             patterned(vuint8(), 4), patterned(vuint8(), 5)), want_wide)
+    t |> equal(compares_wide_small(patterned(short16(), 6), patterned(short16(), 7),
+                                   patterned(ushort32(), 8), patterned(ushort32(), 9),
+                                   patterned(byte32(), 10), patterned(byte32(), 11),
+                                   patterned(ubyte64(), 12), patterned(ubyte64(), 13)),
+               want_wide_small)
+    unsafe {
+        remove_jit(@@compares_32)
+        remove_jit(@@compares_small)
+        remove_jit(@@compares_wide)
+        remove_jit(@@compares_wide_small)
+    }
+    release(code)
+}
+
+[export, sideeffects, no_jit]
+def selects(m : int3; a, b : float3; n : short8; c, d : half8; o, e, g : byte4; q : short3;
+            i, j : half3; w : vint8; x, y : vfloat8; z : short32; k, l : half32) : uint64 {
+    var h = 14695981039346656037ul
+    h = fold(h, select(m, a, b))
+    h = fold(h, select(n, c, d))
+    h = fold(h, select(o, e, g))
+    h = fold(h, select(q, i, j))
+    h = fold(h, select(w, x, y))
+    h = fold(h, select(z, k, l))
+    h = fold(h, select(int3(-1, 0, 0x0ff00ff0), a, float3(1.0, 2.0, 3.0)))
+    h = fold(h, select(cmp_lt(x, y), x, y))
+    return h
+}
+
+[test(description = "select(mask, a, b) of 32-bit lanes, of small lanes in a register, of three small lanes and of wide vectors, half floats among them, compiles in place: each byte comes from a where the mask's byte is set and from b where it is clear; the answers are the interpreter's")]
+def test_lane_select(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = selects(patterned(int3(), 2), patterned(float3(), 3), patterned(float3(), 4),
+                   patterned(short8(), 5), patterned(half8(), 6), patterned(half8(), 7),
+                   patterned(byte4(), 8), patterned(byte4(), 9), patterned(byte4(), 10),
+                   patterned(short3(), 11), patterned(half3(), 12), patterned(half3(), 13),
+                   patterned(vint8(), 14), patterned(vfloat8(), 15), patterned(vfloat8(), 16),
+                   patterned(short32(), 17), patterned(half32(), 18), patterned(half32(), 19))
+    var code = jit_in_place(t, ["selects"], ["select"])
+    t |> equal(selects(patterned(int3(), 2), patterned(float3(), 3), patterned(float3(), 4),
+                       patterned(short8(), 5), patterned(half8(), 6), patterned(half8(), 7),
+                       patterned(byte4(), 8), patterned(byte4(), 9), patterned(byte4(), 10),
+                       patterned(short3(), 11), patterned(half3(), 12), patterned(half3(), 13),
+                       patterned(vint8(), 14), patterned(vfloat8(), 15), patterned(vfloat8(), 16),
+                       patterned(short32(), 17), patterned(half32(), 18), patterned(half32(), 19)),
+               want)
+    unsafe(remove_jit(@@selects))
+    release(code)
+}
+
+[export, sideeffects, no_jit]
+def averages(a, b : ubyte4; c, d : ushort8; e, f : ubyte3; g, i : ubyte64; j, k : ushort32;
+             l, m : ushort2) : uint64 {
+    var h = 14695981039346656037ul
+    h = fold(fold(h, avg(a, b)), sub_sat(a, b))
+    h = fold(fold(h, avg(c, d)), sub_sat(c, d))
+    h = fold(fold(h, avg(e, f)), sub_sat(e, f))
+    h = fold(fold(h, avg(g, i)), sub_sat(g, i))
+    h = fold(fold(h, avg(j, k)), sub_sat(j, k))
+    h = fold(fold(h, avg(l, m)), sub_sat(l, m))
+    h = fold(fold(h, avg(c, ushort8(65535))), sub_sat(ushort8(7), c))
+    return h
+}
+
+[test(description = "avg and sub_sat of unsigned 8-bit and 16-bit lanes, in a register, as three small lanes and wide, compile in place: the average rounds up, the difference is 0 where b is not below a; the answers are the interpreter's")]
+def test_unsigned_lanes(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = averages(patterned(ubyte4(), 2), patterned(ubyte4(), 3), patterned(ushort8(), 4),
+                        patterned(ushort8(), 5), patterned(ubyte3(), 6), patterned(ubyte3(), 7),
+                        patterned(ubyte64(), 8), patterned(ubyte64(), 9),
+                        patterned(ushort32(), 10), patterned(ushort32(), 11),
+                        patterned(ushort2(), 12), patterned(ushort2(), 13))
+    var code = jit_in_place(t, ["averages"], ["avg", "sub_sat"])
+    t |> equal(averages(patterned(ubyte4(), 2), patterned(ubyte4(), 3), patterned(ushort8(), 4),
+                        patterned(ushort8(), 5), patterned(ubyte3(), 6), patterned(ubyte3(), 7),
+                        patterned(ubyte64(), 8), patterned(ubyte64(), 9),
+                        patterned(ushort32(), 10), patterned(ushort32(), 11),
+                        patterned(ushort2(), 12), patterned(ushort2(), 13)), want)
+    unsafe(remove_jit(@@averages))
+    release(code)
+}
+
+[export, sideeffects, no_jit]
+def lattice_dots(acc : int4; a, b : byte16; u : ubyte16; s, r : short8; wacc : vint8;
+                 wa, wb : byte32;
+                 wu : ubyte64; wb64 : byte64; ws, wr : short32) : uint64 {
+    var h = 14695981039346656037ul
+    h = fold(h, idot4(acc, a, b))
+    h = fold(h, idot4(acc, u, b))
+    h = fold(h, idot4(a, b))
+    h = fold(h, idot4(u, b))
+    h = fold(h, idot(a, b))
+    h = fold(h, idot(u, b))
+    h = fold(h, idot2(acc, s, r))
+    h = fold(h, idot2(s, r))
+    h = fold(h, idot2(s, short8(-32768)))
+    h = fold(h, idot4(wacc, wa, wb))
+    h = fold(h, idot4(wa, wb))
+    h = fold(h, idot4(wu, wb64))
+    h = fold(h, idot2(ws, wr))
+    h = fold(h, idot4(int4(1, -2, 0x7fffffff, 4), u, byte16(-128)))
+    return h
+}
+
+[test(description = "idot4, idot and idot2 compile in place: four products of 8-bit lanes, signed or with the first unsigned, summed into each 32-bit lane, all sixteen into one number, two products of 16-bit lanes into each lane, with an accumulator added and wide forms 16 bytes at a time; the answers are the interpreter's")]
+def test_integer_dots(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = lattice_dots(patterned(int4(), 2), patterned(byte16(), 3), patterned(byte16(), 4),
+                    patterned(ubyte16(), 5), patterned(short8(), 6), patterned(short8(), 7),
+                    patterned(vint8(), 8), patterned(byte32(), 9), patterned(byte32(), 10),
+                    patterned(ubyte64(), 11), patterned(byte64(), 12), patterned(short32(), 13),
+                    patterned(short32(), 14))
+    var code = jit_in_place(t, ["lattice_dots"], ["idot4", "idot", "idot2"])
+    t |> equal(lattice_dots(patterned(int4(), 2), patterned(byte16(), 3), patterned(byte16(), 4),
+                    patterned(ubyte16(), 5), patterned(short8(), 6), patterned(short8(), 7),
+                    patterned(vint8(), 8), patterned(byte32(), 9), patterned(byte32(), 10),
+                    patterned(ubyte64(), 11), patterned(byte64(), 12), patterned(short32(), 13),
+                    patterned(short32(), 14)), want)
+    unsafe(remove_jit(@@lattice_dots))
+    release(code)
+}
+
+[export, sideeffects, no_jit]
+def shuffles(lut : byte16; idx : ubyte16; wl : byte32; wi : ubyte32; ll : byte64;
+             li : ubyte64) : uint64 {
+    var h = 14695981039346656037ul
+    h = fold(h, shuffle(lut, idx))
+    h = fold(h, shuffle(wl, wi))
+    h = fold(h, shuffle(ll, li))
+    h = fold(h, shuffle(lut, ubyte16(243)))
+    return h
+}
+
+[test(description = "shuffle(lut, idx) of 16, 32 and 64 bytes compiles in place: byte i is the byte of its 16 of lut that the low four bits of idx's byte i pick, whatever the high bits; the answers are the interpreter's")]
+def test_byte_shuffle(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = shuffles(patterned(byte16(), 2), patterned(ubyte16(), 3), patterned(byte32(), 4),
+                        patterned(ubyte32(), 5), patterned(byte64(), 6), patterned(ubyte64(), 7))
+    var code = jit_in_place(t, ["shuffles"], ["shuffle"])
+    t |> equal(shuffles(patterned(byte16(), 2), patterned(ubyte16(), 3), patterned(byte32(), 4),
+                        patterned(ubyte32(), 5), patterned(byte64(), 6), patterned(ubyte64(), 7)),
+               want)
+    unsafe(remove_jit(@@shuffles))
+    release(code)
+}
+
+[export, sideeffects, no_jit]
+def interleaves(a, b : byte16; c, d : ubyte16) : uint64 {
+    var h = 14695981039346656037ul
+    h = fold(fold(h, zip_low(a, b)), zip_high(a, b))
+    h = fold(fold(h, unzip_even(a, b)), unzip_odd(a, b))
+    h = fold(fold(h, zip_low(c, d)), zip_high(c, d))
+    h = fold(fold(h, unzip_even(c, d)), unzip_odd(c, d))
+    h = fold(h, unzip_odd(c, ubyte16(165)))
+    return h
+}
+
+[test(description = "zip_low, zip_high, unzip_even and unzip_odd of 16 bytes compile in place: the zips interleave a half of a with the same half of b, the unzips put the even or the odd bytes of a before those of b; the answers are the interpreter's")]
+def test_byte_interleaves(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = interleaves(patterned(byte16(), 2), patterned(byte16(), 3), patterned(ubyte16(), 4),
+                           patterned(ubyte16(), 5))
+    var code = jit_in_place(t, ["interleaves"], ["zip_low", "zip_high", "unzip_even", "unzip_odd"])
+    t |> equal(interleaves(patterned(byte16(), 2), patterned(byte16(), 3), patterned(ubyte16(), 4),
+                           patterned(ubyte16(), 5)), want)
+    unsafe(remove_jit(@@interleaves))
+    release(code)
+}
+
+struct WidePair {
+    a : vfloat8
+    b : vfloat8
+}
+
+[export, sideeffects, no_jit]
+def compares_behind_pointers(p : WidePair; arr : array<vfloat8>) : uint64 {
+    var h = 14695981039346656037ul
+    h = fold(h, cmp_lt(p.a, p.b))
+    h = fold(h, cmp_gt(arr[1], arr[0]))
+    h = fold(h, select(cmp_le(arr[0], p.b), p.a, arr[1]))
+    return h
+}
+
+[test(description = "a lane compare or select whose wide operands are fields of a struct behind a pointer or elements of an array compiles in place and reads each operand where it lies; the answers are the interpreter's")]
+def test_lane_operands_behind_pointers(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let p = WidePair(a = patterned(vfloat8(), 2), b = patterned(vfloat8(), 3))
+    let arr <- [patterned(vfloat8(), 4), patterned(vfloat8(), 5)]
+    let want = compares_behind_pointers(p, arr)
+    var code = jit_in_place(t, ["compares_behind_pointers"],
+                            ["cmp_lt", "cmp_gt", "cmp_le", "select"])
+    t |> equal(compares_behind_pointers(p, arr), want)
+    unsafe(remove_jit(@@compares_behind_pointers))
+    release(code)
+}
+
+struct WideMask {
+    m : vint8
+}
+
+[export, sideeffects, no_jit]
+def masks_behind_pointers(var h : WideMask; a, b : vint8) : vint8 {
+    h.m = cmp_ge(a, b)
+    return cmp_lt(a, b)
+}
+
+[test(description = "a wide lane compare stored into a field of a struct behind a pointer, or returned through the result the caller passes, compiles in place and writes every lane where its consumer reads it; the answers are the interpreter's")]
+def test_lane_results_behind_pointers(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let a = patterned(vint8(), 7)
+    let b = patterned(vint8(), 8)
+    var want_h : WideMask
+    let want = masks_behind_pointers(want_h, a, b)
+    var code = jit_in_place(t, ["masks_behind_pointers"], ["cmp_ge", "cmp_lt"])
+    var got_h : WideMask
+    let got = masks_behind_pointers(got_h, a, b)
+    t |> equal(got, want)
+    t |> equal(got_h.m, want_h.m)
+    unsafe(remove_jit(@@masks_behind_pointers))
+    release(code)
+}
+
