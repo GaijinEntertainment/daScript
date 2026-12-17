@@ -3208,6 +3208,10 @@ provides any macro or an ``[init]``, when a lifecycle hook is reachable only
 through ``X`` (as for STYLE029), or when ``X`` only re-exports builtins used
 through it. A ``require [group]`` is one unit: it is reported only when no
 member is used, and a member used through its re-export never draws STYLE029.
+The body of a generic nothing instantiates, and of a ``def template`` no
+``[tune]`` row stamps on this machine, is never inferred, so its names stay
+unresolved: ``X`` is kept when it exports a function, generic, global,
+enumeration, bitfield or ``typedef`` such a body names.
 Suppress a deliberate keep with ``// nolint:STYLE030``.
 
 .. das-doc: alt

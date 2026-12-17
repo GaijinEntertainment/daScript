@@ -10,9 +10,8 @@ require dasllama/dasllama_gemm_rows_sb
 require dasllama/dasllama_gemm_tile_sb
 require dasllama/dasllama_gemm_tile_grp
 require dasllama/dasllama_kqformat
-require daslib/f16_cvt  // nolint:STYLE030,LINT019 — used by a template body, which compiles only where a perm stamps it
 require daslib/x64_avx
-require math  // nolint:STYLE030,LINT019 — used by a template body, which compiles only where a perm stamps it
+require math
 
 //! what each of a group's sixteen rows scales a sixteen of block `blk` by, as a float - or, where `minimum`, what
 //! the row takes off every weight of that sixteen. `sb` is a superblock's scale rows.

@@ -23,8 +23,9 @@ Companion to `ARCHITECTURE.md` in this folder. The rest of the lint family - per
   either (the frame's let-ref mark holds STYLE024 off). STYLE025 narrows only when the
   single statement has an expression form.
 - **A require counts as used when its symbols cannot be traced, not only when seen.**
-  Generic instances attribute to `fromGeneric._module`; bare names in never-instantiated
-  generic bodies keep their providers alive; re-export chains are followed; a module
+  Generic instances attribute to `fromGeneric._module`; names left unresolved in a body
+  nothing infers - a generic nothing instantiates, a `def template` no `[tune]` row stamps -
+  keep their providers alive; re-export chains are followed; a module
   providing any compile-time macro or lifecycle hook is used - it leaves no AST reference.
   STYLE029 fires only when exactly one re-exported module is used: two or more is an
   aggregation facade.

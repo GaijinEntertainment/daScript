@@ -5,6 +5,7 @@ options _ascii_strings = true
 
 require _fixture_lint_fix_leaf
 require daslib/rtti  // a comment keeps the line
+require math
 
 class Ticker {
     def abstract tick() : int
@@ -40,3 +41,7 @@ def leaf() : int => lint_fix_leaf_value()
 def dash() : string => "a\xE2\x80\x94b"
 
 def dash_in_builder(n : int) : string => "{n}\xE2\x80\x94{n}"
+
+def template misc_pi_template(x : float) : float {
+    return x * PI
+}

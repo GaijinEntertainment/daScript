@@ -73,12 +73,7 @@ def private repair_kind(want : string; at : LineInfo) : ExpressionPtr {
 }
 
 
-def private unqualified(nm : string) : string {
-    let c = rfind(nm, "::")
-    return c >= 0 ? slice(nm, c + 2) : nm
-}
-
-def private same_var_name(a, b : string) : bool => unqualified(a) == unqualified(b)
+def private same_var_name(a, b : string) : bool => unqualified_name(a) == unqualified_name(b)
 
 def private compact_nulls(var list : auto(LT)) : int {
     var removed = 0

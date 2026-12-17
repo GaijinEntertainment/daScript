@@ -1,7 +1,9 @@
 //! STYLE030 is reported for: non-public 'require X' that is entirely
 //! unused - no symbol from X (or anything it re-exports) is
 //! referenced - and stays silent on a module whose typedef is the
-//! only thing the file names from it.
+//! only thing the file names from it, and on a module whose function,
+//! generic, global, enumeration, bitfield or typedef is named only in
+//! a generic body nothing instantiates.
 options gen2
 options auto_inline_functions = false   // lint fixtures assert SOURCE shapes; splices rewrite them
 options _nolint = "STYLE042"
@@ -33,6 +35,12 @@ require _style030_hook_umbrella // nothing referenced, but its [init] dependency
 require _style030_alias_target  // the struct both facades alias, used by type — must NOT fire
 require _style030_alias_facade  // only its typedef is named, as a declared type — must NOT fire
 require _style030_alias_ctor_facade // only its typedef is named, as a constructor — must NOT fire
+require _style030_body_function // named only in an uninstanced generic body — must NOT fire
+require _style030_body_generic  // named only in an uninstanced generic body — must NOT fire
+require _style030_body_global   // named only in an uninstanced generic body — must NOT fire
+require _style030_body_enum     // named only in an uninstanced generic body — must NOT fire
+require _style030_body_bitfield // named only in an uninstanced generic body — must NOT fire
+require _style030_body_tuple    // named only in an uninstanced generic body — must NOT fire
 
 [export]
 def use_them() : int {
@@ -40,4 +48,11 @@ def use_them() : int {
     declared.x = style029_direct_value()
     let made = Style030CtorAlias()
     return declared.x + made.x
+}
+
+def body_names(x) {
+    let t = Style030BodyTuple(x, 1.0)
+    let b = Style030BodyBits.a
+    return (style030_body_function_value(x) + style030_body_generic_value(x)
+        + STYLE030_BODY_GLOBAL + int(Style030BodyEnum.one) + t._0 + (b.a ? 1 : 0))
 }
