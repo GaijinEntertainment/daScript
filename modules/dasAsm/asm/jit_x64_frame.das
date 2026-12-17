@@ -521,9 +521,10 @@ def is_range(t : TypeDeclPtr) : bool {
     return b == Type.tRange || b == Type.tURange || b == Type.tRange64 || b == Type.tURange64
 }
 
-//! true for a whole number of 32 or 64 bits
+//! true for a whole number of 32 or 64 bits, under any name a value
+//! of one has in a register
 def is_whole(t : TypeDeclPtr) : bool {
-    let b = t.baseType
+    let b = value_base(t)
     return b == Type.tInt || b == Type.tUInt || b == Type.tInt64 || b == Type.tUInt64
 }
 
@@ -1939,6 +1940,19 @@ class JitFrame : AstConstVisitor {
         prog.a |> sse(Sse.pxor, x, ones)
     }
 
+    //! the operand `arg`, ready to read: a vector of three small lanes is
+    //! copied into the 16 bytes of a slot, the rest of them zero
+    def lane_operand(arg : Expression const?) : Lanes {
+        let t = arg._type
+        if (isWideValue(t)) {
+            return Lanes(l = take_ref(arg), placed = true)
+        } elif (is_small3(t)) {
+            let l = small3_vector(take_ref(arg), t.sizeOf)
+            return Lanes(l = l, at = l.mem, placed = true)
+        }
+        return Lanes(l = take(arg))
+    }
+
     //! the memory of the wide value `l`: where it is, or behind its
     //! pointer, loaded into `r`. Answers whether `r` was taken
     def wide_at(var at : Mem&; l : Loc; r : Reg; site : LineInfo) : bool {
@@ -2047,6 +2061,23 @@ class JitFrame : AstConstVisitor {
         } else {
             lanes_out(expr, x)
         }
+    }
+
+    //! lowers the call `expr` 16 bytes at a time over its arguments, as
+    //! `lanes_over` does. With `temp`, `t` is a register of the pool, and
+    //! the call stays the runtime's when the pool has none to give;
+    //! without, `t` is xmm1, which the body leaves alone when it holds
+    //! `splat`
+    def lanewise(expr : ExprCall const?; temp : bool; splat : uint;
+                 body : block<(ops : array<Lanes>; k : int; t : Reg) : Reg>) : bool {
+        let t = temp ? pool_reg(128, true) : Reg.xmm1
+        return false if (t == Reg.none)
+        var ops <- [for (arg in expr.arguments); lane_operand(arg)]
+        lanes_over(expr, ops, t, splat, body)
+        if (temp) {
+            release_reg(t)
+        }
+        return true
     }
 
     //! an end of a range in a slot of its own, where it stays while the
