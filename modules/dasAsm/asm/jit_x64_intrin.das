@@ -66,13 +66,6 @@ def private lane(var f : JitFrame; arg : Expression const?; ints : bool) : Reg {
     return d
 }
 
-//! every lane of `d` holds the float whose bits are `bits`, left in
-//! xmm1
-def private splat_float(var f : JitFrame; bits : int64) {
-    f->load(Reg.xmm1, Loc(kind = LocKind.imm, imm = bits, bits = 32, fp = true))
-    f.prog.a |> shufps(Reg.xmm1, Reg.xmm1, 0)
-}
-
 //! floats to unsigned lanes, read from the 16 bytes at `at` into
 //! xmm0. The processor converts to signed lanes only and answers
 //! 0x80000000 for a lane out of range, so a lane of 2^31 and up is
@@ -80,7 +73,7 @@ def private splat_float(var f : JitFrame; bits : int64) {
 //! Only the two scratch registers are used: the first answer waits in
 //! the memory the floats came from
 def private floats_to_unsigned(var f : JitFrame; at : Mem) {
-    splat_float(f, int64(float_bits_to_int(2147483648.0)))
+    f->spread(Reg.xmm1, f->every(uint(float_bits_to_int(2147483648.0))))
     f.prog.a |> sse(Sse.movups, Reg.xmm0, at)
     f.prog.a |> sse(Sse.subps, Reg.xmm0, Reg.xmm1)
     f.prog.a |> sse(Sse.cvttps2dq, Reg.xmm0, Reg.xmm0)
@@ -100,7 +93,7 @@ def private unsigned_to_floats(var f : JitFrame; at : Mem) {
     f.prog.a |> sse(Sse.movups, Reg.xmm0, at)
     f.prog.a |> pshift(Sse.psrld, Reg.xmm0, 16)
     f.prog.a |> sse(Sse.cvtdq2ps, Reg.xmm0, Reg.xmm0)
-    splat_float(f, int64(float_bits_to_int(65536.0)))
+    f->spread(Reg.xmm1, f->every(uint(float_bits_to_int(65536.0))))
     f.prog.a |> sse(Sse.mulps, Reg.xmm0, Reg.xmm1)
     f.prog.a |> sse(Sse.movups, Reg.xmm1, at)
     f.prog.a |> pshift(Sse.pslld, Reg.xmm1, 16)
@@ -163,7 +156,7 @@ def private make_vector(var f : JitFrame; expr : ExprCall const?) : bool {
         f.prog.a |> sse(Sse.unpcklps, d, regs[count == 4 ? 2 : 1])
     }
     for (i in range(count - 1)) {
-        f->release(Loc(kind = LocKind.reg, reg = regs[i], bits = 32, fp = true))
+        f->release_reg(regs[i])
     }
     f->finish(expr, d, scalar_bits(expr._type), lanes)
     return true
@@ -705,12 +698,7 @@ def private make_wide(var f : JitFrame; expr : ExprCall const?) : bool {
         f->zero_bytes(home, t.sizeOf)
     } elif (count == 1) {
         let l = f->take(expr.arguments[0])
-        if (floats) {
-            f->load(Reg.xmm0, l)
-            f.prog.a |> pshufd(Reg.xmm0, Reg.xmm0, 0)
-        } else {
-            f->broadcast(Reg.xmm0, l)
-        }
+        f->spread(Reg.xmm0, l)
         f->release(l)
         f->address(Reg.rax, home)
         for (k in range(lanes / 4)) {

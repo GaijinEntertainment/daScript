@@ -803,6 +803,11 @@ def lane_kind(t : TypeDeclPtr) : LaneKind {
 //! size, of any other 4
 def lane_bytes(t : TypeDeclPtr) : int => is_small(t) || wide_small_lanes(t) ? lane_kind(t).bytes : 4
 
+//! how many half floats a type holds: 1 for the scalar, the lane
+//! count for a vector of them the JIT has a register form for, 0 for
+//! any other type
+def half_lanes(t : TypeDeclPtr) : int => lane_kind(t).half && is_small(t) ? t.sizeOf / 2 : 0
+
 //! true for a vector whose lanes are signed integers
 def signed_lanes(t : TypeDeclPtr) : bool {
     let b = value_base(t)
@@ -1024,6 +1029,15 @@ def text_of(var prog : JitProgram; text : string) : Label => late_of(prog, prog.
 
 //! one function being compiled: where its values live, which
 //! registers and slots are taken, its labels
+//! an operand of a lane operation: a wide vector or a vector of three
+//! small lanes is read from memory, `at`, 16 bytes at a time; any
+//! other value is read whole into an xmm register
+struct Lanes {
+    l : Loc = Loc()
+    at : Mem = Mem()
+    placed : bool
+}
+
 class JitFrame : AstConstVisitor {
     @do_not_delete prog : JitProgram?
     failed : string
@@ -1318,16 +1332,43 @@ class JitFrame : AstConstVisitor {
                    lanes = m.lanes)
     }
 
+    //! `l` as a place in memory: a value in a register or a constant
+    //! moves to a slot
+    def in_memory(l : Loc) : Loc {
+        return l if (is_place(l))
+        return parked(l) if (l.kind == LocKind.reg)
+        let r = l.fp ? Reg.xmm0 : gp(wide(l.bits), 0)
+        load(r, l)
+        return into_slot(r, l.bits, l.lanes)
+    }
+
+    //! an argument of a C call that sits in a pool register moves to a
+    //! slot: loading the argument registers overwrites the pool
+    def parked(l : Loc) : Loc {
+        return l if (l.kind != LocKind.reg || l.reg == CTX)
+        let s = alloc_slot()
+        put(slot_mem(s), l.reg, wide(l.bits))
+        release(l)
+        return Loc(kind = LocKind.mem, mem = slot_mem(s), bits = l.bits, fp = l.fp, lanes = l.lanes,
+                   slot = s)
+    }
+
     //! the bytes of a vector of three small lanes at `from`, as the 16
     //! bytes of a slot with the rest zero
     def small3_vector(from : Loc; size : int) : Loc {
-        let s = alloc_slot()
-        prog.a |> sse(Sse.xorps, Reg.xmm0, Reg.xmm0)
-        prog.a |> sse_store(Sse.movups, slot_mem(s), Reg.xmm0)
+        let s = zeroed_slot()
         copy_bytes(Loc(kind = LocKind.mem, mem = slot_mem(s)), from, size)
         release(from)
         return Loc(kind = LocKind.mem, mem = slot_mem(s), bits = 128, fp = true, lanes = 4,
                    slot = s)
+    }
+
+    //! a fresh slot, its 16 bytes zero
+    def zeroed_slot() : int {
+        let s = alloc_slot()
+        prog.a |> sse(Sse.xorps, Reg.xmm0, Reg.xmm0)
+        prog.a |> sse_store(Sse.movups, slot_mem(s), Reg.xmm0)
+        return s
     }
 
     //! the vector of three small lanes that came back in xmm0 becomes the
@@ -1456,6 +1497,11 @@ class JitFrame : AstConstVisitor {
         }
     }
 
+    //! the register `r` the code being emitted held goes back to the pool
+    def release_reg(r : Reg) {
+        release(Loc(kind = LocKind.reg, reg = r))
+    }
+
     def done(e : Expression const?) {
         handled = key(e)
     }
@@ -1491,18 +1537,23 @@ class JitFrame : AstConstVisitor {
         return Reg.none
     }
 
-    //! a free register of the class. When the pool is empty the values
+    //! a free register of the pool. When the pool is empty the values
     //! waiting in it move to slots and the pool is asked again - Windows
-    //! leaves a float only four registers; the class's first scratch
-    //! register is the answer only when the code being emitted holds the
-    //! whole pool itself
-    def alloc(bits : int; fp : bool) : Reg {
-        var r = fp ? alloc_xmm() : alloc_gp(bits)
+    //! leaves a float only four registers. None when the code being
+    //! emitted holds the whole pool itself: a handler that has emitted
+    //! nothing yet declines its call to the runtime then
+    def pool_reg(bits : int; fp : bool) : Reg {
+        let r = fp ? alloc_xmm() : alloc_gp(bits)
         return r if (r != Reg.none)
         spill_pool()
-        r = fp ? alloc_xmm() : alloc_gp(bits)
-        return r if (r != Reg.none)
-        return scratch(bits, fp, 0)
+        return fp ? alloc_xmm() : alloc_gp(bits)
+    }
+
+    //! a free register of the class: of the pool, or the class's first
+    //! scratch register when the code being emitted holds the whole pool
+    def alloc(bits : int; fp : bool) : Reg {
+        let r = pool_reg(bits, fp)
+        return r != Reg.none ? r : scratch(bits, fp, 0)
     }
 
     def scratch(bits : int; fp : bool; index : int) : Reg => fp ? xmm(index) : gp(wide(bits), index)
@@ -1717,15 +1768,6 @@ class JitFrame : AstConstVisitor {
         }
     }
 
-    //! a free pool register for an address: when the pool is full the
-    //! values waiting in it move to slots first. None when the code being
-    //! emitted holds the whole pool itself
-    def alloc_address() : Reg {
-        let p = alloc_gp(64)
-        return p if (p != Reg.none)
-        spill_pool()
-        return alloc_gp(64)
-    }
 
     //! how many pool registers are free: general ones, or xmm ones
     def spare(fp : bool) : int {
@@ -1765,7 +1807,7 @@ class JitFrame : AstConstVisitor {
     //! a free pool register for an address; none with the function failed
     //! with `why` when the pool is empty
     def gp_or_fail(why : string; at : LineInfo) : Reg {
-        let p = alloc_address()
+        let p = pool_reg(64, false)
         if (p == Reg.none) {
             fail(why, at)
         }
@@ -1836,14 +1878,14 @@ class JitFrame : AstConstVisitor {
         release(l)
     }
 
-    //! the bits of `l` at the bottom of xmm0: a `whole` vector or float
-    //! as it is, anything else by way of eax or rax
-    def in_xmm0(l : Loc; whole : bool) {
+    //! the bits of `l` at the bottom of the xmm register `x`: a `whole`
+    //! vector or float as it is, anything else by way of eax or rax
+    def in_xmm(x : Reg; l : Loc; whole : bool) {
         if (whole) {
-            load(Reg.xmm0, l)
+            load(x, l)
         } else {
             load_integer(l, false)
-            prog.a |> movd(Reg.xmm0, l.bits == 64 ? Reg.rax : Reg.eax)
+            prog.a |> movd(x, l.bits == 64 ? Reg.rax : Reg.eax)
         }
     }
 
@@ -1859,11 +1901,152 @@ class JitFrame : AstConstVisitor {
         prog.a |> jcc(Cond.e, check("dereferencing null pointer", at))
     }
 
-    //! the integer `l` in every lane of `x`, by way of eax
-    def broadcast(x : Reg; l : Loc) {
-        load_integer(l, false)
-        prog.a |> movd(x, Reg.eax)
-        prog.a |> pshufd(x, x, 0)
+    //! the 32-bit value `l` in every lane of `x`: a constant of the blob
+    //! as it is, a float spread from lane 0, an integer by way of eax
+    def spread(x : Reg; l : Loc) {
+        if (l.kind == LocKind.place) {
+            load(x, l)
+        } elif (l.fp) {
+            load(x, l)
+            prog.a |> shufps(x, x, 0)
+        } else {
+            load_integer(l, false)
+            prog.a |> movd(x, Reg.eax)
+            prog.a |> pshufd(x, x, 0)
+        }
+    }
+
+    //! 16 bytes kept in the blob, the 32-bit lanes `x`, `y`, `z` and `w`:
+    //! a constant of `lanes` lanes. The blob does not align them, so they
+    //! are read with movups only
+    def blob(x, y, z, w : uint; lanes : int) : Loc {
+        let target = late_label(*prog)
+        var c = WideConst(target = target)
+        c.lanes[0] = x
+        c.lanes[1] = y
+        c.lanes[2] = z
+        c.lanes[3] = w
+        prog.wide |> push(c)
+        return Loc(kind = LocKind.place, bits = 128, fp = true, lanes = lanes, then_id = target.id)
+    }
+
+    //! the constant of the blob with `bits` in every 32-bit lane
+    def every(bits : uint) : Loc => blob(bits, bits, bits, bits, 4)
+
+    //! every lane of `x` inverted, with `ones` made all ones
+    def invert(x, ones : Reg) {
+        prog.a |> sse(Sse.pcmpeqd, ones, ones)
+        prog.a |> sse(Sse.pxor, x, ones)
+    }
+
+    //! the memory of the wide value `l`: where it is, or behind its
+    //! pointer, loaded into `r`. Answers whether `r` was taken
+    def wide_at(var at : Mem&; l : Loc; r : Reg; site : LineInfo) : bool {
+        if (l.kind == LocKind.mem) {
+            at = l.mem
+            return false
+        }
+        if (l.kind != LocKind.ind) {
+            fail("a wide vector with no place in memory", site)
+        }
+        address(r, l)
+        at = mem(r)
+        return true
+    }
+
+    //! 16 bytes of the operand `o`, the `k`th of a wide one, into the xmm
+    //! register `x`
+    def read_lanes(o : Lanes; k : int; x : Reg) {
+        if (o.placed) {
+            prog.a |> sse(Sse.movups, x, shifted(o.at, 16 * k))
+        } else {
+            in_xmm(x, o.l, o.l.fp)
+        }
+    }
+
+    //! the result of a lane operation in the xmm register `x` becomes the
+    //! value of `expr`: a vector of three small lanes in bytes of the
+    //! frame, a vector of 32-bit lanes or of 16 bytes in a register, and
+    //! a narrower vector or a whole number in a general register, a
+    //! 16-bit one with its upper half clear
+    def lanes_out(expr : Expression const?; x : Reg) {
+        let t = expr._type
+        if (is_small3(t)) {
+            if (x != Reg.xmm0) {
+                prog.a |> sse(Sse.movaps, Reg.xmm0, x)
+            }
+            small3_place(expr)
+        } elif (is_fp(t)) {
+            result(expr, x, scalar_bits(t), lanes_of(t))
+        } else {
+            let bits = scalar_bits(t)
+            let r = gp(wide(bits), 0)
+            prog.a |> movd(r, x)
+            if (bits == 16) {
+                prog.a |> movzx(Reg.eax, gp(16, 0))
+            }
+            result(expr, r, bits)
+        }
+    }
+
+    //! `body` once for each of `chunks` 16 bytes of the operands, which
+    //! it reads itself; with a `home`, the register it answers is written
+    //! to the same 16 bytes there. A wide value behind a pointer is read
+    //! through a scratch register of its own, rax, rcx, rdx and ADDR in
+    //! turn: at most three operands and the home. The answer is the
+    //! register of the last chunk
+    def lane_chunks(var ops : array<Lanes>; home : Loc; chunks : int; site : LineInfo;
+                    body : block<(ops : array<Lanes>; k : int) : Reg>) : Reg {
+        let through = fixed_array(Reg.rax, Reg.rcx, Reg.rdx, ADDR)
+        var next = 0
+        for (o in ops) {
+            if (o.placed && wide_at(o.at, o.l, through[next], site)) {
+                next ++
+            }
+        }
+        var home_at = Mem()
+        let homed = home.kind != LocKind.none
+        if (homed) {
+            wide_at(home_at, home, through[next], site)
+        }
+        var x = Reg.none
+        for (k in range(chunks)) {
+            x = invoke(body, ops, k)
+            if (homed) {
+                prog.a |> sse_store(Sse.movups, shifted(home_at, 16 * k), x)
+            }
+        }
+        return x
+    }
+
+    //! lowers `expr` over the operands `ops` 16 bytes at a time: `body`
+    //! reads their `k`th 16 bytes and answers the xmm register that holds
+    //! those of the result. `t` is the body's too: it holds `splat` in
+    //! every 32-bit lane when that is not 0, and the scalar operand of a
+    //! wide result in every lane
+    def lanes_over(expr : Expression const?; var ops : array<Lanes>; t : Reg; splat : uint;
+                   body : block<(ops : array<Lanes>; k : int; t : Reg) : Reg>) {
+        let wide = isWideValue(expr._type)
+        for (o in ops) {
+            if (wide && !o.placed) {
+                spread(t, o.l)
+            }
+        }
+        if (splat != 0u) {
+            spread(t, every(splat))
+        }
+        let home = wide ? wide_home(expr) : Loc()
+        let x = lane_chunks(ops, home, wide ? expr._type.sizeOf / 16 : 1, expr.at) $(o, k) {
+            return invoke(body, o, k, t)
+        }
+        for (o in ops) {
+            release(o.l)
+        }
+        if (wide) {
+            set_loc(expr, home)
+        } else {
+            lanes_out(expr, x)
+        }
     }
 
     //! an end of a range in a slot of its own, where it stays while the
@@ -1936,6 +2119,10 @@ class JitFrame : AstConstVisitor {
         return Loc(kind = LocKind.ind, mem = p.mem, slot = p.slot) if (p.kind == LocKind.mem)
         return Loc()
     }
+
+    //! where `e` is, left where it was recorded; none before it has a
+    //! value
+    def peek(e : Expression const?) : Loc => locs?[key(e)] ?? Loc()
 
     //! the memory the consumer of `expr` named for it to be built in;
     //! none when it named none
@@ -2013,12 +2200,27 @@ class JitFrame : AstConstVisitor {
         }
     }
 
-    def own_reg(l : Loc) : Reg {
+    //! a register of the pool the caller may write, holding `l`: its own
+    //! when it has one, else a fresh one `l` is loaded into. None, with
+    //! `l` as it was, when the pool is empty
+    def pool_own(l : Loc) : Reg {
         return l.reg if (l.kind == LocKind.reg && !l.homed)
-        let r = alloc(l.bits, l.fp)
-        load(r, l)
-        release(l)
+        let r = pool_reg(l.bits, l.fp)
+        if (r != Reg.none) {
+            load(r, l)
+            release(l)
+        }
         return r
+    }
+
+    //! `pool_own`, or with the pool empty the first scratch register
+    def own_reg(l : Loc) : Reg {
+        let r = pool_own(l)
+        return r if (r != Reg.none)
+        let s = scratch(l.bits, l.fp, 0)
+        load(s, l)
+        release(l)
+        return s
     }
 
     //! a register to read `l` from, loaded into the scratch register
