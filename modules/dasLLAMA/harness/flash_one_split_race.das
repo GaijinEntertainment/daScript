@@ -22,7 +22,7 @@ let REPS = 3
 let BAR = 2.0e-2
 
 [export]
-def main {   // nolint:STYLE038 — one-shot race harness
+def main {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         var dev = metal_create_system_default_device()
         var queue = metal_new_command_queue(dev)
@@ -50,15 +50,15 @@ def main {   // nolint:STYLE038 — one-shot race harness
                 var bout = metal_buffer_from(dev, uint64(mp * qd * 4), null)
                 let ka = AttnArgs(qd = uint(qd), kv_dim = uint(kvd), head_size = uint(hs), kv_mul = uint(kvmul), npos = uint(nk), np32 = uint(nk),
                     scale = 1.0, qoff = uint(qoff), qrows = uint(mp))
-                let sp = attn_flash_split_plan(int64(hs), int64(heads), int64(mp), int64(nk), 0l)
-                let lay = attn_flash_split_layout(int64(hs))
+                let sp = attn_flash_split_plan(AttnSplitBackEnd.matrix_unit, int64(hs), int64(heads), int64(mp), int64(nk), 0l)
+                let lay = attn_flash_split_layout(AttnSplitBackEnd.matrix_unit, int64(hs))
                 let (tiles, nsplit) = (int(sp.tiles), int(sp.nsplit))
                 var sa = attn_flash_split_args(ka, uint(sp.split_keys), uint(nsplit))
                 var kw = attn_flash_whole_args(ka)
                 var bpart = metal_buffer_from(dev, sp.part_bytes, null)
                 var ones <- [for (_h in range(heads)); 1.0]
                 var bsink = metal_buffer_from(dev, uint64(heads * 4), unsafe(addr<void?>(ones[0])))
-                var ca = SqAttnCombDArgs(nchmax = uint(nsplit), nheads = uint(heads * int(lay.spd)), hs = uint(lay.ds), hass = 0u, hdiv = uint(lay.spd))
+                var ca = SqAttnCombDArgs(nchmax = uint(nsplit), nheads = uint(heads * int(lay.head_parts)), hs = uint(lay.part_dims), hass = 0u, hdiv = uint(lay.head_parts))
                 var t_f = -1.0lf
                 var t_s = -1.0lf
                 race_pair_ms(queue, REPS, t_f, t_s, $(enc) {
@@ -67,7 +67,7 @@ def main {   // nolint:STYLE038 — one-shot race harness
                     enc_attn_flash_split256_c_pso(enc, ps, bq, 0ul, bk, 0ul, bv, 0ul, nsplit == 1 ? bout : bpart, 0ul, sa, int64(tiles), int64(heads),
                         int64(nsplit))
                     if (nsplit > 1) {
-                        enc_attn_flash_comb_c_pso(enc, pc, bpart, bout, 0ul, ca, bsink, int64(heads) * lay.spd, int64(mp))
+                        enc_attn_flash_comb_c_pso(enc, pc, bpart, bout, 0ul, ca, bsink, int64(heads) * lay.head_parts, int64(mp))
                     }
                 })
                 let rel = ptr_maxrel(floats_of(bout), floats_of(bref), int64(mp) * int64(qd))

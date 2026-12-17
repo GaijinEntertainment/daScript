@@ -34,13 +34,6 @@ def private all_finite_ptr(a : float const?; n : int64) : bool {
     return true
 }
 
-def private find_value_after(args : array<string>; key : string) : string {
-    for (i in range(length(args) - 1)) {
-        return args[i + 1] if (args[i] == key)
-    }
-    return "0"
-}
-
 //! a shape the engine's stamps run beyond the base walk: a grid target, a sliding window, sinks
 struct SweepShape {
     tgs : int
@@ -155,9 +148,9 @@ def main {   // nolint:STYLE037,STYLE038 — one-shot race harness
                     let grow = hc.hsh ? mp * hc.kvmul : mp   //! the tile rows: a token's query heads under head-sharing
                     let gy = hc.hsh ? hc.heads / hc.kvmul : hc.heads
                     let tgs = ((grow + hc.rg * 16 - 1) / (hc.rg * 16)) * gy
-                    let plan = attn_flash_split_plan(int64(hc.hsi), int64(hc.heads), int64(mp), int64(nk), int64(sh.window), int64(sh.tgs), int64(sh.min_keys))
+                    let plan = attn_flash_split_plan(AttnSplitBackEnd.matrix_unit, int64(hc.hsi), int64(hc.heads), int64(mp), int64(nk), int64(sh.window), int64(sh.tgs), int64(sh.min_keys))
                     let nsplit = hc.engine ? int(plan.nsplit) : clamp((sh.tgs + tgs - 1) / tgs, 1, (nk + 15) / 16)
-                    let split_keys = int(hc.engine ? plan.split_keys : attn_flash_split_keys(int64(nk), int64(nsplit)))
+                    let split_keys = int(hc.engine ? plan.split_keys : attn_flash_split_keys(int64(nk), int64(nsplit), 16l))
                     let writes_rows = hc.engine && nsplit == 1 && !sh.hass   //! the engine's one split writes the rows, no merge
                     var sa = FlashSplitArgs(qd = uint(qd), kv_dim = uint(kvd), kv_mul = uint(hc.kvmul), heads = uint(hc.heads), qoff = uint(qoff),
                         qrows = uint(mp), ch = uint(split_keys), nsplit = uint(nsplit))

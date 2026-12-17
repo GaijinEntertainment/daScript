@@ -1857,31 +1857,30 @@ struct FlashLeg {
     bsink : int   //!< the heads' sink logits
 }
 
-//! `kf`, the key-split flash stamp at the head, in the engine's layout, over `fl.nsplit` splits into a partial plane, then the
-//! merge into `fl.bxb`; false where a stamp does not build or the cell did not run
-def private flash_split_leg(t : T?; var dev; var mc; fl : FlashLeg; ka; kf : auto(KF)) : bool {
-    let lay = attn_flash_split_layout(int64(ka.head_size))
-    let (ds, spd, rg) = (int(lay.ds), int(lay.spd), int(lay.rg))
+//! `kf` over `fl.nsplit` splits in its back end's layout (`sg`), merged into `fl.bxb`; false where a stamp does not build or the cell did not run
+def private flash_split_leg(t : T?; var dev; var mc; fl : FlashLeg; ka; kf : auto(KF); sg : bool = false) : bool {
+    let lay = attn_flash_split_layout(sg ? AttnSplitBackEnd.simdgroup : AttnSplitBackEnd.matrix_unit, int64(ka.head_size))
+    let (part_dims, head_parts, row_groups) = (int(lay.part_dims), int(lay.head_parts), int(lay.row_groups))
     var err : string
     var pso = mc |> keep_stamp(kf, err)
-    return false if (!tensor_pso_or_skip(t, fl.tag, pso, dev, err))
+    return false if (sg ? !pso_ok(t, fl.tag, pso, err) : !tensor_pso_or_skip(t, fl.tag, pso, dev, err))
     let kc = kernel_of(@@enc_attn_flash_comb_c)
     var pcomb = mc |> keep_stamp(kc, err)
     return false if (!tensor_pso_or_skip(t, fl.tag, pcomb, dev, err))
-    let split_keys = attn_flash_split_keys(attn_flash_walk_keys(int64(fl.nk), attn_flash_plan_window(ka), int64(rg)), int64(fl.nsplit))
+    let split_keys = attn_flash_split_keys(attn_flash_walk_keys(int64(fl.nk), attn_flash_plan_window(ka), int64(row_groups), lay.step), int64(fl.nsplit), lay.step)
     var sa = attn_flash_split_args(ka, uint(split_keys), uint(fl.nsplit))
-    let tile = rg * 16
-    let entry = fl.heads * spd * fl.nsplit * (ds + 4)   //! a row's partial floats
+    let tile = row_groups * 16
+    let entry = fl.heads * head_parts * fl.nsplit * (part_dims + 4)   //! a row's partial floats
     let rows_pad = (fl.rows + tile - 1) / tile * tile
     let bpart = mc |> out_words(rows_pad * entry, -1000.0)   //! the dead rows of the last tile keep the sentinel
-    var cka = SqAttnCombDArgs(nchmax = uint(fl.nsplit), nheads = uint(fl.heads * spd), hs = uint(ds), hass = ka.hass, hdiv = uint(spd))
+    var cka = SqAttnCombDArgs(nchmax = uint(fl.nsplit), nheads = uint(fl.heads * head_parts), hs = uint(part_dims), hass = ka.hass, hdiv = uint(head_parts))
     let writes_rows = fl.nsplit == 1 && ka.hass == 0u   //! the engine's one split: the stamp writes the rows, no merge
     let ran = mc |> cell_record(t, fl.tag) $(enc : MetalComputeEncoder?) {
         invoke(kf.enc, enc, pso, mc.buf[fl.bq], uint64(fl.lead * fl.qd * 2), mc.buf[fl.bk], uint64(fl.lead * fl.kvd * 2), mc.buf[fl.bv],
             uint64(fl.lead * fl.kvd * 2), mc.buf[writes_rows ? fl.bxb : bpart], 0ul, sa, int64((fl.rows + tile - 1) / tile), int64(fl.heads),
             int64(fl.nsplit))
         if (!writes_rows) {
-            invoke(kc.enc, enc, pcomb, mc.buf[bpart], mc.buf[fl.bxb], 0ul, cka, mc.buf[fl.bsink], int64(fl.heads * spd), int64(fl.rows))
+            invoke(kc.enc, enc, pcomb, mc.buf[bpart], mc.buf[fl.bxb], 0ul, cka, mc.buf[fl.bsink], int64(fl.heads * head_parts), int64(fl.rows))
         }
     }
     if (ran && !writes_rows && rows_pad > fl.rows) {
@@ -1961,16 +1960,19 @@ def private flash_oracle(qh : array<float16>; sinks : array<float>; o : FlashOra
 //! last key non-finite - a step that read one would turn its rows non-finite; skips where the matrix unit's lane layout is
 //! another generation's (`rows8_probe_ok`), the layout the stamp assumes
 def private attn_flash_gate(t : T?; var dev, queue; heads, kv_mul, rows, qoff, lead : int; far_kv : bool = false; hs : int = 256; nsplit : int = 0;
-                            window : int = 0; softcap : float = 0.0; hass : bool = false; uend : int = 0; ulo : int = 0; ring : int = 0) {
-    let tag = "attn_flash hs={hs} h={heads} kv_mul={kv_mul} rows={rows} qoff={qoff} lead={lead} splits={nsplit} window={window} cap={softcap} sinks={hass} span={ulo}..{uend} ring={ring}{far_kv ? " far K and V" : ""}"
+                            window : int = 0; softcap : float = 0.0; hass : bool = false; uend : int = 0; ulo : int = 0; ring : int = 0;
+                            sg : bool = false) {
+    let tag = "attn_flash{sg ? " sg" : ""} hs={hs} h={heads} kv_mul={kv_mul} rows={rows} qoff={qoff} lead={lead} splits={nsplit} window={window} cap={softcap} sinks={hass} span={ulo}..{uend} ring={ring}{far_kv ? " far K and V" : ""}"
     assert(lead == 0 || !far_kv, "a far K or V plane starts at its first row")
-    assert(ring == 0 || (lead == 0 && !far_kv && ring % 16 == 0 && window + rows <= ring), "a ring holds every key a row reads")
+    assert(ring == 0 || (lead == 0 && !far_kv && ring % (sg ? 64 : 16) == 0 && window + rows <= ring), "a ring holds every key a row reads")
+    assert(!sg || (nsplit > 0 && qoff + rows >= 64), "the simdgroup stamps split and read 64 keys behind the last row")
+    assert(heads / kv_mul >= 2, "two K/V heads or more: the control reads every head's keys off the first")
     assert(!far_kv || uint64(qoff + rows) * uint64(FAR_KV_TILE_ELEMS) > 4_294_967_296ul, "a far plane's last keys sit past 2^32 elements")
     let kv_bytes = uint64(qoff + rows + 32) * uint64(FAR_KV_TILE_ELEMS) * 2ul
     return if (far_kv && !far_room(t, dev, tag, [kv_bytes, kv_bytes]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
-        if (!rows8_probe_ok(t, mc, err)) {
+        if (!sg && !rows8_probe_ok(t, mc, err)) {
             t |> skip("{tag}: the matrix unit's lane layout is not the one the stamp assumes ({err})")
             return
         }
@@ -2025,7 +2027,19 @@ def private attn_flash_gate(t : T?; var dev, queue; heads, kv_mul, rows, qoff, l
         } else {
             let fl = FlashLeg(tag = tag, heads = heads, rows = rows, nk = nk, nsplit = nsplit, qd = qd, kvd = kvd, lead = lead, bq = bq, bk = bk,
                 bv = bv, bxb = bxb, bsink = mc |> in_(sinks))
-            if (hs == 64) {
+            if (sg) {
+                if (hs == 64) {
+                    ran = flash_split_leg(t, dev, mc, fl, ka, kernel_of(@@enc_attn_flash_sg64_c), sg = true)
+                } elif (hs == 96) {
+                    ran = flash_split_leg(t, dev, mc, fl, ka, kernel_of(@@enc_attn_flash_sg96_c), sg = true)
+                } elif (hs == 128) {
+                    ran = flash_split_leg(t, dev, mc, fl, ka, kernel_of(@@enc_attn_flash_sg128_c), sg = true)
+                } elif (hs == 256) {
+                    ran = flash_split_leg(t, dev, mc, fl, ka, kernel_of(@@enc_attn_flash_sg256_c), sg = true)
+                } else {
+                    ran = flash_split_leg(t, dev, mc, fl, ka, kernel_of(@@enc_attn_flash_sg512_c), sg = true)
+                }
+            } elif (hs == 64) {
                 ran = flash_split_leg(t, dev, mc, fl, ka, kernel_of(@@enc_attn_flash_split64_c))
             } elif (hs == 96) {
                 ran = flash_split_leg(t, dev, mc, fl, ka, kernel_of(@@enc_attn_flash_split96_c))
@@ -2049,6 +2063,13 @@ def private attn_flash_gate(t : T?; var dev, queue; heads, kv_mul, rows, qoff, l
             flash_oracle(qh, sinks, po, plain, plain_env)
             var inscope got <- buf_download(mc.buf[bxb], rows * qd, type<float>)
             check_exceeds(t, "{tag}: the control: the oracle without its window, cap, sinks and span", got, plain, env_bar(2e-3, plain_env), plain_env)
+        } else {
+            var inscope one_kv, one_kv_env : array<float>
+            var po = oa
+            po.kv_mul = heads   //! every query head on the first K/V head: the cases carry two or more
+            flash_oracle(qh, sinks, po, one_kv, one_kv_env)
+            var inscope got <- buf_download(mc.buf[bxb], rows * qd, type<float>)
+            check_exceeds(t, "{tag}: the control: the oracle reading every head's keys off the first K/V head", got, one_kv, env_bar(2e-3, one_kv_env), one_kv_env)
         }
         if (mp > rows) {
             var inscope all_rows <- buf_download(mc.buf[bxb], mp * qd, type<float>)
@@ -2665,24 +2686,62 @@ def test_rows8_grid_rule(t : T?) {
 }
 
 //! the key-split flash's partial plane, sized for a segment, against the plan of every prefix of its rows - device-free
-[test(description = "The key-split flash's partial plane sized for a segment's rows holds the plan of every prefix of them, an indexer layer's dense rows included: fewer rows take more splits, at every head the flash stamps.")]
+[test(description = "The key-split flash's partial plane sized for a segment's rows holds the plan of every prefix of them, an indexer layer's dense rows included: fewer rows take more splits, at every head the flash stamps, on both back ends.")]
 def test_attn_flash_split_plane_holds_prefixes(t : T?) {
     t |> run("split plane: a segment's size covers each prefix's plan") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
-            for (hs in [64l, 128l, 256l, 512l]) {
-                let (rows, nk) = (40l, 2056l)   //! 16 heads past a dense line: 32 dense rows take more splits than all 40
-                let sized = attn_flash_split_bytes_max(hs, 16l, rows, nk)
-                var short = 0
-                for (r in range64(1l, rows + 1l)) {
-                    let need = attn_flash_split_plan(hs, 16l, r, nk - rows + r, 0l).part_bytes
-                    short += need > sized ? 1 : 0
+            for (be in [AttnSplitBackEnd.matrix_unit, AttnSplitBackEnd.simdgroup]) {
+                for (hs in [64l, 128l, 256l, 512l]) {
+                    let (rows, nk) = (40l, 2056l)   // 16 heads past a dense line: 32 dense rows take more splits than all 40
+                    let sized = attn_flash_split_bytes_max(be, hs, 16l, rows, nk)
+                    var short = 0
+                    for (r in range64(1l, rows + 1l)) {
+                        let need = attn_flash_split_plan(be, hs, 16l, r, nk - rows + r, 0l).part_bytes
+                        short += need > sized ? 1 : 0
+                    }
+                    t |> equal(short, 0, "head {hs}, back end {be}: every prefix's plan fits the plane sized for {rows} rows")
                 }
-                t |> equal(short, 0, "head {hs}: every prefix's plan fits the plane sized for {rows} rows")
+                t |> success(attn_flash_split_plan(be, 128l, 16l, 32l, 2048l, 0l).part_bytes > attn_flash_split_plan(be, 128l, 16l, 40l, 2056l, 0l).part_bytes,
+                    "the control, back end {be}: at a head of 128 the 32-row prefix asks a larger plane than all 40 rows")
             }
-            t |> success(attn_flash_split_plan(128l, 16l, 32l, 2048l, 0l).part_bytes > attn_flash_split_plan(128l, 16l, 40l, 2056l, 0l).part_bytes,
-                "the control: at a head of 128 the 32-row prefix asks a larger plane than all 40 rows")
         } else {
             t |> skip("no dasMetal in this build; the split plan lives in the Metal prefill module")
+        }
+    }
+}
+
+[test(description = "The key-split flash on simdgroup matrices - the window's attention on a box the matrix unit's flash does not serve - matches a double softmax over the same halves at heads of 64, 96, 128, 256 and 512: splits behind foreign rows, one row, rows off the 32-row tile, a last block shifted back onto keys the window wrote, a sliding window on one split and on several, a ring past its wrap, ending inside a lap's first block and not yet full, the soft cap and sinks, and a media span, every case with its must-miss control.")]
+def test_attn_flash_sg_stamps(t : T?) {
+    t |> run("attn flash sg: every head and feature against the double oracle") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            var inscope tg_bytes <- [metal_attn_flash_sg64_msl_tgmem, metal_attn_flash_sg96_msl_tgmem, metal_attn_flash_sg128_msl_tgmem,
+                metal_attn_flash_sg256_msl_tgmem, metal_attn_flash_sg512_msl_tgmem, metal_attn_flash_split64_msl_tgmem,
+                metal_attn_flash_split96_msl_tgmem, metal_attn_flash_split128_msl_tgmem, metal_attn_flash_split256_msl_tgmem,
+                metal_attn_flash_split512_msl_tgmem]
+            for (b in tg_bytes) {   //! Metal's threadgroup memory on every Apple GPU: a stamp past it has no defined pipeline
+                t |> success(b <= 32768ul, "a key-split flash stamp's threadgroup memory fits 32 KiB ({b} bytes)")
+            }
+            with_metal_gate(t) $(var dev : MetalDevice?; var queue : MetalCommandQueue?) {
+            for (hs in [64, 96, 128, 256, 512]) {
+                attn_flash_gate(t, dev, queue, 4, 2, 64, 96, 3, hs = hs, nsplit = 3, sg = true)       // splits behind foreign rows
+                attn_flash_gate(t, dev, queue, 2, 1, 40, 200, 0, hs = hs, nsplit = 16, sg = true)     // splits past the walk's end
+                attn_flash_gate(t, dev, queue, 2, 1, 1, 200, 0, hs = hs, nsplit = 13, sg = true)      // one row behind many keys
+                attn_flash_gate(t, dev, queue, 2, 1, 70, 0, 0, hs = hs, nsplit = 1, sg = true)        // the last block shifts back from position 0
+                attn_flash_gate(t, dev, queue, 2, 1, 40, 30, 0, hs = hs, nsplit = 1, sg = true)       // ... and behind a few keys
+            }
+            for (hs in [64, 96, 128, 256, 512]) {
+                attn_flash_gate(t, dev, queue, 4, 2, 64, 300, 0, hs = hs, nsplit = 4, window = 96, sg = true)             // a sliding window off the blocks
+                attn_flash_gate(t, dev, queue, 4, 2, 64, 300, 0, hs = hs, nsplit = 1, window = 128, sg = true)            // ... one split over a tile's whole walk
+                attn_flash_gate(t, dev, queue, 4, 2, 64, 3000, 0, hs = hs, nsplit = 4, window = 1024, sg = true)         // ... a model's window, deep
+                attn_flash_gate(t, dev, queue, 4, 2, 64, 300, 0, hs = hs, nsplit = 2, window = 96, ring = 192, sg = true)  // ... over a ring past its wrap
+                attn_flash_gate(t, dev, queue, 4, 2, 64, 330, 0, hs = hs, nsplit = 2, window = 96, ring = 192, sg = true)  // ... ending inside a lap's first block
+                attn_flash_gate(t, dev, queue, 4, 2, 64, 300, 0, hs = hs, nsplit = 2, window = 96, ring = 448, sg = true)  // ... a ring not yet full
+                attn_flash_gate(t, dev, queue, 4, 2, 40, 96, 0, hs = hs, nsplit = 3, softcap = 0.5, hass = true, sg = true)  // the soft cap and sinks
+                attn_flash_gate(t, dev, queue, 4, 2, 64, 32, 0, hs = hs, nsplit = 2, uend = 80, ulo = 40, sg = true)       // a media span's rows
+            }
+            }
+        } else {
+            t |> skip("no dasMetal in this build; the simdgroup flash is a Metal stamp")
         }
     }
 }

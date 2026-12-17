@@ -152,6 +152,9 @@ asymmetries a stamp family ledgers - stays in `ARCHITECTURE_GPU.md#gpu-backends`
   seam): Metal reads both limits off the device and the pipeline, so a
   cell reaches those declines through a stand-in; the Vulkan limits are fields of the device record (`g_gpu.msr`,
   `g_gpu.has_coopmat`) a cell sets and restores directly, so the Vulkan tower has no such setter.
+- **The prefill window's toolchain stand-in is a Metal-only setter** (`set_metal_prefill_twin_panels_off_probe_`: the forward
+  wants no twin panel, the path of a toolchain that builds no tensor-op stamp, where a region-fed window takes its own Q
+  scratch): the discrete homes stage no twin panel, so they have no such setter.
 - **The decode step's per-form A/B levers are Metal-only setters** (`set_metal_batch_gather`: the batched step takes the
   rows the host embeds instead of gathering them off their ids; `set_metal_moe_g4_unfused`: the gemma-4 MoE tail on its
   unfused chain instead of the one-step `MetalMoeCombG4`): the Metal decode driver encodes each step afresh, so a setter

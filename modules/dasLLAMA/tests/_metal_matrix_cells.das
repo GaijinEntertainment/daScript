@@ -929,7 +929,7 @@ def private family_gen_metal(t : T?; m : Model; tag : string;
         }
         if (m.config.head_size % 64l != 0l) {
             if (metal_prefill_region_served() > region_before) {
-                let fl = metal_kernel_count("metal_attn_flash_split{m.config.head_size}")
+                let fl = metal_kernel_count(attn_split_stamp(m.config.head_size))
                 t |> success(fl > 0l, "{tag}: the key-split flash's stamp at the head off the 64 lattice served it ({fl} dispatches)")
                 let was = get_metal_prefill_attn_flash()
                 set_metal_prefill_attn_flash(false)
@@ -937,7 +937,7 @@ def private family_gen_metal(t : T?; m : Model; tag : string;
                 let sp0 = metal_prefill_attn_split_served()
                 var inscope off <- metal_generate(m, prompt, length(prompt) + 1)
                 set_metal_prefill_attn_flash(was)
-                t |> equal(metal_kernel_count("metal_attn_flash_split{m.config.head_size}") + metal_prefill_attn_split_served() - sp0, 0l,
+                t |> equal(metal_kernel_count(attn_split_stamp(m.config.head_size)) + metal_prefill_attn_split_served() - sp0, 0l,
                     "{tag}: the control: the flash knob off serves no window on the key-split flash")
                 panel_split_leg(t, m, tag)
             } else {
@@ -962,7 +962,7 @@ def private panel_split_leg(t : T?; m : Model; tag : string) {   // nolint:LINT0
         metal_kernel_coverage_reset()
         var inscope row <- window_last_logits(m, ids)
         set_metal_prefill_region(was)
-        let fl = metal_kernel_count("metal_attn_flash_split{m.config.head_size}")
+        let fl = metal_kernel_count(attn_split_stamp(m.config.head_size))
         t |> success(fl > 0l, "{tag}: the panel form's {PANEL_SPLIT_ROWS}-row window on the key-split flash at the head ({fl} dispatches)")
         t |> equal(metal_kernel_count("metal_attn_rowstat"), 0l, "{tag}: ... and the staged trio serves none of it - no score slab")
         t |> success(all_finite(row), "{tag}: the panel window's last row is finite")
@@ -1243,9 +1243,11 @@ def private ring_leg(t : T?; m : Model; tag : string; prompt : array<int64>; rin
             }
             legs.ringed |> push(nring)
             legs.fed |> push(metal_prefill_region_served() - mf0)
-            if (kdt == KVDtype.f16 && !flash_probe_missed(t, "{tag}/ring {ringed}")) {
+            if (kdt == KVDtype.f16 && metal_prefill_attn_split_on()) {
                 t |> success(metal_prefill_attn_split_served() > sp0,
                     "{tag}/ring {ringed}: the region-fed windows' attention, the sliding layers' among it, on the key-split flash")
+            } elif (kdt == KVDtype.f16) {
+                t |> skip("{tag}/ring {ringed}: the key-split flash does not serve on this box - no split witness")
             }
             legs.rings |> push(kv_region_rings(m))
             if (ringed == 1) {

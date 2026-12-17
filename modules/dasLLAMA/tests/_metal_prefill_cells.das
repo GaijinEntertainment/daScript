@@ -899,54 +899,99 @@ def private q8_hybrid_metal(t : T?; var m : Model; var kept : PrefillKept; promp
     fused_metal(t, m, kept, prompt)
 }
 
-//! the attn-dev arm's stamp census over the device leg: the key-split flash at the model's head and its merge, every attention
-//! layer in both windows, no pair stamp
-[unused_argument(t, m, split_staged)]
-def private attn_dev_stamps(t : T?; m : Model; split_staged : int64) {
+[unused_argument(t, m, split_staged, sg)]
+def private attn_dev_stamps(t : T?; m : Model; split_staged : int64; sg : bool) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let (n_attn, hs, heads) = (m.config.n_layers, m.config.head_size, m.config.n_heads)
         let w1 = int64(ATTN_DEV_W1)
         let w2 = int64(ATTN_DEV_W2)
+        let stamp = attn_split_stamp(hs)
+        let be = sg ? AttnSplitBackEnd.simdgroup : AttnSplitBackEnd.matrix_unit
+        t |> equal(metal_prefill_attn_back_end(), be, "the window's key split runs on the {be} back end")
         var merges = 0l   //! the windows whose plan takes more than one split: a single split writes its rows, no merge
-        merges += attn_flash_split_plan(hs, heads, w1, w1, 0l).nsplit > 1l ? 1l : 0l
-        merges += attn_flash_split_plan(hs, heads, w2, w1 + w2, 0l).nsplit > 1l ? 1l : 0l
+        merges += attn_flash_split_plan(be, hs, heads, w1, w1, 0l).nsplit > 1l ? 1l : 0l
+        merges += attn_flash_split_plan(be, hs, heads, w2, w1 + w2, 0l).nsplit > 1l ? 1l : 0l
         t |> equal(split_staged, 0l, "the control: the flash knob off ran the staged trio, no key-split stamp")
-        t |> equal(metal_kernel_count("metal_attn_flash_split{hs}"), n_attn * 2l,
-            "the key-split flash at a head of {hs} served every attention layer in both windows")
+        t |> equal(metal_kernel_count(stamp), n_attn * 2l, "the key-split flash ({stamp}) served every attention layer in both windows")
+        t |> equal(metal_kernel_count_compiled("metal_attn_qk") + metal_kernel_count_compiled("metal_attn_rowstat")
+            + metal_kernel_count_compiled("metal_attn_av"), 0l, "no trio stamp served")
         t |> equal(metal_kernel_count("metal_attn_flash_comb"), n_attn * merges, "... merged once a layer in each window its plan splits ({merges} of 2)")
-        t |> equal(metal_kernel_count("metal_attn_pexp") + metal_kernel_count("MetalAttnQKDev_metal_attn_qk_dev")
-            + metal_kernel_count("MetalAttnQKDev128_metal_attn_qk_dev") + metal_kernel_count("MetalAttnAVDev_metal_attn_av_dev")
-            + metal_kernel_count("MetalAttnAVDev128_metal_attn_av_dev"), 0l, "no pair stamp served")
+        t |> equal(metal_kernel_count_compiled("metal_attn_pexp") + metal_kernel_count_compiled("MetalAttnQKDev_metal_attn_qk_dev")
+            + metal_kernel_count_compiled("MetalAttnQKDev128_metal_attn_qk_dev") + metal_kernel_count_compiled("MetalAttnAVDev_metal_attn_av_dev")
+            + metal_kernel_count_compiled("MetalAttnAVDev128_metal_attn_av_dev"), 0l, "no pair stamp served")
     }
 }
 
-//! the attn-dev arm's bar: key-split flash against staged trio
-def private attn_dev_bar(t : T?; m : Model; staged, device, device_off : array<float>) {
-    let mag = logits_maxabs(staged)
-    let diff = logits_maxdiff(device, staged)
-    let diff_off = logits_maxdiff(device_off, staged)
-    var pick_device = 0l
-    var pick_staged = 0l
+//! the attn-sg arm's toolchain leg: the same two windows on a forward that wants no twin panel - a box whose toolchain builds
+//! no twin stamp - still region-fed on the window's own Q scratch, within the bar of the twin panel's rows
+[unused_argument(t, m, w1, w2, w2_off, device)]
+def private attn_sg_no_twin(t : T?; m : Model; w1, w2, w2_off : array<int64>; device : array<float>) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let reg0 = metal_prefill_region_served()
+        let probe_was = get_metal_prefill_twin_panels_off_probe_()
+        set_metal_prefill_twin_panels_off_probe_(true)
+        var inscope no_twin <- two_window_logits(m, w1, w2)
+        var inscope no_twin_off <- two_window_logits(m, w1, w2_off)
+        set_metal_prefill_twin_panels_off_probe_(probe_was)
+        t |> equal(metal_prefill_region_served() - reg0, 4l, "with no twin panel wanted every window still runs region-fed")
+        attn_dev_bar(t, m, "attn-sg: no twin panel vs the twin panel", device, no_twin, no_twin_off)
+    }
+}
+
+let private ATTN_SG_TINY = 40   //! a window from position 0 under the 64 keys a simdgroup block reads
+
+[unused_argument(t, m, longp)]
+def private attn_sg_tiny(t : T?; m : Model; longp : array<int64>) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var inscope rows <- slice_ids(longp, 0l, int64(ATTN_SG_TINY))
+        var inscope rows_off <- slice_ids(longp, 1l, int64(ATTN_SG_TINY) + 1l)
+        t |> equal(length(rows), ATTN_SG_TINY, "the short window holds {ATTN_SG_TINY} rows")
+        let tiny0 = metal_prefill_attn_tiny_served()
+        metal_kernel_coverage_reset()
+        var inscope fused <- window_last_logits(m, rows)
+        t |> equal(metal_prefill_attn_tiny_served() - tiny0, m.config.n_layers, "the {ATTN_SG_TINY}-row window took the fused attention once a layer")
+        t |> equal(metal_kernel_count("metal_attn_flash_sg{m.config.head_size}"), 0l, "... and no key-split stamp")
+        var inscope fused_off <- window_last_logits(m, rows_off)
+        pin_metal_tensor_crowns(CROWN_REGION)
+        metal_prefill_shutdown()
+        var inscope split <- window_last_logits(m, rows)
+        let unit_serves = metal_prefill_attn_back_end() == AttnSplitBackEnd.matrix_unit
+        pin_metal_tensor_crowns("mulmm_q8")
+        metal_prefill_shutdown()
+        if (!unit_serves) {
+            t |> skip("attn-sg: no matrix unit's flash on this box - nothing but the fused attention serves {ATTN_SG_TINY} rows from position 0")
+            return
+        }
+        attn_dev_bar(t, m, "attn-sg: the {ATTN_SG_TINY}-row window's fused attention vs the matrix unit's split", split, fused, fused_off)
+    }
+}
+
+//! a form's last-row logits `got` against the reference form's `ref` within the attention arms' bar, the same next token,
+//! and `got_off` - the form's rows one token off - outside it; every row finite, both picks logged decoded under `what`
+def private attn_dev_bar(t : T?; m : Model; what : string; ref, got, got_off : array<float>) {
+    t |> success(all_finite(ref) && all_finite(got) && all_finite(got_off), "{what}: every compared row is finite")
+    let mag = logits_maxabs(ref)
+    let diff = logits_maxdiff(got, ref)
+    let diff_off = logits_maxdiff(got_off, ref)
+    var pick_got = 0l
+    var pick_ref = 0l
     with_dasllama_jobque() {
-        pick_device = argmax_of(device)
-        pick_staged = argmax_of(staged)
+        pick_got = argmax_of(got)
+        pick_ref = argmax_of(ref)
     }
-    to_log(LOG_INFO, ("attn-dev: key-split flash vs staged trio, last-row logits max difference " +
-        "{diff} of max {mag} (bar {ATTN_DEV_BAR * mag}); one token off {diff_off}; next token " +
-        "'{eyeball_text(m, [pick_device])}' vs '{eyeball_text(m, [pick_staged])}'\n"))
-    t |> equal(pick_device, pick_staged,
-               "both forms pick the same next token on the counting prompt")
-    t |> success(diff <= ATTN_DEV_BAR * mag,
-        "the key-split flash's logits sit within the bar of the staged trio's ({diff} of {mag})")
-    t |> success(diff_off > ATTN_DEV_BAR * mag,
-        "the prompt one token off lands outside the bar ({diff_off})")
+    to_log(LOG_INFO, ("{what}, last-row logits max difference {diff} of max {mag} (bar {ATTN_DEV_BAR * mag}); one token off " +
+        "{diff_off}; next token '{eyeball_text(m, [pick_got])}' vs '{eyeball_text(m, [pick_ref])}'\n"))
+    t |> equal(pick_got, pick_ref, "{what}: both forms pick the same next token on the counting prompt")
+    t |> success(diff <= ATTN_DEV_BAR * mag, "{what}: the logits sit within the bar ({diff} of {mag})")
+    t |> success(diff_off > ATTN_DEV_BAR * mag, "{what}: the rows one token off land outside the bar ({diff_off})")
 }
 
-//! the attn-dev arm: key-split flash against staged trio on the twin, a
-//! 300-row window then a 384-row continuation; the drivers rebuilt
-//! under the arm's crowns and again under the form's after
-def private attn_dev_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - das_metal half
-    return if (!arm_on(t, "attn-dev"))
+//! the attn-dev arm (`sg` false) and the attn-sg arm: the key-split flash against the staged trio on the twin, a 300-row window
+//! then a 384-row continuation, under the region crowns or, for attn-sg, crowns without `attn_dev` (the simdgroup back end), the
+//! region-fed form pinned on, then attn-sg's no-twin-panel and short-window legs; the drivers rebuilt under the arm's crowns and
+//! again under the form's after
+def private attn_dev_metal(t : T?; m : Model; sg : bool = false) {   // nolint:LINT012,LINT019 - das_metal half
+    return if (!arm_on(t, sg ? "attn-sg" : "attn-dev"))
     static_if (typeinfo builtin_module_exists(das_metal)) {
         var inscope longp <- encode(m, counting_prompt(ATTN_DEV_COUNT_TO), true, false)
         t |> success(length(longp) > ATTN_DEV_W1 + ATTN_DEV_W2,
@@ -957,26 +1002,39 @@ def private attn_dev_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - da
         var inscope w2 <- slice_ids(longp, w1e, w2e)
         var inscope w2_off <- slice_ids(longp, w1e + 1l, w2e + 1l)
         let crowns = crown_seat()
-        pin_metal_tensor_crowns(CROWN_REGION)
+        pin_metal_tensor_crowns(sg ? "mulmm_q8" : CROWN_REGION)
         metal_prefill_shutdown()
         var inscope staged, device, device_off : array<float>
         let flash_was = get_metal_prefill_attn_flash()
+        let region_was = get_metal_prefill_region()
         set_metal_prefill_attn_flash(true)
+        set_metal_prefill_region(true)
         with_metal_rails(MetalRails(decode = false)) {
             set_metal_prefill_attn_flash(false)
             metal_kernel_coverage_reset()
             staged <- two_window_logits(m, w1, w2) // nolint:PERF030 - fresh; the block runs once
-            let split_staged = metal_kernel_count("metal_attn_flash_split{m.config.head_size}")
+            let split_staged = metal_kernel_count(attn_split_stamp(m.config.head_size))
             set_metal_prefill_attn_flash(true)
             metal_kernel_coverage_reset()
+            let sg_served0 = metal_prefill_attn_sg_served()
             device <- two_window_logits(m, w1, w2) // nolint:PERF030 - fresh; the block runs once
-            if (!flash_probe_missed(t, "attn-dev")) {
-                attn_dev_stamps(t, m, split_staged)
+            if (sg) {
+                t |> equal(metal_prefill_attn_sg_served() - sg_served0, m.config.n_layers * 2l,
+                    "the simdgroup back end served every attention layer in both windows")
+            }
+            if (sg || !flash_probe_missed(t, "attn-dev")) {
+                attn_dev_stamps(t, m, split_staged, sg)
             }
             device_off <- two_window_logits(m, w1, w2_off) // nolint:PERF030 - fresh; runs once
+            if (sg) {
+                attn_sg_no_twin(t, m, w1, w2, w2_off, device)
+                attn_sg_tiny(t, m, longp)
+            }
         }
         set_metal_prefill_attn_flash(flash_was)
-        attn_dev_bar(t, m, staged, device, device_off)
+        set_metal_prefill_region(region_was)
+        attn_dev_bar(t, m, sg ? "attn-sg: the simdgroup key split vs the staged trio" : "attn-dev: the key-split flash vs the staged trio",
+            staged, device, device_off)
         restore_crowns(crowns)
         metal_prefill_shutdown()
     }
@@ -1022,14 +1080,16 @@ def private region_forms(t : T?; m : Model;
         metal_kernel_coverage_reset()
         let served0 = metal_prefill_region_served()
         r.panels <- two_window_logits(m, mw.w1, mw.w2)
-        if (flash_probe_missed(t, "region")) {
+        if (!metal_prefill_attn_split_on()) {
+            t |> skip("region: the key-split flash does not serve on this box - the region-fed form stands down with it")
             set_metal_attn_slab_scores_probe_(slab_scores)
             return <- r
         }
         t |> equal(metal_prefill_region_served() - served0, 0l,
             "the knob off serves no window on the region-fed form")
         let half_panels = metal_kernel_count("metal_half_rows")
-        t |> equal(metal_kernel_count("metal_attn_flash_split{m.config.head_size}"), n_attn,
+        let split_stamp = attn_split_stamp(m.config.head_size)
+        t |> equal(metal_kernel_count(split_stamp), n_attn,
             "the panels' half twins serve the 300-row window on the key-split flash - 20 rows sit under the twins' floor")
         set_metal_prefill_region(true)
         metal_kernel_coverage_reset()
@@ -1039,7 +1099,7 @@ def private region_forms(t : T?; m : Model;
         t |> equal(half_panels - metal_kernel_count("metal_half_rows"), n_attn * 2l, ("the panel " +
             "form's 300-row window converts its rows for the key-split flash and again into the " +
             "region: a layer's two passes more than the region-fed form's"))
-        t |> equal(metal_kernel_count("metal_attn_flash_split{m.config.head_size}"), n_attn * 2l,
+        t |> equal(metal_kernel_count(split_stamp), n_attn * 2l,
             "the key-split flash serves both region-fed windows")
         t |> equal(metal_kernel_count("metal_attn_pexp") + metal_kernel_count("MetalAttnQKDev_metal_attn_qk_dev")
             + metal_kernel_count("MetalAttnQKDev128_metal_attn_qk_dev") + metal_kernel_count("MetalAttnAVDev_metal_attn_av_dev")
@@ -1068,6 +1128,10 @@ let private TINY_ROWS = 9l   //! a window under one 16-key step from position 0
 [unused_argument(t, m, mw)]
 def private region_tiny(t : T?; m : Model; mw : RegionWins) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
+        if (metal_prefill_attn_back_end() == AttnSplitBackEnd.simdgroup) {
+            t |> skip("region: the simdgroup key split takes every window under 64 keys to the fused attention - attn-sg holds its short window")
+            return
+        }
         let rows = TINY_ROWS + 20l
         var inscope w1 <- slice_ids(mw.whole, 0l, TINY_ROWS)
         var inscope w2 <- slice_ids(mw.whole, TINY_ROWS, rows)
@@ -1190,7 +1254,9 @@ def private region_panel_feed(t : T?; m : Model; mw : RegionWins;
         metal_prefill_shutdown()
         let pserved0 = metal_prefill_region_panel_served()
         let mserved0 = metal_prefill_region_served()
+        set_metal_prefill_region(false)   // with no `attn_dev` crown an f16 window is region-fed on the simdgroup key split
         var inscope step_pm <- two_window_logits(m, mw.w1, mw.w2, mw.step_tok)
+        set_metal_prefill_region(true)
         t |> equal(metal_prefill_region_panel_served() - pserved0, 2l,
             "both windows ran the panel form into the region")
         t |> equal(metal_prefill_region_served() - mserved0, 0l, "and neither the region-fed form")
@@ -1216,7 +1282,7 @@ def private region_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - das_
         with_flash_pinned() {
             with_metal_rails(MetalRails(decode = false)) {
                 var inscope rows <- region_forms(t, m, mw)
-                return if (!metal_prefill_attn_flash_on())   //! `region_forms` skipped: the region-fed form stands down with the flash
+                return if (!metal_prefill_attn_split_on())   // `region_forms` registered the skip: the region-fed form stands down with the key split
                 region_tiny(t, m, mw)
                 var inscope step_panels <- region_steps(t, m, mw)
                 region_panel_feed(t, m, mw, step_panels)
@@ -1556,6 +1622,7 @@ def private segs_metal(t : T?; m : Model;
 def private q8_region_metal(t : T?; m : Model; var kept : PrefillKept) {
     region_codec_metal(t, m, kept)
     attn_dev_metal(t, m)
+    attn_dev_metal(t, m, sg = true)
     region_metal(t, m)
 }
 

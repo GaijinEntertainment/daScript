@@ -120,7 +120,10 @@ require ?vulkan dasllama/dasllama_vulkan_common   // nolint:STYLE030,LINT019 - C
 // card below the FP4 rung (`fp4_rung_why`). Under DASLLAMA_CUDA=1 the Vulkan home's cells -
 // the arm and spin witnesses, the q51 tags, the bench row, the 8B, the IQ4_XS codec cells - give way, each named in a
 // skipped cell, and without it the CUDA home's cells do the same. The segmented window's capture cell skips under
-// DASLLAMA_GPU_DN_SNAPS=1: a region then keeps one checkpoint row, and the cell plants two.
+// DASLLAMA_GPU_DN_SNAPS=1: a region then keeps one checkpoint row, and the cell plants two. The Q8_0 file's attention arms
+// skip by name where the box's back end is not theirs: attn-dev where the matrix unit's probe misses, attn-sg's short-window
+// compare where no matrix unit's flash serves, the region arm where the key split does not serve and its short window on the
+// simdgroup back end (`metal_prefill_attn_back_end`).
 
 [init]
 def private allow_cpu_prefill_intent() {

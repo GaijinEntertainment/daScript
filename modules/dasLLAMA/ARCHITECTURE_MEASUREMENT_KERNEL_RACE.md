@@ -132,7 +132,7 @@ attention pair's race (`race_attn_dev`, `dasllama_metal_prefill`) runs the pair'
 softmax and its AV over ONE score slab: the slab is the chain's own operand, and a layer's
 three dispatches serialize on it in the served window too; the pair's arm of
 `harness/flash_split_race.das` and `harness/tiny_window_race.das` times the same chain over one
-slab, as their baseline. `harness/dn_scan_race.das` walks one
+slab, as their baseline, and `harness/flash_sg_race.das` the staged trio's over one slab and its stats. `harness/dn_scan_race.das` walks one
 state plane and one output plane through every timed dispatch, as the served scan does - a
 recurrent layer's walk reads the state the layer before it in the window left in the same
 buffer.

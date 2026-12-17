@@ -7377,6 +7377,278 @@ class MetalAttnFlashSplit512 : MetalAttnFlashT {
     }
 }
 
+//! the window's key-split flash on 8x8 simdgroup matrices, where the matrix unit's does not serve
+[ |> template_struct_instance]
+class template MetalAttnFlashSgT {
+    @template_constant DK : uint = 128u     //!< the head's dims: 64, 96, 128, 256, 512
+    @template_constant NR : int = 4         //!< eight-row groups a tile: a K or V matrix a load feeds NR of them
+    @template_constant NSG : int = 4        //!< simdgroups: a 64-key block's QK split by keys, its AV by the head's columns
+    @template_constant QS : int = 4096      //!< the tile's Q halves: 8 x NR x DK
+    @template_constant SS : int = 2048      //!< the tile's scores: 8 x NR x 64
+    @ssbo @binding = 0 @role = "read" @off = "qboff" q : array<float16>    //!< [rows x qd] roped Q halves, the softmax scale folded
+    @ssbo @binding = 1 @role = "read" @off = "koff" k : array<float16>     //!< [keys x kv_dim] roped K halves
+    @ssbo @binding = 2 @role = "read" @off = "voff" v : array<float16>
+    @ssbo @binding = 3 @role = "write" @off = "xboff" xb : array<float>   //!< [rows x qd], or the partial plane
+    @uniform @binding = 4 ka : AttnFlashArgs
+    @workgroup sq : float16[QS]
+    @workgroup ss : float[SS]       //!< the block's scores, then its weights: a row 64 keys
+    @workgroup sd : float[256]      //!< an 8 x 8 diagonal a row group: the rows' corrections, at the end their 1/total
+
+    [arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash")]
+    def attn_flash_sg_body {   // nolint:STYLE037,STYLE038 — one kernel body, barrier-coupled
+        let sg = gl_SubgroupID
+        let lane = gl_SubgroupInvocationID
+        let lid = gl_LocalInvocationID.x
+        let h = gl_WorkGroupID.y
+        let rt = 8u * uint(NR)
+        let tile0 = gl_WorkGroupID.x * rt
+        let heads = ka.qd / DK
+        let part_dims = min(DK, 128u)
+        let head_parts = DK / part_dims
+        let cw = DK / uint(NSG)
+        let c0 = sg * cw
+        var e = lid
+        while (e < rt * DK) {
+            let r = min(tile0 + e / DK, ka.qrows - 1u)
+            sq[e] = q[r * ka.qd + h * DK + e % DK]
+            e += uint(32 * NSG)
+        }
+        e = lid
+        while (e < 256u) {
+            sd[e] = 0.0
+            e += uint(32 * NSG)
+        }
+        var lim, jlo : uint[8 * NR / NSG]
+        var mx, ls : float[8 * NR / NSG]
+        for [unroll_full] (i in range(8 * NR / NSG)) {
+            let t = min(tile0 + sg + uint(NSG) * uint(i), ka.qrows - 1u)
+            let qpos = ka.qoff + t
+            lim[i] = (ka.uend > 0u && qpos >= ka.ulo && qpos < ka.uend) ? ka.uend - 1u : qpos
+            jlo[i] = pf_av_lo(ka.window, qpos)
+            mx[i] = -1.0e30
+            ls[i] = 0.0
+        }
+        let tile_last_key = pf_av_hi(ka.uend, ka.ulo, ka.npos, ka.qoff + tile0, rt) - 1u
+        let tile_first_key = pf_av_lo(ka.window, ka.qoff + tile0) & ~63u
+        let walk_begin = tile_first_key + gl_WorkGroupID.z * ka.split_keys
+        let walk_end = min(walk_begin + ka.split_keys, tile_last_key + 1u)
+        var lo : simdgroup_float8x8[NR * int(DK) / (8 * NSG)]
+        for [unroll_full] (i in range(NR * int(DK) / (8 * NSG))) {
+            lo[i] = make_filled_simdgroup_float8x8(0.0)
+        }
+        let khead = (h / ka.kv_mul) * DK
+        let full_ring = ka.ring > 0u && ka.npos > ka.ring
+        var nb = walk_begin
+        while (nb < walk_end) {
+            let kb = nb + 64u <= ka.npos || full_ring ? nb : ka.npos - 64u
+            let krow = ka.ring > 0u ? kb % ka.ring : kb
+            barrier()
+            var sa : simdgroup_float8x8[8 / NSG * NR]
+            for [unroll_full] (g in range(8 / NSG * NR)) {
+                sa[g] = make_filled_simdgroup_float8x8(0.0)
+            }
+            let kp = unsafe(addr(k[kv_at(krow + sg * uint(64 / NSG), ka.kv_dim, khead)]))
+            for [unroll_full] (d in range(int(DK) / 8)) {
+                var mk : simdgroup_half8x8[8 / NSG]
+                for [unroll_full] (t in range(8 / NSG)) {
+                    simdgroup_load(mk[t], kp, uint(d) * 8u + uint(t) * 8u * ka.kv_dim, ka.kv_dim, true)
+                }
+                for [unroll_full] (g in range(NR)) {
+                    var mq : simdgroup_half8x8
+                    simdgroup_load(mq, sq, uint(g) * 8u * DK + uint(d) * 8u, DK)
+                    for [unroll_full] (t in range(8 / NSG)) {
+                        simdgroup_multiply_accumulate(sa[g * (8 / NSG) + t], mq, mk[t], sa[g * (8 / NSG) + t])
+                    }
+                }
+            }
+            for [unroll_full] (g in range(NR)) {
+                for [unroll_full] (t in range(8 / NSG)) {
+                    simdgroup_store(sa[g * (8 / NSG) + t], ss, uint(g) * 512u + sg * uint(64 / NSG) + uint(t) * 8u, 64u)
+                }
+            }
+            barrier()
+            for [unroll_full] (i in range(8 * NR / NSG)) {
+                let j = sg + uint(NSG) * uint(i)
+                var sv : float[2]
+                var m = -1.0e30
+                for [unroll_full] (c in range(2)) {
+                    let col = 2u * lane + uint(c)
+                    let key = kb + col
+                    let sr = ss[j * 64u + col]
+                    var val = ka.softcap > 0.0 ? softcap_exp(sr, ka.softcap) : sr
+                    if (key > lim[i] || key < jlo[i] || key < nb || key >= walk_end) {
+                        val = -1.0e30
+                    }
+                    sv[c] = val
+                    m = max(m, val)
+                }
+                let mn = max(mx[i], simd_max(m))
+                let corr = exp(mx[i] - mn)
+                mx[i] = mn
+                var ps = 0.0
+                for [unroll_full] (c in range(2)) {
+                    let pv = sv[c] > -1.0e29 ? exp(sv[c] - mn) : 0.0
+                    ss[j * 64u + 2u * lane + uint(c)] = pv
+                    ps += pv
+                }
+                ls[i] = ls[i] * corr + simd_sum(ps)
+                if (lane == 0u) {
+                    sd[(j / 8u) * 64u + (j % 8u) * 9u] = corr
+                }
+            }
+            barrier()
+            for [unroll_full] (g in range(NR)) {
+                var md : simdgroup_float8x8
+                simdgroup_load(md, sd, uint(g) * 64u, 8u)
+                for [unroll_full] (i in range(int(DK) / (8 * NSG))) {
+                    simdgroup_multiply(lo[g * int(DK) / (8 * NSG) + i], md, lo[g * int(DK) / (8 * NSG) + i])
+                }
+            }
+            let vp = unsafe(addr(v[kv_at(krow, ka.kv_dim, khead + c0)]))
+            for [unroll_full] (kk in range(8)) {
+                var mp : simdgroup_float8x8[NR]
+                for [unroll_full] (g in range(NR)) {
+                    simdgroup_load(mp[g], ss, uint(g) * 512u + uint(kk) * 8u, 64u)
+                }
+                for [unroll_full] (i in range(int(DK) / (8 * NSG))) {
+                    var mv : simdgroup_half8x8
+                    simdgroup_load(mv, vp, uint(kk) * 8u * ka.kv_dim + uint(i) * 8u, ka.kv_dim)
+                    for [unroll_full] (g in range(NR)) {
+                        simdgroup_multiply_accumulate(lo[g * int(DK) / (8 * NSG) + i], mp[g], mv, lo[g * int(DK) / (8 * NSG) + i])
+                    }
+                }
+            }
+            nb += 64u
+        }
+        let writes_rows = ka.nsplit == 1u && ka.hass == 0u
+        barrier()
+        for [unroll_full] (i in range(8 * NR / NSG)) {
+            let j = sg + uint(NSG) * uint(i)
+            if (lane == 0u) {
+                sd[(j / 8u) * 64u + (j % 8u) * 9u] = writes_rows ? (ls[i] > 0.0 ? 1.0 / ls[i] : 0.0) : 1.0
+            }
+        }
+        barrier()
+        // a row's partial entry: `part_dims` sums, then the max and the total
+        let row_entries = heads * head_parts * ka.nsplit
+        let entry0 = (h * head_parts + c0 / part_dims) * ka.nsplit + gl_WorkGroupID.z
+        let ostride = writes_rows ? ka.qd : row_entries * (part_dims + 4u)
+        for [unroll_full] (g in range(NR)) {
+            var md : simdgroup_float8x8
+            simdgroup_load(md, sd, uint(g) * 64u, 8u)
+            let g0 = tile0 + uint(g) * 8u
+            let whole = g0 + 8u <= ka.qrows
+            let gbase = writes_rows ? kv_at(g0, ka.qd, h * DK + c0) : kv_at(g0 * row_entries + entry0, part_dims + 4u, c0 % part_dims)
+            for [unroll_full] (i in range(int(DK) / (8 * NSG))) {
+                simdgroup_multiply(lo[g * int(DK) / (8 * NSG) + i], md, lo[g * int(DK) / (8 * NSG) + i])
+                if (whole) {
+                    simdgroup_store(lo[g * int(DK) / (8 * NSG) + i], xb, gbase + uint64(i * 8), ostride)
+                } else {
+                    // the window's last rows: rows past the live ones are not the output's, a lane at a time through the scores
+                    barrier()
+                    simdgroup_store(lo[g * int(DK) / (8 * NSG) + i], ss, sg * 64u, 8u)
+                    barrier()
+                    for [unroll_full] (c in range(2)) {
+                        let el = 2u * lane + uint(c)
+                        let r = el / 8u
+                        if (g0 + r < ka.qrows) {
+                            let rbase = (writes_rows ? kv_at(g0 + r, ka.qd, h * DK + c0)
+                                : kv_at((g0 + r) * row_entries + entry0, part_dims + 4u, c0 % part_dims))
+                            xb[rbase + uint64(i * 8) + uint64(el % 8u)] = ss[sg * 64u + el]
+                        }
+                    }
+                }
+            }
+        }
+        if (!writes_rows && lane == 0u) {
+            for [unroll_full] (i in range(8 * NR / NSG)) {
+                let j = sg + uint(NSG) * uint(i)
+                if (tile0 + j < ka.qrows) {
+                    for (p in urange(head_parts)) {
+                        let stats_at = kv_at((tile0 + j) * row_entries + (h * head_parts + p) * ka.nsplit + gl_WorkGroupID.z, part_dims + 4u, part_dims)
+                        xb[stats_at] = mx[i]
+                        xb[stats_at + 1ul] = ls[i]
+                    }
+                }
+            }
+        }
+    }
+}
+
+//! the key-split flash on simdgroup matrices at a head of 64
+[metal_dispatch(name = "enc_attn_flash_sg64_c", pso = "g_pf_pso_attn_flash_sg64", tgmem = "metal_attn_flash_sg64_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 64, ka.ring % 64, ka.split_keys % 64")]
+class MetalAttnFlashSg64 : MetalAttnFlashSgT {
+    override DK = 64u
+    override QS = 2048
+
+    [metal_kernel(name="metal_attn_flash_sg64_msl")]
+    def metal_attn_flash_sg64 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices at a head of 96
+[metal_dispatch(name = "enc_attn_flash_sg96_c", pso = "g_pf_pso_attn_flash_sg96", tgmem = "metal_attn_flash_sg96_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 96, ka.ring % 64, ka.split_keys % 64")]
+class MetalAttnFlashSg96 : MetalAttnFlashSgT {
+    override DK = 96u
+    override QS = 3072
+
+    [metal_kernel(name="metal_attn_flash_sg96_msl")]
+    def metal_attn_flash_sg96 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices at a head of 128
+[metal_dispatch(name = "enc_attn_flash_sg128_c", pso = "g_pf_pso_attn_flash_sg128", tgmem = "metal_attn_flash_sg128_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 128, ka.ring % 64, ka.split_keys % 64")]
+class MetalAttnFlashSg128 : MetalAttnFlashSgT {
+    override DK = 128u
+    override QS = 4096
+
+    [metal_kernel(name="metal_attn_flash_sg128_msl")]
+    def metal_attn_flash_sg128 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices at a head of 256
+[metal_dispatch(name = "enc_attn_flash_sg256_c", pso = "g_pf_pso_attn_flash_sg256", tgmem = "metal_attn_flash_sg256_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 256, ka.ring % 64, ka.split_keys % 64")]
+class MetalAttnFlashSg256 : MetalAttnFlashSgT {
+    override DK = 256u
+    override QS = 8192
+
+    [metal_kernel(name="metal_attn_flash_sg256_msl")]
+    def metal_attn_flash_sg256 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices at a head of 512: eight simdgroups over sixteen rows, its Q tile inside the
+//! 32 KiB of threadgroup memory
+[metal_dispatch(name = "enc_attn_flash_sg512_c", pso = "g_pf_pso_attn_flash_sg512", tgmem = "metal_attn_flash_sg512_msl_tgmem", tg = 256,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 512, ka.ring % 64, ka.split_keys % 64")]
+class MetalAttnFlashSg512 : MetalAttnFlashSgT {
+    override DK = 512u
+    override NSG = 8
+    override NR = 2
+    override QS = 8192
+    override SS = 1024
+
+    [metal_kernel(name="metal_attn_flash_sg512_msl")]
+    def metal_attn_flash_sg512 {
+        attn_flash_sg_body()
+    }
+}
+
 //! the key-split flash's merge: every row's `nchmax` split entries a head part into the rows (`MetalSqAttnCombDT` under `NO_ROUTE`)
 [metal_dispatch(name = "enc_attn_flash_comb_c", pso = "g_pf_pso_attn_flash_comb", tgmem = "metal_attn_flash_comb_msl_tgmem", tg = 128,
     grid = "nheads, nrows", params = "nheads : int64, nrows : int64")]
@@ -8238,6 +8510,16 @@ var private g_pf_bxh : MetalBuffer?    //!< per-forward f16 activation scratch p
 var private g_pf_bxh2 : MetalBuffer?
 var private g_pf_bxh_flip : bool
 var private g_pf_bxh_bytes : uint64     //!< acquired panel capacity — pf_cvt_panel's fit check
+var private g_pf_bqh : MetalBuffer?    //!< a region-fed window's Q halves where no twin panel is wanted
+var private g_pf_bqh_bytes : uint64
+var private g_pf_twin_off_probe = false
+
+//! a test's stand-in for a box whose toolchain builds no twin-panel stamp: the forward wants no twin panel
+def public set_metal_prefill_twin_panels_off_probe_(off : bool) {
+    g_pf_twin_off_probe = off
+}
+
+def public get_metal_prefill_twin_panels_off_probe_() : bool => g_pf_twin_off_probe
 var private g_pf_pso_dq_q8 : MetalComputePipeline?   //!< q8 blob -> device f16 W panel (the dev-W pass)
 var private g_pf_pso_dq_k4 : MetalComputePipeline?   //!< the K-quant dequant passes onto the same panel
 var private g_pf_pso_dq_k5 : MetalComputePipeline?
@@ -8792,7 +9074,12 @@ var private g_pf_pso_attn_flash_split96 : MetalComputePipeline?    //!< ... of 9
 var private g_pf_pso_attn_flash_split128 : MetalComputePipeline?   //!< ... of 128
 var private g_pf_pso_attn_flash_split256 : MetalComputePipeline?   //!< ... of 256
 var private g_pf_pso_attn_flash_split512 : MetalComputePipeline?   //!< ... of 512
-var private g_pf_pso_attn_flash_comb : MetalComputePipeline?       //!< ... the merge of its splits
+var private g_pf_pso_attn_flash_comb : MetalComputePipeline?       //!< ... the merge of its splits, either back end's
+var private g_pf_pso_attn_flash_sg64 : MetalComputePipeline?    //!< the key-split flash on simdgroup matrices at a head of 64
+var private g_pf_pso_attn_flash_sg96 : MetalComputePipeline?    //!< ... of 96
+var private g_pf_pso_attn_flash_sg128 : MetalComputePipeline?   //!< ... of 128
+var private g_pf_pso_attn_flash_sg256 : MetalComputePipeline?   //!< ... of 256
+var private g_pf_pso_attn_flash_sg512 : MetalComputePipeline?   //!< ... of 512
 var private g_pf_pso_pexp : MetalComputePipeline?
 var private g_pf_pso_av_dev : MetalComputePipeline?
 var private g_pf_pso_av_dev128 : MetalComputePipeline?
@@ -8982,6 +9269,10 @@ def attn_flash_split_floor(tiles : int64) : int64 => tiles == 1l ? 128l : 256l
 
 var private g_pf_attn_split_served = 0l
 var private g_pf_attn_tiny_served = 0l
+var private g_pf_attn_sg_served = 0l
+
+//! Lifetime attention segments the key-split flash served on simdgroup matrices - the back end's witness.
+def public metal_prefill_attn_sg_served : int64 => g_pf_attn_sg_served
 
 //! Lifetime attention segments under one key step the decode's fused attention served - the form's witness.
 def public metal_prefill_attn_tiny_served : int64 => g_pf_attn_tiny_served
@@ -8989,31 +9280,47 @@ def public metal_prefill_attn_tiny_served : int64 => g_pf_attn_tiny_served
 //! Lifetime attention segments the key-split flash served - the form's witness.
 def public metal_prefill_attn_split_served : int64 => g_pf_attn_split_served
 
-//! the key-split flash's stamp at a head of `hs` and its layout - a simdgroup's dims, simdgroups a head, sixteen-row tiles a
-//! threadgroup, the `DS`/`SPD`/`RG` its class overrides; a null stamp at a head it has none for. The encoders stay one a
-//! stamp in `pf_enc_attn_split`: each binds its own threadgroup memory size
-def private attn_flash_split_stamp(hs : int64) : tuple<pso : MetalComputePipeline?; ds : int64; spd : int64; rg : int64> {
-    return (hs == 64l ? (pso = g_pf_pso_attn_flash_split64, ds = 64l, spd = 1l, rg = 2l)
-        : hs == 96l ? (pso = g_pf_pso_attn_flash_split96, ds = 96l, spd = 1l, rg = 2l)
-        : hs == 128l ? (pso = g_pf_pso_attn_flash_split128, ds = 128l, spd = 1l, rg = 2l)
-        : hs == 256l ? (pso = g_pf_pso_attn_flash_split256, ds = 128l, spd = 2l, rg = 2l)
-        : hs == 512l ? (pso = g_pf_pso_attn_flash_split512, ds = 128l, spd = 4l, rg = 1l)
-        : (pso = null, ds = 0l, spd = 0l, rg = 0l))
+//! the window's key-split flash's back end: the matrix unit's `MetalAttnFlashT` stamps, or `MetalAttnFlashSgT`'s on 8x8 simdgroup
+//! matrices where the unit's flash does not serve
+enum public AttnSplitBackEnd {
+    matrix_unit
+    simdgroup
 }
 
-def private pf_attn_split_pso(hs : int64) : MetalComputePipeline? => attn_flash_split_stamp(hs).pso
+//! the back end the window's key split runs on this box: the simdgroup one where the matrix unit's flash does not serve - no
+//! `attn_dev` crown, or its probe missed
+def public metal_prefill_attn_back_end : AttnSplitBackEnd => g_pf_attn_flash_ok ? AttnSplitBackEnd.matrix_unit : AttnSplitBackEnd.simdgroup
 
-//! the stamp's head layout at `hs` (`attn_flash_split_stamp`)
-def attn_flash_split_layout(hs : int64) : tuple<ds : int64; spd : int64; rg : int64> {
-    let st = attn_flash_split_stamp(hs)
-    return (ds = st.ds, spd = st.spd, rg = st.rg)
+//! the keys a step of the key split on `be` walks: the fewest keys behind a window's last row it serves
+def attn_flash_step(be : AttnSplitBackEnd) : int64 => be == AttnSplitBackEnd.simdgroup ? 64l : 16l
+
+//! the key-split flash's stamp at a head of `hs` on `be` and its layout - the merge's part dims, parts a head, sixteen-row
+//! groups a tile, the keys a step walks; a null stamp and no layout at a head no back end stamps
+def private attn_flash_split_stamp(be : AttnSplitBackEnd; hs : int64) : tuple<pso : MetalComputePipeline?; part_dims : int64; head_parts : int64; row_groups : int64; step : int64> {
+    let sg = be == AttnSplitBackEnd.simdgroup
+    let pso = (hs == 64l ? (sg ? g_pf_pso_attn_flash_sg64 : g_pf_pso_attn_flash_split64)
+        : hs == 96l ? (sg ? g_pf_pso_attn_flash_sg96 : g_pf_pso_attn_flash_split96)
+        : hs == 128l ? (sg ? g_pf_pso_attn_flash_sg128 : g_pf_pso_attn_flash_split128)
+        : hs == 256l ? (sg ? g_pf_pso_attn_flash_sg256 : g_pf_pso_attn_flash_split256)
+        : hs == 512l ? (sg ? g_pf_pso_attn_flash_sg512 : g_pf_pso_attn_flash_split512) : null)
+    let stamped = hs == 64l || hs == 96l || hs == 128l || hs == 256l || hs == 512l
+    return (stamped ? (pso = pso, part_dims = min(hs, 128l), head_parts = max(hs / 128l, 1l), row_groups = hs == 512l ? 1l : 2l,
+        step = attn_flash_step(be)) : (pso = null, part_dims = 0l, head_parts = 0l, row_groups = 0l, step = 0l))
 }
 
-//! the key-split flash can serve a window on this box: its knob, the rows8 probe, every head's stamp and the merge
-def private pf_attn_split_ready() : bool {
-    return (g_pf_env_attn_flash && g_pf_attn_flash_ok && g_pf_pso_attn_flash_comb != null && g_pf_pso_attn_flash_split64 != null
-        && g_pf_pso_attn_flash_split96 != null && g_pf_pso_attn_flash_split128 != null && g_pf_pso_attn_flash_split256 != null
-        && g_pf_pso_attn_flash_split512 != null)
+def private pf_attn_split_pso(be : AttnSplitBackEnd; hs : int64) : MetalComputePipeline? => attn_flash_split_stamp(be, hs).pso
+
+//! the stamp's head layout at `hs` on `be` (`attn_flash_split_stamp`)
+def attn_flash_split_layout(be : AttnSplitBackEnd; hs : int64) : tuple<part_dims : int64; head_parts : int64; row_groups : int64; step : int64> {
+    let st = attn_flash_split_stamp(be, hs)
+    return (part_dims = st.part_dims, head_parts = st.head_parts, row_groups = st.row_groups, step = st.step)
+}
+
+//! whether the key-split flash serves a window on this box: its knob, the merge, and every head's stamp on the box's back end
+def public metal_prefill_attn_split_on : bool {
+    let be = metal_prefill_attn_back_end()
+    return (g_pf_env_attn_flash && g_pf_pso_attn_flash_comb != null && pf_attn_split_pso(be, 64l) != null && pf_attn_split_pso(be, 96l) != null
+        && pf_attn_split_pso(be, 128l) != null && pf_attn_split_pso(be, 256l) != null && pf_attn_split_pso(be, 512l) != null)
 }
 
 //! a run of window rows a route row each: their output bytes `xoff`, their route rows' `rtoff`, `n` rows of `n_heads` heads of
@@ -9045,8 +9352,8 @@ def private pf_enc_route_attend(enc : MetalComputeEncoder?; kdt : KVDtype; bq, b
 }
 
 //! the key-split flash can serve a window whose attention layers carry heads of `head_size` and `hs_sw`
-def private pf_attn_split_heads(head_size, hs_sw : int64) : bool
-    => pf_attn_split_ready() && pf_attn_split_pso(head_size) != null && pf_attn_split_pso(hs_sw) != null
+def private pf_attn_split_heads(be : AttnSplitBackEnd; head_size, hs_sw : int64) : bool
+    => metal_prefill_attn_split_on() && pf_attn_split_pso(be, head_size) != null && pf_attn_split_pso(be, hs_sw) != null
 
 //! A segment under one key step from its history's start through the decode's fused attention, a route row a window row
 //! (`btrt`), each row's keys read off the slice in its codec; a tq4 slice's queries rotate into `btqrot` and the sums back
@@ -9070,11 +9377,10 @@ def private pf_enc_attn_tiny(t : Model; enc : MetalComputeEncoder?; sg : PfSeg; 
     g_pf_attn_tiny_served++
 }
 
-//! the key-split flash serves a segment's attention: its knob, the rows8 probe, a stamp at the head, a ring of whole steps,
-//! keys (`ka.npos`) that fill a step
-def private pf_attn_split_serves(ka : AttnArgs) : bool {
-    return (g_pf_env_attn_flash && g_pf_attn_flash_ok && pf_attn_split_pso(int64(ka.head_size)) != null && g_pf_pso_attn_flash_comb != null
-        && ka.ring % 16u == 0u && ka.npos >= 16u)
+def private pf_attn_split_serves(be : AttnSplitBackEnd; ka : AttnArgs) : bool {
+    let step = uint(attn_flash_step(be))
+    return (g_pf_env_attn_flash && pf_attn_split_pso(be, int64(ka.head_size)) != null && g_pf_pso_attn_flash_comb != null
+        && ka.ring % step == 0u && ka.npos >= step)
 }
 
 //! a segment's split: the splits, counted from a tile's first key, the keys a split walks, the row tiles, the partial plane's bytes
@@ -9088,31 +9394,31 @@ struct AttnFlashSplitPlan {
 //! the sliding window a split plan bounds a tile's walk by: none under a media span, whose rows reach keys past their window
 def attn_flash_plan_window(ka : AttnArgs) : int64 => ka.uend > 0u ? 0l : int64(ka.window)
 
-//! the keys a tile of `rg` sixteen-row groups walks over `nk` keys: its sliding `window`'s, or every key
-def attn_flash_walk_keys(nk, window, rg : int64) : int64 => window > 0l ? min(nk, window + rg * 16l + 16l) : nk
+//! the keys a tile of `rg` sixteen-row groups walks over `nk` keys in steps of `step`: its sliding `window`'s, or every key
+def attn_flash_walk_keys(nk, window, row_groups, step : int64) : int64 => window > 0l ? min(nk, window + row_groups * 16l + step) : nk
 
-//! the keys a split walks, on a step: `walk_keys` over `nsplit` splits
-def attn_flash_split_keys(walk_keys, nsplit : int64) : int64 => ((walk_keys + nsplit - 1l) / nsplit + 15l) / 16l * 16l
+//! the keys a split walks, on a step of `step` keys: `walk_keys` over `nsplit` splits
+def attn_flash_split_keys(walk_keys, nsplit, step : int64) : int64 => ((walk_keys + nsplit - 1l) / nsplit + step - 1l) / step * step
 
 //! the split of `rows` rows of `heads` heads of `hs` over `nk` keys under a sliding `window`, the grid aiming at `tgs`
 //! threadgroups
-def attn_flash_split_plan(hs, heads, rows, nk, window : int64; tgs : int64 = PF_ATTN_SPLIT_TGS;
+def attn_flash_split_plan(be : AttnSplitBackEnd; hs, heads, rows, nk, window : int64; tgs : int64 = PF_ATTN_SPLIT_TGS;
                           min_keys : int64 = 0l) : AttnFlashSplitPlan {
-    let lay = attn_flash_split_layout(hs)
-    let tiles = (rows + lay.rg * 16l - 1l) / (lay.rg * 16l)
-    let walk_keys = attn_flash_walk_keys(nk, window, lay.rg)
+    let lay = attn_flash_split_layout(be, hs)
+    let tiles = (rows + lay.row_groups * 16l - 1l) / (lay.row_groups * 16l)
+    let walk_keys = attn_flash_walk_keys(nk, window, lay.row_groups, lay.step)
     let floor = min_keys > 0l ? min_keys : attn_flash_split_floor(tiles)   //! a race pins its own floor
     let nsplit = clamp((tgs + tiles * heads - 1l) / (tiles * heads), 1l, max(1l, walk_keys / floor))
-    return AttnFlashSplitPlan(nsplit = nsplit, split_keys = attn_flash_split_keys(walk_keys, nsplit), tiles = tiles, part_bytes = uint64(rows * heads * lay.spd * nsplit * (lay.ds + 4l) * 4l))
+    return AttnFlashSplitPlan(nsplit = nsplit, split_keys = attn_flash_split_keys(walk_keys, nsplit, lay.step), tiles = tiles, part_bytes = uint64(rows * heads * lay.head_parts * nsplit * (lay.part_dims + 4l) * 4l))
 }
 
 //! the largest partial plane a split of the first rows of `rows` rows can ask - fewer rows can take more splits - over the
 //! keys behind the last of them, `nk`
-def attn_flash_split_bytes_max(hs, heads, rows, nk : int64) : uint64 {
-    let tile = attn_flash_split_layout(hs).rg * 16l
+def attn_flash_split_bytes_max(be : AttnSplitBackEnd; hs, heads, rows, nk : int64) : uint64 {
+    let tile = attn_flash_split_layout(be, hs).row_groups * 16l
     var most = 0ul
     for (t in range64(1l, (rows + tile - 1l) / tile + 1l)) {
-        most = max(most, attn_flash_split_plan(hs, heads, min(rows, t * tile), nk, 0l).part_bytes)
+        most = max(most, attn_flash_split_plan(be, hs, heads, min(rows, t * tile), nk, 0l).part_bytes)
     }
     return most
 }
@@ -9121,14 +9427,28 @@ def attn_flash_split_bytes_max(hs, heads, rows, nk : int64) : uint64 {
 //! V at `koff` / `voff`
 [arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash")]
 def private pf_enc_attn_split(enc : MetalComputeEncoder?; bqh : MetalBuffer?; qhoff : uint64; bk : MetalBuffer?; koff : uint64; bv : MetalBuffer?;
-                              voff : uint64; bpart, bxb : MetalBuffer?; xoff : uint64; ka : AttnArgs; heads : int64; bsnk : MetalBuffer?) {
+                              voff : uint64; bpart, bxb : MetalBuffer?; xoff : uint64; ka : AttnArgs; heads : int64; bsnk : MetalBuffer?;
+                              be : AttnSplitBackEnd) {
     let hs = int64(ka.head_size)
-    let sp = attn_flash_split_plan(hs, heads, int64(ka.qrows), int64(ka.npos), attn_flash_plan_window(ka))
+    let sp = attn_flash_split_plan(be, hs, heads, int64(ka.qrows), int64(ka.npos), attn_flash_plan_window(ka))
     var sa = attn_flash_split_args(ka, uint(sp.split_keys), uint(sp.nsplit))
     let writes_rows = sp.nsplit == 1l && ka.hass == 0u   //! the stamp writes the rows: no partial plane, no merge
     let bout = writes_rows ? bxb : bpart
     let ooff = writes_rows ? xoff : 0ul
-    if (hs == 64l) {
+    if (be == AttnSplitBackEnd.simdgroup) {
+        if (hs == 64l) {
+            enc_attn_flash_sg64_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+        } elif (hs == 96l) {
+            enc_attn_flash_sg96_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+        } elif (hs == 128l) {
+            enc_attn_flash_sg128_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+        } elif (hs == 256l) {
+            enc_attn_flash_sg256_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+        } else {
+            enc_attn_flash_sg512_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+        }
+        g_pf_attn_sg_served++
+    } elif (hs == 64l) {
         enc_attn_flash_split64_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
     } elif (hs == 96l) {
         enc_attn_flash_split96_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
@@ -9140,9 +9460,9 @@ def private pf_enc_attn_split(enc : MetalComputeEncoder?; bqh : MetalBuffer?; qh
         enc_attn_flash_split512_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
     }
     if (!writes_rows) {
-        let lay = attn_flash_split_layout(hs)
-        var cka = SqAttnCombDArgs(nchmax = uint(sp.nsplit), nheads = uint(heads * lay.spd), hs = uint(lay.ds), hass = ka.hass, hdiv = uint(lay.spd))
-        enc_attn_flash_comb_c(enc, bpart, bxb, xoff, cka, bsnk, heads * lay.spd, int64(ka.qrows))
+        let lay = attn_flash_split_layout(be, hs)
+        var cka = SqAttnCombDArgs(nchmax = uint(sp.nsplit), nheads = uint(heads * lay.head_parts), hs = uint(lay.part_dims), hass = ka.hass, hdiv = uint(lay.head_parts))
+        enc_attn_flash_comb_c(enc, bpart, bxb, xoff, cka, bsnk, heads * lay.head_parts, int64(ka.qrows))
     }
     g_pf_attn_split_served++
     g_pf_attn_flash_served++   // the one-pass form's witness counts its split stamps too
@@ -9450,6 +9770,7 @@ def public metal_prefill_shutdown {   // nolint:STYLE038 - flat one-release-per-
     release_handles(g_pf_pso_av_dev_t, g_pf_pso_av_dev128_t, g_pf_pso_attn_flash, g_pf_pso_attn_flash_mask)
     release_handles(g_pf_pso_attn_flash_split64, g_pf_pso_attn_flash_split96, g_pf_pso_attn_flash_split128, g_pf_pso_attn_flash_split256)
     release_handles(g_pf_pso_attn_flash_split512, g_pf_pso_attn_flash_comb)
+    release_handles(g_pf_pso_attn_flash_sg64, g_pf_pso_attn_flash_sg96, g_pf_pso_attn_flash_sg128, g_pf_pso_attn_flash_sg256, g_pf_pso_attn_flash_sg512)
     g_pf_attn_flash_ok = false
     release_handles(g_pf_pso_fc_twin, g_pf_pso_fc_pexp)
     release_handles(g_pf_pso_mm_t, g_pf_pso_mm_th, g_pf_pso_mm_t128, g_pf_pso_mm_th128, g_pf_pso_mm_thdb, g_pf_pso_mm_thdb128)
@@ -10085,9 +10406,16 @@ def private metal_prefill_init : bool {   // nolint:STYLE037,STYLE038 — flat o
         g_pf_pso_attn_flash_split128 = compile_stamp(metal_attn_flash_split128_msl, ok)
         g_pf_pso_attn_flash_split256 = compile_stamp(metal_attn_flash_split256_msl, ok)
         g_pf_pso_attn_flash_split512 = compile_stamp(metal_attn_flash_split512_msl, ok)
-        g_pf_pso_attn_flash_comb = compile_stamp(metal_attn_flash_comb_msl, ok)
         g_pf_pso_fc_twin = compile_stamp(metal_fc_twin_msl, ok)
         g_pf_pso_fc_pexp = compile_stamp(metal_fc_pexp_msl, ok)
+    }
+    g_pf_pso_attn_flash_comb = compile_stamp(metal_attn_flash_comb_msl, ok)
+    if (metal_prefill_attn_back_end() == AttnSplitBackEnd.simdgroup) {
+        g_pf_pso_attn_flash_sg64 = compile_stamp(metal_attn_flash_sg64_msl, ok)
+        g_pf_pso_attn_flash_sg96 = compile_stamp(metal_attn_flash_sg96_msl, ok)
+        g_pf_pso_attn_flash_sg128 = compile_stamp(metal_attn_flash_sg128_msl, ok)
+        g_pf_pso_attn_flash_sg256 = compile_stamp(metal_attn_flash_sg256_msl, ok)
+        g_pf_pso_attn_flash_sg512 = compile_stamp(metal_attn_flash_sg512_msl, ok)
     }
     g_pf_pso_moe_bucket = compile_stamp(metal_moe_bucket_msl, ok)
     g_pf_pso_moe_reduce = compile_stamp(metal_moe_reduce_msl, ok)
@@ -10276,7 +10604,7 @@ def private enc_gemm_mm_tail(enc : MetalComputeEncoder?; bwblob : MetalBuffer?; 
 
 //! Whether a forward takes its two f16 scratch panels: some stamp that reads one compiled.
 def private pf_twin_panels_wanted : bool {
-    return (g_pf_pso_mm_th != null || g_pf_pso_kq_mm4_th != null || g_pf_pso_kq_mm5_th != null
+    return !g_pf_twin_off_probe && (g_pf_pso_mm_th != null || g_pf_pso_kq_mm4_th != null || g_pf_pso_kq_mm5_th != null
         || g_pf_pso_kq_mm6_th != null || g_pf_pso_bf16_mm_th != null
         || g_pf_pso_hmm_th != null || pf_kq_iquant_th_any()   // the dev-W route and the iquant site twins read the panel
         || g_pf_pso_moe_mm_q8_th != null || g_pf_pso_moe_mm_mx4_th != null   //! the MoE down-site cvt consumes the panel too
@@ -10290,6 +10618,13 @@ def private pf_twin_panel(rows, kdim : int64) : MetalBuffer? {
     var bxh = g_pf_bxh_flip ? g_pf_bxh2 : g_pf_bxh
     g_pf_bxh_flip = !g_pf_bxh_flip
     return bxh
+}
+
+def private pf_q_half(rows, qd : int64) : MetalBuffer? {
+    if (g_pf_bxh != null) {
+        return pf_twin_panel(rows, qd)
+    }
+    return g_pf_bqh != null && uint64(rows * qd * 2l) <= g_pf_bqh_bytes ? g_pf_bqh : null
 }
 
 //! a scratch panel other than `busy`, the panel a later dispatch still reads
@@ -14608,7 +14943,7 @@ def private pf_enc_qsa_attend(t : Model; enc : MetalComputeEncoder?; q : PfQsaPi
 
 //! a segment under one key step from its history's start: the flash walks whole steps, and a slice's rows past its last key are
 //! no store's
-def private pf_seg_under_step(sg : PfSeg) : bool => sg.start_pos + sg.npos < 16l
+def private pf_seg_under_step(sg : PfSeg; step : int64) : bool => sg.start_pos + sg.npos < step
 
 //! a segment's K and V panels at layer `l`: its own gathered pair under the panel form over several segments, the window's otherwise
 def private pf_seg_panels(seg_panels : bool; i, nl_kv, l : int64; sbks, sbvs, bks, bvs : array<MetalBuffer?>) : tuple<k : MetalBuffer?; v : MetalBuffer?> {
@@ -14853,12 +15188,13 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     }
     pf_mark(ts_all, "setup: recurrent slots")
     let hidden_only = prefill_logits_skipped() && s.keep_hidden   //! the segments share keep_hidden (`pf_segments_servable`)
-    let split_heads = pf_attn_split_heads(head_size, hs_sw)
+    let attn_be = metal_prefill_attn_back_end()
+    let split_heads = pf_attn_split_heads(attn_be, head_size, hs_sw)
     let region_fed = (!hidden_only && g_pf_env_region && s.kv_dtype_k == KVDtype.f16 && s.kv_dtype_v == KVDtype.f16
         && (head_size % 32l) == 0l && (hs_sw % 32l) == 0l && g_pf_env_attn
         && (kv_region_rings(t) == 0l || npos_seg <= kv_region_ring_slack())
         && (split_heads || pf_qsa_all_picked(t, segs))
-        && seq_ok && g_pf_env_half_x && pf_twin_panels_wanted())   //! the Q twin rides a scratch panel, which covers the widest A panel
+        && seq_ok && g_pf_env_half_x)
     //! the panel forms store the window's rows in the region too: an f16 session's as halves, another codec's through its store stamp
     let panel_stores = !region_fed && !hidden_only && pf_kv_feed_codec_ok(t, s) && psos_ready(fixed_array(g_pf_pso_half_rows))
     let kvdt = s.kv_dtype_k
@@ -14883,7 +15219,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     for (sg in segs) {
         sg.kvrows = region_fed ? sg.mp : max(sg.nk64, sg.start_pos + sg.mp)
         kvrows_mx = max(kvrows_mx, sg.kvrows)
-        sg.tiny = (region_fed || panel_stores) && f16_kv && tiny_heads && pf_seg_under_step(sg)
+        sg.tiny = (region_fed || panel_stores) && f16_kv && tiny_heads && pf_seg_under_step(sg, attn_flash_step(attn_be))
         has_tiny_seg ||= sg.tiny
     }
     let kvrows_w = (region_fed || seg_panels) ? mp : segs[0].kvrows   //! the window's own K/V panel rows
@@ -14995,7 +15331,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     if (split_heads) {
         for (sg in segs) {
             for (hsx in [head_size, hs_sw]) {
-                bytes_part = max(bytes_part, attn_flash_split_bytes_max(hsx, n_heads, sg.npos, sg.start_pos + sg.npos))
+                bytes_part = max(bytes_part, attn_flash_split_bytes_max(attn_be, hsx, n_heads, sg.npos, sg.start_pos + sg.npos))
             }
         }
     }
@@ -15102,6 +15438,9 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     g_pf_bxh2 = want_xh ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_xh) : null
     g_pf_bxh_flip = false
     g_pf_bxh_bytes = want_xh ? bytes_xh : 0ul
+    let bytes_qh = bytes_q / 2ul
+    g_pf_bqh = region_fed && !want_xh ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_qh) : null
+    g_pf_bqh_bytes = g_pf_bqh != null ? bytes_qh : 0ul
     //! the largest layer-site N x K dequant output, capped at the big-panel ceiling: over-knee
     //! sites run as N-column TILES each under it, and the vocab classifier keeps the tg twin
     let wh_need = max(uint64(2l * max(dim, qd_mx) * max(hid_mx, max(nsh, max(2l * dim, di_dn)))),
@@ -15597,7 +15936,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                     //! a model with no q/k norm never reads the weights - bcos_l just keeps the binding valid
                     var bqkw = has_qkn ? upload_region_cat(addr < void? >(t.fblob[t.rms_q_offs[l]]), uint64(hs_l * 4l),
                         addr < void? >(t.fblob[t.rms_k_offs[l]]), uint64(hs_l * 4l)) : bcos_l
-                    bqh_q = (region_fed || mp >= CVT_MIN_ROWS) ? pf_twin_panel(mp, qd_l) : null
+                    bqh_q = region_fed ? pf_q_half(mp, qd_l) : mp >= CVT_MIN_ROWS ? pf_twin_panel(mp, qd_l) : null
                     bqh_q_live = true
                     let twin = !head_kv && bqh_q != null && g_pf_skip != "act_cvt"
                     pf_enc_qkn(enc, bq, kvsh ? bq : bks[l], kvsh ? bq : bvs[l], koff, bcos_l, bsin_l, bqkw, twin ? bqh_q : null, head_kv ? 0l : n_heads,
@@ -15672,7 +16011,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                     if (bqh_q_live) {
                         bqh_l = bqh_q
                     } elif (region_fed) {   //! the unfused rope left no twin: Q's halves carry the softmax scale
-                        bqh_l = pf_twin_panel(mp_q, qd_l)
+                        bqh_l = pf_q_half(mp_q, qd_l)
                         tw_half(enc, bq, bqh_l, mp_q * qd_l, scale_l)
                     } elif (mmattn || attn_split) {
                         bqh_l = pf_cvt_panel(enc, bq, mp_q, qd_l, g_pf_skip == "act_cvt")
@@ -15739,14 +16078,14 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                         dka.qrows = uint(pk0)
                         dka.npos = uint(sg.start_pos + pk0)
                         //! a panel-fed segment the split cannot take - under one key step with no store - takes the staged trio below
-                        let split_serves = bpart != null && pf_attn_split_serves(dka)
+                        let split_serves = bpart != null && pf_attn_split_serves(attn_be, dka)
                         if (split_ok && (region_fed || pk0 == 0l || split_serves)) {
                             if (pk0 > 0l && g_pf_skip != "attn_qk" && g_pf_skip != "attn_sm" && g_pf_skip != "attn_av") {
                                 if (!split_serves) {
                                     panic("dasLLAMA metal prefill: no window attention form serves layer {l}'s {pk0} rows over {dka.npos} keys at head {dka.head_size}, ring {dka.ring}{bpart == null ? ", no partial plane" : ""}")
                                 }
                                 pf_enc_attn_split(enc, bqh_l, uint64(sg.row0 * qd_l * 2l), region_fed ? g_arena : bkh, reg_kb, region_fed ? g_arena : bvh,
-                                    reg_vb, bpart, bxb, uint64(sg.row0 * qd_l * 4l), dka, n_heads, bsnk)
+                                    reg_vb, bpart, bxb, uint64(sg.row0 * qd_l * 4l), dka, n_heads, bsnk, attn_be)
                             }
                             if (pk0 < sg.npos) {
                                 pf_enc_qsa_attend(t, enc, qpick, sg, l, pk0, bq, bxb, bsnk, scale_l, u_hs_l, u_qd_l)
@@ -16396,6 +16735,11 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         g_pf_bxh2 = null
     }
     g_pf_bxh_bytes = 0ul
+    if (g_pf_bqh != null) {
+        pool_release(g_pf_pool, g_pf_bqh, g_pf_bqh_bytes)
+        g_pf_bqh = null
+    }
+    g_pf_bqh_bytes = 0ul
     if (g_pf_bwh != null) {
         pool_release(g_pf_pool, g_pf_bwh, bytes_wh)
         g_pf_bwh = null

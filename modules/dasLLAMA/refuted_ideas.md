@@ -521,6 +521,26 @@ the four-part stamp.
 **Lost because:** every row group re-reads the step's K and V, and the split rule already fills the grid.
 **Where it lost:** Metal, the M5 Max, 64 to 4096 rows behind 8K and 120K keys - 1.1 to 1.36 times the 32-row tile.
 
+## Fewer rows a tile for the simdgroup window flash
+
+**Code:** `harness/flash_sg_race.das`, `harness/_flash_sg_kernels.das`; the engine's stamps are `MetalAttnFlashSg*`.
+**Idea:** give the key-split flash on 8x8 simdgroup matrices eight or sixteen rows a threadgroup instead of 32, the
+eight-query tile, for more threadgroups on short windows.
+**Lost because:** a threadgroup loads each step's K and V matrices from device memory once for all its rows, so fewer rows
+load them more often, and the split rule already fills the grid.
+**Where it lost:** Metal, the M5 Max under `DASLLAMA_METAL_TENSOR=0` and the M1 Max, 64 to 4096 rows behind 8K and 120K
+keys - eight rows 0.38 to 1.01 of the staged trio and sixteen 0.27 to 0.84 on the M5 Max against the 32-row stamp's 0.24 to
+0.57, at heads of 64 to 256; on the M1 Max sixteen rows tie 32 at 64 to 128.
+
+## Four simdgroups for the simdgroup window flash at a head of 512
+
+**Code:** `harness/flash_sg_race.das`, `harness/_flash_sg_kernels.das`; the engine's stamp is `MetalAttnFlashSg512`.
+**Idea:** run head 512 on the same four simdgroups as the smaller heads, each a quarter of the head's columns.
+**Lost because:** a lane holds 16 accumulator matrices a row group, and the M1's register file spills them.
+**Where it lost:** Metal, the M1 Max, 64 to 4096 rows behind 8K and 120K keys - 1.9 to 3.3 times the staged trio at 8 and 16
+rows, against the eight-simdgroup stamp's 0.48 to 0.66; on the M5 Max under `DASLLAMA_METAL_TENSOR=0` it ran 0.56 to 0.72
+at 16 rows, the eight-simdgroup stamp 0.50 to 0.73.
+
 # Towers and media
 
 ## Folding TowerRms into ClsArAddRms
