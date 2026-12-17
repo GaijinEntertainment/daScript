@@ -370,3 +370,36 @@ jobs:
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: bash ci/check_cpp_dup.sh "$BASE_SHA" "$HEAD_SHA"
+
+  cpp_tidy:
+    if: github.event_name == 'pull_request' && inputs.lane != 'extended_nightly'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ github.event.pull_request.head.sha }}
+        fetch-depth: 0
+    - name: "Get CMake + Ninja"
+      uses: lukka/get-cmake@latest
+    - name: "Install clang-tidy"
+      run: sudo bash ci/apt_install.sh --no-install-recommends clang clang-tidy
+    - name: "Configure: compile database"
+      run: |
+        set -eux
+        CC=clang CXX=clang++ cmake --no-warn-unused-cli -B./build -G Ninja \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DDAS_GLFW_DISABLED=ON \
+          -DDAS_LLVM_DISABLED=ON \
+          -DDAS_AOT_EXAMPLES_DISABLED=ON
+    - name: "clang-tidy on added lines"
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        tidy=$(readlink -f "$(command -v clang-tidy)")
+        git diff -U0 "$BASE_SHA...$HEAD_SHA" -- src utils \
+          | python3 "${tidy%/bin/*}/share/clang/clang-tidy-diff.py" -p1 -path build -quiet \
+            -j "$(nproc)" -iregex '.*\.(c|cc|cpp)'

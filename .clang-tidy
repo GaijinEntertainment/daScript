@@ -1,0 +1,12 @@
+Checks: >-
+  -*,
+  clang-diagnostic-unused-*,
+  misc-unused-alias-decls,
+  misc-unused-using-decls
+WarningsAsErrors: '*'
+ExtraArgs:
+  - -Wno-error
+  - -Wunused-member-function
+  - -Wunused-template
+  - -Wunused-const-variable
+  - -Wunused-macros
