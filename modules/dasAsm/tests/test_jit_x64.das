@@ -6533,6 +6533,49 @@ def test_late_extern_rolled_back(t : T?) {
     unsafe(remove_jit(@@late_extern_calls))
     release(code)
 }
+struct NewBox {
+    value : int
+    twice : int
+}
+
+def NewBox(v : int) => NewBox(value = v, twice = 2 * v)
+
+[export, sideeffects]
+def new_shapes(k : int) : int {
+    var boxes = new <NewBox[3]>(k)
+    var empty = new <NewBox[2]>
+    var r = 0
+    for (b in boxes) {
+        r += b.value + b.twice
+    }
+    for (b in empty) {
+        r += b.value + 100
+    }
+    let lines = new fixed_array(k, 2 * k, 3)
+    r += (*lines)[0] + (*lines)[1] * 10 + (*lines)[2] * 1000
+    let numbers = new array<int>(k, 2)
+    r += length(*numbers) * 7 + (*numbers)[0]
+    unsafe {
+        delete boxes
+        delete empty
+    }
+    return r
+}
+
+[test(description = "new of a fixed array of structs with and without a constructor, and new of a literal and of a call's result, compile to the interpreter's answers")]
+def test_new_shapes(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = new_shapes(g_seven)
+    var code = jit_these(t, ["new_shapes"])
+    t |> success(has_jit_fastpath(@@new_shapes), "new_shapes runs native code")
+    t |> equal(new_shapes(g_seven), want)
+    unsafe(remove_jit(@@new_shapes))
+    release(code)
+}
+
 [extern(cdecl, late, name="dasbind_probe_stack_narrow", library="dasbind_probe")]
 def probe_stack_floats(a0, a1, a2, a3, a4, a5, a6, a7 : float; a8, a9, a10, a11, a12, a13, a14,
                        a15 : int64; a16 : int8; a17 : int16; a18 : float; a19 : int) : float => 0.0

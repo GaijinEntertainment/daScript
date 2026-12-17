@@ -1018,32 +1018,55 @@ class JitVisitor : JitFrame {
         return -1
     }
 
-    //! `new T(...)`: the struct is allocated by the runtime, its address
-    //! kept in a slot, and the literal that follows builds its fields
-    //! right there
+    //! true when the value under `new` is built straight in the new
+    //! memory: a literal, or any value the compiler hands that memory to
+    def ascends_in_place(expr : ExprAscend const?) : bool =>
+        (expr.subexpr is ExprMakeStruct || expr.subexpr is ExprMakeVariant
+            || expr.subexpr is ExprMakeTuple || expr.ascendFlags.useStackRef)
+
+    //! `new T(...)`: the value is allocated by the runtime, its address
+    //! kept in a slot, and a literal or a call that follows builds it
+    //! right there. Any other value is built in its own place and copied
+    //! into the new memory, as the interpreter does
     def override preVisitExprAscend(expr : ExprAscend const?) : void {
         return if (!empty(failed))
         let t = expr.subexpr._type
         let literal = (expr.subexpr is ExprMakeStruct || expr.subexpr is ExprMakeVariant
             || expr.subexpr is ExprMakeTuple)
-        if (!literal) {
+        let in_place = ascends_in_place(expr)
+        if (!in_place && (t.isHandle || expr.ascendFlags.allocate_on_stack)) {
             fail("new of an unsupported shape", expr.at)
             return
         }
+        let s = new_home(t, expr.ascendFlags.allocate_on_stack && !expr.ascendFlags.needTypeInfo,
+                         expr.ascendFlags.needTypeInfo ? t : null, expr.at)
+        return if (s < 0)
+        if (t.isHandle) {
+            constructed |> insert(key(expr.subexpr))
+        }
+        if (in_place && !literal && !t.isHandle) {
+            //! the memory a call builds its result in starts zeroed, as the
+            //! interpreter's starts
+            zero_bytes(Loc(kind = LocKind.ind, mem = slot_mem(s)), t.sizeOf)
+        }
+        if (in_place) {
+            making |> insert(key(expr.subexpr), Loc(kind = LocKind.ind, mem = slot_mem(s)))
+        }
+        making |> insert(key(expr), Loc(kind = LocKind.mem, mem = slot_mem(s), bits = 64, slot = s))
+    }
+
+    //! the memory of one new value of `t`: made by the type's own
+    //! function for a bound type, else bytes of the frame `on_stack`,
+    //! else from the heap, headed by what the runtime knows of
+    //! `described`. The answer is the slot that holds its address, -1
+    //! with the function failed
+    def new_home(t : TypeDeclPtr; on_stack : bool; described : TypeDecl const?;
+                 at : LineInfo) : int {
+        return bound_new(t, at) if (t.isHandle)
+        return in_frame(t.sizeOf) if (on_stack)
         let persistent = (t.baseType == Type.tStructure && t.structType != null
             && t.structType.flags.persistent)
-        var s = -1
-        if (t.isHandle) {
-            s = bound_new(t, expr.at)
-            return if (s < 0)
-            constructed |> insert(key(expr.subexpr))
-        } elif (expr.ascendFlags.allocate_on_stack && !expr.ascendFlags.needTypeInfo) {
-            s = in_frame(t.sizeOf)
-        } else {
-            s = allocated(t.sizeOf, expr.ascendFlags.needTypeInfo ? t : null, persistent, expr.at)
-        }
-        making |> insert(key(expr.subexpr), Loc(kind = LocKind.ind, mem = slot_mem(s)))
-        making |> insert(key(expr), Loc(kind = LocKind.mem, mem = slot_mem(s), bits = 64, slot = s))
+        return allocated(t.sizeOf, described, persistent, at)
     }
 
     //! `size` bytes from the context's heap, or from the process's when
@@ -1108,13 +1131,26 @@ class JitVisitor : JitFrame {
     def override visitExprNew(expr : ExprNew const?) : void {
         return if (!empty(failed))
         let t = expr.typeexpr
-        if (t.isHandle && !t.isArray && !expr.initializer) {
-            let object = bound_new(t, expr.at)
-            if (object >= 0) {
-                set_loc(expr,
-                        Loc(kind = LocKind.mem, mem = slot_mem(object), bits = 64, slot = object))
-            }
+        if (t.baseType == Type.tFixedArray) {
+            new_array(expr, t)
             return
+        }
+        return if (!new_ready(expr, t))
+        let s = new_object(expr, t)
+        return if (s < 0)
+        set_loc(expr, Loc(kind = LocKind.mem, mem = slot_mem(s), bits = 64, slot = s))
+    }
+
+    //! true when `new` can make objects of `t`, the arguments of a das
+    //! constructor passed; false with the function failed
+    def new_ready(expr : ExprNew const?; t : TypeDeclPtr) : bool {
+        if (t.isHandle) {
+            if (expr.initializer && (expr.func == null || !expr.func.flags.builtIn
+                    || expr.func.flags.interopFn)) {
+                fail("new of {describe(t)} with a constructor that is not a C function", expr.at)
+                return false
+            }
+            return !expr.initializer || builtin_target(expr.func, expr.at)
         }
         let record = t.baseType == Type.tStructure && t.structType != null
         //! a tuple or a variant is zeroed memory, as a struct with no
@@ -1122,18 +1158,65 @@ class JitVisitor : JitFrame {
         let plain = (t.baseType == Type.tTuple || t.baseType == Type.tVariant) && !expr.initializer
         if (t.isArray || (!record && !plain) || (expr.initializer && expr.func == null)) {
             fail("new of {describe(t)}", expr.at)
-            return
+            return false
         }
-        return if (pass_arguments(self, expr.arguments) < 0)
-        let s = (expr.allocate_on_stack ? in_frame(t.sizeOf)
-            : allocated(t.sizeOf, null, record && t.structType.flags.persistent, expr.at))
+        return pass_arguments(self, expr.arguments) >= 0
+    }
+
+    //! one new object of `t`, made and initialized: the answer is the
+    //! slot that holds its address, -1 with the function failed
+    def new_object(expr : ExprNew const?; t : TypeDeclPtr) : int {
+        let s = new_home(t, expr.allocate_on_stack, null, expr.at)
+        return -1 if (s < 0)
         let there = Loc(kind = LocKind.ind, mem = slot_mem(s))
-        if (expr.initializer) {
+        if (t.isHandle) {
+            //! the type's constructor builds over the object its `new` made,
+            //! as the interpreter's call does
+            if (expr.initializer) {
+                c_call_into(expr, expr.func, expr.arguments, there)
+            }
+        } elif (expr.initializer) {
             call_function(expr.func, there, expr.at, false)
         } else {
             zero_bytes(there, t.sizeOf)
         }
-        set_loc(expr, Loc(kind = LocKind.mem, mem = slot_mem(s), bits = 64, slot = s))
+        return empty(failed) ? s : -1
+    }
+
+    //! `new <T[N]>` is N objects made one by one, as `new T` makes each,
+    //! the constructor's arguments computed once; their addresses fill
+    //! the fixed array that is the answer. `t` is walked down to the type
+    //! under every dimension
+    def new_array(expr : ExprNew const?; t : TypeDeclPtr) {
+        if (t.baseType == Type.tFixedArray && t.firstType != null) {
+            new_array(expr, t.firstType)
+            return
+        }
+        if (expr.allocate_on_stack || (t.isHandle && expr.initializer)) {
+            fail("new of {describe(expr.typeexpr)}", expr.at)
+            return
+        }
+        return if (!new_ready(expr, t))
+        let built = call_home(expr, expr.stackTop, false,
+                              "new of {describe(expr.typeexpr)} with no place for its addresses")
+        return if (!empty(failed))
+        spill_pool()
+        let cursor = alloc_slot()
+        address(Reg.rax, built)
+        prog.a |> mov(slot_mem(cursor), Reg.rax)
+        let left = alloc_slot()
+        prog.a |> mov(qword_ptr(slot_mem(left)), expr._type.countOf)
+        let again = new_label(prog.a)
+        prog.a |> bind(again)
+        let s = new_object(expr, t)
+        return if (s < 0)
+        prog.a |> mov(Reg.rax, slot_mem(s))
+        prog.a |> mov(Reg.rcx, slot_mem(cursor))
+        prog.a |> mov(mem(Reg.rcx), Reg.rax)
+        prog.a |> alu(Alu.add, qword_ptr(slot_mem(cursor)), 8)
+        prog.a |> unary(Unary.dec, qword_ptr(slot_mem(left)))
+        prog.a |> jcc(Cond.ne, again)
+        set_loc(expr, built)
     }
 
     //! a tuple literal and a fixed array literal are built like a struct
@@ -1321,8 +1404,13 @@ class JitVisitor : JitFrame {
 
     def override visitExprAscend(expr : ExprAscend const?) : void {
         return if (!empty(failed))
-        take_ref(expr.subexpr)
-        set_loc(expr, take_made(expr))
+        let from = take_ref(expr.subexpr)
+        let home = take_made(expr)
+        if (!ascends_in_place(expr)) {
+            copy_bytes(Loc(kind = LocKind.ind, mem = home.mem), from, expr.subexpr._type.sizeOf)
+            release(from)
+        }
+        set_loc(expr, home)
     }
 
     //! a struct literal: its memory is zeroed, the struct's own
@@ -4954,16 +5042,29 @@ class JitVisitor : JitFrame {
             interop_call(expr)
             return
         }
-        let target = get_builtin_function_address(unsafe(reinterpret<Function?>(expr.func)))
-        let late = target == null && is_dasbind_extern(expr.func)
-        if (target == null && !late) {
-            fail("call of builtin {expr.name}", expr.at)
-            return
-        }
-        var args : array<Loc>
-        var signs, lent : array<int>
+        return if (!builtin_target(expr.func, expr.at))
         let built = c_built(expr)
         return if (!empty(failed))
+        c_call_into(expr, expr.func, expr.arguments, built)
+    }
+
+    //! true when the builtin `func` has a C address or is a late extern;
+    //! false with the function failed
+    def builtin_target(func : Function const?; at : LineInfo) : bool {
+        let target = get_builtin_function_address(unsafe(reinterpret<Function?>(func)))
+        return true if (target != null || is_dasbind_extern(func))
+        fail("call of builtin {func.name}", at)
+        return false
+    }
+
+    //! the call of the builtin `func` with `arguments`, its result built
+    //! at `built` when that names a place, else returned for `expr`
+    def c_call_into(expr : Expression const?; func : Function const?;
+                    arguments : dasvector`ptr`Expression const; built : Loc) {
+        let target = get_builtin_function_address(unsafe(reinterpret<Function?>(func)))
+        let late = target == null
+        var args : array<Loc>
+        var signs, lent : array<int>
         if (built.kind != LocKind.none) {
             let s = alloc_slot()
             address(Reg.rax, built)
@@ -4972,18 +5073,18 @@ class JitVisitor : JitFrame {
             signs |> push(0)
         }
         var position = 0
-        for (arg in expr.arguments) {
-            let any = (position < length(expr.func.arguments)
-                && expr.func.arguments[position]._type.baseType == Type.anyArgument)
+        for (arg in arguments) {
+            let any = (position < length(func.arguments)
+                && func.arguments[position]._type.baseType == Type.anyArgument)
             position ++
             return if (!c_operand(arg, any, args, signs, lent))
         }
-        if (expr.func.moreFlags.jitContextAndLineInfo) {
+        if (func.moreFlags.jitContextAndLineInfo) {
             c_context(args, signs, expr.at)
         }
         arm_temp_string(expr)
-        return if (!c_invoke(args, signs, lent, target, string(expr.name), expr.at,
-                             late ? expr.func : null))
+        return if (!c_invoke(args, signs, lent, target, string(func.name), expr.at,
+                             late ? func : null))
         if (built.kind == LocKind.none) {
             returned(expr, false)
             return
@@ -5272,7 +5373,7 @@ class JitVisitor : JitFrame {
 
     //! tells the callee of a `_temp_string_buffered` site that its string
     //! may go to the context's buffer
-    def arm_temp_string(expr : ExprCall const?) {
+    def arm_temp_string(expr : Expression const?) {
         if (temp_sites |> key_exists(key(expr))) {
             let wanted = mem(CTX, int(CONTEXT_OFFSET_OF_TEMP_STRING_WANTED))
             prog.a |> mov(sized(wanted, (temp_sites?[key(expr)] ?? false) ? 8 : 16), 1)
