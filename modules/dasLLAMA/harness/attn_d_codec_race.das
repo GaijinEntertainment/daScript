@@ -65,11 +65,11 @@ let CODECS = fixed_array(KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4)   //! the blo
 def private enc_attnd_codec(enc : MetalComputeEncoder?; dt : KVDtype; pso; bk, bv, bq, bpart, brt : MetalBuffer?; var ka : SqAttnDArgs;
                             heads, nsgs, nrows : int64) {
     if (dt == KVDtype.q8_0) {
-        enc_attnd_q8_c_pso(enc, pso, bk, bk, bv, bv, bq, bpart, brt, 0ul, ka, heads, nsgs, nrows)
+        enc_attnd_q8_c_pso(enc, pso, bk, bk, bv, bv, bq, 0ul, bpart, brt, 0ul, ka, heads, nsgs, nrows)
     } elif (dt == KVDtype.tq4) {
-        enc_attnd_tq4_c_pso(enc, pso, bk, bk, bv, bv, bq, bpart, brt, 0ul, ka, heads, nsgs, nrows)
+        enc_attnd_tq4_c_pso(enc, pso, bk, bk, bv, bv, bq, 0ul, bpart, brt, 0ul, ka, heads, nsgs, nrows)
     } else {
-        enc_attnd_nv4_c_pso(enc, pso, bk, bk, bv, bv, bq, bpart, brt, 0ul, ka, heads, nsgs, nrows)
+        enc_attnd_nv4_c_pso(enc, pso, bk, bk, bv, bv, bq, 0ul, bpart, brt, 0ul, ka, heads, nsgs, nrows)
     }
 }
 
@@ -145,7 +145,7 @@ def main {
                 var sb = 0
                 race_pair_ms(queue, 5, t16, tq[ai], $(enc) {
                     sa = (sa + 1) % nslots
-                    enc_attnd16_c_pso(enc, p16, bkh, bvh, bq, bpart_a, rt16[sa], 0ul, ka16, int64(heads), int64(nsgs), int64(nrows))
+                    enc_attnd16_c_pso(enc, p16, bkh, bvh, bq, 0ul, bpart_a, rt16[sa], 0ul, ka16, int64(heads), int64(nsgs), int64(nrows))
                     enc_attncombd_c_pso(enc, pc, bpart_a, by_a, 0ul, rt16[sa], 0ul, kac, bsink, int64(heads), int64(nrows))
                 }, $(enc) {
                     sb = (sb + 1) % nslots

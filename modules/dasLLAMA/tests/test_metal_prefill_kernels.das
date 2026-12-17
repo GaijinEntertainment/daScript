@@ -6459,7 +6459,7 @@ def private qsa_mask_flash_gate(t : T?; var dev, queue; kvh, kvmul, qoff, rows, 
                 attn_row_oracle(qf, r * qd + h * hs, kk, 0, vv, 0, kvd, h, hs, kvmul, n, 1.0, want, (lead + r) * qd + h * hs)
             }
         }
-        var ka = AttnArgs(qd = uint(qd), kv_dim = uint(kvd), head_size = uint(hs), kv_mul = uint(kvmul), npos = uint(nk),
+        let ka = AttnArgs(qd = uint(qd), kv_dim = uint(kvd), head_size = uint(hs), kv_mul = uint(kvmul), npos = uint(nk),
             np32 = uint((nk + 15) / 16 * 16), scale = 1.0, qoff = uint(qoff), qrows = uint(rows))
         var ma = attn_flash_mask_args(ka, uint(mw), uint(qoff + mrow), 2u)
         let bq = mc |> in_plain(qh)
@@ -6489,7 +6489,7 @@ def private qsa_mask_flash_gate(t : T?; var dev, queue; kvh, kvmul, qoff, rows, 
             invoke(kf.enc, enc, pso, qb, uint64(lead * qd * 2), k, kvat, v, kvat, mc.buf[bx], uint64(lead * qd * 4),
                 ma, mc.buf[bm], uint64(mlead * 4), tiles, int64(heads))
             invoke(kp.enc, enc, pso_p, qb, uint64(lead * qd * 2), k, kvat, v, kvat, mc.buf[bxp], uint64(lead * qd * 4),
-                ka, tiles, int64(heads))
+                attn_flash_whole_args(ka), tiles, int64(heads))
             stamp_run(sgq, pso_q) {
                 invoke(sgq.enc, enc, mc.buf[bqf], uint64(mrow * qd * 4), mc.buf[bqt], ga, int64(heads), int64(mrows))
             }

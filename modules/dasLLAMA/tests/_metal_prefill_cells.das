@@ -127,8 +127,9 @@ struct PrefillCell {
     grid : int2
     legs : array<PrefillLeg>
     cpu : array<int64>
-    gpu_rows : array<array<float>>   //!< deepstack: tails, then zero tails
-    cpu_rows : array<array<float>>
+    gpu_rows : array<array<float>>   //!< deepstack: tails, then zero tails; a logits cell: the prompt's last row
+    cpu_rows : array<array<float>>   //!< ... a logits cell: the prompt's last row, then the prompt one token short's
+    logits_bar : float               //!< past 0: the cell holds the prefill's last row to the CPU's within this share of its largest
 }
 
 //! one short window: its rows, the Metal legs' logits and pieces
@@ -843,6 +844,10 @@ def private media_arm_metal(t : T?; var m : Model; var kept : PrefillKept; promp
     }
 }
 
+//! the nvfp4 qkv cell's prefill-row bar, a share of the row's largest logit: the window's attention reads its own rows as the
+//! panels' halves where the CPU reads them back through nvfp4 - 0.11 apart; the prompt one token short 0.72
+let private QKV_NV4_BAR = 0.25
+
 //! the qkv arm: device prefill and decode on q8_0, tq4 and nvfp4 sessions
 def private qkv_metal(t : T?; m : Model; var kept : PrefillKept;
                       prompt : array<int64>) {   // nolint:LINT012,LINT019 - das_metal half
@@ -852,6 +857,18 @@ def private qkv_metal(t : T?; m : Model; var kept : PrefillKept;
         for (kdt in [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]) {
             var cell <- new_cell(m, PrefillReplay.generate, kdt, 24)
             cell.chunks |> push_clone(prompt)
+            if (kdt == KVDtype.nvfp4) {   // a lossy codec's greedy walk parts at a near tie: the prefill's last row against the CPU's
+                cell.logits_bar = QKV_NV4_BAR
+                with_flash_pinned() {
+                    with_metal_rails(MetalRails()) {
+                        let pf0 = metal_prefill_stats().prefills
+                        cell.gpu_rows |> emplace <| window_last_logits(m, prompt, kdt)
+                        t |> success(metal_prefill_stats().prefills > pf0, "qkv {kdt}: the prompt's window ran on the Metal prefill")
+                    }
+                }
+                kept.cells |> emplace(cell)
+                continue
+            }
             var gpuq : array<int64>
             with_dasllama_jobque() {
                 with_metal_rails(MetalRails()) {
@@ -863,7 +880,7 @@ def private qkv_metal(t : T?; m : Model; var kept : PrefillKept;
             }
             ids_leg(cell,
                     "GPU prefill x {kdt} KV: 24-token continuation matches the all-CPU control",
-                "", gpuq)
+                "qkv {kdt}", gpuq)
             delete gpuq
             kept.cells |> emplace(cell)
         }
@@ -882,22 +899,28 @@ def private q8_hybrid_metal(t : T?; var m : Model; var kept : PrefillKept; promp
     fused_metal(t, m, kept, prompt)
 }
 
-//! the attn-dev arm's stamp census over the device leg
-def private attn_dev_stamps(t : T?; n_attn, pexp_staged : int64) {
-    t |> equal(pexp_staged, 0l, "the held leg ran the staged trio")
-    t |> equal(metal_kernel_count("metal_attn_pexp"), n_attn * 2l,
-        "the device leg wrote every attention layer's rows in both windows")
-    t |> equal(metal_kernel_count("MetalAttnQKDev_metal_attn_qk_dev"), n_attn,
-        "the 32-row QK stamp served the first window")
-    t |> equal(metal_kernel_count("MetalAttnQKDev128_metal_attn_qk_dev"), n_attn,
-        "the 128-row QK stamp served the continuation")
-    t |> equal(metal_kernel_count("MetalAttnAVDev_metal_attn_av_dev"), n_attn,
-        "the 32-row AV stamp served the first window")
-    t |> equal(metal_kernel_count("MetalAttnAVDev128_metal_attn_av_dev"), n_attn,
-        "the 128-row AV stamp served the continuation")
+//! the attn-dev arm's stamp census over the device leg: the key-split flash at the model's head and its merge, every attention
+//! layer in both windows, no pair stamp
+[unused_argument(t, m, split_staged)]
+def private attn_dev_stamps(t : T?; m : Model; split_staged : int64) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let (n_attn, hs, heads) = (m.config.n_layers, m.config.head_size, m.config.n_heads)
+        let w1 = int64(ATTN_DEV_W1)
+        let w2 = int64(ATTN_DEV_W2)
+        var merges = 0l   //! the windows whose plan takes more than one split: a single split writes its rows, no merge
+        merges += attn_flash_split_plan(hs, heads, w1, w1, 0l).nsplit > 1l ? 1l : 0l
+        merges += attn_flash_split_plan(hs, heads, w2, w1 + w2, 0l).nsplit > 1l ? 1l : 0l
+        t |> equal(split_staged, 0l, "the control: the flash knob off ran the staged trio, no key-split stamp")
+        t |> equal(metal_kernel_count("metal_attn_flash_split{hs}"), n_attn * 2l,
+            "the key-split flash at a head of {hs} served every attention layer in both windows")
+        t |> equal(metal_kernel_count("metal_attn_flash_comb"), n_attn * merges, "... merged once a layer in each window its plan splits ({merges} of 2)")
+        t |> equal(metal_kernel_count("metal_attn_pexp") + metal_kernel_count("MetalAttnQKDev_metal_attn_qk_dev")
+            + metal_kernel_count("MetalAttnQKDev128_metal_attn_qk_dev") + metal_kernel_count("MetalAttnAVDev_metal_attn_av_dev")
+            + metal_kernel_count("MetalAttnAVDev128_metal_attn_av_dev"), 0l, "no pair stamp served")
+    }
 }
 
-//! the attn-dev arm's bar: device pair against staged trio
+//! the attn-dev arm's bar: key-split flash against staged trio
 def private attn_dev_bar(t : T?; m : Model; staged, device, device_off : array<float>) {
     let mag = logits_maxabs(staged)
     let diff = logits_maxdiff(device, staged)
@@ -908,18 +931,18 @@ def private attn_dev_bar(t : T?; m : Model; staged, device, device_off : array<f
         pick_device = argmax_of(device)
         pick_staged = argmax_of(staged)
     }
-    to_log(LOG_INFO, ("attn-dev: device pair vs staged trio, last-row logits max difference " +
+    to_log(LOG_INFO, ("attn-dev: key-split flash vs staged trio, last-row logits max difference " +
         "{diff} of max {mag} (bar {ATTN_DEV_BAR * mag}); one token off {diff_off}; next token " +
         "'{eyeball_text(m, [pick_device])}' vs '{eyeball_text(m, [pick_staged])}'\n"))
     t |> equal(pick_device, pick_staged,
                "both forms pick the same next token on the counting prompt")
     t |> success(diff <= ATTN_DEV_BAR * mag,
-        "the device pair's logits sit within the bar of the staged trio's ({diff} of {mag})")
+        "the key-split flash's logits sit within the bar of the staged trio's ({diff} of {mag})")
     t |> success(diff_off > ATTN_DEV_BAR * mag,
         "the prompt one token off lands outside the bar ({diff_off})")
 }
 
-//! the attn-dev arm: device pair against staged trio on the twin, a
+//! the attn-dev arm: key-split flash against staged trio on the twin, a
 //! 300-row window then a 384-row continuation; the drivers rebuilt
 //! under the arm's crowns and again under the form's after
 def private attn_dev_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - das_metal half
@@ -937,19 +960,22 @@ def private attn_dev_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - da
         pin_metal_tensor_crowns(CROWN_REGION)
         metal_prefill_shutdown()
         var inscope staged, device, device_off : array<float>
+        let flash_was = get_metal_prefill_attn_flash()
+        set_metal_prefill_attn_flash(true)
         with_metal_rails(MetalRails(decode = false)) {
-            let was_held = set_metal_prefill_held("attn_dev", true)
+            set_metal_prefill_attn_flash(false)
             metal_kernel_coverage_reset()
             staged <- two_window_logits(m, w1, w2) // nolint:PERF030 - fresh; the block runs once
-            let pexp_staged = metal_kernel_count("metal_attn_pexp")
-            set_metal_prefill_held("attn_dev", false)
-            t |> success(pf_attn_dev_ready(), "the device pair's stamps compiled under its crown")
+            let split_staged = metal_kernel_count("metal_attn_flash_split{m.config.head_size}")
+            set_metal_prefill_attn_flash(true)
             metal_kernel_coverage_reset()
             device <- two_window_logits(m, w1, w2) // nolint:PERF030 - fresh; the block runs once
-            attn_dev_stamps(t, m.config.n_layers, pexp_staged)
+            if (!flash_probe_missed(t, "attn-dev")) {
+                attn_dev_stamps(t, m, split_staged)
+            }
             device_off <- two_window_logits(m, w1, w2_off) // nolint:PERF030 - fresh; runs once
-            set_metal_prefill_held("attn_dev", was_held)
         }
+        set_metal_prefill_attn_flash(flash_was)
         attn_dev_bar(t, m, staged, device, device_off)
         restore_crowns(crowns)
         metal_prefill_shutdown()
@@ -996,23 +1022,28 @@ def private region_forms(t : T?; m : Model;
         metal_kernel_coverage_reset()
         let served0 = metal_prefill_region_served()
         r.panels <- two_window_logits(m, mw.w1, mw.w2)
+        if (flash_probe_missed(t, "region")) {
+            set_metal_attn_slab_scores_probe_(slab_scores)
+            return <- r
+        }
         t |> equal(metal_prefill_region_served() - served0, 0l,
             "the knob off serves no window on the region-fed form")
         let half_panels = metal_kernel_count("metal_half_rows")
-        t |> equal(metal_kernel_count("MetalAttnQKDev_metal_attn_qk_dev"), n_attn,
-            "the device pair serves the 300-row window alone - 20 rows sit under its floor")
+        t |> equal(metal_kernel_count("metal_attn_flash_split{m.config.head_size}"), n_attn,
+            "the panels' half twins serve the 300-row window on the key-split flash - 20 rows sit under the twins' floor")
         set_metal_prefill_region(true)
         metal_kernel_coverage_reset()
         r.region <- two_window_logits(m, mw.w1, mw.w2)
         t |> equal(metal_prefill_region_served() - served0, 2l,
                    "both windows ran the region-fed form")
         t |> equal(half_panels - metal_kernel_count("metal_half_rows"), n_attn * 2l, ("the panel " +
-            "form's 300-row window converts its rows for the device pair and again into the " +
+            "form's 300-row window converts its rows for the key-split flash and again into the " +
             "region: a layer's two passes more than the region-fed form's"))
-        t |> equal(metal_kernel_count("MetalAttnQKDev_metal_attn_qk_dev"), n_attn * 2l,
-            "the device pair serves the 20-row continuation too")
-        t |> equal(metal_kernel_count("MetalAttnQKDev128_metal_attn_qk_dev"), 0l,
-            "the whole 300-row window takes no 128-row stamp (the pieced legs' control)")
+        t |> equal(metal_kernel_count("metal_attn_flash_split{m.config.head_size}"), n_attn * 2l,
+            "the key-split flash serves both region-fed windows")
+        t |> equal(metal_kernel_count("metal_attn_pexp") + metal_kernel_count("MetalAttnQKDev_metal_attn_qk_dev")
+            + metal_kernel_count("MetalAttnQKDev128_metal_attn_qk_dev") + metal_kernel_count("MetalAttnAVDev_metal_attn_av_dev")
+            + metal_kernel_count("MetalAttnAVDev128_metal_attn_av_dev"), 0l, "... and no pair stamp")
         var inscope region_off <- two_window_logits(m, mw.w1, mw.w2_off)
         r.mag = logits_maxabs(r.panels)
         let diff = logits_maxdiff(r.region, r.panels)
@@ -1029,80 +1060,97 @@ def private region_forms(t : T?; m : Model;
     return <- r
 }
 
-//! the window taken in score-slab pieces against the whole window
-def private region_pieced(t : T?; m : Model; mw : RegionWins;
-                          r : RegionRows) {   // nolint:LINT012,LINT019 - das_metal half
+let private TINY_ROWS = 9l   //! a window under one 16-key step from position 0
+
+//! a window under one key step from position 0, then a continuation: the region-fed form takes the decode's fused attention
+//! for every attention layer of the first window; the continuation's logits within the bar of the same rows as one window, which
+//! the key-split flash serves whole
+[unused_argument(t, m, mw)]
+def private region_tiny(t : T?; m : Model; mw : RegionWins) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let n_attn = m.config.n_layers
-        let slab_scores = get_metal_attn_slab_scores_probe_()
-        //! a 300-row slab over 320 keys: 256 a piece, whole tiles
-        set_metal_attn_slab_scores_probe_(uint64(m.config.n_heads * 320l * 300l))
-        metal_kernel_coverage_reset()
-        var inscope pieced <- two_window_logits(m, mw.w1, mw.w2)
-        t |> equal(metal_kernel_count("MetalAttnQKDev128_metal_attn_qk_dev"), n_attn,
-            "the 300-row window's first piece is 256 rows, on the 128-row stamp")
-        t |> equal(metal_kernel_count("MetalAttnQKDev_metal_attn_qk_dev"), n_attn * 2l,
-            "its 44 rows left and the 20-row window take the 32-row stamp")
-        let diff_pieced = logits_maxdiff(pieced, r.region)
-        var inscope pieced_off <- two_window_logits(m, mw.w1, mw.w2_off)
-        let diff_pieced_off = logits_maxdiff(pieced_off, r.region)
-        let prior_region = get_metal_prefill_region()
-        set_metal_prefill_region(false)
-        metal_kernel_coverage_reset()
-        var inscope pieced_panels <- two_window_logits(m, mw.w1, mw.w2)
-        t |> equal(metal_kernel_count("MetalAttnQKDev128_metal_attn_qk_dev"), n_attn,
-            "the panels form's 300-row window goes in the same pieces")
-        let diff_pieced_panels = logits_maxdiff(pieced_panels, r.panels)
-        set_metal_attn_slab_scores_probe_(slab_scores)
-        set_metal_prefill_region(prior_region)
-        var pick_pieced, pick_whole = 0l
-        with_dasllama_jobque() {
-            pick_pieced = argmax_of(pieced)
-            pick_whole = argmax_of(r.region)
+        let rows = TINY_ROWS + 20l
+        var inscope w1 <- slice_ids(mw.whole, 0l, TINY_ROWS)
+        var inscope w2 <- slice_ids(mw.whole, TINY_ROWS, rows)
+        var inscope w2_off <- slice_ids(mw.whole, TINY_ROWS + 1l, rows + 1l)
+        var inscope whole <- slice_ids(mw.whole, 0l, rows)
+        t |> equal(length(w1), int(TINY_ROWS), "the first window holds {TINY_ROWS} rows, under one key step")
+        set_metal_prefill_region(true)
+        {
+            let tiny0 = metal_prefill_attn_tiny_served()
+            var inscope one <- window_last_logits(m, whole)
+            t |> equal(metal_prefill_attn_tiny_served() - tiny0, 0l, "the control: the {rows}-row window from position 0 counts no segment under a step")
+            let tiny1 = metal_prefill_attn_tiny_served()
+            var inscope region <- two_window_logits(m, w1, w2)
+            t |> equal(metal_prefill_attn_tiny_served() - tiny1, m.config.n_layers,
+                "the {TINY_ROWS}-row window from position 0: every attention layer on the decode's fused attention, reading the slice in place")
+            var inscope region_off <- two_window_logits(m, w1, w2_off)
+            t |> success(all_finite(one) && all_finite(region) && all_finite(region_off), "every compared logit is finite")
+            let mag = logits_maxabs(one)
+            let diff = logits_maxdiff(region, one)
+            let diff_off = logits_maxdiff(region_off, one)
+            var pick_tiny, pick_one = 0l
+            with_dasllama_jobque() {
+                pick_tiny = argmax_of(region)
+                pick_one = argmax_of(one)
+            }
+            to_log(LOG_INFO, ("region tiny: after the {TINY_ROWS}-row window, last-row logits max difference {diff} of max {mag} " +
+                "(bar {ATTN_DEV_BAR * mag}) against one {rows}-row window; one token off {diff_off}; next token " +
+                "'{eyeball_text(m, [pick_tiny])}' vs '{eyeball_text(m, [pick_one])}'\n"))
+            t |> success(diff <= ATTN_DEV_BAR * mag, "... and the continuation's logits within the bar of the one window's ({diff} of {mag})")
+            t |> success(diff_off > ATTN_DEV_BAR * mag, "the continuation one token off lands outside the bar ({diff_off})")
         }
-        to_log(LOG_INFO, ("pieced window vs whole, last-row logits max difference: region-fed " +
-            "{diff_pieced}, panels {diff_pieced_panels}, one token off {diff_pieced_off}; next " +
-            "token '{eyeball_text(m, [pick_pieced])}' vs '{eyeball_text(m, [pick_whole])}'\n"))
-        t |> equal(diff_pieced, 0.0,
-                   "the region-fed window in pieces lands the whole window's logits to the bit")
-        t |> equal(diff_pieced_panels, 0.0, "and the panels form's")
-        t |> success(diff_pieced_off > ATTN_DEV_BAR * r.mag, ("the pieced window one token off " +
-            "lands outside the bar ({diff_pieced_off}): the pieces carry the window"))
+        region_tiny_span(t, m, mw)
     }
 }
 
-//! the window under a slab probed below one step: the slab holds the
-//! step's rows at the least, and the window is served on the device
-def private region_slab_floor(t : T?; m : Model; mw : RegionWins;
-                              r : RegionRows) {   // nolint:LINT012,LINT019 - das_metal half
+let private TINY_SPAN = 8l   //! a non-causal span under one key step from position 0
+
+//! `rows` of `ids` as embedding rows, the first `span` of them one non-causal span, as one prefill call; then `tail` as text
+def private span_then_text(m : Model; ids, tail : array<int64>; span : int64) : array<float> {
+    var out : array<float>
+    with_dasllama_jobque() {
+        var s = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
+        let n = long_length(ids)
+        var inscope rows : array<float>
+        rows |> resize(n * m.config.dim)
+        embed_text_rows(m, ids, rows, 0l)
+        if (span > 0l) {
+            eval_embd_span_(m, s, rows, n, 0l, span)
+        } else {
+            eval_(m, s, ids)
+        }
+        if (!empty(tail)) {
+            eval_(m, s, tail)
+        }
+        out := s.logits
+        delete s
+    }
+    return <- out
+}
+
+//! a non-causal span under one key step from position 0: the decode's fused attention reads the span whole on each of its
+//! rows, so the continuation's logits sit within the bar of the same rows as one window the key-split flash serves; the span
+//! read causally lands outside it
+def private region_tiny_span(t : T?; m : Model; mw : RegionWins) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let n_attn = m.config.n_layers
-        let slab_scores = get_metal_attn_slab_scores_probe_()
-        var inscope floored : array<float>
-        var served, qk128, qk32 = 0l
-        with_put_back($ { set_metal_attn_slab_scores_probe_(slab_scores) }) {
-            //! a 100-row slab over 320 keys: under one step, the floor's 256 rows a piece
-            set_metal_attn_slab_scores_probe_(uint64(m.config.n_heads * 320l * 100l))
-            metal_kernel_coverage_reset()
-            let served0 = metal_prefill_region_served()
-            floored <- two_window_logits(m, mw.w1, mw.w2) // nolint:PERF030 - fresh; the block runs once
-            served = metal_prefill_region_served() - served0
-            qk128 = metal_kernel_count("MetalAttnQKDev128_metal_attn_qk_dev")
-            qk32 = metal_kernel_count("MetalAttnQKDev_metal_attn_qk_dev")
-        }
-        let diff = logits_maxdiff(floored, r.region)
-        var pick_floor, pick_whole = 0l
-        with_dasllama_jobque() {
-            pick_floor = argmax_of(floored)
-            pick_whole = argmax_of(r.region)
-        }
-        to_log(LOG_INFO, ("slab floor: a slab probed to 100 rows, windows served on the region-fed form {served}, " +
-            "128-row stamp {qk128}, 32-row stamp {qk32}; last-row logits max difference to the whole window {diff}; next " +
-            "token '{eyeball_text(m, [pick_floor])}' vs '{eyeball_text(m, [pick_whole])}'\n"))
-        t |> equal(served, 2l, "a slab probed under one step serves both windows on the device: no decline")
-        t |> equal(qk128, n_attn, "the floor served: the 300-row window's first piece is the step's 256 rows, on the 128-row stamp")
-        t |> equal(qk32, n_attn * 2l, "its 44 rows left and the 20-row window take the 32-row stamp")
-        t |> equal(diff, 0.0, "the floor served: the window under a slab below one step lands the whole window's logits to the bit")
+        var inscope head <- slice_ids(mw.whole, 0l, TINY_SPAN)
+        var inscope tail <- slice_ids(mw.whole, TINY_SPAN, TINY_SPAN + 20l)
+        var inscope whole <- slice_ids(mw.whole, 0l, TINY_SPAN + 20l)
+        var inscope none : array<int64>
+        let tiny0 = metal_prefill_attn_tiny_served()
+        var inscope two <- span_then_text(m, head, tail, TINY_SPAN)
+        t |> equal(metal_prefill_attn_tiny_served() - tiny0, m.config.n_layers,
+            "the {TINY_SPAN}-row span from position 0: every attention layer on the decode's fused attention")
+        var inscope one <- span_then_text(m, whole, none, TINY_SPAN)
+        var inscope causal <- span_then_text(m, head, tail, 0l)
+        t |> success(all_finite(two) && all_finite(one) && all_finite(causal), "every compared logit is finite")
+        let mag = logits_maxabs(one)
+        let diff = logits_maxdiff(two, one)
+        let diff_causal = logits_maxdiff(causal, one)
+        to_log(LOG_INFO, ("region tiny span: after the {TINY_SPAN}-row span, last-row logits max difference {diff} of max {mag} " +
+            "(bar {ATTN_DEV_BAR * mag}) against one window; the span read causally {diff_causal}\n"))
+        t |> success(diff <= ATTN_DEV_BAR * mag, "the span's rows see it whole: the continuation within the bar of the one window's ({diff} of {mag})")
+        t |> success(diff_causal > ATTN_DEV_BAR * mag, "the control: the span read causally lands outside the bar ({diff_causal})")
     }
 }
 
@@ -1165,12 +1213,14 @@ def private region_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - das_
         pin_metal_tensor_crowns(CROWN_REGION)
         metal_prefill_shutdown()
         let prev_region = get_metal_prefill_region()
-        with_metal_rails(MetalRails(decode = false)) {
-            var inscope rows <- region_forms(t, m, mw)
-            region_pieced(t, m, mw, rows)
-            region_slab_floor(t, m, mw, rows)
-            var inscope step_panels <- region_steps(t, m, mw)
-            region_panel_feed(t, m, mw, step_panels)
+        with_flash_pinned() {
+            with_metal_rails(MetalRails(decode = false)) {
+                var inscope rows <- region_forms(t, m, mw)
+                return if (!metal_prefill_attn_flash_on())   //! `region_forms` skipped: the region-fed form stands down with the flash
+                region_tiny(t, m, mw)
+                var inscope step_panels <- region_steps(t, m, mw)
+                region_panel_feed(t, m, mw, step_panels)
+            }
         }
         set_metal_prefill_region(prev_region)
         restore_crowns(crowns)
@@ -2258,6 +2308,10 @@ def private cpu_cell(t : T?; var m : Model; var cell : PrefillCell) {
                 log_gen_texts(m, leg.log_tag, cell.cpu, leg.ids)
             }
         }
+        if (cell.logits_bar > 0.0) {
+            var inscope short <- slice_ids(cell.chunks[0], 0l, long_length(cell.chunks[0]) - 1l)
+            cell.cpu_rows <- [window_last_logits(m, cell.chunks[0], cell.kdt), window_last_logits(m, short, cell.kdt)]
+        }
         if (cell.replay == PrefillReplay.deepstack) {
             cell.cpu_rows <- [prefill_rows(m, cell.kdt, cell.replay, cell.chunks, cell.grid, true),
                 prefill_rows(m, cell.kdt, cell.replay, cell.chunks, cell.grid, false)]
@@ -2320,7 +2374,30 @@ def private deepstack_verdict(t : T?; cell : PrefillCell) {
                  "{kdt} the GPU add contribution matches the CPU's ({dd} vs {a_gpu})")
 }
 
+def private logits_verdict(t : T?; cell : PrefillCell) {
+    t |> equal(length(cell.gpu_rows), 1, "qkv {cell.kdt}: the GPU prefill kept its last row")
+    t |> equal(length(cell.cpu_rows), 2, "qkv {cell.kdt}: the CPU replay kept the prompt's row and the one-token-short row")
+    return if (length(cell.gpu_rows) != 1 || length(cell.cpu_rows) != 2)
+    t |> success(all_finite(cell.gpu_rows[0]) && all_finite(cell.cpu_rows[0]) && all_finite(cell.cpu_rows[1]),
+        "qkv {cell.kdt}: every compared logit is finite")
+    let mag = logits_maxabs(cell.cpu_rows[0])
+    let diff = logits_maxdiff(cell.gpu_rows[0], cell.cpu_rows[0])
+    let diff_off = logits_maxdiff(cell.gpu_rows[0], cell.cpu_rows[1])
+    var pick_gpu, pick_cpu = 0l
+    with_dasllama_jobque() {
+        pick_gpu = argmax_of(cell.gpu_rows[0])
+        pick_cpu = argmax_of(cell.cpu_rows[0])
+    }
+    to_log(LOG_INFO, "qkv {cell.kdt}: prefill last-row logits max difference {diff} of max {mag}; one token short {diff_off}; next token id {pick_gpu} vs the CPU's {pick_cpu}\n")
+    t |> equal(pick_gpu, pick_cpu, "GPU prefill x {cell.kdt} KV: the prompt's next token is the CPU's")
+    t |> success(diff <= cell.logits_bar * mag, "... its last-row logits within {cell.logits_bar} of the row's largest ({diff} of {mag})")
+    t |> success(diff_off > cell.logits_bar * mag, "... the prompt one token short lands outside it ({diff_off})")
+}
+
 def private cell_verdict(t : T?; cell : PrefillCell) {
+    if (cell.logits_bar > 0.0) {
+        logits_verdict(t, cell)
+    }
     for (leg in cell.legs) {
         t |> success(ids_equal(cell.cpu, leg.ids), leg.text)
     }

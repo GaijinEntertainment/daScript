@@ -114,17 +114,17 @@ segment's rows up to the split: a row under the dense line keeps every key, a ro
 sees whole whose bit is clear, and a block the row has not finished is kept, its cells bounded by the causal test. A lane
 holds each of its two rows' current mask word across the eight steps the word covers and reads the plane again only when
 the word changes or its four keys span two blocks; a mask read a key costs the form 3% of its window time at 12K keys on the M5 Max. The
-mask words ride the flash's uniform with `AttnArgs`' fields (`AttnFlashMaskArgs`). The form serves where the window's one-pass
+mask words ride the flash's uniform with `AttnArgs`' fields (`AttnFlashArgs`). The form serves where the window's one-pass
 flash serves the layer, its stamps built, the one-pass probe passed and a block a power of two of at least four keys - a
 lane's four keys then span two blocks at most - and where the seat is on (`set_metal_qsa_mask`,
 `DASLLAMA_METAL_QSA_MASK`). The queries enter as halves, as the flash's dense rows' do, where the gather reads f32 queries.
 
 **The masked form reads K and V halves: the region's rows on a region-fed window, the panels' twins on a panel-fed one.** A
 block codec's window is panel-fed: its panels hold the cached rows and its own rows as the region stores them
-(`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region`), and the device pair's twin pass (`enc_kv_twin`) has their halves
+(`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region`), and the twin pass (`enc_kv_twin`) has their halves
 with the softmax scale on K, where a region-fed window's Q carries it. So a block codec's picked rows take the masked flash
 for the segments an f16 window's do, with no stamp of their own and no rotation under tq4, and a panel-fed segment with no
-row to mask keeps the device pair.
+row to mask takes the key-split flash.
 
 **No step of the masked flash is skipped for the tile's rows' picks.** On Flash-Next's own picks a 32-row tile's 16-key
 steps that no row of the tile keeps are 1% of the steps at 4K keys, 7% at 8K and 15 to 20% at 16K, under the knee.

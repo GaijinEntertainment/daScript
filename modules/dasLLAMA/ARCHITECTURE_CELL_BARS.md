@@ -31,3 +31,17 @@ RTX PRO 4500 fleet pod, one home a run.
   Read at 1.2e-7 on the encoder's rows and 1.5e-7 on the step's on the Radeon 8060S (the KHR mode; `test_vkt_nmt` through
   dastest under `-jit` and `DASLLAMA_GPU=1`, `DAS_TUNE_POLICY` and `DASLLAMA_COOPMAT` unset). The control is a poisoned
   quant of a gathered row on the same bar, which lands 13.8 and 8.2 off.
+- **The nvfp4 qkv cell's prefill row** (`QKV_NV4_BAR`, `tests/_metal_prefill_cells.das`): the Metal prefill's last-row
+  logits on an nvfp4 K/V session against the CPU's, 0.25 of the row's largest logit. The window's attention reads its own
+  rows as the panels' halves where the CPU reads them back through nvfp4, so the rows part by the codec's rounding; read at
+  0.11 on Llama-3.2-1B-Instruct Q8_0 on the M5 Max (`--area llm --arm qkv`). The control is the prompt one token short,
+  0.72 off.
+- **The region arm's window under one key step** (`region_tiny`, `ATTN_DEV_BAR`, `tests/_metal_prefill_cells.das`): the
+  last-row logits after a 9-row window the decode's fused attention serves and a 20-row continuation, against the same 29
+  rows as one window the key-split flash serves, 0.4% of the row's largest logit - the attn-dev arm's bar. Read at 0.0112
+  of 20.98 on Llama-3.2-1B-Instruct Q8_0 on the M5 Max (`--area llm --arm region`); the continuation one token off lands
+  15.1 off.
+- **The region arm's non-causal span under one key step** (`region_tiny_span`, `ATTN_DEV_BAR`, `tests/_metal_prefill_cells.das`):
+  the last-row logits after an 8-row span from position 0 the decode's fused attention serves and a 20-row continuation,
+  against the same rows as one window the key-split flash serves, 0.4% of the row's largest logit. Read at 0.0132 of 24.28
+  on Llama-3.2-1B-Instruct Q8_0 on the M5 Max (`--area llm --arm region`); the span read causally lands 2.21 off.

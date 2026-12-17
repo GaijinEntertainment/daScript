@@ -261,6 +261,31 @@ def with_kv_regions(n : int64; body : block<void>) {
     gpu_kv_regions_ask(was)
 }
 
+//! `body` with the window's one-pass flash knob pinned on (`set_metal_prefill_attn_flash`) - the key-split flash and the
+//! region-fed form route by it - the knob put back after
+def with_flash_pinned(body : block<void>) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let was = get_metal_prefill_attn_flash()
+        set_metal_prefill_attn_flash(true)
+        invoke(body)
+        set_metal_prefill_attn_flash(was)
+    } else {
+        invoke(body)
+    }
+}
+
+//! true, the cell skipped under `tag`, where the box's probe of the one-pass flash missed the matrix unit's lane layout
+//! (`metal_prefill_attn_flash_on`) - asked after a window ran, which runs the probe
+def flash_probe_missed(t : T?; tag : string) : bool {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        if (!metal_prefill_attn_flash_on()) {
+            t |> skip("{tag}: the one-pass flash's probe misses this box's lane layout - the key-split flash and the region-fed form stand down")
+            return true
+        }
+    }
+    return false
+}
+
 //! `body` under `rails`: both overrides put back from the seat after,
 //! whichever `rails` wrote
 def with_metal_rails(rails : MetalRails; body : block<void>) {

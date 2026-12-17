@@ -17,7 +17,9 @@ three times - rowstat's max pass, rowstat's sum pass, and AV. Every stage and ev
 ONE `AttnArgs` value, derived once per layer, and ignores the fields it does not read. Two forms
 serve it: the tiled QK/AV GEMM pair (the default, needing `head_size % 64` on BOTH attention
 classes) and the scalar 32x32 trio, which serves when that gate fails or `DASLLAMA_METAL_ATTN=0`
-pins it. A third form over the same slab is `ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-device`.
+pins it. A box with the matrix unit takes neither for a window: its attention is the one-pass flash with no slab
+(`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash`), and the device pair over a slab serves the FastConformer towers
+(`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-device`).
 
 **A window's rows go a slab at a time.** The slab is scratch memory: a score for every head, query
 row and padded key, as halves. A window runs the pipeline once a piece of its query rows over the

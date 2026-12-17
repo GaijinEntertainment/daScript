@@ -1,11 +1,10 @@
 # dasLLAMA Architecture - the Metal prefill window's device forms
 
 Companion to `ARCHITECTURE_GPU_PREFILL.md`; a section is cited by its anchor. This document
-carries the third form of the prefill attention - the pair of device-direct tensor GEMMs around a
-row softmax written in place - the region-fed window that pair reads its keys from and the
-adoption of a released session's region, the segmented window that holds several sessions' chunks,
-the recurrent scan over half rows, and how a kernel's hot loads are addressed. The score slab the attention pair shares with the other two forms, and their
-kernels, stay in `ARCHITECTURE_GPU_PREFILL.md#prefill-attn-slab`. Its companion:
+carries the window's attention on a box with the matrix unit - the one-pass flash with a key split - the device pair the
+FastConformer towers take, the region-fed window the flash reads its keys from, the segmented window that holds several
+sessions' chunks, the recurrent scan over half rows, and how a kernel's hot loads are addressed. The score slab a box without
+the matrix unit takes, and its kernels, stay in `ARCHITECTURE_GPU_PREFILL.md#prefill-attn-slab`. Its companion:
 
 - `ARCHITECTURE_GPU_METAL_KV_REGION.md` - the region arena: its growth, the pinned and parked slices, the page pool behind it and the route entries.
 
@@ -59,9 +58,8 @@ The staged forms copy K, P and V into threadgroup memory a tile at a time, and t
 the multiply - is what a window on a long context pays for (`harness/attn_depth_race.das` holds
 both forms). The device pair hands `matmul2d` device tensors of half on both sides - the kernel DSL's `devab`
 steps, which take a row stride and a run-time reduction width - so nothing is staged and no barrier runs.
-It serves under the `attn_dev` crown. Over the f32 K/V panels it asks both attention classes on
-the 64 lattice (`mmattn`) and a query panel of 256 rows or more; the region-fed window asks the 32
-lattice and no row floor, since its keys are the region's.
+The FastConformer towers' all-heads attention takes it (`fc_dev_attach`); the prompt window takes the one-pass flash
+(`#prefill-attn-flash`) and dispatches no pair stamp.
 
 Five dispatches a layer replace the trio's three:
 
@@ -101,40 +99,52 @@ part of the 128-row tile's, so one softmax stamp serves both AV heights.
 by 128, the 32-row stamps any other; a panel pads to 32 rows, never to 128, and a 128-row tile
 over a shorter panel would read and write past it.
 
-### The one-pass window attention at a head of 256 {#prefill-attn-flash}
+### The one-pass window attention {#prefill-attn-flash}
 
-**A region-fed segment whose layer has a head of 256 and plain causal rows - no window, soft cap, sinks, uniform span or
-ring - runs its attention as one dispatch with no score slab** (`MetalAttnFlash`, `pf_attn_flash_serves`,
-`DASLLAMA_METAL_PF_ATTN_FLASH`). A panel-fed segment takes the form's masked stamp alone, over its panels' twins, where an
-indexer's picks mask its rows (`ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa-mask`). A threadgroup is four simdgroups: two pairs, a pair a tile of sixteen rows of one query
-head, each simdgroup one half of the head's 256 dims. A lane keeps its part of Q in the score product's left operand for
-the whole walk and 64 floats of O in registers; a step is sixteen keys, read straight off the region's K and V halves by
-each pair. The pair's two partial score tiles meet in threadgroup memory, each simdgroup runs the row softmax across its
-lanes - a row's four lanes differ in bits 0 and 3 - under a running max and sum, and P, a lane's own eight scores, is the
-left operand of eight 16-dim products against V, O rescaled as the max moves.
+**A window's attention on a box with the matrix unit is one template, `MetalAttnFlashT`, with no score slab: every head,
+every model feature, its keys read where they are stored** - the region's halves, or a panel-fed window's half twins. A
+threadgroup is `RG` tiles of sixteen rows of one query head, a tile `SPD` simdgroups of `DS` of the head's dims; a lane keeps
+its part of Q in the score product's left operand for the whole walk and `DS / 2` floats of O in registers. A step is sixteen
+keys: each simdgroup's partial score tile meets the tile's others in threadgroup memory, the row softmax runs across a row's
+four lanes under a running max and sum, and P is the left operand of `DS / 16` products against V. The products are the shader
+DSL's register-left forms (`tmm2d_rxp_begin`, `tmm2d_rxp_run`).
 
-- **The products are simdgroup-scope, their right operand named by pointer a run** (the shader DSL's register-left forms
-  `tmm2d_rxp_begin`, `tmm2d_rxp_run`): K's rows in the weight layout 128 deep, V's in their natural layout.
-- **What sets its time is the accumulator a lane holds, not the rows a key walk serves.** The same walk on
-  threadgroup-scope products, whose O is 128 or 256 floats a lane, runs 1.4 to 4 times the three-pass pair; at 64 floats a
-  lane this form runs 0.87 of the pair behind 3K keys, even with it behind 32K, and 60 ms against the pair's 65 to 93 behind
-  120K (a 1024-row window of 16 heads of 256, the M5 Max; `benchmarks/attn/bench_metal_pf_flash_race.das`). Eight
-  simdgroups a threadgroup run 2 to 6% slower than four and sixteen 30 to 40%; a row that is a token of one head and a
-  row that is one of the eight heads sharing a KV head time the same; a step's K and V tiles copied once a threadgroup
-  into threadgroup memory run 15 to 20% slower than each pair's own read, and K and V laid head-major time the same.
-- **No step reads a row past the tile's last key.** The last step of a tile whose key count is not a multiple of sixteen
-  starts sixteen keys before its last and masks the keys the step before took: the region's rows past the window's last
-  key are stale pool bytes, and a zero weight times a non-finite value is not zero. A segment whose keys do not fill one
-  step stays on the pair.
-- **A window this form serves whole takes no score slab.** The slab is 512 MB per 4096 keys of a 4096-row window of 16
-  heads and is wired at its first use; the window takes it when its first three-pass piece is encoded.
-- **A segment under 256 rows stays on the pair** (`DASLLAMA_METAL_PF_ATTN_FLASH_MIN_ROWS`). A tile walks every key in
-  series, so a segment of a few tiles pays the whole walk with nothing beside it, where the pair's cost follows the rows:
-  behind 60K keys the 35B's 3-row window runs 114 ms on this form and 26 on the pair, its 92-row window 158 and 95; from
-  256 to 768 rows the two time alike, and past 1024 this form leads.
+| head | stamp | `DS` x `SPD` | rows a threadgroup |
+| --- | --- | --- | --- |
+| 64, 96, 128 | `MetalAttnFlashSplit64` / `96` / `128` | the head x 1 | 32 |
+| 256 | `MetalAttnFlashSplit256` | 128 x 2 | 32 |
+| 512 | `MetalAttnFlashSplit512` | 128 x 4 | 16 |
+
+- **The keys split across threadgroups.** A tile's walk is cut into `nsplit` runs of `split_keys` keys, a threadgroup a
+  run, the splits bringing the grid to `PF_ATTN_SPLIT_TGS` threadgroups (`attn_flash_split_plan`): a long window takes one
+  split, a short one many, and the partial plane stays tens of MB at any depth. A split walks at least 128 keys over one
+  row tile and 256 over more (`attn_flash_split_floor`): a sliding window's walk is about its window, and thinner splits pay
+  more in setup and merge than they walk. Each run writes its rows' unnormalized sums, max and total into the decode's
+  partial layout, and the decode combine merges them (`MetalAttnFlashComb`: `MetalSqAttnCombDT` under `NO_ROUTE`, every row
+  `nchmax` entries, no route). One split with no sinks writes the rows itself and runs no merge.
+- **What sets its time is the accumulator a lane holds and the grid's fill, not the rows a walk serves.** On the M5 Max
+  (Metal), at 1 to 4096 rows behind 8K to 120K keys (`harness/flash_split_race.das -- sweep`, `-- floors`), it runs 0.2 to
+  0.8 of the score slab's pair at heads of 64 to 128 and 0.4 to 1.0 at 256, the sliding window and the sinks included; a
+  grid of 512 or 2048 threadgroups times within noise of 1024. At 512 a head's four parts sum their scores in threadgroup
+  memory every step: under 64 rows it runs 0.4 to 0.9 of the pair, at 64 to 4096 rows 1.3 to 1.7 behind 8K keys and 0.9 to
+  1.7 behind 120K, the forms it lost to in `refuted_ideas.md`. That loss is taken for the slab the pair holds - heads x
+  window rows x keys halves, up to 8 GiB - and lands mid-context: gemma-4-E2B's prefill runs 0.97 to 0.99 of the pair's to
+  8K, 0.94 at 16K, 0.88 at 64K and 1.12 at 128K, where the pair's slab is cut into pieces. Against the unsplit one-pass
+  stamp at a head of 256 it runs 0.68 at 256 rows behind 8K and 120K keys, 0.91 at 1024 and even at 4096
+  (`harness/flash_one_split_race.das`).
+- **Every feature rides the walk.** A sliding window starts a tile's walk at its first row's window (`pf_av_lo`) and masks
+  each row's own; a ringed layer reads a key's row as its position mod the ring; the soft cap applies to the summed score; a
+  media span's rows see the span whole; sinks join in the merge, so a layer with sinks always merges.
+- **No step reads a row no store wrote.** The last step of a walk whose key count is not a multiple of sixteen starts sixteen
+  keys before its last and masks the keys the step before took; past a full ring the step stays on its boundary, where every
+  ring row is written, a ring being whole 64-row runs. A segment under one key step from its history's start runs the
+  decode's fused attention instead (`pf_enc_attn_tiny`, `MetalSqAttnD` a route row a window row, Q at its byte offset), off the
+  slice in its codec; it times 0.54 to 0.89 of the pair there on the M5 Max (`harness/tiny_window_race.das`).
+- **An indexer layer's picked rows** run the masked stamp (`MetalAttnFlashMask`, head 256) over the rows to `pkn` and the gather
+  past them (`ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa-mask`); the rows under the dense line take the split stamps.
 - **The lane layout is the device's.** Which lane holds which element of a product's operands is the rows8 matrix unit's
-  geometry (`rows8_m0`, `rows8_kq`); `pf_attn_flash_probe` runs the stamp on one head against a double reference at
-  init, and a box where it misses keeps the pair.
+  geometry (`rows8_m0`, `rows8_kq`); `pf_attn_flash_probe` runs the stamp on one head against a double reference at init, and
+  a box where it misses takes the score slab's forms (`pf_attn_split_ready`).
 
 ### The region-fed window {#prefill-kv-region}
 
@@ -142,11 +152,10 @@ A window's K/V rows land in the session's region of the device arena (`ARCHITECT
 row of them comes to the host. Two forms store them.
 
 **The region-fed form: an f16 session's window keeps no K/V panel past its own rows.** Each layer's K and V rows convert to
-halves straight into the region (`MetalHalfRows`, at the window's first row of the layer's slab), and the device pair reads
-every key there, the slab bound at its byte offset in the arena. It serves at any row count: the pair's 256-row floor prices
-the whole-panel twin pass, and this form has none. The region's K carries no softmax scale, so the Q twin does -
+halves straight into the region (`MetalHalfRows`, at the window's first row of the layer's slab), and the window flash reads
+every key there, the slab bound at its byte offset in the arena (`#prefill-attn-flash`). The region's K carries no softmax scale, so the Q twin does -
 `QkRopeArgs.hscale` on the fused rope, a `MetalHalfRows` pass after the unfused one. It needs the forward's twin scratch
-panels, key rows that pad to 64 inside `seq_len`, and a form to read the region's keys: the `attn_dev` crown's pair, or none
+panels, key rows that pad to 64 inside `seq_len`, and a form to read the region's keys: the window flash, or none
 where no row attends densely - an indexer model's window whose segments all start past the dense rows, every row over its
 picks (`pf_qsa_all_picked`, `ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa`), which a box without the tensor lane takes too. On a
 model with ringed layers the window is at most the ring's slack (`kv_region_ring_slack`), so its rows sit in a ring whole while
@@ -154,7 +163,7 @@ its queries read them (`ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring`). `DASLLAMA
 
 **The panel form: the window's attention reads the K/V panels and the window's own rows go from the panels into the
 region.** An f16 session whose window the region-fed form does not take, and every q8_0, tq4, nvfp4 and f32 session, reads
-its attention off the f32 panels (or their half twins on the device pair). After each layer's rope the window's rows - not
+its attention off the f32 panels (or their half twins, which the window flash reads). After each layer's rope the window's rows - not
 the cached ones, which the region already holds - go from the panel into the region's slab at the window's first row: an f16
 slab through the `MetalHalfRows` pair, a q8_0 slab through `MetalKvRowsQ8`, a simdgroup a 32-block and a lane an element on
 the decode's q8 store shell (`quantize_q8kv_row`'s scale and rounding), a tq4 slab through `MetalKvRowsTq4`, a threadgroup a
@@ -211,8 +220,8 @@ at a time inside the layer:
   panel or its half twin, its own keys - the session's cached rows and its chunk - and its rows
   of the output (`qboff`, `qhoff`, `xboff`); each segment carries an `AttnArgs` with its position
   and key extent. A row never sees another session's keys, so the mask is block-diagonal by construction,
-  with no kernel change. The score slab and the stats are one scratch each segment uses in turn,
-  sized for the largest; a segment's tiles read up to 31 query rows past its own, so the Q, output
+  with no kernel change. The flash's partial plane - the score slab and the stats on a box without the matrix unit - is one
+  scratch each segment uses in turn, sized for the largest; a segment's tiles read up to 31 query rows past its own, so the Q, output
   and twin panels carry 32 rows of slack past the window and the segments run in order, each
   overwriting the output rows the one before it padded into.
 - **K/V.** The window's K/V panel takes every chunk's rows at the window rows. The region-fed form

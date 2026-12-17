@@ -402,12 +402,11 @@ def greedy_eval_steps(m : Model; var s : Session; n : int) : array<int64> {
     return <- ids
 }
 
-//! the last row's logits after one window of `prompt` on a fresh f16
-//! session of `m`, under a job queue of its own
-def window_last_logits(m : Model; prompt : array<int64>) : array<float> {
+//! the last row's logits after one window of `prompt` on a fresh session of `m` with `kdt` K/V, under a job queue of its own
+def window_last_logits(m : Model; prompt : array<int64>; kdt : KVDtype = KVDtype.f16) : array<float> {
     var out : array<float>
     with_dasllama_jobque_() {
-        var s = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
+        var s = make_run_state(m.config, kdt, kdt)
         eval_(m, s, prompt)
         out := s.logits
         delete s

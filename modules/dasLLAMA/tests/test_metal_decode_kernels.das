@@ -738,7 +738,7 @@ let private D_CAP = 0.05   //! a logit cap inside the fixture's score range: an 
 //! x table those rows' halves at their k-slots, the sums within 1e-5, the rows read in their own order the control.
 def private sq_d_gate(t : T?; var dev, queue; codec : string; cnts : array<int>; nsgs : int; hs : int = D_HS; lead : int = 0;
                       window : int = 0; sinks : bool = false; softcap : float = 0.0; gated : bool = false; xtab : bool = false;
-                      stream : bool = false; far : bool = false; ring : bool = false) {
+                      stream : bool = false; far : bool = false; ring : bool = false; qlead : int = 0) {
     let halves = hs > D_HS ? hs / D_HS : 1
     let wide = halves > 1
     let rowx = wide ? halves : (D_HS % hs == 0 ? 1 : 3)   //! fixture rows read as ONE kernel row: a wide head's halves, three for a head of 96 (four K/V heads of 96)
@@ -746,7 +746,7 @@ def private sq_d_gate(t : T?; var dev, queue; codec : string; cnts : array<int>;
     let kvmul = wide ? 1 : D_KVMUL
     let nheads = wide ? 1 : (kvdim / hs) * kvmul   //! a narrower head keeps the slab's bytes: more heads over the same rows
     let qd_row = max(QD, nheads * hs)
-    let tag = "sq_attn_d_{codec} B={length(cnts)} nsgs={nsgs} hs={hs} lead={lead} window={window} sinks={sinks} cap={softcap} gated={gated}{far ? " far" : ""}{ring ? " ring" : ""}"
+    let tag = "sq_attn_d_{codec} B={length(cnts)} nsgs={nsgs} hs={hs} lead={lead} window={window} sinks={sinks} cap={softcap} gated={gated}{far ? " far" : ""}{ring ? " ring" : ""} qlead={qlead}"
     return if (far && !far_room(t, dev, tag, [batch_far_shift(codec) + FAR_PLANE_SLACK, batch_far_shift(codec) + FAR_PLANE_SLACK]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
@@ -781,7 +781,11 @@ def private sq_d_gate(t : T?; var dev, queue; codec : string; cnts : array<int>;
         let bsink = mc |> in_(snk)
         let kv = mc |> kv_planes(codec, fx, far)
         let qd = nheads * hs
-        let bq = gated ? (mc |> in_(gated_batch(t, tag, fx.q, nb2, qstride, qd, hs, qd_row, want))) : (mc |> in_(fx.q))
+        assert(qlead == 0 || !gated, "a Q byte offset rides the ungated rows")
+        var inscope qrows <- [for (_ in range(qlead * qstride)); 977.0]   //! foreign rows ahead of the queries: a read off the offset turns its row
+        qrows |> push_from(fx.q)
+        let qoff = uint64(qlead * qstride * 4)
+        let bq = gated ? (mc |> in_(gated_batch(t, tag, fx.q, nb2, qstride, qd, hs, qd_row, want))) : (mc |> in_(qrows))
         let bpart = mc |> out_words(nb2 * nheads * halves * nsgs * (hs / halves + 4), -1000.0)
         let by = mc |> out_words(nb2 * qd_row, -1000.0)
         var inscope routes <- [for (_ in range(lead)); uint4(fx.rt[0].x, fx.rt[0].y, fx.rt[0].z, 1u)]
@@ -799,11 +803,11 @@ def private sq_d_gate(t : T?; var dev, queue; codec : string; cnts : array<int>;
             let (nh, ns, nr) = (int64(nheads), int64(nsgs), int64(nb2))
             if (quant) {
                 stamp_run(sq, pso_d) {
-                    invoke(sq.enc, enc, k, k, v, v, q, p, rt, rtoff, kad, nh, ns, nr)
+                    invoke(sq.enc, enc, k, k, v, v, q, qoff, p, rt, rtoff, kad, nh, ns, nr)
                 }
             } else {
                 stamp_run(sp, pso_d) {
-                    invoke(sp.enc, enc, k, v, q, p, rt, rtoff, kad, nh, ns, nr)
+                    invoke(sp.enc, enc, k, v, q, qoff, p, rt, rtoff, kad, nh, ns, nr)
                 }
             }
             stamp_run(sc, pso_c) {
@@ -999,6 +1003,7 @@ def test_metal_attn_codec_kernels(t : T?) {
                 sq_partb_gate(t, dev, queue, "nv4", [64, 200], 80, true)
                 // the fused single-pass D family (hs = 128): slice-group counts off the 4-sg grid
                 sq_d_gate(t, dev, queue, "f16", [21, 64, 200], 3)
+                sq_d_gate(t, dev, queue, "f16", [21, 64, 200], 3, qlead = 3)          //! Q at a byte offset: a later segment's rows
                 sq_d_gate(t, dev, queue, "f32", [40, 130], 5)
                 sq_d_gate(t, dev, queue, "f16", [21, 64, 200], 3, hs = 64)
                 sq_d_gate(t, dev, queue, "f16", [21, 64, 200], 3, xtab = true)            //! the combine's table stamp, three rows of eight
@@ -1028,6 +1033,7 @@ def test_metal_attn_codec_kernels(t : T?) {
                 sq_d_gate(t, dev, queue, "tq4", [30, 100], 2, softcap = D_CAP)
                 sq_d_gate(t, dev, queue, "q8", [21, 64, 200], 3)
                 sq_d_gate(t, dev, queue, "tq4", [30, 100], 2)
+                sq_d_gate(t, dev, queue, "tq4", [30, 100], 2, qlead = 2)              //! ... on the quant stamp
                 sq_d_gate(t, dev, queue, "q8", [21, 64, 200], 3, hs = 64)
                 sq_d_gate(t, dev, queue, "tq4", [30, 100], 2, hs = 64, window = 40, sinks = true)
                 sq_d_gate(t, dev, queue, "q8", [42, 128, 200], 3, hs = 256)

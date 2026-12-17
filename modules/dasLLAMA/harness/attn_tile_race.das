@@ -196,11 +196,11 @@ def main : int {   // nolint:STYLE037 - one race sweep: shapes x depths x arms s
                 race_pair_ms(queue, 5, td, tt, $(enc) {
                     sa = (sa + 1) % nslots
                     if (sh.hs == 512) {
-                        enc_attndx16_c_pso(enc, pd, bkh, bvh, bq, bpart_a, rts[sa], 0ul, kad, int64(sh.heads), nsgs, int64(nrows))
+                        enc_attndx16_c_pso(enc, pd, bkh, bvh, bq, 0ul, bpart_a, rts[sa], 0ul, kad, int64(sh.heads), nsgs, int64(nrows))
                     } elif (sh.hs == 256) {
-                        enc_attndw16_c_pso(enc, pd, bkh, bvh, bq, bpart_a, rts[sa], 0ul, kad, int64(sh.heads), nsgs, int64(nrows))
+                        enc_attndw16_c_pso(enc, pd, bkh, bvh, bq, 0ul, bpart_a, rts[sa], 0ul, kad, int64(sh.heads), nsgs, int64(nrows))
                     } else {
-                        enc_attnd16_c_pso(enc, pd, bkh, bvh, bq, bpart_a, rts[sa], 0ul, kad, int64(sh.heads), nsgs, int64(nrows))
+                        enc_attnd16_c_pso(enc, pd, bkh, bvh, bq, 0ul, bpart_a, rts[sa], 0ul, kad, int64(sh.heads), nsgs, int64(nrows))
                     }
                     enc_attncombd_c_pso(enc, pc, bpart_a, by_a, 0ul, rts[sa], 0ul, kacd, bsink, int64(sh.heads * halves), int64(nrows))
                 }, $(enc) {
@@ -262,7 +262,7 @@ def main : int {   // nolint:STYLE037 - one race sweep: shapes x depths x arms s
                     var bqh = metal_buffer_from(dev, uint64(long_length(qth)) * 2ul, unsafe(addr<void?>(qth[0])))
                     race_pair_ms(queue, 5, tdd, tall, $(enc) {
                         sd = (sd + 1) % nslots
-                        enc_attndw16_c_pso(enc, pd, bkh, bvh, bq, bpart_d, rts[sd], 0ul, kad, int64(sh.heads), nsgs, int64(nrows))
+                        enc_attndw16_c_pso(enc, pd, bkh, bvh, bq, 0ul, bpart_d, rts[sd], 0ul, kad, int64(sh.heads), nsgs, int64(nrows))
                         enc_attncombd_c_pso(enc, pc, bpart_d, by_d, 0ul, rts[sd], 0ul, kacd, bsink, int64(sh.heads * halves), int64(nrows))
                     }, $(enc) {
                         sc = (sc + 1) % nslots

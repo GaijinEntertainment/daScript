@@ -1835,14 +1835,136 @@ def private attn_dev_pair_gate(t : T?; var dev, queue; mt, heads, hs, kv_mul, mp
     }
 }
 
-//! the one-pass window attention (`MetalAttnFlash`) at a head of 256: `rows` causal rows of `heads` query heads over
+//! the flash cells' K and V elements, by their index in an unringed plane
+def private kv_elem_k(i : int) : float => float((i * 5 + 1) % 23 - 11) * 0.125
+
+def private kv_elem_v(i : int) : float => float((i * 11 + 5) % 19 - 9) * 0.25
+
+//! a key-split flash cell's planes and shape, as `attn_flash_gate` made them
+struct FlashLeg {
+    tag : string
+    heads : int
+    rows : int
+    nk : int
+    nsplit : int
+    qd : int
+    kvd : int
+    lead : int
+    bq : int
+    bk : int
+    bv : int
+    bxb : int
+    bsink : int   //!< the heads' sink logits
+}
+
+//! `kf`, the key-split flash stamp at the head, in the engine's layout, over `fl.nsplit` splits into a partial plane, then the
+//! merge into `fl.bxb`; false where a stamp does not build or the cell did not run
+def private flash_split_leg(t : T?; var dev; var mc; fl : FlashLeg; ka; kf : auto(KF)) : bool {
+    let lay = attn_flash_split_layout(int64(ka.head_size))
+    let (ds, spd, rg) = (int(lay.ds), int(lay.spd), int(lay.rg))
+    var err : string
+    var pso = mc |> keep_stamp(kf, err)
+    return false if (!tensor_pso_or_skip(t, fl.tag, pso, dev, err))
+    let kc = kernel_of(@@enc_attn_flash_comb_c)
+    var pcomb = mc |> keep_stamp(kc, err)
+    return false if (!tensor_pso_or_skip(t, fl.tag, pcomb, dev, err))
+    let split_keys = attn_flash_split_keys(attn_flash_walk_keys(int64(fl.nk), attn_flash_plan_window(ka), int64(rg)), int64(fl.nsplit))
+    var sa = attn_flash_split_args(ka, uint(split_keys), uint(fl.nsplit))
+    let tile = rg * 16
+    let entry = fl.heads * spd * fl.nsplit * (ds + 4)   //! a row's partial floats
+    let rows_pad = (fl.rows + tile - 1) / tile * tile
+    let bpart = mc |> out_words(rows_pad * entry, -1000.0)   //! the dead rows of the last tile keep the sentinel
+    var cka = SqAttnCombDArgs(nchmax = uint(fl.nsplit), nheads = uint(fl.heads * spd), hs = uint(ds), hass = ka.hass, hdiv = uint(spd))
+    let writes_rows = fl.nsplit == 1 && ka.hass == 0u   //! the engine's one split: the stamp writes the rows, no merge
+    let ran = mc |> cell_record(t, fl.tag) $(enc : MetalComputeEncoder?) {
+        invoke(kf.enc, enc, pso, mc.buf[fl.bq], uint64(fl.lead * fl.qd * 2), mc.buf[fl.bk], uint64(fl.lead * fl.kvd * 2), mc.buf[fl.bv],
+            uint64(fl.lead * fl.kvd * 2), mc.buf[writes_rows ? fl.bxb : bpart], 0ul, sa, int64((fl.rows + tile - 1) / tile), int64(fl.heads),
+            int64(fl.nsplit))
+        if (!writes_rows) {
+            invoke(kc.enc, enc, pcomb, mc.buf[bpart], mc.buf[fl.bxb], 0ul, cka, mc.buf[fl.bsink], int64(fl.heads * spd), int64(fl.rows))
+        }
+    }
+    if (ran && !writes_rows && rows_pad > fl.rows) {
+        var inscope dead <- buf_download(mc.buf[bpart], rows_pad * entry, type<float>)
+        var bad = 0
+        for (i in range(fl.rows * entry, rows_pad * entry)) {
+            bad += dead[i] == -1000.0 ? 0 : 1
+        }
+        t |> equal(bad, 0, "{fl.tag}: the last tile's dead rows write no partial")
+    }
+    return ran
+}
+
+struct private FlashOracleArgs {
+    heads : int
+    kv_mul : int
+    hs : int
+    rows : int
+    qoff : int
+    lead : int
+    qd : int
+    kvd : int
+    window : int
+    uend : int
+    ulo : int
+    softcap : float
+    hass : bool
+}
+
+//! the window flash's double reference over the halves in `qh` and the keys and values `kv_elem_k` / `kv_elem_v` give: `want`
+//! the rows, `env` each output's sum of term magnitudes
+def private flash_oracle(qh : array<float16>; sinks : array<float>; o : FlashOracleArgs; var want, env : array<float>) {
+    want |> resize(o.rows * o.qd)
+    env |> resize(o.rows * o.qd)
+    var inscope pw : array<double>
+    pw |> resize(o.qoff + o.rows)
+    for (h in range(o.heads)) {
+        let kvo = (h / o.kv_mul) * o.hs
+        for (m in range(o.rows)) {
+            let qpos = o.qoff + m
+            let cnt = o.uend > 0 && qpos >= o.ulo && qpos < o.uend ? o.uend : qpos + 1
+            let jlo = o.window > 0 && qpos + 1 > o.window ? qpos + 1 - o.window : 0
+            var rm = o.hass ? double(sinks[h]) : -1.0e300lf
+            for (pos in range(jlo, cnt)) {
+                var acc = 0.0lf
+                for (d in range(o.hs)) {
+                    acc += double(float(qh[(o.lead + m) * o.qd + h * o.hs + d])) * double(float(float16(kv_elem_k((o.lead + pos) * o.kvd + kvo + d))))
+                }
+                let cap = double(o.softcap)
+                pw[pos] = o.softcap > 0.0 ? cap * (1.0lf - 2.0lf / (exp(acc * 2.0lf / cap) + 1.0lf)) : acc
+                rm = max(rm, pw[pos])
+            }
+            var tot = o.hass ? exp(max(double(sinks[h]) - rm, -80.0lf)) : 0.0lf
+            for (pos in range(jlo, cnt)) {
+                pw[pos] = exp(pw[pos] - rm)
+                tot += pw[pos]
+            }
+            for (col in range(o.hs)) {
+                var acc = 0.0lf
+                var ev = 0.0lf
+                for (pos in range(jlo, cnt)) {
+                    let p = pw[pos] / tot * double(float(float16(kv_elem_v((o.lead + pos) * o.kvd + kvo + col))))
+                    acc += p
+                    ev += abs(p)
+                }
+                want[m * o.qd + h * o.hs + col] = float(acc)
+                env[m * o.qd + h * o.hs + col] = float(ev)
+            }
+        }
+    }
+}
+
+//! the one-pass window attention at a head of `hs` (`MetalAttnFlash` at 256, or with `nsplit` > 0 the key-split stamp of the
+//! head merged by `MetalAttnFlashComb`): `rows` causal rows of `heads` query heads over
 //! `heads / kv_mul` KV heads behind `qoff` keys against a double softmax over the same halves, the bar the device pair's - each
 //! weight a half, the products accumulated in float; Q, K and V bound past `lead` foreign rows, every K and V row past the
 //! last key non-finite - a step that read one would turn its rows non-finite; skips where the matrix unit's lane layout is
 //! another generation's (`rows8_probe_ok`), the layout the stamp assumes
-def private attn_flash_gate(t : T?; var dev, queue; heads, kv_mul, rows, qoff, lead : int; far_kv : bool = false) {
-    let tag = "attn_flash h={heads} kv_mul={kv_mul} rows={rows} qoff={qoff} lead={lead}{far_kv ? " far K and V" : ""}"
+def private attn_flash_gate(t : T?; var dev, queue; heads, kv_mul, rows, qoff, lead : int; far_kv : bool = false; hs : int = 256; nsplit : int = 0;
+                            window : int = 0; softcap : float = 0.0; hass : bool = false; uend : int = 0; ulo : int = 0; ring : int = 0) {
+    let tag = "attn_flash hs={hs} h={heads} kv_mul={kv_mul} rows={rows} qoff={qoff} lead={lead} splits={nsplit} window={window} cap={softcap} sinks={hass} span={ulo}..{uend} ring={ring}{far_kv ? " far K and V" : ""}"
     assert(lead == 0 || !far_kv, "a far K or V plane starts at its first row")
+    assert(ring == 0 || (lead == 0 && !far_kv && ring % 16 == 0 && window + rows <= ring), "a ring holds every key a row reads")
     assert(!far_kv || uint64(qoff + rows) * uint64(FAR_KV_TILE_ELEMS) > 4_294_967_296ul, "a far plane's last keys sit past 2^32 elements")
     let kv_bytes = uint64(qoff + rows + 32) * uint64(FAR_KV_TILE_ELEMS) * 2ul
     return if (far_kv && !far_room(t, dev, tag, [kv_bytes, kv_bytes]))
@@ -1852,76 +1974,82 @@ def private attn_flash_gate(t : T?; var dev, queue; heads, kv_mul, rows, qoff, l
             t |> skip("{tag}: the matrix unit's lane layout is not the one the stamp assumes ({err})")
             return
         }
-        let kf = kernel_of(@@enc_attn_flash_c)
-        var pso = mc |> keep_stamp(kf, err)
-        return if (!tensor_pso_or_skip(t, tag, pso, dev, err))
-        let hs = 256
         let qd = heads * hs
         let kvd = (heads / kv_mul) * hs
         let nk = qoff + rows
         let nkp = (nk + 15) / 16 * 16
         var inscope qh, kh, vh : array<float16>
         qh |> resize((lead + rows) * qd)
-        kh |> resize((lead + nkp + 16) * kvd)
-        vh |> resize((lead + nkp + 16) * kvd)
+        let plane_rows = ring > 0 ? ring + 16 : lead + nkp + 16   //! the planes' rows: a ring's, or every key's behind the lead
+        kh |> resize(plane_rows * kvd)
+        vh |> resize(plane_rows * kvd)
         for (i in range(length(qh))) {
             qh[i] = float16(i < lead * qd ? 977.0 : float((i * 7 + 3) % 29 - 14) / 256.0)   //! the softmax scale folded: scores of a few units
         }
-        for (i in range(length(kh))) {
+        for (i in range(length(kh))) {   // a key position's element off its unringed index; a row no store wrote non-finite
             let row = i / kvd - lead
-            let live = row >= 0 && row < nk
-            kh[i] = float16(live ? float((i * 5 + 1) % 23 - 11) * 0.125 : (row < 0 ? 977.0 : 1.0e30))
-            vh[i] = float16(live ? float((i * 11 + 5) % 19 - 9) * 0.25 : (row < 0 ? 977.0 : 1.0e30))
+            let live = ring == 0 && row >= 0 && row < nk
+            kh[i] = float16(live ? kv_elem_k(i) : (row < 0 ? 977.0 : 1.0e30))
+            vh[i] = float16(live ? kv_elem_v(i) : (row < 0 ? 977.0 : 1.0e30))
         }
-        var inscope want, env : array<float>
-        var inscope pw : array<double>
-        want |> resize(rows * qd)
-        env |> resize(rows * qd)
-        pw |> resize(nk)
-        for (h in range(heads)) {
-            let kvo = (h / kv_mul) * hs
-            for (m in range(rows)) {
-                let cnt = qoff + m + 1
-                var rm = -1.0e300lf
-                for (pos in range(cnt)) {
-                    var acc = 0.0lf
-                    for (d in range(hs)) {
-                        acc += double(float(qh[(lead + m) * qd + h * hs + d])) * double(float(kh[(lead + pos) * kvd + kvo + d]))
-                    }
-                    pw[pos] = acc
-                    rm = max(rm, acc)
-                }
-                var tot = 0.0lf
-                for (pos in range(cnt)) {
-                    pw[pos] = exp(pw[pos] - rm)
-                    tot += pw[pos]
-                }
-                for (col in range(hs)) {
-                    var acc = 0.0lf
-                    var ev = 0.0lf
-                    for (pos in range(cnt)) {
-                        let p = pw[pos] / tot * double(float(vh[(lead + pos) * kvd + kvo + col]))
-                        acc += p
-                        ev += abs(p)
-                    }
-                    want[m * qd + h * hs + col] = float(acc)
-                    env[m * qd + h * hs + col] = float(ev)
+        if (ring > 0) {
+            for (pos in range(max(0, nk - ring), nk)) {
+                for (c in range(kvd)) {
+                    kh[(pos % ring) * kvd + c] = float16(kv_elem_k(pos * kvd + c))
+                    vh[(pos % ring) * kvd + c] = float16(kv_elem_v(pos * kvd + c))
                 }
             }
         }
-        var ka = AttnArgs(qd = uint(qd), kv_dim = uint(far_kv ? FAR_KV_TILE_ELEMS : kvd), head_size = uint(hs), kv_mul = uint(kv_mul),
-            npos = uint(nk), np32 = uint(nkp), scale = 1.0, qoff = uint(qoff), qrows = uint(rows))
+        var inscope sinks <- [for (h in range(heads)); float(h % 3) * 0.75 - 0.5]
+        var inscope want, env : array<float>
+        let oa = FlashOracleArgs(heads = heads, kv_mul = kv_mul, hs = hs, rows = rows, qoff = qoff, lead = lead, qd = qd, kvd = kvd,
+            window = window, uend = uend, ulo = ulo, softcap = softcap, hass = hass)
+        flash_oracle(qh, sinks, oa, want, env)
+        let ka = AttnArgs(qd = uint(qd), kv_dim = uint(far_kv ? FAR_KV_TILE_ELEMS : kvd), head_size = uint(hs), kv_mul = uint(kv_mul),
+            npos = uint(nk), np32 = uint(nkp), scale = 1.0, qoff = uint(qoff), qrows = uint(rows), window = uint(window), softcap = softcap,
+            hass = hass ? 1u : 0u, uend = uint(uend), ulo = uint(ulo), ring = uint(ring))
         let bq = mc |> in_plain(qh)
         let bk = far_kv ? (mc |> in_strided(kh, nkp + 16, uint64(FAR_KV_TILE_ELEMS) * 2ul)) : (mc |> in_plain(kh))
         let bv = far_kv ? (mc |> in_strided(vh, nkp + 16, uint64(FAR_KV_TILE_ELEMS) * 2ul)) : (mc |> in_plain(vh))
         let mp = (rows + 31) / 32 * 32   //! the output padded to whole 32-row tiles: a dead row's write lands in the pad
         let bxb = mc |> out_words(mp * qd, -1000.0)
-        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
-            invoke(kf.enc, enc, pso, mc.buf[bq], uint64(lead * qd * 2), mc.buf[bk], uint64(lead * kvd * 2), mc.buf[bv], uint64(lead * kvd * 2),
-                mc.buf[bxb], 0ul, ka, int64((rows + 31) / 32), int64(heads))
+        var ran = false
+        if (nsplit == 0) {
+            let kf = kernel_of(@@enc_attn_flash_c)
+            var pso = mc |> keep_stamp(kf, err)
+            return if (!tensor_pso_or_skip(t, tag, pso, dev, err))
+            ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+                invoke(kf.enc, enc, pso, mc.buf[bq], uint64(lead * qd * 2), mc.buf[bk], uint64(lead * kvd * 2), mc.buf[bv], uint64(lead * kvd * 2),
+                    mc.buf[bxb], 0ul, attn_flash_whole_args(ka), int64((rows + 31) / 32), int64(heads))
+            }
+        } else {
+            let fl = FlashLeg(tag = tag, heads = heads, rows = rows, nk = nk, nsplit = nsplit, qd = qd, kvd = kvd, lead = lead, bq = bq, bk = bk,
+                bv = bv, bxb = bxb, bsink = mc |> in_(sinks))
+            if (hs == 64) {
+                ran = flash_split_leg(t, dev, mc, fl, ka, kernel_of(@@enc_attn_flash_split64_c))
+            } elif (hs == 96) {
+                ran = flash_split_leg(t, dev, mc, fl, ka, kernel_of(@@enc_attn_flash_split96_c))
+            } elif (hs == 128) {
+                ran = flash_split_leg(t, dev, mc, fl, ka, kernel_of(@@enc_attn_flash_split128_c))
+            } elif (hs == 256) {
+                ran = flash_split_leg(t, dev, mc, fl, ka, kernel_of(@@enc_attn_flash_split256_c))
+            } else {
+                ran = flash_split_leg(t, dev, mc, fl, ka, kernel_of(@@enc_attn_flash_split512_c))
+            }
         }
         return if (!ran)
         check_buf(t, tag, mc.buf[bxb], want, env_bar(2e-3, env), Shape(row_width = qd, head_width = hs), env)
+        if (window > 0 || softcap > 0.0 || hass || uend > 0) {
+            var inscope plain, plain_env : array<float>
+            var po = oa
+            po.window = 0
+            po.uend = 0
+            po.softcap = 0.0
+            po.hass = false
+            flash_oracle(qh, sinks, po, plain, plain_env)
+            var inscope got <- buf_download(mc.buf[bxb], rows * qd, type<float>)
+            check_exceeds(t, "{tag}: the control: the oracle without its window, cap, sinks and span", got, plain, env_bar(2e-3, plain_env), plain_env)
+        }
         if (mp > rows) {
             var inscope all_rows <- buf_download(mc.buf[bxb], mp * qd, type<float>)
             var inscope pad <- [for (i in range(rows * qd, mp * qd)); all_rows[i]]
@@ -2536,6 +2664,29 @@ def test_rows8_grid_rule(t : T?) {
     }
 }
 
+//! the key-split flash's partial plane, sized for a segment, against the plan of every prefix of its rows - device-free
+[test(description = "The key-split flash's partial plane sized for a segment's rows holds the plan of every prefix of them, an indexer layer's dense rows included: fewer rows take more splits, at every head the flash stamps.")]
+def test_attn_flash_split_plane_holds_prefixes(t : T?) {
+    t |> run("split plane: a segment's size covers each prefix's plan") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            for (hs in [64l, 128l, 256l, 512l]) {
+                let (rows, nk) = (40l, 2056l)   //! 16 heads past a dense line: 32 dense rows take more splits than all 40
+                let sized = attn_flash_split_bytes_max(hs, 16l, rows, nk)
+                var short = 0
+                for (r in range64(1l, rows + 1l)) {
+                    let need = attn_flash_split_plan(hs, 16l, r, nk - rows + r, 0l).part_bytes
+                    short += need > sized ? 1 : 0
+                }
+                t |> equal(short, 0, "head {hs}: every prefix's plan fits the plane sized for {rows} rows")
+            }
+            t |> success(attn_flash_split_plan(128l, 16l, 32l, 2048l, 0l).part_bytes > attn_flash_split_plan(128l, 16l, 40l, 2056l, 0l).part_bytes,
+                "the control: at a head of 128 the 32-row prefix asks a larger plane than all 40 rows")
+        } else {
+            t |> skip("no dasMetal in this build; the split plan lives in the Metal prefill module")
+        }
+    }
+}
+
 [test(description = "Every Metal prefill GEMM stamp - kq and iquant mul_mm with tensor, half-x, tall and eight-row forms, rows8, split-K, dev-W, bf16, f32, MoE gathered and the attention QK/AV pair - matches its CPU reference within the bar on aligned and ragged shapes.")]
 def test_metal_gemm_kernels(t : T?) {
     t |> run("prefill GEMM corpus (kq mul_mm trio + bf16 + Metal-4 tensor twins) == CPU references") <| @(t : T?) {
@@ -2828,6 +2979,19 @@ def test_metal_gemm_kernels(t : T?) {
                 attn_flash_gate(t, dev, queue, 2, 1, 40, 24, 0)     // rows off the 32-row tile: the last tile's dead rows
                 attn_flash_gate(t, dev, queue, 16, 8, 32, 0, 0)     // the 35B's heads, from position 0
                 attn_flash_gate(t, dev, queue, 2, 1, 21, 0, 0)      // 21 keys: the last step shifts back onto the first's
+                for (hs in [64, 96, 128, 256, 512]) {   // the key-split stamps: splits behind foreign rows, a split under a step, one split
+                    attn_flash_gate(t, dev, queue, 4, 2, 64, 96, 3, hs = hs, nsplit = 3)
+                    attn_flash_gate(t, dev, queue, 2, 1, 40, 200, 0, hs = hs, nsplit = 16)
+                    attn_flash_gate(t, dev, queue, 2, 1, 21, 0, 0, hs = hs, nsplit = 1)
+                    attn_flash_gate(t, dev, queue, 2, 1, 1, 200, 0, hs = hs, nsplit = 13)   // one row behind many keys
+                }
+                for (hs in [128, 256, 512]) {
+                    attn_flash_gate(t, dev, queue, 4, 2, 64, 300, 0, hs = hs, nsplit = 4, window = 96)                 // a sliding window off the steps
+                    attn_flash_gate(t, dev, queue, 4, 2, 64, 3000, 0, hs = hs, nsplit = 4, window = 1024)             // ... a model's window, deep
+                    attn_flash_gate(t, dev, queue, 4, 2, 64, 300, 0, hs = hs, nsplit = 2, window = 96, ring = 192)      // ... over a ring past its wrap
+                    attn_flash_gate(t, dev, queue, 4, 2, 40, 96, 0, hs = hs, nsplit = 3, softcap = 0.5, hass = true)    // the soft cap and sinks
+                    attn_flash_gate(t, dev, queue, 4, 2, 64, 32, 0, hs = hs, nsplit = 2, uend = 80, ulo = 40)           // a media span's rows
+                }
                 attn_dev_pair_gate(t, dev, queue, 32, 4, 64, 2, 32, 256, 256, 224, 0, vlead = 96)
                 attn_dev_pair_gate(t, dev, queue, 128, 4, 64, 2, 128, 256, 256, 128, 0, vlead = 96)
                 half_rows_gate(t, dev, queue)
