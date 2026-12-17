@@ -806,7 +806,7 @@ namespace das {
         return reader.trySerialize([&](AstSerializer & serializer) {
             serializer << header.saved_hash;
             serializer << header.saved_size;
-            serializer.serializeTemp(header.saved_filename);
+            serializer.serializeFileName(header.saved_filename);
             serializer << header.saved_flags;
             // dependencies (Program::moduleCacheDependencies) ride the
             // record header, not the payload: they must be validated BEFORE
@@ -815,7 +815,7 @@ namespace das {
             if ( header.depCount <= SER_MAX_MACRO_DEPS ) {
                 header.savedDeps.resize(header.depCount);
                 for ( auto & dep : header.savedDeps ) {
-                    serializer.serializeTemp(get<0>(dep));
+                    serializer.serializeFileName(get<0>(dep));
                     serializer << get<1>(dep);
                     serializer << get<2>(dep);
                     serializer << get<3>(dep);
@@ -2096,13 +2096,15 @@ namespace das {
             auto & [fileName, fileHash, fileSize, program, thisModule, requireNames, requireDecls] = serializer_write->parsedModules[pi];
             *serializer_write << fileHash;
             *serializer_write << fileSize;
-            *serializer_write << const_cast<string &>(fileName);
+            string savedName = fileName;
+            serializer_write->serializeFileName(savedName);
             uint8_t flags = thisModule->registersAtCompile ? 1 : 0;
             *serializer_write << flags;
             uint32_t depCount = uint32_t(program->moduleCacheDependencies.size());
             *serializer_write << depCount;
             for ( auto & dep : program->moduleCacheDependencies ) {
-                *serializer_write << get<0>(dep);
+                string depName = get<0>(dep);
+                serializer_write->serializeFileName(depName);
                 *serializer_write << get<1>(dep);
                 *serializer_write << get<2>(dep);
                 *serializer_write << get<3>(dep);
