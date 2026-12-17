@@ -220,7 +220,7 @@ def test_literal_beside_unsafe_recover_lambda_generator(t : T?) {
         }
     }
     t |> run("a generator") @@(t) {
-        var numbers <- generator<int>() <| $() {   // nolint:STYLE002 piped block only
+        var numbers <- generator<int> {
             for (x in [1, 2, 3 + g_no_fold]) {
                 yield x
             }

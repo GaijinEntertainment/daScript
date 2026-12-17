@@ -976,6 +976,22 @@ def private st048_render(chain : St048Chain; rows : array<St048Row>; subjects : 
 def private fix_reads(var e : Expression?; v : Variable?) : bool =>
     key_exists(lint_name_counts(e), string(v.name))
 
+//! the text after a ``<|`` at ``pipe_pos`` when it opens a block,
+//! else ""
+def private piped_block_text(src : string; pipe_pos : int) : string {
+    let after_pipe = strip_left(slice(src, pipe_pos + 2))
+    let opens = (starts_with(after_pipe, "$(") || starts_with(after_pipe, "$ ")
+        || starts_with(after_pipe, "$\{") || starts_with(after_pipe, "@")
+        || starts_with(after_pipe, "\{"))
+    return opens ? after_pipe : ""
+}
+
+def private is_lambda_shorthand(after_pipe : string) : bool {
+    let arrow_pos = find(after_pipe, "=>")
+    let brace_pos = find(after_pipe, "\{")
+    return arrow_pos >= 0 && (brace_pos < 0 || arrow_pos < brace_pos)
+}
+
 class StyleLintVisitor : AstVisitor {
     compile_time_errors : bool
     comment_hygiene : bool = false
@@ -2069,9 +2085,8 @@ class StyleLintVisitor : AstVisitor {
             if (!trailing_ok) continue
             let pipe_pos = find(src, "<|", defer_pos + 5)
             if (pipe_pos < 0) continue
-            let after_pipe = strip_left(slice(src, pipe_pos + 2))
-            let pipes_block = starts_with(after_pipe, "$(") || starts_with(after_pipe, "$ ") || starts_with(after_pipe, "$\{") || starts_with(after_pipe, "@") || starts_with(after_pipe, "\{")
-            if (!pipes_block) continue
+            let after_pipe = piped_block_text(src, pipe_pos)
+            if (empty(after_pipe)) continue
             var at = fn.at
             at.line = uint(ln)
             at.column = uint(defer_pos)
@@ -2148,8 +2163,7 @@ class StyleLintVisitor : AstVisitor {
         if (!expr.genFlags.generated) st037_bump()
     }
 
-    def check_block_pipe(call_at : LineInfo; var arguments : dasvector`ptr`Expression;
-                         fixable : bool) : void {
+    def check_block_pipe(call_at : LineInfo; var arguments : dasvector`ptr`Expression) : void {
         let nargs = length(arguments)
         if (nargs == 0) return
         for (i in range(nargs)) {
@@ -2165,23 +2179,17 @@ class StyleLintVisitor : AstVisitor {
                         let pipe_pos = find(src, "<|")
                         let has_pipe = pipe_pos >= 0
                         if (has_pipe) {
-                            let after_pipe = strip_left(slice(src, pipe_pos + 2))
-                            let pipes_block = starts_with(after_pipe, "$(") || starts_with(after_pipe, "$ ") || starts_with(after_pipe, "$\{") || starts_with(after_pipe, "@") || starts_with(after_pipe, "\{")
-                            if (pipes_block) {
-                                let arrow_pos = find(after_pipe, "=>")
-                                let brace_pos = find(after_pipe, "\{")
-                                let is_lambda_shorthand = arrow_pos >= 0 && (brace_pos < 0 || arrow_pos < brace_pos)
-                                if (!is_lambda_shorthand) {
-                                    let fix = fixable ? st001_pipe_fix(mkblk, eblk) : LintFix()
-                                    if (block_arg_count == 0) {
-                                        style_warning("STYLE002: remove <| pipe and $() for " +
-                                            "parameterless block; use direct trailing block",
-                                            call_at, fix)
-                                    } else {
-                                        style_warning("STYLE001: remove <| pipe before block " +
-                                            "argument; use direct trailing block syntax", call_at,
-                                            fix)
-                                    }
+                            let after_pipe = piped_block_text(src, pipe_pos)
+                            if (!empty(after_pipe) && !is_lambda_shorthand(after_pipe)) {
+                                let fix = st001_pipe_fix(mkblk, eblk)
+                                if (block_arg_count == 0) {
+                                    style_warning("STYLE002: remove <| pipe and $() for " +
+                                        "parameterless block; use direct trailing block",
+                                        call_at, fix)
+                                } else {
+                                    style_warning("STYLE001: remove <| pipe before block " +
+                                        "argument; use direct trailing block syntax", call_at,
+                                        fix)
                                 }
                             }
                         }
@@ -2196,7 +2204,7 @@ class StyleLintVisitor : AstVisitor {
         st029_record_func(expr.func)
         st029_record_unresolved_call(expr)
         st029_record_module_getter(expr)
-        check_block_pipe(expr.at, expr.arguments, true)
+        check_block_pipe(expr.at, expr.arguments)
         check_style019_clamp(expr)
         check_style020_from_jv(expr)
         st047_check_comparator(expr)
@@ -2278,7 +2286,7 @@ class StyleLintVisitor : AstVisitor {
     }
 
     def override preVisitExprInvoke(var expr : ExprInvoke?) : void {
-        check_block_pipe(expr.at, expr.arguments, true)
+        check_block_pipe(expr.at, expr.arguments)
         check_style028_self_arrow(expr)
     }
 
@@ -2312,8 +2320,37 @@ class StyleLintVisitor : AstVisitor {
     }
 
 
+    def st001_generator_fix(at : LineInfo; src : string; pipe_pos : int) : LintFix {
+        let before = strip_right(slice(src, int(at.column), pipe_pos))
+        let brace = find(src, "\{", pipe_pos)
+        if (!ends_with(before, "()") || brace < 0) return LintFix()
+        let piped = strip(slice(src, pipe_pos + 2, brace))
+        if (piped != "$()" && piped != "$") return LintFix()
+        let head = slice(before, 0, length(before) - 2)
+        var span = at
+        span.column = uint(int(at.column) + length(head))
+        span.last_line = at.line
+        span.last_column = uint(brace)
+        return lint_fix(span, ends_with(head, " ") ? "" : " ")
+    }
+
+    def st001_generator_pipe(at : LineInfo) : void {
+        let src = lint_source_line(at, int(at.line))
+        let col = int(at.column)
+        if (col >= length(src) || !starts_with(slice(src, col), "generator<")) return
+        let pipe_pos = find(src, "<|", col + 10)
+        if (pipe_pos < 0) return
+        let after_pipe = piped_block_text(src, pipe_pos)
+        if (empty(after_pipe) || is_lambda_shorthand(after_pipe)) return
+        let piped = starts_with(after_pipe, "$()") ? "$()" : "$"
+        let code = piped == "$()" ? "STYLE002" : "STYLE001"
+        style_warning("{code}: remove '() <| {piped}' before the generator's block; write the " +
+            "block right after the type and capture list - 'generator<T> \{ ... }'", at,
+            st001_generator_fix(at, src, pipe_pos))
+    }
+
     def override preVisitExprMakeGenerator(var expr : ExprMakeGenerator?) : void {
-        check_block_pipe(expr.at, expr.arguments, false)
+        st001_generator_pipe(expr.at)
     }
 
     def st024_needs_unsafe_uninitialized(expr : ExprMakeStruct?) : bool {
@@ -2336,27 +2373,7 @@ class StyleLintVisitor : AstVisitor {
                 && (expr.makeType.isClass || st024_needs_unsafe_uninitialized(expr))) {
             mark_unsafe_in_stack()
         }
-        if (expr.at.fileInfo == null || expr.at.line == 0u) return
-        var src = ""
-        get_file_source_line(expr.at.fileInfo, expr.at.line) $(line) {
-            src := line
-        }
-        let col = int(expr.at.column)
-        if (col >= length(src) || !starts_with(slice(src, col), "generator<")) return
-        let pipe_pos = find(src, "<|", col + 10)
-        if (pipe_pos < 0) return
-        let after_pipe = strip_left(slice(src, pipe_pos + 2))
-        let pipes_block = starts_with(after_pipe, "$(") || starts_with(after_pipe, "$ ") || starts_with(after_pipe, "$\{") || starts_with(after_pipe, "@") || starts_with(after_pipe, "\{")
-        if (!pipes_block) return
-        let arrow_pos = find(after_pipe, "=>")
-        let brace_pos = find(after_pipe, "\{")
-        let is_lambda_shorthand = arrow_pos >= 0 && (brace_pos < 0 || arrow_pos < brace_pos)
-        if (is_lambda_shorthand) return
-        if (starts_with(after_pipe, "$()")) {
-            style_warning("STYLE002: remove <| pipe and $() for parameterless block; use direct trailing block", expr.at)
-        } else {
-            style_warning("STYLE001: remove <| pipe before block argument; use direct trailing block syntax", expr.at)
-        }
+        st001_generator_pipe(expr.at)
     }
 
     def override preVisitExprMakeBlock(var expr : ExprMakeBlock?) : void {

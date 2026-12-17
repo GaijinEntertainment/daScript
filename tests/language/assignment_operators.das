@@ -249,7 +249,7 @@ def operator <-(var dst : Sink&; src : Pt) {
 
 def count_in_generator(src : Counted) : int {
     var total = -1
-    for (n in generator<int>() <| $() { // nolint:STYLE002 a generator source inside a for takes only the piped block form
+    for (n in generator<int> {
         var c : Counted = src
         yield c.copies
         return false
@@ -413,7 +413,7 @@ def test_more_compiler_made_copies(t : T?) {
         var src : Counted
         src.value = 12
         var seen = -1
-        for (c in generator<Counted>() <| $() { // nolint:STYLE002 a generator source inside a for takes only the piped block form
+        for (c in generator<Counted> {
             yield src
             return false
         }) {

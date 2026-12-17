@@ -1039,7 +1039,7 @@ def test_loop_over_a_table_the_header_does_not_own(t : T?) {
         t |> equal(count, 10)
     }
     t |> run("inside a generator, in a loop that does not yield") @(t : T?) {
-        var gen <- generator<int>() <| $() { // nolint:STYLE002 only the piped form parses here
+        var gen <- generator<int> {
             var inner = 0
             for (v in values(make_squares(4))) {
                 var pad : int[16]

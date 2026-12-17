@@ -2533,6 +2533,25 @@ unnecessary. Use a direct trailing block.
         print("done\n")
     }
 
+A generator's block goes right after its type and capture list, with no
+``()``: ``generator<int>() <| $() { ... }`` is reported (STYLE001 for the
+``<| $ {`` spelling), and ``--fix`` rewrites it to ``generator<int> { ... }``.
+
+.. das-doc: alt
+.. code-block:: das
+
+    // Bad
+    var gen <- generator<int>() <| $() {        // STYLE002
+        yield 1
+        return false
+    }
+
+    // Good
+    var gen <- generator<int> {
+        yield 1
+        return false
+    }
+
 STYLE003 — redundant ``$()`` on parameterless block
 =====================================================
 

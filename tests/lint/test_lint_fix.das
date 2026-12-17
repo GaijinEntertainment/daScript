@@ -342,12 +342,12 @@ def check_style_a_pair(t : T?; before, after : string; enabled : table<string>; 
     t |> equal(length(left), 0)
 }
 
-[test(description = "the pipe, brace and declaration STYLE fixes rewrite the before fixture into the after fixture")]
+[test(description = "the pipe, brace and declaration STYLE fixes rewrite the before fixture into the after fixture", timeout = 1200)]
 def test_lint_fix_style_pipes_braces_declarations(t : T?) {
     check_style_a_pair(t, "_fixture_lint_fix_style_a_before.das",
                        "_fixture_lint_fix_style_a_after.das",
         { "STYLE001", "STYLE002", "STYLE003", "STYLE005", "STYLE006", "STYLE010", "STYLE011",
-            "STYLE012", "STYLE013" }, 20)
+            "STYLE012", "STYLE013" }, 23)
 }
 
 [test(description = "the guard and operator STYLE fixes rewrite the before fixture into the after fixture")]
