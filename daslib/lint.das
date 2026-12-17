@@ -68,17 +68,12 @@ struct private RefIndex {
     @do_not_delete enums : table<Enumeration?>
 }
 
-def private unqualified(raw_name : string) : string {
-    let sep = raw_name |> rfind("::")
-    return sep >= 0 ? raw_name |> slice(sep + 2) : raw_name
-}
-
 def private note_ref(var self : RefIndex; fn : Function?; raw_name : string) : void {
     if (fn != null) {
         self.functions |> insert(fn)
         return
     }
-    let nm = unqualified(raw_name)
+    let nm = unqualified_name(raw_name)
     if (!empty(nm)) {
         self.names |> insert(nm)
     }

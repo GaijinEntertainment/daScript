@@ -1,0 +1,1 @@
+Returns ``name`` without its module qualifier: the text after the last ``::``, or ``name`` itself when it has none.

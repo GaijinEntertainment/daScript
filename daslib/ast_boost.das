@@ -32,6 +32,13 @@ def isVectorType(typ : Type) {
     )
 }
 
+def unqualified_name(name : string) : string {
+    //! Returns `name` without its module qualifier: the text after
+    //! the last `::`, or `name` when it has none.
+    let sep = rfind(name, "::")
+    return sep >= 0 ? slice(name, sep + 2) : name
+}
+
 def describe(list : AnnotationArgumentList) {
     //! Returns a comma-separated string description of an annotation argument list.
     return join([ for (arg in list); "{arg.name}={get_annotation_argument_value(arg)}" ], ",")

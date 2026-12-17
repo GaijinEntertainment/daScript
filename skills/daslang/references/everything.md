@@ -5204,6 +5204,7 @@ The AST_BOOST module provides high-level utilities for working with the AST. It 
 - `describe` - Returns a human-readable textual representation of an AST object (`AnnotationArgumentList`, `AnnotationDeclaration`, `AnnotationList`, `Variable`, or `Expression`).
 - `describe_bitfield` - Returns a textual representation of the set bits in a bitfield value, listing the names of all active flags joined by the specified `merger` string.
 - `describe_function_short` - Returns a short human-readable description of the given function, including its name and signature.
+- `unqualified_name` - Returns `name` without its module qualifier: the text after the last `::`, or `name` itself when it has none.
 
 ### Collect carriers
 

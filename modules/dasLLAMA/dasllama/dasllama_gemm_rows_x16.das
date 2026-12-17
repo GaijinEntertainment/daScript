@@ -7,9 +7,8 @@ module dasllama_gemm_rows_x16 shared public
 
 require dasllama/dasllama_lint public
 require dasllama/dasllama_kqformat
-require dasllama/dasllama_gemm_schema  // nolint:STYLE030,LINT019 — used by a template body, which compiles only where a perm stamps it
+require dasllama/dasllama_gemm_schema
 require daslib/f16_cvt
-require math  // nolint:STYLE030,LINT019 — used by a template body, which compiles only where a perm stamps it
 
 //! block `i`'s scale off a float plane, or off a plane of halves, widened
 [unsafe_deref, hint(alwaysinline, unsafe_range_check)]

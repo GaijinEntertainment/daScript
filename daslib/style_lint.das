@@ -36,7 +36,16 @@ module style_lint shared private
 //!   STYLE027 — var array<T> / table<K;V> with empty default-init followed by a for-loop that only push/insert into it; use a comprehension
 //!   STYLE028 — 'self->method(...)' inside a class method is optional — drop 'self->' and call 'method(...)' directly (compiler auto-promotes to the same invoke)
 //!   STYLE029 — non-public 'require X' used only for ONE module X re-exports — require it directly and drop X (skipped when ≥2 re-exports are used: aggregation facade; when X provides macros or [init]; or when X is a member of a 'require [group]', whose members are one unit)
-//!   STYLE030 — non-public 'require X' that is entirely unused — no symbol from X (or anything it re-exports) is referenced; drop it (skipped when X provides any macro, or an [init]/[finalize]/[before_reload]/[after_reload]/[live_command] function, or only re-exports builtins used through it, or X or its public re-export closure exports a function matching an unresolved call inside an uninstanced generic body). A 'require [group]' is one unit: reported only when no member is used. Suppress a deliberate keep with '// nolint:STYLE030'
+//!   STYLE030 — non-public 'require X' that is entirely unused:
+//!     no symbol from X (or anything it re-exports) is referenced;
+//!     drop it. Skipped when X provides any macro or an [init],
+//!     [finalize], [before_reload], [after_reload] or [live_command]
+//!     function, or only re-exports builtins used through it, or X
+//!     or its public re-export closure exports a symbol matching a
+//!     name left unresolved in an uninstanced generic or unstamped
+//!     template body. A 'require [group]' is one unit: reported only
+//!     when no member is used. Suppress a deliberate keep with
+//!     '// nolint:STYLE030'
 //!   STYLE031 — table<K;V> (or table<K> set) var initialized via a run of insert / '[]=' statements; use a table (set) literal move-assign
 //!   STYLE032 — array<T> with empty default-init then a single 'push_from' / 'push_clone_from' from another array<T>; that is a clone — use 'var w := SRC' (clone-assign). Cloneable elements only (a copyable-but-not-cloneable element such as a lambda stays silent — ':=' would not compile)
 //!   STYLE033 — run of >=2 'push_from' / 'push_clone_from' from arrays; into a fresh-empty array that is a concatenation (use 'var c <- concat(s1, s2, ...)', needs 'require daslib/linq'; cloneable elements only, as STYLE032); into an existing array — plain var or a pure chain like 'obj.arr' / 'bags[0].nums' — collapse to one variadic call of the same name ('dst |> push_from(...)' or 'dst |> push_clone_from(...)')
@@ -1016,7 +1025,7 @@ class StyleLintVisitor : AstVisitor {
     analyze_requires : bool = false
     @do_not_delete this_module : Module?
     used_modules : table<string>
-    unresolved_call_names : table<string>
+    unresolved_names : table<string>
     @do_not_delete st041_candidates : table<Variable?; St041Candidate>
     st048_seen : table<uint64>
     st048_sees_match : bool
@@ -2202,7 +2211,7 @@ class StyleLintVisitor : AstVisitor {
 
     def override preVisitExprCall(var expr : ExprCall?) : void {
         st029_record_func(expr.func)
-        st029_record_unresolved_call(expr)
+        if (expr.func == null) st029_record_unresolved_name("{expr.name}")
         st029_record_module_getter(expr)
         check_block_pipe(expr.at, expr.arguments)
         check_style019_clamp(expr)
@@ -4337,40 +4346,41 @@ class StyleLintVisitor : AstVisitor {
         else st029_record_mod(fun._module)
     }
 
-    def st029_record_unresolved_call(expr : ExprCall?) : void {
-        if (expr.func != null || !st029_expr_in_scope()) return
-        var nm = "{expr.name}"
-        let sep = nm |> rfind("::")
-        if (sep >= 0) {
-            nm = nm |> slice(sep + 2)
-        }
-        if (!empty(nm) && !key_exists(unresolved_call_names, nm)) {
-            unresolved_call_names |> insert(nm)
-        }
+    def st029_record_unresolved_name(name : string) : void {
+        if (!st029_expr_in_scope()) return
+        let nm = unqualified_name(name)
+        if (!empty(nm)) unresolved_names |> insert(nm)
     }
 
     def st030_exports_unresolved_name(mod : Module?) : bool {
-        if (empty(unresolved_call_names)) return false
+        if (empty(unresolved_names)) return false
         var seen : table<string>
         return st030_exports_unresolved_rec(mod, seen)
     }
 
-    def st030_exports_unresolved_rec(mod : Module?; var seen : table<string>) : bool {
+    def st030_module_exports_unresolved(mod : Module?) : bool {
         var found = false
         for_each_function(mod, "") $(fn) {
-            if (found) return
-            if (key_exists(unresolved_call_names, "{fn.name}")) {
-                found = true
-            }
+            found ||= key_exists(unresolved_names, "{fn.name}")
         }
-        if (found) return true
         for_each_generic(mod, "") $(fn) {
-            if (found) return
-            if (key_exists(unresolved_call_names, "{fn.name}")) {
-                found = true
-            }
+            found ||= key_exists(unresolved_names, "{fn.name}")
         }
-        if (found) return true
+        for_each_global(mod) $(v) {
+            found ||= key_exists(unresolved_names, "{v.name}")
+        }
+        for_each_enumeration(mod) $(en) {
+            found ||= key_exists(unresolved_names, "{en.name}")
+        }
+        for_each_typedef(mod) $(name, _) {
+            found ||= key_exists(unresolved_names, name)
+        }
+        return found
+    }
+
+    def st030_exports_unresolved_rec(mod : Module?; var seen : table<string>) : bool {
+        if (st030_module_exports_unresolved(mod)) return true
+        var found = false
         module_for_each_dependency(mod) $(dep, is_pub) {
             if (found || !is_pub || dep == null) return
             let dn = "{dep.name}"
@@ -5094,6 +5104,7 @@ class StyleLintVisitor : AstVisitor {
     def override preVisitExprClone(expr : ExprClone?) : void { st029_record_func(expr.func) }
     def override preVisitExprVar(expr : ExprVar?) : void {
         if (expr.variable != null) st029_record_mod(expr.variable._module)
+        else st029_record_unresolved_name("{expr.name}")
         if (!empty(st041_candidates) && expr.variable != null && key_exists(st041_candidates, expr.variable)) {
             st041_candidates[expr.variable].observed_refs++
         }
