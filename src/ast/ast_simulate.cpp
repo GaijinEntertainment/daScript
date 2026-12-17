@@ -1509,14 +1509,8 @@ namespace das
         gc_guard gc_scope;
         auto blk = static_cast<ExprBlock*>(expr->block);
         uint32_t argSp = blk->stackTop;
-        auto bt = blk->makeBlockType();
-        auto debuggerOrGC = context.gcEnabled || context.debugger;
         // unique: the info cache is keyed by block TYPE, and this info carries per-instance locals
-        auto info = context.thisHelper->makeInvokeableTypeDebugInfo(bt, blk->at, debuggerOrGC);
-        if ( debuggerOrGC ) {
-            info->spaceId = context.thisHelper->currentSpaceId;
-            context.thisHelper->appendLocalVariables(info, (Expression *)expr);
-        }
+        auto info = context.thisHelper->makeBlockDebugInfo(expr, context.gcEnabled || context.debugger);
         setE(expr, context.code->makeNode<SimNode_MakeBlock>(at, getE(expr->block), argSp, expr->stackTop, info));
     }
 

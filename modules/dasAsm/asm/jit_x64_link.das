@@ -132,6 +132,7 @@ def private jit_program(prog : Program?; var ctx : Context; before_bodies : bool
         jit.function_align = function_align
     }
     jit.program = unsafe(reinterpret<Program?>(prog))
+    jit.debug_frames = prog.getDebugger || prog.getProfiler
     jit.fast_cap = uint((prog._options |> find_arg("max_fast_call_depth")) ?as tInt
         ?? int(prog.policies.max_fast_call_depth))
     jit.framed_cap = uint((prog._options |> find_arg("max_framed_call_depth")) ?as tInt

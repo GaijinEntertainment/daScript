@@ -406,6 +406,7 @@ namespace das
     typedef das_safe_set<VariablePtr,VarLessPred> safe_var_set;
 
     struct ExprBlock;
+    struct ExprMakeBlock;
     struct ExprCallFunc;
 
     struct DAS_API FunctionAnnotation : Annotation {
@@ -1586,6 +1587,8 @@ namespace das
         void appendLocalVariables ( FuncInfo * info, const vector<tuple<VariablePtr,LineInfo,bool>> & locals );
         void appendGlobalVariables ( FuncInfo * info, const FunctionPtr & body );
         void stampFramePositions ( FuncInfo * info, ExpressionPtr body, uint32_t spaceId );
+        FuncInfo * makeBlockDebugInfo ( const ExprMakeBlock * expr, bool debuggerOrGC );
+        static void collectFramePositions ( ExpressionPtr body, daslang_dense_map<const Expression *, uint32_t> & positions );
         // no-op for unrecorded expressions or outside a stamped function's simulate.
         // the AST's `at` is never written - it outlives simulate (macro modules, lint, LSP)
         void stampSimNode ( const Expression * expr, LineInfo & nodeAt );

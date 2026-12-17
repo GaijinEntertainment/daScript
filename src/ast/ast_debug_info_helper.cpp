@@ -140,6 +140,22 @@ namespace das {
         appendLocalVariables(info, stamp.lv.locals);
     }
 
+    FuncInfo * DebugInfoHelper::makeBlockDebugInfo ( const ExprMakeBlock * expr, bool debuggerOrGC ) {
+        auto blk = static_cast<ExprBlock *>(expr->block);
+        auto info = makeInvokeableTypeDebugInfo(blk->makeBlockType(), blk->at, debuggerOrGC);
+        if ( debuggerOrGC ) {
+            info->spaceId = currentSpaceId;
+            appendLocalVariables(info, (Expression *)expr);
+        }
+        return info;
+    }
+
+    void DebugInfoHelper::collectFramePositions ( ExpressionPtr body, daslang_dense_map<const Expression *, uint32_t> & positions ) {
+        das_hash_map<Variable *, FramePosInterval> intervals;
+        FramePositionStamp stamp(intervals, positions);
+        body->visit(stamp);
+    }
+
     void DebugInfoHelper::stampSimNode ( const Expression * expr, LineInfo & nodeAt ) {
         if ( !framePosStamping ) return;
         auto it = exprFramePos.lookup(expr);

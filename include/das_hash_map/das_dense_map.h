@@ -25,6 +25,10 @@ public:
         if ( is_empty(i) ) used_.push_back(uint32_t(i));
         slots_[i] = Slot{key, das::move(value)};
     }
+    template <typename Fn>
+    void foreach ( Fn && fn ) const {
+        for ( auto i : used_ ) fn(slots_[i].key, slots_[i].value);
+    }
 private:
     struct Slot { K key; V value; };
     bool is_empty ( size_t i ) const { return eq_(slots_[i].key, K()); }

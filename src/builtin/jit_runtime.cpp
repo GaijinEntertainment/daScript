@@ -311,6 +311,10 @@ namespace das {
         return simfn && simfn->jitFunction;
     }
 
+    void das_drop_jit_fastpath ( const Func func ) {
+        if ( func.PTR ) func.PTR->jitFunction = nullptr;
+    }
+
     bool das_instrument_jit ( void * pfun, const Func func, const LineInfo & lineInfo, Context & context ) {
 
         auto simfn = func.PTR;
@@ -343,28 +347,51 @@ extern "C" {
         context->throw_error_at(at, "%s", text ? text : "");
     }
 
+    DAS_API vec4f jit_call_or_fastcall_at ( SimFunction * fn, vec4f * args, Context * context, LineInfo * at ) {
+        if ( !fn ) context->throw_error_at(at, "invoke null function");
+        return context->callOrFastcall(fn, args, at);
+    }
+
+    DAS_API vec4f jit_call_with_cmres_at ( SimFunction * fn, vec4f * args, void * cmres, Context * context, LineInfo * at ) {
+        if ( !fn ) context->throw_error_at(at, "invoke null function");
+        return context->callWithCopyOnReturn(fn, args, cmres, at);
+    }
+
+    DAS_API void jit_call_wide_at ( SimFunction * fn, vec4f * args, void * res, Context * context, LineInfo * at ) {
+        if ( !fn ) context->throw_error_at(at, "invoke null function");
+        context->callOrFastcallTo(fn, args, (char *) res, at);
+    }
+
+    DAS_API vec4f jit_invoke_block_at ( const Block & blk, vec4f * args, void * cmres, Context * context, LineInfo * at ) {
+        return context->invoke(blk, args, cmres, at);
+    }
+
+    DAS_API void jit_single_step ( Context * context, LineInfo * at, int32_t force ) {
+        context->singleStep(*at, force != 0);
+    }
+
     DAS_API vec4f jit_call_or_fastcall ( SimFunction * fn, vec4f * args, Context * context ) {
         if ( !fn ) context->throw_error("jit_call_or_fastcall: null function (unresolved LLVM-AOT call target)");
-        return context->callOrFastcall(fn, args, nullptr);
+        return jit_call_or_fastcall_at(fn, args, context, nullptr);
     }
 
     DAS_API vec4f jit_invoke_block ( const Block & blk, vec4f * args, Context * context ) {
-        return context->invoke(blk, args, nullptr, nullptr);
+        return jit_invoke_block_at(blk, args, nullptr, context, nullptr);
     }
 
     DAS_API vec4f jit_invoke_block_with_cmres ( const Block & blk, vec4f * args, void * cmres, Context * context ) {
-        return context->invoke(blk, args, cmres, nullptr);
+        return jit_invoke_block_at(blk, args, cmres, context, nullptr);
     }
 
     DAS_API vec4f jit_call_with_cmres ( SimFunction * fn, vec4f * args, void * cmres, Context * context ) {
         if ( !fn ) context->throw_error("jit_call_with_cmres: null function (unresolved LLVM-AOT call target)");
-        return context->callWithCopyOnReturn(fn, args, cmres, nullptr);
+        return jit_call_with_cmres_at(fn, args, cmres, context, nullptr);
     }
 
     // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-jit
     DAS_API void jit_call_wide ( SimFunction * fn, vec4f * args, void * res, Context * context ) {
         if ( !fn ) context->throw_error("jit_call_wide: null function (unresolved LLVM-AOT call target)");
-        context->callOrFastcallTo(fn, args, (char *) res, nullptr);
+        jit_call_wide_at(fn, args, res, context, nullptr);
     }
 
     DAS_API char * jit_string_builder ( Context & context, int32_t nArgs, TypeInfo ** types, LineInfoArg * at, vec4f * args ) {
@@ -1059,6 +1086,11 @@ extern "C" {
     void *das_get_jit_invoke_block_with_cmres() { return (void *)&jit_invoke_block_with_cmres; }
     void *das_get_jit_call_with_cmres() { return (void *)&jit_call_with_cmres; }
     void *das_get_jit_call_wide() { return (void *)&jit_call_wide; }
+    void *das_get_jit_call_or_fastcall_at() { return (void *)&jit_call_or_fastcall_at; }
+    void *das_get_jit_call_with_cmres_at() { return (void *)&jit_call_with_cmres_at; }
+    void *das_get_jit_call_wide_at() { return (void *)&jit_call_wide_at; }
+    void *das_get_jit_invoke_block_at() { return (void *)&jit_invoke_block_at; }
+    void *das_get_jit_single_step() { return (void *)&jit_single_step; }
     void *das_get_jit_string_builder() { return (void *)&jit_string_builder; }
     void *das_get_jit_string_builder_temp() { return (void *)&jit_string_builder_temp; }
     void *das_get_jit_get_global_mnh() { return (void *)&jit_get_global_mnh; }

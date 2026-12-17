@@ -25,6 +25,7 @@ namespace das {
     bool das_is_jit_function ( const Func func );
     bool das_is_aot_function ( const Func func );
     bool das_has_jit_fastpath ( const Func func );
+    void das_drop_jit_fastpath ( const Func func );
     bool das_remove_jit ( const Func func );
     bool das_instrument_jit ( void * pfun, const Func func, const LineInfo & info, Context & context );
     void * das_instrument_line_info ( const LineInfo & info, Context * context, LineInfoArg * at );
