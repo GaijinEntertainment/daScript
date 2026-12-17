@@ -148,8 +148,20 @@ def test_pointer_indexing(t : T?) {
     }
 }
 
-[test(description = "++ and += on a pointer advance it over array elements one element per step")]
+[test(description = "++ and += on a pointer advance it over array elements one element per step, and unsafe(...) around a single ++ or -- is enough to allow it")]
 def test_pointer_arithmetic(t : T?) {
+    t |> run("unsafe(...) around one ++ or --") @(t : T?) {
+        var arr <- [10, 20, 30, 40, 50]
+        var p = unsafe(addr(arr[0]))
+        unsafe(p++)
+        t |> equal(*p, 20)
+        unsafe(++ p)
+        t |> equal(*p, 30)
+        unsafe(p--)
+        t |> equal(*p, 20)
+        unsafe(-- p)
+        t |> equal(*p, 10)
+    }
     t |> run("pointer increment") @(t : T?) {
         var arr <- [10, 20, 30, 40, 50]
         unsafe {

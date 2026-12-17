@@ -138,7 +138,7 @@ def ptrAdd(var a : int?; count : int) {
     var c = 0
     for (_i in range(count)) {
         c += *a
-        unsafe { ++ a }   // nolint:STYLE025 - unsafe(++ a) does not authorize the lowered i_das_ptr_inc call
+        unsafe(++ a)
     }
     return c
 }
@@ -147,7 +147,7 @@ def ptrSub(var a : int?; count : int) {
     var c = 0
     for (_i in range(count)) {
         c += *a
-        unsafe { -- a }   // nolint:STYLE025 - unsafe(-- a) does not authorize the lowered i_das_ptr_dec call
+        unsafe(-- a)
     }
     return c
 }
@@ -156,7 +156,7 @@ def ptrIncPostfix(var a : uint8?; count : int) {
     var c = 0
     for (_i in range(count)) {
         c += int(*a)
-        unsafe { a++ }   // nolint:STYLE025 - unsafe(a++) does not authorize the lowered i_das_ptr_inc call
+        unsafe(a++)
     }
     return c
 }
