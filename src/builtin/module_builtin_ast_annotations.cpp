@@ -253,10 +253,6 @@ namespace das {
             ss << "(TypeDecl *)";
             writeAstConstant(ss, serialize_type(static_cast<ExprTypeInfo *>(expr)->typeexpr), true);
         }
-        virtual bool noAot ( ExpressionPtr ) const override {
-            auto env = daScriptEnvironment::getBound();
-            return !(env && env->g_Program && env->g_Program->policies.aot_macros);
-        }
     };
 
     struct SimNode_AstGetFunction : SimNode_CallBase {
