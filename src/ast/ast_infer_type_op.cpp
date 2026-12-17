@@ -808,7 +808,8 @@ namespace das {
     ExpressionPtr InferTypes::visit(ExprMove *expr) {
         if (expr->right->type && !expr->right->type->isAutoOrAlias() && expr->left->rtti_isAt()) {
             ExprAt *eat = (ExprAt *)(expr->left);
-            if (!eat->no_promotion && eat->subexpr->type && !eat->subexpr->type->isExprType()) {    // a![i] <- v - the write path bypasses too
+            if (!eat->no_promotion && eat->subexpr->type && !eat->subexpr->type->isExprType()
+                    && eat->index->type && !eat->index->type->isExprType() && !expr->right->type->isExprType()) {    // a![i] <- v - the write path bypasses too
                 // lets find []<- operator
                 if (auto opAtMove = inferGenericOperator3("[]<-", expr->at, eat->subexpr, eat->index, expr->right)) {
                     opAtMove->alwaysSafe = eat->alwaysSafe | expr->alwaysSafe;
