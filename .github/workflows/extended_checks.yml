@@ -354,3 +354,19 @@ jobs:
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
         python3 ci/check_branch_history.py merges "$BASE_SHA" "$HEAD_SHA"
+
+  cpp_dupes:
+    if: github.event_name == 'pull_request' && inputs.lane != 'extended_nightly'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: "No new C++ clones"
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: bash ci/check_cpp_dup.sh "$BASE_SHA" "$HEAD_SHA"
