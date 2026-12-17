@@ -42,11 +42,10 @@ namespace das {
     }
 
     void AotListBase::registerAot ( AotLibrary & lib ) {
-        auto it = head;
-        while ( it ) {
+        for ( auto it = head; it && it != lib.registered; it = it->tail ) {
             (*it->regFn)(lib);
-            it = it->tail;
         }
+        lib.registered = head;
     }
 
     DAS_THREAD_LOCAL(unique_ptr<AotLibrary>) g_AOT_lib;
@@ -54,6 +53,8 @@ namespace das {
     AotLibrary & getGlobalAotLibrary() {
         if ( !*g_AOT_lib ) {
             *g_AOT_lib = make_unique<AotLibrary>();
+        }
+        if ( (*g_AOT_lib)->registered != AotListBase::head ) {
             AotListBase::registerAot(**g_AOT_lib);
         }
         return **g_AOT_lib;

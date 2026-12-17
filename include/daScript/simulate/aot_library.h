@@ -23,8 +23,10 @@ namespace das {
 
         SimNode * operator ()(Context &ctx) const;
     };
+    struct AotListBase;
     struct AotLibrary : unordered_map<uint64_t,AotFactory> {
         das_hash_map<uint64_t,AotFactory> byName;
+        AotListBase * registered = nullptr;
     };
 
     typedef void ( * RegisterAotFunctions ) ( AotLibrary & );
