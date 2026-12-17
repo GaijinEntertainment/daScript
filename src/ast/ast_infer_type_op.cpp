@@ -264,6 +264,7 @@ namespace das {
                     }
                     reportAstChanged();
                     auto popc = new ExprCall(expr->at, pop);
+                    popc->alwaysSafe = expr->alwaysSafe;
                     auto stride = *strideOf;
                     popc->arguments.push_back(expr->subexpr->clone());
                     popc->arguments.push_back(new ExprConstInt(expr->at, stride));
