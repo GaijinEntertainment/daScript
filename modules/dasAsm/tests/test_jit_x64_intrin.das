@@ -6,6 +6,7 @@ require dastest/testing_boost public
 require asm/asm_x64
 require jit
 require math
+require strings
 require _jit_x64_common
 
 [export, sideeffects, no_jit]
@@ -827,3 +828,204 @@ def test_lane_results_behind_pointers(t : T?) {
     release(code)
 }
 
+[export, sideeffects, no_jit]
+def copies_of_constant_sizes(var d : array<uint8>; s : array<uint8>) {
+    unsafe {
+        memcpy(addr(d[0]), addr(s[3]), 0)
+        memcpy(addr(d[1]), addr(s[5]), 1)
+        memcpy(addr(d[4]), addr(s[7]), 2u)
+        memcpy(addr(d[8]), addr(s[9]), 3l)
+        memcpy(addr(d[13]), addr(s[11]), 4ul)
+        memcpy(addr(d[19]), addr(s[13]), 5)
+        memcpy(addr(d[26]), addr(s[15]), 7)
+        memcpy(addr(d[35]), addr(s[17]), 8)
+        memcpy(addr(d[45]), addr(s[19]), 9)
+        memcpy(addr(d[56]), addr(s[21]), 15)
+        memcpy(addr(d[73]), addr(s[23]), 16)
+        memcpy(addr(d[91]), addr(s[25]), 17)
+        memcpy(addr(d[110]), addr(s[27]), 31)
+        memcpy(addr(d[143]), addr(s[29]), 32)
+        memcpy(addr(d[177]), addr(s[31]), 33)
+        memcpy(addr(d[212]), addr(s[33]), 100)
+        memcpy(addr(d[314]), addr(s[35]), 128)
+        memmove(addr(d[620]), addr(d[622]), 3)
+        memmove(addr(d[630]), addr(d[627]), 7u)
+        memmove(addr(d[640]), addr(d[644]), 13l)
+        memmove(addr(d[660]), addr(d[655]), 16ul)
+        memmove(addr(d[680]), addr(d[683]), 29)
+        memmove(addr(d[720]), addr(d[711]), 32)
+    }
+}
+
+[export, sideeffects, no_jit]
+def copies_of_other_sizes(var d : array<uint8>; s : array<uint8>; n : int) {
+    unsafe {
+        memcpy(addr(d[444]), addr(s[37]), 129)
+        memcpy(addr(d[575]), addr(s[39]), n)
+        memmove(addr(d[760]), addr(d[750]), 33)
+        memmove(addr(d[800]), addr(d[790]), n)
+    }
+}
+
+[test(description = "memcpy and memmove of a constant size up to 128 and 32 bytes, of every size type, compile in place; every copy, of overlapping bytes in either direction and of a larger or variable size too, gives the runtime's bytes, and the bytes around each copy stay as they were")]
+def test_memory_copies(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let s <- [for (i in range(256)); uint8(i * 37 + 11)]
+    var want <- [for (i in range(900)); uint8(i * 13 + 5)]
+    var got := want
+    copies_of_constant_sizes(want, s)
+    copies_of_other_sizes(want, s, 21)
+    var code = jit_in_place(t, ["copies_of_constant_sizes"], ["memcpy", "memmove"])
+    var other = jit_these(t, ["copies_of_other_sizes"])
+    copies_of_constant_sizes(got, s)
+    copies_of_other_sizes(got, s, 21)
+    for (w, g, i in want, got, count()) {
+        t |> equal(g, w, "byte {i}")
+    }
+    unsafe {
+        remove_jit(@@copies_of_constant_sizes)
+        remove_jit(@@copies_of_other_sizes)
+    }
+    release(code)
+    release(other)
+}
+
+[export, sideeffects, no_jit]
+def fills_of_each_width(var d : array<uint8>; n : int) {
+    unsafe {
+        memset8(addr(d[1]), uint8(0xa5), 0)
+        memset8(addr(d[3]), uint8(0xa5), 1)
+        memset8(addr(d[6]), uint8(0x5a), 7)
+        memset8(addr(d[15]), uint8(0x3c), 31)
+        memset8(addr(d[50]), uint8(0xc3), 128)
+        memset16(addr(d[340]), uint16(0x1234), 1)
+        memset16(addr(d[345]), uint16(0xfedc), 3)
+        memset16(addr(d[353]), uint16(0x0102), 13)
+        memset16(addr(d[381]), uint16(0xabcd), n)
+        memset32(addr(d[430]), 0x89abcdefu, 1)
+        memset32(addr(d[437]), 0x01020304u, 7)
+        memset32(addr(d[467]), 0xdeadbeefu, n)
+        memset64(addr(d[560]), 0x0102030405060708ul, 3)
+        memset64(addr(d[587]), 0xf0e0d0c0b0a09080ul, n)
+        memset128(addr(d[760]), uint4(1u, 0x80000000u, 0xffu, 7u), 2)
+        memset128(addr(d[795]), uint4(0x11223344u, 5u, 6u, 0xffffffffu), n)
+        memset128(addr(d[1140]), uint4(9u, 8u, 7u, 6u), 0)
+        memset32(addr(d[1160]), 0x55555555u, 0)
+    }
+}
+
+[export, sideeffects, no_jit]
+def fills_of_bytes_by_count(var d : array<uint8>; n : int) {
+    unsafe {
+        memset8(addr(d[180]), uint8(0x77), 130)
+        memset8(addr(d[312]), uint8(0x66), n)
+    }
+}
+
+[test(description = "memset16 to memset128 of any count and memset8 of a constant count up to 128 compile in place; every fill, memset8 of a variable or larger count too, leaves count copies of the value at the pointer, and no byte past the fill changes")]
+def test_memory_fills(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    for (n in fixed_array(0, 1, 2, 3, 5, 15, 21)) {
+        var inscope want <- [for (i in range(1200)); uint8(i * 7 + 3)]
+        var inscope got := want
+        fills_of_each_width(want, n)
+        fills_of_bytes_by_count(want, n)
+        var code = jit_in_place(t, ["fills_of_each_width"],
+                                ["memset8", "memset16", "memset32", "memset64", "memset128"])
+        var other = jit_these(t, ["fills_of_bytes_by_count"])
+        fills_of_each_width(got, n)
+        fills_of_bytes_by_count(got, n)
+        for (w, g, i in want, got, count()) {
+            t |> equal(g, w, "count {n}, byte {i}")
+        }
+        unsafe {
+            remove_jit(@@fills_of_each_width)
+            remove_jit(@@fills_of_bytes_by_count)
+        }
+        release(code)
+        release(other)
+    }
+}
+
+[export, sideeffects, no_jit]
+def lengths_of(s : string; a : array<int>; tab : table<int; int>) : int {
+    var total = 0
+    unsafe {
+        let p = reinterpret<uint8?>(s)
+        for (k in range(length(s) + 1)) {
+            let tail = reinterpret<string>(p + k)
+            total += length(tail) * (k + 1) + (empty(tail) ? 1000000 : 0)
+        }
+    }
+    let none : string
+    return (total + length(none) + (empty(none) ? 7 : 0) + length(a) * 11 + (empty(a) ? 13 : 0)
+        + length(tab) * 17 + (empty(tab) ? 19 : 0))
+}
+
+[test(description = "length and empty compile in place: length of a string counts its bytes up to the zero from any alignment, null and empty strings are length zero and empty, and length and empty of an array or a table read the size in its header; every answer is the interpreter's")]
+def test_lengths_and_emptiness(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let texts <- [for (n in range(70)); repeat("x", n)]
+    var want : array<int>
+    want |> reserve(length(texts))
+    for (text, n in texts, count()) {
+        var inscope a <- [for (i in range(n % 5)); i]
+        var inscope tab <- {for (i in range(n % 5)); i => i}
+        want |> push(lengths_of(text, a, tab))
+    }
+    var code = jit_in_place(t, ["lengths_of"], ["length", "empty"])
+    for (text, n, w in texts, count(), want) {
+        var inscope a <- [for (i in range(n % 5)); i]
+        var inscope tab <- {for (i in range(n % 5)); i => i}
+        t |> equal(lengths_of(text, a, tab), w, "length {n}")
+    }
+    unsafe(remove_jit(@@lengths_of))
+    release(code)
+}
+
+variant Case {
+    whole : float
+    pair : float2
+    text : string
+}
+
+[export, sideeffects, no_jit]
+def variant_cases(var v : Case; k : int; p : void?) : int {
+    let before = variant_index(v)
+    prefetch(p)
+    unsafe(set_variant_index(v, k))
+    let after = variant_index(v)
+    unsafe(set_variant_index(v, 0))
+    return before * 100 + after * 10 + variant_index(v) + (is_standalone_exe() ? 1000 : 0)
+}
+
+[test(description = "variant_index, set_variant_index, prefetch and is_standalone_exe compile in place: variant_index reads the number of a variant's case and set_variant_index writes it, prefetch changes nothing the program sees, and is_standalone_exe is false, as the interpreter answers")]
+def test_variant_cases_and_hints(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var a = Case(pair = float2(1., 2.))
+    var b = Case(text = "x")
+    var nothing : void?
+    let want_a = variant_cases(a, 2, nothing)
+    let want_b = variant_cases(b, 1, unsafe(addr(a)))
+    t |> equal(want_a, 120)
+    var code = jit_in_place(t, ["variant_cases"],
+                            ["variant_index", "set_variant_index", "prefetch", "is_standalone_exe"])
+    var c = Case(pair = float2(1., 2.))
+    var e = Case(text = "x")
+    t |> equal(variant_cases(c, 2, nothing), want_a)
+    t |> equal(variant_cases(e, 1, unsafe(addr(c))), want_b)
+    unsafe(remove_jit(@@variant_cases))
+    release(code)
+}

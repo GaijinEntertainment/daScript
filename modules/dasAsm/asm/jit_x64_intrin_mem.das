@@ -6,6 +6,7 @@ module jit_x64_intrin_mem shared public
 require asm/asm_x64
 require asm/jit_x64_frame
 require daslib/ast_boost
+require daslib/rtti
 
 //! the intrinsics of memory: pointer arithmetic, copies and fills,
 //! the length and emptiness of strings and containers, and a
@@ -128,14 +129,320 @@ def pointer_distance(var f : JitFrame; expr : ExprCall const?) : bool {
     return true
 }
 
-//! `length` of a dynamic array: the size field of its header
-def array_length(var f : JitFrame; expr : ExprCall const?) : bool {
-    return false if (length(expr.arguments) != 1 || expr.arguments[0]._type.baseType != Type.tArray)
+//! `length` of a dynamic array or a table: the size field of the
+//! header a table shares with an array. Of a string: `string_length`
+def length_of(var f : JitFrame; expr : ExprCall const?) : bool {
+    return false if (empty(expr.arguments))
+    let t = expr.arguments[0]._type.baseType
+    if (t == Type.tString) {
+        string_length(f, expr)
+        return true
+    }
+    return false if (length(expr.arguments) != 1 || (t != Type.tArray && t != Type.tTable))
     let l = f->take_ref(expr.arguments[0])
     let d = f->alloc(32, false)
     f->address(Reg.rax, l)
     f->release(l)
     f.prog.a |> mov(d, mem(Reg.rax, ARRAY_SIZE))
     f->finish(expr, d, 32)
+    return true
+}
+
+//! the bytes of a string before its zero, as strlen counts them, and
+//! none for a null string. Each 16 bytes are read whole from a
+//! 16-byte boundary, which never crosses into the next page
+def private string_length(var f : JitFrame; expr : ExprCall const?) {
+    for (i in range(1, length(expr.arguments))) {
+        f->release(f->take(expr.arguments[i]))
+    }
+    let s = f->take(expr.arguments[0])
+    f->load(Reg.rax, s)
+    f->release(s)
+    scan_for_zero(f.prog.a)
+    f->result(expr, Reg.ecx, 32)
+}
+
+//! the length of the string at rax into ecx: zero for null, else the
+//! bytes up to the first zero one, found 16 aligned bytes at a time
+def private scan_for_zero(var a : Asm) {
+    let next = new_label(a)
+    let first = new_label(a)
+    let done = new_label(a)
+    let mask = gp(32, index_of(ADDR))
+    a |> alu(Alu.xor, Reg.ecx, Reg.ecx)
+    a |> test(Reg.rax, Reg.rax)
+    a |> jcc(Cond.e, done)
+    a |> mov(Reg.rdx, Reg.rax)
+    a |> alu(Alu.and, Reg.rdx, -16)
+    a |> sse(Sse.pxor, Reg.xmm0, Reg.xmm0)
+    zero_bytes_mask(a, mask)
+    a |> mov(Reg.ecx, Reg.eax)
+    a |> alu(Alu.and, Reg.ecx, 15)
+    a |> shift(Shift.shr, mask, Reg.cl)
+    a |> test(mask, mask)
+    a |> jcc(Cond.ne, first)
+    a |> bind(next)
+    a |> alu(Alu.add, Reg.rdx, 16)
+    zero_bytes_mask(a, mask)
+    a |> test(mask, mask)
+    a |> jcc(Cond.e, next)
+    a |> bsf(mask, mask)
+    a |> alu(Alu.sub, Reg.rdx, Reg.rax)
+    a |> alu(Alu.add, Reg.edx, mask)
+    a |> mov(Reg.ecx, Reg.edx)
+    a |> jmp(done)
+    a |> bind(first)
+    a |> bsf(Reg.ecx, mask)
+    a |> bind(done)
+}
+
+//! a bit in `mask` for each zero byte of the 16 at the address in
+//! rdx, with xmm0 zero
+def private zero_bytes_mask(var a : Asm; mask : Reg) {
+    a |> sse(Sse.movdqa, Reg.xmm1, mem(Reg.rdx))
+    a |> sse(Sse.pcmpeqb, Reg.xmm1, Reg.xmm0)
+    a |> sse(Sse.pmovmskb, mask, Reg.xmm1)
+}
+
+//! `empty` of a string: null, or a zero first byte. Of a dynamic
+//! array or a table: a size of zero
+def is_empty(var f : JitFrame; expr : ExprCall const?) : bool {
+    return false if (length(expr.arguments) != 1)
+    let t = expr.arguments[0]._type.baseType
+    if (t == Type.tString) {
+        let s = f->take(expr.arguments[0])
+        f->load(Reg.rax, s)
+        f->release(s)
+        let done = new_label(f.prog.a)
+        f.prog.a |> test(Reg.rax, Reg.rax)
+        f.prog.a |> jcc(Cond.e, done)
+        f.prog.a |> alu(Alu.cmp, byte_ptr(mem(Reg.rax)), 0)
+        f.prog.a |> bind(done)
+    } elif (t == Type.tArray || t == Type.tTable) {
+        let l = f->take_ref(expr.arguments[0])
+        f->address(Reg.rax, l)
+        f->release(l)
+        f.prog.a |> alu(Alu.cmp, qword_ptr(mem(Reg.rax, ARRAY_SIZE)), 0)
+    } else {
+        return false
+    }
+    f.prog.a |> setcc(Cond.e, Reg.al)
+    f.prog.a |> movzx(Reg.eax, Reg.al)
+    f->result(expr, Reg.eax, 8)
+    return true
+}
+
+//! the byte count of a copy when the call names it as a constant, and
+//! -1 when it does not
+def private constant_bytes(var f : JitFrame; size : Expression const?) : int64 {
+    let l = f->peek(size)
+    return -1l if (l.kind != LocKind.imm)
+    return constant_value(l.imm, scalar_bits(size._type), is_signed(size._type))
+}
+
+//! `memcpy` and `memmove` of a constant size: the moves the runtime's
+//! memcpy and memmove make, inline. Up to 32 bytes every byte is read
+//! before the first is written, so the two places may overlap; a
+//! memcpy goes on to 128 bytes. Any other size is the runtime's call
+def mem_copy(var f : JitFrame; expr : ExprCall const?) : bool {
+    return false if (length(expr.arguments) != 3)
+    let n = constant_bytes(f, expr.arguments[2])
+    return false if (n < 0l || n > (expr.func.name == "memmove" ? 32l : 128l))
+    let size = f->take(expr.arguments[2])
+    let dst = f->take(expr.arguments[0])
+    let src = f->take(expr.arguments[1])
+    f->load(Reg.rax, src)
+    f->load(ADDR, dst)
+    f->release(size)
+    f->release(dst)
+    f->release(src)
+    if (n <= 32l) {
+        copy_through_registers(f.prog.a, int(n))
+    } else {
+        f->copy_bytes(Loc(kind = LocKind.ind, reg = ADDR), Loc(kind = LocKind.ind, reg = Reg.rax),
+                      int(n))
+    }
+    f->done(expr)
+    return true
+}
+
+//! `n` bytes, 32 at most, from the address in rax to the address in
+//! ADDR, read whole before the first is written: one move of the
+//! widest piece that fits, or two that overlap when `n` is not one
+def private copy_through_registers(var a : Asm; n : int) {
+    return if (n == 0)
+    var w = 16
+    while (w > n) {
+        w /= 2
+    }
+    let tail = n - w
+    if (w == 16) {
+        a |> sse(Sse.movups, Reg.xmm0, mem(Reg.rax))
+        if (tail != 0) {
+            a |> sse(Sse.movups, Reg.xmm1, mem(Reg.rax, tail))
+        }
+        a |> sse_store(Sse.movups, mem(ADDR), Reg.xmm0)
+        if (tail != 0) {
+            a |> sse_store(Sse.movups, mem(ADDR, tail), Reg.xmm1)
+        }
+        return
+    }
+    let bits = w * 8
+    a |> mov(gp(bits, 1), mem(Reg.rax))
+    if (tail != 0) {
+        a |> mov(gp(bits, 2), mem(Reg.rax, tail))
+    }
+    a |> mov(mem(ADDR), gp(bits, 1))
+    if (tail != 0) {
+        a |> mov(mem(ADDR, tail), gp(bits, 2))
+    }
+}
+
+//! `memset8` to `memset128`: `count` copies of the value at the
+//! pointer, as the runtime's fills leave them. The value is repeated
+//! across xmm0 and written 16 bytes at a time, then the tail. A
+//! memset8 is inline only for a constant count up to 128 bytes, as
+//! the runtime's is libc's memset
+def mem_fill(var f : JitFrame; expr : ExprCall const?) : bool {
+    return false if (length(expr.arguments) != 3 || scalar_bits(expr.arguments[2]._type) != 32)
+    let width = expr.arguments[1]._type.sizeOf
+    let c = f->peek(expr.arguments[2])
+    return false if (c.kind == LocKind.imm && c.imm < 0l)
+    let fixed = c.kind == LocKind.imm && c.imm * int64(width) <= 128l
+    return false if (width == 1 && !fixed)
+    let count = f->take(expr.arguments[2])
+    let value = f->take(expr.arguments[1])
+    let dst = f->take(expr.arguments[0])
+    splat(f, value, width)
+    f->load(ADDR, dst)
+    if (fixed) {
+        var whole : array<int>
+        f->fill_bytes(Loc(kind = LocKind.ind, reg = ADDR), Loc(), int(c.imm) * width, whole)
+    } else {
+        f->load(Reg.ecx, count)
+        f.prog.a |> movsxd(Reg.rcx, Reg.ecx)
+        f.prog.a |> shift(Shift.shl, Reg.rcx, int(ctz(uint(width))))
+        fill_loop(f.prog.a, width)
+    }
+    f->release(count)
+    f->release(value)
+    f->release(dst)
+    f->done(expr)
+    return true
+}
+
+//! the value of a fill repeated across xmm0; one of 8 or 16 bits
+//! stays repeated across eax as well, for the tail, as `fill_bytes`
+//! takes it
+def private splat(var f : JitFrame; value : Loc; width : int) {
+    if (width == 16) {
+        f->load(Reg.xmm0, value)
+        return
+    }
+    let r = gp(width == 8 ? 64 : 32, 0)
+    f->load(r, value)
+    if (width == 1) {
+        f.prog.a |> movzx(Reg.eax, Reg.al)
+        f.prog.a |> imul(Reg.eax, Reg.eax, 16843009)
+    } elif (width == 2) {
+        f.prog.a |> movzx(Reg.eax, Reg.ax)
+        f.prog.a |> imul(Reg.eax, Reg.eax, 65537)
+    }
+    f.prog.a |> movd(Reg.xmm0, r)
+    f.prog.a |> pshufd(Reg.xmm0, Reg.xmm0, width == 8 ? 68 : 0)
+}
+
+//! the bytes counted in rcx of the repeated value at the address in
+//! ADDR: 16 at a time, then the pieces of the tail a value `width`
+//! bytes wide can leave
+def private fill_loop(var a : Asm; width : int) {
+    let top = new_label(a)
+    let tail = new_label(a)
+    a |> alu(Alu.cmp, Reg.rcx, 16)
+    a |> jcc(Cond.b, tail)
+    a |> bind(top)
+    a |> sse_store(Sse.movups, mem(ADDR), Reg.xmm0)
+    a |> alu(Alu.add, ADDR, 16)
+    a |> alu(Alu.sub, Reg.rcx, 16)
+    a |> alu(Alu.cmp, Reg.rcx, 16)
+    a |> jcc(Cond.ae, top)
+    a |> bind(tail)
+    var piece = 8
+    while (piece >= width) {
+        let skip = new_label(a)
+        a |> test(Reg.ecx, piece)
+        a |> jcc(Cond.e, skip)
+        if (piece == 8) {
+            a |> sse_store(Sse.movsd, mem(ADDR), Reg.xmm0)
+        } elif (piece == 4) {
+            a |> sse_store(Sse.movss, mem(ADDR), Reg.xmm0)
+        } else {
+            a |> mov(mem(ADDR), gp(piece * 8, 0))
+        }
+        if (piece > 1) {
+            a |> alu(Alu.add, ADDR, piece)
+        }
+        a |> bind(skip)
+        piece /= 2
+    }
+}
+
+//! `prefetch`: a hint to bring the line at the pointer into the
+//! caches; the runtime's function does nothing, and neither does the
+//! hint to any value the program sees
+def prefetch_line(var f : JitFrame; expr : ExprCall const?) : bool {
+    return false if (length(expr.arguments) != 1)
+    let p = f->take(expr.arguments[0])
+    var base = ADDR
+    if (p.kind == LocKind.reg && !is_xmm(p.reg)) {
+        base = gp(64, index_of(p.reg))
+    } else {
+        f->load(ADDR, p)
+    }
+    f.prog.a |> prefetcht0(mem(base))
+    f->release(p)
+    f->done(expr)
+    return true
+}
+
+//! `is_standalone_exe`: false, as the runtime's function answers;
+//! code this JIT makes runs inside the host's context
+def standalone_exe(var f : JitFrame; expr : ExprCall const?) : bool {
+    f->set_loc(expr, Loc(kind = LocKind.imm, imm = 0l, bits = 8))
+    return true
+}
+
+//! `variant_index`: the 32-bit number of the case, which starts a
+//! variant's memory
+def variant_number(var f : JitFrame; expr : ExprCall const?) : bool {
+    return false if (length(expr.arguments) != 1)
+    let l = f->take_ref(expr.arguments[0])
+    if (!is_place(l)) {
+        f->fail("variant_index of a variant with no place in memory", expr.at)
+        return true
+    }
+    let m = f->direct(l)
+    f.prog.a |> mov(Reg.eax, dword_ptr(m.mem))
+    f->release(m)
+    f->result(expr, Reg.eax, 32)
+    return true
+}
+
+//! `set_variant_index`: the 32-bit number of the case is written; the
+//! rest of the variant stays as it was. The number is read first:
+//! reaching the variant may go through ADDR
+def set_variant_number(var f : JitFrame; expr : ExprCall const?) : bool {
+    return false if (length(expr.arguments) != 2 || scalar_bits(expr.arguments[1]._type) != 32)
+    let n = f->take(expr.arguments[1])
+    let l = f->take_ref(expr.arguments[0])
+    if (!is_place(l)) {
+        f->fail("set_variant_index of a variant with no place in memory", expr.at)
+        return true
+    }
+    let m = f->direct(l)
+    f->store(m.mem, n, 32)
+    f->release(n)
+    f->release(m)
+    f->done(expr)
     return true
 }

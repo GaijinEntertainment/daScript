@@ -1412,21 +1412,19 @@ class JitFrame : AstConstVisitor {
     }
 
     //! writes `total` bytes at `dst` through ADDR, 16 at a time and then
-    //! the tail: copied from `src` through rax, or zeros when `src` is
-    //! nowhere. From LOOP_BYTES up the 16-byte steps are a loop counted
-    //! in ecx, which leaves the addresses at the tail. A 12-byte vector
-    //! that starts at one of `thirds` is copied as the 8 bytes and the 4
-    //! a store of one writes: a load of 16 over those two stores would
-    //! wait for both to leave the store queue
+    //! the tail: copied from `src` through rax, or when `src` is nowhere
+    //! a pattern already repeated across xmm0, and across eax for the
+    //! pieces under 4 bytes. From LOOP_BYTES up the 16-byte steps are a
+    //! loop counted in ecx, which leaves the addresses at the tail. A
+    //! 12-byte vector that starts at one of `thirds` is copied as the 8
+    //! bytes and the 4 a store of one writes: a load of 16 over those two
+    //! stores would wait for both to leave the store queue
     def fill_bytes(dst, src : Loc; total : int; thirds : array<int>) {
         let copy = src.kind != LocKind.none
         if (copy) {
             address(Reg.rax, src)
         }
         address(ADDR, dst)
-        if (!copy) {
-            prog.a |> sse(Sse.xorps, Reg.xmm0, Reg.xmm0)
-        }
         var size = total
         if (total >= LOOP_BYTES) {
             let top = new_label(prog.a)
@@ -1474,8 +1472,10 @@ class JitFrame : AstConstVisitor {
         } elif (copy) {
             prog.a |> mov(gp(bits, 1), mem(Reg.rax, at))
             prog.a |> mov(mem(ADDR, at), gp(bits, 1))
+        } elif (bits >= 32) {
+            prog.a |> sse_store(bits == 64 ? Sse.movsd : Sse.movss, mem(ADDR, at), Reg.xmm0)
         } else {
-            prog.a |> mov(sized(mem(ADDR, at), bits), 0)
+            prog.a |> mov(mem(ADDR, at), gp(bits, 0))
         }
     }
 
@@ -1484,8 +1484,11 @@ class JitFrame : AstConstVisitor {
         fill_bytes(dst, src, total, whole)
     }
 
+    //! `fill_bytes` of zeros: xmm0 and eax cleared first
     def zero_bytes(dst : Loc; total : int) {
         var whole : array<int>
+        prog.a |> sse(Sse.xorps, Reg.xmm0, Reg.xmm0)
+        prog.a |> alu(Alu.xor, Reg.eax, Reg.eax)
         fill_bytes(dst, Loc(), total, whole)
     }
 

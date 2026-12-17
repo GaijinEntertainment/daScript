@@ -109,7 +109,7 @@ let private INTRINSICS <- {
     intrinsic_key("$", "half8") => @@lane_vector,
     intrinsic_key("$", "half16") => @@lane_vector,
     intrinsic_key("$", "half32") => @@lane_vector,
-    intrinsic_key("$", "length") => @@array_length,
+    intrinsic_key("$", "length") => @@length_of,
     intrinsic_key("$", "ctz") => @@bit_scan,
     intrinsic_key("$", "clz") => @@bit_scan,
     intrinsic_key("$", "i_das_ptr_add") => @@pointer_step,
@@ -119,6 +119,18 @@ let private INTRINSICS <- {
     intrinsic_key("$", "i_das_ptr_inc") => @@pointer_bump,
     intrinsic_key("$", "i_das_ptr_dec") => @@pointer_bump,
     intrinsic_key("$", "i_das_ptr_diff") => @@pointer_distance,
+    intrinsic_key("$", "memcpy") => @@mem_copy,
+    intrinsic_key("$", "memmove") => @@mem_copy,
+    intrinsic_key("$", "memset8") => @@mem_fill,
+    intrinsic_key("$", "memset16") => @@mem_fill,
+    intrinsic_key("$", "memset32") => @@mem_fill,
+    intrinsic_key("$", "memset64") => @@mem_fill,
+    intrinsic_key("$", "memset128") => @@mem_fill,
+    intrinsic_key("$", "prefetch") => @@prefetch_line,
+    intrinsic_key("$", "empty") => @@is_empty,
+    intrinsic_key("$", "is_standalone_exe") => @@standalone_exe,
+    intrinsic_key("$", "variant_index") => @@variant_number,
+    intrinsic_key("$", "set_variant_index") => @@set_variant_number,
     intrinsic_key("math", "sqrt") => @@square_root,
     intrinsic_key("math", "rcp_est") => @@rcp_est,
     intrinsic_key("math", "length") => @@vector_dot,
@@ -179,9 +191,12 @@ let private INTRINSICS <- {
 }
 
 //! true for a builtin that has a handler: a call of it compiles to
-//! code of its own, with no call in it
-def is_jit_intrinsic(func : Function const?) : bool =>
-    INTRINSICS |> key_exists(intrinsic_key(string(func._module.name), string(func.name)))
+//! code of its own, with no call in it. No handler takes a value of a
+//! type the host binds, such as das_string
+def is_jit_intrinsic(func : Function const?) : bool {
+    return false if (!empty(func.arguments) && func.arguments[0]._type.isHandle)
+    return INTRINSICS |> key_exists(intrinsic_key(string(func._module.name), string(func.name)))
+}
 
 //! lowers a call of a builtin that has a handler; the answer is
 //! whether one took it
