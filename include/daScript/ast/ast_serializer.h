@@ -624,6 +624,8 @@ namespace das {
         unique_ptr<AstSerializer> serializer;
     };
 
+    uint32_t ast_serializer_version ();
+
     // Create a writing serializer.
     AstSerializerState * ast_create_serializer ();
 

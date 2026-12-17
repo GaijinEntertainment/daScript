@@ -4278,6 +4278,7 @@ The AST module provides access to the abstract syntax tree representation of das
 - `ast_serializer_finalize_usec` - Microseconds the reads through `deserialize_program` on this deserializer spent inside finalizeModule - the annotations, the macro-module re-simulation and the gc_collect of every program it restored; the decode is the read minus this and `ast_serializer_setup_usec`.
 - `ast_serializer_get_data` - Returns content of serializer.
 - `ast_serializer_setup_usec` - Microseconds the reads through `deserialize_program` on this deserializer spent in the program setup that follows the stream - symbol marking and stack allocation - over every program it restored.
+- `ast_serializer_version` - Returns the version the AST serializer writes into every stream it produces; a stream written under another version does not deserialize.
 - `create_ast_deserializer` - Creates deserializer.
 - `create_ast_serializer` - Creates serializer object.
 - `delete_ast_serializer` - Frees memory for ast_serializer.
