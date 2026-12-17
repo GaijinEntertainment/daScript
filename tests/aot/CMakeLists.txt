@@ -9,14 +9,11 @@ SET(AOT_TESTING_FILES
 # not just those used in tests/. Files marked `options no_aot` are silently skipped.
 FILE(GLOB AOT_DASLIB_MODULE_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "daslib/*.das")
 # Exclude modules that genuinely break batched AOT:
-#   aot_macro      — [simulate_macro] fails to simulate during AOT generation
 #   profiler       — emits AOT C++ hitting an ambiguous __bit_set overload (aot.h)
 #   profiler_boost — its [_macro] forks profiler's thread-local instrumenting agent, which
 #                    perturbs later batch files' hashes → error[50101]
 #   network        — daslang class `Server` shadows C++ `das::Server` (server_init undeclared);
-#                    the module declares `options no_aot` too, so a -use-aot run that requires it
-#                    links nothing from it instead of failing on its class_info instances
-list(FILTER AOT_DASLIB_MODULE_FILES EXCLUDE REGEX "daslib/(aot_macro|profiler|profiler_boost|network)\\.das$")
+list(FILTER AOT_DASLIB_MODULE_FILES EXCLUDE REGEX "daslib/(profiler|profiler_boost|network)\\.das$")
 # just_in_time bootstraps the LLVM-backed JIT module via [extern](library=LLVM.dll).
 # Without DAS_LLVM_DISABLED=OFF, the [extern] macro fails at compile time.
 IF(DAS_LLVM_DISABLED)
@@ -314,15 +311,12 @@ SET(AOT_DASLIB_FILES
     tests/daslib/test_isa_verbs.das
     tests/daslib/uncategorized.das
 )
-# tests/daslib is listed by hand, so a test file there is exactly one of: listed above, or
-# marked `options no_aot` because a module it requires keeps out of AOT. A file that is neither
-# fails every -use-aot run with error[50101]; one that is both is a contradiction. Both fail here.
 FILE(GLOB DASLIB_TEST_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/daslib/*.das")
 list(FILTER DASLIB_TEST_FILES EXCLUDE REGEX "tests/daslib/(_|failed_|cant_|invalid_)")
 FOREACH(_daslib_test ${DASLIB_TEST_FILES})
     FILE(STRINGS ${PROJECT_SOURCE_DIR}/${_daslib_test} _test_lines REGEX "^\\[test[]( ,]")
     IF(NOT _test_lines)
-        CONTINUE()   # a fixture or helper, not a test program the -use-aot run links
+        CONTINUE()
     ENDIF()
     FILE(STRINGS ${PROJECT_SOURCE_DIR}/${_daslib_test} _no_aot_lines REGEX "^options[ \t]+no_aot")
     LIST(FIND AOT_DASLIB_FILES ${_daslib_test} _listed_at)
@@ -719,9 +713,6 @@ target_compile_definitions(test_aot_bench PRIVATE ${TEST_AOT_COMPILE_DEFS})
 SETUP_CPP11(test_aot_bench)
 DAS_AOT_PCH(test_aot_bench)
 
-### LLVM-AOT variant of test_aot (LLVM-only). Each .das is compiled by the LLVM backend into a
-### self-registering native .o (das_aot_register load ctor) linked directly into the binary;
-### -use-aot binds each function as a SimNode_Jit via linkCppAot. Opt-in, not in ALL / not in CI.
 if(NOT ${DAS_LLVM_DISABLED})
     # Corpus: the jit_tests suite -- files that JIT cleanly by construction (the -jit lane's inputs).
     # Cover exactly what C++ AOT (test_aot) covers — the accumulated TEST_AOT_ALL_DAS (every suite's

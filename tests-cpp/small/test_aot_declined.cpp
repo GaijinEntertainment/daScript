@@ -89,3 +89,44 @@ TEST_CASE("a declined function links as a reported interpreter fallback, an erro
 
     getGlobalAotLibrary().erase(hash);
 }
+
+TEST_CASE("a [no_jit] function of a module that links LLVM code interprets, whatever C++ stubs share the table") {
+    const char * source = "options gen2\n[export]\ndef main : int {\n    return twice(3)\n}\n"
+        "[export, no_jit]\ndef twice ( x : int ) : int {\n    return x * 2\n}\n";
+    auto access = make_smart<FsFileAccess>();
+    access->setFileInfo("aot_no_jit_probe.das",
+        make_unique<TextFileInfo>(source, uint32_t(strlen(source)), false));
+    CodeOfPolicies policies;
+    policies.aot = true;
+    policies.keep_symbol_tables = true;
+    TextWriter tout;
+    ModuleGroup group;
+    CodeOfPolicies hashOnly = policies;
+    hashOnly.aot = false;
+    auto probe = compileDaScript("aot_no_jit_probe.das", access, tout, group, hashOnly);
+    REQUIRE(probe);
+    INFO(tout.str());
+    REQUIRE_FALSE(probe->failed());
+    Context first(probe->getContextStackSize());
+    REQUIRE(probe->simulate(first, tout));
+    auto mainFn = mainOf(probe);
+    REQUIRE(mainFn);
+    const uint64_t hash = getFunctionAotHash(probe.get(), mainFn);
+    auto & lib = getGlobalAotLibrary();
+    for ( uint64_t stub = 0xC0DE00u; stub != 0xC0DE10u; ++stub ) {
+        aotLibraryEmplace(lib, stub, AotFactory(false, (void *) &das_aot_register, nullptr));
+    }
+    aotLibraryEmplace(lib, hash, AotFactory((void *) &das_aot_register));
+
+    auto linked = compileDaScript("aot_no_jit_probe.das", access, tout, group, policies);
+    REQUIRE(linked);
+    REQUIRE_FALSE(linked->failed());
+    Context ctx(linked->getContextStackSize());
+    CHECK(linked->simulate(ctx, tout));
+    CHECK_FALSE(errorsMention(linked->errors, "stale"));
+    CHECK(bool(ctx.findFunction("main")->jit));
+    CHECK_FALSE(bool(ctx.findFunction("twice")->aot));
+
+    for ( uint64_t stub = 0xC0DE00u; stub != 0xC0DE10u; ++stub ) lib.erase(stub);
+    lib.erase(hash);
+}

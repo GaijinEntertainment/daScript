@@ -796,7 +796,6 @@ def main() : int {  // nolint:STYLE037,STYLE038 - CLI dispatch, one arm per mode
             }
         }
         let jitstr = tests_jit_flags()
-        let aotstr = is_in_aot() ? "-use-aot" : ""
         let benchstr = ctx.bench_enabled ? "--bench" : ""
         // Forward --stack-on-exception to each worker: the flag sets the test
         // context's at-throw stack walk, and the tests run in the worker, not
@@ -819,7 +818,7 @@ def main() : int {  // nolint:STYLE037,STYLE038 - CLI dispatch, one arm per mode
                 }
             }
         }
-        let cmdPrefix = "{launchPrefix} {jitstr} {aotstr} --{persistentHeapFlag}"
+        let cmdPrefix = "{launchPrefix} {jitstr} --{persistentHeapFlag}"
         let moduleCacheFlag = (empty(test_args.module_cache_dir) ? ""
             : (" --worker-module-cache-dir "
                 + base64_encode(test_args.module_cache_dir)

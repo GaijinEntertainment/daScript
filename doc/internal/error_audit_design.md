@@ -161,7 +161,7 @@ After Phase C-E land:
 
 1. `examples/wip.das` - exactly one error.
 2. Full test suite green: `daslang.exe dastest/dastest.das -- --test tests`.
-3. AOT suite green: `test_aot.exe -use-aot dastest/dastest.das -- --use-aot --test tests`.
+3. AOT suite green: `test_aot.exe dastest/dastest.das -- --use-aot --test tests`.
 4. MCP smoke: `compile_check` on `daslib/`, `tutorials/`, `D:\DASPKG\*\*.das`.
 5. Negative test: a `.das` emitting only `not_resolved_yet_*` errors prints them all (Rule 4 doesn't fire when no primary).
 6. Performance: time `dastest -- --test tests` before/after; expect small (<5%) speedup on tests that fail compile (verbose-plumbing avoids the work on intermediate passes).

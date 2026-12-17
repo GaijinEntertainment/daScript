@@ -98,11 +98,6 @@ static string hostOptions = "";     // argv up to "--": the compile's own option
 
 static bool noDynamicModules = false;
 static bool noLint = false;
-#ifdef DAS_TEST_AOT
-static bool useAot = true;
-#else
-static bool useAot = false;
-#endif
 
 static bool version2syntax = true;
 static bool gen2MakeSyntax = false;
@@ -551,13 +546,10 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
         // (--ast-verify-batch keeps only the post-infer one, read from argv by the module).
         access->addExtraModule("ast_verify", getDasRoot() + "/daslib/ast_verify.das");
     }
-    // -use-aot links the stubs compiled into THIS binary against the script it runs; a function
-    // with no stub interprets (never fail_on_no_aot here - the host may be dastest, whose driver
-    // has no stubs even where its testing.das does, and which sets aot / fail_on_no_aot itself
-    // for the test files it compiles)
-    policies.aot = useAot;
+    policies.aot = jitEnabled != JitMode::Executable && jitEnabled != JitMode::Library && !debuggerRequired
+        && !buildingDocumentation;
     policies.fail_on_no_aot = false;
-    if ( useAot ) {
+    if ( policies.aot ) {
         // the stubs were generated tune-frozen (a cross-box artifact carries no per-box [tune]
         // stamps); a stamped compile here would hash every tune-family kernel differently and
         // link none of them
@@ -587,7 +579,7 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
     string cacheWritePath = !serFile.empty() ? serFile : explicitCache;
     bool cacheQuiet = quietModuleCache;
     if ( !moduleCacheExplicit && !noModuleCache && serFile.empty() && deserFile.empty()
-        && jitEnabled != JitMode::Executable && !compileOnly && !buildingDocumentation && !debuggerRequired && !useAot ) {
+        && jitEnabled != JitMode::Executable && !compileOnly && !buildingDocumentation && !debuggerRequired && !policies.aot ) {
         cacheReadPath = cacheWritePath = ModuleFileCache::defaultPath(fn, hostBinary, hostOptions);
         cacheQuiet = true;
     }
@@ -810,7 +802,7 @@ static void print_help() {
         << "    -module-cache <path> self-maintaining AST module cache at <path>: read when present, rewritten\n"
         << "                when the compile diverged; prints 'deser: clean'/'partial'/'FALLBACK'. Default ON,\n"
         << "                silently, at .cache/daslang/module_cache/<script>-<hash>.dascache for a run that\n"
-        << "                executes; off under -exe (one-unit codegen is the faster binary), -compile-only, -documentation, -use-aot\n"
+        << "                executes; off under -exe (one-unit codegen is the faster binary), -compile-only, -documentation, an AOT-linked run\n"
         << "    -MD -MF <path> write a Make dependency file naming every source, data file and\n"
         << "                directory this run read, the way a C compiler's -MD does. -MT <target>\n"
         << "                names the rule (default: <path> without its trailing .d). DAS_DEPFILE in\n"
@@ -823,7 +815,6 @@ static void print_help() {
         << "    -ser <path> write the compiled AST module cache to <path> after compile (explicit write half)\n"
         << "    -deser <path> read the AST module cache from <path> during compile instead of parsing;\n"
         << "                prints 'deser: clean' when every module came from the cache, 'deser: FALLBACK' otherwise\n"
-        << "    -use-aot    enable AOT linking (requires AOT stubs linked into the binary)\n"
         << "    -project <path.das_project> path to project file\n"
         << "    -project_root <path> root directory of the project (used for dyn modules)\n"
         << "    -load_module <path> directly load a single dynamic-module folder (the one containing .das_module); repeatable. Bypasses the project_root/modules/<name> scan and shadows same-basename entries from dasroot/project_root.\n"
@@ -1103,8 +1094,6 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
                 }
                 jitDriver = argv[i+1];
                 i += 1;
-            } else if ( cmd=="use-aot") {
-                useAot = true;
             } else if ( cmd=="aot-macros") {
                 aotMacros = true;
             } else if ( cmd=="output") {

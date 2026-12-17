@@ -170,15 +170,17 @@ TEST_CASE("simulate owner: with no macro taking the context every macro is asked
     CHECK_EQ(callInt(ctx, "answer"), 1);
 }
 
-TEST_CASE("simulate owner: no macro is asked for a program compiled under policies.aot, whether or not its link to C++ code succeeds") {
+TEST_CASE("simulate owner: under policies.aot the macros are asked first, and the one that takes the context keeps it from the C++ link") {
     resetOwnerProbes(true, true);
     ModuleGroup libGroup;
     auto program = compileOwnerRoot(libGroup, true);
     Context ctx(program->getContextStackSize());
     TextWriter logs;
-    program->simulate(ctx, logs);
-    CHECK_EQ(g_first->asked, 0);
+    REQUIRE_MESSAGE(program->simulate(ctx, logs), logs.str());
+    CHECK_EQ(g_first->asked, 1);
     CHECK_EQ(g_second->asked, 0);
+    CHECK_EQ(ctx.getFunction(0), g_first->table);
+    CHECK_EQ(callInt(ctx, "answer"), 42);
 }
 
 TEST_CASE("simulate owner: a das macro that answers true from simulateFunctions owns the context, and one that leaves the method out owns nothing") {

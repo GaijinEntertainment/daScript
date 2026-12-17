@@ -233,11 +233,6 @@ MACRO(DAS_AOT_EXT input_files genList mainTarget dasAotTool dasAotToolArg)
         list(APPEND all_outputs ${out_src})
         list(APPEND ${genList} ${out_src})
 
-        # The compile-time file path reaches generated code, so the input must be
-        # spelled EXACTLY as the dastest suite spells it when running from
-        # the source root — source-root-relative. An absolute input here
-        # desyncs the AOT hash against `test_aot -use-aot --test tests`
-        # (error[50101]) and bakes machine-specific paths into the stubs.
         file(RELATIVE_PATH input_rel ${PROJECT_SOURCE_DIR} ${input_src})
 
         if(input_rel IN_LIST DAS_AOT_ISOLATED_INPUTS)
@@ -345,8 +340,6 @@ MACRO(DAS_LLVM_AOT_LIB input_files genList mainTarget)
             get_filename_component(input_src ${input} ABSOLUTE)
             get_filename_component(input_dir ${input_src} DIRECTORY)
             set(out_dir ${input_dir}/_llvm_aot_generated)
-            # The compile-time path is baked into hashed constants (same reason as DAS_AOT_EXT),
-            # so spell the input source-root-relative to keep the AOT hash in sync with -use-aot.
             file(RELATIVE_PATH input_rel ${PROJECT_SOURCE_DIR} ${input_src})
             string(REPLACE "/" "_" input_id ${input_rel})
             set(out_obj ${out_dir}/${mainTarget}_${input_id}.o)
@@ -1709,7 +1702,7 @@ if (NOT ${DAS_TOOLS_DISABLED})
     if(DEFINED TEST_AOT_INCLUDE_DIRS AND NOT (DAS_AOT_COMPILER_BACKEND STREQUAL "LLVM" AND DAS_LLVM_DISABLED))
         FILE(GLOB _aot_files RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/daslib/*.das"
             "${PROJECT_SOURCE_DIR}/modules/dasPEG/peg/*.das" "${PROJECT_SOURCE_DIR}/modules/dasPEG/peg/detail/*.das")
-        list(FILTER _aot_files EXCLUDE REGEX "daslib/(just_in_time|aot_macro)[.]das")
+        list(FILTER _aot_files EXCLUDE REGEX "daslib/just_in_time[.]das")
         if(NOT DAS_PUGIXML_DISABLED)
             list(APPEND _aot_files modules/dasPUGIXML/daslib/linq_fold_xml.das modules/dasPUGIXML/daslib/PUGIXML_boost.das)
         endif()

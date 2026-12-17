@@ -1550,7 +1550,7 @@ def gate_tests_aot(ctx : PreflightCtx) : GateResult {
     let workers = default_isolated_threads(get_total_hw_threads())
     // 2x CI's per-file cap - same chained-load reasoning as gate_tests_interp
     var g <- run_test_gate("tests-aot",
-        [test_aot, "-use-aot", "dastest/dastest.das", "--", "--use-aot", "--failures-only",
+        [test_aot, "dastest/dastest.das", "--", "--use-aot", "--failures-only",
             "--timing-outliers", "10", "--max-file-time", "60", "--isolated-mode",
             "--isolated-mode-threads", "{workers}", "--batch", "20", "--test-timeout", "60",
             "--timeout", "1800", "--test", "tests"],

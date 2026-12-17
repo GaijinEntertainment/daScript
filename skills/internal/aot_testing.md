@@ -92,13 +92,13 @@ off, which is the A/B switch for build timing.
 cmake --build build --config Release --target test_aot
 
 # Run all AOT tests - --use-aot is REQUIRED, there is no auto-detection at runtime
-bin/Release/test_aot.exe -use-aot dastest/dastest.das -- --use-aot --test tests/aot
+bin/Release/test_aot.exe dastest/dastest.das -- --use-aot --test tests/aot
 
 # Run with the regular daslang binary (no AOT, interpreter mode)
 bin/Release/daslang.exe dastest/dastest.das -- --test tests/aot
 ```
 
-`--use-aot` (the dastest flag, after `--`) is what sets `cop.aot` + `cop.fail_on_no_aot` on each compiled test file. **Without it the stubs are simply never linked and every test silently interprets** - the run still passes, so a lane that forgets the flag measures/tests nothing. `is_in_aot()` is true only while the AOT emitter itself runs (`daslib/aot_cpp` calls `set_aot()`), never in a plain `test_aot` run, and `dastest`'s `[INTERP]`/`[JIT]` benchmark label is derived from it - so an AOT run still prints `[INTERP]`. The `run_tests_aot` / `run_tests_aot_subset` targets pass both `-use-aot` (host) and `--use-aot` (dastest); copy them.
+`--use-aot` (the dastest flag, after `--`) is what sets `cop.aot` + `cop.fail_on_no_aot` on each compiled test file. **Without it the stubs are simply never linked and every test silently interprets** - the run still passes, so a lane that forgets the flag measures/tests nothing. `is_in_aot()` is true only while the AOT emitter itself runs (`daslib/aot_cpp` calls `set_aot()`), never in a plain `test_aot` run, and `dastest`'s `[INTERP]`/`[JIT]` benchmark label is derived from it - so an AOT run still prints `[INTERP]`. The `run_tests_aot` / `run_tests_aot_subset` targets pass `--use-aot`; copy them.
 
 ## Adding Tests to AOT - CRITICAL
 
@@ -157,15 +157,14 @@ def test_basic(t : T?) {
 
 > **Build timing**: Start a CMake build in the background with its output in a log file, and read the log after 1 minute and then at least every 5 minutes - a clean build takes 15-25 minutes and an incremental one 2-10 minutes. Never assume the build is stuck just because there's no output; MSVC is silent during compilation.
 
-## How -use-aot / --use-aot Works
+## How AOT Linking / --use-aot Works
 
 The AOT flag flows through three layers:
 
-1. **`main.cpp`**: `-use-aot` sets `useAot = true`. Does NOT set `policies.aot` on the host (dastest framework functions don't have AOT stubs in every binary).
+1. **`src/misc/daslang_driver.cpp`**: a binary with AOT stubs compiles the script with `policies.aot` (not under `-exe`, `-lib`, `-debugger`, `-documentation`) and `fail_on_no_aot = false`, so a dastest framework function without a stub interprets.
 2. **`dastest/suite.das`**: `--use-aot` sets `ctx.use_aot = true` (the `|| is_in_aot()` beside it never fires at run time - see above). When compiling test files, sets `cop.aot = true` and `cop.fail_on_no_aot = true`.
-3. **`dastest/dastest.das`**: In isolated mode, forwards `-use-aot` to child processes when `is_in_aot()` is true.
 
-**Critical**: The host program must NOT set `policies.aot = true` because the host compiles dastest framework scripts (like `suite.das`), which don't have AOT stubs in the host binary. Only the sub-compiled test files get `cop.aot = true`.
+**Critical**: Only the sub-compiled test files get `cop.fail_on_no_aot = true`. The host compiles dastest framework scripts (like `suite.das`), which don't have AOT stubs in every binary.
 
 ## Module::aotRequire() - Declaring AOT Headers
 
@@ -396,7 +395,7 @@ All `_aot_generated/` directories are covered by a single broad pattern in `.git
 
 ### The LLVM-AOT rail (`test_llvm_aot`)
 
-There is a third binary beside `test_aot` / `test_aot_subset`. `test_llvm_aot` (LLVM-only, `EXCLUDE_FROM_ALL`, opt-in - not in ALL and not in CI) compiles each `.das` through the **LLVM backend** into a self-registering native `.o` (a `das_aot_register` load ctor), linked straight into the binary; `-use-aot` then binds each function as a `SimNode_Jit` via `linkCppAot`. It is built by `DAS_LLVM_AOT_LIB` (which drives `utils/internal/jit/main.das --aot-object`, not the C++ AOT tool) and run through the `run_tests_llvm_aot` target in `tests/CMakeLists.txt`.
+There is a third binary beside `test_aot` / `test_aot_subset`. `test_llvm_aot` (LLVM-only, `EXCLUDE_FROM_ALL`, opt-in - not in ALL and not in CI) compiles each `.das` through the **LLVM backend** into a self-registering native `.o` (a `das_aot_register` load ctor), linked straight into the binary; the AOT-linked run then binds each function as a `SimNode_Jit` via `linkCppAot`. It is built by `DAS_LLVM_AOT_LIB` (which drives `utils/internal/jit/main.das --aot-object`, not the C++ AOT tool) and run through the `run_tests_llvm_aot` target in `tests/CMakeLists.txt`.
 
 **Its corpus is derived, so registering a suite enrols it here too.** `LLVM_AOT_TEST_FILES` is the accumulated `TEST_AOT_ALL_DAS` (every `reg`-flavor suite's test bodies) plus `tests/jit_tests/*.das`, minus `_`-prefixed files and a filter list (`cant_`, `llvm_tune`, `llvm_code`, `llvm_compile_only`, `dll_cache`, `jit_fastpath`, `typeinfo`, and all of `tests/msl/` + `tests/metal/`, which decline the JIT via `lattice_fallback`). Adding a directory to `DAS_AOT_SUITES` therefore silently adds it to the LLVM-AOT corpus - if it can't survive that rail, it needs a filter entry as well.
 

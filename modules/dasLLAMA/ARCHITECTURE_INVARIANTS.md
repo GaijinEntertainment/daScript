@@ -15,7 +15,7 @@ of these is a bug, not a style choice.
   on it. Three tiers pass: the JIT (the crown - loop hints, intrinsic lowering and the tuned
   kernels exist only there, and it is the tier the oracles gate), a standalone `-exe`, and a host
   that linked the engine's AOT stubs (the portable tier: the reference bodies as the C++ the AOT
-  emitter produced, `examples/dasLLAMA`, `-use-aot`). **Scaffolding is exempt:** conversion
+  emitter produced, `examples/dasLLAMA`). **Scaffolding is exempt:** conversion
   utilities (`.dlim` bake, image processing), debug scripts, and batch/driver tools that spawn
   the real runner as a child may run interpreted. Enforcement is `guard_interp_gguf_load`
   (`dasllama_image.das` - big-load panic + `DASLLAMA_ALLOW_INTERP_LOAD` escape for the

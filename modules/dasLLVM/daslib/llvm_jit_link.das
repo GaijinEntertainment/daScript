@@ -50,9 +50,6 @@ def private drop_probe(var dll : DLLHandle?; var uids : UidNodes?) {
 //! emitter's. Returns true - a miss is codegen, not a failure.
 [macro_function]
 def public run_jit_linked(prog : Program?; var ctx : Context?) : bool {
-    if (prog.policies.aot && !prog.policies.jit_emit_object && !prog.policies.jit_enabled) {
-        return true
-    }
     return false if (!jit_cli_gate())
     let totalTime = ref_time_ticks()
     var phase_tm = ref_time_ticks()

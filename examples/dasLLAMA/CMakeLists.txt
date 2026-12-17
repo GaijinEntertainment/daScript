@@ -2,7 +2,6 @@
 ### to C++ ahead of time and linked in - the portable tier without the JIT.
 ###
 ###   cmake --build build --target dasllama_aot
-###   bin/dasllama_aot -use-aot examples/dasLLAMA/run.das -- <model.gguf>
 ###
 ### Opt-in (EXCLUDE_FROM_ALL): ~90 AOT TUs. The GPU tiers, the LLVM IR generators and the
 ### exchange server are not AOT'd - they interpret as scaffolding (the Vulkan classes alone

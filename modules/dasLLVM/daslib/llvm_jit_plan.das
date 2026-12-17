@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xFEul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xFFul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -1598,13 +1598,27 @@ def private resolve_cross_lib_options(var plan : JitPlan; announce : bool) {
     }
 }
 
+//! true when simulate bound a C++ AOT body to a function `prog` uses
+def private links_aot(prog : Program?; var ctx : Context?) : bool {
+    var linked = false
+    prog |> for_each_module() $(mod) {
+        mod |> for_each_function("") $(fun) {
+            if (!linked && is_used(prog, fun)) {
+                let mnh = hash(get_mangled_name(fun))
+                linked = is_aot_function(get_function_by_mangled_name_hash(mnh, *ctx))
+            }
+        }
+    }
+    return linked
+}
+
 //! the plan for `prog`; `announce` prints the one-time lines (the baseline class, the exe host
 //! CPU) - the first computation in a run passes true, a recomputation false
 def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool) : JitPlan =>
     <- make_jit_plan(prog, ctx, announce, jit_cli_options_or_default())
 
 def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; cli_opts : JitCliOptions) : JitPlan {   // nolint:STYLE038 - one flat resolution of every emission input; a split would hide which inputs key the cache
-    var plan = JitPlan(aot_host = prog.policies.aot && prog.policies.jit_enabled,
+    var plan = JitPlan(aot_host = prog.policies.jit_enabled && links_aot(prog, ctx),
         jit_all_functions = prog.policies.jit_jit_all_functions,
         debug_info = cli_opts.debug_info |> unwrap_or(prog.policies.jit_debug_info),
         dump_ir = cli_opts.dump_ir |> is_some,

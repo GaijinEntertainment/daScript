@@ -133,7 +133,7 @@ if(NOT DAS_TOOLS_DISABLED)
             if(TARGET test_llvm_aot AND _aot)
                 list(TRANSFORM _aot PREPEND "--test-only;" OUTPUT_VARIABLE _only)
                 add_custom_command(OUTPUT llvm_aot_chunk_${_n}
-                    COMMAND ${DAS_SANITIZER_ENV} $<TARGET_FILE:test_llvm_aot> -use-aot ${_DAS_DASTEST} -- --use-aot --color --failures-only --timeout 1800 ${_only} ${_DAS_JIT_TEST_ARGS}
+                    COMMAND ${DAS_SANITIZER_ENV} $<TARGET_FILE:test_llvm_aot> ${_DAS_DASTEST} -- --use-aot --color --failures-only --timeout 1800 ${_only} ${_DAS_JIT_TEST_ARGS}
                     DEPENDS test_llvm_aot
                     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
                 set_source_files_properties(llvm_aot_chunk_${_n} PROPERTIES SYMBOLIC TRUE)
@@ -190,7 +190,7 @@ if(TARGET test_aot)
         endforeach()
     endif()
     add_das_target(run_tests_aot
-        COMMAND ${DAS_SANITIZER_ENV} $<TARGET_FILE:test_aot> -use-aot ${PROJECT_SOURCE_DIR}/dastest/dastest.das -- --use-aot --color --failures-only --timing-outliers 30 --timeout ${DAS_TEST_TIMEOUT_AOT} ${_DAS_AOT_SWEEP_EXCLUDE} --test ${PROJECT_SOURCE_DIR}/tests
+        COMMAND ${DAS_SANITIZER_ENV} $<TARGET_FILE:test_aot> ${PROJECT_SOURCE_DIR}/dastest/dastest.das -- --use-aot --color --failures-only --timing-outliers 30 --timeout ${DAS_TEST_TIMEOUT_AOT} ${_DAS_AOT_SWEEP_EXCLUDE} --test ${PROJECT_SOURCE_DIR}/tests
         DEPENDS test_aot
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         COMMENT "Running tests (AOT)"
@@ -207,7 +207,7 @@ if(TARGET test_aot_subset)
     endif()
     list(TRANSFORM _aot_subset_test_dirs PREPEND "--test;" OUTPUT_VARIABLE _aot_subset_test_args)
     add_das_target(run_tests_aot_subset
-        COMMAND ${DAS_SANITIZER_ENV} $<TARGET_FILE:test_aot_subset> -use-aot ${PROJECT_SOURCE_DIR}/dastest/dastest.das -- --use-aot --color --failures-only --timeout ${DAS_TEST_TIMEOUT_AOT} ${_aot_subset_test_args} --cache-dir ${DAS_TEST_AOT_CACHE_DIR}
+        COMMAND ${DAS_SANITIZER_ENV} $<TARGET_FILE:test_aot_subset> ${PROJECT_SOURCE_DIR}/dastest/dastest.das -- --use-aot --color --failures-only --timeout ${DAS_TEST_TIMEOUT_AOT} ${_aot_subset_test_args} --cache-dir ${DAS_TEST_AOT_CACHE_DIR}
         DEPENDS test_aot_subset dastest_aot_cache_guard
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         COMMENT "Running tests (AOT subset)"
