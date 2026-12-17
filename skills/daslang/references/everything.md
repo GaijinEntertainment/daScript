@@ -613,6 +613,7 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 - `compiling_file_name` - Returns the file name of the source file currently being compiled, useful for compile-time metaprogramming and diagnostics.
 - `compiling_module_name` - Returns the name of the module currently being compiled, useful for compile-time metaprogramming and diagnostics.
 - `get_module_file_name` - Returns the source file path of the module with the given name, or empty string if the module is not found or has no file (e.g.
+- `has_aot_stubs` - Returns true when this binary carries C++ AOT stubs that a program it compiles can link.
 - `reset_aot` - Notifies the compiler that ahead-of-time code generation has finished, restoring normal compilation mode.
 - `set_aot` - Notifies the compiler that ahead-of-time code generation is now in progress.
 

@@ -203,7 +203,8 @@ def tune_aot_gate() : bool {
             "keeps the tune grid - the emission dump, nothing runs\n")
     }
     return (compiling_program().policies.tune_frozen
-        || compiling_program().policies.aot
+        || (compiling_program().policies.aot && !compiling_program().policies.jit_enabled
+            && has_aot_stubs())
         || tune_other_jit_gate()
         || (classless_cross && !cross_dump))
 }
