@@ -472,6 +472,10 @@ class public CollectExternVisitor : AstVisitor {
             if (initialize(name)) {
                 register_new_from_annotation(name, expr.typeexpr.annotation)
             }
+            if (expr.initializer) {
+                //! the type's constructor runs over the object new made
+                make_call(expr)
+            }
         } else {
             if (expr.typeexpr.baseType == Type.tFixedArray) {
                 // handle gate is on the chain element (head is tFixedArray); borrow-walk (outside ast_gc_guard, clones would leak)

@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xFCul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xFDul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -1054,9 +1054,14 @@ class public DllExternResolver : AstVisitor {
     def override preVisitExprNew(expr : ExprNew?) {
         if (expr.typeexpr.isHandle) {
             let slot = uid.get_new(expr.typeexpr)
-            return if (folded(slot))
-            set_slot(slot, get_jit_new(expr.typeexpr.annotation)) {
-                return "new`handle function pointer for {describe(expr.typeexpr)}"
+            if (!folded(slot)) {
+                set_slot(slot, get_jit_new(expr.typeexpr.annotation)) {
+                    return "new`handle function pointer for {describe(expr.typeexpr)}"
+                }
+            }
+            if (expr.initializer) {
+                //! the type's constructor runs over the object new made
+                make_call(expr)
             }
         } elif (expr.typeexpr.baseType == Type.tFixedArray) {
             // the handle gate lives on the chain element (the head is tFixedArray);
