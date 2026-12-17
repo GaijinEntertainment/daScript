@@ -70,9 +70,8 @@ is refuted.
   (`src/ast/ARCHITECTURE_EFFECTS.md#variable-address-uses`, repo root). The change: a lane
   write to a variable in a register is an insert into that register.
 
-- **`new` of three shapes stays with the interpreter.** `new <T[N]>`, which makes N objects
-  and hands back a fixed array of their pointers; `new` of an array literal; and `new` of a
-  bound type that names no function to make one (`bound_new`, `asm/jit_x64.das`).
+- **`new` of a bound type that names no function to make one stays with the interpreter**
+  (`bound_new`, `asm/jit_x64.das`).
 
 - **A `goto` out of a block with a `finally` section, and a set literal of bound keys, are
   not compiled.** Each declines its function by name (`asm/jit_x64.das`).
