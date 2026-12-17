@@ -6633,6 +6633,26 @@ def test_goto_through_two_finally_sections(t : T?) {
     release(code)
 }
 
+[export, sideeffects]
+def bound_literal(k : int) : int {
+    let a = fixed_array(LineInfo(line = uint(k)), LineInfo(line = 7u, column = 2u))
+    return int(a[0].line) + int(a[1].line) * 10 + int(a[1].column) * 100
+}
+
+[test(description = "a fixed array literal of a bound type compiles to the interpreter's answer")]
+def test_bound_literal(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = bound_literal(g_seven)
+    var code = jit_these(t, ["bound_literal"])
+    t |> success(has_jit_fastpath(@@bound_literal), "bound_literal runs native code")
+    t |> equal(bound_literal(g_seven), want)
+    unsafe(remove_jit(@@bound_literal))
+    release(code)
+}
+
 [extern(cdecl, late, name="dasbind_probe_stack_narrow", library="dasbind_probe")]
 def probe_stack_floats(a0, a1, a2, a3, a4, a5, a6, a7 : float; a8, a9, a10, a11, a12, a13, a14,
                        a15 : int64; a16 : int8; a17 : int16; a18 : float; a19 : int) : float => 0.0
