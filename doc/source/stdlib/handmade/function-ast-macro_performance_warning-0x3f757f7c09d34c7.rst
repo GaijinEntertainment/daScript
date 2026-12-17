@@ -1,1 +1,1 @@
-Reports a performance warning (error code 40217) at the given source location during compilation.
+Reports a performance diagnostic (error 31208) at the given source location; like ``macro_error``, it fails the compile.
