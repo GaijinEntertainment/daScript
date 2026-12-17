@@ -4470,7 +4470,7 @@ def goto_out_of_finally(k : int) : int {
     return r + k
 }
 
-[test(description = "goto names a label ahead of it and behind it; a goto out of a block with a finally section is left to the interpreter, which runs the section")]
+[test(description = "goto names a label ahead of it and behind it; a goto out of a block with a finally section runs the section on its way")]
 def test_goto_by_name(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -4485,12 +4485,11 @@ def test_goto_by_name(t : T?) {
         t |> equal(jit_function(prog, fun), "", "goto_named")
     }
     this_module() |> for_each_function("goto_out_of_finally") $(fun) {
-        t |> success(jit_function(prog, fun) |> find("finally") >= 0,
-                     "a goto out of a finally section does not compile")
+        t |> equal(jit_function(prog, fun), "", "goto_out_of_finally")
     }
     var code = jit_install(prog, this_context())
-    t |> success(has_jit_fastpath(@@goto_named) && !has_jit_fastpath(@@goto_out_of_finally),
-                 "only goto_named runs native code")
+    t |> success(has_jit_fastpath(@@goto_named) && has_jit_fastpath(@@goto_out_of_finally),
+                 "both run native code")
     for (k in range(5)) {
         t |> equal(goto_named(k), want[k], "goto_named({k})")
     }
@@ -4500,6 +4499,7 @@ def test_goto_by_name(t : T?) {
     t |> equal(g_final, 2, "the finally section ran on both ways out")
     unsafe {
         remove_jit(@@goto_named)
+        remove_jit(@@goto_out_of_finally)
     }
     release(code)
 }
@@ -6533,6 +6533,7 @@ def test_late_extern_rolled_back(t : T?) {
     unsafe(remove_jit(@@late_extern_calls))
     release(code)
 }
+
 struct NewBox {
     value : int
     twice : int
@@ -6573,6 +6574,62 @@ def test_new_shapes(t : T?) {
     t |> success(has_jit_fastpath(@@new_shapes), "new_shapes runs native code")
     t |> equal(new_shapes(g_seven), want)
     unsafe(remove_jit(@@new_shapes))
+    release(code)
+}
+
+[export, sideeffects]
+def goto_through_two(k : int) : int {
+    var r = 0
+    var items <- [1, 2, 3, 4]
+    var rounds <- [1]
+    var outer <- [1]
+    for (z in outer) {
+        {
+            for (o in rounds) {
+                {
+                    for (i in items) {
+                        r += i + o + z
+                        if (i == k) {
+                            goto label 1
+                        }
+                    }
+                    r += 1000
+                } finally {
+                    r = r * 10 + 1
+                    g_final ++
+                }
+            }
+        } finally {
+            r = r * 10 + 2
+            g_final ++
+        }
+        r += 5000
+    }
+    r += 70000
+    label 1:
+    items |> push(r)
+    rounds |> push(r)
+    outer |> push(r)
+    return r + length(items) + length(rounds) + length(outer)
+}
+
+[test(description = "a goto out of two finally sections and three loops over arrays, one inside each section and one around both, runs both sections, innermost first, goes on to its label past the code after the blocks, and leaves each array unlocked for a push after the label")]
+def test_goto_through_two_finally_sections(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    g_final = 0
+    let want <- [for (k in range(6)); goto_through_two(k)]
+    let finals = g_final
+    var code = jit_these(t, ["goto_through_two"])
+    t |> success(has_jit_fastpath(@@goto_through_two), "goto_through_two runs native code")
+    g_final = 0
+    for (k in range(6)) {
+        t |> equal(goto_through_two(k), want[k], "goto_through_two({k})")
+    }
+    t |> equal(g_final, finals, "both finally sections ran on every way out")
+    unsafe(remove_jit(@@goto_through_two))
     release(code)
 }
 

@@ -161,7 +161,7 @@ struct LoopSource {
 struct FinalBlock {
     entry : Label = Label()
     //! a slot: 0 the block ran to its end, 1 a return, 2 a break, 3 a
-    //! continue
+    //! continue, 4 and up a goto
     selector : int = -1
     loop_depth : int        //! how many loops were open when the block was: those are around it
     //! which ways out some code took, so only those are told apart after
@@ -169,6 +169,9 @@ struct FinalBlock {
     returns : bool
     breaks : bool
     continues : bool
+    //! the labels, by index, a goto through the section goes on to: way
+    //! out 4 + the index
+    gotos : uint64
 }
 
 //! the labels a block declares, while the block is open: `count` of

@@ -47,6 +47,11 @@ struct private Op2 {
     sshift : Shift = Shift.shl  //! of a signed one
 }
 
+//! a goto through a finally section is told apart by its label's
+//! index
+//! in one 64-bit mask
+let private MAX_GOTO_LABELS = 64
+
 let private OP2 <- {
     "+" => Op2(what = Do2.arith, alu = Alu.add, sse = Sse.addss),
     "-" => Op2(what = Do2.arith, alu = Alu.sub, sse = Sse.subss),
@@ -248,17 +253,20 @@ class JitVisitor : JitFrame {
             spliced |> push(new_label(prog.a))
             spliced_finals |> push(length(final_stack))
         }
+        if (length(blk.finalList) != 0) {
+            if (blk.stackVarBottom > blk.stackVarTop) {
+                zero_bytes(Loc(kind = LocKind.mem, mem = local_mem(blk.stackVarTop)),
+                           int(blk.stackVarBottom - blk.stackVarTop))
+            }
+            if (!is_top(blk)) {
+                final_stack |> push(
+                                    FinalBlock(entry = new_label(prog.a), selector = alloc_slot(),
+                                               loop_depth = length(loop_stack)))
+            }
+        }
+        //! after its own finally section is open: a goto to a label of the
+        //! block does not leave the block
         declare_labels(blk)
-        return if (length(blk.finalList) == 0)
-        if (blk.stackVarBottom > blk.stackVarTop) {
-            zero_bytes(Loc(kind = LocKind.mem, mem = local_mem(blk.stackVarTop)),
-                       int(blk.stackVarBottom - blk.stackVarTop))
-        }
-        if (!is_top(blk)) {
-            final_stack |> push(
-                                FinalBlock(entry = new_label(prog.a), selector = alloc_slot(),
-                                           loop_depth = length(loop_stack)))
-        }
     }
 
     //! the code after an inner block's finally section: the block that
@@ -295,13 +303,43 @@ class JitVisitor : JitFrame {
             leave_round(way, outside, f.loop_depth - 1)
             prog.a |> bind(other)
         }
+        for (i in range(MAX_GOTO_LABELS)) {
+            continue if ((f.gotos & (1ul << uint64(i))) == 0ul)
+            let other = new_label(prog.a)
+            prog.a |> alu(Alu.cmp, selector, 4 + i)
+            prog.a |> jcc(Cond.ne, other)
+            goto_from(i, outside, f.loop_depth)
+            prog.a |> bind(other)
+        }
         slots[f.selector] = false
     }
 
+    //! the rest of a goto to label `i`, the loops from `loop_depth` on
+    //! already left: through the finally section `top` when the label
+    //! is outside it too, else straight to the label
+    def goto_from(i, top, loop_depth : int) {
+        var scope = LabelScope()
+        for (s in label_scopes) {
+            if (i >= s.first && i < s.first + s.count) {
+                scope = s
+            }
+        }
+        if (top >= 0 && scope.final_depth <= top) {
+            leave_loops(final_stack[top].loop_depth, loop_depth)
+            enter_final(top, 4 + i)
+        } else {
+            leave_loops(scope.loop_depth, loop_depth)
+            prog.a |> jmp(label_targets[i])
+        }
+    }
+
     //! the finally section of `final_stack[at]` runs, told how the code
-    //! left it: 1 a return, 2 a break, 3 a continue
+    //! left it: 1 a return, 2 a break, 3 a continue, 4 + i a goto to
+    //! label i
     def enter_final(at, way : int) {
-        if (way == 1) {
+        if (way >= 4) {
+            final_stack[at].gotos |= 1ul << uint64(way - 4)
+        } elif (way == 1) {
             final_stack[at].returns = true
         } elif (way == 2) {
             final_stack[at].breaks = true
@@ -413,8 +451,9 @@ class JitVisitor : JitFrame {
         var seen : array<int>
         for (back in range(length(label_scopes))) {
             let scope = label_scopes[length(label_scopes) - 1 - back]
-            if (scope.final_depth != length(final_stack)) {
-                fail("goto out of a block with a finally section", expr.at)
+            let through = scope.final_depth != length(final_stack)
+            if (through && computed) {
+                fail("computed goto out of a block with a finally section", expr.at)
                 return
             }
             for (i in range(scope.first, scope.first + scope.count)) {
@@ -426,8 +465,12 @@ class JitVisitor : JitFrame {
                     prog.a |> alu(Alu.cmp, Reg.eax, id)
                     prog.a |> jcc(Cond.ne, other)
                 }
-                leave_loops(scope.loop_depth, length(loop_stack))
-                prog.a |> jmp(label_targets[i])
+                if (through && i >= MAX_GOTO_LABELS) {
+                    fail("goto out of a block with a finally section to one of more than " +
+                         "{MAX_GOTO_LABELS} labels", expr.at)
+                    return
+                }
+                goto_from(i, length(final_stack) - 1, length(loop_stack))
                 prog.a |> bind(other)
                 if (!computed) {
                     done(expr)
