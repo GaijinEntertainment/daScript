@@ -223,7 +223,7 @@ get_value|insert_clone|emplace_new|insert_default|emplace_default|get_with_defau
         group_by_regex("Algorithms", mod, %regex~(swap|iter_range|count|ucount|long_iter_range)$%%),
         group_by_regex("Memset", mod, %regex~(memset.*)$%%),
         group_by_regex("Malloc", mod, %regex~(malloc|free|malloc_usable_size)$%%),
-        group_by_regex("Compilation and AOT", mod, %regex~(is_aot_enabled|set_aot|reset_aot|compiling_file_name|compiling_module_name|get_module_file_name)$%%),
+        group_by_regex("Compilation and AOT", mod, %regex~(is_aot_enabled|has_aot_stubs|set_aot|reset_aot|compiling_file_name|compiling_module_name|get_module_file_name)$%%),
         group_by_regex("GC", mod, %regex~.*(gc_active_root_count|gc_thread_root_count|gc_thread_root_report|gc_thread_root_report_detailed|gc_total_id|gc_collection_stats|gc_pause_stats|gc_reclaimed_stats|gc_last_collection_tick|gc_allocation_budget|set_gc_allocation_budget)$%%))
     documents("Built-in runtime", mod, "builtin.rst", groups);
 }

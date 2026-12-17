@@ -2062,6 +2062,11 @@ namespace das
         return policies.jit_enabled && !policies.jit_emit_object;
     }
 
+    bool das_has_aot_stubs ( ) {
+        auto & lib = getGlobalAotLibrary();
+        return !lib.empty() || !lib.byName.empty();
+    }
+
     bool das_aot_enabled ( Context * context, LineInfoArg * at ) {
         if ( !context->thisProgram ) context->throw_error_at(at, "can only query for aot during compilation");
         return context->thisProgram->policies.aot;
@@ -3009,6 +3014,8 @@ namespace das
             SideEffects::none, "das_jit_enabled")
                 ->args({"context","at"});
         // aot
+        addExternInline<DAS_BIND_FUN(das_has_aot_stubs)>(*this, lib, "has_aot_stubs",
+            SideEffects::worstDefault, "das_has_aot_stubs");
         addExternInline<DAS_BIND_FUN(das_aot_enabled)>(*this, lib, "aot_enabled",
             SideEffects::none, "das_aot_enabled")
                 ->args({"context","at"});

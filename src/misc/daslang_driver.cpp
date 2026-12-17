@@ -549,12 +549,6 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
     policies.aot = jitEnabled != JitMode::Executable && jitEnabled != JitMode::Library && !debuggerRequired
         && !buildingDocumentation;
     policies.fail_on_no_aot = false;
-    if ( policies.aot ) {
-        // the stubs were generated tune-frozen (a cross-box artifact carries no per-box [tune]
-        // stamps); a stamped compile here would hash every tune-family kernel differently and
-        // link none of them
-        policies.tune_frozen = true;
-    }
     policies.fail_on_lack_of_aot_export = false;
     policies.aot_macros = aotMacros;
     policies.version_2_syntax = version2syntax;
