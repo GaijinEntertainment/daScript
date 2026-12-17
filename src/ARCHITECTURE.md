@@ -38,6 +38,10 @@ Ruled exceptions:
   (`builtin/module_builtin_fio.cpp`), `g_nameless_manifests` and `g_shadowed_module_folders`
   (`ast/dyn_modules.cpp`) belong to the process, and the one module scan a process runs writes
   them.
+- The fusion hook `g_fusionContextFn` (`ast/ast_module.cpp`) is written once, by
+  `register_fusion` under `std::call_once`, when the host registers fusion before it compiles
+  anything - `NEED_FUSION`, or the entry an LLVM-built exe runs first. A hook still null means
+  the process has no fusion (`simulate/ARCHITECTURE.md`).
 - The command-line flags of `misc/daslang_driver.cpp` are file statics that one parse of the
   process arguments writes, on the thread that runs `main`, before that thread compiles or
   starts anything.

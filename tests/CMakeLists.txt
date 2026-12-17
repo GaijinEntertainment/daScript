@@ -214,7 +214,6 @@ if(TARGET test_aot_subset)
     )
 endif()
 
-# Two standalone sweeps over the test corpus, one per backend. Opt-in, out of CI.
 add_subdirectory(standalone-sweep)
 
 if(NOT DAS_TOOLS_DISABLED)
@@ -299,7 +298,7 @@ if(NOT _ci_backend)
     set(_ci_backend COMMAND ${CMAKE_COMMAND} -E true)
 endif()
 add_custom_target(run_backend_sweeps COMMENT "Running the nightly backend sweeps")
-foreach(_t run_tests_llvm_aot standalone_sweep_jit)
+foreach(_t run_standalone_sweep_aot run_tests_llvm_aot standalone_sweep_jit)
     if(TARGET ${_t} AND CMAKE_SIZEOF_VOID_P EQUAL 8)
         add_dependencies(run_backend_sweeps ${_t})
     endif()
