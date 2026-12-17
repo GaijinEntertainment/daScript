@@ -87,6 +87,14 @@ def test_with_module_private_symbols(t : T?) {
         }
         t |> equal(r, 42)
     }
+    t |> run("private alias of a type macro") @(t : T?) {
+        var r = 0
+        with (module _with_module_helper) {
+            let v = SecretOption(some = 21)
+            r = v as some
+        }
+        t |> equal(r, 21)
+    }
 }
 
 [test(description = "an unqualified name inside with (module foo) resolves in foo while _:: reaches the enclosing module, the innermost nested with wins, a local shadows foo's global, and a generic instantiates inside the block")]
