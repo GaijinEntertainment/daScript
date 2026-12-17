@@ -9,12 +9,10 @@ require daslib/fio
 require daslib/strings_boost
 require _mc_common
 
-//! an AOT-consuming host (`test_aot --use-aot`) installs no default cache, and spawned as a child it
-//! runs the AOT'd program, not the script - no cache marker ever prints; the cell skips there
 def aot_host_skips(t : T?) : bool {
     let hostArgs <- get_command_line_arguments()
     if (find_index(hostArgs, "--use-aot") < 0) return false
-    t |> skip("an AOT-consuming host installs no default cache and runs no child script")
+    t |> skip("an AOT-consuming host runs no child script")
     return true
 }
 
@@ -198,7 +196,6 @@ def test_source_derived_syntax_policy_serves(t : T?) {
     rmdir_rec(tmp, err)
 }
 
-//! the modes that never install the default cache: the opt-out flag, a compile with no run, an AOT-consuming run
 def check_off_modes(t : T?; base, b, c, sb, sc : string) {
     var off : string
     let offRc = run_child("{base} -no-module-cache {b}", off)
