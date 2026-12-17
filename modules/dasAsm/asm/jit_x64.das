@@ -3513,12 +3513,23 @@ class JitVisitor : JitFrame {
         return true
     }
 
-    //! one scalar as a lane's bits, in eax
+    //! one scalar as a lane's bits, in eax. A half float lane of a half
+    //! float is the runtime's trip through a float and back, which keeps
+    //! every value but sets the lowest bit of a NaN
     def small_lane(arg : Expression const?; v : Loc; halves : bool) {
         let a = value_base(arg._type)
         if (a == Type.tFloat16 || (!halves && (a == Type.tInt || a == Type.tUInt))) {
             load(Reg.eax, v)
             release(v)
+            if (a == Type.tFloat16) {
+                let number = new_label(prog.a)
+                prog.a |> mov(Reg.ecx, Reg.eax)
+                prog.a |> alu(Alu.and, Reg.ecx, 32767)
+                prog.a |> alu(Alu.cmp, Reg.ecx, 31744)
+                prog.a |> jcc(Cond.be, number)
+                prog.a |> alu(Alu.or, Reg.eax, 1)
+                prog.a |> bind(number)
+            }
             return
         }
         if (a == Type.tFloat || a == Type.tDouble) {
