@@ -23,7 +23,11 @@ against are in `REVIEW.md`.
 - `check_docs_fresh.cmake` - the freshness guards the `check_docs_fresh` target runs after every
   generator: no `// stub` entry left in a handmade stub, no `Uncategorized` section in a
   generated page, and no file under `source/stdlib/` that git neither tracks nor ignores - a
-  stub a generator wrote that was not committed.
+  stub a generator wrote that was not committed. In a build configured with
+  `DAS_BUILD_DOCUMENTATION=ON` (the doc lane's) it also compares the tracked digest with the one
+  das2rst wrote: the digest carries the symbols of the modules its build loaded, so only that
+  configuration's copy is the reference. On a mismatch the doc lane uploads its copy as the
+  `everything-md` artifact.
 - `REVIEW.das` - the mechanical half of `REVIEW.md`: every host a built page loads from without
   a click is in `ALLOWED_HOSTS`, and `daslib/rst_comment` is the first require of `das2rst.das`.
 

@@ -24,11 +24,7 @@ if(NOT DAS_TOOLS_DISABLED)
     )
     add_custom_target(check_docs_fresh
         COMMAND ${CMAKE_COMMAND} -DDAS_ROOT=${PROJECT_SOURCE_DIR} -DDAS_DOC_BUILD=${CMAKE_CURRENT_BINARY_DIR}
-                # OFF: the digest carries the symbols of every module the build loaded, so a
-                # checkout with one module more than the doc lane's generates a different file and
-                # no local configuration reproduces what CI compares against. Back ON once the
-                # digest is generated from a fixed module list.
-                -DDAS_DOC_GATE=OFF
+                -DDAS_DOC_GATE=${DAS_BUILD_DOCUMENTATION}
                 -P ${PROJECT_SOURCE_DIR}/doc/check_docs_fresh.cmake
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         COMMENT "Checking generated documentation is fresh"
