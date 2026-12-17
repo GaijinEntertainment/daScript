@@ -13,6 +13,7 @@ require strings
 require daslib/apply
 require daslib/fio
 require dasbind
+require _jit_x64_common
 
 var g_n = 27
 var g_loop = 6511134
@@ -1553,35 +1554,6 @@ def last_of_cloned(n : int) : int {
     let last = copy[n - 1]
     delete copy
     return last
-}
-
-//! compiles the named functions of this module into one blob and
-//! installs them
-def private jit_these(t : T?; names : array<string>; vec3_ldu : bool = false;
-                      align : int = 0; vecmath_sse : int = 0) : NativeCode {
-    var prog = JitProgram()
-    prog.vec3_ldu = vec3_ldu
-    if (vecmath_sse != 0) {
-        prog.vecmath_sse = vecmath_sse
-    }
-    //! a test that compares the sizes of two compilations asks for no
-    //! padding, which would hide a difference of a few bytes
-    if (align != 0) {
-        prog.align = align
-    }
-    jit_globals(prog, this_context())
-    jit_into(t, prog, names)
-    return jit_install(prog, this_context())
-}
-
-//! compiles the named functions of this module into `prog`; each is
-//! expected to compile
-def private jit_into(t : T?; var prog : JitProgram; names) {
-    for (name in names) {
-        this_module() |> for_each_function(name) $(fun) {
-            t |> equal(jit_function(prog, fun), "", name)
-        }
-    }
 }
 
 [test(description = "the recursive fibonacci kernel compiled by the JIT returns what the interpreter returns")]
