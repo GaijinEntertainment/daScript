@@ -669,3 +669,65 @@ def test_wide_loads_and_stores_align_to_16(t : T?) {
     t |> success(wide > 0, "the dump carries wide loads and stores: {tail(out)}")
     t |> success(empty(loose), "a wide load or store is not 16-byte aligned: {loose}")
 }
+
+def private plan_of_pins(t : T?; tag, pins : string; blk : block<(plan : JitPlan) : void>) {
+    let script = path_join(test_temp_dir(), "pins_{tag}.das")
+    fopen(script, "wb") $(f) {
+        fprint(f, "options gen2\n{pins}[export]\ndef main \{\n    pass\n\}\n")
+    }
+    var ran = false
+    compile_for_jit(script, false) $(var program) {
+        simulate(program) $(sok, context, _serrors) {
+            return if (!sok)
+            let plan <- make_jit_plan(get_ptr(program), get_ptr(context), false, JitCliOptions())
+            ran = true
+            invoke(blk, plan)
+        }
+    }
+    t |> success(ran, "{tag}: the pinned script compiles and simulates")
+}
+
+[test(description = "each _jit_ script pin of llvm_jit_plan reaches the JIT plan with no command-line flag: split modules, the object cache, the library and its marked exports, the target triple, the sanitizer list, the wasm runtime library, the linker string and the vec3 read hint", timeout = 1200)]
+def test_jit_script_pins_reach_the_plan(t : T?) {
+    if (!jit_enabled()) {
+        t |> skip("the JIT plan is made under -jit")
+        return
+    }
+    let split = "options _jit_split_modules = 4\n"
+    plan_of_pins(t, "split", split) $(plan) {
+        t |> success(plan.split_requested, "the split pin is a request")
+        t |> equal(plan.split_modules, 4)
+        t |> equal(plan.obj_cache, das_is_dll_build(), "a DLL split caches objects by default")
+    }
+    plan_of_pins(t, "obj_cache", "{split}options _jit_obj_cache = false\n") $(plan) {
+        t |> success(!plan.obj_cache, "the obj_cache pin turns the object cache off")
+    }
+    let lib = "options _jit_lib = true\noptions _jit_lib_export_marked = true\n"
+    plan_of_pins(t, "lib", lib) $(plan) {
+        t |> success(plan.gen_lib, "the lib pin builds a library")
+        t |> success(plan.lib_export_marked, "the lib_export_marked pin exports marked functions")
+    }
+    let target = path_join(test_temp_dir(), "pins_target.das")
+    fopen(target, "wb") $(f) {
+        fprint(f, "options gen2\noptions _jit_target = \"wasm32-unknown-unknown\"\n")
+        fprint(f, "[export]\ndef main \{\n    pass\n\}\n")
+    }
+    let out = jit_compile_fails(t, target)
+    let refused = "the target triple `wasm32-unknown-unknown` is not on the command line"
+    t |> success(find(out, refused) >= 0, "the target pin reaches the plan: {tail(out)}")
+    let sanitize = "options _jit_sanitize = \"undefined\"\noptions _jit_compile_only = true\n"
+    plan_of_pins(t, "sanitize", sanitize) $(plan) {
+        t |> success(plan.sanitize.undefined, "the sanitize pin asks for ubsan")
+    }
+    let paths = "options _jit_runtime_lib = \"runtime.a\"\noptions _jit_linker_string = \"-lm\"\n"
+    plan_of_pins(t, "paths", paths) $(plan) {
+        t |> equal(plan.runtime_lib_override, "runtime.a")
+        t |> equal(plan.linker_string, "-lm")
+    }
+    let was = LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS
+    let flipped = !LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS_DEFAULT
+    plan_of_pins(t, "vec3_ldu", "options _jit_vec3_ldu = {flipped}\n") $(_plan) {
+        t |> equal(LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS, flipped)
+    }
+    LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS = was
+}

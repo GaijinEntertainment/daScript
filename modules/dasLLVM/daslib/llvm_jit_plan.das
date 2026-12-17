@@ -523,8 +523,9 @@ def public is_never_fast_math(annotations : AnnotationList) : bool {
     return false
 }
 
-//! `--jit-sanitize` / `options jit_sanitize`, resolved: `address` runs LLVM's asan pass over the emitted IR, `undefined`
-//! its bounds check, which reports through the host's ubsan runtime
+//! `--jit-sanitize` / `options _jit_sanitize`, resolved: `address`
+//! runs LLVM's asan pass over the emitted IR, `undefined` its bounds
+//! check, which reports through the host's ubsan runtime
 struct public JitSanitize {
     address : bool
     undefined : bool
@@ -743,7 +744,7 @@ def public jit_env_salt(opt_level : int; size_level : int; emit_prologue : bool;
     if (g_env_jit.jit_probe_lto) {
         h = (h ^ hash("lto_probe")) * JIT_FNV_PRIME
     }
-    // options jit_vec3_ldu selects the vector-load emission shape
+    // options _jit_vec3_ldu selects the vector-load emission shape
     h = (h ^ (LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS ? 1ul : 0ul)) * JIT_FNV_PRIME
     h = (h ^ uint64(opt_level)) * JIT_FNV_PRIME
     h = (h ^ uint64(size_level)) * JIT_FNV_PRIME
@@ -1452,7 +1453,7 @@ def private lto_driver() : string {
 
 [arch(at="../ARCHITECTURE_EXE.md#split-exe-lto")]
 def private resolve_split_options(var plan : JitPlan; cli_opts : JitCliOptions; prog : Program?; announce : bool) {
-    let split_option = prog._options |> find_arg("jit_split_modules")
+    let split_option = prog._options |> find_arg("_jit_split_modules")
     plan.split_requested = (cli_opts.split_modules |> is_some()) || !(split_option is nothing)
     plan.split_modules = cli_opts.split_modules |> unwrap_or(split_option ?as tInt ?? -1)
     //! a host-target exe splits for its LTO link, or when its build
@@ -1475,7 +1476,7 @@ def private resolve_split_options(var plan : JitPlan; cli_opts : JitCliOptions; 
         to_log(LOG_WARNING, "LLVM JIT: --jit-split-modules applies to the JIT DLL path and to a host-target -exe only - ignored for this artifact mode\n")
     }
     // --jit-obj-cache (on by default under the DLL split; a pinned jit_output_path disables it, no GC runs there)
-    let obj_cache_default = (prog._options |> find_arg("jit_obj_cache")) ?as tBool ?? true
+    let obj_cache_default = (prog._options |> find_arg("_jit_obj_cache")) ?as tBool ?? true
     let obj_cache_asked = (cli_opts.obj_cache |> unwrap_or(obj_cache_default ? 1 : 0)) != 0
     let pinned_path = !(string(prog.policies.jit_output_path) |> empty())
     plan.obj_cache = (plan.jit_split && plan.use_dll && !pinned_path && obj_cache_asked
@@ -1505,7 +1506,8 @@ def private link_with_sanitizers(var plan : JitPlan; host_ubsan : bool) {
 def private resolve_sanitize_option(var plan : JitPlan; cli_opts : JitCliOptions; prog : Program?; announce : bool) {
     assume san = plan.sanitize
     let host_ubsan = host_has_symbol(JIT_UBSAN_RUNTIME_SYMBOL)
-    let requested = cli_opts.sanitize |> unwrap_or((prog._options |> find_arg("jit_sanitize")) ?as tString ?? "")
+    let requested = cli_opts.sanitize |> unwrap_or(
+        (prog._options |> find_arg("_jit_sanitize")) ?as tString ?? "")
     //! a sanitizer host instruments its jitted code with its own sanitizer, unless the run names a list - `none` names nothing
     let by_default = empty(requested)
     //! the in-memory engine resolves a static constructor by symbol, and asan's module constructor is internal
@@ -1604,10 +1606,12 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
         to_log(LOG_WARNING, "LLVM JIT: dll mode requested but this daslang build is static - no DLL cache, " +
             "every run pays full in-memory codegen\n")
     }
-    plan.gen_lib = cli_opts.lib |> unwrap_or((prog._options |> find_arg("jit_lib")) ?as tBool ?? false)
+    plan.gen_lib = cli_opts.lib |> unwrap_or(
+        (prog._options |> find_arg("_jit_lib")) ?as tBool ?? false)
     plan.gen_exe = prog.policies.jit_exe_mode || plan.gen_lib
     plan.lib_bindings = cli_opts.lib_bindings |> unwrap_or("")
-    plan.lib_export_marked = cli_opts.lib_export_marked |> unwrap_or((prog._options |> find_arg("jit_lib_export_marked")) ?as tBool ?? false)
+    plan.lib_export_marked = cli_opts.lib_export_marked |> unwrap_or(
+        (prog._options |> find_arg("_jit_lib_export_marked")) ?as tBool ?? false)
     if (announce && !plan.gen_lib) {
         if (cli_opts.lib_bindings |> is_some()) {
             to_log(LOG_WARNING, "LLVM JIT: --jit-lib-bindings applies to -lib only - ignored for this run\n")
@@ -1636,15 +1640,16 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
     plan.path_to_shared_lib = string(prog.policies.jit_path_to_shared_lib)
     // CLI --jit-path-to-linker wins over the script-level policy.
     plan.path_to_linker = cli_opts.path_to_linker |> unwrap_or(string(prog.policies.jit_path_to_linker))
-    // Cross-compile triple: --jit-target=<triple> CLI wins over the
-    // script-level `options jit_target = "..."`.
-    let opt_target = (prog._options |> find_arg("jit_target")) ?as tString ?? ""
+    let opt_target = (prog._options |> find_arg("_jit_target")) ?as tString ?? ""
     plan.target_triple = cli_opts.target |> unwrap_or(opt_target)
     // the compile-time target folds (get_target_triple, get_target_architecture_name) read the
     // command line, never this option: a script-level triple the command line does not carry
     // would emit for one target with every tier gate folded for the host
     if (!empty(plan.target_triple) && get_target_triple() != plan.target_triple) {
-        panic("LLVM JIT: the target triple `{plan.target_triple}` is not on the command line - pass --jit-target={plan.target_triple} after the `--` separator (the compile-time target folds read argv, so `options jit_target` alone folds the host's tiers into a cross artifact)")
+        panic("LLVM JIT: the target triple `{plan.target_triple}` is not on the command line - "
+            + "pass --jit-target={plan.target_triple} after the `--` separator (the compile-time "
+            + "target folds read argv, so `options _jit_target` alone folds the host's tiers "
+            + "into a cross artifact)")
     }
     plan.gen_wasm = plan.gen_exe && (plan.target_triple |> starts_with("wasm"))
     if (plan.gen_exe && !plan.gen_lib && !plan.gen_wasm) {
@@ -1656,9 +1661,10 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
         }
     }
     // Optional CLI override for the wasm runtime archive location. Falls
-    // back to `options jit_runtime_lib = "..."` then write_wasm's
+    // back to `options _jit_runtime_lib = "..."` then write_wasm's
     // find_runtime_lib() auto-locate under web/output/lib/.
-    plan.runtime_lib_override = cli_opts.runtime_lib |> unwrap_or((prog._options |> find_arg("jit_runtime_lib")) ?as tString ?? "")
+    plan.runtime_lib_override = cli_opts.runtime_lib |> unwrap_or(
+        (prog._options |> find_arg("_jit_runtime_lib")) ?as tString ?? "")
     // --jit-emit-object: emit the wasm object and skip the emcc link (the caller
     // links it, e.g. daspkg release wasm). Sidesteps the link entirely, including
     // the Windows popen-quoting failure path in link_wasm.
@@ -1669,12 +1675,15 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
     // drift) into initialize_modules().
     plan.check_abi = cli_opts.check_abi |> unwrap_or(false)
     // Extra args appended verbatim to the host linker cmd. CLI > script option.
-    plan.linker_string = cli_opts.linker_string |> unwrap_or((prog._options |> find_arg("jit_linker_string")) ?as tString ?? "")
+    plan.linker_string = cli_opts.linker_string |> unwrap_or(
+        (prog._options |> find_arg("_jit_linker_string")) ?as tString ?? "")
     plan.register_all_modules = cli_opts.register_all_modules |> unwrap_or(false)
     resolve_split_options(plan, cli_opts, prog, announce)
 
     // Set global options
-    LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS = prog._options |> find_arg("jit_vec3_ldu") ?as tBool ?? LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS_DEFAULT
+    let vec3_ldu = prog._options |> find_arg("_jit_vec3_ldu")
+    LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS = (vec3_ldu ?as tBool
+        ?? LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS_DEFAULT)
     // `options fast_math` (or policies.fast_math) is the one knob; `_jit_fast_math` kept as a legacy alias
     // a runtime built -ffast-math already relaxes the interpreter's own ops, so the JIT inherits
     // that unless the program says otherwise; `options fast_math` still wins either way

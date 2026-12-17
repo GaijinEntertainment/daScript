@@ -312,6 +312,7 @@ SET(AOT_DASLIB_FILES
     tests/daslib/test_tune_shells.das
     tests/daslib/test_format.das
     tests/daslib/test_isa_verbs.das
+    tests/daslib/uncategorized.das
 )
 # tests/daslib is listed by hand, so a test file there is exactly one of: listed above, or
 # marked `options no_aot` because a module it requires keeps out of AOT. A file that is neither

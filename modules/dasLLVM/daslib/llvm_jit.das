@@ -9311,16 +9311,3 @@ class public DisableJitVisitor : AstVisitor {
         }
     }
 }
-
-[_macro, macro_function]
-def init_llvm_jit_module_options() {
-    if (is_compiling_macros_in_module("llvm_jit")) {
-        this_module() |> add_module_option("jit_vec3_ldu", Type.tBool)
-        this_module() |> add_module_option("jit_target", Type.tString)
-        this_module() |> add_module_option("jit_split_modules", Type.tInt)
-        this_module() |> add_module_option("jit_obj_cache", Type.tBool)
-        this_module() |> add_module_option("jit_lib", Type.tBool)
-        this_module() |> add_module_option("jit_lib_export_marked", Type.tBool)
-        this_module() |> add_module_option("jit_compile_only", Type.tBool)
-    }
-}
