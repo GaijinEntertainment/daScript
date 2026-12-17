@@ -21,6 +21,9 @@ foreach(_f IN LISTS TEST_AOT_ALL_DAS)
 endforeach()
 list(REMOVE_DUPLICATES _sweep_in)
 das_drop_underscore_prefixed(_sweep_in)   # required helpers, not entry points
+# dasCUDA reaches the driver through dasbind calls, which are no-AOT: a standalone context has
+# no interpreter to run them
+list(FILTER _sweep_in EXCLUDE REGEX "/tests/cuda/")
 if(NOT DAS_STANDALONE_SWEEP_FILTER STREQUAL "")
     list(FILTER _sweep_in INCLUDE REGEX "${DAS_STANDALONE_SWEEP_FILTER}")
 endif()
