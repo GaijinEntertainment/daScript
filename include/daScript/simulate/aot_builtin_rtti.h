@@ -126,35 +126,35 @@ namespace das {
     DAS_API int32_t rtti_getDimTypeInfo(const TypeInfo & ti, int32_t index, Context * context, LineInfoArg * at);
     DAS_API int32_t rtti_getDimVarInfo(const VarInfo & ti, int32_t index, Context * context, LineInfoArg * at);
 
-    DAS_API smart_ptr<FileAccess> makeFileAccess( char * pak, Context * context, LineInfoArg * at );
+    DAS_CC_API smart_ptr<FileAccess> makeFileAccess( char * pak, Context * context, LineInfoArg * at );
     DAS_API bool rtti_add_file_access_root ( smart_ptr<FileAccess> access, const char * mod, const char * path );
     DAS_API void rtti_add_extra_module ( smart_ptr_raw<FileAccess> access, const char * modName, const char * modFile, Context * context, LineInfoArg * at );
 
     struct CodeOfPolicies;
-    DAS_API char * rtti_set_policy ( CodeOfPolicies & policies, const char * policy, Context * context, LineInfoArg * at );
-    DAS_API char * rtti_set_policies ( CodeOfPolicies & policies, const TArray<char *> & items, Context * context, LineInfoArg * at );
-    DAS_API char * rtti_set_project_policies ( smart_ptr_raw<FileAccess> access, CodeOfPolicies & policies, Context * context, LineInfoArg * at );
-    DAS_API void rtti_builtin_compile(char * modName, char * str, const CodeOfPolicies & cop,
+    DAS_CC_API char * rtti_set_policy ( CodeOfPolicies & policies, const char * policy, Context * context, LineInfoArg * at );
+    DAS_CC_API char * rtti_set_policies ( CodeOfPolicies & policies, const TArray<char *> & items, Context * context, LineInfoArg * at );
+    DAS_CC_API char * rtti_set_project_policies ( smart_ptr_raw<FileAccess> access, CodeOfPolicies & policies, Context * context, LineInfoArg * at );
+    DAS_CC_API void rtti_builtin_compile(char * modName, char * str, const CodeOfPolicies & cop,
         const TBlock<void, bool, smart_ptr<Program>, const string> & block, Context * context, LineInfoArg * lineinfo);
-    DAS_API void rtti_builtin_compile_ex ( char * modName, char * str, const CodeOfPolicies & cop, bool exportAll,
+    DAS_CC_API void rtti_builtin_compile_ex ( char * modName, char * str, const CodeOfPolicies & cop, bool exportAll,
             const TBlock<void,bool,smart_ptr<Program>,const string> & block, Context * context, LineInfoArg * at );
-    DAS_API void rtti_builtin_compile_file(char * modName, smart_ptr<FileAccess> access, ModuleGroup* module_group, const CodeOfPolicies & cop,
+    DAS_CC_API void rtti_builtin_compile_file(char * modName, smart_ptr<FileAccess> access, ModuleGroup* module_group, const CodeOfPolicies & cop,
         const TBlock<void, bool, smart_ptr<Program>, const string> & block, Context * context, LineInfoArg * lineinfo);
-    DAS_API char * rtti_builtin_module_cache_path(
+    DAS_CC_API char * rtti_builtin_module_cache_path(
         char * modName, const CodeOfPolicies & cop,
         Context * context, LineInfoArg * lineinfo);
-    DAS_API char * rtti_builtin_compile_file_cached(
+    DAS_CC_API char * rtti_builtin_compile_file_cached(
         char * modName, smart_ptr<FileAccess> access,
         ModuleGroup* module_group, const CodeOfPolicies & cop,
         char * moduleCache,
         const TBlock<void, bool, smart_ptr<Program>, const string> & block,
         Context * context, LineInfoArg * lineinfo);
-    DAS_API char * rtti_builtin_module_cache_verdict(
+    DAS_CC_API char * rtti_builtin_module_cache_verdict(
         const ModuleGroup & module_group,
         Context * context, LineInfoArg * lineinfo);
-    DAS_API void rtti_builtin_make_program ( const CodeOfPolicies & cop, const TBlock<void> & block, Context * context, LineInfoArg * at );
-    DAS_API Module * rtti_builtin_make_module ( const char * name, const TBlock<void,Module *> & block, Context * context, LineInfoArg * at );
-    DAS_API smart_ptr<Program> rtti_builtin_make_main_module ( const TBlock<void,Module *> & block, Context * context, LineInfoArg * at );
+    DAS_CC_API void rtti_builtin_make_program ( const CodeOfPolicies & cop, const TBlock<void> & block, Context * context, LineInfoArg * at );
+    DAS_CC_API Module * rtti_builtin_make_module ( const char * name, const TBlock<void,Module *> & block, Context * context, LineInfoArg * at );
+    DAS_CC_API smart_ptr<Program> rtti_builtin_make_main_module ( const TBlock<void,Module *> & block, Context * context, LineInfoArg * at );
     DAS_API bool rtti_has_module ( const char * name );
 
     DAS_API void rtti_builtin_context_for_each_init_function ( Context & ctx, const TBlock<void,uint64_t> & block, Context * context, LineInfoArg * at );
