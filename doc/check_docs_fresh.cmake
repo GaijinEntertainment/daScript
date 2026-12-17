@@ -47,8 +47,11 @@ if(DAS_DOC_BUILD AND DAS_DOC_GATE)
     file(SHA256 "${DAS_DOC_BUILD}/everything.md" _digest_built)
     file(SHA256 "${DAS_ROOT}/skills/daslang/references/everything.md" _digest_tracked)
     if(NOT _digest_built STREQUAL _digest_tracked)
-        message("ERROR: skills/daslang/references/everything.md does not match what das2rst generates.")
-        message("Update it: cmake --build <build> --target regen_docs_digest")
+        execute_process(
+            COMMAND git diff --no-index -- skills/daslang/references/everything.md "${DAS_DOC_BUILD}/everything.md"
+            WORKING_DIRECTORY "${DAS_ROOT}")
+        message("ERROR: skills/daslang/references/everything.md does not match what das2rst generates (diff above).")
+        message("Commit the doc lane's copy, uploaded as the `everything-md` artifact, or run the `regen_docs_digest` target in a DAS_BUILD_DOCUMENTATION build.")
         set(_failed 1)
     endif()
 endif()

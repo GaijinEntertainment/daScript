@@ -9,6 +9,7 @@ on:
     paths:
       - 'doc/**'
       - 'daslib/**'
+      - 'skills/daslang/references/everything.md'
       - 'src/builtin/**'
       - 'modules/dasLLAMA/dasllama/**'
       - 'modules/dasCrypto/**'
@@ -27,6 +28,7 @@ on:
     paths:
       - 'doc/**'
       - 'daslib/**'
+      - 'skills/daslang/references/everything.md'
       - 'src/builtin/**'
       - 'modules/dasLLAMA/dasllama/**'
       - 'modules/dasCrypto/**'
@@ -100,6 +102,14 @@ jobs:
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: cmake --build ./build --target run_doc --parallel
+
+    - name: "Upload the generated module digest"
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: everything-md
+        path: build/doc/everything.md
+        if-no-files-found: ignore
 
     - uses: ./.github/actions/sccache-slot
       with:
