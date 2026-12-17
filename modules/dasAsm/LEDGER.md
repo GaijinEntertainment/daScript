@@ -73,9 +73,6 @@ is refuted.
 - **`new` of a bound type that names no function to make one stays with the interpreter**
   (`bound_new`, `asm/jit_x64.das`).
 
-- **A `goto` out of a block with a `finally` section, and a set literal of bound keys, are
-  not compiled.** Each declines its function by name (`asm/jit_x64.das`).
-
 - **A call of native code by its address passes the arguments through memory.** An `invoke`
   of a function or of a lambda reaches native code at the entry the interpreter uses: the
   caller writes each argument to the outgoing array, and the callee's wrapper loads it back
