@@ -118,8 +118,16 @@ class NullResultFn : AstStructureAnnotation {
 [infer_macro]
 class InferPassRefuses : AstPassMacro {
     def override apply(prog : ProgramPtr; mod : Module?) : bool {
-        if (find_unique_function(prog.getThisModule, "infer_pass_refuses", true) != null) {
+        let this_mod = prog.getThisModule
+        if (find_unique_function(this_mod, "infer_pass_refuses", true) != null) {
             macro_error(prog, LineInfo(), "infer_pass_refuses: a plain infer macro error")
+        }
+        if (find_unique_function(this_mod, "infer_pass_warns_performance", true) != null) {
+            macro_performance_warning(prog, LineInfo(),
+                "infer_pass_warns_performance: a performance diagnostic")
+        }
+        if (find_unique_function(this_mod, "infer_pass_warns_style", true) != null) {
+            macro_style_warning(prog, LineInfo(), "infer_pass_warns_style: a style diagnostic")
         }
         return false
     }

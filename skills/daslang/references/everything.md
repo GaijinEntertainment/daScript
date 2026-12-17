@@ -4509,9 +4509,9 @@ The AST module provides access to the abstract syntax tree representation of das
 ### Error reporting
 
 - `macro_error` - Reports an error to the currently compiling program during the active compilation pass.
-- `macro_performance_warning` - Reports a performance warning (error code 40217) at the given source location during compilation.
+- `macro_performance_warning` - Reports a performance diagnostic (error 31208) at the given source location; like `macro_error`, it fails the compile.
 - `macro_sticky_error` - Reports a sticky error to the currently compiling program: unlike macro_error, the report survives subsequent inference passes, so the compile still fails even after the macro repairs the tree in place.
-- `macro_style_warning` - Reports a style warning (error code 40218) at the given source location during compilation.
+- `macro_style_warning` - Reports a style diagnostic (error 31209) at the given source location; like `macro_error`, it fails the compile.
 
 ### Location and context
 
