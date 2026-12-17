@@ -1992,7 +1992,7 @@ def test_intptr_of_a_global_is_spliced_under_safe_index(t : T?) {
 }
 
 [inline]
-def address_gap(p, q : void?) => unsafe(reinterpret<uint64>(q)) - unsafe(reinterpret<uint64>(p))
+def address_gap(p, q : void?) => intptr(q) - intptr(p)
 
 [export]
 def target_address_gap(low, high : AddressHolder) : uint64 => address_gap(low.cell, high.cell)
@@ -2002,7 +2002,7 @@ struct AddressBits {
 }
 
 [inline]
-def address_bits(p : void?) : AddressBits => AddressBits(bits = unsafe(reinterpret<uint64>(p)))
+def address_bits(p : void?) : AddressBits => AddressBits(bits = intptr(p))
 
 [export]
 def target_address_bits(holder : AddressHolder) : uint64 => address_bits(holder.cell).bits
