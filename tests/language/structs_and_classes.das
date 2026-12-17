@@ -2065,3 +2065,104 @@ def make_static_dot_boxes() => [StaticDotBox(), StaticDotBox()]
 def late_marked(_kind : StaticDot; n : LateStaticInt) : int => n + 2
 
 typedef LateStaticInt = int
+
+struct LayoutLeaf0 {
+    v : int8
+    w : int8
+}
+
+struct LayoutLeaf1 {
+    v : double
+    w : int8
+}
+
+struct LayoutLeaf2 {
+    v : int
+    w : int8
+}
+
+struct LayoutLeaf3 {
+    v : float3
+    w : int8
+}
+
+struct LayoutLeaf4 {
+    v : int64
+    w : int8
+}
+
+struct LayoutLeaf5 {
+    v : bool
+    w : int8
+}
+
+struct LayoutLeaf6 {
+    v : float4
+    w : int8
+}
+
+struct LayoutLeaf7 {
+    v : uint16
+    w : int8
+}
+
+struct LayoutLeaf8 {
+    v : string
+    w : int8
+}
+
+struct LayoutLeaf9 {
+    v : int2
+    w : int8
+}
+
+struct LayoutWide {
+    f0_0 : LayoutLeaf0
+    f0_1 : LayoutLeaf1
+    f0_2 : LayoutLeaf2
+    f0_3 : LayoutLeaf3
+    f0_4 : LayoutLeaf4
+    f0_5 : LayoutLeaf5
+    f0_6 : LayoutLeaf6
+    f0_7 : LayoutLeaf7
+    f0_8 : LayoutLeaf8
+    f0_9 : LayoutLeaf9
+    f1_0 : LayoutLeaf0
+    f1_1 : LayoutLeaf1
+    f1_2 : LayoutLeaf2
+    f1_3 : LayoutLeaf3
+    f1_4 : LayoutLeaf4
+    f1_5 : LayoutLeaf5
+    f1_6 : LayoutLeaf6
+    f1_7 : LayoutLeaf7
+    f1_8 : LayoutLeaf8
+    f1_9 : LayoutLeaf9
+    arr : LayoutLeaf9[3]
+}
+
+[test(description = "a struct holding each of ten nested structs twice and an array of one of them has the layout and traits of its fields")]
+def test_wide_repeated_field_structs(t : T?) {
+    let sizes = [typeinfo sizeof(type<LayoutLeaf0>), typeinfo sizeof(type<LayoutLeaf1>),
+        typeinfo sizeof(type<LayoutLeaf2>), typeinfo sizeof(type<LayoutLeaf3>),
+        typeinfo sizeof(type<LayoutLeaf4>), typeinfo sizeof(type<LayoutLeaf5>),
+        typeinfo sizeof(type<LayoutLeaf6>), typeinfo sizeof(type<LayoutLeaf7>),
+        typeinfo sizeof(type<LayoutLeaf8>), typeinfo sizeof(type<LayoutLeaf9>)]
+    let aligns = [typeinfo alignof(type<LayoutLeaf0>), typeinfo alignof(type<LayoutLeaf1>),
+        typeinfo alignof(type<LayoutLeaf2>), typeinfo alignof(type<LayoutLeaf3>),
+        typeinfo alignof(type<LayoutLeaf4>), typeinfo alignof(type<LayoutLeaf5>),
+        typeinfo alignof(type<LayoutLeaf6>), typeinfo alignof(type<LayoutLeaf7>),
+        typeinfo alignof(type<LayoutLeaf8>), typeinfo alignof(type<LayoutLeaf9>)]
+    var offset = 0
+    var align = 1
+    for (i in range(21)) {
+        let leaf = i < 20 ? i % 10 : 9
+        let count = i < 20 ? 1 : 3
+        offset = (offset + aligns[leaf] - 1) / aligns[leaf] * aligns[leaf] + sizes[leaf] * count
+        align = max(align, aligns[leaf])
+    }
+    offset = (offset + align - 1) / align * align
+    t |> equal(typeinfo sizeof(type<LayoutWide>), offset)
+    t |> equal(typeinfo alignof(type<LayoutWide>), align)
+    t |> equal(typeinfo is_pod(type<LayoutWide>), false)
+    t |> equal(typeinfo can_copy(type<LayoutWide>), true)
+}
