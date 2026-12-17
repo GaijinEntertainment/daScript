@@ -10,6 +10,10 @@ walks every function once, children before their parent. A fused node is named a
 for fusion again at once, so its parent sees it under its fused name: the op name followed
 by the source name of each operand, `PtrAtR2VGlobAny` for one.
 
+Fusion runs only in a process whose host registered it, with `NEED_FUSION`, which
+`NEED_ALL_DEFAULT_MODULES` includes. The runtime-only library carries no fusion, so a host that
+links it, or that never registers fusion, simulates every program unfused.
+
 The semantic hash of a function is taken from its fused tree. A new fused node therefore
 changes the hash of every function that gets it, and AOT output is tied to the fusion level
 that generated it.

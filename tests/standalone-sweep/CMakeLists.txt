@@ -1,4 +1,5 @@
-# Two standalone sweeps over test_aot's corpus, one per backend. Opt-in, out of CI:
+# Two standalone sweeps over test_aot's corpus, one per backend; the nightly runs both through
+# run_backend_sweeps:
 #   ninja standalone_sweep_aot / run_standalone_sweep_aot   -ctx: compile, link, launch all
 #   ninja standalone_sweep_jit                              -lib: emit, load back, drive each
 # -DDAS_STANDALONE_SWEEP_FILTER=<regex> narrows the corpus.
