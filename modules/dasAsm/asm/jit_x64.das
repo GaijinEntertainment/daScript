@@ -1310,7 +1310,7 @@ class JitVisitor : JitFrame {
         } elif (!expr._type.isArray) {
             fail("array literal of {describe(expr._type)}", expr.at)
         } else {
-            literal_home(expr, !expr.makeType.isHandle, "literal", expr._type.sizeOf)
+            literal_home(expr, true, "literal", expr._type.sizeOf)
         }
     }
 
