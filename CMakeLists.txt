@@ -29,6 +29,8 @@ option(DAS_CPP_EXCEPTIONS "Use C++ runtime exceptions (native builds enable RTTI
 option(DAS_FLEX_BISON_DISABLED "Disable FLEX/BISON stage" OFF)
 option(DAS_STRICT_ALIASING "Keep gcc strict aliasing on (exposes type-pun bugs)" OFF)
 option(DAS_PACK_RELATIVE_RELOCS "Link with -z pack-relative-relocs (DT_RELR) where the linker supports it and the target glibc is 2.36+ (older glibc cannot load DT_RELR)" ON)
+option(DAS_LINKER_GC_SECTIONS "Linux Release: put each function and object in its own section and link with --gc-sections, dropping unreferenced code (the /OPT:REF of MSVC builds)" ON)
+option(DAS_LINKER_ICF "Linux Release: link with lld --icf=safe, folding identical functions whose address is not taken (the /OPT:ICF of MSVC builds); needs an lld that reads the compiler's LTO bitcode" ON)
 option(DAS_CLANG_BIND_DISABLED "Disable dasClangBind (libclang bindings, C/C++ parsing)" ON)
 option(DAS_LLVM_DISABLED "Disable dasLLVM (llvm bindings)" OFF)
 option(DAS_CUDA_DISABLED "Disable dasCUDA (CUDA driver + NVRTC late externs and the CUDA C emitter; pure das, no toolkit at build time; 64-bit hosts only)" OFF)
