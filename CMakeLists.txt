@@ -120,7 +120,13 @@ ENDIF()
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
-set(EXECUTABLE_OUTPUT_PATH  ${PROJECT_SOURCE_DIR}/bin/)
+if(DAS_BOOTSTRAP)
+    set(DAS_OUTPUT_DIR ${CMAKE_BINARY_DIR})
+    file(WRITE ${CMAKE_BINARY_DIR}/bin/daslang.root "${PROJECT_SOURCE_DIR}\n")
+else()
+    set(DAS_OUTPUT_DIR ${PROJECT_SOURCE_DIR})
+endif()
+set(EXECUTABLE_OUTPUT_PATH  ${DAS_OUTPUT_DIR}/bin/)
 
 # Disable vcpkg's per-target applocal deploy project-wide.
 #
@@ -177,6 +183,33 @@ endif()
 ENDIF()
 
 SETUP_COMPILER()
+option(DAS_PGO "Build with profile-guided optimization (Clang): an instrumented daslang_static the bootstrap build in <build>/bootstrap makes runs the tests" OFF)
+set(DAS_BOOTSTRAP_DIR ${CMAKE_BINARY_DIR}/bootstrap)
+if(DAS_PGO_INSTRUMENT)
+    add_compile_options(-fprofile-generate=${CMAKE_BINARY_DIR}/raw)
+    add_link_options(-fprofile-generate=${CMAKE_BINARY_DIR}/raw)
+elseif(DAS_PGO)
+    get_cmake_property(_vars CACHE_VARIABLES)
+    list(FILTER _vars INCLUDE REGEX "^(DAS_.*_DISABLED|CMAKE_BUILD_TYPE|CMAKE_C_COMPILER|CMAKE_CXX_COMPILER|CMAKE_OSX_ARCHITECTURES)$")
+    foreach(_v IN LISTS _vars)
+        list(APPEND _args "-D${_v}=$CACHE{${_v}}")
+    endforeach()
+    execute_process(COMMAND ${CMAKE_COMMAND} -S ${PROJECT_SOURCE_DIR} -B ${DAS_BOOTSTRAP_DIR} -G ${CMAKE_GENERATOR}
+        ${_args} -DDAS_LTO_DISABLED=ON -DDAS_BOOTSTRAP=ON -DDAS_PGO_INSTRUMENT=${DAS_PGO} COMMAND_ERROR_IS_FATAL ANY)
+endif()
+if(DAS_PGO)
+    execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-prog-name=llvm-profdata OUTPUT_VARIABLE _profdata OUTPUT_STRIP_TRAILING_WHITESPACE)
+    add_custom_command(OUTPUT ${DAS_BOOTSTRAP_DIR}/das.profdata
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        COMMENT "Training the PGO profile"
+        COMMAND ${CMAKE_COMMAND} --build ${DAS_BOOTSTRAP_DIR} --config $<CONFIG> --target daslang_static
+        COMMAND ${DAS_BOOTSTRAP_DIR}/bin/daslang_static dastest/dastest.das -- --failures-only --test tests
+            --cache-dir ${DAS_BOOTSTRAP_DIR}/test_cache || true
+        COMMAND ${_profdata} merge -o ${DAS_BOOTSTRAP_DIR}/das.profdata ${DAS_BOOTSTRAP_DIR}/raw)
+    add_custom_target(das_pgo_profile DEPENDS ${DAS_BOOTSTRAP_DIR}/das.profdata)
+    add_compile_options(-fprofile-use=${DAS_BOOTSTRAP_DIR}/das.profdata -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-backend-plugin)
+    add_link_options(-fprofile-use=${DAS_BOOTSTRAP_DIR}/das.profdata)
+endif()
 if(DAS_CPP_EXCEPTIONS)
     add_compile_definitions(DAS_ENABLE_EXCEPTIONS=1)
     if(NOT EMSCRIPTEN)
@@ -500,8 +533,8 @@ FILE(WRITE ${DAS_MODULES_DECLARE_INC}.temp "")
 FILE(WRITE ${DAS_MODULES_PULL_INC}.temp "")
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${EXECUTABLE_OUTPUT_PATH})
-set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/lib)
-set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/lib)
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${DAS_OUTPUT_DIR}/lib)
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${DAS_OUTPUT_DIR}/lib)
 
 # All dynamic modules libraries will be added here (files like dasModuleAudio.shared_module).
 SET(DAS_DYN_MODULES_LIBS)
@@ -2802,3 +2835,23 @@ foreach(_t check_lint_tree check_lint_dasllama check_vulkan run_tests_vulkan run
         add_dependencies(${_t} ${_das_shared_modules})
     endif()
 endforeach()
+
+if(DAS_PGO AND NOT DAS_PGO_INSTRUMENT)
+    function(DAS_TRAIN_BEFORE_BUILD dir)
+        get_property(_targets DIRECTORY ${dir} PROPERTY BUILDSYSTEM_TARGETS)
+        foreach(_t ${_targets})
+            get_target_property(_type ${_t} TYPE)
+            if(_type MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY|STATIC_LIBRARY|OBJECT_LIBRARY)$")
+                add_dependencies(${_t} das_pgo_profile)
+                get_target_property(_srcs ${_t} SOURCES)
+                list(FILTER _srcs EXCLUDE REGEX "^\\$<")
+                set_property(SOURCE ${_srcs} TARGET_DIRECTORY ${_t} APPEND PROPERTY OBJECT_DEPENDS ${DAS_BOOTSTRAP_DIR}/das.profdata)
+            endif()
+        endforeach()
+        get_property(_dirs DIRECTORY ${dir} PROPERTY SUBDIRECTORIES)
+        foreach(_d ${_dirs})
+            DAS_TRAIN_BEFORE_BUILD(${_d})
+        endforeach()
+    endfunction()
+    DAS_TRAIN_BEFORE_BUILD(${PROJECT_SOURCE_DIR})
+endif()
