@@ -133,6 +133,12 @@ namespace das {
         bool wb = true;
         char lastSig = 0;   // last significant (non-space) character — '(' means a following `module` is `with (module ...)`, not a declaration
         int32_t line = 1;
+        auto skipSpace = [&]() {
+            while ( src < src_end && isspaceE(src[0]) ) {
+                if ( src[0]=='\n' ) line ++;
+                src ++;
+            }
+        };
         while ( src < src_end ) {
             if ( src[0]=='\n' ) {
                 line ++;
@@ -211,12 +217,11 @@ namespace das {
                     if ( isReq || isInc ) {
                         src += 7;
                         if ( isspaceE(src[0]) || (isReq && src[0]=='[') ) {
-                            while ( src < src_end && isspaceE(src[0]) ) {
-                                src ++;
-                            }
+                            skipSpace();
                             if ( src >= src_end ) {
                                 continue;
                             }
+                            const int32_t reqLine = line;
                             // Optional require `require ?guard target`: parse the guard module name.
                             // When the guard module is unavailable, skip this require entirely (no
                             // dependency collected, no error). Only `require` is guarded, not `include`.
@@ -242,30 +247,24 @@ namespace das {
                                 return !hasReqGuard || requireGuardAvailable(access, fi->name, reqGuard);
                             };
                             auto publicFollows = [&]() {
-                                while ( src < src_end && isspaceE(src[0]) ) {    // the parser reads tokens: any whitespace before `public`
-                                    src ++;
-                                }
+                                skipSpace();
                                 return src + 6 < src_end && memcmp(src, "public", 6) == 0;
                             };
                             if ( isReq && src[0]=='[' ) {
                                 // src/ast/ARCHITECTURE_MODULE_SCAN.md#module-scan-manifest
                                 src ++;
-                                while ( src < src_end && isspaceE(src[0]) ) {    // the parser reads tokens, so a newline inside the brackets is nothing
-                                    src ++;
-                                }
+                                skipSpace();
                                 string group;
                                 while ( src < src_end && (isalnumE(src[0]) || src[0]=='_') ) {
                                     group += *src ++;
                                 }
-                                while ( src < src_end && isspaceE(src[0]) ) {
-                                    src ++;
-                                }
+                                skipSpace();
                                 if ( src < src_end && src[0]==']' && !group.empty() && guardTaken() ) {
                                     src ++;
                                     bool isPublic = publicFollows();
                                     for ( const auto & member : getModuleGroupMembers(group) ) {
                                         if ( !requireGuardAvailable(access, fi->name, member.guard) ) continue;
-                                        req.push_back({member.member, line, chain, isPublic});
+                                        req.push_back({member.member, reqLine, chain, isPublic});
                                     }
                                 }
                                 continue;
@@ -281,7 +280,7 @@ namespace das {
                                         continue;
                                     }
                                     bool isPublic = publicFollows();
-                                    req.push_back({mod, line, chain, isPublic});
+                                    req.push_back({mod, reqLine, chain, isPublic});
                                 } else if ( isInc ) {
                                     string incFileName = access->getIncludeFileName(fi->name,mod);
                                     auto info = access->getFileInfo(incFileName);
@@ -307,11 +306,7 @@ namespace das {
                         }
                         src += 6;
                         if ( isspaceE(src[0]) ) {
-                            while ( src < src_end && isspaceE(src[0]) ) {
-                                if ( src[0]=='\n' )
-                                    line ++;
-                                src ++;
-                            }
+                            skipSpace();
                             if ( src >= src_end ) {
                                 continue;
                             }
@@ -325,12 +320,6 @@ namespace das {
                                     modName = mod; // override default module name
                                 }
                                 // src/ast/ARCHITECTURE_COMPILE_MODULES.md#comment-readers
-                                auto skipSpace = [&]() {
-                                    while ( src < src_end && isspaceE(src[0]) ) {
-                                        if ( src[0]=='\n' ) line ++;
-                                        src ++;
-                                    }
-                                };
                                 auto takeWord = [&]( const char * word ) {
                                     skipSpace();
                                     auto n = strlen(word);
