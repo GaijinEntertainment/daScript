@@ -325,3 +325,19 @@ def test_swap_pod_and_owner(t : T?) {
     t |> equal(length(v), 3)
     t |> success(unsafe(addr(v[0])) == data, "the array's data moved with it")
 }
+
+struct AnyArgProbe {
+    first : int
+    second : float
+}
+
+var g_probe = AnyArgProbe(first = 1234, second = 2.0)
+
+[test(description = "an extern that takes any argument gets the address of a struct, global or local")]
+def test_extern_any_argument_gets_struct_address(t : T?) {
+    t |> equal(any_extern_first_int(g_probe), 1234)
+    g_probe.first = -7
+    t |> equal(any_extern_first_int(g_probe), -7)
+    let local = AnyArgProbe(first = 42, second = 1.0)
+    t |> equal(any_extern_first_int(local), 42)
+}
