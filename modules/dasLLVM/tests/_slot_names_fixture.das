@@ -17,6 +17,10 @@ def by_let(f : FunctionPtr) : bool {
     return blk.list[0] is ExprReturn
 }
 
+def twin_a() : int => 7
+
+def twin_b() : int => 7
+
 def other_slots(tab : table<string; int>) : int {
     let p = Point()
     let fn = @@by_var

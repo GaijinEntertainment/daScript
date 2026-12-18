@@ -27,8 +27,8 @@ the summary line asserts the opt-level tag only when the tier is actually known.
 
 Under `--jit-split-modules`, each per-module partition object is content-addressed too
 (`--jit-obj-cache`, on by default under split): its key is the running fold of every module
-hash up to and including its own - symbol names, per-function AOT hashes, and the JIT-only
-inputs `fold_jit_only_inputs` collects - combined with `jit_env_salt`, the ONE helper both the DLL key and the partition
+hash up to and including its own - per-function AOT hashes and the JIT-only inputs
+`fold_jit_only_inputs` collects, symbol names among them - combined with `jit_env_salt`, the ONE helper both the DLL key and the partition
 keys fold their config/environment inputs through (a component folded into one key but not
 the other would let a config change link stale objects). The chained prefix makes
 invalidation **positional**: module order is topological, so a change in module j re-keys
@@ -38,8 +38,8 @@ declaration, irgen, and the optimize/emit pool outright. Three consequences for 
 **require order is the cache layout** - a module you edit often belongs as late in the
 require chain as its dependencies allow (registration-only requires, like the dasLLAMA GPU
 tiers, belong at the END of an umbrella, not in a root module everything depends on); a
-rename-without-body change still re-keys, because the module hash folds symbol names, not
-just function hashes; and **a process collects only what it wrote itself** - after a link,
+rename-without-body change still re-keys, because `fold_jit_only_inputs` folds symbol names,
+not just function hashes; and **a process collects only what it wrote itself** - after a link,
 `jit_gc_stale_dlls` deletes the artifacts this process published that the current link set
 does not name, and leaves every file an earlier process wrote. Those stay until a sweep
 (`#jit-cache-sweep`).

@@ -37,7 +37,8 @@ so every `-jit` process reads them from the script's module cache.
 ## The key folds the candidate set
 
 `jit_dll_basename` folds the AOT hashes of the CANDIDATES - every function the context holds
-that the policy selects, `[no_jit]` aside - not of the functions the emitter finally emits.
+that the policy selects, `[no_jit]` aside - not of the functions the emitter finally emits -
+and their names through `fold_jit_only_inputs` (`#hint-folds`).
 The emitter's content gate (`DisableJitVisitor`) drops candidates it cannot lower, but the
 gate is a function of the candidates, the emitter version and the target, all of which the
 key folds, so one key still names one DLL. What the hit path gains is that it never runs the
@@ -92,7 +93,10 @@ changing one alone leaves the AOT hash identical, and the cache would serve the 
 fold them per function, and `fold_jit_only_inputs` chains them with the extern slot names
 (`ARCHITECTURE_CODEGEN_IDENTITY.md#extern-slot-names-key`): it is the one fold both cache keys
 take - the DLL key and each split partition's key - beside the AOT hashes, so an input added to it
-reaches both. `fold_function_hints` folds each annotation after its function's mangled name:
+reaches both. It starts with `fold_function_names`, every function's mangled name: the DLL and a
+partition object hold each function under that name, and two functions with one body share an
+AOT hash, so without the name a rename keys the same artifact, which holds no symbol under the
+new name. `fold_function_hints` folds each annotation after its function's mangled name:
 the key is a sequence of tokens, so without the name a marker moved from one function to another
 folds to the same key and a warm cache serves code where the wrong function carries it.
 `fold_loop_hints` folds one token per loop ahead of that loop's hints, for the same reason: the

@@ -1284,12 +1284,23 @@ def public fold_extern_slot_names(prog : Program?; funcs : array<FunctionPtr>; s
 //! every backend-only input of `funcs` no AOT hash sees, folded into `seed` - the ONE fold both the DLL key and each split partition's key take
 [arch(at = "../ARCHITECTURE_JIT_ENTRY.md#hint-folds")]
 def public fold_jit_only_inputs(prog : Program?; funcs : array<FunctionPtr>; seed : uint64) : uint64 {
-    var h = fold_loop_hints(funcs, seed)
+    var h = fold_function_names(funcs, seed)
+    h = fold_loop_hints(funcs, h)
     h = fold_llvm_code_hints(funcs, h)
     h = fold_function_hints(funcs, h)
     h = fold_strict_aliasing_exclusions(funcs, h)
     h = fold_panic_wrappers(funcs, h)
     return fold_extern_slot_names(prog, funcs, h)
+}
+
+//! each function's mangled name, the name the DLL holds it under
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#hint-folds")]
+def public fold_function_names(funcs : array<FunctionPtr>; seed : uint64) : uint64 {
+    var h = seed
+    for (fn in funcs) {
+        h = (h ^ hash(get_mangled_name(fn))) * JIT_FNV_PRIME
+    }
+    return h
 }
 
 //! the panic wrappers, each after the name of its function: a caller

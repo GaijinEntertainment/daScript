@@ -42,7 +42,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0x364b9a24b4a12b00ul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0x2c55c2ee8a9e57bbul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -613,7 +613,6 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
                 let aot_hash = get_function_aot_hash(prog, fun)
                 to_log(LOG_INFO, "HASHDUMP {ptag} {get_mangled_name(fun)} {aot_hash}\n")
             }
-            chain = (chain ^ hash(get_mangled_name(fun))) * JIT_FNV_PRIME   // a rename must re-key: the symbol lives in the .o
             chain = (chain ^ get_function_aot_hash(prog, fun)) * JIT_FNV_PRIME
             chain = (chain ^ (uids.block_light |> key_exists(fun) ? 2ul : 1ul)) * JIT_FNV_PRIME
         }

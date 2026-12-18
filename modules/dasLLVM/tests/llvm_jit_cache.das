@@ -197,6 +197,10 @@ struct private FixtureKeys {
     var_key : string
     let_key : string
     var_fold : uint64
+    twin_a_aot : uint64
+    twin_b_aot : uint64
+    twin_a_key : string
+    twin_b_key : string
     var_fold_selected : uint64
     other_fold : uint64
 }
@@ -229,12 +233,19 @@ def private fixture_keys() : FixtureKeys {
                     let by_var <- named(mod, "by_var")
                     let by_let <- named(mod, "by_let")
                     let other <- named(mod, "other_slots")
-                    return if (length(by_var) != 1 || length(by_let) != 1 || length(other) != 1)
+                    let twin_a <- named(mod, "twin_a")
+                    let twin_b <- named(mod, "twin_b")
+                    return if (length(by_var) != 1 || length(by_let) != 1 || length(other) != 1
+                        || length(twin_a) != 1 || length(twin_b) != 1)
                     res.compiled = true
                     res.var_aot = get_function_aot_hash(prog, by_var[0])
                     res.let_aot = get_function_aot_hash(prog, by_let[0])
                     res.var_key = dll_key(prog, by_var)
                     res.let_key = dll_key(prog, by_let)
+                    res.twin_a_aot = get_function_aot_hash(prog, twin_a[0])
+                    res.twin_b_aot = get_function_aot_hash(prog, twin_b[0])
+                    res.twin_a_key = dll_key(prog, twin_a)
+                    res.twin_b_key = dll_key(prog, twin_b)
                     res.other_fold = fold_extern_slot_names(prog, other, 0ul)
                     res.var_fold = fold_extern_slot_names(prog, by_var, 0ul)
                     var everything : array<FunctionPtr>
@@ -251,7 +262,7 @@ def private fixture_keys() : FixtureKeys {
     return res
 }
 
-[test(description = "a local turning let moves the JIT DLL key but not the AOT hash, the extern-slot fold ignores the jit selection, and another process folds the same slot names", timeout = 1200)]
+[test(description = "a local turning let moves the JIT DLL key but not the AOT hash, two functions with one body and two names key two DLLs, the extern-slot fold ignores the jit selection, and another process folds the same slot names", timeout = 1200)]
 def test_slot_names_key(t : T?) {
     let keys = fixture_keys()
     if (!keys.compiled) {
@@ -262,6 +273,10 @@ def test_slot_names_key(t : T?) {
         t |> equal(keys.var_aot, keys.let_aot, "the AOT hash does not see the const on the at slot")
         t |> success(keys.var_key != keys.let_key, "by_var and by_let key the same DLL")
     }
+    t |> run("two functions with one body and two names key two DLLs") @(t : T?) {
+        t |> equal(keys.twin_a_aot, keys.twin_b_aot, "twin_a and twin_b have one AOT hash")
+        t |> success(keys.twin_a_key != keys.twin_b_key, "twin_a and twin_b key the same DLL")
+    }
     t |> run("the fold does not read the jit selection, so every plan of one program keys the same") @(t : T?) {
         t |> success(keys.var_fold != 0ul, "the walk folded by_var's slots")
         t |> equal(keys.var_fold, keys.var_fold_selected)
@@ -269,7 +284,7 @@ def test_slot_names_key(t : T?) {
     t |> run("another process folds the same names") @(t : T?) {
         let args <- get_command_line_arguments()
         var output : string
-        let rc = run_and_capture([args[0], "-dasroot", get_das_root(),
+        let rc = run_and_capture([args[0], "-dasroot", get_das_root(), "-no-module-cache",
             "{get_das_root()}/{SLOT_NAMES_FOLD_CHILD}"], output, 120.0)
         t |> equal(rc, 0, output)
         t |> success(output |> contains("fold={keys.other_fold}"), "this process folded {keys.other_fold}, the child printed: {output}")
