@@ -162,8 +162,14 @@ set(DAS_BUILD_LANE_APPLE "")
 if(APPLE AND TARGET run_tests_llvm_vector_math AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
     list(APPEND DAS_BUILD_LANE_APPLE run_tests_llvm_vector_math)
 endif()
+set(DAS_BUILD_LANE_LINUX_X64 "")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$"
+        AND TARGET run_tests_dasasm)
+    list(APPEND DAS_BUILD_LANE_LINUX_X64 run_tests_dasasm)
+endif()
 das_lane_group(run_build "Running the build lane"
-    run_tests_sweeps test-small run_tests_aot_subset check_aot_prebuilt ${DAS_BUILD_LANE_APPLE})
+    run_tests_sweeps test-small run_tests_aot_subset check_aot_prebuilt ${DAS_BUILD_LANE_APPLE}
+    ${DAS_BUILD_LANE_LINUX_X64})
 das_lane_group(run_build_nightly "Running the build lane's nightly sweeps"
     run_tests_slow run_backend_sweeps test_aot_subset run_tests_watchdog run_tests_dasllama_compile)
 das_lane_group(run_build_sanitizers "Running the sanitizer lane"
@@ -183,7 +189,7 @@ if(TARGET test-small_isolated)
 endif()
 das_lane_group(run_build_isolated "Retrying the build lane's sweeps in isolated mode"
     run_tests_sweeps_isolated test-small_isolated run_tests_aot_subset check_aot_prebuilt
-    ${DAS_BUILD_LANE_APPLE})
+    ${DAS_BUILD_LANE_APPLE} ${DAS_BUILD_LANE_LINUX_X64})
 das_lane_group(run_build_sanitizers_isolated "Retrying the sanitizer lane's sweep in isolated mode"
     run_tests_interpreter_isolated test-small_isolated)
 das_lane_group(run_build_mingw_isolated "Retrying the mingw lane's sweeps in isolated mode"
@@ -222,7 +228,7 @@ foreach(_lane ${DAS_EXTENDED_CORE} ${DAS_EXTENDED_MODULES} ${DAS_EXTENDED_NIGHTL
               test-small test-small_isolated test-big check_bundle_smoke check_aot_prebuilt
               run_tests_interpreter run_tests_interpreter_isolated
               run_tests_jit run_tests_jit_isolated run_tests_watchdog
-              run_tests_jit_asm run_tests_jit_asm_isolated
+              run_tests_jit_asm run_tests_jit_asm_isolated run_tests_dasasm
               run_tests_aot run_tests_aot_subset run_tests_llvm_aot
               run_tests_slow run_standalone_sweep_aot standalone_sweep_jit
               check_ast_verify_tree check_lint_tree run_examples dry_run_tutorials
