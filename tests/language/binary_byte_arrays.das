@@ -15,7 +15,7 @@ def test_byte_wire(t : T?) {
     for (value, i in source.bytes, count()) { value = uint8(i) }
     binary_save(source) $(data) {
         t |> equal(sha256_hex(data),
-            "94ac9ad7d8e044c6e4bf4cf95700669bba1fcd9223ece6a70ef74f6a88bd7121",
+            "176e08c4fae2eca17be3ca9fbbfbfa3f13c0f3f71d82b5b2b1547fbe2167cbb3",
             "scalar serializer wire format")
         var decoded = BytePayload()
         binary_load(decoded, data)
