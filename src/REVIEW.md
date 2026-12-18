@@ -20,11 +20,16 @@ runtime or OS call that takes a `char *` file path - it reported before in each 
 `REVIEW.das` leaves without a `NARROW_PATH_FILES` row, each finding naming the call and the API
 to use.**
 
-**A diff after which the compile rejects source it accepted before, or leaves a different AST
-for unchanged source - a node, name, type or flag any compile pass adds, removes or changes -
-bumps `AstSerializer::getVersion()` (`include/daScript/ast/ast_serializer.h`, repo root) in the
-same change.** A cached module skips the compile, so without the bump a rebuilt
-`daslang` serves what the old compile accepted or produced.
+**A diff after which the compile rejects source it accepted before bumps
+`AstSerializer::getVersion()` (`include/daScript/ast/ast_serializer.h`, repo root) in the same
+change - a new builtin function or overload is such a diff, since a call to a user function of the
+same name and argument types then matches both.** A cached module skips the compile, so without
+the bump a rebuilt `daslang` serves what the old compile accepted.
+
+**A diff after which the compile leaves a different AST for unchanged source - a node, name, type
+or flag any compile pass adds, removes or changes - bumps `AstSerializer::getVersion()`
+(`include/daScript/ast/ast_serializer.h`, repo root) in the same change.** A cached module skips
+the compile, so without the bump a rebuilt `daslang` serves what the old compile produced.
 
 **A diff under this folder that adds an object with static storage duration that code writes
 outside its initializer or a global constructor, or adds or changes code that reads or writes

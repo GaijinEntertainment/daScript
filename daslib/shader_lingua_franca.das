@@ -103,14 +103,9 @@ def public operator >=(a, b : uint16) : bool => uint(a) >= uint(b)
 
 def public max(a, b : int16) : int16 => int16(max(int(a), int(b)))
 
-def public short2(x, y : int16) : short2 => short2(int(x), int(y))
-def public short3(x, y, z : int16) : short3 => short3(int(x), int(y), int(z))
 def public short3(xy : short2; z : int16) : short3 => short3(int(xy.x), int(xy.y), int(z))
-def public short4(x, y, z, w : int16) : short4 => short4(int(x), int(y), int(z), int(w))
 def public short4(xyz : short3; w : int16) : short4 =>
     short4(int(xyz.x), int(xyz.y), int(xyz.z), int(w))
-
-def public ushort4(x, y, z, w : uint16) : ushort4 => ushort4(uint(x), uint(y), uint(z), uint(w))
 
 def public half3(xy : half2; z : float16) : half3 => half3(float(xy.x), float(xy.y), float(z))
 

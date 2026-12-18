@@ -1191,6 +1191,21 @@ def private wide_small_constructor_failures(seed : int) : array<string> {
         half_lanes_are(half32(double(seed) * 0.25lf)) $(_k) => 0.75)
     fail_unless(failed, "half16 from float rounds",
         half_lanes_are(half16(1.0 + float(seed) / 4096.0)) $(_k) => 1.0 + 1.0 / 1024.0)
+    fail_unless(failed, "byte32 from int8", small_lanes_are(byte32(int8(-seed))) $(_k) => -3)
+    fail_unless(failed, "byte64 from int8", small_lanes_are(byte64(int8(seed * 40))) $(_k) => 120)
+    fail_unless(failed, "ubyte32 from uint8",
+        small_lanes_are(ubyte32(uint8(seed * 80))) $(_k) => 240)
+    fail_unless(failed, "ubyte64 from uint8", small_lanes_are(ubyte64(uint8(seed))) $(_k) => 3)
+    fail_unless(failed, "short16 from int16",
+        small_lanes_are(short16(int16(-seed * 10000))) $(_k) => -30000)
+    fail_unless(failed, "short32 from int16", small_lanes_are(short32(int16(seed))) $(_k) => 3)
+    fail_unless(failed, "ushort16 from uint16",
+        small_lanes_are(ushort16(uint16(seed * 20000))) $(_k) => 60000)
+    fail_unless(failed, "ushort32 from uint16", small_lanes_are(ushort32(uint16(seed))) $(_k) => 3)
+    fail_unless(failed, "half16 from float16",
+        half_lanes_are(half16(float16(float(seed) * 0.5))) $(_k) => 1.5)
+    fail_unless(failed, "half32 from float16",
+        half_lanes_are(half32(float16(-float(seed)))) $(_k) => -3.0)
     var b32 = byte32(seed)
     b32[31] = int8(-5)
     fail_unless(failed, "byte32 from itself", small_lanes_are(byte32(b32)) $(k) => k == 31 ? -5 : 3)
@@ -1229,7 +1244,7 @@ def private wide_small_constructor_failures(seed : int) : array<string> {
     return <- failed
 }
 
-[test(description = "A wide vector of 8- or 16-bit lanes is built as zeros, from itself, from one int or uint truncated into every lane (a float or a double for the half lanes, rounded to fp16), and from two halves laid end to end in the order given; under the JIT the worker is compiled.")]
+[test(description = "A wide vector of 8- or 16-bit lanes is built as zeros, from itself, from one int or uint truncated into every lane (a float or a double for the half lanes, rounded to fp16), from one value of its own lane type copied to every lane, and from two halves laid end to end in the order given; under the JIT the worker is compiled.")]
 def test_wide_small_lane_constructors(t : T?) {
     let failed <- wide_small_constructor_failures(g_small_seed)
     t |> equal(length(failed), 0, "{failed}")

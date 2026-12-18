@@ -13,8 +13,8 @@ the modules the scan covers.
 **A diff after which a module-cache record an older build wrote no longer matches what this
 build writes bumps `getVersion()` (`include/daScript/ast/ast_serializer.h`) in the same change -
 a field added, removed, reordered or re-typed in `module_builtin_ast_serialize.cpp`, an encoding
-changed there, or a streamed annotation, function or type moved to another module.** A reader
-discards a record only on a version mismatch, an explicit `-module-cache <path>` key included. A
+changed there, or a streamed annotation, function or type moved to another module.** Only the
+version detects a change in record layout, an explicit `-module-cache <path>` record included. A
 C++ layout change to a handled type or an AST class is not a record byte.
 
 **A diff that streams or compares a `CodeOfPolicies` field in `module_builtin_ast_serialize.cpp`

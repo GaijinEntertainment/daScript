@@ -345,3 +345,31 @@ def test_lane_reads_fill_the_pool(t : T?) {
     }
     release(code)
 }
+
+[export, sideeffects, no_jit]
+def lanes_of_their_own_type(a : int8; b : uint8; s : int16; u : uint16; h : float16) : uint64 {
+    let narrow = fold(fold(fold(fold(14695981039346656037ul, byte2(a, a)), ubyte4(b, b, b, b)),
+        short3(s, s, s)), ushort8(u))
+    let splats = fold(fold(fold(narrow, byte16(a)), half4(h)), half8(h, h, h, h, h, h, h, h))
+    return fold(fold(fold(fold(fold(fold(splats, byte32(a)), ubyte64(b)), short16(s)), ushort32(u)),
+        half16(h)), half32(h))
+}
+
+[test(description = "a vector built from scalars of its own lane type - int8, uint8, int16, uint16 or float16, one per lane or one copied to every lane, at 2 to 64 lanes - compiles native, a half16 or half32 from one float16 with no call of the runtime, and keeps every lane's bits; the answer is the interpreter's")]
+def test_lanes_of_their_own_type(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let a = int8(-g_seven * 17)
+    let b = uint8(g_seven * 33)
+    let s = int16(-g_seven * 4000)
+    let u = uint16(g_seven * 9000)
+    let h = float16(float(g_seven) * 0.375)
+    let want = lanes_of_their_own_type(a, b, s, u, h)
+    var code = jit_in_place(t, ["lanes_of_their_own_type"], ["half16", "half32"])
+    t |> success(has_jit_fastpath(@@lanes_of_their_own_type), "the function is native")
+    t |> equal(lanes_of_their_own_type(a, b, s, u, h), want)
+    unsafe(remove_jit(@@lanes_of_their_own_type))
+    release(code)
+}

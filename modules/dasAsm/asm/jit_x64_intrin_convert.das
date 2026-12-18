@@ -484,10 +484,7 @@ def private lane_shape(expr : ExprCall const?) : LaneShape {
         let k = lane_kind(arg._type)
         return LaneShape() if (k.bytes == 0 || (k.bytes == 8 && !k.fp)
                                || (k.half != to.half && !rounds))
-        let n = lane_count(arg._type, k)
-        //! half float lanes move only from vectors of them, unless rounded
-        return LaneShape() if (to.half && !rounds && n == 1)
-        given += n
+        given += lane_count(arg._type, k)
     }
     let splat = length(expr.arguments) == 1 && given == 1
     return LaneShape() if (!splat && given != total)
@@ -581,9 +578,9 @@ def private vector_done(var f : JitFrame; expr : ExprCall const?; at : VectorHom
 //! bits, or with `_sat` in the name are clamped to the lane's range,
 //! the floats are cut toward zero. The lanes are laid in memory - a
 //! slot, or a wide vector's home - and the vector is read from there.
-//! A half float lane moves from a vector of them as it is, or is the
-//! runtime's rounding of a scalar, whose operands wait in slots
-//! across its calls
+//! A half float lane moves from a half float - a vector of them, or a
+//! wide vector's one scalar - as it is, or is the runtime's rounding
+//! of a scalar, whose operands wait in slots across its calls
 def lane_vector(var f : JitFrame; expr : ExprCall const?) : bool {
     if (length(expr.arguments) == 1 && expr.arguments[0]._type.baseType == expr._type.baseType) {
         same_vector(f, expr)
