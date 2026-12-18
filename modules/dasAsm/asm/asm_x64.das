@@ -3,6 +3,7 @@ options indenting = 4
 
 module asm_x64 shared public
 
+require daslib/math_boost
 require jit
 
 //! a register: class in bits 5..7 (0 gp8, 1 gp16, 2 gp32, 3 gp64, 4
@@ -247,20 +248,23 @@ enum Sse38 : uint {
     pmaxud = 0x3fu
 }
 
-//! a memory operand `[base + index * scale + disp]`; `bits` is the
-//! operand size when no register gives it
+//! a jump target inside one `Asm`
+struct Label {
+    id : int = -1
+}
+
+//! a memory operand `[base + index * scale + disp]`, or with `anchor`
+//! set `[rip + anchor + disp]`; `bits` is the operand size when no
+//! register gives it
 struct Mem {
     base : Reg = Reg.none
     index : Reg = Reg.none
     scale : int = 1
     disp : int = 0
     bits : int = 0
+    anchor : Label = Label()
 }
 
-//! a jump target inside one `Asm`
-struct Label {
-    id : int = -1
-}
 
 //! code under construction: bytes, and per label its offset once
 //! bound, else the head of its fixup chain
@@ -275,17 +279,25 @@ struct Asm {
     //! `undo` before it changes
     undo_below : int
     undo : array<tuple<id : int; state : int>>
+    //! by the offset of a displacement off a label, what it adds to the
+    //! label's distance from the end of its 4 bytes: the operand's own
+    //! displacement less the immediate that follows it
+    rel_adjust : table<int; int>
+    //! 8-byte words that hold the address of a label once the code is
+    //! in its memory: where each is, and the label
+    label_addresses : array<tuple<at : int; target : Label>>
 }
 
-//! executable memory holding finished code
+//! executable memory holding finished code: `code_size` bytes of code
+//! the processor runs, then from the next page the writable data the
+//! code reads
 struct NativeCode {
     code : void?
     size : int
+    code_size : int
     //! under Windows, the table inside the code that tells the system how
     //! to walk its frames
     unwind : void?
-    data : void?        //! writable memory the code reads, freed with it
-    data_size : int
 }
 
 //! the general register of `bits` (8, 16, 32 or 64) and index 0..15
@@ -310,9 +322,15 @@ def mem(base : Reg; disp : int = 0) : Mem => Mem(base = base, disp = disp)
 def mem(base : Reg; index : Reg; scale : int; disp : int = 0) : Mem =>
     Mem(base = base, index = index, scale = scale, disp = disp)
 
+//! `[rip + l + disp]`: memory kept in the blob at the label `l`
+def mem(l : Label; disp : int = 0) : Mem => Mem(anchor = l, disp = disp)
+
 //! `m` as an operand of `bits` bits
-def sized(m : Mem; bits : int) : Mem =>
-    Mem(base = m.base, index = m.index, scale = m.scale, disp = m.disp, bits = bits)
+def sized(m : Mem; bits : int) : Mem {
+    var s = m
+    s.bits = bits
+    return s
+}
 
 //! true on an x86-64 host under the Windows calling convention
 def host_is_win64() : bool =>
@@ -466,7 +484,15 @@ def private modrm_reg(var a : Asm; reg, rm : uint) {
     db(a, 0xc0 | ((reg & 7u) << 3u) | (rm & 7u))
 }
 
-def private modrm_mem(var a : Asm; reg : uint; m : Mem) {
+def private modrm_mem(var a : Asm; reg : uint; m : Mem; trailing_imm_bytes : int = 0) {
+    if (m.anchor.id >= 0) {
+        if (m.base != Reg.none || m.index != Reg.none) {
+            panic("asm_x64: an address off a label has no registers")
+        }
+        db(a, ((reg & 7u) << 3u) | 5u)
+        rel32_adjusted(a, m.anchor, m.disp - trailing_imm_bytes)
+        return
+    }
     let has_base = m.base != Reg.none
     let has_index = m.index != Reg.none
     let late = m.base == Reg.frame
@@ -514,10 +540,13 @@ def private gp_reg(var a : Asm; map : uint; opcode : uint; cls : uint; reg : uin
 }
 
 def private gp_mem(var a : Asm; map : uint; opcode : uint; cls : uint; reg : uint; m : Mem;
-                   force : bool = false) {
+                   force : bool = false; trailing_imm_bytes : int = 0) {
     gp_head(a, cls, reg, ridx(m.index), ridx(m.base), force, map, opcode)
-    modrm_mem(a, reg, m)
+    modrm_mem(a, reg, m, trailing_imm_bytes)
 }
+
+//! how many bytes `imm_cls` lays for an operand of class `cls`
+def private imm_cls_bytes(cls : uint) : int => cls == 0u ? 1 : (cls == 1u ? 2 : 4)
 
 def private imm_cls(var a : Asm; cls : uint; imm : int) {
     if (cls == 0u) {
@@ -577,10 +606,10 @@ def alu_wide(var a : Asm; op : Alu; dst : Reg; imm : int) : int {
 def alu(var a : Asm; op : Alu; dst : Mem; imm : int) {
     let c = mem_class(dst)
     if (c != 0u && fits8(imm)) {
-        gp_mem(a, 0u, 0x83, c, uint(op), dst)
+        gp_mem(a, 0u, 0x83, c, uint(op), dst, false, 1)
         db(a, uint(imm))
     } else {
-        gp_mem(a, 0u, wop(0x80, c), c, uint(op), dst)
+        gp_mem(a, 0u, wop(0x80, c), c, uint(op), dst, false, imm_cls_bytes(c))
         imm_cls(a, c, imm)
     }
 }
@@ -627,7 +656,7 @@ def mov(var a : Asm; dst : Reg; imm : uint64) {
 
 def mov(var a : Asm; dst : Mem; imm : int) {
     let c = mem_class(dst)
-    gp_mem(a, 0u, wop(0xc6, c), c, 0u, dst)
+    gp_mem(a, 0u, wop(0xc6, c), c, 0u, dst, false, imm_cls_bytes(c))
     imm_cls(a, c, imm)
 }
 
@@ -837,6 +866,11 @@ def call(var a : Asm; target : Reg) {
     modrm_reg(a, 2u, idx)
 }
 
+//! `call [m]`: a call through an address kept in memory
+def call(var a : Asm; target : Mem) {
+    gp_mem(a, 0u, 0xff, 2u, 2u, target)
+}
+
 def jmp(var a : Asm; target : Reg) {
     let idx = gp64_idx(target)
     head(a, 0u, false, 0u, 0u, idx, false, 0u, 0xff)
@@ -905,7 +939,7 @@ def align(var a : Asm; to : int; reached : bool = true) {
         return
     }
     while (left > 0) {
-        let n = left < 9 ? left : 9
+        let n = min(left, 9)
         for (i in range(n)) {
             db(a, NOPS[n - 1][i])
         }
@@ -939,7 +973,7 @@ def bind_to(var a : Asm; l : Label; at : int) {
     var fix = -state - 2
     while (fix >= 0) {
         let next = read32(a, fix)
-        patch32(a, fix, at - (fix + 4))
+        patch32(a, fix, at - (fix + 4) + (a.rel_adjust?[fix] ?? 0))
         fix = next
     }
     set_label(a, l.id, at)
@@ -970,16 +1004,27 @@ def label_offset(a : Asm; l : Label) : int {
     return state
 }
 
-def private rel32(var a : Asm; l : Label) {
+//! the label's distance from the end of the 4 bytes, plus `adjust`
+def private rel32_adjusted(var a : Asm; l : Label; adjust : int) {
     let state = a.labels[l.id]
     let at = length(a.code)
+    if (adjust != 0) {
+        a.rel_adjust |> insert(at, adjust)
+    } elif (!empty(a.rel_adjust)) {
+        a.rel_adjust |> erase(at)
+    }
     if (state >= 0) {
-        dd(a, uint(state - (at + 4)))
+        dd(a, uint(state - (at + 4) + adjust))
     } else {
         dd(a, uint(-state - 2))
         set_label(a, l.id, -(at + 2))
     }
 }
+
+def private rel32(var a : Asm; l : Label) {
+    rel32_adjusted(a, l, 0)
+}
+
 
 //! true when the label is bound within reach of a 2-byte short jump
 //! emitted here
@@ -1189,9 +1234,26 @@ def movd(var a : Asm; dst, src : Reg) {
     }
 }
 
-//! copies the code into fresh executable memory; every label a jump
-//! names must be bound by now
-def make_native(a : Asm) : NativeCode {
+//! code and the data after it never share a page, the unit the
+//! system protects
+let PAGE_BYTES = 4096
+
+//! 8 bytes that hold the address of the label `l` once the code is
+//! in its memory
+def dq_address(var a : Asm; l : Label) {
+    a.label_addresses |> push((at = length(a.code), target = l))
+    dq(a, 0ul)
+}
+
+//! where the data after `code_size` bytes of code starts: the next
+//! page
+def data_start(code_size : int) : int => round_up(code_size, PAGE_BYTES)
+
+def data_bytes(n : NativeCode) : int => n.code_size < n.size ? n.size - data_start(n.code_size) : 0
+
+//! makes the first `code_size` bytes (0: all) executable; from the
+//! next page the data stays writable
+def make_native(a : Asm; code_size : int = 0) : NativeCode {
     for (state in a.labels) {
         if (state < -1) {
             panic("asm_x64: a jump names a label that was never bound")
@@ -1205,14 +1267,22 @@ def make_native(a : Asm) : NativeCode {
     if (code == null) {
         panic("asm_x64: no executable memory on this platform")
     }
+    let text = code_size == 0 ? size : code_size
+    if (text < 0 || text > size || (text < size && data_start(text) > size)) {
+        panic("asm_x64: the code ends at {text} of {size} bytes, with no page after it")
+    }
     unsafe {
         memcpy(code, addr(a.code[0]), size)
-        if (!protect_jit_code(code, uint64(size))) {
+        for (w in a.label_addresses) {
+            var word = reinterpret<uint64?>(intptr(code) + uint64(w.at))
+            *word = intptr(code) + uint64(label_offset(a, w.target))
+        }
+        if (!protect_jit_code(code, uint64(text < size ? data_start(text) : size))) {
             free_jit_code(code, uint64(size))
             panic("asm_x64: can not make the code executable")
         }
     }
-    return NativeCode(code = code, size = size)
+    return NativeCode(code = code, size = size, code_size = text)
 }
 
 //! tells Windows where the code's frame table is: `count` records at
@@ -1233,10 +1303,6 @@ def release(var n : NativeCode) {
         unsafe(free_jit_code(n.code, uint64(n.size)))
         n.code = null
         n.size = 0
-    }
-    if (n.data != null) {
-        unsafe(free_jit_code(n.data, uint64(n.data_size)))
-        n.data = null
-        n.data_size = 0
+        n.code_size = 0
     }
 }

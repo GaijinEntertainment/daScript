@@ -2,6 +2,8 @@ options gen2
 
 require dastest/testing_boost
 require UnitTest
+require daslib/rtti
+require strings
 
 [safe_when_uninitialized]
 struct Foo {
@@ -1035,4 +1037,82 @@ def test_reinterpret_ref_to_scalar(t : T?) {
     t |> equal(ap, unsafe(reinterpret<int>(pf)))
     let sf = string_as_float(s)
     t |> equal(as_, unsafe(reinterpret<int>(sf)))
+}
+
+enum TiColor {
+    red
+    green = 5
+}
+
+enum TiWide : uint64 {
+    low
+    high = 4294967296ul
+}
+
+struct TiShape {
+    color : TiColor
+    wide : TiWide
+    @safe_when_uninitialized name : das_string
+    pairs : table<int; string>
+    point : tuple<x : int; tag : string>
+    lanes : float[3]
+    rows : array<TiShape?>
+}
+
+//! every field of the description `ti` that the runtime reads, as
+//! text; a structure is opened once
+def ti_text(ti : TypeInfo const?; var seen : table<string>) : string {
+    return "null" if (ti == null)
+    return build_string() $(w) {
+        w |> write("{ti.basicType} {ti.size} {uint(ti.flags)} {ti.hash} {ti.dimSize}")
+        for (i in range(int(ti.dimSize))) {
+            w |> write(" [{unsafe(ti.dim[i])}]")
+        }
+        let ann = ti.annotation_or_name
+        if (ann != null) {
+            w |> write(" handled {ann.name}")
+        }
+        let si = ti.structType
+        if (si != null && !key_exists(seen, si.name)) {
+            seen |> insert(si.name)
+            w |> write(" struct {si.name} {si.module_name} {si.size} {si.init_mnh} {si.hash}")
+            w |> write(" {uint(si.flags)} {si.firstGcField} {si.annotation_count}")
+            for (f in *si) {
+                let field = unsafe(addr<TypeInfo const?>(f))
+                w |> write(" ({f.name} @{f.offset} {f.nextGcField} {f.annotation_argument_count}")
+                w |> write(" {ti_text(field, seen)})")
+            }
+        }
+        let ei = ti.enumType
+        if (ei != null) {
+            w |> write(" enum {ei.name} {ei.module_name} {ei.hash} {ei.flags}")
+            w |> write(" {ei.annotation_count}")
+            for (v in *ei) {
+                w |> write(" {v.name}={v.value}")
+            }
+        }
+        w |> write(" first ({ti_text(ti.firstType, seen)}) second ({ti_text(ti.secondType, seen)})")
+        for (i in range(int(ti.argCount))) {
+            let name = ti.argNames != null ? unsafe(ti.argNames[i]) : ""
+            let arg = ti.argTypes != null ? ti_text(unsafe(ti.argTypes[i]), seen) : ""
+            w |> write(" arg {name} ({arg})")
+        }
+    }
+}
+
+def ti_shape_jitted() : TypeInfo const? => unsafe(addr(typeinfo rtti_typeinfo(type<TiShape>)))
+
+[no_jit]
+def ti_shape_interpreted() : TypeInfo const? => unsafe(addr(typeinfo rtti_typeinfo(type<TiShape>)))
+
+[test(description = "the description of a type JIT-compiled code reads is the JIT's own copy, and it reads as the interpreter's: type sizes, flags, hashes and dimensions, the structure's sizes, flags, GC chain and field offsets, an enumeration's values, hash and flags, annotation counts, a handled type's annotation name, tuple names, table and array element types")]
+def test_rtti_typeinfo_copy(t : T?) {
+    let jitted = ti_shape_jitted()
+    let interpreted = ti_shape_interpreted()
+    if (jit_enabled()) {
+        t |> success(is_jit_function(@@ti_shape_jitted), "ti_shape_jitted runs native code")
+        t |> success(jitted != interpreted, "native code reads its own copy")
+    }
+    var seen_jitted, seen_interpreted : table<string>
+    t |> equal(ti_text(jitted, seen_jitted), ti_text(interpreted, seen_interpreted))
 }

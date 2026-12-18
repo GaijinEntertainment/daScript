@@ -29,6 +29,9 @@ def native_sum_below(n : int) : int => 0
 [export, sideeffects, no_jit, unused_argument(a, b)]
 def native_fadd(a, b : float) : float => 0.
 
+[export, sideeffects, no_jit, unused_argument(a, b)]
+def native_data(a, b : int) : int => 0
+
 [test(description = "an assembled function installed as a das function's body returns the sum of its two int arguments")]
 def test_native_add(t : T?) {
     if (!host_is_x64()) {
@@ -92,6 +95,50 @@ def test_native_fadd(t : T?) {
     unsafe(instrument_jit(code.code, @@native_fadd, get_line_info(), this_context()))
     t |> equal(native_fadd(g_fx, g_fy), 3.75)
     unsafe(remove_jit(@@native_fadd))
+    release(code)
+}
+
+[test(description = "code reads and writes the data area after its pages by labels: a store and an add of an immediate, an operand off a label, a word holding a label's address, a call through memory - and the data stays writable")]
+def test_native_data_area(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var a : Asm
+    let cell = new_label(a)
+    let cell_address = new_label(a)
+    let helper_address = new_label(a)
+    let helper = new_label(a)
+    a |> mov(dword_ptr(mem(cell)), 5)
+    a |> alu(Alu.add, dword_ptr(mem(cell)), 2)
+    a |> alu(Alu.add, dword_ptr(mem(cell)), 1000)
+    a |> mov(Reg.eax, mem(ARGUMENTS))
+    a |> alu(Alu.add, Reg.eax, dword_ptr(mem(cell)))
+    a |> alu(Alu.add, Reg.eax, dword_ptr(mem(cell, 4)))
+    a |> mov(Reg.rcx, mem(cell_address))
+    a |> alu(Alu.add, Reg.eax, dword_ptr(mem(Reg.rcx, 4)))
+    a |> alu(Alu.sub, Reg.rsp, 8)
+    a |> call(mem(helper_address))
+    a |> alu(Alu.add, Reg.rsp, 8)
+    a |> movd(Reg.xmm0, Reg.eax)
+    a |> ret()
+    a |> bind(helper)
+    a |> alu(Alu.add, Reg.eax, 20000)
+    a |> ret()
+    let text = length(a.code)
+    a |> align(PAGE_BYTES, false)
+    a |> bind(cell)
+    a |> dd(0u)
+    a |> dd(100u)
+    a |> bind(cell_address)
+    a |> dq_address(cell)
+    a |> bind(helper_address)
+    a |> dq_address(helper)
+    var code = make_native(a, text)
+    unsafe(instrument_jit(code.code, @@native_data, get_line_info(), this_context()))
+    t |> equal(native_data(1, 0), 1 + 1007 + 100 + 100 + 20000)
+    t |> equal(native_data(2, 0), 2 + 1007 + 100 + 100 + 20000, "the store runs again")
+    unsafe(remove_jit(@@native_data))
     release(code)
 }
 

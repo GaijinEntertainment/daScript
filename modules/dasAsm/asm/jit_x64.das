@@ -7,6 +7,7 @@ require asm/asm_x64
 require asm/jit_x64_frame public
 require asm/jit_x64_intrin
 require asm/jit_x64_plan
+require asm/jit_x64_type_info
 require daslib/ast_boost
 require daslib/rtti
 require daslib/math_bits
@@ -1030,7 +1031,8 @@ class JitVisitor : JitFrame {
         if (target == 0ul) {
             fail("address of a function the context does not have", expr.at)
         } else {
-            set_loc(expr, Loc(kind = LocKind.imm, imm = int64(target), bits = 64))
+            let slot = *prog |> address_slot("@@{expr.func.name}", target)
+            set_loc(expr, Loc(kind = LocKind.mem, mem = slot, bits = 64))
         }
     }
 
@@ -1163,8 +1165,7 @@ class JitVisitor : JitFrame {
                      persistent ? "jit_alloc_persistent" : "jit_alloc_heap")
         checked_new(at)
         if (described != null) {
-            prog.a |> mov(Reg.rcx, int64(intptr(make_type_info_structure(*prog.ctx,
-                unsafe(reinterpret<TypeDecl?>(described))))))
+            prog.a |> lea(Reg.rcx, type_info_of(*prog, described))
             prog.a |> mov(mem(Reg.rax), Reg.rcx)
             prog.a |> alu(Alu.add, Reg.rax, 16)
         }
@@ -1432,18 +1433,16 @@ class JitVisitor : JitFrame {
             fail("typeinfo {expr.trait}", expr.at)
             return
         }
-        let known = intptr(
-                           make_type_info_structure(*prog.ctx,
-                                                    unsafe(reinterpret<TypeDecl?>(expr.typeexpr))))
+        let known = type_info_of(*prog, expr.typeexpr)
         if (scalar_bits(expr._type) != 0) {
-            set_loc(expr, Loc(kind = LocKind.imm, imm = int64(known), bits = 64))
+            set_loc(expr, Loc(kind = LocKind.place, bits = 64, then_id = known.id))
             return
         }
         //! the description itself, not a pointer to it: a place at that
         //! address
         let p = gp_or_fail("no register for the address of a type's description", expr.at)
         return if (p == Reg.none)
-        prog.a |> mov(p, known)
+        prog.a |> lea(p, known)
         set_loc(expr, Loc(kind = LocKind.ind, reg = p))
     }
 
@@ -2283,8 +2282,7 @@ class JitVisitor : JitFrame {
                             lend(
                                  Loc(kind = LocKind.reg, reg = Reg.xmm0, bits = 128, fp = true,
                                      lanes = 4), lent)))
-        args |> push(Loc(kind = LocKind.imm, imm = int64(intptr(make_type_info_structure(*prog.ctx,
-            unsafe(reinterpret<TypeDecl?>(t))))), bits = 64))
+        args |> push(Loc(kind = LocKind.place, bits = 64, then_id = type_info_of(*prog, t).id))
         if (length(expr.arguments) > 1 && expr.arguments[1] is ExprConstString
             && !empty((expr.arguments[1] as ExprConstString).value)) {
             args |> push(Loc(kind = LocKind.place, bits = 64, then_id = text_of(*prog,
@@ -5166,18 +5164,17 @@ class JitVisitor : JitFrame {
     def c_invoke(args : array<Loc>; signs, lent : array<int>; target : void?; name : string;
                  at : LineInfo; late : Function const? = null) : bool {
         spill_pool()
-        let slot = late != null ? resolve_late(late, at) : -1
+        let slot = late != null ? resolve_late(late, at) : Label()
         return false if (!c_arguments(args, signs, name, at))
         for (s in lent) {
             slots[s] = false
         }
-        if (slot < 0) {
+        if (slot.id < 0) {
             call_runtime(target, name)
             return true
         }
         about_to_call(name)
-        load_slot(Reg.rax, slot)
-        prog.a |> call(Reg.rax)
+        prog.a |> call(mem(slot))
         return true
     }
 
@@ -5185,30 +5182,19 @@ class JitVisitor : JitFrame {
     //! call that finds it empty has the runtime look the function up,
     //! loading its library, and panic at `at` when it is not there. Every
     //! argument is in memory by now, so the lookup call clobbers none
-    def resolve_late(func : Function const?; at : LineInfo) : int {
+    def resolve_late(func : Function const?; at : LineInfo) : Label {
         let slot = extern_slot(*prog, func)
         let resolved = new_label(prog.a)
-        load_slot(Reg.rax, slot)
+        prog.a |> mov(Reg.rax, mem(slot))
         prog.a |> test(Reg.rax, Reg.rax)
         prog.a |> jcc(Cond.ne, resolved)
         arg_label(0, text_of(*prog, get_mangled_name(unsafe(reinterpret<Function?>(func)))))
-        let d = arg_target(1)
-        prog.a |> lea(d, prog.slot_block)
-        prog.a |> mov(d, mem(d))
-        prog.a |> lea(d, mem(d, 8 * slot))
-        arg_settle(1)
+        arg_label(1, slot)
         arg_reg(2, CTX)
         arg_label(3, place(at))
         call_runtime(get_jit_bind_late_extern(), "jit_bind_late_extern")
         prog.a |> bind(resolved)
         return slot
-    }
-
-    //! the address the slot `slot` of the late externs holds
-    def load_slot(r : Reg; slot : int) {
-        prog.a |> lea(r, prog.slot_block)
-        prog.a |> mov(r, mem(r))
-        prog.a |> mov(r, mem(r, 8 * slot))
     }
 
     //! Windows passes a vector by the address of a copy the caller keeps:
@@ -5418,15 +5404,8 @@ class JitVisitor : JitFrame {
     //! a table in the blob of what the runtime knows of the type of each
     //! of `values`, in their order
     def type_table(values : dasvector`ptr`Expression) : Label {
-        let types = late_label(*prog)
-        prog.tables |> push(
-                            PointerTable(target = types, first = length(prog.pointers),
-                                         count = length(values)))
-        for (value in values) {
-            prog.pointers |> push(intptr(make_type_info_structure(*prog.ctx,
-                unsafe(reinterpret<TypeDecl?>(value._type)))))
-        }
-        return types
+        let types <- [for (value in values); type_info_of(*prog, value._type)]
+        return addresses_record(*prog, types, "argument types")
     }
 
     //! tells the callee of a `_temp_string_buffered` site that its string
@@ -6257,14 +6236,14 @@ def private lay_thunk(var prog : JitProgram; callee : Callee; target : void?; ki
         }
         prog.a |> lea(c_reg(prog, 1), mem(Reg.rsp, base))
     }
-    let record = prog |> runtime(target, "the interpreter's {callee.name}")
+    let record = prog |> runtime_slot(target, "the interpreter's {callee.name}")
     if (kind != ThunkKind.debug) {
         //! a debug call came with the context where the entry takes it
         prog.a |> mov(c_reg(prog, with_result ? 3 : 2), native ? CTX : c_reg(prog, 0))
     }
     prog.a |> mov(c_reg(prog, 0), record)
     let entry = runtime_call_entry(false, callee.wide, callee.by_value, kind == ThunkKind.debug)
-    prog.a |> mov(Reg.rax, prog |> runtime(entry.address, entry.name))
+    prog.a |> mov(Reg.rax, prog |> runtime_slot(entry.address, entry.name))
     if (!native) {
         prog.a |> jmp(Reg.rax)
         return
@@ -6363,7 +6342,7 @@ def private lay_step(var prog : JitProgram) {
         prog.a |> mov(c_reg(prog, 1), Reg.rax)
         prog.a |> mov(c_reg(prog, 0), CTX)
         prog.a |> mov(gp(32, index_of(c_reg(prog, 2))), force ? 1 : 0)
-        prog.a |> mov(Reg.rax, prog |> runtime(get_jit_single_step(), "jit_single_step"))
+        prog.a |> mov(Reg.rax, prog |> runtime_slot(get_jit_single_step(), "jit_single_step"))
         prog.a |> call(Reg.rax)
         for (x in range(16)) {
             prog.a |> sse(Sse.movups, xmm(x), mem(Reg.rsp, 32 + 16 * x))
@@ -6387,8 +6366,7 @@ struct private BlobMark {
     wide : int
     text_bytes : int
     map : int
-    tables : int
-    pointers : int
+    records : int
     frames : int
     ranges : int
 }
@@ -6396,8 +6374,8 @@ struct private BlobMark {
 def private mark_of(prog : JitProgram) : BlobMark =>
     BlobMark(code = length(prog.a.code), bound = prog.a.bound_last, wide = length(prog.wide),
              text_bytes = length(prog.text_bytes), map = length(prog.map),
-             tables = length(prog.tables), pointers = length(prog.pointers),
-             frames = length(prog.unwind_frames), ranges = length(prog.unwind_ranges))
+             records = length(prog.records), frames = length(prog.unwind_frames),
+             ranges = length(prog.unwind_ranges))
 
 //! takes back everything laid down since `mark`, and every label made
 //! since there were `labels` of them
@@ -6411,16 +6389,16 @@ def private roll_back(var prog : JitProgram; mark : BlobMark; labels : int) {
     prog.wide |> resize(mark.wide)
     prog.text_bytes |> resize(mark.text_bytes)
     prog.map |> resize(mark.map)
-    prog.tables |> resize(mark.tables)
-    prog.pointers |> resize(mark.pointers)
+    prog.records |> resize(mark.records)
     prog.unwind_frames |> resize(mark.frames)
     prog.unwind_ranges |> resize(mark.ranges)
     forget_labels(prog.entries, labels)
     forget_labels(prog.natives, labels)
     forget_labels(prog.texts, labels)
-    if (prog.slot_block.id >= labels) {
-        prog.slot_block = Label()
-    }
+    forget_labels(prog.address_slots, labels)
+    forget_labels(prog.extern_slots, labels)
+    forget_labels(prog.rtti_copies, labels)
+    forget_labels(prog.annotation_infos, labels)
     forget_labels(prog.debug_thunks, labels)
     if (prog.step_entry.id >= labels) {
         prog.step_entry = Label()
@@ -6554,21 +6532,26 @@ def private lay_texts(var prog : JitProgram) {
     prog.text_bytes |> clear()
 }
 
-//! the writable block of the late externs' slots; its address is a
-//! table of one the code reads. The block is zeroed: each slot stays
-//! null until its extern's first call. The native code owns it and
-//! frees it on release
-def private slot_block_table(var prog : JitProgram) : tuple<slots : void?; size : int> {
-    return (slots = null, size = 0) if (prog.slot_block.id < 0)
-    let size = 8 * length(prog.extern_slots)
-    let slots = alloc_jit_code(uint64(size))
-    if (slots == null) {
-        panic("jit_x64: no memory for the slots of the late externs")
+//! lays the records on the pages after the code; answers where the
+//! code ends
+def private lay_records(var prog : JitProgram) : int {
+    let code_size = length(prog.a.code)
+    return code_size if (empty(prog.records))
+    prog.a |> align(PAGE_BYTES, false)
+    for (r in prog.records) {
+        prog.a |> align(16, false)
+        prog |> note(MapKind.data, r.map_name)
+        prog.a |> bind(r.target)
+        let at = length(prog.a.code)
+        prog.a.code |> push_from(r.bytes)
+        let more = length(r.label_addresses)
+        prog.a.label_addresses |> reserve(length(prog.a.label_addresses) + more)
+        for (ref in r.label_addresses) {
+            prog.a.label_addresses |> push((at = at + ref.at, target = ref.target))
+        }
     }
-    prog.tables |> push(PointerTable(target = prog.slot_block, first = length(prog.pointers),
-                                     count = 1))
-    prog.pointers |> push(intptr(slots))
-    return (slots = slots, size = size)
+    prog.records |> clear()
+    return code_size
 }
 
 //! makes the program native code and points each compiled
@@ -6597,22 +6580,10 @@ def jit_install(var prog : JitProgram; var ctx : Context) : NativeCode {
         }
     }
     prog.wide |> clear()
-    let slot_block = slot_block_table(prog)
-    for (t in prog.tables) {
-        prog.a |> align(8, false)
-        prog |> note(MapKind.wide, "")
-        prog.a |> bind(t.target)
-        for (i in range(t.count)) {
-            prog.a |> dq(prog.pointers[t.first + i])
-        }
-    }
-    prog.tables |> clear()
-    prog.pointers |> clear()
     lay_texts(prog)
     let frames = lay_unwind(prog)
-    var code = make_native(prog.a)
-    code.data = slot_block.slots
-    code.data_size = slot_block.size
+    let code_size = lay_records(prog)
+    var code = make_native(prog.a, code_size)
     if (frames.records != 0 && !add_unwind(code, frames.at, frames.records)) {
         panic("jit_x64: Windows did not take the table of the code's frames")
     }
