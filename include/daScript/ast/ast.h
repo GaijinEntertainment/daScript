@@ -137,7 +137,7 @@ namespace das
         bool addIEx ( const string & f, const string & fcpp, int64_t value, const LineInfo & at );
         string describe() const { return name; }
         string getMangledName() const;
-        uint64_t getOwnSemanticHash ( HashBuilder & hb ) const;
+        uint64_t getOwnSemanticHash ( HashBuilder & hb, bool rtti = false ) const;
         int64_t find ( const string & na, int64_t def ) const;
         string find ( int64_t va, const string & def ) const;
         pair<ExpressionPtr,bool> find ( const string & f ) const;
@@ -255,7 +255,7 @@ namespace das
         bool hasUserFinalizer() const;
         void serialize( AstSerializer & ser );
         void gc_collect ( gc_root * target, gc_root * from );
-        uint64_t getOwnSemanticHash(HashBuilder & hb,das_set<Structure *> & dep, das_set<Annotation *> & adep) const;
+        uint64_t getOwnSemanticHash(HashBuilder & hb,das_set<Structure *> & dep, das_set<Annotation *> & adep, bool rtti = false) const;
         TypeDeclPtr findAlias ( const string & name ) const;
     public:
         string                          name;

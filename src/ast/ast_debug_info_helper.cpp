@@ -256,7 +256,8 @@ namespace das {
             i ++;
         }
         eni->annotations = makeAnnotationList(en.annotations, eni->annotation_count);
-        eni->hash = hash_blockz64((uint8_t *)mangledName.c_str());
+        HashBuilder hb;
+        eni->hash = en.getOwnSemanticHash(hb, true);
         emn2e[mangledName] = eni;
         return eni;
     }
@@ -378,7 +379,10 @@ namespace das {
             }
         }
         sti->annotations = makeAnnotationList(st.annotations, sti->annotation_count);
-        sti->hash = hash_blockz64((uint8_t *)mangledName.c_str());
+        HashBuilder hb;
+        das_set<Structure *> dep;
+        das_set<Annotation *> adep;
+        sti->hash = st.getOwnSemanticHash(hb, dep, adep, true);
         return sti;
     }
 
@@ -407,6 +411,11 @@ namespace das {
         if ( info==nullptr ) {
             auto it = tmn2t.find(mangledName);
             if ( it!=tmn2t.end() ) return it->second;
+        }
+        auto hash = type->getOwnSemanticHash(true);
+        if ( info==nullptr ) {
+            auto same = debugInfo->lookup.find(hash);
+            if ( same!=debugInfo->lookup.end() ) return same->second;
             info = debugInfo->makeNode<TypeInfo>();
             info->hash = 0;
             tmn2t[mangledName] = info;
@@ -501,7 +510,7 @@ namespace das {
         }
         uint64_t sizeOf64 = type->isAutoOrAlias() ? 0 : type->getSizeOf64();
         info->size = uint32_t(sizeOf64 <= 0x7fffffff ? sizeOf64 : 0x7fffffff);
-        info->hash = hash_blockz64((uint8_t *)mangledName.c_str());
+        info->hash = hash;
         debugInfo->lookup[info->hash] = info;
         return info;
     }

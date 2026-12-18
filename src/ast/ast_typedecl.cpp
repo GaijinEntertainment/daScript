@@ -612,11 +612,11 @@ namespace das
         return finishSemanticHash(this, hb);
     }
 
-    uint64_t TypeDecl::getOwnSemanticHash() const {
+    uint64_t TypeDecl::getOwnSemanticHash(bool rtti) const {
         HashBuilder hb;
         das_set<Structure *> dep;
         das_set<Annotation *> adep;
-        return getOwnSemanticHash(hb, dep, adep);
+        return getOwnSemanticHash(hb, dep, adep, rtti);
     }
 
     uint64_t TypeDecl::getDataSemanticHash ( bool & inferred ) const {
@@ -629,7 +629,7 @@ namespace das
         return hash;
     }
 
-    uint64_t TypeDecl::getOwnSemanticHash(HashBuilder & hb,das_set<Structure *> & dep, das_set<Annotation *> & adep) const {
+    uint64_t TypeDecl::getOwnSemanticHash(HashBuilder & hb,das_set<Structure *> & dep, das_set<Annotation *> & adep, bool rtti) const {
         bool unresolvedDim = baseType==Type::tFixedArray && fixedDim==TypeDecl::dimConst;
         if ( hb.dataOnly && (unresolvedDim || isAutoOrAlias()) ) {
             hb.inferred = false;
@@ -639,12 +639,12 @@ namespace das
         if ( structType ) {
             if ( dep.find(structType) == dep.end() ) {
                 dep.insert(structType);
-                structType->getOwnSemanticHash(hb, dep, adep);
+                structType->getOwnSemanticHash(hb, dep, adep, rtti);
             } else {
                 hb.updateString(structType->getMangledName());
             }
         } else if ( enumType ) {
-            enumType->getOwnSemanticHash(hb);
+            enumType->getOwnSemanticHash(hb, rtti);
         } else if ( annotation ) {
             if ( adep.find(annotation) == adep.end() ) {
                 adep.insert(annotation);
@@ -654,15 +654,30 @@ namespace das
             }
         }
         if ( firstType ) {
-            firstType->getOwnSemanticHash(hb, dep, adep);
+            firstType->getOwnSemanticHash(hb, dep, adep, rtti);
         }
         if ( secondType ) {
-            secondType->getOwnSemanticHash(hb, dep, adep);
+            secondType->getOwnSemanticHash(hb, dep, adep, rtti);
         }
         for ( auto & argT : argTypes ) {
-            argT->getOwnSemanticHash(hb, dep, adep);
+            argT->getOwnSemanticHash(hb, dep, adep, rtti);
         }
-        return finishSemanticHash(this, hb);
+        if ( !rtti ) {
+            return finishSemanticHash(this, hb);
+        }
+        for ( auto & argN : argNames ) {
+            hb.updateString(argN);
+        }
+        if ( baseType==Type::tFixedArray ) {
+            hb.update(fixedDim);
+        }
+        hb.update(bool(ref));
+        hb.update(bool(constant));
+        hb.update(bool(temporary));
+        hb.update(bool(implicit));
+        hb.update(bool(smartPtr));
+        hb.update(bool(smartPtrNative));
+        return hb.getHash();
     }
 
     // TypeDecl
