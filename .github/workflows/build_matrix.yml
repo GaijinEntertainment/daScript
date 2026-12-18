@@ -295,9 +295,10 @@ jobs:
     # The slot carries .cache/daslang/_anon_*, and nothing else collects the DLLs and objects
     # earlier runs left there. A cell that ran the per-PR tests recorded what it used, so it
     # deletes the rest before the save. A red run recorded only part and sweeps nothing; a cell
-    # that ran no JIT has no manifest and nothing to sweep.
+    # that ran no JIT has no manifest and nothing to sweep. The sweep is the LLVM JIT's tool, so an
+    # LLVM-free cell, whose manifest names only dasAsm blobs, sweeps nothing either.
     - name: "Sweep the JIT cache"
-      if: (inputs.lane == 'build' || matrix.nightly_only == 'ON') && (matrix.phase == 'all' || matrix.phase == 'tests')
+      if: (inputs.lane == 'build' || matrix.nightly_only == 'ON') && (matrix.phase == 'all' || matrix.phase == 'tests') && env.das_llvm_disabled != 'ON'
       run: |
         if [ -d "$DAS_JIT_MANIFEST" ]; then
           cmake --build ./build --config ${{ matrix.cmake_preset }} --target jit_cache_sweep

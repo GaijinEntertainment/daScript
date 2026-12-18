@@ -67,7 +67,9 @@ and its partition objects there, and a process collects only what it wrote itsel
 cache hit and a write each leave an empty file `<folder>.<key>` in the directory - one file a
 DLL, so processes running in parallel share no file - and a write also leaves `<key>.files`
 beside the DLL, naming the objects it was linked from, one name a line. Only a
-content-addressed DLL is recorded; one at a pinned output path has no key and is left out. `jit_sweep` (`daslib/llvm_jit_sweep.das`,
+content-addressed DLL is recorded; one at a pinned output path has no key and is left out. The
+x86-64 JIT of dasAsm records each blob it loads or writes the same way, from the same
+`jit_manifest_record` (`daslib/jit_env.das`), so one sweep tends both JITs' folders. `jit_sweep` (`daslib/llvm_jit_sweep.das`,
 the jit tool's `--sweep`) keeps, in each `_anon_*` folder the manifest names, the files that
 carry a recorded key's prefix and the objects that key's `.files` lists; it deletes the
 folder's other files, and deletes whole every `_anon_*` folder the manifest does not name. A

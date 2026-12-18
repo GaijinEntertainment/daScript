@@ -10,7 +10,6 @@ require daslib/ast_boost
 require daslib/rtti
 require daslib/math_bits
 require daslib/strings_boost
-require jit
 require strings
 
 //! the intrinsics that convert: numbers to numbers, scalars and
@@ -524,7 +523,7 @@ def private half_lane(var f : JitFrame; k : LaneKind) {
         return
     }
     lane_convert(f, k, LaneKind(bytes = 4, fp = true), false)
-    f->call_runtime(get_jit_float_to_half(), "jit_float_to_half")
+    f->call_runtime(runtime_extern("jit_float_to_half"))
 }
 
 //! where a vector is built: a slot of zeros, or a wide vector's home;

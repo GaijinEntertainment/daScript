@@ -13,7 +13,7 @@ module llvm_jit_link shared private
 //! in-memory run, a pinned output path - calls `run_jit`.
 
 require llvm/daslib/llvm_jit_plan
-require llvm/daslib/llvm_jit_sweep
+require daslib/jit_env
 require daslib/jit_cli
 require llvm/daslib/llvm_jit_run
 require llvm/bindings/llvm_func
