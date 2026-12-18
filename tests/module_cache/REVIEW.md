@@ -8,8 +8,8 @@
   the spawned child emits, in its output or in a file it wrote.** A child's output is the only
   instrument a human has for what the cache and the module scan served.
 
-- **A diff that adds or changes a helper that decides whether a child's line is the one a test in
-  this folder wants makes that decision compare every field of the line except its elapsed
+- **A diff that adds, moves or changes a helper that decides whether a child's line is the one a
+  test in this folder wants makes that decision compare every field of the line but its elapsed
   times.** A field the helper does not compare is a change the test can no longer see.
 
 - **A test in this folder writes only under a directory it created for this process - its own

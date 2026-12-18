@@ -993,7 +993,7 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
     setCommandLineArguments(argc,argv);
     hostBinary = getHostBinaryFileName(options.requireStaticModules ? (const void *) options.requireStaticModules : (const void *) &das::daslang_main);
     for ( int i=1; i < argc && strcmp(argv[i],"--")!=0; ++i ) {
-        if ( int skip = das_dep_flag_argc(argv[i]) ) { i += skip - 1; continue; }
+        if ( int skip = ModuleFileCache::unkeyedHostArgc(argv[i]) ) { i += skip - 1; continue; }
         hostOptions += argv[i];
         hostOptions += '\n';
     }

@@ -608,6 +608,7 @@ namespace das {
         ModuleCacheStream stream () const { return ModuleCacheStream { reader.get(), writer.get() }; }
         Result finish ();
         static string defaultPath ( const string & scriptPath, const string & hostBinary, const string & hostOptions );
+        static int unkeyedHostArgc ( const char * arg );
         static string embeddedHostOptions ( const CodeOfPolicies & policies );   // hostOptions for a script's compile_file: argv up to `--` + policies hash
         static string embeddedPath ( const string & scriptPath, const CodeOfPolicies & policies );
         SerializationStorageVector  readStorage, writeStorage;

@@ -43,7 +43,8 @@ The gate scans the module registry of its own program, so only modules its
 current directory, and it sits beside the JIT DLL cache. `<stem>` is the script's file name
 without its extension. `<hash>` is the first 8 hex digits of a 64-bit hash over the normalized
 script path, the mtime and size of every binary the compile runs through, the host's
-own command line - every argument up to the first `--`, plus a `--jit-target` after it (the one
+own command line - every argument up to the first `--` but the depfile flags and `-output`
+with its folder, plus a `--jit-target` after it (the one
 script argument that changes what the host compiles: the target's folds); the other arguments after
 `--` belong to the script - and every `NAME=VALUE` environment pair whose name starts with `DAS`,
 sorted.
@@ -68,7 +69,12 @@ The binaries are stamped by `binaryStamps`, in this order:
   computed before the compile knows what the script requires.
 
 The binaries, the command line and the environment are in the key because each changes the
-compile without changing a source file. A library relinks alone when only its own sources
+compile without changing a source file. `-output` and its folder are left out because only the
+JIT reads `jit_output_path`, when it runs, after every module is compiled; a test that gives
+each child its own folder would otherwise recompile the whole JIT stack per child and leave a
+record per folder. The same field is left out of the policies a record is matched against
+and of the policies hash below - `keyedPolicies` clears it for both - and a served program keeps the running compile's
+`jit_output_path`. A library relinks alone when only its own sources
 changed, so the compiler's stamp moves while the host's stays. A shared module's C++ decides
 what its handled types and builtins compile to. Macros read the tune and JIT environment at
 compile time and stamp what they read into the AST the cache stores. A host flag such as
@@ -86,8 +92,8 @@ the same default cache when its `CodeOfPolicies.module_cache` is set, with
 the running executable standing in for the host binary - the stub itself under one, which
 stamps nothing a compile depends on beside the two libraries - and
 `ModuleFileCache::embeddedHostOptions` standing in for the host's command line: this process's
-arguments up to `--`, a `--jit-target` after it, and a hash of the policies streamed as a record
-stamps them, so two tools compiling one file under different policies keep separate records
+arguments up to `--` but the flags the host leaves out, a `--jit-target` after it, and a hash of
+the policies streamed as a record stamps them, `jit_output_path` cleared, so two tools compiling one file under different policies keep separate records
 instead of rewriting one. `module_cache_path` exposes this path to scripts;
 dastest keeps its filename in the requested cache directory.
 `ScriptModuleCache` is the guard around that compile: it passes the cache's stream to the

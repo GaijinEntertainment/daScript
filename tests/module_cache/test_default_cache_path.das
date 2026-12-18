@@ -196,6 +196,54 @@ def test_source_derived_syntax_policy_serves(t : T?) {
     rmdir_rec(tmp, err)
 }
 
+def has_artifact(folder, prefix : string) : bool {
+    var found = false
+    fio::dir(folder) $(name) {
+        found ||= name == prefix || name |> starts_with("{prefix}.")
+    }
+    return found
+}
+
+[test(description = "A -jit run under a second -output folder is served the record the first folder's run wrote, keys no second record, and writes under the second folder whatever JIT output the first run wrote under the first", timeout = 1200)]
+def test_output_folder_keys_no_record(t : T?) {
+    if (aot_host_skips(t)) return
+    var terr : string
+    let tmp = create_temp_directory("das_mc_output", terr)
+    if (empty(tmp)) {
+        t |> failure("create_temp_directory: {terr}")
+        return
+    }
+    let leaf = path_join(tmp, "mc_out_leaf.das")
+    let root = path_join(tmp, "mc_out_root.das")
+    let cacheDir = path_join(tmp, CACHE_DIR)
+    fwrite(leaf, "options gen2\nmodule mc_out_leaf\ndef leaf() : int \{\n    return 7\n\}\n")
+    fwrite(root, ("options gen2\nrequire mc_out_leaf\n[export]\n"
+        + "def main \{\n    print(\"MARK_output \{leaf()\}\\n\")\n\}\n"))
+    let exe = get_full_file_name(das_exe())
+    let base = "{enter_dir(tmp)} {exe} -dasroot {get_das_root()} -jit -log-compile-time"
+    var first : string
+    let firstRc = run_child("{base} -output {path_join(tmp, "out_a")} {root}", first)
+    if (find(first, "error[20605]") >= 0) {
+        t |> skip("this build has no JIT driver to run -jit with")
+    } else {
+        t |> success(report_child(t, "first folder", firstRc, first, "MARK_output 7"),
+            "the run under the first -output folder executes")
+        t |> equal(records_in(cacheDir, "mc_out_root"), 1, "the first run writes one record")
+        var second : string
+        let secondRun = "{base} -output {path_join(tmp, "out_b")} {root}"
+        t |> success(run_child_reported(t, "second folder", secondRun, second, "MARK_output 7"),
+            "the run under a second -output folder executes")
+        t |> success(served(second, "mc_out_leaf", leaf) && served(second, "", root),
+            "the second folder's run is served the first run's record:\n{second}")
+        t |> equal(records_in(cacheDir, "mc_out_root"), 1,
+            "the -output folder keys no second record")
+        t |> equal(has_artifact(tmp, "out_b"), has_artifact(tmp, "out_a"),
+            "the second run's JIT output goes under its own -output folder")
+    }
+    var err : string
+    rmdir_rec(tmp, err)
+}
+
 def check_off_modes(t : T?; base, b, c, sb, sc : string) {
     var off : string
     let offRc = run_child("{base} -no-module-cache {b}", off)
@@ -390,16 +438,6 @@ def test_default_module_cache(t : T?) {
     }
     var err : string
     rmdir_rec(tmp, err)
-}
-
-def records_in(dir, stem : string) : int {
-    var n = 0
-    fio::dir(dir) $(name) {
-        if (name |> starts_with("{stem}-") && name |> ends_with(".dascache")) {
-            n++
-        }
-    }
-    return n
 }
 
 def record_size_in(dir, stem : string) : uint64 {
