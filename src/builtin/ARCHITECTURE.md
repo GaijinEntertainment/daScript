@@ -108,11 +108,13 @@ the process id and a per-process sequence number, since two subtools compiling
 one file at once key the same record, as do two threads of one process.
 
 Every variant is its own record and an engine root's record is 200 MB, so the default directory
-is capped: after a writeback `ModuleFileCache::finish` lists the directory's `.dascache` files
-and removes the oldest by mtime until it fits `DAS_MODULE_CACHE_LIMIT` megabytes (4096 unless
+is capped: after a writeback to the default path (`ModuleFileCache::installDefault`),
+`ModuleFileCache::finish` lists the directory's records the default path names -
+`<stem>-<hash>.dascache` - and removes the oldest by mtime until it fits `DAS_MODULE_CACHE_LIMIT` megabytes (4096 unless
 set; `0` disables eviction), never the record just written. `install` touches the record it
-reads, so a record in use is the newest and a stale variant the oldest. Only the default
-directory is pruned - an explicit `-module-cache <path>` is the user's - and the limit variable
+reads, so a record in use is the newest and a stale variant the oldest. Nothing else is
+pruned - an explicit `-module-cache <path>` is the user's, inside the default directory too, as
+`modules/dasLLAMA/tests/run.das`'s is - and the limit variable
 is the one `DAS*` name the record key skips, since it decides nothing about a compile.
 
 ## A message that crosses the panic jump {#message-crosses-panic-jump}

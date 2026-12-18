@@ -222,8 +222,10 @@ static CompileResult compile_script(const string & fn, HotReload & hotReload) {
     if (cachePath.empty() && !noModuleCache) {
         cachePath = ModuleFileCache::defaultPath(fn, hostBinary, hostOptions);
         cacheQuiet = true;
+        result.moduleCache.installDefault(cachePath);
+    } else {
+        result.moduleCache.install(cachePath, cachePath, cacheQuiet);
     }
-    result.moduleCache.install(cachePath, cachePath, cacheQuiet);
     policies.module_cache = result.moduleCache.requested;
     result.program = compileDaScript(fn, result.access, tout, *result.moduleGroup, policies, result.moduleCache.stream());
     hotReload.add(fn, *result.moduleGroup, result.access);

@@ -450,10 +450,38 @@ def record_size_in(dir, stem : string) : uint64 {
     return size
 }
 
+//! an explicit -module-cache path inside the default directory: its
+//! write prunes nothing, and later default writes never take it
+def explicit_inside_is_never_pruned(t : T?; base, cacheDir, tmp : string) {
+    var out, err : string
+    let overLimit = path_join(cacheDir, "ev_x-0000000a.dascache")
+    let copied = copy_file(record_path_in(cacheDir, "ev_b"), overLimit, true, err)
+    t |> success(copied, "a third default-named record puts the directory over the limit: {err}")
+    let inside = path_join(cacheDir, "ev_explicit.dascache")
+    sleep(1100u)
+    let insideRun = "{base} -module-cache {inside} {path_join(tmp, "ev_c.das")}"
+    t |> success(run_child_reported(t, "explicit inside", insideRun, out, "ser: wrote"),
+        "an explicit cache writes into the default directory")
+    let kept = (records_in(cacheDir, "ev_b") + records_in(cacheDir, "ev_d")
+        + records_in(cacheDir, "ev_x"))
+    t |> equal(kept, 3, "an explicit write prunes nothing, the directory over the limit")
+    remove(overLimit)
+    for (stem in ["ev_a", "ev_c"]) {
+        sleep(1100u)
+        let script = path_join(tmp, "{stem}.das")
+        t |> success(run_child_reported(t, "evict {stem} again", "{base} {script}", out,
+                "MARK_{stem}"),
+            "a default write after the explicit one")
+    }
+    t |> equal(records_in(cacheDir, "ev_d"), 0, "the default records still evict oldest first")
+    t |> success(stat(inside).is_valid,
+        "eviction never takes an explicit record from the default directory")
+}
+
 //! the default cache directory holds at most DAS_MODULE_CACHE_LIMIT megabytes: past it the oldest
 //! records go, a record read this run counts as fresh, the record just written stays, and an
 //! explicit -module-cache path is never pruned
-[test(description = "The default cache directory holds at most DAS_MODULE_CACHE_LIMIT megabytes, evicts oldest records first, keeps the one just written and never prunes an explicit path", timeout = 1200)]
+[test(description = "The default cache directory holds at most DAS_MODULE_CACHE_LIMIT megabytes, evicts oldest records first, keeps the one just written and never prunes an explicit path, inside the default directory or out of it", timeout = 1200)]
 def test_default_cache_evicts_to_the_limit(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
@@ -518,6 +546,7 @@ def test_default_cache_evicts_to_the_limit(t : T?) {
         }
     }
     t |> equal(explicitFiles, 3, "an explicit -module-cache directory is never pruned")
+    explicit_inside_is_never_pruned(t, base, cacheDir, tmp)
     var err : string
     rmdir_rec(tmp, err)
 }

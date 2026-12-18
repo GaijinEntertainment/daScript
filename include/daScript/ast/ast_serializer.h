@@ -605,6 +605,7 @@ namespace das {
             uint64_t    wroteBytes = 0;
         };
         void install ( const string & readFrom, const string & writeTo, bool quiet = false );
+        void installDefault ( const string & path );
         ModuleCacheStream stream () const { return ModuleCacheStream { reader.get(), writer.get() }; }
         Result finish ();
         static string defaultPath ( const string & scriptPath, const string & hostBinary, const string & hostOptions );
@@ -615,6 +616,7 @@ namespace das {
         unique_ptr<AstSerializer>   reader, writer;
         string                      writePath;
         bool                        requested = false;  // install() was asked to read or write
+        bool                        prunesDefaultDir = false;
     };
 
     // Opaque handle to expose serializer to daslang.

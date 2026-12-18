@@ -1522,14 +1522,12 @@ namespace das {
         ScriptModuleCache ( const CodeOfPolicies & cop, const char * modName ) {
             if ( !cop.module_cache ) return;
             path = ModuleFileCache::embeddedPath(modName ? modName : "", cop);
-            install(true);
+            armed = true;
+            cache.installDefault(path);
         }
         ScriptModuleCache ( const string & cachePath ) : path(cachePath) {
-            install(false);
-        }
-        void install ( bool quiet ) {
             armed = true;
-            cache.install(path, path, quiet);
+            cache.install(path, path, false);
         }
         ModuleFileCache::Result finish () {
             ModuleFileCache::Result res;

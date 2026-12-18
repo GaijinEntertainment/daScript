@@ -576,8 +576,10 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
         && jitEnabled != JitMode::Executable && !compileOnly && !buildingDocumentation && !debuggerRequired ) {
         cacheReadPath = cacheWritePath = ModuleFileCache::defaultPath(fn, hostBinary, hostOptions);
         cacheQuiet = true;
+        moduleCache.installDefault(cacheWritePath);
+    } else {
+        moduleCache.install(cacheReadPath, cacheWritePath, cacheQuiet);
     }
-    moduleCache.install(cacheReadPath, cacheWritePath, cacheQuiet);
     policies.module_cache = moduleCache.requested;
     auto compile0 = ref_time_ticks();
     auto program = compileDaScript(fn,access,tout,dummyGroup,policies,moduleCache.stream());
