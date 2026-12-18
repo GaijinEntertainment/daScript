@@ -18,7 +18,7 @@ require strings
 [CommandLineArgs]
 struct JitX64CliOptions {
     @clarg_name = "jit-dump"
-    @clarg_doc = "x64 JIT: write each program's native code and a map of it under .cache/daslang/jit_x64 (utils/jit_list.das lists them), and name the code for perf"
+    @clarg_doc = "x64 JIT: write each program's native code and a map of it under -output, or under .cache/daslang/jit_x64 when -output is not given (utils/jit_list.das lists them), and name the code for perf"
     dump : bool
 
     @clarg_name = "jit-align"
@@ -107,9 +107,9 @@ def private asked(prog : Program?; from_cli : int; name : string) : int =>
 
 //! writes the blob and its map beside the source, and the map to the
 //! perf map
-def private dump_program(jit : JitProgram; code : NativeCode; source : string) {
+def private dump_program(jit : JitProgram; code : NativeCode; source, dir : string) {
     let map <- jit_map(jit, code, source)
-    let prefix = dump_prefix(map.source)
+    let prefix = dump_prefix(map.source, dir)
     if (write_dump(map, jit.a.code, prefix)) {
         to_log(LOG_WARNING, "jit_x64: dumped {prefix}.bin and .map\n")
     } else {
@@ -179,7 +179,7 @@ def private jit_program(prog : Program?; var ctx : Context; before_bodies : bool
     let emitted = get_time_usec(started)
     let code = jit_install(jit, ctx)
     if (jit.dump && code.size != 0) {
-        dump_program(jit, code, source)
+        dump_program(jit, code, source, string(prog.policies.jit_output_path))
     }
     let who = is_compiling_macros() ? "macro module {compiling_module().name}: " : ""
     let when = before_bodies ? "before bodies, " : ""

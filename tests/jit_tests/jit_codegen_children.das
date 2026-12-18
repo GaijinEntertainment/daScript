@@ -410,21 +410,30 @@ def private asm_code_bytes(lines : array<string>) : int {
     return -1
 }
 
-[test(description = "the options _jit_align and _jit_function_align script pins of the x86-64 JIT of dasAsm take effect with no command-line flag: loop heads at 256 bytes grow the code, functions at no alignment shrink it", timeout = 1200)]
-def test_asm_jit_alignment_pins(t : T?) {
+[test(description = "the options _jit_align, _jit_function_align and _jit_dump script pins of the x86-64 JIT of dasAsm take effect with no command-line flag: loop heads at 256 bytes grow the code, functions at no alignment shrink it, and only the dump pin writes the code and its map, under the -output folder", timeout = 1200)]
+def test_asm_jit_script_pins(t : T?) {
     if (!asm_jit_host()) {
         t |> skip("the x86-64 JIT of dasAsm needs an x86_64 host that is not macOS")
         return
     }
-    let no_flags : array<string>
     var sizes : table<string; int>
-    for (pin in ["plain", "align", "function_align"]) {
-        let cache = path_join(OUTPUT_DIR, "asm_pins_{pin}_{ref_time_ticks()}.cache")
-        var inscope lines <- asm_fixture_lines("_fixture_jit_asm_pins_{pin}.das", no_flags, cache)
+    var dumped : table<string; bool>
+    for (pin in ["plain", "align", "function_align", "dump"]) {
+        let out = path_join(OUTPUT_DIR, "asm_pins_{pin}_{ref_time_ticks()}")
+        let cache = "{out}.cache"
+        let fixture = "_fixture_jit_asm_pins_{pin}"
+        var inscope lines <- asm_fixture_lines("{fixture}.das", ["-output", out], cache)
         t |> success(has(lines, "pins="), "the {pin} fixture runs: {join(lines, " | ")}")
         sizes |> insert(pin, asm_code_bytes(lines))
+        let prefix = path_join(out, fixture)
+        dumped |> insert(pin, stat("{prefix}.bin").is_valid && stat("{prefix}.map").is_valid)
         var terr : string
         remove(cache, terr)
+    }
+    t |> success(dumped?["dump"] ?? false,
+        "the _jit_dump pin writes the code and its map under -output: {dumped}")
+    for (pin in ["plain", "align", "function_align"]) {
+        t |> success(!(dumped?[pin] ?? true), "the {pin} fixture dumps nothing: {dumped}")
     }
     let plain = sizes?["plain"] ?? -1
     t |> success(plain > 0, "the JIT reports the size of its code")

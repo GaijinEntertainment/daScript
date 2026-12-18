@@ -158,10 +158,9 @@ def parse_map(text : string) : JitMap {
     return <- map
 }
 
-//! where the dump of the program compiled from `source` lives,
-//! without an extension
-def dump_prefix(source : string) : string =>
-    path_join(path_join(get_das_root(), ".cache/daslang/jit_x64"), stem(source))
+//! the dump path of `source`, sans extension: `dir`, else the cache
+def dump_prefix(source : string; dir : string = "") : string =>
+    path_join(empty(dir) ? path_join(get_das_root(), ".cache/daslang/jit_x64") : dir, stem(source))
 
 //! writes `prefix`.bin, the code as loaded, and `prefix`.map, the map
 //! of it

@@ -4947,6 +4947,13 @@ def test_write_dump(t : T?) {
     release(code)
 }
 
+[test(description = "dump_prefix puts the dump of a program under the folder it is given, and under .cache/daslang/jit_x64 of the das root when the folder is empty")]
+def test_dump_prefix_folder(t : T?) {
+    let cache = path_join(get_das_root(), ".cache/daslang/jit_x64")
+    t |> equal(dump_prefix("a/prog.das"), path_join(cache, "prog"))
+    t |> equal(dump_prefix("a/prog.das", "out"), path_join("out", "prog"))
+}
+
 [export, sideeffects]
 def homes_arith(a, b : int; x : int64) : int64 {
     var p = a
