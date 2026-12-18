@@ -1601,8 +1601,9 @@ def private kvrows_gate(t : T?; var dev, queue; codec : string; rows, kvd, hs : 
     }
 }
 
-def private rpst_tq4_gate(t : T?; var dev, queue; hs, nheads, kv_mul : int; neox, hasbias : bool; rot : int = 0; gated : bool = false; far : bool = false) {
-    let tag = "rpst_tq4 hs={hs} nh={nheads} kvm={kv_mul} neox={neox} bias={hasbias} rot={rot} gated={gated}{far ? " far" : ""}"
+def private rpst_tq4_gate(t : T?; var dev, queue; hs, nheads, kv_mul : int; neox, hasbias : bool; rot : int = 0; gated : bool = false; far : bool = false;
+                          huge : bool = false) {
+    let tag = "rpst_tq4 hs={hs} nh={nheads} kvm={kv_mul} neox={neox} bias={hasbias} rot={rot} gated={gated}{far ? " far" : ""}{huge ? " huge" : ""}"
     return if (far && !far_room(t, dev, tag, [FAR_BIND_ROOM, FAR_BIND_ROOM]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
@@ -1624,8 +1625,8 @@ def private rpst_tq4_gate(t : T?; var dev, queue; hs, nheads, kv_mul : int; neox
         for (k in range(qd + kvd)) {
             qk[k] = 0.15 * float(k % 47) - 2.9
         }
-        for (k in range(kvd)) {
-            vsrc[k] = 0.13 * float(k % 33) - 1.7
+        for (k in range(kvd)) {   //! `huge`: V blocks whose scale passes the half's range
+            vsrc[k] = (0.13 * float(k % 33) - 1.7) * (huge ? 1e6 : 1.0)
         }
         for (k in range(qd + 2 * kvd)) {
             bias[k] = hasbias ? 0.02 * float(k % 23) - 0.2 : 0.0
@@ -1659,6 +1660,19 @@ def private rpst_tq4_gate(t : T?; var dev, queue; hs, nheads, kv_mul : int; neox
             }
             quantize_tq4kv_row(addr(kwant[0]), addr<float const?>(qk_exp[qd]), int64(kvd))
             quantize_tq4kv_row(addr(vwant[0]), addr<float const?>(v_exp[0]), int64(kvd))
+        }
+        //! a block scale past the half's range stores as the half's largest (0x7BFF, 0xFBFF), where the CPU codec stores an infinity
+        var clamped = 0
+        for (b in range(kvd / 32)) {
+            let hi = vwant[b * 18 + 1]
+            if (vwant[b * 18] == 0x00u8 && (hi == 0x7Cu8 || hi == 0xFCu8)) {
+                vwant[b * 18] = 0xFFu8
+                vwant[b * 18 + 1] = hi == 0x7Cu8 ? 0x7Bu8 : 0xFBu8
+                clamped++
+            }
+        }
+        if (huge) {
+            t |> success(clamped > 0, "{tag}: the V blocks' scales pass the half's range ({clamped} of {kvd / 32})")
         }
         var inscope want_qk := qk
         for (k in range(qd)) {
@@ -2197,6 +2211,7 @@ def test_metal_rope_store_kernels(t : T?) {
                 kvrows_gate(t, dev, queue, "tq4", 5, 512, 256)
                 rpst_tq4_gate(t, dev, queue, 64, 4, 2, true, true)
                 rpst_tq4_gate(t, dev, queue, 64, 4, 2, false, false)
+                rpst_tq4_gate(t, dev, queue, 64, 4, 2, false, false, huge = true)   //! the scale clamps to the half's range
                 // the partial carrier (qwen35: rope 64 of head 256) on both block codecs, the neox flag either way
                 rpst_q8_gate(t, dev, queue, 256, 2, 2, true, true, 64)
                 rpst_q8_gate(t, dev, queue, 256, 2, 2, false, false, 64)
