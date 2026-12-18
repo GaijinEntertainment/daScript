@@ -1553,12 +1553,6 @@ namespace das {
         invokeProgramBlock("rtti_compile", program, issues, program && !program->failed(), block, context, at);
     }
 
-    struct ModuleCacheState : ModuleGroupUserData {
-        ModuleCacheState ()
-            : ModuleGroupUserData("module_cache_state") {}
-        const char *        verdict = "none";
-    };
-
     static const char * moduleCacheVerdict (
             ModuleFileCache::ReadVerdict verdict ) {
         switch ( verdict ) {
@@ -1587,13 +1581,7 @@ namespace das {
         if ( result.saveFailed ) {
             issues << "ser: cannot write '" << cachePath << "'\n";
         }
-        auto state = (ModuleCacheState *)
-            module_group->getUserData("module_cache_state");
-        if ( !state ) {
-            state = new ModuleCacheState();
-            module_group->setUserData(state);
-        }
-        state->verdict = verdict;
+        ModuleCacheState::of(*module_group)->verdict = verdict;
         invokeProgramBlock("rtti_compile", program, issues,
             program && !program->failed(), block, context, at);
         return context->allocateString(verdict,
@@ -1607,6 +1595,36 @@ namespace das {
         auto verdict = state ? state->verdict : "none";
         return context->allocateString(verdict,
             uint32_t(strlen(verdict)), at);
+    }
+
+    FileInfo * rtti_builtin_program_file_info ( const Program * program, const char * name ) {
+        if ( !program || !name ) return nullptr;
+        if ( program->access ) {
+            if ( auto fi = program->access->getFileInfo(name) ) return fi;
+        }
+        FileInfo * found = nullptr;
+        program->library.foreach([&]( Module * pm ) {
+            for ( auto & fi : pm->cachedFileInfos ) {
+                if ( fi && fi->name == name ) {
+                    found = fi.get();
+                    return false;
+                }
+            }
+            pm->functions.foreach([&]( auto fn ) {
+                if ( !found && fn->at.fileInfo && fn->at.fileInfo->name == name ) found = fn->at.fileInfo;
+            });
+            return found == nullptr;
+        }, "*");
+        return found;
+    }
+
+    // src/ast/ARCHITECTURE_COMPILE_MODULES.md#module-cache-prefix
+    uint64_t rtti_builtin_module_cache_prefix_hash ( const Program * program ) {
+        if ( !program || !program->thisModuleGroup || !program->thisModule ) return 0;
+        auto state = (ModuleCacheState *) program->thisModuleGroup->getUserData("module_cache_state");
+        if ( !state ) return 0;
+        auto it = state->prefixByFile.find(program->thisModule->fileName);
+        return it != state->prefixByFile.end() ? it->second : 0;
     }
 
     // src/ast/ARCHITECTURE_BUILT.md#built-programs
@@ -1724,6 +1742,12 @@ namespace das {
     char * rtti_builtin_module_cache_verdict ( const ModuleGroup &,
             Context * context, LineInfoArg * at ) {
         context->throw_error_at(at, "not supported with DAS_NO_FILEIO");
+        return nullptr;
+    }
+    uint64_t rtti_builtin_module_cache_prefix_hash ( const Program * ) {
+        return 0;
+    }
+    FileInfo * rtti_builtin_program_file_info ( const Program *, const char * ) {
         return nullptr;
     }
     void rtti_builtin_make_program ( const CodeOfPolicies &, const TBlock<void> &, Context * context, LineInfoArg * at ) {
@@ -1910,6 +1934,14 @@ namespace das {
             *this, lib, "module_cache_verdict", SideEffects::accessExternal,
             "rtti_builtin_module_cache_verdict")
                 ->args({"moduleGroup","context","line"});
+        addExtern<DAS_BIND_FUN(rtti_builtin_module_cache_prefix_hash)>(
+            *this, lib, "module_cache_prefix_hash", SideEffects::accessExternal,
+            "rtti_builtin_module_cache_prefix_hash")
+                ->args({"program"});
+        addExtern<DAS_BIND_FUN(rtti_builtin_program_file_info)>(
+            *this, lib, "program_file_info", SideEffects::modifyArgumentAndExternal,
+            "rtti_builtin_program_file_info")
+                ->args({"program","name"});
         addExtern<DAS_BIND_FUN(rtti_builtin_make_program)>(*this, lib, "make_program",
             SideEffects::modifyExternal, "rtti_builtin_make_program")
                 ->args({"codeOfPolicies","block","context","line"})->setNestsCompile();

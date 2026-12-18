@@ -36,6 +36,7 @@
 - **ABI: `CodeOfPolicies` gains `jit_self` and `jit_macro_modules`** - `DAS_ABI_VERSION` is 14.
 - **ABI: `AstSerializer` gains `parsedForm`, a reader constructor and `beginRecord`** - `DAS_ABI_VERSION` is 18; a shared module built against earlier headers is rebuilt.
 - **`quote( )` and `typeinfo ast_typedecl` compile to a call that reads their serialized node** - `link_ast_constants` and `get_quote_key` are removed, `Context` loses its table of AST constants; `DAS_ABI_VERSION` is 19.
+- **ABI: `AstSerializer` gains the record prefix hash, `ModuleCacheState` moves to `ast_serializer.h`** - `DAS_ABI_VERSION` is 20; a shared module built against earlier headers is rebuilt.
 
 #### The LLVM JIT Is a Plain Simulate Macro
 

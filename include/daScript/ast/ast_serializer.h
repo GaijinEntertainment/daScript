@@ -239,6 +239,10 @@ namespace das {
         // parsedModules record: fileName, source content hash, source size, program, thisModule, the collector's require names, the parser's require declarations
         vector<tuple<string, uint64_t, int64_t, ProgramPtr, Module*, vector<string>, vector<RequireDecl>>> parsedModules;
         size_t                                      writtenModules = 0;     // parsedModules already in the stream (writebackModules)
+        // src/ast/ARCHITECTURE_COMPILE_MODULES.md#module-cache-prefix
+        uint64_t                                    recordPrefix = 0;
+        uint64_t                                    prefixBeforeLastFile = 0;
+        string                                      lastPrefixedFile;
     // tracking for shared modules
         das_hash_set<Module *>                      writingReadyModules;
         bool                                        ignoreEmptyExternal = false;
@@ -614,6 +618,14 @@ namespace das {
         unique_ptr<AstSerializer>   reader, writer;
         string                      writePath;
         bool                        requested = false;  // install() was asked to read or write
+    };
+
+    // src/ast/ARCHITECTURE_COMPILE_MODULES.md#module-cache-prefix
+    struct DAS_CC_API ModuleCacheState : ModuleGroupUserData {
+        ModuleCacheState () : ModuleGroupUserData("module_cache_state") {}
+        const char *                            verdict = "none";
+        das_hash_map<string, uint64_t>          prefixByFile;
+        static ModuleCacheState * of ( ModuleGroup & group );
     };
 
     // Opaque handle to expose serializer to daslang.

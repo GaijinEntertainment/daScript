@@ -39,6 +39,23 @@ The module cache is one stream in walk order. Modules are read from it in order 
 stale record; the rest compile as jobs, and the main thread then appends their records in walk
 order. A warm compile is a sequential read.
 
+## The record prefix hash {#module-cache-prefix}
+
+Every module the walk serves from the stream or compiles from source gets a record key: the
+fields its record header carries (file name, size, content hash, flags, the inputs its macros
+pinned, its require names and declarations), laid out by the same writer the stream uses, and the
+policies the module compiled under. The writer chains the keys in walk order, starting from a hash
+of the stream's path, and keeps the chain at each module on the module group
+(`ModuleCacheState::prefixByFile`). The stream's name already folds the binaries, the host's command
+line and the `DAS*` environment, so equal prefixes at a module mean that every module up to it
+came from the same inputs. `module_cache_prefix_hash` answers it for a program's own module, and 0
+with no cache writer installed. A JIT that caches a context's code keys the cache by the prefix at
+the context's module: it is known once the module is served or compiled, before any body is
+simulated. Modules compiled as jobs are appended after the jobs, so a macro context simulated
+inside a job finds no prefix for its module yet; the program, simulated after the compile, always
+finds one. A served record whose payload then fails to read is compiled from source, and its key
+is chained again from the prefix before it, so the chain holds one key per module.
+
 ## Deadlock prevention {#deadlock-prevention}
 
 A macro call holds its context's lock. A macro that calls `compile`, `invoke_in_context`
