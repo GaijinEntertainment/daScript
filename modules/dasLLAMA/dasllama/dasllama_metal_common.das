@@ -1974,26 +1974,29 @@ def route_entry(off : uint64) : uint64 {
 let ROUTE_ROW_WORDS = 4l     //! a route row's 64-bit words: its K and V planes' entries, its slice's rows, its key count
 let ROUTE_ROW_BYTES = uint64(ROUTE_ROW_WORDS) * 8ul   //! ... and its bytes
 
-//! route row `row` of the table `rt`: the planes at arena bytes `koff` and `voff`, a slice of `cap` rows, `cnt` keys
+//! route row `row` of the table `rt`: the planes at arena bytes `koff` and `voff`, a slice of `cap` rows, `cnt` keys; a row
+//! whose sliding window ends short of its keys - a media span's row - gives that end as `reach`, in the last word's high half
 [arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena")]
-def route_row_put(var rt : uint64?; row : int64; koff, voff : uint64; cap, cnt : int64) {
+def route_row_put(var rt : uint64?; row : int64; koff, voff : uint64; cap, cnt : int64; reach : int64 = 0l) {
     unsafe {
         rt[row * ROUTE_ROW_WORDS] = route_entry(koff)
         rt[row * ROUTE_ROW_WORDS + 1l] = route_entry(voff)
         rt[row * ROUTE_ROW_WORDS + 2l] = uint64(cap)
-        rt[row * ROUTE_ROW_WORDS + 3l] = uint64(cnt)
+        rt[row * ROUTE_ROW_WORDS + 3l] = uint64(cnt) | (uint64(reach) << 32ul)
     }
 }
 
 //! route row `row`'s key count in a host table `rt`
-def route_row_cnt(rt : array<uint64>; row : int64) : int64 => int64(rt[row * ROUTE_ROW_WORDS + 3l])
+def route_row_cnt(rt : array<uint64>; row : int64) : int64 => int64(rt[row * ROUTE_ROW_WORDS + 3l] & 0xfffffffful)
 
-//! a route row as a caller states it: its planes' arena bytes, its slice's rows and its key count
+//! a route row as a caller states it: its planes' arena bytes, its slice's rows, its key count and where its sliding window
+//! ends short of them (0: at its key count)
 struct RouteAt {
     koff : uint64
     voff : uint64
     cap : int64
     cnt : int64
+    reach : int64
 }
 
 //! `rows` as the kernels' route table, `ROUTE_ROW_WORDS` words a row: the one builder of a whole table
@@ -2001,7 +2004,7 @@ def route_table(rows : array<RouteAt>) : array<uint64> {
     var rt : array<uint64>
     rt |> resize(long_length(rows) * ROUTE_ROW_WORDS)
     for (r, i in rows, count()) {
-        route_row_put(unsafe(addr(rt[0])), int64(i), r.koff, r.voff, r.cap, r.cnt)
+        route_row_put(unsafe(addr(rt[0])), int64(i), r.koff, r.voff, r.cap, r.cnt, r.reach)
     }
     return <- rt
 }

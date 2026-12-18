@@ -936,8 +936,15 @@ def rt_v(rt : array<uint64>; r : uint) : uint64 => rt[r * ROUTE_WORDS + 1u]
 //! ... the rows of its stream's slice
 def rt_cap(rt : array<uint64>; r : uint) : uint => uint(rt[r * ROUTE_WORDS + 2u])
 
-//! ... its key count: the row's position + 1
+//! ... its key count, the low half of its last word: the row's position + 1, or a media span's end for a row inside it
 def rt_cnt(rt : array<uint64>; r : uint) : uint => uint(rt[r * ROUTE_WORDS + 3u])
+
+//! ... the key its sliding window ends at: the high half of its last word where set - a media span's row, whose keys run past
+//! its own position -, else its key count
+def rt_reach(rt : array<uint64>; r : uint) : uint {
+    let hi = uint(rt[r * ROUTE_WORDS + 3u] >> 32ul)
+    return hi != 0u ? hi : rt_cnt(rt, r)
+}
 
 //! the offset, inside route row `r`'s slice, of the row a store writes - the one at the row's depth less one - in a plane of
 //! `units` a row: the layer's base (`sq_route_base` over the prefix `lay` and the rings' `layr`) and the rows ahead of it
@@ -4007,7 +4014,7 @@ class template MetalSqAttnDKvT {
         sqd_zero(wacc, wo)
         var mm = -3.0e38
         var tot = 0.0
-        let wstart = sqd_window_start(ka.window, cnt)
+        let wstart = sqd_window_start(ka.window, rt_reach(rt, bb))
         var ss = sqd_first_slice(gsg, nsgs, wstart)
         while (ss * 32u < cnt) {
             let c0 = ss * 32u
@@ -6089,7 +6096,7 @@ class template MetalSqAttnDQuantT {
         sqd_zero(wacc, wo)
         var mm = -3.0e38
         var tot = 0.0
-        let wstart = sqd_window_start(ka.window, cnt)
+        let wstart = sqd_window_start(ka.window, rt_reach(rt, bb))
         var ss = sqd_first_slice(gsg, nsgs, wstart)
         while (ss * 32u < cnt) {
             let c0 = ss * 32u

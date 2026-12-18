@@ -15350,7 +15350,9 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
             for (p in range64(sg.npos)) {
                 let qpos = sg.start_pos + p
                 let span = sg.s.attn_uniform_end > 0l && qpos >= sg.s.attn_uniform_lo && qpos < sg.s.attn_uniform_end
-                route_row_put(rt, sg.row0 + p, sg.reg_koff, sg.reg_voff, sg.reg_cap, span ? sg.s.attn_uniform_end : qpos + 1l)   //! a span's rows see it whole
+                //! a span's rows see it whole, their sliding window still ending at their own position
+                route_row_put(rt, sg.row0 + p, sg.reg_koff, sg.reg_voff, sg.reg_cap, span ? sg.s.attn_uniform_end : qpos + 1l,
+                    span ? qpos + 1l : 0l)
             }
         }
     }
