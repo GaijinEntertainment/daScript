@@ -6574,8 +6574,8 @@ def private slot_block_table(var prog : JitProgram) : tuple<slots : void?; size 
     return (slots = slots, size = size)
 }
 
-//! did not compile gets a few bytes at its label that hand the call
-//! to the interpreter
+//! makes the program native code and points each compiled
+//! function's record at it
 def jit_install(var prog : JitProgram; var ctx : Context) : NativeCode {
     return NativeCode() if (empty(prog.compiled))
     var pending : PendingThunks
