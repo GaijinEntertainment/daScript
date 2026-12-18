@@ -881,6 +881,14 @@ def test_half2_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(half2(3.) == half2(3., 3.), "splat ctor")
+        t |> success(half2(1.0lf, 2.0lf) == half2(1., 2.), "double ctor")
+        t |> success(half2(3.0lf) == half2(3., 3.), "double splat ctor")
+        t |> success(half2(1, 2) == half2(1., 2.), "int ctor")
+        t |> success(half2(3) == half2(3., 3.), "int splat ctor")
+        t |> success(half2(1u, 2u) == half2(1., 2.), "uint ctor")
+        t |> success(half2(3u) == half2(3., 3.), "uint splat ctor")
+        t |> success(half2(1h, 2h) == half2(1., 2.), "half ctor")
+        t |> success(half2(3h) == half2(3., 3.), "half splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = half2(1., 2.)
@@ -998,6 +1006,14 @@ def test_half3_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(half3(3.) == half3(3., 3., 3.), "splat ctor")
+        t |> success(half3(1.0lf, 2.0lf, 3.0lf) == half3(1., 2., 3.), "double ctor")
+        t |> success(half3(3.0lf) == half3(3., 3., 3.), "double splat ctor")
+        t |> success(half3(1, 2, 3) == half3(1., 2., 3.), "int ctor")
+        t |> success(half3(3) == half3(3., 3., 3.), "int splat ctor")
+        t |> success(half3(1u, 2u, 3u) == half3(1., 2., 3.), "uint ctor")
+        t |> success(half3(3u) == half3(3., 3., 3.), "uint splat ctor")
+        t |> success(half3(1h, 2h, 3h) == half3(1., 2., 3.), "half ctor")
+        t |> success(half3(3h) == half3(3., 3., 3.), "half splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = half3(1., 2., 3.)
@@ -1117,6 +1133,14 @@ def test_half4_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(half4(3.) == half4(3., 3., 3., 3.), "splat ctor")
+        t |> success(half4(1.0lf, 2.0lf, 3.0lf, 4.0lf) == half4(1., 2., 3., 4.), "double ctor")
+        t |> success(half4(3.0lf) == half4(3., 3., 3., 3.), "double splat ctor")
+        t |> success(half4(1, 2, 3, 4) == half4(1., 2., 3., 4.), "int ctor")
+        t |> success(half4(3) == half4(3., 3., 3., 3.), "int splat ctor")
+        t |> success(half4(1u, 2u, 3u, 4u) == half4(1., 2., 3., 4.), "uint ctor")
+        t |> success(half4(3u) == half4(3., 3., 3., 3.), "uint splat ctor")
+        t |> success(half4(1h, 2h, 3h, 4h) == half4(1., 2., 3., 4.), "half ctor")
+        t |> success(half4(3h) == half4(3., 3., 3., 3.), "half splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = half4(1., 2., 3., 4.)
@@ -1237,6 +1261,14 @@ def test_half8_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(half8(3.) == half8(3., 3., 3., 3., 3., 3., 3., 3.), "splat ctor")
+        t |> success(half8(1.0lf, 2.0lf, 3.0lf, 4.0lf, 5.0lf, 6.0lf, 7.0lf, 8.0lf) == half8(1., 2., 3., 4., 5., 6., 7., 8.), "double ctor")
+        t |> success(half8(3.0lf) == half8(3., 3., 3., 3., 3., 3., 3., 3.), "double splat ctor")
+        t |> success(half8(1, 2, 3, 4, 5, 6, 7, 8) == half8(1., 2., 3., 4., 5., 6., 7., 8.), "int ctor")
+        t |> success(half8(3) == half8(3., 3., 3., 3., 3., 3., 3., 3.), "int splat ctor")
+        t |> success(half8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u) == half8(1., 2., 3., 4., 5., 6., 7., 8.), "uint ctor")
+        t |> success(half8(3u) == half8(3., 3., 3., 3., 3., 3., 3., 3.), "uint splat ctor")
+        t |> success(half8(1h, 2h, 3h, 4h, 5h, 6h, 7h, 8h) == half8(1., 2., 3., 4., 5., 6., 7., 8.), "half ctor")
+        t |> success(half8(3h) == half8(3., 3., 3., 3., 3., 3., 3., 3.), "half splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = half8(1., 2., 3., 4., 5., 6., 7., 8.)
@@ -1353,6 +1385,14 @@ def test_short2_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(short2(3) == short2(3, 3), "splat ctor")
+        t |> success(short2(1., 2.) == short2(1, 2), "float ctor")
+        t |> success(short2(3.) == short2(3, 3), "float splat ctor")
+        t |> success(short2(1.0lf, 2.0lf) == short2(1, 2), "double ctor")
+        t |> success(short2(3.0lf) == short2(3, 3), "double splat ctor")
+        t |> success(short2(1u, 2u) == short2(1, 2), "uint ctor")
+        t |> success(short2(3u) == short2(3, 3), "uint splat ctor")
+        t |> success(short2(int16(1), int16(2)) == short2(1, 2), "short ctor")
+        t |> success(short2(int16(3)) == short2(3, 3), "short splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = short2(1, 2)
@@ -1518,6 +1558,14 @@ def test_short3_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(short3(3) == short3(3, 3, 3), "splat ctor")
+        t |> success(short3(1., 2., 3.) == short3(1, 2, 3), "float ctor")
+        t |> success(short3(3.) == short3(3, 3, 3), "float splat ctor")
+        t |> success(short3(1.0lf, 2.0lf, 3.0lf) == short3(1, 2, 3), "double ctor")
+        t |> success(short3(3.0lf) == short3(3, 3, 3), "double splat ctor")
+        t |> success(short3(1u, 2u, 3u) == short3(1, 2, 3), "uint ctor")
+        t |> success(short3(3u) == short3(3, 3, 3), "uint splat ctor")
+        t |> success(short3(int16(1), int16(2), int16(3)) == short3(1, 2, 3), "short ctor")
+        t |> success(short3(int16(3)) == short3(3, 3, 3), "short splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = short3(1, 2, 3)
@@ -1685,6 +1733,14 @@ def test_short4_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(short4(3) == short4(3, 3, 3, 3), "splat ctor")
+        t |> success(short4(1., 2., 3., 4.) == short4(1, 2, 3, 4), "float ctor")
+        t |> success(short4(3.) == short4(3, 3, 3, 3), "float splat ctor")
+        t |> success(short4(1.0lf, 2.0lf, 3.0lf, 4.0lf) == short4(1, 2, 3, 4), "double ctor")
+        t |> success(short4(3.0lf) == short4(3, 3, 3, 3), "double splat ctor")
+        t |> success(short4(1u, 2u, 3u, 4u) == short4(1, 2, 3, 4), "uint ctor")
+        t |> success(short4(3u) == short4(3, 3, 3, 3), "uint splat ctor")
+        t |> success(short4(int16(1), int16(2), int16(3), int16(4)) == short4(1, 2, 3, 4), "short ctor")
+        t |> success(short4(int16(3)) == short4(3, 3, 3, 3), "short splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = short4(1, 2, 3, 4)
@@ -1853,6 +1909,14 @@ def test_short8_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(short8(3) == short8(3, 3, 3, 3, 3, 3, 3, 3), "splat ctor")
+        t |> success(short8(1., 2., 3., 4., 5., 6., 7., 8.) == short8(1, 2, 3, 4, 5, 6, 7, 8), "float ctor")
+        t |> success(short8(3.) == short8(3, 3, 3, 3, 3, 3, 3, 3), "float splat ctor")
+        t |> success(short8(1.0lf, 2.0lf, 3.0lf, 4.0lf, 5.0lf, 6.0lf, 7.0lf, 8.0lf) == short8(1, 2, 3, 4, 5, 6, 7, 8), "double ctor")
+        t |> success(short8(3.0lf) == short8(3, 3, 3, 3, 3, 3, 3, 3), "double splat ctor")
+        t |> success(short8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u) == short8(1, 2, 3, 4, 5, 6, 7, 8), "uint ctor")
+        t |> success(short8(3u) == short8(3, 3, 3, 3, 3, 3, 3, 3), "uint splat ctor")
+        t |> success(short8(int16(1), int16(2), int16(3), int16(4), int16(5), int16(6), int16(7), int16(8)) == short8(1, 2, 3, 4, 5, 6, 7, 8), "short ctor")
+        t |> success(short8(int16(3)) == short8(3, 3, 3, 3, 3, 3, 3, 3), "short splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = short8(1, 2, 3, 4, 5, 6, 7, 8)
@@ -2010,6 +2074,14 @@ def test_ushort2_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(ushort2(3u) == ushort2(3u, 3u), "splat ctor")
+        t |> success(ushort2(1., 2.) == ushort2(1u, 2u), "float ctor")
+        t |> success(ushort2(3.) == ushort2(3u, 3u), "float splat ctor")
+        t |> success(ushort2(1.0lf, 2.0lf) == ushort2(1u, 2u), "double ctor")
+        t |> success(ushort2(3.0lf) == ushort2(3u, 3u), "double splat ctor")
+        t |> success(ushort2(1, 2) == ushort2(1u, 2u), "int ctor")
+        t |> success(ushort2(3) == ushort2(3u, 3u), "int splat ctor")
+        t |> success(ushort2(uint16(1), uint16(2)) == ushort2(1u, 2u), "ushort ctor")
+        t |> success(ushort2(uint16(3)) == ushort2(3u, 3u), "ushort splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = ushort2(1u, 2u)
@@ -2175,6 +2247,14 @@ def test_ushort3_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(ushort3(3u) == ushort3(3u, 3u, 3u), "splat ctor")
+        t |> success(ushort3(1., 2., 3.) == ushort3(1u, 2u, 3u), "float ctor")
+        t |> success(ushort3(3.) == ushort3(3u, 3u, 3u), "float splat ctor")
+        t |> success(ushort3(1.0lf, 2.0lf, 3.0lf) == ushort3(1u, 2u, 3u), "double ctor")
+        t |> success(ushort3(3.0lf) == ushort3(3u, 3u, 3u), "double splat ctor")
+        t |> success(ushort3(1, 2, 3) == ushort3(1u, 2u, 3u), "int ctor")
+        t |> success(ushort3(3) == ushort3(3u, 3u, 3u), "int splat ctor")
+        t |> success(ushort3(uint16(1), uint16(2), uint16(3)) == ushort3(1u, 2u, 3u), "ushort ctor")
+        t |> success(ushort3(uint16(3)) == ushort3(3u, 3u, 3u), "ushort splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = ushort3(1u, 2u, 3u)
@@ -2342,6 +2422,14 @@ def test_ushort4_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(ushort4(3u) == ushort4(3u, 3u, 3u, 3u), "splat ctor")
+        t |> success(ushort4(1., 2., 3., 4.) == ushort4(1u, 2u, 3u, 4u), "float ctor")
+        t |> success(ushort4(3.) == ushort4(3u, 3u, 3u, 3u), "float splat ctor")
+        t |> success(ushort4(1.0lf, 2.0lf, 3.0lf, 4.0lf) == ushort4(1u, 2u, 3u, 4u), "double ctor")
+        t |> success(ushort4(3.0lf) == ushort4(3u, 3u, 3u, 3u), "double splat ctor")
+        t |> success(ushort4(1, 2, 3, 4) == ushort4(1u, 2u, 3u, 4u), "int ctor")
+        t |> success(ushort4(3) == ushort4(3u, 3u, 3u, 3u), "int splat ctor")
+        t |> success(ushort4(uint16(1), uint16(2), uint16(3), uint16(4)) == ushort4(1u, 2u, 3u, 4u), "ushort ctor")
+        t |> success(ushort4(uint16(3)) == ushort4(3u, 3u, 3u, 3u), "ushort splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = ushort4(1u, 2u, 3u, 4u)
@@ -2510,6 +2598,14 @@ def test_ushort8_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(ushort8(3u) == ushort8(3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u), "splat ctor")
+        t |> success(ushort8(1., 2., 3., 4., 5., 6., 7., 8.) == ushort8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u), "float ctor")
+        t |> success(ushort8(3.) == ushort8(3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u), "float splat ctor")
+        t |> success(ushort8(1.0lf, 2.0lf, 3.0lf, 4.0lf, 5.0lf, 6.0lf, 7.0lf, 8.0lf) == ushort8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u), "double ctor")
+        t |> success(ushort8(3.0lf) == ushort8(3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u), "double splat ctor")
+        t |> success(ushort8(1, 2, 3, 4, 5, 6, 7, 8) == ushort8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u), "int ctor")
+        t |> success(ushort8(3) == ushort8(3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u), "int splat ctor")
+        t |> success(ushort8(uint16(1), uint16(2), uint16(3), uint16(4), uint16(5), uint16(6), uint16(7), uint16(8)) == ushort8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u), "ushort ctor")
+        t |> success(ushort8(uint16(3)) == ushort8(3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u), "ushort splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = ushort8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u)
@@ -2667,6 +2763,14 @@ def test_byte2_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(byte2(3) == byte2(3, 3), "splat ctor")
+        t |> success(byte2(1., 2.) == byte2(1, 2), "float ctor")
+        t |> success(byte2(3.) == byte2(3, 3), "float splat ctor")
+        t |> success(byte2(1.0lf, 2.0lf) == byte2(1, 2), "double ctor")
+        t |> success(byte2(3.0lf) == byte2(3, 3), "double splat ctor")
+        t |> success(byte2(1u, 2u) == byte2(1, 2), "uint ctor")
+        t |> success(byte2(3u) == byte2(3, 3), "uint splat ctor")
+        t |> success(byte2(int8(1), int8(2)) == byte2(1, 2), "byte ctor")
+        t |> success(byte2(int8(3)) == byte2(3, 3), "byte splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = byte2(1, 2)
@@ -2832,6 +2936,14 @@ def test_byte3_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(byte3(3) == byte3(3, 3, 3), "splat ctor")
+        t |> success(byte3(1., 2., 3.) == byte3(1, 2, 3), "float ctor")
+        t |> success(byte3(3.) == byte3(3, 3, 3), "float splat ctor")
+        t |> success(byte3(1.0lf, 2.0lf, 3.0lf) == byte3(1, 2, 3), "double ctor")
+        t |> success(byte3(3.0lf) == byte3(3, 3, 3), "double splat ctor")
+        t |> success(byte3(1u, 2u, 3u) == byte3(1, 2, 3), "uint ctor")
+        t |> success(byte3(3u) == byte3(3, 3, 3), "uint splat ctor")
+        t |> success(byte3(int8(1), int8(2), int8(3)) == byte3(1, 2, 3), "byte ctor")
+        t |> success(byte3(int8(3)) == byte3(3, 3, 3), "byte splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = byte3(1, 2, 3)
@@ -2999,6 +3111,14 @@ def test_byte4_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(byte4(3) == byte4(3, 3, 3, 3), "splat ctor")
+        t |> success(byte4(1., 2., 3., 4.) == byte4(1, 2, 3, 4), "float ctor")
+        t |> success(byte4(3.) == byte4(3, 3, 3, 3), "float splat ctor")
+        t |> success(byte4(1.0lf, 2.0lf, 3.0lf, 4.0lf) == byte4(1, 2, 3, 4), "double ctor")
+        t |> success(byte4(3.0lf) == byte4(3, 3, 3, 3), "double splat ctor")
+        t |> success(byte4(1u, 2u, 3u, 4u) == byte4(1, 2, 3, 4), "uint ctor")
+        t |> success(byte4(3u) == byte4(3, 3, 3, 3), "uint splat ctor")
+        t |> success(byte4(int8(1), int8(2), int8(3), int8(4)) == byte4(1, 2, 3, 4), "byte ctor")
+        t |> success(byte4(int8(3)) == byte4(3, 3, 3, 3), "byte splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = byte4(1, 2, 3, 4)
@@ -3167,6 +3287,14 @@ def test_byte8_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(byte8(3) == byte8(3, 3, 3, 3, 3, 3, 3, 3), "splat ctor")
+        t |> success(byte8(1., 2., 3., 4., 5., 6., 7., 8.) == byte8(1, 2, 3, 4, 5, 6, 7, 8), "float ctor")
+        t |> success(byte8(3.) == byte8(3, 3, 3, 3, 3, 3, 3, 3), "float splat ctor")
+        t |> success(byte8(1.0lf, 2.0lf, 3.0lf, 4.0lf, 5.0lf, 6.0lf, 7.0lf, 8.0lf) == byte8(1, 2, 3, 4, 5, 6, 7, 8), "double ctor")
+        t |> success(byte8(3.0lf) == byte8(3, 3, 3, 3, 3, 3, 3, 3), "double splat ctor")
+        t |> success(byte8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u) == byte8(1, 2, 3, 4, 5, 6, 7, 8), "uint ctor")
+        t |> success(byte8(3u) == byte8(3, 3, 3, 3, 3, 3, 3, 3), "uint splat ctor")
+        t |> success(byte8(int8(1), int8(2), int8(3), int8(4), int8(5), int8(6), int8(7), int8(8)) == byte8(1, 2, 3, 4, 5, 6, 7, 8), "byte ctor")
+        t |> success(byte8(int8(3)) == byte8(3, 3, 3, 3, 3, 3, 3, 3), "byte splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = byte8(1, 2, 3, 4, 5, 6, 7, 8)
@@ -3329,6 +3457,14 @@ def test_byte16_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(byte16(3) == byte16(3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3), "splat ctor")
+        t |> success(byte16(1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 11., 12., 13., 14., 15., 16.) == byte16(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16), "float ctor")
+        t |> success(byte16(3.) == byte16(3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3), "float splat ctor")
+        t |> success(byte16(1.0lf, 2.0lf, 3.0lf, 4.0lf, 5.0lf, 6.0lf, 7.0lf, 8.0lf, 9.0lf, 10.0lf, 11.0lf, 12.0lf, 13.0lf, 14.0lf, 15.0lf, 16.0lf) == byte16(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16), "double ctor")
+        t |> success(byte16(3.0lf) == byte16(3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3), "double splat ctor")
+        t |> success(byte16(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u) == byte16(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16), "uint ctor")
+        t |> success(byte16(3u) == byte16(3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3), "uint splat ctor")
+        t |> success(byte16(int8(1), int8(2), int8(3), int8(4), int8(5), int8(6), int8(7), int8(8), int8(9), int8(10), int8(11), int8(12), int8(13), int8(14), int8(15), int8(16)) == byte16(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16), "byte ctor")
+        t |> success(byte16(int8(3)) == byte16(3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3), "byte splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = byte16(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
@@ -3491,6 +3627,14 @@ def test_ubyte2_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(ubyte2(3u) == ubyte2(3u, 3u), "splat ctor")
+        t |> success(ubyte2(1., 2.) == ubyte2(1u, 2u), "float ctor")
+        t |> success(ubyte2(3.) == ubyte2(3u, 3u), "float splat ctor")
+        t |> success(ubyte2(1.0lf, 2.0lf) == ubyte2(1u, 2u), "double ctor")
+        t |> success(ubyte2(3.0lf) == ubyte2(3u, 3u), "double splat ctor")
+        t |> success(ubyte2(1, 2) == ubyte2(1u, 2u), "int ctor")
+        t |> success(ubyte2(3) == ubyte2(3u, 3u), "int splat ctor")
+        t |> success(ubyte2(1u8, 2u8) == ubyte2(1u, 2u), "ubyte ctor")
+        t |> success(ubyte2(3u8) == ubyte2(3u, 3u), "ubyte splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = ubyte2(1u, 2u)
@@ -3656,6 +3800,14 @@ def test_ubyte3_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(ubyte3(3u) == ubyte3(3u, 3u, 3u), "splat ctor")
+        t |> success(ubyte3(1., 2., 3.) == ubyte3(1u, 2u, 3u), "float ctor")
+        t |> success(ubyte3(3.) == ubyte3(3u, 3u, 3u), "float splat ctor")
+        t |> success(ubyte3(1.0lf, 2.0lf, 3.0lf) == ubyte3(1u, 2u, 3u), "double ctor")
+        t |> success(ubyte3(3.0lf) == ubyte3(3u, 3u, 3u), "double splat ctor")
+        t |> success(ubyte3(1, 2, 3) == ubyte3(1u, 2u, 3u), "int ctor")
+        t |> success(ubyte3(3) == ubyte3(3u, 3u, 3u), "int splat ctor")
+        t |> success(ubyte3(1u8, 2u8, 3u8) == ubyte3(1u, 2u, 3u), "ubyte ctor")
+        t |> success(ubyte3(3u8) == ubyte3(3u, 3u, 3u), "ubyte splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = ubyte3(1u, 2u, 3u)
@@ -3823,6 +3975,14 @@ def test_ubyte4_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(ubyte4(3u) == ubyte4(3u, 3u, 3u, 3u), "splat ctor")
+        t |> success(ubyte4(1., 2., 3., 4.) == ubyte4(1u, 2u, 3u, 4u), "float ctor")
+        t |> success(ubyte4(3.) == ubyte4(3u, 3u, 3u, 3u), "float splat ctor")
+        t |> success(ubyte4(1.0lf, 2.0lf, 3.0lf, 4.0lf) == ubyte4(1u, 2u, 3u, 4u), "double ctor")
+        t |> success(ubyte4(3.0lf) == ubyte4(3u, 3u, 3u, 3u), "double splat ctor")
+        t |> success(ubyte4(1, 2, 3, 4) == ubyte4(1u, 2u, 3u, 4u), "int ctor")
+        t |> success(ubyte4(3) == ubyte4(3u, 3u, 3u, 3u), "int splat ctor")
+        t |> success(ubyte4(1u8, 2u8, 3u8, 4u8) == ubyte4(1u, 2u, 3u, 4u), "ubyte ctor")
+        t |> success(ubyte4(3u8) == ubyte4(3u, 3u, 3u, 3u), "ubyte splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = ubyte4(1u, 2u, 3u, 4u)
@@ -3991,6 +4151,14 @@ def test_ubyte8_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(ubyte8(3u) == ubyte8(3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u), "splat ctor")
+        t |> success(ubyte8(1., 2., 3., 4., 5., 6., 7., 8.) == ubyte8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u), "float ctor")
+        t |> success(ubyte8(3.) == ubyte8(3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u), "float splat ctor")
+        t |> success(ubyte8(1.0lf, 2.0lf, 3.0lf, 4.0lf, 5.0lf, 6.0lf, 7.0lf, 8.0lf) == ubyte8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u), "double ctor")
+        t |> success(ubyte8(3.0lf) == ubyte8(3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u), "double splat ctor")
+        t |> success(ubyte8(1, 2, 3, 4, 5, 6, 7, 8) == ubyte8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u), "int ctor")
+        t |> success(ubyte8(3) == ubyte8(3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u), "int splat ctor")
+        t |> success(ubyte8(1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8) == ubyte8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u), "ubyte ctor")
+        t |> success(ubyte8(3u8) == ubyte8(3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u), "ubyte splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = ubyte8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u)
@@ -4153,6 +4321,14 @@ def test_ubyte16_conformance(t : T?) {
         t |> success(a == b, "a == b")
         t |> success(a != c, "a != c")
         t |> success(ubyte16(3u) == ubyte16(3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u), "splat ctor")
+        t |> success(ubyte16(1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 11., 12., 13., 14., 15., 16.) == ubyte16(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u), "float ctor")
+        t |> success(ubyte16(3.) == ubyte16(3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u), "float splat ctor")
+        t |> success(ubyte16(1.0lf, 2.0lf, 3.0lf, 4.0lf, 5.0lf, 6.0lf, 7.0lf, 8.0lf, 9.0lf, 10.0lf, 11.0lf, 12.0lf, 13.0lf, 14.0lf, 15.0lf, 16.0lf) == ubyte16(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u), "double ctor")
+        t |> success(ubyte16(3.0lf) == ubyte16(3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u), "double splat ctor")
+        t |> success(ubyte16(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16) == ubyte16(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u), "int ctor")
+        t |> success(ubyte16(3) == ubyte16(3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u), "int splat ctor")
+        t |> success(ubyte16(1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8) == ubyte16(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u), "ubyte ctor")
+        t |> success(ubyte16(3u8) == ubyte16(3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u), "ubyte splat ctor")
     }
     t |> run("copy is value copy") @(t : T?) {
         let a = ubyte16(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u)

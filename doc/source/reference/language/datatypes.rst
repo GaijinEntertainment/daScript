@@ -38,7 +38,9 @@ Daslang's 16/8-bit vector lattice extends the storage tier with packed small-ele
     ubyte2, ubyte3, ubyte4, ubyte8, ubyte16       - packed uint8 vectors
 
 Lattice values are tightly packed (``half3`` is 6 bytes, ``byte3`` is 3 bytes; alignment equals
-the element size) and pass by value like other PODs. The fp16 family has closed arithmetic:
+the element size) and pass by value like other PODs. A constructor takes one scalar per lane or
+one scalar for every lane: a ``float``, ``double``, ``int``, ``uint`` or a value of the lane's
+own type (``short2(int16(1), int16(-1))``, ``half4(1.5h)``). The fp16 family has closed arithmetic:
 ``a * b + c`` on ``half4`` yields ``half4``, computed by promoting each lane to ``float``,
 computing, and rounding back — correctly rounded per operation, bit-identical to native fp16
 hardware. Division follows IEEE (``1h / 0h`` is ``inf``; ``NaN != NaN``). ``float16`` literals
@@ -117,7 +119,10 @@ array element, an argument and a result of a function or a block like any other 
 The 32-bit lane types are built from scalars and halves: ``vfloat8(x)`` copies one scalar to
 every lane and ``vfloat8(x0, x1, x2, x3, x4, x5, x6, x7)`` takes one scalar per lane; a scalar
 of another numeric type is cast to the lane type. ``vfloat8()`` is zeros. ``vfloat8(lo, hi)``
-joins two ``float4``, and ``vfloat16`` joins two ``vfloat8`` or four ``float4``. A wide vector
+joins two ``float4``, and ``vfloat16`` joins two ``vfloat8`` or four ``float4``. The 8- and
+16-bit lane types copy one scalar to every lane: ``byte32`` .. ``ushort32`` take an
+``int``, ``uint`` or the lane's own type (``byte32(int8(5))``), ``half16`` and ``half32`` a
+``float``, ``double`` or ``float16``. A wide vector
 of another lane type converts lane by lane (``vint8(f8)``, ``vfloat16(u16)``), and so does a
 small-lane vector of the same lane count (``vint8(s8)``, ``vint8(us8)``, ``byte16(i16)``,
 ``byte16_sat(i16)``, ``half8(f8)``). Two of them of one type support ``+ - * /``, unary

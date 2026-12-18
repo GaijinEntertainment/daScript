@@ -344,15 +344,15 @@ addFunction ( (makeBuiltInFn<SimNode_SVecCtor<VTYPE,ETYPE,ATYPE,8>,const VTYPE,A
 #define ADD_SVEC_CTOR_16(VTYPE,ETYPE,ATYPE) \
 addFunction ( (makeBuiltInFn<SimNode_SVecCtor<VTYPE,ETYPE,ATYPE,16>,const VTYPE,ATYPE,ATYPE,ATYPE,ATYPE,ATYPE,ATYPE,ATYPE,ATYPE,ATYPE,ATYPE,ATYPE,ATYPE,ATYPE,ATYPE,ATYPE,ATYPE>(#VTYPE,lib,#VTYPE,false)) );
 
-// zero + pass-through + {float,double,int,uint} x {splat, N-arg} — mirrors the arg-type
-// coverage the 32-bit vector families get from ADD_VEC_CTOR_*
+// mirrors the arg-type coverage the 32-bit vector families get from ADD_VEC_CTOR_*
 #define ADD_SVEC_FAMILY(VTYPE,ETYPE,N) \
 addFunction ( (makeBuiltInFn<SimNode_Zero,const VTYPE>(#VTYPE,lib,"das_svec_zero<" #VTYPE ">",false)) ); \
 addFunction ( (makeBuiltInFn<SimNode_VecPassThrough, VTYPE, VTYPE>(#VTYPE,lib,#VTYPE,false)) ); \
 ADD_SVEC_SPLAT(VTYPE,ETYPE,float)    ADD_SVEC_CTOR_##N(VTYPE,ETYPE,float) \
 ADD_SVEC_SPLAT(VTYPE,ETYPE,double)   ADD_SVEC_CTOR_##N(VTYPE,ETYPE,double) \
 ADD_SVEC_SPLAT(VTYPE,ETYPE,int32_t)  ADD_SVEC_CTOR_##N(VTYPE,ETYPE,int32_t) \
-ADD_SVEC_SPLAT(VTYPE,ETYPE,uint32_t) ADD_SVEC_CTOR_##N(VTYPE,ETYPE,uint32_t)
+ADD_SVEC_SPLAT(VTYPE,ETYPE,uint32_t) ADD_SVEC_CTOR_##N(VTYPE,ETYPE,uint32_t) \
+ADD_SVEC_SPLAT(VTYPE,ETYPE,ETYPE)    ADD_SVEC_CTOR_##N(VTYPE,ETYPE,ETYPE)
 
     // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-operations
     template <typename VT, typename ET>
@@ -561,11 +561,6 @@ addFunction ( (makeBuiltInFn<SimNode_WVecCtor<VTYPE,ETYPE,16>,const VTYPE,ETYPE,
         ADD_SVEC_FAMILY(half3,  float16_t, 3);
         ADD_SVEC_FAMILY(half4,  float16_t, 4);
         ADD_SVEC_FAMILY(half8,  float16_t, 8);
-        // fp16-scalar-argument ctors: half2(1.h, 2.h) and splats from a float16 value
-        ADD_SVEC_SPLAT(half2, float16_t, float16_t) ADD_SVEC_CTOR_2(half2, float16_t, float16_t)
-        ADD_SVEC_SPLAT(half3, float16_t, float16_t) ADD_SVEC_CTOR_3(half3, float16_t, float16_t)
-        ADD_SVEC_SPLAT(half4, float16_t, float16_t) ADD_SVEC_CTOR_4(half4, float16_t, float16_t)
-        ADD_SVEC_SPLAT(half8, float16_t, float16_t) ADD_SVEC_CTOR_8(half8, float16_t, float16_t)
         ADD_SVEC_FAMILY(short2, int16_t,   2);
         ADD_SVEC_FAMILY(short3, int16_t,   3);
         ADD_SVEC_FAMILY(short4, int16_t,   4);
@@ -783,11 +778,12 @@ addFunction ( (makeBuiltInFn<SimNode_WVecCtor<VTYPE,ETYPE,16>,const VTYPE,ETYPE,
         ADD_SVEC_UNSIGNED_LANES(ushort8, uint16_t);
         ADD_SVEC_UNSIGNED_LANES(ushort16, uint16_t);
         ADD_SVEC_UNSIGNED_LANES(ushort32, uint16_t);
-#define ADD_WLANE_CTORS(VT, HALF, SPLAT1, SPLAT2) \
+#define ADD_WLANE_CTORS(VT, HALF, SPLAT1, SPLAT2, ET) \
     ADD_WVEC_EXTERN(VT, "das_svec_zero<" #VT ">", das_svec_zero<VT>) \
     ADD_WVEC_EXTERN(VT, "wide_bits<" #VT "," #VT ">", wide_bits<VT,VT>) \
     ADD_WVEC_EXTERN(VT, "wide_splat<" #VT "," #SPLAT1 ">", wide_splat<VT,SPLAT1>) \
     ADD_WVEC_EXTERN(VT, "wide_splat<" #VT "," #SPLAT2 ">", wide_splat<VT,SPLAT2>) \
+    ADD_WVEC_EXTERN(VT, "wide_splat<" #VT "," #ET ">", wide_splat<VT,ET>) \
     ADD_WVEC_EXTERN(VT, "wide_join<" #VT ">", wide_join<VT,HALF,HALF>)
 #define ADD_WLANE_SIGN(SVT, UVT) \
     ADD_WVEC_EXTERN(SVT, "wide_bits<" #SVT "," #UVT ">", wide_bits<SVT,UVT>) \
@@ -795,16 +791,16 @@ addFunction ( (makeBuiltInFn<SimNode_WVecCtor<VTYPE,ETYPE,16>,const VTYPE,ETYPE,
 #define ADD_WLANE_INT(VT, ET) \
     ADD_SVEC_ARITH(VT, ET) \
     ADD_SVEC_BITOPS(VT, ET)
-        ADD_WLANE_CTORS(byte32,   byte16,   int32_t, uint32_t)
-        ADD_WLANE_CTORS(byte64,   byte32,   int32_t, uint32_t)
-        ADD_WLANE_CTORS(ubyte32,  ubyte16,  int32_t, uint32_t)
-        ADD_WLANE_CTORS(ubyte64,  ubyte32,  int32_t, uint32_t)
-        ADD_WLANE_CTORS(short16,  short8,   int32_t, uint32_t)
-        ADD_WLANE_CTORS(short32,  short16,  int32_t, uint32_t)
-        ADD_WLANE_CTORS(ushort16, ushort8,  int32_t, uint32_t)
-        ADD_WLANE_CTORS(ushort32, ushort16, int32_t, uint32_t)
-        ADD_WLANE_CTORS(half16,   half8,    float,   double)
-        ADD_WLANE_CTORS(half32,   half16,   float,   double)
+        ADD_WLANE_CTORS(byte32,   byte16,   int32_t, uint32_t, int8_t)
+        ADD_WLANE_CTORS(byte64,   byte32,   int32_t, uint32_t, int8_t)
+        ADD_WLANE_CTORS(ubyte32,  ubyte16,  int32_t, uint32_t, uint8_t)
+        ADD_WLANE_CTORS(ubyte64,  ubyte32,  int32_t, uint32_t, uint8_t)
+        ADD_WLANE_CTORS(short16,  short8,   int32_t, uint32_t, int16_t)
+        ADD_WLANE_CTORS(short32,  short16,  int32_t, uint32_t, int16_t)
+        ADD_WLANE_CTORS(ushort16, ushort8,  int32_t, uint32_t, uint16_t)
+        ADD_WLANE_CTORS(ushort32, ushort16, int32_t, uint32_t, uint16_t)
+        ADD_WLANE_CTORS(half16,   half8,    float,   double, float16_t)
+        ADD_WLANE_CTORS(half32,   half16,   float,   double, float16_t)
         ADD_WLANE_SIGN(byte32, ubyte32)
         ADD_WLANE_SIGN(byte64, ubyte64)
         ADD_WLANE_SIGN(short16, ushort16)

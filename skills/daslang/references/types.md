@@ -76,7 +76,11 @@ output lane, repeats allowed (`v.s3210`, `b16.sf`); 8- and 16-lane forms add `.l
 two namespaces never mix in one mask.
 
 Lattice vectors are tightly packed (`half3` is 6 bytes) and pass by value. `byte` is **signed**
-int8, `ubyte` unsigned.
+int8, `ubyte` unsigned. Up to 16 bytes a constructor takes one scalar per lane or one for
+every lane - a `float`, `double`, `int`, `uint` or the lane's own type
+(`short2(int16(1), int16(-1))`, `half4(1.5h)`). A wider one takes one scalar for every lane: an
+`int`, `uint` or the lane's own type, and for half lanes a `float`, `double` or `float16`
+(`byte32(int8(5))`, `half16(1.5)`).
 
 - **fp16 arithmetic is closed**: `half4 * half4 + half4` is a `half4`, bit-identical to native
   fp16. `half4(f4)` / `float4(h4)` convert; `half8(lo_float4, hi_float4)` packs.

@@ -31,6 +31,9 @@ def lit(kind : string; v : int) : string {
     if (kind == "float") {
         return "{v}."
     }
+    if (kind == "double") {
+        return "{v}.0lf"
+    }
     if (kind == "half") {
         return "{v}h"
     }
@@ -437,6 +440,17 @@ def emit_type_block(var writer; spec : TypeSpec) {  // nolint:STYLE038 - one wri
     writer |> write("        t |> success(a != c, \"a != c\")\n")
     if (spec.arity > 1) {
         writer |> write("        t |> success({spec.name}({lit(spec.kind, 3)}) == {ctor_gen(spec) $(_i) => 3}, \"splat ctor\")\n")
+    }
+    if (spec.arity > 1 && spec.ekind != spec.kind) {
+        for (argKind in ["float", "double", "int", "uint", spec.ekind]) {
+            continue if (argKind == spec.kind)
+            var argTyped = spec
+            argTyped.kind = argKind
+            let perLane = "{ctor(argTyped, 1)} == {ctor(spec, 1)}"
+            writer |> write("        t |> success({perLane}, \"{argKind} ctor\")\n")
+            let splat = "{spec.name}({lit(argKind, 3)}) == {ctor_gen(spec) $(_i) => 3}"
+            writer |> write("        t |> success({splat}, \"{argKind} splat ctor\")\n")
+        }
     }
     writer |> write("    \}\n")
     writer |> write("    t |> run(\"copy is value copy\") @(t : T?) \{\n")
