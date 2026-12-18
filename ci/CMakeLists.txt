@@ -162,9 +162,11 @@ set(DAS_BUILD_LANE_APPLE "")
 if(APPLE AND TARGET run_tests_llvm_vector_math AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
     list(APPEND DAS_BUILD_LANE_APPLE run_tests_llvm_vector_math)
 endif()
+# The dasAsm tests pin the JIT's answers to the interpreter's bit for bit, NaN comparisons
+# included; a fast-math interpreter answers differently, so the fast-math cell skips them.
 set(DAS_BUILD_LANE_LINUX_X64 "")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$"
-        AND TARGET run_tests_dasasm)
+        AND NOT DAS_FAST_MATH AND TARGET run_tests_dasasm)
     list(APPEND DAS_BUILD_LANE_LINUX_X64 run_tests_dasasm)
 endif()
 das_lane_group(run_build "Running the build lane"
