@@ -30,6 +30,11 @@
                 { "streams": 4, "ctx": 16384, "base": 8192 }
             ]
         },
+        "m5max": {
+            "cells": [
+                { "streams": 8, "ctx": 1048576, "base": 1000000 }
+            ]
+        },
         "rtx6000": {
             "cells": [
                 { "streams": 16, "ctx": 16384, "base": 8192 },
