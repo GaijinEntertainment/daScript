@@ -4122,12 +4122,21 @@ namespace das {
         int64_t     mtime;
     };
 
+    static bool isDefaultRecordName ( const string & name ) {
+        size_t n = name.size();
+        if ( n < 19 || name.compare(n - 9, 9, ".dascache") != 0 || name[n - 18] != '-' ) return false;
+        for ( size_t i = n - 17; i < n - 9; ++i ) {
+            if ( !((name[i] >= '0' && name[i] <= '9') || (name[i] >= 'a' && name[i] <= 'f')) ) return false;
+        }
+        return true;
+    }
+
     static void listCacheRecords ( const string & dir, vector<CacheRecordInfo> & out ) {
         struct Walk { const string * dir; vector<CacheRecordInfo> * out; } walk { &dir, &out };
         das_each_directory_entry(dir.c_str(), [](const char * entry, bool isDirectory, void * user) {
             auto & w = *(Walk *) user;
             string name = entry;
-            if ( isDirectory || name.size() < 9 || name.compare(name.size() - 9, 9, ".dascache") != 0 ) return;
+            if ( isDirectory || !isDefaultRecordName(name) ) return;
             string p = *w.dir + name;
             uint64_t size; int64_t mtime; bool dirFlag;
             if ( das_file_stat_utf8(p.c_str(), size, mtime, dirFlag) ) w.out->push_back({p, size, mtime});
@@ -4154,8 +4163,6 @@ namespace das {
     // just written stays, and a record a run read was touched, so it is never the oldest. An
     // explicit -module-cache path is the user's directory and is never pruned.
     static void evictModuleCache ( const string & justWrote ) {
-        size_t dirLen = strlen(MODULE_CACHE_DEFAULT_DIR);
-        if ( justWrote.compare(0, dirLen, MODULE_CACHE_DEFAULT_DIR) != 0 ) return;
         uint64_t limit = moduleCacheLimitBytes();
         if ( limit == 0 ) return;
         vector<CacheRecordInfo> recs;
@@ -4258,8 +4265,14 @@ namespace das {
         return defaultPath(scriptPath, exeLen ? string(exePath, exeLen) : string(), embeddedHostOptions(policies));
     }
 
+    void ModuleFileCache::installDefault ( const string & path ) {
+        install(path, path, true);
+        prunesDefaultDir = true;
+    }
+
     void ModuleFileCache::install ( const string & readFrom, const string & writeTo, bool quiet ) {
         requested = !readFrom.empty() || !writeTo.empty();
+        prunesDefaultDir = false;
 #if !DAS_NO_FILEIO
         writePath = writeTo;
         if ( !readFrom.empty() ) {
@@ -4360,7 +4373,7 @@ namespace das {
                     }
                     if ( !res.wrote ) das_remove_utf8(tmpPath.c_str());   // never leave a corpse
                     res.saveFailed = !res.wrote && !targetHeldByAnother;
-                    if ( res.wrote ) evictModuleCache(writePath);
+                    if ( res.wrote && prunesDefaultDir ) evictModuleCache(writePath);
                 } else {
                     res.saveFailed = true;
                 }
