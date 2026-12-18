@@ -644,3 +644,46 @@ sixteen - so the piece count moves it little.
 **Where it lost:** the Metal home, M5 Max, Flash-Next's shape at 2051 keys a row - the walk of a model's dense rows, the
 one length either stocked indexer model serves -, sixteen rows each over K/V planes of its own - 8 and 16 pieces within 3%
 of the kept 33, 4 pieces 6% slower, 64 pieces 10% slower.
+
+## Threadgroup-wide staging of a codec's rows on simdgroup matrices
+
+**Code:** `MetalAttnFlashSgT` under `STAGE` in `dasllama/dasllama_metal_prefill.das`, `harness/flash_codec_race.das`.
+**Idea:** decode a codec's K block into threadgroup memory 32 dims at a time and its V block a few eight-key slabs at a time,
+every thread of the threadgroup staging, a threadgroup barrier around each stage.
+**Lost because:** the barriers dominate: f16 rows copied through the same staging lose as much as the codecs do. Each
+simdgroup staging only the rows it reads, behind a simdgroup barrier, runs at or under the f16 flash at heads of 128 to
+512.
+**Where it lost:** the Metal home, M5 Max, against the f16 flash over the same values, 64 to 4096 rows behind 0 to 120K keys -
+1.0 to 1.47 of it, where the kept form runs 0.76 to 1.24.
+
+## A codec's rows staged per simdgroup on the matrix unit
+
+**Code:** `MetalAttnFlashT` under `STAGE` in `dasllama/dasllama_metal_prefill.das`, `harness/flash_codec_race.das`.
+**Idea:** on the matrix unit's flash, each simdgroup decodes its own sixteen keys of its dims, as the simdgroup back end's
+kept form does, with no threadgroup barrier.
+**Lost because:** the matrix unit's tile has several row groups over the same keys, and each decodes them again; the
+threadgroup-wide stage decodes a step once for every row group.
+**Where it lost:** the Metal home, M5 Max, at a head of 64 - 1.27 to 1.82 of the f16 flash, where the threadgroup-wide stage
+over 64-row tiles runs 0.9 to 1.2.
+
+## A codec's matrix-unit flash over 32-row tiles
+
+**Code:** `MetalAttnFlashQ8<hs>` and its siblings in `dasllama/dasllama_metal_prefill.das`, `harness/flash_codec_race.das`.
+**Idea:** stage a codec's rows on the f16 flash's own tiles, 32 rows a threadgroup (16 at a head of 512).
+**Lost because:** a staged K and V step serves the tile's rows alone, so half the rows pay the same staging twice; 64-row
+tiles (32 at 512) halve it, and rows padded off the banks' power of two take heads of 128 to 512 another 0.1 to 0.3 down.
+**Where it lost:** the Metal home, M5 Max - 1.04 to 1.45 at heads of 64 and 1.3 to 2.3 at 128 to 512 against the f16 flash,
+where the kept form runs 0.8 to 1.3 and 1.1 to 1.6.
+
+## Feeding the matrix unit a codec's K from registers
+
+**Code:** none kept - the lab's register-fed flash (`tmm2d_rx_left` with K as the left operand; the emitter's `tmm2d_rr_*`
+right operand filled from registers, its slots' coordinates read off `get_multidimensional_index`).
+**Idea:** decode each lane's K elements straight into the matrix unit's operand, no threadgroup memory: K the left
+operand with QK transposed, or K the right operand under Q's register left operand, the head's dims permuted so a lane's
+slots are four consecutive dims of a key.
+**Lost because:** both lose before any decode: the transposed form reads every row group's Q tile off device memory each step,
+and the right-operand form runs a head's QK as several 32-dim runs where the device form runs one; every row group also
+decodes the same keys. The f16 control of each runs 1.14 to 1.75 of the f16 flash.
+**Where it lost:** the Metal home, M5 Max, head 256 - 1.2 to 2.1 of the f16 flash on the codecs, where the staged form
+runs 1.1 to 1.6.

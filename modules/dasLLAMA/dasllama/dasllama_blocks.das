@@ -3053,13 +3053,40 @@ def private embd_pre_stack(t : Model; var s : Session; src_off, npos, start_pos 
     }
 }
 
+//! An embedding-row prefill past the active override's window cap as consecutive calls of the cap's rows, the last alone
+//! with logits; false where it fits whole or keeps its hidden rows (an output-only window stores none). A cut never splits
+//! the non-causal span `[span_lo, span_hi)` - it moves to the span's edge -, and a span past the cap is refused by name
+[arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
+def private forward_prefill_embd_cut(t : Model; var s : Session; embd : array<float>; npos, start_pos : int64;
+                                     non_causal : bool; src_off : int64; skip_logits : bool; span_lo, span_hi : int64;
+                                     ds_wide : bool) : bool {
+    let cap = s.keep_hidden ? 0l : prefill_window_cap(t)
+    return false if (cap <= 0l || npos <= cap)
+    let lo = non_causal ? 0l : span_lo
+    let hi = non_causal ? npos : span_hi
+    if (lo >= 0l && hi - lo > cap) {
+        panic("forward_prefill_embd: a non-causal span of {hi - lo} rows passes the window cap of {cap} rows - the span attends whole")
+    }
+    var off = 0l
+    while (off < npos) {
+        var n = min(cap, npos - off)
+        let cut = off + n
+        if (lo >= 0l && cut < npos && cut > lo && cut < hi) {   //! the cut would split the span
+            n = lo > off ? lo - off : hi - off
+        }
+        let has_span = lo >= 0l && lo >= off && hi <= off + n
+        forward_prefill_embd(t, s, embd, n, start_pos + off, false, src_off + off, skip_logits || off + n < npos,
+            has_span ? lo - off : -1l, has_span ? hi - off : -1l, ds_wide)
+        off += n
+    }
+    return true
+}
+
 [arch(at="../ARCHITECTURE_GPU.md#gpu-backends"), arch(at="../ARCHITECTURE_RUNTIME_JOBQUE.md#hybrid-pool-policy")]
 def forward_prefill_embd(t : Model; var s : Session; embd : array<float>; npos, start_pos : int64;
                          non_causal : bool = false; src_off : int64 = 0l; skip_logits : bool = false;
                          span_lo : int64 = -1l; span_hi : int64 = -1l; ds_wide : bool = false) {
-    if (npos <= 0l) {
-        return
-    }
+    return if (npos <= 0l || forward_prefill_embd_cut(t, s, embd, npos, start_pos, non_causal, src_off, skip_logits, span_lo, span_hi, ds_wide))
     // span_lo/span_hi (chunk-relative): non-causal rows [span_lo, span_hi) inside an otherwise
     // causal call — the fused image turn. non_causal = the whole-call span (span bounds ignored).
     let spanned = non_causal || span_lo >= 0l

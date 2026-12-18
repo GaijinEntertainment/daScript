@@ -1982,6 +1982,11 @@ def test_metal_load_refusals(tst : T?) {
             let shape = metal_model_unserved(tr)
             t |> success(find(shape, "shape") >= 0 && find(shape, "sliding window of 64") >= 0, "a shape refusal names the width: '{shape}'")
             tr.config.sliding_window = sw
+            let hs0 = tr.config.head_size
+            tr.config.head_size = 160l   //! whole simdgroups and under 512, so the decode serves it: the window's flash has no stamp
+            let heads = metal_model_unserved(tr)
+            t |> success(find(heads, "prompt window") >= 0 && find(heads, "heads of 160") >= 0, "a head no window stamp serves is refused at the load: '{heads}'")
+            tr.config.head_size = hs0
             let wq0 = tr.wq_offs[0]
             tr.wq_offs[0] = wq0 + 32l
             let layout = metal_blob_form_why(tr)

@@ -79,7 +79,7 @@ let private SCRATCH_HMM_KNEE = 4096l   //! the dev-W half tile's split-K knee, w
 let private BF16_SPLIT_ROWS = 24l   //! one 32-row tile
 let private BF16_SPLIT_KNEE = 1024l   //! wide enough that the E2B projection splits
 let private CROWN_REGION = "mulmm_q8,attn_qkmm,attn_dev"
-let private CROWN_PANEL = "mulmm_q8,attn_qkmm"
+let private CROWN_SG = "mulmm_q8,attn_qkmm"   //! no `attn_dev` crown: the window's key split on simdgroup matrices
 
 //! the short-window form under test: the routed block's gathered
 //! route, or the dense K-quant sites' row-batched GEMV peel
@@ -859,12 +859,10 @@ def private qkv_metal(t : T?; m : Model; var kept : PrefillKept;
             cell.chunks |> push_clone(prompt)
             if (kdt == KVDtype.nvfp4) {   // a lossy codec's greedy walk parts at a near tie: the prefill's last row against the CPU's
                 cell.logits_bar = QKV_NV4_BAR
-                with_flash_pinned() {
-                    with_metal_rails(MetalRails()) {
-                        let pf0 = metal_prefill_stats().prefills
-                        cell.gpu_rows |> emplace <| window_last_logits(m, prompt, kdt)
-                        t |> success(metal_prefill_stats().prefills > pf0, "qkv {kdt}: the prompt's window ran on the Metal prefill")
-                    }
+                with_metal_rails(MetalRails()) {
+                    let pf0 = metal_prefill_stats().prefills
+                    cell.gpu_rows |> emplace <| window_last_logits(m, prompt, kdt)
+                    t |> success(metal_prefill_stats().prefills > pf0, "qkv {kdt}: the prompt's window ran on the Metal prefill")
                 }
                 kept.cells |> emplace(cell)
                 continue
@@ -899,8 +897,8 @@ def private q8_hybrid_metal(t : T?; var m : Model; var kept : PrefillKept; promp
     fused_metal(t, m, kept, prompt)
 }
 
-[unused_argument(t, m, split_staged, sg)]
-def private attn_dev_stamps(t : T?; m : Model; split_staged : int64; sg : bool) {
+[unused_argument(t, m, sg)]
+def private attn_dev_stamps(t : T?; m : Model; sg : bool) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let (n_attn, hs, heads) = (m.config.n_layers, m.config.head_size, m.config.n_heads)
         let w1 = int64(ATTN_DEV_W1)
@@ -909,9 +907,8 @@ def private attn_dev_stamps(t : T?; m : Model; split_staged : int64; sg : bool) 
         let be = sg ? AttnSplitBackEnd.simdgroup : AttnSplitBackEnd.matrix_unit
         t |> equal(metal_prefill_attn_back_end(), be, "the window's key split runs on the {be} back end")
         var merges = 0l   //! the windows whose plan takes more than one split: a single split writes its rows, no merge
-        merges += attn_flash_split_plan(be, hs, heads, w1, w1, 0l).nsplit > 1l ? 1l : 0l
-        merges += attn_flash_split_plan(be, hs, heads, w2, w1 + w2, 0l).nsplit > 1l ? 1l : 0l
-        t |> equal(split_staged, 0l, "the control: the flash knob off ran the staged trio, no key-split stamp")
+        merges += attn_flash_split_plan(be, KVDtype.f16, hs, heads, w1, w1, 0l).nsplit > 1l ? 1l : 0l
+        merges += attn_flash_split_plan(be, KVDtype.f16, hs, heads, w2, w1 + w2, 0l).nsplit > 1l ? 1l : 0l
         t |> equal(metal_kernel_count(stamp), n_attn * 2l, "the key-split flash ({stamp}) served every attention layer in both windows")
         t |> equal(metal_kernel_count_compiled("metal_attn_qk") + metal_kernel_count_compiled("metal_attn_rowstat")
             + metal_kernel_count_compiled("metal_attn_av"), 0l, "no trio stamp served")
@@ -923,7 +920,8 @@ def private attn_dev_stamps(t : T?; m : Model; split_staged : int64; sg : bool) 
 }
 
 //! the attn-sg arm's toolchain leg: the same two windows on a forward that wants no twin panel - a box whose toolchain builds
-//! no twin stamp - still region-fed on the window's own Q scratch, within the bar of the twin panel's rows
+//! no twin stamp - and on one whose GEMMs' half-x is off, still region-fed on the window's own Q scratch, within the bar of the
+//! twin panel's rows
 [unused_argument(t, m, w1, w2, w2_off, device)]
 def private attn_sg_no_twin(t : T?; m : Model; w1, w2, w2_off : array<int64>; device : array<float>) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -935,6 +933,15 @@ def private attn_sg_no_twin(t : T?; m : Model; w1, w2, w2_off : array<int64>; de
         set_metal_prefill_twin_panels_off_probe_(probe_was)
         t |> equal(metal_prefill_region_served() - reg0, 4l, "with no twin panel wanted every window still runs region-fed")
         attn_dev_bar(t, m, "attn-sg: no twin panel vs the twin panel", device, no_twin, no_twin_off)
+        //! the twin panels wanted and the GEMMs' half-x off: no twin is lent, and Q takes the window's own scratch
+        let reg1 = metal_prefill_region_served()
+        let half_x_was = get_metal_prefill_half_x()
+        set_metal_prefill_half_x(false)
+        var inscope no_half_x <- two_window_logits(m, w1, w2)
+        var inscope no_half_x_off <- two_window_logits(m, w1, w2_off)
+        set_metal_prefill_half_x(half_x_was)
+        t |> equal(metal_prefill_region_served() - reg1, 4l, "with the GEMMs' half-x off every window still runs region-fed")
+        attn_dev_bar(t, m, "attn-sg: half-x off vs on", device, no_half_x, no_half_x_off)
     }
 }
 
@@ -986,10 +993,10 @@ def private attn_dev_bar(t : T?; m : Model; what : string; ref, got, got_off : a
     t |> success(diff_off > ATTN_DEV_BAR * mag, "{what}: the rows one token off land outside the bar ({diff_off})")
 }
 
-//! the attn-dev arm (`sg` false) and the attn-sg arm: the key-split flash against the staged trio on the twin, a 300-row window
-//! then a 384-row continuation, under the region crowns or, for attn-sg, crowns without `attn_dev` (the simdgroup back end), the
-//! region-fed form pinned on, then attn-sg's no-twin-panel and short-window legs; the drivers rebuilt under the arm's crowns and
-//! again under the form's after
+//! the attn-dev arm (`sg` false) and the attn-sg arm: the key-split flash's two windows on the twin, a 300-row window then a 384-row
+//! continuation, against the same rows as one window, under the region crowns or, for attn-sg, crowns without `attn_dev` (the
+//! simdgroup back end), then attn-sg's no-twin-panel and short-window legs; the drivers rebuilt under the arm's crowns and again
+//! under the form's after
 def private attn_dev_metal(t : T?; m : Model; sg : bool = false) {   // nolint:LINT012,LINT019 - das_metal half
     return if (!arm_on(t, sg ? "attn-sg" : "attn-dev"))
     static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -1001,20 +1008,13 @@ def private attn_dev_metal(t : T?; m : Model; sg : bool = false) {   // nolint:L
         var inscope w1 <- slice_ids(longp, 0l, w1e)
         var inscope w2 <- slice_ids(longp, w1e, w2e)
         var inscope w2_off <- slice_ids(longp, w1e + 1l, w2e + 1l)
+        var inscope whole <- slice_ids(longp, 0l, w2e)
         let crowns = crown_seat()
         pin_metal_tensor_crowns(sg ? "mulmm_q8" : CROWN_REGION)
         metal_prefill_shutdown()
-        var inscope staged, device, device_off : array<float>
-        let flash_was = get_metal_prefill_attn_flash()
-        let region_was = get_metal_prefill_region()
-        set_metal_prefill_attn_flash(true)
-        set_metal_prefill_region(true)
+        var inscope one, device, device_off : array<float>
         with_metal_rails(MetalRails(decode = false)) {
-            set_metal_prefill_attn_flash(false)
-            metal_kernel_coverage_reset()
-            staged <- two_window_logits(m, w1, w2) // nolint:PERF030 - fresh; the block runs once
-            let split_staged = metal_kernel_count(attn_split_stamp(m.config.head_size))
-            set_metal_prefill_attn_flash(true)
+            one <- window_last_logits(m, whole) // nolint:PERF030 - fresh; the block runs once
             metal_kernel_coverage_reset()
             let sg_served0 = metal_prefill_attn_sg_served()
             device <- two_window_logits(m, w1, w2) // nolint:PERF030 - fresh; the block runs once
@@ -1023,7 +1023,7 @@ def private attn_dev_metal(t : T?; m : Model; sg : bool = false) {   // nolint:L
                     "the simdgroup back end served every attention layer in both windows")
             }
             if (sg || !flash_probe_missed(t, "attn-dev")) {
-                attn_dev_stamps(t, m, split_staged, sg)
+                attn_dev_stamps(t, m, sg)
             }
             device_off <- two_window_logits(m, w1, w2_off) // nolint:PERF030 - fresh; runs once
             if (sg) {
@@ -1031,10 +1031,8 @@ def private attn_dev_metal(t : T?; m : Model; sg : bool = false) {   // nolint:L
                 attn_sg_tiny(t, m, longp)
             }
         }
-        set_metal_prefill_attn_flash(flash_was)
-        set_metal_prefill_region(region_was)
-        attn_dev_bar(t, m, sg ? "attn-sg: the simdgroup key split vs the staged trio" : "attn-dev: the key-split flash vs the staged trio",
-            staged, device, device_off)
+        attn_dev_bar(t, m, sg ? "attn-sg: the simdgroup key split's two windows vs one window" : "attn-dev: the key-split flash's two windows vs one window",
+            one, device, device_off)
         restore_crowns(crowns)
         metal_prefill_shutdown()
     }
@@ -1061,63 +1059,28 @@ def private region_wins(m : Model) : RegionWins {
     return <- mw
 }
 
-struct private RegionRows {
-    panels : array<float>
-    region : array<float>
-    mag : float
-}
-
-//! the panels form against the region-fed form over the two windows
+//! the region-fed form's two windows against the same rows as one window: both windows region-fed, every attention layer of both on
+//! the key-split flash and none on the device pair, the logits within the bar and the continuation one token off outside it
 [unused_argument(t, m, mw)]
-def private region_forms(t : T?; m : Model;
-                         mw : RegionWins) : RegionRows {
-    var r : RegionRows
+def private region_forms(t : T?; m : Model; mw : RegionWins) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
+        if (!metal_prefill_attn_split_on()) {
+            t |> skip("region: the key-split flash does not serve on this box")
+            return
+        }
         let n_attn = m.config.n_layers
-        let slab_scores = get_metal_attn_slab_scores_probe_()
-        set_metal_attn_slab_scores_probe_(0ul)   // the whole-window legs under the slab's own size
-        set_metal_prefill_region(false)
+        var inscope one <- window_last_logits(m, mw.whole)
         metal_kernel_coverage_reset()
         let served0 = metal_prefill_region_served()
-        r.panels <- two_window_logits(m, mw.w1, mw.w2)
-        if (!metal_prefill_attn_split_on()) {
-            t |> skip("region: the key-split flash does not serve on this box - the region-fed form stands down with it")
-            set_metal_attn_slab_scores_probe_(slab_scores)
-            return <- r
-        }
-        t |> equal(metal_prefill_region_served() - served0, 0l,
-            "the knob off serves no window on the region-fed form")
-        let half_panels = metal_kernel_count("metal_half_rows")
-        let split_stamp = attn_split_stamp(m.config.head_size)
-        t |> equal(metal_kernel_count(split_stamp), n_attn,
-            "the panels' half twins serve the 300-row window on the key-split flash - 20 rows sit under the twins' floor")
-        set_metal_prefill_region(true)
-        metal_kernel_coverage_reset()
-        r.region <- two_window_logits(m, mw.w1, mw.w2)
-        t |> equal(metal_prefill_region_served() - served0, 2l,
-                   "both windows ran the region-fed form")
-        t |> equal(half_panels - metal_kernel_count("metal_half_rows"), n_attn * 2l, ("the panel " +
-            "form's 300-row window converts its rows for the key-split flash and again into the " +
-            "region: a layer's two passes more than the region-fed form's"))
-        t |> equal(metal_kernel_count(split_stamp), n_attn * 2l,
-            "the key-split flash serves both region-fed windows")
+        var inscope region <- two_window_logits(m, mw.w1, mw.w2)
+        t |> equal(metal_prefill_region_served() - served0, 2l, "both windows ran the region-fed form")
+        t |> equal(metal_kernel_count(attn_split_stamp(m.config.head_size)), n_attn * 2l, "the key-split flash serves both region-fed windows")
         t |> equal(metal_kernel_count("metal_attn_pexp") + metal_kernel_count("MetalAttnQKDev_metal_attn_qk_dev")
             + metal_kernel_count("MetalAttnQKDev128_metal_attn_qk_dev") + metal_kernel_count("MetalAttnAVDev_metal_attn_av_dev")
             + metal_kernel_count("MetalAttnAVDev128_metal_attn_av_dev"), 0l, "... and no pair stamp")
         var inscope region_off <- two_window_logits(m, mw.w1, mw.w2_off)
-        r.mag = logits_maxabs(r.panels)
-        let diff = logits_maxdiff(r.region, r.panels)
-        let diff_off = logits_maxdiff(region_off, r.panels)
-        to_log(LOG_INFO,
-               ("region: region-fed vs panels, last-row logits max difference {diff} of " +
-            "max {r.mag} (bar {ATTN_DEV_BAR * r.mag}); one token off {diff_off}\n"))
-        t |> success(diff <= ATTN_DEV_BAR * r.mag, ("the region-fed form's logits sit within the " +
-            "bar of the panels form's ({diff} of {r.mag})"))
-        t |> success(diff_off > ATTN_DEV_BAR * r.mag,
-            "the prompt one token off lands outside the bar ({diff_off})")
-        set_metal_attn_slab_scores_probe_(slab_scores)
+        attn_dev_bar(t, m, "region: the region-fed form's two windows vs one window", one, region, region_off)
     }
-    return <- r
 }
 
 let private TINY_ROWS = 9l   //! a window under one 16-key step from position 0
@@ -1138,7 +1101,6 @@ def private region_tiny(t : T?; m : Model; mw : RegionWins) {
         var inscope w2_off <- slice_ids(mw.whole, TINY_ROWS + 1l, rows + 1l)
         var inscope whole <- slice_ids(mw.whole, 0l, rows)
         t |> equal(length(w1), int(TINY_ROWS), "the first window holds {TINY_ROWS} rows, under one key step")
-        set_metal_prefill_region(true)
         {
             let tiny0 = metal_prefill_attn_tiny_served()
             var inscope one <- window_last_logits(m, whole)
@@ -1218,59 +1180,8 @@ def private region_tiny_span(t : T?; m : Model; mw : RegionWins) {
     }
 }
 
-//! the first decode step after each form reads the same rows: its
-//! logits sit within the bar across the two
-[unused_argument(t, m, mw)]
-def private region_steps(t : T?; m : Model;
-                         mw : RegionWins) : array<float> {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        select_decode_override("metal")
-        set_metal_prefill_region(false)
-        var step_panels <- two_window_logits(m, mw.w1, mw.w2, mw.step_tok)
-        set_metal_prefill_region(true)
-        var inscope step_region <- two_window_logits(m, mw.w1, mw.w2, mw.step_tok)
-        let smag = logits_maxabs(step_panels)
-        let sdiff = logits_maxdiff(step_region, step_panels)
-        var pick_region = 0l
-        var pick_panels = 0l
-        with_dasllama_jobque() {
-            pick_region = argmax_of(step_region)
-            pick_panels = argmax_of(step_panels)
-        }
-        t |> success(sdiff <= ATTN_DEV_BAR * smag, ("the step's logits sit within the bar across " +
-            "the two forms ({sdiff} of {smag}; argmax {pick_region} / {pick_panels})"))
-        return <- step_panels
-    } else {
-        return <- array<float>()
-    }
-}
-
-//! the panel form feeding the region, no attn_dev crown
-[unused_argument(t, m, mw, step_panels)]
-def private region_panel_feed(t : T?; m : Model; mw : RegionWins;
-                              step_panels : array<float>) {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        pin_metal_tensor_crowns(CROWN_PANEL)
-        metal_prefill_shutdown()
-        let pserved0 = metal_prefill_region_panel_served()
-        let mserved0 = metal_prefill_region_served()
-        set_metal_prefill_region(false)   // with no `attn_dev` crown an f16 window is region-fed on the simdgroup key split
-        var inscope step_pm <- two_window_logits(m, mw.w1, mw.w2, mw.step_tok)
-        set_metal_prefill_region(true)
-        t |> equal(metal_prefill_region_panel_served() - pserved0, 2l,
-            "both windows ran the panel form into the region")
-        t |> equal(metal_prefill_region_served() - mserved0, 0l, "and neither the region-fed form")
-        let smag = logits_maxabs(step_panels)
-        let pdiff = logits_maxdiff(step_pm, step_panels)
-        t |> success(pdiff <= ATTN_DEV_BAR * smag, ("the step's logits after the panel form into " +
-            "the region sit within the bar of the panels form's ({pdiff} of {smag})"))
-    }
-}
-
-//! the region arm: region-fed against panels, pieced windows, the
-//! first decode step after each form and the panel form into the
-//! region; the drivers rebuilt under the arm's crowns and again
-//! under the form's after
+//! the region arm: the region-fed form's windows against one window, and windows under one key step; the drivers rebuilt under the
+//! arm's crowns and again under the form's after
 def private region_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - das_metal half
     return if (!arm_on(t, "region"))
     static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -1278,17 +1189,12 @@ def private region_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - das_
         let crowns = crown_seat()
         pin_metal_tensor_crowns(CROWN_REGION)
         metal_prefill_shutdown()
-        let prev_region = get_metal_prefill_region()
-        with_flash_pinned() {
-            with_metal_rails(MetalRails(decode = false)) {
-                var inscope rows <- region_forms(t, m, mw)
-                return if (!metal_prefill_attn_split_on())   // `region_forms` registered the skip: the region-fed form stands down with the key split
+        with_metal_rails(MetalRails(decode = false)) {
+            region_forms(t, m, mw)
+            if (metal_prefill_attn_split_on()) {
                 region_tiny(t, m, mw)
-                var inscope step_panels <- region_steps(t, m, mw)
-                region_panel_feed(t, m, mw, step_panels)
             }
         }
-        set_metal_prefill_region(prev_region)
         restore_crowns(crowns)
         metal_prefill_shutdown()
         metal_decode_shutdown()
@@ -1299,20 +1205,18 @@ struct private CodecFeed {
     fed : int64
     dec : int64
     stores : int64
-    dev_rows : int64       //!< cached rows the continuation window took off the region on the device, a row a layer
-    host_rows : int64      //!< ... and decoded off it on the host
-    row_runs : int64       //!< the window rows' store, panel-load and copy dispatches, a run of rows each
+    flash : int64          //!< the codec flash's dispatches: the windows' attention, read in place in the region
+    row_runs : int64       //!< the window rows' store and copy dispatches, a run of rows each
     ids : array<int64>
 }
 
-let private CODEC_RUN_ROWS = 64l   //! the rows a store or panel-load dispatch takes under the lanes probe: a 300-row window in five
+let private CODEC_RUN_ROWS = 64l   //! the rows a store dispatch takes under the lanes probe: a 300-row window in five
 
-//! the dispatches the window's row stores, panel loads and f32 row copies took since the coverage reset
+//! the dispatches the window's row stores and f32 row copies took since the coverage reset
 def private kv_row_runs : int64 {
     var n = 0l
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        for (k in ["metal_kv_rows_q8", "metal_kv_rows_tq4", "metal_kv_rows_nv4", "metal_kv_load_q8", "metal_kv_load_tq4",
-                   "metal_kv_load_nv4", "metal_copy_row"]) {
+        for (k in ["metal_kv_rows_q8", "metal_kv_rows_tq4", "metal_kv_rows_nv4", "metal_copy_row"]) {
             n += metal_kernel_count(k)
         }
     }
@@ -1328,14 +1232,12 @@ def private codec_feed(m : Model; var cell : PrefillCell;
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let kdt = cell.kdt
         metal_kernel_coverage_reset()
-        let fed0 = metal_prefill_region_panel_served()
+        let fed0 = metal_prefill_region_served()
         let dec0 = metal_decode_stats().decodes
-        let dev0 = metal_prefill_dev_cached_rows()
-        let host0 = metal_prefill_host_gathered_rows()
+        let flash0 = metal_prefill_attn_codec_served()
         var inscope gpu <- codec_two_window_greedy(m, w1, w2, kdt, CODEC_FEED_STEPS, true)
-        f.dev_rows = metal_prefill_dev_cached_rows() - dev0
-        f.host_rows = metal_prefill_host_gathered_rows() - host0
-        f.fed = metal_prefill_region_panel_served() - fed0 - 1l   //! less the decoy's one window
+        f.flash = metal_prefill_attn_codec_served() - flash0
+        f.fed = metal_prefill_region_served() - fed0 - 1l   //! less the decoy's one window
         f.dec = metal_decode_stats().decodes - dec0
         f.stores = metal_kernel_count("metal_kv_rows_q8") + metal_kernel_count("metal_kv_rows_tq4") + metal_kernel_count("metal_kv_rows_nv4")
         f.row_runs = kv_row_runs()
@@ -1346,9 +1248,9 @@ def private codec_feed(m : Model; var cell : PrefillCell;
     return <- f
 }
 
-//! the same leg with the window's row stores and panel loads cut to
-//! `CODEC_RUN_ROWS` rows a dispatch: both windows still feed the
-//! region, and the greedy steps are the unprobed leg's
+//! the same leg with the window's row stores cut to `CODEC_RUN_ROWS`
+//! rows a dispatch: both windows still region-fed, and the greedy
+//! steps are the unprobed leg's
 def private codec_runs_leg(t : T?; m : Model; kdt : KVDtype; w1, w2 : array<int64>;
                            f : CodecFeed) {   // nolint:LINT012,LINT019 - das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -1358,16 +1260,16 @@ def private codec_runs_leg(t : T?; m : Model; kdt : KVDtype; w1, w2 : array<int6
         with_put_back($ { set_metal_pf_kv_lanes_probe_(lanes) }) {
             set_metal_pf_kv_lanes_probe_(CODEC_RUN_ROWS * 2l * m.config.kv_dim)
             metal_kernel_coverage_reset()
-            let fed0 = metal_prefill_region_panel_served()
+            let fed0 = metal_prefill_region_served()
             let dec0 = metal_decode_stats().decodes
             ids <- codec_two_window_greedy(m, w1, w2, kdt, CODEC_FEED_STEPS, true) // nolint:PERF030 - fresh; the block runs once
-            fed = metal_prefill_region_panel_served() - fed0 - 1l   //! less the decoy's one window
+            fed = metal_prefill_region_served() - fed0 - 1l   //! less the decoy's one window
             dec = metal_decode_stats().decodes - dec0
             runs = kv_row_runs()
         }
         log_gen_texts(m, "{kdt} rows in runs of {CODEC_RUN_ROWS}: unprobed (cpu side) vs probed (gpu side)", f.ids, ids)
-        to_log(LOG_INFO, "{kdt} rows in runs of {CODEC_RUN_ROWS}: store, load and copy dispatches {runs} probed, {f.row_runs} unprobed\n")
-        t |> equal(fed, 2l, "{kdt} rows in runs: both windows fed the region")
+        to_log(LOG_INFO, "{kdt} rows in runs of {CODEC_RUN_ROWS}: store and copy dispatches {runs} probed, {f.row_runs} unprobed\n")
+        t |> equal(fed, 2l, "{kdt} rows in runs: both windows region-fed")
         t |> equal(dec, int64(CODEC_FEED_STEPS), "{kdt} rows in runs: every step a device decode")
         t |> success(runs > f.row_runs, "{kdt} rows in runs: the windows' rows went in more dispatches than unprobed ({runs} against {f.row_runs})")
         t |> success(ids_equal(f.ids, ids), "{kdt} rows in runs: the twelve greedy steps are the unprobed leg's token for token")
@@ -1375,9 +1277,8 @@ def private codec_runs_leg(t : T?; m : Model; kdt : KVDtype; w1, w2 : array<int6
 }
 
 //! two `kdt` sessions' tails as ONE window behind their own first
-//! windows, a decoy pair's same windows just before: every cached row
-//! of both segments comes off the device and none off the host cache,
-//! and each session's greedy steps are its own two windows'
+//! windows, a decoy pair's same windows just before: each session's
+//! greedy steps are its own two windows'
 def private codec_segments_leg(t : T?; m : Model; kdt : KVDtype; a1, a2, longp : array<int64>) {   // nolint:LINT012,LINT019 - das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
         var inscope b1 <- slice_ids(longp, 0l, 200l)
@@ -1385,8 +1286,6 @@ def private codec_segments_leg(t : T?; m : Model; kdt : KVDtype; a1, a2, longp :
         var inscope da <- decoy_ids(a1)
         var inscope db <- decoy_ids(b1)
         var inscope ga, gb : array<int64>
-        var dev = 0l
-        var host = 0l
         with_dasllama_jobque() {
             var sa = make_run_state(m.config, kdt, kdt)
             var sb = make_run_state(m.config, kdt, kdt)
@@ -1399,18 +1298,12 @@ def private codec_segments_leg(t : T?; m : Model; kdt : KVDtype; a1, a2, longp :
             segments_window(t, m, dsa, dsb, b2, a2, "{kdt} segments, the decoy pair")
             delete dsa
             delete dsb
-            let dev0 = metal_prefill_dev_cached_rows()
-            let host0 = metal_prefill_host_gathered_rows()
             segments_window(t, m, sa, sb, a2, b2, "{kdt} segments")
-            dev = metal_prefill_dev_cached_rows() - dev0
-            host = metal_prefill_host_gathered_rows() - host0
             ga <- greedy_eval_steps(m, sa, 8)   // nolint:PERF030 - fresh; the block runs once
             gb <- greedy_eval_steps(m, sb, 8)   // nolint:PERF030 - fresh; the block runs once
             delete sa
             delete sb
         }
-        t |> equal(dev, (long_length(a1) + long_length(b1)) * m.config.n_layers, "{kdt} segments: both segments' cached rows off the region on the device")
-        t |> equal(host, 0l, "{kdt} segments: none off the host cache")
         var inscope ra <- codec_two_window_greedy(m, a1, a2, kdt, 8, true)
         var inscope rb <- codec_two_window_greedy(m, b1, b2, kdt, 8, true)
         log_gen_texts(m, "{kdt} segments first", ra, ga)
@@ -1421,15 +1314,18 @@ def private codec_segments_leg(t : T?; m : Model; kdt : KVDtype; a1, a2, longp :
 }
 
 //! the region-codec arm: a q8_0, tq4, nvfp4 and f32 session's windows
-//! store their rows in the region through the codec's store, a block
-//! codec's continuation takes its cached rows off the region on the
-//! device - one session's, and two sessions' as one window -, an
-//! f32 session's are decoded off it on the host
+//! are region-fed - their rows stored through the codec's store, their
+//! attention the codec's flash over the region in place - one session's,
+//! and two sessions' as one window
 [unused_argument(m, kept)]
 def private region_codec_metal(t : T?; m : Model;
                                var kept : PrefillKept) {
     return if (!arm_on(t, "region-codec"))
     static_if (typeinfo builtin_module_exists(das_metal)) {
+        if (!metal_prefill_attn_split_on()) {
+            t |> skip("region-codec: the key-split flash does not serve on this box (metal_prefill_attn_split_on) - no window is region-fed")
+            return
+        }
         var inscope longp <- encode(m, counting_prompt(ATTN_DEV_COUNT_TO), true, false)
         let w1e = int64(ATTN_DEV_W1)
         var inscope chunks <- cut_chunks(longp, [w1e, w1e + 20l])
@@ -1440,8 +1336,9 @@ def private region_codec_metal(t : T?; m : Model;
                     var cell <- new_cell(m, PrefillReplay.codec_windows, kdt, CODEC_FEED_STEPS)
                     cell.chunks := chunks
                     var inscope f <- codec_feed(m, cell, chunks[0], chunks[1])
-                    t |> equal(f.fed, 2l,
-                        "{kdt}: both windows fed the region through the codec's store")
+                    t |> equal(f.fed, 2l, "{kdt}: both windows region-fed")
+                    t |> equal(f.flash, 3l * m.config.n_layers,
+                        "{kdt}: the codec's flash served every attention layer of both windows and the decoy's")
                     t |> equal(f.dec, int64(CODEC_FEED_STEPS), "{kdt}: every step a device decode")
                     if (kdt == KVDtype.f32) {
                         t |> equal(f.stores, 0l, "{kdt}: the rows copy across, no quantizing store")
@@ -1449,16 +1346,23 @@ def private region_codec_metal(t : T?; m : Model;
                         t |> success(f.stores > 0l,
                             "{kdt}: the quantizing store stamp ran ({f.stores} dispatches)")
                     }
-                    let cached = int64(ATTN_DEV_W1) * m.config.n_layers   //! the first window's rows, a row a layer
-                    let on_dev = kv_block_codec(kdt)   //! an f32 region's cached rows are decoded on the host
-                    t |> equal(f.dev_rows, on_dev ? cached : 0l, "{kdt}: the continuation's cached rows off the region on the device")
-                    t |> equal(f.host_rows, on_dev ? 0l : cached, "{kdt}: the continuation's cached rows decoded off the region on the host")
                     codec_runs_leg(t, m, kdt, chunks[0], chunks[1], f)
-                    if (on_dev) {
-                        codec_segments_leg(t, m, kdt, chunks[0], chunks[1], longp)
-                    }
+                    codec_segments_leg(t, m, kdt, chunks[0], chunks[1], longp)
                     kept.cells |> emplace(cell)
+                    //! a first window under one key step: the decode's fused attention over the codec's slice
+                    var tcell <- new_cell(m, PrefillReplay.codec_windows, kdt, CODEC_FEED_STEPS)
+                    var inscope tchunks <- cut_chunks(longp, [TINY_ROWS, TINY_ROWS + 20l])
+                    tcell.chunks := tchunks
+                    let tiny0 = metal_prefill_attn_tiny_served()
+                    var inscope tf <- codec_feed(m, tcell, tchunks[0], tchunks[1])
+                    t |> success(metal_prefill_attn_tiny_served() - tiny0 >= m.config.n_layers,
+                        "{kdt}: the {TINY_ROWS}-row first window's attention on the decode's fused attention, every layer")
+                    t |> equal(tf.fed, 2l, "{kdt}: the short windows region-fed")
+                    kept.cells |> emplace(tcell)
                 }
+                let flash0 = metal_prefill_attn_codec_served()
+                var inscope f16 <- codec_two_window_greedy(m, chunks[0], chunks[1], KVDtype.f16, 1, true)
+                t |> equal(metal_prefill_attn_codec_served() - flash0, 0l, "f16: the same windows count no codec flash (the counter's control)")
             }
         }
     }
@@ -1586,8 +1490,9 @@ def private segs_openings(t : T?; m : Model; form : string; a1, a2, b1, b2 : arr
 }
 
 //! the segs arm on the format `fmt`: two sessions' chunks as ONE
-//! window against two, on the region-fed and the panel form; the
-//! drivers rebuilt under each form's crowns and the form's after
+//! window against two, the key split on the matrix unit and on
+//! simdgroup matrices; the drivers rebuilt under each back end's
+//! crowns and the form's after
 def private segs_metal(t : T?; m : Model;
                        fmt : string) {   // nolint:LINT012,LINT019 - das_metal half
     return if (!arm_on(t, "segs"))
@@ -1600,8 +1505,8 @@ def private segs_metal(t : T?; m : Model;
             var inscope a2 <- slice_ids(longp, 300l, 500l)
             var inscope b1 <- slice_ids(longp, 40l, 190l)
             var inscope b2 <- slice_ids(longp, 190l, 310l)
-            for (crown in [CROWN_REGION, CROWN_PANEL]) {
-                let form = "{fmt} {crown == CROWN_REGION ? "region-fed" : "panel"}"
+            for (crown in [CROWN_REGION, CROWN_SG]) {
+                let form = "{fmt} {crown == CROWN_REGION ? "matrix unit" : "simdgroup"}"
                 pin_metal_tensor_crowns(crown)
                 metal_prefill_shutdown()
                 with_dasllama_jobque() {

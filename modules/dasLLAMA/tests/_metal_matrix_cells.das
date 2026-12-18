@@ -910,7 +910,7 @@ let private HEAD96_STAMP = "MetalSqAttnDF16_metal_sq_attn_d"
 let private HEAD96_BAR = 4.0
 
 //! the metal-overrides generate with its witnesses: the greedy chain
-//! on the fp32 token table, the key-split flash at a head off the 64 lattice, region-fed and panel-fed
+//! on the fp32 token table, the key-split flash at a head off the 64 lattice
 def private family_gen_metal(t : T?; m : Model; tag : string;
                              var gpu : array<int64>) {   // nolint:LINT012,LINT019
     static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -919,9 +919,7 @@ def private family_gen_metal(t : T?; m : Model; tag : string;
         let region_before = metal_prefill_region_served()
         let spec_before = metal_decode_spec_stats().hits
         delete gpu
-        with_flash_pinned() {
-            gpu <- metal_generate(m, prompt, length(prompt) + 8)
-        }
+        gpu <- metal_generate(m, prompt, length(prompt) + 8)
         if (!m.emb_q8 && !cls_kq(m) && !m.planes_trimmed) {
             let hits = metal_decode_spec_stats().hits - spec_before
             t |> success(hits > 0l,
@@ -931,41 +929,11 @@ def private family_gen_metal(t : T?; m : Model; tag : string;
             if (metal_prefill_region_served() > region_before) {
                 let fl = metal_kernel_count(attn_split_stamp(m.config.head_size))
                 t |> success(fl > 0l, "{tag}: the key-split flash's stamp at the head off the 64 lattice served it ({fl} dispatches)")
-                let was = get_metal_prefill_attn_flash()
-                set_metal_prefill_attn_flash(false)
-                metal_kernel_coverage_reset()
-                let sp0 = metal_prefill_attn_split_served()
-                var inscope off <- metal_generate(m, prompt, length(prompt) + 1)
-                set_metal_prefill_attn_flash(was)
-                t |> equal(metal_kernel_count(attn_split_stamp(m.config.head_size)) + metal_prefill_attn_split_served() - sp0, 0l,
-                    "{tag}: the control: the flash knob off serves no window on the key-split flash")
-                panel_split_leg(t, m, tag)
+                t |> equal(metal_kernel_count("metal_attn_rowstat"), 0l, "{tag}: ... and the staged trio serves none of it - no score slab")
             } else {
                 t |> skip("{tag}: the region-fed window did not serve on this box - the head's flash witness stands down")
             }
         }
-    }
-}
-
-let private PANEL_SPLIT_ROWS = 300   //! a window past the twins' floor (`CVT_MIN_ROWS`)
-
-//! the panel form at a head off the 64 lattice: with the region knob off, a window past the twins' floor takes the key-split
-//! flash at the head through the panels' f16 twins, and the staged trio - the score slab's form - serves none of it
-def private panel_split_leg(t : T?; m : Model; tag : string) {   // nolint:LINT012,LINT019
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        var inscope prompt <- encode(m, counting_prompt(1, 400), true, false)
-        t |> success(length(prompt) >= PANEL_SPLIT_ROWS, "{tag}: the panel prompt holds {PANEL_SPLIT_ROWS} ids ({length(prompt)})")
-        return if (length(prompt) < PANEL_SPLIT_ROWS)
-        var inscope ids <- [for (i in range(PANEL_SPLIT_ROWS)); prompt[i]]
-        let was = get_metal_prefill_region()
-        set_metal_prefill_region(false)
-        metal_kernel_coverage_reset()
-        var inscope row <- window_last_logits(m, ids)
-        set_metal_prefill_region(was)
-        let fl = metal_kernel_count(attn_split_stamp(m.config.head_size))
-        t |> success(fl > 0l, "{tag}: the panel form's {PANEL_SPLIT_ROWS}-row window on the key-split flash at the head ({fl} dispatches)")
-        t |> equal(metal_kernel_count("metal_attn_rowstat"), 0l, "{tag}: ... and the staged trio serves none of it - no score slab")
-        t |> success(all_finite(row), "{tag}: the panel window's last row is finite")
     }
 }
 
@@ -1205,8 +1173,6 @@ struct private RingLegs {
     rings : array<int64>
     fed : array<int64>   //!< each leg's windows on the region-fed form
     ringed : array<int64>   //!< each leg's ringed layers
-    dev : array<int64>   //!< each leg's cached rows off the region on the device, a row a layer
-    host : array<int64>   //!< ... and off the host cache
 }
 
 //! the layers that own K/V rows: neither recurrent nor aliasing another layer's
@@ -1227,16 +1193,10 @@ def private ring_leg(t : T?; m : Model; tag : string; prompt : array<int64>; rin
             let pf0 = metal_prefill_count()
             let mf0 = metal_prefill_region_served()
             let sp0 = metal_prefill_attn_split_served()
-            let dev0 = metal_prefill_dev_cached_rows()
-            let host0 = metal_prefill_host_gathered_rows()
             var s = make_run_state(m.config, kdt, kdt)
             var got : array<int64>
-            with_flash_pinned() {
-                var inscope walk <- ring_row_walk(m, s, prompt, 256l, 24)
-                got |> push_from(walk)
-            }
-            legs.dev |> push(metal_prefill_dev_cached_rows() - dev0)
-            legs.host |> push(metal_prefill_host_gathered_rows() - host0)
+            var inscope walk <- ring_row_walk(m, s, prompt, 256l, 24)
+            got |> push_from(walk)
             var nring = 0l   //! among the layers that own rows
             for (l in range64(m.config.n_layers)) {
                 nring += layer_kv_dim(m.config, l) > 0l && !kv_shared_layer(m, l) && kv_region_ring(m, l) > 0l ? 1l : 0l
@@ -1264,31 +1224,27 @@ def private ring_leg(t : T?; m : Model; tag : string; prompt : array<int64>; rin
     }
 }
 
-//! The ring row on q8_0 sessions, whose windows are panel-fed: a
-//! ringed layer's cached rows are the host cache's and a flat layer's
-//! come off the region on the device, a row a layer a continuation;
-//! the ring pinned off, every layer's come off the device; the two
-//! walks token for token
+//! The ring row on q8_0 sessions: every window region-fed - a ringed
+//! layer's keys read in place in its ring, a flat layer's in its rows -
+//! with the ring pinned on and off; the two walks token for token
 def private ring_codec_legs(t : T?; m : Model; tag : string; prompt : array<int64>) {   // nolint:LINT012,LINT019
     static_if (typeinfo builtin_module_exists(das_metal)) {
         var inscope q8 : RingLegs
         for (ringed in fixed_array(1, 0)) {
             ring_leg(t, m, "{tag} q8_0", prompt, ringed, KVDtype.q8_0, q8)
         }
-        var starts = 0l   //! the continuation windows' first rows, summed: the cached rows a layer brings in over the walk
-        var ring_rows = 0l   //! ... and a ringed layer's: the rows its ring holds under each window's first row
-        let ring = kv_region_ring(m, 0l)
-        for (at in range64(1l, (long_length(prompt) + 255l) / 256l)) {
-            starts += at * 256l
-            ring_rows += min(at * 256l, ring)
+        if (!metal_prefill_attn_split_on()) {
+            t |> skip("{tag} q8_0/ring: the key-split flash does not serve on this box (metal_prefill_attn_split_on) - no window is region-fed")
+            return
         }
+        let windows = (long_length(prompt) + 255l) / 256l
         let own = kv_own_layers(m)
         t |> success(q8.ringed[0] > 0l && q8.ringed[0] < own && q8.ringed[1] == 0l,
             "{tag} q8_0/ring: the ringed layout rings {q8.ringed[0]} of {own} layers, the flat one none")
-        t |> equal(q8.host[0], ring_rows * q8.ringed[0], "{tag} q8_0/ring: the ringed layers' cached rows are the rows their rings hold, decoded on the host")
-        t |> equal(q8.dev[0], starts * (own - q8.ringed[0]), "{tag} q8_0/ring: the flat layers' cached rows come off the region on the device")
-        t |> equal(q8.host[1], 0l, "{tag} q8_0/ring: the ring pinned off, no cached row is decoded on the host")
-        t |> equal(q8.dev[1], starts * own, "{tag} q8_0/ring: the ring pinned off, every layer's cached rows come off the device")
+        for (leg in range(2)) {
+            let pin = leg == 0 ? "on" : "off"
+            t |> equal(q8.fed[leg], windows, "{tag} q8_0/ring {pin}: every window region-fed")
+        }
         log_gen_texts(m, "{tag} q8_0/ring", q8.ids[1], q8.ids[0])
         t |> success(ids_equal(q8.ids[0], q8.ids[1]), "{tag} q8_0/ring: the ringed region generates the flat region's tokens")
     }
@@ -1341,6 +1297,128 @@ def private ring_pool_leg(t : T?; m : Model; tag : string; prompt : array<int64>
 }
 
 let private RING_CELL_WINDOW = 512l   //! the ring row's prompt window: the Metal ring's slack (`kv_region_ring_slack`)
+let private RING_CUT_SLACK = 128l   //! a slack under the walk's 256-row windows: each call goes to the device as two
+
+let private SELF_ROWS = 200l   //! the output-only window's rows: under the ring cell's slack, one window either way
+let private SELF_BAR = 0.01    //! every hidden row of the output-only window against the region-fed one's, a share of the largest
+
+//! the hidden rows `forward_prefill` keeps of `ids` from position 0: region-fed with the logits run, else the output-only form
+def private kept_rows(m; ids : array<int64>; skip_logits : bool) : tuple<rows : array<float>; kv : string> {   //! `m` untyped: the Apple half alone instantiates it
+    var s = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
+    s.keep_hidden = true
+    forward_prefill(m, s, ids, long_length(ids), 0l, skip_logits)
+    var rows <- [for (i in range64(long_length(ids) * m.config.dim)); s.x_b[i]]
+    let kv = metal_prefill_window_forms().kv
+    delete s
+    return (rows <- rows, kv = kv)
+}
+
+//! The output-only window (`metal_prefill_window_forms` reads `self`) against the region-fed one (`region`) over the same
+//! rows: every hidden row within `SELF_BAR` - on a model whose layers share a donor's K/V each sharer reads its own donor's
+//! rows - and the rows one token on outside it (the control)
+def private self_fed_rows_leg(t : T?; m : Model; tag : string; prompt : array<int64>) {   // nolint:LINT012,LINT019
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var inscope ids <- [for (i in range64(SELF_ROWS)); prompt[i]]
+        var inscope ids_off <- [for (i in range64(SELF_ROWS)); prompt[i + 1l]]
+        var inscope region <- kept_rows(m, ids, false)
+        var inscope self <- kept_rows(m, ids, true)
+        var inscope self_off <- kept_rows(m, ids_off, true)
+        t |> equal(region.kv, "region", "{tag}/output-only: the window that runs its logits is region-fed")
+        t |> equal(self.kv, "self", "{tag}/output-only: the window that skips them attends its own rows")
+        t |> success(all_finite(region.rows) && all_finite(self.rows), "{tag}/output-only: every hidden row is finite")
+        let mag = logits_maxabs(region.rows)
+        let diff = logits_maxdiff(self.rows, region.rows)
+        let diff_off = logits_maxdiff(self_off.rows, region.rows)
+        to_log(LOG_INFO, "{tag}/output-only: every hidden row {diff} of {mag} from the region-fed window's, one token off {diff_off}\n")
+        t |> success(diff <= SELF_BAR * mag, "{tag}/output-only: every hidden row within {SELF_BAR} of the region-fed window's ({diff} of {mag})")
+        t |> success(diff_off > SELF_BAR * mag, "{tag}/output-only: the rows one token on land outside it ({diff_off}), the control")
+    }
+}
+
+let private RING_SPAN_ROWS = 300l   //! the fused prompt's rows: past two of the pinned slack's windows
+let private RING_SPAN_LO = 100l     //! its non-causal span, across the slack's first cut at 128
+let private RING_SPAN_HI = 160l
+let private RING_SPAN_BAR = 0.02     //! the cut walk's last row against the flat one's, a share of the row's largest logit
+
+//! A fused prompt as embedding rows - text with the non-causal span `[RING_SPAN_LO, RING_SPAN_HI)` across the pinned slack's
+//! first cut - under the ring: the embedding prefill goes in windows of the slack with the cut moved off the span, so its
+//! rows reach the device as more windows than the flat walk's one, and its last row lands within `RING_SPAN_BAR` of the flat
+//! walk's; the same rows read causally land outside it (the control)
+def private ring_span_cut_leg(t : T?; m : Model; tag : string; prompt : array<int64>) {   // nolint:LINT012,LINT019
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        metal_decode_shutdown()   // the regions go with the arena: the next ones are laid out under the new slack
+        metal_prefill_shutdown()
+        let window = pf_window_rows_pin()
+        set_pf_window_rows_pin(RING_CUT_SLACK)
+        var inscope ids <- [for (i in range64(RING_SPAN_ROWS)); prompt[i]]
+        var inscope rows : array<float>
+        rows |> resize(RING_SPAN_ROWS * m.config.dim)
+        embed_text_rows(m, ids, rows, 0l)
+        var inscope last : array<array<float>>
+        var windows : array<int64>
+        for (ringed in fixed_array(1, 0)) {
+            with_gpu_kv_ring(ringed) {
+                let w0 = metal_prefill_stats().prefills
+                var s = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
+                eval_embd_span_(m, s, rows, RING_SPAN_ROWS, RING_SPAN_LO, RING_SPAN_HI)
+                windows |> push(metal_prefill_stats().prefills - w0)
+                last |> emplace(clone_to_move(s.logits))
+                delete s
+            }
+        }
+        var s = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
+        eval_(m, s, ids)
+        var inscope causal := s.logits
+        delete s
+        set_pf_window_rows_pin(window)
+        metal_decode_shutdown()
+        metal_prefill_shutdown()
+        t |> success(windows[0] > windows[1], "{tag}/ring span cut: the fused prompt reaches the device as more windows under the ring ({windows[0]} against {windows[1]})")
+        t |> success(all_finite(last[0]) && all_finite(last[1]) && all_finite(causal), "{tag}/ring span cut: every compared row is finite")
+        let mag = logits_maxabs(last[1])
+        let diff = logits_maxdiff(last[0], last[1])
+        let diff_causal = logits_maxdiff(causal, last[1])
+        to_log(LOG_INFO, "{tag}/ring span cut: last row {diff} of {mag} from the flat walk's, the causal read {diff_causal}; pick '{eyeball_text(m, [argmax_of(last[0])])}' against '{eyeball_text(m, [argmax_of(last[1])])}'\n")
+        t |> success(diff <= RING_SPAN_BAR * mag, "{tag}/ring span cut: the cut walk's last row within {RING_SPAN_BAR} of the flat walk's ({diff} of {mag})")
+        t |> success(diff_causal > RING_SPAN_BAR * mag, "{tag}/ring span cut: the rows read causally land outside it ({diff_causal}), the control")
+        delete windows
+    }
+}
+
+//! The ring row with the ring's slack under the walk's windows (`kv_region_ring_slack`): the Metal home bounds a window that
+//! stores K/V by the slack (`prefill_window_cap`), so each 256-row call reaches the device as two windows; the ring pinned off
+//! bounds none (the control), and the two walks token for token
+def private ring_cut_leg(t : T?; m : Model; tag : string; prompt : array<int64>) {   // nolint:LINT012,LINT019
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        metal_decode_shutdown()   // the regions go with the arena: the next ones are laid out under the new slack
+        metal_prefill_shutdown()
+        let window = pf_window_rows_pin()
+        set_pf_window_rows_pin(RING_CUT_SLACK)
+        var inscope ids : array<array<int64>>
+        var windows, caps : array<int64>
+        for (ringed in fixed_array(1, 0)) {
+            with_gpu_kv_ring(ringed) {
+                caps |> push(prefill_window_cap(m))
+                let w0 = metal_prefill_stats().prefills
+                var s = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
+                ids |> emplace <| ring_row_walk(m, s, prompt, 256l, 24)
+                windows |> push(metal_prefill_stats().prefills - w0)
+                delete s
+            }
+        }
+        set_pf_window_rows_pin(window)
+        metal_decode_shutdown()
+        metal_prefill_shutdown()
+        t |> equal(caps[0], RING_CUT_SLACK, "{tag}/ring cut: the ringed home bounds a window by the ring's slack")
+        t |> equal(caps[1], 0l, "{tag}/ring cut: the ring pinned off bounds none (the control)")
+        t |> success(windows[0] > windows[1], "{tag}/ring cut: the ringed walk's calls reach the device as more windows ({windows[0]} against {windows[1]})")
+        log_gen_texts(m, "{tag}/ring cut", ids[1], ids[0])
+        t |> success(ids_equal(ids[0], ids[1]), "{tag}/ring cut: the cut ringed walk generates the flat walk's tokens")
+        delete windows
+        delete caps
+    }
+}
+
 
 //! The sliding layers' rings against every row kept on the Metal
 //! region (`../ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring`): a
@@ -1364,6 +1442,11 @@ def private ring_cells(t : T?; m : Model; tag : string) {
             ring_codec_legs(t, m, tag, prompt)
         }
         ring_pool_leg(t, m, tag, prompt)
+        with_metal_rails(MetalRails()) {
+            ring_cut_leg(t, m, tag, prompt)
+            ring_span_cut_leg(t, m, tag, prompt)
+            self_fed_rows_leg(t, m, tag, prompt)
+        }
     }
     set_pf_window_rows_pin(window)
     t |> success(legs.rings[0] > 0l && legs.rings[1] == 0l,
@@ -3275,33 +3358,25 @@ enum private QsaKeys {
 }
 let private QSA_CACHED_BAR = 0.0001   //! the device's cached rows against the host gather's under the same region feed, a share of the row's largest logit; reads 0
 
-//! one leg of `qsa_cached_rows`: what the continuation read and where its cached rows came from
+//! one leg of `qsa_cached_rows`: what the continuation read
 struct private QsaCachedLeg {
     row : array<float>
-    dev : int64
-    host : int64
     prefills : int64
     masked : int64   //!< the segments the continuation's masked flash served
 }
 
-//! `head` then `tail` as two windows on a `kdt` session under the cached-rows seat `seat`, a decoy session's window
-//! between them (`decoy_window`); `decoy_gap` takes the decoy's last row against `one_window`
-def private qsa_cached_leg(m : Model; kdt : KVDtype; head, tail : array<int64>; one_window : array<float>; seat : bool; var decoy_gap : float&) : QsaCachedLeg {   // nolint:LINT012,LINT019
+//! `head` then `tail` as two windows on a `kdt` session, a decoy session's window between them (`decoy_window`); `decoy_gap` takes the decoy's last row against `one_window`
+def private qsa_cached_leg(m : Model; kdt : KVDtype; head, tail : array<int64>; one_window : array<float>; var decoy_gap : float&) : QsaCachedLeg {   // nolint:LINT012,LINT019
     var leg : QsaCachedLeg
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        set_metal_prefill_cached_dev(seat)
         var s = make_run_state(m.config, kdt, kdt)
         eval_(m, s, head)
         var inscope decoy <- decoy_window(m, kdt, head, tail)
         decoy_gap = span_maxdiff(decoy, one_window, 0, 0, length(one_window)).diff / logits_maxabs(one_window)
-        let dev0 = metal_prefill_dev_cached_rows()
-        let host0 = metal_prefill_host_gathered_rows()
         let pf0 = metal_prefill_stats().prefills
         let mk0 = metal_qsa_mask_served()
         eval_(m, s, tail)
         leg.masked = metal_qsa_mask_served() - mk0
-        leg.dev = metal_prefill_dev_cached_rows() - dev0
-        leg.host = metal_prefill_host_gathered_rows() - host0
         leg.prefills = metal_prefill_stats().prefills - pf0
         leg.row := s.logits
         delete s
@@ -3312,7 +3387,7 @@ def private qsa_cached_leg(m : Model; kdt : KVDtype; head, tail : array<int64>; 
 //! a leg's continuation is one device prefill whose last row is the pick of the same tokens as one window within `QSA_CODEC_BAR`
 def private qsa_cached_leg_holds(t : T?; m : Model; name : string; leg : QsaCachedLeg; one_window : array<float>) {
     let gap = span_maxdiff(leg.row, one_window, 0, 0, length(one_window)).diff / logits_maxabs(one_window)
-    to_log(LOG_INFO, ("{name}: cached rows {leg.dev} off the device, {leg.host} off the host cache; the last row {gap} from the one " +
+    to_log(LOG_INFO, ("{name}: the last row {gap} from the one " +
         "window's, pick '{eyeball_text(m, [argmax_of(leg.row)])}' against '{eyeball_text(m, [argmax_of(one_window)])}'\n"))
     t |> equal(leg.prefills, 1l, "{name}: the continuation is one device prefill")
     t |> equal(argmax_of(leg.row), argmax_of(one_window), "{name}: the two windows' last row picks the one window's token")
@@ -3320,14 +3395,11 @@ def private qsa_cached_leg_holds(t : T?; m : Model; name : string; leg : QsaCach
 }
 
 //! `prompt`'s first `cut` tokens, then `rows` more, as two windows on a `kdt` session, a decoy session's window between
-//! them. `keys` says what the continuation's rows read of the panel's keys: rows under the indexer's dense line attend
+//! them. `keys` says what the continuation's rows read of the region's keys: rows under the indexer's dense line attend
 //! to every key; rows past it attend over their picks off the region where they are fewer than the one-pass form takes,
-//! and ride its masked stamp over the panel's twins where it takes them.
-//! The continuation is one device prefill that takes its cached rows off the region on the device, a row a layer that
-//! owns rows, where its rows read them, and none where they do not; none off the host cache either way; its last row
-//! sits within `QSA_CACHED_BAR` of the same windows' with the seat off - the rows the host reads off the region, every
-//! layer's -, a head one token off landing outside it (the control); each leg's last row is the pick of the same tokens as
-//! one window within `QSA_CODEC_BAR`, the decoy's outside (the control)
+//! and ride its masked stamp over the region where it takes them.
+//! The continuation is one device prefill that reads its cached rows in place, its last row the pick of the same tokens as one window within `QSA_CODEC_BAR`, the decoy's outside (the
+//! control), and a head one token off lands its last row outside `QSA_CACHED_BAR` of the continuation's (the control)
 def private qsa_cached_rows(t : T?; m : Model; tag0 : string; kdt : KVDtype; prompt : array<int64>; cut, rows : int64; keys : QsaKeys) {   // nolint:LINT012,LINT019
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let c = m.config
@@ -3339,36 +3411,24 @@ def private qsa_cached_rows(t : T?; m : Model; tag0 : string; kdt : KVDtype; pro
         eval_(m, r, whole)
         var inscope one_window := r.logits
         delete r
-        let prev_seat = get_metal_prefill_cached_dev()
         var decoy_gap = 0.0
-        var inscope host <- qsa_cached_leg(m, kdt, head, tail, one_window, false, decoy_gap)
-        var inscope dev <- qsa_cached_leg(m, kdt, head, tail, one_window, true, decoy_gap)
+        var inscope dev <- qsa_cached_leg(m, kdt, head, tail, one_window, decoy_gap)
         var inscope other_head := head
         other_head[cut - 1l] = head[cut - 1l] == prompt[0] ? prompt[1] : prompt[0]
         var other_gap = 0.0
-        var inscope other <- qsa_cached_leg(m, kdt, other_head, tail, one_window, true, other_gap)
-        set_metal_prefill_cached_dev(prev_seat)
-        let own = kv_own_layers(m)
+        var inscope other <- qsa_cached_leg(m, kdt, other_head, tail, one_window, other_gap)
         if (keys == QsaKeys.masked) {
             t |> success(dev.masked > 0l || !metal_prefill_attn_flash_on(), "{tag} {kdt}: the continuation's rows ride the masked flash where the box serves the one-pass form ({dev.masked} segments)")
         } else {
             t |> equal(dev.masked, 0l, "{tag} {kdt}: no row of the continuation rides the masked flash")
         }
-        let keys_read = keys == QsaKeys.dense || dev.masked > 0l
-        t |> equal(dev.dev, keys_read ? cut * own : 0l, (keys_read ? "{tag} {kdt}: the continuation takes its cached rows off the region on the device, a row a layer that owns rows"
-            : "{tag} {kdt}: a continuation whose rows all attend over their picks brings no cached row into its panels"))
-        t |> equal(dev.host, 0l, "{tag} {kdt}: and reads none off the host cache")
-        t |> equal(host.dev, 0l, "{tag} {kdt}, the seat off: no cached row comes off the device")
-        t |> equal(host.host, cut * (own + c.n_layer_nextn), "{tag} {kdt}, the seat off: the host cache gives the continuation its cached rows, the draft head's layer among them")
-        let peak = logits_maxabs(host.row)
-        let dev_host = span_maxdiff(dev.row, host.row, 0, 0, length(host.row)).diff / peak
-        to_log(LOG_INFO, "{tag} {kdt}: the device's cached rows against the host gather's {dev_host}; the decoy's last row {decoy_gap} from the one window's\n")
-        t |> success(dev_host <= QSA_CACHED_BAR, "{tag} {kdt}: the last row over the device's cached rows within {QSA_CACHED_BAR} of the row over the host gather's ({dev_host})")
+        to_log(LOG_INFO, "{tag} {kdt}: the decoy's last row {decoy_gap} from the one window's\n")
         t |> success(decoy_gap > QSA_CODEC_BAR, "{tag} {kdt}: the decoy's last row lands outside {QSA_CODEC_BAR} of the one window's ({decoy_gap}), the control")
-        let other_host = span_maxdiff(other.row, host.row, 0, 0, length(host.row)).diff / peak
-        t |> success(other_host > QSA_CACHED_BAR, "{tag} {kdt}: a head one token off lands its last row outside {QSA_CACHED_BAR} of the host gather's ({other_host}), the control")
-        qsa_cached_leg_holds(t, m, "{tag} {kdt}, the seat off", host, one_window)
-        qsa_cached_leg_holds(t, m, "{tag} {kdt}, the seat on", dev, one_window)
+        t |> success(all_finite(other.row), "{tag} {kdt}: the control's last row is finite")
+        let other_dev = span_maxdiff(other.row, dev.row, 0, 0, length(dev.row)).diff / logits_maxabs(dev.row)
+        to_log(LOG_INFO, "{tag} {kdt}: a head one token off {other_dev} from the continuation's, pick '{eyeball_text(m, [argmax_of(other.row)])}' against '{eyeball_text(m, [argmax_of(dev.row)])}'\n")
+        t |> success(other_dev > QSA_CACHED_BAR, "{tag} {kdt}: a head one token off lands its last row outside {QSA_CACHED_BAR} of the continuation's ({other_dev}), the control")
+        qsa_cached_leg_holds(t, m, "{tag} {kdt}", dev, one_window)
     }
 }
 

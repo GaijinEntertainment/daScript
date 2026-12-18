@@ -4,7 +4,7 @@ Companion to `ARCHITECTURE_GPU_PREFILL.md`; a section is cited by its anchor. Th
 carries the window's attention - the one-pass flash with a key split, on the matrix unit or on simdgroup matrices - the
 device pair the FastConformer towers take, the region-fed window the flash reads its keys from, the segmented window that
 holds several sessions' chunks, the recurrent scan over half rows, and how a kernel's hot loads are addressed. The score slab
-another codec's short window takes, and its kernels, stay in `ARCHITECTURE_GPU_PREFILL.md#prefill-attn-slab`. Its companion:
+and its kernels, which the towers take, stay in `ARCHITECTURE_GPU_PREFILL.md#prefill-attn-slab`. Its companion:
 
 - `ARCHITECTURE_GPU_METAL_KV_REGION.md` - the region arena: its growth, the pinned and parked slices, the page pool behind it and the route entries.
 
@@ -64,8 +64,7 @@ The FastConformer towers' all-heads attention takes it (`fc_dev_attach`); the pr
 Five dispatches a layer replace the trio's three:
 
 - **The K/V twin passes** (`enc_kv_twin`, `MetalHalfRows` twice) convert the layer's K and V
-  panels to halves over all `nk64` rows, the softmax scale folded into K, for a segment with a row
-  that reads them (`#prefill-kv-region`). The twins are one
+  panels to halves over all `nk64` rows, the softmax scale folded into K. The twins are one
   scratch pair every layer rewrites: the K/V panels are themselves rebuilt each window, so no
   twin outlives its layer.
 - **QK** (`MetalAttnQKDev`) multiplies the Q twin by the K twin into the score slab, a tile of
@@ -101,8 +100,9 @@ over a shorter panel would read and write past it.
 
 ### The one-pass window attention {#prefill-attn-flash}
 
-**A window's attention is a key-split flash with no score slab: every head, every model feature, its keys read where they
-are stored** - the region's halves, or a panel-fed window's half twins - on a box with the matrix unit one template,
+**A window's attention is a key-split flash with no score slab: every head, every model feature, every codec, its keys read
+where they are stored** - the session's region in its codec, or an output-only window's own rows as halves
+(`#prefill-kv-region`) - on a box with the matrix unit one template,
 `MetalAttnFlashT`, and where the unit's flash does not serve `MetalAttnFlashSgT` (below). On the matrix unit a
 threadgroup is `RG` tiles of sixteen rows of one query head, a tile `SPD` simdgroups of `DS` of the head's dims; a lane keeps
 its part of Q in the score product's left operand for the whole walk and `DS / 2` floats of O in registers. A step is sixteen
@@ -143,15 +143,29 @@ DSL's register-left forms (`tmm2d_rxp_begin`, `tmm2d_rxp_run`).
   slice in its codec, a media span's row counting the span's keys and flooring its sliding window at its own position;
   an indexer layer's dense rows that end under one key step take it too, and its picked rows the gather;
   it times 0.54 to 0.89 of the pair there on the M5 Max (`harness/tiny_window_race.das`).
-- **An indexer layer's picked rows** run the masked stamp (`MetalAttnFlashMask`, head 256) over the rows to `pkn` and the gather
-  past them (`ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa-mask`); the rows under the dense line take the split stamps.
+- **An indexer layer's picked rows** run the masked stamp (`MetalAttnFlashMask`, a codec's `MetalAttnFlashMaskQ8` / `Tq4` / `Nv4`
+  / `F32`, head 256) over the rows to `pkn` and the gather past them (`ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa-mask`); the rows
+  under the dense line take the split stamps.
+- **A codec's region is read in its own form: each stamp decodes the K and V rows it stages.** A q8_0, tq4, nvfp4 or f32
+  region has its own stamps of both templates under `STAGE` (`MetalAttnFlashQ8<hs>` ... `MetalAttnFlashSgF32<hs>`), which read
+  the region as halfwords and decode a run of eight elements at a time into threadgroup memory (`kv_stage8w_q8`, `_tq4`,
+  `_nv4`, `_f32`); the products then read the staged halves. On the matrix unit the threadgroup stages a step's sixteen K rows,
+  then its V rows, behind a barrier each, over tiles of 64 rows (32 at a head of 512): a staged row is read by every row
+  group of the tile, so the wider the tile the less the staging costs a row. A staged row carries 8 halves past the head
+  (`KPAD`), its stride off the power of two whose rows would share the threadgroup memory's banks. On simdgroup matrices
+  each simdgroup decodes only the rows it reads into its own 512 halves - K a run of dims of its keys (`DC`), V a run of
+  keys of its columns (`VK`) - behind a simdgroup barrier, no threadgroup barrier. A codec's stamps compile at its first
+  window (`pf_codec_flash_ready`): a box compiles only the codecs its sessions store. On the M5 Max, against the f16 flash
+  over the same values in halves (`harness/flash_codec_race.das`), at 64 to 4096 rows behind 0 to 120K keys, the simdgroup
+  stamps run about 0.8 to 1.2 of it and the matrix unit's 0.8 to 1.3 at heads of 64 to 128 and 1.1 to 1.6 at 256 and
+  512 - the codecs are a memory saving, not a speed one; the forms they beat are in `refuted_ideas.md`.
 - **The lane layout is the device's.** Which lane holds which element of a product's operands is the rows8 matrix unit's
   geometry (`rows8_m0`, `rows8_kq`); `pf_attn_flash_probe` runs the stamp on one head against a double reference at init, and
   a box where it misses takes the simdgroup stamps below (`metal_prefill_attn_back_end`).
 - **A box without the matrix unit's flash runs the same key split on 8x8 simdgroup matrices.** Every Apple GPU has them, and
   `MetalAttnFlashSgT` serves where the unit's stamps do not - no `attn_dev` crown (a box without the unit, the M5 under
   `DASLLAMA_METAL_TENSOR=0`) or a missed probe - behind the same plan, partial plane, merge, features and routing
-  (`attn_flash_split_stamp` keyed by `AttnSplitBackEnd`; the plan and the gates read its step, `attn_flash_step`). A threadgroup is 32 rows of one query head in four
+  (`pf_attn_split_pso` and `attn_flash_split_layout` keyed by `AttnSplitBackEnd`; the plan and the gates read its step, `attn_flash_step`). A threadgroup is 32 rows of one query head in four
   groups of eight; a step is 64 keys: QK splits the block's keys across the simdgroups, every K matrix loaded once for the
   four row groups, the softmax a simdgroup a share of the rows in threadgroup memory, and AV splits the head's columns, each
   V matrix feeding the four groups, the accumulators rescaled by a diagonal matrix of the rows' corrections. A head of 512
@@ -166,47 +180,46 @@ DSL's register-left forms (`tmm2d_rxp_begin`, `tmm2d_rxp_run`).
 ### The region-fed window {#prefill-kv-region}
 
 A window's K/V rows land in the session's region of the device arena (`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena`) - the session's only K/V - and no
-row of them comes to the host. Two forms store them.
+row of them comes to the host: no Metal driver decodes a K/V row on the host (`REVIEW.das`'s `check_metal_host_kv_codec`
+fails a `dasllama_metal_*` function that calls the host codec's row decode).
 
-**The region-fed form: an f16 session's window keeps no K/V panel past its own rows.** Each layer's K and V rows convert to
-halves straight into the region (`MetalHalfRows`, at the window's first row of the layer's slab), and the window flash reads
-every key there, the slab bound at its byte offset in the arena (`#prefill-attn-flash`). The region's K carries no softmax scale, so the Q twin does -
-`QkRopeArgs.hscale` on the fused rope, a `MetalHalfRows` pass after the unfused one - into a twin scratch panel, or where
-the forward wants none (a toolchain that builds no twin stamp) the window's own Q scratch (`pf_q_half`). It needs key rows
-that pad to 64 inside `seq_len`, and a form to read the region's keys: the window flash, or none
-where no row attends densely - an indexer model's window whose segments all start past the dense rows, every row over its
-picks (`pf_qsa_all_picked`, `ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa`), which a box without the tensor lane takes too. On a
-model with ringed layers the window is at most the ring's slack (`kv_region_ring_slack`), so its rows sit in a ring whole while
-its queries read them (`ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring`). `DASLLAMA_METAL_PF_REGION=0` takes the panel form.
+**Every window that stores rows is region-fed: it keeps no K/V past its own rows, and its attention reads every key in place
+in the region, in the session's codec.** Each layer's rows go from the window's own f32 rows into the region's slab at their
+positions (`pf_enc_seg_rows`): an f16 slab through the `MetalHalfRows` pair, a q8_0 slab through `MetalKvRowsQ8`, a
+simdgroup a 32-block and a lane an element on the decode's q8 store shell (`quantize_q8kv_row`'s scale and rounding), a tq4
+slab through `MetalKvRowsTq4`, a threadgroup a (head, row) rotating the head by the signed transform and quantizing it on the
+decode's tq4 shell, an nvfp4 slab through `MetalKvRowsNv4` on the q8 feed's grid (`quantize_nvfp4kv_row`'s bytes), an f32
+slab a row copy (`pf_enc_kv_feed`). The window flash then reads every key there, the slab bound at its byte offset in the
+arena (`#prefill-attn-flash`): an f16 slab's halves as they are, another codec's rows decoded as the flash stages them. So
+a window's attention reads its own rows as the region stores them, as the CPU chain's and every later step's does: one window
+over a prompt and the same prompt in several land the same row. The region's K carries no softmax scale, so the Q halves do -
+`QkRopeArgs.hscale` on the fused rope, a `MetalHalfRows` pass after the unfused one - into a twin scratch panel, or where the
+forward wants none (a toolchain that builds no twin stamp) the window's own Q scratch (`pf_q_half`). A tq4 slab's rows sit in
+the store's rotated basis: the window's queries rotate into it ahead of the flash (`enc_fwht_sign`) and the sums rotate back
+after (`enc_fwht_unsign`). A tq4 head is a power of two of 32 to 512 elements - the rotation's span inside one threadgroup.
 
-**The panel form: the window's attention reads the K/V panels and the window's own rows go from the panels into the
-region.** An f16 session whose window the region-fed form does not take, and every q8_0, tq4, nvfp4 and f32 session, reads
-its attention off the f32 panels (or their half twins, which the window flash reads). After each layer's rope the window's rows - not
-the cached ones, which the region already holds - go from the panel into the region's slab at the window's first row: an f16
-slab through the `MetalHalfRows` pair, a q8_0 slab through `MetalKvRowsQ8`, a simdgroup a 32-block and a lane an element on
-the decode's q8 store shell (`quantize_q8kv_row`'s scale and rounding), a tq4 slab through `MetalKvRowsTq4`, a threadgroup a
-(head, row) rotating the head by the signed transform and quantizing it on the decode's tq4 shell, an nvfp4 slab through
-`MetalKvRowsNv4` on the q8 feed's grid (`quantize_nvfp4kv_row`'s bytes), an f32 slab a row copy (`pf_enc_kv_feed`). Under a
-block codec the window then decodes those rows back into the panels (`pf_enc_kv_load`: `MetalKvLoadQ8`, `MetalKvLoadTq4` -
-which rotates a head back out of the store's basis -, `MetalKvLoadNv4`), so its attention reads its own rows as the region
-stores them, as the CPU chain's and every later step's does: one window over a prompt and the same prompt in several land the
-same row. A tq4 head is a power of two of 32 to 512 elements - the rotation's span inside one threadgroup
-(`pf_kv_feed_codec_ok`). A ringed layer's rows land in ring pieces (`kv_region_ring_pieces`), so a window of more rows than the
-ring leaves the ring holding its last positions.
+The window needs a form to read the region's keys: the flash at its heads over its codec, or none where no row attends
+densely - an indexer model's window whose segments all start past the dense rows, every row over its picks
+(`pf_qsa_all_picked`, `ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa`). A window with neither declines (`kv_rows`). A ringed
+layer's rows land in ring pieces cut at the wrap (`kv_region_ring_pieces`).
 
-**A continuation's cached rows come into the panels off the region.** Under a block codec they come on the device, through
-the codec's load stamp (`pf_cached_on_device`, decided once a layer a window; `set_metal_prefill_cached_dev(false)` takes the
-host's decode, the same row to the bit). The load runs where a row of the segment reads the panel's keys - a row that attends
-to every key, or one the masked flash serves: a segment whose rows all attend over their picks, which read the region, brings
-no cached row in and converts no twin, and the draft head's layer, which attends in no window, none either. An f16 and an f32
-session's rows, and a ringed layer's, whose slots are not their positions, the host decodes off the region's memory into the
-panels once every step that writes the region has retired (`pf_gather_cached_host`, which counts every row it reads:
-`REVIEW.das`'s `check_metal_host_kv_codec` fails a Metal driver function that decodes K/V rows on the host and counts none;
-it licenses no name). A ringed layer brings its last `ring` positions, the rows its queries' windows reach.
+**On a model with a ringed layer a window that stores K/V holds at most the ring's slack, and a longer prefill goes in
+consecutive windows of it.** The Metal home registers the slack as the engine's window cap (`metal_prefill_window_cap`,
+`register_prefill_window_cap`): `forward_prefill` and `forward_prefill_embd` send a longer prompt as consecutive calls of
+that many rows, each through every layer - a cut moved off a non-causal span, a span past the cap refused -, and the
+scheduler's chunks stop at it, so every ring holds every key a window's rows read - a layer sharing
+another's K/V reads its donor's ring after the donor stored the window's rows, and those are all the window's - while each
+layer reads them (`ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring`). A segment past the slack declines (`kv_rows`). A window
+that keeps its hidden rows is an output-only one, which stores none, and goes whole.
+
+**An output-only window from its histories' starts stores no row: its attention reads an f16 copy of its own rows.** A
+window that keeps its hidden rows with the logits skipped - the embedding API's - converts each layer's K and V rows to halves
+in one window-sized pair (`enc_kv_twin`), a key step of zeros behind them, and runs the f16 flash over the pair, a segment at
+its rows' offset: a segment under one key step reads a whole step, the causal mask dropping the keys past its rows, whose
+values must still be finite. No history is copied - the window has none - and the pair goes with the window.
 
 **The watermark moves to the window's end, and a window that fails leaves it at the window's first row** - the rows before it
-stand. A window that stores no row - an output-only window (`keep_hidden` with the logits skipped), a codec no store stamp
-serves - serves from a history's start alone and declines a continuation (`kv_rows`).
+stand. An output-only window that continues a history declines (`kv_rows`).
 
 ### The segmented window {#prefill-segments}
 
@@ -238,16 +251,12 @@ at a time inside the layer:
   panel or its half twin, its own keys - the session's cached rows and its chunk - and its rows
   of the output (`qboff`, `qhoff`, `xboff`); each segment carries an `AttnArgs` with its position
   and key extent. A row never sees another session's keys, so the mask is block-diagonal by construction,
-  with no kernel change. The flash's partial plane - the score slab and the stats on a window the trio serves - is one
-  scratch each segment uses in turn, sized for the largest; a segment's tiles read up to 31 query rows past its own, so the Q, output
+  with no kernel change. The flash's partial plane is one scratch each segment uses in turn, sized for the largest; a
+  segment's tiles read up to 31 query rows past its own, so the Q, output
   and twin panels carry 32 rows of slack past the window and the segments run in order, each
   overwriting the output rows the one before it padded into.
-- **K/V.** The window's K/V panel takes every chunk's rows at the window rows. The region-fed form
-  converts each segment's rows into that session's own region slab at the chunk's position. The
-  panel form over several segments keeps a gathered panel a segment, filled with its cached rows
-  as a window of one session fills its panel (`#prefill-kv-region`: off the region on the device under a block codec,
-  decoded off it on the host otherwise), and copies the chunk's roped rows into it behind the rope (`enc_copy_row`), so
-  one segment's gathered panel is the window's panel, as a window of one session has it.
+- **K/V.** The window's K/V rows take every chunk's rows at the window rows, and each segment's go into that session's
+  own region slab at the chunk's position (`#prefill-kv-region`).
 - **Regions.** Every segment's session holds its own region (`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena`), prepared at the segment's first row. The
   recurrent state slots are prepared a segment at a time; the window stamps every segment's region and slot into its
   command first (`kv_region_joint_hold`), so no segment takes another's.

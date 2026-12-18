@@ -880,7 +880,6 @@ var g_pso_rpstb_tq4 : MetalComputePipeline?
 var g_pso_kv_rows_q8 : MetalComputePipeline?    //! the prefill window's K/V rows into a q8_0 region
 var g_pso_kv_rows_tq4 : MetalComputePipeline?   //! the same into a tq4 region
 var g_pso_kv_rows_nv4 : MetalComputePipeline?   //! the same into an nvfp4 region
-var g_pso_kv_load_q8, g_pso_kv_load_tq4, g_pso_kv_load_nv4 : MetalComputePipeline?   //! a region slab's rows decoded back into the window's panels
 var g_pso_rpstb_nv4 : MetalComputePipeline?
 var g_pso_attnb_nv4, g_pso_attnpb_nv4 : MetalComputePipeline?   //! the batched pair's nvfp4 twins
 var g_pso_attnd_nv4, g_pso_attndw_nv4, g_pso_attndx_nv4 : MetalComputePipeline?   //! the fused attention's nvfp4 trio
@@ -1669,7 +1668,8 @@ def ubuf_f32(v : float) : MetalBuffer? => scalar_buffer(metal_new_buffer_untrack
 let METAL_PF_WINDOW = 4096l   //! the Metal home's prompt window where no program names one
 
 //! the rows past a ringed layer's window a slice's ring holds - the home's prompt window: the one a program pinned or the knob
-//! names (`pf_window_rows`), else `METAL_PF_WINDOW`; a window of more rows reads its keys off its own panels
+//! names (`pf_window_rows`), else `METAL_PF_WINDOW`; a window of more rows stores and attends a ringed layer's rows that
+//! many at a time
 def kv_region_ring_slack : int64 => pf_window_rows_unasked() ? METAL_PF_WINDOW : pf_window_rows()
 
 //! a region slice's layout on model `t`: per layer (the NextN head last) its ring rows (0 = a row a position) and the element

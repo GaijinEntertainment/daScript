@@ -711,8 +711,9 @@ class MetalDispatch : AstStructureAnnotation {
             fn.flags = FunctionFlags.exports
             fn_pso.flags = FunctionFlags.exports
         }
+        let alt_of = find_arg(args, "alt_of") ?as tString ?? ""   //! a stamp the encoder of `alt_of` dispatches through its `_pso` form
         for (f in [fn, fn_pso]) {
-            tag_stamp(f, "[metal_dispatch]", fn_name)
+            tag_stamp(f, "[metal_dispatch]", fn_name, empty(alt_of) ? "" : "alt_of", alt_of)
             if (!(compiling_module() |> add_function(f))) {
                 errors := "[metal_dispatch]: failed to add generated function '{f.name}'"
                 return false

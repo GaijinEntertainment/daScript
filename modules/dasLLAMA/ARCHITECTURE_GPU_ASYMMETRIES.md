@@ -174,10 +174,10 @@ asymmetries a stamp family ledgers - stays in `ARCHITECTURE_GPU.md#gpu-backends`
 - **The device KV room seat is Metal-only.** `set_gpu_kv_room_hook` has one registrant, the Metal mirror's ceiling
   (`kv_region_rows_within_ceiling`); `gpu_kv_room_rows` reads unbounded elsewhere and `device_kv_max_rows` the model's
   own context, since the Vulkan plan sizes its regions at the load (`set_gpu_ctx_max`).
-- **The window's two forms of storing its rows are Metal-only** (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region`:
-  the region-fed form and the panel form, the knob `DASLLAMA_METAL_PF_REGION`, the counters `metal_prefill_region_served`
-  and `metal_prefill_region_panel_served`): the Vulkan resident driver's window chain has the one form, which writes its K/V
-  into the region the decode reads.
+- **The window's output-only form is Metal-only** (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region`: an embedding
+  window attends over an f16 copy of its own rows and stores none, beside the region-fed form every storing window takes,
+  the counter `metal_prefill_region_served`): the Vulkan resident driver's window chain has the one form, which writes its
+  K/V into the region the decode reads.
 - **The NextN draft seat is the discrete homes'.** `register_mtp_draft_override("vulkan", ...)` has one registrant, the resident driver's head (`ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head`), which the Vulkan and the CUDA home fill through the tier's seats (`install_rdec_draft`, `install_rdec_verify`, `install_rdec_rollback`, `install_rdec_dn_snaps`, `install_rdec_head_warm`; the CUDA home's forms in `ARCHITECTURE_GPU.md#gpu-backends`); Metal drafts inside its round seat. Each backend's owner (`register_mtp_seat_owner`, `mtp_seats_own`) claims the round its own way: Metal's a blob model alone, so a planar one under the metal overrides runs the CPU round, Vulkan's the resident driver armed on a NextN model. The head's prompt warm is a seat on the discrete homes (`install_rdec_head_warm`: the window chain's extra layer, `ARCHITECTURE_GPU_VULKAN_MTP.md#resident-head-prompt-warm`), where Metal's prefill driver warms the slab inside its own loop; the CPU warm stands down behind either once the driver landed the logits (`prefill_override_logits_done`).
 - **Lens depth**: both lenses generate `enc_*` builders from kernel classes - Metal via
   `[metal_dispatch]`, Vulkan via `[vk_dispatch]` (per-class set layouts + push constants, and
@@ -267,7 +267,7 @@ asymmetries a stamp family ledgers - stays in `ARCHITECTURE_GPU.md#gpu-backends`
   plain chain's; the discrete homes' one-row GEMVs carry one form a format (Vulkan's fused tail its own pin, `DASLLAMA_VK_FUSE`).
 - **The indexer's, the hyper-connection window's, the attention's and the routed down's form levers are Metal-only**
   (`DASLLAMA_METAL_QSA_SCORE_MT`, `_QSA_PROJ_TILE`, `_QSA_MASK`, `ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa`; `_HC_ROUTER_TILE`,
-  `ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-buckets`; `_ATTN_ALL`, `_PF_ATTN_FLASH`, `_PF_ATTN_FLASH_MIN_ROWS`, `_MOE_ROW_TILES`):
+  `ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-buckets`; `_ATTN_ALL`, `_PF_ATTN_FLASH_MIN_ROWS`, `_MOE_ROW_TILES`):
   each picks between two forms the Metal window or step carries side by side, whose numerics move with the form - halves
   against f32 rows, a mask against a gather, one pass against three; no discrete home reads them.
 - **The affine members' fused levers are Metal-only** (`DASLLAMA_METAL_HC_FUSED_AFF`, `DASLLAMA_METAL_MOE_AFF_PAIR`): the

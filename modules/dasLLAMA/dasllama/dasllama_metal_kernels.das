@@ -4486,38 +4486,55 @@ class MetalSqAttnGatherQ : MetalSqAttnAllQT {
     }
 }
 
-//! Eight elements from element `e0` of the K/V row at byte `rb` of a q8_0 region, decoded to halves at `kvt[dst ..]`: the
-//! all-queries form's staging under a block codec (`MetalSqAttnAllT` under `BLK`); zeros where the key is not `live`
-def private all_stage8_q8(var kvt : auto(TG); dst : uint; sh : array<float16>; qb : array<uint8>; rb : uint64; e0 : uint; live : bool) {
+//! Eight elements from element `e0` of the K/V row at byte `rb` of a q8_0 region, read as halfwords (`qw`, the region's
+//! halfword view; every block and its quants sit on halfwords) and decoded to halves at `kvt[dst ..]`: the staging of the
+//! window flash and of the decode's all-queries form under a block codec; zeros where the key is not `live`
+def kv_stage8w_q8(var kvt : auto(TG); dst : uint; sh : array<float16>; qw : array<uint16>; rb : uint64; e0 : uint; live : bool) {
     let blk = rb + uint64((e0 / 32u) * KV_Q8_BLOCK_BYTES)
     let d = live ? float(sh[blk / 2ul]) : 0.0
-    for [unroll_full] (j in range(8)) {
-        let b = live ? uint(qb[blk + uint64(2u + e0 % 32u + uint(j))]) : 0u
-        kvt[dst + uint(j)] = float16(d * float(int(b ^ 128u) - 128))
+    let w0 = blk / 2ul + 1ul + uint64((e0 % 32u) / 2u)
+    for [unroll_full] (j in range(4)) {
+        let w = live ? uint(qw[w0 + uint64(j)]) : 0u
+        kvt[dst + uint(2 * j)] = float16(d * float(int((w & 255u) ^ 128u) - 128))
+        kvt[dst + uint(2 * j + 1)] = float16(d * float(int((w >> 8u) ^ 128u) - 128))
     }
 }
 
-//! ... of a tq4 region: a byte's two nibbles, the rows in the rotated basis the store left them in
-def private all_stage8_tq4(var kvt : auto(TG); dst : uint; sh : array<float16>; qb : array<uint8>; rb : uint64; e0 : uint; live : bool) {
+//! ... of a tq4 region: two halfwords, four nibbles each
+def kv_stage8w_tq4(var kvt : auto(TG); dst : uint; sh : array<float16>; qw : array<uint16>; rb : uint64; e0 : uint; live : bool) {
     let blk = rb + uint64((e0 / 32u) * KV_TQ4_BLOCK_BYTES)
     let d = live ? float(sh[blk / 2ul]) : 0.0
-    for [unroll_full] (j in range(4)) {
-        let b = live ? uint(qb[blk + uint64(2u + (e0 % 32u) / 2u + uint(j))]) : 136u
-        kvt[dst + uint(2 * j)] = float16(d * float(int(b & 15u) - 8))
-        kvt[dst + uint(2 * j + 1)] = float16(d * float(int(b >> 4u) - 8))
+    let w0 = blk / 2ul + 1ul + uint64((e0 % 32u) / 4u)
+    for [unroll_full] (j in range(2)) {
+        let w = live ? uint(qw[w0 + uint64(j)]) : 0x8888u
+        for [unroll_full] (n in range(4)) {
+            kvt[dst + uint(4 * j + n)] = float16(d * float(int((w >> uint(4 * n)) & 15u) - 8))
+        }
     }
 }
 
-//! ... of an nvfp4 region: the eight elements sit in one sub-block, under its scale byte, and a value is exact in a half
-[unused_argument(sh), arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
-def private all_stage8_nv4(var kvt : auto(TG); dst : uint; sh : array<float16>; qb : array<uint8>; rb : uint64; e0 : uint; live : bool) {
-    let gb = nv4_group_at(rb, uint64(e0 / 32u))
+//! ... of an nvfp4 region: two halfwords of nibbles under the sub-block's scale byte
+[unused_argument(sh)]
+def kv_stage8w_nv4(var kvt : auto(TG); dst : uint; sh : array<float16>; qw : array<uint16>; rb : uint64; e0 : uint; live : bool) {
+    let gw = nv4_group_at(rb, uint64(e0 / 32u)) / 2ul
     let ge = e0 % 64u
-    let sc = live ? nvfp4kv_scale_half(uint(qb[gb + uint64(32u + ge / 16u)])) : 0.0
-    for [unroll_full] (j in range(4)) {
-        let b = live ? uint(qb[gb + uint64(ge / 2u + uint(j))]) : 0u
-        kvt[dst + uint(2 * j)] = float16(sc * nvfp4kv_quant2(b & 15u))
-        kvt[dst + uint(2 * j + 1)] = float16(sc * nvfp4kv_quant2(b >> 4u))
+    let sw = uint(qw[gw + 16ul + uint64(ge / 32u)])
+    let sc = live ? nvfp4kv_scale_half((sw >> (((ge / 16u) & 1u) * 8u)) & 255u) : 0.0
+    for [unroll_full] (j in range(2)) {
+        let w = live ? uint(qw[gw + uint64(ge / 4u + uint(j))]) : 0u
+        for [unroll_full] (n in range(4)) {
+            kvt[dst + uint(4 * j + n)] = float16(sc * nvfp4kv_quant2((w >> uint(4 * n)) & 15u))
+        }
+    }
+}
+
+//! ... of an f32 region: eight halfword pairs, each a float's bits, saturated into halves
+[unused_argument(sh)]
+def kv_stage8w_f32(var kvt : auto(TG); dst : uint; sh : array<float16>; qw : array<uint16>; rb : uint64; e0 : uint; live : bool) {
+    let w0 = rb / 2ul + uint64(e0) * 2ul
+    for [unroll_full] (j in range(8)) {
+        let bits = live ? (uint(qw[w0 + uint64(2 * j)]) | (uint(qw[w0 + uint64(2 * j + 1)]) << 16u)) : 0u
+        kvt[dst + uint(j)] = half_sat(uint_bits_to_float(bits))
     }
 }
 
@@ -4538,9 +4555,9 @@ class template MetalSqAttnAllT {
     @uniform @binding = 5 ka : SqAttnTileArgs
     @ssbo @binding = 6 @role = "read" qh : array<float16>      //! `MetalSqAttnAllQT`'s table
     @ssbo @binding = 7 @role = "read" @template_gate = QSA lst : array<uint>   //! the rows' pick lists, `lw` words a row
-    @ssbo @binding = 8 @role = "read" @template_gate = BLK kqb : array<uint8>   //! the K arena's bytes
-    @ssbo @binding = 9 @role = "read" @template_gate = BLK vqb : array<uint8>
-    @template_call all_stage8 = @@all_stage8_q8
+    @ssbo @binding = 8 @role = "read" @template_gate = BLK kqb : array<uint16>   //! the K arena's halfwords: every block sits on them
+    @ssbo @binding = 9 @role = "read" @template_gate = BLK vqb : array<uint16>
+    @template_call all_stage8 = @@kv_stage8w_q8
     @workgroup kvt : float16[int(HS) * 64]   //! the K tile, then the V tile: 32 keys of `HS` halves each
     @workgroup cellk : uint[32]              //! under `QSA`, the step's 32 keys' cells
 
@@ -4814,7 +4831,7 @@ class MetalSqAttnGather128Q8 : MetalSqAttnAllT {
 class MetalSqAttnAllTq4 : MetalSqAttnAllT {
     override BLK = true
     override BLKB = 18u
-    override all_stage8 = @@all_stage8_tq4
+    override all_stage8 = @@kv_stage8w_tq4
 
     [metal_kernel(name = "metal_sq_attn_all_tq4_msl")]
     def metal_sq_attn_all_tq4 {
@@ -4828,7 +4845,7 @@ class MetalSqAttnGatherTq4 : MetalSqAttnAllT {
     override QSA = true
     override BLK = true
     override BLKB = 18u
-    override all_stage8 = @@all_stage8_tq4
+    override all_stage8 = @@kv_stage8w_tq4
 
     [metal_kernel(name = "metal_sq_attn_gather_tq4_msl")]
     def metal_sq_attn_gather_tq4 {
@@ -4843,7 +4860,7 @@ class MetalSqAttnGather128Tq4 : MetalSqAttnAllT {
     override HS = 128u
     override BLK = true
     override BLKB = 18u
-    override all_stage8 = @@all_stage8_tq4
+    override all_stage8 = @@kv_stage8w_tq4
 
     [metal_kernel(name = "metal_sq_attn_gather128_tq4_msl")]
     def metal_sq_attn_gather128_tq4 {
@@ -4857,7 +4874,7 @@ class MetalSqAttnGather128Tq4 : MetalSqAttnAllT {
 class MetalSqAttnAllNv4 : MetalSqAttnAllT {
     override BLK = true
     override BLKB = 18u
-    override all_stage8 = @@all_stage8_nv4
+    override all_stage8 = @@kv_stage8w_nv4
 
     [metal_kernel(name = "metal_sq_attn_all_nv4_msl")]
     def metal_sq_attn_all_nv4 {
@@ -4871,7 +4888,7 @@ class MetalSqAttnGatherNv4 : MetalSqAttnAllT {
     override QSA = true
     override BLK = true
     override BLKB = 18u
-    override all_stage8 = @@all_stage8_nv4
+    override all_stage8 = @@kv_stage8w_nv4
 
     [metal_kernel(name = "metal_sq_attn_gather_nv4_msl")]
     def metal_sq_attn_gather_nv4 {
@@ -4886,7 +4903,7 @@ class MetalSqAttnGather128Nv4 : MetalSqAttnAllT {
     override HS = 128u
     override BLK = true
     override BLKB = 18u
-    override all_stage8 = @@all_stage8_nv4
+    override all_stage8 = @@kv_stage8w_nv4
 
     [metal_kernel(name = "metal_sq_attn_gather128_nv4_msl")]
     def metal_sq_attn_gather128_nv4 {
@@ -6470,103 +6487,6 @@ def private kv_load_nv4_elem(qb : array<uint8>; b0b, e : uint64) : float {
     return nvfp4kv_quant2((ge & 1u) != 0u ? by >> 4u : by & 15u) * nvfp4kv_scale_half(uint(qb[gb + uint64(32u + ge / 16u)]))
 }
 
-//! element `e` of the tq4 row at byte `b0b`, in the store's rotated basis
-def private kv_load_tq4_elem(sh : array<float16>; qb : array<uint8>; b0b : uint64; e : uint) : float {
-    let blk = b0b + uint64((e / 32u) * KV_TQ4_BLOCK_BYTES)
-    let by = uint(qb[blk + uint64(2u + (e % 32u) / 2u)])
-    return float(sh[blk / 2ul]) * float(int((e & 1u) != 0u ? by >> 4u : by & 15u) - 8)
-}
-
-//! A q8_0 region slab's rows decoded back into the window's K and V panels, a lane an element: the rows a block-codec
-//! window's attention reads are the rows its region stores (`cvt_q8kv_to_f32`)
-[metal_dispatch(name = "enc_kv_load_q8", pso = "g_pso_kv_load_q8", tg = 64, grid = "nthreads/64", params = "nthreads : int64")]
-class MetalKvLoadQ8 {
-    @ssbo @binding = 0 @role = "write" @off = "koff" ks : array<float>
-    @ssbo @binding = 1 @role = "write" @off = "voff" vs : array<float>
-    @ssbo @binding = 2 @role = "read" @off = "mkoff" ksh : array<float16>
-    @ssbo @binding = 3 @role = "read" @off = "mkoff" kqb : array<int8>
-    @ssbo @binding = 4 @role = "read" @off = "mvoff" vsh : array<float16>
-    @ssbo @binding = 5 @role = "read" @off = "mvoff" vqb : array<int8>
-    @uniform @binding = 6 ka : KvRowsArgs
-
-    [metal_kernel(name = "metal_kv_load_q8_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
-    def metal_kv_load_q8 {
-        let total = ka.rows * ka.nblk * 32u   // the K elements; the V elements follow
-        let gid = gl_GlobalInvocationID.x
-        if (gid >= 2u * total) {
-            return
-        }
-        let isV = gid >= total
-        let e = isV ? gid - total : gid
-        let blk = uint64(e / 32u)
-        if (isV) {
-            vs[e] = float(vsh[blk * 17ul]) * float(vqb[blk * 34ul + uint64(2u + e % 32u)])
-        } else {
-            ks[e] = float(ksh[blk * 17ul]) * float(kqb[blk * 34ul + uint64(2u + e % 32u)])
-        }
-    }
-}
-
-//! ... an nvfp4 slab's (`cvt_nvfp4kv_to_f32`): a nibble's doubled value under half its sub-block's scale byte
-[metal_dispatch(name = "enc_kv_load_nv4", pso = "g_pso_kv_load_nv4", tg = 64, grid = "nthreads/64", params = "nthreads : int64", requires = "ka.nblk % 2"),
-    arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
-class MetalKvLoadNv4 {
-    @ssbo @binding = 0 @role = "write" @off = "koff" ks : array<float>
-    @ssbo @binding = 1 @role = "write" @off = "voff" vs : array<float>
-    @ssbo @binding = 2 @role = "read" @off = "mkoff" kqb : array<uint8>
-    @ssbo @binding = 3 @role = "read" @off = "mvoff" vqb : array<uint8>
-    @uniform @binding = 4 ka : KvRowsArgs
-
-    [metal_kernel(name = "metal_kv_load_nv4_msl")]
-    def metal_kv_load_nv4 {
-        let total = ka.rows * ka.nblk * 32u
-        let gid = gl_GlobalInvocationID.x
-        if (gid >= 2u * total) {
-            return
-        }
-        if (gid >= total) {
-            vs[gid - total] = kv_load_nv4_elem(vqb, 0ul, uint64(gid - total))
-        } else {
-            ks[gid] = kv_load_nv4_elem(kqb, 0ul, uint64(gid))
-        }
-    }
-}
-
-//! ... a tq4 slab's, a threadgroup a (head, row): the head's nibbles under their blocks' scales, rotated back out of the
-//! store's basis (`cvt_tq4kv_to_f32`, then `fwht_unsign_row`)
-[metal_dispatch(name = "enc_kv_load_tq4", pso = "g_pso_kv_load_tq4", tgmem = "metal_kv_load_tq4_msl_tgmem", tg = "head_size", grid = "ntg, rows", params = "ntg : int64, rows : int64, head_size : int64")]
-class MetalKvLoadTq4 : MetalRopeStoreTq4Base {
-    @ssbo @binding = 0 @role = "write" @off = "koff" ks : array<float>
-    @ssbo @binding = 1 @role = "write" @off = "voff" vs : array<float>
-    @ssbo @binding = 2 @role = "read" @off = "mkoff" ksh : array<float16>
-    @ssbo @binding = 3 @role = "read" @off = "mkoff" kqb : array<uint8>
-    @ssbo @binding = 4 @role = "read" @off = "mvoff" vsh : array<float16>
-    @ssbo @binding = 5 @role = "read" @off = "mvoff" vqb : array<uint8>
-    @ssbo @binding = 6 @role = "weight" signs : array<float>
-    @uniform @binding = 7 ka : KvRowsArgs
-
-    [metal_kernel(name = "metal_kv_load_tq4_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
-    def metal_kv_load_tq4 {
-        let hs = ka.hs
-        let kvd = ka.nblk * 32u
-        let nkvh = kvd / hs
-        let tgid = gl_WorkGroupID.x
-        let row = gl_WorkGroupID.y
-        let lid = gl_LocalInvocationID.x
-        let isV = tgid >= nkvh
-        let hh = isV ? tgid - nkvh : tgid
-        let b0b = kv_at(row, ka.nblk * KV_TQ4_BLOCK_BYTES, 0u)
-        let e = hh * hs + lid
-        var o = isV ? kv_load_tq4_elem(vsh, vqb, b0b, e) : kv_load_tq4_elem(ksh, kqb, b0b, e)
-        tq4_fwht_unsign_row(o, signs, lid, hs)
-        if (isV) {
-            vs[kv_at(row, kvd, e)] = o
-        } else {
-            ks[kv_at(row, kvd, e)] = o
-        }
-    }
-}
-
 // The decode PSO + resource globals moved to dasllama_metal_common (declared there so
 // [metal_dispatch]-generated builders can see the pipeline they dispatch); the compile_pso()
 // assignments below and the shutdown releases stay here.
@@ -7439,9 +7359,6 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
     g_pso_kv_rows_q8 = compile_stamp(metal_kv_rows_q8_msl, ok)
     g_pso_kv_rows_tq4 = compile_stamp(metal_kv_rows_tq4_msl, ok)
     g_pso_rpstb_nv4 = compile_stamp(metal_rope_store_b_nv4_msl, ok)
-    g_pso_kv_load_q8 = compile_stamp(metal_kv_load_q8_msl, ok)
-    g_pso_kv_load_tq4 = compile_stamp(metal_kv_load_tq4_msl, ok)
-    g_pso_kv_load_nv4 = compile_stamp(metal_kv_load_nv4_msl, ok)
     g_pso_kv_rows_nv4 = compile_stamp(metal_kv_rows_nv4_msl, ok)
     if (!ok) {
         // no steps are in flight at init time — releasing PSOs + shared state suffices
@@ -9889,7 +9806,6 @@ def metal_kernels_release {   // nolint:STYLE038 - flat one-release-per-PSO list
     g_qsa_score_mt_ok = false
     release_handles(g_pso_attndw_q8, g_pso_attndw_tq4, g_pso_attndx_q8, g_pso_attndx_tq4, g_pso_rpstb32, g_pso_rpstb_q8, g_pso_rpstb_tq4)
     release_handles(g_pso_kv_rows_q8, g_pso_kv_rows_tq4)
-    release_handles(g_pso_kv_load_q8, g_pso_kv_load_tq4, g_pso_kv_load_nv4)
     release_handles(g_pso_attnb_nv4, g_pso_attnpb_nv4, g_pso_attnd_nv4, g_pso_attndw_nv4, g_pso_attndx_nv4, g_pso_rpstb_nv4, g_pso_kv_rows_nv4)
 }
 

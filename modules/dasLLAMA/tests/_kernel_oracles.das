@@ -25,6 +25,8 @@ require dasllama/dasllama_kqformat   // kq_sgroup, kq_qsb, kq_desc: the low-bit 
 require dasllama/dasllama_math_default   // dot_lowbit_q8_scalar: the low-bit row oracle
 require dasllama/dasllama_convert   // dequant_q20_plane_block, dequant_q10_plane_block: the low-bit float witness
 require dasllama/dasllama_common   // hc_combine: the scatter's CPU form
+require dasllama/dasllama_kv_dtype   // KVDtype: the codec cells' planes
+require daslib/math_bits   // float_bits_to_uint: an f32 plane's bytes
 
 //! the rail role a cell rig seats its plane `p` at: a cell's planes ride the roles in the order the cell laid them
 def cell_role(p : int) : TowerBuf => unsafe(reinterpret<TowerBuf>(p))
@@ -1470,4 +1472,91 @@ def ngt_ref(tab : array<uint8>; ctx : array<uint>; form : NgtForm; hd : int; hs 
         }
     }
     return <- want
+}
+
+//! the flash cells' K and V elements, by their index in an unringed plane
+def kv_elem_k(i : int) : float => float((i * 5 + 1) % 23 - 11) * 0.125
+
+def kv_elem_v(i : int) : float => float((i * 11 + 5) % 19 - 9) * 0.25
+
+let NV4_MAGS = fixed_array(0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)   //! e2m1's magnitudes, a nibble's low three bits
+
+//! the codec cells' scales: every K or V value `kv_val` gives a codec is exact under its codec's fixed scale
+def kv_codec_scale(kdt : KVDtype; v : bool) : float {
+    return v ? 1.0 / 32.0 : 1.0 / 64.0 if (kdt == KVDtype.q8_0)
+    return v ? 0.25 : 0.125 if (kdt == KVDtype.tq4)
+    return v ? 0.5 : 0.25
+}
+
+//! a K (`v` false) or V element of a `kdt` region by its index in an unringed plane: the f16 cells' values where the codec
+//! holds them exactly (f16, f32, q8_0 under its scale), else values on the codec's own grid - tq4's fifteen steps, nvfp4's
+//! signed e2m1 magnitudes
+def kv_val(kdt : KVDtype; i : int; v : bool) : float {
+    return v ? kv_elem_v(i) : kv_elem_k(i) if (kdt == KVDtype.f16 || kdt == KVDtype.f32 || kdt == KVDtype.q8_0)
+    let sc = kv_codec_scale(kdt, v)
+    let j = v ? i * 11 + 5 : i * 5 + 1
+    return float(j % 15 - 7) * sc if (kdt == KVDtype.tq4)
+    let h = uint(j) * 2654435761u   //! hashed: a period of 8 would divide every head and row, making them copies
+    let mag = NV4_MAGS[int((h >> 13u) % 8u)] * sc
+    return ((h >> 21u) & 1u) == 0u ? mag : -mag
+}
+
+//! `vals`' rows of `kvd` elements as a `kdt` region's bytes, a row whose first value is not finite a poisoned row - every
+//! element non-finite when decoded: a step that read one turns its rows non-finite
+def kv_codec_plane(kdt : KVDtype; vals : array<float>; kvd : int; v : bool) : array<uint8> {   // nolint:STYLE037 - one encoder a codec
+    let rows = length(vals) / kvd
+    let rowb = kdt == KVDtype.f32 ? kvd * 4 : kdt == KVDtype.q8_0 ? kvd / 32 * 34 : kdt == KVDtype.tq4 ? kvd / 32 * 18 : kvd / 64 * 36
+    var b : array<uint8>
+    b |> resize(rows * rowb)
+    let sc = kv_codec_scale(kdt, v)
+    for (r in range(rows)) {
+        let poisoned = abs(vals[r * kvd]) > 1.0e29
+        let rb = r * rowb
+        if (kdt == KVDtype.f32) {
+            for (e in range(kvd)) {
+                let bits = poisoned ? 0x7FC00000u : float_bits_to_uint(vals[r * kvd + e])
+                for (k in range(4)) {
+                    b[rb + e * 4 + k] = uint8((bits >> uint(8 * k)) & 255u)
+                }
+            }
+        } elif (kdt == KVDtype.q8_0) {
+            for (blk in range(kvd / 32)) {
+                put_f16(b, rb + blk * 34, poisoned ? 1.0e30 : sc)
+                for (e in range(32)) {
+                    let q = poisoned ? 0 : int(vals[r * kvd + blk * 32 + e] / sc)
+                    b[rb + blk * 34 + 2 + e] = uint8(q & 255)
+                }
+            }
+        } elif (kdt == KVDtype.tq4) {
+            for (blk in range(kvd / 32)) {
+                put_f16(b, rb + blk * 18, poisoned ? 1.0e30 : sc)
+                for (j in range(16)) {
+                    let lo = poisoned ? 8 : int(vals[r * kvd + blk * 32 + 2 * j] / sc) + 8
+                    let hi = poisoned ? 8 : int(vals[r * kvd + blk * 32 + 2 * j + 1] / sc) + 8
+                    b[rb + blk * 18 + 2 + j] = uint8(lo | (hi << 4))
+                }
+            }
+        } else {
+            let code = poisoned ? NVFP4KV_SCALE_NAN : nvfp4kv_scale_code(sc * 6.0)   //! the sub-block scale `sc` exactly
+            for (grp in range(kvd / 64)) {
+                let g0 = rb + grp * 36
+                for (sb in range(4)) {
+                    b[g0 + 32 + sb] = uint8(code)
+                }
+                for (j in range(32)) {
+                    var nib : int[2]
+                    for (h in range(2)) {
+                        let x = vals[r * kvd + grp * 64 + 2 * j + h]
+                        var m = 0
+                        for (k in range(8)) {
+                            m = NV4_MAGS[k] * sc == abs(x) ? k : m
+                        }
+                        nib[h] = poisoned ? 0 : (x < 0.0 ? m | 8 : m)
+                    }
+                    b[g0 + j] = uint8(nib[0] | (nib[1] << 4))
+                }
+            }
+        }
+    }
+    return <- b
 }

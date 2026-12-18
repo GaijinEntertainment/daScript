@@ -34,10 +34,10 @@ and `pinned` takes it.
 
 # Metal
 
-## An f16 window still copies its history where the region-fed form declines
+## A window's own K/V rows pass through f32 panels before the region
 
-**Code:** `region_fed` in `metal_prefill_window`, `pf_gather_cached_host`, `pf_enc_kv_feed` (`dasllama/dasllama_metal_prefill.das`).
-**Problem:** An f16 window the region-fed form declines - `DASLLAMA_METAL_PF_REGION=0`, a ringed window past the ring's
-slack, key rows that do not pad to 64 inside `seq_len`, an output-only window - reads its keys off f32 panels the host
-fills from the region, and short ones through the score slab.
-**Done when:** Every f16 window reads its keys in place in the region, and no f16 row is copied into a panel.
+**Code:** `pf_kv_panels_acquire`, `pf_enc_seg_rows`, the self-fed window's `enc_kv_twin` (`dasllama/dasllama_metal_prefill.das`).
+**Problem:** Each layer's K and V GEMMs write the window's rows as f32 panels, which the store then converts into the
+region's codec, and an output-only window converts them again into an f16 copy its flash reads: window-sized copies a layer.
+**Done when:** The GEMMs write a window's K/V rows straight into the region slab in its codec, and no window holds an f32 K/V
+panel.

@@ -22,6 +22,7 @@ require ?das_metal das_metal
 require dasllama/dasllama_metal_common
 require dasllama/dasllama_metal_kernels
 require dasllama/dasllama_metal_prefill
+require dasllama/dasllama_kv_dtype
 require _metal_race_fixture
 require dasllama/dasllama_metal_lens
 require _flash_sg_kernels
@@ -170,7 +171,7 @@ def main {   // nolint:STYLE037,STYLE038 — one-shot race harness
                         let tiles = (mp + arm.tile_rows - 1) / arm.tile_rows
                         let tile_walk_keys = sh.window > 0 ? min(nk, sh.window + arm.tile_rows + 64) : nk
                         let want = clamp((TARGET_TGS + tiles * hd.heads - 1) / (tiles * hd.heads), 1, (tile_walk_keys + 63) / 64)
-                        let plan = attn_flash_split_plan(AttnSplitBackEnd.simdgroup, int64(hd.hsi), int64(hd.heads), int64(mp), int64(nk), int64(sh.window))
+                        let plan = attn_flash_split_plan(AttnSplitBackEnd.simdgroup, KVDtype.f16, int64(hd.hsi), int64(hd.heads), int64(mp), int64(nk), int64(sh.window))
                         let split_keys = int(arm.engine ? plan.split_keys : attn_flash_split_keys(int64(tile_walk_keys), int64(want), 64l))
                         let nsplit = arm.engine ? int(plan.nsplit) : (tile_walk_keys + split_keys - 1) / split_keys
                         nsplits |> push(nsplit)
@@ -191,28 +192,9 @@ def main {   // nolint:STYLE037,STYLE038 — one-shot race harness
                                 pka.qrows = uint(pmp)
                                 pka.npos = uint(qoff + p0 + pn)
                                 pka.np32 = uint(pnk64)
-                                kn_pipeline(enc, pso_qk)
-                                kn_tgmem(enc, metal_attn_qk_msl_tgmem, 0)
-                                kn_buffer(enc, bqf, uint64(p0 * qd * 4), 0)
-                                kn_buffer(enc, bkf, 0ul, 1)
-                                kn_buffer(enc, batt, 0ul, 2)
-                                kn_kargs(enc, pka, 3)
-                                kn_dispatch(enc, uint3(uint(pmp / 32), uint(pnk64 / 32), uint(hd.heads)), uint3(128u, 1u, 1u))
-                                kn_pipeline(enc, pso_rs)
-                                kn_tgmem(enc, metal_attn_rowstat_msl_tgmem, 0)
-                                kn_buffer(enc, batt, 0ul, 0)
-                                kn_kargs(enc, pka, 1)
-                                kn_buffer(enc, bstat, 0ul, 2)
-                                kn_buffer(enc, bsink, 0ul, 20)
-                                kn_dispatch(enc, uint3(uint(pn), uint(hd.heads), 1u), uint3(128u, 1u, 1u))
-                                kn_pipeline(enc, pso_av)
-                                kn_tgmem(enc, metal_attn_av_msl_tgmem, 0)
-                                kn_buffer(enc, batt, 0ul, 0)
-                                kn_buffer(enc, bvf, 0ul, 1)
-                                kn_buffer(enc, bref, uint64(p0 * qd * 4), 2)
-                                kn_kargs(enc, pka, 3)
-                                kn_buffer(enc, bstat, 0ul, 4)
-                                kn_dispatch(enc, uint3(uint(pmp / 32), uint(hd.hsi / 32), uint(hd.heads)), uint3(128u, 1u, 1u))
+                                enc_qk_pso(enc, pso_qk, bqf, uint64(p0 * qd * 4), bkf, batt, pka, int64(pmp), int64(pnk64), int64(hd.heads))
+                                enc_rowstat_pso(enc, pso_rs, batt, pka, bstat, bsink, int64(pn), int64(hd.heads))
+                                enc_av_pso(enc, pso_av, batt, bvf, bref, uint64(p0 * qd * 4), pka, bstat, int64(pmp), int64(hd.heads), int64(hd.hsi))
                                 p0 += pn
                             }
                             return
@@ -296,11 +278,3 @@ def main {   // nolint:STYLE037,STYLE038 — one-shot race harness
 }
 
 //! the best of an arm's timed rounds in us, -1 where a round's chain failed
-def private best_us(rounds : array<double>) : double {
-    var best = -1.0lf
-    for (r in rounds) {
-        return -1.0lf if (r < 0.0lf)
-        best = best < 0.0lf ? r : min(best, r)
-    }
-    return best
-}

@@ -15,6 +15,7 @@ require ?das_metal das_metal
 require dasllama/dasllama_metal_common
 require dasllama/dasllama_metal_kernels
 require dasllama/dasllama_metal_prefill
+require dasllama/dasllama_kv_dtype
 require _metal_race_fixture
 require dasllama/dasllama_metal_lens
 
@@ -50,8 +51,8 @@ def main {
                 var bout = metal_buffer_from(dev, uint64(mp * qd * 4), null)
                 let ka = AttnArgs(qd = uint(qd), kv_dim = uint(kvd), head_size = uint(hs), kv_mul = uint(kvmul), npos = uint(nk), np32 = uint(nk),
                     scale = 1.0, qoff = uint(qoff), qrows = uint(mp))
-                let sp = attn_flash_split_plan(AttnSplitBackEnd.matrix_unit, int64(hs), int64(heads), int64(mp), int64(nk), 0l)
-                let lay = attn_flash_split_layout(AttnSplitBackEnd.matrix_unit, int64(hs))
+                let sp = attn_flash_split_plan(AttnSplitBackEnd.matrix_unit, KVDtype.f16, int64(hs), int64(heads), int64(mp), int64(nk), 0l)
+                let lay = attn_flash_split_layout(AttnSplitBackEnd.matrix_unit, KVDtype.f16, int64(hs))
                 let (tiles, nsplit) = (int(sp.tiles), int(sp.nsplit))
                 var sa = attn_flash_split_args(ka, uint(sp.split_keys), uint(nsplit))
                 var kw = attn_flash_whole_args(ka)

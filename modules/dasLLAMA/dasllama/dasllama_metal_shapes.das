@@ -740,9 +740,17 @@ def private metal_shape_words(t : Model; why : MetalDecodeDecline) : string {
 
 //! Mint-time servability (register_metal_servable): "" where the shape/graph/feature gates pass, else the refusal named -
 //! the planar check is a RUNTIME gate.
+//! the heads the prompt window's key-split flash has stamps of: every attention layer of a Metal model is one of them
+def metal_window_head_ok(hs : int64) : bool => hs == 64l || hs == 96l || hs == 128l || hs == 256l || hs == 512l
+
 def private metal_model_unserved_impl(t : Model) : string {
     let why = decode_shape_decline(t, DECODE_NEEDS_OK, true, true, true, mint_time = true, allow_hc = true)
     return "{why}: {metal_shape_words(t, why)}" if (why != MetalDecodeDecline.none)
+    for (l in range64(t.config.n_layers)) {
+        continue if (layer_is_recurrent(t.config, l))
+        let hs = layer_head_size(t.config, l)
+        return "the prompt window: no key-split flash stamp serves layer {l}'s heads of {hs} (64, 96, 128, 256, 512)" if (!metal_window_head_ok(hs))
+    }
     let ple = metal_ple_shape_unserved(t)
     return empty(ple) ? "" : "the E-series pre-step: {ple}"
 }

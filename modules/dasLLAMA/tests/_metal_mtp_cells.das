@@ -1256,14 +1256,6 @@ def private far_slice_cell(t : T?; m : Model; tag : string; prompt : array<int64
             let kc = metal_kv_region_start_(sc.uid)
             t |> success(kc > 0ul && kc != ka && kc != kb && ka != kb,
                 "{tag} far slice: the third stream's slice starts past the arena's first, apart from the two standing streams' ({ka}, {kb}, {kc})")
-            let region0 = get_metal_prefill_region()
-            set_metal_prefill_region(false)   //! the control: a window with the region knob off feeds no region
-            var sd = make_run_state(c, KVDtype.f16, KVDtype.f16)
-            let fed_off0 = metal_prefill_region_served()
-            metal_prefill_eval(m, sd, prompt)
-            let fed_off = metal_prefill_region_served() - fed_off0
-            set_metal_prefill_region(region0)
-            delete sd
             var agree = 0
             var inscope far_toks, near_toks : array<int64>
             with_metal_rails(MetalRails(prefill = false)) {
@@ -1288,8 +1280,7 @@ def private far_slice_cell(t : T?; m : Model; tag : string; prompt : array<int64
             let drafted = sc.mtp_drafted
             t |> equal(agree, 6, "{tag} far slice: every round's next token is the near stream's plain step's")
             t |> success(fed > 0l && drafted > 0l, "{tag} far slice: the window feeds the region ({fed}) and the rounds draft ({drafted})")
-            t |> success(fed_off == 0l && sa.mtp_drafted == 0l, ("{tag} far slice control: a window with the region knob " +
-                "off feeds none ({fed_off}) and the plain stream drafts none ({sa.mtp_drafted})"))
+            t |> success(sa.mtp_drafted == 0l, "{tag} far slice control: the plain stream drafts none ({sa.mtp_drafted})")
             delete sc
             delete sa
             delete sb

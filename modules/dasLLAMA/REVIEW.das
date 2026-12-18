@@ -2582,11 +2582,9 @@ def private check_locked_queue_calls {
 }
 
 let private HOST_KV_CALLS = ["kv_load_row(", "tq4_sides("]
-let private HOST_KV_COUNTER = "g_pf_host_gathered_rows +="
 
-//! a Metal driver (a `dasllama_metal_*.das` file) decodes K/V rows off the host cache only in a function that counts them
-//! on the host-gather counter, which the window cells read (ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region); it
-//! licenses no name - a function passes by counting
+//! a Metal driver (a `dasllama_metal_*.das` file) decodes no K/V row off the host: every window and every step reads the
+//! session's region in its codec on the device (ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region)
 def private check_metal_host_kv_codec(files : array<string>) {
     for (p in files) {
         continue if (!starts_with(base_name(p), "dasllama_metal_"))
@@ -2594,11 +2592,10 @@ def private check_metal_host_kv_codec(files : array<string>) {
             return true
         }
         for (fn in fns) {
-            continue if (find(fn.body, HOST_KV_COUNTER) >= 0)
             for (line, li in split(fn.body, "\n"), count()) {
                 for (call in HOST_KV_CALLS) {
                     if (find(line, call) >= 0) {
-                        gate_finding(p, fn.line + li, "a Metal driver decodes K/V rows off the host cache in a function that does not count them - take the rows off the mirror on the device (pf_enc_kv_load), or count every row read on g_pf_host_gathered_rows in the same function, so a cell holding metal_prefill_host_gathered_rows at zero sees it (ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region)")
+                        gate_finding(p, fn.line + li, "a Metal driver decodes K/V rows off the host cache - a window and every step read the session's region in its codec on the device (ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region)")
                         break
                     }
                 }

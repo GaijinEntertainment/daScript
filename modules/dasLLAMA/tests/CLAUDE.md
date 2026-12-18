@@ -329,7 +329,7 @@ routed stacks) - the teacher-forced logits on the Metal rails against mlx-lm's o
 then a counting window twice, every routed site on the member's tensor twins and then, the twin knee pinned to 0, on its base
 tile, each window's last row within 3.0 of the CPU rails' (reads 1.69 / 1.70, the prompt one token short outside), and eight
 greedy device steps from the base leg the CPU rails' ids with every routed stack read through the member's routed stamps -
-the routed pair's affine arms where the pair's knob is on, the expert-indexed GEMV's wide stamp otherwise; `metal-35b-cut` (family `qwen35moe`, small tier: `Qwen3.6-35B-A3B-4L-MLX-4bit-local`, the first four blocks of the 35B pack whose router is 8-bit, a snapshot folder under the models directory made by `harness/mlx_cut_layers.py <pack> <folder> 4`) - the blob holds the router in the pack's own format alone (`router_kq`, mlx8b, no half and no f32 row), the load asserting its four blocks, then `metal-35b`'s window on both tile forms - every recurrent layer's beta and alpha planes one site (`metal_prefill_dn_ba_one_sites`) - and its eight greedy steps against the CPU rails', the fused chain serving them (`metal_fat_chain_why` empty, the mlx4b fat stamps counted three a layer an encoded step), two more steps with the chain off (`with_metal_kq_fat(0)`) reading no fat stamp and the steps counting no beta and alpha site (the counters' control); then the wide windows, a driver-against-itself compare: the first 4096 and the first 8192 ids of a counting prompt each one device window, its last row within 0.05 of the same ids' row in 2048-row windows (reads 0.0015), the two wide rows outside that bar of each other (the control); where the key-split flash serves (`metal_prefill_attn_split_on`: `DASLLAMA_METAL_PF_ATTN_FLASH` and a back end's stamps, both named in the asserts; a box where it does not registers a skip naming both) each wide window with the knob off - the staged trio, no one-pass segment counted - within that bar of the one-pass row, the trio's two wide rows outside it of each other (the control), and a 64-row window behind 2048 rows on the key-split flash, a split segment an attention layer, the same window with the knob off on the staged trio with none counted, the two last rows within that bar, the split's row against the 2048-row head's own outside it (the control); every compare logs both argmax pieces. The CPU
+the routed pair's affine arms where the pair's knob is on, the expert-indexed GEMV's wide stamp otherwise; `metal-35b-cut` (family `qwen35moe`, small tier: `Qwen3.6-35B-A3B-4L-MLX-4bit-local`, the first four blocks of the 35B pack whose router is 8-bit, a snapshot folder under the models directory made by `harness/mlx_cut_layers.py <pack> <folder> 4`) - the blob holds the router in the pack's own format alone (`router_kq`, mlx8b, no half and no f32 row), the load asserting its four blocks, then `metal-35b`'s window on both tile forms - every recurrent layer's beta and alpha planes one site (`metal_prefill_dn_ba_one_sites`) - and its eight greedy steps against the CPU rails', the fused chain serving them (`metal_fat_chain_why` empty, the mlx4b fat stamps counted three a layer an encoded step), two more steps with the chain off (`with_metal_kq_fat(0)`) reading no fat stamp and the steps counting no beta and alpha site (the counters' control); then the wide windows, a driver-against-itself compare: the first 4096 and the first 8192 ids of a counting prompt each one device window, its last row within 0.05 of the same ids' row in 2048-row windows (reads 0.0015), the two wide rows outside that bar of each other (the control); where the key-split flash serves (`metal_prefill_attn_split_on`: a back end's stamps, named in the asserts; a box where it does not registers a skip naming it) each wide window's attention layers on the one-pass form, and a 64-row window behind 2048 rows on the key-split flash, a split segment an attention layer, its last row within that bar of the same rows as one window, the split's row against the 2048-row head's own outside it (the control); every compare logs both argmax pieces. The CPU
 cell beside them (`test_mlx_qwen36_35b_a3b_4bit`, the same tier) holds the expert geometry, the mlx4b routed and shared planes,
 the teacher-forced CPU logits within 0.4 of mlx-lm's (reads 0.25; each row against the next position's oracle as the control)
 and a greedy count. The whole test is gated on
@@ -357,9 +357,8 @@ the head reads the residual before the norm (the 35B MLX pack's head); `3.8fn`'s
 step earlier 49% away. `mtp-far-<tag>` = a stream whose slice lies apart
 from two standing streams' in the mirror arena, wherever the free list places it: its window feeds the mirror and its six
 rounds draft, each round's next token a near stream's plain step's (the control: its slice starts past the arena's first,
-so a route entry of zero would read another slice's rows), both streams' picks decoded in the log; a window with the mirror
-knob off (`set_metal_prefill_region(false)`, put back) feeds no mirror and the plain stream drafts none (the counters'
-control). `mtp-draftrows-<tag>` = the draft's row cut (`DASLLAMA_METAL_DRAFT_ROWS`, the
+so a route entry of zero would read another slice's rows), both streams' picks decoded in the log; the plain stream drafts
+none (the counters' control). `mtp-draftrows-<tag>` = the draft's row cut (`DASLLAMA_METAL_DRAFT_ROWS`, the
 home's own 98304 rows where unset; the cell sets it through `set_metal_draft_rows_` and puts back what
 `get_metal_draft_rows_` read): a draft step under a cut of 4096 rows lands the draft's logits with the cut off (0) on the
 rows under it within 1e-3 and none past it, its pick among them, both argmax pieces logged, the draft with the cut off
@@ -670,8 +669,8 @@ then a 20-row window on the tensor twins over the gather panel, then with the pa
 simdgroup base form - each leg's last-row logits within the carrier's bar of the CPU chain's largest, the base kernel's
 census count rising on the base leg alone, the control a window whose last token differs landing outside the bar; segs = the segmented
 window: two sessions' chunks as ONE window against the same chunks as two windows on one blob twin - Llama-3.2-1B at
-Q8_0, Q4_K_M and IQ4_XS, the three formats the window's GEMM ladder serves apart - on the region-fed form and the
-panel form: the continuations' last-row logits within the region arm's bar, eight greedy steps off each session token
+Q8_0, Q4_K_M and IQ4_XS, the three formats the window's GEMM ladder serves apart - the key split on the matrix unit and
+on simdgroup matrices: the continuations' last-row logits within the region arm's bar, eight greedy steps off each session token
 for token and every one of them a device decode (`metal_decode_stats().decodes`), then both openings as one window
 from position zero the same way; every segmented window counted by `metal_prefill_segment_windows` and as one device
 prefill by `metal_prefill_stats().prefills` (`segments_window` in `_metal_blob_twin.das`, the two-window reference
@@ -706,43 +705,36 @@ within the carrier's bar of the CPU chain's largest, the route's window counter 
 counter by two on the route and on the tiles leg, the same windows with the knee at 0 (the tiles) logged
 beside them and the counter unmoved, the control a window whose last token differs landing outside the bar,
 the arms' argmax pieces decoded in the log; a window the device declines skips loudly;
-region-codec = a q8_0, tq4, nvfp4 and f32 session's two windows (300 and 20 rows, Llama-3.2-1B Q8) feeding the mirror through
-the codec's store stamp - both windows counted on `metal_prefill_region_panel_served`, the q8_0 / tq4 / nvfp4 store stamps counted,
-a block codec's continuation taking its cached rows off the mirror on the device, a row a layer
-(`metal_prefill_dev_cached_rows`), and none decoded on the host (`metal_prefill_host_gathered_rows`), an f32 session's
-decoded off the region on the host, a decoy session's window run between each leg's two so the continuation's pooled panels hold another
-prompt's rows, and two block-codec sessions' tails as one window behind a decoy pair's - both segments' cached rows off
-the device, each session's eight greedy steps its own two windows' -,
-the twelve decode steps after them every one a device decode, greedy
-token for token the CPU chain on the same codec;
-then each codec's two windows again with the window's row stores and panel loads cut to 64 rows a dispatch
-(`set_metal_pf_kv_lanes_probe_`, put back as read): both windows feeding the mirror, the store, load and copy dispatches
-more than the unprobed leg's, and the twelve steps the unprobed leg's token for token, both sides decoded in the log;
+region-codec = a q8_0, tq4, nvfp4 and f32 session's two windows (300 and 20 rows, Llama-3.2-1B Q8), both region-fed
+(`metal_prefill_region_served`) - their rows stored through the codec's store stamp, the q8_0 / tq4 / nvfp4 store stamps
+counted, every attention layer of both and of the decoy's on the codec's flash (`metal_prefill_attn_codec_served`) -, a decoy
+session's window run between each leg's two, and two sessions' tails as one window behind a decoy pair's, each session's eight
+greedy steps its own two windows'; the twelve decode steps after them every one a device decode, greedy token for token the
+CPU chain on the same codec; then each codec's two windows again with the window's row stores cut to 64 rows a dispatch
+(`set_metal_pf_kv_lanes_probe_`, put back as read): both windows region-fed, the store and copy dispatches more than the
+unprobed leg's, and the twelve steps the unprobed leg's token for token, both sides decoded in the log;
 region-cap = Llama-3.2-3B Q8_0 at f16 over a counting prompt of 43000-odd rows (its K/V past
 4096 MiB, asserted) in 1024-row calls under the `attn_dev` crown - every call a device prefill, six device steps, the
 continuation counting on;
-region = the region-fed window against the f32 panels on one blob twin under the pinned `attn_dev` crown - a 300-row
-window and a 20-row continuation, the last row's logits within 0.4% of the largest, the continuation started one token
-later landing outside the bar as the control, and the census naming each form's kernels: the panels form's 300-row window
-on the key-split flash and a layer's two `metal_half_rows` passes more than the region-fed form's; the region-fed windows
-on the key-split flash and no stamp of the device attention pair (`metal_attn_pexp`, `MetalAttnQKDev*`, `MetalAttnAVDev*`); a
+region = the region-fed window's two windows - 300 rows and a 20-row continuation - on one blob twin under the pinned
+`attn_dev` crown against the same rows as one window, the last row's logits within 0.4% of the largest, the continuation
+started one token later landing outside the bar as the control, both windows region-fed on the key-split flash and no stamp of
+the device attention pair (`metal_attn_pexp`, `MetalAttnQKDev*`, `MetalAttnAVDev*`); a
 window shorter than one 16-key step from position 0 (9 rows) served by the decode's fused attention once per attention
 layer (`metal_prefill_attn_tiny_served`), its continuation's logits within the bar of the same 29 rows run as one window,
 the continuation started one token later outside it, the one window counting no fused-attention window; an 8-row non-causal span
 from position 0 on the same fused attention, its continuation within the bar of the same rows as one window, the span read
-causally outside it; the decode step
-after them within the bar across the two forms; and the panel form under no `attn_dev` crown with the region knob off storing both windows' rows
-in the region; the arm skips by name where the key-split flash does not serve (`metal_prefill_attn_split_on`), and its short
+causally outside it; the arm skips by name where the key-split flash does not serve (`metal_prefill_attn_split_on`), and its short
 windows where the box's split runs on simdgroup matrices, whose 64-key step takes the 29-row window to the fused attention too;
-attn-dev = the key-split flash against the staged trio (the flash knob off) on one blob twin under the pinned `attn_dev`
-crown - a 300-row window, then a 384-row continuation, the last row's logits within 0.4% of the largest, the continuation
-started one token later as the control, the same next token on both forms, and the census counting the key-split flash
+attn-dev = the key-split flash's two windows on one blob twin under the pinned `attn_dev` crown - a 300-row window, then a
+384-row continuation - against the same rows as one window, the last row's logits within 0.4% of the largest, the
+continuation started one token later as the control, the same next token on both, and the census counting the key-split flash
 stamp for the model's head size (`metal_attn_flash_split<hs>`) once per attention layer in each window and its merge
-(`metal_attn_flash_comb`) in each window the split plan cuts into more than one split, no pair stamp, and the flash knob off counting no key-split stamp;
+(`metal_attn_flash_comb`) in each window the split plan cuts into more than one split, no trio and no pair stamp;
 attn-sg = attn-dev's windows under crowns without `attn_dev` - the path of a box without the matrix unit's flash: the key
-split on simdgroup matrices (`metal_prefill_attn_back_end`), the region-fed form pinned on, its stamp (`metal_attn_flash_sg<hs>`)
+split on simdgroup matrices (`metal_prefill_attn_back_end`), its stamp (`metal_attn_flash_sg<hs>`)
 once per attention layer in each window and the back end's witness (`metal_prefill_attn_sg_served`) counting the same, no trio
-and no pair stamp, its logits within attn-dev's bar of the staged trio's; then the same two windows on a forward that wants no
+and no pair stamp, its logits within attn-dev's bar of the same rows as one window; then the same two windows on a forward that wants no
 twin panel (`set_metal_prefill_twin_panels_off_probe_`: a box whose toolchain builds no twin stamp), every window still
 region-fed on the window's own Q scratch and within the bar of the twin panel's rows, the continuation one token off outside it;
 then a 40-row window from position 0 - under the 64 keys a block reads - on the decode's fused attention once per attention
@@ -793,11 +785,12 @@ fam-gemma3 (gemma-3-1b) and fam-gemma4e (E2B) carry the Metal ring row (`ring_ce
 prefilled in 256-row windows and 24 greedy steps on the blob twin with the ring pinned on, then off, token for token, every
 window and step on the device, the ringed layout holding rings that wrap under the prompt and the flat one none, and the
 ringed mirror feeding every window the flat one feeds (`metal_prefill_region_served`); then the same walk on q8_0
-sessions, whose windows are panel-fed - a ringed layer's cached rows the rows its ring holds, decoded on the host off the
-region, and a flat layer's off the region on the device, a row a layer a continuation, the ring pinned off every layer's off the device, the two walks token for token; then the ringed region
+sessions, every window region-fed with the ring pinned on and off, the two walks token for token; then the ringed region
 through the page pool (`ring_pool_leg`): with one region asked, the counting prompt's conversation - longer than the ring -
 goes down into the pool when a second conversation takes its region and its next turn comes back up, each turn the mode-off
-scheduler's tokens, which moves no row;
+scheduler's tokens, which moves no row; then the ring's slack pinned under the walk's 256-row calls (`ring_cut_leg`): the
+ringed home's window cap the slack (`prefill_window_cap`) and its calls reaching the device as more windows than the flat
+walk's, the ring pinned off capping none (the control), the two walks token for token;
 `fam-gemma4e-release` (E2B Q8_0) is the release row (`test_gpu_resident_gemma4_e2b_release`, `test_gpu_resident_gemma4_e2b.das`): three load-serve-delete cycles of the blob twin,
 each closed at both drivers' shutdown, every cycle's four steps served on the device, the process footprint once the
 device's deferred frees land (`metal_footprint_settled`) at the second and third close within 512 MB of the first and the
@@ -843,12 +836,9 @@ reference a step off outside it; a block codec's window taking the masked flash 
 and the tq4 window with the mask seat off (`set_metal_qsa_mask`) counting none and landing the masked window's picks within the
 bar on all but one row; the tq4 prompt as two windows at three cuts - half the dense rows then 64 rows that attend to every
 key, 64 rows from the prompt's end, whose rows all attend over their picks, and 512 rows from its end, which ride the masked
-flash over the panel's twins -, a decoy session's window between them: the continuation one device prefill taking its cached
-rows off the mirror on the device, a row a layer that owns rows, at the first and third cuts and bringing none at the second,
-none off the host cache at any, its last row within 0.0001 of the same windows' with the
-cached-rows seat off (`set_metal_prefill_cached_dev`: the rows the host reads off the region, the draft head's layer among
-them; reads 0), each leg's last row the same tokens'
-pick as one window within the cell's bar and the decoy's last row outside it (the control); two tq4 streams past the dense rows in one
+flash over the region -, a decoy session's window between them: the continuation one device prefill reading its cached rows
+in place, each leg's last row the same tokens' pick as one window within the cell's bar, the decoy's last row outside it and a
+head one token off outside the continuation's own row (the controls); two tq4 streams past the dense rows in one
 batched step, each row its single-row step's pick and within the bar of it, the batched step and the tq4 pick-list stamp
 counted; then `qsa-pool` (`qsa_pool_metal`, tq4 here and nvfp4 on Qwen4-35B-A3B), the same prompt through the page pool with
 one region asked: a session's rows and raw keys go down into a pool's pages, a decoy session's window leaves other keys in
@@ -1133,7 +1123,7 @@ starts past 2^32 scores (`FAR_QROWS`, `out_strided`, `dense_rows`). The kernels 
 `row_seen`): the row's plane 4 GiB and 4 MiB into its buffer, each store holding the bytes an offset cut to 32 bits reaches to
 the device's zeros (`row_low_untouched`) - the one-row rope stores on f16, f32 and each block codec, the q/k-norm one-row
 form, the fused projection-and-store (`qkv_rs_gate`), the window's row stores (`kvrows_gate` on q8_0, nvfp4 and tq4, the bytes the
-CPU codec's, tq4's control the row quantized without its rotation), the panel loads (`kvload_gate`),
+CPU codec's, tq4's control the row quantized without its rotation),
 the half-row store and the row copy, and the masked flash with its gather's route (`qsa_mask_flash_gate`). The indexer's pool-only key stamp runs far too
 (`qsa_key_pool_gate`). A far cell skips by name where the device makes no buffer of one of its planes' length or cannot hold
 them all, and where an allocation comes back null (`far_room`, `MetalCell.short`). The misc file also

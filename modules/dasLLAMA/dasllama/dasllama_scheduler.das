@@ -187,7 +187,9 @@ def private prefill_chunk(m : Model; sch : Scheduler; head_end : int64) : int64 
     if (!sch.device_kv) {
         return chunk
     }
-    return gpu_device_prefill_continues(m) ? max(chunk, device_chunk_floor(m)) : head_end   // a chunk under the device's window is one submit per chunk for no bounded-stall gain
+    let cap = prefill_window_cap(m)   //! the device's window bound: a longer call goes in pieces of it anyway
+    let wide = max(chunk, device_chunk_floor(m))
+    return gpu_device_prefill_continues(m) ? (cap > 0l ? min(wide, cap) : wide) : head_end   // a chunk under the device's window is one submit per chunk for no bounded-stall gain
 }
 
 let DEFAULT_CHUNK_TOKENS = 512l   //! one prefill window: a window's cost is mostly fixed, so a smaller chunk runs a prompt at a fraction of the window's rate
