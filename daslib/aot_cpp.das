@@ -765,6 +765,10 @@ class public DebugVarCache {
 // `\?` is `?` to a C compiler and hides the ??-sequences it would otherwise read as trigraphs
 def private c_literal(s : auto implicit) : string => escape(s) |> replace("?", "\\?")
 
+def private das_file_name(at : LineInfo) : string => c_literal(
+    at.fileInfo != null ? "{at.fileInfo.name}" : "")
+def private das_file_line(at : LineInfo) : string => "\"{das_file_name(at)}\",{int(at.line)}"
+
 def private aot_fast_call_cap(program : ProgramPtr) : uint {
     let policy_cap = int(program.policies.max_fast_call_depth)
     return uint(program._options |> find_arg("max_fast_call_depth") ?as tInt ?? policy_cap)
@@ -1684,7 +1688,9 @@ class public CppAot : AstVisitor {
     def override preVisitFunctionBody(var fn : FunctionPtr; expr : ExpressionPtr) {
         bodyFunction = fn
         if (prologue) {
-            write(*ss, " ) \{ das_stack_prologue __prologue(__context__,{fn.totalStackSize:d},\"{fn.name} \" DAS_FILE_LINE);\n");
+            write(*ss, " ) \{ das_stack_prologue __prologue(__context__,{fn.totalStackSize:d},");
+            write(*ss, "\"{c_literal(fn.name)} {das_file_name(fn.at)}");
+            write(*ss, " at line {int(fn.at.line)}\");\n");
         } elif (!(expr is ExprBlock)) {
             write(*ss, " ) \{\n");
             tab ++;
@@ -3316,7 +3322,7 @@ class public CppAot : AstVisitor {
         } elif (ptr2ref.unsafeDeref) {
             write(*ss, "))");
         } else {
-            write(*ss, ",__FILE__,__LINE__)");
+            write(*ss, ",{das_file_line(ptr2ref.at)})");
         }
         return ptr2ref;
     }
@@ -3800,7 +3806,7 @@ class public CppAot : AstVisitor {
                 DescribeConfig(cross_platform = cross_platform))
             let slotType = "{argCppType}{maybe_ref}"
             write(*ss, "das_debug_value<{slotType}>(__context__,&{typeInfoName(info)},");
-            write(*ss, "__FILE__,__LINE__,cast<{slotType}>::from(");
+            write(*ss, "{das_file_line(call.at)},cast<{slotType}>::from(");
         } elif (call.name == "assert" || call.name == "verify") {
             let ea = call as ExprAssert;
             if (length(call.arguments) == 1) {
