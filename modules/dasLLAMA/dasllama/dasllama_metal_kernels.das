@@ -2594,7 +2594,7 @@ class template MetalRopeStoreTq4Base : GkTq4Wht {
 
     def tq4_store(var sh : array<float16>; var qb : array<uint8>; d : float; qv, qother : int; b0b : uint64; blk, lid, sl : uint) {
         if (sl == 0u) {
-            sh[b0b / 2ul + uint64(blk) * 9ul] = float16(d)
+            sh[b0b / 2ul + uint64(blk) * 9ul] = half_sat(d)
         }
         if ((lid & 1u) == 0u) {
             qb[b0b + uint64(blk) * 18ul + uint64(2u + (lid % 32u) / 2u)] = uint8(uint(qv) | (uint(qother) << 4u))
