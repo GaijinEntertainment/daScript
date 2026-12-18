@@ -905,17 +905,21 @@ class public AotDebugInfoHelper {
                 write(writer, "TypeInfo {typeInfoName(ti)} = \{ {describeCppTypeInfo(ti)} \};\n");
             })
             write(writer, "\n");
-            write(writer, "static void resolveTypeInfoAnnotations()\n\{\n");
-            write(writer, "    vector<TypeInfo> annotations = \{")
+            var handles : array<string>
             helper |> debug_helper_iter_types($(_name, ti) {
                 if (ti._type == Type.tHandle) {
-                    write(writer, "{typeInfoName(ti)}, ");
+                    handles |> push("&{typeInfoName(ti)}")
                 }
             })
-            write(writer, "\};\n");
-            write(writer, "    for (auto& ann : annotations) \{\n")
-            write(writer, "        ann.resolveAnnotation();\n")
-            write(writer, "    \}\n")
+            write(writer, "static void resolveTypeInfoAnnotations()\n\{\n");
+            // a C array of size 0 does not compile
+            if (!empty(handles)) {
+                write(writer, "    static const TypeInfo * const annotations[] = ");
+                write(writer, "\{ {join(handles, ", ")} \};\n");
+                write(writer, "    for (auto ann : annotations) \{\n")
+                write(writer, "        ann->resolveAnnotation();\n")
+                write(writer, "    \}\n")
+            }
             write(writer, "\}\n\n")
             info2Name.clear();
             info2TypeName.clear();
