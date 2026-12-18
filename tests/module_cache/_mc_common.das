@@ -7,6 +7,7 @@ require dastest/testing_boost public
 
 require strings
 require daslib/fio
+require daslib/strings_boost
 
 //! the daslang binary to spawn - dastest runs as `daslang(.exe) dastest/dastest.das ...`,
 //! so argv[0] is the interpreter, not the test script
@@ -182,6 +183,22 @@ def run_child_reported(t : T?; phase : string; cmd : string; var out : string&; 
 def enter_dir(folder : string) : string =>
     get_platform_name() == "windows" ? "cd /d {folder} &&" : "cd {folder} &&"
 
+def record_paths_in(dir, stem : string) : array<string> {
+    //! `<dir>/<stem>-<hash>.dascache`: the records one root keys
+    var paths : array<string>
+    fio::dir(dir) $(name) {
+        if (name |> starts_with("{stem}-") && name |> ends_with(".dascache")) {
+            paths |> push(path_join(dir, name))
+        }
+    }
+    return <- paths
+}
+
+def records_in(dir, stem : string) : int {
+    let paths <- record_paths_in(dir, stem)
+    return length(paths)
+}
+
 //! copies the files of `from` that `keep` accepts into `to`
 def copy_files(from, to : string; keep : block<(name : string) : bool>) {
     var err : string
@@ -222,4 +239,13 @@ def copy_module(root, folder : string; artifacts : array<string>) : string {
         return ext == ".dylib" || ext == ".so" || ext == ".dll"
     }
     return dst
+}
+
+def served(out, module_name, file : string) : bool {
+    //! `cache read took <t>, <module> (<file>)`: a served module
+    let named = ", {module_name} ({file})"
+    for (line in split(out, "\n")) {
+        if (line |> starts_with("cache read took") && find(line, named) >= 0) return true
+    }
+    return false
 }

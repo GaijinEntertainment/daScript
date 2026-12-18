@@ -18,10 +18,16 @@ discards a record only on a version mismatch, an explicit `-module-cache <path>`
 C++ layout change to a handled type or an AST class is not a record byte.
 
 **A diff that streams or compares a `CodeOfPolicies` field in `module_builtin_ast_serialize.cpp`
-outside `DAS_MODULE_CACHE_POLICY_FIELDS` is a defect - put the field on the list instead** - the
+outside `DAS_MODULE_CACHE_POLICY_FIELDS` is a defect - put the field on the list instead.** The
 list drives both the record's policy stream and the compare that refuses a record written under
 other policies, so a field handled outside it is written without being compared, or compared
 without being written.
+
+**A diff that stops a `DAS_MODULE_CACHE_POLICY_FIELDS` field from deciding which module-cache
+record a compile reads clears the field in `keyedPolicies` (`module_builtin_ast_serialize.cpp`),
+never where a caller uses the policies.** `keyedPolicies` feeds both the compare that refuses a
+record and the policy hash in the cache path of a script's `compile_file` call, so a field
+cleared in only one of them is keyed without being compared, or compared without being keyed.
 
 **A diff that adds to `AstSerializer::serializeProgram`, `AstSerializer::serializeProgramImpl`
 or `ModuleFileCache` (`module_builtin_ast_serialize.cpp`) a diagnostic the default build
@@ -61,10 +67,10 @@ it calls but skips every builtin one, so a cached DLL keeps the code the old fla
 `__dasbind__` proxy, or retargets the call - updates
 `ARCHITECTURE_DASBIND.md#interpreter-extern-call` in the same change.**
 
-**A diff that changes what `ModuleFileCache::defaultPath` or `ModuleFileCache::embeddedHostOptions`
-folds into the module-cache key - the binary, the command line, the environment names, or
-which script arguments count - updates `ARCHITECTURE.md#default-module-cache-path` in the
-same change.** The key is what stops a native-compiled module serving a cross compile, so a
+**A diff that changes what `ModuleFileCache::defaultPath`, `ModuleFileCache::embeddedHostOptions`
+or `ModuleFileCache::unkeyedHostArgc` folds into the module-cache key - the binary, the command
+line, the environment names, or which script arguments count - updates
+`ARCHITECTURE.md#default-module-cache-path` in the same change.** The key is what stops a native-compiled module serving a cross compile, so a
 wrong description of it gets trusted.
 
 **A diff that adds a `std::filesystem` call in `module_builtin_fio.cpp` passes every path into

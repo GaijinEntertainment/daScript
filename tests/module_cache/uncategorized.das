@@ -97,26 +97,6 @@ def test_builtin_embedded_not_cached(t : T?) {
     rmdir_rec(tmp, err)
 }
 
-//! the cache files a child wrote under `dir` for one stem: `<dir>/<stem>-<hash>.dascache`
-def cache_files(dir, stem : string) : int {
-    var n = 0
-    fio::dir(dir) $(name) {
-        if (name |> starts_with("{stem}-") && name |> ends_with(".dascache")) {
-            n++
-        }
-    }
-    return n
-}
-
-//! the per-module compile-time line a served module prints: `cache read took <t>, <module> (<file>)`
-//! - matched on the file, since the compiled file's own module has no name
-def served(out, file : string) : bool {
-    for (line in split(out, "\n")) {
-        if (line |> starts_with("cache read took") && find(line, "({file})") >= 0) return true
-    }
-    return false
-}
-
 //! an AOT-consuming host runs the AOT'd program, not the script; spawned as a child it prints no
 //! compile-time log, so the cells skip there
 def aot_host_skips(t : T?) : bool {
@@ -126,12 +106,37 @@ def aot_host_skips(t : T?) : bool {
     return true
 }
 
+//! `jit_output_path` and a host `-output` are served the record
+//! `test_compile_file_module_cache` wrote and key no second one
+def output_keys_no_record(t : T?; drv, host, script, tmp : string) {
+    let leafFile = path_join(tmp, "mc_cf_leaf.das")
+    let rootFile = path_join(tmp, "mc_cf_root.das")
+    let cacheDir = path_join(tmp, ".cache/daslang/module_cache")
+    var elsewhere : string
+    let elsewhereRun = "{drv} cache out=elsewhere"
+    var elsewhereOk = run_child_reported(t, "elsewhere", elsewhereRun, elsewhere, "MC_CF_COMPILED")
+    elsewhereOk = (elsewhereOk && served(elsewhere, "mc_cf_leaf", leafFile)
+        && served(elsewhere, "", rootFile))
+    t |> success(elsewhereOk,
+        "a compile whose policies differ only in jit_output_path serves the record:\n{elsewhere}")
+    t |> equal(records_in(cacheDir, "mc_cf_root"), 1, "jit_output_path keys no second record")
+    let hostOutputRun = "{host} -output {tmp} {script}"
+    var hostOutput : string
+    var hostOutputOk = run_child_reported(t, "host output", hostOutputRun, hostOutput,
+        "MC_CF_COMPILED")
+    hostOutputOk = (hostOutputOk && served(hostOutput, "mc_cf_leaf", leafFile)
+        && served(hostOutput, "", rootFile))
+    t |> success(hostOutputOk,
+        "a host -output folder is no host argument the key folds:\n{hostOutput}")
+    t |> equal(records_in(cacheDir, "mc_cf_root"), 1, "the host's -output keys no second record")
+}
+
 //! compile_file under `module_cache` reads and refreshes the default module cache the way the
 //! daslang host does for its own script: a cold compile writes the record, a warm one serves every
 //! module, an edit reparses the edited module while the modules before it still serve, and the
 //! policy off compiles from source with the record sitting right there. The children run inside
 //! the temp directory, so the default cache they write is under it and goes with it.
-[test(description = "compile_file under module_cache writes on a cold compile, serves every module warm, reparses an edited module and compiles from source with the policy off", timeout = 1200)]
+[test(description = "compile_file under module_cache writes on a cold compile, serves every module warm, under another jit_output_path or host -output too, reparses an edited module and compiles from source with the policy off", timeout = 1200)]
 def test_compile_file_module_cache(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
@@ -150,51 +155,56 @@ def test_compile_file_module_cache(t : T?) {
     let cacheDir = path_join(tmp, ".cache/daslang/module_cache")
     var cold : string
     var coldOk = run_child_reported(t, "cold", "{drv} cache", cold, "MC_CF_COMPILED")
-    coldOk = coldOk && !served(cold, leafFile) && !served(cold, rootFile)
+    coldOk = coldOk && !served(cold, "mc_cf_leaf", leafFile) && !served(cold, "", rootFile)
     t |> success(coldOk, "the cold compile parses every module from source:\n{cold}")
-    t |> equal(cache_files(cacheDir, "mc_cf_root"), 1, "the cold compile wrote one record for the compiled file")
+    t |> equal(records_in(cacheDir, "mc_cf_root"), 1,
+        "the cold compile wrote one record for the compiled file")
     var warm : string
     var warmOk = run_child_reported(t, "warm", "{drv} cache", warm, "MC_CF_COMPILED")
-    warmOk = warmOk && served(warm, leafFile) && served(warm, rootFile)
+    warmOk = warmOk && served(warm, "mc_cf_leaf", leafFile) && served(warm, "", rootFile)
     t |> success(warmOk, "the warm compile serves the leaf and the root from the cache:\n{warm}")
+    output_keys_no_record(t, drv, "{enter} {get_full_file_name(das_exe())} -dasroot {root}",
+        "{root}/tests/module_cache/_fixtures/mc_cf_drv.das -- {rootFile} cache", tmp)
     fwrite(rootFile, "options gen2\nrequire mc_cf_leaf\n[export]\ndef main \{\n    print(\"\{leaf() + 1\}\\n\")\n\}\n")
     var edited : string
     var editedOk = run_child_reported(t, "edited", "{drv} cache", edited, "MC_CF_COMPILED")
-    editedOk = editedOk && served(edited, leafFile) && !served(edited, rootFile)
+    editedOk = editedOk && served(edited, "mc_cf_leaf", leafFile) && !served(edited, "", rootFile)
     t |> success(editedOk, "an edited root reparses while the leaf before it still serves:\n{edited}")
     var plain : string
     var plainOk = run_child_reported(t, "plain", drv, plain, "MC_CF_COMPILED")
-    plainOk = plainOk && !served(plain, leafFile) && !served(plain, rootFile)
+    plainOk = plainOk && !served(plain, "mc_cf_leaf", leafFile) && !served(plain, "", rootFile)
     t |> success(plainOk, "with the policy off the compile parses from source beside the record:\n{plain}")
     //! the key's two halves: other policies and other host arguments are other records
     var noopt : string
     var nooptOk = run_child_reported(t, "noopt", "{drv} cache noopt", noopt, "MC_CF_COMPILED")
-    nooptOk = nooptOk && !served(noopt, leafFile) && !served(noopt, rootFile)
+    nooptOk = nooptOk && !served(noopt, "mc_cf_leaf", leafFile) && !served(noopt, "", rootFile)
     t |> success(nooptOk, "other policies compile cold into a record of their own:\n{noopt}")
-    t |> equal(cache_files(cacheDir, "mc_cf_root"), 2, "the policies hash keys a second record")
+    t |> equal(records_in(cacheDir, "mc_cf_root"), 2, "the policies hash keys a second record")
     let hostArgs = "{enter} {get_full_file_name(das_exe())} -dasroot {root} -log-compile-time {root}/tests/module_cache/_fixtures/mc_cf_drv.das -- {rootFile} cache"
     var host : string
     var hostOk = run_child_reported(t, "host", hostArgs, host, "MC_CF_COMPILED")
-    hostOk = hostOk && !served(host, leafFile) && !served(host, rootFile)
+    hostOk = hostOk && !served(host, "mc_cf_leaf", leafFile) && !served(host, "", rootFile)
     t |> success(hostOk, "other host arguments compile cold into a record of their own:\n{host}")
-    t |> equal(cache_files(cacheDir, "mc_cf_root"), 3, "the host arguments key a third record")
+    t |> equal(records_in(cacheDir, "mc_cf_root"), 3, "the host arguments key a third record")
     //! a --jit-target after the separator is a compile input the key folds too - and folded as
     //! text, not as the NUL-separated occurrence list, or every field after it would leave the key
     var target : string
     var targetOk = run_child_reported(t, "target", "{drv} cache --jit-target x86_64-pc-linux-gnu", target, "MC_CF_COMPILED")
-    targetOk = targetOk && !served(target, leafFile) && !served(target, rootFile)
+    targetOk = targetOk && !served(target, "mc_cf_leaf", leafFile) && !served(target, "", rootFile)
     t |> success(targetOk, "a --jit-target compiles cold into a record of its own:\n{target}")
-    t |> equal(cache_files(cacheDir, "mc_cf_root"), 4, "the jit target keys a fourth record")
+    t |> equal(records_in(cacheDir, "mc_cf_root"), 4, "the jit target keys a fourth record")
     var targetNoopt : string
     var targetNooptOk = run_child_reported(t, "target noopt", "{drv} cache noopt --jit-target x86_64-pc-linux-gnu", targetNoopt, "MC_CF_COMPILED")
-    targetNooptOk = targetNooptOk && !served(targetNoopt, leafFile) && !served(targetNoopt, rootFile)
+    targetNooptOk = (targetNooptOk && !served(targetNoopt, "mc_cf_leaf", leafFile)
+        && !served(targetNoopt, "", rootFile))
     t |> success(targetNooptOk, "other policies beside a --jit-target still compile cold:\n{targetNoopt}")
-    t |> equal(cache_files(cacheDir, "mc_cf_root"), 5, "the policies hash survives the jit target in the key")
+    t |> equal(records_in(cacheDir, "mc_cf_root"), 5,
+        "the policies hash survives the jit target in the key")
     var depth : string
     var depthOk = run_child_reported(t, "depth", "{drv} cache depth", depth, "MC_CF_COMPILED")
-    depthOk = depthOk && !served(depth, leafFile) && !served(depth, rootFile)
+    depthOk = depthOk && !served(depth, "mc_cf_leaf", leafFile) && !served(depth, "", rootFile)
     t |> success(depthOk, "a fastcall depth cap is a policy the key folds, so it compiles cold:\n{depth}")
-    t |> equal(cache_files(cacheDir, "mc_cf_root"), 6, "max_fast_call_depth keys a sixth record")
+    t |> equal(records_in(cacheDir, "mc_cf_root"), 6, "max_fast_call_depth keys a sixth record")
     var err : string
     rmdir_rec(tmp, err)
 }
@@ -224,7 +234,8 @@ def test_hidden_require_not_served(t : T?) {
                 + "{fixtures}/mc_hidden_require_drv.das -- {rootFile} {project}")
             var out : string
             let ok = run_child_reported(t, name, drv, out, "MC_HR_ALLOW COMPILED")
-            t |> success(ok && !served(out, rootFile), "the forbidden module is not served:\n{out}")
+            t |> success(ok && !served(out, "", rootFile),
+                "the forbidden module is not served:\n{out}")
             let failed = find(out, "MC_HR_DENY FAILED") >= 0
             t |> success(failed, "the project rejects the compile:\n{out}")
             let named = find(out, "module 'fio_core' can't be required here") >= 0
@@ -257,18 +268,18 @@ def test_typedef_use_survives_the_cache(t : T?) {
     let marker = "MC_TYPEDEF_USED mc_tu_facade=true"
     var cold : string
     var coldOk = run_child_reported(t, "cold", drv, cold, marker)
-    coldOk = coldOk && !served(cold, rootFile)
+    coldOk = coldOk && !served(cold, "", rootFile)
     t |> success(coldOk, "the cold compile parses the root and records the module:\n{cold}")
     var warm : string
     var warmOk = run_child_reported(t, "warm", drv, warm, marker)
-    warmOk = warmOk && served(warm, rootFile)
+    warmOk = warmOk && served(warm, "", rootFile)
     t |> success(warmOk, "the warm compile serves the root and still answers:\n{warm}")
     //! an edited root reparses against a facade the cache serves
     t |> success(fwrite(rootFile, "{fread(rootFile)}\n"), "the root is edited")
     var mixed : string
     var mixedOk = run_child_reported(t, "mixed", drv, mixed, marker)
     let facadeFile = path_join(tmp, "mc_tu_facade.das")
-    mixedOk = mixedOk && !served(mixed, rootFile) && served(mixed, facadeFile)
+    mixedOk = mixedOk && !served(mixed, "", rootFile) && served(mixed, "mc_tu_facade", facadeFile)
     t |> success(mixedOk, "a reparsed root still answers for a served facade:\n{mixed}")
     var err : string
     rmdir_rec(tmp, err)

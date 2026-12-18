@@ -3613,8 +3613,16 @@ namespace das {
         return true;
     }
 
-    static bool cachedPoliciesMatch ( const CodeOfPolicies & a, const CodeOfPolicies & b ) {
-    #define DAS_POLICY_FIELD_SAME(f) if ( !(a.f == b.f) ) return false;
+    static CodeOfPolicies keyedPolicies ( const CodeOfPolicies & policies ) {
+        CodeOfPolicies keyed = policies;
+        keyed.jit_output_path.clear();
+        return keyed;
+    }
+
+    static bool cachedPoliciesMatch ( const CodeOfPolicies & stored, const CodeOfPolicies & current ) {
+        CodeOfPolicies storedKeyed = keyedPolicies(stored);
+        CodeOfPolicies currentKeyed = keyedPolicies(current);
+    #define DAS_POLICY_FIELD_SAME(f) if ( !(storedKeyed.f == currentKeyed.f) ) return false;
         DAS_MODULE_CACHE_POLICY_FIELDS(DAS_POLICY_FIELD_SAME)
     #undef DAS_POLICY_FIELD_SAME
         return true;
@@ -4210,6 +4218,11 @@ namespace das {
         return string(".cache/daslang/module_cache/") + stem + "-" + string(hex, 8) + ".dascache";
     }
 
+    int ModuleFileCache::unkeyedHostArgc ( const char * arg ) {
+        if ( int skip = das_dep_flag_argc(arg) ) return skip;
+        return (arg && strcmp(arg, "-output")==0) ? 2 : 0;
+    }
+
     string ModuleFileCache::embeddedHostOptions ( const CodeOfPolicies & policies ) {
         string key;
         Array args;
@@ -4218,13 +4231,13 @@ namespace das {
         for ( uint32_t i=1; i<args.size; ++i ) {
             const char * a = argv[i] ? argv[i] : "";
             if ( strcmp(a, "--") == 0 ) break;
-            if ( int skip = das_dep_flag_argc(a) ) { i += uint32_t(skip) - 1; continue; }
+            if ( int skip = unkeyedHostArgc(a) ) { i += uint32_t(skip) - 1; continue; }
             key += a;
             key += '\n';
         }
         SerializationStorageVector storage;
         AstSerializer ser(&storage, true);
-        CodeOfPolicies streamed = policies;
+        CodeOfPolicies streamed = keyedPolicies(policies);
         ser << streamed;
         storage.flush();
         string jitTarget = commandLineArgumentOccurrences("--jit-target");   // NUL-separated; the key hashes as a C string
