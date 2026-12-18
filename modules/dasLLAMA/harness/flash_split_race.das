@@ -4,7 +4,7 @@ options loop_unroll_cost = 0
 options disable_forward
 
 // The prefill window's f16 attention at every head the stocked models carry: the score slab's device pair (QK into the slab,
-// the row softmax, AV - pieced by `attn_slab_rows` as the window pieces it) against the one-pass flash with its key walk cut
+// the row softmax, AV - pieced by `attn_slab_rows`) against the one-pass flash with its key walk cut
 // into splits merged by the decode combine - the engine's `MetalAttnFlashSplit*` stamps and the lab's lost layouts
 // (`LabFlash*`) - the splits sized to bring the grid to `TARGET_TGS` threadgroups. Each arm's output against the pair's,
 // every element. Rounds: `race_pair_ms`, best of REPS.
@@ -18,6 +18,7 @@ require ?das_metal das_metal
 require dasllama/dasllama_metal_common
 require dasllama/dasllama_metal_kernels
 require dasllama/dasllama_metal_prefill
+require dasllama/dasllama_kv_dtype
 require _metal_race_fixture
 require dasllama/dasllama_metal_lens
 require _flash_split_kernels
@@ -148,7 +149,7 @@ def main {   // nolint:STYLE037,STYLE038 — one-shot race harness
                     let grow = hc.hsh ? mp * hc.kvmul : mp   //! the tile rows: a token's query heads under head-sharing
                     let gy = hc.hsh ? hc.heads / hc.kvmul : hc.heads
                     let tgs = ((grow + hc.rg * 16 - 1) / (hc.rg * 16)) * gy
-                    let plan = attn_flash_split_plan(AttnSplitBackEnd.matrix_unit, int64(hc.hsi), int64(hc.heads), int64(mp), int64(nk), int64(sh.window), int64(sh.tgs), int64(sh.min_keys))
+                    let plan = attn_flash_split_plan(AttnSplitBackEnd.matrix_unit, KVDtype.f16, int64(hc.hsi), int64(hc.heads), int64(mp), int64(nk), int64(sh.window), int64(sh.tgs), int64(sh.min_keys))
                     let nsplit = hc.engine ? int(plan.nsplit) : clamp((sh.tgs + tgs - 1) / tgs, 1, (nk + 15) / 16)
                     let split_keys = int(hc.engine ? plan.split_keys : attn_flash_split_keys(int64(nk), int64(nsplit), 16l))
                     let writes_rows = hc.engine && nsplit == 1 && !sh.hass   //! the engine's one split writes the rows, no merge

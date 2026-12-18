@@ -59,6 +59,8 @@ them. The pinned set's entries for the
   their controls, each at its derived staging bar against the whole-K tile: `q8_split_gate`, `kq_split_gate` on every
   split K-quant format, `base_split_gate` on the q8 and K-quant base split stamps, `bf16_split_gate`, and the dev-W
   half tile's split (`q8_devw_split_leg`) through the reduce's strided mode, a column tile narrower than its row.
+- `test_metal_gemm_kernels.das`'s `test_attn_flash_codec_stamps` cell must hold every codec flash stamp's threadgroup
+  memory within the 32 KiB every Apple GPU gives a threadgroup.
 - `test_metal_tts_kernels.das` must hold every case its cells call, at the bar each case sets and with that case's
   control; and by name: the causal cached attention row's decode step over 300 keys, past one 256-key stride of its
   staged scores; the dense tile reading zero past a layer's inputs; the conv tile's float and half stamps, picked by

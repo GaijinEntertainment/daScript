@@ -261,19 +261,6 @@ def with_kv_regions(n : int64; body : block<void>) {
     gpu_kv_regions_ask(was)
 }
 
-//! `body` with the window's one-pass flash knob pinned on (`set_metal_prefill_attn_flash`) - the key-split flash and the
-//! region-fed form route by it - the knob put back after
-def with_flash_pinned(body : block<void>) {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        let was = get_metal_prefill_attn_flash()
-        set_metal_prefill_attn_flash(true)
-        invoke(body)
-        set_metal_prefill_attn_flash(was)
-    } else {
-        invoke(body)
-    }
-}
-
 //! the census name of the key-split flash's stamp at head `hs` on the box's back end (`metal_prefill_attn_back_end`) - ask it after a window ran
 def attn_split_stamp(hs : int64) : string {
     static_if (typeinfo builtin_module_exists(das_metal)) {

@@ -11,6 +11,7 @@ require dasllama/dasllama_math
 require dasllama/dasllama_convert  // used only inside the Apple static_if half; off-Apple lint sees the branch compiled out
 require dasllama/dasllama_gemm_schema  // kq_qsb — the ONE per-format quant-plane stride source
 require dasllama/dasllama_kqformat  // KqFmt: the expert GEMV and per-32 mul_mm cells' format key
+require dasllama/dasllama_kv_dtype  // KVDtype: the masked flash's codec legs
 require ?das_metal dasllama/dasllama_metal_prefill  // the Phase-6 prefill kernel set (Apple builds)
 require ?das_metal dasllama/dasllama_metal_kernels  // the Wave C MoE routing kernel set (Apple builds)
 require dasllama/dasllama_gpu_kernels_common  // gk_half_pairs: the bf16 projection cell's stamp pick, the dispatcher's
@@ -3287,6 +3288,9 @@ def test_metal_prefill_kernels(t : T?) {
                 qsa_mask_flash_gate(t, dev, queue, 2, 8, 120, 70, 0, 9)   //! every row masked, seen blocks across a mask word's edge
                 qsa_mask_flash_gate(t, dev, queue, 1, 4, 129, 35, 33, 3)  //! one masked row past a whole tile of every-key rows
                 qsa_mask_flash_gate(t, dev, queue, 2, 12, 60, 40, 7, 5, far = true)
+                for (kdt in [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4, KVDtype.f32]) {   //! each codec's masked stamp over the region's bytes
+                    qsa_mask_flash_gate(t, dev, queue, 2, 12, 60, 40, 7, 5, kdt = kdt)
+                }
                 dn_scan_half_gate(t, dev, queue, 4, 4, 1)
                 dn_scan_half_gate(t, dev, queue, 2, 2, 37)   // npos x nvh off the prepare pass's 64-wide groups
                 // the fused deltanet step: two kv heads under four value heads, silu gate; one under three, sigmoid gate, state in plane two
@@ -6376,8 +6380,10 @@ let private MASK_FLASH_BAR = Bar(rel = 2e-3, poison_scaled = true)   //! a weigh
 //! over the same picks as lists (`enc_attn_gather16_c`, the combine) on the same halves; the flash over every key misses the
 //! bar (the control). Q, K and V bound past NaN rows, the keys past the deepest NaN, the mask plane past a lead of all-ones
 //! words, the output rows past sentinel rows and before more: the sentinels left as they were. Skips where the matrix unit's
-//! lane layout is another generation's (`rows8_probe_ok`)
-def private qsa_mask_flash_gate(t : T?; var dev, queue; kvh, kvmul, qoff, rows, mrow, nsel : int; far : bool = false) {
+//! lane layout is another generation's (`rows8_probe_ok`). A `kdt` codec runs the codec's masked stamp over the region's bytes
+//! (`kv_codec_plane`, the rows past the keys poisoned), its values on the codec's grid (`kv_val`)
+def private qsa_mask_flash_gate(t : T?; var dev, queue; kvh, kvmul, qoff, rows, mrow, nsel : int; far : bool = false;
+                                kdt : KVDtype = KVDtype.f16) {
     let hs = 256
     let heads = kvh * kvmul
     let qd = heads * hs
@@ -6390,7 +6396,10 @@ def private qsa_mask_flash_gate(t : T?; var dev, queue; kvh, kvmul, qoff, rows, 
     let mrows = rows - mrow
     let pieces = 1   //! the gather's split of a row's cells: these lists are short, the engine's a piece a 64-cell run at least
     let nanf = uint_bits_to_float(0x7FC00000u)
-    let tag = "qsa_mask_flash kvh={kvh} kv_mul={kvmul} qoff={qoff} rows={rows} masked from row {mrow} keep {nsel}{far ? " far" : ""}"
+    let codec = kdt != KVDtype.f16
+    assert(!(codec && far), "a codec leg binds its planes near")
+    let codec_word = codec ? " {kdt}" : ""
+    let tag = "qsa_mask_flash kvh={kvh} kv_mul={kvmul} qoff={qoff} rows={rows} masked from row {mrow} keep {nsel}{far ? " far" : ""}{codec_word}"
     return if (far && !far_room(t, dev, tag, [FAR_BIND_ROOM, FAR_BIND_ROOM]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
@@ -6399,7 +6408,9 @@ def private qsa_mask_flash_gate(t : T?; var dev, queue; kvh, kvmul, qoff, rows, 
             return
         }
         let kf = kernel_of(@@enc_attn_flash_mask_c)
-        var pso = mc |> keep_stamp(kf, err)
+        let kc = (kdt == KVDtype.tq4 ? kernel_of(@@enc_attn_flash_mask_tq4_c) : kdt == KVDtype.nvfp4 ? kernel_of(@@enc_attn_flash_mask_nv4_c)
+            : kdt == KVDtype.f32 ? kernel_of(@@enc_attn_flash_mask_f32_c) : kernel_of(@@enc_attn_flash_mask_q8_c))
+        var pso = codec ? (mc |> keep_stamp(kc, err)) : (mc |> keep_stamp(kf, err))
         return if (!tensor_pso_or_skip(t, tag, pso, dev, err))
         let kp = kernel_of(@@enc_attn_flash_c)
         var pso_p = mc |> keep_stamp(kp, err)
@@ -6423,9 +6434,13 @@ def private qsa_mask_flash_gate(t : T?; var dev, queue; kvh, kvmul, qoff, rows, 
         for (i in range(length(kh))) {
             let row = i / kvd - lead
             let live = row >= 0 && row < nk
-            kh[i] = float16(live ? float((i * 5 + 1) % 23 - 11) * 0.125 : nanf)
-            vh[i] = float16(live ? float((i * 11 + 5) % 19 - 9) * 0.25 : nanf)
+            kh[i] = float16(live ? kv_val(kdt, i, false) : nanf)
+            vh[i] = float16(live ? kv_val(kdt, i, true) : nanf)
         }
+        var inscope kvals <- [for (i in range(codec ? length(kh) : 0)); i / kvd >= lead && i / kvd < lead + nk ? float(kh[i]) : 1.0e30]
+        var inscope vvals <- [for (i in range(codec ? length(vh) : 0)); i / kvd >= lead && i / kvd < lead + nk ? float(vh[i]) : 1.0e30]
+        var inscope kb <- codec ? kv_codec_plane(kdt, kvals, kvd, false) : array<uint8>()
+        var inscope vb <- codec ? kv_codec_plane(kdt, vvals, kvd, true) : array<uint8>()
         var inscope qf <- [for (i in range(rows * qd)); float(qh[lead * qd + i])]
         var inscope kf32 <- [for (i in range(nk * kvd)); float(kh[lead * kvd + i])]
         var inscope vf32 <- [for (i in range(nk * kvd)); float(vh[lead * kvd + i])]
@@ -6466,6 +6481,9 @@ def private qsa_mask_flash_gate(t : T?; var dev, queue; kvh, kvmul, qoff, rows, 
         let bk = mc |> row_in(kh, bind_at(far))
         let bv = mc |> row_in(vh, bind_at(far))
         let kvat = bind_at(far) + uint64(lead * kvd * 2)
+        let bkc = codec ? (mc |> in_plain(kb)) : bk
+        let bvc = codec ? (mc |> in_plain(vb)) : bv
+        let kvat_c = codec ? uint64(lead * (length(kb) / (lead + nk + 16))) : kvat   //! the region's rows past the lead, in the codec's row bytes
         let bm = mc |> in_plain(mask)
         let bx = mc |> out_words((lead + rows + lead) * qd, -1000.0)
         let bxp = mc |> out_words((lead + rows + lead) * qd, -1000.0)
@@ -6486,8 +6504,14 @@ def private qsa_mask_flash_gate(t : T?; var dev, queue; kvh, kvmul, qoff, rows, 
         let tiles = int64((rows + 31) / 32)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             let (qb, k, v) = (mc.buf[bq], mc.buf[bk], mc.buf[bv])
-            invoke(kf.enc, enc, pso, qb, uint64(lead * qd * 2), k, kvat, v, kvat, mc.buf[bx], uint64(lead * qd * 4),
-                ma, mc.buf[bm], uint64(mlead * 4), tiles, int64(heads))
+            if (codec) {
+                let (kcb, vcb) = (mc.buf[bkc], mc.buf[bvc])
+                invoke(kc.enc, enc, pso, qb, uint64(lead * qd * 2), kcb, kvat_c, vcb, kvat_c, mc.buf[bx], uint64(lead * qd * 4),
+                    ma, mc.buf[bm], uint64(mlead * 4), kcb, kvat_c, vcb, kvat_c, tiles, int64(heads))
+            } else {
+                invoke(kf.enc, enc, pso, qb, uint64(lead * qd * 2), k, kvat, v, kvat, mc.buf[bx], uint64(lead * qd * 4),
+                    ma, mc.buf[bm], uint64(mlead * 4), tiles, int64(heads))
+            }
             invoke(kp.enc, enc, pso_p, qb, uint64(lead * qd * 2), k, kvat, v, kvat, mc.buf[bxp], uint64(lead * qd * 4),
                 attn_flash_whole_args(ka), tiles, int64(heads))
             stamp_run(sgq, pso_q) {

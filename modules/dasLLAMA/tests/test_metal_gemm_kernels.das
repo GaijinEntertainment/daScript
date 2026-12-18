@@ -17,6 +17,7 @@ require ?das_metal _rows8_probe   // rows8_probe_ok: the rows8 cells' layout ski
 require dasllama/dasllama_gemm_schema     // kq_qsb — the ONE per-format quant-plane stride source
 require dasllama/dasllama_kqformat        // KqFmt: the per-format stamp tables' key
 require dasllama/dasllama_gpu_math        // e8m0_half_f32: the mx4 truth's scale decode, the kernels' own
+require dasllama/dasllama_kv_dtype         // KVDtype: the key-split flash's stamp table is keyed by the region's codec
 require _compares   // check_exact: the double-buffered arms' bit identity
 require _kernel_oracles   // padded_bases: the MoE route's padded prefix; dense_ref_env / dense_ref_rows / strided_ref
 require math
@@ -1835,11 +1836,6 @@ def private attn_dev_pair_gate(t : T?; var dev, queue; mt, heads, hs, kv_mul, mp
     }
 }
 
-//! the flash cells' K and V elements, by their index in an unringed plane
-def private kv_elem_k(i : int) : float => float((i * 5 + 1) % 23 - 11) * 0.125
-
-def private kv_elem_v(i : int) : float => float((i * 11 + 5) % 19 - 9) * 0.25
-
 //! a key-split flash cell's planes and shape, as `attn_flash_gate` made them
 struct FlashLeg {
     tag : string
@@ -1859,11 +1855,36 @@ struct FlashLeg {
 
 //! `kf` over `fl.nsplit` splits in its back end's layout (`sg`), merged into `fl.bxb`; false where a stamp does not build or the cell did not run
 def private flash_split_leg(t : T?; var dev; var mc; fl : FlashLeg; ka; kf : auto(KF); sg : bool = false) : bool {
-    let lay = attn_flash_split_layout(sg ? AttnSplitBackEnd.simdgroup : AttnSplitBackEnd.matrix_unit, int64(ka.head_size))
-    let (part_dims, head_parts, row_groups) = (int(lay.part_dims), int(lay.head_parts), int(lay.row_groups))
     var err : string
     var pso = mc |> keep_stamp(kf, err)
     return false if (sg ? !pso_ok(t, fl.tag, pso, err) : !tensor_pso_or_skip(t, fl.tag, pso, dev, err))
+    return flash_leg_run(t, dev, mc, fl, ka, sg, KVDtype.f16) $(enc : MetalComputeEncoder?; bout : MetalBuffer?; var sa : AttnFlashArgs; tiles : int64) {
+        invoke(kf.enc, enc, pso, mc.buf[fl.bq], uint64(fl.lead * fl.qd * 2), mc.buf[fl.bk], uint64(fl.lead * fl.kvd * 2), mc.buf[fl.bv],
+            uint64(fl.lead * fl.kvd * 2), bout, 0ul, sa, tiles, int64(fl.heads), int64(fl.nsplit))
+    }
+}
+
+//! the codec stamp `kf` over a `kdt` region of `rowb` bytes a row, K and V bound past `fl.lead` rows as halfwords and as their
+//! codec's bytes alike; `flash_split_leg`'s plan, merge and dead rows
+def private flash_codec_leg(t : T?; var dev; var mc; fl : FlashLeg; ka; kf : auto(KF); sg : bool; kdt : KVDtype; rowb : int) : bool {
+    var err : string
+    var pso = mc |> keep_stamp(kf, err)
+    return false if (sg ? !pso_ok(t, fl.tag, pso, err) : !tensor_pso_or_skip(t, fl.tag, pso, dev, err))
+    let off = uint64(fl.lead * rowb)
+    return flash_leg_run(t, dev, mc, fl, ka, sg, kdt) $(enc : MetalComputeEncoder?; bout : MetalBuffer?; var sa : AttnFlashArgs; tiles : int64) {
+        invoke(kf.enc, enc, pso, mc.buf[fl.bq], uint64(fl.lead * fl.qd * 2), mc.buf[fl.bk], off, mc.buf[fl.bv], off, bout, 0ul, sa,
+            mc.buf[fl.bk], off, mc.buf[fl.bv], off, tiles, int64(fl.heads), int64(fl.nsplit))
+    }
+}
+
+//! a key-split stamp's leg: `stamp` encodes the stamp into the plane it is handed - the rows where one split writes them, else the
+//! partial plane `MetalAttnFlashComb` merges into `fl.bxb`; the last tile's dead rows write no partial
+//! `stamp`'s Metal arguments untyped: the Apple half alone instantiates it
+def private flash_leg_run(t : T?; var dev; var mc; fl : FlashLeg; ka; sg : bool; kdt : KVDtype;
+                          stamp : block<(enc : auto(EN); bout : auto(BO); var sa : auto(SA); tiles : int64) : void>) : bool {
+    let lay = attn_flash_split_layout(sg ? AttnSplitBackEnd.simdgroup : AttnSplitBackEnd.matrix_unit, kdt, int64(ka.head_size))
+    let (part_dims, head_parts, row_groups) = (int(lay.part_dims), int(lay.head_parts), int(lay.row_groups))
+    var err : string
     let kc = kernel_of(@@enc_attn_flash_comb_c)
     var pcomb = mc |> keep_stamp(kc, err)
     return false if (!tensor_pso_or_skip(t, fl.tag, pcomb, dev, err))
@@ -1876,9 +1897,7 @@ def private flash_split_leg(t : T?; var dev; var mc; fl : FlashLeg; ka; kf : aut
     var cka = SqAttnCombDArgs(nchmax = uint(fl.nsplit), nheads = uint(fl.heads * head_parts), hs = uint(part_dims), hass = ka.hass, hdiv = uint(head_parts))
     let writes_rows = fl.nsplit == 1 && ka.hass == 0u   //! the engine's one split: the stamp writes the rows, no merge
     let ran = mc |> cell_record(t, fl.tag) $(enc : MetalComputeEncoder?) {
-        invoke(kf.enc, enc, pso, mc.buf[fl.bq], uint64(fl.lead * fl.qd * 2), mc.buf[fl.bk], uint64(fl.lead * fl.kvd * 2), mc.buf[fl.bv],
-            uint64(fl.lead * fl.kvd * 2), mc.buf[writes_rows ? fl.bxb : bpart], 0ul, sa, int64((fl.rows + tile - 1) / tile), int64(fl.heads),
-            int64(fl.nsplit))
+        invoke(stamp, enc, mc.buf[writes_rows ? fl.bxb : bpart], sa, int64((fl.rows + tile - 1) / tile))
         if (!writes_rows) {
             invoke(kc.enc, enc, pcomb, mc.buf[bpart], mc.buf[fl.bxb], 0ul, cka, mc.buf[fl.bsink], int64(fl.heads * head_parts), int64(fl.rows))
         }
@@ -1908,6 +1927,7 @@ struct private FlashOracleArgs {
     ulo : int
     softcap : float
     hass : bool
+    kdt : KVDtype = KVDtype.f16   //!< the region's codec: the K and V values `kv_val` gives it
 }
 
 //! the window flash's double reference over the halves in `qh` and the keys and values `kv_elem_k` / `kv_elem_v` give: `want`
@@ -1927,7 +1947,7 @@ def private flash_oracle(qh : array<float16>; sinks : array<float>; o : FlashOra
             for (pos in range(jlo, cnt)) {
                 var acc = 0.0lf
                 for (d in range(o.hs)) {
-                    acc += double(float(qh[(o.lead + m) * o.qd + h * o.hs + d])) * double(float(float16(kv_elem_k((o.lead + pos) * o.kvd + kvo + d))))
+                    acc += double(float(qh[(o.lead + m) * o.qd + h * o.hs + d])) * double(float(float16(kv_val(o.kdt, (o.lead + pos) * o.kvd + kvo + d, false))))
                 }
                 let cap = double(o.softcap)
                 pw[pos] = o.softcap > 0.0 ? cap * (1.0lf - 2.0lf / (exp(acc * 2.0lf / cap) + 1.0lf)) : acc
@@ -1942,7 +1962,7 @@ def private flash_oracle(qh : array<float16>; sinks : array<float>; o : FlashOra
                 var acc = 0.0lf
                 var ev = 0.0lf
                 for (pos in range(jlo, cnt)) {
-                    let p = pw[pos] / tot * double(float(float16(kv_elem_v((o.lead + pos) * o.kvd + kvo + col))))
+                    let p = pw[pos] / tot * double(float(float16(kv_val(o.kdt, (o.lead + pos) * o.kvd + kvo + col, true))))
                     acc += p
                     ev += abs(p)
                 }
@@ -1953,6 +1973,18 @@ def private flash_oracle(qh : array<float16>; sinks : array<float>; o : FlashOra
     }
 }
 
+//! the codec flash stamp over a `kdt` region at a head of `hs` on the back end `sg` names
+def private flash_codec_kernel(sg; kdt : KVDtype; hs : int) {   //! `sg` untyped: the Apple half alone instantiates it
+    return (sg ? (kdt == KVDtype.q8_0 ? (hs == 64 ? kernel_of(@@enc_attn_flash_sg_q864_c) : hs == 96 ? kernel_of(@@enc_attn_flash_sg_q896_c) : hs == 128 ? kernel_of(@@enc_attn_flash_sg_q8128_c) : hs == 256 ? kernel_of(@@enc_attn_flash_sg_q8256_c) : kernel_of(@@enc_attn_flash_sg_q8512_c))
+            : kdt == KVDtype.tq4 ? (hs == 64 ? kernel_of(@@enc_attn_flash_sg_tq464_c) : hs == 96 ? kernel_of(@@enc_attn_flash_sg_tq496_c) : hs == 128 ? kernel_of(@@enc_attn_flash_sg_tq4128_c) : hs == 256 ? kernel_of(@@enc_attn_flash_sg_tq4256_c) : kernel_of(@@enc_attn_flash_sg_tq4512_c))
+            : kdt == KVDtype.nvfp4 ? (hs == 64 ? kernel_of(@@enc_attn_flash_sg_nv464_c) : hs == 96 ? kernel_of(@@enc_attn_flash_sg_nv496_c) : hs == 128 ? kernel_of(@@enc_attn_flash_sg_nv4128_c) : hs == 256 ? kernel_of(@@enc_attn_flash_sg_nv4256_c) : kernel_of(@@enc_attn_flash_sg_nv4512_c))
+            : (hs == 64 ? kernel_of(@@enc_attn_flash_sg_f3264_c) : hs == 96 ? kernel_of(@@enc_attn_flash_sg_f3296_c) : hs == 128 ? kernel_of(@@enc_attn_flash_sg_f32128_c) : hs == 256 ? kernel_of(@@enc_attn_flash_sg_f32256_c) : kernel_of(@@enc_attn_flash_sg_f32512_c)))
+        : (kdt == KVDtype.q8_0 ? (hs == 64 ? kernel_of(@@enc_attn_flash_q864_c) : hs == 96 ? kernel_of(@@enc_attn_flash_q896_c) : hs == 128 ? kernel_of(@@enc_attn_flash_q8128_c) : hs == 256 ? kernel_of(@@enc_attn_flash_q8256_c) : kernel_of(@@enc_attn_flash_q8512_c))
+            : kdt == KVDtype.tq4 ? (hs == 64 ? kernel_of(@@enc_attn_flash_tq464_c) : hs == 96 ? kernel_of(@@enc_attn_flash_tq496_c) : hs == 128 ? kernel_of(@@enc_attn_flash_tq4128_c) : hs == 256 ? kernel_of(@@enc_attn_flash_tq4256_c) : kernel_of(@@enc_attn_flash_tq4512_c))
+            : kdt == KVDtype.nvfp4 ? (hs == 64 ? kernel_of(@@enc_attn_flash_nv464_c) : hs == 96 ? kernel_of(@@enc_attn_flash_nv496_c) : hs == 128 ? kernel_of(@@enc_attn_flash_nv4128_c) : hs == 256 ? kernel_of(@@enc_attn_flash_nv4256_c) : kernel_of(@@enc_attn_flash_nv4512_c))
+            : (hs == 64 ? kernel_of(@@enc_attn_flash_f3264_c) : hs == 96 ? kernel_of(@@enc_attn_flash_f3296_c) : hs == 128 ? kernel_of(@@enc_attn_flash_f32128_c) : hs == 256 ? kernel_of(@@enc_attn_flash_f32256_c) : kernel_of(@@enc_attn_flash_f32512_c))))
+}
+
 //! the one-pass window attention at a head of `hs` (`MetalAttnFlash` at 256, or with `nsplit` > 0 the key-split stamp of the
 //! head merged by `MetalAttnFlashComb`): `rows` causal rows of `heads` query heads over
 //! `heads / kv_mul` KV heads behind `qoff` keys against a double softmax over the same halves, the bar the device pair's - each
@@ -1961,9 +1993,11 @@ def private flash_oracle(qh : array<float16>; sinks : array<float>; o : FlashOra
 //! another generation's (`rows8_probe_ok`), the layout the stamp assumes
 def private attn_flash_gate(t : T?; var dev, queue; heads, kv_mul, rows, qoff, lead : int; far_kv : bool = false; hs : int = 256; nsplit : int = 0;
                             window : int = 0; softcap : float = 0.0; hass : bool = false; uend : int = 0; ulo : int = 0; ring : int = 0;
-                            sg : bool = false) {
-    let tag = "attn_flash{sg ? " sg" : ""} hs={hs} h={heads} kv_mul={kv_mul} rows={rows} qoff={qoff} lead={lead} splits={nsplit} window={window} cap={softcap} sinks={hass} span={ulo}..{uend} ring={ring}{far_kv ? " far K and V" : ""}"
+                            sg : bool = false; kdt : KVDtype = KVDtype.f16) {
+    let codec_word = kdt != KVDtype.f16 ? " {kdt}" : ""
+    let tag = "attn_flash{sg ? " sg" : ""}{codec_word} hs={hs} h={heads} kv_mul={kv_mul} rows={rows} qoff={qoff} lead={lead} splits={nsplit} window={window} cap={softcap} sinks={hass} span={ulo}..{uend} ring={ring}{far_kv ? " far K and V" : ""}"
     assert(lead == 0 || !far_kv, "a far K or V plane starts at its first row")
+    assert(kdt == KVDtype.f16 || (!far_kv && nsplit > 0), "a codec's flash is the key split's, its planes near")
     assert(ring == 0 || (lead == 0 && !far_kv && ring % (sg ? 64 : 16) == 0 && window + rows <= ring), "a ring holds every key a row reads")
     assert(!sg || (nsplit > 0 && qoff + rows >= 64), "the simdgroup stamps split and read 64 keys behind the last row")
     assert(heads / kv_mul >= 2, "two K/V heads or more: the control reads every head's keys off the first")
@@ -1980,39 +2014,46 @@ def private attn_flash_gate(t : T?; var dev, queue; heads, kv_mul, rows, qoff, l
         let kvd = (heads / kv_mul) * hs
         let nk = qoff + rows
         let nkp = (nk + 15) / 16 * 16
-        var inscope qh, kh, vh : array<float16>
+        var inscope qh : array<float16>
+        var inscope kvals, vvals : array<float>   //! the K and V values; an f16 cell's planes their halves, a codec's their codec's bytes
         qh |> resize((lead + rows) * qd)
         let plane_rows = ring > 0 ? ring + 16 : lead + nkp + 16   //! the planes' rows: a ring's, or every key's behind the lead
-        kh |> resize(plane_rows * kvd)
-        vh |> resize(plane_rows * kvd)
+        kvals |> resize(plane_rows * kvd)
+        vvals |> resize(plane_rows * kvd)
         for (i in range(length(qh))) {
             qh[i] = float16(i < lead * qd ? 977.0 : float((i * 7 + 3) % 29 - 14) / 256.0)   //! the softmax scale folded: scores of a few units
         }
-        for (i in range(length(kh))) {   // a key position's element off its unringed index; a row no store wrote non-finite
+        let foreign = kdt == KVDtype.f16 ? 977.0 : 1.0e30   //! a codec's foreign rows poisoned too: no value of 977 is on its grid
+        for (i in range(length(kvals))) {   // a key position's element off its unringed index; a row no store wrote non-finite
             let row = i / kvd - lead
             let live = ring == 0 && row >= 0 && row < nk
-            kh[i] = float16(live ? kv_elem_k(i) : (row < 0 ? 977.0 : 1.0e30))
-            vh[i] = float16(live ? kv_elem_v(i) : (row < 0 ? 977.0 : 1.0e30))
+            kvals[i] = live ? kv_val(kdt, i, false) : (row < 0 ? foreign : 1.0e30)
+            vvals[i] = live ? kv_val(kdt, i, true) : (row < 0 ? foreign : 1.0e30)
         }
         if (ring > 0) {
             for (pos in range(max(0, nk - ring), nk)) {
                 for (c in range(kvd)) {
-                    kh[(pos % ring) * kvd + c] = float16(kv_elem_k(pos * kvd + c))
-                    vh[(pos % ring) * kvd + c] = float16(kv_elem_v(pos * kvd + c))
+                    kvals[(pos % ring) * kvd + c] = kv_val(kdt, pos * kvd + c, false)
+                    vvals[(pos % ring) * kvd + c] = kv_val(kdt, pos * kvd + c, true)
                 }
             }
         }
+        var inscope kh <- [for (x in kvals); float16(x)]
+        var inscope vh <- [for (x in vvals); float16(x)]
         var inscope sinks <- [for (h in range(heads)); float(h % 3) * 0.75 - 0.5]
         var inscope want, env : array<float>
         let oa = FlashOracleArgs(heads = heads, kv_mul = kv_mul, hs = hs, rows = rows, qoff = qoff, lead = lead, qd = qd, kvd = kvd,
-            window = window, uend = uend, ulo = ulo, softcap = softcap, hass = hass)
+            window = window, uend = uend, ulo = ulo, softcap = softcap, hass = hass, kdt = kdt)
         flash_oracle(qh, sinks, oa, want, env)
         let ka = AttnArgs(qd = uint(qd), kv_dim = uint(far_kv ? FAR_KV_TILE_ELEMS : kvd), head_size = uint(hs), kv_mul = uint(kv_mul),
             npos = uint(nk), np32 = uint(nkp), scale = 1.0, qoff = uint(qoff), qrows = uint(rows), window = uint(window), softcap = softcap,
             hass = hass ? 1u : 0u, uend = uint(uend), ulo = uint(ulo), ring = uint(ring))
         let bq = mc |> in_plain(qh)
-        let bk = far_kv ? (mc |> in_strided(kh, nkp + 16, uint64(FAR_KV_TILE_ELEMS) * 2ul)) : (mc |> in_plain(kh))
-        let bv = far_kv ? (mc |> in_strided(vh, nkp + 16, uint64(FAR_KV_TILE_ELEMS) * 2ul)) : (mc |> in_plain(vh))
+        let codec = kdt != KVDtype.f16
+        var inscope kb <- codec ? kv_codec_plane(kdt, kvals, kvd, false) : array<uint8>()
+        var inscope vb <- codec ? kv_codec_plane(kdt, vvals, kvd, true) : array<uint8>()
+        let bk = codec ? (mc |> in_plain(kb)) : far_kv ? (mc |> in_strided(kh, nkp + 16, uint64(FAR_KV_TILE_ELEMS) * 2ul)) : (mc |> in_plain(kh))
+        let bv = codec ? (mc |> in_plain(vb)) : far_kv ? (mc |> in_strided(vh, nkp + 16, uint64(FAR_KV_TILE_ELEMS) * 2ul)) : (mc |> in_plain(vh))
         let mp = (rows + 31) / 32 * 32   //! the output padded to whole 32-row tiles: a dead row's write lands in the pad
         let bxb = mc |> out_words(mp * qd, -1000.0)
         var ran = false
@@ -2027,7 +2068,9 @@ def private attn_flash_gate(t : T?; var dev, queue; heads, kv_mul, rows, qoff, l
         } else {
             let fl = FlashLeg(tag = tag, heads = heads, rows = rows, nk = nk, nsplit = nsplit, qd = qd, kvd = kvd, lead = lead, bq = bq, bk = bk,
                 bv = bv, bxb = bxb, bsink = mc |> in_(sinks))
-            if (sg) {
+            if (codec) {
+                ran = flash_codec_leg(t, dev, mc, fl, ka, flash_codec_kernel(sg, kdt, hs), sg, kdt, length(kb) / plane_rows)
+            } elif (sg) {
                 if (hs == 64) {
                     ran = flash_split_leg(t, dev, mc, fl, ka, kernel_of(@@enc_attn_flash_sg64_c), sg = true)
                 } elif (hs == 96) {
@@ -2693,15 +2736,15 @@ def test_attn_flash_split_plane_holds_prefixes(t : T?) {
             for (be in [AttnSplitBackEnd.matrix_unit, AttnSplitBackEnd.simdgroup]) {
                 for (hs in [64l, 128l, 256l, 512l]) {
                     let (rows, nk) = (40l, 2056l)   // 16 heads past a dense line: 32 dense rows take more splits than all 40
-                    let sized = attn_flash_split_bytes_max(be, hs, 16l, rows, nk)
+                    let sized = attn_flash_split_bytes_max(be, KVDtype.f16, hs, 16l, rows, nk)
                     var short = 0
                     for (r in range64(1l, rows + 1l)) {
-                        let need = attn_flash_split_plan(be, hs, 16l, r, nk - rows + r, 0l).part_bytes
+                        let need = attn_flash_split_plan(be, KVDtype.f16, hs, 16l, r, nk - rows + r, 0l).part_bytes
                         short += need > sized ? 1 : 0
                     }
                     t |> equal(short, 0, "head {hs}, back end {be}: every prefix's plan fits the plane sized for {rows} rows")
                 }
-                t |> success(attn_flash_split_plan(be, 128l, 16l, 32l, 2048l, 0l).part_bytes > attn_flash_split_plan(be, 128l, 16l, 40l, 2056l, 0l).part_bytes,
+                t |> success(attn_flash_split_plan(be, KVDtype.f16, 128l, 16l, 32l, 2048l, 0l).part_bytes > attn_flash_split_plan(be, KVDtype.f16, 128l, 16l, 40l, 2056l, 0l).part_bytes,
                     "the control, back end {be}: at a head of 128 the 32-row prefix asks a larger plane than all 40 rows")
             }
         } else {
@@ -2742,6 +2785,47 @@ def test_attn_flash_sg_stamps(t : T?) {
             }
         } else {
             t |> skip("no dasMetal in this build; the simdgroup flash is a Metal stamp")
+        }
+    }
+}
+
+[test(description = "The key-split flash over a q8_0, tq4, nvfp4 and f32 region - each codec's rows decoded as the stamp stages them - matches a double softmax over the codec's own values at heads of 64, 96, 128, 256 and 512, on the matrix unit's wide tiles and on simdgroup matrices: splits behind foreign rows over rows off the tile, and a sliding window over a ring past its wrap, every case with its must-miss control.")]
+def test_attn_flash_codec_stamps(t : T?) {
+    t |> run("attn flash codecs: every codec, head and back end against the double oracle") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            var inscope tg_bytes <- [metal_attn_flash_q864_msl_tgmem, metal_attn_flash_sg_q864_msl_tgmem, metal_attn_flash_q896_msl_tgmem,
+                metal_attn_flash_sg_q896_msl_tgmem, metal_attn_flash_q8128_msl_tgmem, metal_attn_flash_sg_q8128_msl_tgmem,
+                metal_attn_flash_q8256_msl_tgmem, metal_attn_flash_sg_q8256_msl_tgmem, metal_attn_flash_q8512_msl_tgmem,
+                metal_attn_flash_sg_q8512_msl_tgmem, metal_attn_flash_mask_q8_msl_tgmem, metal_attn_flash_tq464_msl_tgmem,
+                metal_attn_flash_sg_tq464_msl_tgmem, metal_attn_flash_tq496_msl_tgmem, metal_attn_flash_sg_tq496_msl_tgmem,
+                metal_attn_flash_tq4128_msl_tgmem, metal_attn_flash_sg_tq4128_msl_tgmem, metal_attn_flash_tq4256_msl_tgmem,
+                metal_attn_flash_sg_tq4256_msl_tgmem, metal_attn_flash_tq4512_msl_tgmem, metal_attn_flash_sg_tq4512_msl_tgmem,
+                metal_attn_flash_mask_tq4_msl_tgmem, metal_attn_flash_nv464_msl_tgmem, metal_attn_flash_sg_nv464_msl_tgmem,
+                metal_attn_flash_nv496_msl_tgmem, metal_attn_flash_sg_nv496_msl_tgmem, metal_attn_flash_nv4128_msl_tgmem,
+                metal_attn_flash_sg_nv4128_msl_tgmem, metal_attn_flash_nv4256_msl_tgmem, metal_attn_flash_sg_nv4256_msl_tgmem,
+                metal_attn_flash_nv4512_msl_tgmem, metal_attn_flash_sg_nv4512_msl_tgmem, metal_attn_flash_mask_nv4_msl_tgmem,
+                metal_attn_flash_f3264_msl_tgmem, metal_attn_flash_sg_f3264_msl_tgmem, metal_attn_flash_f3296_msl_tgmem,
+                metal_attn_flash_sg_f3296_msl_tgmem, metal_attn_flash_f32128_msl_tgmem, metal_attn_flash_sg_f32128_msl_tgmem,
+                metal_attn_flash_f32256_msl_tgmem, metal_attn_flash_sg_f32256_msl_tgmem, metal_attn_flash_f32512_msl_tgmem,
+                metal_attn_flash_sg_f32512_msl_tgmem, metal_attn_flash_mask_f32_msl_tgmem]
+            for (b in tg_bytes) {   //! Metal's threadgroup memory on every Apple GPU: a stamp past it has no defined pipeline
+                t |> success(b <= 32768ul, "a codec flash stamp's threadgroup memory fits 32 KiB ({b} bytes)")
+            }
+            for (i in range(11, length(tg_bytes))) {   //! the engine encodes every codec through the q8_0 stamp's builder (`alt_of`)
+                t |> equal(tg_bytes[i], tg_bytes[i % 11], "a codec flash stamp's threadgroup memory is its q8_0 sibling's, whose builder sets it")
+            }
+            with_metal_gate(t) $(var dev : MetalDevice?; var queue : MetalCommandQueue?) {
+                for (kdt in [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4, KVDtype.f32]) {
+                    for (sg in [false, true]) {
+                        for (hs in [64, 96, 128, 256, 512]) {
+                            attn_flash_gate(t, dev, queue, 4, 2, 40, 96, 3, hs = hs, nsplit = 3, sg = sg, kdt = kdt)                         // splits behind foreign rows
+                            attn_flash_gate(t, dev, queue, 4, 2, 64, 300, 0, hs = hs, nsplit = 2, window = 96, ring = 192, sg = sg, kdt = kdt)  // a window over a ring past its wrap
+                        }
+                    }
+                }
+            }
+        } else {
+            t |> skip("no dasMetal in this build; the codec flash is a Metal stamp")
         }
     }
 }

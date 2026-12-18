@@ -312,6 +312,23 @@ def private pf_enc_kv_feed(enc : MetalComputeEncoder?; dt : KVDtype; bk, bv : Me
     }
 }
 
+//! A segment's window rows stored in its region at their positions, a ringed layer's in its ring's slots: an f16 region's as
+//! halves, another codec's through its store stamp (`u_n`: the f32 copy's count of the segment's elements)
+[arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
+def private pf_enc_seg_rows(t : Model; enc : MetalComputeEncoder?; kvdt : KVDtype; sg : PfSeg; l : int64; bk, bv : MetalBuffer?; kvd, hs : int64;
+                            u_n : MetalBuffer?) {
+    let lb = uint64(kv_region_lbase(t, kvdt, sg.reg_cap, l))
+    kv_region_ring_pieces(t, l, sg.start_pos, sg.start_pos + sg.npos) $(p0, n, slot : int64) {
+        let rows_off = uint64(slot * kv_row_bytes(kvdt, kvd))
+        let src = sg.row0 + (p0 - sg.start_pos)
+        if (kvdt == KVDtype.f16) {
+            enc_kv_twin(enc, bk, bv, g_arena, g_arena, 1.0, n * kvd, sg.reg_koff + lb + rows_off, sg.reg_voff + lb + rows_off, uint64(src * kvd))
+        } else {
+            pf_enc_kv_feed(enc, kvdt, bk, bv, src, n, kvd, hs, sg.reg_koff + lb + rows_off, sg.reg_voff + lb + rows_off, n == sg.npos ? u_n : null)
+        }
+    }
+}
+
 //! ... one run of them: q8_0, tq4 and nvfp4 through their store stamps, f32 a copy (`u_n` holds the run's elements)
 def private pf_enc_kv_feed_run(enc : MetalComputeEncoder?; dt : KVDtype; bk, bv : MetalBuffer?; src_row, rows, kvd, hs : int64;
                                mkoff, mvoff : uint64; u_n : MetalBuffer?) {
@@ -330,74 +347,6 @@ def private pf_enc_kv_feed_run(enc : MetalComputeEncoder?; dt : KVDtype; bk, bv 
         enc_kv_rows_q8(enc, bk, soff, bv, soff, g_arena, mkoff, g_arena, g_arena, mvoff, g_arena, ka, 2l * rows * kvd)   // a lane an element
     }
 }
-
-//! `pf_enc_kv_feed`'s way back under a block codec: the slab's `rows` rows decoded into the panels' rows from `src_row`, so the
-//! window's attention reads its own rows as the region stores them, as the CPU chain's and every later step's does
-[arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
-def private pf_enc_kv_load(enc : MetalComputeEncoder?; dt : KVDtype; bk, bv : MetalBuffer?; src_row, rows, kvd, hs : int64; mkoff, mvoff : uint64) {
-    let run = pf_kv_rows_run(kvd)
-    let rowb = uint64(kv_row_bytes(dt, kvd))
-    var at = 0l
-    while (at < rows) {
-        let n = min(rows - at, run)
-        pf_enc_kv_load_run(enc, dt, bk, bv, src_row + at, n, kvd, hs, mkoff + uint64(at) * rowb, mvoff + uint64(at) * rowb)
-        at += n
-    }
-}
-
-def private pf_enc_kv_load_run(enc : MetalComputeEncoder?; dt : KVDtype; bk, bv : MetalBuffer?; src_row, rows, kvd, hs : int64; mkoff, mvoff : uint64) {
-    let soff = uint64(src_row * kvd * 4l)
-    var ka = KvRowsArgs(rows = uint(rows), nblk = uint(kvd / 32l), hs = uint(hs))
-    if (dt == KVDtype.tq4) {
-        enc_kv_load_tq4(enc, bk, soff, bv, soff, g_arena, mkoff, g_arena, g_arena, mvoff, g_arena, signs_buffer(), ka, 2l * (kvd / hs), rows, hs)
-    } elif (dt == KVDtype.nvfp4) {
-        enc_kv_load_nv4(enc, bk, soff, bv, soff, g_arena, mkoff, g_arena, mvoff, ka, 2l * rows * kvd)
-    } else {
-        enc_kv_load_q8(enc, bk, soff, bv, soff, g_arena, mkoff, g_arena, g_arena, mvoff, g_arena, ka, 2l * rows * kvd)
-    }
-}
-
-//! whether the window decodes a block codec's fed rows back into its panels (`pf_enc_kv_load`): the codec's stamp built
-def private pf_kv_load_ok(dt : KVDtype) : bool {
-    return g_pso_kv_load_q8 != null if (dt == KVDtype.q8_0)
-    return g_pso_kv_load_tq4 != null if (dt == KVDtype.tq4)
-    return g_pso_kv_load_nv4 != null if (dt == KVDtype.nvfp4)
-    return false
-}
-
-//! whether layer `l`'s cached rows of a panel-fed window come off the region on the device and not the host's decode of the region's memory,
-//! decoded by the codec's load stamp where a row of the window reads the panel's keys: a block codec's region, the
-//! layer a row a position
-[arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
-def private pf_cached_on_device(t : Model; l : int64; dt : KVDtype; panel_stores : bool) : bool
-    => panel_stores && g_pf_cached_dev_seat && kv_region_ring(t, l) == 0l && pf_kv_load_ok(dt)
-
-//! A window session's K/V codec its region feed serves: the f16 halves, or a block or f32 codec on both sides whose rows the
-//! store stamps quantize (a tq4 head is the rotation's power of two inside the threadgroup)
-def private pf_kv_feed_codec_ok(t : Model; s : Session) : bool {
-    let dt = s.kv_dtype_k
-    if (dt != s.kv_dtype_v) {
-        return false
-    }
-    if (dt == KVDtype.f16 || dt == KVDtype.f32) {
-        return true
-    }
-    if (dt == KVDtype.q8_0) {
-        return g_pso_kv_rows_q8 != null
-    }
-    if (dt == KVDtype.nvfp4) {
-        return g_pso_kv_rows_nv4 != null
-    }
-    if (dt == KVDtype.tq4) {
-        let hs = t.config.head_size
-        let hs_sw = t.config.head_size_swa > 0l ? t.config.head_size_swa : hs
-        return g_pso_kv_rows_tq4 != null && tq4_head_ok(hs) && tq4_head_ok(hs_sw)
-    }
-    return false
-}
-
-//! a head the tq4 rotation spans inside one threadgroup: a power of two, a whole simdgroup, no wider than the shell's buffer
-def private tq4_head_ok(hs : int64) : bool => hs >= 32l && hs <= TQ4_SIGNS_MAX_HS && (hs & (hs - 1l)) == 0l
 
 [metal_dispatch(name = "enc_dequant_q8h", pso = "g_pf_pso_dq_q8", tg = 256, grid = "total/256", params = "total : int64")]
 class MetalDequantQ8H {
@@ -6352,21 +6301,6 @@ def pf_enc_qkn(enc : MetalComputeEncoder?; bq, bk, bv : MetalBuffer?; koff : uin
     }
 }
 
-let private ATTN_SLAB_SCORES = 0x100000000ul   //! the scores a slab holds at the most past one step of rows: 8 GiB of halves
-var private g_attn_slab_scores = ATTN_SLAB_SCORES
-
-//! a test's stand-in for the scores a slab holds (0 = `ATTN_SLAB_SCORES`): the pieced window's seam
-def public set_metal_attn_slab_scores_probe_(scores : uint64) {
-    g_attn_slab_scores = scores == 0ul ? ATTN_SLAB_SCORES : scores
-}
-
-def public get_metal_attn_slab_scores_probe_() : uint64 => g_attn_slab_scores
-
-[arch(at="../ARCHITECTURE_GPU_PREFILL.md#prefill-attn-slab")]
-def attn_slab_rows(n_heads, nk64 : int64) : int64
-    => max((int64(g_attn_slab_scores) / (n_heads * nk64) / ATTN_SLAB_STEP) * ATTN_SLAB_STEP, ATTN_SLAB_STEP)
-
-let ATTN_SLAB_STEP = 256l   //! a piece's rows keep every attention stamp's row tile whole
 
 struct AttnArgs {
     qd : uint
@@ -7035,12 +6969,21 @@ class template MetalAttnFlashT {
     @template_constant DS : uint = 128u      //!< a simdgroup's head dims: 64, 96 or 128
     @template_constant SPD : int = 2         //!< simdgroups a head
     @template_constant RG : int = 2          //!< sixteen-row tiles a threadgroup
+    @template_constant STAGE : bool = false  //!< a codec's K/V rows: the threadgroup decodes a step's 16 K, then V, rows (`kv_stage8`) into `kvs`
+    @template_constant BLKB : uint = 64u     //!< ... a row's bytes a 32 elements
+    @template_constant KPAD : uint = 0u      //!< ... halves past a staged row's head: its stride off the banks' power of two
+    @template_constant KVS : int = 8         //!< ... 16 x (the head + `KPAD`)
+    @template_constant XS : int = 1024       //!< `xs`'s floats: 256 x the simdgroups
     @ssbo @binding = 0 @role = "read" @off = "qboff" q : array<float16>    //!< [rows x qd] roped Q halves, the softmax scale folded; a segment's rows at its byte offset
     @ssbo @binding = 1 @role = "read" @off = "koff" k : array<float16>     //!< [keys x kv_dim] roped K halves; no step reads a row past the tile's last key
     @ssbo @binding = 2 @role = "read" @off = "voff" v : array<float16>
     @ssbo @binding = 3 @role = "write" @off = "xboff" xb : array<float>   //!< [rows x qd], or under `SPLIT` the partial plane
     @uniform @binding = 4 ka : FKA   //!< `AttnArgs`' fields (and the mask's, the split's): `qrows` the live rows; the first tile's last key is 15 or past it
-    @workgroup xs : float[1024]    //!< a simdgroup's partial scores, a lane's eight at lane 8
+    @workgroup xs : float[XS]      //!< a simdgroup's partial scores, a lane's eight at lane 8
+    @ssbo @binding = 6 @role = "read" @off = "kqoff" @template_gate = STAGE kqb : array<uint16>   //!< the K rows' bytes
+    @ssbo @binding = 7 @role = "read" @off = "vqoff" @template_gate = STAGE vqb : array<uint16>
+    @template_call kv_stage8 = @@kv_stage8w_q8
+    @workgroup kvs : float16[KVS]
 
     def attn_flash_body {   // nolint:STYLE037,STYLE038 — one kernel body, barrier-coupled
         let sg = gl_SubgroupID
@@ -7078,13 +7021,21 @@ class template MetalAttnFlashT {
             walk_end = min(walk_begin + ka.split_keys, tile_last_key + 1u)
         }
         var sacc : float[256]
-        tmm2d_rxp_begin(sacc, 16u, 16u, DS)
+        static_if (STAGE) {
+            tmm2d_rxp_begin_tg(sacc, 16u, 16u, DS)
+        } else {
+            tmm2d_rxp_begin(sacc, 16u, 16u, DS)
+        }
         for [unroll_full] (e in range(int(DS) / 2)) {
             let kd = 32u * uint(e >> 4) + 16u * uint((e >> 3) & 1) + kc + uint(e & 3)
             tmm2d_rx_left(sacc, uint(e), q[qb[(e >> 2) & 1] + kd])
         }
         var pacc : float[256]
-        tmm2d_rxp_begin_nt(pacc, 16u, 16u, 16u)
+        static_if (STAGE) {
+            tmm2d_rxp_begin_tg_nt(pacc, 16u, 16u, 16u)
+        } else {
+            tmm2d_rxp_begin_nt(pacc, 16u, 16u, 16u)
+        }
         var o : float[int(DS) / 2]
         for [unroll_full] (c in range(int(DS) / 2)) {
             o[c] = 0.0
@@ -7096,12 +7047,25 @@ class template MetalAttnFlashT {
         }
         let khead = (h / ka.kv_mul) * hs + d0
         let xme = sg * 256u + lane * 8u
+        let rowb = (ka.kv_dim / 32u) * BLKB
+        let tid = sg * 32u + lane
         var nb = walk_begin
         while (nb < walk_end) {
             barrier()
             let kb = nb + 16u <= walk_end || (ka.ring > 0u && walk_end > ka.ring) ? nb : walk_end - 16u
             let krow = ka.ring > 0u ? kb % ka.ring : kb   // a ring is whole 64-row runs: no step straddles its wrap
-            tmm2d_rxp_run(sacc, unsafe(addr(k[kv_at(krow, ka.kv_dim, khead)])), ka.kv_dim)
+            static_if (STAGE) {
+                var w = tid
+                while (w < 2u * hs) {
+                    kv_stage8(kvs, (w / (hs / 8u)) * (hs + KPAD) + (w % (hs / 8u)) * 8u, k, kqb, kv_at(krow + w / (hs / 8u), rowb, 0u),
+                        khead - d0 + (w % (hs / 8u)) * 8u, true)
+                    w += uint(32 * SPD * RG)
+                }
+                barrier()
+                tmm2d_rxp_run(sacc, unsafe(addr(kvs[d0])), hs + KPAD)
+            } else {
+                tmm2d_rxp_run(sacc, unsafe(addr(k[kv_at(krow, ka.kv_dim, khead)])), ka.kv_dim)
+            }
             var s : float[8]
             for [unroll_full] (d in range(8)) {
                 s[d] = tmm2d_rx_dest(sacc, uint(d))
@@ -7177,11 +7141,27 @@ class template MetalAttnFlashT {
             for [unroll_full] (e in range(8)) {
                 tmm2d_rx_left(pacc, uint(e), float16(s[e]))
             }
-            let vp = unsafe(addr(v[kv_at(krow, ka.kv_dim, khead)]))
-            for [unroll_full] (c in range(int(DS) / 16)) {
-                tmm2d_rxp_run(pacc, unsafe(vp + c * 16), ka.kv_dim)
-                for [unroll_full] (e in range(8)) {
-                    o[c * 8 + e] = o[c * 8 + e] * corr[e >> 2] + tmm2d_rx_dest(pacc, uint(e))
+            static_if (STAGE) {
+                var wv = tid
+                while (wv < 2u * hs) {
+                    kv_stage8(kvs, (wv / (hs / 8u)) * (hs + KPAD) + (wv % (hs / 8u)) * 8u, v, vqb, kv_at(krow + wv / (hs / 8u), rowb, 0u),
+                        khead - d0 + (wv % (hs / 8u)) * 8u, true)
+                    wv += uint(32 * SPD * RG)
+                }
+                barrier()
+                for [unroll_full] (c in range(int(DS) / 16)) {
+                    tmm2d_rxp_run(pacc, unsafe(addr(kvs[d0 + uint(c) * 16u])), hs + KPAD)
+                    for [unroll_full] (e in range(8)) {
+                        o[c * 8 + e] = o[c * 8 + e] * corr[e >> 2] + tmm2d_rx_dest(pacc, uint(e))
+                    }
+                }
+            } else {
+                let vp = unsafe(addr(v[kv_at(krow, ka.kv_dim, khead)]))
+                for [unroll_full] (c in range(int(DS) / 16)) {
+                    tmm2d_rxp_run(pacc, unsafe(vp + c * 16), ka.kv_dim)
+                    for [unroll_full] (e in range(8)) {
+                        o[c * 8 + e] = o[c * 8 + e] * corr[e >> 2] + tmm2d_rx_dest(pacc, uint(e))
+                    }
                 }
             }
             nb += 16u
@@ -7385,14 +7365,23 @@ class template MetalAttnFlashSgT {
     @template_constant NSG : int = 4        //!< simdgroups: a 64-key block's QK split by keys, its AV by the head's columns
     @template_constant QS : int = 4096      //!< the tile's Q halves: 8 x NR x DK
     @template_constant SS : int = 2048      //!< the tile's scores: 8 x NR x 64
+    @template_constant STAGE : bool = false //!< a codec's K/V rows: a simdgroup decodes the rows it reads (`kv_stage8`) into its 512 halves of `kvs`
+    @template_constant BLKB : uint = 64u    //!< ... a row's bytes a 32 elements
+    @template_constant KVS : int = 8        //!< ... 512 x the simdgroups
+    @template_constant DC : int = 32        //!< ... K staged `DC` dims of the simdgroup's keys at a time
+    @template_constant VK : int = 16        //!< ... V staged `VK` keys of the simdgroup's columns at a time
     @ssbo @binding = 0 @role = "read" @off = "qboff" q : array<float16>    //!< [rows x qd] roped Q halves, the softmax scale folded
     @ssbo @binding = 1 @role = "read" @off = "koff" k : array<float16>     //!< [keys x kv_dim] roped K halves
     @ssbo @binding = 2 @role = "read" @off = "voff" v : array<float16>
     @ssbo @binding = 3 @role = "write" @off = "xboff" xb : array<float>   //!< [rows x qd], or the partial plane
     @uniform @binding = 4 ka : AttnFlashArgs
+    @ssbo @binding = 5 @role = "read" @off = "kqoff" @template_gate = STAGE kqb : array<uint16>   //!< the K rows' bytes
+    @ssbo @binding = 6 @role = "read" @off = "vqoff" @template_gate = STAGE vqb : array<uint16>
+    @template_call kv_stage8 = @@kv_stage8w_q8
     @workgroup sq : float16[QS]
     @workgroup ss : float[SS]       //!< the block's scores, then its weights: a row 64 keys
     @workgroup sd : float[256]      //!< an 8 x 8 diagonal a row group: the rows' corrections, at the end their 1/total
+    @workgroup kvs : float16[KVS]
 
     [arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash")]
     def attn_flash_sg_body {   // nolint:STYLE037,STYLE038 — one kernel body, barrier-coupled
@@ -7437,6 +7426,7 @@ class template MetalAttnFlashSgT {
             lo[i] = make_filled_simdgroup_float8x8(0.0)
         }
         let khead = (h / ka.kv_mul) * DK
+        let rowb = (ka.kv_dim / 32u) * BLKB
         let full_ring = ka.ring > 0u && ka.npos > ka.ring
         var nb = walk_begin
         while (nb < walk_end) {
@@ -7447,17 +7437,46 @@ class template MetalAttnFlashSgT {
             for [unroll_full] (g in range(8 / NSG * NR)) {
                 sa[g] = make_filled_simdgroup_float8x8(0.0)
             }
-            let kp = unsafe(addr(k[kv_at(krow + sg * uint(64 / NSG), ka.kv_dim, khead)]))
-            for [unroll_full] (d in range(int(DK) / 8)) {
-                var mk : simdgroup_half8x8[8 / NSG]
-                for [unroll_full] (t in range(8 / NSG)) {
-                    simdgroup_load(mk[t], kp, uint(d) * 8u + uint(t) * 8u * ka.kv_dim, ka.kv_dim, true)
+            static_if (STAGE) {
+                let mine = sg * 512u
+                for (dc in range(int(DK) / DC)) {
+                    simdgroup_barrier()
+                    var w = lane
+                    while (w < uint(64 / NSG * DC / 8)) {
+                        let key = w / uint(DC / 8)
+                        let col = (w % uint(DC / 8)) * 8u
+                        kv_stage8(kvs, mine + key * uint(DC) + col, k, kqb, kv_at(krow + sg * uint(64 / NSG) + key, rowb, 0u),
+                            khead + uint(dc * DC) + col, true)
+                        w += 32u
+                    }
+                    simdgroup_barrier()
+                    for [unroll_full] (d in range(DC / 8)) {
+                        var mk : simdgroup_half8x8[8 / NSG]
+                        for [unroll_full] (t in range(8 / NSG)) {
+                            simdgroup_load(mk[t], kvs, mine + uint(t) * 8u * uint(DC) + uint(d) * 8u, uint(DC), true)
+                        }
+                        for [unroll_full] (g in range(NR)) {
+                            var mq : simdgroup_half8x8
+                            simdgroup_load(mq, sq, uint(g) * 8u * DK + uint(dc * DC + d * 8), DK)
+                            for [unroll_full] (t in range(8 / NSG)) {
+                                simdgroup_multiply_accumulate(sa[g * (8 / NSG) + t], mq, mk[t], sa[g * (8 / NSG) + t])
+                            }
+                        }
+                    }
                 }
-                for [unroll_full] (g in range(NR)) {
-                    var mq : simdgroup_half8x8
-                    simdgroup_load(mq, sq, uint(g) * 8u * DK + uint(d) * 8u, DK)
+            } else {
+                let kp = unsafe(addr(k[kv_at(krow + sg * uint(64 / NSG), ka.kv_dim, khead)]))
+                for [unroll_full] (d in range(int(DK) / 8)) {
+                    var mk : simdgroup_half8x8[8 / NSG]
                     for [unroll_full] (t in range(8 / NSG)) {
-                        simdgroup_multiply_accumulate(sa[g * (8 / NSG) + t], mq, mk[t], sa[g * (8 / NSG) + t])
+                        simdgroup_load(mk[t], kp, uint(d) * 8u + uint(t) * 8u * ka.kv_dim, ka.kv_dim, true)
+                    }
+                    for [unroll_full] (g in range(NR)) {
+                        var mq : simdgroup_half8x8
+                        simdgroup_load(mq, sq, uint(g) * 8u * DK + uint(d) * 8u, DK)
+                        for [unroll_full] (t in range(8 / NSG)) {
+                            simdgroup_multiply_accumulate(sa[g * (8 / NSG) + t], mq, mk[t], sa[g * (8 / NSG) + t])
+                        }
                     }
                 }
             }
@@ -7504,17 +7523,46 @@ class template MetalAttnFlashSgT {
                     simdgroup_multiply(lo[g * int(DK) / (8 * NSG) + i], md, lo[g * int(DK) / (8 * NSG) + i])
                 }
             }
-            let vp = unsafe(addr(v[kv_at(krow, ka.kv_dim, khead + c0)]))
-            for [unroll_full] (kk in range(8)) {
-                var mp : simdgroup_float8x8[NR]
-                for [unroll_full] (g in range(NR)) {
-                    simdgroup_load(mp[g], ss, uint(g) * 512u + uint(kk) * 8u, 64u)
+            static_if (STAGE) {
+                let vmine = sg * 512u
+                for (vs in range(64 / VK)) {
+                    simdgroup_barrier()
+                    var w = lane
+                    while (w < uint(VK) * cw / 8u) {
+                        let key = w / (cw / 8u)
+                        let col = (w % (cw / 8u)) * 8u
+                        kv_stage8(kvs, vmine + key * cw + col, v, vqb, kv_at(krow + uint(vs * VK) + key, rowb, 0u), khead + c0 + col, true)
+                        w += 32u
+                    }
+                    simdgroup_barrier()
+                    for [unroll_full] (ks in range(VK / 8)) {
+                        let kk = vs * (VK / 8) + ks
+                        var mp : simdgroup_float8x8[NR]
+                        for [unroll_full] (g in range(NR)) {
+                            simdgroup_load(mp[g], ss, uint(g) * 512u + uint(kk) * 8u, 64u)
+                        }
+                        for [unroll_full] (i in range(int(DK) / (8 * NSG))) {
+                            var mv : simdgroup_half8x8
+                            simdgroup_load(mv, kvs, vmine + uint(ks) * 8u * cw + uint(i) * 8u, cw)
+                            for [unroll_full] (g in range(NR)) {
+                                simdgroup_multiply_accumulate(lo[g * int(DK) / (8 * NSG) + i], mp[g], mv, lo[g * int(DK) / (8 * NSG) + i])
+                            }
+                        }
+                    }
                 }
-                for [unroll_full] (i in range(int(DK) / (8 * NSG))) {
-                    var mv : simdgroup_half8x8
-                    simdgroup_load(mv, vp, uint(kk) * 8u * ka.kv_dim + uint(i) * 8u, ka.kv_dim)
+            } else {
+                let vp = unsafe(addr(v[kv_at(krow, ka.kv_dim, khead + c0)]))
+                for [unroll_full] (kk in range(8)) {
+                    var mp : simdgroup_float8x8[NR]
                     for [unroll_full] (g in range(NR)) {
-                        simdgroup_multiply_accumulate(lo[g * int(DK) / (8 * NSG) + i], mp[g], mv, lo[g * int(DK) / (8 * NSG) + i])
+                        simdgroup_load(mp[g], ss, uint(g) * 512u + uint(kk) * 8u, 64u)
+                    }
+                    for [unroll_full] (i in range(int(DK) / (8 * NSG))) {
+                        var mv : simdgroup_half8x8
+                        simdgroup_load(mv, vp, uint(kk) * 8u * ka.kv_dim + uint(i) * 8u, ka.kv_dim)
+                        for [unroll_full] (g in range(NR)) {
+                            simdgroup_multiply_accumulate(lo[g * int(DK) / (8 * NSG) + i], mp[g], mv, lo[g * int(DK) / (8 * NSG) + i])
+                        }
                     }
                 }
             }
@@ -7645,6 +7693,954 @@ class MetalAttnFlashSg512 : MetalAttnFlashSgT {
 
     [metal_kernel(name="metal_attn_flash_sg512_msl")]
     def metal_attn_flash_sg512 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash over a q8_0 region at a head of 64: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_q864_c", pso = "g_pf_pso_attn_flash_q864", tgmem = "metal_attn_flash_q864_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 64, ka.ring % 16, ka.split_keys % 16, ka.kv_dim % 32")]
+class MetalAttnFlashQ864 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 64u
+    override SPD = 1
+    override RG = 4
+    override STAGE = true
+    override BLKB = 34u
+    override KPAD = 8u
+    override KVS = 1152
+    override XS = 1024
+    override kv_stage8 = @@kv_stage8w_q8
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_q864_msl")]
+    def metal_attn_flash_q864 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a q8_0 region at a head of 96: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_q896_c", pso = "g_pf_pso_attn_flash_q896", tgmem = "metal_attn_flash_q896_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 96, ka.ring % 16, ka.split_keys % 16, ka.kv_dim % 32")]
+class MetalAttnFlashQ896 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 96u
+    override SPD = 1
+    override RG = 4
+    override STAGE = true
+    override BLKB = 34u
+    override KPAD = 8u
+    override KVS = 1664
+    override XS = 1024
+    override kv_stage8 = @@kv_stage8w_q8
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_q896_msl")]
+    def metal_attn_flash_q896 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a q8_0 region at a head of 128: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_q8128_c", pso = "g_pf_pso_attn_flash_q8128", tgmem = "metal_attn_flash_q8128_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 128, ka.ring % 16, ka.split_keys % 16, ka.kv_dim % 32")]
+class MetalAttnFlashQ8128 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 128u
+    override SPD = 1
+    override RG = 4
+    override STAGE = true
+    override BLKB = 34u
+    override KPAD = 8u
+    override KVS = 2176
+    override XS = 1024
+    override kv_stage8 = @@kv_stage8w_q8
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_q8128_msl")]
+    def metal_attn_flash_q8128 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a q8_0 region at a head of 256: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_q8256_c", pso = "g_pf_pso_attn_flash_q8256", tgmem = "metal_attn_flash_q8256_msl_tgmem", tg = 256,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 256, ka.ring % 16, ka.split_keys % 16, ka.kv_dim % 32")]
+class MetalAttnFlashQ8256 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 128u
+    override SPD = 2
+    override RG = 4
+    override STAGE = true
+    override BLKB = 34u
+    override KPAD = 8u
+    override KVS = 4224
+    override XS = 2048
+    override kv_stage8 = @@kv_stage8w_q8
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_q8256_msl")]
+    def metal_attn_flash_q8256 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a q8_0 region at a head of 512: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_q8512_c", pso = "g_pf_pso_attn_flash_q8512", tgmem = "metal_attn_flash_q8512_msl_tgmem", tg = 256,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 512, ka.ring % 16, ka.split_keys % 16, ka.kv_dim % 32")]
+class MetalAttnFlashQ8512 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 128u
+    override SPD = 4
+    override RG = 2
+    override STAGE = true
+    override BLKB = 34u
+    override KPAD = 8u
+    override KVS = 8320
+    override XS = 2048
+    override kv_stage8 = @@kv_stage8w_q8
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_q8512_msl")]
+    def metal_attn_flash_q8512 {
+        attn_flash_body()
+    }
+}
+
+//! the masked flash over a q8_0 region (an indexer layer's picked rows, `MetalAttnFlashMask`'s)
+[metal_dispatch(name = "enc_attn_flash_mask_q8_c", pso = "g_pf_pso_attn_flash_mask_q8", tgmem = "metal_attn_flash_mask_q8_msl_tgmem", tg = 128,
+    grid = "tiles, heads", params = "tiles : int64, heads : int64", requires = "ka.head_size % 256, ka.kv_dim % 32")]
+class MetalAttnFlashMaskQ8 : MetalAttnFlashT {
+    override MASK = true
+    override STAGE = true
+    override BLKB = 34u
+    override KPAD = 8u
+    override KVS = 4224
+    override kv_stage8 = @@kv_stage8w_q8
+    typedef FKA = AttnFlashArgs
+    @ssbo @binding = 5 @role = "read" @off = "moff" qmask : array<uint>   //!< [rows x mw] a row's kept blocks, the select's bits
+
+    [metal_kernel(name="metal_attn_flash_mask_q8_msl")]
+    def metal_attn_flash_mask_q8 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a tq4 region at a head of 64: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_tq464_c", alt_of = "enc_attn_flash_q864_c", pso = "g_pf_pso_attn_flash_tq464", tgmem = "metal_attn_flash_tq464_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 64, ka.ring % 16, ka.split_keys % 16, ka.kv_dim % 32")]
+class MetalAttnFlashTq464 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 64u
+    override SPD = 1
+    override RG = 4
+    override STAGE = true
+    override BLKB = 18u
+    override KPAD = 8u
+    override KVS = 1152
+    override XS = 1024
+    override kv_stage8 = @@kv_stage8w_tq4
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_tq464_msl")]
+    def metal_attn_flash_tq464 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a tq4 region at a head of 96: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_tq496_c", alt_of = "enc_attn_flash_q896_c", pso = "g_pf_pso_attn_flash_tq496", tgmem = "metal_attn_flash_tq496_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 96, ka.ring % 16, ka.split_keys % 16, ka.kv_dim % 32")]
+class MetalAttnFlashTq496 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 96u
+    override SPD = 1
+    override RG = 4
+    override STAGE = true
+    override BLKB = 18u
+    override KPAD = 8u
+    override KVS = 1664
+    override XS = 1024
+    override kv_stage8 = @@kv_stage8w_tq4
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_tq496_msl")]
+    def metal_attn_flash_tq496 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a tq4 region at a head of 128: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_tq4128_c", alt_of = "enc_attn_flash_q8128_c", pso = "g_pf_pso_attn_flash_tq4128", tgmem = "metal_attn_flash_tq4128_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 128, ka.ring % 16, ka.split_keys % 16, ka.kv_dim % 32")]
+class MetalAttnFlashTq4128 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 128u
+    override SPD = 1
+    override RG = 4
+    override STAGE = true
+    override BLKB = 18u
+    override KPAD = 8u
+    override KVS = 2176
+    override XS = 1024
+    override kv_stage8 = @@kv_stage8w_tq4
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_tq4128_msl")]
+    def metal_attn_flash_tq4128 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a tq4 region at a head of 256: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_tq4256_c", alt_of = "enc_attn_flash_q8256_c", pso = "g_pf_pso_attn_flash_tq4256", tgmem = "metal_attn_flash_tq4256_msl_tgmem", tg = 256,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 256, ka.ring % 16, ka.split_keys % 16, ka.kv_dim % 32")]
+class MetalAttnFlashTq4256 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 128u
+    override SPD = 2
+    override RG = 4
+    override STAGE = true
+    override BLKB = 18u
+    override KPAD = 8u
+    override KVS = 4224
+    override XS = 2048
+    override kv_stage8 = @@kv_stage8w_tq4
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_tq4256_msl")]
+    def metal_attn_flash_tq4256 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a tq4 region at a head of 512: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_tq4512_c", alt_of = "enc_attn_flash_q8512_c", pso = "g_pf_pso_attn_flash_tq4512", tgmem = "metal_attn_flash_tq4512_msl_tgmem", tg = 256,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 512, ka.ring % 16, ka.split_keys % 16, ka.kv_dim % 32")]
+class MetalAttnFlashTq4512 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 128u
+    override SPD = 4
+    override RG = 2
+    override STAGE = true
+    override BLKB = 18u
+    override KPAD = 8u
+    override KVS = 8320
+    override XS = 2048
+    override kv_stage8 = @@kv_stage8w_tq4
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_tq4512_msl")]
+    def metal_attn_flash_tq4512 {
+        attn_flash_body()
+    }
+}
+
+//! the masked flash over a tq4 region (an indexer layer's picked rows, `MetalAttnFlashMask`'s)
+[metal_dispatch(name = "enc_attn_flash_mask_tq4_c", alt_of = "enc_attn_flash_mask_q8_c", pso = "g_pf_pso_attn_flash_mask_tq4", tgmem = "metal_attn_flash_mask_tq4_msl_tgmem", tg = 128,
+    grid = "tiles, heads", params = "tiles : int64, heads : int64", requires = "ka.head_size % 256, ka.kv_dim % 32")]
+class MetalAttnFlashMaskTq4 : MetalAttnFlashT {
+    override MASK = true
+    override STAGE = true
+    override BLKB = 18u
+    override KPAD = 8u
+    override KVS = 4224
+    override kv_stage8 = @@kv_stage8w_tq4
+    typedef FKA = AttnFlashArgs
+    @ssbo @binding = 5 @role = "read" @off = "moff" qmask : array<uint>   //!< [rows x mw] a row's kept blocks, the select's bits
+
+    [metal_kernel(name="metal_attn_flash_mask_tq4_msl")]
+    def metal_attn_flash_mask_tq4 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a nvfp4 region at a head of 64: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_nv464_c", alt_of = "enc_attn_flash_q864_c", pso = "g_pf_pso_attn_flash_nv464", tgmem = "metal_attn_flash_nv464_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 64, ka.ring % 16, ka.split_keys % 16, ka.kv_dim % 64")]
+class MetalAttnFlashNv464 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 64u
+    override SPD = 1
+    override RG = 4
+    override STAGE = true
+    override BLKB = 18u
+    override KPAD = 8u
+    override KVS = 1152
+    override XS = 1024
+    override kv_stage8 = @@kv_stage8w_nv4
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_nv464_msl")]
+    def metal_attn_flash_nv464 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a nvfp4 region at a head of 96: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_nv496_c", alt_of = "enc_attn_flash_q896_c", pso = "g_pf_pso_attn_flash_nv496", tgmem = "metal_attn_flash_nv496_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 96, ka.ring % 16, ka.split_keys % 16, ka.kv_dim % 64")]
+class MetalAttnFlashNv496 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 96u
+    override SPD = 1
+    override RG = 4
+    override STAGE = true
+    override BLKB = 18u
+    override KPAD = 8u
+    override KVS = 1664
+    override XS = 1024
+    override kv_stage8 = @@kv_stage8w_nv4
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_nv496_msl")]
+    def metal_attn_flash_nv496 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a nvfp4 region at a head of 128: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_nv4128_c", alt_of = "enc_attn_flash_q8128_c", pso = "g_pf_pso_attn_flash_nv4128", tgmem = "metal_attn_flash_nv4128_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 128, ka.ring % 16, ka.split_keys % 16, ka.kv_dim % 64")]
+class MetalAttnFlashNv4128 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 128u
+    override SPD = 1
+    override RG = 4
+    override STAGE = true
+    override BLKB = 18u
+    override KPAD = 8u
+    override KVS = 2176
+    override XS = 1024
+    override kv_stage8 = @@kv_stage8w_nv4
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_nv4128_msl")]
+    def metal_attn_flash_nv4128 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a nvfp4 region at a head of 256: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_nv4256_c", alt_of = "enc_attn_flash_q8256_c", pso = "g_pf_pso_attn_flash_nv4256", tgmem = "metal_attn_flash_nv4256_msl_tgmem", tg = 256,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 256, ka.ring % 16, ka.split_keys % 16, ka.kv_dim % 64")]
+class MetalAttnFlashNv4256 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 128u
+    override SPD = 2
+    override RG = 4
+    override STAGE = true
+    override BLKB = 18u
+    override KPAD = 8u
+    override KVS = 4224
+    override XS = 2048
+    override kv_stage8 = @@kv_stage8w_nv4
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_nv4256_msl")]
+    def metal_attn_flash_nv4256 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a nvfp4 region at a head of 512: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_nv4512_c", alt_of = "enc_attn_flash_q8512_c", pso = "g_pf_pso_attn_flash_nv4512", tgmem = "metal_attn_flash_nv4512_msl_tgmem", tg = 256,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 512, ka.ring % 16, ka.split_keys % 16, ka.kv_dim % 64")]
+class MetalAttnFlashNv4512 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 128u
+    override SPD = 4
+    override RG = 2
+    override STAGE = true
+    override BLKB = 18u
+    override KPAD = 8u
+    override KVS = 8320
+    override XS = 2048
+    override kv_stage8 = @@kv_stage8w_nv4
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_nv4512_msl")]
+    def metal_attn_flash_nv4512 {
+        attn_flash_body()
+    }
+}
+
+//! the masked flash over a nvfp4 region (an indexer layer's picked rows, `MetalAttnFlashMask`'s)
+[metal_dispatch(name = "enc_attn_flash_mask_nv4_c", alt_of = "enc_attn_flash_mask_q8_c", pso = "g_pf_pso_attn_flash_mask_nv4", tgmem = "metal_attn_flash_mask_nv4_msl_tgmem", tg = 128,
+    grid = "tiles, heads", params = "tiles : int64, heads : int64", requires = "ka.head_size % 256, ka.kv_dim % 64")]
+class MetalAttnFlashMaskNv4 : MetalAttnFlashT {
+    override MASK = true
+    override STAGE = true
+    override BLKB = 18u
+    override KPAD = 8u
+    override KVS = 4224
+    override kv_stage8 = @@kv_stage8w_nv4
+    typedef FKA = AttnFlashArgs
+    @ssbo @binding = 5 @role = "read" @off = "moff" qmask : array<uint>   //!< [rows x mw] a row's kept blocks, the select's bits
+
+    [metal_kernel(name="metal_attn_flash_mask_nv4_msl")]
+    def metal_attn_flash_mask_nv4 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a f32 region at a head of 64: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_f3264_c", alt_of = "enc_attn_flash_q864_c", pso = "g_pf_pso_attn_flash_f3264", tgmem = "metal_attn_flash_f3264_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 64, ka.ring % 16, ka.split_keys % 16")]
+class MetalAttnFlashF3264 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 64u
+    override SPD = 1
+    override RG = 4
+    override STAGE = true
+    override BLKB = 128u
+    override KPAD = 8u
+    override KVS = 1152
+    override XS = 1024
+    override kv_stage8 = @@kv_stage8w_f32
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_f3264_msl")]
+    def metal_attn_flash_f3264 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a f32 region at a head of 96: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_f3296_c", alt_of = "enc_attn_flash_q896_c", pso = "g_pf_pso_attn_flash_f3296", tgmem = "metal_attn_flash_f3296_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 96, ka.ring % 16, ka.split_keys % 16")]
+class MetalAttnFlashF3296 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 96u
+    override SPD = 1
+    override RG = 4
+    override STAGE = true
+    override BLKB = 128u
+    override KPAD = 8u
+    override KVS = 1664
+    override XS = 1024
+    override kv_stage8 = @@kv_stage8w_f32
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_f3296_msl")]
+    def metal_attn_flash_f3296 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a f32 region at a head of 128: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_f32128_c", alt_of = "enc_attn_flash_q8128_c", pso = "g_pf_pso_attn_flash_f32128", tgmem = "metal_attn_flash_f32128_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 128, ka.ring % 16, ka.split_keys % 16")]
+class MetalAttnFlashF32128 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 128u
+    override SPD = 1
+    override RG = 4
+    override STAGE = true
+    override BLKB = 128u
+    override KPAD = 8u
+    override KVS = 2176
+    override XS = 1024
+    override kv_stage8 = @@kv_stage8w_f32
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_f32128_msl")]
+    def metal_attn_flash_f32128 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a f32 region at a head of 256: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_f32256_c", alt_of = "enc_attn_flash_q8256_c", pso = "g_pf_pso_attn_flash_f32256", tgmem = "metal_attn_flash_f32256_msl_tgmem", tg = 256,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 256, ka.ring % 16, ka.split_keys % 16")]
+class MetalAttnFlashF32256 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 128u
+    override SPD = 2
+    override RG = 4
+    override STAGE = true
+    override BLKB = 128u
+    override KPAD = 8u
+    override KVS = 4224
+    override XS = 2048
+    override kv_stage8 = @@kv_stage8w_f32
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_f32256_msl")]
+    def metal_attn_flash_f32256 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash over a f32 region at a head of 512: 64-row tiles, the rows decoded as they are staged
+[metal_dispatch(name = "enc_attn_flash_f32512_c", alt_of = "enc_attn_flash_q8512_c", pso = "g_pf_pso_attn_flash_f32512", tgmem = "metal_attn_flash_f32512_msl_tgmem", tg = 256,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 512, ka.ring % 16, ka.split_keys % 16")]
+class MetalAttnFlashF32512 : MetalAttnFlashT {
+    override SPLIT = true
+    override DS = 128u
+    override SPD = 4
+    override RG = 2
+    override STAGE = true
+    override BLKB = 128u
+    override KPAD = 8u
+    override KVS = 8320
+    override XS = 2048
+    override kv_stage8 = @@kv_stage8w_f32
+    typedef FKA = AttnFlashArgs
+
+    [metal_kernel(name="metal_attn_flash_f32512_msl")]
+    def metal_attn_flash_f32512 {
+        attn_flash_body()
+    }
+}
+
+//! the masked flash over a f32 region (an indexer layer's picked rows, `MetalAttnFlashMask`'s)
+[metal_dispatch(name = "enc_attn_flash_mask_f32_c", alt_of = "enc_attn_flash_mask_q8_c", pso = "g_pf_pso_attn_flash_mask_f32", tgmem = "metal_attn_flash_mask_f32_msl_tgmem", tg = 128,
+    grid = "tiles, heads", params = "tiles : int64, heads : int64", requires = "ka.head_size % 256")]
+class MetalAttnFlashMaskF32 : MetalAttnFlashT {
+    override MASK = true
+    override STAGE = true
+    override BLKB = 128u
+    override KPAD = 8u
+    override KVS = 4224
+    override kv_stage8 = @@kv_stage8w_f32
+    typedef FKA = AttnFlashArgs
+    @ssbo @binding = 5 @role = "read" @off = "moff" qmask : array<uint>   //!< [rows x mw] a row's kept blocks, the select's bits
+
+    [metal_kernel(name="metal_attn_flash_mask_f32_msl")]
+    def metal_attn_flash_mask_f32 {
+        attn_flash_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a q8_0 region at a head of 64
+[metal_dispatch(name = "enc_attn_flash_sg_q864_c", pso = "g_pf_pso_attn_flash_sg_q864", tgmem = "metal_attn_flash_sg_q864_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 64, ka.ring % 64, ka.split_keys % 64, ka.kv_dim % 32")]
+class MetalAttnFlashSgQ864 : MetalAttnFlashSgT {
+    override DK = 64u
+    override QS = 2048
+    override STAGE = true
+    override BLKB = 34u
+    override KVS = 2048
+    override DC = 32
+    override VK = 32
+    override kv_stage8 = @@kv_stage8w_q8
+
+    [metal_kernel(name="metal_attn_flash_sg_q864_msl")]
+    def metal_attn_flash_sg_q864 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a q8_0 region at a head of 96
+[metal_dispatch(name = "enc_attn_flash_sg_q896_c", pso = "g_pf_pso_attn_flash_sg_q896", tgmem = "metal_attn_flash_sg_q896_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 96, ka.ring % 64, ka.split_keys % 64, ka.kv_dim % 32")]
+class MetalAttnFlashSgQ896 : MetalAttnFlashSgT {
+    override DK = 96u
+    override QS = 3072
+    override STAGE = true
+    override BLKB = 34u
+    override KVS = 2048
+    override DC = 32
+    override VK = 16
+    override kv_stage8 = @@kv_stage8w_q8
+
+    [metal_kernel(name="metal_attn_flash_sg_q896_msl")]
+    def metal_attn_flash_sg_q896 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a q8_0 region at a head of 128
+[metal_dispatch(name = "enc_attn_flash_sg_q8128_c", pso = "g_pf_pso_attn_flash_sg_q8128", tgmem = "metal_attn_flash_sg_q8128_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 128, ka.ring % 64, ka.split_keys % 64, ka.kv_dim % 32")]
+class MetalAttnFlashSgQ8128 : MetalAttnFlashSgT {
+    override DK = 128u
+    override QS = 4096
+    override STAGE = true
+    override BLKB = 34u
+    override KVS = 2048
+    override DC = 32
+    override VK = 16
+    override kv_stage8 = @@kv_stage8w_q8
+
+    [metal_kernel(name="metal_attn_flash_sg_q8128_msl")]
+    def metal_attn_flash_sg_q8128 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a q8_0 region at a head of 256
+[metal_dispatch(name = "enc_attn_flash_sg_q8256_c", pso = "g_pf_pso_attn_flash_sg_q8256", tgmem = "metal_attn_flash_sg_q8256_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 256, ka.ring % 64, ka.split_keys % 64, ka.kv_dim % 32")]
+class MetalAttnFlashSgQ8256 : MetalAttnFlashSgT {
+    override DK = 256u
+    override QS = 8192
+    override STAGE = true
+    override BLKB = 34u
+    override KVS = 2048
+    override DC = 32
+    override VK = 8
+    override kv_stage8 = @@kv_stage8w_q8
+
+    [metal_kernel(name="metal_attn_flash_sg_q8256_msl")]
+    def metal_attn_flash_sg_q8256 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a q8_0 region at a head of 512
+[metal_dispatch(name = "enc_attn_flash_sg_q8512_c", pso = "g_pf_pso_attn_flash_sg_q8512", tgmem = "metal_attn_flash_sg_q8512_msl_tgmem", tg = 256,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 512, ka.ring % 64, ka.split_keys % 64, ka.kv_dim % 32")]
+class MetalAttnFlashSgQ8512 : MetalAttnFlashSgT {
+    override DK = 512u
+    override NSG = 8
+    override NR = 2
+    override SS = 1024
+    override QS = 8192
+    override STAGE = true
+    override BLKB = 34u
+    override KVS = 4096
+    override DC = 64
+    override VK = 8
+    override kv_stage8 = @@kv_stage8w_q8
+
+    [metal_kernel(name="metal_attn_flash_sg_q8512_msl")]
+    def metal_attn_flash_sg_q8512 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a tq4 region at a head of 64
+[metal_dispatch(name = "enc_attn_flash_sg_tq464_c", alt_of = "enc_attn_flash_sg_q864_c", pso = "g_pf_pso_attn_flash_sg_tq464", tgmem = "metal_attn_flash_sg_tq464_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 64, ka.ring % 64, ka.split_keys % 64, ka.kv_dim % 32")]
+class MetalAttnFlashSgTq464 : MetalAttnFlashSgT {
+    override DK = 64u
+    override QS = 2048
+    override STAGE = true
+    override BLKB = 18u
+    override KVS = 2048
+    override DC = 32
+    override VK = 32
+    override kv_stage8 = @@kv_stage8w_tq4
+
+    [metal_kernel(name="metal_attn_flash_sg_tq464_msl")]
+    def metal_attn_flash_sg_tq464 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a tq4 region at a head of 96
+[metal_dispatch(name = "enc_attn_flash_sg_tq496_c", alt_of = "enc_attn_flash_sg_q896_c", pso = "g_pf_pso_attn_flash_sg_tq496", tgmem = "metal_attn_flash_sg_tq496_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 96, ka.ring % 64, ka.split_keys % 64, ka.kv_dim % 32")]
+class MetalAttnFlashSgTq496 : MetalAttnFlashSgT {
+    override DK = 96u
+    override QS = 3072
+    override STAGE = true
+    override BLKB = 18u
+    override KVS = 2048
+    override DC = 32
+    override VK = 16
+    override kv_stage8 = @@kv_stage8w_tq4
+
+    [metal_kernel(name="metal_attn_flash_sg_tq496_msl")]
+    def metal_attn_flash_sg_tq496 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a tq4 region at a head of 128
+[metal_dispatch(name = "enc_attn_flash_sg_tq4128_c", alt_of = "enc_attn_flash_sg_q8128_c", pso = "g_pf_pso_attn_flash_sg_tq4128", tgmem = "metal_attn_flash_sg_tq4128_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 128, ka.ring % 64, ka.split_keys % 64, ka.kv_dim % 32")]
+class MetalAttnFlashSgTq4128 : MetalAttnFlashSgT {
+    override DK = 128u
+    override QS = 4096
+    override STAGE = true
+    override BLKB = 18u
+    override KVS = 2048
+    override DC = 32
+    override VK = 16
+    override kv_stage8 = @@kv_stage8w_tq4
+
+    [metal_kernel(name="metal_attn_flash_sg_tq4128_msl")]
+    def metal_attn_flash_sg_tq4128 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a tq4 region at a head of 256
+[metal_dispatch(name = "enc_attn_flash_sg_tq4256_c", alt_of = "enc_attn_flash_sg_q8256_c", pso = "g_pf_pso_attn_flash_sg_tq4256", tgmem = "metal_attn_flash_sg_tq4256_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 256, ka.ring % 64, ka.split_keys % 64, ka.kv_dim % 32")]
+class MetalAttnFlashSgTq4256 : MetalAttnFlashSgT {
+    override DK = 256u
+    override QS = 8192
+    override STAGE = true
+    override BLKB = 18u
+    override KVS = 2048
+    override DC = 32
+    override VK = 8
+    override kv_stage8 = @@kv_stage8w_tq4
+
+    [metal_kernel(name="metal_attn_flash_sg_tq4256_msl")]
+    def metal_attn_flash_sg_tq4256 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a tq4 region at a head of 512
+[metal_dispatch(name = "enc_attn_flash_sg_tq4512_c", alt_of = "enc_attn_flash_sg_q8512_c", pso = "g_pf_pso_attn_flash_sg_tq4512", tgmem = "metal_attn_flash_sg_tq4512_msl_tgmem", tg = 256,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 512, ka.ring % 64, ka.split_keys % 64, ka.kv_dim % 32")]
+class MetalAttnFlashSgTq4512 : MetalAttnFlashSgT {
+    override DK = 512u
+    override NSG = 8
+    override NR = 2
+    override SS = 1024
+    override QS = 8192
+    override STAGE = true
+    override BLKB = 18u
+    override KVS = 4096
+    override DC = 64
+    override VK = 8
+    override kv_stage8 = @@kv_stage8w_tq4
+
+    [metal_kernel(name="metal_attn_flash_sg_tq4512_msl")]
+    def metal_attn_flash_sg_tq4512 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a nvfp4 region at a head of 64
+[metal_dispatch(name = "enc_attn_flash_sg_nv464_c", alt_of = "enc_attn_flash_sg_q864_c", pso = "g_pf_pso_attn_flash_sg_nv464", tgmem = "metal_attn_flash_sg_nv464_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 64, ka.ring % 64, ka.split_keys % 64, ka.kv_dim % 64")]
+class MetalAttnFlashSgNv464 : MetalAttnFlashSgT {
+    override DK = 64u
+    override QS = 2048
+    override STAGE = true
+    override BLKB = 18u
+    override KVS = 2048
+    override DC = 32
+    override VK = 32
+    override kv_stage8 = @@kv_stage8w_nv4
+
+    [metal_kernel(name="metal_attn_flash_sg_nv464_msl")]
+    def metal_attn_flash_sg_nv464 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a nvfp4 region at a head of 96
+[metal_dispatch(name = "enc_attn_flash_sg_nv496_c", alt_of = "enc_attn_flash_sg_q896_c", pso = "g_pf_pso_attn_flash_sg_nv496", tgmem = "metal_attn_flash_sg_nv496_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 96, ka.ring % 64, ka.split_keys % 64, ka.kv_dim % 64")]
+class MetalAttnFlashSgNv496 : MetalAttnFlashSgT {
+    override DK = 96u
+    override QS = 3072
+    override STAGE = true
+    override BLKB = 18u
+    override KVS = 2048
+    override DC = 32
+    override VK = 16
+    override kv_stage8 = @@kv_stage8w_nv4
+
+    [metal_kernel(name="metal_attn_flash_sg_nv496_msl")]
+    def metal_attn_flash_sg_nv496 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a nvfp4 region at a head of 128
+[metal_dispatch(name = "enc_attn_flash_sg_nv4128_c", alt_of = "enc_attn_flash_sg_q8128_c", pso = "g_pf_pso_attn_flash_sg_nv4128", tgmem = "metal_attn_flash_sg_nv4128_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 128, ka.ring % 64, ka.split_keys % 64, ka.kv_dim % 64")]
+class MetalAttnFlashSgNv4128 : MetalAttnFlashSgT {
+    override DK = 128u
+    override QS = 4096
+    override STAGE = true
+    override BLKB = 18u
+    override KVS = 2048
+    override DC = 32
+    override VK = 16
+    override kv_stage8 = @@kv_stage8w_nv4
+
+    [metal_kernel(name="metal_attn_flash_sg_nv4128_msl")]
+    def metal_attn_flash_sg_nv4128 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a nvfp4 region at a head of 256
+[metal_dispatch(name = "enc_attn_flash_sg_nv4256_c", alt_of = "enc_attn_flash_sg_q8256_c", pso = "g_pf_pso_attn_flash_sg_nv4256", tgmem = "metal_attn_flash_sg_nv4256_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 256, ka.ring % 64, ka.split_keys % 64, ka.kv_dim % 64")]
+class MetalAttnFlashSgNv4256 : MetalAttnFlashSgT {
+    override DK = 256u
+    override QS = 8192
+    override STAGE = true
+    override BLKB = 18u
+    override KVS = 2048
+    override DC = 32
+    override VK = 8
+    override kv_stage8 = @@kv_stage8w_nv4
+
+    [metal_kernel(name="metal_attn_flash_sg_nv4256_msl")]
+    def metal_attn_flash_sg_nv4256 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a nvfp4 region at a head of 512
+[metal_dispatch(name = "enc_attn_flash_sg_nv4512_c", alt_of = "enc_attn_flash_sg_q8512_c", pso = "g_pf_pso_attn_flash_sg_nv4512", tgmem = "metal_attn_flash_sg_nv4512_msl_tgmem", tg = 256,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 512, ka.ring % 64, ka.split_keys % 64, ka.kv_dim % 64")]
+class MetalAttnFlashSgNv4512 : MetalAttnFlashSgT {
+    override DK = 512u
+    override NSG = 8
+    override NR = 2
+    override SS = 1024
+    override QS = 8192
+    override STAGE = true
+    override BLKB = 18u
+    override KVS = 4096
+    override DC = 64
+    override VK = 8
+    override kv_stage8 = @@kv_stage8w_nv4
+
+    [metal_kernel(name="metal_attn_flash_sg_nv4512_msl")]
+    def metal_attn_flash_sg_nv4512 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a f32 region at a head of 64
+[metal_dispatch(name = "enc_attn_flash_sg_f3264_c", alt_of = "enc_attn_flash_sg_q864_c", pso = "g_pf_pso_attn_flash_sg_f3264", tgmem = "metal_attn_flash_sg_f3264_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 64, ka.ring % 64, ka.split_keys % 64")]
+class MetalAttnFlashSgF3264 : MetalAttnFlashSgT {
+    override DK = 64u
+    override QS = 2048
+    override STAGE = true
+    override BLKB = 128u
+    override KVS = 2048
+    override DC = 32
+    override VK = 32
+    override kv_stage8 = @@kv_stage8w_f32
+
+    [metal_kernel(name="metal_attn_flash_sg_f3264_msl")]
+    def metal_attn_flash_sg_f3264 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a f32 region at a head of 96
+[metal_dispatch(name = "enc_attn_flash_sg_f3296_c", alt_of = "enc_attn_flash_sg_q896_c", pso = "g_pf_pso_attn_flash_sg_f3296", tgmem = "metal_attn_flash_sg_f3296_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 96, ka.ring % 64, ka.split_keys % 64")]
+class MetalAttnFlashSgF3296 : MetalAttnFlashSgT {
+    override DK = 96u
+    override QS = 3072
+    override STAGE = true
+    override BLKB = 128u
+    override KVS = 2048
+    override DC = 32
+    override VK = 16
+    override kv_stage8 = @@kv_stage8w_f32
+
+    [metal_kernel(name="metal_attn_flash_sg_f3296_msl")]
+    def metal_attn_flash_sg_f3296 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a f32 region at a head of 128
+[metal_dispatch(name = "enc_attn_flash_sg_f32128_c", alt_of = "enc_attn_flash_sg_q8128_c", pso = "g_pf_pso_attn_flash_sg_f32128", tgmem = "metal_attn_flash_sg_f32128_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 128, ka.ring % 64, ka.split_keys % 64")]
+class MetalAttnFlashSgF32128 : MetalAttnFlashSgT {
+    override DK = 128u
+    override QS = 4096
+    override STAGE = true
+    override BLKB = 128u
+    override KVS = 2048
+    override DC = 32
+    override VK = 16
+    override kv_stage8 = @@kv_stage8w_f32
+
+    [metal_kernel(name="metal_attn_flash_sg_f32128_msl")]
+    def metal_attn_flash_sg_f32128 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a f32 region at a head of 256
+[metal_dispatch(name = "enc_attn_flash_sg_f32256_c", alt_of = "enc_attn_flash_sg_q8256_c", pso = "g_pf_pso_attn_flash_sg_f32256", tgmem = "metal_attn_flash_sg_f32256_msl_tgmem", tg = 128,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 256, ka.ring % 64, ka.split_keys % 64")]
+class MetalAttnFlashSgF32256 : MetalAttnFlashSgT {
+    override DK = 256u
+    override QS = 8192
+    override STAGE = true
+    override BLKB = 128u
+    override KVS = 2048
+    override DC = 32
+    override VK = 8
+    override kv_stage8 = @@kv_stage8w_f32
+
+    [metal_kernel(name="metal_attn_flash_sg_f32256_msl")]
+    def metal_attn_flash_sg_f32256 {
+        attn_flash_sg_body()
+    }
+}
+
+//! the key-split flash on simdgroup matrices over a f32 region at a head of 512
+[metal_dispatch(name = "enc_attn_flash_sg_f32512_c", alt_of = "enc_attn_flash_sg_q8512_c", pso = "g_pf_pso_attn_flash_sg_f32512", tgmem = "metal_attn_flash_sg_f32512_msl_tgmem", tg = 256,
+    grid = "tiles, heads, nsplit", params = "tiles : int64, heads : int64, nsplit : int64",
+    requires = "ka.head_size % 512, ka.ring % 64, ka.split_keys % 64")]
+class MetalAttnFlashSgF32512 : MetalAttnFlashSgT {
+    override DK = 512u
+    override NSG = 8
+    override NR = 2
+    override SS = 1024
+    override QS = 8192
+    override STAGE = true
+    override BLKB = 128u
+    override KVS = 4096
+    override DC = 64
+    override VK = 8
+    override kv_stage8 = @@kv_stage8w_f32
+
+    [metal_kernel(name="metal_attn_flash_sg_f32512_msl")]
+    def metal_attn_flash_sg_f32512 {
         attn_flash_sg_body()
     }
 }
@@ -8510,7 +9506,7 @@ var private g_pf_bxh : MetalBuffer?    //!< per-forward f16 activation scratch p
 var private g_pf_bxh2 : MetalBuffer?
 var private g_pf_bxh_flip : bool
 var private g_pf_bxh_bytes : uint64     //!< acquired panel capacity — pf_cvt_panel's fit check
-var private g_pf_bqh : MetalBuffer?    //!< a region-fed window's Q halves where no twin panel is wanted
+var private g_pf_bqh : MetalBuffer?    //!< a region-fed window's Q halves where no twin panel is lent: none wanted, or half-x off
 var private g_pf_bqh_bytes : uint64
 var private g_pf_twin_off_probe = false
 
@@ -9080,6 +10076,52 @@ var private g_pf_pso_attn_flash_sg96 : MetalComputePipeline?    //!< ... of 96
 var private g_pf_pso_attn_flash_sg128 : MetalComputePipeline?   //!< ... of 128
 var private g_pf_pso_attn_flash_sg256 : MetalComputePipeline?   //!< ... of 256
 var private g_pf_pso_attn_flash_sg512 : MetalComputePipeline?   //!< ... of 512
+var private g_pf_pso_attn_flash_q864 : MetalComputePipeline?    //!< the key-split flash over a q8_0 region at a head of 64, compiled at its first window (`pf_codec_flash_ready`)
+var private g_pf_pso_attn_flash_q896 : MetalComputePipeline?   //!< ... of 96
+var private g_pf_pso_attn_flash_q8128 : MetalComputePipeline?   //!< ... of 128
+var private g_pf_pso_attn_flash_q8256 : MetalComputePipeline?   //!< ... of 256
+var private g_pf_pso_attn_flash_q8512 : MetalComputePipeline?   //!< ... of 512
+var private g_pf_pso_attn_flash_mask_q8 : MetalComputePipeline?   //!< ... its masked flash
+var private g_pf_pso_attn_flash_sg_q864 : MetalComputePipeline?   //!< ... on simdgroup matrices at a head of 64
+var private g_pf_pso_attn_flash_sg_q896 : MetalComputePipeline?   //!< ... of 96
+var private g_pf_pso_attn_flash_sg_q8128 : MetalComputePipeline?   //!< ... of 128
+var private g_pf_pso_attn_flash_sg_q8256 : MetalComputePipeline?   //!< ... of 256
+var private g_pf_pso_attn_flash_sg_q8512 : MetalComputePipeline?   //!< ... of 512
+var private g_pf_pso_attn_flash_tq464 : MetalComputePipeline?    //!< the key-split flash over a tq4 region at a head of 64, compiled at its first window (`pf_codec_flash_ready`)
+var private g_pf_pso_attn_flash_tq496 : MetalComputePipeline?   //!< ... of 96
+var private g_pf_pso_attn_flash_tq4128 : MetalComputePipeline?   //!< ... of 128
+var private g_pf_pso_attn_flash_tq4256 : MetalComputePipeline?   //!< ... of 256
+var private g_pf_pso_attn_flash_tq4512 : MetalComputePipeline?   //!< ... of 512
+var private g_pf_pso_attn_flash_mask_tq4 : MetalComputePipeline?   //!< ... its masked flash
+var private g_pf_pso_attn_flash_sg_tq464 : MetalComputePipeline?   //!< ... on simdgroup matrices at a head of 64
+var private g_pf_pso_attn_flash_sg_tq496 : MetalComputePipeline?   //!< ... of 96
+var private g_pf_pso_attn_flash_sg_tq4128 : MetalComputePipeline?   //!< ... of 128
+var private g_pf_pso_attn_flash_sg_tq4256 : MetalComputePipeline?   //!< ... of 256
+var private g_pf_pso_attn_flash_sg_tq4512 : MetalComputePipeline?   //!< ... of 512
+var private g_pf_pso_attn_flash_nv464 : MetalComputePipeline?    //!< the key-split flash over a nvfp4 region at a head of 64, compiled at its first window (`pf_codec_flash_ready`)
+var private g_pf_pso_attn_flash_nv496 : MetalComputePipeline?   //!< ... of 96
+var private g_pf_pso_attn_flash_nv4128 : MetalComputePipeline?   //!< ... of 128
+var private g_pf_pso_attn_flash_nv4256 : MetalComputePipeline?   //!< ... of 256
+var private g_pf_pso_attn_flash_nv4512 : MetalComputePipeline?   //!< ... of 512
+var private g_pf_pso_attn_flash_mask_nv4 : MetalComputePipeline?   //!< ... its masked flash
+var private g_pf_pso_attn_flash_sg_nv464 : MetalComputePipeline?   //!< ... on simdgroup matrices at a head of 64
+var private g_pf_pso_attn_flash_sg_nv496 : MetalComputePipeline?   //!< ... of 96
+var private g_pf_pso_attn_flash_sg_nv4128 : MetalComputePipeline?   //!< ... of 128
+var private g_pf_pso_attn_flash_sg_nv4256 : MetalComputePipeline?   //!< ... of 256
+var private g_pf_pso_attn_flash_sg_nv4512 : MetalComputePipeline?   //!< ... of 512
+var private g_pf_pso_attn_flash_f3264 : MetalComputePipeline?    //!< the key-split flash over a f32 region at a head of 64, compiled at its first window (`pf_codec_flash_ready`)
+var private g_pf_pso_attn_flash_f3296 : MetalComputePipeline?   //!< ... of 96
+var private g_pf_pso_attn_flash_f32128 : MetalComputePipeline?   //!< ... of 128
+var private g_pf_pso_attn_flash_f32256 : MetalComputePipeline?   //!< ... of 256
+var private g_pf_pso_attn_flash_f32512 : MetalComputePipeline?   //!< ... of 512
+var private g_pf_pso_attn_flash_mask_f32 : MetalComputePipeline?   //!< ... its masked flash
+var private g_pf_pso_attn_flash_sg_f3264 : MetalComputePipeline?   //!< ... on simdgroup matrices at a head of 64
+var private g_pf_pso_attn_flash_sg_f3296 : MetalComputePipeline?   //!< ... of 96
+var private g_pf_pso_attn_flash_sg_f32128 : MetalComputePipeline?   //!< ... of 128
+var private g_pf_pso_attn_flash_sg_f32256 : MetalComputePipeline?   //!< ... of 256
+var private g_pf_pso_attn_flash_sg_f32512 : MetalComputePipeline?   //!< ... of 512
+var private g_pf_codec_flash_tried : uint   //!< the codecs whose flash stamps a window asked for, a bit a `KVDtype`
+var private g_pf_codec_flash_ok : uint      //!< ... those whose every stamp on the box's back end compiled
 var private g_pf_pso_pexp : MetalComputePipeline?
 var private g_pf_pso_av_dev : MetalComputePipeline?
 var private g_pf_pso_av_dev128 : MetalComputePipeline?
@@ -9207,33 +10249,6 @@ def public get_metal_prefill_split_k : bool => g_pf_split_k_on
 //! The sites the split-K form served since load - the knee's anti-vacuous witness
 def public metal_prefill_split_k_sites : int64 => g_pf_sk_sites
 
-//! A/B seat: an f16-KV window's attention reading its keys in the session's region, vs off the window's own f32 panels -
-//! `DASLLAMA_METAL_PF_REGION`'s setter twin. Default on.
-def public set_metal_prefill_region(v : bool) {
-    g_pf_env_region = v
-}
-
-def public get_metal_prefill_region() : bool => g_pf_env_region
-
-var private g_pf_cached_dev_seat = true
-
-//! A/B seat: a block codec's continuation takes its cached rows off the region on the device, vs the host's gather off the region's memory
-//! under the same region feed. Default on.
-def public set_metal_prefill_cached_dev(v : bool) {
-    g_pf_cached_dev_seat = v
-}
-
-def public get_metal_prefill_cached_dev() : bool => g_pf_cached_dev_seat
-
-var private g_pf_env_attn_flash = true
-
-//! A/B seat: the one-pass window attention against the score slab's staged trio - `DASLLAMA_METAL_PF_ATTN_FLASH`'s setter twin
-def public set_metal_prefill_attn_flash(v : bool) {
-    g_pf_env_attn_flash = v
-}
-
-def public get_metal_prefill_attn_flash() : bool => g_pf_env_attn_flash
-
 var private g_pf_attn_flash_min_rows = 256u
 
 //! The fewest rows of a segment the masked one-pass flash serves - `DASLLAMA_METAL_PF_ATTN_FLASH_MIN_ROWS`'s setter twin
@@ -9248,16 +10263,24 @@ var private g_pf_attn_flash_served = 0l
 //! Lifetime attention segments the one-pass form served - the form's witness.
 def public metal_prefill_attn_flash_served : int64 => g_pf_attn_flash_served
 
-//! whether the one-pass form serves on this box: its knob and its probe
-def public metal_prefill_attn_flash_on : bool => g_pf_env_attn_flash && g_pf_attn_flash_ok
+//! whether the one-pass form serves on this box: its probe
+def public metal_prefill_attn_flash_on : bool => g_pf_attn_flash_ok
 
-//! the unsplit one-pass flash serves a segment's masked rows: its knob, its probe, a head of 256 over causal rows - no window,
+//! the unsplit one-pass flash serves a segment's masked rows: its probe, a head of 256 over causal rows - no window,
 //! soft cap, sinks, uniform span or ring - whose keys (`ka.npos`, one past the segment's last) fill a step and whose rows
 //! reach the knee: a tile walks every key in series, so under it the key-split flash is faster
-def private pf_attn_flash_serves(ka : AttnArgs) : bool {
-    return (g_pf_env_attn_flash && g_pf_attn_flash_ok && !pf_held("attn_flash") && ka.head_size == 256u && ka.window == 0u
+def private pf_attn_flash_serves(kdt : KVDtype; ka : AttnArgs) : bool {
+    return (g_pf_attn_flash_ok && !pf_held("attn_flash") && pf_attn_flash_mask_pso(kdt) != null && ka.head_size == 256u && ka.window == 0u
         && ka.softcap == 0.0 && ka.hass == 0u && ka.uend == 0u && ka.ring == 0u && ka.npos >= 16u   //! a step is sixteen live keys
         && ka.qrows >= g_pf_attn_flash_min_rows)   //! the dispatch site sets `qrows` to the segment's rows
+}
+
+//! the masked flash's stamp over a `kdt` region; null where the codec's did not compile
+def private pf_attn_flash_mask_pso(kdt : KVDtype) : MetalComputePipeline? {
+    return g_pf_pso_attn_flash_mask if (kdt == KVDtype.f16)
+    return null if (!pf_codec_flash_ready(kdt))
+    return (kdt == KVDtype.q8_0 ? g_pf_pso_attn_flash_mask_q8 : kdt == KVDtype.tq4 ? g_pf_pso_attn_flash_mask_tq4
+        : kdt == KVDtype.nvfp4 ? g_pf_pso_attn_flash_mask_nv4 : kdt == KVDtype.f32 ? g_pf_pso_attn_flash_mask_f32 : null)
 }
 
 //! threadgroups the key-split flash's grid aims for (`harness/flash_split_race.das`)
@@ -9270,9 +10293,23 @@ def attn_flash_split_floor(tiles : int64) : int64 => tiles == 1l ? 128l : 256l
 var private g_pf_attn_split_served = 0l
 var private g_pf_attn_tiny_served = 0l
 var private g_pf_attn_sg_served = 0l
+var private g_pf_attn_codec_served = 0l   //! the key-split flash dispatches over a codec's region
 
 //! Lifetime attention segments the key-split flash served on simdgroup matrices - the back end's witness.
 def public metal_prefill_attn_sg_served : int64 => g_pf_attn_sg_served
+
+//! the key-split flash dispatches over a codec's region (q8_0, tq4, nvfp4, f32), the rows decoded as they stage
+def public metal_prefill_attn_codec_served : int64 => g_pf_attn_codec_served
+
+//! The most rows a window that stores K/V takes on `t` (`register_prefill_window_cap`): on a model with a ringed layer the ring's
+//! slack, so a ring holds every key its window's rows read - a sharer's donor's too - while a later layer reads them; 0 elsewhere
+[arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
+def metal_prefill_window_cap(t : Model) : int64 {
+    for (l in range64(t.config.n_layers)) {
+        return kv_region_ring_slack() if (kv_region_ring(t, l) > 0l)
+    }
+    return 0l
+}
 
 //! Lifetime attention segments under one key step the decode's fused attention served - the form's witness.
 def public metal_prefill_attn_tiny_served : int64 => g_pf_attn_tiny_served
@@ -9294,33 +10331,47 @@ def public metal_prefill_attn_back_end : AttnSplitBackEnd => g_pf_attn_flash_ok 
 //! the keys a step of the key split on `be` walks: the fewest keys behind a window's last row it serves
 def attn_flash_step(be : AttnSplitBackEnd) : int64 => be == AttnSplitBackEnd.simdgroup ? 64l : 16l
 
-//! the key-split flash's stamp at a head of `hs` on `be` and its layout - the merge's part dims, parts a head, sixteen-row
-//! groups a tile, the keys a step walks; a null stamp and no layout at a head no back end stamps
-def private attn_flash_split_stamp(be : AttnSplitBackEnd; hs : int64) : tuple<pso : MetalComputePipeline?; part_dims : int64; head_parts : int64; row_groups : int64; step : int64> {
-    let sg = be == AttnSplitBackEnd.simdgroup
-    let pso = (hs == 64l ? (sg ? g_pf_pso_attn_flash_sg64 : g_pf_pso_attn_flash_split64)
-        : hs == 96l ? (sg ? g_pf_pso_attn_flash_sg96 : g_pf_pso_attn_flash_split96)
-        : hs == 128l ? (sg ? g_pf_pso_attn_flash_sg128 : g_pf_pso_attn_flash_split128)
-        : hs == 256l ? (sg ? g_pf_pso_attn_flash_sg256 : g_pf_pso_attn_flash_split256)
-        : hs == 512l ? (sg ? g_pf_pso_attn_flash_sg512 : g_pf_pso_attn_flash_split512) : null)
+//! the key-split flash's layout over a `kdt` region at a head of `hs` on `be` - the merge's part dims, parts a head,
+//! sixteen-row groups a tile, the keys a step walks; none at a head or codec no back end stamps. A codec's stamps decode its
+//! rows as they stage them, over wider tiles on the matrix unit
+def attn_flash_split_layout(be : AttnSplitBackEnd; kdt : KVDtype; hs : int64) : tuple<part_dims : int64; head_parts : int64; row_groups : int64; step : int64> {
     let stamped = hs == 64l || hs == 96l || hs == 128l || hs == 256l || hs == 512l
-    return (stamped ? (pso = pso, part_dims = min(hs, 128l), head_parts = max(hs / 128l, 1l), row_groups = hs == 512l ? 1l : 2l,
-        step = attn_flash_step(be)) : (pso = null, part_dims = 0l, head_parts = 0l, row_groups = 0l, step = 0l))
+    let codec = kdt == KVDtype.q8_0 || kdt == KVDtype.tq4 || kdt == KVDtype.nvfp4 || kdt == KVDtype.f32
+    return (part_dims = 0l, head_parts = 0l, row_groups = 0l, step = 0l) if (!stamped || (!codec && kdt != KVDtype.f16))
+    let wide = codec && be == AttnSplitBackEnd.matrix_unit   //! a codec's matrix-unit tile: 64 rows, 32 at a head of 512
+    let row_groups = hs == 512l ? (wide ? 2l : 1l) : (wide ? 4l : 2l)
+    return (part_dims = min(hs, 128l), head_parts = max(hs / 128l, 1l), row_groups = row_groups, step = attn_flash_step(be))
 }
 
-def private pf_attn_split_pso(be : AttnSplitBackEnd; hs : int64) : MetalComputePipeline? => attn_flash_split_stamp(be, hs).pso
-
-//! the stamp's head layout at `hs` on `be` (`attn_flash_split_stamp`)
-def attn_flash_split_layout(be : AttnSplitBackEnd; hs : int64) : tuple<part_dims : int64; head_parts : int64; row_groups : int64; step : int64> {
-    let st = attn_flash_split_stamp(be, hs)
-    return (part_dims = st.part_dims, head_parts = st.head_parts, row_groups = st.row_groups, step = st.step)
+//! the key-split flash's stamp over a `kdt` region at a head of `hs` on `be` (`attn_flash_split_layout`); null at a head or codec
+//! no back end stamps, and for a codec whose stamps did not compile (`pf_codec_flash_ready`)
+def private pf_attn_split_pso(be : AttnSplitBackEnd; kdt : KVDtype; hs : int64) : MetalComputePipeline? {
+    return null if (attn_flash_split_layout(be, kdt, hs).step == 0l || (kdt != KVDtype.f16 && !pf_codec_flash_ready(kdt)))
+    let sg = be == AttnSplitBackEnd.simdgroup
+    let hi = hs == 64l ? 0 : hs == 96l ? 1 : hs == 128l ? 2 : hs == 256l ? 3 : 4
+    if (kdt == KVDtype.f16) {
+        return (sg ? fixed_array(g_pf_pso_attn_flash_sg64, g_pf_pso_attn_flash_sg96, g_pf_pso_attn_flash_sg128, g_pf_pso_attn_flash_sg256, g_pf_pso_attn_flash_sg512)[hi]
+            : fixed_array(g_pf_pso_attn_flash_split64, g_pf_pso_attn_flash_split96, g_pf_pso_attn_flash_split128, g_pf_pso_attn_flash_split256, g_pf_pso_attn_flash_split512)[hi])
+    } elif (kdt == KVDtype.q8_0) {
+        return (sg ? fixed_array(g_pf_pso_attn_flash_sg_q864, g_pf_pso_attn_flash_sg_q896, g_pf_pso_attn_flash_sg_q8128, g_pf_pso_attn_flash_sg_q8256, g_pf_pso_attn_flash_sg_q8512)[hi]
+            : fixed_array(g_pf_pso_attn_flash_q864, g_pf_pso_attn_flash_q896, g_pf_pso_attn_flash_q8128, g_pf_pso_attn_flash_q8256, g_pf_pso_attn_flash_q8512)[hi])
+    } elif (kdt == KVDtype.tq4) {
+        return (sg ? fixed_array(g_pf_pso_attn_flash_sg_tq464, g_pf_pso_attn_flash_sg_tq496, g_pf_pso_attn_flash_sg_tq4128, g_pf_pso_attn_flash_sg_tq4256, g_pf_pso_attn_flash_sg_tq4512)[hi]
+            : fixed_array(g_pf_pso_attn_flash_tq464, g_pf_pso_attn_flash_tq496, g_pf_pso_attn_flash_tq4128, g_pf_pso_attn_flash_tq4256, g_pf_pso_attn_flash_tq4512)[hi])
+    } elif (kdt == KVDtype.nvfp4) {
+        return (sg ? fixed_array(g_pf_pso_attn_flash_sg_nv464, g_pf_pso_attn_flash_sg_nv496, g_pf_pso_attn_flash_sg_nv4128, g_pf_pso_attn_flash_sg_nv4256, g_pf_pso_attn_flash_sg_nv4512)[hi]
+            : fixed_array(g_pf_pso_attn_flash_nv464, g_pf_pso_attn_flash_nv496, g_pf_pso_attn_flash_nv4128, g_pf_pso_attn_flash_nv4256, g_pf_pso_attn_flash_nv4512)[hi])
+    }
+    return (sg ? fixed_array(g_pf_pso_attn_flash_sg_f3264, g_pf_pso_attn_flash_sg_f3296, g_pf_pso_attn_flash_sg_f32128, g_pf_pso_attn_flash_sg_f32256, g_pf_pso_attn_flash_sg_f32512)[hi]
+        : fixed_array(g_pf_pso_attn_flash_f3264, g_pf_pso_attn_flash_f3296, g_pf_pso_attn_flash_f32128, g_pf_pso_attn_flash_f32256, g_pf_pso_attn_flash_f32512)[hi])
 }
 
-//! whether the key-split flash serves a window on this box: its knob, the merge, and every head's stamp on the box's back end
+//! whether the key-split flash serves a window on this box: the merge, and every head's stamp on the box's back end
 def public metal_prefill_attn_split_on : bool {
     let be = metal_prefill_attn_back_end()
-    return (g_pf_env_attn_flash && g_pf_pso_attn_flash_comb != null && pf_attn_split_pso(be, 64l) != null && pf_attn_split_pso(be, 96l) != null
-        && pf_attn_split_pso(be, 128l) != null && pf_attn_split_pso(be, 256l) != null && pf_attn_split_pso(be, 512l) != null)
+    let f = KVDtype.f16
+    return (g_pf_pso_attn_flash_comb != null && pf_attn_split_pso(be, f, 64l) != null && pf_attn_split_pso(be, f, 96l) != null
+        && pf_attn_split_pso(be, f, 128l) != null && pf_attn_split_pso(be, f, 256l) != null && pf_attn_split_pso(be, f, 512l) != null)
 }
 
 //! a run of window rows a route row each: their output bytes `xoff`, their route rows' `rtoff`, `n` rows of `n_heads` heads of
@@ -9351,9 +10402,101 @@ def private pf_enc_route_attend(enc : MetalComputeEncoder?; kdt : KVDtype; bq, b
     }
 }
 
-//! the key-split flash can serve a window whose attention layers carry heads of `head_size` and `hs_sw`
-def private pf_attn_split_heads(be : AttnSplitBackEnd; head_size, hs_sw : int64) : bool
-    => metal_prefill_attn_split_on() && pf_attn_split_pso(be, head_size) != null && pf_attn_split_pso(be, hs_sw) != null
+//! whether `kdt`'s flash stamps serve on the box's back end, compiled at the first window that asks: twenty stamps a back end
+//! the box never runs stay uncompiled, and a box only compiles the codecs its sessions store
+def private pf_codec_flash_ready(kdt : KVDtype) : bool {
+    let bit = 1u << uint(kdt)
+    if ((g_pf_codec_flash_tried & bit) == 0u) {
+        pf_codec_flash_compile(kdt)
+    }
+    return (g_pf_codec_flash_ok & bit) != 0u
+}
+
+//! the compile `pf_codec_flash_ready` asks once a codec
+[cold_path]
+def private pf_codec_flash_compile(kdt : KVDtype) {
+    let bit = 1u << uint(kdt)
+    return if (g_dev == null)   //! the engine's device compiles the stamps: no window asks before it is up
+    if ((g_pf_codec_flash_tried & bit) == 0u) {
+        g_pf_codec_flash_tried |= bit
+        var ok = true
+        let sg = metal_prefill_attn_back_end() == AttnSplitBackEnd.simdgroup
+        if (kdt == KVDtype.q8_0) {
+            if (sg) {
+                g_pf_pso_attn_flash_sg_q864 = compile_stamp(metal_attn_flash_sg_q864_msl, ok)
+                g_pf_pso_attn_flash_sg_q896 = compile_stamp(metal_attn_flash_sg_q896_msl, ok)
+                g_pf_pso_attn_flash_sg_q8128 = compile_stamp(metal_attn_flash_sg_q8128_msl, ok)
+                g_pf_pso_attn_flash_sg_q8256 = compile_stamp(metal_attn_flash_sg_q8256_msl, ok)
+                g_pf_pso_attn_flash_sg_q8512 = compile_stamp(metal_attn_flash_sg_q8512_msl, ok)
+            } else {
+                g_pf_pso_attn_flash_q864 = compile_stamp(metal_attn_flash_q864_msl, ok)
+                g_pf_pso_attn_flash_q896 = compile_stamp(metal_attn_flash_q896_msl, ok)
+                g_pf_pso_attn_flash_q8128 = compile_stamp(metal_attn_flash_q8128_msl, ok)
+                g_pf_pso_attn_flash_q8256 = compile_stamp(metal_attn_flash_q8256_msl, ok)
+                g_pf_pso_attn_flash_q8512 = compile_stamp(metal_attn_flash_q8512_msl, ok)
+                var mask_ok = true   //! its own flag: without it an indexer layer keeps the gather
+                g_pf_pso_attn_flash_mask_q8 = compile_stamp(metal_attn_flash_mask_q8_msl, mask_ok)
+            }
+        } elif (kdt == KVDtype.tq4) {
+            if (sg) {
+                g_pf_pso_attn_flash_sg_tq464 = compile_stamp(metal_attn_flash_sg_tq464_msl, ok)
+                g_pf_pso_attn_flash_sg_tq496 = compile_stamp(metal_attn_flash_sg_tq496_msl, ok)
+                g_pf_pso_attn_flash_sg_tq4128 = compile_stamp(metal_attn_flash_sg_tq4128_msl, ok)
+                g_pf_pso_attn_flash_sg_tq4256 = compile_stamp(metal_attn_flash_sg_tq4256_msl, ok)
+                g_pf_pso_attn_flash_sg_tq4512 = compile_stamp(metal_attn_flash_sg_tq4512_msl, ok)
+            } else {
+                g_pf_pso_attn_flash_tq464 = compile_stamp(metal_attn_flash_tq464_msl, ok)
+                g_pf_pso_attn_flash_tq496 = compile_stamp(metal_attn_flash_tq496_msl, ok)
+                g_pf_pso_attn_flash_tq4128 = compile_stamp(metal_attn_flash_tq4128_msl, ok)
+                g_pf_pso_attn_flash_tq4256 = compile_stamp(metal_attn_flash_tq4256_msl, ok)
+                g_pf_pso_attn_flash_tq4512 = compile_stamp(metal_attn_flash_tq4512_msl, ok)
+                var mask_ok = true   //! its own flag: without it an indexer layer keeps the gather
+                g_pf_pso_attn_flash_mask_tq4 = compile_stamp(metal_attn_flash_mask_tq4_msl, mask_ok)
+            }
+        } elif (kdt == KVDtype.nvfp4) {
+            if (sg) {
+                g_pf_pso_attn_flash_sg_nv464 = compile_stamp(metal_attn_flash_sg_nv464_msl, ok)
+                g_pf_pso_attn_flash_sg_nv496 = compile_stamp(metal_attn_flash_sg_nv496_msl, ok)
+                g_pf_pso_attn_flash_sg_nv4128 = compile_stamp(metal_attn_flash_sg_nv4128_msl, ok)
+                g_pf_pso_attn_flash_sg_nv4256 = compile_stamp(metal_attn_flash_sg_nv4256_msl, ok)
+                g_pf_pso_attn_flash_sg_nv4512 = compile_stamp(metal_attn_flash_sg_nv4512_msl, ok)
+            } else {
+                g_pf_pso_attn_flash_nv464 = compile_stamp(metal_attn_flash_nv464_msl, ok)
+                g_pf_pso_attn_flash_nv496 = compile_stamp(metal_attn_flash_nv496_msl, ok)
+                g_pf_pso_attn_flash_nv4128 = compile_stamp(metal_attn_flash_nv4128_msl, ok)
+                g_pf_pso_attn_flash_nv4256 = compile_stamp(metal_attn_flash_nv4256_msl, ok)
+                g_pf_pso_attn_flash_nv4512 = compile_stamp(metal_attn_flash_nv4512_msl, ok)
+                var mask_ok = true   //! its own flag: without it an indexer layer keeps the gather
+                g_pf_pso_attn_flash_mask_nv4 = compile_stamp(metal_attn_flash_mask_nv4_msl, mask_ok)
+            }
+        } elif (kdt == KVDtype.f32) {
+            if (sg) {
+                g_pf_pso_attn_flash_sg_f3264 = compile_stamp(metal_attn_flash_sg_f3264_msl, ok)
+                g_pf_pso_attn_flash_sg_f3296 = compile_stamp(metal_attn_flash_sg_f3296_msl, ok)
+                g_pf_pso_attn_flash_sg_f32128 = compile_stamp(metal_attn_flash_sg_f32128_msl, ok)
+                g_pf_pso_attn_flash_sg_f32256 = compile_stamp(metal_attn_flash_sg_f32256_msl, ok)
+                g_pf_pso_attn_flash_sg_f32512 = compile_stamp(metal_attn_flash_sg_f32512_msl, ok)
+            } else {
+                g_pf_pso_attn_flash_f3264 = compile_stamp(metal_attn_flash_f3264_msl, ok)
+                g_pf_pso_attn_flash_f3296 = compile_stamp(metal_attn_flash_f3296_msl, ok)
+                g_pf_pso_attn_flash_f32128 = compile_stamp(metal_attn_flash_f32128_msl, ok)
+                g_pf_pso_attn_flash_f32256 = compile_stamp(metal_attn_flash_f32256_msl, ok)
+                g_pf_pso_attn_flash_f32512 = compile_stamp(metal_attn_flash_f32512_msl, ok)
+                var mask_ok = true   //! its own flag: without it an indexer layer keeps the gather
+                g_pf_pso_attn_flash_mask_f32 = compile_stamp(metal_attn_flash_mask_f32_msl, mask_ok)
+            }
+        } else {
+            ok = false
+        }
+        if (ok) {
+            g_pf_codec_flash_ok |= bit
+        }
+    }
+}
+
+//! the key-split flash can serve a window over a `kdt` region whose attention layers carry heads of `head_size` and `hs_sw`
+def private pf_attn_split_heads(be : AttnSplitBackEnd; kdt : KVDtype; head_size, hs_sw : int64) : bool
+    => metal_prefill_attn_split_on() && pf_attn_split_pso(be, kdt, head_size) != null && pf_attn_split_pso(be, kdt, hs_sw) != null
 
 //! A segment's first `nrows` rows under one key step from its history's start through the decode's fused attention, a route
 //! row a window row (`btrt`), each row's keys read off the slice in its codec; a tq4 slice's queries rotate into `btqrot` and
@@ -9378,9 +10521,9 @@ def private pf_enc_attn_tiny(t : Model; enc : MetalComputeEncoder?; sg : PfSeg; 
     g_pf_attn_tiny_served++
 }
 
-def private pf_attn_split_serves(be : AttnSplitBackEnd; ka : AttnArgs) : bool {
+def private pf_attn_split_serves(be : AttnSplitBackEnd; kdt : KVDtype; ka : AttnArgs) : bool {
     let step = uint(attn_flash_step(be))
-    return (g_pf_env_attn_flash && pf_attn_split_pso(be, int64(ka.head_size)) != null && g_pf_pso_attn_flash_comb != null
+    return (pf_attn_split_pso(be, kdt, int64(ka.head_size)) != null && g_pf_pso_attn_flash_comb != null
         && ka.ring % step == 0u && ka.npos >= step)
 }
 
@@ -9401,11 +10544,11 @@ def attn_flash_walk_keys(nk, window, row_groups, step : int64) : int64 => window
 //! the keys a split walks, on a step of `step` keys: `walk_keys` over `nsplit` splits
 def attn_flash_split_keys(walk_keys, nsplit, step : int64) : int64 => ((walk_keys + nsplit - 1l) / nsplit + step - 1l) / step * step
 
-//! the split of `rows` rows of `heads` heads of `hs` over `nk` keys under a sliding `window`, the grid aiming at `tgs`
-//! threadgroups
-def attn_flash_split_plan(be : AttnSplitBackEnd; hs, heads, rows, nk, window : int64; tgs : int64 = PF_ATTN_SPLIT_TGS;
+//! the split of `rows` rows of `heads` heads of `hs` over `nk` keys of a `kdt` region under a sliding `window`, the grid
+//! aiming at `tgs` threadgroups
+def attn_flash_split_plan(be : AttnSplitBackEnd; kdt : KVDtype; hs, heads, rows, nk, window : int64; tgs : int64 = PF_ATTN_SPLIT_TGS;
                           min_keys : int64 = 0l) : AttnFlashSplitPlan {
-    let lay = attn_flash_split_layout(be, hs)
+    let lay = attn_flash_split_layout(be, kdt, hs)
     let tiles = (rows + lay.row_groups * 16l - 1l) / (lay.row_groups * 16l)
     let walk_keys = attn_flash_walk_keys(nk, window, lay.row_groups, lay.step)
     let floor = min_keys > 0l ? min_keys : attn_flash_split_floor(tiles)   //! a race pins its own floor
@@ -9415,27 +10558,50 @@ def attn_flash_split_plan(be : AttnSplitBackEnd; hs, heads, rows, nk, window : i
 
 //! the largest partial plane a split of the first rows of `rows` rows can ask - fewer rows can take more splits - over the
 //! keys behind the last of them, `nk`
-def attn_flash_split_bytes_max(be : AttnSplitBackEnd; hs, heads, rows, nk : int64) : uint64 {
-    let tile = attn_flash_split_layout(be, hs).row_groups * 16l
+def attn_flash_split_bytes_max(be : AttnSplitBackEnd; kdt : KVDtype; hs, heads, rows, nk : int64) : uint64 {
+    let tile = attn_flash_split_layout(be, kdt, hs).row_groups * 16l
     var most = 0ul
     for (t in range64(1l, (rows + tile - 1l) / tile + 1l)) {
-        most = max(most, attn_flash_split_plan(be, hs, heads, min(rows, t * tile), nk, 0l).part_bytes)
+        most = max(most, attn_flash_split_plan(be, kdt, hs, heads, min(rows, t * tile), nk, 0l).part_bytes)
     }
     return most
 }
 
-//! A segment's `ka.qrows` rows through the key-split flash into `bpart`, merged into `bxb` at `xoff`: Q's halves at `qhoff`, K and
-//! V at `koff` / `voff`
-[arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash")]
-def private pf_enc_attn_split(enc : MetalComputeEncoder?; bqh : MetalBuffer?; qhoff : uint64; bk : MetalBuffer?; koff : uint64; bv : MetalBuffer?;
-                              voff : uint64; bpart, bxb : MetalBuffer?; xoff : uint64; ka : AttnArgs; heads : int64; bsnk : MetalBuffer?;
-                              be : AttnSplitBackEnd) {
-    let hs = int64(ka.head_size)
-    let sp = attn_flash_split_plan(be, hs, heads, int64(ka.qrows), int64(ka.npos), attn_flash_plan_window(ka))
-    var sa = attn_flash_split_args(ka, uint(sp.split_keys), uint(sp.nsplit))
-    let writes_rows = sp.nsplit == 1l && ka.hass == 0u   //! the stamp writes the rows: no partial plane, no merge
-    let bout = writes_rows ? bxb : bpart
-    let ooff = writes_rows ? xoff : 0ul
+//! The key-split stamp of a codec region at head `hs` on back end `be`: a codec's stamps at a head share one encoder, the q8_0
+//! stamp's, through the codec's pipeline
+def private pf_enc_split_codec(enc : MetalComputeEncoder?; be : AttnSplitBackEnd; kdt : KVDtype; hs : int64; bqh : MetalBuffer?; qhoff : uint64;
+                               bk : MetalBuffer?; koff : uint64; bv : MetalBuffer?; voff : uint64; bout : MetalBuffer?; ooff : uint64;
+                               var sa : AttnFlashArgs; sp : AttnFlashSplitPlan; heads : int64) {
+    let pso = pf_attn_split_pso(be, kdt, hs)
+    if (be == AttnSplitBackEnd.simdgroup) {
+        if (hs == 64l) {
+            enc_attn_flash_sg_q864_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, bk, koff, bv, voff, sp.tiles, heads, sp.nsplit)
+        } elif (hs == 96l) {
+            enc_attn_flash_sg_q896_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, bk, koff, bv, voff, sp.tiles, heads, sp.nsplit)
+        } elif (hs == 128l) {
+            enc_attn_flash_sg_q8128_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, bk, koff, bv, voff, sp.tiles, heads, sp.nsplit)
+        } elif (hs == 256l) {
+            enc_attn_flash_sg_q8256_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, bk, koff, bv, voff, sp.tiles, heads, sp.nsplit)
+        } else {
+            enc_attn_flash_sg_q8512_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, bk, koff, bv, voff, sp.tiles, heads, sp.nsplit)
+        }
+    } elif (hs == 64l) {
+        enc_attn_flash_q864_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, bk, koff, bv, voff, sp.tiles, heads, sp.nsplit)
+    } elif (hs == 96l) {
+        enc_attn_flash_q896_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, bk, koff, bv, voff, sp.tiles, heads, sp.nsplit)
+    } elif (hs == 128l) {
+        enc_attn_flash_q8128_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, bk, koff, bv, voff, sp.tiles, heads, sp.nsplit)
+    } elif (hs == 256l) {
+        enc_attn_flash_q8256_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, bk, koff, bv, voff, sp.tiles, heads, sp.nsplit)
+    } else {
+        enc_attn_flash_q8512_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, bk, koff, bv, voff, sp.tiles, heads, sp.nsplit)
+    }
+}
+
+//! The key-split stamp of an f16 region at head `hs` on back end `be`
+def private pf_enc_split_f16(enc : MetalComputeEncoder?; be : AttnSplitBackEnd; hs : int64; bqh : MetalBuffer?; qhoff : uint64;
+                             bk : MetalBuffer?; koff : uint64; bv : MetalBuffer?; voff : uint64; bout : MetalBuffer?; ooff : uint64;
+                             var sa : AttnFlashArgs; sp : AttnFlashSplitPlan; heads : int64) {
     if (be == AttnSplitBackEnd.simdgroup) {
         if (hs == 64l) {
             enc_attn_flash_sg64_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
@@ -9448,7 +10614,6 @@ def private pf_enc_attn_split(enc : MetalComputeEncoder?; bqh : MetalBuffer?; qh
         } else {
             enc_attn_flash_sg512_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
         }
-        g_pf_attn_sg_served++
     } elif (hs == 64l) {
         enc_attn_flash_split64_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
     } elif (hs == 96l) {
@@ -9460,8 +10625,31 @@ def private pf_enc_attn_split(enc : MetalComputeEncoder?; bqh : MetalBuffer?; qh
     } else {
         enc_attn_flash_split512_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
     }
+}
+
+//! A segment's `ka.qrows` rows through the key-split flash into `bpart`, merged into `bxb` at `xoff`: Q's halves at `qhoff`, K and
+//! V at `koff` / `voff` of a `kdt` region - a codec's stamps read the same buffers as halfwords and decode the rows they stage
+[arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash")]
+def private pf_enc_attn_split(enc : MetalComputeEncoder?; bqh : MetalBuffer?; qhoff : uint64; bk : MetalBuffer?; koff : uint64; bv : MetalBuffer?;
+                              voff : uint64; bpart, bxb : MetalBuffer?; xoff : uint64; ka : AttnArgs; heads : int64; bsnk : MetalBuffer?;
+                              be : AttnSplitBackEnd; kdt : KVDtype) {
+    let hs = int64(ka.head_size)
+    let sp = attn_flash_split_plan(be, kdt, hs, heads, int64(ka.qrows), int64(ka.npos), attn_flash_plan_window(ka))
+    var sa = attn_flash_split_args(ka, uint(sp.split_keys), uint(sp.nsplit))
+    let writes_rows = sp.nsplit == 1l && ka.hass == 0u   //! the stamp writes the rows: no partial plane, no merge
+    let bout = writes_rows ? bxb : bpart
+    let ooff = writes_rows ? xoff : 0ul
+    if (kdt != KVDtype.f16) {
+        pf_enc_split_codec(enc, be, kdt, hs, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp, heads)
+        g_pf_attn_codec_served++
+    } else {
+        pf_enc_split_f16(enc, be, hs, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp, heads)
+    }
+    if (be == AttnSplitBackEnd.simdgroup) {
+        g_pf_attn_sg_served++
+    }
     if (!writes_rows) {
-        let lay = attn_flash_split_layout(be, hs)
+        let lay = attn_flash_split_layout(be, kdt, hs)
         var cka = SqAttnCombDArgs(nchmax = uint(sp.nsplit), nheads = uint(heads * lay.head_parts), hs = uint(lay.part_dims), hass = ka.hass, hdiv = uint(lay.head_parts))
         enc_attn_flash_comb_c(enc, bpart, bxb, xoff, cka, bsnk, heads * lay.head_parts, int64(ka.qrows))
     }
@@ -9546,21 +10734,6 @@ var private g_pf_region_served = 0l
 
 //! Lifetime prefill windows served on the region-fed form - the form's witness.
 def public metal_prefill_region_served : int64 => g_pf_region_served
-
-var private g_pf_host_gathered_rows = 0l   //! cached rows a window decoded on the host off its region into its panels, a row a layer
-var private g_pf_dev_cached_rows = 0l      //! ... and off the region on the device
-
-//! the cached rows the host gathered off the regions' memory since load, a row a layer: an f16 or f32 panel-fed window's, a
-//! ringed layer's, a window with no region
-def public metal_prefill_host_gathered_rows : int64 => g_pf_host_gathered_rows
-
-//! the cached rows the windows took off the region on the device since load, a row a layer
-def public metal_prefill_dev_cached_rows : int64 => g_pf_dev_cached_rows
-
-var private g_pf_region_panel_served = 0l
-
-//! Lifetime prefill windows whose panel form fed the region - that form's witness.
-def public metal_prefill_region_panel_served : int64 => g_pf_region_panel_served
 
 var private g_pf_seg_windows = 0l
 var private g_pf_dn_ba_one_sites = 0l   //! the deltanet beta/alpha projections the window ran as one [beta | alpha] site (`pf_dn_ba_one`)
@@ -9678,14 +10851,14 @@ def public metal_prefill_stage_stats() : tuple<prefills : int64; setup_us : int6
 }
 
 var private g_pf_last_logits = 0   //! the last served window's classifier: 0 the CPU step after it, 1 on the GPU, 2 none (hidden-only)
-var private g_pf_last_kv = 0       //! ... and its K/V form: 0 panels, 1 panels feeding the region, 2 region-fed
+var private g_pf_last_kv = 0       //! ... and its K/V form: 0 self-fed (an output-only window over its own rows), 2 region-fed
 
-//! The last served window's forms, as its stage line spells them: `logits` gpu / cpu / none and `kv` panels / panels+region /
-//! region - a hidden-only window reads none and panels
+//! The last served window's forms, as its stage line spells them: `logits` gpu / cpu / none and `kv` region / self - a
+//! hidden-only window reads none and self
 [arch(at="../ARCHITECTURE_GPU_PREFILL.md#prefill-hidden-only")]
 def public metal_prefill_window_forms() : tuple<logits : string; kv : string> {
     let lg = g_pf_last_logits == 1 ? "gpu" : (g_pf_last_logits == 2 ? "none" : "cpu")
-    let kv = g_pf_last_kv == 2 ? "region" : (g_pf_last_kv == 1 ? "panels+region" : "panels")
+    let kv = g_pf_last_kv == 2 ? "region" : "self"
     return (logits = lg, kv = kv)
 }
 
@@ -9772,6 +10945,16 @@ def public metal_prefill_shutdown {   // nolint:STYLE038 - flat one-release-per-
     release_handles(g_pf_pso_attn_flash_split64, g_pf_pso_attn_flash_split96, g_pf_pso_attn_flash_split128, g_pf_pso_attn_flash_split256)
     release_handles(g_pf_pso_attn_flash_split512, g_pf_pso_attn_flash_comb)
     release_handles(g_pf_pso_attn_flash_sg64, g_pf_pso_attn_flash_sg96, g_pf_pso_attn_flash_sg128, g_pf_pso_attn_flash_sg256, g_pf_pso_attn_flash_sg512)
+    release_handles(g_pf_pso_attn_flash_q864, g_pf_pso_attn_flash_q896, g_pf_pso_attn_flash_q8128, g_pf_pso_attn_flash_q8256, g_pf_pso_attn_flash_q8512, g_pf_pso_attn_flash_mask_q8)
+    release_handles(g_pf_pso_attn_flash_sg_q864, g_pf_pso_attn_flash_sg_q896, g_pf_pso_attn_flash_sg_q8128, g_pf_pso_attn_flash_sg_q8256, g_pf_pso_attn_flash_sg_q8512)
+    release_handles(g_pf_pso_attn_flash_tq464, g_pf_pso_attn_flash_tq496, g_pf_pso_attn_flash_tq4128, g_pf_pso_attn_flash_tq4256, g_pf_pso_attn_flash_tq4512, g_pf_pso_attn_flash_mask_tq4)
+    release_handles(g_pf_pso_attn_flash_sg_tq464, g_pf_pso_attn_flash_sg_tq496, g_pf_pso_attn_flash_sg_tq4128, g_pf_pso_attn_flash_sg_tq4256, g_pf_pso_attn_flash_sg_tq4512)
+    release_handles(g_pf_pso_attn_flash_nv464, g_pf_pso_attn_flash_nv496, g_pf_pso_attn_flash_nv4128, g_pf_pso_attn_flash_nv4256, g_pf_pso_attn_flash_nv4512, g_pf_pso_attn_flash_mask_nv4)
+    release_handles(g_pf_pso_attn_flash_sg_nv464, g_pf_pso_attn_flash_sg_nv496, g_pf_pso_attn_flash_sg_nv4128, g_pf_pso_attn_flash_sg_nv4256, g_pf_pso_attn_flash_sg_nv4512)
+    release_handles(g_pf_pso_attn_flash_f3264, g_pf_pso_attn_flash_f3296, g_pf_pso_attn_flash_f32128, g_pf_pso_attn_flash_f32256, g_pf_pso_attn_flash_f32512, g_pf_pso_attn_flash_mask_f32)
+    release_handles(g_pf_pso_attn_flash_sg_f3264, g_pf_pso_attn_flash_sg_f3296, g_pf_pso_attn_flash_sg_f32128, g_pf_pso_attn_flash_sg_f32256, g_pf_pso_attn_flash_sg_f32512)
+    g_pf_codec_flash_tried = 0u
+    g_pf_codec_flash_ok = 0u
     g_pf_attn_flash_ok = false
     release_handles(g_pf_pso_fc_twin, g_pf_pso_fc_pexp)
     release_handles(g_pf_pso_mm_t, g_pf_pso_mm_th, g_pf_pso_mm_t128, g_pf_pso_mm_th128, g_pf_pso_mm_thdb, g_pf_pso_mm_thdb128)
@@ -10621,10 +11804,11 @@ def private pf_twin_panel(rows, kdim : int64) : MetalBuffer? {
     return bxh
 }
 
+//! a region-fed window's Q halves: a twin scratch panel where the forward converts its GEMM operands to halves, else the
+//! window's own Q scratch
 def private pf_q_half(rows, qd : int64) : MetalBuffer? {
-    if (g_pf_bxh != null) {
-        return pf_twin_panel(rows, qd)
-    }
+    var tw = pf_twin_panel(rows, qd)
+    return tw if (tw != null)
     return g_pf_bqh != null && uint64(rows * qd * 2l) <= g_pf_bqh_bytes ? g_pf_bqh : null
 }
 
@@ -14462,8 +15646,6 @@ struct PfSeg {
     mp : int64            //!< the segment's query rows padded to the attention tiles' 32
     nk : int64            //!< the segment's keys: its session's cached rows and its own
     nk64 : int64
-    slab_rows : int64     //!< the query rows one score slab holds over the segment's keys (`attn_slab_rows`)
-    kvrows : int64        //!< the panel form's rows: the gathered context and the chunk
     reg_koff : uint64
     reg_voff : uint64
     reg_cap : int64
@@ -14872,7 +16054,7 @@ def private pf_log2(r : int64) : uint {
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa-mask")]
 def private pf_enc_qsa_mask(t : Model; enc : MetalComputeEncoder?; q : PfQsaPick; sg : PfSeg; l, pk0, pkn : int64; bqh : MetalBuffer?;
                             qhoff : uint64; bkh : MetalBuffer?; koff : uint64; bvh : MetalBuffer?; voff : uint64; bxb : MetalBuffer?;
-                            xoff : uint64; fka : AttnArgs; n_heads : int64) {
+                            xoff : uint64; fka : AttnArgs; n_heads : int64; kdt : KVDtype) {
     let c = t.config
     let mq = kv_region_qsa_planes(sg.s.uid)
     let slot = qsa_layer_slot(c, l)
@@ -14891,7 +16073,12 @@ def private pf_enc_qsa_mask(t : Model; enc : MetalComputeEncoder?; q : PfQsaPick
     mka.qrows = uint(pkn)
     mka.npos = uint(sg.start_pos + pkn)
     var ma = attn_flash_mask_args(mka, uint(sw / 32l), uint(sg.start_pos + pk0), pf_log2(c.indexer_ratio))
-    enc_attn_flash_mask_c(enc, bqh, qhoff, bkh, koff, bvh, voff, bxb, xoff, ma, q.bmask, 0ul, (pkn + 31l) / 32l, n_heads)
+    if (kdt == KVDtype.f16) {
+        enc_attn_flash_mask_c(enc, bqh, qhoff, bkh, koff, bvh, voff, bxb, xoff, ma, q.bmask, 0ul, (pkn + 31l) / 32l, n_heads)
+    } else {   //! a codec's masked stamps share the q8_0 stamp's encoder, through the codec's pipeline
+        enc_attn_flash_mask_q8_c_pso(enc, pf_attn_flash_mask_pso(kdt), bqh, qhoff, bkh, koff, bvh, voff, bxb, xoff, ma, q.bmask, 0ul, bkh, koff, bvh, voff,
+            (pkn + 31l) / 32l, n_heads)
+    }
     g_qsa_mask_served++
 }
 
@@ -14953,43 +16140,6 @@ def private pf_enc_qsa_attend(t : Model; enc : MetalComputeEncoder?; q : PfQsaPi
 //! no store's
 def private pf_seg_under_step(sg : PfSeg; step : int64) : bool => sg.start_pos + sg.npos < step
 
-//! a segment's K and V panels at layer `l`: its own gathered pair under the panel form over several segments, the window's otherwise
-def private pf_seg_panels(seg_panels : bool; i, nl_kv, l : int64; sbks, sbvs, bks, bvs : array<MetalBuffer?>) : tuple<k : MetalBuffer?; v : MetalBuffer?> {
-    let at = i * nl_kv + l
-    return (k = seg_panels ? sbks[at] : bks[l], v = seg_panels ? sbvs[at] : bvs[l])
-}
-
-//! Segment `i`'s cached rows of every layer the device load leaves (`on_device`, a flag a layer), decoded off the session's
-//! region into the window's f32 panels and counted a row a layer: a ringed layer's last `ring` positions, a tq4 row un-rotated
-//! per head, no K row roped again. The caller retired every step that writes the region.
-[arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
-def private pf_gather_cached_host(t : Model; var sg : PfSeg; i, nl_kv : int64; seg_panels : bool; sbks, sbvs, bks, bvs : array<MetalBuffer?>;
-                                  on_device : array<bool>) {
-    return if (sg.start_pos <= 0l)
-    let c = t.config
-    unsafe {
-        var ss & = *sg.s
-        let ab = reinterpret<uint8?>(metal_buffer_contents(g_arena))
-        for (l in range64(nl_kv)) {
-            continue if (bks[l] == null || kv_shared_layer(t, l) || on_device[l])
-            let pan = pf_seg_panels(seg_panels, i, nl_kv, l, sbks, sbvs, bks, bvs)
-            var kdst = reinterpret<float?>(metal_buffer_contents(pan.k))
-            var vdst = reinterpret<float?>(metal_buffer_contents(pan.v))
-            let kcp = ab + sg.reg_koff + uint64(kv_region_lbase(t, ss.kv_dtype_k, sg.reg_cap, l))
-            let vcp = ab + sg.reg_voff + uint64(kv_region_lbase(t, ss.kv_dtype_v, sg.reg_cap, l))
-            let kvd_l = layer_kv_dim(c, l)
-            let ring = kv_region_ring(t, l)
-            let lo = ring > 0l ? max(sg.start_pos - ring, 0l) : 0l
-            g_pf_host_gathered_rows += sg.start_pos - lo
-            kv_ring_runs(lo, sg.start_pos, ring) $(p0, n, slot) {
-                kv_load_row(kcp, ss.kv_dtype_k, kvd_l, slot, 0l, n * kvd_l, kdst + p0 * kvd_l)
-                kv_load_row(vcp, ss.kv_dtype_v, kvd_l, slot, 0l, n * kvd_l, vdst + p0 * kvd_l)
-            }
-            tq4_sides(ss, kdst + lo * kvd_l, vdst + lo * kvd_l, sg.start_pos - lo, kvd_l, layer_head_size(c, l), true)
-        }
-    }
-}
-
 //! a buffer's contents at a byte offset
 def private contents_at(buf : MetalBuffer?; off : uint64) : void? {
     unsafe {
@@ -14997,7 +16147,7 @@ def private contents_at(buf : MetalBuffer?; off : uint64) : void? {
     }
 }
 
-//! The panel form's per-layer K/V panels of `rows` rows into `ks`/`vs` from slot `base`: none for a recurrent layer, the
+//! The window's per-layer K/V panels of `rows` rows into `ks`/`vs` from slot `base`: none for a recurrent layer, the
 //! source's pair for a shared layer, an acquired pair otherwise; `pf_kv_panels_release` returns the acquired ones.
 def private pf_kv_panels_acquire(t : Model; rows, base, nl_kv : int64; var ks, vs : array<MetalBuffer?>) {
     let c = t.config
@@ -15028,10 +16178,6 @@ def private pf_kv_panels_release(t : Model; rows, base, nl_kv : int64; var ks, v
 }
 
 var private @scratch g_pf_segs : array<PfSeg>              //!< the one-segment window's record, reused
-var private @scratch g_pf_sbks : array<MetalBuffer?>       //!< the panel form's per-segment K panels, [segment][layer]
-var private @scratch g_pf_cached_dev : array<bool>         //!< the layers whose cached rows the device load takes (`pf_cached_on_device`)
-var private @scratch g_pf_cached_loaded : array<bool>      //!< the panels the window's device load filled, [segment][owning layer]
-var private @scratch g_pf_sbvs : array<MetalBuffer?>
 
 [hot_path]
 def metal_prefill_forward(t : Model; var s : Session; npos, start_pos : int64) : bool {
@@ -15078,7 +16224,6 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         sg.mp = ((sg.npos + 31l) / 32l) * 32l
         sg.nk = sg.start_pos + sg.npos
         sg.nk64 = ((sg.nk + 63l) / 64l) * 64l
-        sg.slab_rows = attn_slab_rows(t.config.n_heads, sg.nk64)
     }
     var why = MetalPrefillDecline.none
     for (sg in segs) {
@@ -15176,18 +16321,6 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     let half_sw = hs_sw / 2l
     let mp = ((npos + 31l) / 32l) * 32l
     let mp_q = nseg > 1l ? mp + 32l : mp
-    var nk64_mx = 0l
-    var mp_seg_mx = 0l
-    var att_slab_mx = 0l   //! the largest score slab any segment asks: its padded queries by its padded keys
-    var seq_ok = true
-    for (sg in segs) {
-        nk64_mx = max(nk64_mx, sg.nk64)
-        mp_seg_mx = max(mp_seg_mx, sg.mp)
-        att_slab_mx = max(att_slab_mx, min(sg.mp, sg.slab_rows) * sg.nk64)
-        seq_ok = seq_ok && sg.nk64 <= c.seq_len
-    }
-    //! the region-fed form: the chunk's K/V rows land in the session's region as halves and the key-split flash reads every key there,
-    //! a ringed layer's through `kv_ring_row` (`AttnArgs.ring`) while the window's rows sit in the ring whole
     var npos_seg = 0l
     var continues = false   //! a segment starts past its session's first row
     for (sg in segs) {
@@ -15197,50 +16330,51 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     pf_mark(ts_all, "setup: recurrent slots")
     let hidden_only = prefill_logits_skipped() && s.keep_hidden   //! the segments share keep_hidden (`pf_segments_servable`)
     let attn_be = metal_prefill_attn_back_end()
-    let split_heads = pf_attn_split_heads(attn_be, head_size, hs_sw)
-    let region_fed = (!hidden_only && g_pf_env_region && s.kv_dtype_k == KVDtype.f16 && s.kv_dtype_v == KVDtype.f16
-        && (head_size % 32l) == 0l && (hs_sw % 32l) == 0l && g_pf_env_attn
-        && (kv_region_rings(t) == 0l || npos_seg <= kv_region_ring_slack())
-        && (split_heads || pf_qsa_all_picked(t, segs))
-        && seq_ok && g_pf_env_half_x)
-    //! the panel forms store the window's rows in the region too: an f16 session's as halves, another codec's through its store stamp
-    let panel_stores = !region_fed && !hidden_only && pf_kv_feed_codec_ok(t, s) && psos_ready(fixed_array(g_pf_pso_half_rows))
     let kvdt = s.kv_dtype_k
-    if (!region_fed && !panel_stores && (!hidden_only || continues)) {   //! a window that stores no row serves the rows' outputs alone, from a history's start
-        decline(MetalPrefillDecline.kv_rows, hidden_only ? "an output-only window continues a history" : "no stamp stores K/V rows in the session's format")
+    //! the region-fed form: the chunk's K/V rows land in the session's region in its codec and the key-split flash reads every key
+    //! there in place - an f16 region as halves, another's rows decoded as the flash stages them -, a ringed layer's through
+    //! `kv_ring_row` (`AttnArgs.ring`)
+    let region_heads = (s.kv_dtype_v == kvdt && (kvdt != KVDtype.tq4 || g_pso_fwht_sign != null)
+        && pf_attn_split_heads(attn_be, kvdt, head_size, hs_sw))
+    let region_fed = (!hidden_only && (head_size % 32l) == 0l && (hs_sw % 32l) == 0l
+        && (region_heads || (kvdt == KVDtype.f16 && s.kv_dtype_v == kvdt && pf_qsa_all_picked(t, segs))))
+    //! an output-only window from its histories' starts stores no row: its rows attend over an f16 copy of their own keys
+    let self_fed = hidden_only && !continues && pf_attn_split_heads(attn_be, KVDtype.f16, head_size, hs_sw)
+    if (!region_fed && !self_fed) {
+        decline(MetalPrefillDecline.kv_rows, (hidden_only && continues ? "an output-only window continues a history"
+            : "no key-split flash stamp serves heads of {head_size} and {hs_sw} over a {kvdt} region on the {attn_be} back end"))   // nolint:PERF026 - the window declines
         return false
     }
-    if (region_fed || panel_stores) {
+    let ring_cap = metal_prefill_window_cap(t)
+    if (region_fed && ring_cap > 0l && npos_seg > ring_cap) {
+        decline(MetalPrefillDecline.kv_rows, "a segment of {npos_seg} rows passes the ring's slack of {ring_cap}: a longer prefill goes in calls of the slack")   // nolint:PERF026 - the window declines
+        return false
+    }
+    let attn_kdt = region_fed ? kvdt : KVDtype.f16   //! the flash's keys: the session's region, or the window's own rows as halves
+    let split_heads = true
+    if (region_fed) {
         for (i in range(length(segs))) {   // nolint:PERF018 - a prepare may panic (no region, a gap): by index no array stays locked under it
-            let reg = kv_region_prepare(t, *segs[i].s, segs[i].start_pos, region_fed ? segs[i].nk64 : segs[i].nk, true)   //! the region-fed form reads whole 64-key tiles, the panel form stores its rows alone
+            let reg = kv_region_prepare(t, *segs[i].s, segs[i].start_pos, segs[i].nk, true)
             segs[i].reg_koff = reg.koff
             segs[i].reg_voff = reg.voff
             segs[i].reg_cap = reg.cap
         }
     }
     pf_mark(ts_all, "setup: K/V region")
-    let seg_panels = nseg > 1l && !region_fed
-    var kvrows_mx = 0l
     var has_tiny_seg = false
-    let f16_kv = s.kv_dtype_k == KVDtype.f16 && s.kv_dtype_v == KVDtype.f16   //! another codec's short window keeps the staged trio
     let tiny_heads = attn_d_head_ok(head_size) && attn_d_head_ok(hs_sw)   //! the fused attention's own head classes
     for (sg in segs) {
-        sg.kvrows = region_fed ? sg.mp : max(sg.nk64, sg.start_pos + sg.mp)
-        kvrows_mx = max(kvrows_mx, sg.kvrows)
-        sg.tiny = (region_fed || panel_stores) && f16_kv && tiny_heads && pf_seg_under_step(sg, attn_flash_step(attn_be))
+        let step = attn_flash_step(attn_be)
+        sg.tiny = region_fed && tiny_heads && pf_seg_under_step(sg, step)
         sg.dense_end = pf_qsa_dense_end(t, sg)
-        sg.tiny_dense = ((region_fed || panel_stores) && f16_kv && tiny_heads && sg.dense_end > 0l
-            && sg.start_pos + sg.dense_end < attn_flash_step(attn_be))
+        sg.tiny_dense = region_fed && tiny_heads && sg.dense_end > 0l && sg.start_pos + sg.dense_end < step
         has_tiny_seg ||= sg.tiny || sg.tiny_dense
     }
-    let kvrows_w = (region_fed || seg_panels) ? mp : segs[0].kvrows   //! the window's own K/V panel rows
     let bytes_x = uint64(mp * dim * 4l)
     let bytes_xb = uint64(mp_q * max(dim, qd_mx) * 4l)   //! dim-wide norm outs AND the qd-wide AV out
     let bytes_q = uint64(mp_q * qd_mx * 4l)
     let nsh = !t.blocks.ffn_is_dense ? c.n_ff_shexp : 0l   //! shared expert (qwen35moe) rides bhb/bhb2
     let bytes_h = uint64(mp * max(hid_mx, nsh) * 4l)
-    let bytes_att = uint64(n_heads * att_slab_mx * 2l)   //! per-head f16 score slabs: a segment's mp queries x nk64 keys
-    let bytes_stat = uint64(n_heads * mp_seg_mx * 2l * 4l)   //! per-row softmax stats: rowmax + 1/sum
     let bytes_tab = uint64(npos * half * 4l)
     let bytes_tab_sw = uint64(npos * half_sw * 4l)   //! the swa pair's row width is ITS class's hs/2
     var bx = pool_acquire_pinned(g_pf_pool, g_dev, bytes_x)
@@ -15337,12 +16471,11 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     var bdnqg = c.q_gated ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_dn_qg) : null
     var bdngate = c.q_gated ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_q) : null
     pf_mark(ts_all, "setup: pool buffers")
-    var batt : MetalBuffer?   //!< the score slab, taken when the first three-pass piece is encoded: a window the one-pass form serves whole asks for none
     var bytes_part = 0ul   //! the key-split flash's partial plane: the widest plan of any segment's row prefix at either head class
     if (split_heads) {
         for (sg in segs) {
             for (hsx in [head_size, hs_sw]) {
-                bytes_part = max(bytes_part, attn_flash_split_bytes_max(attn_be, hsx, n_heads, sg.npos, sg.start_pos + sg.npos))
+                bytes_part = max(bytes_part, attn_flash_split_bytes_max(attn_be, attn_kdt, hsx, n_heads, sg.npos, sg.start_pos + sg.npos))
             }
         }
     }
@@ -15352,7 +16485,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     let bytes_tpart = has_tiny_seg ? uint64(attn_d_part_floats(mp, n_heads, max(head_size, hs_sw), 1l) * 4l) : 0ul
     var btrt = has_tiny_seg ? pool_acquire_untracked_pinned(g_pf_upool, g_dev, bytes_trt) : null
     var btpart = has_tiny_seg ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_tpart) : null
-    let bytes_tqrot = has_tiny_seg && kvdt == KVDtype.tq4 ? uint64(mp * n_heads * max(head_size, hs_sw) * 4l) : 0ul   //! a tq4 slice's rotated queries
+    let bytes_tqrot = (has_tiny_seg || region_fed) && kvdt == KVDtype.tq4 ? uint64(mp * n_heads * max(head_size, hs_sw) * 4l) : 0ul   //! a tq4 slice's rotated queries
     var btqrot = bytes_tqrot > 0ul ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_tqrot) : null
     if (has_tiny_seg) {
         var rt = unsafe(reinterpret<uint64?>(metal_buffer_contents(btrt)))
@@ -15367,9 +16500,8 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
             }
         }
     }
-    var bstats = pool_acquire_pinned(g_pf_pool, g_dev, bytes_stat)
-    //! either feed leaves the layer's keys in the region ahead of its attention, in the codec the pick-list stamps read
-    var qpick = pf_qsa_pick_acquire(t, segs, npos, region_fed || (panel_stores && qsa_gather_codec_ok(kvdt) && (kvdt != KVDtype.tq4 || g_pso_fwht_sign != null)))
+    //! the feed leaves the layer's keys in the region ahead of its attention, in the codec the pick-list stamps read
+    var qpick = pf_qsa_pick_acquire(t, segs, npos, region_fed)
     let nds = s.ds_active ? c.n_deepstack : 0l
     //! bds is GPU-written by the on-device slice, so it rides the TRACKED pool
     let wide = nds > 0l   //! a ds quantum always arrives as the wide borrow (forward_prefill_embd arms it with ds_active)
@@ -15393,17 +16525,9 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     let nl_kv = c.n_layers + c.n_layer_nextn
     bks |> resize(nl_kv)
     bvs |> resize(nl_kv)
-    pf_kv_panels_acquire(t, kvrows_w, 0l, nl_kv, bks, bvs)
-    var sbks & = unsafe(g_pf_sbks)
-    var sbvs & = unsafe(g_pf_sbvs)
-    sbks |> resize(seg_panels ? nseg * nl_kv : 0l)
-    sbvs |> resize(seg_panels ? nseg * nl_kv : 0l)
-    let seg_counts = seg_panels || (panel_stores && kvdt == KVDtype.f32)   //! the chunk's element counts: the segment copies' and the f32 feed's
-    for (sg, i in segs, count()) {
-        if (seg_panels) {
-            pf_kv_panels_acquire(t, sg.kvrows, int64(i) * nl_kv, nl_kv, sbks, sbvs)
-        }
-        if (seg_counts) {
+    pf_kv_panels_acquire(t, mp, 0l, nl_kv, bks, bvs)
+    for (sg in segs) {
+        if (region_fed && kvdt == KVDtype.f32) {   //! the f32 feed's element counts
             sg.u_kv = uniform_u32(uint(sg.npos * kv_dim))
             sg.u_kv_sw = hetero ? uniform_u32(uint(sg.npos * kvd_sw)) : null
         }
@@ -15452,7 +16576,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     g_pf_bxh_flip = false
     g_pf_bxh_bytes = want_xh ? bytes_xh : 0ul
     let bytes_qh = bytes_q / 2ul
-    g_pf_bqh = region_fed && !want_xh ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_qh) : null
+    g_pf_bqh = !(want_xh && g_pf_env_half_x) ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_qh) : null   //! no twin to borrow
     g_pf_bqh_bytes = g_pf_bqh != null ? bytes_qh : 0ul
     //! the largest layer-site N x K dequant output, capped at the big-panel ceiling: over-knee
     //! sites run as N-column TILES each under it, and the vocab classifier keeps the tg twin
@@ -15496,25 +16620,6 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                 memcpy(contents_at(bcos_swa, uint64(sg.row0 * half_sw * 4l)), addr < void? >(sg.s.rope_cos_swa[0]), sg.npos * half_sw * 4l)
                 memcpy(contents_at(bsin_swa, uint64(sg.row0 * half_sw * 4l)), addr < void? >(sg.s.rope_sin_swa[0]), sg.npos * half_sw * 4l)
             }
-        }
-    }
-    //! the layers whose cached rows the device load takes, decided once for the host gather and the layer loop
-    var cached_dev & = unsafe(g_pf_cached_dev)
-    cached_dev |> resize(nl_kv)
-    for (l in range64(nl_kv)) {
-        cached_dev[l] = pf_cached_on_device(t, l, kvdt, panel_stores)
-    }
-    var cached_loaded & = unsafe(g_pf_cached_loaded)
-    cached_loaded |> resize(nseg * nl_kv)
-    for (f in cached_loaded) {
-        f = false
-    }
-    if (panel_stores) {
-        if (continues) {   //! the host decodes the region's rows: no step is writing them
-            kv_region_quiesce()
-        }
-        for (sg, i in segs, count()) {
-            pf_gather_cached_host(t, sg, int64(i), nl_kv, seg_panels, sbks, sbvs, bks, bvs, cached_dev)
         }
     }
     //! layer-invariant uniforms (weight offsets ride the region cache, so nothing varies per layer)
@@ -15633,13 +16738,19 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
             }
         }
     }
-    //! the tiled QK/AV pair needs hs % 64 on BOTH classes; DASLLAMA_METAL_ATTN=0 pins the trio
-    let mmattn = (head_size % 64l) == 0l && (hs_sw % 64l) == 0l && g_pf_env_attn
-    let attn_split = region_fed || (g_pf_env_attn && mp >= CVT_MIN_ROWS && split_heads)   //! the split's own heads, not the tiled pair's
-    let kv_twins = attn_split && !region_fed
-    let bytes_kvh = uint64(kvrows_mx * max(kv_dim, kvd_sw) * 2l)
-    var bkh = kv_twins ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_kvh) : null
-    var bvh = kv_twins ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_kvh) : null
+    //! a self-fed window's keys and values as halves, a key step of zeros past its rows: a segment under one step reads a whole
+    //! step, the causal mask dropping the keys past it, whose values must still be finite
+    let self_rows = npos + attn_flash_step(attn_be)
+    let bytes_kvh = self_fed ? uint64(self_rows * max(kv_dim, kvd_sw) * 2l) : 0ul
+    var bkh = self_fed ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_kvh) : null
+    var bvh = self_fed ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_kvh) : null
+    if (self_fed) {
+        let live = uint64(npos * min(kv_dim, kvd_sw) * 2l)   //! the narrower layer's rows end first: its step past them zero too
+        unsafe {
+            memset8(contents_at(bkh, live), 0u8, int(bytes_kvh - live))
+            memset8(contents_at(bvh, live), 0u8, int(bytes_kvh - live))
+        }
+    }
     pf_mark(ts_all, "setup: rest")
     let ts_enc = ref_time_ticks()
     let setup_us = get_time_usec(ts_all)
@@ -15763,8 +16874,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                 let hs_l = het ? hs_sw : head_size
                 let kvd_l = het ? kvd_sw : kv_dim
                 let qd_l = het ? qd_sw : qd
-                //! the window's K/V panel takes the chunk rows at the first segment's position when it is the gathered panel too
-                let koff = (region_fed || seg_panels) ? 0ul : uint64(segs[0].start_pos * kvd_l * 4l)
+                let koff = 0ul   //! the window's K/V panels hold its own rows from their first
                 let scale_l = het ? (c.attn_scale > 0.0 ? c.attn_scale : 1.0 / sqrt(float(hs_sw))) : scale
                 var u_qd_l = het ? u_qd_sw : u_qd
                 var u_kvd_l = het ? u_kvd_sw : u_kvd
@@ -15949,12 +17059,12 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                     //! a model with no q/k norm never reads the weights - bcos_l just keeps the binding valid
                     var bqkw = has_qkn ? upload_region_cat(addr < void? >(t.fblob[t.rms_q_offs[l]]), uint64(hs_l * 4l),
                         addr < void? >(t.fblob[t.rms_k_offs[l]]), uint64(hs_l * 4l)) : bcos_l
-                    bqh_q = region_fed ? pf_q_half(mp, qd_l) : mp >= CVT_MIN_ROWS ? pf_twin_panel(mp, qd_l) : null
+                    bqh_q = pf_q_half(mp, qd_l)
                     bqh_q_live = true
                     let twin = !head_kv && bqh_q != null && g_pf_skip != "act_cvt"
                     pf_enc_qkn(enc, bq, kvsh ? bq : bks[l], kvsh ? bq : bvs[l], koff, bcos_l, bsin_l, bqkw, twin ? bqh_q : null, head_kv ? 0l : n_heads,
                         kvsh ? 0l : kvd_l / hs_l, qd_l, kvd_l, hs_l, rot_l, c.rope_neox, has_qkn, v_fused && !has_wv, v_fused && has_wv, c.norm_eps,
-                        region_fed ? scale_l : 1.0, npos, twin ? mp : npos)
+                        scale_l, npos, twin ? mp : npos)
                 }
                 if (!recr && !qkr_on && has_qkn && g_pf_skip != "ew" && g_pf_skip != "nongemm") {
                     //! per-head QK-norm before rope — the chunk's q panel and its new K rows
@@ -15980,34 +17090,13 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                         enc_rope(enc, bks[l], koff, bcos_l, bsin_l, u_kvd_l, u_hs_l, u_npairs_k_l, u_neox, u_rot, null, npos * kvd_l / 2l)
                     }
                 }
-                if (seg_panels && !recr && !kvsh) {
-                    for (sg, i in segs, count()) {
-                        let at = int64(i) * nl_kv + l
-                        enc_copy_row(enc, bks[l], uint64(sg.row0 * kvd_l * 4l), sbks[at], uint64(sg.start_pos * kvd_l * 4l), het ? sg.u_kv_sw : sg.u_kv, sg.npos * kvd_l)
-                        enc_copy_row(enc, bvs[l], uint64(sg.row0 * kvd_l * 4l), sbvs[at], uint64(sg.start_pos * kvd_l * 4l), het ? sg.u_kv_sw : sg.u_kv, sg.npos * kvd_l)
+                if (region_fed && !recr && !kvsh) {
+                    for (sg in segs) {
+                        pf_enc_seg_rows(t, enc, kvdt, sg, l, bks[l], bvs[l], kvd_l, hs_l, het ? sg.u_kv_sw : sg.u_kv)
                     }
                 }
-                if ((region_fed || panel_stores) && !recr && !kvsh) {
-                    for (sg, i in segs, count()) {
-                        let lb = uint64(kv_region_lbase(t, kvdt, sg.reg_cap, l))
-                        let reg_row0 = sg.start_pos
-                        let pan = pf_seg_panels(seg_panels, int64(i), nl_kv, l, sbks, sbvs, bks, bvs)
-                        let src_row = kvdt == KVDtype.f16 && region_fed ? sg.row0 : reg_row0   //! the window panel's rows at the segment's, the gathered panel's at their positions
-                        kv_region_ring_pieces(t, l, reg_row0, sg.nk) $(p0, n, slot : int64) {
-                            let rows_off = uint64(slot * kv_row_bytes(kvdt, kvd_l))
-                            let src = src_row + (p0 - reg_row0)
-                            if (kvdt == KVDtype.f16) {
-                                enc_kv_twin(enc, pan.k, pan.v, g_arena, g_arena, 1.0, n * kvd_l,
-                                    sg.reg_koff + lb + rows_off, sg.reg_voff + lb + rows_off, uint64(src * kvd_l))
-                            } else {
-                                pf_enc_kv_feed(enc, kvdt, pan.k, pan.v, src, n, kvd_l, hs_l, sg.reg_koff + lb + rows_off, sg.reg_voff + lb + rows_off,
-                                    n == sg.npos ? (het ? sg.u_kv_sw : sg.u_kv) : null)
-                                if (pf_kv_load_ok(kvdt)) {
-                                    pf_enc_kv_load(enc, kvdt, pan.k, pan.v, src, n, kvd_l, hs_l, sg.reg_koff + lb + rows_off, sg.reg_voff + lb + rows_off)
-                                }
-                            }
-                        }
-                    }
+                if (self_fed && !recr) {   //! a sharing layer's panels are its donor's: the copy is the donor's rows each layer
+                    enc_kv_twin(enc, bks[l], bvs[l], bkh, bvh, 1.0, npos * kvd_l)
                 }
                 if (!recr && layer_is_qsa(c, l)) {
                     //! under hyper-connections `bxh_x` still holds the block input's halves here: no panel was taken since but Q's
@@ -16021,20 +17110,21 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                 }
                 if (!recr && g_pf_skip != "attn" && g_pf_skip != "nongemm") {
                     var bqh_l : MetalBuffer?
-                    if (bqh_q_live) {
+                    if (region_fed && kvdt == KVDtype.tq4) {   //! a tq4 region's rows are rotated: Q's halves rotate into its basis
+                        bqh_l = pf_q_half(mp_q, qd_l)
+                        enc_fwht_sign(enc, bq, 0ul, btqrot, u_hs_l, u_qd_l, n_heads, mp, hs_l)
+                        tw_half(enc, btqrot, bqh_l, mp * qd_l, scale_l)
+                    } elif (bqh_q_live) {
                         bqh_l = bqh_q
-                    } elif (region_fed) {   //! the unfused rope left no twin: Q's halves carry the softmax scale
+                    } else {   //! the unfused rope left no twin: Q's halves carry the softmax scale
                         bqh_l = pf_q_half(mp_q, qd_l)
                         tw_half(enc, bq, bqh_l, mp_q * qd_l, scale_l)
-                    } elif (mmattn || attn_split) {
-                        bqh_l = pf_cvt_panel(enc, bq, mp_q, qd_l, g_pf_skip == "act_cvt")
                     }
-                    let split_ok = attn_split && bqh_l != null
                     var bsnk : MetalBuffer?
                     if (c.attn_sinks && g_pf_skip != "attn_sm") {
                         bsnk = upload_region(unsafe(addr < void? >(t.fblob[t.sinks_off + l * n_heads])), uint64(n_heads * 4l))
                     }
-                    for (sg, i in segs, count()) {
+                    for (sg in segs) {
                         let atka = AttnArgs(qd = uint(qd_l), kv_dim = uint(kvd_l), head_size = uint(hs_l),
                             kv_mul = het ? uint(n_heads / kvh_sw) : kv_mul, npos = uint(sg.nk),
                             np32 = uint(sg.nk64),
@@ -16045,14 +17135,13 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                             uend = sg.s.attn_uniform_end > 0l ? uint(sg.s.attn_uniform_end) : 0u,
                             ulo = sg.s.attn_uniform_end > 0l ? uint(sg.s.attn_uniform_lo) : 0u,
                             ring = region_fed ? uint(kv_region_ring(t, l)) : 0u)
-                        let pan = pf_seg_panels(seg_panels, int64(i), nl_kv, l, sbks, sbvs, bks, bvs)
-                        let kpan = pan.k
-                        let vpan = pan.v
-                        let lb = region_fed ? uint64(kv_region_lbase(t, KVDtype.f16, sg.reg_cap, l)) : 0ul
-                        let reg_kb = region_fed ? sg.reg_koff + lb : 0ul
-                        let reg_vb = region_fed ? sg.reg_voff + lb : 0ul
-                        //! an indexer layer's rows from `pk0` on attend over their picks; the dispatches below take the tiles and slab
-                        //! pieces that hold the rows before it, each as it would over the whole segment
+                        let lb = region_fed ? uint64(kv_region_lbase(t, kvdt, sg.reg_cap, l)) : 0ul
+                        let bkv_k = region_fed ? g_arena : bkh   //! the keys: the region's, or a self-fed window's own halves
+                        let bkv_v = region_fed ? g_arena : bvh
+                        let reg_kb = region_fed ? sg.reg_koff + lb : uint64(sg.row0 * kvd_l * 2l)
+                        let reg_vb = region_fed ? sg.reg_voff + lb : uint64(sg.row0 * kvd_l * 2l)
+                        //! an indexer layer's rows from `pk0` on attend over their picks; the dispatches below take the rows before it,
+                        //! each as it would over the whole segment
                         let pk0 = pf_qsa_first_picked(t, qpick, sg, l)
                         var fka = atka
                         fka.qrows = uint(sg.npos)
@@ -16066,86 +17155,35 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                             }
                             continue
                         }
-                        let flash = split_ok && pf_attn_flash_serves(fka) && g_pf_skip != "attn_qk" && g_pf_skip != "attn_sm" && g_pf_skip != "attn_av"
+                        let skip_attn = g_pf_skip == "attn_qk" || g_pf_skip == "attn_sm" || g_pf_skip == "attn_av"
+                        let flash = pf_attn_flash_serves(attn_kdt, fka) && !skip_attn
                         let pkn = flash && pk0 < sg.npos && qpick.bmask != null ? pf_qsa_mask_end(c, sg, pk0) : pk0
-                        //! the rows to `pkn` read the panel's keys - the rows that attend to every key and the masked ones; the rows
-                        //! past it read the region over their picks, so a segment with none brings no cached row into the panel
-                        if (pkn > 0l && !region_fed) {
-                            let own = kvsh ? t.kv_src[l] : l   //! a layer that aliases another's rows reads that layer's panel
-                            let at = int64(i) * nl_kv + own
-                            if (sg.start_pos > 0l && cached_dev[own] && !cached_loaded[at]) {
-                                let clb = uint64(kv_region_lbase(t, kvdt, sg.reg_cap, own))
-                                pf_enc_kv_load(enc, kvdt, kpan, vpan, 0l, sg.start_pos, kvd_l, hs_l, sg.reg_koff + clb, sg.reg_voff + clb)
-                                g_pf_dev_cached_rows += sg.start_pos
-                                cached_loaded[at] = true
-                            }
-                            if (split_ok) {
-                                enc_kv_twin(enc, kpan, vpan, bkh, bvh, atka.scale, sg.nk64 * kvd_l)
-                            }
-                        }
                         if (flash && pkn > pk0) {
-                            pf_enc_qsa_mask(t, enc, qpick, sg, l, pk0, pkn, bqh_l, uint64(sg.row0 * qd_l * 2l), region_fed ? g_arena : bkh, reg_kb,
-                                region_fed ? g_arena : bvh, reg_vb, bxb, uint64(sg.row0 * qd_l * 4l), fka, n_heads)
+                            pf_enc_qsa_mask(t, enc, qpick, sg, l, pk0, pkn, bqh_l, uint64(sg.row0 * qd_l * 2l), bkv_k, reg_kb, bkv_v, reg_vb, bxb,
+                                uint64(sg.row0 * qd_l * 4l), fka, n_heads, attn_kdt)
+                            if (attn_kdt == KVDtype.tq4) {
+                                enc_fwht_unsign(enc, bxb, u_hs_l, u_qd_l, n_heads, pkn, hs_l, null, null, uint64(sg.row0 * qd_l * 4l))
+                            }
                             g_pf_attn_flash_served++
                             if (pkn < sg.npos) {
                                 pf_enc_qsa_attend(t, enc, qpick, sg, l, pkn, bq, bxb, bsnk, scale_l, u_hs_l, u_qd_l)
                             }
                             continue
                         }
-                        var dka = fka
-                        dka.qrows = uint(pk0)
-                        dka.npos = uint(sg.start_pos + pk0)
-                        //! a panel-fed segment the split cannot take - under one key step with no store - takes the staged trio below
-                        let split_serves = bpart != null && pf_attn_split_serves(attn_be, dka)
-                        if (split_ok && (region_fed || pk0 == 0l || split_serves)) {
-                            if (pk0 > 0l && g_pf_skip != "attn_qk" && g_pf_skip != "attn_sm" && g_pf_skip != "attn_av") {
-                                if (!split_serves) {
-                                    panic("dasLLAMA metal prefill: no window attention form serves layer {l}'s {pk0} rows over {dka.npos} keys at head {dka.head_size}, ring {dka.ring}{bpart == null ? ", no partial plane" : ""}")
-                                }
-                                pf_enc_attn_split(enc, bqh_l, uint64(sg.row0 * qd_l * 2l), region_fed ? g_arena : bkh, reg_kb, region_fed ? g_arena : bvh,
-                                    reg_vb, bpart, bxb, uint64(sg.row0 * qd_l * 4l), dka, n_heads, bsnk, attn_be)
+                        //! the rows to `pk0` on the key split; a self-fed segment under one key step reads a whole step, the keys past
+                        //! its rows the zeros behind them
+                        if (pk0 > 0l && !skip_attn) {
+                            var dka = fka
+                            dka.qrows = uint(pk0)
+                            dka.npos = uint(self_fed ? max(sg.start_pos + pk0, attn_flash_step(attn_be)) : sg.start_pos + pk0)
+                            if (bpart == null || !pf_attn_split_serves(attn_be, attn_kdt, dka)) {
+                                panic("dasLLAMA metal prefill: no window attention form serves layer {l}'s {pk0} rows over {dka.npos} keys at head {dka.head_size}, ring {dka.ring}{bpart == null ? ", no partial plane" : ""}")
                             }
-                            if (pk0 < sg.npos) {
-                                pf_enc_qsa_attend(t, enc, qpick, sg, l, pk0, bq, bxb, bsnk, scale_l, u_hs_l, u_qd_l)
+                            pf_enc_attn_split(enc, bqh_l, uint64(sg.row0 * qd_l * 2l), bkv_k, reg_kb, bkv_v, reg_vb, bpart, bxb,
+                                uint64(sg.row0 * qd_l * 4l), dka, n_heads, bsnk, attn_be, attn_kdt)
+                            if (attn_kdt == KVDtype.tq4) {   //! the sums sit in the region's rotated basis
+                                enc_fwht_unsign(enc, bxb, u_hs_l, u_qd_l, n_heads, pk0, hs_l, null, null, uint64(sg.row0 * qd_l * 4l))
                             }
-                            continue
-                        }
-                        if (batt == null && pk0 > 0l) {
-                            batt = pool_acquire_pinned(g_pf_pool, g_dev, bytes_att)
-                            residency_flush()   //! the slab's note, ahead of the buffer that reads it
-                            pf_mark(ts_all, "encode: score slab MB", int(bytes_att >> 20ul))
-                        }
-                        var p0 = 0l
-                        while (p0 < pk0) {
-                            let pn = min(sg.npos - p0, sg.slab_rows)
-                            let pmp = ((pn + 31l) / 32l) * 32l
-                            let pnk64 = ((sg.start_pos + p0 + pn + 63l) / 64l) * 64l
-                            var pka = atka
-                            pka.qoff = uint(sg.start_pos + p0)
-                            pka.qrows = uint(pmp)
-                            pka.npos = uint(sg.start_pos + p0 + pn)
-                            pka.np32 = uint(pnk64)
-                            let qboff = uint64((sg.row0 + p0) * qd_l * 4l)
-                            let qhoff = uint64((sg.row0 + p0) * qd_l * 2l)
-                            let xboff = uint64((sg.row0 + p0) * qd_l * 4l)
-                            if (g_pf_skip != "attn_qk") {
-                                if (mmattn) {
-                                    enc_qk_mm(enc, bq, kpan, batt, pka, pmp, pnk64, n_heads, bqh = bqh_l, qboff = qboff, qhoff = qhoff)
-                                } else {
-                                    enc_qk(enc, bq, qboff, kpan, batt, pka, pmp, pnk64, n_heads)
-                                }
-                            }
-                            if (g_pf_skip != "attn_sm") {
-                                enc_rowstat(enc, batt, pka, bstats, bsnk, pn, n_heads)
-                            }
-                            if (g_pf_skip != "attn_av") {
-                                if (mmattn) {
-                                    enc_av_mm(enc, batt, vpan, bxb, pka, bstats, pmp, n_heads, hs_l, xboff)
-                                } else {
-                                    enc_av(enc, batt, vpan, bxb, xboff, pka, bstats, pmp, n_heads, hs_l)
-                                }
-                            }
-                            p0 += pn
                         }
                         if (pk0 < sg.npos) {
                             pf_enc_qsa_attend(t, enc, qpick, sg, l, pk0, bq, bxb, bsnk, scale_l, u_hs_l, u_qd_l)
@@ -16602,12 +17640,11 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     let encwait_us = get_time_usec(ts_enc)
     pf_mark(ts_all, "gpu wait and readback")
     let ok = ran
-    if (region_fed || panel_stores) {
+    if (region_fed) {
         for (sg in segs) {
             kv_region_set_watermark(sg.s.uid, ran ? sg.start_pos + sg.npos : sg.start_pos)
         }
-        g_pf_region_served += ran && region_fed ? nseg : 0l
-        g_pf_region_panel_served += ran && panel_stores ? nseg : 0l
+        g_pf_region_served += ran ? nseg : 0l
     }
     if (ran) {
         if (dn) {   //! the window completed — each segment's GPU state now holds its last position's update
@@ -16767,9 +17804,6 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         g_pf_bwh2 = null
     }
     g_pf_bwh_bytes = 0ul
-    if (batt != null) {
-        pool_release(g_pf_pool, batt, bytes_att)
-    }
     if (bpart != null) {
         pool_release(g_pf_pool, bpart, bytes_part)
     }
@@ -16780,27 +17814,19 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     if (btqrot != null) {
         pool_release(g_pf_pool, btqrot, bytes_tqrot)
     }
-    if (kv_twins) {
+    if (self_fed) {
         pool_release(g_pf_pool, bkh, bytes_kvh)
         pool_release(g_pf_pool, bvh, bytes_kvh)
     }
-    pool_release(g_pf_pool, bstats, bytes_stat)
     pf_qsa_pick_release(qpick)
     pf_piece_counts_release()
-    if (seg_counts) {
+    if (region_fed && kvdt == KVDtype.f32) {
         for (sg in segs) {
             pool_release(g_pf_upool, sg.u_kv, 4ul)
             if (hetero) {
                 pool_release(g_pf_upool, sg.u_kv_sw, 4ul)
             }
         }
-    }
-    if (seg_panels) {
-        for (sg, i in segs, count()) {
-            pf_kv_panels_release(t, sg.kvrows, int64(i) * nl_kv, nl_kv, sbks, sbvs)
-        }
-        sbks |> clear()
-        sbvs |> clear()
     }
     if (gpu_logits) {
         pool_release(g_pf_pool, bxf, bytes_xf)
@@ -16835,7 +17861,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         pool_release(g_pf_upool, bsin_swa, bytes_tab_sw)
     }
     pool_release(g_pf_upool, bsin, bytes_tab)
-    pf_kv_panels_release(t, kvrows_w, 0l, nl_kv, bks, bvs)
+    pf_kv_panels_release(t, mp, 0l, nl_kv, bks, bvs)
     if (plef) {
         if (ple_gpu) {
             pool_release(g_pf_pool, bple, bytes_ple_side)
@@ -16934,12 +17960,12 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         g_pf_stage_gpu_ms += gpu_ms
         g_pf_stage_rb_us += readback_us
         g_pf_last_logits = gpu_logits ? 1 : (hidden_only ? 2 : 0)
-        g_pf_last_kv = region_fed ? 2 : (panel_stores ? 1 : 0)
+        g_pf_last_kv = region_fed ? 2 : 0
         let total_us = get_time_usec(ts_all)
         pf_mark(ts_all, "tail")
         pf_log_cb_spans(npos, layers_per_cb)
         pf_log_marks(npos)
-        to_log(LOG_INFO, "dasLLAMA metal prefill: npos={npos} segs={nseg} gemm=mulmm total={float(total_us) / 1000.0}ms setup={float(setup_us) / 1000.0}ms encode+wait={float(encwait_us) / 1000.0}ms (encode {encode_ms}ms, gpu {gpu_ms}ms) kv+readback={float(readback_us) / 1000.0}ms dispatches={17l * c.n_layers + (gpu_logits ? 2l : 0l)} logits={gpu_logits ? "gpu" : (hidden_only ? "none" : "cpu")} kv={region_fed ? "region" : (panel_stores ? "panels+region" : "panels")} devw_scratch={g_pf_devw_scratch_sites - devw0.sites} sites/{int64(g_pf_devw_scratch_bytes - devw0.bytes) >> 20l} MB\n")   // nolint:PERF028,PERF026 — one line per prefill call, not per token
+        to_log(LOG_INFO, "dasLLAMA metal prefill: npos={npos} segs={nseg} gemm=mulmm total={float(total_us) / 1000.0}ms setup={float(setup_us) / 1000.0}ms encode+wait={float(encwait_us) / 1000.0}ms (encode {encode_ms}ms, gpu {gpu_ms}ms) kv+readback={float(readback_us) / 1000.0}ms dispatches={17l * c.n_layers + (gpu_logits ? 2l : 0l)} logits={gpu_logits ? "gpu" : (hidden_only ? "none" : "cpu")} kv={region_fed ? "region" : "self"} devw_scratch={g_pf_devw_scratch_sites - devw0.sites} sites/{int64(g_pf_devw_scratch_bytes - devw0.bytes) >> 20l} MB\n")   // nolint:PERF028,PERF026 — one line per prefill call, not per token
     }
     return ok
 }
@@ -17056,8 +18082,6 @@ var private DEVW_MIN_TGS = 64l             //!< sidecar knob "metal_devw_min_tgs
 let DEVW_KQ_TWIN_ROWS = 384l
 let DEVW_Q8_TWIN_ROWS = 2048l
 var private TALLKQ_MIN_PANEL = 96ul * 1024ul * 1024ul //! DRAM-residency knee, raced on panel BYTES (ARCHITECTURE_GPU_PREFILL_GEMM.md#prefill-gemm-ladder)
-var private g_pf_env_attn = true
-var private g_pf_env_region = true
 var private g_pf_env_unretained = false
 var private g_pf_env_capture = true
 var private g_pf_env_ncb = 0   //!< 0 = unset, fall back to the layer-derived default
@@ -17088,19 +18112,12 @@ def dasllama_metal_prefill_register() {
     //! unsupported shapes decline per call
     register_prefill_override("metal", @@metal_prefill_served)
     register_prefill_segments_override("metal", @@metal_prefill_segments_served)
+    register_prefill_window_cap("metal", @@metal_prefill_window_cap)
     register_prefill_override_mrope_tables("metal")
     register_prefill_override_ds_adds("metal")
     register_ple_gpu_gate(@@metal_ple_pre_gpu_gate)
     g_pf_env_mulmm = g_env_metal.mulmm
-    g_pf_env_region = g_env_metal.pf_region
-    if (!g_pf_env_region) {
-        to_log(LOG_WARNING, "dasLLAMA metal prefill: DASLLAMA_METAL_PF_REGION=0 - a window's attention reads its keys off the window's f32 panels (numerics move with the form)\n")
-    }
-    g_pf_env_attn_flash = g_env_metal.pf_attn_flash
     g_pf_attn_flash_min_rows = uint(max(g_env_metal.pf_attn_flash_min_rows, 0))
-    if (!g_pf_env_attn_flash) {
-        to_log(LOG_WARNING, "dasLLAMA metal prefill: DASLLAMA_METAL_PF_ATTN_FLASH=0 - a window's f16 attention takes the score slab's staged trio at every head, the region-fed form off (numerics move with the form)\n")
-    }
     if (g_env_metal.pf_attn_flash_min_rows != 256) {
         to_log(LOG_WARNING, "dasLLAMA metal prefill: DASLLAMA_METAL_PF_ATTN_FLASH_MIN_ROWS={g_env_metal.pf_attn_flash_min_rows} - an indexer layer's segment takes the masked one-pass flash from that many rows (numerics move with the form)\n")
     }
@@ -17121,7 +18138,6 @@ def dasllama_metal_prefill_register() {
         to_log(LOG_INFO, "dasLLAMA metal prefill: DASLLAMA_METAL_LASTROW=0 - the last dense layer's FFN runs every row\n")
     }
     g_pf_env_dbuf = g_env_metal.dbuf
-    g_pf_env_attn = g_env_metal.attn
     g_pf_env_unretained = g_env_metal.unretained
     g_pf_env_capture = g_env_metal.pf_capture
     g_pf_env_ncb = g_env_metal.ncb

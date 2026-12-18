@@ -66,8 +66,8 @@ stamp is that codec's (`enc_attn_gather`), which decodes a picked cell's element
 chunk's rows are what a 16 MiB score plane holds at the deepest segment, 256 at most, and the gather splits a row's walk
 into eight pieces at most, the chunk's rows filling the grid. A segment's keys are written ahead of its attention
 (`pf_enc_qsa_keys`). The window attends to every key past the dense rows, said once, where the region does not hold
-its keys ahead of its attention in a codec the pick-list stamps read - the region-fed form and a panel-fed window of an
-f16 or block-codec session all do (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region`) -, the attention head is not
+its keys ahead of its attention in a codec the pick-list stamps read - every storing window does
+(`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region`) -, the attention head is not
 128 or 256, or a K/V head carries more than sixteen q heads (`pf_qsa_dense_why`). A picked row of a block-codec window
 so attends its keys as the region stores them. A tq4 region's rows are rotated and the window's queries are not, so a
 tq4 window rotates a chunk's queries into a scratch plane ahead of the gather (`MetalFwhtSign`) and rotates the chunk's
@@ -119,12 +119,10 @@ flash serves the layer, its stamps built, the one-pass probe passed and a block 
 lane's four keys then span two blocks at most - and where the seat is on (`set_metal_qsa_mask`,
 `DASLLAMA_METAL_QSA_MASK`). The queries enter as halves, as the flash's dense rows' do, where the gather reads f32 queries.
 
-**The masked form reads K and V halves: the region's rows on a region-fed window, the panels' twins on a panel-fed one.** A
-block codec's window is panel-fed: its panels hold the cached rows and its own rows as the region stores them
-(`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region`), and the twin pass (`enc_kv_twin`) has their halves
-with the softmax scale on K, where a region-fed window's Q carries it. So a block codec's picked rows take the masked flash
-for the segments an f16 window's do, with no stamp of their own and no rotation under tq4, and a panel-fed segment with no
-row to mask takes the key-split flash.
+**The masked form reads the region's rows in the session's codec.** An f16 region's rows as halves, another codec's through
+its own masked stamp (`MetalAttnFlashMaskQ8`, `Tq4`, `Nv4`, `F32`), which decodes the rows it stages
+(`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash`); a tq4 window's queries rotate into the region's basis ahead of it
+and the sums rotate back. So a codec's picked rows take the masked flash for the segments an f16 window's do.
 
 **No step of the masked flash is skipped for the tile's rows' picks.** On Flash-Next's own picks a 32-row tile's 16-key
 steps that no row of the tile keeps are 1% of the steps at 4K keys, 7% at 8K and 15 to 20% at 16K, under the knee.

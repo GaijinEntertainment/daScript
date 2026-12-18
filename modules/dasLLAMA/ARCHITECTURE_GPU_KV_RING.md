@@ -45,7 +45,7 @@ layout in force - the context and the window are part of its key - so a session 
 under it loses its slice at its next step (`kv_region_stranded`). The window feeds a ring in pieces cut at the wrap (`kv_region_ring_pieces`), and the
 region-fed prefill form reads a ringed layer's keys there through `AttnArgs.ring`: the key-split flash reads a step - 16 keys
 on the matrix unit, 64 on simdgroup matrices - at `kb % ring`, and a ring of whole 64-row runs puts no step across the wrap. That form serves a window of at most the slack's rows, so the ring holds every key the window's queries read once
-its own rows are stored; a longer window reads its keys off its own panels and leaves the ring its last positions
+its own rows are stored; the engine sends a longer prefill as consecutive windows of the slack
 (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region`).
 
 ### A ringed history continues from its floor {#kv-ring-floor}

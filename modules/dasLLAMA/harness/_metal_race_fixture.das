@@ -162,3 +162,21 @@ def find_value_after(args : array<string>; key : string) : string {
     }
     return "0"
 }
+
+let private ATTN_SLAB_SCORES = 0x100000000ul   //! the scores a slab holds at the most past one step of rows: 8 GiB of halves
+let private ATTN_SLAB_STEP = 256l   //! a piece's rows keep every attention stamp's row tile whole
+
+//! the query rows of `n_heads` heads over `nk64` keys one score slab holds, in whole steps, one step at the least: the staged
+//! trio's pieces, the races' reference form
+def attn_slab_rows(n_heads, nk64 : int64) : int64
+    => max((int64(ATTN_SLAB_SCORES) / (n_heads * nk64) / ATTN_SLAB_STEP) * ATTN_SLAB_STEP, ATTN_SLAB_STEP)
+
+//! the fastest of a race's rounds in microseconds, -1 where any round failed
+def best_us(rounds : array<double>) : double {
+    var best = -1.0lf
+    for (r in rounds) {
+        return -1.0lf if (r < 0.0lf)
+        best = best < 0.0lf ? r : min(best, r)
+    }
+    return best
+}

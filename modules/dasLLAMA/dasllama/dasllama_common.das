@@ -236,6 +236,7 @@ typedef FinalNormFn       = function<(t : Model; var s : Session; row : int64; b
 //! cache is filled for every position; x_b holds the final residual stream at row npos-1 always,
 //! every row only under `Session.keep_hidden` (the Metal lastrow tail narrows). false = declined.
 typedef PrefillOverrideFn = function<(t : Model; var s : Session; npos : int64; start_pos : int64) : bool>
+typedef PrefillWindowCapFn = function<(t : Model) : int64>
 
 //! One segment of a prefill over several sessions: `npos` rows of `s` from its position `start_pos`; `toki` is its chunk's
 //! index in the caller's token arrays (a one-token chunk never rides the window, so the index and the segment count part).
@@ -254,6 +255,7 @@ typedef PrefillSegmentsOverrideFn = function<(t : Model; var segs : array<Prefil
 // The prefill-override registry (see PrefillOverrideFn). Name-keyed like the kernel backends;
 // nothing activates by default — an empty active name keeps the CPU layer loop.
 var private g_prefill_overrides : table<string; PrefillOverrideFn>
+var private g_prefill_window_caps : table<string; PrefillWindowCapFn>
 var private g_prefill_seg_overrides : table<string; PrefillSegmentsOverrideFn>
 var private g_prefill_override : PrefillOverrideFn
 var private g_prefill_seg_override : PrefillSegmentsOverrideFn   //! the active override's segments form, picked at select so the step pays no table read
@@ -310,6 +312,18 @@ def register_prefill_override_ds_adds(name : string) {
 }
 
 def active_prefill_serves_ds : bool => g_prefill_ds_adds?[g_prefill_override_name] ?? false
+
+//! Registered beside the override: the most rows one of its windows that stores K/V takes on model `t`, 0 for no bound -
+//! a longer prefill goes in consecutive calls of that many rows
+def register_prefill_window_cap(name : string; fn : PrefillWindowCapFn) {
+    g_prefill_window_caps[name] = fn
+}
+
+//! the active override's window cap on `t` (`register_prefill_window_cap`), 0 where it bounds none
+def prefill_window_cap(t : Model) : int64 {
+    return 0l if (!key_exists(g_prefill_window_caps, g_prefill_override_name))
+    return invoke(g_prefill_window_caps[g_prefill_override_name], t)   // nolint:PERF026 - key_exists above: the index cannot insert
+}
 
 //! Activate a registered whole-prefill override by name ("" deactivates). false = unknown name.
 def select_prefill_override(name : string) : bool {
@@ -8610,9 +8624,31 @@ def private embed_rows(t : Model; var s : Session; tokens : array<int64>; npos :
 // The GPU arm shared by the std and gated prefill blocks: the whole attention block (GEMMs,
 // qk-norm, rope, flash-style attention, wo) as one device chain per window; norm, activation
 // image, KV-store, and residual stay CPU. Numerics: GPU f32 tile accumulation — drift-class vs CPU flash.
+var private @scratch g_prefill_cut_tokens : array<int64>   //! a cut prefill's call's ids
+
+//! A prefill longer than the active override's window cap as consecutive calls of the cap's rows, the logits of the last alone
+[no_alloc, no_env, no_io, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
+def private forward_prefill_cut(t : Model; var s : Session; tokens : array<int64>; npos, start_pos, cap : int64; skip_logits : bool) {
+    var off = 0l
+    while (off < npos) {
+        let n = min(cap, npos - off)
+        g_prefill_cut_tokens |> resize(n)
+        for (p in range64(n)) {
+            g_prefill_cut_tokens[p] = tokens[off + p]
+        }
+        forward_prefill(t, s, g_prefill_cut_tokens, n, start_pos + off, skip_logits || off + n < npos)
+        off += n
+    }
+}
+
 [no_alloc, no_env, no_io, arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
 def forward_prefill(t : Model; var s : Session; tokens : array<int64>; npos, start_pos : int64; skip_logits : bool = false) {
     if (npos <= 0l) {
+        return
+    }
+    let cap = s.keep_hidden ? 0l : prefill_window_cap(t)   //! a window that keeps its hidden rows is an output-only one: it stores none
+    if (cap > 0l && npos > cap) {
+        forward_prefill_cut(t, s, tokens, npos, start_pos, cap, skip_logits)
         return
     }
     device_session_gate(t, s, "a prefill")

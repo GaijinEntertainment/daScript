@@ -1525,70 +1525,6 @@ def private rpst_q8_gate(t : T?; var dev, queue; hs, nheads, kv_mul : int; neox,
 }
 
 
-//! A region slab's `rows` K and V rows of `kvd` under block `codec` decoded back into panels (`enc_kv_load_*`) against the
-//! CPU decode of the same bytes - a tq4 row rotated back out of its basis a head of `hs` - the panels past the rows the fill
-def private kvload_gate(t : T?; var dev, queue; codec : string; rows, kvd, hs : int; far : bool = false) {
-    let tag = "kvload_{codec} rows={rows} kvd={kvd} hs={hs}{far ? " far" : ""}"
-    return if (far && !far_room(t, dev, tag, [FAR_BIND_ROOM, FAR_BIND_ROOM]))
-    with_metal_cell(dev, queue) $(var mc : MetalCell) {
-        var err : string
-        let sq = stamp_of(@@enc_kv_load_q8)
-        let sn = stamp_of(@@enc_kv_load_nv4)
-        let st = stamp_of(@@enc_kv_load_tq4)
-        var pso = codec == "q8" ? (mc |> keep_stamp(sq, err)) : (codec == "nv4" ? (mc |> keep_stamp(sn, err)) : (mc |> keep_stamp(st, err)))
-        return if (!pso_ok(t, tag, pso, err))
-        let rowb = kvd / 32 * codec_block_bytes(codec)
-        let fill = -1000.0
-        var inscope raw <- [for (k in range(rows * kvd)); 0.17 * float(k % 43) - 2.7]
-        var inscope kb, vb : array<uint8>
-        kb |> resize(rows * rowb)
-        vb |> resize(rows * rowb)
-        var inscope kwant <- plane_of((rows + 1) * kvd, fill)
-        var inscope vwant <- plane_of((rows + 1) * kvd, fill)
-        var inscope vraw <- [for (v in raw); 0.5 * v + 0.3]
-        for (r in range(rows)) {
-            codec_quant_row(codec, kb, r * rowb, kwant, r * kvd, raw, r * kvd, kvd)
-            codec_quant_row(codec, vb, r * rowb, vwant, r * kvd, vraw, r * kvd, kvd)
-        }
-        var inscope signs : array<float>
-        tq4_fill_signs(signs, int64(hs))
-        if (codec == "tq4") {
-            unsafe {
-                for (h in range(rows * kvd / hs)) {
-                    fwht_unsign_row(addr(kwant[h * hs]), addr<float const?>(signs[0]), int64(hs))
-                    fwht_unsign_row(addr(vwant[h * hs]), addr<float const?>(signs[0]), int64(hs))
-                }
-            }
-        }
-        let bk = mc |> out_words((rows + 1) * kvd, fill)
-        let bv = mc |> out_words((rows + 1) * kvd, fill)
-        let bkb = mc |> row_in(kb, bind_at(far))
-        let bvb = mc |> row_in(vb, bind_at(far))
-        let bsg = mc |> in_(signs)
-        var ka = KvRowsArgs(rows = uint(rows), nblk = uint(kvd / 32), hs = uint(hs))
-        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
-            let (k, v, mk, mv) = (mc.buf[bk], mc.buf[bv], mc.buf[bkb], mc.buf[bvb])
-            let lanes = 2l * int64(rows) * int64(kvd)
-            if (codec == "q8") {
-                stamp_run(sq, pso) {
-                    invoke(sq.enc, enc, k, 0ul, v, 0ul, mk, bind_at(far), mk, mv, bind_at(far), mv, ka, lanes)
-                }
-            } elif (codec == "nv4") {
-                stamp_run(sn, pso) {
-                    invoke(sn.enc, enc, k, 0ul, v, 0ul, mk, bind_at(far), mv, bind_at(far), ka, lanes)
-                }
-            } else {
-                stamp_run(st, pso) {
-                    invoke(st.enc, enc, k, 0ul, v, 0ul, mk, bind_at(far), mk, mv, bind_at(far), mv, mc.buf[bsg], ka, 2l * int64(kvd / hs), int64(rows), int64(hs))
-                }
-            }
-        }
-        return if (!ran)
-        check_buf(t, "{tag} k", mc.buf[bk], kwant, codec == "tq4" ? BAR_FP : BAR_EXACT, Shape(row_width = kvd))
-        check_buf(t, "{tag} v", mc.buf[bv], vwant, codec == "tq4" ? BAR_FP : BAR_EXACT, Shape(row_width = kvd))
-    }
-}
-
 //! The window's roped K and V panel rows into a region slab of block `codec` (`enc_kv_rows_*`): the slab's bytes the CPU codec's
 //! (`kv_store_row`) byte for byte - under tq4 each head of `hs` rotated by the signed FWHT first (`fwht_signs_row`), the first
 //! row quantized without its rotation other bytes (the rotation's control)
@@ -2223,7 +2159,7 @@ def test_metal_attn_tile_gates(t : T?) {
     }
 }
 
-[test(description = "The fused Metal rope + KV-store kernels (flat, q/k-norm, batched, partial and gated rope, the tq4 rotation and un-rotation) match the CPU rope and codec seam: f32 rows within 1e-4 and f16 regions within 1e-3 relative, q8, tq4 and nvfp4 bytes exact, inputs untouched; a stored slab's rows decode back into panels as the CPU decodes them")]
+[test(description = "The fused Metal rope + KV-store kernels (flat, q/k-norm, batched, partial and gated rope, the tq4 rotation and un-rotation) match the CPU rope and codec seam: f32 rows within 1e-4 and f16 regions within 1e-3 relative, q8, tq4 and nvfp4 bytes exact, inputs untouched")]
 def test_metal_rope_store_kernels(t : T?) {
     t |> run("fused rope + KV-store kernels == the CPU rope/codec seam (all four regions, flat/head/batched)") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -2259,10 +2195,6 @@ def test_metal_rope_store_kernels(t : T?) {
                 kvrows_gate(t, dev, queue, "nv4", 5, 192, 64)
                 kvrows_gate(t, dev, queue, "tq4", 3, 128, 64)
                 kvrows_gate(t, dev, queue, "tq4", 5, 512, 256)
-                for (codec in ["q8", "nv4", "tq4"]) {   //! the stored rows back into the window's panels
-                    kvload_gate(t, dev, queue, codec, 3, 128, 64)
-                    kvload_gate(t, dev, queue, codec, 5, 512, 256)
-                }
                 rpst_tq4_gate(t, dev, queue, 64, 4, 2, true, true)
                 rpst_tq4_gate(t, dev, queue, 64, 4, 2, false, false)
                 // the partial carrier (qwen35: rope 64 of head 256) on both block codecs, the neox flag either way
@@ -2326,9 +2258,6 @@ def test_metal_rope_store_kernels(t : T?) {
                 rpst_tq4_gate(t, dev, queue, 64, 4, 2, true, true, far = true)
                 for (codec in ["q8", "nv4", "tq4"]) {
                     kvrows_gate(t, dev, queue, codec, 3, 128, 64, far = true)
-                }
-                for (codec in ["q8", "tq4", "nv4"]) {
-                    kvload_gate(t, dev, queue, codec, 3, 128, 64, far = true)
                 }
                 rpst_bq8_gate(t, dev, queue, 64, 4, 2, 3, true, false, nv4 = true, far = true)
                 rpst_btq4_gate(t, dev, queue, 64, 4, 2, 2, true, true, far = true)

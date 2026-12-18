@@ -131,7 +131,8 @@ model the packed tile stamp serves, the gate read in place; any other layer of t
 
 **The form reads a block codec's region by decoding at its staging** (`BLK`; `MetalSqAttnAllQ8`, `Tq4`, `Nv4`;
 `attn_all_codec_ok`). The staging is the one place the form reads K and V, so under q8_0, tq4 or nvfp4 a thread decodes
-its eight elements to halves into the tile (`all_stage8`) where the f16 stamp copies a 16-byte word, and everything
+its eight elements to halves into the tile (`all_stage8`, the region read as halfwords through the decoders the prompt
+window's flash stages with, `kv_stage8w_q8` / `_tq4` / `_nv4`) where the f16 stamp copies a 16-byte word, and everything
 after the staging is the f16 stamp's. A q8_0 or tq4 value rounds to a half there; an nvfp4 value is exact in one. A tq4
 row is staged in the rotated basis the store left it in: the queries reach the Q table rotated, and the step's
 un-rotation follows the combine as it follows every tq4 form. The tile stamps read an f16 region alone.

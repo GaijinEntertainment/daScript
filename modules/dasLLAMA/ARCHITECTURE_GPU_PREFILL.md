@@ -15,21 +15,14 @@ Prefill attention is a three-kernel pipeline over one per-head f16 score slab pa
 and reciprocal sum, and AV applies `exp` while it stages P. The slab is written once and read
 three times - rowstat's max pass, rowstat's sum pass, and AV. Every stage and every stamp of every stage binds
 ONE `AttnArgs` value, derived once per layer, and ignores the fields it does not read. Two forms
-serve it: the tiled QK/AV GEMM pair (the default, needing `head_size % 64` on BOTH attention
-classes) and the scalar 32x32 trio, which serves when that gate fails or `DASLLAMA_METAL_ATTN=0`
-pins it. An f16 window takes neither: its attention is the one-pass flash with no slab, on the matrix unit or on
-simdgroup matrices (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash`), and the device pair over a slab serves the
-FastConformer towers (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-device`).
+serve it: the tiled QK/AV GEMM pair (needing `head_size % 64` on BOTH attention classes) and the
+scalar 32x32 trio where that gate fails. A prompt window takes neither: its attention is the one-pass flash with no
+slab, on the matrix unit or on simdgroup matrices, in every codec
+(`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash`); the towers' attention takes the slab, and the device pair over
+one serves the FastConformer towers (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-device`).
 
-**A window's rows go a slab at a time.** The slab is scratch memory: a score for every head, query
-row and padded key, as halves. A window runs the pipeline once a piece of its query rows over the
-same K and V, each piece the rows whose scores fit `ATTN_SLAB_SCORES` - 2^32 scores, 8 GiB - in
-multiples of 256 that keep every stamp's row tile whole (`attn_slab_rows`, `ATTN_SLAB_STEP`). The
-smallest piece is one 256-row step whatever its size: at many heads over a long context that one
-step is larger than `ATTN_SLAB_SCORES` (64 heads over 1M keys: 34 GiB), and the slab takes it.
-`ATTN_SLAB_SCORES` is the reach a 32-bit index had, kept as the budget; it is not a figure chosen
-for the device's memory. The stamps take a score's index in 64 bits (`attn_slab_at`), so no context
-declines for its slab.
+**A slab is scratch memory: a score for every head, query row and padded key, as halves.** The stamps take a score's index in
+64 bits (`attn_slab_at`).
 
 - **A pad row of K or V stages as 0.** `pf_p_weight` zeroes P columns past each row's live
   length exactly, so the P side needs no guard; the K and V sides do.
@@ -56,10 +49,8 @@ masking, so pad rows are written with whatever the tile computes. That is safe b
 rows are independent and no pad row is read back: the norm, rope, attention and elementwise
 kernels all bound at `npos`, and rowstat writes `[0, npos)` only.
 
-A continuation chunk (`start_pos > 0`) attends the session's existing rows: the K/V panels hold
-`[0, start_pos)` gathered rows plus the chunk at the `start_pos` offset, keys pad to the QK key
-grid's 64-tile, and the score slabs widen to `nk64` columns - the key rows padded to that
-64-tile - while the rows stay the `mp` queries.
+A continuation chunk (`start_pos > 0`) attends the session's existing rows in place in its region
+(`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region`): the window's own K/V rows are the chunk's alone.
 
 Cooperative matmul ops shape the kernel bodies: the accumulate loop is spelled ROLLED over
 matrix arrays with pointer tile bumps, because the hand-unrolled spelling hoists sixteen tile
@@ -129,7 +120,7 @@ carrier whose `dim` or hidden width is off 256 keeps the full panel) - whatever 
 A forward whose caller passes `skip_logits` and whose session sets `keep_hidden` is read through its hidden plane
 alone - the embedding forwards (`embed_forward`, the batch's `embed_window`) are the ones that set both. The Metal
 window then runs no classifier and converts no K/V row into a decode region: its stage line reads `logits=none
-kv=panels`, and it marks the session's logits done so no CPU final step follows. Neither half alone names it:
+kv=self`, and it marks the session's logits done so no CPU final step follows. Neither half alone names it:
 `skip_logits` alone is an image quantum's inner slice, whose session decodes next and wants its region, and
 `keep_hidden` alone is a probe that reads the plane and the logits both. The host K/V store still runs, since the
 session is left filled; a decode that follows anyway uploads the rows to its region at its first step, so the

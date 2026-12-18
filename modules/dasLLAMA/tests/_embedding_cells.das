@@ -549,11 +549,13 @@ def private q8_split_leg(tt : T?; m : Model) {
 def embeddings_metal_window_rows(tt : T?; var m : Model; var r : EmbMetalRows) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let served0 = metal_prefill_stats().prefills
+        let fed0 = metal_prefill_region_served()
         var inscope qv <- embed(m, "{EMB_TASK}{EMB_QUERIES[0]}")
         tt |> equal(metal_prefill_stats().prefills, served0 + 1l, "the embedding's forward rode the Metal window, one window")
         let fe = metal_prefill_window_forms()
         tt |> equal(fe.logits, "none", "the embedding's window runs no classifier (logits={fe.logits})")
-        tt |> equal(fe.kv, "panels", "... and converts no K/V row into a decode mirror (kv={fe.kv})")
+        tt |> equal(fe.kv, "self", "... and attends its own rows, converting none into a decode region (kv={fe.kv})")
+        tt |> equal(metal_prefill_region_served(), fed0, "... and counts no region-fed window (the counter's control)")
         r.doc <- embed(m, EMB_DOCS[1])
         q8_split_leg(tt, m)
         //! a one-row text - the EOS alone - is a one-row window too

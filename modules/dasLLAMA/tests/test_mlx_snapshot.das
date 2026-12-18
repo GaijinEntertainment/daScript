@@ -373,18 +373,15 @@ let private Q36_CUT_CTX = 8704l   //! the cut cell's context: the widest window 
 //! the wide windows on the Metal form's twin `trg`, a driver-against-itself compare: a counting prompt's first 4096 and first
 //! 8192 ids, each as one prefill call the device serves as one window, its last row within `WIDE_BAR` of the same ids' row
 //! prefilled in 2048-row calls; the two wide rows outside the bar of each other (the control). Where the one-pass attention
-//! serves on the box, each wide window's attention layers ride it and the same window with the knob off - the staged trio,
-//! no one-pass segment counted - lands within the bar of it
+//! serves on the box, each wide window's attention layers ride it
 def private wide_windows_metal(t : T?; var trg : Model) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         var inscope all <- encode(trg, counting_text(4000), true, false)
         t |> success(length(all) >= WIDE_ROWS[1], "the counting prompt holds {WIDE_ROWS[1]} ids ({length(all)})")
         return if (length(all) < WIDE_ROWS[1])
         var inscope wide : array<array<float>>
-        var inscope wide3 : array<array<float>>   //! the staged trio's wide rows: their compare's control
-        let flash_knob = get_metal_prefill_attn_flash()
         let split_on = metal_prefill_attn_split_on()
-        let flash_say = "DASLLAMA_METAL_PF_ATTN_FLASH {flash_knob}, the key split ready {split_on}"
+        let flash_say = "the key split ready {split_on}"
         if (!split_on) {
             t |> skip("metal-35b-cut: the key-split flash does not serve on this box ({flash_say}) - its legs do not run")
         }
@@ -401,19 +398,8 @@ def private wide_windows_metal(t : T?; var trg : Model) {
                     let fl0 = metal_prefill_attn_flash_served()
                     eval_(trg, sg, ids)
                     t |> equal(metal_prefill_stats().prefills - pf0, 1l, "a {n}-row call was one window the device served")
-                    if (split_on) {   //! the one-pass attention, then the same window on the staged trio
+                    if (split_on) {
                         t |> equal(metal_prefill_attn_flash_served() - fl0, natt, "... its {natt} attention layer(s) on the one-pass form ({flash_say})")
-                        set_metal_prefill_attn_flash(false)
-                        var s3 = make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
-                        let fl1 = metal_prefill_attn_flash_served()
-                        eval_(trg, s3, ids)
-                        set_metal_prefill_attn_flash(flash_knob)
-                        t |> equal(metal_prefill_attn_flash_served() - fl1, 0l, "the knob off: the staged trio serves, no one-pass segment ({flash_say})")
-                        let d3 = logits_maxdiff(sg.logits, s3.logits)
-                        log_logits_pair(trg, "metal-35b-cut {n}-row window: one-pass attention against the staged trio (bar {WIDE_BAR})", sg.logits, s3.logits, d3)
-                        t |> success(all_finite(s3.logits) && d3 <= WIDE_BAR, "the {n}-row window's last row on the one-pass attention within {WIDE_BAR} of the staged trio's (maxd {d3}, {flash_say})")
-                        wide3 |> push_clone(s3.logits)
-                        delete s3
                     }
                     var sp = make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
                     let pf1 = metal_prefill_stats().prefills
@@ -436,50 +422,45 @@ def private wide_windows_metal(t : T?; var trg : Model) {
         }
         let ctl = logits_maxdiff(wide[0], wide[1])
         t |> success(ctl > WIDE_BAR, "the control - the two wide windows' rows lie outside the bar of each other ({ctl})")
-        if (length(wide3) == 2) {
-            let ctl3 = logits_maxdiff(wide3[0], wide3[1])
-            t |> success(all_finite(wide3[0]) && all_finite(wide3[1]) && ctl3 > WIDE_BAR, ("the control - the staged " +
-                "trio's two wide rows lie outside the bar of each other ({ctl3}, {flash_say})"))
-        }
     }
 }
 
 let private SHORT_HEAD = 2048   //! the rows ahead of the short window, one window the one-pass form serves
 let private SHORT_ROWS = 64   //! a window short of the masked flash's knee, which reaches indexer layers alone
 
-//! a short window behind a head: the key-split flash serves its `natt` attention layers, with the flash knob off the staged
-//! trio does (no one-pass segment counted), and the two last rows lie within `WIDE_BAR`; the knob put back
+//! a short window behind a head: the key-split flash serves its `natt` attention layers, its last row within `WIDE_BAR` of the
+//! same rows as one window
 def private short_window_takes_the_split(t : T?; var trg : Model; all : array<int64>; natt : int64) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let flash_knob = get_metal_prefill_attn_flash()
         var inscope head <- [for (i in range(SHORT_HEAD)); all[i]]
         var inscope tail <- [for (i in range(SHORT_ROWS)); all[SHORT_HEAD + i]]
+        var inscope whole <- [for (i in range(SHORT_HEAD + SHORT_ROWS)); all[i]]
         var inscope rows : array<array<float>>
         var inscope head_row : array<float>   //! the head's own last row: a sequence 64 rows short, the compare's control
         rows |> reserve(2)
-        for (leg in range(2)) {
-            set_metal_prefill_attn_flash(leg == 0)
+        {
             var s = make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
             eval_(trg, s, head)
-            if (leg == 0) {
-                head_row := s.logits
-            }
+            head_row := s.logits
             let pf0 = metal_prefill_stats().prefills
             let fl0 = metal_prefill_attn_flash_served()
             let sp0 = metal_prefill_attn_split_served()
             eval_(trg, s, tail)
             t |> equal(metal_prefill_stats().prefills - pf0, 1l, "the {SHORT_ROWS}-row window behind {SHORT_HEAD} rows was one window the device served")
-            t |> equal(metal_prefill_attn_split_served() - sp0, leg == 0 ? natt : 0l,
-                leg == 0 ? "its {natt} attention layer(s) on the key-split flash" : "the knob off: no key-split segment")
-            t |> equal(metal_prefill_attn_flash_served() - fl0, leg == 0 ? natt : 0l,
-                leg == 0 ? "... each a one-pass segment" : "... and the staged trio serves it: no one-pass segment")
+            t |> equal(metal_prefill_attn_split_served() - sp0, natt, "its {natt} attention layer(s) on the key-split flash")
+            t |> equal(metal_prefill_attn_flash_served() - fl0, natt, "... each a one-pass segment")
             rows |> push_clone(s.logits)
             delete s
         }
-        set_metal_prefill_attn_flash(flash_knob)
+        {
+            var s = make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
+            eval_(trg, s, whole)
+            rows |> push_clone(s.logits)
+            delete s
+        }
         let d = logits_maxdiff(rows[0], rows[1])
-        log_logits_pair(trg, "metal-35b-cut {SHORT_ROWS}-row window behind {SHORT_HEAD}: the key-split flash against the staged trio (bar {WIDE_BAR})", rows[0], rows[1], d)
-        t |> success(all_finite(rows[0]) && all_finite(rows[1]) && d <= WIDE_BAR, "the short window's last row on the key-split flash within {WIDE_BAR} of the staged trio's (maxd {d})")
+        log_logits_pair(trg, "metal-35b-cut {SHORT_ROWS}-row window behind {SHORT_HEAD}: against the same rows as one window (bar {WIDE_BAR})", rows[0], rows[1], d)
+        t |> success(all_finite(rows[0]) && all_finite(rows[1]) && d <= WIDE_BAR, "the short window's last row within {WIDE_BAR} of the same rows as one window's (maxd {d})")
         let ctl = logits_maxdiff(rows[0], head_row)
         t |> success(all_finite(rows[0]) && all_finite(head_row) && ctl > WIDE_BAR, ("the control - the split's row against " +
             "the head's own last row, {SHORT_ROWS} rows short, lies outside the bar ({ctl})"))

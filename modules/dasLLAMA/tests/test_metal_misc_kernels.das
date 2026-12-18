@@ -3518,7 +3518,6 @@ def private dispatch_align_gate(t : T?; var dev, queue) {
             enc_rpst_nv4_c(null, b, b, 0ul, b, 0ul, b, 0ul, b, b, b, rk, b, 64l)
             enc_rpstb_nv4_c(null, b, b, b, b, b, b, 0ul, b, rb, b, 64l, 1l)
             enc_kv_rows_nv4(null, b, 0ul, b, 0ul, b, 0ul, b, 0ul, fk, 64l)
-            enc_kv_load_nv4(null, b, 0ul, b, 0ul, b, 0ul, b, 0ul, fk, 64l)
             if (s._0 % 64u != 0u) {
                 want |> want_trips(["enc_attnp_nv4_c", "enc_attnpb_nv4_c"], "ka.ring % 64")
                 want |> want_trips(["enc_attnd_nv4_c", "enc_attndw_nv4_c", "enc_attndx_nv4_c"], "ka.ring % 32")
@@ -3528,7 +3527,7 @@ def private dispatch_align_gate(t : T?; var dev, queue) {
                 want |> want_trips(["enc_rpst_nv4_c", "enc_rpstb_nv4_c"], "ka.head_size % 64")
             }
             if (s._2 % 2u != 0u) {
-                want |> want_trips(["enc_kv_rows_nv4", "enc_kv_load_nv4"], "ka.nblk % 2")
+                want |> want_trips(["enc_kv_rows_nv4"], "ka.nblk % 2")
             }
         }
         //! the all-queries and pick-list stamps over a block codec's region: a head of 256 trips none, 128 the 256-wide six, 192 all nine
@@ -3603,7 +3602,7 @@ def private dispatch_align_gate(t : T?; var dev, queue) {
         }
         gr_arm(false)
         restore_metal_requires_hook(saved_hook)
-        t |> equal(length(want), 89, "dispatch_align: the misaligned rings, nvfp4 groups, block-codec heads, router shapes, gather widths and walk offsets owe 89 trips")
+        t |> equal(length(want), 88, "dispatch_align: the misaligned rings, nvfp4 groups, block-codec heads, router shapes, gather widths and walk offsets owe 88 trips")
         t |> equal(join(g_align_trips, "\n"), join(want, "\n"), "dispatch_align: each builder trips on exactly the items its value breaks")
         delete g_align_trips
     }

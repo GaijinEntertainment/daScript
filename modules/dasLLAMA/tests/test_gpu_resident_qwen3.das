@@ -332,10 +332,7 @@ def private qwen3_emb_metal_cell(t : T?; var r : EmbMetalRows; var m : Model) {
     unsafe {
         t |> run("an embedding's Metal window runs no classifier and feeds no decode region, and the card's matrix holds (0.6B Q8_0)") @capture(& r, & m)(tt : T ?) {
             static_if (typeinfo builtin_module_exists(das_metal)) {
-                let prior_region = get_metal_prefill_region()
-                set_metal_prefill_region(true)   // the read with no region is asked with the region feed on
                 embeddings_metal_window_rows(tt, m, r)
-                set_metal_prefill_region(prior_region)
             }
         }
     }
