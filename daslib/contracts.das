@@ -123,7 +123,7 @@ class IsAnyVectorType : IsAnyType {
         for (fna, typ in func.arguments, types) {
             for (argv in decl.arguments) {
                 if (fna.name == argv.name) {
-                    if (!isVectorType(typ.baseType)) {
+                    if (!typ.isVectorType) {
                         errors := "argument {argv.name} is not a vector type (int2, float3, range, etc)"
                         return false
                     }

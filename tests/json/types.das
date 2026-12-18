@@ -2,6 +2,9 @@ options gen2
 require dastest/testing_boost public
 require daslib/json_boost
 require daslib/templates
+require daslib/apply
+require daslib/strings_boost
+require _every_value_type
 
 def test_equ(t : T?; x : auto(TT)) {
     var jv = JV(x)
@@ -219,4 +222,33 @@ def operator ==(a, b : MFoo) {
 [test(description = "a struct with a move-only field round-trips through JSON")]
 def moveable_struct_types(t : T?) {
     test_equ(t, MFoo(a = 1, b = 2., c <- array<int>(1, 2, 3)))
+}
+
+[test(description = "every workhorse and vector type converts through JV and back through from_JV, which also reads sprint_json's form, and sscan_json reads it back too; a vector is the object form up to 4 lanes and an array of its lanes past that; a float16 read from a non-number is the given default, 0 when none is given; the fixture has a field of every workhorse and vector type in the Type enum, and every other Type is on its list of non-value types")]
+def test_every_value_type_json(t : T?) {
+    let sample = every_value_type()
+    let printed = sprint_json(sample, false)
+    let js = JV(sample)
+    apply(sample) $(name : string; field) {
+        static_if (typeinfo is_vector(field)) {
+            let lanes = js?[name]
+            static_if (typeinfo vector_dim(field) <= 4) {
+                t |> success(lanes is _object, "{name}: JV is the object form")
+            } else {
+                let dim = typeinfo vector_dim(field)
+                let isLaneArray = lanes is _array && length(lanes as _array) == dim
+                t |> success(isLaneArray, "{name}: JV is an array of its lanes")
+            }
+        }
+    }
+    t |> equal(sprint_json(from_JV(js, type<EveryValueType>), false), printed)
+    var error : string
+    let reread = from_JV(read_json(printed, error), type<EveryValueType>)
+    t |> equal(sprint_json(reread, false), printed)
+    var scanned : EveryValueType
+    t |> equal(sscan_json(printed, scanned), true)
+    t |> equal(sprint_json(scanned, false), printed)
+    t |> equal(from_JV(JV("text"), type<float16>, 2.h), 2.h)
+    t |> equal(from_JV(JV("text"), type<float16>), 0.h)
+    t |> equal(join(value_types_missing(sample), ", "), "")
 }

@@ -3,6 +3,8 @@ options gen2
 require pugixml/PUGIXML_boost
 require dastest/testing_boost public
 require math
+require daslib/apply
+require ../json/_every_value_type.das
 
 // ============ Test structs ============
 
@@ -809,6 +811,55 @@ def test_roundtrip_vector_defaults(t : T?) {
             t |> equal(restored.color, uint4(0u, 0u, 0u, 0u))
             t |> equal(restored.span.x, 0)
             t |> equal(restored.span.y, 0)
+        }
+    }
+}
+
+def private children_named(node : xml_node; name : string) : int {
+    var n = 0
+    for_each_child(node, name) $(_ch) {
+        n++
+    }
+    return n
+}
+
+[test(description = "every workhorse and vector type round-trips through to_XML and from_XML; every vector is one x/y/z/w child per lane up to 4 lanes and one item child per lane past that; a vector read from fewer item children keeps the default in the lanes past them, and a float16 read from a missing node is 0")]
+def test_every_value_type_xml(t : T?) {
+    let sample = every_value_type()
+    let xml_str = to_XML(sample, "every")
+    let reread = from_XML(xml_str, type<EveryValueType>)
+    t |> equal(sprint_json(reread, false), sprint_json(sample, false))
+    parse_xml(xml_str) $(doc, ok) {
+        t |> success(ok)
+        let root = doc.document_element
+        let laneNames = fixed_array("x", "y", "z", "w")
+        apply(sample) $(name : string; field) {
+            static_if (typeinfo is_vector(field)) {
+                let node = child(root, name)
+                let dim = typeinfo vector_dim(field)
+                var children = 0
+                for_each_child(node) $(_ch) {
+                    children++
+                }
+                t |> equal(children, dim, "{name}: one child per lane")
+                static_if (typeinfo vector_dim(field) <= 4) {
+                    for (i in range(dim)) {
+                        let lane = laneNames[i]
+                        t |> equal(children_named(node, lane), 1, "{name}: lane {lane}")
+                    }
+                } else {
+                    t |> equal(children_named(node, "item"), dim, "{name}: an item per lane")
+                }
+            }
+        }
+        t |> equal(as_float(child(child(root, "v_half4"), "w").text, 0.), 0.25)
+        t |> equal(from_XML(child(root, "absent"), type<float16>), 0.h)
+    }
+    parse_xml("<v><item>1</item><item>2</item></v>") $(doc, ok) {
+        t |> success(ok)
+        let short_read = from_XML(doc.document_element, type<byte8>, byte8(5))
+        for (i in range(8)) {
+            t |> equal(int(short_read[i]), i < 2 ? i + 1 : 5, "lane {i}")
         }
     }
 }

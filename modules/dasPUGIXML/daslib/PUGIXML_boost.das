@@ -672,6 +672,12 @@ def from_XML(node : xml_node; ent : float; defV : float = 0.0) : float {
 }
 
 [generic, template(ent), unused_argument(ent)]
+def from_XML(node : xml_node; ent : float16; defV : float16 = 0.h) : float16 {
+    //! Reads the text content of *node* as a ``float16``.
+    return float16(as_float(node.text, float(defV)))
+}
+
+[generic, template(ent), unused_argument(ent)]
 def from_XML(node : xml_node; ent : double; defV : double = 0.0lf) : double {
     //! Reads the text content of *node* as a ``double``.
     return as_double(node.text, defV)
@@ -725,6 +731,19 @@ def from_XML(node : xml_node; ent : uint64; defV : uint64 = 0ul) : uint64 {
     return as_uint64(node.text, defV)
 }
 
+def read_indexed(node : xml_node; var ret : auto&; count : int) {
+    //! Reads the first *count* elements of *ret* from the children of
+    //! *node* in order through ``from_XML``; past the last child the
+    //! rest keep their value.
+    var ch = node.first_child
+    for (i in range(count)) {
+        break if (!ch.ok)
+        let next_ch = ch.next_sibling
+        move_to_ref(ret[i], _::from_XML(ch, decltype_noref(ret[0])))
+        ch = next_ch
+    }
+}
+
 [unused_argument(anything)]
 def from_XML(node : xml_node; anything : auto(TT)) {  // nolint:STYLE038 - static_if dispatch ladder, one arm per type kind
     //! Deserializes an XML node tree into a native value.
@@ -732,14 +751,7 @@ def from_XML(node : xml_node; anything : auto(TT)) {  // nolint:STYLE038 - stati
     //! child elements. Missing elements yield default values.
     static_if (typeinfo is_dim(anything)) {
         var ret : TT -const -&   // TT IS the matched fixed-array type
-        var ch = node.first_child
-        for (i in 0..typeinfo dim(anything)) {
-            if (ch.ok) {
-                let next_ch = ch.next_sibling
-                move_to_ref(ret[i], _::from_XML(ch, decltype_noref(anything[0])))
-                ch = next_ch
-            }
-        }
+        read_indexed(node, ret, typeinfo dim(anything))
         return <- ret
     } static_elif (typeinfo is_struct(anything)) {
         var ret <- default<TT -const>
@@ -815,16 +827,19 @@ def from_XML(node : xml_node; anything : auto(TT)) {  // nolint:STYLE038 - stati
 
 [expect_any_vector_type(ent), template(ent), unused_argument(ent)]
 def from_XML(node : xml_node; ent : auto(VecT); defV : VecT = VecT()) : VecT {
-    //! Deserializes an XML node into a vector or range value.
-    //! Each component (``x``, ``y``, ``z``, ``w``) is a child element.
-    let _VecV : auto(VecTT) = VecT()
-    static_if (typeinfo vector_dim(_VecV) == 2) {
-        return VecTT(_::from_XML(child(node, "x"), decltype_noref(defV.x), defV.x), _::from_XML(child(node, "y"), decltype_noref(defV.y), defV.y))
-    } static_elif (typeinfo vector_dim(_VecV) == 3) {
-        return VecTT(_::from_XML(child(node, "x"), decltype_noref(defV.x), defV.x), _::from_XML(child(node, "y"), decltype_noref(defV.y), defV.y), _::from_XML(child(node, "z"), decltype_noref(defV.z), defV.z))
-    } static_elif (typeinfo vector_dim(_VecV) == 4) {
-        return VecTT(_::from_XML(child(node, "x"), decltype_noref(defV.x), defV.x), _::from_XML(child(node, "y"), decltype_noref(defV.y), defV.y), _::from_XML(child(node, "z"), decltype_noref(defV.z), defV.z), _::from_XML(child(node, "w"), decltype_noref(defV.w), defV.w))
+    //! Deserializes an XML node into a vector or range: up to 4 lanes an
+    //! ``x``/``y``/``z``/``w`` child each, past 4 an ``item`` child per
+    //! lane. A missing lane keeps *defV*.
+    var ret = defV
+    static_if (typeinfo vector_dim(defV) <= 4) {
+        let laneNames = fixed_array("x", "y", "z", "w")
+        for (i in range(typeinfo vector_dim(defV))) {
+            ret[i] = _::from_XML(child(node, laneNames[i]), decltype_noref(defV[0]), defV[i])
+        }
+    } else {
+        read_indexed(node, ret, typeinfo vector_dim(defV))
     }
+    return ret
 }
 
 [unused_argument(anything)]
@@ -880,16 +895,28 @@ def XML_table(var node : xml_node; value : table<auto(KT)>) {
 
 // --- XML: serialize native value → xml_node children ---
 
+def append_indexed(var node : xml_node; value; count : int; lane_names : bool) {
+    //! Appends the first *count* elements of *value* to *node* through
+    //! ``XML``, one child each: ``x``/``y``/``z``/``w`` with
+    //! *lane_names*, else ``item``.
+    let laneNames = fixed_array("x", "y", "z", "w")
+    for (i in range(count)) {
+        var ch = append_child(node, lane_names ? laneNames[i] : "item")
+        _::XML(ch, value[i])
+    }
+}
+
 [unused_argument(value)]
 def XML(var node : xml_node; value : auto(TT)) {  // nolint:STYLE038 - static_if dispatch ladder, one arm per type kind
+    //!@nolint
     //! Serializes a native value into XML children of *node*. Struct/tuple/variant: a named child per field (via
     //! ``apply``), variants adding a ``_variant`` index attribute. Table: an ``entry`` child per pair (``_key``/``_val``),
-    //! or ``item`` per key-only key. Array/dim: ``item`` per element. Enum: name; bitfield: integer; primitive: node text.
+    //! or ``item`` per key-only key. Array/dim: ``item`` per element.
+    //! Vector: ``x``/``y``/``z``/``w`` children up to 4 lanes, ``item``
+    //! per lane past that. Enum: name; bitfield: integer; primitive:
+    //! node text.
     static_if (typeinfo is_dim(value)) {
-        for (item in value) {
-            var ch = append_child(node, "item")
-            _::XML(ch, item)
-        }
+        append_indexed(node, value, typeinfo dim(value), false)
     } static_elif (typeinfo is_struct(value)) {
         static_let("{typeinfo typename(type<TT-const-&>)}") {
             var fieldStates : array<JsonFieldState>
@@ -975,28 +1002,9 @@ def XML(var node : xml_node; value : auto(TT)) {  // nolint:STYLE038 - static_if
             set(node.text, uint(value))
         }
     } static_elif (typeinfo is_vector(value)) {
-        static_if (typeinfo vector_dim(value) == 2) {
-            var ch_x = append_child(node, "x")
-            set(ch_x.text, value.x)
-            var ch_y = append_child(node, "y")
-            set(ch_y.text, value.y)
-        } static_elif (typeinfo vector_dim(value) == 3) {
-            var ch_x = append_child(node, "x")
-            set(ch_x.text, value.x)
-            var ch_y = append_child(node, "y")
-            set(ch_y.text, value.y)
-            var ch_z = append_child(node, "z")
-            set(ch_z.text, value.z)
-        } static_elif (typeinfo vector_dim(value) == 4) {
-            var ch_x = append_child(node, "x")
-            set(ch_x.text, value.x)
-            var ch_y = append_child(node, "y")
-            set(ch_y.text, value.y)
-            var ch_z = append_child(node, "z")
-            set(ch_z.text, value.z)
-            var ch_w = append_child(node, "w")
-            set(ch_w.text, value.w)
-        }
+        append_indexed(node, value, typeinfo vector_dim(value), typeinfo vector_dim(value) <= 4)
+    } static_elif (typeinfo stripped_typename(value) == "float16") {
+        set(node.text, float(value))
     } else {
         set(node.text, value)
     }

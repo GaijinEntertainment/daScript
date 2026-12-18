@@ -21,17 +21,6 @@ require daslib/strings_boost
 //! Smart pointer type alias for AnnotationDeclaration.
 typedef AnnotationDeclarationPtr = AnnotationDeclaration?
 
-def isVectorType(typ : Type) {
-    //! Returns true if `typ` is a vector type (int/uint/float 2/3/4, range, urange).
-    return (
-        typ == Type.tInt2   || typ == Type.tInt3   || typ == Type.tInt4   ||
-        typ == Type.tUInt2  || typ == Type.tUInt3  || typ == Type.tUInt4  ||
-        typ == Type.tFloat2 || typ == Type.tFloat3 || typ == Type.tFloat4 ||
-        typ == Type.tRange  || typ == Type.tURange || typ == Type.tRange64 ||
-        typ == Type.tURange64
-    )
-}
-
 def unqualified_name(name : string) : string {
     //! Returns `name` without its module qualifier: the text after
     //! the last `::`, or `name` when it has none.
