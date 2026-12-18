@@ -799,7 +799,8 @@ def private writeAnnotationList(var writer : StringBuilderWriter?; info; baseNam
                         writeAnnotationArgInit(sb, get_annotation_argument(ann, gi))
                     }
                 }
-                write(*writer, "AnnotationArgumentInfo {baseName}_ann_{ai}_args[{int(ann.count)}] = \{ {annArgs} \};\n")
+                write(*writer, "inline AnnotationArgumentInfo {baseName}_ann_{ai}_args")
+                write(*writer, "[{int(ann.count)}] = \{ {annArgs} \};\n")
             }
         }
     }
@@ -813,7 +814,8 @@ def private writeAnnotationList(var writer : StringBuilderWriter?; info; baseNam
             }
         }
     }
-    write(*writer, "AnnotationInfo {baseName}_ann[{int(info.annotation_count)}] = \{ {anns} \};\n")
+    write(*writer, "inline AnnotationInfo {baseName}_ann")
+    write(*writer, "[{int(info.annotation_count)}] = \{ {anns} \};\n")
 }
 
 class public AotDebugInfoHelper {
@@ -833,7 +835,8 @@ class public AotDebugInfoHelper {
                 ._select("{unsafe(info.dim[_]):d}")
                 .to_array()
                 ._fold()) |> join(", ")
-            write(*writer, "uint32_t {typeInfoName(info)}_dim{suffix}[{info.dimSize:d}] = \{ {dims} \};\n");
+            write(*writer, "inline uint32_t {typeInfoName(info)}_dim{suffix}");
+            write(*writer, "[{info.dimSize:d}] = \{ {dims} \};\n");
         }
     }
     def writeArgNames(var writer : StringBuilderWriter?; info : TypeInfo?; suffix : string = "") {
@@ -845,7 +848,7 @@ class public AotDebugInfoHelper {
             let name = "{typeInfoName(info)}_arg_names{suffix}"
             let (_, succ) = info2Name.emplace(name, dims)
             if (succ) {
-                write(*writer, "const char * {name}[{info.argCount:d}] = \{ {dims} \};\n");
+                write(*writer, "inline const char * {name}[{info.argCount:d}] = \{ {dims} \};\n");
             }
         }
     }
@@ -858,23 +861,27 @@ class public AotDebugInfoHelper {
             let name = "{typeInfoName(info)}_arg_types{suffix}"
             let (_, succ) = info2TypeName.emplace(name, dims)
             if (succ) {
-                write(*writer, "TypeInfo * {name}[{info.argCount:d}] = \{ {dims} \};\n");
+                write(*writer, "inline TypeInfo * {name}[{info.argCount:d}] = \{ {dims} \};\n");
             }
         }
     }
 
-    def str() {
+    def openShared(ns : string) : string => ("\} // namespace {ns}\nnamespace aot_rtti \{\n"
+        + (cross_platform ? "using namespace {ns};\n" : ""))
+    def closeShared(ns : string) : string => (
+        "\} // namespace aot_rtti\nnamespace {ns} \{\nusing namespace aot_rtti;\n")
+
+    def tables(ns : string) : string {
+        info2Name.clear();
+        info2TypeName.clear();
+        annInfoNames |> clear()
         return build_string() $(var writer) {
-            verify(info2Name.empty() && info2TypeName.empty())
-            annInfoNames |> clear()
+            write(writer, openShared(ns))
             helper |> debug_helper_iter_structs($(_name, ti) {
                 write(writer, "extern StructInfo {structInfoName(ti)};\n");
             });
             helper |> debug_helper_iter_types($(_name, ti){
                 write(writer, "extern TypeInfo {typeInfoName(ti)};\n");
-            })
-            helper |> debug_helper_iter_funcs($(_name, ti){
-                write(writer, "extern FuncInfo {funcInfoName(ti)};\n");
             })
             helper |> debug_helper_iter_enums($(_name, ti){
                 write(writer, "extern EnumInfo {enumInfoName(ti)};\n");
@@ -883,23 +890,34 @@ class public AotDebugInfoHelper {
             writeHandledAnnotations(unsafe(addr(writer)));
             helper |> debug_helper_iter_enums($(_name, ti){
                 describeCppEnumInfoValues(unsafe(addr(writer)), ti);
-                write(writer, "EnumInfo {enumInfoName(ti)} = \{ {describeCppEnumInfo(ti)} \};\n");
+                write(writer, "inline EnumInfo {enumInfoName(ti)}");
+                write(writer, " = \{ {describeCppEnumInfo(ti)} \};\n");
             })
             helper |> debug_helper_iter_structs($(_name, ti){
                 describeCppStructInfoFields(unsafe(addr(writer)), ti);
-                write(writer, "StructInfo {structInfoName(ti)} = \{{describeCppStructInfo(ti)} \};\n");
-            })
-            helper |> debug_helper_iter_funcs($(_name, ti){
-                describeCppFuncInfoFields(unsafe(addr(writer)), ti);
-                write(writer, "FuncInfo {funcInfoName(ti)} = \{{describeCppFuncInfo(ti)} \};\n");
+                write(writer, "inline StructInfo {structInfoName(ti)}");
+                write(writer, " = \{{describeCppStructInfo(ti)} \};\n");
             })
             helper |> debug_helper_iter_types($(_name, ti){
                 assume wr = unsafe(addr(writer))
                 writeDim(wr, ti);
                 writeArgTypes(wr, ti);
                 writeArgNames(wr, ti);
-                write(writer, "TypeInfo {typeInfoName(ti)} = \{ {describeCppTypeInfo(ti)} \};\n");
+                write(writer, "inline TypeInfo {typeInfoName(ti)}");
+                write(writer, " = \{ {describeCppTypeInfo(ti)} \};\n");
             })
+            write(writer, closeShared(ns))
+            helper |> debug_helper_iter_funcs($(_name, ti){
+                describeCppFuncInfoFields(unsafe(addr(writer)), ti);
+                write(writer, "inline FuncInfo {funcInfoName(ti)}");
+                write(writer, " = \{{describeCppFuncInfo(ti)} \};\n");
+            })
+        }
+    }
+
+    def str(ns : string) {
+        return build_string() $(var writer) {
+            write(writer, tables(ns))
             write(writer, "\n");
             write(writer, "static void resolveTypeInfoAnnotations()\n\{\n");
             write(writer, "    vector<TypeInfo> annotations = \{")
@@ -913,8 +931,6 @@ class public AotDebugInfoHelper {
             write(writer, "        ann.resolveAnnotation();\n")
             write(writer, "    \}\n")
             write(writer, "\}\n\n")
-            info2Name.clear();
-            info2TypeName.clear();
         }
     }
 
@@ -924,9 +940,10 @@ class public AotDebugInfoHelper {
         let ann = info.annotation
         let key = "{ann._module.name}::{ann.name}"
         if (annInfoNames |> key_exists(key)) return ;
-        let ident = "__handled_ann_{length(annInfoNames)}"
+        let ident = "__handled_ann_{hash(key):x}"
         annInfoNames[key] = ident
-        write(*writer, "AnnotationInfo {ident} = \{ \"{ann.name}\", \"{ann._module.name}\", nullptr, 0u \};\n")
+        write(*writer, "inline AnnotationInfo {ident} = ")
+        write(*writer, "\{ \"{ann.name}\", \"{ann._module.name}\", nullptr, 0u \};\n")
     }
 
     def writeHandledAnnotations(var writer : StringBuilderWriter?) {
@@ -960,7 +977,8 @@ class public AotDebugInfoHelper {
                 writeAnnotationArgInit(sb, get_annotation_argument(*fld, ai))
             }
         }
-        write(*writer, "AnnotationArgumentInfo {arrName}[{int(fld.annotation_argument_count)}] = \{ {annArgs} \};\n")
+        write(*writer, "inline AnnotationArgumentInfo {arrName}")
+        write(*writer, "[{int(fld.annotation_argument_count)}] = \{ {annArgs} \};\n")
     }
 
     def describeCppVarInfo(struct_name : string; info : VarInfo?; suffix : string) {
@@ -993,13 +1011,14 @@ class public AotDebugInfoHelper {
             let fldAnnRef = fld.annotation_argument_count > 0u ? ", {structInfoName(info)}_field_{fi}_ann, {int(fld.annotation_argument_count)}u" : ""
             let fldInfo = describeCppVarInfo(structInfoCppName(info), fld, suffix)
             let fldName = "{structInfoName(info)}_field_{fi}"
-            write(*writer, "VarInfo {fldName} =  \{ {fldInfo}{fldAnnRef} \};\n");
+            write(*writer, "inline VarInfo {fldName} =  \{ {fldInfo}{fldAnnRef} \};\n");
         }
         let fields = (each(range(info.count))
             ._select("&{structInfoName(info)}_field_{_}")
             .to_array()
             ._fold()) |> join(", ")
-        write(*writer, "VarInfo * {structInfoName(info)}_fields[{info.count:d}] =  \{ {fields} \};\n");
+        write(*writer, "inline VarInfo * {structInfoName(info)}_fields");
+        write(*writer, "[{info.count:d}] =  \{ {fields} \};\n");
     }
 
     def structInfoCppName(info : StructInfo?) : string {
@@ -1035,14 +1054,16 @@ class public AotDebugInfoHelper {
             writeArgNames(writer, fld, suffix);
             writeVarAnnotationArgs(writer, fld, "{funcInfoName(info)}_field_{fi}_ann");
             let fldAnnRef = fld.annotation_argument_count > 0u ? ", {funcInfoName(info)}_field_{fi}_ann, {int(fld.annotation_argument_count)}u" : ""
-            write(*writer, "VarInfo {funcInfoName(info)}_field_{fi} =  \{ {describeCppVarFuncInfo(info.name, fld,suffix)}{fldAnnRef} \};\n");
+            write(*writer, "inline VarInfo {funcInfoName(info)}_field_{fi} =  ");
+            write(*writer, "\{ {describeCppVarFuncInfo(info.name, fld,suffix)}{fldAnnRef} \};\n");
         }
 
         let fields = (each(range(info.count))
             ._select("&{funcInfoName(info)}_field_{_}")
             .to_array()
             ._fold()) |> join(", ")
-        write(*writer, "VarInfo * {funcInfoName(info)}_fields[{info.count:d}] =  \{ {fields} \};\n");
+        write(*writer, "inline VarInfo * {funcInfoName(info)}_fields");
+        write(*writer, "[{info.count:d}] =  \{ {fields} \};\n");
     }
     def describeCppFuncInfo(info : FuncInfo?) {
         return build_string() $(writer) {
@@ -1071,13 +1092,15 @@ class public AotDebugInfoHelper {
             } else {
                 cppLit = "INT64_C(0x{bits:x})"
             }
-            write(*writer, "EnumValueInfo {enumInfoName(einfo)}_value_{v} = \{ \"{val.name}\", {cppLit} \};\n")
+            write(*writer, "inline EnumValueInfo {enumInfoName(einfo)}_value_{v} = ")
+            write(*writer, "\{ \"{val.name}\", {cppLit} \};\n")
         }
         let enum_vals = (each(range(einfo.count))
             ._select("&{enumInfoName(einfo)}_value_{_}")
             .to_array()
             ._fold()) |> join(", ")
-        write(*writer, "EnumValueInfo * {enumInfoName(einfo)}_values [] = \{ {enum_vals} \};\n");
+        write(*writer, "inline EnumValueInfo * {enumInfoName(einfo)}_values [] = ");
+        write(*writer, "\{ {enum_vals} \};\n");
         writeAnnotationList(writer, einfo, enumInfoName(einfo));
     }
     def describeCppEnumInfo(info : EnumInfo?) {
@@ -1428,8 +1451,14 @@ class public CppAot : AstVisitor {
     adapter : VisitorAdapter?
 
     def str() {
-        let maybe_nl = type_info |> empty() ? "" : "\n";
-        return "\n" + declarations + helper.str() + join(type_info, "\n") + "{maybe_nl}" + join(aot_prefixes, "") + ss |> string_builder_str();
+        let ns = "{program.thisNamespace}"
+        return ("\n" + declarations + helper->str(ns) + callTypeInfos(ns) + join(aot_prefixes, "")
+            + ss |> string_builder_str());
+    }
+
+    def callTypeInfos(ns : string) : string {
+        if (type_info |> empty()) return ""
+        return helper->openShared(ns) + join(type_info, "\n") + "\n" + helper->closeShared(ns)
     }
 
     def clear() {
@@ -1445,7 +1474,6 @@ class public CppAot : AstVisitor {
     aot_prefixes : array<string>;
     lastNewLine : uint64 = -1ul;
     tab : int = 0;
-    debugInfoGlobal : int = 0;
     helper : AotDebugInfoHelper ? = new AotDebugInfoHelper();
     program : ProgramPtr;
     @do_not_delete collector : BlockVariableCollector ? = new BlockVariableCollector();
@@ -3139,17 +3167,18 @@ class public CppAot : AstVisitor {
         return expr;
     }
     def outputCallTypeInfo(nArgs : uint; elements : dasvector`ptr`Expression) {
-        let debug_info_name = "__tinfo_{debugInfoGlobal++:d}";
         let tinfo_str = (each(elements)
             ._select("&{typeInfoName(helper.helper |> make_type_info(null, _._type))}")
             .to_array()
             ._fold()) |> join(", ")
+        let debug_info_name = "__tinfo_{hash(tinfo_str):x}";
         let (val, succ) = cachedTi.emplace(debug_info_name, tinfo_str)
         if (!succ) {
             return val
         } else {
             type_info.push(build_string() $(writer) {
-                write(writer, "TypeInfo * {debug_info_name}[{nArgs:d}] = \{ {tinfo_str} \};");
+                write(writer, "inline TypeInfo * {debug_info_name}[{nArgs:d}] = ");
+                write(writer, "\{ {tinfo_str} \};");
             })
             return debug_info_name;
         }
