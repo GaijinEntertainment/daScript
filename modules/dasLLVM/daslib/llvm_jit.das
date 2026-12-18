@@ -37,6 +37,7 @@ require daslib/defer
 require daslib/lpipe
 require daslib/try_exits
 require daslib/rtti
+require daslib/jit_type_info
 require math
 require jit
 
@@ -5811,342 +5812,80 @@ class public LlvmJitVisitor : AstVisitor {
 /////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////////////////////
 
-    def create_enumvalueinfo_global_array(ei : EnumValueInfo ??; len : uint) {
-        var array_init : array<LLVMValueRef>
-        array_init |> reserve(int(len))
-        let ty = get_llvm_type_for_enumvalueinfo()
-        for (i in range(len)) {
-            assume evi = unsafe(ei[i])
-            var init_fields = fixed_array(
-                get_string_constant_ptr(g_builder, evi.name),
-                LLVMConstInt(types.t_int64, evi.value  |> uint64(), 0)
-            )
-            let evi_global = LLVMAddGlobal(g_mod, ty, "enumvalueinfo")
-            set_globalvar_linkage(evi_global)
-            evi_global |> LLVMSetInitializer <| LLVMConstNamedStruct(ty, array_data_ptr(init_fields), 2u)
-            array_init |> push <| unsafe(reinterpret<LLVMValueRef>(evi_global))
-        }
-        let ptr_ty = LLVMPointerType(ty, 0u)
-        let arr_global = LLVMAddGlobal(g_mod, LLVMArrayType(ptr_ty, len), "enumvalueinfo_ptr_array")
-        set_globalvar_linkage(arr_global)
-        arr_global |> LLVMSetInitializer <| LLVMConstArray(ptr_ty, array_data_ptr(array_init), len)
-        return g_builder |> LLVMBuildPointerCast(arr_global, types.LLVMVoidPtrType(), "mycast")
+    def create_type_info_global(ti : TypeInfo?) : LLVMValueRef {
+        return LLVMConstPointerNull(types.LLVMVoidPtrType()) if (ti == null)
+        return record_global(type_info_record(type_graph, ti))
     }
 
-    def get_typeinfo_fields(ti : TypeInfo?) : array<LLVMValueRef> {
-        var init_values = rec_create_type_info_global(ti)
-        init_values |> push <| LLVMConstInt(types.t_int64, ti.hash, 0)
-        init_values |> push <| types.ConstI32(ti.basicType  |> uint64())
-        init_values |> push <| types.ConstI32(ti.flags      |> uint64())
-        init_values |> push <| types.ConstI32(ti.size       |> uint64())
-        init_values |> push <| types.ConstI32(ti.argCount   |> uint64())
-        init_values |> push <| types.ConstI32(ti.dimSize    |> uint64())
-        return <- init_values
-    }
-
-    def create_annotation_argument_info(arg : AnnotationArgumentInfo) : LLVMValueRef {
-        let ann_ty = get_llvm_type_for_annotation_argument_info()
-        var fields = fixed_array(
-            types.ConstI32(uint64(int(arg.basicType))),
-            get_string_constant_ptr(g_builder, arg.name),
-            arg.basicType == Type.tString ? get_string_constant_ptr(g_builder, arg.sValue) : LLVMConstPointerNull(types.LLVMVoidPtrType()),
-            types.ConstI64(arg.ulValue))
-        return LLVMConstNamedStruct(ann_ty, array_data_ptr(fields), 4u)
-    }
-
-    // (arguments_ptr, count) — emits an AnnotationArgumentInfo[] global, or (null, 0)
-    def create_annotation_arguments_global(vi : VarInfo?) : tuple<LLVMValueRef; uint> {
-        if (vi.annotation_argument_count == 0u) {
-            return (LLVMConstPointerNull(types.LLVMVoidPtrType()), 0u)
-        }
-        let ann_ty = get_llvm_type_for_annotation_argument_info()
-        var ann_vals : array<LLVMValueRef>
-        ann_vals |> reserve(int(vi.annotation_argument_count))
-        for (i in range(int(vi.annotation_argument_count))) {
-            ann_vals |> push <| create_annotation_argument_info(get_annotation_argument(*vi, i))
-        }
-        let n = vi.annotation_argument_count
-        let ann_global = LLVMAddGlobal(g_mod, LLVMArrayType(ann_ty, n), "varinfo_annotations")
-        set_globalvar_linkage(ann_global)
-        ann_global |> LLVMSetInitializer <| LLVMConstArray(ann_ty, array_data_ptr(ann_vals), n)
-        return (g_builder |> LLVMBuildPointerCast(ann_global, types.LLVMVoidPtrType(), ""), n)
-    }
-
-    // one AnnotationInfo constant, including its (optionally emitted) argument array global
-    def create_annotation_info_value(ann : AnnotationInfo) : LLVMValueRef {
-        let info_ty = get_llvm_type_for_annotation_info()
-        let arg_ty = get_llvm_type_for_annotation_argument_info()
-        var args_ptr = LLVMConstPointerNull(types.LLVMVoidPtrType())
-        if (ann.count > 0u) {
-            var arg_vals : array<LLVMValueRef>
-            arg_vals |> reserve(int(ann.count))
-            for (gi in range(int(ann.count))) {
-                arg_vals |> push <| create_annotation_argument_info(get_annotation_argument(ann, gi))
-            }
-            let args_global = LLVMAddGlobal(g_mod, LLVMArrayType(arg_ty, ann.count), "annotation_info_args")
-            set_globalvar_linkage(args_global)
-            args_global |> LLVMSetInitializer <| LLVMConstArray(arg_ty, array_data_ptr(arg_vals), ann.count)
-            args_ptr = g_builder |> LLVMBuildPointerCast(args_global, types.LLVMVoidPtrType(), "")
-        }
-        var fields = fixed_array(
-            get_string_constant_ptr(g_builder, ann.name),
-            get_string_constant_ptr(g_builder, ann.module_name),
-            args_ptr,
-            types.ConstI32(ann.count |> uint64()),
-            LLVMConstPointerNull(types.LLVMVoidPtrType()))
-        return LLVMConstNamedStruct(info_ty, array_data_ptr(fields), 5u)
-    }
-
-    // (annotations_ptr, count) — packs AnnotationInfo constants into an array global, or (null, 0)
-    def pack_annotation_list(var ann_vals : array<LLVMValueRef>) : tuple<LLVMValueRef; uint> {
-        if (ann_vals |> empty()) {
-            return (LLVMConstPointerNull(types.LLVMVoidPtrType()), 0u)
-        }
-        let info_ty = get_llvm_type_for_annotation_info()
-        let n = ann_vals |> length() |> uint()
-        let list_global = LLVMAddGlobal(g_mod, LLVMArrayType(info_ty, n), "annotation_info_list")
-        set_globalvar_linkage(list_global)
-        list_global |> LLVMSetInitializer <| LLVMConstArray(info_ty, array_data_ptr(ann_vals), n)
-        return (g_builder |> LLVMBuildPointerCast(list_global, types.LLVMVoidPtrType(), ""), n)
-    }
-
-    def get_value_for_varinfo(vi : VarInfo?) : LLVMValueRef {
-        var init_values <- get_typeinfo_fields(unsafe(reinterpret<TypeInfo?>(vi)))
-
-        var x = types.ConstReal(0f |> double())
-        var y = types.ConstReal(0f |> double())
-        var z = types.ConstReal(0f |> double())
-        var w = types.ConstReal(0f |> double())
-        var (ann_ptr, ann_count) = create_annotation_arguments_global(vi)
-        init_values |> push <| LLVMBuildFloat4_xyzw(g_builder, types, x, y, z, w, "float4")
-        init_values |> push <| get_string_constant_ptr(g_builder, vi.name)
-        init_values |> push <| ann_ptr
-        init_values |> push <| types.ConstI32(ann_count |> uint64())
-        init_values |> push <| types.ConstI32(vi.offset       |> uint64())
-        init_values |> push <| types.ConstI32(vi.nextGcField  |> uint64())
-        let ty = get_llvm_type_for_varinfo()
-        return LLVMConstNamedStruct(ty, array_data_ptr(init_values), init_values |> length |> uint())
-    }
-
-    def create_struct_fields_global_array(ei : VarInfo ??; len : uint) {
-        // not cached, probably don't need it
-        var array_init : array<LLVMValueRef>
-        array_init |> reserve(int(len))
-        let ty = get_llvm_type_for_varinfo()
-        for (i in range(len)) {
-            let varinfo = g_mod |> LLVMAddGlobal(ty, "varinfo")
-            set_globalvar_linkage(varinfo)
-            let vi = unsafe(ei[i])
-            varinfo |> LLVMSetInitializer <| get_value_for_varinfo(vi)
-            array_init |> push <| unsafe(reinterpret<LLVMValueRef>(varinfo))
-        }
-        let my_struct_array_type = LLVMArrayType(LLVMPointerType(ty, 0u), len)
-        let varinfo_array = LLVMAddGlobal(g_mod, my_struct_array_type, "varinfo_ptr_array")
-        set_globalvar_linkage(varinfo_array)
-        let initializer = LLVMConstArray(LLVMPointerType(ty, 0u), array_data_ptr(array_init), len)
-        LLVMSetInitializer(varinfo_array) <| initializer
-
-        return g_builder |> LLVMBuildPointerCast(varinfo_array, types.LLVMVoidPtrType(), "mycast")
-    }
-
-    def create_enuminfo_global(ei : EnumInfo?) {
-        if (enuminfo_cache |> key_exists <| ei) return enuminfo_cache[ei]
-        var ty = get_llvm_type_for_enuminfo(ei.count)
-        var struct_info_global = LLVMAddGlobal(g_mod, ty, "enuminfo_{ei.module_name}_{ei.name}")
-        set_globalvar_linkage(struct_info_global)
-        enuminfo_cache[ei] = struct_info_global
-        var ann_vals <- [for (i in range(int(ei.annotation_count))); create_annotation_info_value(get_annotation(*ei, i))]
-        var (ann_ptr, ann_count) = pack_annotation_list(ann_vals)
-        var init_values <- [
-            get_string_constant_ptr(g_builder, ei.name),
-            get_string_constant_ptr(g_builder, ei.module_name),
-            create_enumvalueinfo_global_array(ei.fields, ei.count),
-            types.ConstI32(ei.count |> uint64()),
-            LLVMConstInt(types.t_int64, ei.hash, 0),
-            types.ConstI32(ei.flags |> uint64()),
-            ann_ptr,
-            types.ConstI32(ann_count |> uint64())
-        ]
-        struct_info_global |> LLVMSetInitializer() <| make_initializer(ty, init_values)
-        return struct_info_global
-    }
-
-    def create_struct_global(si : StructInfo?) {
-        if (structinfo_cache |> key_exists <| si) return structinfo_cache[si]
-        var ty = get_llvm_type_for_structinfo()
-        var struct_info_global = LLVMAddGlobal(g_mod, ty, "si_{si.name}")
-        set_globalvar_linkage(struct_info_global)
-        structinfo_cache[si] = struct_info_global
-        var ann_vals <- [for (i in range(int(si.annotation_count))); create_annotation_info_value(get_annotation(*si, i))]
-        var (ann_ptr, ann_count) = pack_annotation_list(ann_vals)
-        var init_values <- [
-            get_string_constant_ptr(g_builder, si.name),
-            get_string_constant_ptr(g_builder, si.module_name),
-            create_struct_fields_global_array(si.fields, si.count),
-            ann_ptr,
-
-            LLVMConstInt(types.t_int64, si.hash, 0),
-            LLVMConstInt(types.t_int64, si.init_mnh, 0),
-
-            types.ConstI32(si.flags |> uint64()),
-            types.ConstI32(si.count |> uint64()),
-            types.ConstI32(si.size  |> uint64()),
-            types.ConstI32(si.firstGcField |> uint64()),
-            types.ConstI32(ann_count |> uint64())]
-        struct_info_global |> LLVMSetInitializer() <| make_initializer(ty, init_values)
-        return struct_info_global
-    }
-
-    def create_struct_global_pointer(si : StructInfo?) {
-        var tinfo_global = create_struct_global(si)
-        // g_engine |> LLVMAddGlobalMapping(tinfo_global, si)
-        return tinfo_global
-    }
-
-    def create_enum_global_pointer(si : EnumInfo?) {
-        var tinfo_global = create_enuminfo_global(si)
-        // g_engine |> LLVMAddGlobalMapping(tinfo_global, si)
-        return tinfo_global
-    }
-
-    def create_argtypes_array(argtypes : TypeInfo ??; len : uint) {
-        var array_init : array<LLVMValueRef>
-        if (len == 0u) return LLVMConstPointerNull(LLVMPointerType(types.t_int8, 0u))
-        array_init |> reserve(int(len))
-        for (i in range(len)) {
-            let evi = unsafe(argtypes[i]) |> create_type_info_global()
-            array_init |> push <| unsafe(reinterpret<LLVMValueRef>(evi))
-        }
-        let element_t = types.LLVMVoidPtrType();
-        let tinfo_array_ty = LLVMArrayType(element_t, len)
-        var global = LLVMAddGlobal(g_mod, tinfo_array_ty, "argtypes")
+    def record_global(index : int) : LLVMValueRef {
+        return LLVMConstPointerNull(types.LLVMVoidPtrType()) if (index < 0)
+        return record_globals[index] if (record_globals |> key_exists(index))
+        let kind = type_graph.records[index].kind
+        let count = type_graph.records[index].count
+        let ty = record_type(kind, count)
+        var global = LLVMAddGlobal(g_mod, ty, record_name(type_graph.records[index]))
         set_globalvar_linkage(global)
-        global |> LLVMSetInitializer <| LLVMConstArray(element_t, array_data_ptr(array_init), len)
-        return global
+        let ptr = g_builder |> LLVMBuildPointerCast(global, types.LLVMVoidPtrType(), "")
+        // cached before the initializer is built, so a description that
+        // refers back to itself finds it
+        record_globals[index] = ptr
+        var values <- [for (v in type_graph.records[index].values); record_value(v)]
+        LLVMSetInitializer(global, record_initializer(kind, count, ty, values))
+        return ptr
     }
 
-    def create_argnames_array(argnames : string const?; len : uint) {
-        if (len == 0u) return LLVMConstPointerNull(LLVMPointerType(types.t_int8, 0u))
-        var array_init : array<LLVMValueRef>
-        array_init |> reserve(int(len))
-        var ty = LLVMPointerType(types.t_int8, 0u)
-        for (i in range(len)) {
-            array_init |> push <| get_string_constant_ptr(g_builder, unsafe(argnames[i]))
+    def record_value(v : TypeInfoValue) : LLVMValueRef {
+        return record_global(v.record) if (v.kind == TypeInfoValueKind.record)
+        return get_string_constant_ptr(g_builder, v.text) if (v.kind == TypeInfoValueKind.text)
+        return types.ConstI32(v.bits) if (v.kind == TypeInfoValueKind.word32)
+        return LLVMConstInt(types.t_int64, v.bits, 0) if (v.kind == TypeInfoValueKind.word64)
+        let zero = types.ConstReal(0.0lf)
+        return LLVMBuildFloat4_xyzw(g_builder, types, zero, zero, zero, zero, "float4")
+    }
+
+    def record_type(kind : TypeInfoRecordKind; count : int) : LLVMTypeRef {
+        return get_llvm_type_for_typeinfo() if (kind == TypeInfoRecordKind.type_info)
+        return get_llvm_type_for_varinfo() if (kind == TypeInfoRecordKind.var_info)
+        return get_llvm_type_for_structinfo() if (kind == TypeInfoRecordKind.struct_info)
+        return get_llvm_type_for_enuminfo(uint(count)) if (kind == TypeInfoRecordKind.enum_info)
+        return get_llvm_type_for_enumvalueinfo() if (kind == TypeInfoRecordKind.enum_value)
+        return get_llvm_type_for_annotation_info() if (kind == TypeInfoRecordKind.annotation)
+        let n = uint(count)
+        if (kind == TypeInfoRecordKind.annotations) {
+            return LLVMArrayType(get_llvm_type_for_annotation_info(), n)
         }
-        let tinfo_array_ty = LLVMArrayType(ty, len)
-        var global = LLVMAddGlobal(g_mod, tinfo_array_ty, "argnames")
-        set_globalvar_linkage(global)
-        global |> LLVMSetInitializer <| LLVMConstArray(ty, array_data_ptr(array_init), len)
-        return global
-    }
-
-    // nolint:STYLE014
-    // For tHandle: dedup'd static AnnotationInfo { name, module_name, null, 0, null }.
-    // Plain pointer-to-global in slot 0 — no tagged pointer, no runtime ctor
-    // (the old ptrtoint|1 scheme needed one because wasm32 forbids widening
-    // ptrtoint inside .data initializers).
-    def create_handled_annotation_global(info : TypeInfo?) : LLVMValueRef {
-        let key = "{info.annotation._module.name}::{info.annotation.name}"
-        if (handled_ann_cache |> key_exists(key)) return handled_ann_cache[key]
-        let ty = get_llvm_type_for_annotation_info()
-        var fields = fixed_array(
-            get_string_constant_ptr(g_builder, string(info.annotation.name)),
-            get_string_constant_ptr(g_builder, string(info.annotation._module.name)),
-            LLVMConstPointerNull(types.LLVMVoidPtrType()),
-            types.ConstI32(0ul),
-            LLVMConstPointerNull(types.LLVMVoidPtrType()))
-        let ann_global = LLVMAddGlobal(g_mod, ty, "handled_annotation_info")
-        set_globalvar_linkage(ann_global)
-        ann_global |> LLVMSetInitializer <| LLVMConstNamedStruct(ty, array_data_ptr(fields), 5u)
-        let res = g_builder |> LLVMBuildPointerCast(ann_global, types.LLVMVoidPtrType(), "")
-        handled_ann_cache[key] = res
-        return res
-    }
-
-    def rec_create_type_info_global(info : TypeInfo?) {
-        var initValues = array<LLVMValueRef>()
-        initValues |> resize(6)
-        for (i in range(6)) {
-            initValues[i] = LLVMConstPointerNull(types.LLVMVoidPtrType())
+        if (kind == TypeInfoRecordKind.arguments) {
+            return LLVMArrayType(get_llvm_type_for_annotation_argument_info(), n)
         }
-        if (info.basicType == Type.tHandle) {
-            initValues[0] = create_handled_annotation_global(info)
-        } elif (info.basicType == Type.tStructure) {
-            var t = create_struct_global_pointer(info.structType)
-            initValues[0] = t
-            if (info.firstType != null) {
-                initValues[1] = create_type_info_global(info.firstType)
+        return LLVMArrayType(types.t_int32, n) if (kind == TypeInfoRecordKind.dims)
+        return LLVMArrayType(types.LLVMVoidPtrType(), n)
+    }
+
+    def record_initializer(kind : TypeInfoRecordKind; count : int; ty : LLVMTypeRef;
+                           var values : array<LLVMValueRef>) : LLVMValueRef {
+        if (kind == TypeInfoRecordKind.annotations || kind == TypeInfoRecordKind.arguments) {
+            let element = LLVMGetElementType(ty)
+            let per_element = type_info_values_per_element(kind)
+            var elements : array<LLVMValueRef>
+            elements |> reserve(count)
+            for (i in range(count)) {
+                var fields <- [for (j in range(per_element)); values[i * per_element + j]]
+                elements |> push(make_initializer(element, fields))
             }
-        } elif (info.basicType == Type.tEnumeration || info.basicType == Type.tEnumeration8 ||
-                info.basicType == Type.tEnumeration16 || info.basicType == Type.tEnumeration64) {
-            initValues[0] = create_enum_global_pointer(info.enumType)
-        } elif (info.basicType == Type.tPointer || info.basicType == Type.tArray) {
-            initValues[1] = create_type_info_global(info.firstType)
-        } elif (info.basicType == Type.tTable) {
-            initValues[1] = create_type_info_global(info.firstType)
-            initValues[2] = create_type_info_global(info.secondType)
-        } elif (info.basicType == Type.tTuple || info.basicType == Type.tVariant) {
-            var aa = create_argtypes_array(info.argTypes, info.argCount)
-            var an = create_argnames_array(info.argNames, info.argNames == null ? 0u : info.argCount)
-            initValues[3] = aa
-            initValues[4] = an
-        } elif (info.basicType == Type.tFunction || info.basicType == Type.tLambda || info.basicType == Type.tBlock) {
-            var aa = create_argtypes_array(info.argTypes, info.argCount)
-            var an = create_argnames_array(info.argNames, info.argCount)
-            initValues[1] = create_type_info_global(info.firstType)
-            initValues[3] = aa
-            initValues[4] = an
-        } elif (info.basicType == Type.tBitfield || info.basicType == Type.tBitfield8 ||
-                info.basicType == Type.tBitfield16 || info.basicType == Type.tBitfield64) {
-            var an = create_argnames_array(info.argNames, info.argNames == null ? 0u : info.argCount)
-            initValues[4] = an
-        } elif (info.basicType == Type.tIterator) {
-            initValues[1] = create_type_info_global(info.firstType)
+            return LLVMConstArray(element, array_data_ptr(elements), uint(count))
         }
-        // Fill dim pointer (slot 5), needed for fixed-size arrays like int[3].
-        if (info.dimSize > 0u) {
-            var dim_vals : array<LLVMValueRef>
-            dim_vals |> reserve(int(info.dimSize))
-            for (i in range(info.dimSize)) {
-                dim_vals |> push <| types.ConstI32(unsafe(info.dim[i]) |> uint64())
-            }
-            let dim_arr_ty = LLVMArrayType(types.t_int32, info.dimSize)
-            var dim_global = LLVMAddGlobal(g_mod, dim_arr_ty, "dim")
-            set_globalvar_linkage(dim_global)
-            dim_global |> LLVMSetInitializer <| LLVMConstArray(types.t_int32, array_data_ptr(dim_vals), info.dimSize)
-            initValues[5] = dim_global
+        if (kind == TypeInfoRecordKind.pointers || kind == TypeInfoRecordKind.names
+                || kind == TypeInfoRecordKind.dims) {
+            return LLVMConstArray(LLVMGetElementType(ty), array_data_ptr(values), uint(count))
         }
-        return <- initValues
-    }
-
-    def create_type_info_global(ti : TypeInfo?) {
-        if (ti == null) return LLVMConstPointerNull(types.LLVMVoidPtrType())
-        if (typeinfo_cache |> key_exists <| ti) return typeinfo_cache[ti]
-
-        var type_info_type = get_llvm_type_for_typeinfo()
-        let type_info_global = LLVMAddGlobal(g_mod, type_info_type, "ti")
-        set_globalvar_linkage(type_info_global)
-
-        typeinfo_cache[ti] = type_info_global
-
-        let init_values <- get_typeinfo_fields(ti)
-        var type_info_init = LLVMGetUndef(type_info_type)
-        for (i in urange(init_values |> length())) {
-            type_info_init = g_builder |> LLVMBuildInsertValue(type_info_init, init_values[i], i, "")
-        }
-        LLVMSetInitializer(type_info_global, type_info_init)
-        return g_builder |> LLVMBuildPointerCast(type_info_global, types.LLVMVoidPtrType(), "")
+        return make_initializer(ty, values)
     }
 
 /////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////////////////////
 
-    // cache maps pointer to pointer to global variable
-    structinfo_cache : table<StructInfo?; LLVMValueRef>
-    typeinfo_cache :   table<TypeInfo?; LLVMValueRef>
-    enuminfo_cache :   table<EnumInfo?; LLVMValueRef>
-    varinfo_cache :    table<VarInfo?; LLVMValueRef>
-    handled_ann_cache : table<string; LLVMValueRef>    // "module::name" -> AnnotationInfo global
+    type_graph : TypeInfoGraph
+    record_globals : table<int; LLVMValueRef>
 
 // ExprDebug
     def override visitExprDebug(expr : ExprDebug?) : ExpressionPtr {

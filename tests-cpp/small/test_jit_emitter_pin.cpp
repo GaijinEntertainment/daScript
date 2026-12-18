@@ -33,6 +33,7 @@ static const char * EMITTER_FILES[] = {
     "llvm_jit_plan.das",
     "llvm_jit_link.das",
     "/daslib/try_exits.das",   // root-relative: the arm-exit scan decides what the JIT lowers
+    "/daslib/jit_type_info.das",
 };
 
 // normalized to LF so Windows and Linux checkouts agree
