@@ -4,9 +4,11 @@ require dastest/testing_boost public
 require _msl_common
 require daslib/strings_boost
 
-// Phase-3 simdgroup gate (text layer): the four simdgroup builtins lower to their attributed
-// parameters and all sixteen simd_* overloads (sum + four shuffles, each float/int/uint; max,
-// float only) lower to direct Metal intrinsic calls.
+// Phase-3 simdgroup gate (text layer): the four simdgroup builtins
+// lower to their attributed parameters, all sixteen simd_* overloads
+// (sum + four shuffles, each float/int/uint; max, float only) lower
+// to direct Metal intrinsic calls, and the simdgroup barrier to its
+// threadgroup-memory fence.
 let GOLDEN_SIMD = "#include <metal_stdlib>
 using namespace metal;
 kernel void simd_all(device const float* fa [[buffer(0)]],
@@ -27,11 +29,12 @@ kernel void simd_all(device const float* fa [[buffer(0)]],
     io[i] = (((simd_sum(ia[i]) + simd_shuffle(ia[i], lane)) + (simd_shuffle_up(ia[i], 1u) + simd_shuffle_down(ia[i], 1u))) + simd_shuffle_xor(ia[i], 1u));
     uo[i] = (((simd_sum(ua[i]) + simd_shuffle(ua[i], lane)) + (simd_shuffle_up(ua[i], 1u) + simd_shuffle_down(ua[i], 1u))) + simd_shuffle_xor(ua[i], 1u));
     fo[i] = (fo[i] + simd_max(fa[i]));
+    simdgroup_barrier(mem_flags::mem_threadgroup);
     meta[i] = ((lane + gl_SubgroupSize) + (gl_NumSubgroups + gl_SubgroupID));
 \}
 "
 
-[test(description = "Simdgroup builtin parameters and the per-scalar-class intrinsic calls emit the expected MSL.")]
+[test(description = "Simdgroup builtin parameters, the per-scalar-class intrinsic calls and the simdgroup barrier's threadgroup-memory fence emit the expected MSL.")]
 def test_simd_shape(t : T?) {
     t |> run("simd: simdgroup builtin parameters") <| @(t : T?) {
         t |> success(contains(simd_msl, "uint gl_SubgroupInvocationID [[thread_index_in_simdgroup]]"), "lane id")
@@ -48,6 +51,10 @@ def test_simd_shape(t : T?) {
         t |> success(contains(simd_msl, "simd_shuffle_up(ua[i], 1u)"), "shuffle up")
         t |> success(contains(simd_msl, "simd_shuffle_down(ua[i], 1u)"), "shuffle down")
         t |> success(contains(simd_msl, "simd_shuffle_xor(ua[i], 1u)"), "shuffle xor")
+    }
+    t |> run("simd: the simdgroup barrier") <| @(t : T?) {
+        t |> success(contains(simd_msl, "simdgroup_barrier(mem_flags::mem_threadgroup);"),
+            "the simdgroup's threadgroup-memory barrier")
     }
 }
 

@@ -489,7 +489,8 @@ def private scan_state_ptr_assign(var ctx : MslCtx; left, right : Expression?) {
 // functions (their CPU stub bodies are not MSL); C++ builtIns and ctor spellings need no
 // entry (the builtIn flag and the reserved type names already exclude them)
 let private MSL_LADDER_OWNED : table<string> <- {
-    "barrier", "memoryBarrierShared", "memoryBarrierBuffer", "simdgroup_load", "simdgroup_store",
+    "barrier", "memoryBarrierShared", "memoryBarrierBuffer", "simdgroup_barrier",
+    "simdgroup_load", "simdgroup_store",
     "tg_store_half4", "tg_store_float4", "simdgroup_multiply", "simdgroup_multiply_accumulate",
     "sgmat_to_half", "sgmma_q8_blk2",
     "make_filled_simdgroup_float8x8", "make_filled_simdgroup_half8x8",
@@ -3863,6 +3864,13 @@ def private emit_stmt(var ctx : MslCtx; e : Expression?; indent : string; var li
             }
             note(ctx, cname == "barrier" ? "call.barrier" : "call.memory_barrier_shared")
             lines |> push("{indent}threadgroup_barrier(mem_flags::mem_threadgroup);")
+        } elif (cname == "simdgroup_barrier") {
+            if (!empty(ec.arguments)) {
+                shader_error(ctx, ec.at, "{cname}() takes no arguments")
+                return
+            }
+            note(ctx, "call.simdgroup_barrier")
+            lines |> push("{indent}simdgroup_barrier(mem_flags::mem_threadgroup);")
         } elif (cname == "memoryBarrierBuffer") {
             // the device-memory rendezvous: a threadgroup's own device writes
             // (a cooperative store among them) read back by its other threads
