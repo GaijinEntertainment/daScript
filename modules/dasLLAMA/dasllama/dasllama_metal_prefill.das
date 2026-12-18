@@ -9355,10 +9355,11 @@ def private pf_enc_route_attend(enc : MetalComputeEncoder?; kdt : KVDtype; bq, b
 def private pf_attn_split_heads(be : AttnSplitBackEnd; head_size, hs_sw : int64) : bool
     => metal_prefill_attn_split_on() && pf_attn_split_pso(be, head_size) != null && pf_attn_split_pso(be, hs_sw) != null
 
-//! A segment under one key step from its history's start through the decode's fused attention, a route row a window row
-//! (`btrt`), each row's keys read off the slice in its codec; a tq4 slice's queries rotate into `btqrot` and the sums back
+//! A segment's first `nrows` rows under one key step from its history's start through the decode's fused attention, a route
+//! row a window row (`btrt`), each row's keys read off the slice in its codec; a tq4 slice's queries rotate into `btqrot` and
+//! the sums back
 [arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash")]
-def private pf_enc_attn_tiny(t : Model; enc : MetalComputeEncoder?; sg : PfSeg; l : int64; bq, btpart, btrt, btqrot, bxb, bsnk : MetalBuffer?;
+def private pf_enc_attn_tiny(t : Model; enc : MetalComputeEncoder?; sg : PfSeg; l, nrows : int64; bq, btpart, btrt, btqrot, bxb, bsnk : MetalBuffer?;
                              ka : AttnArgs; scale : float; u_hs, u_qd : MetalBuffer?) {
     let kdt = sg.s.kv_dtype_k
     let hs = int64(ka.head_size)
@@ -9370,9 +9371,9 @@ def private pf_enc_attn_tiny(t : Model; enc : MetalComputeEncoder?; sg : PfSeg; 
         kv_mul = ka.kv_mul, hs = uint(hs), scale = scale, qstride = ka.qd, nsgs = 1u, window = ka.window, softcap = ka.softcap, qhs = 0u, gated = 0u)
     let rtoff = uint64(sg.row0) * ROUTE_ROW_BYTES
     let cka = SqAttnCombDArgs(nchmax = 1u, nheads = uint(n_heads * halves), hs = uint(hs / halves), hass = ka.hass, hdiv = uint(halves))
-    let rows = PfRouteRows(xoff = uint64(sg.row0 * int64(ka.qd) * 4l), rtoff = rtoff, n = sg.npos, n_heads = n_heads, hs = hs, halves = halves)
+    let rows = PfRouteRows(xoff = uint64(sg.row0 * int64(ka.qd) * 4l), rtoff = rtoff, n = nrows, n_heads = n_heads, hs = hs, halves = halves)
     pf_enc_route_attend(enc, kdt, bq, btqrot, btpart, btrt, bxb, bsnk, cka, rows, u_hs, u_qd) $(bqx; qoff) {
-        enc_attn_d(enc, kdt, bqx, btpart, btrt, dka, 1l, sg.npos, n_heads, rtoff, qoff)
+        enc_attn_d(enc, kdt, bqx, btpart, btrt, dka, 1l, nrows, n_heads, rtoff, qoff)
     }
     g_pf_attn_tiny_served++
 }
@@ -14470,6 +14471,8 @@ struct PfSeg {
     u_kv : MetalBuffer?   //!< the chunk's K or V elements, the base class
     u_kv_sw : MetalBuffer?
     tiny : bool           //!< under one key step from its history's start, its rows stored: the decode's fused attention serves it
+    tiny_dense : bool     //!< ... or an indexer layer's dense rows of it are: the fused attention serves those, the gather the rest
+    dense_end : int64     //!< the rows ahead of the ones an indexer layer attends over their picks (`pf_qsa_dense_end`)
 }
 
 var private g_pf_qsa_y : MetalBuffer?   //!< a segment's projected indexer rows
@@ -14892,13 +14895,18 @@ def private pf_enc_qsa_mask(t : Model; enc : MetalComputeEncoder?; q : PfQsaPick
     g_qsa_mask_served++
 }
 
-//! the first of a segment's rows indexer layer `l` attends over their picks, `sg.npos` where none does
-[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
-def private pf_qsa_first_picked(t : Model; q : PfQsaPick; sg : PfSeg; l : int64) : int64 {
+//! the rows of a segment ahead of the ones an indexer layer attends over their picks, where the window picks any, else
+//! `sg.npos`
+def private pf_qsa_dense_end(t : Model; sg : PfSeg) : int64 {
     let c = t.config
-    return sg.npos if (!q.on || !layer_is_qsa(c, l) || sg.nk <= qsa_dense_rows(c) || !kv_region_holds_qsa(t, *sg.s))
+    return sg.npos if (c.indexer_ratio <= 0l || sg.nk <= qsa_dense_rows(c) || !kv_region_holds_qsa(t, *sg.s))
     return max(qsa_dense_rows(c) - sg.start_pos, 0l)
 }
+
+//! the first of a segment's rows indexer layer `l` attends over their picks, `sg.npos` where none does
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def private pf_qsa_first_picked(t : Model; q : PfQsaPick; sg : PfSeg; l : int64) : int64
+    => q.on && layer_is_qsa(t.config, l) ? sg.dense_end : sg.npos
 
 //! Indexer layer `l`'s attention of a segment's rows from `p0` on over their picks, a chunk at a time: picks, then the gather
 //! over the window's f32 queries `bq` and the combine into `bxb` at the rows' window offsets - the one-pass form's layout,
@@ -15220,7 +15228,10 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         sg.kvrows = region_fed ? sg.mp : max(sg.nk64, sg.start_pos + sg.mp)
         kvrows_mx = max(kvrows_mx, sg.kvrows)
         sg.tiny = (region_fed || panel_stores) && f16_kv && tiny_heads && pf_seg_under_step(sg, attn_flash_step(attn_be))
-        has_tiny_seg ||= sg.tiny
+        sg.dense_end = pf_qsa_dense_end(t, sg)
+        sg.tiny_dense = ((region_fed || panel_stores) && f16_kv && tiny_heads && sg.dense_end > 0l
+            && sg.start_pos + sg.dense_end < attn_flash_step(attn_be))
+        has_tiny_seg ||= sg.tiny || sg.tiny_dense
     }
     let kvrows_w = (region_fed || seg_panels) ? mp : segs[0].kvrows   //! the window's own K/V panel rows
     let bytes_x = uint64(mp * dim * 4l)
@@ -15346,7 +15357,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     if (has_tiny_seg) {
         var rt = unsafe(reinterpret<uint64?>(metal_buffer_contents(btrt)))
         for (sg in segs) {
-            continue if (!sg.tiny)
+            continue if (!sg.tiny && !sg.tiny_dense)
             for (p in range64(sg.npos)) {
                 let qpos = sg.start_pos + p
                 let span = sg.s.attn_uniform_end > 0l && qpos >= sg.s.attn_uniform_lo && qpos < sg.s.attn_uniform_end
@@ -16046,8 +16057,13 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                         var fka = atka
                         fka.qrows = uint(sg.npos)
                         fka.npos = uint(sg.start_pos + sg.npos)
-                        if (sg.tiny) {
-                            pf_enc_attn_tiny(t, enc, sg, l, bq, btpart, btrt, btqrot, bxb, bsnk, atka, scale_l, u_hs_l, u_qd_l)
+                        if (sg.tiny || (sg.tiny_dense && pk0 < sg.npos)) {   //! the rows to `pk0` under one key step: the picked ones gather
+                            if (pk0 > 0l) {
+                                pf_enc_attn_tiny(t, enc, sg, l, pk0, bq, btpart, btrt, btqrot, bxb, bsnk, atka, scale_l, u_hs_l, u_qd_l)
+                            }
+                            if (pk0 < sg.npos) {
+                                pf_enc_qsa_attend(t, enc, qpick, sg, l, pk0, bq, bxb, bsnk, scale_l, u_hs_l, u_qd_l)
+                            }
                             continue
                         }
                         let flash = split_ok && pf_attn_flash_serves(fka) && g_pf_skip != "attn_qk" && g_pf_skip != "attn_sm" && g_pf_skip != "attn_av"
