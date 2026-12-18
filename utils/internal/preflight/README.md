@@ -138,6 +138,9 @@ entries - surfaces that pull external daspkg packages belong to the
 `sequence` gate, not the compile sweep. The compile sweep's own exclusions,
 each with its reason, are `SWEEP_EXCLUDED` in `config.das`; the trees whose roots need a
 native module the box may not have built (dasVulkan, off by default on Apple) are
-`SWEEP_NEEDS_MODULE` there, swept only while the module's shared artifact exists. A root that
+`SWEEP_NEEDS_MODULE` there, swept only while the module's shared artifact exists. A root under a
+folder whose `daspkg.lock` pins a package its `modules/` does not hold (`utils/find-dupe` without
+`das-claude`) is skipped, and the gate's line names the folder and the `daspkg install` that
+fetches it. A root that
 requires `dasllama/` is left out too: each pays the engine compile, a quarter of a minute,
 so CI and the module's own gates compile those.

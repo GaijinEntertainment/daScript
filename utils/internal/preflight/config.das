@@ -115,6 +115,38 @@ let public SWEEP_NEEDS_MODULE <- {
     "modules/dasVulkan/" => VULKAN_GATE
 }
 
+struct LockedPackage {
+    name : string
+}
+
+struct PackageLock {
+    packages : array<LockedPackage>
+}
+
+//! a `daspkg.lock` folder and the pinned packages its `modules/`
+//! lacks - what `daspkg install --root <dir>` would fetch
+struct public PackageGap {
+    dir : string
+    missing : array<string>
+}
+
+//! the nearest `daspkg.lock` folder above `path` and its packages
+//! not installed; an empty `missing` means they all resolve
+def public package_gap(path : string) : PackageGap {
+    var dir = dir_name(path) |> replace("\\", "/")
+    while (!empty(dir) && dir != "." && !fexist(path_join(dir, "daspkg.lock"))) {
+        let up = dir_name(dir) |> replace("\\", "/")
+        dir = up == dir ? "" : up
+    }
+    var gap = PackageGap(dir = dir)
+    return <- gap if (empty(dir) || dir == ".")
+    var lock : PackageLock
+    return <- gap if (!sscan_json(fread(path_join(dir, "daspkg.lock")), lock))
+    let modules = path_join(dir, "modules")
+    gap.missing <- [for (p in lock.packages); p.name; where !fexist(path_join(modules, p.name))]
+    return <- gap
+}
+
 def public sweep_excluded(path : string) : bool {
     for (prefix in keys(SWEEP_EXCLUDED)) {
         return true if (path |> starts_with(prefix))
