@@ -141,6 +141,7 @@ DSL's register-left forms (`tmm2d_rxp_begin`, `tmm2d_rxp_run`).
   ring row is written, a ring being whole 64-row runs. A segment under one key step from its history's start runs the
   decode's fused attention instead (`pf_enc_attn_tiny`, `MetalSqAttnD` a route row a window row, Q at its byte offset), off the
   slice in its codec, a media span's row counting the span's keys and flooring its sliding window at its own position;
+  an indexer layer's dense rows that end under one key step take it too, and its picked rows the gather;
   it times 0.54 to 0.89 of the pair there on the M5 Max (`harness/tiny_window_race.das`).
 - **An indexer layer's picked rows** run the masked stamp (`MetalAttnFlashMask`, head 256) over the rows to `pkn` and the gather
   past them (`ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa-mask`); the rows under the dense line take the split stamps.
