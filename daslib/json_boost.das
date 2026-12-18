@@ -94,6 +94,12 @@ def operator ??(a : json::JsonValue const?; val : float) : float {
     return null_coalescing(a, val)
 }
 
+def operator ??(a : json::JsonValue const?; val : float16) : float16 {
+    //! Returns the value of the JSON object, if it exists, otherwise
+    //! returns the default value.
+    return float16(null_coalescing(a, float(val)))
+}
+
 def operator ??(a : json::JsonValue const?; val : int8) : int8 {
     //! Returns the value of the JSON object, if it exists, otherwise returns the default value.
     return null_coalescing(a, val)
@@ -271,6 +277,12 @@ def from_JV(v : JsonValue const explicit?; ent : float; defV : float = 0.) {
 }
 
 [generic, template(ent), unused_argument(ent)]
+def from_JV(v : JsonValue const explicit?; ent : float16; defV : float16 = 0.h) {
+    //! Parse a JSON value and return the corresponding native value.
+    return v ?? defV
+}
+
+[generic, template(ent), unused_argument(ent)]
 def from_JV(v : JsonValue const explicit?; ent : double; defV : double = 0.lf) {
     //! Parse a JSON value and return the corresponding native value.
     return null_coalescing(v, defV)
@@ -348,52 +360,46 @@ def from_JV(v : JsonValue const explicit?; ent : bitfield : uint64 < >; defV : b
     return null_coalescing(v, defV)
 }
 
+def JV_indexed(value; count : int) : JsonValue? {
+    //! Creates a JSON array of the first *count* elements of *value*,
+    //! each through ``JV``: the form of a fixed array and of a vector
+    //! past 4 lanes.
+    return JV([for (i in range(count)); JV(value[i])])
+}
+
 [expect_any_vector_type(v)]
 def JV(v : auto(VecT)) {
     //! Creates `JsonValue` out of value.
-    static_if (typeinfo vector_dim(type<VecT>) == 2) {
-        return JV({"x" => JV(v.x), "y" => JV(v.y)})
-    } static_elif (typeinfo vector_dim(type<VecT>) == 3) {
-        return JV({"x" => JV(v.x), "y" => JV(v.y), "z" => JV(v.z)})
-    } static_elif (typeinfo vector_dim(type<VecT>) == 4) {
-        return JV({"x" => JV(v.x), "y" => JV(v.y), "z" => JV(v.z), "w" => JV(v.w)})
+    //! A vector is the object form ``{"x":1,"y":2}`` up to 4 lanes, an
+    //! array of its lanes past that.
+    static_if (typeinfo vector_dim(type<VecT>) <= 4) {
+        let laneNames = fixed_array("x", "y", "z", "w")
+        return JV({for (i in range(typeinfo vector_dim(type<VecT>))); laneNames[i] => JV(v[i])})
+    } else {
+        return JV_indexed(v, typeinfo vector_dim(type<VecT>))
     }
 }
 
 [expect_any_vector_type(ent), template(ent), unused_argument(ent)]
 def from_JV(v : JsonValue const explicit?; ent : auto(VecT); defV : VecT = VecT()) {
-    //! Parse a JSON value and return the corresponding vector value. Accepts both the object form ``{"x":1,"y":2}`` (what ``JV(v)`` emits) and the array form ``[1,2]`` (what ``sprint_json`` / ``debug_json_value`` emit for the same vector). Missing or short arrays fall back to ``defV`` field-by-field.
-    if (v == null) return defV
+    //! Parse a JSON vector: the array form ``[1,2]``, or up to 4 lanes
+    //! also the object form ``{"x":1,"y":2}``. A missing lane falls
+    //! back to ``defV``.
+    var ret = defV
+    if (v == null) return ret
     if (v.value is _array) {
-        unsafe {
-            let arr & = v.value as _array
-            let n = length(arr)
-            static_if (typeinfo vector_dim(defV) == 2) {
-                return VecT(
-                    n > 0 ? (arr[0] ?? defV.x) : defV.x,
-                    n > 1 ? (arr[1] ?? defV.y) : defV.y)
-            } static_elif (typeinfo vector_dim(defV) == 3) {
-                return VecT(
-                    n > 0 ? (arr[0] ?? defV.x) : defV.x,
-                    n > 1 ? (arr[1] ?? defV.y) : defV.y,
-                    n > 2 ? (arr[2] ?? defV.z) : defV.z)
-            } static_elif (typeinfo vector_dim(defV) == 4) {
-                return VecT(
-                    n > 0 ? (arr[0] ?? defV.x) : defV.x,
-                    n > 1 ? (arr[1] ?? defV.y) : defV.y,
-                    n > 2 ? (arr[2] ?? defV.z) : defV.z,
-                    n > 3 ? (arr[3] ?? defV.w) : defV.w)
+        for (lane, i in unsafe(v.value as _array), range(typeinfo vector_dim(defV))) {
+            ret[i] = lane ?? ret[i]
+        }
+    } else {
+        static_if (typeinfo vector_dim(defV) <= 4) {
+            let laneNames = fixed_array("x", "y", "z", "w")
+            for (i in range(typeinfo vector_dim(defV))) {
+                ret[i] = v?[laneNames[i]] ?? ret[i]
             }
         }
     }
-    assume vo = v
-    static_if (typeinfo vector_dim(defV) == 2) {
-        return VecT(vo?["x"] ?? defV.x, vo?["y"] ?? defV.y)
-    } static_elif (typeinfo vector_dim(defV) == 3) {
-        return VecT(vo?["x"] ?? defV.x, vo?["y"] ?? defV.y, vo?["z"] ?? defV.z)
-    } static_elif (typeinfo vector_dim(defV) == 4) {
-        return VecT(vo?["x"] ?? defV.x, vo?["y"] ?? defV.y, vo?["z"] ?? defV.z, vo?["w"] ?? defV.w)
-    }
+    return ret
 }
 
 [template(anything), unused_argument(anything)]
@@ -467,13 +473,6 @@ def from_JV(v : JsonValue const explicit?; anything : auto(TT)) {
             }
             return <- ret
         }
-    } static_elif (typeinfo is_vector(anything) && typeinfo sizeof(anything) > 16) {
-        var ret : TT -const -&
-        if (v == null || !(v.value is _array)) return ret
-        for (lane, i in unsafe(v.value as _array), range(typeinfo vector_dim(anything))) {
-            ret[i] = lane ?? ret[i]
-        }
-        return ret
     } static_elif (typeinfo is_struct(anything)) {
         var ret <- default<TT -const>
         if (v == null || !(v.value is _object)) return <- ret
@@ -537,19 +536,7 @@ def JV(value : auto(TT)) : JsonValue? { // nolint:STYLE038 — flat static_if di
     //! Creates `JsonValue` out of value.
     //! This is the main dispatch function that handles various types.
     static_if (typeinfo is_dim(value)) {
-        var arr : array<JsonValue?>
-        arr |> reserve(length(value))
-        for (t in value) {
-            arr |> push(JV(t))
-        }
-        return _::JV(arr)
-    } static_elif (typeinfo is_vector(value) && typeinfo sizeof(value) > 16) {
-        var arr : array<JsonValue?>
-        arr |> reserve(typeinfo vector_dim(value))
-        for (i in range(typeinfo vector_dim(value))) {
-            arr |> push(JV(value[i]))
-        }
-        return _::JV(arr)
+        return JV_indexed(value, typeinfo dim(value))
     } static_elif (typeinfo typename(value) == "json::JsonValue?" || typeinfo typename(value) == "json::JsonValue? const") {
         unsafe {
             return reinterpret<JsonValue?>(value)

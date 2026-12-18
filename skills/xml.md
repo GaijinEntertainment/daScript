@@ -183,7 +183,7 @@ let restored = from_XML(xml_str, type<Player>)       // string -> struct
 let same_via_node = from_XML(some_node, type<Player>) // node -> struct
 ```
 
-Supports nested structs, enums, arrays, tables, tuples, variants, vector types (`floatN`, `intN`). The same field annotations as JSON apply (`@rename`, `@enum_as_int`, `@unescape`).
+Supports nested structs, enums, arrays, tables, tuples, variants, every vector type (`x`/`y`/`z`/`w` children up to 4 lanes, an `item` child per lane past that). The same field annotations as JSON apply (`@rename`, `@enum_as_int`, `@unescape`).
 
 ## Common gotchas
 

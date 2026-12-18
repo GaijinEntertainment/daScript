@@ -5234,7 +5234,6 @@ The AST_BOOST module provides high-level utilities for working with the AST. It 
 - `isExprCallFunc` - Returns `true` if the expression's RTTI tag is `ExprCallFunc`, `ExprOp`, `ExprNew`, or `ExprCall` — i.e., any function-call-like expression.
 - `isExpression` - Returns `true` if the given `TypeDeclPtr` refers to an `ast` module handled type whose name starts with `Expr`, including pointer-to-expression types.
 - `isMakeLocal` - Returns `true` if the expression is any `ExprMakeLocal` subclass: `ExprMakeStruct`, `ExprMakeArray`, `ExprMakeTuple`, or `ExprMakeVariant`.
-- `isVectorType` - Returns `true` if the given `Type` is a vector, range, or urange type (`int2`..`int4`, `uint2`..`uint4`, `float2`..`float4`, `range`, `urange`, `range64`, `urange64`).
 - `isWideValue` - Returns `true` if a `TypeDeclPtr` is a wide vector held by value: one of `vfloat8`, `vfloat16`, `vint8`, `vint16`, `vuint8`, `vuint16` with no `ref` flag.
 - `is_bare_variant_case` - Returns true when `name` is a case of the variant `typ` that was declared without a value (with no type).
 - `is_class_method` - Returns `true` if a `TypeDeclPtr` field represents a class method — a non-dim `tFunction` whose first argument is the class structure (or a parent of it).
@@ -6442,6 +6441,7 @@ The JSON_BOOST module extends JSON support with operator overloads for convenien
 ### Value conversion
 
 - `JV` - Creates `JsonValue` out of value.
+- `JV_indexed` - Creates a JSON array of the first *count* elements of *value*, each through `JV`: the form of a fixed array and of a vector past 4 lanes.
 - `from_JV` - Parse a JSON value and return the corresponding value of any type.
 
 ### LINQ source builders
@@ -7343,7 +7343,9 @@ The PUGIXML_BOOST module provides high-level daScript helpers on top of the low-
 
 - `XML` - Serializes a native value into XML children of *node*.
 - `XML_table`
+- `append_indexed` - Appends the first *count* elements of *value* to *node* through `XML`, one child each: `x`/`y`/`z`/`w` with *lane_names*, else `item`.
 - `from_XML` - Deserializes an XML node tree into a native value.
+- `read_indexed` - Reads the first *count* elements of *ret* from the children of *node* in order through `from_XML`; past the last child the rest keep their value.
 - `to_XML` - Serializes a struct to a complete XML string, wrapping it in an element named *root_name* (default `"root"`).
 
 ### Type conversion operators

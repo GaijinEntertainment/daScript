@@ -188,6 +188,11 @@ def JV(v : float) {
     return new JsonValue(value <- JsValue(_number = double(v)))
 }
 
+def JV(v : float16) {
+    //! Creates `JsonValue` out of float16 value.
+    return new JsonValue(value <- JsValue(_number = double(float(v))))
+}
+
 def JV(v : int) {
     //! Creates `JsonValue` out of int value.
     return new JsonValue(value <- JsValue(_longint = int64(v)))

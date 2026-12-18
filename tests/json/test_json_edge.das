@@ -962,7 +962,7 @@ def private small_lanes_equal(a, b : auto(VT)) : bool {
     return true
 }
 
-[test(description = "an integer vector of 32 or 64 lanes of 8 or 16 bits (byte32, ubyte64, short16, ushort32, and byte64 and ushort16 struct fields) converts through JV to a JSON array of its lanes and back through from_JV lane for lane, edge values included; sprint_json and sscan_json round-trip a byte32 and a half16, which has no JV form")]
+[test(description = "an integer vector of 32 or 64 lanes of 8 or 16 bits (byte32, ubyte64, short16, ushort32, and byte64 and ushort16 struct fields) converts through JV to a JSON array of its lanes and back through from_JV lane for lane, edge values included; sprint_json and sscan_json round-trip a byte32 and a half16")]
 def test_wide_small_lane_json(t : T?) {
     var b32 = byte32(-128)
     b32[31] = int8(127)

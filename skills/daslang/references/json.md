@@ -55,8 +55,10 @@ let p2 = from_JV(parsed, type<Player>)           // tree -> value
 ```
 
 `JV` accepts primitives, vectors, arrays, tables, tuples, variants, enums, and structs/classes by
-reflection; `JV(a, b, c, ...)` (up to 10 arguments) builds an array. `from_JV`'s second argument is a
-type witness; an optional third is the fallback when the value is null, missing, or wrong-typed.
+reflection; `JV(a, b, c, ...)` (up to 10 arguments) builds an array. A vector of up to 4 lanes
+becomes `{"x":..,"y":..}`, a wider one an array of its lanes; `from_JV` reads the array form at
+any width. `from_JV`'s second argument is a type witness; an optional third is the fallback when
+the value is null, missing, or wrong-typed.
 Custom types need overloads:
 
 ```das

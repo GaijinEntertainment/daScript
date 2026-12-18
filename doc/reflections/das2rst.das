@@ -631,7 +631,7 @@ def document_module_json(_root : string) {
 def document_module_json_boost(_root : string) {
     var mod = find_module("json_boost")
     var groups <- array<DocGroup>(
-        group_by_regex("Value conversion", mod, %regex~(JV|from_JV)$%%),
+        group_by_regex("Value conversion", mod, %regex~(JV|from_JV|JV_indexed)$%%),
         group_by_regex("LINQ source builders", mod, %regex~(from_json|from_json_row|read_json_field)$%%),
         group_by_regex("Element access operators", mod, %regex~(\[\]|\?\[\]|\?\.|\.|key_exists)$%%),
         group_by_regex("Null coalescing operators", mod, %regex~(\?\?)$%%),
@@ -1112,7 +1112,7 @@ def document_module_PUGIXML_boost(_root : string) {
         group_by_regex("Builder EDSL", mod, %regex~.*(tag|attr)$%%),
         group_by_regex("String conversion", mod, %regex~.*(to_string)$%%),
         group_by_regex("XPath helpers", mod, %regex~.*(with_xpath|select_text|select_value|for_each_select)$%%),
-        group_by_regex("Serialization", mod, %regex~.*(to_XML|from_XML|XML|XML_table)$%%),
+        group_by_regex("Serialization", mod, %regex~.*(to_XML|from_XML|XML|XML_table|append_indexed|read_indexed)$%%),
         group_by_regex("Type conversion operators", mod, r_type_conv)
     )
     document("High-level XML helpers (pugixml boost)", mod, "PUGIXML_boost.rst", groups)
