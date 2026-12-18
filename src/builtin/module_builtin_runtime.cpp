@@ -2004,23 +2004,17 @@ namespace das
 // cross-compiled graphics apps (glfw/opengl) to run in the browser.
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
-    // Heap-allocated and the block copied BY VALUE so both survive the
-    // emscripten_set_main_loop_arg(..., simulate_infinite_loop=true) stack
-    // unwind: that flag throws to unwind the C++ stack (so builtin_main_loop
-    // never returns), which would otherwise destroy a stack-local arg + the
-    // caller's TBlock. The daslang context stack the block captures is separate
-    // and persists across the unwind, so the copied Block stays valid.
     struct MainLoopArg {
         Context * context;
         LineInfoArg * at;
-        Block block;
+        const Block * block;
     };
 
     void main_loop_arg ( void * arg ) {
         auto mla = (MainLoopArg *) arg;
         vec4f args[1];
         args[0] = v_zero();
-        if ( !cast<bool>::to(mla->context->invoke(mla->block, args, nullptr, mla->at)) ) {
+        if ( !cast<bool>::to(mla->context->invoke(*mla->block, args, nullptr, mla->at)) ) {
             emscripten_cancel_main_loop();
         }
     }
@@ -2039,7 +2033,7 @@ namespace das
         // entry's jit_shutdown() after the daslang main is never reached and the
         // runtime/context stay alive for the rAF callbacks. arg leaks by design
         // (lives for the whole program). 0 = browser rAF cadence.
-        auto * arg = new MainLoopArg{ context, at, block };
+        auto * arg = new MainLoopArg{ context, at, &block };
         emscripten_set_main_loop_arg(main_loop_arg, arg, 0, true);
 #endif
     }

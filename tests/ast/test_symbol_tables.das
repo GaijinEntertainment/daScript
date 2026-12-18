@@ -7,6 +7,7 @@ require dastest/testing_boost public
 require daslib/ast
 require daslib/ast_boost
 require daslib/rtti
+require debugapi
 
 def private keep_fixture_path() : string =>
     "{get_das_root()}/tests/ast/_keep_symbol_tables_fixture.das"
@@ -71,4 +72,32 @@ def test_builtin_functions_hold_no_index_record(t : T?) {
         let main_fn = find_unique_function(get_this_module(program), "main")
         t |> success(function_index(program, main_fn) >= 0, "main holds a slot")
     }
+}
+
+[test(description = "a program simulates into two fresh contexts after its symbol tables are freed, and each runs its global initializer")]
+def test_simulate_twice(t : T?) {
+    var inscope access <- make_file_access("")
+    let src = ("options gen2\nvar g_base = 40\n"
+        + "def seed() : int \{ g_base += 2; return g_base; \}\nvar g_seed = seed()\n"
+        + "[export]\ndef main() : int \{ return g_seed; \}\n")
+    set_file_source(access, "twice.das", src)
+    var seeds : array<int>
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.ignore_shared_modules = true
+            compile_file("twice.das", access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                t |> success(ok, "the program compiles: {issues}")
+                for (_ in range(2)) {
+                    simulate(program) $(sok; ctx; serrors) {
+                        t |> success(sok, "the program simulates: {serrors}")
+                        if (sok) {
+                            let seed = unsafe(get_context_global_variable(*ctx, "g_seed"))
+                            seeds |> push(*unsafe(reinterpret<int?>(seed)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    t |> equal(seeds, [42, 42], "both contexts ran the initializer")
 }

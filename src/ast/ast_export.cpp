@@ -172,6 +172,7 @@ namespace das {
             // mod.globals.clear();
             for ( auto & fn : functions.each() ) {
                 if ( fn->builtIn || program->isUsed(fn) ) {
+                    fn->inferStack.clear();
                     if ( !mod.addFunction(fn, true) ) {
                         program->error("internal error, failed to add function " + fn->name,"","", fn->at, CompilationError::internal_function );
                     }
@@ -400,6 +401,15 @@ namespace das {
         if ( !options.getBoolOption("remove_unused_symbols",true) ) {
             vis.markModuleUsedFunctions(library, thisModule.get());
             vis.markModuleVarsUsed(library, thisModule.get());
+        }
+    }
+
+    void Program::markFinalSymbolUse() {
+        if ( policies.aot_module && (promoteToBuiltin || thisModule->isModule || policies.export_all) ) {
+            if ( policies.export_all ) markSymbolUse(false, true, true, nullptr);
+            else markModuleSymbolUse();
+        } else {
+            markExecutableSymbolUse();
         }
     }
 

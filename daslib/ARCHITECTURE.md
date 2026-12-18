@@ -109,8 +109,11 @@ Companion documents carry separate concerns.
 
 ## debugger
 
-- **`g_installed_agents` is the GC root for every installed agent** - the C++ adapter holds
-  a raw classPtr the das GC cannot see.
+- **The C++ adapter owns the installed agent object** - it roots the object on its context's
+  GC, and when the registry drops the agent it runs the class finalizer and frees the object.
+  An agent leaves the registry when its category is reinstalled or deleted, or when the
+  context that installed it dies; a forked agent also leaves when the context it was forked
+  from dies.
 
 ### Debugger readiness query {#debugger-readiness-query}
 

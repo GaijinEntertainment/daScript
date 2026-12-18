@@ -1604,7 +1604,12 @@ namespace das {
         return JobStatus::CountJobQueLeaks();
     }
 
-    static void start_thread ( Lambda lambda, Func fn, int32_t lambdaSize, Context * context, LineInfoArg * lineinfo, bool repeat ) {
+    uint64_t debuggerThreadStarted ( Context & context );
+    bool debuggerThreadWait ( uint64_t generation );
+    void debuggerThreadFinished ( uint64_t generation );
+    void shutdownDebuggers ( );
+
+    static void start_thread ( Lambda lambda, Func fn, int32_t lambdaSize, Context * context, LineInfoArg * lineinfo, bool repeat, uint64_t generation = 0 ) {
         shared_ptr<Context> forkContext;
         forkContext.reset(get_clone_context(context, uint32_t(ContextCategory::thread_clone)));
         forkContext->sharedPtrContext = true;
@@ -1620,11 +1625,14 @@ namespace das {
         thread([=]() mutable {
             daScriptEnvironment::setBound(bound);
             Lambda flambda(ptr);
-            invoke_job_lambda(forkContext.get(), lineinfo, flambda, true, nullptr, repeat, lambdaSize);
+            if ( !generation || debuggerThreadWait(generation) ) {
+                invoke_job_lambda(forkContext.get(), lineinfo, flambda, true, nullptr, repeat, lambdaSize);
+            }
             das_delete<Lambda>::clear(forkContext.get(), flambda);
             shutdownThreadLocalDebugAgent();
             forkContext.reset();
             g_jobQueTotalThreads --;    // src/builtin/ARCHITECTURE.md#thread-leaves-count-last
+            if ( generation ) debuggerThreadFinished(generation);
         }).detach();
     }
 
@@ -1636,38 +1644,10 @@ namespace das {
         start_thread(lambda, fn, lambdaSize, context, lineinfo, true);
     }
 
-    uint64_t debuggerThreadStarted ( Context & context );
-    bool debuggerThreadWait ( uint64_t generation );
-    void debuggerThreadFinished ( uint64_t generation );
-    void shutdownDebuggers ( );
-
-    void new_debugger_thread ( const Block & lambda, Context * context, LineInfoArg * lineinfo ) {
-        shared_ptr<Context> forkContext;
-        forkContext.reset(get_clone_context(context, uint32_t(ContextCategory::thread_clone)));
-        forkContext->sharedPtrContext = true;
-        auto bound = daScriptEnvironment::getBound();
+    void new_debugger_thread_invoke ( Lambda lambda, Func fn, int32_t lambdaSize, Context * context, LineInfoArg * lineinfo ) {
         auto generation = debuggerThreadStarted(*context);
-        if ( !generation ) {
-            forkContext.reset();
-            context->throw_error_at(lineinfo, "debugger thread is already active");
-        }
-        g_jobQueTotalThreads ++;
-        thread([=]() mutable {
-            daScriptEnvironment::setBound(bound);
-            if ( debuggerThreadWait(generation) ) {
-                auto & forkStack = forkContext->stack;
-                char * EP = nullptr;
-                char * SP = nullptr;
-                bool reserved = lambda.stackOffset && lambda.stackOffset < forkStack.size()
-                    && forkStack.push(forkStack.size() - lambda.stackOffset, EP, SP);
-                das_invoke<void>::invoke(forkContext.get(), lineinfo, lambda);
-                if ( reserved ) forkStack.pop(EP, SP);
-            }
-            forkContext.reset();
-            shutdownThreadLocalDebugAgent();
-            g_jobQueTotalThreads --;    // src/builtin/ARCHITECTURE.md#thread-leaves-count-last
-            debuggerThreadFinished(generation);
-        }).detach();
+        if ( !generation ) context->throw_error_at(lineinfo, "debugger thread is already active");
+        start_thread(lambda, fn, lambdaSize, context, lineinfo, false, generation);
     }
 
     struct JobQueOutcome {
@@ -2384,9 +2364,9 @@ namespace das {
             addExtern<DAS_BIND_FUN(new_thread_loop_invoke)>(*this, lib, "new_thread_loop_invoke",
                 SideEffects::modifyExternal, "new_thread_loop_invoke")
                     ->args({"lambda","function","lambdaSize","context","line"});
-            addExtern<DAS_BIND_FUN(new_debugger_thread)>(*this, lib,  "new_debugger_thread",
-                SideEffects::modifyExternal, "new_debugger_thread")
-                    ->args({"block","context","line"});
+            addExtern<DAS_BIND_FUN(new_debugger_thread_invoke)>(*this, lib,  "new_debugger_thread_invoke",
+                SideEffects::modifyExternal, "new_debugger_thread_invoke")
+                    ->args({"lambda","function","lambdaSize","context","line"});
             addExtern<DAS_BIND_FUN(is_job_que_shutting_down)>(*this, lib,  "is_job_que_shutting_down",
                 SideEffects::modifyExternal, "is_job_que_shutting_down");
             addExtern<DAS_BIND_FUN(is_job_que_available)>(*this, lib,  "is_job_que_available",

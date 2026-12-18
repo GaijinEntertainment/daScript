@@ -63,6 +63,7 @@ namespace das {
     DAS_API void shutdownDebugAgent();
     DAS_API void shutdownThreadLocalDebugAgent();
     DAS_API void deleteDebugAgent ( const char * category, LineInfoArg * at, Context * context );
+    DAS_API void uninstallContextDebugAgents ( Context * context, bool origin );
     DAS_API void forkDebugAgentContext ( Func exFn, Context * context, LineInfoArg * lineinfo );
     DAS_API bool isInDebugAgentCreation();
     DAS_API bool hasDebugAgentContext ( const char * category, LineInfoArg * at, Context * context );

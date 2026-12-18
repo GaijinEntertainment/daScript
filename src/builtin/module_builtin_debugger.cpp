@@ -53,6 +53,30 @@ namespace debugger {
         DebugAgentAdapter ( char * pClass, const StructInfo * info, Context * ctx )
             : DapiDebugAgent_Adapter(info), classPtr(pClass), classInfo(info), context(ctx) {
             if ( !context->contextMutex ) context->contextMutex = new recursive_mutex;
+            for ( uint32_t i=0; i!=info->count; ++i ) {
+                if ( strcmp(info->fields[i]->name, "__finalize")==0 ) finalizeOffset = info->fields[i]->offset;
+            }
+            context->addGcRoot(classPtr, classType());
+        }
+        virtual ~DebugAgentAdapter() {
+            uint32_t size = classType()->size;
+            auto fnFinalize = getDasClassMethod(classPtr, finalizeOffset);
+            if ( fnFinalize ) {
+                context->threadlock_context([&](){
+                    bool finalized = context->runWithCatch([&](){
+                        das_invoke_function<void>::invoke<void *>(context, nullptr, fnFinalize, classPtr);
+                    });
+                    if ( !finalized ) {
+                        context->to_err(&context->exceptionAt, context->getException());
+                        context->clearException();
+                    }
+                });
+            }
+            context->removeGcRoot(classPtr);
+            context->free((char *) classPtr, size);
+        }
+        TypeInfo * classType() const {
+            return *(TypeInfo **) classPtr;
         }
         virtual void onBeforeGC ( Context * ctx ) override {
             if ( auto fnOnBeforeGC = get_onBeforeGC(classPtr) ) {
@@ -213,6 +237,7 @@ namespace debugger {
         void *              classPtr = nullptr;
         const StructInfo *  classInfo = nullptr;
         Context *           context = nullptr;
+        uint32_t            finalizeOffset = 0;
     };
 
     struct AstDebugAgentAnnotation : ManagedStructureAnnotation<DebugAgent,false,true> {
@@ -1568,34 +1593,57 @@ namespace debugger {
         }
     }
 
+    static void uninstallDebugAgent ( das_safe_map<string, DebugAgentInstance>::iterator it ) {
+        DebugAgent * oldAgentPtr = it->second.debugAgent.get();
+        for_each_debug_agent([&](const DebugAgentPtr & pAgent){
+            pAgent->onUninstall(oldAgentPtr);
+        });
+        DebugAgentInstance inst = das::move(it->second);
+        g_DebugAgents.erase(it);
+        inst.debugAgent.reset();
+    }
+
     void deleteDebugAgent ( const char * category, LineInfoArg * at, Context * context ) {
         if ( !category ) context->throw_error_at(at, "need to specify category");
         std::lock_guard<std::recursive_mutex> guard(g_DebugAgentMutex);
         auto it = g_DebugAgents.find(category);
         if ( it != g_DebugAgents.end() ) {
-            DebugAgent * oldAgentPtr = it->second.debugAgent.get();
-            for ( auto & ap : g_DebugAgents ) {
-                ap.second.debugAgent->onUninstall(oldAgentPtr);
+            uninstallDebugAgent(it);
+        }
+    }
+
+    void uninstallContextDebugAgents ( Context * context, bool origin ) {
+        std::lock_guard<std::recursive_mutex> guard(g_DebugAgentMutex);
+        auto installedBy = [&]( Context * agentContext ) {
+            return agentContext==context || (origin && agentContext && agentContext->code==context->code);
+        };
+        auto threadLocal = threadLocalDebugAgent();
+        if ( threadLocal && installedBy(threadLocal->debugAgentContext.get()) ) {
+            shutdownThreadLocalDebugAgent();
+        }
+        vector<string> categories;
+        for ( auto & ap : g_DebugAgents ) {
+            if ( installedBy(ap.second.debugAgentContext.get()) ) {
+                categories.push_back(ap.first);
             }
-            DebugAgentInstance inst = das::move(it->second);
-            g_DebugAgents.erase(it);
-            inst.debugAgent.reset();  // release agent before context
+        }
+        for ( auto & category : categories ) {
+            auto it = g_DebugAgents.find(category);
+            if ( it != g_DebugAgents.end() ) {
+                uninstallDebugAgent(it);
+            }
         }
     }
 
 
 
-    // Standalone-AOT contexts are constructed as member objects (see
-    // daslib/aot_standalone.das::writeStandaloneCtor), not via make_shared,
-    // so their weak_from_this() is empty and shared_from_this() throws
-    // bad_weak_ptr. The agent adapter only needs the context's raw pointer
-    // for dispatch (passed at make_debug_agent time); debugAgentContext is
-    // only consulted by getDebugAgentContext, which already returns an
-    // error for null. So fall back to a null shared_ptr in that case
-    // instead of aborting the process.
-    static inline shared_ptr<Context> debugAgentContextOrNull ( Context * context ) {
+    static inline shared_ptr<Context> borrowedAgentContext ( Context * context ) {
+        return shared_ptr<Context>(shared_ptr<Context>(), context);
+    }
+
+    static inline shared_ptr<Context> ownedAgentContext ( Context * context ) {
         auto wp = context->weak_from_this();
-        return wp.expired() ? nullptr : wp.lock();
+        return wp.expired() ? borrowedAgentContext(context) : wp.lock();
     }
 
     void installThreadLocalDebugAgent ( DebugAgentPtr newAgent, LineInfoArg * at, Context * context ) {
@@ -1604,7 +1652,7 @@ namespace debugger {
         }
         std::lock_guard<std::recursive_mutex> guard(g_DebugAgentMutex);
         threadLocalDebugAgent() = new DebugAgentInstance{
-            debugAgentContextOrNull(context),
+            ownedAgentContext(context),
             newAgent
         };
         DebugAgent * newAgentPtr = newAgent.get();
@@ -1618,13 +1666,11 @@ namespace debugger {
         std::lock_guard<std::recursive_mutex> guard(g_DebugAgentMutex);
         auto it = g_DebugAgents.find(category);
         if ( it != g_DebugAgents.end() ) {
-            DebugAgent * oldAgentPtr = it->second.debugAgent.get();
-            for_each_debug_agent([&](const DebugAgentPtr & pAgent){
-                pAgent->onUninstall(oldAgentPtr);
-            });
+            uninstallDebugAgent(it);
         }
+        bool forked = context->category.value & uint32_t(ContextCategory::debug_context);
         g_DebugAgents[category] = {
-            debugAgentContextOrNull(context),
+            forked ? ownedAgentContext(context) : borrowedAgentContext(context),
             newAgent
         };
         DebugAgent * newAgentPtr = newAgent.get();

@@ -383,7 +383,7 @@ require audio/audio_live     // audio sample persistence across reloads
 
 ## Debugging
 
-- **Failed reload**: host pauses, old context re-initializes. Check `GET /error` for the compilation error.
+- **Failed reload**: host pauses with no context; the old one is dropped. Check `GET /error` for the compilation error.
 - **Exception in update()**: host pauses. Fix the script, save -> auto-reload.
 - **GC**: host runs `collectHeap` automatically between frames when heap fragmentation is high.
 - **Persistent heap**: `policies.persistent_heap = true` is set by the host - string builders work without `unsafe`.
@@ -394,4 +394,4 @@ require audio/audio_live     // audio sample persistence across reloads
 - **`get_uptime()` does NOT reset on reload.** It's a host-level timer (time since process start). Don't use it to detect reloads - use `is_reload()` in `init()` instead.
 - **Debug agent globals are per-context.** Shared module globals in the debug agent context are separate copies from the main context. You can't read agent state from main-context commands via shared globals. Use C++ `g_state` (host-level) for cross-context communication.
 - **`[live_command]` can't be used in the module that defines it.** The `LiveCommandMacro` in `live_commands.das` is a `[function_macro]` - it's not available during compilation of `live_commands.das` itself. Put commands in a separate module that `require live/live_commands`. This is why `live_watch_boost.das` exists as a separate file from `live_watch.das`.
-- **Debug agents persist across reloads.** Once `fork_debug_agent_context` creates an agent, the agent's code is NOT updated on reload - it keeps running the version from its original compilation. Changing agent code (e.g. `live_watch.das`) requires restarting the process.
+- **A debug agent lives as long as the context it was forked from.** An agent forked from a shared module's `[_macro]` (`live_api`, `live_watch`) survives `/reload` and keeps running the code it was compiled with; `/reload/full` rebuilds the shared modules, so the agent is finalized and forked again from the new code.

@@ -1,8 +1,5 @@
 namespace das {
-    struct GlswCB {
-        Lambda      lambda;
-        Context *   context = nullptr;
-    };
+    using GlswCB = GcRootLambda;
 
     struct GlswCallbacks {
         GlswCB  keyCB;

@@ -69,6 +69,7 @@ namespace das
     }
 
     void Context::strip() {
+        releaseGcRootLambdas();
         stringHeap.reset();
         heap.reset();
         stack.strip();
@@ -174,8 +175,7 @@ namespace das
         code = ctx.code;
         constStringHeap = ctx.constStringHeap;
         debugInfo = ctx.debugInfo;
-        thisProgram = ctx.thisProgram;
-        thisHelper = ctx.thisHelper;
+        thisProgram = ctx.thisProgram && !ctx.thisProgram->isSimulating ? ctx.thisProgram : nullptr;
         category.value = ctx.category.value;
         maxFastCallDepth = ctx.maxFastCallDepth;
         maxFramedCallDepth = ctx.maxFramedCallDepth;
@@ -259,8 +259,7 @@ namespace das
         code = ctx.code;
         constStringHeap = ctx.constStringHeap;
         debugInfo = ctx.debugInfo;
-        thisProgram = ctx.thisProgram;
-        thisHelper = ctx.thisHelper;
+        thisProgram = ctx.thisProgram && !ctx.thisProgram->isSimulating ? ctx.thisProgram : nullptr;
         name = "clone of " + ctx.name;
         category.value = opts.category;
         skipInitShutdownScript = opts.skipInitScript;
@@ -393,6 +392,12 @@ namespace das
         gcRoots.erase(ptr);
     }
 
+    void Context::releaseGcRootLambdas() {
+        while ( gcRootLambdas ) {
+            gcRootLambdas->reset();
+        }
+    }
+
     Context::~Context() {
         // src/builtin/ARCHITECTURE.md#thread-leaves-count-last
         while ( forkContextsBorrowed.load(std::memory_order_acquire) ) {
@@ -416,6 +421,8 @@ namespace das
             // shutdown (skipped for pure-data forks that never ran the init script)
             runShutdownScript();
         }
+        uninstallContextDebugAgents(this, sharedOwner);
+        releaseGcRootLambdas();
         // and free memory
         if ( globals && globalsOwner ) {
             das_aligned_free16(globals);

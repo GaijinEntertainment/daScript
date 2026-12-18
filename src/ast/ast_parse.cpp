@@ -993,7 +993,6 @@ namespace das {
             serializer.fileAccess = access.get();
             serializer.serializeProgram(program, libGroup);
         });
-        if ( program->thisModule ) serializer_read->collectFileInfo(program->thisModule->cachedFileInfos);
 #if DAS_SERIALIZE_PROFILE
         serializer_read->profRecords.push_back({fileName, 0, payload_size, get_time_usec(profT0)});
 #endif
@@ -2541,12 +2540,8 @@ namespace das {
             }
         }
         if ( policies.aot_module && (res->promoteToBuiltin || res->thisModule->isModule || exportAll) ) {
-            if (!res->failed()) {
-                if(exportAll)
-                    res->markSymbolUse(false,true,true,nullptr);
-                else
-                    res->markModuleSymbolUse();
-            }
+            if (!res->failed())
+                res->markFinalSymbolUse();
             if (!res->failed() && !exportAll)
                 res->removeUnusedSymbols();
             if (!res->failed())
@@ -2555,7 +2550,7 @@ namespace das {
                 res->allocateStack(logs,true,false);
         } else {
             if (!res->failed())
-                res->markExecutableSymbolUse();
+                res->markFinalSymbolUse();
             if (res->getDebugger())
                 addRttiRequireVariable(res, fileName, LineInfo(access->getFileInfo(fileName), 1, 1, 1, 1));
             if (!res->failed() && !exportAll)

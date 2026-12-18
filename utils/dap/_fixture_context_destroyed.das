@@ -2,7 +2,7 @@ options gen2
 
 require daslib/debugger
 require daslib/fio
-require jobque
+require daslib/jobque_boost
 
 class ObserverAgent : DapiDebugAgent {
 }
@@ -20,7 +20,7 @@ def setup_worker(_ctx : Context) {
 
 [export, pinvoke]
 def start_waiting_worker() {
-    new_debugger_thread() {
+    new_debugger_thread() @() {
         panic("destroyed context worker ran")
     }
 }
@@ -40,7 +40,7 @@ def main() {
     var started = false
     while (!started) {
         try {
-            new_debugger_thread() {
+            new_debugger_thread() @() {
                 let worker_args <- get_command_line_arguments()
                 fwrite(worker_args[length(worker_args) - 1], "done")
                 print("DAP_CONTEXT_DESTROY_RECOVERED=1\n")

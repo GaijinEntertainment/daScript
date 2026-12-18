@@ -7,6 +7,8 @@ require dastest/testing_boost public
 require daslib/debugger
 require daslib/jobque_boost
 require daslib/fio
+require daslib/rtti
+require daslib/ast
 
 var callback_entered : Atomic32?
 var callback_release : Atomic32?
@@ -88,4 +90,30 @@ def test_callback_and_pinvoke_are_serialized(t : T?) {
             atomic32_remove(tick_done)
         }
     }
+}
+
+[test(description = "an agent a context installs into itself goes away with that context")]
+def test_agent_goes_with_its_context(t : T?) {
+    var inscope access <- make_file_access("")
+    let src = ("options gen2\nrequire daslib/debugger\n"
+        + "class OriginAgent : DapiDebugAgent \{ tag : int = 1; \}\n[init]\n"
+        + "def install_agent() \{\n"
+        + "    install_new_debug_agent(new OriginAgent(), \"agent_origin_self\")\n\}\n")
+    set_file_source(access, "agent_origin.das", src)
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.ignore_shared_modules = true
+            compile_file("agent_origin.das", access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                t |> success(ok, "the fixture compiles: {issues}")
+                return if (!ok)
+                simulate(program) $(sok; _ctx; serrors) {
+                    t |> success(sok, "the fixture simulates: {serrors}")
+                    let installed = has_debug_agent_context("agent_origin_self")
+                    t |> success(installed, "the agent is installed while its context lives")
+                }
+            }
+        }
+    }
+    let gone = !has_debug_agent_context("agent_origin_self")
+    t |> success(gone, "the agent is gone once its context is released")
 }

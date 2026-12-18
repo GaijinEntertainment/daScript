@@ -209,7 +209,7 @@ namespace das {
     void DasGlfw_KeyFunction ( GLFWwindow* window, int keyCode, int scanCode, int action, int modes ) {
         auto & cb = Module_dasGLFW::g_Callbacks[window].keyCB;
         if ( cb.context ) {
-            das_invoke_lambda<void>::invoke<GLFWwindow *,int,int,int,int>(cb.context,nullptr,cb.lambda,
+            das_invoke_lambda<void>::invoke<GLFWwindow *,int,int,int,int>(cb.context,nullptr,cb,
                 window,keyCode,scanCode,action,modes);
         }
     }
@@ -217,7 +217,7 @@ namespace das {
     void DasGlfw_CharFunction ( GLFWwindow* window, unsigned int cp ) {
         auto & cb = Module_dasGLFW::g_Callbacks[window].charCB;
         if ( cb.context ) {
-            das_invoke_lambda<void>::invoke<GLFWwindow *,unsigned int>(cb.context,nullptr,cb.lambda,
+            das_invoke_lambda<void>::invoke<GLFWwindow *,unsigned int>(cb.context,nullptr,cb,
                 window,cp);
         }
     }
@@ -225,7 +225,7 @@ namespace das {
     void DasGlfw_CursorPosFunction ( GLFWwindow* window, double x, double y ) {
         auto & cb = Module_dasGLFW::g_Callbacks[window].cursorCB;
         if ( cb.context ) {
-            das_invoke_lambda<void>::invoke<GLFWwindow *,double,double>(cb.context,nullptr,cb.lambda,
+            das_invoke_lambda<void>::invoke<GLFWwindow *,double,double>(cb.context,nullptr,cb,
                 window,x,y);
         }
     }
@@ -233,7 +233,7 @@ namespace das {
     void DasGlfw_CursorEnterFunction ( GLFWwindow* window, int enter ) {
         auto & cb = Module_dasGLFW::g_Callbacks[window].cursorEnterCB;
         if ( cb.context ) {
-            das_invoke_lambda<void>::invoke<GLFWwindow *,bool>(cb.context,nullptr,cb.lambda,
+            das_invoke_lambda<void>::invoke<GLFWwindow *,bool>(cb.context,nullptr,cb,
                 window,enter!=0);
         }
     }
@@ -241,7 +241,7 @@ namespace das {
     void DasGlfw_MouseFunction ( GLFWwindow* window, int buttons, int action, int modes ) {
         auto & cb = Module_dasGLFW::g_Callbacks[window].mouseCB;
         if ( cb.context ) {
-            das_invoke_lambda<void>::invoke<GLFWwindow *,int,int,int>(cb.context,nullptr,cb.lambda,
+            das_invoke_lambda<void>::invoke<GLFWwindow *,int,int,int>(cb.context,nullptr,cb,
                 window,buttons,action,modes);
         }
     }
@@ -249,7 +249,7 @@ namespace das {
     void DasGlfw_ScrollFunction ( GLFWwindow* window, double x, double y ) {
         auto & cb = Module_dasGLFW::g_Callbacks[window].scrollCB;
         if ( cb.context ) {
-            das_invoke_lambda<void>::invoke<GLFWwindow *,double,double>(cb.context,nullptr,cb.lambda,
+            das_invoke_lambda<void>::invoke<GLFWwindow *,double,double>(cb.context,nullptr,cb,
                 window,x,y);
         }
     }
@@ -289,10 +289,7 @@ namespace das {
     // Captures any pre-installed C-callback (e.g. ImGui_ImplGlfw) so synthetic
     // events posted via DasGlfw_Post* reach every real listener too.
 
-    struct GlfwChainEntry {
-        Lambda    lambda;
-        Context * context = nullptr;
-    };
+    using GlfwChainEntry = GcRootLambda;
 
     struct GlfwChainState {
         GLFWcursorposfun                prev_cursor_pos    = nullptr;
@@ -342,10 +339,11 @@ namespace das {
             if ( it == g_GlfwChain.end() ) break;
             auto & chain = it->second.cursor_pos_chain;
             if ( i >= chain.size() ) break;
-            auto e = chain[i];
-            if ( e.context ) {
+            Lambda lambda = chain[i];
+            Context * context = chain[i].context;
+            if ( context ) {
                 das_invoke_lambda<void>::invoke<GLFWwindow *, double, double>(
-                    e.context, nullptr, e.lambda, w, x, y);
+                    context, nullptr, lambda, w, x, y);
             }
         }
     }
@@ -363,10 +361,11 @@ namespace das {
             if ( it == g_GlfwChain.end() ) break;
             auto & chain = it->second.mouse_button_chain;
             if ( i >= chain.size() ) break;
-            auto e = chain[i];
-            if ( e.context ) {
+            Lambda lambda = chain[i];
+            Context * context = chain[i].context;
+            if ( context ) {
                 das_invoke_lambda<void>::invoke<GLFWwindow *, int, int, int>(
-                    e.context, nullptr, e.lambda, w, button, action, mods);
+                    context, nullptr, lambda, w, button, action, mods);
             }
         }
     }
@@ -384,10 +383,11 @@ namespace das {
             if ( it == g_GlfwChain.end() ) break;
             auto & chain = it->second.scroll_chain;
             if ( i >= chain.size() ) break;
-            auto e = chain[i];
-            if ( e.context ) {
+            Lambda lambda = chain[i];
+            Context * context = chain[i].context;
+            if ( context ) {
                 das_invoke_lambda<void>::invoke<GLFWwindow *, double, double>(
-                    e.context, nullptr, e.lambda, w, xoff, yoff);
+                    context, nullptr, lambda, w, xoff, yoff);
             }
         }
     }
@@ -405,10 +405,11 @@ namespace das {
             if ( it == g_GlfwChain.end() ) break;
             auto & chain = it->second.key_chain;
             if ( i >= chain.size() ) break;
-            auto e = chain[i];
-            if ( e.context ) {
+            Lambda lambda = chain[i];
+            Context * context = chain[i].context;
+            if ( context ) {
                 das_invoke_lambda<void>::invoke<GLFWwindow *, int, int, int, int>(
-                    e.context, nullptr, e.lambda, w, key, scancode, action, mods);
+                    context, nullptr, lambda, w, key, scancode, action, mods);
             }
         }
     }
@@ -426,10 +427,11 @@ namespace das {
             if ( it == g_GlfwChain.end() ) break;
             auto & chain = it->second.char_chain;
             if ( i >= chain.size() ) break;
-            auto e = chain[i];
-            if ( e.context ) {
+            Lambda lambda = chain[i];
+            Context * context = chain[i].context;
+            if ( context ) {
                 das_invoke_lambda<void>::invoke<GLFWwindow *, unsigned int>(
-                    e.context, nullptr, e.lambda, w, codepoint);
+                    context, nullptr, lambda, w, codepoint);
             }
         }
     }

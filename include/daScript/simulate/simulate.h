@@ -515,6 +515,7 @@ namespace das
 
         __forceinline void restartHeaps() {
             DAS_ASSERTF(insideContext==0,"can't reset heaps in locked context");
+            releaseGcRootLambdas();
             heap->reset();
             stringHeap->reset();
             stringDisposeQue = nullptr;
@@ -899,6 +900,7 @@ namespace das
                 fn(gr.first, gr.second);
             }
         }
+        void releaseGcRootLambdas();
     public:
         unique_ptr<StringHeapAllocator>  stringHeap;
         unique_ptr<AnyHeapAllocator>     heap;
@@ -1006,6 +1008,8 @@ namespace das
         recursive_mutex * contextMutex = nullptr;
     protected:
         das_hash_map<void *, TypeInfo *> gcRoots;
+        GcRootLambda * gcRootLambdas = nullptr;
+        friend struct GcRootLambda;
     public:
         das_hash_map<TypeInfo *, TypeInfo *> captureByValueTypes;   // a job lambda's capture type with the ref stripped, one per clone function, owned by this context's code arena
     public:

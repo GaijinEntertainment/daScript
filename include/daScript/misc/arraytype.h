@@ -23,6 +23,9 @@ namespace das {
         }
     };
 
+    template <typename Result, typename... Args>
+    struct TBlock;
+
     struct Block {
         uint32_t stackOffset;
         uint32_t argumentsOffset;
@@ -31,6 +34,13 @@ namespace das {
         JitFn jitFunction;
         vec4f *functionArguments;
         FuncInfo *info;
+        Block() = default;
+        Block(const Block &) = delete;
+        Block & operator=(const Block &) = delete;
+        template <typename Result, typename... Args>
+        __forceinline operator const TBlock<Result,Args...> & () const {
+            return static_cast<const TBlock<Result,Args...> &>(*this);
+        }
         __forceinline bool operator==(const Block &b) const {
             return b.stackOffset == stackOffset && b.argumentsOffset == argumentsOffset && b.body == body && b.functionArguments == functionArguments;
         }
@@ -44,8 +54,6 @@ namespace das {
     template <typename Result, typename... Args>
     struct TBlock : Block {
         TBlock() {}
-        TBlock(const TBlock &) = default;
-        TBlock(const Block &that) { *(Block *)this = that; }
     };
 
     struct Func {
@@ -116,27 +124,18 @@ namespace das {
     struct DAS_API GcRootLambda : Lambda {
         GcRootLambda() = default;
         GcRootLambda(const GcRootLambda &) = delete;
-        GcRootLambda(GcRootLambda &&other) : Lambda(other.capture), context(other.context) {
-            other.capture = nullptr;
-            other.context = nullptr;
-        }
+        GcRootLambda(GcRootLambda &&other) { take(other); }
         GcRootLambda &operator=(const GcRootLambda &) = delete;
-        __forceinline GcRootLambda &operator=(GcRootLambda &&l) {
-            if (this == &l)
-                return *this;
-            capture = l.capture;
-            context = l.context;
-            l.capture = nullptr;
-            l.context = nullptr;
-            return *this;
-        }
+        GcRootLambda &operator=(GcRootLambda &&other);
         GcRootLambda(const Lambda &that, Context *_context);
-        ~GcRootLambda();
-        void reset() {
-            capture = nullptr;
-            context = nullptr;
-        }
+        ~GcRootLambda() { reset(); }
+        void reset();
         Context *context = nullptr;
+    private:
+        void take ( GcRootLambda & other );
+        GcRootLambda * prev = nullptr;
+        GcRootLambda * next = nullptr;
+        friend class Context;
     };
 
     struct Tuple {
