@@ -48,8 +48,8 @@ through a builtin that compiles, builds or requires a module
 inside another module's parse or build, and a field restored by a plain statement after the
 compile is not restored when an exception unwinds through it.
 
-**A diff that changes the bytes the module-cache record header `writebackModules` writes and
-`trySerializeProgramModule` reads (`ast_parse.cpp`) - their content, order or encoding - bumps
+**A diff that changes the bytes of the module-cache record header - `writeRecordHeader` writes
+them and `trySerializeProgramModule` reads them (`ast_parse.cpp`) - their content, order or encoding - bumps
 `AstSerializer::getVersion()` (`include/daScript/ast/ast_serializer.h`, repo root) in the same
 change.** A reader accepts a stream whose stored version equals `getVersion()`, so without the
 bump an older cache decodes the changed header as the old one with no diagnostic.

@@ -4265,10 +4265,12 @@ The AST module provides access to the abstract syntax tree representation of das
 - `compile_file` - Compiles a file through `FileAccess` and invokes the block with a success flag, program and diagnostics.
 - `make_file_access` - Creates and returns a new `FileAccessPtr` (`smart_ptr<FileAccess>`) initialized as a default file-system-backed project.
 - `module_cache_path` - Returns the default AST module-cache path for a file and compile policies.
+- `module_cache_prefix_hash` - Returns the key the module cache gave the records of this program's modules, up to its own module: a hash of each record's header and policies, chained in compile order from a hash of the cache's path.
 - `module_cache_record` - Calls `block` with the bytes of the record of the module in `file_name` from the module cache stream `stream_path`.
 - `module_cache_verdict` - Returns the cache read verdict of the last `compile_file` that used this module group with an explicit module-cache path: `none`, `clean`, `partial` or `fallback`.
 - `parse_file` - Parses a daslang file and stops there — no type inference, no optimization, no simulation.
 - `parse_file_no_prerequisites` - Parses one file alone and stops there: no prerequisite walk, no type inference, no macro run, and the host's module-cache stream is hidden for the duration.
+- `program_file_info` - Returns the `FileInfo` the program holds for the source file `name`: the one its file access gives, else one a module of its library keeps for a source it read from the cache, else one a function of the library points at; null when none does.
 - `set_file_source` - Registers a source code `string` for the given file name inside the `FileAccess` object, allowing in-memory compilation without disk files.
 - `set_policies` - Sets on `policies` each of `items` in order - the `name=value` items `set_policy` takes - and stops at the first one refused: the items before it stay set.
 - `set_policy` - Sets one field of `policies` from text: `name=value`, or a bare `name` to turn a bool on - the form `daslang -policy` takes.

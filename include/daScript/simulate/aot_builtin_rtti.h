@@ -152,6 +152,8 @@ namespace das {
     DAS_CC_API char * rtti_builtin_module_cache_verdict(
         const ModuleGroup & module_group,
         Context * context, LineInfoArg * lineinfo);
+    DAS_CC_API uint64_t rtti_builtin_module_cache_prefix_hash ( const Program * program );
+    DAS_CC_API FileInfo * rtti_builtin_program_file_info ( const Program * program, const char * name );
     DAS_CC_API void rtti_builtin_make_program ( const CodeOfPolicies & cop, const TBlock<void> & block, Context * context, LineInfoArg * at );
     DAS_CC_API Module * rtti_builtin_make_module ( const char * name, const TBlock<void,Module *> & block, Context * context, LineInfoArg * at );
     DAS_CC_API smart_ptr<Program> rtti_builtin_make_main_module ( const TBlock<void,Module *> & block, Context * context, LineInfoArg * at );

@@ -4307,6 +4307,7 @@ namespace das {
         if ( !writePath.empty() ) {
             writer = make_unique<AstSerializer>(&writeStorage, true);
             writer->quietCache = quiet;
+            writer->recordPrefix = hash_block64((const uint8_t *) writePath.data(), writePath.size());
         }
 #else
         (void) quiet;

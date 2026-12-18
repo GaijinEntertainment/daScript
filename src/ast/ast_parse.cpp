@@ -767,14 +767,86 @@ namespace das {
         return decls;
     }
 
+    static uint8_t recordFlags ( Module * module ) {
+        return module->registersAtCompile ? 1 : 0;
+    }
+
+    static void writeRecordHeader ( AstSerializer & ser, const string & fileName, uint64_t fileHash, int64_t fileSize,
+            uint8_t flags, decltype(Program::moduleCacheDependencies) & deps, vector<string> & requireNames,
+            vector<RequireDecl> & requireDecls ) {
+        ser << fileHash;
+        ser << fileSize;
+        string savedName = fileName;
+        ser.serializeFileName(savedName);
+        ser << flags;
+        uint32_t depCount = uint32_t(deps.size());
+        ser << depCount;
+        for ( auto & dep : deps ) {
+            string depName = get<0>(dep);
+            ser.serializeFileName(depName);
+            ser << get<1>(dep);
+            ser << get<2>(dep);
+            ser << get<3>(dep);
+        }
+        uint32_t reqCount = uint32_t(requireNames.size());
+        ser << reqCount;
+        for ( auto & req : requireNames ) {
+            ser << req;
+        }
+        uint32_t declCount = uint32_t(requireDecls.size());
+        ser << declCount;
+        for ( auto & decl : requireDecls ) {
+            ser << decl.name;
+            ser << decl.isPublic;
+        }
+    }
+
+    ModuleCacheState * ModuleCacheState::of ( ModuleGroup & group ) {
+        auto state = (ModuleCacheState *) group.getUserData("module_cache_state");
+        if ( !state ) {
+            state = new ModuleCacheState();
+            group.setUserData(state);
+        }
+        return state;
+    }
+
+    // src/ast/ARCHITECTURE_COMPILE_MODULES.md#module-cache-prefix
+    static void noteRecordKey ( AstSerializer * write, ModuleGroup & libGroup, const string & fileName, uint64_t fileHash,
+            int64_t fileSize, uint8_t flags, decltype(Program::moduleCacheDependencies) & deps,
+            vector<string> & requireNames, vector<RequireDecl> & requireDecls, const CodeOfPolicies & cop ) {
+        SerializationStorageVector storage;
+        AstSerializer ser(&storage, true);
+        writeRecordHeader(ser, fileName, fileHash, fileSize, flags, deps, requireNames, requireDecls);
+        CodeOfPolicies policies = cop;
+        ser << policies;
+        storage.flush();
+        uint64_t key = hash_block64(storage.buffer.data(), storage.writingSize());
+        if ( write->lastPrefixedFile != fileName ) {
+            write->prefixBeforeLastFile = write->recordPrefix;
+            write->lastPrefixedFile = fileName;
+        }
+        write->recordPrefix = hash_combine64(write->prefixBeforeLastFile, key);
+        ModuleCacheState::of(libGroup)->prefixByFile[fileName] = write->recordPrefix;
+    }
+
+    static void pushRecord ( AstSerializer * write, ModuleGroup & libGroup, const string & fileName, uint64_t fileHash,
+            int64_t fileSize, const ProgramPtr & program, Module * module, vector<string> && requireNames,
+            vector<RequireDecl> && requireDecls ) {
+        write->parsedModules.push_back({fileName, fileHash, fileSize, program, module, das::move(requireNames),
+            das::move(requireDecls)});
+        auto & entry = write->parsedModules.back();
+        noteRecordKey(write, libGroup, fileName, fileHash, fileSize, recordFlags(module),
+            program->moduleCacheDependencies, get<5>(entry), get<6>(entry), program->policies);
+    }
+
     // src/ast/ARCHITECTURE_COMPILE_MODULES.md#cache-prefix
-    void recordCompiledModule ( AstSerializer * write, const FileAccessPtr & access, const string & fileName,
-            const ProgramPtr & program, Module * module ) {
+    void recordCompiledModule ( AstSerializer * write, ModuleGroup & libGroup, const FileAccessPtr & access,
+            const string & fileName, const ProgramPtr & program, Module * module ) {
         int64_t size = -1;
         uint64_t hash = 0;
         stampModuleSource(access, fileName, size, hash);
-        write->parsedModules.push_back({fileName, hash, size, program, module, collectRequireNames(access->getFileInfo(fileName), access),
-            parsedRequireDecls(program)});
+        pushRecord(write, libGroup, fileName, hash, size, program, module,
+            collectRequireNames(access->getFileInfo(fileName), access), parsedRequireDecls(program));
     }
 
     struct ModuleRecordHeader {
@@ -974,6 +1046,10 @@ namespace das {
         // threshold, so a line here prints once per warm module; the verdict line and the
         // failure branches below carry everything a human needs
         deriveSourcePolicies(access, fileName, program->policies);
+        if ( serializer_write != nullptr ) {
+            noteRecordKey(serializer_write, libGroup, fileName, file_hash, file_size, saved_flags, savedDeps, savedReq, savedDecls,
+                program->policies);
+        }
 #if DAS_SERIALIZE_PROFILE
         auto profT0 = ref_time_ticks();
 #endif
@@ -1588,8 +1664,8 @@ namespace das {
             inferAndFinalizeModule(program, fileName, moduleName, access, logs, libGroup, exportAll, isDep, policies, times, deferNestingMacroModule);
             auto serializer_write = stream.write;
             if ( serializer_write != nullptr && !program->failed() ) {    // a failed module is no record (a persistent stream's later writeback would carry it)
-                serializer_write->parsedModules.push_back({fileName, file_hash, file_size, program, program->thisModule.get(),
-                    collectRequireNames(access->getFileInfo(fileName), access), parsedRequireDecls(program)});
+                pushRecord(serializer_write, libGroup, fileName, file_hash, file_size, program, program->thisModule.get(),
+                    collectRequireNames(access->getFileInfo(fileName), access), parsedRequireDecls(program));
             }
             return program;
         }
@@ -2083,33 +2159,8 @@ namespace das {
         }
         for ( size_t pi = serializer_write->writtenModules; pi < serializer_write->parsedModules.size(); ++pi ) {
             auto & [fileName, fileHash, fileSize, program, thisModule, requireNames, requireDecls] = serializer_write->parsedModules[pi];
-            *serializer_write << fileHash;
-            *serializer_write << fileSize;
-            string savedName = fileName;
-            serializer_write->serializeFileName(savedName);
-            uint8_t flags = thisModule->registersAtCompile ? 1 : 0;
-            *serializer_write << flags;
-            uint32_t depCount = uint32_t(program->moduleCacheDependencies.size());
-            *serializer_write << depCount;
-            for ( auto & dep : program->moduleCacheDependencies ) {
-                string depName = get<0>(dep);
-                serializer_write->serializeFileName(depName);
-                *serializer_write << get<1>(dep);
-                *serializer_write << get<2>(dep);
-                *serializer_write << get<3>(dep);
-            }
-            // src/ast/ARCHITECTURE.md#module-cache-read
-            uint32_t reqCount = uint32_t(requireNames.size());
-            *serializer_write << reqCount;
-            for ( auto & req : requireNames ) {
-                *serializer_write << req;
-            }
-            uint32_t declCount = uint32_t(requireDecls.size());
-            *serializer_write << declCount;
-            for ( auto & decl : requireDecls ) {
-                *serializer_write << decl.name;
-                *serializer_write << decl.isPublic;
-            }
+            writeRecordHeader(*serializer_write, fileName, fileHash, fileSize, recordFlags(thisModule), program->moduleCacheDependencies,
+                requireNames, requireDecls);
             // record length, backpatched after the payload: lets the reader skip a record
             // that fails to deserialize for an UNCHANGED file and keep serving later ones.
             // Fixed-width u64 on purpose - an adaptive size could not be patched in place.
