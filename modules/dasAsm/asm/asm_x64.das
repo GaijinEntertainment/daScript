@@ -369,6 +369,18 @@ def dq(var a : Asm; v : uint64) {
     store(a, at, v)
 }
 
+//! the bytes of `text` and the zero that ends it
+def dz(var a : Asm; text : string) {
+    let at = length(a.code)
+    let n = length(text)
+    a.code |> resize(at + n + 1)
+    if (n > 0) {
+        unsafe {
+            memcpy(addr(a.code[at]), reinterpret<void?>(text), n)
+        }
+    }
+}
+
 def private fits8(v : int) : bool => v >= -128 && v <= 127
 
 def fits32(v : int64) : bool => v >= -2147483648l && v <= 2147483647l
@@ -885,8 +897,10 @@ let private NOPS = fixed_array(
 def align(var a : Asm; to : int; reached : bool = true) {
     var left = (to - (length(a.code) & (to - 1))) & (to - 1)
     if (!reached) {
-        for (_ in range(left)) {
-            int3(a)
+        let at = length(a.code)
+        a.code |> resize(at + left)
+        for (i in range(left)) {
+            a.code[at + i] = 0xccu8
         }
         return
     }
