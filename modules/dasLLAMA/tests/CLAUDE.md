@@ -365,7 +365,7 @@ rows under it within 1e-3 and none past it, its pick among them, both argmax pie
 scoring every row and a draft off another seed token under the cut outside the 1e-3 bar (the controls); the depth-1 and
 depth-2 counting walks under the cut the plain walk's token for token. `mtp-warm-<tag>` = the
 draft head's prompt warm adds only the head's own projections, norms and rope-and-store against the
-same prefill with the warm off, the rope count rising as the control.
+same prefill with the warm off, the fused K/V store's count rising as the control.
 `mtp-ctrl-<tag> mtp-ff-<tag> mtp-ffk-<tag> mtp-vff-<tag> mtp-count-<tag>` per fixture tag
 `0.8b 4b 9b 27b 35b 35b-iq4xs 35b-mlx 3.8-27b 3.8fn` (35b-mlx = `Qwen3.6-35B-A3B-4L-MTP-MLX-4bit-local`, the 35B MLX pack's
 four-block cut with the pack's own draft head file, a snapshot folder made by `harness/mlx_cut_layers.py <pack> <folder> 4
@@ -706,13 +706,11 @@ counter by two on the route and on the tiles leg, the same windows with the knee
 beside them and the counter unmoved, the control a window whose last token differs landing outside the bar,
 the arms' argmax pieces decoded in the log; a window the device declines skips loudly;
 region-codec = a q8_0, tq4, nvfp4 and f32 session's two windows (300 and 20 rows, Llama-3.2-1B Q8), both region-fed
-(`metal_prefill_region_served`) - their rows stored through the codec's store stamp, the q8_0 / tq4 / nvfp4 store stamps
-counted, every attention layer of both and of the decoy's on the codec's flash (`metal_prefill_attn_codec_served`) -, a decoy
+(`metal_prefill_region_served`) - their rows stored through the codec's fused store, one dispatch a layer of each window
+and the decoy's (`MetalPfKvStore<codec>`), every attention layer of both and of the decoy's on the codec's flash (`metal_prefill_attn_codec_served`) -, a decoy
 session's window run between each leg's two, and two sessions' tails as one window behind a decoy pair's, each session's eight
 greedy steps its own two windows'; the twelve decode steps after them every one a device decode, greedy token for token the
-CPU chain on the same codec; then each codec's two windows again with the window's row stores cut to 64 rows a dispatch
-(`set_metal_pf_kv_lanes_probe_`, put back as read): both windows region-fed, the store and copy dispatches more than the
-unprobed leg's, and the twelve steps the unprobed leg's token for token, both sides decoded in the log;
+CPU chain on the same codec;
 region-cap = Llama-3.2-3B Q8_0 at f16 over a counting prompt of 43000-odd rows (its K/V past
 4096 MiB, asserted) in 1024-row calls under the `attn_dev` crown - every call a device prefill, six device steps, the
 continuation counting on;
@@ -1103,7 +1101,11 @@ position add on a non-square grid, bit-exact in the CPU's order), `q3v_stem_gate
 gather over `q3v_reorder_src` at a width off the 64-thread group) and `patch_im2col_gate` (the
 patch columns under the pixel map, the padded stride). Its `copy_bytes_gate` holds the byte copy (`MetalCopyBytes`) at
 offsets and a count off the 4-byte grid: the bytes land where asked, the bytes around them keep the fill, and the source read one
-byte early is another run (the control). The decode file's `qsa_key_pool_gate` holds the pool-only key stamp
+byte early is another run (the control). The decode file's `kvstore_gate` holds the
+window's fused K/V store (`MetalPfKvStoreT`) on every codec at heads of 64 to 512: K normed and roped, V plain, normed or the raw K
+row, rows across a ring's wrap - each row decoding within a quant step of the CPU's, all but a fiftieth of its bytes the CPU
+codec's but on f32, the slots no row reaches at the NaN fill; each row against the next row's CPU bytes, tq4's K rows quantized
+without their rotation and the rows with the norm and the V mode swapped land outside the bars (the controls). The decode file's `qsa_key_pool_gate` holds the pool-only key stamp
 (`MetalQsaKeyPool`) over two whole blocks and over two blocks and a part of a third: each whole block the mean of its raw keys
 normed and roped, the part and the raw plane untouched, the same blocks over the first slot's keys the control; its
 `qsa_rows_move_gate` holds the raw keys' move between a plane and a page's rows (`MetalQsaRowsMove`) down and up over three
@@ -1122,8 +1124,7 @@ or `FAR_KV_TILE_ELEMS` where a stamp hands the matrix unit a tile of rows in pla
 starts past 2^32 scores (`FAR_QROWS`, `out_strided`, `dense_rows`). The kernels that take a row where the caller binds it run at a far bind (`FAR_BIND`, `bind_at`, `row_out`, `row_in`,
 `row_seen`): the row's plane 4 GiB and 4 MiB into its buffer, each store holding the bytes an offset cut to 32 bits reaches to
 the device's zeros (`row_low_untouched`) - the one-row rope stores on f16, f32 and each block codec, the q/k-norm one-row
-form, the fused projection-and-store (`qkv_rs_gate`), the window's row stores (`kvrows_gate` on q8_0, nvfp4 and tq4, the bytes the
-CPU codec's, tq4's control the row quantized without its rotation),
+form, the fused projection-and-store (`qkv_rs_gate`), the window's fused K/V store (`kvstore_gate` on f16, q8_0, nvfp4 and tq4),
 the half-row store and the row copy, and the masked flash with its gather's route (`qsa_mask_flash_gate`). The indexer's pool-only key stamp runs far too
 (`qsa_key_pool_gate`). A far cell skips by name where the device makes no buffer of one of its planes' length or cannot hold
 them all, and where an allocation comes back null (`far_room`, `MetalCell.short`). The misc file also

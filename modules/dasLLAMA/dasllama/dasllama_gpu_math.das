@@ -592,6 +592,11 @@ def nvfp4kv_quant2(nib : uint) : float {
 //! `v` stored as a half, saturated at the half's largest finite magnitude instead of overflowing to infinity
 def half_sat(v : float) : float16 => float16(clamp(v, -65504.0, 65504.0))
 
+//! rotation pair p's two elements of a head of `hs`, `half` pairs rotated: NEOX (p, p + half) inside the rotated span, NORM
+//! (2p, 2p + 1), and past the span the identity pairs that cover [2 half, hs)
+def rope_pair_ix(p, neox, half, hs : uint) : uint2 => (neox != 0u ? (p < half ? uint2(p, p + half) : uint2(p + half, p + hs / 2u))
+    : uint2(2u * p, 2u * p + 1u))
+
 let BIAS_ACT_NONE = 0u        //! `GkBiasActArgs.act`: the bias row alone
 let BIAS_ACT_GELU_TANH = 1u   //! ... then the tanh-LUT GELU (the vision towers, the whisper family)
 let BIAS_ACT_GELU_ERF = 2u    //! ... then the erf GELU (qwen2audio, voxtral, ultravox, the Omni audio towers, Qwen3-ASR)

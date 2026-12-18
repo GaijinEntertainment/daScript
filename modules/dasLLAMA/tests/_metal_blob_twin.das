@@ -73,6 +73,10 @@ def metal_kernel_count_prefix(prefix : string) : int64 {
 //! the suffix a Metal K/V stamp's kernel name carries for region codec `kdt`: "_q8", "_tq4", "_nv4", none on a float region
 def metal_kv_stamp_suffix(kdt : KVDtype) : string => kdt == KVDtype.q8_0 ? "_q8" : (kdt == KVDtype.tq4 ? "_tq4" : (kdt == KVDtype.nvfp4 ? "_nv4" : ""))
 
+//! the class suffix a Metal K/V stamp carries for region codec `kdt`: "Q8", "Tq4", "Nv4", "F32", "F16"
+def metal_kv_class_suffix(kdt : KVDtype) : string => (kdt == KVDtype.q8_0 ? "Q8"
+    : (kdt == KVDtype.tq4 ? "Tq4" : (kdt == KVDtype.nvfp4 ? "Nv4" : (kdt == KVDtype.f32 ? "F32" : "F16"))))
+
 //! the indexer's pick-list stamp of region codec `kdt` at a head of `hs`, by its kernel name
 def metal_qsa_gather_kernel(kdt : KVDtype; hs : int64) : string => "metal_sq_attn_gather{hs == 128l ? "128" : ""}{metal_kv_stamp_suffix(kdt)}"
 

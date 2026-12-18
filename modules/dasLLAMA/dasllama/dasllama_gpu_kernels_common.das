@@ -2944,10 +2944,7 @@ class template GkQknRopeKv : GkWgReduce {
         }
     }
 
-    //! rotation pair p's two elements of a head: NEOX (p, p + half) inside the rotated span, NORM (2p, 2p + 1), and past the span
-    //! the identity pairs that cover [2 half, hs)
-    def pair_ix(p : uint) : uint2 => (pa.neox != 0u ? (p < pa.half ? uint2(p, p + pa.half) : uint2(p + pa.half, p + pa.hs / 2u))
-        : uint2(2u * p, 2u * p + 1u))
+    def pair_ix(p : uint) : uint2 => rope_pair_ix(p, pa.neox, pa.half, pa.hs)
 
     //! head workgroup `wid` of row `rowi`, thread `tid` holding `EPT` of the head's rotation pairs in registers
     def qkn_head(rowi, wid, tid : uint) {   // nolint:STYLE037,STYLE038 - the norm, the rotation and both stores ride the pairs' registers

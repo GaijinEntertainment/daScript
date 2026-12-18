@@ -72,8 +72,8 @@ width: on this home `GkQsaArgs.rbase` and `pbase` are the slot, `rstride` and `p
 Kernel code writes that product in one place, `kv_at(row, width, e)`, and a store's row in `rt_store_at`; the folder
 gate holds kernel code to them. What stays 32-bit is a count the design bounds - a slice's rows and a row's keys, both
 positions - and a lane's offset inside one row. A dispatch's grid counts in 32 bits, so work that could outgrow it goes
-in runs: a device copy a GiB a dispatch (`device_copy_run`), the window's row stores a run of rows a
-dispatch (`pf_kv_rows_run`); an indexer's score dispatch is one chunk's rows, which the prefill cuts to a 16 MiB
+in runs: a device copy a GiB a dispatch (`device_copy_run`); the window's row store is a threadgroup a head and row, its
+grid well inside 32 bits; an indexer's score dispatch is one chunk's rows, which the prefill cuts to a 16 MiB
 score plane, and `metal_qsa_enc_score` refuses a grid past 32 bits by name. Every slice starts on a step (`arena_alloc`) and every layer's slab lies on one: a K/V row
 is a multiple of 32 elements and a ring a multiple of 32 rows. The window's half-row conversion binds each plane's
 destination at its own byte offset, so neither plane's rows count from the other's.

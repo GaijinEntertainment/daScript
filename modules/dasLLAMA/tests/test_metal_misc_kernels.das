@@ -3507,7 +3507,7 @@ def private dispatch_align_gate(t : T?; var dev, queue) {
             var dk = SqAttnDArgs(ring = s._0, hs = s._1)
             var rk = RopeStoreQ8Args(head_size = s._1)
             var rb = RopeStoreBQ8Args(head_size = s._1)
-            var fk = KvRowsArgs(nblk = s._2)
+            var fk = PfKvStoreArgs(hs = 32u, kvd = s._2 * 32u)
             enc_attn_nv4_c(null, b, 0ul, b, b, 0ul, b, b, b, sk, b, 1l, 32l)
             enc_attnp_nv4_c(null, b, 0ul, b, b, 0ul, b, b, b, pk, 1l, 32l)
             enc_attnb_nv4_c(null, b, b, b, b, b, b, b, 0ul, bk, b, 1l, 32l)
@@ -3517,7 +3517,7 @@ def private dispatch_align_gate(t : T?; var dev, queue) {
             enc_attndx_nv4_c(null, b, b, b, b, b, 0ul, b, b, 0ul, dk, 1l, 4l, 1l)
             enc_rpst_nv4_c(null, b, b, 0ul, b, 0ul, b, 0ul, b, b, b, rk, b, 64l)
             enc_rpstb_nv4_c(null, b, b, b, b, b, b, 0ul, b, rb, b, 64l, 1l)
-            enc_kv_rows_nv4(null, b, 0ul, b, 0ul, b, 0ul, b, 0ul, fk, 64l)
+            enc_pf_kv_store_nv4(null, b, b, b, b, b, fk, b, 0ul, b, 0ul, 2l, 1l, 32l)
             if (s._0 % 64u != 0u) {
                 want |> want_trips(["enc_attnp_nv4_c", "enc_attnpb_nv4_c"], "ka.ring % 64")
                 want |> want_trips(["enc_attnd_nv4_c", "enc_attndw_nv4_c", "enc_attndx_nv4_c"], "ka.ring % 32")
@@ -3527,7 +3527,7 @@ def private dispatch_align_gate(t : T?; var dev, queue) {
                 want |> want_trips(["enc_rpst_nv4_c", "enc_rpstb_nv4_c"], "ka.head_size % 64")
             }
             if (s._2 % 2u != 0u) {
-                want |> want_trips(["enc_kv_rows_nv4"], "ka.nblk % 2")
+                want |> want_trips(["enc_pf_kv_store_nv4"], "ka.kvd % 64")
             }
         }
         //! the all-queries and pick-list stamps over a block codec's region: a head of 256 trips none, 128 the 256-wide six, 192 all nine

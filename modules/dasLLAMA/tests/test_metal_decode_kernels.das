@@ -1368,20 +1368,11 @@ def private qkn_gate(t : T?; var dev, queue; f16dst, rows : bool; hs, nheads, kv
                 }
             }
             rope_tab_ref(want_qk, qb, hs, rot, qd, neox, tcos, tsin, r * halfr)
-            var inscope kr : array<float>
-            kr |> resize(kvd)
-            for (h in range(nkvh)) {
-                let hk = qkn_head_ref(qk, bias, qb + qd + h * hs, qd + h * hs, hs, hasbias, eps)
-                let hv = qkn_head_ref(qk, bias, qb + qd + kvd + h * hs, qd + kvd + h * hs, hs, hasbias, eps)
-                for (e in range(hs)) {
-                    kr[h * hs + e] = w[hs + e] * (hk.x[e] * hk.inv)
-                    want_va[vdst + h * hs + e] = (vmode == QKN_VFK ? hk.x[e] * hk.inv
-                        : (vmode == QKN_VNORM ? hv.x[e] * hv.inv : hv.x[e]))
-                }
-            }
-            rope_tab_ref(kr, 0, hs, rot, kvd, neox, tcos, tsin, r * halfr)
+            var inscope kv <- kv_rows_ref(qk, qb + qd, qk, qb + qd + kvd, bias, qd, qd + kvd, hasbias, w, hs, tcos, tsin, r * halfr, nkvh, hs,
+                rot, neox, true, vmode, eps)
             for (k in range(kvd)) {
-                want_ka[kdst + k] = kr[k]
+                want_ka[kdst + k] = kv.k[k]
+                want_va[vdst + k] = kv.v[k]
             }
         }
         let bqk = mc |> io_(qk)
@@ -1525,79 +1516,194 @@ def private rpst_q8_gate(t : T?; var dev, queue; hs, nheads, kv_mul : int; neox,
 }
 
 
-//! The window's roped K and V panel rows into a region slab of block `codec` (`enc_kv_rows_*`): the slab's bytes the CPU codec's
-//! (`kv_store_row`) byte for byte - under tq4 each head of `hs` rotated by the signed FWHT first (`fwht_signs_row`), the first
-//! row quantized without its rotation other bytes (the rotation's control)
-def private kvrows_gate(t : T?; var dev, queue; codec : string; rows, kvd, hs : int; far : bool = false) {
-    let tq4 = codec == "tq4"
-    let head = tq4 ? " hs={hs}" : ""   //! only the tq4 stamp reads the head: its rotation's width
-    let tag = "kvrows_{codec} rows={rows} kvd={kvd}{head}{far ? " far" : ""}"
+//! the K and V rows a head pass must leave off K rows at `kb` of `ks` and V rows at `vb` of `vs`, before any codec: each plus its
+//! bias row (`hasbias`: `bias` at `kbb` / `vbb`), K normed under `w` from `woff` (`norm`) and roped on the cos and sin rows at
+//! `tb`, V as `vmode` names it - the engine's CPU order
+def private kv_rows_ref(ks : array<float>; kb : int; vs : array<float>; vb : int; bias : array<float>; kbb, vbb : int; hasbias : bool;
+                        w : array<float>; woff : int; tcos, tsin : array<float>; tb, nkvh, hs, rot : int; neox, norm : bool; vmode : int;
+                        eps : float) : tuple<k : array<float>; v : array<float>> {
+    let kvd = nkvh * hs
+    var k, v : array<float>
+    k |> resize(kvd)
+    v |> resize(kvd)
+    for (h in range(nkvh)) {
+        let hk = qkn_head_ref(ks, bias, kb + h * hs, kbb + h * hs, hs, hasbias, eps)
+        let hv = qkn_head_ref(vs, bias, vb + h * hs, vbb + h * hs, hs, hasbias, eps)
+        for (e in range(hs)) {
+            k[h * hs + e] = norm ? w[woff + e] * (hk.x[e] * hk.inv) : hk.x[e]
+            v[h * hs + e] = (vmode == QKN_VFK ? hk.x[e] * hk.inv : (vmode == QKN_VNORM ? hv.x[e] * hv.inv : hv.x[e]))
+        }
+    }
+    rope_tab_ref(k, 0, hs, rot, kvd, neox, tcos, tsin, tb)
+    return <- (k <- k, v <- v)
+}
+
+//! `kv_rows_ref` over the fused store's panels: panel row `prow`'s K and V, no bias, its cos and sin rows
+def private kvstore_ref(ks, vs, w, tcos, tsin : array<float>; prow, nkvh, hs, rot : int; neox, norm : bool; vmode : int;
+                        eps : float) : tuple<k : array<float>; v : array<float>> {
+    let none : array<float>
+    let kvd = nkvh * hs
+    return <- kv_rows_ref(ks, prow * kvd, vs, prow * kvd, none, 0, 0, false, w, 0, tcos, tsin, prow * (rot / 2), nkvh, hs, rot, neox, norm,
+        vmode, eps)
+}
+
+def private kvstore_gate(t : T?; var dev, queue; dt : KVDtype; rows, nkvh, hs, rot : int; neox, norm : bool; vmode : int; ring : bool;
+                         far : bool = false) {
+    let tag = "kvstore {dt} rows={rows} nkvh={nkvh} hs={hs} rot={rot} neox={neox} norm={norm} v={vmode} ring={ring}{far ? " far" : ""}"
     return if (far && !far_room(t, dev, tag, [FAR_BIND_ROOM, FAR_BIND_ROOM]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
-        let sq = stamp_of(@@enc_kv_rows_q8)
-        let sn = stamp_of(@@enc_kv_rows_nv4)
-        let st = stamp_of(@@enc_kv_rows_tq4)
-        var pso = codec == "q8" ? (mc |> keep_stamp(sq, err)) : (codec == "nv4" ? (mc |> keep_stamp(sn, err)) : (mc |> keep_stamp(st, err)))
+        let s16 = stamp_of(@@enc_pf_kv_store_f16)
+        let s32 = stamp_of(@@enc_pf_kv_store_f32)
+        let sq = stamp_of(@@enc_pf_kv_store_q8)
+        let sn = stamp_of(@@enc_pf_kv_store_nv4)
+        let st = stamp_of(@@enc_pf_kv_store_tq4)
+        var pso = (dt == KVDtype.f16 ? (mc |> keep_stamp(s16, err)) : (dt == KVDtype.f32 ? (mc |> keep_stamp(s32, err))
+            : (dt == KVDtype.q8_0 ? (mc |> keep_stamp(sq, err)) : (dt == KVDtype.nvfp4 ? (mc |> keep_stamp(sn, err)) : (mc |> keep_stamp(st, err))))))
         return if (!pso_ok(t, tag, pso, err))
-        let rowb = kvd / 32 * codec_block_bytes(codec)
-        var inscope ks <- [for (k in range(rows * kvd)); 0.17 * float(k % 43) - 2.7]
-        var inscope vs <- [for (k in range(rows * kvd)); 0.11 * float(k % 27) - 1.5]
+        let kvd = nkvh * hs
+        let row0 = 2
+        let pos0 = 5
+        let nslots = ring ? 6 : pos0 + rows + 1   // a ring of six: positions 5, 6, 7 land at slots 5, 0, 1
+        let halfr = rot / 2
+        let rowb = int(kv_row_bytes(dt, int64(kvd)))
+        let eps = 1e-5
+        var inscope ks <- [for (k in range((row0 + rows) * kvd)); 0.17 * float(k % 43) - 2.7]
+        var inscope vs <- [for (k in range((row0 + rows) * kvd)); 0.11 * float(k % 27) - 1.5]
+        var inscope w <- [for (k in range(hs)); 0.6 + 0.04 * float(k % 11)]
+        var inscope tcos <- [for (k in range((row0 + rows) * halfr)); cos(0.017 * float((k * 5) % 83))]
+        var inscope tsin <- [for (k in range((row0 + rows) * halfr)); sin(0.017 * float((k * 5) % 83))]
         var inscope signs : array<float>
         tq4_fill_signs(signs, int64(hs))
-        var inscope krot := ks
-        var inscope vrot := vs
         var inscope kwant, vwant : array<uint8>
-        kwant |> resize(rows * rowb)
-        vwant |> resize(rows * rowb)
-        unsafe {
-            if (tq4) {
-                for (h in range(rows * kvd / hs)) {
-                    fwht_signs_row(addr(krot[h * hs]), addr<float const?>(signs[0]), int64(hs))
-                    fwht_signs_row(addr(vrot[h * hs]), addr<float const?>(signs[0]), int64(hs))
-                }
+        kwant |> resize(nslots * rowb)
+        vwant |> resize(nslots * rowb)
+        for (i in range(nslots * rowb)) {
+            kwant[i] = 0xFFu8   //! a NaN half and float, an unwritten block's NaN scale
+            vwant[i] = 0xFFu8
+        }
+        var inscope slots : array<int>
+        var kmax, vmax = 0.0   //! the CPU rows' largest magnitudes, the bar's scale
+        var inscope kraw : array<uint8>   //! tq4: the K rows quantized without their rotation, the rotation's control
+        kraw |> resize(nslots * rowb)
+        for (r in range(rows)) {
+            var inscope ref <- kvstore_ref(ks, vs, w, tcos, tsin, row0 + r, nkvh, hs, rot, neox, norm, vmode, eps)
+            let slot = ring ? (pos0 + r) % nslots : pos0 + r
+            slots |> push(slot)
+            for (e in range(kvd)) {
+                kmax = max(kmax, abs(ref.k[e]))
+                vmax = max(vmax, abs(ref.v[e]))
             }
-            for (r in range(rows)) {
-                kv_store_row(addr(kwant[0]), codec_dtype(codec), int64(kvd), int64(r), 0l, int64(kvd), addr<float const?>(krot[r * kvd]))
-                kv_store_row(addr(vwant[0]), codec_dtype(codec), int64(kvd), int64(r), 0l, int64(kvd), addr<float const?>(vrot[r * kvd]))
+            unsafe {
+                if (dt == KVDtype.tq4) {
+                    kv_store_row(addr(kraw[0]), dt, int64(kvd), int64(slot), 0l, int64(kvd), addr<float const?>(ref.k[0]))
+                    for (h in range(nkvh)) {
+                        fwht_signs_row(addr(ref.k[h * hs]), addr<float const?>(signs[0]), int64(hs))
+                        fwht_signs_row(addr(ref.v[h * hs]), addr<float const?>(signs[0]), int64(hs))
+                    }
+                }
+                kv_store_row(addr(kwant[0]), dt, int64(kvd), int64(slot), 0l, int64(kvd), addr<float const?>(ref.k[0]))
+                kv_store_row(addr(vwant[0]), dt, int64(kvd), int64(slot), 0l, int64(kvd), addr<float const?>(ref.v[0]))
             }
         }
         let shift = bind_at(far)
         let bks = mc |> in_(ks)
         let bvs = mc |> in_(vs)
-        let bkrow = mc |> row_out(rows * rowb, uint8(0xA5), shift)
-        let bvrow = mc |> row_out(rows * rowb, uint8(0xA5), shift)
+        let bw = mc |> in_(w)
+        let bcos = mc |> in_(tcos)
+        let bsin = mc |> in_(tsin)
         let bsg = mc |> in_(signs)
-        var ka = KvRowsArgs(rows = uint(rows), nblk = uint(kvd / 32), hs = uint(hs))
+        let bkd = mc |> row_out(nslots * rowb, 0xFFu8, shift)
+        let bvd = mc |> row_out(nslots * rowb, 0xFFu8, shift)
+        var ka = PfKvStoreArgs(hs = uint(hs), kvd = uint(kvd), half = uint(halfr), neox = neox ? 1u : 0u,
+            norm = norm ? 1u : 0u, eps = eps, v_from_k = vmode == QKN_VFK ? 1u : 0u, vnorm = vmode != QKN_VPLAIN ? 1u : 0u,
+            row0 = uint(row0), pos0 = uint(pos0), ring = ring ? uint(nslots) : 0u)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
-            let (k, v, kr, vr) = (mc.buf[bks], mc.buf[bvs], mc.buf[bkrow], mc.buf[bvrow])
-            let lanes = 2l * int64(rows) * int64(kvd)   // the window's own count: a lane an element
-            if (codec == "q8") {
-                stamp_run(sq, pso) {
-                    invoke(sq.enc, enc, k, 0ul, v, 0ul, kr, shift, kr, vr, shift, vr, ka, lanes)
+            let (k, v, bwn, c, s, kd, vd) = (mc.buf[bks], mc.buf[bvs], mc.buf[bw], mc.buf[bcos], mc.buf[bsin], mc.buf[bkd], mc.buf[bvd])
+            let (nwg, nr, h64) = (2l * int64(nkvh), int64(rows), int64(hs))
+            if (dt == KVDtype.f16) {
+                stamp_run(s16, pso) {
+                    invoke(s16.enc, enc, k, v, c, s, bwn, ka, kd, shift, vd, shift, nwg, nr, h64)
                 }
-            } elif (codec == "nv4") {
+            } elif (dt == KVDtype.f32) {
+                stamp_run(s32, pso) {
+                    invoke(s32.enc, enc, k, v, c, s, bwn, ka, kd, shift, vd, shift, nwg, nr, h64)
+                }
+            } elif (dt == KVDtype.q8_0) {
+                stamp_run(sq, pso) {
+                    invoke(sq.enc, enc, k, v, c, s, bwn, ka, kd, shift, vd, shift, kd, vd, nwg, nr, h64)
+                }
+            } elif (dt == KVDtype.nvfp4) {
                 stamp_run(sn, pso) {
-                    invoke(sn.enc, enc, k, 0ul, v, 0ul, kr, shift, vr, shift, ka, lanes)
+                    invoke(sn.enc, enc, k, v, c, s, bwn, ka, kd, shift, vd, shift, nwg, nr, h64)
                 }
             } else {
                 stamp_run(st, pso) {
-                    invoke(st.enc, enc, k, 0ul, v, 0ul, kr, shift, kr, vr, shift, vr, mc.buf[bsg], ka, 2l * int64(kvd / hs), int64(rows), int64(hs))
+                    invoke(st.enc, enc, k, v, c, s, bwn, ka, kd, shift, vd, shift, kd, vd, mc.buf[bsg], nwg, nr, h64)
                 }
             }
         }
         return if (!ran)
-        check_buf_exact(t, "{tag} kbytes", mc.buf[mc |> row_seen(bkrow, shift)], kwant)
-        check_buf_exact(t, "{tag} vbytes", mc.buf[mc |> row_seen(bvrow, shift)], vwant)
-        row_low_untouched(t, mc, tag, [bkrow, bvrow], length(kwant), 1, shift)
-        return if (!tq4)
-        var inscope raw_k : array<uint8>
-        raw_k |> resize(rowb)
-        unsafe {
-            kv_store_row(addr(raw_k[0]), KVDtype.tq4, int64(kvd), 0l, 0l, int64(kvd), addr<float const?>(ks[0]))
+        var inscope kgot <- buf_download(mc.buf[mc |> row_seen(bkd, shift)], nslots * rowb, type<uint8>)
+        var inscope vgot <- buf_download(mc.buf[mc |> row_seen(bvd, shift)], nslots * rowb, type<uint8>)
+        row_low_untouched(t, mc, tag, [bkd, bvd], nslots * rowb, 1, shift)
+        //! a quant step of the codec over a row's largest magnitude
+        let rel_quant_step = (dt == KVDtype.f32 ? 1e-5 : (dt == KVDtype.f16 ? 2e-3 : (dt == KVDtype.q8_0 ? 1.0 / 127.0 : 0.25)))
+        var kdiff, vdiff = 0.0
+        var worst_slot = -1
+        var bytes_off = 0
+        var first_off = -1
+        var fill_kept = true
+        for (slot in range(nslots)) {
+            let written = find_index(slots, slot) >= 0
+            for (i in range(rowb)) {
+                let at = slot * rowb + i
+                if (!written) {
+                    fill_kept = fill_kept && kgot[at] == 0xFFu8 && vgot[at] == 0xFFu8
+                } elif (kgot[at] != kwant[at] || vgot[at] != vwant[at]) {
+                    bytes_off += (kgot[at] != kwant[at] ? 1 : 0) + (vgot[at] != vwant[at] ? 1 : 0)
+                    first_off = first_off < 0 ? at : first_off
+                }
+            }
+            continue if (!written)
+            let dk = kv_row_max_diff(kgot, kwant, int64(slot * rowb), dt, int64(kvd))
+            let dv = kv_row_max_diff(vgot, vwant, int64(slot * rowb), dt, int64(kvd))
+            worst_slot = max(dk, dv) > max(kdiff, vdiff) ? slot : worst_slot
+            kdiff = max(kdiff, dk)
+            vdiff = max(vdiff, dv)
         }
-        var inscope first <- [for (i in range(rowb)); kwant[i]]
-        t |> success(mismatch_exact(first, raw_k) > 0, "{tag}: the first row quantized without its rotation is other bytes (the rotation's control)")
+        //! the controls' byte misses: each written row against the CPU bytes of the next one, and under tq4 the K rows quantized
+        //! without their rotation
+        var swapped_off = 0
+        var raw_off = 0
+        for (r in range(rows)) {
+            let (a, b) = (slots[r] * rowb, slots[(r + 1) % rows] * rowb)
+            for (i in range(rowb)) {
+                swapped_off += (kgot[a + i] != kwant[b + i] ? 1 : 0) + (vgot[a + i] != vwant[b + i] ? 1 : 0)
+                raw_off += kgot[a + i] != kraw[a + i] ? 1 : 0
+            }
+        }
+        to_log(LOG_INFO, ("{tag}: K off by {kdiff} of {kmax}, V off by {vdiff} of {vmax}, the worst at slot {worst_slot}; {bytes_off} bytes of " +
+            "{2 * rows * rowb} not the CPU codec's, the first at byte {first_off}; {swapped_off} off against the next row's\n"))
+        t |> success(fill_kept, "{tag}: the slots no row reaches keep the fill")
+        t |> success(kdiff <= rel_quant_step * kmax && vdiff <= rel_quant_step * vmax, "{tag}: the rows decode within a quant step of the CPU's (K {kdiff} of {kmax}, V {vdiff} of {vmax})")
+        if (dt != KVDtype.f32) {   // an f32 row's bytes are its floats, an ulp apart where the sums' order differs
+            t |> success(bytes_off * 50 <= 2 * rows * rowb, "{tag}: all but a fiftieth of the written bytes are the CPU codec's ({bytes_off} not)")
+            t |> success(swapped_off * 50 > 2 * rows * rowb, "{tag}: each row against the next row's CPU bytes misses more than a fiftieth ({swapped_off}), the byte compare's control")
+        }
+        if (dt == KVDtype.tq4) {
+            t |> success(raw_off * 50 > rows * rowb, "{tag}: the K rows quantized without their rotation are other bytes ({raw_off}), the rotation's control")
+        }
+        if (norm || rot > 0 || vmode != QKN_VPLAIN) {
+            var inscope ref <- kvstore_ref(ks, vs, w, tcos, tsin, row0, nkvh, hs, rot, neox, norm, vmode, eps)
+            var inscope off <- kvstore_ref(ks, vs, w, tcos, tsin, row0, nkvh, hs, rot, neox, !norm, vmode == QKN_VPLAIN ? QKN_VNORM : QKN_VPLAIN, eps)
+            t |> success(all_finite(ref.k) && all_finite(ref.v) && all_finite(off.k) && all_finite(off.v), "{tag}: the control's rows are finite")
+            var cdiff = 0.0
+            for (e in range(kvd)) {
+                cdiff = max(cdiff, max(abs(ref.k[e] - off.k[e]), abs(ref.v[e] - off.v[e])))
+            }
+            t |> success(cdiff > rel_quant_step * max(kmax, vmax), "{tag}: the rows with the norm and the V mode swapped land outside the bar ({cdiff})")
+        }
     }
 }
 
@@ -2202,13 +2308,15 @@ def test_metal_rope_store_kernels(t : T?) {
                 //! a q span off the 32-pair lattice (three heads of 96: 144 pairs): the K/V lanes start at the next simdgroup boundary past it
                 rpst_q8_gate(t, dev, queue, 96, 3, 3, true, false)
                 rpst_bq8_gate(t, dev, queue, 96, 3, 3, 2, false, true)
-                // the window rows' store: a lane an element over the rows, the dispatcher's count
-                kvrows_gate(t, dev, queue, "q8", 3, 128, 64)
-                kvrows_gate(t, dev, queue, "q8", 5, 96, 64)
-                kvrows_gate(t, dev, queue, "nv4", 3, 128, 64)
-                kvrows_gate(t, dev, queue, "nv4", 5, 192, 64)
-                kvrows_gate(t, dev, queue, "tq4", 3, 128, 64)
-                kvrows_gate(t, dev, queue, "tq4", 5, 512, 256)
+                for (dt in [KVDtype.f16, KVDtype.f32, KVDtype.q8_0, KVDtype.nvfp4, KVDtype.tq4]) {
+                    kvstore_gate(t, dev, queue, dt, 3, 2, 128, 128, true, true, QKN_VPLAIN, false)
+                    kvstore_gate(t, dev, queue, dt, 3, 4, 64, 64, false, false, QKN_VNORM, true)
+                    kvstore_gate(t, dev, queue, dt, 3, 2, 256, 64, true, true, QKN_VFK, true)
+                    kvstore_gate(t, dev, queue, dt, 2, 1, 512, 512, true, true, QKN_VNORM, false)
+                    if (dt != KVDtype.tq4) {
+                        kvstore_gate(t, dev, queue, dt, 3, 2, 96, 96, false, true, QKN_VPLAIN, false)
+                    }
+                }
                 rpst_tq4_gate(t, dev, queue, 64, 4, 2, true, true)
                 rpst_tq4_gate(t, dev, queue, 64, 4, 2, false, false)
                 rpst_tq4_gate(t, dev, queue, 64, 4, 2, false, false, huge = true)   //! the scale clamps to the half's range
@@ -2271,8 +2379,8 @@ def test_metal_rope_store_kernels(t : T?) {
                 rpst_q8_gate(t, dev, queue, 64, 4, 2, true, true, far = true)
                 rpst_q8_gate(t, dev, queue, 64, 4, 2, true, true, nv4 = true, far = true)
                 rpst_tq4_gate(t, dev, queue, 64, 4, 2, true, true, far = true)
-                for (codec in ["q8", "nv4", "tq4"]) {
-                    kvrows_gate(t, dev, queue, codec, 3, 128, 64, far = true)
+                for (dt in [KVDtype.f16, KVDtype.q8_0, KVDtype.nvfp4, KVDtype.tq4]) {
+                    kvstore_gate(t, dev, queue, dt, 3, 2, 128, 128, true, true, QKN_VPLAIN, true, far = true)
                 }
                 rpst_bq8_gate(t, dev, queue, 64, 4, 2, 3, true, false, nv4 = true, far = true)
                 rpst_btq4_gate(t, dev, queue, 64, 4, 2, 2, true, true, far = true)
