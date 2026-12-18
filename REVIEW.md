@@ -52,3 +52,9 @@ any list it expands - a `.cpp` reached only by the compiler, the interpreter, or
 only macros and other compile-time code call is a defect - move that `.cpp` to
 `LIBDASCRIPT_COMPILER_SRC`.** Every runtime source links into every JIT exe, standalone context
 and `-lib` library, so a misplaced one grows them all.
+
+**A diff that adds a read of a program option, or changes a read's option name - `find_arg` on
+`_options` in daslang, a `get...Option` method on a program's `options` in C++ - adds a test
+that sets the option on a script's own `options` line, with no command-line flag for it, and
+fails when the read misspells the name.** A misnamed read compiles and silently keeps its
+default.
