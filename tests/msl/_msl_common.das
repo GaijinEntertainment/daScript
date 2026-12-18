@@ -328,6 +328,7 @@ class Simd {
         uo[i] = ((simd_sum(ua[i]) + simd_shuffle(ua[i], lane)) +
             (simd_shuffle_up(ua[i], 1u) + simd_shuffle_down(ua[i], 1u))) + simd_shuffle_xor(ua[i], 1u)
         fo[i] = fo[i] + simd_max(fa[i])
+        simdgroup_barrier()
         meta[i] = (lane + gl_SubgroupSize) + (gl_NumSubgroups + gl_SubgroupID)
     }
 }
@@ -1338,6 +1339,7 @@ def public declared_msl_census : table<string> {   // nolint:STYLE038 — one fl
         "call.barrier",
         "call.memory_barrier_shared",
         "call.memory_barrier_buffer",
+        "call.simdgroup_barrier",
         "call.arena_step",
         // atomics
         "call.atomic_add.dev.i32",

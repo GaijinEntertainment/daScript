@@ -83,6 +83,10 @@ Cross-GPU parity of one source is secondary. Current entries:
   CUDA emitter has a lowering for them. The CPU bodies of the same declarations are the
   reference a kernel is held to. A body that calls one is a Metal-only kernel (dasLLAMA's rows8 matrix
   forms and the block drafter's matrix attention). Deliberate, target-specific.
+- **`simdgroup_barrier` is Metal-only; the asymmetry is pending, not deliberate.** It meets a simdgroup's lanes over
+  threadgroup memory without the whole threadgroup (`simdgroup_barrier(mem_flags::mem_threadgroup)`); a body that calls it
+  is a Metal-only kernel (dasLLAMA's per-simdgroup staged codec flash). SPIR-V could lower it as a subgroup-scope
+  `OpControlBarrier` and CUDA as `__syncwarp`; neither emitter has the builtin.
 - **A kernel body calling a `[spirv_decode]` method directly is Vulkan-only; pending, not
   deliberate.** dasSpirv emits the call as an ordinary function - on a plane element the
   callee takes the element's index and chains through the plane, on a copy the struct

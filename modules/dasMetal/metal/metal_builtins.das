@@ -20,6 +20,10 @@ require daslib/f16_cvt
 
 // ===== loop shaping =====
 // ===== simdgroup reductions + shuffles (Metal spellings — the Metal value-add) =====
+//! simdgroup_barrier(): the simdgroup's lanes meet, their
+//! threadgroup-memory writes seen by the simdgroup
+[sideeffects] def public simdgroup_barrier() : void {}
+
 // simd_sum(v): sum of v across the simdgroup's active lanes.
 [unused_argument(v), sideeffects] def public simd_sum(v : auto(TT)) : TT => v
 
