@@ -105,6 +105,19 @@ def private walked_by_collector(var candidates : array<Function?>) : bool {
 def private asked(prog : Program?; from_cli : int; name : string) : int =>
     from_cli > 0 ? from_cli : ((prog._options |> find_arg(name)) ?as tInt ?? 0)
 
+//! writes the blob and its map beside the source, and the map to the
+//! perf map
+def private dump_program(jit : JitProgram; code : NativeCode; source : string) {
+    let map <- jit_map(jit, code, source)
+    let prefix = dump_prefix(map.source)
+    if (write_dump(map, jit.a.code, prefix)) {
+        to_log(LOG_WARNING, "jit_x64: dumped {prefix}.bin and .map\n")
+    } else {
+        to_log(LOG_ERROR, "jit_x64: could not write {prefix}.bin and .map\n")
+    }
+    append_perf_map(map)
+}
+
 //! true when it installed native code
 def private jit_program(prog : Program?; var ctx : Context; before_bodies : bool) : bool {
     let started = ref_time_ticks()
@@ -166,20 +179,14 @@ def private jit_program(prog : Program?; var ctx : Context; before_bodies : bool
     let emitted = get_time_usec(started)
     let code = jit_install(jit, ctx)
     if (jit.dump && code.size != 0) {
-        let map <- jit_map(jit, code, source)
-        let prefix = dump_prefix(map.source)
-        if (write_dump(map, jit.a.code, prefix)) {
-            to_log(LOG_WARNING, "jit_x64: dumped {prefix}.bin and .map\n")
-        } else {
-            to_log(LOG_ERROR, "jit_x64: could not write {prefix}.bin and .map\n")
-        }
-        append_perf_map(map)
+        dump_program(jit, code, source)
     }
     let who = is_compiling_macros() ? "macro module {compiling_module().name}: " : ""
     let when = before_bodies ? "before bodies, " : ""
     to_log(LOG_INFO, "jit_x64: {who}{when}{compiled} functions native, " +
-        "{length(kept)} interpreted, {code.size} bytes, emit {emitted} usec, " +
-        "plan {jit.plan_usec} usec, {jit.replanned} planned twice, " +
+        "{length(kept)} interpreted, {code.code_size} bytes of code, " +
+        "{data_bytes(code)} bytes of data, " +
+        "emit {emitted} usec, plan {jit.plan_usec} usec, {jit.replanned} planned twice, " +
         "install {get_time_usec(started) - emitted} usec\n")
     for (line in kept) {
         to_log(LOG_INFO, "jit_x64: interpreted {line}\n")

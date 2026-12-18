@@ -1804,7 +1804,7 @@ def test_float3(t : T?) {
         //! option picks is still emitted; the locals of the others live in
         //! registers
         var code = jit_these(t, ["v3mix", "v3pass", "v3calls", "sim"], wide_load, 1)
-        sizes |> push(code.size)
+        sizes |> push(code.code_size)
         t |> success(has_jit_fastpath(@@v3mix) && has_jit_fastpath(@@v3calls),
                      "the float3 kernels run native code")
         t |> equal(v3mix(g_v3a, g_v3b, g_fa), want_mix)
@@ -1881,7 +1881,7 @@ def test_vec3_ldu_hint(t : T?) {
     var hinted = jit_these(t, ["v3mix_ldu", "sim_ldu"], false, 1)
     t |> equal(v3mix(g_v3a, g_v3b, g_fa), want)
     t |> equal(v3mix_ldu(g_v3a, g_v3b, g_fa), want)
-    t |> success(hinted.size < plain.size, "the hinted function is the shorter code")
+    t |> success(hinted.code_size < plain.code_size, "the hinted function is the shorter code")
     unsafe(remove_jit(@@v3mix))
     unsafe(remove_jit(@@sim))
     unsafe(remove_jit(@@sim_ldu))
@@ -6541,7 +6541,7 @@ def late_then_refused(n : int) : int {
     return length(s) + int(d)
 }
 
-[test(description = "a function refused after it laid a late extern call takes its slot table label back, and a neighbour that calls the same extern installs and answers natively")]
+[test(description = "a function refused after it laid a late extern call takes its slot and records back, and a neighbour that calls the same extern installs and answers natively")]
 def test_late_extern_rolled_back(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -6554,8 +6554,8 @@ def test_late_extern_rolled_back(t : T?) {
         let why = jit_function(prog, fun)
         t |> success(!empty(why), "the refusal gives a reason")
     }
-    t |> equal(length(prog.extern_slots), 1, "the late call was laid before the refusal")
-    t |> equal(prog.slot_block.id, -1, "the refusal took the slot table label back")
+    t |> equal(length(prog.extern_slots), 0, "the refusal took its late slot back")
+    t |> equal(length(prog.records), 0, "and every record of the data area it made")
     jit_into(t, prog, ["late_extern_calls"])
     var code = jit_install(prog, this_context())
     t |> success(has_jit_fastpath(@@late_extern_calls) && !has_jit_fastpath(@@late_then_refused),
@@ -6563,6 +6563,47 @@ def test_late_extern_rolled_back(t : T?) {
     t |> equal(late_extern_calls(5l), want)
     t |> equal(late_then_refused(g_seven), 1 + 4323)
     unsafe(remove_jit(@@late_extern_calls))
+    release(code)
+}
+
+[test(description = "every address native code reads through a slot sits in the data area on the pages after the code, and none of them appears in the code itself")]
+def test_code_holds_no_address(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var prog = JitProgram()
+    jit_globals(prog, this_context())
+    jit_into(t, prog, ["table_find", "late_extern_calls"])
+    var addresses : table<uint64>
+    var slots : array<Label>
+    for (address, slot in keys(prog.address_slots), values(prog.address_slots)) {
+        addresses |> insert(address)
+        slots |> push(slot)
+    }
+    t |> success(length(addresses) > 2, "the functions read addresses of the runtime")
+    var code = jit_install(prog, this_context())
+    t |> success(code.code_size > 0 && code.code_size < code.size, "the data area follows the code")
+    for (slot in slots) {
+        t |> success(label_offset(prog.a, slot) >= data_start(code.code_size),
+                     "a slot is in the data area")
+    }
+    var found = 0
+    unsafe {
+        let bytes = reinterpret<uint8?>(code.code)
+        for (at in range(code.code_size - 7)) {
+            var v = 0ul
+            for (b in range(8)) {
+                v |= uint64(bytes[at + b]) << uint64(8 * b)
+            }
+            found += key_exists(addresses, v) ? 1 : 0
+        }
+    }
+    t |> equal(found, 0, "no address in the code")
+    unsafe {
+        remove_jit(@@table_find)
+        remove_jit(@@late_extern_calls)
+    }
     release(code)
 }
 

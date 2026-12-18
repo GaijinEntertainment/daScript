@@ -9,16 +9,16 @@ require daslib/strings_convert
 require math
 require strings
 
-//! what a row of the map names. A function, a thunk, a text and a
-//! constant stand alone; every other kind sits inside the function
-//! before it
+//! what a row of the map names. A function, a thunk, a text, a
+//! constant and a data record stand alone; every other kind sits
+//! inside the function before it
 enum MapKind {
     func        //! the entry of a compiled function
     body        //! the body of a block, compiled in the middle of its function
     resume      //! the function's own code going on after a block body
     stub        //! the code a failed runtime check jumps to
     thunk       //! hands a call of a function that did not compile to the interpreter
-    place       //! the bytes of a source place
+    data        //! a record of the data area after the code
     text        //! the bytes of a string
     wide        //! a 16-byte vector constant
     //! the entry the interpreter calls for a function whose own entry
@@ -26,7 +26,7 @@ enum MapKind {
     wrapper
 }
 
-let private KIND_NAMES = fixed_array("function", "block", "resume", "check", "thunk", "line",
+let private KIND_NAMES = fixed_array("function", "block", "resume", "check", "thunk", "data",
                                      "text", "const", "wrapper")
 
 struct MapRow {
@@ -52,11 +52,11 @@ struct JitMap {
 def kind_name(kind : MapKind) : string => KIND_NAMES[int(kind)]
 
 def is_data(kind : MapKind) : bool =>
-    kind == MapKind.place || kind == MapKind.text || kind == MapKind.wide
+    kind == MapKind.data || kind == MapKind.text || kind == MapKind.wide
 
 def stands_alone(kind : MapKind) : bool =>
     (kind == MapKind.func || kind == MapKind.thunk || kind == MapKind.text || kind == MapKind.wide
-        || kind == MapKind.wrapper)
+        || kind == MapKind.wrapper || kind == MapKind.data)
 
 //! where the row `index` stops being code or data of its own: the
 //! offset of the row after it

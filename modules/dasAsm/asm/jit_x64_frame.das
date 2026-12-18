@@ -7,6 +7,7 @@ require asm/asm_x64
 require asm/jit_x64_map public
 require asm/jit_x64_unwind public
 require daslib/ast_boost
+require daslib/math_boost
 require daslib/rtti
 require jit
 require math
@@ -306,16 +307,21 @@ struct WideConst {
     lanes : uint[4]
 }
 
-//! where a global variable lives: its offset in the context's block
-//! of globals, or in the block of shared ones addresses the code
-//! reads as one table: `count` of them from `first` in the program's
-//! `pointers`
-struct PointerTable {
+//! bytes of the blob's data area, laid at install after the code's
+//! pages: an address the code reads, a description of a type, a
+//! source place. Code reaches them by their labels, so no address
+//! sits in the code itself
+struct DataRecord {
     target : Label = Label()
-    first : int
-    count : int
+    bytes : array<uint8>
+    //! where in `bytes` an 8-byte word holds the address of a label of
+    //! the blob, and the label
+    label_addresses : array<tuple<at : int; target : Label>>
+    map_name : string
 }
 
+//! where a global variable lives: its offset in the context's block
+//! of globals, or in the block of shared ones
 struct GlobalSlot {
     offset : int = -1
     is_shared : bool = false
@@ -333,10 +339,17 @@ struct JitProgram {
     called : table<uint64; Callee>      //! every das function some compiled function calls
     wide : array<WideConst>
     text_bytes : array<TextBytes>
-    tables : array<PointerTable>
-    pointers : array<uint64>
+    records : array<DataRecord>
+    //! by address, the record holding an address the code reads
+    address_slots : table<uint64; Label>
+    //! by the address of the runtime's record of a type, a structure or
+    //! an enumeration, the blob's copy of it
+    rtti_copies : table<uint64; Label>
+    //! by `module::name`, the blob's record of a handled type's
+    //! annotation
+    annotation_infos : table<string; Label>
     //! the labels bound when the program is installed: entries, texts,
-    //! constants
+    //! constants, the records of the data area
     late : table<int>
     //! the context the program is compiled for; jit_globals sets it
     ctx : Context?
@@ -384,9 +397,7 @@ struct JitProgram {
     externs : table<uint64; string>
     //! by function, the slot of a bound extern whose library loads at
     //! its first call: the runtime fills it then
-    extern_slots : table<uint64; int>
-    //! the address of the writable block of those slots, laid at install
-    slot_block : Label = Label()
+    extern_slots : table<uint64; Label>
     //! the program runs under the debugger or the profiler: each function
     //! keeps its locals in the frame the interpreter's call pushed on the
     //! context stack, every das call and block invoke goes the
@@ -421,26 +432,56 @@ def debug_thunk_of(var prog : JitProgram; fun : uint64) : Label =>
 def native_arguments(prog : JitProgram; fun : Function const?) : int =>
     prog.debug_frames ? -1 : native_arguments(fun)
 
-//! the slot of the late-bound extern `func`
-def extern_slot(var prog : JitProgram; func : Function const?) : int {
-    if (prog.slot_block.id < 0) {
-        prog.slot_block = late_label(prog)
-    }
-    let key = intptr(func)
-    let known = prog.extern_slots?[key] ?? -1
-    return known if (known >= 0)
-    let slot = length(prog.extern_slots)
-    prog.extern_slots |> insert(key, slot)
-    return slot
+def align(var r : DataRecord; to : int) {
+    r.bytes |> resize(round_up(length(r.bytes), to))
 }
 
-//! the runtime address `address` as the code loads it; the map
-//! remembers it as `name`
-def runtime(var prog : JitProgram; address : void?; name : string) : uint64 {
-    if (prog.dump) {
-        prog.externs |> insert(intptr(address), name)
+//! `v` on its C alignment, as the runtime's own structures lay it out
+def put(var r : DataRecord; v : auto(TT)) {
+    let size = typeinfo sizeof(v)
+    align(r, size)
+    let at = length(r.bytes)
+    r.bytes |> resize(at + size)
+    unsafe {
+        *addr<TT -const?>(r.bytes[at]) = v
     }
-    return intptr(address)
+}
+
+//! the address of the label `l`, or null for a label never made
+def put_address(var r : DataRecord; l : Label) {
+    align(r, 8)
+    if (l.id >= 0) {
+        r.label_addresses |> push((at = length(r.bytes), target = l))
+    }
+    put(r, 0ul)
+}
+
+//! a record of 8 bytes holding `value`, kept in `tab` under `k`
+def private word_of(var prog : JitProgram; var tab : table<auto(KT); Label>; k : KT;
+                    map_name : string; value : uint64) : Label {
+    return late_of(prog, tab, k) $(l) {
+        var r = DataRecord(target = l, map_name = map_name)
+        r |> put(value)
+        prog.records |> emplace(r)
+    }
+}
+
+//! the slot of the late-bound extern `func`: null until its first
+//! call fills it
+def extern_slot(var prog : JitProgram; func : Function const?) : Label =>
+    word_of(prog, prog.extern_slots, intptr(func), "late {func.name}", 0ul)
+
+//! the 8 bytes of the data area that hold the address `value`; one
+//! record an address
+def address_slot(var prog : JitProgram; map_name : string; value : uint64) : Mem =>
+    mem(word_of(prog, prog.address_slots, value, map_name, value))
+
+//! the slot of the runtime address `address`
+def runtime_slot(var prog : JitProgram; address : void?; map_name : string) : Mem {
+    if (prog.dump) {
+        prog.externs |> insert(intptr(address), map_name)
+    }
+    return prog |> address_slot(map_name, intptr(address))
 }
 
 //! the register the integer argument `i` of a C call travels in, or
@@ -940,19 +981,22 @@ def is_signed(t : TypeDeclPtr) : bool {
 def wide(bits : int) : int => max(bits, 32)
 
 //! the label kept in `tab` for `k`, made on the first ask and bound
-//! when the program is installed
-def private late_of(var prog : JitProgram; var tab : table<auto(KT); Label>; k : KT) : Label {
-    var res = Label()
-    var found = false
-    tab |> get(k) $(l) {
-        res = l
-        found = true
+//! when the program is installed; `made` runs on the first ask, once
+//! the label is in `tab`
+def late_of(var prog : JitProgram; var tab : table<auto(KT); Label>; k : KT;
+            made : block<(l : Label) : void>) : Label {
+    let known = tab?[k] ?? Label()
+    return known if (known.id >= 0)
+    let l = late_label(prog)
+    tab |> insert(k, l)
+    made |> invoke(l)
+    return l
+}
+
+def late_of(var prog : JitProgram; var tab : table<auto(KT); Label>; k : KT) : Label {
+    return late_of(prog, tab, k) $(_l) {
+        pass
     }
-    if (!found) {
-        res = late_label(prog)
-        tab |> insert(k, res)
-    }
-    return res
 }
 
 def entry_of(var prog : JitProgram; fun : uint64) : Label => late_of(prog, prog.entries, fun)
@@ -1365,7 +1409,8 @@ class JitFrame : AstConstVisitor {
         return a.offset == b.offset if (a.kind == LocKind.ind && b.kind == LocKind.ind
                                         && a.imm != 0l && a.imm == b.imm)
         return (a.kind == b.kind && a.reg == b.reg && a.offset == b.offset
-            && a.mem.base == b.mem.base && a.mem.index == b.mem.index && a.mem.disp == b.mem.disp)
+            && a.mem.base == b.mem.base && a.mem.index == b.mem.index && a.mem.disp == b.mem.disp
+            && a.mem.anchor.id == b.mem.anchor.id)
     }
 
     def valued(l : Loc) : Loc {
@@ -2575,8 +2620,7 @@ class JitFrame : AstConstVisitor {
     //! the host's convention wants them
     def call_runtime(target : void?; name : string) {
         about_to_call(name)
-        prog.a |> mov(Reg.rax, *prog |> runtime(target, name))
-        prog.a |> call(Reg.rax)
+        prog.a |> call(*prog |> runtime_slot(target, name))
     }
 
     //! keeps the bytes of a source place and answers where they are in
@@ -2592,10 +2636,9 @@ class JitFrame : AstConstVisitor {
         return offset
     }
 
-    //! a label of the source place `at`, laid down after the function's
-    //! code
+    //! a label of the source place `at`, a record of the data area
     def place(at : LineInfo) : Label {
-        let l = new_label(prog.a)
+        let l = late_label(*prog)
         placed |> push(Place(target = l, at = remember(at)))
         return l
     }
@@ -2936,16 +2979,12 @@ class JitFrame : AstConstVisitor {
         prog.a |> ret()
     }
 
-    //! the bytes of the source place kept at `at` in `places`, laid at
-    //! `target`, on the 8-byte boundary the runtime reads a `LineInfo`
-    //! at
-    def lay_place(target : Label; at : int) {
-        prog.a |> align(8, false)
-        *prog |> note(MapKind.place, "")
-        prog.a |> bind(target)
-        for (b in range(typeinfo sizeof(type<LineInfo>))) {
-            prog.a |> db(uint(places[at + b]))
-        }
+    //! a record of the data area at `target`: the `LineInfo` kept at
+    //! `at` in `places`
+    def keep_place(target : Label; at : int) {
+        var r = DataRecord(target = target, map_name = "place")
+        r.bytes <- [for (b in range(typeinfo sizeof(type<LineInfo>))); places[at + b]]
+        prog.records |> emplace(r)
     }
 
     //! the entry of a block body: its own saved registers and slots, the
@@ -3058,7 +3097,7 @@ class JitFrame : AstConstVisitor {
     def lay_checks() {
         for (i in range(checks_from, length(checks))) {
             let c & = unsafe(checks[i])
-            let at = new_label(prog.a)
+            let at = late_label(*prog)
             let named = c.lock == 0 ? c.text : (c.lock == 1 ? "array lock" : "array unlock")
             *prog |> note(MapKind.stub, named)
             prog.a |> bind(c.target)
@@ -3068,19 +3107,18 @@ class JitFrame : AstConstVisitor {
                 prog.a |> mov(ca(1), Reg.rcx)
                 arg_reg(0, CTX)
                 arg_label(2, at)
-                prog.a |> mov(Reg.rax,
-                              c.lock == 1 ? *prog |> runtime(get_jit_array_lock(),
-                                                             "jit_array_lock") : *prog |> runtime(
-                    get_jit_array_unlock(), "jit_array_unlock"))
+                let lock = *prog |> runtime_slot(get_jit_array_lock(), "jit_array_lock")
+                let unlock = *prog |> runtime_slot(get_jit_array_unlock(), "jit_array_unlock")
+                prog.a |> mov(Reg.rax, c.lock == 1 ? lock : unlock)
             } else {
                 arg_label(0, text_of(*prog, c.text))
                 arg_reg(1, CTX)
                 arg_label(2, at)
-                prog.a |> mov(Reg.rax, *prog |> runtime(get_jit_exception(), "jit_exception"))
+                prog.a |> mov(Reg.rax, *prog |> runtime_slot(get_jit_exception(), "jit_exception"))
             }
             prog.a |> call(Reg.rax)
             prog.a |> int3()
-            lay_place(at, c.at)
+            keep_place(at, c.at)
         }
         checks |> resize(checks_from)
     }
@@ -3148,7 +3186,7 @@ class JitFrame : AstConstVisitor {
         probe(taken, Reg.rbp)
         lay_checks()
         for (p in placed) {
-            lay_place(p.target, p.at)
+            keep_place(p.target, p.at)
         }
         end_frame(taken)
     }

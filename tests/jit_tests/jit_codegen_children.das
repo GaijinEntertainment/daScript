@@ -403,7 +403,8 @@ def private asm_code_bytes(lines : array<string>) : int {
     for (ln in lines) {
         continue if (find(ln, "functions native") < 0)
         for (part in split(ln, ", ")) {
-            return to_int(slice(part, 0, length(part) - 6)) if (ends_with(part, " bytes"))
+            let unit = " bytes of code"
+            return to_int(slice(part, 0, length(part) - length(unit))) if (ends_with(part, unit))
         }
     }
     return -1
