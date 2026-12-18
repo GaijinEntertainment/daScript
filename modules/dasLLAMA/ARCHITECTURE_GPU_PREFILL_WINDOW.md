@@ -63,7 +63,7 @@ The FastConformer towers' all-heads attention takes it (`fc_dev_attach`); the pr
 
 Five dispatches a layer replace the trio's three:
 
-- **The K/V twin passes** (`enc_kv_twin`, `MetalHalfRows` twice) convert the layer's K and V
+- **The K/V twin passes** (`MetalHalfRows` twice) convert the layer's K and V
   panels to halves over all `nk64` rows, the softmax scale folded into K. The twins are one
   scratch pair every layer rewrites: the K/V panels are themselves rebuilt each window, so no
   twin outlives its layer.
@@ -184,12 +184,18 @@ row of them comes to the host: no Metal driver decodes a K/V row on the host (`R
 fails a `dasllama_metal_*` function that calls the host codec's row decode).
 
 **Every window that stores rows is region-fed: it keeps no K/V past its own rows, and its attention reads every key in place
-in the region, in the session's codec.** Each layer's rows go from the window's own f32 rows into the region's slab at their
-positions (`pf_enc_seg_rows`): an f16 slab through the `MetalHalfRows` pair, a q8_0 slab through `MetalKvRowsQ8`, a
-simdgroup a 32-block and a lane an element on the decode's q8 store shell (`quantize_q8kv_row`'s scale and rounding), a tq4
-slab through `MetalKvRowsTq4`, a threadgroup a (head, row) rotating the head by the signed transform and quantizing it on the
-decode's tq4 shell, an nvfp4 slab through `MetalKvRowsNv4` on the q8 feed's grid (`quantize_nvfp4kv_row`'s bytes), an f32
-slab a row copy (`pf_enc_kv_feed`). The window flash then reads every key there, the slab bound at its byte offset in the
+in the region, in the session's codec.** A layer's K and V projections write the window's rows into ONE f32 panel pair every
+layer shares (`pf_kv_panels_acquire`) - a layer's rows live from its projections to its store, and the dispatch tracker orders
+the next layer's projections behind this layer's store. A projection tile is 32 rows by 64 columns and the split-K and
+matrix-unit forms hold no finished row, while the norm and the rope need a whole head (a NEOX pair spans half of it), so the
+rows reach the codec in a pass of their own: the fused store (`MetalPfKvStoreT`, `pf_enc_kv_store`), a threadgroup a (head,
+row), normalizes K under its weight row and ropes it, takes V as it stands, under its own rms, or as the raw K row (a layer
+with no v plane), and writes the head at its row's slot in the session's codec - halves, floats, a q8_0 block a simdgroup
+(`quantize_q8kv_row`'s scale and rounding; a q8_0 or tq4 block scale past the half's range stores as 65504, where the CPU
+codec's convert stores an infinity), an nvfp4 half-group a simdgroup (`quantize_nvfp4kv_row`'s bytes), a tq4 head
+rotated by the signed transform and quantized on the decode's tq4 shell. Its pairs, sums and rotation are the q/k pass's
+(`GkQknRopeKv`), so a stored value is the float that pass would have left; the q/k pass itself takes the Q heads alone. A
+ringed layer's row lands at `kv_ring_row` of its position. The window flash then reads every key there, the slab bound at its byte offset in the
 arena (`#prefill-attn-flash`): an f16 slab's halves as they are, another codec's rows decoded as the flash stages them. So
 a window's attention reads its own rows as the region stores them, as the CPU chain's and every later step's does: one window
 over a prompt and the same prompt in several land the same row. The region's K carries no softmax scale, so the Q halves do -
@@ -201,7 +207,7 @@ after (`enc_fwht_unsign`). A tq4 head is a power of two of 32 to 512 elements - 
 The window needs a form to read the region's keys: the flash at its heads over its codec, or none where no row attends
 densely - an indexer model's window whose segments all start past the dense rows, every row over its picks
 (`pf_qsa_all_picked`, `ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa`). A window with neither declines (`kv_rows`). A ringed
-layer's rows land in ring pieces cut at the wrap (`kv_region_ring_pieces`).
+layer's rows land at their ring slots across the wrap.
 
 **On a model with a ringed layer a window that stores K/V holds at most the ring's slack, and a longer prefill goes in
 consecutive windows of it.** The Metal home registers the slack as the engine's window cap (`metal_prefill_window_cap`,
@@ -213,10 +219,12 @@ layer reads them (`ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring`). A segment past
 that keeps its hidden rows is an output-only one, which stores none, and goes whole.
 
 **An output-only window from its histories' starts stores no row: its attention reads an f16 copy of its own rows.** A
-window that keeps its hidden rows with the logits skipped - the embedding API's - converts each layer's K and V rows to halves
-in one window-sized pair (`enc_kv_twin`), a key step of zeros behind them, and runs the f16 flash over the pair, a segment at
-its rows' offset: a segment under one key step reads a whole step, the causal mask dropping the keys past its rows, whose
-values must still be finite. No history is copied - the window has none - and the pair goes with the window.
+window that keeps its hidden rows with the logits skipped - the embedding API's - stores each layer's K and V rows through the
+fused store into a window-sized pair of halves, a key step of zeros behind them, and runs the f16 flash over the pair, a
+segment at its rows' offset: a segment under one key step reads a whole step, the causal mask dropping the keys past its rows,
+whose values must still be finite. The layers share one pair, which the next layer's store overwrites; a layer that lends
+its K/V to a later one keeps its own, which the borrowers read after the shared pair has moved on (`pf_self_halves_acquire`).
+No history is copied - the window has none - and the pairs go with the window.
 
 **The watermark moves to the window's end, and a window that fails leaves it at the window's first row** - the rows before it
 stand. An output-only window that continues a history declines (`kv_rows`).

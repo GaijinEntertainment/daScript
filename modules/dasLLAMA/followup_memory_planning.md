@@ -34,10 +34,11 @@ and `pinned` takes it.
 
 # Metal
 
-## A window's own K/V rows pass through f32 panels before the region
+## A window's K/V rows pass through one f32 panel pair
 
-**Code:** `pf_kv_panels_acquire`, `pf_enc_seg_rows`, the self-fed window's `enc_kv_twin` (`dasllama/dasllama_metal_prefill.das`).
-**Problem:** Each layer's K and V GEMMs write the window's rows as f32 panels, which the store then converts into the
-region's codec, and an output-only window converts them again into an f16 copy its flash reads: window-sized copies a layer.
-**Done when:** The GEMMs write a window's K/V rows straight into the region slab in its codec, and no window holds an f32 K/V
-panel.
+**Code:** `pf_kv_panels_acquire`, `pf_enc_kv_store` (`dasllama/dasllama_metal_prefill.das`), `MetalPfKvStoreT`.
+**Problem:** A layer's K and V projections write the window's rows into an f32 panel pair the fused store reads back, so the
+rows cross device memory once more than their codec needs: the projection tile (32 rows by 64 columns), the split-K forms'
+partial planes and the matrix unit's stores hold no finished head, while the norm and the rope read the whole head.
+**Done when:** The K and V projections write a window's rows into the region slab in its codec, and no window holds an f32
+K/V panel.

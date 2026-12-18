@@ -64,16 +64,12 @@ def private heavy_kernel(lk : string) : bool {
         || find(lk, "rowstat") >= 0 || find(lk, "pexp") >= 0)
 }
 
-//! the draft head's prompt warm runs its K/V alone
-//! (`ARCHITECTURE_GPU_MTP.md#mtp-verify-draft-warm`): it adds no
-//! attention, routed or FFN dispatch; the rope count rising is the
-//! control
 def private warm_cell(t : T?; m : Model; tag : string; prompt : array<int64>) {
     var inscope off <- prefill_census(m, prompt, false)
     var inscope on <- prefill_census(m, prompt, true)
     var moved : array<string>
     var heavy = 0l
-    var rope = 0l
+    var stores = 0l
     for (k, n in keys(on), values(on)) {
         let d = n - (off?[k] ?? 0l)
         continue if (d == 0l)
@@ -82,13 +78,13 @@ def private warm_cell(t : T?; m : Model; tag : string; prompt : array<int64>) {
         if (heavy_kernel(lk)) {
             heavy += d
         }
-        if (find(lk, "rope") >= 0) {
-            rope += d
+        if (find(lk, "pf_kv_store") >= 0) {
+            stores += d
         }
     }
     to_log(LOG_INFO, "metal warm census {tag}: the warm's extra dispatches {moved}\n")
-    t |> success(rope > 0l, ("{tag} warm: the head's K rows were roped and stored ({rope} extra " +
-        "rope dispatches)"))
+    t |> success(stores > 0l, ("{tag} warm: the head's K rows were roped and stored ({stores} extra " +
+        "K/V store dispatches)"))
     t |> equal(heavy, 0l, ("{tag} warm: no attention, routed, shared-expert or FFN activation " +
         "dispatch for the head ({moved})"))
     delete moved
@@ -446,8 +442,7 @@ def private walk_attn_asserts(t : T?; m : Model; tag, kind : string; count : arr
     let c = m.config
     let fused_shape = fused_attn_shape(c)
     //! the region codec's stamps
-    let cs = (kdt == KVDtype.q8_0 ? "Q8"
-        : (kdt == KVDtype.tq4 ? "Tq4" : (kdt == KVDtype.nvfp4 ? "Nv4" : (kdt == KVDtype.f32 ? "F32" : "F16"))))
+    let cs = metal_kv_class_suffix(kdt)
     let chunked = metal_kernel_count("MetalSqAttnPartB{cs}_metal_sq_attn_part_b")
     let fused = (metal_kernel_count("MetalSqAttnD{cs}_metal_sq_attn_d")
         + metal_kernel_count("MetalSqAttnDW{cs}_metal_sq_attn_d")

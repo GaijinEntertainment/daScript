@@ -2354,9 +2354,42 @@ class MetalQknRopeB32 : MetalQknRopeRowsT {
     }
 }
 
+//! a simdgroup is one 32-block, a lane its element (blk = e / 32, lane = e % 32); lane 0 writes the block's scale
+[arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
+def q8_store_lane(var sh : array<float16>; var qb : array<int8>; v : float; shb, qbb : uint64; blk, lane : uint) {
+    let amax = simd_max(abs(v))
+    let d = amax / 127.0
+    let id = d != 0.0 ? 1.0 / d : 0.0
+    if (lane == 0u) {
+        sh[shb + uint64(blk) * 17ul] = float16(min(d, 65504.0))
+    }
+    qb[qbb + uint64(blk) * 34ul + uint64(2u + lane)] = int8(round(v * id))
+}
+
+//! a simdgroup is one 32-element half of a group, a lane its element (`blk` = e / 32, `lane` = e % 32); the row at byte `b0b`
+[arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-bytes")]
+def nv4_store_lane(var qb : array<uint8>; v : float; b0b : uint64; blk, lane : uint) {
+    var amax = abs(v)
+    amax = max(amax, simd_shuffle_xor(amax, 1u))
+    amax = max(amax, simd_shuffle_xor(amax, 2u))
+    amax = max(amax, simd_shuffle_xor(amax, 4u))
+    amax = max(amax, simd_shuffle_xor(amax, 8u))
+    let code = nvfp4kv_scale_code(amax)
+    let gb = nv4_group_at(b0b, uint64(blk))
+    let ge = (blk & 1u) * 32u + lane
+    let mine = int(f32_to_e2m1(v * nvfp4kv_scale_inv(code)))
+    let other = simd_shuffle_xor(mine, 1u)
+    if ((lane & 15u) == 0u) {
+        qb[gb + uint64(32u + ge / 16u)] = uint8(code)
+    }
+    if ((lane & 1u) == 0u) {
+        qb[gb + uint64(ge / 2u)] = uint8(uint(mine) | (uint(other) << 4u))
+    }
+}
+
 // Shared q8_0-region rope+store stages, spliced by the single and batched kernels below: the
-// q pair rope, the 3-arm K/V vals fill (V copy / NEOX per-element / NORM pair), the amax scale,
-// and the 34B-block store. Base offsets parameterize the single (0) vs batched (row) layouts.
+// q pair rope and the 3-arm K/V vals fill (V copy / NEOX per-element / NORM pair); the block
+// store is `q8_store_lane`. Base offsets parameterize the single (0) vs batched (row) layouts.
 class MetalRopeStoreQ8Base {
     def q8_rope_q(var dst : array<float>; tc, ts, bs : array<float>; gid, half, head_size, qhs, neox, has_bias, rot, qkb0, tb : uint) {
         let j = gid % half
@@ -2404,18 +2437,6 @@ class MetalRopeStoreQ8Base {
                 v = odd ? other * ts[tb + j] + mine * tc[tb + j] : mine * tc[tb + j] - other * ts[tb + j]
             }
         }
-    }
-
-    //! a simdgroup is one 32-block: its lanes hold the block's elements, the block max is a simd reduction, lane 0 writes the
-    //! scale and every lane its quant - quantize_q8kv_row's exact semantics, so CPU fallback steps read the same codec
-    def q8_store_lane(var sh : array<float16>; var qb : array<int8>; v : float; shb, qbb : uint64; blk, lane : uint) {
-        let amax = simd_max(abs(v))
-        let d = amax / 127.0
-        let id = d != 0.0 ? 1.0 / d : 0.0
-        if (lane == 0u) {
-            sh[shb + uint64(blk) * 17ul] = float16(min(d, 65504.0))   // the half's largest finite, as the CPU codec clamps
-        }
-        qb[qbb + uint64(blk) * 34ul + uint64(2u + lane)] = int8(round(v * id))
     }
 
     //! the first K/V lane: the q pairs' threads rounded up to a simdgroup boundary, so a block never straddles two simdgroups
@@ -2485,28 +2506,7 @@ class MetalRopeStoreQ8 : MetalRopeStoreQ8Base {
     }
 }
 
-//! The nvfp4 stores' lane on the q8_0 store's shell: a simdgroup a 32-element half of a group, a lane an element, sixteen
-//! lanes a sub-block whose largest magnitude sets its scale byte - `quantize_nvfp4kv_row`'s bytes, the row at byte `b0b`
-[arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-bytes")]
 class MetalRopeStoreNv4Base : MetalRopeStoreQ8Base {
-    def nv4_store_lane(var qb : array<uint8>; v : float; b0b : uint64; blk, lane : uint) {
-        var amax = abs(v)
-        amax = max(amax, simd_shuffle_xor(amax, 1u))
-        amax = max(amax, simd_shuffle_xor(amax, 2u))
-        amax = max(amax, simd_shuffle_xor(amax, 4u))
-        amax = max(amax, simd_shuffle_xor(amax, 8u))
-        let code = nvfp4kv_scale_code(amax)
-        let gb = nv4_group_at(b0b, uint64(blk))
-        let ge = (blk & 1u) * 32u + lane
-        let mine = int(f32_to_e2m1(v * nvfp4kv_scale_inv(code)))
-        let other = simd_shuffle_xor(mine, 1u)
-        if ((lane & 15u) == 0u) {
-            qb[gb + uint64(32u + ge / 16u)] = uint8(code)
-        }
-        if ((lane & 1u) == 0u) {
-            qb[gb + uint64(ge / 2u)] = uint8(uint(mine) | (uint(other) << 4u))
-        }
-    }
 }
 
 //! The nvfp4-region rope + KV-row store, one row
@@ -6369,114 +6369,173 @@ class MetalRopeStoreBTq4 : MetalRopeStoreTq4Base {
     }
 }
 
-struct KvRowsArgs {
-    rows : uint    //!< the window rows a dispatch stores
-    nblk : uint    //!< a K or V row's 32-blocks
-    hs : uint      //!< a head's elements (the tq4 rotation's span)
+struct PfKvStoreArgs {
+    hs : uint
+    kvd : uint       //!< a K or V row: `kvd / hs` heads, the workgroups past the K heads the V heads
+    half : uint      //!< rotation pairs a head: hs / 2, or rot / 2 on a partial rope (the rest of the head passes through); a panel
+                     //!< row's stride in the rope tables
+    neox : uint
+    norm : uint      //!< K's per-head RMSNorm under its weight row (`wn`); 0 = the rope alone
+    eps : float
+    v_from_k : uint  //!< V is the K panel's raw row (a layer with no v plane)
+    vnorm : uint     //!< V scaled by its own rms, no weight
+    row0 : uint      //!< the panels' row of the dispatch's first row ...
+    pos0 : uint      //!< ... and its position
+    ring : uint      //!< a sliding layer's ring rows: a row lands at `kv_ring_row` of its position; 0 = the flat slab
 }
 
-//! A prefill window's roped K and V panel rows into a q8_0 region slab, a simdgroup a 32-block and a lane an element:
-//! `quantize_q8kv_row`'s scale and rounding through the store shell the rope-store stamps share, the rope already done
-[metal_dispatch(name = "enc_kv_rows_q8", pso = "g_pso_kv_rows_q8", tg = 64, grid = "nthreads/64", params = "nthreads : int64")]
-class MetalKvRowsQ8 : MetalRopeStoreQ8Base {
-    @ssbo @binding = 0 @role = "read" @off = "koff" ks : array<float>
-    @ssbo @binding = 1 @role = "read" @off = "voff" vs : array<float>
-    @ssbo @binding = 2 @role = "write" @off = "mkoff" ksh : array<float16>
-    @ssbo @binding = 3 @role = "alias" @off = "mkoff" kqb : array<int8>
-    @ssbo @binding = 4 @role = "write" @off = "mvoff" vsh : array<float16>
-    @ssbo @binding = 5 @role = "alias" @off = "mvoff" vqb : array<int8>
-    @uniform @binding = 6 ka : KvRowsArgs
+[ |> template_struct_instance]
+class template MetalPfKvStoreT : MetalRopeStoreTq4Base {
+    @ssbo @binding = 0 @role = "read" ks : array<float>
+    @ssbo @binding = 1 @role = "read" vs : array<float>
+    @ssbo @binding = 2 @role = "read" tcos : array<float>
+    @ssbo @binding = 3 @role = "read" tsin : array<float>
+    @ssbo @binding = 4 @role = "weight" wn : array<float>
+    @uniform @binding = 5 ka : PfKvStoreArgs
+    @ssbo @binding = 6 @role = "write" @off = "kboff" @template_gate = HV kh : array<float16>
+    @ssbo @binding = 7 @role = "write" @off = "vboff" @template_gate = HV vh : array<float16>
+    @ssbo @binding = 6 @role = "write" @off = "kboff" @template_gate = F32 kf : array<float>
+    @ssbo @binding = 7 @role = "write" @off = "vboff" @template_gate = F32 vf : array<float>
+    @ssbo @binding = 6 @role = "write" @off = "kboff" @template_gate = NV4 kn : array<uint8>
+    @ssbo @binding = 7 @role = "write" @off = "vboff" @template_gate = NV4 vn : array<uint8>
+    @ssbo @binding = 8 @role = "alias" @off = "kboff" @template_gate = Q8 kq : array<int8>
+    @ssbo @binding = 9 @role = "alias" @off = "vboff" @template_gate = Q8 vq : array<int8>
+    @ssbo @binding = 8 @role = "alias" @off = "kboff" @template_gate = TQ4 kt : array<uint8>
+    @ssbo @binding = 9 @role = "alias" @off = "vboff" @template_gate = TQ4 vt : array<uint8>
+    @ssbo @binding = 10 @role = "weight" @template_gate = TQ4 signs : array<float>
+    @workgroup hsums : float[32]
+    @template_constant HV : bool = true     //!< a half view of the home: f16, and the scales of q8_0 and tq4
+    @template_constant F32 : bool = false
+    @template_constant Q8 : bool = false
+    @template_constant NV4 : bool = false
+    @template_constant TQ4 : bool = false
 
-    [metal_kernel(name = "metal_kv_rows_q8_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
-    def metal_kv_rows_q8 {
-        let nblk = ka.nblk
-        let total = ka.rows * nblk * 32u   // the K elements; the V elements follow
-        let gid = gl_GlobalInvocationID.x
-        if (gid >= 2u * total) {   // whole simdgroups: a block's 32 lanes return together
-            return
+    //! lane `tid`'s value `v` - element `e` of its K or V row - stored in the codec at the row's slot
+    def kv_codec_store(v0 : float; isV : bool; e, slot, tid : uint) {
+        var v = v0
+        let nblk = ka.kvd / 32u
+        static_if (F32) {
+            if (isV) {
+                vf[kv_at(slot, ka.kvd, e)] = v
+            } else {
+                kf[kv_at(slot, ka.kvd, e)] = v
+            }
         }
-        let isV = gid >= total
-        let e = isV ? gid - total : gid
-        let bi = e / 32u
-        let row = bi / nblk
-        let blk = bi % nblk
-        let v = isV ? vs[e] : ks[e]
-        if (isV) {
-            q8_store_lane(vsh, vqb, v, kv_at(row, nblk * 17u, 0u), kv_at(row, nblk * 34u, 0u), blk, e % 32u)
-        } else {
-            q8_store_lane(ksh, kqb, v, kv_at(row, nblk * 17u, 0u), kv_at(row, nblk * 34u, 0u), blk, e % 32u)
+        static_if (Q8) {
+            let shb = kv_at(slot, nblk * 17u, 0u)
+            let qbb = kv_at(slot, nblk * 34u, 0u)
+            if (isV) {
+                q8_store_lane(vh, vq, v, shb, qbb, e / 32u, tid % 32u)
+            } else {
+                q8_store_lane(kh, kq, v, shb, qbb, e / 32u, tid % 32u)
+            }
+        }
+        static_if (NV4) {
+            let b0b = kv_at(slot, nblk * KV_NVFP4_BLOCK_BYTES, 0u)
+            if (isV) {
+                nv4_store_lane(vn, v, b0b, e / 32u, tid % 32u)
+            } else {
+                nv4_store_lane(kn, v, b0b, e / 32u, tid % 32u)
+            }
+        }
+        static_if (TQ4) {
+            barrier()   // every lane has its value before the rotation writes the buffer again
+            tq4_fwht_signs_row(v, signs, tid, ka.hs)
+            let sl = gl_SubgroupInvocationID
+            var d = 0.0
+            var qv = 0
+            var qother = 0
+            tq4_quant(v, d, qv, qother, sl)
+            let b0b = kv_at(slot, nblk * 18u, 0u)
+            if (isV) {
+                tq4_store(vh, vt, d, qv, qother, b0b, e / 32u, tid, sl)
+            } else {
+                tq4_store(kh, kt, d, qv, qother, b0b, e / 32u, tid, sl)
+            }
+        }
+        static_if (HV && !Q8 && !TQ4) {
+            if (isV) {
+                vh[kv_at(slot, ka.kvd, e)] = half_sat(v)
+            } else {
+                kh[kv_at(slot, ka.kvd, e)] = half_sat(v)
+            }
         }
     }
-}
 
-//! A prefill window's roped K and V panel rows into an nvfp4 region slab, the q8_0 feed's grid over the nvfp4 lane
-[metal_dispatch(name = "enc_kv_rows_nv4", pso = "g_pso_kv_rows_nv4", tg = 64, grid = "nthreads/64", params = "nthreads : int64", requires = "ka.nblk % 2")]
-class MetalKvRowsNv4 : MetalRopeStoreNv4Base {
-    @ssbo @binding = 0 @role = "read" @off = "koff" ks : array<float>
-    @ssbo @binding = 1 @role = "read" @off = "voff" vs : array<float>
-    @ssbo @binding = 2 @role = "write" @off = "mkoff" kqb : array<uint8>
-    @ssbo @binding = 3 @role = "write" @off = "mvoff" vqb : array<uint8>
-    @uniform @binding = 4 ka : KvRowsArgs
-
-    [metal_kernel(name = "metal_kv_rows_nv4_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
-    def metal_kv_rows_nv4 {
-        let nblk = ka.nblk
-        let total = ka.rows * nblk * 32u
-        let gid = gl_GlobalInvocationID.x
-        if (gid >= 2u * total) {
-            return
-        }
-        let isV = gid >= total
-        let e = isV ? gid - total : gid
-        let bi = e / 32u
-        let row = kv_at(bi / nblk, nblk * KV_NVFP4_BLOCK_BYTES, 0u)
-        if (isV) {
-            nv4_store_lane(vqb, vs[e], row, bi % nblk, e % 32u)
-        } else {
-            nv4_store_lane(kqb, ks[e], row, bi % nblk, e % 32u)
-        }
-    }
-}
-
-//! A prefill window's roped K and V panel rows into a tq4 region slab, a threadgroup a (head, row): the head rotated by the
-//! signed FWHT, then quantized - `fwht_signs_row` and `quantize_tq4kv_row` through the store shell the rope-store stamps share
-[metal_dispatch(name = "enc_kv_rows_tq4", pso = "g_pso_kv_rows_tq4", tgmem = "metal_kv_rows_tq4_msl_tgmem", tg = "head_size", grid = "ntg, rows", params = "ntg : int64, rows : int64, head_size : int64")]
-class MetalKvRowsTq4 : MetalRopeStoreTq4Base {
-    @ssbo @binding = 0 @role = "read" @off = "koff" ks : array<float>
-    @ssbo @binding = 1 @role = "read" @off = "voff" vs : array<float>
-    @ssbo @binding = 2 @role = "write" @off = "mkoff" ksh : array<float16>
-    @ssbo @binding = 3 @role = "alias" @off = "mkoff" kqb : array<uint8>
-    @ssbo @binding = 4 @role = "write" @off = "mvoff" vsh : array<float16>
-    @ssbo @binding = 5 @role = "alias" @off = "mvoff" vqb : array<uint8>
-    @ssbo @binding = 6 @role = "weight" signs : array<float>
-    @uniform @binding = 7 ka : KvRowsArgs
-
-    [metal_kernel(name = "metal_kv_rows_tq4_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
-    def metal_kv_rows_tq4 {
+    [metal_kernel, arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
+    def metal_pf_kv_store {
+        let tid = gl_LocalInvocationID.x
         let hs = ka.hs
-        let kvd = ka.nblk * 32u
-        let nkvh = kvd / hs
-        let tgid = gl_WorkGroupID.x
-        let row = gl_WorkGroupID.y
-        let lid = gl_LocalInvocationID.x
-        let isV = tgid >= nkvh
-        let hh = isV ? tgid - nkvh : tgid
-        let at = kv_at(row, kvd, hh * hs + lid)
-        var v = isV ? vs[at] : ks[at]
-        tq4_fwht_signs_row(v, signs, lid, hs)
-        let sl = gl_SubgroupInvocationID
-        var d = 0.0
-        var qv = 0
-        var qother = 0
-        tq4_quant(v, d, qv, qother, sl)
-        let blk = hh * (hs / 32u) + lid / 32u
-        let b0b = kv_at(row, ka.nblk * 18u, 0u)
-        if (isV) {
-            tq4_store(vsh, vqb, d, qv, qother, b0b, blk, lid, sl)
-        } else {
-            tq4_store(ksh, kqb, d, qv, qother, b0b, blk, lid, sl)
+        let nkvh = ka.kvd / hs
+        let isV = gl_WorkGroupID.x >= nkvh
+        let h = isV ? gl_WorkGroupID.x - nkvh : gl_WorkGroupID.x
+        let prow = ka.row0 + gl_WorkGroupID.y
+        let src = kv_at(prow, ka.kvd, h * hs)
+        let fromk = !isV || ka.v_from_k != 0u
+        let npair = hs / 2u
+        let ix = rope_pair_ix(tid, ka.neox, ka.half, hs)
+        var a = 0.0
+        var b = 0.0
+        if (tid < npair) {
+            a = fromk ? ks[src + uint64(ix.x)] : vs[src + uint64(ix.x)]
+            b = fromk ? ks[src + uint64(ix.y)] : vs[src + uint64(ix.y)]
         }
+        let nrm = isV ? (ka.vnorm != 0u) : (ka.norm != 0u)
+        var inv = 1.0
+        if (nrm) {
+            inv = rms_inv(tg_sum_all(a * a + b * b, hsums) / float(hs) + ka.eps, false)
+        }
+        if (tid < npair) {
+            var r0 = a * inv
+            var r1 = b * inv
+            if (!isV) {
+                if (ka.norm != 0u) {
+                    r0 = wn[ix.x] * r0
+                    r1 = wn[ix.y] * r1
+                }
+                if (tid < ka.half) {
+                    let cb = prow * ka.half
+                    let fcr = tcos[cb + tid]
+                    let fci = tsin[cb + tid]
+                    let a0 = r0
+                    r0 = a0 * fcr - r1 * fci
+                    r1 = a0 * fci + r1 * fcr
+                }
+            }
+            buf[ix.x] = r0
+            buf[ix.y] = r1
+        }
+        barrier()
+        kv_codec_store(buf[tid], isV, h * hs + tid, kv_ring_row(ka.pos0 + gl_WorkGroupID.y, ka.ring), tid)
     }
+}
+
+[metal_dispatch(name = "enc_pf_kv_store_f16", pso = "g_pso_pf_kv_store_f16", tgmem = "MetalPfKvStoreF16_metal_pf_kv_store_msl_tgmem", tg = "hs", grid = "nwg, rows", params = "nwg : int64, rows : int64, hs : int64", requires = "ka.hs % 32")]
+class MetalPfKvStoreF16 : MetalPfKvStoreT {
+}
+
+[metal_dispatch(name = "enc_pf_kv_store_f32", pso = "g_pso_pf_kv_store_f32", tgmem = "MetalPfKvStoreF32_metal_pf_kv_store_msl_tgmem", tg = "hs", grid = "nwg, rows", params = "nwg : int64, rows : int64, hs : int64", requires = "ka.hs % 32")]
+class MetalPfKvStoreF32 : MetalPfKvStoreT {
+    override HV = false
+    override F32 = true
+}
+
+[metal_dispatch(name = "enc_pf_kv_store_q8", pso = "g_pso_pf_kv_store_q8", tgmem = "MetalPfKvStoreQ8_metal_pf_kv_store_msl_tgmem", tg = "hs", grid = "nwg, rows", params = "nwg : int64, rows : int64, hs : int64", requires = "ka.hs % 32")]
+class MetalPfKvStoreQ8 : MetalPfKvStoreT {
+    override HV = true
+    override Q8 = true
+}
+
+[metal_dispatch(name = "enc_pf_kv_store_nv4", pso = "g_pso_pf_kv_store_nv4", tgmem = "MetalPfKvStoreNv4_metal_pf_kv_store_msl_tgmem", tg = "hs", grid = "nwg, rows", params = "nwg : int64, rows : int64, hs : int64", requires = "ka.hs % 32, ka.kvd % 64")]
+class MetalPfKvStoreNv4 : MetalPfKvStoreT {
+    override HV = false
+    override NV4 = true
+}
+
+[metal_dispatch(name = "enc_pf_kv_store_tq4", pso = "g_pso_pf_kv_store_tq4", tgmem = "MetalPfKvStoreTq4_metal_pf_kv_store_msl_tgmem", tg = "hs", grid = "nwg, rows", params = "nwg : int64, rows : int64, hs : int64", requires = "ka.hs % 32")]
+class MetalPfKvStoreTq4 : MetalPfKvStoreT {
+    override HV = true
+    override TQ4 = true
 }
 
 //! element `e` of the nvfp4 rows at byte `b0b`
@@ -7356,10 +7415,12 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
     g_pso_rpstb32 = compile_stamp(MetalRopeStoreBF32_metal_rope_store_b_msl, ok)
     g_pso_rpstb_q8 = compile_stamp(metal_rope_store_b_q8_msl, ok)
     g_pso_rpstb_tq4 = compile_stamp(metal_rope_store_b_tq4_msl, ok)
-    g_pso_kv_rows_q8 = compile_stamp(metal_kv_rows_q8_msl, ok)
-    g_pso_kv_rows_tq4 = compile_stamp(metal_kv_rows_tq4_msl, ok)
+    g_pso_pf_kv_store_f16 = compile_stamp(MetalPfKvStoreF16_metal_pf_kv_store_msl, ok)
+    g_pso_pf_kv_store_f32 = compile_stamp(MetalPfKvStoreF32_metal_pf_kv_store_msl, ok)
+    g_pso_pf_kv_store_q8 = compile_stamp(MetalPfKvStoreQ8_metal_pf_kv_store_msl, ok)
+    g_pso_pf_kv_store_tq4 = compile_stamp(MetalPfKvStoreTq4_metal_pf_kv_store_msl, ok)
     g_pso_rpstb_nv4 = compile_stamp(metal_rope_store_b_nv4_msl, ok)
-    g_pso_kv_rows_nv4 = compile_stamp(metal_kv_rows_nv4_msl, ok)
+    g_pso_pf_kv_store_nv4 = compile_stamp(MetalPfKvStoreNv4_metal_pf_kv_store_msl, ok)
     if (!ok) {
         // no steps are in flight at init time — releasing PSOs + shared state suffices
         metal_kernels_release()
@@ -9805,8 +9866,8 @@ def metal_kernels_release {   // nolint:STYLE038 - flat one-release-per-PSO list
     release_handles(g_pso_attn_gather128_q8, g_pso_attn_gather128_tq4, g_pso_attn_gather128_nv4)
     g_qsa_score_mt_ok = false
     release_handles(g_pso_attndw_q8, g_pso_attndw_tq4, g_pso_attndx_q8, g_pso_attndx_tq4, g_pso_rpstb32, g_pso_rpstb_q8, g_pso_rpstb_tq4)
-    release_handles(g_pso_kv_rows_q8, g_pso_kv_rows_tq4)
-    release_handles(g_pso_attnb_nv4, g_pso_attnpb_nv4, g_pso_attnd_nv4, g_pso_attndw_nv4, g_pso_attndx_nv4, g_pso_rpstb_nv4, g_pso_kv_rows_nv4)
+    release_handles(g_pso_pf_kv_store_f16, g_pso_pf_kv_store_f32, g_pso_pf_kv_store_q8, g_pso_pf_kv_store_tq4, g_pso_pf_kv_store_nv4)
+    release_handles(g_pso_attnb_nv4, g_pso_attnpb_nv4, g_pso_attnd_nv4, g_pso_attndw_nv4, g_pso_attndx_nv4, g_pso_rpstb_nv4)
 }
 
 // ===== Metal-4 tensor twin races (decode-side batch GEMM families) =====

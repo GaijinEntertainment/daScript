@@ -76,7 +76,7 @@ and every window tile, an indexer layer's among them, multiplies f16 fragments o
 
 **The Metal home keeps the query float on every row and reads the group as stored.** An Apple device has no e2m1
 product. Its stores are the q8_0 store's shell over one nvfp4 lane (`MetalRopeStoreNv4Base`: the one-row and batched rope
-stores, and the prefill window's feed `MetalKvRowsNv4`), and their bytes are `quantize_nvfp4kv_row`'s. The stream-decode
+stores; the prefill window's fused store `MetalPfKvStoreNv4` calls the same lane), and their bytes are `quantize_nvfp4kv_row`'s. The stream-decode
 stamps (`MetalSqAttnNv4`, its split-K and batched twins) score a key as the float sum of query times doubled quant a
 sub-block, times half the scale byte's value (`nvfp4kv_quant2`, `nvfp4kv_scale_half`). The pair is spelled for a per-key
 loop - the doubled magnitudes a nibble each of one constant, the scale's float built from the byte's own bits with no

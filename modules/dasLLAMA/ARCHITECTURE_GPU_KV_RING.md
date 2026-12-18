@@ -42,7 +42,7 @@ borrow read; the attention stamps take a ring's base past the per-layer stride a
 `kv_ring_row`. Metal's slack is the home's prompt window (`kv_region_ring_slack`: the window a program pinned or the knob names,
 `pf_window_rows`, else 4096 rows), and a ring that would reach the context is a row a position. A slice is cut under the
 layout in force - the context and the window are part of its key - so a session whose model's context or window changed
-under it loses its slice at its next step (`kv_region_stranded`). The window feeds a ring in pieces cut at the wrap (`kv_region_ring_pieces`), and the
+under it loses its slice at its next step (`kv_region_stranded`). The window stores a row at its ring slot (`kv_ring_row`), and the
 region-fed prefill form reads a ringed layer's keys there through `AttnArgs.ring`: the key-split flash reads a step - 16 keys
 on the matrix unit, 64 on simdgroup matrices - at `kb % ring`, and a ring of whole 64-row runs puts no step across the wrap. That form serves a window of at most the slack's rows, so the ring holds every key the window's queries read once
 its own rows are stored; the engine sends a longer prefill as consecutive windows of the slack

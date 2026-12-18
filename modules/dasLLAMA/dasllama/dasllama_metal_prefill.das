@@ -266,85 +266,21 @@ def tw_half(enc : MetalComputeEncoder?; bx, bxh : MetalBuffer?; n : int64; scale
     enc_half_rows(enc, bx, bxh, hbase, a, ((grid_n < 0l ? n : grid_n) + 3l) / 4l)
 }
 
-let private PF_KV_LANES = 2_147_483_648l   //! the lanes one row-store or panel-load dispatch takes at the most: a grid counts them in 32 bits
-var private g_pf_kv_lanes = PF_KV_LANES   //! ... as a cell probes it: a window of test size in several dispatches
-
-//! Test probe: the lanes one row-store or panel-load dispatch takes (0 = `PF_KV_LANES`)
-def public set_metal_pf_kv_lanes_probe_(lanes : int64) {
-    g_pf_kv_lanes = lanes == 0l ? PF_KV_LANES : lanes
-}
-
-def public get_metal_pf_kv_lanes_probe_() : int64 => g_pf_kv_lanes
-
-//! the rows one such dispatch takes of a panel `kvd` wide - two lanes an element, K's and V's - one at the least
-def private pf_kv_rows_run(kvd : int64) : int64 => max(g_pf_kv_lanes / (2l * kvd), 1l)
-
-var private @scratch g_pf_piece_counts : array<MetalBuffer?>   //! the count uniforms a window's pieced f32 copies took, its to release
-
-//! a count uniform of `v` for one piece of a window's rows, released with the window's (`pf_piece_counts_release`)
-def private pf_piece_count(v : uint) : MetalBuffer? {
-    var u = uniform_u32(v)
-    g_pf_piece_counts |> push(u)
-    return u
-}
-
-def private pf_piece_counts_release {
-    for (u in g_pf_piece_counts) {
-        pool_release(g_pf_upool, u, 4ul)
-    }
-    g_pf_piece_counts |> clear()
-}
-
-//! The window's `rows` roped K and V rows from row `src_row` of the layer's panels into a region slab of codec `dt` at byte
-//! offsets `mkoff` / `mvoff`, a run of rows a dispatch (`pf_kv_rows_run`); `u_n` holds the whole rows' elements, null
-//! where the caller has no such uniform - the f32 copy, the one form that reads a count, then takes a piece's own
 [arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
-def private pf_enc_kv_feed(enc : MetalComputeEncoder?; dt : KVDtype; bk, bv : MetalBuffer?; src_row, rows, kvd, hs : int64;
-                           mkoff, mvoff : uint64; u_n : MetalBuffer?) {
-    let run = pf_kv_rows_run(kvd)
-    let rowb = uint64(kv_row_bytes(dt, kvd))
-    var at = 0l
-    while (at < rows) {
-        let n = min(rows - at, run)
-        let count = (dt != KVDtype.f32 ? null : (n == rows && u_n != null ? u_n : pf_piece_count(uint(n * kvd))))
-        pf_enc_kv_feed_run(enc, dt, bk, bv, src_row + at, n, kvd, hs, mkoff + uint64(at) * rowb, mvoff + uint64(at) * rowb, count)
-        at += n
-    }
-}
-
-//! A segment's window rows stored in its region at their positions, a ringed layer's in its ring's slots: an f16 region's as
-//! halves, another codec's through its store stamp (`u_n`: the f32 copy's count of the segment's elements)
-[arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
-def private pf_enc_seg_rows(t : Model; enc : MetalComputeEncoder?; kvdt : KVDtype; sg : PfSeg; l : int64; bk, bv : MetalBuffer?; kvd, hs : int64;
-                            u_n : MetalBuffer?) {
-    let lb = uint64(kv_region_lbase(t, kvdt, sg.reg_cap, l))
-    kv_region_ring_pieces(t, l, sg.start_pos, sg.start_pos + sg.npos) $(p0, n, slot : int64) {
-        let rows_off = uint64(slot * kv_row_bytes(kvdt, kvd))
-        let src = sg.row0 + (p0 - sg.start_pos)
-        if (kvdt == KVDtype.f16) {
-            enc_kv_twin(enc, bk, bv, g_arena, g_arena, 1.0, n * kvd, sg.reg_koff + lb + rows_off, sg.reg_voff + lb + rows_off, uint64(src * kvd))
-        } else {
-            pf_enc_kv_feed(enc, kvdt, bk, bv, src, n, kvd, hs, sg.reg_koff + lb + rows_off, sg.reg_voff + lb + rows_off, n == sg.npos ? u_n : null)
-        }
-    }
-}
-
-//! ... one run of them: q8_0, tq4 and nvfp4 through their store stamps, f32 a copy (`u_n` holds the run's elements)
-def private pf_enc_kv_feed_run(enc : MetalComputeEncoder?; dt : KVDtype; bk, bv : MetalBuffer?; src_row, rows, kvd, hs : int64;
-                               mkoff, mvoff : uint64; u_n : MetalBuffer?) {
-    let soff = uint64(src_row * kvd * 4l)
+def private pf_enc_kv_store(enc : MetalComputeEncoder?; dt : KVDtype; bk, bv, bcos, bsin, bkw, kdst : MetalBuffer?; kboff : uint64; vdst : MetalBuffer?;
+                            vboff : uint64; var ka : PfKvStoreArgs; rows : int64) {
+    let nwg = 2l * int64(ka.kvd / ka.hs)
+    let hs = int64(ka.hs)
     if (dt == KVDtype.f32) {
-        enc_copy_row(enc, bk, soff, g_arena, mkoff, u_n, rows * kvd)
-        enc_copy_row(enc, bv, soff, g_arena, mvoff, u_n, rows * kvd)
-        return
-    }
-    var ka = KvRowsArgs(rows = uint(rows), nblk = uint(kvd / 32l), hs = uint(hs))
-    if (dt == KVDtype.tq4) {
-        enc_kv_rows_tq4(enc, bk, soff, bv, soff, g_arena, mkoff, g_arena, g_arena, mvoff, g_arena, signs_buffer(), ka, 2l * (kvd / hs), rows, hs)
+        enc_pf_kv_store_f32(enc, bk, bv, bcos, bsin, bkw, ka, kdst, kboff, vdst, vboff, nwg, rows, hs)
+    } elif (dt == KVDtype.q8_0) {
+        enc_pf_kv_store_q8(enc, bk, bv, bcos, bsin, bkw, ka, kdst, kboff, vdst, vboff, kdst, vdst, nwg, rows, hs)
     } elif (dt == KVDtype.nvfp4) {
-        enc_kv_rows_nv4(enc, bk, soff, bv, soff, g_arena, mkoff, g_arena, mvoff, ka, 2l * rows * kvd)
+        enc_pf_kv_store_nv4(enc, bk, bv, bcos, bsin, bkw, ka, kdst, kboff, vdst, vboff, nwg, rows, hs)
+    } elif (dt == KVDtype.tq4) {
+        enc_pf_kv_store_tq4(enc, bk, bv, bcos, bsin, bkw, ka, kdst, kboff, vdst, vboff, kdst, vdst, signs_buffer(), nwg, rows, hs)
     } else {
-        enc_kv_rows_q8(enc, bk, soff, bv, soff, g_arena, mkoff, g_arena, g_arena, mvoff, g_arena, ka, 2l * rows * kvd)   // a lane an element
+        enc_pf_kv_store_f16(enc, bk, bv, bcos, bsin, bkw, ka, kdst, kboff, vdst, vboff, nwg, rows, hs)
     }
 }
 
@@ -6249,9 +6185,8 @@ class MetalRope {
     }
 }
 
-//! The window's q/k norm and rope (`GkQknRopeKv`) in place over its panels - K `kvsrc` and `kmir` at `kbase`, V `vsrc` and `vmir`
-//! at `vbase`, a k head storing its V row only under `vnorm` / `vfk`; a threadgroup a head row, the rows past `nreal` pad, the HX
-//! stamp the q panel's half twin
+//! The window's Q norm and rope (`GkQknRopeKv`) in place over its q panel, a threadgroup a head row, the rows past `nreal` pad, the
+//! HX stamp the panel's half twin
 [ |> template_struct_instance]
 class template MetalPfQknT : GkQknRopeKv {
     @ssbo @binding = 6 @role = "read" tsin : array<float>   //! the rope table's sin rows
@@ -6286,20 +6221,22 @@ class MetalPfQknHX : MetalPfQknT {
     }
 }
 
-//! the window's q/k norm and rope over the q panel `bq` and the K panel at byte `koff` of `bk`: `nq` q heads and `nk` k heads of
-//! `npos` live rows over `nrows` (the q twin's padded rows under `bqh`), the norm rows at `bqkw` unless `norm` is off; the V panel
-//! `bv` at the same offset takes the k heads' V rows under `vfk` (V the k row under its own rms) or `vnorm` (normed in place)
-def pf_enc_qkn(enc : MetalComputeEncoder?; bq, bk, bv : MetalBuffer?; koff : uint64; bcos, bsin, bqkw, bqh : MetalBuffer?; nq, nk, qd, kvd, hs, rot : int64;
-               neox, norm, vfk, vnorm : bool; eps, hscale : float; npos, nrows : int64) {
-    var ka = GkQknRopeArgs(kvd = uint(kvd), hs = uint(hs), half = uint(rot / 2l), neox = neox ? 1u : 0u, nh = uint(nq), kwoff = uint(hs), eps = eps,
-        win = 1u, kbase = uint(koff / 4ul), vbase = uint(koff / 4ul), kvrow = uint(kvd), qrow = uint(qd), cosrow = uint(rot / 2l), nreal = uint(npos),
-        skipnorm = norm ? 0u : 1u, hscale = hscale, vfk = vfk ? 1u : 0u, vnorm = vnorm ? 1u : 0u)
+//! the window's Q norm and rope in place over the q panel `bq`: `nq` heads of `npos` live rows over `nrows` (the q twin's padded rows
+//! under `bqh`), the norm row at `bqw` unless `norm` is off - the window's K and V rows take the fused store (`pf_enc_kv_store`)
+def pf_enc_q_norm_rope(enc : MetalComputeEncoder?; bq, bcos, bsin, bqw, bqh : MetalBuffer?; nq, qd, hs, rot : int64; neox, norm : bool;
+                       eps, hscale : float; npos, nrows : int64) {
+    var ka = GkQknRopeArgs(hs = uint(hs), half = uint(rot / 2l), neox = neox ? 1u : 0u, nh = uint(nq), eps = eps, win = 1u, qrow = uint(qd),
+        cosrow = uint(rot / 2l), nreal = uint(npos), skipnorm = norm ? 0u : 1u, hscale = hscale)
     if (bqh != null) {
-        enc_pf_qkn_hx(enc, bq, bk, bk, 0ul, bv, 0ul, bcos, 0ul, bqkw, bsin, bcos, bqh, bv, ka, nq + nk, nrows, hs / 2l)
+        enc_pf_qkn_hx(enc, bq, bq, bq, 0ul, bq, 0ul, bcos, 0ul, bqw, bsin, bcos, bqh, bq, ka, nq, nrows, hs / 2l)
     } else {
-        enc_pf_qkn(enc, bq, bk, bk, 0ul, bv, 0ul, bcos, 0ul, bqkw, bsin, bcos, bv, ka, nq + nk, nrows, hs / 2l)
+        enc_pf_qkn(enc, bq, bq, bq, 0ul, bq, 0ul, bcos, 0ul, bqw, bsin, bcos, bq, ka, nq, nrows, hs / 2l)
     }
 }
+
+//! a norm weight row of `n` floats at `fblob` offset `off` as the kernels bind it; -1 a model with no such row, whose kernel reads
+//! none - the final norm's row then keeps the binding a weight
+def private pf_norm_row(t : Model; off, n : int64) : MetalBuffer? => upload_region(unsafe(addr<void?>(t.fblob[off >= 0l ? off : t.rms_final_off])), uint64(n * 4l))
 
 
 struct AttnArgs {
@@ -6856,13 +6793,6 @@ class MetalAttnAVMm : MetalAttnAVMmSgT {
 [metal_dispatch(name = "enc_av_mm_p_c", pso = "g_pf_pso_avmm_p", tgmem = "MetalAttnAVMmP_metal_attn_av_mm_msl_tgmem", tg = 128, grid = "mp/32, head_size/64, heads", params = "mp : int64, heads : int64, head_size : int64")]
 class MetalAttnAVMmP : MetalAttnAVMmSgT {
     override PADFREE = true
-}
-
-//! A K and a V panel of `total` elements from element `xoff` as halves, the softmax scale on K: the device pair's twins, or
-//! the KV region's rows - each plane's at its own byte offset `kbase` / `vbase` of its buffer.
-def enc_kv_twin(enc : MetalComputeEncoder?; bk, bv, bkh, bvh : MetalBuffer?; scale : float; total : int64; kbase : uint64 = 0ul; vbase : uint64 = 0ul; xoff : uint64 = 0ul) {
-    tw_half(enc, bk, bkh, total, scale, (kbase & 15ul) / 2ul, xoff, kbase & ~15ul)
-    tw_half(enc, bv, bvh, total, 1.0, (vbase & 15ul) / 2ul, xoff, vbase & ~15ul)
 }
 
 [ |> template_struct_instance]
@@ -9431,6 +9361,8 @@ var private g_pf_failed = false   //!< prefill PSO bring-up failed (the device l
 //! per-prefill transients, reused across calls (prefill orchestration is serial)
 var private @scratch g_pf_bks : array<MetalBuffer?>
 var private @scratch g_pf_bvs : array<MetalBuffer?>
+var private @scratch @exact_size g_pf_self_k_halves : array<MetalBuffer?>   //!< a self-fed window's K halves a layer (`pf_self_halves_acquire`)
+var private @scratch @exact_size g_pf_self_v_halves : array<MetalBuffer?>
 var private @scratch g_pf_cbs : array<MetalCommandBuffer?>
 var private g_pf_pool : MetalBufferPool
 var private g_pf_upool : MetalBufferPool     //!< UNTRACKED pool: uniforms + rope tables (GPU-read-only)
@@ -15650,8 +15582,6 @@ struct PfSeg {
     reg_voff : uint64
     reg_cap : int64
     ple_ring_base : uint64
-    u_kv : MetalBuffer?   //!< the chunk's K or V elements, the base class
-    u_kv_sw : MetalBuffer?
     tiny : bool           //!< under one key step from its history's start, its rows stored: the decode's fused attention serves it
     tiny_dense : bool     //!< ... or an indexer layer's dense rows of it are: the fused attention serves those, the gather the rest
     dense_end : int64     //!< the rows ahead of the ones an indexer layer attends over their picks (`pf_qsa_dense_end`)
@@ -16147,33 +16077,80 @@ def private contents_at(buf : MetalBuffer?; off : uint64) : void? {
     }
 }
 
-//! The window's per-layer K/V panels of `rows` rows into `ks`/`vs` from slot `base`: none for a recurrent layer, the
-//! source's pair for a shared layer, an acquired pair otherwise; `pf_kv_panels_release` returns the acquired ones.
-def private pf_kv_panels_acquire(t : Model; rows, base, nl_kv : int64; var ks, vs : array<MetalBuffer?>) {
+//! one pair at the widest K/V layer's width into every K/V layer's `ks`/`vs` slot, none on a recurrent one; returns one panel's bytes
+[arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
+def private pf_kv_panels_acquire(t : Model; rows, nl_kv : int64; var ks, vs : array<MetalBuffer?>) : uint64 {
     let c = t.config
+    var widest = 0l
+    for (l in range64(nl_kv)) {
+        widest = max(widest, layer_kv_dim(c, l))
+    }
+    let bytes = uint64(rows * widest * 4l)
+    var bk = widest > 0l ? pool_acquire_pinned(g_pf_pool, g_dev, bytes) : null
+    var bv = widest > 0l ? pool_acquire_pinned(g_pf_pool, g_dev, bytes) : null
     var null_kv_panel : MetalBuffer?
     for (l in range64(nl_kv)) {
-        if (layer_kv_dim(c, l) == 0l) {   //! recurrent layer (deltanet): no K/V at all
-            ks[base + l] = null_kv_panel
-            vs[base + l] = null_kv_panel
-        } elif (kv_shared_layer(t, l)) {   //! E-series: alias the source layer's panels (same class geometry)
-            ks[base + l] = ks[base + t.kv_src[l]]
-            vs[base + l] = vs[base + t.kv_src[l]]
-        } else {
-            let bytes_kv_l = uint64(rows * layer_kv_dim(c, l) * 4l)   //! per-layer panels: each class's width
-            ks[base + l] = pool_acquire_pinned(g_pf_pool, g_dev, bytes_kv_l)
-            vs[base + l] = pool_acquire_pinned(g_pf_pool, g_dev, bytes_kv_l)
+        let kv = layer_kv_dim(c, l) != 0l
+        ks[l] = kv ? bk : null_kv_panel
+        vs[l] = kv ? bv : null_kv_panel
+    }
+    return bytes
+}
+
+//! whether layer `l` lends its K/V to a later layer
+def private pf_lends_kv(t : Model; l, nl_kv : int64) : bool {
+    for (j in range64(l + 1l, nl_kv)) {
+        return true if (kv_shared_layer(t, j) && t.kv_src[j] == l)
+    }
+    return false
+}
+
+[arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-region")]
+def private pf_self_halves_acquire(t : Model; nl_kv : int64; bytes, live : uint64; var hk, hv : array<MetalBuffer?>) {
+    var shared_k, shared_v : MetalBuffer?
+    for (l in range64(nl_kv)) {
+        if (kv_shared_layer(t, l)) {
+            hk[l] = hk[t.kv_src[l]]
+            hv[l] = hv[t.kv_src[l]]
+            continue
+        }
+        let own = pf_lends_kv(t, l, nl_kv)
+        if (!own && shared_k != null) {
+            hk[l] = shared_k
+            hv[l] = shared_v
+            continue
+        }
+        hk[l] = pool_acquire_pinned(g_pf_pool, g_dev, bytes)
+        hv[l] = pool_acquire_pinned(g_pf_pool, g_dev, bytes)
+        unsafe {
+            memset8(contents_at(hk[l], live), 0u8, int(bytes - live))
+            memset8(contents_at(hv[l], live), 0u8, int(bytes - live))
+        }
+        if (!own) {
+            shared_k = hk[l]
+            shared_v = hv[l]
         }
     }
 }
 
-def private pf_kv_panels_release(t : Model; rows, base, nl_kv : int64; var ks, vs : array<MetalBuffer?>) {
-    let c = t.config
+def private pf_self_halves_release(nl_kv : int64; bytes : uint64; var hk, hv : array<MetalBuffer?>) {
     for (l in range64(nl_kv)) {
-        continue if (layer_kv_dim(c, l) == 0l || kv_shared_layer(t, l))
-        let bytes_kv_l = uint64(rows * layer_kv_dim(c, l) * 4l)
-        pool_release(g_pf_pool, ks[base + l], bytes_kv_l)
-        pool_release(g_pf_pool, vs[base + l], bytes_kv_l)
+        var first = true   //! a pair the acquire handed several layers goes back once
+        for (j in range64(l)) {
+            first = first && hk[j] != hk[l]
+        }
+        continue if (!first)
+        pool_release(g_pf_pool, hk[l], bytes)
+        pool_release(g_pf_pool, hv[l], bytes)
+    }
+}
+
+def private pf_kv_panels_release(t : Model; nl_kv : int64; bytes : uint64; var ks, vs : array<MetalBuffer?>) {
+    for (l in range64(nl_kv)) {
+        continue if (layer_kv_dim(t.config, l) == 0l)
+        pool_release(g_pf_pool, ks[l], bytes)
+        pool_release(g_pf_pool, vs[l], bytes)
+        return
     }
 }
 
@@ -16525,13 +16502,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     let nl_kv = c.n_layers + c.n_layer_nextn
     bks |> resize(nl_kv)
     bvs |> resize(nl_kv)
-    pf_kv_panels_acquire(t, mp, 0l, nl_kv, bks, bvs)
-    for (sg in segs) {
-        if (region_fed && kvdt == KVDtype.f32) {   //! the f32 feed's element counts
-            sg.u_kv = uniform_u32(uint(sg.npos * kv_dim))
-            sg.u_kv_sw = hetero ? uniform_u32(uint(sg.npos * kvd_sw)) : null
-        }
-    }
+    let bytes_panel = pf_kv_panels_acquire(t, mp, nl_kv, bks, bvs)
     //! the PLE side input uploads LAYER-major ([l][p][ple]) so the flat geglu reads layer l's
     //! block at one offset
     let plef = has_ple(c)
@@ -16630,13 +16601,11 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     var u_hidden2 = hid2 > 0l ? uniform_u32(uint(hid2)) : null
     var u_hs = uniform_u32(uint(head_size))
     var u_npairs_q = uniform_u32(uint(npos * qd / 2l))
-    var u_npairs_k = uniform_u32(uint(npos * kv_dim / 2l))
     var u_neox = uniform_u32(c.rope_neox ? 1u : 0u)
     let has_bias = c.attn_qkv_bias
     var u_totq = has_bias ? uniform_u32(uint(npos * qd)) : null
     var u_totkv = has_bias ? uniform_u32(uint(npos * kv_dim)) : null
     let has_qkn = c.qk_norm
-    let vfromk = c.v_from_k_mask != 0ul
     var u_total_dim = uniform_u32(uint(npos * dim))
     var u_total_h = uniform_u32(uint(npos * hidden))
     var u_total_h2 = hid2 > 0l ? uniform_u32(uint(npos * hid2)) : null
@@ -16669,9 +16638,6 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     var u_kvd_sw = hetero ? uniform_u32(uint(kvd_sw)) : null
     var u_hs_sw = hetero ? uniform_u32(uint(hs_sw)) : null
     var u_npairs_q_sw = hetero ? uniform_u32(uint(npos * qd_sw / 2l)) : null
-    var u_npairs_k_sw = hetero ? uniform_u32(uint(npos * kvd_sw / 2l)) : null
-    var u_vtot = vfromk ? uniform_u32(uint(npos * kv_dim)) : null
-    var u_vtot_sw = (vfromk && hetero) ? uniform_u32(uint(npos * kvd_sw)) : null
     //! prefill_override_logits_done skips the CPU final step; q8 classifiers only, with softcap
     //! and suppress on epilogue kernels
     let cls_fmt = cls_fmt_of(t)
@@ -16742,14 +16708,16 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     //! step, the causal mask dropping the keys past it, whose values must still be finite
     let self_rows = npos + attn_flash_step(attn_be)
     let bytes_kvh = self_fed ? uint64(self_rows * max(kv_dim, kvd_sw) * 2l) : 0ul
-    var bkh = self_fed ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_kvh) : null
-    var bvh = self_fed ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_kvh) : null
-    if (self_fed) {
-        let live = uint64(npos * min(kv_dim, kvd_sw) * 2l)   //! the narrower layer's rows end first: its step past them zero too
-        unsafe {
-            memset8(contents_at(bkh, live), 0u8, int(bytes_kvh - live))
-            memset8(contents_at(bvh, live), 0u8, int(bytes_kvh - live))
-        }
+    var self_k_halves & = unsafe(g_pf_self_k_halves)
+    var self_v_halves & = unsafe(g_pf_self_v_halves)
+    if (self_fed) {   // the narrower layer's rows end first: its step past them zero too
+        self_k_halves |> clear()
+        self_v_halves |> clear()
+        self_k_halves |> reserve(nl_kv)
+        self_v_halves |> reserve(nl_kv)
+        self_k_halves |> resize(nl_kv)
+        self_v_halves |> resize(nl_kv)
+        pf_self_halves_acquire(t, nl_kv, bytes_kvh, uint64(npos * min(kv_dim, kvd_sw) * 2l), self_k_halves, self_v_halves)
     }
     pf_mark(ts_all, "setup: rest")
     let ts_enc = ref_time_ticks()
@@ -16880,7 +16848,6 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                 var u_kvd_l = het ? u_kvd_sw : u_kvd
                 var u_hs_l = het ? u_hs_sw : u_hs
                 var u_npairs_q_l = het ? u_npairs_q_sw : u_npairs_q
-                var u_npairs_k_l = het ? u_npairs_k_sw : u_npairs_k
                 let has_wv = t.wv_offs[l] >= 0l
                 let recr = layer_is_recurrent(c, l)
                 let kvsh = kv_shared_layer(t, l)
@@ -17025,22 +16992,6 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                 let rot_l = c.rope_dim > 0l && c.rope_dim != head_size ? c.rope_dim : hs_l
                 let qkr_on = (g_pf_env_qkr && g_pf_pso_qkr != null && g_pf_pso_qkr_hx != null
                     && hs_l % 2l == 0l && hs_l <= 512l && rot_l % 2l == 0l && rot_l >= 2l && rot_l <= hs_l)
-                //! a v-norm layer's V rows ride the fused q/k pass (`MetalPfQknT`: V off the k row's registers where the layer has no v
-                //! plane, else normed in place); otherwise the copy and the norm pass below
-                let v_fused = qkr_on && c.v_norm && !recr && !kvsh && !has_bias
-                if (!recr && !kvsh && !v_fused && (!has_wv || c.v_norm) && g_pf_skip != "ew" && g_pf_skip != "nongemm") {
-                    //! no-wv layers copy the PRE-norm/PRE-rope K rows into the V panel, then v_norm runs the
-                    //! weightless per-head RMS in place - the CPU mm_qkv order, BEFORE qk_norm touches k
-                    if (!has_wv) {
-                        enc_copy_row(enc, bks[l], koff, bvs[l], koff, het ? u_vtot_sw : u_vtot, npos * kvd_l)
-                    }
-                    if (c.v_norm) {
-                        //! MAX-width ones upload: the region cache is address-keyed and both classes read this one plane
-                        var bones = upload_region(addr < void? >(t.fblob[t.rms_ones_off]), uint64(max_head_size(c) * 4l))
-                        var vka = qk_norm_args(0u, uint(kvd_l / hs_l), uint(hs_l), uint(kvd_l), 0u, 0u, 0u, c.norm_eps, koff)
-                        enc_qk_norm(enc, bvs[l], bvs[l], bones, vka, kvd_l / hs_l, npos)
-                    }
-                }
                 if (!recr && has_bias && g_pf_skip != "ew" && g_pf_skip != "nongemm") {
                     //! QKV bias before rope, chunk rows only (existing rows are stored biased+roped); the count
                     //! uniforms stay base-class - no hetero model carries QKV bias
@@ -17053,18 +17004,16 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                 }
                 var bqh_q : MetalBuffer? = null    //! the fused arm's q twin, claimed at rope time - the QK site consumes it
                 var bqh_q_live = false
-                if (!recr && qkr_on && g_pf_skip != "ew" && g_pf_skip != "nongemm") {
-                    var bcos_l = lsl && dual_rope ? bcos_swa : bcos
-                    var bsin_l = lsl && dual_rope ? bsin_swa : bsin
-                    //! a model with no q/k norm never reads the weights - bcos_l just keeps the binding valid
-                    var bqkw = has_qkn ? upload_region_cat(addr < void? >(t.fblob[t.rms_q_offs[l]]), uint64(hs_l * 4l),
-                        addr < void? >(t.fblob[t.rms_k_offs[l]]), uint64(hs_l * 4l)) : bcos_l
+                //! sliding layers rope with the swa row pair, whose rows are the class's own hs/2 wide
+                var bcos_l = lsl && dual_rope ? bcos_swa : bcos
+                var bsin_l = lsl && dual_rope ? bsin_swa : bsin
+                if (!recr && !head_kv && qkr_on && g_pf_skip != "ew" && g_pf_skip != "nongemm") {
+                    var bqw = pf_norm_row(t, has_qkn ? t.rms_q_offs[l] : -1l, hs_l)
                     bqh_q = pf_q_half(mp, qd_l)
                     bqh_q_live = true
-                    let twin = !head_kv && bqh_q != null && g_pf_skip != "act_cvt"
-                    pf_enc_qkn(enc, bq, kvsh ? bq : bks[l], kvsh ? bq : bvs[l], koff, bcos_l, bsin_l, bqkw, twin ? bqh_q : null, head_kv ? 0l : n_heads,
-                        kvsh ? 0l : kvd_l / hs_l, qd_l, kvd_l, hs_l, rot_l, c.rope_neox, has_qkn, v_fused && !has_wv, v_fused && has_wv, c.norm_eps,
-                        scale_l, npos, twin ? mp : npos)
+                    let twin = bqh_q != null && g_pf_skip != "act_cvt"
+                    pf_enc_q_norm_rope(enc, bq, bcos_l, bsin_l, bqw, twin ? bqh_q : null, n_heads, qd_l, hs_l, rot_l, c.rope_neox, has_qkn,
+                        c.norm_eps, scale_l, npos, twin ? mp : npos)
                 }
                 if (!recr && !qkr_on && has_qkn && g_pf_skip != "ew" && g_pf_skip != "nongemm") {
                     //! per-head QK-norm before rope — the chunk's q panel and its new K rows
@@ -17073,30 +17022,27 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                     if (!head_kv) {
                         enc_qk_norm(enc, bq, bq, bqw, qka, n_heads, npos)
                     }
-                    if (!kvsh) {
-                        var bkw = upload_region(addr < void? >(t.fblob[t.rms_k_offs[l]]), uint64(hs_l * 4l))
-                        var kka = qk_norm_args(0u, uint(kvd_l / hs_l), uint(hs_l), uint(kvd_l), 0u, 0u, 0u, c.norm_eps, koff)
-                        enc_qk_norm(enc, bks[l], bks[l], bkw, kka, kvd_l / hs_l, npos)
-                    }
                 }
                 if (!recr && !qkr_on && g_pf_skip != "ew" && g_pf_skip != "nongemm") {
-                    //! sliding layers rope with the swa row pair, whose rows are the class's own hs/2 wide
-                    var bcos_l = lsl && dual_rope ? bcos_swa : bcos
-                    var bsin_l = lsl && dual_rope ? bsin_swa : bsin
                     if (!head_kv) {
                         enc_rope(enc, bq, 0ul, bcos_l, bsin_l, u_qd_l, u_hs_l, u_npairs_q_l, u_neox, u_rot, null, npos * qd_l / 2l)
                     }
-                    if (!kvsh) {
-                        enc_rope(enc, bks[l], koff, bcos_l, bsin_l, u_kvd_l, u_hs_l, u_npairs_k_l, u_neox, u_rot, null, npos * kvd_l / 2l)
-                    }
                 }
-                if (region_fed && !recr && !kvsh) {
-                    for (sg in segs) {
-                        pf_enc_seg_rows(t, enc, kvdt, sg, l, bks[l], bvs[l], kvd_l, hs_l, het ? sg.u_kv_sw : sg.u_kv)
+                if (!recr && !kvsh && g_pf_skip != "kv_store" && g_pf_skip != "ew" && g_pf_skip != "nongemm") {
+                    var bkw = pf_norm_row(t, has_qkn ? t.rms_k_offs[l] : -1l, hs_l)
+                    var ka = PfKvStoreArgs(hs = uint(hs_l), kvd = uint(kvd_l), half = uint(rot_l / 2l), neox = c.rope_neox ? 1u : 0u,
+                        norm = has_qkn ? 1u : 0u, eps = c.norm_eps, v_from_k = has_wv ? 0u : 1u, vnorm = c.v_norm ? 1u : 0u)
+                    if (self_fed) {
+                        pf_enc_kv_store(enc, KVDtype.f16, bks[l], bvs[l], bcos_l, bsin_l, bkw, self_k_halves[l], 0ul, self_v_halves[l], 0ul, ka, npos)
+                    } else {
+                        for (sg in segs) {
+                            let lb = uint64(kv_region_lbase(t, kvdt, sg.reg_cap, l))
+                            ka.row0 = uint(sg.row0)
+                            ka.pos0 = uint(sg.start_pos)
+                            ka.ring = uint(kv_region_ring(t, l))
+                            pf_enc_kv_store(enc, kvdt, bks[l], bvs[l], bcos_l, bsin_l, bkw, g_arena, sg.reg_koff + lb, g_arena, sg.reg_voff + lb, ka, sg.npos)
+                        }
                     }
-                }
-                if (self_fed && !recr) {   //! a sharing layer's panels are its donor's: the copy is the donor's rows each layer
-                    enc_kv_twin(enc, bks[l], bvs[l], bkh, bvh, 1.0, npos * kvd_l)
                 }
                 if (!recr && layer_is_qsa(c, l)) {
                     //! under hyper-connections `bxh_x` still holds the block input's halves here: no panel was taken since but Q's
@@ -17136,8 +17082,8 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                             ulo = sg.s.attn_uniform_end > 0l ? uint(sg.s.attn_uniform_lo) : 0u,
                             ring = region_fed ? uint(kv_region_ring(t, l)) : 0u)
                         let lb = region_fed ? uint64(kv_region_lbase(t, kvdt, sg.reg_cap, l)) : 0ul
-                        let bkv_k = region_fed ? g_arena : bkh   //! the keys: the region's, or a self-fed window's own halves
-                        let bkv_v = region_fed ? g_arena : bvh
+                        let bkv_k = region_fed ? g_arena : self_k_halves[l]   //! the keys: the region's, or a self-fed window's own halves
+                        let bkv_v = region_fed ? g_arena : self_v_halves[l]
                         let reg_kb = region_fed ? sg.reg_koff + lb : uint64(sg.row0 * kvd_l * 2l)
                         let reg_vb = region_fed ? sg.reg_voff + lb : uint64(sg.row0 * kvd_l * 2l)
                         //! an indexer layer's rows from `pk0` on attend over their picks; the dispatches below take the rows before it,
@@ -17815,19 +17761,11 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         pool_release(g_pf_pool, btqrot, bytes_tqrot)
     }
     if (self_fed) {
-        pool_release(g_pf_pool, bkh, bytes_kvh)
-        pool_release(g_pf_pool, bvh, bytes_kvh)
+        pf_self_halves_release(nl_kv, bytes_kvh, self_k_halves, self_v_halves)
+        self_k_halves |> clear()   //! non-owning handles - the pool owns them now
+        self_v_halves |> clear()
     }
     pf_qsa_pick_release(qpick)
-    pf_piece_counts_release()
-    if (region_fed && kvdt == KVDtype.f32) {
-        for (sg in segs) {
-            pool_release(g_pf_upool, sg.u_kv, 4ul)
-            if (hetero) {
-                pool_release(g_pf_upool, sg.u_kv_sw, 4ul)
-            }
-        }
-    }
     if (gpu_logits) {
         pool_release(g_pf_pool, bxf, bytes_xf)
         pool_release(g_pf_pool, blog, bytes_log)
@@ -17861,7 +17799,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         pool_release(g_pf_upool, bsin_swa, bytes_tab_sw)
     }
     pool_release(g_pf_upool, bsin, bytes_tab)
-    pf_kv_panels_release(t, mp, 0l, nl_kv, bks, bvs)
+    pf_kv_panels_release(t, nl_kv, bytes_panel, bks, bvs)
     if (plef) {
         if (ple_gpu) {
             pool_release(g_pf_pool, bple, bytes_ple_side)
@@ -17886,7 +17824,6 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     }
     pool_release(g_pf_upool, u_hs, 4ul)
     pool_release(g_pf_upool, u_npairs_q, 4ul)
-    pool_release(g_pf_upool, u_npairs_k, 4ul)
     pool_release(g_pf_upool, u_neox, 4ul)
     if (has_bias) {
         pool_release(g_pf_upool, u_totq, 4ul)
@@ -17899,13 +17836,6 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         pool_release(g_pf_upool, u_kvd_sw, 4ul)
         pool_release(g_pf_upool, u_hs_sw, 4ul)
         pool_release(g_pf_upool, u_npairs_q_sw, 4ul)
-        pool_release(g_pf_upool, u_npairs_k_sw, 4ul)
-    }
-    if (u_vtot != null) {
-        pool_release(g_pf_upool, u_vtot, 4ul)
-    }
-    if (u_vtot_sw != null) {
-        pool_release(g_pf_upool, u_vtot_sw, 4ul)
     }
     if (bsupp != null) {
         pool_release(g_pf_upool, bsupp, uint64(nsupp * 4l))

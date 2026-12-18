@@ -1205,22 +1205,18 @@ struct private CodecFeed {
     fed : int64
     dec : int64
     stores : int64
+    foreign_stores : int64   //!< the other codecs' fused stores: none, the count's control
     flash : int64          //!< the codec flash's dispatches: the windows' attention, read in place in the region
-    row_runs : int64       //!< the window rows' store and copy dispatches, a run of rows each
     ids : array<int64>
 }
 
-let private CODEC_RUN_ROWS = 64l   //! the rows a store dispatch takes under the lanes probe: a 300-row window in five
-
-//! the dispatches the window's row stores and f32 row copies took since the coverage reset
-def private kv_row_runs : int64 {
-    var n = 0l
+//! the dispatches the codec's fused K/V store (`MetalPfKvStoreT`) took since the coverage reset
+def private pf_kv_store_dispatches(kdt : KVDtype) : int64 {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        for (k in ["metal_kv_rows_q8", "metal_kv_rows_tq4", "metal_kv_rows_nv4", "metal_copy_row"]) {
-            n += metal_kernel_count(k)
-        }
+        return metal_kernel_count("MetalPfKvStore{metal_kv_class_suffix(kdt)}_metal_pf_kv_store")
+    } else {
+        return 0l
     }
-    return n
 }
 
 //! one codec's feed of its region on the seated rails, a decoy
@@ -1239,41 +1235,15 @@ def private codec_feed(m : Model; var cell : PrefillCell;
         f.flash = metal_prefill_attn_codec_served() - flash0
         f.fed = metal_prefill_region_served() - fed0 - 1l   //! less the decoy's one window
         f.dec = metal_decode_stats().decodes - dec0
-        f.stores = metal_kernel_count("metal_kv_rows_q8") + metal_kernel_count("metal_kv_rows_tq4") + metal_kernel_count("metal_kv_rows_nv4")
-        f.row_runs = kv_row_runs()
+        f.stores = pf_kv_store_dispatches(kdt)
+        for (other in [KVDtype.f16, KVDtype.f32, KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]) {
+            f.foreign_stores += other != kdt ? pf_kv_store_dispatches(other) : 0l
+        }
         ids_leg(cell, "{kdt}: the device's greedy tokens are the CPU chain's on the same codec",
             "region-codec {kdt}", gpu)
         f.ids <- gpu
     }
     return <- f
-}
-
-//! the same leg with the window's row stores cut to `CODEC_RUN_ROWS`
-//! rows a dispatch: both windows still region-fed, and the greedy
-//! steps are the unprobed leg's
-def private codec_runs_leg(t : T?; m : Model; kdt : KVDtype; w1, w2 : array<int64>;
-                           f : CodecFeed) {   // nolint:LINT012,LINT019 - das_metal half
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        let lanes = get_metal_pf_kv_lanes_probe_()
-        var inscope ids : array<int64>
-        var fed, dec, runs = 0l
-        with_put_back($ { set_metal_pf_kv_lanes_probe_(lanes) }) {
-            set_metal_pf_kv_lanes_probe_(CODEC_RUN_ROWS * 2l * m.config.kv_dim)
-            metal_kernel_coverage_reset()
-            let fed0 = metal_prefill_region_served()
-            let dec0 = metal_decode_stats().decodes
-            ids <- codec_two_window_greedy(m, w1, w2, kdt, CODEC_FEED_STEPS, true) // nolint:PERF030 - fresh; the block runs once
-            fed = metal_prefill_region_served() - fed0 - 1l   //! less the decoy's one window
-            dec = metal_decode_stats().decodes - dec0
-            runs = kv_row_runs()
-        }
-        log_gen_texts(m, "{kdt} rows in runs of {CODEC_RUN_ROWS}: unprobed (cpu side) vs probed (gpu side)", f.ids, ids)
-        to_log(LOG_INFO, "{kdt} rows in runs of {CODEC_RUN_ROWS}: store and copy dispatches {runs} probed, {f.row_runs} unprobed\n")
-        t |> equal(fed, 2l, "{kdt} rows in runs: both windows region-fed")
-        t |> equal(dec, int64(CODEC_FEED_STEPS), "{kdt} rows in runs: every step a device decode")
-        t |> success(runs > f.row_runs, "{kdt} rows in runs: the windows' rows went in more dispatches than unprobed ({runs} against {f.row_runs})")
-        t |> success(ids_equal(f.ids, ids), "{kdt} rows in runs: the twelve greedy steps are the unprobed leg's token for token")
-    }
 }
 
 //! two `kdt` sessions' tails as ONE window behind their own first
@@ -1340,13 +1310,9 @@ def private region_codec_metal(t : T?; m : Model;
                     t |> equal(f.flash, 3l * m.config.n_layers,
                         "{kdt}: the codec's flash served every attention layer of both windows and the decoy's")
                     t |> equal(f.dec, int64(CODEC_FEED_STEPS), "{kdt}: every step a device decode")
-                    if (kdt == KVDtype.f32) {
-                        t |> equal(f.stores, 0l, "{kdt}: the rows copy across, no quantizing store")
-                    } else {
-                        t |> success(f.stores > 0l,
-                            "{kdt}: the quantizing store stamp ran ({f.stores} dispatches)")
-                    }
-                    codec_runs_leg(t, m, kdt, chunks[0], chunks[1], f)
+                    t |> equal(f.stores, 3l * m.config.n_layers,
+                        "{kdt}: the codec's fused store took every layer of both windows and the decoy's, one dispatch each")
+                    t |> equal(f.foreign_stores, 0l, "{kdt}: no other codec's fused store ran (the count's control)")
                     codec_segments_leg(t, m, kdt, chunks[0], chunks[1], longp)
                     kept.cells |> emplace(cell)
                     //! a first window under one key step: the decode's fused attention over the codec's slice

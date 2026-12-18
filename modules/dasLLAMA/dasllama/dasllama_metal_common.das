@@ -877,9 +877,11 @@ var g_pso_rpstb16 : MetalComputePipeline?
 var g_pso_rpstb32 : MetalComputePipeline?
 var g_pso_rpstb_q8 : MetalComputePipeline?
 var g_pso_rpstb_tq4 : MetalComputePipeline?
-var g_pso_kv_rows_q8 : MetalComputePipeline?    //! the prefill window's K/V rows into a q8_0 region
-var g_pso_kv_rows_tq4 : MetalComputePipeline?   //! the same into a tq4 region
-var g_pso_kv_rows_nv4 : MetalComputePipeline?   //! the same into an nvfp4 region
+var g_pso_pf_kv_store_f16 : MetalComputePipeline?   //! the prefill window's K/V rows normed, roped and stored into an f16 home
+var g_pso_pf_kv_store_f32 : MetalComputePipeline?   //! the same into an f32 region
+var g_pso_pf_kv_store_q8 : MetalComputePipeline?    //! ... a q8_0 one
+var g_pso_pf_kv_store_tq4 : MetalComputePipeline?   //! ... a tq4 one
+var g_pso_pf_kv_store_nv4 : MetalComputePipeline?   //! ... an nvfp4 one
 var g_pso_rpstb_nv4 : MetalComputePipeline?
 var g_pso_attnb_nv4, g_pso_attnpb_nv4 : MetalComputePipeline?   //! the batched pair's nvfp4 twins
 var g_pso_attnd_nv4, g_pso_attndw_nv4, g_pso_attndx_nv4 : MetalComputePipeline?   //! the fused attention's nvfp4 trio
@@ -1799,11 +1801,6 @@ def kv_region_route_lay(t : Model; dt : KVDtype; l : int64) : RouteLay {
     let blockc = kv_block_codec(dt)
     return RouteLay(lay = uint(blockc ? kv_row_bytes(dt, m.flat_pre[l]) : m.flat_pre[l]),
         layr = uint64(blockc ? kv_row_bytes(dt, m.ring_pre[l]) : m.ring_pre[l]))
-}
-
-//! layer l's positions [lo, hi) as `kv_ring_runs` over its ring
-def kv_region_ring_pieces(t : Model; l, lo, hi : int64; blk : block<(p0, n, slot : int64) : void>) {
-    kv_ring_runs(lo, hi, kv_region_ring(t, l), blk)
 }
 
 var private g_metal_qsa = true
