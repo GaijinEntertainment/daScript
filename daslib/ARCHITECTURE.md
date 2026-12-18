@@ -263,3 +263,17 @@ implementations describe the same option. `daspkg.das:WASM_HOST_GPU_MODULES`, th
 - **`getDefaultJitDriver` (`src/ast/ast_parse.cpp`, repo root) names this module by
   `JIT_DRIVER_MODULE` and resolves it as `daslib/just_in_time`.** The file or its `module` line
   renamed alone leaves `daslang -jit` with no LLVM driver to find, so the pair is recorded here.
+
+## jit_type_info {#jit-type-info}
+
+- **The graph's records hold their values in the field order of the runtime's structures in
+  `include/daScript/simulate/debug_info.h` (repo root)** - `TypeInfo`, `VarInfo`, `StructInfo`,
+  `EnumInfo`, `EnumValueInfo`, `AnnotationInfo`, `AnnotationArgumentInfo`. Each JIT lays a record
+  in that order, so a field the runtime adds, drops or moves is a change of this module's writers
+  too: `put_type_info_fields`, `struct_record`, `field_record`, `enum_record`, `arguments_record`
+  and `put_annotation`.
+- **A handled type's annotation is one `annotation` record per `module::name`, and its last
+  value - `AnnotationInfo.resolved` - is null.** The graph holds no `TypeAnnotation` address: on
+  first use the runtime finds the annotation by name (`Module::resolveAnnotation`,
+  `src/ast/ast_module.cpp`, repo root) and writes it into that word, so the record a JIT lays is
+  writable.
