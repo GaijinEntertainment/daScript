@@ -40,7 +40,10 @@ The gate scans the module registry of its own program, so only modules its
 
 `ModuleFileCache::defaultPath` (`module_builtin_ast_serialize.cpp`) returns
 `.cache/daslang/module_cache/<stem>-<hash>.dascache` - relative, so the cache follows the
-current directory, and it sits beside the JIT DLL cache. `<stem>` is the script's file name
+current directory, and it sits beside the JIT DLL cache. `DAS_MODULE_CACHE_DIR` names another
+folder for it; dastest sets the variable to one folder in the system temp folder, because a test
+starts its children inside fresh temp folders and a cache that follows the directory would be
+cold in every child. `<stem>` is the script's file name
 without its extension. `<hash>` is the first 8 hex digits of a 64-bit hash over the normalized
 script path, the mtime and size of every binary the compile runs through, the host's
 own command line - every argument up to the first `--` but the depfile flags and `-output`
@@ -115,7 +118,8 @@ set; `0` disables eviction), never the record just written. `install` touches th
 reads, so a record in use is the newest and a stale variant the oldest. Nothing else is
 pruned - an explicit `-module-cache <path>` is the user's, inside the default directory too, as
 `modules/dasLLAMA/tests/run.das`'s is - and the limit variable
-is the one `DAS*` name the record key skips, since it decides nothing about a compile.
+is, with `DAS_MODULE_CACHE_DIR`, a `DAS*` name the record key skips, since neither decides
+anything about a compile; the folder `DAS_MODULE_CACHE_DIR` names is the default directory.
 
 ## A message that crosses the panic jump {#message-crosses-panic-jump}
 

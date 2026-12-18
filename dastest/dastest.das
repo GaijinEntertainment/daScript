@@ -545,6 +545,15 @@ def private push_worker_pairs(var pairs : array<string>; encoded : array<string>
     return true
 }
 
+//! one default module cache folder for every compile this run starts
+def private share_module_cache() {
+    return if (!empty(get_env_variable("DAS_MODULE_CACHE_DIR")))
+    let tmp = temp_directory_result()
+    if (tmp is value) {
+        set_env_variable("DAS_MODULE_CACHE_DIR", path_join(tmp as value, "daslang_module_cache"))
+    }
+}
+
 [export]
 def main() : int {  // nolint:STYLE037,STYLE038 - CLI dispatch, one arm per mode
     // ansi-colors detection scans full argv for --color / --no-color so
@@ -597,6 +606,7 @@ def main() : int {  // nolint:STYLE037,STYLE038 - CLI dispatch, one arm per mode
         log::red("command-line args: --run-env '{test_args.run_env[badRunEnv]}' is not NAME=VALUE")
         return 2
     }
+    share_module_cache()
 
     // Set BEFORE the --run worker early-return below: workers must honor
     // --failures-only too, or every PASS line of every test flows through

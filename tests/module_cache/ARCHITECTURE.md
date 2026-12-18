@@ -219,6 +219,8 @@ words. A trailing ` 2>&1` is dropped first: a direct spawn joins stderr to stdou
 by itself. That command becomes a program, its arguments, a working folder and an
 environment, and is spawned directly. A command holding anything else only a shell
 reads - a redirection, a variable, a pipe, a later `&&` - or naming a bare program,
-which only the shell finds on `PATH`, runs through the shell. A process start is
+which only the shell finds on `PATH`, runs through the shell. Either way the child starts
+with `DAS_MODULE_CACHE_DIR` cleared, unless the command sets it: the default cache these tests
+read is the one under the child's working folder, not the folder dastest shares. A process start is
 what a loaded Windows box runs out of first, and a shell costs every child one
 start more, so only the commands that need a shell get one.

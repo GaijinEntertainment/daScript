@@ -24,10 +24,11 @@ answers to `cuda/REVIEW.md`.**
 **A test that calls `tick_debug_agent`, wherever under this folder the diff puts it, answers to
 `debug_agent/REVIEW.md`.**
 
-**A test that asserts on `require` path lookup, module compile order, or files under the AST
-module cache folder (`.cache/daslang/module_cache/`) lives in `module_cache/`, or in the
-`utils/<tool>/tests/module_cache/` (repo root) of the tool it tests, and answers to
-`module_cache/REVIEW.md` wherever under this folder the diff puts it.**
+**A test that asserts on `require` path lookup, module compile order, or files in the default
+AST module cache folder (`.cache/daslang/module_cache/`, or the folder `DAS_MODULE_CACHE_DIR`
+names) lives in `module_cache/`, or in the `utils/<tool>/tests/module_cache/` (repo root) of the
+tool it tests, and answers to `module_cache/REVIEW.md` wherever under this folder the diff puts
+it.**
 
 **A `[test]` without `standalone` that a diff adds goes into the file of its topic and fence
 signature (the file's program-changing `options`, `ARCHITECTURE.md#fence-signature`) in the
@@ -81,9 +82,10 @@ directory inside `<dir>`, or passes it `-no-module-cache` or `-module-cache <dir
 runs with none of `-exe`, `-compile-only`, `-documentation`, `-ser`, `-deser`
 and `--das-wait-debugger` (such a run compiles through the front-end module cache),
 and passes a `-jit` child `-jit-no-cache` or `-output <dir>/...` - where `<dir>` is
-`test_temp_dir()` or a `create_temp_directory` directory.** A child writes its front-end module
-cache and its JIT DLL cache relative to its working directory otherwise, which is the tree two
-concurrent runs share.
+`test_temp_dir()` or a `create_temp_directory` directory.** A child started any other way
+writes its JIT DLL cache under its working directory. It also writes its front-end module cache
+there when `DAS_MODULE_CACHE_DIR` is empty, which happens when the test runs outside dastest or
+clears the variable for its child. Two concurrent runs share that directory.
 
 **A diff that adds or changes a test under `tests/language/` that reads a file by a path built
 from `get_das_root()` skips on `get_running_platform_name() == "emscripten"`, or hands

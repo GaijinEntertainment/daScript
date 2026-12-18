@@ -86,6 +86,25 @@ def private run_dastest(args : string; env : string = ""; cwd : string = "") : D
 
 def private served_from_cache(run : DastestRun) : bool => find(run.output, "served from the result cache") >= 0
 
+def private run_cache_dir_probe(name, suffix, env : string) : DastestRun {
+    let probe = path_join(test_temp_dir(), "{name}.das")
+    fwrite(probe, ("options gen2\nrequire dastest/testing_boost public\nrequire daslib/fio\n"
+        + "require strings\n[test]\ndef probe(t : T?) \{\n"
+        + "    let named = get_env_variable(\"DAS_MODULE_CACHE_DIR\")\n"
+        + "    t |> success(named |> ends_with(\"{suffix}\"), \"MC_DIR <\{named\}>\")\n\}\n"))
+    return run_dastest("--test {probe}", env)
+}
+
+[test(description = "dastest names daslang_module_cache as the default module cache folder of the compiles it starts when DAS_MODULE_CACHE_DIR is empty, and keeps a folder the variable names", timeout = 1200)]
+def test_dastest_names_the_module_cache_folder(t : T?) {
+    let emptied = run_cache_dir_probe("mc_dir_empty", "daslang_module_cache",
+        "DAS_MODULE_CACHE_DIR=")
+    t |> equal(emptied.exit_code, 0, "empty, dastest names its shared folder:\n{emptied.output}")
+    let named = path_join(test_temp_dir(), "named_cache")
+    let kept = run_cache_dir_probe("mc_dir_kept", "named_cache", "DAS_MODULE_CACHE_DIR={named}")
+    t |> equal(kept.exit_code, 0, "a named folder is kept:\n{kept.output}")
+}
+
 [test(description = "a module cache file name is stable per source path, ends in .dascache, and changes with the path or the compile policies")]
 def test_module_cache_filenames(t : T?) {
     var policies = CodeOfPolicies()

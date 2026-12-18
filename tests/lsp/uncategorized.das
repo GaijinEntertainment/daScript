@@ -9,6 +9,7 @@ require daslib/json_boost
 require daslib/strings_boost
 require strings
 require uriparser
+require daslib/ast
 
 //! Protocol tests for the LSP front (utils/watchdog/lsp_front.das, `watchdog --lsp`), driven
 //! over a stdio pipe through both hosts (precedent: tests/mcp/test_popen_argv_pipe.das). One
@@ -318,7 +319,7 @@ def private probe_references(t : T?; w, r : file; id : int; uri : string; line, 
 
 // ===== the test =====
 
-[test(description = "a full LSP session over a pipe works end to end on every front host, and the validated file record lands in the workspace module cache", timeout = 1200)]
+[test(description = "a full LSP session over a pipe works end to end on every front host, and a record of the validated file sits in the default module cache", timeout = 1200)]
 def test_lsp_protocol(t : T?) {   // nolint:STYLE037,STYLE038 one ordered LSP session on one pipe; splitting it breaks the request/response choreography
     let fixture = path_join(get_das_root(), "tests/lsp/_fixture_clean.das")
     let clean = fread(fixture)
@@ -770,14 +771,14 @@ def test_lsp_protocol(t : T?) {   // nolint:STYLE037,STYLE038 one ordered LSP se
         t |> equal(rc, 0, "front exit code")
       }
     }
-    t |> run("the validated file's record sits in the workspace's module cache") @(t : T?) {
+    t |> run("the validated file's record sits in the default module cache") @(t : T?) {
         var records = 0
-        fio::dir(".cache/daslang/module_cache") $(name) {
+        fio::dir(dir_name(module_cache_path(fixture, CodeOfPolicies()))) $(name) {
             if (name |> starts_with("_fixture_clean-") && name |> ends_with(".dascache")) {
                 records++
             }
         }
-        t |> success(records > 0, "the validated file's record sits in the workspace's module cache")
+        t |> success(records > 0, "the validated file's record sits in the default module cache")
     }
 }
 

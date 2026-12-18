@@ -19,8 +19,8 @@ struct Captured {
 //! `argv` from `cwd` ("" inherits), stdout and stderr merged
 def run_daslang(argv : array<string>; cwd : string = "") : Captured {
     var res : Captured
-    let noenv : array<string>
-    res.rc = run_and_capture(argv, cwd, noenv, res.out, 300.0)
+    let unsharedCache <- ["DAS_MODULE_CACHE_DIR="]
+    res.rc = run_and_capture(argv, cwd, unsharedCache, res.out, 300.0)
     return res
 }
 

@@ -61,6 +61,10 @@ A file holds at most 100 `[test]` functions. An uncategorized file past the cap 
 under the cap. A category file past the cap splits into `<base>.das`, `<base>_2.das`, ... of
 three or more tests each (`test_linq_from_decs_2.das`).
 
+Ledgered: `test_lsp_protocol` in `lsp/uncategorized.das` reads the default module cache folder
+for the record the server's validation wrote, outside `module_cache/`: the read is one step of
+one ordered LSP session on one pipe, which only that file starts.
+
 This shape wins because a run pays for every file it opens, not for every test: compile,
 module load, and in isolated mode (dastest `--isolated-mode`, one subprocess per file) a process.
 A file per test multiplies the suite's fixed cost by its test count; a file per topic keeps each
@@ -143,6 +147,14 @@ sits under `test_temp_dir()`, so the namespace (a hash of the script's path) is 
 run and the test removes that directory when it ends. Such a test starts its `-jit` children
 without a module-cache flag for the same reason: the default caches they fill are the subject.
 A test of that file that reads no default cache is not ledgered.
+
+Ledgered: a default module-cache record a test's child compile writes in the folder dastest
+names in `DAS_MODULE_CACHE_DIR` for the run (`dastest/dastest.das`), one folder in the system
+temp folder; a folder a test names itself is not covered. A child started inside a fresh temp
+folder is then served the records earlier children and earlier runs wrote instead of compiling
+its whole module graph again. Two runs writing there at once are safe: a record's name hashes
+the binary stamps, so two builds never share a record, and each write goes to a per-process temp
+file renamed into place, so a reader sees a whole record or none.
 
 Ledgered: the two refused-write tests of `fio/fio_file.das` write to `/dev/full`, a device that keeps nothing and
 refuses every write, so no two runs share a file through it.
