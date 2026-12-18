@@ -8,6 +8,7 @@ require asm/jit_x64_frame public
 require asm/jit_x64_intrin
 require asm/jit_x64_plan
 require asm/jit_x64_type_info
+require asm/jit_x64_blob
 require daslib/ast_boost
 require daslib/rtti
 require daslib/math_bits
@@ -1020,23 +1021,22 @@ class JitVisitor : JitFrame {
     //! which does not move
     def override visitExprAddr(expr : ExprAddr const?) : void {
         return if (!empty(failed))
-        var target : uint64
-        if (expr.func != null && prog.ctx != null) {
-            let known = get_function_by_mangled_name_hash(
-                                                          hash(
-                                                               get_mangled_name(
-                unsafe(reinterpret<Function?>(expr.func)))), *prog.ctx)
-            target = intptr(unsafe(reinterpret<void?>(known)))
+        var id = ExternId()
+        if (expr.func != null) {
+            id = function_extern(hash(get_mangled_name(unsafe(reinterpret<Function?>(expr.func)))))
         }
-        if (target == 0ul) {
+        if (extern_address(prog.ctx, id) == null) {
             fail("address of a function the context does not have", expr.at)
         } else {
-            let slot = *prog |> address_slot("@@{expr.func.name}", target)
-            set_loc(expr, Loc(kind = LocKind.mem, mem = slot, bits = 64))
+            set_loc(expr, Loc(kind = LocKind.mem, mem = *prog |> runtime_slot(id), bits = 64))
         }
     }
 
+    [arch(at = "../ARCHITECTURE.md#blob-key")]
     def override visitExprConstPtr(expr : ExprConstPtr const?) : void {
+        if (expr.value != null) {
+            prog.holds_process_address = true
+        }
         set_loc(expr, Loc(kind = LocKind.imm, imm = int64(intptr(expr.value)), bits = 64))
     }
 
@@ -1145,14 +1145,14 @@ class JitVisitor : JitFrame {
     //! function: the answer is the slot that holds its address, -1 with
     //! the function failed when the type has no such function
     def bound_new(t : TypeDeclPtr; at : LineInfo) : int {
-        let target = get_jit_new(unsafe(reinterpret<TypeAnnotation?>(t.annotation)))
-        if (target == null) {
+        let id = handled_extern("new", t.annotation)
+        if (extern_address(prog.ctx, id) == null) {
             fail("new of {describe(t)}, a type with no function that makes one", at)
             return -1
         }
         spill_pool()
         arg_reg(0, CTX)
-        call_runtime(target, "new of {describe(t)}")
+        call_runtime(id)
         checked_new(at)
         return kept_address()
     }
@@ -1161,8 +1161,7 @@ class JitVisitor : JitFrame {
         spill_pool()
         arg_int(0, size + (described != null ? 16 : 0))
         arg_reg(1, CTX)
-        call_runtime(persistent ? get_jit_alloc_persistent() : get_jit_alloc_heap(),
-                     persistent ? "jit_alloc_persistent" : "jit_alloc_heap")
+        call_runtime(runtime_extern(persistent ? "jit_alloc_persistent" : "jit_alloc_heap"))
         checked_new(at)
         if (described != null) {
             prog.a |> lea(Reg.rcx, type_info_of(*prog, described))
@@ -1336,7 +1335,7 @@ class JitVisitor : JitFrame {
         arg_int(2, expr.recordType.sizeOf)
         arg_reg(3, CTX)
         arg_label(4, place(expr.at))
-        call_runtime(get_jit_array_resize(), "jit_array_resize")
+        call_runtime(runtime_extern("jit_array_resize"))
         let s = alloc_slot()
         address(Reg.rax, home)
         prog.a |> mov(Reg.rax, mem(Reg.rax, ARRAY_DATA))
@@ -1387,10 +1386,21 @@ class JitVisitor : JitFrame {
         return (prog.program._options |> find_arg("rtti")) ?as tBool ?? policy
     }
 
+    //! the identity of the builtin `func`; a function no name finds again
+    //! (a dasbind extern of the program's own module) keeps its address,
+    //! and the program is never saved
+    def builtin_id(func : Function const?) : ExternId {
+        let id = builtin_extern(func)
+        return id if (extern_address(prog.ctx, id) != null)
+        prog.holds_process_address = true
+        let target = get_builtin_function_address(unsafe(reinterpret<Function?>(func)))
+        return ExternId(kind = ExternKind.process, mnh = intptr(target))
+    }
+
     def ast_constant(expr : Expression const?; data : array<uint8>#; is_type : uint) {
-        var target : void?
+        var id : ExternId
         get_module("ast_core") |> for_each_function("ast_constant") $(fn) {
-            target = get_builtin_function_address(fn)
+            id = builtin_extern(fn)
         }
         var kept = TextBytes(target = late_label(*prog))
         kept.bytes := data
@@ -1400,7 +1410,7 @@ class JitVisitor : JitFrame {
         arg_int(2, int(is_type))
         arg_reg(3, CTX)
         arg_label(4, place(expr.at))
-        call_runtime(target, "das_ast_constant")
+        call_runtime(id)
         result(expr, Reg.rax, 64)
         prog.text_bytes |> emplace(kept)
     }
@@ -1671,7 +1681,7 @@ class JitVisitor : JitFrame {
             arg_reg(0, Reg.rax)
             arg_out(1)
             arg_reg(2, CTX)
-            call_runtime(get_jit_invoke_block(), "jit_invoke_block")
+            call_runtime(runtime_extern("jit_invoke_block"))
         }
         set_loc(expr, read_from_own_place(expr) ? typed(home, expr.makeType) : home)
     }
@@ -1863,12 +1873,8 @@ class JitVisitor : JitFrame {
         let it = expr.index._type
         let kind = it.flags.ref || ((!it.isInteger || it.isBitfield) && it.baseType != Type.tFloat
                                     && it.baseType != Type.tString) ? -1 : int(it.baseType)
-        var hook : void?
-        if (kind >= 0) {
-            hook = get_jit_at(unsafe(reinterpret<TypeAnnotation?>(expr.subexpr._type.annotation)),
-                              kind)
-        }
-        if (hook == null) {
+        let hook = handled_extern("at", expr.subexpr._type.annotation, kind)
+        if (kind < 0 || extern_address(prog.ctx, hook) == null) {
             fail("index of {describe(expr.subexpr._type)}", expr.at)
             return
         }
@@ -1884,8 +1890,7 @@ class JitVisitor : JitFrame {
         var lent : array<int>
         c_context(args, signs, stamped(expr))
         return if (
-                   !c_invoke(args, signs, lent, hook, "at of {describe(expr.subexpr._type)}",
-                             expr.at))
+                   !c_invoke(args, signs, lent, hook, expr.at))
         if (expr._type.flags.ref || expr.atFlags.r2v) {
             returned_place(expr)
         } else {
@@ -2034,7 +2039,7 @@ class JitVisitor : JitFrame {
         if (what != TableCall.find) {
             arg_label(4, place(site))
         }
-        call_runtime(table_function(what, key_type), "jit_table_{what}")
+        call_runtime(table_extern(what, key_type))
         prog.a |> bind(after)
         return held
     }
@@ -2048,14 +2053,6 @@ class JitVisitor : JitFrame {
         prog.a |> mov(Reg.eax, -1)
         prog.a |> jmp(after)
         prog.a |> bind(there)
-    }
-
-    //! the runtime's function that finds, fetches or erases a key of
-    //! `key_type`
-    def table_function(what : TableCall; key_type : int) : void? {
-        return get_jit_table_find(key_type) if (what == TableCall.find)
-        return (what == TableCall.fetch ? get_jit_table_at(key_type)
-            : get_jit_table_erase(key_type))
     }
 
     //! the same call for a key that does not travel in an integer
@@ -2090,8 +2087,7 @@ class JitVisitor : JitFrame {
             prog.a |> mov(Reg.rax, slot_mem(held))
             miss_when_null(after)
         }
-        return -1 if (!c_invoke(args, signs, lent, table_function(what, key_type),
-                                "jit_table_{what}", site))
+        return -1 if (!c_invoke(args, signs, lent, table_extern(what, key_type), site))
         prog.a |> bind(after)
         return held
     }
@@ -2295,7 +2291,7 @@ class JitVisitor : JitFrame {
         }
         var signs <- [0, 0, 0]
         c_context(args, signs, stamped(expr))
-        return if (!c_invoke(args, signs, lent, get_jit_debug(), "jit_debug", expr.at))
+        return if (!c_invoke(args, signs, lent, runtime_extern("jit_debug"), expr.at))
         set_loc(expr, kept)
     }
 
@@ -3483,7 +3479,7 @@ class JitVisitor : JitFrame {
         args |> push(Loc(kind = LocKind.imm, imm = int64(op), bits = 32))
         args |> push(Loc(kind = LocKind.imm, imm = int64(lanes), bits = 32))
         args |> push(Loc(kind = LocKind.reg, reg = CTX, bits = 64))
-        c_invoke(args, array<int>(0, 0, 0, 0, 0), lent, get_jit_half_op(), "jit_half_op", expr.at)
+        c_invoke(args, array<int>(0, 0, 0, 0, 0), lent, runtime_extern("jit_half_op"), expr.at)
     }
 
     //! which of the runtime's half float operators an operator of the
@@ -3581,10 +3577,10 @@ class JitVisitor : JitFrame {
         load(widen ? c_reg(*prog, 0, 32) : Reg.xmm0, v)
         release(v)
         if (widen) {
-            call_runtime(get_jit_half_to_float(), "jit_half_to_float")
+            call_runtime(runtime_extern("jit_half_to_float"))
             result(expr, Reg.xmm0, 32)
         } else {
-            call_runtime(get_jit_float_to_half(), "jit_float_to_half")
+            call_runtime(runtime_extern("jit_float_to_half"))
             prog.a |> movzx(Reg.eax, Reg.ax)
             result(expr, Reg.eax, 16)
         }
@@ -3781,7 +3777,7 @@ class JitVisitor : JitFrame {
             }
             signs |> push(0)
         }
-        return if (!c_invoke(args, signs, lent, target, string(func.name), expr.at))
+        return if (!c_invoke(args, signs, lent, builtin_id(func), expr.at))
         if (built.kind != LocKind.none) {
             set_loc(expr, built)
         } else {
@@ -3927,12 +3923,12 @@ class JitVisitor : JitFrame {
             release(l)
         }
         if (row.what == Do2.compare) {
-            call_runtime(get_jit_str_cmp(), "jit_str_cmp")
+            call_runtime(runtime_extern("jit_str_cmp"))
             prog.a |> test(Reg.eax, Reg.eax)
             flags_value(expr, row.cond, false)
             return
         }
-        call_runtime(get_jit_str_cat(), "jit_str_cat")
+        call_runtime(runtime_extern("jit_str_cat"))
         if (row.what == Do2.assign) {
             prog.a |> mov(direct(home).mem, Reg.rax)
             release(home)
@@ -4495,8 +4491,7 @@ class JitVisitor : JitFrame {
         arg_reg(2, CTX)
         arg_label(3, at)
         release(held)
-        call_runtime(get_jit_each(unsafe(reinterpret<TypeAnnotation?>(source._type.annotation))),
-                     "each of {describe(source._type)}")
+        call_runtime(handled_extern("each", source._type.annotation))
         prog.a |> lea(Reg.rax, iterated)
     }
 
@@ -4529,14 +4524,14 @@ class JitVisitor : JitFrame {
 
     //! the runtime's first, next or close of the iterator a source holds;
     //! first and next leave their answer in eax
-    def sequence_call(src : LoopSource; target : void?; name : string; closing : bool) {
+    def sequence_call(src : LoopSource; id : ExternId; closing : bool) {
         arg_mem(0, slot_mem(src.held))
         arg_lea(1, src.counter)
         arg_reg(2, CTX)
         if (!closing) {
             arg_label(3, src.at)
         }
-        call_runtime(target, name)
+        call_runtime(id)
         if (!closing) {
             prog.a |> movzx(Reg.eax, Reg.al)
             prog.a |> test(Reg.eax, Reg.eax)
@@ -4585,7 +4580,7 @@ class JitVisitor : JitFrame {
                 prog.a |> mov(Reg.rax, slot_mem(src.held))
                 prog.a |> alu(Alu.cmp, qword_ptr(mem(Reg.rax)), 0)
                 prog.a |> jcc(Cond.e, skip)
-                sequence_call(src, get_jit_iterator_first(), "jit_iterator_first", false)
+                sequence_call(src, runtime_extern("jit_iterator_first"), false)
                 prog.a |> bind(skip)
             }
             prog.a |> jmp(loop.done)
@@ -4603,7 +4598,7 @@ class JitVisitor : JitFrame {
             prog.a |> mov(Reg.rax, slot_mem(src.held))
             prog.a |> alu(Alu.cmp, qword_ptr(mem(Reg.rax)), 0)
             prog.a |> jcc(Cond.e, done)
-            sequence_call(src, get_jit_iterator_first(), "jit_iterator_first", false)
+            sequence_call(src, runtime_extern("jit_iterator_first"), false)
             prog.a |> jcc(Cond.e, done)
         } else {
             prog.a |> mov(Reg.rax, slot_mem(src.held))
@@ -4619,7 +4614,7 @@ class JitVisitor : JitFrame {
             counter_step(src)
             prog.a |> jcc(counter_test(src), done)
         } elif (src.kind == SourceKind.sequence) {
-            sequence_call(src, get_jit_iterator_next(), "jit_iterator_next", false)
+            sequence_call(src, runtime_extern("jit_iterator_next"), false)
             prog.a |> jcc(Cond.e, done)
         } else {
             prog.a |> mov(Reg.rax, slot_mem(src.held))
@@ -4739,7 +4734,7 @@ class JitVisitor : JitFrame {
             array_lock(src.unlock, true, src.unlock_failed)
         }
         if (src.kind == SourceKind.sequence) {
-            sequence_call(src, get_jit_iterator_close(), "jit_iterator_close", true)
+            sequence_call(src, runtime_extern("jit_iterator_close"), true)
         }
     }
 
@@ -5139,8 +5134,7 @@ class JitVisitor : JitFrame {
             c_context(args, signs, stamped(expr))
         }
         arm_temp_string(expr)
-        return if (!c_invoke(args, signs, lent, target, string(func.name), expr.at,
-                             late ? func : null))
+        return if (!c_invoke(args, signs, lent, builtin_id(func), expr.at, late ? func : null))
         if (built.kind == LocKind.none) {
             returned(expr, false)
             return
@@ -5157,20 +5151,21 @@ class JitVisitor : JitFrame {
         signs |> push(0)
     }
 
-    //! the call of the C function `target`, its arguments loaded where
-    //! the host's convention wants them; the copies lent to it are given
-    //! back first. False when the arguments could not be loaded. A
-    //! `late` extern is called through its slot instead of `target`
-    def c_invoke(args : array<Loc>; signs, lent : array<int>; target : void?; name : string;
-                 at : LineInfo; late : Function const? = null) : bool {
+    //! the call of the C function `id` stands for, its arguments loaded
+    //! where the host's convention wants them; the copies lent to it are
+    //! given back first. False when the arguments could not be loaded. A
+    //! `late` extern is called through its slot instead of `id`'s address
+    def c_invoke(args : array<Loc>; signs, lent : array<int>; id : ExternId; at : LineInfo;
+                 late : Function const? = null) : bool {
         spill_pool()
+        let name = extern_name(id)
         let slot = late != null ? resolve_late(late, at) : Label()
         return false if (!c_arguments(args, signs, name, at))
         for (s in lent) {
             slots[s] = false
         }
         if (slot.id < 0) {
-            call_runtime(target, name)
+            call_runtime(id)
             return true
         }
         about_to_call(name)
@@ -5192,7 +5187,7 @@ class JitVisitor : JitFrame {
         arg_label(1, slot)
         arg_reg(2, CTX)
         arg_label(3, place(at))
-        call_runtime(get_jit_bind_late_extern(), "jit_bind_late_extern")
+        call_runtime(runtime_extern("jit_bind_late_extern"))
         prog.a |> bind(resolved)
         return slot
     }
@@ -5437,18 +5432,18 @@ class JitVisitor : JitFrame {
         arg_lea(0, node)
         arg_int(1, index)
         arg_label(2, types)
-        call_runtime(get_jit_simnode_interop(), "jit_simnode_interop")
+        call_runtime(runtime_extern("jit_simnode_interop"))
         arm_temp_string(expr)
         arg_reg(0, CTX)
         arg_lea(1, node)
         arg_out(2)
-        call_runtime(target, string(expr.name))
+        call_runtime(builtin_id(expr.func))
         let kept = frame_bytes(16)
         if (!expr._type.isVoid) {
             prog.a |> sse_store(Sse.movups, kept, Reg.xmm0)
         }
         arg_lea(0, node)
-        call_runtime(get_jit_free_simnode_interop(), "jit_free_simnode_interop")
+        call_runtime(runtime_extern("jit_free_simnode_interop"))
         if (!expr._type.isVoid) {
             prog.a |> sse(Sse.movups, Reg.xmm0, kept)
         }
@@ -5470,8 +5465,7 @@ class JitVisitor : JitFrame {
         arg_label(3, place(expr.at))
         arg_out(4)
         let temp = expr.stringBuilderFlags.isTempString
-        call_runtime(temp ? get_jit_string_builder_temp() : get_jit_string_builder(),
-                     temp ? "jit_string_builder_temp" : "jit_string_builder")
+        call_runtime(runtime_extern(temp ? "jit_string_builder_temp" : "jit_string_builder"))
         let d = alloc(64, false)
         prog.a |> mov(d, Reg.rax)
         finish(expr, d, 64)
@@ -5598,7 +5592,7 @@ class JitVisitor : JitFrame {
             //! name, each time the block is made
             prog.a |> mov(ca(0), info.data_id)
             arg_reg(1, CTX)
-            call_runtime(get_jit_ad_by_sid(), "jit_ad_by_sid")
+            call_runtime(runtime_extern("jit_ad_by_sid"))
             data = alloc_slot()
             prog.a |> mov(slot_mem(data), Reg.rax)
         }
@@ -5628,7 +5622,7 @@ class JitVisitor : JitFrame {
         }
         arg_label(6, place(at))
         arg_reg(7, CTX)
-        call_runtime(get_jit_make_block(), "jit_make_block")
+        call_runtime(runtime_extern("jit_make_block"))
         prog.a |> lea(Reg.rax, words)
         prog.a |> mov(mem(Reg.rax), Reg.rbp)
         if (native_args >= 0) {
@@ -5753,7 +5747,7 @@ class JitVisitor : JitFrame {
         arg_lea(1, second.home)
         arg_label(2, place(expr.at))
         arg_reg(3, CTX)
-        call_runtime(get_jit_try_recover(), "jit_try_recover")
+        call_runtime(runtime_extern("jit_try_recover"))
         leave_arms(expr)
         done(expr)
     }
@@ -5794,7 +5788,7 @@ class JitVisitor : JitFrame {
         //! goes, none when it has none
         interpreter_call_tail(has_home || (of_block && prog.debug_frames), built, expr)
         let entry = runtime_call_entry(of_block, wide, has_home, prog.debug_frames)
-        call_runtime(entry.address, entry.name)
+        call_runtime(entry)
         prog.a |> bind(over)
         if (has_home) {
             set_loc(expr, built)
@@ -5886,13 +5880,13 @@ class JitVisitor : JitFrame {
     def override visitExprClone(expr : ExprClone const?) : void {
         return if (!empty(failed))
         let t = expr.left._type
-        var bound : void?
+        var bound = ExternId()
         if (t.isHandle && !t.isArray) {
-            bound = get_jit_clone(unsafe(reinterpret<TypeAnnotation?>(t.annotation)))
+            bound = handled_extern("clone", t.annotation)
         }
         var src = take_ref(expr.right)
         var dst = take_ref(expr.left)
-        if (bound == null || !is_place(src) || !is_place(dst)) {
+        if (extern_address(prog.ctx, bound) == null || !is_place(src) || !is_place(dst)) {
             fail("clone of {describe(t)}", expr.at)
             return
         }
@@ -5903,7 +5897,7 @@ class JitVisitor : JitFrame {
         address(ADDR, src)
         arg_reg(0, Reg.rax)
         arg_reg(1, ADDR)
-        call_runtime(bound, "clone of {describe(t)}")
+        call_runtime(bound)
         release(src)
         release(dst)
         done(expr)
@@ -5925,12 +5919,13 @@ class JitVisitor : JitFrame {
         let is_class = is_struct && pointee.structType.flags.isClass
         //! a pointer to a type the runtime binds is deleted by the type's own
         //! function, a smart pointer too
-        var bound : void?
+        var bound = ExternId()
         if (pointee != null && pointee.isHandle && !pointee.isArray) {
-            bound = get_jit_delete(unsafe(reinterpret<TypeAnnotation?>(pointee.annotation)))
+            bound = handled_extern("delete", pointee.annotation)
         }
+        let has_bound = extern_address(prog.ctx, bound) != null
         if (t.isArray || !is_place(home)
-            || (t.baseType != Type.tLambda && !is_struct && !is_plain && bound == null)
+            || (t.baseType != Type.tLambda && !is_struct && !is_plain && !has_bound)
             || (is_class && expr.sizeexpr == null)) {
             fail("delete of {describe(t)}", expr.at)
             return
@@ -5955,12 +5950,11 @@ class JitVisitor : JitFrame {
             max_args = max(max_args, 1)
             arg_out(1)
             arg_reg(2, CTX)
-            call_runtime(get_jit_call_or_fastcall(), "jit_call_or_fastcall")
-        } elif (bound != null || (is_struct && pointee.structType.flags.persistent)) {
+            call_runtime(runtime_extern("jit_call_or_fastcall"))
+        } elif (has_bound || (is_struct && pointee.structType.flags.persistent)) {
             arg_reg(0, Reg.rax)
             arg_reg(1, CTX)
-            call_runtime(bound != null ? bound : get_jit_free_persistent(),
-                         bound != null ? "delete of {describe(pointee)}" : "jit_free_persistent")
+            call_runtime(has_bound ? bound : runtime_extern("jit_free_persistent"))
         } else {
             let header = is_struct && pointee.structType.flags.isLambda ? 16 : 0
             prog.a |> lea(ca(0), mem(Reg.rax, -header))
@@ -5970,7 +5964,7 @@ class JitVisitor : JitFrame {
                 arg_int(1, pointee.sizeOf + header)
             }
             arg_reg(2, CTX)
-            call_runtime(get_jit_free_heap(), "jit_free_heap")
+            call_runtime(runtime_extern("jit_free_heap"))
         }
         prog.a |> mov(qword_ptr(direct(home).mem), 0)
         prog.a |> bind(skip)
@@ -6219,7 +6213,7 @@ def private lay_wrapper(var prog : JitProgram; fun : Function?) {
 //! hands the call to the interpreter. `native` for a call made at the
 //! function's native entry, whose parameters go from their registers
 //! to an argument array on the stack first
-def private lay_thunk(var prog : JitProgram; callee : Callee; target : void?; kind : ThunkKind) {
+def private lay_thunk(var prog : JitProgram; callee : Callee; kind : ThunkKind) {
     let native = kind == ThunkKind.native
     prog |> note(MapKind.thunk, callee.name)
     let with_result = callee.wide || callee.by_value
@@ -6236,14 +6230,14 @@ def private lay_thunk(var prog : JitProgram; callee : Callee; target : void?; ki
         }
         prog.a |> lea(c_reg(prog, 1), mem(Reg.rsp, base))
     }
-    let record = prog |> runtime_slot(target, "the interpreter's {callee.name}")
+    let record = prog |> runtime_slot(function_extern(callee.mnh))
     if (kind != ThunkKind.debug) {
         //! a debug call came with the context where the entry takes it
         prog.a |> mov(c_reg(prog, with_result ? 3 : 2), native ? CTX : c_reg(prog, 0))
     }
     prog.a |> mov(c_reg(prog, 0), record)
     let entry = runtime_call_entry(false, callee.wide, callee.by_value, kind == ThunkKind.debug)
-    prog.a |> mov(Reg.rax, prog |> runtime_slot(entry.address, entry.name))
+    prog.a |> mov(Reg.rax, prog |> runtime_slot(entry))
     if (!native) {
         prog.a |> jmp(Reg.rax)
         return
@@ -6264,35 +6258,24 @@ enum private ThunkKind {
     debug
 }
 
-//! the runtime entry the interpreter's way of a call goes through:
-//! the invoke of a block, or the call of a function whose result is
-//! wide, built in memory, or neither; `at` for the one that takes the
-//! place of the call too
-struct private RuntimeEntry {
-    address : void?
-    name : string
-}
-
-def private runtime_call_entry(of_block, wide, built, at : bool) : RuntimeEntry {
+//! `at` picks the entry that also takes the place of the call
+def private runtime_call_entry(of_block, wide, built, at : bool) : ExternId {
     if (of_block) {
-        return rt(get_jit_invoke_block_at(), "jit_invoke_block_at") if (at)
-        return (built ? rt(get_jit_invoke_block_with_cmres(), "jit_invoke_block_with_cmres")
-            : rt(get_jit_invoke_block(), "jit_invoke_block"))
+        return runtime_extern("jit_invoke_block_at") if (at)
+        return (built ? runtime_extern("jit_invoke_block_with_cmres")
+            : runtime_extern("jit_invoke_block"))
     }
     if (wide) {
-        return (at ? rt(get_jit_call_wide_at(), "jit_call_wide_at")
-            : rt(get_jit_call_wide(), "jit_call_wide"))
+        return (at ? runtime_extern("jit_call_wide_at")
+            : runtime_extern("jit_call_wide"))
     }
     if (built) {
-        return (at ? rt(get_jit_call_with_cmres_at(), "jit_call_with_cmres_at")
-            : rt(get_jit_call_with_cmres(), "jit_call_with_cmres"))
+        return (at ? runtime_extern("jit_call_with_cmres_at")
+            : runtime_extern("jit_call_with_cmres"))
     }
-    return (at ? rt(get_jit_call_or_fastcall_at(), "jit_call_or_fastcall_at")
-        : rt(get_jit_call_or_fastcall(), "jit_call_or_fastcall"))
+    return (at ? runtime_extern("jit_call_or_fastcall_at")
+        : runtime_extern("jit_call_or_fastcall"))
 }
-
-def private rt(address : void?; name : string) : RuntimeEntry =>
-    RuntimeEntry(address = address, name = name)
 
 //! the thunks to lay: by each, its label, the function it calls and
 //! its kind
@@ -6342,7 +6325,7 @@ def private lay_step(var prog : JitProgram) {
         prog.a |> mov(c_reg(prog, 1), Reg.rax)
         prog.a |> mov(c_reg(prog, 0), CTX)
         prog.a |> mov(gp(32, index_of(c_reg(prog, 2))), force ? 1 : 0)
-        prog.a |> mov(Reg.rax, prog |> runtime_slot(get_jit_single_step(), "jit_single_step"))
+        prog.a |> mov(Reg.rax, prog |> runtime_slot(runtime_extern("jit_single_step")))
         prog.a |> call(Reg.rax)
         for (x in range(16)) {
             prog.a |> sse(Sse.movups, xmm(x), mem(Reg.rsp, 32 + 16 * x))
@@ -6398,7 +6381,6 @@ def private roll_back(var prog : JitProgram; mark : BlobMark; labels : int) {
     forget_labels(prog.address_slots, labels)
     forget_labels(prog.extern_slots, labels)
     forget_labels(prog.rtti_copies, labels)
-    forget_labels(prog.annotation_infos, labels)
     forget_labels(prog.debug_thunks, labels)
     if (prog.step_entry.id >= labels) {
         prog.step_entry = Label()
@@ -6549,10 +6531,46 @@ def private lay_records(var prog : JitProgram) : int {
         for (ref in r.label_addresses) {
             prog.a.label_addresses |> push((at = at + ref.at, target = ref.target))
         }
+        if (r.slot_id.kind != ExternKind.none) {
+            prog.laid_slots |> push((at = at, id = r.slot_id))
+        }
+        if (!empty(r.place_file)) {
+            prog.laid_places |> push((at = at, file = r.place_file))
+        }
     }
     prog.records |> clear()
     return code_size
 }
+
+def private file_index(var blob : BlobFile; var files : table<string; int>; name : string) : int {
+    let known = files?[name] ?? -1
+    return known if (known >= 0)
+    let index = length(blob.files)
+    blob.files |> push(name)
+    files |> insert(name, index)
+    return index
+}
+
+def blob_of(var prog : JitProgram; code : NativeCode; key : uint64) : BlobFile {
+    var blob = BlobFile(format = BLOB_FORMAT, key = key, code_size = code.code_size,
+                        unwind_at = prog.unwind_at, unwind_records = prog.unwind_records)
+    blob.image := prog.a.code
+    blob.address_at <- [for (w in prog.a.label_addresses); w.at]
+    blob.address_target <- [for (w in prog.a.label_addresses); label_offset(prog.a, w.target)]
+    blob.slot_at <- [for (s in prog.laid_slots); s.at]
+    blob.slot_ids <- [for (s in prog.laid_slots); s.id]
+    var files : table<string; int>
+    blob.file_at <- [for (p in prog.laid_places); p.at]
+    blob.file_index <- [for (p in prog.laid_places); file_index(blob, files, p.file)]
+    blob.entry_mnh <- [for (fun in prog.compiled); hash(get_mangled_name(fun))]
+    blob.entry_at <- [for (fun in prog.compiled); label_offset(prog.a, entry_of(prog, intptr(fun)))]
+    blob.entry_file <- [for (fun in prog.compiled); file_index(blob, files, fun.at.fileInfo != null
+        ? string(fun.at.fileInfo.name) : "")]
+    blob.entry_line <- [for (fun in prog.compiled); int(fun.at.line)]
+    blob.entry_column <- [for (fun in prog.compiled); int(fun.at.column)]
+    return <- blob
+}
+
 
 //! makes the program native code and points each compiled
 //! function's record at it
@@ -6565,9 +6583,8 @@ def jit_install(var prog : JitProgram; var ctx : Context) : NativeCode {
         pending_thunk(prog, prog.debug_thunks, k, callee, ThunkKind.debug, pending)
     }
     for (l, callee, kind in pending.labels, pending.callees, pending.kinds) {
-        let target = get_function_by_mangled_name_hash(callee.mnh, ctx)
         prog.a |> bind(l)
-        lay_thunk(prog, callee, unsafe(reinterpret<void?>(target)), kind)
+        lay_thunk(prog, callee, kind)
     }
     if (prog.step_entry.id >= 0) {
         lay_step(prog)
@@ -6582,6 +6599,8 @@ def jit_install(var prog : JitProgram; var ctx : Context) : NativeCode {
     prog.wide |> clear()
     lay_texts(prog)
     let frames = lay_unwind(prog)
+    prog.unwind_at = frames.at
+    prog.unwind_records = frames.records
     let code_size = lay_records(prog)
     var code = make_native(prog.a, code_size)
     if (frames.records != 0 && !add_unwind(code, frames.at, frames.records)) {

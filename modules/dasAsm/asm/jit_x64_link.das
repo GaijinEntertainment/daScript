@@ -5,6 +5,7 @@ module jit_x64_link shared private
 
 require asm/asm_x64
 require asm/jit_x64
+require asm/jit_x64_blob
 require daslib/ast_boost
 require daslib/clargs
 require daslib/rtti
@@ -15,50 +16,6 @@ require strings
 //! ones that compile run native code. A function that does not
 //! compile stays with the interpreter, and native code that calls it
 //! goes through the interpreter for that call
-[CommandLineArgs]
-struct JitX64CliOptions {
-    @clarg_name = "jit-dump"
-    @clarg_doc = "x64 JIT: write each program's native code and a map of it under -output, or under .cache/daslang/jit_x64 when -output is not given (utils/jit_list.das lists them), and name the code for perf"
-    dump : bool
-
-    @clarg_name = "jit-align"
-    @clarg_doc = "x64 JIT: start the head of every loop and every label a goto jumps to at a multiple of this many bytes, a power of two; 1 leaves them where they fall"
-    align : int = -1
-
-    @clarg_name = "jit-function-align"
-    @clarg_doc = "x64 JIT: start every function at a multiple of this many bytes, a power of two; 1 leaves it right after the one before"
-    function_align : int = -1
-}
-
-//! true when the macro context being made is one the policies ask
-//! for: this module's own under `jit_self`, any other under
-//! `jit_macro_modules`
-def private wants_macro_context(prog : Program?) : bool {
-    let own = is_compiling_macros_in_module("jit_x64_link")
-    return own ? prog.policies.jit_self : prog.policies.jit_macro_modules
-}
-
-//! the module of the LLVM JIT's driver
-let private LLVM_DRIVER = "just_in_time"
-
-//! true when the simulate under way is one the JIT compiles. A
-//! program the LLVM JIT drives is that JIT's, even when it requires
-//! this module too: its keys are hashes an owned context does not
-//! have
-def private jit_wanted(prog : Program?) : bool {
-    return false if (is_in_completion() || is_folding()
-                     || !prog.policies.jit_enabled
-                     || get_jit_driver(compiling_program()) == LLVM_DRIVER)
-    if (!host_is_x64()) {
-        if (host_is_x64_abi()) {
-            to_log(LOG_WARNING, "jit_x64: the program stays interpreted: the CPU has no SSE4.2, " +
-                "and the code this JIT writes needs the x86-64-v2 level\n")
-        }
-        return false
-    }
-    return !is_compiling_macros() || wants_macro_context(prog)
-}
-
 [simulate_macro(name = "jit_x64")]
 class JitX64 : AstSimulateMacro {
     //! runs before the bodies are simulated: a function that gets
@@ -71,7 +28,8 @@ class JitX64 : AstSimulateMacro {
     //! it
     def override simulate(prog : Program?; var ctx : Context?) : bool {
         let own = is_compiling_macros_in_module("jit_x64_link")
-        return true if (!own || !jit_wanted(prog))
+        let loaded_from_blob = is_jit_function(@@jit_program)
+        return true if (!own || !jit_wanted(prog) || loaded_from_blob)
         jit_program(prog, *ctx, false)
         return true
     }
@@ -116,6 +74,16 @@ def private dump_program(jit : JitProgram; code : NativeCode; source, dir : stri
         to_log(LOG_ERROR, "jit_x64: could not write {prefix}.bin and .map\n")
     }
     append_perf_map(map)
+}
+
+def private save_program(var jit : JitProgram; code : NativeCode; prog : Program?) {
+    return if (code.size == 0 || jit.holds_process_address || jit.debug_frames)
+    let key = blob_key(prog)
+    return if (key == 0ul)
+    var blob <- blob_of(jit, code, key)
+    if (!save_blob(blob)) {
+        to_log(LOG_WARNING, "jit_x64: could not save the native code of the context\n")
+    }
 }
 
 //! true when it installed native code
@@ -178,6 +146,7 @@ def private jit_program(prog : Program?; var ctx : Context; before_bodies : bool
     }
     let emitted = get_time_usec(started)
     let code = jit_install(jit, ctx)
+    save_program(jit, code, prog)
     if (jit.dump && code.size != 0) {
         dump_program(jit, code, source, string(prog.policies.jit_output_path))
     }

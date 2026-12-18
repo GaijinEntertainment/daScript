@@ -20,6 +20,7 @@ module jit_env shared public
 require daslib/clargs
 require daslib/env_registry public
 require daslib/rtti
+require daslib/fio
 
 // ===== JIT =====
 
@@ -54,6 +55,19 @@ struct public JitEnv {
 }
 
 let public g_env_jit = env_config(type<JitEnv>)
+
+[arch(at = "ARCHITECTURE.md#jit-manifest")]
+def public jit_manifest_record(artifact, key : string) {
+    //! records `artifact` under DAS_JIT_MANIFEST so a cache sweep
+    //! keeps it; none for an empty `key`
+    if (empty(key) || empty(g_env_jit.jit_manifest)) return
+    mkdir_rec(g_env_jit.jit_manifest)
+    let name = "{base_name(dir_name(artifact))}.{base_name(artifact)}"
+    to_log(LOG_INFO, "JIT: DAS_JIT_MANIFEST records {name}\n")
+    if (!fwrite(path_join(g_env_jit.jit_manifest, name), "")) {
+        to_log(LOG_WARNING, "JIT: cannot record {name} in {g_env_jit.jit_manifest}\n")
+    }
+}
 
 // ===== Kernel tuning =====
 

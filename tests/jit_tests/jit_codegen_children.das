@@ -441,3 +441,122 @@ def test_asm_jit_script_pins(t : T?) {
     t |> success((sizes?["function_align"] ?? -1) < plain,
         "the _jit_function_align pin packs the functions: {sizes}")
 }
+
+//! the lines of a run of the program at `source` under the x86-64 JIT
+//! of dasAsm, in the folder `work`, with the JIT's cache on and the
+//! module cache in the file `cache` of `work`
+def private asm_blob_lines(work, source : string; flags : array<string>; manifest : string = "";
+                           cache : string = "module.cache";
+                           script_args : array<string> = array<string>()) : array<string> {
+    var args <- [get_host_binary(), "-dasroot", get_das_root(), "-jit", "-jit-driver", ASM_DRIVER,
+        "-module-cache", path_join(work, cache)]
+    args |> push_from(flags)
+    args |> push(source)
+    args |> push_from(script_args)
+    var output : string
+    var env <- ["DAS_LOG_LEVEL=info"]
+    if (!empty(manifest)) {
+        env |> push("DAS_JIT_MANIFEST={manifest}")
+    }
+    run_and_capture(args, work, env, output, 300.0)
+    return <- split(output, "\n")
+}
+
+//! the line of `lines` that starts with `prefix`, empty when none
+//! does
+def private line_with(lines : array<string>; prefix : string) : string {
+    for (ln in lines) {
+        return ln if (starts_with(ln, prefix))
+    }
+    return ""
+}
+
+//! a folder of `OUTPUT_DIR` holding the blob fixture and the module
+//! it requires; the program's path
+def private asm_blob_work(name : string) : tuple<work : string; source : string> {
+    let work = path_join(OUTPUT_DIR, "{name}_{ref_time_ticks()}")
+    mkdir_rec(work)
+    for (file in ["_fixture_jit_asm_blob.das", "_fixture_jit_asm_blob_dep.das"]) {
+        fwrite(path_join(work, file), fread("{FIXTURE_DIR}/{file}"))
+    }
+    return (work = work, source = path_join(work, "_fixture_jit_asm_blob.das"))
+}
+
+//! a run that compiled its program and loaded no saved code
+def private compiles_afresh(t : T?; lines : array<string>; what : string) {
+    t |> equal(count_with(lines, "functions native"), 1, "{what} compiles: {join(lines, " | ")}")
+    t |> equal(count_with(lines, "jit_x64: loaded"), 0, "{what} loads nothing")
+}
+
+[test(description = "the x86-64 JIT of dasAsm saves a program's native code keyed on its sources and switches: the next run loads it, runs it native, answers the same and records it for the cache sweep; -jit-no-cache, another module cache, a --jit-align switch, an edit of the program and an edit of a module it requires each compile again", timeout = 1200)]
+def test_asm_jit_saves_and_loads_native_code(t : T?) {
+    if (!asm_jit_host()) {
+        t |> skip("the x86-64 JIT of dasAsm needs an x86_64 host that is not macOS")
+        return
+    }
+    let at = asm_blob_work("asm_blob")
+    let no_flags : array<string>
+    let first <- asm_blob_lines(at.work, at.source, no_flags)
+    let answer = line_with(first, "blob=")
+    t |> success(!empty(answer), "the program runs: {join(first, " | ")}")
+    t |> equal(count_with(first, "functions native"), 1, "the first run compiles")
+    t |> equal(count_with(first, "jit_x64: loaded"), 0, "and loads nothing")
+    let manifest = path_join(at.work, "manifest")
+    let second <- asm_blob_lines(at.work, at.source, no_flags, manifest)
+    t |> success(has(second, answer), "the loaded code answers the same: {join(second, " | ")}")
+    t |> equal(count_with(second, "jit_x64: loaded"), 1, "the second run loads the saved code")
+    t |> equal(count_with(second, "functions native"), 0, "and compiles nothing")
+    t |> success(has(second, "native=true"),
+        "the loaded function runs native: {join(second, " | ")}")
+    var recorded = 0
+    dir(manifest) $(name) {
+        recorded += starts_with(name, "_anon_jit_x64.") ? 1 : 0
+    }
+    t |> equal(recorded, 1, "the load is recorded for the cache sweep")
+    var inscope uncached <- asm_blob_lines(at.work, at.source, ["-jit-no-cache"])
+    compiles_afresh(t, uncached, "-jit-no-cache")
+    var inscope aligned <- asm_blob_lines(at.work, at.source, no_flags, "", "module.cache",
+                                          ["--", "--jit-align", "64"])
+    compiles_afresh(t, aligned, "a --jit-align switch")
+    var inscope elsewhere <- asm_blob_lines(at.work, at.source, no_flags, "", "other.cache")
+    compiles_afresh(t, elsewhere, "another module cache")
+    let dep = path_join(at.work, "_fixture_jit_asm_blob_dep.das")
+    fwrite(dep, replace(fread(dep), "x + 1", "x + 2"))
+    let edited <- asm_blob_lines(at.work, at.source, no_flags)
+    let changed = line_with(edited, "blob=")
+    t |> success(!empty(changed) && changed != answer,
+        "an edit of a required module changes the answer: {join(edited, " | ")}")
+    t |> equal(count_with(edited, "functions native"), 1, "and compiles again")
+    t |> equal(count_with(edited, "jit_x64: loaded"), 0,
+        "and loads nothing saved for the old module")
+    fwrite(at.source, "{fread(at.source)}\n// edited\n")
+    let main_edited <- asm_blob_lines(at.work, at.source, no_flags)
+    t |> success(has(main_edited, changed), "the edited program runs: {join(main_edited, " | ")}")
+    t |> equal(count_with(main_edited, "functions native"), 1, "an edited program compiles again")
+    t |> equal(count_with(main_edited, "jit_x64: loaded"), 0,
+        "and loads nothing saved for the old one")
+    var error : string
+    rmdir_rec(at.work, error)
+}
+
+[test(description = "under -jit-self the x86-64 JIT of dasAsm saves the native code of its own macro context too: the run after the one that saves it loads both that and the program's, and compiles neither", timeout = 1200)]
+def test_asm_jit_self_loads_its_own_saved_code(t : T?) {
+    if (!asm_jit_host()) {
+        t |> skip("the x86-64 JIT of dasAsm needs an x86_64 host that is not macOS")
+        return
+    }
+    let at = asm_blob_work("asm_blob_self")
+    var last : array<string>
+    for (_run in range(3)) {
+        delete last
+        last <- asm_blob_lines(at.work, at.source, ["-jit-self"])
+    }
+    t |> success(!empty(line_with(last, "blob=")), "the program runs: {join(last, " | ")}")
+    t |> equal(count_with(last, "jit_x64: loaded"), 2,
+        "the third run loads its own code and the program's")
+    t |> equal(count_with(last, "jit_x64: macro module jit_x64_link:"), 0,
+        "and compiles no macro context")
+    t |> equal(count_with(last, "functions native"), 0, "nor the program")
+    var error : string
+    rmdir_rec(at.work, error)
+}

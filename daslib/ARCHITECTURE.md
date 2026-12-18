@@ -264,6 +264,13 @@ implementations describe the same option. `daspkg.das:WASM_HOST_GPU_MODULES`, th
   `JIT_DRIVER_MODULE` and resolves it as `daslib/just_in_time`.** The file or its `module` line
   renamed alone leaves `daslang -jit` with no LLVM driver to find, so the pair is recorded here.
 
+## jit_env {#jit-manifest}
+
+- **`jit_manifest_record` names a cached artifact `<folder>.<name>` in DAS_JIT_MANIFEST, and
+  `read_manifest` (`modules/dasLLVM/daslib/llvm_jit_sweep.das`, repo root) splits that name at its
+  first dot.** Both JITs record through it - the LLVM JIT its DLLs, dasAsm its blobs - so the
+  sweep tends both JITs' folders; the name's format changes on both sides at once.
+
 ## jit_type_info {#jit-type-info}
 
 - **The graph's records hold their values in the field order of the runtime's structures in

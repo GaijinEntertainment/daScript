@@ -6,6 +6,8 @@ module jit_x64_frame shared public
 require asm/asm_x64
 require asm/jit_x64_map public
 require asm/jit_x64_unwind public
+require asm/jit_x64_externs public
+require daslib/jit_type_info public
 require daslib/ast_boost
 require daslib/math_boost
 require daslib/rtti
@@ -116,13 +118,6 @@ enum SourceKind {
     counter
     sequence    //! an iterator: the runtime's first and next write the loop variable
     text        //! the characters of a string, up to its zero
-}
-
-//! what the runtime's table code is asked to do with a key
-enum TableCall {
-    fetch   //! the slot of the key, made when the table does not hold it
-    find    //! the slot of the key, or -1
-    erase   //! drop the key; the answer is whether it was there
 }
 
 //! one source of a `for`: its loop variable counts from the source's
@@ -318,6 +313,10 @@ struct DataRecord {
     //! the blob, and the label
     label_addresses : array<tuple<at : int; target : Label>>
     map_name : string
+    //! for a slot, what the address it holds stands for
+    slot_id : ExternId
+    //! for a source place, the file its `LineInfo` names
+    place_file : string
 }
 
 //! where a global variable lives: its offset in the context's block
@@ -342,12 +341,18 @@ struct JitProgram {
     records : array<DataRecord>
     //! by address, the record holding an address the code reads
     address_slots : table<uint64; Label>
-    //! by the address of the runtime's record of a type, a structure or
-    //! an enumeration, the blob's copy of it
-    rtti_copies : table<uint64; Label>
-    //! by `module::name`, the blob's record of a handled type's
-    //! annotation
-    annotation_infos : table<string; Label>
+    //! the runtime's descriptions of types the program asked for, and by
+    //! the index of a record of them, the blob's copy of it
+    type_graph : TypeInfoGraph
+    rtti_copies : table<int; Label>
+    //! the code holds an address of this process, so it is not saved
+    holds_process_address : bool
+    //! where install laid each slot and each source place, and the
+    //! frame table: what a saved blob fills in on load
+    laid_slots : array<tuple<at : int; id : ExternId>>
+    laid_places : array<tuple<at : int; file : string>>
+    unwind_at : int
+    unwind_records : int
     //! the labels bound when the program is installed: entries, texts,
     //! constants, the records of the data area
     late : table<int>
@@ -436,7 +441,7 @@ def align(var r : DataRecord; to : int) {
     r.bytes |> resize(round_up(length(r.bytes), to))
 }
 
-//! `v` on its C alignment, as the runtime's own structures lay it out
+[arch(at = "../ARCHITECTURE.md#runtime-records")]
 def put(var r : DataRecord; v : auto(TT)) {
     let size = typeinfo sizeof(v)
     align(r, size)
@@ -456,11 +461,22 @@ def put_address(var r : DataRecord; l : Label) {
     put(r, 0ul)
 }
 
-//! a record of 8 bytes holding `value`, kept in `tab` under `k`
-def private word_of(var prog : JitProgram; var tab : table<auto(KT); Label>; k : KT;
-                    map_name : string; value : uint64) : Label {
+def addresses_record(var prog : JitProgram; labels : array<Label>; map_name : string) : Label {
+    let l = late_label(prog)
+    var r = DataRecord(target = l, map_name = map_name)
+    for (x in labels) {
+        r |> put_address(x)
+    }
+    prog.records |> emplace(r)
+    return l
+}
+
+//! the 8-byte record of `value`, the address `id` stands for, made
+//! once per `k` of `tab`
+def private word_of(var prog : JitProgram; var tab : table<auto(KT); Label>; k : KT; id : ExternId;
+                    value : uint64) : Label {
     return late_of(prog, tab, k) $(l) {
-        var r = DataRecord(target = l, map_name = map_name)
+        var r = DataRecord(target = l, map_name = extern_name(id), slot_id = id)
         r |> put(value)
         prog.records |> emplace(r)
     }
@@ -469,19 +485,21 @@ def private word_of(var prog : JitProgram; var tab : table<auto(KT); Label>; k :
 //! the slot of the late-bound extern `func`: null until its first
 //! call fills it
 def extern_slot(var prog : JitProgram; func : Function const?) : Label =>
-    word_of(prog, prog.extern_slots, intptr(func), "late {func.name}", 0ul)
+    word_of(prog, prog.extern_slots, intptr(func),
+            late_extern(func), 0ul)
 
-//! the 8 bytes of the data area that hold the address `value`; one
-//! record an address
-def address_slot(var prog : JitProgram; map_name : string; value : uint64) : Mem =>
-    mem(word_of(prog, prog.address_slots, value, map_name, value))
-
-//! the slot of the runtime address `address`
-def runtime_slot(var prog : JitProgram; address : void?; map_name : string) : Mem {
-    if (prog.dump) {
-        prog.externs |> insert(intptr(address), map_name)
+//! the 8-byte slot of the address `id` stands for; one record an
+//! address
+[arch(at = "../ARCHITECTURE.md#data-area")]
+def runtime_slot(var prog : JitProgram; id : ExternId) : Mem {
+    let address = extern_address(prog.ctx, id)
+    if (address == null) {
+        panic("jit_x64: {extern_name(id)} has no address in this process")
     }
-    return prog |> address_slot(map_name, intptr(address))
+    if (prog.dump) {
+        prog.externs |> insert(intptr(address), extern_name(id))
+    }
+    return mem(word_of(prog, prog.address_slots, intptr(address), id, intptr(address)))
 }
 
 //! the register the integer argument `i` of a C call travels in, or
@@ -2618,9 +2636,9 @@ class JitFrame : AstConstVisitor {
 
     //! one call of a function of the runtime, its arguments already where
     //! the host's convention wants them
-    def call_runtime(target : void?; name : string) {
-        about_to_call(name)
-        prog.a |> call(*prog |> runtime_slot(target, name))
+    def call_runtime(id : ExternId) {
+        about_to_call(extern_name(id))
+        prog.a |> call(*prog |> runtime_slot(id))
     }
 
     //! keeps the bytes of a source place and answers where they are in
@@ -2984,6 +3002,8 @@ class JitFrame : AstConstVisitor {
     def keep_place(target : Label; at : int) {
         var r = DataRecord(target = target, map_name = "place")
         r.bytes <- [for (b in range(typeinfo sizeof(type<LineInfo>))); places[at + b]]
+        let file = *unsafe(addr<FileInfo ??>(places[at]))
+        r.place_file = file != null ? string(file.name) : ""
         prog.records |> emplace(r)
     }
 
@@ -3107,14 +3127,14 @@ class JitFrame : AstConstVisitor {
                 prog.a |> mov(ca(1), Reg.rcx)
                 arg_reg(0, CTX)
                 arg_label(2, at)
-                let lock = *prog |> runtime_slot(get_jit_array_lock(), "jit_array_lock")
-                let unlock = *prog |> runtime_slot(get_jit_array_unlock(), "jit_array_unlock")
+                let lock = *prog |> runtime_slot(runtime_extern("jit_array_lock"))
+                let unlock = *prog |> runtime_slot(runtime_extern("jit_array_unlock"))
                 prog.a |> mov(Reg.rax, c.lock == 1 ? lock : unlock)
             } else {
                 arg_label(0, text_of(*prog, c.text))
                 arg_reg(1, CTX)
                 arg_label(2, at)
-                prog.a |> mov(Reg.rax, *prog |> runtime_slot(get_jit_exception(), "jit_exception"))
+                prog.a |> mov(Reg.rax, *prog |> runtime_slot(runtime_extern("jit_exception")))
             }
             prog.a |> call(Reg.rax)
             prog.a |> int3()

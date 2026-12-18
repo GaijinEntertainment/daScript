@@ -12,6 +12,8 @@ IF(NOT DAS_ASM_INCLUDED)
     install(FILES ${PROJECT_SOURCE_DIR}/modules/dasAsm/.das_module
         DESTINATION ${DAS_INSTALL_MODULESDIR}/dasAsm
     )
+    set_property(GLOBAL APPEND PROPERTY DAS_ARCH_EXTRACT_SPECS
+        "modules/dasAsm/asm|modules/dasAsm|${DAS_INSTALL_MODULESDIR}/dasAsm")
 
     if(NOT DAS_TOOLS_DISABLED)
         das_lane_dastest_target(run_tests_dasasm COMMENT "Testing dasAsm"

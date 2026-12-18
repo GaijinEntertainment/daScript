@@ -13,7 +13,7 @@ module llvm_jit_sweep shared private
 
 require daslib/fio
 require daslib/strings_boost
-require daslib/jit_env
+require daslib/jit_env public
 
 //! true for the name of a script's folder in the JIT cache
 def public is_jit_cache_folder_name(name : string) : bool => name |> starts_with("_anon_")
@@ -26,18 +26,6 @@ def private link_list_path(artifact : string) : string => "{artifact}.files"
 //! `jit_key_prefix` and the objects it was linked from
 def public jit_key_keeps(fname, prefix : string; link_objects : table<string>) : bool =>
     fname |> starts_with(prefix) || link_objects |> key_exists(fname)
-
-[arch(at = "../ARCHITECTURE_CODEGEN_IDENTITY.md#jit-cache-sweep")]
-def public jit_manifest_record(artifact, key : string) {
-    //! a DLL at a pinned output path has no `key` and is not recorded
-    if (empty(key) || empty(g_env_jit.jit_manifest)) return
-    mkdir_rec(g_env_jit.jit_manifest)
-    let name = "{base_name(dir_name(artifact))}.{base_name(artifact)}"
-    to_log(LOG_INFO, "LLVM JIT: DAS_JIT_MANIFEST records {name}\n")
-    if (!fwrite(path_join(g_env_jit.jit_manifest, name), "")) {
-        to_log(LOG_WARNING, "LLVM JIT: cannot record {name} in {g_env_jit.jit_manifest}\n")
-    }
-}
 
 [arch(at = "../ARCHITECTURE_CODEGEN_IDENTITY.md#jit-cache-sweep")]
 def public jit_write_link_list(artifact : string; objs : array<string>) {
