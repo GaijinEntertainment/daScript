@@ -42,3 +42,12 @@ rows cross device memory once more than their codec needs: the projection tile (
 partial planes and the matrix unit's stores hold no finished head, while the norm and the rope read the whole head.
 **Done when:** The K and V projections write a window's rows into the region slab in its codec, and no window holds an f32
 K/V panel.
+
+## A shared prompt prefix crosses the host page pool between streams
+
+**Code:** `metal_kv_pool_up`, `metal_kv_adopt` (`dasllama/dasllama_metal_common.das`), the scheduler's prefix cache.
+**Problem:** A stream can adopt only its own parked rows; a new stream on a prefix another stream holds takes it up from the
+host page pool, which keeps one more copy of the prefix, and the pool's pages count against the device's memory.
+**Done when:** A mode with no host pool knows which device slice holds which token ids, and a new stream copies its prefix
+from another stream's slice on the device - the recurrent state at the prefix's end from a device checkpoint, a ringed layer's
+match cut at the ring's floor - and 8 streams on a 1M base fit with no pool.
