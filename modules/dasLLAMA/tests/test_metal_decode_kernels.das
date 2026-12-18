@@ -453,8 +453,10 @@ def private batch_far_shift(codec : string) : uint64
 
 //! a fixture's route rows - its bases in `unit` bytes, as its oracle reads them - as the kernels read them: every base a route
 //! entry (`route_entry`), a count of the steps a kernel moves its arena planes by; `unit` untyped: the Apple half alone instantiates it
-def private route_rows(rt : array<uint4>; unit; far : bool = false) : array<uint64> {
-    var inscope at <- [for (r in rt); RouteAt(koff = uint64(r.x) * uint64(unit), voff = uint64(r.y) * uint64(unit), cap = int64(far ? FAR_CAP : int(r.z)), cnt = int64(r.w))]
+//! `reach` a row's sliding-window end where it falls short of its keys, a row at a time from the first (0: its key count)
+def private route_rows(rt : array<uint4>; unit; far : bool = false; reach : array<int> = array<int>()) : array<uint64> {
+    var inscope at <- [for (r, i in rt, count()); RouteAt(koff = uint64(r.x) * uint64(unit), voff = uint64(r.y) * uint64(unit),
+        cap = int64(far ? FAR_CAP : int(r.z)), cnt = int64(r.w), reach = i < length(reach) ? int64(reach[i]) : 0l)]
     return <- route_table(at)
 }
 
@@ -736,9 +738,10 @@ let private D_CAP = 0.05   //! a logit cap inside the fixture's score range: an 
 //! `softcap` > 0 caps every logit; the ragged counts leave lanes past a slice's rows, which must still weigh nothing under it.
 //! `xtab` runs the combine's table stamp (`enc_attncombd_xt_c`) beside it: its rows the plain combine's bit for bit, the rows8
 //! x table those rows' halves at their k-slots, the sums within 1e-5, the rows read in their own order the control.
+//! `reach` > 0 is a row's sliding-window end short of its keys (a media span's row, `rt_reach`): the window counts back from it.
 def private sq_d_gate(t : T?; var dev, queue; codec : string; cnts : array<int>; nsgs : int; hs : int = D_HS; lead : int = 0;
                       window : int = 0; sinks : bool = false; softcap : float = 0.0; gated : bool = false; xtab : bool = false;
-                      stream : bool = false; far : bool = false; ring : bool = false; qlead : int = 0) {
+                      stream : bool = false; far : bool = false; ring : bool = false; qlead : int = 0; reach : array<int> = array<int>()) {
     let halves = hs > D_HS ? hs / D_HS : 1
     let wide = halves > 1
     let rowx = wide ? halves : (D_HS % hs == 0 ? 1 : 3)   //! fixture rows read as ONE kernel row: a wide head's halves, three for a head of 96 (four K/V heads of 96)
@@ -746,7 +749,7 @@ def private sq_d_gate(t : T?; var dev, queue; codec : string; cnts : array<int>;
     let kvmul = wide ? 1 : D_KVMUL
     let nheads = wide ? 1 : (kvdim / hs) * kvmul   //! a narrower head keeps the slab's bytes: more heads over the same rows
     let qd_row = max(QD, nheads * hs)
-    let tag = "sq_attn_d_{codec} B={length(cnts)} nsgs={nsgs} hs={hs} lead={lead} window={window} sinks={sinks} cap={softcap} gated={gated}{far ? " far" : ""}{ring ? " ring" : ""} qlead={qlead}"
+    let tag = "sq_attn_d_{codec} B={length(cnts)} nsgs={nsgs} hs={hs} lead={lead} window={window} sinks={sinks} cap={softcap} gated={gated}{far ? " far" : ""}{ring ? " ring" : ""} qlead={qlead} reach={reach}"
     return if (far && !far_room(t, dev, tag, [batch_far_shift(codec) + FAR_PLANE_SLACK, batch_far_shift(codec) + FAR_PLANE_SLACK]))
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
@@ -772,7 +775,8 @@ def private sq_d_gate(t : T?; var dev, queue; codec : string; cnts : array<int>;
         var inscope snk <- [for (h in range(nheads)); 0.375 + 0.25 * float(h)]
         for (r in range(nb2)) {
             let keys = cnts[r] / rowx
-            let kstart = window > 0 && keys > window ? keys - window : 0
+            let wend = r < length(reach) && reach[r] > 0 ? reach[r] : keys
+            let kstart = window > 0 && wend > window ? wend - window : 0
             for (h in range(nheads)) {
                 attn_row_oracle(fx.q, r * qstride + h * hs, fx.kdeq, fx.roff[r], fx.vdeq, fx.roff[r], kvdim, h, hs, kvmul, keys, scale,
                     want, r * qd_row + h * hs, kstart, softcap, sinks, snk[h])
@@ -790,7 +794,8 @@ def private sq_d_gate(t : T?; var dev, queue; codec : string; cnts : array<int>;
         let by = mc |> out_words(nb2 * qd_row, -1000.0)
         var inscope routes <- [for (_ in range(lead)); uint4(fx.rt[0].x, fx.rt[0].y, fx.rt[0].z, 1u)]
         routes |> push_from([for (row in fx.rt); uint4(row.x, row.y, row.z, row.w / uint(rowx))])
-        var inscope krt <- route_rows(routes, codec_unit(codec), far)
+        var inscope rreach <- [for (i in range(lead + length(reach))); i < lead ? 0 : reach[i - lead]]
+        var inscope krt <- route_rows(routes, codec_unit(codec), far, rreach)
         let brt = mc |> in_plain(krt)
         let rtoff = uint64(lead) * ROUTE_ROW_BYTES
         var kad = SqAttnDArgs(lay = slice_lay(far, ring), layr = slice_layr(far, ring), kstride = uint(quant ? NBLK * rowx : kvdim), nheads = uint(nheads),
@@ -1020,6 +1025,9 @@ def test_metal_attn_codec_kernels(t : T?) {
                 sq_d_gate(t, dev, queue, "f32", [40, 130], 5, hs = 64, sinks = true)
                 sq_d_gate(t, dev, queue, "f16", [42, 128, 200], 3, hs = 256, window = 30, sinks = true)
                 sq_d_gate(t, dev, queue, "q8", [21, 64, 200], 3, window = 40, sinks = true)
+                //! a media span's rows: 48 and 200 keys each, the window ending at the row's own position 40 and 120 keys in
+                sq_d_gate(t, dev, queue, "f16", [21, 48, 200], 3, window = 20, reach = [0, 40, 120])
+                sq_d_gate(t, dev, queue, "q8", [21, 48, 200], 3, window = 20, reach = [0, 40, 120])
                 sq_d_gate(t, dev, queue, "tq4", [30, 100], 2, lead = 1, window = 300)
                 sq_d_gate(t, dev, queue, "f16", [84, 128, 200], 3, hs = 512)   //! the head-of-512 stamps: 21, 32 and 50 keys, the last past the slice groups
                 sq_d_gate(t, dev, queue, "f32", [160, 132], 2, hs = 512)

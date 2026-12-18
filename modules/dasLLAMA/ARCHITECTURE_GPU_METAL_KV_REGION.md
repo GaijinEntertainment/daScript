@@ -64,7 +64,8 @@ takes no rows up from a keyless pool (`KVPool.qsa_keyless`).
 attention - names each row's K and V slice, or under a per-layer table the layer's slab inside it, as a 64-bit count of
 32-byte steps from the arena's start (`route_entry`, `ROUTE_STEP_BYTES`), then the slice's rows and the row's key count
 (`route_row_put`; `rt_k`, `rt_v`, `rt_cap`, `rt_cnt` in a kernel): a slice is addressed wherever it lies in a buffer of
-any length. A kernel moves its arena planes to the row's entry once a thread (the shader DSL's `arena_step`), and takes
+any length. The last word's high half is the key a sliding window ends at where that is not the key count - a prompt
+window's media-span row sees the span whole while its window ends at its own position (`rt_reach`) - and zero elsewhere. A kernel moves its arena planes to the row's entry once a thread (the shader DSL's `arena_step`), and takes
 every offset inside the slice in 64 bits too: a layer's base (`sq_route_base`, the layer's row prefix times the slice's
 rows plus the rings ahead of it, `RouteLay.layr`, a 64-bit offset on every home's argument struct), a row's inside its layer, an indexer key's inside its plane (the layer's slot times the keys a slot times a key's
 width: on this home `GkQsaArgs.rbase` and `pbase` are the slot, `rstride` and `pstride` its keys, `metal_qsa_args`).
