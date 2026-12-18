@@ -6537,21 +6537,18 @@ def private lay_unwind(var prog : JitProgram) : tuple<at : int; records : int> {
 def private lay_texts(var prog : JitProgram) {
     for (text, l in keys(prog.texts), values(prog.texts)) {
         prog.a |> align(8, false)
-        prog |> note(MapKind.text, escape(slice(text, 0, min(length(text), 48))))
-        prog.a |> bind(l)
-        for (ch in text) {
-            prog.a |> db(uint(ch))
+        if (prog.dump) {
+            prog |> note(MapKind.text, escape(slice(text, 0, min(length(text), 48))))
         }
-        prog.a |> db(0u)
+        prog.a |> bind(l)
+        prog.a |> dz(text)
     }
     prog.texts |> clear()
     for (kept in prog.text_bytes) {
         prog.a |> align(8, false)
         prog |> note(MapKind.text, "bytes")
         prog.a |> bind(kept.target)
-        for (b in kept.bytes) {
-            prog.a |> db(uint(b))
-        }
+        prog.a.code |> push_from(kept.bytes)
         prog.a |> db(0u)
     }
     prog.text_bytes |> clear()
