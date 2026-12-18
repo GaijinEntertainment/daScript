@@ -2,6 +2,7 @@ options gen2
 options indenting = 4
 
 require dastest/testing_boost public
+require daslib/fio
 require daslib/strings_boost
 
 require ../config.das
@@ -149,6 +150,31 @@ def test_sweep_excluded(t : T?) {
     for (gate in values(SWEEP_NEEDS_MODULE)) {
         t |> success(!empty(gate.name) && (gate.artifact |> ends_with(".shared_module")), "every module gate names a module and its shared artifact: {gate.name} / {gate.artifact}")
     }
+}
+
+[test(description = "a root under a folder whose daspkg.lock pins packages names that folder and exactly the pinned packages its modules/ does not hold; a root with no lock above it has no gap")]
+def test_package_gap(t : T?) {
+    var err : string
+    let tmp = create_temp_directory("das_package_gap", err)
+    if (empty(tmp)) {
+        t |> failure("create_temp_directory: {err}")
+        return
+    }
+    let pkg = path_join(tmp, "tool") |> replace("\\", "/")
+    t |> success(mkdir_rec(path_join(pkg, "modules/have")), "the installed package")
+    t |> success(mkdir_rec(path_join(pkg, "sub")), "a nested root's folder")
+    let lock = "\{\"packages\":[\{\"name\":\"have\"\},\{\"name\":\"want\"\}]\}"
+    fopen(path_join(pkg, "daspkg.lock"), "wb") $(f) {
+        fwrite(f, lock)
+    }
+    for (root in [path_join(pkg, "main.das"), path_join(pkg, "sub/deep.das")]) {
+        let gap = package_gap(root)
+        t |> equal(gap.dir, pkg, "the lock's folder is found from {root}")
+        t |> equal(join(gap.missing, ","), "want", "only the package modules/ lacks is missing")
+    }
+    let loose = package_gap(path_join(tmp, "loose/main.das"))
+    t |> success(empty(loose.missing), "a root with no lock above it misses nothing")
+    rmdir_rec(tmp, err)
 }
 
 [test(description = "only text with an exported main is a sweep root, and one requiring the dasllama engine is an engine root, which the sweep leaves out")]

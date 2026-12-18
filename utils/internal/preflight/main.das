@@ -1182,7 +1182,14 @@ def private collect_das_files(dir : string; var out : array<string>&) {
     }
 }
 
-def collect_sweep_roots() : tuple<roots : array<string>; engine_left_out : int> {
+struct SweepRoots {
+    roots : array<string>
+    engine_left_out : int
+    //! a daspkg.lock folder with uninstalled packages -> its install line
+    uninstalled : table<string; string>
+}
+
+def collect_sweep_roots() : SweepRoots {
     var files : array<string>
     for (tree in SWEEP_TREES) {
         collect_das_files(tree, files)
@@ -1197,20 +1204,24 @@ def collect_sweep_roots() : tuple<roots : array<string>; engine_left_out : int> 
             }
         }
     }
-    var roots : array<string>
-    var engine = 0
+    var sweep : SweepRoots
     for (f in files) {
         continue if (sweep_excluded(f) || !is_sweep_root_path(f))
         let text = fread(f)
         continue if (!is_sweep_root_text(text))
-        if (is_engine_sweep_root(text)) {
-            engine++
+        let gap = package_gap(f)
+        if (!empty(gap.missing)) {
+            let names = join(gap.missing, ", ")
+            let install = "daslang utils/daspkg/main.das -- install --root {gap.dir}"
+            sweep.uninstalled[gap.dir] = "{names} - {install}"
+        } elif (is_engine_sweep_root(text)) {
+            sweep.engine_left_out++
         } else {
-            roots |> push(f)
+            sweep.roots |> push(f)
         }
     }
-    sort(roots)
-    return <- (roots <- roots, engine_left_out = engine)
+    sort(sweep.roots)
+    return <- sweep
 }
 
 struct SweepItem {
@@ -1292,8 +1303,13 @@ def gate_compile_sweep(ctx : PreflightCtx) : GateResult {
             w |> write("=== {root} (exit {r.rc}) ===\n{r.out}\n")
         }
     }
-    let shape = ("a {workers}-wide pool; {sweep.engine_left_out} dasLLAMA root(s) left to CI,"
-        + " {length(SWEEP_EXCLUDED)} trees excluded")
+    let shape = build_string() $(w) {
+        w |> write("a {workers}-wide pool; {sweep.engine_left_out} dasLLAMA root(s) left to CI,")
+        w |> write(" {length(SWEEP_EXCLUDED)} trees excluded")
+        for (dir, why in keys(sweep.uninstalled), values(sweep.uninstalled)) {
+            w |> write("; SKIP {dir}, packages not installed: {why}")
+        }
+    }
     if (red > 0) {
         return GateResult(name = "compile-sweep", status = GateStatus.Fail, seconds = seconds_since(t0),
             detail = "{red} of {total} program root(s) fail to compile - {shape}", output = output)
