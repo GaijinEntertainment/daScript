@@ -44,3 +44,21 @@ TEST_CASE("optional require: ?guard target") {
         CHECK_FALSE(p->failed());
     }
 }
+
+TEST_CASE("require diagnostics point at the module name line") {
+    auto p = compileLiteral(
+        "options gen2\n"
+        "\n"
+        "module optional_require_test\n"
+        "\n"
+        "require math\n"
+        "\n"
+        "require\n"
+        "    no_such_target_xyz\n");
+    REQUIRE(p);
+    REQUIRE(p->failed());
+    REQUIRE(p->errors.size() == 1);
+    CHECK(p->errors[0].cerr == CompilationError::lookup_module);
+    CHECK(p->errors[0].at.line == 8);
+    CHECK(p->errors[0].at.last_line == 8);
+}
