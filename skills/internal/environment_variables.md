@@ -79,6 +79,7 @@ every lint macro and the compiler's style rules; the compiler's semantic checks 
 | Variable | Type | Effect |
 |---|---|---|
 | `DAS_MODULE_CACHE_LIMIT` | number (MB) | Size cap of the default module-cache directory (`.cache/daslang/module_cache/`, `skills/internal/build_and_debug.md`). After a run writes a record, the oldest records by mtime go until the directory fits; a record a run read counts as fresh. Default 4096; `0` turns eviction off; garbage keeps the default. An explicit `-module-cache <path>` is never pruned. Left out of the record key, with the three `DAS_DEPFILE*` variables below. |
+| `DAS_MODULE_CACHE_DIR` | path | The folder of the default module cache in place of `.cache/daslang/module_cache/` under the current directory. Eviction under `DAS_MODULE_CACHE_LIMIT` applies to it. Empty means unset. Left out of the record key: it says where a record goes, never what is compiled. dastest sets it, when unset or empty, to `daslang_module_cache` in the system temp folder for itself and every process it starts. |
 
 ## Build integration
 

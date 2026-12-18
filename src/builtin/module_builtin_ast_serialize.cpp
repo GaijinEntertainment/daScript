@@ -4100,8 +4100,13 @@ namespace das {
     }
 #endif
 
+    static string moduleCacheDefaultDir () {
+        const char * env = get_dasenv_module_cache_dir();
+        if ( !env || !*env ) return ".cache/daslang/module_cache/";
+        return string(env) + "/";
+    }
+
 #if !DAS_NO_FILEIO
-    static const char * MODULE_CACHE_DEFAULT_DIR = ".cache/daslang/module_cache/";
 
     // DAS_MODULE_CACHE_LIMIT, megabytes: 4096 unless set, 0 = no eviction; garbage keeps the default
     static uint64_t moduleCacheLimitBytes () {
@@ -4163,10 +4168,11 @@ namespace das {
     // just written stays, and a record a run read was touched, so it is never the oldest. An
     // explicit -module-cache path is the user's directory and is never pruned.
     static void evictModuleCache ( const string & justWrote ) {
+        string dir = moduleCacheDefaultDir();
         uint64_t limit = moduleCacheLimitBytes();
         if ( limit == 0 ) return;
         vector<CacheRecordInfo> recs;
-        listCacheRecords(MODULE_CACHE_DEFAULT_DIR, recs);
+        listCacheRecords(dir, recs);
         uint64_t total = 0;
         for ( auto & r : recs ) total += r.size;
         if ( total <= limit ) return;
@@ -4212,7 +4218,7 @@ namespace das {
         vector<string> envs;
         for ( char * const * e = das_environ(); e && *e; ++e ) {
             if ( strncmp(*e, "DAS", 3) == 0 && strncmp(*e, "DAS_MODULE_CACHE_LIMIT=", 23) != 0
-                && !das_dep_is_env_entry(*e) ) envs.push_back(*e);
+                && strncmp(*e, "DAS_MODULE_CACHE_DIR=", 21) != 0 && !das_dep_is_env_entry(*e) ) envs.push_back(*e);
         }
         sort(envs.begin(), envs.end());
         string key = norm + binaries + "\n" + hostOptions;
@@ -4222,7 +4228,7 @@ namespace das {
         }
         char hex[17];
         snprintf(hex, sizeof(hex), "%016llx", (unsigned long long) hash_blockz64((const uint8_t *) key.c_str()));
-        return string(".cache/daslang/module_cache/") + stem + "-" + string(hex, 8) + ".dascache";
+        return moduleCacheDefaultDir() + stem + "-" + string(hex, 8) + ".dascache";
     }
 
     int ModuleFileCache::unkeyedHostArgc ( const char * arg ) {

@@ -22,24 +22,14 @@ let CACHE_DIR = ".cache/daslang/module_cache"
 def run_stem(stem, tmp : string) : string => "{stem}_{base_name(tmp)}"
 
 //! the cache files written for one root: `<CACHE_DIR>/<stem>-<hash>.dascache`
-def cache_files(stem : string) : int {
-    var n = 0
-    fio::dir(CACHE_DIR) $(name) {
-        if (name |> starts_with("{stem}-") && name |> ends_with(".dascache")) {
-            n++
-        }
-    }
-    return n
-}
+def cache_files(stem : string) : int => records_in(CACHE_DIR, stem)
 
-def cache_file_path(stem : string) : string {
-    var found = ""
-    fio::dir(CACHE_DIR) $(name) {
-        if (name |> starts_with("{stem}-") && name |> ends_with(".dascache")) {
-            found = path_join(CACHE_DIR, name)
-        }
-    }
-    return found
+def cache_file_path(stem : string) : string => record_path_in(CACHE_DIR, stem)
+
+//! the path of one root's record in `dir`; "" with none
+def record_path_in(dir, stem : string) : string {
+    let paths <- record_paths_in(dir, stem)
+    return empty(paths) ? "" : paths[0]
 }
 
 //! keeps the first half of the file - the stream header survives, a record in the middle does not
@@ -59,14 +49,9 @@ def truncate_file(path : string) {
 }
 
 def remove_cache_files(stem : string) {
-    var victims : array<string>
-    fio::dir(CACHE_DIR) $(name) {
-        if (name |> starts_with("{stem}-") && name |> ends_with(".dascache")) {
-            victims |> push(path_join(CACHE_DIR, name))
-        }
-    }
-    for (v in victims) {
-        remove(v)
+    let victims <- record_paths_in(CACHE_DIR, stem)
+    for (victim in victims) {
+        remove(victim)
     }
 }
 
@@ -244,6 +229,52 @@ def test_output_folder_keys_no_record(t : T?) {
     rmdir_rec(tmp, err)
 }
 
+[test(description = "DAS_MODULE_CACHE_DIR moves the default cache: a child inside one folder writes its record under the named folder and none under its own, a child inside another folder is served it, and the record keeps the name it has without the variable", timeout = 1200)]
+def test_cache_dir_variable_moves_the_cache(t : T?) {
+    if (aot_host_skips(t)) return
+    var terr : string
+    let tmp = create_temp_directory("das_mc_dir", terr)
+    if (empty(tmp)) {
+        t |> failure("create_temp_directory: {terr}")
+        return
+    }
+    let cacheDir = path_join(tmp, "named")
+    let inA = path_join(tmp, "a")
+    let inB = path_join(tmp, "b")
+    mkdir_rec(inA)
+    mkdir_rec(inB)
+    let leaf = path_join(tmp, "mc_dir_leaf.das")
+    let root = path_join(tmp, "mc_dir_root.das")
+    fwrite(leaf, "options gen2\nmodule mc_dir_leaf\ndef leaf() : int \{\n    return 9\n\}\n")
+    fwrite(root, ("options gen2\nrequire mc_dir_leaf\n[export]\n"
+        + "def main \{\n    print(\"MARK_dir \{leaf()\}\\n\")\n\}\n"))
+    let env = env_prefix("DAS_MODULE_CACHE_DIR={cacheDir}")
+    let run = "{get_full_file_name(das_exe())} -dasroot {get_das_root()} -log-compile-time {root}"
+    var out : string
+    let runInA = "{enter_dir(inA)} {env} {run}"
+    t |> success(run_child_reported(t, "dir a", runInA, out, "MARK_dir 9"),
+        "the child inside the first folder executes")
+    t |> equal(records_in(cacheDir, "mc_dir_root"), 1, "the record goes under the named folder")
+    t |> equal(records_in(path_join(inA, CACHE_DIR), "mc_dir_root"), 0,
+        "and none under the child's own folder")
+    var second : string
+    let runInB = "{enter_dir(inB)} {env} {run}"
+    t |> success(run_child_reported(t, "dir b", runInB, second, "MARK_dir 9"),
+        "the child inside the second folder executes")
+    t |> success(served(second, "mc_dir_leaf", leaf) && served(second, "", root),
+        "the second folder's child is served the record:\n{second}")
+    t |> equal(records_in(cacheDir, "mc_dir_root"), 1,
+        "the second folder keys no second record")
+    t |> success(run_child_reported(t, "dir unset", "{enter_dir(inB)} {run}", out, "MARK_dir 9"),
+        "the child without the variable executes")
+    let movedName = base_name(record_path_in(cacheDir, "mc_dir_root"))
+    let ownName = base_name(record_path_in(path_join(inB, CACHE_DIR), "mc_dir_root"))
+    t |> success(!empty(ownName) && movedName == ownName,
+        "the variable keys nothing: '{movedName}' under the named folder, '{ownName}' without it")
+    var err : string
+    rmdir_rec(tmp, err)
+}
+
 def check_off_modes(t : T?; base, b, c, sb, sc : string) {
     var off : string
     let offRc = run_child("{base} -no-module-cache {b}", off)
@@ -402,8 +433,7 @@ def test_default_module_cache(t : T?) {
     t |> success(report_child(t, "explicit", loudRc, loud, "ser: wrote"), "an explicit -module-cache keeps the loud verdict")
     let win = get_platform_name() == "windows"
     var envRun : string
-    let envRc = run_child(win ? "set \"DAS_MC_PROBE=1\"&& {base} {a}" : "DAS_MC_PROBE=1 {base} {a}",
-        envRun)
+    let envRc = run_child("{env_prefix("DAS_MC_PROBE=1")} {base} {a}", envRun)
     t |> success(report_child(t, "env-keyed", envRc, envRun, "MARK_{sa}"), "a DAS* environment change still executes")
     t |> equal(cache_files(sa), 2, "a DAS* environment change keys a second cache file")
     var flagged : string
@@ -440,15 +470,7 @@ def test_default_module_cache(t : T?) {
     rmdir_rec(tmp, err)
 }
 
-def record_size_in(dir, stem : string) : uint64 {
-    var size = 0ul
-    fio::dir(dir) $(name) {
-        if (name |> starts_with("{stem}-") && name |> ends_with(".dascache")) {
-            size = stat(path_join(dir, name)).size
-        }
-    }
-    return size
-}
+def record_size_in(dir, stem : string) : uint64 => stat(record_path_in(dir, stem)).size
 
 //! an explicit -module-cache path inside the default directory: its
 //! write prunes nothing, and later default writes never take it
@@ -478,6 +500,18 @@ def explicit_inside_is_never_pruned(t : T?; base, cacheDir, tmp : string) {
         "eviction never takes an explicit record from the default directory")
 }
 
+//! roots whose records size so two fit the 1 MB limit, three do not
+def write_ballast_roots(tmp : string; stems : array<string>) {
+    let ballastA = "require daslib/strings_boost\nrequire daslib/fio\nrequire daslib/ast\n"
+    let ballastB = "require daslib/functional\nrequire daslib/math_boost\n"
+    let ballastC = "require daslib/utf8_utils\nrequire daslib/random\nrequire daslib/sort_boost\n"
+    let sizeBallast = "{ballastA}{ballastB}{ballastC}"
+    for (stem in stems) {
+        let main = "[export]\ndef main \{\n    print(\"MARK_{stem}\\n\")\n\}\n"
+        fwrite(path_join(tmp, "{stem}.das"), "options gen2\n{sizeBallast}{main}")
+    }
+}
+
 //! the default cache directory holds at most DAS_MODULE_CACHE_LIMIT megabytes: past it the oldest
 //! records go, a record read this run counts as fresh, the record just written stays, and an
 //! explicit -module-cache path is never pruned
@@ -490,19 +524,11 @@ def test_default_cache_evicts_to_the_limit(t : T?) {
         t |> failure("create_temp_directory: {terr}")
         return
     }
-    let win = get_platform_name() == "windows"
     //! the children run inside the temp directory, so the default cache they prune is their own
-    let limit = win ? "set \"DAS_MODULE_CACHE_LIMIT=1\"&&" : "DAS_MODULE_CACHE_LIMIT=1"
-    let enter = "{enter_dir(tmp)} {limit}"
+    let enter = "{enter_dir(tmp)} {env_prefix("DAS_MODULE_CACHE_LIMIT=1")}"
     let base = "{enter} {get_full_file_name(das_exe())} -dasroot {get_das_root()}"
     let cacheDir = path_join(tmp, ".cache/daslang/module_cache")
-    let ballastA = "require daslib/strings_boost\nrequire daslib/fio\nrequire daslib/ast\n"
-    let ballastB = "require daslib/functional\nrequire daslib/math_boost\n"
-    let ballastC = "require daslib/utf8_utils\nrequire daslib/random\nrequire daslib/sort_boost\n"
-    let sizeBallast = "{ballastA}{ballastB}{ballastC}"
-    for (stem in ["ev_a", "ev_b", "ev_c", "ev_d"]) {
-        fwrite(path_join(tmp, "{stem}.das"), "options gen2\n{sizeBallast}[export]\ndef main \{\n    print(\"MARK_{stem}\\n\")\n\}\n")
-    }
+    write_ballast_roots(tmp, ["ev_a", "ev_b", "ev_c", "ev_d"])
     var out : string
     t |> success(run_child_reported(t, "evict a", "{base} {path_join(tmp, "ev_a.das")}", out,
             "MARK_ev_a"),
@@ -547,6 +573,36 @@ def test_default_cache_evicts_to_the_limit(t : T?) {
     }
     t |> equal(explicitFiles, 3, "an explicit -module-cache directory is never pruned")
     explicit_inside_is_never_pruned(t, base, cacheDir, tmp)
+    var err : string
+    rmdir_rec(tmp, err)
+}
+
+[test(description = "The default module cache in the folder DAS_MODULE_CACHE_DIR names holds at most DAS_MODULE_CACHE_LIMIT megabytes and evicts its oldest record first, keeping the one just written", timeout = 1200)]
+def test_named_folder_evicts_to_the_limit(t : T?) {
+    if (aot_host_skips(t)) return
+    var terr : string
+    let tmp = create_temp_directory("das_mc_evict_named", terr)
+    if (empty(tmp)) {
+        t |> failure("create_temp_directory: {terr}")
+        return
+    }
+    write_ballast_roots(tmp, ["ev_a", "ev_b", "ev_c"])
+    let namedDir = path_join(tmp, "named")
+    let limit = env_prefix("DAS_MODULE_CACHE_LIMIT=1")
+    let named = env_prefix("DAS_MODULE_CACHE_DIR={namedDir}")
+    let exe = get_full_file_name(das_exe())
+    let base = "{enter_dir(tmp)} {limit} {named} {exe} -dasroot {get_das_root()}"
+    var out : string
+    for (stem in ["ev_a", "ev_b", "ev_c"]) {
+        sleep(1100u)
+        let script = path_join(tmp, "{stem}.das")
+        t |> success(run_child_reported(t, "named {stem}", "{base} {script}", out, "MARK_{stem}"),
+            "a root writes its record under the named folder")
+    }
+    t |> equal(records_in(namedDir, "ev_a"), 0,
+        "the named folder drops its oldest record past the limit")
+    t |> equal(records_in(namedDir, "ev_b"), 1, "the middle record stays")
+    t |> equal(records_in(namedDir, "ev_c"), 1, "the record just written stays")
     var err : string
     rmdir_rec(tmp, err)
 }

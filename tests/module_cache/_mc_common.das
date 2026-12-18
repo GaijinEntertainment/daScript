@@ -39,10 +39,7 @@ def twin_exe() : string {
 //! the child's environment, as a command prefix: the scan trace on, so the trace names each
 //! descriptor's verdict and each shared-module load; the prefix also keeps the command from
 //! opening with a quote, which cmd.exe would strip
-def trace_prefix() : string {
-    let trace_env = "DAS_TRACE_MODULE_LOAD=1"
-    return get_platform_name() == "windows" ? "set \"{trace_env}\"&& " : "{trace_env} "
-}
+def trace_prefix() : string => "{env_prefix("DAS_TRACE_MODULE_LOAD=1")} "
 
 typedef CommandWords = tuple<words : array<string>; plain : bool>
 
@@ -146,12 +143,22 @@ def child_command(cmd : string) : ChildCommand {
     return <- child
 }
 
+let UNSHARED_CACHE_ENV = "DAS_MODULE_CACHE_DIR="
+
 //! stderr joins stdout: the scan trace goes through the logger
 [arch(at="ARCHITECTURE.md#child-start")]
 def run_child(cmd : string; var output : string&) : int {
     var inscope child <- child_command(cmd)
-    if (child.direct) return run_and_capture(child.args, child.cwd, child.env, output, 300.0)
-    return unsafe(popen_timeout("{cmd} 2>&1", 300.0, $(f) {
+    if (child.direct) {
+        let ownFolderAt = find_index_if(child.env) $(e) => e |> starts_with(UNSHARED_CACHE_ENV)
+        if (ownFolderAt < 0) {
+            child.env |> push(UNSHARED_CACHE_ENV)
+        }
+        return run_and_capture(child.args, child.cwd, child.env, output, 300.0)
+    }
+    let unshared = (get_platform_name() == "windows" ? "{env_prefix(UNSHARED_CACHE_ENV)} {cmd}"
+        : "unset DAS_MODULE_CACHE_DIR; {cmd}")
+    return unsafe(popen_timeout("{unshared} 2>&1", 300.0, $(f) {
         if (f != null) {
             output = fread(f)
         }
@@ -159,7 +166,7 @@ def run_child(cmd : string; var output : string&) : int {
 }
 
 def run_argv(args : array<string>; var output : string&) : int =>
-    run_and_capture(args, output, 300.0)
+    run_and_capture(args, "", [UNSHARED_CACHE_ENV], output, 300.0)
 
 def report_child(t : T?; phase : string; rc : int; out : string; marker : string) : bool {
     let ok = rc == 0 && find(out, marker) >= 0
@@ -182,6 +189,10 @@ def run_child_reported(t : T?; phase : string; cmd : string; var out : string&; 
 //! default cache it keys lands there
 def enter_dir(folder : string) : string =>
     get_platform_name() == "windows" ? "cd /d {folder} &&" : "cd {folder} &&"
+
+//! the command prefix that sets one `NAME=value` for the child
+def env_prefix(assignment : string) : string =>
+    get_platform_name() == "windows" ? "set \"{assignment}\"&&" : assignment
 
 def record_paths_in(dir, stem : string) : array<string> {
     //! `<dir>/<stem>-<hash>.dascache`: the records one root keys

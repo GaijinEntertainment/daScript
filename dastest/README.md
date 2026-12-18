@@ -47,7 +47,10 @@ Any other argument, or a wrong type, is a compile error from the macro.
 - `--module-cache-dir <dir>`: Keep AST caches per test file and compile
   configuration, including isolated workers. `--verbose` prints each verdict.
   Custom test projects compile from source because their callbacks are
-  outside the cache identity.
+  outside the cache identity. Apart from it, dastest sets `DAS_MODULE_CACHE_DIR`,
+  when unset or empty, to `daslang_module_cache` in the system temp folder: the default
+  module cache of its workers and of every child a test starts lives there, so a
+  child started inside a fresh temp folder is still warm.
 - `--uri-paths`: Print uri paths instead of file paths (vscode friendly)
 - `--color`: Print colored output
 - `--headless`: Passed to every test run, including each `--run` worker, so a harness that reads it opens no window
