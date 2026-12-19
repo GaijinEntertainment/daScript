@@ -7,6 +7,6 @@
 defect** - by editing the gate or deleting an id's last `"<ID>:` (quote, id, colon; comments
 count) from the files in the gate's `RULE_MODULES`.
 
-**A diff that makes a file emit a rule id the gate `REVIEW.das` (beside this file) does not
-scan adds that file to `RULE_MODULES` in the gate, in the same change.** A file emits an id
-when its own code prints it; a fixture asserting on that text does not emit.
+**A diff that makes a file under this folder emit a rule id the gate `REVIEW.das` does not scan adds
+that file to `RULE_MODULES` in the gate, in the same change.** A file emits an id when its own code
+prints it; a fixture asserting on that text does not emit.
