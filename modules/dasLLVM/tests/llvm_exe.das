@@ -52,13 +52,8 @@ def test_exe_name_lookup(t : T?) {
 let private NATIVE_PATHS_ROOT = "modules/dasLLVM/tests/_exe_native_paths_root.das"
 
 def private native_path_rows(out : string) : int {
-    let at = find(out, "NATIVE_PATHS ")
-    if (at < 0) {
-        return -1
-    }
-    let rest = slice(out, at + length("NATIVE_PATHS "))
-    let eol = find(rest, "\n")
-    return to_int(eol < 0 ? rest : slice(rest, 0, eol))
+    let rows = text_between(out, "NATIVE_PATHS ", "\n")
+    return empty(rows) ? -1 : to_int(rows)
 }
 
 [test(description = "a runtime-only exe registers no require-resolver rows, and a --jit-register-all-modules exe registers the host's rows exactly once each", timeout = 1200)]
@@ -268,6 +263,42 @@ def test_exe_split(t : T?) {
         expect_no_partition_files(t, dir, "split")
     }
     rmdir_rec_result(dir)
+}
+
+//! builds the fixture to `<dir>/<tag>.exe` with the module cache
+//! under `dir`: how many modules the build read from it, -1 when the
+//! build failed or reports no cache reads
+def private build_and_count_cached_modules(t : T?; dir, tag : string) : int {
+    let no_jit_args : array<string>
+    let log = build_exe(t, dir, tag, SPLIT_LTO_ROOT, "",
+        ["DAS_MODULE_CACHE_DIR={dir}/module_cache"], ["-log-compile-time"], no_jit_args)
+    let count = text_between(text_between(log, "\tcache read ", " modules"), "(", " ")
+    t |> success(!empty(count), "{tag}: the build reports its cache reads: {tail(log)}")
+    return empty(count) ? -1 : to_int(count)
+}
+
+[test(description = "an -exe build writes the default module cache, and building it again to another -output reads its modules from there and gives an exe that runs the same", timeout = 1200)]
+def test_exe_module_cache(t : T?) {
+    let dir_r = create_temp_directory_result("llvm_exe_module_cache")
+    if (!(dir_r is value)) {
+        t |> failure("temp dir failed")
+        return
+    }
+    let dir = unsafe(dir_r.value)
+    let cold = build_and_count_cached_modules(t, dir, "cold")
+    t |> equal(cold, 0, "a cold build reads nothing")
+    let warm = build_and_count_cached_modules(t, dir, "warm")
+    t |> success(warm > 1, "the next build reads its modules from the cache: {warm}")
+    for (tag in ["cold", "warm"]) {
+        expect_split_lines(t, run_exe(t, dir, tag), tag)
+    }
+    rmdir_rec_result(dir)
+}
+
+struct private CachedRun {
+    cached : int = -1
+    partitions : int = -1
+    out : string
 }
 
 [test(description = "--jit-obj-cache without the split announces that it is ignored, and the one-unit exe still runs", timeout = 1200)]

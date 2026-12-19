@@ -573,7 +573,7 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
     string cacheWritePath = !serFile.empty() ? serFile : explicitCache;
     bool cacheQuiet = quietModuleCache;
     if ( !moduleCacheExplicit && !noModuleCache && serFile.empty() && deserFile.empty()
-        && jitEnabled != JitMode::Executable && !compileOnly && !buildingDocumentation && !debuggerRequired ) {
+        && !compileOnly && !buildingDocumentation && !debuggerRequired ) {
         cacheReadPath = cacheWritePath = ModuleFileCache::defaultPath(fn, hostBinary, hostOptions);
         cacheQuiet = true;
         moduleCache.installDefault(cacheWritePath);
@@ -799,7 +799,7 @@ static void print_help() {
         << "                when the compile diverged; prints 'deser: clean'/'partial'/'FALLBACK'. Default ON,\n"
         << "                silently, at .cache/daslang/module_cache/<script>-<hash>.dascache (the folder\n"
         << "                DAS_MODULE_CACHE_DIR names, when set) for a run that\n"
-        << "                executes; off under -exe (one-unit codegen is the faster binary), -compile-only, -documentation\n"
+        << "                executes and for an -exe build; off under -compile-only, -documentation\n"
         << "    -MD -MF <path> write a Make dependency file naming every source, data file and\n"
         << "                directory this run read, the way a C compiler's -MD does. -MT <target>\n"
         << "                names the rule (default: <path> without its trailing .d). DAS_DEPFILE in\n"
