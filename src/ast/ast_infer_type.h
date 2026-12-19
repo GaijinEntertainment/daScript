@@ -195,13 +195,17 @@ namespace das {
             vector<uint32_t> candidates;
             for ( auto & [argIndex, positions] : byArgument ) {
                 auto passType = argIndex<types.size() ? types[argIndex] : nullptr;
-                if ( passType && passType->baseType!=Type::tStructure && !passType->isAutoOrAlias() ) continue;
-                if ( !passType || !passType->structType ) {
+                if ( !passType || !isResolved(passType) || (passType->baseType==Type::tStructure && !passType->structType) ) {
                     candidates.insert(candidates.end(), positions.begin(), positions.end());
                     continue;
                 }
+                if ( passType->baseType!=Type::tStructure ) {
+                    auto it = keyed.find(key(argIndex, keyOf(passType)));
+                    if ( it!=keyed.end() ) candidates.insert(candidates.end(), it->second.begin(), it->second.end());
+                    continue;
+                }
                 for ( auto st = passType->structType; st; st = st->parent ) {
-                    auto it = keyed.find(key(argIndex, st));
+                    auto it = keyed.find(key(argIndex, uint64_t(uintptr_t(st))));
                     if ( it!=keyed.end() ) candidates.insert(candidates.end(), it->second.begin(), it->second.end());
                 }
             }
@@ -215,7 +219,8 @@ namespace das {
         }
     protected:
         static constexpr uint32_t maxKeyedArgument = 64;
-        static uint64_t key ( uint32_t argIndex, const Structure * st ) { return uint64_t(uintptr_t(st)) * maxKeyedArgument + argIndex; }
+        static uint64_t key ( uint32_t argIndex, uint64_t typeKey ) { return typeKey * maxKeyedArgument + argIndex; }
+        static uint64_t keyOf ( const TypeDecl * type );
         static bool isResolved ( const TypeDecl * type ) { return !type->isAutoOrAlias() && !type->isAliasOrExpr(); }
         void update ( const vector<Function *> & overloads ) {
             if ( overloads.size()<indexed || (indexed && overloads[indexed-1]!=lastIndexed) ) {
@@ -227,16 +232,22 @@ namespace das {
             for ( ; indexed<overloads.size(); ++indexed ) {
                 auto pFn = overloads[indexed];
                 uint32_t keyArgument = maxKeyedArgument;
+                uint64_t typeKey = 0;
                 bool resolved = true;
                 for ( uint32_t ai=0, ais=uint32_t(pFn->arguments.size()); ai!=ais && resolved; ++ai ) {
                     auto argType = pFn->arguments[ai]->type;
                     resolved = isResolved(argType);
-                    if ( keyArgument==maxKeyedArgument && argType->baseType==Type::tStructure && argType->structType ) keyArgument = ai;
+                    if ( keyArgument==maxKeyedArgument && ai<maxKeyedArgument ) {
+                        if ( auto k = keyOf(argType) ) {
+                            keyArgument = ai;
+                            typeKey = k;
+                        }
+                    }
                 }
                 if ( !resolved || keyArgument==maxKeyedArgument ) {
                     unkeyed.push_back(uint32_t(indexed));
                 } else {
-                    keyed[key(keyArgument, pFn->arguments[keyArgument]->type->structType)].push_back(uint32_t(indexed));
+                    keyed[key(keyArgument, typeKey)].push_back(uint32_t(indexed));
                     byArgument[keyArgument].push_back(uint32_t(indexed));
                 }
             }
