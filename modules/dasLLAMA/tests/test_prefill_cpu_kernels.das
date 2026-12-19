@@ -177,20 +177,27 @@ def private xbf16_gate(t : T?; n, ntok : int64) {
     delete a
 }
 
+//! sleeps until another thread counts `counter` up to `count`, or
+//! `limit_usec` passes
+def private wait_for_count(counter : int const?; count, limit_usec : int) {
+    let t0 = ref_time_ticks()
+    while (*counter < count && get_time_usec(t0) < limit_usec) {
+        sleep(1u)
+    }
+}
+
 // Two contexts build their planes at once, each over its own activation row: a plane is a
 // context's own, so neither build reads the other's values. The contexts are two threads', the
 // shape two concurrent inferences take; a team lane is no such context (the fork pool's lanes
-// own no globals). A thread waits for the other to start, then rebuilds and re-reads its plane
-// `rounds` times.
+// own no globals). A thread waits for the other to start, rebuilds and re-reads its plane
+// `rounds` times, then waits for the other's last round: a context that ends early frees its
+// plane, and the other's could take the same address.
 def private plane_thread(lane : int; n : int64; rounds : int; xqp : int8 const?; xsp : float const?; wp : uint16 const?;
                          var sp : int?; var dp : int?; var bp : int64?; var pp : int64?; var wg : JobStatus?) {
     new_thread() @() {
         unsafe {
             sp[lane] = 1
-            let t0 = ref_time_ticks()
-            while (sp[1 - lane] == 0 && get_time_usec(t0) < 2000000) {
-                sleep(1u)
-            }
+            wait_for_count(sp + (1 - lane), 1, 2000000)
             for (_r in range(rounds)) {
                 let hp = reinterpret<uint16 const?>(xbf16_build(xqp + int64(lane) * n, xsp + int64(lane) * (n / 256l), n, 1l, 256l))
                 pp[lane] = int64(intptr(hp))
@@ -201,6 +208,7 @@ def private plane_thread(lane : int; n : int64; rounds : int; xqp : int8 const?;
                 }
                 dp[lane]++
             }
+            wait_for_count(dp + (1 - lane), rounds, 10000000)
         }
         wg |> notify_and_release
     }
@@ -270,10 +278,7 @@ def private walk_thread(lane : int; fmt : int; n, d, ntok : int64; rounds : int;
         y |> resize(ntok * d)
         unsafe {
             sp[lane] = 1
-            let t0 = ref_time_ticks()
-            while (sp[1 - lane] == 0 && get_time_usec(t0) < 2000000) {
-                sleep(1u)
-            }
+            wait_for_count(sp + (1 - lane), 1, 2000000)
             for (r in range(rounds)) {
                 nan_fill(y)
                 matmul_kq_batch(fmt, y, kq, ks, 0l, a.xq, a.xs, a.xbs, n, d, ntok)
