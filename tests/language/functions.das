@@ -676,3 +676,12 @@ def test_null_only_returns_stay_void(t : T?) {
         delete q
     }
 }
+
+def private add_one_by_value(x : int) : int => x + 1
+
+[test(description = "invoking the address of a function that takes an int by value passes the value of a local, not its address")]
+def test_invoke_function_address_by_value_argument(t : T?) {
+    let values <- [1, 2, 3]
+    let n = length(values)
+    t |> equal(invoke(@@add_one_by_value, n), 4)
+}

@@ -860,7 +860,7 @@ namespace das {
                 if (fld->cloneSemantics) {
                     convertCloneFieldToMove(makeType->argTypes[idx], fld);
                 }
-                mkt->values[idx] = fld->value->clone();
+                mkt->values[idx] = fld->value;
             }
         }
         for (size_t i = 0, s = mkt->values.size(); i != s; ++i) {
@@ -1023,7 +1023,7 @@ namespace das {
                           st->front()->at, CompilationError::invalid_variant_initializer_count);
                     allGood = false;
                 } else {
-                    mkv->variants.push_back(st->front()->clone());
+                    mkv->variants.push_back(st->front());
                 }
             }
             if (allGood) {
