@@ -630,6 +630,38 @@ def test_llvm_tune_policy_over_cached_library(t : T?) {
     rmdir_rec(work)
 }
 
+[test(description = "a run that names another CPU class with --jit-target-arch stamps that class's picks, not the ones the module cache holds for the box", timeout = 1200)]
+def test_llvm_tune_class_flag_over_cached_library(t : T?) {
+    let box = cpu_class_name(tune_native_target().klass)
+    let classes = (get_architecture_name() == "x86_64"
+        ? ("x86-avx2", "x86-vnni256") : ("arm-neon", "arm-i8mm"))
+    let named = box == classes._0 ? classes._1 : classes._0
+    if (!jit_enabled()) {
+        t |> skip("needs -jit: without it nothing is stamped")
+        return
+    }
+    let args <- get_command_line_arguments()  // a process-global Array header - do not delete
+    let work = stage_profiles_work(t, "llvm_tune_class_")
+    return if (empty(work))
+    let defaults = path_join(work, WORK_DEFAULTS)
+    let features = cpu_features_text(tune_native_target().features, ";")
+    write_profile(defaults, box, "k0", features)
+    write_profile(defaults, named, "k2", features)
+    let flags = "-module-cache \"{path_join(work, "client.dascache")}\" -jit -jit-no-cache"
+    let client = path_join(work, "_llvm_tune_profiles_client.das")
+    let run = "{tune_env_prefix("")}\"{args[0]}\" {flags} \"{client}\""
+    // compile only: the box may not run the named class's code
+    for (class_flag, suffix in ["", " --jit-target-arch {named}", ""], ["k0", "k2", "k0"]) {
+        var lines : array<string>
+        t |> equal(spawn_child("{run} -- --jit-compile-only{class_flag}", lines), 0,
+            "exit code with '{class_flag}'")
+        t |> success(lines |> has("STATUS prof_add|llvm_tune_profiles_probe|{suffix}|profile"),
+            "with '{class_flag}' the {suffix} row is stamped\n{join(lines, "\n")}")
+        delete lines
+    }
+    rmdir_rec(work)
+}
+
 [test(description = "a [tune_policy] root compiled over two cached scope libraries warns of both untuned scopes, as its fresh compile does", timeout = 1200)]
 def test_llvm_tune_declared_policy_over_cached_libraries(t : T?) {
     if (!jit_enabled()) {

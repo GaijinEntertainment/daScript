@@ -146,6 +146,7 @@ def private process_cross_class() : CpuClass =>
 //! Everything a kernel pick reads, read once for `target`.
 def tune_view(target : TuneTarget) : TuneView {
     var v = TuneView(target = target, sidecarPath = stamp_manifest_path(target))
+    pin_module_cache_dependency("arg:--jit-target-arch")
     pin_module_cache_dependency(v.sidecarPath)
     var found = false
     v.sidecar <- read_manifest(v.sidecarPath, found)

@@ -56,6 +56,9 @@ changes. The stamping paths (`tune_apply`, `tune_kernel_pick`) register the side
 record carries the path with the file's byte size and content hash, and the reader re-validates both
 before it trusts the payload. Content, not mtime: an app that rewrites its sidecar byte-identically on exit must not churn the cache.
 
+`tune_view` also pins the argument `--jit-target-arch`: it picks the class whose profile is
+stamped, and the module cache's path folds no argument after `--` but `--jit-target`.
+
 The registration runs before the staleness gate, and for a path that does not exist yet,
 because the mints that matter most produce no successful read - the first mint has no sidecar,
 and a re-mint replaces one the gate rejected. An absent file registers as size -1 and hash 0,
