@@ -75,7 +75,8 @@ takes.**
 - A change reaches a test file or a cell when it alters anything its result depends on - its test
   file, a shared helper, engine code it exercises, an in-tree fixture or corpus it reads, or a name
   it asserts on; an edit that changes only whitespace or comments, or that moves code with its text
-  unchanged and adds or drops only the `require` lines the move needs, reaches none.
+  unchanged and adds or drops only the `require` lines the move needs, reaches none. Any other change to a
+  `require` line of one of those files is a change to that file.
 
 These definitions bind the `REVIEW_*.md` companions beside this file wherever a companion does not
 define the term itself. A kernel-unit cell, a kernel class and a CPU oracle are as
