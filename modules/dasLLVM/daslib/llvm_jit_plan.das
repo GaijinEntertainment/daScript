@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x102ul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x103ul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -52,6 +52,9 @@ var public g_jit_wrappers = JitWrappers.automatic
 
 //! the plan's functions that get a panic wrapper, by `intptr(fun)`
 var public g_panic_wrapped : table<uint64; bool>
+
+//! the functions `settle_partition_local` picked, by `intptr(fun)`
+var public g_partition_local : table<uint64>
 
 //! the state a mode takes when no flag names one
 [arch(at = "../ARCHITECTURE_JIT_ENTRY.md#panic-wrappers")]
@@ -107,10 +110,24 @@ class private AddressedScan : AstVisitor {
     }
 }
 
-//! fills `g_panic_wrapped` for `selected`, the JIT's functions
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#panic-wrappers"),
+ arch(at = "../ARCHITECTURE_EXE.md#split-exe-partition-local")]
+def private for_each_function_used_by_globals(prog : Program?;
+                                              blk : block<(callee : FunctionPtr) : void>) {
+    prog |> for_each_module() $(mod) {
+        mod |> for_each_global() $(pvar) {
+            get_use_functions(pvar) $(callee) {
+                invoke(blk, callee)
+            }
+        }
+    }
+}
+
+//! also empties `g_partition_local`, which is picked from this set
 [arch(at = "../ARCHITECTURE_JIT_ENTRY.md#panic-wrappers")]
 def public settle_panic_wrappers(prog : Program?; selected : array<FunctionPtr>) {
     g_panic_wrapped |> clear()
+    g_partition_local |> clear()
     return if (g_jit_wrappers == JitWrappers.wrapper)
     var scan = new AddressedScan()
     make_visitor(*scan) $(adapter) {
@@ -138,17 +155,37 @@ def public settle_panic_wrappers(prog : Program?; selected : array<FunctionPtr>)
                     reached |> insert(intptr(callee), true)
                 }
             }
-            mod |> for_each_global() $(pvar) {
-                get_use_functions(pvar) $(callee) {
-                    reached |> insert(intptr(callee), true)
-                }
-            }
+        }
+        for_each_function_used_by_globals(prog) $(callee) {
+            reached |> insert(intptr(callee), true)
         }
     }
     for (fun in selected) {
         if (!has_outside_mark(fun) && !(reached |> key_exists(intptr(fun)))) {
             g_panic_wrapped |> insert(intptr(fun), true)
         }
+    }
+}
+
+//! call after `settle_panic_wrappers`, whose set it reads
+[arch(at = "../ARCHITECTURE_EXE.md#split-exe-partition-local")]
+def public settle_partition_local(prog : Program?; selected : array<FunctionPtr>) {
+    for (fun in selected) {
+        if (g_panic_wrapped |> key_exists(intptr(fun))
+                && has_hint_flag(fun.annotations, "alwaysinline")) {
+            g_partition_local |> insert(intptr(fun))
+        }
+    }
+    return if (empty(g_partition_local))
+    for (caller in selected) {
+        get_use_functions(caller) $(callee) {
+            if (callee._module != caller._module) {
+                g_partition_local |> erase(intptr(callee))
+            }
+        }
+    }
+    for_each_function_used_by_globals(prog) $(callee) {
+        g_partition_local |> erase(intptr(callee))
     }
 }
 
@@ -1307,6 +1344,7 @@ def public fold_jit_only_inputs(prog : Program?; funcs : array<FunctionPtr>; see
     h = fold_function_hints(funcs, h)
     h = fold_strict_aliasing_exclusions(funcs, h)
     h = fold_panic_wrappers(funcs, h)
+    h = fold_partition_local(funcs, h)
     h = fold_solid_globals(funcs, h)
     return fold_extern_slot_names(prog, funcs, h)
 }
@@ -1348,33 +1386,41 @@ def public fold_solid_globals(funcs : array<FunctionPtr>; seed : uint64) : uint6
     return r
 }
 
-//! the panic wrappers, each after the name of its function: a caller
-//! outside the JIT set changes one without changing any AOT hash
 [arch(at = "../ARCHITECTURE_JIT_ENTRY.md#hint-folds")]
-def public fold_panic_wrappers(funcs : array<FunctionPtr>; seed : uint64) : uint64 {
+def private fold_marked(funcs : array<FunctionPtr>; seed : uint64; mark : string;
+                        is_marked : block<(fn : FunctionPtr) : bool>) : uint64 {
     var h = seed
     for (fn in funcs) {
-        if (g_panic_wrapped |> key_exists(intptr(fn))) {
+        if (invoke(is_marked, fn)) {
             h = (h ^ hash(get_mangled_name(fn))) * JIT_FNV_PRIME
-            h = (h ^ hash("panic_wrapper")) * JIT_FNV_PRIME
+            h = (h ^ hash(mark)) * JIT_FNV_PRIME
         }
     }
     return h
+}
+
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#hint-folds"),
+ arch(at = "../ARCHITECTURE_JIT_ENTRY.md#panic-wrappers")]
+def public fold_panic_wrappers(funcs : array<FunctionPtr>; seed : uint64) : uint64 {
+    return fold_marked(funcs, seed, "panic_wrapper") $(fn) {
+        return g_panic_wrapped |> key_exists(intptr(fn))
+    }
+}
+
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#hint-folds")]
+def private fold_partition_local(funcs : array<FunctionPtr>; seed : uint64) : uint64 {
+    return fold_marked(funcs, seed, "partition_local") $(fn) {
+        return g_partition_local |> key_exists(intptr(fn))
+    }
 }
 
 //! the typed model's verdicts, each after the name of the function
 //! it untags: a verdict can change through another partition's body
 [arch(at = "../ARCHITECTURE_JIT_ENTRY.md#hint-folds")]
 def public fold_strict_aliasing_exclusions(funcs : array<FunctionPtr>; seed : uint64) : uint64 {
-    var h = seed
-    for (fn in funcs) {
-        let key = hash(get_mangled_name(fn))
-        if (g_strict_aliasing_excluded |> key_exists(key)) {
-            h = (h ^ key) * JIT_FNV_PRIME
-            h = (h ^ hash("no_strict_aliasing")) * JIT_FNV_PRIME
-        }
+    return fold_marked(funcs, seed, "no_strict_aliasing") $(fn) {
+        return g_strict_aliasing_excluded |> key_exists(hash(get_mangled_name(fn)))
     }
-    return h
 }
 
 //! fills the DLL's extern slots for `funcs`; the errors, empty on success

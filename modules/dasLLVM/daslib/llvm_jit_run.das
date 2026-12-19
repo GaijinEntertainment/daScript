@@ -42,7 +42,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0xa21092f173659672ul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0xf2f54235672137a0ul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -640,7 +640,8 @@ def private run_split_emit(jobs : array<SplitEmitJob>; threads : int; log_jit_ti
 // one LLVMContext per job is LLVM's threading contract; the SAME LLVMRunPasses/EmitToFile calls as
 // the monolith path). C
 // (serial das): post-optimize verify per partition, then dispose everything but the ambient state.
-[macro_function, arch(at="../ARCHITECTURE_EXE.md#split-exe-lto")]
+[macro_function, arch(at="../ARCHITECTURE_EXE.md#split-exe-lto"),
+ arch(at="../ARCHITECTURE_EXE.md#split-exe-slots")]
 def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<FunctionPtr>;  // nolint:STYLE037,STYLE038 - the split orchestration is one linear pipeline (the cache probe adds its branches); the phases share the re-pointed g_* state
                               jit_target : JitTarget; var uids : UidNodes?;
                               jit_flags : LlvmJitFlags;
@@ -772,8 +773,10 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
         var fake_visitor = new LlvmJitVisitor(prog, ctx, g_prim_t, uids, jit_flags, LlvmJitMode.JIT,
                                               null, attrs, jit_target)
         ast_gc_guard() {
-            for (fun in funcs) {   // every pair declared: the entry looks its functions up by name, and the link resolves each to its partition
-                fake_visitor->add_llvm_functions(fun)
+            for (fun in funcs) {
+                if (!(g_partition_local |> key_exists(intptr(fun)))) {
+                    fake_visitor->add_llvm_functions(fun)
+                }
             }
         }
         unsafe {
@@ -1045,6 +1048,11 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
     settle_panic_wrappers(prog, funcs)
     to_log(LOG_INFO, "LLVM JIT: {length(g_panic_wrapped)} of {length(funcs)} functions "
         + "get a panic wrapper\n")
+    if (g_jit_split_exe) {
+        settle_partition_local(prog, funcs)
+        to_log(LOG_INFO, "LLVM JIT: {length(g_partition_local)} of {length(funcs)} functions "
+            + "stay local to their partition\n")
+    }
     // emit_aot_object always writes an object even with no functions to emit (a fully-no_aot
     // module): an empty .o with just the fileinfo ctor, so the build always has the file it
     // expects and those functions interpret at load (as Program::linkCppAot skips them).

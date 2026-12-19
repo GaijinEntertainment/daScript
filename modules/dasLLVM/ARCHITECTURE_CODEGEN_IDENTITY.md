@@ -35,7 +35,9 @@ the other would let a config change link stale objects). The chained prefix make
 invalidation **positional**: module order is topological, so a change in module j re-keys
 every partition from j on, while everything before j links its cached `.o` - the probe is
 bare file existence, before any per-partition LLVM state is created, so a hit skips
-declaration, irgen, and the optimize/emit pool outright. Three consequences for consumers:
+declaration, irgen, and the optimize/emit pool outright. The one input that looks past j is the
+fold over later modules' uses (`ARCHITECTURE_JIT_ENTRY.md#hint-folds`): a first call from j of a
+partition-local or panic-wrapped function re-keys its partition too. Three consequences for consumers:
 **require order is the cache layout** - a module you edit often belongs as late in the
 require chain as its dependencies allow (registration-only requires, like the dasLLAMA GPU
 tiers, belong at the END of an umbrella, not in a root module everything depends on); a

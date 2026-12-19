@@ -720,9 +720,7 @@ var public g_emit_aot_object_globals = false
 //! $::is_standalone_exe folds to true, no accessor slot is exported
 var public g_jit_exe_mode = false
 
-// --jit-split-modules is active: per-das-module partitions, one .o each, one linked DLL. Flips
-// function impls to external-hidden (cross-partition calls) and shared-name globs to linkonce_odr.
-// run_jit sets/clears it around the run; false = today's monolithic emission, byte-identical.
+//! --jit-split-modules is active; `run_jit` sets and clears it
 var public g_jit_split_active = false
 //! a split -exe's partitions are being emitted: every accessor slot is one shared null copy, its name collected in g_split_glob_names by set_shared_export_linkage
 var public g_jit_split_exe = false

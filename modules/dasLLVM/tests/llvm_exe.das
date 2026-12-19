@@ -10,6 +10,7 @@ require llvm/daslib/llvm_jit_common   // lto_linker_args: the LTO link's flags
 require llvm/daslib/llvm_jit_sweep
 require jit   // host_jit_triple: whether the link is a native one
 require _exe_test_common
+require _llvm_cache_common
 
 // A standalone exe registers its functions and globals one at a time and seals the lookup tables
 // before its init script runs; by-name lookup - has_function, invoke by name, a global by name -
@@ -447,6 +448,37 @@ def test_exe_split_obj_cache(t : T?) {
     t |> equal(after.out, edited.out,
         "the exe linked after the sweep prints what the edited build's exe printed")
     rmdir_rec_result(dir)
+}
+
+let private PARTITION_LOCAL_ROOT = "modules/dasLLVM/tests/_exe_partition_local_root.das"
+let private PARTITION_LOCAL_LINES = ("OUTER 17\nCALLED 12\nPOINTER 17\nGLOBAL 48\nNAME 31\n"
+    + "STARTED 6\n")
+
+[test(description = "a split -exe drops the standalone copy of an always-inline function only its own module calls and keeps the ones a call from another module, an address, a name, a global's initializer or an init reaches; a new call from another module brings the dropped one back past the object cache", timeout = 1200)]
+def test_exe_split_partition_local(t : T?) {
+    with_temp_dir(t, "llvm_exe_partition_local") $(dir) {
+        let root = path_join(dir, "root.das")
+        let source = fread(PARTITION_LOCAL_ROOT)
+        t |> success(fwrite(root, source), "the fixture is staged")
+        t |> success(copy_fixture(dir_name(PARTITION_LOCAL_ROOT), dir,
+            "_exe_partition_local_lib.das"), "its library is staged")
+        let no_env : array<string>
+        let dump = build_exe(t, dir, "dumped", root, dir, no_env,
+            ["-no-module-cache", "-jit-no-cache"], ["--jit-split-modules=-1", "--jit-dump"])
+        t |> equal(run_exe(t, dir, "dumped"), PARTITION_LOCAL_LINES,
+            "every way to reach a helper answers")
+        t |> success(empty(function_ir(dump, "lib_inner Ci implementation")),
+            "no standalone copy of lib_inner is emitted")
+        t |> success(!empty(attr_group_of(split(dump, "\n"), "lib_called Ci implementation")),
+            "the copy another module calls is defined: {tail(dump)}")
+        let cold = build_and_run_cached(t, dir, "cold")
+        t |> equal(cold.out, PARTITION_LOCAL_LINES, "the cached build answers the same")
+        t |> success(fwrite(root, replace(source, "lib_outer(n)", "lib_outer(n) + lib_inner(n)")),
+            "the root calls the dropped helper itself")
+        let called = build_and_run_cached(t, dir, "called")
+        t |> success(find(called.out, "OUTER 24\n") >= 0,
+            "the new call answers: {tail(called.out)}")
+    }
 }
 
 [test(description = "a split -exe build under -jit-no-cache, under DAS_TUNE_MODE=fat, or where the cache folder cannot be written says why it takes no object from the cache, and its exe runs", timeout = 1200)]
