@@ -368,12 +368,54 @@ def private has(lines : array<string>; needle : string) : bool {
     return false
 }
 
-def private write_profile(dir, klass, winner : string; kernel : string = "fat_add") {
+def private write_profile(dir, klass, winner : string; kernels : array<string>) {
     mkdir(dir)
     let features = cpu_features_text(jit_cpu_class_row(cpu_class_of(klass)).features, ";")
-    let body = ("\{ \"kernels\" : \{ \"{kernel}\" : \"{winner}\" \}, " +
+    let rows = join([for (k in kernels); "\"{k}\" : \"{winner}\""], ", ")
+    let body = ("\{ \"kernels\" : \{ {rows} \}, " +
         "\"provenance\" : \{ \"features\" : \"{features}\" \} \}")
     fwrite(path_join(dir, "{klass}.tune-defaults.json"), body)
+}
+
+def private write_profile(dir, klass, winner : string; kernel : string = "fat_add") {
+    write_profile(dir, klass, winner, [kernel])
+}
+
+//! this arch's class ladder by name, most capable class first
+def private ladder_names() : array<string> {
+    return <- [for (c in jit_cpu_class_ladder(cpu_arch_of(get_architecture_name())));
+        cpu_class_name(c)]
+}
+
+//! the log of a fat build of `client` at `low`, which names a clone
+//! of every kernel per class: `classes[i]` ships `winners[i]`
+def private build_fat_exe(t : T?; work, client, exe, low, jit_arg : string;
+                          kernels, classes, winners : array<string>) : array<string> {
+    for (c, w in classes, winners) {
+        write_profile(path_join(work, WORK_DEFAULTS), c, w, kernels)
+    }
+    var lb : array<string>
+    let rc = spawn_child("{tune_env_prefix("fat", low, "")}\"{das_exe()}\" -no-module-cache "
+        + "-exe -output \"{exe}\" \"{client}\" -- {jit_arg}", lb)
+    t |> equal(rc, 0, "the fat exe builds\n{join(lb, "\n")}")
+    let clones = join([for (c, w in classes, winners); "{c}={w}/profile"], ", ")
+    for (kernel in kernels) {
+        t |> success(lb |> has("{kernel} (DAS_TUNE_MODE=fat): fat clones {clones}"),
+            "{kernel} gets a clone per class: {clones}\n{join(lb, "\n")}")
+    }
+    return <- lb
+}
+
+//! runs `exe` pinned to each class where this platform can load it
+def private run_pinned(t : T?; exe : string; classes : array<string>;
+                       blk : block<(klass : string; lines : array<string>) : void>) {
+    return if (get_platform_name() == "windows" || !das_is_dll_build() || !fexist(exe))
+    for (c in classes) {
+        var inscope lr : array<string>
+        let rc = spawn_child("{tune_env_prefix("", "", c)}\"{exe}\"", lr)
+        t |> equal(rc, 0, "the exe runs pinned to {c}\n{join(lr, "\n")}")
+        invoke(blk, c, lr)
+    }
 }
 
 let private WORK_DEFAULTS = "tune_defaults"
@@ -424,8 +466,7 @@ def test_llvm_tune_fat(t : T?) { // nolint:STYLE038 - one flat spawn-and-assert 
     let client = path_join(work, "_llvm_tune_fat_client.das")
     let exe = path_join(work, "_llvm_tune_fat_client")
     let defdir = path_join(work, WORK_DEFAULTS)
-    var ladder <- [for (c in jit_cpu_class_ladder(cpu_arch_of(get_architecture_name())));
-        cpu_class_name(c)]
+    var ladder <- ladder_names()
     t |> success(length(ladder) >= 2, "this arch has a class ladder to be fat over")
     let top = ladder[0]
     let low = ladder[length(ladder) - 1] == "x86-base" ? "x86-avx2" : ladder[length(ladder) - 1]
@@ -605,57 +646,65 @@ def test_llvm_tune_fat_template(t : T?) {
         t |> success(true)
         return
     }
-    // aliases a process-global Array header - do not delete
-    let args <- get_command_line_arguments()
-    let bin = args[0]
-    let dirRes = create_temp_directory_result("llvm_tune_fat_tpl_")
-    if (dirRes is error) {
-        t |> failure("could not create a temp dir: {dirRes as error}")
-        return
-    }
-    let work = dirRes as value
-    copy_fixture(t, "_llvm_tune_fat_tpl_client.das", work)
-    copy_scope_fixture(t, work, "_llvm_tune_fat_tpl_lib.das")
-    let client = path_join(work, "_llvm_tune_fat_tpl_client.das")
-    let exe = path_join(work, "_llvm_tune_fat_tpl_client")
-    let defdir = path_join(work, WORK_DEFAULTS)
-    var ladder <- [for (c in jit_cpu_class_ladder(cpu_arch_of(get_architecture_name())));
-        cpu_class_name(c)]
-    let low = ladder[length(ladder) - 1]
-    var box_classes <- [for (c in ladder); c; where tune_fat_box_in_class(cpu_class_of(c))]
-    var winners : table<string; int>
-    for (c in box_classes) {
-        winners[c] = c == low ? 1 : 5
-        write_profile(defdir, c, "k{winners[c]}", "fat_tpl")
-    }
-    var lb : array<string>
-    let build_rc = spawn_child("{tune_env_prefix("fat", low, "")}\"{bin}\" -no-module-cache -exe "
-        + "-output \"{exe}.exe\" \"{client}\" -- --jit-dump", lb)
-    t |> equal(build_rc, 0, "the fat exe builds\n{join(lb, "\n")}")
-    let clones = join([for (c in box_classes); "{c}=k{winners?[c] ?? 0}/profile"], ", ")
-    t |> success(lb |> has("fat_tpl (DAS_TUNE_MODE=fat): fat clones {clones}"),
-        "the build names a template clone per profiled class: {clones}\n{join(lb, "\n")}")
-    for (c in box_classes) {
-        let attrs = attr_group_of(lb, "fat_tpl__fat_{replace(c, "-", "_")} Ci Ci implementation")
-        t |> success(find(attrs, STAMPED_KERNEL_MARK) >= 0,
-            "the {c} clone is a checked kernel: {attrs}")
-    }
-    if (get_platform_name() != "windows" && das_is_dll_build() && fexist("{exe}.exe")) {
+    with_temp_dir(t, "llvm_tune_fat_tpl_") $(work) {
+        copy_fixture(t, "_llvm_tune_fat_tpl_client.das", work)
+        copy_scope_fixture(t, work, "_llvm_tune_fat_tpl_lib.das")
+        let client = path_join(work, "_llvm_tune_fat_tpl_client.das")
+        let exe = path_join(work, "_llvm_tune_fat_tpl_client.exe")
+        var ladder <- ladder_names()
+        let low = ladder[length(ladder) - 1]
+        var box_classes <- [for (c in ladder); c; where tune_fat_box_in_class(cpu_class_of(c))]
+        var winners <- [for (c in box_classes); c == low ? "k1" : "k5"]
+        var lb <- build_fat_exe(t, work, client, exe, low, "--jit-dump", ["fat_tpl"],
+            box_classes, winners)
         for (c in box_classes) {
-            var inscope lr : array<string>
-            let rc = spawn_child("{tune_env_prefix("", "", c)}\"{exe}.exe\"", lr)
-            t |> equal(rc, 0, "the exe runs pinned to {c}\n{join(lr, "\n")}")
+            let attrs = attr_group_of(lb, "fat_tpl__fat_{replace(c, "-", "_")} Ci Ci implementation")
+            t |> success(find(attrs, STAMPED_KERNEL_MARK) >= 0,
+                "the {c} clone is a checked kernel: {attrs}")
+        }
+        run_pinned(t, exe, box_classes) $(c, lr) {
             let n = fat_tpl_n(lr)
-            let want = fat_tpl_answer(c, n, winners?[c] ?? 0)
+            let k = c == low ? 1 : 5
+            let want = fat_tpl_answer(c, n, k)
             t |> success(n > 0 && lr |> has("TPL {want} N {n}"),
-                ("the {c} clone runs k{winners?[c] ?? 0} with its class's helper copy: " +
+                ("the {c} clone runs k{k} with its class's helper copy: " +
                     "TPL {want}\n{join(lr, "\n")}"))
         }
+        delete lb
+        delete winners
+        delete box_classes
+        delete ladder
     }
-    delete winners
-    delete box_classes
-    delete ladder
-    rmdir_rec(work)
+}
+
+[test(description = "a fat split -exe whose two modules each hold a kernel over one always-inline helper links and keeps no wrapper of a block nothing calls through, and every clone answers", timeout = 1200)]
+def test_llvm_tune_fat_split_shared_helper(t : T?) {
+    if (!jit_enabled()) {
+        t |> success(true)
+        return
+    }
+    with_temp_dir(t, "llvm_tune_fat_shared_") $(work) {
+        copy_scope_fixture(t, work, "_llvm_tune_fat_shared_lib.das")
+        copy_fixture(t, "_llvm_tune_fat_shared_lib2.das", work)
+        copy_fixture(t, "_llvm_tune_fat_shared_client.das", work)
+        let client = path_join(work, "_llvm_tune_fat_shared_client.das")
+        let exe = path_join(work, "_llvm_tune_fat_shared_client.exe")
+        var ladder <- ladder_names()
+        var box_classes <- [for (c in ladder); c; where tune_fat_box_in_class(cpu_class_of(c))]
+        var winners <- [for (_c in box_classes); "k5"]
+        var lb <- build_fat_exe(t, work, client, exe, ladder[length(ladder) - 1],
+            "--jit-split-modules=-1 --jit-dump", ["fat_one", "fat_two"], box_classes, winners)
+        t |> success(empty(function_ir(join(lb, "\n"), "_block_ Ci")),
+            "the wrapper of a block nothing calls through is dropped")
+        run_pinned(t, exe, box_classes) $(c, lr) {
+            t |> success(lr |> has("SHARED 530 470 0"),
+                "both {c} clones answer through the helper\n{join(lr, "\n")}")
+        }
+        delete lb
+        delete winners
+        delete box_classes
+        delete ladder
+    }
 }
 
 //! The fat-mode C library fixture built with `-lib` under `env`, its
@@ -686,8 +735,7 @@ def test_llvm_tune_forced_file(t : T?) {
     copy_scope_fixture(t, work)
     copy_fixture(t, "_llvm_tune_fat_clib.das", work)
     copy_fixture(t, "_llvm_tune_fat_clib_host.das", work)
-    var ladder <- [for (c in jit_cpu_class_ladder(cpu_arch_of(get_architecture_name())));
-        cpu_class_name(c)]
+    var ladder <- ladder_names()
     let low = ladder[length(ladder) - 1] == "x86-base" ? "x86-avx2" : ladder[length(ladder) - 1]
     write_profile(path_join(work, WORK_DEFAULTS), low, "k0")
     let foreign = path_join(work, "foreign.tune.json")
@@ -806,8 +854,7 @@ def test_llvm_tune_clones_keep_codegen_annotations(t : T?) {
     let grid <- bit_rows(lg)
     expect_precise(t, grid, ["DIRECT", "VARIANT reference", "VARIANT k0", "VARIANT k1",
         "RVARIANT reference", "RVARIANT k0"], "the grid")
-    var ladder <- [for (c in jit_cpu_class_ladder(cpu_arch_of(get_architecture_name())));
-        cpu_class_name(c)]
+    var ladder <- ladder_names()
     let low = ladder[length(ladder) - 1] == "x86-base" ? "x86-avx2" : ladder[length(ladder) - 1]
     let exe = path_join(work, "_llvm_tune_fast_math_client")
     var lb : array<string>

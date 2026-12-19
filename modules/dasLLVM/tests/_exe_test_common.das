@@ -16,6 +16,17 @@ def das_exe() : string {
     return find(to_generic_path(argv[0]), "/") < 0 ? argv[0] : get_full_file_name(normalize(argv[0]))
 }
 
+def with_temp_dir(t : T?; tag : string; blk : block<(dir : string) : void>) {
+    let dir_r = create_temp_directory_result(tag)
+    if (!(dir_r is value)) {
+        t |> failure("temp dir failed")
+        return
+    }
+    let dir = unsafe(dir_r.value)
+    invoke(blk, dir)
+    rmdir_rec_result(dir)
+}
+
 def tail(s : string) : string => slice(s, max(0, length(s) - 400))
 
 //! what `text` holds between the first `open` and the `stop` after
