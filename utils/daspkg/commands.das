@@ -405,7 +405,7 @@ def install_dependencies(root, pkg_name : string; var lf : LockFile; var visitin
 
 def private git_checkout_tag(dir, tag : string) : bool {
     var output : string
-    var exit_code = run_cmd("git -C \"{dir}\" fetch --depth 1 origin tag \"{tag}\"", output)
+    var exit_code = run_git_remote("git -C \"{dir}\" fetch --depth 1 origin tag \"{tag}\"", output)
     if (exit_code != 0) {
         to_log(LOG_ERROR, "Error: git fetch tag failed (exit {exit_code}):\n{output}\n")
         return false
@@ -420,7 +420,7 @@ def private git_checkout_tag(dir, tag : string) : bool {
 
 def private git_checkout_branch(dir, branch : string) : bool {
     var output : string
-    var exit_code = run_cmd("git -C \"{dir}\" fetch --depth 1 origin \"{branch}\"", output)
+    var exit_code = run_git_remote("git -C \"{dir}\" fetch --depth 1 origin \"{branch}\"", output)
     if (exit_code != 0) {
         to_log(LOG_ERROR, "Error: git fetch branch failed (exit {exit_code}):\n{output}\n")
         return false
@@ -435,7 +435,7 @@ def private git_checkout_branch(dir, branch : string) : bool {
 
 def private git_clone(url, dir : string) : bool {
     var output : string
-    let exit_code = run_cmd("git clone --depth 1 \"{url}\" \"{dir}\"", output)
+    let exit_code = run_git_clone(url, dir, output)
     if (exit_code != 0) {
         to_log(LOG_ERROR, "Error: git clone failed (exit {exit_code}):\n{output}\n")
         return false

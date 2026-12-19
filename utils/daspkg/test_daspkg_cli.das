@@ -286,3 +286,39 @@ def test_parse_args_update_index_flags(t : T?) {
         t |> success(!parsed2.commit)
     }
 }
+
+//! Runs `retry_lost_connection` with no wait over the failure outputs
+//! given, one a call and then success; returns the exit code and the
+//! number of calls
+def private retry_over(failures : array<string>) : tuple<rc : int; calls : int> {
+    var calls = 0
+    var output : string
+    let rc = retry_lost_connection(NETWORK_ATTEMPTS, 0u, output) $(var out) {
+        calls++
+        if (calls > length(failures)) {
+            out = ""
+            return 0
+        }
+        out = failures[calls - 1]
+        return 128
+    }
+    return (rc = rc, calls = calls)
+}
+
+[test(description = "a git call that loses its connection runs once more, and one the remote refuses runs once")]
+def test_retry_lost_connection(t : T?) {
+    let timeout = "fatal: unable to access 'u': Connection timed out after 300012 milliseconds"
+    let refused = "remote: Repository not found.\nfatal: repository 'u' not found"
+    let once = retry_over([timeout])
+    t |> equal(once.rc, 0, "the second attempt succeeds")
+    t |> equal(once.calls, 2)
+    let twice = retry_over([timeout, timeout])
+    t |> equal(twice.rc, 128, "every attempt lost the connection")
+    t |> equal(twice.calls, NETWORK_ATTEMPTS)
+    let notFound = retry_over([refused])
+    t |> equal(notFound.rc, 128, "a refused request is not retried")
+    t |> equal(notFound.calls, 1)
+    let noDns = "fatal: unable to access 'u': Could not resolve host: github.com"
+    t |> success(is_lost_connection(noDns))
+    t |> success(!is_lost_connection(refused))
+}
