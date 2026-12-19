@@ -122,7 +122,7 @@ namespace das {
         pPush->at = expr->at;
         pPush->name = expr->subexpr->type->canCopy() ? "push" : "emplace";
         pPush->arguments.push_back(pPushVal);
-        pPush->arguments.push_back(expr->subexpr->clone());
+        pPush->arguments.push_back(expr->subexpr);
         // for ...
         auto pForBlock = new ExprBlock();
         pForBlock->at = expr->at;
@@ -135,14 +135,14 @@ namespace das {
             // for .... if where ... push
             auto pIf = new ExprIfThenElse();
             pIf->at = expr->at;
-            pIf->cond = expr->exprWhere->clone();
+            pIf->cond = expr->exprWhere;
             pIf->if_true = pPushBlock;
             pForBlock->list.push_back(pIf);
         } else {
             // for .... push
             pForBlock->list.push_back(pPush);
         }
-        auto pFor = static_cast<ExprFor*>(expr->exprFor->clone());
+        auto pFor = static_cast<ExprFor*>(expr->exprFor);
         pFor->body = pForBlock;
         pClosure->list.push_back(pFor);
         // return temp
@@ -182,7 +182,7 @@ namespace das {
         pClosure->at = expr->subexpr->at;
         pClosure->returnType = new TypeDecl(Type::autoinfer, pClosure->at);
         // yield subexpr
-        auto pYield = new ExprYield(expr->at, expr->subexpr->clone());
+        auto pYield = new ExprYield(expr->at, expr->subexpr);
         if ( !expr->subexpr->type->canCopy() && !expr->subexpr->type->ref ) {
             pYield->moveSemantics = true;
         }
@@ -198,14 +198,14 @@ namespace das {
             // for .... if where ... yield
             auto pIf = new ExprIfThenElse();
             pIf->at = expr->at;
-            pIf->cond = expr->exprWhere->clone();
+            pIf->cond = expr->exprWhere;
             pIf->if_true = pPushBlock;
             pForBlock->list.push_back(pIf);
         } else {
             // for .... yield
             pForBlock->list.push_back(pYield);
         }
-        auto pFor = static_cast<ExprFor*>(expr->exprFor->clone());
+        auto pFor = static_cast<ExprFor*>(expr->exprFor);
         pFor->body = pForBlock;
         pClosure->list.push_back(pFor);
         // return false

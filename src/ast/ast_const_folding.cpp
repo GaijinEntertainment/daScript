@@ -1627,7 +1627,7 @@ namespace das {
                 uint32_t numArgs = uint32_t(expr->arguments.size());
                 pCall->arguments.reserve(numArgs-1);
                 for ( uint32_t i=1; i!=numArgs; ++i ) {
-                    pCall->arguments.push_back( cloneWithType(expr->arguments[i]) );
+                    pCall->arguments.push_back(expr->arguments[i]);
                 }
                 TypeDecl::clone(pCall->type,funcC->result);
                 reportFolding();
