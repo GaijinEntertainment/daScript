@@ -1,10 +1,12 @@
-// Regression coverage for the heap_total_allocated / string_heap_total_allocated bindings:
-// total reserved capacity must stay >= live bytes, be non-zero, and never shrink across an
-// allocation. Catches a mis-wired binding / wrong return type / ABI drift. AOT-eligible (no
-// options no_aot) so the AOT codegen path for these builtins is exercised too.
+// Heap totals and the log_gc_time timing line, as a script sees them.
+// AOT-eligible (no options no_aot), so the AOT path of the heap-total
+// builtins runs too.
 options gen2
 
 require dastest/testing_boost public
+require daslib/command_line   // get_das_exe
+require daslib/fio
+require daslib/strings_boost
 
 // global → the allocation escapes to the heap (escape analysis won't stack-allocate it)
 var g_sink : array<int>
@@ -32,4 +34,18 @@ def test_heap_total_allocated(t : T?) {
         t |> success(t1 > 0ul, "total reserved must be non-zero")
         g_sink |> resize(0)
     }
+}
+
+[test(description = "options log_gc_time = true on a script's own options line makes a heap collection print its mark and sweep times, with no command-line flag", timeout = 1200)]
+def test_log_gc_time_from_the_script(t : T?) {
+    if (get_running_platform_name() == "emscripten") {
+        t |> skip("no child process on the web")
+        return
+    }
+    let fixture = path_join(get_das_root(), "tests/gc/_fixture_log_gc_time.das")
+    var output : string
+    let argv <- [get_das_exe(), "-dasroot", get_das_root(), "-no-module-cache", fixture]
+    let rc = run_and_capture(argv, output)
+    t |> equal(rc, 0, "the script compiles and runs, got:\n{output}")
+    t |> success(output |> contains("gc: mark "), "the collection is timed, got:\n{output}")
 }

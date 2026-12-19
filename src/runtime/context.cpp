@@ -25,17 +25,7 @@ namespace das
         persistent = ph;
     }
 
-    void Context::setup(int totalVars, uint32_t globalStringHeapSize, CodeOfPolicies policies, AnnotationArgumentList options) {
-        // the ABI canary for hosts that construct policies WITHOUT compiling (standalone AOT,
-        // module-side contexts) - the compile entries carry their own check in ast_parse.cpp
-        if ( policies.abi_stamp != CodeOfPolicies::expected_abi_stamp() ) {
-            TextPrinter tp;
-            tp << "FATAL: CodeOfPolicies ABI stamp mismatch at Context::setup - the host wrote 0x" << HEX
-               << policies.abi_stamp << ", this libDaScript expects 0x" << CodeOfPolicies::expected_abi_stamp() << DEC
-               << "\nthe host binary was built against different daScript headers - relink it\n";
-            tp.output();
-            exit(1);
-        }
+    void Context::applyPolicies(uint32_t globalStringHeapSize, const CodeOfPolicies & policies, const AnnotationArgumentList & options) {
         verySafeContext = options.getBoolOption("very_safe_context",policies.very_safe_context);
         maxUnreservedSize = options.getUInt64Option("max_unreserved_size", policies.max_unreserved_size);
         maxFastCallDepth = uint32_t(options.getIntOption("max_fast_call_depth", int32_t(policies.max_fast_call_depth)));
@@ -59,10 +49,24 @@ namespace das
         heap->setTrackAllocations(track);
         stringHeap->setTrackAllocations(track);
         constStringHeap = make_shared<ConstStringAllocator>();
-        totalVariables = totalVars;
         if ( globalStringHeapSize ) {
             constStringHeap->setInitialSize(globalStringHeapSize);
         }
+    }
+
+    void Context::setup(int totalVars, uint32_t globalStringHeapSize, CodeOfPolicies policies, AnnotationArgumentList options) {
+        // the ABI canary for hosts that construct policies WITHOUT compiling (standalone AOT,
+        // module-side contexts) - the compile entries carry their own check in ast_parse.cpp
+        if ( policies.abi_stamp != CodeOfPolicies::expected_abi_stamp() ) {
+            TextPrinter tp;
+            tp << "FATAL: CodeOfPolicies ABI stamp mismatch at Context::setup - the host wrote 0x" << HEX
+               << policies.abi_stamp << ", this libDaScript expects 0x" << CodeOfPolicies::expected_abi_stamp() << DEC
+               << "\nthe host binary was built against different daScript headers - relink it\n";
+            tp.output();
+            exit(1);
+        }
+        applyPolicies(globalStringHeapSize, policies, options);
+        totalVariables = totalVars;
         globalVariables = (GlobalVariable *) code->allocate( uint32_t(totalVars*sizeof(GlobalVariable)) );
         globalsSize = 0;
         sharedSize = 0;
