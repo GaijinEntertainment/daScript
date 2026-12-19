@@ -381,6 +381,7 @@ namespace das
             struct {
                 bool    aliasesResolved : 1;
                 bool    stackResolved : 1;
+                bool    fullyInferred : 1;
             };
             uint32_t     stackFlags = 0;
         };
