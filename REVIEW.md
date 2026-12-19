@@ -39,19 +39,21 @@ names in its `why` the test compiling the files under its name together, or what
 processes from compiling two of them.** Two files declaring one `shared` module name compiled
 together share the first's module.
 
-**A diff after which one process compiles two files that `TOLERATED_SHARED_TWINS` in `REVIEW.das`
-(beside this file) lists under one name, and no `why` among that name's rows names that process,
-is a defect - rename the module one of them declares.**
+**A diff that makes one process compile two files `TOLERATED_SHARED_TWINS` in `REVIEW.das` (beside
+this file) lists under one name - by adding a `require`, direct or through other modules, or a
+command that compiles one - renames the module one of them declares, or names that process in the
+`why` of a row of that name.**
 
-**A diff that adds a `.cpp` to `LIBDASCRIPT_RUNTIME_SRC` in `CMakeLists.txt` - directly or
-through any list it expands - names in the PR description the runtime caller that needs it: a
-builtin module's runtime half, a standalone context, a JIT or AOT exe.**
+**A diff that adds a `.cpp` to `LIBDASCRIPT_RUNTIME_SRC` in `CMakeLists.txt` - directly or through
+any list it expands - names in the PR description the runtime caller that needs it: a builtin
+module's runtime half, a standalone context, a JIT or AOT exe. A `.cpp` with no such caller goes
+into `LIBDASCRIPT_COMPILER_SRC` instead.**
 
-**A diff after which `LIBDASCRIPT_RUNTIME_SRC` in `CMakeLists.txt` holds - directly or through
-any list it expands - a `.cpp` reached only by the compiler, the interpreter, or a binding that
-only macros and other compile-time code call is a defect - move that `.cpp` to
-`LIBDASCRIPT_COMPILER_SRC`.** Every runtime source links into every JIT exe, standalone context
-and `-lib` library, so a misplaced one grows them all.
+**A diff that removes the last runtime caller of a `.cpp` that `LIBDASCRIPT_RUNTIME_SRC` holds,
+directly or through any list it expands, so that only the compiler, the interpreter, or a binding
+that only compile-time code calls still reaches it, moves that `.cpp` to `LIBDASCRIPT_COMPILER_SRC`
+in the same change.** Every runtime source links into every JIT exe, standalone context and `-lib`
+library.
 
 **A diff that adds a read of a program option, or changes a read's option name - `find_arg` on
 `_options` in daslang, a `get...Option` method on a program's `options` in C++ - adds a test

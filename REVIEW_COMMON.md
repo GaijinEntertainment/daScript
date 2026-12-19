@@ -27,27 +27,28 @@ reachable branch ships a test that fails without it; a diff that adds a branch n
 distinguishes is a defect. The audit procedure - including how to settle "would this test fail
 without the change?" - is `skills/tdd_audit.md`.
 
-**A diff that changes a function carrying `[arch(at="<doc>.md#<anchor>")]`, or the C or C++
-declaration a `// <doc>.md#<anchor>` pointer sits directly above (comment lines between do not
-count; a type's member functions count wherever they are defined) - beyond comments - audits the
-anchor's other citers and the cited section: read the section, check it still describes the code
-and each citer still conforms, and records a verdict per citer in the PR description.** The
-citers of one anchor share one mechanism; MCP `arch_sites` lists them, both spellings. An edit
-made during that audit does not start another audit of the same anchor.
+**A diff that changes an anchored section, or changes - beyond comments - a function carrying
+`[arch(at="<doc>.md#<anchor>")]` or the C or C++ declaration a `// <doc>.md#<anchor>` pointer sits
+directly above, audits that anchor: read the section, check it still describes the code and each
+citer still conforms, and record a verdict per citer in the PR description.** Comment lines between
+a pointer and its declaration do not count, and a type's member functions count wherever they are
+defined. MCP `arch_sites` lists an anchor's citers, both spellings. An edit made during that audit
+does not start another audit of the same anchor.
 
 **A diff that adds, removes, or retargets an `[arch(at=...)]` citation or a
 `// <doc>.md#<anchor>` pointer audits the cited section against the code - both sections on a
 retarget - and records the verdict in the PR description.** The citation claims the section
 describes this function; verify it does.
 
-**A diff that changes an anchored section audits every function citing that anchor, and records
-a verdict per function in the PR description.**
+**A diff that moves a fact out of a function's comment into an `ARCHITECTURE*.md` lands three things
+in the same change: the statement, a `{#anchor}` on the heading of the section it joins, and a
+citation on that function - `[arch(at=...)]` on a daslang function, a `// <doc>.md#<anchor>` pointer
+on a C or C++ one - and the comment goes.** The citation is what keeps the section true: a section
+nothing cites is never re-checked when the code changes.
 
-**A diff that moves a fact out of a function's comment into an `ARCHITECTURE*.md` lands three
-things in the same change: the statement, a `{#anchor}` on the heading of the section it joins,
-and a citation on that function - `[arch(at=...)]` on a daslang function, a `// <doc>.md#<anchor>`
-pointer on a C or C++ one - and the comment goes.** The citation is
-what keeps the section true: a section nothing cites is never re-checked when the code changes.
+**A diff that moves code a cited section describes out of the function that carries the citation and
+into another function puts the same citation on that function, in the same change.** The citation is
+what makes a later change to the code re-check the section.
 
 **A rule that a test, a lint, or the folder's `REVIEW.das` enforces is deleted.** Automation
 replaces the rule; the checklist keeps at most "weakening that check is a defect." A gate that
