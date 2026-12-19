@@ -2,16 +2,17 @@
 
 // daslang_hash_map / daslang_hash_set — in-tree open-addressing hashmap.
 //
-// Modeled on include/daScript/simulate/runtime_table.h. Three parallel vectors
-// (hashes, keys, values) with linear probing + tombstones. Default ctor allocates
-// zero heap — unlike ska::flat_hash_map whose empty_default_table() allocates
-// on construction and cascades under DAS_THREAD_LOCAL wrappers.
+// Modeled on include/daScript/simulate/runtime_table.h. Three parallel arrays
+// (hashes, keys, values) in one heap block behind a single pointer, with linear
+// probing + tombstones. Default ctor allocates zero heap — unlike ska::flat_hash_map
+// whose empty_default_table() allocates on construction and cascades under
+// DAS_THREAD_LOCAL wrappers.
 //
 // Probe hash sentinels match anyhash.h: 0 = EMPTY, 1 = KILLED. User-supplied
 // hashes that collide with sentinels are remapped to the FNV-64 prime.
 //
-// K and V must be default-constructible: rehash allocates `das::vector<K>(new_cap)` /
-// `das::vector<V>(new_cap)` and erase assigns `K{}` / `V{}` over killed slots. This
+// K and V must be default-constructible: rehash default-constructs every slot of the
+// new block and erase assigns `K{}` / `V{}` over killed slots. This
 // matches runtime_table.h's design and daslang's actual call sites (all AST /
 // pointer / primitive types). Supporting non-default-constructible K/V would need
 // uninitialized slot storage with placement-new-on-demand — out of scope here.
@@ -101,7 +102,183 @@ namespace daslang_hash_map_detail {
         return h <= HASH_KILLED ? HASH_REMAP : h;
     }
 
+    struct no_values {};
+
+    struct alignas(uint64_t) block_header {
+        size_t cap;
+        size_t size;
+        size_t tombstones;
+        void * keys;
+    };
+    struct empty_block_t {
+        block_header header;
+        uint64_t     hash;
+    };
+    inline const empty_block_t empty_block = { { 1, 0, 0, nullptr }, HASH_EMPTY };
+
+    template <class K, class VS>
+    class slot_block {
+        static constexpr bool has_values = !das::is_same<VS, no_values>::value;
+        using header = block_header;
+        static constexpr size_t kv_align = alignof(K) > alignof(VS) ? alignof(K) : alignof(VS);
+        static constexpr size_t block_align = kv_align > alignof(header) ? kv_align : alignof(header);
+        struct alignas(block_align) unit { unsigned char bytes[block_align]; };
+        static constexpr size_t round_up ( size_t x, size_t a ) { return (x + a - 1) & ~(a - 1); }
+        static constexpr size_t keys_offset ( size_t cap ) { return round_up(sizeof(header) + cap * sizeof(uint64_t), alignof(K)); }
+        static constexpr size_t values_offset ( size_t cap ) { return round_up(keys_offset(cap) + cap * sizeof(K), alignof(VS)); }
+        static constexpr size_t total_bytes ( size_t cap ) { return has_values ? values_offset(cap) + cap * sizeof(VS) : keys_offset(cap) + cap * sizeof(K); }
+        static constexpr size_t total_units ( size_t cap ) { return (total_bytes(cap) + sizeof(unit) - 1) / sizeof(unit); }
+        static constexpr size_t slot_bytes = sizeof(uint64_t) + sizeof(K) + (has_values ? sizeof(VS) : 0);
+        static constexpr size_t fixed_bytes = sizeof(header) + alignof(K) + alignof(VS) + sizeof(unit);
+
+        static constexpr header * empty_header () noexcept { return const_cast<header *>(&empty_block.header); }
+        static bool is_empty_block ( const header * h ) noexcept { return h->cap == 1; }
+
+        header * h_ = empty_header();
+
+        static header * make ( size_t cap ) {
+            // past max_capacity total_units(cap) wraps around to a too-small block; asking for SIZE_MAX
+            // units goes past the allocator's max_size(), so allocate() raises its standard error instead
+            const size_t units = cap <= max_capacity ? total_units(cap) : SIZE_MAX;
+            auto h = (header *) std::allocator<unit>().allocate(units);
+            auto free_block = [units] ( header * p ) { std::allocator<unit>().deallocate((unit *) p, units); };
+            std::unique_ptr<header, decltype(free_block)> owned(h, free_block);
+            h->cap = cap;
+            h->size = 0;
+            h->tombstones = 0;
+            h->keys = (K *)((char *) h + keys_offset(cap));
+            auto pH = (uint64_t *)(h + 1);
+            for ( size_t i = 0; i != cap; ++i ) pH[i] = HASH_EMPTY;
+            auto pK = (K *)((char *) h + keys_offset(cap));
+            if constexpr ( !das::is_trivially_default_constructible<K>::value ) std::uninitialized_value_construct_n(pK, cap);
+            auto destroy_keys = [cap] ( K * p ) { std::destroy_n(p, cap); };
+            std::unique_ptr<K, decltype(destroy_keys)> keys_owned(pK, destroy_keys);
+            if constexpr ( has_values && !das::is_trivially_default_constructible<VS>::value ) {
+                std::uninitialized_value_construct_n((VS *)((char *) h + values_offset(cap)), cap);
+            }
+            keys_owned.release();
+            return owned.release();
+        }
+        static void destroy ( header * h ) noexcept {
+            if ( is_empty_block(h) ) return;
+            const size_t cap = h->cap;
+            auto pK = (K *)((char *) h + keys_offset(cap));
+            for ( size_t i = 0; i != cap; ++i ) pK[i].~K();
+            if constexpr ( has_values ) {
+                auto pV = (VS *)((char *) h + values_offset(cap));
+                for ( size_t i = 0; i != cap; ++i ) pV[i].~VS();
+            }
+            std::allocator<unit>().deallocate((unit *) h, total_units(cap));
+        }
+
+    public:
+        static constexpr size_t max_capacity = (SIZE_MAX - fixed_bytes) / slot_bytes;
+        static constexpr size_t capacity_for ( size_t n ) noexcept {
+            size_t needed = minCapacity;
+            while ( needed / 2 < n ) {
+                if ( needed > max_capacity / 2 ) return SIZE_MAX;
+                needed *= 2;
+            }
+            return needed;
+        }
+
+        slot_block () noexcept = default;
+        slot_block ( const slot_block & o ) {
+            if ( is_empty_block(o.h_) ) return;
+            const size_t cap = o.h_->cap;
+            slot_block t(cap);
+            t.h_->size = o.h_->size;
+            t.h_->tombstones = o.h_->tombstones;
+            for ( size_t i = 0; i != cap; ++i ) {
+                t.hashes()[i] = o.hashes()[i];
+                if ( o.hashes()[i] <= HASH_KILLED ) continue;
+                t.keys()[i] = o.keys()[i];
+                if constexpr ( has_values ) t.values()[i] = o.values()[i];
+            }
+            swap(t);
+        }
+        slot_block ( slot_block && o ) noexcept : h_(o.h_) { o.h_ = empty_header(); }
+        slot_block & operator = ( const slot_block & o ) {
+            if ( this != &o ) {
+                slot_block t(o);
+                swap(t);
+            }
+            return *this;
+        }
+        slot_block & operator = ( slot_block && o ) noexcept {
+            if ( this != &o ) {
+                destroy(h_);
+                h_ = o.h_;
+                o.h_ = empty_header();
+            }
+            return *this;
+        }
+        ~slot_block () { destroy(h_); }
+
+        explicit slot_block ( size_t cap ) : h_(make(cap)) {}
+        void rehash ( size_t new_cap ) {
+            slot_block nb(new_cap);
+            const size_t live = size();
+            const uint64_t * old_hashes = hashes();
+            K * old_keys = live ? keys() : nullptr;
+            [[maybe_unused]] VS * old_values = live ? values() : nullptr;
+            uint64_t * new_hashes = nb.hashes();
+            K * new_keys = nb.keys();
+            [[maybe_unused]] VS * new_values = nb.values();
+            const uint64_t mask = new_cap - 1;
+            for ( size_t i = 0, n = cap(); i < n; ++i ) {
+                const uint64_t kh = old_hashes[i];
+                if ( kh <= HASH_KILLED ) continue;
+                size_t j = size_t(kh & mask);
+                while ( new_hashes[j] != HASH_EMPTY ) {
+                    j = size_t(next_probe_slot(j, mask));
+                }
+                new_hashes[j] = kh;
+                new_keys[j] = das::move(old_keys[i]);
+                if constexpr ( has_values ) new_values[j] = das::move(old_values[i]);
+            }
+            nb.h_->size = live;
+            swap(nb);
+        }
+        void kill ( size_t idx ) {
+            hashes()[idx] = HASH_KILLED;
+            keys()[idx] = K{};
+            if constexpr ( has_values ) values()[idx] = VS{};
+            --h_->size;
+            ++h_->tombstones;
+        }
+        void swap ( slot_block & o ) noexcept { auto t = h_; h_ = o.h_; o.h_ = t; }
+        void release () noexcept { destroy(h_); h_ = empty_header(); }
+
+        __forceinline size_t cap () const noexcept { return h_->cap; }
+        __forceinline size_t buckets () const noexcept { return is_empty_block(h_) ? 0 : h_->cap; }
+        __forceinline uint64_t mask () const noexcept {
+            const size_t c = h_->cap;
+#if defined(_MSC_VER) && !defined(__clang__)
+            __assume(c != 0);
+#else
+            if ( c == 0 ) __builtin_unreachable();
+#endif
+            return c - 1;
+        }
+        __forceinline size_t size () const noexcept { return h_->size; }
+        __forceinline size_t tombstones () const noexcept { return h_->tombstones; }
+        __forceinline size_t & size_ref () noexcept { return h_->size; }
+        __forceinline size_t & tombstones_ref () noexcept { return h_->tombstones; }
+        __forceinline uint64_t * hashes () const noexcept { return (uint64_t *)(h_ + 1); }
+        __forceinline K * keys () const noexcept { return (K *) h_->keys; }
+        __forceinline VS * values () const noexcept { return (VS *)((char *) h_ + values_offset(h_->cap)); }
+    };
+
 } // namespace daslang_hash_map_detail
+
+#if __has_cpp_attribute(msvc::no_unique_address)
+    #define DAS_NO_UNIQUE_ADDRESS [[msvc::no_unique_address]]
+#elif __has_cpp_attribute(no_unique_address)
+    #define DAS_NO_UNIQUE_ADDRESS [[no_unique_address]]
+#else
+    #define DAS_NO_UNIQUE_ADDRESS
+#endif
 
 //
 //  daslang_hash<T> — default hasher for daslang_hash_map / daslang_hash_set.
@@ -169,31 +346,12 @@ struct daslang_hash<char *> {
 
 template <class K, class V, class Hash = daslang_hash<K>, class KeyEqual = das::equal_to<K>>
 class daslang_hash_map {
-    // das::vector<bool> is specialized and returns proxy references — incompatible
-    // with our iterator's V& contract. Use uint8_t storage for V=bool and cast at
-    // the access points. bool and uint8_t share size and representation on every
-    // platform daslang ships on.
-    //
-    // Strict-aliasing note: reinterpret_cast<bool&>(uint8_t&) is technically UB by
-    // the letter of the standard (bool is not an aliasing-compatible type for
-    // uint8_t, and bool values outside {0,1} are trap representations). In practice
-    // MSVC/gcc/clang all compile it correctly — we only ever store 0 or 1 through
-    // the bool side, and we never take addresses across the boundary. This is a
-    // conscious trade vs (a) storing real bool + dealing with das::vector<bool>'s proxy
-    // iterators, or (b) memcpy'ing every read/write. Revisit if a sanitizer fires.
-    static constexpr bool is_bool_value = das::is_same<V, bool>::value;
-    using value_storage_t = typename das::conditional<is_bool_value, uint8_t, V>::type;
+    daslang_hash_map_detail::slot_block<K, V> blk_;
+    DAS_NO_UNIQUE_ADDRESS Hash     hash_;
+    DAS_NO_UNIQUE_ADDRESS KeyEqual key_equal_;
 
-    das::vector<uint64_t>       hashes_;   // HASH_EMPTY / HASH_KILLED / remapped-hash
-    das::vector<K>              keys_;
-    das::vector<value_storage_t> values_;
-    size_t                 size_       = 0;
-    size_t                 tombstones_ = 0;
-    Hash                   hash_;
-    KeyEqual               key_equal_;
-
-    __forceinline V &       val_at ( size_t i )       noexcept { return reinterpret_cast<V       &>(values_[i]); }
-    __forceinline const V & val_at ( size_t i ) const noexcept { return reinterpret_cast<const V &>(values_[i]); }
+    __forceinline V &       val_at ( size_t i )       noexcept { return blk_.values()[i]; }
+    __forceinline const V & val_at ( size_t i ) const noexcept { return blk_.values()[i]; }
 
 public:
     using key_type    = K;
@@ -255,13 +413,13 @@ public:
 
         reference & operator *  () const {
             return *::new (static_cast<void*>(&ref_storage_))
-                reference{ owner_->keys_[index_], owner_->val_at(index_) };
+                reference{ owner_->blk_.keys()[index_], owner_->val_at(index_) };
         }
         reference * operator -> () const { return &**this; }
 
         iterator & operator ++ () {
-            const size_t cap = owner_->hashes_.size();
-            const uint64_t * pH = owner_->hashes_.data();
+            const size_t cap = owner_->blk_.cap();
+            const uint64_t * pH = owner_->blk_.hashes();
             ++index_;
             while ( index_ < cap && pH[index_] <= daslang_hash_map_detail::HASH_KILLED ) ++index_;
             return *this;
@@ -291,13 +449,13 @@ public:
 
         reference & operator *  () const {
             return *::new (static_cast<void*>(&ref_storage_))
-                const_reference{ owner_->keys_[index_], owner_->val_at(index_) };
+                const_reference{ owner_->blk_.keys()[index_], owner_->val_at(index_) };
         }
         reference * operator -> () const { return &**this; }
 
         const_iterator & operator ++ () {
-            const size_t cap = owner_->hashes_.size();
-            const uint64_t * pH = owner_->hashes_.data();
+            const size_t cap = owner_->blk_.cap();
+            const uint64_t * pH = owner_->blk_.hashes();
             ++index_;
             while ( index_ < cap && pH[index_] <= daslang_hash_map_detail::HASH_KILLED ) ++index_;
             return *this;
@@ -324,29 +482,21 @@ public:
     //  capacity
     //
 
-    bool         empty        () const noexcept { return size_ == 0; }
-    size_type    size         () const noexcept { return size_; }
-    size_type    bucket_count () const noexcept { return hashes_.size(); }
+    bool         empty        () const noexcept { return blk_.size() == 0; }
+    size_type    size         () const noexcept { return blk_.size(); }
+    size_type    bucket_count () const noexcept { return blk_.buckets(); }
 
     void reserve ( size_type n ) {
         if ( n == 0 ) return;
-        size_t needed = daslang_hash_map_detail::minCapacity;
-        while ( needed < n * 2 ) needed *= 2;    // keep load-factor <= 0.5
-        if ( needed > hashes_.size() ) rehash_into(needed);
+        const size_t needed = blk_.capacity_for(n);
+        if ( needed > blk_.cap() ) blk_.rehash(needed);
     }
 
     void clear () noexcept {
-        hashes_.clear();
-        keys_.clear();
-        values_.clear();
-        size_ = 0;
-        tombstones_ = 0;
+        blk_.release();
     }
 
     void shrink_to_fit () {
-        hashes_.shrink_to_fit();
-        keys_.shrink_to_fit();
-        values_.shrink_to_fit();
     }
 
     //
@@ -356,8 +506,8 @@ public:
     iterator       begin ()        { return iterator      {this, first_live_index()}; }
     const_iterator begin () const  { return const_iterator{this, first_live_index()}; }
     const_iterator cbegin () const { return begin(); }
-    iterator       end   ()        { return iterator      {this, hashes_.size()}; }
-    const_iterator end   () const  { return const_iterator{this, hashes_.size()}; }
+    iterator       end   ()        { return iterator      {this, blk_.cap()}; }
+    const_iterator end   () const  { return const_iterator{this, blk_.cap()}; }
     const_iterator cend   () const { return end(); }
 
     //
@@ -435,11 +585,7 @@ public:
     }
     iterator erase ( const_iterator it ) {
         const size_t idx = it.index_;
-        hashes_[idx] = daslang_hash_map_detail::HASH_KILLED;
-        keys_  [idx] = K{};
-        val_at(idx)  = V{};
-        --size_;
-        ++tombstones_;
+        blk_.kill(idx);
         iterator nxt{this, idx};
         ++nxt;
         return nxt;
@@ -448,8 +594,8 @@ public:
 private:
 
     size_t first_live_index () const noexcept {
-        const size_t cap = hashes_.size();
-        const uint64_t * pH = hashes_.data();
+        const size_t cap = blk_.cap();
+        const uint64_t * pH = blk_.hashes();
         for ( size_t i = 0; i < cap; ++i ) {
             if ( pH[i] > daslang_hash_map_detail::HASH_KILLED ) return i;
         }
@@ -460,11 +606,10 @@ private:
     // NOTE: body mirrors runtime_table.h::find — same loop form, same hoisting, same else-if
     // ladder. Keep them parallel so the compiler produces matching codegen.
     __forceinline size_t find_index ( const K & key, uint64_t raw_hash ) const {
-        if ( hashes_.size() == 0 ) return SIZE_MAX;
-        uint64_t mask = hashes_.size() - 1;
+        uint64_t mask = blk_.mask();
         uint64_t index = raw_hash & mask;
-        auto pKeys   = keys_.data();
-        auto pHashes = hashes_.data();
+        auto pKeys   = blk_.keys();
+        auto pHashes = blk_.hashes();
         auto hashKey = daslang_hash_map_detail::to_hash_key(raw_hash);
         while ( true ) {
             auto kh = pHashes[index];
@@ -478,28 +623,28 @@ private:
     }
 
     // returns (index, inserted?). Grows/rehashes as needed.
-    // If inserted, slot is initialized with hash + key; caller is responsible for
-    // writing the value. NOTE: probe loop mirrors runtime_table.h::reserve.
+    // NOTE: probe loop mirrors runtime_table.h::reserve.
     template <class KFwd>
     __forceinline das::pair<size_t, bool> reserve_slot ( KFwd && key, uint64_t raw_hash ) {
-        if      ( size_ >= hashes_.size() / 2 )                        grow();
-        else if ( (hashes_.size() - size_) / 2 < tombstones_ )         rehash_same_capacity();
-        uint64_t mask = hashes_.size() - 1;
+        if      ( blk_.size() >= blk_.cap() / 2 )                        grow();
+        else if ( (blk_.cap() - blk_.size()) / 2 < blk_.tombstones() )         rehash_same_capacity();
+        uint64_t mask = blk_.cap() - 1;
         uint64_t index = raw_hash & mask;
         uint64_t insertI = uint64_t(-1);
-        auto pKeys   = keys_.data();
-        auto pHashes = hashes_.data();
+        auto pKeys   = blk_.keys();
+        auto pHashes = blk_.hashes();
         auto hashKey = daslang_hash_map_detail::to_hash_key(raw_hash);
         while ( true ) {
             auto kh = pHashes[index];
             if ( kh == daslang_hash_map_detail::HASH_EMPTY ) {
                 if ( insertI != uint64_t(-1) ) {
                     index = insertI;
-                    --tombstones_;
+                    --blk_.tombstones_ref();
                 }
                 pHashes[index] = hashKey;
                 pKeys  [index] = das::forward<KFwd>(key);
-                ++size_;
+                if constexpr ( das::is_trivially_default_constructible<V>::value ) blk_.values()[index] = V();
+                ++blk_.size_ref();
                 return { size_t(index), true };
             } else if ( kh == daslang_hash_map_detail::HASH_KILLED ) {
                 if ( insertI == uint64_t(-1) ) insertI = index;
@@ -513,44 +658,17 @@ private:
     __forceinline bool erase_index ( const K & key, uint64_t raw_hash ) {
         const size_t idx = find_index(key, raw_hash);
         if ( idx == SIZE_MAX ) return false;
-        hashes_[idx] = daslang_hash_map_detail::HASH_KILLED;
-        keys_  [idx] = K{};
-        val_at(idx)  = V{};
-        --size_;
-        ++tombstones_;
+        blk_.kill(idx);
         return true;
     }
 
     void grow () {
-        const size_t new_cap = hashes_.empty()
+        const size_t new_cap = (blk_.cap() < daslang_hash_map_detail::minCapacity)
             ? daslang_hash_map_detail::minCapacity
-            : hashes_.size() * 2;
-        rehash_into(new_cap);
+            : blk_.cap() * 2;
+        blk_.rehash(new_cap);
     }
-    void rehash_same_capacity () { rehash_into(hashes_.size()); }
-
-    void rehash_into ( size_t new_cap ) {
-        // new_cap must be a power of 2. grow()/rehash_same_capacity() uphold that.
-        das::vector<uint64_t>        new_hashes(new_cap, daslang_hash_map_detail::HASH_EMPTY);
-        das::vector<K>               new_keys(new_cap);
-        das::vector<value_storage_t> new_values(new_cap);
-        const uint64_t mask = new_cap - 1;
-        for ( size_t i = 0, n = hashes_.size(); i < n; ++i ) {
-            const uint64_t kh = hashes_[i];
-            if ( kh <= daslang_hash_map_detail::HASH_KILLED ) continue;
-            size_t j = size_t(kh & mask);
-            while ( new_hashes[j] != daslang_hash_map_detail::HASH_EMPTY ) {
-                j = size_t(daslang_hash_map_detail::next_probe_slot(j, mask));
-            }
-            new_hashes[j] = kh;
-            new_keys  [j] = das::move(keys_  [i]);
-            new_values[j] = das::move(values_[i]);
-        }
-        hashes_ = das::move(new_hashes);
-        keys_   = das::move(new_keys);
-        values_ = das::move(new_values);
-        tombstones_ = 0;
-    }
+    void rehash_same_capacity () { blk_.rehash(blk_.cap()); }
 };
 
 //
@@ -559,7 +677,7 @@ private:
 //  pay strictly less per-op work:
 //   * reserve_slot's inner loop drops the HASH_KILLED branch + insertI tracking
 //   * iterator skip condition is `== HASH_EMPTY` rather than `<= HASH_KILLED`
-//   * no `tombstones_` counter, no rehash_same_capacity path
+//   * no tombstone counting, no rehash_same_capacity path
 //   * find_index is identical to the regular version (already terminates on
 //     EMPTY only — tombstones never extended probe chains for finds, only
 //     for insert collision resolution)
@@ -571,18 +689,12 @@ private:
 
 template <class K, class V, class Hash = daslang_hash<K>, class KeyEqual = das::equal_to<K>>
 class daslang_insert_only_hash_map {
-    static constexpr bool is_bool_value = das::is_same<V, bool>::value;
-    using value_storage_t = typename das::conditional<is_bool_value, uint8_t, V>::type;
+    daslang_hash_map_detail::slot_block<K, V> blk_;
+    DAS_NO_UNIQUE_ADDRESS Hash     hash_;
+    DAS_NO_UNIQUE_ADDRESS KeyEqual key_equal_;
 
-    das::vector<uint64_t>       hashes_;
-    das::vector<K>              keys_;
-    das::vector<value_storage_t> values_;
-    size_t                 size_ = 0;
-    Hash                   hash_;
-    KeyEqual               key_equal_;
-
-    __forceinline V &       val_at ( size_t i )       noexcept { return reinterpret_cast<V       &>(values_[i]); }
-    __forceinline const V & val_at ( size_t i ) const noexcept { return reinterpret_cast<const V &>(values_[i]); }
+    __forceinline V &       val_at ( size_t i )       noexcept { return blk_.values()[i]; }
+    __forceinline const V & val_at ( size_t i ) const noexcept { return blk_.values()[i]; }
 
 public:
     using key_type    = K;
@@ -623,13 +735,13 @@ public:
 
         reference & operator *  () const {
             return *::new (static_cast<void*>(&ref_storage_))
-                reference{ owner_->keys_[index_], owner_->val_at(index_) };
+                reference{ owner_->blk_.keys()[index_], owner_->val_at(index_) };
         }
         reference * operator -> () const { return &**this; }
 
         iterator & operator ++ () {
-            const size_t cap = owner_->hashes_.size();
-            const uint64_t * pH = owner_->hashes_.data();
+            const size_t cap = owner_->blk_.cap();
+            const uint64_t * pH = owner_->blk_.hashes();
             ++index_;
             while ( index_ < cap && pH[index_] == daslang_hash_map_detail::HASH_EMPTY ) ++index_;
             return *this;
@@ -659,13 +771,13 @@ public:
 
         reference & operator *  () const {
             return *::new (static_cast<void*>(&ref_storage_))
-                const_reference{ owner_->keys_[index_], owner_->val_at(index_) };
+                const_reference{ owner_->blk_.keys()[index_], owner_->val_at(index_) };
         }
         reference * operator -> () const { return &**this; }
 
         const_iterator & operator ++ () {
-            const size_t cap = owner_->hashes_.size();
-            const uint64_t * pH = owner_->hashes_.data();
+            const size_t cap = owner_->blk_.cap();
+            const uint64_t * pH = owner_->blk_.hashes();
             ++index_;
             while ( index_ < cap && pH[index_] == daslang_hash_map_detail::HASH_EMPTY ) ++index_;
             return *this;
@@ -688,35 +800,28 @@ public:
         for ( const auto & kv : il ) insert(kv);
     }
 
-    bool         empty        () const noexcept { return size_ == 0; }
-    size_type    size         () const noexcept { return size_; }
-    size_type    bucket_count () const noexcept { return hashes_.size(); }
+    bool         empty        () const noexcept { return blk_.size() == 0; }
+    size_type    size         () const noexcept { return blk_.size(); }
+    size_type    bucket_count () const noexcept { return blk_.buckets(); }
 
     void reserve ( size_type n ) {
         if ( n == 0 ) return;
-        size_t needed = daslang_hash_map_detail::minCapacity;
-        while ( needed < n * 2 ) needed *= 2;
-        if ( needed > hashes_.size() ) rehash_into(needed);
+        const size_t needed = blk_.capacity_for(n);
+        if ( needed > blk_.cap() ) blk_.rehash(needed);
     }
 
     void clear () noexcept {
-        hashes_.clear();
-        keys_.clear();
-        values_.clear();
-        size_ = 0;
+        blk_.release();
     }
 
     void shrink_to_fit () {
-        hashes_.shrink_to_fit();
-        keys_.shrink_to_fit();
-        values_.shrink_to_fit();
     }
 
     iterator       begin ()        { return iterator      {this, first_live_index()}; }
     const_iterator begin () const  { return const_iterator{this, first_live_index()}; }
     const_iterator cbegin () const { return begin(); }
-    iterator       end   ()        { return iterator      {this, hashes_.size()}; }
-    const_iterator end   () const  { return const_iterator{this, hashes_.size()}; }
+    iterator       end   ()        { return iterator      {this, blk_.cap()}; }
+    const_iterator end   () const  { return const_iterator{this, blk_.cap()}; }
     const_iterator cend   () const { return end(); }
 
     iterator find ( const K & key ) {
@@ -786,8 +891,8 @@ public:
 private:
 
     size_t first_live_index () const noexcept {
-        const size_t cap = hashes_.size();
-        const uint64_t * pH = hashes_.data();
+        const size_t cap = blk_.cap();
+        const uint64_t * pH = blk_.hashes();
         for ( size_t i = 0; i < cap; ++i ) {
             if ( pH[i] != daslang_hash_map_detail::HASH_EMPTY ) return i;
         }
@@ -795,11 +900,10 @@ private:
     }
 
     __forceinline size_t find_index ( const K & key, uint64_t raw_hash ) const {
-        if ( hashes_.size() == 0 ) return SIZE_MAX;
-        uint64_t mask = hashes_.size() - 1;
+        uint64_t mask = blk_.mask();
         uint64_t index = raw_hash & mask;
-        auto pKeys   = keys_.data();
-        auto pHashes = hashes_.data();
+        auto pKeys   = blk_.keys();
+        auto pHashes = blk_.hashes();
         auto hashKey = daslang_hash_map_detail::to_hash_key(raw_hash);
         while ( true ) {
             auto kh = pHashes[index];
@@ -816,18 +920,19 @@ private:
     // HASH_KILLED branch in the inner loop. One fewer compare per probe step.
     template <class KFwd>
     __forceinline das::pair<size_t, bool> reserve_slot ( KFwd && key, uint64_t raw_hash ) {
-        if ( size_ >= hashes_.size() / 2 ) grow();
-        uint64_t mask = hashes_.size() - 1;
+        if ( blk_.size() >= blk_.cap() / 2 ) grow();
+        uint64_t mask = blk_.cap() - 1;
         uint64_t index = raw_hash & mask;
-        auto pKeys   = keys_.data();
-        auto pHashes = hashes_.data();
+        auto pKeys   = blk_.keys();
+        auto pHashes = blk_.hashes();
         auto hashKey = daslang_hash_map_detail::to_hash_key(raw_hash);
         while ( true ) {
             auto kh = pHashes[index];
             if ( kh == daslang_hash_map_detail::HASH_EMPTY ) {
                 pHashes[index] = hashKey;
                 pKeys  [index] = das::forward<KFwd>(key);
-                ++size_;
+                if constexpr ( das::is_trivially_default_constructible<V>::value ) blk_.values()[index] = V();
+                ++blk_.size_ref();
                 return { size_t(index), true };
             } else if ( kh == hashKey && key_equal_(pKeys[index], key) ) {
                 return { size_t(index), false };
@@ -837,31 +942,10 @@ private:
     }
 
     void grow () {
-        const size_t new_cap = hashes_.empty()
+        const size_t new_cap = (blk_.cap() < daslang_hash_map_detail::minCapacity)
             ? daslang_hash_map_detail::minCapacity
-            : hashes_.size() * 2;
-        rehash_into(new_cap);
-    }
-
-    void rehash_into ( size_t new_cap ) {
-        das::vector<uint64_t> new_hashes(new_cap, daslang_hash_map_detail::HASH_EMPTY);
-        das::vector<K>        new_keys(new_cap);
-        das::vector<value_storage_t> new_values(new_cap);
-        const uint64_t mask = new_cap - 1;
-        for ( size_t i = 0, n = hashes_.size(); i < n; ++i ) {
-            const uint64_t kh = hashes_[i];
-            if ( kh == daslang_hash_map_detail::HASH_EMPTY ) continue;
-            size_t j = size_t(kh & mask);
-            while ( new_hashes[j] != daslang_hash_map_detail::HASH_EMPTY ) {
-                j = size_t(daslang_hash_map_detail::next_probe_slot(j, mask));
-            }
-            new_hashes[j] = kh;
-            new_keys  [j] = das::move(keys_  [i]);
-            new_values[j] = das::move(values_[i]);
-        }
-        hashes_ = das::move(new_hashes);
-        keys_   = das::move(new_keys);
-        values_ = das::move(new_values);
+            : blk_.cap() * 2;
+        blk_.rehash(new_cap);
     }
 };
 
@@ -871,12 +955,9 @@ private:
 
 template <class K, class Hash = daslang_hash<K>, class KeyEqual = das::equal_to<K>>
 class daslang_hash_set {
-    das::vector<uint64_t> hashes_;
-    das::vector<K>        keys_;
-    size_t           size_       = 0;
-    size_t           tombstones_ = 0;
-    Hash             hash_;
-    KeyEqual         key_equal_;
+    daslang_hash_map_detail::slot_block<K, daslang_hash_map_detail::no_values> blk_;
+    DAS_NO_UNIQUE_ADDRESS Hash     hash_;
+    DAS_NO_UNIQUE_ADDRESS KeyEqual key_equal_;
 
 public:
     using key_type  = K;
@@ -898,12 +979,12 @@ public:
         const_iterator () noexcept = default;
         const_iterator ( const daslang_hash_set * o, size_t i ) noexcept : owner_(o), index_(i) {}
 
-        reference operator *  () const { return owner_->keys_[index_]; }
-        pointer   operator -> () const { return &owner_->keys_[index_]; }
+        reference operator *  () const { return owner_->blk_.keys()[index_]; }
+        pointer   operator -> () const { return &owner_->blk_.keys()[index_]; }
 
         const_iterator & operator ++ () {
-            const size_t cap = owner_->hashes_.size();
-            const uint64_t * pH = owner_->hashes_.data();
+            const size_t cap = owner_->blk_.cap();
+            const uint64_t * pH = owner_->blk_.hashes();
             ++index_;
             while ( index_ < cap && pH[index_] <= daslang_hash_map_detail::HASH_KILLED ) ++index_;
             return *this;
@@ -929,32 +1010,26 @@ public:
         for ( const auto & k : il ) insert(k);
     }
 
-    bool      empty        () const noexcept { return size_ == 0; }
-    size_type size         () const noexcept { return size_; }
-    size_type bucket_count () const noexcept { return hashes_.size(); }
+    bool      empty        () const noexcept { return blk_.size() == 0; }
+    size_type size         () const noexcept { return blk_.size(); }
+    size_type bucket_count () const noexcept { return blk_.buckets(); }
 
     void reserve ( size_type n ) {
         if ( n == 0 ) return;
-        size_t needed = daslang_hash_map_detail::minCapacity;
-        while ( needed < n * 2 ) needed *= 2;
-        if ( needed > hashes_.size() ) rehash_into(needed);
+        const size_t needed = blk_.capacity_for(n);
+        if ( needed > blk_.cap() ) blk_.rehash(needed);
     }
 
     void clear () noexcept {
-        hashes_.clear();
-        keys_.clear();
-        size_ = 0;
-        tombstones_ = 0;
+        blk_.release();
     }
 
     void shrink_to_fit () {
-        hashes_.shrink_to_fit();
-        keys_.shrink_to_fit();
     }
 
     iterator       begin () const  { return const_iterator{this, first_live_index()}; }
     const_iterator cbegin () const { return begin(); }
-    iterator       end   () const  { return const_iterator{this, hashes_.size()}; }
+    iterator       end   () const  { return const_iterator{this, blk_.cap()}; }
     const_iterator cend   () const { return end(); }
 
     const_iterator find ( const K & key ) const {
@@ -982,10 +1057,7 @@ public:
     size_type erase ( const K & key ) { return erase_index(key, hash_(key)) ? 1 : 0; }
     iterator  erase ( const_iterator it ) {
         const size_t idx = it.index_;
-        hashes_[idx] = daslang_hash_map_detail::HASH_KILLED;
-        keys_  [idx] = K{};
-        --size_;
-        ++tombstones_;
+        blk_.kill(idx);
         const_iterator nxt{this, idx};
         ++nxt;
         return nxt;
@@ -993,8 +1065,8 @@ public:
 
 private:
     size_t first_live_index () const noexcept {
-        const size_t cap = hashes_.size();
-        const uint64_t * pH = hashes_.data();
+        const size_t cap = blk_.cap();
+        const uint64_t * pH = blk_.hashes();
         for ( size_t i = 0; i < cap; ++i ) {
             if ( pH[i] > daslang_hash_map_detail::HASH_KILLED ) return i;
         }
@@ -1002,11 +1074,10 @@ private:
     }
 
     __forceinline size_t find_index ( const K & key, uint64_t raw_hash ) const {
-        if ( hashes_.size() == 0 ) return SIZE_MAX;
-        uint64_t mask = hashes_.size() - 1;
+        uint64_t mask = blk_.mask();
         uint64_t index = raw_hash & mask;
-        auto pKeys   = keys_.data();
-        auto pHashes = hashes_.data();
+        auto pKeys   = blk_.keys();
+        auto pHashes = blk_.hashes();
         auto hashKey = daslang_hash_map_detail::to_hash_key(raw_hash);
         while ( true ) {
             auto kh = pHashes[index];
@@ -1021,24 +1092,24 @@ private:
 
     template <class KFwd>
     __forceinline das::pair<size_t, bool> reserve_slot ( KFwd && key, uint64_t raw_hash ) {
-        if      ( size_ >= hashes_.size() / 2 )                        grow();
-        else if ( (hashes_.size() - size_) / 2 < tombstones_ )         rehash_same_capacity();
-        uint64_t mask = hashes_.size() - 1;
+        if      ( blk_.size() >= blk_.cap() / 2 )                        grow();
+        else if ( (blk_.cap() - blk_.size()) / 2 < blk_.tombstones() )         rehash_same_capacity();
+        uint64_t mask = blk_.cap() - 1;
         uint64_t index = raw_hash & mask;
         uint64_t insertI = uint64_t(-1);
-        auto pKeys   = keys_.data();
-        auto pHashes = hashes_.data();
+        auto pKeys   = blk_.keys();
+        auto pHashes = blk_.hashes();
         auto hashKey = daslang_hash_map_detail::to_hash_key(raw_hash);
         while ( true ) {
             auto kh = pHashes[index];
             if ( kh == daslang_hash_map_detail::HASH_EMPTY ) {
                 if ( insertI != uint64_t(-1) ) {
                     index = insertI;
-                    --tombstones_;
+                    --blk_.tombstones_ref();
                 }
                 pHashes[index] = hashKey;
                 pKeys  [index] = das::forward<KFwd>(key);
-                ++size_;
+                ++blk_.size_ref();
                 return { size_t(index), true };
             } else if ( kh == daslang_hash_map_detail::HASH_KILLED ) {
                 if ( insertI == uint64_t(-1) ) insertI = index;
@@ -1052,39 +1123,17 @@ private:
     __forceinline bool erase_index ( const K & key, uint64_t raw_hash ) {
         const size_t idx = find_index(key, raw_hash);
         if ( idx == SIZE_MAX ) return false;
-        hashes_[idx] = daslang_hash_map_detail::HASH_KILLED;
-        keys_  [idx] = K{};
-        --size_;
-        ++tombstones_;
+        blk_.kill(idx);
         return true;
     }
 
     void grow () {
-        const size_t new_cap = hashes_.empty()
+        const size_t new_cap = (blk_.cap() < daslang_hash_map_detail::minCapacity)
             ? daslang_hash_map_detail::minCapacity
-            : hashes_.size() * 2;
-        rehash_into(new_cap);
+            : blk_.cap() * 2;
+        blk_.rehash(new_cap);
     }
-    void rehash_same_capacity () { rehash_into(hashes_.size()); }
-
-    void rehash_into ( size_t new_cap ) {
-        das::vector<uint64_t> new_hashes(new_cap, daslang_hash_map_detail::HASH_EMPTY);
-        das::vector<K>        new_keys(new_cap);
-        const uint64_t mask = new_cap - 1;
-        for ( size_t i = 0, n = hashes_.size(); i < n; ++i ) {
-            const uint64_t kh = hashes_[i];
-            if ( kh <= daslang_hash_map_detail::HASH_KILLED ) continue;
-            size_t j = size_t(kh & mask);
-            while ( new_hashes[j] != daslang_hash_map_detail::HASH_EMPTY ) {
-                j = size_t(daslang_hash_map_detail::next_probe_slot(j, mask));
-            }
-            new_hashes[j] = kh;
-            new_keys  [j] = das::move(keys_[i]);
-        }
-        hashes_ = das::move(new_hashes);
-        keys_   = das::move(new_keys);
-        tombstones_ = 0;
-    }
+    void rehash_same_capacity () { blk_.rehash(blk_.cap()); }
 };
 
 //
@@ -1094,11 +1143,9 @@ private:
 
 template <class K, class Hash = daslang_hash<K>, class KeyEqual = das::equal_to<K>>
 class daslang_insert_only_hash_set {
-    das::vector<uint64_t> hashes_;
-    das::vector<K>        keys_;
-    size_t           size_ = 0;
-    Hash             hash_;
-    KeyEqual         key_equal_;
+    daslang_hash_map_detail::slot_block<K, daslang_hash_map_detail::no_values> blk_;
+    DAS_NO_UNIQUE_ADDRESS Hash     hash_;
+    DAS_NO_UNIQUE_ADDRESS KeyEqual key_equal_;
 
 public:
     using key_type  = K;
@@ -1120,12 +1167,12 @@ public:
         const_iterator () noexcept = default;
         const_iterator ( const daslang_insert_only_hash_set * o, size_t i ) noexcept : owner_(o), index_(i) {}
 
-        reference operator *  () const { return owner_->keys_[index_]; }
-        pointer   operator -> () const { return &owner_->keys_[index_]; }
+        reference operator *  () const { return owner_->blk_.keys()[index_]; }
+        pointer   operator -> () const { return &owner_->blk_.keys()[index_]; }
 
         const_iterator & operator ++ () {
-            const size_t cap = owner_->hashes_.size();
-            const uint64_t * pH = owner_->hashes_.data();
+            const size_t cap = owner_->blk_.cap();
+            const uint64_t * pH = owner_->blk_.hashes();
             ++index_;
             while ( index_ < cap && pH[index_] == daslang_hash_map_detail::HASH_EMPTY ) ++index_;
             return *this;
@@ -1150,31 +1197,26 @@ public:
         for ( const auto & k : il ) insert(k);
     }
 
-    bool      empty        () const noexcept { return size_ == 0; }
-    size_type size         () const noexcept { return size_; }
-    size_type bucket_count () const noexcept { return hashes_.size(); }
+    bool      empty        () const noexcept { return blk_.size() == 0; }
+    size_type size         () const noexcept { return blk_.size(); }
+    size_type bucket_count () const noexcept { return blk_.buckets(); }
 
     void reserve ( size_type n ) {
         if ( n == 0 ) return;
-        size_t needed = daslang_hash_map_detail::minCapacity;
-        while ( needed < n * 2 ) needed *= 2;
-        if ( needed > hashes_.size() ) rehash_into(needed);
+        const size_t needed = blk_.capacity_for(n);
+        if ( needed > blk_.cap() ) blk_.rehash(needed);
     }
 
     void clear () noexcept {
-        hashes_.clear();
-        keys_.clear();
-        size_ = 0;
+        blk_.release();
     }
 
     void shrink_to_fit () {
-        hashes_.shrink_to_fit();
-        keys_.shrink_to_fit();
     }
 
     iterator       begin () const  { return const_iterator{this, first_live_index()}; }
     const_iterator cbegin () const { return begin(); }
-    iterator       end   () const  { return const_iterator{this, hashes_.size()}; }
+    iterator       end   () const  { return const_iterator{this, blk_.cap()}; }
     const_iterator cend   () const { return end(); }
 
     const_iterator find ( const K & key ) const {
@@ -1203,8 +1245,8 @@ public:
 
 private:
     size_t first_live_index () const noexcept {
-        const size_t cap = hashes_.size();
-        const uint64_t * pH = hashes_.data();
+        const size_t cap = blk_.cap();
+        const uint64_t * pH = blk_.hashes();
         for ( size_t i = 0; i < cap; ++i ) {
             if ( pH[i] != daslang_hash_map_detail::HASH_EMPTY ) return i;
         }
@@ -1212,11 +1254,10 @@ private:
     }
 
     __forceinline size_t find_index ( const K & key, uint64_t raw_hash ) const {
-        if ( hashes_.size() == 0 ) return SIZE_MAX;
-        uint64_t mask = hashes_.size() - 1;
+        uint64_t mask = blk_.mask();
         uint64_t index = raw_hash & mask;
-        auto pKeys   = keys_.data();
-        auto pHashes = hashes_.data();
+        auto pKeys   = blk_.keys();
+        auto pHashes = blk_.hashes();
         auto hashKey = daslang_hash_map_detail::to_hash_key(raw_hash);
         while ( true ) {
             auto kh = pHashes[index];
@@ -1231,18 +1272,18 @@ private:
 
     template <class KFwd>
     __forceinline das::pair<size_t, bool> reserve_slot ( KFwd && key, uint64_t raw_hash ) {
-        if ( size_ >= hashes_.size() / 2 ) grow();
-        uint64_t mask = hashes_.size() - 1;
+        if ( blk_.size() >= blk_.cap() / 2 ) grow();
+        uint64_t mask = blk_.cap() - 1;
         uint64_t index = raw_hash & mask;
-        auto pKeys   = keys_.data();
-        auto pHashes = hashes_.data();
+        auto pKeys   = blk_.keys();
+        auto pHashes = blk_.hashes();
         auto hashKey = daslang_hash_map_detail::to_hash_key(raw_hash);
         while ( true ) {
             auto kh = pHashes[index];
             if ( kh == daslang_hash_map_detail::HASH_EMPTY ) {
                 pHashes[index] = hashKey;
                 pKeys  [index] = das::forward<KFwd>(key);
-                ++size_;
+                ++blk_.size_ref();
                 return { size_t(index), true };
             } else if ( kh == hashKey && key_equal_(pKeys[index], key) ) {
                 return { size_t(index), false };
@@ -1252,28 +1293,10 @@ private:
     }
 
     void grow () {
-        const size_t new_cap = hashes_.empty()
+        const size_t new_cap = (blk_.cap() < daslang_hash_map_detail::minCapacity)
             ? daslang_hash_map_detail::minCapacity
-            : hashes_.size() * 2;
-        rehash_into(new_cap);
-    }
-
-    void rehash_into ( size_t new_cap ) {
-        das::vector<uint64_t> new_hashes(new_cap, daslang_hash_map_detail::HASH_EMPTY);
-        das::vector<K>        new_keys(new_cap);
-        const uint64_t mask = new_cap - 1;
-        for ( size_t i = 0, n = hashes_.size(); i < n; ++i ) {
-            const uint64_t kh = hashes_[i];
-            if ( kh == daslang_hash_map_detail::HASH_EMPTY ) continue;
-            size_t j = size_t(kh & mask);
-            while ( new_hashes[j] != daslang_hash_map_detail::HASH_EMPTY ) {
-                j = size_t(daslang_hash_map_detail::next_probe_slot(j, mask));
-            }
-            new_hashes[j] = kh;
-            new_keys  [j] = das::move(keys_[i]);
-        }
-        hashes_ = das::move(new_hashes);
-        keys_   = das::move(new_keys);
+            : blk_.cap() * 2;
+        blk_.rehash(new_cap);
     }
 };
 

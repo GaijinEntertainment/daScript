@@ -177,8 +177,8 @@ struct ModuleFileAccessPins : ModuleFileAccess {
     using ModuleFileAccess::projectPolicies;
 };
 
-static_assert(sizeof(FileAccess) == 248, DAS_PIN_MSG);
-static_assert(sizeof(ModuleFileAccess) == 368, DAS_PIN_MSG);
+static_assert(sizeof(FileAccess) == 96, DAS_PIN_MSG);
+static_assert(sizeof(ModuleFileAccess) == 216, DAS_PIN_MSG);
 static_assert(offsetof(FileInfo, name) == 8, DAS_PIN_MSG);
 static_assert(offsetof(FileInfo, tabSize) == 40, DAS_PIN_MSG);
 static_assert(offsetof(FileInfoPins, lineOffsets) == 48, DAS_PIN_MSG);
@@ -189,24 +189,24 @@ static_assert(offsetof(TextFileInfoPins, owner) == 92, DAS_PIN_MSG);
 static_assert(offsetof(BasicAnnotation, name) == 40, DAS_PIN_MSG);
 static_assert(offsetof(BasicAnnotation, cppName) == 72, DAS_PIN_MSG);
 static_assert(offsetof(FileAccessPins, files) == 48, DAS_PIN_MSG);
-static_assert(offsetof(FileAccessPins, extraModules) == 144, DAS_PIN_MSG);
-static_assert(offsetof(FileAccessPins, autoRequiredModules) == 168, DAS_PIN_MSG);
-static_assert(offsetof(FileAccessPins, locked) == 240, DAS_PIN_MSG);
-static_assert(offsetof(ModuleFileAccessPins, context) == 248, DAS_PIN_MSG);
-static_assert(offsetof(ModuleFileAccessPins, modGet) == 256, DAS_PIN_MSG);
-static_assert(offsetof(ModuleFileAccessPins, includeGet) == 264, DAS_PIN_MSG);
-static_assert(offsetof(ModuleFileAccessPins, moduleAllowed) == 272, DAS_PIN_MSG);
-static_assert(offsetof(ModuleFileAccessPins, moduleUnsafe) == 280, DAS_PIN_MSG);
-static_assert(offsetof(ModuleFileAccessPins, withModuleUnsafe) == 288, DAS_PIN_MSG);
-static_assert(offsetof(ModuleFileAccessPins, canModuleBeRequired) == 296, DAS_PIN_MSG);
-static_assert(offsetof(ModuleFileAccessPins, sameFileName) == 304, DAS_PIN_MSG);
-static_assert(offsetof(ModuleFileAccessPins, optionAllowed) == 312, DAS_PIN_MSG);
-static_assert(offsetof(ModuleFileAccessPins, optionBlocked) == 320, DAS_PIN_MSG);
-static_assert(offsetof(ModuleFileAccessPins, annotationAllowed) == 328, DAS_PIN_MSG);
-static_assert(offsetof(ModuleFileAccessPins, podInScopeAllowed) == 336, DAS_PIN_MSG);
-static_assert(offsetof(ModuleFileAccessPins, dynModulesFolderGet) == 344, DAS_PIN_MSG);
-static_assert(offsetof(ModuleFileAccessPins, projectAccess) == 352, DAS_PIN_MSG);
-static_assert(offsetof(ModuleFileAccessPins, projectPolicies) == 360, DAS_PIN_MSG);
+static_assert(offsetof(FileAccessPins, extraModules) == 56, DAS_PIN_MSG);
+static_assert(offsetof(FileAccessPins, autoRequiredModules) == 80, DAS_PIN_MSG);
+static_assert(offsetof(FileAccessPins, locked) == 88, DAS_PIN_MSG);
+static_assert(offsetof(ModuleFileAccessPins, context) == 96, DAS_PIN_MSG);
+static_assert(offsetof(ModuleFileAccessPins, modGet) == 104, DAS_PIN_MSG);
+static_assert(offsetof(ModuleFileAccessPins, includeGet) == 112, DAS_PIN_MSG);
+static_assert(offsetof(ModuleFileAccessPins, moduleAllowed) == 120, DAS_PIN_MSG);
+static_assert(offsetof(ModuleFileAccessPins, moduleUnsafe) == 128, DAS_PIN_MSG);
+static_assert(offsetof(ModuleFileAccessPins, withModuleUnsafe) == 136, DAS_PIN_MSG);
+static_assert(offsetof(ModuleFileAccessPins, canModuleBeRequired) == 144, DAS_PIN_MSG);
+static_assert(offsetof(ModuleFileAccessPins, sameFileName) == 152, DAS_PIN_MSG);
+static_assert(offsetof(ModuleFileAccessPins, optionAllowed) == 160, DAS_PIN_MSG);
+static_assert(offsetof(ModuleFileAccessPins, optionBlocked) == 168, DAS_PIN_MSG);
+static_assert(offsetof(ModuleFileAccessPins, annotationAllowed) == 176, DAS_PIN_MSG);
+static_assert(offsetof(ModuleFileAccessPins, podInScopeAllowed) == 184, DAS_PIN_MSG);
+static_assert(offsetof(ModuleFileAccessPins, dynModulesFolderGet) == 192, DAS_PIN_MSG);
+static_assert(offsetof(ModuleFileAccessPins, projectAccess) == 200, DAS_PIN_MSG);
+static_assert(offsetof(ModuleFileAccessPins, projectPolicies) == 208, DAS_PIN_MSG);
 #endif
 
 TEST_CASE("debug_info.h layout pins hold") {
