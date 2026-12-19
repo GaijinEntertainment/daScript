@@ -61,13 +61,13 @@ def fetch_index(root : string; var index : table<string; IndexEntry>) : bool {
         // update existing cache
         var output : string
         run_cmd("git -C \"{cache_dir}\" checkout main", output)
-        run_cmd("git -C \"{cache_dir}\" fetch origin", output)
+        run_git_remote("git -C \"{cache_dir}\" fetch origin", output)
         run_cmd("git -C \"{cache_dir}\" reset --hard origin/main", output)
     } else {
         // fresh clone
         let git_url = "https://{INDEX_REPO}.git"
         var output : string
-        let exit_code = run_cmd("git clone --depth 1 \"{git_url}\" \"{cache_dir}\"", output)
+        let exit_code = run_git_clone(git_url, cache_dir, output)
         if (exit_code != 0) {
             to_log(LOG_ERROR, "Error: failed to clone index: {output}\n")
             return false
@@ -724,7 +724,7 @@ def index_push_target(can_push : bool; login, branch_name : string) : IndexPushT
 def private prepare_index_branch(cache_dir, branch_name : string) {
     var output : string
     run_cmd("git -C \"{cache_dir}\" checkout main", output)
-    run_cmd("git -C \"{cache_dir}\" fetch origin", output)
+    run_git_remote("git -C \"{cache_dir}\" fetch origin", output)
     run_cmd("git -C \"{cache_dir}\" reset --hard origin/main", output)
     run_cmd("git -C \"{cache_dir}\" checkout -B \"{branch_name}\"", output)
 }
@@ -820,7 +820,7 @@ def cmd_introduce(root, source : string) : int {
         mkdir(tmp_dir)
         let git_url = "https://{source}.git"
         var output : string
-        let exit_code = run_cmd("git clone --depth 1 \"{git_url}\" \"{tmp_dir}\"", output)
+        let exit_code = run_git_clone(git_url, tmp_dir, output)
         if (exit_code != 0) {
             to_log(LOG_ERROR, "Error: failed to clone {git_url}:\n{output}\n")
             force_rmdir(tmp_dir)
@@ -945,7 +945,7 @@ def private refresh_index_entry(tmp_base, name, url : string; var entry : IndexE
     }
     let git_url = "https://{url}.git"
     var output : string
-    let exit_code = run_cmd("git clone --depth 1 \"{git_url}\" \"{tmp_dir}\"", output)
+    let exit_code = run_git_clone(git_url, tmp_dir, output)
     if (exit_code != 0) {
         return "clone failed: {strip(output)}"
     }

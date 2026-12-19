@@ -171,6 +171,9 @@ All functions except `package()` are optional. A repo without `.das_package` get
 5. Install transitive dependencies
 6. Auto-build if `.das_package` has `build()`
 
+A clone or fetch whose output says the connection failed - a timeout, an unresolved host, a
+reset - runs once more after 5 seconds; a request the remote refuses fails at once.
+
 ## Project layout
 
 ```

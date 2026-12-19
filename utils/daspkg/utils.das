@@ -128,6 +128,52 @@ def force_rmdir(path : string) {
     }
 }
 
+let NETWORK_ATTEMPTS = 2
+let private NETWORK_RETRY_MS = 5000u
+
+let private LOST_CONNECTION_TEXT = fixed_array(
+    "Connection timed out", "Operation timed out", "Could not resolve host", "Failed to connect",
+    "Connection reset", "Connection refused", "early EOF", "RPC failed", "unexpected disconnect")
+
+//! True when git's output says the connection failed, not the request
+def is_lost_connection(output : string) : bool {
+    for (text in LOST_CONNECTION_TEXT) {
+        return true if (find(output, text) >= 0)
+    }
+    return false
+}
+
+//! Runs `attempt` until it exits 0, fails for another reason than
+//! a lost connection, or has run `attempts` times, `wait_ms` apart
+def retry_lost_connection(attempts : int; wait_ms : uint; var output : string&;
+                          attempt : block<(var out : string&) : int>) : int {
+    var exit_code = 0
+    for (n in range(attempts)) {
+        if (n > 0) {
+            log("  connection lost - retrying in {wait_ms / 1000u} s\n")
+            sleep(wait_ms)
+        }
+        exit_code = invoke(attempt, output)
+        break if (exit_code == 0 || !is_lost_connection(output))
+    }
+    return exit_code
+}
+
+//! `run_cmd` for a git command that talks to a remote
+def run_git_remote(cmd : string; var output : string&) : int {
+    return retry_lost_connection(NETWORK_ATTEMPTS, NETWORK_RETRY_MS, output) $(var out) {
+        return run_cmd(cmd, out)
+    }
+}
+
+//! `git clone --depth 1`; each attempt starts with no `dir`
+def run_git_clone(url, dir : string; var output : string&) : int {
+    return retry_lost_connection(NETWORK_ATTEMPTS, NETWORK_RETRY_MS, output) $(var out) {
+        force_rmdir(dir)
+        return run_cmd("git clone --depth 1 \"{url}\" \"{dir}\"", out)
+    }
+}
+
 def package_name_from_source(source : string) : string {
     // "github.com/user/dasImgui" -> "dasImgui"
     // "/path/to/mymod" -> "mymod"
