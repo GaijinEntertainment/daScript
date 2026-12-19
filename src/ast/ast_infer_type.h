@@ -314,7 +314,6 @@ namespace das {
         das_hash_map<ExprBlock *, das_hash_set<int32_t>> blockLabels;
         das_hash_map<ExprBlock *, BlockLets> blockLets;
         size_t fieldOffset = 0;
-        int32_t fieldIndex = 0;
         bool cppLayout = false;
         bool cppLayoutPod = false;
         const Structure *cppLayoutParent = nullptr;

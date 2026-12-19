@@ -374,14 +374,23 @@ namespace das {
         cppLayout = that->cppLayout;
         cppLayoutPod = !that->cppLayoutNotPod;
         cppLayoutParent = nullptr;
-        that->fieldLookup.clear();
         that->hasInitFields = false;
-        fieldIndex = 0;
+        bool lookupMatches = that->fieldLookup.size() == that->fields.size();
+        for (int32_t index = 0, count = int32_t(that->fields.size()); lookupMatches && index != count; ++index) {
+            auto it = that->fieldLookup.find(that->fields[index].name);
+            lookupMatches = it != that->fieldLookup.end() && it->second == index;
+        }
+        if (!lookupMatches) {
+            that->fieldLookup.clear();
+            int32_t index = 0;
+            for (auto &fd : that->fields) {
+                that->fieldLookup[fd.name] = index++;
+            }
+        }
     }
     void InferTypes::preVisitStructureField(Structure *that, Structure::FieldDeclaration &decl, bool last) {
         Visitor::preVisitStructureField(that, decl, last);
         checkEmptyName(decl.name, "structure field", decl.at);
-        that->fieldLookup[decl.name] = fieldIndex++;
         if (!decl.type) {
             program->stickyError("malformed AST, structure field '" + decl.name + "' is missing its type",
                   "likely a macro-generated declaration; set its type to auto to request inference", "",
