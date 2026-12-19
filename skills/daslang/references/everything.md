@@ -5241,6 +5241,7 @@ The AST_BOOST module provides high-level utilities for working with the AST. It 
 - `isWideValue` - Returns `true` if a `TypeDeclPtr` is a wide vector held by value: one of `vfloat8`, `vfloat16`, `vint8`, `vint16`, `vuint8`, `vuint16` with no `ref` flag.
 - `is_bare_variant_case` - Returns true when `name` is a case of the variant `typ` that was declared without a value (with no type).
 - `is_class_method` - Returns `true` if a `TypeDeclPtr` field represents a class method — a non-dim `tFunction` whose first argument is the class structure (or a parent of it).
+- `is_handled_ptr` - Returns `true` if `t` is a pointer to the handled (C++-bound) type `type_name` of the module `module_name`.
 - `is_same_or_inherited` - Returns `true` if `child` is the same `Structure` as `parent` or is transitively inherited from `parent` by walking the parent chain.
 - `need_rtti` - Returns true when a standalone AOT context or JIT exe built from the program must carry its function and global RTTI tables.
 - `no_bracket` - Returns `true` when `expr` is printed without brackets according to `levels`.
