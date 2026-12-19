@@ -3,12 +3,18 @@
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.**
 
 **Some module folders carry their own `REVIEW.md`; a diff applies the `REVIEW.md` of every folder
-between this one and each file it changes.** A `.das` or `.cpp` under this folder but outside
-`modules/<M>/` answers to `modules/<M>/REVIEW.md` as well when it generates the C++ binding of a
-module registered under `modules/<M>/`. So does one that requires at least one module outside
-`daslib/`, when every such module it requires is registered under that same `modules/<M>/`. A
-`[test]` file under `modules/<M>/` also answers to `modules/<M>/tests/REVIEW.md` where that
-checklist exists.
+between this one and each file it changes.**
+
+**A `.das` or `.cpp` under this folder but outside `modules/<M>/` that generates the C++ binding of
+a module registered under `modules/<M>/` answers to `modules/<M>/REVIEW.md` too.**
+
+**A `.das` under this folder but outside `modules/<M>/` that requires at least one module outside
+`daslib/`, every such module registered under that one `modules/<M>/`, answers to
+`modules/<M>/REVIEW.md` too.**
+
+**A `[test]` file under `modules/<M>/`, wherever the diff puts it there, answers to
+`modules/<M>/tests/REVIEW.md` when that checklist exists, and to `tests/REVIEW.md` (repo root) when
+it does not.**
 
 **A diff that changes a `.das` file that declares a kernel, or a `.das` file such a file
 requires - directly or through other requires - applies `REVIEW_SHADER_EMITTERS.md` too.** A
@@ -42,9 +48,6 @@ generates the module's binding would otherwise generate - makes that binder's `s
 override return true for the function, and deletes the function's generated registration from
 the module's `src/`, in the same change.** Otherwise the generated registration sits beside the
 hand-bound one and the module registers the name twice.
-
-**A `[test]` file under a module's `tests/` folder that carries no `REVIEW.md` of its own,
-wherever the diff puts it, answers to `tests/REVIEW.md` (repo root) as well.**
 
 **A diff that weakens the test-shape check in `REVIEW.das` (beside this file) - its
 `check_test_shape` call over every folder in `TEST_ROOTS` - is a defect.**

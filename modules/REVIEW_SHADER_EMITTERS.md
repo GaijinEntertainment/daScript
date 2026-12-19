@@ -98,13 +98,14 @@ element it covers. A compiled variant is a kernel's instantiation under one emit
 variant, moving code onto a shared template, or removing or widening a `static_if` or
 `@template_gate` moves accesses into new variants.
 
-**A load or store of an element of a module global, a `@workgroup` array or a `self.<member>`
-resource counts as inside its region, with no index checked against the allocation, when a guard
-on it, a clamp into the region, a guard on the store of a block it loads whole, or a `static_if`
-or `@template_gate` that compiles it out keeps it there - or when it sits in a new variant of a
-template, under an emitter that compiled no variant of it, whose buffers are sized through the
-same size function at the same arguments, and whose dispatch hands it the same bound, as an
-existing variant of that template whose accesses stay inside their regions.**
+**A global-rooted-array access counts as inside its region, with no index checked against the
+allocation, when a guard on it, a clamp into the region, a guard on the store of a block it loads
+whole, or a `static_if` or `@template_gate` that compiles it out keeps it there.**
+
+**A global-rooted-array access in a new variant of a template, under an emitter that compiled no
+variant of it, also counts as inside its region when an existing variant of that template keeps its
+accesses inside theirs, sizes its buffers through the same size function at the same arguments, and
+is dispatched with the same bound.**
 
 **A diff that changes what an emitter lowers so the emitted text reads an element the kernel
 source does not name keeps that element inside the extent the kernel source's tensor layout or

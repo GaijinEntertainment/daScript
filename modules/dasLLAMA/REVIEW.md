@@ -77,9 +77,9 @@ every `dasllama/` change answer to this folder's `tests/REVIEW.md`; every PR tou
 applies `tests/REVIEW_RUNS.md` too.**
 
 **A diff that adds a CPU kernel - a function in `dasllama/dasllama_math*.das` that runs on the CPU and writes
-an output buffer from operand buffers - or changes the body, parameters or return type of one or of any
-function in a `dasllama/dasllama_gemm_*.das` file, applies `tests/REVIEW_KERNEL_CELLS.md`.** A template or a
-helper it calls there changes every kernel stamped from it.
+an output buffer from operand buffers - changes the body, parameters or return type of one or of any function
+in a `dasllama/dasllama_gemm_*.das` file, or changes a `require` line of such a file, applies
+`tests/REVIEW_KERNEL_CELLS.md`.** A template or a helper it calls there changes every kernel stamped from it.
 
 **A new pre-tokenizer family, or a new tokenizer backend, behind the LLM `Tokenizer` facade ships a
 `corpus_case(...)` call for it in `tests/test_tokenizer.das`, naming its `ggml-vocab-*.gguf` fixture.**

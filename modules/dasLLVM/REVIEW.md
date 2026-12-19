@@ -22,19 +22,17 @@ answers to it wherever the diff puts it under this module, and to this checklist
   `dastest/dastest.das -jit -- --test tests` (repo root).**
 
 - **A diff that adds or changes a branch keyed on what `get_platform_name()`,
-  `get_architecture_name()`, `cpu_supports()`, `cpu_features_native()` or
-  `LLVMGetHostCPUFeatures()` returns, directly or through a value built from it - a host
-  target's `JitTarget.features`, `klass` or `os_linux` - in a file outside `tests/`, runs the
-  module-owned suite on a machine that takes that branch, when a build that targets the machine
-  it runs on can take that branch, and names in the PR body the cell of that run that executed
-  the changed arm.
-  Such a branch in a file under `tests/` that does more than skip a test (a test's own
-  platform-dependent setup) runs that file on a machine that takes each arm.** A check that
-  only skips a test on other platforms is not such a branch.
+  `get_architecture_name()`, `cpu_supports()`, `cpu_features_native()` or `LLVMGetHostCPUFeatures()`
+  returns, directly or through a value built from it - a host target's `JitTarget.features`, `klass`
+  or `os_linux` - in a file outside `tests/`, runs the module-owned suite on a machine that takes
+  that branch, when a build that targets the machine it runs on can take that branch, and names in
+  the PR body the cell of that run that executed the changed arm.** A child run under a forced CPU
+  feature (`DAS_JIT_ARM64_FORCE_FEATURES`, `DAS_JIT_X64_FORCE_FEATURES`) that reaches the branch's
+  code counts as a machine that takes that branch.
 
-  A child run under a forced CPU feature (`DAS_JIT_ARM64_FORCE_FEATURES`,
-  `DAS_JIT_X64_FORCE_FEATURES`) that reaches the branch's code counts as a machine that takes
-  that branch.
+- **A diff that adds or changes such a host-keyed branch in a file under `tests/` runs that file on
+  a machine that takes each arm, when the branch does more than skip a test.** A child run under a
+  forced CPU feature that reaches the arm counts as such a machine.
 
 - **A diff that changes which arm a non-host triple selects in a branch keyed on the target
   triple (a key added, changed or removed), or changes code only a cross target's arm reaches,
@@ -128,15 +126,14 @@ answers to it wherever the diff puts it under this module, and to this checklist
   exit non-zero instead.** A build rule reads the exit code, and a silent success lets
   it link the previous run's library against this run's header.
 
-- **A diff that adds an override knob, or gives one a new effect, adds the knob or the effect
-  to the inventory in `ARCHITECTURE.md#override-knobs` and logs a line naming the knob where it
-  takes effect (where a caller acts on it, when the diff only adds a way to read it) in the
-  same change.** An override knob is an environment variable, a command-line flag, or an
-  exported runtime setter that changes what a build compiles, tunes, or emits beyond the
-  defaults of its output kind (`-jit`, `-exe`, `-lib`). Choosing the output kind is not a knob;
-  choosing the target machine, or making a build write nothing, is. An argument of `[tune]`,
-  `[tune_perm]`, `[tune_companion]`, `[tune_scope]`, `[tune_policy]`, `[llvm_code]` or `[hint]`,
-  written in source, is not a knob.
+- **A diff that adds an override knob, or gives one a new effect, adds the knob or the effect to the
+  inventory in `ARCHITECTURE.md#override-knobs` and logs a line naming the knob where it takes
+  effect (where a caller acts on it, when the diff only adds a way to read it) in the same change.**
+  An override knob is an environment variable, a command-line flag, an `options _jit_*` name a
+  script can pin, or an exported runtime setter that changes what a build compiles, tunes, or emits
+  beyond the defaults of its output kind (`-jit`, `-exe`, `-lib`). Choosing the output kind is not
+  one; choosing the target machine, or writing nothing, is. An argument of `[tune]`, a `[tune_*]`
+  annotation, `[llvm_code]` or `[hint]` is not one.
 
 - **A diff that emits an instruction into the entry block of a function whose body das
   statements emit - the impl half of a generated function pair (the body the wrapper half
