@@ -3839,37 +3839,13 @@ namespace das
         } restoreBoundProgram { bound_env, bound_env->g_Program };
         bound_env->g_Program = this;
         context.failed = true;
-        context.verySafeContext = options.getBoolOption("very_safe_context",policies.very_safe_context);
-        context.maxUnreservedSize = options.getUInt64Option("max_unreserved_size", policies.max_unreserved_size);
-        context.maxFastCallDepth = uint32_t(options.getIntOption("max_fast_call_depth", int32_t(policies.max_fast_call_depth)));
+        context.applyPolicies(globalStringHeapSize, policies, options);
         if ( folding && context.maxFastCallDepth==0 ) {
             context.maxFastCallDepth = FOLDING_MAX_FAST_CALL_DEPTH;
         }
-        context.maxFramedCallDepth = uint32_t(options.getIntOption("max_framed_call_depth", int32_t(policies.max_framed_call_depth)));
         auto disableInit = options.getBoolOption("no_init", policies.no_init);
         context.thisProgram = this;
-        context.breakOnException |= policies.debugger;
-        context.persistent = options.getBoolOption("persistent_heap", policies.persistent_heap);
-        context.gcEnabled = options.getBoolOption("gc", false);
         context.debugger = getDebugger();
-        if ( context.persistent ) {
-            context.heap = make_unique<PersistentHeapAllocator>();
-            context.stringHeap = make_unique<PersistentStringAllocator>();
-        } else {
-            context.heap = make_unique<LinearHeapAllocator>();
-            context.stringHeap = make_unique<LinearStringAllocator>();
-        }
-        context.heap->setInitialSize ( options.getIntOption("heap_size_hint", policies.heap_size_hint) );
-        context.heap->setLimit ( options.getUInt64OptionEx("heap_size_limit", "max_heap_allocated", policies.max_heap_allocated) );
-        context.stringHeap->setInitialSize ( options.getIntOption("string_heap_size_hint", policies.string_heap_size_hint) );
-        context.stringHeap->setLimit ( options.getUInt64OptionEx("string_heap_size_limit", "max_string_heap_allocated", policies.max_string_heap_allocated) );
-        bool trackAlloc = options.getBoolOption("track_allocations", policies.track_allocations);
-        context.heap->setTrackAllocations(trackAlloc);
-        context.stringHeap->setTrackAllocations(trackAlloc);
-        context.constStringHeap = make_shared<ConstStringAllocator>();
-        if ( globalStringHeapSize ) {
-            context.constStringHeap->setInitialSize(globalStringHeapSize);
-        }
         DebugInfoHelper * macroHelper = nullptr;
         if ( isCompilingMacros && !folding && thisModuleGroup && !context.debugger && !context.gcEnabled ) {
             auto shared = (MacroDebugInfo *) thisModuleGroup->getUserData(MacroDebugInfo::dataName);

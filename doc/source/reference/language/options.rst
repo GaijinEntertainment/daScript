@@ -515,6 +515,10 @@ Debugging and Profiling
      - bool
      - false
      - Prints compile time at the end of compilation.
+   * - ``log_gc_time``
+     - bool
+     - false
+     - Prints the mark time, the sweep time and the live heap bytes of each heap collection.
    * - ``log_total_compile_time``
      - bool
      - false

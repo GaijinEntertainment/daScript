@@ -98,6 +98,7 @@ Escape analysis: free non-escaping ``new`` pointer locals at scope exit (GC-equi
 Escape analysis: allocate non-escaping ``new`` pointer locals on the stack frame instead of the heap (size-capped).
 Escape analysis: flow-sensitive partial free - free non-escaping ``new`` pointer locals on the control-flow paths where they do not escape (builds a CFG).
 Log escape-analysis static frees.
+Log the mark time, the sweep time and the live heap bytes of each heap collection.
 Enables debugger support.
 Enables debug inference flag.
 Enables profiler support.

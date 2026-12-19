@@ -340,6 +340,7 @@ namespace das
         Context & operator = (const Context &) = delete;
         virtual ~Context();
         void setup(int totalVars, uint32_t globalStringHeapSize, CodeOfPolicies policies, AnnotationArgumentList options);
+        void applyPolicies(uint32_t globalStringHeapSize, const CodeOfPolicies & policies, const AnnotationArgumentList & options);
         void strip();
         void logMemInfo(TextWriter & tw);
 

@@ -1057,6 +1057,7 @@ namespace das {
             addField<DAS_BIND_MANAGED_FIELD(fail_on_no_aot)>("fail_on_no_aot");
             addField<DAS_BIND_MANAGED_FIELD(fail_on_lack_of_aot_export)>("fail_on_lack_of_aot_export");
             addField<DAS_BIND_MANAGED_FIELD(log_compile_time)>("log_compile_time");
+            addField<DAS_BIND_MANAGED_FIELD(log_gc_time)>("log_gc_time");
             addField<DAS_BIND_MANAGED_FIELD(log_total_compile_time)>("log_total_compile_time");
             addField<DAS_BIND_MANAGED_FIELD(log_module_compile_time)>("log_module_compile_time");
             addField<DAS_BIND_MANAGED_FIELD(log_optimization)>("log_optimization");
