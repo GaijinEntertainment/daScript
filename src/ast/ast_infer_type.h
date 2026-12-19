@@ -296,7 +296,8 @@ namespace das {
     protected:
         static void setPlainType ( TypeDeclPtr & slot, Type baseType, const LineInfo & at );
         Structure *currentStructure = nullptr;
-        mutable vector<Variable *> aliasGlobals;
+        mutable das_hash_map<uint64_t, vector<uint32_t>> aliasGlobalsByName;
+        mutable vector<uint32_t> aliasGlobalsPending;
         mutable size_t aliasGlobalsCount = size_t(-1);
         FunctionPtr func = nullptr;
         VariablePtr globalVar = nullptr;
@@ -466,7 +467,7 @@ namespace das {
         // find type alias name, and resolve it to type
         // within current context
         TypeDeclPtr findAlias(const string &name, bool *constUnderDim = nullptr) const;
-        const vector<Variable *> & globalsThatMayNameAlias() const;
+        TypeDecl * findGlobalAlias(const string &name) const;
 
         // run every visible module's variant macros through visitFn (visitIs/visitAs/visitSafeAs)
         // until one substitutes - the shared dispatch of the three variant-expression visitors
