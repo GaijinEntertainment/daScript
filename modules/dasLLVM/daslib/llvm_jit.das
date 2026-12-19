@@ -773,6 +773,7 @@ class public LlvmJitVisitor : AstVisitor {
         }
     }
 
+    [arch(at="../ARCHITECTURE_EXE.md#split-exe-slots")]
     def build_llvm_function_pair(fun_name : DllName; isCmres : bool; arguments : dasvector`ptr`Variable; result : TypeDeclPtr; captureType : LLVMOpaqueType?; annotations : AnnotationList; cross_module : bool = false) {
         // implementation function
         let fun_type = build_impl_fn_type(arguments, result, captureType, isCmres)
@@ -824,7 +825,11 @@ class public LlvmJitVisitor : AstVisitor {
             // But it requires some refactoring.
             set_private_linkage(wfunc)
         } elif (g_jit_split_exe) {
-            LLVMSetLinkage(wfunc, LLVMLinkage.LLVMExternalLinkage)   //! the entry partition calls it across the link; an exe exports nothing
+            if (cross_module) {
+                LLVMSetLinkage(wfunc, LLVMLinkage.LLVMExternalLinkage)
+            } else {
+                set_private_linkage(wfunc)
+            }
         } elif (flags.dll_cache) {
             LLVMSetVisibility(wfunc, LLVMVisibility.LLVMHiddenVisibility)
         } else {

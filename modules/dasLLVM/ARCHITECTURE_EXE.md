@@ -56,7 +56,9 @@ and may vanish); its load is never `invariant`, which would fold the null; and e
 partition created lands in `g_split_glob_names` for the entry partition to declare before
 `inject_main` runs (a slot the entry itself creates, and a slot it declared before creating, is
 looked up by name, never added twice). Nothing in a split exe is exported: the wrappers the entry
-calls are plain external, the slots carry no DLL storage class, and the per-function hash globals
+calls are plain external, the pairs of block literals and class copies
+(`ARCHITECTURE_STAMPED_KERNELS.md#fat-class-copies`) are private, since only the partition that
+emits one refers to it, the slots carry no DLL storage class, and the per-function hash globals
 of the DLL rail are not emitted, so the exe has no export table and no import library beside it.
 The partitions' objects stay in the program's cache folder
 (`ARCHITECTURE_CODEGEN_IDENTITY.md#split-obj-cache-exe`); with the cache off, and under LTO, they

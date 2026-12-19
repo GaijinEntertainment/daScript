@@ -64,17 +64,6 @@ def private expect_ubsan_stop(t : T?; dir : string; root : string; never : strin
     }
 }
 
-def private with_temp_dir(t : T?; tag : string; blk : block<(dir : string) : void>) {
-    let dir_r = create_temp_directory_result(tag)
-    if (!(dir_r is value)) {
-        t |> failure("temp dir failed")
-        return
-    }
-    let dir = unsafe(dir_r.value)
-    invoke(blk, dir)
-    rmdir_rec_result(dir)
-}
-
 [test(description = "--jit-sanitize instruments the IR for address, none, the host's own default and address,undefined, the options _jit_sanitize script pin instruments with no flag, and the flag refuses an unknown name and address on the in-memory engine", timeout = 1200)]
 def test_jit_sanitize_options(t : T?) {
     with_child_env() {
