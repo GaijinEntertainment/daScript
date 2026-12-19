@@ -18,6 +18,16 @@ def das_exe() : string {
 
 def tail(s : string) : string => slice(s, max(0, length(s) - 400))
 
+//! what `text` holds between the first `open` and the `stop` after
+//! it, or its end with no such `stop`; "" with no `open`
+def text_between(text, open, stop : string) : string {
+    let at = find(text, open)
+    return "" if (at < 0)
+    let rest = slice(text, at + length(open))
+    let close = find(rest, stop)
+    return close < 0 ? rest : slice(rest, 0, close)
+}
+
 //! the dumped IR of the function whose quoted name ends in
 //! `name_end`; signature to closing brace
 def function_ir(dump : string; name_end : string) : string {
@@ -143,13 +153,8 @@ def run_standalone(exe, command_args : string; var out : string&; timeout = 300.
 }
 
 //! the major in a clang driver's `--version` line, 0 when the text carries none
-def driver_major(version_text : string) : int {
-    let at = find(version_text, "clang version ")
-    if (at < 0) return 0
-    let rest = slice(version_text, at + length("clang version "))
-    let dot = find(rest, ".")
-    return to_int(dot < 0 ? rest : slice(rest, 0, dot))
-}
+def driver_major(version_text : string) : int =>
+    to_int(text_between(version_text, "clang version ", "."))
 
 //! the major of the LLVM this tree bundles, read from the module's CMake pin; 0 when the file is not where an in-repo run keeps it
 def bundled_llvm_major() : int {
@@ -159,12 +164,7 @@ def bundled_llvm_major() : int {
             text = fread(f)
         }
     }
-    let key = "DAS_LLVM_TARGET_VERSION \""
-    let at = find(text, key)
-    if (at < 0) return 0
-    let rest = slice(text, at + length(key))
-    let dot = find(rest, ".")
-    return to_int(dot < 0 ? rest : slice(rest, 0, dot))
+    return to_int(text_between(text, "DAS_LLVM_TARGET_VERSION \"", "."))
 }
 
 //! why the POSIX LTO link cannot run on this box, or "" when it can: the driver is the clang++ on PATH, and it reads
@@ -183,32 +183,54 @@ def lto_driver_missing() : string {
     return ""
 }
 
+//! builds `root` as `<dir>/<tag>.exe` from the directory `cwd`
+//! ("" inherits) with the `KEY=VALUE` overrides of `env`,
+//! `host_flags` ahead of `-jit` and `jit_args` after the separator:
+//! the build's exit code and log
+def spawn_exe_build(dir, tag, root, cwd : string;
+                    env, host_flags, jit_args : array<string>) : tuple<rc : int; log : string> {
+    var argv <- [das_exe()]
+    argv |> push_from(host_flags, ["-jit", "-exe", "-output", path_join(dir, "{tag}.exe"), root])
+    if (!empty(jit_args)) {
+        argv |> push("--")
+        argv |> push_from(jit_args)
+    }
+    var log = ""
+    var rc = 0
+    with_child_log_info() {
+        rc = run_and_capture(argv, cwd, env, log, 300.0)
+    }
+    return (rc = rc, log = log)
+}
+
+//! the log of a `spawn_exe_build`, "" once a failure was reported
+def build_exe(t : T?; dir, tag, root, cwd : string;
+              env, host_flags, jit_args : array<string>) : string {
+    let built = spawn_exe_build(dir, tag, root, cwd, env, host_flags, jit_args)
+    let linked = stat(path_join(dir, "{tag}.exe")).is_valid
+    t |> equal(0, built.rc, "the -exe build ({tag}) succeeds: {tail(built.log)}")
+    t |> success(linked, "the exe artifact exists at -output ({tag})")
+    return built.rc == 0 && linked ? built.log : ""
+}
+
+//! the output of `<dir>/<tag>.exe`, "" once a failure was reported
+def run_exe(t : T?; dir, tag : string) : string {
+    var out = ""
+    let rc = run_standalone(path_join(dir, "{tag}.exe"), "", out)
+    t |> equal(0, rc, "the exe ({tag}) runs clean: {tail(out)}")
+    return rc == 0 ? out : ""
+}
+
 //! builds `root` as `<dir>/<tag>.exe` with `jit_args` after the separator, checks the build output for
 //! each line of `build_says` (the form the build announces, so a dropped flag cannot pass), and runs
 //! the exe with the daslang's runtime beside it on PATH; the run's output, or "" once a build or run
 //! failure was reported
 def build_and_run(t : T?; dir : string; tag : string; root : string; jit_args : array<string>; build_says : array<string>) : string {
-    let exe = path_join(dir, "{tag}.exe")
-    var bout = ""
-    var argv <- [das_exe(), "-jit", "-exe", "-output", exe, root]
-    if (!empty(jit_args)) {
-        argv |> push("--")
-        argv |> push_from(jit_args)
-    }
-    var brc = 0
-    with_child_log_info() {
-        brc = run_and_capture(argv, bout, 300.0)
-    }
-    t |> equal(0, brc, "the -exe build ({tag}) succeeds: {tail(bout)}")
+    let noenv : array<string>
+    let log = build_exe(t, dir, tag, root, "", noenv, ["-no-module-cache"], jit_args)
+    return "" if (empty(log))
     for (says in build_says) {
-        t |> success(find(bout, says) >= 0, "the build ({tag}) announces `{says}`: {tail(bout)}")
+        t |> success(find(log, says) >= 0, "the build ({tag}) announces `{says}`: {tail(log)}")
     }
-    if (brc != 0 || !stat(exe).is_valid) {
-        t |> success(stat(exe).is_valid, "the exe artifact exists at -output ({tag})")
-        return ""
-    }
-    var out = ""
-    let rc = run_standalone(exe, "", out)
-    t |> equal(0, rc, "the exe ({tag}) runs clean: {tail(out)}")
-    return rc == 0 ? out : ""
+    return run_exe(t, dir, tag)
 }

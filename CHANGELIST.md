@@ -137,6 +137,7 @@
 
 #### JIT, AOT, and dasLLVM
 
+- **An `-exe` build uses the module cache** - it reads unchanged modules from `.cache/daslang/module_cache` as a `-jit` run and a `-lib` build do, and `-no-module-cache` opts out. A macro that prints at compile time prints on the build that wrote the cache only.
 - **The JIT caches see a `solid_context` global move** - a global added to the main file moved the globals of a cached `solid_context` module, whose old code then read another variable; the DLL and partition keys fold each such global's place, so those programs rebuild once
 - **A build to another `-output` keeps a program's cache keys** - the output path was part of every module's key
 - **Two builds that differ only in `--jit-target-arch` no longer share tuning picks** - the module cache served the second one the first one's CPU class
