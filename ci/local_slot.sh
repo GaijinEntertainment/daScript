@@ -9,7 +9,7 @@
 # that does not exist yet restores nothing. save copies the paths that exist into a fresh copy
 # of the slot and swaps it in whole, so a job that dies mid-copy leaves the last good slot.
 # Jobs on one box share a slot: a save holds <slot>.lock alone, restores hold it together. Git's
-# bash has no flock, and the Windows runner runs one job at a time.
+# bash has no flock, and each Windows runner has a cache disk of its own and runs one job at a time.
 set -euo pipefail
 
 mode=${1:?mode}

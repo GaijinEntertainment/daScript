@@ -121,11 +121,12 @@ jobs:
         rm -rf "$root/buildtrees" "$root/downloads" "$root/packages"
 
     # Master only, so the entry lands on refs/heads/master where every branch and
-    # PR can read it. One writer per arch key: the Release cell of each Windows
-    # architecture (Debug shares the x64 key and would otherwise race it —
+    # PR can read it. One writer per arch key: the Release cell for x86, the nightly
+    # Debug cell for x64 (the x64 Release cell runs on the self-hosted runner, which
+    # saves no GitHub entry; on a hosted runner it would race the Debug cell —
     # "Unable to reserve cache with key ..., another job may be creating this cache").
     - name: "Save vcpkg + openssl"
-      if: runner.os == 'Windows' && github.ref == 'refs/heads/master' && matrix.cmake_preset == 'Release' && runner.environment != 'self-hosted'
+      if: runner.os == 'Windows' && github.ref == 'refs/heads/master' && matrix.cmake_preset == (matrix.architecture == 32 && 'Release' || 'Debug') && runner.environment != 'self-hosted'
       uses: actions/cache/save@v4
       with:
         path: vcpkg

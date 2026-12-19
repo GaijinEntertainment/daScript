@@ -345,7 +345,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Both jobs take the box's Windows slot, a pull request's nightly included: a hosted runner
+        # Both jobs take the box's Windows slots, a pull request's nightly included: a hosted runner
         # restores a slot the scheduled nightly saved once a day, and every header change on master
         # since then recompiles nearly the whole tree on its four cores. A fork's pull request stays hosted.
         include: >-
