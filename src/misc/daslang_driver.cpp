@@ -782,6 +782,7 @@ static void print_help() {
         << "    -jit        enable Just-In-Time compilation\n"
         << "    -jit-no-cache  with -jit: skip the per-script DLL cache, codegen direct in-memory.\n"
         << "                Useful when the cached .cache/daslang/ DLL is stale or unwanted.\n"
+        << "                with a split -exe: emit every module's object again, take none from the cache.\n"
         << "    -jit-stack  with -jit: retain every generated call in the logical daslang stack.\n"
         << "    -jit-driver <file> with -jit: the JIT driver module to compile with.\n"
         << "                Without it the build picks: the LLVM JIT, else the x86-64 JIT of dasAsm.\n"

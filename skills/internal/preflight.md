@@ -168,9 +168,10 @@ rebuilt on most runs. To mirror a JIT failure of these cells, configure with the
 for the host's own CPU is still swept by the nightly's `build_windows_release_llvm_nightly`.
 
 **A cell that runs the `Test` step deletes the JIT artifacts it did not use, after a green run.**
-The job sets `DAS_JIT_MANIFEST`, every JIT run of the job records the cached DLLs it loads or
-writes there, and the `Sweep the JIT cache` step runs `jit_cache_sweep` (`jit.exe --sweep`),
-which deletes every file under `.cache/daslang/_anon_*` that no recorded DLL needs
+The job sets `DAS_JIT_MANIFEST` to a directory. Every JIT run of the job records in it the cached
+DLLs it loads or writes, and every split `-exe` build that uses the object cache records its exe. The
+`Sweep the JIT cache` step then runs `jit_cache_sweep` (`jit.exe --sweep`), which keeps the files
+under `.cache/daslang/_anon_*` that belong to a recorded DLL or exe and deletes the rest
 (`modules/dasLLVM/ARCHITECTURE_CODEGEN_IDENTITY.md#jit-cache-sweep`). The step needs the manifest
 directory to exist: a cell whose tests ran no JIT - dasLLVM off, Debug, or a sanitizer cell -
 recorded nothing and skips it. On `master` the slot is saved after the step; a red run skips the step and saves

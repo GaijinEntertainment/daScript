@@ -701,9 +701,22 @@ def public handled_layout_hash(prog : Program?) : uint64 {
 def public jit_program_salt(prog : Program?; opt_level : int; size_level : int;
                             emit_prologue : bool; debug_info : bool; target_triple : string;
                             baseline : CpuClass; split : bool; use_host_cpu : bool;
-                            sanitize : JitSanitize) : uint64 =>
+                            sanitize : JitSanitize;
+                            code_form : JitCodeForm = JitCodeForm.dll) : uint64 =>
     jit_env_salt(opt_level, size_level, emit_prologue, debug_info, target_triple, baseline, split,
-        use_host_cpu, sanitize, handled_layout_hash(prog))
+        use_host_cpu, sanitize, handled_layout_hash(prog), code_form)
+
+[arch(at = "../ARCHITECTURE_CODEGEN_IDENTITY.md#split-obj-cache-exe")]
+enum public JitCodeForm {
+    dll
+    exe
+    static_exe
+}
+
+def private fold_code_form(h : uint64; code_form : JitCodeForm) : uint64 {
+    return h if (code_form == JitCodeForm.dll)
+    return (h ^ hash("code_form {code_form}")) * JIT_FNV_PRIME
+}
 
 // The environment/config salt shared by the whole-DLL key AND the per-partition obj cache key.
 // ONE helper on purpose: a salt component folded into the DLL key but not the partition key
@@ -711,7 +724,7 @@ def public jit_program_salt(prog : Program?; opt_level : int; size_level : int;
 def public jit_env_salt(opt_level : int; size_level : int; emit_prologue : bool; debug_info : bool;
                         target_triple : string; baseline : CpuClass; split : bool;
                         use_host_cpu : bool; sanitize : JitSanitize;
-                        layouts : uint64) : uint64 {
+                        layouts : uint64; code_form : JitCodeForm = JitCodeForm.dll) : uint64 {
     var h = LLVM_JIT_CODEGEN_VERSION
     // host/binary identity: object format follows the triple (COFF vs ELF on one checkout), and the emitting binary bakes its Context offsets into every global access - neither is in any AST hash
     if (empty(target_triple)) {
@@ -781,6 +794,7 @@ def public jit_env_salt(opt_level : int; size_level : int; emit_prologue : bool;
     if (!cpu_class_generic(baseline)) {
         h = (h ^ hash(cpu_class_name(baseline))) * JIT_FNV_PRIME
     }
+    h = fold_code_form(h, code_form)
     // Cross-compile artifacts key on their triple — a --jit-target DLL must not cache-hit a host run (foreign-arch dlopen)
     if (!empty(target_triple)) {
         h = (h ^ hash(target_triple)) * JIT_FNV_PRIME
@@ -1418,6 +1432,7 @@ struct public JitPlan {
     split_modules : int
     jit_split : bool
     obj_cache : bool
+    program_cache_dir : string
     jit_lto : bool
     opt_level : int
     size_level : int
@@ -1493,6 +1508,15 @@ def private lto_driver() : string {
     return to_int(dot < 0 ? rest : slice(rest, 0, dot)) >= int(major) ? "clang++" : ""
 }
 
+//! what keeps a split exe's objects out of the cache, "" for
+//! nothing
+[arch(at = "../ARCHITECTURE_CODEGEN_IDENTITY.md#split-obj-cache-exe")]
+def private exe_cache_blocker(prog : Program?) : string {
+    return "-jit-no-cache" if (!prog.policies.jit_dll_mode)
+    return "DAS_TUNE_MODE=fat" if (g_env_tune.tune_mode == "fat")
+    return program_sources_key(prog) == 0ul ? "no sources key" : ""
+}
+
 [arch(at="../ARCHITECTURE_EXE.md#split-exe-lto")]
 def private resolve_split_options(var plan : JitPlan; cli_opts : JitCliOptions; prog : Program?; announce : bool) {
     let split_option = prog._options |> find_arg("_jit_split_modules")
@@ -1517,16 +1541,24 @@ def private resolve_split_options(var plan : JitPlan; cli_opts : JitCliOptions; 
     if (announce && (cli_opts.split_modules |> is_some()) && plan.split_modules != 0 && !plan.jit_split) {
         to_log(LOG_WARNING, "LLVM JIT: --jit-split-modules applies to the JIT DLL path and to a host-target -exe only - ignored for this artifact mode\n")
     }
-    // --jit-obj-cache (on by default under the DLL split; a pinned jit_output_path disables it, no GC runs there)
+    plan.jit_lto = lto_wanted && plan.jit_split
+    // a pinned DLL has no cache folder, an LTO link takes bitcode
     let obj_cache_default = (prog._options |> find_arg("_jit_obj_cache")) ?as tBool ?? true
     let obj_cache_asked = (cli_opts.obj_cache |> unwrap_or(obj_cache_default ? 1 : 0)) != 0
     let pinned_path = !(string(prog.policies.jit_output_path) |> empty())
-    plan.obj_cache = (plan.jit_split && plan.use_dll && !pinned_path && obj_cache_asked
+    let cacheable = plan.jit_split && !plan.jit_lto
+    let exe_blocker = cacheable && plan.gen_exe ? exe_cache_blocker(prog) : ""
+    let cache_allowed = plan.gen_exe ? empty(exe_blocker) : !pinned_path
+    plan.obj_cache = (cacheable && cache_allowed && obj_cache_asked
         && !plan.dump_ir && !plan.remarks)
-    if (announce && (cli_opts.obj_cache |> is_some()) && !(plan.jit_split && plan.use_dll)) {
-        to_log(LOG_WARNING, "LLVM JIT: --jit-obj-cache applies under --jit-split-modules dll mode only - ignored for this run\n")
+    if (announce && !empty(exe_blocker)) {
+        to_log(LOG_INFO, "LLVM JIT: {exe_blocker} - " +
+            "this split exe takes no object from the cache\n")
     }
-    plan.jit_lto = lto_wanted && plan.jit_split
+    if (announce && (cli_opts.obj_cache |> is_some()) && !cacheable) {
+        to_log(LOG_WARNING, "LLVM JIT: --jit-obj-cache applies under --jit-split-modules " +
+            "without --jit-lto only - ignored for this run\n")
+    }
 }
 
 //! an exe or a library links the runtime libraries, which a sanitizer host built under its sanitizer and which call its
@@ -1701,7 +1733,9 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
     // strict: a standalone exe with a no_jit function fails the build
     // (collect_standalone_functions)
     plan.exe_strict = true
-    plan.output_path = plan.config_out_path |> empty() ? ".cache/daslang/{prog.thisNamespace}" : plan.config_out_path
+    plan.program_cache_dir = ".cache/daslang/{prog.thisNamespace}"
+    plan.output_path = (plan.config_out_path |> empty()
+        ? plan.program_cache_dir : plan.config_out_path)
     plan.path_to_shared_lib = string(prog.policies.jit_path_to_shared_lib)
     // CLI --jit-path-to-linker wins over the script-level policy.
     plan.path_to_linker = cli_opts.path_to_linker |> unwrap_or(string(prog.policies.jit_path_to_linker))
@@ -1829,7 +1863,7 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
         plan.dll_hash_basename = jit_dll_basename(prog, plan.candidates, sources_key,
             plan.opt_level, plan.size_level, plan.emit_prologue, plan.debug_info,
             plan.target_triple, plan.baseline, plan.jit_split, plan.use_host_cpu, plan.sanitize)
-        plan.output_path = ".cache/daslang/{prog.thisNamespace}/{plan.dll_hash_basename}"
+        plan.output_path = "{plan.program_cache_dir}/{plan.dll_hash_basename}"
     }
     return <- plan
 }

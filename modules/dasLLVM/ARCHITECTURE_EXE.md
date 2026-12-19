@@ -58,8 +58,9 @@ partition created lands in `g_split_glob_names` for the entry partition to decla
 looked up by name, never added twice). Nothing in a split exe is exported: the wrappers the entry
 calls are plain external, the slots carry no DLL storage class, and the per-function hash globals
 of the DLL rail are not emitted, so the exe has no export table and no import library beside it.
-The partitions link once with no obj cache, and the objects and the response file go with the
-link, whether the link succeeded or not. `tests/llvm_exe.das` holds the shape: a
+The partitions' objects stay in the program's cache folder
+(`ARCHITECTURE_CODEGEN_IDENTITY.md#split-obj-cache-exe`); with the cache off, and under LTO, they
+go with the link beside the response file, whether the link succeeded or not. `tests/llvm_exe.das` holds the shape: a
 body-level `@@`, a global table literal whose accessor a partition collected first, and the
 announces of each form.
 

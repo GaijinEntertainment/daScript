@@ -7,6 +7,7 @@ require daslib/strings_boost
 require strings
 require ../../../utils/daspkg/utils.das
 require llvm/daslib/llvm_jit_common   // lto_linker_args: the LTO link's flags
+require llvm/daslib/llvm_jit_sweep
 require jit   // host_jit_triple: whether the link is a native one
 require _exe_test_common
 
@@ -257,8 +258,8 @@ def test_exe_split(t : T?) {
         let one = build_and_run(t, dir, "one", SPLIT_LTO_ROOT, [], [])
         expect_split_lines(t, one, "one unit")
         let split = build_and_run(t, dir, "split", SPLIT_LTO_ROOT,
-            ["--jit-split-modules=-1"],
-            ["split codegen (--jit-split-modules)"])
+            ["--jit-split-modules=-1", "--jit-obj-cache=0"],
+            ["split codegen (--jit-split-modules)", "obj cache off - all"])
         expect_split_lines(t, split, "split")
         expect_no_partition_files(t, dir, "split")
     }
@@ -299,6 +300,183 @@ struct private CachedRun {
     cached : int = -1
     partitions : int = -1
     out : string
+}
+
+//! builds `<dir>/root.das` split, from `dir` so its cache folder
+//! lands there, and runs the exe; both counts are -1 when the build
+//! fails or announces no object cache
+def private build_and_run_cached(t : T?; dir, tag : string) : CachedRun {
+    let log = build_exe(t, dir, tag, path_join(dir, "root.das"), dir,
+        ["DAS_JIT_MANIFEST={dir}/used_{tag}"], ["-no-module-cache"], ["--jit-split-modules=-1"])
+    let counts <- split(text_between(log, "obj cache - ", " partitions cached"), "/")
+    t |> equal(length(counts), 2, "{tag}: the build announces its object cache: {tail(log)}")
+    return CachedRun() if (length(counts) != 2)
+    let out = run_exe(t, dir, tag)
+    expect_no_partition_files(t, dir, tag)
+    return CachedRun(cached = to_int(counts[0]), partitions = to_int(counts[1]), out = out)
+}
+
+//! the files under the program's cache folder in `dir` whose name
+//! ends in `suffix`
+def private cached_files(dir, suffix : string) : array<string> {
+    var found : array<string>
+    let cache = path_join(dir, ".cache/daslang")
+    fio::dir(cache) $(folder) {
+        if (folder |> starts_with("_anon_")) {
+            fio::dir(path_join(cache, folder)) $(name) {
+                if (name |> ends_with(suffix)) {
+                    found |> push(path_join(path_join(cache, folder), name))
+                }
+            }
+        }
+    }
+    return <- found
+}
+
+//! the names the build `tag` left in its DAS_JIT_MANIFEST folder
+def private recorded_names(dir, tag : string) : string {
+    var names : array<string>
+    fio::dir(path_join(dir, "used_{tag}")) $(name) {
+        if (name != "." && name != "..") {
+            names |> push(name)
+        }
+    }
+    return join(names, " ")
+}
+
+[test(description = "a split -exe whose cached object lost its slot list emits that object again; one whose -output cannot be replaced fails to link and keeps its objects; one whose cached object is broken fails to link, drops its objects and builds the next time", timeout = 1200)]
+def test_exe_split_damaged_obj_cache(t : T?) {
+    let dir_r = create_temp_directory_result("llvm_exe_damaged_cache")
+    if (!(dir_r is value)) {
+        t |> failure("temp dir failed")
+        return
+    }
+    let dir = unsafe(dir_r.value)
+    let root = path_join(dir, "root.das")
+    t |> success(fwrite(root, fread(SPLIT_LTO_ROOT)), "the fixture is staged")
+    let cold = build_and_run_cached(t, dir, "cold")
+    let lists <- cached_files(dir, ".slots")
+    let objects <- cached_files(dir, ".o")
+    t |> equal(length(lists), cold.partitions, "every cached object has its slot list")
+    t |> equal(length(objects), cold.partitions, "every partition's object is cached")
+    if (!empty(lists) && !empty(objects)) {
+        remove(lists[0])
+        let relisted = build_and_run_cached(t, dir, "relisted")
+        t |> equal(relisted.cached, cold.partitions - 1,
+            "the object with no slot list is emitted again")
+        expect_split_lines(t, relisted.out, "relisted")
+        let no_env : array<string>
+        t |> success(mkdir_rec(path_join(dir, "taken.exe")), "a folder sits at the -output")
+        let taken = spawn_exe_build(dir, "taken", root, dir, no_env,
+            ["-no-module-cache"], ["--jit-split-modules=-1"])
+        t |> success(taken.rc != 0,
+            "an -output that cannot be replaced fails the build: {tail(taken.log)}")
+        t |> equal(length(cached_files(dir, ".o")), cold.partitions,
+            "that failed link keeps every cached object")
+        t |> success(fwrite(objects[0], "not an object"), "an object is broken")
+        let broken = spawn_exe_build(dir, "broken", root, dir, no_env,
+            ["-no-module-cache"], ["--jit-split-modules=-1"])
+        t |> success(broken.rc != 0, "a broken object fails the build: {tail(broken.log)}")
+        t |> equal(length(cached_files(dir, ".slots")), 0, "the failed link leaves no slot list")
+        let healed = build_and_run_cached(t, dir, "healed")
+        t |> equal(healed.cached, 0, "the failed link dropped every object")
+        expect_split_lines(t, healed.out, "healed")
+    }
+    rmdir_rec_result(dir)
+}
+
+[test(description = "a split -exe built with --jit-static takes no object a build that links the runtime cached", timeout = 1200)]
+def test_exe_split_static_obj_cache(t : T?) {
+    if (get_platform_name() == "windows") {
+        t |> skip("--jit-static is refused on Windows")
+        return
+    }
+    let dir_r = create_temp_directory_result("llvm_exe_static_cache")
+    if (!(dir_r is value)) {
+        t |> failure("temp dir failed")
+        return
+    }
+    let dir = unsafe(dir_r.value)
+    let root = path_join(dir, "root.das")
+    t |> success(fwrite(root, fread(SPLIT_LTO_ROOT)), "the fixture is staged")
+    build_and_run_cached(t, dir, "shared")
+    let no_env : array<string>
+    let log = build_exe(t, dir, "static", root, dir, no_env,
+        ["-no-module-cache"], ["--jit-split-modules=-1", "--jit-static"])
+    t |> success(find(log, "obj cache - 0/") >= 0,
+        "the static build takes nothing from the cache: {tail(log)}")
+    expect_split_lines(t, run_exe(t, dir, "static"), "static")
+    rmdir_rec_result(dir)
+}
+
+[test(description = "a split -exe built again takes every partition from the object cache and its accessor slots are still filled at startup; after an edit of the last module only that module is emitted again, and a cache sweep keeps the objects of the build its manifest names", timeout = 1200)]
+def test_exe_split_obj_cache(t : T?) {
+    let dir_r = create_temp_directory_result("llvm_exe_obj_cache")
+    if (!(dir_r is value)) {
+        t |> failure("temp dir failed")
+        return
+    }
+    let dir = unsafe(dir_r.value)
+    let root = path_join(dir, "root.das")
+    let source = fread(SPLIT_LTO_ROOT)
+    t |> success(fwrite(root, source), "the fixture is staged")
+    let cold = build_and_run_cached(t, dir, "cold")
+    t |> success(cold.partitions > 1, "the fixture spans several partitions: {cold.partitions}")
+    t |> equal(cold.cached, 0, "a cold build emits every partition")
+    expect_split_lines(t, cold.out, "cold")
+    let again = build_and_run_cached(t, dir, "again")
+    t |> equal(again.cached, cold.partitions,
+        "an unchanged program takes every partition from the cache")
+    expect_split_lines(t, again.out, "again")
+    t |> success(fwrite(root, replace(source, "acc * 31", "acc * 7")),
+        "the fixture's own module is edited")
+    let edited = build_and_run_cached(t, dir, "edited")
+    t |> equal(edited.cached, cold.partitions - 1,
+        "an edit of the last module emits that module alone")
+    t |> success(find(edited.out, "MIX 269") >= 0, "the edited body runs: {tail(edited.out)}")
+    t |> equal(recorded_names(dir, "again"), recorded_names(dir, "cold"),
+        "one program is recorded under one key")
+    t |> success(recorded_names(dir, "edited") != recorded_names(dir, "cold"),
+        "the edited program is recorded under its own key")
+    let swept = jit_sweep(path_join(dir, ".cache/daslang"), path_join(dir, "used_edited"), false)
+    t |> success(swept.files_removed > 0,
+        "the sweep deletes the object the edit replaced: {jit_sweep_summary(swept, false)}")
+    let after = build_and_run_cached(t, dir, "after_sweep")
+    t |> equal(after.cached, cold.partitions,
+        "the sweep keeps every object of the build its manifest names")
+    t |> equal(after.out, edited.out,
+        "the exe linked after the sweep prints what the edited build's exe printed")
+    rmdir_rec_result(dir)
+}
+
+[test(description = "a split -exe build under -jit-no-cache, under DAS_TUNE_MODE=fat, or where the cache folder cannot be written says why it takes no object from the cache, and its exe runs", timeout = 1200)]
+def test_exe_split_without_obj_cache(t : T?) {
+    let dir_r = create_temp_directory_result("llvm_exe_no_obj_cache")
+    if (!(dir_r is value)) {
+        t |> failure("temp dir failed")
+        return
+    }
+    let dir = unsafe(dir_r.value)
+    let root = path_join(dir, "root.das")
+    t |> success(fwrite(root, fread(SPLIT_LTO_ROOT)), "the fixture is staged")
+    t |> success(fwrite(path_join(dir, ".cache"), "a file where the cache folder goes"),
+        "the cache folder is blocked")
+    for (tag, flags, env, reason in ["flag", "fat", "blocked"],
+            [["-no-module-cache", "-jit-no-cache"], ["-no-module-cache"], ["-no-module-cache"]],
+            ["DAS_TUNE_MODE=", "DAS_TUNE_MODE=fat", "DAS_TUNE_MODE="],
+            ["-jit-no-cache - this split exe", "DAS_TUNE_MODE=fat - this split exe",
+             "cannot write to .cache/daslang/"]) {
+        let log = build_exe(t, dir, tag, root, dir, [env], flags,
+            ["--jit-split-modules=-1", "--jit-obj-cache=1"])
+        t |> success(find(log, reason) >= 0, "{tag}: the build says why: {tail(log)}")
+        t |> success(find(log, "obj cache off - all") >= 0,
+            "{tag}: every partition is emitted: {tail(log)}")
+        t |> success(find(log, "--jit-obj-cache applies under") < 0,
+            "{tag}: the flag applies to a split exe: {tail(log)}")
+        expect_split_lines(t, run_exe(t, dir, tag), tag)
+        expect_no_partition_files(t, dir, tag)
+    }
+    rmdir_rec_result(dir)
 }
 
 [test(description = "--jit-obj-cache without the split announces that it is ignored, and the one-unit exe still runs", timeout = 1200)]

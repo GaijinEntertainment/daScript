@@ -291,8 +291,9 @@ def test_slot_names_key(t : T?) {
     }
 }
 
-def private salt(layouts : uint64) : uint64 =>
-    jit_env_salt(3, 0, false, false, "", CpuClass.none, true, true, JitSanitize(), layouts)
+def private salt(layouts : uint64; code_form : JitCodeForm = JitCodeForm.dll) : uint64 =>
+    jit_env_salt(3, 0, false, false, "", CpuClass.none, true, true, JitSanitize(), layouts,
+        code_form)
 
 [test(description = "the wrapper state is the one --jit-wrappers names, else wrapper for an AOT build, panic for an exe or a library and automatic for a JIT run, and each state keys its own DLL")]
 def test_wrapper_state_follows_the_flag_then_the_mode(t : T?) {
@@ -467,7 +468,7 @@ def test_layout_hash(t : T?) {
     }
 }
 
-[test(description = "the salt both JIT keys take is the env salt over the program's handled layout hash, and the env salt folds the layouts it is given and the typed aliasing switch")]
+[test(description = "the salt both JIT keys take is the env salt over the program's handled layout hash, and the env salt folds the layouts it is given, the typed aliasing switch and whether the code is for a DLL, an exe or a static exe")]
 def test_salt_folds_layouts(t : T?) {
     let layouts = layouts_of("_llvm_compile_only_client.das")
     t |> run("the salt a compile takes is the salt over its program's layouts") @(t : T?) {
@@ -481,6 +482,13 @@ def test_salt_folds_layouts(t : T?) {
     }
     t |> run("other layouts are another salt") @(t : T?) {
         t |> success(salt(layouts + 1ul) != salt(layouts))
+    }
+    t |> run("a DLL, an exe and a static exe each take a salt of their own") @(t : T?) {
+        let exe = salt(layouts, JitCodeForm.exe)
+        let static_exe = salt(layouts, JitCodeForm.static_exe)
+        t |> success(exe != salt(layouts))
+        t |> success(static_exe != salt(layouts))
+        t |> success(static_exe != exe)
     }
     t |> run("the typed aliasing switch is another salt") @(t : T?) {
         let on = salt(layouts)
