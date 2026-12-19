@@ -77,3 +77,31 @@ grid well inside 32 bits; an indexer's score dispatch is one chunk's rows, which
 score plane, and `metal_qsa_enc_score` refuses a grid past 32 bits by name. Every slice starts on a step (`arena_alloc`) and every layer's slab lies on one: a K/V row
 is a multiple of 32 elements and a ring a multiple of 32 rows. The window's half-row conversion binds each plane's
 destination at its own byte offset, so neither plane's rows count from the other's.
+
+### A shared opening copied slice to slice {#kv-prefix-copy}
+
+**A new stream copies an opening another stream's slice holds, on the device, and the holder keeps its own.** At admission
+the scheduler matches the prompt against every live stream's prompt rows (`live_best`) beside the parked claims
+(`parked_best`), each counted only where its slice's ring still holds the match (`gpu_device_kv_floor`): a live stream is copied (`gpu_device_kv_copy`, `metal_kv_copy`). A parked claim is adopted, or copied where the match
+stops short of the claim's rows and a slice stands free (`parked_copy_claim`, `gpu_device_kv_unheld`): the claim keeps the
+rows past the match for its own next turn, and no other claim's slice is taken for it. So an opening a running stream holds
+costs no prefill and no host pool. The slices share one layout and context, so a layer's rows lie at
+the same offsets in both: a flat layer's opening is one run a plane, a ringed layer's the slots its ring holds under the
+source's high water (`kv_region_copy_spans`) - an opening under the source's ring floor or a source of other indexer planes than the new slice's is refused, as an adoption is -, an
+indexer slice's raw keys and the pooled keys of its whole blocks a slot at a time. A recurrent opening stands only where the
+source's state does: its own position or a checkpoint row's (`dn_state_source`), the state and the n-gram ring copied into
+the new slot's live region (`dn_slot_copy_in`). The source's slice and slot are kept off the take while the copy binds the
+new ones (`g_copy_source_claim`). With no host pool (`DASLLAMA_DEVICE_POOL=off`, or `auto` where the pool's pages would pass the
+device's working set beside the weights, the regions and the states, `metal_kv_fit`) the regions are the whole cache: an
+opening lives while a slice holds it. A scheduler whose weights, regions and states alone pass the working set is refused at
+its creation, the bytes named (`device_fit_checked`): the regions are every slice the arena opens for - its streams beside
+the other schedulers' and the regions a program asked -, the states each slot's with its checkpoint rows and n-gram ring.
+
+**A parked claim whose rows stand in another slice is the first slice a session takes.** At admission the scheduler marks
+every parked claim of a dense model whose tokens open, whole, a longer parked claim, a later parked claim of the same
+tokens, or a live stream's laid-down prompt rows, where that holder's ring still holds them (`mark_held_elsewhere`). The home puts each marked claim's slice and state
+ahead of every other in the take, and keeps their least recently used order among them; a claim no longer marked returns to its own (`gpu_device_kv_evict_first`,
+`metal_kv_evict_first`, `EVICT_FIRST_TICKS`). The slice that goes holds an opening that lives on in another slice, so with no host pool
+the opening survives the eviction. Of two parked claims that match a prompt equally, the one whose rows stand elsewhere is
+adopted (`parked_best`), and the only copy of the other stays in place; a scheduler whose list of parked claims is full
+forgets such a claim first (`parked_drop_at`).

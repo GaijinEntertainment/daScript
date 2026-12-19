@@ -201,7 +201,7 @@ restored state carries the rounding of the build that recorded it: it serves spe
 context, never a correctness compare against a fresh prefill.
 
 The scheduler saves and restores a context only while it is idle - paged serving on, no stream admitted and none queued -
-and never on device-home streams that keep no host pool (`DASLLAMA_DEVICE_POOL=0`), whose rows live on the GPU alone
+and never on device-home streams that keep no host pool (`DASLLAMA_DEVICE_POOL=off`), whose rows live on the GPU alone
 (`context_file_why`). `context_save` writes the context the last finished request left - its prompt, its reply and the
 turn's close where it ran (`Scheduler.last_toks`) - after the rows a device-home region alone holds come down into the pool
 (`flush_parked` over every parked claim); `context_restore` sets `last_toks` to the file's ids, so a save after a restore
@@ -294,6 +294,6 @@ host-cached session in the mirror codec stays served.
   opening of `n` tokens goes down with the head's rows under `n` that the region holds - every row but the position's own,
   which the round's seam re-warms - and stays on the card alone where the region holds fewer (`rdec_pool_head_rows`); an opening that comes up counts
   the region's head rows to `n - 1` (`gpu_device_kv_import_`). A head nothing speculates on (`get_mtp_spec` off) rides
-  no move: its rows are never warmed, and the pool serves the plain scheduler as before. `DASLLAMA_DEVICE_POOL=0` keeps the card's claims and rows alone - the
-  A/B rail. `gpu_device_kv_pool_moves` counts the rows each direction moved and the wall it took, the upload cost's reading.
+  no move: its rows are never warmed, and the pool serves the plain scheduler as before. `DASLLAMA_DEVICE_POOL=off` keeps the card's claims and rows alone,
+  `auto` the Metal home's pool where it fits (`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy`). `gpu_device_kv_pool_moves` counts the rows each direction moved and the wall it took, the upload cost's reading.
 

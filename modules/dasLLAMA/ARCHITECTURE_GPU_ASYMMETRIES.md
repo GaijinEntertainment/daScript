@@ -210,15 +210,13 @@ asymmetries a stamp family ledgers - stays in `ARCHITECTURE_GPU.md#gpu-backends`
   model arms), which the server's `/v1/stats` carries as `gpu_cpu_passes`; the tier hands out each reason with a
   reader-facing sentence beside its count (`rdec_pass_words`; `REVIEW.das`'s `check_rdec_pass_words` holds every `RdecPass` value to an arm there,
   licensing no names). The missing module is a gap, not a precedent to copy.
-- **Device-home sessions are Vulkan-only.** A session whose K/V lives only in a region of the
-  resident driver's mirror (`create_device_session`, the scheduler's device mode, park and
-  adopt: `ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan`) has no Metal twin, and
-  `gpu_device_sessions` answers 0 there: Metal's whole-forward driver reads the host cache in
-  unified memory, so it has no mirror to split, and the batched row homes its streams on the host
-  (`ARCHITECTURE_MEASUREMENT.md#one-benchmark-rig`). The host pool behind them - openings and
-  finished turns copied down to host RAM, taken back up into a region - is Vulkan-only with
-  them; `DASLLAMA_DEVICE_POOL=0` keeps the regions' own claims alone
-  (`ARCHITECTURE_ENGINE_SERVING.md#device-home-pool`).
+- **A shared opening copied slice to slice is Metal-only.** Metal keeps its device-home sessions' regions itself
+  (`DeviceHomeSeat`, `ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena`), so a new stream copies an opening a live or
+  parked stream's slice holds on the device, a parked claim whose rows stand in another slice goes first, and `auto` leaves
+  out the host pool where its pages would pass the device's working set (`#kv-prefix-copy` there). The discrete homes'
+  regions sit in the whole-model driver's mirror (`ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan`): a stream there adopts
+  a parked claim or takes an opening up from the host pool (`ARCHITECTURE_ENGINE_SERVING.md#device-home-pool`), and `auto` keeps
+  the pool, whose pages are host RAM.
 - **The dev-W f16 scratch panels are Metal-only.** Metal's dense Q8_0, K-quant, iquant and per-32 prefill sites
   dequantize a site's plane into a per-window scratch panel past their row floor
   (`ARCHITECTURE_GPU_PREFILL_GEMM.md#devw-panel-knees`); Vulkan's prefill tiles read each plane's

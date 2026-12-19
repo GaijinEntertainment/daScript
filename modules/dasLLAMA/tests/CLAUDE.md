@@ -3747,7 +3747,18 @@ file, restored by another scheduler whose next turn starts from it, the tokens t
 and of one that restored nothing and caches nothing, a save outside device mode refused by name; `device_media_turns`: a
 media turn whose rows are its span's own embedding rows emits what the prompt emits as tokens alone, the next turn adopts
 the parked rows across the span, and a turn with other media at the same place shares exactly the text ahead of it, each
-turn the mode-off scheduler's tokens -, and the landing
+turn the mode-off scheduler's tokens; `device_copy_live` (also on Qwen3.5-0.8B): with no host pool (`set_device_pool_pin_("off")`)
+a conversation admitted while another decodes copies their system opening off that one's region on the device
+(`metal_kv_prefix_copies_`), the recurrent state off its checkpoint row, both conversations the mode-off scheduler's tokens;
+`device_spare_evicts`: with three regions and no host pool, an unrelated conversation parks, two conversations on one prompt
+park the same rows (three claims hold the three regions, `metal_kv_parked_`), and a fourth conversation takes one of the two,
+so the first prompt and the shared prompt asked again each find their rows, every turn the mode-off scheduler's tokens;
+`device_fit_refusal`: a scheduler whose streams' regions pass the device's working set is refused at its creation,
+the bytes named (`device_fit_checked`), as are two streams beside another scheduler's million or under a million regions
+asked, a refusal leaving no room stated, and two streams fit; on gemma-3-1b's ringed Metal form (`metal_gemma3_ring_cells`)
+`device_ring_live`: a conversation whose longest live match is a stream whose ring passed it copies the shorter opening
+another live stream holds, and `device_ring_evicts`: a parked claim whose opening a longer claim's ring no longer holds is
+not taken first, so its prompt asked again finds its rows, both the mode-off scheduler's tokens -, and the landing
 release cell (`landing_release`): two greedy streams held by value in an array through
 `eval_batch_` - a step over both, a second after the array moved them, the first deleted and erased, three steps
 of the second alone - with every step built at its call (the reference), with the pre-encode rail on (the

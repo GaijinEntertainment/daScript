@@ -9,7 +9,8 @@ require dastest/testing_boost public
 require dasllama/dasllama   // nolint:STYLE030,LINT019 - the public facade, reached inside the das_metal halves
 require dasllama/dasllama_common   // nolint:STYLE030,LINT019 - mtp_seam_declines, inside the das_metal halves
 require dasllama/dasllama_math   // nolint:STYLE030,LINT019 - parallel_argmax, inside the das_metal halves
-require _metal_blob_twin   // segments_window, metal_kernel_count_prefix: the window's and the scan's witnesses
+require _metal_blob_twin   // segments_window, metal_kernel_count_prefix, counting_text: the window's and the scan's witnesses, the ring cells' long prompt
+require dasllama/dasllama_env   // nolint:STYLE030,LINT019 - set_pf_window_rows_pin, inside the das_metal halves
 require dasllama/dasllama_lever   // nolint:STYLE030,LINT019 - with_put_back, inside the das_metal halves
 require dasllama/dasllama_batch   // nolint:STYLE030,LINT019 - batch_step_census, inside the das_metal halves
 require dasllama/dasllama_bench   // nolint:STYLE030,LINT019 - bench_tg_batched_rep, inside the das_metal halves
@@ -1397,6 +1398,361 @@ def private device_mode_next_turn(t : T?; tr : Model) {   // nolint:LINT012,LINT
     }
 }
 
+//! conversation `id` over `ask` through `sch`, its system opening `nsys` rows, drained: the prompt rows it found cached
+def private system_turn(t : T?; tr : Model; var sch : Scheduler; id : int64; ask : array<int64>; nsys : int64; var events : array<SchedEvent>) : int64 {
+    var none : array<int64>
+    var req <- make_req(id, ask, SamplingParams(), 8l, none)
+    req.system_at = nsys
+    let cached0 = sch.cached_tokens
+    t |> success(submit(tr, sch, req), "conversation {id} is queued")
+    drain(tr, sch, events)
+    return sch.cached_tokens - cached0
+}
+
+//! the first conversation of a live copy stands where the second copies from: a recurrent one's prefill at the system opening's
+//! end, where its own state stands, a dense one decoding
+def private opened(sch : Scheduler; recurrent : bool; nsys : int64; events : array<SchedEvent>) : bool {
+    return !empty(toks_of(events, 1l)) if (!recurrent)
+    return !empty(sch.streams) && sch.streams[0].n_prefilled >= nsys
+}
+
+//! A Metal scheduler whose streams' regions pass the device's working set is refused at its creation, the bytes named
+//! (`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy`); a scheduler that fits is made (the control).
+def private device_fit_refusal(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let refused = panic_text() $ {
+            var over <- create_scheduler(tr, 1000000l, 4l, 64l, 0l, 0l, KVDtype.f16, false, 64l, DEFAULT_PREFIX_STATES, 0l, false)
+            delete over
+        }
+        t |> success(find(refused, "1000000 stream(s) of") >= 0 && find(refused, "past the device's working set") >= 0, "a million streams are refused at creation by their bytes: '{refused}'")
+        let asked0 = metal_kv_sessions_asked()
+        gpu_kv_fixed_room(1000000l, 64l)   // another scheduler's million streams, stated
+        let beside = panic_text() $ {
+            var two <- create_scheduler(tr, 2l, 4l, 64l, 0l, 0l, KVDtype.f16, false, 64l)
+            delete two
+        }
+        gpu_kv_fixed_room(-1000000l, 64l)
+        t |> success(find(beside, "2 stream(s) of") >= 0 && find(beside, "in 1000002 region(s)") >= 0,
+            "two streams beside another scheduler's million are refused by the regions together: '{beside}'")
+        let was = gpu_kv_regions_asked()
+        gpu_kv_regions_ask(1000000l)
+        let asked = panic_text() $ {
+            var two <- create_scheduler(tr, 2l, 4l, 64l, 0l, 0l, KVDtype.f16, false, 64l)
+            delete two
+        }
+        gpu_kv_regions_ask(was)
+        t |> success(find(asked, "in 1000000 region(s)") >= 0, "two streams under a million regions asked are refused by the regions asked: '{asked}'")
+        t |> equal(metal_kv_sessions_asked(), asked0, "a refused scheduler leaves no room stated")
+        var fits <- create_scheduler(tr, 2l, 4l, 64l, 0l, 0l, KVDtype.f16, false, 64l)
+        t |> equal(fits.max_streams, 2l, "two streams fit and the scheduler is made (the control)")
+        delete fits
+    }
+}
+
+//! the ring's floor of the stream in `sch` whose prompt is `rows` long; -1 where no stream's is
+def private stream_floor(sch : Scheduler; rows : int64) : int64 {
+    for (st in sch.streams) {
+        return gpu_device_kv_floor(gpu_device_kv_claim(st.session)) if (long_length(st.prompt) == rows)
+    }
+    return -1l
+}
+
+//! A ringed model's live copy (`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy`): a conversation whose longest live match
+//! is a stream whose ring passed the opening copies the shorter opening another live stream still holds, and every
+//! conversation emits the mode-off scheduler's tokens.
+def private device_ring_live(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        metal_decode_shutdown()
+        metal_prefill_shutdown()
+        var sys <- encode(tr, "You answer in one short sentence and never ask questions back.", true, false)
+        var count <- encode(tr, counting_text(400), false, false)
+        var tail_c <- encode(tr, " Name the days of the week: Monday, Tuesday,", false, false)
+        var tail_d <- encode(tr, " What number comes next?", false, false)
+        let nsys = long_length(sys)
+        let nshare = nsys + 16l
+        var ask_a := sys
+        ask_a |> push_from(count)
+        var ask_c := sys
+        ask_c |> push_from(tail_c)
+        var ask_d <- [for (i in range64(nshare)); ask_a[i]]
+        ask_d |> push_from(tail_d)
+        var none : array<int64>
+        var outs : array<array<array<int64>>>
+        outs |> resize(2)
+        let pin = get_device_pool_pin_()
+        let window = pf_window_rows_pin()
+        set_device_pool_pin_("off")
+        set_pf_window_rows_pin(512l)   // a ring of the window and these rows: the long prompt's floor passes the opening
+        with_kv_regions(4l) {
+            for (device, o in [true, false], outs) {
+                let kind = device ? "device mode" : "the mode off"
+                var sch <- create_scheduler(tr, 3l, 4l, 64l, 64l, 0l, KVDtype.f16, false, 64l)
+                t |> equal(set_device_kv(sch, device), device, "{kind}: an idle scheduler takes the mode")
+                var events : array<SchedEvent>
+                var ra <- make_req(1l, ask_a, SamplingParams(), 24l, none)
+                var rc <- make_req(2l, ask_c, SamplingParams(), 24l, none)
+                ra.system_at = nsys
+                rc.system_at = nsys
+                t |> success(submit(tr, sch, ra) && submit(tr, sch, rc), "{kind}: the long conversation and the short one are queued")
+                while ((empty(toks_of(events, 1l)) || empty(toks_of(events, 2l))) && scheduler_step(tr, sch, events)) {
+                    pass
+                }
+                t |> success(!empty(toks_of(events, 1l)) && !empty(toks_of(events, 2l)), "{kind}: both conversations decode when the third arrives")
+                if (device) {
+                    let floor = stream_floor(sch, long_length(ask_a))
+                    t |> success(floor > nshare, "device mode: the long conversation's ring floor {floor} passes the {nshare} rows the third shares with it")
+                }
+                let copies0 = metal_kv_prefix_copies_()
+                let cached = system_turn(t, tr, sch, 3l, ask_d, nsys, events)
+                let copies = metal_kv_prefix_copies_()
+                t |> success(device ? cached >= nsys - 1l && cached < nshare && copies.copies == copies0.copies + 1l : cached == 0l,
+                    device ? "device mode: the third conversation copied {cached} rows, the system opening {nsys}, off the short live one - the long one's ring holds no opening ({copies.copies - copies0.copies} copy)"
+                    : "the mode off: nothing is cached (the control)")
+                for (id in range64(1l, 4l)) {
+                    o |> emplace(toks_of(events, id))
+                }
+                delete events
+                delete sch
+            }
+        }
+        set_pf_window_rows_pin(window)
+        set_device_pool_pin_(pin)
+        for (k in range(3)) {
+            log_gen_texts(tr, "ring conversation {k + 1} (device mode, the mode off)", outs[0][k], outs[1][k])
+            t |> success(!empty(outs[0][k]) && ids_equal(outs[0][k], outs[1][k]), "ring conversation {k + 1}'s {length(outs[0][k])} tokens are the same either way")
+        }
+        delete outs
+        delete sys
+        delete count
+        delete tail_c
+        delete tail_d
+        delete ask_a
+        delete ask_c
+        delete ask_d
+    }
+}
+
+//! A ringed model's eviction (`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy`): a parked claim whose tokens open a longer
+//! claim whose ring has passed them is not held elsewhere, so a fresh conversation takes the least recently used region and the
+//! short claim's prompt asked again finds its rows.
+def private device_ring_evicts(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        metal_decode_shutdown()
+        metal_prefill_shutdown()
+        var ask_colors <- encode(tr, "Colors of the rainbow: red, orange,", false, false)   // no BOS: it matches no claim
+        var ask_fruit <- encode(tr, "Fruits of the garden: apple, pear,", false, false)
+        var ask_days <- encode(tr, "The days of the week are Monday, Tuesday,", true, false)
+        var count <- encode(tr, counting_text(400), false, false)
+        var ask_long := ask_days
+        ask_long |> push_from(count)
+        var tail <- encode(tr, " Wednesday, and then", false, false)
+        var ask_again := ask_days
+        ask_again |> push_from(tail)
+        let ndays = long_length(ask_days)
+        var none : array<int64>
+        var outs : array<array<array<int64>>>
+        outs |> resize(2)
+        var hits : array<int64>
+        let pin = get_device_pool_pin_()
+        let window = pf_window_rows_pin()
+        set_device_pool_pin_("off")
+        set_pf_window_rows_pin(512l)
+        with_kv_regions(3l) {
+            for (device, o in [true, false], outs) {
+                let kind = device ? "device mode" : "the mode off"
+                var sch <- create_scheduler(tr, 3l, 4l, 64l, 64l, 0l, KVDtype.f16, false, 64l)
+                t |> equal(set_device_kv(sch, device), device, "{kind}: an idle scheduler takes the mode")
+                var colors <- sched_turn(tr, sch, 1l, ask_colors)
+                var events : array<SchedEvent>
+                t |> success(submit(tr, sch, make_req(2l, ask_days, SamplingParams(), 1l, none)) && submit(tr, sch, make_req(3l, ask_long, SamplingParams(), 8l, none)),
+                    "{kind}: a short conversation and a long one opening with it are queued")
+                drain(tr, sch, events)
+                if (device) {
+                    t |> equal(metal_kv_parked_(), 3l, "device mode: three parked claims hold the three regions")
+                    let long_claim = sch.parked[length(sch.parked) - 1].claim
+                    let floor = gpu_device_kv_floor(long_claim)
+                    t |> success(floor > ndays, "device mode: the long claim's ring floor {floor} passes the {ndays} rows the short claim holds")
+                }
+                var fruit <- sched_turn(tr, sch, 4l, ask_fruit)
+                var again <- sched_turn(tr, sch, 5l, ask_again)
+                hits |> push(again.cached)
+                o |> emplace(colors.toks)
+                o |> emplace(toks_of(events, 2l))
+                o |> emplace(toks_of(events, 3l))
+                o |> emplace(fruit.toks)
+                o |> emplace(again.toks)
+                delete events
+                delete sch
+            }
+        }
+        set_pf_window_rows_pin(window)
+        set_device_pool_pin_(pin)
+        t |> success(hits[0] >= ndays - 1l, "device mode: the short prompt asked again finds its {hits[0]} rows - the fresh conversation took the least recently used region, not the one whose opening the long claim's ring no longer holds")
+        for (k in range(5)) {
+            log_gen_texts(tr, "ring evict turn {k + 1} (device mode, the mode off)", outs[0][k], outs[1][k])
+            t |> success(!empty(outs[0][k]) && ids_equal(outs[0][k], outs[1][k]), "ring evict turn {k + 1}'s {length(outs[0][k])} tokens are the same either way")
+        }
+        delete hits
+        delete outs
+        delete ask_colors
+        delete ask_fruit
+        delete ask_days
+        delete count
+        delete ask_long
+        delete tail
+        delete ask_again
+    }
+}
+
+//! gemma-3-1b's ringed Metal form's device-mode cells on its model `tr`, a blob twin of `ctx` positions or more
+def metal_gemma3_ring_cells(t : T?; var tr : Model; ctx : int64) {
+    metal_cell(t, "with no host pool, a conversation whose longest live match is a stream whose ring passed the opening copies the shorter opening another live stream holds (gemma-3-1b Q8)",
+        "gemma3", tr, ctx, @@device_ring_live)
+    metal_cell(t, "with no host pool, a parked claim whose opening a longer claim's ring no longer holds is not taken first (gemma-3-1b Q8)",
+        "gemma3", tr, ctx, @@device_ring_evicts)
+}
+
+//! A shared opening with no host pool (`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy`): a conversation admitted while another decodes copies their system opening - and a recurrent state - off its region, each emitting the mode-off scheduler's tokens.
+//! Tokens compare exactly: both sides run the same f16 rows through the same kernels, a copied row byte for byte its source.
+def private device_copy_live(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        metal_decode_shutdown()
+        metal_prefill_shutdown()
+        let recurrent = tr.config.recr_mask != 0ul
+        var sys <- encode(tr, "You answer in one short sentence and never ask questions back. You count in words, one number a word.", true, false)
+        var tail_a <- encode(tr, " Count from one to twenty: one, two, three,", false, false)
+        var tail_b <- encode(tr, " Name the days of the week: Monday, Tuesday,", false, false)
+        let nsys = long_length(sys)
+        var ask_a := sys
+        var ask_b := sys
+        ask_a |> push_from(tail_a)
+        ask_b |> push_from(tail_b)
+        var none : array<int64>
+        var outs : array<array<array<int64>>>
+        outs |> resize(2)
+        let pin = get_device_pool_pin_()
+        set_device_pool_pin_("off")
+        with_kv_regions(3l) {   // a region past the two streams' stands free once both park
+            for (device, o in [true, false], outs) {
+                let kind = device ? "device mode" : "the mode off"
+                var sch <- create_scheduler(tr, 2l, 4l, 64l, 64l, 0l, KVDtype.f16, false, 64l)
+                t |> success(!sch.pooled && !sch.paged, "{kind}: DASLLAMA_DEVICE_POOL=off keeps no host pool and its streams take no page")
+                t |> equal(set_device_kv(sch, device), device, "{kind}: an idle scheduler takes the mode")
+                let copies0 = metal_kv_prefix_copies_()
+                let steps0 = metal_decode_stats().decodes + metal_batch_decode_stats().steps
+                var events : array<SchedEvent>
+                var ra <- make_req(1l, ask_a, SamplingParams(), 12l, none)
+                ra.system_at = nsys
+                t |> success(submit(tr, sch, ra), "{kind}: the first conversation is queued")
+                while (!opened(sch, recurrent, nsys, events) && scheduler_step(tr, sch, events)) {
+                    pass
+                }
+                t |> success(opened(sch, recurrent, nsys, events), recurrent ? "{kind}: the first conversation's prefill stands at the system opening's end when the second arrives" : "{kind}: the first conversation decodes when the second arrives")
+                let cached = system_turn(t, tr, sch, 2l, ask_b, nsys, events)
+                let copies = metal_kv_prefix_copies_()
+                let opening = recurrent ? cached == nsys : cached >= nsys - 1l
+                t |> success(device ? opening && copies.copies == copies0.copies + 1l && copies.rows - copies0.rows == cached
+                    : cached == 0l && copies.copies == copies0.copies,
+                    device ? "device mode: the second conversation copied {cached} of {length(ask_b)} rows off the live first one's region, the system opening {nsys} ({copies.copies - copies0.copies} copy, {copies.rows - copies0.rows} rows)"
+                    : "the mode off: nothing is cached and no prefix copied (the control)")
+                if (device) {
+                    let steps = metal_decode_stats().decodes + metal_batch_decode_stats().steps - steps0
+                    t |> success(steps > 0l, "device mode: the conversations' steps ran on the device ({steps} single and batched steps)")
+                }
+                let copies1 = metal_kv_prefix_copies_()
+                let third = system_turn(t, tr, sch, 3l, ask_b, nsys, events)
+                let opening_c = recurrent ? third == nsys : third >= nsys - 1l
+                t |> success(device ? opening_c && metal_kv_prefix_copies_().copies == copies1.copies + 1l : third == 0l,
+                    device ? "device mode: a third conversation, both parked and a region free, copied {third} rows off a parked claim, the claim keeping its own"
+                    : "the mode off: the third conversation caches nothing (the control)")
+                for (id in range64(1l, 4l)) {
+                    o |> emplace(toks_of(events, id))
+                }
+                delete events
+                delete sch
+            }
+        }
+        set_device_pool_pin_(pin)
+        for (k in range(3)) {
+            log_gen_texts(tr, "conversation {k + 1} (device mode, the mode off)", outs[0][k], outs[1][k])
+            t |> success(!empty(outs[0][k]) && ids_equal(outs[0][k], outs[1][k]), "conversation {k + 1}'s {length(outs[0][k])} tokens are the same either way")
+        }
+        delete outs
+        delete sys
+        delete ask_a
+        delete ask_b
+        delete tail_a
+        delete tail_b
+    }
+}
+
+//! Eviction that keeps openings (`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy`): with three regions and no host pool, a fourth conversation takes one of two regions holding the same rows, not the least recently used one, so both prompts asked again find their rows.
+//! Tokens compare exactly: both sides run the same f16 rows through the same kernels, a copied row byte for byte its source.
+def private device_spare_evicts(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        metal_decode_shutdown()
+        metal_prefill_shutdown()
+        var ask_days <- encode(tr, "The days of the week are Monday, Tuesday,", true, false)
+        var ask_shared <- encode(tr, "Count from one to twenty: one, two, three,", true, false)
+        var ask_colors <- encode(tr, "Colors of the rainbow: red, orange,", false, false)   // no BOS: it matches no claim, so its region comes off the take
+        var none : array<int64>
+        var outs : array<array<array<int64>>>
+        outs |> resize(2)
+        var hits : array<tuple<days_cached : int64; shared_cached : int64>>
+        let pin = get_device_pool_pin_()
+        set_device_pool_pin_("off")
+        with_kv_regions(3l) {
+            for (device, o in [true, false], outs) {
+                let kind = device ? "device mode" : "the mode off"
+                var sch <- create_scheduler(tr, 3l, 4l, 64l, 64l, 0l, KVDtype.f16, false, 64l)
+                t |> equal(set_device_kv(sch, device), device, "{kind}: an idle scheduler takes the mode")
+                let steps0 = metal_decode_stats().decodes + metal_batch_decode_stats().steps
+                var days1 <- sched_turn(tr, sch, 1l, ask_days)
+                var events : array<SchedEvent>
+                t |> success(submit(tr, sch, make_req(2l, ask_shared, SamplingParams(), 8l, none)) && submit(tr, sch, make_req(3l, ask_shared, SamplingParams(), 8l, none)),
+                    "{kind}: two conversations on one prompt are queued")
+                drain(tr, sch, events)
+                var a <- toks_of(events, 2l)
+                var b <- toks_of(events, 3l)
+                log_gen_texts(tr, "{kind}: the two conversations on one prompt", a, b)
+                t |> success(ids_equal(a, b), "{kind}: the two conversations on one prompt park the same rows")
+                if (device) {
+                    t |> equal(metal_kv_parked_(), 3l, "device mode: three parked claims hold the three regions, so the fourth conversation's region is another claim's")
+                }
+                var colors1 <- sched_turn(tr, sch, 4l, ask_colors)
+                var days2 <- sched_turn(tr, sch, 5l, ask_days)
+                var shared2 <- sched_turn(tr, sch, 6l, ask_shared)
+                hits |> push((days_cached = days2.cached, shared_cached = shared2.cached))
+                if (device) {
+                    let steps = metal_decode_stats().decodes + metal_batch_decode_stats().steps - steps0
+                    t |> success(steps > 0l, "device mode: the turns' steps ran on the device ({steps} single and batched steps)")
+                }
+                o |> emplace(days1.toks)
+                o |> emplace(a)
+                o |> emplace(colors1.toks)
+                o |> emplace(days2.toks)
+                o |> emplace(shared2.toks)
+                delete events
+                delete b
+                delete sch
+            }
+        }
+        set_device_pool_pin_(pin)
+        t |> success(hits[0].days_cached >= long_length(ask_days) - 1l && hits[0].shared_cached >= long_length(ask_shared) - 1l,
+            "device mode: the first prompt asked again finds its rows ({hits[0].days_cached} cached) and so does the shared one ({hits[0].shared_cached} cached) - the fourth conversation took a region whose rows stand in another")
+        t |> success(hits[1].days_cached == 0l && hits[1].shared_cached == 0l, "the mode off: nothing is cached (the control)")
+        for (k in range(5)) {
+            log_gen_texts(tr, "turn {k + 1} (device mode, the mode off)", outs[0][k], outs[1][k])
+            t |> success(!empty(outs[0][k]) && ids_equal(outs[0][k], outs[1][k]), "turn {k + 1}'s {length(outs[0][k])} tokens are the same either way")
+        }
+        delete hits
+        delete outs
+        delete ask_days
+        delete ask_shared
+        delete ask_colors
+    }
+}
+
 //! More conversations than regions (`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena`): with one region asked, a second
 //! conversation takes the first one's region - the device copies its rows down into the pool's pages first - and the first
 //! conversation's next turn comes back up out of the pool, its opening cached. Each turn emits what a scheduler with the
@@ -1421,6 +1777,8 @@ def private device_pool_turns_of(t : T?; tr : Model; mtp : bool) {   // nolint:L
         var outs : array<array<array<int64>>>
         outs |> resize(2)
         var accepted : array<int64>   //! the returning turn's accepted drafts, device mode then the mode off
+        let pin = get_device_pool_pin_()
+        set_device_pool_pin_("on")   // the cell is the pool's: auto on a box whose memory holds no pool would keep none
         with_kv_regions(1l) {
             for (device, o in [true, false], outs) {
                 let kind = device ? "device mode" : "the mode off"
@@ -1448,6 +1806,7 @@ def private device_pool_turns_of(t : T?; tr : Model; mtp : bool) {   // nolint:L
                 delete sch
             }
         }
+        set_device_pool_pin_(pin)
         for (k in range(3)) {
             log_gen_texts(tr, "turn {k + 1} (device mode, the mode off)", outs[0][k], outs[1][k])
             t |> success(!empty(outs[0][k]) && ids_equal(outs[0][k], outs[1][k]), "turn {k + 1}'s {length(outs[0][k])} tokens are the same either way")
@@ -1470,6 +1829,8 @@ def private device_pool_turns_of(t : T?; tr : Model; mtp : bool) {   // nolint:L
 def private device_context_file(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let path = scratch_path("dasllama_ctx_metal_device.bin")
+        let pin = get_device_pool_pin_()
+        set_device_pool_pin_("on")   // a context file goes through the host pool: auto on a box whose memory holds none keeps none
         var first <- encode(tr, "Count from one to twenty: one, two, three,", true, false)
         var more <- encode(tr, " and then", false, false)
         var a <- create_scheduler(tr, 1l, 4l, 64l, 64l, 0l, KVDtype.f16, false, 64l, 256l)
@@ -1491,6 +1852,7 @@ def private device_context_file(t : T?; tr : Model) {   // nolint:LINT012,LINT01
         t |> equal(got.tokens, saved.tokens, "it took the tokens the save wrote")
         var inscope back <- sched_turn(tr, b, 2l, second)
         var c <- create_scheduler(tr, 1l, 4l, 64l, 64l, 0l, KVDtype.f16, false, 64l, 256l)
+        set_device_pool_pin_(pin)
         set_device_kv(c, true)
         var inscope cold <- sched_turn(tr, c, 2l, second)
         t |> success(back.cached >= long_length(first), "the next turn started from the restored file ({back.cached} of {length(second)} tokens cached)")
@@ -1596,6 +1958,12 @@ def metal_llama_1b_cells(t : T?; var tr : Model) {
         "llama", tr, METAL_ROW_CTX, @@device_pool_turns)
     metal_cell(t, "a device-mode scheduler's turn saves to a context file, and another scheduler restores it and serves the next turn from it (Llama-3.2-1B Q8)",
         "llama", tr, METAL_ROW_CTX, @@device_context_file)
+    metal_cell(t, "with no host pool, a conversation admitted while another decodes copies their shared opening off its region on the device and both emit the mode-off scheduler's tokens (Llama-3.2-1B Q8)",
+        "llama", tr, METAL_ROW_CTX, @@device_copy_live)
+    metal_cell(t, "with no host pool, a region whose rows stand in another region is the one a fresh conversation takes, so the least recently used conversation's rows outlive it (Llama-3.2-1B Q8)",
+        "llama", tr, METAL_ROW_CTX, @@device_spare_evicts)
+    metal_cell(t, "a Metal scheduler whose streams' regions pass the device's working set is refused at creation, the bytes named (Llama-3.2-1B Q8)",
+        "llama", tr, METAL_ROW_CTX, @@device_fit_refusal)
     unsafe {
         t |> run("two Metal schedulers' streams add up to the K/V regions asked, each stream steps in a region of its own, and each delete withdraws its streams (Llama-3.2-1B Q8)") @capture(& tr)(t : T ?) {
             return if (!family_on(t, "llama"))
@@ -1656,6 +2024,8 @@ def metal_qwen35_cells(t : T?; var tr : Model) {
         "qwen35", tr, 512l, @@device_pool_turns)
     metal_cell(t, "a device-mode scheduler's turn on a recurrent model saves to a context file, and another scheduler restores it and serves the next turn from it (Qwen3.5-0.8B Q8)",
         "qwen35", tr, 512l, @@device_context_file)
+    metal_cell(t, "with no host pool, a conversation admitted while another decodes copies their system opening and its state off that one's region and checkpoint row on the device, both emitting the mode-off scheduler's tokens (Qwen3.5-0.8B Q8)",
+        "qwen35", tr, 512l, @@device_copy_live)
     metal_cell(t, "the recurrent state pool is cut a slot a region: released sessions give theirs back and three live sessions stepping in turn are each token for token itself alone (Qwen3.5-0.8B Q8)",
         "qwen35", tr, METAL_ROW_CTX, @@deltanet_state_slots)
     metal_cell(t, "a region asked while the arena's one is held grows the arena and the recurrent state pool, and the holder's rows and state stand (Qwen3.5-0.8B Q8)",

@@ -886,7 +886,7 @@ var g_pso_rpstb_nv4 : MetalComputePipeline?
 var g_pso_attnb_nv4, g_pso_attnpb_nv4 : MetalComputePipeline?   //! the batched pair's nvfp4 twins
 var g_pso_attnd_nv4, g_pso_attndw_nv4, g_pso_attndx_nv4 : MetalComputePipeline?   //! the fused attention's nvfp4 trio
 def arena_alloc(size : uint64) : int64 {
-    let sz = (size + ROUTE_STEP_BYTES - 1ul) & ~(ROUTE_STEP_BYTES - 1ul)   //! every slice starts on a route step
+    let sz = route_step_of(size)   //! every slice starts on a route step
     for (i in range(length(g_arena_free))) {
         if (g_arena_free[i].size >= sz) {
             let off = g_arena_free[i].off
@@ -1914,8 +1914,8 @@ def qsa_score_cap(c : Config; keys : int64) : int64 => (keys / c.indexer_ratio +
 def qsa_list_words(c : Config) : int64 => (c.indexer_top_k / c.indexer_ratio + 2l + 15l) / 16l * 16l
 
 //! the bytes of a slice's indexer planes at `cap` rows: the raw keys, then the pooled keys; none where no indexer is served
-def private kv_region_qsa_bytes(t : Model; s : Session; cap : int64) : tuple<raw : uint64; pool : uint64> {
-    return (raw = 0ul, pool = 0ul) if (!metal_qsa_on(t, s.kv_dtype_k, s.kv_dtype_v))
+def private kv_region_qsa_bytes(t : Model; kdt, vdt : KVDtype; cap : int64) : tuple<raw : uint64; pool : uint64> {
+    return (raw = 0ul, pool = 0ul) if (!metal_qsa_on(t, kdt, vdt))
     let c = t.config
     let key = qsa_slot_count(c) * c.indexer_head_size * 2l
     return (raw = uint64(cap * key), pool = uint64(qsa_blocks_of(c, cap) * key))
@@ -1923,14 +1923,39 @@ def private kv_region_qsa_bytes(t : Model; s : Session; cap : int64) : tuple<raw
 
 //! the slice a session of `t` holds: a flat layer's rows at the model's context, a ring's own rows past them - `vbytes` the V
 //! plane and the indexer's planes behind it
-def private kv_region_shape(t : Model; s : Session) : tuple<cap : int64; kbytes : uint64; vbytes : uint64; qraw : uint64; qpool : uint64> {
+def private kv_region_shape(t : Model; s : Session) => kv_region_shape(t, s.kv_dtype_k, s.kv_dtype_v)
+
+def private kv_region_shape(t : Model; kdt, vdt : KVDtype) : tuple<cap : int64; kbytes : uint64; vbytes : uint64; qraw : uint64; qpool : uint64> {
     kv_region_layout_ensure(t)
     let m & = unsafe(g_kv_region_layout)
     let cap = t.config.seq_len
-    let q = kv_region_qsa_bytes(t, s, cap)
-    return (cap = cap, kbytes = uint64(cap * kv_row_bytes(s.kv_dtype_k, m.flat_total) + kv_row_bytes(s.kv_dtype_k, m.ring_total)),
-            vbytes = uint64(cap * kv_row_bytes(s.kv_dtype_v, m.flat_total) + kv_row_bytes(s.kv_dtype_v, m.ring_total)) + q.raw + q.pool,
+    let q = kv_region_qsa_bytes(t, kdt, vdt, cap)
+    return (cap = cap, kbytes = uint64(cap * kv_row_bytes(kdt, m.flat_total) + kv_row_bytes(kdt, m.ring_total)),
+            vbytes = uint64(cap * kv_row_bytes(vdt, m.flat_total) + kv_row_bytes(vdt, m.ring_total)) + q.raw + q.pool,
             qraw = q.raw, qpool = q.pool)
+}
+
+//! `bytes` rounded up to a whole route step: where a slice starts and how far the next one starts past it
+def private route_step_of(bytes : uint64) : uint64 => (bytes + ROUTE_STEP_BYTES - 1ul) & ~(ROUTE_STEP_BYTES - 1ul)
+
+[cold_path, arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#metal-kv-arena-bytes")]
+def private metal_kv_fit(t : Model; kdt, vdt : KVDtype; sessions : int64; pool_bytes : uint64) : DeviceFit {
+    return DeviceFit() if (!metal_common_init() || (g_decode_init != null && !invoke(g_decode_init)))   // the indexer's planes count where its kernels build
+    let shp = kv_region_shape(t, kdt, vdt)
+    let step = route_step_of(shp.kbytes + shp.vbytes)
+    let c = t.config
+    var state = 0ul
+    if (c.recr_mask != 0ul) {
+        let layers = recurrent_layer_count(c)
+        let floats = layers * dn_layer_state_floats(c)
+        let conv = layers * dn_layer_conv_floats(c, dn_conv_dim(c))
+        let rb = uint64(floats * rdec_dn_state_elem_bytes(dn_state_half(t)) + conv * 4l)
+        let ple = has_ple_ngram(c) ? uint64(ple_hist_rows(c) * hc_dim(c) * 4l) : 0ul
+        state = rb * uint64(DN_REGIONS) + (rb + ple) * uint64(RDEC_DN_SNAPS) + ple
+    }
+    let slices = max(gpu_kv_regions_asked(), g_kv_region_fixed_sessions + sessions)   // the arena opens for every held room's streams
+    return DeviceFit(working_set = metal_device_recommended_max_working_set_size(g_dev), slices = slices, image = t.image_bytes,
+        regions = uint64(slices) * step, states = uint64(slices) * state, pool = pool_bytes)
 }
 
 var private g_kv_region_fixed_sessions = 0l   //!< every session the stated rooms hold
@@ -2085,7 +2110,7 @@ def private kv_region_register {
     register_session_release_listener(@@kv_region_session_released)
     register_device_home_seat(DeviceHomeSeat(park = @@metal_kv_park, adopt = @@metal_kv_adopt, claim = @@metal_kv_claim,
         parked_pos = @@metal_kv_parked_pos, checkpoint = @@metal_kv_checkpoint, checkpoints = @@metal_kv_checkpoints,
-        pool_down = @@metal_kv_pool_down, pool_up = @@metal_kv_pool_up, victims = @@metal_kv_victim_claims,
+        pool_down = @@metal_kv_pool_down, pool_up = @@metal_kv_pool_up, copy = @@metal_kv_copy, fit = @@metal_kv_fit, evict_first = @@metal_kv_evict_first, floor = @@metal_kv_floor, unheld = @@metal_kv_unheld, victims = @@metal_kv_victim_claims,
         snapshot = @@metal_kv_snapshot, parked_snapshot = @@metal_kv_parked_snapshot))
     register_gpu_home_shared(@@kv_region_install_room)
     kv_region_install_room()
@@ -2107,6 +2132,13 @@ var private @scratch g_copy_spans : array<DeviceCopy>   //! the runs of the copy
 //! Subscribe the decode driver's run of `spans` as one command, waited: every copy between device buffers goes through it
 def register_device_copy(f : function<(spans : array<DeviceCopy>) : void>) {
     g_device_copy = f
+}
+
+var private g_decode_init : function<() : bool>
+
+//! Subscribe the decode driver's kernel build, which a fit runs ahead of any step: an indexer's planes count where its kernels build
+def register_decode_init(f : function<() : bool>) {
+    g_decode_init = f
 }
 
 //! a run of the pool's indexer rows: positions [pos0, pos0 + rows) at byte `boff` of the pool's raw-key plane `buf`
@@ -2161,7 +2193,7 @@ def private kv_region_cut(t : Model; s : Session; off : uint64; cap : int64; kby
 //! session's only K/V, so under one the arena grows by a device copy instead (`arena_grow`)
 [cold_path, arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#metal-kv-arena-bytes")]
 def private arena_open(slice_bytes : uint64) {
-    let step = (slice_bytes + ROUTE_STEP_BYTES - 1ul) & ~(ROUTE_STEP_BYTES - 1ul)
+    let step = route_step_of(slice_bytes)
     let want = uint64(metal_kv_sessions_asked()) * step
     let bound = kv_region_device_max_bytes()
     if (want > bound) {
@@ -2241,20 +2273,22 @@ def kv_region_joint_sessions(sessions : array<Session?>; n : int64) {
     }
 }
 
+var private g_copy_source_claim = 0l   //! the claim a prefix copy reads from: no session takes its slice or its state while the copy runs
+
 //! What a session with none takes of `live` and `parked` - K/V slices, or recurrent state slots: the least recently prepared
-//! one no command in hand and no live device-home session holds - a parked claim's (`claim` under 0) or a session's
-//! (`uid`); `found` false where every one is held so
+//! one no command in hand, no live device-home session and no prefix copy (`g_copy_source_claim`) holds - a parked claim's (`claim`
+//! under 0) or a session's (`uid`); `found` false where every one is held so
 def private lru_takable(live : table<uint64; auto(TM)>; parked : table<int64; TM>) : tuple<found : bool; uid : uint64; claim : int64> {
     var best = (found = false, uid = 0ul, claim = 0l)
     var btick = 0l
     for (uid, mr in keys(live), values(live)) {
-        if (!mr.pinned && mr.tick <= g_kv_region_cmd_tick && (!best.found || mr.tick < btick)) {
+        if (!mr.pinned && mr.tick <= g_kv_region_cmd_tick && kv_region_claim_of(uid) != g_copy_source_claim && (!best.found || mr.tick < btick)) {
             best = (found = true, uid = uid, claim = 0l)
             btick = mr.tick
         }
     }
     for (claim, mr in keys(parked), values(parked)) {
-        if (!best.found || mr.tick < btick) {
+        if (claim != g_copy_source_claim && (!best.found || mr.tick < btick)) {
             best = (found = true, uid = 0ul, claim = claim)
             btick = mr.tick
         }
@@ -2274,7 +2308,7 @@ def private kv_no_region_panic {
 def private kv_region_bind(t : Model; s : Session) {
     let shp = kv_region_shape(t, s)
     let bytes = shp.kbytes + shp.vbytes
-    let step = (bytes + ROUTE_STEP_BYTES - 1ul) & ~(ROUTE_STEP_BYTES - 1ul)
+    let step = route_step_of(bytes)
     var off = -1l
     while (off < 0l) {
         if (empty(g_kv_regions) && empty(g_parked) && (g_arena == null || g_arena_bytes != uint64(metal_kv_sessions_asked()) * step)) {
@@ -2282,7 +2316,7 @@ def private kv_region_bind(t : Model; s : Session) {
         }
         off = arena_alloc(bytes)
         break if (off >= 0l)
-        let unheld = metal_kv_sessions_asked() - long_length(g_kv_regions) - long_length(g_parked)
+        let unheld = metal_kv_unheld()
         if (unheld > 0l && g_arena_bytes + uint64(unheld) * step <= kv_region_device_max_bytes()) {
             arena_grow(uint64(unheld) * step)   //! sessions stated since the arena was cut: it grows for them, and none loses a slice
             continue
@@ -2330,7 +2364,7 @@ def private metal_kv_park(var s : Session) : int64 {
 def private metal_kv_adopt(var s : Session; claim, npos : int64) : bool {
     return false if (!key_exists(g_parked, claim) || key_exists(g_kv_regions, s.uid))
     var mr = g_parked[claim]
-    let floor = mr.ring_slack > 0l ? max(mr.hw - mr.ring_slack, 0l) : 0l
+    let floor = kv_region_floor(mr)
     return false if (mr.watermark < npos || mr.kdt != s.kv_dtype_k || mr.vdt != s.kv_dtype_v || (npos > 0l && npos < floor))
     let recurrent = !empty(s.dn_state_prefix)
     return false if (recurrent && !dn_parked_stands(claim, npos))
@@ -2347,6 +2381,132 @@ def private metal_kv_adopt(var s : Session; claim, npos : int64) : bool {
     s.kv_ring_floor = npos > 0l ? floor : 0l
     return true
 }
+
+//! the position under which slice `mr`'s rings no longer hold their rows: its high water less the slack, 0 where no layer rings
+def private kv_region_floor(mr : KvRegion) : int64 => mr.ring_slack > 0l ? max(mr.hw - mr.ring_slack, 0l) : 0l
+
+//! the slice a live (`claim` a session's) or parked claim holds; `found` false where neither does
+def private kv_claim_slice(claim : int64) : tuple<found : bool; mr : KvRegion> {
+    let uid = uint64(-claim)
+    return (found = true, mr = g_kv_regions[uid]) if (claim < 0l && key_exists(g_kv_regions, uid))
+    return (found = true, mr = g_parked[claim]) if (key_exists(g_parked, claim))
+    return (found = false, mr = KvRegion())
+}
+
+//! Every K/V layer's runs of slice `mr`'s rows [lo, hi): a flat layer's one run, a ringed layer's the rows its ring holds
+//! under `hw`, cut at the ring's wrap - `blk` handed the layer's row bytes, its K and V slab bases inside the slice, and the
+//! run's first position, rows and first slot
+[arch(at="../ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring")]
+def private kv_layer_runs(t : Model; mr : KvRegion; lo, hi, hw : int64; blk : block<(l, rk, rv : int64; kl, vl : uint64; p0, n, slot : int64) : void>) {
+    let c = t.config
+    for (l in range64(c.n_layers + c.n_layer_nextn)) {
+        let kvd = layer_kv_dim(c, l)
+        continue if (kvd == 0l || kv_shared_layer(t, l))
+        let rk = kv_row_bytes(mr.kdt, kvd)
+        let rv = kv_row_bytes(mr.vdt, kvd)
+        let kl = uint64(kv_region_lbase(t, mr.kdt, mr.cap_rows, l))
+        let vl = uint64(kv_region_lbase(t, mr.vdt, mr.cap_rows, l))
+        let ring = kv_region_ring(t, l)
+        kv_ring_runs(ring > 0l ? max(lo, hw - ring) : lo, hi, ring) $(p0, n, slot) {
+            invoke(blk, l, rk, rv, kl, vl, p0, n, slot)
+        }
+    }
+}
+
+[cold_path, arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
+def private kv_region_copy_spans(t : Model; src, dst : KvRegion; npos, hw : int64; var spans : array<DeviceCopy>) {
+    let c = t.config
+    kv_layer_runs(t, src, 0l, npos, hw) $(_l, rk, rv, kl, vl, _p0, n, slot) {
+        spans |> push(DeviceCopy(src = g_arena, soff = src.koff + kl + uint64(slot * rk), dst = g_arena, doff = dst.koff + kl + uint64(slot * rk), bytes = uint64(n * rk)))
+        spans |> push(DeviceCopy(src = g_arena, soff = src.voff + vl + uint64(slot * rv), dst = g_arena, doff = dst.voff + vl + uint64(slot * rv), bytes = uint64(n * rv)))
+    }
+    return if (!src.qsa)
+    let hb = uint64(c.indexer_head_size) * 2ul
+    let blocks = qsa_blocks_of(c, src.cap_rows)
+    let pooled = npos / c.indexer_ratio
+    spans |> reserve(length(spans) + int(qsa_slot_count(c)) * 2)
+    for (slot in range64(qsa_slot_count(c))) {
+        let raw = uint64(slot * src.cap_rows) * hb
+        spans |> push(DeviceCopy(src = g_arena, soff = src.qoff + raw, dst = g_arena, doff = dst.qoff + raw, bytes = uint64(npos) * hb))
+        if (pooled > 0l) {
+            let pb = uint64(slot * blocks) * hb
+            spans |> push(DeviceCopy(src = g_arena, soff = src.qpool + pb, dst = g_arena, doff = dst.qpool + pb, bytes = uint64(pooled) * hb))
+        }
+    }
+}
+
+var private g_prefix_copies = 0l
+var private g_prefix_copy_rows = 0l
+
+def private prefix_copies_forget {
+    g_prefix_copies = 0l
+    g_prefix_copy_rows = 0l
+}
+
+//! the prefixes copied slice to slice and their rows since the last weights load: a test's witness
+def public metal_kv_prefix_copies_ : tuple<copies : int64; rows : int64> => (copies = g_prefix_copies, rows = g_prefix_copy_rows)
+
+[cold_path, arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
+def private metal_kv_copy(t : Model; var s : Session; claim, npos : int64) : bool {
+    return false if (!s.kv_pinned || key_exists(g_kv_regions, s.uid) || npos <= 0l || !kv_claim_slice(claim).found)
+    dn_owed_settle()
+    kv_region_quiesce()   // no step in flight still writes the rows or the state the copy reads
+    let src = kv_claim_slice(claim).mr
+    let floor = kv_region_floor(src)
+    return false if (src.layout != kv_region_layout_key_of(t) || src.watermark < npos || src.kdt != s.kv_dtype_k || src.vdt != s.kv_dtype_v || npos < floor
+        || src.qsa != metal_qsa_on(t, s.kv_dtype_k, s.kv_dtype_v))   // the new slice's indexer planes are not the source's
+    let recurrent = !empty(s.dn_state_prefix)
+    var state = (found = false, slot = DnSlot(), row = -1)
+    if (recurrent) {
+        state = dn_state_source(claim, npos)
+        return false if (!state.found)
+    }
+    g_copy_source_claim = claim
+    if (!kv_region_bind_possible()) {   // every other slice is held: the copy would take the source's own
+        g_copy_source_claim = 0l
+        return false
+    }
+    kv_region_bind(t, s)
+    if (recurrent) {
+        dn_slot_copy_in(s, state.slot, state.row, npos)
+    }
+    g_copy_source_claim = 0l
+    var dst = g_kv_regions[s.uid]
+    let hw = max(npos, src.hw)
+    g_copy_spans |> clear()
+    kv_region_copy_spans(t, src, dst, npos, hw, g_copy_spans)
+    invoke(g_device_copy, g_copy_spans)
+    g_copy_spans |> clear()
+    dst.watermark = npos
+    dst.tick = ++g_tick
+    if (dst.ring_slack > 0l) {
+        dst.hw = hw
+    }
+    g_kv_regions[s.uid] = dst
+    s.n_past = npos
+    s.kv_ring_floor = floor
+    g_prefix_copies++
+    g_prefix_copy_rows += npos
+    return true
+}
+
+[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
+def private metal_kv_evict_first(claim : int64; first : bool) {
+    return if (!key_exists(g_parked, claim) || (g_parked[claim].tick < 0l) == first)
+    g_parked[claim].tick += first ? -EVICT_FIRST_TICKS : EVICT_FIRST_TICKS
+}
+
+//! `DeviceHomeSeat.floor`: the fewest rows a copy or an adoption of `claim` takes - its ring's floor, 0 where no slice holds it
+def private metal_kv_floor(claim : int64) : int64 {
+    let src = kv_claim_slice(claim)
+    return src.found ? kv_region_floor(src.mr) : 0l
+}
+
+let private EVICT_FIRST_TICKS = 1l << 40l
+
+def private metal_kv_unheld : int64 => max(metal_kv_sessions_asked() - long_length(g_kv_regions) - long_length(g_parked), 0l)
+
+def private kv_region_bind_possible : bool => metal_kv_unheld() > 0l || lru_takable(g_kv_regions, g_parked).found
 
 //! `DeviceHomeSeat.claim`: the claim live `s` holds its slice under, 0 where it holds none
 def private metal_kv_claim(s : Session) : int64 => key_exists(g_kv_regions, s.uid) ? kv_region_claim_of(s.uid) : 0l
@@ -2402,33 +2562,28 @@ def private pool_runs_room(host : Session; lo, hi : int64) {
 [cold_path, arch(at="../ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring")]
 def private kv_pool_spans(t : Model; mr : KvRegion; host : Session; lo, hi, hw : int64; up : bool; var spans : array<DeviceCopy>) : bool {
     let c = t.config
-    pool_runs_room(host, lo, hi)
     for (l in range64(c.n_layers + c.n_layer_nextn)) {
-        let kvd = layer_kv_dim(c, l)
-        continue if (kvd == 0l || kv_shared_layer(t, l))
+        continue if (layer_kv_dim(c, l) == 0l || kv_shared_layer(t, l))
         let b = host.kv_pool.blob_of[l]
-        var kb = pool_blob_buffer(host.kv_pool.kblobs[b])
+        return false if (pool_blob_buffer(host.kv_pool.kblobs[b]) == null || pool_blob_buffer(host.kv_pool.vblobs[b]) == null)
+    }
+    pool_runs_room(host, lo, hi)
+    kv_layer_runs(t, mr, lo, hi, hw) $(l, rk, rv, kl, vl, p0, n, slot) {
+        let b = host.kv_pool.blob_of[l]
+        var kb = pool_blob_buffer(host.kv_pool.kblobs[b])   // the move's wrap, made by the check above
         var vb = pool_blob_buffer(host.kv_pool.vblobs[b])
-        return false if (kb == null || vb == null)
-        let rk = kv_row_bytes(mr.kdt, kvd)
-        let rv = kv_row_bytes(mr.vdt, kvd)
-        let kbase = mr.koff + uint64(kv_region_lbase(t, mr.kdt, mr.cap_rows, l))
-        let vbase = mr.voff + uint64(kv_region_lbase(t, mr.vdt, mr.cap_rows, l))
-        let ring = kv_region_ring(t, l)
-        kv_ring_runs(ring > 0l ? max(lo, hw - ring) : lo, hi, ring) $(p0, n, slot) {
-            let nruns = kv_runs(host, p0, p0 + n, g_pool_runs)
-            for (i in range64(nruns)) {
-                let run = g_pool_runs[i]
-                let rows = run.j1 - run.j0
-                let ks = kbase + uint64((slot + run.j0 - p0) * rk)
-                let vs = vbase + uint64((slot + run.j0 - p0) * rv)
-                if (up) {
-                    spans |> push(DeviceCopy(src = kb, soff = uint64(run.row0 * rk), dst = g_arena, doff = ks, bytes = uint64(rows * rk)))
-                    spans |> push(DeviceCopy(src = vb, soff = uint64(run.row0 * rv), dst = g_arena, doff = vs, bytes = uint64(rows * rv)))
-                } else {
-                    spans |> push(DeviceCopy(src = g_arena, soff = ks, dst = kb, doff = uint64(run.row0 * rk), bytes = uint64(rows * rk)))
-                    spans |> push(DeviceCopy(src = g_arena, soff = vs, dst = vb, doff = uint64(run.row0 * rv), bytes = uint64(rows * rv)))
-                }
+        let nruns = kv_runs(host, p0, p0 + n, g_pool_runs)
+        for (i in range64(nruns)) {
+            let run = g_pool_runs[i]
+            let rows = run.j1 - run.j0
+            let ks = mr.koff + kl + uint64((slot + run.j0 - p0) * rk)
+            let vs = mr.voff + vl + uint64((slot + run.j0 - p0) * rv)
+            if (up) {
+                spans |> push(DeviceCopy(src = kb, soff = uint64(run.row0 * rk), dst = g_arena, doff = ks, bytes = uint64(rows * rk)))
+                spans |> push(DeviceCopy(src = vb, soff = uint64(run.row0 * rv), dst = g_arena, doff = vs, bytes = uint64(rows * rv)))
+            } else {
+                spans |> push(DeviceCopy(src = g_arena, soff = ks, dst = kb, doff = uint64(run.row0 * rk), bytes = uint64(rows * rk)))
+                spans |> push(DeviceCopy(src = g_arena, soff = vs, dst = vb, doff = uint64(run.row0 * rv), bytes = uint64(rows * rv)))
             }
         }
     }
@@ -2505,10 +2660,10 @@ def public metal_kv_qsa_sums_(t : Model; uid : uint64; npos : int64) : tuple<raw
 //! is gone, holds fewer rows or another codec's, `hi` sits under its ring floor, or the pool's memory takes no device copy
 [cold_path, arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-region-arena")]
 def private metal_kv_pool_down(t : Model; claim : int64; var host : Session; lo, hi : int64) : bool {
-    let live = claim < 0l && key_exists(g_kv_regions, uint64(-claim))
-    return false if (host.kv_pool == null || (!live && !key_exists(g_parked, claim)))
-    let mr = live ? g_kv_regions[uint64(-claim)] : g_parked[claim]
-    let floor = mr.ring_slack > 0l ? max(mr.hw - mr.ring_slack, 0l) : 0l
+    let held = kv_claim_slice(claim)
+    return false if (host.kv_pool == null || !held.found)
+    let mr = held.mr
+    let floor = kv_region_floor(mr)
     return false if (mr.layout != kv_region_layout_key_of(t) || host.kv_pool.kdt != mr.kdt || host.kv_pool.vdt != mr.vdt || mr.watermark < hi || hi < floor)
     kv_region_quiesce()   //! no step in flight still writes the rows that go down
     kv_ensure(host, hi)
@@ -2574,7 +2729,7 @@ def private metal_kv_victim_claims(n : int) : array<int64> {
         order |> push((tick = mr.tick, claim = claim))
     }
     sort(order) <| cmp_by(_.tick)
-    let taken = int64(n) - max(metal_kv_sessions_asked() - long_length(g_kv_regions) - long_length(g_parked), 0l)
+    let taken = int64(n) - metal_kv_unheld()
     var out <- [for (o, k in order, count()); o.claim; where int64(k) < taken && o.claim != 0l]
     delete order
     return <- out
@@ -2956,6 +3111,7 @@ def private parked_drop_all {
 [init]
 def private dn_pool_reload_register {
     register_reload_prep(@@parked_drop_all)
+    register_reload_prep(@@prefix_copies_forget)
     register_reload_prep(@@dn_pool_drop_idle)
     register_reload_prep(@@dn_state_half_forget)
 }
@@ -3198,7 +3354,7 @@ def private dn_ckpt_copy(mr : DnSlot; row : int; save : bool) {
     }
     let slot = dn_slot_base(mr)
     let live = slot + uint64(save ? mr.cur : 0l) * rb
-    let kept = uint64(mr.slot * int64(RDEC_DN_SNAPS) + int64(row)) * (rb + ring)
+    let kept = dn_ckpt_row_off(mr, row)
     let ring_at = slot + rb * uint64(mr.regions)
     g_copy_spans |> clear()
     if (save) {
@@ -3239,11 +3395,11 @@ def private metal_kv_checkpoint(s : Session) : bool {
     return true
 }
 
-//! `DeviceHomeSeat.checkpoints`: the positions parked `claim`'s checkpoint rows hold its state at
 def private metal_kv_checkpoints(claim : int64) : array<int64> {
     var out : array<int64>
-    return <- out if (!key_exists(g_dn_parked, claim))
-    let mr = g_dn_parked[claim]
+    let held = dn_claim_slot(claim)
+    return <- out if (!held.found)
+    let mr = held.mr
     for (p in mr.ckpt_pos) {
         if (p > 0l) {
             out |> push(p)
@@ -3267,7 +3423,6 @@ def private dn_slot_snapshot(mr : DnSlot; at : int64; like : Session; var into :
     }
     dn_slot_quiesce()   //! no step in flight still writes the state the host reads
     let rb = mr.region_bytes
-    let ring = mr.bytes - rb * uint64(mr.regions)
     snap.state |> reserve(long_length(like.dn_state))
     snap.state |> resize(long_length(like.dn_state))
     snap.conv |> reserve(long_length(like.dn_conv_state))
@@ -3280,7 +3435,7 @@ def private dn_slot_snapshot(mr : DnSlot; at : int64; like : Session; var into :
         var base = dn_slot_dev(mr) + uint64(mr.cur) * rb
         var ringp = dn_slot_dev(mr) + rb * uint64(mr.regions)
         if (row >= 0) {
-            base = reinterpret<uint8?>(metal_buffer_contents(g_dn_ckpt)) + uint64(mr.slot * int64(RDEC_DN_SNAPS) + int64(row)) * (rb + ring)
+            base = reinterpret<uint8?>(metal_buffer_contents(g_dn_ckpt)) + dn_ckpt_row_off(mr, row)
             ringp = base + rb
         }
         dn_state_span_copy(snap.state, base, true)
@@ -3320,6 +3475,56 @@ def private metal_kv_parked_snapshot(claim, at : int64; like : Session; var into
     return <- dn_slot_snapshot(mr, at, like, into)
 }
 
+//! the recurrent slot a live (`claim` a session's) or parked claim holds; `found` false where neither does
+def private dn_claim_slot(claim : int64) : tuple<found : bool; mr : DnSlot> {
+    let uid = uint64(-claim)
+    return (found = true, mr = g_dn_slots[uid]) if (claim < 0l && key_exists(g_dn_slots, uid))
+    return (found = true, mr = g_dn_parked[claim]) if (key_exists(g_dn_parked, claim))
+    return (found = false, mr = DnSlot())
+}
+
+//! the byte offset of checkpoint row `row` of `mr`'s slot in the checkpoint buffer: a row the live region and the n-gram ring
+def private dn_ckpt_row_off(mr : DnSlot; row : int) : uint64
+    => uint64(mr.slot * int64(RDEC_DN_SNAPS) + int64(row)) * (mr.bytes - mr.region_bytes * uint64(mr.regions - 1l))
+
+//! the slot, live or parked, holding `claim`'s state at `npos`, and the checkpoint row holding it (-1: the live region); `found` false where none does
+def private dn_state_source(claim, npos : int64) : tuple<found : bool; slot : DnSlot; row : int> {
+    let held = dn_claim_slot(claim)
+    return (found = false, slot = DnSlot(), row = -1) if (!held.found)
+    let mr = held.mr
+    let row = mr.pos == npos ? -1 : dn_ckpt_at(mr, npos)
+    return (found = mr.pos == npos || row >= 0, slot = mr, row = row)
+}
+
+[cold_path, arch(at="../ARCHITECTURE_GPU_MTP.md#dn-slot-pool")]
+def private dn_slot_copy_in(s : Session; src : DnSlot; row : int; npos : int64) {
+    let slot = dn_slot_take()
+    let mr = DnSlot(uid = s.uid, slot = slot, conv_off = src.conv_off, region_bytes = src.region_bytes, regions = src.regions,
+        cur = 0l, bytes = src.bytes, pos = npos, pinned = s.kv_pinned, tick = ++g_tick)
+    let rb = src.region_bytes
+    let ring = src.bytes - rb * uint64(src.regions)
+    let to = dn_slot_base(mr)
+    let ring_to = to + rb * uint64(mr.regions)
+    g_copy_spans |> clear()
+    if (row >= 0) {
+        let kept = dn_ckpt_row_off(src, row)
+        g_copy_spans |> push(DeviceCopy(src = g_dn_ckpt, soff = kept, dst = g_dn_pool, doff = to, bytes = rb))
+        if (ring > 0ul) {
+            g_copy_spans |> push(DeviceCopy(src = g_dn_ckpt, soff = kept + rb, dst = g_dn_pool, doff = ring_to, bytes = ring))
+        }
+    } else {
+        let from = dn_slot_base(src)
+        g_copy_spans |> push(DeviceCopy(src = g_dn_pool, soff = from + uint64(src.cur) * rb, dst = g_dn_pool, doff = to, bytes = rb))
+        if (ring > 0ul) {
+            g_copy_spans |> push(DeviceCopy(src = g_dn_pool, soff = from + rb * uint64(src.regions), dst = g_dn_pool, doff = ring_to, bytes = ring))
+        }
+    }
+    invoke(g_device_copy, g_copy_spans)
+    g_copy_spans |> clear()
+    g_dn_ckpt_copies++
+    g_dn_slots[s.uid] = mr
+}
+
 //! a parked session's state leaves its uid for `claim`, beside its K/V slice
 def private dn_slot_park(uid : uint64; claim : int64) {
     dn_owed_settle()
@@ -3331,11 +3536,7 @@ def private dn_slot_park(uid : uint64; claim : int64) {
 }
 
 //! parked `claim`'s state stands at `npos`: where it was parked, or at one of its checkpoint rows
-def private dn_parked_stands(claim, npos : int64) : bool {
-    return false if (!key_exists(g_dn_parked, claim))
-    let mr = g_dn_parked[claim]
-    return mr.pos == npos || dn_ckpt_at(mr, npos) >= 0
-}
+def private dn_parked_stands(claim, npos : int64) : bool => key_exists(g_dn_parked, claim) && dn_state_source(claim, npos).found
 
 //! parked `claim`'s state becomes fresh session `s`'s at `npos` (`dn_parked_stands`): a checkpoint row's is copied into the
 //! live region on the device, and the rows past `npos` drop

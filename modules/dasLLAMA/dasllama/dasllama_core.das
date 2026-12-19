@@ -1147,6 +1147,31 @@ def gpu_device_kv_adopt(var session : Session; claim : int64; npos : int64) : bo
     return claim < 0l ? device_home_adopt(session, claim, npos) : gpu_device_kv_adopt_(session, claim, npos)
 }
 
+def gpu_device_kv_copy(model : Model; var session : Session; claim : int64; npos : int64) : bool {
+    //! Copy the first ``npos`` rows a live or parked ``claim`` holds, on the device, into a region for the fresh device-home
+    //! ``session`` (``n_past`` becomes ``npos``), the claim keeping its own: a prefix shared with no host pool. False off a
+    //! home that keeps its own regions (Metal), and where the claim is gone, short, or keeps no recurrent state at ``npos``.
+    return gpu_device_kv_copy_(model, session, claim, npos)
+}
+
+def gpu_device_kv_evict_first(claim : int64; first : bool) {
+    //! A parked ``claim`` whose rows another region holds whole gives its region up ``first`` when a fresh session needs one,
+    //! and returns to its least recently used order once ``first`` is false; a no-op off a home that keeps its own regions (Metal).
+    gpu_device_kv_evict_first_(claim, first)
+}
+
+def gpu_device_kv_floor(claim : int64) : int64 {
+    //! The fewest rows a copy or an adoption of ``claim`` takes: under that the ring layers no longer hold the opening. 0 off a
+    //! home that keeps its own regions (Metal) and for a claim of no ringed slice.
+    return gpu_device_kv_floor_(claim)
+}
+
+def gpu_device_kv_unheld() : int64 {
+    //! The regions no live device-home session and no parked claim holds on a home that keeps its own regions (Metal);
+    //! 0 elsewhere.
+    return gpu_device_kv_unheld_()
+}
+
 def gpu_device_kv_parked_pos(claim : int64) : int64 {
     //! The position a kept ``claim``'s recurrent state stands at - the one row count
     //! ``gpu_device_kv_adopt`` may take on a recurrent model; 0 where the claim is gone or the
@@ -1168,7 +1193,8 @@ def gpu_device_kv_checkpoint_rows() : int64 {
 }
 
 def gpu_device_kv_checkpoints(claim : int64) : array<int64> {
-    //! The positions a parked ``claim``'s checkpoints hold its recurrent state at (empty where it is dead).
+    //! The positions a parked ``claim``'s checkpoints hold its recurrent state at (empty where it is dead); on a home
+    //! that keeps its own regions a live session's claim answers too.
     return <- device_home_checkpoints(claim) if (claim < 0l)
     return <- gpu_device_kv_checkpoints_(claim)
 }
@@ -1228,7 +1254,7 @@ def gpu_device_kv_import(model : Model; var session : Session; var host : Sessio
 
 def gpu_device_kv_pool_armed() : bool {
     //! Whether a paged scheduler keeps its device-home streams' openings in its prefix cache too
-    //! (``DASLLAMA_DEVICE_POOL``, on unless set to 0).
+    //! (``DASLLAMA_DEVICE_POOL`` not off; under auto a Metal scheduler whose pool does not fit keeps none).
     return gpu_device_kv_pool_armed_()
 }
 

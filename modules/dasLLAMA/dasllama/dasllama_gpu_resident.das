@@ -8662,8 +8662,29 @@ var private g_rdec_pool_moves : RdecPoolMoves
 //! The host pool's row traffic so far (`RdecPoolMoves`): a cell's witness and the server log's upload cost
 def gpu_device_kv_pool_moves_() : RdecPoolMoves => g_rdec_pool_moves
 
-//! `DASLLAMA_DEVICE_POOL`: a paged scheduler keeps its device-home streams' openings in its prefix cache too
-def gpu_device_kv_pool_armed_() : bool => g_env_engine.device_pool
+//! `DASLLAMA_DEVICE_POOL` is not off: a paged scheduler may keep its device-home streams' openings in its prefix cache too -
+//! under auto a Metal scheduler whose pool does not fit keeps none (`Scheduler.pooled`)
+def gpu_device_kv_pool_armed_() : bool => device_pool_mode() != DevicePoolMode.off
+
+//! a live or parked negative `claim`'s first `npos` rows copied into a region for fresh pinned `session` by the home that keeps
+//! its own regions (`DeviceHomeSeat.copy`); false off it - the discrete homes' claims are positive, their sessions unpinned
+def gpu_device_kv_copy_(model : Model; var session : Session; claim, npos : int64) : bool
+    => claim < 0l && session.kv_pinned && device_home_copy(model, session, claim, npos)
+
+//! a parked negative `claim` given up `first` by the home that keeps its own regions, or back in its order
+//! (`DeviceHomeSeat.evict_first`); nothing off it
+def gpu_device_kv_evict_first_(claim : int64; first : bool) {
+    if (claim < 0l) {
+        device_home_evict_first(claim, first)
+    }
+}
+
+//! the fewest rows a copy or an adoption of a negative `claim` takes on the home that keeps its own regions - its ring's floor
+//! (`DeviceHomeSeat.floor`); 0 off it
+def gpu_device_kv_floor_(claim : int64) : int64 => claim < 0l && device_home_seated() ? device_home_floor(claim) : 0l
+
+//! the regions the home that keeps its own regions leaves free (`DeviceHomeSeat.unheld`); 0 where no such home is seated
+def gpu_device_kv_unheld_() : int64 => device_home_seated() ? device_home_unheld() : 0l
 
 //! The rows `[lo, hi)` the device-home session `s` holds in its region copied down into the paged host session `host`'s pages,
 //! which grow to `hi`: the pool's copy of an opening the session's region may lose. False where `s` holds no region with those

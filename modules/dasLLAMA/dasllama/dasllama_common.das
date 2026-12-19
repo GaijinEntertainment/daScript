@@ -4173,6 +4173,44 @@ def create_session_(model : Model; kdt : KVDtype = KVDtype.f32; vdt : KVDtype = 
     return <- make_run_state(model.config, k, v, !model.metal_blob)
 }
 
+//! whether a device-home scheduler keeps a host pool behind its streams' regions (`DASLLAMA_DEVICE_POOL`)
+enum DevicePoolMode {
+    auto_fit    //! where the pool fits the device's working set beside the weights, the regions and the states
+    on
+    off
+}
+
+var private g_device_pool_pin = ""
+
+//! Pin the host pool's mode for schedulers created from here on (`on`, `off`, `auto`); "" puts the knob back in charge
+def public set_device_pool_pin_(mode : string) {
+    g_device_pool_pin = mode
+}
+
+def public get_device_pool_pin_ : string => g_device_pool_pin
+
+//! the host pool's mode as asked: the pin where one stands, else `DASLLAMA_DEVICE_POOL`
+def device_pool_spelling : string => empty(g_device_pool_pin) ? g_env_engine.device_pool : g_device_pool_pin
+
+//! `DASLLAMA_DEVICE_POOL` (or its pin) read: auto, else the module's flag spellings (`""`, 0, false, off, no - off; else on)
+def device_pool_mode() : DevicePoolMode {
+    let v = to_lower(device_pool_spelling())
+    return DevicePoolMode.auto_fit if (v == "auto")
+    return (empty(v) || v == "0" || v == "false" || v == "off" || v == "no") ? DevicePoolMode.off : DevicePoolMode.on   // dasllama_env's flag rule: clargs' reader is private
+}
+
+//! A home that keeps its own regions' device memory for a scheduler: the working set the device recommends, the slices its
+//! arena opens for (the scheduler's streams, the other schedulers' and the regions asked), and the bytes the weights, every
+//! slice, their recurrent state slots and a host pool's pages (device memory on unified memory) take of it
+struct DeviceFit {
+    working_set : uint64
+    slices : int64
+    image : uint64
+    regions : uint64
+    states : uint64
+    pool : uint64
+}
+
 //! The device-home verbs of a GPU home that keeps its sessions' regions outside the whole-model driver's table (the Metal
 //! home): a finished session's rows kept under a claim, handed to a fresh session, and a recurrent model's state with them.
 //! Its claims are negative, the driver's positive, so a claim names its home.
@@ -4185,6 +4223,11 @@ struct DeviceHomeSeat {
     checkpoints : function<(claim : int64) : array<int64>>
     pool_down : function<(t : Model; claim : int64; var host : Session; lo, hi : int64) : bool>   //! a claim's rows into a paged session's pages
     pool_up : function<(t : Model; var s : Session; var host : Session; npos : int64) : bool>     //! a paged session's rows into a fresh session's region
+    copy : function<(t : Model; var s : Session; claim, npos : int64) : bool>                     //! a live or parked claim's first rows into a fresh session's region, the claim keeping its own
+    fit : function<(t : Model; kdt, vdt : KVDtype; sessions : int64; pool_bytes : uint64) : DeviceFit>   //! the device memory `sessions` streams and a pool of `pool_bytes` take
+    evict_first : function<(claim : int64; first : bool) : void>                                   //! a parked claim's slice taken ahead of the least recently used, or back in its order
+    floor : function<(claim : int64) : int64>                                                      //! the fewest rows a copy or an adoption of a claim takes
+    unheld : function<() : int64>                                                                  //! the slices no live session and no parked claim holds
     victims : function<(n : int) : array<int64>>                                                  //! the claims the next `n` fresh sessions take the regions of
     snapshot : function<(var s : Session; at : int64; var into : DnSnapshot) : DnSnapshot>        //! a live session's recurrent state at `at`, off the device
     parked_snapshot : function<(claim, at : int64; like : Session; var into : DnSnapshot) : DnSnapshot>
@@ -4202,9 +4245,12 @@ def private device_home_unseated {
     panic("dasLLAMA: a device-home call on a session or claim of a home that keeps its own regions, and no such home is seated - require dasllama/dasllama_metal_common")
 }
 
+//! a home that keeps its own regions is seated
+def device_home_seated : bool => g_device_home_seat.park != null
+
 //! the seated home's verbs, or the panic that names the module that seats them
 def private device_home_seat : DeviceHomeSeat {
-    if (g_device_home_seat.park == null) {
+    if (!device_home_seated()) {
         device_home_unseated()
     }
     return g_device_home_seat
@@ -4232,6 +4278,26 @@ def device_home_pool_down(t : Model; claim : int64; var host : Session; lo, hi :
 //! the seated home's copy of `host`'s first `npos` rows into a region for `s` (`DeviceHomeSeat.pool_up`)
 def device_home_pool_up(t : Model; var s : Session; var host : Session; npos : int64) : bool
     => invoke(device_home_seat().pool_up, t, s, host, npos)
+
+//! the seated home's copy of a live or parked `claim`'s first `npos` rows into a region for `s` (`DeviceHomeSeat.copy`)
+def device_home_copy(t : Model; var s : Session; claim, npos : int64) : bool
+    => invoke(device_home_seat().copy, t, s, claim, npos)
+
+//! the device memory the seated home's `sessions` streams and a host pool of `pool_bytes` take (`DeviceHomeSeat.fit`)
+def device_home_fit(t : Model; kdt, vdt : KVDtype; sessions : int64; pool_bytes : uint64) : DeviceFit
+    => invoke(device_home_seat().fit, t, kdt, vdt, sessions, pool_bytes)
+
+//! the seated home's parked `claim` given up `first` when a session needs a slice, or back in its least recently used order
+//! (`DeviceHomeSeat.evict_first`)
+def device_home_evict_first(claim : int64; first : bool) {
+    invoke(device_home_seat().evict_first, claim, first)
+}
+
+//! the fewest rows a copy or an adoption of the seated home's `claim` takes (`DeviceHomeSeat.floor`)
+def device_home_floor(claim : int64) : int64 => invoke(device_home_seat().floor, claim)
+
+//! the slices the seated home's live sessions and parked claims leave free (`DeviceHomeSeat.unheld`)
+def device_home_unheld : int64 => invoke(device_home_seat().unheld)
 
 //! the claims the seated home's next `n` fresh sessions take the regions of (`DeviceHomeSeat.victims`)
 def device_home_victims(n : int) : array<int64>
@@ -5052,14 +5118,20 @@ def kv_reserve_groups(positions, page_rows, group_bytes : int64; commits : bool)
     return commits ? min(groups, KV_POOL_COMMIT_RESERVE_BYTES / group_bytes) : groups
 }
 
+//! a position's bytes in `p`, every blob's K and V row
+def kv_pool_row_bytes(p : KVPool) : uint64 {
+    var row = 0l
+    for (kb, vb in p.krow_bytes, p.vrow_bytes) {
+        row += kb + vb
+    }
+    return uint64(row)
+}
+
 //! Reserve address room for `positions` cached positions: growth inside the reserve moves no blob. The reserve is
 //! untouched memory - pages commit as groups are written.
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#kv-pool-reserve")]
 def kv_pool_reserve(var p : KVPool; positions : int64) {
-    var group_bytes = 0l
-    for (kb, vb in p.krow_bytes, p.vrow_bytes) {
-        group_bytes += (kb + vb) * p.page_rows
-    }
+    let group_bytes = int64(kv_pool_row_bytes(p)) * p.page_rows
     return if (group_bytes <= 0l)
     p.reserve_groups = kv_reserve_groups(positions, p.page_rows, group_bytes, get_platform_name() == "windows")
     for (b in range64(p.nblobs)) {
