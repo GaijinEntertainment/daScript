@@ -199,6 +199,7 @@ namespace das {
 
     protected:
         das_set<int32_t> labels;
+        vector<pair<ExprBlock *, Expression *>> openBlocks;
         bool allLabels = false;
     protected:
         bool hasLabels ( vector<ExpressionPtr> & blockList ) const {
@@ -215,8 +216,18 @@ namespace das {
             }
             return false;
         }
-        void collect ( vector<ExpressionPtr> & list, vector<ExpressionPtr> & blockList, ExprBlock * parent ) {
-            bool stopAtExit = !hasLabels(blockList);
+        static bool keepsScope ( ExprBlock * pBlock ) {
+            if ( pBlock->generated ) {
+                for ( auto & st : pBlock->list ) if ( st && st->rtti_isLet() ) return true;
+            }
+            return false;
+        }
+        bool flattensInto ( ExprBlock * pBlock, ExprBlock * parent ) const {
+            if ( pBlock->isClosure || pBlock->finalList.size() || keepsScope(pBlock) ) return false;
+            return pBlock->annotations.empty() || (func && parent==func->body);
+        }
+        void collect ( vector<ExpressionPtr> & list, vector<ExpressionPtr> & blockList, ExprBlock * parent, bool mayHaveLabels = true ) {
+            bool stopAtExit = !mayHaveLabels || !hasLabels(blockList);
             bool skipTilLabel = false;
             for ( auto & expr : blockList ) {
                 if ( !expr ) continue;
@@ -257,20 +268,15 @@ namespace das {
                 if ( expr->rtti_isBlock() ) {
                     auto pBlock = static_cast<ExprBlock*>(expr);
                     if ( isEmptyClosureStatement(pBlock) ) continue;
-                    bool keepScope = false;
-                    if ( pBlock->generated ) {
-                        for ( auto & st : pBlock->list ) if ( st && st->rtti_isLet() ) { keepScope = true; break; }
-                    }
-                    bool intoFunctionBody = func && parent==func->body;
-                    if ( !pBlock->isClosure && !pBlock->finalList.size() && !keepScope && (pBlock->annotations.empty() || intoFunctionBody) ) {
+                    if ( flattensInto(pBlock, parent) ) {
                         parent->annotations.insert(parent->annotations.end(), pBlock->annotations.begin(), pBlock->annotations.end());
                         pBlock->annotations.clear();
-                        collect(list, pBlock->list, parent);
+                        collect(list, pBlock->list, parent, !stopAtExit);
                     } else {
                         list.push_back(expr);
                         // a kept scope which always exits ends the enclosing flow too; without this
                         // the statements behind it survive as dead code the JIT can't emit
-                        if ( keepScope && !pBlock->isClosure && doesExprTerminates(expr) ) {
+                        if ( !pBlock->isClosure && keepsScope(pBlock) && doesExprTerminates(expr) ) {
                             if ( stopAtExit ) break;
                             skipTilLabel = true;
                         }
@@ -297,7 +303,23 @@ namespace das {
             }
         }
     // ExprBlock
+        virtual void preVisitBlockExpression ( ExprBlock * block, Expression * expr ) override {
+            PassVisitor::preVisitBlockExpression(block, expr);
+            openBlocks.back().second = expr;
+        }
+        virtual void preVisitBlockFinalExpression ( ExprBlock * block, Expression * expr ) override {
+            PassVisitor::preVisitBlockFinalExpression(block, expr);
+            openBlocks.back().second = expr;
+        }
+        virtual void preVisit ( ExprBlock * block ) override {
+            PassVisitor::preVisit(block);
+            openBlocks.emplace_back(block, nullptr);
+        }
         virtual ExpressionPtr visit ( ExprBlock * block ) override {
+            openBlocks.pop_back();
+            if ( !openBlocks.empty() && openBlocks.back().second==block && flattensInto(block, openBlocks.back().first) ) {
+                return Visitor::visit(block);
+            }
             vector<ExpressionPtr> list;
             collect(list, block->list, block);
             if ( list!=block->list ) {
