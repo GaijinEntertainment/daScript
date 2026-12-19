@@ -12,9 +12,9 @@ wherever under this folder the diff puts it, answers to `metal/REVIEW.md`.**
 **An MSL emitter fixture (a test that compiles a kernel and checks the emitted MSL), wherever
 under this folder the diff puts it, answers to `msl/REVIEW.md`.**
 
-**A SPIR-V emitter fixture (a test holding a `*_words` function that compiles a shader and
-returns its emitted words), wherever under this folder the diff puts it, answers to
-`spirv/REVIEW.md`.**
+**A SPIR-V emitter fixture (a test that asserts on the SPIR-V words a shader compiled to - a `*_spv`
+global or what a `*_words` function returns), wherever under this folder the diff puts it, answers
+to `spirv/REVIEW.md`.**
 
 **A test that requires a `modules/dasCUDA` module (`require cuda/...`), runs a class carrying a
 `[cuda_kernel]` method or calls `with_cuda_context`, or a CUDA C emitter fixture (a test that
@@ -24,16 +24,19 @@ answers to `cuda/REVIEW.md`.**
 **A test that calls `tick_debug_agent`, wherever under this folder the diff puts it, answers to
 `debug_agent/REVIEW.md`.**
 
-**A test that asserts on `require` path lookup, module compile order, or files in the default
-AST module cache folder (`.cache/daslang/module_cache/`, or the folder `DAS_MODULE_CACHE_DIR`
-names) lives in `module_cache/`, or in the `utils/<tool>/tests/module_cache/` (repo root) of the
-tool it tests, and answers to `module_cache/REVIEW.md` wherever under this folder the diff puts
-it.**
+**A test that asserts on `require` path lookup, module compile order, or files in the default AST
+module cache folder (`.cache/daslang/module_cache/`, or the folder `DAS_MODULE_CACHE_DIR` names),
+wherever under this folder the diff puts it, answers to `module_cache/REVIEW.md`.**
 
-**A `[test]` without `standalone` that a diff adds goes into the file of its topic and fence
-signature (the file's program-changing `options`, `ARCHITECTURE.md#fence-signature`) in the
-folder whose files hold its topic's tests, or, when no folder does, into the uncategorized file
-of its fence signature in the folder the diff adds it to (`ARCHITECTURE.md#file-shape`).**
+**A diff that adds to a test, new or existing, an assertion on `require` path lookup, module compile
+order or files in the default AST module cache folder puts that test in `module_cache/`, or in the
+`utils/<tool>/tests/module_cache/` (repo root) of the tool it tests.**
+
+**A `[test]` without `standalone` that a diff adds goes into the file of its topic (the one API,
+feature or output its assertions check) and fence signature (the program-changing `options` its
+assertions need, `ARCHITECTURE.md#fence-signature`) in the folder whose files hold its topic's
+tests, or, when no folder does, into the uncategorized file of its fence signature in the folder the
+diff adds it to (`ARCHITECTURE.md#file-shape`).**
 
 **A diff that adds a program-changing option (`ARCHITECTURE.md#fence-signature`) to an existing
 test file moves the tests that do not need it to a file of the file's former fence signature, or
@@ -60,22 +63,24 @@ would hide what this test checks, or a test or tool that consumes the file itsel
 it differs from its neighbours only by its `options` - to the `uncategorized_<signature>.das` of
 its fence signature.
 
-**A diff that adds or changes a `[test]` that builds (compiles a daslang program), spawns a
-child (starts a process) or waits on a peer (blocks on another process or a socket) gives it
+**A diff that adds a `[test]` that builds an executable or a library or starts a process, or that
+changes such a test, its `[test(...)]` line included, or a helper or fixture only it uses, gives it
 `timeout = 1200`, the suite default, never a number measured on the author's box
-(`ARCHITECTURE.md#test-timeout`).** CI runs several times slower than a workstation, so an
-estimate is a flake.
+(`ARCHITECTURE.md#test-timeout`).** CI runs several times slower than a workstation, so an estimate
+is a flake. `REVIEW.das` finds a missing timeout only in a file under `tests/` (repo root) that
+starts the process itself; the reviewer checks the number, every build, and every other process
+start.
 
 **A diff that weakens any check of `REVIEW.das` is a defect.**
 
-**A diff that adds or changes a test that writes a file or directory - itself, through any
-function it calls (daslang or C++-bound), or through a program or server it starts, including
-under a working directory or project root it passes that program - writes it under
-`test_temp_dir()` (`dastest/testing_boost`, repo root) or a directory from
-`create_temp_directory` (`daslib/fio`, repo root); a write anywhere else, the system temp folder
-`temp_directory()` returns included, is a defect (`ARCHITECTURE.md#test-writes`).** Two runs of
-one test file can share the tree at once, and only those two directories are one run's own.
-The reviewer checks every write `REVIEW.das` does not flag.
+**A diff that adds or changes a test that creates, writes or deletes a file or directory - itself,
+through any function it calls (daslang or C++-bound), or through a program or server it starts,
+including under a working directory or project root it passes that program - does it under
+`test_temp_dir()` (`dastest/testing_boost`, repo root) or a directory from `create_temp_directory`
+(`daslib/fio`, repo root); one anywhere else, the system temp folder `temp_directory()` returns
+included, is a defect (`ARCHITECTURE.md#test-writes`).** Two runs of one test file can share the
+tree at once, and only those two directories are one run's own. The reviewer checks every write
+`REVIEW.das` does not flag.
 
 **A diff that adds or changes a test that starts a daslang child either starts it in a working
 directory inside `<dir>`, or passes it `-no-module-cache` or `-module-cache <dir>/...` when it
@@ -99,23 +104,23 @@ functions or one of their assertions from
 only check of which register or stack slot an interpreted `[extern]` call puts each argument
 in - the JIT never takes that path - so losing that coverage fails no CI job.
 
-**A diff that changes a `.das` file under `tests/` (repo root) that `test_aot` compiles - one an
-`AOT_*_FILES` variable of `tests/aot/CMakeLists.txt` holds after its filters, or a top-level
-file of a `DAS_AOT_SUITES` folder no variable covers, neither marked `options no_aot` nor named
-`failed_*`, `cant_*` or `invalid_*` - names in the PR body the run that showed `test_aot` pass
-on the diff's head commit: `utils/internal/preflight/main.das` (repo root) run with `--full` in
-a build configured with `DAS_LLVM_DISABLED=OFF`, a `--target run_tests_aot` build so
-configured, or a link to a `.github/workflows/nightly.yml` (repo root) run whose Nightly Tests
-step passed (`ARCHITECTURE.md#test-aot`).** Per-PR CI does not build `test_aot`, and a build with
-LLVM disabled filters LLVM-dependent files out of it.
+**A diff that changes a `.das` file under `tests/` (repo root) that `test_aot` compiles, or a helper
+module such a file requires, names in the PR body the run that showed `test_aot` pass on the diff's
+head commit: `utils/internal/preflight/main.das` (repo root) run with `--full` or a `--target
+run_tests_aot` build, either configured with `DAS_LLVM_DISABLED=OFF`, or a link to a
+`.github/workflows/nightly.yml` (repo root) run whose Nightly Tests step passed
+(`ARCHITECTURE.md#test-aot`).** `test_aot` compiles what an `AOT_*_FILES` variable of
+`aot/CMakeLists.txt` holds after its filters and, for a `DAS_AOT_SUITES` folder with no such
+variable, its top-level files, none of them marked `options no_aot` or named `failed_*`, `cant_*` or
+`invalid_*`. Per-PR CI does not build it.
 
-**A diff that adds or changes a `.das` file under `tests/` (repo root) whose name starts with none
-of `_`, `failed_`, `cant_`, `invalid_`, and that `test_aot` does not compile or does not run
-(`ARCHITECTURE.md#test-aot`), writes beside what keeps the file out - its `options no_aot`, the
-`DAS_AOT_SUITES` list (a folder it leaves out, or a subfolder of a folder it lists), an
-`AOT_*_FILES` filter in `aot/CMakeLists.txt`, or the `--use-aot` skip in `.das_test` - what would
-stop an AOT build compiling or running the file, or, when nothing would, why an AOT build of it
-tests nothing.** Without a stated reason no later diff can tell whether the opt-out is still needed.
+**A diff that adds or changes a run file (a `.das` under `tests/` (repo root) with no `_`-prefixed
+file or folder name on its path) not named `failed_*`, `cant_*` or `invalid_*` that `test_aot` does
+not compile or does not run (`ARCHITECTURE.md#test-aot`) leaves a reason beside what keeps it out -
+its `options no_aot`, the `DAS_AOT_SUITES` list, the `AOT_*_FILES` variable in `aot/CMakeLists.txt`
+that leaves it out, or the `--use-aot` skip in `.das_test`: what would stop an AOT build compiling
+or running the file, or, when nothing would, why an AOT build of it tests nothing.** Without a
+stated reason no later diff can tell whether the opt-out is still needed.
 
 **A diff that adds a `[test]` to a file `test_aot` does not compile or does not run checks that the
 reason written beside the opt-out holds for that test; a test whose assertions an AOT build would

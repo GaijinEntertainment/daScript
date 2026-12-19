@@ -160,7 +160,7 @@ def test_lint018_reports_the_cast(t : T?) {
     }
 }
 
-[test(description = "a host compile that requires the lint modules keeps a constant-folded if's branch shape: no dead store, no if (true), no lone continue, every return path counted, and the dropped branch still never type-checks")]
+[test(description = "a host compile that requires the lint modules keeps a constant-folded if's branch shape: no dead store, no if (true), no lone continue, every return path counted, and the dropped branch still never type-checks", timeout = 1200)]
 def test_folded_if_keeps_branch_shape(t : T?) {
     let args <- get_command_line_arguments()
     if (empty(args)) {

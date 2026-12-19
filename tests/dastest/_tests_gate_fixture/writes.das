@@ -4,7 +4,18 @@ options no_unused_function_arguments = false
 require daslib/fio
 
 def fixture_path(name : string) : string {
-    return "{get_das_root()}/tests/{name}"
+    let tail = "tests/{name}"
+    return "{get_das_root()}/{tail}"
+}
+
+def nested_path(name : string) : string {
+    let nested = "sub/{name}"
+    return fixture_path(nested)
+}
+
+def bound_path(name : string) : string {
+    let full = fixture_path(name)
+    return full
 }
 
 let GLOBAL_OUT = "{get_das_root()}/build/probe"
@@ -14,9 +25,7 @@ struct Server {
 }
 
 class Image {
-    def save(path : string) : bool {
-        return !empty(path)
-    }
+    def save(path : string) : bool => !empty(path)
 }
 
 def writes(var server : Server; var img : Image) {
@@ -40,4 +49,6 @@ def writes(var server : Server; var img : Image) {
     server.upload_dir = "{get_das_root()}/uploads"
     mkdir_rec(server.upload_dir)
     img.save(fixture_path("image.png"))
+    remove(nested_path("n.tmp"))
+    remove(bound_path("b.tmp"))
 }

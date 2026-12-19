@@ -197,7 +197,7 @@ def test_child_line_is_a_message_only_with_jsonrpc(t : T?) {
 }
 
 
-[test(description = "the stdio front answers initialize and ping before any child exists, spawns the MCP server on the first tool call, and respawns it after the server's shutdown tool, through the interpreter host and the static exe")]
+[test(description = "the stdio front answers initialize and ping before any child exists, spawns the MCP server on the first tool call, and respawns it after the server's shutdown tool, through the interpreter host and the static exe", timeout = 1200)]
 def test_stdio_front(t : T?) {
     t |> run("the front's handshake is the server's") @(t : T?) {
         let root = make_temp(t)

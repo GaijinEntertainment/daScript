@@ -45,7 +45,7 @@ def private shape_findings_for(root : string; cap : int; var rc : int&;
     return <- findings
 }
 
-[test(description = "every file-shape rule fires once on the fixture that breaks it, and the well-formed files are clean")]
+[test(description = "every file-shape rule fires once on the fixture that breaks it, and the well-formed files are clean", timeout = 1200)]
 def test_tests_review_gate_shape(tt : T?) {
     tt |> run("the shape findings, one per broken fixture file") <| @(t : T?) {
         var rc = 0
@@ -110,7 +110,7 @@ def test_tests_review_gate_shape(tt : T?) {
     }
 }
 
-[test(description = "the tests/ gate flags every write whose path is built from the repo root, through helpers and bound variables alike, and nothing else")]
+[test(description = "the tests/ gate flags every write whose path is built from the repo root, through helpers and bound variables alike, and nothing else", timeout = 1200)]
 def test_tests_review_gate(tt : T?) {
     tt |> run("every write built from the repo root is a finding, and nothing else is") <| @(t : T?) {
         var rc = 0
@@ -127,7 +127,9 @@ def test_tests_review_gate(tt : T?) {
             "copy_file(...) writes `path_join(root, \"copied.tmp\")`",
             "fwrite(...) writes `path_join(get_das_root(), \"written.tmp\")`",
             "mkdir_rec(...) writes `server.upload_dir`",
-            "save(...) writes `fixture_path(\"image.png\")`"
+            "save(...) writes `fixture_path(\"image.png\")`",
+            "remove(...) writes `nested_path(\"n.tmp\")`",
+            "remove(...) writes `bound_path(\"b.tmp\")`"
         ]
         for (e in expected) {
             t |> success(findings |> has_value_prefix(e),
@@ -145,6 +147,31 @@ def test_tests_review_gate_web_read(t : T?) {
     t |> equal(length(reads), 1, "found:\n{join(reads, "\n")}")
     t |> success(reads |> has_value_prefix("compile_file(...) reads `path`"),
                  "found:\n{join(reads, "\n")}")
+}
+
+[test(description = "the tests/ gate flags a test that starts a process with no timeout, itself or through helpers of its file, and no other test", timeout = 1200)]
+def test_tests_review_gate_spawn_timeout(t : T?) {
+    var rc = 0
+    let fixture = "{get_das_root()}/tests/dastest/_tests_gate_fixture"
+    var inscope spawns <- gate_findings_for(fixture, rc, " starts a process ")
+    t |> equal(rc, 1)
+    let expected = [
+        "directly", "through_helpers", "through_a_later_helper", "in_an_interpolation"
+    ]
+    let calls = [
+        "popen_binary", "popen_timeout", "popen_argv", "popen_argv_pipe", "spawn_argv",
+        "spawn_process", "with_process", "system", "run_and_capture"
+    ]
+    var inscope names <- [for (e in expected); "test_spawns_{e}"]
+    names |> push_from([for (c in calls); "test_calls_{c}"])
+    for (name in names) {
+        t |> success(spawns |> has_value_prefix("`{name}` starts a process"),
+                     "missing: {name}\nfound:\n{join(spawns, "\n")}")
+    }
+    t |> equal(length(spawns), length(names), "found:\n{join(spawns, "\n")}")
+    var inscope on_line <- gate_findings_for(fixture, rc, "spawns.das:12: ")
+    t |> equal(length(on_line), 1)
+    t |> success(on_line |> has_value_prefix("`test_spawns_directly` "))
 }
 
 def private has_value_prefix(lines : array<string>; prefix : string) : bool {

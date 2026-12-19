@@ -345,7 +345,7 @@ def stop_parked_run(t : T?; var wd : process; root : string) {
     t |> equal(count_event(events, "watchdog_stopped"), 1)
 }
 
-[test(description = "the tray menu carries the status line, Open and Shutdown, and Shutdown ends supervision with exit code 0")]
+[test(description = "the tray menu carries the status line, Open and Shutdown, and Shutdown ends supervision with exit code 0", timeout = 1200)]
 def test_tray_shutdown_over_private_bus(t : T?) {
     if (!dbus_tools_present()) {
         t |> skip("no /usr/bin/dbus-daemon or dbus-send here: the Linux tray rides D-Bus")
@@ -396,7 +396,7 @@ def test_tray_shutdown_over_private_bus(t : T?) {
 }
 
 //! macOS: the status item's help text is the tooltip, read back through System Events.
-[test(description = "the macOS status item's tooltip is the watchdog's status line")]
+[test(description = "the macOS status item's tooltip is the watchdog's status line", timeout = 1200)]
 def test_tray_status_item_macos(t : T?) {
     if (!fexist("/usr/bin/osascript")) {
         t |> skip("no /usr/bin/osascript here: this arm reads the macOS status item through System Events")
@@ -426,7 +426,7 @@ def test_tray_status_item_macos(t : T?) {
 
 //! Windows has no scriptable route to the notification area: this arm proves the wiring reaches
 //! `tray_started` on an interactive desktop and gives the icon up in session 0.
-[test(description = "on Windows the watchdog shows its icon on an interactive desktop or reports it unavailable")]
+[test(description = "on Windows the watchdog shows its icon on an interactive desktop or reports it unavailable", timeout = 1200)]
 def test_tray_windows_smoke(t : T?) {
     if (!fexist("C:\\Windows\\explorer.exe")) {
         t |> skip("not Windows")
@@ -477,7 +477,7 @@ def event_number(events : array<JsonValue?>; name, key : string) : double {
 
 //! The supervisor's own heaps stay bounded under a talkative child: every line becomes a log
 //! record, and the host collects between ticks.
-[test(description = "twenty thousand child output lines leave the supervisor's string heap under two megabytes")]
+[test(description = "twenty thousand child output lines leave the supervisor's string heap under two megabytes", timeout = 1200)]
 def test_heaps_stay_bounded_under_a_chatty_child(t : T?) {
     t |> run("twenty thousand child lines leave the string heap under two megabytes") @(t : T?) {
         let root = make_temp(t, "wd chatty ")
@@ -563,7 +563,7 @@ def test_state_dir(t : T?) {
     }
 }
 
-[test(description = "the watchdog discovers script mode or program mode from the files beside it, rejects ambiguous or empty layouts and finds a daspkg bundle's executable, config and assets")]
+[test(description = "the watchdog discovers script mode or program mode from the files beside it, rejects ambiguous or empty layouts and finds a daspkg bundle's executable, config and assets", timeout = 1200)]
 def test_discovery(t : T?) {   // nolint:STYLE038 — one layout fixture per arm, each a straight list of assertions
     t |> run("main.das beside bin/Release/daslang means script mode; two exes are ambiguous; nothing is an error") @(t : T?) {
         let root = make_temp(t, "wd discover ")
@@ -1017,7 +1017,7 @@ def test_supervise_config_restart(t : T?) {
     }
 }
 
-[test(description = "in script mode exit code 3 after the restart marker relaunches the child at once")]
+[test(description = "in script mode exit code 3 after the restart marker relaunches the child at once", timeout = 1200)]
 def test_supervise_tune_bootstrap(t : T?) {
     t |> run("script mode: exit 3 after the restart marker relaunches at once") @(t : T?) {
         if (skip_without_jit(t)) return
@@ -1045,7 +1045,7 @@ def test_supervise_tune_bootstrap(t : T?) {
     }
 }
 
-[test(description = "in script mode exit code 3 without the restart marker is a tuner abort relaunched with backoff and not a crash")]
+[test(description = "in script mode exit code 3 without the restart marker is a tuner abort relaunched with backoff and not a crash", timeout = 1200)]
 def test_supervise_tune_abort_backs_off(t : T?) {
     t |> run("script mode: exit 3 without the restart marker is a tuner abort - relaunched with backoff, not a crash") @(t : T?) {
         if (skip_without_jit(t)) return

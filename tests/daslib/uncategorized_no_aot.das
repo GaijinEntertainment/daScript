@@ -10,7 +10,7 @@ require daslib/ast_boost
 require daslib/rtti
 require daslib/command_line
 
-[test(description = "a host binary copied under another name finds itself by an absolute path")]
+[test(description = "a host binary copied under another name finds itself by an absolute path", timeout = 1200)]
 def test_get_das_exe_host_not_named_daslang(t : T?) {
     if (get_platform_name() == "windows") {
         t |> skip("a copied host would lose the DLLs next to it")
@@ -112,7 +112,7 @@ def test_cpp_gen_defines(t : T?) {
     rmdir(tmp_dir)
 }
 
-[test(description = "break and continue before a var inscope leave it zeroed for the finalizer")]
+[test(description = "break and continue before a var inscope leave it zeroed for the finalizer", timeout = 1200)]
 def test_inscope_after_nested_early_out(t : T?) {
     t |> run("break and continue before a var inscope leave it zeroed for the finalizer") @(t : T?) {
         var output : string

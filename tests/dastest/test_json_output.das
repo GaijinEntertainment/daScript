@@ -73,7 +73,7 @@ def find_test(report : JsonReport; name : string) : SuiteTestResult const? {
 
 // ---- Tests for JSON output with messages and location ----
 
-[test(description = "the JSON report of a passing file counts every test as passed with no messages, no location and a positive time")]
+[test(description = "the JSON report of a passing file counts every test as passed with no messages, no location and a positive time", timeout = 1200)]
 def test_passing_json_output(tt : T?) {
     let report = run_dastest("pass")
     tt |> equal(report.total, 2)
@@ -87,7 +87,7 @@ def test_passing_json_output(tt : T?) {
     }
 }
 
-[test(description = "the JSON report of a failing file marks the failed test with messages and a location and leaves the passing one clean")]
+[test(description = "the JSON report of a failing file marks the failed test with messages and a location and leaves the passing one clean", timeout = 1200)]
 def test_failing_json_output(tt : T?) {
     let report = run_dastest("fail")
     tt |> equal(report.total, 2)
@@ -109,7 +109,7 @@ def test_failing_json_output(tt : T?) {
     }
 }
 
-[test(description = "the JSON report records a skipped test as skipped, not passed, beside its passing sibling")]
+[test(description = "the JSON report records a skipped test as skipped, not passed, beside its passing sibling", timeout = 1200)]
 def test_skipped_json_output(tt : T?) {
     let report = run_dastest("skip")
     tt |> equal(report.total, 2)
@@ -127,7 +127,7 @@ def test_skipped_json_output(tt : T?) {
     }
 }
 
-[test(description = "a --bench run's JSON report lists the benchmark as passed with its sub-benchmark ns/op and B/op stats in its messages")]
+[test(description = "a --bench run's JSON report lists the benchmark as passed with its sub-benchmark ns/op and B/op stats in its messages", timeout = 1200)]
 def test_benchmark_json_output(tt : T?) {
     let report = run_dastest("bench", "--bench")
     tt |> success(!empty(report.tests), "should have at least one result in tests array")
@@ -145,14 +145,14 @@ def test_benchmark_json_output(tt : T?) {
     }
 }
 
-[test(description = "--test-only runs the named file alone and a name matching nothing runs no tests")]
+[test(description = "--test-only runs the named file alone and a name matching nothing runs no tests", timeout = 1200)]
 def test_test_only_filter(tt : T?) {
     let fixture = "{get_das_root()}/tests/dastest/_fixture_pass.das"
     tt |> equal(run_dastest("pass", "--test-only {fixture}").total, 2)
     tt |> equal(run_dastest("pass", "--test-only {fixture}.other").total, 0)
 }
 
-[test(description = "--exclude matches a plain substring against the base name alone and a substring with a slash against the whole path")]
+[test(description = "--exclude matches a plain substring against the base name alone and a substring with a slash against the whole path", timeout = 1200)]
 def test_exclude_filter(tt : T?) {
     tt |> equal(run_dastest("pass", "--exclude fixture_pass").total, 0)
     tt |> equal(run_dastest("pass", "--exclude dastest").total, 2, "a bare folder name")
@@ -160,7 +160,7 @@ def test_exclude_filter(tt : T?) {
     tt |> equal(run_dastest("pass", "--exclude tests/nosuchfolder/").total, 2)
 }
 
-[test(description = "--test-names keeps only the tests whose names it lists")]
+[test(description = "--test-names keeps only the tests whose names it lists", timeout = 1200)]
 def test_test_name_filter(tt : T?) {
     let report = run_dastest("pass", "--test-names test_passing")
     tt |> equal(report.total, 1)

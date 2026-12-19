@@ -71,7 +71,7 @@ def test_dead_arm_marks_let_typed_later(t : T?) {
 
 //! a return that leaves only the inner loop hangs the child, and only
 //! a parent process can time a hang out
-[test(description = "a private function ending in a nested while-true loop returns from it, so the child exits 0 and prints its accumulated value")]
+[test(description = "a private function ending in a nested while-true loop returns from it, so the child exits 0 and prints its accumulated value", timeout = 1200)]
 def test_a_private_function_ending_in_a_nested_while_true_returns(t : T?) {
     if (get_running_platform_name() == "emscripten") {
         t |> skip("no child process on the web")

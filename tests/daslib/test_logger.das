@@ -201,7 +201,7 @@ def private run_child(cmd : string; var output : string&) : int {
 // `logger_install_hook()` is tested through a child process (`_logger_hook_child.das`): the
 // global debug agent it registers keeps the installing context, so an in-process cell would leave
 // a dead agent behind for the harness's next line.
-[test(description = "the hook's at field gives the call-site line in decimal and the stderr echo prints one plain line")]
+[test(description = "the hook's at field gives the call-site line in decimal and the stderr echo prints one plain line", timeout = 1200)]
 def test_hook_at_field_decimal(t : T?) {
     set_env_variable("DAS_LOG_LEVEL", "info")
     defer() {
