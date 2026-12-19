@@ -115,6 +115,7 @@ namespace das {
     void markScopesEarlyOut ( const vector<ExprBlock *> & scopes ) {
         for ( auto i = scopes.size(); i>0; ) {
             --i;
+            if ( scopes[i]->hasEarlyOut ) break;
             scopes[i]->hasEarlyOut = true;
             if ( scopes[i]->isClosure ) break;
         }
