@@ -105,8 +105,8 @@ answers to it wherever the diff puts it under this module, and to this checklist
   in `daslib/llvm_jit_plan.das` passes to `jit_dll_basename` as `sources_key`) or of a split
   partition's key (`module_sources_key` in `run_split_codegen`, `daslib/llvm_jit_run.das`) keeps
   the DLL key folding, for every das module of the program's library, its source, the files its
-  macros pin and the policies it compiled under, and folds each of those also into the key of
-  every partition whose module is that module or requires it**
+  macros pin and every policy that changes the code compiled from it, and folds each of those also
+  into the key of every partition whose module is that module or requires it**
   (`ARCHITECTURE_CODEGEN_IDENTITY.md#sources-key`). A key that misses one of them serves stale
   machine code after that input's edit.
 

@@ -586,6 +586,9 @@ namespace das {
     DAS_CC_API ExpressionPtr deserialize_expr ( const uint8_t * data, uint32_t size, ModuleLibrary * library, FileAccess * access );
     DAS_CC_API TypeDeclPtr deserialize_type ( const uint8_t * data, uint32_t size, ModuleLibrary & library, FileAccess * access );
 
+    // src/ast/ARCHITECTURE_COMPILE_MODULES.md#program-record-key
+    DAS_CC_API CodeOfPolicies keyedPolicies ( const CodeOfPolicies & policies );
+
     struct DAS_CC_API ModuleFileCache {
         enum class ReadVerdict {
             none,       // no reader installed, or nothing was ever read (e.g. debugger disabled the rail)

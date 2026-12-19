@@ -3614,7 +3614,7 @@ namespace das {
         return true;
     }
 
-    static CodeOfPolicies keyedPolicies ( const CodeOfPolicies & policies ) {
+    CodeOfPolicies keyedPolicies ( const CodeOfPolicies & policies ) {
         CodeOfPolicies keyed = policies;
         keyed.jit_output_path.clear();
         return keyed;

@@ -4,7 +4,9 @@ options indenting = 4
 require dastest/testing_boost public
 
 require strings
+require daslib/ast_boost
 require daslib/fio
+require daslib/rtti
 require _mc_common
 
 
@@ -171,5 +173,35 @@ def test_writer_temp_is_private(t : T?) {
             "the shared temp name is taken")
         run_child(t, "cold", host_argv(dir, "mc_key_drv.das"),
             ["key=1111", "ser: wrote"])
+    }
+}
+
+
+//! the sources key of the key fixture compiled under `cop`, 0 when
+//! the compile failed
+def compiled_sources_key(cop : CodeOfPolicies) : uint64 {
+    var key = 0ul
+    var inscope access <- make_file_access("")
+    using() $(var mg : ModuleGroup) {
+        let root = fixture("mc_key_drv.das")
+        compile_file(root, access, unsafe(addr(mg)), cop) $(compiled; program; _issues) {
+            if (compiled) {
+                key = program_sources_key(get_ptr(program))
+            }
+        }
+    }
+    return key
+}
+
+
+[test(description = "A program's sources key is the same under another jit_output_path, and another one under a policy that changes the compile")]
+def test_sources_key_leaves_out_the_output_path(t : T?) {
+    using() $(var cop : CodeOfPolicies) {
+        let key = compiled_sources_key(cop)
+        t |> success(key != 0ul, "the fixture compiles and has a key")
+        cop.jit_output_path := "another/folder/program.exe"
+        t |> equal(key, compiled_sources_key(cop), "the output path is no part of the key")
+        cop.no_optimizations = true
+        t |> success(key != compiled_sources_key(cop), "no_optimizations changes the key")
     }
 }

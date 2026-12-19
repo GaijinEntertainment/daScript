@@ -25,9 +25,10 @@ without being written.
 
 **A diff that stops a `DAS_MODULE_CACHE_POLICY_FIELDS` field from deciding which module-cache
 record a compile reads clears the field in `keyedPolicies` (`module_builtin_ast_serialize.cpp`),
-never where a caller uses the policies.** `keyedPolicies` feeds both the compare that refuses a
-record and the policy hash in the cache path of a script's `compile_file` call, so a field
-cleared in only one of them is keyed without being compared, or compared without being keyed.
+never where a caller uses the policies.** `keyedPolicies`
+feeds the compare that refuses a record, the policy hash in the cache path of a script's
+`compile_file` call, and the key of each module's record, which the JIT cache keys fold. A field
+cleared for only some of them is keyed without being compared, or compared without being keyed.
 
 **A diff that adds to `AstSerializer::serializeProgram`, `AstSerializer::serializeProgramImpl`
 or `ModuleFileCache` (`module_builtin_ast_serialize.cpp`) a diagnostic the default build
