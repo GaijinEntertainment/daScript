@@ -703,8 +703,9 @@ def private codec_arm_metal(t : T?; m : Model; var kept : PrefillKept; prompt : 
 //! the fused turn against the three-eval splice on the device, the
 //! form-swap levers (split-K's knee with them) and the attention
 //! crowns off for both legs
-def private fused_splice(t : T?; m : Model; cell : PrefillCell;
-                         bar : float) {   // nolint:LINT012,LINT019 - das_metal half
+//! `cut` names the splice's cuts in the log and the asserts; `same_pick` holds the two legs' next token alike
+def private fused_splice(t : T?; m : Model; cell : PrefillCell; bar : float; cut : string;
+                         same_pick : bool = false) {   // nolint:LINT012,LINT019 - das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let kdt = cell.kdt
         let prior_tail = get_metal_prefill_mm_tail()
@@ -733,22 +734,26 @@ def private fused_splice(t : T?; m : Model; cell : PrefillCell;
         set_metal_prefill_tall(prior_tall)
         set_metal_prefill_split_k(prior_sk)
         t |> success(metal_prefill_stats().prefills - pfsp0 == 3l,
-            "{kdt} splice leg served as THREE GPU prefills")
+            "{kdt} {cut} splice leg served as THREE GPU prefills")
         set_span_fuse(prior_fuse)
         let lmax = logits_maxdiff(lg_fused, lg_splice)
         let amax_f = argmax_of(lg_fused)
         let amax_s = argmax_of(lg_splice)
-        to_log(LOG_INFO, ("span-fused/{kdt} GPU fused-vs-splice prefill-logits maxdiff = {lmax} " +
+        to_log(LOG_INFO, ("span-fused/{kdt} {cut} GPU fused-vs-splice prefill-logits maxdiff = {lmax} " +
             "(argmax fused {amax_f} @{lg_fused[amax_f]}, splice {amax_s} @{lg_splice[amax_s]})\n"))
         var inscope pick_f <- [amax_f]
         var inscope pick_s <- [amax_s]
-        log_gen_texts(m, "span-fused/{kdt} pick", pick_f, pick_s)
-        t |> success(lmax < bar, "{kdt} fused == splice on the GPU ({lmax})")
+        log_gen_texts(m, "span-fused/{kdt} {cut} pick", pick_f, pick_s)
+        t |> success(lmax < bar, "{kdt} {cut}: fused within {bar} of the splice on the GPU ({lmax})")
+        if (same_pick) {
+            t |> equal(amax_s, amax_f, "{kdt} {cut}: fused and splice pick the same next token")
+        }
     }
 }
 
 //! the span-fused arm: head, media and tail in ONE device prefill per
-//! codec, npos % 64 == 32, and fused == splice on the device
+//! codec, npos % 64 == 32, the splice cut at multiples of 64 keys, and
+//! fused == splice on the device
 def private fused_metal(t : T?; m : Model; var kept : PrefillKept;
                         prompt : array<int64>) {   // nolint:LINT012,LINT019 - das_metal half
     return if (!arm_on(t, "span-fused"))
@@ -758,9 +763,15 @@ def private fused_metal(t : T?; m : Model; var kept : PrefillKept;
         if (ntarget > nfull) {
             ntarget -= 64l
         }
-        t |> success(ntarget % 64l == 32l && ntarget >= 96l,
-            "fused-turn shape pins the ceil32 tail block (npos = {ntarget})")
-        var inscope chunks <- cut_chunks(prompt, [ntarget * 2l / 5l, ntarget * 4l / 5l, ntarget])
+        //! the splice cuts on the flash's key step, so no window's last step slides back over keys another cut sums apart
+        let head_end = (ntarget * 2l / 5l) / 64l * 64l
+        let media_end = (ntarget * 4l / 5l) / 64l * 64l
+        let head_off = ntarget * 2l / 5l
+        let media_off = ntarget * 4l / 5l
+        t |> success(ntarget % 64l == 32l && head_end > 0l && media_end > head_end && head_off % 64l != 0l && media_off % 64l != 0l,
+            "fused-turn shape pins the ceil32 tail block (npos = {ntarget}, cuts at {head_end} and {media_end}, off the step at {head_off} and {media_off})")
+        var inscope chunks <- cut_chunks(prompt, [head_end, media_end, ntarget])
+        var inscope chunks_off <- cut_chunks(prompt, [head_off, media_off, ntarget])
         //! clean = 0 on every codec, the window attending its rows as the region stores them; a poisoned mask ~5.1
         let fbar = 1e-4
         kept.cells |> reserve(length(kept.cells) + 4)
@@ -773,11 +784,22 @@ def private fused_metal(t : T?; m : Model; var kept : PrefillKept;
                     "span-fused/{kdt}")
                 t |> success(metal_prefill_stats().prefills - pff0 == 1l,
                     "{kdt} fused turn served as ONE GPU prefill")
-                fused_splice(t, m, cell, fbar)
+                fused_splice(t, m, cell, fbar, "on-step")
+                var inscope off <- new_cell(m, PrefillReplay.fused, kdt, 24)
+                off.chunks := chunks_off
+                fused_splice(t, m, off, fused_off_step_bar(kdt), "off-step", true)
             }
             kept.cells |> emplace(cell)
         }
     }
+}
+
+//! the bar of a splice cut off the flash's key step, its media span across a key block: the windows' last steps sum keys in
+//! another order, a rounding the codecs carry into their codes - f16 reads 0.012, q8_0 0.095, tq4 2.47, nvfp4 2.23
+def private fused_off_step_bar(kdt : KVDtype) : float {
+    return 0.05 if (kdt == KVDtype.f16)
+    return 0.25 if (kdt == KVDtype.q8_0)
+    return 3.5
 }
 
 //! a media-turn arm on a 1B stamped as its arch: the replay, the

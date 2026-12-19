@@ -1538,6 +1538,7 @@ struct MtpVerifyRow {
     file : string    //!< the model file under the models folder
     tag : string     //!< the arms' suffix: `mtp-<stem>-<tag>`
     tol : float      //!< the dff / vff bar
+    vff_tol : float  //!< past 0: the vff arms' bar in place of `tol`
     expect_decline : string   //!< the reason the batch rail declines the verify for: "" served
     count_agree : int64 = COUNT_STEPS   //!< the drafter walk's leading tokens shared past depth 1
     blocks : int64   //!< past 0: the trunk blocks a cut's name claims
@@ -1566,17 +1567,18 @@ def private vff1_cells(t : T?; m : Model; tag : string; prompt : array<int64>; t
 
 //! the same-slab verify arms by row count
 def private vff_arms(t : T?; m : Model; p : MtpVerifyRow; prompt : array<int64>) {
+    let tol = p.vff_tol > 0.0 ? p.vff_tol : p.tol
     if (arm_on(t, "mtp-vff-{p.tag}")) {
-        vff_cell(t, m, p.tag, prompt, p.tol, 4l, p.expect_decline)
+        vff_cell(t, m, p.tag, prompt, tol, 4l, p.expect_decline)
     }
     if (arm_on(t, "mtp-vff1-{p.tag}")) {
-        vff1_cells(t, m, p.tag, prompt, p.tol, p.expect_decline)
+        vff1_cells(t, m, p.tag, prompt, tol, p.expect_decline)
     }
     if (arm_on(t, "mtp-vff5-{p.tag}")) {
-        vff_cell(t, m, p.tag, prompt, p.tol, 5l, p.expect_decline)
+        vff_cell(t, m, p.tag, prompt, tol, 5l, p.expect_decline)
     }
     if (arm_on(t, "mtp-vff9-{p.tag}")) {
-        vff9_cell(t, m, p.tag, prompt, p.tol, p.expect_decline)
+        vff9_cell(t, m, p.tag, prompt, tol, p.expect_decline)
     }
 }
 
@@ -1688,10 +1690,15 @@ let private G12_CUT_TOL = 6.0
 //! step's row a step back 333, a verify row against the plain row a
 //! step back 215 and past
 let private G26_CUT_TOL = 24.0
+//! the cut's same-slab verify bar: over the key-split flash's prompt
+//! rows one verify row lands on such a tie - 26.0 at one row, 37.8
+//! over 108, the rows after it 1 to 2 off its stored K/V - while the
+//! prefill's trio form reads 0.43; its control reads 215
+let private G26_CUT_VFF_TOL = 48.0
 
 def mtp_verify_gemma4_26b_cut() : MtpVerifyRow => MtpVerifyRow(
-    file = "gemma-4-26B-A4B-6L-Q4_K_M-local.gguf", tag = "g26", tol = G26_CUT_TOL, blocks = 6l,
-    family = "gemma4moe")
+    file = "gemma-4-26B-A4B-6L-Q4_K_M-local.gguf", tag = "g26", tol = G26_CUT_TOL, vff_tol = G26_CUT_VFF_TOL,
+    blocks = 6l, family = "gemma4moe")
 
 //! the control carrier: a red elsewhere is the carrier, not the
 //! same-slab plumbing

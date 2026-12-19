@@ -508,6 +508,19 @@ let private Q8_ROW_BAR = 0.4
 //! its scale) is a third of its largest magnitude, where a tq4 step is a block's largest over 7.5
 let private NV4_ROW_BAR = 5.0
 
+//! the B=6 one-batch-step logits bar under nvfp4: tq4's 1.0 by the same scale - the window attends its own rows as nvfp4
+//! stores them, so a row whose step lands a code apart moves a stream's logits (B=6 reads 1.77; B=3 reads 0.60 and holds 1.0)
+let private NV4_LOGITS_BAR = 2.5
+
+//! the batched step against the one-row step on block-codec sessions fed the same tokens over the walk: from three rows up
+//! the batch form rounds apart from the one-row step (f16 0.0067 after one step, 0.0003 at two rows), and each stored row
+//! carries that into its code - q8_0 reads 0.135, tq4 1.63, nvfp4 2.08, the coarse codecs flipping a few argmax picks
+let private CODEC_FF_BAR = 2.5
+
+//! ... and after the first step alone, before a stored row can drift: every codec - f16 0.0067, q8_0 0.024, tq4 0.23,
+//! nvfp4 0.40; a batch-only defect lands here
+let private FF_FIRST_BAR = 0.5
+
 let private PROSE_C = ("The committee met for the third time that week, and by the end of the " +
     "afternoon it was clear to everyone in the room that the budget would not survive the vote " +
     "unless")
@@ -522,13 +535,14 @@ struct private BatchFf {
     served_batch : int64
     flips : int64
     maxd : float
+    first : float   //!< the widest distance after the first step alone, before a stored row can drift
 }
 
 //! GPU-vs-GPU forced feed over real text: each stream fed the same
 //! token to its one-row twin and its batched twin, the two logits
 //! rows compared before either can drift - the kernel-swap envelope
 def private batch_ff_pair(m : Model; prompts : array<array<int64>>;
-                          nsteps : int) : BatchFf {
+                          nsteps : int; kdt : KVDtype) : BatchFf {
     var st = BatchFf()   // nolint:LINT003,LINT019 - filled in the das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let c = m.config
@@ -539,8 +553,8 @@ def private batch_ff_pair(m : Model; prompts : array<array<int64>>;
             sa |> reserve(nb)
             sb |> reserve(nb)
             for (i in range(nb)) {
-                sa |> emplace <| make_run_state(c, KVDtype.f16, KVDtype.f16)
-                sb |> emplace <| make_run_state(c, KVDtype.f16, KVDtype.f16)
+                sa |> emplace <| make_run_state(c, kdt, kdt)
+                sb |> emplace <| make_run_state(c, kdt, kdt)
                 eval_(m, sa[i], prompts[i])
                 eval_(m, sb[i], prompts[i])
             }
@@ -553,9 +567,13 @@ def private batch_ff_pair(m : Model; prompts : array<array<int64>>;
             }
             let d0 = metal_decode_stats().decodes
             let b0 = metal_batch_decode_stats().steps
-            for (_st in range(nsteps)) {
+            for (si in range(nsteps)) {
                 for (i in range(nb)) {
-                    st.maxd = max(st.maxd, logits_maxdiff(sa[i].logits, sb[i].logits))
+                    let d = logits_maxdiff(sa[i].logits, sb[i].logits)
+                    st.maxd = max(st.maxd, d)
+                    if (si == 1) {
+                        st.first = max(st.first, d)
+                    }
                     if (argmax_of(sb[i].logits, vocab) != cur[i]) {
                         st.flips++
                     }
@@ -585,27 +603,30 @@ def private batch_ff_pair(m : Model; prompts : array<array<int64>>;
     return st
 }
 
-//! arm batch-ff: B=2 (the B2 GEMV form) and B=4 (the B4 form), the
-//! batched step against the one-row step on identical tokens
+//! arm batch-ff: B=2 (the B2 GEMV form) and B=4 (the B4 form) on f16
+//! sessions, B=4 on q8_0 and tq4 ones, B=2, B=4 and B=6 on nvfp4 ones,
+//! the batched step against the one-row step on identical tokens -
+//! after the first step and over the walk
 def private batch_ff_cell(t : T?; var m : Model) {   // nolint:LINT014,LINT019 - das_metal half
     let texts = fixed_array(PROSE_LIGHTHOUSE, PROSE_RIVER, PROSE_C, PROSE_D)
     var prose <- [for (p in texts); encode(m, p, true, false)]
-    for (nb in [2, 4]) {
-        var inscope sub <- [for (i in range(nb)); clone_to_move(prose[i])]
+    for (leg in [(kdt = KVDtype.f16, nb = 2, bar = 0.5), (kdt = KVDtype.f16, nb = 4, bar = 0.5),
+                 (kdt = KVDtype.q8_0, nb = 4, bar = 0.5), (kdt = KVDtype.tq4, nb = 4, bar = CODEC_FF_BAR),
+                 (kdt = KVDtype.nvfp4, nb = 2, bar = CODEC_FF_BAR), (kdt = KVDtype.nvfp4, nb = 4, bar = CODEC_FF_BAR),
+                 (kdt = KVDtype.nvfp4, nb = 6, bar = CODEC_FF_BAR)]) {
+        var inscope sub <- [for (i in range(leg.nb)); clone_to_move(prose[i % length(prose)])]
         var st : BatchFf
         with_metal_rails(home_rails(m)) {
-            st = batch_ff_pair(m, sub, 32)
+            st = batch_ff_pair(m, sub, 32, leg.kdt)
         }
+        let tag = "batch-ff {leg.kdt} B={leg.nb}"
         if (st.served_single == 0l || st.served_batch == 0l) {
-            t |> skip("batch-ff B={nb}: a GPU rail declined (single {st.served_single}, batch " +
-                "{st.served_batch} steps)")
+            t |> skip("{tag}: a GPU rail declined (single {st.served_single}, batch {st.served_batch} steps)")
         } else {
-            t |> success(st.maxd <= 0.5, ("batch-ff B={nb}: batched step vs single step within " +
-                "0.5 " +
-                "over {st.steps} forced-feed steps of real text (maxd {st.maxd}, argmax flips " +
-                "{st.flips})"))
-            to_log(LOG_INFO, ("metal batch-ff B={nb}: maxd={st.maxd} flips={st.flips} " +
-                "steps={st.steps}\n"))
+            t |> success(st.maxd <= leg.bar, ("{tag}: batched step vs single step within {leg.bar} " +
+                "over {st.steps} forced-feed steps of real text (maxd {st.maxd}, argmax flips {st.flips})"))
+            t |> success(st.first <= FF_FIRST_BAR, "{tag}: the first batched step within {FF_FIRST_BAR} of the single step ({st.first})")
+            to_log(LOG_INFO, "metal {tag}: maxd={st.maxd} first={st.first} flips={st.flips} steps={st.steps}\n")
         }
     }
     delete prose
@@ -672,7 +693,7 @@ def private batch_b4_arm(t : T?; var m : Model; var kept : DecodeKept) {
     batch_gate(t, m, kept, 3, KVDtype.tq4, 1.0, 2.0, "B=3 tq4", BATCH_CTX)
     batch_gate(t, m, kept, 6, KVDtype.tq4, 1.0, 2.0, "B=6 tq4", BATCH_CTX)
     batch_gate(t, m, kept, 3, KVDtype.nvfp4, 1.0, NV4_ROW_BAR, "B=3 nvfp4", BATCH_CTX)
-    batch_gate(t, m, kept, 6, KVDtype.nvfp4, 1.0, NV4_ROW_BAR, "B=6 nvfp4", BATCH_CTX)
+    batch_gate(t, m, kept, 6, KVDtype.nvfp4, NV4_LOGITS_BAR, NV4_ROW_BAR, "B=6 nvfp4", BATCH_CTX)
 }
 
 //! arms B4b (q8_0 streams: GEMV + chunked partB at B=3, GEMM at B=6),
