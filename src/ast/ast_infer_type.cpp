@@ -3017,7 +3017,8 @@ namespace das {
                     if (!decl) {
                         error("typeinfo(offsetof<" + expr->subtrait + "> ...) field not found, " + describeType(expr->typeexpr), "", "",
                               expr->at, CompilationError::lookup_structure_field);
-                    } else if (expr->typeexpr->isFullySealed()) {
+                    } else if (sealedStructures.find(expr->typeexpr->structType) != sealedStructures.end() || expr->typeexpr->isFullySealed()) {
+                        sealedStructures.insert(expr->typeexpr->structType);
                         reportAstChanged();
                         return new ExprConstInt(expr->at, decl->offset);
                     } else {
