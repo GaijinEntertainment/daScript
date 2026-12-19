@@ -352,10 +352,8 @@ namespace das {
         if (auto aT = findArgumentOrResultAlias(fptr, name, true, constUnderDim)) {
             return aT;
         }
-        for ( auto gvar : globalsThatMayNameAlias() ) {
-            if ( auto vT = gvar->type->findAlias(name,false) ) {
-                return vT;
-            }
+        if ( auto vT = findGlobalAlias(name) ) {
+            return vT;
         }
         if (!typeNamedInLibrary(name)) {
             return nullptr;
@@ -364,18 +362,47 @@ namespace das {
             moduleScope.empty() ? nullptr : moduleScope.back());
         return (!mtd || mtd->isAlias()) ? nullptr : mtd;
     }
-    const vector<Variable *> & InferTypes::globalsThatMayNameAlias() const {
+    static void collectAliasNames(const TypeDecl * type, vector<uint64_t> & names) {
+        if ( type->baseType == Type::alias || type->baseType == Type::autoinfer ) return;
+        if ( !type->alias.empty() ) names.push_back(hash64z(type->alias.c_str()));
+        if ( type->firstType ) collectAliasNames(type->firstType, names);
+        if ( type->secondType ) collectAliasNames(type->secondType, names);
+        for ( auto & arg : type->argTypes ) {
+            if ( arg ) collectAliasNames(arg, names);
+        }
+    }
+    TypeDecl * InferTypes::findGlobalAlias(const string &name) const {
         auto & globals = thisModule->globals.each();
         if ( aliasGlobalsCount != globals.size() ) {
-            aliasGlobals.clear();
-            for ( auto & gvar : globals ) {
-                if ( gvar->type->computeAliasCache() || gvar->type->isAutoOrAlias() ) {
-                    aliasGlobals.push_back(gvar);
+            aliasGlobalsByName.clear();
+            aliasGlobalsPending.clear();
+            vector<uint64_t> names;
+            for ( uint32_t at = 0; at != uint32_t(globals.size()); ++at ) {
+                auto & type = globals[at]->type;
+                if ( type->isAutoOrAlias() ) {
+                    aliasGlobalsPending.push_back(at);
+                } else if ( type->computeAliasCache() ) {
+                    names.clear();
+                    collectAliasNames(type, names);
+                    sort(names.begin(), names.end());
+                    names.erase(unique(names.begin(), names.end()), names.end());
+                    for ( auto hName : names ) aliasGlobalsByName[hName].push_back(at);
                 }
             }
             aliasGlobalsCount = globals.size();
         }
-        return aliasGlobals;
+        auto itNamed = aliasGlobalsByName.find(hash64z(name.c_str()));
+        const vector<uint32_t> none;
+        auto & named = itNamed != aliasGlobalsByName.end() ? itNamed->second : none;
+        auto & pending = aliasGlobalsPending;
+        size_t n = 0, p = 0;
+        while ( n != named.size() || p != pending.size() ) {
+            auto at = (p == pending.size() || (n != named.size() && named[n] < pending[p])) ? named[n++] : pending[p++];
+            if ( auto vT = globals[at]->type->findAlias(name) ) {
+                return vT;
+            }
+        }
+        return nullptr;
     }
     TypeDeclPtr InferTypes::findAlias(const string &name, bool *constUnderDim) const {
         if (func) {
@@ -402,10 +429,8 @@ namespace das {
                 return cT;
             }
         }
-        for ( auto gvar : globalsThatMayNameAlias() ) {
-            if ( auto vT = gvar->type->findAlias(name) ) {
-                return vT;
-            }
+        if ( auto vT = findGlobalAlias(name) ) {
+            return vT;
         }
         if (!typeNamedInLibrary(name)) {
             return nullptr;
