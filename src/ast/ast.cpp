@@ -56,12 +56,17 @@ namespace das {
         return (module ? module->name+"::"+name : name); // + "#" + das_to_string(baseType);
     }
 
-    uint64_t Enumeration::getOwnSemanticHash ( HashBuilder & hb ) const {
+    uint64_t Enumeration::getOwnSemanticHash ( HashBuilder & hb, bool rtti ) const {
         hb.updateString(getMangledName());
         hb.update(baseType);
         for ( auto & e : list ) {
             hb.updateString(e.name);
             hb.update(e.value ? getConstExprIntOrUInt(e.value) : int64_t(-1));   // the folded constant, not the printer's text
+        }
+        if ( rtti ) {
+            for ( auto & ann : annotations ) {
+                if ( ann->annotation ) hb.updateString(ann->getMangledName());
+            }
         }
         return hb.getHash();
     }
@@ -184,15 +189,32 @@ namespace das {
         return aliases.find(aliasName);
     }
 
-    uint64_t Structure::getOwnSemanticHash(HashBuilder & hb, das_set<Structure *> & dep, das_set<Annotation *> & adep) const {
+    uint64_t Structure::getOwnSemanticHash(HashBuilder & hb, das_set<Structure *> & dep, das_set<Annotation *> & adep, bool rtti) const {
         hb.updateString(getMangledName());
-        hb.update(fields.size());
+        if ( rtti ) {
+            hb.update(bool(isClass));
+            hb.update(bool(isLambda));
+            for ( auto & ann : annotations ) {
+                if ( ann->annotation ) hb.updateString(ann->getMangledName());
+            }
+        }
+        hb.update(uint64_t(fields.size()));
         for ( auto & fld : fields ) {
             hb.updateString(fld.name);
-            hb.update(fld.type->getOwnSemanticHash(hb, dep, adep));
+            if ( rtti ) {
+                hb.update(bool(fld.privateField));
+                hb.update(bool(fld.classMethod));
+                for ( auto & arg : fld.annotation ) {
+                    hb.updateString(arg.name);
+                    hb.update(arg.type);
+                    hb.updateString(arg.sValue);
+                    if ( arg.type!=Type::none ) hb.update(arg.ulValue);
+                }
+            }
+            hb.update(fld.type->getOwnSemanticHash(hb, dep, adep, rtti));
         }
         aliases.foreach([&](const TypeDeclPtr & atype) {
-            hb.update(atype->getOwnSemanticHash(hb, dep, adep));
+            hb.update(atype->getOwnSemanticHash(hb, dep, adep, rtti));
             return true;
         });
         return hb.getHash();

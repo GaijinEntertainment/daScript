@@ -511,13 +511,10 @@ def addFunctionInfo(program : ProgramPtr; fnn : array<Function?>;
 }
 
 
-//! the main unit keeps the emitter's order minus the bodies; a shard
-//! shares the RTTI externs, its own copy of the call type-info
-//! arrays, the AOT prefixes and the prototypes
 def private shardSplit(var gen : StandaloneContextGen?) : tuple<main : string; common : string> {
-    let rtti = gen.helper->str()
-    let cut = find(rtti, "\n\n")
-    let externs = cut >= 0 ? slice(rtti, 0, cut + 1) : ""
+    let ns = "{gen.program.thisNamespace}"
+    let rtti = gen.helper->str(ns)
+    let tables = gen.helper->tables(ns)
     let prefixes = join(gen.aot_prefixes, "")
     let protos = build_string() $(w) {
         for (p in gen.pieces) {
@@ -525,16 +522,14 @@ def private shardSplit(var gen : StandaloneContextGen?) : tuple<main : string; c
         }
     }
     let main = build_string() $(w) {
-        write(w, "\n{rtti}{join(gen.type_info, "\n")}\n{prefixes}{protos}")
+        write(w, "\n{rtti}{gen->callTypeInfos(ns)}\n{prefixes}{protos}")
         for (p in gen.pieces) {
             write(w, p.text) if (p.kind == "main")
         }
     }
     let common = build_string() $(w) {
-        write(w, externs)
-        for (t in gen.type_info) {
-            write(w, "static {t}\n")
-        }
+        write(w, tables)
+        write(w, gen->callTypeInfos(ns))
         write(w, "{prefixes}{protos}")
     }
     return (main = main, common = common)

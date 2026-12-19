@@ -203,6 +203,10 @@ void testPipedDefaults(int32_t a, float b, const TBlock<void, int32_t, float> & 
     das_invoke<void>::invoke(context, at, blk, a, b);
 }
 
+int32_t any_extern_first_int ( vec4f arg ) {
+    return *cast<int32_t *>::to(arg);
+}
+
 vec4f new_and_init ( Context & context, SimNode_CallBase * call, vec4f * ) {
     TypeInfo * typeInfo = call->types[0];
     if ( typeInfo->dim || typeInfo->type!=Type::tStructure ) {
@@ -852,6 +856,8 @@ Module_UnitTest::Module_UnitTest() : Module("UnitTest") {
     addEquNeq<TestObjectFoo>(*this, lib);
     addExtern<DAS_BIND_FUN(complex_bind)>(*this, lib, "complex_bind",
         SideEffects::modifyExternal, "complex_bind");
+    addExtern<DAS_BIND_FUN(any_extern_first_int)>(*this, lib, "any_extern_first_int",
+        SideEffects::accessExternal, "any_extern_first_int")->arg("any");
     addInterop<new_and_init,void *,vec4f>(*this, lib, "new_and_init",
         SideEffects::none, "new_and_init");
     addInterop<test_escape_pure,int32_t,vec4f>(*this, lib, "test_escape_pure",
