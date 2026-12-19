@@ -607,12 +607,6 @@ namespace das {
                 }
             }
         }
-    // ExprLabel
-        virtual void preVisit ( ExprLabel * expr ) override {
-            Visitor::preVisit(expr);
-            auto sc = scopes.back();
-            sc->maxLabelIndex = das::max ( sc->maxLabelIndex, expr->label );
-        }
     // ExprBlock
         virtual void preVisit ( ExprBlock * block ) override {
             Visitor::preVisit(block);
@@ -628,7 +622,7 @@ namespace das {
             if ( block->isClosure ) {
                 blocks.push_back(block);
             }
-            scopes.push_back(block);
+            if ( block->finalList.size() || block->isClosure ) scopes.push_back(block);
             block->maxLabelIndex = -1;
             bool wideResult = block->isClosure && block->returnType && block->returnType->getArgumentSlots()!=1;
             if ( block->arguments.size() || block->copyOnReturn || block->moveOnReturn || wideResult ) {
@@ -649,7 +643,7 @@ namespace das {
             if ( inStruct ) {
                 return Visitor::visit(block);
             }
-            scopes.pop_back();
+            if ( block->finalList.size() || block->isClosure ) scopes.pop_back();
             if ( block->isClosure ) {
                 blocks.pop_back();
             }
@@ -657,8 +651,18 @@ namespace das {
         }
 
     // ExprBlockExpr
+        void markLabel ( ExprBlock * block, Expression * expr ) {
+            if ( expr->rtti_isLabel() ) {
+                block->maxLabelIndex = das::max(block->maxLabelIndex, static_cast<ExprLabel *>(expr)->label);
+            }
+        }
+        virtual void preVisitBlockFinalExpression ( ExprBlock * block, Expression * expr ) override {
+            Visitor::preVisitBlockFinalExpression(block, expr);
+            markLabel(block, expr);
+        }
         virtual void preVisitBlockExpression(ExprBlock* block, Expression* expr) override {
             Visitor::preVisitBlockExpression(block, expr);
+            markLabel(block, expr);
             if (!expr->rtti_isLet()) {
                 pushSp();
             }
@@ -843,7 +847,7 @@ namespace das {
             }
             for ( auto blk=scopes.rbegin(), blks=scopes.rend(); blk!=blks; ++blk ) {
                 auto pblock = *blk;
-                pblock->stackCleanVars.push_back(make_pair(var->stackTop, var->type->ref ? int(sizeof(void *)) : var->type->getSizeOf()));
+                if ( pblock->finalList.size() ) pblock->stackCleanVars.push_back(make_pair(var->stackTop, sz));
                 if ( pblock->isClosure ) break;
             }
             if ( var->init ) {
