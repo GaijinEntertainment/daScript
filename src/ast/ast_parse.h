@@ -11,6 +11,6 @@ namespace das {
     bool aotModuleHasName ( ProgramPtr program, const ModuleInfo & mod );
     bool canShareModule ( ProgramPtr program );
     void addNewModules ( ModuleGroup & libGroup, ProgramPtr program );
-    void recordCompiledModule ( AstSerializer * write, ModuleGroup & libGroup, const FileAccessPtr & access, const string & fileName,
+    void recordCompiledModule ( AstSerializer * write, const FileAccessPtr & access, const string & fileName,
         const ProgramPtr & program, Module * module );
 }

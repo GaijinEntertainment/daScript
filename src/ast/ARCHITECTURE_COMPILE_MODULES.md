@@ -39,22 +39,31 @@ The module cache is one stream in walk order. Modules are read from it in order 
 stale record; the rest compile as jobs, and the main thread then appends their records in walk
 order. A warm compile is a sequential read.
 
-## The record prefix hash {#module-cache-prefix}
+## The record key of a module and of a program {#program-record-key}
 
-Every module the walk serves from the stream or compiles from source gets a record key: the
-fields its record header carries (file name, size, content hash, flags, the inputs its macros
-pinned, its require names and declarations), laid out by the same writer the stream uses, and the
-policies the module compiled under. The writer chains the keys in walk order, starting from a hash
-of the stream's path, and keeps the chain at each module on the module group
-(`ModuleCacheState::prefixByFile`). The stream's name already folds the binaries, the host's command
-line and the `DAS*` environment, so equal prefixes at a module mean that every module up to it
-came from the same inputs. `module_cache_prefix_hash` answers it for a program's own module, and 0
-with no cache writer installed. A JIT that caches a context's code keys the cache by the prefix at
-the context's module: it is known once the module is served or compiled, before any body is
-simulated. Modules compiled as jobs are appended after the jobs, so a macro context simulated
-inside a job finds no prefix for its module yet; the program, simulated after the compile, always
-finds one. A served record whose payload then fails to read is compiled from source, and its key
-is chained again from the prefix before it, so the chain holds one key per module.
+Every module a compile serves from the stream or compiles from source gets a record key, kept on
+the module (`Module::recordKey`): a hash of the fields its record header carries (file name, size,
+content hash, flags, the inputs its macros pinned, its require names and declarations), laid out
+by the same writer the stream uses, and of the policies the module compiled under. A compile with
+no cache stream keys its modules the same way, so the key needs no cache file. A module that
+fails to compile gets no key and no record: a persistent stream's later writeback would carry
+it. The key is serialized with the module, so a program read back from its serialized form
+keeps its keys.
+
+`program_sources_key` sums the keys of every module of the program's library that has a das
+file - served or compiled, a shared module an earlier compile of the process promoted among
+them, by the key that compile gave it - and answers 0 when one of them has no key. A C++
+module has no key and is no term. `module_sources_key` sums the same over one module and every
+module it requires, directly or through another. `program_record_key` folds the program's sum
+with a stamp of the host (`ModuleFileCache::hostKey`) - the size and time of the binaries, the
+`DAS*` environment, and the command line and policies as `embeddedHostOptions` keys them - and
+answers 0 when the sum is 0, and in a build with no file I/O.
+
+A JIT that caches a context's code keys the cache at the context's program, by the record key
+where its code depends on the host and by the sources key where a salt of its own covers the
+host. A module gets its key when its own compile ends, after it is inferred, so a macro context
+of a module the compile parses from source finds no key for its module; the program, simulated
+after the compile, always finds one.
 
 ## Deadlock prevention {#deadlock-prevention}
 

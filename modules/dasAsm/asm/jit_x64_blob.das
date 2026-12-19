@@ -92,15 +92,15 @@ def can_cache_blob(prog : Program?) : bool =>
 //! the key of the blob of `prog`'s context, 0 when it has none
 [arch(at = "../ARCHITECTURE.md#blob-key")]
 def blob_key(prog : Program?) : uint64 {
-    let prefix = module_cache_prefix_hash(prog)
-    return 0ul if (prefix == 0ul || !can_cache_blob(prog))
+    let record_key = program_record_key(prog)
+    return 0ul if (record_key == 0ul || !can_cache_blob(prog))
     let cli <- parse_args(type<JitX64CliOptions>, get_program_args())
     var switches = "format {BLOB_FORMAT}"
     if (cli |> is_ok()) {
         let o = cli |> unwrap
         switches = "{switches} dump {o.dump} align {o.align} function_align {o.function_align}"
     }
-    return hash("{prefix:x} {switches}")
+    return hash("{record_key:x} {switches}")
 }
 
 //! `_anon_` makes it a folder the JIT cache's sweep tends

@@ -67,8 +67,9 @@ it calls but skips every builtin one, so a cached DLL keeps the code the old fla
 `__dasbind__` proxy, or retargets the call - updates
 `ARCHITECTURE_DASBIND.md#interpreter-extern-call` in the same change.**
 
-**A diff that changes what `ModuleFileCache::defaultPath`, `ModuleFileCache::embeddedHostOptions`
-or `ModuleFileCache::unkeyedHostArgc` folds into the module-cache key - the binary, the command
+**A diff that changes what `ModuleFileCache::defaultPath`, `hostStamp`,
+`ModuleFileCache::embeddedHostOptions` or `ModuleFileCache::unkeyedHostArgc` folds into the
+module-cache key - the binary, the command
 line, the environment names, or which script arguments count - updates
 `ARCHITECTURE.md#default-module-cache-path` in the same change.** The key is what stops a native-compiled module serving a cross compile, so a
 wrong description of it gets trusted.

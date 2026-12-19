@@ -1505,6 +1505,42 @@ namespace das {
     }
 #endif
 
+    // src/ast/ARCHITECTURE_COMPILE_MODULES.md#program-record-key
+    struct RecordKeySum {
+        uint64_t keys = 0;
+        bool     keyed = true;
+        void add ( const Module * m ) {
+            if ( !m->fromDasFile() ) return;
+            keyed = keyed && m->recordKey;
+            keys += m->recordKey;
+        }
+        uint64_t key () const { return keyed ? keys : 0; }
+    };
+
+    static void sumRequires ( Module * m, das_hash_set<Module *> & seen, RecordKeySum & sum ) {
+        if ( !seen.insert(m).second ) return;
+        sum.add(m);
+        for ( auto dep : m->requireModule ) sumRequires(dep.first, seen, sum);
+    }
+
+    uint64_t rtti_builtin_module_sources_key ( Module * module ) {
+        RecordKeySum sum;
+        das_hash_set<Module *> seen;
+        if ( module ) sumRequires(module, seen, sum);
+        return sum.key();
+    }
+
+    uint64_t rtti_builtin_program_sources_key ( const Program * program ) {
+        if ( !program || !program->thisModule || !program->thisModule->recordKey ) return 0;
+        RecordKeySum sum;
+        sum.add(program->thisModule.get());
+        program->library.foreach([&]( Module * m ) {
+            if ( m != program->thisModule.get() ) sum.add(m);
+            return sum.keyed;
+        }, "*");
+        return sum.key();
+    }
+
 #if !DAS_NO_FILEIO
     char * rtti_builtin_module_cache_path ( char * modName,
             const CodeOfPolicies & cop, Context * context,
@@ -1616,13 +1652,10 @@ namespace das {
         return found;
     }
 
-    // src/ast/ARCHITECTURE_COMPILE_MODULES.md#module-cache-prefix
-    uint64_t rtti_builtin_module_cache_prefix_hash ( const Program * program ) {
-        if ( !program || !program->thisModuleGroup || !program->thisModule ) return 0;
-        auto state = (ModuleCacheState *) program->thisModuleGroup->getUserData("module_cache_state");
-        if ( !state ) return 0;
-        auto it = state->prefixByFile.find(program->thisModule->fileName);
-        return it != state->prefixByFile.end() ? it->second : 0;
+    // src/ast/ARCHITECTURE_COMPILE_MODULES.md#program-record-key
+    uint64_t rtti_builtin_program_record_key ( const Program * program ) {
+        uint64_t sources = rtti_builtin_program_sources_key(program);
+        return sources ? hash_combine64(ModuleFileCache::hostKey(program->policies), sources) : 0;
     }
 
     // src/ast/ARCHITECTURE_BUILT.md#built-programs
@@ -1742,7 +1775,7 @@ namespace das {
         context->throw_error_at(at, "not supported with DAS_NO_FILEIO");
         return nullptr;
     }
-    uint64_t rtti_builtin_module_cache_prefix_hash ( const Program * ) {
+    uint64_t rtti_builtin_program_record_key ( const Program * ) {
         return 0;
     }
     FileInfo * rtti_builtin_program_file_info ( const Program *, const char * ) {
@@ -1932,10 +1965,18 @@ namespace das {
             *this, lib, "module_cache_verdict", SideEffects::accessExternal,
             "rtti_builtin_module_cache_verdict")
                 ->args({"moduleGroup","context","line"});
-        addExtern<DAS_BIND_FUN(rtti_builtin_module_cache_prefix_hash)>(
-            *this, lib, "module_cache_prefix_hash", SideEffects::accessExternal,
-            "rtti_builtin_module_cache_prefix_hash")
+        addExtern<DAS_BIND_FUN(rtti_builtin_program_record_key)>(
+            *this, lib, "program_record_key", SideEffects::accessExternal,
+            "rtti_builtin_program_record_key")
                 ->args({"program"});
+        addExtern<DAS_BIND_FUN(rtti_builtin_program_sources_key)>(
+            *this, lib, "program_sources_key", SideEffects::accessExternal,
+            "rtti_builtin_program_sources_key")
+                ->args({"program"});
+        addExtern<DAS_BIND_FUN(rtti_builtin_module_sources_key)>(
+            *this, lib, "module_sources_key", SideEffects::accessExternal,
+            "rtti_builtin_module_sources_key")
+                ->args({"module"});
         addExtern<DAS_BIND_FUN(rtti_builtin_program_file_info)>(
             *this, lib, "program_file_info", SideEffects::modifyArgumentAndExternal,
             "rtti_builtin_program_file_info")
