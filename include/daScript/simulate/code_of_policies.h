@@ -172,7 +172,7 @@ namespace das {
         string jit_path_to_shared_lib;           // Path to libDaScript. Optional, we'll try to find it in _das_root_/lib/ if not provided.
         string jit_path_to_linker;               // Path to linker. Optional, we'll use lld-link from LLVM on Windows (MSVC), clang on mingw, c++ otherwise.
     // one-liners
-        /*option*/ bool temp_table_lint_warning = false;
+        bool temp_table_lint_warning = false;
         bool module_cache = false;               // a script's compile_file runs under the default module cache
         /*option*/ uint32_t max_fast_call_depth = 0;  // 0 = unchecked.
         bool keep_symbol_tables = false;         // keep usedFunctions and the function/variable indices past the main simulate
