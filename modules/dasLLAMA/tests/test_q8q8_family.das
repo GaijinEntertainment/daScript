@@ -549,7 +549,7 @@ def private q8x16_gate(t : T?; n, ntok : int64) {
     }
 }
 
-let X16_SEAT_REQUIRES = "simd128|f16c,simd128|!avx2"   //! the 16-bit rows families' `requires=` (`dasllama_math_gen.das`)
+let X16_SEAT_REQUIRES = "simd128|f16c,simd128|!avx2"   //! the 16-bit rows families' `requires=` (`dasllama_math_gen_x16.das`)
 
 //! a 16-bit rows seat emits exactly where the build's class passes the families' gate and the run stamps kernels
 def private seat_follows_the_class(t : T?; seat : bool) {

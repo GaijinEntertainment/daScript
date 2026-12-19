@@ -38,7 +38,7 @@ any sibling companion that sends a reader to it.
   (`ARCHITECTURE_ENGINE_SERVING.md#prefix-tail-page`), its checkpoints on a recurrent model, a cached
   context in a file (`ARCHITECTURE_ENGINE_SERVING.md#context-file`), the reasoning budget that closes a
   thinking span, the speculative rounds held to a tool call (`ARCHITECTURE_ENGINE_SERVING.md#mtp-calls-only`), and the host pool behind device-home streams (`ARCHITECTURE_ENGINE_SERVING.md#device-home-pool`).
-- `ARCHITECTURE_ENGINE_FORMATS.md` - the format, load-rail and CPU-kernel-tier charters, plus
+- `ARCHITECTURE_ENGINE_FORMATS.md` - the format, load-rail and CPU-kernel-tier charters (`dasllama_math_gen*.das` among them), plus
   the shapes they key off - the bigram merge heap the two LLM tokenizer backends run
   (`ARCHITECTURE_ENGINE_FORMATS.md#bpe-merge-heap`), the one RoPE fill over a position source
   (`ARCHITECTURE_ENGINE_FORMATS.md#rope-one-fill`), and the Model's per-format plane table, its

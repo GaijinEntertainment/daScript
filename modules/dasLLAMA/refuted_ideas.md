@@ -28,7 +28,7 @@ the batch walk instead unpacks a per-token-block byte panel from the packed plan
 
 ## Padding a two-row verify to the four-token tile
 
-**Code:** `kq_batch_cell_gen` and its `tile4` companion in `dasllama/dasllama_math_gen.das`.
+**Code:** `kq_batch_cell_gen` and `kq_tile4_gen` in `dasllama/dasllama_math_gen_kq_walk.das`.
 **Idea:** pad the speculative round's two-row verify to the four-token kq tile with zero rows instead of running two
 single-row GEMV passes.
 **Lost because:** the kq batch path is compute-bound, about half dequant and half dots a row, so the two padded rows
@@ -63,7 +63,7 @@ since that order streams the K pass twice as fast.
 
 ## The AMX bf16 perm over the bias-128 plane
 
-**Code:** the `amx_bf16` perms and the `vpdpbusd` `bias = 128` perms in `dasllama/dasllama_math_gen.das`.
+**Code:** the `amx_bf16` perms and the `vpdpbusd` `bias = 128` perms in `dasllama/dasllama_math_gen_q8.das`.
 **Idea:** stamp the `amx_bf16` perm over the bias-128 int8 plane, because the vnni512 class's bias-128 lattice leads
 the amx class's.
 **Lost because:** the amx perm's panel must un-bias the plane and its GEMV and `tile4` companion ride the biased lattice,
@@ -72,7 +72,7 @@ which costs more than the bias saves.
 
 ## Folding the iq1 offset term per superblock
 
-**Code:** `iq1sq8_rm_gemv_gen` and `iq1mq8_rm_gemv_gen` in `dasllama/dasllama_math_gen.das`.
+**Code:** `iq1sq8_rm_gemv_gen` and `iq1mq8_rm_gemv_gen` in `dasllama/dasllama_math_gen_rows_kq.das`.
 **Idea:** take the iq1 row-major GEMV's offset term as one vector product a superblock, or load iq1s's strip scales
 with one vector load.
 **Lost because:** the per-strip fold of the offset term (`9 x` the strip's activation sum) is already cheap, and
@@ -82,7 +82,7 @@ either reshaping costs more than it saves.
 ## The int8 matrix-unit tile
 
 **Code:** `amx_bf16_tile` in `dasllama/dasllama_gemm_tile_amx.das`, the q8 and superblock tile families in
-`dasllama/dasllama_math_gen.das`, `performance/defaults/x86-amx.tune-defaults.json`.
+`dasllama/dasllama_math_gen_q8.das` and `dasllama/dasllama_math_gen_kq_*.das`, `performance/defaults/x86-amx.tune-defaults.json`.
 **Idea:** run the q8 and superblock tiles on the AMX int8 tile multiply (`TDPBSSD`): a value form, a `latch` form that
 names fixed tile registers and leaves the tile config to a companion, and a `pipe` form that folds one block's scales
 while the next block multiplies.
@@ -94,7 +94,7 @@ margin is not kept.
 
 ## Other digit extractions in the x64 TQ1_0 tile
 
-**Code:** `tq1q8_tile_gen` in `dasllama/dasllama_math_gen.das`, `tsb_trits` in `dasllama/dasllama_gemm_tile_sb.das`.
+**Code:** `tq1q8_tile_gen` in `dasllama/dasllama_math_gen_kq_nibble.das`, `tsb_trits` in `dasllama/dasllama_gemm_tile_sb.das`.
 **Idea:** take a TQ1_0 trit on the 256- and 512-bit perms by a 16-bit multiply-high (`mulhi`) or by nibble tables
 (`shuf`), in place of the two rounding byte averages (`ARCHITECTURE_ENGINE_FORMATS_TQ2.md#tq1-trit-columns`).
 **Lost because:** the rounding averages and the saturated subtract are the target's own byte instructions (VPAVGB,

@@ -127,8 +127,9 @@ serves every file's plane as that one format, whatever its disk type.
 **A diff that adds a `KqFmt` member that is not on `KQ_DISCRETE_UNSTAMPED`
 (`dasllama/dasllama_kqformat.das`), or takes a member off that list, gives the member, in the same
 change, one device plane layout that the Vulkan and the CUDA kernels both read and a CPU row-major
-kernel family (a `[tune]` family in `dasllama/dasllama_math_gen.das` stamping
-`dasllama/dasllama_gemm_rows_sb.das` or `dasllama/dasllama_gemm_rows_rm.das`) that reads those planes in place.** The CPU reads a
+kernel family (a `[tune]` family in `dasllama/dasllama_math_gen_rows_kq.das` stamping
+`dasllama/dasllama_gemm_rows_sb.das`, or in `dasllama/dasllama_math_gen_rows.das` stamping
+`dasllama/dasllama_gemm_rows_rm.das`) that reads those planes in place.** The CPU reads a
 streamed MoE expert's weights from the device planes, so a member with no such kernel needs a second
 copy of them (`ARCHITECTURE_CPU_KERNELS.md#row-major-walk`).
 

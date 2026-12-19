@@ -13,7 +13,7 @@ require dasllama/dasllama_convert       // cvt_f32_to_f16_sat - the transducer's
 // Disk-order -> compute-order kernel data repacking, ALL weight formats, platform-neutral.
 // Each repack rearranges one 2D tensor IN PLACE into the grp<mr> interleave the stamped CPU
 // row cores read; GPU backends never repack (they gather device planes in dasllama_layout).
-// Number sources stay with their owners: dasllama_math_gen's `_gen` twins feed stamped
+// Number sources stay with their owners: the dasllama_math_gen_* `_gen` twins feed stamped
 // companion numbers, dasllama_math's `_bake` selectors feed cross-box override numbers —
 // this module is the pure transform, parameterized by (mr, wbias, kgroup).
 

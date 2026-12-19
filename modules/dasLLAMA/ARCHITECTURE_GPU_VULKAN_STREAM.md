@@ -42,7 +42,7 @@ stream off are not supported there and the load fails by name (`pool_prompt_refu
 **The host's share is the rare rail: one fork a batch, a lane runs an expert's rows whole.** The
 batch's (expert, row) pairs are chunked across the lanes in expert order; a lane gathers a run of
 one expert's activation rows contiguous into its own scratch and runs the run's gate and up as one
-batched call each (`kq_expert_batch_core` / `b32_expert_batch_core`, `dasllama_math_gen.das`: the
+batched call each (`kq_expert_batch_core` in `dasllama_math_gen_kq_walk.das`, `b32_expert_batch_core` in `dasllama_math_gen_b32.das`: the
 batch slot's cell walk with no dispatch, the tile over the whole quads of rows and the rows core
 over the plane for each row past them), the act and the requant a row, the down batched, and
 parks each row into the window's slot rows. A lane's context holds every global as zero, so the

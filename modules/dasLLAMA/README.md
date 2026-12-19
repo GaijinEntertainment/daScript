@@ -175,7 +175,8 @@ modules/dasLLAMA/
     dasllama_gpu_math.das     #   the ALU helpers both kernel homes splice into shader bodies (ksign7, iq3s_signed, softcap_exp)
     dasllama_gpu_kernels_common.das # the kernels both GPU homes stamp from one class template
     dasllama_gpu_resident.das #   the whole-model resident driver both discrete homes share — residency plan, upload, a MoE's host layers, a declined load failing by name
-    dasllama_math_gen.das     #   the stamped GEMM tier — the [tune] families, manifest > per-ISA fallback chain; registers "arm64-gen"/"x64-gen" (load-select repack backends; traversals read the stamped layout)
+    dasllama_math_gen.das     #   the stamped GEMM tier — registers "arm64-gen"/"x64-gen" (load-select repack backends; traversals read the stamped layout), manifest > per-ISA fallback chain
+    dasllama_math_gen_*.das   #   its [tune] families, one file a kernel family: q8 (and mx4), kq_k / kq_nibble (and tq1, tq2) / kq_grid, rows / rows_kq, b32, x16; base = what they share, kq_ref = the reference bodies, kq_walk = the batch walk
     dasllama_gemm_schema.das  #   the layout descriptor the stamped kernels and the load-time repack share
     dasllama_gemm_tile_f32.das #  the f32 GEMM tile templates and the half-convert answer
     dasllama_gemm_rows_x16.das #  the 16-bit rows kernels' templates (wasm, x86 without AVX2)

@@ -70,7 +70,7 @@ residual round runs at the greedy round's wall, or a measurement says why it can
 
 ## The CPU batch tile has no two-token form
 
-**Code:** `kq_batch_cell_gen` (`dasllama/dasllama_math_gen.das`), `sbg_tile_template` (`dasllama/dasllama_gemm_tile_sb.das`).
+**Code:** `kq_batch_cell_gen` (`dasllama/dasllama_math_gen_kq_walk.das`), `sbg_tile_template` (`dasllama/dasllama_gemm_tile_sb.das`).
 **Problem:** The tile takes four tokens and runs the tail a GEMV a row, so the two-row speculative verify dequantizes
 every weight twice; padding the two rows to four tokens costs more.
 **Done when:** The template takes the token count as a perm with a two-token tile, the tail walk uses it for two and

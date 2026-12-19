@@ -309,7 +309,7 @@ PLE token table, so a per-32 member reaching `kq_fmt_of` brings the PLE gather's
 every backend (`ple_gather_row` on the CPU, the Metal PLE gather twins, the Vulkan `EMB` leaf the
 resident plan seats the table under).
 
-## CPU kernels - `dasllama_math_default.das`, `dasllama_math_gen.das`, `dasllama_math.das`, `dasllama_repack.das`
+## CPU kernels - `dasllama_math_default.das`, `dasllama_math_gen*.das`, `dasllama_math.das`, `dasllama_repack.das`
 
 - **Read the reference build's CPU kernel for the format FIRST** - `ggml-cpu/arch/x86/quants.c`
   `ggml_vec_dot_<fmt>_q8_K` (and the arm twin) in a llama.cpp checkout. Map each technique it
@@ -343,7 +343,10 @@ resident plan seats the table under).
   k6, k3) writes its quant half by hand. A format with both d and dmin takes a field-major grp
   scale header (`[16 sc x mr][mr x f16 d][mr x f16 dmin]`, k2's field list) so `load_f16_vec_at`
   serves d and dmin as vectors; the repack and both grp readers move in one bit-exact step.
-- `dasllama_math_gen.das`: `<fmt>q8_layout_gen` (the layout companion), `<fmt>_grp_row_dot` (the
+- The stamped tier, four files. The tune grid sits in its family's file (`dasllama_math_gen_kq_k.das`,
+  `dasllama_math_gen_kq_nibble.das` or `dasllama_math_gen_kq_grid.das`), the scalar reference in
+  `dasllama_math_gen_kq_ref.das`, the dispatch overloads and the walk in
+  `dasllama_math_gen_kq_walk.das`, the backend rows in `dasllama_math_gen.das`: `<fmt>q8_layout_gen` (the layout companion), `<fmt>_grp_row_dot` (the
   scalar grp reference = the stubs' body and the repack oracle) with its `KqTag_<fmt>` overload of
   `grp_row_dot` - `tests/_kq_dot.das` stamps that family over every `KqFmt` member, so a format
   without one fails the compile - `<fmt>q8_gemv_gen` (body `kq_gemv_ref(..., KqTag_<fmt>())`, which
@@ -357,7 +360,7 @@ resident plan seats the table under).
   silently decodes as k6), `kq_batch_kernel_gen` tail, `kq_batch_groupn_gen` tail, `kq_groupn_gen`
   (two ladders), both `register_kernel_backend` rows (`kq_rows_<fmt> = @@<fmt>q8_gemv_gen`). The
   tile's `tile4` companion (`ARCHITECTURE_CPU_KERNELS_TILES.md#amx-bf16-tile`): the stub
-  `<fmt>q8_tile4_gen` (body `kq_tile_ref(<id>, ...)`) with its `tune_companion` row
+  `<fmt>q8_tile4_gen` (body `kq_tile_ref(<id>, int64(<fmt>q8_layout_gen()), ...)`) with its `tune_companion` row
   (`src = "sbg_tile_template"`, `bind = "fmt=<fmt>;form=tile4"`),
   the format's `KqTag_<fmt>` overload of `kq_tile4_gen` - a `KqFmt` member without one fails the
   compile - and, for a format whose tile reads the packed planes (`kq_reads_packed_planes`), its arm
@@ -369,12 +372,12 @@ resident plan seats the table under).
   layout companion and the tuner's completeness check all resolve it by name, and its stubs'
   reference bodies serve every tier where nothing stamps.
 - The AMX bf16 leg (`ARCHITECTURE_CPU_KERNELS_TILES.md#amx-bf16-tile`): q40's grid carries an
-  `amx_bf16` row, and a family that copies it owes the leg's companions. In
-  `dasllama_math_gen.das`: the stubs `<fmt>q8_tileform_gen` (returns 0), `<fmt>q8_amx_cfg_gen`,
+  `amx_bf16` row, and a family that copies it owes the leg's companions. Beside
+  the grid: the stubs `<fmt>q8_tileform_gen` (returns 0), `<fmt>q8_amx_cfg_gen`,
   `<fmt>q8_witness_gen` and `<fmt>q8_panel_gen` (body `kq_panel_rows_bf16(<id>, ...)`) with
   their `tune_companion` rows (`sbg_tileform_template`, `amx_cfg_template`, `amx_witness_template`,
-  and `sbg_panel_template` bound to the format), and the format's `KqTag_<fmt>` overload of
-  `kq_tileform`, `kq_amx_arm` and `kq_panel_gen` - a `KqFmt` member without one fails the compile.
+  and `sbg_panel_template` bound to the format), and, in `dasllama_math_gen_kq_walk.das`, the format's
+  `KqTag_<fmt>` overload of `kq_tileform`, `kq_amx_arm` and `kq_panel_gen` - a `KqFmt` member without one fails the compile.
   In `dasllama_gemm_panel_bf16.das`: the format's arm in `pnl_scale` and in `amx_kq_panel`'s
   decode. In
   `harness/gen_x64_emission_probe.das`: the panel registry; in `harness/gen_x64_emission_check.sh`, which
@@ -414,7 +417,7 @@ one-line overloads, never a kernel shape:
   `expand_nl32_grp_row`, `dequant_nl32_plane_block`, `nl32_grp_row_dot`), q51 and q5032 the 5-bit
   bodies through the tag's `b5_level` / `b5_fold` / `b5_bytes` overloads (`dot_b5q8_scalar`,
   `expand_b5_row`, `expand_b5_grp_row`, `dequant_b5_plane_block` in `dasllama_convert.das`,
-  `b5_grp_row_dot` in `dasllama_math_gen.das`).
+  `b5_grp_row_dot` in `dasllama_math_gen_b32.das`).
 - **Around them:** the member in `kq_dense_b32` (`dasllama_kqformat.das`) - `[b32_portable_slots]`
   generates the three portable stamps `<fmt>q8_batch_kernel` / `<fmt>q8_groupn_kernel` /
   `<fmt>q8_batch_groupn_kernel` and their `register_b32_portable` row off that predicate, the
@@ -431,11 +434,11 @@ one-line overloads, never a kernel shape:
   dot vs fp64, groupn / batch / batch-groupn bit-match, the grp expand twins at mr 4/8, the GPU
   gather off grp planes) - the format adds its `p32_*` leaf overloads - plus the identity /
   inverse-map cells in `tests/test_repack.das`.
-- **The gen-tier family** is q51's shape twice over. In `dasllama_math_gen.das`: the layout
+- **The gen-tier family** is q51's shape twice over. In `dasllama_math_gen_b32.das`: the layout
   companion, the grp scalar walk (`<fmt>_grp_row_dot`), the `[tune_perm]` tile with its GEMV and
-  layout companions, the format's `B32Slots` row in `gen_b32_slots` - its `rows` core among the slots, the one a
-  fused decode chain reads (`chain_servable`; a row without it leaves the chains to the per-op dispatches) - and its
-  `set_bake_b32_repack` line, and the groupn / batch / batch-groupn slots - the slots are ONE body
+  layout companions, the format's `B32Slots` row in `gen_b32_slots` (`dasllama_math_gen.das`, as is the `set_bake_b32_repack` line) - its `rows` core among the slots, the one a
+  fused decode chain reads (`chain_servable`; a row without it leaves the chains to the per-op dispatches) -
+  and the groupn / batch / batch-groupn slots - the slots are ONE body
   over the tag (`b32g_*`: layout, the tile and GEMV stamps, the scalar tail dot, and whether the
   fold reads the per-32 activation sums), so a per-32 format writes its leaves and those one-line
   overloads. The tile row is `tune(src = "b32g_tile_template", bind = "fmt=<fmt>")` with
@@ -496,7 +499,7 @@ its `[tune]` rows. The IQ4_XS arms:
    `sb_min_term`: k4's fold with the min term dropped.
 3. The bf16 panel (`dasllama_gemm_panel_bf16.das`, `ARCHITECTURE_CPU_KERNELS_TILES.md#amx-bf16-tile`), for the
    AMX leg: the format's scale row in `pnl_scale`.
-4. The `[tune]` rows (`dasllama_math_gen.das`, `ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-stamp`): the tile binds `fmt=iq4xs` on `sbg_tile_template`, and the
+4. The `[tune]` rows (`dasllama_math_gen_kq_nibble.das`, `ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-stamp`): the tile binds `fmt=iq4xs` on `sbg_tile_template`, and the
    `iq4xsq8_*` companions bind it on `sbg_gemv_template`, `sbg_panel_template` and, with `form=tile4`, on
    `sbg_tile_template` again;
    the layout, tile-form, config and witness companions take `grp_layout_template`,
@@ -602,8 +605,9 @@ The IQ4_XS arms:
    superblock format (its codes, sub-scales and the min or offset term; a codebook-grid block's weights come off
    `sb_grid_weights` and the format's table in `sb_tables`), `rm_rows` (`dasllama_gemm_rows_rm.das`) for a
    per-32 one or an affine member (`kq_mlx_affine`: its codes unsigned, the (scale, bias) pair a 64-group, the
-   bias term over the activation sum); in `dasllama_math_gen.das` the `[tune]` family `<fmt>q8_rm_gemv_gen`
-   (`sb_rm_gemv_template` or `b32_rm_gemv_template` bound to the format; the shared perms; the tile stub
+   bias term over the activation sum); the `[tune]` family `<fmt>q8_rm_gemv_gen`
+   (`sb_rm_gemv_template` in `dasllama_math_gen_rows_kq.das` or `b32_rm_gemv_template` in
+   `dasllama_math_gen_rows.das`, bound to the format; the shared perms; the tile stub
    `<fmt>q8_rm_tile4_gen`, bound the same way, and the witness stub `<fmt>q8_rm_witness_gen`
    (`rm_witness_template`) ahead of it as its companions, the
    reference `rm_kq_rows_ref` over the device-plane decode `rm_kq_dev_row`, which takes the format's arm, or the
