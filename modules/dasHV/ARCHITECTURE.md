@@ -90,3 +90,14 @@ for the process when the module is created, on every platform that has it. The w
 fails with an error, the request fails, and the das caller gets a null response, as it does
 for a refused connection. A supervisor that polls the health of a child it has just ended
 (`utils/watchdog`) depends on this.
+
+## libhv is linked in one group with OpenSSL
+
+`libhv.a` is a file the build names by path, so CMake knows nothing it depends on, and it writes
+a shared library once on a link line, where it first needs one. A static executable that also
+links dasCrypto gets `libssl.so` ahead of `libhv.a`; a linker that keeps only the shared
+libraries already needed when it reads them (`--as-needed`, the default of Debian's and Ubuntu's
+gcc) drops `libssl.so` there, and the `SSL_*` calls of `libhv.a` stay unresolved. `SETUP_HV`
+(`CMakeLists.txt`) therefore links `libhv.a` and the OpenSSL libraries as one `LINK_GROUP`, which
+CMake keeps together and in that order. The MSVC and Apple linkers read every library before
+they resolve, so those builds link `libhv` by itself.
