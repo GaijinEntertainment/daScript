@@ -395,6 +395,87 @@ def test_panic_wrapper_keys_the_dll(t : T?) {
     t |> equal(folds.real_wrappers, 0ul, "the wrapper state folds nothing")
 }
 
+struct private PartitionLocals {
+    compiled : bool
+    local_names : string
+    local_names_without_root_main : string
+    local_names_under_real_wrappers : string
+    library_key : uint64
+    library_key_without_root_main : uint64
+    library_key_without_local_set : uint64
+    library_key_with_only_inner : uint64
+    library_key_with_only_called : uint64
+}
+
+def private partition_local_names(funcs : array<FunctionPtr>) : string {
+    var names <- [for (fn in funcs); string(fn.name);
+        where g_partition_local |> key_exists(intptr(fn))]
+    names |> sort()
+    return join(names, " ")
+}
+
+def private key_with_only_local(prog : Program?; funcs : array<FunctionPtr>;
+                                local_name : string) : uint64 {
+    g_partition_local |> clear()
+    for (fn in funcs) {
+        if (fn.name == local_name) {
+            g_partition_local |> insert(intptr(fn))
+        }
+    }
+    return fold_jit_only_inputs(prog, funcs, 0ul)
+}
+
+def private partition_locals_of(prog : Program?; library, root : Module?) : PartitionLocals {
+    var res = PartitionLocals(compiled = true)
+    let lib_funcs <- named(library, "")
+    var all <- named(library, "")
+    all |> push_from(named(root, "main"))
+    let before = g_jit_wrappers
+    g_jit_wrappers = JitWrappers.panic
+    settle_panic_wrappers(prog, all)
+    res.library_key_without_local_set = fold_jit_only_inputs(prog, lib_funcs, 0ul)
+    settle_partition_local(prog, all)
+    res.local_names = partition_local_names(all)
+    res.library_key = fold_jit_only_inputs(prog, lib_funcs, 0ul)
+    settle_panic_wrappers(prog, lib_funcs)
+    settle_partition_local(prog, lib_funcs)
+    res.local_names_without_root_main = partition_local_names(all)
+    res.library_key_without_root_main = fold_jit_only_inputs(prog, lib_funcs, 0ul)
+    g_jit_wrappers = JitWrappers.wrapper
+    settle_panic_wrappers(prog, all)
+    settle_partition_local(prog, all)
+    res.local_names_under_real_wrappers = partition_local_names(all)
+    res.library_key_with_only_inner = key_with_only_local(prog, lib_funcs, "lib_inner")
+    res.library_key_with_only_called = key_with_only_local(prog, lib_funcs, "lib_called")
+    g_jit_wrappers = before
+    g_panic_wrapped |> clear()
+    g_partition_local |> clear()
+    return res
+}
+
+[test(description = "a split exe keeps an always-inline function local to its partition when its own module's calls alone reach it: a call from another module, an address, a global's initializer, an export and an init each keep its symbols, and another module's first call moves the partition's key")]
+def test_partition_local_functions(t : T?) {
+    var res : PartitionLocals
+    compile_for_jit("{get_this_module_dir()}/_exe_partition_local_root.das", false) $(var program) {
+        res = partition_locals_of(get_ptr(program),
+            find_module(program, "_exe_partition_local_lib"), get_this_module(program))
+    }
+    if (!res.compiled) {
+        t |> failure("_exe_partition_local_root.das did not compile with its library in it")
+        return
+    }
+    t |> equal(res.local_names, "lib_inner", "each other way to reach a helper keeps its symbols")
+    t |> equal(res.local_names_under_real_wrappers, "", "under real wrappers no function is local")
+    t |> equal(res.local_names_without_root_main, "lib_called lib_inner",
+        "a helper no other module calls is local")
+    t |> success(res.library_key != res.library_key_without_root_main,
+        "another module's first call of a helper moves the key of the helper's partition")
+    t |> success(res.library_key != res.library_key_without_local_set,
+        "the key folds the local set")
+    t |> success(res.library_key_with_only_inner != res.library_key_with_only_called,
+        "the key says which function is local, not only how many are")
+}
+
 [test(description = "a handled layout term changes when the field's offset, the field, the type or the module changes, and a type's size is a term apart from a field's offset")]
 def test_layout_term(t : T?) {
     let base = handled_layout_term("ast", "ExprBlock", "list", 64ul)

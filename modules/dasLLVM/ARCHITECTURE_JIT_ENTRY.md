@@ -106,6 +106,9 @@ function or in another one, changes the key.
 each function it untags (`ARCHITECTURE.md#pointer-alias-model`): the verdict is computed over the
 whole candidate set in `make_jit_plan`, before either key, and a body in one partition can flip a
 function's verdict in another, so a partition key without it would serve a tagged object back.
+`fold_partition_local` folds the name of each function a split exe keeps local to its partition
+(`ARCHITECTURE_EXE.md#split-exe-partition-local`): another module's first call of one needs its
+symbols back, and no AOT hash of its own partition changes.
 `fold_solid_globals` folds the place of each solid-context global a function uses, after the
 global's name. Code addresses such a global as the globals block plus that constant, and the block
 holds the used globals of every module, so a global the main file gains moves the globals of a
@@ -156,6 +159,7 @@ set itself is a JIT-only input: an interpreted function that starts to call a JI
 that function's wrapper and no AOT hash, so `fold_panic_wrappers` folds each panic wrapper after its
 function's name into `fold_jit_only_inputs` (`#hint-folds`). The plan settles the set over the
 candidates, before either key; the emitter settles it again over the functions it emits, because a
-candidate the content gate drops runs interpreted and its callees need real wrappers. In an exe or
-a library a wrapper is private and only a registration refers to one, so LLVM drops the others in
-either state; the state changes the code of a JIT run.
+candidate the content gate drops runs interpreted and its callees need real wrappers. In a library
+or an exe of one unit a wrapper is private and only a registration refers to one, so LLVM drops the
+others in either state. A split exe keeps the wrapper of every function that is not partition-local
+(`ARCHITECTURE_EXE.md#split-exe-partition-local`), and there the state decides its body.

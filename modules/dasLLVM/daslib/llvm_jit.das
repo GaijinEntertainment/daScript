@@ -845,12 +845,13 @@ class public LlvmJitVisitor : AstVisitor {
         }
     }
 
+    [arch(at="../ARCHITECTURE_EXE.md#split-exe-partition-local")]
     def add_llvm_functions(fun : FunctionPtr) {
         thisFunc = fun
         let fnmna = uid.get_dll_fn_name(fun)
-        // split mode: function impls (never blocks/lambdas - those stay partition-local) are
-        // cross-partition callable
-        build_llvm_function_pair(fnmna, isCMRES(fun), fun.arguments, fun.result, null, fun.annotations, g_jit_split_active)
+        let cross_module = g_jit_split_active && !(g_partition_local |> key_exists(intptr(fun)))
+        build_llvm_function_pair(fnmna, isCMRES(fun), fun.arguments, fun.result, null,
+            fun.annotations, cross_module)
         if (is_never_fast_math(fun.annotations)) {
             LLVMAddTargetDependentFunctionAttr(ffunc, JIT_NEVER_FAST_MATH_ATTR, "")
         }
