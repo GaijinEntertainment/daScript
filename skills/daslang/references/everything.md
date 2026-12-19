@@ -3282,15 +3282,19 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 
 - `gpu_device_kv_checkpoint` - Keep a device-home recurrent `session`'s state at its position beside its rows, so a later request that opens with exactly those tokens adopts it from the parked claim.
 - `gpu_device_kv_checkpoint_rows` - The positions a device-home recurrent stream's region keeps its state at, at once: a stream's checkpoint stops past that count would evict one another.
-- `gpu_device_kv_checkpoints` - The positions a parked `claim`'s checkpoints hold its recurrent state at (empty where it is dead).
+- `gpu_device_kv_checkpoints` - The positions a parked `claim`'s checkpoints hold its recurrent state at (empty where it is dead); on a home that keeps its own regions a live session's claim answers too.
 - `gpu_device_kv_claim` - The claim a live device-home `session` holds its region under (0 = none).
+- `gpu_device_kv_copy` - Copy the first `npos` rows a live or parked `claim` holds, on the device, into a region for the fresh device-home `session` (`n_past` becomes `npos`), the claim keeping its own: a prefix shared with no host pool.
+- `gpu_device_kv_evict_first` - A parked `claim` whose rows another region holds whole gives its region up `first` when a fresh session needs one, and returns to its least recently used order once `first` is false; a no-op off a home that keeps its own regions (Metal).
 - `gpu_device_kv_export` - Copy the rows `[lo, hi)` the region of a live or parked `claim` holds down into the paged `host` session's pages (grown to `hi`), so a prefix cache keeps them past the region.
+- `gpu_device_kv_floor` - The fewest rows a copy or an adoption of `claim` takes: under that the ring layers no longer hold the opening.
 - `gpu_device_kv_import` - Bring the first `npos` rows of the paged `host` session up into a region for the fresh device-home `session`, whose `n_past` becomes `npos`; a recurrent state goes in the session's host arrays first.
 - `gpu_device_kv_parked_pos` - The position a kept `claim`'s recurrent state stands at - the one row count `gpu_device_kv_adopt` may take on a recurrent model; 0 where the claim is gone or the model keeps no recurrent state.
 - `gpu_device_kv_parked_snapshot` - The recurrent state a parked `claim` keeps at position `at` (where its state stands, or a checkpoint), copied off the device into `into` (moved in; `prefix_take_spare` hands one whose arrays keep their room) shaped as `like`; `pos` -1 where none stands at `at`.
-- `gpu_device_kv_pool_armed` - Whether a paged scheduler keeps its device-home streams' openings in its prefix cache too (`DASLLAMA_DEVICE_POOL`, on unless set to 0).
+- `gpu_device_kv_pool_armed` - Whether a paged scheduler keeps its device-home streams' openings in its prefix cache too (`DASLLAMA_DEVICE_POOL` not off; under auto a Metal scheduler whose pool does not fit keeps none).
 - `gpu_device_kv_pool_moves` - The rows `gpu_device_kv_export` brought down and `gpu_device_kv_import` took up since the process started, with the wall each direction took, and the wall `gpu_device_kv_snapshot` spent on states.
 - `gpu_device_kv_snapshot` - The recurrent state a live device-home `session` held at `at` (where it stands, or a kept checkpoint) copied off its region into `into` (moved in), the region left as it stands - a session the driver does not hold flushes as `dn_snapshot_take` does; `pos` -1 where no state stands at `at`.
+- `gpu_device_kv_unheld` - The regions no live device-home session and no parked claim holds on a home that keeps its own regions (Metal); 0 elsewhere.
 - `gpu_device_kv_victim_claims` - The claims whose regions the next `n` fresh device-home sessions bind - the least recently used regions no live session holds - and so lose, on the home that serves `model`'s device-home sessions.
 - `gpu_resident_mtp_device_home` - Whether `model`'s self-speculation (MTP/NextN) serves device-home sessions: the draft head, its verify and a rejected round's rollback all run on the device, so a speculating scheduler may keep its streams' caches there.
 

@@ -112,7 +112,7 @@ require ../harness/_parity_dump.das   // the parity dump round trip on the -MTP-
 // two-window K-quant feed and the two-window head warm skip where the prompt window is not the file's 512 rows. Under
 // DASLLAMA_CUDA=1 the Vulkan home's own cells (the four-length and K-quant feeds' census witnesses, the f32-chain witness,
 // the window cells) give way to the CUDA home's, and the NVFP4 leaf cells skip on a card below the FP4 rung (`FP4_RUNG_SM`).
-// Under DASLLAMA_DEVICE_POOL=0 the pool cells hold the off rail or skip. The half state's way-back cell skips off the Vulkan
+// Under DASLLAMA_DEVICE_POOL=off the discrete homes' pool cells hold the off rail or skip; the Metal ones pin the pool on. The half state's way-back cell skips off the Vulkan
 // home and where the load keeps the recurrent state f32 (`recurrent_state f32`, or a head whose decay passes 1). The segmented window's capture cell skips under
 // DASLLAMA_GPU_DN_SNAPS=1: a region then keeps one checkpoint row, and the cell plants two. The regions rig's no-cache scheduler cell skips its
 // cache-on control on every file here: a recurrent model's claim keeps its state at its last row only, so an opening that ends

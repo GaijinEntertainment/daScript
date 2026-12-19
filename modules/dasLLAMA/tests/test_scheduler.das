@@ -135,6 +135,31 @@ def test_checkpoint_stops_plan(t : T?) {
     }
 }
 
+[test(description = "A Metal-image scheduler's device fit: `device_fit_why` refuses streams whose weights, regions and recurrent states pass the working set, naming the bytes, and `device_pool_choice` keeps the host pool on, off, or - auto - where it fits beside them")]
+def test_scheduler_device_fit(t : T?) {
+    let mib = 1048576ul
+    let fit = DeviceFit(working_set = 1000ul * mib, image = 400ul * mib, regions = 500ul * mib, states = 50ul * mib)
+    t |> equal(device_fit_why(fit, 8l, 4096l, KVDtype.f16), "", "weights, regions and states under the working set: served")
+    let over = DeviceFit(working_set = 1000ul * mib, slices = 12l, image = 400ul * mib, regions = 600ul * mib, states = 50ul * mib)
+    let why = device_fit_why(over, 8l, 4096l, KVDtype.f16)
+    t |> success(find(why, "8 stream(s) of 4096 rows of f16 K/V in 12 region(s)") == 0 && find(why, "600 MiB of regions") >= 0 && find(why, "1050 MiB, past the device's working set of 1000 MiB") >= 0,
+        "past the working set: refused with the bytes named: {why}")
+    t |> equal(device_fit_why(DeviceFit(image = 1ul << 40ul), 8l, 4096l, KVDtype.f16), "", "a device that names no working set refuses nothing")
+    t |> success(device_pool_choice(DevicePoolMode.auto_fit, fit, 40ul * mib), "auto: a pool that fits beside them is kept")
+    t |> success(!device_pool_choice(DevicePoolMode.auto_fit, fit, 60ul * mib), "auto: a pool past the working set is not kept")
+    t |> success(device_pool_choice(DevicePoolMode.on, fit, 60ul * mib), "on: the pool is kept past the working set")
+    t |> success(!device_pool_choice(DevicePoolMode.off, fit, 0ul), "off: no pool, however small")
+    t |> success(device_pool_choice(DevicePoolMode.auto_fit, DeviceFit(image = 1ul << 40ul), 1ul << 40ul), "auto: a device that names no working set keeps the pool")
+    let pin = get_device_pool_pin_()
+    for (spelled, mode in ["0", "false", "off", "no", "OFF", "1", "on", "true", "yes", "auto", "AUTO"],
+            [DevicePoolMode.off, DevicePoolMode.off, DevicePoolMode.off, DevicePoolMode.off, DevicePoolMode.off,
+             DevicePoolMode.on, DevicePoolMode.on, DevicePoolMode.on, DevicePoolMode.on, DevicePoolMode.auto_fit, DevicePoolMode.auto_fit]) {
+        set_device_pool_pin_(spelled)
+        t |> equal(device_pool_mode(), mode, "DASLLAMA_DEVICE_POOL={spelled} reads as {mode}")
+    }
+    set_device_pool_pin_(pin)
+}
+
 [test(description = "A scheduler over a model that holds no weight plane on the host is refused at creation, by name, where its streams outnumber the armed driver's device regions - the text the server's slot refusal gives, with the library's remedy; one stream, or a model that holds its planes, is served")]
 def test_scheduler_regions_refusal(t : T?) {
     var shell = Model()

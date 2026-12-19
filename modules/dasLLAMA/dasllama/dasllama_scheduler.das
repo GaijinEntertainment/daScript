@@ -247,7 +247,7 @@ struct Scheduler {
     // paged serving (page_rows > 0 at create): sessions page KV out of the pool, and finished
     // streams donate their pages to the prefix cache so repeat prefixes skip their prefill
     paged : bool
-    pooled : bool                           //! a Metal-image model's scheduler asked for pages: `pool` and `prefix` stand behind its device-home streams' regions alone
+    pooled : bool                           //! a Metal-image model's scheduler asked for pages and keeps a host pool (`DASLLAMA_DEVICE_POOL`): `pool` and `prefix` stand behind its device-home streams' regions alone
     turn_close : int = TURN_CLOSE_BY_KIND   //! a finished turn's close: `turn_closes` reads it
     pool : KVPool
     prefix : PrefixCache
@@ -357,6 +357,7 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
         mtp_head_left_refusal(model)
     }
     let dflt = chunk_defaults(model)
+    let fit = model.metal_blob ? device_fit_checked(model, kv_dtype, max(1l, max_streams)) : DeviceFit()   //! refused ahead of every room and workspace the scheduler states
     var sch <- Scheduler(ws <- create_batch_workspace(model), max_streams = max(1l, max_streams),
                          max_queue = max(1l, max_queue), chunk_tokens = chunk_tokens > 0l ? chunk_tokens : dflt.chunk,
                          idle_chunk_tokens = idle_chunk_tokens >= 0l ? idle_chunk_tokens : dflt.idle,
@@ -370,13 +371,54 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
     }
     if (page_rows > 0l) {
         sch.paged = !model.metal_blob   //! a Metal-image model's streams take no page: their K/V is a device region each
-        sch.pooled = model.metal_blob
         sch.pool <- create_kv_pool(model, page_rows, kv_dtype)
         let stream_rows = sch.paged ? sch.max_streams * (model.config.seq_len + page_rows) : model.config.seq_len + page_rows   //! the pooled form holds the carrier's one context beside the cache's pages
-        kv_pool_reserve(sch.pool, stream_rows + prefix_groups * page_rows)
-        sch.prefix <- create_prefix_cache(prefix_groups, prefix_states, prefix_state_bytes)
+        let positions = stream_rows + prefix_groups * page_rows
+        sch.pooled = model.metal_blob && device_pool_kept(fit, kv_pool_row_bytes(sch.pool) * uint64(positions))
+        if (sch.pooled || sch.paged) {
+            kv_pool_reserve(sch.pool, positions)
+            sch.prefix <- create_prefix_cache(prefix_groups, prefix_states, prefix_state_bytes)
+        }
     }
     return <- sch
+}
+
+def private device_fit_checked(model : Model; kv_dtype : KVDtype; streams : int64) : DeviceFit {
+    let kdt = kv_codec_for(model.config, kv_dtype)
+    let fit = device_home_fit(model, kdt, kdt, streams, 0ul)
+    let why = device_fit_why(fit, streams, model.config.seq_len, kdt)
+    if (!empty(why)) {
+        panic("dasllama_scheduler: {why}")
+    }
+    return fit
+}
+
+//! why `streams` streams of `rows` rows of `kdt` K/V pass the working set `fit` reads, the bytes named; "" where they fit or `fit` names none
+def device_fit_why(fit : DeviceFit; streams, rows : int64; kdt : KVDtype) : string {
+    let need = fit_need(fit, 0ul)
+    return "" if (fit_holds(fit, need))
+    return "{streams} stream(s) of {rows} rows of {kdt} K/V in {fit.slices} region(s) - the other schedulers' streams and the regions asked beside them - take {int64(fit.regions >> 20ul)} MiB of regions and {int64(fit.states >> 20ul)} MiB of recurrent state beside {int64(fit.image >> 20ul)} MiB of weights - {int64(need >> 20ul)} MiB, past the device's working set of {int64(fit.working_set >> 20ul)} MiB: serve fewer streams or a shorter context"
+}
+
+//! the device memory `fit`'s weights, regions and states take beside a host pool of `pool_bytes`
+def private fit_need(fit : DeviceFit; pool_bytes : uint64) : uint64 => fit.image + fit.regions + fit.states + pool_bytes
+
+//! `need` bytes fit `fit`'s working set: under it, or a device that names none and so bounds nothing
+def private fit_holds(fit : DeviceFit; need : uint64) : bool => fit.working_set == 0ul || need <= fit.working_set
+
+//! whether a Metal-image scheduler keeps a host pool of `pool_bytes` under `mode` beside `fit`
+[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
+def device_pool_choice(mode : DevicePoolMode; fit : DeviceFit; pool_bytes : uint64) : bool
+    => mode == DevicePoolMode.on || (mode == DevicePoolMode.auto_fit && fit_holds(fit, fit_need(fit, pool_bytes)))
+
+//! the host pool's choice for a scheduler under the knob, said with the knob's spelling and, under auto, the bytes it weighed
+def private device_pool_kept(fit : DeviceFit; pool_bytes : uint64) : bool {
+    let mode = device_pool_mode()
+    let kept = device_pool_choice(mode, fit, pool_bytes)
+    let need = fit_need(fit, pool_bytes)
+    let weighed = mode == DevicePoolMode.auto_fit ? ": {int64(need >> 20ul)} MiB with the pool's {int64(pool_bytes >> 20ul)} MiB {kept ? "fits" : "passes"} the device's working set of {int64(fit.working_set >> 20ul)} MiB" : ""
+    to_log(LOG_INFO, "dasLLAMA scheduler: {kept ? "a host pool keeps openings behind the streams' regions" : "no host pool: a new stream copies its opening off another stream's region on the device"} (DASLLAMA_DEVICE_POOL={device_pool_spelling()}{weighed}; on, off or auto)\n")
+    return kept
 }
 
 //! Serve the streams admitted from here on as DEVICE-HOME sessions (`on`), or as the scheduler was created. Only an idle
@@ -387,8 +429,8 @@ def set_device_kv(var sch : Scheduler; on : bool) : bool {
         to_log(LOG_INFO, "dasLLAMA scheduler: streams admitted from here on are {on ? "device-home (their K/V lives only on the GPU)" : "host-cached"} (set_device_kv)\n")
         if (on && (sch.paged || sch.pooled)) {
             let pool_words = (gpu_device_kv_pool_armed()
-                ? "keeps their openings in host RAM too (DASLLAMA_DEVICE_POOL=0 turns it off)"
-                : "is off (DASLLAMA_DEVICE_POOL=0): the regions' claims alone hold openings")
+                ? "keeps their openings in host RAM too (DASLLAMA_DEVICE_POOL=off turns it off)"
+                : "is off (DASLLAMA_DEVICE_POOL=off): the regions' claims alone hold openings")
             to_log(LOG_INFO, "dasLLAMA scheduler: the host pool {pool_words}\n")
             if (sch.mtp && gpu_device_kv_pool_armed()) {
                 to_log(LOG_INFO, "dasLLAMA scheduler: a speculating scheduler keeps the host pool only where the driver runs its whole round on the device (gpu_resident_mtp_device_home); elsewhere the regions' claims alone hold openings\n")
@@ -921,11 +963,14 @@ def private reap_finished(m : Model; var sch : Scheduler) {
 
 //! why the scheduler cannot save or restore a context now; "" where it can
 def private context_file_why(m : Model; sch : Scheduler) : string {
-    return "the scheduler keeps no prefix cache: paged serving is off" if (!sch.paged && !sch.pooled)
+    if (!sch.paged && !sch.pooled) {
+        return (sch.pool.page_rows > 0l ? "the streams' regions keep no host pool (DASLLAMA_DEVICE_POOL={device_pool_spelling()}): their rows live on the GPU alone"
+            : "the scheduler keeps no prefix cache: paged serving is off")
+    }
     return "the scheduler's streams keep their rows in their own device regions and it is not in device mode: no prefix cache holds a row" if (sch.pooled && !sch.device_kv)
     return "a request is in flight ({length(sch.streams)} active, {length(sch.queue)} queued)" if (!empty(sch.streams) || !empty(sch.queue))
     if (sch.device_kv && !device_pool_on(m, sch, sch.pool_host)) {
-        return "the streams are device-home and keep no host pool (DASLLAMA_DEVICE_POOL=0, or a scheduler whose streams cannot use one): their rows live on the GPU alone"
+        return "the streams are device-home and keep no host pool (DASLLAMA_DEVICE_POOL=off, or a scheduler whose streams cannot use one): their rows live on the GPU alone"
     }
     return ""
 }
@@ -1003,7 +1048,7 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
             st.n_prefilled = matched
             st.n_cached = matched
             sch.cached_tokens += matched
-            to_log(LOG_INFO, "[stream {st.id}] device prefix: {matched}/{length(st.prompt)} tok {hit.pooled ? "taken up from the host pool" : "already on the device"} (stops at {st.ckpt_head_at}, {st.ckpt_sys_at}, {st.ckpt_at}, {st.ckpt_end_at}; pool {length(sch.prefix.states)} checkpoints, {sch.prefix.state_bytes / 1048576l} MB)\n")
+            to_log(LOG_INFO, "[stream {st.id}] device prefix: {matched}/{length(st.prompt)} tok {hit.pooled ? "taken up from the host pool" : hit.copied ? "copied off another stream's region" : "already on the device"} (stops at {st.ckpt_head_at}, {st.ckpt_sys_at}, {st.ckpt_at}, {st.ckpt_end_at}; pool {length(sch.prefix.states)} checkpoints, {sch.prefix.state_bytes / 1048576l} MB)\n")
         } elif (sch.paged && st.no_cache) {
             st.session <- create_session(m, sch.pool)
             to_log(LOG_INFO, "[stream {st.id}] prefix cache: none asked for, full {length(st.prompt)}-tok prefill, no checkpoints\n")
@@ -1567,33 +1612,110 @@ def private park_stream(m : Model; var sch : Scheduler; var st : Stream) {
         return
     }
     while (long_length(sch.parked) >= sch.max_streams) {
-        flush_parked(m, sch, 0, 0l)
-        drop_parked(sch, 0)
+        let at = parked_drop_at(m, sch)
+        flush_parked(m, sch, at, 0l)
+        drop_parked(sch, at)
     }
     sch.parked |> emplace(ParkedKv(claim = claim, tokens := sch.donate_toks, whole = !empty(st.session.dn_state_prefix), tails <- tails))
 }
 
 //! The longest opening a fresh device-home `session` can start `prompt` from, attached: the parked rows sharing it on the device,
-//! or the host pool's copy where that is longer (taken up into a region). `pooled` says which served it.
+//! a live stream's copied off its region, or the host pool's where that is longer (taken up into a region). `pooled` and
+//! `copied` say which served it.
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#device-home-pool")]
-def private device_attach(m : Model; var sch : Scheduler; var session : Session; prompt : array<int64>) : tuple<n : int64; pooled : bool> {
-    let dev = parked_best(sch, prompt)
+def private device_attach(m : Model; var sch : Scheduler; var session : Session; prompt : array<int64>) : tuple<n : int64; pooled : bool; copied : bool> {
+    var held_elsewhere <- mark_held_elsewhere(m, sch)
+    let dev = parked_best(sch, prompt, held_elsewhere)
+    delete held_elsewhere
+    let live = live_best(sch, prompt)
     log_parked(sch, prompt)
+    let device_n = max(live.n, dev.n)
     if (device_pool_on(m, sch, session)) {
         let recurrent = !empty(session.dn_state_prefix)
         let pool_n = recurrent ? prefix_state_match_len(sch.prefix, prompt) : prefix_match_len(sch.prefix, sch.pool, prompt)
-        if (pool_n > dev.n || dev.at < 0) {   //! a region another claim holds is about to be taken: its tails go to the pool first
+        if (pool_n > device_n || dev.at < 0 || live.n > dev.n) {   // a region another claim holds is about to be taken: its tails go to the pool first
             flush_victims(m, sch)
         }
-        if (pool_n > dev.n) {
+        if (pool_n > device_n) {
             let n = pool_import(m, sch, session, prompt)
-            return (n = n, pooled = true) if (n > 0l)
+            return (n = n, pooled = true, copied = false) if (n > 0l)
         }
         if (dev.at >= 0 && !empty(sch.parked[dev.at].tails) && dev.n < sch.parked[dev.at].tails[0]) {
             flush_parked(m, sch, dev.at, dev.n)   //! another conversation on the claim's opening rewrites the rows past it; the claim's own next turn, past its first tail, supersedes them
         }
     }
-    return (n = parked_adopt(sch, session, dev.at, dev.n), pooled = false)
+    let src = live.n > dev.n ? live.claim : parked_copy_claim(sch, dev.at, dev.n)
+    if (src != 0l && gpu_device_kv_copy(m, session, src, device_n)) {
+        if (!empty(session.ple_prev)) {
+            ple_window_seed(session.ple_prev, prompt, device_n)
+        }
+        return (n = device_n, pooled = false, copied = true)
+    }
+    return (n = parked_adopt(sch, session, dev.at, dev.n), pooled = false, copied = false)
+}
+
+[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
+def private parked_copy_claim(sch : Scheduler; at : int; n : int64) : int64 {
+    return 0l if (at < 0 || n <= 0l || n >= long_length(sch.parked[at].tokens) || gpu_device_kv_unheld() <= 0l)
+    return sch.parked[at].claim
+}
+
+//! the parked claim a full list gives up: the first whose rows another region holds whole, else the oldest
+[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
+def private parked_drop_at(m : Model; sch : Scheduler) : int {
+    var held_elsewhere <- mark_held_elsewhere(m, sch)
+    var at = 0
+    for (h, i in held_elsewhere, count()) {
+        if (h) {
+            at = i
+            break
+        }
+    }
+    delete held_elsewhere
+    return at
+}
+
+[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
+def private mark_held_elsewhere(m : Model; sch : Scheduler) : array<bool> {
+    var out : array<bool>
+    out |> resize(length(sch.parked))
+    return <- out if (!m.metal_blob)   // a discrete home's regions sit in its driver's mirror: no claim is marked
+    for (p, pi in sch.parked, count()) {
+        continue if (p.whole)
+        let n = long_length(p.tokens)
+        var elsewhere = false
+        for (q, qi in sch.parked, count()) {
+            elsewhere ||= (qi != pi && (long_length(q.tokens) > n || (long_length(q.tokens) == n && qi > pi)) && common_prefix_len(q.tokens, p.tokens) == n
+                && gpu_device_kv_floor(q.claim) <= n)
+        }
+        for (st in sch.streams) {
+            elsewhere ||= (st.session.kv_pinned && !st.no_cache && min(st.n_prefilled, st.session.n_past) >= n && common_prefix_len(st.prompt, p.tokens) == n
+                && gpu_device_kv_floor(gpu_device_kv_claim(st.session)) <= n)
+        }
+        gpu_device_kv_evict_first(p.claim, elsewhere)
+        out[pi] = elsewhere
+    }
+    return <- out
+}
+
+//! the claim of the live stream whose laid-down prompt rows share the longest opening with `prompt`, short of its last token, and that length; 0 and 0 for none
+[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
+def private live_best(sch : Scheduler; prompt : array<int64>) : tuple<claim : int64; n : int64> {
+    var best = (claim = 0l, n = 0l)
+    for (st in sch.streams) {
+        continue if (!st.session.kv_pinned || st.no_cache)
+        let claim = gpu_device_kv_claim(st.session)
+        continue if (claim == 0l)
+        var n = min(common_prefix_len(st.prompt, prompt), min(min(st.n_prefilled, st.session.n_past), long_length(prompt) - 1l))
+        if (!empty(st.session.dn_state_prefix)) {
+            n = claim_state_at(claim, n, st.session.n_past)
+        }
+        continue if (n < gpu_device_kv_floor(claim))   // the ring layers past the opening: nothing to copy
+        if (n > best.n) {
+            best = (claim = claim, n = n)
+        }
+    }
+    return best
 }
 
 //! what the device holds for `prompt`, a parked claim a line: its rows, the opening it shares with the prompt, the positions its
@@ -1608,7 +1730,8 @@ def private log_parked(sch : Scheduler; prompt : array<int64>) {
 
 //! The parked claim sharing the longest opening with `prompt` (always short of its last token, whose logits the prefill must
 //! produce), a recurrent claim only at a position its state stands at: its index and that opening's length, -1 and 0 for none
-def private parked_best(sch : Scheduler; prompt : array<int64>) : tuple<at : int; n : int64> {
+[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
+def private parked_best(sch : Scheduler; prompt : array<int64>; held_elsewhere : array<bool>) : tuple<at : int; n : int64> {
     var best = -1
     var best_len = 0l
     for (p, pi in sch.parked, count()) {
@@ -1620,7 +1743,8 @@ def private parked_best(sch : Scheduler; prompt : array<int64>) : tuple<at : int
         if (p.whole) {
             n = parked_state_at(p, n)
         }
-        if (n > best_len) {
+        continue if (n < gpu_device_kv_floor(p.claim))   // the ring layers past the opening: nothing to adopt
+        if (n > best_len || (n > 0l && n == best_len && held_elsewhere[pi] && !held_elsewhere[best])) {
             best = pi
             best_len = n
         }
@@ -1769,10 +1893,14 @@ def private pool_import(m : Model; var sch : Scheduler; var session : Session; p
 
 //! the longest opening of a recurrent claim `p` within `n` shared tokens at which a state stands: all of its tokens, else its
 //! longest checkpoint under `n`; 0 where none does
-def private parked_state_at(p : ParkedKv; n : int64) : int64 {
-    return n if (n == long_length(p.tokens))
+def private parked_state_at(p : ParkedKv; n : int64) : int64 => claim_state_at(p.claim, n, long_length(p.tokens))
+
+//! the deepest position at or under `n` a live or parked `claim`'s recurrent state stands at: `state_pos`, where it stands now, or
+//! a checkpoint row's
+def private claim_state_at(claim, n, state_pos : int64) : int64 {
+    return n if (n == state_pos)
     var best = 0l
-    var ckpts <- gpu_device_kv_checkpoints(p.claim)
+    var ckpts <- gpu_device_kv_checkpoints(claim)
     for (c in ckpts) {
         if (c <= n && c > best) {
             best = c

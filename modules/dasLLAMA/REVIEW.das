@@ -96,6 +96,7 @@ var private FACADE_DEFS_WITHOUT_TUTORIAL <- {
     "gpu_device_kv_claim", "gpu_device_kv_victim_claims", "gpu_device_kv_parked_pos",   //! the scheduler's region bookkeeping behind park and adopt
     "gpu_device_kv_checkpoint", "gpu_device_kv_checkpoints", "gpu_device_kv_checkpoint_rows",   //! the scheduler's recurrent checkpoints on a parked region, and how many a region keeps
     "gpu_device_kv_export", "gpu_device_kv_import",   //! the scheduler's moves between a region and its paged prefix pool
+    "gpu_device_kv_copy", "gpu_device_kv_evict_first", "gpu_device_kv_floor", "gpu_device_kv_unheld",   //! the scheduler's copy of a shared opening off another stream's region, and its pick of the regions to give up first
     "gpu_device_kv_snapshot", "gpu_device_kv_parked_snapshot", "prefix_take_spare",   //! the scheduler's recurrent-state copies off a region into its prefix cache
     "prefix_state_match_len", "prefix_attach_state_split", "prefix_state_touch",   //! the scheduler's lookups of a recurrent checkpoint in its prefix cache
     "prefix_share_pages", "prefix_insert_snapshot",   //! the scheduler's writes of shared pages and device-taken checkpoints into its prefix cache

@@ -3774,6 +3774,7 @@ def private qsa_pool_keys_run(t : Model; runs : array<QsaPageRun>; qoff, qpool :
 [init]
 def private device_copy_register {
     register_device_copy(@@device_copy_run)
+    register_decode_init(@@metal_decode_init)
     register_qsa_pool_keys(@@qsa_pool_keys_run)
 }
 
