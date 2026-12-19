@@ -64,7 +64,7 @@ struct Config {
     @clarg_doc = "Compile with the [inline] and auto inliners off, to tell inliner growth from the rest"
     no_inline : bool
 
-    @clarg_doc = "What to repeat, comma-separated: stmts, funcs, structs, fields, globals, exprs, or all (default stmts)"
+    @clarg_doc = "What to repeat, comma-separated: stmts, funcs, structs, fields, globals, exprs, depth, chain, or all (default stmts)"
     kinds : string
 
     @clarg_name = "log-optimization"
@@ -88,7 +88,11 @@ struct Sample {
     status : string
     seconds : float
     mem_mb : float
+    sim_seconds : float
+    sim_mem_mb : float
+    sim_status : string
     error : string
+    sim_error : string
 }
 
 struct FileReport {
@@ -110,11 +114,19 @@ def reset_peak_memory : int64 {
     return proc_status_kb("VmRSS:")
 }
 
+def write_result(path : string; res : Sample) {
+    fopen(path, "wb") $(f) {
+        if (f != null) {
+            let js = JV((status = res.status, seconds = res.seconds, mem_mb = res.mem_mb,
+                sim_seconds = res.sim_seconds, sim_mem_mb = res.sim_mem_mb,
+                sim_status = res.sim_status, error = res.error, sim_error = res.sim_error))
+            fwrite(f, write_json_compact(js))
+        }
+    }
+}
+
 def compile_child(path, result : string; no_inline, log_optimization : bool) : int {
-    var status = "fail"
-    var error = ""
-    var seconds = 0.0
-    var mem_mb = 0.0
+    var res = Sample(status = "fail")
     using() $(var cop : CodeOfPolicies) {
         using() $(var mg : ModuleGroup) {
             var inscope access <- make_file_access("")
@@ -126,36 +138,47 @@ def compile_child(path, result : string; no_inline, log_optimization : bool) : i
             let rss0 = reset_peak_memory()
             let t0 = ref_time_ticks()
             compile_file(path, access, unsafe(addr(mg)), cop) $(ok; _program; issues) {
-                seconds = float(get_time_usec(t0)) / 1000000.0
+                res.seconds = float(get_time_usec(t0)) / 1000000.0
                 let peak = proc_status_kb("VmHWM:")
-                mem_mb = peak > rss0 ? float(peak - rss0) / 1024.0 : 0.0
+                res.mem_mb = peak > rss0 ? float(peak - rss0) / 1024.0 : 0.0
                 if (log_optimization) {
                     to_log(LOG_WARNING, "{issues}\n")
                 }
                 if (ok) {
-                    status = "ok"
+                    res.status = "ok"
+                    res.sim_status = "unfinished"
+                    write_result(result, res)
+                    let srss0 = reset_peak_memory()
+                    let st0 = ref_time_ticks()
+                    simulate(_program) $(sok; _ctx; serrors) {
+                        res.sim_seconds = float(get_time_usec(st0)) / 1000000.0
+                        let speak = proc_status_kb("VmHWM:")
+                        res.sim_mem_mb = speak > srss0 ? float(speak - srss0) / 1024.0 : 0.0
+                        if (sok) {
+                            res.sim_status = "ok"
+                        } else {
+                            res.sim_status = "fail"
+                            to_log(LOG_INFO, "{serrors}\n")
+                            res.sim_error = slice(string(serrors), 0, min(200, length(serrors)))
+                        }
+                    }
                 } else {
                     to_log(LOG_INFO, "{issues}\n")
                     for (ln in split(string(issues), "\n")) {
                         if (find(ln, "error") >= 0) {
-                            error = ln
+                            res.error = ln
                             break
                         }
                     }
-                    if (empty(error)) {
-                        error = slice(string(issues), 0, min(200, length(issues)))
+                    if (empty(res.error)) {
+                        res.error = slice(string(issues), 0, min(200, length(issues)))
                     }
                 }
             }
         }
     }
-    fopen(result, "wb") $(f) {
-        if (f != null) {
-            let res = JV((status = status, seconds = seconds, mem_mb = mem_mb, error = error))
-            fwrite(f, write_json_compact(res))
-        }
-    }
-    return status == "ok" ? 0 : 1
+    write_result(result, res)
+    return res.status == "ok" ? 0 : 1
 }
 
 def parse_factors(text : string) : array<int> {
@@ -199,21 +222,26 @@ def run_sample(cfg : Config; bin, path : string; factor : int; worker : int) : S
         "DAS_SCALE_FUZZ_KINDS={cfg.kinds}"]
     var out : string
     let ec = run_and_capture(argv, "", env, out, cfg.timeout > 0.0 ? cfg.timeout : 120.0)
-    if (ec == popen_timed_out) {
-        return Sample(factor = factor, status = "timeout")
-    }
     let text = fread(result)
     remove(result)
+    let first = find(out, "\n")
+    let first_line = first >= 0 ? slice(out, 0, first) : out
+    let exit_error = ec == popen_timed_out ? "timed out" : "exit {ec}: {first_line}"
+    let death = ec == popen_timed_out ? "timeout" : is_death_exit_code(ec) ? "crash" : "fail"
     if (empty(text)) {
-        let first = find(out, "\n")
-        return Sample(factor = factor, status = is_death_exit_code(ec) ? "crash" : "fail",
-            error = "exit {ec}: {first >= 0 ? slice(out, 0, first) : out}")
+        return Sample(factor = factor, status = death, error = exit_error)
     }
     var err = ""
     var js = read_json(text, err)
-    return Sample(factor = factor, status = js?.status ?? "fail",
+    var sample = Sample(factor = factor, status = js?.status ?? "fail",
         seconds = float(js?.seconds ?? 0.0lf), mem_mb = float(js?.mem_mb ?? 0.0lf),
-        error = js?.error ?? "")
+        sim_seconds = float(js?.sim_seconds ?? 0.0lf), sim_mem_mb = float(js?.sim_mem_mb ?? 0.0lf),
+        sim_status = js?.sim_status ?? "", error = js?.error ?? "", sim_error = js?.sim_error ?? "")
+    if (sample.sim_status == "unfinished") {
+        sample.sim_status = death
+        sample.sim_error = exit_error
+    }
+    return sample
 }
 
 def run_file(cfg : Config; bin, path : string; factors : array<int>; worker : int) : FileReport {
@@ -230,33 +258,68 @@ def run_file(cfg : Config; bin, path : string; factors : array<int>; worker : in
     return <- rep
 }
 
-def growth(rep : FileReport) : float {
-    let ok <- [for (s in rep.samples); s; where s.status == "ok"]
+def growth(rep : FileReport; keep : block<(s : Sample) : bool>;
+           value : block<(s : Sample) : float>) : float {
+    let ok <- [for (s in rep.samples); s; where invoke(keep, s)]
     if (length(ok) < 2) {
         return 0.0
     }
     let a = ok[length(ok) - 2]
     let b = ok[length(ok) - 1]
-    if (a.seconds <= 0.0 || b.seconds <= 0.0) {
+    let va = invoke(value, a)
+    let vb = invoke(value, b)
+    if (va <= 0.0 || vb <= 0.0) {
         return 0.0
     }
-    return log(b.seconds / a.seconds) / log(float(b.factor) / float(a.factor))
+    return log(vb / va) / log(float(b.factor) / float(a.factor))
 }
 
-def mem_growth(rep : FileReport) : float {
-    let ok <- [for (s in rep.samples); s; where s.status == "ok"]
+def mem_growth(rep : FileReport; keep : block<(s : Sample) : bool>;
+               value : block<(s : Sample) : float>) : float {
+    let ok <- [for (s in rep.samples); s; where invoke(keep, s)]
     if (length(ok) < 3) {
         return 0.0
     }
-    let base = ok[0]
+    let base = invoke(value, ok[0])
     let a = ok[length(ok) - 2]
     let b = ok[length(ok) - 1]
-    let da = a.mem_mb - base.mem_mb
-    let db = b.mem_mb - base.mem_mb
+    let da = invoke(value, a) - base
+    let db = invoke(value, b) - base
     if (da <= 0.0 || db <= 0.0) {
         return 0.0
     }
-    return log(db / da) / log(float(b.factor - base.factor) / float(a.factor - base.factor))
+    return log(db / da) / log(float(b.factor - ok[0].factor) / float(a.factor - ok[0].factor))
+}
+
+struct Limits {
+    slope : float
+    min_time : float
+    mem_slope : float
+    min_mem : float
+}
+
+def flag_growth(rep : FileReport; lim : Limits; tag : string; keep : block<(s : Sample) : bool>;
+                secs, mem : block<(s : Sample) : float>) : int {
+    var flagged = 0
+    let last = rep.samples[length(rep.samples) - 1]
+    let g = growth(rep, keep, secs)
+    let last_secs = invoke(secs, last)
+    if (g > lim.slope && last_secs >= lim.min_time) {
+        flagged++
+        let slope = fmt(":.2f", g)
+        let shown = fmt(":.3f", last_secs)
+        to_log(LOG_WARNING, "SUPERLINEAR{tag} slope {slope} x{last.factor} {shown}s {rep.file}\n")
+    }
+    let mg = mem_growth(rep, keep, mem)
+    let extra = invoke(mem, last) - invoke(mem, rep.samples[0])
+    if (mg > lim.mem_slope && extra >= lim.min_mem) {
+        flagged++
+        let slope = fmt(":.2f", mg)
+        let mb = fmt(":.0f", extra)
+        let shown = "slope {slope} x{last.factor} +{mb}MB"
+        to_log(LOG_WARNING, "SUPERLINEAR{tag}-MEM {shown} {rep.file}\n")
+    }
+    return flagged
 }
 
 def report_line(rep : FileReport) : string => write_json_compact(JV(rep))
@@ -280,10 +343,10 @@ def run_worker(cfg : Config; bin : string; files : array<string>; factors : arra
 }
 
 def summarize(cfg : Config; reports : array<FileReport>) : int {
-    let limit = cfg.slope > 0.0 ? cfg.slope : 1.15
-    let min_time = cfg.min_time > 0.0 ? cfg.min_time : 0.2
-    let mem_limit = cfg.mem_slope > 0.0 ? cfg.mem_slope : 1.15
-    let min_mem = cfg.min_mem > 0.0 ? cfg.min_mem : 32.0
+    let lim = Limits(slope = cfg.slope > 0.0 ? cfg.slope : 1.15,
+        min_time = cfg.min_time > 0.0 ? cfg.min_time : 0.2,
+        mem_slope = cfg.mem_slope > 0.0 ? cfg.mem_slope : 1.15,
+        min_mem = cfg.min_mem > 0.0 ? cfg.min_mem : 32.0)
     var base_fail = 0
     var flagged = 0
     for (rep in reports) {
@@ -298,21 +361,18 @@ def summarize(cfg : Config; reports : array<FileReport>) : int {
             to_log(LOG_WARNING, "SCALED-{status} x{last.factor} {rep.file}: {last.error}\n")
             continue
         }
-        let g = growth(rep)
-        if (g > limit && last.seconds >= min_time) {
-            flagged++
-            let slope = fmt(":.2f", g)
-            let secs = fmt(":.3f", last.seconds)
-            to_log(LOG_WARNING, "SUPERLINEAR slope {slope} x{last.factor} {secs}s {rep.file}\n")
+        flagged += flag_growth(rep, lim, "", $(s) => s.status == "ok",
+            $(s) => s.seconds, $(s) => s.mem_mb)
+        if (rep.samples[0].sim_status != "ok") {
+            continue
         }
-        let mg = mem_growth(rep)
-        let extra = last.mem_mb - rep.samples[0].mem_mb
-        if (mg > mem_limit && extra >= min_mem) {
+        if (last.sim_status != "ok") {
             flagged++
-            let slope = fmt(":.2f", mg)
-            let mb = fmt(":.0f", extra)
-            to_log(LOG_WARNING, "SUPERLINEAR-MEM slope {slope} x{last.factor} +{mb}MB {rep.file}\n")
+            to_log(LOG_WARNING, "SCALED-SIMFAIL x{last.factor} {rep.file}: {last.sim_error}\n")
+            continue
         }
+        flagged += flag_growth(rep, lim, "-SIM", $(s) => s.sim_status == "ok",
+            $(s) => s.sim_seconds, $(s) => s.sim_mem_mb)
     }
     let files = length(reports)
     let skipped = "{base_fail} skipped (fail unscaled)"

@@ -9,6 +9,7 @@ require daslib/fio
 require strings
 require daslib/strings_boost
 require scale_fuzz_decls
+require scale_fuzz_depth
 
 var private g_scaled : table<string; bool>
 
@@ -207,6 +208,14 @@ def private grow_in(var func : FunctionPtr; copies : int; only, lines : string) 
     return grow_expressions(func, copies)
 }
 
+def private nest_in(var func : FunctionPtr; copies : int; only, lines : string) : int {
+    if (func.body == null || func.flags.builtIn || (!empty(only) && func.name != only)
+            || !in_lines(func, lines) || !user_shaped(func)) {
+        return 0
+    }
+    return nest_expressions(func, copies)
+}
+
 def private is_target(mod : Module?) : bool {
     let file = get_env_variable("DAS_SCALE_FUZZ_FILE")
     if (empty(file)) {
@@ -237,20 +246,27 @@ class ScaleFuzzMacro : AstPassMacro {
         let copies = factor - 1
         var target = compiling_module()
         var added = 0
-        let decls = (copy_functions = wants(kinds, "funcs") ? copy_functions(target, copies) : 0,
-            copy_structures = wants(kinds, "structs") ? copy_structures(target, copies) : 0,
-            copy_globals = wants(kinds, "globals") ? copy_globals(target, copies) : 0,
-            copy_fields = wants(kinds, "fields") ? copy_fields(target, copies) : 0)
+        let n_chain_structures = wants(kinds, "chain") ? chain_structures(target, copies) : 0
+        let n_chain_functions = wants(kinds, "chain") ? chain_functions(target, copies) : 0
+        let n_copy_functions = wants(kinds, "funcs") ? copy_functions(target, copies) : 0
+        let n_copy_structures = wants(kinds, "structs") ? copy_structures(target, copies) : 0
+        let n_copy_globals = wants(kinds, "globals") ? copy_globals(target, copies) : 0
+        let n_copy_fields = wants(kinds, "fields") ? copy_fields(target, copies) : 0
+        let decls = (copy_functions = n_copy_functions, copy_structures = n_copy_structures,
+            copy_globals = n_copy_globals, copy_fields = n_copy_fields,
+            chain_structures = n_chain_structures, chain_functions = n_chain_functions)
         added += (decls.copy_functions + decls.copy_structures + decls.copy_globals
-            + decls.copy_fields)
+            + decls.copy_fields + decls.chain_structures + decls.chain_functions)
         var funcs = 0
         let stmts = wants(kinds, "stmts")
         let exprs = wants(kinds, "exprs")
+        let depth = wants(kinds, "depth")
         for_each_function(mod, "") $(var func) {
             return if (func.fromGeneric != null && func.fromGeneric._module != mod
                 || is_copy(string(func.name)))
             let scaled = stmts ? scale_function(func, copies, only, lines) : 0
-            let n = scaled + (exprs ? grow_in(func, copies, only, lines) : 0)
+            let nested = depth ? nest_in(func, copies, only, lines) : 0
+            let n = scaled + nested + (exprs ? grow_in(func, copies, only, lines) : 0)
             dump_scaled(func, n)
             if (n > 0) {
                 funcs++
@@ -258,8 +274,10 @@ class ScaleFuzzMacro : AstPassMacro {
             }
         }
         for_each_generic(mod) $(var func) {
+            return if (is_copy(string(func.name)))
             let scaled = stmts ? scale_function(func, copies, only, lines) : 0
-            let n = scaled + (exprs ? grow_in(func, copies, only, lines) : 0)
+            let nested = depth ? nest_in(func, copies, only, lines) : 0
+            let n = scaled + nested + (exprs ? grow_in(func, copies, only, lines) : 0)
             dump_scaled(func, n)
             if (n > 0) {
                 funcs++
@@ -268,7 +286,9 @@ class ScaleFuzzMacro : AstPassMacro {
         }
         let kinds_copied = build_string() $(var w) {
             w |> write("{decls.copy_functions} functions, {decls.copy_structures} structures, ")
-            w |> write("{decls.copy_globals} globals, {decls.copy_fields} fields")
+            w |> write("{decls.copy_globals} globals, {decls.copy_fields} fields, ")
+            w |> write("{decls.chain_structures} chained structures, ")
+            w |> write("{decls.chain_functions} chained functions")
         }
         let grown = "{funcs} function(s) grown"
         let head = "SCALE-FUZZ: x{factor} {mod.fileName}: {added} copies"
