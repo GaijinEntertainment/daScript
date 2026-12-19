@@ -57,11 +57,11 @@ answers to it wherever the diff puts it under this module, and to this checklist
   (`ARCHITECTURE.md#jit-timing-contract`).
 
 - **A change that alters the machine code the JIT emits for a function the JIT cache serves -
-  from the DLL cache or the split-obj cache - without changing any input the JIT cache keys fold,
-  bumps `LLVM_JIT_CODEGEN_VERSION` (`daslib/llvm_jit_plan.das`)**
-  (`ARCHITECTURE.md#codegen-tier`). The folded inputs are what `jit_dll_basename`
-  (`daslib/llvm_jit_plan.das`) and the split-partition key in `run_split_codegen`
-  (`daslib/llvm_jit_run.das`) fold; a key that does not change serves the old machine code back.
+  from the DLL cache or the split-obj cache - without moving every key that can serve it, the
+  DLL key `jit_dll_basename` (`daslib/llvm_jit_plan.das`) builds and each split partition's key
+  `run_split_codegen` (`daslib/llvm_jit_run.das`) builds, bumps `LLVM_JIT_CODEGEN_VERSION`
+  (`daslib/llvm_jit_plan.das`)** (`ARCHITECTURE.md#codegen-tier`). A key that does not change
+  serves the old machine code back, and an edit of an emitter source moves the DLL key alone.
 
 - **A diff that adds or changes an extern slot name - one a `UidNodes` getter
   (`daslib/llvm_dll_utils.das`) or an `FN_JIT_*` name function (`daslib/llvm_jit_plan.das`)
@@ -95,10 +95,22 @@ answers to it wherever the diff puts it under this module, and to this checklist
   marked `[no_jit]` from this module.
 
 - **A diff that adds to a JIT cache key an input that is the same for every function of one
-  compile folds it inside `jit_env_salt` (`daslib/llvm_jit_plan.das`), never directly into
-  either JIT key - the DLL key or the split-obj key
-  (`ARCHITECTURE_CODEGEN_IDENTITY.md#split-obj-cache`)** - salt feeds both keys, and an input
-  folded into one but not the other links stale objects.
+  compile - a fact of the build, the host, the configuration or the program's options, wherever
+  those options are written - folds it inside `jit_env_salt` (`daslib/llvm_jit_plan.das`), never
+  directly into either JIT key - the DLL key or the split-obj key
+  (`ARCHITECTURE_CODEGEN_IDENTITY.md#split-obj-cache`).** The salt feeds both keys, and an input
+  folded into one but not the other links stale objects. One module's source, and a file that
+  module's macros pin, are not such an input: the sources key of that module's partition, and of
+  every partition that requires it, already folds them.
+
+- **A diff that changes the sources term of the DLL key (`program_sources_key`, which the plan
+  in `daslib/llvm_jit_plan.das` passes to `jit_dll_basename` as `sources_key`) or of a split
+  partition's key (`module_sources_key` in `run_split_codegen`, `daslib/llvm_jit_run.das`) keeps
+  the DLL key folding, for every das module of the program's library, its source, the files its
+  macros pin and the policies it compiled under, and folds each of those also into the key of
+  every partition whose module is that module or requires it**
+  (`ARCHITECTURE_CODEGEN_IDENTITY.md#sources-key`). A key that misses one of them serves stale
+  machine code after that input's edit.
 
 - **A macro under this module's `daslib/` that reads a file at compile time registers it with
   `add_module_cache_dependency` before any early return, in the same change.** An unpinned

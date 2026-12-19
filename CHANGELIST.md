@@ -187,6 +187,7 @@
 
 ### Bug Fixes
 
+- **A cached LLVM JIT DLL served a stale type description after a structure gained a field** - the DLL's key now folds a key of the program's sources (`program_sources_key`, `rtti`) and a split partition object's key `module_sources_key`, beside the function hashes; any source edit keys a new DLL. A program with no sources key runs on the in-memory engine.
 - **An AOT library declares a foreign enum its structures name** - `-aotlib` emits every structure of the module but declared another module's enum only when code used it, so a field of that enum type (`TowerGemmSeat.fmt`) did not compile and `dasllama_aot` failed to build.
 - **A call macro applies only in a module that requires the macro's module** - the parser took a call macro by name from any module of the program, so a script's own function was captured by a macro of a module it never required. A script that used a call macro without the `require` now fails with `no matching functions or generics`; add the `require`
 - **A `return`, `break` or `continue` out of a `try` or `recover` arm works on every tier** (#4472, #4534) - the JIT left the arm and answered wrong, or panicked the emitter on a cold cache

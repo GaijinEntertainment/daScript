@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x100ul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x101ul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -788,7 +788,9 @@ def public jit_env_salt(opt_level : int; size_level : int; emit_prologue : bool;
     return h
 }
 
-def public jit_dll_basename(prog : Program?; funcs : array<FunctionPtr>; opt_level : int; size_level : int;
+[arch(at = "../ARCHITECTURE_CODEGEN_IDENTITY.md#sources-key")]
+def public jit_dll_basename(prog : Program?; funcs : array<FunctionPtr>; sources_key : uint64;
+                            opt_level : int; size_level : int;
                             emit_prologue : bool; debug_info : bool; target_triple : string;
                             baseline : CpuClass; split : bool;
                             use_host_cpu : bool; sanitize : JitSanitize) : string {
@@ -797,6 +799,7 @@ def public jit_dll_basename(prog : Program?; funcs : array<FunctionPtr>; opt_lev
         h = (h ^ get_function_aot_hash(prog, fn)) * JIT_FNV_PRIME
     }
     h = fold_jit_only_inputs(prog, funcs, h)
+    h = (h ^ sources_key) * JIT_FNV_PRIME
     h = (h ^ jit_program_salt(prog, opt_level, size_level, emit_prologue, debug_info, target_triple,
         baseline, split, use_host_cpu, sanitize)) * JIT_FNV_PRIME
     return "{h}"
@@ -1651,7 +1654,17 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
     // load ctor registering them into the AOT library. Mutually exclusive with dll
     // mode (no in-memory engine work, no instrument).
     plan.emit_aot_object = prog.policies.jit_emit_object
+    plan.config_out_path = string(prog.policies.jit_output_path)
     plan.use_dll = prog.policies.jit_dll_mode && das_is_dll_build() && !plan.gen_exe && !plan.compile_only && !plan.emit_aot_object
+    let content_keyed = plan.use_dll && empty(plan.config_out_path)
+    let sources_key = content_keyed ? program_sources_key(prog) : 0ul
+    if (content_keyed && sources_key == 0ul) {
+        plan.use_dll = false
+        if (announce) {
+            to_log(LOG_WARNING, "LLVM JIT: {prog.getThisModule.fileName} has no sources key - " +
+                "no DLL cache, this run pays full in-memory codegen\n")
+        }
+    }
     plan.in_memory = !(plan.use_dll || plan.gen_exe || plan.compile_only || plan.emit_aot_object)
     plan.opt_level = cli_opts.opt_level |> unwrap_or(prog.policies.jit_opt_level)
     plan.size_level = cli_opts.size_level |> unwrap_or(prog.policies.jit_size_level)
@@ -1660,7 +1673,6 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
     // strict: a standalone exe with a no_jit function fails the build
     // (collect_standalone_functions)
     plan.exe_strict = true
-    plan.config_out_path = string(prog.policies.jit_output_path)
     plan.output_path = plan.config_out_path |> empty() ? ".cache/daslang/{prog.thisNamespace}" : plan.config_out_path
     plan.path_to_shared_lib = string(prog.policies.jit_path_to_shared_lib)
     // CLI --jit-path-to-linker wins over the script-level policy.
@@ -1785,10 +1797,10 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
     // Content-address the DLL: distinct (AST + codegen version + opt flags) → distinct files, same
     // inputs → same filename → cache hit. Only in dll-mode with the default output path; a pinned
     // jit_output_path or an exe keeps the user's path.
-    if (plan.use_dll && plan.config_out_path |> empty()) {
-        plan.dll_hash_basename = jit_dll_basename(prog, plan.candidates, plan.opt_level,
-            plan.size_level, plan.emit_prologue, plan.debug_info, plan.target_triple, plan.baseline,
-            plan.jit_split, plan.use_host_cpu, plan.sanitize)
+    if (sources_key != 0ul) {
+        plan.dll_hash_basename = jit_dll_basename(prog, plan.candidates, sources_key,
+            plan.opt_level, plan.size_level, plan.emit_prologue, plan.debug_info,
+            plan.target_triple, plan.baseline, plan.jit_split, plan.use_host_cpu, plan.sanitize)
         plan.output_path = ".cache/daslang/{prog.thisNamespace}/{plan.dll_hash_basename}"
     }
     return <- plan
