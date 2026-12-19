@@ -803,7 +803,7 @@ namespace das {
                     pSt = eWT->firstType->structType;
                 }
                 if (pSt) {
-                    if (pSt->fieldLookup.find(fieldName) != pSt->fieldLookup.end()) {
+                    if (pSt->findField(fieldName)) {
                         return eW;
                     }
                     if (findStaticClassVariable(pSt, fieldName)) {

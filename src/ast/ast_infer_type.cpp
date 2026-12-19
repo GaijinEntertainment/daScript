@@ -391,14 +391,14 @@ namespace das {
         that->hasInitFields = false;
         bool lookupMatches = that->fieldLookup.size() == that->fields.size();
         for (int32_t index = 0, count = int32_t(that->fields.size()); lookupMatches && index != count; ++index) {
-            auto it = that->fieldLookup.find(that->fields[index].name);
+            auto it = that->fieldLookup.find(Structure::fieldKey(that->fields[index].name));
             lookupMatches = it != that->fieldLookup.end() && it->second == index;
         }
         if (!lookupMatches) {
             that->fieldLookup.clear();
             int32_t index = 0;
             for (auto &fd : that->fields) {
-                that->fieldLookup[fd.name] = index++;
+                that->fieldLookup[Structure::fieldKey(fd.name)] = index++;
             }
         }
     }

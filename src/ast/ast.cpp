@@ -506,9 +506,10 @@ namespace das {
 
     const Structure::FieldDeclaration * Structure::findField ( const string & na ) const {
         if ( fieldLookup.size()==fields.size() ) {
-            auto it = fieldLookup.find(na);
+            auto it = fieldLookup.find(fieldKey(na));
             if ( it == fieldLookup.end() ) return nullptr;
-            return &fields[it->second];
+            auto & fd = fields[it->second];
+            return fd.name==na ? &fd : nullptr;
         } else {
             for ( const auto & fd : fields ) {
                 if ( fd.name==na ) {
