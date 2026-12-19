@@ -820,6 +820,7 @@ namespace das {
         bool seedNullArray(ExprMakeArray *mka, const TypeDeclPtr &elementType);
         static bool holdsUntypedNull(const Expression *value);
         void inferMakeArrayType(ExprMakeArray *expr, Expression *typeSource);
+        void setMakeArrayRecordType(ExprMakeArray *expr);
         virtual void preVisit(ExprBlock *block) override;
         virtual void preVisitBlockFinal(ExprBlock *block) override;
         virtual void preVisitBlockArgument(ExprBlock *block, const VariablePtr &var, bool lastArg) override;
