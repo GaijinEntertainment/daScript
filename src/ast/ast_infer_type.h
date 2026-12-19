@@ -217,6 +217,8 @@ namespace das {
             sort(candidates.begin(), candidates.end());
             for ( auto at : candidates ) fn(overloads[at]);
         }
+        static bool isKnown ( const TypeDecl * passType );
+        static bool mayPass ( const TypeDecl * passType, const TypeDecl * argType );
     protected:
         static constexpr uint32_t maxKeyedArgument = 64;
         static uint64_t key ( uint32_t argIndex, uint64_t typeKey ) { return typeKey * maxKeyedArgument + argIndex; }
@@ -402,6 +404,7 @@ namespace das {
         }
         mutable das_hash_map<uint64_t, bool> typeNamedElsewhere;
         bool typeNamedInLibrary ( const string & name ) const;
+        bool overloadMayTakeFirst ( const string & name, const TypeDecl * passType ) const;
         bool namedInLibrary ( const string & name ) const {
             auto hName = hash64z(name.c_str());
             if ( thisModule->functionsByName.find(hName) || thisModule->genericsByName.find(hName) ) return true;
