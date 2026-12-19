@@ -8,7 +8,10 @@
 namespace das {
 
     bool InferTypes::finished() const { return !needRestart; }
-    bool InferTypes::canVisitGlobalVariable ( Variable * ) { return !fatalAliasLoop; }
+    bool InferTypes::canVisitGlobalVariable ( Variable * var ) {
+        if ( fatalAliasLoop ) return false;
+        return verbose || debugInferFlag || !var->fullyInferred;
+    }
     bool InferTypes::canVisitEnumeration ( Enumeration * ) { return !fatalAliasLoop; }
 
     uint64_t OverloadIndex::keyOf ( const TypeDecl * type ) {

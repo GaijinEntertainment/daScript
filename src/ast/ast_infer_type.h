@@ -363,6 +363,9 @@ namespace das {
         bool logInscopePod = false;
         Module *thisModule = nullptr;
         size_t beforeFunctionErrors = 0;
+        size_t beforeGlobalErrors = 0;
+        bool restartBeforeGlobal = false;
+        bool readsOpenGlobal = false;
         TextWriter *logs = nullptr;
         int32_t consumeDepth = 0;
         bool   fatalAliasLoop = false;
@@ -732,6 +735,7 @@ namespace das {
         virtual void preVisitGlobalLetInit(const VariablePtr &var, Expression *init) override;
         virtual ExpressionPtr visitGlobalLetInit(const VariablePtr &var, Expression *init) override;
         virtual VariablePtr visitGlobalLet(const VariablePtr &var) override;
+        VariablePtr inferGlobalLet(const VariablePtr &var);
         virtual void visitProgram(Program *prog) override;
         virtual void visitGlobalLetBody(Program *prog) override;
         // function

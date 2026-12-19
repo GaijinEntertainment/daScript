@@ -582,6 +582,10 @@ namespace das {
     }
     void InferTypes::preVisitGlobalLet(const VariablePtr &var) {
         Visitor::preVisitGlobalLet(var);
+        beforeGlobalErrors = program->errors.size();
+        restartBeforeGlobal = needRestart;
+        needRestart = false;
+        readsOpenGlobal = false;
         checkEmptyName(var->name, "global variable declaration", var->at);
         if (!var->type) {
             program->stickyError("malformed AST, global variable '" + var->name + "' is missing its type",
@@ -736,6 +740,13 @@ namespace das {
         return Visitor::visitGlobalLetInit(var, init);
     }
     VariablePtr InferTypes::visitGlobalLet(const VariablePtr &var) {
+        auto res = inferGlobalLet(var);
+        res->fullyInferred = !needRestart && !readsOpenGlobal && beforeGlobalErrors == program->errors.size()
+            && !res->type->isUnresolvedAnywhere() && (!res->init || res->init->type);
+        needRestart |= restartBeforeGlobal;
+        return res;
+    }
+    VariablePtr InferTypes::inferGlobalLet(const VariablePtr &var) {
         if (var->type && var->type->isExprType()) {
             return Visitor::visitGlobalLet(var);
         }
@@ -4860,6 +4871,9 @@ namespace das {
                 return Visitor::visit(expr);
             }
             expr->variable = var;
+            if (var->module == thisModule && !var->fullyInferred) {
+                readsOpenGlobal = true;
+            }
             if (cloneResolvedType(expr, var->type)) {
                 expr->type->ref = true;
             }
@@ -7069,6 +7083,12 @@ namespace das {
         return live->gc_count;
     }
 
+    static void forgetInferredDeclarations(Program * program) {
+        program->thisModule->globals.foreach([](auto & var) {
+            var->fullyInferred = false;
+        });
+    }
+
     void inferTypesDirty(Program * program, TextWriter &logs, bool verbose, bool keepFoldedIfShape, das_hash_map<uint64_t, OverloadIndex> * libraryOverloadIndex) {
         program->astChanged();
         int pass = 0;
@@ -7079,6 +7099,7 @@ namespace das {
                  << *program;
         }
         bool gcInferLog = program->options.getBoolOption("log_gc_infer_collect", false);
+        forgetInferredDeclarations(program);
         uint64_t gcLastCount = gc_root::gc_get_active_root()->gc_count;
         for (pass = 0; pass < maxInferPasses; ++pass) {
             if ( pass > 0 ) {
@@ -7138,8 +7159,10 @@ namespace das {
                     logs << reportError(err.at, err.what, err.extra, err.fixme, err.cerr);
                 }
             }
-            if (anyMacrosDidWork)
+            if (anyMacrosDidWork) {
+                forgetInferredDeclarations(program);
                 continue;
+            }
             if (context.finished())
                 break;
         }
