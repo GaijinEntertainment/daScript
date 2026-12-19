@@ -83,8 +83,8 @@ every Release lane and fails the Debug ARM lane.
 ## The JIT `.dll` cache key {#jit-cache}
 
 The JIT caches the `.dll` it emits. The cache hash folds `LLVM_JIT_CODEGEN_VERSION`
-(`modules/dasLLVM/daslib/llvm_jit_plan.das`) and the AOT hash of each function. An AST-level
-change moves a function's hash and invalidates its entry by itself; an emitter or ABI change
+(`modules/dasLLVM/daslib/llvm_jit_plan.das`), the AOT hash of each function and a key of the
+program's sources. A source edit invalidates its entry by itself; an emitter or ABI change
 moves no hash, so only a new version number invalidates the cache. The key also folds the AST
 serializer's version: the emitted code carries `quote()` and `ast_typedecl` nodes as serialized
 blobs, which a binary with another serializer version cannot read.

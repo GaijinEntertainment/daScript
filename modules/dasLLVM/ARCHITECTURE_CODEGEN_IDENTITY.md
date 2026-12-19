@@ -7,7 +7,8 @@ Companion of `ARCHITECTURE.md` (its codegen identity section routes here). Contr
 
 Jit DLLs are content-addressed: `jit_dll_basename` (`llvm_jit_plan.das`) folds the candidate
 set's per-function AOT hashes (`ARCHITECTURE_JIT_ENTRY.md`, the section "The key folds the candidate set"), the JIT-only inputs
-`fold_jit_only_inputs` collects (`ARCHITECTURE_JIT_ENTRY.md#hint-folds`), `LLVM_JIT_CODEGEN_VERSION`,
+`fold_jit_only_inputs` collects (`ARCHITECTURE_JIT_ENTRY.md#hint-folds`), the program's sources
+key (`#sources-key`), `LLVM_JIT_CODEGEN_VERSION`,
 and `jit_env_salt`'s build and host inputs - the opt/size levels, prologue and debug-info flags,
 the target triple and the rest - same inputs, same filename, cache hit. AST-level changes therefore self-invalidate through the function hashes;
 **emitter-level changes do not** - a change that alters generated machine code for identical
@@ -43,6 +44,24 @@ not just function hashes; and **a process collects only what it wrote itself** -
 `jit_gc_stale_dlls` deletes the artifacts this process published that the current link set
 does not name, and leaves every file an earlier process wrote. Those stay until a sweep
 (`#jit-cache-sweep`).
+
+### The sources of the program's modules are a key input {#sources-key}
+
+Generated code copies the runtime's description of a type - for `typeinfo rtti_typeinfo`, a
+class's info, the type header of a heap `new`, the argument tables of an interop call - as
+constant data, and no function's AOT hash covers the layout the description states: a structure
+that gains a field leaves the hash of every function that reads its description as it was. So
+`jit_dll_basename` folds `program_sources_key` - a key per das module of the program's library,
+the JIT emitter's own modules among them, of its source, the inputs its macros pinned and the
+policies it compiled under
+(`src/ast/ARCHITECTURE_COMPILE_MODULES.md`, the record key of a module and of a program) - and
+each split partition's key folds `module_sources_key` of its own module, the same sum over that
+module and every module it requires, so a structure another module declares re-keys the
+partition that copies its description. Any source edit therefore keys a new DLL, a comment
+among them, and re-keys the partitions from the edited module on. The sum folds no binary: a
+rebuilt runtime keeps its DLLs, and what the runtime bakes into generated code stays the salt's
+to fold. A program with no sources key has no DLL cache: its run compiles on the in-memory
+engine and says so.
 
 ### The runtime's type layouts are a key input {#handled-layouts-key}
 

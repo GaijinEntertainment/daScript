@@ -214,8 +214,8 @@ def private named(mod : Module?; name : string) : array<FunctionPtr> {
 }
 
 def private dll_key(prog : Program?; funcs : array<FunctionPtr>) : string =>
-    jit_dll_basename(prog, funcs, 3, 0, false, false, "", CpuClass.none, false, false,
-        JitSanitize())
+    jit_dll_basename(prog, funcs, program_sources_key(prog), 3, 0, false, false, "",
+        CpuClass.none, false, false, JitSanitize())
 
 //! the fixture's keys and folds, read from one compiled and simulated program
 def private fixture_keys() : FixtureKeys {
@@ -501,6 +501,58 @@ def test_salt_folds_layouts(t : T?) {
         t |> success(cap65 != cap64)
         t |> equal(uncapped, salt(layouts))
     }
+}
+
+//! one `-jit` run of `client` in `work`: its output, after the checks
+//! that it printed `answer` and that the DLL cache hit or missed
+def private layout_round(t : T?; round, work, client, answer : string;
+                         script_args : array<string>; hit : bool) : string {
+    var args <- [get_command_line_arguments()[0], "-jit", client]
+    args |> push_from(script_args)
+    var output : string
+    let exit_code = run_and_capture(args, work, ["DAS_LOG_LEVEL=info"], output, 300.0)
+    t |> equal(exit_code, 0, "{round}: {output}")
+    t |> success(find(output, answer) >= 0, "{round}: prints {answer}: {output}")
+    t |> equal(find(output, "LLVM JIT: DLL cache hit") >= 0, hit,
+               "{round}: the DLL cache serves the run: {output}")
+    return output
+}
+
+def private follows_a_structure_layout(t : T?; name : string; script_args : array<string>;
+                                       split : bool) {
+    var terr : string
+    let work = create_temp_directory("jit_layout_{name}", terr)
+    if (empty(work)) {
+        t |> failure("create_temp_directory: {terr}")
+        return
+    }
+    for (f in ["_llvm_layout_client.das", "_llvm_layout_box.das",
+               "_llvm_layout_struct.das"]) {
+        t |> success(copy_fixture(get_this_module_dir(), work, f), "stage {f}")
+    }
+    let client = path_join(work, "_llvm_layout_client.das")
+    layout_round(t, "{name} cold", work, client, "BOX 12", script_args, false)
+    layout_round(t, "{name} warm", work, client, "BOX 12", script_args, true)
+    t |> success(copy_fixture(get_this_module_dir(), work, "_llvm_layout_struct.das",
+                              "b : float", "b : float\n    c : int64"),
+                 "{name}: the structure gains a field")
+    let edited = layout_round(t, "{name} edited", work, client, "BOX 24", script_args, false)
+    if (split) {
+        t |> success(find(edited, "obj cache - 0/1 partitions cached") >= 0,
+                     "{name}: the program's partition object is emitted again: {edited}")
+    }
+    rmdir_rec(work)
+}
+
+[test(description = "JIT-compiled code that reads the description of a structure holding another module's structure by value is served from the cached DLL on the next run; after the inner structure gains a field, with no function and neither the outer structure's module nor the program edited, the DLL cache misses, a split build emits the program's partition object again, and the code reads the new size", timeout = 1200)]
+def test_dll_cache_follows_a_structure_layout(t : T?) {
+    if (!jit_enabled() || !das_is_dll_build()) {
+        t |> skip("needs -jit and a DLL daslang build")
+        return
+    }
+    let no_script_args : array<string>
+    follows_a_structure_layout(t, "split", no_script_args, true)
+    follows_a_structure_layout(t, "one_unit", ["--", "--jit-split-modules=0"], false)
 }
 
 def private folder_entries(folder : string) : array<string> {
