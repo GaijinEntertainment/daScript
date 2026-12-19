@@ -260,6 +260,7 @@ namespace das {
         das_map<uint32_t, vector<uint32_t>>         byArgument;
     };
 
+
     class CaptureLambda : public Visitor {
     public:
         CaptureLambda() = delete;
@@ -282,6 +283,7 @@ namespace das {
         bool verbose = true;
         bool keepFoldedIfShape = false;
         uint64_t *gcLastCount = nullptr;
+        das_hash_map<uint64_t, OverloadIndex> *libraryOverloadIndex = nullptr;
 
     protected:
         static void setPlainType ( TypeDeclPtr & slot, Type baseType, const LineInfo & at );
@@ -369,7 +371,8 @@ namespace das {
                 for ( auto pFn : overloads ) fn(pFn);
                 return;
             }
-            overloadIndex[hash_combine64(uint64_t(uintptr_t(mod)), hFuncName)].forEachCandidate(overloads, types, fn);
+            auto & index = (mod!=thisModule && libraryOverloadIndex) ? *libraryOverloadIndex : overloadIndex;
+            index[hash_combine64(uint64_t(uintptr_t(mod)), hFuncName)].forEachCandidate(overloads, types, fn);
         }
         mutable das_hash_map<uint64_t, vector<Module *>> modulesNaming;
         template <typename TT>
@@ -1116,6 +1119,6 @@ namespace das {
     };
 
     void inferTypes ( Program * program, TextWriter & logs, ModuleGroup & libGroup );
-    void inferTypesDirty ( Program * program, TextWriter & logs, bool verbose, bool keepFoldedIfShape = false );
+    void inferTypesDirty ( Program * program, TextWriter & logs, bool verbose, bool keepFoldedIfShape = false, das_hash_map<uint64_t, OverloadIndex> * libraryOverloadIndex = nullptr );
     uint64_t gcCollectModuleRoot ( Program * program, uint64_t lastCount, const vector<FunctionPtr> * pendingFunctions = nullptr );
 }
