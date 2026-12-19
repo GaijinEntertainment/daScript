@@ -4064,7 +4064,6 @@ namespace das
             if ( isCompilingMacros ) fusion = options.getBoolOption("fusion", false);
             else if ( policies.jit_enabled && !policies.jit_emit_object ) fusion = false;
             if ( g_fusionContextFn ) g_fusionContextFn(context, logs, fusion);
-            if ( aot_hint ) context.relocateCode(true);
         }
 #else
         if ( !folding && !owned ) {
@@ -4088,13 +4087,6 @@ namespace das
             }
         }
         // verify code and string heaps
-#if DAS_FUSION
-        if ( !folding && !owned && !isCompilingMacros ) {
-            // note: this only matters if code has significant jumping around
-            // which is always introduced by fusion
-            DAS_ASSERTF(context.code->depth()<=1, "code must come in one page");
-        }
-#endif
         DAS_ASSERTF(isCompilingMacros || context.constStringHeap->depth()<=1, "strings must come in one page");
         context.stringHeap->setIntern(options.getBoolOption("intern_strings", policies.intern_strings));
         context.stringHeap->setReclaimDisabled(options.getBoolOption("disable_temp_string_reclaim", policies.disable_temp_string_reclaim));
@@ -4120,9 +4112,13 @@ namespace das
         // now relocate before we run that init script
         if ( aot_hint ) {
             linkCppAot(context, getGlobalAotLibrary(), logs);
-            context.relocateCode(true);
             context.relocateCode();
         }
+#if DAS_FUSION
+        if ( !folding && !owned && !isCompilingMacros ) {
+            DAS_ASSERTF(context.code->depth()<=1, "code must come in one page");
+        }
+#endif
         // build init functions
         vector<SimFunction *> allInitFunctions;
         for ( int fni=0; fni!=context.totalFunctions; fni++ ) {

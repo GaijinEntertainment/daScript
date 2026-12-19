@@ -22,7 +22,7 @@ holds the address of its native code. `Program::hashFunctions` records 0 for eve
 such a context, and `function_hash` and `get_function_aot_hash` answer 0.
 
 The macros are not asked while folding, and not for the program a compile under `policies.aot`
-ends with, which is not a module: its link to C++ code is made on relocated nodes.
+ends with, which is not a module: its nodes are relocated once it links to C++ code.
 
 A macro is never asked about the macro context of its own module. The init script of that
 context makes the macro, and the init script runs after the context's bodies. Its `simulate`
