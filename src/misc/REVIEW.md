@@ -36,10 +36,10 @@ process merges its paths into the rule already in the depfile, under the lock fi
 Several rules naming one target is ninja's deprecated `depfilemulti`, and a parallel sweep whose
 workers each wrote their own would produce one per worker.
 
-**A diff that has `dep_recorder.cpp` record anything but a source the compile read is a
-defect** - a file read at runtime, a directory listing, a build artifact. Ninja builds whatever
-a depfile names, so a named build artifact makes ninja build it before the compile, and an
-artifact the build rewrites makes ninja re-run the compile every time.
+**A diff that has `dep_recorder.cpp` record anything but a source the compile read or a file a macro
+pinned with `add_module_cache_dependency` is a defect.** Ninja builds whatever a depfile names, so a
+named build artifact makes ninja build it before the compile, and an artifact the build rewrites
+makes ninja re-run the compile every time.
 
 **A diff that makes `das_dep_flush` (`dep_recorder.cpp`) name a path without first checking that
 the file exists is a defect**: a path under a temp directory the run removed would be named, and

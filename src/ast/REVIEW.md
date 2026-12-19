@@ -1,10 +1,12 @@
 # AST Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE.md`, `ARCHITECTURE_INFER.md`. A diff touching
-`promoteInitToAssign` (`ast_infer_type_function.cpp`) or `isPromotedInitCall`
-(`ast_generate.cpp`) applies `daslib/REVIEW.md` (repo root) too - the `daslib/builtin.das`
-(repo root) helpers they name change with them.
+docs: `ARCHITECTURE.md`, `ARCHITECTURE_INFER.md`.
+
+**A diff touching `promoteInitToAssign` (`ast_infer_type_function.cpp`) or `isPromotedInitCall`
+(`ast_generate.cpp`) applies `daslib/REVIEW.md` (repo root) too, and keeps every helper name those
+two spell equal to the helper's name in `daslib/builtin.das` (repo root), or, for `clone_string`, in
+`src/builtin/module_builtin_runtime.cpp` (repo root).**
 
 **Weakening `REVIEW.das` (beside this file) is a defect:** dropping its scan of the prints in
 `trySerializeProgramModule` (`ast_parse.cpp`, `ARCHITECTURE.md#module-cache-read`) or of the
@@ -74,14 +76,13 @@ change (`ARCHITECTURE_INFER.md#mangled-key-refresh`).** The parser reads a writt
 into a type - `parse_mangled_name` and the C API's type-by-name calls go through it - so a form
 it does not know fails to parse.
 
-**A diff that adds or changes, in `InferTypes` (`ast_infer_type*.cpp`), an overload lookup
-whose miss leads to a fallback that inference cannot take back - rewriting the node, giving
-the node the built-in type (a local declared from the node in the same pass keeps that type),
-or running a second lookup - saves `pendingCandidateCount` before the lookup and, when
-`pendingSince` of the saved value is true after it, returns the node unrewritten, untyped, and
-without the second lookup (`ARCHITECTURE_INFER.md#pending-signature`).** Inference never
-repeats the lookup on a node it rewrote or a local it typed, so a built-in form taken before
-the user function resolves is permanent.
+**A diff that adds or changes, in `InferTypes` (`ast_infer_type*.cpp`), an overload lookup whose
+miss leads to rewriting the node, giving it the built-in type, or running a second lookup saves
+`pendingCandidateCount` before the lookup and, when `pendingSince` of the saved value is true after
+it, returns the node unrewritten and untyped without running that fallback
+(`ARCHITECTURE_INFER.md#pending-signature`).** Inference never repeats the lookup on a node the
+fallback rewrote, or on a local it typed from the node, so a built-in form taken before the user
+function resolves is permanent.
 
 **A diff that adds or changes, in `InferTypes`, a lookup that first tries the operator whose
 function name carries the type or field name (`` `as`foo ``) and then the operator that takes
@@ -95,11 +96,12 @@ true, at a lookup that does not go through `inferFunctionCall`, calls `reportPen
 before it returns.** Without the error the pass can be the last one, and inference ends with
 the node never resolved.
 
-**A diff that builds an `ExprCopy`, `ExprMove` or `ExprClone` standing in for no `=`, `<-`
-or `:=` the user wrote passes `true` as the constructor's `no_promo` argument, or sets
-`no_promotion` from the node it rewrites; a store that performs a user-written `:=` one field
-at a time, as a generated clone does, stands in for that `:=`, passes `false` as `no_promo`
-and leaves `no_promotion` clear (`ARCHITECTURE_INFER.md#assign-operator-lookup`).** A
-compiler-made store that reaches the
-user's `operator =` runs it at a site the user never wrote, and only in the build
+**A diff that builds an `ExprCopy`, `ExprMove` or `ExprClone` standing in for no `=`, `<-` or `:=`
+the user wrote passes `true` as the constructor's `no_promo` argument, or sets `no_promotion` from
+the node it rewrites (`ARCHITECTURE_INFER.md#assign-operator-lookup`).** A compiler-made store that
+reaches the user's `operator =` runs it at a site the user never wrote, and only in the build
 configuration that builds the store.
+
+**A diff that builds the stores that perform a user-written `:=` one field at a time passes `false`
+as their `no_promo` and leaves `no_promotion` clear.** Each of those stores stands in for the user's
+`:=`, so the field type's own operators must run.

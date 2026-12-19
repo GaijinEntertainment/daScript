@@ -106,8 +106,6 @@ def private is_cpp_source(path : string) : bool => ends_with(path, ".cpp") || en
 def private is_call_at(line : string; call : string; at : int) : bool =>
     find(line, "{call}(", at) == at || find(line, "{call} (", at) == at
 
-//! REVIEW.md "A diff whose C++ under this folder ... opens, stats,
-//! lists, renames or removes a file ..."
 def private check_narrow_path_calls {
     for (f in tracked_files(["src"], "narrow path call")) {
         continue if (!is_cpp_source(f) || is_tolerated_narrow_file(f))
