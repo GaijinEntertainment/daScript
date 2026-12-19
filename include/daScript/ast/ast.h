@@ -213,6 +213,7 @@ namespace das
         StructurePtr clone() const;
         bool isCompatibleCast ( const Structure & castS ) const;
         const FieldDeclaration * findField ( const string & name ) const;
+        static uint64_t fieldKey ( const string & name ) { return hash_blockz64((const uint8_t *) name.c_str()); }
         Function * findMethodFunction ( const string & name ) const;
         bool isSealedMethod ( const string & name ) const;
         const Structure * findFieldParent ( const string & name ) const;
@@ -260,7 +261,7 @@ namespace das
     public:
         string                          name;
         vector<FieldDeclaration>        fields;
-        das_hash_map<string,int32_t>    fieldLookup;
+        das_hash_map<uint64_t,int32_t>  fieldLookup;
         safebox<TypeDecl, TypeDeclPtr>               aliases;
         LineInfo                        at;
         Module *                        module = nullptr;

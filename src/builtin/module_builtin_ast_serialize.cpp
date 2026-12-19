@@ -1998,9 +1998,9 @@ namespace das {
             DAS_SER_PROFILE(ser, "Structure.fieldLookup");
             bool derived = false;
             if ( ser.writing ) {
-                das_hash_map<string,int32_t> rebuilt;
+                das_hash_map<uint64_t,int32_t> rebuilt;
                 int32_t index = 0;
-                for ( auto & fd : fields ) rebuilt[fd.name] = index++;
+                for ( auto & fd : fields ) rebuilt[fieldKey(fd.name)] = index++;
                 derived = rebuilt.size() == fieldLookup.size();
                 for ( auto it = fieldLookup.begin(); derived && it != fieldLookup.end(); ++it ) {
                     auto found = rebuilt.find(it->first);
@@ -2013,7 +2013,7 @@ namespace das {
             } else if ( !ser.writing ) {
                 fieldLookup.clear();
                 int32_t index = 0;
-                for ( auto & fd : fields ) fieldLookup[fd.name] = index++;
+                for ( auto & fd : fields ) fieldLookup[fieldKey(fd.name)] = index++;
             }
         }
         ser << aliases;
