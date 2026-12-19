@@ -428,6 +428,7 @@ namespace das
     SimNode * trySimulateExpression ( Context & context, const Expression * expr, uint32_t extraOffset, const TypeDeclPtr & r2vType ) {
         ExprSimMap e2v;
         SimulateVisitor sv(context, e2v);
+        sv.simulateExpression(expr);
         return sv.sv_trySimulate(expr, extraOffset, r2vType);
     }
 
@@ -1849,8 +1850,8 @@ namespace das
                     return tnode;
                 }
             }
-            auto prv = simulateExpression(expr->subexpr);
-            auto pidx = simulateExpression(expr->index);
+            auto prv = getE(expr->subexpr);
+            auto pidx = getE(expr->index);
             SimNode * result;
             if ( r2vType->baseType!=Type::none ) {
                 result = annotation->simulateGetAtR2V(context, at, r2vType, prv, pidx, extraOffset, expr->subexpr->type->isConst());
@@ -1867,8 +1868,8 @@ namespace das
             }
             return result;
         } else if ( expr->subexpr->type->isGoodArrayType() ) {
-            auto prv = simulateExpression(expr->subexpr);
-            auto pidx = simulateExpression(expr->index);
+            auto prv = getE(expr->subexpr);
+            auto pidx = getE(expr->index);
             uint32_t stride = expr->subexpr->type->firstType->getSizeOf();
             if ( r2vType->baseType!=Type::none ) {
                 switch ( expr->index->type->baseType ) {
@@ -1893,8 +1894,8 @@ namespace das
             }
         } else if ( expr->subexpr->type->isPointer() ) {
             uint32_t stride = expr->subexpr->type->firstType->getSizeOf();
-            auto prv = simulateExpression(expr->subexpr);
-            auto pidx = simulateExpression(expr->index);
+            auto prv = getE(expr->subexpr);
+            auto pidx = getE(expr->index);
             if ( r2vType->baseType!=Type::none ) {
                 switch ( expr->index->type->baseType ) {
                 case Type::tInt:    return context.code->makeValueNode<SimNode_PtrAtR2V_Int>(r2vType->getR2VType(), at, prv, pidx, stride, extraOffset);
@@ -1958,8 +1959,8 @@ namespace das
                 }
             }
             // regular scenario
-            auto prv = simulateExpression(expr->subexpr);
-            auto pidx = simulateExpression(expr->index);
+            auto prv = getE(expr->subexpr);
+            auto pidx = getE(expr->index);
             auto errorMessage = context.code->allocateName(", "+expr->describe());
             if ( r2vType->baseType!=Type::none ) {
                 switch ( expr->index->type->baseType ) {
@@ -2491,14 +2492,14 @@ namespace das
                 if ( auto source = sv_trySimulate_OffsetSource(expr->value, offset, r2vType) ) {
                     return source;
                 }
-                auto simV = simulateExpression(expr->value);
+                auto simV = getE(expr->value);
                 if ( r2vType->baseType!=Type::none ) {
                     return context.code->makeValueNode<SimNode_FieldDerefR2V>(r2vType->getR2VType(), at, simV, offset);
                 } else {
                     return context.code->makeNode<SimNode_FieldDeref>(at, simV, offset);
                 }
             } else {
-                auto simV = simulateExpression(expr->value);
+                auto simV = getE(expr->value);
                 auto errorMessage = context.code->allocateName(", "+expr->value->describe()+" is null");
                 if ( r2vType->baseType!=Type::none ) {
                     return context.code->makeValueNode<SimNode_PtrFieldDerefR2V>(r2vType->getR2VType(), at, simV, fieldOffset + extraOffset, errorMessage);
@@ -2510,7 +2511,7 @@ namespace das
             if ( auto chain = sv_trySimulate(expr->value, extraOffset + fieldOffset, r2vType) ) {
                 return chain;
             }
-            auto simV = simulateExpression(expr->value);
+            auto simV = getE(expr->value);
             if ( r2vType->baseType!=Type::none ) {
                 return context.code->makeValueNode<SimNode_FieldDerefR2V>(r2vType->getR2VType(), at, simV, extraOffset + fieldOffset);
             } else {
