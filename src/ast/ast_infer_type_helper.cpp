@@ -11,6 +11,12 @@ namespace das {
     bool InferTypes::canVisitGlobalVariable ( Variable * ) { return !fatalAliasLoop; }
     bool InferTypes::canVisitEnumeration ( Enumeration * ) { return !fatalAliasLoop; }
 
+    uint64_t OverloadIndex::keyOf ( const TypeDecl * type ) {
+        if ( type->baseType==Type::tStructure ) return uint64_t(uintptr_t(type->structType));
+        if ( type->baseType==Type::anyArgument ) return 0;
+        return uint64_t(type->baseType) + 1;
+    }
+
     string InferTypes::generateNewLambdaName(const LineInfo &at) {
         string mod = thisModule->name;
         if (mod.empty())
