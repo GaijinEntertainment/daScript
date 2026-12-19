@@ -420,6 +420,29 @@ DAS_CC_API void das_context_eval_with_catch_cmres ( das_context * context, das_f
 DAS_CC_API void das_context_eval_with_catch_cmres_unaligned ( das_context * context, das_function * fun, vec4f_unaligned * arguments, int narguments, void * cmres );
 // Return the current exception message, or NULL if no exception occurred.
 DAS_CC_API char * das_context_get_exception ( das_context * context );
+// Clear the current exception, so the next eval starts clean.  Without this a
+// context stays poisoned after the first uncaught exception: getException keeps
+// returning it and every following eval raises it again.
+DAS_CC_API void das_context_clear_exception ( das_context * context );
+// Render the call stack at the last exception location into 'buf' as a
+// NUL-terminated string.  Returns the number of bytes required excluding the
+// NUL - when that is >= cap the text was truncated and the caller retries with
+// a larger buffer.  Returns 0 when the context holds no exception.
+DAS_CC_API int das_context_get_stack_walk ( das_context * context, char * buf, int cap );
+// Ask the eval currently running on this context to abort.
+//
+// Safe to call from another thread: it only sets a flag the interpreter tests
+// at every loop iteration and every block statement, so a runaway script
+// unwinds within a few instructions.  The eval then returns its zero value with
+// no exception set, so use das_context_abort_requested() to tell an abort from
+// an ordinary return.  Call das_context_clear_exception() before reusing the
+// context; that also clears the abort flag.
+//
+// Returns 1 when a context was given, 0 for NULL.
+DAS_CC_API int das_context_request_abort ( das_context * context );
+// Return 1 when das_context_request_abort() fired and the context has not been
+// cleared since, 0 otherwise.
+DAS_CC_API int das_context_abort_requested ( das_context * context );
 
 // --- Lambda evaluation ---
 // Lambdas are heap-allocated closures. The same aligned / unaligned / cmres
