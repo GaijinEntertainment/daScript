@@ -4409,8 +4409,10 @@ namespace das
                 tp << "other functions of module '" << fnModule->name << "' link, so its AOT artifact (C++ or LLVM object) is stale for this one\n";
                 tp << "regenerate the artifact and rebuild (skills/internal/aot_hash_desync_debugging.md)\n";
             }
-            tp << "// " << getAotHashComment(this, fnn[fni]) << "\n";
-            printSimFunction(tp, &context, fnn[fni], fn.code, true);
+            if ( policies.fail_on_no_aot || logIt ) {
+                tp << "// " << getAotHashComment(this, fnn[fni]) << "\n";
+                printSimFunction(tp, &context, fnn[fni], fn.code, true);
+            }
             linkError(string(fn.mangledName), tp.str() );
         }
         for ( auto & [fni, reason] : declined ) {
