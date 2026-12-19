@@ -518,7 +518,7 @@ def c_stack(prog : JitProgram; i : int) : Mem =>
         : mem(Reg.rsp, 8 * (i - length(SYSV_ARGS))))
 
 //! where the arguments of a das call start, from rsp: above what a C
-//! callee may write and the stack arguments
+//! callee may write and the stack arguments the frame keeps room for
 def out_base(prog : JitProgram) : int => prog.win64 ? WIN64_SHADOW + 8 * WIN64_STACK_ARGS : 0
 
 //! a label that is bound when the program is installed, not by the
@@ -689,13 +689,15 @@ def xmm_home_bit(index : int) : int => 1 << (8 + index)
 let SYSV_ARGS = fixed_array(7, 6, 2, 1, 8, 9)
 let WIN64_ARGS = fixed_array(1, 2, 8, 9)
 //! under Windows a caller leaves 32 bytes at the bottom of its frame
-//! for the callee, and the arguments past the fourth follow them. The
-//! frame keeps room for eight of those
+//! for the callee, and the arguments past the fourth follow them
 let WIN64_SHADOW = 32
+//! the stack arguments of a C call the frame keeps room for, below
+//! the arguments of a das call; a call with more lays the rest over
+//! them
+let WIN64_STACK_ARGS = 8
 //! the registers the parameters of a native entry travel in. Compiled
 //! code alone calls one, so they are the same under every host
 let NATIVE_ARGS = fixed_array(7, 6, 2, 1, 8, 9)
-let WIN64_STACK_ARGS = 8
 
 //! the runtime's block with the node storage it places after it, then
 //! the two words this JIT adds: the frame pointer and the arguments
