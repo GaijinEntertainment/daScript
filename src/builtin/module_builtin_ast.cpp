@@ -985,6 +985,11 @@ namespace das {
         mod->options[option] = type;
     }
 
+    Type findProgramOptionType ( smart_ptr_raw<Program> prog, const char * option, Context * context, LineInfoArg * at ) {
+        if ( !prog ) context->throw_error_at(at, "expecting program");
+        return prog->findOptionType(option ? option : "");
+    }
+
     TypeDeclPtr getUnderlyingValueType ( TypeDecl * type, Context * context, LineInfoArg * at ) {
         if ( !type ) context->throw_error_at(at, "expecting type");
         if ( type->baseType!=Type::tHandle ) context->throw_error_at(at, "expecting handle type");
@@ -2384,6 +2389,9 @@ namespace das {
         addExtern<DAS_BIND_FUN(addModuleOption)>(*this, lib,  "add_module_option",
             SideEffects::modifyExternal, "addModuleOption")
                 ->args({"module","option","type","context","at"});
+        addExtern<DAS_BIND_FUN(findProgramOptionType)>(*this, lib,  "find_option_type",
+            SideEffects::accessExternal, "findProgramOptionType")
+                ->args({"program","option","context","at"});
         // hash
         // infer
         addExtern<DAS_BIND_FUN(inferGenericTypeEx)>(*this, lib,  "infer_generic_type",

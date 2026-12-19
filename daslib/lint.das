@@ -395,6 +395,20 @@ def private lint031_carrier(expr : Expression const?) : Expression const? {
     return null
 }
 
+//! a literal name read off a program's `_options`
+struct private Lint037Read {
+    name : string
+    file : string
+    @do_not_delete call : ExprCall const?
+}
+
+//! `_options` is the only argument list a `Program` has, so the
+//! field's name is not checked
+def private lint037_is_program_field(e : Expression const?) : bool {
+    return false if (!(e is ExprField))
+    return is_handled_ptr((e as ExprField).value._type, "rtti_core", "Program")
+}
+
 def private lint031_root_name(fn : Function const?) : string => string(root_generic(fn).name)
 
 def private lint031_is_intptr(call : ExprCall const?) : bool {
@@ -1513,6 +1527,8 @@ class LintVisitor : AstVisitor {
     exprForTerminator : array<uint64>
     compile_time_errors : bool
     noLint : bool = false
+    lint037_reads : array<Lint037Read>
+    lint037_registered : table<string>
     genericDepth : int = 0
     multiple_contexts : bool = false
     collect_errors : bool = false
@@ -2422,6 +2438,17 @@ class LintVisitor : AstVisitor {
         }
     }
 
+    def lint037_note(expr : ExprCall?) : void {
+        return if (length(expr.arguments) < 2 || !(expr.arguments[1] is ExprConstString))
+        let name = string((expr.arguments[1] as ExprConstString).value)
+        if (expr.name == "add_module_option") {
+            lint037_registered |> insert(name)
+        } elif (expr.name == "find_arg" && !noLint && genericDepth == 0
+                && !starts_with(name, "_") && lint037_is_program_field(expr.arguments[0])) {
+            lint037_reads |> push(Lint037Read(name = name, file = funcFile, call = expr))
+        }
+    }
+
     def lint021_is_narrow_cast(expr : ExprCall?) : bool {
         if ((expr.name != "int" && expr.name != "uint") || length(expr.arguments) != 1) return false
         let t = expr.arguments[0]._type
@@ -2513,6 +2540,7 @@ class LintVisitor : AstVisitor {
         check_lint024_widened_product(expr)
         check_lint018_mem_size_narrowing(expr)
         check_lint020_range_narrowing(expr)
+        lint037_note(expr)
     }
 
     def override visitExprCall(var expr : ExprCall?) : ExpressionPtr {
@@ -2757,6 +2785,20 @@ class LintVisitor : AstVisitor {
             lint035_report(what, at) if (!key_exists(drained, key))
         }
         delete drained
+    }
+
+    def lint037_check_option_reads(prog : ProgramPtr) : void {
+        //! Call after the walk: the module's own add_module_option calls
+        //! have not run yet, so the walk collects their names.
+        for (r in lint037_reads) {
+            continue if (key_exists(lint037_registered, r.name)
+                || find_option_type(prog, r.name) != Type.none)
+            funcFile = r.file
+            lint_error("LINT037: `{r.name}` is not an option - the compiler rejects " +
+                "`options {r.name}`, so this read always gives its default; fix the spelling, " +
+                "start the name with `_`, or register it with add_module_option",
+                r.call.at)
+        }
     }
 
     def lint_report_at_decl(msg : string; at : LineInfo; fix : LintFix) : void {
@@ -3072,6 +3114,27 @@ class LintVisitor : AstVisitor {
     }
 }
 
+//! runs every check over `prog`; the caller reads the findings off
+//! the visitor and deletes it
+def private paranoid_walk(prog : ProgramPtr; compile_time_errors, collect_errors : bool;
+                          disabled_codes, enabled_codes : table<string>) : LintVisitor? {
+    var astVisitor = new LintVisitor(
+        compile_time_errors = compile_time_errors,
+        collect_errors = collect_errors,
+        lint029_exempt = lint029_source_exempt(prog),
+        multiple_contexts = (prog._options |> find_arg("multiple_contexts") ?as tBool
+            ?? prog.policies.multiple_contexts))
+    astVisitor.disabled_codes := disabled_codes
+    astVisitor.enabled_codes := enabled_codes
+    make_visitor(*astVisitor) $(adapter) {
+        visit(prog, adapter)
+    }
+    astVisitor->lint022_check_unused_private(prog)
+    astVisitor->lint035_check_pool_drains(prog)
+    astVisitor->lint037_check_option_reads(prog)
+    return astVisitor
+}
+
 def public paranoid(prog : ProgramPtr; compile_time_errors : bool) {
     //! Runs the paranoid lint visitor on the program to check for common coding issues.
     let empty_set : table<string>
@@ -3082,16 +3145,8 @@ def public paranoid(prog : ProgramPtr; compile_time_errors : bool; disabled_code
     //! Filter-aware compile-time variant. ``disabled_codes`` suppresses
     //! the listed rule IDs (e.g. "LINT003") alongside the usual
     //! ``// nolint:CODE`` directives.
-    var astVisitor = new LintVisitor(
-        compile_time_errors = compile_time_errors,
-        lint029_exempt = lint029_source_exempt(prog),
-        multiple_contexts = prog._options |> find_arg("multiple_contexts") ?as tBool ?? prog.policies.multiple_contexts)
-    astVisitor.disabled_codes := disabled_codes
-    make_visitor(*astVisitor) $(adapter) {
-        visit(prog, adapter)
-    }
-    astVisitor->lint022_check_unused_private(prog)
-    astVisitor->lint035_check_pool_drains(prog)
+    let no_whitelist : table<string>
+    var astVisitor = paranoid_walk(prog, compile_time_errors, false, disabled_codes, no_whitelist)
     unsafe {
         delete astVisitor
     }
@@ -3108,18 +3163,7 @@ def public paranoid_collect(prog : ProgramPtr; var errors : array<string>;
                             disabled_codes, enabled_codes : table<string>) : int {
     //! Filter-aware overload. `disabled_codes` is a denylist; `enabled_codes`
     //! is a whitelist (empty == all). Codes use the bare form (e.g. "LINT002").
-    var astVisitor = new LintVisitor(
-        compile_time_errors = false,
-        collect_errors = true,
-        lint029_exempt = lint029_source_exempt(prog),
-        multiple_contexts = prog._options |> find_arg("multiple_contexts") ?as tBool ?? prog.policies.multiple_contexts)
-    astVisitor.disabled_codes := disabled_codes
-    astVisitor.enabled_codes := enabled_codes
-    make_visitor(*astVisitor) $(adapter) {
-        visit(prog, adapter)
-    }
-    astVisitor->lint022_check_unused_private(prog)
-    astVisitor->lint035_check_pool_drains(prog)
+    var astVisitor = paranoid_walk(prog, false, true, disabled_codes, enabled_codes)
     let count = length(astVisitor.errors)
     errors |> push_from(astVisitor.errors)
     unsafe {
@@ -3132,18 +3176,7 @@ def public paranoid_collect_issues(prog : ProgramPtr; var issues : array<LintIss
                                    disabled_codes, enabled_codes : table<string>) : int {
     //! Structured twin of ``paranoid_collect`` — same filters, but emits
     //! ``LintIssue`` records (rule code + position) instead of display strings.
-    var astVisitor = new LintVisitor(
-        compile_time_errors = false,
-        collect_errors = true,
-        lint029_exempt = lint029_source_exempt(prog),
-        multiple_contexts = prog._options |> find_arg("multiple_contexts") ?as tBool ?? prog.policies.multiple_contexts)
-    astVisitor.disabled_codes := disabled_codes
-    astVisitor.enabled_codes := enabled_codes
-    make_visitor(*astVisitor) $(adapter) {
-        visit(prog, adapter)
-    }
-    astVisitor->lint022_check_unused_private(prog)
-    astVisitor->lint035_check_pool_drains(prog)
+    var astVisitor = paranoid_walk(prog, false, true, disabled_codes, enabled_codes)
     let count = length(astVisitor.issues)
     issues |> push_from(astVisitor.issues)
     unsafe {

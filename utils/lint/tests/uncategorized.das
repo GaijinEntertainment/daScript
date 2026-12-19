@@ -244,6 +244,32 @@ def test_lint_cop_override(t : T?) {
         "an unknown field is refused\n{bad}")
 }
 
+[test(description = "LINT037 passes a compiler option and an option the linted module registers itself, reports a misspelled one, and leaves no AST node behind in the runner: a clean tree exits 0", timeout = 1200)]
+def test_lint_option_reads(t : T?) {
+    let root = path_join(test_temp_dir(), "option_reads")
+    mkdir_rec(root)
+    let head = "options gen2\nmodule m public\nrequire daslib/ast_boost\n\n"
+    let read = "def public reads(p : ProgramPtr) : bool =>\n    p._options |> find_arg("
+    let tail = ") ?as tBool ?? false\n"
+    let register = ("[_macro, macro_function]\ndef register \{\n" +
+        "    if (is_compiling_macros_in_module(\"m\")) \{\n" +
+        "        this_module() |> add_module_option(\"my_own\", Type.tBool)\n    \}\n\}\n\n")
+    plant(root, "known.das", "{head}{read}\"no_aot\"{tail}")
+    // the module lints itself while it compiles, before `register` runs
+    plant(root, "registers.das", "{head}require daslib/lint\n\n{register}{read}\"my_own\"{tail}")
+    var output : string
+    let no_host : array<string>
+    let rc = run_and_capture(lint_cli_argv(no_host, [root, "--no-cache"]), output)
+    t |> equal(status_of(output, root, "known.das"), "PASS", "a compiler option\n{output}")
+    t |> equal(status_of(output, root, "registers.das"), "PASS",
+        "the module's own option\n{output}")
+    t |> equal(rc, 0, "a clean run exits 0\n{output}")
+    plant(root, "misspelled.das", "{head}{read}\"no_aott\"{tail}")
+    let bad = run_lint(root, ["--no-cache"], [])
+    t |> equal(status_of(bad, root, "misspelled.das"), "WARN", "no such option\n{bad}")
+    t |> success(find(bad, "LINT037: `no_aott`") >= 0, "the finding names the option\n{bad}")
+}
+
 [test(description = "STYLE044 does not treat a call whose name merely contains match as a match head")]
 def test_a_call_named_like_match_is_no_match_head(t : T?) {
     t |> equal(call_named_match(3), "three")

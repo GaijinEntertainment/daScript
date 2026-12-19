@@ -1108,6 +1108,7 @@ namespace das {
     };
 
     DAS_API vector<pair<string,Type>> getCodeOfPolicyOptions() {
+        gc_guard scope;
         vector<pair<string,Type>> options;
         Module dummyMod;
         ModuleLibrary dummy(&dummyMod);
