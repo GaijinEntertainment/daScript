@@ -198,7 +198,9 @@ rotated by the signed transform and quantized on the decode's tq4 shell. Its pai
 ringed layer's row lands at `kv_ring_row` of its position. The window flash then reads every key there, the slab bound at its byte offset in the
 arena (`#prefill-attn-flash`): an f16 slab's halves as they are, another codec's rows decoded as the flash stages them. So
 a window's attention reads its own rows as the region stores them, as the CPU chain's and every later step's does: one window
-over a prompt and the same prompt in several land the same row. The region's K carries no softmax scale, so the Q halves do -
+over a prompt and the same prompt in several cut on the flash's key step land the same row, where every window runs one key
+split; a cut off the step moves its window's last step back over keys the one window sums in another step, a rounding apart.
+The region's K carries no softmax scale, so the Q halves do -
 `QkRopeArgs.hscale` on the fused rope, a `MetalHalfRows` pass after the unfused one - into a twin scratch panel, or where the
 forward wants none (a toolchain that builds no twin stamp) the window's own Q scratch (`pf_q_half`). A tq4 slab's rows sit in
 the store's rotated basis: the window's queries rotate into it ahead of the flash (`enc_fwht_sign`) and the sums rotate back

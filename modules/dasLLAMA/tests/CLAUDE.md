@@ -307,7 +307,8 @@ B=3 / B=8 token for token the CPU control with k4's two-, four- and eight-column
 counted at least once and the k6 half stamps counted exactly where the rail-off run served k6's f32
 small-batch forms, the rail off keeping the f32 forms with no eight-column half dispatch, every leg's
 steps the batched driver's, the crowns and the rail put back as found), `batch-ff` (real-text forced
-feed, GPU single vs GPU batch at B=2/B=4 on identical tokens, logits tolerance); `batch-mixed` (its own cell,
+feed, GPU single vs GPU batch on identical tokens - B=2/B=4 on f16 sessions, B=4 on q8_0 and tq4 ones, B=2/B=4/B=6 on
+nvfp4 ones - the first batched step within 0.5 on every codec and the walk within its codec's bar); `batch-mixed` (its own cell,
 `decode_mixed_sites_qwen35_08b_metal` in `_metal_decode_cells.das`, family `qwen35`: Qwen3.5-0.8B-Q4_K_M-q8out, a Q8_0 deltanet out plane beside K-quant
 qkv planes, at B=3, B=9 and B=12 every one of twelve steps the batched driver's with no batch decline, the streams token
 for token the GPU single-row step's, the batched leg first since it grows the recurrent mirror pool to the batch; nine
@@ -432,7 +433,7 @@ verify the round can ask for (MTP_MAX_ROWS);
 gemma-4 target first (skips when none) and runs the counting free-run at depth 1, 2, 4; the
 diagnostic arms `mtp-count-cpu` (drafts through the CPU oracle), `mtp-count-trace` (drafts vs
 truth logged per round) and `mtp-count-pre` (the pre-norm residual as the drafter's h) ride along
-with the fixture arm. Bars: 0.5 dense, 2.0 plain MoE, 12.0 the whole gemma-4-26B file's and 24.0 its cut's (the
+with the fixture arm. Bars: 0.5 dense, 2.0 plain MoE, 12.0 the whole gemma-4-26B file's, 24.0 its cut's and 48.0 the cut's same-slab verify's (the
 routed experts amplify a float-class difference at a near-tie into the K/V history: the whole
 file's compares read up to 10, its rows a step back from 14.7); a K-quant carrier's nine-row verify, and its
 two-to-eight-row verify where a rows site's half-x forms serve on the box, hold `MM_TOL` (1.5: both stage x to half) at the
@@ -753,7 +754,9 @@ equality is not a valid instrument on a 135M); span = the non-causal media eval 
 head + embd span, per codec; span-fused = the image turn's ONE-eval shape - causal head + media rows + causal
 tail through the per-query mask, one GPU prefill, with a same-backend fused-vs-splice logits
 witness within 1e-4 on every codec - a block codec's window attends its own rows as the mirror stores them, so one
-window and its splice land the same row; a poisoned mask moves it by 5 -; span-mrope = the qwen grid-roped turn - one GPU
+window and its splice cut at multiples of 64 keys (the flash's step) land the same row; a poisoned mask moves it by 5 -,
+then the splice cut off the step, its media span across a key block, within a codec's bar (`fused_off_step_bar`) and on
+the same next token; span-mrope = the qwen grid-roped turn - one GPU
 prefill via the per-row-table capability, token-exact vs the all-CPU control, plus a
 same-backend grid-vs-sequential prefill-logits witness; span-ds = the deepstack turn - one
 GPU prefill via the slice-add capability, token parity plus the add-CONTRIBUTION witness:

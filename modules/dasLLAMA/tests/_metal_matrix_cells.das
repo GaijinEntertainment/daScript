@@ -3011,6 +3011,7 @@ let private TENSOR_CROWNED = ("attn_avmm,attn_qkmm,gemm64b_q8,gemmb_q8,gemmb_sk_
 struct MatrixTensorRow {
     file : string
     tag : string
+    family : string   //!< a word the served twins' names must hold ("": any twin)
 }
 
 //! what a tensor-twin row keeps: both sides' generates
@@ -3021,13 +3022,14 @@ struct MatrixTensorKept {
     gen : MatrixGenPair
 }
 
-//! the tensor twins that served since the census reset, each logged
-def private tensor_twins_served() : int {   // nolint:LINT012,LINT019
+//! the tensor twins whose names hold `family` that served since the census reset, each logged: a twin's kernel ends `_t`,
+//! the K-quant tiles' split and double-buffered twins run `metal_kq_mulmm_db`
+def private tensor_twins_served(family : string) : int {   // nolint:LINT012,LINT019
     var twins = 0
     static_if (typeinfo builtin_module_exists(das_metal)) {
         var inscope cov <- metal_kernel_coverage()
         for (name, n in keys(cov), values(cov)) {
-            if (n > 0l && ends_with(name, "_t")) {
+            if (n > 0l && (ends_with(name, "_t") || ends_with(name, "_kq_mulmm_db")) && (empty(family) || find(name, family) >= 0)) {
                 twins++
                 to_log(LOG_INFO, "tensor twin served: {name} = {n}\n")
             }
@@ -3054,11 +3056,11 @@ def matrix_tensor_metal(t : T?; var m : Model; form : ModelForm; p : MatrixTenso
             metal_prefill_shutdown()
             metal_kernel_coverage_reset()
             kept.gen.gpu <- metal_generate(m, prompt, length(prompt) + 8)
-            let twins = tensor_twins_served()
+            let twins = tensor_twins_served(p.family)
             //! without this the cell passes vacuously the day
             //! crowning stops taking effect
             t |> success(twins > 0,
-                "{p.tag}: a crowned tmm2d twin actually served ({twins} of them)")
+                "{p.tag}: a crowned tmm2d twin named '{p.family}' actually served ({twins} of them)")
             set_metal_tensor_crowns(crowns0)
             metal_decode_shutdown()
             metal_prefill_shutdown()
@@ -3089,12 +3091,12 @@ def matrix_tensor_q8() : MatrixTensorRow => MatrixTensorRow(
 
 //! the K-quant row drives the kq mulmm twins
 def matrix_tensor_k5() : MatrixTensorRow => MatrixTensorRow(
-    file = "Llama-3.2-1B-Instruct-Q5_K_M.gguf", tag = "tensor-twins/k5")
+    file = "Llama-3.2-1B-Instruct-Q5_K_M.gguf", tag = "tensor-twins/k5", family = "kq_mulmm")
 
 //! the iquant crown witness: a local requant with iq2xxs planes, the
 //! new crown names reaching a served twin (mulmm + the f4 gemv crown)
 def matrix_tensor_iq2xxs() : MatrixTensorRow => MatrixTensorRow(
-    file = "Llama-3.2-1B-Instruct-IQ2_XXS-local.gguf", tag = "tensor-twins/iq2xxs")
+    file = "Llama-3.2-1B-Instruct-IQ2_XXS-local.gguf", tag = "tensor-twins/iq2xxs", family = "kq_mulmm")
 
 let MATRIX_QWEN4EXP_FILE = "Qwen3.8-Flash-Next-GGUF/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf"
 let MATRIX_QWEN4EXP_HEAD = "Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"
