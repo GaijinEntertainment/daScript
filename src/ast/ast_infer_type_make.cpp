@@ -1776,7 +1776,7 @@ namespace das {
             } else {
                 auto pAC = expr->generatorSyntax ? generateComprehensionIterator(expr) : generateComprehension(expr, expr->tableSyntax);
                 reportAstChanged();
-                return pAC;
+                return pAC->visit(*this);
             }
         }
         return Visitor::visit(expr);
