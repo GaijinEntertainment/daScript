@@ -349,7 +349,6 @@ namespace das {
                        || expr->rtti_isSafeAsVariant() ) {
                 auto field = (ExprField *) expr;
                 field->r2cr = true;
-                propagateRead(field->value);
                 if ( func && field->value->type->isPointer() ) func->sideEffectFlags |= uint32_t(SideEffects::accessExternal);
             } else if ( expr->rtti_isSwizzle() ) {
                 auto swiz = (ExprSwizzle *) expr;
@@ -358,11 +357,9 @@ namespace das {
             } else if ( expr->rtti_isAt() ) {
                 auto at = (ExprAt *) expr;
                 at->r2cr = true;
-                propagateAt(at);
             } else if ( expr->rtti_isSafeAt() ) {
                 auto at = (ExprSafeAt *) expr;
                 at->r2cr = true;
-                propagateRead(at->subexpr);
                 propagateRead(at->index);
             } else if ( expr->rtti_isOp3() ) {
                 auto op3 = (ExprOp3 *) expr;
