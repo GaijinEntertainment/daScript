@@ -1261,7 +1261,11 @@ def decode_parity_llama_1b_q8_metal(t : T?; var m : Model; form : ModelForm;
                                     "decode")
                    || !family_on(t, "llama") || !jit_only(t))
         kept.wscale_f32 = form.wscale_f32
-        if (arm_on(t, "batch")) {
+        if (arm_why("batch") != "" && arm_why("batchB4-gate") == "") {   //! the B4 gates alone, without the batch arms ahead of them
+            with_ctx_cut(m, BATCH_CTX) {
+                batch_b4_arm(t, m, kept)
+            }
+        } elif (arm_on(t, "batch")) {
             batch_arms_l1b(t, m, kept)
         }
         main_arms_l1b(t, m, kept)

@@ -299,7 +299,8 @@ the kernel census - the fused single-pass stamp once a layer a step on the f16 m
 twin on the q8_0 mirror, no chunked dispatch on either; the same deep steps with the lever off
 (`set_metal_attn_d(false)`) are the control: the chunked pair serves every deep step and the fused
 stamp none, the tokens still the CPU's),
-batch test: `batch` (whole test), `batchB7-partd`, `batchB8-kq` (the kq batch arm on Llama-3.2-1B
+batch test: `batch` (whole test), `batchB4-gate` (Llama-3.2-1B Q8's one-step logits and stored-row gates on every
+codec at B=3 and B=6, run alone - no other batch arm ahead of it), `batchB7-partd`, `batchB8-kq` (the kq batch arm on Llama-3.2-1B
 Q4_K_M: B=2, B=3, B=9 and B=12 batched greedy token for token the CPU control, then the half-x leg - the
 `kq_rows_half_k4` and `kq_rows_half_k6` crowns pinned with the rail on (`set_metal_kq_half`), B=2 /
 B=3 / B=8 token for token the CPU control with k4's two-, four- and eight-column half forms each
