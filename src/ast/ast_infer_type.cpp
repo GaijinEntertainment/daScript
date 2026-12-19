@@ -6923,7 +6923,8 @@ namespace das {
         const bool hasLintMacros = programHasLintMacros(program, libGroup);
         // inferPassesUsed is NOT reset here — parseDaScript resets it once per module
         // before the restartInfer: loop, so multiple inferTypes legs accumulate properly.
-        inferTypesDirty(program, logs, false, hasLintMacros);
+        das_hash_map<uint64_t, OverloadIndex> libraryOverloadIndex;
+        inferTypesDirty(program, logs, false, hasLintMacros, &libraryOverloadIndex);
         const bool quietInferFailed = program->failed();
         bool anyMacrosDidWork = false;
         int pass = 0;
@@ -6946,7 +6947,7 @@ namespace das {
                             applyPostRewriteMacros(program);
                             if (program->failed()) return false;
                             program->reportingInferErrors = true;
-                            inferTypesDirty(program, logs, true, hasLintMacros);
+                            inferTypesDirty(program, logs, true, hasLintMacros, &libraryOverloadIndex);
                             program->reportingInferErrors = false;
                             if (program->failed()) { // if it failed to infer types after, we report it
                                 program->error("macro '" + mod->name + "::" + pm->name + "' failed to infer", "", "", LineInfo(), CompilationError::runtime_macro_infer);
@@ -6967,7 +6968,7 @@ namespace das {
             if (program->relocatePotentiallyUninitialized(logs)) {
                 anyMacrosDidWork = true;
                 program->reportingInferErrors = true;
-                inferTypesDirty(program, logs, true, hasLintMacros);
+                inferTypesDirty(program, logs, true, hasLintMacros, &libraryOverloadIndex);
                 program->reportingInferErrors = false;
                 if (program->failed()) {
                     program->error("internal compiler error: variable relocation infer to fail", "", "", LineInfo(), CompilationError::internal_relocate_infer);
@@ -6978,7 +6979,7 @@ namespace das {
             if (program->inScopePodAnalysis(logs)) {
                 anyMacrosDidWork = true;
                 program->reportingInferErrors = true;
-                inferTypesDirty(program, logs, true, hasLintMacros);
+                inferTypesDirty(program, logs, true, hasLintMacros, &libraryOverloadIndex);
                 program->reportingInferErrors = false;
                 if (program->failed()) {
                     program->error("internal compiler error: pod analysis infer to fail", "", "", LineInfo(), CompilationError::internal_pod_analysis_infer);
@@ -6989,7 +6990,7 @@ namespace das {
     failed_to_infer:;
         if (quietInferFailed && !program->macroException) {
             program->reportingInferErrors = true;
-            inferTypesDirty(program, logs, true, hasLintMacros);
+            inferTypesDirty(program, logs, true, hasLintMacros, &libraryOverloadIndex);
             program->reportingInferErrors = false;
         }
         if (pass >= maxInferPasses) {
@@ -7048,7 +7049,7 @@ namespace das {
         return live->gc_count;
     }
 
-    void inferTypesDirty(Program * program, TextWriter &logs, bool verbose, bool keepFoldedIfShape) {
+    void inferTypesDirty(Program * program, TextWriter &logs, bool verbose, bool keepFoldedIfShape, das_hash_map<uint64_t, OverloadIndex> * libraryOverloadIndex) {
         program->astChanged();
         int pass = 0;
         int32_t maxInferPasses = program->options.getIntOption("max_infer_passes", program->policies.max_infer_passes);
@@ -7079,6 +7080,7 @@ namespace das {
             program->errors.clear();
             InferTypes context(program, &logs);
             context.gcLastCount = &gcLastCount;
+            context.libraryOverloadIndex = libraryOverloadIndex;
             context.verbose = verbose || logInferPasses;
             context.keepFoldedIfShape = keepFoldedIfShape;
             program->visit(context);
