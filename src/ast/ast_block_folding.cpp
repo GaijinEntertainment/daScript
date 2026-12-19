@@ -48,10 +48,13 @@ namespace das {
             auto var = static_cast<ExprVar *>(expr);
             return var->variable && var->variable->type->isConst() && !var->local && !var->argument && !var->block;
         }
+        ExpressionPtr dereferenceVisited ( ExpressionPtr expr ) {
+            auto deref = Expression::autoDereference(expr);
+            return deref!=expr ? visit(static_cast<ExprRef2Value*>(deref)) : deref;
+        }
         ExpressionPtr ternaryByValue ( Expression * expr ) {
             if ( !expr->rtti_isOp3() || expr->type->isWideVectorType() ) return expr;
-            auto value = Expression::autoDereference(expr);
-            return value==expr ? expr : visit(static_cast<ExprRef2Value *>(value));
+            return dereferenceVisited(expr);
         }
         virtual ExpressionPtr visitLetInit ( ExprLet * expr, const VariablePtr & var, Expression * init ) override {
             if ( !var->type->ref && !var->init_via_move && !var->init_via_clone ) init = ternaryByValue(init);
@@ -74,7 +77,7 @@ namespace das {
                 nr2v->subexpr = ecast->subexpr;
                 nr2v->type = new TypeDecl(*nr2v->subexpr->type);
                 nr2v->type->ref = false;
-                ecast->subexpr = nr2v;
+                ecast->subexpr = visit(nr2v);
                 ecast->type->ref = false;
                 return ecast;
             } else if ( expr->subexpr->rtti_isVar() ) {
@@ -107,7 +110,7 @@ namespace das {
                 eswiz->r2v = true;
                 eswiz->type->ref = false;
                 if (!TypeDecl::isSequencialMask(eswiz->fields)) {
-                    eswiz->value = Expression::autoDereference(eswiz->value);
+                    eswiz->value = dereferenceVisited(eswiz->value);
                 }
                 return eswiz;
             } else if ( expr->subexpr->rtti_isSafeField() ) {
@@ -133,14 +136,14 @@ namespace das {
             } else if ( expr->subexpr->rtti_isOp3() ) {
                 reportFolding();
                 auto op3 = static_cast<ExprOp3*>(expr->subexpr);
-                op3->left = Expression::autoDereference(op3->left);
-                op3->right = Expression::autoDereference(op3->right);
+                op3->left = dereferenceVisited(op3->left);
+                op3->right = dereferenceVisited(op3->right);
                 op3->type->ref = false;
                 return expr->subexpr;
             } else if ( expr->subexpr->rtti_isNullCoalescing() ) {
                 reportFolding();
                 auto nc = static_cast<ExprNullCoalescing*>(expr->subexpr);
-                nc->defaultValue = Expression::autoDereference(nc->defaultValue);
+                nc->defaultValue = dereferenceVisited(nc->defaultValue);
                 nc->type->ref = false;
                 return nc;
             } else {
