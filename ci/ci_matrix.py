@@ -74,7 +74,7 @@ def build_cells(nightly):
     cells += _cells("windows", 64, ["Release"], release_target="windows", release_arch="x86_64",
                     runner="windows-latest", architecture_string="x64", archive_ext="zip",
                     llvm_disabled="ON", jit_disabled="ON", cmake_extra=WINDOWS_EXTRA,
-                    **({} if nightly else dict(self_hosted_label="dasci-win")), **cmake)
+                    self_hosted_label="dasci-win", **cmake)
     if nightly:
         cells += _cells("windows", 64, ["Debug"], release_target="windows", release_arch="x86_64",
                         runner="windows-latest", architecture_string="x64", archive_ext="zip",

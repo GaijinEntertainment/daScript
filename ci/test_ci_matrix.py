@@ -134,13 +134,27 @@ class BuildMatrix(unittest.TestCase):
 
 
 class SelfHostedBuildCells(unittest.TestCase):
-    def test_only_the_per_pr_linux_and_win64_release_cells_name_a_self_hosted_label(self):
-        named = [(c["target"], c["architecture"], c["cmake_preset"], c["self_hosted_label"],
-                  c.get("self_hosted_pr_only"))
-                 for c in ci_matrix.build_cells(False) if "self_hosted_label" in c]
-        self.assertEqual(named, [("linux", 64, "Release", "dasci", "ON"), ("windows", 64, "Release", "dasci-win", None)])
-        for cell in ci_matrix.build_cells(True):
-            self.assertNotIn("self_hosted_label", cell, cell)
+    def named(self, nightly):
+        return [(c["target"], c["architecture"], c["cmake_preset"], c["self_hosted_label"],
+                 c.get("self_hosted_pr_only"))
+                for c in ci_matrix.build_cells(nightly) if "self_hosted_label" in c]
+
+    def test_only_the_linux_and_win64_release_cells_name_a_self_hosted_label(self):
+        win64 = ("windows", 64, "Release", "dasci-win", None)
+        self.assertEqual(self.named(False), [("linux", 64, "Release", "dasci", "ON"), win64])
+        self.assertEqual(self.named(True), [win64])
+
+    def test_the_vcpkg_entry_of_each_windows_architecture_is_saved_by_a_hosted_cell(self):
+        # a cell on the self-hosted runner saves no GitHub entry, and every hosted Windows job restores these
+        text = open(os.path.join(WORKFLOWS, "build_matrix.yml"), encoding="utf-8").read()
+        save = re.search(r'- name: "Save vcpkg \+ openssl"\n +if: (.*)\n', text).group(1)
+        self.assertIn("github.ref == 'refs/heads/master'", save)
+        self.assertIn("matrix.cmake_preset == (matrix.architecture == 32 && 'Release' || 'Debug')", save)
+        for architecture, preset in ((32, "Release"), (64, "Debug")):
+            savers = [c for c in ci_matrix.build_cells(True) if (c["target"], c["architecture"], c["cmake_preset"])
+                      == ("windows", architecture, preset)]
+            self.assertEqual(len(savers), 1, (architecture, preset))
+            self.assertNotIn("self_hosted_label", savers[0])
 
 
 # the cells of every lane extended_checks.yml can run

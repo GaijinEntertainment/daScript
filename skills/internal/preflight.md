@@ -99,15 +99,17 @@ saves the GitHub cache entries that forks, releases and the other hosted runs re
 there runs on the runner's Ubuntu 26.04, not on the 24.04 image `release.yml` uses; the master push
 covers 24.04.
 
-Two nightly jobs run there too, on the cron and on a manual dispatch: extended checks linux `all` on
-`dasci`, and `build_windows_release_llvm_nightly (exceptions ON)` on `dasci-win`, whose label is in
-`nightly.yml`'s own matrix. A nightly that a pull request armed runs every job on hosted runners, so
-it never holds a slot the per-PR jobs wait for.
+Four nightly jobs run on the box, on the cron, on a manual dispatch, and on a nightly that one of
+this repository's own pull requests armed: extended checks linux `all` on `dasci`, and on
+`dasci-win` the windows 64 Release cell and both `build_windows_release_llvm_nightly` jobs, whose
+label is in `nightly.yml`'s own matrix. The box has two `dasci-win` runners, so an armed pull
+request's four Windows jobs (its per-PR cell and these three) run two at a time.
 
-A job on the box saves no GitHub cache entry, and hosted runs still restore the entries those two
-jobs used to save. So the same nightly runs two hosted jobs that compile, run no test and save them:
-`extended_seed` (`ci/ci_matrix.py extended_seed`, target `run_extended_seed`) and
-`build_windows_release_llvm_nightly (exceptions ON, seed)`.
+A job on the box saves no GitHub cache entry. Forks' pull requests restore the linux entry that the
+`all` job would save, so a nightly that no pull request armed also runs a hosted job that compiles,
+runs no test and saves it: `extended_seed` (`ci/ci_matrix.py extended_seed`, target
+`run_extended_seed`). No job refreshes the windows 64 Release entries, so a hosted run of those
+jobs compiles the tree. The x64 vcpkg entry is saved by the windows 64 Debug cell, which is hosted.
 
 On the self-hosted runner every cache a job keeps between runs - its sccache objects, the result
 caches under `.cache/daslang/` - lives in the folder the runner's `DASCI_CACHE` environment
@@ -116,8 +118,9 @@ Windows runner's image carries them at `C:/vcpkg`, and the openssl step installs
 Each "Restore local ..." step copies its local slot - its folder under `DASCI_CACHE` - into the checkout with
 `bash ci/local_slot.sh restore`, each "Save local ..." step writes it back with
 `bash ci/local_slot.sh save` on every run of any branch, and the GitHub cache restore, save and
-prune steps run on hosted runners only. Two jobs on the box can use one slot at the same time, so
-the script locks the slot: a save waits for every other job's restore and save of it. CI tests the
+prune steps run on hosted runners only. The linux runners share one folder and can use one slot at
+the same time, so the script locks the slot: a save waits for every other job's restore and save of
+it. Each Windows runner has a cache disk of its own. CI tests the
 script in `check_local_slot` (`DAS_EXTENDED_CORE`); its local mirror is
 `python3 ci/test_local_slot.py`.
 
@@ -150,7 +153,7 @@ cell (linux Release, gcc, `-DDAS_FAST_MATH=ON`, nightly lane) runs `run_build` a
 whose tests have a `HOST_FAST_MATH` arm (`_DAS_FAST_MATH_JIT_DIRS` in `tests/CMakeLists.txt`),
 and its AOT subset `tests/language` and `tests/math`. No cell runs the full AOT suite, the backend sweeps or the big C++
 tests on a fast-math build. Every cell's
-sccache slot is bounded by `SCCACHE_CACHE_SIZE` (3000M for windows Debug, 2000M for the rest) - an
+sccache slot is bounded by `SCCACHE_CACHE_SIZE` (3000M for windows Debug, 1500M for the rest) - an
 unbounded slot grows to sccache's 10G default and evicts the slots the nightly cells save once
 a day. A cell on a self-hosted runner keeps its objects on the runner's own disk instead, bounded
 at 50000M (section `Self-hosted runners`). Which sweeps
@@ -235,7 +238,7 @@ the strict-warning compile of the default targets.
 Both configure Ninja in `build/`. `build_windows_relwithdebinfo_nightly` builds RelWithDebInfo
 and its `Test` step runs `run_build_sanitizers`; `build_windows_release_llvm_nightly` builds
 Release and its `Test` step runs `run_build`, retried as `run_build_isolated` when it fails. It is
-a matrix over `DAS_CPP_EXCEPTIONS` (`OFF`, `ON`), plus a compile-only `seed` row (section
+a matrix over `DAS_CPP_EXCEPTIONS` (`OFF`, `ON`), both jobs on the self-hosted runner (section
 `Self-hosted runners`); the `ON` job also runs `run_tests_jit_in_memory`
 (step `Test: in-memory JIT`): JIT code stays in memory and a panic is a C++ throw that unwinds
 through it. That needs Windows to mirror; on Linux and mac the unwinder finds JIT frames on its own.
