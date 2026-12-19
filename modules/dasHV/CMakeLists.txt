@@ -148,7 +148,13 @@ IF ((NOT DAS_HV_INCLUDED) AND ((NOT ${DAS_HV_DISABLED}) OR (NOT DEFINED DAS_HV_D
 	ADD_MODULE_LIB(libDasModuleHV dasModuleHV ${DAS_HV_MODULE_SRC} ${DAS_HV_MODULE_PLATFORM_SRC})
 	MACRO(SETUP_HV lib)
 		TARGET_INCLUDE_DIRECTORIES(${lib} SYSTEM PRIVATE "${DAS_HV_DIR}/hv/$<CONFIG>/include")
-		TARGET_LINK_LIBRARIES(${lib} PRIVATE ${HV_LIBRARIES})
+		# ARCHITECTURE.md, the section "libhv is linked in one group with OpenSSL"
+		IF(MSVC OR APPLE)
+			TARGET_LINK_LIBRARIES(${lib} PRIVATE ${HV_LIBRARIES})
+		ELSE()
+			TARGET_LINK_LIBRARIES(${lib} PRIVATE
+				"$<LINK_GROUP:RESCAN,${HV_LIBRARIES},${OPENSSL_LIBRARIES_FILES}>")
+		ENDIF()
         das_link_openssl(${lib})
         if(APPLE)
             target_link_libraries(${lib} PRIVATE "-framework Security" "-framework CoreFoundation")
