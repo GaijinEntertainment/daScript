@@ -75,7 +75,7 @@ def run_argv(args : array<string>; var output : string&) : int {
     }))
 }
 
-[test(description = "LINT010 treats stores read through a goto as live and still reports a jump-free dead store")]
+[test(description = "LINT010 treats stores read through a goto as live and still reports a jump-free dead store", timeout = 1200)]
 def test_lint010_goto(t : T?) {
     let root = get_das_root()
     let exe = das_exe()

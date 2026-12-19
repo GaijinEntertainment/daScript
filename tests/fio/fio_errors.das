@@ -201,7 +201,7 @@ def test_rmdir_rec_refuses_dot_paths(t : T?) {
     t |> success(rmdir_rec(root, error), "the temp directory goes by its own name")
 }
 
-[test(description = "rmdir_rec removes a symlink and leaves its target in place")]
+[test(description = "rmdir_rec removes a symlink and leaves its target in place", timeout = 1200)]
 def test_rmdir_rec_does_not_follow_symlinks(t : T?) {
     // `rm -rf`'s rule: a symlink is unlinked, never descended into. Following
     // one deletes whatever it points at, OUTSIDE the tree being removed —

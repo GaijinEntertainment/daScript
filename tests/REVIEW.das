@@ -143,30 +143,41 @@ def private top_level_chunks(text : string) : array<string> {
     return <- chunks
 }
 
-//! helpers whose `return` hands back a path built from the repo root,
-//! closed over each other
-def private root_helpers(chunks : array<string>) : table<string> {
-    var helpers : table<string>
+typedef NameOf = block<(item : string; names : table<string>) : string>
+
+//! `name_of` returns "" for an item that adds no name
+def private grow_names_until_stable(items : array<string>; seed : table<string>;
+                                    name_of : NameOf) : table<string> {
+    var names := seed
     var changed = true
     while (changed) {
         changed = false
-        for (chunk in chunks) {
-            let name = def_decl_name(chunk)
-            continue if (empty(name) || key_exists(helpers, name))
-            let header_end = find(chunk, "\{")
-            continue if (header_end < 0 || find(slice(chunk, 0, header_end), ": string") < 0)
-            var inscope locals <- root_vars_of(chunk, helpers, default<table<string>>)
-            for (line in split(chunk, "\n")) {
-                let body = strip(line)
-                if (starts_with(body, "return ") && is_root_path(slice(body, 7), helpers, locals)) {
-                    helpers |> insert(name)
-                    changed = true
-                    break
-                }
+        for (item in items) {
+            let name = invoke(name_of, item, names)
+            if (!empty(name) && !key_exists(names, name)) {
+                names |> insert(name)
+                changed = true
             }
         }
     }
-    return <- helpers
+    return <- names
+}
+
+//! helpers whose `return` hands back a path built from the repo root,
+//! closed over each other
+def private root_helpers(chunks : array<string>) : table<string> {
+    return <- grow_names_until_stable(chunks, default<table<string>>) $(chunk, helpers) {
+        let header_end = find(chunk, "\{")
+        return "" if (header_end < 0 || find(slice(chunk, 0, header_end), ": string") < 0)
+        var inscope locals <- root_vars_of(chunk, helpers, default<table<string>>)
+        for (line in split(chunk, "\n")) {
+            let body = strip(line)
+            if (starts_with(body, "return ") && is_root_path(slice(body, 7), helpers, locals)) {
+                return def_decl_name(chunk)
+            }
+        }
+        return ""
+    }
 }
 
 //! the name and the right-hand side of `let|var [inscope] NAME [: T]
@@ -198,20 +209,11 @@ def private binding(line : string) : tuple<name : string; rhs : string> {
 //! names bound to a repo-root path, closed over each other
 def private root_vars_of(chunk : string; root_funcs : table<string>;
                          seed : table<string>) : table<string> {
-    var vars := seed
-    var changed = true
-    while (changed) {
-        changed = false
-        for (line in split(chunk, "\n")) {
-            let (name, rhs) = binding(line)
-            continue if (empty(name) || key_exists(vars, name))
-            if (is_root_path(rhs, root_funcs, vars)) {
-                vars |> insert(name)
-                changed = true
-            }
-        }
+    var inscope lines <- split(chunk, "\n")
+    return <- grow_names_until_stable(lines, seed) $(line, vars) {
+        let (name, rhs) = binding(line)
+        return is_root_path(rhs, root_funcs, vars) ? name : ""
     }
-    return <- vars
 }
 
 def private is_write_mode(mode : string) : bool =>
@@ -307,6 +309,88 @@ def private check_file(path : string; calls : array<WriteCall>) {
     }
 }
 
+let private SPAWN_CALLS <- {
+    "popen", "popen_binary", "popen_timeout", "popen_argv", "popen_argv_pipe",
+    "spawn_argv", "spawn_process", "with_process", "system", "run_and_capture"
+}
+
+//! the length of the character literal at `at`, 0 when none is there
+def private char_literal_length(text : string; at : int) : int {
+    var literal = 0
+    peek_data(text) $(d) {
+        return if (at + 2 >= length(d) || int(d[at]) != '\'')
+        let close = int(d[at + 1]) == '\\' ? at + 3 : at + 2
+        literal = close < length(d) && int(d[close]) == '\'' ? close - at + 1 : 0
+    }
+    return literal
+}
+
+//! `text` with the words of its string literals cut out and the code
+//! in their interpolations kept
+def private without_literal_text(text : string) : string {
+    return build_string() $(var w : StringBuilderWriter) {
+        peek_data(text) $(d) {
+            var open_braces : array<int>
+            var in_string = false
+            var i = 0
+            while (i < length(d)) {
+                let c = int(d[i])
+                let literal = c == '\'' && !in_string ? char_literal_length(text, i) : 0
+                if (literal > 0 || (in_string && c == '\\')) {
+                    i += max(literal, 2)
+                    continue
+                }
+                let in_interpolation = !in_string && !empty(open_braces)
+                if (c == '"') {
+                    in_string = !in_string
+                } elif (in_string && c == '{') {
+                    open_braces |> push(0)
+                    in_string = false
+                } elif (in_interpolation && c == '}' && back(open_braces) == 0) {
+                    open_braces |> pop()
+                    in_string = true
+                } elif (in_interpolation && (c == '{' || c == '}')) {
+                    open_braces[length(open_braces) - 1] += c == '{' ? 1 : -1
+                }
+                if (!in_string || c == '\n') {
+                    w |> write_char(c)
+                }
+                i++
+            }
+        }
+    }
+}
+
+def private calls_any_of(chunk : string; names : table<string>) : bool {
+    for (name in keys(names)) {
+        return true if (!empty(call_sites(chunk, name, false)))
+    }
+    return false
+}
+
+def private spawning_functions(chunks : array<string>) : table<string> {
+    return <- grow_names_until_stable(chunks, SPAWN_CALLS) $(chunk, spawners) {
+        return calls_any_of(chunk, spawners) ? def_decl_name(chunk) : ""
+    }
+}
+
+//! dastest's own `run`, never a `run` helper of the file
+let private SUBTEST_CALL = "t |> run("
+
+def private check_spawn_timeouts(folder, rel : string) {
+    let path = "{folder}/{rel}"
+    let code = without_literal_text(strip_line_comments(fread(path)))
+    var inscope chunks <- top_level_chunks(replace(code, SUBTEST_CALL, ""))
+    var inscope spawners <- spawning_functions(chunks)
+    let census <- census_file(folder, rel)
+    for (entry in census.tests) {
+        if (entry.timeoutSec <= 0. && key_exists(spawners, entry.funcName)) {
+            gate_finding(path, entry.line, "`{entry.funcName}` starts a process with no "
+                + "`timeout` - write `timeout = 1200` in its [test(...)]")
+        }
+    }
+}
+
 //! every file dastest runs as a test: a `.das` with no `_`-prefixed
 //! name or directory on its path
 def private check_folder(folder : string; calls : array<WriteCall>) {
@@ -315,6 +399,7 @@ def private check_folder(folder : string; calls : array<WriteCall>) {
         return if (is_dir || underscored || !ends_with(rel, ".das")
                    || base_name(rel) == "REVIEW.das")
         check_file("{folder}/{rel}", calls)
+        check_spawn_timeouts(folder, rel)
     }
 }
 

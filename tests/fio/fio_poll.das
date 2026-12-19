@@ -14,7 +14,7 @@ def das_exe() : string {
     return empty(args) ? "" : args[0]
 }
 
-[test(description = "fpoll on a child's pipe is false while silent and true once a line or EOF arrives")]
+[test(description = "fpoll on a child's pipe is false while silent and true once a line or EOF arrives", timeout = 1200)]
 def test_fpoll_pipe(t : T?) {
     t |> run("a silent child polls false, a written line polls true, the EOF polls true") @(t : T?) {
         let tmp = create_temp_directory_result("das fio poll ")
@@ -70,7 +70,7 @@ def test_fpoll_regular_file(t : T?) {
     }
 }
 
-[test(description = "try_lock_file locks exclusively across handles and a child process, and closing the handle releases the lock")]
+[test(description = "try_lock_file locks exclusively across handles and a child process, and closing the handle releases the lock", timeout = 1200)]
 def file_lock_is_exclusive_and_released_by_close(t : T?) {
     let made = create_temp_directory_result("file-lock-")
     verify(made is value)

@@ -785,7 +785,7 @@ def test_lsp_protocol(t : T?) {   // nolint:STYLE037,STYLE038 one ordered LSP se
 //! the validate subtool spawned with -project_root sees a project's descriptors: the pretend
 //! root's module registers a C++ module and a require path, and the consumer validates clean
 //! only through them
-[test(description = "with -project_root the consumer validates clean, and without it the same file reports the require it cannot resolve")]
+[test(description = "with -project_root the consumer validates clean, and without it the same file reports the require it cannot resolve", timeout = 1200)]
 def test_validate_project_root(t : T?) {
     let exe = get_full_file_name(get_das_exe())
     let root = path_join(get_das_root(), "utils/mcp/tests/_pretend_root")

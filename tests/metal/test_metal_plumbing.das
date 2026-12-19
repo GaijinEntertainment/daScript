@@ -204,7 +204,7 @@ def private panic_fixture(body : string) : string {
     }
 }
 
-[test(description = "pool_release refuses a null buffer instead of letting it surface later as an unrelated bind.")]
+[test(description = "pool_release refuses a null buffer instead of letting it surface later as an unrelated bind.", timeout = 1200)]
 def test_pool_release_null_guard(t : T?) {
     t |> run("pool_release refuses a null buffer (a null in a free list surfaces later as an unrelated bind)") @(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -221,7 +221,7 @@ def test_pool_release_null_guard(t : T?) {
     }
 }
 
-[test(description = "The device's recommended working set reads positive, and a null device panics.")]
+[test(description = "The device's recommended working set reads positive, and a null device panics.", timeout = 1200)]
 def test_working_set_size(t : T?) {
     t |> run("the system device's recommended working set") @(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {

@@ -35,7 +35,7 @@ def wait_for_file(path : string) : bool {
 
 // Tests -----------------------------------------------------------------
 
-[test(description = "popen_argv runs the daslang binary and captures its help banner")]
+[test(description = "popen_argv runs the daslang binary and captures its help banner", timeout = 1200)]
 def test_popen_argv_basic_invocation(t : T?) {
     t |> run("daslang --help captures expected banner") @(t : T?) {
         var output : string
@@ -46,7 +46,7 @@ def test_popen_argv_basic_invocation(t : T?) {
     }
 }
 
-[test(description = "popen_argv reports a non-zero exit code when the child gets an unknown flag")]
+[test(description = "popen_argv reports a non-zero exit code when the child gets an unknown flag", timeout = 1200)]
 def test_popen_argv_unknown_flag_nonzero_exit(t : T?) {
     t |> run("invalid flag returns non-zero exit") @(t : T?) {
         var output : string
@@ -56,7 +56,7 @@ def test_popen_argv_unknown_flag_nonzero_exit(t : T?) {
     }
 }
 
-[test(description = "--help and -h after the -- separator reach the script as its own arguments")]
+[test(description = "--help and -h after the -- separator reach the script as its own arguments", timeout = 1200)]
 def test_help_after_separator_reaches_the_script(t : T?) {
     t |> run("--help and -h after -- are script arguments, not the driver's") @(t : T?) {
         let fixture = path_join(get_das_root(), "tests/fio/_fixture_echo_args.das")
@@ -71,7 +71,7 @@ def test_help_after_separator_reaches_the_script(t : T?) {
     }
 }
 
-[test(description = "An argv element containing $(...) reaches the child literally, with no shell expansion")]
+[test(description = "An argv element containing $(...) reaches the child literally, with no shell expansion", timeout = 1200)]
 def test_popen_argv_unix_dollar_paren_not_expanded(t : T?) {
     t |> run("argv with $(...) is passed literally, not expanded by a shell") @(t : T?) {
         // If popen_argv invoked /bin/sh, "$(echo SHOULDNOTAPPEAR)" would be
@@ -88,7 +88,7 @@ def test_popen_argv_unix_dollar_paren_not_expanded(t : T?) {
     }
 }
 
-[test(description = "An argv element containing an ampersand reaches the child literally and is not a command separator")]
+[test(description = "An argv element containing an ampersand reaches the child literally and is not a command separator", timeout = 1200)]
 def test_popen_argv_windows_ampersand_not_separator(t : T?) {
     t |> run("argv with `&` is passed literally, not interpreted as cmd separator") @(t : T?) {
         // If popen_argv invoked cmd.exe on Windows, "& echo PWNED" would be
@@ -101,7 +101,7 @@ def test_popen_argv_windows_ampersand_not_separator(t : T?) {
     }
 }
 
-[test(description = "An argv element with an embedded space stays one argument")]
+[test(description = "An argv element with an embedded space stays one argument", timeout = 1200)]
 def test_popen_argv_arg_with_spaces(t : T?) {
     t |> run("argv element with embedded space stays a single arg") @(t : T?) {
         var output : string
@@ -115,7 +115,7 @@ def test_popen_argv_arg_with_spaces(t : T?) {
     }
 }
 
-[test(description = "An argv element containing a double quote reaches the child intact")]
+[test(description = "An argv element containing a double quote reaches the child intact", timeout = 1200)]
 def test_popen_argv_arg_with_embedded_quote(t : T?) {
     t |> run("argv element containing a double-quote is preserved") @(t : T?) {
         // Tests Windows arg-quoting (CommandLineToArgvW backslash rules) and
@@ -128,7 +128,7 @@ def test_popen_argv_arg_with_embedded_quote(t : T?) {
     }
 }
 
-[test(description = "A relative argv[0] with forward slashes and no leading ./ still spawns")]
+[test(description = "A relative argv[0] with forward slashes and no leading ./ still spawns", timeout = 1200)]
 def test_popen_argv_relative_forward_slash_exe(t : T?) {
     t |> run("a relative argv[0] with forward slashes and no leading ./ spawns") @(t : T?) {
         let exe = get_full_file_name(das_exe())
@@ -149,7 +149,7 @@ def test_popen_argv_relative_forward_slash_exe(t : T?) {
     }
 }
 
-[test(description = "A popen_argv child cannot read the parent's stdin")]
+[test(description = "A popen_argv child cannot read the parent's stdin", timeout = 1200)]
 def test_popen_argv_child_stdin_isolated(t : T?) {
     t |> run("child cannot read parent's stdin") @(t : T?) {
         // Spawn the same echo fixture used by test_popen_argv_pipe. The
@@ -199,7 +199,7 @@ def test_spawn_argv_returns_while_child_is_running(t : T?) {
     }
 }
 
-[test(description = "spawn_argv rejects a missing executable")]
+[test(description = "spawn_argv rejects a missing executable", timeout = 1200)]
 def test_spawn_argv_reports_exec_failure(t : T?) {
     t |> run("spawn_argv rejects a missing executable") @(t : T?) {
         let launched = unsafe(spawn_argv([
@@ -208,7 +208,7 @@ def test_spawn_argv_reports_exec_failure(t : T?) {
     }
 }
 
-[test(description = "A cwd and environment values outside ASCII reach the child, and a failed spawn still runs the block with a safe file")]
+[test(description = "A cwd and environment values outside ASCII reach the child, and a failed spawn still runs the block with a safe file", timeout = 1200)]
 def test_popen_argv_paths_outside_ascii(t : T?) {
     t |> run("a cwd and an environment value outside ASCII reach the child") @(t : T?) {
         let dir = path_join(test_temp_dir(), "cwd_日本")
@@ -289,7 +289,7 @@ def pid_and_group(limit : float) : tuple<pid : int; group : int> {
     return res
 }
 
-[test(description = "A timed popen_argv child leads its own process group while an untimed one stays in the caller's")]
+[test(description = "A timed popen_argv child leads its own process group while an untimed one stays in the caller's", timeout = 1200)]
 def test_only_a_timed_child_leads_a_group(t : T?) {
     if (get_running_platform_name() == "windows") {
         t |> skip("the shell command is POSIX")
@@ -307,7 +307,7 @@ def test_only_a_timed_child_leads_a_group(t : T?) {
     }
 }
 
-[test(description = "A timed popen returns once its limit passes, whatever processes the shell started")]
+[test(description = "A timed popen returns once its limit passes, whatever processes the shell started", timeout = 1200)]
 def test_popen_timeout_kills_the_tree(t : T?) {
     t |> run("a timed popen returns once its limit passes, whatever the shell started") @(t : T?) {
         expect_tree_killed(t) $(drain) {
@@ -316,7 +316,7 @@ def test_popen_timeout_kills_the_tree(t : T?) {
     }
 }
 
-[test(description = "A timed popen_argv returns once its limit passes, whatever processes its child started")]
+[test(description = "A timed popen_argv returns once its limit passes, whatever processes its child started", timeout = 1200)]
 def test_popen_argv_timeout_kills_the_tree(t : T?) {
     t |> run("a timed popen_argv returns once its limit passes, whatever its child started") @(t : T?) {
         expect_tree_killed(t) $(drain) {

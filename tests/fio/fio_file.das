@@ -49,7 +49,7 @@ def test_empty_array_io(t : T?) {
     }
 }
 
-[test(description = "stat reports the execute bit: a data file has none and an executable has it")]
+[test(description = "stat reports the execute bit: a data file has none and an executable has it", timeout = 1200)]
 def test_stat_is_exec(t : T?) {
     t |> run("stat reports the execute bit: a data file has none, an executable has it") @(t : T?) {
         let dir = test_temp_dir()

@@ -30,7 +30,7 @@ def lint_fixtures_run(exe, root : string; extra : array<string>; var output : st
     return run_argv(argv, output)
 }
 
-[test(description = "the lint CLI reports a stale nolint as LINT019, stays quiet about a consumed one, and honors lint-skip-file only in the header")]
+[test(description = "the lint CLI reports a stale nolint as LINT019, stays quiet about a consumed one, and honors lint-skip-file only in the header", timeout = 1200)]
 def test_stale_nolint(t : T?) {
     let root = get_das_root()
     let exe = das_exe()
@@ -92,7 +92,7 @@ def test_stale_nolint(t : T?) {
     }
 }
 
-[test(description = "a nolint in a generic that no file in the run instantiates is not judged stale")]
+[test(description = "a nolint in a generic that no file in the run instantiates is not judged stale", timeout = 1200)]
 def test_stale_nolint_generic_alone(t : T?) {
     let root = get_das_root()
     let exe = das_exe()

@@ -121,7 +121,7 @@ def adapter_explicitly_includes_default_callbacks(t : T?) {
     }
 }
 
-[test(description = "naming an unknown default callback for the C++ adapter is an error")]
+[test(description = "naming an unknown default callback for the C++ adapter is an error", timeout = 1200)]
 def adapter_unknown_default_callback_is_an_error(t : T?) {
     var output : string
     let code = run_and_capture([get_host_binary(), "-dasroot", get_das_root(), "{get_das_root()}/tests/ast/_fixture_cpp_adapter_missing.das"], output, 15.0)
