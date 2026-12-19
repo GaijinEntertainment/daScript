@@ -371,6 +371,7 @@ namespace das {
         mutable uint32_t pendingCandidateCount = 0;
         mutable const Function * pendingCandidate = nullptr;
         das_hash_set<const Function *> pendingGenerics;
+        das_hash_set<const Structure *> sealedStructures;
         mutable das_hash_map<uint64_t, OverloadIndex> overloadIndex;
         template <typename TT>
         void forEachOverload ( Module * mod, uint64_t hFuncName, const vector<Function *> & overloads, const vector<TypeDeclPtr> & types, TT && fn ) const {
