@@ -1,16 +1,16 @@
 # Simulate Headers Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture doc:
-`ARCHITECTURE.md`. The hot path is a `SimNode::eval*` method, any helper such a method calls on
-every evaluation, the dispatchers `Context::callOrFastcall` / `callWithCopyOnReturn` / `invoke` /
-`invokeEx` (`simulate.h`), or an AOT-side function or template under this folder that generated
-code runs for every evaluated expression (`ARCHITECTURE.md#hot-path-model`). A diff that changes
-the signature, return type, overload set or existence of a C++ name `daslib/aot_cpp.das` (repo
-root) writes into generated code, whole or built from a prefix, or what that name does or
-returns, applies `daslib/REVIEW.md` too; so does a diff that renames, retypes or removes a flag
-or field a function under `daslib/` (repo root) reads. A diff that adds, reorders or retypes a
-data member of a C++ type das binds through an annotation applies `src/builtin/REVIEW.md` too; so
-does a diff to a template in `aot_builtin_jobque.h` that calls daslang code.
+`ARCHITECTURE.md`.
+
+**A diff that changes the signature, return type, overload set or existence of a C++ name
+`daslib/aot_cpp.das` (repo root) writes into generated code, whole or built from a prefix, or what
+that name does or returns, applies `daslib/REVIEW.md` (repo root) too; so does a diff that renames,
+retypes or removes a flag or field a function under `daslib/` (repo root) reads.**
+
+**A diff that adds, reorders or retypes a data member of a C++ type das binds through an annotation
+applies `src/builtin/REVIEW.md` (repo root) too; so does a diff to a template in
+`aot_builtin_jobque.h` that calls daslang code.**
 
 **A diff that changes the layout of a struct or class a header under this folder declares - a
 data member added, removed, reordered, renamed or retyped, a virtual overriding no base virtual
@@ -63,6 +63,11 @@ a name no other `cvt_*` has - never an overload.** `vec4f` is the SIMD register;
 `vec2`/`vec3`/`vec4` types are structs of scalars, so a concrete return spills the lanes
 through `v_extract_*` and the next conversion reloads them, and an overload set fed a `vec4f`
 result is ambiguous - the emitter writes `cvt_pass(cvt_uint3(..))` for `x |> uint3 |> int3`.
+
+The hot path, in the rules below, is a `SimNode::eval*` method, a helper such a method calls on
+every evaluation, the dispatchers `Context::callOrFastcall` / `callWithCopyOnReturn` / `invoke` /
+`invokeEx` (`simulate.h`), or a function or template under this folder that AOT-generated code calls
+each time it evaluates the expression the call was generated for (`ARCHITECTURE.md#hot-path-model`).
 
 **A diff that makes a hot-path body that already answered correctly cost more per evaluated
 expression in the shipped build is a defect.**
