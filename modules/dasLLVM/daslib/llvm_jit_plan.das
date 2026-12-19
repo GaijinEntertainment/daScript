@@ -1293,6 +1293,7 @@ def public fold_jit_only_inputs(prog : Program?; funcs : array<FunctionPtr>; see
     h = fold_function_hints(funcs, h)
     h = fold_strict_aliasing_exclusions(funcs, h)
     h = fold_panic_wrappers(funcs, h)
+    h = fold_solid_globals(funcs, h)
     return fold_extern_slot_names(prog, funcs, h)
 }
 
@@ -1304,6 +1305,33 @@ def public fold_function_names(funcs : array<FunctionPtr>; seed : uint64) : uint
         h = (h ^ hash(get_mangled_name(fn))) * JIT_FNV_PRIME
     }
     return h
+}
+
+class private SolidGlobalHashVisitor : AstVisitor {
+    h : uint64
+    def override preVisitExprVar(expr : ExprVar?) : void {
+        // a name with no variable is in code that is never emitted
+        return if (expr.variable == null || expr.varFlags._block || expr.varFlags.local
+            || expr.varFlags.argument || !expr.variable._module.moduleFlags.isSolidContext)
+        h = (h ^ hash(get_mangled_name(expr.variable))) * JIT_FNV_PRIME
+        h = (h ^ uint64(expr.variable.stackTop)) * JIT_FNV_PRIME
+    }
+}
+
+//! the place of each solid-context global a body uses, after its
+//! name: another module's globals move it and change no AOT hash
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#hint-folds")]
+def public fold_solid_globals(funcs : array<FunctionPtr>; seed : uint64) : uint64 {
+    var vis = new SolidGlobalHashVisitor()
+    vis.h = seed
+    make_visitor(*vis) $(adapter) {
+        for (fn in funcs) {
+            visit(fn.body, adapter)
+        }
+    }
+    let r = vis.h
+    unsafe { delete vis }
+    return r
 }
 
 //! the panic wrappers, each after the name of its function: a caller

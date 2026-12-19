@@ -106,6 +106,10 @@ function or in another one, changes the key.
 each function it untags (`ARCHITECTURE.md#pointer-alias-model`): the verdict is computed over the
 whole candidate set in `make_jit_plan`, before either key, and a body in one partition can flip a
 function's verdict in another, so a partition key without it would serve a tagged object back.
+`fold_solid_globals` folds the place of each solid-context global a function uses, after the
+global's name. Code addresses such a global as the globals block plus that constant, and the block
+holds the used globals of every module, so a global the main file gains moves the globals of a
+module that does not require it; no AOT hash and no sources key of that module states the place.
 
 ## An artifact is published by rename {#artifact-publish}
 

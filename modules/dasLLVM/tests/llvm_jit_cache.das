@@ -555,6 +555,37 @@ def test_dll_cache_follows_a_structure_layout(t : T?) {
     follows_a_structure_layout(t, "one_unit", ["--", "--jit-split-modules=0"], false)
 }
 
+let private SOLID_LIB = ("options gen2\noptions solid_context\nmodule solid_lib shared public\n"
+    + "var public lib_value = 222\n"
+    + "def public read_value(add : int) : int \{\n    return lib_value + add\n\}\n")
+let private SOLID_ROOT = ("options gen2\nrequire solid_lib\n[export]\ndef main \{\n"
+    + "    print(\"VALUE \{read_value(0)\}\\n\")\n\}\n")
+let private SOLID_ROOT_EDITED = ("options gen2\nrequire solid_lib\nvar extra : int = 7\n"
+    + "[export]\ndef main \{\n"
+    + "    print(\"VALUE \{read_value(0)\} EXTRA \{extra\}\\n\")\n\}\n")
+
+[test(description = "a solid_context module's function reads its own global from a cached program after the main file, which the module does not require, gains a global that moves it", timeout = 1200)]
+def test_dll_cache_follows_a_solid_global(t : T?) {
+    if (!jit_enabled() || !das_is_dll_build()) {
+        t |> skip("needs -jit and a DLL daslang build")
+        return
+    }
+    var terr : string
+    let work = create_temp_directory("jit_solid_global", terr)
+    if (empty(work)) {
+        t |> failure("create_temp_directory: {terr}")
+        return
+    }
+    let client = path_join(work, "solid_root.das")
+    let no_script_args : array<string>
+    t |> success(fwrite(path_join(work, "solid_lib.das"), SOLID_LIB), "the library is staged")
+    t |> success(fwrite(client, SOLID_ROOT), "the main file is staged")
+    layout_round(t, "cold", work, client, "VALUE 222", no_script_args, false)
+    t |> success(fwrite(client, SOLID_ROOT_EDITED), "the main file gains a global")
+    layout_round(t, "edited", work, client, "VALUE 222 EXTRA 7", no_script_args, false)
+    rmdir_rec(work)
+}
+
 def private folder_entries(folder : string) : array<string> {
     var entries : array<string>
     dir(folder) $(name) {
