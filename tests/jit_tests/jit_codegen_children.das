@@ -442,10 +442,10 @@ def test_asm_jit_script_pins(t : T?) {
         "the _jit_function_align pin packs the functions: {sizes}")
 }
 
-//! the lines of a run of the program at `source` under the x86-64 JIT
-//! of dasAsm, in the folder `work`, with the JIT's cache on and the
-//! module cache in the file `cache` of `work`
-def private asm_blob_lines(work, source : string; flags : array<string>; manifest : string = "";
+//! the lines of a dasAsm x86-64 JIT run of `source` in `work`, blob
+//! cache on, module cache in `cache`; every run takes one
+//! environment, which the blob's key folds
+def private asm_blob_lines(work, source : string; flags : array<string>;
                            cache : string = "module.cache";
                            script_args : array<string> = array<string>()) : array<string> {
     var args <- [get_host_binary(), "-dasroot", get_das_root(), "-jit", "-jit-driver", ASM_DRIVER,
@@ -454,10 +454,7 @@ def private asm_blob_lines(work, source : string; flags : array<string>; manifes
     args |> push(source)
     args |> push_from(script_args)
     var output : string
-    var env <- ["DAS_LOG_LEVEL=info"]
-    if (!empty(manifest)) {
-        env |> push("DAS_JIT_MANIFEST={manifest}")
-    }
+    let env <- ["DAS_LOG_LEVEL=info", "DAS_JIT_MANIFEST={path_join(work, "manifest")}"]
     run_and_capture(args, work, env, output, 300.0)
     return <- split(output, "\n")
 }
@@ -471,16 +468,19 @@ def private line_with(lines : array<string>; prefix : string) : string {
     return ""
 }
 
-//! a folder of `OUTPUT_DIR` holding the blob fixture and the module
-//! it requires; the program's path
-def private asm_blob_work(name : string) : tuple<work : string; source : string> {
+//! a new folder of `OUTPUT_DIR` holding the fixtures `files`, the
+//! program first; the program's path
+def private staged(name : string; files : array<string>) : tuple<work : string; source : string> {
     let work = path_join(OUTPUT_DIR, "{name}_{ref_time_ticks()}")
     mkdir_rec(work)
-    for (file in ["_fixture_jit_asm_blob.das", "_fixture_jit_asm_blob_dep.das"]) {
+    for (file in files) {
         fwrite(path_join(work, file), fread("{FIXTURE_DIR}/{file}"))
     }
-    return (work = work, source = path_join(work, "_fixture_jit_asm_blob.das"))
+    return (work = work, source = path_join(work, files[0]))
 }
+
+def private asm_blob_work(name : string) : tuple<work : string; source : string> =>
+    staged(name, ["_fixture_jit_asm_blob.das", "_fixture_jit_asm_blob_dep.das"])
 
 //! a run that compiled its program and loaded no saved code
 def private compiles_afresh(t : T?; lines : array<string>; what : string) {
@@ -501,24 +501,23 @@ def test_asm_jit_saves_and_loads_native_code(t : T?) {
     t |> success(!empty(answer), "the program runs: {join(first, " | ")}")
     t |> equal(count_with(first, "functions native"), 1, "the first run compiles")
     t |> equal(count_with(first, "jit_x64: loaded"), 0, "and loads nothing")
-    let manifest = path_join(at.work, "manifest")
-    let second <- asm_blob_lines(at.work, at.source, no_flags, manifest)
+    let second <- asm_blob_lines(at.work, at.source, no_flags)
     t |> success(has(second, answer), "the loaded code answers the same: {join(second, " | ")}")
     t |> equal(count_with(second, "jit_x64: loaded"), 1, "the second run loads the saved code")
     t |> equal(count_with(second, "functions native"), 0, "and compiles nothing")
     t |> success(has(second, "native=true"),
         "the loaded function runs native: {join(second, " | ")}")
     var recorded = 0
-    dir(manifest) $(name) {
+    dir(path_join(at.work, "manifest")) $(name) {
         recorded += starts_with(name, "_anon_jit_x64.") ? 1 : 0
     }
     t |> equal(recorded, 1, "the load is recorded for the cache sweep")
     var inscope uncached <- asm_blob_lines(at.work, at.source, ["-jit-no-cache"])
     compiles_afresh(t, uncached, "-jit-no-cache")
-    var inscope aligned <- asm_blob_lines(at.work, at.source, no_flags, "", "module.cache",
+    var inscope aligned <- asm_blob_lines(at.work, at.source, no_flags, "module.cache",
                                           ["--", "--jit-align", "64"])
     compiles_afresh(t, aligned, "a --jit-align switch")
-    var inscope elsewhere <- asm_blob_lines(at.work, at.source, no_flags, "", "other.cache")
+    var inscope elsewhere <- asm_blob_lines(at.work, at.source, no_flags, "other.cache")
     compiles_afresh(t, elsewhere, "another module cache")
     let dep = path_join(at.work, "_fixture_jit_asm_blob_dep.das")
     fwrite(dep, replace(fread(dep), "x + 1", "x + 2"))
@@ -557,6 +556,25 @@ def test_asm_jit_self_loads_its_own_saved_code(t : T?) {
     t |> equal(count_with(last, "jit_x64: macro module jit_x64_link:"), 0,
         "and compiles no macro context")
     t |> equal(count_with(last, "functions native"), 0, "nor the program")
+    var error : string
+    rmdir_rec(at.work, error)
+}
+
+[test(description = "the x86-64 JIT of dasAsm keeps no saved code for a macro module the compile parses from source: after an edit of the module the program gets the edited macro's answer", timeout = 1200)]
+def test_asm_jit_runs_an_edited_macro_module(t : T?) {
+    if (!asm_jit_host()) {
+        t |> skip("the x86-64 JIT of dasAsm needs an x86_64 host that is not macOS")
+        return
+    }
+    let at = staged("asm_blob_macro",
+        ["_fixture_jit_macro_main.das", "_fixture_jit_macro_module.das"])
+    let flags <- ["-jit-self", "-jit-macro-modules"]
+    let first <- asm_blob_lines(at.work, at.source, flags)
+    t |> success(has(first, "answer=42"), "the macro answers: {join(first, " | ")}")
+    let macros = path_join(at.work, "_fixture_jit_macro_module.das")
+    fwrite(macros, replace(fread(macros), "? 42 : 0", "? 43 : 0"))
+    let edited <- asm_blob_lines(at.work, at.source, flags)
+    t |> success(has(edited, "answer=43"), "the edited macro answers: {join(edited, " | ")}")
     var error : string
     rmdir_rec(at.work, error)
 }

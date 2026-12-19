@@ -1320,6 +1320,9 @@ namespace das
         // src/ast/ARCHITECTURE.md#module-cache-read; after the das-visible fields
         bool registersAtCompile = false;
         void noteRegistrationAtCompile () { if ( !macroContext ) registersAtCompile = true; }
+        // src/ast/ARCHITECTURE_COMPILE_MODULES.md#program-record-key
+        uint64_t recordKey = 0;
+        bool fromDasFile () const { return !(builtIn && !promoted) && !fileName.empty(); }
         // the FileInfos this module owns: its c++ binding one and the ones a module cache read created
         vector<FileInfoPtr> cachedFileInfos;
         das_hash_map<string, FileInfo *> cppBindingFileInfos;
@@ -1998,7 +2001,7 @@ namespace das
     };
 
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#shared-module-vintage
-    #define DAS_ABI_VERSION 20
+    #define DAS_ABI_VERSION 21
     constexpr DAS_ABI_LOCAL uint64_t das_abi_vintage () {
         constexpr uint64_t sizes[] = {
             uint64_t(DAS_BUILD_ID), uint64_t(DAS_ABI_VERSION),

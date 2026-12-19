@@ -54,19 +54,20 @@ listed once, in `jit_x64_externs.das`.
 A JIT run saves the code of the context it compiled as one blob - the image as laid, the offsets
 the load fills, and each compiled function's mangled name hash and entry - under
 `.cache/daslang/_anon_jit_x64/`, a folder the JIT cache's sweep tends; a run under
-`DAS_JIT_MANIFEST` records each blob it writes or loads. The key is the module cache's record
-prefix at the context's module (`src/ast/ARCHITECTURE_COMPILE_MODULES.md`, the record prefix
-hash), folded with the switches the command line passes after `--`. The prefix covers the
-sources, the binaries, the host's command line, the `DAS*` environment and dasAsm's own modules,
-so an edit of the emitter keys a new blob with no version to bump. `BLOB_FORMAT` names the layout of the
-file itself and is folded into the key too. No blob is saved or loaded without a module cache
-writer, under `-jit-no-cache` (which clears the `jit_dll_mode` policy), under the debugger or the
+`DAS_JIT_MANIFEST` records each blob it writes or loads. The key is the record key of the
+context's program (`program_record_key`, `src/ast/ARCHITECTURE_COMPILE_MODULES.md`, the record
+key of a module and of a program), folded with the switches the command line passes after `--`.
+The record key covers the sources of every module the program reaches, the binaries, the host's
+command line, the `DAS*` environment and dasAsm's own modules, so an edit of the emitter keys a
+new blob with no version to bump. `BLOB_FORMAT` names the layout of the
+file itself and is folded into the key too. No blob is saved or loaded for a program with no record key,
+under `-jit-no-cache` (which clears the `jit_dll_mode` policy), under the debugger or the
 profiler, whose code holds addresses of the context, or for code that holds an address of the
 process (a pointer constant other than null, or a call of an extern no name finds again - a
 dasbind extern of the program's own module). A macro context
-of a module the compile parses from source is simulated before its record exists, so it has no
-key that run: after an edit of dasAsm its own blob is saved on the next run and loaded from the
-one after.
+of a module the compile parses from source is simulated before its module has a key, so it has
+no key that run: after an edit of dasAsm its own blob is saved on the next run and loaded from
+the one after, and a compile with no module cache parses dasAsm every run and saves none.
 
 ## The load owns the context {#blob-load}
 

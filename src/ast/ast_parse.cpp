@@ -810,42 +810,37 @@ namespace das {
         return state;
     }
 
-    // src/ast/ARCHITECTURE_COMPILE_MODULES.md#module-cache-prefix
-    static void noteRecordKey ( AstSerializer * write, ModuleGroup & libGroup, const string & fileName, uint64_t fileHash,
-            int64_t fileSize, uint8_t flags, decltype(Program::moduleCacheDependencies) & deps,
-            vector<string> & requireNames, vector<RequireDecl> & requireDecls, const CodeOfPolicies & cop ) {
+    // src/ast/ARCHITECTURE_COMPILE_MODULES.md#program-record-key
+    static uint64_t recordKeyOf ( const string & fileName, uint64_t fileHash, int64_t fileSize, uint8_t flags,
+            decltype(Program::moduleCacheDependencies) & deps, vector<string> & requireNames,
+            vector<RequireDecl> & requireDecls, const CodeOfPolicies & cop ) {
         SerializationStorageVector storage;
         AstSerializer ser(&storage, true);
         writeRecordHeader(ser, fileName, fileHash, fileSize, flags, deps, requireNames, requireDecls);
         CodeOfPolicies policies = cop;
         ser << policies;
         storage.flush();
-        uint64_t key = hash_block64(storage.buffer.data(), storage.writingSize());
-        if ( write->lastPrefixedFile != fileName ) {
-            write->prefixBeforeLastFile = write->recordPrefix;
-            write->lastPrefixedFile = fileName;
-        }
-        write->recordPrefix = hash_combine64(write->prefixBeforeLastFile, key);
-        ModuleCacheState::of(libGroup)->prefixByFile[fileName] = write->recordPrefix;
+        return hash_block64(storage.buffer.data(), storage.writingSize());
     }
 
-    static void pushRecord ( AstSerializer * write, ModuleGroup & libGroup, const string & fileName, uint64_t fileHash,
-            int64_t fileSize, const ProgramPtr & program, Module * module, vector<string> && requireNames,
+    static void keyRecord ( AstSerializer * write, const string & fileName, uint64_t fileHash, int64_t fileSize,
+            const ProgramPtr & program, Module * module, vector<string> && requireNames,
             vector<RequireDecl> && requireDecls ) {
-        write->parsedModules.push_back({fileName, fileHash, fileSize, program, module, das::move(requireNames),
-            das::move(requireDecls)});
-        auto & entry = write->parsedModules.back();
-        noteRecordKey(write, libGroup, fileName, fileHash, fileSize, recordFlags(module),
-            program->moduleCacheDependencies, get<5>(entry), get<6>(entry), program->policies);
+        module->recordKey = recordKeyOf(fileName, fileHash, fileSize, recordFlags(module), program->moduleCacheDependencies,
+            requireNames, requireDecls, program->policies);
+        if ( write ) {
+            write->parsedModules.push_back({fileName, fileHash, fileSize, program, module, das::move(requireNames),
+                das::move(requireDecls)});
+        }
     }
 
     // src/ast/ARCHITECTURE_COMPILE_MODULES.md#cache-prefix
-    void recordCompiledModule ( AstSerializer * write, ModuleGroup & libGroup, const FileAccessPtr & access,
-            const string & fileName, const ProgramPtr & program, Module * module ) {
+    void recordCompiledModule ( AstSerializer * write, const FileAccessPtr & access, const string & fileName,
+            const ProgramPtr & program, Module * module ) {
         int64_t size = -1;
         uint64_t hash = 0;
         stampModuleSource(access, fileName, size, hash);
-        pushRecord(write, libGroup, fileName, hash, size, program, module,
+        keyRecord(write, fileName, hash, size, program, module,
             collectRequireNames(access->getFileInfo(fileName), access), parsedRequireDecls(program));
     }
 
@@ -1046,10 +1041,8 @@ namespace das {
         // threshold, so a line here prints once per warm module; the verdict line and the
         // failure branches below carry everything a human needs
         deriveSourcePolicies(access, fileName, program->policies);
-        if ( serializer_write != nullptr ) {
-            noteRecordKey(serializer_write, libGroup, fileName, file_hash, file_size, saved_flags, savedDeps, savedReq, savedDecls,
-                program->policies);
-        }
+        uint64_t recordKey = recordKeyOf(fileName, file_hash, file_size, saved_flags, savedDeps, savedReq, savedDecls,
+            program->policies);
 #if DAS_SERIALIZE_PROFILE
         auto profT0 = ref_time_ticks();
 #endif
@@ -1069,6 +1062,7 @@ namespace das {
             // the stream is rewritten every run from parsedModules, so a kept record's deps
             // must round-trip through the deserialized program or the next write drops them
             program->moduleCacheDependencies = das::move(savedDeps);
+            program->thisModule->recordKey = recordKey;
             if ( serializer_write != nullptr ) {
                 serializer_write->parsedModules.push_back({fileName, file_hash, file_size, program, program->thisModule.get(), das::move(savedReq),
                     das::move(savedDecls)});
@@ -1195,7 +1189,7 @@ namespace das {
     static bool requiresServedFromBinary ( Module * self ) {
         for ( auto & kv : self->requireModule ) {
             Module * m = kv.first;
-            if ( !m || m == self || (m->builtIn && !m->promoted) || m->fileName.empty() ) continue;
+            if ( !m || m == self || !m->fromDasFile() ) continue;
             if ( !m->fromBinary ) return false;
         }
         return true;
@@ -1662,9 +1656,8 @@ namespace das {
             return program;
         } else {
             inferAndFinalizeModule(program, fileName, moduleName, access, logs, libGroup, exportAll, isDep, policies, times, deferNestingMacroModule);
-            auto serializer_write = stream.write;
-            if ( serializer_write != nullptr && !program->failed() ) {    // a failed module is no record (a persistent stream's later writeback would carry it)
-                pushRecord(serializer_write, libGroup, fileName, file_hash, file_size, program, program->thisModule.get(),
+            if ( !program->failed() ) {
+                keyRecord(stream.write, fileName, file_hash, file_size, program, program->thisModule.get(),
                     collectRequireNames(access->getFileInfo(fileName), access), parsedRequireDecls(program));
             }
             return program;

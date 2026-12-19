@@ -529,7 +529,7 @@ namespace das {
             if ( !failed && stream.write ) {
                 for ( auto node = prefix.next; node != modules.size(); ++node ) {
                     if ( !compiled[node] ) continue;
-                    recordCompiledModule(stream.write, libGroup, access, modules[node].fileName, compiled[node],
+                    recordCompiledModule(stream.write, access, modules[node].fileName, compiled[node],
                         libGroup.findModule(modules[node].moduleName));
                 }
             }

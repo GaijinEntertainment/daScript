@@ -3293,6 +3293,7 @@ namespace das {
         ser << name << nameHash << moduleFlags << inlineTempIndex;
         ser.serializeFileName(fileName);
         ser.serializeTemp(promotedRequire);
+        ser << recordKey;
         builtIn = selfBuiltIn;
         promoted = selfPromoted;
         fromModuleCache = ser.writing ? selfFromModuleCache : true;
@@ -4208,12 +4209,7 @@ namespace das {
         return stamps;
     }
 
-    string ModuleFileCache::defaultPath ( const string & scriptPath, const string & hostBinary, const string & hostOptions ) {
-        string norm = normalizeFileName(scriptPath.c_str());
-        size_t slash = norm.find_last_of("/\\");
-        string stem = slash == string::npos ? norm : norm.substr(slash + 1);
-        size_t dot = stem.rfind('.');
-        if ( dot != string::npos && dot != 0 ) stem = stem.substr(0, dot);
+    static string hostStamp ( const string & hostBinary, const string & hostOptions ) {
         string binaries = binaryStamps(hostBinary);
         vector<string> envs;
         for ( char * const * e = das_environ(); e && *e; ++e ) {
@@ -4221,11 +4217,21 @@ namespace das {
                 && strncmp(*e, "DAS_MODULE_CACHE_DIR=", 21) != 0 && !das_dep_is_env_entry(*e) ) envs.push_back(*e);
         }
         sort(envs.begin(), envs.end());
-        string key = norm + binaries + "\n" + hostOptions;
+        string stamp = binaries + "\n" + hostOptions;
         for ( auto & e : envs ) {
-            key += "\n";
-            key += e;
+            stamp += "\n";
+            stamp += e;
         }
+        return stamp;
+    }
+
+    string ModuleFileCache::defaultPath ( const string & scriptPath, const string & hostBinary, const string & hostOptions ) {
+        string norm = normalizeFileName(scriptPath.c_str());
+        size_t slash = norm.find_last_of("/\\");
+        string stem = slash == string::npos ? norm : norm.substr(slash + 1);
+        size_t dot = stem.rfind('.');
+        if ( dot != string::npos && dot != 0 ) stem = stem.substr(0, dot);
+        string key = norm + hostStamp(hostBinary, hostOptions);
         char hex[17];
         snprintf(hex, sizeof(hex), "%016llx", (unsigned long long) hash_blockz64((const uint8_t *) key.c_str()));
         return moduleCacheDefaultDir() + stem + "-" + string(hex, 8) + ".dascache";
@@ -4266,9 +4272,12 @@ namespace das {
     }
 
     string ModuleFileCache::embeddedPath ( const string & scriptPath, const CodeOfPolicies & policies ) {
-        char exePath[4096];
-        size_t exeLen = getExecutablePathName(exePath, sizeof(exePath));
-        return defaultPath(scriptPath, exeLen ? string(exePath, exeLen) : string(), embeddedHostOptions(policies));
+        return defaultPath(scriptPath, getExecutableFileName(), embeddedHostOptions(policies));
+    }
+
+    uint64_t ModuleFileCache::hostKey ( const CodeOfPolicies & policies ) {
+        string stamp = hostStamp(getExecutableFileName(), embeddedHostOptions(policies));
+        return hash_block64((const uint8_t *) stamp.data(), stamp.size());
     }
 
     void ModuleFileCache::installDefault ( const string & path ) {
@@ -4307,7 +4316,6 @@ namespace das {
         if ( !writePath.empty() ) {
             writer = make_unique<AstSerializer>(&writeStorage, true);
             writer->quietCache = quiet;
-            writer->recordPrefix = hash_block64((const uint8_t *) writePath.data(), writePath.size());
         }
 #else
         (void) quiet;
