@@ -213,6 +213,15 @@ class ExtendedMatrix(unittest.TestCase):
         self.assertIn("run_tests_llvm_vector_math", block[0])
         self.assertIn("${DAS_BUILD_LANE_APPLE}", block[1].split(")", 1)[0])
 
+    def test_the_dasasm_tests_ride_the_build_lane_of_every_dasasm_jit_cell(self):
+        text = open(os.path.join(os.path.dirname(HERE), "ci", "CMakeLists.txt"), encoding="utf-8").read()
+        block = text.split("set(DAS_BUILD_LANE_DASASM", 1)[1].split("das_lane_group(run_build ", 1)
+        self.assertIn("if(TARGET run_tests_jit_asm AND ", block[0])
+        self.assertIn("run_tests_dasasm)", block[0])
+        self.assertIn("${DAS_BUILD_LANE_DASASM}", block[1].split(")", 1)[0])
+        isolated = text.split("das_lane_group(run_build_isolated ", 1)[1].split(")", 1)[0]
+        self.assertIn("${DAS_BUILD_LANE_DASASM}", isolated)
+
     def test_every_cell_names_a_runner(self):
         for cells in EXTENDED_LANES:
             for cell in cells:

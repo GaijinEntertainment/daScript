@@ -129,7 +129,8 @@ rest) -> interpreter sweep -> `ctest -L small` -> JIT cache sweep. A cell that r
 is the nightly's.
 
 **On the build lane a cell runs `run_build` (`run_tests_sweeps`, `test-small`,
-`run_tests_aot_subset`, `check_aot_prebuilt`, and on darwin Release `run_tests_llvm_vector_math`), retried as
+`run_tests_aot_subset`, `check_aot_prebuilt`, on darwin Release `run_tests_llvm_vector_math`, and in a
+cell that sweeps the dasAsm JIT `run_tests_dasasm`), retried as
 `run_build_isolated` (the same with `run_tests_sweeps_isolated`, and `test-small_isolated`, which
 replays the first pass's ctest result instead of rerunning it) when it fails. On the nightly
 lane the per-PR Release cells run `run_build_nightly` (`run_tests_slow`, `run_backend_sweeps`,
