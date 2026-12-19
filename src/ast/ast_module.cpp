@@ -1295,22 +1295,24 @@ namespace das {
         return it != moduleLookupByHash.end() ? it->second : nullptr;
     }
 
-    void ModuleLibrary::findWithCallback ( const string & name, Module * inWhichModule, const callable<void (Module * pm, const string &name, Module * inWhichModule)> & func ) const {
+    void ModuleLibrary::findWithCallback ( const string & name, Module * inWhichModule, const callable<void (Module * pm, uint64_t nameHash, Module * inWhichModule)> & func ) const {
         string moduleName, funcName;
         splitTypeName(name, moduleName, funcName);
         if ( moduleName!="_" && moduleName!="__") { // those are never found. in reality we may want to support this one day with "*" and "thisModuleName" accordingly
+            auto nameHash = hash64z(funcName.c_str());
             foreach([&](Module * pm) -> bool {
                 if ( inWhichModule->isVisibleDirectly(pm) ) {
-                    func(pm, funcName, inWhichModule);
+                    func(pm, nameHash, inWhichModule);
                 }
                 return true;
             }, moduleName);
         }
     }
 
-    void ModuleLibrary::findAnnotation ( vector<AnnotationPtr> & ptr, Module * pm, const string & annotationName, Module * ) const {
-        if ( auto pp = pm->findAnnotation(annotationName) )
-            ptr.push_back(das::move(pp));
+    void ModuleLibrary::findAnnotation ( vector<AnnotationPtr> & ptr, Module * pm, uint64_t nameHash, Module * ) const {
+        auto it = pm->handleTypes.find(nameHash);
+        if ( it != pm->handleTypes.end() && it->second )
+            ptr.push_back(it->second);
     }
 
     vector<AnnotationPtr> ModuleLibrary::findAnnotation ( const string & name, Module * inWhichModule ) const {
@@ -1318,9 +1320,10 @@ namespace das {
         string moduleName, annName;
         splitTypeName(name, moduleName, annName);
         if ( moduleName!="_" && moduleName!="__") {
+            auto nameHash = hash64z(annName.c_str());
             foreach([&](Module * pm) -> bool {
                 if ( !inWhichModule || inWhichModule->isVisibleDirectly(pm) )
-                    findAnnotation(ptr, pm, annName, inWhichModule);
+                    findAnnotation(ptr, pm, nameHash, inWhichModule);
                 return true;
             }, moduleName);
         }
@@ -1353,8 +1356,8 @@ namespace das {
         return ptr;
     }
 
-    void ModuleLibrary::findStructure ( vector<StructurePtr> & ptr, Module * pm, const string & structName, Module * inWhichModule ) const {
-        if ( auto pp = pm->findStructure(structName) ) {
+    void ModuleLibrary::findStructure ( vector<StructurePtr> & ptr, Module * pm, uint64_t nameHash, Module * inWhichModule ) const {
+        if ( auto pp = pm->structures.find(nameHash) ) {
             if ( !pp->privateStructure || pp->module==inWhichModule ) {
                 ptr.push_back(das::move(pp));
             }
@@ -1365,17 +1368,18 @@ namespace das {
         vector<StructurePtr> ptr;
         string moduleName, funcName;
         splitTypeName(name, moduleName, funcName);
+        auto nameHash = hash64z(funcName.c_str());
         foreach([&](Module * pm) -> bool {
             if ( !inWhichModule || inWhichModule->isVisibleDirectly(pm) ) {
-                findStructure(ptr, pm, funcName, inWhichModule);
+                findStructure(ptr, pm, nameHash, inWhichModule);
             }
             return true;
         }, moduleName);
         return ptr;
     }
 
-    void ModuleLibrary::findAlias ( vector<TypeDeclPtr> & ptr, Module * pm, const string & aliasName, Module * inWhichModule ) const {
-        if ( auto pp = pm->findAlias(aliasName) ) {
+    void ModuleLibrary::findAlias ( vector<TypeDeclPtr> & ptr, Module * pm, uint64_t nameHash, Module * inWhichModule ) const {
+        if ( auto pp = pm->aliasTypes.find(nameHash) ) {
             if ( !pp->isPrivateAlias || pm==inWhichModule ) {
                 if ( pp->isEnumT() ) {
                     if ( !pp->enumType->isPrivate || pp->enumType->module==inWhichModule ) {
@@ -1396,17 +1400,18 @@ namespace das {
         vector<TypeDeclPtr> ptr;
         string moduleName, aliasName;
         splitTypeName(name, moduleName, aliasName);
+        auto nameHash = hash64z(aliasName.c_str());
         foreach([&](Module * pm) -> bool {
             if ( !inWhichModule || inWhichModule->isVisibleDirectly(pm) )
-                findAlias(ptr, pm, aliasName, inWhichModule);
+                findAlias(ptr, pm, nameHash, inWhichModule);
             return true;
         }, moduleName);
         return ptr;
     }
 
 
-    void ModuleLibrary::findEnum ( vector<EnumerationPtr> & ptr, Module * pm, const string & enumName, Module * inWhichModule ) const {
-        if ( auto pp = pm->findEnum(enumName) ) {
+    void ModuleLibrary::findEnum ( vector<EnumerationPtr> & ptr, Module * pm, uint64_t nameHash, Module * inWhichModule ) const {
+        if ( auto pp = pm->enumerations.find(nameHash) ) {
             if ( !pp->isPrivate || pp->module==inWhichModule ) {
                 ptr.push_back(das::move(pp));
             }
@@ -1417,9 +1422,10 @@ namespace das {
         vector<EnumerationPtr> ptr;
         string moduleName, enumName;
         splitTypeName(name, moduleName, enumName);
+        auto nameHash = hash64z(enumName.c_str());
         foreach([&](Module * pm) -> bool {
             if ( !inWhichModule || inWhichModule->isVisibleDirectly(pm) ) {
-                findEnum(ptr, pm, enumName, inWhichModule);
+                findEnum(ptr, pm, nameHash, inWhichModule);
             }
             return true;
         }, moduleName);

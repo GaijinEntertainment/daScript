@@ -680,11 +680,12 @@ namespace das {
         vector<StructurePtr> classes;
         vector<TypeDeclPtr> aliases;
         vector<EnumerationPtr> enums;
+        auto typeNameHash = hash64z(typeName.c_str());
         program->library.foreach ([&](Module *mod) -> bool {
                 if ( inWhichModule->isVisibleDirectly(mod) ) {
-                    program->library.findStructure(classes, mod, typeName, inWhichModule);
-                    program->library.findAlias(aliases, mod, typeName, inWhichModule);
-                    program->library.findEnum(enums, mod, typeName, inWhichModule);
+                    program->library.findStructure(classes, mod, typeNameHash, inWhichModule);
+                    program->library.findAlias(aliases, mod, typeNameHash, inWhichModule);
+                    program->library.findEnum(enums, mod, typeNameHash, inWhichModule);
                 }
                 return true; }, moduleName);
         if (!enums.empty()) return nullptr;

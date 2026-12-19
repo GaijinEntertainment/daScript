@@ -253,12 +253,12 @@ namespace das {
         das::vector<das::TypeDeclPtr> aliases;
         das::vector<Module *> aliasHomes;
         if ( !perspective ) perspective = thisModule.get();
-        library.findWithCallback(name, perspective, [&](Module * pm, const string &name, Module * inWhichModule) {
-            library.findStructure(structs, pm, name, inWhichModule);
-            library.findAnnotation(handles, pm, name, inWhichModule);
-            library.findEnum(enums, pm, name, inWhichModule);
+        library.findWithCallback(name, perspective, [&](Module * pm, uint64_t nameHash, Module * inWhichModule) {
+            library.findStructure(structs, pm, nameHash, inWhichModule);
+            library.findAnnotation(handles, pm, nameHash, inWhichModule);
+            library.findEnum(enums, pm, nameHash, inWhichModule);
             auto found = aliases.size();
-            library.findAlias(aliases, pm, name, inWhichModule);
+            library.findAlias(aliases, pm, nameHash, inWhichModule);
             if ( aliases.size()!=found ) aliasHomes.push_back(pm);
         });
         das::vector<das::TypeDeclPtr> distinctAliases;
