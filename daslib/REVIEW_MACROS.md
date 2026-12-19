@@ -17,9 +17,9 @@ own `args` - and returns unchanged when it sees that marker.** Each level of the
 delivers its own annotation copy with its own `args`, so a marker there is invisible to the next
 level, which rewrites the structure again.
 
-**Never pass a synthesized access expression's location to `match_error` - pass a pattern
-node's location.** `match_error` stores the `LineInfo` pointer BORROWED, and access nodes
-are cloned per field inside a bare scope and die with it.
+**Never pass to `match_error` the location of an access expression the macro built - pass a pattern
+node's location.** `match_error` stores the `LineInfo` pointer BORROWED, and access nodes are cloned
+per field inside a bare scope and die with it.
 
 **Never report with `macro_error` from a macro that changed the AST on the same pass, or that
 reports at a node inside a lambda or generator body - report with `macro_sticky_error`.** Infer
@@ -30,14 +30,12 @@ and re-runs the transform.
 and splice that.** Re-splicing re-evaluates a call once per splice, so a lock/unlock pair
 releases a different temporary than it took.
 
-**A diff that adds a `delete` for a `Template`'s substitution tables reads the declaration
-first.** An `inscope` local already finalizes, so the added delete is a silent
-double-finalize.
+**Never `delete` the substitution tables of a `Template` local declared `inscope` - its scope exit
+finalizes them.** The added delete finalizes them a second time, with no error.
 
-**A call to `apply_template` assigns the result back into the node it passed - expression or
-type.** A
-root-node substitution is visible only through the return value, so a discarded result
-silently keeps the unsubstituted node.
+**A call to `apply_template` assigns the result back into the node it passed - expression or type.**
+A root-node substitution is visible only through the return value, so a discarded result silently
+keeps the unsubstituted node.
 
 **Never put a branch a macro-time value can decide into macro-built AST - branch in daslang
 and emit only the taken arm.** Nothing folds at macro-application time, so a generated

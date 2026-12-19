@@ -7,17 +7,17 @@ docs: `ARCHITECTURE.md`, `ARCHITECTURE_CAPI.md`, `ARCHITECTURE_CPU_CLASSES.md`,
 `ARCHITECTURE_MEMORY.md`, `ARCHITECTURE_REGEX.md`, `ARCHITECTURE_RST.md`, `ARCHITECTURE_SHADER.md`,
 `ARCHITECTURE_SQL_LINQ.md`, `ARCHITECTURE_STYLE_LINT.md`, `ARCHITECTURE_SYNTAX.md`,
 `ARCHITECTURE_TUNE_TEMPLATES.md`. A diff touching `tune.das` or `cpu_class.das` applies
-`REVIEW_TUNE.md` too. A diff touching the linq family - `linq*.das`, `sql_*.das` - applies `REVIEW_LINQ.md` too. A diff that changes
-compile-time AST-building code - a class deriving an `Ast*Annotation` or `Ast*Macro`; an
-`AstVisitor` a macro or an annotation runs at compile time whose visit method creates an AST node or
-returns a node other than the one it received; any `AstVisitor` in `aot_cpp.das`; a
-`[macro_function]`; or any function that calls `qmacro*`, `apply_template`, `macro_error`, or
-`macro_sticky_error` - applies `REVIEW_MACROS.md` too. A diff touching `daspkg.das` - the functions
-a `.das_package` manifest body calls - applies `utils/daspkg/REVIEW.md` (repo root) too. A diff
-touching `shader_lingua_franca.das` or `shader_emit_common.das` - the declarations and helpers the
-shader emitters share - applies `modules/REVIEW_SHADER_EMITTERS.md` (repo root) too. A diff touching
-a file listed in `RULE_MODULES` of `utils/lint/REVIEW.das` (repo root) applies
-`utils/lint/REVIEW.md` (repo root) too.
+`REVIEW_TUNE.md` too. A diff touching the linq family - `linq*.das`, `sql_*.das` - applies
+`REVIEW_LINQ.md` too. A diff that changes compile-time AST-building code - a class deriving an
+`Ast*Annotation` or `Ast*Macro`; an `AstVisitor` a macro or an annotation runs at compile time whose
+visit method creates an AST node or returns a node other than the one it received; any `AstVisitor`
+in `aot_cpp.das`; a `[macro_function]`; or any function whose own body calls `qmacro*`,
+`apply_template`, `macro_error`, or `macro_sticky_error` - applies `REVIEW_MACROS.md` too. A diff
+touching `daspkg.das` - the functions a `.das_package` manifest body calls - applies
+`utils/daspkg/REVIEW.md` (repo root) too. A diff touching `shader_lingua_franca.das` or
+`shader_emit_common.das` - the declarations and helpers the shader emitters share - applies
+`modules/REVIEW_SHADER_EMITTERS.md` (repo root) too. A diff touching a file listed in `RULE_MODULES`
+of `utils/lint/REVIEW.das` (repo root) applies `utils/lint/REVIEW.md` (repo root) too.
 
 **A diff that adds or changes a `.das` here that an `AOT_*_MODULE_FILES` variable of
 `tests/aot/CMakeLists.txt` (repo root) picks up, and that is not marked `options no_aot`, states in
@@ -56,23 +56,24 @@ scoped to that construct.** State an early return leaves set poisons the next co
 stack - a diff that saves it in one scalar field is a defect.** A saved value kept in a scalar
 survives into the sibling construct's exit path and unbalances it.
 
-**A diff that adds or changes a daslib fact a second site must agree with - code or a `//!`
-contract here, or what a C++ name `aot_cpp.das` writes into generated code does or returns -
-where no lint, no daslang compile error, no test that every flagless `dastest` run over
-`tests/` (repo root) executes fails when either side changes alone, records the pair in an
-`ARCHITECTURE*.md` of this folder, naming both sides by symbol.** A second site is code, a
-generated file or an outside consumer, never a document restating the fact, possibly outside
-this repository. A property every member of a set must hold is not a pair; two named sites that
-must list the same members are.
+**A diff that adds or changes a daslib fact a second site must agree with - code or a `//!` contract
+here, or what a C++ name `aot_cpp.das` writes into generated code does or returns - names in the PR
+body the lint, the daslang compile error, or the test of a flagless `dastest` run over `tests/`
+(repo root) that fails when either side changes alone, or records the pair in an `ARCHITECTURE*.md`
+of this folder, each side by its symbol, or by its file or product when outside this repository.**
+
+A second site, in the rules here, is code, text a builtin produces, a generated file or an outside
+consumer, never a document restating the fact. A hand-written list that must hold every member of a
+set another site defines is a pair with that site; a property every member must hold is not.
 
 **A diff that records a pair puts it in the section that holds its daslib file (for a C++ name, the
 emitter file that writes it), or in a new section of `ARCHITECTURE.md` or a companion when no
 section holds it; a pair whose two sides are spellings of one syntax goes in
 `ARCHITECTURE_SYNTAX.md`.**
 
-**When a diff changes the daslib side of a recorded pair so the two no longer match, it changes the
-other side in the same diff; when the other side sits outside this repository, the PR body names it
-and the change it needs.**
+**A diff that changes the daslib side of a fact a second site must agree with, so the two no longer
+match, changes the other side in the same change; when the other side sits outside this repository,
+the PR body names it and the change it needs.**
 
 **A diff that renames or deletes a daslib name an `ARCHITECTURE*.md` in this folder spells, or
 changes what that name names so that the entry's claim stops holding, changes that entry in the same
@@ -132,9 +133,9 @@ balanced across the subtree the override skips.** The walk pushes one frame per 
 it, so a skipped subtree unbalances the count; each entry point panics when the count ends
 unbalanced.
 
-**Never cache `blk.list` index state across style_lint visitor callbacks.** The per-statement
-callback carries no index and a shared stack would have to push/pop with nested blocks; block
-statement lists are short, so the rescan is the cheap form.
+**Never cache `blk.list` index state across style_lint visitor callbacks - find the statement in
+`blk.list` again in each callback.** The per-statement callback carries no index, and block
+statement lists are short, so the rescan is cheap.
 
 **A diff that changes an arity cap or the overload set it mirrors - `MAX_CONCAT_ARITY` <-> linq's
 `concat` variadics, `MAX_VARIADIC_PUSH_ARITY` <-> builtin `push_from`/`push_clone_from` - changes
@@ -160,11 +161,10 @@ returns early on the error state emits truncated C++ that the caller still write
 in the same change.** One site changed alone writes `offsetof`s that name a struct declared under a
 different name.
 
-**A diff that adds or changes a function that emits a struct or enum C++ name - anything reaching
-`aotStructName` / `aotEnumName`, a `CppAot` subclass and `ArgsConverter` alike - keeps
-`buildStructEnumCollisions` running before it, directly or in a helper it calls.**
-`buildStructEnumCollisions` fills the collision table that decides when a name gets its collision
-suffix, and a run that skips it spells structs differently from a run that filled it.
+**A diff that adds or changes a function that runs `CppAot`, a subclass of it or `ArgsConverter`, or
+that calls `aotStructName`, `aotEnumName` or `describeCppType` outside those classes, keeps
+`buildStructEnumCollisions` running before it - in the function, a helper it calls, or its caller.**
+A run that skips it reads an empty or stale collision table and spells structs differently.
 
 **Never index a UTF-8 byte-class table with a raw `ch` - index through `uint(uint8(ch))`.**
 `for (ch in string)` yields a SIGNED byte under JIT, so a raw index reads out of bounds for every
@@ -236,8 +236,9 @@ machinery.
 text; a missing marker makes every enforcement test pass vacuously.
 
 **A diff that adds or changes an `ast_verify` check names, in `ARCHITECTURE.md#ast-verify`, the C++
-`::visit` site that dereferences the slot unguarded.** A check with no such site invents an
-invariant the compiler does not hold; a slot that infer fills in is checkable only after infer.
+site that makes a broken slot an error: the `::visit` that dereferences it unguarded, or the infer
+code that rejects it.** Without such a site the check invents an invariant; a slot that infer fills
+in is checkable only after infer.
 
 **A diff that adds or changes an `ast_verify` check repairs the slot it reports, not only reports
 it.** A broken slot left in place trips every later pass that walks the same node.
