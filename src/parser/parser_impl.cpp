@@ -516,6 +516,7 @@ namespace das {
                     }
                 }
             }
+            pStruct->fields.shrink_to_fit();
             auto pparent = pStruct->parent;
             while ( pparent ) {
                 vector<AnnotationDeclarationPtr> annLextra;
