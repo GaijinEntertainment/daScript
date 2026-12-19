@@ -860,13 +860,7 @@ def public release_capture_jobque_seq_box(box : SeqBox? const&) {
 
 
 [macro_function]
-def private isPtrToJQ(typ : TypeDeclPtr; jqt : string) : bool {
-    if (!typ.isPointer
-            || typ.firstType == null
-            || !typ.firstType.isHandle
-            || typ.firstType.annotation._module.name != "jobque") return false
-    return typ.firstType.annotation.name == jqt
-}
+def private isPtrToJQ(typ : TypeDeclPtr; jqt : string) : bool => is_handled_ptr(typ, "jobque", jqt)
 
 [capture_macro(name=channel_and_status_capture_macro)]
 class private ChannelAndStatusCapture : AstCaptureMacro {

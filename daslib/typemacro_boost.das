@@ -39,13 +39,7 @@ def append_expressions(var blk : ExprBlock?; var eblk : ExpressionPtr) {
 }
 
 [macro_function]
-def is_typedecl_ptr(t : TypeDeclPtr) {
-    if (t.baseType != Type.tPointer) return false
-    assume pt = t.firstType
-    return (pt != null && pt.baseType == Type.tHandle
-            && pt.annotation.name == "TypeDecl"
-            && pt.annotation._module.name == "ast_core")
-}
+def is_typedecl_ptr(t : TypeDeclPtr) : bool => is_handled_ptr(t, "ast_core", "TypeDecl")
 
 [macro_function]
 def public get_string_const(expr : ExpressionPtr) : string {

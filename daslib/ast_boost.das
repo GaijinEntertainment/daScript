@@ -1244,6 +1244,15 @@ def public function_to_type(fn : FunctionPtr) : TypeDeclPtr {
     return <- td
 }
 
+def public is_handled_ptr(t : TypeDecl const?; module_name, type_name : string) : bool {
+    //! Returns true if the type is a pointer to the handled type
+    //! (C++-bound) `type_name` of the module `module_name`.
+    return false if (t == null || t.baseType != Type.tPointer)
+    let target = t.firstType
+    return (target != null && target.baseType == Type.tHandle && target.annotation.name == type_name
+        && target.annotation._module.name == module_name)
+}
+
 def public isCMRES(fun : FunctionPtr) : bool {
     //! Returns true if the function returns by copy or move (CMRES).
     return fun.flags.copyOnReturn || fun.flags.moveOnReturn
