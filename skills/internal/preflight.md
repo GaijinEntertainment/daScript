@@ -147,13 +147,13 @@ with `VEC_SEP`, never a literal `,`. Mirror: add the flag to any local configure
 configure with raised watchdogs (`SLOW_SWEEP_BUDGETS` in `ci/ci_matrix.py`: 3600 s for a sweep
 and the full AOT suite, 7200 s isolated) - their sweeps run at half speed on their own and the
 default budgets fired on runner variance alone. The windows 64 Debug cell runs the `Compile`
-step alone (`phase` compile in `ci/ci_matrix.py`): the default build, no sweep. The fast-math
+step alone (`phase` compile in `ci/ci_matrix.py`): the default build, no sweep, no sccache. The fast-math
 cell (linux Release, gcc, `-DDAS_FAST_MATH=ON`, nightly lane) runs `run_build` and no
 `Nightly Tests` step: its interpreter sweep takes all of `tests/`, its JIT sweep the folders
 whose tests have a `HOST_FAST_MATH` arm (`_DAS_FAST_MATH_JIT_DIRS` in `tests/CMakeLists.txt`),
 and its AOT subset `tests/language` and `tests/math`. No cell runs the full AOT suite, the backend sweeps or the big C++
 tests on a fast-math build. Every cell's
-sccache slot is bounded by `SCCACHE_CACHE_SIZE` (3000M for windows Debug, 1500M for the rest) - an
+sccache slot is bounded by `SCCACHE_CACHE_SIZE` (1500M) - an
 unbounded slot grows to sccache's 10G default and evicts the slots the nightly cells save once
 a day. A cell on a self-hosted runner keeps its objects on the runner's own disk instead, bounded
 at 50000M (section `Self-hosted runners`). Which sweeps
