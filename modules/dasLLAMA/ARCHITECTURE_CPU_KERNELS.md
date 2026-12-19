@@ -268,7 +268,8 @@ a superblock under d times the activation scale). At 256 bits a vector of a nibb
 sums widen under the two blocks' sub-scales in one pmaddwd. The token's host step at sixteen lanes streams a
 layer's picks at the box's DRAM ceiling, so what the rail trails the planar path by on a token is its
 per-layer structure. Each format is its own
-`[tune]` family (`<fmt>q8_rm_gemv_gen`, `dasllama_math_gen.das`, the shared perms over the maddubs,
+`[tune]` family (`<fmt>q8_rm_gemv_gen`, `dasllama_math_gen_rows_kq.das` for a superblock
+format and `dasllama_math_gen_rows.das` for the rest, the shared perms over the maddubs,
 vpdpbusd and sdot lattices, a scalar decode of the device layout the reference) with its four-token
 tile as the companion (`<fmt>q8_rm_tile4_gen`: every row against four activation rows at a row's
 stride, the weights decoded once a block) and a witness companion (`<fmt>q8_rm_witness_gen`), raced

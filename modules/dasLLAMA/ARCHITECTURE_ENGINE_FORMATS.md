@@ -271,18 +271,22 @@ repack walks that plane's region alone (`shexp_plane_q8`).
 - **`dasllama_math_accelerate.das`** - the Accelerate/BNNS float tier (AMX on M1-M3, SME on M4+),
   for genuinely-float planes only. BLAS-for-quant is ruled out structurally
   (`ARCHITECTURE_INVARIANTS.md#inherited-invariants`).
-- **`dasllama_math_gen.das`** / **`dasllama_gemm_schema.das`** - the stamped GEMM tier: the `[tune]`
-  families with their reference stubs and the runtime registration, and the layout descriptor the stamped
-  kernels and the load-time repack share. The bodies a perm stamps are `def template`s in the
-  `dasllama_gemm_<shape>.das` files (`ARCHITECTURE_CPU_KERNELS_TEMPLATES.md`, their charters); a CPU
-  kernel body a family stamps never lands in `dasllama_math_gen.das`. A template body is ordinary source,
-  so an edit to it moves the stamped function's own hash and re-keys the cached JIT output.
-  The bf16 tile's operand builders - the activation widen (`xbf16_build`, its `bf16_bits`
-  narrow, the f32 plane's `xbf16_build_f32`), the row-dequant reference panel
-  (`kq_panel_rows_bf16`), the native bf16 plane's k-pair panel (`bf16w_panel_build`) and the
-  16-bit rows kernels' activation image (`x16_image`) - sit in
-  `dasllama_math_gen.das` beside the walk that runs them once per batch call, in its JIT
-  partition (`ARCHITECTURE_CPU_KERNELS.md#jit-partition-inlining`).
+- **`dasllama_math_gen.das`** / **`dasllama_gemm_schema.das`** - the stamped GEMM tier: the runtime
+  registration and the registries over every family, and the layout descriptor the stamped kernels and the
+  load-time repack share. The `[tune]` families with their stubs sit one kernel family a file, so each is a JIT
+  partition of its own: `dasllama_math_gen_q8.das` (q8 and mx4); the superblock tiles and GEMVs in `_kq_k` (k2 to k6),
+  `_kq_nibble` (the sixteen-level formats, tq1 and tq2) and `_kq_grid` (the codebook formats); the row-major kernels in
+  `_rows_kq` (the superblock formats) and `_rows` (every other format); `_b32` (the per-32 tiles and GEMVs) and `_x16`
+  (16-bit weights or activations). `_base` holds what they share and the f16 batch the towers call, `_kq_ref` the
+  superblock formats' scalar reference bodies, `_kq_walk` the runtime dispatch and the batch walk. The bodies a perm stamps are `def template`s
+  in the `dasllama_gemm_<shape>.das` files (`ARCHITECTURE_CPU_KERNELS_TEMPLATES.md`, their charters), never in a
+  `dasllama_math_gen*.das`. A template body is ordinary source, so an edit to it moves the stamped function's hash
+  and re-keys the cached JIT output.
+  The bf16 tile's operand builders instantiate in, or sit beside, the walk that runs them once per batch call, in
+  its JIT partition (`ARCHITECTURE_CPU_KERNELS.md#jit-partition-inlining`): the activation widen (`xbf16_build`) and its
+  narrow (`bf16_bits`) are generics of `_base`; the f32 plane's `xbf16_build_f32`, the native bf16 plane's k-pair panel
+  (`bf16w_panel_build`) and the 16-bit rows kernels' activation image (`x16_image`) sit in `_x16`. The row-dequant
+  reference panel (`kq_panel_rows_bf16`) is a stub's body, in `_kq_ref`.
 - **`dasllama_tune.das`** - the per-box loop-hint tuner (`[tuned]` / `[dasllama_grid]`) and the
   perm-less clone `[from_template]` (a template body into an empty stub, placeholder calls
   renamed to the annotation's targets - the kernel shapes' stamp). Tuning
@@ -292,3 +296,5 @@ repack walks that plane's region alone (`shexp_plane_q8`).
 - **`dasllama_tune_scope.das`** - the one `[tune_scope]` declaration (tuner, covered modules,
   version pin, shipped defaults), in a module every kernel module requires: a kernel reads its
   class entry in the defaults profile at its own compile, so the scope must be on the AST first.
+  `check_tune_scope_covers` (`REVIEW.das`) holds its covered modules to the ones that stamp a tuned
+  kernel; it licenses no exception.

@@ -8,8 +8,8 @@ nibble levels a stamped kernel reads.
 ## File charters {#template-file-charters}
 
 Each file holds `def template` bodies and the generic helpers they call. None holds a `[tune]` row: the families,
-their reference stubs and their dispatch live in `dasllama_math_gen.das` (the f32 GEMM family in
-`dasllama_math.das`).
+their reference stubs and their dispatch live in the `dasllama_math_gen*.das` files
+(`ARCHITECTURE_ENGINE_FORMATS.md`, their charter; the f32 GEMM family in `dasllama_math.das`).
 
 - `dasllama_gemm_tile_f32.das` - the f32 GEMM tile (`f32_tile`), the f32 family's tile, row, rows and columns
   templates, and the half-convert answer (`half_converts_template`).
@@ -70,7 +70,7 @@ iq4nl32's), MXFP4's and NVFP4's doubled e2m1 values, and iq3s4's odd values; its
 (`#template-format-ladder`). `rm_weights`, `tsb_table` and `sb_weights` read it. The `int8[16]` tables of
 `dasllama_kqformat.das` - `q40_lut`, `iq4nl_lut`, `mx4_lut`, `iq3s4_lut` and their `let` twins - hold the same
 values for the code no stamp runs: the portable and reference dots (`dasllama_math_default.das`, the stubs'
-reference bodies in `dasllama_math_gen.das`), the dequant paths (`dasllama_convert.das`), the K/V codec and the test
+reference bodies in the `dasllama_math_gen_*.das` files), the dequant paths (`dasllama_convert.das`), the K/V codec and the test
 oracles. Neither form is derived from the other.
 
 ### A kernel reads its tables as shared globals, once a call {#template-shared-tables}

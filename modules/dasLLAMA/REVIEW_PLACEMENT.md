@@ -145,8 +145,9 @@ call - lands in a tier file, `dasllama/dasllama_math_<tier>.das`, never in
 **A CPU math function under `dasllama/` that is no CPU kernel body, no stamped `def template` and no function
 only such templates call, and whose operands are all f32, lands in `dasllama/dasllama_math.das`.**
 
-**A CPU kernel body that a `register_kernel_backend` call in a tier file other than the one holding
-it names, or that two tier files' calls name, lands in `dasllama/dasllama_math_default.das`.**
+**A CPU kernel body that a `register_kernel_backend` call in another tier's file names, or that two
+tiers' calls name, lands in `dasllama/dasllama_math_default.das`.** The `dasllama/dasllama_math_gen*.das`
+files are one tier; every other `dasllama/dasllama_math_<tier>.das` is a tier of its own.
 
 **A branch - one arm of an `if` or a `match` - that only one model family takes, in a file whose
 charter line names no concern of that family, lands in that family's own file

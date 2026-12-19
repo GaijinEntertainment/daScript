@@ -1401,6 +1401,37 @@ def private annotation_has(ann, name : string) : bool {
     return false
 }
 
+let private TUNE_SCOPE_FILE = "modules/dasLLAMA/dasllama/dasllama_tune_scope.das"
+
+//! whether `line` is an annotation list that stamps a tuned kernel: `[tune_perm(...)]`, `[tuned]`, `[hint(...), tuned(...)]`
+def private stamps_tuned_kernel(line : string) : bool {
+    return false if (!starts_with(line, "["))
+    let names = line |> replace("tuned(", "tuned,") |> replace("tune_perm(", "tune_perm,")
+    return annotation_has(names, "tuned") || annotation_has(names, "tune_perm")
+}
+
+//! a tune file that lacks a kernel of a module `covers=` leaves out loads with no warning
+def private check_tune_scope_covers {
+    let parts <- split(read_lf(TUNE_SCOPE_FILE), "covers = \"")
+    if (length(parts) != 2) {
+        gate_finding(TUNE_SCOPE_FILE, "no single `covers = \"...\"` list - the covered-modules check reads the scope's modules from it")
+        return
+    }
+    let covered <- split(split(parts[1], "\"")[0], ";")
+    var inscope files : array<string>
+    collect_das_files(DASLLAMA_DIR, files)
+    for (p in files) {
+        let name = stem(p)
+        continue if (covered |> has_value(name))
+        for (line in split(read_lf(p), "\n")) {
+            if (stamps_tuned_kernel(line)) {
+                gate_finding(p, "`{name}` stamps a tuned kernel and `covers=` in {TUNE_SCOPE_FILE} does not list it, so a tune file without that kernel loads with no warning: add the module to `covers=` (ARCHITECTURE_ENGINE_FORMATS.md#cpu-kernel-tiers; no module is licensed)")
+                break
+            }
+        }
+    }
+}
+
 //! the home switch resets every seat and refills them from the installers alone (`register_gpu_home`, `register_gpu_home_shared`):
 //! a seat an `[init]` fills directly is empty after `set_gpu_home`, and the tier reads its declared default (a provider that answers
 //! nothing, a hook that declines) with no line said
@@ -1498,7 +1529,7 @@ let private TTS_BLOCKS_FILE = "modules/dasLLAMA/dasllama/dasllama_tts_blocks.das
 // lines, hashed in file order. A closure change with IMAGE_VERSION unmoved is red; the finding prints the
 // value to re-stamp with.
 let private IMAGE_LAYOUT_STAMP_VERSION = 210
-let private IMAGE_LAYOUT_STAMP_HASH = 0x8379cf7afde10887ul
+let private IMAGE_LAYOUT_STAMP_HASH = 0x9bce8736201cb899ul
 
 // The helpers that decide WHERE bytes land: the page pad, the plane and total sizing, the
 // writer's append / zero-fill / header patch, the header's scalar stores, the lattice
@@ -3911,6 +3942,7 @@ def main() : int {
     check_exe_fn_global_restore()
     check_gpu_home_reset_flags()
     check_gpu_home_seat_registrants()
+    check_tune_scope_covers()
     check_race_bind_numbers()
     check_gpu_role_partition()
     check_fastmath_default()

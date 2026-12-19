@@ -251,7 +251,7 @@ let DASLLAMA_MODULE_LIST = ("\"dasllama\", \"dasllama_audio_embedder\", " +
     "\"dasllama_vulkan_classes\", \"dasllama_vulkan_prefill\", \"dasllama_kqformat\", " +
     "\"dasllama_blocks\", \"dasllama_gpu_kernels_discrete\", " +
     "\"dasllama_gpu_kernels_common\", \"dasllama_cuda_classes\", \"dasllama_gpu_tier\", " +
-    "\"dasllama_gpu_knee\"\n")
+    "\"dasllama_gpu_knee\", \"dasllama_tune_scope\"\n")
 
 //! the one vulkan_boost probe the fixture's tier calls
 let VK_BOOST_TEXT = "options gen2\n\ndef public cooperative_matrix_supported(phys : int) : bool \{\n    return true\n\}\n"
@@ -282,7 +282,11 @@ def make_dasllama_fixture(t : T?; tree, root : string) {
     write_at(t, root, "modules/dasLLAMA/dasllama/dasllama.das", "options gen2\n\ndef covered_fn() \{\n\}\n")
     write_at(t, root, "modules/dasLLAMA/dasllama/dasllama_audio_embedder.das", "enum AudioKind \{\n    none\n    toyfam\n\}\n")
     write_at(t, root, "modules/dasLLAMA/dasllama/dasllama_vision_embedder.das", "enum VisionKind \{\n    none\n    toyvis\n\}\n")
-    write_at(t, root, "modules/dasLLAMA/dasllama/dasllama_toyfam.das", "struct ToyfamThing \{\n\}\n\ntypedef ToyfamFn = int\n\ndef set_toyfam_q8(on : bool) \{\n\}\n")
+    write_at(t, root, "modules/dasLLAMA/dasllama/dasllama_toyfam.das",
+        "struct ToyfamThing \{\n\}\n\ntypedef ToyfamFn = int\n\n"
+        + "def set_toyfam_q8(on : bool) \{\n\}\n"
+        + "\n[tune_perm(name = \"toyfam\")]\ndef toyfam_gen \{\n\}\n")
+    write_at(t, root, "modules/dasLLAMA/dasllama/dasllama_tune_scope.das", TUNE_SCOPE_GREEN)
     write_at(t, root, "modules/dasLLAMA/dasllama/dasllama_toyvis.das", "struct ToyvisTower \{\n\}\n")
     write_at(t, root, "modules/dasLLAMA/dasllama/dasllama_image.das", dasllama_image_text("64l", "cur", "1"))
     write_at(t, root, "modules/dasLLAMA/dasllama/dasllama_meta.das", DASLLAMA_META_GREEN)
@@ -294,6 +298,12 @@ def make_dasllama_fixture(t : T?; tree, root : string) {
     var err : string
     t |> success(copy_file(path_join(tree, "modules/dasLLAMA/REVIEW.das"), path_join(root, "modules/dasLLAMA/REVIEW.das"), true, err), "copied the real dasllama gate")
 }
+
+//! the planted tree's tune scope: it covers the one module whose
+//! kernel the green tree tunes
+let TUNE_SCOPE_GREEN = ("options gen2\n\n"
+    + "[tune_scope(name = \"toy\", covers = \"dasllama_toyfam\")]\n"
+    + "struct private ToyTuneScope \{\}\n")
 
 //! the planted tree's kernel census: the real one compiles the
 //! engine, and the planted engine is text the gates read, no program
@@ -362,14 +372,17 @@ def test_dasllama_gate_fixtures(t : T?) {
     write_at(t, fixture, "modules/dasLLAMA/dasllama/dasllama_audio_embedder.das", "enum AudioKind \{\n    none\n    toyfam\n    ghostfam\n\}\n")
     write_at(t, fixture, "modules/dasLLAMA/benchmarks/asr/bench_probe.das", "set_toyfam_q8(true)\nvar fn : ToyfamFn\n")
     write_at(t, fixture, "tutorials/dasLLAMA/03_vis.das", "var tw : ToyvisTower\n")
-    write_at(t, fixture, "modules/dasLLAMA/dasllama/dasllama_unlisted.das", "options gen2\n")
+    write_at(t, fixture, "modules/dasLLAMA/dasllama/dasllama_unlisted.das",
+        "options gen2\n\n[hint(noalias = a), tuned(fallback = \"plain\")]\n"
+        + "def unlisted_gen \{\n\}\n")
     write_at(t, fixture, "modules/dasLLAMA/.das_module",
         ("\"dasllama\", \"dasllama_audio_embedder\", \"dasllama_vision_embedder\", " +
             "\"dasllama_toyfam\", \"dasllama_gone\", \"dasllama_image\", \"dasllama_meta\", " +
             "\"dasllama_vulkan_common\", \"dasllama_vulkan_classes\", " +
             "\"dasllama_vulkan_prefill\", \"dasllama_kqformat\", \"dasllama_blocks\", " +
             "\"dasllama_gpu_kernels_discrete\", \"dasllama_gpu_kernels_common\", " +
-            "\"dasllama_cuda_classes\", \"dasllama_gpu_tier\", \"dasllama_gpu_knee\"\n" +
+            "\"dasllama_cuda_classes\", \"dasllama_gpu_tier\", \"dasllama_gpu_knee\", " +
+            "\"dasllama_tune_scope\"\n" +
             "// \"dasllama_toyvis\" commented out must not count\n"))
     // a moved layout constant and a changed layout helper, with the stamp left where it was
     write_at(t, fixture, "modules/dasLLAMA/dasllama/dasllama_image.das", dasllama_image_text("128l", "cur + 1ul", "2"))
@@ -444,6 +457,8 @@ let DASLLAMA_RED_NEEDLE_CENSUS <- [
     "03_vis.das: names ToyvisTower, which the dasllama_toyvis family owns",
     "AudioKind arm dasllama_ghostfam has no modules/dasLLAMA/dasllama/dasllama_ghostfam.das",
     "dasllama_unlisted.das: absent from modules/dasLLAMA/.das_module",
+    ("dasllama_unlisted.das: `dasllama_unlisted` stamps a tuned kernel and `covers=` in " +
+        "modules/dasLLAMA/dasllama/dasllama_tune_scope.das does not list it"),
     "dasllama_toyvis.das: absent from modules/dasLLAMA/.das_module",
     "names dasllama_gone, but no census dir (modules/dasLLAMA/dasllama) holds dasllama_gone.das",
     "test_heapless.das:1: a dastest root with no `options persistent_heap`"]

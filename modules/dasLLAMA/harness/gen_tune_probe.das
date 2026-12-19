@@ -14,7 +14,7 @@ options _dasllama_internal = true
 // the scalar kq_grp_row_dot oracle in test mode and iso-benched (tile batch / gemv stream /
 // gemv hot) in tune mode; tune writes one manifest entry per format (tile-best row — the M1
 // finding that crowned this split: the q8 grp8/nrsplit2 winner cost the k5 tile 30%).
-//   test: every [tune_perm] variant of q8q8_tile_gen AND q8q8_gemv_gen (dasllama_math_gen)
+//   test: every [tune_perm] variant of q8q8_tile_gen AND q8q8_gemv_gen (dasllama_math_gen_q8)
 //         must match the hand laneq oracle (computed once, from a grp4 copy — the fold order
 //         is layout-independent; the gemv compares the token-0 row) within
 //         CLOSE_REL/CLOSE_ABS on nb-even, nb-odd and a production-ish slice. Tolerance, not
