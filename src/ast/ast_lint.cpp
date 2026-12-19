@@ -1431,6 +1431,33 @@ namespace das {
 
     DAS_API vector<pair<string,Type>> getCodeOfPolicyOptions();
 
+    static const das_map<string,Type> & compilerOptionTypes () {
+        static const das_map<string,Type> table = [] {
+            das_map<string,Type> types;
+            for ( const auto & opt : g_allOptions ) {
+                const bool added = types.emplace(opt.name, opt.type).second;
+                DAS_VERIFYF(added, "option '%s' is already defined", opt.name);
+            }
+            for ( const auto & opt : getCodeOfPolicyOptions() ) {
+                const bool added = types.emplace(opt.first, opt.second).second;
+                DAS_VERIFYF(added, "option '%s' is already defined", opt.first.c_str());
+            }
+            return types;
+        }();
+        return table;
+    }
+
+    Type Program::findOptionType ( const string & name ) {
+        auto & table = compilerOptionTypes();
+        auto it = table.find(name);
+        if ( it!=table.end() ) return it->second;
+        for ( auto & mod : library.getModules() ) {
+            auto optT = mod->getOptionType(name);
+            if ( optT!=Type::none ) return optT;
+        }
+        return Type::none;
+    }
+
     // src/ast/ARCHITECTURE.md#lint-switch
     void Program::lint ( TextWriter & /*logs*/, ModuleGroup & libGroup ) {
         const bool lintOn = options.getBoolOption("lint", !policies.no_lint);
@@ -1443,39 +1470,8 @@ namespace das {
         lintV.reportUnsafeTypeExpressions();
         unsafe = lintV.anyUnsafe;
         // check for invalid options
-        das_map<string,Type> ao;
-        for ( const auto & opt : g_allOptions ) {
-            auto it = ao.find(opt.name);
-            if ( it != ao.end() ) {
-                error("internal error: option '" + string(opt.name) + "' is already defined",
-                    "", "", LineInfo(), CompilationError::internal_options);
-            } else {
-                ao[opt.name] = opt.type;
-            }
-        }
-        for ( const auto & opt : getCodeOfPolicyOptions() ) {
-            auto it = ao.find(opt.first);
-            if ( it != ao.end() ) {
-                error("internal error: option '" + opt.first + "' is already defined",
-                    "", "", LineInfo(), CompilationError::internal_options);
-            } else {
-                ao[opt.first] = opt.second;
-            }
-        }
         for ( const auto & opt : options ) {
-            Type optT = Type::none;
-            auto it = ao.find(opt.name);
-            if ( it != ao.end() ) {
-                optT = it->second;
-            } else {
-                for ( auto & mod : libGroup.modules ) {
-                    auto ot = mod->getOptionType(opt.name);
-                    if ( ot!=Type::none ) {
-                        optT = ot;
-                        break;
-                    }
-                }
-            }
+            Type optT = findOptionType(opt.name);
             if ( optT!=Type::none && optT!=opt.type ) {
                 error("invalid option type for '" + opt.name
                       + "', unexpected '" + das_to_string(opt.type)

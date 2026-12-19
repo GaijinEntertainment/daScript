@@ -1693,6 +1693,7 @@ namespace das
         bool patchInline();
         void fixupAnnotations();
         void normalizeOptionTypes ();
+        Type findOptionType ( const string & name );
         bool relocatePotentiallyUninitialized(TextWriter & logs);
         void lint (TextWriter & logs, ModuleGroup & libGroup );
         void inferLint(TextWriter & logs);

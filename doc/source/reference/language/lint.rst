@@ -1474,6 +1474,36 @@ what the section is about, a procedure's steps run in the order they stand, and
 a pointer names the section or its ``{#anchor}``. No ``.lint_config`` key arms
 the rule: it is on in every folder.
 
+LINT037 — a read of an option that does not exist
+=================================================
+
+A macro or a tool reads a program option with ``find_arg`` on the program's
+``_options``. The compiler accepts ``options <name>`` only for an option it
+knows: one of its own, one a module registered with ``add_module_option``, or
+a local option, whose name starts with ``_``. A read of any other name
+compiles, no script can set it, and it gives its default every time — most
+often the name is misspelled, or a local option lost its underscore.
+
+.. das-doc: given require daslib/ast_boost
+.. das-doc: alt
+.. code-block:: das
+
+    // Flagged — there is no such option; the compiler's own is no_aot
+    def skips_aot(prog : ProgramPtr) : bool =>
+        prog._options |> find_arg("no_aott") ?as tBool ?? false     // LINT037
+
+    // The compiler's option, and a local one
+    def wants_aot(prog : ProgramPtr) : bool {
+        let off = prog._options |> find_arg("no_aot") ?as tBool ?? false
+        return !off && !(prog._options |> find_arg("_my_tool_off") ?as tBool ?? false)
+    }
+
+The options of the linted module, of the modules it requires, and of the
+compiler are known to the rule. A name the code computes is not judged, and
+neither is ``find_arg`` on any other argument list. A tool that reads an
+option only some other program's module registers requires that module, or
+suppresses the rule at the read.
+
 .. _perf_lint:
 
 -----------------

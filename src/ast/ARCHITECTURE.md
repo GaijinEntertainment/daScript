@@ -250,10 +250,11 @@ a call to a deprecated function, a write to a nameless temporary. Every other ch
 reports what inference leaves to it - a control path that returns no value, a duplicate key in a
 table literal, a type past the 2 GB limit, two lookups into one table in one statement - and
 enforces every other policy a host sets, `no_unsafe`, `no_global_variables`, `no_global_heap`
-and `no_init` among them; the option check rejects an unknown option name; `Program::unsafe` is
-set from the same walk. The switch silences advice, never an error the language defines, so a
-module that compiles with the switch on compiles to the same program with it off, and a host
-reads the same `unsafe` answer either way.
+and `no_init` among them; the option check rejects a name `Program::findOptionType` does not know,
+and LINT037 judges a read of an option by the same call; `Program::unsafe` is set from the same
+walk. The switch silences advice, never an error the language defines, so a module that compiles
+with the switch on compiles to the same program with it off, and a host reads the same `unsafe`
+answer either way.
 
 ## Devirtualization (`ast_devirtualize.cpp`) {#devirtualization}
 

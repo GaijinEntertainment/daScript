@@ -1,0 +1,1 @@
+The type of the option named `option` in `program`: a compiler option, or one registered with `add_module_option` by the module being compiled or a module it requires. `Type.none` when there is no such option.
