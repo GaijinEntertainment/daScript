@@ -296,6 +296,26 @@ namespace das {
         }
         return fn->result ? fn->result->findAlias(name, allowAuto, constUnderDim) : nullptr;
     }
+    static bool namesType ( Module * mod, uint64_t hName ) {
+        return mod->structures.find(hName) || mod->enumerations.find(hName) || mod->aliasTypes.find(hName)
+            || mod->handleTypes.find(hName)!=mod->handleTypes.end();
+    }
+    bool InferTypes::typeNamedInLibrary ( const string & name ) const {
+        string moduleName, typeName;
+        splitTypeName(name, moduleName, typeName);
+        auto hName = hash64z(typeName.c_str());
+        if ( namesType(thisModule, hName) ) return true;
+        auto it = typeNamedElsewhere.find(hName);
+        if ( it==typeNamedElsewhere.end() ) {
+            bool found = false;
+            program->library.foreach([&]( Module * mod ) -> bool {
+                found = mod!=thisModule && namesType(mod, hName);
+                return !found;
+            }, "*");
+            it = typeNamedElsewhere.emplace(hName, found).first;
+        }
+        return it->second;
+    }
     TypeDeclPtr InferTypes::findFuncAlias(const FunctionPtr &fptr, const string &name, bool *constUnderDim) const {
         if (auto aT = findArgumentOrResultAlias(fptr, name, true, constUnderDim)) {
             return aT;
@@ -304,6 +324,9 @@ namespace das {
             if ( auto vT = gvar->type->findAlias(name,false) ) {
                 return vT;
             }
+        }
+        if (!typeNamedInLibrary(name)) {
+            return nullptr;
         }
         TypeDeclPtr mtd = program->makeTypeDeclaration(LineInfo(), name,
             moduleScope.empty() ? nullptr : moduleScope.back());
@@ -351,6 +374,9 @@ namespace das {
             if ( auto vT = gvar->type->findAlias(name) ) {
                 return vT;
             }
+        }
+        if (!typeNamedInLibrary(name)) {
+            return nullptr;
         }
         TypeDeclPtr mtd = program->makeTypeDeclaration(LineInfo(), name,
             moduleScope.empty() ? nullptr : moduleScope.back());
