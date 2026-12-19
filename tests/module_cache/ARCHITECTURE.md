@@ -185,9 +185,8 @@ this document states what the folder is and why its tests take the shape they do
 The host installs the cache before `compileDaScript` and finishes it after
 `simulate`; the default path, the quiet flag and the verdict are host
 decisions (`utils/daslang/main.cpp`). A test compiling in-process sees none
-of them. Each case therefore spawns an interpreter - all but `test_child_command`
-(`uncategorized.das`), which checks in-process how `_mc_common.das` reads a
-command line and judges no child. The shared-type-name
+of them. Each case that judges one of them therefore spawns an interpreter. A
+case that judges a helper or a key alone runs in-process. The shared-type-name
 case uses the running executable's absolute path, or the sibling
 interpreter when dastest consumes AOT. The default-path case runs scripts
 it writes to a temp directory, asserting on the child's stdout and stderr and on the

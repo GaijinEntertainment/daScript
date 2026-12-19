@@ -817,7 +817,7 @@ namespace das {
         SerializationStorageVector storage;
         AstSerializer ser(&storage, true);
         writeRecordHeader(ser, fileName, fileHash, fileSize, flags, deps, requireNames, requireDecls);
-        CodeOfPolicies policies = cop;
+        CodeOfPolicies policies = keyedPolicies(cop);
         ser << policies;
         storage.flush();
         return hash_block64(storage.buffer.data(), storage.writingSize());

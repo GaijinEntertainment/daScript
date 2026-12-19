@@ -44,9 +44,10 @@ order. A warm compile is a sequential read.
 Every module a compile serves from the stream or compiles from source gets a record key, kept on
 the module (`Module::recordKey`): a hash of the fields its record header carries (file name, size,
 content hash, flags, the inputs its macros pinned, its require names and declarations), laid out
-by the same writer the stream uses, and of the policies the module compiled under. A compile with
-no cache stream keys its modules the same way, so the key needs no cache file. A module that
-fails to compile gets no key and no record: a persistent stream's later writeback would carry
+by the same writer the stream uses, and of the policies the module compiled under, all but
+`jit_output_path` (`keyedPolicies`): only the JIT reads it, after every module is compiled, so a
+build of one program to another `-output` keeps its keys. A compile with no cache stream keys its
+modules the same way, so the key needs no cache file. A module that fails to compile gets no key and no record: a persistent stream's later writeback would carry
 it. The key is serialized with the module, so a program read back from its serialized form
 keeps its keys.
 

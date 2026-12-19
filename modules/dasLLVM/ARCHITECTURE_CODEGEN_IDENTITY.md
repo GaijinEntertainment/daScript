@@ -60,7 +60,8 @@ module and every module it requires, so a structure another module declares re-k
 partition that copies its description. Any source edit therefore keys a new DLL, a comment
 among them, and re-keys the partitions from the edited module on. The sum folds no binary: a
 rebuilt runtime keeps its DLLs, and what the runtime bakes into generated code stays the salt's
-to fold. A program with no sources key has no DLL cache: its run compiles on the in-memory
+to fold. A policy that names only where the artifact goes (`jit_output_path`) is no part of it.
+A program with no sources key has no DLL cache: its run compiles on the in-memory
 engine and says so.
 
 ### The runtime's type layouts are a key input {#handled-layouts-key}
