@@ -6790,3 +6790,26 @@ def test_floats_on_the_stack(t : T?) {
     unsafe(remove_jit(@@floats_on_the_stack))
     release(code)
 }
+
+[extern(cdecl, late, name="dasbind_probe_stack13", library="dasbind_probe")]
+def probe_stack13(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12 : int64) : int64 => 0l
+
+[export, sideeffects]
+def odd_stack_arguments(x : float) : int64 {
+    let sum = probe_stack13(1l, 2l, 3l, 4l, 5l, 6l, 7l, 8l, 9l, 10l, 11l, 12l, 13l)
+    return sum + int64(x)
+}
+
+[test(description = "a float parameter read after a C call with an odd count of stack arguments compiles to the interpreter's answer")]
+def test_odd_stack_arguments(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = odd_stack_arguments(float(g_seven))
+    var code = jit_these(t, ["odd_stack_arguments"])
+    t |> success(has_jit_fastpath(@@odd_stack_arguments), "odd_stack_arguments runs native code")
+    t |> equal(odd_stack_arguments(float(g_seven)), want)
+    unsafe(remove_jit(@@odd_stack_arguments))
+    release(code)
+}

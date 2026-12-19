@@ -1889,8 +1889,7 @@ class JitVisitor : JitFrame {
         var signs <- [0, scalar_bits(it) < 32 && is_signed(it) ? scalar_bits(it) : 0]
         var lent : array<int>
         c_context(args, signs, stamped(expr))
-        return if (
-                   !c_invoke(args, signs, lent, hook, expr.at))
+        c_invoke(args, signs, lent, hook, expr.at)
         if (expr._type.flags.ref || expr.atFlags.r2v) {
             returned_place(expr)
         } else {
@@ -2087,7 +2086,7 @@ class JitVisitor : JitFrame {
             prog.a |> mov(Reg.rax, slot_mem(held))
             miss_when_null(after)
         }
-        return -1 if (!c_invoke(args, signs, lent, table_extern(what, key_type), site))
+        c_invoke(args, signs, lent, table_extern(what, key_type), site)
         prog.a |> bind(after)
         return held
     }
@@ -2291,7 +2290,7 @@ class JitVisitor : JitFrame {
         }
         var signs <- [0, 0, 0]
         c_context(args, signs, stamped(expr))
-        return if (!c_invoke(args, signs, lent, runtime_extern("jit_debug"), expr.at))
+        c_invoke(args, signs, lent, runtime_extern("jit_debug"), expr.at)
         set_loc(expr, kept)
     }
 
@@ -3777,7 +3776,7 @@ class JitVisitor : JitFrame {
             }
             signs |> push(0)
         }
-        return if (!c_invoke(args, signs, lent, builtin_id(func), expr.at))
+        c_invoke(args, signs, lent, builtin_id(func), expr.at)
         if (built.kind != LocKind.none) {
             set_loc(expr, built)
         } else {
@@ -5134,7 +5133,7 @@ class JitVisitor : JitFrame {
             c_context(args, signs, stamped(expr))
         }
         arm_temp_string(expr)
-        return if (!c_invoke(args, signs, lent, builtin_id(func), expr.at, late ? func : null))
+        c_invoke(args, signs, lent, builtin_id(func), expr.at, late ? func : null)
         if (built.kind == LocKind.none) {
             returned(expr, false)
             return
@@ -5153,24 +5152,22 @@ class JitVisitor : JitFrame {
 
     //! the call of the C function `id` stands for, its arguments loaded
     //! where the host's convention wants them; the copies lent to it are
-    //! given back first. False when the arguments could not be loaded. A
-    //! `late` extern is called through its slot instead of `id`'s address
+    //! given back first. A `late` extern is called through its slot
+    //! instead of `id`'s address
     def c_invoke(args : array<Loc>; signs, lent : array<int>; id : ExternId; at : LineInfo;
-                 late : Function const? = null) : bool {
+                 late : Function const? = null) {
         spill_pool()
-        let name = extern_name(id)
         let slot = late != null ? resolve_late(late, at) : Label()
-        return false if (!c_arguments(args, signs, name, at))
+        c_arguments(args, signs)
         for (s in lent) {
             slots[s] = false
         }
         if (slot.id < 0) {
             call_runtime(id)
-            return true
+            return
         }
-        about_to_call(name)
+        about_to_call(extern_name(id))
         prog.a |> call(mem(slot))
-        return true
     }
 
     //! the slot of the late extern `func`, filled ahead of its call: the
@@ -5284,8 +5281,10 @@ class JitVisitor : JitFrame {
     //! six and eight of them in registers; Windows gives each argument,
     //! whatever it is, the register or the stack place of its position,
     //! four in registers. The arguments on the stack go first: they pass
-    //! through rax and xmm0, which a register argument may be
-    def c_arguments(args : array<Loc>; signs : array<int>; name : string; site : LineInfo) : bool {
+    //! through rax and xmm0, which a register argument may be. Past the
+    //! room the frame keeps for them they lie over the arguments of a
+    //! das call, which hold nothing across a C call
+    def c_arguments(args : array<Loc>; signs : array<int>) {
         var homes : array<int>
         homes |> reserve(length(args))
         var ints = 0
@@ -5324,14 +5323,9 @@ class JitVisitor : JitFrame {
             }
         }
         c_registers(args, signs, homes)
-        if (prog.win64 && on_stack > length(WIN64_ARGS) + WIN64_STACK_ARGS) {
-            fail("builtin {name} takes more arguments than the frame keeps room for", site)
-            return false
-        }
-        if (!prog.win64) {
-            max_args = max(max_args, (on_stack - length(SYSV_ARGS) + 1) / 2)
-        }
-        return true
+        let reserved = (prog.win64 ? length(WIN64_ARGS) + WIN64_STACK_ARGS
+            : length(SYSV_ARGS))
+        max_args = max(max_args, (on_stack - reserved + 1) / 2)
     }
 
     //! the arguments a C function takes in registers, each in the

@@ -36,6 +36,14 @@ DASBIND_PROBE_API float dasbind_probe_stack_narrow ( float a0, float a1, float a
          + float(a16)*17 + float(a17)*18 + a18*19 + float(a19)*20;
 }
 
+DASBIND_PROBE_API int64_t dasbind_probe_stack13 ( int64_t a0, int64_t a1, int64_t a2, int64_t a3,
+                                                  int64_t a4, int64_t a5, int64_t a6, int64_t a7,
+                                                  int64_t a8, int64_t a9, int64_t a10, int64_t a11,
+                                                  int64_t a12 ) {
+    return a0 + a1*2 + a2*3 + a3*4 + a4*5 + a5*6 + a6*7 + a7*8 + a8*9 + a9*10 + a10*11 + a11*12
+         + a12*13;
+}
+
 DASBIND_PROBE_API int64_t dasbind_probe_ref_short ( const float * r0, int64_t a1, const int32_t * r2 ) {
     return int64_t(*r0 * 2) + a1*3 + int64_t(*r2)*5;
 }
