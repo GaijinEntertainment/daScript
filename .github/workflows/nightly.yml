@@ -288,19 +288,16 @@ jobs:
           -DCMAKE_C_COMPILER_LAUNCHER=sccache \
           -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
           -DDAS_LLVM_DISABLED=${{ env.das_llvm_disabled }} \
-          -DDAS_TEST_TIMEOUT=3600 \
+          -DDAS_TEST_TIMEOUT=5400 \
           -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 
-    # No isolated retry on this lane, and a doubled watchdog on the one pass it
-    # does run. This is the DAS_TRACK_ALLOC build with the free list off, so its
-    # sweep costs about twice a plain Release one, and the hosted Windows runner
-    # swings another ~1.4x night to night: the same ~12.9k tests came in at 1092s
-    # in July and were still only 9472 deep when the 1800s watchdog fired in
-    # August. Isolated mode fares far worse — 1339 worker subprocesses over 6
-    # threads got ~44% through in 6453s, so a retry there cannot finish inside any
-    # budget worth granting it; every firing so far burned ~1.8h and still went
-    # red. One pass with room to finish is the signal; a flake here is re-run by
-    # hand.
+    # No isolated retry on this lane, and a 5400s watchdog on the one pass it does
+    # run. This is the DAS_TRACK_ALLOC build with the free list off, so its sweep
+    # costs about twice a plain Release one, and hosted Windows runners differ
+    # by about 2x: the same sweep takes from 33 to over 60 minutes. The watchdog
+    # leaves room for a slow runner inside the job's 150 minutes, build included.
+    # An isolated retry is several times slower and fits no such budget; a flake
+    # here is re-run by hand.
     - name: "Test"
       run: cmake --build ./build --config RelWithDebInfo --target run_build_sanitizers --parallel
 
