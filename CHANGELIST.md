@@ -139,6 +139,7 @@
 
 - **The JIT caches see a `solid_context` global move** - a global added to the main file moved the globals of a cached `solid_context` module, whose old code then read another variable; the DLL and partition keys fold each such global's place, so those programs rebuild once
 - **A build to another `-output` keeps a program's cache keys** - the output path was part of every module's key
+- **Two builds that differ only in `--jit-target-arch` no longer share tuning picks** - the module cache served the second one the first one's CPU class
 - **The JIT inlines `ptr_diff`, speculates lookups and reports remarks** (#4472) - `p - q` is inline arithmetic where it was a slot call with a run-time stride, a global read under a branch in a loop hoists, and `--jit-remarks` prints the optimizer's remarks
 - **`solid_context` array loops match the non-solid build** (#4541, #4571) - the JIT hides a solid global array's base from loop strength reduction (a sieve over a global array ran 20 to 27 percent slower under the option), also when the block reaches the function as an argument or the array is the block's first global; a loop count hint takes a named constant
 - **A precompiled header for the generated AOT units** (#4503) - every generated unit opened the same fifteen headers, most of a typical unit's compile; `test_aot` and `test_aot_bench` always use the PCH, `libDaScriptAot` and `test_aot_subset` whenever no compiler launcher is configured

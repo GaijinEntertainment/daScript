@@ -47,8 +47,9 @@ cold in every child. `<stem>` is the script's file name
 without its extension. `<hash>` is the first 8 hex digits of a 64-bit hash over the normalized
 script path, the mtime and size of every binary the compile runs through, the host's
 own command line - every argument up to the first `--` but the depfile flags and `-output`
-with its folder, plus a `--jit-target` after it (the one
-script argument that changes what the host compiles: the target's folds); the other arguments after
+with its folder, plus a `--jit-target` after it (the
+target's folds reach every module; an argument only a macro reads is pinned by
+that macro); the other arguments after
 `--` belong to the script - and every `NAME=VALUE` environment pair whose name starts with `DAS`,
 sorted.
 
