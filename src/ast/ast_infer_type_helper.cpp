@@ -1202,8 +1202,9 @@ namespace das {
         splitTypeName(name, moduleName, varName);
         vector<VariablePtr> result;
         auto inWhichModule = getSearchModule(moduleName);
+        auto varNameHash = hash64z(varName.c_str());
         program->library.foreach ([&](Module *mod) -> bool {
-                if ( auto var = mod->findVariable(varName) ) {
+                if ( auto var = mod->globals.find(varNameHash) ) {
                     if ( inWhichModule->isVisibleDirectly(var->module) ) {
                         if ( seePrivate || canAccessGlobal(var,inWhichModule,thisModule) ) {
                             result.push_back(var);
