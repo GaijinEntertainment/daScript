@@ -45,6 +45,41 @@ not just function hashes; and **a process collects only what it wrote itself** -
 does not name, and leaves every file an earlier process wrote. Those stay until a sweep
 (`#jit-cache-sweep`).
 
+### A split exe's objects in the cache {#split-obj-cache-exe}
+
+A split `-exe` uses the same cache (`#split-obj-cache`), in the program's own
+`.cache/daslang/<namespace>/` under the working directory, wherever its `-output` goes. Three
+things differ from a DLL's objects:
+
+- **The key.** An exe's code is not a DLL's: its accessor slots are null until the entry fills
+  them, its codegen level is pinned, and under `--jit-static` it calls the builtins by their
+  symbol. `jit_env_salt` folds which of the three an object is for (`JitCodeForm`).
+- **The slot names.** The entry partition declares every slot the other partitions define
+  (`ARCHITECTURE_EXE.md#split-exe-slots`) and finds the names by collecting them while those
+  partitions generate code. A cached partition generates none, so its names sit beside its object
+  in `<object>.slots`. The list is published before the object and a hit takes both, so an object
+  never serves without its names: a slot the entry does not know stays null, and the exe calls
+  through it.
+- **The entry partition is never cached.** It names functions of every module, so any edit
+  changes it. Its object and the response file go with the link; a failed link drops the whole
+  set, the slot lists too, so a broken object is not served again - unless the `-output` cannot be
+  replaced (on Windows, an exe still running), which no object causes.
+
+Four things keep a split exe's objects out of the cache; the build emits every partition and says
+which of the four it was:
+
+- `-jit-no-cache`.
+- `DAS_TUNE_MODE=fat`. A fat clone calls class copies of its callees, and a copy carries marks no
+  key folds (`ARCHITECTURE_STAMPED_KERNELS.md#fat-class-copies`).
+- A program with no sources key (`#sources-key`).
+- A cache folder that cannot be written. An exe's `-output` can be writable where the working
+  directory is not, so the build goes on without the cache.
+
+An exe has no key of its own, so the link list a sweep reads (`#jit-cache-sweep`) is named by the
+fold of its partitions' keys.
+
+An LTO link takes bitcode and uses no cache.
+
 ### The sources of the program's modules are a key input {#sources-key}
 
 Generated code copies the runtime's description of a type - for `typeinfo rtti_typeinfo`, a
@@ -86,8 +121,10 @@ and its partition objects there, and a process collects only what it wrote itsel
 (`#split-obj-cache`). Under `DAS_JIT_MANIFEST=<dir>` a run records every cached DLL it uses: a
 cache hit and a write each leave an empty file `<folder>.<key>` in the directory - one file a
 DLL, so processes running in parallel share no file - and a write also leaves `<key>.files`
-beside the DLL, naming the objects it was linked from, one name a line. Only a
-content-addressed DLL is recorded; one at a pinned output path has no key and is left out. The
+beside the DLL, naming the objects it was linked from, one name a line. A
+content-addressed DLL is recorded; one at a pinned output path has no key and is left out. A split
+exe that uses the object cache is recorded too, under the fold of its partitions' keys, and its
+`.files` names its cached objects and their slot lists. The
 x86-64 JIT of dasAsm records each blob it loads or writes the same way, from the same
 `jit_manifest_record` (`daslib/jit_env.das`), so one sweep tends both JITs' folders. `jit_sweep` (`daslib/llvm_jit_sweep.das`,
 the jit tool's `--sweep`) keeps, in each `_anon_*` folder the manifest names, the files that

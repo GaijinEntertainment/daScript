@@ -120,7 +120,8 @@ If rename fails and a final still exists, the temporary is discarded without log
 A content-addressed final - a DLL named by its key, a split partition object named by its
 partition key - already holds the bytes this build made. A final named by position holds the previous build: the
 link set of a pinned `-output` (a plan with no DLL key), and, with the obj cache off, the split
-partition objects, named `<output>.p<N>_<tag>` by their place in the module order. Those publish
+partition objects, named `<output>.p<N>_<tag>` by their place in the module order; the entry
+partition of a split exe is named so with the cache on as well. Those publish
 with `replace`: the existing final is removed first. A final that survives the removal (a DLL
 another process holds) keeps the previous build, and the reopen that follows the link reports the
 mismatch.

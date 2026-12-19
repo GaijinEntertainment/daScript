@@ -50,7 +50,7 @@ struct public JitEnv {
 
     @clarg_path
     @clarg_default_doc = "unset (nothing is recorded)"
-    @clarg_doc = "Record every cached JIT DLL this process loads or writes, as an empty file <folder>.<key> in this directory. A cache sweep keeps what the directory names and deletes the rest."
+    @clarg_doc = "Record every cached JIT DLL this process loads or writes, and every split exe it links from cached objects, as an empty file <folder>.<key> in this directory. A cache sweep keeps what the directory names and deletes the rest."
     jit_manifest : string = ""
 }
 

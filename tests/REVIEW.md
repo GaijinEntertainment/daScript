@@ -82,15 +82,21 @@ included, is a defect (`ARCHITECTURE.md#test-writes`).** Two runs of one test fi
 tree at once, and only those two directories are one run's own. The reviewer checks every write
 `REVIEW.das` does not flag.
 
-**A diff that adds or changes a test that starts a daslang child either starts it in a working
-directory inside `<dir>`, or passes it `-no-module-cache` or `-module-cache <dir>/...` when it
-runs with none of `-exe`, `-compile-only`, `-documentation`, `-ser`, `-deser`
-and `--das-wait-debugger` (such a run compiles through the front-end module cache),
-and passes a `-jit` child `-jit-no-cache` or `-output <dir>/...` - where `<dir>` is
-`test_temp_dir()` or a `create_temp_directory` directory.** A child started any other way
-writes its JIT DLL cache under its working directory. It also writes its front-end module cache
-there when `DAS_MODULE_CACHE_DIR` is empty, which happens when the test runs outside dastest or
-clears the variable for its child. Two concurrent runs share that directory.
+**A diff that adds or changes a test that starts a daslang child in a working directory outside
+`<dir>` - `test_temp_dir()` or a `create_temp_directory` directory - passes the child
+`-no-module-cache` or `-module-cache <dir>/...`, or sets its `DAS_MODULE_CACHE_DIR` to a folder in
+`<dir>`, when it runs with none of `-aot`, `-compile-only`, `-documentation`, `-ser`, `-deser` and
+`--das-wait-debugger`.** Such a child compiles through the front-end module cache. It writes that
+cache under its working directory, which two concurrent runs share, when `DAS_MODULE_CACHE_DIR` is
+empty: the test runs outside dastest or clears the variable for its child.
+
+**A diff that adds or changes a test that starts a daslang child in a working directory outside
+`<dir>` - `test_temp_dir()` or a `create_temp_directory` directory - passes a `-jit` child
+`-jit-no-cache` or `-output <dir>/...`, and passes `-jit-no-cache` or `--jit-obj-cache=0` to an
+`-exe` build that has `--jit-split-modules`, with `--jit-lto` or without it.** Without them the child
+writes its cached DLLs, or the exe's cached objects, under its working directory, which two
+concurrent runs share. A `--jit-lto` build fills the same cache on a box with no `clang++` that can
+link it.
 
 **A diff that adds or changes a test under `tests/language/` that reads a file by a path built
 from `get_das_root()` skips on `get_running_platform_name() == "emscripten"`, or hands

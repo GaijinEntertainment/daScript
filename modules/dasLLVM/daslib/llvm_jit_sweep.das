@@ -5,9 +5,10 @@ module llvm_jit_sweep shared private
 
 //! The record of the cached JIT artifacts a run used, and the sweep
 //! that deletes the rest. A run under DAS_JIT_MANIFEST records each
-//! cached DLL it loads or writes as an empty file `<folder>.<key>` in
-//! that directory, and a written DLL names the objects it was linked
-//! from in `<key>.files` beside it. `jit_sweep` keeps what the
+//! cached DLL it loads or writes, and each split exe it links from
+//! cached objects, as an empty file `<folder>.<key>` in that
+//! directory, and `<key>.files` in the cache folder names the objects
+//! the written DLL or exe was linked from. `jit_sweep` keeps what the
 //! manifest names and deletes every other file of the cache's
 //! `_anon_*` folders.
 

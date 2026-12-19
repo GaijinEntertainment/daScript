@@ -157,7 +157,8 @@ def test_llvm_tune_stamped_kernel_call(t : T?) {
     var split_rc = 0
     with_child_log_info() {
         split_rc = run_and_capture([das_exe(), "-no-module-cache", "-jit", "-exe", "-output",
-            path_join(work, "split.exe"), root, "--", "--jit-split-modules=-1"],
+            path_join(work, "split.exe"), root, "--", "--jit-split-modules=-1",
+            "--jit-obj-cache=0"],
             "", cleared, split, 300.0)
     }
     t |> success(split_rc != 0 && find(split, "a stamped kernel makes a call:") >= 0,
