@@ -7,7 +7,8 @@ Companion to `ARCHITECTURE.md` in this folder.
 `compileModules` compiles every module the prerequisite walk found; every caller goes through it,
 and it returns the errors of the module that failed. The walk lists modules in post-order, so
 dependencies come first. A module's edges are the `require`s in its file, and every `!inscope`
-module before it in walk order (`#comment-readers`).
+module before it in walk order (`#comment-readers`). A `require` finds its node by module name, as
+the walk does: one file has several path spellings, by name and by a `../` path among them.
 With `compile_threads` above 1 the modules run as `JobQue` jobs: a module starts once its
 dependencies are done, longest remaining chain first. No job waits for another, so the queue
 cannot deadlock.

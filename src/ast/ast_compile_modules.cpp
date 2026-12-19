@@ -27,7 +27,7 @@ namespace das {
             ModuleDag () = default;
 
             ModuleDag ( const vector<ModuleInfo> & modules, const FileAccessPtr & access ) {
-                das_hash_map<string,int32_t> nodeByFile;
+                das_hash_map<string,int32_t> nodeByName;
                 vector<int32_t> extraDeps;
                 for ( auto & mod : modules ) {
                     auto node = int32_t(deps.size());
@@ -44,15 +44,15 @@ namespace das {
                         string modName;
                         vector<FileInfo *> chain;
                         for ( auto & rec : getAllRequire(fi, modName, chain, access, &visibleEverywhere) ) {
-                            auto it = nodeByFile.find(access->getModuleInfo(rec.name, mod.fileName).fileName);
-                            if ( it == nodeByFile.end() ) continue;
+                            auto it = nodeByName.find(access->getModuleInfo(rec.name, mod.fileName).moduleName);
+                            if ( it == nodeByName.end() ) continue;
                             auto & nodeDeps = deps[node];
                             if ( find(nodeDeps.begin(), nodeDeps.end(), it->second) == nodeDeps.end() ) nodeDeps.push_back(it->second);
                             auto & pub = publicDeps[node];
                             if ( rec.isPublic && find(pub.begin(), pub.end(), it->second) == pub.end() ) pub.push_back(it->second);
                         }
                     }
-                    nodeByFile[mod.fileName] = node;
+                    nodeByName[mod.moduleName] = node;
                     // src/ast/ARCHITECTURE_COMPILE_MODULES.md#comment-readers
                     if ( mod.extraDepModule || visibleEverywhere ) extraDeps.push_back(node);
                 }

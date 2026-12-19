@@ -24,6 +24,27 @@ TEST_CASE("compile DAG: four threads compile the modules one thread compiles") {
     CHECK_EQ(parallel, compileWith(1));
 }
 
+TEST_CASE("compile DAG: a module required by name and by a path spelled another way is one node, so its requirer waits for it") {
+    auto edgesFrom = []( const string & dir ) {
+        auto fAccess = make_smart<FsFileAccess>();
+        TextWriter logs;
+        ModuleGroup libGroup;
+        CodeOfPolicies policies;
+        policies.compile_threads = 1;
+        policies.ignore_shared_modules = true;
+        auto program = compileDaScript(getDasRoot() + dir + "test_compile_dag_by_path_root.das", fAccess, logs, libGroup, policies);
+        REQUIRE_MESSAGE(!program->failed(), logs.str());
+        auto text = logs.str();
+        const string counted = " modules, ";
+        auto at = text.find(counted);
+        REQUIRE_NE(at, string::npos);
+        return atoi(text.c_str() + at + counted.size());
+    };
+    auto edges = edgesFrom("/tests-cpp/small/");
+    CHECK_GT(edges, 0);
+    CHECK_EQ(edgesFrom("/tests-cpp/small/../small/"), edges);
+}
+
 TEST_CASE("compile DAG: the modules after an !inscope module wait for it, so its comment reader sees a later module") {
     auto fAccess = make_smart<FsFileAccess>();
     TextWriter logs;
