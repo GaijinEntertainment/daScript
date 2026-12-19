@@ -23,8 +23,10 @@ to its own worker processes, and under `dastest.das arguments` otherwise.**
 **A diff that adds a test of dastest itself puts it under `tests/` (this folder) with no
 registration** - the extended lane runs that whole directory on every PR.
 
-**A diff that changes a `CodeOfPolicies` field or an extra module `test_file` sets makes the
-change in `test_policies` (`suite.das`), which every function in this folder that compiles a test
-file to run it calls; a field one such function sets on its own carries a comment naming why a
-single-file compile must not take it.** A policy set in one compile path alone runs a file
-differently under `--together` than alone.
+**A diff that changes a `CodeOfPolicies` field or an extra module for every function in this folder
+that compiles a test file to run it makes the change in `test_policies` (`suite.das`), and such a
+function the diff adds or changes calls `test_policies`.** A policy set in one compile path alone
+runs a file differently under `--together` than alone.
+
+**A policy field a diff sets for one such compile path alone, outside `test_policies`, carries a
+comment naming why the other paths must not take it.**
