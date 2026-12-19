@@ -1402,7 +1402,7 @@ def test_take_skip_array_lane(t : T?) {
     }
     t |> run("array: take(0).to_array → empty") @(t : T?) {
         let arr <- [1, 2, 3]
-        let r <- _fold(each(arr).take(0).to_array()) // nolint:PERF017 fires on _fold-emitted code, not on this line
+        let r <- _fold(each(arr).take(0).to_array())
         t |> equal(0, length(r))
     }
     t |> run("array: skip(huge).to_array → empty") @(t : T?) {
@@ -1420,7 +1420,7 @@ def test_take_skip_array_lane(t : T?) {
     }
     t |> run("array: take(0).to_array → empty (pins zero-N)") @(t : T?) {
         let arr <- [1, 2, 3]
-        let r <- _fold(each(arr).take(0).to_array()) // nolint:PERF017 fires on _fold-emitted code, not on this line
+        let r <- _fold(each(arr).take(0).to_array())
         t |> equal(0, length(r))
     }
     t |> run("array: skip(-1).to_array → full (non-positive skip is a no-op)") @(t : T?) {

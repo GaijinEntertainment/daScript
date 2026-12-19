@@ -516,9 +516,9 @@ namespace das {
         if (expr->left->rtti_isConstant() && !expr->right->rtti_isConstant()) {               // if left is const, but right is not
             if (expr->left->type->isNumericComparable() && isCommutativeOperator(expr->op)) { // if its compareable, and its a logic operator
                 auto flip = flipCommutativeOperatorSide(expr->op);                            // we swap left and right, and change the op
-                auto nexpr = new ExprOp2(expr->at, flip, expr->right, expr->left);
+                swap(expr->left, expr->right);
+                expr->op = flip;
                 reportAstChanged();
-                return nexpr;
             }
         }
         // pointer arithmetics
