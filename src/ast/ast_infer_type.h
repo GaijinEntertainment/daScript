@@ -260,6 +260,11 @@ namespace das {
         das_map<uint32_t, vector<uint32_t>>         byArgument;
     };
 
+    struct InferCollectPolicy {
+        bool enabled = false;
+        uint64_t nodes = 0;
+        uint64_t pct = 0;
+    };
 
     class CaptureLambda : public Visitor {
     public:
@@ -283,6 +288,7 @@ namespace das {
         bool verbose = true;
         bool keepFoldedIfShape = false;
         uint64_t *gcLastCount = nullptr;
+        InferCollectPolicy gcPolicy;
         das_hash_map<uint64_t, OverloadIndex> *libraryOverloadIndex = nullptr;
 
     protected:
@@ -1119,5 +1125,7 @@ namespace das {
 
     void inferTypes ( Program * program, TextWriter & logs, ModuleGroup & libGroup );
     void inferTypesDirty ( Program * program, TextWriter & logs, bool verbose, bool keepFoldedIfShape = false, das_hash_map<uint64_t, OverloadIndex> * libraryOverloadIndex = nullptr );
-    uint64_t gcCollectModuleRoot ( Program * program, uint64_t lastCount, const vector<FunctionPtr> * pendingFunctions = nullptr );
+    InferCollectPolicy inferCollectPolicy ( Program * program );
+    uint64_t gcCollectModuleRoot ( Program * program, uint64_t lastCount, const InferCollectPolicy & policy, const vector<FunctionPtr> * pendingFunctions = nullptr );
+    uint64_t gcCollectModuleRoot ( Program * program, uint64_t lastCount );
 }
