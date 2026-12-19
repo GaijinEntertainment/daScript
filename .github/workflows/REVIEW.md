@@ -3,23 +3,26 @@
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture doc:
 `skills/internal/preflight.md` (repo root).
 
-A per-PR lane is a workflow job that runs - directly or through a workflow that calls it - on every
-pull request, or every push to a branch other than `master`, that its path filter matches, when it
-has one; a job that runs on a pull request only when the author opts in - a label, a tag in the PR
-body - is not one. A per-PR check is a step or a matrix cell that a per-PR lane runs on such a pull
-request or push and that fails the lane when the tree or a published artifact is wrong; the job's
-trigger and the job-level keys that decide whether, where, and how long it runs - `if:`, `needs:`,
-`runs-on`, `timeout-minutes` - are part of every check the job runs. A provisioning step checks
-nothing - it prepares the runner or carries the job's state between runs: a checkout, a toolchain
-install, a version pin, a cache restore or save - and is not itself a per-PR check.
+A per-PR lane is a workflow job that runs, directly or through a workflow that calls it, on every
+pull request, or on every push to a branch other than `master`, that its path filter matches. A job
+the author opts into, with a label or a tag in the PR body, is not one.
 
-**A diff that weakens a per-PR check is a defect: deleting it, a provisioning step it needs, or
-a step whose output its job's `if:` or matrix reads, while no per-PR lane still runs its cases,
-stopping its failure from failing the lane (`continue-on-error`, a trailing `|| true`, a
-swallowed exit code), shrinking what it checks, or, on a `pull_request` lane, narrowing its
-condition to anything but a `matrix.role` condition that still runs it on every pull request or
-the nightly-cron condition (`github.event_name == 'schedule' || github.event_name ==
-'workflow_dispatch'`).**
+A per-PR check is a step or a matrix cell that a per-PR lane runs on such a pull request or push and
+that fails the lane when the tree or a published artifact is wrong, together with the script or
+build target it runs and the job's trigger, `if:`, `needs:`, `runs-on` and `timeout-minutes`.
+
+A provisioning step prepares the runner or carries the job's state between runs - a checkout, a
+toolchain install, a version pin, a cache restore or save - and is not a per-PR check.
+
+**A diff that shrinks what a per-PR check checks, or stops its failure from failing the lane
+(`continue-on-error`, a trailing `|| true`, a swallowed exit code), is a defect.**
+
+**A diff that deletes a per-PR check, a provisioning step it needs, or a step whose output its job's
+`if:` or matrix reads is a defect while no per-PR lane still runs the check's cases.**
+
+**A diff that narrows the condition of a per-PR check on a `pull_request` lane narrows it only to a
+`matrix.role` condition that still runs it on every pull request, or to the nightly-cron condition
+(`github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'`).**
 
 **A per-PR check the diff adds fails the lane when it finds a defect.**
 

@@ -3,37 +3,34 @@
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture doc:
 `ARCHITECTURE.md`.
 
-Terms. A tool is a directory holding a program - its entry file sits in the directory, or in a child
-folder of it when the directory has a `README.md` - and the files only that program uses, when
-`CMakeLists.txt` (beside this file) or the repo root `CMakeLists.txt` builds or ships the program, when
-`CMakeLists.txt` (beside this file) runs a `DAS_UTILS_TO_TEST` suite against it, or, for a directory
-under this folder, when its `.das_package` declares the program with `release_main` or
-`release_program` or a CMake target or `.github/workflows/` step (repo root) starts it as its command's
-program (`ARCHITECTURE.md#tools`). A change to a tool is a change to one of its sources: a file under its
-directory, a `common/` module it requires, or a module named in the `RULE_MODULES` list of its
-directory's `REVIEW.das` (`ARCHITECTURE.md#tool-sources`). An arm is one test case a runner reports pass
-or fail for on its own - a `dastest` `[test]` and each `t |> run(...)` case in it, a compile-fail
-fixture with an `expect` line, a JavaScript runner's `test(...)` case; its load-bearing assertions are
-the ones that prove the change, never one that runs only when the arm skips (`ARCHITECTURE.md#arms`). A
-CI row is a workflow step that runs the arm, directly or through a process it spawns; a pull-request
-lane is a CI job run on every pull request. An assertion no CI row can run needs one of these and
-nothing else: a GPU, a host tool no pull-request image carries, a network service, a credential, or a
-model or data file neither the checkout nor the build provides. One arm can hold assertions of both
-kinds, and each rule below binds the assertions of its own kind (`ARCHITECTURE.md#ci-rows`).
+A tool is a directory holding a program and the files only that program uses, when `CMakeLists.txt`
+(beside this file or at the repo root) builds, ships or tests the program, or, for a directory under
+this folder, when its `.das_package`, a CMake target or a workflow step starts it
+(`ARCHITECTURE.md#tools`). A change to a tool is a change to a file under its directory, a `common/`
+module it requires, or a module its `REVIEW.das` names in `RULE_MODULES`
+(`ARCHITECTURE.md#tool-sources`).
+
+An arm is one test case a runner reports pass or fail for on its own; its load-bearing assertions
+are the ones that prove the change (`ARCHITECTURE.md#arms`). A CI row is a workflow step that runs
+the arm, and a pull-request lane is a CI job run on every pull request. Only an assertion that needs
+a GPU, a host tool no pull-request image carries, a network service, a credential, or a model or
+data file neither the checkout nor the build provides is one no CI row can run
+(`ARCHITECTURE.md#ci-rows`). One arm can hold assertions of both kinds, and each rule below binds
+the assertions of its own kind.
 
 **A changed file that belongs to a tool, wherever the tool sits, is reviewed with that tool's
 own `REVIEW.md`, where one exists, as well as with this checklist.**
 
-**A diff that adds a `[test]` covering a change to a tool puts it under the tool's directory, in
-the tool's existing category file for the topic or in that directory's `uncategorized.das`,
-never in a new file; a test that calls a `common/` module directly goes under `common/`, even
-when it also runs a tool, one that tests a `common/` change by running a tool that requires it
-goes under that tool, and a test covering two tools goes under either one.** The shape rules -
-three or more tests per category file, one `uncategorized.das` per directory, a description
-on every test, `timeout = 1200` on a test that builds, spawns or waits - are `tests/REVIEW.md`
-(repo root) and `tests/ARCHITECTURE.md`; `REVIEW.das` (beside this file) applies them to every
-suite under this folder in tests-only mode, where a `.das` with neither `[test]` nor `expect`
-is a tool's source or a fixture its suite feeds it.
+**A diff that adds a `[test]` covering a change to a tool puts it under the tool's directory, in the
+tool's existing category file for the topic or in that directory's `uncategorized.das`, never in a
+new file; a test that calls a `common/` module directly goes under `common/`, even when it also runs
+a tool, one that tests a `common/` change by running a tool that requires it goes under that tool,
+and a test covering two tools goes under either one.** The shape rules - three or more tests per
+category file, one `uncategorized.das` per directory, a description on every test, `timeout = 1200`
+on a test that file names - are `tests/REVIEW.md` (repo root) and `tests/ARCHITECTURE.md`;
+`REVIEW.das` (beside this file) applies them to every suite under this folder in tests-only mode,
+where a `.das` with neither `[test]` nor `expect` is a tool's source or a fixture its suite feeds
+it.
 
 **A diff that changes how a tool builds a `.dlim` from a `.gguf` model file, how one loads it,
 or what identifies one - the fields that decide whether two `.dlim`s are the same image -
