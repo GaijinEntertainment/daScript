@@ -164,14 +164,13 @@ if(APPLE AND TARGET run_tests_llvm_vector_math AND NOT CMAKE_BUILD_TYPE STREQUAL
 endif()
 # The dasAsm tests pin the JIT's answers to the interpreter's bit for bit, NaN comparisons
 # included; a fast-math interpreter answers differently, so the fast-math cell skips them.
-set(DAS_BUILD_LANE_LINUX_X64 "")
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$"
-        AND NOT DAS_FAST_MATH AND TARGET run_tests_dasasm)
-    list(APPEND DAS_BUILD_LANE_LINUX_X64 run_tests_dasasm)
+set(DAS_BUILD_LANE_DASASM "")
+if(TARGET run_tests_jit_asm AND NOT DAS_FAST_MATH AND TARGET run_tests_dasasm)
+    list(APPEND DAS_BUILD_LANE_DASASM run_tests_dasasm)
 endif()
 das_lane_group(run_build "Running the build lane"
     run_tests_sweeps test-small run_tests_aot_subset check_aot_prebuilt ${DAS_BUILD_LANE_APPLE}
-    ${DAS_BUILD_LANE_LINUX_X64})
+    ${DAS_BUILD_LANE_DASASM})
 das_lane_group(run_build_nightly "Running the build lane's nightly sweeps"
     run_tests_slow run_backend_sweeps test_aot_subset run_tests_watchdog run_tests_dasllama_compile)
 das_lane_group(run_build_sanitizers "Running the sanitizer lane"
@@ -191,7 +190,7 @@ if(TARGET test-small_isolated)
 endif()
 das_lane_group(run_build_isolated "Retrying the build lane's sweeps in isolated mode"
     run_tests_sweeps_isolated test-small_isolated run_tests_aot_subset check_aot_prebuilt
-    ${DAS_BUILD_LANE_APPLE} ${DAS_BUILD_LANE_LINUX_X64})
+    ${DAS_BUILD_LANE_APPLE} ${DAS_BUILD_LANE_DASASM})
 das_lane_group(run_build_sanitizers_isolated "Retrying the sanitizer lane's sweep in isolated mode"
     run_tests_interpreter_isolated test-small_isolated)
 das_lane_group(run_build_mingw_isolated "Retrying the mingw lane's sweeps in isolated mode"
