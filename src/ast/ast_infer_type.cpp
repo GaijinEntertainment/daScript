@@ -811,7 +811,7 @@ namespace das {
     bool InferTypes::canVisitFunction(Function *fun) {
         if ( gcLastCount ) {
             gc_root * rootBefore = gc_root::gc_get_active_root();
-            *gcLastCount = gcCollectModuleRoot(program, *gcLastCount, &extraFunctions);
+            *gcLastCount = gcCollectModuleRoot(program, *gcLastCount, gcPolicy, &extraFunctions);
             if ( gc_root::gc_get_active_root() != rootBefore ) constExprFolded.clear();
         }
         if ( fatalAliasLoop ) return false;
@@ -7038,14 +7038,24 @@ namespace das {
     }
 
     // src/ast/ARCHITECTURE_INFER.md#fold-memo-collect
-    uint64_t gcCollectModuleRoot ( Program * program, uint64_t lastCount, const vector<FunctionPtr> * pendingFunctions ) {
+    InferCollectPolicy inferCollectPolicy ( Program * program ) {
+        InferCollectPolicy policy;
+        policy.enabled = program->options.getBoolOption("gc_infer_collect", program->policies.gc_infer_collect);
+        policy.nodes = uint64_t(program->options.getIntOption("gc_infer_collect_nodes", program->policies.gc_infer_collect_nodes));
+        policy.pct = uint64_t(program->options.getIntOption("gc_infer_collect_pct", program->policies.gc_infer_collect_pct));
+        return policy;
+    }
+
+    uint64_t gcCollectModuleRoot ( Program * program, uint64_t lastCount ) {
+        return gcCollectModuleRoot(program, lastCount, inferCollectPolicy(program));
+    }
+
+    uint64_t gcCollectModuleRoot ( Program * program, uint64_t lastCount, const InferCollectPolicy & policy, const vector<FunctionPtr> * pendingFunctions ) {
         gc_root * cur = gc_root::gc_get_active_root();
         if ( !program->thisModule || cur != program->thisModule->module_gc_root.get() ) return lastCount;
-        if ( !program->options.getBoolOption("gc_infer_collect", program->policies.gc_infer_collect) ) return lastCount;
-        uint64_t nodes = uint64_t(program->options.getIntOption("gc_infer_collect_nodes", program->policies.gc_infer_collect_nodes));
-        uint64_t pct = uint64_t(program->options.getIntOption("gc_infer_collect_pct", program->policies.gc_infer_collect_pct));
+        if ( !policy.enabled ) return lastCount;
         uint64_t grown = cur->gc_count >= lastCount ? cur->gc_count - lastCount : 0;
-        if ( grown < das::max(nodes, lastCount * pct / 100) ) return lastCount;
+        if ( grown < das::max(policy.nodes, lastCount * policy.pct / 100) ) return lastCount;
         auto fresh = make_unique<gc_root>();
         program->thisModule->gc_collect(cur, fresh.get());
         if ( pendingFunctions ) {
@@ -7089,6 +7099,7 @@ namespace das {
             program->errors.clear();
             InferTypes context(program, &logs);
             context.gcLastCount = &gcLastCount;
+            context.gcPolicy = inferCollectPolicy(program);
             context.libraryOverloadIndex = libraryOverloadIndex;
             context.verbose = verbose || logInferPasses;
             context.keepFoldedIfShape = keepFoldedIfShape;
