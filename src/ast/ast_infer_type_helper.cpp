@@ -316,6 +316,38 @@ namespace das {
         }
         return it->second;
     }
+    bool OverloadIndex::isKnown ( const TypeDecl * passType ) {
+        return passType && isResolved(passType) && !(passType->baseType==Type::tStructure && !passType->structType);
+    }
+    bool OverloadIndex::mayPass ( const TypeDecl * passType, const TypeDecl * argType ) {
+        if ( !isResolved(argType) ) return true;
+        auto argKey = keyOf(argType);
+        if ( !argKey ) return true;
+        if ( passType->baseType!=Type::tStructure ) return argKey==keyOf(passType);
+        for ( auto st = passType->structType; st; st = st->parent ) {
+            if ( argKey==uint64_t(uintptr_t(st)) ) return true;
+        }
+        return false;
+    }
+    bool InferTypes::overloadMayTakeFirst ( const string & name, const TypeDecl * passType ) const {
+        if ( !OverloadIndex::isKnown(passType) ) return true;
+        auto hName = hash64z(name.c_str());
+        bool found = false;
+        forEachModuleNaming("*", hName, [&]( Module * mod ) -> bool {
+            if ( mod->genericsByName.find(hName) ) {
+                found = true;
+            } else if ( auto itFnList = mod->functionsByName.find(hName) ) {
+                for ( auto pFn : itFnList->second ) {
+                    if ( !pFn->arguments.empty() && OverloadIndex::mayPass(passType, pFn->arguments[0]->type) ) {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            return !found;
+        });
+        return found;
+    }
     TypeDeclPtr InferTypes::findFuncAlias(const FunctionPtr &fptr, const string &name, bool *constUnderDim) const {
         if (auto aT = findArgumentOrResultAlias(fptr, name, true, constUnderDim)) {
             return aT;
@@ -1171,7 +1203,7 @@ namespace das {
                 return opE;
         }
         if (pendingSince(pendingMark)) return nullptr;
-        if (probe.hasWithName) {
+        if (probe.hasWithName && overloadMayTakeFirst(".", value->type)) {
             if (auto opE = inferGenericOperatorWithName(".", at, value, probe.fieldName))
                 return opE;
         }
