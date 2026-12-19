@@ -3999,6 +3999,9 @@ namespace das
             });
         }
         bool aot_hint = policies.aot && !folding && !thisModule->isModule && !owned;
+#if DAS_FUSION
+        context.code->prefixWithHeader = !folding && !owned && (aot_hint || !isCompilingMacros);
+#endif
         ExprSimMap e2v;
         if ( totalFunctions ) {
             for ( auto pfun : lookupFunctionTable ) {
