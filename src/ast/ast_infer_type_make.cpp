@@ -1463,6 +1463,9 @@ namespace das {
         if (expr->makeType && expr->makeType->isAuto()) {
             return;
         }
+        setMakeArrayRecordType(expr);
+    }
+    void InferTypes::setMakeArrayRecordType(ExprMakeArray *expr) {
         verifyType(expr->makeType);
         if (expr->gen2) {
             if (expr->makeType->ref) {
@@ -1535,6 +1538,7 @@ namespace das {
         expr->makeType = mkt;
         if ( !expr->makeType->at.fileInfo ) expr->makeType->at = expr->at;
         reportAstChanged();
+        setMakeArrayRecordType(expr);
     }
     ExpressionPtr InferTypes::visitMakeArrayIndex(ExprMakeArray *expr, int index, Expression *init, bool last) {
         if (expr->makeType && expr->makeType->isExprType()) {
