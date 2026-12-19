@@ -571,29 +571,57 @@ namespace das {
         context->invoke(block, args, nullptr, line);
     }
 
-    uint64_t getFunctionAotHash ( Program * program, const Function * fun ) {
+    static uint64_t functionAotHash ( Program * program, const Function * fun, const vector<uint32_t> & rank ) {
         auto & state = program->functionStates[fun];
         if ( state.aotHash != 0 ) return state.aotHash; // cached
         if ( state.hash == 0 ) return 0;
         DependencyCollector collector;
         collector.collect(fun);
-        auto vec = collector.getDependenciesByMangledName();
+        vector<pair<uint32_t,const Function *>> deps;
+        if ( !rank.empty() ) {
+            deps.reserve(collector.functions.size());
+            for ( auto fn : collector.functions ) {
+                if ( fn->noAot || fn->builtIn ) continue;
+                auto index = program->indexOf(fn);
+                DAS_ASSERT(index >= 0 && uint32_t(index) < rank.size());
+                deps.emplace_back(rank[index], fn);
+            }
+            sort(deps.begin(), deps.end());
+        } else {
+            for ( const auto & fn : collector.getDependenciesByMangledName() ) {
+                if ( !fn.first->noAot && !fn.first->builtIn ) deps.emplace_back(0, fn.first);
+            }
+        }
         vector<uint64_t> uvec;
-        uvec.reserve(vec.size() + 1);
+        uvec.reserve(deps.size() + 1);
         debug_aot_hash("HASH %s %" PRIx64 "\n", fun->getMangledName().c_str(), program->hashOf(fun));
         uvec.push_back(program->hashOf(fun));
-        for ( const auto & fn : vec ) {
-            if ( !fn.first->noAot &&!fn.first->builtIn ) {
-                DAS_ASSERTF(program->hashOf(fn.first),"%s has dependency on %s, which hash hash of 0",
-                    fun->getMangledName().c_str(), fn.first->getMangledName().c_str());
-                uvec.push_back(program->hashOf(fn.first));
-                debug_aot_hash("\t%s %" PRIx64 "\n", fn.second.c_str(), program->hashOf(fn.first));
-            }
+        for ( const auto & dep : deps ) {
+            auto fn = dep.second;
+            DAS_ASSERTF(program->hashOf(fn),"%s has dependency on %s, which hash hash of 0",
+                fun->getMangledName().c_str(), fn->getMangledName().c_str());
+            uvec.push_back(program->hashOf(fn));
+            debug_aot_hash("\t%s %" PRIx64 "\n", fn->getMangledName().c_str(), program->hashOf(fn));
         }
         uint64_t res = hash_block64((const uint8_t *)uvec.data(), uint32_t(uvec.size()*sizeof(uint64_t)));
         debug_aot_hash("AOT HASH %" PRIx64 "\n", res);
         state.aotHash = res;
         return res;
+    }
+
+    uint64_t getFunctionAotHash ( Program * program, const Function * fun ) {
+        return functionAotHash(program, fun, {});
+    }
+
+    void cacheFunctionAotHashes ( Program * program, const vector<Function *> & funcs, const Context & context ) {
+        vector<uint32_t> order(funcs.size());
+        for ( uint32_t i = 0; i != order.size(); ++i ) order[i] = i;
+        sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b){ return strcmp(context.getFunction(a)->mangledName, context.getFunction(b)->mangledName) < 0; });
+        vector<uint32_t> rank(funcs.size());
+        for ( uint32_t i = 0; i != order.size(); ++i ) rank[order[i]] = i;
+        for ( auto fn : funcs ) {
+            if ( !fn->noAot ) functionAotHash(program, fn, rank);
+        }
     }
 
     string getAotHashComment ( const Program * program, const Function * fun ) {

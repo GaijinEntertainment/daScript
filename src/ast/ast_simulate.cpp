@@ -4371,6 +4371,7 @@ namespace das
             });
         }
         hashFunctions(context, fnn, false);
+        cacheFunctionAotHashes(this, fnn, context);
         vector<pair<int,uint64_t>> misses;
         vector<pair<int,const char *>> declined;
         das_hash_map<Module *,int> linkedPerModule;
