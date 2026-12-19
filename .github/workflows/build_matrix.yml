@@ -190,12 +190,9 @@ jobs:
         # SCCACHE_CACHE_SIZE bounds the slot: the default is 10G, and a slot grows to its bound
         # with objects of commits long gone. Unbounded slots fill the repository's cache quota,
         # and the slots the nightly cells save once a day are the ones evicted, before the next
-        # nightly reads them. One full windows Release build is ~1G of objects, a Debug one up to ~2G.
-        if [ '${{ matrix.target }}-${{ matrix.cmake_preset }}' = windows-Debug ]; then
-          echo "SCCACHE_CACHE_SIZE=3000M" >> $GITHUB_ENV
-        else
-          echo "SCCACHE_CACHE_SIZE=1500M" >> $GITHUB_ENV
-        fi
+        # nightly reads them. One full windows Release build is ~1G of objects. The compile-only cell
+        # (windows Debug) runs without sccache and keeps no slot.
+        echo "SCCACHE_CACHE_SIZE=1500M" >> $GITHUB_ENV
         # DASCI_CACHE is the self-hosted runner's own disk; the repository's cache quota does not bound it.
         if [ -n "${DASCI_CACHE:-}" ]; then
           slot="${{ matrix.target }}-${{ matrix.architecture }}-${{ matrix.cmake_preset }}-${{ matrix.sanitizers }}${{ matrix.fast_math == 'ON' && '-fastmath' || '' }}${{ matrix.phase == 'slow' && '-slow' || '' }}"
@@ -225,7 +222,7 @@ jobs:
     # slot the tests job writes; the slow job reads and writes a slot of its own,
     # since the full test_aot it compiles is in no other job's objects. One writer per key.
     - name: "Restore sccache objects"
-      if: runner.environment != 'self-hosted'
+      if: runner.environment != 'self-hosted' && matrix.phase != 'compile'
       uses: actions/cache/restore@v4
       with:
         path: |
@@ -312,7 +309,7 @@ jobs:
     # The lane targets above are what compiles (Build only configures), so the slot is saved
     # here, and on a red sweep too: the objects a failed run compiled are as good as any.
     - name: "Save sccache objects"
-      if: ${{ !cancelled() && github.ref == 'refs/heads/master' && matrix.phase != 'backend' && runner.environment != 'self-hosted' }}
+      if: ${{ !cancelled() && github.ref == 'refs/heads/master' && matrix.phase != 'backend' && matrix.phase != 'compile' && runner.environment != 'self-hosted' }}
       uses: actions/cache/save@v4
       with:
         path: |
@@ -321,7 +318,7 @@ jobs:
           .cache/daslang/_anon_*
         key: sccache-${{ matrix.target }}-${{ matrix.architecture }}-${{ matrix.cmake_preset }}-${{ matrix.sanitizers }}${{ matrix.fast_math == 'ON' && '-fastmath' || '' }}${{ matrix.phase == 'slow' && '-slow' || '' }}@${{ github.run_id }}
     - name: "Prune older sccache slots"
-      if: ${{ !cancelled() && github.ref == 'refs/heads/master' && matrix.phase != 'backend' && runner.environment != 'self-hosted' }}
+      if: ${{ !cancelled() && github.ref == 'refs/heads/master' && matrix.phase != 'backend' && matrix.phase != 'compile' && runner.environment != 'self-hosted' }}
       env:
         GH_TOKEN: ${{ github.token }}
         SCKEY: sccache-${{ matrix.target }}-${{ matrix.architecture }}-${{ matrix.cmake_preset }}-${{ matrix.sanitizers }}${{ matrix.fast_math == 'ON' && '-fastmath' || '' }}${{ matrix.phase == 'slow' && '-slow' || '' }}@

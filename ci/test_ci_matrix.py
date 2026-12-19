@@ -94,6 +94,17 @@ class BuildMatrix(unittest.TestCase):
         self.assertIn("cmake --build ./build", block.group(1))
         self.assertLess(text.index('- name: "Compile"'), text.index('- name: "Save sccache objects"'))
 
+    def test_the_compile_only_cell_uses_no_sccache_and_keeps_no_slot(self):
+        # a Debug slot takes 3 of the 40 GB of the repository's cache quota, for a cell that runs once a day
+        for cell in ci_matrix.build_cells(True):
+            if cell["target"] == "windows":
+                (self.assertNotIn if cell["phase"] == "compile" else self.assertIn)(
+                    "COMPILER_LAUNCHER=sccache", cell["cmake_extra"], cell)
+        text = open(os.path.join(WORKFLOWS, "build_matrix.yml"), encoding="utf-8").read()
+        for step in ("Restore sccache objects", "Save sccache objects", "Prune older sccache slots"):
+            condition = re.search(r'- name: "%s"\n +if: (.*)\n' % step, text).group(1)
+            self.assertIn("matrix.phase != 'compile'", condition, step)
+
     def test_every_sccache_slot_is_bounded(self):
         # sccache's default bound is 10G a slot; an unbounded slot grows to it and evicts the
         # slots the nightly cells save once a day
