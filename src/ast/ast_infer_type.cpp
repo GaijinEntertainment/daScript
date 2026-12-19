@@ -4469,7 +4469,7 @@ namespace das {
                 reportAstChanged();
                 auto swz = new ExprSwizzle(expr->at, expr->value, expr->name);
                 swz->no_promotion = expr->no_promotion; // v!.xyz must keep printing (and re-parsing) as the raw form
-                return swz;
+                return visit(swz);
             } else if (valT->isBitfield()) {
                 expr->value = Expression::autoDereference(expr->value);
                 valT = expr->value->type;
