@@ -122,7 +122,7 @@ namespace das {
         }
     protected:
         vector<ExprBlock *>     blocks;
-        vector<ExprBlock *>     scopes;
+        int32_t                 finallyScopes = 0;
         ProgramPtr              program;
         FunctionPtr             func = nullptr;
         VariablePtr             cmresVAR = nullptr;
@@ -175,10 +175,10 @@ namespace das {
             if ( block->isClosure ) {
                 blocks.push_back(block);
             }
-            scopes.push_back(block);
+            if ( block->finalList.size() ) finallyScopes ++;
         }
         virtual ExpressionPtr visit ( ExprBlock * block ) override {
-            scopes.pop_back();
+            if ( block->finalList.size() ) finallyScopes --;
             if ( block->isClosure ) {
                 blocks.pop_back();
             }
@@ -219,18 +219,7 @@ namespace das {
                     failedToCMRES = true;
                 }
             }
-            if ( !failedToCMRES ) {
-                for ( auto blk = scopes.rbegin(); blk!=scopes.rend(); ++blk ) {
-                    if ( (*blk)->isClosure ) {
-                        break;
-                    }
-                    if ( (*blk)->finalList.size() ) {
-                        // if we have final list, we cannot return as CMRES
-                        failedToCMRES = true;
-                        break;
-                    }
-                }
-            }
+            if ( finallyScopes ) failedToCMRES = true;
         }
     };
 
