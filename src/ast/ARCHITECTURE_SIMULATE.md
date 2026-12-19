@@ -14,7 +14,9 @@ and the init script runs with the owner's code in place.
 
 An owned context is not fused and its code is not relocated. `Context::relocateCode` copies the
 function table and every node into a new allocator, and the owner's native code holds addresses
-of that table.
+of that table. The copy is the only reader of the size header (`NodePrefix`) a node can carry, so
+under fusion only a context whose code is relocated gives its nodes one: an owned context, a
+folding context and a macro context are built without.
 
 An owned context has no semantic hashes. The hash of a function is the hash of the nodes
 simulate built for it, a function the owner compiled has none, and what stands in their place
