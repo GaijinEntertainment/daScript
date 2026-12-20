@@ -544,7 +544,8 @@ its first walk and puts each back at the value its getter read before it), its a
   host's walk over the device pass's landed logits, no pass on the device selector - drafting the same ids round for round
   (`set_dflash_record` / `dflash_recorded_drafts`) and accepting the same count; the first walk taped
   (`set_dflash_tape`), and in the CPU form's turn the CPU arm over that tape's captures accepting the device's count round
-  for round, zeroed captures accepting fewer (`cpu_arm_on_device_tape`); then the same walk with the pass encoded after its
+  for round - but a round whose CPU walk first parts from the device's at a near tie, the device's pick its runner-up within
+  a hundredth of the pick's score -, zeroed captures accepting fewer (`cpu_arm_on_device_tape`); then the same walk with the pass encoded after its
   verify (`set_metal_pass_ahead(false)`, no pass taken), and with the recurrent fold on (`set_metal_dn_fold(true)`) - the
   pass-ahead knob off, rejects folded alone, then on, more verifies folded at their heads and fewer folds alone - each
   drafting the same ids round for round and accepting the same count; then the device arm's walk round by round at
