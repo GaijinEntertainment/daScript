@@ -426,6 +426,7 @@ namespace das {
         das_hash_map<Function *, vector<Function *>> resultWaiters;
         vector<Function *> resolvedResults;
         bool generatorFinalizerStale = false;
+        das_hash_set<const Function *> visitedFunctions;
         bool genericArgumentsFolded = false;
         void markScopeLetsUsed(const string &name);
 

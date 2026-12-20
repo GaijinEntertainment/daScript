@@ -226,8 +226,11 @@ call can ever match it.
 
 `Module::functions` and `Module::generics` map the hash of a mangled name to its function, and
 a mangled name spells the argument types, so it changes when an argument resolves. After each
-pass `inferTypesDirty` compares every key of `functions` with the current hash, moves the
-entries that differ (`refresh_key`), and drops their lookup caches. A generic's name changes
+pass `inferTypesDirty` compares the keys of `functions` with the current hash, moves the
+entries that differ (`refresh_key`), and drops their lookup caches. A function's arguments
+change only while the pass visits it or through code that marks it not inferred (`not_inferred`
+from a macro), so a fully inferred function the pass did not visit keeps its key and is not
+compared; the first pass of each call and a pass after infer macros did work compare every key. A generic's name changes
 only when the fold of `#generic-argument-fold` changes one of its arguments, so `generics` is
 compared only after a pass in which that happened (`genericArgumentsFolded`).
 
