@@ -2166,3 +2166,27 @@ def test_wide_repeated_field_structs(t : T?) {
     t |> equal(typeinfo is_pod(type<LayoutWide>), false)
     t |> equal(typeinfo can_copy(type<LayoutWide>), true)
 }
+
+[persistent]
+struct PersistentBox {
+    v : int
+    w : float
+}
+
+var persistent_box_seed = 0
+
+[never_inline]
+def new_and_delete_a_persistent_box() : int {
+    var p = new PersistentBox(v = persistent_box_seed, w = 2.5)
+    let r = p.v * 2 + int(p.w * 2.0)
+    unsafe {
+        delete p
+    }
+    return r + (p == null ? 1000 : 0)
+}
+
+[test(description = "new of a [persistent] struct with an initializer holds the values given, and delete frees it and nulls the pointer")]
+def test_persistent_new_with_an_initializer(t : T?) {
+    persistent_box_seed = 7
+    t |> equal(new_and_delete_a_persistent_box(), 1019)
+}

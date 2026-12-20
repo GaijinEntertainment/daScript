@@ -3359,7 +3359,9 @@ class public CppAot : AstVisitor {
         } else {
             let type_str = describeCppType(expr._type.firstType, DescribeConfig(skip_ref = true, skip_const = true, cross_platform = cross_platform));
             let subexpr_str = describeCppType(expr.subexpr._type, DescribeConfig(skip_ref = true, skip_const = true, cross_platform = cross_platform));
-            write(*ss, "das_ascend<{type_str},{subexpr_str}>::make(__context__,");
+            assume made = expr.subexpr._type
+            let heap = made.isStructure && made.structType.flags.persistent ? "_persistent" : ""
+            write(*ss, "das_ascend{heap}<{type_str},{subexpr_str}>::make(__context__,");
         }
 
         if (info != null) {
