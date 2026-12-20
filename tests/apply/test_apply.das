@@ -592,3 +592,21 @@ def test_apply_finally_runs_for_folded_field(t : T?) {
     t |> equal(sum, 1)
     t |> equal(visited, 2)
 }
+
+// ===== A function or lambda literal in the block =====
+
+[test(description = "a function literal and a lambda literal in an apply block read the field name")]
+def test_apply_literal_reads_name(t : T?) {
+    let foo = Foo(a = 1, b = "s")
+    var seen : array<string>
+    apply(foo) $(name, field) {
+        let f = @@() : string { return name }
+        var l <- @() : string { return "{name}!" }
+        seen |> push("{invoke(f)} {invoke(l)} {field}")
+        unsafe {
+            delete l
+        }
+    }
+    t |> equal(seen, ["a a! 1", "b b! s"])
+}
+

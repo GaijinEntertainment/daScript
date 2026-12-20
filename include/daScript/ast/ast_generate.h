@@ -11,8 +11,14 @@ namespace das {
     // ExprConstPtr, where value is nullptr
     bool isExpressionNull(ExpressionPtr expr);
 
-    // check if block is inferred enough to be promoted to lambda\local_function, return uninferred value or nullptr
-    TypeDecl *isFullyInferredBlock ( ExprBlock * block );
+    struct UninferredInBlock {
+        TypeDecl *  type = nullptr;
+        ExprVar *   var = nullptr;
+        explicit operator bool () const { return type || var; }
+        string describe () const;
+    };
+    // check if block is inferred enough to be promoted to lambda\local_function, return what is not inferred yet
+    UninferredInBlock isFullyInferredBlock ( ExprBlock * block );
 
     // make sure generated code contains line information etc
 

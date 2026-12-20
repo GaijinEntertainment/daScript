@@ -341,7 +341,7 @@ namespace das {
                     if ( ((ExprBlock *)expr->block)->insideErrorCount==0 ) {
                         TextWriter tt;
                         if (verbose)
-                            tt << unInferred->at.describe() << ": " << unInferred->describe() << " is not fully inferred yet";
+                            tt << unInferred.describe() << " is not fully inferred yet";
                         error("block is not fully inferred yet", tt.str(), "",
                         expr->at, CompilationError::not_resolved_yet_block);
                     }
@@ -359,7 +359,7 @@ namespace das {
                     if ( ((ExprBlock *)expr->block)->insideErrorCount==0 ) {
                         TextWriter tt;
                         if (verbose)
-                            tt << unInferred->at.describe() << ": " << unInferred->describe() << " is not fully inferred yet";
+                            tt << unInferred.describe() << " is not fully inferred yet";
                         error("block is not fully inferred yet", tt.str(), "",
                         expr->at, CompilationError::not_resolved_yet_block);
                     }

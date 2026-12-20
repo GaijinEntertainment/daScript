@@ -49,19 +49,30 @@ namespace das {
     }
 
 
+    // src/ast/ARCHITECTURE_CLOSURES.md#literal-waits-for-variables
     struct CheckFullyInferred : Visitor {
-        TypeDecl * unInferredType = nullptr;
-        virtual void preVisit ( TypeDecl * td ) {
-            if ( !unInferredType && td->isAutoOrAlias() ) {
-                unInferredType = td;
+        UninferredInBlock found;
+        virtual void preVisit ( TypeDecl * td ) override {
+            if ( !found.type && td->isAutoOrAlias() ) {
+                found.type = td;
+            }
+        }
+        virtual void preVisit ( ExprVar * expr ) override {
+            Visitor::preVisit(expr);
+            if ( !found.var && !expr->type ) {
+                found.var = expr;
             }
         }
     };
 
-    TypeDecl *isFullyInferredBlock ( ExprBlock * block ) {
+    string UninferredInBlock::describe () const {
+        return type ? type->at.describe() + ": " + type->describe() : var->at.describe() + ": " + var->name;
+    }
+
+    UninferredInBlock isFullyInferredBlock ( ExprBlock * block ) {
         CheckFullyInferred vis;
         block->visit(vis);
-        return vis.unInferredType;
+        return vis.found;
     }
 
     // array comprehension
