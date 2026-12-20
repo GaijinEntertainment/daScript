@@ -2910,8 +2910,8 @@ def public get_iq3s_serve_pin() : string => g_iq3s_serve_pin
 def public iq3s_serve_mode() : string => empty(g_iq3s_serve_pin) ? g_env_engine.iq3s_serve : g_iq3s_serve_pin
 
 //! Whether an IQ3_S weight loads as the iq3s4 served form (DASLLAMA_IQ3S_SERVE): `lut` / `grid` decide
-//! outright, every home serving both forms at every site; `auto` = each home's form - the LUT form on the CPU
-//! rails and the Vulkan tier, the disk grid under the Metal tier
+//! outright, every home serving both forms at every site; `auto` = the disk grid on every home - 16% fewer
+//! served bytes than iq3s4's, its decode the faster of the two on Metal
 def public iq3s_serve_lut() : bool {
     let mode = iq3s_serve_mode()
     if (mode == "lut") {
@@ -2923,7 +2923,7 @@ def public iq3s_serve_lut() : bool {
     if (mode != "auto") {
         to_log(LOG_WARNING, "dasLLAMA: DASLLAMA_IQ3S_SERVE='{mode}' is not one of auto | grid | lut - reading auto\n")
     }
-    return get_metal_mode() == MetalMode.off
+    return false
 }
 
 //! The rope-scaling override a load bakes in place of the file's rope.scaling keys: `kind` "" keeps the
