@@ -199,6 +199,38 @@ def test_vec3_ldu_leaves_frame_slots_alone(t : T?) {
         "the loop carries three lanes:\n{carried}")
 }
 
+//! the first line of `ir` that holds `what`, "" when none does
+def private line_with(ir, what : string) : string {
+    for (ln in split(ir, "\n")) {
+        return ln if (find(ln, what) >= 0)
+    }
+    return ""
+}
+
+[test(description = "vload and vstore of a vector in an inlined helper with [hint(noalias)] are one load and one store aligned to 1 that carry the helper's alias scope, with no memcpy; a scalar vload and vstore carry no TBAA class; a bool and an enumeration move in place too", timeout = 1200)]
+def test_vload_and_vstore_keep_the_alias_scope(t : T?) {
+    let out = jit_dump(t, "modules/dasLLVM/tests/_vload_scope_root.das", [])
+    t |> success(find(out, "SCALE 10 30 STORED true 0x7") >= 0, "the program runs: {tail(out)}")
+    let scale = function_ir(out, "`scale 1`Lt`f`Gt`? C1`Lt`f`Gt`? Ci Cf implementation")
+    let load = line_with(scale, "load <8 x float>")
+    let store = line_with(scale, "store <8 x float>")
+    t |> success(find(load, "align 1") >= 0 && find(load, "!alias.scope") >= 0,
+        "the load keeps the scope: {load}")
+    t |> success(find(store, "align 1") >= 0 && find(store, "!alias.scope") >= 0,
+        "the store keeps the scope: {store}")
+    t |> equal(-1, find(scale, "llvm.memcpy"), "no copy through a local is left")
+    let punned = function_ir(out, "`reads_what_it_stored 1`Lt`u`Gt`? implementation")
+    let float_load = line_with(punned, "load float")
+    let uint_store = line_with(punned, "store i32 7")
+    t |> success(!empty(float_load) && find(float_load, "!tbaa") < 0,
+        "the float read of a uint has no class: {float_load}")
+    t |> success(!empty(uint_store) && find(uint_store, "!tbaa") < 0,
+        "the store has no class: {uint_store}")
+    t |> success(find(out, "FLAGS 11 0 2") >= 0, "the bool and the enumeration move: {tail(out)}")
+    let flags = function_ir(out, "`flags_and_tones 1`Lt`u8`Gt`? implementation")
+    t |> success(find(flags, "!das.untyped") >= 0, "they are the emitter's own accesses: {flags}")
+}
+
 [test(description = "for [align = 64] puts llvm.loop.align of 64 bytes on the loop", timeout = 1200)]
 def test_loop_align_reaches_the_loop(t : T?) {
     let out = jit_dump(t, "modules/dasLLVM/tests/_loop_align_root.das", [])

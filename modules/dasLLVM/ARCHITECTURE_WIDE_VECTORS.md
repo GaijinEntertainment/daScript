@@ -110,6 +110,20 @@ names the builtin, and the compile fails. A silent decline would leave the funct
 interpreter, and nothing would tell the user. `wide_bump_no_intrinsic` of the `UnitTest` module
 (`modules/dasUnitTest`, repo root) is such a builtin, kept so a test can see the error.
 
+## `vload` and `vstore` are one unaligned access {#unaligned-access}
+
+`vload` and `vstore` (`daslib/builtin.das`, repo root) are generics whose body copies the bytes
+through a local with `memcpy`. A call of an instance is known to the intrinsic table by the generic
+it was made from (`intrinsic_name`, `daslib/llvm_jit_intrin.das`), and for a scalar or a vector - a
+3-lane vector aside - the emitter writes one load or one store of that type at the pointer, aligned
+to 1 (`intrinsic_vload`, `intrinsic_vstore`); a `bool` is read as a byte compared with zero and
+written as a byte. A `memcpy` between the pointer and a local touches two objects, so when a helper
+with `[hint(noalias = p)]` is inlined LLVM gives it no alias scope, and the access it turns into is
+left to capture tracking, which gives up on a local with many uses; one access on one pointer keeps
+the scope the helper declared. The access carries the untyped mark (`mark_untyped_access`), so the
+strict-aliasing stamp gives it no class (`ARCHITECTURE.md#pointer-alias-model`): the bytes may have
+been written as another type. A value of any other type keeps the call of the instance.
+
 ## Which builtins keep a row on a wide signature {#wide-intrinsic-rows}
 
 `has_intrinsic` (`daslib/llvm_jit_intrin.das`) lets a call with a wide signature reach the table
@@ -126,7 +140,8 @@ in three shapes:
   the LLVM value they are given, never from a fixed 4 lanes: `math::mad` (`fmuladd` on
   every float vector), `math::abs` (`llvm.abs` on 8-bit and 16-bit lanes), the `x64_avx` verbs
   `maddubs`, `sign_apply`, `multishift`, `permute2` and `to_bf16`, `cmp_eq` .. `cmp_ge`, `select`,
-  `avg`, `sub_sat`, `idot4`, `idot2`, `shuffle`; the constructors `half8`, `short8`, `ushort8`,
+  `avg`, `sub_sat`, `idot4`, `idot2`, `shuffle`; `vload` and `vstore` (`#unaligned-access`);
+  the constructors `half8`, `short8`, `ushort8`,
   `byte8`, `ubyte8`, `byte16`, `ubyte16` and the ten wide small-lane types'; the saturating
   narrows `byte8_sat`, `ubyte8_sat`, `short8_sat`, `ushort8_sat`, `byte16_sat`, `ubyte16_sat`,
   `short16_sat`, `ushort16_sat`, `byte32_sat`, `ubyte32_sat`. A small-lane constructor of two
