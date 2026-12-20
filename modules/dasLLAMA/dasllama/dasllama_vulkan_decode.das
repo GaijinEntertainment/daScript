@@ -1361,6 +1361,54 @@ def private rd_hc_fmt_rails() : bool {
     return !kq || (ensure_cls_q8k_rq() && ensure_hc_lo_rqk_cls())
 }
 
+//! the roped query heads of `rows` rows as half floats, with 16 rows of slack: the score tile loads whole 16-row fragments
+def vk_qsa_q16_bytes(rows, nh, hs : int64) : int64 => (rows + 16l) * nh * hs * 2l
+
+var private g_qsa_range_probe = 0l          //! PROBE SEAM (`set_vk_qsa_probe`)
+var private g_qsa_no_room_probe = false     //! ... and its no-room half
+
+//! PROBE SEAM: the storage range an indexer key plane is held to, under the device's own (0 = the device's), and whether the
+//! indexer's planes are to find no room
+def set_vk_qsa_probe(range_bytes : int64; no_room : bool = false) {
+    g_qsa_range_probe = range_bytes
+    g_qsa_no_room_probe = no_room
+}
+
+//! the probe's two halves as they stand, for a test's put-back
+def vk_qsa_probe : tuple<range_bytes : int64; no_room : bool> => (range_bytes = g_qsa_range_probe, no_room = g_qsa_no_room_probe)
+
+//! whether an indexer key plane of `bytes` binds whole
+def private rd_qsa_range_ok(bytes : int64) : bool => vk_range_ok(bytes) && (g_qsa_range_probe <= 0l || bytes <= g_qsa_range_probe)
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
+def rd_qsa_key_sets(slot : int64; tok : uint64; rp : QsaRowPlanes) : QsaKeySets {
+    let r & = unsafe(*g_rd)
+    let tokb = TOK_META_BYTES * r.nb
+    let rawk = r.qsa_raw_dev[slot]
+    let pool = r.qsa_pool_dev[slot]
+    var ks = QsaKeySets(
+        store = set_qsa_store_cls(fixed_array(rp.proj, tok, rawk), fixed_array(rp.proj_bytes, tokb, r.qsa_raw_bytes), fixed_array(VHZ_QSA, 0u, VHZ_QSA)),
+        pool = set_qsa_pool_cls(fixed_array(rawk, tok, r.qsa_gain_dev, r.qsa_freq_dev, pool),
+            fixed_array(r.qsa_raw_bytes, tokb, r.qsa_gain_bytes, r.qsa_freq_bytes, r.qsa_pool_bytes), fixed_array(VHZ_QSA, 0u, 0u, 0u, VHZ_QSA)),
+        score = set_qsa_score_cls(fixed_array(rp.proj, tok, pool, rp.score),
+            fixed_array(rp.proj_bytes, tokb, r.qsa_pool_bytes, rp.score_bytes), fixed_array(VHZ_QSA, 0u, VHZ_QSA, VHZ_QSA)))
+    if (rp.khr) {
+        ks.score_khr = set_qsa_score_khr_cls(fixed_array(rp.q16, pool, rp.score, tok),
+            fixed_array(rp.q16_bytes, r.qsa_pool_bytes, rp.score_bytes, tokb), fixed_array(VHZ_QSA, VHZ_QSA, VHZ_QSA, 0u))
+    }
+    if (rp.cm2) {
+        ks.score_cm2 = set_qsa_score_cm2_cls(fixed_array(rp.proj, pool, rp.score),
+            fixed_array(rp.proj_bytes, r.qsa_pool_bytes, rp.score_bytes), fixed_array(VHZ_QSA, VHZ_QSA, VHZ_QSA))
+    }
+    return ks
+}
+
+def private rd_qsa_step_planes() : QsaRowPlanes {
+    let r & = unsafe(*g_rd)
+    return QsaRowPlanes(proj = r.qsa_proj_dev, q16 = r.qsa_q16_dev, score = r.qsa_score_dev, proj_bytes = (r.qsa_hs + r.qsa_nh * r.qsa_hs) * 4l * r.nb,
+        q16_bytes = r.qsa_q16_bytes, score_bytes = r.qsa_cap * 4l * r.nb, khr = r.qsa_tile)
+}
+
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
 def vk_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int64; proj16 : array<uint16>; gains, freq : array<float>; eps, mscale : float) : bool {
     if (g_gpu != null && g_gpu.dry) {
@@ -1372,15 +1420,32 @@ def vk_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int
     let prow = hs + nh * hs
     let nb = r.nb
     let cap = qsa_score_cap(seq, ratio)
-    let raw_bytes = r.regions * slots * seq * hs * 2l
-    let pool_bytes = r.regions * slots * (seq / ratio + 1l) * hs * 2l + QSA_POOL_SLACK * hs * 2l
-    if (hs != 128l || !(rd_kv16() || rd_kv_block_codec()) || raw_bytes / 2l >= 4294967296l || !vk_range_ok(raw_bytes) || !vk_range_ok(long_length(proj16) * 2l)) {
-        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the QSA indexer serves a 128-wide key over an f16 or a block-codec mirror with its rows in one storage range (key {hs}, mirror {g_rd.kv_dt}, raw-key rows {raw_bytes >> 20l} MB, projection {long_length(proj16) * 2l >> 20l} MB, range {vk_max_storage_range() >> 20l} MB)\n")
+    let raw_bytes = qsa_raw_bytes(r.regions, seq, hs)
+    let pool_bytes = qsa_pool_bytes(r.regions, seq, ratio, hs)
+    if (hs != 128l || !(rd_kv16() || rd_kv_block_codec()) || raw_bytes / 2l >= 4294967296l || !rd_qsa_range_ok(max(raw_bytes, pool_bytes)) || !vk_range_ok(long_length(proj16) * 2l)) {
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the QSA indexer serves a 128-wide key over an f16 or a block-codec mirror with a layer's rows in one storage range (key {hs}, mirror {g_rd.kv_dt}, a layer's raw-key rows {raw_bytes >> 20l} MB over {r.regions} regions of {seq} positions, projection {long_length(proj16) * 2l >> 20l} MB, range {vk_max_storage_range() >> 20l} MB)\n")
         return false
     }
     if (!(ensure_qsa_proj_cls() && ensure_qsa_store_cls() && ensure_qsa_pool_cls() && ensure_qsa_query_cls() && ensure_qsa_score_cls()
             && ensure_qsa_select_cls() && ensure_qsa_list_tok_cls() && da_attn_qsa_ensure(g_rd.kv_dt))) {
         to_log(LOG_WARNING, "dasLLAMA vulkan resident: the QSA indexer's class rails declined on this device\n")
+        return false
+    }
+    let tile = f16_gemm_on() && f16_gemm_khr() && hs % 16l == 0l && cap % 64l == 0l && ensure_qsa_query_f16_cls() && ensure_qsa_score_khr_cls()
+    let step = qsa_row_planes_bytes(nb, prow, cap, top_k / ratio)
+    let q16_bytes = tile ? vk_qsa_q16_bytes(nb, nh, hs) : 0l
+    var oom = g_qsa_no_room_probe
+    r.qsa_raw_dev <- [for (_slot in range64(slots)); soft_device_buf(oom, raw_bytes)]
+    r.qsa_pool_dev <- [for (_slot in range64(slots)); soft_device_buf(oom, pool_bytes)]
+    r.qsa_proj_dev = soft_device_buf(oom, step.proj)
+    r.qsa_score_dev = soft_device_buf(oom, step.score)
+    r.qsa_mask_dev = soft_device_buf(oom, step.mask)
+    r.qsa_list_dev = soft_device_buf(oom, step.list)
+    if (tile) {
+        r.qsa_q16_dev = soft_device_buf(oom, q16_bytes)
+    }
+    if (oom) {   // the load's drop sweeps the planes that were made
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the QSA indexer found no room on the device - {slots} layers' keys of {(raw_bytes + pool_bytes) >> 20l} MB each over {r.regions} regions of {seq} positions: ask a shorter context or fewer streams\n")
         return false
     }
     r.qsa = true
@@ -1397,13 +1462,9 @@ def vk_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int
     r.qsa_w_dev = dev_upload(proj16)
     r.qsa_gain_dev = rd_upload_rows(gains)
     r.qsa_freq_dev = rd_upload_rows(freq)
-    r.qsa_proj_dev = make_device_buf(prow * 4l * nb)
-    r.qsa_raw_dev = make_device_buf(raw_bytes)
-    r.qsa_pool_dev = make_device_buf(pool_bytes)
-    r.qsa_score_dev = make_device_buf(cap * 4l * nb)
-    r.qsa_mask_dev = make_device_buf(cap / 8l * nb)
-    r.qsa_lw = (r.qsa_keep + 2l + 15l) / 16l * 16l
-    r.qsa_list_dev = make_device_buf(r.qsa_lw * 4l * nb)
+    r.qsa_lw = qsa_list_words(r.qsa_keep)
+    r.qsa_tile = tile
+    r.qsa_q16_bytes = q16_bytes
     let wbytes = long_length(proj16) * 2l
     let gbytes = long_length(gains) * 4l
     let fbytes = long_length(freq) * 4l
@@ -1413,13 +1474,9 @@ def vk_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int
     r.qsa_raw_bytes = raw_bytes
     r.qsa_pool_bytes = pool_bytes
     r.s_qsa_proj = set_qsa_proj_cls(fixed_array(r.xb_dev, r.qsa_w_dev, r.qsa_proj_dev), fixed_array(r.dim * 4l * nb, wbytes, prow * 4l * nb), fixed_array(VHZ_XB, 0u, VHZ_QSA))
-    r.qsa_tile = f16_gemm_on() && f16_gemm_khr() && hs % 16l == 0l && cap % 64l == 0l && ensure_qsa_query_f16_cls() && ensure_qsa_score_khr_cls()
-    if (r.qsa_tile) {
-        r.qsa_q16_bytes = (nb + 16l) * nh * hs * 2l   // 16 rows of slack: the tile loads whole 16-row fragments
-        r.qsa_q16_dev = make_device_buf(r.qsa_q16_bytes)
-    }
     r.qsa_trunk = rd_qsa_tok_sets(r.tok_meta.buf)
-    to_log(LOG_INFO, "dasLLAMA vulkan resident: the QSA indexer rides the device - {slots} layers, a region's keys {(raw_bytes + pool_bytes) / r.regions >> 20l} MB, {cap} score blocks a row\n")
+    r.qsa_keys <- [for (slot in range64(slots)); rd_qsa_key_sets(slot, r.tok_meta.buf, rd_qsa_step_planes())]
+    to_log(LOG_INFO, "dasLLAMA vulkan resident: the QSA indexer rides the device - {slots} layers, a region's keys {slots * (raw_bytes + pool_bytes) / r.regions >> 20l} MB, {cap} score blocks a row\n")
     return true
 }
 
@@ -1428,12 +1485,12 @@ def vk_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int
 def rd_qsa_args(L : RLayer; nrows : int64; wtok : bool; pos0 : int64; treg : bool = false) : GkQsaArgs {
     let hs = g_rd.qsa_hs
     let prow = hs + g_rd.qsa_nh * hs   // nolint:LINT021 — the bases below multiply 64-bit before the push fields narrow; the arm bounds them
-    let lay = (treg ? 0l : g_rd.region * g_rd.qsa_slots) + L.qsa_slot   // nolint:LINT021 — as `prow`; under `treg` a row's region comes off its token block
-    return GkQsaArgs(treg = treg ? 1u : 0u, mir_units = uint(max(g_rd.mir_units, 1l)), rstride = uint(g_rd.qsa_slots * g_rd.qsa_seq * hs),
-        pstride = uint(g_rd.qsa_slots * (g_rd.qsa_seq / g_rd.qsa_ratio + 1l) * hs),
+    let reg = treg ? 0l : g_rd.region   // nolint:LINT021 — as `prow`; under `treg` a row's region comes off its token block
+    return GkQsaArgs(treg = treg ? 1u : 0u, mir_units = uint(max(g_rd.mir_units, 1l)), rstride = uint(g_rd.qsa_seq * hs),
+        pstride = uint((g_rd.qsa_seq / g_rd.qsa_ratio + 1l) * hs),
         dim = uint(g_rd.dim), hs = uint(hs), nh = uint(g_rd.qsa_nh), ratio = uint(g_rd.qsa_ratio), keep = uint(g_rd.qsa_keep), rows = uint(nrows),
-        wbase = uint(L.qsa_slot * prow * g_rd.dim), nbase = uint(L.qsa_slot * 2l * hs), rbase = uint(lay * g_rd.qsa_seq * hs),
-        pbase = uint(lay * (g_rd.qsa_seq / g_rd.qsa_ratio + 1l) * hs), prow = uint(prow), cap = uint(g_rd.qsa_cap), wtok = wtok ? 1u : 0u, pos0 = uint(pos0),
+        wbase = uint(L.qsa_slot * prow * g_rd.dim), nbase = uint(L.qsa_slot * 2l * hs), rbase = uint(reg * g_rd.qsa_seq * hs),
+        pbase = uint(reg * (g_rd.qsa_seq / g_rd.qsa_ratio + 1l) * hs), prow = uint(prow), cap = uint(g_rd.qsa_cap), wtok = wtok ? 1u : 0u, pos0 = uint(pos0),
         half = uint(g_rd.qsa_half), eps = g_rd.qsa_eps, wscale = 1.0 / sqrt(float(hs)), mscale = g_rd.qsa_mscale)
 }
 
@@ -1445,11 +1502,12 @@ def private rd_encode_qsa(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; nrow
     let nh = g_rd.qsa_nh
     let prow = hs + nh * hs
     var ts = L.qsa_slot == g_rd.qsa_head_slot ? g_rd.qsa_head : g_rd.qsa_trunk
+    var ks = g_rd.qsa_keys[L.qsa_slot]
     var pa = rd_qsa_args(L, nrows, true, 0l, g_rd_rows_each)
     pa.lw = uint(g_rd.qsa_lw)
     enc_qsa_proj_cls(raw, h, g_rd.s_qsa_proj, pa, nrows * prow)
-    enc_qsa_store_cls(raw, h, ts.store, pa, (nrows * hs + 255l) / 256l)
-    enc_qsa_pool_cls(raw, h, ts.pool, pa, nrows)
+    enc_qsa_store_cls(raw, h, ks.store, pa, (nrows * hs + 255l) / 256l)
+    enc_qsa_pool_cls(raw, h, ks.pool, pa, nrows)
     if (keys_only) {
         rd_ts(raw, "a:qsa_keys")
         return
@@ -1463,9 +1521,9 @@ def private rd_encode_qsa(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; nrow
     rd_ts(raw, "a:qsa_keys")
     if (tile) {
         // one session's rows in order share their tiles (the last row sees the most blocks); rows of their own regions take a tile row each
-        enc_qsa_score_khr_cls(raw, h, ts.score_khr, pa, (g_rd_rows_each ? nrows : (nrows + 63l) / 64l) * (g_rd.qsa_cap / 64l))
+        enc_qsa_score_khr_cls(raw, h, ks.score_khr, pa, (g_rd_rows_each ? nrows : (nrows + 63l) / 64l) * (g_rd.qsa_cap / 64l))
     } else {
-        enc_qsa_score_cls(raw, h, ts.score, pa, (nrows * g_rd.qsa_cap + 255l) / 256l)
+        enc_qsa_score_cls(raw, h, ks.score, pa, (nrows * g_rd.qsa_cap + 255l) / 256l)
     }
     rd_ts(raw, "a:qsa_score")
     enc_qsa_select_cls(raw, h, ts.select, pa, nrows)
@@ -1483,20 +1541,13 @@ def private rd_qsa_tok_sets(tok : uint64) : QsaTokSets {
     let cap = r.qsa_cap
     let tokb = TOK_META_BYTES * nb
     var ts = QsaTokSets(
-        store = set_qsa_store_cls(fixed_array(r.qsa_proj_dev, tok, r.qsa_raw_dev), fixed_array(prow * 4l * nb, tokb, r.qsa_raw_bytes), fixed_array(VHZ_QSA, 0u, VHZ_QSA)),
-        pool = set_qsa_pool_cls(fixed_array(r.qsa_raw_dev, tok, r.qsa_gain_dev, r.qsa_freq_dev, r.qsa_pool_dev),
-            fixed_array(r.qsa_raw_bytes, tokb, r.qsa_gain_bytes, r.qsa_freq_bytes, r.qsa_pool_bytes), fixed_array(VHZ_QSA, 0u, 0u, 0u, VHZ_QSA)),
         query = set_qsa_query_cls(fixed_array(r.qsa_proj_dev, tok, r.qsa_gain_dev, r.qsa_freq_dev),
             fixed_array(prow * 4l * nb, tokb, r.qsa_gain_bytes, r.qsa_freq_bytes), fixed_array(VHZ_QSA, 0u, 0u, 0u)),
-        score = set_qsa_score_cls(fixed_array(r.qsa_proj_dev, tok, r.qsa_pool_dev, r.qsa_score_dev),
-            fixed_array(prow * 4l * nb, tokb, r.qsa_pool_bytes, cap * 4l * nb), fixed_array(VHZ_QSA, 0u, VHZ_QSA, VHZ_QSA)),
         select = set_qsa_select_cls(fixed_array(r.qsa_score_dev, tok, r.qsa_mask_dev), fixed_array(cap * 4l * nb, tokb, cap / 8l * nb), fixed_array(VHZ_QSA, 0u, VHZ_QSA)),
         list = set_qsa_list_tok_cls(fixed_array(r.qsa_mask_dev, r.qsa_list_dev, tok), fixed_array(cap / 8l * nb, r.qsa_lw * 4l * nb, tokb), fixed_array(VHZ_QSA, VHZ_QSA, 0u)))
     if (r.qsa_tile) {
         ts.query16 = set_qsa_query_f16_cls(fixed_array(r.qsa_proj_dev, tok, r.qsa_gain_dev, r.qsa_freq_dev, r.qsa_q16_dev),
             fixed_array(prow * 4l * nb, tokb, r.qsa_gain_bytes, r.qsa_freq_bytes, r.qsa_q16_bytes), fixed_array(VHZ_QSA, 0u, 0u, 0u, VHZ_QSA))
-        ts.score_khr = set_qsa_score_khr_cls(fixed_array(r.qsa_q16_dev, r.qsa_pool_dev, r.qsa_score_dev, tok),
-            fixed_array(r.qsa_q16_bytes, r.qsa_pool_bytes, cap * 4l * nb, tokb), fixed_array(VHZ_QSA, VHZ_QSA, VHZ_QSA, 0u))
     }
     return ts
 }
@@ -2615,6 +2666,7 @@ def vk_rdec_set_head(beh : int64; feh : int; bq, bk, bv, bo, b1, b3, b2 : int64;
     g_rd.qsa_head_slot = L.qsa_slot
     if (L.qsa_slot >= 0l) {
         g_rd.qsa_head = rd_qsa_tok_sets(g_rd.head_tok.buf)
+        g_rd.qsa_keys[L.qsa_slot] = rd_qsa_key_sets(L.qsa_slot, g_rd.head_tok.buf, rd_qsa_step_planes())
     }
     rd_attn_sets(L, g_rd.n_attn, bq, bk, bv, bo, fq, fk, fv, fo, f1, f3, f2, g_rd.head_tok.buf, g_rd.head_cos_dev)
     rd_ffn_sets(L, b1, b3, b2, f1, f3, f2)
@@ -6108,8 +6160,8 @@ def private rd_qsa_pool_layer_rows(raw : VkCommandBuffer; var h : VkHaz; L : RLa
     var p0 = 0l
     while (p0 < nrows) {
         let n = min(QSA_POOL_ROWS, nrows - p0)
-        var pa = rd_qsa_args(L, n, false, row0 + p0)   // the rows' positions off the push: the set's token block is bound and unread, so the trunk's set serves the head's slot too
-        enc_qsa_pool_cls(raw, h, g_rd.qsa_trunk.pool, pa, n)
+        var pa = rd_qsa_args(L, n, false, row0 + p0)   // the rows' positions off the push: the set's token block is bound and unread
+        enc_qsa_pool_cls(raw, h, g_rd.qsa_keys[L.qsa_slot].pool, pa, n)
         p0 += n
     }
 }
@@ -6159,11 +6211,11 @@ def vk_rdec_qsa_rows(row0, nrows : int64; var keys : uint16?; up : bool) : bool 
         }
         batch_cmd_one_shot() $(raw : VkCommandBuffer) {
             for (slot in range64(slots)) {
-                let at = ((g_rd.region * slots + slot) * g_rd.qsa_seq + row0 + p0) * hs * 2l
+                let at = (g_rd.region * g_rd.qsa_seq + row0 + p0) * hs * 2l
                 if (up) {
-                    cmd_copy_range(raw, g_rd.pool_xfer.buf, slot * run, g_rd.qsa_raw_dev, at, run)
+                    cmd_copy_range(raw, g_rd.pool_xfer.buf, slot * run, g_rd.qsa_raw_dev[slot], at, run)
                 } else {
-                    cmd_copy_range(raw, g_rd.qsa_raw_dev, at, g_rd.pool_xfer.buf, slot * run, run)
+                    cmd_copy_range(raw, g_rd.qsa_raw_dev[slot], at, g_rd.pool_xfer.buf, slot * run, run)
                 }
             }
         }

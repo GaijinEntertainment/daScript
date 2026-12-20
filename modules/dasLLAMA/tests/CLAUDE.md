@@ -3048,15 +3048,22 @@ the host - the ask keeps the chain's host form, every routed layer's experts the
 arms the pool. A fourth, the CUDA home's too (`_token_table`), loads the trunk once a home of the token table: `host`
 arms the driver with the host embedding the rows, and `auto` and `card` arm it with the N-row command gathering them on the
 card - the trunk's untied F16 table is q8 rows of its own under a q8 load. The
-carrier's `ssm_a` holds positive values (a decay past 1), so the window runs the per-token deltanet scan. Eight cells are
-the Vulkan tier's, each skipping off the Vulkan home (`vulkan_home_asked`) and in a build without dasVulkan; six of them
-compare the device's logits, not counters: the draft cut (`test_gpu_resident_hc_micro_draft_rows`: pinned at 4096 rows
+carrier's `ssm_a` holds positive values (a decay past 1), so the window runs the per-token deltanet scan. The cells from
+the draft cut to `test_gpu_resident_hc_micro_indexer_codecs`, all below, are the Vulkan tier's, each skipping off the Vulkan
+home (`vulkan_home_asked`) and in a build without dasVulkan. These compare the device's logits, not counters: the draft cut (`test_gpu_resident_hc_micro_draft_rows`: pinned at 4096 rows
 through `set_vk_draft_rows_` no drafted id and no scored logit sits past the cut and every row under it is scored;
 pinned off, the same rounds draft past it), the whole form against the host form over a 40-token prompt and eight fed
 steps (`_whole_form`, which also holds the lane's minted router and indexer halves on the loaded model), the whole
 form's landed picks replayed by the host form (`_pick_log`, the picks one select off the control), two sessions on two
 mirror regions in both forms (`_two_regions`), the batched step's rows against each session alone (`_batched_step`) and
 two streams' NextN rounds verified in one command (`_joint_round`, a lone stream's rounds joining nothing the control).
+`test_gpu_resident_hc_micro_indexer_range` reads the load alone: each of the four indexer layers has a storage range of its
+own for its keys, so the driver arms with the range pinned at one layer's raw-key plane; with the range a byte smaller, or with
+no device memory for the indexer's planes, the load fails by the indexer's name, and the model drop after it leaves no device
+byte counted.
+`test_gpu_resident_hc_micro_regions_past_dense` runs the two sessions in turn and then in batched steps behind prompts of 3400 and
+3000 tokens, past the indexer's dense rows, on a two-region load at 8192 positions: each reads what it reads alone, so its raw and
+pooled keys are its own region's.
 `test_gpu_resident_hc_micro_indexer_rows` holds the carry of a session's raw indexer keys behind a 3400-token prompt, past
 the indexer's dense rows, on a one-region load asked whole at 8192 positions: a session whose region another session takes
 reads, once it takes the region back, the rows of the session that never moved within 1e-4 of a row's max, and a prefix

@@ -261,7 +261,7 @@ releases its reference; the last context out destroys the device and the instanc
 availability and caps probes read the shared physical device where one exists, so a worker makes no probe instance.
 
 The card's room is one budget: every device-local buffer is counted against its context and the process
-(`vk_shared_device_bytes`), and the resident plan's cap gives up what every other context holds (`vk_others_dev_bytes` in
+(`vk_shared_device_bytes`) until it is released or a model drop sweeps it, and the resident plan's cap gives up what every other context holds (`vk_others_dev_bytes` in
 `carved_budget`), so a model loaded after another plans against what the first left. The server's embedding worker is such a
 context beside the chat slot's: it arms under the slot's want (`add_embedding_model`'s `gpu_want`; zero lets the env decide),
 asks one K/V region of `emb_scratch_tokens` - the scratch region every request's texts share

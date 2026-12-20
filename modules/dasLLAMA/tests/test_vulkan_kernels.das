@@ -5829,8 +5829,8 @@ let private QST_KEY = QsaKeyShape(hs = QST_HS, nh = QST_NH, ratio = QST_RATIO, h
 //! and its sin / cos at angles to 4000 rad sit far under that; 2e-3 of the larger magnitude floored at 1 holds both
 let private QST_BAR = BAR_APPROX
 
-//! the indexer kernels' push over `rows` rows on the projection and gain slot `slot` and the raw / pooled rows of `lay` (a
-//! region's slot), as `rd_qsa_args` builds it: the rows' positions their token blocks' under `wtok`, else `pos0 + row`
+//! the indexer kernels' push over `rows` rows on the projection and gain slot `slot` and the raw / pooled rows of `lay` (a region's
+//! slot): `rd_qsa_args`'s but for the slots sharing one plane, where the driver holds a plane a slot. Positions: the token blocks' under `wtok`, else `pos0 + row`
 def private qst_args(dim, rows, slot, lay, keep : int; wtok : bool; pos0 : int) : GkQsaArgs {
     return GkQsaArgs(dim = uint(dim), hs = uint(QST_HS), nh = uint(QST_NH), ratio = uint(QST_RATIO), keep = uint(keep), rows = uint(rows),
         wbase = uint(slot * QST_PROW * dim), nbase = uint(slot * 2 * QST_HS), rbase = uint(lay * QST_SEQ * QST_HS),
@@ -6363,7 +6363,7 @@ def test_vkd_qsa_chain(t0 : T?) {
             let dim = 768
             let slots = 2
             let slot = 1
-            let lay = 1 * slots + slot   // region 1's slot 1, as `rd_qsa_args` lays a region's slots
+            let lay = 1 * slots + slot   // region 1's slot 1, the cell's slots side by side in one plane
             let keep = 16
             let pos <- [3000, 3001, 3002, 3003]
             let rows = length(pos)
@@ -6797,7 +6797,7 @@ struct private QslArm {
     tokpos : array<int>
 }
 
-def private qsl_lw(keep : int) : int => (keep + 2 + 15) / 16 * 16   //! a row's list words as `pf_qsa_planes` sizes them
+def private qsl_lw(keep : int) : int => int(qsa_list_words(int64(keep)))
 
 //! the arm's row positions: its token blocks', else the window's from `pos0`
 def private qsl_positions(a : QslArm) : array<int> {

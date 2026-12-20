@@ -924,6 +924,13 @@ def private vk_note_dev_bytes(b : uint64; bytes : int64) {
     vk_shared_device_bytes(bytes)
 }
 
+//! every device byte this context counted, given back: a sweep freed the buffers without a call each
+def private vk_forget_dev_bytes {
+    vk_shared_device_bytes(-g_gpu.own_dev_bytes)
+    g_gpu.own_dev_bytes = 0l
+    g_gpu.dev_bytes_of |> clear()
+}
+
 //! What every other context sharing the process's device holds on it - the room the resident plan's cap gives up
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-shared-device")]
 def vk_others_dev_bytes : int64 => g_gpu == null || g_gpu.dry ? 0l : max(vk_shared_device_bytes(0l) - g_gpu.own_dev_bytes, 0l)
@@ -1640,11 +1647,9 @@ def vk_context_release {
     g_gpu.dev_mem |> clear()
     g_gpu.host_mem |> clear()
     g_gpu.dev_mapped |> clear()
-    g_gpu.dev_bytes_of |> clear()
     delete g_gpu.pool
     delete g_gpu.xfer_pool
-    vk_shared_device_bytes(-g_gpu.own_dev_bytes)
-    g_gpu.own_dev_bytes = 0l
+    vk_forget_dev_bytes()
     g_gpu.instance._needs_delete = false   //! the holder destroys the process's device and instance, never a context
     g_gpu.device._needs_delete = false
     g_gpu.holds_device = false
@@ -2171,6 +2176,7 @@ def vk_drop_model_state {
     vkd_set_cache_clear()
     // device buffers: dev_mem tracks every make_device_buf result — all model-owned
     destroy_owned_bufs(g_gpu.dev_mem)
+    vk_forget_dev_bytes()
     g_gpu.dev_mapped |> clear()
     g_gpu.kq_grid_dev = 0ul
     g_vk_upload_us = 0l   // per-model upload diagnostics — a reloaded model reports its own numbers
@@ -2667,7 +2673,20 @@ def has_dense_triple(L : RLayer) : bool => L.b1 >= 0l
 //! the indexer's token-step sets that read a token meta block: the trunk's rows read the token command's block, the draft
 //! head's rows the head's own
 struct QsaTokSets {
-    store, pool, query, query16, score, score_khr, select, list : VkDescriptorSet
+    query, query16, select, list : VkDescriptorSet
+}
+
+//! the indexer's sets that bind one indexer layer's key planes: a token step's, or a window's (`score_cm2` is the window's alone)
+struct QsaKeySets {
+    store, pool, score, score_khr, score_cm2 : VkDescriptorSet
+}
+
+//! the planes an indexer layer's key sets share with every other layer: the projected rows, their query heads as half floats and the
+//! scores, with the score tiles that serve over them
+struct QsaRowPlanes {
+    proj, q16, score : uint64
+    proj_bytes, q16_bytes, score_bytes : int64
+    khr, cm2 : bool
 }
 
 //! one hyper-connection mixer site's planes: the down [low_rank x hc_dim] and up [hc_dim x low_rank] arena blocks, their GEMV sets and region metas
@@ -3026,8 +3045,8 @@ struct RDec {
     pf_moe_q8 : bool              //! the routed block's Q8-fed chain: no coopmat tile serves the expert planes, so the gathered rows quantize and the sdot4 batch tiles run the expert GEMMs
     pf_mxg32, pf_mgq, pf_mgs : uint64   //! ... its gathered f32 rows and their quants and scales
     //! the hyper-connection form (qwen4exp): the wide residual and the mixer seams every block reads through (`vk_rdec_set_hc`)
-    //! the QSA indexer (`vk_rdec_set_qsa`): the projection weights, gains and rope frequencies of every slot, a region's
-    //! raw-key and pooled-key rows a slot, and the rows' projections, scores and masks
+    //! the QSA indexer (`vk_rdec_set_qsa`): the projection weights, gains and rope frequencies of every slot, a
+    //! raw-key and a pooled-key plane a slot, the regions' rows back to back in each, and the rows' projections, scores and masks
     qsa : bool
     qsa_slots, qsa_nh, qsa_hs, qsa_ratio, qsa_keep, qsa_half, qsa_seq, qsa_cap : int64
     qsa_lw : int64                   //! a decode row's words in the pick lists: the count, the kept blocks, the unfinished block
@@ -3039,9 +3058,13 @@ struct RDec {
     qsa_head : QsaTokSets        //! the draft head's sets over its own token meta, where the head holds an indexer slot
     qsa_head_slot : int64 = -1l  //! ... and that slot: the seat's last (`vk_rdec_set_head`); -1 = the head attends to every key
     qsa_eps, qsa_mscale : float
-    qsa_w_dev, qsa_gain_dev, qsa_freq_dev, qsa_proj_dev, qsa_raw_dev, qsa_pool_dev, qsa_score_dev, qsa_mask_dev : uint64
+    qsa_w_dev, qsa_gain_dev, qsa_freq_dev, qsa_proj_dev, qsa_score_dev, qsa_mask_dev : uint64
+    qsa_raw_dev, qsa_pool_dev : array<uint64>     //! a slot's key planes
+    qsa_keys : array<QsaKeySets>     //! a slot's token-step sets over its planes, the head slot's over the head's token meta
+    pf_qsa_sets : array<QsaKeySets>  //! ... and its window sets
     s_qsa_proj : VkDescriptorSet
-    qsa_w_bytes, qsa_gain_bytes, qsa_freq_bytes, qsa_raw_bytes, qsa_pool_bytes : int64
+    qsa_w_bytes, qsa_gain_bytes, qsa_freq_bytes : int64
+    qsa_raw_bytes, qsa_pool_bytes : int64   //! one slot's plane
     pf_qsa_proj : uint64             //! a window's projected rows
     pf_qsa_gemm : bool               //! the window projects through the f16 GEMM tile (`pf_qsa_planes`)
     pf_s_qsa_cvt, pf_s_qsa_gemm : VkDescriptorSet   //! ... its block input as half floats, and the tile's set
@@ -3055,13 +3078,12 @@ struct RDec {
     pf_qsa_ga_said : bool            //! the load said why its indexer layers have no gather tile
     pf_qsa_tile : bool               //! the window scores on the KHR tile (`QsaScoreKhr`) off the half-float queries
     pf_qsa_tile_cm2 : bool           //! ... or on the cm2 tile (`QsaScoreCm2`) off the projected rows, where the KHR tile does not serve
-    pf_s_qsa_score_cm2 : VkDescriptorSet
     pf_qsa_q16 : uint64              //! ... the window rows' roped query heads as half floats
-    pf_s_qsa_query16, pf_s_qsa_score_khr : VkDescriptorSet
-    pf_s_qsa_proj, pf_s_qsa_store, pf_s_qsa_pool : VkDescriptorSet   //! the window's keys: its rows' raw keys and the blocks they complete
+    pf_qsa_q16_bytes : int64
+    pf_s_qsa_query16, pf_s_qsa_proj : VkDescriptorSet
     pf_qsa_score, pf_qsa_mask : uint64   //! the window's scores (a chunk of rows at a time) and its rows' masks
     pf_qsa_score_bytes : int64
-    pf_s_qsa_query, pf_s_qsa_score, pf_s_qsa_select : VkDescriptorSet
+    pf_s_qsa_query, pf_s_qsa_select : VkDescriptorSet
     pf_s_qsa_bias : VkDescriptorSet      //! the cm2 window's bias chunk: the masks into the score scratch, which the picks no longer read
     pf_qsa_dense_said : bool             //! the load's one line that an indexer layer's window attends dense on this device
     hc : bool

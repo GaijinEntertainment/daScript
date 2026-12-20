@@ -1401,8 +1401,8 @@ def cud_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : in
     let prow = hs + nh * hs
     let nb = r.nb
     let cap = qsa_score_cap(seq, ratio)
-    let raw_bytes = r.regions * slots * seq * hs * 2l
-    let pool_bytes = r.regions * slots * (seq / ratio + 1l) * hs * 2l + QSA_POOL_SLACK * hs * 2l
+    let raw_bytes = qsa_raw_bytes(r.regions * slots, seq, hs)
+    let pool_bytes = qsa_pool_bytes(r.regions * slots, seq, ratio, hs)
     if (hs != 128l || !crd_qsa_region_fits(slots, seq, hs)) {
         to_log(LOG_WARNING, "dasLLAMA cuda resident: the QSA indexer serves a 128-wide key with one region's raw-key rows under 2^32 halves (key {hs}, {slots} layers of {seq} rows) - the indexer does not ride this driver\n")
         return false
@@ -1423,7 +1423,7 @@ def cud_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : in
     r.qsa_cap = cap
     r.qsa_eps = eps
     r.qsa_mscale = mscale
-    r.qsa_lw = (r.qsa_keep + 2l + 15l) / 16l * 16l
+    r.qsa_lw = qsa_list_words(r.qsa_keep)
     r.qsa_w = crd_upload_halves(proj16, long_length(proj16))
     r.qsa_gain = buf_upload(gains, g_cud.stream)
     r.qsa_freq = buf_upload(freq, g_cud.stream)
@@ -7971,14 +7971,18 @@ def cud_rdec_home_scratch(ask : RdecHomeScratchAsk) : int64 {
     if (ask.qsa_slots > 0l && qsa_indexer_seat() != 0l) {   // the indexer's planes (`cud_rdec_set_qsa`)
         let prow = ask.qsa_hs * (1l + ask.qsa_nh)
         let cap = qsa_score_cap(ask.seq_cap, ask.qsa_ratio)
-        bytes += ask.regions * ask.qsa_slots * (ask.seq_cap + ask.seq_cap / ask.qsa_ratio + 1l) * ask.qsa_hs * 2l + QSA_POOL_SLACK * ask.qsa_hs * 2l
+        let runs = ask.regions * ask.qsa_slots
+        let pool_bytes = qsa_pool_bytes(runs, ask.seq_cap, ask.qsa_ratio, ask.qsa_hs)
+        bytes += qsa_raw_bytes(runs, ask.seq_cap, ask.qsa_hs) + pool_bytes
         if (cud_alt(CUD_ALT_QSA_POOL_F8) && qsa_score_heads_fits(ask.qsa_hs, prow)) {   // the pooled keys' FP8 bytes beside their halves
-            bytes += (ask.regions * ask.qsa_slots * (ask.seq_cap / ask.qsa_ratio + 1l) + QSA_POOL_SLACK) * ask.qsa_hs
+            bytes += pool_bytes / 2l
         }
-        bytes += CRD_NB * (prow * 4l + cap * 4l + cap / 8l + 16l * 4l * ((ask.qsa_keep + 2l + 15l) / 16l)) + np * prow * 4l
-        bytes += ask.qsa_slots * prow * ask.dim * 2l + max(CRD_PF_QSA_SCORE_BYTES, cap * 4l) + np * cap / 8l + (np + TILE_READ_SLACK) * ask.dim * 2l
+        let step = qsa_row_planes_bytes(CRD_NB, prow, cap, ask.qsa_keep)
+        let window = qsa_row_planes_bytes(np, prow, cap, ask.qsa_keep)
+        bytes += step.proj + step.score + step.mask + step.list + window.proj
+        bytes += ask.qsa_slots * prow * ask.dim * 2l + max(CRD_PF_QSA_SCORE_BYTES, cap * 4l) + window.mask + (np + TILE_READ_SLACK) * ask.dim * 2l
         bytes += CRD_PF_QSA_SCORE_BYTES + (np * ask.qsa_nh + TILE_READ_SLACK) * ask.qsa_hs * 2l   // the matrix tile's products and its feed of query heads
-        bytes += np * 16l * ((ask.qsa_keep + 2l + 15l) / 16l) * 4l   // the window rows' pick lists
+        bytes += window.list
     }
     if (ask.n_recurrent > 0l) {
         let cd = ask.dng.cd

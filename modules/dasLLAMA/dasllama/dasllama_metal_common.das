@@ -1909,9 +1909,8 @@ def qsa_blocks_of(c : Config; cap : int64) : int64 => cap / c.indexer_ratio
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
 def qsa_score_cap(c : Config; keys : int64) : int64 => (keys / c.indexer_ratio + 32l) / 32l * 32l
 
-//! a row's words in the pick lists: the count, the kept blocks and the unfinished one, to a whole 16
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
-def qsa_list_words(c : Config) : int64 => (c.indexer_top_k / c.indexer_ratio + 2l + 15l) / 16l * 16l
+def qsa_list_words(c : Config) : int64 => qsa_list_words(c.indexer_top_k / c.indexer_ratio)
 
 //! the bytes of a slice's indexer planes at `cap` rows: the raw keys, then the pooled keys; none where no indexer is served
 def private kv_region_qsa_bytes(t : Model; kdt, vdt : KVDtype; cap : int64) : tuple<raw : uint64; pool : uint64> {

@@ -721,6 +721,19 @@ let QSA_CAP_STEP = 8192l   //! a row's score blocks come in this step: the selec
 //! a row's score blocks over a region of `seq` positions (`QSA_CAP_STEP`)
 def qsa_score_cap(seq, ratio : int64) : int64 => (seq / ratio + QSA_CAP_STEP) / QSA_CAP_STEP * QSA_CAP_STEP
 
+//! the words of a row's pick list: the entry count, the kept blocks and the unfinished one, to a whole 16
+def qsa_list_words(keep : int64) : int64 => (keep + 2l + 15l) / 16l * 16l
+
+//! a raw-key plane's bytes over `runs` runs of `seq` positions: a region's, or every slot's of every region
+def qsa_raw_bytes(runs, seq, hs : int64) : int64 => runs * seq * hs * 2l
+
+//! ... and its pooled-key plane's, with the score tile's slack past the last run
+def qsa_pool_bytes(runs, seq, ratio, hs : int64) : int64 => (runs * (seq / ratio + 1l) + QSA_POOL_SLACK) * hs * 2l
+
+//! the bytes of `rows` rows' planes past the keys: the projected rows of `prow` floats, the scores over `cap` blocks, the masks, the pick lists
+def qsa_row_planes_bytes(rows, prow, cap, keep : int64) : tuple<proj : int64; score : int64; mask : int64; list : int64>
+    => (proj = rows * prow * 4l, score = rows * cap * 4l, mask = rows * cap / 8l, list = rows * qsa_list_words(keep) * 4l)
+
 //! token column `c`'s slot in the rows tensor leaf's feed, a (block, slot) a scale or a block sum: accumulator lane t holds
 //! columns 2t, 2t + 1, 8 + 2t and 9 + 2t
 def gk_feed_slot(c : uint) : uint => (c < 8u ? c / 2u : (c - 8u) / 2u) * 4u + (c < 8u ? c % 2u : 2u + (c - 8u) % 2u)

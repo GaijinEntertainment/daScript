@@ -777,10 +777,10 @@ def test_gpu_resident_hc_micro_pick_log(t : T?) {
 
 //! two sessions on two mirror regions of `tr`, each prefilled and then stepped a row at a time in turn: every row of each what
 //! the session reads alone on the same load, within the split bar, the row one step off past it
-def private micro_two_regions(t : T?; tr : Model; form : string) {
+def private micro_two_regions(t : T?; tr : Model; form : string; na : int64 = MICRO_PROMPT; nb : int64 = 57l) {
     let vocab = tr.config.vocab_size
-    var pa <- resident_prompt(MICRO_PROMPT)
-    var pb <- ramp_ids(57l, 0l, 3000l, 91l, 6000l)
+    var pa <- resident_prompt(na)
+    var pb <- ramp_ids(nb, 0l, 3000l, 91l, 6000l)
     var fa <- resident_feed(4l)
     var fb <- ramp_ids(4l, 0l, 2500l, 71l, 4500l)
     var alone_a <- feed_alone(tr, mirror_kv_dtype(), pa, fa)
@@ -978,6 +978,52 @@ def test_gpu_resident_hc_micro_indexer_rows(t0 : T?) {
     }
 }
 
+//! micro-qwen4exp on one region of `QSA_CTX` positions with an indexer key plane held to `range_bytes`, or under `no_room` with
+//! no device memory for the indexer: whether the driver armed, the model's indexer layers, and the text the load failed with
+def private indexer_under_probe(range_bytes : int64; no_room : bool = false) : tuple<armed : bool; layers : int64; why : string> {
+    var armed = false
+    var layers = 0l
+    var why : string
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let was = vk_qsa_probe()
+        set_vk_qsa_probe(range_bytes, no_room)
+        why = panic_text() $ {
+            var tr <- load_micro_form(0l, 1l, QSA_CTX)
+            armed = moe_gpu_resident_active()
+            layers = qsa_slot_count(tr.config)
+            delete tr
+        }
+        set_vk_qsa_probe(was.range_bytes, was.no_room)
+        moe_gpu_drop_model()
+    }
+    return (armed = armed, layers = layers, why = why)
+}
+
+[test(description = "On micro-qwen4exp on the Vulkan home every indexer layer's keys have a storage range of their own: with the range pinned at one layer's raw-key plane - a quarter of the four indexer layers' keys - the driver arms, and a byte under it, or with no device memory for the indexer, the load fails by the indexer's name, and the model drop leaves no device byte counted")]
+def test_gpu_resident_hc_micro_indexer_range(t0 : T?) {
+    return if (!family_on(t0, "qwen4exp"))
+    t0 |> run("micro-qwen4exp: an indexer layer's key plane is its own storage range") @(t : T?) {
+        if (!micro_ready(t) || !vulkan_home_asked(t, "the indexer's key planes are the Vulkan tier's")) return
+        if (g_env_vulkan.vk_kv32 != 0l) {
+            t |> skip("DASLLAMA_VK_KV32=1 arms the f32 mirror, which the indexer declines - the cell needs it unset")
+            return
+        }
+        with_dasllama_jobque_() {
+            let layer_bytes = QSA_CTX * 128l * 2l   // a 128-wide key of halves a position
+            let held = indexer_under_probe(layer_bytes)
+            t |> success(held.armed, "a range of one layer's {layer_bytes} raw-key bytes holds the indexer ('{held.why}')")
+            t |> equal(held.layers, 4l, "... whose keys take four layers")
+            let short = indexer_under_probe(layer_bytes - 1l)
+            t |> success(!short.armed && find(short.why, "the QSA indexer's seats declined") >= 0, "a byte under it fails the load by name: '{short.why}'")
+            static_if (typeinfo builtin_module_exists(vulkan)) {
+                let full = indexer_under_probe(0l, true)
+                t |> success(!full.armed && find(full.why, "the QSA indexer's seats declined") >= 0, "no room for the indexer's planes fails the load by name: '{full.why}'")
+                t |> equal(g_gpu.own_dev_bytes, 0l, "... and the drop after it leaves no device byte counted against this context")
+            }
+        }
+    }
+}
+
 let private QSA_CODEC_BAR_REL = 0.3   //! of a row's max: a block-codec load's rows against the f16 load's on the same ids (reads 0.16 to 0.21; a step back 0.75)
 
 //! the census key of an indexer layer's pick-list row stamp over a mirror in codec `kv`
@@ -1168,51 +1214,76 @@ def test_gpu_resident_hc_micro_batched_step(t : T?) {
     }
 }
 
-def private micro_batched_step(t : T?) {
-    {
-        with_dasllama_jobque_() {
-            var tr <- load_micro_form(0l, 2l)
-            t |> success(moe_gpu_resident_active(), "the whole-model driver armed at two mirror regions (the load log names any decline)")
-            t |> equal(vk_alt_stamps(), 0l, "the load left the alternate stamps pinned off: the row command and the rows command ride like tiles")
-            let vocab = tr.config.vocab_size
-            var pa <- resident_prompt(MICRO_PROMPT)
-            var pb <- ramp_ids(57l, 0l, 3000l, 91l, 6000l)
-            var fa <- resident_feed(4l)
-            var fb <- ramp_ids(4l, 0l, 2500l, 71l, 4500l)
-            var alone_a <- feed_alone(tr, mirror_kv_dtype(), pa, fa)
-            var alone_b <- feed_alone(tr, mirror_kv_dtype(), pb, fb)
-            var sa <- create_session(tr, mirror_kv_dtype())
-            var sb <- create_session(tr, mirror_kv_dtype())
-            var got_a, got_b : array<array<float>>
-            eval(tr, sa, pa)   // `eval` advances `n_past`, the position a batched step reads
-            got_a |> emplace <| logits_of(sa, vocab)
-            eval(tr, sb, pb)
-            got_b |> emplace <| logits_of(sb, vocab)
-            with_batch_rows(tr, sa, sb) $(var ws; var sess) {
-                for (st in range64(long_length(fa))) {
-                    var toks <- [fa[st], fb[st]]
-                    eval_batch(tr, ws, sess, toks)
-                    delete toks
-                    got_a |> emplace <| logits_of(sa, vocab)
-                    got_b |> emplace <| logits_of(sb, vocab)
+[test(description = "On micro-qwen4exp loaded at two mirror regions on the Vulkan home, behind prompts of 3400 and 3000 tokens past the indexer's dense rows, two sessions stepped in turn and then in batched steps each read what they read alone: a session's raw and pooled indexer keys are its own region's")]
+def test_gpu_resident_hc_micro_regions_past_dense(t0 : T?) {
+    return if (!family_on(t0, "qwen4exp"))
+    t0 |> run("micro-qwen4exp on two mirror regions, both prompts past the indexer's dense rows") @(t : T?) {
+        if (!micro_ready(t) || !vulkan_home_asked(t, "the indexer's device seat is the Vulkan tier's")) return
+        with_like_tiles() {
+            with_dasllama_jobque_() {
+                var tr <- load_micro_form(0l, 2l, QSA_CTX)
+                t |> success(moe_gpu_resident_active(), "the whole-model driver armed at two mirror regions (the load log names any decline)")
+                if (moe_gpu_resident_active()) {
+                    tr.config.seq_len = min(tr.config.seq_len, QSA_CTX)   // the sessions size their host rows to the context the load asked
+                    t |> success(3000l > qsa_dense_rows(tr.config) + 512l, "both prompts run well past the indexer's dense rows ({qsa_dense_rows(tr.config)})")
+                    micro_two_regions(t, tr, "past the dense rows", QSA_PAST, 3000l)
+                    micro_batched_rows(t, tr, QSA_PAST, 3000l)
                 }
+                delete tr
             }
-            served_every_call(t)
-            feed_steps_within(t, tr, "batched step, row A: ", long_length(pa), got_a, alone_a, fa, SPLIT_BAR_REL, "the batched row", "the session alone")
-            feed_steps_within(t, tr, "batched step, row B: ", long_length(pb), got_b, alone_b, fb, SPLIT_BAR_REL, "the batched row", "the session alone")
-            delete sa
-            delete sb
-            delete got_a
-            delete got_b
-            delete alone_a
-            delete alone_b
-            delete fa
-            delete fb
-            delete pa
-            delete pb
-            delete tr
         }
     }
+}
+
+def private micro_batched_step(t : T?) {
+    with_dasllama_jobque_() {
+        var tr <- load_micro_form(0l, 2l)
+        micro_batched_rows(t, tr, MICRO_PROMPT, 57l)
+        delete tr
+    }
+}
+
+//! two sessions on two mirror regions of `tr`, prefilled with `na` and `nb` tokens and stepped in batched steps: every row of each
+//! what the session reads alone on the same load
+def private micro_batched_rows(t : T?; tr : Model; na, nb : int64) {
+    t |> success(moe_gpu_resident_active(), "the whole-model driver armed at two mirror regions (the load log names any decline)")
+    t |> equal(vk_alt_stamps(), 0l, "the load left the alternate stamps pinned off: the row command and the rows command ride like tiles")
+    let vocab = tr.config.vocab_size
+    var pa <- resident_prompt(na)
+    var pb <- ramp_ids(nb, 0l, 3000l, 91l, 6000l)
+    var fa <- resident_feed(4l)
+    var fb <- ramp_ids(4l, 0l, 2500l, 71l, 4500l)
+    var alone_a <- feed_alone(tr, mirror_kv_dtype(), pa, fa)
+    var alone_b <- feed_alone(tr, mirror_kv_dtype(), pb, fb)
+    var sa <- create_session(tr, mirror_kv_dtype())
+    var sb <- create_session(tr, mirror_kv_dtype())
+    var got_a, got_b : array<array<float>>
+    eval(tr, sa, pa)   // `eval` advances `n_past`, the position a batched step reads
+    got_a |> emplace <| logits_of(sa, vocab)
+    eval(tr, sb, pb)
+    got_b |> emplace <| logits_of(sb, vocab)
+    with_batch_rows(tr, sa, sb) $(var ws; var sess) {
+        for (st in range64(long_length(fa))) {
+            var toks <- [fa[st], fb[st]]
+            eval_batch(tr, ws, sess, toks)
+            delete toks
+            got_a |> emplace <| logits_of(sa, vocab)
+            got_b |> emplace <| logits_of(sb, vocab)
+        }
+    }
+    served_every_call(t)
+    feed_steps_within(t, tr, "batched step, row A: ", long_length(pa), got_a, alone_a, fa, SPLIT_BAR_REL, "the batched row", "the session alone")
+    feed_steps_within(t, tr, "batched step, row B: ", long_length(pb), got_b, alone_b, fb, SPLIT_BAR_REL, "the batched row", "the session alone")
+    delete sa
+    delete sb
+    delete got_a
+    delete got_b
+    delete alone_a
+    delete alone_b
+    delete fa
+    delete fb
+    delete pa
+    delete pb
 }
 
 let private JOINT_TOKENS = 12l
