@@ -582,11 +582,7 @@ namespace das {
         // a pointer's pointee is reached through the forward declaration, whatever it holds
         if ( type->baseType == Type::tPointer ) return;
         if ( type->baseType == Type::tStructure && type->structType && type->structType != owner ) {
-            if ( !deps.insert(type->structType).second ) return;   // already visited
-            // recurse into the struct's own fields
-            for ( auto & field : type->structType->fields ) {
-                collectStructDeps(field.type, owner, deps);
-            }
+            deps.insert(type->structType);
         }
         // recurse into firstType / secondType for containers
         if ( type->firstType ) collectStructDeps(type->firstType, owner, deps);
@@ -599,43 +595,36 @@ namespace das {
 
     static void topoSortStructures ( vector<StructurePtr> & structs ) {
         if ( structs.size() <= 1 ) return;
-        // build adjacency: struct -> set of structs it depends on (by value)
-        das_hash_map<Structure *, das_hash_set<Structure *>> deps;
-        das_hash_set<Structure *> allSet;
-        for ( auto & sp : structs ) {
-            allSet.insert(sp);
+        das_hash_map<Structure *, size_t> index;
+        for ( size_t i = 0; i < structs.size(); i++ ) {
+            index[structs[i]] = i;
         }
-        for ( auto & sp : structs ) {
-            auto & d = deps[sp];
-            for ( auto & field : sp->fields ) {
-                collectStructDeps(field.type, sp, d);
+        vector<int> inDegree(structs.size(), 0);
+        vector<vector<size_t>> dependents(structs.size());
+        for ( size_t i = 0; i < structs.size(); i++ ) {
+            das_hash_set<Structure *> deps;
+            for ( auto & field : structs[i]->fields ) {
+                collectStructDeps(field.type, structs[i], deps);
             }
-            // only keep deps that are in our set
-            das_hash_set<Structure *> filtered;
-            for ( auto dep : d ) {
-                if ( allSet.count(dep) ) filtered.insert(dep);
-            }
-            d = das::move(filtered);
-        }
-        // Kahn's algorithm using vector as queue
-        das_hash_map<Structure *, int> inDegree;
-        for ( auto & [s, dd] : deps ) {
-            inDegree[s] = (int)dd.size();
-        }
-        vector<Structure *> sorted;
-        sorted.reserve(structs.size());
-        // seed with zero-dependency structs
-        for ( auto & sp : structs ) {
-            if ( inDegree[sp] == 0 ) sorted.push_back(sp);
-        }
-        // process in FIFO order
-        for ( size_t qi = 0; qi < sorted.size(); qi++ ) {
-            auto s = sorted[qi];
-            for ( auto & [other, dd] : deps ) {
-                if ( dd.erase(s) ) {
-                    inDegree[other]--;
-                    if ( inDegree[other] == 0 ) sorted.push_back(other);
+            for ( auto dep : deps ) {
+                auto it = index.find(dep);
+                if ( it != index.end() ) {
+                    dependents[it->second].push_back(i);
+                    inDegree[i]++;
                 }
+            }
+        }
+        for ( auto & users : dependents ) {
+            sort(users.begin(), users.end());
+        }
+        vector<size_t> sorted;
+        sorted.reserve(structs.size());
+        for ( size_t i = 0; i < structs.size(); i++ ) {
+            if ( inDegree[i] == 0 ) sorted.push_back(i);
+        }
+        for ( size_t qi = 0; qi < sorted.size(); qi++ ) {
+            for ( auto user : dependents[sorted[qi]] ) {
+                if ( --inDegree[user] == 0 ) sorted.push_back(user);
             }
         }
         // a by-value cycle cannot exist (the layout would be infinite); what remains unsorted is a
@@ -644,18 +633,16 @@ namespace das {
         // after everything the sort did place; a by-value dependent of a cycle member still emits
         // an incomplete type there, as it did before this fallback existed
         if ( sorted.size() != structs.size() ) {
-            das_hash_set<Structure *> placed;
-            for ( auto s : sorted ) placed.insert(s);
-            for ( auto & sp : structs ) {
-                if ( !placed.count(sp) ) sorted.push_back(sp);
+            for ( size_t i = 0; i < structs.size(); i++ ) {
+                if ( inDegree[i] > 0 ) sorted.push_back(i);
             }
         }
-        // reorder structs to match sorted order
-        das_hash_map<Structure *, StructurePtr> byPtr;
-        for ( auto & sp : structs ) byPtr[sp] = sp;
-        for ( size_t i = 0; i < sorted.size(); i++ ) {
-            structs[i] = byPtr[sorted[i]];
+        vector<StructurePtr> reordered;
+        reordered.reserve(structs.size());
+        for ( auto i : sorted ) {
+            reordered.push_back(structs[i]);
         }
+        structs = das::move(reordered);
     }
 
     void Program::visitModule(Visitor & vis, Module * thatModule, bool visitGenerics, bool sortStructures) {
