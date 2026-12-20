@@ -16,8 +16,9 @@ checklists that bind a diff here are `REVIEW.md` (this folder) and
 The workgroup-scope cooperative-matrix tiles are marker structs in `spirv_builtins.das` whose
 NAMES carry their geometry - `coopmatWg{A|B|Acc}_{f16|f32|s8|s32}_{R}x{C}` - and
 `coopmat_wg_info` parses that name instead of looking the struct up in a table. Adding a tile
-shape is therefore one struct declaration plus the overload that types the das call
-(`coopmatMulAdd` for a multiply tile, `coopmatConvert` for an accumulator-only tile): no branch of
+shape is therefore one struct declaration plus the overloads that type the das calls
+(`coopmatMulAdd` for a multiply tile, `coopmatConvert` for an accumulator-only tile, `coopmatLoad`
+for a tile loaded off workgroup memory): no branch of
 the emitter changes, because every cm2 branch reads rows, columns and component width out of the
 parse. The tile markers are empty structs with no storage, so every builtin over them - the tensor
 loads and stores, the decode forms, `coopmatMulAdd`, `coopmatConvert`, `coopmatClamp`, the
@@ -35,7 +36,9 @@ O += P @ V and the `coopmatConvert` widening the f16 O to f32. The row block is 
 width; head width 256 also declares a 128-row Q tile (`coopmatWgA_f16_128x256`) with its S, O and
 rowsum overloads, the flash tile at 128 query rows. The column block is 64 at head width 64 and 32 above it, where a 64-wide KV tile beside
 the wider O accumulator spills the workgroup staging budget; the 32-wide widths share one P tile
-(`coopmatWgA_f16_64x32`), one S accumulator and one rowsum `P @ One` overload. O accumulates in
+(`coopmatWgA_f16_64x32`), one S accumulator and one rowsum `P @ One` overload. Head width 512 also declares a
+16-wide K^T and V pair (`coopmatWgB_f16_512x16`, `coopmatWgB_f16_16x512`) with their two products, for a tile that
+stages K and V in workgroup memory and loads them from there. O accumulates in
 f16 beside f32 because the consumer biases its running row max so every P sits at an eighth or
 under, which an f16 accumulator cannot overflow.
 

@@ -113,7 +113,8 @@ and plain-member thread-locals - CUDA takes the SPIR-V side, a method is a `__de
 function taking the members it touches as hidden parameters, a plain member is rejected;
 `@readonly` - honored, a buffer no statement writes is `const T* __restrict__`; `tmm2d` and the
 simdgroup matrices - no; the coopmat families - yes, less the s8 16 x 16 pair and `coopmatElem`
-of the entry above: the KHR subgroup tiles as `mma.sync` fragment sets and the cm2
+of the entry above and the loads off the workgroup's memory (a subgroup accumulator's, and a workgroup K or V tile's off
+staged words), which only the Vulkan block-codec flash family uses: the KHR subgroup tiles as `mma.sync` fragment sets and the cm2
 workgroup tiles as shared arrays over per-warp fragment grids, both by inline PTX
 (`modules/dasCUDA/ARCHITECTURE.md`); `[spirv_decode]` - the decode-in-load callback is
 lowered, a direct call is a plain method call; literal fixed-array hoisting - present, to a

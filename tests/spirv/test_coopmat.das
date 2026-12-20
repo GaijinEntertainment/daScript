@@ -1242,6 +1242,45 @@ def test_coopmat2_h96(t : T?) {
     }
 }
 
+//! what the staged fixture's tiles need past `Shader`: the subgroup
+//! and workgroup tiles, the f16 elements, the memory model and the
+//! tensor-addressed loads its workgroup tiles lower through
+let private CM2_STAGED_CAPS = fixed_array(SpvCapability.CooperativeMatrixKHR,
+    SpvCapability.VulkanMemoryModel, SpvCapability.Float16,
+    SpvCapability.PhysicalStorageBufferAddresses, SpvCapability.TensorAddressingNV,
+    SpvCapability.CooperativeMatrixTensorAddressingNV, SpvCapability.CooperativeMatrixBlockLoadsNV,
+    SpvCapability.CooperativeMatrixConversionsNV)
+
+[test(description = "Every K and V shape of the flash tiles - 64x64, 96x32 and 32x96, 128x32 and 32x128, 256x32 and 32x256, the head-512 step's 512x16 and 16x512 - loads from workgroup memory, the 16-key step's two products emit at 64x512 by 512x16 and 64x16 by 16x512, and a 16x16 accumulator is stored to workgroup memory and loaded back from it, in a SPIR-V 1.6 module that declares the cooperative-matrix capabilities and passes spirv-val where the tool is installed", timeout = 1200)]
+def test_coopmat2_staged(t : T?) {
+    t |> run("cm2 K and V tiles off workgroup memory, an accumulator read back") <| @(t : T?) {
+        var inscope words <- cm2_staged_words()
+        var inscope got <- spv_coopmat_shapes(words)
+        var inscope want <- ["16x16", "16x512", "256x32", "32x128", "32x256", "32x96", "512x16",
+            "64x16", "64x16", "64x512", "64x512", "64x64", "96x32", "128x32"]
+        want |> sort
+        t |> equal(want, got, "the sorted OpTypeCooperativeMatrixKHR shape set")
+        let a = coopmat_workgroup_access(words)
+        t |> equal(a.loads, 10, "a load a K or V tile, and the accumulator's")
+        t |> equal(a.wg_loads, 10, "every load reads the workgroup's memory")
+        t |> equal(a.stores, 2,
+            "the accumulator stored to the workgroup's memory, then the loaded one to the buffer")
+        t |> equal(a.wg_stores, 1,
+            "control: one store into the workgroup's memory, the buffer's store not counted")
+        t |> success(count_op(words, SpvOp.CooperativeMatrixMulAddKHR) == 2,
+            "Q K^T at 64x512 by 512x16, then P V at 64x16 by 16x512")
+        t |> equal(words[1], 0x00010600u, "the module is SPIR-V 1.6")
+        for (cap in CM2_STAGED_CAPS) {
+            t |> success(op_has_operand(words, SpvOp.Capability, uint(cap)),
+                "the module declares {cap}")
+        }
+        let r = validate_spirv(words, "vulkan1.3")
+        if (r.ran) {
+            t |> success(r.ok, "spirv-val (vulkan1.3): {r.msg}")
+        }
+    }
+}
+
 // The cm2 s-tile shapes - the MoE expert-bucket geometry at both k
 // steps the s stamps run - and the int8 workgroup tiles with their
 // scaled s32 -> f32 fold emit as OpTypeCooperativeMatrixKHR with the

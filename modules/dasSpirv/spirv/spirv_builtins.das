@@ -401,6 +401,9 @@ def public coopmatLoad(var dst : coopmatA_f16_16x16; src; idx : int | uint | int
 [unused_argument(dst, src, idx, stride, layout), sideeffects]
 def public coopmatLoad(var dst : coopmatB_f16_16x16; src; idx : int | uint | int64 | uint64;
                        stride, layout : int) : void {}
+[unused_argument(dst, src, idx, stride, layout), sideeffects]
+def public coopmatLoad(var dst : coopmatAcc_f32_16x16; src; idx : int | uint;
+                       stride, layout : int) : void {}
 [unused_argument(mat, dst, idx, stride, layout), sideeffects]
 def public coopmatStore(mat : coopmatAcc_f32_16x16; dst; idx, stride, layout : int) : void {}
 [unused_argument(a, b), sideeffects]
@@ -514,6 +517,8 @@ struct coopmatWgAcc_f32_64x256 {}
 struct coopmatWgA_f16_64x512 {}
 struct coopmatWgB_f16_512x32 {}
 struct coopmatWgB_f16_32x512 {}
+struct coopmatWgB_f16_512x16 {}
+struct coopmatWgB_f16_16x512 {}
 struct coopmatWgAcc_f16_64x512 {}
 struct coopmatWgAcc_f32_64x512 {}
 // the int8 twins (q8 x q8 -> s32 at workgroup scope; K-tile 32)
@@ -616,6 +621,14 @@ def public coopmatMulAdd(a : coopmatWgA_f16_64x512; b : coopmatWgB_f16_512x32; c
 def public coopmatMulAdd(a : coopmatWgA_f16_64x32; b : coopmatWgB_f16_32x512; c : coopmatWgAcc_f32_64x512) : coopmatWgAcc_f32_64x512 =>
     c
 [unused_argument(a, b), sideeffects]
+def public coopmatMulAdd(a : coopmatWgA_f16_64x512; b : coopmatWgB_f16_512x16;
+                         c : coopmatWgAcc_f32_64x16) : coopmatWgAcc_f32_64x16 =>
+    c
+[unused_argument(a, b), sideeffects]
+def public coopmatMulAdd(a : coopmatWgA_f16_64x16; b : coopmatWgB_f16_16x512;
+                         c : coopmatWgAcc_f16_64x512) : coopmatWgAcc_f16_64x512 =>
+    c
+[unused_argument(a, b), sideeffects]
 def public coopmatMulAdd(a : coopmatWgA_f16_64x64; b : coopmatWgB_f16_64x64; c : coopmatWgAcc_f16_64x64) : coopmatWgAcc_f16_64x64 =>
     c
 [unused_argument(a, b), sideeffects]
@@ -677,6 +690,33 @@ def public coopmatLoadTensor(var dst; src; base : int | uint; var tl; r0, nr, c0
 def public coopmatLoadTensor(var dst; src; base : int | uint; var tl; r0, nr, c0, nc : uint; var tv) : void {}
 [unused_argument(dst, src, base, tl, r0, nr, c0, nc, decode), sideeffects]
 def public coopmatLoadTensorDecode(var dst; src; base : int | uint; var tl; r0, nr, c0, nc : uint; decode) : void {}
+[unused_argument(dst, src, idx, stride, layout), sideeffects]
+def public coopmatLoad(var dst : coopmatWgB_f16_64x64; src; idx : int | uint;
+                       stride, layout : int) : void {}
+[unused_argument(dst, src, idx, stride, layout), sideeffects]
+def public coopmatLoad(var dst : coopmatWgB_f16_96x32; src; idx : int | uint;
+                       stride, layout : int) : void {}
+[unused_argument(dst, src, idx, stride, layout), sideeffects]
+def public coopmatLoad(var dst : coopmatWgB_f16_32x96; src; idx : int | uint;
+                       stride, layout : int) : void {}
+[unused_argument(dst, src, idx, stride, layout), sideeffects]
+def public coopmatLoad(var dst : coopmatWgB_f16_128x32; src; idx : int | uint;
+                       stride, layout : int) : void {}
+[unused_argument(dst, src, idx, stride, layout), sideeffects]
+def public coopmatLoad(var dst : coopmatWgB_f16_32x128; src; idx : int | uint;
+                       stride, layout : int) : void {}
+[unused_argument(dst, src, idx, stride, layout), sideeffects]
+def public coopmatLoad(var dst : coopmatWgB_f16_256x32; src; idx : int | uint;
+                       stride, layout : int) : void {}
+[unused_argument(dst, src, idx, stride, layout), sideeffects]
+def public coopmatLoad(var dst : coopmatWgB_f16_32x256; src; idx : int | uint;
+                       stride, layout : int) : void {}
+[unused_argument(dst, src, idx, stride, layout), sideeffects]
+def public coopmatLoad(var dst : coopmatWgB_f16_512x16; src; idx : int | uint;
+                       stride, layout : int) : void {}
+[unused_argument(dst, src, idx, stride, layout), sideeffects]
+def public coopmatLoad(var dst : coopmatWgB_f16_16x512; src; idx : int | uint;
+                       stride, layout : int) : void {}
 //! `decode_v` picks the four-wide twin: `true` synthesizes it from `decode`, `false` is the
 //! scalar-only load, `@@fn` / `self.<method>` returning half4 over a float16 `decode` is a hand-laid twin.
 [unused_argument(dst, src, base, tl, r0, nr, c0, nc, decode, decode_v), sideeffects]

@@ -2461,6 +2461,86 @@ def coopmat_arr_kernel {
 
 def public coopmat_arr_words : array<uint> => clone_to_move(coopmat_arr_spv)
 
+// ===== every workgroup-scope K and V shape a flash tile stages,
+// loaded off words the kernel left in the workgroup's memory, the
+// head-512 tile's 16-key step through both products, and a subgroup
+// accumulator stored to that memory and loaded back. =====
+class Cm2StagedCls {
+    @ssbo @binding = 0 src : array<uint>
+    @ssbo @binding = 1 yc : array<float>
+    @workgroup fk : uint[4096]
+    @workgroup fs : float[256]
+
+    [spirv_kernel(local_size_x = 256, name = "cm2_staged_spv")]
+    def run {
+        fk[gl_LocalInvocationID.x] = src[gl_LocalInvocationID.x]
+        barrier()
+        var k64 : coopmatWgB_f16_64x64
+        coopmatLoad(k64, fk, 0, 32, 1)
+        var k96 : coopmatWgB_f16_96x32
+        coopmatLoad(k96, fk, 0, 48, 1)
+        var v96 : coopmatWgB_f16_32x96
+        coopmatLoad(v96, fk, 0, 48, 0)
+        var k128 : coopmatWgB_f16_128x32
+        coopmatLoad(k128, fk, 0, 64, 1)
+        var v128 : coopmatWgB_f16_32x128
+        coopmatLoad(v128, fk, 0, 64, 0)
+        var k256 : coopmatWgB_f16_256x32
+        coopmatLoad(k256, fk, 0, 128, 1)
+        var v256 : coopmatWgB_f16_32x256
+        coopmatLoad(v256, fk, 0, 128, 0)
+        var k512 : coopmatWgB_f16_512x16
+        coopmatLoad(k512, fk, 0, 256, 1)
+        var q : coopmatWgA_f16_64x512
+        coopmatFill(q, 1.0)
+        var s : coopmatWgAcc_f32_64x16
+        coopmatFill(s, 0.0)
+        s = coopmatMulAdd(q, k512, s)
+        var p : coopmatWgA_f16_64x16
+        coopmatConvert(p, s)
+        var v512 : coopmatWgB_f16_16x512
+        coopmatLoad(v512, fk, 0, 256, 0)
+        var o : coopmatWgAcc_f16_64x512
+        coopmatFill(o, 0.0)
+        o = coopmatMulAdd(p, v512, o)
+        var acc : coopmatAcc_f32_16x16
+        coopmatFill(acc, 2.0)
+        coopmatStore(acc, fs, 0, 16, 0)
+        barrier()
+        var back : coopmatAcc_f32_16x16
+        coopmatLoad(back, fs, 0, 16, 0)
+        coopmatStore(back, yc, 0, 16, 0)
+    }
+}
+
+def public cm2_staged_words : array<uint> => clone_to_move(cm2_staged_spv)
+
+typedef public CoopmatAccess = tuple<wg_loads : int; loads : int; wg_stores : int; stores : int>
+
+//! the cooperative-matrix loads and stores of `words` whose pointer
+//! is into the workgroup's memory, and all of them
+def public coopmat_workgroup_access(words : array<uint>) : CoopmatAccess {
+    var wg_types, wg_ptrs : table<uint>
+    var out : CoopmatAccess
+    foreach_inst(words) $(op : uint; w : array<uint>; s, _n : int) {
+        if (op == uint(SpvOp.TypePointer) && w[s + 1] == uint(SpvStorageClass.Workgroup)) {
+            wg_types |> insert(w[s])
+        } elif (op == uint(SpvOp.Variable) || op == uint(SpvOp.AccessChain)
+                || op == uint(SpvOp.InBoundsAccessChain)) {
+            if (key_exists(wg_types, w[s])) {
+                wg_ptrs |> insert(w[s + 1])
+            }
+        } elif (op == uint(SpvOp.CooperativeMatrixLoadKHR)) {
+            out.loads++
+            out.wg_loads += key_exists(wg_ptrs, w[s + 2]) ? 1 : 0
+        } elif (op == uint(SpvOp.CooperativeMatrixStoreKHR)) {
+            out.stores++
+            out.wg_stores += key_exists(wg_ptrs, w[s]) ? 1 : 0
+        }
+    }
+    return out
+}
+
 //! the cooperative-matrix loads whose pointer chains through a uint-typed index: the ids of every value typed as the
 //! module's 32-bit unsigned int, then every OpAccessChain whose last index is one of them, then the loads on those chains
 def public count_uint_indexed_coopmat_loads(words : array<uint>) : int {
