@@ -60,6 +60,7 @@ def public metal_decode_shutdown {
     discard_batch_pre()
     finish_pending_step()   // land any in-flight pipelined step before tearing down
     mtp_verify_unpark()
+    set_metal_route_probe_(false)   //! a cell that left the probe on gives its buffers back while the pools stand
     g_land_err = false
     metal_sel_release()
     metal_kernels_release()
@@ -630,6 +631,91 @@ def private qsa_routes(nrows : int64; bytes : uint64) : MetalBuffer? {
         qsa_route_put(rte, i, g_qsa_rows[0], 0l)
     }
     return brt
+}
+
+//! a routed layer pass the route probe recorded: its layer and the rows it routed
+struct public RouteProbeRec {
+    layer : int64
+    rows : int64
+    ner : int64             //! a row's router logits: the experts', the shared expert's gate logit past them
+    logits : array<float>   //! every row's router logits, `ner` a row
+    picks : array<uint>     //! every row's selection: k expert ids, then k weights' bits, `2k` a row
+}
+
+let private ROUTE_PROBE_SLOTS = 2048   //! the layer passes one probe window records at the most
+var private g_route_probe : MetalBuffer?
+var private g_route_probe_slot = 0ul   //! a slot's bytes: the widest router row and the selection's 128 bytes
+var private @scratch g_route_probe_at : array<tuple<layer : int64; rows : int64; ner : int64>>
+var private @scratch g_route_probe_u : table<uint64; MetalBuffer?>
+
+//! Test probe: from here on every routed layer pass copies every row's router logits and selection into a slot of its own, in
+//! encode order (`metal_route_probe_read_`); off frees the record. A diagnostic of the rows and single-row routing forms
+[cold_path]
+def public set_metal_route_probe_(on : bool) {
+    g_route_probe_at |> clear()
+    for (u in values(g_route_probe_u)) {
+        pool_release(g_upool, u, 4ul)
+    }
+    g_route_probe_u |> clear()
+    if (g_route_probe != null) {
+        metal_release(g_route_probe)
+        g_route_probe = null
+    }
+    if (on) {
+        g_route_probe_slot = 65536ul   //! up to nine rows of a 512-expert router's logits and selections
+        g_route_probe = metal_new_buffer(g_dev, uint64(ROUTE_PROBE_SLOTS) * g_route_probe_slot)
+    }
+}
+
+//! Test probe: whether the route probe is on (`set_metal_route_probe_`)
+def public get_metal_route_probe_ : bool => g_route_probe != null
+
+def private route_probe_count(n : uint64) : MetalBuffer? {
+    if (!key_exists(g_route_probe_u, n)) {
+        g_route_probe_u |> insert(n, uniform_u32(uint(n)))
+    }
+    return g_route_probe_u?[n] ?? null
+}
+
+//! the probe's copy of a routed pass's rows, where the probe is on and a slot is left
+def private route_probe_copy(enc : MetalComputeEncoder?; l, nr, ner : int64; blg, bsel : MetalBuffer?) {
+    return if (g_route_probe == null || length(g_route_probe_at) >= ROUTE_PROBE_SLOTS || uint64(nr * ner) * 4ul + uint64(nr) * 128ul > g_route_probe_slot)
+    route_probe_record(enc, l, nr, ner, blg, bsel)
+}
+
+[cold_path]
+def private route_probe_record(enc : MetalComputeEncoder?; l, nr, ner : int64; blg, bsel : MetalBuffer?) {
+    let at = uint64(long_length(g_route_probe_at)) * g_route_probe_slot
+    let lg = uint64(nr * ner) * 4ul
+    let sl = uint64(nr) * 128ul
+    enc_copy_bytes(enc, blg, 0ul, g_route_probe, at, route_probe_count(lg), int64(lg))
+    enc_copy_bytes(enc, bsel, 0ul, g_route_probe, at + lg, route_probe_count(sl), int64(sl))
+    g_route_probe_at |> push((layer = l, rows = nr, ner = ner))
+}
+
+//! Test probe: the passes recorded since the probe went on, in encode order, `k` picks a row; the steps in flight landed first
+[cold_path]
+def public metal_route_probe_read_(k : int64) : array<RouteProbeRec> {
+    var out : array<RouteProbeRec>
+    return <- out if (g_route_probe == null)
+    kv_region_quiesce()
+    out |> reserve(length(g_route_probe_at))
+    for (rec, i in g_route_probe_at, count()) {
+        let at = uint64(i) * g_route_probe_slot
+        var r = RouteProbeRec(layer = rec.layer, rows = rec.rows, ner = rec.ner)
+        r.logits |> resize(rec.rows * rec.ner)
+        r.picks |> resize(rec.rows * 2l * k)
+        unsafe {
+            let base = reinterpret<uint8?>(metal_buffer_contents(g_route_probe)) + at
+            memcpy(addr<void?>(r.logits[0]), reinterpret<void?>(base), rec.rows * rec.ner * 4l)
+            let sel = reinterpret<uint?>(base + uint64(rec.rows * rec.ner) * 4ul)
+            for (j in range64(rec.rows * 2l * k)) {
+                r.picks[j] = sel[j]
+            }
+        }
+        out |> emplace(r)
+    }
+    return <- out
 }
 
 var private g_qsa_step_heads_said = false   //! the step's every-key fallback on a head the gather has no stamp for, said once
@@ -2412,6 +2498,7 @@ struct template LayerEncT {
                     bw_ds = upload_region(addr < void? >(t.fblob[t.moe_down_scale_off + l * c.n_expert]), uint64(c.n_expert * 4l))
                 }
                 enc_moe_select_rows(enc, c, r.bmoe_lg, r.bmoe_sel, nr, ner, bw_ds)
+                route_probe_copy(enc, l, nr, ner, r.bmoe_lg, r.bmoe_sel)
             }
             let tiles = r.u_moe_nsh != null && moe_row_tiles_serve(t, l, nr)
             if (r.moe_rt_fused && (moe_rt_layer_fused(t, l) || (tiles && moe_rt_gu_serves(t, l)))) {
@@ -2536,6 +2623,7 @@ struct template LayerEncT {
             enc_moe_router_half_n(enc, bw_rt.buf, r.bx, r.bmoe_lg, norm_row(t, t.rms_ffn_off + l * dim), brb, rka, ner, nr)
         }
         enc_moe_select_rows(enc, c, r.bmoe_lg, r.bmoe_sel, nr, ner, null)
+        route_probe_copy(enc, l, nr, ner, r.bmoe_lg, r.bmoe_sel)
         enc_moe_gate_up_act(enc, t, l, nr, r.bxb, pan.mg, r.bmoe_sel, moe_args(self, r.k_dim, r.k_moe_nfe, 0u, 0u, hasb, false))
         enc_moe_down_stream(enc, t, l, nr, pan.mg, r.bh12s, r.bmoe_lg, r.bmoe_sel, r.bx,
             moe_args(self, r.k_moe_nfe, r.k_dim, 0u, r.k_moe_xs_dn, hasb, true), true)
