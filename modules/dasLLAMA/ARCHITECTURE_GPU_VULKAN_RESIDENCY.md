@@ -33,7 +33,7 @@ asks for (q8_0, tq4: `ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-block-codecs`) is ab
 arms f32 mirrors as an A/B instrument. Only sessions of the armed codec are served. A home that reports neither a budget nor a carve has no tier armed; a pinned room the streamed slots' carve takes whole is still planned, so its decline names the bytes. A decline carries a reason, and where the numbers allow one it carries
 the remedy that works - a shorter context, because the weights are fixed and the KV is not. The
 plan takes that remedy itself once: a mirror that does not fit is re-planned at seven eighths of
-the room that is left after the weights (`resident_fit_ctx`: a block codec's shadow shortens with the mirror), as long as that context clears the arming floor - the
+the room that is left after the weights (`resident_fit_ctx`: a block codec's shadow, a block drafter's ring and the home's own planes - an indexer's keys - shorten with the mirror), as long as that context clears the arming floor - the
 built-in 4096 positions, `DASLLAMA_GPU_MIN_CTX` where set, and the caller's own context pin
 (`set_gpu_ctx_max`, `DASLLAMA_GPU_CTX_MAX`; `resident_pinned_seq_cap` reads it first and announces
 it once per walk, not for a prediction of the plan) where that sits under either, since a caller that

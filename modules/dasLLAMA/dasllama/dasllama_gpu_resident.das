@@ -1210,11 +1210,24 @@ def private rdec_scratch_parts(t : Model; seq_cap : int64) : RdecScratchParts {
         window = rows * (16l * c.dim + 2l * wide + 10l * qd + 12l * kvd + 8l * hid + 4l * resident_cos_elems(c) + 4l * hs),
         hc = rows * rdec_hc_row_bytes(c), moe = moe, rows_planes = (c.vocab_size * 4l + pieces) * nb,
         rollback = rdec_rollback_bytes(t), dn_snaps = rdec_dn_snap_bytes(t), chain_snaps = rdec_chain_snap_bytes(t),
-        home = rdec_home_scratch(RdecHomeScratchAsk(rows = rows, dim = c.dim, wide = wide, n_layers = c.n_layers,
-            n_recurrent = c.recr_mask != 0ul ? recurrent_layer_count(c) : 0l, regions = g_rdec_regions_want, n_expert = c.n_expert,
-            seq_cap = seq_cap, hc_n = c.hyper_conn ? c.hc_count : 0l, head = c.n_layer_nextn > 0l, qsa_slots = c.indexer_ratio > 0l ? qsa_slot_count(c) : 0l,
-            qsa_hs = c.indexer_head_size, qsa_nh = c.indexer_n_head, qsa_ratio = max(c.indexer_ratio, 1l), qsa_keep = c.indexer_top_k / max(c.indexer_ratio, 1l),
-            dng = c.recr_mask != 0ul ? rdec_dn_geom(t) : RdecDnGeom())))
+        home = resident_home_bytes(t, seq_cap))
+}
+
+//! the home's own planes at a context of `seq_cap` positions (`RdecHomeScratchFn`)
+def private resident_home_bytes(t : Model; seq_cap : int64) : int64 {
+    let c = t.config
+    let wide = max(max(c.dim, resident_attn_maxima(c).qd), resident_hidden(t))
+    return rdec_home_scratch(RdecHomeScratchAsk(rows = pf_window_rows(), dim = c.dim, wide = wide, n_layers = c.n_layers,
+        n_recurrent = c.recr_mask != 0ul ? recurrent_layer_count(c) : 0l, regions = g_rdec_regions_want, n_expert = c.n_expert,
+        seq_cap = seq_cap, hc_n = c.hyper_conn ? c.hc_count : 0l, head = c.n_layer_nextn > 0l, qsa_slots = c.indexer_ratio > 0l ? qsa_slot_count(c) : 0l,
+        qsa_hs = c.indexer_head_size, qsa_nh = c.indexer_n_head, qsa_ratio = max(c.indexer_ratio, 1l), qsa_keep = c.indexer_top_k / max(c.indexer_ratio, 1l),
+        dng = c.recr_mask != 0ul ? rdec_dn_geom(t) : RdecDnGeom()))
+}
+
+//! the bytes a position of context adds to the home's own planes, between the shortest context a load arms and `seq_cap`
+def private resident_home_pos_bytes(t : Model; seq_cap : int64) : int64 {
+    let least = rdec_min_ctx()
+    return seq_cap > least ? (resident_home_bytes(t, seq_cap) - resident_home_bytes(t, least)) / (seq_cap - least) : 0l
 }
 
 //! a hyper-connection window's wide panels a row: the residual, normed, up and host-sum panels (`pf_hc_setup`), the n-gram side
@@ -1546,7 +1559,7 @@ def resident_plan(t : Model; seq_cap : int64; kdt, vdt : KVDtype; hot_cap : int6
     if (!p.fits) {
         p.memory = true
         // a shorter context is the remedy that actually works — weights are fixed, KV is not
-        let cap_fit = (krow + vrow) > 0l ? resident_fit_ctx(p, seq_cap, resident_ctx_pos_bytes(t, kdt)) : 0l
+        let cap_fit = (krow + vrow) > 0l ? resident_fit_ctx(p, seq_cap, resident_ctx_pos_bytes(t, kdt, seq_cap)) : 0l
         var room = ""
         if (p.others_bytes > 0l) {
             room = " - other processes hold {p.others_bytes >> 20l} MB of the card"
@@ -1673,8 +1686,10 @@ def private resident_shadow_bytes(t : Model; seq_cap : int64; dt : KVDtype) : in
 //! the shadow's bytes a position: both sides' rows of one layer as halves; 0 under a scalar codec
 def private resident_shadow_pos_bytes(t : Model; dt : KVDtype) : int64 => kv_block_codec(dt) ? 2l * resident_attn_maxima(t.config).kvd * 2l : 0l
 
-//! the scratch bytes a position of context costs: the block codec's shadow rows, and the ring of the block drafter the load sets room aside for
-def private resident_ctx_pos_bytes(t : Model; dt : KVDtype) : int64 => resident_shadow_pos_bytes(t, dt) + rdec_drafter_pos_bytes()
+//! the scratch bytes a position of context costs a plan at `seq_cap`: the block codec's shadow rows, the ring of the block drafter
+//! the load sets room aside for, and the home's own planes - an indexer's keys
+def private resident_ctx_pos_bytes(t : Model; dt : KVDtype; seq_cap : int64) : int64
+    => resident_shadow_pos_bytes(t, dt) + rdec_drafter_pos_bytes() + resident_home_pos_bytes(t, seq_cap)
 
 //! The device bytes the load sets aside for the block drafter a speculation ask sized (`set_rdec_spec_plan`), at `seq_cap`
 //! positions a region: its planes and a pass's rows, and every region's context ring. 0 with no drafter sized.
@@ -1690,11 +1705,11 @@ def rdec_drafter_pos_bytes() : int64
     => rdec_spec_plan() == RdecSpec.drafter && rdec_drafter_need().fixed > 0l ? g_rdec_regions_want * rdec_drafter_need().ring_pos : 0l
 
 //! the context `p`, planned at `seq_cap` and past its room, shortens to: the room past the weights, the pool and the scratch
-//! that does not scale, over the mirror's and the shadow's (`shadow_pos`) bytes a position, one part in eight left as slack
+//! that does not scale, over the mirror's and the scaling scratch's (`scratch_pos`) bytes a position, one part in eight left as slack
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan")]
-def resident_fit_ctx(p : ResidentPlan; seq_cap, shadow_pos : int64) : int64 {
-    let fixed = p.weight_bytes + p.hot_bytes + p.scratch_bytes + p.kv_ring_bytes - seq_cap * shadow_pos
-    return (max(p.usable_bytes - fixed, 0l) / 8l * 7l) / ((p.kv_bytes - p.kv_ring_bytes) / seq_cap + shadow_pos)
+def resident_fit_ctx(p : ResidentPlan; seq_cap, scratch_pos : int64) : int64 {
+    let fixed = p.weight_bytes + p.hot_bytes + p.scratch_bytes + p.kv_ring_bytes - seq_cap * scratch_pos
+    return (max(p.usable_bytes - fixed, 0l) / 8l * 7l) / ((p.kv_bytes - p.kv_ring_bytes) / seq_cap + scratch_pos)
 }
 
 //! the bytes the sliding layers' rings take of the mirror over `regions` regions, both sides: what the context does not scale
@@ -1774,7 +1789,7 @@ def resident_plan_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&; announce
         plan = resident_plan(t, seq_cap, rkdt, rkdt, HOT_SLOTS_AUTO, host_want)
     }
     if (!plan.fits && plan.weight_bytes > 0l && plan.kv_bytes > 0l) {
-        let fit_ctx = resident_fit_ctx(plan, seq_cap, resident_ctx_pos_bytes(t, rkdt))
+        let fit_ctx = resident_fit_ctx(plan, seq_cap, resident_ctx_pos_bytes(t, rkdt, seq_cap))
         if (fit_ctx >= rdec_min_ctx()) {
             seq_cap = fit_ctx
             room_bound = true
@@ -1786,7 +1801,7 @@ def resident_plan_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&; announce
             plan = resident_plan_host_layers(t, rkdt, seq_cap, announce)   //! says its own count, the ask's note inside it
             host_said = true
             if (!plan.fits && !rdec_ctx_asked_whole() && plan.weight_bytes > 0l && plan.kv_bytes > 0l) {
-                let host_ctx = resident_fit_ctx(plan, seq_cap, resident_ctx_pos_bytes(t, rkdt))
+                let host_ctx = resident_fit_ctx(plan, seq_cap, resident_ctx_pos_bytes(t, rkdt, seq_cap))
                 if (host_ctx >= rdec_min_ctx()) {
                     seq_cap = host_ctx
                     room_bound = true
@@ -1840,7 +1855,7 @@ def private resident_hc_whole_plan(t : Model; rkdt : KVDtype; seq_cap, host_ask 
     plan = resident_plan(t, seq_cap, rkdt, rkdt, HOT_SLOTS_AUTO, 0l)
     var ctx = seq_cap
     if (!plan.fits && plan.weight_bytes > 0l && plan.kv_bytes > 0l && !rdec_ctx_asked_whole()) {
-        let fit_ctx = resident_fit_ctx(plan, seq_cap, resident_ctx_pos_bytes(t, rkdt))
+        let fit_ctx = resident_fit_ctx(plan, seq_cap, resident_ctx_pos_bytes(t, rkdt, seq_cap))
         if (fit_ctx >= resident_hot_floor_ctx(seq_cap, false)) {
             ctx = fit_ctx
             plan = resident_plan(t, ctx, rkdt, rkdt, HOT_SLOTS_AUTO, 0l)

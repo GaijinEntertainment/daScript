@@ -1365,17 +1365,36 @@ def private rd_hc_fmt_rails() : bool {
 def vk_qsa_q16_bytes(rows, nh, hs : int64) : int64 => (rows + 16l) * nh * hs * 2l
 
 var private g_qsa_range_probe = 0l          //! PROBE SEAM (`set_vk_qsa_probe`)
-var private g_qsa_no_room_probe = false     //! ... and its no-room half
+var private g_qsa_no_room_probe = 0l        //! ... and its no-room half
+var private g_qsa_buf_count = 0l            //! the device buffers the last arm of the indexer asked
 
-//! PROBE SEAM: the storage range an indexer key plane is held to, under the device's own (0 = the device's), and whether the
-//! indexer's planes are to find no room
-def set_vk_qsa_probe(range_bytes : int64; no_room : bool = false) {
+//! PROBE SEAM: the storage range an indexer key plane is held to, under the device's own (0 = the device's), and which of the
+//! indexer's device buffers, counted from 1 as the arm asks them, is to find no room (0 = none)
+def set_vk_qsa_probe(range_bytes : int64; no_room_at : int64 = 0l) {
     g_qsa_range_probe = range_bytes
-    g_qsa_no_room_probe = no_room
+    g_qsa_no_room_probe = no_room_at
 }
 
 //! the probe's two halves as they stand, for a test's put-back
-def vk_qsa_probe : tuple<range_bytes : int64; no_room : bool> => (range_bytes = g_qsa_range_probe, no_room = g_qsa_no_room_probe)
+def vk_qsa_probe : tuple<range_bytes : int64; no_room_at : int64> => (range_bytes = g_qsa_range_probe, no_room_at = g_qsa_no_room_probe)
+
+//! the device buffers the last arm of the indexer asked, the one that found no room its last
+def vk_qsa_buf_count : int64 => g_qsa_buf_count
+
+//! whether the indexer's arm asks its next device buffer: not past one that found no room, the probe's among them
+def private rd_qsa_asks(var oom : bool&) : bool {
+    return false if (oom)
+    g_qsa_buf_count++
+    oom = g_qsa_buf_count == g_qsa_no_room_probe
+    return !oom
+}
+
+//! a device buffer of the indexer's arm: 0 and `oom` where the card has no room, and for every buffer after it
+def private rd_qsa_buf(var oom : bool&; bytes : int64) : uint64 => rd_qsa_asks(oom) ? soft_device_buf(oom, bytes) : 0ul
+
+//! ... holding `rows`
+def private rd_qsa_buf_of(var oom : bool&; rows : array<auto(TT)>) : uint64
+    => rd_qsa_asks(oom) ? vk_dev_from(oom, unsafe(addr<uint8 const?>(rows[0])), long_length(rows) * int64(typeinfo sizeof(type<TT>))) : 0ul
 
 //! whether an indexer key plane of `bytes` binds whole
 def private rd_qsa_range_ok(bytes : int64) : bool => vk_range_ok(bytes) && (g_qsa_range_probe <= 0l || bytes <= g_qsa_range_probe)
@@ -1434,16 +1453,20 @@ def vk_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int
     let tile = f16_gemm_on() && f16_gemm_khr() && hs % 16l == 0l && cap % 64l == 0l && ensure_qsa_query_f16_cls() && ensure_qsa_score_khr_cls()
     let step = qsa_row_planes_bytes(nb, prow, cap, top_k / ratio)
     let q16_bytes = tile ? vk_qsa_q16_bytes(nb, nh, hs) : 0l
-    var oom = g_qsa_no_room_probe
-    r.qsa_raw_dev <- [for (_slot in range64(slots)); soft_device_buf(oom, raw_bytes)]
-    r.qsa_pool_dev <- [for (_slot in range64(slots)); soft_device_buf(oom, pool_bytes)]
-    r.qsa_proj_dev = soft_device_buf(oom, step.proj)
-    r.qsa_score_dev = soft_device_buf(oom, step.score)
-    r.qsa_mask_dev = soft_device_buf(oom, step.mask)
-    r.qsa_list_dev = soft_device_buf(oom, step.list)
+    var oom = false
+    g_qsa_buf_count = 0l
+    r.qsa_raw_dev <- [for (_slot in range64(slots)); rd_qsa_buf(oom, raw_bytes)]
+    r.qsa_pool_dev <- [for (_slot in range64(slots)); rd_qsa_buf(oom, pool_bytes)]
+    r.qsa_proj_dev = rd_qsa_buf(oom, step.proj)
+    r.qsa_score_dev = rd_qsa_buf(oom, step.score)
+    r.qsa_mask_dev = rd_qsa_buf(oom, step.mask)
+    r.qsa_list_dev = rd_qsa_buf(oom, step.list)
     if (tile) {
-        r.qsa_q16_dev = soft_device_buf(oom, q16_bytes)
+        r.qsa_q16_dev = rd_qsa_buf(oom, q16_bytes)
     }
+    r.qsa_w_dev = rd_qsa_buf_of(oom, proj16)
+    r.qsa_gain_dev = rd_qsa_buf_of(oom, gains)
+    r.qsa_freq_dev = rd_qsa_buf_of(oom, freq)
     if (oom) {   // the load's drop sweeps the planes that were made
         to_log(LOG_WARNING, "dasLLAMA vulkan resident: the QSA indexer found no room on the device - {slots} layers' keys of {(raw_bytes + pool_bytes) >> 20l} MB each over {r.regions} regions of {seq} positions: ask a shorter context or fewer streams\n")
         return false
@@ -1459,9 +1482,6 @@ def vk_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int
     r.qsa_cap = cap
     r.qsa_eps = eps
     r.qsa_mscale = mscale
-    r.qsa_w_dev = dev_upload(proj16)
-    r.qsa_gain_dev = rd_upload_rows(gains)
-    r.qsa_freq_dev = rd_upload_rows(freq)
     r.qsa_lw = qsa_list_words(r.qsa_keep)
     r.qsa_tile = tile
     r.qsa_q16_bytes = q16_bytes

@@ -17,7 +17,8 @@ window's). The projection rows of every slot (the key's, then the query
 heads') are the lane's minted halves (`Model.qsa16blob`), one plane the token's projection kernel and the window's f16
 tile both read; the gains and the rope's per-pair frequencies are f32 planes uploaded at the arm. `vk_rdec_home_scratch` gives the load's room plan the
 indexer's bytes - the keys, the projection rows, the token step's row planes and a window's - and an arm that finds no
-room for the keys or the step's planes declines, so the load fails by the indexer's name.
+room for one of its buffers declines, so the load fails by the indexer's name; a window's planes are made with the window's
+other buffers, at the first prompt.
 
 `vk_rdec_set_qsa` runs before the layers' sets are made, since an indexer layer's attention set
 binds the pick list plane. The draft head's slot is the seat's last (`vk_rdec_set_head`, `RDec.qsa_head_slot`):
