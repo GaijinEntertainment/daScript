@@ -42,7 +42,7 @@ struct Args {
 
 //! the selection in parts over the scores in `bufs`: each launch's microseconds, then a window's four together
 def private selection_times(var s : void?; bufs5 : uint64 const[5]; var pa : GkQsaArgs; parts : int64; reps : int; pairs : double) {
-    let bufs = qsa_select_parts_bufs(bufs5)
+    let bufs = qsa_select_parts_bindings(bufs5)
     let rows = int64(pa.rows)
     let grid = rows * parts
     var total = 0.0lf

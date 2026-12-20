@@ -1364,6 +1364,11 @@ def private rd_hc_fmt_rails() : bool {
 //! the roped query heads of `rows` rows as half floats, with 16 rows of slack: the score tile loads whole 16-row fragments
 def vk_qsa_q16_bytes(rows, nh, hs : int64) : int64 => (rows + 16l) * nh * hs * 2l
 
+let VK_QSA_PARTS_ROWS = 512l   //! the most rows one launch of the selection in parts takes: its scratch holds that many
+
+//! the scratch of the selection over rows of `parts` parts, 0 where a row is one
+def vk_qsa_selp_bytes(parts : int64) : int64 => parts >= 2l ? VK_QSA_PARTS_ROWS * int64(QSA_SELP_WORDS) * 4l : 0l
+
 var private g_qsa_range_probe = 0l          //! PROBE SEAM (`set_vk_qsa_probe`)
 var private g_qsa_no_room_probe = 0l        //! ... and its no-room half
 var private g_qsa_buf_count = 0l            //! the device buffers the last arm of the indexer asked
@@ -1377,6 +1382,16 @@ def set_vk_qsa_probe(range_bytes : int64; no_room_at : int64 = 0l) {
 
 //! the probe's two halves as they stand, for a test's put-back
 def vk_qsa_probe : tuple<range_bytes : int64; no_room_at : int64> => (range_bytes = g_qsa_range_probe, no_room_at = g_qsa_no_room_probe)
+
+var private g_qsa_one_wg_probe = false       //! PROBE SEAM (`set_vk_qsa_one_wg_probe`)
+
+//! PROBE SEAM: the next arm of the indexer selects on one workgroup a row whatever its context (true), or in the parts its context takes
+def set_vk_qsa_one_wg_probe(on : bool) {
+    g_qsa_one_wg_probe = on
+}
+
+//! the probe as it stands, for a test's put-back
+def vk_qsa_one_wg_probe : bool => g_qsa_one_wg_probe
 
 //! the device buffers the last arm of the indexer asked, the one that found no room its last
 def vk_qsa_buf_count : int64 => g_qsa_buf_count
@@ -1461,6 +1476,18 @@ def vk_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int
     r.qsa_score_dev = rd_qsa_buf(oom, step.score)
     r.qsa_mask_dev = rd_qsa_buf(oom, step.mask)
     r.qsa_list_dev = rd_qsa_buf(oom, step.list)
+    let parts = qsa_select_parts_of(cap, cap)
+    r.qsa_parts = !g_qsa_one_wg_probe && qsa_select_parts_fits(cap, parts) ? parts : 1l
+    r.qsa_selp_bytes = vk_qsa_selp_bytes(r.qsa_parts)
+    if (r.qsa_selp_bytes > 0l) {
+        r.qsa_selp_dev = rd_qsa_buf(oom, r.qsa_selp_bytes)
+    } elif (parts >= 2l) {
+        let why = (g_qsa_one_wg_probe ? "the one-workgroup probe is on"
+            : !qsa_select_parts_shape_fits(cap, parts) ? "a row selects in {QSA_SELP_PARTS} parts at most"
+            : !qsa_select_parts_device_fits() ? "the device runs {g_gpu.max_wg_invocations} invocations a workgroup in subgroups of {g_gpu.subgroup_size}, the parts need {QSA_SELW_WG} in subgroups of 32"
+            : "its kernels did not load")
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the QSA indexer's {slots} layers select on one workgroup a row over {parts} parts of 8192 score blocks, slow past 131072 positions - {why}\n")
+    }
     if (tile) {
         r.qsa_q16_dev = rd_qsa_buf(oom, q16_bytes)
     }
@@ -1496,7 +1523,7 @@ def vk_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int
     r.s_qsa_proj = set_qsa_proj_cls(fixed_array(r.xb_dev, r.qsa_w_dev, r.qsa_proj_dev), fixed_array(r.dim * 4l * nb, wbytes, prow * 4l * nb), fixed_array(VHZ_XB, 0u, VHZ_QSA))
     r.qsa_trunk = rd_qsa_tok_sets(r.tok_meta.buf)
     r.qsa_keys <- [for (slot in range64(slots)); rd_qsa_key_sets(slot, r.tok_meta.buf, rd_qsa_step_planes())]
-    to_log(LOG_INFO, "dasLLAMA vulkan resident: the QSA indexer rides the device - {slots} layers, a region's keys {slots * (raw_bytes + pool_bytes) / r.regions >> 20l} MB, {cap} score blocks a row\n")
+    to_log(LOG_INFO, "dasLLAMA vulkan resident: the QSA indexer rides the device - {slots} layers, a region's keys {slots * (raw_bytes + pool_bytes) / r.regions >> 20l} MB, {cap} score blocks a row in {r.qsa_parts} parts\n")
     return true
 }
 
@@ -1546,8 +1573,12 @@ def private rd_encode_qsa(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; nrow
         enc_qsa_score_cls(raw, h, ks.score, pa, (nrows * g_rd.qsa_cap + 255l) / 256l)
     }
     rd_ts(raw, "a:qsa_score")
-    enc_qsa_select_cls(raw, h, ts.select, pa, nrows)
-    enc_qsa_list_tok_cls(raw, h, ts.list, pa, nrows)
+    if (g_rd.qsa_parts >= 2l) {
+        enc_qsa_select_parts(raw, h, ts.select_parts, pa, nrows, g_rd.qsa_parts, true)
+    } else {
+        enc_qsa_select_cls(raw, h, ts.select, pa, nrows)
+        enc_qsa_list_tok_cls(raw, h, ts.list, pa, nrows)
+    }
     rd_ts(raw, "a:qsa_select")
 }
 
@@ -1565,6 +1596,10 @@ def private rd_qsa_tok_sets(tok : uint64) : QsaTokSets {
             fixed_array(prow * 4l * nb, tokb, r.qsa_gain_bytes, r.qsa_freq_bytes), fixed_array(VHZ_QSA, 0u, 0u, 0u)),
         select = set_qsa_select_cls(fixed_array(r.qsa_score_dev, tok, r.qsa_mask_dev), fixed_array(cap * 4l * nb, tokb, cap / 8l * nb), fixed_array(VHZ_QSA, 0u, VHZ_QSA)),
         list = set_qsa_list_tok_cls(fixed_array(r.qsa_mask_dev, r.qsa_list_dev, tok), fixed_array(cap / 8l * nb, r.qsa_lw * 4l * nb, tokb), fixed_array(VHZ_QSA, VHZ_QSA, 0u)))
+    if (r.qsa_parts >= 2l) {
+        ts.select_parts = set_qsa_select_parts(fixed_array(r.qsa_score_dev, tok, r.qsa_mask_dev, r.qsa_list_dev, r.qsa_selp_dev),
+            fixed_array(cap * 4l * nb, tokb, cap / 8l * nb, r.qsa_lw * 4l * nb, r.qsa_selp_bytes), fixed_array(VHZ_QSA, 0u, VHZ_QSA, VHZ_QSA, VHZ_QSA))
+    }
     if (r.qsa_tile) {
         ts.query16 = set_qsa_query_f16_cls(fixed_array(r.qsa_proj_dev, tok, r.qsa_gain_dev, r.qsa_freq_dev, r.qsa_q16_dev),
             fixed_array(prow * 4l * nb, tokb, r.qsa_gain_bytes, r.qsa_freq_bytes, r.qsa_q16_bytes), fixed_array(VHZ_QSA, 0u, 0u, 0u, VHZ_QSA))

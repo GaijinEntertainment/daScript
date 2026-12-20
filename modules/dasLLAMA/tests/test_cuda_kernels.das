@@ -6010,10 +6010,11 @@ def test_cud_qsa_region_fits(t : T?) {
     t |> success(!crd_qsa_region_fits(1l, 33554432l, 128l), "one layer of 2^25 rows")
 }
 
-[test(description = "The indexer selection over a workgroup every 8,192 score blocks (five launches, `cud_qsa_select_parts_enc`) writes the bit-a-pass stamp's masks word for word and the list kernel's pick lists over them, the masks the CPU picks' and the lists the CPU list's, over a plane of 32,768 blocks in four parts, keep 16, 512 and 2048, its scratch words at a sentinel before the first launch: a row that keeps every seen block, rows that see 512, 8,194, 10,000 and 17,500 blocks - their last part short or empty - a row that sees the whole plane, a row whose bar is zero among eighty-eight zeros (the bar's bin past the rank: the pass search), and a row of five score values over 20,000 blocks, whose bar's bin holds thousands of equal scores across the parts and whose ties are kept in block order; every row keeps the lesser of its seen blocks and keep. Then six rows of a prompt window from position 39,997 - their positions the push's, their masks and lists three rows into their planes - against the bit-a-pass stamp and the window's list kernel, that stamp's masks the CPU picks' at those positions and that kernel's lists the CPU list over them, the rows ahead of them at their sentinel.")]
+[test(description = "The indexer selection over a workgroup every 8,192 score blocks (five launches, `cud_qsa_select_parts_enc`) writes the bit-a-pass stamp's masks word for word and the list kernel's pick lists over them, the masks the CPU picks' and the lists the CPU list's, over a plane of 32,768 blocks in four parts, keep 16, 512 and 2048, its scratch words at a sentinel before the first launch: a row that keeps every seen block, rows that see 512, 8,195, 10,001 and 17,501 blocks - their last part short or empty - a row that sees the whole plane, a row whose bar is zero among eighty-eight zeros (the bar's bin past the rank: the pass search), and a row of five score values over 20,000 blocks, whose bar's bin holds thousands of equal scores across the parts and whose ties are kept in block order; every row keeps the lesser of its seen blocks and keep. Then six rows of a prompt window from position 39,997 - their positions the push's, their masks and lists three rows into their planes - against the bit-a-pass stamp and the window's list kernel, that stamp's masks the CPU picks' at those positions and that kernel's lists the CPU list over them, the rows ahead of them at their sentinel.")]
 def test_cud_qsa_select_parts(t0 : T?) {
     t0 |> run("the selection in parts == qsa_select and qsa_list_tok, word for word") <| @(t : T?) {
-        let cap = 32768
+        let fx <- qsa_parts_token_case()
+        let cap = fx.cap
         let parts = 4l
         if (!(ensure_qsa_select_cls() && ensure_qsa_list_tok_cls())) {
             t |> skip("no CUDA device with NVRTC")
@@ -6030,16 +6031,9 @@ def test_cud_qsa_select_parts(t0 : T?) {
         var s = g_cud.stream
         let words = cap / 32
         let ratio = 4
-        var inscope pos <- [39, 2047, 131071, 70003, 399, 40003, 32779, 80003]   // 10, 512, 32767, 17500, 100, 10000, 8194 and 20000 seen blocks
+        let pos & = fx.pos
+        let sc & = fx.sc
         let rows = length(pos)
-        var inscope sc <- hash_fill(rows * cap, 777u, 1000u, 500.0, 1.0)
-        for (i in range(rows * cap)) {
-            sc[i] = abs(sc[i])   // a score is never negative
-        }
-        for (b in range(cap)) {
-            sc[4 * cap + b] = b % 9 == 0 ? sc[4 * cap + b] : 0.0   // row 4: twelve of its hundred seen blocks score, the bar is zero
-            sc[7 * cap + b] = float(b % 5) + 1.0                   // row 7: five values, four thousand blocks each
-        }
         var inscope no_regs : array<int>
         var inscope toks <- qsa_tok_rows(pos, no_regs)
         for (keep in fixed_array(16, 512, 2048)) {
@@ -6078,7 +6072,7 @@ def test_cud_qsa_select_parts(t0 : T?) {
                 cuda_mem_free(b)
             }
         }
-        qsa_select_parts_window(t, s, cap, parts)
+        qsa_select_parts_window(t, s, parts)
     }
 }
 
@@ -6086,27 +6080,23 @@ def test_cud_qsa_select_parts(t0 : T?) {
 //! push's position, their masks and lists sit `row0` rows into their planes - against the bit-a-pass stamp and the window's
 //! list kernel over the same push, the bit-a-pass stamp's masks the CPU picks' at those positions and the list kernel's
 //! lists the CPU list over them; the mask and list rows ahead of `row0` keep their sentinel
-def private qsa_select_parts_window(t : T?; var s : void?; cap : int; parts : int64) {
+def private qsa_select_parts_window(t : T?; var s : void?; parts : int64) {
     if (!ensure_qsa_list_cls()) {
         t |> skip("no CUDA device with NVRTC")
         return
     }
+    let fx <- qsa_parts_window_case()
+    let cap = fx.cap
+    let pos & = fx.pos
+    let sc & = fx.sc
     let words = cap / 32
-    let rows = 6
+    let rows = length(pos)
     let row0 = 3
     let keep = 512
     let lw = (keep + 2 + 15) / 16 * 16
-    var inscope sc <- hash_fill(rows * cap, 4242u, 1000u, 500.0, 1.0)
-    for (i in range(rows * cap)) {
-        sc[i] = abs(sc[i])
-    }
-    for (b in range(cap)) {
-        sc[4 * cap + b] = float(b % 5) + 1.0                       // row 4: five values, two thousand blocks each - a row of ties
-        sc[5 * cap + b] = b % 9 == 0 ? sc[5 * cap + b] : 0.0       // row 5: a block in nine scores, the rest are zeros
-    }
     var inscope no_toks : array<uint>
     no_toks |> push(0u)
-    var pa = GkQsaArgs(ratio = 4u, keep = uint(keep), cap = uint(cap), rows = uint(rows), wtok = 0u, pos0 = 39997u, row0 = uint(row0), lw = uint(lw))
+    var pa = GkQsaArgs(ratio = 4u, keep = uint(keep), cap = uint(cap), rows = uint(rows), wtok = 0u, pos0 = uint(pos[0]), row0 = uint(row0), lw = uint(lw))
     let dsc = buf_upload(sc, s)
     let dtok = buf_upload(no_toks, s)
     var masks, lists : uint64[2]
@@ -6124,7 +6114,6 @@ def private qsa_select_parts_window(t : T?; var s : void?; cap : int; parts : in
     var inscope got <- buf_download(masks[1], (row0 + rows) * words, type<uint>)
     var inscope want_list <- buf_download(lists[0], (row0 + rows) * lw, type<uint>)
     var inscope got_list <- buf_download(lists[1], (row0 + rows) * lw, type<uint>)
-    var inscope pos <- [for (r in range(rows)); int(pa.pos0) + r]
     var inscope cpu_mask <- [for (_i in range(row0 * words)); NAN_SENTINEL_BITS]
     var inscope cpu_rows <- qsa_select_ref(sc, pos, keep, cap, int(pa.ratio))
     cpu_mask |> push_from(cpu_rows)

@@ -1413,12 +1413,23 @@ def private pf_moe_addr_next(raw : VkCommandBuffer; var h : VkHaz; l, wlen, nxt 
     }
 }
 
+let private PF_QSA_PARTS_MIN = 4l   //! the parts from which a window's rows select in parts: under them a chunk of rows keeps the card full at one workgroup a row
+
 let private PF_QSA_SCORE_BYTES = 67_108_864l   //! the window's score scratch: its rows score a chunk at a time, as many rows as fit
 
 let private PF_QSA_BIAS_ROWS = 64l   //! the cm2 window's bias chunk holds whole query tiles of this many rows
 
 //! the window's score scratch over `cap` blocks a row: a chunk of scores, then a tile of bias rows over every one of `seq` keys
 def private pf_qsa_score_plane_bytes(cap, seq : int64) : int64 => max(max(PF_QSA_SCORE_BYTES, cap * 4l), PF_QSA_BIAS_ROWS * seq * 4l)
+
+//! how a window's `wlen` rows over `cap` blocks a row select in a seat of `seat_parts` parts a row (`RDec.qsa_parts`): the
+//! parts a row, one under `PF_QSA_PARTS_MIN` of them, and the rows a launch takes - what a score plane of `score_bytes`
+//! holds, and in parts what their scratch holds
+def pf_qsa_select_shape(seat_parts, score_bytes, cap, wlen : int64) : tuple<parts : int64; rows : int64> {
+    let parts = qsa_select_parts_of(cap, cap)
+    let in_parts = seat_parts >= PF_QSA_PARTS_MIN && parts >= PF_QSA_PARTS_MIN
+    return (parts = in_parts ? parts : 1l, rows = clamp(score_bytes / (cap * 4l), 1l, in_parts ? VK_QSA_PARTS_ROWS : wlen))
+}
 
 //! RdecHomeScratchFn: the indexer's planes alone; the rest of this home's scratch stands under the plan's reserve
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa"), arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#vulkan-indexer-planes")]
@@ -1433,7 +1444,7 @@ def vk_rdec_home_scratch(ask : RdecHomeScratchAsk) : int64 {
     let weights = ask.qsa_slots * (prow * ask.dim * 2l + 2l * hs * 4l) + hs / 2l * 4l   // the projections and gains a slot, the rope's frequencies
     let step = qsa_row_planes_bytes(RD_NB_MAX, prow, cap, ask.qsa_keep)
     let window = qsa_row_planes_bytes(np, prow, cap, ask.qsa_keep)
-    let step_bytes = step.proj + step.score + step.mask + step.list + vk_qsa_q16_bytes(RD_NB_MAX, nh, hs)
+    let step_bytes = step.proj + step.score + step.mask + step.list + vk_qsa_selp_bytes(qsa_select_parts_of(cap, cap)) + vk_qsa_q16_bytes(RD_NB_MAX, nh, hs)
     let window_bytes = window.proj + window.mask + window.list + pf_qsa_score_plane_bytes(cap, ask.seq_cap) + vk_qsa_q16_bytes(np, nh, hs)
     return keys + weights + step_bytes + window_bytes
 }
@@ -1482,6 +1493,10 @@ def private pf_qsa_planes(np : int64) {
     if (g_rd.pf_qsa_sel_reg) {
         g_rd.pf_s_qsa_select_reg = set_qsa_select_reg_cls(fixed_array(g_rd.pf_qsa_score, tok, g_rd.pf_qsa_mask),
             fixed_array(g_rd.pf_qsa_score_bytes, tokb, np * cap / 8l), fixed_array(VHZ_QSA, 0u, VHZ_QSA))
+    }
+    if (g_rd.qsa_parts >= PF_QSA_PARTS_MIN) {   // the token step's lists are bound and unread: a window never runs the fifth launch
+        g_rd.pf_s_qsa_select_parts = set_qsa_select_parts(fixed_array(g_rd.pf_qsa_score, tok, g_rd.pf_qsa_mask, g_rd.qsa_list_dev, g_rd.qsa_selp_dev),
+            fixed_array(g_rd.pf_qsa_score_bytes, tokb, np * cap / 8l, g_rd.qsa_lw * 4l * g_rd.nb, g_rd.qsa_selp_bytes), fixed_array(VHZ_QSA, 0u, VHZ_QSA, VHZ_QSA, VHZ_QSA))
     }
     g_rd.pf_qsa_lw = qsa_list_words(g_rd.qsa_keep)
     if (g_rd.qsa_ratio == 4l && ensure_qsa_list_cls()) {   // the gather tile's step is sixteen blocks of four cells
@@ -2947,7 +2962,7 @@ def private pf_qsa_keys(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; wlen, 
         enc_qsa_query_cls(raw, h, g_rd.pf_s_qsa_query, pa, wlen * g_rd.qsa_nh)
     }
     pf_hc_ts(raw, "qsa_query")
-    let chunk = max(g_rd.pf_qsa_score_bytes / (cap * 4l), 1l)
+    let shape = pf_qsa_select_shape(g_rd.qsa_parts, g_rd.pf_qsa_score_bytes, cap, wlen)
     var r0 = clamp((g_rd.qsa_keep + 1l) * g_rd.qsa_ratio - 1l - pos0w, 0l, wlen)   // the rows that keep every block they see: masks alone, no scores
     if (r0 > 0l) {
         var pd = rd_qsa_args(L, r0, false, pos0w)
@@ -2956,7 +2971,7 @@ def private pf_qsa_keys(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; wlen, 
         pf_hc_ts(raw, "qsa_select")
     }
     while (r0 < wlen) {
-        let rows = min(chunk, wlen - r0)
+        let rows = min(shape.rows, wlen - r0)
         var pc = rd_qsa_args(L, rows, false, pos0w + r0)
         pc.row0 = uint(r0)
         pc.cap = uint(cap)
@@ -2970,7 +2985,11 @@ def private pf_qsa_keys(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; wlen, 
             enc_qsa_score_cls(raw, h, g_rd.pf_qsa_sets[L.qsa_slot].score, pc, (rows * cap + 255l) / 256l)
         }
         pf_hc_ts(raw, "qsa_score")
-        pf_qsa_select_enc(raw, h, pc, cap, rows)
+        if (shape.parts > 1l) {
+            enc_qsa_select_parts(raw, h, g_rd.pf_s_qsa_select_parts, pc, rows, shape.parts, false)
+        } else {
+            pf_qsa_select_enc(raw, h, pc, cap, rows)
+        }
         pf_hc_ts(raw, "qsa_select")
         r0 += rows
     }

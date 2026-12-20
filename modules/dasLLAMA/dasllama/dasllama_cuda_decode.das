@@ -498,7 +498,7 @@ struct CudRdec {
     qsa_eps, qsa_mscale : float
     qsa_slot_of : array<int64>
     qsa_w, qsa_gain, qsa_freq, qsa_proj, qsa_raw, qsa_pool, qsa_score, qsa_mask, qsa_list : uint64
-    qsa_selp : uint64            //! the selection's scratch words a row (`QsaSelectPartsCuT`)
+    qsa_selp : uint64            //! the selection's scratch words a row (`QsaSelectPartsT`)
     qsa_pool8 : uint64           //! the pooled keys as FP8 bytes, an element a byte at `qsa_pool`'s element offsets; 0 = the keys are halves alone
     qsa_score_mma : bool         //! the token step scores the FP8 keys on the f16 product
     pf_qsa_proj : uint64         //! the prompt window's projected indexer rows, [np][hs + nh * hs]
