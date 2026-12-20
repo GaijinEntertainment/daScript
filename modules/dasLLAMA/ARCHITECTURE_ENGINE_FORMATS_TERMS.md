@@ -38,22 +38,24 @@ requantization, an f32 widening.
 magnitude 1..15 times its block scale, so the grid entry, the `qh` ninth bit and the sign fold
 at transcode into one nibble index (`iq3s4_lut`, `-15, -13, .., 15`) laid in the k4 tiling, and
 the scale row is iq3s's own. The dequant is value-exact against the grid form; the planes cost
-17% more bytes (128 against 104 a superblock) and decode through the iq4xs codebook kernels -
+19% more bytes (148 against 124 a superblock, the scale row included) and decode through the iq4xs codebook kernels -
 one table lookup a nibble in place of the grid gather, which is where the IQ3_S CPU decode spent
 its time. The member's descriptor row names the source type (`GGML_TYPE_IQ3_S`, 110 disk bytes)
 with its own schema and stream ids, so the image and the stream rail carry it like any lattice
 member. The choice is `kq_fmt_of`'s at the load (`iq3s_serve_lut`, the `DASLLAMA_IQ3S_SERVE`
-knob or a process pin, `set_iq3s_serve_pin`: `grid`, `lut`, `auto` = lut on the CPU rails and the
-Vulkan tier, the grid under the Metal tier), and it is an image identity bit
+knob or a process pin, `set_iq3s_serve_pin`: `grid`, `lut`, `auto` = the grid on every home - 124
+served bytes a superblock against iq3s4's 148 (110 on disk), and on Metal the faster decode: 36.4
+against 30.6 tokens/s on the dense
+Qwen3.8-27B i1-IQ3_S, the prefill at par), and it is an image identity bit
 (`DlimCpuConfig.iq3s_lut`), because it changes plane bytes. Both GPU tiers decode it on every
 ladder, the codebook arithmetic (`2q - 15`, no table bound) and the stamps the iq4xs kernels with
 the odd codebook switched in: on Vulkan the device row is iq4xs's quant plane under iq3s's scale
 word; on Metal the blob's split scale plane carries the eight `1 + 2s` strip bytes and the f16 d
 exactly as iq4xs's carries its signed sub-scales (`ARCHITECTURE_GPU_QUANT_PLANES.md#metal-kq-split-scale-plane`),
 so every iq4 family stamp under `IQODD` reads it - the GEMV, the small-batch forms, the base and
-tensor tiles, the routed GEMV and tiles, the token gather. So a host that sums routed experts
-beside a Vulkan device reads the fast planes, and the device reads the same bytes; under Metal
-`auto` keeps the grid, which streams 17% fewer bytes a superblock.
+tensor tiles, the routed GEMV and tiles, the token gather. Under `lut` a host that sums routed
+experts beside a device reads the codebook planes and the device the same bytes; `auto` keeps the
+grid, which streams 16% fewer bytes a superblock.
 
 ### A set of members is one 32-bit word {#kq-member-set}
 

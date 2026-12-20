@@ -98,7 +98,7 @@ struct public EngineEnv {
     @clarg_doc = "The host's routed sum of a decode step runs a job a pick: the pick's whole chain - gate, up, activation with requant, down - on one lane, so a step with p picks on the host keeps p lanes busy and its wall is one pick's chain. 0 = the passes cut by rows over every lane (DASLLAMA_MOE_RAIL_STAGED)."
     moe_rail_expert_jobs : bool = false
 
-    @clarg_doc = "How an IQ3_S weight is served: grid = the disk form (the 3.44-bit grid planes, decoded by a gather), lut = the iq3s4 form (a 4-bit codebook index a superblock, decoded by the LUT kernels - exact, 17% more bytes, the CPU decode several times faster), auto = lut on the CPU rails and the Vulkan tier, grid under the Metal tier (every home serves both forms at every site)."
+    @clarg_doc = "How an IQ3_S weight is served: grid = the disk's grid form (its 3.44-bit grid planes, decoded by a gather), lut = the iq3s4 form (a 4-bit codebook index a superblock, decoded by the LUT kernels - exact, 19% more bytes, the CPU decode several times faster), auto = grid on every home: 124 bytes a superblock against iq3s4's 148 (110 on disk), and the faster decode on Metal (every home serves both forms at every site)."
     iq3s_serve : string = "auto"
 
     @clarg_doc = "Pin the batched (prefill) matmul backend independently of the decode one."

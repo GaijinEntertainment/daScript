@@ -2212,7 +2212,7 @@ def prefill_parity_metal(t : T?; var m : Model; form : ModelForm; p : PrefillRow
 
 //! the CPU form every control runs on: the kernel backend pinned
 //! portable, as the old suite's references loaded; IQ3_S served as
-//! `iq3s_serve` where named ("grid": the form a Metal-mode load takes)
+//! `iq3s_serve` where named ("grid": the form every home takes unpinned)
 def prefill_cpu_form(iq3s_serve : string = "") : ModelForm =>
     cpu_cells_form(backend = "portable", iq3s_serve = iq3s_serve)
 
