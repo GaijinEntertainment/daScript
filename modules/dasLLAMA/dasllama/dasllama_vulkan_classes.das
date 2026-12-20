@@ -1226,6 +1226,94 @@ class QsaSelectReg : QsaSelectT {
     }
 }
 
+//! `QsaSelectPartsT`: a part's largest score, the histogram cleared
+[vk_dispatch(name = "qsa_selp1_cls", grid = "wgs", params = "wgs : int64")]
+class QsaSelParts1 : QsaSelectPartsT {
+    override STAGE = 1
+    override SG_ORDER = true
+
+    [spirv_kernel(local_size_x = 1024, name = "qsa_selp1_cls_spv")]
+    def run {
+        qsa_select_parts_body()
+    }
+}
+
+//! `QsaSelectPartsT`: the row's scores onto the histogram
+[vk_dispatch(name = "qsa_selp2_cls", grid = "wgs", params = "wgs : int64")]
+class QsaSelParts2 : QsaSelectPartsT {
+    override STAGE = 2
+    override SG_ORDER = true
+
+    [spirv_kernel(local_size_x = 1024, name = "qsa_selp2_cls_spv")]
+    def run {
+        qsa_select_parts_body()
+    }
+}
+
+//! `QsaSelectPartsT`: the bar's bin and the mask bytes over it
+[vk_dispatch(name = "qsa_selp3_cls", grid = "wgs", params = "wgs : int64")]
+class QsaSelParts3 : QsaSelectPartsT {
+    override STAGE = 3
+    override SG_ORDER = true
+
+    [spirv_kernel(local_size_x = 1024, name = "qsa_selp3_cls_spv")]
+    def run {
+        qsa_select_parts_body()
+    }
+}
+
+//! `QsaSelectPartsT`: one workgroup a row: the bar and the kept blocks of its bin
+[vk_dispatch(name = "qsa_selp4_cls", grid = "wgs", params = "wgs : int64")]
+class QsaSelParts4 : QsaSelectPartsT {
+    override STAGE = 4
+    override SG_ORDER = true
+
+    [spirv_kernel(local_size_x = 1024, name = "qsa_selp4_cls_spv")]
+    def run {
+        qsa_select_parts_body()
+    }
+}
+
+//! `QsaSelectPartsT`: a token step's pick lists
+[vk_dispatch(name = "qsa_selp5_cls", grid = "wgs", params = "wgs : int64")]
+class QsaSelParts5 : QsaSelectPartsT {
+    override STAGE = 5
+    override SG_ORDER = true
+
+    [spirv_kernel(local_size_x = 1024, name = "qsa_selp5_cls_spv")]
+    def run {
+        qsa_select_parts_body()
+    }
+}
+
+//! whether the device runs the 1,024-thread workgroups of the selection in parts, in subgroups of 32
+def qsa_select_parts_device_fits : bool => g_gpu.max_wg_invocations >= int64(QSA_SELW_WG) && g_gpu.subgroup_size == 32l
+
+//! whether the selection in parts serves the rows: their shape (`qsa_select_parts_shape_fits`), the device, and the stamps
+def qsa_select_parts_fits(cap, parts : int64) : bool {
+    return false if (!qsa_select_parts_shape_fits(cap, parts) || !qsa_select_parts_device_fits())
+    return ensure_qsa_selp1_cls() && ensure_qsa_selp2_cls() && ensure_qsa_selp3_cls() && ensure_qsa_selp4_cls() && ensure_qsa_selp5_cls()
+}
+
+//! a set a launch of the selection in parts, over [score, tok, mask, list, scratch]
+def set_qsa_select_parts(bufs : uint64 const[5]; sizes : int64 const[5]; gbits : uint const[5]) : VkDescriptorSet[5] {
+    let b = qsa_select_parts_bindings(bufs)
+    let n = qsa_select_parts_bindings(sizes)
+    let g = qsa_select_parts_bindings(gbits)
+    return fixed_array(set_qsa_selp1_cls(b, n, g), set_qsa_selp2_cls(b, n, g), set_qsa_selp3_cls(b, n, g), set_qsa_selp4_cls(b, n, g), set_qsa_selp5_cls(b, n, g))
+}
+
+//! the rows' masks over `parts` parts a row in four launches, and their pick lists in a fifth where `list`
+def enc_qsa_select_parts(raw : VkCommandBuffer; var h : VkHaz; var sets : VkDescriptorSet[5]; var pc : GkQsaArgs; rows, parts : int64; list : bool) {
+    enc_qsa_selp1_cls(raw, h, sets[0], pc, rows * parts)
+    enc_qsa_selp2_cls(raw, h, sets[1], pc, rows * parts)
+    enc_qsa_selp3_cls(raw, h, sets[2], pc, rows * parts)
+    enc_qsa_selp4_cls(raw, h, sets[3], pc, rows)
+    if (list) {
+        enc_qsa_selp5_cls(raw, h, sets[4], pc, rows * parts)
+    }
+}
+
 let QSA_SEL_REG_CAP = 8192l   //! the blocks of a plane the register selection serves: 32 a thread
 
 [vk_dispatch(name = "qsa_list_cls", grid = "wgs", params = "wgs : int64")]

@@ -50,7 +50,8 @@ require _discrete_cells   // nolint:STYLE030,LINT019 — I8_SENTINEL_BITS and th
 //! dasVulkan, and every one but the n-gram shard cut's (host code) without a Vulkan device; the cm2 arms off a coopmat2 device created in cm2 mode; the QSA score tile's arm without
 //! KHR cooperative matrices at subgroup 32; the slot legs of the rotated
 //! residual GEMV's cell and of the load-ahead GEMV's under a `DASLLAMA_VK_ALT_STAMPS` pin; a class rail a device declines; the
-//! n-gram gather's cell on a device created without shaderInt64.
+//! n-gram gather's cell on a device created without shaderInt64; the cell of the indexer's selection in parts on a device without
+//! 1,024-thread workgroups in subgroups of 32.
 
 let private NAN_HALF = 0x7E00   //! the sentinel half no kernel writes: a NaN
 let private NEG_ZERO_HALF = uint16(0x8000)   //! the half -0: a device's half conversion may land it as +0
@@ -6345,6 +6346,78 @@ def test_vkd_qsa_seams(t0 : T?) {
                 let after = length([for (w in range(words)); w; where got[rows * words + w] != 0xFFFFFFFFu])
                 t |> equal(after, 0, "qsa_select wide: the mask row past the rows keeps its fill ({after} words moved)")
             }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+//! the selection in parts over `c`'s rows - token rows under `wtok`, else a window's from position `c.pos[0]` - their masks
+//! `row0` rows into the plane: its masks against the CPU picks, a token step's pick lists against the CPU lists over them
+def private qsa_parts_arm(t : T?; tag : string; c : QsaPartsCase; keep : int; wtok : bool; row0 : int) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let cap = c.cap
+        let rows = length(c.pos)
+        let words = cap / 32
+        let lw = int(qsa_list_words(int64(keep)))
+        let parts = qsa_select_parts_of(int64(cap), int64(cap))
+        t |> success(qsa_select_parts_fits(int64(cap), parts), "{tag}: {parts} parts of 8,192 blocks serve")
+        var inscope toks <- qst_toks(c.pos)
+        with_cell_planes() $(var cp : CellPlanes) {
+            let sp = cp |> in_(c.sc)
+            let tp = cp |> in_plain(toks)
+            let mp = cp |> out_words(int64((row0 + rows) * words) * 4l, NAN_SENTINEL_BITS)
+            let lp = cp |> out_words(int64((row0 + rows) * lw) * 4l, NAN_SENTINEL_BITS)
+            let wp = cp |> out_words(int64(rows) * int64(QSA_SELP_WORDS) * 4l, NAN_SENTINEL_BITS)
+            var s = cp |> cls_set(fixed_array(sp, tp, mp, lp, wp), @@set_qsa_select_parts)
+            var pa = GkQsaArgs(ratio = uint(QST_RATIO), keep = uint(keep), cap = uint(cap), rows = uint(rows), wtok = wtok ? 1u : 0u,
+                pos0 = uint(c.pos[0]), row0 = uint(row0), lw = uint(lw))
+            cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                enc_qsa_select_parts(rw, h, s, pa, int64(rows), parts, wtok)
+            }
+            var inscope got <- cp |> plane_as(mp, type<uint>, (row0 + rows) * words)
+            var inscope want <- [for (_i in range(row0 * words)); NAN_SENTINEL_BITS]
+            want |> push_from(qsa_select_ref(c.sc, c.pos, keep, cap, QST_RATIO))
+            check_exact(t, "{tag}, keep {keep}, {parts} parts: the masks against the CPU picks", got, want)
+            var inscope got_list <- cp |> plane_as(lp, type<uint>, (row0 + rows) * lw)
+            var inscope want_list <- [for (_i in range((row0 + rows) * lw)); NAN_SENTINEL_BITS]
+            if (wtok) {
+                delete want_list
+                want_list <- qsa_list_ref(want, words, c.pos, 0, QST_RATIO, keep, lw, rows, NAN_SENTINEL_BITS)
+            }
+            check_exact(t, "{tag}, keep {keep}, {parts} parts: the pick lists {wtok ? "against the CPU lists" : "keep their fill"}", got_list, want_list)
+        }
+    }
+}
+
+[test(description = "The indexer selection in parts on the Vulkan tier (`enc_qsa_select_parts`, a 1,024-thread workgroup every 8,192 score blocks) writes the CPU picks' masks and the CPU pick lists word for word: token rows over a plane of 32,768 blocks at keep 16, 512 and 2048 - a row that keeps every seen block, rows whose last part is short or empty, a row whose bar is zero and a row of five score values, both past the rank and onto the pass search - two rows over the 270,336 blocks a 1,048,576 context takes, once ranked at the bar and once past the rank, and a window's six rows from position 39,997, their masks three rows into the plane, the rows ahead of them and the list plane at their fill")]
+def test_vkd_qsa_select_parts(t0 : T?) {
+    t0 |> run("the selection in parts == the CPU picks and lists") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            if (!qsa_select_parts_device_fits()) {
+                t |> skip("the selection in parts needs 1,024-thread workgroups in subgroups of 32 ({g_gpu.max_wg_invocations} invocations, subgroups of {g_gpu.subgroup_size} here)")
+                return
+            }
+            t |> success(!qsa_select_parts_fits(8192l, 1l) && !qsa_select_parts_fits(65l * 8192l, 65l) && !qsa_select_parts_fits(20480l, 2l),
+                "one part, parts past a row's scratch and a plane of no whole parts keep the one workgroup a row")
+            let tokens <- qsa_parts_token_case()
+            for (keep in fixed_array(16, 512, 2048)) {
+                qsa_parts_arm(t, "token rows", tokens, keep, true, 0)
+            }
+            let keep = 512
+            for (crowded in fixed_array(false, true)) {
+                let deep <- qsa_parts_deep_case(crowded)
+                for (r in range(2)) {
+                    let n = qsa_bar_bin_count(deep, r, keep, QST_RATIO)
+                    t |> success((n > int(QSA_SEL_CAND)) == crowded, "deep row {r}: the bar's bin holds {n} scores, {crowded ? "past" : "within"} the {QSA_SEL_CAND} the selection ranks")
+                }
+                qsa_parts_arm(t, "rows at a 1,048,576 context, {crowded ? "a crowded" : "a thin"} bin at the bar", deep, keep, true, 0)
+            }
+            qsa_parts_arm(t, "a window's rows", qsa_parts_window_case(), keep, false, 3)
         } else {
             t |> skip("dasVulkan not present")
         }

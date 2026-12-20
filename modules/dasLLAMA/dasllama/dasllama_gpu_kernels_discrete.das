@@ -10777,6 +10777,494 @@ class template QsaSelectT : GkWgScan {
     }
 }
 
+let QSA_SELW_WG = 1024u   //! the threads of a 1,024-thread selection's workgroup: two histogram bins a thread
+
+let SELX_BIN = 0        //! `QsaSelWgT.selx`: the bar's bin,
+let SELX_AHEAD = 1      //! ... the scores above that bin,
+let SELX_COUNT = 2      //! ... the bin's count,
+let SELX_GATHERED = 3   //! ... the bin's scores gathered so far,
+let SELX_BAR = 4        //! ... the bar,
+let SELX_ABOVE = 5      //! ... and the bin's scores above the bar
+
+//! what the 1,024-thread selections share: the workgroup's shared words and its reductions over them
+[ |> template_struct_instance]
+class template QsaSelWgT {
+    @template_constant SG_ORDER : bool = false   //!< count a thread's place by whole subgroups of 32, for a home whose local invocation ids promise no subgroup order
+    @workgroup selc : uint[64]     //! the bar bin's scores
+    @workgroup selx : uint[8]      //! the row's words every thread reads, the `SELX_*` places
+    @workgroup selr : uint[64]     //! a reduction's subgroup partials, two slots: a reduction never writes the slot the last one read
+
+    //! the thread's place in the order the prefixes run over
+    def selw_tid() : uint {
+        static_if (SG_ORDER) {
+            return gl_SubgroupID * 32u + gl_SubgroupInvocationID
+        } else {
+            return gl_LocalInvocationID.x
+        }
+    }
+
+    def selw_bin(bits, top : uint) : uint => min((top - bits) >> QSA_SEL_BIN_SHIFT, QSA_SEL_BINS - 1u)
+
+    //! the set bits of a mask byte
+    def selw_ones(b : uint) : uint {
+        let pairs = b - ((b >> 1u) & 0x55u)
+        let quads = (pairs & 0x33u) + ((pairs >> 2u) & 0x33u)
+        return (quads + (quads >> 4u)) & 0x0Fu
+    }
+
+    //! the workgroup's largest `v`: a subgroup's by shuffles, the subgroups' behind one barrier - each subgroup reduces the partials itself
+    def selw_max_into(v, slot : uint; var top : uint&) {
+        var m = v
+        for [unroll] (k in range(5)) {
+            m = max(m, subgroupShuffleXor(m, 1u << uint(k)))
+        }
+        if (gl_SubgroupInvocationID == 0u) {
+            selr[slot * 32u + gl_SubgroupID] = m
+        }
+        barrier()
+        var g = selr[slot * 32u + gl_SubgroupInvocationID]
+        for [unroll] (k in range(5)) {
+            g = max(g, subgroupShuffleXor(g, 1u << uint(k)))
+        }
+        top = g
+    }
+
+    //! the workgroup's sum of `v`, the same way
+    def selw_sum_into(v, slot : uint; var tot : uint&) {
+        var m = v
+        for [unroll] (k in range(5)) {
+            m += subgroupShuffleXor(m, 1u << uint(k))
+        }
+        if (gl_SubgroupInvocationID == 0u) {
+            selr[slot * 32u + gl_SubgroupID] = m
+        }
+        barrier()
+        var g = selr[slot * 32u + gl_SubgroupInvocationID]
+        for [unroll] (k in range(5)) {
+            g += subgroupShuffleXor(g, 1u << uint(k))
+        }
+        tot = g
+    }
+
+    //! the sum of `v` over the threads ahead of this one: a subgroup's prefix by shuffles, then the subgroups' totals' prefix
+    def selw_prefix_into(v, slot : uint; var cum : uint&) {
+        let lane = gl_SubgroupInvocationID
+        var pre = v
+        for [unroll] (k in range(5)) {
+            let o = subgroupShuffle(pre, (lane - (1u << uint(k))) & 31u)
+            if (lane >= (1u << uint(k))) {
+                pre += o
+            }
+        }
+        if (lane == 31u) {
+            selr[slot * 32u + gl_SubgroupID] = pre
+        }
+        barrier()
+        var wp = selr[slot * 32u + lane]
+        for [unroll] (k in range(5)) {
+            let o = subgroupShuffle(wp, (lane - (1u << uint(k))) & 31u)
+            if (lane >= (1u << uint(k))) {
+                wp += o
+            }
+        }
+        let prior = subgroupShuffle(wp, (gl_SubgroupID - 1u) & 31u)
+        cum = (gl_SubgroupID == 0u ? 0u : prior) + pre - v
+    }
+}
+
+let QSA_SELP_PARTS = 64u                                   //! the parts a row's scratch holds: a part `8 * QSA_SELW_WG` blocks
+let QSA_SELP_HIST = QSA_SELP_PARTS                         //! a row's scratch words: the parts' largest scores, then the histogram,
+let QSA_SELP_CANDN = QSA_SELP_HIST + QSA_SEL_BINS          //! ... the bar bin's scores gathered so far,
+let QSA_SELP_CAND = QSA_SELP_CANDN + 1u                    //! ... those scores,
+let QSA_SELP_CANDP = QSA_SELP_CAND + QSA_SEL_CAND          //! ... the part each of them sits in,
+let QSA_SELP_CANDB = QSA_SELP_CANDP + QSA_SEL_CAND         //! ... and the block each of them is,
+let QSA_SELP_INFO = QSA_SELP_CANDB + QSA_SEL_CAND          //! ... the row's words the stages hand on, eight of them:
+let QSA_SELP_AHEAD = QSA_SELP_INFO + 1u                    //! ... the scores above the bar's bin,
+let QSA_SELP_BIN_COUNT = QSA_SELP_INFO + 2u                //! ... that bin's count,
+let QSA_SELP_BAR = QSA_SELP_INFO + 3u                      //! ... the bar,
+let QSA_SELP_NEED = QSA_SELP_INFO + 4u                     //! ... and the ties the row keeps;
+let QSA_SELP_TIES = QSA_SELP_INFO + 8u                     //! ... a part's scores at the bar,
+let QSA_SELP_ABOVE = QSA_SELP_TIES + QSA_SELP_PARTS        //! ... and above it
+let QSA_SELP_WORDS = QSA_SELP_ABOVE + QSA_SELP_PARTS
+
+let QSA_STAGE_PART_MAX = 1   //! `QsaSelectPartsT.STAGE`: a part's largest score, the histogram cleared
+let QSA_STAGE_BINS = 2       //! ... the row's scores onto the histogram's bins
+let QSA_STAGE_BAR_BIN = 3    //! ... the bar's bin, its scores gathered, the mask bytes over it
+let QSA_STAGE_BAR = 4        //! ... one workgroup a row: the bar by rank, the kept blocks of its bin
+let QSA_STAGE_LISTS = 5      //! ... a token step's pick lists
+
+//! The selection over a row that sees more blocks than one workgroup's threads hold in registers, `QsaSelectT`'s masks bit
+//! for bit: a workgroup a PART of `8 * QSA_SELW_WG` blocks, a thread its part's eight scores in registers, the parts of a row
+//! on as many of the card's units - where the one workgroup a row re-reads a thread's blocks off the plane every pass, on one
+//! unit. Four launches for the masks and a fifth for the pick lists, `STAGE` each, what the parts of a row share in the row's
+//! scratch words (`scr`, `QSA_SELP_WORDS` a row): (1) a part's largest score, the histogram cleared; (2) the row's scores
+//! onto the histogram's bins under the row's largest; (3) the bar's bin, found by every part alike, the part's scores of that
+//! bin with the part and the block each is, its count of the scores over that bin, and the part's mask bytes with the blocks
+//! over the bin set; (4) ONE workgroup a row: the bar by rank among the bin's scores, each part's scores at the bar and above
+//! it, and the bin's kept blocks set in the mask - or, where the bin holds more than `QSA_SEL_CAND` (a row of ties), a bit a
+//! pass over the whole row, then one more pass for the parts' counts and the mask; (5) a token step's rows alone: the part's
+//! mask bytes again and its pick-list entries, the list's places counted over the parts ahead of it. A window's list kernel
+//! reads the masks the fourth launch left. The grid is the rows by the parts the launch gives a row, the fourth launch's the
+//! rows
+[ |> template_struct_instance]
+class template QsaSelectPartsT : QsaSelWgT {
+    @template_constant STAGE : int = 1   //!< the launch a stamp is, a `QSA_STAGE_*`: the stamping macro takes the number
+    @ssbo @binding = 0 @readonly score : array<float>   //! the scores [rows x cap]
+    @ssbo @binding = 1 @readonly tok : array<uint>      //! the token block as words
+    @ssbo @binding = 2 mask8 : array<uint8>             //! the masks as bytes: `cap / 8` a row, a block a bit
+    @ssbo @binding = 3 lst : array<uint>                //! the rows' pick lists, `QsaListT`'s: `lw` words a row
+    @ssbo @binding = 4 scr : array<uint>                //! the rows' scratch words
+    @ssbo @binding = 5 @readonly score4 : array<uint4>  //! the scores again, four a word: a thread's eight are two loads, the warp's in a row
+    @ssbo @binding = 6 maskw : array<uint>              //! the masks again as words, `cap / 32` a row: the fourth launch sets the bar bin's kept blocks a bit at a time
+    @workgroup selh : uint[2048]                        //! a part's histogram: the row's words take a part's counts a bin, not a score at a time
+    @kargs pa : GkQsaArgs
+
+    //! the row's largest score off the parts' largest, the workgroup's every thread
+    def selp_top(sr, parts : uint; var top : uint&) {
+        let tid = selw_tid()
+        var pm = 0u
+        if (tid < parts) {
+            pm = scr[sr + tid]
+        }
+        selw_max_into(pm, 0u, top)
+    }
+
+    def qsa_select_parts_body {   // nolint:STYLE037,STYLE038 - five stages over one prologue and one register set, a stamp a stage
+        let parts = max(gl_NumWorkGroups.x / max(pa.rows, 1u), 1u)
+        let row = gl_WorkGroupID.x / parts
+        let part = gl_WorkGroupID.x % parts
+        let tid = selw_tid()
+        let pos = pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row
+        let seen = (pos + 1u) / max(pa.ratio, 1u)
+        let whole = seen <= pa.keep
+        let sr = row * QSA_SELP_WORDS
+        static_if (STAGE == QSA_STAGE_BAR) {
+            let xcount = scr[sr + QSA_SELP_BIN_COUNT]
+            let ahead = scr[sr + QSA_SELP_AHEAD]
+            var bar = 0u
+            var need = 0u
+            if (!whole) {   // the row's one workgroup: every thread takes a branch alike
+                if (xcount <= QSA_SEL_CAND) {
+                    if (tid < QSA_SEL_CAND) {
+                        selc[tid] = tid < xcount ? scr[sr + QSA_SELP_CAND + tid] : 0u
+                    }
+                    barrier()
+                    let bar_rank = pa.keep - ahead
+                    if (tid < xcount) {
+                        let v = selc[tid]
+                        var gt = 0u
+                        var ge = 0u
+                        for [unroll] (q in range(64)) {
+                            if (uint(q) < xcount) {
+                                gt += selc[q] > v ? 1u : 0u
+                                ge += selc[q] >= v ? 1u : 0u
+                            }
+                        }
+                        if (gt < bar_rank && bar_rank <= ge) {
+                            selx[SELX_BAR] = v
+                            selx[SELX_ABOVE] = gt
+                        }
+                    }
+                    barrier()
+                    bar = selx[SELX_BAR]
+                    need = pa.keep - (ahead + selx[SELX_ABOVE])
+                    if (tid < QSA_SELP_PARTS) {   // a part's scores at the bar and above it: the ones its third launch counted over the bar's bin, and its share of that bin
+                        var above = scr[sr + QSA_SELP_ABOVE + tid]
+                        var ties = 0u
+                        for [unroll] (q in range(64)) {
+                            if (uint(q) < xcount && scr[sr + QSA_SELP_CANDP + uint(q)] == tid) {
+                                above += selc[q] > bar ? 1u : 0u
+                                ties += selc[q] == bar ? 1u : 0u
+                            }
+                        }
+                        scr[sr + QSA_SELP_TIES + tid] = ties
+                        scr[sr + QSA_SELP_ABOVE + tid] = above
+                    }
+                    if (tid < xcount) {   // the bar bin's score this thread ranked: kept above the bar, and at it while the ties ahead of its block leave room
+                        let v = selc[tid]
+                        let blk = scr[sr + QSA_SELP_CANDB + tid]
+                        var kept = v > bar
+                        if (v == bar) {
+                            var ties_ahead = 0u
+                            for [unroll] (q in range(64)) {
+                                if (uint(q) < xcount && selc[q] == bar && scr[sr + QSA_SELP_CANDB + uint(q)] < blk) {
+                                    ties_ahead++
+                                }
+                            }
+                            kept = ties_ahead < need
+                        }
+                        if (kept) {
+                            let _m = atomicOr(maskw[(pa.row0 + row) * (pa.cap / 32u) + blk / 32u], 1u << (blk & 31u))
+                        }
+                    }
+                } else {   // a row of ties: a bit a pass over the whole row, a thread its share of the plane
+                    let own = max((seen + QSA_SELW_WG - 1u) / QSA_SELW_WG, 1u)
+                    let f0 = tid * own
+                    let fb = row * pa.cap + f0
+                    let fmine = f0 < seen ? min(own, seen - f0) : 0u
+                    var bit = 32u
+                    while (bit > 0u) {
+                        bit--
+                        let cand = bar | (1u << bit)
+                        var c = 0u
+                        var i4 = 0u
+                        while (i4 < fmine) {
+                            c += float_bits_to_uint(score[fb + i4]) >= cand ? 1u : 0u
+                            i4++
+                        }
+                        var tot = 0u
+                        selw_sum_into(c, bit & 1u, tot)
+                        if (tot >= pa.keep) {
+                            bar = cand
+                        }
+                    }
+                    var above = 0u
+                    var mine_ties = 0u
+                    var i5 = 0u
+                    while (i5 < fmine) {
+                        let v5 = float_bits_to_uint(score[fb + i5])
+                        above += v5 > bar ? 1u : 0u
+                        mine_ties += v5 == bar ? 1u : 0u
+                        i5++
+                    }
+                    var atot = 0u
+                    selw_sum_into(above, 1u, atot)
+                    need = pa.keep - min(atot, pa.keep)
+                    var tie_at = 0u   // the ties of the threads ahead of this one: the row's ties are kept in block order
+                    selw_prefix_into(mine_ties, 0u, tie_at)
+                    if (tid < QSA_SELP_PARTS) {   // the parts' scores at the bar and above it, counted here: a thread's share of the row crosses parts
+                        scr[sr + QSA_SELP_TIES + tid] = 0u
+                        scr[sr + QSA_SELP_ABOVE + tid] = 0u
+                    }
+                    memoryBarrierBuffer()   // the cleared counts reach the threads that add to them
+                    barrier()
+                    var i6 = 0u
+                    while (i6 < fmine) {
+                        let v = float_bits_to_uint(score[fb + i6])
+                        let its = (f0 + i6) / (8u * QSA_SELW_WG)
+                        var kept = v > bar
+                        if (v > bar) {
+                            let _a = atomicAdd(scr[sr + QSA_SELP_ABOVE + its], 1u)
+                        } elif (v == bar) {
+                            let _t = atomicAdd(scr[sr + QSA_SELP_TIES + its], 1u)
+                            kept = tie_at < need
+                            tie_at++
+                        }
+                        if (kept) {   // the third launch set the blocks over the bar's bin; the bin's own are set here
+                            let _m = atomicOr(maskw[(pa.row0 + row) * (pa.cap / 32u) + (f0 + i6) / 32u], 1u << ((f0 + i6) & 31u))
+                        }
+                        i6++
+                    }
+                }
+                if (tid == 0u) {
+                    scr[sr + QSA_SELP_BAR] = bar
+                    scr[sr + QSA_SELP_NEED] = need
+                }
+            }
+        } else {
+            let b0 = (part * QSA_SELW_WG + tid) * 8u
+            let sb = row * pa.cap + b0
+            let mine = b0 < seen ? min(8u, seen - b0) : 0u
+            var lo = uint4(0u, 0u, 0u, 0u)
+            var hi = uint4(0u, 0u, 0u, 0u)
+            if (!whole && mine > 0u) {
+                lo = score4[sb / 4u]
+                hi = score4[sb / 4u + 1u]
+            }
+            var sc : uint[8]
+            sc[0] = lo.x
+            sc[1] = lo.y
+            sc[2] = lo.z
+            sc[3] = lo.w
+            sc[4] = hi.x
+            sc[5] = hi.y
+            sc[6] = hi.z
+            sc[7] = hi.w
+            for [unroll] (z in range(8)) {
+                if (uint(z) >= mine) {
+                    sc[z] = 0u
+                }
+            }
+            static_if (STAGE == QSA_STAGE_PART_MAX) {
+                var mxb = 0u
+                for [unroll] (z in range(8)) {
+                    mxb = max(mxb, sc[z])   // an empty slot holds 0, under every score
+                }
+                var ptop = 0u
+                selw_max_into(mxb, 0u, ptop)
+                if (tid == 0u) {
+                    scr[sr + part] = ptop
+                }
+                if (part == 0u) {
+                    scr[sr + QSA_SELP_HIST + tid * 2u] = 0u
+                    scr[sr + QSA_SELP_HIST + tid * 2u + 1u] = 0u
+                    if (tid == 0u) {
+                        scr[sr + QSA_SELP_CANDN] = 0u
+                    }
+                }
+            }
+            static_if (STAGE == QSA_STAGE_BINS) {
+                var top = 0u
+                selp_top(sr, parts, top)
+                selh[tid * 2u] = 0u
+                selh[tid * 2u + 1u] = 0u
+                barrier()
+                var under = 0u   // the scores under every bin but the last: most of a row, counted off the histogram's words
+                for [unroll] (z in range(8)) {
+                    if (!whole && uint(z) < mine) {
+                        let bin = selw_bin(sc[z], top)
+                        if (bin == QSA_SEL_BINS - 1u) {
+                            under++
+                        } else {
+                            let _h = atomicAdd(selh[bin], 1u)
+                        }
+                    }
+                }
+                var unders = 0u
+                selw_sum_into(under, 1u, unders)
+                let h0 = selh[tid * 2u]
+                let h1 = selh[tid * 2u + 1u] + (tid == QSA_SELW_WG - 1u ? unders : 0u)
+                if (h0 != 0u) {
+                    let _a = atomicAdd(scr[sr + QSA_SELP_HIST + tid * 2u], h0)
+                }
+                if (h1 != 0u) {
+                    let _b = atomicAdd(scr[sr + QSA_SELP_HIST + tid * 2u + 1u], h1)
+                }
+            }
+            static_if (STAGE == QSA_STAGE_BAR_BIN) {
+                var top = 0u
+                selp_top(sr, parts, top)
+                let own0 = scr[sr + QSA_SELP_HIST + tid * 2u]   // thread t reads two bins, thread 0 the two of the largest scores
+                let own1 = scr[sr + QSA_SELP_HIST + tid * 2u + 1u]
+                var ahead = 0u
+                selw_prefix_into(own0 + own1, 1u, ahead)
+                if (!whole) {
+                    if (ahead < pa.keep && ahead + own0 >= pa.keep) {
+                        selx[SELX_BIN] = tid * 2u
+                        selx[SELX_AHEAD] = ahead
+                        selx[SELX_COUNT] = own0
+                    } elif (ahead + own0 < pa.keep && ahead + own0 + own1 >= pa.keep) {
+                        selx[SELX_BIN] = tid * 2u + 1u
+                        selx[SELX_AHEAD] = ahead + own0
+                        selx[SELX_COUNT] = own1
+                    }
+                }
+                barrier()
+                var first = whole ? (1u << mine) - 1u : 0u   // the thread's mask byte: every seen block of a row that keeps them all, else the blocks over the bar's bin - the bin's own wait for the fourth launch
+                if (!whole) {
+                    let xbin = selx[SELX_BIN]
+                    let xcount = selx[SELX_COUNT]
+                    if (part == 0u && tid == 0u) {
+                        scr[sr + QSA_SELP_AHEAD] = selx[SELX_AHEAD]
+                        scr[sr + QSA_SELP_BIN_COUNT] = xcount
+                    }
+                    var over_bar_bin = 0u
+                    for [unroll] (z in range(8)) {
+                        if (uint(z) < mine) {
+                            let bin = selw_bin(sc[z], top)
+                            if (bin < xbin) {
+                                over_bar_bin++
+                                first = first | (1u << uint(z))
+                            }
+                            if (bin == xbin && xcount <= QSA_SEL_CAND) {
+                                let slot = atomicAdd(scr[sr + QSA_SELP_CANDN], 1u)
+                                if (slot < QSA_SEL_CAND) {   // a launch with no first launch ahead of it (a timing lab's) finds the count unreset
+                                    scr[sr + QSA_SELP_CAND + slot] = sc[z]
+                                    scr[sr + QSA_SELP_CANDP + slot] = part
+                                    scr[sr + QSA_SELP_CANDB + slot] = b0 + uint(z)
+                                }
+                            }
+                        }
+                    }
+                    if (xcount <= QSA_SEL_CAND) {
+                        var over_bar_bin_total = 0u
+                        selw_sum_into(over_bar_bin, 0u, over_bar_bin_total)
+                        if (tid == 0u) {
+                            scr[sr + QSA_SELP_ABOVE + part] = over_bar_bin_total
+                        }
+                    }
+                }
+                mask8[(pa.row0 + row) * (pa.cap / 8u) + part * QSA_SELW_WG + tid] = uint8(first)
+            }
+            static_if (STAGE == QSA_STAGE_LISTS) {
+                let bar = scr[sr + QSA_SELP_BAR]
+                let need = scr[sr + QSA_SELP_NEED]
+                var ties_ahead = 0u
+                var kept_ahead = min(part * QSA_SELW_WG * 8u, seen)
+                if (!whole) {
+                    kept_ahead = 0u
+                    var q = 0u
+                    while (q < part) {
+                        let tq = scr[sr + QSA_SELP_TIES + q]
+                        kept_ahead += scr[sr + QSA_SELP_ABOVE + q] + min(tq, need - min(ties_ahead, need))
+                        ties_ahead += tq
+                        q++
+                    }
+                }
+                var ties = 0u
+                for [unroll] (z in range(8)) {
+                    ties += !whole && uint(z) < mine && sc[z] == bar ? 1u : 0u
+                }
+                var before = 0u
+                if (!whole && scr[sr + QSA_SELP_TIES + part] != 0u) {   // a part with no score at the bar orders no ties: its every thread reads the one count
+                    selw_prefix_into(ties, 0u, before)
+                }
+                before += ties_ahead
+                var first = 0u
+                for [unroll] (z in range(8)) {
+                    if (uint(z) < mine) {
+                        var on = whole || sc[z] > bar
+                        if (!whole && sc[z] == bar) {
+                            on = before < need
+                            before++
+                        }
+                        if (on) {
+                            first = first | (1u << uint(z))
+                        }
+                    }
+                }
+                let mb = (pa.row0 + row) * (pa.cap / 8u)
+                mask8[mb + part * QSA_SELW_WG + tid] = uint8(first)
+                {
+                    var at = 0u
+                    selw_prefix_into(selw_ones(first), 1u, at)
+                    at += kept_ahead
+                    let lb = (pa.row0 + row) * pa.lw
+                    for [unroll] (z in range(8)) {
+                        if (((first >> uint(z)) & 1u) != 0u) {
+                            if (at < pa.keep) {
+                                lst[lb + 1u + at] = b0 + uint(z)
+                            }
+                            at++
+                        }
+                    }
+                    if (part == 0u && tid == 0u) {
+                        let total = min(seen, pa.keep)
+                        let tail = (pos + 1u) % max(pa.ratio, 1u) != 0u
+                        if (tail) {
+                            lst[lb + 1u + total] = seen   // the block the row has not finished: its cells always attend
+                        }
+                        lst[lb] = total + (tail ? 1u : 0u)
+                    }
+                }
+            }
+        }
+    }
+}
+
+//! the parts a row of `blocks` seen blocks at the most takes over a plane of `cap` blocks, a part `8 * QSA_SELW_WG` blocks
+def qsa_select_parts_of(blocks, cap : int64) : int64 {
+    let per = int64(8u * QSA_SELW_WG)
+    return min((blocks + per - 1l) / per, cap / per)
+}
+
+//! whether rows of `parts` parts over a plane of `cap` blocks select in parts: the plane is whole parts, and a row takes two
+//! or more and no more than its scratch holds
+def qsa_select_parts_shape_fits(cap, parts : int64) : bool => cap % int64(8u * QSA_SELW_WG) == 0l && parts >= 2l && parts <= int64(QSA_SELP_PARTS)
+
+//! a stamp's seven bindings off its five planes [score, tok, mask, list, scratch]: the scores again four a word, the masks again as words
+def qsa_select_parts_bindings(planes : auto(TT) const[5]) : TT -const[7] => fixed_array(planes[0], planes[1], planes[2], planes[3], planes[4], planes[0], planes[2])
+
 //! a window row's picks as a list, off its mask: word 0 the entries, then the kept blocks in ascending order, then the block
 //! the row has not finished where it holds tail cells (they always attend) - the form a tile that gathers a row's cells
 //! reads. A workgroup a row; a round takes `WG` mask words, a thread a word, its bits placed by the round's exclusive scan

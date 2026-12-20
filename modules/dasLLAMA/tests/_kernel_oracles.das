@@ -8,6 +8,7 @@ options _dasllama_internal = true
 
 module _kernel_oracles shared public
 
+require daslib/cmp
 require dasllama/dasllama_lint public
 require math
 require dasllama/dasllama_math   // rope_scaled_tab, rope_scaled_neox_tab, rope_scaled_neox_tab_part, l2_norm_rows
@@ -1225,6 +1226,60 @@ def qsa_select_ref(sc : array<float>; pos : array<int>; keep, cap, ratio : int) 
         }
     }
     return <- mask
+}
+
+//! score rows of `cap` blocks off `base`, none negative: `zero_row` scores a block in nine, the rest zero; `tie_row` holds five values
+def qsa_tie_rows(base : array<float>; cap, zero_row, tie_row : int) : array<float> {
+    var sc <- [for (v in base); abs(v)]
+    for (b in range(cap)) {
+        sc[zero_row * cap + b] = b % 9 == 0 ? sc[zero_row * cap + b] : 0.0
+        sc[tie_row * cap + b] = float(b % 5) + 1.0
+    }
+    return <- sc
+}
+
+//! the rows a cell of the indexer's selection in parts reads: `cap` score blocks a row, each row at its position
+struct QsaPartsCase {
+    cap : int
+    pos : array<int>
+    sc : array<float>
+}
+
+//! token rows over four parts that see 10, 512, 32768, 17501, 100, 10001, 8195 and 20001 blocks; row 4 scores twelve of its
+//! hundred blocks, so its bar is zero, and row 7 holds five values, four thousand blocks each
+def qsa_parts_token_case : QsaPartsCase {
+    let cap = 32768
+    let pos <- [39, 2047, 131071, 70003, 399, 40003, 32779, 80003]
+    return <- QsaPartsCase(cap = cap, pos := pos, sc <- qsa_tie_rows(hash_fill(length(pos) * cap, 777u, 1000u, 500.0, 1.0), cap, 4, 7))
+}
+
+//! a window's six rows from position 39,997 over four parts: row 4 holds five values, two thousand blocks each, and row 5
+//! scores a block in nine
+def qsa_parts_window_case : QsaPartsCase {
+    let cap = 32768
+    return <- QsaPartsCase(cap = cap, pos <- [for (r in range(6)); 39997 + r], sc <- qsa_tie_rows(hash_fill(6 * cap, 4242u, 1000u, 500.0, 1.0), cap, 5, 4))
+}
+
+//! two rows over the 33 parts of a 1,048,576-position context, their scores spread over many octaves, or under `crowded` few, so
+//! the bar's bin holds more scores than the selection ranks
+def qsa_parts_deep_case(crowded : bool) : QsaPartsCase {
+    let cap = 270336
+    let e = crowded ? 4.0 : 32.0
+    return <- QsaPartsCase(cap = cap, pos <- [1048575, 600001],
+        sc <- [for (v in hash_fill(2 * cap, 99u, 1000003u, 500001.0, 1.0)); max(pow(abs(v), e), 1.0e-30)])
+}
+
+//! the scores of the bin row `r`'s bar falls in, as the selection's histogram counts them
+def qsa_bar_bin_count(c : QsaPartsCase; r, keep, ratio : int) : int {
+    let seen = (c.pos[r] + 1) / ratio
+    var bits <- [for (b in range(seen)); float_bits_to_uint(c.sc[r * c.cap + b])]
+    sort(bits) <| cmp_by(-_)
+    let bin = min((bits[0] - bits[keep - 1]) >> QSA_SEL_BIN_SHIFT, QSA_SEL_BINS - 1u)
+    var n = 0
+    for (v in bits) {
+        n += min((bits[0] - v) >> QSA_SEL_BIN_SHIFT, QSA_SEL_BINS - 1u) == bin ? 1 : 0
+    }
+    return n
 }
 
 //! The indexer's RMS norm and rope over the `hs` elements of `v` from `at`, in place: normed under the gain row at `go`, the

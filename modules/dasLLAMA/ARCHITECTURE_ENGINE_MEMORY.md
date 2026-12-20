@@ -115,7 +115,9 @@ site it serves (`rows_mma_feed_set_bytes`): 2.5 MiB at a site of 32,768.
 **An indexer layer on the Vulkan home holds regions x positions x key width halves of raw keys, and regions x (positions /
 ratio + 1) + `QSA_POOL_SLACK` rows of pooled ones** (`qsa_raw_bytes`, `qsa_pool_bytes`): 8 MiB and 2 MiB a layer at one
 region of 32,768 positions, a key width of 128 and a block of four rows, 100 MiB over ten layers. The rows' planes past the
-keys (`qsa_row_planes_bytes`) grow with the rows a pass takes and the blocks a row scores. `vk_rdec_home_scratch` counts them all.
+keys (`qsa_row_planes_bytes`) grow with the rows a pass takes and the blocks a row scores;
+the scratch of the selection in parts (`vk_qsa_selp_bytes`) is 5.0 MB at a context of 32,768 positions and past it, and none under it.
+`vk_rdec_home_scratch` counts them all.
 
 ### A trimmed lane's token table is touched at load {#token-table-page-touch}
 

@@ -22,6 +22,7 @@ require dasllama/dasllama_gpu_knee   // vk_alt_stamps: the batched cell pins the
 require dasllama/dasllama_lever   // with_put_back: the pin handed back however the cell leaves
 require ?vulkan dasllama/dasllama_vulkan_common   // set_vk_alt_device_rules_: the device's own alternates off for the batched cell
 require ?vulkan dasllama/dasllama_vulkan_decode   // vk_rdec_row_counts_split_alike: the joint cell's split precondition
+require ?vulkan dasllama/dasllama_vulkan_classes   // qsa_select_parts_device_fits: the deep indexer cell's device
 require _model_form   // own_load
 require _compares
 require _model_tier
@@ -46,7 +47,8 @@ require daslib/rtti   // this_context().last_exception: the pool cell's refusal
 // Vulkan tier's: each skips off the Vulkan home (`vulkan_home_asked`) and in a build without dasVulkan. Skips: no trunk
 // or head file under the models dir, the GPU tier not armed (DASLLAMA_GPU=1 on a device that serves the whole-model
 // driver), not `-jit`; the indexer codecs cell also skips under DASLLAMA_VK_KV32=1, which arms the f32 mirror over the codecs
-// it asks, and reads no window tile count where flash attention is off (DASLLAMA_VK_FA=0) or the device has no
+// it asks, and the indexer's selection-in-parts cell skips under it and on a device without 1,024-thread workgroups in subgroups
+// of 32; the codecs cell reads no window tile count where flash attention is off (DASLLAMA_VK_FA=0) or the device has no
 // cooperative-matrix tile path.
 // The n-gram gather cell skips on a Vulkan device with no 64-bit shader integers. The token-table cell is the CUDA home's:
 // it skips where the run does not ask that home (`cuda_home_asked`).
@@ -1028,6 +1030,106 @@ def test_gpu_resident_hc_micro_indexer_range(t0 : T?) {
                     t |> equal(g_gpu.own_dev_bytes, 0l, "... and the drop after it leaves no device byte counted against this context")
                 }
             }
+        }
+    }
+}
+
+let private QSA_DEEP_CTX = 131072l    //! a context whose score rows take five parts
+let private QSA_DEEP_PROMPT = 99000l  //! ... and a prompt whose last windows see past three of them
+let private QSA_DEEP_BAR_REL = 1.0e-6 //! the logged compare's bar, under the bit-for-bit one: the row one step off has to land past it
+
+struct private QsaDeepWalk {
+    rows : array<array<float>>   //! the prompt's row, then a row a fed token
+    ctx : int64                  //! the context the load took
+    layers : int64               //! the trunk's indexer layers
+    window : int64               //! the recordings of the parts' first stamp by the prompt
+    steps : int64                //! ... and by the fed steps, whose one command replays
+}
+
+//! micro-qwen4exp at a `QSA_DEEP_CTX` context, its indexer held to one workgroup a row under `one_wg`: `prompt` and `toks` fed after it
+[cold_path]
+def private indexer_deep_walk(t : T?; prompt, toks : array<int64>; one_wg : bool) : QsaDeepWalk {
+    var walk : QsaDeepWalk
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let was = vk_qsa_one_wg_probe()
+        with_put_back($ {
+            set_vk_qsa_one_wg_probe(was)
+        }) {
+            set_vk_qsa_one_wg_probe(one_wg)
+            var tr <- load_micro_form(0l, 1l, QSA_DEEP_CTX)
+            t |> success(moe_gpu_resident_active(), "the whole-model driver armed at a {QSA_DEEP_CTX} context (the load log names any decline)")
+            if (moe_gpu_resident_active()) {
+                walk.ctx = min(tr.config.seq_len, gpu_device_session_ctx_())
+                walk.layers = qsa_trunk_slots(tr.config)
+                tr.config.seq_len = walk.ctx
+                let key = "qsa_selp1_cls_spv"
+                let c0 = max(census(key), 0l)
+                var c1 = c0
+                var s <- create_session(tr, mirror_kv_dtype())
+                walk.rows <- feed_logits(tr, s, prompt, toks) $ {
+                    c1 = max(census(key), 0l)
+                }
+                walk.window = c1 - c0
+                walk.steps = max(census(key), 0l) - c1
+                served_every_call(t)
+                delete s
+            }
+            delete tr
+            moe_gpu_drop_model()
+        }
+    }
+    return <- walk
+}
+
+//! whether this run's Vulkan device serves the indexer's selection in parts, its skip registered where not
+def private qsa_parts_ready(t : T?) : bool {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        if (g_env_vulkan.vk_kv32 != 0l) {
+            t |> skip("DASLLAMA_VK_KV32=1 arms the f32 mirror, which the indexer declines - the cell needs it unset")
+            return false
+        }
+        if (!vk_moe_init()) {
+            t |> skip("no Vulkan device")
+            return false
+        }
+        if (!qsa_select_parts_device_fits()) {
+            t |> skip("the selection in parts needs 1,024-thread workgroups in subgroups of 32 ({g_gpu.max_wg_invocations} invocations, subgroups of {g_gpu.subgroup_size} here)")
+            return false
+        }
+        return true
+    } else {
+        return false
+    }
+}
+
+[test(description = "Driver against itself, on micro-qwen4exp on the Vulkan home at a 131072-position context behind a 99000-token prompt: the indexer's selection in parts serves the deep windows and every indexer layer of the fed steps' command - none with the probe holding the load to one workgroup a row - and the prompt's row and six fed steps' rows are the one-workgroup load's bit for bit, each a step off another row of it")]
+def test_gpu_resident_hc_micro_indexer_deep(t0 : T?) {
+    return if (!family_on(t0, "qwen4exp"))
+    t0 |> run("micro-qwen4exp: the selection in parts behind a 99000-token prompt") @(t : T?) {
+        if (!micro_ready(t) || !vulkan_home_asked(t, "the one-workgroup probe is the Vulkan tier's") || !qsa_parts_ready(t)) return
+        with_dasllama_jobque_() {
+            var pa <- resident_prompt(QSA_DEEP_PROMPT)
+            var toks <- resident_feed(QSA_STEPS)
+            t |> equal(long_length(pa), 99000l, "the prompt is 99000 tokens")
+            t |> equal(long_length(toks), 6l, "six steps are fed after it")
+            var want <- indexer_deep_walk(t, pa, toks, true)
+            var got <- indexer_deep_walk(t, pa, toks, false)
+            t |> equal(got.ctx, 131072l, "the load took the 131072-position context")
+            t |> equal(want.window + want.steps, 0l, "control: the one-workgroup load records no part")
+            t |> success(got.window > 0l && got.window <= got.layers * 8l, "the windows past 98304 positions, where a row takes four parts, select in parts and the ones under it do not ({got.window} recorded over {got.layers} layers)")
+            t |> equal(got.steps, got.layers, "every indexer layer of the fed steps' one command selects in parts")
+            t |> equal(long_length(got.rows), 7l, "the prompt's row and six steps' rows landed")
+            if (long_length(got.rows) == 7l && long_length(want.rows) == 7l) {
+                feed_steps_within(t, "micro indexer deep: ", QSA_DEEP_PROMPT, got.rows, want.rows, toks, QSA_DEEP_BAR_REL, "the load in parts", "the one-workgroup load")
+                for (st, g, w in count(), got.rows, want.rows) {
+                    t |> success(all_finite(g), "row {st} is finite")
+                    t |> equal(mismatch_exact(g, w), 0, "row {st} is the one-workgroup load's bit for bit")
+                }
+            }
+            delete got
+            delete want
+            delete pa
+            delete toks
         }
     }
 }

@@ -1227,7 +1227,7 @@ def public vk_ext_roster(phys : VkPhysicalDevice) : array<VkExtEntry> {
         VkExtEntry(name = "subgroupSizeControl at {want} lanes over the device's {int(sgw.own)} (Vulkan 1.3)",
             present = want > 0l && uint(want) != sgw.own && compute_subgroup_size_pinnable(phys, uint(want)),
             knob = "DASLLAMA_VK_SUBGROUP", off = want <= 0l,
-            rides = "every class pipeline pinned at that width: the coopmat tiles, the h128 attention twin and the tower tiles on a wave64 RDNA device; a device already at it pins nothing, and one that cannot pin serves the sdot4 tiles and the scalar attention"),
+            rides = "every class pipeline pinned at that width: the coopmat tiles, the h128 attention twin, the tower tiles and the QSA indexer's selection in parts on a wave64 RDNA device; a device already at it pins nothing, and one that cannot pin serves the sdot4 tiles and the scalar attention"),
         VkExtEntry(name = "VK_KHR_shader_integer_dot_product", present = integer_dot_product_supported(phys),
             rides = "the sdot4 integer tiles and the quant dot kernels; the tier is disabled without it"),
         VkExtEntry(name = "VK_KHR_cooperative_matrix", present = has_cm,
@@ -1251,7 +1251,7 @@ def public vk_ext_roster(phys : VkPhysicalDevice) : array<VkExtEntry> {
             knob = "DASLLAMA_VK_XFERQ", off = !g_env_vulkan.vk_xferq,
             rides = "the transfer queue that overlaps streamed weight copies with compute and lands the resident commands' rows behind a compute-timeline wait - the token command's logits and picks (or, for a sampled stream, the selection's four planes), the NextN draft's and the same-slab verify's, and the carry row every one of them lands beside; the per-expert chain's copies into the ring and the hot pool's DMA fill of a decode step's misses (DASLLAMA_GPU_HOT_DMA) ride it too; without it the compute timeline stands alone, the copies ride the compute queue, each command copies its own landing under its fence, and the pool's misses take the host fill"),
         VkExtEntry(name = "maxComputeWorkGroupInvocations of 1024 or more", present = props.limits.maxComputeWorkGroupInvocations >= 1024u,
-            rides = "the classifier tail's selection kernel, a 1024-thread workgroup a row ({int(props.limits.maxComputeWorkGroupInvocations)} here): a sampled stream's step lands its rows' survivors instead of the rows; and the silero VAD's recurrence (`TowerVadLstm`, one 1024-thread workgroup walks every chunk); and the decode rows' residual step, a row on 1024 lanes (`cls_ar_w`); without it every step lands its rows, the VAD declines `device` to the CPU and the residual step keeps its 256-lane stamp"),
+            rides = "the classifier tail's selection kernel, a 1024-thread workgroup a row ({int(props.limits.maxComputeWorkGroupInvocations)} here): a sampled stream's step lands its rows' survivors instead of the rows; and the silero VAD's recurrence (`TowerVadLstm`, one 1024-thread workgroup walks every chunk); and the decode rows' residual step, a row on 1024 lanes (`cls_ar_w`); and, at subgroup 32, the QSA indexer's selection in parts past 32768 positions (`QsaSelectPartsT`); without it every step lands its rows, the VAD declines `device` to the CPU, the residual step keeps its 256-lane stamp and the indexer selects on one 256-thread workgroup a row"),
         VkExtEntry(name = "computeFullSubgroups (subgroupSizeControl, Vulkan 1.3)", present = compute_full_subgroups_supported(phys),
             knob = "DASLLAMA_VK_FULLSG", off = !g_env_vulkan.vk_fullsg,
             rides = "full subgroups on the one-dimensional workgroups, an A/B arm off by default"),
@@ -2674,6 +2674,7 @@ def has_dense_triple(L : RLayer) : bool => L.b1 >= 0l
 //! head's rows the head's own
 struct QsaTokSets {
     query, query16, select, list : VkDescriptorSet
+    select_parts : VkDescriptorSet[5]   //! the selection in parts, a set a launch (`set_qsa_select_parts`); unset where `RDec.qsa_parts` is 1
 }
 
 //! the indexer's sets that bind one indexer layer's key planes: a token step's, or a window's (`score_cm2` is the window's alone)
@@ -3051,6 +3052,9 @@ struct RDec {
     qsa_slots, qsa_nh, qsa_hs, qsa_ratio, qsa_keep, qsa_half, qsa_seq, qsa_cap : int64
     qsa_lw : int64                   //! a decode row's words in the pick lists: the count, the kept blocks, the unfinished block
     qsa_list_dev : uint64            //! the decode rows' pick lists (`QsaListT`), the indexer layers' attention reads
+    qsa_parts : int64                //! the parts a row of the seat's whole score plane selects in, 1 = one workgroup a row (`QsaSelectPartsT`)
+    qsa_selp_bytes : int64
+    qsa_selp_dev : uint64            //! ... and the scratch words of `VK_QSA_PARTS_ROWS` rows, a token step's and a window's
     qsa_tile : bool                  //! a verify's rows score on the KHR tile (`QsaScoreKhr` under `wtok`) off the half-float queries
     qsa_q16_dev : uint64             //! ... the rows' roped query heads as half floats
     qsa_q16_bytes : int64
@@ -3075,6 +3079,7 @@ struct RDec {
     pf_qsa_gathers : bool            //! the window being recorded attends through the gather tile (`pf_qsa_keys`)
     pf_s_qsa_select_reg : VkDescriptorSet   //! the register selection's set, where the class serves (`pf_qsa_sel_reg`)
     pf_qsa_sel_reg : bool
+    pf_s_qsa_select_parts : VkDescriptorSet[5]     //! the window's sets of the selection in parts
     pf_qsa_ga_said : bool            //! the load said why its indexer layers have no gather tile
     pf_qsa_tile : bool               //! the window scores on the KHR tile (`QsaScoreKhr`) off the half-float queries
     pf_qsa_tile_cm2 : bool           //! ... or on the cm2 tile (`QsaScoreCm2`) off the projected rows, where the KHR tile does not serve

@@ -1974,8 +1974,13 @@ the pooled halves outside the rows' blocks untouched, the forms over another reg
 bit to `QsaSelect` on the same scores in one command and both to the CPU picks - rows keeping every seen block, a bar over
 distinct scores, ties at the bar under keep 16 and 5 (the lower block wins), the bar at 0, a row whose seen blocks end inside
 the last thread's 32 - off the token block and over a window chunk at `row0` 3 whose lead mask rows and the row past it keep
-their sentinel; `test_vkd_qsa_list` holds the pick list (`QsaList`) exact to its CPU form (`qsa_list_ref` in
-`_kernel_oracles.das`) over the whole plane - word 0 the entries, the kept seen blocks ascending and at most keep, the
+their sentinel; `test_vkd_qsa_select_parts` holds the selection in parts (`enc_qsa_select_parts`, a workgroup every 8,192
+score blocks of a row) exact to the CPU picks and lists - token rows over four parts at keep 16, 512 and 2048 with a row
+whose bar is zero and a row of ties, two rows over the 33 parts of a 1,048,576 context, the histogram bin the bar falls in
+holding no more scores than the selection ranks (`QSA_SEL_CAND`), and more (counted on the CPU, `qsa_bar_bin_count`), and a
+window's rows whose lead mask rows and lists keep their sentinel; `test_vkd_qsa_list` holds the pick list (`QsaList`) exact
+to its CPU form (`qsa_list_ref` in `_kernel_oracles.das`) over the whole plane - word 0 the entries, the kept seen blocks
+ascending and at most keep, the
 unfinished block where the row has tail cells, every other word at its sentinel - on a plane of 256 blocks (one round, keep
 16: rows keeping every seen block, exactly keep, more set bits than keep, an empty list) and one of 16384 (two rounds, keep 48,
 picks in both, rows from `row0` 2), bits at and past the seen blocks set, seen counts off the 32 grid, each row kind asserted
@@ -3067,6 +3072,10 @@ no room, and the model drop after it leaves no device byte counted.
 `test_gpu_resident_hc_micro_regions_past_dense` runs the two sessions in turn and then in batched steps behind prompts of 3400 and
 3000 tokens, past the indexer's dense rows, on a two-region load at 8192 positions: each reads what it reads alone, so its raw and
 pooled keys are its own region's.
+`test_gpu_resident_hc_micro_indexer_deep` loads the model at a 131072-position context twice, the first load held to one
+workgroup a row by the probe (`set_vk_qsa_one_wg_probe`) - driver against itself. Behind a 99000-token prompt, the second
+load's windows past 98304 positions and its every fed step select in parts, counted, and all its rows are the first load's
+bit for bit.
 `test_gpu_resident_hc_micro_indexer_rows` holds the carry of a session's raw indexer keys behind a 3400-token prompt, past
 the indexer's dense rows, on a one-region load asked whole at 8192 positions: a session whose region another session takes
 reads, once it takes the region back, the rows of the session that never moved within 1e-4 of a row's max, and a prefix

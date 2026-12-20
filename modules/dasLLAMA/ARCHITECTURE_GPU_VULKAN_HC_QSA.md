@@ -25,7 +25,7 @@ binds the pick list plane. The draft head's slot is the seat's last (`vk_rdec_se
 its rows read the head's own token block, so its dispatches ride sets of their own over that block
 (`RDec.qsa_head`, `rd_qsa_tok_sets`) and the planes the trunk's sets read and write.
 
-Between a layer's K/V store and its attention the token command runs seven dispatches over its rows
+Between a layer's K/V store and its attention the token command runs seven dispatches over its rows, ten where they select in parts
 (`rd_encode_qsa`): the projections off the block input (`qsa_proj_cls`), the raw keys into the
 region's rows at the rows' positions (`qsa_store_cls`), the block a row's position completes
 pooled (`qsa_pool_cls`, a no-op on the other rows), the query heads normed and rotated in place
@@ -37,6 +37,20 @@ block, so one recorded command serves every position. A row that sees no more bl
 indexer keeps gets every seen block's bit, so the same command serves the dense rows. A pass that
 stores K/V rows alone - the head's warm rows of a verify round - runs the first three and stops: the rows
 carry their keys and attend to nothing.
+
+**A context past 8,192 score blocks (32,768 positions at four a block) selects in parts** (`QsaSelectPartsT`, the CUDA
+home's body, `#cuda-token-step-shapes`; `enc_qsa_select_parts`, `g_rd.qsa_parts`): a 1,024-thread workgroup every 8,192
+blocks, four launches for the masks and a fifth for a token step's pick lists, word for word what `qsa_select_cls` and
+`qsa_list_tok_cls` write. The one workgroup a row holds a thread's scores in registers up to 32,768 blocks and re-reads
+its share of the plane every one of its 32 passes past them, so its time jumps there: on a Radeon 8060S a token row's
+selection takes 40 us at 131,072 positions, 282 at 262,144 and 1,578 at 1,048,576, the parts 17, 17 and 21. A prompt
+window, whose chunk of rows fills the card at one workgroup a row, takes the parts from four of them
+(`PF_QSA_PARTS_MIN`), `VK_QSA_PARTS_ROWS` rows a launch at most - the rows the scratch the step and the window share
+holds: 14 us a row at 1,048,576 positions there, where one workgroup a row takes 1,673 and a 4,096-row window at
+524,288 positions loses the device. The prefixes count threads by subgroup
+(`SG_ORDER`): Vulkan promises no order between a thread's index in the workgroup and its lane. They count whole
+subgroups, as every reduction here over a workgroup of whole subgroups does. A device without 1,024-thread workgroups in
+subgroups of 32 keeps the one workgroup a row (`qsa_select_parts_fits`), and the load says so.
 
 **Where the f16 GEMM serves on the KHR arm the scores are a cooperative-matrix tile's** (`qsa_tile`: a head
 size a multiple of 16, a plane capacity a multiple of 64). The queries land as half floats
@@ -72,7 +86,7 @@ rows `pf_qsa_key_rows`: the projections, the store and the pool, the rows' posit
 the head's prompt warm writes its rows' keys through the same key rows ahead of its K/V store. A window that holds a
 row past the dense rows then runs the queries over its rows and the scores and picks a chunk of
 rows at a time - the scores of every row at once do not fit a plane - into a mask a row (the scores on the KHR tile where it serves, `pf_qsa_tile`, on the cm2 tile on a device in the cm2 mode, `pf_qsa_tile_cm2`: `qsa_score_cm2_cls` multiplies 64 rows' query heads by 32 blocks' pooled keys a workgroup off the projected rows, a head's product rectified and summed as tiles, a block a row does not see landing -1; the selection in its
-register form over a plane of `QSA_SEL_REG_CAP` blocks, `qsa_select_reg_cls`), and its
+register form over a plane of `QSA_SEL_REG_CAP` blocks, `qsa_select_reg_cls`, and in parts from four of them), and its
 attention is the gated KHR flash tile's masked stamp (`fa_khr_h256_g_qsa_cls`, f32 and f16 out):
 the mask joins the causal test, and a step whose every key is dropped adds nothing. The cm2
 tile masks by index alone, so its masked stamp (`fa_cm2_h256_g_qsa_cls`) takes the picks as a
@@ -143,7 +157,7 @@ microseconds, whatever it computes. The 256-thread stamps
 and every stamp writes their masks bit for bit. The one workgroup a row holds a thread's scores in registers up to
 8,192 seen blocks; past them a thread re-reads its share of the plane every pass, on one SM - 1.3 ms a row at the
 270,336 blocks a row sees at a 1,048,576 context, seven tenths of that step. A context that reaches past 8,192 blocks
-takes the selection in parts (`QsaSelectPartsCuT`, `cud_qsa_select_parts_enc`; `DASLLAMA_CUDA_ALT`'s bit 32 cleared
+takes the selection in parts (`QsaSelectPartsT`, `cud_qsa_select_parts_enc`; `DASLLAMA_CUDA_ALT`'s bit 32 cleared
 keeps the one workgroup): a workgroup every 8,192 blocks, a thread its eight scores in registers, a row's parts on as
 many SMs, in launches that meet in a row's scratch words - a part's largest score; the histogram under the row's
 largest; the bar's bin, found by every part alike, the part's scores of that bin, its count of the scores over it and

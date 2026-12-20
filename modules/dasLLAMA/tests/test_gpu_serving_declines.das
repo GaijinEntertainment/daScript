@@ -1245,7 +1245,7 @@ def private with_default_home_scratch(blk : block<() : void>) {
     }, blk)
 }
 
-[test(description = "With dasVulkan, the Vulkan home's scratch charges a region exactly the indexer planes it holds - a raw key a position and a pooled key a block, a 128-wide half-float key, over ten indexer layers of 32768 positions and four cells a block - and charges a model with no indexer nothing")]
+[test(description = "With dasVulkan, the Vulkan home's scratch charges a region exactly the indexer planes it holds - a raw key a position and a pooled key a block, a 128-wide half-float key, over ten indexer layers of 32768 positions and four cells a block - with the scratch of the selection in parts where a row's scores take two parts and none where they take one, and charges a model with no indexer nothing")]
 def test_vk_home_scratch_qsa_region(t : T?) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
         if (gpu_want_cuda()) {
@@ -1257,12 +1257,19 @@ def test_vk_home_scratch_qsa_region(t : T?) {
         let keys = 10l * (32768l + 8193l + 64l) * 256l   // the score tile's 64 pooled rows of slack behind a layer's
         let weights = 10l * (640l * 2048l * 2l + 2l * 128l * 4l) + 64l * 4l   // a layer's projections and gains, the rope's frequencies
         let row = 640l * 4l + 16384l / 8l + 528l * 4l   // a row's projections, mask and pick list
-        let step = 16l * (row + 16384l * 4l) + 32l * 1024l   // sixteen token rows with their scores, and their queries' halves
+        let selp = 512l * 2441l * 4l   // the selection in parts: 512 rows of 2,441 words
+        let step = 16l * (row + 16384l * 4l) + 32l * 1024l + selp   // sixteen token rows with their scores, their queries' halves, and the selection's scratch
         let window = 2048l * row + 67108864l + 2064l * 1024l   // the window's rows, its score scratch, and its queries' halves
         t |> equal(one, keys + weights + step + window, "one region costs its keys, the projections and the row planes")
         ask.regions = 2l
         let two = rdec_home_scratch(ask)
         t |> equal(two - one, 10l * (32768l + 8193l) * 256l, "one more region costs its raw keys and its pooled keys")
+        ask.regions = 1l
+        ask.seq_cap = 32764l   // a row's scores come to one part of 8,192 blocks
+        let keys1 = 10l * (32764l + 8192l + 64l) * 256l
+        let row1 = row - 8192l / 8l
+        t |> equal(rdec_home_scratch(ask), keys1 + weights + 16l * (row1 + 8192l * 4l) + 32l * 1024l + 2048l * row1 + 67108864l + 2064l * 1024l,
+            "rows of one part hold no scratch for the selection in parts")
         ask.qsa_slots = 0l
         t |> equal(rdec_home_scratch(ask), 0l, "a model with no indexer layer asks nothing of this home")
     } else {
@@ -2288,6 +2295,34 @@ def test_ple_f32_tile_gates(t : T?) {
             t |> success(!ple_proj_hw(1536l), "the resident projection's f16 rows take the word-pair stamp at the E2B's even dim")
             t |> success(ple_proj_hw(1537l), "... and the halfword stamp at an odd one")
             g_gpu = live
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+[test(description = "On a Vulkan device shell the indexer's selection in parts takes 1,024 invocations a workgroup and subgroups of 32, and a prompt window's rows select in parts from four of them on, no more than the scratch's 512 rows a launch where the score plane holds more")]
+def test_vk_qsa_parts_gates(t : T?) {
+    t |> run("the selection in parts: its device, and a window's parts and rows a launch") @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            var shell = GpuState(max_wg_invocations = 1024l, subgroup_size = 32l)
+            var live = g_gpu
+            g_gpu = unsafe(addr(shell))
+            t |> success(qsa_select_parts_device_fits(), "the control: 1,024 invocations in subgroups of 32 take it")
+            shell.subgroup_size = 64l
+            t |> success(!qsa_select_parts_device_fits(), "subgroups of 64 decline")
+            shell.subgroup_size = 32l
+            shell.max_wg_invocations = 1023l
+            t |> success(!qsa_select_parts_device_fits(), "... and so does a device under 1,024 invocations a workgroup")
+            g_gpu = live
+            let split = @@(seat_parts, cap : int64) : int2 {
+                let shape = pf_qsa_select_shape(seat_parts, 1l << 28l, cap, 2048l)
+                return int2(int(shape.parts), int(shape.rows))
+            }
+            t |> equal(split |> invoke(33l, 4l * 8192l), int2(4, 512), "four parts select in parts, 512 rows a launch of the 2048 the plane holds")
+            t |> equal(split |> invoke(33l, 33l * 8192l), int2(33, 248), "33 parts take the 248 rows the plane holds")
+            t |> equal(split |> invoke(33l, 3l * 8192l), int2(1, 2048), "three parts select on one workgroup a row, the window whole")
+            t |> equal(split |> invoke(1l, 4l * 8192l), int2(1, 2048), "... and so do four under a load holding one")
         } else {
             t |> skip("dasVulkan not present")
         }
