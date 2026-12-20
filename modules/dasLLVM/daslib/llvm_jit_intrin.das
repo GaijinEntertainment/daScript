@@ -166,12 +166,6 @@ let g_intrin_lookup <- {
     // variant
         "$::set_variant_index" => @@intrinsic_builtin_set_variant_index,
         "$::variant_index" => @@intrinsic_builtin_variant_index,
-// math - scatter gather
-    "math::gather" => @@intrinsic_math_gather,
-    "math::store_neq_mask" => @@intrinsic_math_store_neq_mask,
-    "math::gather_store_neq_mask" => @@intrinsic_math_gather_store_mask,
-    "math::gather_store_stride" => @@intrinsic_math_gather_store_stride,
-    "math::u8x4_gather_store" => @@intrinsic_math_u8x4_gather_store,
 // math
     "math::sign" => @@intrinsic_math_sign,
     "math::saturate" => @@intrinsic_math_saturate,
@@ -2780,24 +2774,6 @@ def intrinsic_memset16(var ctx : JitCtx; _expr : ExprCallFunc?; arguments : arra
     return build_memset_16(ctx, ctx.types.t_int16, ptr, arguments[1], size)
 }
 
-def intrinsic_math_gather(var ctx : JitCtx; _expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    var ptr = LLVMBuildPointerCast(ctx.builder, arguments[0], LLVMPointerType(ctx.types.t_int32, 0u), "")
-    var ix = LLVMBuildExtractElement(ctx.builder, arguments[1], ctx.types.ConstI32(0ul), "")
-    var iy = LLVMBuildExtractElement(ctx.builder, arguments[1], ctx.types.ConstI32(1ul), "")
-    var iz = LLVMBuildExtractElement(ctx.builder, arguments[1], ctx.types.ConstI32(2ul), "")
-    var iw = LLVMBuildExtractElement(ctx.builder, arguments[1], ctx.types.ConstI32(3ul), "")
-    var xaddr = LLVMBuildGEP2(ctx.builder, ctx.types.t_int32, ptr, ix, "")
-    var yaddr = LLVMBuildGEP2(ctx.builder, ctx.types.t_int32, ptr, iy, "")
-    var zaddr = LLVMBuildGEP2(ctx.builder, ctx.types.t_int32, ptr, iz, "")
-    var waddr = LLVMBuildGEP2(ctx.builder, ctx.types.t_int32, ptr, iw, "")
-    var res = LLVMGetUndef(ctx.types.LLVMInt4Type())
-    res = LLVMBuildInsertElement(ctx.builder, res, LLVMBuildLoad2(ctx.builder, ctx.types.t_int32, xaddr, ""), ctx.types.ConstI32(0ul), "")
-    res = LLVMBuildInsertElement(ctx.builder, res, LLVMBuildLoad2(ctx.builder, ctx.types.t_int32, yaddr, ""), ctx.types.ConstI32(1ul), "")
-    res = LLVMBuildInsertElement(ctx.builder, res, LLVMBuildLoad2(ctx.builder, ctx.types.t_int32, zaddr, ""), ctx.types.ConstI32(2ul), "")
-    res = LLVMBuildInsertElement(ctx.builder, res, LLVMBuildLoad2(ctx.builder, ctx.types.t_int32, waddr, ""), ctx.types.ConstI32(3ul), "")
-    return res
-}
-
 // Emitters for f16_cvt::f16_to_f32 / f32_to_f16 (gate: g_f16_cvt_intrin_lookup — aarch64, or x64
 // with F16C). The half IR lowers to scalar fcvt / vcvtph2ps+vcvtps2ph and the loop vectorizer widens
 // it to the packed forms. NaN caveat (documented at the f16_cvt module): hardware quietens sNaN and
@@ -3465,103 +3441,6 @@ def intrinsic_mx4_dequant64_x64(var ctx : JitCtx; _expr : ExprCallFunc?; argumen
     var wrt = LLVMBuildStore(ctx.builder, w, dptr)
     LLVMSetAlignment(wrt, 1u)
     return w
-}
-
-def intrinsic_math_store_neq_mask(var ctx : JitCtx; _expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    var ptr = LLVMBuildPointerCast(ctx.builder, arguments[0], LLVMPointerType(ctx.types.LLVMInt4Type(), 0u), "")
-    var value = arguments[1]
-    var mask_v = arguments[2]
-    var mask = LLVMBuildICmp(ctx.builder, LLVMIntPredicate.LLVMIntEQ, value, mask_v, "")
-    var dest = LLVMBuildLoad2(ctx.builder, ctx.types.LLVMInt4Type(), ptr, "")
-    LLVMSetAlignment(dest, 4u)
-    var res = LLVMBuildSelect(ctx.builder, mask, dest, value, "")
-    var wrt = LLVMBuildStore(ctx.builder, res, ptr)
-    LLVMSetAlignment(wrt, 4u)
-    return res
-}
-
-def intrinsic_math_gather_store_mask(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    let arg_gather <- [ arguments[1], arguments[2]]
-    var gather = intrinsic_math_gather(ctx, expr, arg_gather)
-    let arg_store_mask <- [ arguments[0], gather, arguments[3]]
-    return intrinsic_math_store_neq_mask(ctx, expr, arg_store_mask)
-}
-
-def intrinsic_math_gather_store_stride(var ctx : JitCtx; _expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    // gather
-    var ptr = LLVMBuildPointerCast(ctx.builder, arguments[2], LLVMPointerType(ctx.types.t_int32, 0u), "")
-    var ix = LLVMBuildExtractElement(ctx.builder, arguments[3], ctx.types.ConstI32(0ul), "")
-    var iy = LLVMBuildExtractElement(ctx.builder, arguments[3], ctx.types.ConstI32(1ul), "")
-    var iz = LLVMBuildExtractElement(ctx.builder, arguments[3], ctx.types.ConstI32(2ul), "")
-    var iw = LLVMBuildExtractElement(ctx.builder, arguments[3], ctx.types.ConstI32(3ul), "")
-    var X = LLVMBuildLoad2(ctx.builder, ctx.types.t_int32, LLVMBuildGEP2(ctx.builder, ctx.types.t_int32, ptr, ix, ""), "")
-    var Y = LLVMBuildLoad2(ctx.builder, ctx.types.t_int32, LLVMBuildGEP2(ctx.builder, ctx.types.t_int32, ptr, iy, ""), "")
-    var Z = LLVMBuildLoad2(ctx.builder, ctx.types.t_int32, LLVMBuildGEP2(ctx.builder, ctx.types.t_int32, ptr, iz, ""), "")
-    var W = LLVMBuildLoad2(ctx.builder, ctx.types.t_int32, LLVMBuildGEP2(ctx.builder, ctx.types.t_int32, ptr, iw, ""), "")
-    // write it out
-    var stride = arguments[1]
-    var out = LLVMBuildPointerCast(ctx.builder, arguments[0], LLVMPointerType(ctx.types.t_int32, 0u), "")
-    LLVMBuildStore(ctx.builder, X, out)
-    out = LLVMBuildGEP2(ctx.builder, ctx.types.t_int32, out, stride, "")
-    LLVMBuildStore(ctx.builder, Y, out)
-    out = LLVMBuildGEP2(ctx.builder, ctx.types.t_int32, out, stride, "")
-    LLVMBuildStore(ctx.builder, Z, out)
-    out = LLVMBuildGEP2(ctx.builder, ctx.types.t_int32, out, stride, "")
-    LLVMBuildStore(ctx.builder, W, out)
-    return out
-}
-
-
-/*
-    __forceinline void v_scatter ( void * _ptr, vec4f index, vec4f value ) {
-        // write 4 floats to memory, using 4 uint32_t indices
-        auto ptr = (float *) _ptr
-        auto i = v_cast_vec4i(index)
-        ptr[uint32_t(v_extract_xi(i))] = v_extract_x(value)
-        ptr[uint32_t(v_extract_yi(i))] = v_extract_y(value)
-        ptr[uint32_t(v_extract_zi(i))] = v_extract_z(value)
-        ptr[uint32_t(v_extract_wi(i))] = v_extract_w(value)
-    }
-*/
-
-/*
-    __forceinline void v_scatter_mask ( void * _ptr, vec4f index, vec4f value, vec4f mask_v ) {
-        // write 4 floats to memory, using 4 uint32_t indices, but only for floats, where value[i]!=mask_v[i]
-        auto ptr = (float *) _ptr
-        auto mask = v_cmp_eqi(v_cast_vec4i(mask_v), v_cast_vec4i(value))
-        auto i = v_cast_vec4i(index)
-        if ( !v_extract_xi(mask) ) ptr[uint32_t(v_extract_xi(i))] = v_extract_x(value)
-        if ( !v_extract_yi(mask) ) ptr[uint32_t(v_extract_yi(i))] = v_extract_y(value)
-        if ( !v_extract_zi(mask) ) ptr[uint32_t(v_extract_zi(i))] = v_extract_z(value)
-        if ( !v_extract_wi(mask) ) ptr[uint32_t(v_extract_wi(i))] = v_extract_w(value)
-    }
-*/
-
-// gather_store_neq_mask
-// def intrinsic_gather_store_neq_mask
-
-def intrinsic_math_u8x4_gather_store(var ctx : JitCtx; _expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    // gather
-    var ptr = LLVMBuildPointerCast(ctx.builder, arguments[1], LLVMPointerType(ctx.types.t_int8, 0u), "")
-    var ix = LLVMBuildExtractElement(ctx.builder, arguments[2], ctx.types.ConstI32(0ul), "")
-    var iy = LLVMBuildExtractElement(ctx.builder, arguments[2], ctx.types.ConstI32(1ul), "")
-    var iz = LLVMBuildExtractElement(ctx.builder, arguments[2], ctx.types.ConstI32(2ul), "")
-    var iw = LLVMBuildExtractElement(ctx.builder, arguments[2], ctx.types.ConstI32(3ul), "")
-    var X = LLVMBuildLoad2(ctx.builder, ctx.types.t_int8, LLVMBuildGEP2(ctx.builder, ctx.types.t_int8, ptr, ix, ""), "")
-    var Y = LLVMBuildLoad2(ctx.builder, ctx.types.t_int8, LLVMBuildGEP2(ctx.builder, ctx.types.t_int8, ptr, iy, ""), "")
-    var Z = LLVMBuildLoad2(ctx.builder, ctx.types.t_int8, LLVMBuildGEP2(ctx.builder, ctx.types.t_int8, ptr, iz, ""), "")
-    var W = LLVMBuildLoad2(ctx.builder, ctx.types.t_int8, LLVMBuildGEP2(ctx.builder, ctx.types.t_int8, ptr, iw, ""), "")
-    // write it out
-    var stride = ctx.types.ConstI32(1ul)
-    var out = LLVMBuildPointerCast(ctx.builder, arguments[0], LLVMPointerType(ctx.types.t_int8, 0u), "")
-    LLVMBuildStore(ctx.builder, X, out)
-    out = LLVMBuildGEP2(ctx.builder, ctx.types.t_int8, out, stride, "")
-    LLVMBuildStore(ctx.builder, Y, out)
-    out = LLVMBuildGEP2(ctx.builder, ctx.types.t_int8, out, stride, "")
-    LLVMBuildStore(ctx.builder, Z, out)
-    out = LLVMBuildGEP2(ctx.builder, ctx.types.t_int8, out, stride, "")
-    LLVMBuildStore(ctx.builder, W, out)
-    return out
 }
 
 def intrinsic_math_roundi(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
