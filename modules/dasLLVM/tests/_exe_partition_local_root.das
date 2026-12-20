@@ -3,7 +3,7 @@ options gen2
 require _exe_partition_local_lib
 require daslib/strings_boost
 
-// The split exe's partition-local fixture: each line answers through
+// The partition-local fixture: each line answers through
 // one way of reaching an always-inline function of the library.
 
 [export]

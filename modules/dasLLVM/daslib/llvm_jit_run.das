@@ -42,7 +42,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0x23282139c8280d35ul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0x39388d01d8fd27c8ul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -292,7 +292,7 @@ def private irgen_functions(jit_target : JitTarget; ctx : Context?; var uids : U
 //! the DLL cache exports one table of {name key, aot hash,
 //! wrapper}, not a symbol per function: a PE image holds at
 //! most 65535 exports
-[macro_function]
+[macro_function, arch(at="../ARCHITECTURE_JIT_ENTRY.md#partition-local")]
 def private emit_jit_fn_table(prog : Program?; uids : UidNodes?; funcs : array<FunctionPtr>) {
     assume t = g_prim_t
     let entry_t = StructType(t, [t.t_int64, t.t_int64, t.LLVMVoidPtrType()])
@@ -300,9 +300,12 @@ def private emit_jit_fn_table(prog : Program?; uids : UidNodes?; funcs : array<F
     entries |> reserve(length(funcs) + 1)
     for (fn in funcs) {
         let name = uids.get_dll_fn_name(fn).publ()
-        var wrapper = LLVMGetNamedFunction(g_mod, name)
-        if (wrapper == null) {
-            wrapper = LLVMAddFunctionWithType(g_mod, name, LLVMFunctionType(t.t_void))
+        var wrapper = LLVMConstPointerNull(t.LLVMVoidPtrType())
+        if (!(g_partition_local |> key_exists(intptr(fn)))) {
+            wrapper = LLVMGetNamedFunction(g_mod, name)
+            if (wrapper == null) {
+                wrapper = LLVMAddFunctionWithType(g_mod, name, LLVMFunctionType(t.t_void))
+            }
         }
         var fields = [t.ConstI64(hash(name)), t.ConstI64(get_function_aot_hash(prog, fn)), wrapper]
         entries |> push(LLVMConstNamedStruct(entry_t, array_data_ptr(fields), 3u))
@@ -939,7 +942,7 @@ struct public JitRun {
 def public run_jit(prog : Program?; var ctx : Context?) : JitRun =>
     run_jit(prog, ctx, jit_cli_options_or_default())
 
-[macro_function]
+[macro_function, arch(at="../ARCHITECTURE_JIT_ENTRY.md#partition-local")]
 def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions) : JitRun {  // nolint:STYLE037,STYLE038 - the JIT backend driver: one linear codegen pipeline over the plan; the phases share the module/target state and do not survive a split
     var run = JitRun(ok = true)
     let totalTime = ref_time_ticks()
@@ -1048,11 +1051,9 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
     settle_panic_wrappers(prog, funcs)
     to_log(LOG_INFO, "LLVM JIT: {length(g_panic_wrapped)} of {length(funcs)} functions "
         + "get a panic wrapper\n")
-    if (g_jit_split_exe) {
-        settle_partition_local(prog, funcs)
-        to_log(LOG_INFO, "LLVM JIT: {length(g_partition_local)} of {length(funcs)} functions "
-            + "stay local to their partition\n")
-    }
+    settle_partition_local(prog, funcs, jit_split)
+    to_log(LOG_INFO, "LLVM JIT: {length(g_partition_local)} of {length(funcs)} functions "
+        + "stay local to their partition\n")
     // emit_aot_object always writes an object even with no functions to emit (a fully-no_aot
     // module): an empty .o with just the fileinfo ctor, so the build always has the file it
     // expects and those functions interpret at load (as Program::linkCppAot skips them).
@@ -1341,7 +1342,9 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
             } else {
                 for (fun in funcs) {
                     let simfun = get_function_by_mangled_name_hash(hash(get_mangled_name(fun)), *ctx)
-                    var gen = generate_llvm_code(g_dynamic_lib_handle, uids.get_dll_fn_name(fun), false)
+                    let fmna = uids.get_dll_fn_name(fun)
+                    var gen = (g_partition_local |> key_exists(intptr(fun)) ? null
+                        : generate_llvm_code(g_dynamic_lib_handle, fmna, false))
                     if (gen != null) {
                         gen |> unsafe(instrument_jit(simfun, fun.at, *ctx))
                     } else {

@@ -225,6 +225,7 @@ def public create_uid_nodes(prog : Program?; funcs : array<FunctionPtr>; gen_exe
 }
 
 
+//! `wrapper` is null for a function the DLL holds only inlined
 struct JitFnEntry {
     key : uint64
     hash : uint64
@@ -241,7 +242,7 @@ class public DLLHandle {
         handle = handle_
         let first = handle != null ? handle |> get_function_address(JIT_FN_TABLE) : null
         var e = unsafe(reinterpret<JitFnEntry?>(first))
-        while (e != null && e.wrapper != null) {
+        while (e != null && e.key != 0ul) {
             fn_entries[e.key] = e
             e = unsafe(e + 1)
         }

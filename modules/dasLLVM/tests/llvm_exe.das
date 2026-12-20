@@ -451,9 +451,6 @@ def test_exe_split_obj_cache(t : T?) {
 }
 
 let private PARTITION_LOCAL_ROOT = "modules/dasLLVM/tests/_exe_partition_local_root.das"
-let private PARTITION_LOCAL_LINES = ("OUTER 17\nCALLED 12\nPOINTER 17\nGLOBAL 48\nNAME 31\n"
-    + "STARTED 6\n")
-
 [test(description = "a split -exe drops the standalone copy of an always-inline function only its own module calls and keeps the ones a call from another module, an address, a name, a global's initializer or an init reaches; a new call from another module brings the dropped one back past the object cache", timeout = 1200)]
 def test_exe_split_partition_local(t : T?) {
     with_temp_dir(t, "llvm_exe_partition_local") $(dir) {

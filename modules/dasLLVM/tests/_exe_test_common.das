@@ -27,6 +27,11 @@ def with_temp_dir(t : T?; tag : string; blk : block<(dir : string) : void>) {
     rmdir_rec_result(dir)
 }
 
+//! what `_exe_partition_local_root.das` prints, a line for each way
+//! of reaching an always-inline function of its library
+let PARTITION_LOCAL_LINES = ("OUTER 17\nCALLED 12\nPOINTER 17\nGLOBAL 48\nNAME 31\n"
+    + "STARTED 6\n")
+
 def tail(s : string) : string => slice(s, max(0, length(s) - 400))
 
 //! what `text` holds between the first `open` and the `stop` after

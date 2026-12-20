@@ -11,6 +11,7 @@ require llvm/daslib/llvm_jit_plan
 require daslib/cpu_class
 require llvm/daslib/llvm_jit_sweep
 require _llvm_cache_common
+require _exe_test_common
 
 [test(description = "the JIT's compile-only escape emits no partition and reads no cached object, and the program still runs interpreted to the right answer")]
 def test_jit_compile_only(t : T?) {
@@ -399,6 +400,7 @@ struct private PartitionLocals {
     compiled : bool
     local_names : string
     local_names_without_root_main : string
+    local_names_in_one_unit : string
     local_names_under_real_wrappers : string
     library_key : uint64
     library_key_without_root_main : uint64
@@ -434,16 +436,19 @@ def private partition_locals_of(prog : Program?; library, root : Module?) : Part
     g_jit_wrappers = JitWrappers.panic
     settle_panic_wrappers(prog, all)
     res.library_key_without_local_set = fold_jit_only_inputs(prog, lib_funcs, 0ul)
-    settle_partition_local(prog, all)
+    settle_partition_local(prog, all, true)
     res.local_names = partition_local_names(all)
     res.library_key = fold_jit_only_inputs(prog, lib_funcs, 0ul)
+    settle_panic_wrappers(prog, all)
+    settle_partition_local(prog, all, false)
+    res.local_names_in_one_unit = partition_local_names(all)
     settle_panic_wrappers(prog, lib_funcs)
-    settle_partition_local(prog, lib_funcs)
+    settle_partition_local(prog, lib_funcs, true)
     res.local_names_without_root_main = partition_local_names(all)
     res.library_key_without_root_main = fold_jit_only_inputs(prog, lib_funcs, 0ul)
     g_jit_wrappers = JitWrappers.wrapper
     settle_panic_wrappers(prog, all)
-    settle_partition_local(prog, all)
+    settle_partition_local(prog, all, true)
     res.local_names_under_real_wrappers = partition_local_names(all)
     res.library_key_with_only_inner = key_with_only_local(prog, lib_funcs, "lib_inner")
     res.library_key_with_only_called = key_with_only_local(prog, lib_funcs, "lib_called")
@@ -453,7 +458,7 @@ def private partition_locals_of(prog : Program?; library, root : Module?) : Part
     return res
 }
 
-[test(description = "a split exe keeps an always-inline function local to its partition when its own module's calls alone reach it: a call from another module, an address, a global's initializer, an export and an init each keep its symbols, and another module's first call moves the partition's key")]
+[test(description = "an always-inline function is local to its partition when its own module's calls alone reach it: under split modules a call from another module keeps its symbols, an address, a global's initializer, an export and an init keep them in one unit too, and another module's first call moves the partition's key")]
 def test_partition_local_functions(t : T?) {
     var res : PartitionLocals
     compile_for_jit("{get_this_module_dir()}/_exe_partition_local_root.das", false) $(var program) {
@@ -465,6 +470,8 @@ def test_partition_local_functions(t : T?) {
         return
     }
     t |> equal(res.local_names, "lib_inner", "each other way to reach a helper keeps its symbols")
+    t |> equal(res.local_names_in_one_unit, "lib_called lib_inner",
+        "in one unit a call from another module is a call of the same partition")
     t |> equal(res.local_names_under_real_wrappers, "", "under real wrappers no function is local")
     t |> equal(res.local_names_without_root_main, "lib_called lib_inner",
         "a helper no other module calls is local")
@@ -474,6 +481,74 @@ def test_partition_local_functions(t : T?) {
         "the key folds the local set")
     t |> success(res.library_key_with_only_inner != res.library_key_with_only_called,
         "the key says which function is local, not only how many are")
+}
+
+let private LOCAL_ROOT = "_exe_partition_local_root.das"
+
+def private expect_no_pair(t : T?; round, dump, name : string) {
+    t |> success(empty(function_ir(dump, "{name} Ci implementation")),
+        "{round}: no standalone copy of {name} is emitted")
+    t |> success(empty(function_ir(dump, "{name} Ci")), "{round}: no wrapper of {name} is emitted")
+}
+
+[test(description = "a JIT run emits neither the copy nor the wrapper of an always-inline function that only JIT code of its own partition calls, in a split DLL, in a DLL of one unit and on the in-memory engine; a split DLL keeps the copy another module calls and one unit drops it; every way of reaching a helper answers in each, and from the cached DLL on the next run; the in-memory install looks up no wrapper that is gone", timeout = 1200)]
+def test_jit_run_partition_local(t : T?) {
+    with_temp_dir(t, "jit_partition_local") $(work) {
+        for (f in [LOCAL_ROOT, "_exe_partition_local_lib.das"]) {
+            t |> success(copy_fixture(get_this_module_dir(), work, f), "stage {f}")
+        }
+        let root = path_join(work, LOCAL_ROOT)
+        let no_flags : array<string>
+        if (das_is_dll_build()) {
+            let split = jit_round(t, "split", work, root, PARTITION_LOCAL_LINES, no_flags,
+                ["--", "--jit-dump"], false)
+            expect_no_pair(t, "split", split, "lib_inner")
+            t |> success(!empty(function_ir(split, "lib_called Ci implementation")),
+                "split: the copy another module calls is defined")
+            jit_round(t, "split warm", work, root, PARTITION_LOCAL_LINES, no_flags, no_flags, true)
+            let unit = jit_round(t, "one unit", work, root, PARTITION_LOCAL_LINES, no_flags,
+                ["--", "--jit-split-modules=0", "--jit-dump"], false)
+            expect_no_pair(t, "one unit", unit, "lib_inner")
+            expect_no_pair(t, "one unit", unit, "lib_called")
+            jit_round(t, "one unit warm", work, root, PARTITION_LOCAL_LINES, no_flags,
+                ["--", "--jit-split-modules=0"], true)
+        }
+        let memory = jit_round(t, "in memory", work, root, PARTITION_LOCAL_LINES,
+            ["-jit-no-cache"], ["--", "--jit-dump"], false)
+        expect_no_pair(t, "in memory", memory, "lib_inner")
+        expect_no_pair(t, "in memory", memory, "lib_called")
+        t |> success(find(memory, "LLVM JIT FAILED") < 0,
+            "in memory: the install asks the engine for no wrapper LLVM deleted")
+    }
+}
+
+let private SLOT_ROOT = ("options gen2\n[no_jit]\ndef interpreted(x : int) : int => x * 17 + 6\n"
+    + "[hint(alwaysinline)]\ndef through_slot(x : int) : int => interpreted(x) + 1\n"
+    + "def outer(x : int) : int => through_slot(x) + through_slot(x + 1)\n"
+    + "var base = 2\n[export]\ndef main \{\n    print(\"SLOT \{outer(base)\}\\n\")\n\}\n")
+
+def private local_slot_rounds(t : T?; name, work, root : string; script_args : array<string>) {
+    let no_flags : array<string>
+    let cold = jit_round(t, "{name} cold", work, root, "SLOT 99", no_flags, script_args, false)
+    let some_local = (find(cold, " functions stay local to their partition") >= 0
+        && find(cold, "LLVM JIT: 0 of") < 0)
+    t |> success(some_local, "{name}: the helper is local to its partition: {tail(cold)}")
+    jit_round(t, "{name} warm", work, root, "SLOT 99", no_flags, script_args, true)
+}
+
+[test(description = "an always-inline function that alone calls a no_jit function answers on the run that writes the DLL and on the run that loads it, split and in one unit: the loading run fills the extern slot only the inlined copies read", timeout = 1200)]
+def test_dll_cache_fills_the_slots_of_an_inlined_function(t : T?) {
+    if (!jit_enabled() || !das_is_dll_build()) {
+        t |> skip("needs -jit and a DLL daslang build")
+        return
+    }
+    with_temp_dir(t, "jit_local_slot") $(work) {
+        let root = path_join(work, "slot_root.das")
+        t |> success(fwrite(root, SLOT_ROOT), "the program is staged")
+        let no_script_args : array<string>
+        local_slot_rounds(t, "split", work, root, no_script_args)
+        local_slot_rounds(t, "one unit", work, root, ["--", "--jit-split-modules=0"])
+    }
 }
 
 [test(description = "a handled layout term changes when the field's offset, the field, the type or the module changes, and a type's size is a term apart from a field's offset")]
@@ -592,18 +667,20 @@ def test_salt_folds_layouts(t : T?) {
     }
 }
 
-//! one `-jit` run of `client` in `work`: its output, after the checks
+//! one `-jit` run of `client` in `work`, `host_flags` ahead of the
+//! script and `script_args` after it: its output, after the checks
 //! that it printed `answer` and that the DLL cache hit or missed
-def private layout_round(t : T?; round, work, client, answer : string;
-                         script_args : array<string>; hit : bool) : string {
-    var args <- [get_command_line_arguments()[0], "-jit", client]
+def private jit_round(t : T?; round, work, client, answer : string;
+                      host_flags, script_args : array<string>; hit : bool) : string {
+    var args <- [get_command_line_arguments()[0], "-jit"]
+    args |> push_from(host_flags, [client])
     args |> push_from(script_args)
     var output : string
     let exit_code = run_and_capture(args, work, ["DAS_LOG_LEVEL=info"], output, 300.0)
-    t |> equal(exit_code, 0, "{round}: {output}")
-    t |> success(find(output, answer) >= 0, "{round}: prints {answer}: {output}")
+    t |> equal(exit_code, 0, "{round}: {tail(output)}")
+    t |> success(find(output, answer) >= 0, "{round}: prints {answer}: {tail(output)}")
     t |> equal(find(output, "LLVM JIT: DLL cache hit") >= 0, hit,
-               "{round}: the DLL cache serves the run: {output}")
+               "{round}: the DLL cache serves the run: {tail(output)}")
     return output
 }
 
@@ -620,12 +697,14 @@ def private follows_a_structure_layout(t : T?; name : string; script_args : arra
         t |> success(copy_fixture(get_this_module_dir(), work, f), "stage {f}")
     }
     let client = path_join(work, "_llvm_layout_client.das")
-    layout_round(t, "{name} cold", work, client, "BOX 12", script_args, false)
-    layout_round(t, "{name} warm", work, client, "BOX 12", script_args, true)
+    let no_flags : array<string>
+    jit_round(t, "{name} cold", work, client, "BOX 12", no_flags, script_args, false)
+    jit_round(t, "{name} warm", work, client, "BOX 12", no_flags, script_args, true)
     t |> success(copy_fixture(get_this_module_dir(), work, "_llvm_layout_struct.das",
                               "b : float", "b : float\n    c : int64"),
                  "{name}: the structure gains a field")
-    let edited = layout_round(t, "{name} edited", work, client, "BOX 24", script_args, false)
+    let edited = jit_round(t, "{name} edited", work, client, "BOX 24", no_flags, script_args,
+        false)
     if (split) {
         t |> success(find(edited, "obj cache - 0/1 partitions cached") >= 0,
                      "{name}: the program's partition object is emitted again: {edited}")
@@ -669,9 +748,10 @@ def test_dll_cache_follows_a_solid_global(t : T?) {
     let no_script_args : array<string>
     t |> success(fwrite(path_join(work, "solid_lib.das"), SOLID_LIB), "the library is staged")
     t |> success(fwrite(client, SOLID_ROOT), "the main file is staged")
-    layout_round(t, "cold", work, client, "VALUE 222", no_script_args, false)
+    jit_round(t, "cold", work, client, "VALUE 222", no_script_args, no_script_args, false)
     t |> success(fwrite(client, SOLID_ROOT_EDITED), "the main file gains a global")
-    layout_round(t, "edited", work, client, "VALUE 222 EXTRA 7", no_script_args, false)
+    jit_round(t, "edited", work, client, "VALUE 222 EXTRA 7", no_script_args, no_script_args,
+        false)
     rmdir_rec(work)
 }
 

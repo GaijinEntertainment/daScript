@@ -2,7 +2,7 @@ options gen2
 
 module _exe_partition_local_lib public
 
-// The library of the split exe's partition-local tests: one
+// The library of the partition-local tests: one
 // always-inline helper for each way a function is reached. Only this
 // module's own calls reach `lib_inner`, so it is the one function
 // local to its partition.

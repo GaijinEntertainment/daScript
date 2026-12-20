@@ -47,7 +47,7 @@ references the function, LLVM drops it, and the first invoke throws.
 An exe built with `--jit-split-modules` emits one partition a das module, codegen in parallel,
 and gives the entry (`main`, the registration, `init_globals`) a partition of its own. Every
 function's pair is declared there, but for the partition-local ones
-(`#split-exe-partition-local`), so the entry names them and the link resolves each to its
+(`ARCHITECTURE_JIT_ENTRY.md#partition-local`), so the entry names them and the link resolves each to its
 partition. The accessor slots the startup walk of `#exe-global-init-walk` fills - a builtin's address, a function
 address taken in a body, a table method - live in the partitions that use them, so under a split
 exe (`g_jit_split_exe`) a slot is one `weak_odr` null definition shared across the partitions:
@@ -66,30 +66,6 @@ The partitions' objects stay in the program's cache folder
 go with the link beside the response file, whether the link succeeded or not. `tests/llvm_exe.das` holds the shape: a
 body-level `@@`, a global table literal whose accessor a partition collected first, and the
 announces of each form.
-
-## A function only its own partition reaches leaves no copy {#split-exe-partition-local}
-
-A partition calls a function of another one through the link, so a split exe emits a function's
-implementation and wrapper as external symbols, and LLVM keeps an external symbol whether or not
-anything calls it. For an `[hint(alwaysinline)]` function that copy is waste: every call has its
-body already. It is also the most expensive code in the object. A kernel helper takes its format
-as a constant argument; a caller keeps the one arm it names, and the standalone copy carries all
-of them.
-
-`settle_partition_local` (`daslib/llvm_jit_plan.das`) collects the `alwaysinline` functions that
-nothing outside their own partition refers to, and their pairs are private: LLVM inlines them and
-drops them. A function keeps its external pair when any of these reaches it:
-
-- a function of another module, or a global's initializer, which the entry partition emits;
-- an outside mark or an `@@`, the functions that keep a real wrapper
-  (`ARCHITECTURE_JIT_ENTRY.md#panic-wrappers`): the entry registers or calls them. Under
-  `--jit-wrappers=wrapper` every function keeps one, so the set is empty.
-
-A call from another module the set misses fails the link with an undefined symbol. The entry
-partition skips a function it does not find, so a missed mark or `@@` shows only at run time. The
-set depends on the modules that come after a function's own, so `fold_partition_local` keys it
-(`ARCHITECTURE_JIT_ENTRY.md#hint-folds`): the first call another module makes re-emits the
-partition the function is in.
 
 ## The split exe's LTO link {#split-exe-lto}
 
