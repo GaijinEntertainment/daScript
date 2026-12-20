@@ -23,7 +23,7 @@ from Sapphire Rapids on, has all four, so the extra features do not narrow the c
 The set is the fingerprint the class's shipped profile records (`skills/tune.md`, the shipped
 defaults profiles), so a profile and the class it is keyed by state the same silicon. A box is
 in a class when it carries every feature of the set; `tune_native_target().klass` names the highest class
-this box is in, and `jit_cpu_class_ladder` is the one adoption ladder both the compile-time
+this box is in - of its features the dasAsm JIT encodes, in a program that JIT compiled - and `jit_cpu_class_ladder` is the one adoption ladder both the compile-time
 profile walk and the runtime pick descend. M1 is `arm-neon` (it has no i8mm); M2 and later are
 `arm-i8mm`; Neoverse V1/V2 (Graviton3+) are `arm-sve`. `arm-sve` gates no seat of its own - it
 splits off because the same seats crown different winners there: SMMLA issues at several per
@@ -61,6 +61,16 @@ passes run under the host's generic machine (`modules/dasLLVM/ARCHITECTURE_TARGE
 
 At the runtime of a built artifact the variable is inert for dispatch: the class an exe runs on
 is read from cpuid, never from an environment a build left behind.
+
+A compile under the dasAsm JIT (`tune_asm_jit`) is for the features that JIT has encodings for,
+`ASM_JIT_FEATURES` (`daslib/cpu_class.das`): `tune_build_target` cuts the target's set to them
+and, where no baseline names a class, takes the class of what is left, so a box with AVX-512
+compiles as `x86-avx2`. A `src=` template stamps there as under the LLVM JIT; a `gen=` family
+keeps its reference body, because its generator emits LLVM IR. `tune_native_target` asks
+`jit_asm_features` (`daslib/builtin.das`), which the dasAsm JIT compiles to those features and
+every other tier answers with 0, and applies the cut, so the running program measures, adopts a
+profile and names its files for the class its kernels were stamped for. The cut belongs to the
+code that asks, not to the process: a program another tier runs in the same process is not cut.
 
 `cpu_class_arch` names the generic class of each member of `CpuClass` by listing the wasm and
 the arm members; every other member but `none` is an x86 class. A member added to `CpuClass`

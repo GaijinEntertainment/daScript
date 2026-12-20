@@ -2732,7 +2732,7 @@ def private row_loop_unjammed(dump : string; fname : string) : bool {
 [test(description = "The row-major q8 kernel marks the row loop of its 256-bit form `llvm.loop.unroll_and_jam.disable` and leaves the 128-bit form's to the optimizer, on an aarch64 and on an x86-64 compile-only dump alike - the dumped functions' own loop nodes are read, so a kernel that lost the hint or grew it on the narrow form reds", timeout = 1200)]
 def test_rm_row_loop_unjam_metadata(t : T?) {
     if (!jit_enabled()) {
-        t |> skip("an interpreted run: a [tune] family stamps under the LLVM JIT alone")
+        t |> skip("an interpreted run: a [tune] family stamps under a JIT alone")
         return
     }
     let dirRes = create_temp_directory_result("rm_row_jam_ir_")

@@ -55,7 +55,7 @@ def test_shape(n, d, ntok : int64) : bool {
 [export]
 def main {
     if (!jit_enabled()) {
-        print("run with -jit - the [tune] stamps exist only under the LLVM JIT\n")
+        print("run with -jit - the [tune] stamps exist only under a JIT\n")
         return
     }
     if (!kernel_backend_available_("arm64-gen")) {

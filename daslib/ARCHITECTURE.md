@@ -263,6 +263,10 @@ implementations describe the same option. `daspkg.das:WASM_HOST_GPU_MODULES`, th
 - **`getDefaultJitDriver` (`src/ast/ast_parse.cpp`, repo root) names this module by
   `JIT_DRIVER_MODULE` and resolves it as `daslib/just_in_time`.** The file or its `module` line
   renamed alone leaves `daslang -jit` with no LLVM driver to find, so the pair is recorded here.
+- **`tune_asm_jit` and `tune_other_jit_gate` (`daslib/tune.das`) tell the JIT drivers apart by
+  their module names, `just_in_time` and `just_in_time_x64_asm`
+  (`modules/dasAsm/asm/just_in_time_x64_asm.das`, repo root).** Either module renamed alone
+  leaves its compiles with the reference bodies of every `[tune]` function.
 
 ## jit_env {#jit-manifest}
 

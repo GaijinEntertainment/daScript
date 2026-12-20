@@ -629,7 +629,7 @@ def private sweep_family() : FamilyCase {
 [test(description = "The stamped f32 GEMM tile family lands every output on the bits of one fused sum in k order from C's own value, on both walk orders and every row and column tail; the same sum in reverse k order lands elsewhere")]
 def test_gemm_f32_family(t : T?) {
     if (gemm_f32_mr_gen() <= 0) {
-        t |> skip("no f32 tile is stamped on this tier (the family generates under the LLVM JIT)")
+        t |> skip("no f32 tile is stamped on this tier (the family generates under a JIT)")
         return
     }
     let r = sweep_family()
@@ -668,7 +668,7 @@ def private kstep2_off(K, N : int) : int {
 [test(description = "The f32 tile stamped at two k steps a pass lands every output on the bits of one fused sum in k order at an even depth, at an odd one - the single-step remainder - and at a depth of one")]
 def test_gemm_f32_tile_kstep2(t : T?) {
     if (gemm_f32_mr_gen() <= 0) {
-        t |> skip("no f32 tile is stamped on this tier (the family generates under the LLVM JIT)")
+        t |> skip("no f32 tile is stamped on this tier (the family generates under a JIT)")
         return
     }
     t |> equal(kstep2_off(8, 11), 0, "an even depth")

@@ -2383,7 +2383,7 @@ def tune_mode_run : bool { // nolint:STYLE037,STYLE038 — flat family-by-family
 [export, cold_path, tune_policy(missing = "fallback")]
 def main : int {
     if (!jit_enabled()) {
-        print("run with -jit - the [tune] stamps exist only under the LLVM JIT\n")
+        print("run with -jit - the [tune] stamps exist only under a JIT\n")
         return 1
     }
     if (tuner_paranoid_requested()) {

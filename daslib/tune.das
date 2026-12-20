@@ -110,8 +110,25 @@ def tune_target(baseline : CpuClass; forced : CpuFeatures) : TuneTarget {
 }
 
 //! This box: what a running program measures on and writes sidecars
-//! for.
-def tune_native_target() : TuneTarget => tune_target(CpuClass.none, CpuFeatures(0u))
+//! for; cut to the features the dasAsm JIT encodes in a program that
+//! JIT compiled, where `jit_asm_features` answers them.
+def tune_native_target() : TuneTarget {
+    var t = tune_target(CpuClass.none, CpuFeatures(0u))
+    let cut = jit_asm_features()
+    if (cut != 0u) {
+        t.features &= unsafe(reinterpret<CpuFeatures>(cut))
+        t.klass = class_of_features(t.features)
+    }
+    return t
+}
+
+let private LLVM_JIT_DRIVER = "just_in_time"
+let private ASM_JIT_DRIVER = "just_in_time_x64_asm"
+
+//! True when the dasAsm JIT compiles this program: it compiles a
+//! `src=` template's stamp for `ASM_JIT_FEATURES`, as it compiles any
+//! function; a `gen=` generator emits LLVM IR and does not run there
+def tune_asm_jit() : bool => get_jit_driver(compiling_program()) == ASM_JIT_DRIVER
 
 [arch(at = "ARCHITECTURE_CPU_CLASSES.md#cross-class")]
 def tune_build_target(cli : JitCliOptions; triple : string) : TuneTarget {
@@ -122,8 +139,16 @@ def tune_build_target(cli : JitCliOptions; triple : string) : TuneTarget {
         t.cross = true
         return t
     }
-    return tune_target(named,
+    var t = tune_target(named,
         cpu_features_of("{g_env_jit.jit_x64_force_features},{g_env_jit.jit_arm64_force_features}"))
+    if (tune_asm_jit()) {
+        t.features = asm_jit_build_features(cli, g_env_jit.jit_baseline,
+                                            g_env_jit.jit_x64_force_features)
+        if (!t.named) {
+            t.klass = class_of_features(t.features)
+        }
+    }
+    return t
 }
 
 //! The target this process's own flags and triple name.
@@ -180,16 +205,16 @@ var private g_cross_dump_noted = false
 
 var private g_other_jit_noted = false
 
-//! True when a JIT driver other than the LLVM one compiles this
-//! program. No generator runs there, so the compile is as tune-free
-//! as an AOT one. No driver at all is a host that runs a JIT itself
+//! True when a JIT driver that is neither the LLVM one nor dasAsm's
+//! compiles this program: nothing stamps there, as in an AOT compile.
+//! No driver at all is a host that runs a JIT itself
 def tune_other_jit_gate() : bool {
     let driver = get_jit_driver(compiling_program())
-    let other = !empty(driver) && driver != "just_in_time"
+    let other = !empty(driver) && driver != LLVM_JIT_DRIVER && driver != ASM_JIT_DRIVER
     if (other && !g_other_jit_noted) {
         g_other_jit_noted = true
-        to_log(LOG_INFO, "tune: -jit-driver names {driver}, "
-            + "not the LLVM JIT - [tune] kernels keep their reference bodies\n")
+        to_log(LOG_INFO, "tune: -jit-driver names {driver}, neither the LLVM JIT "
+            + "nor dasAsm - [tune] kernels keep their reference bodies\n")
     }
     return other
 }
@@ -2001,6 +2026,10 @@ def private stamp_llvm_code(var fn : FunctionPtr; genKey : string; perm : TunePe
             argvalue = RttiValue(tString = cpu_class_name(klass))))
     }
     var tmpl = find_tune_template(genKey)
+    if (tmpl == null && tune_asm_jit()) {
+        delete aargs
+        return
+    }
     if (tmpl != null) {
         if (!compiling_program().policies.jit_enabled) {
             delete aargs
