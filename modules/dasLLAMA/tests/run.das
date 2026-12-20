@@ -1720,13 +1720,15 @@ def private defined_fns(text : string) : array<tuple<call : string; body : strin
     return <- out
 }
 
-def scratch_calls(text, fixture : string) : array<string> {
+def scratch_calls(text, fixture : string; writers : array<string> = array<string>()) : array<string> {
     //! The calls by which a test file's `text` puts a name under its scratch directory:
-    //! `test_temp_dir()`, each function the scratch fixture defines (`fixture`, its text), each
-    //! function of the file whose own body makes one of those, and a `path_join` onto a local the
-    //! file binds to one (`let dir = scratch_path("ud")`). Non-private: test_run_suites.das pins it
+    //! `test_temp_dir()`, each function the scratch fixture defines (`fixture`, its text), each of
+    //! `writers` (the reached fixtures' own, `fixture_scratch_writers`), each function of the file
+    //! whose own body makes one of those, and a `path_join` onto a local the file binds to one
+    //! (`let dir = scratch_path("ud")`). Non-private: test_run_suites.das pins it
     var calls <- [for (f in defined_fns(fixture)); f.call]
     calls |> push("test_temp_dir()")
+    calls |> push_from(writers)
     var inscope own : array<string>
     for (f in defined_fns(text)) {
         let at = length(f.call)
@@ -1753,6 +1755,25 @@ def scratch_calls(text, fixture : string) : array<string> {
     }
     calls |> push_from(joins)
     return <- calls
+}
+
+def fixture_scratch_writers(texts : array<string>; fixture : string) : array<string> {
+    //! The functions `texts` - the fixtures a run reaches - define whose own body makes a scratch
+    //! call (`test_temp_dir()` or a function of `fixture`, the scratch fixture's text): a fixture's
+    //! writer of a file a test names, as `_dflash_fixture.das`'s `synth_dflash_file`. Non-private:
+    //! test_run_suites.das pins it
+    var base <- [for (f in defined_fns(fixture)); f.call]
+    base |> push("test_temp_dir()")
+    var out : array<string>
+    for (text in texts) {
+        for (f in defined_fns(text)) {
+            let at = length(f.call)
+            if (has_value([for (c in base); find(f.body, c, at) >= 0], true)) {
+                out |> push(f.call)
+            }
+        }
+    }
+    return <- out
 }
 
 def names_only_written(text, model : string; calls : array<string>) : bool {
@@ -1786,11 +1807,13 @@ def missing_models(var c : RunCensus; files : array<string>; dir : string) : arr
     var reached <- reached_names(c, files)
     let free <- {for (f in free_files()); base_name(f)}
     let fixture = census_text(c, SCRATCH_FIXTURE)
+    var inscope fixtures <- [for (name in keys(reached)); census_text(c, name); where name |> starts_with("_")]
+    var inscope writers <- fixture_scratch_writers(fixtures, fixture)
     var asked : table<string; array<string>>
     for (name in keys(reached)) {
         continue if (key_exists(free, name))
         let text = census_text(c, name)
-        var inscope calls <- scratch_calls(text, fixture)
+        var inscope calls <- scratch_calls(text, fixture, writers)
         for (model in census_models(c, name)) {
             if (!census_present(c, path_join(dir, model)) && !names_only_written(text, model, calls)) {
                 asked[model] |> push(name)
