@@ -783,6 +783,60 @@ def test_goto_label_in_a_block_with_finally_and_locals(t : T?) {
     t |> equal(computed_goto_in_a_block_with_finally_and_a_local(goto_finally_start), 83)
 }
 
+var exit_input = 0
+var nested_finally_sum = 0
+
+[never_inline]
+def return_through_a_finally_that_holds_a_finally() : int {
+    {
+        if (exit_input > 0) {
+            return 7
+        }
+    } finally {
+        {
+            nested_finally_sum += 10
+        } finally {
+            nested_finally_sum += 20
+        }
+    }
+    nested_finally_sum += 100
+    return 9
+}
+
+[never_inline]
+def break_through_a_finally_that_holds_a_finally() : int {
+    var r = 0
+    for (_i in range(3)) {
+        {
+            if (exit_input > 0) {
+                break
+            }
+        } finally {
+            {
+                r += 10
+            } finally {
+                r += 20
+            }
+        }
+        r += 100
+    }
+    return r
+}
+
+[test(description = "a return and a break out of a block still leave it after its finally section ran a nested block with a finally section of its own")]
+def test_exit_through_a_finally_that_holds_a_finally(t : T?) {
+    exit_input = 1
+    nested_finally_sum = 0
+    t |> equal(return_through_a_finally_that_holds_a_finally(), 7)
+    t |> equal(nested_finally_sum, 30)
+    t |> equal(break_through_a_finally_that_holds_a_finally(), 30)
+    exit_input = 0
+    nested_finally_sum = 0
+    t |> equal(return_through_a_finally_that_holds_a_finally(), 9)
+    t |> equal(nested_finally_sum, 130)
+    t |> equal(break_through_a_finally_that_holds_a_finally(), 390)
+}
+
 [export]
 def skip_init(n : int) : int {
     if (n > 1) {

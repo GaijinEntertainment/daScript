@@ -331,7 +331,7 @@ class public LlvmJitVisitor : AstVisitor {
     skipCall : table<ExprCall?>
     range2 : table<Expression?; LLVMOpaqueValue?>       // for loop - range - where to
     tableWalk : table<Expression?; TableWalkState>      // for loop - inline table slot-walk sources
-    callBlock : LLVMOpaqueValue?
+    finallySelector : table<ExprBlock?; LLVMOpaqueValue?>
     g_builder : LLVMOpaqueBuilder?
     g_di_builder : LLVMOpaqueDIBuilder?
     di_subprogram : LLVMOpaqueMetadata?
@@ -659,11 +659,8 @@ class public LlvmJitVisitor : AstVisitor {
         sort(blk) <| cmp_by(uid.get_block_name(_).publ())
         for (bl in blk) {
             finallyBlocks[bl] = append_basic_block("finally_block_at_{int(bl.at.line)}_")
-        }
-        if (!empty(blk)) {
             at_function_entry() {
-                callBlock = LLVMBuildAlloca(g_builder, types.t_int32, "call_block")
-                LLVMBuildStore(g_builder, types.ConstI32(0ul), callBlock)
+                finallySelector[bl] = LLVMBuildAlloca(g_builder, types.t_int32, "call_block")
             }
         }
     }
@@ -1372,7 +1369,8 @@ class public LlvmJitVisitor : AstVisitor {
             if (blk |> hasFinalSection()) {
                 var after = append_basic_block("{from_where}_after_call_finally_block_{int(blk.at.line)}")
                 afterFinallyBlocks[blk] |> push(after)
-                LLVMBuildStore(g_builder, types.ConstI32(uint64(long_length(afterFinallyBlocks[blk]))), callBlock)
+                let way = types.ConstI32(uint64(long_length(afterFinallyBlocks[blk])))
+                LLVMBuildStore(g_builder, way, finallySelector[blk])
                 var fblk = finallyBlocks[blk]
                 LLVMBuildBr(g_builder, fblk)
                 LLVMPositionBuilderAtEnd(g_builder, after)
@@ -1410,7 +1408,7 @@ class public LlvmJitVisitor : AstVisitor {
         if (finallyBlocks |> key_exists(blk)) {
             var fblk = finallyBlocks[blk]
             if (!current_block_terminates()) {
-                LLVMBuildStore(g_builder, types.ConstI32(0ul), callBlock)
+                LLVMBuildStore(g_builder, types.ConstI32(0ul), finallySelector[blk])
                 LLVMBuildBr(g_builder, fblk)
             }
             LLVMPositionBuilderAtEnd(g_builder, fblk)
@@ -1420,7 +1418,7 @@ class public LlvmJitVisitor : AstVisitor {
     def jump_to_next_finally(blk : ExprBlock?) {
         afterFinallyBlocks  |> get(blk) $(AfterFinallyBlocks) {
             if (!empty(AfterFinallyBlocks)) {
-                var cc = LLVMBuildLoad2(g_builder, types.t_int32, callBlock, "")
+                var cc = LLVMBuildLoad2(g_builder, types.t_int32, finallySelector[blk], "")
                 let needCond = thisFunc.body != blk && thisBlock != blk
                 var fall_through = append_basic_block(needCond ? "skip_jump_blk_line_{int(blk.at.line)}_" : "no_jump_blk_line_{int(blk.at.line)}_")
                 var sw = LLVMBuildSwitch(g_builder, cc, fall_through, uint(length(AfterFinallyBlocks)))
@@ -7207,15 +7205,6 @@ class public LlvmJitVisitor : AstVisitor {
         }
     }
 
-    //! the finally blocks an exit runs on its way out, and the finally
-    //! chain's selector reset
-    def run_exit_finally(from_where : string; stopAtLoop : bool) {
-        call_all_finally_blocks(from_where, stopAtLoop)
-        if (callBlock != null) {
-            LLVMBuildStore(g_builder, types.ConstI32(0ul), callBlock)
-        }
-    }
-
     def override visitExprReturn(expr : ExprReturn?) : ExpressionPtr {
         if (returns_through_arm(expr)) {
             visit_arm_return(expr) if (try_exit_flag != null)
@@ -7230,7 +7219,6 @@ class public LlvmJitVisitor : AstVisitor {
 // ExprBreak
     [arch(at="../ARCHITECTURE.md#try-arm-exits")]
     def emit_arm_exit(kind : int; from_where : string; at : LineInfo) {
-        // the arm returns right after: no selector to reset
         call_all_finally_blocks(from_where, kind != TRY_EXIT_RETURN)
         LLVMBuildStore(g_builder, types.ConstI32(uint64(kind)), try_exit_flag)
         build_exit(at)
@@ -7244,7 +7232,7 @@ class public LlvmJitVisitor : AstVisitor {
             emit_arm_exit(TRY_EXIT_BREAK, "break", at)
             return
         }
-        run_exit_finally("break", true)
+        call_all_finally_blocks("break", true)
         var lblk = loop_stack |> back()
         LLVMBuildBr(g_builder, lblk.loop_end)
     }
@@ -7263,7 +7251,7 @@ class public LlvmJitVisitor : AstVisitor {
             emit_arm_exit(TRY_EXIT_CONTINUE, "continue", at)
             return
         }
-        run_exit_finally("continue", true)
+        call_all_finally_blocks("continue", true)
         var lblk = loop_stack |> back()
         let target = lblk.loop_continue != null ? lblk.loop_continue : lblk.loop_start
         let br = LLVMBuildBr(g_builder, target)
