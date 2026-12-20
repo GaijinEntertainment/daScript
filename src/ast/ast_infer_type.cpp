@@ -1033,6 +1033,16 @@ namespace das {
         blockLets.clear();
         oneReturn = nullptr;
         returnCount = 0;
+        if (generatorFinalizerStale) {
+            generatorFinalizerStale = false;
+            auto finFuncs = getFinalizeFunc(func->arguments[0]->type);
+            if (finFuncs.size() == 1) {
+                auto finFunc = finFuncs.back();
+                auto newFinalizer = generateStructureFinalizer(func->arguments[0]->type->structType);
+                finFunc->body = newFinalizer->body;
+                finFunc->notInferred();
+            }
+        }
         if (!func->result->isAutoOrAlias() && resultWaiters.find(func) != resultWaiters.end()) {
             resolvedResults.push_back(func);
         }
@@ -6153,17 +6163,7 @@ namespace das {
             }
             auto blk = replaceGeneratorLet(expr, func, scopes.back());
             scopes.back()->needCollapse = true;
-            // need to update finalizer
-            auto finFuncs = getFinalizeFunc(func->arguments[0]->type);
-            if (finFuncs.size() == 1) {
-                auto finFunc = finFuncs.back();
-                auto stype = func->arguments[0]->type->structType;
-                auto lname = stype->name;
-                auto newFinalizer = generateStructureFinalizer(stype);
-                finFunc->body = newFinalizer->body;
-                finFunc->notInferred();
-            }
-            // ---
+            generatorFinalizerStale = true;
             reportAstChanged();
             return blk;
         }

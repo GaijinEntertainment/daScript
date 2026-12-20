@@ -396,6 +396,7 @@ namespace das {
         vector<FunctionPtr> extraFunctions;
         das_hash_map<Function *, vector<Function *>> resultWaiters;
         vector<Function *> resolvedResults;
+        bool generatorFinalizerStale = false;
         bool genericArgumentsFolded = false;
         void markScopeLetsUsed(const string &name);
 
