@@ -128,7 +128,10 @@ def private device_form_run(t : T?; path : string; ctx : int64; form : ModelForm
     if (form.fuse_bisect >= 0l) {
         pin_fuse_bisect(form.fuse_bisect)   //! the decode plan reads the bits at load
     }
-    let out = device_form_seated(t, path, ctx, form, lane, body)
+    var out = (ran = false, kv = form.kv)
+    backend_pinned(t, path, form) {
+        out = device_form_seated(t, path, ctx, form, lane, body)
+    }
     pin_fuse_bisect(bisect)
     restore_mtp_depth(depth)
     restore_resident_levers(levers)

@@ -751,8 +751,11 @@ def kq_fmt_of_slot(slot : int) : KqFmt => unsafe(reinterpret<KqFmt>(uint8(slot))
 //! The same predicate over the int id space the GPU drivers carry per stack/plane (pure: it sits in asserts).
 def kq_sb(fmt : int) : bool => fmt >= 0 && fmt < KQ_FMT_COUNT && kq_sb(kq_fmt_of_slot(fmt))
 
-//! an expert plane format the expert chain and the host twin read: q8, a superblock format, a per-32 one, mx4 (the GEMVs and the batch tiles)
-def public expert_chain_fmt_ok(f : KqFmt) : bool => f == KqFmt.q8 || kq_sb(f) || kq_dense_b32(f) || f == KqFmt.mx4
+//! a format the whole-model driver serves a weight plane or a token table in, from the mint's own gather - whatever layout the CPU backend keeps
+def public resident_plane_ok(f : KqFmt) : bool => f == KqFmt.q8 || kq_sb(f) || kq_dense_b32(f)
+
+//! an expert plane format the expert chain and the host twin read (the GEMVs and the batch tiles)
+def public expert_chain_fmt_ok(f : KqFmt) : bool => resident_plane_ok(f) || f == KqFmt.mx4
 
 //! the same predicate over the int slot the GPU drivers carry per plane: the CUDA driver's arenas and the host twin serve exactly these
 def public expert_chain_slot_ok(fmt : int) : bool => expert_chain_fmt_ok(kq_fmt_of_slot(fmt))

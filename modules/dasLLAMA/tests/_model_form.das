@@ -81,7 +81,7 @@ struct ModelForm {
     //! DASLLAMA_IQ3S_SERVE pinned for the load (`set_iq3s_serve_pin`), put
     //! back after it: "" the environment's
     iq3s_serve : string
-    //! a CPU form's kernel backend pinned for its load and its cells
+    //! a CPU or device form's kernel backend pinned for its load and its cells
     //! (`with_kernel_backend`), put back after them: "" none
     backend : string
     //! a device form whose last cell drops the device model
@@ -108,7 +108,7 @@ def device_form(ring : bool = true; gather : bool = true; regions : int64 = 0l; 
                 cuda_window_fault : bool = false; mtp_head : string = "";
                 drops_device : bool = false; cuda_head_warm_fault : bool = false;
                 block_rounds : bool = false; cuda_mmq_fault : bool = false;
-                coopmat : int = -1; nextn_off : bool = false) : ModelForm =>
+                coopmat : int = -1; nextn_off : bool = false; backend : string = "") : ModelForm =>
     ModelForm(on_gpu = true, kv = KVDtype.f16, kv_asked = false, ring = ring, gather = gather,
         quant = QuantMode.q8, regions = regions, host = host, split_forms = split_forms, ctx = ctx,
         host_layers = host_layers, pf_stream = pf_stream, pf_window_rows = pf_window_rows,
@@ -117,7 +117,7 @@ def device_form(ring : bool = true; gather : bool = true; regions : int64 = 0l; 
         cuda_window_fault = cuda_window_fault, mtp_head = mtp_head, drops_device = drops_device,
         cuda_head_warm_fault = cuda_head_warm_fault, block_rounds = block_rounds,
         cuda_mmq_fault = cuda_mmq_fault,
-        coopmat = coopmat, nextn_off = nextn_off)
+        coopmat = coopmat, nextn_off = nextn_off, backend = backend)
 
 //! a form on the Metal home, loaded and run under `MetalMode.required`: the file's blob twin (`blob_twin`: the q8 load turned
 //! into the blob the Metal drivers serve) or, `image`, its served image (`load_model_cached`, the metal-blob `.dlim` minted
@@ -279,7 +279,7 @@ def on_device_home(f : ModelForm) : bool => f.on_gpu && !f.on_metal
 def device_default(f : ModelForm) : bool => (on_device_home(f) && !f.kv_asked && f.ring && f.gather && f.regions == 0l && !f.host && !f.split_forms
     && f.ctx == 0l && f.mtp_depth == 0l && !f.mmq_off && f.host_ctx == 0l && f.fuse_bisect < 0l
     && f.pool_slots == 0l && !f.strict_ctx && !f.cuda_window_fault && !f.cuda_head_warm_fault && empty(f.mtp_head)
-    && !f.block_rounds && !f.cuda_mmq_fault && f.coopmat < 0 && !f.nextn_off)
+    && !f.block_rounds && !f.cuda_mmq_fault && f.coopmat < 0 && !f.nextn_off && empty(f.backend))
 
 //! which side of a block's default pair a form is (`main_side`)
 enum MainSide {
@@ -348,7 +348,7 @@ def form_owed(f : ModelForm; mark : FormMark; device_ran : bool) : FormOwed {
 //! and no fault seat (the
 //! seat's load streams the file)
 def is_lane_form(f : ModelForm) : bool => (on_device_home(f) && !f.host && f.host_layers == 0l && f.pool_slots == 0l
-    && !f.cuda_window_fault && empty(f.mtp_head) && f.coopmat < 0 && !f.nextn_off)
+    && !f.cuda_window_fault && empty(f.mtp_head) && f.coopmat < 0 && !f.nextn_off && empty(f.backend))
 
 //! a CPU form as its messages name it
 def private cpu_form_name(f : ModelForm) : string {
@@ -411,7 +411,8 @@ def private device_form_name(f : ModelForm) : string {
     let window_fault = f.cuda_window_fault ? ", the window-fault seat" : ""
     let head_fault = f.cuda_head_warm_fault ? "{window_fault}, the head-warm fault seat" : window_fault
     let fault = f.cuda_mmq_fault ? "{head_fault}, the FP4-chain fault seat" : head_fault
-    let pinned = empty(f.mtp_head) ? fault : "{fault}, the NextN head {base_name(f.mtp_head)}"
+    let head = empty(f.mtp_head) ? fault : "{fault}, the NextN head {base_name(f.mtp_head)}"
+    let pinned = empty(f.backend) ? head : "{head}, the {f.backend} backend pinned"
     let shape = "{f.ring ? "rings" : "flat"}, {f.gather ? "device gather" : "host embed"}"
     return "the device form ({f.kv} mirror, {shape}{regions}{planes}{fuse}{experts}{window}{depth}{speculation}{mmq}{host_ctx}{bisect}{heat}{whole}{pinned})"
 }

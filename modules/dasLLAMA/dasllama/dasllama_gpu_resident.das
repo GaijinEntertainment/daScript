@@ -560,7 +560,7 @@ def private moe_gpu_gather(t : Model; f : KqFmt; woff : int64; n, rows, slice_ro
 //! table rides fblob, kept; a quantized one is q8, a superblock or a per-32 format
 def trim_emb_decline(t : Model) : string {
     return "" if (t.emb_q8 || !emb_kq(t))
-    return kq_sb(t.emb_fmt) || kq_dense_b32(t.emb_fmt) ? "" : "the token table's format {t.emb_fmt} has no device row form"
+    return resident_plane_ok(t.emb_fmt) ? "" : "the token table's format {t.emb_fmt} has no device row form"
 }
 
 //! a tied table the trimmed lane stores once: the classifier's baked entry is the table in device layout, so `embq` / `embs`
@@ -639,12 +639,6 @@ def kq_plane_pair_names(f : KqFmt) : tuple<q : string; s : string> {
 
 // ===== GPU MoE tier upload (post-prepare, loader-agnostic) =====
 
-
-// a plane the dense rail can serve: a format the tier has kernels for, repacked if native-kq
-def private dense_plane_ok(t : Model; f : KqFmt) : bool => (f == KqFmt.q8 || kq_sb(f)) && kq_servable(t, f)
-
-//! a plane the whole-model driver's GEMVs and tiles serve: the dense rail's, or a per-32 plane (its own GEMV and batch stamps)
-def private resident_plane_ok(t : Model; f : KqFmt) : bool => dense_plane_ok(t, f) || kq_dense_b32(f)
 
 
 // Gather one stack through its format's reader (q8 planes or native kq planes) and hand it to
@@ -753,9 +747,6 @@ def private resident_token_home : int64
 
 def private resident_gpu_embed : bool => resident_token_home() != TOKEN_TABLE_HOST
 
-//! the format a device gather serves a token table - or the per-layer-embedding table - in: q8, a superblock format or a per-32 one
-def private resident_emb_fmt_ok(f : KqFmt) : bool => f == KqFmt.q8 || kq_sb(f) || kq_dense_b32(f)
-
 //! an untied token table's own plane the gather places: its q8 copy or its K-quant plane, in its format at its offset; `on` false
 //! where the table is tied (the classifier's plane serves the gather), has no such plane (an fp32 table: the host embeds), its
 //! format has no gather, or the walk is a trimmed lane's mint, which bakes no entry for it
@@ -764,7 +755,7 @@ def private resident_emb_plane(t : Model) : tuple<on : bool; f : KqFmt; off : in
     let none = (on = false, f = KqFmt.q8, off = -1l)
     return none if (t.config.shared_weights || (t.planes_trimmed && g_vk_bake == VkBakeMode.collect))
     if (t.emb_q8) return (on = true, f = KqFmt.q8, off = t.emb_q8_off)
-    return (emb_kq(t) && resident_emb_fmt_ok(t.emb_fmt)) ? (on = true, f = t.emb_fmt, off = t.emb_kq_off) : none
+    return (emb_kq(t) && resident_plane_ok(t.emb_fmt)) ? (on = true, f = t.emb_fmt, off = t.emb_kq_off) : none
 }
 
 //! What a whole-model resident load would cost on the device. The resident driver is all-or-nothing
@@ -957,7 +948,7 @@ def private resident_head_decline(t : Model) : string {
     if (!rdec_draft_installed()) return "the tier installed no draft seat"
     if (!rdec_carry_installed()) return "the tier installed no carry landing (the draft's hidden rides it)"
     if (t.mtp_ehproj_off < 0l) return "no eh_proj plane"
-    if (!resident_plane_ok(t, t.mtp_ehproj_fmt) || !kq_rows_ok(2l * c.dim, t.mtp_ehproj_fmt)) return "the eh_proj plane's format {t.mtp_ehproj_fmt} has no resident GEMV at width {2l * c.dim}"
+    if (!resident_plane_ok_at(t.mtp_ehproj_fmt, 2l * c.dim)) return "the eh_proj plane's format {t.mtp_ehproj_fmt} has no resident GEMV at width {2l * c.dim}"
     let why = resident_layer_decline(t, l)
     if (!empty(why)) return why
     if (t.kv_src[l] != l || resident_v_from_k(c, l)) return "it reads another layer's K/V or takes V off its k row"
@@ -972,7 +963,7 @@ def private resident_head_decline(t : Model) : string {
     if (!empty(feats)) return "the draft command has no step for: {feats}"
     let lf = resident_head_fmts(t)
     for (f in [lf.fq, lf.fk, lf.fv, lf.fo, lf.f1, lf.f3, lf.f2]) {
-        if (!resident_plane_ok(t, f)) return "a plane in format {f} the resident GEMVs do not serve"
+        if (!resident_plane_ok(f)) return "a plane in format {f} the resident GEMVs do not serve"
     }
     let cq = rdec_quant_class(lf.fq)
     if (cq != rdec_quant_class(lf.fk) || cq != rdec_quant_class(lf.fv) || rdec_quant_class(lf.f1) != rdec_quant_class(lf.f3)) return "its planes mix activation-quant forms"
@@ -1550,7 +1541,7 @@ def resident_plan(t : Model; seq_cap : int64; kdt, vdt : KVDtype; hot_cap : int6
     let total = p.weight_bytes + p.kv_bytes + p.scratch_bytes + p.hot_bytes
     let usable = p.usable_bytes
     p.weight_bytes += p.emb_bytes
-    let ple_tbl_want = has_ple(c) && resident_emb_fmt_ok(t.ple_emb_fmt) && resident_gpu_embed() && rdec_prefill_ids_installed() && rdec_ple_installed()
+    let ple_tbl_want = has_ple(c) && resident_plane_ok(t.ple_emb_fmt) && resident_gpu_embed() && rdec_prefill_ids_installed() && rdec_ple_installed()
     let ple_tbl_bytes = ple_tbl_want ? moe_gpu_plane_bytes(c.n_layers * c.n_embd_per_layer, c.vocab_size, int(t.ple_emb_fmt)) : 0l
     p.ple_tbl_bytes = total + p.emb_bytes + ple_tbl_bytes <= usable ? ple_tbl_bytes : 0l
     p.weight_bytes += p.ple_tbl_bytes
@@ -2051,7 +2042,7 @@ let TRIM_PLE_DECLINE = "the per-layer embedding table is not on the device (DASL
 def resident_trim_decline(t : Model) : string {
     let c = t.config
     if (!gpu_resident_requested()) return TRIM_ROUTE_DECLINE
-    if (has_ple(c) && !resident_emb_fmt_ok(t.ple_emb_fmt)) return "the device gathers no per-layer embedding table of format {t.ple_emb_fmt}, and the host's gather reads a plane the lane does not carry"
+    if (has_ple(c) && !resident_plane_ok(t.ple_emb_fmt)) return "the device gathers no per-layer embedding table of format {t.ple_emb_fmt}, and the host's gather reads a plane the lane does not carry"
     let why = resident_decline_reason(t)
     if (!empty(why)) return why
     if (c.n_layer_nextn > 0l) {
@@ -2845,7 +2836,7 @@ def private resident_arm_emb(t : Model; plan : ResidentPlan; ple_tbl_placed : bo
 // a plane's activation-quant form: 0 = Q8_0 per-32, 1 = Q8_K superblock
 def private rdec_quant_class(f : KqFmt) : int => kq_sb(f) ? 1 : 0
 
-def private rdec_dn_fmt_ok(f : KqFmt; n : int64) : bool => (f == KqFmt.q8 || kq_sb(f) || kq_dense_b32(f)) && kq_rows_ok(n, f)
+def private resident_plane_ok_at(f : KqFmt; width : int64) : bool => resident_plane_ok(f) && kq_rows_ok(width, f)
 
 def private resident_layer_fmts(t : Model; l : int64) : tuple<fq : KqFmt; fk : KqFmt; fv : KqFmt; fo : KqFmt; f1 : KqFmt; f3 : KqFmt; f2 : KqFmt> {
     return (fq = fmt_at(t.wq_fmt, l), fk = fmt_at(t.wk_fmt, l), fv = fmt_at(t.wv_fmt, l),
@@ -2923,7 +2914,7 @@ def private resident_shexp_decline(t : Model; l : int64) : string {
         if (l >= long_length(t.w1_offs) || t.w1_offs[l] < 0l || t.w3_offs[l] < 0l || t.w2_offs[l] < 0l) {
             return "layer {l} lacks its dense shared expert's planes"
         }
-        if (!resident_plane_ok(t, lf.f1) || !resident_plane_ok(t, lf.f3) || !resident_plane_ok(t, lf.f2)) {
+        if (!resident_plane_ok(lf.f1) || !resident_plane_ok(lf.f3) || !resident_plane_ok(lf.f2)) {
             return "layer {l}'s dense shared expert carries a format ({lf.f1}/{lf.f3}/{lf.f2}) the dense rail does not serve"
         }
         if (rdec_quant_class(lf.f1) != rdec_quant_class(lf.f3)) {
@@ -2935,14 +2926,14 @@ def private resident_shexp_decline(t : Model; l : int64) : string {
     let s1 = shexp_plane(t, l, 1).f
     let s3 = shexp_plane(t, l, 3).f
     let s2 = shexp_plane(t, l, 2).f
-    if (!resident_plane_ok(t, s1) || !resident_plane_ok(t, s3) || !resident_plane_ok(t, s2)) {
-        return "layer {l}'s shared expert carries a format ({int(s1)}/{int(s3)}/{int(s2)}) the dense rail does not serve"
+    if (!resident_plane_ok(s1) || !resident_plane_ok(s3) || !resident_plane_ok(s2)) {
+        return "layer {l}'s shared expert carries a format ({s1}/{s3}/{s2}) the dense rail does not serve"
     }
     if (rdec_quant_class(s1) != rdec_quant_class(s3)) {
-        return "layer {l}'s shared expert gate and up planes mix activation-quant forms ({int(s1)}/{int(s3)}) - one feed serves both"
+        return "layer {l}'s shared expert gate and up planes mix activation-quant forms ({s1}/{s3}) - one feed serves both"
     }
     if (!kq_rows_ok(c.n_ff_shexp, s2)) {
-        return "layer {l}'s shared width {c.n_ff_shexp} is not a block multiple of its down plane's format {int(s2)}"
+        return "layer {l}'s shared width {c.n_ff_shexp} is not a block multiple of its down plane's format {s2}"
     }
     return ""
 }
@@ -2992,20 +2983,20 @@ def resident_layer_decline(t : Model; l : int64) : string {
         }
         let fqkv = fmt_at(t.dnqkv_fmt, l)
         let fz = fmt_at(t.dngate_fmt, l)
-        if (!rdec_dn_fmt_ok(fqkv, c.dim) || !rdec_dn_fmt_ok(fz, c.dim)) {
+        if (!resident_plane_ok_at(fqkv, c.dim) || !resident_plane_ok_at(fz, c.dim)) {
             return "layer {l}'s deltanet qkv/z planes carry a format ({fqkv}/{fz}) the resident GEMVs do not serve at width {c.dim}"
         }
         if (!rdec_can_mix_site_forms() && rdec_quant_class(fqkv) != rdec_quant_class(fz)) {
             return "layer {l}'s deltanet qkv and z planes mix activation-quant forms ({fqkv}/{fz}) - one x feed serves both"
         }
         let fout = fmt_at(t.dnout_fmt, l)
-        if (!rdec_dn_fmt_ok(fout, c.ssm_d_inner)) {
+        if (!resident_plane_ok_at(fout, c.ssm_d_inner)) {
             return "layer {l}'s deltanet out plane carries a format ({fout}) the resident GEMVs do not serve at width {c.ssm_d_inner}"
         }
         if (!t.dn_ba_f32 && (t.dnbeta_offs[l] < 0l || t.dnalpha_offs[l] < 0l)) return "layer {l} lacks its beta/alpha planes"
         let fbeta = fmt_at(t.dnbeta_fmt, l)
         let falpha = fmt_at(t.dnalpha_fmt, l)
-        if (!t.dn_ba_f32 && (!rdec_dn_fmt_ok(fbeta, c.dim) || !rdec_dn_fmt_ok(falpha, c.dim))) {
+        if (!t.dn_ba_f32 && (!resident_plane_ok_at(fbeta, c.dim) || !resident_plane_ok_at(falpha, c.dim))) {
             return "layer {l}'s beta/alpha planes carry a format ({fbeta}/{falpha}) the resident GEMVs and window tiles do not serve at width {c.dim}"
         }
         if (!rdec_dn_installed()) return "layer {l} is recurrent and the tier installed no deltanet seats for the whole-model driver"

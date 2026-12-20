@@ -179,6 +179,47 @@ def test_dn_plane_format_declines(t : T?) {
     }
 }
 
+[test(description = "On a routed shell whose K-quant planes the CPU backend left in disk order, the whole-model driver draws no format decline on k4 planes of a shared expert or of a dense shared expert, names an mx4 one by layer and format, and names a gate and up pair of two activation-quant forms")]
+def test_shexp_plane_format_needs_no_cpu_repack(t : T?) {
+    t |> run("the device reads the mint's gather, so a disk-order K-quant shared expert draws no format decline") @(t : T?) {
+        if (!rdec_moe_ok(int(KqFmt.k4), int(KqFmt.k4), int(KqFmt.k4))) {
+            t |> skip("no home here serves k4 expert stacks, and a layer's stack decline comes before its shared expert's")
+            return
+        }
+        var m <- shexp_shell(KqFmt.k4)
+        t |> success(!m.kq_repacked, "the shell's K-quant planes are in disk order")
+        let sk = resident_layer_decline(m, 1l)
+        t |> success(!contains(sk, "shared expert carries a format"), "k4 shared-expert planes in disk order draw no format decline: '{sk}'")
+        m.wsh3_fmt[1] = KqFmt.mx4
+        t |> success(contains(resident_layer_decline(m, 1l), "layer 1's shared expert carries a format (k4/mx4/k4)"),
+            "an mx4 up plane is named by layer and format: no resident GEMV reads it (the control)")
+        m.wsh3_fmt[1] = KqFmt.q8
+        t |> success(contains(resident_layer_decline(m, 1l), "gate and up planes mix activation-quant forms (k4/q8)"),
+            "a q8 up plane beside a k4 gate is named by format: one feed serves both")
+        delete m
+    }
+    t |> run("a disk-order K-quant dense shared expert draws no format decline either") @(t : T?) {
+        if (!rdec_moe_ok(int(KqFmt.k4), int(KqFmt.k4), int(KqFmt.k4))) {
+            t |> skip("no home here serves k4 expert stacks, and a layer's stack decline comes before its shared expert's")
+            return
+        }
+        var m <- moe_shell(KqFmt.k4)
+        m.config.moe_dense_shexp = true
+        m.w1_offs <- [0l, 0l]
+        m.w2_offs <- [0l, 0l]
+        m.w3_offs <- [0l, 0l]
+        m.w1_fmt <- [KqFmt.k4, KqFmt.k4]
+        m.w2_fmt <- [KqFmt.k4, KqFmt.k4]
+        m.w3_fmt <- [KqFmt.k4, KqFmt.k4]
+        let dk = resident_layer_decline(m, 1l)
+        t |> success(!contains(dk, "dense shared expert carries a format"), "k4 dense shared-expert planes in disk order draw no format decline: '{dk}'")
+        m.w3_fmt[1] = KqFmt.mx4
+        t |> success(contains(resident_layer_decline(m, 1l), "layer 1's dense shared expert carries a format (k4/mx4/k4)"),
+            "an mx4 up plane is named by layer and format (the control)")
+        delete m
+    }
+}
+
 [test(description = "The recurrent state's precision, decided a load on a hybrid shell: `auto` keeps halves on a home that serves them while every recurrent head's `a` is negative, and floats - with no decline - on a home that keeps floats, under a positive `a`, and over `a` rows the host does not hold; `f32` keeps floats on a home that serves halves; `f16` keeps halves where they serve, and `resident_recurrent_state_decline` names the home that keeps floats alone and the layer and head of a positive `a`, ignoring a positive value in an attention layer's row; a model with no recurrent layer keeps no state and draws no decline")]
 def test_recurrent_state_decline(t : T?) {
     var m <- dn_state_shell()
@@ -535,6 +576,19 @@ def private moe_shell(fmt : KqFmt) : Model {
     return <- m
 }
 
+//! `moe_shell` with a shared expert as wide as its routed ones, its three planes in `fmt`
+def private shexp_shell(fmt : KqFmt) : Model {
+    var m <- moe_shell(fmt)
+    m.config.n_ff_shexp = 256l
+    m.wshk1_offs <- [0l, 0l]
+    m.wshk2_offs <- [0l, 0l]
+    m.wshk3_offs <- [0l, 0l]
+    m.wsh1_fmt <- [fmt, fmt]
+    m.wsh2_fmt <- [fmt, fmt]
+    m.wsh3_fmt <- [fmt, fmt]
+    return <- m
+}
+
 //! the Metal prefill's one-row GEMV predicate (`kq_fmt_one_row_gemv`): q8 at any width, a served superblock format at a
 //! whole-superblock width and not at a partial one, a per-32 plane at whole 32-blocks, and an mx4 plane at no width
 [test(description = "`kq_fmt_one_row_gemv` admits q8 at any width, superblock formats at whole superblocks, per-32 formats at whole 32-blocks and Q4_0 via its repack, and rejects partial blocks and mx4")]
@@ -849,15 +903,8 @@ def test_metal_fmt_decline_names_site(t : T?) {
 [test(description = "A sigmoid-gated shared expert or deltanet plane in an unread format, mx4 or nv4 under a per-tensor scale, declines the Metal graph gate and is named by layer, site and member in the exact decline line")]
 def test_metal_graph_decline_names_site(t : T?) {
     t |> run("a sigmoid-gated shared expert's unserved format names its layer, site and member under graph") @(t : T?) {
-        var m <- moe_shell(KqFmt.k4)
-        m.config.n_ff_shexp = 256l
+        var m <- shexp_shell(KqFmt.k4)
         m.config.moe_shexp_gated = true
-        m.wshk1_offs <- [0l, 0l]
-        m.wshk2_offs <- [0l, 0l]
-        m.wshk3_offs <- [0l, 0l]
-        m.wsh1_fmt <- [KqFmt.k4, KqFmt.k4]
-        m.wsh2_fmt <- [KqFmt.k4, KqFmt.k4]
-        m.wsh3_fmt <- [KqFmt.k4, KqFmt.k4]
         t |> equal(shexp_fmts_unserved(m), "", "k4 shared-expert planes have their one-row GEMVs")
         m.wsh3_fmt[1] = KqFmt.mx4
         t |> success(!moe_metal_ok(m), "the routed block declines the shared expert's plane")

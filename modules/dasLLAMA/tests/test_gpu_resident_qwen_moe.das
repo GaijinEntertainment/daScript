@@ -1166,6 +1166,9 @@ struct private Iq4xsRows {
     groups : Held
     leaf : Held
     nextn : MtpDraftRows   //! the routed head's device draft, and the CPU form's forward_mtp on the same token and row
+    disk : Held
+    disk_ran : bool
+    disk_gpu : FeedRows
 }
 
 //! the census cell's device half, the load's first feed: every site's tag, no layer declined, the untied IQ4_XS table, a
@@ -1353,6 +1356,34 @@ def private nextn_cell(t : T?; tr : Model; var r : MtpDraftRows) {
     }
 }
 
+//! the portable-pinned device form's cells: the K-quant planes the load left in disk order, the whole-model driver armed on
+//! them, and a window and the fed steps
+def private iq4xs_disk_order_rows(var r : Iq4xsRows; m : Model; form : ModelForm) {
+    cut_held(r.disk, m, QWEN35MOE_BLOCKS, "qwen35moe")
+    r.disk |> held_fact(!m.kq_repacked, "the portable-pinned load keeps the K-quant planes in disk order")
+    r.disk |> held_equal(gpu_resident_decline_(), "", "the whole-model driver armed on them: no decline reason")
+    r.disk |> held_fact(gpu_resident_mtp_device_home_(m), "the NextN head's eh_proj and block planes ride the driver in disk order too")
+    var inscope prompt <- resident_prompt(Q35_PROMPT)
+    var inscope toks <- resident_feed(Q35_STEPS)
+    r.disk_gpu <- feed_rows(m, form, prompt, toks)
+    r.disk |> held_served()
+    r.disk_ran = true
+}
+
+def private iq4xs_disk_order_within(t : T?; r : Iq4xsRows) {
+    held_within(t, r.disk)
+    return if (!r.disk_ran)
+    if (!r.cpu_ran) {
+        t |> failure("disk-order planes, the window and steps against the CPU chain: the CPU form ran no feed")
+        return
+    }
+    var inscope c <- feed_prefix(r.cpu, Q35_STEPS)
+    feed_steps_within(t, "disk-order planes ", Q35_PROMPT, r.disk_gpu.rows, c.rows, r.disk_gpu.toks,
+            CENSUS35.bar_rel, "resident", "the CPU chain") $(id) {
+        return feed_piece(r.disk_gpu, c, id)
+    }
+}
+
 //! the one-region form's cells: the census first (its feed the load's first, which records the token command), then
 //! with speculation off the greedy chain and the short tail's peel
 def private iq4xs_one_region_rows(t : T?; var r : Iq4xsRows; var m : Model; form : ModelForm; census_armed : bool) {
@@ -1379,6 +1410,8 @@ def private iq4xs_rows(t : T?; var r : Iq4xsRows; var m : Model; form : ModelFor
         r.cpu_ran = true
         var inscope feed <- resident_feed(1l)
         mtp_draft_cpu_rows(r.nextn, m, form.kv, Q35_PROMPT, feed[0])
+    } elif (!empty(form.backend)) {
+        iq4xs_disk_order_rows(r, m, form)
     } elif (form.regions == 1l) {
         iq4xs_one_region_rows(t, r, m, form, census_armed)
     } elif (form.regions == WIDE_ROWS) {
@@ -1401,7 +1434,7 @@ def private iq4xs_rows(t : T?; var r : Iq4xsRows; var m : Model; form : ModelFor
     }
 }
 
-[test(description = "On Qwen3.6-35B-A3B-4L-MTP IQ4_XS-pure, the four-block cut with its NextN block: every site tagged with the file's own format and the whole-model driver armed with no layer decline, its forced-feed steps within 20 percent of the CPU chain on the IQ4_XS tile, GEMV and table gather; the greedy chain forced on and adaptive bit for bit the plain walk's and a short tail peeled within the routed bar of one-row steps, speculation off; a device verify accepting exactly where row 0's argmax is the draft, its rows within 20 percent of one-row steps and four rounds landing the stream stepped; a prefill continued past zero within the routed bar of the one-call prefill; the pool's openings taken up as the host prefix cache does; the routed NextN head's draft within 20 percent of the CPU head's, every round drafted and verified on the device and a device-home session's rounds matching the host-cached session's while drafts agree; segmented windows within the routed bar of solo windows and captured stops adopting at their rows; ten sessions in command groups within the wide bar of each alone and on the CUDA home's rows leaf nearer each alone than its previous step; on the Metal home's blob twin every site in its own format by census and the window and steps on the IQ4_XS kernels within 6.0 of the portable CPU chain, and on its served image the MTP rail's verify rows within the MoE bar of the plain GPU step and speculative free-run emitting the plain run's tokens; each form loads once")]
+[test(description = "On Qwen3.6-35B-A3B-4L-MTP IQ4_XS-pure, the four-block cut with its NextN block: every site tagged with the file's own format and the whole-model driver armed with no layer decline, its forced-feed steps within 20 percent of the CPU chain on the IQ4_XS tile, GEMV and table gather; on a device form under the portable backend the K-quant planes left in disk order, the driver armed with no decline and the same window and steps within 20 percent of the CPU chain; the greedy chain forced on and adaptive bit for bit the plain walk's and a short tail peeled within the routed bar of one-row steps, speculation off; a device verify accepting exactly where row 0's argmax is the draft, its rows within 20 percent of one-row steps and four rounds landing the stream stepped; a prefill continued past zero within the routed bar of the one-call prefill; the pool's openings taken up as the host prefix cache does; the routed NextN head's draft within 20 percent of the CPU head's, every round drafted and verified on the device and a device-home session's rounds matching the host-cached session's while drafts agree; segmented windows within the routed bar of solo windows and captured stops adopting at their rows; ten sessions in command groups within the wide bar of each alone and on the CUDA home's rows leaf nearer each alone than its previous step; on the Metal home's blob twin every site in its own format by census and the window and steps on the IQ4_XS kernels within 6.0 of the portable CPU chain, and on its served image the MTP rail's verify rows within the MoE bar of the plain GPU step and speculative free-run emitting the plain run's tokens; each form loads once")]
 def test_gpu_resident_moe_iq4xs(t : T?) {
     return if (!family_on(t, "qwen35moe"))
     var r : Iq4xsRows
@@ -1411,7 +1444,8 @@ def test_gpu_resident_moe_iq4xs(t : T?) {
         r.census |> held_cell_skip("the census, verify-rows and NextN cells: {why}")
     }
     var forms <- [device_form(regions = 1l, ctx = REGIONS_RIG_CTX), device_form(regions = 2l, ctx = REGIONS_RIG_CTX),
-        device_form(regions = 2l, pf_window_rows = SEG_WINDOW), device_form(regions = WIDE_ROWS, ctx = REGIONS_RIG_CTX)]
+        device_form(regions = 2l, pf_window_rows = SEG_WINDOW), device_form(regions = WIDE_ROWS, ctx = REGIONS_RIG_CTX),
+        device_form(regions = 1l, ctx = REGIONS_RIG_CTX, backend = "portable")]
     if (census_armed) {
         forms |> push(device_form(regions = 2l, host = true))
     }
@@ -1438,6 +1472,9 @@ def test_gpu_resident_moe_iq4xs(t : T?) {
             unsafe {
                 t |> run("the greedy chain forced on reads the plain walk's tokens and logits bit for bit, every on-pick step chained") @capture(& r)(t : T ?) {
                     held_within(t, r.chain)
+                }
+                t |> run("under the portable backend the K-quant planes stay in disk order, the whole-model driver arms on them, and its window and steps hold the CPU chain") @capture(& r)(t : T ?) {
+                    iq4xs_disk_order_within(t, r)
                 }
                 t |> run("{WIDE_ROWS} sessions, a region each: a batched step over all of them runs in groups of the command's rows, its GEMVs in column tiles, and every row reads what its session reads alone") @capture(& r)(t : T ?) {
                     held_within(t, r.groups)

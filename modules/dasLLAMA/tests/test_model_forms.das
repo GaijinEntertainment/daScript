@@ -14,7 +14,7 @@ require dasllama/dasllama_kqformat   // KqFmt, kq_dense_b32: the plane tags coun
 // The load-once forms and blocks (`_model_form.das`): a form's knobs, name and pairing, a block's account of its
 // forms, and the block loops over fake loaders - no model file is read.
 
-[test(description = "The load-once forms: a device form defaults to the driver's default form, drops_device no load knob, the context asked whole, the window-fault seat and a NextN head pin load knobs - the last two loading off no device lane; the uncached loader and a head pin each a CPU load of its own; a cells form loads q8 cached on every box with no pin; a backend pin or the f32 weight scale makes a load of its own that names its knobs and answers no device form; the knob-free cells form answers the default form on its armed codec; a cells load stands alone on its first codec's pass only; a Metal form defaults to the blob twin at the call's context, a served image keeps its context, each names its flavor, and neither is the driver's default form, a lane form or a side of the default pair; a block's Metal pass loads a Metal form where the build serves the home, skips it where the build lacks it and passes any other form by")]
+[test(description = "The load-once forms: a device form defaults to the driver's default form, drops_device no load knob, the context asked whole, the window-fault seat, a NextN head pin and a backend pin load knobs - the last three loading off no device lane, the backend pin named; the uncached loader and a head pin each a CPU load of its own; a cells form loads q8 cached on every box with no pin; a backend pin or the f32 weight scale makes a load of its own that names its knobs and answers no device form; the knob-free cells form answers the default form on its armed codec; a cells load stands alone on its first codec's pass only; a Metal form defaults to the blob twin at the call's context, a served image keeps its context, each names its flavor, and neither is the driver's default form, a lane form or a side of the default pair; a block's Metal pass loads a Metal form where the build serves the home, skips it where the build lacks it and passes any other form by")]
 def test_model_form_knobs(t : T?) {
     let dev = device_form()
     t |> success(dev.on_gpu && device_default(dev) && dev.quant == QuantMode.q8 && dev.fuse_bisect == -1l && !dev.kv_asked,
@@ -32,6 +32,11 @@ def test_model_form_knobs(t : T?) {
     t |> success(is_lane_form(dev), "the default form loads off the device lane where the rail is on")
     t |> success(!is_lane_form(device_form(cuda_window_fault = true)), "the window-fault seat's load streams the file: no lane")
     t |> success(!is_lane_form(device_form(mtp_head = "x.gguf")), "a NextN head pin's load streams the file: no lane")
+    let disk = device_form(regions = 1l, backend = "portable")
+    t |> success(!device_default(device_form(backend = "portable")) && !is_lane_form(device_form(backend = "portable")),
+        "a backend pin is a load knob, and its load streams the file under the pin: no lane")
+    t |> success(find(form_name(disk), "the portable backend pinned") >= 0 && find(form_name(device_form(regions = 1l)), "backend pinned") < 0,
+        "the device form names its backend pin, a form with none names none (the control): {form_name(disk)}")
     let drops = device_form(drops_device = true)
     t |> success(device_default(drops), "drops_device is no load knob: the marked form is the driver's default form")
     let plain = cpu_cells_form()

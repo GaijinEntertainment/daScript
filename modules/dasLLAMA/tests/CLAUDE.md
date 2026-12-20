@@ -3603,7 +3603,10 @@ codec the device forms armed (once, on f16 sessions, where none ran), and `form.
 alone and reads `form.alone` runs once a block. A device form marked `drops_device` (`device_form(..., drops_device =
 true)`, no load knob: the marked form is still the driver's default form) holds the driver armed up to its one drop cell
 (`device_drop_cell(t, form, cell)`), which runs last and drops the device model; the block fails the form unless exactly
-one ran, and a drop cell on any other form is a failure and does not run. The block accounts for every form it was asked:
+one ran, and a drop cell on any other form is a failure and does not run. A device form's `backend` (`device_form(...,
+backend = "portable")`) pins the kernel backend for its load and its cells as a CPU form's does. It is a load knob, and its
+form is no lane form (`is_lane_form` false: it never loads off the file's minted device lane where the rail is on), so its
+load streams the file under the pin. The block accounts for every form it was asked:
 each form, and the parity row's form where the `parity` knob is on, reaches the body or skips loudly, else the block fails
 naming the form - a form asked alone that never runs is a failure, and a CPU form not asked alone skips loudly where no
 device form ran. A Metal form (`metal_form(image, ctx, mtp_head, wscale_f32, iq3s_serve)`) loads once on a
@@ -4133,7 +4136,7 @@ K-quant projection leaves round apart from the one-row command's, and a MoE's ex
 every layer - the bar's reading is `_resident_regions.das`'s).
 `test_gpu_resident_moe_iq4xs` (`test_gpu_resident_qwen_moe.das`) - Qwen3.6-35B-A3B-4L-MTP-IQ4_XS-pure, the four-block cut of the
 routed deltanet hybrid with its NextN block, one `with_cpu_and_gpu_model` block (its four trunk blocks asserted on each form
-whose cells read the load): the one-region form on the rig's context runs the IQ4_XS census first - every site native
+whose cells read the load): the unpinned one-region form on the rig's context runs the IQ4_XS census first - every site native
 (`census_cell`, `census_sites_all`), no layer declined (`resident_layer_decline`), the whole-model driver armed, the untied
 IQ4_XS table, a window and six fed steps whose device half is the load's first feed, the window's beta/alpha planes on the
 IQ4_XS tile (`kq_batch_iq4xs_cls_spv`, two a recurrent layer), the token command's five planes a recurrent layer on the
@@ -4154,7 +4157,10 @@ host's previous round as the control, through the round whose drafts part - the 
 the drafts agree (no acceptance rate is asserted: a cut's head drafts off its fourth block's hidden); the two-region form on
 the 512-row window the segmented cells (`recurrent_segments_cell`, `_segment_cells.das`); the ten-region form the groups cell
 on the wide bar with the CUDA home's rows leaf off and the leaf cell over the same ten (`regions_leaf_rows`: a held skip on a
-home with no leaf). The
+home with no leaf); the one-region form pinned to the portable backend runs the disk-order cell (`iq4xs_disk_order_rows`) -
+the load keeps the K-quant planes in disk order (`kq_repacked` false), the whole-model driver armed with no decline, the
+NextN head's planes riding the driver (`gpu_resident_mtp_device_home_`), the device serving every call, and the census
+cell's window and fed steps against the CPU form's feed at the routed bar. The
 census, verify-rows and NextN cells are arm `vk-census` (a counted skip where the arm filter leaves them out). `test_gpu_resident_moe_hybrid` - Qwen3.6-35B-A3B-4L UD-IQ2_XXS's block:
 the census and the default form's feeds over one window and two (`QwenMoeRows`, the CUDA-counted feeds off on either home),
 and on a one-region form of its own (arm `vk-census`) the F32 beta/alpha cell - the window's f32 tile
@@ -4964,6 +4970,8 @@ card); `mtp-gdraft-vdecl` runs on Metal alone, since the discrete rounds bind no
 `test_model_form_knobs`: the load-once forms' pure parts (`_model_form.das`) - a knob-free device form is the driver's
 default form on the environment's codec (a region count or an asked codec the control), `drops_device` no load knob, each
 CUDA fault seat (`cuda_window_fault`, `cuda_head_warm_fault`, `cuda_mmq_fault`) no default form and the FP4-chain seat named by `form_name`; a
+device form's backend pin a load knob whose load streams the file, off no device lane (`is_lane_form` false), the pin
+named by `form_name` (a form with no pin names none, the control); a
 cells form defaults to the q8 cached load, alone, no pin (the CPU form answering the device forms not alone, the
 control); a backend pin or the f32 weight scale makes a load of its own that `form_name` names and that answers no device
 form (`main_side`), the knob-free cells form answering the default form on its armed codec; and a cells load stands
