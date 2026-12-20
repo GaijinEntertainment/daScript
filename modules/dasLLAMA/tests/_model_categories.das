@@ -20,7 +20,7 @@ require ../../../utils/common/text_lines.das   // split_trimmed: the comma lists
 let CUDA_PASS_ONLY = ("cuda,regions,resident_moe,embeddings,gptoss,gemma4_dense,"
     + "gemma4_moe,gemma2_3,gemma4_e2b,mtp_gemma_drafter,resident_hybrid,resident_hc_micro,"
     + "resident_qwen2,"
-    + "resident_qwen3,resident_qwen_moe,resident_format_census,resident_llama,"
+    + "resident_qwen3,resident_qwen_moe,resident_format_census,resident_llama,gpu_serving_declines,"
     + "audio,whisper,gigaam,rnnt,vad,gemma4uv,gemma4v,gemma3v,qwen3v,qwen25v,vision_chat,"
     + "dflash_drafter,tts_kitten,tts_kokoro,tts_pocket,test_nmt")
 
