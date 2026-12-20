@@ -15733,12 +15733,8 @@ def private pf_qsa_dense_say(dense : int64; why : string) {
 //! does not)
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
 def private pf_qsa_dense_why(t : Model; region_keys : bool) : string {
-    let c = t.config
-    let kv_mul = c.n_heads / c.n_kv_heads
     return "the window's keys are not in the region ahead of its attention" if (!region_keys)
-    return "a head of {c.head_size}: the gather stamps take 128 or 256" if (c.head_size != 128l && c.head_size != 256l)
-    return "{kv_mul} q heads a K/V head: the gather stamps take 16 at most" if (kv_mul > 16l)
-    return ""
+    return qsa_gather_heads_why(t.config)
 }
 
 //! every attention row of the window attends over its picks, so no dense form reads its keys: an indexer model's segments that

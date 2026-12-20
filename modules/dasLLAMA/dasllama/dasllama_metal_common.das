@@ -1889,10 +1889,52 @@ def public metal_moe_rem_wide_served : int64 => g_moe_rem_wide_served
 //! whether the Metal home serves a model's QSA indexer over a region of these codecs: the indexer kernels built, the projection
 //! halves in the blob, an f16 region, a key of whole 32-lanes
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
-def metal_qsa_on(t : Model; kdt, vdt : KVDtype) : bool {
+def metal_qsa_on(t : Model; kdt, vdt : KVDtype) : bool => t.config.indexer_ratio > 0l && empty(metal_qsa_decline_why(t, kdt, vdt))
+
+//! why the Metal home serves no QSA indexer for an indexer model's region of these codecs ("" = it serves it, or the model has
+//! no indexer): its indexer layers then attend to every key past the dense rows
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def metal_qsa_decline_why(t : Model; kdt, vdt : KVDtype) : string {
     let c = t.config
-    return (g_metal_qsa && c.indexer_ratio > 0l && kdt == vdt && qsa_gather_codec_ok(kdt) && !empty(t.qsa16blob)
-        && c.indexer_head_size % 32l == 0l && g_pso_qsa_select != null)
+    return "" if (c.indexer_ratio <= 0l)
+    return "the indexer seat is off (set_metal_qsa)" if (!g_metal_qsa)
+    return "a {kdt} K and {vdt} V region: the pick-list attention reads one codec, f32 none" if (kdt != vdt || !qsa_gather_codec_ok(kdt))
+    return "the image holds no indexer projection halves" if (empty(t.qsa16blob))
+    return "an indexer key of {c.indexer_head_size}: the indexer kernels take whole 32-lane keys" if (c.indexer_head_size % 32l != 0l)
+    return "the indexer's select pipeline did not build" if (g_pso_qsa_select == null)
+    return ""
+}
+
+var private g_qsa_decline_said = 0ul   //! the model (`model_planes_key`) whose indexer decline was said: once a load
+
+//! a weights drop forgets the said decline: the next load at the same address says its own
+def private qsa_decline_forget {
+    g_qsa_decline_said = 0ul
+}
+
+//! the decline said once a load at the first slice cut without the indexer's planes, as the discrete homes say theirs
+[cold_path]
+def private metal_qsa_decline_say(t : Model; kdt, vdt : KVDtype) {
+    let key = model_planes_key(t)
+    return if (g_qsa_decline_said == key)
+    let why = metal_qsa_decline_why(t, kdt, vdt)
+    return if (empty(why))
+    to_log(LOG_INFO, "dasLLAMA metal: the home serves no QSA indexer for this model's sessions - {why}: its indexer layers attend to every key past the dense rows\n")
+    g_qsa_decline_said = key
+}
+
+//! whether the pick-list gather has a stamp for a model's attention heads (`qsa_gather_heads_why`)
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def qsa_gather_heads_ok(c : Config) : bool => empty(qsa_gather_heads_why(c))
+
+//! why the pick-list gather has no stamp for a model's attention heads ("" = it has): a head of 128 or 256, and at most 16 query
+//! heads a K/V head - the window and the decode step both attend to every key on a shape it has none for
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def qsa_gather_heads_why(c : Config) : string {
+    let kv_mul = c.n_heads / c.n_kv_heads
+    return "a head of {c.head_size}: the gather stamps take 128 or 256" if (c.head_size != 128l && c.head_size != 256l)
+    return "{kv_mul} q heads a K/V head: the gather stamps take 16 at most" if (kv_mul > 16l)
+    return ""
 }
 
 //! whether the indexer's pick-list attention reads a region of codec `kdt`: its stamps at both heads built (f32 has none)
@@ -2391,6 +2433,9 @@ def private kv_region_bind(t : Model; s : Session) {
         }
     }
     g_kv_regions[s.uid] = kv_region_cut(t, s, uint64(off), shp.cap, shp.kbytes, shp.vbytes, shp.qraw, shp.qpool, shp.dn)
+    if (shp.qraw == 0ul) {   //! the shape cut no indexer planes: an indexer model's reason is said, once a load
+        metal_qsa_decline_say(t, s.kv_dtype_k, s.kv_dtype_v)
+    }
     g_kv_region_bytes += bytes
 }
 
@@ -3094,6 +3139,7 @@ def private dn_pool_reload_register {
     register_reload_prep(@@parked_drop_all)
     register_reload_prep(@@prefix_copies_forget)
     register_reload_prep(@@dn_state_half_forget)
+    register_reload_prep(@@qsa_decline_forget)
 }
 
 //! `uid`'s slot is resident at `pos`

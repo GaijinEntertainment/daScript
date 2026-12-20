@@ -11,7 +11,10 @@ and the attention over a row's pick list.
 kernels built, the pick-list stamps of the session's codec built - `qsa_gather_codec_ok`; an f32 region has none -, the
 projection rows in the blob as halves - `Model.qsa16blob`, the plane the Vulkan image holds - and a key of whole
 32-lanes). Elsewhere an indexer layer attends to every key, and so does every layer under the seat off (`set_metal_qsa`),
-its slices then holding no indexer planes. The indexer's own planes are halves under every K/V codec.
+its slices then holding no indexer planes; the reason (`metal_qsa_decline_why`) is said once a load, at the first slice cut
+without them, as the discrete homes say theirs. A model whose heads the pick-list gather has no stamp for - a head other than
+128 or 256, more than 16 query heads a K/V head (`qsa_gather_heads_ok`) - attends to every key past the dense rows in the
+window and in the decode step alike, each saying so once. The indexer's own planes are halves under every K/V codec.
 
 **A stream's slice holds the indexer's two planes behind its V plane** (`KvRegion.qoff`, `qpool`;
 `kv_region_shape`): the raw key of every position and the pooled key of every block, a slot an indexer layer,

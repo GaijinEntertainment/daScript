@@ -4531,6 +4531,28 @@ def test_metal_moe_kq_twin_pick(t : T?) {
     }
 }
 
+[test(description = "The indexer's pick-list gather takes heads of 128 and 256 at 16 query heads a K/V head at most, naming the shape it has no stamp for; the home's indexer decline is empty for a model with no indexer and names the seat when it is off.")]
+def test_metal_qsa_gather_heads(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        t |> success(qsa_gather_heads_ok(Config(head_size = 128l, n_heads = 32l, n_kv_heads = 2l)), "a head of 128 at 16 query heads a K/V head has a stamp")
+        t |> success(qsa_gather_heads_ok(Config(head_size = 256l, n_heads = 16l, n_kv_heads = 2l)), "so does a head of 256")
+        t |> success(!qsa_gather_heads_ok(Config(head_size = 64l, n_heads = 16l, n_kv_heads = 2l)), "a head of 64 has none")
+        t |> success(find(qsa_gather_heads_why(Config(head_size = 64l, n_heads = 16l, n_kv_heads = 2l)), "a head of 64") >= 0, "and its reason names the head")
+        t |> success(!qsa_gather_heads_ok(Config(head_size = 128l, n_heads = 34l, n_kv_heads = 2l)), "17 query heads a K/V head have none")
+        t |> success(find(qsa_gather_heads_why(Config(head_size = 128l, n_heads = 34l, n_kv_heads = 2l)), "17 q heads") >= 0, "and its reason names the count")
+        var m = Model()
+        t |> equal(metal_qsa_decline_why(m, KVDtype.f16, KVDtype.f16), "", "a model with no indexer has no decline to say")
+        m.config.indexer_ratio = 4l
+        let was = get_metal_qsa()
+        set_metal_qsa(false)
+        let why = metal_qsa_decline_why(m, KVDtype.f16, KVDtype.f16)
+        set_metal_qsa(was)
+        t |> success(find(why, "seat is off") >= 0, "an indexer model under the seat off names it: '{why}'")
+    } else {
+        t |> skip("das_metal is not built on this platform; the Metal drivers are not compiled")
+    }
+}
+
 [test(description = "A spawned compile of a `metal_dispatch` class with workgroup state and no tgmem= fails naming the gate, while the tgmem= twin, a stamped class and a stamped class with a named kernel all compile.")]
 def test_lens_tgmem_gate(t : T?) {
     t |> run("[metal_dispatch] on @workgroup state refuses to compile without tgmem=") @(t : T?) {
