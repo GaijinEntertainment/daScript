@@ -4,6 +4,8 @@ options rtti
 
 require dastest/testing_boost public
 require asm/asm_x64
+require asm/jit_x64
+require daslib/rtti
 require jit
 require math
 require strings
@@ -1095,4 +1097,20 @@ def test_hashes(t : T?) {
     }
     unsafe(remove_jit(@@hashes_of))
     release(code)
+}
+
+[export, sideeffects, no_jit]
+def left_to_the_runtime(text : string) : int => to_int(text)
+
+[test(description = "a builtin the JIT has no code of its own for stays a call of the runtime, and the code's dump names it: the name every test here checks a builtin against")]
+def test_runtime_calls_are_named(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var prog = JitProgram(dump = true)
+    jit_globals(prog, this_context())
+    jit_into(t, prog, ["left_to_the_runtime"])
+    let called <- called_by(prog)
+    t |> success(called |> key_exists("to_int"), "to_int is a call of the runtime")
 }

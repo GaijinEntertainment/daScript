@@ -7,6 +7,7 @@ require dastest/testing_boost
 require asm/asm_x64
 require asm/jit_x64
 require daslib/ast_boost
+require strings
 
 var g_seven = 7
 
@@ -39,6 +40,18 @@ def jit_into(t : T?; var prog : JitProgram; names) {
     }
 }
 
+//! the names of what the code of `prog`, compiled with `dump`, calls
+//! at a C address. A builtin is kept there with its module,
+//! `math::abs`, and is named here without it
+def called_by(prog : JitProgram) : table<string> {
+    var called : table<string>
+    for (name in values(prog.externs)) {
+        let at = find(name, "::")
+        called |> insert(at >= 0 ? slice(name, at + 2) : name)
+    }
+    return <- called
+}
+
 //! compiles and installs the named functions as `jit_these` does, and
 //! checks that the code calls none of `builtins` at its C address: a
 //! builtin left a call of the runtime is an address the code loads
@@ -50,10 +63,7 @@ def jit_in_place(t : T?; names : array<string>; builtins : array<string>;
     }
     jit_globals(prog, this_context())
     jit_into(t, prog, names)
-    var called : table<string>
-    for (name in values(prog.externs)) {
-        called |> insert(name)
-    }
+    let called <- called_by(prog)
     for (name in builtins) {
         t |> success(!key_exists(called, name), "{name} is a call of the runtime")
     }
