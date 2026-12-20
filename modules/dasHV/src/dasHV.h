@@ -75,6 +75,7 @@ void das_writer_set_keepalive_timeout ( Handle<hv::WebSocketServer> h, hv::HttpR
 void das_writer_close ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w );
 void das_writer_release ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w );
 bool das_writer_is_connected ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w );
+int32_t das_closed_writer_count ( Handle<hv::WebSocketServer> h );
 
 http_status das_resp_string ( HttpResponse * resp, const char * msg, http_status status = HTTP_STATUS_OK );
 http_status das_resp_json ( HttpResponse * resp, const char * json_str, http_status status = HTTP_STATUS_OK );

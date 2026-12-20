@@ -59,6 +59,7 @@ namespace das {
     void das_wss_stream ( Handle<hv::WebSocketServer> h, const char * url, Lambda lmb, Context * context, LineInfoArg * at );
     void das_wss_static ( Handle<hv::WebSocketServer> h, const char * path, const char * dir );
     void das_wss_allow_cors ( Handle<hv::WebSocketServer> h );
+    bool das_wss_set_connection_limits ( Handle<hv::WebSocketServer> h, int messages, int bytes, int write_bytes );
     void das_wss_set_document_root ( Handle<hv::WebSocketServer> h, const char * dir );
     void das_wss_set_home_page ( Handle<hv::WebSocketServer> h, const char * filename );
     void das_wss_set_index_of ( Handle<hv::WebSocketServer> h, const char * dir );
@@ -66,6 +67,8 @@ namespace das {
 
     // response writer (streaming / SSE) — handle-first so they marshal onto the server loop
     int das_writer_respond ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w, int32_t status, const char * content_type, const char * body );
+    int das_writer_set_header ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w, const char * key, const char * value );
+    int das_writer_serve_file ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w, const char * filepath );
     int das_writer_end_headers ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w, const char * key, const char * value );
     int das_writer_sse_event ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w, const char * data, const char * event );
     int das_writer_write_chunked ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w, const char * data );
@@ -74,6 +77,7 @@ namespace das {
     void das_writer_close ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w );
     void das_writer_release ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w );
     bool das_writer_is_connected ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w );
+    int32_t das_closed_writer_count ( Handle<hv::WebSocketServer> h );
 
     // response helpers
     http_status das_resp_string ( HttpResponse * resp, const char * msg, http_status status );
@@ -92,6 +96,7 @@ namespace das {
     void das_httpm_each_header ( HttpMessage * msg, const TBlock<void,const char *,const char *> & block, Context * context, LineInfoArg * at );
     char * das_httpr_status_message ( HttpResponse * resp, Context * context, LineInfoArg * at );
     char * das_httpr_get_param ( HttpRequest * req, const char * key, Context * context, LineInfoArg * at );
+    char * das_httpr_client_ip ( HttpRequest * req, Context * context, LineInfoArg * at );
 
     // request configuration
     void das_httpr_set_basic_auth ( HttpRequest * req, const char * username, const char * password );

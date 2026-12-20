@@ -45,8 +45,10 @@ violations close the connection without delivering a partial message.
 
 The event budget includes callbacks currently executing, not only queued callbacks.
 Deferred writers and admitted/pending WebSocket channels also have count bounds.
-Deferred writers are released when the peer disconnects. Complete a live writer
-with `close_writer`/`respond`, or transfer it to `SERVE_FILE_STREAM`.
+A writer whose peer disconnects leaves that bound at once. End every writer, its peer
+connected or not, with `close_writer`/`respond`/`release_writer`, or transfer it to
+`SERVE_FILE_STREAM`: that frees the writer. `closed_writer_count(server)` is how many
+writers without a peer still wait for that.
 `is_writer_connected` reports whether that writer is still admitted.
 Ordinary asynchronous HTTP/1 replies retain request order. While a reply is pending,
 up to 64 KiB of subsequent socket data may wait; additional data closes the connection.
@@ -62,7 +64,8 @@ objects with other contexts.
 
 From a `STREAM` handler, call
 `SERVE_FILE_STREAM(server, writer, filepath, max_bytes)`. The byte limit must be
-positive. Zero return means the operation accepted ownership; a negative return
+positive. Zero return means the operation accepted ownership, also of a writer whose
+client already left, which it frees; a negative return
 means an invalid server/writer/argument and leaves the caller responsible for any
 still-live response. After acceptance, do not issue other operations on that writer.
 

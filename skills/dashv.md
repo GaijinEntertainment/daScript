@@ -80,7 +80,9 @@ STREAM("/events") <| @(var req : HttpRequest?; var writer : HttpResponseWriter?)
 - `is_writer_connected(server, writer)` - true while the writer's client connection is still open
   (false for null / unknown / released writers). The async write ops never report a dead peer, so
   a long-lived stream **polls this to evict abandoned clients** (see `openai_server.das`'s
-  `reap_disconnected`).
+  `reap_disconnected`). A dropped client's writer stays yours: end it with `release_writer` (or
+  any terminal op), which frees it - until then no other connection gets the same pointer.
+  `closed_writer_count(server)` is how many such writers still wait; one that only grows is a leak.
 - `sse_event(server, writer, data, "")` emits exact `data: <json>\n\n` framing. Terminate an SSE
   stream with a final `sse_event(server, writer, "[DONE]", "")` then `close_writer`.
 - One `STREAM` route serves both streaming and non-streaming responses: stream with `sse_event`,
