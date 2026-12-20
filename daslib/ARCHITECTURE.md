@@ -8,6 +8,7 @@ Companion documents carry separate concerns.
 - `ARCHITECTURE_CAPI.md` - c_api_header, the C surface both backends emit.
 - `ARCHITECTURE_LINQ.md` - the in-memory linq family (linq, linq_boost, linq_das); `ARCHITECTURE_LINQ_FOLD.md` - the `_fold` splice kernel, `ARCHITECTURE_LINQ_FOLD_SOURCES.md` - its array, decs, json, table and sql adapters; `ARCHITECTURE_SQL_LINQ.md` - sql_linq and sql_migrate.
 - `ARCHITECTURE_CURSOR.md` - ast_cursor, the cursor module the LSP and MCP navigation tools share.
+- `ARCHITECTURE_APPLY.md` - apply, how its macros bind the field and hold their block.
 - `ARCHITECTURE_SYNTAX.md` - the raw assignment spellings, the formatter / printer / builtin sides of the lexer, parser and inference pairs.
 - `ARCHITECTURE_REGEX.md` - regex, the backtracking matcher and its captures.
 - `ARCHITECTURE_CPU_CLASSES.md` - cpu_class and tune under a class; `ARCHITECTURE_TUNE_TEMPLATES.md` - tune's template stamps and its sidecar as a module-cache dependency.
@@ -50,19 +51,6 @@ Companion documents carry separate concerns.
   `ExprBlock.arguments` / `ExprBlock.returnType` - `ExprBlock::visit` walks them only for a closure;
   `ExprMakeVariant` field `value` - infer's `visitMakeVariantField` (`ast_infer_type_make.cpp`)
   rejects a missing value for a case with a type; a case declared without one carries none.
-
-## apply {#apply}
-
-- **`field` is a reference local, not the expression `value.field`.** With the expression, a
-  lambda in the block copies the value - also one another macro makes after `apply` has
-  run. `apply_imm` binds the expression and has that limit.
-- **The block is inferred only where the macro puts it**: pasted per field, or passed to the
-  helper when it uses `return`. Inferred as an argument (`canVisitArgument`), a `@@` or
-  lambda literal in it is cut into a function before the macro binds the names it reads.
-- **A block `apply_inline` pastes is marked generated**, so folding keeps it as a scope. Merged
-  into one scope, the `field` locals of two fields are misread by the x64 JIT of dasAsm.
-- **The six mark types are named by hand in four places**: `mark_zero`, `mark_expr`, the
-  error text in `apply_shape`, and the `ApplyMacro` doc.
 
 ## templates_boost
 

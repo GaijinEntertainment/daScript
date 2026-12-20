@@ -191,7 +191,7 @@ def private mark_assumes(prog : ProgramPtr; fld : FieldDeclaration; blk : Expres
         mark_assume(prog, shape.macroName, fld, eb.arguments[i], blk.at)]
 }
 
-[macro_function, arch(at="ARCHITECTURE.md#apply")]
+[macro_function, arch(at="ARCHITECTURE_APPLY.md#apply")]
 def private bound_let(name : string; var init : ExpressionPtr; valueType : TypeDeclPtr;
                       isRef : bool; isConst : bool; at : LineInfo) : ExpressionPtr {
     var vtype = clone_type(valueType)
@@ -230,7 +230,7 @@ struct private FieldBind {
     keepReturn : bool
 }
 
-[macro_function, arch(at="ARCHITECTURE.md#apply")]
+[macro_function, arch(at="ARCHITECTURE_APPLY.md#apply")]
 def private inline_apply_field(var bind : FieldBind; blk : ExpressionPtr) : ExpressionPtr {
     var res = clone_expression(blk)
     var imb = res as ExprMakeBlock
@@ -468,7 +468,7 @@ def private apply_block_inline_safe(blk : ExpressionPtr) : bool {
     return !escaping
 }
 
-[arch(at="ARCHITECTURE.md#apply")]
+[arch(at="ARCHITECTURE_APPLY.md#apply")]
 def private is_block_argument(expr : ExprCallMacro?; argIndex : int) : bool =>
     argIndex == length(expr.arguments) - 1
 
