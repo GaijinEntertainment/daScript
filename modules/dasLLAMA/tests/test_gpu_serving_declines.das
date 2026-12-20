@@ -1245,6 +1245,31 @@ def private with_default_home_scratch(blk : block<() : void>) {
     }, blk)
 }
 
+[test(description = "With dasVulkan, the Vulkan home's scratch charges a region exactly the indexer planes it holds - a raw key a position and a pooled key a block, a 128-wide half-float key, over ten indexer layers of 32768 positions and four cells a block - and charges a model with no indexer nothing")]
+def test_vk_home_scratch_qsa_region(t : T?) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        if (gpu_want_cuda()) {
+            t |> skip("DASLLAMA_CUDA seats the CUDA home's scratch")
+            return
+        }
+        var ask = RdecHomeScratchAsk(rows = 2048l, dim = 2048l, n_layers = 40l, regions = 1l, seq_cap = 32768l, qsa_slots = 10l, qsa_hs = 128l, qsa_nh = 4l, qsa_ratio = 4l, qsa_keep = 512l)
+        let one = rdec_home_scratch(ask)
+        let keys = 10l * (32768l + 8193l + 64l) * 256l   // the score tile's 64 pooled rows of slack behind a layer's
+        let weights = 10l * (640l * 2048l * 2l + 2l * 128l * 4l) + 64l * 4l   // a layer's projections and gains, the rope's frequencies
+        let row = 640l * 4l + 16384l / 8l + 528l * 4l   // a row's projections, mask and pick list
+        let step = 16l * (row + 16384l * 4l) + 32l * 1024l   // sixteen token rows with their scores, and their queries' halves
+        let window = 2048l * row + 67108864l + 2064l * 1024l   // the window's rows, its score scratch, and its queries' halves
+        t |> equal(one, keys + weights + step + window, "one region costs its keys, the projections and the row planes")
+        ask.regions = 2l
+        let two = rdec_home_scratch(ask)
+        t |> equal(two - one, 10l * (32768l + 8193l) * 256l, "one more region costs its raw keys and its pooled keys")
+        ask.qsa_slots = 0l
+        t |> equal(rdec_home_scratch(ask), 0l, "a model with no indexer layer asks nothing of this home")
+    } else {
+        t |> skip("dasVulkan not present")
+    }
+}
+
 [test(description = "`plan_room` gives the tier cap less WDDM's 27 percent or the 2 GiB floor with no OS answer, the OS budget less other processes and a 1 GiB reserve when it answers, and a pinned cap whole")]
 def test_plan_room(t : T?) {
     with_default_home_scratch() {

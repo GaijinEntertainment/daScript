@@ -411,7 +411,7 @@ def vulkan_install_seats() {
     install_moe_gpu_resident_hot_dma(@@vk_rdec_hot_dma, @@vk_rdec_hot_dma_flush)
     install_moe_gpu_resident_ring(@@rdec_ring_form_none, @@rdec_ring_has_none, @@rdec_ring_offer_none)   // this home's decode experts live in the pool
     set_rdec_ring_window_fn(@@rdec_ring_window_none)
-    set_rdec_home_scratch_fn(@@rdec_home_scratch_none, true, false)
+    set_rdec_home_scratch_fn(@@vk_rdec_home_scratch, true, false)
     install_moe_gpu_resident_ring_seed(@@rdec_ring_seed_note_none, @@rdec_ring_seed_run_none)
     set_moe_gpu_streams(true)
     install_moe_gpu_resident_hot_batch(@@vk_rdec_hot_batch)

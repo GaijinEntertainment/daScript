@@ -1417,6 +1417,27 @@ let private PF_QSA_SCORE_BYTES = 67_108_864l   //! the window's score scratch: i
 
 let private PF_QSA_BIAS_ROWS = 64l   //! the cm2 window's bias chunk holds whole query tiles of this many rows
 
+//! the window's score scratch over `cap` blocks a row: a chunk of scores, then a tile of bias rows over every one of `seq` keys
+def private pf_qsa_score_plane_bytes(cap, seq : int64) : int64 => max(max(PF_QSA_SCORE_BYTES, cap * 4l), PF_QSA_BIAS_ROWS * seq * 4l)
+
+//! RdecHomeScratchFn: the indexer's planes alone; the rest of this home's scratch stands under the plan's reserve
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa"), arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#vulkan-indexer-planes")]
+def vk_rdec_home_scratch(ask : RdecHomeScratchAsk) : int64 {
+    return 0l if (ask.qsa_slots <= 0l)
+    let np = ask.rows
+    let nh = ask.qsa_nh
+    let hs = ask.qsa_hs
+    let prow = hs + nh * hs
+    let cap = qsa_score_cap(ask.seq_cap, ask.qsa_ratio)
+    let keys = ask.qsa_slots * (qsa_raw_bytes(ask.regions, ask.seq_cap, hs) + qsa_pool_bytes(ask.regions, ask.seq_cap, ask.qsa_ratio, hs))
+    let weights = ask.qsa_slots * (prow * ask.dim * 2l + 2l * hs * 4l) + hs / 2l * 4l   // the projections and gains a slot, the rope's frequencies
+    let step = qsa_row_planes_bytes(RD_NB_MAX, prow, cap, ask.qsa_keep)
+    let window = qsa_row_planes_bytes(np, prow, cap, ask.qsa_keep)
+    let step_bytes = step.proj + step.score + step.mask + step.list + vk_qsa_q16_bytes(RD_NB_MAX, nh, hs)
+    let window_bytes = window.proj + window.mask + window.list + pf_qsa_score_plane_bytes(cap, ask.seq_cap) + vk_qsa_q16_bytes(np, nh, hs)
+    return keys + weights + step_bytes + window_bytes
+}
+
 //! the window's indexer planes and sets, ahead of the layers' sets (an indexer layer's flash set binds the masks): the projected
 //! rows, the scores of a chunk of rows, a mask a row
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
@@ -1426,10 +1447,11 @@ def private pf_qsa_planes(np : int64) {
     let tok = g_rd.tok_meta.buf   // bound and unread: a window's rows take their positions off the push
     let tokb = TOK_META_BYTES * g_rd.nb
     let cap = g_rd.qsa_cap
-    g_rd.pf_qsa_proj = make_device_buf(np * prow * 4l)
-    g_rd.pf_qsa_score_bytes = max(max(PF_QSA_SCORE_BYTES, cap * 4l), PF_QSA_BIAS_ROWS * g_rd.qsa_seq * 4l)   // a chunk of scores, then a tile of bias rows over every key
+    let plane_bytes = qsa_row_planes_bytes(np, prow, cap, g_rd.qsa_keep)
+    g_rd.pf_qsa_proj = make_device_buf(plane_bytes.proj)
+    g_rd.pf_qsa_score_bytes = pf_qsa_score_plane_bytes(cap, g_rd.qsa_seq)
     g_rd.pf_qsa_score = make_device_buf(g_rd.pf_qsa_score_bytes)
-    g_rd.pf_qsa_mask = make_device_buf(np * cap / 8l)
+    g_rd.pf_qsa_mask = make_device_buf(plane_bytes.mask)
     g_rd.pf_s_qsa_proj = set_qsa_proj_cls(fixed_array(g_rd.pf_xb, g_rd.qsa_w_dev, g_rd.pf_qsa_proj), fixed_array(np * dim * 4l, g_rd.qsa_w_bytes, np * prow * 4l), fixed_array(VHZ_XB, 0u, VHZ_QSA))
     let proj_khr = f16_gemm_khr()   // the projections' f16 GEMM: the KHR tile, or the cm2 tile on a device in the cm2 mode
     g_rd.pf_qsa_gemm = (f16_gemm_on() && (proj_khr || g_env_vulkan.vk_qsa_proj_cm2) && g_rd.pf_xf != 0ul && dim % 16l == 0l && prow % 16l == 0l && np % 32l == 0l
@@ -1439,28 +1461,21 @@ def private pf_qsa_planes(np : int64) {
         g_rd.pf_s_qsa_gemm = f16_gemm_set(proj_khr, fixed_array(g_rd.qsa_w_dev, g_rd.pf_xf, g_rd.pf_qsa_proj),
             fixed_array(g_rd.qsa_w_bytes, np * dim * 2l, np * prow * 4l), fixed_array(0u, VHZ_XQ, VHZ_QSA))
     }
-    g_rd.pf_s_qsa_store = set_qsa_store_cls(fixed_array(g_rd.pf_qsa_proj, tok, g_rd.qsa_raw_dev), fixed_array(np * prow * 4l, tokb, g_rd.qsa_raw_bytes), fixed_array(VHZ_QSA, 0u, VHZ_QSA))
-    g_rd.pf_s_qsa_pool = set_qsa_pool_cls(fixed_array(g_rd.qsa_raw_dev, tok, g_rd.qsa_gain_dev, g_rd.qsa_freq_dev, g_rd.qsa_pool_dev),
-        fixed_array(g_rd.qsa_raw_bytes, tokb, g_rd.qsa_gain_bytes, g_rd.qsa_freq_bytes, g_rd.qsa_pool_bytes), fixed_array(VHZ_QSA, 0u, 0u, 0u, VHZ_QSA))
     g_rd.pf_s_qsa_query = set_qsa_query_cls(fixed_array(g_rd.pf_qsa_proj, tok, g_rd.qsa_gain_dev, g_rd.qsa_freq_dev),
         fixed_array(np * prow * 4l, tokb, g_rd.qsa_gain_bytes, g_rd.qsa_freq_bytes), fixed_array(VHZ_QSA, 0u, 0u, 0u))
     g_rd.pf_qsa_tile = g_rd.pf_qsa_gemm && proj_khr && g_rd.qsa_hs % 16l == 0l && ensure_qsa_query_f16_cls() && ensure_qsa_score_khr_cls()
     if (g_rd.pf_qsa_tile) {
-        let qbytes = (np + 16l) * g_rd.qsa_nh * g_rd.qsa_hs * 2l   // 16 rows of slack: the tile loads whole 16-row fragments
+        let qbytes = vk_qsa_q16_bytes(np, g_rd.qsa_nh, g_rd.qsa_hs)
         g_rd.pf_qsa_q16 = make_device_buf(qbytes)
+        g_rd.pf_qsa_q16_bytes = qbytes
         g_rd.pf_s_qsa_query16 = set_qsa_query_f16_cls(fixed_array(g_rd.pf_qsa_proj, tok, g_rd.qsa_gain_dev, g_rd.qsa_freq_dev, g_rd.pf_qsa_q16),
             fixed_array(np * prow * 4l, tokb, g_rd.qsa_gain_bytes, g_rd.qsa_freq_bytes, qbytes), fixed_array(VHZ_QSA, 0u, 0u, 0u, VHZ_QSA))
-        g_rd.pf_s_qsa_score_khr = set_qsa_score_khr_cls(fixed_array(g_rd.pf_qsa_q16, g_rd.qsa_pool_dev, g_rd.pf_qsa_score, tok),
-            fixed_array(qbytes, g_rd.qsa_pool_bytes, g_rd.pf_qsa_score_bytes, tokb), fixed_array(VHZ_QSA, VHZ_QSA, VHZ_QSA, 0u))
     }
     g_rd.pf_qsa_tile_cm2 = (!g_rd.pf_qsa_tile && cm2_tile_on() && g_env_vulkan.vk_qsa_score_cm2
         && g_rd.qsa_hs == 128l && ensure_qsa_score_cm2_cls())
-    if (g_rd.pf_qsa_tile_cm2) {
-        g_rd.pf_s_qsa_score_cm2 = set_qsa_score_cm2_cls(fixed_array(g_rd.pf_qsa_proj, g_rd.qsa_pool_dev, g_rd.pf_qsa_score),
-            fixed_array(np * prow * 4l, g_rd.qsa_pool_bytes, g_rd.pf_qsa_score_bytes), fixed_array(VHZ_QSA, VHZ_QSA, VHZ_QSA))
-    }
-    g_rd.pf_s_qsa_score = set_qsa_score_cls(fixed_array(g_rd.pf_qsa_proj, tok, g_rd.qsa_pool_dev, g_rd.pf_qsa_score),
-        fixed_array(np * prow * 4l, tokb, g_rd.qsa_pool_bytes, g_rd.pf_qsa_score_bytes), fixed_array(VHZ_QSA, 0u, VHZ_QSA, VHZ_QSA))
+    let row_planes = QsaRowPlanes(proj = g_rd.pf_qsa_proj, q16 = g_rd.pf_qsa_q16, score = g_rd.pf_qsa_score, proj_bytes = plane_bytes.proj,
+        q16_bytes = g_rd.pf_qsa_q16_bytes, score_bytes = g_rd.pf_qsa_score_bytes, khr = g_rd.pf_qsa_tile, cm2 = g_rd.pf_qsa_tile_cm2)
+    g_rd.pf_qsa_sets <- [for (slot in range64(g_rd.qsa_slots)); rd_qsa_key_sets(slot, tok, row_planes)]
     g_rd.pf_s_qsa_select = set_qsa_select_cls(fixed_array(g_rd.pf_qsa_score, tok, g_rd.pf_qsa_mask),
         fixed_array(g_rd.pf_qsa_score_bytes, tokb, np * cap / 8l), fixed_array(VHZ_QSA, 0u, VHZ_QSA))
     g_rd.pf_qsa_sel_reg = ensure_qsa_select_reg_cls()
@@ -1468,9 +1483,9 @@ def private pf_qsa_planes(np : int64) {
         g_rd.pf_s_qsa_select_reg = set_qsa_select_reg_cls(fixed_array(g_rd.pf_qsa_score, tok, g_rd.pf_qsa_mask),
             fixed_array(g_rd.pf_qsa_score_bytes, tokb, np * cap / 8l), fixed_array(VHZ_QSA, 0u, VHZ_QSA))
     }
-    g_rd.pf_qsa_lw = (g_rd.qsa_keep + 2l + 15l) / 16l * 16l
+    g_rd.pf_qsa_lw = qsa_list_words(g_rd.qsa_keep)
     if (g_rd.qsa_ratio == 4l && ensure_qsa_list_cls()) {   // the gather tile's step is sixteen blocks of four cells
-        g_rd.pf_qsa_list = make_device_buf(np * g_rd.pf_qsa_lw * 4l)
+        g_rd.pf_qsa_list = make_device_buf(plane_bytes.list)
         g_rd.pf_s_qsa_list = set_qsa_list_cls(fixed_array(g_rd.pf_qsa_mask, g_rd.pf_qsa_list), fixed_array(np * cap / 8l, np * g_rd.pf_qsa_lw * 4l), fixed_array(VHZ_QSA, VHZ_QSA))
     }
     if (ensure_qsa_bias_cls()) {
@@ -2912,8 +2927,8 @@ def private pf_qsa_key_rows(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; wl
         enc_qsa_proj_cls(raw, h, g_rd.pf_s_qsa_proj, pa, wlen * int64(pa.prow))
     }
     pf_hc_ts(raw, "qsa_proj")
-    enc_qsa_store_cls(raw, h, g_rd.pf_s_qsa_store, pa, (wlen * g_rd.qsa_hs + 255l) / 256l)
-    enc_qsa_pool_cls(raw, h, g_rd.pf_s_qsa_pool, pa, wlen)
+    enc_qsa_store_cls(raw, h, g_rd.pf_qsa_sets[L.qsa_slot].store, pa, (wlen * g_rd.qsa_hs + 255l) / 256l)
+    enc_qsa_pool_cls(raw, h, g_rd.pf_qsa_sets[L.qsa_slot].pool, pa, wlen)
     pf_hc_ts(raw, "qsa_keys")
 }
 
@@ -2948,11 +2963,11 @@ def private pf_qsa_keys(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; wlen, 
         let last_row_blocks = (pos0w + r0 + rows) / g_rd.qsa_ratio   // the tiles' block extent; the plain kernel reads none
         pc.kvlen = uint(last_row_blocks)
         if (g_rd.pf_qsa_tile) {
-            enc_qsa_score_khr_cls(raw, h, g_rd.pf_s_qsa_score_khr, pc, ((rows + 63l) / 64l) * ((last_row_blocks + 63l) / 64l))
+            enc_qsa_score_khr_cls(raw, h, g_rd.pf_qsa_sets[L.qsa_slot].score_khr, pc, ((rows + 63l) / 64l) * ((last_row_blocks + 63l) / 64l))
         } elif (g_rd.pf_qsa_tile_cm2) {
-            enc_qsa_score_cm2_cls(raw, h, g_rd.pf_s_qsa_score_cm2, pc, ((rows + 63l) / 64l) * ((last_row_blocks + 31l) / 32l))
+            enc_qsa_score_cm2_cls(raw, h, g_rd.pf_qsa_sets[L.qsa_slot].score_cm2, pc, ((rows + 63l) / 64l) * ((last_row_blocks + 31l) / 32l))
         } else {
-            enc_qsa_score_cls(raw, h, g_rd.pf_s_qsa_score, pc, (rows * cap + 255l) / 256l)
+            enc_qsa_score_cls(raw, h, g_rd.pf_qsa_sets[L.qsa_slot].score, pc, (rows * cap + 255l) / 256l)
         }
         pf_hc_ts(raw, "qsa_score")
         pf_qsa_select_enc(raw, h, pc, cap, rows)

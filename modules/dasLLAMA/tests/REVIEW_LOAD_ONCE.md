@@ -79,8 +79,8 @@ a load outside `with_cpu_home_` that can map an image, and never a `stage_*_serv
 process, so an unpinned load maps the device image whenever another file of the batch registered a
 GPU driver, and that image holds no host weights for the CPU run.
 
-**A diff after which a `[test]` in a file of any `run.das` suite loads outside a block a stocked
-model file of a family it did not load before - a `.gguf` carrier, its shards or an mmproj, or
+**A diff after which a `[test]`, new or old, in a file of any `run.das` suite loads outside a block a stocked
+model file of a family that `[test]` did not load before the diff - a `.gguf` carrier, its shards or an mmproj, or
 outside the `llm` area a `.bin` pack of a family `CLAUDE.md`'s family filter list holds a token
 for - calls in that `[test]` `family_on(t, name)` (`_model_tier.das`) once for each family it
 loads, each call ahead of that family's first load and the test returning where any call returns

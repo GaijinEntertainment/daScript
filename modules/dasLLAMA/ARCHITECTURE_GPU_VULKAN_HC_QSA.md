@@ -9,14 +9,20 @@ attention on the KHR and cm2 tiles.
 
 An indexer layer (`RLayer.qsa_slot`, the trunk attention layers and the draft head's layer of a model whose
 indexer the driver handed over through `RdecSetQsaFn`; `ARCHITECTURE_ENGINE.md#qsa` states the indexer itself) keeps
-two planes a region: the raw indexer key of every position and the pooled key of every block, a
-slot a layer, both half floats. The projection rows of every slot (the key's, then the query
+two planes a slot, a slot a layer, both half floats: the raw indexer key of every position and the pooled key of every
+block, the regions' rows back to back in each (`qsa_raw_bytes`, `qsa_pool_bytes`). A slot's planes are buffers of
+their own, so a storage range bounds one layer's keys over every region, and the kernels that read or write them take a
+set a slot (`QsaKeySets`, `rd_qsa_key_sets`: the token step's, the head slot's over the head's token block, and the
+window's). The projection rows of every slot (the key's, then the query
 heads') are the lane's minted halves (`Model.qsa16blob`), one plane the token's projection kernel and the window's f16
-tile both read; the gains and the rope's per-pair frequencies are f32 planes uploaded at the arm.
+tile both read; the gains and the rope's per-pair frequencies are f32 planes uploaded at the arm. `vk_rdec_home_scratch` gives the load's room plan the
+indexer's bytes - the keys, the projection rows, the token step's row planes and a window's - and an arm that finds no
+room for the keys or the step's planes declines, so the load fails by the indexer's name.
+
 `vk_rdec_set_qsa` runs before the layers' sets are made, since an indexer layer's attention set
 binds the pick list plane. The draft head's slot is the seat's last (`vk_rdec_set_head`, `RDec.qsa_head_slot`):
 its rows read the head's own token block, so its dispatches ride sets of their own over that block
-(`RDec.qsa_head`, `rd_qsa_head_sets`) and the planes the trunk's sets read and write.
+(`RDec.qsa_head`, `rd_qsa_tok_sets`) and the planes the trunk's sets read and write.
 
 Between a layer's K/V store and its attention the token command runs seven dispatches over its rows
 (`rd_encode_qsa`): the projections off the block input (`qsa_proj_cls`), the raw keys into the
@@ -38,8 +44,8 @@ workgroup, its lanes rectifying and summing the heads' products. One session's r
 tiles - the last row sees the most blocks; rows of their own regions (a batched step's) take a tile row
 each. A token, a verify row and a batched step's row score the same way, so a round's picks are the plain
 walk's. The tile loads whole 16-row and 16-block fragments, so its planes carry slack: the half-float query plane 16
-rows past the step's, the pooled-key plane `QSA_POOL_SLACK` rows past the last region's last slot - a fragment over a
-slot's last blocks reads into the next slot's rows, and a block a row does not see scores under every seen one.
+rows past the step's, the pooled-key plane `QSA_POOL_SLACK` rows past the last region's - a fragment over a
+region's last blocks reads into the next region's rows, and a block a row does not see scores under every seen one.
 
 The attention is the decode row form's f16 stamp over the row's pick list (`da_attn_f16_qsa_cls`,
 its set the f16 stamp's and the list plane): the row walks its listed cells - the cells of the blocks
