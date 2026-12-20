@@ -661,6 +661,26 @@ public:
             it->second.open->store(false);
             active_writers.erase(it);
         }
+        closed_writers.erase(w);
+    }
+    // modules/dasHV/ARCHITECTURE.md#writer-address-ownership
+    void retire_writer(hv::HttpResponseWriter * w, const shared_ptr<atomic<bool>> & token) {
+        lock_guard<mutex> guard(writer_lock);
+        token->store(false);
+        auto it = active_writers.find(w);
+        if (it != active_writers.end() && it->second.open == token) {
+            closed_writers[w] = std::move(it->second.writer);
+            active_writers.erase(it);
+        }
+    }
+    // modules/dasHV/ARCHITECTURE.md#writer-address-ownership
+    bool release_closed_writer(hv::HttpResponseWriter * w) {
+        lock_guard<mutex> guard(writer_lock);
+        return closed_writers.erase(w) != 0;
+    }
+    int32_t closed_writer_count() {
+        lock_guard<mutex> guard(writer_lock);
+        return int32_t(closed_writers.size());
     }
     WriterRegistration writer_registration(hv::HttpResponseWriter * w) {
         lock_guard<mutex> guard(writer_lock);
@@ -690,7 +710,7 @@ public:
             auto req = snapshot_received_http_request(*ctx->request);
             auto writer = ctx->writer;
             auto open = make_shared<atomic<bool>>(true);
-            writer->onclose = [this, open, pointer = writer.get()](){ open->store(false); release_writer(pointer, open); };
+            writer->onclose = [this, open, pointer = writer.get()](){ retire_writer(pointer, open); };
             {
                 lock_guard<mutex> wguard(writer_lock);
                 if (max_pending_events && active_writers.size() >= max_pending_events) return HTTP_STATUS_SERVICE_UNAVAILABLE;
@@ -820,6 +840,7 @@ protected:
     }
     mutex       writer_lock;
     map<hv::HttpResponseWriter*, WriterRegistration> active_writers;
+    map<hv::HttpResponseWriter*, HttpResponseWriterPtr> closed_writers;
     mutex       channel_lock;
     map<hv::WebSocketChannel*, Handle<hv::WebSocketChannel>>  channel_handles;
     map<HttpRequest*,shared_ptr<WebSocketAdmission>> admissions;
@@ -1008,16 +1029,16 @@ bool das_wss_upgrade(Handle<hv::WebSocketServer> h, int timeout_ms, Lambda lmb, 
     return adapter && adapter->UPGRADE(timeout_ms, lmb, context, at);
 }
 
-static void post_writer_op ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w,
+static bool post_writer_op ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w,
         std::function<void(hv::HttpResponseWriter*)> fn ) {
     // Hold the server's shared_ptr for the whole async op. respond/close capture the adapter to call
     // release_writer inside fn, and the posted op may run on the connection loop after the handler has
     // returned — capturing ssp keeps the adapter alive until the write executes (no use-after-free).
     auto ssp = HandleRegistry<hv::WebSocketServer>::instance().lookup(h);
     auto adapter = (WebServer_Adapter *) ssp.get();
-    if ( !adapter || !w ) return;
+    if ( !adapter || !w ) return false;
     auto sp = adapter->find_writer(w);
-    if ( !sp ) return;
+    if ( !sp ) return false;
     // loop(0), not loop(): the default idx=-1 resolves via currentThreadEventLoop — always null on
     // the tick thread, so the fallback ran every write there, racing the loop thread (glibc gmtime).
     auto loop = adapter->loop(0);
@@ -1026,6 +1047,19 @@ static void post_writer_op ( Handle<hv::WebSocketServer> h, hv::HttpResponseWrit
     } else {
         fn(sp.get());
     }
+    return true;
+}
+
+// modules/dasHV/ARCHITECTURE.md#writer-address-ownership
+static void post_terminal_op ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w,
+        std::function<void(hv::HttpResponseWriter*)> fn ) {
+    auto adapter = lookup_server(h);
+    if ( !adapter || !w ) return;
+    const bool posted = post_writer_op(h, w, [adapter,w,fn](hv::HttpResponseWriter* wr){
+        fn(wr);
+        adapter->release_writer(w);
+    });
+    if ( !posted ) adapter->release_writer(w);
 }
 
 // libhv closes any connection whose queued unsent bytes exceed the channel's max write
@@ -1044,11 +1078,10 @@ static void cover_body_write_bufsize ( hv::HttpResponseWriter * wr, size_t body_
 // end + release. Lets one async (writer) route serve both streamed and buffered responses.
 int das_writer_respond ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w, int32_t status,
         const char * content_type, const char * body ) {
-    auto adapter = lookup_server(h);
     std::string ct = content_type ? content_type : "application/json";
     std::string b = body ? body : "";
     int st = status;
-    post_writer_op(h, w, [adapter,w,st,ct,b](hv::HttpResponseWriter* wr){
+    post_terminal_op(h, w, [st,ct,b](hv::HttpResponseWriter* wr){
         wr->WriteStatus((http_status)st);
         wr->WriteHeader("Content-Type", ct.c_str());
         cover_body_write_bufsize(wr, b.size());
@@ -1056,7 +1089,6 @@ int das_writer_respond ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter *
         if ( rc < 0 ) {
             hloge("dasHV: writer respond failed rc=%d body=%zu", rc, b.size());
         }
-        if ( adapter ) adapter->release_writer(w);
     });
     return 0;
 }
@@ -1113,9 +1145,8 @@ int das_writer_set_header ( Handle<hv::WebSocketServer> h, hv::HttpResponseWrite
 // file name; headers already set through the writer ride along; a missing file is a 404
 // with an empty body.
 int das_writer_serve_file ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w, const char * filepath ) {
-    auto adapter = lookup_server(h);
     std::string path = filepath ? filepath : "";
-    post_writer_op(h, w, [adapter,w,path](hv::HttpResponseWriter* wr){
+    post_terminal_op(h, w, [path](hv::HttpResponseWriter* wr){
         int st = wr->response->File(path.c_str());
         if ( st != 200 ) wr->response->body.clear();
         wr->response->status_code = (http_status)st;
@@ -1126,7 +1157,6 @@ int das_writer_serve_file ( Handle<hv::WebSocketServer> h, hv::HttpResponseWrite
                 rc, path.c_str(), wr->response->body.size());
         }
         wr->End();
-        if ( adapter ) adapter->release_writer(w);
     });
     return 0;
 }
@@ -1222,7 +1252,8 @@ int das_writer_serve_file_stream(Handle<hv::WebSocketServer> h, hv::HttpResponse
     if (!adapter) return -1;
     auto registration = adapter->writer_registration(w);
     auto loop = adapter->loop(0);
-    if (!registration.writer || !registration.open->load() || !loop) return -1;
+    if (!registration.writer || !registration.open->load()) return adapter->release_closed_writer(w) ? 0 : -1;
+    if (!loop) return -1;
     const std::string path(filepath);
     const std::weak_ptr<hv::WebSocketServer> weak_server = server;
     loop->queueInLoop([weak_server, registration, path, max_bytes]() {
@@ -1230,7 +1261,11 @@ int das_writer_serve_file_stream(Handle<hv::WebSocketServer> h, hv::HttpResponse
         if (!server) return;
         auto adapter = static_cast<WebServer_Adapter *>(server.get());
         auto writer = registration.writer;
-        if (!registration.open->load() || !writer->isConnected() || writer->state != hv::HttpResponseWriter::SEND_BEGIN) return;
+        if (!registration.open->load()) {
+            adapter->release_writer(writer.get());
+            return;
+        }
+        if (!writer->isConnected() || writer->state != hv::HttpResponseWriter::SEND_BEGIN) return;
         writer->response->headers.erase("Transfer-Encoding");
         if (writer->response->GetHeader("Content-Type").empty() && writer->response->content_type == CONTENT_TYPE_NONE) {
             writer->response->SetHeader("Content-Type", "application/octet-stream");
@@ -1302,11 +1337,7 @@ void das_writer_set_keepalive_timeout ( Handle<hv::WebSocketServer> h, hv::HttpR
 
 // Terminal for a streamed response: end the stream and release the writer.
 void das_writer_close ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w ) {
-    auto adapter = lookup_server(h);
-    post_writer_op(h, w, [adapter,w](hv::HttpResponseWriter* wr){
-        wr->End();
-        if ( adapter ) adapter->release_writer(w);
-    });
+    post_terminal_op(h, w, [](hv::HttpResponseWriter* wr){ wr->End(); });
 }
 
 void das_writer_release ( Handle<hv::WebSocketServer> h, hv::HttpResponseWriter * w ) {
@@ -1318,6 +1349,12 @@ bool das_writer_is_connected ( Handle<hv::WebSocketServer> h, hv::HttpResponseWr
     auto adapter = lookup_server(h);
     if ( !adapter || !w ) return false;
     return adapter->is_writer_open(w);
+}
+
+// modules/dasHV/ARCHITECTURE.md#writer-address-ownership
+int32_t das_closed_writer_count ( Handle<hv::WebSocketServer> h ) {
+    auto adapter = lookup_server(h);
+    return adapter ? adapter->closed_writer_count() : 0;
 }
 
 void das_wss_set_document_root ( Handle<hv::WebSocketServer> h, const char * dir ) {
@@ -2258,6 +2295,9 @@ public:
         addExtern<DAS_BIND_FUN(das_writer_is_connected)> (*this, lib, "is_writer_connected",
             SideEffects::worstDefault, "das_writer_is_connected")
                 ->args({"server","writer"});
+        addExtern<DAS_BIND_FUN(das_closed_writer_count)> (*this, lib, "closed_writer_count",
+            SideEffects::worstDefault, "das_closed_writer_count")
+                ->arg("server");
 
     }
     ~Module_HV() {

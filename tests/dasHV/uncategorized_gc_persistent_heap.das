@@ -573,10 +573,31 @@ class HoldServer : HvWebServer {
             g_held = writer
             sse_event(server, writer, "held", "")
         }
+        STREAM("/next") <| @(var req : HttpRequest?; var writer : HttpResponseWriter?) {
+            let body = writer == g_held ? "held" : "fresh"
+            respond(server, writer, int(http_status.OK), "text/plain", body)
+        }
+        POST("/end") <| @(var req : HttpRequest?; var resp : HttpResponse?) : http_status {
+            let how = "{req.body}"
+            var rc = 0
+            if (how == "release") {
+                release_writer(server, g_held)
+            } elif (how == "close") {
+                close_writer(server, g_held)
+            } elif (how == "respond") {
+                respond(server, g_held, int(http_status.OK), "text/plain", "late")
+            } elif (how == "file") {
+                SERVE_FILE(server, g_held, "no such file")
+            } elif (how == "file stream") {
+                rc = SERVE_FILE_STREAM(server, g_held, "no such file", 1024l)
+            }
+            return resp |> TEXT_PLAIN("rc={rc} closed={closed_writer_count(server)}")
+        }
         GET("/status") <| @(var req : HttpRequest?; var resp : HttpResponse?) : http_status {
             let now = g_held != null ? is_writer_connected(server, g_held) : false
             let nul = is_writer_connected(server, null)
-            return resp |> TEXT_PLAIN("open={g_at_open} now={now} null={nul}")
+            let closed = closed_writer_count(server)
+            return resp |> TEXT_PLAIN("open={g_at_open} now={now} null={nul} closed={closed}")
         }
     }
 }
@@ -591,7 +612,39 @@ def private fetch_status(base_url : string) : string {
     return body
 }
 
-[test(description = "A held writer reads as connected while its client is up and disconnected after the client goes away")]
+//! the status line once a client of `/hold` gave up and went
+def private hold_and_drop(base_url : string) : string {
+    with_http_request() $(var req) {
+        req.method = http_method.GET
+        req.url := "{base_url}/hold"
+        set_timeout(req, 1)
+        request(req) $(var _resp) {}   // the stream never ends, so the timeout closes the socket
+    }
+    var st = ""
+    for (_attempt in range(100)) {
+        st = fetch_status(base_url)
+        break if (find(st, "now=false") >= 0)
+        sleep(100u)
+    }
+    return st
+}
+
+[test(description = "A writer whose client left stays counted until the script ends it, and release_writer, close_writer, respond, SERVE_FILE and SERVE_FILE_STREAM each free it")]
+def test_closed_writer_is_freed(t : T?) {
+    with_test_server(type<HoldServer>) $(base_url) {
+        for (how in ["release", "close", "respond", "file", "file stream"]) {
+            t |> run("{how} frees it") @(t : T?) {
+                let st = hold_and_drop(base_url)
+                t |> success(find(st, "closed=1") >= 0, "the dropped writer is held (got '{st}')")
+                POST("{base_url}/end", how) $(resp) {
+                    t |> equal("{resp.body}", "rc=0 closed=0", "{how} after the client left")
+                }
+            }
+        }
+    }
+}
+
+[test(description = "A held writer reads as connected while its client is up, disconnected after the client goes away, and its pointer is not given to a later connection")]
 def test_writer_connected(t : T?) {
     with_test_server(type<HoldServer>) $(base_url) {
         t |> run("null / no held writer reads not-connected") @(t : T?) {
@@ -617,6 +670,17 @@ def test_writer_connected(t : T?) {
             }
             t |> success(find(st, "open=true") >= 0, "writer was connected at handler time (got '{st}')")
             t |> success(find(st, "now=false") >= 0, "held writer reads disconnected after client abort (got '{st}')")
+        }
+        t |> run("no later connection gets the held writer's pointer") @(t : T?) {
+            var fresh = 0
+            for (_connection in range(64)) {
+                GET("{base_url}/next") $(resp) {
+                    if (resp != null && resp.body == "fresh") {
+                        fresh++
+                    }
+                }
+            }
+            t |> equal(fresh, 64)
         }
     }
 }

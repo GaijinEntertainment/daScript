@@ -40,6 +40,17 @@ synchronous; queuing avoids recursive pumping.
 Finish restores callbacks and releases the current admission token before `End`.
 `End` can synchronously start the next request, which needs its own registration.
 
+## A writer's address belongs to the script until it lets go {#writer-address-ownership}
+
+A `STREAM` handler gets its response writer as a raw pointer, and a script keeps that pointer past
+the handler and names the writer by it. The client can leave at any moment on the loop thread. If
+the writer were freed there, the next connection's writer could be allocated at the same address,
+and the script's late release of the old one would end the new one, or the old reply would go out
+on the new connection. So a close moves the writer from `active_writers` to `closed_writers`, which
+keeps the object and its address: it reads as not connected, writes to it are dropped, and it holds
+no admission capacity. The script's terminal op or `release_writer` frees it; `SERVE_FILE_STREAM` on it frees it and
+answers 0, as it does when the client leaves right after the call. `closed_writer_count` is how many stand.
+
 ## Module shutdown stops libhv threads
 
 The handle registries own every server and client adapter, and a registry is a

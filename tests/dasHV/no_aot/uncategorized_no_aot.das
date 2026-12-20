@@ -7,6 +7,7 @@ require ../_dashv_test_common.das
 require _wire_peer
 require math
 require daslib/fio
+require daslib/defer
 require daslib/clargs
 require daslib/command_line   // get_das_exe
 require ../_server_limits_fixture.das
@@ -33,6 +34,9 @@ class FileStreamServer : HvWebServer {
             held = writer
             set_header(server, writer, "Content-Type", "application/octet-stream")
             last_admission = SERVE_FILE_STREAM(server, writer, "{directory}/large.bin", 8388608l)
+        }
+        STREAM("/hold") <| @(var req : HttpRequest?; var writer : HttpResponseWriter?) {
+            held = writer
         }
         STREAM("/limit") <| @(var req : HttpRequest?; var writer : HttpResponseWriter?) {
             last_admission = SERVE_FILE_STREAM(server, writer, "{directory}/large.bin", 1024l)
@@ -109,6 +113,49 @@ def bounded_file_writer_handles_slow_peer_and_keepalive(t : T?) {
         let removed = rmdir_rec_result(server.directory)
         t |> success(removed is value && removed as value)
         unsafe { delete server }
+    }
+}
+
+//! a peer asks for `path` and leaves once the server holds its writer
+def private ask_and_leave(var server : FileStreamServer?; path : string) : bool {
+    server.held = null
+    var peer = new WirePeer()
+    defer() {
+        unsafe {
+            delete peer
+        }
+    }
+    let ask = "GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    let asked = peer->connect("127.0.0.1", server->bound_port()) && peer->write_text(ask)
+    return false if (!asked)
+    let held = pump(server, peer, $ => (server.held != null
+        && is_writer_connected(server.server, server.held)))
+    return false if (!held)
+    peer->close()
+    return pump(server, peer, $ => !is_writer_connected(server.server, server.held))
+}
+
+[test(description = "SERVE_FILE_STREAM frees the writer of a client that left before the call, answering 0, and of one that left during the transfer, and refuses an unknown writer with -1", timeout = 1200)]
+def file_stream_frees_the_writer_of_a_client_that_left(t : T?) {
+    var server = new FileStreamServer()
+    server->init(0)
+    t |> equal(server->start(), 0)
+    t |> success(ask_and_leave(server, "/hold"), "the client leaves before the call")
+    t |> equal(closed_writer_count(server.server), 1, "its writer is held")
+    let path = "{server.directory}/large.bin"
+    let taken = SERVE_FILE_STREAM(server.server, server.held, path, 8388608l)
+    t |> equal(taken, 0, "the call takes the writer")
+    t |> equal(closed_writer_count(server.server), 0, "... and frees it")
+    let again = SERVE_FILE_STREAM(server.server, server.held, path, 8388608l)
+    t |> equal(again, -1, "a freed writer is unknown")
+    t |> success(ask_and_leave(server, "/file"), "the client leaves during the transfer")
+    t |> equal(closed_writer_count(server.server), 0, "the transfer frees its writer")
+    server->stop()
+    server->cleanup()
+    let removed = rmdir_rec_result(server.directory)
+    t |> success(removed is value && removed as value)
+    unsafe {
+        delete server
     }
 }
 

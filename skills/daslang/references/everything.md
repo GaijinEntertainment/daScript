@@ -1281,6 +1281,7 @@ The DASHV module provides HTTP and WebSocket networking built on top of the `lib
 ### SSE response writer
 
 - `close_writer` - Finishes a streamed response and releases the writer, closing the connection.
+- `closed_writer_count` - Returns how many response writers whose client left still wait for the script to end or release them.
 - `end_headers` - Ends the response header block, sending the status line and one header (key and value), so the body can then be streamed with write_chunked.
 - `is_writer_connected` - Returns true while the writer's client connection is still open (false for null, unknown, or released writers).
 - `release_writer` - Releases a chunked/SSE response writer previously obtained from the server.
