@@ -65,6 +65,7 @@ def private heavy_kernel(lk : string) : bool {
 }
 
 def private warm_cell(t : T?; m : Model; tag : string; prompt : array<int64>) {
+    var inscope first <- prefill_census(m, prompt, false)   //! a form's first prefill also runs its one-time probes, attention forms among them
     var inscope off <- prefill_census(m, prompt, false)
     var inscope on <- prefill_census(m, prompt, true)
     var moved : array<string>
