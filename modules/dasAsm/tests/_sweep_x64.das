@@ -4,6 +4,7 @@ options indenting = 4
 module _sweep_x64 shared public
 
 require asm/asm_x64
+require asm/asm_x64_vec
 require daslib/enum_trait
 require strings
 require daslib/strings_boost

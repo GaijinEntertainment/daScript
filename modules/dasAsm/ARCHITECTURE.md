@@ -4,13 +4,24 @@ This document follows `ARCHITECTURE_COMMON.md` (repo root). Planned work is in `
 
 ## File charters
 
-- `asm/asm_x64.das` - the x86-64 assembler: encodings, labels, and the native memory a blob of
-  code is placed in. It knows nothing of daslang.
+- `asm/asm_x64.das` - the x86-64 assembler: registers, memory operands, labels, the
+  general-purpose instructions, and the native memory a blob of code is placed in. It knows
+  nothing of daslang.
+- `asm/asm_x64_vec.das` - the assembler's vector instructions: their rows and encodings.
 - `asm/jit_x64_frame.das` - what one compile of a program holds (`JitProgram`) and the
-  per-function emitter state; the records of the data area.
+  per-function emitter state (`JitFrame`); the records of the data area.
+- `asm/jit_x64_ops.das` - the operators of the language as rows: what each does and the
+  instruction, condition or shift that does it.
+- `asm/jit_x64_vec.das` - the emitter's vector half (`JitVec`, between `JitFrame` and the
+  visitor): the constants, swizzles and operators of vectors. An operator that falls back to a
+  call of the runtime is decided in the visitor, which owns the calls.
 - `asm/jit_x64.das` - the emitter: the AST visitor, the planner's use, install.
 - `asm/jit_x64_plan.das` - which variable lives in which register.
-- `asm/jit_x64_intrin*.das` - the builtins the emitter lowers inline.
+- `asm/jit_x64_intrin.das` - the table of the builtins the emitter lowers inline; the handlers
+  sit one family a file: `_bits`, `_mem`, `_convert` (constructors and conversions), `_math`
+  (lane-by-lane float and integer math), `_vmath` (the functions the runtime computes by
+  polynomial), `_cmp` (lane compares and select), `_idot` (the integer lattice: dots, shuffle,
+  interleaves, average), and `_common` (what the families share).
 - `asm/jit_x64_type_info.das` - the blob's copy of the runtime's type descriptions.
 - `asm/jit_x64_externs.das` - what each address the code reads stands for.
 - `asm/jit_x64_blob.das` - the saved blob of a JIT run, its key and its load.

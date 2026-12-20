@@ -4,6 +4,7 @@ options indenting = 4
 module jit_x64_frame shared public
 
 require asm/asm_x64
+require asm/asm_x64_vec
 require asm/jit_x64_map public
 require asm/jit_x64_unwind public
 require asm/jit_x64_externs public
@@ -2456,6 +2457,47 @@ class JitFrame : AstConstVisitor {
                     Loc(kind = LocKind.reg, reg = d, bits = value_width(bits, lanes),
                         fp = is_xmm(r), lanes = lanes))
         }
+    }
+
+    //! the flags are the value when a branch consumes them; anywhere else
+    //! they become 0 or 1 in a register
+    def flags_value(expr : Expression const?; cond : Cond; unordered : bool) {
+        if (branch_conds |> key_exists(key(expr))) {
+            set_loc(expr, Loc(kind = LocKind.flags, cond = cond, bits = 8, unordered = unordered))
+            return
+        }
+        if (!unordered) {
+            prog.a |> setcc(cond, Reg.al)
+        } elif (cond == Cond.e) {
+            prog.a |> setcc(Cond.np, Reg.al)
+            prog.a |> setcc(Cond.e, Reg.cl)
+            prog.a |> alu(Alu.and, Reg.al, Reg.cl)
+        } else {
+            prog.a |> setcc(Cond.p, Reg.al)
+            prog.a |> setcc(Cond.ne, Reg.cl)
+            prog.a |> alu(Alu.or, Reg.al, Reg.cl)
+        }
+        let d = alloc(32, false)
+        prog.a |> movzx(d, Reg.al)
+        finish(expr, d, 8)
+    }
+
+    //! the memory a compound assignment writes, or with `register_too`
+    //! the register its variable lives in; the function fails when the
+    //! target is neither
+    def assign_target(expr : ExprOp2 const?; register_too : bool = false) : Loc {
+        let l = direct(take_ref(expr.left))
+        if (l.kind != LocKind.mem && !(register_too && l.homed)) {
+            fail("operator {expr.op} on an unsupported target", expr.at)
+        }
+        return l
+    }
+
+    //! the end of a compound assignment: both sides are done with
+    def assigned(expr : Expression const?; r, l : Loc) {
+        release(r)
+        release(l)
+        done(expr)
     }
 
     //! notes the move of the scratch register `from` into the pool

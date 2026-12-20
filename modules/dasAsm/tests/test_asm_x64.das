@@ -3,6 +3,7 @@ options indenting = 4
 
 require dastest/testing_boost public
 require asm/asm_x64
+require asm/asm_x64_vec
 require _sweep_x64
 require jit
 require daslib/rtti
