@@ -6208,7 +6208,8 @@ class public LlvmJitVisitor : AstVisitor {
                 mks_ptr = LLVMBuildAlloca(g_builder, type_to_llvm_type(expr.subexpr._type), "ascend_stack")
             }
         } else {
-            mks_ptr = build_alloc(bytes, false)
+            assume made = expr.subexpr._type
+            mks_ptr = build_alloc(bytes, made.isStructure && made.structType.flags.persistent)
             check_ptr_zero(mks_ptr, expr.at, "new [[...]] returned null")
         }
         var memset_bytes = bytes

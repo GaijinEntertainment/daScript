@@ -2233,6 +2233,21 @@ namespace das {
         }
     };
 
+    template <typename TT, typename AT>
+    struct das_ascend_persistent {
+        static __forceinline TT * make(Context * __context__,TypeInfo * typeInfo,const AT & init) {
+            auto size = sizeof(AT)+ (typeInfo ? 16 : 0);
+            char * ptr = (char *) das_aligned_alloc16(uint32_t(size));
+            if ( !ptr ) __context__->throw_error("out of C++ heap memory");
+            if ( typeInfo ) {
+                *((TypeInfo **)ptr) = typeInfo;
+                ptr += 16;
+            }
+            memcpy(ptr, &init, sizeof(AT));
+            return (TT *) ptr;
+        }
+    };
+
     // escape analysis: the pointee lives in the caller's stack frame (allocate_on_stack), so this
     // copies the built value into the pre-declared storage and hands back a pointer into the frame
     template <typename TT, typename AT>
