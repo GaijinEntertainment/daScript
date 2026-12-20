@@ -5,7 +5,6 @@ module cpu_class shared public
 
 require daslib/jit_cli
 require daslib/option
-require daslib/match
 require daslib/strings_boost
 require daslib/bitfield_trait
 require daslib/bitfield_boost
@@ -88,14 +87,13 @@ def public cpu_class_of(name : string) : CpuClass {
 //! The arch a class belongs to, as the arch's generic class; none
 //! for none.
 def public cpu_class_arch(c : CpuClass) : CpuClass {
-    return match (c) {
-        (CpuClass.x86_generic | CpuClass.x86_base | CpuClass.x86_avx | CpuClass.x86_avx2 |
-            CpuClass.x86_vnni256 | CpuClass.x86_vnni512 | CpuClass.x86_amx) => CpuClass.x86_generic
-        (CpuClass.arm_generic | CpuClass.arm_neon | CpuClass.arm_i8mm |
-            CpuClass.arm_sve) => CpuClass.arm_generic
-        CpuClass.wasm_generic | CpuClass.wasm_simd128 => CpuClass.wasm_generic
-        CpuClass.none => CpuClass.none
+    if (c == CpuClass.none) return CpuClass.none
+    if (c == CpuClass.wasm_generic || c == CpuClass.wasm_simd128) return CpuClass.wasm_generic
+    if (c == CpuClass.arm_generic || c == CpuClass.arm_neon || c == CpuClass.arm_i8mm
+            || c == CpuClass.arm_sve) {
+        return CpuClass.arm_generic
     }
+    return CpuClass.x86_generic
 }
 
 //! True for an arch's generic class and none: a class that names no
@@ -104,18 +102,20 @@ def public cpu_class_generic(c : CpuClass) : bool => cpu_class_arch(c) == c
 
 //! Every feature bit `c`'s arch carries; none for none.
 def public cpu_arch_features(c : CpuClass) : CpuFeatures {
-    return match (cpu_class_arch(c)) {
-        CpuClass.x86_generic => (CpuFeatures.avx | CpuFeatures.avx2 | CpuFeatures.f16c |
+    let arch = cpu_class_arch(c)
+    if (arch == CpuClass.x86_generic) {
+        return (CpuFeatures.avx | CpuFeatures.avx2 | CpuFeatures.f16c |
             CpuFeatures.fma | CpuFeatures.sse4_2 | CpuFeatures.avxvnni | CpuFeatures.avxvnniint8 |
             CpuFeatures.avx512f | CpuFeatures.avx512bw | CpuFeatures.avx512vl |
             CpuFeatures.avx512vnni | CpuFeatures.avx512vbmi | CpuFeatures.avx512bf16 |
             CpuFeatures.amx_tile | CpuFeatures.amx_int8 | CpuFeatures.amx_bf16 |
             CpuFeatures.amx_fp16)
-        CpuClass.arm_generic => (CpuFeatures.neon | CpuFeatures.dotprod | CpuFeatures.i8mm |
-            CpuFeatures.bf16 | CpuFeatures.fullfp16 | CpuFeatures.sve | CpuFeatures.lse)
-        CpuClass.wasm_generic => CpuFeatures.simd128
-        _ => CpuFeatures(0u)
     }
+    if (arch == CpuClass.arm_generic) {
+        return (CpuFeatures.neon | CpuFeatures.dotprod | CpuFeatures.i8mm |
+            CpuFeatures.bf16 | CpuFeatures.fullfp16 | CpuFeatures.sve | CpuFeatures.lse)
+    }
+    return arch == CpuClass.wasm_generic ? CpuFeatures.simd128 : CpuFeatures(0u)
 }
 
 //! The arch `name` spells - a target triple or
@@ -173,13 +173,18 @@ let public JIT_CPU_CLASSES = [
 //! The adoption ladder of `c`'s arch, most capable class first;
 //! empty for an arch with no classes.
 def public jit_cpu_class_ladder(c : CpuClass) : array<CpuClass> {
-    return <- match (cpu_class_arch(c)) {
-        CpuClass.x86_generic => [CpuClass.x86_amx, CpuClass.x86_vnni512, CpuClass.x86_vnni256,
+    let arch = cpu_class_arch(c)
+    if (arch == CpuClass.x86_generic) {
+        return <- [CpuClass.x86_amx, CpuClass.x86_vnni512, CpuClass.x86_vnni256,
             CpuClass.x86_avx2, CpuClass.x86_avx, CpuClass.x86_base]
-        CpuClass.arm_generic => [CpuClass.arm_sve, CpuClass.arm_i8mm, CpuClass.arm_neon]
-        CpuClass.wasm_generic => [CpuClass.wasm_simd128]
-        _ => array<CpuClass>()
     }
+    if (arch == CpuClass.arm_generic) {
+        return <- [CpuClass.arm_sve, CpuClass.arm_i8mm, CpuClass.arm_neon]
+    }
+    if (arch == CpuClass.wasm_generic) {
+        return <- [CpuClass.wasm_simd128]
+    }
+    return <- array<CpuClass>()
 }
 
 //! The class's row; none's row carries no features.
