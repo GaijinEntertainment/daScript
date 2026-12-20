@@ -179,7 +179,7 @@ def private mark_const(prog : ProgramPtr; macroName : string; fld : FieldDeclara
     let zero = mark_zero(arg._type.baseType)
     let readsSameType = variant_index(found) == variant_index(zero)
     return mark_expr(found, arg.at) if (readsSameType)
-    let isBare = found is tBool
+    let isBare = found is tBool && (found as tBool)
     if (!(found is nothing) && !isBare) {
         macro_sticky_error(prog, arg.at, "{macroName}: the block reads the annotation "
             + "@{mark.annotationName} of the field {fld.name} as {describe(arg._type)}, "
