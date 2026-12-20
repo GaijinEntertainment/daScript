@@ -62,6 +62,11 @@ passes run under the host's generic machine (`modules/dasLLVM/ARCHITECTURE_TARGE
 At the runtime of a built artifact the variable is inert for dispatch: the class an exe runs on
 is read from cpuid, never from an environment a build left behind.
 
+`cpu_class_arch` names the generic class of each member of `CpuClass` by listing the wasm and
+the arm members; every other member but `none` is an x86 class. A member added to `CpuClass`
+for a new arch is added to that list (`test_class_arch_follows_its_name`,
+`modules/dasLLVM/tests/llvm_cpu_class.das`, repo root, compares each class with the prefix of its name).
+
 ## The fat mode - one clone per class, picked from cpuid {#fat-mode}
 
 `DAS_TUNE_MODE=fat` is the third `[tune]` mode (the other two: `skills/tune.md`). It is a

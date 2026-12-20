@@ -13,7 +13,27 @@ require daslib/fio
 require daslib/strings_boost
 require strings
 require daslib/cpu_class
+require daslib/enum_trait
 require _spawn_common
+
+[test(description = "every CPU class belongs to the arch its name starts with - x86, arm or wasm - and none to none, so a class added to the enum without its arch fails here")]
+def test_class_arch_follows_its_name(t : T?) {
+    for (c in each(CpuClass.none)) {
+        let name = "{c}"
+        let arch = cpu_class_arch(c)
+        if (c == CpuClass.none) {
+            t |> success(arch == CpuClass.none, "none has no arch")
+            continue
+        }
+        let named = (starts_with(name, "x86_") ? CpuClass.x86_generic
+            : (starts_with(name, "arm_") ? CpuClass.arm_generic
+            : (starts_with(name, "wasm_") ? CpuClass.wasm_generic : CpuClass.none)))
+        t |> success(named != CpuClass.none, "{name} starts with an arch")
+        t |> success(arch == named, "{name} belongs to {named}")
+        t |> success(cpu_class_generic(c) == (c == named),
+                     "{name} is generic only as its arch's own class")
+    }
+}
 
 [test(description = "the arm64 class ladder runs arm-sve, arm-i8mm, arm-neon, each class carrying every feature of the class below it, with sve splitting the top two")]
 def test_arm_ladder_nests(t : T?) {
