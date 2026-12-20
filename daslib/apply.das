@@ -558,11 +558,18 @@ def private apply_visit(prog : ProgramPtr; var expr : ExprCallMacro?;
 }
 
 [macro_function]
+def private returns_reference(expr : ExpressionPtr) : bool {
+    return false if (!(expr is ExprCall))
+    let fn = (expr as ExprCall).func
+    return fn != null && fn.result.flags.ref
+}
+
+[macro_function, arch(at="ARCHITECTURE_APPLY.md#apply")]
 def private value_let(var arg : ExpressionPtr; name : string; at : LineInfo) : ExpressionPtr {
     var peeled = peel_ref2value(arg)
     let isRef = peeled != null && (peeled is ExprVar || peeled is ExprField
         || peeled is ExprSafeField || peeled is ExprAt || peeled is ExprSafeAt
-        || peeled is ExprSwizzle)
+        || peeled is ExprSwizzle || peeled is ExprPtr2Ref || returns_reference(peeled))
     return bound_let(name, clone_expression(peeled), arg._type, isRef, false, at)
 }
 
