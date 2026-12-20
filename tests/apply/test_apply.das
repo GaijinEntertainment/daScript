@@ -368,6 +368,16 @@ def test_apply_struct_annotations(t : T?) {
     }
 }
 
+[test(description = "apply takes the annotations argument with its type written out")]
+def test_apply_typed_annotations(t : T?) {
+    let foo = FooAnn(a = 2, b = "hi")
+    var counts : array<int>
+    apply(foo) $(name, field; annotations : array<tuple<name : string; data : RttiValue>>) {
+        counts |> push(length(annotations))
+    }
+    t |> equal(counts, [2, 0])
+}
+
 struct WideAnn {
     @wide = 4102444800l @huge = 18446744073709551615ul @offset = 0xD0 a : int
 }

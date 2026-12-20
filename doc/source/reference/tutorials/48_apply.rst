@@ -298,8 +298,10 @@ that has its name.  The mark is a compile-time constant, so ``static_if`` can br
     //   columns: user_name, user_email, age
 
 - The type of a mark is ``bool``, ``string``, ``int``, ``int64``, ``uint64`` or ``float``.
-  An extra argument with no type is the run-time annotation list shown earlier; any other
-  type is an error.
+  An extra argument with no type, or with the type
+  ``array<tuple<name : string; data : RttiValue>>``, is the run-time annotation list shown
+  earlier; any other type is an error.  A block that skips a field with ``return`` takes the
+  list with no type.
 - A field with no such annotation gives the default of the type: ``false``, ``""`` or ``0``.
 - ``@has = "column" mapped : bool`` is ``true`` when the field has the annotation ``column``,
   with a value or bare.  A bare ``@has`` takes the name of the argument.
