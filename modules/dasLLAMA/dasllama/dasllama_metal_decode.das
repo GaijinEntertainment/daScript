@@ -632,6 +632,23 @@ def private qsa_routes(nrows : int64; bytes : uint64) : MetalBuffer? {
     return brt
 }
 
+var private g_qsa_step_heads_said = false   //! the step's every-key fallback on a head the gather has no stamp for, said once
+
+//! the pick-list gather has a stamp for the model's heads; else the step attends to every key, said once
+def private qsa_step_heads_ok(c : Config) : bool {
+    return true if (qsa_gather_heads_ok(c))
+    if (!g_qsa_step_heads_said) {
+        qsa_step_heads_say(c)
+    }
+    return false
+}
+
+[cold_path]
+def private qsa_step_heads_say(c : Config) {
+    to_log(LOG_INFO, "dasLLAMA metal decode: a step past {qsa_dense_rows(c)} positions attends to every key - {qsa_gather_heads_why(c)}\n")
+    g_qsa_step_heads_said = true
+}
+
 //! the indexer buffers of a step whose rows write their keys (`r.qsa`), its deepest row's count `top + nrows`
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
 def private qsa_step_bufs(t : Model; var r : StepRes; top, nrows : int64) {
@@ -645,7 +662,7 @@ def private qsa_step_bufs(t : Model; var r : StepRes; top, nrows : int64) {
         r.bytes_qrt = uint64(nrows) * ROUTE_ROW_BYTES
         r.bqrt = qsa_routes(nrows, r.bytes_qrt)
     }
-    r.qsa_picked = r.attn_d && top + nrows > qsa_dense_rows(c)
+    r.qsa_picked = r.attn_d && top + nrows > qsa_dense_rows(c) && qsa_step_heads_ok(c)
     return if (!r.qsa_picked)
     r.q_sw = qsa_score_cap(c, top + nrows)
     r.q_lw = qsa_list_words(c)

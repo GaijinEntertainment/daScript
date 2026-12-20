@@ -1230,7 +1230,9 @@ keeps it), `test_metal_moe_kq_twin_pick` (the K-quant MoE twins' pick: a crowned
 shape, an uncrowned box at or under the knee's mean rows an expert and never past it, the knob
 answering what it replaced), `test_metal_region_cat_keys` (the concatenated weight regions key on
 every piece: two concats over one first piece and two different second pieces each hold their own
-bytes, a repeat of either is its cached buffer, two cached regions counted), and the prefill file's `test_moe_padded_bound` (the bucket panel's
+bytes, a repeat of either is its cached buffer, two cached regions counted), `test_metal_qsa_gather_heads` (the pick-list
+gather's head shapes - 128 and 256 at 16 query heads a K/V head at most - each other shape's reason named, and the indexer
+decline empty for a model with no indexer and naming the seat when it is off), and the prefill file's `test_moe_padded_bound` (the bucket panel's
 row bound against the rail's own padded prefix over seeded routings, reached exactly where every
 routed expert is distinct, a bound for one row fewer sitting under the rail's pad as the control), `test_pf_bf16_tile_pick`
 (the window's pre-step projection takes the bf16 tile at a dim of whole 32-element chunks and layers x ple of whole 64-row
