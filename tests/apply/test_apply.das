@@ -575,6 +575,318 @@ def test_two_applies_on_one_line_stay_separate(t : T?) {
     }
 }
 
+// ===== Constant marks: field annotations by name and type =====
+
+struct Marked {
+    @always @blk = "class" shader : string
+    @rows = "suffix" @limit = 3 @scale = 1.5 roles : int
+    @rows plain : int
+    bare : float
+}
+
+[test(description = "apply binds a typed block argument to the field annotation of that name as a constant")]
+def test_apply_marks(t : T?) {
+    var m = Marked(shader = "lit", roles = 7, plain = 9, bare = 2.0)
+    var seen = 0
+    apply(m) $(name, field; always : bool; blk : string; limit : int; scale : float) {
+        static_if (always) {
+            t |> equal(name, "shader")
+            t |> equal(field, "lit")
+            t |> equal(blk, "class")
+            seen++
+        } static_elif (limit == 3) {
+            t |> equal(name, "roles")
+            t |> equal(field, 7)
+            t |> equal(scale, 1.5)
+            t |> equal(blk, "")
+            seen++
+        } else {
+            t |> equal(limit, 0)
+            t |> equal(scale, 0.0)
+            t |> equal(blk, "")
+            seen++
+        }
+    }
+    t |> equal(seen, 4)
+}
+
+[test(description = "an int64 mark and a uint64 mark read 64-bit annotation values, and a field without them reads zero")]
+def test_apply_wide_marks(t : T?) {
+    let w = WideAnn(a = 1)
+    apply(w) $(name, field; wide : int64; huge : uint64; missing : int64; absent : uint64) {
+        t |> equal(wide, 4102444800l)
+        t |> equal(huge, 18446744073709551615ul)
+        t |> equal(missing, 0l)
+        t |> equal(absent, 0ul)
+        t |> equal(field, 1)
+    }
+}
+
+[test(description = "an @has block argument says whether the field carries the mark, bare or valued, and a bare mark reads as the value default")]
+def test_apply_has_mark(t : T?) {
+    let m = Marked()
+    var numbered, keys : array<string>
+    apply(m) $(name, field; @has = "rows" isNumbered : bool; rows : string; @has blk : bool) {
+        static_if (isNumbered) {
+            numbered |> push(name)
+            keys |> push(rows)
+        }
+        t |> equal(blk, name == "shader")
+    }
+    t |> equal(numbered, ["roles", "plain"])
+    t |> equal(keys, ["suffix", ""])
+}
+
+[test(description = "marks stay constants when the block skips a field with return, beside the run-time annotations, and in apply_imm")]
+def test_apply_marks_other_paths(t : T?) {
+    let m = Marked(shader = "lit")
+    var names : array<string>
+    apply(m) $(name, _field; always : bool; limit : int) {
+        static_if (!always) {
+            return if (limit == 0)
+        }
+        names |> push(name)
+    }
+    t |> equal(names, ["shader", "roles"])
+    var counts : array<int>
+    apply(m) $(name, field, annotations; always : bool) {
+        static_if (always) {
+            counts |> push(length(annotations))
+        }
+    }
+    t |> equal(counts, [2])
+    var imm : array<string>
+    apply_imm(m) $(name, _field; blk : string; @has = "rows" numbered : bool) {
+        static_if (numbered || !empty(blk)) {
+            imm |> push(name)
+        }
+    }
+    t |> equal(imm, ["shader", "roles", "plain"])
+}
+
+struct WithDefaults {
+    @always id : int
+    count : int = 3
+    name : string = "none"
+    tags : array<string>
+}
+
+[test(description = "apply over two values of one struct hands the block the same field of both, and a write to the first field reaches its value")]
+def test_apply_two_values(t : T?) {
+    var v = WithDefaults(id = 0, count = 5)
+    let z = WithDefaults()
+    var changed : array<string>
+    apply(v, z) $(name, field, zfield; always : bool) {
+        static_if (typeinfo is_array(field)) {
+            changed |> push(name) if (length(field) != length(zfield))
+        } else {
+            changed |> push(name) if (always || field != zfield)
+        }
+    }
+    t |> equal(changed, ["id", "count"])
+    apply(v, z) $(name, field, zfield) {
+        static_if (!typeinfo is_array(field)) {
+            field = zfield
+        }
+    }
+    t |> equal(v.count, 3)
+}
+
+// ===== apply_inline: return, break, continue are the caller's =====
+
+def int_field(m : Marked; key : string) : int {
+    apply_inline(m) $(name, field; blk : string) {
+        static_if (typeinfo is_int(field)) {
+            return field if (key == (empty(blk) ? name : blk))
+        }
+    }
+    return -1
+}
+
+[test(description = "a return in an apply_inline block leaves the function with its value, and the walk falls through when no field returns")]
+def test_apply_inline_return(t : T?) {
+    let m = Marked(shader = "lit", roles = 7, plain = 9, bare = 2.0)
+    t |> equal(int_field(m, "roles"), 7)
+    t |> equal(int_field(m, "plain"), 9)
+    t |> equal(int_field(m, "class"), -1)
+    t |> equal(int_field(m, "missing"), -1)
+}
+
+[test(description = "break and continue in an apply_inline block act on the loop around the call")]
+def test_apply_inline_break_continue(t : T?) {
+    let m = Marked(shader = "lit", roles = 7, plain = 9, bare = 2.0)
+    var visited : array<string>
+    visited |> reserve(6)
+    for (round in range(3)) {
+        apply_inline(m) $(name, field) {
+            static_if (name == "roles") {
+                continue if (round == 0)
+                break if (round == 2)
+            }
+            visited |> push("{round}:{name}")
+        }
+    }
+    t |> equal(visited, ["0:shader", "1:shader", "1:roles", "1:plain", "1:bare", "2:shader"])
+}
+
+def first_changed(v, z : WithDefaults) : string {
+    apply_inline(v, z) $(name, field, zfield) {
+        static_if (!typeinfo is_array(field)) {
+            return name if (field != zfield)
+        }
+    }
+    return ""
+}
+
+[test(description = "apply_inline over two values can return from inside the walk")]
+def test_apply_inline_two_values(t : T?) {
+    t |> equal(first_changed(WithDefaults(count = 5), WithDefaults()), "count")
+    t |> equal(first_changed(WithDefaults(name = "x"), WithDefaults()), "name")
+    t |> equal(first_changed(WithDefaults(), WithDefaults()), "")
+}
+
+def arm_name(v : Triv) : string {
+    apply_inline(v) $(name, field) {
+        return name
+    }
+    return "none"
+}
+
+def first_big(tu : tuple<a : int; b : int; c : int>) : string {
+    apply_inline(tu) $(name, field) {
+        return name if (field > 10)
+    }
+    return ""
+}
+
+[test(description = "apply_inline returns from the active arm of a variant and from an element of a tuple")]
+def test_apply_inline_variant_and_tuple(t : T?) {
+    t |> equal(arm_name(Triv(y = 4)), "y")
+    t |> equal(arm_name(Triv(x = 4)), "x")
+    t |> equal(first_big((a = 1, b = 20, c = 30)), "b")
+    t |> equal(first_big((a = 1, b = 2, c = 3)), "")
+}
+
+def int_setters(m : auto(TT)) {
+    var tab : table<string; function<(var r : TT -const -&; v : int) : bool>>
+    apply(m) $(fname, field; blk : string) {
+        static_if (typeinfo is_int(field)) {
+            tab[empty(blk) ? fname : blk] = @@(var r : TT -const -&; v : int) : bool {
+                apply_inline(r) $(name, f) {
+                    static_if (name == fname) {
+                        f = v
+                        return true
+                    }
+                }
+                return false
+            }
+        }
+    }
+    return <- tab
+}
+
+def name_lengths(m : Marked) {
+    var tab : table<string; function<(v : int) : int>>
+    apply(m) $(fname, field) {
+        tab[fname] = @@(v : int) : int {
+            return v + length(fname)
+        }
+    }
+    return <- tab
+}
+
+[test(description = "a function literal made in an apply block keeps the name of its own field, and reaches that field of another value through apply_inline")]
+def test_apply_inline_field_handlers(t : T?) {
+    var setters <- int_setters(Marked())
+    t |> equal(length(setters), 2)
+    var m = Marked(roles = 1, plain = 2)
+    t |> success(invoke(setters["roles"], m, 10))
+    t |> success(invoke(setters["plain"], m, 20))
+    t |> equal(m.roles, 10)
+    t |> equal(m.plain, 20)
+    var lengths <- name_lengths(Marked())
+    t |> equal(invoke(lengths["shader"], 1), 7)
+    t |> equal(invoke(lengths["bare"], 1), 5)
+}
+
+// ===== The field is a reference: writes and captures reach it =====
+
+struct Pair {
+    a : int
+    b : int
+}
+
+[test(description = "apply over two values, the first a field of a variable, pairs the fields and writes to both values")]
+def test_apply_two_values_first_is_a_field(t : T?) {
+    var holder = (p = Pair(a = 1, b = 2), extra = 0)
+    var z = Pair(a = 10, b = 20)
+    var seen : array<string>
+    apply(holder.p, z) $(name, x, y) {
+        seen |> push("{name} {x} {y}")
+        x += y
+        y = 0
+    }
+    t |> equal(seen, ["a 1 10", "b 2 20"])
+    t |> equal(holder.p.a, 11)
+    t |> equal(holder.p.b, 22)
+    t |> equal(z.a, 0)
+    t |> equal(z.b, 0)
+}
+
+[test(description = "a field argument with the name of the applied variable writes to the field")]
+def test_apply_field_named_like_the_value(t : T?) {
+    var name = Pair(a = 5, b = 6)
+    apply(name) $(n, name) {
+        name *= 2
+    }
+    t |> equal(name.a, 10)
+    t |> equal(name.b, 12)
+}
+
+[test(description = "a lambda in an apply or apply_inline block writes the field; a lambda in an apply_inline block and a generator in an apply block read a later write of the field")]
+def test_apply_field_captured_by_reference(t : T?) {
+    var p = Pair(a = 1, b = 2)
+    apply(p) $(name, field) {
+        var add <- @() { field += 10 }
+        invoke(add)
+        unsafe {
+            delete add
+        }
+    }
+    t |> equal(p.a, 11)
+    t |> equal(p.b, 12)
+    var seen : array<int>
+    apply_inline(p) $(name, field) {
+        var read <- @() : int { return field }
+        field++
+        seen |> push(invoke(read))
+        unsafe {
+            delete read
+        }
+    }
+    t |> equal(seen, [12, 13])
+    apply(p) $(name, field) {
+        var gen <- generator<int> {
+            yield field
+            return false
+        }
+        field++
+        for (x in gen) {
+            seen |> push(x)
+        }
+    }
+    t |> equal(seen, [12, 13, 13, 14])
+    apply_inline(p) $(name, field) {
+        var add <- @() { field += 100 }
+        invoke(add)
+        unsafe {
+            delete add
+        }
+    }
+    t |> equal(p.a, 113)
+    t |> equal(p.b, 114)
+}
+
 // ===== Compiler: a field block that folds away =====
 
 [test(description = "the finally section of an apply block runs for a field whose body folds away")]
@@ -610,3 +922,28 @@ def test_apply_literal_reads_name(t : T?) {
     t |> equal(seen, ["a a! 1", "b b! s"])
 }
 
+[test(description = "a function literal that reads only a typed name or only a mark reads the constant, in an apply, an apply_inline and an apply_imm block")]
+def test_apply_literal_reads_typed_names(t : T?) {
+    let m = Marked()
+    var seen : array<string>
+    apply(m) $(name : string; field; limit : int) {
+        let get_name = @@() : string { return name }
+        let get_limit = @@() : int { return limit }
+        seen |> push("{invoke(get_name)} {invoke(get_limit)}")
+    }
+    t |> equal(seen, ["shader 0", "roles 3", "plain 0", "bare 0"])
+    var pasted : array<string>
+    apply_inline(m) $(name : string; field; limit : int) {
+        let get_name = @@() : string { return name }
+        let get_limit = @@() : int { return limit }
+        pasted |> push("{invoke(get_name)} {invoke(get_limit)}")
+    }
+    t |> equal(pasted, seen)
+    var immediate : array<string>
+    apply_imm(m) $(name : string; field; limit : int) {
+        let get_name = @@() : string { return name }
+        let get_limit = @@() : int { return limit }
+        immediate |> push("{invoke(get_name)} {invoke(get_limit)}")
+    }
+    t |> equal(immediate, seen)
+}

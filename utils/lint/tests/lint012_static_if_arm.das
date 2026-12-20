@@ -1,5 +1,6 @@
 //! LINT012 counts arguments a discarded static_if arm names as used,
-//! and still reports an argument neither arm names.
+//! also inside a block a call macro hides from inference, and still
+//! reports an argument neither arm names.
 options gen2
 options auto_inline_functions = false   // lint fixtures assert SOURCE shapes; splices rewrite them
 // LINT012: a function argument the body never uses. An argument or local a DISCARDED `static_if`
@@ -12,6 +13,12 @@ options auto_inline_functions = false   // lint fixtures assert SOURCE shapes; s
 expect 50503:2
 
 require daslib/lint
+require daslib/apply
+
+struct Pair {
+    a : int
+    b : int
+}
 
 def gated_uses_in_dropped_arm(t : int; rows, cols : int) : int {
     static_if (typeinfo builtin_module_exists(no_such_module_anywhere)) {
@@ -32,6 +39,16 @@ def gated_var_written_in_dropped_arm(var acc : int; n : int) : int {
     }
 }
 
+def gated_names_in_macro_block(p : Pair; scale : int) : int {
+    var sum = 0
+    static_if (typeinfo builtin_module_exists(no_such_module_anywhere)) {
+        apply(p) $(name, field) {       // apply keeps inference out of this block
+            sum += field * scale
+        }
+    }
+    return sum
+}
+
 def gated_never_named(t : int; unused_in_both : int) : int {   // LINT012 - neither arm names it
     static_if (typeinfo builtin_module_exists(no_such_module_anywhere)) {
         return t + 1
@@ -48,5 +65,7 @@ def plain_unused(t : int; unused_plain : int) : int {   // LINT012 - the control
 def main() {
     var acc = 1
     acc = gated_var_written_in_dropped_arm(acc, 2)
-    print("{gated_uses_in_dropped_arm(1, 2, 3)} {acc} {gated_never_named(1, 2)} {plain_unused(1, 2)}\n")
+    let p = Pair(a = 1, b = 2)
+    print("{gated_uses_in_dropped_arm(1, 2, 3)} {acc} {gated_names_in_macro_block(p, 2)} "
+        + "{gated_never_named(1, 2)} {plain_unused(1, 2)}\n")
 }
