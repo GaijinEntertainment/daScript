@@ -1287,14 +1287,19 @@ def private fit_home_flat(ask : RdecHomeScratchAsk) : int64 => FIT_HOME_FLAT + 1
 var private g_fit_budget = 0l
 def private fit_budget : int64 => g_fit_budget
 
+//! the fit cell's device-layout planes: a byte an element, whichever home the build carries
+[unused_argument(fmt)]
+def private fit_plane_bytes(n, rows : int64; fmt : int) : int64 => n * rows
+
 [test(description = "A plan past its room, on a home whose own planes grow with the context as an indexer's keys do, shortens to a context that fits and fills the room less its eighth of slack; the same bytes held at any context leave the model no context")]
 def test_plan_pick_home_planes_shorten(t : T?) {
     let seat = rdec_home_scratch_pin()
     let budget_was = g_moe_gpu_budget_report
+    let plane_was = g_moe_gpu_plane_bytes_fn
     let want_was = g_gpu_want
     with_put_back($ {
         restore_rdec_home_scratch(seat)
-        g_moe_gpu_budget_report = budget_was
+        set_moe_gpu_budget_hooks(budget_was, plane_was)
         g_gpu_want = want_was
     }) {
         if (is_some(g_env_gpu.gpu_vram_mb)) {
@@ -1310,7 +1315,7 @@ def test_plan_pick_home_planes_shorten(t : T?) {
         m.w2_offs <- [0l, 0l]
         m.w3_offs <- [0l, 0l]
         g_gpu_want.vram_mb = 1l   // a pinned cap takes no headroom and reads no room: the budget below is the room
-        g_moe_gpu_budget_report = @@fit_budget
+        set_moe_gpu_budget_hooks(@@fit_budget, @@fit_plane_bytes)   //! the plan sums the planes through the home's sizing, which a build without the GPU modules answers 0 for
         set_rdec_home_scratch_fn(@@fit_home, true, false)
         g_fit_budget = 1_000_000_000_000l
         let whole = resident_plan(m, asked, KVDtype.f16, KVDtype.f16)
