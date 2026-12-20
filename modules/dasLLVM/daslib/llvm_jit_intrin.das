@@ -38,6 +38,8 @@ let g_intrin_lookup <- {
         "$::empty" => @@intrinsic_builtin_empty,
         "$::is_standalone_exe" => @@intrinsic_is_standalone_exe,
         "builtin::jit_converts_halves" => @@intrinsic_jit_converts_halves,
+        "builtin::vload" => @@intrinsic_vload,
+        "builtin::vstore" => @@intrinsic_vstore,
         "$::hash" => @@intrinsic_builtin_hash_string,
     // pointer math
         "$::i_das_ptr_set_add" => @@intrinsic_das_ptr_set_add,
@@ -372,6 +374,8 @@ def private is_wide_lane_constructor(expr : ExprCallFunc?) : bool {
 }
 
 let private g_wide_intrin_rows <- {
+    "builtin::vload",
+    "builtin::vstore",
     "math::mad",
     "math::abs",
     "x64_avx::maddubs",
@@ -488,10 +492,30 @@ def private intrinsic_wide_from_small(var ctx : JitCtx; expr : ExprCallFunc?;
         : LLVMBuildSExt(ctx.builder, arguments[0], to, ""))
 }
 
+//! the name the table knows a call by: `module::name` of a builtin,
+//! and of the generic an instance was made from
+def private intrinsic_name(expr : ExprCallFunc?) : string {
+    return "{expr.func._module.name}::{expr.func.name}" if (expr.func.flags.builtIn)
+    let origin = root_generic(expr.func)
+    return "{origin._module.name}::{origin.name}"
+}
+
+def private is_three_lanes(b : Type) : bool =>
+    (b == Type.tFloat3 || b == Type.tInt3 || b == Type.tUInt3 || b == Type.tHalf3
+        || b == Type.tShort3 || b == Type.tUShort3 || b == Type.tByte3 || b == Type.tUByte3)
+
+//! true for a type `vload` and `vstore` move as one value: a scalar
+//! or a vector, a 3-lane vector aside
+def private moves_as_one_value(t : TypeDeclPtr) : bool {
+    let raw = peel_distinct(t)
+    return (!t.isRef && (raw.isWorkhorseType || raw.isWideVectorType)
+        && !is_three_lanes(raw.baseType))
+}
+
 [arch(at = "../ARCHITECTURE_WIDE_VECTORS.md#wide-intrinsic-rows")]
 def public has_intrinsic(target : JitTarget; expr : ExprCallFunc?) {
     return true if (is_wide_from_small(expr))
-    let call_name = "{expr.func._module.name}::{expr.func.name}"
+    let call_name = intrinsic_name(expr)
     if (expr.func.hasWideSignature && !is_wide_lane_constructor(expr)
         && !key_exists(g_wide_intrin_rows, call_name)) return false
     assume argType = expr.arguments[0]._type
@@ -503,6 +527,8 @@ def public has_intrinsic(target : JitTarget; expr : ExprCallFunc?) {
     if ((call_name == "$::length" && !argType.isGoodArrayType)
         || (call_name == "$::empty" && !(argType.isGoodArrayType || argType.isGoodTableType))
         || (call_name == "$::hash" && argType.baseType != Type.tString)
+        || (call_name == "builtin::vload" && !moves_as_one_value(expr._type))
+        || (call_name == "builtin::vstore" && !moves_as_one_value(expr.arguments[1]._type))
         || (!expr.arguments |> empty() && argType.isHandle)) return false
     return get_intrinsic(target, call_name) != null
 }
@@ -513,7 +539,7 @@ def public lookup_intinsic(target : JitTarget; g_ctx : LLVMContextRef;
                            arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     var result : LLVMOpaqueValue?
     let fn = (is_wide_from_small(expr) ? @@intrinsic_wide_from_small
-        : get_intrinsic(target, "{expr.func._module.name}::{expr.func.name}"))
+        : get_intrinsic(target, intrinsic_name(expr)))
     if (fn != null) {
         var jit = JitCtx(ctx = g_ctx, builder = g_builder, types = types, target = target)
         result = fn |> invoke(jit, expr, arguments)
@@ -2597,6 +2623,34 @@ def intrinsic_das_ptr_diff(var ctx : JitCtx; _expr : ExprCallFunc?; // nolint:LI
     let bytes = LLVMBuildSub(ctx.builder, a, b, "")
     let stride = LLVMBuildSExt(ctx.builder, arguments[2], ctx.types.t_int64, "")
     return LLVMBuildExactSDiv(ctx.builder, bytes, stride, "ptr_diff")
+}
+
+[arch(at = "../ARCHITECTURE_WIDE_VECTORS.md#unaligned-access")]
+def intrinsic_vload(var ctx : JitCtx; // nolint:LINT014 - g_intrin_lookup signature
+                    expr : ExprCallFunc?;
+                    arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    let loaded = type_to_llvm_abi_type(expr._type)
+    let is_bool = loaded == ctx.types.t_int1
+    let in_memory = is_bool ? ctx.types.t_int8 : loaded
+    let value = LLVMBuildLoad2Aligned(ctx.builder, in_memory, arguments[0], 1u, "vload")
+    mark_untyped_access(ctx.ctx, value)
+    return value if (!is_bool)
+    let zero = LLVMConstInt(ctx.types.t_int8, 0ul, 0)
+    return LLVMBuildICmp(ctx.builder, LLVMIntPredicate.LLVMIntNE, value, zero, "")
+}
+
+[arch(at = "../ARCHITECTURE_WIDE_VECTORS.md#unaligned-access")]
+def intrinsic_vstore(var ctx : JitCtx; // nolint:LINT014 - g_intrin_lookup signature
+                     _expr : ExprCallFunc?;
+                     arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    var value = arguments[1]
+    if (LLVMTypeOf(value) == ctx.types.t_int1) {
+        value = LLVMBuildZExt(ctx.builder, value, ctx.types.t_int8, "")
+    }
+    let stored = LLVMBuildStore(ctx.builder, value, arguments[0])
+    LLVMSetAlignment(stored, 1u)
+    mark_untyped_access(ctx.ctx, stored)
+    return stored
 }
 
 def intrinsic_memcpy(var ctx : JitCtx; _expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? { // nolint:LINT014 - mutable context matches the intrinsic table signature.
