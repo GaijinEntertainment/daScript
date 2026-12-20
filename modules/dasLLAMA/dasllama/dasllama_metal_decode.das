@@ -3864,9 +3864,7 @@ def private dn_fold_owe(c : Config; var r : StepRes; uid : uint64; pos, n : int6
 def private dn_fold_alone_commit(var o : DnOwed&) {
     return if (o.cb != null || o.pend <= 0l || !dn_slot_resident_at(o.uid, o.pos + o.pend))
     let offs = dn_slot_region_offs(o.uid, dn_slot_cur(o.uid))
-    let sw = uint(offs.state_off / dn_pool_state_elem())
-    let cw = uint(offs.conv_off / 4ul)
-    o.bgrp = scalar_buffer(pool_acquire_untracked(g_upool, g_dev, 32ul), fixed_array(0u, 0u, sw, sw, cw, cw, 0u, 0u))
+    o.bgrp = scalar_buffer(pool_acquire_untracked(g_upool, g_dev, DN_GRP_BYTES), dn_grp_words(0l, 0l, offs.state_off, offs.state_off, offs.conv_off, offs.conv_off))
     o.bpend = scalar_buffer(pool_acquire_untracked(g_upool, g_dev, 16ul), uint4(uint(o.pend), 0u, uint(o.rows), 0u))
     o.cb = metal_new_command_buffer_unretained(g_queue)
     var enc = metal_new_compute_encoder(o.cb)
@@ -3887,7 +3885,7 @@ def private dn_fold_alone_commit(var o : DnOwed&) {
 def private dn_fold_alone_retire(var o : DnOwed&) {
     return if (o.cb == null)
     dn_cb_retire(o.cb, o.uid, "MTP: the recurrent fold")
-    pool_release(g_upool, o.bgrp, 32ul)
+    pool_release(g_upool, o.bgrp, DN_GRP_BYTES)
     pool_release(g_upool, o.bpend, 16ul)
 }
 
@@ -4433,7 +4431,7 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
         carry = dn_fold_take(fold, s.uid, pos)
         let group_tape = verify_dn_tape(c, r, n, 1l, fold)
         let ts_dn = ref_time_ticks()
-        let dm = dn_slot_prepare(s, pos, dn_state_half(t))
+        let dm = dn_slot_prepare(t, s, pos)
         g_v_split.dn_us = int64(get_time_usec(ts_dn))
         refused = !dm.ok
         if (!refused) {
@@ -4640,7 +4638,7 @@ def public metal_mtp_verify_groups(t : Model; var sessions : array<Session?>; po
         let group_tape = verify_dn_tape(c, r, n, ng)
         kv_region_joint_sessions(sessions, ng)
         for (i in range64(ng)) {
-            let dm = dn_slot_prepare(*sessions[i], pos[i], dn_state_half(t), true)
+            let dm = dn_slot_prepare(t, *sessions[i], pos[i], true)
             refused = refused || !dm.ok
             verify_dn_group(i, n, dm, group_tape)
         }
@@ -5478,7 +5476,7 @@ def private metal_decode_slow(t : Model; var s : Session; token, pos : int64) : 
     }
     var r = acquire_step(t, s, pos, mir.koff, mir.voff, mir.cap)
     if (r.dn) {
-        var dm = dn_slot_prepare(s, pos, dn_state_half(t))
+        var dm = dn_slot_prepare(t, s, pos)
         if (!dm.ok) {   // state not resident and no CPU prefix to sync from — decline this step
             release_step(r)
             decline(MetalDecodeDecline.dn_state)
@@ -5999,7 +5997,7 @@ def metal_batch_decode_forward(t : Model; var ws : BatchWorkspace; var sessions 
     // the same-slab rows are one session's consecutive positions, one group over its one slot
     if (t.config.recr_mask != 0ul) {
         finish_pending_step()
-        if (!batch_dn_rows(ws, sessions, nrows, 0l, dn_state_half(t))) {
+        if (!batch_dn_rows(t, ws, sessions, nrows, 0l)) {
             g_land_err = false
             batch_decline(MetalDecodeDecline.dn_state)
             return false
@@ -6026,7 +6024,7 @@ def metal_batch_decode_forward(t : Model; var ws : BatchWorkspace; var sessions 
 //! The recurrent rows' group table words at `positions + poff`: a row a session against its own slot, or the same-slab
 //! rows as one group over their one session's (`ARCHITECTURE_GPU_MTP.md#dn-group-stages`), the regions' state halves under `half`;
 //! false = a row with no state
-def private batch_dn_rows(ws : BatchWorkspace; var sessions : array<Session?>; nrows, poff : int64; half : bool) : bool {
+def private batch_dn_rows(t : Model; ws : BatchWorkspace; var sessions : array<Session?>; nrows, poff : int64) : bool {
     let ng = batch_row_groups(nrows)
     dn_grp_clear()
     g_b_ple_bases |> clear()
@@ -6037,7 +6035,7 @@ def private batch_dn_rows(ws : BatchWorkspace; var sessions : array<Session?>; n
     for (i in range64(nrows)) {
         continue if (g_b_grp_nr[i] == 0l)
         var sp = sessions[i]
-        var dm = dn_slot_prepare(*sp, ws.positions[i] + poff, half, true)
+        var dm = dn_slot_prepare(t, *sp, ws.positions[i] + poff, true)
         return false if (!dm.ok)
         dn_grp_push(i, g_b_grp_nr[i], dm.state_off, dm.state_off, dm.conv_off, dm.conv_off)
         g_b_ple_bases |> push(dm.ple_off)
@@ -6224,7 +6222,7 @@ def private batch_pre_encode_next(t : Model; ws : BatchWorkspace; var sessions :
     for (i in range64(nrows)) {
         return if (t.config.recr_mask != 0ul && dn_slot_live_off(sessions[i].uid, ws.positions[i] + 1l) == ~0ul)
     }
-    return if (t.config.recr_mask != 0ul && !batch_dn_rows(ws, sessions, nrows, 1l, dn_state_half(t)))
+    return if (t.config.recr_mask != 0ul && !batch_dn_rows(t, ws, sessions, nrows, 1l))
     let ts_all = ref_time_ticks()
     let rp = batch_rows_prepare(t, ws, sessions, nrows, 1l)
     return if (!rp.ok)

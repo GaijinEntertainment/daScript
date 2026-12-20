@@ -616,6 +616,53 @@ def private segments_deltanet(t : T?; tr : Model) {   // nolint:LINT012,LINT019 
     }
 }
 
+//! `prompt` as one window on a session of its own, then `n` greedy steps
+def private one_window_greedy(tr : Model; prompt : array<int64>; n : int64) : array<int64> {
+    var s = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
+    eval_(tr, s, prompt)
+    var ids <- greedy_from(tr, s, long_length(prompt), n)
+    delete s
+    return <- ids
+}
+
+//! Two fresh sessions open in one segmented window while two older live sessions hold the whole arena: the first fresh
+//! session's state takes a slice of its own, and the second takes the other older one's, never the slice the window just gave
+//! the first (`kv_region_joint_hold`'s stamp, which `dn_slot_prepare` gives a slice it cuts). Each fresh session's greedy
+//! steps after the window are its single window's; a shared slice would cross the two states.
+def private segments_deltanet_full_arena(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let pa <- encode(tr, "The quick brown fox jumps over the lazy dog while the farmer counts his sheep one by one, and then the", true, false)
+        let pb <- encode(tr, "In the beginning there was a small village by the river, where every morning", true, false)
+        let po <- encode(tr, "Count from one to ten: one, two,", true, false)
+        var ra <- one_window_greedy(tr, pa, SEG_DN_NEW)
+        var rb <- one_window_greedy(tr, pb, SEG_DN_NEW)
+        with_kv_regions(2l) {
+            var o1 = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
+            var o2 = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
+            eval_(tr, o1, po)
+            eval_(tr, o2, po)
+            var sa = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
+            var sb = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
+            segments_window(t, tr, sa, sb, pa, pb, "two fresh sessions over a full arena")
+            t |> success(metal_dn_in_slice_(sa.uid) && metal_dn_in_slice_(sb.uid), "each fresh session's state stands in its own slice")
+            var ga <- greedy_from(tr, sa, long_length(pa), SEG_DN_NEW)
+            var gb <- greedy_from(tr, sb, long_length(pb), SEG_DN_NEW)
+            log_gen_texts(tr, "first fresh session (single window, segmented)", ra, ga)
+            log_gen_texts(tr, "second fresh session (single window, segmented)", rb, gb)
+            t |> success(ids_equal(ra, ga) && ids_equal(rb, gb), "each fresh session's {SEG_DN_NEW} greedy steps are its single window's")
+            t |> success(!ids_equal(ra, rb), "the two streams differ, so a crossed state would show")
+            delete ga
+            delete gb
+            delete sa
+            delete sb
+            delete o1
+            delete o2
+        }
+        delete ra
+        delete rb
+    }
+}
+
 //! A recurrent model's parked claim hands its rows over only where its state stands (`ARCHITECTURE_GPU_MTP.md#dn-slot-pool`):
 //! at the position it was parked at, and at a checkpoint the session kept - there the state comes off the checkpoint row on
 //! the device. Either way the adopter's tail lands the logits of one session over the opening and the tail, bit for bit.
@@ -666,8 +713,21 @@ def private deltanet_device_checkpoints(t : T?; tr : Model) {   // nolint:LINT01
 //! Three turns through a device-mode scheduler on a recurrent model: the second, which goes on from the first, adopts the
 //! state where it was parked; the third shares the system opening alone and adopts the checkpoint the first turn's prefill
 //! kept there. Each turn emits what a scheduler with the mode off emits, where nothing is cached (the control).
-def private deltanet_device_mode_turns(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+def private deltanet_device_mode_turns(t : T?; tr : Model) {
+    device_mode_turns_rows(t, tr, 0)
+}
+
+//! The same three turns with each slice keeping two checkpoint rows (`set_metal_dn_snaps_`), fewer than the default four:
+//! the scheduler plans its stops for the two its slices keep, and the turns are the mode-off scheduler's.
+def private deltanet_device_mode_turns_two_rows(t : T?; tr : Model) {
+    device_mode_turns_rows(t, tr, 2)
+}
+
+//! the three turns with the slices' checkpoint rows pinned to `rows` (0: the pick unpinned)
+def private device_mode_turns_rows(t : T?; tr : Model; rows : int) {   // nolint:LINT012,LINT019 - the body is the das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
+        let pin = get_metal_dn_snaps_()
+        set_metal_dn_snaps_(rows)
         var sys <- encode(tr, "You answer in one short sentence and never ask questions back.", true, false)
         var ask_a <- encode(tr, " Count from one to twenty: one, two, three,", false, false)
         var ask_b <- encode(tr, " Name the days of the week: Monday, Tuesday,", false, false)
@@ -679,6 +739,11 @@ def private deltanet_device_mode_turns(t : T?; tr : Model) {   // nolint:LINT012
         for (device, o in [true, false], outs) {
             let kind = device ? "device mode" : "the mode off"
             var sch <- create_scheduler(tr, 1l, 4l, 64l, 0l, 0l, KVDtype.f16, false, 64l)
+            if (rows > 0) {
+                t |> equal(sch.slice_ckpt_rows, int64(rows), "{kind}: the scheduler's slices keep the checkpoint rows asked")
+            } else {
+                t |> success(sch.slice_ckpt_rows >= 1l && sch.slice_ckpt_rows <= int64(RDEC_DN_SNAPS), "{kind}: unasked, the pick keeps 1 to {RDEC_DN_SNAPS} rows ({sch.slice_ckpt_rows}: the knob's, or the most the device holds)")
+            }
             t |> equal(set_device_kv(sch, device), device, "{kind}: an idle scheduler takes the mode")
             var events : array<SchedEvent>
             var first := sys
@@ -721,6 +786,7 @@ def private deltanet_device_mode_turns(t : T?; tr : Model) {   // nolint:LINT012
             log_gen_texts(tr, "turn {k + 1} (device mode, the mode off)", outs[0][k], outs[1][k])
             t |> success(length(outs[0][k]) == 8 && ids_equal(outs[0][k], outs[1][k]), "turn {k + 1}'s eight tokens are the same either way")
         }
+        set_metal_dn_snaps_(pin)
         delete outs
         delete sys
         delete ask_a
@@ -760,9 +826,9 @@ def private deltanet_precision_latch(t : T?; tr : Model) {   // nolint:LINT012,L
     }
 }
 
-//! The recurrent state pool is cut a slot a K/V region asked (`ARCHITECTURE_GPU_MTP.md#dn-slot-pool`): a session's state
-//! is held while it lives and leaves with its release, and as many live sessions as regions step in turn, each token for
-//! token itself alone, every step on the device.
+//! A session's recurrent state lives in its K/V slice (`ARCHITECTURE_GPU_MTP.md#dn-slot-pool`): it is held while the session
+//! lives and leaves with its release, and as many live sessions as regions step in turn, each token for token itself alone,
+//! every step on the device.
 def private deltanet_state_slots(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let n = 3l
@@ -785,16 +851,16 @@ def private deltanet_state_slots(t : T?; tr : Model) {   // nolint:LINT012,LINT0
                 refs |> emplace(r)
                 let uid = s.uid
                 t |> success(dn_slot_holds(uid), "session {i}'s state is held while it lives")
+                t |> success(metal_dn_in_slice_(uid), "session {i}'s state lives in its K/V slice")
                 if (i == 0l) {
                     let r0 = dn_slot_region_offs(uid, 0l)
                     let r1 = dn_slot_region_offs(uid, 1l)
-                    t |> equal(r1.state_off - r0.state_off, uint64(long_length(s.dn_state)) * dn_pool_state_elem() + uint64(long_length(s.dn_conv_state) * 4l),
-                        "a region holds the state in the pool's element ({dn_pool_state_elem()} bytes) and the history as floats")
+                    t |> equal(r1.state_off - r0.state_off, uint64(long_length(s.dn_state)) * dn_step_state_elem() + uint64(long_length(s.dn_conv_state) * 4l),
+                        "a region holds the state in the slot's element ({dn_step_state_elem()} bytes) and the history as floats")
                 }
                 delete s
                 t |> success(!dn_slot_holds(uid), "session {i}'s state left with its release")
             }
-            t |> equal(dn_pool_slots(), n, "the pool is cut a slot a region asked")
             var inscope live : array<Session>
             live |> reserve(n)
             for (i in range64(n)) {
@@ -1271,8 +1337,8 @@ def private device_pin_and_claim_loss(t : T?; tr : Model) {   // nolint:LINT012,
 
 let private ARENA_COPY_RUN = 4096ul   //! the bytes a device copy dispatch moves under the copy-run probe: a slice in thousands of runs
 
-//! With one region asked and held, a second region asked grows the arena under the held one - and a recurrent model's state
-//! pool with it - its device copy in runs of `run` bytes (0 = the default run): the fresh session takes the room added, and the
+//! With one region asked and held, a second region asked grows the arena under the held one - a recurrent model's states with
+//! their slices - its device copy in runs of `run` bytes (0 = the default run): the fresh session takes the room added, and the
 //! session that held its region across the grow lands, after its tail, the logits of one session over the opening and the
 //! tail, bit for bit. Returns those logits
 def private arena_grow_leg(t : T?; tr : Model; opening, tail : array<int64>; run : uint64;
@@ -1291,13 +1357,14 @@ def private arena_grow_leg(t : T?; tr : Model; opening, tail : array<int64>; run
                     var want := whole.logits
                     delete whole
                     let grows0 = metal_kv_arena_grows_()
-                    let pool0 = metal_dn_pool_grows_()
                     var held <- device_prefilled(t, tr, opening)
-                    t |> success(metal_kv_arena_grows_() == grows0 && metal_dn_pool_grows_() == pool0, "{tag}a session the arena was cut for grows nothing (the control)")
+                    t |> equal(metal_kv_arena_grows_(), grows0, "{tag}a session the arena was cut for grows nothing (the control)")
                     gpu_kv_regions_ask(2l)
                     var fresh <- device_prefilled(t, tr, opening)
                     t |> equal(metal_kv_arena_grows_() - grows0, 1l, "{tag}a region asked while the one cut is held grows the arena once")
-                    t |> equal(metal_dn_pool_grows_() - pool0, recurrent_layer_count(tr.config) > 0l ? 1l : 0l, "{tag}... and a recurrent model's state pool with it, a model with no recurrent layer's none")
+                    if (recurrent_layer_count(tr.config) > 0l) {
+                        t |> success(metal_dn_in_slice_(held.uid) && metal_dn_in_slice_(fresh.uid), "{tag}... and a recurrent model's states stand in their slices across the grow")
+                    }
                     t |> success(metal_kv_holds_(held.uid) && metal_kv_holds_(fresh.uid), "{tag}the holder keeps its region and the fresh session takes the room added")
                     eval_(tr, held, tail)
                     t |> equal(logits_maxdiff(held.logits, want), 0.0, "{tag}the session that held its region across the grow lands the logits of one session over the opening and the tail")
@@ -1335,30 +1402,57 @@ def private device_arena_grows(t : T?; tr : Model) {   // nolint:LINT012,LINT019
     }
 }
 
-//! The state pool holds one state shape: a session whose recurrent state is another shape's is refused while a live device-home
-//! session holds its state, which stands - the holder steps on.
-def private deltanet_pool_one_shape(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+//! Two recurrent models of different state shapes hold live device-home streams at once (`ARCHITECTURE_GPU_MTP.md#dn-slot-pool`):
+//! each session's state lives in its own model's K/V slice, and their steps taken in turn are, token for token, each one's
+//! steps alone. The two models' state sizes differ (the cell's premise, asserted), and every step is the device's. The compare
+//! is exact: both sides step through `eval_` on one device from the same window, and only the state's slice differs.
+def deltanet_two_shapes_cell(t : T?; a, b : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        var prompt <- encode(tr, "Count from one to ten: one, two, three,", true, false)
-        with_dasllama_jobque() {
-            var held <- device_prefilled(t, tr, prompt)
-            var odd <- create_device_session(tr, KVDtype.f16)
-            odd.dn_state |> reserve(length(odd.dn_state) + 64)
-            odd.dn_state |> resize(length(odd.dn_state) + 64)
-            var refused = false
-            try {
-                eval_(tr, odd, prompt)
-            } recover {
-                refused = true
+        let steps = 6
+        var pa <- encode(a, "Count from one to ten: one, two, three,", true, false)
+        var pb <- encode(b, "List the days of the week: Monday, Tuesday,", true, false)
+        with_kv_regions(2l) {
+            with_dasllama_jobque() {
+                var ra <- device_prefilled(t, a, pa)
+                var want_a <- greedy_eval_steps(a, ra, steps)
+                delete ra
+                var rb <- device_prefilled(t, b, pb)
+                var want_b <- greedy_eval_steps(b, rb, steps)
+                delete rb
+                let pre0 = metal_decode_stats().decodes
+                var sa <- device_prefilled(t, a, pa)
+                var sb <- device_prefilled(t, b, pb)
+                t |> equal(metal_decode_stats().decodes - pre0, 0l, "the two prefills count no device decode (the counter's control)")
+                t |> success(long_length(sa.dn_state) != long_length(sb.dn_state), "the two models' recurrent states are two shapes ({length(sa.dn_state)} and {length(sb.dn_state)} floats)")
+                t |> success(metal_dn_in_slice_(sa.uid) && metal_dn_in_slice_(sb.uid), "each live session's state lives in its own model's K/V slice")
+                var got_a, got_b : array<int64>
+                var one_a <- [argmax_of(sa.logits, a.config.vocab_size)]
+                var one_b <- [argmax_of(sb.logits, b.config.vocab_size)]
+                let dec0 = metal_decode_stats().decodes
+                for (_k in range(steps)) {
+                    got_a |> push(one_a[0])
+                    eval_(a, sa, one_a)
+                    one_a[0] = argmax_of(sa.logits, a.config.vocab_size)
+                    got_b |> push(one_b[0])
+                    eval_(b, sb, one_b)
+                    one_b[0] = argmax_of(sb.logits, b.config.vocab_size)
+                }
+                t |> equal(metal_decode_stats().decodes - dec0, int64(2 * steps), "every step of the two sessions in turn was the device's")
+                log_gen_texts(a, "first model (alone, in turn)", want_a, got_a)
+                log_gen_texts(b, "second model (alone, in turn)", want_b, got_b)
+                t |> success(ids_equal(want_a, got_a) && ids_equal(want_b, got_b), "each session's {steps} steps in turn are its steps alone")
+                delete one_a
+                delete one_b
+                delete got_a
+                delete got_b
+                delete want_a
+                delete want_b
+                delete sa
+                delete sb
             }
-            t |> success(refused, "a state of another shape is refused while a live device-home session holds its state in the pool")
-            delete odd
-            var ids <- greedy_eval_steps(tr, held, 4)
-            t |> equal(length(ids), 4, "the holder's state stands: it steps on")
-            delete ids
-            delete held
         }
-        delete prompt
+        delete pa
+        delete pb
     }
 }
 
@@ -2018,22 +2112,24 @@ def metal_qwen35_cells(t : T?; var tr : Model) {
         "qwen35", tr, 512l, @@deltanet_precision_latch)
     metal_cell(t, "two sessions' chunks as one window on a deltanet hybrid emit what single windows emit - each segment's state its own (Qwen3.5-0.8B Q8)",
         "qwen35", tr, 512l, @@segments_deltanet)
+    metal_cell(t, "two fresh sessions opening in one segmented window over an arena two older sessions hold take a slice each, never one between them, and emit their single windows' tokens (Qwen3.5-0.8B Q8)",
+        "qwen35", tr, 512l, @@segments_deltanet_full_arena)
     metal_cell(t, "a recurrent model's parked claim is adopted where its state stands - where it was parked, or at a kept checkpoint off a device copy - and nowhere else (Qwen3.5-0.8B Q8)",
         "qwen35", tr, METAL_ROW_CTX, @@deltanet_device_checkpoints)
     metal_cell(t, "a device-mode scheduler on a recurrent model adopts the parked state for the next turn and the system opening's checkpoint for another conversation, emitting the mode-off scheduler's tokens (Qwen3.5-0.8B Q8)",
         "qwen35", tr, 512l, @@deltanet_device_mode_turns)
+    metal_cell(t, "with each slice keeping two checkpoint rows, a device-mode scheduler on a recurrent model plans its stops for the two and its turns emit the mode-off scheduler's tokens (Qwen3.5-0.8B Q8)",
+        "qwen35", tr, 512l, @@deltanet_device_mode_turns_two_rows)
     metal_cell(t, "with one region, a second conversation pushes a recurrent one's rows and state down into the pool and its next turn comes back up out of it (Qwen3.5-0.8B Q8)",
         "qwen35", tr, 512l, @@device_pool_turns)
     metal_cell(t, "a device-mode scheduler's turn on a recurrent model saves to a context file, and another scheduler restores it and serves the next turn from it (Qwen3.5-0.8B Q8)",
         "qwen35", tr, 512l, @@device_context_file)
     metal_cell(t, "with no host pool, a conversation admitted while another decodes copies their system opening and its state off that one's region and checkpoint row on the device, both emitting the mode-off scheduler's tokens (Qwen3.5-0.8B Q8)",
         "qwen35", tr, 512l, @@device_copy_live)
-    metal_cell(t, "the recurrent state pool is cut a slot a region: released sessions give theirs back and three live sessions stepping in turn are each token for token itself alone (Qwen3.5-0.8B Q8)",
+    metal_cell(t, "a session's recurrent state lives in its K/V slice: released sessions give theirs back and three live sessions stepping in turn are each token for token itself alone (Qwen3.5-0.8B Q8)",
         "qwen35", tr, METAL_ROW_CTX, @@deltanet_state_slots)
-    metal_cell(t, "a region asked while the arena's one is held grows the arena and the recurrent state pool, and the holder's rows and state stand (Qwen3.5-0.8B Q8)",
+    metal_cell(t, "a region asked while the arena's one is held grows the arena, and the holder's rows and the state in its slice stand (Qwen3.5-0.8B Q8)",
         "qwen35", tr, METAL_ROW_CTX, @@device_arena_grows)
-    metal_cell(t, "the recurrent state pool holds one state shape: another shape is refused while a live session holds its state (Qwen3.5-0.8B Q8)",
-        "qwen35", tr, METAL_ROW_CTX, @@deltanet_pool_one_shape)
     metal_cell(t, "the greedy chain serves a deltanet hybrid: chained steps token for token the plain steps, and a mispredicted step's rerun reads the state the chain did not touch (Qwen3.5-0.8B Q8)",
         "qwen35", tr, METAL_ROW_CTX, @@deltanet_greedy_chain)
     metal_cell(t, "four greedy streams on a deltanet hybrid emit the same tokens with the batched step pre-encoded under the one before (Qwen3.5-0.8B Q8)",

@@ -40,6 +40,7 @@ require dasllama/dasllama_image   // load_model_uncached, gguf_live_loaded: the 
 require _model_tier   // models_dir() + model_available() presence/size-tier gate
 require _resident_feed
 require _cpu_gpu_model   // with_cpu_and_gpu_model, the forms, FeedRows
+require _metal_blob_twin   // blob_twin: the second model of the two-shape cell, loaded in the cell
 require _parity_cells   // the parity cells the block's parity knob reaches (`_::`): the files' model_specs parity rows on their blocks
 require _resident_regions   // the regions cells, REGIONS_RIG_CTX, short_control, continue_at
 require _kv_codec_cells   // codec_env_why, codec_distances_within: the gated carrier under a block-codec mirror
@@ -103,6 +104,7 @@ require ../harness/_parity_dump.das   // the parity dump round trip on the -MTP-
 //   (`_metal_batched_cells.das`): the batched row, the paged, segmented, evicted and released deltanet sessions, the greedy
 //   chain and the pre-encode rail on Q8_0; the NextN carry, the speculative rounds, the pick and the prefix checkpoints on
 //   -MTP-. The form is one skipped cell on a build without das_metal; a cell skips under a family filter without `qwen35`.
+// The two-state-shape cell also skips without Qwen3.6-35B-A3B's four-block cut or under a filter without `qwen35moe`.
 // Every model test skips interpreted or without its file; without the armed tier each device form skips loudly as a cell of
 // its own while the CPU-cells forms run; a form whose plan does not fit the card skips loudly; the NVFP4 twin's device forms
 // skip as one loud cell without DASLLAMA_CUDA=1 or on a build with no CUDA module, and so do the 4B file's forced feed and the
@@ -502,11 +504,32 @@ def private recurrent_segments_on(t : T?; var m : Model; title : string) {
     }
 }
 
+//! the Q8_0 file's Metal form beside the Metal blob twin of Qwen3.6-35B-A3B's four-block cut, a recurrent model of another
+//! state shape: both serve live device-home streams at once (`deltanet_two_shapes_cell`)
+def private two_state_shapes_metal(t : T?; var m : Model) {
+    own_load("holds several models loaded at once: the cut's Metal twin beside the Q8_0 file's Metal form, whose state shapes differ")
+    let cut = "Qwen3.6-35B-A3B-4L-UD-Q4_K_M-local.gguf"
+    unsafe {
+        t |> run("two recurrent models of different state shapes hold live device-home streams at once on Metal, each token for token itself alone (Qwen3.5-0.8B Q8, Qwen3.6-35B-A3B-4L UD-Q4_K_M)") @capture(& m)(t : T ?) {
+            return if (!family_on(t, "qwen35") || !family_on(t, "qwen35moe"))
+            let path = path_join(models_dir(), cut)
+            return if (!model_available(t, path))
+            var other <- blob_twin(t, path, METAL_ROW_CTX)
+            t |> equal(other.config.n_layers, 4l, "the cut holds its four blocks")
+            with_ctx_cut(m, METAL_ROW_CTX) {
+                deltanet_two_shapes_cell(t, m, other)
+            }
+            delete other
+        }
+    }
+}
+
 //! one form's collection of the Q8_0 file's cells into `r`; the one- and two-region forms' own cells run on their load
 def private hybrid_q8_rows(t : T?; var r : HybridQ8Rows; var m : Model; form : ModelForm) {
     if (form.on_metal) {
         matrix_hybrid_metal(t, m, form, matrix_hybrid_qwen35_0_8b(), r.matrix)
         metal_qwen35_cells(t, m)
+        two_state_shapes_metal(t, m)
     } elif (form.drops_device) {
         device_drop_cell(t, form) {
             scheduler_batching_deltanet_gpu_cell(t, m)

@@ -3467,6 +3467,7 @@ struct Session {
     rdec_host_current : bool
     device_kv : bool            //! the K/V lives ONLY in the armed GPU driver's mirror region: no host cache is allocated
     kv_pinned : bool            //! a device-home session of a home that keeps its own regions (`DeviceHomeSeat`): no other session takes its region while it lives
+    dn_slice_snaps : int        //! the checkpoint rows its recurrent slice keeps on such a home (0: the home's default)
     kv_ring_floor : int64       //! the earliest position a continuation may start at: a GPU mirror that rings the sliding layers holds their history from there on (0 = everywhere)
     kv_signs : array<float>   // tq4 rotation signs (±1, max head_size; smaller heads use a prefix)
     @exact_size key_cache : array<uint8>
@@ -4209,6 +4210,7 @@ struct DeviceFit {
     regions : uint64
     states : uint64
     pool : uint64
+    buffer_max : uint64   //! the device's largest buffer, which the regions and states share as one arena (0: no bound)
 }
 
 //! The device-home verbs of a GPU home that keeps its sessions' regions outside the whole-model driver's table (the Metal
@@ -4224,13 +4226,14 @@ struct DeviceHomeSeat {
     pool_down : function<(t : Model; claim : int64; var host : Session; lo, hi : int64) : bool>   //! a claim's rows into a paged session's pages
     pool_up : function<(t : Model; var s : Session; var host : Session; npos : int64) : bool>     //! a paged session's rows into a fresh session's region
     copy : function<(t : Model; var s : Session; claim, npos : int64) : bool>                     //! a live or parked claim's first rows into a fresh session's region, the claim keeping its own
-    fit : function<(t : Model; kdt, vdt : KVDtype; sessions : int64; pool_bytes : uint64) : DeviceFit>   //! the device memory `sessions` streams and a pool of `pool_bytes` take
+    fit : function<(t : Model; kdt, vdt : KVDtype; sessions : int64; pool_bytes : uint64; snaps : int) : DeviceFit>   //! the device memory `sessions` streams, their recurrent slices keeping `snaps` checkpoint rows, and a pool of `pool_bytes` take
     evict_first : function<(claim : int64; first : bool) : void>                                   //! a parked claim's slice taken ahead of the least recently used, or back in its order
     floor : function<(claim : int64) : int64>                                                      //! the fewest rows a copy or an adoption of a claim takes
     unheld : function<() : int64>                                                                  //! the slices no live session and no parked claim holds
     victims : function<(n : int) : array<int64>>                                                  //! the claims the next `n` fresh sessions take the regions of
     snapshot : function<(var s : Session; at : int64; var into : DnSnapshot) : DnSnapshot>        //! a live session's recurrent state at `at`, off the device
     parked_snapshot : function<(claim, at : int64; like : Session; var into : DnSnapshot) : DnSnapshot>
+    snaps : function<(t : Model; kdt : KVDtype; sessions : int64) : int>                          //! the checkpoint rows `sessions` recurrent slices of `kdt` K/V keep where they fit the device
 }
 
 var private g_device_home_seat : DeviceHomeSeat
@@ -4284,8 +4287,12 @@ def device_home_copy(t : Model; var s : Session; claim, npos : int64) : bool
     => invoke(device_home_seat().copy, t, s, claim, npos)
 
 //! the device memory the seated home's `sessions` streams and a host pool of `pool_bytes` take (`DeviceHomeSeat.fit`)
-def device_home_fit(t : Model; kdt, vdt : KVDtype; sessions : int64; pool_bytes : uint64) : DeviceFit
-    => invoke(device_home_seat().fit, t, kdt, vdt, sessions, pool_bytes)
+def device_home_fit(t : Model; kdt, vdt : KVDtype; sessions : int64; pool_bytes : uint64; snaps : int) : DeviceFit
+    => invoke(device_home_seat().fit, t, kdt, vdt, sessions, pool_bytes, snaps)
+
+//! the checkpoint rows `sessions` recurrent slices of `kdt` K/V keep where they fit the seated home's device
+//! (`DeviceHomeSeat.snaps`)
+def device_home_snaps(t : Model; kdt : KVDtype; sessions : int64) : int => invoke(device_home_seat().snaps, t, kdt, sessions)
 
 //! the seated home's parked `claim` given up `first` when a session needs a slice, or back in its least recently used order
 //! (`DeviceHomeSeat.evict_first`)

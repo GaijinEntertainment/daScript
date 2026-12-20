@@ -219,7 +219,7 @@ struct public GpuTierEnv {
     gpu_pf_key_gelems : int64 = 32l
 
     @clarg_default_doc = "0"
-    @clarg_doc = "The recurrent-state checkpoint rows a mirror region keeps on the device, 1 to 4: the positions of a parked context a later request can take up without a prefill (a shared opening, a retried or edited last message). Each row is a whole recurrent state a stream. 0 = the plan's pick: 4, or the most it holds whole down to 1."
+    @clarg_doc = "The recurrent-state checkpoint rows a device region keeps - a discrete home's mirror region, a Metal stream's slice - 1 to 4: the positions of a parked context a later request can take up without a prefill (a shared opening, a retried or edited last message). Each row is a whole recurrent state a stream. 0 = the pick: 4, or the most the plan (on Metal the device's working set) holds whole down to 1."
     gpu_dn_snaps : int64 = 0l
 
     @clarg_doc = "Stream each routed layer's expert stack to the device for the prompt, where the routed experts serve on the host (a hyper-connection model, or a plain MoE's host layers) - on the Vulkan tier over its transfer queue, on the CUDA home over its copy stream: a device slot (a layer's stack, or under DASLLAMA_GPU_MOE_SPLIT the per-expert chain's ring of experts), the copies landing while the chain computes, the host summing what the meet hands it. 0 keeps the host's sums and the hot pool's window chain for the prompt; either way the host layers' expert stacks are held once, in device layout, in pinned host memory, the host reading them through the row-major kernels."

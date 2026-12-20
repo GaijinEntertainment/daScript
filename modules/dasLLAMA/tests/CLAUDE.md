@@ -3750,12 +3750,14 @@ under a negative claim that outlives it, a fresh session adopts them and lands, 
 session over the opening and the tail bit for bit, a claim handing over no more rows than it holds and spent by its
 adoption; `device_pin_and_claim_loss`: with one region asked a parked claim dies when a session takes its region, and an
 outsider's first step panics against a pinned session's region, whose holder steps on; `device_arena_grows`: with one region
-asked and held, a second asked grows the arena once (`metal_kv_arena_grows_`) - on the Qwen3.5-0.8B carrier the recurrent
-state pool with it (`metal_dn_pool_grows_`) - and the holder's tail lands one session's logits bit for bit; then the same grow
+asked and held, a second asked grows the arena once (`metal_kv_arena_grows_`) - on the Qwen3.5-0.8B carrier both sessions'
+states standing in their slices across it (`metal_dn_in_slice_`) - and the holder's tail lands one session's logits bit for bit; then the same grow
 with the device copy cut to 4096-byte runs (`set_metal_device_copy_run_probe_`, put back as read), the held rows spanning
 more than one run, the holder's logits the default run's bit for bit;
-`deltanet_pool_one_shape` (Qwen3.5-0.8B): a session whose recurrent state is another shape's panics while a live device-home
-session holds its state in the pool, and the holder steps on; `device_mode_next_turn`: a
+`deltanet_two_shapes_cell` (Qwen3.5-0.8B Q8_0's Metal form, beside the Metal blob twin of Qwen3.6-35B-A3B-4L UD-Q4_K_M that
+`two_state_shapes_metal` in `test_gpu_resident_hybrid.das` loads itself, `own_load`): a device-home session on each, their states of two sizes (asserted)
+each in its own slice, six greedy steps of each in turn, every step a device decode, each session's tokens its own alone;
+`device_mode_next_turn`: a
 device-mode scheduler's second turn adopts the rows its first turn parked (`Scheduler.cached_tokens`) and emits the
 mode-off scheduler's tokens, where nothing is cached; `device_pool_turns` (also on the Qwen3.5-0.8B carrier): with one region
 asked, a second conversation takes the first one's region after its rows went down into the pool (`metal_kv_pool_rows_`),
@@ -3789,13 +3791,17 @@ chain off and forced on, fed the greedy pick and then fed off the pick every thi
 on both feeds and its misses on the off-pick one, every step a device decode, the tokens and every step's logits
 bit for bit the plain run's (a mispredicted chained step that wrote the live recurrent state would part them), the
 state-slots cell (`deltanet_state_slots`, three regions asked): three sessions each stepped alone and deleted - its state
-held while it lives and gone after (`dn_slot_holds`), the pool cut a slot a region (`dn_pool_slots`) - then three live
+held while it lives and gone after (`dn_slot_holds`), in its own K/V slice (`metal_dn_in_slice_`) - then three live
 sessions stepping in turn, every step a device decode, each session's tokens its own alone; the device-home cells
 (`deltanet_device_checkpoints`: a parked claim adopted at a kept checkpoint - the state off the checkpoint row, two device
 copies counted by `dn_ckpt_copies` - and where it was parked, no copy, each adopter's tail the logits of one session over
 the opening and the tail bit for bit, an adopt at a row with no state refused as the control;
 `deltanet_device_mode_turns`: three turns through a device-mode scheduler - the second adopts the parked state, the third
-the system opening's checkpoint - each turn's tokens the mode-off scheduler's, which caches nothing). The cells run where their hosts do (the
+the system opening's checkpoint - each turn's tokens the mode-off scheduler's, which caches nothing, every scheduler's
+slices keeping the rows the pick gives (1 to 4); `deltanet_device_mode_turns_two_rows`: the same turns with the slices' rows
+pinned to two (`set_metal_dn_snaps_`), the schedulers keeping two; `segments_deltanet_full_arena`: two fresh sessions open in one
+segmented window while two older live ones hold the whole arena, each taking a slice of its own and its greedy steps its
+single window's). The cells run where their hosts do (the
 stocked suite); a carrier's Metal form is one skipped cell on a build without das_metal, and the block skips off the JIT or
 without the carrier. The row's refusal contract - a timed step that ran its rows one at a time refuses by
 name and reads 0 - lives in `test_batch_decode.das` on the SmolLM2 fixture with the rope table

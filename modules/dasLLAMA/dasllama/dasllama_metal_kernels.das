@@ -22887,6 +22887,9 @@ def enc_cls_epi_rows(enc : MetalComputeEncoder?; by, bsupp : MetalBuffer?; vocab
     enc_cls_epi(enc, by, bsupp != null ? bsupp : by, ka, vocab * rows)
 }
 
+//! the 64-bit base at words `w` and `w + 1` of a group table
+def dn_grp_base(grp : array<uint>; w : uint) : uint64 => uint64(grp[w]) | (uint64(grp[w + 1u]) << 32ul)
+
 // Causal depthwise conv over the fused [q;k;v] rows + SiLU (dn_conv_step's batch form): one
 // thread per (channel, position, group); positions reaching before a group's rows read its
 // channel-major history taps (the CPU dn_conv_state layout). Never writes history — MetalDnConvHist advances.
@@ -22894,10 +22897,10 @@ def enc_cls_epi_rows(enc : MetalComputeEncoder?; by, bsupp : MetalBuffer?; vocab
 class template MetalDnConvT {
     @template_constant HX : bool = false   //!< the rows' f16 twin stored beside the f32 rows (the window's half-row walk reads it)
     @ssbo @binding = 0 x : array<float>     //! [rows x cd] fused qkv projection rows
-    @ssbo @binding = 1 hist : array<float>  //! the slot pool: [cd x taps] channel-major history at each group's base
+    @ssbo @binding = 1 hist : array<float>  //! the K/V arena's recurrent slots: [cd x taps] channel-major history at each group's base
     @ssbo @binding = 2 @role = "weight" w : array<float>     // [cd x dconv] conv taps (raw fblob layout)
     @ssbo @binding = 3 y : array<float>     //! [rows x cd] conv output, silu'd
-    @ssbo @binding = 4 grp : array<uint>    //! the group table, eight words a group (dn_grp_push)
+    @ssbo @binding = 4 grp : array<uint>    //! the group table, twelve words a group (dn_grp_push)
     @uniform @binding = 5 ka : DnArgs
     @ssbo @binding = 6 @template_gate = HX yh : array<float16>   //! [rows x cd] the rows as halves
 
@@ -22907,18 +22910,18 @@ class template MetalDnConvT {
         let dconv = ka.dconv
         let ch = gl_GlobalInvocationID.x
         let p = gl_GlobalInvocationID.y
-        let ge = gl_WorkGroupID.z * 8u
+        let ge = gl_WorkGroupID.z * 12u
         if (ch >= cd || p >= grp[ge + 1u]) {
             return
         }
         let row0 = grp[ge]
-        let hb = grp[ge + 4u] + ka.cslice
+        let hb = dn_grp_base(grp, ge + 10u) + uint64(grp[ge + 4u] + ka.cslice)
         let taps = dconv - 1u
         var acc = 0.0
         var k = 0u
         while (k < dconv) {
             let sp = int(p + k) - int(taps)
-            let xv = sp >= 0 ? x[(row0 + uint(sp)) * cd + ch] : hist[hb + ch * taps + (p + k)]
+            let xv = sp >= 0 ? x[(row0 + uint(sp)) * cd + ch] : hist[hb + uint64(ch * taps + (p + k))]
             acc += xv * w[ch * dconv + k]
             k++
         }
@@ -22944,11 +22947,11 @@ class MetalDnConvHX : MetalDnConvT {
 [metal_dispatch(name = "enc_dn_conv_hist", pso = "g_pso_dn_hist", tg = 256, grid = "cd/256, ng", params = "cd : int64, ng : int64")]
 class MetalDnConvHist {
     @ssbo @binding = 0 @off = "xoff" x : array<float>     //! [rows x cd] the fused qkv rows
-    @ssbo @binding = 1 hist : array<float>  //! the slot pool: each group's live history
+    @ssbo @binding = 1 hist : array<float>  //! the K/V arena's recurrent slots: each group's live history
     @ssbo @binding = 2 @role = "alias" histm : array<float> //! dual-store: the history one row short of the group's (verify shadow region)
-    @ssbo @binding = 3 grp : array<uint>    //! the group table, eight words a group (dn_grp_push), then its capture records
+    @ssbo @binding = 3 grp : array<uint>    //! the group table, twelve words a group (dn_grp_push), then its capture records
     @uniform @binding = 4 ka : DnArgs
-    @ssbo @binding = 5 @role = "alias" capb : array<float>   //! the capture arena: the taps rows before each capture's row land at the record's history base (the pool when no group captures)
+    @ssbo @binding = 5 @role = "alias" capb : array<float>   //! the capture arena: the taps rows before each capture's row land at the record's history base (the K/V arena when no group captures)
 
     [metal_kernel(name="metal_dn_conv_hist_msl")]
     def metal_dn_conv_hist {
@@ -22956,14 +22959,14 @@ class MetalDnConvHist {
         let dconv = ka.dconv
         let mid = ka.mid
         let ch = gl_GlobalInvocationID.x
-        let ge = gl_WorkGroupID.y * 8u
+        let ge = gl_WorkGroupID.y * 12u
         if (ch >= cd) {
             return
         }
         let row0 = grp[ge]
         let npos = grp[ge + 1u]
-        let hb = grp[ge + 4u] + ka.cslice
-        let hmb = grp[ge + 5u] + ka.cslice
+        let hb = dn_grp_base(grp, ge + 10u) + uint64(grp[ge + 4u] + ka.cslice)
+        let hmb = dn_grp_base(grp, ge + 10u) + uint64(grp[ge + 5u] + ka.cslice)
         let taps = dconv - 1u
         var nh : float[8]                   // dconv <= 8 by the serve gate
         var k = 0u
@@ -22975,7 +22978,7 @@ class MetalDnConvHist {
             let short_row = npos - 1u
             k = 0u
             while (k < taps) {
-                histm[hmb + ch * taps + k] = tap(row0, hb, ch, short_row, k)
+                histm[hmb + uint64(ch * taps + k)] = tap(row0, hb, ch, short_row, k)
                 k++
             }
         }
@@ -22994,18 +22997,18 @@ class MetalDnConvHist {
         k = 0u
         while (k < taps) {
             if (ka.split != 0u) {
-                histm[hmb + ch * taps + k] = nh[k]
+                histm[hmb + uint64(ch * taps + k)] = nh[k]
             } else {
-                hist[hb + ch * taps + k] = nh[k]
+                hist[hb + uint64(ch * taps + k)] = nh[k]
             }
             k++
         }
     }
 
     //! channel `ch`'s tap `k` of the history standing after the group's window row `row`: an input row, or the old history before the window
-    def tap(row0, hb, ch, row, k : uint) : float => (int(row + k) >= int(ka.dconv - 1u)
+    def tap(row0 : uint; hb : uint64; ch, row, k : uint) : float => (int(row + k) >= int(ka.dconv - 1u)
         ? x[(row0 + row + k - (ka.dconv - 1u)) * ka.cd + ch]
-        : hist[hb + ch * (ka.dconv - 1u) + row + k])
+        : hist[hb + uint64(ch * (ka.dconv - 1u) + row + k)])
 }
 
 // Per-head L2 norm over the conv-out q/k regions in place, q pre-scale folded (l2_norm_rows +
@@ -23060,18 +23063,18 @@ class MetalDnL2NormHX : MetalDnL2NormT {
 }
 
 //! the conv front on the template both homes stamp (`GkDnConv`): every group's rows over its own channel-major history in the
-//! slot pool, the group table's eight words a group (`dn_grp_push`), up to eight taps
+//! K/V arena's recurrent slots, the group table's twelve words a group (`dn_grp_push`), up to eight taps
 [ |> template_struct_instance]
 class template MetalDnConvNT : GkDnConv {
     override RING = 8
-    @ssbo @binding = 2 @role = "read" hist : array<float>     //! the slot pool: [cd x taps] channel-major history at each group's base
+    @ssbo @binding = 2 @role = "read" hist : array<float>     //! the K/V arena's recurrent slots: [cd x taps] channel-major history at each group's base
     @ssbo @binding = 3 @role = "weight" w : array<float>      //! [cd x dconv] conv taps
     @ssbo @binding = 4 @role = "read" grp : array<uint>
 
-    def override seg_row0 : uint => pa.row0 + grp[gl_WorkGroupID.z * 8u]
-    def override seg_npos : uint => grp[gl_WorkGroupID.z * 8u + 1u]
+    def override seg_row0 : uint => pa.row0 + grp[gl_WorkGroupID.z * 12u]
+    def override seg_npos : uint => grp[gl_WorkGroupID.z * 12u + 1u]
     def override tap_at(ch, j : uint) : float => w[ch * pa.dconv + j]
-    def override hist_at(ch, taps, hidx : uint) : float => hist[grp[gl_WorkGroupID.z * 8u + 4u] + pa.hist_off + ch * taps + hidx]
+    def override hist_at(ch, taps, hidx : uint) : float => hist[dn_grp_base(grp, gl_WorkGroupID.z * 12u + 10u) + uint64(grp[gl_WorkGroupID.z * 12u + 4u] + pa.hist_off + ch * taps + hidx)]
 }
 
 [metal_dispatch(name = "enc_dn_conv_n", pso = "g_pso_dn_conv_n", tgmem = "metal_dn_conv_n_msl_tgmem", tg = 256, grid = "wgs, 1, ng",
@@ -23107,16 +23110,16 @@ def dn_conv_n_wgs(cd, npmax : int64; pb : int64 = 1l) : int64 => ((cd + 255l) / 
 class template MetalDnScanT {
     @template_constant PREP : bool = false   //! braw / graw hold beta and the decay (MetalDnPrep wrote them), not the raw projections
     @ssbo @binding = 0 @off = "cvoff" cv : array<CT>       //! [rows x cd] conv rows: q at 0 / k at kd / v at 2kd
-    @ssbo @binding = 1 st : array<StateT>   //! the slot pool: each group's state layer [nvh x ds x ds] row-major (i·ds + j), in the stamp's element type
+    @ssbo @binding = 1 st : array<StateT>   //! the K/V arena's recurrent slots: each group's state layer [nvh x ds x ds] row-major (i·ds + j), in the stamp's element type
     @ssbo @binding = 2 @off = "boff" braw : array<float>  //! [rows x nvh] raw beta projections
     @ssbo @binding = 3 @off = "aoff" graw : array<float>  //! [rows x nvh] raw alpha projections
     @ssbo @binding = 4 @role = "weight" aa : array<float>    // [nvh] ssm_a = -exp(A_log) (fblob row)
     @ssbo @binding = 5 @role = "weight" dtb : array<float>   // [nvh] dt_bias (fblob row)
     @ssbo @binding = 6 o : array<float>     //! [rows x di] delta-rule output rows
     @ssbo @binding = 7 @role = "alias" stm : array<StateT>  //! dual-store: the state one row short of the group's (verify shadow region)
-    @ssbo @binding = 8 grp : array<uint>    //! the group table, eight words a group (dn_grp_push), then its capture records
+    @ssbo @binding = 8 grp : array<uint>    //! the group table, twelve words a group (dn_grp_push), then its capture records
     @uniform @binding = 9 ka : DnArgs
-    @ssbo @binding = 10 @role = "alias" capb : array<float>   //! the capture arena: a group's state after a capture's row lands at the record's state base (the pool when no group captures)
+    @ssbo @binding = 10 @role = "alias" capb : array<float>   //! the capture arena: a group's state after a capture's row lands at the record's state base (the K/V arena when no group captures)
 
     [metal_kernel, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-dn-scan")]
     def metal_dn_scan {   // nolint:STYLE038 — MSL kernel body; the walk's state is register-resident across the whole loop
@@ -23128,14 +23131,14 @@ class template MetalDnScanT {
         let mid = ka.mid
         let sg = gl_WorkGroupID.x * gl_NumSubgroups + gl_SubgroupID
         let h = gl_WorkGroupID.y
-        let ge = gl_WorkGroupID.z * 8u
+        let ge = gl_WorkGroupID.z * 12u
         if (sg * 8u >= ds) {
             return
         }
         let row0 = grp[ge]
         let npos = grp[ge + 1u]
-        let sb = grp[ge + 2u] + ka.sslice
-        let smb = grp[ge + 3u] + ka.sslice
+        let sb = dn_grp_base(grp, ge + 8u) + uint64(grp[ge + 2u] + ka.sslice)
+        let smb = dn_grp_base(grp, ge + 8u) + uint64(grp[ge + 3u] + ka.sslice)
         let lane = gl_SubgroupInvocationID
         let j = sg * 8u + lane / 4u
         let r = lane & 3u
@@ -23148,7 +23151,7 @@ class template MetalDnScanT {
         let s0 = h * ds * ds + (r * 32u) * ds + j
         var ls : float[32]
         for [unroll_full] (e in range(32)) {
-            ls[e] = float(st[sb + s0 + uint(e) * ds])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
+            ls[e] = float(st[sb + uint64(s0 + uint(e) * ds)])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
         }
         var p = 0u
         while (p < npos) {
@@ -23190,7 +23193,7 @@ class template MetalDnScanT {
             }
             if (mid != 0u && p + 2u == npos) {
                 for [unroll_full] (e in range(32)) {
-                    stm[smb + s0 + uint(e) * ds] = StateT(ls[e])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+                    stm[smb + uint64(s0 + uint(e) * ds)] = StateT(ls[e])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
                 }
             }
             var ci = 0u
@@ -23208,9 +23211,9 @@ class template MetalDnScanT {
         }
         for [unroll_full] (e in range(32)) {
             if (ka.split != 0u) {
-                stm[smb + s0 + uint(e) * ds] = StateT(ls[e])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+                stm[smb + uint64(s0 + uint(e) * ds)] = StateT(ls[e])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
             } else {
-                st[sb + s0 + uint(e) * ds] = StateT(ls[e])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+                st[sb + uint64(s0 + uint(e) * ds)] = StateT(ls[e])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
             }
         }
     }
@@ -23222,7 +23225,7 @@ class MetalDnScan : MetalDnScanT {
     typedef StateT = float
 }
 
-//! `MetalDnScan` over a state kept as halves (`dn_pool_state_half`)
+//! `MetalDnScan` over a state kept as halves (`dn_step_state_half`)
 [metal_dispatch(name = "enc_dn_scan_st16", pso = "g_pso_dn_scan_st16", tg = 64, grid = "ds/16, nvh, ng", params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32")]
 class MetalDnScanSt16 : MetalDnScanT {
     typedef CT = float
@@ -23237,7 +23240,7 @@ class MetalDnScanH : MetalDnScanT {
     override PREP = true
 }
 
-//! `MetalDnScanH` over a state kept as halves (`dn_pool_state_half`)
+//! `MetalDnScanH` over a state kept as halves (`dn_step_state_half`)
 [metal_dispatch(name = "enc_dn_scan_h_st16", pso = "g_pso_dn_scan_h_st16", tg = 64, grid = "ds/16, nvh, ng", params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32")]
 class MetalDnScanHSt16 : MetalDnScanT {
     typedef CT = float16
@@ -23315,9 +23318,9 @@ class MetalDnGateHX : MetalDnGateT {
 [ |> template_struct_instance]
 class template MetalDnStepT {
     @ssbo @binding = 0 x : array<float>       //! [rows x cd] the projected qkv rows
-    @ssbo @binding = 1 hist : array<float>    //! the slot pool: the group's channel-major history
+    @ssbo @binding = 1 hist : array<float>    //! the K/V arena's recurrent slots: the group's channel-major history
     @ssbo @binding = 2 @role = "weight" w : array<float>     //! [cd x dconv] conv taps
-    @ssbo @binding = 3 st : array<StateT>     //! the slot pool: the group's state layer [nvh x ds x ds], in the stamp's element type
+    @ssbo @binding = 3 st : array<StateT>     //! the K/V arena's recurrent slots: the group's state layer [nvh x ds x ds], in the stamp's element type
     @ssbo @binding = 4 braw : array<float>    //! [rows x nvh] raw beta projections
     @ssbo @binding = 5 graw : array<float>    //! [rows x nvh] raw alpha projections
     @ssbo @binding = 6 @role = "weight" aa : array<float>
@@ -23326,7 +23329,7 @@ class template MetalDnStepT {
     @ssbo @binding = 9 @role = "alias" stm : array<StateT>   //! the chained step's state region; under `ROWS` the shadow region too
     @ssbo @binding = 10 grp : array<uint>
     @uniform @binding = 11 ka : DnArgs
-    @ssbo @binding = 12 @role = "alias" capb : array<float>  //! the capture arena (the pool when no group captures)
+    @ssbo @binding = 12 @role = "alias" capb : array<float>  //! the capture arena (the K/V arena when no group captures)
     @ssbo @binding = 13 z : array<float>      //! [rows x di] the gate rows
     @ssbo @binding = 14 @role = "weight" wn : array<float>   //! [ds] the out-norm weight row
     @ssbo @binding = 15 @role = "write" @template_gate = ROWS cv : array<float>   //! [rows x cd] the conv rows, normed: the tape's
@@ -23346,8 +23349,8 @@ class template MetalDnStepT {
     //! window `hw` under `FOLD`; a `store` lane lands the normed value in the conv rows, or the input and key rows on the tape at `nb`
     def conv_into_stash(p, lid, b, e, ch, row0, nb : uint; live, store : bool; hw : float[8]) {
         let taps = ka.dconv - 1u
-        let ge = gl_WorkGroupID.y * 8u
-        let hb = grp[ge + 4u] + ka.cslice
+        let ge = gl_WorkGroupID.y * 12u
+        let hb = dn_grp_base(grp, ge + 10u) + uint64(grp[ge + 4u] + ka.cslice)
         var acc = 0.0
         var j = 0u
         while (j < taps) {
@@ -23356,10 +23359,10 @@ class template MetalDnStepT {
                 static_if (FOLD) {
                     acc += w[ch * ka.dconv + j] * (sp >= 0 ? x[(row0 + uint(max(sp, 0))) * ka.cd + ch] : hw[uint(max(sp + int(taps), 0))])
                 } else {
-                    acc += w[ch * ka.dconv + j] * (sp >= 0 ? x[(row0 + uint(max(sp, 0))) * ka.cd + ch] : hist[hb + ch * taps + uint(max(sp + int(taps), 0))])
+                    acc += w[ch * ka.dconv + j] * (sp >= 0 ? x[(row0 + uint(max(sp, 0))) * ka.cd + ch] : hist[hb + uint64(ch * taps + uint(max(sp + int(taps), 0)))])
                 }
             } else {
-                acc += w[ch * ka.dconv + j] * hist[hb + ch * taps + j]
+                acc += w[ch * ka.dconv + j] * hist[hb + uint64(ch * taps + j)]
             }
             j++
         }
@@ -23422,7 +23425,7 @@ class template MetalDnStepT {
     //! row `p`'s gated out-norm over the stash into its o row, the first simdgroup's lanes four elements each
     def gate_from_stash(p, lane, h : uint) {
         let ds = ka.ds
-        let ob = (grp[gl_WorkGroupID.y * 8u] + p) * ka.di + h * ds
+        let ob = (grp[gl_WorkGroupID.y * 12u] + p) * ka.di + h * ds
         var v4 : float[4]
         var ss = 0.0
         for [unroll_full] (c in range(4)) {
@@ -23451,10 +23454,10 @@ class template MetalDnStepT {
         let live = b < 3u
         let ch = b == 0u ? kh * ds + e : (b == 1u ? ka.kd + kh * ds + e : (b == 2u ? 2u * ka.kd + h * ds + e : 0u))
         let store = b == 2u || h < ka.nkh   //! a q or k slice is its key head's: the first value head on it stores the rows
-        let ge = gl_WorkGroupID.y * 8u
+        let ge = gl_WorkGroupID.y * 12u
         let row0 = grp[ge]
-        let sb = grp[ge + 2u] + ka.sslice
-        let smb = grp[ge + 3u] + ka.sslice
+        let sb = dn_grp_base(grp, ge + 8u) + uint64(grp[ge + 2u] + ka.sslice)
+        let smb = dn_grp_base(grp, ge + 8u) + uint64(grp[ge + 3u] + ka.sslice)
         let lane = lid & 31u
         let j = (lid / 32u) * 8u + lane / 4u
         let r = lane & 3u
@@ -23464,7 +23467,7 @@ class template MetalDnStepT {
         static_if (ROWS) {
             npos = grp[ge + 1u]
             for [unroll_full] (i in range(32)) {
-                ls[i] = float(st[sb + s0 + uint(i) * ds])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
+                ls[i] = float(st[sb + uint64(s0 + uint(i) * ds)])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
             }
         }
         var hw : float[8]
@@ -23479,7 +23482,7 @@ class template MetalDnStepT {
             conv_into_stash(p, lid, b, e, ch, row0, nb, live, store, hw)
             static_if (!ROWS) {
                 for [unroll_full] (i in range(32)) {
-                    ls[i] = float(st[sb + s0 + uint(i) * ds])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
+                    ls[i] = float(st[sb + uint64(s0 + uint(i) * ds)])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
                 }
             }
             let dec = dn_decay(aa[h], graw[ka.goff + (row0 + p) * ka.bstr + h] + dtb[h])
@@ -23524,7 +23527,7 @@ class template MetalDnStepT {
             static_if (ROWS) {
                 if (ka.mid != 0u && p + 2u == npos) {
                     for [unroll_full] (i in range(32)) {
-                        stm[smb + s0 + uint(i) * ds] = StateT(ls[i])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+                        stm[smb + uint64(s0 + uint(i) * ds)] = StateT(ls[i])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
                     }
                 }
             }
@@ -23559,19 +23562,19 @@ class template MetalDnStepT {
     //! the previous verify's kept rows into the lane's state rows and its channel's history window, each a row of the tape: the
     //! state takes st dec + k d in the rows step's own rounding, the window shifts the row's input in; both stored where a row
     //! is owed - the second region under `split`, else in place (the flush, which runs no row of its own)
-    def fold_pending(var ls : float[32]; var hw : float[8]; h, kh, j, r, ch, npos, sb, smb, s0 : uint; live, store : bool) {
+    def fold_pending(var ls : float[32]; var hw : float[8]; h, kh, j, r, ch, npos : uint; sb, smb : uint64; s0 : uint; live, store : bool) {
         static_if (FOLD) {
-            let ge = gl_WorkGroupID.y * 8u
+            let ge = gl_WorkGroupID.y * 12u
             let pe = gl_WorkGroupID.y * 4u
             let npend = pend[pe]
             let pb = ka.tprev + pend[pe + 1u]
             let prow = pend[pe + 2u]
             let taps = ka.dconv - 1u
-            let hb = grp[ge + 4u] + ka.cslice
+            let hb = dn_grp_base(grp, ge + 10u) + uint64(grp[ge + 4u] + ka.cslice)
             let windowed = live && (store || npos > 0u)   //! a q or k slice's second value head reads the window for its rows alone
             var k = 0u
             while (k < taps) {
-                hw[k] = windowed ? hist[hb + ch * taps + k] : 0.0
+                hw[k] = windowed ? hist[hb + uint64(ch * taps + k)] : 0.0
                 k++
             }
             var t = 0u
@@ -23596,10 +23599,10 @@ class template MetalDnStepT {
                     ls[i] = float(StateT(ls[i]))   // nolint:PERF020,LINT019 - the rows walk on from the state as stored; the identity on the f32 stamps alone
                 }
                 if (live && store) {
-                    let wb = ka.split != 0u ? grp[ge + 5u] + ka.cslice : hb
+                    let wb = ka.split != 0u ? dn_grp_base(grp, ge + 10u) + uint64(grp[ge + 5u] + ka.cslice) : hb
                     k = 0u
                     while (k < taps) {
-                        hist[wb + ch * taps + k] = hw[k]
+                        hist[wb + uint64(ch * taps + k)] = hw[k]
                         k++
                     }
                 }
@@ -23608,12 +23611,12 @@ class template MetalDnStepT {
     }
 
     //! a lane's state rows back to the group's region, or to the second one under `split`
-    def state_store(sb, smb, s0 : uint; ls : float[32]) {
+    def state_store(sb, smb : uint64; s0 : uint; ls : float[32]) {
         for [unroll_full] (i in range(32)) {
             if (ka.split != 0u) {
-                stm[smb + s0 + uint(i) * ka.ds] = StateT(ls[i])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+                stm[smb + uint64(s0 + uint(i) * ka.ds)] = StateT(ls[i])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
             } else {
-                st[sb + s0 + uint(i) * ka.ds] = StateT(ls[i])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+                st[sb + uint64(s0 + uint(i) * ka.ds)] = StateT(ls[i])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
             }
         }
     }
@@ -23632,7 +23635,7 @@ class MetalDnStepFused : MetalDnStepT {
     }
 }
 
-//! `MetalDnStepFused` over a state kept as halves (`dn_pool_state_half`)
+//! `MetalDnStepFused` over a state kept as halves (`dn_step_state_half`)
 [metal_dispatch(name = "enc_dn_step_fused_st16_c", pso = "g_pso_dn_step_fused_st16", tgmem = "MetalDnStepFusedSt16_metal_dn_step_fused_msl_tgmem", tg = "ds*4", grid = "nvh, ng",
     params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32")]
 class MetalDnStepFusedSt16 : MetalDnStepT {
@@ -23658,7 +23661,7 @@ class MetalDnRowsFused : MetalDnStepT {
     }
 }
 
-//! `MetalDnRowsFused` over a state kept as halves (`dn_pool_state_half`)
+//! `MetalDnRowsFused` over a state kept as halves (`dn_step_state_half`)
 [metal_dispatch(name = "enc_dn_rows_fused_st16_c", pso = "g_pso_dn_rows_fused_st16", tgmem = "MetalDnRowsFusedSt16_metal_dn_rows_fused_msl_tgmem", tg = "ds*4", grid = "nvh, ng",
     params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32")]
 class MetalDnRowsFusedSt16 : MetalDnStepT {
@@ -23687,7 +23690,7 @@ class MetalDnRowsFold : MetalDnStepT {
     }
 }
 
-//! `MetalDnRowsFold` over a state kept as halves (`dn_pool_state_half`)
+//! `MetalDnRowsFold` over a state kept as halves (`dn_step_state_half`)
 [metal_dispatch(name = "enc_dn_rows_fold_st16_c", pso = "g_pso_dn_rows_fold_st16", tgmem = "MetalDnRowsFoldSt16_metal_dn_rows_fold_msl_tgmem", tg = "ds*4", grid = "nvh, ng",
     params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32")]
 class MetalDnRowsFoldSt16 : MetalDnStepT {
@@ -23710,19 +23713,19 @@ def dn_rows_fused_serves(c : Config; d : DnStages) : bool
     => (g_pso_dn_rows_fused != null && d.z != null && d.cvh == null && d.cv != null && c.ssm_d_state <= 128l && c.ssm_d_state % 32l == 0l
         && d.npmax <= DN_ROWS_FUSED_MAX && d.qkv_off == 0ul && d.cv_off == 0ul && d.b_off == 0ul && d.g_off == 0ul)
 
-//! the recurrent stamps' builders over the element the pool keeps its state in (`dn_pool_state_half`): the single row's
+//! the recurrent stamps' builders over the element the step's slots keep their state in (`dn_step_state_half`): the single row's
 //! step, a group's rows, the rows with the fold at their head, and the scan over f32 or - under `half_rows` - half conv rows
-def private dn_step_enc() => dn_pool_state_half() ? @@enc_dn_step_fused_st16_c : @@enc_dn_step_fused_c
+def private dn_step_enc() => dn_step_state_half() ? @@enc_dn_step_fused_st16_c : @@enc_dn_step_fused_c
 
-def private dn_rows_enc() => dn_pool_state_half() ? @@enc_dn_rows_fused_st16_c : @@enc_dn_rows_fused_c
+def private dn_rows_enc() => dn_step_state_half() ? @@enc_dn_rows_fused_st16_c : @@enc_dn_rows_fused_c
 
-def private dn_fold_enc() => dn_pool_state_half() ? @@enc_dn_rows_fold_st16_c : @@enc_dn_rows_fold_c
+def private dn_fold_enc() => dn_step_state_half() ? @@enc_dn_rows_fold_st16_c : @@enc_dn_rows_fold_c
 
 def private dn_scan_enc(half_rows : bool) {
     if (half_rows) {
-        return dn_pool_state_half() ? @@enc_dn_scan_h_st16 : @@enc_dn_scan_h
+        return dn_step_state_half() ? @@enc_dn_scan_h_st16 : @@enc_dn_scan_h
     }
-    return dn_pool_state_half() ? @@enc_dn_scan_st16 : @@enc_dn_scan
+    return dn_step_state_half() ? @@enc_dn_scan_st16 : @@enc_dn_scan
 }
 
 //! what the fold stamp binds beside the rows' stages: the previous verify's tape and this one's, each whole with the layer's
@@ -23778,7 +23781,7 @@ def enc_dn_rows_fold(enc : MetalComputeEncoder?; t : Model; l, dnli : int64; d :
 }
 
 //! the fold alone over the one group `grp` names with no rows, the layer and its tape slot in `ka`: every plane the rows would
-//! read is the pool, which no lane reads
+//! read is the K/V arena, which no lane reads
 def enc_dn_fold_alone(enc : MetalComputeEncoder?; ka : DnArgs; grp : MetalBuffer?; f : DnFoldBind) {
     let pool = dn_pool_buffer()
     var kf = ka
@@ -23817,7 +23820,7 @@ struct DnStages {
     oh : MetalBuffer?    //! the gated o rows' f16 twin the window's out projection reads, where the gate stores one
     z : MetalBuffer?     //! the gate rows; null = no gate (the replay)
     grp : MetalBuffer?
-    capb : MetalBuffer?  //! the capture arena the group table's records index; null = no group captures (the stages bind the pool)
+    capb : MetalBuffer?  //! the capture arena the group table's records index; null = no group captures (the stages bind the K/V arena)
     ng : int64
     npmax : int64        //! the most rows one group carries
     rows : int64
@@ -23837,19 +23840,29 @@ def dn_grp_clear {
     g_dn_grp_w |> clear()
 }
 
+//! a group's words: its rows, its state and history bases relative to the 64-bit bases of words 8 to 11 (state elements,
+//! history floats: the arena outgrows a 32-bit element index), its captures
 [arch(at="../ARCHITECTURE_GPU_MTP.md#dn-group-stages")]
-def dn_grp_push(row0, npos : int64; soff, salt, coff, calt : uint64; ncap : int64 = 0l; capw : int64 = 0l) {
-    g_dn_grp_w |> push(uint(row0))
-    g_dn_grp_w |> push(uint(npos))
-    g_dn_grp_w |> push(uint(soff / dn_pool_state_elem()))   //! state bases count the pool's state elements, history bases floats
-    g_dn_grp_w |> push(uint(salt / dn_pool_state_elem()))
-    g_dn_grp_w |> push(uint(coff / 4ul))
-    g_dn_grp_w |> push(uint(calt / 4ul))
-    g_dn_grp_w |> push(uint(ncap))
-    g_dn_grp_w |> push(uint(capw))
+def dn_grp_words(row0, npos : int64; soff, salt, coff, calt : uint64; ncap : int64 = 0l; capw : int64 = 0l) : uint[12] {
+    let s0 = soff / dn_step_state_elem()
+    let s1 = salt / dn_step_state_elem()
+    let c0 = coff / 4ul
+    let c1 = calt / 4ul
+    let sbase = min(s0, s1)   // nolint:LINT021 - split into its low and high words below
+    let cbase = min(c0, c1)   // nolint:LINT021 - split into its low and high words below
+    return fixed_array(uint(row0), uint(npos), uint(s0 - sbase), uint(s1 - sbase), uint(c0 - cbase), uint(c1 - cbase),
+                       uint(ncap), uint(capw), uint(sbase), uint(sbase >> 32ul), uint(cbase), uint(cbase >> 32ul))
 }
 
-let DN_GRP_WORDS = 8l
+def dn_grp_push(row0, npos : int64; soff, salt, coff, calt : uint64; ncap : int64 = 0l; capw : int64 = 0l) {
+    let w = dn_grp_words(row0, npos, soff, salt, coff, calt, ncap, capw)
+    for (x in w) {
+        g_dn_grp_w |> push(x)
+    }
+}
+
+let DN_GRP_WORDS = 12l
+let DN_GRP_BYTES = uint64(DN_GRP_WORDS * 4l)   //! one group's table
 let DN_CAP_WORDS = 3l   //! a capture's: the row the state stands after, its state base and its history base (floats into the capture arena)
 
 [arch(at="../ARCHITECTURE_GPU_MTP.md#dn-group-stages")]
