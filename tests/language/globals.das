@@ -2,6 +2,9 @@ options gen2
 options no_unused_function_arguments = false
 
 require dastest/testing_boost public
+require daslib/ast
+require daslib/rtti
+require daslib/fio
 require _fixup_init_macro
 require _global_var_annotation_helper
 
@@ -185,4 +188,35 @@ def test_global_indexing(t : T?) {
     t |> equal(g_indexed_table[2], 201)
     g_indexed_cursor = null
     delete g_indexed_values
+}
+
+def private simulates(name, source : string) : bool {
+    let path = path_join(test_temp_dir(), name)
+    fwrite(path, source)
+    var simulated = false
+    var inscope access <- make_file_access("")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            compile_file(path, access, unsafe(addr(mg)), cop) $(ok; program; _issues) {
+                return if (!ok)
+                simulate(program) $(sok; _ctx; _serrors) {
+                    simulated = sok
+                }
+            }
+        }
+    }
+    return simulated
+}
+
+let INIT_HEAD = "options gen2\nvar total = 0\n"
+let INIT_FIRST_BODY = "def init_first() \{ total += 1; \}\n"
+let INIT_SECOND = "[init(tag=\"second\", after=\"first\")]\ndef init_second() \{ total += 10; \}\n"
+let INIT_CHAIN_SOURCE = "{INIT_HEAD}[init(tag=\"first\")]\n{INIT_FIRST_BODY}{INIT_SECOND}"
+let INIT_FIRST_WAITS = "[init(tag=\"first\", after=\"second\")]\n"
+let INIT_CYCLE_SOURCE = "{INIT_HEAD}{INIT_FIRST_WAITS}{INIT_FIRST_BODY}{INIT_SECOND}"
+
+[test(description = "[init] functions that wait for each other through their tags fail to simulate instead of hanging, while the same pair in one direction simulates")]
+def test_init_cycle_fails_to_simulate(t : T?) {
+    t |> success(simulates("init_chain.das", INIT_CHAIN_SOURCE), "a one-way pair simulates")
+    t |> success(!simulates("init_cycle.das", INIT_CYCLE_SOURCE), "a cycle fails to simulate")
 }

@@ -52,69 +52,57 @@ namespace das
         };
         vector<Entry> entires;
 
-        struct Node {
-            uint64_t            id;
-            vector<uint64_t>    before;
-        };
-
-        vector<Node> build_unsorted () {
-            map<uint64_t, Node> nodes;
-            map<string, set<uint64_t>> tags;
+        vector<uint64_t> sort () {
+            map<uint64_t, size_t> index;
             for ( auto & e : entires ) {
-                Node & n = nodes[e.id];
-                n.id = e.id;
+                index.emplace(e.id, 0);
+            }
+            vector<uint64_t> ids;
+            ids.reserve(index.size());
+            for ( auto & [id, position] : index ) {
+                position = ids.size();
+                ids.push_back(id);
+            }
+            map<string, set<size_t>> tags;
+            for ( auto & e : entires ) {
                 for ( auto & p : e.pass ) {
-                    tags[p].insert(e.id);
+                    tags[p].insert(index[e.id]);
                 }
             }
+            vector<int> waits(ids.size(), 0);
+            vector<vector<size_t>> unblocks(ids.size());
             for ( auto & e : entires ) {
-                Node & n = nodes[e.id];
+                auto self = index[e.id];
                 for ( auto & b : e.before ) {
-                    for ( auto & t : tags[b] ) {
-                        n.before.push_back(t);
+                    for ( auto t : tags[b] ) {
+                        waits[self]++;
+                        unblocks[t].push_back(self);
                     }
                 }
                 for ( auto & a : e.after ) {
-                    for ( auto & t : tags[a] ) {
-                        nodes[t].before.push_back(e.id);
+                    for ( auto t : tags[a] ) {
+                        waits[t]++;
+                        unblocks[self].push_back(t);
                     }
                 }
             }
-            vector<Node> unsorted;
-            for ( auto & n : nodes ) {
-                unsorted.emplace_back(n.second);
+            set<size_t> ready;
+            for ( size_t i=0; i!=ids.size(); ++i ) {
+                if ( waits[i]==0 ) ready.insert(i);
             }
-            return unsorted;
-        }
-
-        vector<uint64_t> sort () {
-            auto unsorted = build_unsorted();
             vector<uint64_t> result;
-            auto lnodes = unsorted.size();
-            if ( lnodes != 0 ) {
-                vector<Node> sorted;
-                sorted.reserve(lnodes);
-                while ( unsorted.size() ) {
-                    auto node = das::move(unsorted[0]);
-                    unsorted.erase(unsorted.begin());
-                    if ( node.before.size()==0 ) {
-                        for ( auto & other : unsorted ) {
-                            for ( int i=int(other.before.size())-1; i>=0; --i ) {
-                                if ( other.before[i] == node.id ) {
-                                    other.before.erase(other.before.begin()+i);
-                                }
-                            }
-                        }
-                        sorted.emplace_back(node);
-                    } else {
-                        unsorted.emplace_back(node);
-                    }
+            result.reserve(ids.size());
+            size_t cursor = 0;
+            while ( !ready.empty() ) {
+                auto it = ready.lower_bound(cursor);
+                if ( it==ready.end() ) it = ready.begin();
+                auto node = *it;
+                ready.erase(it);
+                result.push_back(ids[node]);
+                for ( auto other : unblocks[node] ) {
+                    if ( --waits[other]==0 ) ready.insert(other);
                 }
-                DAS_ASSERTF(sorted.size()==lnodes,"cyclic dependency in [init] nodes");
-                result.reserve(lnodes);
-                for ( auto & n : sorted ) {
-                    result.push_back(n.id);
-                }
+                cursor = node + 1;
             }
             return result;
         }
@@ -4177,6 +4165,12 @@ namespace das
         }
         if ( firstLateInit!=-1 ) {
             auto sorted = initSort.sort();
+            if ( sorted.size()!=initSort.entires.size() ) {
+                error("[init] functions wait for each other in a cycle through their 'before' and 'after' tags", "", "",
+                    LineInfo(), CompilationError::invalid_annotation);
+                isSimulating = false;
+                return false;
+            }
             for ( int i=0, is=(int)sorted.size(); i!=is; ++i ) {
                 allInitFunctions[firstLateInit+i] = context.fnByMangledName(sorted[i]);
             }
