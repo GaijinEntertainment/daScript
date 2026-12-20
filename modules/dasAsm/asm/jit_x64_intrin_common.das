@@ -3,7 +3,7 @@ options indenting = 4
 
 module jit_x64_intrin_common shared public
 
-require asm/asm_x64
+require asm/asm_x64_vec
 require asm/jit_x64_frame
 require daslib/ast_boost
 

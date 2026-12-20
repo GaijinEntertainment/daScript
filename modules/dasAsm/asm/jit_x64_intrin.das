@@ -8,7 +8,9 @@ require asm/jit_x64_intrin_bits
 require asm/jit_x64_intrin_convert
 require asm/jit_x64_intrin_math
 require asm/jit_x64_intrin_mem
-require asm/jit_x64_intrin_simd
+require asm/jit_x64_intrin_cmp
+require asm/jit_x64_intrin_idot
+require asm/jit_x64_intrin_vmath
 require daslib/ast_boost
 
 //! a builtin lowered to instructions instead of a call. The table
