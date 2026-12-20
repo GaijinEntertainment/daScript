@@ -541,6 +541,20 @@ keys - eight rows 0.38 to 1.01 of the staged trio and sixteen 0.27 to 0.84 on th
 rows, against the eight-simdgroup stamp's 0.48 to 0.66; on the M5 Max under `DASLLAMA_METAL_TENSOR=0` it ran 0.56 to 0.72
 at 16 rows, the eight-simdgroup stamp 0.50 to 0.73.
 
+## A 16-byte copy kernel for the region <-> pool device copies
+
+**Code:** none kept - a `MetalCopyWords` kernel beside `MetalCopyBytes` in `dasllama/dasllama_metal_kernels.das`, which
+`device_copy_run` (`dasllama/dasllama_metal_decode.das`) split a run across: the body on the 16-byte grid, the ends a byte a
+thread.
+**Idea:** move the aligned body of each region <-> pool copy 16 bytes a thread, not one, to cut the cost a paged scheduler pays
+when a wave of fresh streams evicts the parked regions.
+**Lost because:** no measured cost was there to cut. The wide server bench's requests ask no prefix (`device prefix: none
+asked for`), so no region parks and no row goes down to the pool: a pool-on pass logged no pool-down copy and matched the
+pool-off pass within 1%. A copy form with no row that exercises it is not kept.
+**Where it lost:** the Metal home, M5 Max, Qwen3.6-35B-A3B mlx 4-bit, model bench wide pass - pool on against
+`DASLLAMA_DEVICE_POOL=0`: pp4096 at 8 and 16 streams 6054 / 6020 against 6062 / 6040 tok/s, tg128+4096 at 8 streams 536
+against 538.
+
 # Towers and media
 
 ## Folding TowerRms into ClsArAddRms
