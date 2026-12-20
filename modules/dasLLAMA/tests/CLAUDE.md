@@ -353,9 +353,13 @@ put back as found. `mtp-census-<tag>` = the served twin's format census, every s
 (the planar fixtures' tags; the split-shard served-only `3.8fn` has none). `mtp-carry-<tag>` = the carry the trunk hands the head at its three device
 producers: the prefill's last row against a plain step's at the same position within 2% of the row's largest (the row a step
 earlier outside it, the control, both carries asserted finite first), eight depth-2 rounds' landed rows against a plain
-walk's the same way (each round's plain row against the round before's landed row outside the bar, the control), and the row's kind -
+walk's - on a routed carrier the rounds ahead of the walk's first routed swap within 2%, at least one of them, each row's
+routing read off the route probe against the verify's row, the first swap's logit gap within `ROUTE_TIE` on both forms,
+every compared round's two rows finite, and every swap and later round's gap logged, since a near-tie
+expert flip moves the K/V history past any bar (each round's plain row against the round before's landed row outside the
+row's bar, the control) -, and the row's kind -
 its RMS under the final norm's gains at 1 where the head reads the normed hidden, off it where `Config.nextn_h_pre_norm` says
-the head reads the residual before the norm (the 35B MLX pack's head); `3.8fn`'s bar is 20% (`MtpParityRow.carry_bar`), its row a
+the head reads the residual before the norm (the 35B MLX pack's head); `3.8fn`'s prefill and control bar is 20% (`MtpParityRow.carry_bar`), its row a
 step earlier 49% away. `mtp-far-<tag>` = a stream whose slice lies apart
 from two standing streams' in the mirror arena, wherever the free list places it: its window feeds the mirror and its six
 rounds draft, each round's next token a near stream's plain step's (the control: its slice starts past the arena's first,

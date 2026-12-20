@@ -276,6 +276,12 @@ let private MOE_FF_TOL = 2.0
 //! zero
 let private MM_TOL = 1.5
 let private FF_STEPS = 48l
+//! a router logit gap the rows and single-row forms' rounding crosses: the near tie a swapped expert sits at
+let private ROUTE_TIE = 0.01
+
+//! a swap both forms' routers sit at a near tie over: the plain step's gap and the verify's within `ROUTE_TIE` (a NaN or
+//! an infinity is no tie)
+def private route_near_tie(sw : RouteSwap) : bool => sw.layer >= 0l && abs(sw.a_gap) <= ROUTE_TIE && abs(sw.b_gap) <= ROUTE_TIE
 let private COUNT_STEPS = 40l
 //! the leading tokens the 26B's drafted counting run shares with the
 //! plain one at draft depth 2 and past it: a verify row flips at a
@@ -303,6 +309,107 @@ def private ff_cell(t : T?; m : Model; tag, pn : string; prompt : array<int64>; 
         to_log(LOG_INFO, ("metal mtp {tag} {pn} forced-feed: maxd={st.maxd} " +
             "flips={st.flips}/{st.steps} widest_margin={st.flip_margin_max} drafted={st.drafted} " +
             "cold={st.cold} one_step_off_min={st.off_min}\n"))
+    }
+}
+
+//! row 0's first routed layer whose picks differ between the plain step's record `a` and the verify's `b`, the expert it swaps
+//! and both forms' logits of the two; `layer` -1 where every layer picks alike
+struct private RouteSwap {
+    layer : int64 = -1l
+    lost : int64        //!< the expert the plain step picks and the verify does not
+    won : int64         //!< ... and the one the verify picks in its place
+    a_gap : float       //!< the plain step's logit of `lost` less its logit of `won`: the tie the verify crosses
+    b_gap : float       //!< the verify's
+}
+
+//! the first layer whose pick set differs between `a` (the plain step's passes, one row) and row `brow` of `b` (the verify's, more rows)
+def private route_swap(a, b; k : int64; brow : int64 = 0l) : RouteSwap {   // nolint:LINT012,LINT019 - das_metal half
+    var sw = RouteSwap()
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var last = -1l
+        for (ra in a) {
+            break if (ra.layer <= last)   //! the trunk's pass ends where a layer comes again: the head's pass, or one encoded ahead and never run
+            last = ra.layer
+            continue if (ra.rows != 1l)
+            let at = find_index_if(b) $(rb) => rb.layer == ra.layer && rb.rows > brow && rb.rows > 1l
+            continue if (at < 0)
+            var inscope pa <- [for (j in range64(k)); int64(ra.picks[j])]
+            var inscope pb <- [for (j in range64(k)); int64(b[at].picks[brow * 2l * k + j])]
+            let lost = find_index_if(pa) $(e) => find_index(pb, e) < 0
+            continue if (lost < 0)
+            let won = find_index_if(pb) $(e) => find_index(pa, e) < 0
+            let el = pa[lost]
+            let ew = pb[won]
+            let bo = brow * b[at].ner
+            sw = RouteSwap(layer = ra.layer, lost = el, won = ew, a_gap = ra.logits[el] - ra.logits[ew], b_gap = b[at].logits[bo + el] - b[at].logits[bo + ew])
+            break
+        }
+    }
+    return sw
+}
+
+//! The forced feed's widest step explained (issue 5012's witness): over `nsteps` steps the router's row 0 recorded at every
+//! routed layer of the plain step and of the verify (`set_metal_route_probe_`); where the widest step's row 0 sits past the
+//! dense bar (`FF_TOL`), some layer's picks differ there and the swapped pair's plain-step logits sit within `ROUTE_TIE` of
+//! each other - a near tie the two forms' rounding crosses - the swap and both gaps logged
+def private ff_route_witness(t : T?; m : Model; tag : string; prompt : array<int64>; nsteps : int64) {   // nolint:LINT012,LINT019 - das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let c = m.config
+        let vocab = c.vocab_size
+        let k = c.n_expert_used
+        var worst = 0.0
+        var worst_step = -1l
+        var worst_swap = RouteSwap()
+        var worst_picks = (plain = -1l, verify = -1l)
+        let probe0 = get_metal_route_probe_()
+        with_dasllama_jobque() {
+            var sa = make_run_state(c, KVDtype.f16, KVDtype.f16)
+            var sb = make_run_state(c, KVDtype.f16, KVDtype.f16)
+            gpu_prefill_pair(m, sa, sb, prompt)
+            with_metal_rails(MetalRails(prefill = false)) {
+                var tok = argmax_of(sa.logits, vocab)
+                var one <- [tok]
+                eval_(m, sa, one)
+                eval_(m, sb, one)
+                tok = argmax_of(sa.logits, vocab)
+                let reject0 = get_mtp_force_reject_every()
+                let depth0 = mtp_depth_pin()
+                set_mtp_force_reject_every(1l)
+                set_mtp_depth(1l)
+                for (i in range64(nsteps)) {
+                    one[0] = tok
+                    set_metal_route_probe_(true)
+                    eval_(m, sa, one)
+                    var inscope ra <- metal_route_probe_read_(k)
+                    set_metal_route_probe_(true)
+                    mtp_spec_round(m, sb, tok)
+                    var inscope rb <- metal_route_probe_read_(k)
+                    set_metal_route_probe_(probe0)
+                    let d = logits_maxdiff(sa.logits, sb.logits)
+                    if (d > worst) {
+                        worst = d
+                        worst_step = i
+                        worst_swap = route_swap(ra, rb, k)
+                        worst_picks = (plain = argmax_of(sa.logits, vocab), verify = argmax_of(sb.logits, vocab))
+                    }
+                    tok = argmax_of(sa.logits, vocab)
+                }
+                set_mtp_force_reject_every(reject0)
+                restore_mtp_depth(depth0)
+                delete one
+            }
+            delete sa
+            delete sb
+        }
+        let w = worst_swap
+        to_log(LOG_INFO, "metal mtp {tag} routes: widest step {worst_step} at {worst}; first swapped layer {w.layer} - expert {w.lost} (plain) for {w.won} (verify), plain gap {w.a_gap}, verify gap {w.b_gap}\n")
+        if (worst_picks.plain >= 0l) {
+            to_log(LOG_INFO, "metal mtp {tag} routes: widest step's pick, plain step: '{eyeball_text(m, [worst_picks.plain])}'\n")
+            to_log(LOG_INFO, "metal mtp {tag} routes: widest step's pick, verify:     '{eyeball_text(m, [worst_picks.verify])}'\n")
+        }
+        t |> success(worst <= FF_TOL || route_near_tie(w), ("{tag}: the widest step ({worst} at step " +
+            "{worst_step}) is within the dense bar {FF_TOL}, or a layer's verify picks another expert than the plain step at a near tie on both forms " +
+            "(layer {w.layer}, gap {w.a_gap}, verify gap {w.b_gap}, bar {ROUTE_TIE})"))
     }
 }
 
@@ -968,7 +1075,7 @@ struct MtpParityRow {
     head : string    //!< the NextN head file the block's form pins: "" the file's own
     served_only : bool   //!< the head-split hyper-connection shape: the dff arm, no census
     ffk_fat : int = -1   //!< past -1: the fused chain's level the depth cells' plain step runs at (`set_metal_kq_fat`), the box's after
-    carry_bar : float = 0.0   //!< past 0: the row's own carry bar, in place of `CARRY_BAR`
+    carry_bar : float = 0.0   //!< past 0: the row's own bar for the prefill's carry and the controls, in place of `CARRY_BAR`
 }
 
 //! whether the arm `stem` runs on this row: an arm of `held` runs on
@@ -994,6 +1101,9 @@ def private ff_arms(t : T?; m : Model; p : MtpParityRow;
         if (fixture_arm(t, "mtp-ff", p)) {
             ff_cell(t, m, p.tag, "prose-a", prose_a, 1l, p.tol)
             ff_cell(t, m, p.tag, "prose-b", prose_b, 1l, p.tol)
+            if (p.tol > FF_TOL && m.config.n_expert > 0l) {   //! a bar past the dense one rests on the routed near tie the witness shows
+                ff_route_witness(t, m, p.tag, prose_a, FF_STEPS)
+            }
         }
         //! a hyper-connection carrier's same-slab rows are one
         //! session, which the rail declines as `graph`
@@ -1148,10 +1258,52 @@ def private carry_unit_gap(m : Model; h : array<float>) : float {
     return abs(float(sqrt(sum / double(dim))) - 1.0)
 }
 
+//! the carry `h` is the row the model's head reads: the residual before the final norm where `Config.nextn_h_pre_norm`
+//! says so, else the normed hidden (a hyper-connection carrier's row has no such kind)
+def private carry_kind_check(t : T?; m : Model; tag : string; h : array<float>) {
+    return if (m.config.hyper_conn)
+    let unit = carry_unit_gap(m, h)
+    if (m.config.nextn_h_pre_norm) {
+        t |> success(unit > CARRY_BAR, ("{tag} carry: the head reads the hidden before the " +
+            "final norm, and the row is no normed one ({unit} off unit RMS under the norm's gains)"))
+    } else {
+        t |> success(unit < 1.0e-3, ("{tag} carry: the row is the normed hidden ({unit} " +
+            "off unit RMS under the norm's gains)"))
+    }
+}
+
+//! the plain walk `sa` over a round's landed rows - `tok`, then the `a` accepted drafts of `sb`'s verify - each row's
+//! routing on a routed carrier read off the route probe against the verify's record `verify`: the first row's swap
+//! (`layer` -1 where no row swaps an expert), each swap logged under `what`
+def private plain_walk_swaps(m : Model; var sa : Session; sb : Session; tok, a : int64; verify; what : string) : RouteSwap {   // nolint:LINT012,LINT019 - das_metal half
+    var first = RouteSwap(layer = -1l)
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let routed = m.config.n_expert > 0l
+        let k = m.config.n_expert_used
+        var inscope one <- [tok]
+        for (i in range64(a + 1l)) {
+            set_metal_route_probe_(routed)
+            one[0] = i == 0l ? tok : sb.mtp_vbatch[i]
+            eval_(m, sa, one)
+            var inscope plain <- metal_route_probe_read_(k)
+            let sw = route_swap(plain, verify, k, i)
+            continue if (sw.layer < 0l)
+            if (first.layer < 0l) {
+                first = sw
+            }
+            to_log(LOG_INFO, ("{what} row {i} swaps layer {sw.layer}'s expert {sw.lost} for {sw.won} (plain gap " +
+                "{sw.a_gap}, verify gap {sw.b_gap})\n"))
+        }
+    }
+    return first
+}
+
 //! the carry the trunk hands the head, at its three device producers:
 //! the prefill's last row against a plain step's at the same position
 //! (the row a step earlier the control), then eight rounds' landed
-//! rows against a plain walk's; and the row is the one the model's
+//! rows against a plain walk's within `CARRY_BAR` ahead of the walk's
+//! first routed swap (a near-tie expert flip moves the K/V history past
+//! any bar, so later rounds are logged); and the row is the one the model's
 //! head reads - the residual before the final norm where
 //! `Config.nextn_h_pre_norm` says so, else the normed hidden
 def private carry_cell(t : T?; m : Model; tag : string; prompt : array<int64>; bar : float) {   // nolint:LINT012,LINT019 - das_metal half
@@ -1176,35 +1328,41 @@ def private carry_cell(t : T?; m : Model; tag : string; prompt : array<int64>; b
                 t |> success(carry_finite(before, hd) && carry_finite(sb.mtp_h, hd), "{tag} carry control: both carries are finite")
                 t |> success(off_gap > bar, ("{tag} carry control: the carry a step earlier is outside " +
                     "the bar ({off_gap})"))
-                if (!c.hyper_conn) {
-                    let unit = carry_unit_gap(m, sb.mtp_h)
-                    if (c.nextn_h_pre_norm) {
-                        t |> success(unit > CARRY_BAR, ("{tag} carry: the head reads the hidden before the " +
-                            "final norm, and the row is no normed one ({unit} off unit RMS under the norm's gains)"))
-                    } else {
-                        t |> success(unit < 1.0e-3, ("{tag} carry: the row is the normed hidden ({unit} " +
-                            "off unit RMS under the norm's gains)"))
-                    }
-                }
+                carry_kind_check(t, m, tag, sb.mtp_h)
                 let depth0 = mtp_depth_pin()
                 set_mtp_depth(2l)
+                let routed = c.n_expert > 0l
+                let k = c.n_expert_used
                 var worst = 0.0
                 var rounds = 0
+                var clean = 0   //! the rounds compared ahead of the walk's first routed swap, held to `CARRY_BAR`
+                var swapped = false
+                let probe0 = get_metal_route_probe_()   //! the rounds and the walk turn the probe on: put back as found after
                 var ctrl_low = FLT_MAX   //! each round's landed row against the round before's: a displaced row, the control
                 var ctrl_finite = true
                 var ctrl_rounds = 0
                 var inscope prev_h : array<float>
+                var rows_finite = true   //! every compared round's two rows, past a swap too
                 var tok = argmax_of(sb.logits, vocab)
-                for (_r in range(8)) {
+                for (r in range(8)) {
+                    set_metal_route_probe_(routed)
                     let a = mtp_spec_round(m, sb, tok)
-                    one[0] = tok
-                    eval_(m, sa, one)
-                    for (i in range64(a)) {
-                        one[0] = sb.mtp_vbatch[i + 1l]
-                        eval_(m, sa, one)
+                    var inscope verify <- metal_route_probe_read_(k)
+                    let sw = plain_walk_swaps(m, sa, sb, tok, a, verify, "{tag} carry: round {r}")
+                    if (!swapped && sw.layer >= 0l) {   //! the walk's first swap ends the strict rounds: it must be a near tie
+                        t |> success(route_near_tie(sw), ("{tag} carry: round {r}'s first routed swap sits at a near tie on " +
+                            "both forms (layer {sw.layer}, plain gap {sw.a_gap}, verify gap {sw.b_gap}, bar {ROUTE_TIE})"))
+                        swapped = true
                     }
                     if (sb.mtp_h_pos1 > 0l && sa.mtp_h_pos1 == sb.mtp_h_pos1) {
-                        worst = max(worst, carry_rel_gap(sa.mtp_h, sb.mtp_h, hd))
+                        let gap = carry_rel_gap(sa.mtp_h, sb.mtp_h, hd)
+                        rows_finite = rows_finite && carry_finite(sa.mtp_h, hd) && carry_finite(sb.mtp_h, hd)
+                        if (swapped) {
+                            to_log(LOG_INFO, "{tag} carry: round {r} past a routed swap, its landed row {gap} off the plain walk's\n")
+                        } else {
+                            worst = max(worst, gap)
+                            clean++
+                        }
                         rounds++
                         if (!empty(prev_h)) {
                             ctrl_finite = ctrl_finite && carry_finite(prev_h, hd) && carry_finite(sa.mtp_h, hd)
@@ -1216,9 +1374,12 @@ def private carry_cell(t : T?; m : Model; tag : string; prompt : array<int64>; b
                     tok = argmax_of(sb.logits, vocab)
                 }
                 restore_mtp_depth(depth0)
-                to_log(LOG_INFO, "{tag} carry: prefill row vs plain step {step_gap}, a step earlier {off_gap}, {rounds} rounds' rows vs the plain walk worst {worst}, against the round before's nearest {ctrl_low} (bar {bar}); pre-norm {c.nextn_h_pre_norm}\n")
-                t |> success(rounds == 8 && worst < bar, ("{tag} carry: every round's landed row is " +
-                    "the plain walk's carry at its position ({rounds} of 8 rounds compared, worst {worst}, bar {bar})"))
+                set_metal_route_probe_(probe0)
+                t |> success(rows_finite, "{tag} carry: every compared round's landed row and plain-walk row are finite, past a routed swap too")
+                to_log(LOG_INFO, "{tag} carry: prefill row vs plain step {step_gap}, a step earlier {off_gap}, {clean} rounds' rows ahead of a routed swap vs the plain walk worst {worst} (bar {CARRY_BAR}), against the round before's nearest {ctrl_low} (bar {bar}); pre-norm {c.nextn_h_pre_norm}\n")
+                t |> success(rounds == 8 && clean > 0 && (routed || clean == 8) && worst < CARRY_BAR, ("{tag} carry: every " +
+                    "round's landed row ahead of the walk's first routed swap is the plain walk's carry at its position " +
+                    "({rounds} of 8 rounds compared, {clean} ahead of a swap, worst {worst}, bar {CARRY_BAR})"))
                 t |> success(ctrl_rounds == 7 && ctrl_finite && ctrl_low > bar, ("{tag} carry control: every round's " +
                     "landed row against the round before's is outside the bar ({ctrl_rounds} of 7 compared, nearest {ctrl_low}, bar {bar})"))
                 delete one
