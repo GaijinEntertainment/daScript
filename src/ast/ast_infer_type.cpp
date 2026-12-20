@@ -837,6 +837,7 @@ namespace das {
     }
     void InferTypes::preVisit(Function *f) {
         Visitor::preVisit(f);
+        visitedFunctions.insert(f);
         checkEmptyName(f->name, "function declaration", f->at);
         if (!f->result) {
             program->stickyError("malformed AST, function '" + f->name + "' is missing its result type",
@@ -7028,9 +7029,10 @@ namespace das {
 
     // src/ast/ARCHITECTURE_INFER.md#mangled-key-refresh
     template <typename Box>
-    static bool refreshMangledKeys(Program * program, Box &box, vector<Error> &report) {
+    static bool refreshMangledKeys(Program * program, Box &box, vector<Error> &report, const das_hash_set<const Function *> * visited = nullptr) {
         vector<tuple<Function *, uint64_t, uint64_t>> stale;
         box.foreach_with_hash([&](auto fn, uint64_t hash) {
+            if ( visited && fn->isFullyInferred && visited->find(fn) == visited->end() ) return;
             auto mnh = fn->getMangledNameHash();
             if ( hash != mnh ) {
                 stale.emplace_back(make_tuple(fn, hash, mnh));
@@ -7100,6 +7102,7 @@ namespace das {
         }
         bool gcInferLog = program->options.getBoolOption("log_gc_infer_collect", false);
         forgetInferredDeclarations(program);
+        bool refreshAllKeys = true;
         uint64_t gcLastCount = gc_root::gc_get_active_root()->gc_count;
         for (pass = 0; pass < maxInferPasses; ++pass) {
             if ( pass > 0 ) {
@@ -7129,7 +7132,8 @@ namespace das {
             for (auto efn : context.extraFunctions) {
                 program->addFunction(efn);
             }
-            bool refreshFailed = refreshMangledKeys(program, program->thisModule->functions, program->errors);
+            bool refreshFailed = refreshMangledKeys(program, program->thisModule->functions, program->errors,
+                refreshAllKeys ? nullptr : &context.visitedFunctions);
             if (context.genericArgumentsFolded)
                 refreshFailed |= refreshMangledKeys(program, program->thisModule->generics, program->stickyErrors);
             if (refreshFailed) {
@@ -7159,6 +7163,7 @@ namespace das {
                     logs << reportError(err.at, err.what, err.extra, err.fixme, err.cerr);
                 }
             }
+            refreshAllKeys = anyMacrosDidWork;
             if (anyMacrosDidWork) {
                 forgetInferredDeclarations(program);
                 continue;
