@@ -3699,8 +3699,8 @@ carrier's load-once block - `metal_llama_1b_cells` on `test_gpu_resident_llama_1
 `test_gpu_resident_gemma4_e2b` (under its `g4e` arm), `metal_qwen_moe_cells` on `test_gpu_resident_moe_q8`,
 `metal_qwen35_cells` on `test_gpu_resident_hybrid_q8` and `metal_qwen35_mtp_cells` on `test_gpu_resident_hybrid_mtp` - one
 load a carrier, inside the block's job queue, each cell under its own family filter with the sessions' context cut to its own
-(`metal_cell`: 256, 512 or 1024 positions): with no whole-model driver homing a
-stream the row runs host-cached through the Metal batched driver - Llama-3.2-1B Q8, the
+(`metal_cell`: 256, 512 or 1024 positions): the row's scheduler starts in device mode, its streams' K/V in their own
+regions, and runs through the Metal batched driver - Llama-3.2-1B Q8, the
 E-series gemma-4-E2B Q8, the shared-expert Qwen1.5-MoE-A2.7B-4L Q8_0 (the four-block cut, its blocks asserted on the load), the deltanet
 hybrid Qwen3.5-0.8B Q8 (at four streams and at nine - more than the recurrent mirror cache rests
 at, which grows to the batch) and, under the scheduler's self-speculative mode, Qwen3.5-0.8B-MTP Q8 -

@@ -42,6 +42,8 @@ fresh session the claim's first `npos` rows by re-keying the slice - no row move
 another codec's, a position under the claim's ring floor, and a claim already adopted or taken. The scheduler's device mode
 (`ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan`) rides that on Metal with the home's own prompt window and the
 scheduler's codec: a conversation's next turn adopts the rows the turn before parked and prefills its new suffix alone. A
+Metal-image model's scheduler starts in that mode (`create_scheduler`): its streams' K/V lives in their regions alone, so
+the mode is what keeps a conversation's rows between turns. A
 recurrent model's state is parked with the rows and adopted where it stands (`ARCHITECTURE_GPU_MTP.md#dn-slot-pool`); its
 prefill window ends at each checkpoint stop, where the window's end keeps the state. A prompt's media rows park with the
 rest: a span's positions are ids of its rows' content, so a claim matches a later prompt across the same media and stops at
