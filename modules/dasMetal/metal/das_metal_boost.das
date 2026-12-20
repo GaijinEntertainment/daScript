@@ -44,6 +44,7 @@ def public buf_fill(dev; nn : int; value : auto(TT)) : auto {
 def public buf_download(buf; nn : int; t : type<auto(TT)>) : array<TT -const> {
     var p = unsafe(reinterpret<TT -const?>(metal_buffer_contents(buf)))
     var res : array<TT -const>
+    res |> reserve(nn)   //! a read past the unreserved limit asks first
     res |> resize(nn)
     for (k in range(nn)) {
         res[k] = unsafe(p[k])

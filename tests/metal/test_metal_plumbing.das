@@ -253,6 +253,38 @@ def test_working_set_size(t : T?) {
     }
 }
 
+//! uints in the read: 80 MB, past an unreserved array's 64 MB
+let DOWNLOAD_PAST_UNRESERVED = 20 * 1024 * 1024
+
+[test(description = "buf_download reads a buffer past the unreserved-size limit whole: its length and its first, middle and last elements as written, and no Metal object left alive after.")]
+def test_buf_download_large(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        with_metal_device() $(dev : MetalDevice?) {
+            if (dev == null) {
+                t |> skip("no Metal device on this box")
+                return
+            }
+            let n = DOWNLOAD_PAST_UNRESERVED
+            var buf = buf_fill(dev, n, 7u)
+            var p = unsafe(reinterpret<uint?>(metal_buffer_contents(buf)))
+            unsafe {
+                p[0] = 11u
+                p[n / 2] = 22u
+                p[n - 1] = 33u
+            }
+            var got <- buf_download(buf, n, type<uint>)
+            t |> equal(length(got), n, "every element came back")
+            let ends = got[0] == 11u && got[n / 2] == 22u && got[n - 1] == 33u
+            t |> success(ends && got[1] == 7u, "the elements are the buffer's")
+            delete got
+            metal_release(buf)
+        }
+        t |> equal(metal_live_object_count(), 0l)
+    } else {
+        t |> skip("das_metal is not built on this platform")
+    }
+}
+
 let RELEASE_PROBE_BYTES = 256ul * 1024ul * 1024ul
 let RELEASE_SLACK_BYTES = 64ul * 1024ul * 1024ul
 

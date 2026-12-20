@@ -313,15 +313,6 @@ def zeros(floats : int) : array<float> {
     return <- z
 }
 
-//! a pool's first `floats` floats: `buf_download` resizes with no reserve, which panics past max_unreserved_size (64 MB)
-def pool_floats(b : MetalBuffer?; floats : int) : array<float> {
-    var a <- zeros(floats)
-    unsafe {
-        memcpy(addr<void?>(a[0]), metal_buffer_contents(b), fbytes(floats))
-    }
-    return <- a
-}
-
 def grp_buf(dev : MetalDevice?; npos, s0, s1, h0, h1 : int) : MetalBuffer? {
     var g <- [0u, uint(npos), uint(s0), uint(s1), uint(h0), uint(h1), 0u, 0u]
     var b = metal_buffer_from(dev, 32ul, unsafe(addr<void?>(g[0])))
@@ -571,7 +562,7 @@ def say(name, against : string; h : Held; var into : Held&) {
 
 //! round 0's baseline held: its replay against its rows step, and its rows and kept state against the CPU reference
 def check_baseline(lab : Lab; stepped : array<float>; var v : Verdicts&) {
-    var replayed <- pool_floats(lab.ppool, 2 * LAYERS * SF)
+    var replayed <- buf_download(lab.ppool, 2 * LAYERS * SF, type<float>)
     say("the engine's replay against its own rows step, state", "the rows step", region_held(replayed, LAYERS * SF, stepped, LAYERS * SF, LAYERS * SF), v.replay)
     var inscope cpu <- cpu_round0(lab)
     var inscope po <- buf_download(lab.po, lab.rows * DI, type<float>)
@@ -629,9 +620,9 @@ def check_flush(queue : MetalCommandQueue?; lab : Lab; var v : Verdicts&) {
     chain_ms(queue, LAYERS) $(enc; i) {
         enc_vr(enc, lab, i, ROUNDS, 0, 0, lab.keep)
     }
-    var pp <- pool_floats(lab.ppool, 2 * LAYERS * (SF + HF))
-    var fp <- pool_floats(lab.fpool, LAYERS * (SF + 2 * HF))
-    var vp <- pool_floats(lab.vpool, LAYERS * (SF + 2 * HF))
+    var pp <- buf_download(lab.ppool, 2 * LAYERS * (SF + HF), type<float>)
+    var fp <- buf_download(lab.fpool, LAYERS * (SF + 2 * HF), type<float>)
+    var vp <- buf_download(lab.vpool, LAYERS * (SF + 2 * HF), type<float>)
     //! the engine's live regions after an odd count of rounds are the B ones; a fold arm's flush stored the history at A
     let live_s = (ROUNDS & 1) == 1 ? LAYERS * SF : 0
     let live_h = 2 * LAYERS * SF + ((ROUNDS & 1) == 1 ? LAYERS * HF : 0)
@@ -653,7 +644,7 @@ def check(queue : MetalCommandQueue?; lab : Lab) : Verdicts {
     chain_ms(queue, LAYERS) $(enc; i) {
         enc_prod_verify(enc, lab, i, 0, 0, false, true)
     }
-    var stepped <- pool_floats(lab.ppool, 2 * LAYERS * SF)
+    var stepped <- buf_download(lab.ppool, 2 * LAYERS * SF, type<float>)
     for (rnd in range(ROUNDS)) {
         check_round(queue, lab, rnd, stepped, v)
     }
@@ -675,8 +666,8 @@ def self_check(queue : MetalCommandQueue?; lab : Lab) : bool {
     chain_ms(queue, LAYERS) $(enc; i) {
         enc_fold(enc, lab, i, 1, 0, 0, lab.keep, true)
     }
-    var eng <- pool_floats(lab.ppool, 2 * LAYERS * SF)
-    var sp <- pool_floats(lab.spool, LAYERS * (2 * SF + 2 * HF))
+    var eng <- buf_download(lab.ppool, 2 * LAYERS * SF, type<float>)
+    var sp <- buf_download(lab.spool, LAYERS * (2 * SF + 2 * HF), type<float>)
     let aside = LAYERS * (SF + 2 * HF)
     let hs = region_held(sp, aside, eng, LAYERS * SF, LAYERS * SF)
     print("fold_rows' rows step against the engine's, state after the kept rows: {compare_words(hs, "the engine's", "every element")}\n")
