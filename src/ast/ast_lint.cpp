@@ -517,10 +517,6 @@ namespace das {
         }
     protected:
 
-        bool jitEnabled() const {
-            return program->policies.jit_enabled && (!func || !func->requestNoJit);
-        }
-
         void verifyOnlyFastAot ( Function * _func, const LineInfo & at ) {
             if ( !checkOnlyFastAot ) return;
             if ( _func && _func->builtIn ) {
@@ -1213,10 +1209,6 @@ namespace das {
                             block->at, CompilationError::missing_block_result);
                     }
                 }
-            }
-            if (jitEnabled() && !block->finalList.empty() && block->hasExitByLabel) {
-                program->error("jit blocks can't have finally and goto", "", "",
-                    block->at, CompilationError::cant_block);
             }
         }
         virtual void preVisitBlockArgument ( ExprBlock * block, const VariablePtr & var, bool lastArg ) override {
