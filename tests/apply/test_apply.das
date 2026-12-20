@@ -833,6 +833,48 @@ def test_apply_two_values_first_is_a_field(t : T?) {
     t |> equal(z.b, 0)
 }
 
+def pair_ref(var p : Pair) : Pair& {
+    unsafe {
+        return p
+    }
+}
+
+def pair_copy(p : Pair) : Pair => p
+
+[test(description = "apply and apply_inline write through a dereferenced pointer and through a call that returns a reference, and copy a call that returns a value")]
+def test_apply_value_is_a_reference(t : T?) {
+    var q = new Pair(a = 1, b = 2)
+    apply(*q) $(name, x) {
+        x++
+    }
+    apply_inline(*q) $(name, x) {
+        x++
+    }
+    t |> equal(q.a, 3)
+    t |> equal(q.b, 4)
+    var p = Pair(a = 1, b = 2)
+    apply(p, pair_ref(p)) $(name, x, y) {
+        y++
+    }
+    apply_inline(pair_ref(p)) $(name, x) {
+        x++
+    }
+    t |> equal(p.a, 3)
+    t |> equal(p.b, 4)
+    var sum = 0
+    apply(pair_copy(p)) $(name, x) {
+        x++
+        sum += x
+    }
+    apply_inline(pair_copy(p)) $(name, x) {
+        x++
+        sum += x
+    }
+    t |> equal(sum, 18)
+    t |> equal(p.a, 3)
+    t |> equal(p.b, 4)
+}
+
 [test(description = "a field argument with the name of the applied variable writes to the field")]
 def test_apply_field_named_like_the_value(t : T?) {
     var name = Pair(a = 5, b = 6)

@@ -250,8 +250,8 @@ wraps, the bounds test passes, and the walk leaves the array silently.
 returns before taking it on an empty buffer.** The address is out of bounds and the call sits inside
 `unsafe`, so an overload without the guard passes every non-empty test.
 
-**Never decide lvalue-ness in `apply`'s inline path from a ref flag - decide it by node KIND.** An
-rvalue stays materialized, because a reference to a temporary dangles.
+**Never decide lvalue-ness in `apply`'s inline path from a type's ref flag - decide it by node KIND;
+a call counts when its function declares `&`.** An rvalue is copied: a reference to it dangles.
 
 **Never generate a `let` on `apply`'s inline path without `alwaysSafe`** - that flag, not an
 `unsafe` block, licenses the variant access.
