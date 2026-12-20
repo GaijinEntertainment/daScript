@@ -661,3 +661,22 @@ def test_move_lambda_local_ref(t : T?) {
         t |> equal(l[2], 3)
     }
 }
+
+[never_inline]
+def delete_lambda_and_ask(var l : lambda<(x : int) : int>&) : bool {
+    unsafe {
+        delete l
+    }
+    return l == null
+}
+
+[test(description = "delete of a lambda leaves the variable null, in the function that deletes it and in its caller, and a second delete does nothing")]
+def test_delete_nulls_the_lambda(t : T?) {
+    var lam <- @(x : int) : int {
+        return x + 1
+    }
+    t |> equal(invoke(lam, 7), 8)
+    t |> success(delete_lambda_and_ask(lam), "null in the function that deleted it")
+    t |> success(lam == null, "null in the caller")
+    t |> success(delete_lambda_and_ask(lam), "a second delete does nothing")
+}

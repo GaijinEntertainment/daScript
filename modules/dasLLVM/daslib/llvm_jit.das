@@ -6538,6 +6538,7 @@ class public LlvmJitVisitor : AstVisitor {
         } elif (subT.isGoodLambdaType) {
             var lse = LLVMBuildLoadData2Aligned(g_builder, type_to_llvm_type(expr.subexpr._type), se, subT.alignOf, "lambda_r2v")
             build_lambda_delete(lse, expr.at)
+            LLVMBuildStore(g_builder, LLVMConstNull(type_to_llvm_type(subT)), se)
         } else {
             failed_E(expr, "delete of non-pointer type is not supported yet {describe(subT)}")
         }
