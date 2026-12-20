@@ -346,9 +346,19 @@ namespace das {
         lastEnuValue = nullptr;
         return Visitor::visit(enu);
     }
+    static uint64_t structureSignature(const Structure *st) {
+        uint64_t sig = hash_combine64(uint64_t(st->fields.size()), uint64_t(uintptr_t(st->parent)));
+        for (auto &fd : st->fields) {
+            sig = hash_combine64(sig, hash64z(fd.name.c_str()));
+            sig = hash_combine64(sig, uint64_t(uintptr_t(fd.type)));
+            sig = hash_combine64(sig, uint64_t(uintptr_t(fd.init)));
+        }
+        return sig ? sig : 1;
+    }
     bool InferTypes::canVisitStructure(Structure *st) {
         if ( fatalAliasLoop ) return false;
         if ( st->isTemplate ) return false; // we don't do a thing with templates
+        if ( st->inferredSignature && !verbose && !debugInferFlag && st->inferredSignature == structureSignature(st) ) return false;
         bool aliasLoop = false;
         st->aliases.foreach([&](const TypeDeclPtr & atype) -> bool {
             vector<string> visited;
@@ -368,6 +378,10 @@ namespace das {
     }
     void InferTypes::preVisit(Structure *that) {
         Visitor::preVisit(that);
+        beforeStructureErrors = program->errors.size();
+        restartBeforeStructure = needRestart;
+        needRestart = false;
+        readsOpenGlobal = false;
         checkEmptyName(that->name, "structure declaration", that->at);
         currentStructure = that;
         fieldOffset = 0;
@@ -578,6 +592,10 @@ namespace das {
                   var->at, CompilationError::recursion_structure);
         }
         currentStructure = nullptr;
+        bool clean = !needRestart && !readsOpenGlobal && beforeStructureErrors == program->errors.size() && !tt->isUnresolvedAnywhere()
+            && all_of(var->fields.begin(), var->fields.end(), [](const Structure::FieldDeclaration &fd) { return fd.type && (!fd.init || fd.init->type); });
+        var->inferredSignature = clean ? structureSignature(var) : 0;
+        needRestart |= restartBeforeStructure;
         return Visitor::visit(var);
     }
     void InferTypes::preVisitGlobalLet(const VariablePtr &var) {
@@ -7088,6 +7106,9 @@ namespace das {
     static void forgetInferredDeclarations(Program * program) {
         program->thisModule->globals.foreach([](auto & var) {
             var->fullyInferred = false;
+        });
+        program->thisModule->structures.foreach([](auto & st) {
+            st->inferredSignature = 0;
         });
     }
 
