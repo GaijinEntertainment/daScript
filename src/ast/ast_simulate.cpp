@@ -229,9 +229,9 @@ namespace das
         }
         SimNode_CallBase * sv_makeWideInvoke ( const ExprInvoke * expr, uint32_t methodOffset );
 
-        struct LabelScope { const Expression * root; const uint8_t * known = nullptr; uint32_t total = 0; };
-        vector<LabelScope> labelScopes;
-        void sv_collectKnownLabels();
+        vector<const ExprBlock *> openBlocks;
+        vector<size_t> labelScopes;
+        const uint8_t * sv_labelsInReach ( uint32_t & total );
 
         virtual bool canVisitLabel ( const ExprLabel * ) override { return false; }
         virtual bool canVisitReader ( const ExprReader * ) override { return false; }
@@ -256,7 +256,7 @@ namespace das
 
         // Simulate an expression subtree via the visitor walk
         SimNode * simulateExpression ( const Expression * expr ) {
-            if ( labelScopes.empty() ) labelScopes.push_back({ expr });
+            if ( labelScopes.empty() ) labelScopes.push_back(openBlocks.size());
             expr->visit(*this);
             return getE(expr);
         }
@@ -407,6 +407,7 @@ namespace das
         void visit(const ExprWhile * expr) override;
         void visit(const ExprFor * expr) override;
 
+        void preVisit(const ExprBlock * expr) override;
         void visit(const ExprBlock * expr) override;
         void visit(const ExprLet * expr) override;
         void preVisit(const ExprMakeBlock * expr) override;
@@ -1172,35 +1173,31 @@ namespace das
 
     // goto
 
-    struct FunctionLabelCollector : ConstVisitor {
+    const uint8_t * SimulateVisitor::sv_labelsInReach ( uint32_t & total ) {
         vector<int32_t> labels;
-        virtual bool canVisitMakeBlockBody ( const ExprMakeBlock * ) override { return false; }
-        virtual void visit ( const ExprLabel * expr ) override {
-            labels.push_back(expr->label);
-        }
-    };
-
-    void SimulateVisitor::sv_collectKnownLabels() {
-        auto & scope = labelScopes.back();
-        if ( scope.known ) return;
-        FunctionLabelCollector collector;
-        scope.root->visit(collector);
         int32_t maxLabel = -1;
-        for ( auto label : collector.labels ) maxLabel = das::max(maxLabel, label);
-        scope.total = das::max(uint32_t(maxLabel + 1), 1u);
-        auto known = (uint8_t *) context.code->allocate(scope.total);
-        memset(known, 0, scope.total);
-        for ( auto label : collector.labels ) if ( label>=0 ) known[label] = 1;
-        scope.known = known;
+        for ( size_t i=labelScopes.empty() ? 0 : labelScopes.back(), is=openBlocks.size(); i!=is; ++i ) {
+            for ( const auto & ex : openBlocks[i]->list ) {
+                if ( !ex->rtti_isLabel() ) continue;
+                auto label = static_cast<const ExprLabel *>(ex)->label;
+                labels.push_back(label);
+                maxLabel = das::max(maxLabel, label);
+            }
+        }
+        total = das::max(uint32_t(maxLabel + 1), 1u);
+        auto known = (uint8_t *) context.code->allocate(total);
+        memset(known, 0, total);
+        for ( auto label : labels ) if ( label>=0 ) known[label] = 1;
+        return known;
     }
 
     void SimulateVisitor::visit(const ExprGoto * expr) {
         const auto &at = expr->at;
         SimNode * result = nullptr;
         if ( expr->subexpr ) {
-            sv_collectKnownLabels();
-            const auto & scope = labelScopes.back();
-            result = context.code->makeNode<SimNode_Goto>(at, getE(expr->subexpr), scope.known, scope.total);
+            uint32_t total = 0;
+            auto known = sv_labelsInReach(total);
+            result = context.code->makeNode<SimNode_Goto>(at, getE(expr->subexpr), known, total);
         } else {
             result = context.code->makeNode<SimNode_GotoLabel>(at, expr->label);
         }
@@ -1384,7 +1381,7 @@ namespace das
     }
 
     void SimulateVisitor::preVisit(const ExprMakeBlock * expr) {
-        labelScopes.push_back({ expr->block });
+        labelScopes.push_back(openBlocks.size());
     }
 
     void SimulateVisitor::visit(const ExprMakeBlock * expr) {
@@ -2227,7 +2224,13 @@ namespace das
         }
     }
 
+    void SimulateVisitor::preVisit(const ExprBlock * expr) {
+        openBlocks.push_back(expr);
+    }
+
     void SimulateVisitor::visit(const ExprBlock * expr) {
+        DAS_ASSERT(!openBlocks.empty() && openBlocks.back()==expr);
+        openBlocks.pop_back();
         das_map<int32_t,uint32_t> ofsmap;
         const auto &at = expr->at;
         vector<SimNode *> simlist = sv_collectExpressions(expr->list, &ofsmap);

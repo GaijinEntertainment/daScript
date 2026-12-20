@@ -900,6 +900,10 @@ integer expression naming a label:
 
     goto label_expression
 
+A ``goto`` reaches the labels of the blocks open around it, the innermost first. A computed
+``goto`` whose value names a label of another block, or no label at all, panics with
+``invalid label index``.
+
 .. warning::
     Labels and goto are low-level constructs primarily used in generated code (such as
     generators). They are generally not recommended for regular application code.
