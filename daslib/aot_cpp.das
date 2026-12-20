@@ -1996,7 +1996,7 @@ class public CppAot : AstVisitor {
                 break if (blk.blockFlags.isClosure);
                 si--;
             }
-            write(*ss, "{tabs()}default: __context__->throw_error(\"invalid label\");\n");
+            write(*ss, "{tabs()}default: __context__->throw_error(\"invalid label index\");\n");
             write(*ss, "{tabs()}\}");
         }
         return that;

@@ -5676,12 +5676,27 @@ class public LlvmJitVisitor : AstVisitor {
     }
 
 // ExprGoto
+    //! the innermost open block that declares label `name`; null when
+    //! no open block does
+    def label_owner(name : int) : ExprBlock? {
+        let len = length(block_stack)
+        for (i in range(len)) {
+            var blk = block_stack[len - 1 - i]
+            for (e in blk.list) {
+                return blk if (e is ExprLabel && (e as ExprLabel).labelName == name)
+            }
+        }
+        return null
+    }
+
     def override visitExprGoto(expr : ExprGoto?) : ExpressionPtr {
         if (expr.subexpr != null) {
             var labI = getE(expr.subexpr)
             var badLab = append_basic_block("invalid_label")
             var sw = LLVMBuildSwitch(g_builder, labI, badLab, uint(length(sortedLabels)))
             for (kv in sortedLabels) {
+                let owner = label_owner(kv.index)
+                continue if (owner == null)
                 LLVMAddCase(sw, types.ConstI32(uint64(kv.index)), kv.blk)
             }
             LLVMPositionBuilderAtEnd(g_builder, badLab)

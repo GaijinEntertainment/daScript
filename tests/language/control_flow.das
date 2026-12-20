@@ -837,6 +837,41 @@ def test_exit_through_a_finally_that_holds_a_finally(t : T?) {
     t |> equal(break_through_a_finally_that_holds_a_finally(), 390)
 }
 
+[never_inline]
+def computed_goto_past_its_reach() : int {
+    var r = 0
+    goto exit_input
+    label 1:
+    r += 10
+    for (i in range(2)) {
+        r += 1000
+        label 2:
+        r += 20 + i
+    }
+    return r
+}
+
+[test(description = "a computed goto reaches the labels of the blocks open around it: a number that names a label of another block, or no label, panics")]
+def test_computed_goto_past_its_reach_panics(t : T?) {
+    exit_input = 1
+    t |> equal(computed_goto_past_its_reach(), 2051)
+    var caught = 0
+    exit_input = 2
+    try {
+        computed_goto_past_its_reach()
+    } recover {
+        caught ++
+    }
+    t |> equal(caught, 1, "label 2 belongs to the loop body")
+    exit_input = 5
+    try {
+        computed_goto_past_its_reach()
+    } recover {
+        caught ++
+    }
+    t |> equal(caught, 2, "no label 5")
+}
+
 [export]
 def skip_init(n : int) : int {
     if (n > 1) {
