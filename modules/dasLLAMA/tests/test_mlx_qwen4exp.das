@@ -14,6 +14,7 @@ require dasllama/dasllama_common   // Model: the table mapped for a model's life
 require dasllama/dasllama_arch_qwen4exp   // ngram_row_a4g32: the sharded table's row gather
 require dasllama/dasllama_env   // g_env_core.home: the kapitsa model cache
 require daslib/fio
+require daslib/rtti   // this_context().last_exception: a refused snapshot's text
 require daslib/array_boost   // nolint:STYLE030 - temp_array: a mapped shard as the bytes its getters read (a generic instance the lint does not see)
 require strings
 require math
@@ -229,30 +230,32 @@ def test_qwen4exp_snapshot_meta(t : T?) {
     rmdir_rec(stray)
 }
 
-//! the compress ratios of the synthetic snapshot with its one layer named `kind`; empty where the snapshot is refused
-def private layer_kind_ratios(kind : string) : array<int64> {
+//! the compress ratios of the synthetic snapshot with its one layer named `kind`, and the text of its refusal, empty where it loads
+def private layer_kind_ratios(kind : string) : tuple<ratios : array<int64>; refusal : string> {
     let dir = write_fn_snapshot(false, kind)
     var ratios : array<int64>
+    var refusal = ""
     try {
         with_hf_snapshot(dir) $(m, bytes) {
             var inscope got <- gguf_int_array(m, bytes, "qwen4exp.attention.compress_ratios")
             ratios := got
         }
     } recover {
-        ratios |> clear()
+        refusal = clone_string(this_context().last_exception)
     }
     rmdir_rec(dir)
-    return <- ratios
+    return <- (ratios <- ratios, refusal = refusal)
 }
 
 [test(description = "A qwen4_exp snapshot's layer_types give the indexer's compress ratio to a full_attention and an indexed_attention layer, 0 to a linear_attention layer, and an unknown layer name refuses the snapshot")]
 def test_qwen4exp_layer_kinds(t : T?) {
     for (kind, want in ["full_attention", "indexed_attention", "linear_attention"], [4l, 4l, 0l]) {
-        var inscope ratios <- layer_kind_ratios(kind)
-        t |> equal(ratios, [want], "the ratio on a {kind} layer")
+        var inscope got <- layer_kind_ratios(kind)
+        t |> equal(got.refusal, "", "a {kind} layer loads")
+        t |> equal(got.ratios, [want], "the ratio on a {kind} layer")
     }
     var inscope unknown <- layer_kind_ratios("no_such_attention")
-    t |> equal(length(unknown), 0, "a layer name the graph does not run refuses the snapshot")
+    t |> success(find(unknown.refusal, "no_such_attention") >= 0, "the refusal names the layer kind the graph does not run, got '{unknown.refusal}'")
 }
 
 //! the pack under the kapitsa model cache
