@@ -1417,7 +1417,7 @@ def test_list_missing(t : T?) {
     rmdir_rec(dir, why)
 }
 
-[test(description = "`missing_models` reports a stocked model a file names and no file the test writes: a name every line hands to a scratch call - `test_temp_dir()`, a function of the scratch fixture, a function of the file that calls one, or a `path_join` onto a local bound to one - is synthesized, one plain line makes it a model, and a model-free suite's file names no model at all")]
+[test(description = "`missing_models` reports a stocked model a file names and no file the test writes: a name every line hands to a scratch call - `test_temp_dir()`, a function of the scratch fixture, a function of a reached fixture or of the file that calls one, or a `path_join` onto a local bound to one - is synthesized, one plain line makes it a model, and a model-free suite's file names no model at all")]
 def test_missing_models_leave_scratch_files(t : T?) {
     let fixture = "def scratch_path(name : string) : string => name\ndef arch_gguf(name, arch : string) : string => name\n"
     let text = ("def private synth_file(name : string) : string \{\n    return scratch_path(name)\n\}\n"
@@ -1437,6 +1437,15 @@ def test_missing_models_leave_scratch_files(t : T?) {
     t |> success(!names_only_written(text, "both.gguf", calls), "a name one line reads from the models directory is a model")
     t |> success(!names_only_written(text, "unnamed.gguf", calls), "a name the text does not hold is not synthesized")
     t |> success(!names_only_written(text, "homed.gguf", calls), "a join onto a local no scratch call binds is a model")
+    let fixture_text = "def synth_drafter(name : string) : string \{\n    return path_join(scratch_path(\".\"), name)\n\}\ndef plain_fixture(name : string) : string => name\n"
+    var inscope writers <- fixture_scratch_writers([fixture_text], fixture)
+    t |> success(has_value(writers, "synth_drafter(") && !has_value(writers, "plain_fixture("), "a required fixture's function that writes to scratch is a writer, a plain one is none: {writers}")
+    let user = "let i = synth_drafter(\"fixtured.gguf\")\nlet j = plain_fixture(\"read.gguf\")\n"
+    var inscope with_writers <- scratch_calls(user, fixture, writers)
+    t |> success(names_only_written(user, "fixtured.gguf", with_writers), "a name handed to a fixture's writer is a file the test writes")
+    t |> success(!names_only_written(user, "read.gguf", with_writers), "a name handed to a fixture's plain function is a model")
+    var inscope without <- scratch_calls(user, fixture)
+    t |> success(!names_only_written(user, "fixtured.gguf", without), "without the fixtures' writers the same name reads as a model (the control)")
     let dir = path_join(test_temp_dir(), "dasllama_missing_scratch")
     mkdir_rec(dir)
     let missing <- missing_models(["{TESTS_DIR}/test_tts_g2p_ru.das"], dir)
@@ -1444,6 +1453,11 @@ def test_missing_models_leave_scratch_files(t : T?) {
     t |> success(has_value(names, "ru-stress-rubert-base.gguf"), "the file's stocked model is missing: {names}")
     t |> success(!has_value(names, "kokoro_arch.gguf"), "a GGUF the scratch fixture writes is not: {names}")
     t |> success(!has_value(names, "ru_stress_head_12.gguf"), "nor one the file's own writer writes: {names}")
+    let drafter <- missing_models(["{TESTS_DIR}/test_dflash_drafter.das"], dir)
+    let drafted <- [for (m in drafter); m.name]
+    for (made in fixed_array("lanes_dflash.gguf", "need_dflash.gguf", "causal_dflash.gguf", "both_ways_dflash.gguf", "decline_dflash.gguf")) {
+        t |> success(!has_value(drafted, made), "{made}, which the DFlash fixture's writer writes, is no missing model: {drafted}")
+    }
     let free <- missing_models(["{TESTS_DIR}/test_gguf_shards.das"], dir)
     t |> equal(length(free), 0, "a model-free suite's file names no stocked model: {free}")
     var why : string

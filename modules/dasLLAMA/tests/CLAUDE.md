@@ -96,7 +96,7 @@ adds `DASLLAMA_PARITY_FULL=1` for an arc's final run, lifting it for the files n
 is a category's and runs only under `run.das --category`. The image suite's
 arms the plan owns run on one box with the rail on, through dastest's `--test` with `DASLLAMA_TEST_ARMS` set to
 them, and the PR cites that run beside the fleet's two home runs. The run starts with an info-level `MISSING` line a model file its files - and
-the fixtures they require - name, a subfolder's path too, that the models directory does not hold (never a name of a model-free suite's file, nor one a file hands only to its scratch calls - the dastest temp-directory call, a `_scratch_dir.das` function, a function of the file that calls one: a file the test writes), and ends with `REPORT` (files, failures,
+the fixtures they require - name, a subfolder's path too, that the models directory does not hold (never a name of a model-free suite's file, nor one a file hands only to its scratch calls - the dastest temp-directory call, a `_scratch_dir.das` function, a function of the file or of a fixture it reaches that calls one: a file the test writes), and ends with `REPORT` (files, failures,
 cells skipped counted by reason - missing model, filter, full suite only, child exe not built, other - the model files
 missing, and files excluded; at warning level where anything was skipped or missing, the run's one such line) and `NEXT` (what is still
 owed). A run whose files miss a model file (a `MISSING` line) or whose cells skip for a missing model or fixture is
