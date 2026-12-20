@@ -264,3 +264,12 @@ def private is_mutation_op2(op : das_string) : bool {
         || op == "&&=" || op == "||=" || op == "^^=")
 }
 
+
+def public peel_ref2value(var e : Expression?) : Expression? {
+    //! The expression under every ``ExprRef2Value`` wrapper: the
+    //! typer puts one around each read of a reference.
+    while (e != null && e is ExprRef2Value) {
+        e = (e as ExprRef2Value).subexpr
+    }
+    return e
+}

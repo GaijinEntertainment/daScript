@@ -7081,6 +7081,7 @@ The MACRO_BOOST module provides utility macros for macro authors, including patt
 ### Expression analysis
 
 - `has_sideeffects` - Conservative side-effect detection.
+- `peel_ref2value` - The expression under every `ExprRef2Value` wrapper: the typer puts one around each read of a reference.
 
 ## md_boost
 

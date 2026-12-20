@@ -150,10 +150,7 @@ def private is_call_to(wth : Expression?; name, mod : string) {
 
 def public match_peel_r2v(var e : Expression?) : Expression? {
     //! Strip post-typer ``ExprRef2Value`` wrappers. The ``match`` macro emits this around the source side of AST class patterns so a clean pattern (``ExprField(...)``) matches a typer-wrapped source, mirroring ``qmatch``'s transparency rule. ``$v`` captures of Expression-typed values go through it too, so they bind the peeled node.
-    while (e != null && e is ExprRef2Value) {
-        e = (e as ExprRef2Value).subexpr
-    }
-    return e
+    return peel_ref2value(e)
 }
 
 def public match_peel_r2v(e : Expression const?) : Expression const? {
