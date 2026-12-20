@@ -64,9 +64,7 @@ def qm_run(var expr : Expression?; blk : block<(var arg : Expression?) : QMatchR
 
 def qm_peel_ref2value(var e : Expression?&) : void {
     //! Strip ``ExprRef2Value`` wrappers from ``e`` in place. The typer inserts these post-inference around any read of a reference; they are invisible to user-written code and the matcher peels them so a clean pattern (``_.X``) matches a wrapped source (``ExprRef2Value(_.X)``) and vice versa. Emitted at the top of every ``generate_match`` dispatch.
-    while (e != null && e is ExprRef2Value) {
-        e = (e as ExprRef2Value).subexpr
-    }
+    e = peel_ref2value(e)
 }
 
 def qm_run_function(var func : FunctionPtr&; blk : block<(var body : Expression?; var func_ptr : Function?) : QMatchResult>) : QMatchResult {

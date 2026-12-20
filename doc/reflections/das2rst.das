@@ -1201,7 +1201,7 @@ def document_module_macro_boost(_root : string) {
     var groups <- array<DocGroup>(
         group_by_regex("Implementation details", mod, %regex~(macro_verify)$%%),
         group_by_regex("Block analysis", mod, %regex~(capture_block|collect_finally|collect_labels)$%%),
-        group_by_regex("Expression analysis", mod, %regex~(has_sideeffects)$%%)
+        group_by_regex("Expression analysis", mod, %regex~(has_sideeffects|peel_ref2value)$%%)
     )
     document("Boost package for macro manipulations", mod, "macro_boost.rst", groups)
 }
