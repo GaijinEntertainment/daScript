@@ -394,6 +394,8 @@ namespace das {
 
     public:
         vector<FunctionPtr> extraFunctions;
+        das_hash_map<Function *, vector<Function *>> resultWaiters;
+        vector<Function *> resolvedResults;
         bool genericArgumentsFolded = false;
         void markScopeLetsUsed(const string &name);
 
@@ -703,6 +705,7 @@ namespace das {
         virtual void preVisitGlobalLetInit(const VariablePtr &var, Expression *init) override;
         virtual ExpressionPtr visitGlobalLetInit(const VariablePtr &var, Expression *init) override;
         virtual VariablePtr visitGlobalLet(const VariablePtr &var) override;
+        virtual void visitProgram(Program *prog) override;
         virtual void visitGlobalLetBody(Program *prog) override;
         // function
         bool safeExpression(Expression *expr) const;
@@ -955,6 +958,8 @@ namespace das {
         bool isPodDelete(TypeDecl *typ);
         bool cloneResolvedType(ExprVar *expr, const TypeDeclPtr &type);
         void reportPendingType(const string &name, const LineInfo &at);
+        void waitForResult(Function *callee);
+        void visitResultWaiters();
 
         bool isPodDelete(TypeDecl *typ, das_set<Structure *> &dep, bool &hasHeap, string *why = nullptr);
 
