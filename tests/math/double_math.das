@@ -44,6 +44,21 @@ def test_saturate_double(t : T?) {
     t |> equal(saturate(1.0lf), 1.0lf)
 }
 
+var saturate_double_input = 0.0lf
+
+[never_inline]
+def saturate_of_the_input() : double => saturate(saturate_double_input)
+
+[test(description = "saturate on a double known only at run time clamps to the zero to one range")]
+def test_saturate_double_at_run_time(t : T?) {
+    saturate_double_input = 0.5lf
+    t |> equal(saturate_of_the_input(), 0.5lf)
+    saturate_double_input = -1.0lf
+    t |> equal(saturate_of_the_input(), 0.0lf)
+    saturate_double_input = 2.0lf
+    t |> equal(saturate_of_the_input(), 1.0lf)
+}
+
 [test(description = "min and max on doubles pick the smaller and larger operand")]
 def test_min_max_double(t : T?) {
     t |> equal(min(3.0lf, 5.0lf), 3.0lf)
