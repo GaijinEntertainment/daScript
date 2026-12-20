@@ -6533,11 +6533,8 @@ def private resident_snaps_pick(t : Model; rkdt : KVDtype; seq_cap : int64) : bo
 //! the rows a region of a recurrent model keeps said once the plan stands: the knob's count `asked` where one is named, with the
 //! bounds it is held to, else the rows the plan gave up
 def resident_snaps_say(asked : int64; recurrent : bool) {
-    return if (!recurrent)
-    if (asked > 0l) {
-        to_log(LOG_INFO, "dasLLAMA: resident driver - a region keeps {rdec_dn_snaps()} recurrent checkpoint rows as asked (DASLLAMA_GPU_DN_SNAPS={asked}, held to 1 .. {RDEC_DN_SNAPS}, whether the plan fits them or not; unset it, or set it to 0, for the most the plan holds)\n")
-    } elif (rdec_dn_snaps() < RDEC_DN_SNAPS) {
-        to_log(LOG_INFO, "dasLLAMA: resident driver - a region keeps {rdec_dn_snaps()} of {RDEC_DN_SNAPS} recurrent checkpoint rows, the most the plan holds at this context (DASLLAMA_GPU_DN_SNAPS names a count)\n")
+    if (recurrent) {
+        dn_snaps_say("resident driver - a region", "the plan", "the plan holds at this context", asked, rdec_dn_snaps())
     }
 }
 

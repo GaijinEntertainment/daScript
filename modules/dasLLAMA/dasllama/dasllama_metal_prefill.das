@@ -16268,7 +16268,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         var capi = 0l
         for (i in range64(nseg)) {   //! by index: a state slot refused panics here, and a panic under a `for` over `segs` would leave it locked
             var sg & = unsafe(segs[i])
-            var dm = dn_slot_prepare(*sg.s, sg.start_pos, dn_state_half(t), true)
+            var dm = dn_slot_prepare(t, *sg.s, sg.start_pos, true)
             if (!dm.ok) {
                 decline(MetalPrefillDecline.dn_state)
                 return false

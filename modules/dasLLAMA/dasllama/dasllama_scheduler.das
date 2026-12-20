@@ -254,6 +254,7 @@ struct Scheduler {
     @pool spare_buffers : array<SessionBuffers>   //! reaped device-home sessions' buffers, a set a stream at most: the next admission sizes inside one
     kv_dtype : KVDtype = KVDtype.automatic       // KV codec for every stream (pool-wide when paged)
     device_kv : bool                        //! admitted sessions are DEVICE-HOME: their K/V lives only in the GPU driver's regions (`set_device_kv`)
+    slice_ckpt_rows : int64                 //! a Metal-image recurrent stream's slice keeps this many checkpoint rows, picked at the fit and handed to each of its sessions (0: the whole-model driver's count)
     kv_room : KvFixedRoom                   //! the context `kv_fixed` stated, withdrawn when the scheduler is deleted
     parked : array<ParkedKv>
     pool_host : Session                     //! device mode's carrier between the regions and the prefix cache: a paged session of `pool` whose pages hold the rows a device-home stream's opening brings down or a pooled opening takes up, released after each move (`pool_carrier`)
@@ -357,7 +358,8 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
         mtp_head_left_refusal(model)
     }
     let dflt = chunk_defaults(model)
-    let fit = model.metal_blob ? device_fit_checked(model, kv_dtype, max(1l, max_streams)) : DeviceFit()   //! refused ahead of every room and workspace the scheduler states
+    let dfit = model.metal_blob ? device_fit_checked(model, kv_dtype, max(1l, max_streams)) : (fit = DeviceFit(), snaps = 0)   //! refused ahead of every room and workspace the scheduler states
+    let fit = dfit.fit
     var sch <- Scheduler(ws <- create_batch_workspace(model), max_streams = max(1l, max_streams),
                          max_queue = max(1l, max_queue), chunk_tokens = chunk_tokens > 0l ? chunk_tokens : dflt.chunk,
                          idle_chunk_tokens = idle_chunk_tokens >= 0l ? idle_chunk_tokens : dflt.idle,
@@ -365,6 +367,9 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
     sch.turn_close = turn_close
     sch.mtp_calls_only = mtp_calls_only
     sch.prefill_decode_steps = max(prefill_decode_steps, 0l)
+    if (model.metal_blob && model.config.recr_mask != 0ul) {
+        sch.slice_ckpt_rows = int64(dfit.snaps)
+    }
     if (kv_fixed || model.metal_blob) {   //! the streams' device K/V stated ahead of them: a Metal-image model's streams hold a region each
         gpu_kv_fixed_room(sch.max_streams, model.config.seq_len)
         sch.kv_room = KvFixedRoom(sessions = sch.max_streams, rows = model.config.seq_len)
@@ -383,18 +388,24 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
     return <- sch
 }
 
-def private device_fit_checked(model : Model; kv_dtype : KVDtype; streams : int64) : DeviceFit {
+[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#device-home-checkpoints")]
+def private device_fit_checked(model : Model; kv_dtype : KVDtype; streams : int64) : tuple<fit : DeviceFit; snaps : int> {
     let kdt = kv_codec_for(model.config, kv_dtype)
-    let fit = device_home_fit(model, kdt, kdt, streams, 0ul)
+    let snaps = device_home_snaps(model, kdt, streams)   //! a recurrent slice's checkpoint rows: the most the device holds, down to one
+    let fit = device_home_fit(model, kdt, kdt, streams, 0ul, snaps)
     let why = device_fit_why(fit, streams, model.config.seq_len, kdt)
     if (!empty(why)) {
         panic("dasllama_scheduler: {why}")
     }
-    return fit
+    return (fit = fit, snaps = snaps)
 }
 
 //! why `streams` streams of `rows` rows of `kdt` K/V pass the working set `fit` reads, the bytes named; "" where they fit or `fit` names none
 def device_fit_why(fit : DeviceFit; streams, rows : int64; kdt : KVDtype) : string {
+    let arena = fit.regions + fit.states
+    if (fit.buffer_max > 0ul && arena > fit.buffer_max) {
+        return "{streams} stream(s) of {rows} rows of {kdt} K/V in {fit.slices} region(s) take {int64(arena >> 20ul)} MiB of regions and recurrent state, past the device's largest buffer of {int64(fit.buffer_max >> 20ul)} MiB, which holds them as one arena: serve fewer streams or a shorter context"
+    }
     let need = fit_need(fit, 0ul)
     return "" if (fit_holds(fit, need))
     return "{streams} stream(s) of {rows} rows of {kdt} K/V in {fit.slices} region(s) - the other schedulers' streams and the regions asked beside them - take {int64(fit.regions >> 20ul)} MiB of regions and {int64(fit.states >> 20ul)} MiB of recurrent state beside {int64(fit.image >> 20ul)} MiB of weights - {int64(need >> 20ul)} MiB, past the device's working set of {int64(fit.working_set >> 20ul)} MiB: serve fewer streams or a shorter context"
@@ -909,6 +920,7 @@ def private device_session_in_spare(m : Model; var sch : Scheduler) : Session {
     let t_make = ref_time_ticks()
     let held = kept.bytes
     var s <- create_device_session(m, m.metal_blob ? sch.kv_dtype : gpu_device_session_dtype(), kept)   //! the Metal home serves the scheduler's codec, the driver its armed one
+    s.dn_slice_snaps = int(sch.slice_ckpt_rows)   //! its slice keeps the rows the scheduler's checkpoint stops plan
     if (g_env_gpu.gpu_prof) {
         to_log(LOG_INFO, "device session made in {get_time_usec(t_make) / 1000} ms inside {held >> 20l} MB of a reaped session's buffers\n")
     }
@@ -1044,7 +1056,7 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
                 st.session.n_past = 0l
             }
             adopt_spans(st, matched)
-            device_checkpoints_plan(st, sch.queue[0], matched)
+            device_checkpoints_plan(st, sch.queue[0], matched, device_checkpoint_rows(sch))
             st.n_prefilled = matched
             st.n_cached = matched
             sch.cached_tokens += matched
@@ -1937,12 +1949,15 @@ def checkpoint_stops_plan(marks : int64[4]; matched, n, rows : int64) : int64[4]
 def device_checkpoint_marks(req : PendingReq) : int64[4]
     => fixed_array(req.system_at, req.messages_end_at, req.stable_at, req.system_head_at)
 
+//! the checkpoint rows a device-home recurrent stream's region keeps: its slice's on Metal, the whole-model driver's elsewhere
+def private device_checkpoint_rows(sch : Scheduler) : int64 => sch.slice_ckpt_rows > 0l ? sch.slice_ckpt_rows : gpu_device_kv_checkpoint_rows()
+
 //! a device-home recurrent stream's checkpoint stops: the request's openings, its last message's start and end, each past the
 //! adopted rows and short of the prompt's end, in order - its region keeps the state at each for a later request that shares it
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#device-home-checkpoints")]
-def private device_checkpoints_plan(var st : Stream; req : PendingReq; matched : int64) {
+def private device_checkpoints_plan(var st : Stream; req : PendingReq; matched, rows : int64) {
     return if (empty(st.session.dn_state_prefix))
-    let fields = checkpoint_stops_plan(device_checkpoint_marks(req), matched, long_length(st.prompt), gpu_device_kv_checkpoint_rows())
+    let fields = checkpoint_stops_plan(device_checkpoint_marks(req), matched, long_length(st.prompt), rows)
     st.ckpt_head_at = fields[0]
     st.ckpt_sys_at = fields[1]
     st.ckpt_at = fields[2]

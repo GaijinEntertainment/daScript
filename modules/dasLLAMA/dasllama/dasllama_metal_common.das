@@ -131,6 +131,20 @@ var @scratch g_step_trace : array<MetalDecodeStepTrace>   // capacity-capped tra
 var g_step_trace_cap = 0l
 var g_step_trace_t0 = 0l
 
+//! A recurrent model's state in a slice: one copy of the state (`rb` bytes: the state planes, then from `conv_off` the conv
+//! history), `DN_REGIONS` copies of it and the n-gram ring behind them (`live` bytes), then `snaps` checkpoint rows, each a copy
+//! and a ring; `half` the state planes hold half floats
+[arch(at="../ARCHITECTURE_GPU_MTP.md#dn-slot-pool")]
+struct DnSliceShape {
+    rb : uint64
+    conv_off : uint64
+    ring : uint64
+    live : uint64
+    snaps : int
+    half : bool
+    bytes : uint64   //! the whole area: `live` and the rows
+}
+
 //! A session's K/V region: a slice of the one arena buffer (`g_arena`), cut at the session's first step for the model's whole
 //! context and held until the session's release. It is the session's only K/V - the host keeps no copy.
 struct KvRegion {
@@ -146,10 +160,12 @@ struct KvRegion {
     pinned : bool         //! a live device-home session holds it (`Session.kv_pinned`): no other session takes it
     koff : uint64         //! arena byte offset of the K plane (a slab a layer)
     voff : uint64         //! ... and the V plane's: one slice carries both
-    bytes : uint64        //! slice size (k + v planes, the indexer's planes behind them)
+    bytes : uint64        //! slice size (k + v planes, the indexer's planes behind them, a recurrent model's state behind those)
     qsa : bool            //! the slice holds an indexer model's key planes
     qoff : uint64         //! ... the raw keys', a slot after a slot of `cap_rows` positions
     qpool : uint64        //! ... and the pooled keys', a slot after a slot of the positions' blocks
+    dn : DnSliceShape     //! a recurrent model's state the slice carries (`dn.bytes` 0 = none)
+    dnoff : uint64        //! ... its arena byte offset: the live copies and the n-gram ring, then the checkpoint rows
 }
 
 var @scratch g_kv_regions : table<uint64; KvRegion>   // per-session regions; hot [] after key_exists is a hit
@@ -529,7 +545,7 @@ var g_pso_dn_step_fused : MetalComputePipeline?   //! the single row's conv + sc
 var g_pso_dn_rows_fused : MetalComputePipeline?   //! a group's rows through conv + scan + gate in one dispatch (the verify)
 var g_pso_dn_rows_fold : MetalComputePipeline?    //! ... with the previous verify's kept rows folded at its head
 var g_pso_dn_scan_h : MetalComputePipeline?    // its stamp over half rows and prepared gates
-var g_pso_dn_scan_st16 : MetalComputePipeline?         //! the recurrent stamps over a state kept as halves (`dn_pool_state_half`)
+var g_pso_dn_scan_st16 : MetalComputePipeline?         //! the recurrent stamps over a state kept as halves (`dn_step_state_half`)
 var g_pso_dn_step_fused_st16 : MetalComputePipeline?
 var g_pso_dn_rows_fused_st16 : MetalComputePipeline?
 var g_pso_dn_rows_fold_st16 : MetalComputePipeline?
@@ -1922,39 +1938,74 @@ def private kv_region_qsa_bytes(t : Model; kdt, vdt : KVDtype; cap : int64) : tu
 
 //! the slice a session of `t` holds: a flat layer's rows at the model's context, a ring's own rows past them - `vbytes` the V
 //! plane and the indexer's planes behind it
-def private kv_region_shape(t : Model; s : Session) => kv_region_shape(t, s.kv_dtype_k, s.kv_dtype_v)
+def private kv_region_shape(t : Model; s : Session) => kv_region_shape(t, s.kv_dtype_k, s.kv_dtype_v, s.dn_slice_snaps > 0 ? s.dn_slice_snaps : RDEC_DN_SNAPS)
 
-def private kv_region_shape(t : Model; kdt, vdt : KVDtype) : tuple<cap : int64; kbytes : uint64; vbytes : uint64; qraw : uint64; qpool : uint64> {
+def private kv_region_shape(t : Model; kdt, vdt : KVDtype; snaps : int) : tuple<cap : int64; kbytes : uint64; vbytes : uint64; qraw : uint64; qpool : uint64; dn : DnSliceShape> {
     kv_region_layout_ensure(t)
     let m & = unsafe(g_kv_region_layout)
     let cap = t.config.seq_len
     let q = kv_region_qsa_bytes(t, kdt, vdt, cap)
     return (cap = cap, kbytes = uint64(cap * kv_row_bytes(kdt, m.flat_total) + kv_row_bytes(kdt, m.ring_total)),
             vbytes = uint64(cap * kv_row_bytes(vdt, m.flat_total) + kv_row_bytes(vdt, m.ring_total)) + q.raw + q.pool,
-            qraw = q.raw, qpool = q.pool)
+            qraw = q.raw, qpool = q.pool, dn = dn_slice_shape(t, snaps))
 }
+
+var private g_metal_dn_snaps_probe = 0   //! a test's `DASLLAMA_GPU_DN_SNAPS` in process (0: the knob's)
+
+//! Test seam: the checkpoint rows a scheduler made from here on picks for its recurrent slices, as `DASLLAMA_GPU_DN_SNAPS` would
+//! name them (0 hands the pick back to the knob)
+def public set_metal_dn_snaps_(rows : int) {
+    g_metal_dn_snaps_probe = rows
+}
+
+//! Test seam: the rows `set_metal_dn_snaps_` set
+def public get_metal_dn_snaps_ : int => g_metal_dn_snaps_probe
+
+//! `DeviceHomeSeat.snaps`: the checkpoint rows a recurrent `t`'s slices keep by the discrete homes' rule -
+//! `DASLLAMA_GPU_DN_SNAPS`'s count, else the most of `RDEC_DN_SNAPS` down to one whose `sessions` slices of `kdt` K/V fit the
+//! device's working set beside the weights and its largest buffer, the arena; one where none does, the scheduler's fit then
+//! refusing by name
+[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#device-home-checkpoints")]
+def private metal_dn_snaps_pick(t : Model; kdt : KVDtype; sessions : int64) : int {
+    return RDEC_DN_SNAPS if (t.config.recr_mask == 0ul)
+    let asked = g_metal_dn_snaps_probe > 0 ? g_metal_dn_snaps_probe : int(g_env_gpu.gpu_dn_snaps)
+    let pick = rdec_dn_snaps_pick(asked) $(rows : int) : bool {
+        let fit = metal_kv_fit(t, kdt, kdt, sessions, 0ul, rows)
+        return (fit.working_set == 0ul || fit.image + fit.regions + fit.states <= fit.working_set) && (fit.buffer_max == 0ul || fit.regions + fit.states <= fit.buffer_max)
+    }
+    dn_snaps_say("metal - a stream's slice", "the device's working set", "the device's working set holds", int64(asked), pick.rows)
+    return pick.rows
+}
+
+//! the state a slice of `t` carries, `snaps` checkpoint rows behind its live state: none for a model with no recurrent layer
+[arch(at="../ARCHITECTURE_GPU_MTP.md#dn-slot-pool")]
+def private dn_slice_shape(t : Model; snaps : int) : DnSliceShape {
+    let c = t.config
+    return DnSliceShape() if (c.recr_mask == 0ul)
+    let layers = recurrent_layer_count(c)
+    let half = dn_state_half(t)
+    let sbytes = uint64(layers * dn_layer_state_floats(c) * rdec_dn_state_elem_bytes(half))
+    let rb = sbytes + uint64(layers * dn_layer_conv_floats(c, dn_conv_dim(c)) * 4l)
+    let ring = has_ple_ngram(c) ? uint64(ple_hist_rows(c) * hc_dim(c) * 4l) : 0ul
+    let live = rb * uint64(DN_REGIONS) + ring
+    return DnSliceShape(rb = rb, conv_off = sbytes, ring = ring, live = live, snaps = snaps, half = half,
+        bytes = route_step_of(live + uint64(snaps) * (rb + ring)))
+}
+
+//! a slice's K/V part, its K and V planes rounded up to a route step: its recurrent state starts there
+def private kv_slice_kv_bytes(kbytes, vbytes : uint64) : uint64 => route_step_of(kbytes + vbytes)
 
 //! `bytes` rounded up to a whole route step: where a slice starts and how far the next one starts past it
 def private route_step_of(bytes : uint64) : uint64 => (bytes + ROUTE_STEP_BYTES - 1ul) & ~(ROUTE_STEP_BYTES - 1ul)
 
 [cold_path, arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#metal-kv-arena-bytes")]
-def private metal_kv_fit(t : Model; kdt, vdt : KVDtype; sessions : int64; pool_bytes : uint64) : DeviceFit {
+def private metal_kv_fit(t : Model; kdt, vdt : KVDtype; sessions : int64; pool_bytes : uint64; snaps : int) : DeviceFit {
     return DeviceFit() if (!metal_common_init() || (g_decode_init != null && !invoke(g_decode_init)))   // the indexer's planes count where its kernels build
-    let shp = kv_region_shape(t, kdt, vdt)
-    let step = route_step_of(shp.kbytes + shp.vbytes)
-    let c = t.config
-    var state = 0ul
-    if (c.recr_mask != 0ul) {
-        let layers = recurrent_layer_count(c)
-        let floats = layers * dn_layer_state_floats(c)
-        let conv = layers * dn_layer_conv_floats(c, dn_conv_dim(c))
-        let rb = uint64(floats * rdec_dn_state_elem_bytes(dn_state_half(t)) + conv * 4l)
-        let ple = has_ple_ngram(c) ? uint64(ple_hist_rows(c) * hc_dim(c) * 4l) : 0ul
-        state = rb * uint64(DN_REGIONS) + (rb + ple) * uint64(RDEC_DN_SNAPS) + ple
-    }
+    let shp = kv_region_shape(t, kdt, vdt, snaps)
+    let kv = kv_slice_kv_bytes(shp.kbytes, shp.vbytes)
     let slices = max(gpu_kv_regions_asked(), g_kv_region_fixed_sessions + sessions)   // the arena opens for every held room's streams
-    return DeviceFit(working_set = metal_device_recommended_max_working_set_size(g_dev), slices = slices, image = t.image_bytes,
-        regions = uint64(slices) * step, states = uint64(slices) * state, pool = pool_bytes)
+    return DeviceFit(working_set = metal_device_recommended_max_working_set_size(g_dev), buffer_max = metal_max_buffer_length(g_dev), slices = slices, image = t.image_bytes,
+        regions = uint64(slices) * kv, states = uint64(slices) * shp.dn.bytes, pool = pool_bytes)
 }
 
 var private g_kv_region_fixed_sessions = 0l   //!< every session the stated rooms hold
@@ -2110,7 +2161,7 @@ def private kv_region_register {
     register_device_home_seat(DeviceHomeSeat(park = @@metal_kv_park, adopt = @@metal_kv_adopt, claim = @@metal_kv_claim,
         parked_pos = @@metal_kv_parked_pos, checkpoint = @@metal_kv_checkpoint, checkpoints = @@metal_kv_checkpoints,
         pool_down = @@metal_kv_pool_down, pool_up = @@metal_kv_pool_up, copy = @@metal_kv_copy, fit = @@metal_kv_fit, evict_first = @@metal_kv_evict_first, floor = @@metal_kv_floor, unheld = @@metal_kv_unheld, victims = @@metal_kv_victim_claims,
-        snapshot = @@metal_kv_snapshot, parked_snapshot = @@metal_kv_parked_snapshot))
+        snapshot = @@metal_kv_snapshot, parked_snapshot = @@metal_kv_parked_snapshot, snaps = @@metal_dn_snaps_pick))
     register_gpu_home_shared(@@kv_region_install_room)
     kv_region_install_room()
     register_session_admit(@@kv_region_session_admit)
@@ -2182,11 +2233,13 @@ def kv_region_set_watermark(uid : uint64; rows : int64) {
 
 //! the record of a slice cut at arena offset `off`: the K plane, the V plane behind it, and in the V plane's tail the indexer's
 //! raw keys (`qraw` bytes) then pooled keys (`qpool` bytes)
-def private kv_region_cut(t : Model; s : Session; off : uint64; cap : int64; kbytes, vbytes, qraw, qpool : uint64) : KvRegion
-    => KvRegion(uid = s.uid, kdt = s.kv_dtype_k, vdt = s.kv_dtype_v, cap_rows = cap, koff = off, voff = off + kbytes,
-        bytes = kbytes + vbytes, layout = kv_region_layout_key_of(t), ring_slack = kv_region_rings(t) > 0l ? g_kv_region_layout.slack : 0l,
+def private kv_region_cut(t : Model; s : Session; off : uint64; cap : int64; kbytes, vbytes, qraw, qpool : uint64; dn : DnSliceShape) : KvRegion {
+    let kv = kv_slice_kv_bytes(kbytes, vbytes)
+    return KvRegion(uid = s.uid, kdt = s.kv_dtype_k, vdt = s.kv_dtype_v, cap_rows = cap, koff = off, voff = off + kbytes,
+        bytes = kv + dn.bytes, layout = kv_region_layout_key_of(t), ring_slack = kv_region_rings(t) > 0l ? g_kv_region_layout.slack : 0l,
         pinned = s.kv_pinned, qsa = qraw > 0ul,
-        qoff = off + kbytes + vbytes - qraw - qpool, qpool = off + kbytes + vbytes - qpool)
+        qoff = off + kbytes + vbytes - qraw - qpool, qpool = off + kbytes + vbytes - qpool, dn = dn, dnoff = off + kv)
+}
 
 //! the arena made anew for every asked session's slice of `slice_bytes`; only while no slice is held - a slice is its
 //! session's only K/V, so under one the arena grows by a device copy instead (`arena_grow`)
@@ -2207,6 +2260,7 @@ def private arena_open(slice_bytes : uint64) {
     g_arena_free |> clear()
     g_arena_free |> push((off = 0ul, size = g_arena_bytes))
     g_arena_epoch++
+    g_dn_pool_epoch++   //! the slices' recurrent state moved with the arena
     to_log(LOG_INFO, "dasLLAMA metal decode: K/V arena of {int64(g_arena_bytes >> 20ul)} MB for {metal_kv_sessions_asked()} session(s), {int64(step >> 20ul)} MB a session\n")
 }
 
@@ -2241,6 +2295,7 @@ def private arena_grow(add : uint64) {
     arena_free_slice(g_arena_bytes, add)
     g_arena_bytes += add
     g_arena_epoch++
+    g_dn_pool_epoch++
     g_arena_grows++
     to_log(LOG_INFO, "dasLLAMA metal decode: K/V arena grown to {int64(g_arena_bytes >> 20ul)} MB for {metal_kv_sessions_asked()} session(s), {length(g_kv_regions) + length(g_parked)} slice(s) carried over\n")
 }
@@ -2306,7 +2361,7 @@ def private kv_no_region_panic {
 [cold_path]
 def private kv_region_bind(t : Model; s : Session) {
     let shp = kv_region_shape(t, s)
-    let bytes = shp.kbytes + shp.vbytes
+    let bytes = kv_slice_kv_bytes(shp.kbytes, shp.vbytes) + shp.dn.bytes
     let step = route_step_of(bytes)
     var off = -1l
     while (off < 0l) {
@@ -2325,15 +2380,17 @@ def private kv_region_bind(t : Model; s : Session) {
             kv_no_region_panic()
         }
         kv_region_quiesce()   //! no step in flight or encoded ahead writes the slice that changes hands
-        if (victim.claim != 0l) {
+        if (victim.claim != 0l) {   //! a slice's recurrent state goes with it
             kv_region_release(g_parked[victim.claim])
             g_parked |> erase(victim.claim)
+            g_dn_parked |> erase(victim.claim)
         } else {
             kv_region_release(g_kv_regions[victim.uid])
             g_kv_regions |> erase(victim.uid)
+            g_dn_slots |> erase(victim.uid)
         }
     }
-    g_kv_regions[s.uid] = kv_region_cut(t, s, uint64(off), shp.cap, shp.kbytes, shp.vbytes, shp.qraw, shp.qpool)
+    g_kv_regions[s.uid] = kv_region_cut(t, s, uint64(off), shp.cap, shp.kbytes, shp.vbytes, shp.qraw, shp.qpool, shp.dn)
     g_kv_region_bytes += bytes
 }
 
@@ -2741,6 +2798,7 @@ def private kv_region_session_released(uid : uint64) {
     kv_region_quiesce()
     kv_region_release(g_kv_regions[uid])
     g_kv_regions |> erase(uid)
+    g_dn_slots |> erase(uid)   //! its recurrent state lived in the slice
 }
 
 [cold_path]
@@ -2867,12 +2925,10 @@ def private qsa_rope_tab_release {
 [arch(at="../ARCHITECTURE_GPU_MTP.md#dn-slot-pool")]
 struct DnSlot {
     uid : uint64
-    slot : int64                        //! its slot in the pool
-    conv_off : uint64                   // byte offset of the conv-history region within a region
-    region_bytes : uint64
+    base : uint64                       //! its arena byte offset: the state area of its session's slice (`KvRegion.dnoff`)
+    shape : DnSliceShape                //! its slice's state area: a region's bytes, the conv history's offset in one, the ring, the checkpoint rows, the precision
     regions : int64
     cur : int64                         // live region index
-    bytes : uint64                      //! the slot: regions * region_bytes + the n-gram ring
     pos : int64                         // next position the GPU state expects (forward-only)
     tick : int64
     pinned : bool                       //! a live device-home session's: no other session takes the slot
@@ -2881,41 +2937,34 @@ struct DnSlot {
 }
 var @scratch g_dn_slots : table<uint64; DnSlot>   // per-session; hot [] after key_exists is a hit
 var private g_dn_parked : table<int64; DnSlot>      //! a parked claim's state, beside its K/V slice in `g_parked`
-var private g_dn_pool : MetalBuffer?   //! every session's slot, back to back
-var private g_dn_pool_slots = 0l
-var private g_dn_slot_bytes = 0ul
-var private g_dn_pool_half = false   //! the pool's state planes are half floats; the history and the n-gram ring stay floats
-var g_dn_pool_epoch = 0l   //! bumps when the pool moves - a step encoded over the old buffer is stale
-var private g_dn_ckpt : MetalBuffer?   //! every slot's checkpoint rows, made at the first checkpoint
-var private g_dn_ckpt_bytes = 0ul
-var private g_dn_pool_grows = 0l
+var g_dn_pool_epoch = 0l   //! bumps when the arena the slots sit in moves - a step encoded over the old buffer is stale
 var private g_dn_ckpt_copies = 0l
+var private g_dn_step_half = false   //! the state element of the slots the step in hand prepared: one model's step binds one
 
-//! the pool's state planes hold half floats: the recurrent stamps bound to it are the `_st16` ones
-def dn_pool_state_half() : bool => g_dn_pool_half
+//! the step in hand's state planes hold half floats: the recurrent stamps it binds are the `_st16` ones
+def dn_step_state_half() : bool => g_dn_step_half
 
-//! a state element's bytes in the pool - what a state offset in the group table counts in
-def dn_pool_state_elem() : uint64 => uint64(rdec_dn_state_elem_bytes(g_dn_pool_half))
+//! a state element's bytes in the step in hand's slots - what a state offset in the group table counts in
+def dn_step_state_elem() : uint64 => uint64(rdec_dn_state_elem_bytes(g_dn_step_half))
 
-var private g_dn_half_weights = 0ul   //! the loaded model (`model_planes_key`) the precision below was read for; 0 = none since the last load
-var private g_dn_half = false
+var private g_dn_half_of : table<uint64; bool>   //! each loaded model's (`model_planes_key`) state precision, read once a load
 
 //! Whether a load of `t` keeps its recurrent state as halves on this home: the precision asked (`set_recurrent_state`), read
 //! once a load - at the first recurrent step over the model - so naming another under live sessions moves no slot
 def dn_state_half(t : Model) : bool {
     let weights = model_planes_key(t)
-    if (g_dn_half_weights != weights) {
-        dn_state_half_read(t)
-        g_dn_half_weights = weights
+    if (!key_exists(g_dn_half_of, weights)) {
+        dn_state_half_read(t, weights)
     }
-    return g_dn_half
+    return g_dn_half_of?[weights] ?? false
 }
 
-//! the load's precision read and said
+//! the load's precision read, kept under `weights` and said
 [cold_path]   // once a load
-def private dn_state_half_read(t : Model) {
-    g_dn_half = dn_state_f16_for(t, true)
-    if (g_dn_half) {
+def private dn_state_half_read(t : Model; weights : uint64) {
+    let half = dn_state_f16_for(t, true)
+    g_dn_half_of |> insert(weights, half)
+    if (half) {
         to_log(LOG_INFO, "dasLLAMA metal: the recurrent state is half floats on the device (set_recurrent_state, the server's recurrent_state; `f32` keeps floats)\n")
     } else {
         dn_state_f32_say(t, "dasLLAMA metal", "Metal")
@@ -2923,7 +2972,7 @@ def private dn_state_half_read(t : Model) {
 }
 
 def private dn_state_half_forget {
-    g_dn_half_weights = 0ul
+    g_dn_half_of |> clear()
 }
 
 //! every slot carries three regions: a step that must not touch the live state - a verify's shadow, the greedy chain's next
@@ -2967,14 +3016,14 @@ def dn_slot_cur(uid : uint64) : int64 => g_dn_slots[uid].cur
 //! the region `uid`'s slot holds live, and its state and history bases in the pool for region `region`
 def dn_slot_region_offs(uid : uint64; region : int64) : tuple<state_off : uint64; conv_off : uint64> {
     let mr = g_dn_slots[uid]
-    let base = dn_slot_base(mr) + uint64(region) * mr.region_bytes
-    return (state_off = base, conv_off = base + mr.conv_off)
+    let base = dn_slot_base(mr) + uint64(region) * mr.shape.rb
+    return (state_off = base, conv_off = base + mr.shape.conv_off)
 }
 
 //! the n-gram ring's base in the pool for `uid`'s slot: past its regions, where `dn_slot_prepare` places it
 def dn_slot_ple_off(uid : uint64) : uint64 {
     let mr = g_dn_slots[uid]
-    return dn_slot_base(mr) + mr.region_bytes * uint64(mr.regions)
+    return dn_slot_base(mr) + mr.shape.rb * uint64(mr.regions)
 }
 
 //! `uid`'s live region, while its slot is resident at `pos` with both regions; -1 otherwise
@@ -2991,107 +3040,40 @@ def dn_slot_land(uid : uint64; region : int64; pos : int64) {
     }
 }
 
-//! the pool every slot's offsets index; it moves only inside `dn_slot_prepare`
-def dn_pool_buffer() : MetalBuffer? => g_dn_pool
+//! the buffer every slot's offsets index: the K/V arena, whose slices carry their recurrent state
+def dn_pool_buffer() : MetalBuffer? => g_arena
 
 //! `uid`'s recurrent state is held for it on the device
 def dn_slot_holds(uid : uint64) : bool => key_exists(g_dn_slots, uid)
 
-//! the state slots the pool is cut for: the K/V regions asked when it was made
-def dn_pool_slots() : int64 => g_dn_pool_slots
+//! Test witness: `uid`'s recurrent state and its checkpoint rows sit in the state area of `uid`'s own K/V slice
+def public metal_dn_in_slice_(uid : uint64) : bool {
+    return false if (!key_exists(g_dn_slots, uid) || !key_exists(g_kv_regions, uid))
+    let mr = g_dn_slots[uid]
+    let kv = g_kv_regions[uid]
+    return mr.base == kv.dnoff && dn_ckpt_row_off(mr, mr.shape.snaps) <= kv.koff + kv.bytes
+}
 
 //! the checkpoint rows saved or loaded on the device since the process started
 def dn_ckpt_copies() : int64 => g_dn_ckpt_copies
 
-def private dn_slot_base(mr : DnSlot) : uint64 => uint64(mr.slot) * g_dn_slot_bytes
+def private dn_slot_base(mr : DnSlot) : uint64 => mr.base
 
 def private dn_slot_dev(mr : DnSlot) : uint8? {
     unsafe {
-        return reinterpret<uint8?>(metal_buffer_contents(g_dn_pool)) + dn_slot_base(mr)
+        return reinterpret<uint8?>(metal_buffer_contents(g_arena)) + dn_slot_base(mr)
     }
 }
 
-//! every step that may still write a recurrent slot landed or retired - the pool moving, a slot changing hands, the host writing one
+//! every step that may still write a recurrent slot landed or retired - the arena moving, a slot changing hands, the host writing one
 [cold_path]
 def private dn_slot_quiesce {
     kv_region_quiesce()
 }
 
-//! Drops `uid`'s slot: it is free for the next session.
+//! Drops `uid`'s slot: its slice holds no state the session steps on.
 def dn_slot_drop(uid : uint64) {
     g_dn_slots |> erase(uid)
-}
-
-def private dn_ckpt_release {
-    if (g_dn_ckpt != null) {
-        metal_release(g_dn_ckpt)
-        g_dn_ckpt = null
-    }
-    g_dn_ckpt_bytes = 0ul
-}
-
-//! the times the state pool grew under held states since the process started: a test's witness
-def public metal_dn_pool_grows_ : int64 => g_dn_pool_grows
-
-//! The pool made longer for the sessions stated since it was cut, under held states: a new buffer, the slots it held copied
-//! across on the device where they stand and the checkpoint rows with them, the slots added free.
-[cold_path, arch(at="../ARCHITECTURE_GPU_MTP.md#dn-slot-pool")]
-def private dn_pool_grow {
-    dn_slot_quiesce()   //! no step encoded ahead reads or writes the pool that goes
-    let slots = metal_kv_sessions_asked()
-    var grown = metal_new_buffer(g_dev, uint64(slots) * g_dn_slot_bytes)
-    g_copy_spans |> clear()
-    grown_copy_spans(g_dn_pool, grown, 0ul, uint64(g_dn_pool_slots) * g_dn_slot_bytes)
-    var rows : MetalBuffer?
-    let rows_bytes = g_dn_ckpt_bytes / uint64(g_dn_pool_slots) * uint64(slots)
-    if (g_dn_ckpt != null) {
-        rows = metal_new_buffer(g_dev, rows_bytes)
-        grown_copy_spans(g_dn_ckpt, rows, 0ul, g_dn_ckpt_bytes)
-    }
-    invoke(g_device_copy, g_copy_spans)
-    g_copy_spans |> clear()
-    metal_release(g_dn_pool)
-    g_dn_pool = grown
-    if (rows != null) {
-        metal_release(g_dn_ckpt)
-        g_dn_ckpt = rows
-        g_dn_ckpt_bytes = rows_bytes
-    }
-    g_dn_pool_slots = slots
-    g_dn_pool_epoch++
-    g_dn_pool_grows++
-}
-
-//! The pool made anew, a slot of `slot_bytes` for every K/V region asked, its state planes halves under `half`: every
-//! state it held is gone, so it is made only while none is held or under another model's slot shape
-[cold_path]
-def private dn_pool_open(slot_bytes : uint64; half : bool) {
-    dn_slot_quiesce()   //! no step encoded ahead may write the pool that goes
-    if (g_dn_pool != null) {
-        metal_release(g_dn_pool)
-    }
-    dn_ckpt_release()
-    delete g_dn_slots
-    delete g_dn_parked
-    g_dn_pool_slots = metal_kv_sessions_asked()
-    g_dn_pool = metal_new_buffer(g_dev, uint64(g_dn_pool_slots) * slot_bytes)
-    g_dn_slot_bytes = slot_bytes
-    g_dn_pool_half = half
-    g_dn_pool_epoch++
-}
-
-//! a model swap frees a pool no live session holds a slot in
-[cold_path, arch(at="../ARCHITECTURE_GPU_MTP.md#dn-slot-pool")]
-def private dn_pool_drop_idle {
-    return if (g_dn_pool == null || !empty(g_dn_slots) || !empty(g_dn_parked))
-    dn_slot_quiesce()   //! no step encoded ahead may write the pool that goes
-    metal_release(g_dn_pool)
-    dn_ckpt_release()
-    g_dn_pool = null
-    g_dn_pool_slots = 0l
-    g_dn_slot_bytes = 0ul
-    g_dn_pool_half = false
-    g_dn_pool_epoch++
 }
 
 //! a model swap gives back every parked slice and state: their rows are the going model's, and no claim outlives them
@@ -3111,49 +3093,7 @@ def private parked_drop_all {
 def private dn_pool_reload_register {
     register_reload_prep(@@parked_drop_all)
     register_reload_prep(@@prefix_copies_forget)
-    register_reload_prep(@@dn_pool_drop_idle)
     register_reload_prep(@@dn_state_half_forget)
-}
-
-[cold_path]
-def private dn_no_slot_panic {
-    panic("dasLLAMA metal: no recurrent state slot is left for a session - the {length(g_dn_slots)} session(s) of one step or of a scheduler's live streams hold the pool, cut for {g_dn_pool_slots}: a Metal session's recurrent state lives only on the device, a slot a session that steps. Ask for the count before the first session (set_gpu_resident_regions; a scheduler states its streams)")
-}
-
-//! The slot a session with none takes: a free one, one the pool grows by where more sessions are stated than it was cut
-//! for, else the least recently prepared state no command in hand and no live device-home session holds, which is gone
-//! with it - that session starts again from position 0
-[cold_path]
-def private dn_slot_take : int64 {
-    for (slot in range64(g_dn_pool_slots)) {
-        var used = false
-        for (mr in values(g_dn_slots)) {
-            used ||= mr.slot == slot
-        }
-        for (mr in values(g_dn_parked)) {
-            used ||= mr.slot == slot
-        }
-        return slot if (!used)
-    }
-    if (g_dn_pool_slots < metal_kv_sessions_asked()) {   //! sessions stated since the pool was cut: it grows for them, and none loses its state
-        let added = g_dn_pool_slots
-        dn_pool_grow()
-        return added
-    }
-    let victim = lru_takable(g_dn_slots, g_dn_parked)
-    if (!victim.found) {
-        dn_no_slot_panic()
-    }
-    dn_slot_quiesce()   //! a step encoded ahead may still write the slot that changes hands
-    var slot = 0l
-    if (victim.claim != 0l) {
-        slot = g_dn_parked[victim.claim].slot
-        g_dn_parked |> erase(victim.claim)
-    } else {
-        slot = g_dn_slots[victim.uid].slot
-        g_dn_slots |> erase(victim.uid)
-    }
-    return slot
 }
 
 //! `uid`'s slot is resident at `pos`
@@ -3164,7 +3104,7 @@ def dn_slot_live_off(uid : uint64; pos : int64) : uint64 {
     dn_owed_settle()
     return ~0ul if (!key_exists(g_dn_slots, uid) || g_dn_slots[uid].pos != pos)
     let mr = g_dn_slots[uid]
-    return dn_slot_base(mr) + uint64(mr.cur) * mr.region_bytes
+    return dn_slot_base(mr) + uint64(mr.cur) * mr.shape.rb
 }
 
 def private dn_span_copy(var host : array<float>; var dev : uint8?; to_host : bool) {
@@ -3190,10 +3130,10 @@ def dn_spans_copy(var conv, ring : array<float>; var conv_dev, ring_dev : uint8?
     dn_span_copy(ring, ring_dev, to_host)
 }
 
-//! The host's f32 state against the pool's state plane at `dev`, which holds halves under `g_dn_pool_half`: the pool's
-//! elements widen into the host under `to_host`, the host's narrow into the pool otherwise.
-def private dn_state_span_copy(var host : array<float>; var dev : uint8?; to_host : bool) {
-    if (!g_dn_pool_half) {
+//! The host's f32 state against a slot's state plane at `dev`, which holds halves under `half`: the slot's elements widen
+//! into the host under `to_host`, the host's narrow into the slot otherwise.
+def private dn_state_span_copy(var host : array<float>; var dev : uint8?; half, to_host : bool) {
+    if (!half) {
         dn_span_copy(host, dev, to_host)
         return
     }
@@ -3211,66 +3151,62 @@ def private dn_state_span_copy(var host : array<float>; var dev : uint8?; to_hos
 //! its one copy past the regions: slot to host under `to_host`, host to slot otherwise.
 def private dn_slot_copy(var s : Session; mr : DnSlot; region : int64; to_host : bool) {
     var dev = dn_slot_dev(mr)
-    let base = uint64(region) * mr.region_bytes
+    let base = uint64(region) * mr.shape.rb
     unsafe {
-        dn_state_span_copy(s.dn_state, dev + base, to_host)
-        dn_spans_copy(s.dn_conv_state, s.ple_conv_hist, dev + base + mr.conv_off, dev + mr.region_bytes * uint64(mr.regions), to_host)
+        dn_state_span_copy(s.dn_state, dev + base, mr.shape.half, to_host)
+        dn_spans_copy(s.dn_conv_state, s.ple_conv_hist, dev + base + mr.shape.conv_off, dev + mr.shape.rb * uint64(mr.regions), to_host)
     }
 }
 
+
 [cold_path]
-def private dn_pool_shape_panic(live : int) {
-    panic("dasLLAMA metal: a recurrent state of another shape asks for the state pool while {live} live device-home session(s) hold their state in it - the pool holds one state shape, so two recurrent models of different shapes do not serve device-home streams at once on Metal: finish the other model's streams first, or serve one of them")
+def private dn_slice_shape_panic(dn : DnSliceShape; rb, ring : uint64; half : bool) {
+    panic("dasLLAMA metal: a session's recurrent state ({rb} bytes a copy, a {ring}-byte ring, half {half}) is not the shape its K/V slice was cut for ({dn.rb} bytes, {dn.ring}, half {dn.half}) - the slice was cut under another precision or model")
 }
 
 //! A region is [state planes][conv planes]; the n-gram PLE conv ring sits ONCE past every region - it rides
 //! the recurrent slot because it is the same kind of state (forward-only, per session, synced from the CPU
 //! prefix), but the verify's shadow flip must never retire it: its rows land only for committed positions
-def dn_slot_prepare(var s : Session; pos : int64; half : bool; joint : bool = false) : tuple<ok : bool; buf : MetalBuffer?; state_off : uint64; conv_off : uint64; state_alt : uint64; conv_alt : uint64; ple_off : uint64> {
+def dn_slot_prepare(t : Model; var s : Session; pos : int64; joint : bool = false) : tuple<ok : bool; buf : MetalBuffer?; state_off : uint64; conv_off : uint64; state_alt : uint64; conv_alt : uint64; ple_off : uint64> {
     dn_owed_settle()
     let regions = DN_REGIONS
+    let have = key_exists(g_dn_slots, s.uid)
+    let half = have ? g_dn_slots[s.uid].shape.half : dn_state_half(t)   //! a held slot steps on the precision it was cut in
     let sbytes = uint64(long_length(s.dn_state) * rdec_dn_state_elem_bytes(half))
     let cbytes = uint64(long_length(s.dn_conv_state)) * 4ul
     let pbytes = uint64(long_length(s.ple_conv_hist)) * 4ul
     let rb = sbytes + cbytes
-    let total = rb * uint64(regions) + pbytes
     if (sbytes == 0ul) {
         return (ok = false, buf = null, state_off = 0ul, conv_off = 0ul, state_alt = 0ul, conv_alt = 0ul, ple_off = 0ul)
     }
     if (!joint) {
         g_kv_region_cmd_tick = g_tick
     }
-    let idle = empty(g_dn_slots) && empty(g_dn_parked)
-    if (g_dn_pool != null && (g_dn_slot_bytes != total || g_dn_pool_half != half)) {
-        var live = 0
-        for (mr in values(g_dn_slots)) {
-            live += mr.pinned ? 1 : 0
-        }
-        if (live > 0) {   //! the pool holds one state shape: made anew for this one it would drop the states live streams step on
-            dn_pool_shape_panic(live)
-        }
-    }
-    if (g_dn_pool == null || g_dn_slot_bytes != total || g_dn_pool_half != half || (idle && g_dn_pool_slots != metal_kv_sessions_asked())) {
-        dn_pool_open(total, half)
-    }
-    let have = key_exists(g_dn_slots, s.uid)
     let cpu_prefix = s.dn_pos == pos
     if (!have && pos != 0l && !cpu_prefix) {
         return (ok = false, buf = null, state_off = 0ul, conv_off = 0ul, state_alt = 0ul, conv_alt = 0ul, ple_off = 0ul)
     }
     if (!have) {
-        let slot = dn_slot_take()
-        g_dn_slots[s.uid] = DnSlot(uid = s.uid, slot = slot, conv_off = sbytes, region_bytes = rb, regions = regions,
-            cur = 0l, bytes = total, pos = -1l, pinned = s.kv_pinned)
+        if (!key_exists(g_kv_regions, s.uid)) {   //! the state lives in the session's slice: a state asked ahead of its K/V cuts the slice
+            kv_region_bind(t, s)
+        }
+        let dn = g_kv_regions[s.uid].dn
+        if (dn.rb != rb || dn.ring != pbytes || dn.half != half) {
+            dn_slice_shape_panic(dn, rb, pbytes, half)
+        }
+        g_dn_slots[s.uid] = DnSlot(uid = s.uid, base = g_kv_regions[s.uid].dnoff, shape = dn, regions = regions, cur = 0l, pos = -1l,
+            pinned = s.kv_pinned)
     }
+    g_dn_step_half = half
     if (pos == 0l || g_dn_slots[s.uid].pos != pos) {
         dn_slot_quiesce()   //! the host writes the slot below: no step encoded ahead may still write any region
     }
     if (pos == 0l) {
         // fresh conversation: zero every region (dn_reset's GPU half). Safe on unified memory —
         // no step of this session is in flight at pos 0 (spec is clipped for recurrent models)
+        let live = int(g_dn_slots[s.uid].shape.live)
         unsafe {
-            memset8(dn_slot_dev(g_dn_slots[s.uid]), 0u8, int(total))
+            memset8(dn_slot_dev(g_dn_slots[s.uid]), 0u8, live)
         }
         g_dn_slots[s.uid].cur = 0l
         g_dn_slots[s.uid].pos = 0l
@@ -3287,12 +3223,13 @@ def dn_slot_prepare(var s : Session; pos : int64; half : bool; joint : bool = fa
     }
     g_tick++
     g_dn_slots[s.uid].tick = g_tick
+    g_kv_regions[s.uid].tick = g_tick   //! the slice the state sits in is the command's too: a session the command binds next takes neither
     let mr = g_dn_slots[s.uid]   // cheap copy — one lookup per statement (table re-hash safety)
     let sb = dn_slot_base(mr)
-    let base = sb + uint64(mr.cur) * mr.region_bytes
-    let alt = sb + uint64(dn_region_next(mr.cur)) * mr.region_bytes
-    return (ok = true, buf = g_dn_pool, state_off = base, conv_off = base + mr.conv_off,
-        state_alt = alt, conv_alt = alt + mr.conv_off, ple_off = sb + mr.region_bytes * uint64(mr.regions))
+    let base = sb + uint64(mr.cur) * mr.shape.rb
+    let alt = sb + uint64(dn_region_next(mr.cur)) * mr.shape.rb
+    return (ok = true, buf = g_arena, state_off = base, conv_off = base + mr.shape.conv_off,
+        state_alt = alt, conv_alt = alt + mr.shape.conv_off, ple_off = sb + mr.shape.rb * uint64(mr.regions))
 }
 
 //! the slot's live region into the session's host arrays, `dn_pos` the slot's position: the host
@@ -3345,26 +3282,22 @@ def private dn_ckpt_at(mr : DnSlot; pos : int64) : int {
 [cold_path, arch(at="../ARCHITECTURE_GPU_MTP.md#dn-slot-pool"), arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#metal-kv-arena-bytes")]
 def private dn_ckpt_copy(mr : DnSlot; row : int; save : bool) {
     dn_slot_quiesce()   //! no step in flight writes the region the copy reads or the one it writes
-    let rb = mr.region_bytes
-    let ring = mr.bytes - rb * uint64(mr.regions)
-    if (g_dn_ckpt == null) {
-        g_dn_ckpt_bytes = uint64(g_dn_pool_slots * int64(RDEC_DN_SNAPS)) * (rb + ring)
-        g_dn_ckpt = metal_new_buffer(g_dev, g_dn_ckpt_bytes)
-    }
+    let rb = mr.shape.rb
+    let ring = mr.shape.ring
     let slot = dn_slot_base(mr)
     let live = slot + uint64(save ? mr.cur : 0l) * rb
     let kept = dn_ckpt_row_off(mr, row)
     let ring_at = slot + rb * uint64(mr.regions)
     g_copy_spans |> clear()
     if (save) {
-        g_copy_spans |> push(DeviceCopy(src = g_dn_pool, soff = live, dst = g_dn_ckpt, doff = kept, bytes = rb))
+        g_copy_spans |> push(DeviceCopy(src = g_arena, soff = live, dst = g_arena, doff = kept, bytes = rb))
     } else {
-        g_copy_spans |> push(DeviceCopy(src = g_dn_ckpt, soff = kept, dst = g_dn_pool, doff = live, bytes = rb))
+        g_copy_spans |> push(DeviceCopy(src = g_arena, soff = kept, dst = g_arena, doff = live, bytes = rb))
     }
     if (ring > 0ul && save) {
-        g_copy_spans |> push(DeviceCopy(src = g_dn_pool, soff = ring_at, dst = g_dn_ckpt, doff = kept + rb, bytes = ring))
+        g_copy_spans |> push(DeviceCopy(src = g_arena, soff = ring_at, dst = g_arena, doff = kept + rb, bytes = ring))
     } elif (ring > 0ul) {
-        g_copy_spans |> push(DeviceCopy(src = g_dn_ckpt, soff = kept + rb, dst = g_dn_pool, doff = ring_at, bytes = ring))
+        g_copy_spans |> push(DeviceCopy(src = g_arena, soff = kept + rb, dst = g_arena, doff = ring_at, bytes = ring))
     }
     invoke(g_device_copy, g_copy_spans)
     g_copy_spans |> clear()
@@ -3381,8 +3314,9 @@ def private metal_kv_checkpoint(s : Session) : bool {
     var row = dn_ckpt_at(mr, mr.pos)
     if (row < 0) {
         row = 0
-        for (p, used, i in mr.ckpt_pos, mr.ckpt_used, count()) {
-            if (p == 0l || (mr.ckpt_pos[row] != 0l && used < mr.ckpt_used[row])) {
+        for (i in range(mr.shape.snaps)) {   //! the rows its slice keeps
+            let p = mr.ckpt_pos[i]
+            if (p == 0l || (mr.ckpt_pos[row] != 0l && mr.ckpt_used[i] < mr.ckpt_used[row])) {
                 row = i
             }
             break if (p == 0l)
@@ -3421,7 +3355,7 @@ def private dn_slot_snapshot(mr : DnSlot; at : int64; like : Session; var into :
         return <- DnSnapshot(pos = -1l)
     }
     dn_slot_quiesce()   //! no step in flight still writes the state the host reads
-    let rb = mr.region_bytes
+    let rb = mr.shape.rb
     snap.state |> reserve(long_length(like.dn_state))
     snap.state |> resize(long_length(like.dn_state))
     snap.conv |> reserve(long_length(like.dn_conv_state))
@@ -3434,11 +3368,11 @@ def private dn_slot_snapshot(mr : DnSlot; at : int64; like : Session; var into :
         var base = dn_slot_dev(mr) + uint64(mr.cur) * rb
         var ringp = dn_slot_dev(mr) + rb * uint64(mr.regions)
         if (row >= 0) {
-            base = reinterpret<uint8?>(metal_buffer_contents(g_dn_ckpt)) + dn_ckpt_row_off(mr, row)
+            base = reinterpret<uint8?>(metal_buffer_contents(g_arena)) + dn_ckpt_row_off(mr, row)
             ringp = base + rb
         }
-        dn_state_span_copy(snap.state, base, true)
-        dn_spans_copy(snap.conv, snap.ple_hist, base + mr.conv_off, ringp, true)
+        dn_state_span_copy(snap.state, base, mr.shape.half, true)
+        dn_spans_copy(snap.conv, snap.ple_hist, base + mr.shape.conv_off, ringp, true)
     }
     snap.pos = at
     return <- snap
@@ -3482,9 +3416,9 @@ def private dn_claim_slot(claim : int64) : tuple<found : bool; mr : DnSlot> {
     return (found = false, mr = DnSlot())
 }
 
-//! the byte offset of checkpoint row `row` of `mr`'s slot in the checkpoint buffer: a row the live region and the n-gram ring
+//! the arena byte offset of checkpoint row `row` of `mr`'s slot: behind the slot in its slice, a row a region and the n-gram ring
 def private dn_ckpt_row_off(mr : DnSlot; row : int) : uint64
-    => uint64(mr.slot * int64(RDEC_DN_SNAPS) + int64(row)) * (mr.bytes - mr.region_bytes * uint64(mr.regions - 1l))
+    => mr.base + mr.shape.live + uint64(row) * (mr.shape.rb + mr.shape.ring)
 
 //! the slot, live or parked, holding `claim`'s state at `npos`, and the checkpoint row holding it (-1: the live region); `found` false where none does
 def private dn_state_source(claim, npos : int64) : tuple<found : bool; slot : DnSlot; row : int> {
@@ -3497,25 +3431,25 @@ def private dn_state_source(claim, npos : int64) : tuple<found : bool; slot : Dn
 
 [cold_path, arch(at="../ARCHITECTURE_GPU_MTP.md#dn-slot-pool")]
 def private dn_slot_copy_in(s : Session; src : DnSlot; row : int; npos : int64) {
-    let slot = dn_slot_take()
-    let mr = DnSlot(uid = s.uid, slot = slot, conv_off = src.conv_off, region_bytes = src.region_bytes, regions = src.regions,
-        cur = 0l, bytes = src.bytes, pos = npos, pinned = s.kv_pinned, tick = ++g_tick)
-    let rb = src.region_bytes
-    let ring = src.bytes - rb * uint64(src.regions)
+    let dst = g_kv_regions[s.uid]
+    let mr = DnSlot(uid = s.uid, base = dst.dnoff, shape = dst.dn, regions = src.regions, cur = 0l, pos = npos, pinned = s.kv_pinned,
+        tick = ++g_tick)
+    let rb = src.shape.rb
+    let ring = src.shape.ring
     let to = dn_slot_base(mr)
     let ring_to = to + rb * uint64(mr.regions)
     g_copy_spans |> clear()
     if (row >= 0) {
         let kept = dn_ckpt_row_off(src, row)
-        g_copy_spans |> push(DeviceCopy(src = g_dn_ckpt, soff = kept, dst = g_dn_pool, doff = to, bytes = rb))
+        g_copy_spans |> push(DeviceCopy(src = g_arena, soff = kept, dst = g_arena, doff = to, bytes = rb))
         if (ring > 0ul) {
-            g_copy_spans |> push(DeviceCopy(src = g_dn_ckpt, soff = kept + rb, dst = g_dn_pool, doff = ring_to, bytes = ring))
+            g_copy_spans |> push(DeviceCopy(src = g_arena, soff = kept + rb, dst = g_arena, doff = ring_to, bytes = ring))
         }
     } else {
         let from = dn_slot_base(src)
-        g_copy_spans |> push(DeviceCopy(src = g_dn_pool, soff = from + uint64(src.cur) * rb, dst = g_dn_pool, doff = to, bytes = rb))
+        g_copy_spans |> push(DeviceCopy(src = g_arena, soff = from + uint64(src.cur) * rb, dst = g_arena, doff = to, bytes = rb))
         if (ring > 0ul) {
-            g_copy_spans |> push(DeviceCopy(src = g_dn_pool, soff = from + rb * uint64(src.regions), dst = g_dn_pool, doff = ring_to, bytes = ring))
+            g_copy_spans |> push(DeviceCopy(src = g_arena, soff = from + rb * uint64(src.regions), dst = g_arena, doff = ring_to, bytes = ring))
         }
     }
     invoke(g_device_copy, g_copy_spans)
@@ -4724,14 +4658,7 @@ def metal_common_release {
     delete g_parked   //! the arena goes below: a parked claim's rows go with it
     delete g_dn_slots
     delete g_dn_parked
-    if (g_dn_pool != null) {
-        metal_release(g_dn_pool)
-        g_dn_pool = null
-    }
-    dn_ckpt_release()
     pool_wraps_release()
-    g_dn_pool_slots = 0l
-    g_dn_slot_bytes = 0ul
     g_kv_region_bytes = 0ul
     if (g_arena != null) {
         metal_release(g_arena)

@@ -8,9 +8,11 @@ the regions and the route entries.
 
 **A Metal-image model's session holds no host K/V: its region - a slice of one device buffer, the arena - is its only copy.**
 `create_session` allocates no cache for it (the paged constructor takes no page), every step and window writes its rows in
-the region, and nothing reads them back. The slice is cut at the session's first step (`kv_region_prepare`) for the model's
-whole context - a flat layer's rows at `seq_len`, a sliding layer's ring past them
-(`ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring`), an indexer model's key planes behind the V plane - and held until the
+the region, and nothing reads them back. The slice is cut at the session's first step, copy or recurrent state
+(`kv_region_bind`) for the model's whole context - a flat layer's rows at `seq_len`, a sliding layer's ring past them
+(`ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring`), an indexer model's key planes behind the V plane, and a recurrent model's
+state behind the K/V part (`ARCHITECTURE_GPU_MTP.md#dn-slot-pool`, the checkpoint rows the session's scheduler picked) - and
+held until the
 session's release gives it back (`kv_region_session_released`) or another session takes it. A session's history is the rows the
 device wrote, `[0, watermark)`: a call under the watermark steps the history back, which moves nothing since a row sits at its
 position; a call past it panics (`kv_region_gap_panic`), because no copy exists to bring the rows between from - and a session

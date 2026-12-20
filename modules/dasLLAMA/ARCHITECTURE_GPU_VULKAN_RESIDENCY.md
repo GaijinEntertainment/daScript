@@ -163,7 +163,9 @@ value heads of 128, a 8192-channel conv of 3 taps) a row is 2.19 MiB a layer, 65
 of 128) a row is 158 MiB, 632 MiB a region at four. The scheduler's
 device mode plans a recurrent stream's stops at the request's openings and its last message's start and end
 (`device_checkpoints_plan` over `checkpoint_stops_plan`, the markers the host prefix cache keeps checkpoints at), as many as the region keeps rows
-(`gpu_device_kv_checkpoint_rows`) in the order later requests take them up - the system opening, the messages' end (the conversation's next turn
+(`gpu_device_kv_checkpoint_rows`; on the Metal home, whose regions are its streams' K/V slices, the rows the scheduler's
+fit picked by the same rule over the device's working set - `metal_dn_snaps_pick` from `device_fit_checked` - and handed to
+each of its sessions, so its stops and its slices agree) in the order later requests take them up - the system opening, the messages' end (the conversation's next turn
 and the same prompt asked again attach there), the last message's start (the history a retried last turn keeps), the
 opening's head - and a window ends at the stop past its rows (`take_within_rows` over `take_within_stops`), two stops on one row
 leaving it at neither's state: a stop inside a window the window chain

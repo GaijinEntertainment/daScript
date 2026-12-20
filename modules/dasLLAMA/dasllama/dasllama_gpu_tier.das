@@ -2098,6 +2098,16 @@ def public set_rdec_dn_snaps(rows : int) {
     g_rdec_dn_snaps = clamp(rows, 1, RDEC_DN_SNAPS)
 }
 
+//! the checkpoint rows `rows` a recurrent region of `home` keeps said once picked: the knob's count `asked` where one is
+//! named, with the bounds it is held to, else the rows `room` (what decides the fit) gave up; `most` says what holds them
+def public dn_snaps_say(home, room, most : string; asked : int64; rows : int) {
+    if (asked > 0l) {
+        to_log(LOG_INFO, "dasLLAMA: {home} keeps {rows} recurrent checkpoint rows as asked (DASLLAMA_GPU_DN_SNAPS={asked}, held to 1 .. {RDEC_DN_SNAPS}, whether {room} fits them or not; unset it, or set it to 0, for the most {room} holds)\n")
+    } elif (rows < RDEC_DN_SNAPS) {
+        to_log(LOG_INFO, "dasLLAMA: {home} keeps {rows} of {RDEC_DN_SNAPS} recurrent checkpoint rows, the most {most} (DASLLAMA_GPU_DN_SNAPS names a count)\n")
+    }
+}
+
 //! The rows a region keeps out of the knob's count `asked` (0 = unasked) and `fits`, the plan's answer at a count: a named
 //! count, held to 1 .. `RDEC_DN_SNAPS`, stands whether the plan fits it or not; unasked, the most of `RDEC_DN_SNAPS` down to
 //! one that fits, and one where none does

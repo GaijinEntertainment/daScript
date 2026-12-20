@@ -145,6 +145,13 @@ def test_scheduler_device_fit(t : T?) {
     t |> success(find(why, "8 stream(s) of 4096 rows of f16 K/V in 12 region(s)") == 0 && find(why, "600 MiB of regions") >= 0 && find(why, "1050 MiB, past the device's working set of 1000 MiB") >= 0,
         "past the working set: refused with the bytes named: {why}")
     t |> equal(device_fit_why(DeviceFit(image = 1ul << 40ul), 8l, 4096l, KVDtype.f16), "", "a device that names no working set refuses nothing")
+    let wide = DeviceFit(working_set = 1000ul * mib, buffer_max = 520ul * mib, slices = 12l, image = 400ul * mib, regions = 500ul * mib, states = 50ul * mib)
+    let past = device_fit_why(wide, 8l, 4096l, KVDtype.f16)
+    t |> success(find(past, "550 MiB of regions and recurrent state, past the device's largest buffer of 520 MiB") >= 0,
+        "under the working set but past the largest buffer, which holds the arena: refused by name: {past}")
+    var room = fit
+    room.buffer_max = 550ul * mib
+    t |> equal(device_fit_why(room, 8l, 4096l, KVDtype.f16), "", "... the arena at the largest buffer: served (the control)")
     t |> success(device_pool_choice(DevicePoolMode.auto_fit, fit, 40ul * mib), "auto: a pool that fits beside them is kept")
     t |> success(!device_pool_choice(DevicePoolMode.auto_fit, fit, 60ul * mib), "auto: a pool past the working set is not kept")
     t |> success(device_pool_choice(DevicePoolMode.on, fit, 60ul * mib), "on: the pool is kept past the working set")
