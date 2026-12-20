@@ -52,7 +52,7 @@ def vk_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidde
     let dt = kv_dtype_of(kv_dtype)
     let kvtq4 = dt == KVDtype.tq4
     let kvq = kv_block_codec(dt)
-    let pf_reads_f16 = dt != KVDtype.f32
+    let pf_flash_mirror = dt != KVDtype.f32
     let unit_bytes = kv_unit_bytes(dt)
     let mir_slack_units = kv_row_units(dt, RDEC_MIR_SLACK)
     let gated_stamp = q_gated && !kvtq4
@@ -61,11 +61,6 @@ def vk_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidde
     let byte_offset_ok = !kvq || mir_bound * unit_bytes <= RDEC_CODEC_BYTE_SPAN
     if (!vk_range_ok(mir_bound * unit_bytes) || mir_bound > 4_294_967_295l || !byte_offset_ok) {
         to_log(LOG_WARNING, "dasLLAMA vulkan resident: a KV mirror slab ({n_attn} layers over {n_slabs} slabs x {seq_cap} positions, {mir_units} units a region plus the {mir_slack_units} slack) exceeds maxStorageBufferRange {vk_max_storage_range()} / the 32-bit word index / a block codec's 32-bit byte offset\n")
-        return false
-    }
-    let shadow_bytes = kvq ? (seq_cap * kv_dim + RDEC_MIR_SLACK) * 2l : 0l
-    if (!vk_range_ok(shadow_bytes)) {
-        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the block-codec mirror's f16 shadow ({seq_cap} positions x a {kv_dim}-wide row, {shadow_bytes} bytes) exceeds maxStorageBufferRange {vk_max_storage_range()} - resident driver declines, the load fails\n")
         return false
     }
     // the residual-stream kernels stage a whole row in ar_row, and the per-head ones a whole head
@@ -98,22 +93,25 @@ def vk_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidde
         return false
     }
     g_rd_has_host_layers = false
+    if (kvq) {
+        vkd_set_kv_codec(fa_codec_of(dt))
+        if (!kv_codec_cls_ensure(dt)) {
+            to_log(LOG_WARNING, "dasLLAMA vulkan resident: a {dt} K/V mirror kernel class declined on this device - resident driver declines, the load fails\n")
+            return false
+        }
+    }
     // all-or-nothing: pre-flight every prefill-attention class pf_setup may pick for this head size
     // (the fa tile with its cap stamp at 256, the h128 twin, the chunked pair - a capped or gated
     // layer falls through the ladder) so a declined kernel declines residency PRE-upload
-    let will_facm2 = cm2_fa_on() && vk_fa_on() && pf_reads_f16 && fa_head_ok(head_size)
-    let will_fakhr = !will_facm2 && khr_kq_tile_on() && vk_fa_on() && pf_reads_f16 && fa_khr_serves(head_size, 0.0, gated_stamp)
+    let will_facm2 = cm2_fa_on() && vk_fa_on() && pf_flash_mirror && fa_head_ok(head_size)
+    let will_fakhr = !will_facm2 && khr_kq_tile_on() && vk_fa_on() && pf_flash_mirror && fa_khr_serves(head_size, 0.0, gated_stamp)
     var fa_ok = true
     if (will_facm2 || will_fakhr) {
         let gated256 = gated_stamp && head_size == 256l   // the gated stamp exists at head 256 alone
-        let stamp_ok = fa_stamp_ensure(will_fakhr, head_size, gated256, false, false, false)
-        fa_ok = stamp_ok && (head_size != 256l || gated256 || fa_stamp_ensure(will_fakhr, 256l, false, true, false, false))   // an ungated 256 pre-flights its softcap twin
+        let stamp_ok = fa_stamp_ensure(will_fakhr, head_size, gated256, false, false, false, false, false, kvq)
+        fa_ok = stamp_ok && (head_size != 256l || gated256 || fa_stamp_ensure(will_fakhr, 256l, false, true, false, false, false, false, kvq))   // an ungated 256 pre-flights its softcap twin
     }
-    let chunked_ok = da_attn_b_stamp_ensure(h128_twin_on() && head_size == 128l, false, pf_reads_f16)
-    if (kvq && !kv_codec_cls_ensure(dt)) {
-        to_log(LOG_WARNING, "dasLLAMA vulkan resident: a {dt} K/V mirror kernel class declined on this device - resident driver declines, the load fails\n")
-        return false
-    }
+    let chunked_ok = da_attn_b_stamp_ensure(h128_twin_on() && head_size == 128l, false, pf_flash_mirror, kvq)
     if (!(fa_ok && chunked_ok)) {
         to_log(LOG_WARNING, "dasLLAMA vulkan resident: the prefill-attention class rail declined on this device - resident driver declines, the load fails\n")
         return false
@@ -213,13 +211,6 @@ def vk_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidde
             for (i in range64(nb)) {   // row i stands at position i in region 0: its key count is the rows to it
                 sm[i] = TokMeta(pos = uint(i), cnt = uint(i + 1l))
             }
-        }
-        let sh = zeroed_pair(rd_shadow_bytes())
-        r.ksh_dev = sh.a
-        r.vsh_dev = sh.b
-        if (r.ksh_dev == 0ul || r.vsh_dev == 0ul) {
-            to_log(LOG_WARNING, "dasLLAMA vulkan resident: the block-codec mirror's f16 shadow ({(2l * rd_shadow_bytes()) >> 20l} MB for ctx {seq_cap}) found no room on the device - resident driver declines, the load fails\n")
-            return false
         }
     }
     r.hybrid = hybrid
@@ -1086,8 +1077,8 @@ def vk_rdec_upload_sinks(rows : array<float>) : bool {
         return true
     }
     assert(g_rd != null, "vk_rdec_upload_sinks before prepare")
-    if (!(rd_pf_reads_f16() && vk_fa_on() && (cm2_fa_on() || khr_kq_tile_on()) && g_rd.head_size == 64l)) {
-        to_log(LOG_WARNING, "dasLLAMA vulkan resident: attention sinks ride the flash tiles at head size 64 - no cm2 or KHR flash arm over the prefill's f16 rows here, the resident driver declines\n")
+    if (!(rd_pf_flash_mirror() && vk_fa_on() && (cm2_fa_on() || khr_kq_tile_on()) && g_rd.head_size == 64l)) {
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: attention sinks ride the flash tiles at head size 64 - no cm2 or KHR flash arm over this K/V mirror here, the resident driver declines\n")
         return false
     }
     let khr = !cm2_fa_on()
@@ -4372,6 +4363,7 @@ let private RDEC_POISON_NAN = 0xFFFFFFFFu      //! all-ones words: NaN under f32
 let private RDEC_POISON_HALF_MAX = 0x7BFF7BFFu   //! the largest finite half, twice: the KHR flash tile's zero probability times it stays zero
 
 //! the word the poison fills a V plane with: the largest finite half where a KHR flash tile reads an f16 mirror's V rows, else NaN
+//! (a block codec's tile reads no row past the window's end)
 def rdec_poison_v_word(khr_reads_v, kv16 : bool) : uint => khr_reads_v && kv16 ? RDEC_POISON_HALF_MAX : RDEC_POISON_NAN
 
 //! whether a KHR flash tile reads this mirror's V rows: the prefill's arm, or a layer of the decode tile's shape

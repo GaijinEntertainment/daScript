@@ -281,6 +281,24 @@ sum.
 **Lost because:** the extra term over the activation sum costs more than the staging saves; the tile ships `BITS01` off.
 **Where it lost:** Radeon 8060S, the expert shapes summed - about 5% slower.
 
+## Other forms of the Vulkan window flash over a block codec's mirror
+
+**Code:** `FaT`'s `stage_step`, `KvBlkRunT` in `dasllama/dasllama_gpu_kernels_discrete.das`, `FaBlkT` in
+`dasllama/dasllama_vulkan_classes.das`.
+**Idea:** decode the blocks of a q8_0, tq4 or nvfp4 K/V mirror inside the flash tile in another way: one stamp for the f16
+mirror and the codecs; a codec branch at run time instead of a specialization constant; a decode at each matrix load; K and V
+loaded together, or their pairs written in one loop; loads and decodes interleaved; a branch around a dead row's loads; no
+pad between the staged rows; K staged turned; one stage buffer refilled for V; 128 query rows a workgroup at a head of 512;
+the KHR form on a cm2 device.
+**Lost because:** the tile waits on its loads, so anything that keeps a step's loads from flying together costs the most: a
+branch, a decode between two loads, or a buffer that has to drain before it refills. The staged rows without a pad fall on
+each other's shared-memory banks.
+**Where it lost:** Vulkan, RTX 5060 Ti, 512 query rows behind 8192 keys, time over an f16 copy of the rows and the f16 tile.
+At a head of 256, where the served form reads 0.82 to 0.85: one stamp 2.3 to 3.1, the run-time branch 0.92, the decode at
+the load 1.48 to 2.09, K and V together 1.92, no pad 1.65 to 2.15, K turned 1.34 to 1.56. At a head of 512, where it reads
+1.01: the refilled buffer 1.75 to 1.80, decodes between loads 1.23, the dead-row branch 1.14 to 1.21, one loop for the pairs
+1.07, 128 query rows 1.12 to 1.25, the KHR form 14% over the served one.
+
 # CUDA
 
 ## Other N-column GEMV forms on the CUDA home

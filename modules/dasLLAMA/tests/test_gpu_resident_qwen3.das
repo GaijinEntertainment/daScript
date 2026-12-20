@@ -40,7 +40,7 @@ require _fused_decode_cells   // the fused decode's K-quant rows on the 4B files
 //   under a tq4 K/V mirror (a Q/K/V-biased Qwen2.5 serves a tq4 ask at q8_0, so it cannot carry these) the distance form at
 //   one window and two, layer 0's stored rows against the CPU cache's, and every cell of
 //   the rig on the rotated 4-bit codec (the staged stores and the rotate-and-quantize pass at one row and at N rows, the
-//   decode attention's tq4 stamps, the prefill's attention over the f16 shadow, the rows a pass brings down as the CPU
+//   decode attention's tq4 stamps, the prefill's attention over the codec's rows, the rows a pass brings down as the CPU
 //   cache's own bytes; the tolerance cells hold the rig's tq4 bars); on the CUDA home the forced feed over one window and
 //   two, the fused CuQknRopeKv pass, with the driver's counters and their control. On its uncached CPU form, on every box, the
 //   file's own CPU cells: the chat renders (`_chat_cells.das`) and the codec step-down rule's control

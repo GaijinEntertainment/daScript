@@ -2753,101 +2753,6 @@ class template KvTq4UnrotT : GkTq4Wht {
     }
 }
 
-struct KvQShadowArgs {
-    kvd : uint        //! a K/V row's elements
-    pos0 : uint       //! the first position read
-    rows : uint
-    layerbase : uint  //! the layer's base in its region of the mirror, in blocks
-    ring : uint       //! a sliding layer's ring rows: position `pos` reads its `kv_ring_row` slot; 0 = the flat slab
-}
-
-//! A block-codec mirror's f16 shadow: a thread a block stores the block's 32 dequantized K and V values as halves at their
-//! position's row of the shadow planes, what the prefill's attention tiles load. tq4's rows stay in the rotated basis.
-[ |> template_struct_instance]
-class template KvShadowT {
-    @ssbo @binding = 0 kmir : array<uint>
-    @ssbo @binding = 1 vmir : array<uint>
-    @ssbo @binding = 2 ksh : array<float16>     //! the K shadow: [position x kvd] halves
-    @ssbo @binding = 3 vsh : array<float16>
-    @push_constant pa : KvQShadowArgs
-    @template_constant TQ4 : bool = false       //!< the tq4 stamp: 18-byte blocks of four-bit quants
-    @template_constant NV4 : bool = false       //!< the nvfp4 stamp: 36-byte groups, 32 bytes of e2m1 quants then four E4M3 scale bytes, decoded a half-group at a time
-
-    def shadow_half(quant, scale : float) : float16 => half_sat(quant * scale)
-
-    [arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
-    def nv4_shadow_block(rb, blk, dst : uint) {
-        let gb = rb + (blk >> 1u) * KV_NVFP4_GROUP_BYTES
-        let ksw = kmir[(gb + 32u) >> 2u] >> ((blk & 1u) * 16u)
-        let vsw = vmir[(gb + 32u) >> 2u] >> ((blk & 1u) * 16u)
-        let wq = (gb + (blk & 1u) * 16u) >> 2u
-        for [unroll] (wi in range(4)) {
-            let kw = kmir[wq + uint(wi)]
-            let vw = vmir[wq + uint(wi)]
-            let kd = nvfp4kv_scale_half((ksw >> uint((wi / 2) * 8)) & 255u)
-            let vd = nvfp4kv_scale_half((vsw >> uint((wi / 2) * 8)) & 255u)
-            for [unroll] (bk in range(4)) {
-                let kby = (kw >> uint(bk * 8)) & 255u
-                let vby = (vw >> uint(bk * 8)) & 255u
-                let at = dst + uint(wi * 8 + bk * 2)
-                ksh[at] = shadow_half(nvfp4kv_quant2(kby & 15u), kd)
-                ksh[at + 1u] = shadow_half(nvfp4kv_quant2(kby >> 4u), kd)
-                vsh[at] = shadow_half(nvfp4kv_quant2(vby & 15u), vd)
-                vsh[at + 1u] = shadow_half(nvfp4kv_quant2(vby >> 4u), vd)
-            }
-        }
-    }
-
-    [spirv_inline, arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-block-codecs")]
-    def shadow_body {
-        let gid = gl_GlobalInvocationID.x
-        let nblk = max(1u, pa.kvd / KQ_B32_ELEMS_U)
-        if (gid < nblk * pa.rows) {
-            let pos = pa.pos0 + gid / nblk
-            let blk = gid % nblk
-            static_if (NV4) {
-                nv4_shadow_block((pa.layerbase + kv_ring_row(pos, pa.ring) * nblk) * KV_NVFP4_BLOCK_BYTES, blk, pos * pa.kvd + blk * KQ_B32_ELEMS_U)
-            } else {
-                var bb = pa.layerbase + kv_ring_row(pos, pa.ring) * nblk + blk
-                static_if (TQ4) {
-                    bb *= KV_TQ4_BLOCK_BYTES
-                } else {
-                    bb *= KV_Q8_BLOCK_BYTES
-                }
-                let kd = kv_blk_scale(kmir[bb >> 2u], bb)
-                let vd = kv_blk_scale(vmir[bb >> 2u], bb)
-                let wq = (bb + 2u) >> 2u
-                let dst = pos * pa.kvd + blk * KQ_B32_ELEMS_U
-                var klo = kmir[wq]
-                var vlo = vmir[wq]
-                for [unroll] (wi in range(TQ4 ? 4 : 8)) {
-                    let khi = kmir[wq + uint(wi) + 1u]
-                    let vhi = vmir[wq + uint(wi) + 1u]
-                    let kw = kv_skew_word(klo, khi, bb + 2u)
-                    let vw = kv_skew_word(vlo, vhi, bb + 2u)
-                    klo = khi
-                    vlo = vhi
-                    for [unroll] (bk in range(4)) {
-                        static_if (TQ4) {
-                            let kby = (kw >> uint(bk * 8)) & 255u
-                            let vby = (vw >> uint(bk * 8)) & 255u
-                            let at = dst + uint(wi * 8 + bk * 2)
-                            ksh[at] = shadow_half(kv_tq4_quant_lo(kby), kd)
-                            ksh[at + 1u] = shadow_half(kv_tq4_quant_hi(kby), kd)
-                            vsh[at] = shadow_half(kv_tq4_quant_lo(vby), vd)
-                            vsh[at + 1u] = shadow_half(kv_tq4_quant_hi(vby), vd)
-                        } else {
-                            let at = dst + uint(wi * 4 + bk)
-                            ksh[at] = shadow_half(kv_q8_quant(kw, bk), kd)
-                            vsh[at] = shadow_half(kv_q8_quant(vw, bk), vd)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 //! the residual step on the template every home stamps (`GkAddRmsRows`), the discrete homes' form: the row stash a slab, a row on
 //! the stamp's `LANES` - 256 on the Vulkan home, 1024 on the CUDA home
 [ |> template_struct_instance]
@@ -4480,12 +4385,162 @@ let AT_ATTN_FLAG_GATED = 1u   //! `AtAttnArgs.flags`: the output times the sigmo
 //! a Q-tile stamp's grid: a workgroup a (head, `tq`-row q tile), `tq` the stamp's `TQ`
 def at_attn_tile_wgs(n_heads, rows : int64; tq : int64 = 8l) : int64 => n_heads * ((rows + tq - 1l) / tq)
 
+var @constant_id = 7 FA_KV_CODEC : uint = 0u   //! what a `KVCODEC` stamp's mirror holds, the pipeline's to set at `VK_SPEC_KV_CODEC`
+
+let FA_CODEC_NV4 = 0u
+let FA_CODEC_TQ4 = 1u
+let FA_CODEC_Q8 = 2u
+let FA_STAGE_PAD = 4u   //! a staged row's pad words: a cooperative load's row stride is whole 16-byte runs, and off the memory's bank count
+
+//! two nvfp4 quants of byte `by` as a pair of halves under half-scale `sc`: a quant's magnitude bits on a half's exponent and
+//! top mantissa bit read 2^-14 of its value
+[spirv_inline]
+def fa_nv4_pair(by : uint; sc : float) : uint {
+    let x = (by | (by << 12u)) & 0x000F000Fu
+    return packHalf2x16(unpackHalf2x16(((x & 0x00070007u) << 9u) | ((x & 0x00080008u) << 12u)) * (sc * 32768.0))
+}
+
+//! two floats as a pair of halves, rounded to nearest: `packHalf2x16` alone rounds toward zero on AMD, and a K row a fraction low
+//! moves every score of its key the same way
+[spirv_inline]
+def half_pair(v : float2) : uint => packHalf2x16(float2(half2(v)))
+
+//! the widest scale a block decodes under to halves: its widest quant (-8 in tq4, -128 in q8_0) lands on the last finite half. A tq4 scale
+//! takes either sign
+let KV_TQ4_HALF_SCALE = F16_MAX / 8.0
+let KV_Q8_HALF_SCALE = F16_MAX / 128.0
+
+//! a lane's walk of its keys over a window row's indexer mask: the key's block, its place in the block, the mask word the lane's
+//! keys share - eight keys from a multiple of eight never cross a word, 32 blocks - and the blocks the row's mask covers
+struct QsaWalk {
+    blk : uint
+    rem : uint
+    word : uint
+    seen_blocks : uint
+}
+
+//! key `key`'s walk, `seen` the row's whole blocks; its `word` is the caller's to load
+[spirv_inline]
+def qsa_walk_at(key, ratio, seen : uint) : QsaWalk => QsaWalk(blk = key / max(1u, ratio), rem = key % max(1u, ratio), word = 0u, seen_blocks = seen)
+
+//! `hides`: the mask leaves out the walk's key; the walk moves on a key
+[spirv_inline]
+def qsa_walk_step(var w : QsaWalk&; ratio : uint; var hides : bool&) {
+    hides = w.blk < w.seen_blocks && ((w.word >> (w.blk & 31u)) & 1u) == 0u
+    w.rem++
+    if (w.rem == ratio) {
+        w.rem = 0u
+        w.blk++
+    }
+}
+
+//! the mirror words a lane decodes: a run, a block codec's 32 elements (an nvfp4 half group, a tq4 or q8_0 block).
+//! The words that hold its quants in order in `lo`, `hi` and `last`, its scales' word in `sc`: nvfp4's scale bytes from the low
+//! one up, else the block's first word
+struct KvBlkRun {
+    lo : uint4
+    hi : uint4
+    last : uint
+    sc : uint
+}
+
+//! the shell of a kernel that reads a block codec's K/V mirror in place (`KVCODEC`): a lane loads a run's words, then decodes them
+//! into the workgroup's memory
+[ |> template_struct_instance]
+class template KvBlkRunT : MirWideShellT {
+    @ssbo @binding = 1 @template_gate = KVCODEC kmw : array<uint>   //! the K mirror's words
+    @ssbo @binding = 2 @template_gate = KVCODEC vmw : array<uint>   //! ... and the V mirror's
+    @template_constant KVCODEC : bool = false   //!< the mirror holds a block codec's rows, a base into it counts 32-element blocks
+
+    [spirv_inline, unused_argument(v, at, w)]
+    def mirror_word(v : bool; at : uint; var w : uint&) {
+        static_if (KVCODEC) {
+            if (v) {
+                w = vmw[at]
+            } else {
+                w = kmw[at]
+            }
+        }
+    }
+
+    [spirv_inline, unused_argument(v, at, w)]
+    def mirror_words4(v : bool; at : uint; var w : uint4&) {
+        static_if (KVCODEC) {
+            if (v) {
+                w = uint4(vmw[at], vmw[at + 1u], vmw[at + 2u], vmw[at + 3u])
+            } else {
+                w = uint4(kmw[at], kmw[at + 1u], kmw[at + 2u], kmw[at + 3u])
+            }
+        }
+    }
+
+    //! the first block of K/V head `kvh`'s row of key `key`, a head of `hs` in a row of `kvd`
+    [spirv_inline]
+    def head_row(base, key, ring, kvd, kvh, hs : uint) : uint => base + kv_ring_row(key, ring) * (kvd / KQ_B32_ELEMS_U) + kvh * (hs / KQ_B32_ELEMS_U)
+
+    [spirv_inline]
+    def block_byte(row, srun : uint) : uint => (row + srun) * (FA_KV_CODEC == FA_CODEC_TQ4 ? KV_TQ4_BLOCK_BYTES : KV_Q8_BLOCK_BYTES)
+
+    //! run `srun` of the K (or V) row whose first block is `row`
+    [spirv_inline, unused_argument(v, row, srun, r)]
+    def load_run(v : bool; row, srun : uint; var r : KvBlkRun&) {
+        static_if (KVCODEC) {
+            if (FA_KV_CODEC == FA_CODEC_NV4) {
+                let gw = (row * KV_NVFP4_BLOCK_BYTES + (srun >> 1u) * KV_NVFP4_GROUP_BYTES) / 4u
+                let qw = gw + (srun & 1u) * 4u
+                mirror_words4(v, qw, r.lo)
+                var scales = 0u
+                mirror_word(v, gw + 8u, scales)
+                r.sc = scales >> ((srun & 1u) * 16u)
+            } else {
+                let bw = block_byte(row, srun) >> 2u
+                mirror_words4(v, bw, r.lo)
+                if (FA_KV_CODEC == FA_CODEC_Q8) {
+                    mirror_words4(v, bw + 4u, r.hi)
+                    mirror_word(v, bw + 8u, r.last)
+                } else {
+                    var hi0 = 0u
+                    mirror_word(v, bw + 4u, hi0)
+                    r.hi.x = hi0
+                }
+                r.sc = r.lo.x
+            }
+        }
+    }
+
+    //! word `k` of a run, `k` a constant once the caller's loop unrolls
+    [spirv_inline]
+    def run_word(wr : KvBlkRun; k : int) : uint => k == 8 ? wr.last : (k < 4 ? wr.lo[k & 3] : wr.hi[k & 3])
+
+    //! the four quant bytes `k` of a tq4 or q8_0 block: they start two bytes past it
+    [spirv_inline]
+    def quant_word(wr : KvBlkRun; bb : uint; k : int) : uint
+        => (bb & 2u) != 0u ? run_word(wr, k + 1) : ((run_word(wr, k) >> 16u) | (run_word(wr, k + 1) << 16u))
+
+    //! elements `2 w` and `2 w + 1` of a run as a pair of halves, `bb` the block's byte (`block_byte`)
+    [spirv_inline]
+    def run_pair(wr : KvBlkRun; bb : uint; w : int) : uint {
+        var pair = 0u
+        if (FA_KV_CODEC == FA_CODEC_NV4) {
+            pair = fa_nv4_pair((run_word(wr, w / 4) >> uint((w % 4) * 8)) & 255u, nvfp4kv_scale_half((wr.sc >> uint((w / 8) * 8)) & 255u))
+        } elif (FA_KV_CODEC == FA_CODEC_TQ4) {
+            let wd = quant_word(wr, bb, w / 4)
+            let by = (wd >> uint((w % 4) * 8)) & 255u
+            pair = half_pair(float2(kv_tq4_quant_lo(by), kv_tq4_quant_hi(by)) * clamp(kv_blk_scale(wr.sc, bb), -KV_TQ4_HALF_SCALE, KV_TQ4_HALF_SCALE))
+        } else {
+            let wd = quant_word(wr, bb, w / 2)
+            pair = half_pair(float2(kv_q8_quant(wd, (w % 2) * 2), kv_q8_quant(wd, (w % 2) * 2 + 1)) * min(kv_blk_scale(wr.sc, bb), KV_Q8_HALF_SCALE))
+        }
+        return pair
+    }
+}
+
 //! the flash Q-tile core (AtAttn, DaAttnB, DaAttnBWT; not the h128 coopmat twin): a leaf declares its own pa/outp, so the methods take every varying scalar as a param
 [ |> template_struct_instance]
-class template AtAttnTileT {
+class template AtAttnTileT : KvBlkRunT {
     @ssbo @binding = 0 qpanel : array<float>   //! the prepped/roped q rows
-    @ssbo @binding = 1 kpanel : array<KT>      //! the K plane (a panel or the mirror, kbase offsets)
-    @ssbo @binding = 2 vpanel : array<KT>      //! the V plane (raw rows or the mirror, vbase offsets)
+    @ssbo @binding = 1 @template_gate = "!KVCODEC" kpanel : array<KT>      //! the K plane (a panel or the mirror, kbase offsets)
+    @ssbo @binding = 2 @template_gate = "!KVCODEC" vpanel : array<KT>      //! the V plane (raw rows or the mirror, vbase offsets)
     @template_constant TQ : uint = 8u          //!< the q tile's rows
     @template_constant KS : uint = 32u         //!< the K/V stage's positions
     @template_constant LD : uint = 257u        //!< the K/V stage's row stride (one past the widest head: bank-spread)
@@ -4510,22 +4565,56 @@ class template AtAttnTileT {
         }
     }
 
+    //! the step's K (or V) rows of a block codec's mirror, `base` its first block: a run a lane a round, a row past `kend` zero
+    [unused_argument(v, k0, kend, base, kvd, kvh, hs, ring)]
+    def stage_runs(v : bool; k0, kend, base, kvd, kvh, hs, ring : uint) {
+        static_if (KVCODEC) {
+            let runs = max(1u, hs / KQ_B32_ELEMS_U)
+            var u = gl_LocalInvocationID.x
+            while (u < KS * runs) {
+                let kr = k0 + u / runs
+                let row = head_row(base, kr, ring, kvd, kvh, hs)
+                let srun = u % runs
+                let at = (u / runs) * LD + srun * 32u
+                var wr : KvBlkRun
+                if (kr < kend) {
+                    load_run(v, row, srun, wr)
+                }
+                for [unroll_full] (w in range(16)) {
+                    let halves = run_pair(wr, block_byte(row, srun), w)
+                    let pair = kr < kend ? unpackHalf2x16(halves) : float2(0.0, 0.0)
+                    kv_stage[at + uint(w * 2)] = pair.x
+                    kv_stage[at + uint(w * 2 + 1)] = pair.y
+                }
+                u += 256u
+            }
+        }
+    }
+
     def load_k(k0, kend, kbase, kvd, kvh, hs, ring : uint) {
-        var i = gl_LocalInvocationID.x
-        while (i < KS * hs) {
-            let kr = k0 + i / hs
-            kv_stage[(i / hs) * LD + i % hs] = kr < kend ? float(kpanel[kbase + kv_ring_row(kr, ring) * kvd + kvh * hs + i % hs]) : 0.0   // nolint:PERF020,LINT019 -- KT convert-on-load; a no-op only in the f32 stamp
-            i += 256u
+        static_if (KVCODEC) {
+            stage_runs(false, k0, kend, kbase, kvd, kvh, hs, ring)
+        } else {
+            var i = gl_LocalInvocationID.x
+            while (i < KS * hs) {
+                let kr = k0 + i / hs
+                kv_stage[(i / hs) * LD + i % hs] = kr < kend ? float(kpanel[kbase + kv_ring_row(kr, ring) * kvd + kvh * hs + i % hs]) : 0.0   // nolint:PERF020,LINT019 -- KT convert-on-load; a no-op only in the f32 stamp
+                i += 256u
+            }
         }
     }
 
     //! the V tile, reusing the K staging at vbase (call only after every K read completed)
     def load_v(k0, kend, vbase, kvd, kvh, hs, ring : uint) {
-        var i = gl_LocalInvocationID.x
-        while (i < KS * hs) {
-            let kr = k0 + i / hs
-            kv_stage[(i / hs) * LD + i % hs] = kr < kend ? float(vpanel[vbase + kv_ring_row(kr, ring) * kvd + kvh * hs + i % hs]) : 0.0   // nolint:PERF020,LINT019 -- KT convert-on-load; a no-op only in the f32 stamp
-            i += 256u
+        static_if (KVCODEC) {
+            stage_runs(true, k0, kend, vbase, kvd, kvh, hs, ring)
+        } else {
+            var i = gl_LocalInvocationID.x
+            while (i < KS * hs) {
+                let kr = k0 + i / hs
+                kv_stage[(i / hs) * LD + i % hs] = kr < kend ? float(vpanel[vbase + kv_ring_row(kr, ring) * kvd + kvh * hs + i % hs]) : 0.0   // nolint:PERF020,LINT019 -- KT convert-on-load; a no-op only in the f32 stamp
+                i += 256u
+            }
         }
     }
 
@@ -4730,7 +4819,7 @@ struct FaArgs {
     qd : uint       //! o row stride (n_heads * hs); the q row's too when qstride is 0
     kvd : uint      //! k/v row stride (n_kv * hs)
     kv_mul : uint   //! GQA ratio (head / kv_mul = kv head)
-    kvbase : uint   //! element base of this layer's plane in the K/V shadow mirrors
+    kvbase : uint   //! this layer's base in the K/V planes, in elements; a block codec's mirror counts 32-element blocks
     scale : float
     qstride : uint  //! the q panel's row stride on a gated [q | gate] plane; 0 = qd
     qhs : uint      //! the q panel's per-head stride (2 x hs on a gated plane); 0 = hs
@@ -4751,8 +4840,9 @@ struct FaArgs {
 def facm2_softcap(r, c : uint; v : float; cap : float) : float => softcap_exp(v, cap)
 
 [arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#flash-attn-tile")]
-def fa_stamp_wgs(khr : bool; nheads, rows : int64; wide : bool = false) : int64 {
-    let qrows_per_wg = khr ? 16l : (wide ? 128l : 64l)
+def fa_stamp_wgs(khr : bool; nheads, rows : int64; wide : bool = false; blk_hs : int64 = 0l) : int64 {
+    //! blk_hs: the head size of a block-codec KHR stamp, whose tile holds 32 rows at a head of 512 and 64 below; 0 over an f16 mirror
+    let qrows_per_wg = khr ? (blk_hs == 0l ? 16l : (blk_hs == 512l ? 32l : 64l)) : (wide ? 128l : 64l)
     return nheads * ((rows + qrows_per_wg - 1l) / qrows_per_wg)
 }
 
@@ -4777,10 +4867,10 @@ def fa_dec_pieces(budget, groups, cap : int64; window : int64 = 0l) : int64
 //! staged from the K mirror, then the V mirror, into the workgroup's memory for the fragments to load. A row's cost is its
 //! picks', whatever the context holds. The KHR arm at a head of 256, gated, a block of four cells; the planes take 29 KB
 [ |> template_struct_instance]
-class template FaGatherT {
+class template FaGatherT : KvBlkRunT {
     @ssbo @binding = 0 qpanel : array<float>     //! the prepped/roped window q rows, the gated [q | gate] plane
-    @ssbo @binding = 1 khw4 : array<uint4>       //! the f16 K mirror, as 16-byte words of eight halves
-    @ssbo @binding = 2 vhw4 : array<uint4>       //! the f16 V mirror, the same
+    @ssbo @binding = 1 @template_gate = "!KVCODEC" khw4 : array<uint4>       //! the f16 K mirror, as 16-byte words of eight halves
+    @ssbo @binding = 2 @template_gate = "!KVCODEC" vhw4 : array<uint4>       //! the f16 V mirror, the same
     @ssbo @binding = 3 outp : array<OT>          //! attention out plane (rows x qd)
     @ssbo @binding = 4 lst : array<uint>         //! the rows' pick lists, `pa.qsa_mw` words a row
     @push_constant pa : FaArgs
@@ -4791,6 +4881,26 @@ class template FaGatherT {
     @workgroup fk : uint[int(32u * (HS / 2u + FAG_PAD))]    //! the step's 32 gathered key rows, then its value rows, f16 pairs, a row `FAG_PAD` words past its width
     @workgroup fs : float[1024]   //! the scores' two halves over the head's dims, each 16 x 32 at a row stride of 32
     @workgroup fp : uint[256]     //! P as f16 pairs, 16 x 32
+
+    //! a lane's two runs of a block codec's mirror row, a quarter of the head
+    [spirv_inline]
+    def load_quarter(v : bool; row, quarter : uint; var r0 : KvBlkRun&; var r1 : KvBlkRun&) {
+        load_run(v, row, quarter * 2u, r0)
+        load_run(v, row, quarter * 2u + 1u, r1)
+    }
+
+    //! ... decoded into the staged row at word `at`, a dead row as zeros
+    [spirv_inline]
+    def put_quarter(r0, r1 : KvBlkRun; row, quarter, at : uint; dead : bool) {
+        for [unroll_full] (w in range(16)) {
+            let pair = run_pair(r0, block_byte(row, quarter * 2u), w)
+            fk[at + quarter * 32u + uint(w)] = dead ? 0u : pair
+        }
+        for [unroll_full] (w1 in range(16)) {
+            let pair1 = run_pair(r1, block_byte(row, quarter * 2u + 1u), w1)
+            fk[at + quarter * 32u + 16u + uint(w1)] = dead ? 0u : pair1
+        }
+    }
 
     def fa_gather_body {   // nolint:STYLE037,STYLE038 - one barrier-coupled pass: the stages share the workgroup's planes
         let nkv = max(1u, pa.kvd / HS)
@@ -4847,24 +4957,33 @@ class template FaGatherT {
         // the next step's mirror row of the lane's cell (past the row's position where dead) and its key words, read a step ahead so they fly under this step's values
         var srow_n = stage_cell / 4u < n ? lst[lb + 1u + stage_cell / 4u] * 4u + stage_cell % 4u : 0xFFFFFFFFu
         var kn : uint4[8]
-        for [unroll_full] (qi in range(int(HS / 32u))) {
-            kn[qi] = uint4(0u)
-            if (srow_n <= gq) {
-                kn[qi] = khw4[kvh_word0 + srow_n * kvq + stage_quarter + uint(qi) * 4u]
+        var k0, k1, v0, v1 : KvBlkRun
+        static_if (KVCODEC) {
+            load_quarter(false, head_row(pa.kvbase, min(srow_n, gq), 0u, pa.kvd, kvh, HS), stage_quarter, k0, k1)
+        } else {
+            for [unroll_full] (qi in range(int(HS / 32u))) {
+                kn[qi] = uint4(0u)
+                if (srow_n <= gq) {
+                    kn[qi] = khw4[kvh_word0 + srow_n * kvq + stage_quarter + uint(qi) * 4u]
+                }
             }
         }
         var st = 0u
         while [dont_unroll] (st * 8u < n) {
             let srow = srow_n
             let sdead = srow > gq
-            for [unroll] (qi in range(int(HS / 32u))) {
-                let j = stage_quarter + uint(qi) * 4u
-                let v4 = kn[qi]
-                let at = stage_cell * fk_stride + j * 4u
-                fk[at] = v4.x
-                fk[at + 1u] = v4.y
-                fk[at + 2u] = v4.z
-                fk[at + 3u] = v4.w
+            static_if (KVCODEC) {
+                put_quarter(k0, k1, head_row(pa.kvbase, min(srow, gq), 0u, pa.kvd, kvh, HS), stage_quarter, stage_cell * fk_stride, sdead)
+            } else {
+                for [unroll] (qi in range(int(HS / 32u))) {
+                    let j = stage_quarter + uint(qi) * 4u
+                    let v4 = kn[qi]
+                    let at = stage_cell * fk_stride + j * 4u
+                    fk[at] = v4.x
+                    fk[at + 1u] = v4.y
+                    fk[at + 2u] = v4.z
+                    fk[at + 3u] = v4.w
+                }
             }
             barrier()
             // queries x keys: heads row-major on the left, a cell's dims column-major on the right - the layouts the compiler loads as 16-byte words
@@ -4883,10 +5002,14 @@ class template FaGatherT {
             coopmatStore(s, fs, int(score_dhalf * 512u + score_kfrag * 16u), 32, 0)
             barrier()
             var vv : uint4[8]   // the step's value words, asked for ahead of the softmax: the reads are in flight under it
-            for [unroll_full] (qv in range(int(HS / 32u))) {
-                vv[qv] = uint4(0u)
-                if (!sdead) {
-                    vv[qv] = vhw4[kvh_word0 + srow * kvq + stage_quarter + uint(qv) * 4u]
+            static_if (KVCODEC) {
+                load_quarter(true, head_row(pa.kvbase, min(srow, gq), 0u, pa.kvd, kvh, HS), stage_quarter, v0, v1)
+            } else {
+                for [unroll_full] (qv in range(int(HS / 32u))) {
+                    vv[qv] = uint4(0u)
+                    if (!sdead) {
+                        vv[qv] = vhw4[kvh_word0 + srow * kvq + stage_quarter + uint(qv) * 4u]
+                    }
                 }
             }
             let m_old = m
@@ -4924,23 +5047,31 @@ class template FaGatherT {
             if (gl_SubgroupInvocationID == 0u) {
                 ffl[sg] = resc > 0.0 ? 1u : 0u
             }
-            for [unroll] (qv in range(int(HS / 32u))) {   // the keys are read: their rows give way to the values'
-                let j = stage_quarter + uint(qv) * 4u
-                let v4 = vv[qv]
-                let at = stage_cell * fk_stride + j * 4u
-                fk[at] = v4.x
-                fk[at + 1u] = v4.y
-                fk[at + 2u] = v4.z
-                fk[at + 3u] = v4.w
+            static_if (KVCODEC) {
+                put_quarter(v0, v1, head_row(pa.kvbase, min(srow, gq), 0u, pa.kvd, kvh, HS), stage_quarter, stage_cell * fk_stride, sdead)
+            } else {
+                for [unroll] (qv in range(int(HS / 32u))) {   // the keys are read: their rows give way to the values'
+                    let j = stage_quarter + uint(qv) * 4u
+                    let v4 = vv[qv]
+                    let at = stage_cell * fk_stride + j * 4u
+                    fk[at] = v4.x
+                    fk[at + 1u] = v4.y
+                    fk[at + 2u] = v4.z
+                    fk[at + 3u] = v4.w
+                }
             }
             barrier()
             if ((st + 1u) * 8u < n) {
                 let se_n = (st + 1u) * 8u + stage_cell / 4u
                 srow_n = se_n < n ? lst[lb + 1u + se_n] * 4u + stage_cell % 4u : 0xFFFFFFFFu
-                for [unroll_full] (qi in range(int(HS / 32u))) {
-                    kn[qi] = uint4(0u)
-                    if (srow_n <= gq) {
-                        kn[qi] = khw4[kvh_word0 + srow_n * kvq + stage_quarter + uint(qi) * 4u]
+                static_if (KVCODEC) {
+                    load_quarter(false, head_row(pa.kvbase, min(srow_n, gq), 0u, pa.kvd, kvh, HS), stage_quarter, k0, k1)
+                } else {
+                    for [unroll_full] (qi in range(int(HS / 32u))) {
+                        kn[qi] = uint4(0u)
+                        if (srow_n <= gq) {
+                            kn[qi] = khw4[kvh_word0 + srow_n * kvq + stage_quarter + uint(qi) * 4u]
+                        }
                     }
                 }
             }
@@ -5009,12 +5140,14 @@ class template FaGatherT {
     }
 }
 
-//! the flash pass over the f16 K/V shadows: one template, HS x KHR
+//! the flash pass over f16 K/V rows, or under `KVCODEC` a block codec's mirror: one template, HS x KHR
 [ |> template_struct_instance]
-class template FaT : MirWideShellT {
+class template FaT : KvBlkRunT {
     @ssbo @binding = 0 qpanel : array<float>     //! the prepped/roped window q rows (window-local)
-    @ssbo @binding = 1 kh : array<float16>       //! f16 K shadow at absolute positions
-    @ssbo @binding = 2 vh : array<float16>       //! f16 V shadow at absolute positions
+    @ssbo @binding = 1 @template_gate = "!KVCODEC" kh : array<float16>       //! the f16 K mirror
+    @ssbo @binding = 2 @template_gate = "!KVCODEC" vh : array<float16>       //! the f16 V mirror
+    @workgroup @template_gate = KVCODEC stk : uint[int(BC * (HS / 2u + FA_STAGE_PAD))]   //! the step's K rows decoded, f16 pairs
+    @workgroup @template_gate = KVCODEC stv : uint[int(BC * (HS / 2u + FA_STAGE_PAD))]   //! ... and its V rows
     @ssbo @binding = 3 outp : array<OT>          //! attention out plane (rows x qd)
     @ssbo @binding = 4 @role = "weight" @template_gate = SINK sinks : array<float>   //! the SINK stamps: the per-head sink logits, `pa.sinkoff` the layer's row
     @ssbo @binding = 4 @template_gate = DEC tok : array<TokMeta>   //! the DEC stamps: the command's token block - a row's attended count, the rows' mirror region
@@ -5035,6 +5168,7 @@ class template FaT : MirWideShellT {
     @template_constant TFIRST : bool = false     //! the tile-first twin of a KHR stamp: a workgroup's index counts the heads of one query tile before the next tile, so every head of a tile walks the keys together
     @template_constant QSA : bool = false        //! an indexer layer's window stamp (KHR, causal): a key of a block the row sees whole attends only where the row's mask keeps the block
     @template_constant DEC : bool = false        //! the decode form of a KHR stamp: the tile's rows are the (row, query head) pairs of one K/V head over the rows of one session, a workgroup a key piece, the (max, sum, acc) pieces left in `outp` for the decode attention's combine
+    @template_constant LANES : uint = 128u       //!< the cm2 arm's workgroup
     @template_constant FPAD : uint = 0u   //!< the KHR arm's pad words a row of its workgroup planes: a row stride that is a whole number of the memory's banks puts a wave's lanes on the same few (a multiple of four, for the 16-byte loads). A stamp that sets it sizes QPV_WORDS, FS_WORDS and FP_WORDS for sixteen padded rows
     @template_constant FS_WORDS : uint = 1024u   //!< the score tile's floats: sixteen rows of 64 + FPAD
     @template_constant FP_WORDS : uint = 512u    //!< P's words: sixteen rows of 32 + FPAD
@@ -5043,6 +5177,54 @@ class template FaT : MirWideShellT {
     @workgroup @template_gate = KHR fp : uint[int(FP_WORDS)]      //! P as f16 pairs, 16 x 64: 32 + FPAD words a row
     @workgroup @template_gate = "KHR&!PVHALF" fpv : uint[int(QPV_WORDS)]   //! the step's P x V as f16 pairs, 16 x HS: HS / 2 + FPAD words a row
     @workgroup @template_gate = "KHR&PVHALF" fpvh : uint[2048]  //! ... the 512 head's twin's: one half of the head a pass, HS / 4 words a row
+
+    //! the cm2 arm's step of `BC` keys from `j`, its K and V rows decoded: a block a lane a round, every round's words asked
+    //! for ahead of the first decode; a row past the live ones reads zero
+    [spirv_inline, unused_argument(j, kvh, kvlen)]
+    def stage_step(j, kvh, kvlen : uint) {
+        static_if (KVCODEC) {
+            let blocks = HS / KQ_B32_ELEMS_U
+            var klo, khi, vlo, vhi : uint4[2]
+            var klast, vlast, ksc, vsc : uint[2]
+            for [unroll_full] (n in range(int((BC * (HS / KQ_B32_ELEMS_U) + LANES - 1u) / LANES))) {
+                let u = gl_LocalInvocationID.x + uint(n) * LANES
+                let key = min(j + u / blocks, kvlen - 1u)   // a branch on a dead row would keep the rounds' loads apart
+                if (u < BC * blocks) {
+                    let row = head_row(pa.kvbase, key, pa.ring, pa.kvd, kvh, HS)
+                    var wr : KvBlkRun
+                    load_run(false, row, u % blocks, wr)
+                    klo[n] = wr.lo
+                    khi[n] = wr.hi
+                    ksc[n] = wr.sc
+                    klast[n] = wr.last
+                    load_run(true, row, u % blocks, wr)
+                    vlo[n] = wr.lo
+                    vhi[n] = wr.hi
+                    vsc[n] = wr.sc
+                    vlast[n] = wr.last
+                }
+            }
+            for [unroll_full] (n1 in range(int((BC * (HS / KQ_B32_ELEMS_U) + LANES - 1u) / LANES))) {
+                let u1 = gl_LocalInvocationID.x + uint(n1) * LANES
+                let key1 = j + u1 / blocks
+                if (u1 < BC * blocks) {
+                    let bb = block_byte(head_row(pa.kvbase, key1, pa.ring, pa.kvd, kvh, HS), u1 % blocks)
+                    let at = (u1 / blocks) * (HS / 2u + FA_STAGE_PAD) + (u1 % blocks) * 16u
+                    let krun = KvBlkRun(lo = klo[n1], hi = khi[n1], last = klast[n1], sc = ksc[n1])
+                    let vrun = KvBlkRun(lo = vlo[n1], hi = vhi[n1], last = vlast[n1], sc = vsc[n1])
+                    for [unroll_full] (w in range(16)) {
+                        let kpair = run_pair(krun, bb, w)
+                        stk[at + uint(w)] = key1 < kvlen ? kpair : 0u
+                    }
+                    for [unroll_full] (w1 in range(16)) {
+                        let vpair = run_pair(vrun, bb, w1)
+                        stv[at + uint(w1)] = key1 < kvlen ? vpair : 0u
+                    }
+                }
+            }
+            barrier()
+        }
+    }
 
     //! a `WIDE` stamp's rows' region: the token block's, and none where a fixed-count dispatch's push carries the base whole
     [spirv_inline]
@@ -5161,7 +5343,7 @@ class template FaT : MirWideShellT {
             var qsa_mask_word0 = 0u   // nolint:LINT010,LINT019 — as above
             static_if (QSA) {
                 static_if (CAUSAL) {
-                    qsa_seen_blocks = (gq + 1u) / pa.qsa_ratio
+                    qsa_seen_blocks = (gq + 1u) / max(1u, pa.qsa_ratio)
                     qsa_mask_word0 = (pa.row0 + min(q0 + softmax_row, pa.rows - 1u)) * pa.qsa_mw
                 }
             }
@@ -5184,20 +5366,11 @@ class template FaT : MirWideShellT {
                 barrier()
                 let m_old = m
                 var mloc = -3.0e38
-                // the lane's eight keys' indexer blocks: one division, then a walk of the remainder; they sit in at most two mask words
-                var qblk = 0u
-                var qrem = 0u
-                var qw0 = 0u
-                var qw1 = 0u
-                var qwi = 0u
+                var walk : QsaWalk
                 static_if (QSA) {
                     static_if (CAUSAL) {
-                        let g0 = j + key_col0
-                        qblk = g0 / pa.qsa_ratio
-                        qrem = g0 - qblk * pa.qsa_ratio
-                        qwi = qblk >> 5u
-                        qw0 = qmask[qsa_mask_word0 + min(qwi, pa.qsa_mw - 1u)]
-                        qw1 = qmask[qsa_mask_word0 + min(qwi + 1u, pa.qsa_mw - 1u)]
+                        walk = qsa_walk_at(j + key_col0, pa.qsa_ratio, qsa_seen_blocks)
+                        walk.word = qmask[qsa_mask_word0 + min(walk.blk >> 5u, pa.qsa_mw - 1u)]
                     }
                 }
                 for [unroll] (c in range(8)) {
@@ -5207,15 +5380,9 @@ class template FaT : MirWideShellT {
                     static_if (CAUSAL) {
                         var drop = gk > gq || gk >= kvlen || (pa.window != 0u && gk + pa.window <= gq)
                         static_if (QSA) {
-                            let word = (qblk >> 5u) == qwi ? qw0 : qw1
-                            if (!drop && qblk < qsa_seen_blocks) {
-                                drop = ((word >> (qblk & 31u)) & 1u) == 0u
-                            }
-                            qrem++
-                            if (qrem == pa.qsa_ratio) {
-                                qrem = 0u
-                                qblk++
-                            }
+                            var hides = false
+                            qsa_walk_step(walk, pa.qsa_ratio, hides)
+                            drop = drop || hides
                         }
                         let sv = drop ? -3.0e38 : v
                         fs[idx] = sv
@@ -5398,7 +5565,12 @@ class template FaT : MirWideShellT {
             while [dont_unroll] (j < kmax) {
                 var s : SACC
                 var kt : KB
-                coopmatLoadTensor(kt, kh, pa.kvbase, tlk, kv_ring_row(j, pa.ring), BC, kvh * HS, HS, tv)
+                static_if (KVCODEC) {
+                    stage_step(j, kvh, kvlen)
+                    coopmatLoad(kt, stk, 0, int(HS / 2u + FA_STAGE_PAD), 1)
+                } else {
+                    coopmatLoadTensor(kt, kh, pa.kvbase, tlk, kv_ring_row(j, pa.ring), BC, kvh * HS, HS, tv)
+                }
                 s = coopmatMulAdd(qf, kt, s)
                 static_if (CAP) {
                     coopmatPerElement(s, s, @@facm2_softcap, pa.cap)
@@ -5443,7 +5615,12 @@ class template FaT : MirWideShellT {
                 coopmatConvert(emf, emd)
                 coopmatMulElem(o, emf, o)
                 var vt : VB
-                coopmatLoadTensor(vt, vh, pa.kvbase, tlk, kv_ring_row(j, pa.ring), BC, kvh * HS, HS)
+                static_if (KVCODEC) {
+                    coopmatLoad(vt, stv, 0, int(HS / 2u + FA_STAGE_PAD), 0)
+                    barrier()
+                } else {
+                    coopmatLoadTensor(vt, vh, pa.kvbase, tlk, kv_ring_row(j, pa.ring), BC, kvh * HS, HS)
+                }
                 o = coopmatMulAdd(pf, vt, o)                                // O =eMdiag*O + P @ V
                 j += BC
             }

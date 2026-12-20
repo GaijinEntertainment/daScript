@@ -28,6 +28,8 @@ require _attn_oracle public
 require _kernel_oracles public   // act_mul_ref: the gated activation the Metal cells read too
 require _vk_kq_fixtures
 require dasllama/dasllama_gpu_knee   // VK_VENDOR_AMD: the twin bar's device fact
+require dasllama/dasllama_lever   // with_put_back: the codec pin handed back however its block leaves
+require dasllama/dasllama_kv_dtype   // KVDtype: the codec pin
 
 //! whether two programs of this device - two shaders, or a shader and the CPU - round one float expression alike. An AMD
 //! driver's compiler contracts and re-associates a shader's float arithmetic on its own, one shader at a time, so two
@@ -57,8 +59,9 @@ def with_fa_khr_slots(tfirst : bool; cap : uint; body : block<() : void>) {
     vkd_pipes_rebuild()
 }
 
-//! the flash tiles' shadow planes carry sixteen zero rows past the last position: the KHR tile's last key step loads a whole 16-row fragment
-let FA_SHADOW_SLACK_ROWS = int(RDEC_MIR_SLACK_ROWS)   //! the flash fixtures pad their shadows the rows the driver's mirrors carry past their planes
+//! the rows past the last position a flash fixture pads its K/V planes with, the driver's mirrors' own: the KHR tile's last key
+//! step loads a whole 16-row fragment
+let FA_MIRROR_SLACK_ROWS = int(RDEC_MIR_SLACK_ROWS)
 
 //! `src`'s K or V rows laid as rings of `ring` rows, `regions` regions of `keys` rows each from word `base`: slot `s` of a region
 //! holds the one position of the last `ring` under `kpos` whose `kv_ring_row` it is, every other word past `base` `fill`; `src`
@@ -78,6 +81,40 @@ def ring_laid_rows(src : array<float>; regions, keys, kpos, kvd, ring, base : in
 }
 
 let MR_SENT = 0x5A5A5A5Au   //! the schedule planes' fill: a word the kernel never writes stays this on both sides
+
+//! `blk` with the block-codec stamps built for codec `kv`, the codec before put back after
+def with_kv_codec(kv : KVDtype; blk : block<() : void>) {
+    let before = vkd_kv_codec()
+    vkd_set_kv_codec(fa_codec_of(kv))
+    with_put_back($ {
+        vkd_set_kv_codec(before)
+    }) {
+        invoke(blk)
+    }
+}
+
+//! a flash stamp's set over the cell planes `p` (q, the K and V mirrors, the out plane), and the sink plane `psink` past them on a
+//! sink stamp
+def fa_cell_set(cp : CellPlanes; khr, sink : bool; p : int[4]; psink : int) : VkDescriptorSet {
+    if (sink) {
+        let p5 = fixed_array(p[0], p[1], p[2], p[3], psink)
+        return fa_stamp_sink_set(khr, gather_planes(cp.dev, p5), gather_planes(cp.bytes, p5), gather_planes(cp.hazard_bit, p5))
+    }
+    return fa_stamp_set(khr, gather_planes(cp.dev, p), gather_planes(cp.bytes, p), gather_planes(cp.hazard_bit, p))
+}
+
+//! the words of a written plane off `sentinel` outside `[live0, live1)`, and the first one's index (-1 for none): a pass that
+//! wrote past its rows
+def words_moved(words : array<float>; live0, live1 : int; sentinel : uint = NAN_SENTINEL_BITS) : tuple<n : int; first : int> {
+    var moved = (n = 0, first = -1)
+    for (i, w in count(), words) {
+        if ((i < live0 || i >= live1) && float_bits_to_uint(w) != sentinel) {
+            moved.n++
+            moved.first = moved.first < 0 ? i : moved.first
+        }
+    }
+    return moved
+}
 
 //! NaN-fills a device output's [off, off + bytes) before its dispatch: a stale or unwritten output cannot sit inside any bar
 def nan_sentinel_upload(dev : uint64; bytes : int64; off : int64 = 0l) => upload_fill(dev, off, bytes, NAN_SENTINEL_BITS)

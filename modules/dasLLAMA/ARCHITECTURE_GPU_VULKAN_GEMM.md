@@ -120,6 +120,9 @@ pinned width, so an RDNA device at wave64 serves as a 32-lane card does. Every c
 resolves to sdot4 on a device whose width is not 32 lanes: the coopmat tiles split a 128-thread
 workgroup into four fragment owners by `gl_SubgroupID`, so a wave64 device the tier cannot pin
 holds two subgroups where the tile wants four and leaves half of every output tile unwritten. The
+KHR attention tiles (`FaT`, `FaBlkT`, `FaGatherT`, `QsaScoreKhr`, the chunked h128 pair) take a
+subgroup as 32 consecutive local invocations - `tid / 32` the subgroup, `tid % 32` the lane their
+shuffles pair - which Vulkan does not promise and every device the tier runs at 32 lanes gives. The
 same resolver stamps the mode into the `.dlim` flavor configuration, so the recorded mode and the
 running mode cannot drift. The four-wide decode callback is not in that
 configuration: a cm2 tile names both callbacks (`coopmatLoadTensorDecode`'s tenth argument) - the

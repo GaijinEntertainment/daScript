@@ -31,13 +31,13 @@ each query row's running max with it and its running sum with one, the phantom k
 the pass runs unchanged - the final divide carries the sink's share, the CPU flash form's own seed.
 The stamps sit in their own families (`fa_cm2_sink_cls`, `fa_khr_sink_cls`) for their fifth
 binding, the sink plane. The chunked pair has no sink arm, so a sink model declines at the sink
-upload wherever no flash arm serves the prefill's f16 rows (an f16 mirror's, or a block codec's
-shadow), before any weight lands.
+upload wherever no flash arm serves the prefill's rows (an f16 or a block
+codec's mirror), before any weight lands.
 
 **The sink plane is the bias plane's twin.** `vk_rdec_upload_sinks` uploads every layer's
 `[n_heads]` sink row once; its seat installs separately (`install_moe_gpu_resident_sinks`) so a tier
 without it names the sinks in its decline, and the upload itself declines - naming the reason -
-where no flash arm serves those f16 rows or the head is not 64 wide, the sink stamps' one size,
+where no flash arm serves the mirror's rows or the head is not 64 wide, the sink stamps' one size,
 pre-flighting the sink stamps the way the prepare pre-flights the plain ones. The token command's
 sink twins (`ARCHITECTURE_GPU_SHARED_ATTN.md#vk-decode-attn-split`) and the flash tiles' sink stamps read the plane at the layer's row
 (`sinkoff`).

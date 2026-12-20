@@ -1865,6 +1865,16 @@ def public rdec_qsa_block_codecs() : bool => g_rdec_qsa_block_codecs && rdec_qsa
 //! what `install_rdec_qsa_block_codecs` last took, whatever the setting asks
 def public rdec_qsa_block_codecs_installed() : bool => g_rdec_qsa_block_codecs
 
+var private g_rdec_kv_shadow = false
+
+//! the home's window attention reads a block codec's rows off an f16 copy of one layer's, which the plan charges
+[arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-block-codecs")]
+def public install_rdec_kv_shadow(on : bool) {
+    g_rdec_kv_shadow = on
+}
+
+def public rdec_kv_shadow() : bool => g_rdec_kv_shadow
+
 var private g_rdec_nvfp4_kv = false
 
 [arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-serving")]
@@ -3729,6 +3739,7 @@ def private gpu_home_reset_flags {
     g_rdec_qsa_installed = false
     g_rdec_qsa_by_setting = false
     g_rdec_qsa_block_codecs = false
+    g_rdec_kv_shadow = false
     g_rdec_nvfp4_kv = false
     g_rdec_dn_state_f16 = false
     g_rdec_hot_installed = false

@@ -12,6 +12,7 @@ require dasllama/dasllama_math
 require _compares
 require _attn_oracle   // the batched decode attention cells' oracle
 require _kernel_oracles   // qsa_list_ref, hashed_blocks: the gather cell's lists and picks
+require _kv_codec_oracles   // nolint:STYLE030,LINT019 - the block-codec mirrors, read under the vulkan static_if
 require _moe_routing_oracles
 require _vk_kq_fixtures
 require ?vulkan _vkd_toy
@@ -196,16 +197,6 @@ def private fa_arm_ensure(khr : bool) : bool {
     return true
 }
 
-//! a flash stamp's set over the cell planes `p` (q, the K and V shadows, the out plane), and the sink plane `psink` past them on a
-//! sink stamp; generic so a build without the vulkan module never infers it
-def private fa_cell_set(cp; khr, sink : bool; p; psink : int) {
-    if (sink) {
-        let p5 = fixed_array(p[0], p[1], p[2], p[3], psink)
-        return fa_stamp_sink_set(khr, gather_planes(cp.dev, p5), gather_planes(cp.bytes, p5), gather_planes(cp.hazard_bit, p5))
-    }
-    return fa_stamp_set(khr, gather_planes(cp.dev, p), gather_planes(cp.bytes, p), gather_planes(cp.hazard_bit, p))
-}
-
 //! the f16-out twin is held to the f32 stamp's output through the clamp-convert, not to the oracle: the two stamps agree bit for bit
 //! on a device that rounds the product to f32 before the f16 store, and within one f16 ulp on one that rounds the fused
 //! multiply-convert once (RDNA3's compiler), where an f32 product on an f16 midpoint lands one step apart - `f16_store_rounds_once`
@@ -305,7 +296,7 @@ def private fa_tile_run(t : T?; khr : bool; form : string = "") {   // nolint:ST
             let qd = nheads * hs
             let kvd = (nheads / kv_mul) * hs
             let kpos = w0 + rows
-            let kpad = kpos + FA_SHADOW_SLACK_ROWS
+            let kpad = kpos + FA_MIRROR_SLACK_ROWS
             var inscope qh <- row_fill(rows * qd, 41, 0, 0.05, 1.8, 73)
             var inscope qfull : array<float>   //! the q plane the tile reads: `lead` rows of poison, then the rows
             qfull |> resize(qrows * qd)
@@ -569,7 +560,7 @@ def private fa_h256_run(nheads, kv_mul, rows, w0 : int; gated : bool; cap : floa
         let qrow = nheads * qhs
         let kvd = (nheads / kv_mul) * hs
         let kpos = w0 + rows
-        let kpad = kpos + FA_SHADOW_SLACK_ROWS
+        let kpad = kpos + FA_MIRROR_SLACK_ROWS
         //! the softcap fixture's wide q and k values: the scaled scores run past the cap, so the cap is load-bearing
         var qp <- row_fill(rows * qrow, 41, 0, gated ? 0.05 : 0.25, gated ? 1.8 : 9.0, 73)
         var kh <- row_fill(kpos * kvd, 17, 0, gated ? 0.03 : 0.15, gated ? 1.4 : 7.0, 97)
@@ -779,14 +770,14 @@ let private FAQ_QROW = 2 * FAQ_QD   //! a gated [q | gate] row
 let private FAQ_KVD = (FAQ_HEADS / FAQ_KV_MUL) * FAQ_HS
 let private FAQ_KPOS = FAQ_W0 + FAQ_ROWS
 let private FAQ_TAIL = ((FAQ_ROWS + 15) / 16) * 16 - FAQ_ROWS   //! the last tile's rows past the rows: the out planes carry them under the sentinel
-let private FAQ_CM2_TAIL = ((FAQ_ROWS + 63) / 64) * 64 - FAQ_ROWS   //! ... the cm2 tile's, at 64 rows a tile
+let private FAQ_CM2_TAIL = ((FAQ_ROWS + 63) / 64) * 64 - FAQ_ROWS   //! ... the cm2 tile's and the block codecs' KHR one's, at 64 rows a tile
 let private FAQ_CM2_CHUNK = 64    //! the cm2 window's smallest chunk (`pf_qsa_cm2_attn`): one query tile, so the window takes two
 let private FAQ_CM2_WHOLE = 128   //! a chunk past the window's rows: the window in one dispatch
 
-//! the K/V shadows' rows: the keys and the slack rows the driver's mirrors carry past their planes
+//! the K/V mirrors' rows: the keys and the slack rows the driver's mirrors carry past their planes
 def private faq_kpad : int {
     static_if (typeinfo builtin_module_exists(vulkan)) {
-        return FAQ_KPOS + FA_SHADOW_SLACK_ROWS
+        return FAQ_KPOS + FA_MIRROR_SLACK_ROWS
     } else {
         return FAQ_KPOS
     }
@@ -937,7 +928,7 @@ def private faq_chunks(chunk : int) : array<int2> {
     return <- cs
 }
 
-//! the flash set over the planes `p` (q, the K and V shadows, the out plane): under `qsa` the masked stamps' with `p4` at binding
+//! the flash set over the planes `p` (q, the K and V mirrors, the out plane): under `qsa` the masked stamps' with `p4` at binding
 //! 4 - the mask plane on the KHR tile, the bias plane on the cm2 one - else the plain gated pair's; generic so a build without
 //! the vulkan module never infers it
 def private faq_set(cp; cm2, qsa : bool; p; p4 : int) {
@@ -946,11 +937,30 @@ def private faq_set(cp; cm2, qsa : bool; p; p4 : int) {
     return cm2 ? cls_set(cp, p5, @@set_fa_cm2_qsa_cls) : cls_set(cp, p5, @@set_fa_khr_qsa_cls)
 }
 
+//! the masked stamp of the gate form over `rows` rows, and under `gated` its f16-out twin, over an f16 mirror's rows or (`blk`) a
+//! block codec's; generic so a build without the vulkan module never infers it
+def private faq_masked_enc(khr, gated, blk : bool; raw; var h; var sfa; var sfa16; var pc; rows : int) {
+    let wgs = fa_stamp_wgs(khr, int64(FAQ_HEADS), int64(rows), false, blk ? int64(FAQ_HS) : 0l)
+    fa_qsa_stamp_enc(khr, gated, false, blk, raw, h, sfa, pc, wgs)
+    if (gated) {
+        fa_qsa_stamp_enc(khr, true, true, blk, raw, h, sfa16, pc, wgs)
+    }
+}
+
+//! the fixture's K/V rows as a block codec's mirror, behind them the slack rows at 0xFF, NaN under every codec's scale: a read past
+//! the window's end reds the compares
+def private faq_codec_rows(kv : KVDtype; rows : array<float>) : tuple<bytes : array<uint8>; deq : array<float>> {
+    var m <- codec_mirror_of_stored(kv, rows, FAQ_KPOS, FAQ_KVD, 0)
+    m.bytes |> resize(((faq_kpad() * int(kv_row_bytes(kv, int64(FAQ_KVD))) + 7) / 4) * 4)
+    nan_past_rows(m.bytes, kv, 0, FAQ_KPOS, FAQ_KVD)
+    return <- m
+}
+
 //! the cm2 window's masked attention as `pf_qsa_cm2_attn` records it, `chunk` rows (whole query tiles) at a time: the chunk's
 //! mask rows expanded to the bias plane, then the f32 and f16-out tiles over the chunk's rows as a segment of the window, the
 //! bias plane's rows the chunk's own, the ungated tile alone under `gated` off; generic so a build without the vulkan module
 //! never infers it
-def private faq_cm2_enc(raw; var h; var sbias; var sfa; var sfa16; pcf; chunk : int; gated : bool) {
+def private faq_cm2_enc(raw; var h; var sbias; var sfa; var sfa16; pcf; chunk : int; gated, blk : bool) {
     var inscope cs <- faq_chunks(chunk)
     for (c in cs) {
         var pb = GkQsaArgs(rows = uint(c.y), row0 = uint(FAQ_LEAD + c.x), pos0 = uint(FAQ_W0 + c.x), ratio = uint(FAQ_RATIO), cap = uint(FAQ_MW * 32),
@@ -961,13 +971,7 @@ def private faq_cm2_enc(raw; var h; var sbias; var sfa; var sfa16; pcf; chunk : 
         pc.w0 = uint(FAQ_W0 + c.x)
         pc.row0 = uint(FAQ_LEAD + c.x)
         pc.qsa_mw = uint(FAQ_KPOS)
-        let wgs = fa_stamp_wgs(false, int64(FAQ_HEADS), int64(c.y))
-        if (gated) {
-            enc_fa_cm2_h256_g_qsa_cls(raw, h, sfa, pc, wgs)
-            enc_fa_cm2_h256_g_f16_qsa_cls(raw, h, sfa16, pc, wgs)
-        } else {
-            enc_fa_cm2_h256_qsa_cls(raw, h, sfa, pc, wgs)
-        }
+        faq_masked_enc(false, gated, blk, raw, h, sfa, sfa16, pc, c.y)
     }
 }
 
@@ -975,13 +979,14 @@ def private faq_cm2_enc(raw; var h; var sbias; var sfa; var sfa16; pcf; chunk : 
 //! stamps (`qsa`) over `mask`, behind `FAQ_LEAD` rows of zero words, else the plain ones; the cm2 masked stamps `chunk` rows
 //! at a time (`faq_cm2_enc`) - the K/V rows staged to halves through the clamp-convert. Under `gated` off the ungated f32
 //! stamp alone over the same `[q | gate]` panel at its stride, as the driver runs a tq4 window on a gated model. Under `tf` the
-//! KHR gated masked pair's tile-first alternates, each through its own set and encoder at the base pair's grid
+//! KHR gated masked pair's tile-first alternates, each through its own set and encoder at the base pair's grid. Under a block
+//! codec `kv` the mirrors are its rows and the masked stamps its own
 def private faq_run(qp, kh, vh : array<float>; mask : array<uint>; qsa : bool; cm2 : bool = false; chunk : int = FAQ_CM2_WHOLE;
-                    gated : bool = true; tf : bool = false) : FaqRun {
+                    gated : bool = true; tf : bool = false; kv : KVDtype = KVDtype.f16) : FaqRun {
     var out : FaqRun
     static_if (typeinfo builtin_module_exists(vulkan)) {
         let qrows = FAQ_LEAD + FAQ_ROWS
-        let tail = cm2 ? FAQ_CM2_TAIL : FAQ_TAIL
+        let tail = cm2 || kv_block_codec(kv) ? FAQ_CM2_TAIL : FAQ_TAIL
         out.tail = tail
         out.gated = gated
         out.tf = tf
@@ -992,8 +997,11 @@ def private faq_run(qp, kh, vh : array<float>; mask : array<uint>; qsa : bool; c
             let pk = cp |> in_(kh)
             let pv = cp |> in_(vh)
             let kpad = faq_kpad()
-            let pk16 = cp |> out_words(int64(kpad * FAQ_KVD) * 2l, NAN_SENTINEL_BITS)
-            let pv16 = cp |> out_words(int64(kpad * FAQ_KVD) * 2l, NAN_SENTINEL_BITS)
+            let blk = kv_block_codec(kv)
+            var inscope km <- faq_codec_rows(blk ? kv : KVDtype.q8_0, kh)
+            var inscope vm <- faq_codec_rows(blk ? kv : KVDtype.q8_0, vh)
+            let pk16 = blk ? cp |> in_plain(km.bytes) : cp |> out_words(int64(kpad * FAQ_KVD) * 2l, NAN_SENTINEL_BITS)
+            let pv16 = blk ? cp |> in_plain(vm.bytes) : cp |> out_words(int64(kpad * FAQ_KVD) * 2l, NAN_SENTINEL_BITS)
             let py = cp |> out_((qrows + tail) * FAQ_QD)
             let py16 = cp |> out_words(int64((qrows + tail) * FAQ_QD) * 2l, NAN_SENTINEL_BITS)
             let pm = cp |> in_plain(mfull)
@@ -1015,18 +1023,17 @@ def private faq_run(qp, kh, vh : array<float>; mask : array<uint>; qsa : bool; c
                 scale = FAQ_SCALE, qstride = uint(FAQ_QROW), qhs = uint(2 * FAQ_HS), row0 = uint(FAQ_LEAD), qsa_ratio = uint(FAQ_RATIO), qsa_mw = uint(FAQ_MW))
             let wgs = fa_stamp_wgs(true, int64(FAQ_HEADS), int64(FAQ_ROWS))
             cp |> cell_record() $(raw2 : VkCommandBuffer; var h2 : VkHaz) {
-                enc_tower_clamp_cvt_cls(raw2, h2, sck, pcv, cvtwgs)
-                enc_tower_clamp_cvt_cls(raw2, h2, scv, pcv, cvtwgs)
+                if (!blk) {
+                    enc_tower_clamp_cvt_cls(raw2, h2, sck, pcv, cvtwgs)
+                    enc_tower_clamp_cvt_cls(raw2, h2, scv, pcv, cvtwgs)
+                }
                 if (qsa && cm2) {
-                    faq_cm2_enc(raw2, h2, sbias, sfa, sfa16, pcf, chunk, gated)
+                    faq_cm2_enc(raw2, h2, sbias, sfa, sfa16, pcf, chunk, gated, blk)
                 } elif (qsa && tf) {
                     enc_fa_khr_h256_g_qsa_tf_cls(raw2, h2, sfa, pcf, wgs)
                     enc_fa_khr_h256_g_f16_qsa_tf_cls(raw2, h2, sfa16, pcf, wgs)
-                } elif (qsa && gated) {
-                    enc_fa_khr_h256_g_qsa_cls(raw2, h2, sfa, pcf, wgs)
-                    enc_fa_khr_h256_g_f16_qsa_cls(raw2, h2, sfa16, pcf, wgs)
                 } elif (qsa) {
-                    enc_fa_khr_h256_qsa_cls(raw2, h2, sfa, pcf, wgs)
+                    faq_masked_enc(true, gated, blk, raw2, h2, sfa, sfa16, pcf, FAQ_ROWS)
                 } else {
                     enc_fa_tile(!cm2, FAQ_HS, gated, false, false, false, raw2, h2, sfa, pcf, FAQ_HEADS, FAQ_ROWS)
                     if (gated) {
@@ -1064,7 +1071,7 @@ struct private FaqFixture {
     vh : array<float>
 }
 
-//! the fixture's q, K and V rows: `fa_h256_run`'s gated planes at the masked cells' shape, the K/V shadows' slack rows zero
+//! the fixture's q, K and V rows: `fa_h256_run`'s gated planes at the masked cells' shape, the K/V mirrors' slack rows zero
 def private faq_fixture : FaqFixture {
     var qp <- row_fill(FAQ_ROWS * FAQ_QROW, 41, 0, 0.05, 1.8, 73)
     var kh <- row_fill(FAQ_KPOS * FAQ_KVD, 17, 0, 0.03, 1.4, 97)
@@ -1318,6 +1325,56 @@ def test_vkd_fa_cm2_qsa(t0 : T?) {
     }
 }
 
+//! the masked stamps over a block codec's mirrors on the KHR tile or the cm2 one, gated and not: the sparse mask's rows the
+//! masked CPU attention over the dequantized rows, the unmasked oracle missing
+def private faq_codec_arm(t : T?; cm2 : bool) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        if (!ensure_tower_clamp_cvt_cls()) {
+            t |> skip("no Vulkan device")
+            return
+        }
+        if (cm2 ? !g_gpu.has_coopmat2_fa : !khr_kq_tile_on()) {
+            t |> skip(cm2 ? "device lacks the cm2 flash-attention trio" : "device lacks KHR cooperative matrices at subgroup 32")
+            return
+        }
+        if (!faq_ensure(cm2, true) || !faq_ensure(cm2, false)) {
+            t |> skip("the {faq_tag(cm2, true)} stamps decline on this device")
+            return
+        }
+        var inscope fx <- faq_fixture()
+        var inscope ones <- faq_mask(true)
+        var inscope sparse <- faq_mask(false)
+        for (kv in fixed_array(KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4)) {
+            with_kv_codec(kv) {
+                var inscope km <- faq_codec_rows(kv, fx.kh)
+                var inscope vm <- faq_codec_rows(kv, fx.vh)
+                for (gated in fixed_array(true, false)) {
+                    let tag = "{faq_tag(cm2, gated)} over {kv}"
+                    t |> success(fa_qsa_stamp_ensure(!cm2, gated, false, true) && (!gated || fa_qsa_stamp_ensure(!cm2, true, true, true)), "{tag}: the stamps build")
+                    var inscope got <- faq_run(fx.qp, fx.kh, fx.vh, sparse, true, cm2, FAQ_CM2_WHOLE, gated, false, kv)
+                    faq_planes_kept(t, tag, got)
+                    var inscope want <- faq_oracle(fx.qp, km.deq, vm.deq, sparse, true, gated)
+                    faq_held(t, tag, got, want)
+                    var inscope want_all <- faq_oracle(fx.qp, km.deq, vm.deq, ones, true, gated)
+                    check_exceeds(t, "{tag} control: the unmasked oracle", got.y, want_all, BAR_APPROX)
+                }
+            }
+        }
+    } else {
+        t |> skip("dasVulkan not present")
+    }
+}
+
+[test(description = "The h256 flash tiles' masked stamps over q8_0, tq4 and nvfp4 mirrors, on the cm2 tile (fa_cm2_h256_g_qsa_blk_cls) and the KHR one (fa_khr_h256_g_qsa_blk_cls), gated with f32 and f16 out and ungated, hold the masked CPU attention over the dequantized rows within 2e-3 over 77 rows from position 130, the mirror's rows past the window's end NaN; the unmasked oracle the control")]
+def test_vkd_fa_qsa_codec(t0 : T?) {
+    t0 |> run("the cm2 tile's masked stamps over a block codec's mirror == the masked CPU attention over the dequantized rows") <| @(t : T?) {
+        faq_codec_arm(t, true)
+    }
+    t0 |> run("the KHR tile's masked stamps over a block codec's mirror == the masked CPU attention over the dequantized rows") <| @(t : T?) {
+        faq_codec_arm(t, false)
+    }
+}
+
 let private FGA_HS = 256
 let private FGA_RATIO = 4
 let private FGA_MW = 3        //! a mask row's words: 96 blocks, past every row's unfinished block
@@ -1348,7 +1405,7 @@ def private fga_lw(s : FgaShape) : int => (s.keep + 2 + 15) / 16 * 16   //! a ro
 
 def private fga_slack_rows : int {
     static_if (typeinfo builtin_module_exists(vulkan)) {
-        return FA_SHADOW_SLACK_ROWS
+        return FA_MIRROR_SLACK_ROWS
     } else {
         return 0
     }
@@ -1770,8 +1827,8 @@ def private fga_moved(w : array<uint>; lo, hi : int; sentinel : uint) : int
 
 //! the fixture through one command: `qsa_list_cls` off the mask, the gather (f32 and f16 out) over the CPU lists `lst`, the
 //! gather over `qsa_list_cls`'s lists, and the masked KHR stamp over the mask - the mirrors as halves behind `kvbase` halves of
-//! poison and the driver's slack rows past them
-def private fga_run(s : FgaShape; f : FgaFixture; mask, lst : array<uint>; cm2 : bool = false) : FgaRun {
+//! poison and the driver's slack rows past them. Under a block codec `kv` the mirrors are its rows and the gather runs alone
+def private fga_run(s : FgaShape; f : FgaFixture; mask, lst : array<uint>; kv : KVDtype = KVDtype.f16) : FgaRun {
     var out : FgaRun
     static_if (typeinfo builtin_module_exists(vulkan)) {
         let qd = fga_qd(s)
@@ -1788,10 +1845,15 @@ def private fga_run(s : FgaShape; f : FgaFixture; mask, lst : array<uint>; cm2 :
         let v16 <- [for (i in range(kvbase + length(f.vh) + tail)); i < kvbase ? poison : (i < kvbase + length(f.vh) ? uint16(f32_to_f16(f.vh[i - kvbase])) : uint16(0))]
         let ylen = (s.lead + s.rows + FGA_SLACK) * qd
         let yklen = (s.lead + s.rows + FGA_KHR_TAIL) * qd
+        let blk = kv_block_codec(kv)
+        let kpos = fga_kpos(s)
+        let base = s.kvbase_rows * kvd / 32
+        var inscope km <- codec_mirror_of_stored(blk ? kv : KVDtype.q8_0, f.kh, kpos, kvd, base)
+        var inscope vm <- codec_mirror_of_stored(blk ? kv : KVDtype.q8_0, f.vh, kpos, kvd, base)
         with_cell_planes() $(var cp : CellPlanes) {
             let pq = cp |> in_(qfull)
-            let pk = cp |> in_plain(k16)
-            let pv = cp |> in_plain(v16)
+            let pk = blk ? cp |> in_plain(km.bytes) : cp |> in_plain(k16)
+            let pv = blk ? cp |> in_plain(vm.bytes) : cp |> in_plain(v16)
             let pm = cp |> in_plain(mask)
             let pl = cp |> in_plain(lst)
             let pdl = cp |> out_words(int64(lrows * lw) * 4l, NAN_SENTINEL_BITS)
@@ -1800,21 +1862,21 @@ def private fga_run(s : FgaShape; f : FgaFixture; mask, lst : array<uint>; cm2 :
             let pyd = cp |> out_(ylen)
             let pyk = cp |> out_(yklen)
             var slist = cp |> cls_set(fixed_array(pm, pdl), @@set_qsa_list_cls)
-            var sga = cp |> cls_set(fixed_array(pq, pk, pv, py, pl), cm2 ? @@set_fa_gather_cm2_cls : @@set_fa_gather_cls)
-            var sga16 = cp |> cls_set(fixed_array(pq, pk, pv, py16, pl), cm2 ? @@set_fa_gather_cm2_cls : @@set_fa_gather_cls)
+            var sga = cp |> cls_set(fixed_array(pq, pk, pv, py, pl), @@set_fa_gather_cls)
+            var sga16 = cp |> cls_set(fixed_array(pq, pk, pv, py16, pl), @@set_fa_gather_cls)
             var sgd = cp |> cls_set(fixed_array(pq, pk, pv, pyd, pdl), @@set_fa_gather_cls)
             var skhr = cp |> cls_set(fixed_array(pq, pk, pv, pyk, pm), @@set_fa_khr_qsa_cls)
             var pa = GkQsaArgs(ratio = uint(FGA_RATIO), keep = uint(s.keep), rows = uint(s.rows), cap = uint(FGA_MW * 32), pos0 = uint(s.w0),
                 row0 = uint(s.lead), lw = uint(lw))
-            var pcf = FaArgs(rows = uint(s.rows), w0 = uint(s.w0), qd = uint(qd), kvd = uint(kvd), kv_mul = uint(s.kv_mul), kvbase = uint(kvbase),
+            var pcf = FaArgs(rows = uint(s.rows), w0 = uint(s.w0), qd = uint(qd), kvd = uint(kvd), kv_mul = uint(s.kv_mul), kvbase = uint(blk ? base : kvbase),
                 scale = FGA_SCALE, qstride = uint(qrow), qhs = uint(2 * FGA_HS), row0 = uint(s.lead), qsa_ratio = uint(FGA_RATIO), qsa_mw = uint(lw))
             var pck = pcf
             pck.qsa_mw = uint(FGA_MW)
             let gwgs = int64(s.rows * nkv)
             cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                if (cm2) {   // the cm2 stamps over the CPU lists alone: the list class and the masked KHR stamp are the other arm's
-                    enc_fa_gather_cm2_h256_g_cls(raw, h, sga, pcf, gwgs)
-                    enc_fa_gather_cm2_h256_g_f16_cls(raw, h, sga16, pcf, gwgs)
+                if (blk) {
+                    enc_fa_gather_h256_g_blk_cls(raw, h, sga, pcf, gwgs)
+                    enc_fa_gather_h256_g_f16_blk_cls(raw, h, sga16, pcf, gwgs)
                 } else {
                     enc_qsa_list_cls(raw, h, slist, pa, int64(s.rows))
                     enc_fa_gather_h256_g_cls(raw, h, sga, pcf, gwgs)
@@ -1833,8 +1895,8 @@ def private fga_run(s : FgaShape; f : FgaFixture; mask, lst : array<uint>; cm2 :
             let h16 <- cp |> plane_as(py16, type<float16>, s.rows * qd, live0)
             out.moved = (fga_moved([for (v in yw); float_bits_to_uint(v)], live0, live1, NAN_SENTINEL_BITS)
                 + fga_moved(w16, live0 / 2, live1 / 2, NAN_SENTINEL_BITS)
-                + (cm2 ? 0 : fga_moved([for (v in ydw); float_bits_to_uint(v)], live0, live1, NAN_SENTINEL_BITS)))
-            out.moved_khr = cm2 ? 0 : fga_moved([for (v in ykw); float_bits_to_uint(v)], live0, live1, NAN_SENTINEL_BITS)
+                + (blk ? 0 : fga_moved([for (v in ydw); float_bits_to_uint(v)], live0, live1, NAN_SENTINEL_BITS)))
+            out.moved_khr = blk ? 0 : fga_moved([for (v in ykw); float_bits_to_uint(v)], live0, live1, NAN_SENTINEL_BITS)
             out.y <- copy_span(yw, live0, s.rows * qd)
             out.y16 <- [for (v in h16); float(v)]
             out.yd <- copy_span(ydw, live0, s.rows * qd)
@@ -1868,7 +1930,13 @@ def private fga_lazy_held(t : T?; tag : string; c : FgaLazy) {
     t |> success(c.margin >= 0.25lf, "{tag}: every step's best score sits {c.margin} or more from the move threshold")
 }
 
-def private fga_arm(t : T?; tag : string; s : FgaShape; spikes : array<FgaSpike>; cm2 : bool = false) {
+//! the mirror rows `rows` as codec `kv` reads them back
+def private fga_decoded(s : FgaShape; kv : KVDtype; var rows : array<float>) {
+    var inscope m <- codec_mirror_of_stored(kv, rows, fga_kpos(s), fga_kvd(s), 0)
+    rows := m.deq
+}
+
+def private fga_arm(t : T?; tag : string; s : FgaShape; spikes : array<FgaSpike>; kv : KVDtype = KVDtype.f16) {
     t |> success(s.kvbase_rows * fga_kvd(s) % 8 == 0, "{tag}: the layer's base sits on a 16-byte word of the mirrors")
     var inscope mask <- fga_mask(s)
     var inscope lst <- fga_lists(s, mask)
@@ -1880,7 +1948,11 @@ def private fga_arm(t : T?; tag : string; s : FgaShape; spikes : array<FgaSpike>
     to_log(LOG_INFO, "{tag}: the lists hold {c}\n")
     t |> success(c.off_step > 0 && c.live1 > 0 && c.live2 > 0 && c.live3 > 0 && c.far_first > 0,
         "{tag}: the lists hold every claimed row: {c}")
-    var inscope r <- fga_run(s, f, mask, lst, cm2)
+    var inscope r <- fga_run(s, f, mask, lst, kv)
+    if (kv_block_codec(kv)) {   // what the mirrors hold from here on: the codec's values
+        fga_decoded(s, kv, f.kh)
+        fga_decoded(s, kv, f.vh)
+    }
     let qd = fga_qd(s)
     let rows = Shape(row_width = qd, head_width = FGA_HS)
     var inscope g <- fga_grid(f)
@@ -1888,7 +1960,7 @@ def private fga_arm(t : T?; tag : string; s : FgaShape; spikes : array<FgaSpike>
     check(t, "{tag}: the gather's f32 rows vs the CPU attention over the listed cells", r.y, want, BAR_APPROX_CTRL, rows)
     check_rows(t, "{tag}: the gather's f16-out rows vs its f32 rows", r.y16, r.y, BAR_APPROX, qd, FGA_HS)
     t |> equal(r.moved, 0, "{tag}: the gathers' lead and slack rows keep their sentinel ({r.moved} words moved)")
-    if (!cm2) {
+    if (!kv_block_codec(kv)) {
         check_exact(t, "{tag}: qsa_list_cls's lists off the mask vs the CPU lists", r.lst, lst)
         check_exact(t, "{tag}: the gather over qsa_list_cls's lists vs over the CPU lists", r.yd, r.y)
         check(t, "{tag}: the masked KHR stamp vs the CPU attention over the listed cells", r.yk, want, BAR_APPROX_CTRL, rows)
@@ -1902,21 +1974,21 @@ def private fga_arm(t : T?; tag : string; s : FgaShape; spikes : array<FgaSpike>
     check_exceeds(t, "{tag} control: the lists with one block a row changed", r.y, moved_one, BAR_APPROX)
     var inscope lz <- fga_lazy(s, g, lst)
     to_log(LOG_INFO, "{tag}: the running max on the fixture: {lz.claims}\n")
-    if (!empty(spikes) && !cm2) {   // the lazy max and its flush are the KHR-fragment tile's: the cm2 tile moves its max every step
+    if (!empty(spikes)) {
         fga_lazy_held(t, tag, lz.claims)
         check_exceeds(t, "{tag} control: the attention a flush that leaves its rows unscaled would give", r.y, lz.unscaled, BAR_APPROX)
     }
 }
 
-//! the gather cells' three fixtures on one of the two gather tiles: 4 heads over 2 K/V heads behind lead rows with the layer into
+//! the gather cells' three fixtures: 4 heads over 2 K/V heads behind lead rows with the layer into
 //! the mirrors, the model's 24 heads over 2 K/V heads, and the same with lifted scores that move the running max between steps
-def private fga_arms(t : T?; name : string; cm2 : bool) {
+def private fga_arms(t : T?; name : string; kv : KVDtype = KVDtype.f16) {
     let still : array<FgaSpike>
-    fga_arm(t, "{name} 4 heads / 2 kv", FgaShape(heads = 4, kv_mul = 2, rows = 77, w0 = 130, lead = 3, kvbase_rows = 5, keep = 24), still, cm2)
-    fga_arm(t, "{name} 24 heads / 2 kv", FgaShape(heads = 24, kv_mul = 12, rows = 21, w0 = 300, lead = 1, kvbase_rows = 0, keep = 40), still, cm2)
+    fga_arm(t, "{name} 4 heads / 2 kv", FgaShape(heads = 4, kv_mul = 2, rows = 77, w0 = 130, lead = 3, kvbase_rows = 5, keep = 24), still, kv)
+    fga_arm(t, "{name} 24 heads / 2 kv", FgaShape(heads = 24, kv_mul = 12, rows = 21, w0 = 300, lead = 1, kvbase_rows = 0, keep = 40), still, kv)
     var inscope spikes <- fga_moving_spikes()
     fga_arm(t, "{name} 24 heads / 2 kv, the running max moved", FgaShape(heads = 24, kv_mul = 12, rows = 21, w0 = 300, lead = 2,
-        kvbase_rows = 3, keep = 48), spikes, cm2)
+        kvbase_rows = 3, keep = 48), spikes, kv)
 }
 
 [test(description = "The indexer layer's gather attention (fa_gather_h256_g_cls, f32 and f16 out: a workgroup a row and K/V head, eight listed blocks a step) attends exactly a row's listed cells at or under its position: the CPU softmax over them within 2e-3, the f16-out rows within 2e-3 of the f32 ones; the same rows over qsa_list_cls's lists off the mask bit for bit, and within 2e-3 of the masked KHR stamp (fa_khr_h256_g_qsa_cls) fed that mask - 4 heads over 2 K/V heads at 77 rows from position 130 behind 3 lead rows, the layer 5 rows into the mirrors, and 24 heads over 2 K/V heads (12 a K/V head, the model's) at 21 rows from 300; list lengths off the 8-entry step, lists that end in the unfinished block with one, two and three live cells, the tile rows past kv_mul writing nothing; the same 24 heads at 48 blocks a row with lifted scores whose running max moves after the first step (the workgroup's flush, heads in the mover's subgroup and in others standing through it at alpha 1, a head that moves twice, moves in the second and in the last step, a rise of 5 a step the max waits through until it passes by 9, every wait's weight at most e^9); the dense attention, lists with one block changed, and the attention whose flushes leave a step's weights at that step's own max the controls that miss")]
@@ -1935,30 +2007,31 @@ def test_vkd_fa_gather(t0 : T?) {
                 t |> skip("the gather attention's stamps decline on this device (its planes take 29 KB of workgroup memory; the device allows {int(g_gpu.max_wg_bytes)} B)")
                 return
             }
-            fga_arms(t, "fa_gather", false)
+            fga_arms(t, "fa_gather")
         } else {
             t |> skip("dasVulkan not present")
         }
     }
 }
 
-[test(description = "The indexer layer's gather attention on the cm2 tiles (fa_gather_cm2_h256_g_cls, f32 and f16 out: a workgroup a row and K/V head, 64 listed cells a step loaded off the mirrors through the list's decode callback) attends exactly a row's listed cells at or under its position: the CPU softmax over them within 2e-3 and the f16-out rows within 2e-3 of the f32 ones, on the KHR gather's three fixtures - 4 heads over 2 K/V heads at 77 rows behind 3 lead rows with the layer 5 rows into the mirrors, 24 heads over 2 K/V heads at 21 rows, and the same at 48 blocks a row with lifted scores that move the running max between steps; the dense attention and lists with one block changed the controls that miss")]
-def test_vkd_fa_gather_cm2(t0 : T?) {
-    t0 |> run("the cm2 gather attention over a row's listed cells == the CPU attention over them") <| @(t : T?) {
+[test(description = "The indexer layer's gather attention over q8_0, tq4 and nvfp4 mirrors (fa_gather_h256_g_blk_cls, f32 and f16 out) attends a row's listed cells as the CPU softmax over the dequantized rows does within 2e-3, the running max moved between steps too, the rows beside the pass left alone")]
+def test_vkd_fa_gather_codec(t0 : T?) {
+    t0 |> run("the gather attention over a block codec's mirror == the CPU attention over the dequantized rows") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
             if (!ensure_tower_clamp_cvt_cls()) {
                 t |> skip("no Vulkan device")
                 return
             }
-            if (!cm2_fa_on() || !ensure_fa_gather_cm2_h256_g_cls() || !ensure_fa_gather_cm2_h256_g_f16_cls()) {
-                t |> skip("no Vulkan device in the cm2 mode with its flash features")
-                return
-            }
-            if (!khr_kq_tile_on() || !fga_ensure()) {   // the fixture's run builds the other arm's sets beside this one's
+            if (!khr_kq_tile_on() || !fga_ensure()) {
                 t |> skip("the gather fixture's KHR stamps decline on this device")
                 return
             }
-            fga_arms(t, "fa_gather_cm2", true)
+            for (kv in fixed_array(KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4)) {
+                with_kv_codec(kv) {
+                    verify(ensure_fa_gather_h256_g_blk_cls() && ensure_fa_gather_h256_g_f16_blk_cls(), "a block-codec gather stamp declined where the f16 one builds")
+                    fga_arms(t, "fa_gather {kv}", kv)
+                }
+            }
         } else {
             t |> skip("dasVulkan not present")
         }
@@ -2100,7 +2173,7 @@ def private da_attn_b_run(f : DaAttnBFix; stamp : int; scale, cap : float; windo
             var pc = DaAttnBArgs(npos = uint(f.npos), nh = uint(f.nheads), kvd = uint(kvd), hs = uint(f.hs), kv_mul = uint(f.kv_mul),
                 kbase = uint(f.kbase), vbase = uint(f.vbase), w0 = uint(f.w0), scale = scale, window = uint(window), cap = cap,
                 qhs = gated ? uint(2 * f.hs) : 0u, gated = gated ? 1u : 0u, row0 = uint(lead), ring = uint(ring))
-            let wgs = int64(f.nheads * ((f.npos + tile - 1) / tile))
+            let wgs = at_attn_tile_wgs(int64(f.nheads), int64(f.npos), int64(tile))
             cp |> cell_record() $(raw2 : VkCommandBuffer; var h2 : VkHaz) {
                 if (stamp == DAB_B) {
                     var sc = set_da_attn_b_cls(bufs, sizes, bits)

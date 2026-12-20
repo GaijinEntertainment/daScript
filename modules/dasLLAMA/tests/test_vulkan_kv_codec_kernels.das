@@ -9,6 +9,7 @@ require ?vulkan dasllama/dasllama_vulkan_common
 require ?vulkan dasllama/dasllama_vulkan_classes
 require ?vulkan _vkd_oracles
 require ?vulkan _vk_codec_attn
+require dasllama/dasllama_gpu_kernels_discrete   // FA_LAZY_M, FA_MAX_BIAS: `lazy_moves` reads them in every build
 require _kv_codec_oracles   // nolint:STYLE030,LINT019 — the codec oracles, read under the vulkan static_if, unused in the darwin world
 require _compares
 require dasllama/dasllama_common
@@ -19,8 +20,10 @@ require math   // nolint:STYLE030,LINT019 - used only inside the vulkan static_i
 //! The Vulkan K/V mirror's quant codecs - q8_0, tq4 and nvfp4 - against the CPU cache's own codec (a Vulkan device, else the
 //! cells skip): the stores' bytes against `kv_store_row`, every byte outside the stored rows left at its fill; the decode
 //! attention's codec stamps and an indexer layer's pick-list stamps against the CPU attention over the rows `kv_load_row`
-//! reads back, on every path the pass has; the f16 shadow pass against those rows rounded to half, bit for bit; tq4's
-//! un-rotation against `tq4_unrotate_batch`.
+//! reads back, on every path the pass has; the prompt's flash tiles (the cm2 flash features, or KHR cooperative matrices at
+//! subgroup 32, else those cells skip) and its chunked attention (the workgroup memory its tiles take, else that cell skips)
+//! against that CPU attention; tq4's un-rotation against
+//! `tq4_unrotate_batch`.
 
 //! a q8_0 store cell's compares: the mirror bytes the CPU cache's codec over `sr`'s rows, a block scale past the half range clamped
 def private q8_store_checks(t : T?; tag : string; sr : StoreRows; mir_bytes : int; got_k, got_v : array<uint8>) {
@@ -284,95 +287,345 @@ def test_vkc_da_attn_qsa(t0 : T?) {
     }
 }
 
-//! One shadow arm: `SH_MIRROR_POS` positions of `kvd` in the mirror from the codec's `layer_base`, the pass over positions
-//! [SH_POS0, SH_POS0 + SH_ROWS). K's first block of the first position read dequantizes past the half range under q8_0 and
-//! tq4; an nvfp4 value is 6 x 448 at most, so no half of that codec reaches the clamp.
-def private shadow_arm(t : T?; kv : KVDtype; kvd : int) {
-    static_if (typeinfo builtin_module_exists(vulkan)) {
-        let tq4 = kv == KVDtype.tq4
-        let nv4 = kv == KVDtype.nvfp4
-        let tag = tq4 ? "kv_tq4_shadow" : (nv4 ? "kv_nv4_shadow" : "kv_q8_shadow")
-        var kf <- row_fill(SH_MIRROR_POS * kvd, 37, 11, 0.071, 3.3)
-        var vf <- row_fill(SH_MIRROR_POS * kvd, 29, 5, 0.043, 2.0, 89)
-        for (i in range(32)) {
-            kf[SH_POS0 * kvd + i] *= PAST_HALF_VALUES
-        }
-        var km <- codec_mirror_of_stored(kv, kf, SH_MIRROR_POS, kvd, layer_base(kv))   // the shadow reads blocks, whatever basis their rows are in
-        var vm <- codec_mirror_of_stored(kv, vf, SH_MIRROR_POS, kvd, layer_base(kv))
-        let halves = SH_MIRROR_POS * kvd
-        with_cell_planes() $(var cp : CellPlanes) {
-            let planes = fixed_array(cp |> in_plain(km.bytes), cp |> in_plain(vm.bytes),
-                cp |> out_words(int64(halves) * 2l, HALF_NAN_PAIR), cp |> out_words(int64(halves) * 2l, HALF_NAN_PAIR))
-            var s = tq4 ? cp |> cls_set(planes, @@set_kv_tq4_shadow_cls) : (nv4 ? cp |> cls_set(planes, @@set_kv_nv4_shadow_cls) : cp |> cls_set(planes, @@set_kv_q8_shadow_cls))
-            var pa = KvQShadowArgs(kvd = uint(kvd), pos0 = uint(SH_POS0), rows = uint(SH_ROWS), layerbase = uint(layer_base(kv)))
-            let wgs = int64((kvd / 32 * SH_ROWS + 255) / 256)
-            cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                if (tq4) {
-                    enc_kv_tq4_shadow_cls(raw, h, s, pa, wgs)
-                } elif (nv4) {
-                    enc_kv_nv4_shadow_cls(raw, h, s, pa, wgs)
-                } else {
-                    enc_kv_q8_shadow_cls(raw, h, s, pa, wgs)
+//! A block-codec flash stamp's arm: 4 query heads of `hs` over two K/V heads, 77 rows behind 64 keys
+struct private FlashArm {
+    hs : int
+    window : int = 0
+    ring : int = 0
+    cap : float = 0.0
+    gated : bool = false
+    sink : bool = false
+    wide : bool = false
+    loud : bool = false        //! q and K wide enough that a score passes the running max by more than a half float's weights hold
+    past_half : bool = false   //! one K value a head past the half range
+}
+
+let private FL_HEADS = 4
+let private FL_KV_MUL = 2
+let private FL_ROWS = 77
+let private FL_W0 = 64
+
+let private FL_TAIL = 128 - FL_ROWS   //! the widest tile's rows past the pass's: the out planes carry them under the sentinel
+let private FL_PAST_KEY = 3          //! the key whose value a past-half arm lifts
+
+//! the times a KHR block tile's running max moves after its first step over the fixture: the tile's own walk - `bc` keys a step over
+//! a tile of `tile` rows, the start step off the workgroup's index, back on every other workgroup - with the lazy rule
+def private lazy_moves(q, k : array<float>; hs, kvd : int; scale : float) : int {
+    let bc = hs == 512 ? 16 : 32
+    let tile = hs == 512 ? 32 : 64
+    var moves = 0
+    for (r in range(FL_ROWS)) {
+        let qt = r / tile
+        let kend = FL_W0 + min((qt + 1) * tile, FL_ROWS)
+        let steps = (kend + bc - 1) / bc
+        for (hh in range(FL_HEADS)) {
+            var at = min(steps - 1, int(fract(float(qt * FL_HEADS + hh) * 0.618034) * float(steps)))
+            let back = ((hh ^ qt) & 1) != 0
+            var m = -3.0e38
+            for (_ in range(steps)) {
+                var top = -3.0e38
+                for (j in range(at * bc, min((at + 1) * bc, FL_W0 + r + 1))) {
+                    var dot = 0.0
+                    for (i in range(hs)) {
+                        dot += q[(r * FL_HEADS + hh) * hs + i] * k[j * kvd + (hh / FL_KV_MUL) * hs + i]
+                    }
+                    top = max(top, dot * scale)
                 }
+                moves += m > -1.0e37 && top > m + FA_LAZY_M ? 1 : 0
+                m = m < -1.0e37 || top > m + FA_LAZY_M ? max(m, top + FA_MAX_BIAS) : m
+                at = back ? (at == 0 ? steps - 1 : at - 1) : (at + 1) % steps
             }
-            var got_k <- cp |> plane_as(planes[2], type<uint16>, halves)
-            var got_v <- cp |> plane_as(planes[3], type<uint16>, halves)
-            var want_k, want_v : array<uint16>
-            want_k |> resize(halves)
-            want_v |> resize(halves)
-            want_k |> fill(HALF_NAN)
-            want_v |> fill(HALF_NAN)
-            var clamped = 0
-            for (i in range(SH_POS0 * kvd, (SH_POS0 + SH_ROWS) * kvd)) {
-                want_k[i] = uint16(f32_to_f16(clamp(km.deq[i], -65504.0, 65504.0)))
-                want_v[i] = uint16(f32_to_f16(clamp(vm.deq[i], -65504.0, 65504.0)))
-                clamped += (uint(want_k[i]) & 0x7FFFu) == uint(HALF_MAX) ? 1 : 0
-            }
-            if (nv4) {
-                t |> equal(clamped, 0, "{tag}: an nvfp4 value is 6 x 448 at most, inside the half range - no half reads the clamp")
-            } else {
-                t |> success(clamped > 0, "{tag}: the fixture's block past the half range reaches the clamp ({clamped} halves at 65504)")
-            }
-            check_exact(t, "{tag} K rows vs the CPU dequant as halves, clamped to the half range", got_k, want_k)
-            check_exact(t, "{tag} V rows vs the CPU dequant as halves", got_v, want_v)
-            delete got_k
-            delete got_v
-            delete want_k
-            delete want_v
         }
-        delete kf
-        delete vf
-        delete km
-        delete vm
+    }
+    return moves
+}
+
+//! sets every row's and head's q at the past-half element to 0.25 of alternating sign, so `past_half_margin` holds by construction
+def private saturate_past_q(var q : array<float>; qhs : int) {
+    for (r in range(FL_ROWS)) {
+        for (hh in range(FL_HEADS)) {
+            q[(r * FL_HEADS + hh) * qhs + 5] = ((r + hh) & 1) == 0 ? 0.25 : -0.25
+        }
     }
 }
 
-[test(description = "The q8_0 and tq4 mirror f16 shadow passes equal the CPU dequant rounded to half and clamped at 65504 bit for bit, the rows outside the pass left at their NaN sentinel")]
-def test_vkc_shadow(t0 : T?) {
-    t0 |> run("a block-codec mirror's f16 shadow == the CPU dequant rounded to half and clamped, bit for bit, the rows outside the pass left alone") <| @(t : T?) {
+//! how far the past-half key's score passes every other score of a row, both ways, once the device has landed its K value an eighth
+//! under the half range's edge and the CPU at the edge: past 30 its softmax weight is 1 or 0 on both sides, so the eighth cannot
+//! move an output past the bar
+def private past_half_margin(q, k : array<float>; hs, qhs, kvd : int; scale : float) : float {
+    var margin = 3.0e38
+    for (r in range(FL_ROWS)) {
+        for (hh in range(FL_HEADS)) {
+            let qo = (r * FL_HEADS + hh) * qhs
+            let ko = (hh / FL_KV_MUL) * hs
+            var far = 0.0
+            for (j in range(FL_W0 + r + 1)) {
+                var dot = 0.0
+                for (i in range(hs)) {
+                    dot += j == FL_PAST_KEY && i == 5 ? 0.0 : q[qo + i] * k[j * kvd + ko + i]
+                }
+                far = max(far, abs(dot) * scale)
+            }
+            margin = min(margin, abs(q[qo + 5]) * 65504.0 * 0.875 * scale - 2.0 * far)
+        }
+    }
+    return margin
+}
+
+def private flash_arm_tag(khr : bool; kv : KVDtype; arm : FlashArm) : string {
+    let form = "{arm.gated ? " gated" : ""}{arm.wide ? " wide" : ""}{arm.sink ? " sink" : ""}{arm.cap != 0.0 ? " cap" : ""}{arm.loud ? " loud" : ""}{arm.past_half ? " past half" : ""}"
+    return "{khr ? "fa_khr" : "fa_cm2"} {kv} hs {arm.hs}{form} window {arm.window} ring {arm.ring}"
+}
+
+//! the K and V rows of a cell: what the codec holds of them (`k_mirror`, `v_mirror`, a layer base in, a ring laid), and the
+//! rows the CPU reads back (`k_rows`, `v_rows`), a K value past the half range at its edge, where the device's capped block scale lands it within an eighth
+struct private ArmRows {
+    k_mirror : array<uint8>
+    v_mirror : array<uint8>
+    k_rows : array<float>
+    v_rows : array<float>
+    clamped : int
+}
+
+def private arm_rows(kv : KVDtype; kvd, kpos, ring : int; loud : bool; past_hs : int = 0) : ArmRows {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let kpad = kpos + FA_MIRROR_SLACK_ROWS
+        var kf <- row_fill(kpos * kvd, 17, 0, loud ? 0.15 : 0.03, loud ? 7.0 : 1.4, 97)
+        var vf <- row_fill(kpos * kvd, 53, 0, 0.04, 1.7, 89)
+        if (past_hs != 0) {
+            for (kvh in range(kvd / past_hs)) {
+                kf[FL_PAST_KEY * kvd + kvh * past_hs + 5] = 9.0e4
+            }
+        }
+        kf |> resize(kpad * kvd)
+        vf |> resize(kpad * kvd)
+        for (i in range(kpos * kvd, kpad * kvd)) {
+            kf[i] = 2000.0
+            vf[i] = 2000.0
+        }
+        var km <- codec_mirror_of_stored(kv, ring_laid_rows(kf, 1, kpad, kpos, kvd, ring, 0, 2000.0), kpad, kvd, layer_base(kv))
+        var vm <- codec_mirror_of_stored(kv, ring_laid_rows(vf, 1, kpad, kpos, kvd, ring, 0, 2000.0), kpad, kvd, layer_base(kv))
+        if (ring == 0) {   // a ring's rows past it keep the 2000.0 fill, so its control reads finite rows
+            nan_past_rows(km.bytes, kv, layer_base(kv), kpos, kvd)
+            nan_past_rows(vm.bytes, kv, layer_base(kv), kpos, kvd)
+        }
+        var kd <- codec_mirror_of_stored(kv, kf, kpad, kvd, 0)
+        var vd <- codec_mirror_of_stored(kv, vf, kpad, kvd, 0)
+        let clamped = length([for (v in kd.deq); v; where abs(v) > 65504.0])
+        for (v in kd.deq) {
+            v = clamp(v, -65504.0, 65504.0)
+        }
+        delete kf
+        delete vf
+        return <- ArmRows(k_mirror <- km.bytes, v_mirror <- vm.bytes, k_rows <- kd.deq, v_rows <- vd.deq, clamped = clamped)
+    } else {
+        return <- ArmRows()
+    }
+}
+
+//! the flash stamp over codec `kv`'s mirror, f32 and f16 out, against the CPU attention over the rows `kv_load_row` reads back; an
+//! unringed mirror's rows past the keys are NaN
+def private flash_arm(t : T?; khr : bool; kv : KVDtype; arm : FlashArm) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let hs = arm.hs
+        let tag = flash_arm_tag(khr, kv, arm)
+        let capped = arm.cap != 0.0
+        let loud = capped || arm.loud
+        let qhs = arm.gated ? 2 * hs : hs
+        let qrow = FL_HEADS * qhs
+        let qd = FL_HEADS * hs
+        let kvd = FL_HEADS / FL_KV_MUL * hs
+        let scale = hs == 256 ? 0.0625 : 0.125
+        var qh <- row_fill(FL_ROWS * qrow, 41, 0, loud ? 0.25 : 0.05, loud ? 9.0 : 1.8, 73)
+        if (arm.past_half) {
+            saturate_past_q(qh, qhs)
+        }
+        let m <- arm_rows(kv, kvd, FL_W0 + FL_ROWS, arm.ring, loud, arm.past_half ? hs : 0)
+        t |> equal(m.clamped > 0, arm.past_half, "{tag}: the fixture's K rows pass the half range where the arm says so ({m.clamped} values)")
+        if (arm.past_half) {
+            let margin = past_half_margin(qh, m.k_rows, hs, qhs, kvd, scale)
+            t |> success(margin > 30.0, "{tag}: the past-half key's score passes every other by more than 30 in every row ({margin})")
+        }
+        if (arm.loud && khr) {
+            let moves = lazy_moves(qh, m.k_rows, hs, kvd, scale)
+            t |> success(moves > 0, "{tag}: the running max moves after a row's first step ({moves} times)")
+        }
+        let sinkh <- [for (hh in range(FL_HEADS)); 0.45 * float(hh) - 0.3]
+        let nosink : array<float>
+        with_cell_planes() $(var cp : CellPlanes) {
+            let pq = cp |> in_(qh)
+            let pk = cp |> in_plain(m.k_mirror)
+            let pv = cp |> in_plain(m.v_mirror)
+            let py = cp |> out_(FL_ROWS * qd, 0, FL_TAIL * qd)
+            let py16 = cp |> out_words(int64((FL_ROWS + FL_TAIL) * qd) * 2l, NAN_HALF_PAIR)
+            let psink = cp |> in_(sinkh)
+            var s = fa_cell_set(cp, khr, arm.sink, fixed_array(pq, pk, pv, py), psink)
+            var s16 = fa_cell_set(cp, khr, arm.sink, fixed_array(pq, pk, pv, py16), psink)
+            var pc = FaArgs(rows = uint(FL_ROWS), w0 = uint(FL_W0), qd = uint(qd), kvd = uint(kvd), kv_mul = uint(FL_KV_MUL), kvbase = uint(layer_base(kv)),
+                scale = scale, cap = arm.cap, window = uint(arm.window), ring = uint(arm.ring), qstride = uint(qrow), qhs = uint(qhs))
+            let wgs = fa_stamp_wgs(khr, int64(FL_HEADS), int64(FL_ROWS), arm.wide, int64(hs))
+            cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                fa_stamp_enc(khr, int64(hs), arm.gated, capped, arm.sink, false, raw, h, s, pc, wgs, false, arm.wide, true)
+                fa_stamp_enc(khr, int64(hs), arm.gated, capped, arm.sink, true, raw, h, s16, pc, wgs, false, arm.wide, true)
+            }
+            let got <- cp |> plane_run(py)
+            let got16 <- [for (v in cp |> plane_as(py16, type<float16>, FL_ROWS * qd)); float(v)]
+            let want <- fa_oracle(qh, m.k_rows, m.v_rows, FL_ROWS, FL_W0, FL_HEADS, hs, FL_KV_MUL, kvd, scale, arm.window, arm.gated, arm.sink ? sinkh : nosink, arm.cap)
+            check_rows(t, "{tag} vs the CPU attention over the dequantized rows", got, want, BAR_APPROX, qd, hs)
+            check_rows(t, "{tag} f16 out vs the f32 stamp", got16, got, BAR_APPROX, qd, hs)
+            let moved = words_moved(cp |> plane_whole(py), 0, FL_ROWS * qd)
+            let moved16 = words_moved(cp |> plane_whole(py16), 0, FL_ROWS * qd / 2, NAN_HALF_PAIR)
+            t |> equal(moved.n + moved16.n, 0, "{tag}: the last tile's rows past the pass keep their sentinel ({moved.n} f32 words moved, the first at {moved.first}; {moved16.n} f16 pairs, the first at {moved16.first})")
+            var off = pc   // the control: a ring read a position a row, any other mirror with every row a key early
+            if (arm.ring != 0) {
+                off.ring = 0u
+            } else {
+                off.w0 = uint(FL_W0 - 1)
+            }
+            cp |> plane_refill(py)
+            cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                fa_stamp_enc(khr, int64(hs), arm.gated, capped, arm.sink, false, raw, h, s, off, wgs, false, arm.wide, true)
+            }
+            check_exceeds(t, "{tag} control: {arm.ring != 0 ? "the mirror read with no ring" : "every row a key early"}", cp |> plane_run(py), want, BAR_APPROX)
+        }
+    }
+}
+
+let private FLASH_ARMS = fixed_array(
+    FlashArm(hs = 64), FlashArm(hs = 64, sink = true), FlashArm(hs = 64, window = 40, sink = true), FlashArm(hs = 64, loud = true),
+    FlashArm(hs = 128), FlashArm(hs = 128, window = 40), FlashArm(hs = 128, window = 40, ring = 128), FlashArm(hs = 128, loud = true),
+    FlashArm(hs = 256), FlashArm(hs = 256, gated = true), FlashArm(hs = 256, cap = 50.0), FlashArm(hs = 256, window = 40, ring = 128),
+    FlashArm(hs = 256, loud = true), FlashArm(hs = 256, past_half = true),
+    FlashArm(hs = 512), FlashArm(hs = 512, window = 40, ring = 128), FlashArm(hs = 512, loud = true))
+
+def private flash_arms(t : T?; khr : bool) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        for (kv in fixed_array(KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4)) {
+            with_kv_codec(kv) {
+                for (arm in FLASH_ARMS) {
+                    continue if (arm.past_half && kv == KVDtype.nvfp4)   // its scale byte tops out under the half range
+                    for (f16 in fixed_array(false, true)) {
+                        verify(fa_stamp_ensure(khr, int64(arm.hs), arm.gated, arm.cap != 0.0, arm.sink, f16, false, false, true), "a block-codec flash stamp declined on a flash-capable device")
+                    }
+                    flash_arm(t, khr, kv, arm)
+                }
+            }
+        }
+    }
+}
+
+[test(description = "The cm2 flash stamps over q8_0, tq4 and nvfp4 mirrors at heads of 64 to 512 - plain, gated, capped, with sinks, windowed, over a ring, and the 128-row stamps - match the CPU attention over the dequantized rows within 2e-3, f16 out too, the running max moved between steps and a K value past the half range with them, an unringed mirror's rows past the keys NaN; every row a key early and a ring read flat miss")]
+def test_vkc_flash_cm2(t0 : T?) {
+    t0 |> run("the cm2 flash stamps read a block codec's mirror in place") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
-            if (!vk_moe_init() || !(ensure_kv_q8_shadow_cls() && ensure_kv_tq4_shadow_cls())) {
-                t |> skip("no Vulkan device")
+            if (!vk_moe_init() || !g_gpu.has_coopmat2_fa) {
+                t |> skip("no Vulkan device with the cm2 flash-attention trio")
                 return
             }
-            shadow_arm(t, KVDtype.q8_0, 96)
-            shadow_arm(t, KVDtype.tq4, 128)
+            flash_arms(t, false)
+            for (kv in fixed_array(KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4)) {
+                with_kv_codec(kv) {
+                    for (gated in fixed_array(false, true)) {
+                        verify(fa_stamp_wide_ensure(gated, true, true), "a wide block-codec flash stamp declined on a flash-capable device")
+                        flash_arm(t, false, kv, FlashArm(hs = 256, gated = gated, wide = true))
+                    }
+                    if (kv != KVDtype.nvfp4) {   // no nvfp4 mirror holds a head off its 64-element group
+                        verify(fa_stamp_ensure(false, 96l, false, false, false, false, false, false, true) && fa_stamp_ensure(false, 96l, false, false, false, true, false, false, true), "the head-96 block-codec stamps declined")
+                        flash_arm(t, false, kv, FlashArm(hs = 96))
+                        flash_arm(t, false, kv, FlashArm(hs = 96, window = 40))
+                    }
+                }
+            }
         } else {
             t |> skip("dasVulkan not present")
         }
     }
 }
 
-[test(description = "The nvfp4 mirror's f16 shadow pass equals the CPU dequant rounded to half bit for bit, no half at the clamp, over mirrors of three and two groups a row off an even layer base, the rows outside the pass left at their NaN sentinel")]
-def test_vkc_nv4_shadow(t0 : T?) {
-    t0 |> run("an nvfp4 mirror's f16 shadow == the CPU dequant as halves, bit for bit, the rows outside the pass left alone") <| @(t : T?) {
+[test(description = "The KHR flash stamps over q8_0, tq4 and nvfp4 mirrors at heads of 64, 128, 256 and 512 - plain, gated, capped, with sinks, windowed and over a ring - match the CPU attention over the dequantized rows within 2e-3, f16 out too, the running max moved between steps and a K value past the half range with them, an unringed mirror's rows past the keys NaN; every row a key early and a ring read flat miss")]
+def test_vkc_flash_khr(t0 : T?) {
+    t0 |> run("the KHR flash stamps read a block codec's mirror in place") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
-            if (!vk_moe_init() || !ensure_kv_nv4_shadow_cls()) {
-                t |> skip("no Vulkan device")
+            if (!vk_moe_init() || !khr_kq_tile_on()) {
+                t |> skip("no Vulkan device with KHR cooperative matrices at subgroup 32")
                 return
             }
-            shadow_arm(t, KVDtype.nvfp4, 192)
-            shadow_arm(t, KVDtype.nvfp4, 128)
+            flash_arms(t, true)
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+//! the chunked prefill attention over codec `kv`'s mirror against the CPU attention over the dequantized rows, an unringed mirror's
+//! rows past the keys NaN: 4 query heads of `hs` over two K/V heads, 77 rows behind 64 keys and two lead rows
+def private chunked_arm(t : T?; kv : KVDtype; hs, window, ring : int; gated, past_half : bool) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let lead = 2
+        let wide = hs > 256
+        let tag = "da_attn_{wide ? "bw" : "b"}_blk {kv} hs {hs}{gated ? " gated" : ""}{past_half ? " past half" : ""} window {window} ring {ring}"
+        let qhs = gated ? 2 * hs : hs
+        let qrow = FL_HEADS * qhs
+        let qd = FL_HEADS * hs
+        let kvd = FL_HEADS / FL_KV_MUL * hs
+        let scale = hs >= 256 ? 0.0625 : 0.125
+        var qh <- row_fill(FL_ROWS * qrow, 41, 0, 0.05, 1.8, 73)
+        if (past_half) {
+            saturate_past_q(qh, qhs)
+        }
+        let qfull <- [for (i in range((lead + FL_ROWS) * qrow)); i < lead * qrow ? 2000.0 : qh[i - lead * qrow]]
+        let m <- arm_rows(kv, kvd, FL_W0 + FL_ROWS, ring, false, past_half ? hs : 0)
+        t |> equal(m.clamped > 0, past_half, "{tag}: the fixture's K rows pass the half range where the arm says so ({m.clamped} values)")
+        if (past_half) {
+            let margin = past_half_margin(qh, m.k_rows, hs, qhs, kvd, scale)
+            t |> success(margin > 30.0, "{tag}: the past-half key's score passes every other by more than 30 in every row ({margin})")
+        }
+        let nosink : array<float>
+        let want <- fa_oracle(qh, m.k_rows, m.v_rows, FL_ROWS, FL_W0, FL_HEADS, hs, FL_KV_MUL, kvd, scale, window, gated, nosink)
+        with_cell_planes() $(var cp : CellPlanes) {
+            let tile = wide ? 4 : 8
+            let p = fixed_array(cp |> in_(qfull), cp |> in_plain(m.k_mirror), cp |> in_plain(m.v_mirror), cp |> out_(FL_ROWS * qd, lead * qd, tile * qd))
+            var s = da_attn_b_stamp_set(false, wide, false, gather_planes(cp.dev, p), gather_planes(cp.bytes, p), gather_planes(cp.hazard_bit, p), true)
+            var pc = DaAttnBArgs(npos = uint(FL_ROWS), nh = uint(FL_HEADS), kvd = uint(kvd), hs = uint(hs), kv_mul = uint(FL_KV_MUL), kbase = uint(layer_base(kv)),
+                vbase = uint(layer_base(kv)), w0 = uint(FL_W0), scale = scale, qhs = uint(qhs), gated = gated ? 1u : 0u, window = uint(window), row0 = uint(lead), ring = uint(ring))
+            let wgs = at_attn_tile_wgs(int64(FL_HEADS), int64(FL_ROWS), int64(tile))
+            cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                da_attn_b_stamp_enc(false, wide, false, raw, h, s, pc, wgs, true)
+            }
+            check_rows(t, "{tag} vs the CPU attention over the dequantized rows", cp |> plane_run(p[3]), want, BAR_APPROX, qd, hs)
+            let moved = words_moved(cp |> plane_whole(p[3]), lead * qd, (lead + FL_ROWS) * qd)
+            t |> equal(moved.n, 0, "{tag}: the lead rows and the rows past the pass keep their sentinel ({moved.n} words moved, the first at {moved.first})")
+            var off = pc
+            off.w0 = uint(FL_W0 - 1)
+            cp |> plane_refill(p[3])
+            cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                da_attn_b_stamp_enc(false, wide, false, raw, h, s, off, wgs, true)
+            }
+            check_exceeds(t, "{tag} control: every row a key early", cp |> plane_run(p[3]), want, BAR_APPROX)
+        }
+    }
+}
+
+[test(description = "The chunked prefill attention over q8_0, tq4 and nvfp4 mirrors (da_attn_b_blk_cls at heads of 64 to 256, da_attn_bw_blk_cls at 512) - plain, gated, windowed, over a ring and with a K value past the half range - matches the CPU attention over the dequantized rows within 2e-3, an unringed mirror's rows past the keys NaN, every row a key early the control")]
+def test_vkc_chunked(t0 : T?) {
+    t0 |> run("the chunked attention reads a block codec's mirror in place") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_da_attn_b_cls() || !ensure_da_attn_bw_cls()) {
+                t |> skip("no Vulkan device with the chunked attention's workgroup memory")
+                return
+            }
+            for (kv in fixed_array(KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4)) {
+                with_kv_codec(kv) {
+                    verify(da_attn_b_stamp_ensure(false, false, false, true) && da_attn_b_stamp_ensure(false, true, false, true), "a block-codec chunked stamp declined where the f32 one builds")
+                    for (hs in fixed_array(64, 128, 256, 512)) {
+                        chunked_arm(t, kv, hs, 0, 0, hs == 256, false)
+                        chunked_arm(t, kv, hs, 40, 128, false, false)
+                    }
+                    if (kv != KVDtype.nvfp4) {
+                        chunked_arm(t, kv, 128, 0, 0, false, true)
+                    }
+                }
+            }
         } else {
             t |> skip("dasVulkan not present")
         }

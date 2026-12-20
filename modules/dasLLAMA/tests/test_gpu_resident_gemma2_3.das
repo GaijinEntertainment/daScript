@@ -237,7 +237,7 @@ let private G3_GAPS = fixed_array(8l, 40l)
 //! the q8_0 feed runs past the sliding window; a 4-bit mirror reads one step 5.0 of a 33.7 max logit from the CPU's, so no
 //! logit bar holds its walk with room
 let private G3_CODEC = CodecCells(q8_feed = PAST_SLIDING_WINDOW, tq4_walk = (n = PAST_SLIDING_WINDOW, steps = 80l),
-    ring_kv = KVDtype.q8_0, q8_note = "the third window's f16 shadow starts past the sliding layers' window",
+    ring_kv = KVDtype.q8_0, q8_note = "the third window starts past the sliding layers' window",
     tq4_note = "its teacher-forced walk")
 
 //! one form's collection of the gemma-3-1b file's cells into `r`

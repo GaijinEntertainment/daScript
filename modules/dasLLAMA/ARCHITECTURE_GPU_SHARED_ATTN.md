@@ -116,13 +116,13 @@ runs only on the steps that cross the causal diagonal or the tile's last window 
 plane directly, so no attn-to-f16 convert encodes; the f32 instance serves the quant route. The cm2 arm's workgroup is 64 query rows (`QROWS`); a whole head-256 pass with no softcap takes the wide stamps (`FaH256WT`, `fa_cm2_h256w*`, `DASLLAMA_VK_FA_WIDE`) at 128, a head's keys walked once for twice the rows - on the RTX PRO 4500 the faster pass behind a long context (the cell is `test_vkd_fa_cm2_h256_wide`). **Without cm2 - a KHR-only card, or a
 mode forced off cm2 - the tile's KHR arm (`FaT` at `KHR = true`, its twelve `fa_khr_*` stamps) serves the same head sizes but 96, the window, the softcap and the gated head of 256 (each thread's o row times the sigmoid of its gate columns at the store) from the same push constants on
 subgroup-scope 16x16x16 fragments:** sixteen query rows a workgroup, 64 keys a step, each subgroup owning one 16-key column of
-S = Q K^T (K^T a column-major load straight from the f16 shadow) and, after the softmax runs per element through shared memory, a
+S = Q K^T (K^T a column-major load straight from the f16 mirror) and, after the softmax runs per element through shared memory, a
 quarter of the head's output columns of P V (f32 fragments a step - an f16 accumulator rounds toward zero on RDNA3's matrix cores, `ARCHITECTURE_GPU_SHARED_GEMM.md#khr-mm-kq-tile` - rounded once to f16 for the step's stash and summed into each thread's f32 o row; the walk takes the head in
 64-wide halves, which is why a head of 96 has a cm2 stamp alone and stays on the chunked pair off cm2). A key chunk that starts past
 the window's end is skipped; the last one may load up to fifteen rows past it, so every KV mirror carries `RDEC_MIR_SLACK` elements past its
-planes and the driver's prepare zero-fills both mirrors whole: the fragment reads the unwritten rows past the window's end, inside a plane and in the slack, and a masked probability times zero stays zero where a garbage NaN would not. The block-codec kernels lean on the same slack: a block's quants load as whole words, so a region's last block reads one word past its bytes. The tile stages nothing from the shadows: its q tile and the step's P V plane are sized for the 512-wide head on every stamp, 32 KB of the 49152 B of workgroup memory the tier requires of a device, so K^T and V fragments load straight from the f16 rows - an f16 mirror's, or a block codec's shadow. Where the device's shared-memory cap is under a stamp's footprint (the 32768 B of an AMD device against the 38912 B of these stamps) its pipe slot builds the stamp's small-slab twin (`wg_twin_of`): at a head of 256 or under the q tile and the stash at the 256 head's size (`QPV_WORDS` at 2048), at a head of 512 the q tile whole and the stash the head's half - a step's P V runs in two passes, each folded into the o rows of the lanes whose columns sit in that half (`PVHALF`, 30720 B). It runs its row max under the cm2 tile's 3 ln 2 bias (`FA_MAX_BIAS`). `fa_khr_serves` is the one pick the pre-flight and the window chain share: the tile wants those f16 rows and a 32-lane subgroup (its softmax runs eight lanes a row), serves a gated model - a q plane of `[q | gate]` - at the 256 head alone (its gated stamps; a gated head of another size keeps the chunked attention pair, and under a tq4 mirror the un-rotation gates and the tile runs ungated, `ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-tq4-basis`), and serves the softcap at an ungated 256 head alone, its cap stamps - the cm2 tile's rule but the head of 96.
+planes and the driver's prepare zero-fills both mirrors whole: the fragment reads the unwritten rows past the window's end, inside a plane and in the slack, and a masked probability times zero stays zero where a garbage NaN would not. The block-codec kernels lean on the same slack: a block's quants load as whole words, so a region's last block reads one word past its bytes. The tile stages nothing from the mirrors: its q tile and the step's P V plane are sized for the 512-wide head on every stamp, 32 KB of the 49152 B of workgroup memory the tier requires of a device, so K^T and V fragments load straight from the f16 rows; a block codec's mirror takes the staging form (`#vk-kv-block-codecs`). Where the device's shared-memory cap is under a stamp's footprint (the 32768 B of an AMD device against the 38912 B of these stamps) its pipe slot builds the stamp's small-slab twin (`wg_twin_of`): at a head of 256 or under the q tile and the stash at the 256 head's size (`QPV_WORDS` at 2048), at a head of 512 the q tile whole and the stash the head's half - a step's P V runs in two passes, each folded into the o rows of the lanes whose columns sit in that half (`PVHALF`, 30720 B). It runs its row max under the cm2 tile's 3 ln 2 bias (`FA_MAX_BIAS`). `fa_khr_serves` is the one pick the pre-flight and the window chain share: the tile wants an f16 or a block codec's mirror and a 32-lane subgroup (its softmax runs eight lanes a row), serves a gated model - a q plane of `[q | gate]` - at the 256 head alone (its gated stamps; a gated head of another size keeps the chunked attention pair, and under a tq4 mirror the un-rotation gates and the tile runs ungated, `ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-tq4-basis`), and serves the softcap at an ungated 256 head alone, its cap stamps - the cm2 tile's rule but the head of 96.
 
-**Every KHR stamp has a tile-first alternate** (`TFIRST`, `fa_khr_<stamp>_tf_cls`, bit `VK_ALT_FA_TFIRST` of the alternate
+**Every KHR stamp over float rows has a tile-first alternate** (`TFIRST`, `fa_khr_<stamp>_tf_cls`, bit `VK_ALT_FA_TFIRST` of the alternate
 set, each at its small-slab twin's footprint). A workgroup's index names a head and a query tile; the stamp counts a head's
 tiles before the next head, the alternate a tile's heads before the next tile, and the rows are the same rows bit for bit.
 The order is what a device reads at once: a key row holds every key head side by side, so the workgroups in flight on the
@@ -183,7 +183,7 @@ kernels that touch mirror bytes know a unit's size. The Vulkan stamps address a 
 binds; on the CUDA home that span holds one region (`ARCHITECTURE_GPU_SHARED_ROWS.md#nrow-kernel-rows`).
 The plan caps the context there (`resident_binding_ctx`).
 
-The codec's kernels are shared templates in the discrete layer (`KvQ8StoreT`, `KvTq4StoreT`, `KvTq4UnrotT`, `KvShadowT`), each
+The codec's kernels are shared templates in the discrete layer (`KvQ8StoreT`, `KvTq4StoreT`, `KvTq4UnrotT`), each
 home stamping its leaves under the same dispatch stems; the CUDA home's dense slice serves both block codecs on them, its
 tq4 stamps under the emitter's `precise` option (`modules/dasCUDA/ARCHITECTURE.md`, the emitted kernel), the twin of the
 Vulkan leaves' `precise`.
@@ -198,8 +198,7 @@ row's region and position, byte for byte the CPU's `quantize_q8kv_row` and `quan
 One byte pair differs by design: a block scale past the half range stores as +/-65504 where the
 CPU's convert stores an infinity, since no f16 store into a K/V buffer leaves the finite range.
 Every store form the float mirrors have - the plain rope, the fused q/k norm, the partial rope, a
-shared-KV layer - so serves a block codec with no stamp of its own, and no existing stamp's SPIR-V
-moves. The staged planes ride the
+shared-KV layer - so serves a block codec with no stamp of its own. The staged planes ride the
 window chain's V-staging hazard bit (`VHZ_VST`), idle in the token command.
 
 **The decode attention reads the blocks natively and scores them with the packed integer dot.**
@@ -215,27 +214,29 @@ the nibble's -8 offset paid once a block as eight times the block's query sum (`
 chains quantize the query the same way (`quantize_q8_0_into`'s amax over 127 and its rounding) but
 from two nearby f32 queries, so their roundings part by a quant step on a share of the elements:
 the q8_0 cells' bars carry that noise over the f16 reading (`tests/test_gpu_resident_qwen2.das`),
-which the packed dot buys back at depth - a two-stream
-8k decode on Qwen3-0.6B reads about 5 % faster under q8_0 on the RTX PRO 4500. The V accumulate stays a float multiply of the probability
-and the dequantized quant: it carries no integer form. `da_attn_stamp_ensure` / `_set` / `_enc`
-pick the stamp by the mirror's codec, the sinks and the slab.
+which the packed dot buys back at depth - a two-stream 8k decode on Qwen3-0.6B reads about 5 % faster under q8_0 on the RTX PRO
+4500. The V accumulate stays a float multiply of the probability and the dequantized quant: it carries no integer form.
+`da_attn_stamp_ensure` / `_set` / `_enc` pick the stamp by the mirror's codec, the sinks and the slab.
 
-**The prefill's attention reads an f16 shadow.** The flash tiles and the chunked pair load K and V
-through tensor layouts in f16 stamps, which a block's interleaved scale does not fit. Before a
-layer's attention a shadow pass (`KvShadowT`, a stamp a codec) dequantizes the rows that layer
-attends - from a sliding layer's first attended tile on - into one f16 plane pair every layer
-shares (`ksh_dev` / `vsh_dev`, the layer's rows from base 0), each half clamped to the finite
-range, and the f16 stamps read that. The
-window's own rows are quantized first, so the prefill attends the rows a later decode step reads.
-The pair is scratch the plan charges (`resident_shadow_bytes`): one layer's rows at the region's
-context, both sides, as halves, with the window chain's staged float rows (`pf_kst` / `pf_vst`)
-beside it; each plane binds as one range, which caps a region's context too (`resident_shadow_ctx`).
-The prepare zero-fills both shadow planes whole, their slack included
-(`RDEC_MIR_SLACK`), so a flash fragment that loads rows past the attended span reads finite
-halves: a masked probability times a finite value stays zero, where a NaN would not. The pair
-rides the split-k scratch hazard bit (`VHZ_SK`), since no split-k reduce runs between a layer's
-shadow pass and the attention that reads it. Its cost is a dequant of the attended span a layer a window:
-Llama-3.2-1B Q4_K_M reads pp8192 15860 under q8_0 against 16854 under f16 on the RTX 5060 Ti.
+**The Vulkan prefill's attention decodes the blocks where they lie.** Each flash shape, the gather tile and the chunked pair
+have a stamp over a block codec's mirror (`KVCODEC`, the `_blk` classes), one for the three codecs: the codec is the
+pipeline's specialization constant (`FA_KV_CODEC`, `vkd_set_kv_codec`), and `kvbase` counts 32-element blocks. They share one
+decoder, `KvBlkRunT`: a thread loads the words of one 32-element run and writes its 16 half pairs into the workgroup's
+memory, where the tile loads its fragments; `half_pair` rounds to nearest, which `packHalf2x16` alone does not on an AMD
+device, and a block's scale is capped where its widest quant is the last finite half, which times no slower than no cap on the Radeon 8060S and the RTX 5060 Ti. The cm2 tile loads every word of a step ahead of its first decode and clamps a dead row's index instead of branching on it,
+since a branch keeps the loads apart; its dead rows stage as zeros, and V's tile is declared past the softmax, since two tiles held
+across it spill. The KHR form (`FaBlkT`) is a body of its own with 64 query rows a workgroup, 32 at a head of 512, its dead keys masked
+over a clamped row; a head's workgroups start at keys apart and half of them walk backwards, since from one start they all ask the memory for the
+same rows. The window's own rows are quantized first, so the prefill attends the rows a later decode step reads. Against an f16 copy
+of the attended rows, 512 query rows behind 8192 keys take 0.82-0.87 of the time at heads of 64 to 256 and 1.01 at 512 on an RTX
+5060 Ti, 0.48-0.85 on a Radeon 8060S; the gather takes 1.0-1.16 of it on the two, and 0.70-0.90 behind 32768 keys.
+
+**The CUDA prefill's attention reads an f16 shadow.** Before a layer's attention a shadow pass (`KvShadowT`, a stamp a codec)
+dequantizes the rows that layer attends - from a sliding layer's first attended tile on - into one f16 plane pair every layer
+shares, each half clamped to the finite range, and the f16 stamps read that. The home says so (`install_rdec_kv_shadow`), and
+the plan charges the pair (`resident_shadow_bytes`): one layer's rows at the region's context, both sides, as halves; each
+plane binds as one range, which caps a region's context too (`resident_shadow_ctx`). Both discrete homes charge the window
+chain's staged float rows (`pf_kst` / `pf_vst`).
 
 **The NextN head's rows are mirror rows like a layer's.** The draft command runs the head through
 the token command's attention head (`rd_encode_attn_head`), so its row stages, quantizes and
@@ -261,7 +262,7 @@ shared slab under the `precise` kernel option, so each sum rounds as the CPU's d
 and the requant folded into the pass's store (`rqk`) both read the row in the model's basis. Under
 tq4 the pass runs ungated (`rd_attn_gated`) with `DA_RQ_NONE`, the un-rotation applies the gate -
 it reads the gate off the q plane's head stride - and the separate requant follows. The window chain does the same around its tiles: the store rotates the window's q
-rows, the shadow holds rotated rows, the tiles run their ungated stamps into the f32 plane, the
+rows, the mirror holds rotated rows, the tiles run their ungated stamps into the f32 plane, the
 un-rotation gates, and the f16 feed converts after it.
 
 **A four-bit quantizer amplifies rounding.** A quant on a rounding edge flips on a float's last

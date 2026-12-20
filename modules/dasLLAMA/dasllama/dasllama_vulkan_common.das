@@ -10,6 +10,7 @@ require dasllama/dasllama_lint public
 require vulkan
 require vulkan/vulkan_boost
 require spirv/spirv_dis
+require spirv/spirv_grammar   // SpvOp, SpvDecoration: the decoration the codec pin looks for
 require dasllama/dasllama_math
 require dasllama/dasllama_gpu_tier
 require dasllama/dasllama_kv_dtype   // KVDtype and its unit arithmetic: the mirror's codec
@@ -1231,7 +1232,7 @@ def public vk_ext_roster(phys : VkPhysicalDevice) : array<VkExtEntry> {
         VkExtEntry(name = "VK_KHR_shader_integer_dot_product", present = integer_dot_product_supported(phys),
             rides = "the sdot4 integer tiles and the quant dot kernels; the tier is disabled without it"),
         VkExtEntry(name = "VK_KHR_cooperative_matrix", present = has_cm,
-            rides = "the KHR f16 and int8 tiles (the mm mode), the resident MoE block's expert pieces in mm mode, the KHR flash tile and its sink stamps, the KHR f16 GEMM off cm2 (at subgroup 32), the h128 attention twin (at subgroup 32), the tower driver's KHR route (the vision, whisper-class and GigaAM's rotary FastConformer and Zapformer bidirectional flash tiles, the qwen25v f16 GEMM off cm2 and the audio fronts' f16 GEMMs - the conv stems, the qwen3a, canary and GigaAM fronts), the TTS seats' f16 tile off cm2 (the StyleTTS2 decoder and generator convs, at subgroup 32), the TTS seats' stored conv leaves on the KHR quant tiles off cm2 (the 128 column), and the per-layer-embedding window projection's f16 tile off cm2 (at subgroup 32, dim and rows 16-multiples), and the window chain's chunked deltanet scan (at subgroup 32); without it the sdot4 tiles and the chunked attention serve, a resident MoE's routed block rides the Q8-fed chain, the tower driver declines `device` off cm2, the TTS decoder convs and the seats' stored conv leaves ride the f32-exact tile, the per-layer-embedding window projection rides the router GEMV, and the deltanet scan runs a token at a time"),
+            rides = "the KHR f16 and int8 tiles (the mm mode), the resident MoE block's expert pieces in mm mode, the KHR flash tile and its sink stamps, the KHR f16 GEMM off cm2 (at subgroup 32), the h128 attention twin (at subgroup 32, an f16 or f32 K/V mirror), the tower driver's KHR route (the vision, whisper-class and GigaAM's rotary FastConformer and Zapformer bidirectional flash tiles, the qwen25v f16 GEMM off cm2 and the audio fronts' f16 GEMMs - the conv stems, the qwen3a, canary and GigaAM fronts), the TTS seats' f16 tile off cm2 (the StyleTTS2 decoder and generator convs, at subgroup 32), the TTS seats' stored conv leaves on the KHR quant tiles off cm2 (the 128 column), and the per-layer-embedding window projection's f16 tile off cm2 (at subgroup 32, dim and rows 16-multiples), and the window chain's chunked deltanet scan (at subgroup 32); without it the sdot4 tiles and the chunked attention serve, a resident MoE's routed block rides the Q8-fed chain, the tower driver declines `device` off cm2, the TTS decoder convs and the seats' stored conv leaves ride the f32-exact tile, the per-layer-embedding window projection rides the router GEMV, and the deltanet scan runs a token at a time"),
         VkExtEntry(name = "VK_NV_cooperative_matrix2 (workgroup scope, flexible dimensions, tensor addressing, block loads, bufferDeviceAddress)",
             present = has_cm2,
             rides = "the cm2 decode-in-load prefill tiles, the served default, the TTS seats' stored conv leaves on those tiles (the 128 column), and the per-layer-embedding window projection's f16 tile (dim a multiple of the small f16 GEMM's eight 64-deep chunks, else the router GEMV); without it the KHR tiles serve, the projection on the KHR f16 tile where that fits and on the router GEMV where none does (DASLLAMA_COOPMAT picks a mode by name)"),
@@ -2600,7 +2601,6 @@ struct RLayer {
     pf_xt_cvt_set, pf_xt_inv_set : VkDescriptorSet   //! ... the token rows as half floats into the gathered plane's head, the map behind them
     pf_qsa_ga : bool                //! ... and the layer has the gather tile's set (`pf_s_fa_ga`)
     pf_s_fa_ga : VkDescriptorSet
-    pf_qsa_ga_cm2 : bool            //! ... and that set is the cm2 gather tile's (`FaGatherCm2T`), not the KHR-fragment one's
     pf_s_fa_qsa : VkDescriptorSet
     bqkv, bz, bout, bbeta, balpha : int64   //! arena blocks: fused qkv, z gate, out projection, the beta/alpha rows (-1 on the f32 arm)
     fqkv, fz, fout : int
@@ -2773,9 +2773,8 @@ struct RDec {
     k_slabs, v_slabs : array<uint64>   //! the K/V mirror, one buffer pair a slab - a contiguous run of attention layers whose `regions` copies of `mir_units` units bind under the device's range: a layer's seq_cap rows sit at RLayer.mir_base in slab RLayer.mir_slab
     kst_dev, vst_dev : uint64     //! a block codec's staged rows: the token command's float K and V rows [nb x kv_dim], which the codec's store quantizes into the mirror
     stage_tok : HostBuf           //! ... and the token block the staging stores read: row r at position r of the staged planes
-    ksh_dev, vsh_dev : uint64     //! a block codec's f16 shadow of one layer's rows [seq_cap x kv_dim], refilled before each layer's prefill attention
     pf_kst, pf_vst : uint64       //! the prefill window's staged rows [pf_np x kv_dim]
-    pf_kv_store_sets, pf_kv_shadow_sets : array<VkDescriptorSet>   //! the window's quant store and its shadow pass, one set a slab (the store writes and the shadow reads the layer's slab)
+    pf_kv_store_sets : array<VkDescriptorSet>   //! a block codec's window store, one set a slab
     pf_unrot_set : VkDescriptorSet  //! tq4: the window's attention rows out of the rotated basis
     tq4_signs_dev : uint64          //! tq4: the rotation's sign row, `KV_TQ4_SIGNS` floats
     regions : int64 = 1l          //! one mirror region per served stream: a region is a session's whole K/V history, addressed as a unit offset into both sides
@@ -2965,7 +2964,7 @@ struct RDec {
     pf_splitk : uint64            // cm2 split-k f32 partial planes (SplitKReduce input)
     pf_splitk_bytes : int64
     // cm2 flash attention (armed by pf_setup when the device carries the fa trio and the mirror
-    // is f16 — the fa tiles bind the mirrors directly, no shadow planes)
+    // is not f32 — the fa tiles bind the mirrors directly)
     pf_facm2 : bool
     pf_fakhr : bool   //! the KHR flash tile armed instead (KHR cooperative matrices, no cm2 flash)
     pf_logits_host : HostBuf      //! the window's logits, a slot of `vocab` a segment: `regions` slots, the one-session window at slot 0
@@ -3265,17 +3264,14 @@ def rd_kvtq4 : bool => g_rd.kv_dt == KVDtype.tq4
 def rd_kvnv4 : bool => g_rd.kv_dt == KVDtype.nvfp4
 def rd_kv_block_codec : bool => kv_block_codec(g_rd.kv_dt)
 
-//! the prefill's attention reads f16 rows: the f16 mirror's own, or a block-codec mirror's shadow
-def rd_pf_reads_f16 : bool => g_rd.kv_dt != KVDtype.f32
+//! the K/V mirror is one the flash tiles read: f16 or a block codec's, not f32
+def rd_pf_flash_mirror : bool => g_rd.kv_dt != KVDtype.f32
 
 [arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-tq4-basis")]
 def rd_attn_gated : bool => g_rd.q_gated && !rd_kvtq4()
 
 [arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-tq4-basis")]
 def pf_fa_lands_f16(wo_f16 : bool) : bool => wo_f16 && !rd_kvtq4()
-
-//! one shadow plane's bytes: the widest layer's rows at seq_cap as halves, and the slack a flash fragment reads past them
-def rd_shadow_bytes : int64 => (g_rd.seq_cap * g_rd.kv_dim + RDEC_MIR_SLACK) * 2l
 
 //! the decided-once set families (the fused sites', the N-row rail's, the combine's) rebuild on their next ensure: a
 //! set they read was replaced
@@ -3572,7 +3568,7 @@ let VHG_HQ = 0x20u        // hq+hs requant image
 let VHG_X = 0x100u        // add_rms residual x (in place)
 let VHG_YO = 0x200u       // the host-bound result plane (the DMA source)
 
-let VHZ_SK = 0x40000u     // cm2 split-k partial planes (the reduce's input scratch), and a block codec's f16 shadow — shares the VHZ namespace with the roles it interleaves
+let VHZ_SK = 0x40000u     // cm2 split-k partial planes (the reduce's input scratch) — shares the VHZ namespace with the roles it interleaves
 let VHZ_DNP = 0x80000u    // deltanet projection row: the qkv half (the z half rides VHZ_DNZ, so the two GEMVs co-run)
 let VHZ_DNST = 0x100000u  // deltanet per-layer state (in place)
 let VHZ_DNSM = 0x200000u  // deltanet per-layer smalls (beta/g rows + the conv ring)
@@ -3631,6 +3627,7 @@ struct VkdClass {
     pipe_layout : PipelineLayout
     pipes : array<Pipeline>    // one per [vk_dispatch] kernel, indexed by annotation ordinal
     pipe_epochs : array<int>   // the g_vkd_pipe_epoch each slot was built under; a stale slot rebuilds on its next ensure
+    pipe_codecs : array<uint>   //! the codec each slot was built at, `VKD_NO_CODEC` where its kernel reads none
 }
 
 var private g_vkd_pipe_epoch = 0
@@ -3965,7 +3962,8 @@ def vkd_pipe_made(c : VkdClass; ord : int) : bool {
         g_vkd_pipe_epoch++
     }
     if (ord >= length(c.pipes) || intptr(boost_value_to_vk(c.pipes[ord])) == 0ul) return false
-    return ord < length(c.pipe_epochs) && c.pipe_epochs[ord] == g_vkd_pipe_epoch
+    let codec = c.pipe_codecs[ord]
+    return (codec == VKD_NO_CODEC || codec == g_vkd_kv_codec) && ord < length(c.pipe_epochs) && c.pipe_epochs[ord] == g_vkd_pipe_epoch
 }
 
 // DASLLAMA_VK_SPV_OVERRIDE=<dir>: serve <dir>/<kernel>.spv instead of the emitted words at
@@ -4012,11 +4010,24 @@ def vkd_pipe_register(pk : uint64; rmask, wmask : uint; kernel : string) {
     g_pipe_names[pk] = kernel
 }
 
+let VK_SPEC_KV_CODEC = 7u     //! the specialization id a block-codec flash stamp reads its mirror's codec from
+let private VKD_NO_CODEC = 0xFFFFFFFFu   //! a slot whose kernel reads no codec
+
+var private g_vkd_kv_codec : uint   //! what a class pipeline's `VK_SPEC_KV_CODEC` is built at
+
+//! the codec ordinal the block-codec flash stamps read their mirror as: a slot built at another one builds again at its next ensure
+def vkd_set_kv_codec(codec : uint) {
+    g_vkd_kv_codec = codec
+}
+
+def vkd_kv_codec : uint => g_vkd_kv_codec
+
 [cold_path]
 def private vkd_pipe_build(var c : VkdClass; ord : int; var spv : array<uint>; rmask, wmask : uint; kernel : string; own_wg_x : int = 0) {
     if (length(c.pipes) <= ord) {
         c.pipes |> resize(ord + 1)   // empty slots hold null handles until their kernel ensures
         c.pipe_epochs |> resize(ord + 1)
+        c.pipe_codecs |> resize(ord + 1)
     }
     kernel_dump_save(g_env_vulkan.vk_spv_dump, "{kernel}.spv", "DASLLAMA_VK_SPV_DUMP", spv)   // the EMITTED words, before an override replaces them
     if (g_vkd_spv_keep) {
@@ -4037,14 +4048,18 @@ def private vkd_pipe_build(var c : VkdClass; ord : int; var spv : array<uint>; r
         delete c.pipes[ord]   // a rebuild (vkd_pipes_rebuild) replaces a live slot; the device is idle by contract
     }
     let own_x = vkd_own_wg_x(own_wg_x)
+    let codec = op_has_operand_pair(spv, SpvOp.Decorate, uint(SpvDecoration.SpecId), VK_SPEC_KV_CODEC) ? g_vkd_kv_codec : VKD_NO_CODEC
+    var spec : array<SpecConstantValue>
     if (own_x != 0u) {
         to_log(LOG_INFO, "dasLLAMA vulkan tier: {kernel} builds at the device's own subgroup width {int(g_gpu.sg_own)}, {int(own_x)} lanes a workgroup\n")
-        var spec <- [SpecConstantValue(id = 0u, value = own_x)]
-        c.pipes[ord] <- create_compute_pipeline_subgroup(g_gpu.device, c.pipe_layout, shader, 0u, spec, g_gpu.full_sg_on)
-        delete spec
-    } else {
-        c.pipes[ord] <- create_compute_pipeline_subgroup(g_gpu.device, c.pipe_layout, shader, g_gpu.sg_pin, g_gpu.full_sg_on)
+        spec |> push(SpecConstantValue(id = 0u, value = own_x))
     }
+    if (codec != VKD_NO_CODEC) {
+        spec |> push(SpecConstantValue(id = VK_SPEC_KV_CODEC, value = codec))
+    }
+    c.pipes[ord] <- create_compute_pipeline_subgroup(g_gpu.device, c.pipe_layout, shader, own_x != 0u ? 0u : g_gpu.sg_pin, spec, g_gpu.full_sg_on)
+    c.pipe_codecs[ord] = codec
+    delete spec
     delete shader   //! the pipeline holds what it needs of the module
     c.pipe_epochs[ord] = g_vkd_pipe_epoch
     g_vkd_pipe_build_us += get_time_usec(t0)

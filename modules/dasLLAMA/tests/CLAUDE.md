@@ -1393,9 +1393,13 @@ quantizer), the gated query, a 40-key window, the window under a softcap, and th
 unsplit and split. Every arm's control is the oracle without the codec - under q8_0 the rows
 before their quantization, under tq4 the query before its rotation - and an arm that turns a
 mechanism on (the gate, the window, the softcap, the sink, a second row) also holds the device row
-outside the bar of the oracle with that mechanism off. `test_vkc_shadow` holds both codecs' f16
-shadow (`KvShadowT`) to the CPU dequant rounded to half, bit for bit, the rows outside the pass
-left at their sentinel, one block's dequant past the half range landing the clamp.
+outside the bar of the oracle with that mechanism off. `test_vkc_flash_cm2` and `test_vkc_flash_khr` hold the
+flash tiles' block-codec stamps, and `test_vkc_chunked` the chunked pair's, to the CPU attention over the dequantized rows,
+each with a K value past the half range whose query saturates that key's softmax weight either way (asserted on the
+fixture), an unringed mirror's rows past the keys at 0xFF and the out plane's rows past the pass under the sentinel; every
+row a key early and a ring read flat are the controls, and a KHR arm of wide scores asserts off the tile's own walk that its
+running max moves between steps. The two flash cells skip on a device without the cm2 flash features, or without KHR
+cooperative matrices at subgroup 32, and the chunked cell on one without the workgroup memory its tiles take.
 `test_vkc_tq4_unrot` holds the un-rotation to `fwht_unsign_row` bit for bit at heads of 32, 64 and
 512 and under the head gate at 128 at the approx bar (the ungated rows the control).
 `test_vkc_nv4_store` holds the nvfp4 store's bytes (`kv_nv4_store_cls`, and its window stamp `_b`) to the CPU cache's
@@ -1410,10 +1414,7 @@ listed blocks at 1e-4 relative: every block listed the codec's plain stamp bit f
 in pieces, rows of their own lists, unfinished blocks of one and three keys, tq4's rows un-rotated after it as the driver
 runs them (`kv_tq4_unrot_cls` against `tq4_unrotate_batch` over the oracle, the rows still rotated the control); the oracle
 over every key, over each row's first keys in order, without the unfinished block, over the unquantized rows or the
-unrotated query, and the runs with a row's token-block count moved by one the controls. `test_vkc_nv4_shadow` holds the
-nvfp4 mirror's f16 shadow (`kv_nv4_shadow_cls`) to the CPU dequant rounded to half bit for bit over mirrors of three and two
-64-element groups a row, no half at the clamp (an nvfp4 value is 6 x 448 at most), the rows outside the pass left at their
-NaN sentinel.
+unrotated query, and the runs with a row's token-block count moved by one the controls.
 The four `test_vulkan_tts_*kernels.das` files, `test_cuda_tts_kernels.das` and `test_metal_tts_kernels.das` run one set of
 case bodies, written once over any home's rig - the Metal file's rig is `_metal_cell.das`'s `MtPlanes`, its stamps the Metal
 rail's (`dasllama_metal_classes_tts`, and `dasllama_metal_classes_tower` for the tower chains' rows and the rail primitives GigaAM's Zapformer chain runs), with the row GEMV's own-layout dots, the rail's zero fill and the home's own dense tile under inputs narrower than a weight row as its own cells (`test_mtl_mm_own_pad`: `dasllama_metal_sites`' `rail_tts_mm` over a Q8_0 leaf in the home's layout, 40 inputs under 64-wide weight rows after a whole-width call left NaN in the tile's scratch rows - the sum over the 40 inputs, every output finite, the sum over the weight rows moved down one the control; `test_mtl_conv_tile_follows_half`: `rail_tts_conv` over a Q4_K leaf in the home's layout on operands off the f16 lattice - the float tile within 1e-4 of the k-ordered sum, the f16-staged tile under the site's half flag within the half tile's bar and outside the float tile's; `test_mtl_tts_prof_ledger`: a TTS shot under the profile ledger's pin against the one-buffer shot, and a weights-epoch bump - a model's discharge, which reaches the home's forget through its registered reload prep - dropping the last report; `test_mtl_tts_widened_counts`: `_tts_widened_cells.das`'s `tts_widened_counts_case`, the home's count of dense dispatches over widened rows (`tts_home_stats(dev).widened`) on a hand-built Pocket frame model no file stocks - a backbone 36 wide and a latent 20 wide, both off the stored members' 32 lattice, two layers, a one-block pointwise head - whose frame part the case bakes (`tts_part_bake`) and serves through the registered prompt and frames seats: a backbone projection held as half floats counts once a layer on the prompt's rows GEMM and once a layer a frame on the frame loop's fused projection over its 3 frames, an input linear of halves once a frame on the row GEMV, the model of floats nothing on either seat (the control); a weights-epoch bump discharges each model, and the cell skips where no GPU device serves the TTS seats) - (`_discrete_tts_cells.das` and its `_conv`, `_pocket` and `_source` companions, in `_discrete_cells.das`'s form): a
@@ -2622,7 +2623,7 @@ count and a sharer move nothing), and a shell with
 no attention layer; a block codec's byte cap on a device that binds four times it (an f16 mirror
 taking the wider range the control); and the cap a block codec's f16 shadow puts on a region's
 context (`resident_shadow_ctx`: one binding of the widest K/V row's halves, the same under q8_0
-and tq4, halved by a row twice as wide, none under a scalar codec). `test_resident_ring_mirror` holds the rings' plan arithmetic on a gemma-4-26B shell at 32768 x 4 - the ring rows,
+and tq4, halved by a row twice as wide, none under a scalar codec or on a home that reads the mirror in place). `test_resident_ring_mirror` holds the rings' plan arithmetic on a gemma-4-26B shell at 32768 x 4 - the ring rows,
 the ring bytes, the ringed mirror past seven times under the flat one, and the 26B UD-IQ3_XXS's flat 32768 x 4 plan (39949
 MB) less the flat mirror plus the ringed one under a 32 GB card's plan room (28527 MB), `test_trim_lane_ring_pin` the ring pin outside a trimmed vulkan lane's identity (the identity
 the same under either pin, the plan's mirror not, and a trimmed shell's `.dlim` mapped by name declining by name - the whole-model driver does not serve it this run - with
@@ -2998,8 +2999,8 @@ quantize each query, each its own, so two roundings part), one window and two, a
 resident prefill and eight resident steps - the K rows and the steps' V rows within 2% and 5% of their bytes (read 0.2% and
 1%: a quant on a rounding edge), the prefill's V rows within 0.6 of the control's share (its GEMM reads f16 rows where the
 CPU reads Q8_0 blocks; reads 0.39 against 0.97), a row held to the next one the control (asserted past 0.2 of its bytes),
-and the plan's scratch charge for the codec over the f16 plan's - both shadow planes at the context as halves and the
-window's staged float rows, to the byte; the host-planes q8_0 form's distance form with the prompt on the CPU rails
+and the plan's scratch charge for the codec over the f16 plan's - the window's staged float rows, and on the CUDA home, which copies them,
+both shadow planes at the context as halves, to the byte; the host-planes q8_0 form's distance form with the prompt on the CPU rails
 (`codec_device_rows`: the resident prefill pinned off, exactly one `pinned_off` pass asserted, then reset), so the device's
 steps read q8_0 rows the CPU wrote and the driver uploaded - three chains over one prompt and eight fed tokens (the device
 at q8_0, the CPU at q8_0, the CPU at f16), the sums of the rows' largest differences held as ratios: the device no further
@@ -3012,12 +3013,12 @@ the codec as the model serves it, `mirror_codec_held(h, tr)`), a session's codec
 holds the q8_0 bar. The tq4 arms run on Qwen3-0.6B (`test_gpu_resident_qwen3.das`: the biased carrier serves no
 tq4). On both homes the regions rig (`_resident_regions.das`) on the default codec and on a q8_0 mirror: the one-region
 form's handover cell; the two-region form's `regions_rig_rows` (the interleaved single steps, the tolerance cells at the
-split bar - under q8_0 at `Q8KV_SPLIT_BAR_REL`, 10%, the window chain's attention reading the f32 query over the f16 shadow
+split bar - under q8_0 at `Q8KV_SPLIT_BAR_REL`, 10%, the window chain's attention reading the f32 query over the dequantized rows
 where the token command reads its q8_0 blocks - the two batched-step cells, the device-home cells, the parked claim, the
 guards, the driver's reports, the scheduler's device mode and its no-cache request, the prefill-chunks and handoff cells)
 and on the default codec the paged cell and the pool cell after it (under `DASLLAMA_DEVICE_POOL=0` the pool cell holds the
 off rail); the host-planes form's pin and gap pass and the capped form's cap pass, each again under the q8_0 ask - the staged stores and the codec's store pass at one row and at N rows,
-the decode attention's codec stamps, the prefill's attention over the f16 shadow, the rows a pass brings down as the CPU
+the decode attention's codec stamps, the prefill's attention over the codec's rows, the rows a pass brings down as the CPU
 cache's own bytes. On its q8 and uncached CPU forms, on every box, the file's own CPU cells: the q8 form's first codec
 `facade_model_cell` (`_facade_cells.das`), the uncached form `chat_qwen25_cells` (`_chat_cells.das`) and the codec step-down
 rule (`kv_codec_step_down_cell`, `_kv_codec_cpu_cells.das`). `test_gpu_resident_qwen2_iq4nl32` - the IQ4_NL mint (`Qwen2.5-0.5B-Instruct-IQ4_NL-local.gguf`, a recipe
@@ -3095,9 +3096,10 @@ mirror: the same one-region load under each mirror codec (`with_gpu_kv_dtype`, p
 fed the 3400-token prompt and six steps (the prompt's length and the seven rows asserted): every block codec's rows within 0.3
 of a row's max of the f16 load's on the same ids (`feed_steps_within`, both argmax pieces logged), each row's f16 neighbour one
 step off outside the bar; each codec load's steps on its own pick-list stamp (`da_attn_<codec>_qsa_cls`) and none on the f16
-one or another codec's, the f16 load's on none of the codecs' (the counters' control); and each load's window on the
-indexer's tiles (the gather and masked tiles, either coopmat form), a 40-token prompt under the dense rows on the same load
-counting none (the control).
+one or another codec's, the f16 load's on none of the codecs' (the counters' control); and each load's 1024-row
+windows (`set_pf_window_rows_pin`, put back) on the mirror's own tiles - a masked stamp on the window at 2048, which holds the
+first picking row, a gather stamp on the one at 3072 where the device gathers, tq4's masked on both - and none of the other
+kind of mirror's, a 40-token prompt under the dense rows on the same load counting none (the control).
 `test_gpu_resident_hc_micro_ngram_gather` loads the trunk on the armed discrete home once a table home and pin
 (`ngram_arm`, the word and the pins put back as read) and feeds a device-home session, the one kind whose ctx words go to
 the device: under the table's home `card` the n-gram side input gathers on the device - the gather stamp dispatched - its
@@ -4283,11 +4285,10 @@ cells, each on a form of its file's one block that asks the mirror's codec (`dev
 through `with_gpu_kv_dtype`, `_resident_feed.das`: the ask put back as found, a skip where the environment arms another codec;
 the load asserts the mirror armed at the codec asked): `test_gpu_resident_gemma3` runs
 gemma-3-1b at 1100 tokens - a third prefill window, which starts past the 512-key sliding window,
-so the f16 shadow of a sliding layer starts a 64-key step under its window - in the forced-feed
+so a sliding layer's attended rows start a tile's key step under its window - in the forced-feed
 form under q8_0 (reads 0.46-1.37 against bars of 3.3-5.1) and the perplexity form (1100 + 80)
 under tq4 (reads 1.022 against the CPU chain's 1.033, 80 of 80 hits; a 4-bit mirror reads one step
-5.0 of a 33.7 max logit from the CPU's, so no logit bar holds it with room); a shadow that starts
-at the window's first row reads a perplexity of 13844. `test_gpu_resident_gemma4_e2b` peels short tails of 1, 2 and 5 rows on the E2B through the token commands, the side rows riding them, within the split bar of the same tail stepped a row at a time (`e_series_peel_rows` of `_gemma_resident.das`, the CUDA E2B Q4_K_M peel cell's collection in `test_gpu_resident_gemma4_e2b_ple_planes`). `test_gpu_resident_gemma4_e2b`
+5.0 of a 33.7 max logit from the CPU's, so no logit bar holds it with room). `test_gpu_resident_gemma4_e2b` peels short tails of 1, 2 and 5 rows on the E2B through the token commands, the side rows riding them, within the split bar of the same tail stepped a row at a time (`e_series_peel_rows` of `_gemma_resident.das`, the CUDA E2B Q4_K_M peel cell's collection in `test_gpu_resident_gemma4_e2b_ple_planes`). `test_gpu_resident_gemma4_e2b`
 runs the shared-KV carrier - its upper layers store no K/V row of their own, and under tq4 still
 rotate their query - at forty tokens in the forced-feed form under q8_0 and at 150 + 150 in the
 perplexity form under tq4 (reads 1.032 against 1.032, 148 of 150 hits each).
