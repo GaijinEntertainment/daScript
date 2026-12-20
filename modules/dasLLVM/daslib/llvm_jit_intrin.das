@@ -2338,8 +2338,10 @@ def intrinsic_math_abs_int(abs_name : string; ctx : JitCtx; expr : ExprCallFunc?
 def intrinsic_math_saturate(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume opType = expr.arguments[0]._type
     if (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
-        var v_0 = LLVMConstReal(ctx.types.t_float, double(0.))
-        var v_1 = LLVMConstReal(ctx.types.t_float, double(1.))
+        let lane = base_type_to_llvm_type(opType.isFloatOrDouble
+            ? opType.baseType : opType.vectorBaseType)
+        var v_0 = LLVMConstReal(lane, 0.0lf)
+        var v_1 = LLVMConstReal(lane, 1.0lf)
         if (!opType.isFloatOrDouble) {
             v_0 = expand_scalar(ctx.builder, v_0, opType)
             v_1 = expand_scalar(ctx.builder, v_1, opType)
