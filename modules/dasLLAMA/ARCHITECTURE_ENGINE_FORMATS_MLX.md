@@ -105,10 +105,12 @@ head. The 35B-A3B pack reads `pre_norm`, the 27B pack `post_norm`.
 ### A qwen4_exp snapshot maps its mixers, side input and draft head onto the converter's planes {#mlx-qwen4exp-snapshot}
 
 `qwen4_exp` (Qwen3.8-Flash-Next) loads as qwen4exp: the qwen35moe KVs, then `put_qwen4exp_kvs` - the hyper-connection
-geometry, the indexer's heads, key width and budget, its compress ratio on the `layer_types` full-attention layers (0
-elsewhere, one entry a trunk layer), the n-gram side input's layer (`ple_layer_ids` counts from 1), order, heads, taps and row
-width (`ple_embed_dim / ((ngram_size - 1) x heads_per_ngram)`), and its hash constants off the checkpoint's I64
-`ple_embedding.*` tensors, which only a KV reads. A deltanet out-gate other than sigma(z) is refused.
+geometry, the indexer's heads, key width and budget, its compress ratio on the `layer_types` attention layers (0
+elsewhere, one entry a trunk layer), the n-gram side input's layer (`ple_layer_ids` counts from 1), order, heads, taps
+and row width (`ple_embed_dim / ((ngram_size - 1) x heads_per_ngram)`), and its hash constants off the checkpoint's I64
+`ple_embedding.*` tensors, which only a KV reads. A deltanet out-gate other than sigma(z) is refused. A checkpoint
+names the same attention layer `full_attention` or `indexed_attention`; a name that is neither of these nor
+`linear_attention` is refused, because a ratio of 0 on every attention layer turns the indexer off with no message.
 
 | checkpoint (under `language_model.model.`, the head under `mtp.`) | GGUF | how |
 |---|---|---|

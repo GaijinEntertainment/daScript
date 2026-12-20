@@ -639,8 +639,20 @@ def private put_moe_kvs(var m : GGUFMeta; var buf : array<uint8>; arch : string;
     }
 }
 
+//! the indexer's compress ratio on a `layer_types` layer: 0 on a
+//! deltanet one; a kind the graph does not run panics by name
+[arch(at="../ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-qwen4exp-snapshot")]
+def private hf_layer_ratio(kind : string; ratio : int64; arch : string) : int64 {
+    return ratio if (kind == "full_attention" || kind == "indexed_attention")
+    if (kind != "linear_attention") {
+        let runs = "full_attention, indexed_attention and linear_attention"
+        panic("dasLLAMA: config.json layer_types names a '{kind}' layer - the {arch} graph runs {runs}")
+    }
+    return 0l
+}
+
 //! qwen4exp's KVs off text config `c` and top-level `top`: the qwen35moe hybrid's, the hyper-connections', the indexer's (its
-//! ratio on full-attention layers), the n-gram input's (layer zero-indexed, hash constants off the I64 tensors); a σ(z)-less
+//! ratio on attention layers), the n-gram input's (layer zero-indexed, hash constants off the I64 tensors); a σ(z)-less
 //! out-gate or a multi-head indexer key panics by name
 [arch(at="../ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-qwen4exp-snapshot")]
 def private put_qwen4exp_kvs(var m : GGUFMeta; var buf : array<uint8>; files : array<SafetensorsFile>; bases : array<void?>; fam : HfFamily;
@@ -664,7 +676,7 @@ def private put_qwen4exp_kvs(var m : GGUFMeta; var buf : array<uint8>; files : a
     if (!(lt is _array) || long_length(lt as _array) != fam.trunk) {
         panic("dasLLAMA: config.json layer_types does not list the {fam.trunk} trunk layers")
     }
-    let ratios <- [for (e in lt as _array); (e ?? "") == "full_attention" ? ratio : 0l]
+    let ratios <- [for (e in lt as _array); hf_layer_ratio(e ?? "", ratio, arch)]
     gguf_kv_put_i32_array(m, buf, "{arch}.attention.compress_ratios", ratios)
     let ids = c?["ple_layer_ids"]
     if (!(ids is _array) || length(ids as _array) != 1) {
