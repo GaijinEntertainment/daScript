@@ -1755,13 +1755,13 @@ class public CppAot : AstVisitor {
             for (tmp in temps) {
                 write_local_temp_type(tmp)
                 let tempName = makeLocalTempName(tmp);
-                write(*ss, " {tempName}; {tempName};\n");
+                write(*ss, " {tempName}; (void){tempName};\n");
             }
         }
         collector.stackNew.get(blk) $(news) {
             for (nw in news) {
                 let nm = stackNewName(nw);
-                write(*ss, "{tabs()}{stackNewPointeeType(nw, cross_platform)} {nm}; {nm};\n");
+                write(*ss, "{tabs()}{stackNewPointeeType(nw, cross_platform)} {nm}; (void){nm};\n");
             }
         }
         collector.blockLets.get(blk) $(blets) {
@@ -1839,6 +1839,7 @@ class public CppAot : AstVisitor {
                 emitBlockLet(variable);
                 write(*ss, tabs());
             }
+            write(*ss, "(void)");
             return
         }
         let vname = collector.getVarName(variable);
@@ -1851,7 +1852,9 @@ class public CppAot : AstVisitor {
             cvname += "_ConstRef";
         }
         if (variable.init != null) {
-            write(*ss, cvname);
+            let moved_into = (collector.isMoved(variable) && variable.flags.init_via_move
+                && !(variable.init is ExprMakeBlock))
+            write(*ss, moved_into ? "(void){cvname}" : cvname);
         } elif (variable._type.canInitWithZero) {
             var init_val = isLocalVec(variable._type) ? "v_zero()" : "0";
             if (variable._type.isWideVectorType) {
