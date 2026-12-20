@@ -773,8 +773,12 @@ class public LlvmJitVisitor : AstVisitor {
         }
     }
 
-    [arch(at="../ARCHITECTURE_EXE.md#split-exe-slots")]
-    def build_llvm_function_pair(fun_name : DllName; isCmres : bool; arguments : dasvector`ptr`Variable; result : TypeDeclPtr; captureType : LLVMOpaqueType?; annotations : AnnotationList; cross_module : bool = false) {
+    [arch(at="../ARCHITECTURE_EXE.md#split-exe-slots"),
+     arch(at="../ARCHITECTURE_JIT_ENTRY.md#partition-local")]
+    def build_llvm_function_pair(fun_name : DllName; isCmres : bool;
+                                 arguments : dasvector`ptr`Variable; result : TypeDeclPtr;
+                                 captureType : LLVMOpaqueType?; annotations : AnnotationList;
+                                 cross_module : bool = false; partition_local : bool = false) {
         // implementation function
         let fun_type = build_impl_fn_type(arguments, result, captureType, isCmres)
         if (LLVMGetNamedFunction(g_mod, fun_name.impl()) != null) {
@@ -819,7 +823,7 @@ class public LlvmJitVisitor : AstVisitor {
             ))
         }
         wfunc = LLVMAddFunctionWithType(g_mod, fun_name.publ(), ret_type)
-        if (mode != LlvmJitMode.JIT) {
+        if (mode != LlvmJitMode.JIT || partition_local) {
             // todo: we shouldn't generate public function `wfunc`
             // at all when gen_exe enabled.
             // But it requires some refactoring.
@@ -845,13 +849,13 @@ class public LlvmJitVisitor : AstVisitor {
         }
     }
 
-    [arch(at="../ARCHITECTURE_EXE.md#split-exe-partition-local")]
+    [arch(at="../ARCHITECTURE_JIT_ENTRY.md#partition-local")]
     def add_llvm_functions(fun : FunctionPtr) {
         thisFunc = fun
         let fnmna = uid.get_dll_fn_name(fun)
-        let cross_module = g_jit_split_active && !(g_partition_local |> key_exists(intptr(fun)))
+        let partition_local = g_partition_local |> key_exists(intptr(fun))
         build_llvm_function_pair(fnmna, isCMRES(fun), fun.arguments, fun.result, null,
-            fun.annotations, cross_module)
+            fun.annotations, g_jit_split_active && !partition_local, partition_local)
         if (is_never_fast_math(fun.annotations)) {
             LLVMAddTargetDependentFunctionAttr(ffunc, JIT_NEVER_FAST_MATH_ATTR, "")
         }

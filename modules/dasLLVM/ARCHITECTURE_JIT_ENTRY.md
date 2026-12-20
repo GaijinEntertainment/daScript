@@ -106,9 +106,9 @@ function or in another one, changes the key.
 each function it untags (`ARCHITECTURE.md#pointer-alias-model`): the verdict is computed over the
 whole candidate set in `make_jit_plan`, before either key, and a body in one partition can flip a
 function's verdict in another, so a partition key without it would serve a tagged object back.
-`fold_partition_local` folds the name of each function a split exe keeps local to its partition
-(`ARCHITECTURE_EXE.md#split-exe-partition-local`): another module's first call of one needs its
-symbols back, and no AOT hash of its own partition changes.
+`fold_partition_local` folds the name of each function kept local to its partition
+(`#partition-local`): another module's first call of one needs its symbols back, and no AOT hash
+of its own partition changes.
 `fold_solid_globals` folds the place of each solid-context global a function uses, after the
 global's name. Code addresses such a global as the globals block plus that constant, and the block
 holds the used globals of every module, so a global the main file gains moves the globals of a
@@ -162,4 +162,36 @@ candidates, before either key; the emitter settles it again over the functions i
 candidate the content gate drops runs interpreted and its callees need real wrappers. In a library
 or an exe of one unit a wrapper is private and only a registration refers to one, so LLVM drops the
 others in either state. A split exe keeps the wrapper of every function that is not partition-local
-(`ARCHITECTURE_EXE.md#split-exe-partition-local`), and there the state decides its body.
+(`#partition-local`), and there the state decides its body.
+
+## An always-inline function only its own partition calls leaves no copy {#partition-local}
+
+Every call of an `[hint(alwaysinline)]` function has its body already, so the function's own pair
+is waste. It is also the most expensive code in the object: a kernel helper takes its format as a
+constant argument, a caller keeps the one arm it names, and the standalone copy carries all of
+them. LLVM deletes a function nothing names, and three things name a pair: the function table of
+the DLL cache (`emit_jit_fn_table`, `daslib/llvm_jit_run.das`), the public wrapper the in-memory
+engine finds by name, and, under split modules, the external symbols a sibling partition links to.
+
+`settle_partition_local` (`daslib/llvm_jit_plan.das`) collects the `alwaysinline` functions that
+have a panic wrapper (`#panic-wrappers`: nothing outside JIT code calls them), that no global's
+initializer uses and, under split modules, that no function of another module calls. The pair of
+such a function is private in every mode and nothing names it - not the function table, not the
+entry partition of a split exe (`ARCHITECTURE_EXE.md#split-exe-slots`), not the install of the
+in-memory engine - so LLVM inlines it and deletes it. Under `--jit-wrappers=wrapper` (the state an
+AOT object takes) every function keeps its real wrapper and the set is empty.
+
+The function table still lists such a function, by its name and hash with no wrapper. A cached DLL
+is probed for it like any other function, and the run that loads the DLL walks its body for the
+extern slots the inlined copies read: a slot holds the address the compiling process gave it, and
+only that walk fills it again. The install finds no wrapper and leaves the function on its
+interpreter body.
+
+In a JIT run a caller the set did not foresee therefore still runs the function. A split exe has
+no interpreter: a call from another module the set misses fails the link
+with an undefined symbol, and the entry partition skips a function it does not find, so a missed
+mark or `@@` shows only at run time.
+
+Under split modules the set depends on the modules that come after a function's own, so
+`fold_partition_local` keys it (`#hint-folds`): the first call another module makes re-emits the
+partition the function is in.

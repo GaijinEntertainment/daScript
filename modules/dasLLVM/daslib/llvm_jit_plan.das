@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x103ul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x104ul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -111,7 +111,7 @@ class private AddressedScan : AstVisitor {
 }
 
 [arch(at = "../ARCHITECTURE_JIT_ENTRY.md#panic-wrappers"),
- arch(at = "../ARCHITECTURE_EXE.md#split-exe-partition-local")]
+ arch(at = "../ARCHITECTURE_JIT_ENTRY.md#partition-local")]
 def private for_each_function_used_by_globals(prog : Program?;
                                               blk : block<(callee : FunctionPtr) : void>) {
     prog |> for_each_module() $(mod) {
@@ -168,8 +168,8 @@ def public settle_panic_wrappers(prog : Program?; selected : array<FunctionPtr>)
 }
 
 //! call after `settle_panic_wrappers`, whose set it reads
-[arch(at = "../ARCHITECTURE_EXE.md#split-exe-partition-local")]
-def public settle_partition_local(prog : Program?; selected : array<FunctionPtr>) {
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#partition-local")]
+def public settle_partition_local(prog : Program?; selected : array<FunctionPtr>; split : bool) {
     for (fun in selected) {
         if (g_panic_wrapped |> key_exists(intptr(fun))
                 && has_hint_flag(fun.annotations, "alwaysinline")) {
@@ -177,10 +177,12 @@ def public settle_partition_local(prog : Program?; selected : array<FunctionPtr>
         }
     }
     return if (empty(g_partition_local))
-    for (caller in selected) {
-        get_use_functions(caller) $(callee) {
-            if (callee._module != caller._module) {
-                g_partition_local |> erase(intptr(callee))
+    if (split) {
+        for (caller in selected) {
+            get_use_functions(caller) $(callee) {
+                if (callee._module != caller._module) {
+                    g_partition_local |> erase(intptr(callee))
+                }
             }
         }
     }
@@ -1439,6 +1441,7 @@ def public resolve_dll_externs(prog : Program?; var dll : DLLHandle?; var ctx : 
 }
 
 //! points every function's sim node at its code in the DLL
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#partition-local")]
 def public install_dll_functions(var dll : DLLHandle?; var ctx : Context?; var uids : UidNodes?; funcs : array<FunctionPtr>) {
     for (fun in funcs) {
         let simfun = get_function_by_mangled_name_hash(hash(get_mangled_name(fun)), *ctx)
@@ -1902,6 +1905,7 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
     }
     settle_strict_aliasing(plan.candidates)
     settle_panic_wrappers(prog, plan.candidates)
+    settle_partition_local(prog, plan.candidates, plan.jit_split)
     // Content-address the DLL: distinct (AST + codegen version + opt flags) → distinct files, same
     // inputs → same filename → cache hit. Only in dll-mode with the default output path; a pinned
     // jit_output_path or an exe keeps the user's path.
