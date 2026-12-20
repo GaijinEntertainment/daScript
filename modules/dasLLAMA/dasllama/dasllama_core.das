@@ -1108,8 +1108,9 @@ def gpu_resident_experts_host() : bool {
 }
 
 def gpu_device_sessions() : int64 {
-    //! How many DEVICE-HOME sessions (``create_device_session``) the installed model serves at once:
-    //! the armed driver's region count, 0 when the model is not served whole from the device.
+    //! How many DEVICE-HOME sessions (``create_device_session``) the armed whole-model driver serves at once, 0 when no
+    //! such driver serves the model - on Metal too, whose regions are cut for each scheduler's streams, not at the load
+    //! (``create_scheduler`` starts a Metal-image scheduler in device mode).
     return gpu_device_sessions_()
 }
 

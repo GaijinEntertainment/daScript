@@ -177,7 +177,7 @@ def private all_streams_decoding(sch : Scheduler; npl : int64) : bool {
 
 //! one timed batched tg rep in the served shape - what the batched reference exe's parallel row reads at that PL:
 //! `npl` streams through the scheduler over distinct `plen`-token prompts - device-home where a whole-model
-//! driver homes that many, host-cached otherwise - prefilled untimed, then `ngen` batched steps timed, the rate
+//! driver homes that many or on a Metal image (its scheduler starts in device mode), host-cached otherwise - prefilled untimed, then `ngen` batched steps timed, the rate
 //! the tokens those steps emitted over their wall (`npl x ngen` for plain decode; a self-speculative stream, `mtp`,
 //! emits its accepted drafts too). `why` names a refusal and the rate then reads 0: a whole-model driver homes
 //! fewer streams than `npl` (the region count is asked before the load), the streams never all reached decode

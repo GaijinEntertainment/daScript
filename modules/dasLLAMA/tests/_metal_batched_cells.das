@@ -30,8 +30,8 @@ require _model_form   // with_ctx_cut: a cell's own context on the form's one lo
 require _scratch_dir   // nolint:STYLE030,LINT019 - scratch_path, inside the das_metal halves
 require _resident_feed   // nolint:STYLE029,LINT019 - batched_logits_rows, inside the das_metal half
 
-// The batched bench row on the Metal batched driver: `bench_tg_batched_rep` homes its streams on the
-// host where no whole-model driver homes them, and every timed step goes through ONE batched
+// The batched bench row on the Metal batched driver: `bench_tg_batched_rep`'s scheduler starts in
+// device mode, its streams' K/V in their own regions, and every timed step goes through ONE batched
 // dispatch - the llama carrier, the E-series (PLE rows form), the shared-expert MoE (rows site),
 // the deltanet hybrid (recurrent rows against per-session slots) and the NextN carrier (GPU
 // logits, the carry landed per row) each serve at a rate; the self-speculative streams tick through
@@ -384,8 +384,8 @@ def private streams_scheduler(var tr : Model; streams, ctx : int64) : Scheduler 
 
 //! a Metal scheduler states its streams ahead of their sessions, and two schedulers' streams add up: the K/V arena is cut for
 //! every stated stream, each stream of both steps in a region of its own, and each scheduler's delete withdraws its streams;
-//! the two-stream scheduler runs in device mode, its two prompts prefilled in one segmented window, against the one-stream
-//! scheduler with the mode off
+//! both start in device mode; the two-stream scheduler runs in it, its two prompts prefilled in one segmented window, against
+//! the one-stream scheduler with the mode turned off
 def private kv_regions_stated_cell(t : T?; var tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
         with_kv_regions(1l) {
@@ -394,7 +394,8 @@ def private kv_regions_stated_cell(t : T?; var tr : Model) {   // nolint:LINT012
             var one_s <- streams_scheduler(tr, 1l, KV_REGIONS_CTX)
             var two_s <- streams_scheduler(tr, 2l, KV_REGIONS_CTX)
             t |> equal(metal_kv_sessions_asked(), 3l, "both schedulers' streams are stated: three regions asked")
-            t |> success(set_device_kv(two_s, true), "the idle two-stream scheduler takes device mode")
+            t |> success(one_s.device_kv && two_s.device_kv, "a Metal-image model's schedulers start in device mode")
+            t |> success(!set_device_kv(one_s, false), "the idle one-stream scheduler turns the mode off: the control")
             var none : array<int64>
             var events : array<SchedEvent>
             with_ctx_cut(tr, KV_REGIONS_CTX) {
@@ -1834,6 +1835,7 @@ def private device_context_file(t : T?; tr : Model) {   // nolint:LINT012,LINT01
         var first <- encode(tr, "Count from one to twenty: one, two, three,", true, false)
         var more <- encode(tr, " and then", false, false)
         var a <- create_scheduler(tr, 1l, 4l, 64l, 64l, 0l, KVDtype.f16, false, 64l, 256l)
+        t |> success(a.device_kv && !set_device_kv(a, false), "a Metal scheduler starts in device mode and an idle one turns it off")
         var unmoded <- context_save(tr, a, path)
         t |> success(find(unmoded.why, "not in device mode") >= 0, "a Metal scheduler outside device mode keeps no context to save: '{unmoded.why}'")
         delete unmoded

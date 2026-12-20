@@ -234,7 +234,8 @@ device memory traded for speed, the in-process ``DASLLAMA_GPU_HOST_LAYERS``;
 ``0`` leaves the split to the card and a negative *n* lifts the pin.
 ``gpu_host_layers_pin`` reads it back (``-1`` where nobody pinned).
 After the load we ask what we got: ``gpu_device_sessions`` answers the
-region count (0 on a CPU box and on Metal),
+region count (0 on a CPU box and on Metal, where each scheduler makes
+the regions for its own streams),
 ``gpu_resident_decline`` says why the driver does not serve,
 ``gpu_device_session_ctx`` answers the positions per region,
 ``gpu_device_session_dtype`` the K/V codec a device-home session carries,
@@ -264,7 +265,9 @@ whose speculative round a server leaves off):
        reset_gpu_kv_dtype()   // nobody had asked: DASLLAMA_GPU_KV decides again
    }
    let regions = gpu_device_sessions()
-   if (regions == 0l) {
+   if (regions == 0l && sch.device_kv) {   // a Metal model: a region for each of the scheduler's streams
+       print("the scheduler serves device-home streams, each stream's K/V in a region of its own\n")
+   } elif (regions == 0l) {
        print("no device-home sessions here: {gpu_resident_decline()}\n")
    } else {
        print("{regions} streams, {gpu_device_session_ctx()} positions each, K/V in {gpu_device_session_dtype()}\n")
@@ -298,7 +301,8 @@ it is true for every model the driver serves, a recurrent model's state riding t
    gpu_device_kv_park(second)
    delete second
 
-The scheduler does all of this per stream once we switch it with
+The scheduler does all of this per stream in device mode. A Metal model's
+scheduler starts in it. Elsewhere we switch it with
 ``set_device_kv(sch, true)``. Only an idle scheduler switches, and we switch
 it on only when every stream gets a region — ``gpu_device_sessions()`` is at
 least the scheduler's stream count.

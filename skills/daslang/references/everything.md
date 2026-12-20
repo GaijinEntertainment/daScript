@@ -3443,7 +3443,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `gpu_device_prefill_window` - The positions the device prefills in one window - the shortest chunk worth handing a device-home session.
 - `gpu_device_session_ctx` - The positions one device-home session holds - the armed driver's per-region context.
 - `gpu_device_session_dtype` - The K/V codec a device-home session must carry: the armed driver's.
-- `gpu_device_sessions` - How many DEVICE-HOME sessions (`create_device_session`) the installed model serves at once: the armed driver's region count, 0 when the model is not served whole from the device.
+- `gpu_device_sessions` - How many DEVICE-HOME sessions (`create_device_session`) the armed whole-model driver serves at once, 0 when no such driver serves the model - on Metal too, whose regions are cut for each scheduler's streams, not at the load (`create_scheduler` starts a Metal-image scheduler in device mode).
 - `gpu_host_layers_pin` - The host-layers pin as set (`set_gpu_host_layers`), or -1 where none is - what a caller reads before it pins and hands back to `set_gpu_host_layers` after.
 - `gpu_kv_dtype_pin` - The in-process ask as `set_gpu_kv_dtype` left it: `pinned` false where no caller asked and `DASLLAMA_GPU_KV` decides.
 - `gpu_kv_fixed_room` - State a serving context ahead of its sessions - `sessions` of them, each `rows` of K/V - so the Metal home cuts its K/V arena for them: a Metal session's K/V is a region of its own.

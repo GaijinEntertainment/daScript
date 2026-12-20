@@ -292,7 +292,8 @@ def section_gpu_slots(m : Model) {
 // gpu_host_layers_pin reads it back (-1 = none).
 //
 // After the load, gpu_device_sessions answers how many regions the driver armed
-// (0 on a CPU box and on Metal). gpu_resident_decline
+// (0 on a CPU box and on Metal, where each scheduler makes the
+// regions for its own streams). gpu_resident_decline
 // says why the driver does not serve, gpu_device_session_ctx the positions per
 // region, gpu_device_session_dtype the K/V codec a device-home session carries.
 // gpu_resident_experts_host says the driver serves a MoE whose routed experts
@@ -315,6 +316,12 @@ def section_gpu_slots(m : Model) {
 
 def section_device_streams(m : Model; var sch : Scheduler) {
     let regions = gpu_device_sessions()
+    if (regions == 0l && sch.device_kv) {
+        // a Metal model: the scheduler made a region for each stream
+        print("the scheduler serves device-home streams, ")
+        print("each stream's K/V in a region of its own\n")
+        return
+    }
     if (regions == 0l) {
         let why = gpu_resident_decline()
         print("no device-home sessions on this box: {empty(why) ? "no GPU was asked for" : why}\n")
@@ -349,8 +356,9 @@ def section_device_streams(m : Model; var sch : Scheduler) {
     delete second
 
     // the scheduler does all of the above per stream once it is in device mode;
-    // only an idle scheduler switches, and only when every stream gets a region
-    let on = set_device_kv(sch, regions >= STREAMS)
+    // a Metal model's scheduler starts in it; elsewhere only an idle
+    // scheduler switches, and only when every stream gets a region
+    let on = sch.device_kv || set_device_kv(sch, regions >= STREAMS)
     print("scheduler device mode: {on}\n")
     set_device_kv(sch, false)
 

@@ -338,7 +338,10 @@ def private scheduler_env_announce {
 //! `unsafe(delete sch)` — live sessions, the pool, and the workspace go with it. On a model that holds no weight plane on
 //! the host, more streams than the armed driver's device regions is refused here by name (`scheduler_regions_why`): such a
 //! stream has no region and no CPU rail to fall to. `regions_checked` false leaves that to a caller that refuses the shape
-//! itself (dasllama-server's slot refusal)
+//! itself (dasllama-server's slot refusal). A scheduler over a Metal-image model starts in device mode (`set_device_kv`):
+//! its streams' K/V lives only in their device regions, and `set_device_kv(sch, false)` is the mode-off control. In device
+//! mode a prefill call takes at least the Metal home's 4096-token chunk, within the device's window bound: a smaller
+//! `chunk_tokens` asked there does not shorten a decoding stream's stall; the mode-off control keeps it
 def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 = 32l;
                      chunk_tokens : int64 = 0l; page_rows : int64 = 0l;
                      prefix_groups : int64 = 0l; kv_dtype : KVDtype = KVDtype.automatic;
@@ -379,6 +382,9 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
             kv_pool_reserve(sch.pool, positions)
             sch.prefix <- create_prefix_cache(prefix_groups, prefix_states, prefix_state_bytes)
         }
+    }
+    if (model.metal_blob) {   //! a Metal-image stream's K/V is its region alone: device mode is what keeps it between turns; the regions are cut for `max_streams` above
+        set_device_kv(sch, true)
     }
     return <- sch
 }
@@ -421,7 +427,8 @@ def private device_pool_kept(fit : DeviceFit; pool_bytes : uint64) : bool {
     return kept
 }
 
-//! Serve the streams admitted from here on as DEVICE-HOME sessions (`on`), or as the scheduler was created. Only an idle
+//! Serve the streams admitted from here on as DEVICE-HOME sessions (`on`) - a Metal-image model's scheduler starts so -, or
+//! as HOST-CACHED ones (`!on`). Only an idle
 //! scheduler switches - one batched step takes one kind of session - so the answer is what it now does.
 def set_device_kv(var sch : Scheduler; on : bool) : bool {
     if (sch.device_kv != on && empty(sch.streams)) {
