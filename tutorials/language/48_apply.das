@@ -8,7 +8,10 @@
 //   - Iterating variant alternatives
 //   - Building a generic describe function
 //   - Reading field annotations with the 3-argument form
-//   - apply_imm — the faster struct-only sibling
+//   - apply_imm — the struct-only sibling
+//   - Field marks — annotations as compile-time constants
+//   - Walking two values of one struct type
+//   - apply_inline — a block whose return leaves the function
 //
 // Prerequisites: None (basic daScript knowledge only)
 //
@@ -17,6 +20,8 @@
 //   - name is a compile-time string constant — static_if can branch on it
 //   - apply generates specialized code per field — no runtime reflection overhead
 //   - The 3-arg form $(name, field, annotations) gives access to per-field metadata
+//   - A typed argument after the field, $(name, field; skip : bool),
+//     is a constant mark
 //   - apply works on structs, tuples (named and unnamed), and variants
 //
 // Run: daslang.exe tutorials/language/48_apply.das
@@ -307,20 +312,18 @@ def demo_annotations() {
 
 
 // ============================================================
-// Section 8: apply_imm — the faster struct-only sibling
+// Section 8: apply_imm — the struct-only sibling
 // ============================================================
 //
 // apply_imm has the same $(name, field[, annotations]) block shape but
-// is struct-only; it aliases the block params instead of binding
-// reference locals, so a hot struct field walk is ~25% faster under
-// the interpreter (identical under JIT). Use apply for tuples,
-// variants, a side-effecting source value, or a block that uses
-// `return` to skip a field — apply always inlines, falling back to a
-// per-field helper for a return-block; apply_imm has no fallback and
-// rejects one at compile time.
+// is struct-only, and it always pastes the block in place. apply does
+// the same unless the block uses `return` to skip a field; then it
+// falls back to a per-field helper. apply_imm has no fallback and
+// rejects such a block at compile time. Use apply for tuples and
+// variants.
 
 def demo_apply_imm() {
-    print("\n=== Section 8: apply_imm (faster struct-only) ===\n")
+    print("\n=== Section 8: apply_imm (struct-only) ===\n")
 
     var hero = Hero(name = "Mage", health = 80, speed = 4.0)
     apply_imm(hero) $(name : string; var field) {
@@ -331,6 +334,93 @@ def demo_apply_imm() {
     print("  health after +5: {hero.health}\n")
     // output:
     //   health after +5: 85
+}
+
+
+// ============================================================
+// Section 9: Field marks — annotations as constants
+// ============================================================
+//
+// A typed block argument after the field is a mark. apply binds it
+// to the field annotation that has its name, as a compile-time
+// constant, so static_if can branch on it. A field with no such
+// annotation gives the default of the type: false, "" or 0.
+// @has = "column" asks only whether the field has the annotation.
+
+def demo_marks() {
+    print("\n=== Section 9: Field marks ===\n")
+
+    let record = DbRecord(name = "Alice", email = "alice@example.com", id = 42, age = 30)
+    var columns : array<string>
+
+    apply(record) $(name, field; column : string; skip : bool; @has = "column" mapped : bool) {
+        static_if (skip) {
+            print("  {name}: skipped\n")
+        } static_elif (mapped) {
+            columns |> push(column)
+        } else {
+            columns |> push(name)
+        }
+    }
+    let sep = ", "
+    print("  columns: {join(columns, sep)}\n")
+    // output:
+    //   id: skipped
+    //   columns: user_name, user_email, age
+}
+
+
+// ============================================================
+// Section 10: Two values of one struct type
+// ============================================================
+//
+// apply(value, other) walks two values together. The block gets one
+// field argument per value.
+
+def changed_fields(a, b : Stats) : array<string> {
+    var names : array<string>
+    apply(a, b) $(name, x, y) {
+        if (x != y) {
+            names |> push(name)
+        }
+    }
+    return <- names
+}
+
+def demo_two_values() {
+    print("\n=== Section 10: Two values ===\n")
+
+    let before = Stats(attack = 10, defense = 15, magic = 20)
+    let after = Stats(attack = 10, defense = 18, magic = 25)
+    let sep = ", "
+    print("  changed: {join(changed_fields(before, after), sep)}\n")
+    // output:
+    //   changed: defense, magic
+}
+
+
+// ============================================================
+// Section 11: apply_inline — return leaves the function
+// ============================================================
+//
+// In apply, `return` ends the block for one field. apply_inline
+// always pastes the block in place, so `return`, `break` and
+// `continue` belong to the code around the call: `return` leaves
+// the function. A search over the fields stops at the first hit.
+
+def first_negative(s : Stats) : string {
+    apply_inline(s) $(name, field) {
+        if (field < 0) return name
+    }
+    return ""
+}
+
+def demo_apply_inline() {
+    print("\n=== Section 11: apply_inline ===\n")
+
+    print("  first negative: {first_negative(Stats(attack = 3, defense = -1, magic = -7))}\n")
+    // output:
+    //   first negative: defense
 }
 
 
@@ -348,4 +438,7 @@ def main() {
     demo_describe()
     demo_annotations()
     demo_apply_imm()
+    demo_marks()
+    demo_two_values()
+    demo_apply_inline()
 }

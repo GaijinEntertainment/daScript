@@ -258,18 +258,96 @@ changes — but it is why ``apply_imm`` (below) cannot accept such a block.
 ``apply`` inlines the block once per field — no helper function and no per-field block invoke — so it is
 already cheap enough for hot paths like serialization.  (The sole exception is a block that uses
 ``return`` to skip a field, which transparently falls back to the per-field invoke codegen, as above.)
-For a struct-only hot field walk there is a slightly faster sibling, ``apply_imm``: it aliases the block
-parameters instead of binding reference locals, which is about 25% faster under the interpreter
-(identical under JIT).  Use ``apply_imm`` for **structs** in a hot loop, and ``apply`` for tuples,
-variants, a side-effecting source value, or a block that uses ``return`` — because ``apply_imm`` always
-inlines, it has no invoke fallback and rejects a ``return`` block at compile time.  The block shape is
-otherwise the same:
+The value is evaluated once, and ``field`` is a reference to the field: a lambda in the block that
+captures ``field`` reads and writes the field itself.
+
+``apply_imm`` is a struct-only sibling that always inlines and keeps no local per field: there
+``field`` is the expression ``value.field`` itself.  So each read of ``field`` evaluates the value
+expression again, and a lambda that captures ``field`` takes a copy of the value.  It has no invoke fallback, so it rejects a
+``return`` block at compile time.  Use ``apply`` for tuples and variants.  The block shape is the same:
 
 .. code-block:: das
 
     apply_imm(record) $(name : string; var field) {
         // same $(name, field[, annotations]) block as apply
     }
+
+
+Field marks
+===========
+
+A typed block argument after the field is a **mark**.  ``apply`` binds it to the field annotation
+that has its name.  The mark is a compile-time constant, so ``static_if`` can branch on it:
+
+.. code-block:: das
+
+    var columns : array<string>
+    apply(record) $(name, field; column : string; skip : bool; @has = "column" mapped : bool) {
+        static_if (skip) {
+            print("  {name}: skipped\n")
+        } static_elif (mapped) {
+            columns |> push(column)
+        } else {
+            columns |> push(name)
+        }
+    }
+    let sep = ", "
+    print("  columns: {join(columns, sep)}\n")
+    // output:
+    //   id: skipped
+    //   columns: user_name, user_email, age
+
+- The type of a mark is ``bool``, ``string``, ``int``, ``int64``, ``uint64`` or ``float``.
+  An extra argument with no type is the run-time annotation list shown earlier; any other
+  type is an error.
+- A field with no such annotation gives the default of the type: ``false``, ``""`` or ``0``.
+- ``@has = "column" mapped : bool`` is ``true`` when the field has the annotation ``column``,
+  with a value or bare.  A bare ``@has`` takes the name of the argument.
+- A mark of one type on an annotation of another type is a compile error.
+
+The 3-argument form reads annotations at run time, in a loop.  A mark is read at compile time:
+only the branch it takes is compiled.
+
+
+Two values
+==========
+
+``apply(value, other)`` walks two values of one struct type together.  The block gets one field
+argument per value:
+
+.. code-block:: das
+
+    def changed_fields(a, b : Stats) : array<string> {
+        var names : array<string>
+        apply(a, b) $(name, x, y) {
+            if (x != y) {
+                names |> push(name)
+            }
+        }
+        return <- names
+    }
+
+A serializer can use it to compare a record with its defaults and to write only the fields that
+differ.  The compiler rejects a ``return`` in this block.
+
+
+``apply_inline``
+================
+
+In ``apply``, ``return`` ends the block for one field.  ``apply_inline`` always pastes the block in
+place, so ``return``, ``break`` and ``continue`` belong to the code around the call.  A ``return``
+leaves the function:
+
+.. code-block:: das
+
+    def first_negative(s : Stats) : string {
+        apply_inline(s) $(name, field) {
+            if (field < 0) return name
+        }
+        return ""
+    }
+
+The block arguments, the marks and the two-value form are those of ``apply``.
 
 
 Full source

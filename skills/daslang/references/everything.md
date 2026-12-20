@@ -5018,7 +5018,8 @@ The APPLY module provides the `apply` macro for iterating over struct, tuple, an
 
 ### Call macros
 
-- `apply_imm` - Struct-only, faster sibling of `apply` for a hot field walk (e.g.
+- `apply_inline` - `apply` with the block always pasted in place, once per field: `return`, `break` and `continue` in it belong to the code around the call, so `return` leaves the function.
+- `apply_imm` - Struct-only sibling of `apply` that always pastes its block, with `field` as the expression `value.field`.
 - `apply` - Visits every field of a struct, tuple, or variant with a per-field block.
 
 ## archive
