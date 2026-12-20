@@ -644,7 +644,7 @@ def while_goto(tt : T?) {
     tt |> success(!fail)
 }
 
-[sideeffects, no_jit]
+[sideeffects]
 def finally_goto(tt : T?; yes : bool = true) {
     var fail = true
     if (yes) {
@@ -752,7 +752,6 @@ def goto_forward_in_a_block_with_finally_and_two_locals(n : int) : int {
     return r
 }
 
-[no_jit]
 def computed_goto_in_a_block_with_finally_and_a_local(n : int) : int {
     var r = 0
     var d = n
@@ -870,6 +869,107 @@ def test_computed_goto_past_its_reach_panics(t : T?) {
         caught ++
     }
     t |> equal(caught, 2, "no label 5")
+}
+
+var goto_exit_runs = 0
+
+[never_inline]
+def goto_out_of_a_block_with_finally() : int {
+    var r = 0
+    {
+        if (exit_input > 0) {
+            goto label 1
+        }
+        r = 5
+    } finally {
+        goto_exit_runs ++
+    }
+    label 1:
+    return r + exit_input
+}
+
+[never_inline]
+def goto_out_of_two_blocks_with_finally() : int {
+    var order = 0
+    {
+        {
+            if (exit_input > 0) {
+                goto label 1
+            }
+        } finally {
+            order = order * 10 + 1
+        }
+    } finally {
+        order = order * 10 + 2
+    }
+    label 1:
+    return order
+}
+
+[never_inline]
+def computed_goto_out_of_a_block_with_finally() : int {
+    var r = 0
+    {
+        goto exit_input
+    } finally {
+        r += 100
+    }
+    label 1:
+    r += 10
+    label 2:
+    r += 20
+    return r
+}
+
+[never_inline]
+def goto_out_of_a_for_over_an_array(var a : array<int>) : int {
+    for (x in a) {
+        if (x == exit_input) {
+            goto label 1
+        }
+    }
+    label 1:
+    a |> push(4)
+    return length(a)
+}
+
+[never_inline]
+def goto_through_a_finally_that_holds_a_finally() : int {
+    var r = 0
+    {
+        if (exit_input > 0) {
+            goto label 1
+        }
+    } finally {
+        {
+            r += 10
+        } finally {
+            r += 20
+        }
+    }
+    r += 100
+    label 1:
+    return r
+}
+
+[test(description = "a goto out of a block runs the finally section of every block it leaves, innermost first, by name and computed and past a finally section that holds one of its own, and a goto out of a for loop over an array leaves the array unlocked")]
+def test_goto_leaves_blocks_and_loops(t : T?) {
+    goto_exit_runs = 0
+    exit_input = 7
+    t |> equal(goto_out_of_a_block_with_finally(), 7)
+    t |> equal(goto_out_of_two_blocks_with_finally(), 12)
+    t |> equal(goto_through_a_finally_that_holds_a_finally(), 30)
+    exit_input = 0
+    t |> equal(goto_out_of_a_block_with_finally(), 5)
+    t |> equal(goto_out_of_two_blocks_with_finally(), 12)
+    t |> equal(goto_through_a_finally_that_holds_a_finally(), 130)
+    t |> equal(goto_exit_runs, 2, "the finally section ran on both ways out")
+    exit_input = 1
+    t |> equal(computed_goto_out_of_a_block_with_finally(), 130)
+    exit_input = 2
+    t |> equal(computed_goto_out_of_a_block_with_finally(), 120)
+    var a <- [1, 2, 3]
+    t |> equal(goto_out_of_a_for_over_an_array(a), 4)
 }
 
 [export]

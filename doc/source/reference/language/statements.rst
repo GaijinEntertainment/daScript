@@ -903,6 +903,7 @@ integer expression naming a label:
 A ``goto`` reaches the labels of the blocks open around it, the innermost first. A computed
 ``goto`` whose value names a label of another block, or no label at all, panics with
 ``invalid label index``.
+A jump out of a block runs that block's ``finally`` section on the way.
 
 .. warning::
     Labels and goto are low-level constructs primarily used in generated code (such as

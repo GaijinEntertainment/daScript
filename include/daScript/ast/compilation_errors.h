@@ -450,7 +450,6 @@ namespace das
     ,   cant_array_element                                          =   30908    // 1 site(s)
     ,   cant_ascend                                                 =   30909    // 1 site(s)
     ,   cant_assign_op                                              =   30910    // 2 site(s)
-    ,   cant_block                                                  =   30911    // 1 site(s)
     ,   cant_capture_variable                                       =   30912    // 7 site(s)
     ,   cant_clone                                                  =   30913    // 4 site(s)
     ,   cant_clone_type                                             =   30914    // 2 site(s)

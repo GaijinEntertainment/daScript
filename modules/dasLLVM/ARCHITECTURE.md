@@ -271,6 +271,19 @@ emitters see `try_exit_flag` and take the outer arm's exit instead, with the inn
 written into the shared slot. A loop inside the arm keeps its own `break`: the arm visitor's loop
 stack is empty only at the arm's own level.
 
+## A goto leaves the blocks between it and its label {#goto-exits}
+
+A label belongs to the block whose statement list holds it, and a `goto` reaches the labels of the
+blocks open around it, the innermost first (`label_owner`, `daslib/llvm_jit.das`). Every open
+block inside the label's block ends at the jump, so the jump does what the interpreter does as
+those blocks unwind: it runs the finally section of each, innermost first, and closes the
+iterators of each for loop - the unlock of an array among them. `jump_to_label` emits that through
+the chain a `return` takes (`call_all_finally_blocks`), stopped at the label's block. A computed
+`goto` is a switch on the label number; a label whose jump leaves such a block gets a block of its
+own in the switch, which does the leaving and then branches to the label. A label no open block
+declares has no case, so its number takes the switch's default: the `invalid label index` panic
+the interpreter raises.
+
 ## A solid array's base reaches code generation hidden
 
 Moved to `ARCHITECTURE_SOLID_CONTEXT.md#solid-array-base` (what `hide_solid_array_bases` hides, and

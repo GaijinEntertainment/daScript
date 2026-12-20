@@ -1360,11 +1360,12 @@ class public LlvmJitVisitor : AstVisitor {
         return false
     }
 
-    def call_all_finally_blocks(from_where : string; stopAtLoop : bool) {
+    def call_all_finally_blocks(from_where : string; stopAtLoop : bool; upTo : ExprBlock? = null) {
         let len = length(block_stack)
         var anyFinallyBlocks = false
         for (i in range(len)) {
             var blk = block_stack[len - 1 - i]
+            break if (blk == upTo)
             let atLoopBoundary = stopAtLoop && (blk.blockFlags.inTheLoop || blk.blockFlags.forLoop)
             if (blk |> hasFinalSection()) {
                 var after = append_basic_block("{from_where}_after_call_finally_block_{int(blk.at.line)}")
@@ -5689,6 +5690,29 @@ class public LlvmJitVisitor : AstVisitor {
         return null
     }
 
+    //! true when a jump to a label of `owner` leaves an open block that
+    //! has a finally section or is the body of a for loop
+    def jump_leaves_work(owner : ExprBlock?) : bool {
+        return false if (owner == null)
+        let len = length(block_stack)
+        for (i in range(len)) {
+            var blk = block_stack[len - 1 - i]
+            return false if (blk == owner)
+            return true if (hasFinalSection(blk) || key_exists(forBodyToExpr, blk))
+        }
+        return false
+    }
+
+    [arch(at="../ARCHITECTURE.md#goto-exits")]
+    def jump_to_label(name : int; lab : LLVMOpaqueBasicBlock?) {
+        let owner = label_owner(name)
+        if (jump_leaves_work(owner)) {
+            call_all_finally_blocks("goto", false, owner)
+        }
+        LLVMBuildBr(g_builder, lab)
+    }
+
+    [arch(at="../ARCHITECTURE.md#goto-exits")]
     def override visitExprGoto(expr : ExprGoto?) : ExpressionPtr {
         if (expr.subexpr != null) {
             var labI = getE(expr.subexpr)
@@ -5697,7 +5721,14 @@ class public LlvmJitVisitor : AstVisitor {
             for (kv in sortedLabels) {
                 let owner = label_owner(kv.index)
                 continue if (owner == null)
-                LLVMAddCase(sw, types.ConstI32(uint64(kv.index)), kv.blk)
+                if (jump_leaves_work(owner)) {
+                    var leave = append_basic_block("goto_{kv.index}_leaves_")
+                    LLVMAddCase(sw, types.ConstI32(uint64(kv.index)), leave)
+                    LLVMPositionBuilderAtEnd(g_builder, leave)
+                    jump_to_label(kv.index, kv.blk)
+                } else {
+                    LLVMAddCase(sw, types.ConstI32(uint64(kv.index)), kv.blk)
+                }
             }
             LLVMPositionBuilderAtEnd(g_builder, badLab)
             build_exception("invalid label index", expr.at)
@@ -5706,7 +5737,7 @@ class public LlvmJitVisitor : AstVisitor {
             if (lab == null) {
                 failed_E(expr, "goto '{expr.labelName}', label not found")
             } else {
-                LLVMBuildBr(g_builder, lab)
+                jump_to_label(expr.labelName, lab)
             }
         }
         return expr
