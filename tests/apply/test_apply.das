@@ -574,3 +574,21 @@ def test_two_applies_on_one_line_stay_separate(t : T?) {
         t |> equal(right, "s;")
     }
 }
+
+// ===== Compiler: a field block that folds away =====
+
+[test(description = "the finally section of an apply block runs for a field whose body folds away")]
+def test_apply_finally_runs_for_folded_field(t : T?) {
+    let foo = Foo(a = 1, b = "s")
+    var visited = 0
+    var sum = 0
+    apply(foo) $(name, field) {
+        static_if (name == "a") {
+            sum += field
+        }
+    } finally {
+        visited++
+    }
+    t |> equal(sum, 1)
+    t |> equal(visited, 2)
+}

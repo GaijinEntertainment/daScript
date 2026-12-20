@@ -155,6 +155,11 @@ namespace das {
         return false;
     }
 
+    // src/ast/ARCHITECTURE_CLOSURES.md#empty-closure-statement
+    static bool isEmptyClosureStatement ( ExprBlock * block ) {
+        return block->isClosure && block->list.empty() && block->finalList.empty() && !block->annotationDataSid;
+    }
+
     class BlockFolding : public PassVisitor {
     public:
         using PassVisitor::PassVisitor;
@@ -229,6 +234,7 @@ namespace das {
                 }
                 if ( expr->rtti_isBlock() ) {
                     auto pBlock = static_cast<ExprBlock*>(expr);
+                    if ( isEmptyClosureStatement(pBlock) ) continue;
                     bool keepScope = false;
                     if ( pBlock->generated ) {
                         for ( auto & st : pBlock->list ) if ( st && st->rtti_isLet() ) { keepScope = true; break; }

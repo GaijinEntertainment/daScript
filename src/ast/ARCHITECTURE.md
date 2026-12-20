@@ -10,7 +10,8 @@ builds and what the alias pass counts as a read of the target, `ARCHITECTURE_COM
 compiling the required modules, `ARCHITECTURE_TEMP_STRINGS.md` which call is a temporary string site,
 `ARCHITECTURE_LITERAL_MOVE.md` a literal or comprehension element that moves its source,
 `ARCHITECTURE_STATIC_MEMBERS.md` a static member reached through its type name,
-`ARCHITECTURE_SIMULATE.md` who builds a function's code in a simulate.
+`ARCHITECTURE_SIMULATE.md` who builds a function's code in a simulate,
+`ARCHITECTURE_CLOSURES.md` closure blocks and the literals made from them.
 The rest of inference, with parsing and simulation, is in `skills/internal/cpp_codebase_notes.md` (repo-only).
 
 ## Returned locals captured by blocks or heap literals {#return-local-storage}
