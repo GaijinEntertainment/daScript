@@ -107,8 +107,8 @@ calls it when no `-jit-driver` names a file, and fails on the error: `-jit` neve
 the interpreter.
 
 `get_jit_driver` gives a macro the driver's module name: the tune framework stamps nothing
-under a driver that is not `just_in_time` (`tune_other_jit_gate`,
-`daslib/tune.das`).
+under a driver that is neither `just_in_time` nor `just_in_time_x64_asm`
+(`tune_other_jit_gate`, `daslib/tune.das`).
 
 ## Comment readers {#comment-readers}
 

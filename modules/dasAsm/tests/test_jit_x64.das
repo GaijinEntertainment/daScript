@@ -2834,7 +2834,10 @@ def private xmm_saves_of(t : T?; prog : JitProgram) : int {
 
 //! how many frames of `prog` are an entry the interpreter calls for a
 //! native one: each pushes r12, rsi and rdi and takes the 32 bytes a
-//! callee may write, every step where its record says it is
+//! callee may write - with 16 more where it keeps the address of a
+//! wide result, and the outgoing arguments where the native entry
+//! reads parameters past its registers - every step where its record
+//! says it is
 def private wrappers_of(t : T?; prog : JitProgram) : int {
     var wrappers = 0
     for (frame in prog.unwind_frames) {
@@ -2842,8 +2845,10 @@ def private wrappers_of(t : T?; prog : JitProgram) : int {
         wrappers ++
         t |> success(frame.pushes == 3 && frame.push_reg[1] == 6 && frame.push_reg[2] == 7
             && frame.push_at[0] == 2 && frame.push_at[1] == 3 && frame.push_at[2] == 4
-            && frame.alloc_at == 8 && frame.alloc == 32,
-                     "an entry the interpreter calls pushes r12, rsi and rdi, then takes 32 bytes")
+            && frame.alloc_at == (frame.alloc < 128 ? 8 : 11) && frame.alloc >= 32
+            && (frame.alloc & 15) == 0,
+                     "an entry the interpreter calls pushes r12, rsi and rdi, then takes " +
+            "{frame.alloc} bytes, 32 or more in sixteens")
     }
     return wrappers
 }
@@ -2999,25 +3004,11 @@ def read_none() : int => g_seven
 [export, sideeffects]
 def read_and_spill(n : int) : int => read_leaf(n) + read_none()
 
-//! how many places `match` answers at in the code `name` compiles
-//! to; a place has two bytes before it and one after
-def private places_in(t : T?; name : string;
-                      match : block<(code : array<uint8>; at : int) : bool>) : int {
-    var prog = JitProgram()
-    jit_globals(prog, this_context())
-    jit_into(t, prog, [name])
-    var places = 0
-    for (at in range(2, length(prog.a.code) - 1)) {
-        places += invoke(match, prog.a.code, at) ? 1 : 0
-    }
-    return places
-}
-
 //! how many moves of 32 or 64 bits from a register of `from` into one
 //! of `to` the code `name` compiles to holds; a register is its
 //! number, r8 is 8
 def private moves_between(t : T?; name : string; from, to : array<int>) : int {
-    return places_in(t, name) $(code : array<uint8>; at : int) {
+    return places_in(t, name, host_features(), false) $(code : array<uint8>; at : int) {
         let rex = uint(code[at - 1])
         let modrm = uint(code[at + 1])
         return false if (code[at] != 0x89u8 || (rex & 0xf0u) != 0x40u || modrm < 0xc0u)
@@ -3154,9 +3145,12 @@ def test_argument_made_in_its_register(t : T?) {
 //! how many loads of 16 unaligned bytes the code `name` compiles to
 //! holds
 def private wide_loads_of(t : T?; name : string) : int {
-    return places_in(t, name) $(code : array<uint8>; at : int) {
+    return places_in(t, name, host_features(), false) $(code : array<uint8>; at : int) {
         //! movups xmm, m is 0f 10 with no f2, f3 or 66 ahead of it or
-        //! of its rex byte
+        //! of its rex byte. In the VEX encoding it is 10 after a prefix
+        //! that names 128 bits, no first source and none of f2, f3 and
+        //! 66: c5 and that byte, or c4, a byte of map 0f and that byte
+        return true if (code[at] == 0x10u8 && vex_map0f_at(code, at, 0x7fu, 0x78u))
         let rex = (uint(code[at - 1]) & 0xf0u) == 0x40u
         let ahead = uint(code[rex ? at - 2 : at - 1])
         return (code[at] == 0x0fu8 && code[at + 1] == 0x10u8 && ahead != 0xf2u
@@ -3684,7 +3678,7 @@ def wide_left_first(var a : vfloat8) : vfloat8 => a + wide_bump(a) + a
 def wide_through(a : vfloat8; scale : float; b : vfloat8) : vfloat8 =>
     wide_mix(a * vfloat8(scale), b, 1) - a
 
-[test(description = "wide vectors by value: arguments in two and four slots, a result through the caller's address, lane by lane operators, division checks, a lane by its index, halves, and a call that passes them on - native answers equal the interpreter's")]
+[test(description = "wide vectors by value: arguments in two and four slots, a result the caller takes back, lane by lane operators, division checks, a lane by its index, halves, and a call that passes them on - native answers equal the interpreter's")]
 def test_wide_vectors(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")

@@ -547,6 +547,7 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 - `get_target_architecture_name` - Returns the architecture component of the compile target: `"wasm64"`, `"wasm32"`, `"x86_64"`, `"arm64"` (for both the `aarch64-` and `arm64-` triples), `"x86"`, `"arm"`, or `"unknown"`; the host's own architecture when no `--jit-target` names another.
 - `get_target_triple` - Returns the LLVM target triple the program is being compiled for, such as `"wasm64-unknown-emscripten"`, read from the command line's `--jit-target` (the last one wins); `""` for the host.
 - `is_standalone_exe` - Returns `true` when the current binary was produced by `daslang -exe` (a standalone executable).
+- `jit_asm_features` - The CPU features the dasAsm JIT has encodings for, as the bits of `CpuFeatures` of `daslib/cpu_class`, in code that JIT compiled.
 - `jit_converts_halves` - True in code the LLVM JIT compiled for a target that converts between half and float in hardware - any aarch64, x86-64 with F16C.
 
 ### Process words

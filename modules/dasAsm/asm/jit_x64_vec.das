@@ -127,9 +127,21 @@ class JitVec : JitFrame {
     //! a vector and a float: the float spreads to every lane, then the
     //! packed row applies
     def vec_scalar(expr : ExprOp2 const?; row : Op2; scalar_left : bool) {
-        let r = take(expr.right)
-        let l = row.stores ? direct(take_ref(expr.left)) : take(expr.left)
+        let r = take_operand(expr.right)
+        var l = row.stores ? direct(take_ref(expr.left)) : take_operand(expr.left)
         let op = packed(row.sse)
+        let answer = (!row.stores && !scalar_left && reads_in_place(l) ? pool_reg(128, true)
+            : Reg.none)
+        if (answer != Reg.none) {
+            spread(Reg.xmm1, r)
+            prog.a |> sse(op, answer, l.reg, Reg.xmm1)
+            release(r)
+            finish(expr, answer, 32 * l.lanes, l.lanes)
+            return
+        }
+        if (!row.stores && l.homed && !l.stores) {
+            l = valued(l)
+        }
         if (row.stores && (scalar_left || (l.kind != LocKind.mem && !l.homed))) {
             fail("operator {expr.op} on an unsupported target", expr.at)
         } elif (row.stores) {
@@ -169,10 +181,13 @@ class JitVec : JitFrame {
     }
 
     //! the answer of a lane by lane comparison left in `d`: true when
-    //! every one of the `lanes` lanes is set
-    def every_lane(expr : Expression const?; d : Reg; lanes : int; cond : Cond) {
+    //! every one of the `lanes` lanes is set. `mask` is the row that
+    //! gathers the top bit of each lane: movmskps for 32-bit lanes,
+    //! pmovmskb for bytes
+    def every_lane(expr : Expression const?; d : Reg; lanes : int; cond : Cond;
+                   mask : Sse = Sse.movmskps) {
         let all_set = (1 << lanes) - 1
-        prog.a |> sse(Sse.movmskps, Reg.eax, d)
+        prog.a |> sse(mask, Reg.eax, d)
         release_reg(d)
         prog.a |> alu(Alu.and, Reg.eax, all_set)
         prog.a |> alu(Alu.cmp, Reg.eax, all_set)
@@ -252,22 +267,39 @@ class JitVec : JitFrame {
             fail("operator {expr.op} of these vectors", expr.at)
             return
         }
-        let r = take(expr.right)
+        let r = take_operand(expr.right)
         var home = Loc()
         var d = Reg.xmm0
+        //! what the left side is read from: `d` itself, or the register a
+        //! variable lives in when the answer is made in a fresh one
+        var first = Reg.none
         if (storing) {
             home = assign_target(expr, true)
             return if (home.kind != LocKind.mem && !home.homed)
             load(Reg.xmm0, home)
         } else {
-            let l = take(expr.left)
-            if (l.lanes != 0) {
+            var l = take_operand(expr.left)
+            let answer = (!shifting && l.lanes != 0 && reads_in_place(l) ? pool_reg(128, true)
+                : Reg.none)
+            if (answer != Reg.none) {
+                d = answer
+                first = l.reg
+            } elif (l.lanes != 0) {
+                if (l.homed && !l.stores) {
+                    l = valued(l)
+                }
                 d = own_reg(l)
             } else {
+                if (l.homed && !l.stores) {
+                    l = valued(l)
+                }
                 d = alloc(32, true)
                 spread(d, l)
                 release(l)
             }
+        }
+        if (first == Reg.none) {
+            first = d
         }
         if (shifting && r.kind == LocKind.imm) {
             prog.a |> pshift(op, d, int(r.imm) & 31)
@@ -286,9 +318,9 @@ class JitVec : JitFrame {
                 spread(Reg.xmm1, r)
             }
             if (multiplying) {
-                prog.a |> pmulld(d, other)
+                lane_op38(Sse38.pmulld, d, first, other)
             } else {
-                prog.a |> sse(op, d, other)
+                lane_op(op, d, first, other)
             }
         }
         release(r)
@@ -339,57 +371,55 @@ class JitVec : JitFrame {
         }
     }
 
-    //! two wide vectors are equal when every lane is: 16 bytes of each at
+    //! two wide vectors are equal when every lane is: a step of each at
     //! a time, the answers of the lanes gathered in edx
-    def wide_equal(expr : ExprOp2 const?; row : Op2; t : TypeDeclPtr; l, r : Loc) {
-        var ops <- [Lanes(l = l, placed = true), Lanes(l = r, placed = true)]
+    def wide_equal(expr : ExprOp2 const?; row : Op2; t : TypeDeclPtr) {
+        var ops <- [lane_operand(expr.left), lane_operand(expr.right)]
         let lanes = gp(32, index_of(ADDR))
-        prog.a |> mov(Reg.edx, 15)
-        lane_chunks(ops, Loc(), t.sizeOf / 16, expr.at) $(o, k) {
-            read_lanes(o[0], k, Reg.xmm0)
-            read_lanes(o[1], k, Reg.xmm1)
-            if (wide_floats(t)) {
-                prog.a |> cmpps(Reg.xmm0, Reg.xmm1, 0)
-            } else {
-                prog.a |> sse(Sse.pcmpeqd, Reg.xmm0, Reg.xmm1)
+        let step = wide_step(wide_floats(t))
+        let all_set = (1 << (step / 4)) - 1
+        prog.a |> mov(Reg.edx, all_set)
+        at_step(step) {
+            settle_lanes(ops)
+            lane_chunks(ops, Loc(), t.sizeOf, expr.at) $(o, k) {
+                read_lanes(o[0], k, x0)
+                read_lanes(o[1], k, x1)
+                if (wide_floats(t)) {
+                    prog.a |> cmpps(x0, x1, 0)
+                } else {
+                    prog.a |> sse(Sse.pcmpeqd, x0, x1)
+                }
+                prog.a |> sse(Sse.movmskps, lanes, x0)
+                prog.a |> alu(Alu.and, Reg.edx, lanes)
+                return x0
             }
-            prog.a |> sse(Sse.movmskps, lanes, Reg.xmm0)
-            prog.a |> alu(Alu.and, Reg.edx, lanes)
-            return Reg.xmm0
         }
-        release(l)
-        release(r)
-        prog.a |> alu(Alu.cmp, Reg.edx, 15)
+        for (o in ops) {
+            release(o.l)
+        }
+        prog.a |> alu(Alu.cmp, Reg.edx, all_set)
         flags_value(expr, row.cond, false)
     }
 
-    //! `+ - * /` of two wide vectors, into the memory the result is
-    //! written to. Floats and the first three of integers go 16 bytes at
-    //! a time; integers divide a lane at a time, in the result, after the
-    //! left side was copied there
-    def wide_binary(expr : ExprOp2 const?; row : Op2; t : TypeDeclPtr; l, r : Loc) {
-        let floats = wide_floats(t)
-        if (row.what != Do2.divide || floats) {
-            var ops <- [Lanes(l = l, placed = true), Lanes(l = r, placed = true)]
-            lanes_over(expr, ops, Reg.none, 0u) $(o, k, _t) {
-                read_lanes(o[0], k, Reg.xmm0)
-                read_lanes(o[1], k, Reg.xmm1)
-                if (floats) {
-                    prog.a |> sse(packed(row.sse), Reg.xmm0, Reg.xmm1)
-                } elif (row.what == Do2.multiply) {
-                    prog.a |> pmulld(Reg.xmm0, Reg.xmm1)
-                } else {
-                    prog.a |> sse(row.alu == Alu.add ? Sse.paddd : Sse.psubd, Reg.xmm0, Reg.xmm1)
-                }
-                return Reg.xmm0
-            }
-            return
+    //! two wide vectors of integers divide a lane at a time, in the
+    //! memory the result is written to, after the left side was
+    //! copied there
+    def wide_divide(expr : ExprOp2 const?; t : TypeDeclPtr; l, r : Loc) {
+        lanes_in_home(expr, l, r, Reg.rcx) {
+            divide_lanes(mem(Reg.rcx), mem(ADDR), t.sizeOf / 4, wide_signed(t), false, expr.at)
         }
+    }
+
+    //! an operator on two wide vectors worked a lane at a time in the
+    //! memory its result is written to: the left side `l` is copied
+    //! there, and `body` runs with that memory's address in `base` and
+    //! the right side's in ADDR
+    def lanes_in_home(expr : ExprOp2 const?; l, r : Loc; base : Reg; body : block) {
         let home = wide_home(expr)
-        copy_bytes(home, l, t.sizeOf)
-        address(Reg.rcx, home)
+        copy_bytes(home, l, expr.left._type.sizeOf)
+        address(base, home)
         address(ADDR, r)
-        divide_lanes(mem(Reg.rcx), mem(ADDR), t.sizeOf / 4, wide_signed(t), false, expr.at)
+        invoke(body)
         release(l)
         release(r)
         set_loc(expr, home)
@@ -398,21 +428,19 @@ class JitVec : JitFrame {
     //! a wide vector with the sign of every lane changed
     def wide_negate(expr : ExprOp1 const?) {
         let t = expr.subexpr._type
-        let l = place_ref(expr.subexpr,
-                          "operator {expr.op} on a wide vector with no place in memory", expr.at)
-        return if (!is_place(l))
         let floats = wide_floats(t)
-        var ops <- [Lanes(l = l, placed = true)]
-        lanes_over(expr, ops, Reg.xmm1, floats ? uint(INT_MIN) : 0u) $(o, k, _t) {
+        var ops <- [lane_operand(expr.subexpr)]
+        lanes_over(expr, ops, Reg.xmm1, floats ? uint(INT_MIN) : 0u,
+                   wide_step(floats)) $(o, k, _t) {
             if (floats) {
-                read_lanes(o[0], k, Reg.xmm0)
-                prog.a |> sse(Sse.xorps, Reg.xmm0, Reg.xmm1)
+                read_lanes(o[0], k, x0)
+                prog.a |> sse(Sse.xorps, x0, x1)
             } else {
-                read_lanes(o[0], k, Reg.xmm1)
-                prog.a |> sse(Sse.pxor, Reg.xmm0, Reg.xmm0)
-                prog.a |> sse(Sse.psubd, Reg.xmm0, Reg.xmm1)
+                read_lanes(o[0], k, x1)
+                prog.a |> sse(Sse.pxor, x0, x0)
+                prog.a |> sse(Sse.psubd, x0, x1)
             }
-            return Reg.xmm0
+            return x0
         }
     }
 
@@ -513,14 +541,25 @@ class JitVec : JitFrame {
         return -1
     }
 
-    //! `float(h)` and `float16(f)`: the runtime's own conversion, one
-    //! call
+    //! `float(h)` and `float16(f)`: vcvtph2ps and vcvtps2ph, rounded to
+    //! the nearest with ties to even, where the code is built for F16C;
+    //! elsewhere the runtime's own conversion, one call. The two give
+    //! the same bits for every number
     def half_conversion(expr : ExprCall const?) : bool {
         return false if (length(expr.arguments) != 1)
         let from = value_base(expr.arguments[0]._type)
         let to = value_base(expr._type)
         let widen = from == Type.tFloat16 && to == Type.tFloat
         return false if (!widen && !(from == Type.tFloat && to == Type.tFloat16))
+        if (prog.features.f16c) {
+            let l = take(expr.arguments[0])
+            if (widen) {
+                half_to_float(expr, l)
+            } else {
+                float_to_half(expr, l, 16)
+            }
+            return true
+        }
         let v = parked(take(expr.arguments[0]))
         spill_pool()
         load(widen ? c_reg(*prog, 0, 32) : Reg.xmm0, v)
@@ -534,6 +573,62 @@ class JitVec : JitFrame {
             result(expr, Reg.eax, 16)
         }
         return true
+    }
+
+    //! true for an operator of half floats that code built for F16C
+    //! computes itself, by the number the runtime knows it by: the sum,
+    //! the difference, the product and the quotient, those of a vector
+    //! and one half float, the negation, and the order of two half
+    //! floats. The remainder is C's fmodf, and stays the runtime's
+    def half_in_place(op, lanes : int) : bool =>
+        prog.features.f16c && op != 4 && op != 10 && (op < 11 || lanes == 1)
+
+    //! the operator `op` of the half floats `a` and `b`, `lanes` of
+    //! them, into xmm0 as the runtime's `jit_half_op` leaves it: the
+    //! answers in the low lanes and zeros above, or for an order all
+    //! ones where it holds. Each lane is widened to a float, computed and
+    //! rounded back, in ymm registers for eight; a negation flips the
+    //! sign bits where they are
+    def half_inline(a, b : Loc; op, lanes : int) {
+        assume s = prog.a
+        let wide = lanes == 8
+        let f0 = wide ? Reg.ymm0 : Reg.xmm0
+        let f1 = wide ? Reg.ymm1 : Reg.xmm1
+        load(Reg.xmm0, a)
+        if (op == 9) {
+            release(a)
+            spread(Reg.xmm1, half_lanes_of(0x8000u, lanes))
+            s |> sse(Sse.pxor, Reg.xmm0, Reg.xmm1)
+            return
+        }
+        load(Reg.xmm1, b)
+        release(a)
+        release(b)
+        widen_halves(wide)
+        if (op >= 11) {
+            if (op >= 13) {
+                s |> cmpps(Reg.xmm1, Reg.xmm0, op == 13 ? 1 : 2)
+                s |> sse(Sse.movaps, Reg.xmm0, Reg.xmm1)
+            } else {
+                s |> cmpps(Reg.xmm0, Reg.xmm1, op == 11 ? 1 : 2)
+            }
+            return
+        }
+        if (op >= 5) {
+            let one = op <= 6 ? Reg.xmm1 : Reg.xmm0
+            s |> shufps(one, one, 0)
+            both_halves(one, wide ? 32 : 16)
+        }
+        let row = (op == 0 ? Sse.addps : (op == 1 ? Sse.subps
+            : (op == 3 || op == 6 || op == 8 ? Sse.divps : Sse.mulps)))
+        s |> sse(row, f0, f1)
+        s |> vcvtps2ph(Reg.xmm0, f0, 0)
+        if (lanes < 4) {
+            keep_half_lanes(lanes)
+        }
+        if (wide) {
+            scratch_ymm_done()
+        }
     }
 
     //! one side of an operator in `x`: a vector as it is, and with
@@ -660,5 +755,384 @@ class JitVec : JitFrame {
             prog.a |> sse(Sse.movaps, d, Reg.xmm1)
         }
         finish(expr, d, l.bits, l.lanes)
+    }
+
+    //! true for a vector type whose lanes this JIT works where they are:
+    //! a wide vector, or a vector of 8-bit or 16-bit integers. A
+    //! reference to one counts only `as_target`, the left side of an
+    //! operator that assigns
+    def is_laned(t : TypeDeclPtr; as_target : bool = false) : bool =>
+        ((t.isWideVectorType || is_small(t)) && !lane_kind(t).half && (as_target || !t.flags.ref))
+
+    //! true when lanes of kind `k` have instructions for `what`
+    def lanes_have(what : LaneDo; k : LaneKind) : bool {
+        return false if (what == LaneDo.none || k.half
+                         || (k.bytes != 1 && k.bytes != 2 && k.bytes != 4))
+        return what != LaneDo.div if (!k.fp)
+        return (what == LaneDo.add || what == LaneDo.sub || what == LaneDo.mul
+            || what == LaneDo.div)
+    }
+
+    //! the products of the 8-bit lanes of `x` and `y`, into `x`; `y` and
+    //! `t` are spent. No instruction multiplies bytes: the even bytes
+    //! are the low bytes of the products of the 16-bit lanes, the odd
+    //! ones those of the lanes shifted down a byte
+    def byte_products(x, y, t : Reg) {
+        assume a = prog.a
+        a |> sse(Sse.movdqa, t, x)
+        a |> sse(Sse.pmullw, t, y)
+        a |> pshift(Sse.psrlw, x, 8)
+        a |> pshift(Sse.psrlw, y, 8)
+        a |> sse(Sse.pmullw, x, y)
+        a |> pshift(Sse.psllw, x, 8)
+        a |> pshift(Sse.psllw, t, 8)
+        a |> pshift(Sse.psrlw, t, 8)
+        a |> sse(Sse.por, x, t)
+    }
+
+    //! `what` of the lanes of kind `k` in `a` and `b`, into `d`: integers
+    //! wrap within their lane. Neither source is changed, but for a
+    //! product of 8-bit lanes, which is made in `d` and the second
+    //! scratch register and spends `t`
+    def lane_binary(what : LaneDo; k : LaneKind; d, a, b, t : Reg) {
+        if (k.fp) {
+            let row = (what == LaneDo.add ? Sse.addps : (what == LaneDo.sub ? Sse.subps
+                : (what == LaneDo.mul ? Sse.mulps : Sse.divps)))
+            lane_op(row, d, a, b)
+        } elif (what == LaneDo.bit_and || what == LaneDo.bit_or || what == LaneDo.bit_xor) {
+            let row = (what == LaneDo.bit_and ? Sse.pand
+                : (what == LaneDo.bit_or ? Sse.por : Sse.pxor))
+            lane_op(row, d, a, b)
+        } elif (what == LaneDo.add) {
+            lane_op(k.bytes == 1 ? Sse.paddb : (k.bytes == 2 ? Sse.paddw : Sse.paddd), d, a, b)
+        } elif (what == LaneDo.sub) {
+            lane_op(k.bytes == 1 ? Sse.psubb : (k.bytes == 2 ? Sse.psubw : Sse.psubd), d, a, b)
+        } elif (k.bytes == 4) {
+            lane_op38(Sse38.pmulld, d, a, b)
+        } elif (k.bytes == 2) {
+            lane_op(Sse.pmullw, d, a, b)
+        } else {
+            if (b != x1) {
+                prog.a |> sse(Sse.movaps, x1, b)
+            }
+            if (a != d) {
+                prog.a |> sse(Sse.movaps, d, a)
+            }
+            byte_products(d, x1, t)
+        }
+    }
+
+    //! the vector of small lanes in xmm0 goes back to `home`, the place
+    //! of a variable of type `t` that an operator assigns to
+    def small_back(home : Loc; t : TypeDeclPtr) {
+        if (is_small3(t)) {
+            let back = into_slot(Reg.xmm0, 128, 4)
+            copy_bytes(home, back, t.sizeOf)
+            release(back)
+            return
+        }
+        let m = direct(home)
+        if (m.bits == 128) {
+            put(m.mem, Reg.xmm0, 128)
+        } else {
+            prog.a |> movd(m.bits == 64 ? Reg.rax : Reg.eax, Reg.xmm0)
+            prog.a |> mov(sized(m.mem, m.bits), gp(m.bits, 0))
+        }
+    }
+
+    //! `body` over the operands of the operator `expr` a step at a time,
+    //! as `lanes_over` runs it, with the answer written where the
+    //! operator wants it: it is the value of `expr`, or with `storing`
+    //! it goes back to the left side, which is a place. `rest` are the
+    //! operands after the left one, taken already
+    def operator_lanes(expr : ExprOp2 const?; storing : bool; var rest : array<Lanes>; t : Reg;
+                       splat : uint; step : int;
+                       body : block<(ops : array<Lanes>; k : int; t : Reg) : Reg>) {
+        let lt = expr.left._type
+        if (!storing) {
+            var ops <- [lane_operand(expr.left)]
+            ops |> push_from(rest)
+            lanes_over(expr, ops, t, splat, step, body)
+            return
+        }
+        let target = take_loc(expr.left)
+        if (is_ymm_value(target)) {
+            lanes_into_home(expr, target, rest, t, splat, step, body)
+            return
+        }
+        if (!is_place(target)) {
+            fail("operator {expr.op} on an unsupported target", expr.at)
+            return
+        }
+        let home = settled(target)
+        var now = home
+        now.slot = -1
+        var ops : array<Lanes>
+        ops |> reserve(length(rest) + 1)
+        let wide = lt.isWideVectorType
+        if (wide) {
+            ops |> push(Lanes(l = now, placed = true))
+        } elif (is_small3(lt)) {
+            let three = small3_vector(now, lt.sizeOf)
+            ops |> push(Lanes(l = three, at = three.mem, placed = true))
+        } else {
+            ops |> push(Lanes(l = direct(now)))
+        }
+        ops |> push_from(rest)
+        at_step(wide ? step : 16) {
+            ready_lanes(ops, 1, t, splat, wide)
+            let tt = t == Reg.none ? t : stepped(t)
+            if (wide) {
+                lane_chunks(ops, now, lt.sizeOf, expr.at) $(o, k) {
+                    return invoke(body, o, k, tt)
+                }
+            } else {
+                let x = invoke(body, ops, 0, tt)
+                if (x != Reg.xmm0) {
+                    prog.a |> sse(Sse.movaps, Reg.xmm0, x)
+                }
+                small_back(home, lt)
+            }
+        }
+        for (o in ops) {
+            release(o.l)
+        }
+        release(home)
+        done(expr)
+    }
+
+    //! an operator that assigns to a wide variable that lives in the ymm
+    //! register of `target`: one step over the whole of it, and the
+    //! answer goes back to that register
+    def lanes_into_home(expr : ExprOp2 const?; target : Loc; var rest : array<Lanes>; t : Reg;
+                        splat : uint; step : int;
+                        body : block<(ops : array<Lanes>; k : int; t : Reg) : Reg>) {
+        var ops <- [Lanes(l = target)]
+        ops |> push_from(rest)
+        at_step(step) {
+            //! the body makes the answer in `x0`, which is the variable's own
+            //! register: an operator that reads it there writes it there
+            x0 = target.reg
+            ready_lanes(ops, 1, t, splat, true)
+            let x = lane_chunks(ops, Loc(), 32, expr.at) $(o, k) {
+                return invoke(body, o, k, t == Reg.none ? t : stepped(t))
+            }
+            load_wide(target.reg, ymm_value(x))
+        }
+        for (o in rest) {
+            release(o.l)
+        }
+        done(expr)
+    }
+
+    //! an operator on a wide vector or on a vector of 8-bit or 16-bit
+    //! integers, worked a step at a time where the lanes have
+    //! instructions for it: `+ - *` and the `/` of floats, `& | ^`, a
+    //! shift by one count or of 32-bit lanes by a count each, a wide
+    //! vector of 32-bit lanes times or over a scalar, and the forms of
+    //! them that assign. False for an operator this does not lower, with
+    //! nothing taken
+    def lanes_op2(expr : ExprOp2 const?; row : Op2) : bool {
+        let what = lane_do(string(expr.op), row)
+        let lt = expr.left._type
+        let rt = expr.right._type
+        let storing = (row.what == Do2.assign || row.what == Do2.assign_multiply
+            || row.what == Do2.assign_divide || row.what == Do2.assign_shift)
+        let left_laned = is_laned(lt, storing)
+        let right_laned = is_laned(rt)
+        return false if (!left_laned && !right_laned)
+        let vt = left_laned ? lt : rt
+        let k = lane_kind(vt)
+        return false if (!lanes_have(what, k) || (storing && !left_laned))
+        let both = left_laned && right_laned && lt.baseType == rt.baseType
+        if (what == LaneDo.shl || what == LaneDo.shr) {
+            return left_laned && (both ? lanes_shift_each(expr, what, k)
+                : lanes_shift(expr, what, k, storing))
+        }
+        let scalar = k.fp ? Type.tFloat : (k.signed ? Type.tInt : Type.tUInt)
+        let scales = (k.bytes == 4 && vt.isWideVectorType && left_laned != right_laned
+            && (what == LaneDo.mul || what == LaneDo.div)
+            && value_base(left_laned ? rt : lt) == scalar)
+        return false if (!both && !scales)
+        let takes_temp = scales || (what == LaneDo.mul && k.bytes == 1)
+        let t = takes_temp ? pool_reg(128, true) : Reg.none
+        return false if (takes_temp && t == Reg.none)
+        var rest <- [lane_operand(expr.right)]
+        let step = vt.isWideVectorType ? wide_step(k.fp) : 16
+        operator_lanes(expr, storing, rest, t, 0u, step) $(o, c, tt) {
+            let a = left_laned ? lane_reg(o[0], c, x0) : tt
+            let b = right_laned ? lane_reg(o[1], c, x1) : tt
+            lane_binary(what, k, x0, a, b, tt)
+            return x0
+        }
+        if (takes_temp) {
+            release_reg(t)
+        }
+        return true
+    }
+
+    //! what a shift of 8-bit lanes needs beside the shift of 16-bit lanes
+    //! it is done with: in every byte of `keep`, the bits of a byte the
+    //! shift leaves its own; and in every byte of `sign`, when there is
+    //! one, the bit the top of a byte is shifted down to. The count is
+    //! `by`, or with no `constant` the one in eax
+    def byte_shift_masks(keep, sign : Reg; left, constant : bool; by, step : int) {
+        if (constant) {
+            let kept = left ? (255 << by) & 255 : 255 >> by
+            spread(keep, every(uint(kept) * 0x01010101u))
+            both_halves(keep, step)
+            if (sign != Reg.none) {
+                spread(sign, every(uint(128 >> by) * 0x01010101u))
+                both_halves(sign, step)
+            }
+            return
+        }
+        prog.a |> mov(Reg.ecx, Reg.eax)
+        prog.a |> mov(Reg.eax, 255)
+        prog.a |> shift(left ? Shift.shl : Shift.shr, Reg.eax, Reg.cl)
+        lane_in_every(keep, 1)
+        both_halves(keep, step)
+        if (sign != Reg.none) {
+            prog.a |> mov(Reg.eax, 128)
+            prog.a |> shift(Shift.shr, Reg.eax, Reg.cl)
+            lane_in_every(sign, 1)
+            both_halves(sign, step)
+        }
+    }
+
+    //! `v << n` and `v >> n` of a vector's integer lanes by one count,
+    //! taken modulo the bits of a lane as the runtime's functions take
+    //! it; a shift to the right carries the sign of a signed lane. Lanes
+    //! of 8 bits have no shift of their own: they shift as 16-bit lanes,
+    //! a mask clears the bits that came in from the next byte, and a
+    //! signed shift to the right spreads the sign back from the bit the
+    //! top of the byte went to
+    def lanes_shift(expr : ExprOp2 const?; what : LaneDo; k : LaneKind; storing : bool) : bool {
+        let rt = expr.right._type
+        return false if (k.fp || scalar_bits(rt) == 0 || is_fp(rt) || lanes_of(rt) != 0)
+        let vt = expr.left._type
+        let left = what == LaneDo.shl
+        let bytes = k.bytes == 1
+        let carries_sign = !left && k.signed
+        let constant = peek(expr.right).kind == LocKind.imm
+        let step = vt.isWideVectorType ? wide_step(false) : 16
+        let keep = bytes ? pool_reg(128, true) : Reg.none
+        let sign = bytes && carries_sign ? pool_reg(128, true) : Reg.none
+        let counter = constant ? Reg.none : pool_reg(128, true)
+        if ((bytes && keep == Reg.none) || (bytes && carries_sign && sign == Reg.none)
+                || (!constant && counter == Reg.none)) {
+            for (r in fixed_array(keep, sign, counter)) {
+                if (r != Reg.none) {
+                    release_reg(r)
+                }
+            }
+            return false
+        }
+        let count = take(expr.right)
+        let lane_bits = 8 * k.bytes
+        let by = int(count.imm) & (lane_bits - 1)
+        if (!constant) {
+            load_integer(count, false)
+            prog.a |> alu(Alu.and, Reg.eax, lane_bits - 1)
+            prog.a |> movd(counter, Reg.eax)
+        }
+        release(count)
+        if (bytes) {
+            byte_shift_masks(keep, sign, left, constant, by, step)
+        }
+        let row = (k.bytes == 4 ? (left ? Sse.pslld : (carries_sign ? Sse.psrad : Sse.psrld))
+            : (left ? Sse.psllw : (carries_sign && !bytes ? Sse.psraw : Sse.psrlw)))
+        var rest : array<Lanes>
+        operator_lanes(expr, storing, rest, Reg.none, 0u, step) $(o, c, _t) {
+            read_lanes(o[0], c, x0)
+            if (constant) {
+                prog.a |> pshift(row, x0, by)
+            } else {
+                prog.a |> sse(row, x0, counter)
+            }
+            if (bytes) {
+                prog.a |> sse(Sse.pand, x0, stepped(keep))
+            }
+            if (bytes && carries_sign) {
+                prog.a |> sse(Sse.pxor, x0, stepped(sign))
+                prog.a |> sse(Sse.psubb, x0, stepped(sign))
+            }
+            return x0
+        }
+        for (r in fixed_array(keep, sign, counter)) {
+            if (r != Reg.none) {
+                release_reg(r)
+            }
+        }
+        return true
+    }
+
+    //! `v << c` and `v >> c` of two wide vectors of 32-bit lanes, a lane
+    //! at a time in the memory the result is written to, after the left
+    //! side was copied there: a shift by cl takes its count modulo 32, as
+    //! the runtime's functions take it
+    def wide_shift_each(expr : ExprOp2 const?; what : LaneDo; k : LaneKind) {
+        let t = expr.left._type
+        let r = take_ref(expr.right)
+        let l = take_ref(expr.left)
+        if (!is_place(l) || !is_place(r)) {
+            fail("operator {expr.op} on a wide vector with no place in memory", expr.at)
+            return
+        }
+        let op = what == LaneDo.shl ? Shift.shl : (k.signed ? Shift.sar : Shift.shr)
+        lanes_in_home(expr, l, r, Reg.rdx) {
+            for (i in range(t.sizeOf / 4)) {
+                prog.a |> mov(Reg.eax, dword_ptr(mem(Reg.rdx, 4 * i)))
+                prog.a |> mov(Reg.ecx, dword_ptr(mem(ADDR, 4 * i)))
+                prog.a |> shift(op, Reg.eax, Reg.cl)
+                prog.a |> mov(dword_ptr(mem(Reg.rdx, 4 * i)), Reg.eax)
+            }
+        }
+    }
+
+    //! `v << c` and `v >> c` of 32-bit lanes with a count for every
+    //! lane, each masked to 31 as the runtime's functions mask it: one
+    //! instruction of AVX2 a step, and where the code is not built for
+    //! that a wide vector a lane at a time. False for lanes of another
+    //! width
+    def lanes_shift_each(expr : ExprOp2 const?; what : LaneDo; k : LaneKind) : bool {
+        return false if (k.fp || k.bytes != 4)
+        if (!prog.features.avx2) {
+            return false if (!expr.left._type.isWideVectorType)
+            wide_shift_each(expr, what, k)
+            return true
+        }
+        let t = pool_reg(128, true)
+        return false if (t == Reg.none)
+        let row = (what == LaneDo.shl ? Sse38.psllvd
+            : (k.signed ? Sse38.psravd : Sse38.psrlvd))
+        var rest <- [lane_operand(expr.right)]
+        let step = expr.left._type.isWideVectorType ? wide_step(false) : 16
+        operator_lanes(expr, false, rest, t, 31u, step) $(o, c, tt) {
+            read_lanes(o[0], c, x0)
+            read_lanes(o[1], c, x1)
+            prog.a |> sse(Sse.pand, x1, tt)
+            prog.a |> sse38(row, x0, x1)
+            return x0
+        }
+        release_reg(t)
+        return true
+    }
+
+    //! a vector of integer lanes with every lane negated, wrapping within
+    //! the lane. False for a vector this does not lower
+    def lanes_negate(expr : ExprOp1 const?) : bool {
+        let t = expr.subexpr._type
+        let k = lane_kind(t)
+        return false if (!is_laned(t) || k.fp || !lanes_have(LaneDo.sub, k))
+        var ops <- [lane_operand(expr.subexpr)]
+        let step = t.isWideVectorType ? wide_step(false) : 16
+        lanes_over(expr, ops, Reg.none, 0u, step) $(o, c, _t) {
+            let v = lane_reg(o[0], c, x1)
+            prog.a |> sse(Sse.pxor, x0, x0)
+            lane_binary(LaneDo.sub, k, x0, x0, v, Reg.none)
+            return x0
+        }
+        return true
     }
 }

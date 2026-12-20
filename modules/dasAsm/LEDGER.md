@@ -31,12 +31,15 @@ is refuted.
   switched off Lua's fib kernel runs 4% faster. The change: the register is the variable's from
   its declaration to its last statement, and the pool's outside that.
 
-- **A function with more parameters than argument registers has only the interpreter's
-  entry.** Six parameters fit, one fewer beside a result built in memory; past that, or with
-  a parameter wider than 8 bytes, a compiled caller stores every argument to the outgoing
-  array and the callee loads each back (`native_arguments`, `asm/jit_x64_frame.das`). The
-  change: the parameters past the registers travel on the stack of the native entry, and a
-  vector parameter in an xmm register.
+- **A float parameter travels in a general register.** A native entry takes a float or a double
+  as its bits in the next general register, and the callee moves them to an xmm register
+  (`lay_native`, `take_parameters`, `asm/jit_x64_frame.das`). The change: floats in the vector
+  registers, measured over a layout band, since it moves every function's code.
+
+- **A parameter of three small lanes keeps its function off the native entry.** A `byte3` or a
+  `short3` held by value has no register form, so a function that takes one has the
+  interpreter's entry alone and every argument of a call of it goes through the outgoing array
+  (`lay_native`, `asm/jit_x64_frame.das`). The change: its 16 bytes in an xmm register.
 
 - **A read of a pointer that lives in a register is copied before it is followed.** `p.field`
   and `*p` on a variable in a register move it to a pool register first and address through
@@ -107,15 +110,14 @@ is refuted.
   divides inline and the other reaches host code that a fast-math build compiles to a
   reciprocal multiply. The change: both spellings take one division, the host's.
 
-- **Half floats convert through the runtime.** A half-float lane to or from a float, of a scalar
-  or of a vector, is a call of the runtime's software conversion (`half_conversion`,
-  `asm/jit_x64.das`; `half_lane`, `asm/jit_x64_intrin_convert.das`), and a builtin that converts
-  a vector of them stays a call. The instructions that convert them, F16C, have only a VEX
-  encoding, which the assembler does not emit. The change: VEX encodings in the assembler, and
-  the conversions in place on a host that has F16C.
+- **A 64-byte wide vector lives in memory.** A vector of 32 bytes is a value in a ymm register
+  (`ARCHITECTURE.md#wide-values`); one of 64 bytes is a place, worked 32 bytes a step. The
+  change: EVEX encodings in the assembler, and the 64-byte vectors in zmm registers on a host
+  that has them.
 
-- **The wide vectors are worked 16 bytes at a time.** A vector of 32 or 64 bytes lives in memory
-  and every operation on it runs as two or four SSE steps (`asm/jit_x64.das`); an operator on
-  one of 8-bit or 16-bit lanes is a call of the runtime's function. The change: VEX and EVEX
-  encodings in the assembler, the wide vectors in ymm and zmm registers on a host that has
-  them, and the operators on the small lanes in place.
+- **An operator's answer moves once more to its variable.** `let a = b + c` makes the sum in a
+  register of the pool and moves it to the register `a` lives in (`lanes_over`,
+  `asm/jit_x64_frame.das`; `binary`, `asm/jit_x64.das`). The compare, select, shuffle and shift
+  bodies still copy an operand to a scratch register, and an operand in memory is loaded
+  before the instruction, though the VEX form takes it unaligned. The change: the register a
+  consumer names is the one the answer is made in, and those bodies take three operands.

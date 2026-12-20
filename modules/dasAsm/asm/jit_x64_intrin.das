@@ -3,6 +3,7 @@ options indenting = 4
 
 module jit_x64_intrin shared public
 
+require daslib/cpu_class
 require asm/jit_x64_frame
 require asm/jit_x64_intrin_bits
 require asm/jit_x64_intrin_convert
@@ -11,6 +12,7 @@ require asm/jit_x64_intrin_mem
 require asm/jit_x64_intrin_cmp
 require asm/jit_x64_intrin_idot
 require asm/jit_x64_intrin_vmath
+require asm/jit_x64_intrin_x64_avx
 require daslib/ast_boost
 
 //! a builtin lowered to instructions instead of a call. The table
@@ -111,6 +113,10 @@ let private INTRINSICS <- {
     intrinsic_key("$", "half8") => @@lane_vector,
     intrinsic_key("$", "half16") => @@lane_vector,
     intrinsic_key("$", "half32") => @@lane_vector,
+    intrinsic_key("$", "half8_lo") => @@half_vectors,
+    intrinsic_key("$", "half8_hi") => @@half_vectors,
+    intrinsic_key("builtin", "jit_converts_halves") => @@converts_halves,
+    intrinsic_key("builtin", "jit_asm_features") => @@asm_features,
     intrinsic_key("$", "length") => @@length_of,
     intrinsic_key("$", "ctz") => @@bit_scan,
     intrinsic_key("$", "clz") => @@bit_scan,
@@ -192,24 +198,132 @@ let private INTRINSICS <- {
     intrinsic_key("math", "trunci") => @@rounding_to_int,
     intrinsic_key("math", "normalize") => @@normalized,
     intrinsic_key("math", "fast_normalize") => @@normalized,
-    intrinsic_key("math", "pow_est") => @@power_estimate
+    intrinsic_key("math", "pow_est") => @@power_estimate,
+    intrinsic_key("math", "pow") => @@power_estimate,
+    intrinsic_key("math", "exp") => @@exponent_logarithm,
+    intrinsic_key("math", "exp2") => @@exponent_logarithm,
+    intrinsic_key("math", "log") => @@exponent_logarithm,
+    intrinsic_key("math", "log2") => @@exponent_logarithm,
+    intrinsic_key("math", "sin") => @@sine_cosine,
+    intrinsic_key("math", "cos") => @@sine_cosine,
+    intrinsic_key("math", "tan") => @@tangent,
+    intrinsic_key("math", "tanh") => @@hyperbolic_tangent,
+    intrinsic_key("x64_avx", "maddubs") => @@byte_pairs,
+    intrinsic_key("x64_avx", "sign_apply") => @@byte_pairs,
+    intrinsic_key("x64_avx", "dot4") => @@byte_dots,
+    intrinsic_key("x64_avx", "dot32") => @@byte_dots,
+    intrinsic_key("x64_avx", "dot32_ps") => @@byte_dots,
+    intrinsic_key("x64_avx", "dot32_mx4") => @@byte_dots,
+    intrinsic_key("x64_avx", "dot32_acc8") => @@byte_dots_to_floats,
+    intrinsic_key("x64_avx", "mx4_dequant32") => @@nibble_bytes,
+    intrinsic_key("f16_cvt", "f16_to_f32") => @@half_bits,
+    intrinsic_key("f16_cvt", "f32_to_f16") => @@half_bits,
+    intrinsic_key("builtin", "vload") => @@unaligned_load,
+    intrinsic_key("builtin", "vstore") => @@unaligned_store
 }
 
-//! true for a builtin that has a handler: a call of it compiles to
-//! code of its own, with no call in it. No handler takes a value of a
-//! type the host binds, such as das_string
-def is_jit_intrinsic(func : Function const?) : bool {
+//! the function the table names a call of `func` by: the generic an
+//! instance was made from, any other function itself
+def private named_by(func : Function const?) : Function const? =>
+    func.flags.builtIn ? func : root_generic(func)
+
+//! true for a daslang function with a portable body that a handler
+//! here lowers to the instruction it stands for: a verb of
+//! `daslib/x64_avx`, named after its instruction, a half float
+//! conversion of `daslib/f16_cvt`, and of `daslib/builtin` the
+//! unaligned load and store and the two questions about the JIT
+def is_isa_verb(func : Function const?) : bool {
+    return false if (func.flags.builtIn)
+    let origin = named_by(func)
+    let mod = string(origin._module.name)
+    return (mod == "x64_avx" || mod == "f16_cvt"
+        || (mod == "builtin" && (origin.name == "vload" || origin.name == "vstore"
+            || origin.name == "jit_converts_halves" || origin.name == "jit_asm_features")))
+}
+
+//! the rows of `math` whose handlers take vectors of floats alone:
+//! a scalar, a double or a wide vector of one stays a call
+let private FLOAT_LANES_ALONE <- {
+    intrinsic_key("math", "pow_est"), intrinsic_key("math", "pow"), intrinsic_key("math", "exp"),
+    intrinsic_key("math", "exp2"), intrinsic_key("math", "log"), intrinsic_key("math", "log2"),
+    intrinsic_key("math", "sin"), intrinsic_key("math", "cos"), intrinsic_key("math", "tan"),
+    intrinsic_key("math", "tanh")
+}
+
+//! true for a builtin that converts between half floats and lanes of
+//! another kind, or compares half floats into a mask: a constructor,
+//! a conversion, `half8_lo`, `half8_hi` or a lane compare, with half
+//! floats on one side and none on the other. Code built without F16C
+//! leaves each to the runtime
+def private mixes_halves(func : Function const?) : bool {
+    return false if (func.name == "select" || empty(func.arguments))
+    var halves = lane_kind(func.result).half
+    let first = halves
+    for (arg in func.arguments) {
+        let k = lane_kind(arg._type)
+        return true if (k.bytes != 0 && k.half != first)
+        halves ||= k.half
+    }
+    return false
+}
+
+//! true for a row of `FLOAT_LANES_ALONE` called with anything but a
+//! vector of floats: no handler takes it
+def private lanes_alone_declines(row : uint64; func : Function const?) : bool =>
+    (FLOAT_LANES_ALONE |> key_exists(row)
+        && math_shape(func.arguments[0]._type) != MathShape.lanes)
+
+//! the rows of `math` whose runtime functions are sums of products
+//! that a runtime built with FMA rounds once each
+let private FUSED_BY_RUNTIME <- {
+    intrinsic_key("math", "sin"), intrinsic_key("math", "cos"), intrinsic_key("math", "tan")
+}
+
+//! true for a row of `FUSED_BY_RUNTIME` where the runtime fuses and
+//! the code is built without FMA: no code here gives the runtime's
+//! bits, and the call stays the runtime's
+def private fused_declines(row : uint64; features : CpuFeatures; fused_runtime : bool) : bool =>
+    fused_runtime && !features.fma && FUSED_BY_RUNTIME |> key_exists(row)
+
+//! true for a verb whose handler works in ymm registers whatever the
+//! types of its arguments, in code built for `features`
+def is_ymm_verb(func : Function const?; features : CpuFeatures) : bool {
+    return false if (func.flags.builtIn || !features.avx2)
+    let origin = named_by(func)
+    return origin._module.name == "x64_avx" && takes_ymm_bytes(string(origin.name))
+}
+
+//! true for a builtin that has a handler in code built for
+//! `features`: a call of it compiles to code of its own, with no call
+//! in it. No handler takes a value of a type the host binds, such as
+//! das_string; the half float conversions of `daslib/f16_cvt` and
+//! every builtin that converts or compares half floats have theirs
+//! under F16C alone, the 32-byte verbs of `daslib/x64_avx` under
+//! AVX2, and sin, cos and tan of vectors under FMA where the runtime
+//! fuses, which `fused_runtime` says
+def is_jit_intrinsic(func : Function const?; features : CpuFeatures;
+                     fused_runtime : bool) : bool {
     return false if (!empty(func.arguments) && func.arguments[0]._type.isHandle)
-    return INTRINSICS |> key_exists(intrinsic_key(string(func._module.name), string(func.name)))
+    let origin = named_by(func)
+    let mod = string(origin._module.name)
+    let name = string(origin.name)
+    let halves = mod == "f16_cvt" || (mod == "$" && mixes_halves(func))
+    return false if ((halves && !features.f16c)
+                     || (mod == "x64_avx" && !verb_is_built(name, features)))
+    let row = intrinsic_key(mod, name)
+    return (!lanes_alone_declines(row, func) && !fused_declines(row, features, fused_runtime)
+        && INTRINSICS |> key_exists(row))
 }
 
 //! lowers a call of a builtin that has a handler; the answer is
 //! whether one took it
 def jit_intrinsic(var f : JitFrame; expr : ExprCall const?) : bool {
     var taken = false
-    INTRINSICS |> get(
-                      intrinsic_key(string(expr.func._module.name),
-                                    string(expr.func.name))) $(handler) {
+    let origin = named_by(expr.func)
+    let row = intrinsic_key(string(origin._module.name), string(origin.name))
+    return false if (lanes_alone_declines(row, expr.func)
+                     || fused_declines(row, f.prog.features, f.prog.vecmath_fma))
+    INTRINSICS |> get(row) $(handler) {
         taken = invoke(handler, f, expr)
     }
     return taken

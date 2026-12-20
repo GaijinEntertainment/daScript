@@ -70,6 +70,7 @@ struct IfLabels {
     //! register,
     reg : Reg = Reg.none
     slot : int = -1         //! or a frame slot when the pool had none
+    wide_at : Mem = Mem()   //! or, for a wide vector that rides, bytes of the frame
 }
 
 //! where a condition that feeds a branch sends each outcome; without
@@ -190,6 +191,10 @@ struct Home {
     call_free : bool    //! a pool register, which a call changes
     //! the variable of a `for` over a range that the body never reads
     only_counts : bool
+    //! the read of the variable a call takes as an argument, after which
+    //! nothing reads it: its register is the call's to change. 0 for a
+    //! variable that lives to the end of its last statement
+    ends_at : uint64
 }
 
 //! a value on its way to a register of a call: where it is now, and
@@ -283,10 +288,9 @@ struct Callee {
     mnh : uint64
     by_value : bool     //! its result is built at an address the caller passes
     wide : bool         //! its result is a wide vector, written through that address
-    //! how many parameters its native entry takes in registers, -1 when
-    //! it has the interpreter's entry alone
-    native_args : int = -1
-    in_rax : bool       //! its native entry hands the result back in rax
+    //! its native entry, and how each parameter reaches it
+    shape : NativeShape = NativeShape()
+    params : array<NativeParam>
 }
 
 //! a string constant with a zero byte inside it: its bytes are kept
@@ -335,6 +339,10 @@ struct JitProgram {
     //! in registers. `entries` then holds the wrapper beside it, which
     //! the interpreter calls
     natives : table<uint64; Label>
+    //! the native entry of each function a call or a compile asked
+    //! about, laid out once
+    shapes : table<uint64; NativeShape>
+    shape_params : table<uint64; array<NativeParam>>
     texts : table<string; Label>
     called : table<uint64; Callee>      //! every das function some compiled function calls
     wide : array<WideConst>
@@ -374,6 +382,10 @@ struct JitProgram {
     //! the SIMD level whose order of additions the lane sums follow: the
     //! runtime's own, so that they give its bits; a test sets another
     vecmath_sse : int = DAS_VECMATH_SSE
+    //! the runtime rounds a product and a sum of its `v_madd` once, as
+    //! one FMA instruction: its sin, cos and tan of vectors are sums of
+    //! those, and code that gives their bits fuses the same ones
+    vecmath_fma : bool = DAS_VECMATH_FMA
     vec3_ldu : bool = false
                                         //! The default of every function; hint(vec3_ldu) on a
                                         //! function sets its own
@@ -383,6 +395,9 @@ struct JitProgram {
     global_of : table<uint64; GlobalSlot>   //! the globals already looked up, by variable
     //! the C convention the code is compiled for: Windows', else System V
     win64 : bool = host_is_win64()
+    //! the CPU features the code may use; with `avx` every vector
+    //! instruction takes the VEX encoding. A test sets another
+    features : CpuFeatures = host_features()
     plan_usec : int     //! how long planning the functions took
     replanned : int     //! functions planned a second time
     address_reads : int     //! reads of a variable that holds an address from its register
@@ -432,11 +447,6 @@ def step_routine(var prog : JitProgram; force : bool) : Label {
 //! debugger
 def debug_thunk_of(var prog : JitProgram; fun : uint64) : Label =>
     late_of(prog, prog.debug_thunks, fun)
-
-//! `native_arguments` of `fun` in `prog`: none under the debugger,
-//! where no function has a native entry
-def native_arguments(prog : JitProgram; fun : Function const?) : int =>
-    prog.debug_frames ? -1 : native_arguments(fun)
 
 def align(var r : DataRecord; to : int) {
     r.bytes |> resize(round_up(length(r.bytes), to))
@@ -716,6 +726,53 @@ let FIRST_VALUE = 16ul
 
 def key(e : Expression const?) : uint64 => intptr(e)
 
+//! notes in `into` the calls of daslang functions that the returned
+//! value `e` is: the call itself, or an arm of a `?:` that is one.
+//! Nothing of the function runs after such a call, so it changes no
+//! register a variable still needs
+def note_tail_calls(e : Expression const?; var into : table<uint64>) {
+    if (e is ExprCall) {
+        let call = e as ExprCall
+        if (call.func != null && !call.func.flags.builtIn) {
+            into |> insert(intptr(e))
+        }
+    } elif (e is ExprOp3) {
+        note_tail_calls((e as ExprOp3).left, into)
+        note_tail_calls((e as ExprOp3).right, into)
+    }
+}
+
+//! the variable an argument of a call names, null for any other
+//! expression: the variable itself, or its value read
+def named_variable(arg : Expression const?) : ExprVar const? {
+    return arg as ExprVar if (arg is ExprVar)
+    if (arg is ExprRef2Value) {
+        let inner = (arg as ExprRef2Value).subexpr
+        return inner as ExprVar if (inner is ExprVar)
+    }
+    return null
+}
+
+//! true for a parameter a native entry has a way to take: one nothing
+//! reads, a wide vector, a value passed by its address, or a value of
+//! 128 bits or fewer other than a vector of three small lanes
+def has_native_way(fun : Function const?; arg : Variable const?) : bool {
+    let t = arg._type
+    return true if (is_unread(fun, arg) || isWideValue(t))
+    let bits = scalar_bits(t)
+    return (!(is_small3(t) && !t.flags.ref)
+        && (by_address(t) || (bits != 0 && bits <= 128)))
+}
+
+//! true for a function that has a native entry outside the debugger:
+//! every parameter has a way in
+def takes_native_entry(fun : Function const?) : bool {
+    for (arg in fun.arguments) {
+        return false if (!has_native_way(fun, arg))
+    }
+    return true
+}
+
 //! the base type a value has in a register or a slot. A type the
 //! runtime binds by value crosses every call as the number or the
 //! vector it wraps, and is that number or that vector here too
@@ -970,9 +1027,16 @@ def by_address(t : TypeDeclPtr) : bool => t.flags.ref || (scalar_bits(t) == 0 &&
 //! register or a slot, or at a fixed place
 def is_place(l : Loc) : bool => l.kind == LocKind.ind || l.kind == LocKind.mem
 
+[arch(at = "../ARCHITECTURE.md#wide-values")]
+def is_ymm_value(l : Loc) : bool => l.bits == 256
+
+//! a wide vector of 32 bytes in the ymm register `r`
+def ymm_value(r : Reg) : Loc => Loc(kind = LocKind.reg, reg = r, bits = 256, fp = true)
+
 //! `l` read as a value of type `t`: its width, whether it is a float,
 //! and how many lanes it has
 def typed(l : Loc; t : TypeDeclPtr) : Loc {
+    return l if (l.bits == 256)
     var res = l
     res.bits = scalar_bits(t)
     res.fp = is_fp(t)
@@ -982,7 +1046,7 @@ def typed(l : Loc; t : TypeDeclPtr) : Loc {
 
 //! the index of a register in `owner`: general registers first, xmm
 //! after them
-def owner_of(r : Reg) : int => is_xmm(r) ? 16 + (int(r) & 15) : int(r) & 15
+def owner_of(r : Reg) : int => (int(r) >> 5) >= 4 ? 16 + (int(r) & 15) : int(r) & 15
 
 //! the double form of a scalar float row: the same opcode behind the
 //! other prefix
@@ -1024,49 +1088,172 @@ def entry_of(var prog : JitProgram; fun : uint64) : Label => late_of(prog, prog.
 
 def native_of(var prog : JitProgram; fun : uint64) : Label => late_of(prog, prog.natives, fun)
 
-//! true for a function whose result is built at an address its caller
-//! passes
+//! true for a function whose result is built at an address the caller
+//! of its interpreter's entry passes
 def built_by_address(fun : Function const?) : bool =>
     fun.flags.copyOnReturn || fun.flags.moveOnReturn || isWideValue(fun.result)
 
-//! how many parameters the native entry of `fun` takes, -1 when it
-//! has none. The context is in CTX; the address of a result that is
-//! built in memory comes in the first of NATIVE_ARGS, then each
-//! parameter as the 8 bytes its slot of the argument array holds, in
-//! the next register. A function with a parameter of more
-//! than 8 bytes, or with more parameters than registers, has the
-//! interpreter's entry alone
-def native_arguments(fun : Function const?) : int {
-    let count = length(fun.arguments)
-    return -1 if (count != 0 && native_place(fun, count - 1) == Reg.none)
+//! true for a 32-byte wide vector type whose values are kept in a ymm
+//! register by code built for `features`: the instructions that work
+//! its lanes 32 bytes a step are AVX for float lanes and AVX2 for
+//! integer ones
+def rides(features : CpuFeatures; t : TypeDeclPtr) : bool =>
+    isWideValue(t) && t.sizeOf == 32 && (wide_floats(t) ? features.avx : features.avx2)
+
+//! how a parameter reaches a native entry
+enum ParamWay {
+    //! a parameter the function never reads is not passed
+    nowhere
+    //! the 8 bytes of its slot, or the address of a value that lives in
+    //! memory, in a general register
+    general
+    //! a vector of more than 8 bytes in an xmm register, a wide one that
+    //! rides in a ymm
+    vector
+}
+
+//! one parameter of a native entry
+struct NativeParam {
+    way : ParamWay
+    //! the register it arrives in; none for one past the registers of
+    //! its kind, which is in the caller's outgoing arguments from slot
+    //! `stack` on
+    reg : Reg = Reg.none
+    stack : int = -1
+    slot : int      //! its first slot in an argument array
+    //! what moves: 32 or 64 bits of a general register, 128 or 256 of a
+    //! vector one
+    bits : int
+    //! a wide vector passed by its address: this many bytes, which the
+    //! callee copies into its own argument array
+    copied : int
+}
+
+//! how the result of a native entry comes back
+enum ResultWay {
+    nothing
+    in_rax      //! a whole number, a pointer, a reference
+    in_xmm      //! a float, a vector of up to 16 bytes
+    in_ymm      //! a 32-byte wide vector that rides
+    //! built at the address that arrives in the first general parameter
+    //! register
+    in_memory
+}
+
+//! what the parameters of a native entry come to
+struct NativeShape {
+    native : bool       //! the function has a native entry
+    result : ResultWay
+    slots : int         //! the slots of its argument array
+    stack : int         //! the slots of the caller's outgoing arguments it reads
+    takes_ymm : bool    //! a parameter arrives in a ymm register
+}
+
+//! the vector registers the parameters of a native entry travel in,
+//! from xmm2: the two below are scratch. Under Windows xmm6 and up
+//! are kept for the C++ that calls the interpreter's entry
+def vector_parameters(prog : JitProgram) : int => prog.win64 ? 4 : 6
+
+//! true for a parameter of `fun` that nothing reads: no code of the
+//! function does, and the function runs as that code. One a JIT is
+//! told to leave alone, or one bound to a C function, runs as
+//! something else, which may read every parameter
+def is_unread(fun : Function const?; arg : Variable const?) : bool {
+    let f = arg.access_flags
+    return (!(f.access_get || f.access_init || f.access_pass || f.access_ref)
+        && !fun.moreFlags.requestNoJit && !fun.moreFlags.pinvoke)
+}
+
+//! how the result of `fun` comes back from its native entry
+def native_result_way(prog : JitProgram; fun : Function const?) : ResultWay {
+    let t = fun.result
+    return ResultWay.nothing if (t.isVoid)
+    return ResultWay.in_ymm if (rides(prog.features, t))
+    return ResultWay.in_memory if (built_by_address(fun))
+    return (t.flags.ref || (!is_small3(t) && scalar_bits(t) != 0 && !is_fp(t))
+        ? ResultWay.in_rax : ResultWay.in_xmm)
+}
+
+//! lays out the native entry of `fun` into `params`, one for each
+//! parameter; `native` of the answer is false for a function that has
+//! the interpreter's entry alone
+[arch(at = "../ARCHITECTURE.md#native-entry")]
+def lay_native(prog : JitProgram; fun : Function const?;
+               var params : array<NativeParam>) : NativeShape {
+    params |> clear()
+    var shape = NativeShape(result = native_result_way(prog, fun))
+    return shape if (prog.debug_frames)
+    var general = shape.result == ResultWay.in_memory ? 1 : 0
+    var vectors = 0
+    let vector_count = vector_parameters(prog)
     for (arg in fun.arguments) {
         let t = arg._type
         let bits = scalar_bits(t)
-        return -1 if (t.argumentSlots != 1 || (is_small3(t) && !t.flags.ref)
-                      || !(by_address(t) || (bits != 0 && bits <= 64)))
+        if (!has_native_way(fun, arg)) {
+            params |> clear()
+            return shape
+        }
+        var p = NativeParam(slot = shape.slots)
+        shape.slots += t.argumentSlots
+        if (is_unread(fun, arg)) {
+            p.way = ParamWay.nowhere
+        } elif (isWideValue(t) && rides(prog.features, t)) {
+            p.way = ParamWay.vector
+            p.bits = 256
+            shape.takes_ymm = true
+        } elif (isWideValue(t)) {
+            p.way = ParamWay.general
+            p.bits = 64
+            p.copied = t.sizeOf
+        } elif (by_address(t) || bits <= 64) {
+            p.way = ParamWay.general
+            p.bits = by_address(t) || bits > 32 ? 64 : 32
+        } else {
+            p.way = ParamWay.vector
+            p.bits = 128
+        }
+        if (p.way == ParamWay.general && general < length(NATIVE_ARGS)) {
+            p.reg = gp(64, NATIVE_ARGS[general++])
+        } elif (p.way == ParamWay.vector && vectors < vector_count) {
+            p.reg = p.bits == 256 ? ymm(2 + vectors) : xmm(2 + vectors)
+            vectors ++
+        } elif (p.way != ParamWay.nowhere) {
+            p.stack = shape.stack
+            shape.stack += p.bits == 256 ? 2 : 1
+        }
+        params |> push(p)
     }
-    return count
+    shape.native = true
+    return shape
 }
 
-//! the register parameter `index` of `fun` arrives in at its native
-//! entry
-def native_place(fun : Function const?; index : int) : Reg =>
-    native_place(built_by_address(fun), index)
-
-//! the same register, from whether the result is built at an address
-//! the caller passes: that address takes the register ahead of them
-def native_place(with_result : bool; index : int) : Reg {
-    let at = (with_result ? 1 : 0) + index
-    return at < length(NATIVE_ARGS) ? gp(64, NATIVE_ARGS[at]) : Reg.none
+//! `lay_native` of `fun`, laid out the first time it is asked for and
+//! kept: a function is called from many places
+def native_entry(var prog : JitProgram; fun : Function const?;
+                 var params : array<NativeParam>) : NativeShape {
+    let key = intptr(fun)
+    var shape = NativeShape()
+    var known = false
+    prog.shapes |> get(key) $(s) {
+        shape = s
+        known = true
+    }
+    if (known) {
+        prog.shape_params |> get(key) $(p) {
+            params := p
+        }
+        return shape
+    }
+    shape = lay_native(prog, fun, params)
+    prog.shapes |> insert(key, shape)
+    var kept := params
+    prog.shape_params[key] <- kept
+    return shape
 }
 
 //! the register the address of a result built in memory arrives in
 //! at a native entry
 def native_result() : Reg => gp(64, NATIVE_ARGS[0])
-
-//! how wide a parameter of type `t` travels in its register: a value
-//! of 32 bits or fewer leaves the top half of the register zero
-def native_width(t : TypeDeclPtr) : int => by_address(t) || scalar_bits(t) > 32 ? 64 : 32
 
 //! `m` moved by `by` bytes
 def shifted(m : Mem; by : int) : Mem {
@@ -1074,13 +1261,6 @@ def shifted(m : Mem; by : int) : Mem {
     res.disp += by
     return res
 }
-
-//! true when the native entry of a function with the result `t` hands
-//! it back in rax: a whole number, a pointer, a reference. A float or
-//! a vector comes back in xmm0, as it does from the interpreter's
-//! entry
-def native_in_rax(t : TypeDeclPtr) : bool =>
-    !t.isVoid && (t.flags.ref || (!is_small3(t) && scalar_bits(t) != 0 && !is_fp(t)))
 
 //! the registers the interpreter's entry of a native one keeps for
 //! C++: the context's, and under Windows rsi and rdi, in which
@@ -1137,6 +1317,26 @@ def text_of(var prog : JitProgram; text : string) : Label => late_of(prog, prog.
 //! an operand of a lane operation: a wide vector or a vector of three
 //! small lanes is read from memory, `at`, 16 bytes at a time; any
 //! other value is read whole into an xmm register
+//! the native parameter `p`, none of whose bytes are copied, moved
+//! from where it arrives - its register, or `stacked` among the
+//! caller's outgoing arguments - to `slot`, its place in an argument
+//! array. rax and xmm0 are changed
+def param_to_slot(var prog : JitProgram; p : NativeParam; slot, stacked : Mem) {
+    if (p.way == ParamWay.vector) {
+        var x = p.reg
+        if (x == Reg.none) {
+            x = vec_of(Reg.xmm0, p.bits)
+            prog.a |> sse(Sse.movups, x, stacked)
+        }
+        prog.a |> sse_store(Sse.movups, slot, x)
+    } elif (p.reg == Reg.none) {
+        prog.a |> mov(Reg.rax, stacked)
+        prog.a |> mov(slot, Reg.rax)
+    } else {
+        prog.a |> mov(slot, p.reg)
+    }
+}
+
 struct Lanes {
     l : Loc = Loc()
     at : Mem = Mem()
@@ -1281,6 +1481,10 @@ class JitFrame : AstConstVisitor {
     call_free_live : int        //! live variables that sit in a register a call changes
     //! by statement, how many of them are needed no longer once it ends
     home_ends : table<uint64; int>
+    //! by variable whose register ends at a call, how many scopes were
+    //! open when it took the register
+    home_depths : table<uint64; int>
+    tail_sites : table<uint64>  //! the calls a return hands straight back
     scope_marks : array<int>    //! by open block, `call_free_live` when it opened
     //! the registers the frame being compiled pushes after rbp, in order
     saves : array<Reg>
@@ -1300,9 +1504,24 @@ class JitFrame : AstConstVisitor {
     //! has none, and whether its result leaves in rax
     native_args : int = -1
     rax_result : bool
+    ymm_result : bool       //! this function's native entry hands a wide result back in ymm0
+    native_shape : NativeShape = NativeShape()
+    native_params : array<NativeParam>
+    call_params : array<NativeParam>    //! the parameters of the function a call is being laid for
+    call_shape : NativeShape = NativeShape()
     //! where the function's frame begins under rbp: the bytes its
     //! prologue pushes, rounded up to 16
     saved : int
+    //! the two scratch vector registers at the width of the lane
+    //! operation being lowered: xmm0 and xmm1, or ymm0 and ymm1 while
+    //! one takes 32 bytes a step; and the bytes of a step
+    x0 : Reg = Reg.xmm0
+    x1 : Reg = Reg.xmm1
+    lane_step : int = 16
+    //! the function works on wide vectors, so with AVX its code may
+    //! leave something in the upper half of a ymm register: each call
+    //! and each return clears them first
+    wide_ops : bool
 
     //! what follows is jumped to again and again: it starts at a multiple
     //! of `to` bytes
@@ -1345,8 +1564,68 @@ class JitFrame : AstConstVisitor {
     //! what it gets
     def take_ref(e : Expression const?) : Loc {
         let res = take_loc(e)
+        //! a wide vector in a register is a place in memory for every
+        //! consumer that does not ask for the register with `take_loc`
+        return wide_parked(res) if (res.bits == 256 && !(res.homed && res.stores))
         return res.homed && !res.stores ? valued(res) : res
     }
+
+    //! the wide vector in the ymm register of `l` goes to bytes of the
+    //! frame, where it is a place; one that lives in its variable's
+    //! register is copied there
+    def wide_parked(l : Loc) : Loc {
+        let at = frame_bytes(32)
+        prog.a |> sse_store(Sse.movups, at, l.reg)
+        release(l)
+        return Loc(kind = LocKind.mem, mem = at)
+    }
+
+    //! the wide vector `l`, a register or a place, into the ymm register
+    //! `r`
+    def load_wide(r : Reg; l : Loc) {
+        if (l.kind != LocKind.reg) {
+            prog.a |> sse(Sse.movups, r, direct(l).mem)
+        } elif (l.reg != r) {
+            prog.a |> sse(Sse.movaps, r, l.reg)
+        }
+    }
+
+    //! the wide vector `src` of type `t` written to the place `dst`: one
+    //! store from a register, a copy from a place
+    def wide_put(dst, src : Loc; t : TypeDeclPtr) {
+        if (is_ymm_value(src)) {
+            let from = unmoved(src)
+            prog.a |> sse_store(Sse.movups, direct(dst).mem, from.reg)
+        } else {
+            place_copy(dst, src, t, false)
+        }
+    }
+
+    //! the wide vector an instruction left in the ymm register `x`
+    //! becomes the value of `expr`: in a register of the pool, or in
+    //! bytes of the frame when the pool has none
+    def wide_result(expr : Expression const?; x : Reg) {
+        let d = alloc_xmm()
+        if (d == Reg.none) {
+            set_loc(expr, wide_parked(ymm_value(x)))
+            return
+        }
+        let start = length(prog.a.code)
+        prog.a |> sse(Sse.movaps, vec_of(d, 256), x)
+        note_move(vec_of(d, 256), x, start)
+        set_loc(expr, ymm_value(vec_of(d, 256)))
+    }
+
+    //! true for a wide vector type whose values are kept in a ymm
+    //! register: 32 bytes, with the code built for the instructions that
+    //! work its lanes 32 bytes a step
+    def rides(t : TypeDeclPtr) : bool => rides(prog.features, t)
+
+    //! the vector register a return leaves the function's value in
+    def result_vector() : Reg => ymm_result ? vec_of(Reg.xmm0, 256) : Reg.xmm0
+
+    //! how many bytes of the frame hold that register
+    def result_bytes() : int => ymm_result ? 32 : 16
 
     //! true when a return hands its value back in rax: the function has
     //! a native entry that does, and the code is not a block body
@@ -1444,6 +1723,17 @@ class JitFrame : AstConstVisitor {
                    lanes = m.lanes)
     }
 
+    //! a place whose address sits in a pool register keeps that address
+    //! in a slot instead, across calls
+    def settled(home : Loc) : Loc {
+        return home if (home.kind != LocKind.ind || home.reg == Reg.none)
+        let s = alloc_slot()
+        prog.a |> mov(slot_mem(s), home.reg)
+        release(home)
+        return Loc(kind = LocKind.ind, mem = slot_mem(s), offset = home.offset, bits = home.bits,
+                   slot = s)
+    }
+
     //! `l` as a place in memory: a value in a register or a constant
     //! moves to a slot
     def in_memory(l : Loc) : Loc {
@@ -1458,6 +1748,7 @@ class JitFrame : AstConstVisitor {
     //! slot: loading the argument registers overwrites the pool
     def parked(l : Loc) : Loc {
         return l if (l.kind != LocKind.reg || l.reg == CTX)
+        return wide_parked(l) if (is_ymm_value(l))
         let s = alloc_slot()
         put(slot_mem(s), l.reg, wide(l.bits))
         release(l)
@@ -1566,20 +1857,26 @@ class JitFrame : AstConstVisitor {
                 third ++
             } else {
                 let room = stop - at
-                bits = room >= 16 ? 128 : (room >= 8 ? 64 : (room >= 4 ? 32 : (room >= 2 ? 16 : 8)))
+                let narrow = room >= 8 ? 64 : (room >= 4 ? 32 : (room >= 2 ? 16 : 8))
+                bits = (room >= 32 && wide_ops && prog.features.avx ? 256
+                    : (room >= 16 ? 128 : narrow))
             }
             fill_piece(copy, at, bits)
             at += bits / 8
         }
     }
 
-    //! `bits` of the bytes `fill_bytes` writes, `at` bytes in
+    //! `bits` of the bytes `fill_bytes` writes, `at` bytes in. A piece
+    //! of 256 bits is for a function that works on wide vectors, built
+    //! for AVX: a wide vector written in one piece is one the next
+    //! instruction reads in one piece
     def fill_piece(copy : bool; at, bits : int) {
-        if (bits == 128) {
+        if (bits >= 128) {
+            let x = vec_of(Reg.xmm0, bits)
             if (copy) {
-                prog.a |> sse(Sse.movups, Reg.xmm0, mem(Reg.rax, at))
+                prog.a |> sse(Sse.movups, x, mem(Reg.rax, at))
             }
-            prog.a |> sse_store(Sse.movups, mem(ADDR, at), Reg.xmm0)
+            prog.a |> sse_store(Sse.movups, mem(ADDR, at), x)
         } elif (copy) {
             prog.a |> mov(gp(bits, 1), mem(Reg.rax, at))
             prog.a |> mov(mem(ADDR, at), gp(bits, 1))
@@ -1822,7 +2119,10 @@ class JitFrame : AstConstVisitor {
 
     //! register to memory at the value's width
     def put(m : Mem; r : Reg; bits : int) {
-        if (!is_xmm(r)) {
+        let cls = int(r) >> 5
+        if (cls == 5) {
+            prog.a |> sse_store(Sse.movups, m, r)
+        } elif (cls != 4) {
             prog.a |> mov(m, gp(bits, index_of(r)))
         } elif (bits == 128) {
             prog.a |> sse_store(Sse.movups, m, r)
@@ -1864,7 +2164,10 @@ class JitFrame : AstConstVisitor {
     }
 
     def load(r : Reg; l : Loc) {
-        if (!is_xmm(r)) {
+        let cls = int(r) >> 5
+        if (cls == 5) {
+            load_wide(r, l)
+        } elif (cls != 4) {
             load_gp(r, l)
         } elif (l.kind == LocKind.reg) {
             if (l.reg != r) {
@@ -2094,7 +2397,8 @@ class JitFrame : AstConstVisitor {
     def lane_operand(arg : Expression const?) : Lanes {
         let t = arg._type
         if (isWideValue(t)) {
-            return Lanes(l = take_ref(arg), placed = true)
+            let l = take_loc(arg)
+            return is_ymm_value(l) ? Lanes(l = l) : Lanes(l = l, placed = true)
         } elif (is_small3(t)) {
             let l = small3_vector(take_ref(arg), t.sizeOf)
             return Lanes(l = l, at = l.mem, placed = true)
@@ -2117,14 +2421,162 @@ class JitFrame : AstConstVisitor {
         return true
     }
 
-    //! 16 bytes of the operand `o`, the `k`th of a wide one, into the xmm
-    //! register `x`
+    //! how many bytes of a wide operand one step of a lane operation
+    //! takes: 32 where the code has the instructions for it - AVX for
+    //! lanes of floats, AVX2 for any other - else 16
+    def wide_step(floats : bool) : int =>
+        (floats ? prog.features.avx : prog.features.avx2) ? 32 : 16
+
+    //! the vector register `x` at the width of a step
+    def stepped(x : Reg) : Reg => vec_of(x, 8 * lane_step)
+
+    //! the upper halves of the ymm registers become zero ahead of code
+    //! that is not this function's own
+    def clean_wide() {
+        if (wide_ops && prog.features.avx) {
+            prog.a |> vzeroupper()
+        }
+    }
+
+    //! one step of the operand `o`, the `k`th of a wide one, into the
+    //! vector register `x`
     def read_lanes(o : Lanes; k : int; x : Reg) {
         if (o.placed) {
-            prog.a |> sse(Sse.movups, x, shifted(o.at, 16 * k))
+            prog.a |> sse(Sse.movups, stepped(x), shifted(o.at, lane_step * k))
+        } elif (is_ymm_value(o.l)) {
+            load_wide(stepped(x), o.l)
         } else {
             in_xmm(x, o.l, o.l.fp)
         }
+    }
+
+    //! the register step `k` of the operand `o` is read from: the ymm
+    //! register a wide one that rides is in, else `x`, which it is
+    //! loaded into
+    def lane_reg(o : Lanes; k : int; x : Reg) : Reg {
+        return o.l.reg if (is_ymm_value(o.l))
+        read_lanes(o, k, x)
+        return stepped(x)
+    }
+
+    //! what a lane instruction of the legacy encoding needs first: `a`
+    //! moved to `d`, which it both reads and writes
+    def legacy_first(d, a, b : Reg) {
+        return if (a == d)
+        if (b == d) {
+            panic("jit_x64: a legacy lane instruction would write over its second source")
+        }
+        prog.a |> sse(Sse.movaps, d, a)
+    }
+
+    //! `d` takes the row `op` of every lane of `a` and `b`: one
+    //! instruction of the VEX encoding, which changes neither; of the
+    //! legacy one a move of `a` first, where `a` is not `d` already
+    def lane_op(op : Sse; d, a, b : Reg) {
+        if (prog.a.vex) {
+            prog.a |> sse(op, d, a, b)
+            return
+        }
+        legacy_first(d, a, b)
+        prog.a |> sse(op, d, b)
+    }
+
+    //! `lane_op` of an `Sse38` row
+    def lane_op38(op : Sse38; d, a, b : Reg) {
+        if (prog.a.vex) {
+            prog.a |> sse38(op, d, a, b)
+            return
+        }
+        legacy_first(d, a, b)
+        prog.a |> sse38(op, d, b)
+    }
+
+    //! the low `width` bytes of eax, 1 or 2 of them, in every lane of
+    //! that width of the xmm register `x`
+    def lane_in_every(x : Reg; width : int) {
+        prog.a |> movzx(Reg.eax, gp(8 * width, 0))
+        prog.a |> imul(Reg.eax, Reg.eax, width == 1 ? 16843009 : 65537)
+        prog.a |> movd(x, Reg.eax)
+        prog.a |> pshufd(x, x, 0)
+    }
+
+    //! the half floats in xmm0 and in xmm1 widened to floats where they
+    //! are: four in each xmm register, or all `eight` in ymm0 and ymm1.
+    //! F16C
+    def widen_halves(eight : bool) {
+        prog.a |> vcvtph2ps(eight ? Reg.ymm0 : Reg.xmm0, Reg.xmm0)
+        prog.a |> vcvtph2ps(eight ? Reg.ymm1 : Reg.xmm1, Reg.xmm1)
+    }
+
+    //! the upper halves of the ymm registers cleared after scratch use
+    //! of one, in a function that keeps no wide value: a function that
+    //! does clears them itself before it calls out
+    def scratch_ymm_done() {
+        if (!wide_ops) {
+            prog.a |> vzeroupper()
+        }
+    }
+
+    //! the low `lanes` 16-bit lanes of xmm0 kept and the rest cleared
+    def keep_half_lanes(lanes : int) {
+        spread(Reg.xmm1, half_lanes_of(0xffffu, lanes))
+        prog.a |> sse(Sse.pand, Reg.xmm0, Reg.xmm1)
+    }
+
+    //! what the body of a lane operation finds ready before its first
+    //! step: the wide operands that are in registers settled; with
+    //! `wide`, each operand from `first` on that is one value for every
+    //! lane in every lane of `t`; and `splat`, when it is not 0, in every
+    //! 32-bit lane of `t`
+    def ready_lanes(var ops : array<Lanes>; first : int; t : Reg; splat : uint; wide : bool) {
+        settle_lanes(ops)
+        for (i in range(first, length(ops))) {
+            if (wide && is_spread(ops[i])) {
+                spread(t, ops[i].l)
+                both_halves(t, lane_step)
+            }
+        }
+        if (splat != 0u) {
+            spread(t, every(splat))
+            both_halves(t, lane_step)
+        }
+    }
+
+    //! the 16 bytes of the xmm register `x` in both halves of its ymm
+    //! register, when a step takes 32 bytes
+    def both_halves(x : Reg; step : int) {
+        if (step == 32) {
+            prog.a |> vinsertf128(vec_of(x, 256), vec_of(x, 128), 1)
+        }
+    }
+
+    //! 16 bytes of the blob with `word` in the first `lanes` 16-bit
+    //! lanes and zeros in the rest
+    def half_lanes_of(word : uint; lanes : int) : Loc {
+        let pair = word | (word << 16u)
+        return blob(lanes >= 2 ? pair : word, lanes >= 4 ? pair : (lanes == 3 ? word : 0u),
+                    lanes == 8 ? pair : 0u, lanes == 8 ? pair : 0u, 4)
+    }
+
+    //! the half float `l` as a float, the value of `e`: vcvtph2ps of
+    //! its 16 bits. F16C
+    def half_to_float(e : Expression const?; l : Loc) {
+        load_integer(l, false)
+        release(l)
+        prog.a |> movd(Reg.xmm0, Reg.eax)
+        prog.a |> vcvtph2ps(Reg.xmm0, Reg.xmm0)
+        result(e, Reg.xmm0, 32)
+    }
+
+    //! the float `l` as a half float, a value of `bits` bits, the value
+    //! of `e`: vcvtps2ph rounded to the nearest, ties to even. F16C
+    def float_to_half(e : Expression const?; l : Loc; bits : int) {
+        load(Reg.xmm0, l)
+        release(l)
+        prog.a |> vcvtps2ph(Reg.xmm0, Reg.xmm0, 0)
+        prog.a |> movd(Reg.eax, Reg.xmm0)
+        prog.a |> movzx(Reg.eax, Reg.ax)
+        result(e, Reg.eax, bits)
     }
 
     //! the result of a lane operation in the xmm register `x` becomes the
@@ -2152,13 +2604,14 @@ class JitFrame : AstConstVisitor {
         }
     }
 
-    //! `body` once for each of `chunks` 16 bytes of the operands, which
-    //! it reads itself; with a `home`, the register it answers is written
-    //! to the same 16 bytes there. A wide value behind a pointer is read
+    //! `body` once for each step of the operands' `bytes`, which it
+    //! reads itself; with a `home`, the register it answers is written
+    //! to the same bytes there. A step is `lane_step` bytes, and the
+    //! caller sets it. A wide value behind a pointer is read
     //! through a scratch register of its own, rax, rcx, rdx and ADDR in
     //! turn: at most three operands and the home. The answer is the
-    //! register of the last chunk
-    def lane_chunks(var ops : array<Lanes>; home : Loc; chunks : int; site : LineInfo;
+    //! register of the last step
+    def lane_chunks(var ops : array<Lanes>; home : Loc; bytes : int; site : LineInfo;
                     body : block<(ops : array<Lanes>; k : int) : Reg>) : Reg {
         let through = fixed_array(Reg.rax, Reg.rcx, Reg.rdx, ADDR)
         var next = 0
@@ -2173,56 +2626,95 @@ class JitFrame : AstConstVisitor {
             wide_at(home_at, home, through[next], site)
         }
         var x = Reg.none
-        for (k in range(chunks)) {
+        for (k in range(bytes / lane_step)) {
             x = invoke(body, ops, k)
             if (homed) {
-                prog.a |> sse_store(Sse.movups, shifted(home_at, 16 * k), x)
+                prog.a |> sse_store(Sse.movups, shifted(home_at, lane_step * k), x)
             }
         }
         return x
     }
 
-    //! lowers `expr` over the operands `ops` 16 bytes at a time: `body`
-    //! reads their `k`th 16 bytes and answers the xmm register that holds
-    //! those of the result. `t` is the body's too: it holds `splat` in
-    //! every 32-bit lane when that is not 0, and the scalar operand of a
-    //! wide result in every lane
-    def lanes_over(expr : Expression const?; var ops : array<Lanes>; t : Reg; splat : uint;
-                   body : block<(ops : array<Lanes>; k : int; t : Reg) : Reg>) {
-        let wide = isWideValue(expr._type)
+    //! the wide operands that are in registers go to memory, unless a
+    //! step takes the whole of one
+    def settle_lanes(var ops : array<Lanes>) {
+        return if (lane_step == 32)
         for (o in ops) {
-            if (wide && !o.placed) {
-                spread(t, o.l)
+            if (is_ymm_value(o.l)) {
+                o.l = wide_parked(o.l)
+                o.placed = true
             }
-        }
-        if (splat != 0u) {
-            spread(t, every(splat))
-        }
-        let home = wide ? wide_home(expr) : Loc()
-        let x = lane_chunks(ops, home, wide ? expr._type.sizeOf / 16 : 1, expr.at) $(o, k) {
-            return invoke(body, o, k, t)
-        }
-        for (o in ops) {
-            release(o.l)
-        }
-        if (wide) {
-            set_loc(expr, home)
-        } else {
-            lanes_out(expr, x)
         }
     }
 
-    //! lowers the call `expr` 16 bytes at a time over its arguments, as
+    //! true for an operand of a wide operation that is one value for
+    //! every lane, to be spread
+    def is_spread(o : Lanes) : bool => !o.placed && !is_ymm_value(o.l)
+
+    //! `body` with a step of `step` bytes, 16 or 32: `lane_step`, `x0`
+    //! and `x1` are of that width while it runs
+    def at_step(step : int; body : block) {
+        lane_step = step
+        x0 = stepped(Reg.xmm0)
+        x1 = stepped(Reg.xmm1)
+        invoke(body)
+        lane_step = 16
+        x0 = Reg.xmm0
+        x1 = Reg.xmm1
+    }
+
+    //! lowers `expr` over the operands `ops` a step at a time: `body`
+    //! reads their `k`th step and answers the vector register that holds
+    //! that of the result. A step is 16 bytes, or `step` bytes of a wide
+    //! result. `t` is the body's too, at the width of a step: it holds
+    //! `splat` in every 32-bit lane when that is not 0, and the scalar
+    //! operand of a wide result in every lane
+    def lanes_over(expr : Expression const?; var ops : array<Lanes>; t : Reg; splat : uint;
+                   step : int; body : block<(ops : array<Lanes>; k : int; t : Reg) : Reg>) {
+        let wide = isWideValue(expr._type)
+        at_step(wide ? step : 16) {
+            ready_lanes(ops, 0, t, splat, wide)
+            //! a result one step makes whole stays in a register, unless its
+            //! consumer named the memory it is built in
+            let rides_out = (wide && lane_step == 32 && expr._type.sizeOf == 32
+                && made(expr).kind == LocKind.none)
+            //! the body makes such a result in `x0`: a register of the pool
+            //! when it has one, so that the answer is where it stays
+            let own = rides_out ? alloc_xmm() : Reg.none
+            if (own != Reg.none) {
+                x0 = vec_of(own, 256)
+            }
+            let home = wide && !rides_out ? wide_home(expr) : Loc()
+            let x = lane_chunks(ops, home, wide ? expr._type.sizeOf : 16, expr.at) $(o, k) {
+                return invoke(body, o, k, t == Reg.none ? t : stepped(t))
+            }
+            for (o in ops) {
+                release(o.l)
+            }
+            if (own != Reg.none) {
+                load_wide(x0, ymm_value(x))
+                set_loc(expr, ymm_value(x0))
+            } elif (rides_out) {
+                wide_result(expr, x)
+            } elif (wide) {
+                set_loc(expr, home)
+            } else {
+                lanes_out(expr, x)
+            }
+        }
+    }
+
+    //! lowers the call `expr` a step at a time over its arguments, as
     //! `lanes_over` does. With `temp`, `t` is a register of the pool, and
     //! the call stays the runtime's when the pool has none to give;
-    //! without, `t` is xmm1, which the body leaves alone when it holds
-    //! `splat`
-    def lanewise(expr : ExprCall const?; temp : bool; splat : uint;
+    //! without, `t` is the second scratch register, which the body
+    //! leaves alone when it holds `splat`
+    def lanewise(expr : ExprCall const?; temp : bool; splat : uint; step : int;
                  body : block<(ops : array<Lanes>; k : int; t : Reg) : Reg>) : bool {
         let t = temp ? pool_reg(128, true) : Reg.xmm1
         return false if (t == Reg.none)
         var ops <- [for (arg in expr.arguments); lane_operand(arg)]
-        lanes_over(expr, ops, t, splat, body)
+        lanes_over(expr, ops, t, splat, step, body)
         if (temp) {
             release_reg(t)
         }
@@ -2525,7 +3017,7 @@ class JitFrame : AstConstVisitor {
         moved_end = -1
         owner[owner_of(l.reg)] = 0ul
         var res = l
-        res.reg = gp(bits_of(l.reg), index_of(moved_from))
+        res.reg = is_vec(l.reg) ? moved_from : gp(bits_of(l.reg), index_of(moved_from))
         return res
     }
 
@@ -2545,31 +3037,59 @@ class JitFrame : AstConstVisitor {
         }
     }
 
-    //! `op dst, r` for a packed row: its memory form wants 16 aligned
-    //! bytes, so anything not in a register goes through xmm1
-    def vec_loc(op : Sse; dst : Reg; r : Loc) {
-        prog.a |> sse(op, dst, read_reg(r, 1))
-    }
-
-    //! the float row `op` applied to `d` and `r`, packed for a vector and
-    //! sized for a scalar
-    def float_op(op : Sse; d : Reg; r : Loc) {
-        if (r.lanes != 0) {
-            vec_loc(packed(op), d, r)
+    //! `op dst, src`; with a `first`, the VEX form `op dst, first, src`,
+    //! which changes neither source
+    def row_of(op : Sse; dst, first, src : Reg) {
+        if (first == Reg.none) {
+            prog.a |> sse(op, dst, src)
         } else {
-            sse_loc(sized_sse(op, r.bits), d, r)
+            prog.a |> sse(op, dst, first, src)
         }
     }
 
-    //! `op dst, r` for a float row; a constant goes through xmm1
-    def sse_loc(op : Sse; dst : Reg; r : Loc) {
+    //! `row_of` with its source in memory
+    def row_at(op : Sse; dst, first : Reg; src : Mem) {
+        if (first == Reg.none) {
+            prog.a |> sse(op, dst, src)
+        } else {
+            prog.a |> sse(op, dst, first, src)
+        }
+    }
+
+    //! `op dst, r` for a packed row, or `op dst, first, r`: its memory
+    //! form wants 16 aligned bytes, so anything not in a register goes
+    //! through xmm1
+    def vec_loc(op : Sse; dst : Reg; r : Loc; first : Reg = Reg.none) {
+        row_of(op, dst, first, read_reg(r, 1))
+    }
+
+    //! the float row `op` applied to `d` and `r`, packed for a vector and
+    //! sized for a scalar; with a `first`, `d` takes the row of `first`
+    //! and `r`
+    def float_op(op : Sse; d : Reg; r : Loc; first : Reg = Reg.none) {
+        if (r.lanes != 0) {
+            vec_loc(packed(op), d, r, first)
+        } else {
+            sse_loc(sized_sse(op, r.bits), d, r, first)
+        }
+    }
+
+    //! true for a variable read in its own xmm register by code of the
+    //! VEX encoding: an operator reads it there and makes its answer in
+    //! a fresh register, with no copy of the variable
+    def reads_in_place(l : Loc) : bool =>
+        prog.a.vex && l.kind == LocKind.reg && l.homed && !l.stores && is_xmm(l.reg)
+
+    //! `op dst, r` for a float row, or `op dst, first, r`; a constant
+    //! goes through xmm1
+    def sse_loc(op : Sse; dst : Reg; r : Loc; first : Reg = Reg.none) {
         if (r.kind == LocKind.reg) {
-            prog.a |> sse(op, dst, r.reg)
+            row_of(op, dst, first, r.reg)
         } elif (r.kind == LocKind.mem) {
-            prog.a |> sse(op, dst, r.mem)
+            row_at(op, dst, first, r.mem)
         } else {
             load(Reg.xmm1, r)
-            prog.a |> sse(op, dst, Reg.xmm1)
+            row_of(op, dst, first, Reg.xmm1)
         }
     }
 
@@ -2579,6 +3099,10 @@ class JitFrame : AstConstVisitor {
             var l = Loc()
             locs |> get(k) $(v) {
                 l = v
+            }
+            if (is_ymm_value(l)) {
+                locs |> insert(k, wide_parked(l))
+                return
             }
             let s = alloc_slot()
             if (l.kind == LocKind.ind) {
@@ -2616,7 +3140,25 @@ class JitFrame : AstConstVisitor {
     def give_home(arg : Variable const?) : Reg {
         let h = reg_homes?[intptr(arg)] ?? Home()
         call_free_live += h.call_free ? 1 : 0
+        if (h.ends_at != 0ul) {
+            home_depths |> insert(intptr(arg), length(scope_marks))
+        }
         return h.reg
+    }
+
+    //! an argument of a call that is the last read of a variable whose
+    //! register ends there: the variable is live no longer, in this
+    //! scope and in each one opened since it took the register
+    def note_last_use(arg : Expression const?) {
+        return if (empty(home_depths))
+        let named = named_variable(arg)
+        return if (named == null)
+        let h = reg_homes?[intptr(named.variable)] ?? Home()
+        return if (h.ends_at == 0ul || h.ends_at != intptr(named))
+        call_free_live --
+        for (at in range(home_depths?[intptr(named.variable)] ?? 0, length(scope_marks))) {
+            scope_marks[at] --
+        }
     }
 
     //! the pool registers the plan gave variables of `body` leave the
@@ -2647,10 +3189,16 @@ class JitFrame : AstConstVisitor {
 
     //! a call is next. With a variable live in a register a call
     //! changes, the plan missed this call: the function fails, and is
-    //! planned again without those registers
-    def about_to_call(what : string) {
-        if (call_free_live != 0) {
+    //! planned again without those registers. A call that `takes_ymm`
+    //! has its parameters in the upper halves this would clear; after a
+    //! `tail` call nothing of the function runs, so it needs no register
+    //! kept
+    def about_to_call(what : string; takes_ymm : bool = false; tail : bool = false) {
+        if (call_free_live != 0 && !tail) {
             fail("{CALL_NOT_PLANNED}: {what}", LineInfo())
+        }
+        if (!takes_ymm) {
+            clean_wide()
         }
     }
 
@@ -2673,7 +3221,12 @@ class JitFrame : AstConstVisitor {
         } else {
             var l = typed(Loc(kind = LocKind.reg, reg = h.reg, homed = true,
                               stores = expr.varFlags.write), expr.variable._type)
-            l.bits = value_width(l.bits, l.lanes)
+            if (is_ymm(h.reg)) {
+                l.bits = 256
+                l.fp = true
+            } else {
+                l.bits = value_width(l.bits, l.lanes)
+            }
             set_loc(expr, l)
         }
     }
@@ -2837,7 +3390,7 @@ class JitFrame : AstConstVisitor {
         }
     }
 
-    def open(fun : Function?) {
+    def open(fun : Function?) { // nolint:STYLE037 one arm per part of the prologue
         vec3_ldu = prog.vec3_ldu
         lay_arguments(arg_slots, fun.arguments)
         for (ann in fun.annotations) {
@@ -2867,7 +3420,8 @@ class JitFrame : AstConstVisitor {
         //! the interpreter's entry saves the context's register; the others
         //! are saved only when a variable lives there or rbx holds the
         //! argument array
-        native_args = native_arguments(*prog, fun)
+        native_shape = native_entry(*prog, fun, native_params)
+        native_args = native_shape.native ? length(native_params) : -1
         compiling = fun
         take_frame_positions(fun)
         let kept = ((kept_bodies?[0ul] ?? 0) | (native_args < 0 ? 1 << index_of(ARGS) : 0)
@@ -2888,8 +3442,10 @@ class JitFrame : AstConstVisitor {
         frame_at = prog.a |> alu_wide(Alu.sub, Reg.rsp, 0)
         frame_taken()
         keep_xmm()
-        by_value = built_by_address(fun)
-        rax_result = native_args >= 0 && native_in_rax(fun.result)
+        ymm_result = native_shape.native && native_shape.result == ResultWay.in_ymm
+        by_value = (native_shape.native ? native_shape.result == ResultWay.in_memory
+            : built_by_address(fun))
+        rax_result = native_shape.native && native_shape.result == ResultWay.in_rax
         if (native_args < 0) {
             prog.a |> mov(CTX, ca(0))
         }
@@ -2956,30 +3512,52 @@ class JitFrame : AstConstVisitor {
         return <- res
     }
 
-    //! the parameters of a native entry go from their registers to where
-    //! the body reads them: the register the plan gave, or an argument
-    //! array of the function's own, in its frame
+    //! the parameters of a native entry go from where they arrive to
+    //! where the body reads them: the register the plan gave, or an
+    //! argument array of the function's own, in its frame. A wide vector
+    //! that came by its address is copied into the array first, while
+    //! the address is still in its register
     def take_parameters(fun : Function?) {
-        let home = frame_bytes(16 * max(native_args, 1))
+        let home = frame_bytes(16 * max(native_shape.slots, 1))
+        own_args = home
+        //! the outgoing arguments of the caller, from this frame
+        let passed = mem(Reg.rbp, 16 + out_base(*prog))
         var lives : array<Reg>
         lives |> reserve(length(fun.arguments))
-        for (arg, i in fun.arguments, count()) {
-            let r = give_home(arg)
+        for (arg, p in fun.arguments, native_params) {
+            let r = p.way == ParamWay.nowhere ? Reg.none : give_home(arg)
             lives |> push(r)
-            if (r == Reg.none) {
-                prog.a |> mov(shifted(home, 16 * i), native_place(fun, i))
+            let slot = shifted(home, 16 * p.slot)
+            let stacked = shifted(passed, 16 * p.stack)
+            if (p.way == ParamWay.nowhere) {
+                continue
+            } elif (p.copied != 0) {
+                let from = (p.reg != Reg.none ? Loc(kind = LocKind.ind, reg = p.reg)
+                    : Loc(kind = LocKind.ind, mem = stacked))
+                copy_bytes(Loc(kind = LocKind.mem, mem = slot), from, p.copied)
+            } elif (r == Reg.none) {
+                param_to_slot(*prog, p, slot, stacked)
+            } elif (p.way == ParamWay.vector && p.reg == Reg.none) {
+                prog.a |> sse(Sse.movups, r, stacked)
+            } elif (p.way == ParamWay.vector) {
+                prog.a |> sse(Sse.movaps, r, p.reg)
+            } elif (p.reg == Reg.none) {
+                if (is_xmm(r)) {
+                    prog.a |> sse(sized_sse(Sse.movss, p.bits), r, stacked)
+                }
             } elif (is_xmm(r)) {
                 //! a float arrives as its bits in a general register
-                prog.a |> movd(r, gp(native_width(arg._type), index_of(native_place(fun, i))))
+                prog.a |> movd(r, gp(p.bits, index_of(p.reg)))
             }
         }
-        own_args = home
         //! the rest go from the register each arrives in to the one it lives
         //! in; one of a ring waits in ADDR
-        var from <- [for (i in range(length(lives))); native_place(fun, i)]
-        var dests <- [for (r, f in lives, from);
-            r == Reg.none || is_xmm(r) || index_of(r) == index_of(f) ? -1 : index_of(r)]
-        var reads <- [for (f in from); 1 << index_of(f)]
+        var from <- [for (p in native_params); p.reg]
+        var dests <- [for (r, p in lives, native_params);
+            (r == Reg.none || is_vec(r) || p.way != ParamWay.general || p.reg == Reg.none
+                || p.copied != 0 || index_of(r) == index_of(p.reg)) ? -1 : index_of(r)]
+        var reads <- [for (p in native_params);
+            p.way == ParamWay.general && p.reg != Reg.none ? 1 << index_of(p.reg) : 0]
         in_order(dests, reads, $(i : int) {
             prog.a |> mov(lives[i], gp(bits_of(lives[i]), index_of(from[i])))
         }, $(i : int) : int {
@@ -2987,6 +3565,15 @@ class JitFrame : AstConstVisitor {
             from[i] = ADDR
             return 1 << index_of(ADDR)
         })
+        //! one that came in the caller's outgoing arguments and lives in a
+        //! general register is read last: that register may have held another
+        for (r, p in lives, native_params) {
+            if (p.way == ParamWay.general && p.reg == Reg.none && p.copied == 0 && r != Reg.none
+                    && !is_vec(r)) {
+                prog.a |> mov(gp(bits_of(r), index_of(r)), sized(shifted(passed, 16 * p.stack),
+                                                                 bits_of(r)))
+            }
+        }
     }
 
     //! runs `put` for each move whose place in `dests` is a register,
@@ -3180,6 +3767,7 @@ class JitFrame : AstConstVisitor {
                 arg_label(2, at)
                 prog.a |> mov(Reg.rax, *prog |> runtime_slot(runtime_extern("jit_exception")))
             }
+            clean_wide()
             prog.a |> call(Reg.rax)
             prog.a |> int3()
             keep_place(at, c.at)
@@ -3206,6 +3794,9 @@ class JitFrame : AstConstVisitor {
     //! the function's way out: the xmm registers it saved, its frame
     //! given back, the registers it pushed, and the return
     def lay_epilogue() {
+        if (!ymm_result) {
+            clean_wide()
+        }
         for (r, at in kept_xmm, kept_xmm_at) {
             prog.a |> sse(Sse.movups, r, at)
         }

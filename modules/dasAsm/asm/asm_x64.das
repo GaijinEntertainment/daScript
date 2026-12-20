@@ -3,11 +3,15 @@ options indenting = 4
 
 module asm_x64 shared public
 
+require daslib/cpu_class public
+require daslib/jit_cli
+require daslib/jit_env
 require daslib/math_boost
 require jit
 
 //! a register: class in bits 5..7 (0 gp8, 1 gp16, 2 gp32, 3 gp64, 4
-//! xmm), index in bits 0..4
+//! xmm, 5 ymm), index in bits 0..3. A ymm register is the xmm
+//! register of its index with 16 more bytes above it
 enum Reg : uint8 {
     al = 0x00
     cl = 0x01
@@ -89,10 +93,26 @@ enum Reg : uint8 {
     xmm13 = 0x8d
     xmm14 = 0x8e
     xmm15 = 0x8f
+    ymm0 = 0xa0
+    ymm1 = 0xa1
+    ymm2 = 0xa2
+    ymm3 = 0xa3
+    ymm4 = 0xa4
+    ymm5 = 0xa5
+    ymm6 = 0xa6
+    ymm7 = 0xa7
+    ymm8 = 0xa8
+    ymm9 = 0xa9
+    ymm10 = 0xaa
+    ymm11 = 0xab
+    ymm12 = 0xac
+    ymm13 = 0xad
+    ymm14 = 0xae
+    ymm15 = 0xaf
     //! not a register. As the base of an address it is rbp with a 32-bit
     //! displacement whose place in the code is noted, for the owner of
     //! the frame to add to once the frame is laid out
-    frame = 0xa5
+    frame = 0xe5
     none = 0xff
 }
 
@@ -174,6 +194,9 @@ struct Mem {
 //! bound, else the head of its fixup chain
 struct Asm {
     code : array<uint8>
+    //! a vector instruction takes the VEX encoding: the host has AVX. A
+    //! ymm register has no other encoding
+    vex : bool
     labels : array<int>
     //! where each displacement off `Reg.frame` is in `code`, for the
     //! owner of the frame to complete and clear
@@ -221,6 +244,14 @@ def xmm(index : int) : Reg {
     return unsafe(reinterpret<Reg>(uint8(0x80 | uint(index))))
 }
 
+//! the ymm register of index 0..15
+def ymm(index : int) : Reg {
+    if (index < 0 || index > 15) {
+        panic("asm_x64: no ymm register of index {index}")
+    }
+    return unsafe(reinterpret<Reg>(uint8(0xa0 | uint(index))))
+}
+
 def mem(base : Reg; disp : int = 0) : Mem => Mem(base = base, disp = disp)
 
 def mem(base : Reg; index : Reg; scale : int; disp : int = 0) : Mem =>
@@ -249,6 +280,11 @@ def host_is_x64_abi() : bool => host_is_sysv_x64() || host_is_win64()
 //! for - SSSE3, SSE4.1, SSE4.2 and POPCNT - which every CPU with
 //! SSE4.2 has
 def host_is_x64() : bool => host_is_x64_abi() && cpu_supports("sse4.2")
+
+//! the features the code may use
+def host_features() : CpuFeatures =>
+    asm_jit_build_features(jit_cli_options_or_default(), g_env_jit.jit_baseline,
+                           g_env_jit.jit_x64_force_features)
 
 //! true on an x86-64 host under the System V calling convention
 def host_is_sysv_x64() : bool =>
@@ -309,6 +345,15 @@ def fits32(v : int64) : bool => v >= -2147483648l && v <= 2147483647l
 
 def is_xmm(r : Reg) : bool => (int(r) >> 5) == 4
 
+def is_ymm(r : Reg) : bool => (int(r) >> 5) == 5
+
+//! true for a vector register of either width
+def is_vec(r : Reg) : bool => is_xmm(r) || is_ymm(r)
+
+//! the vector register of `bits` bits, 128 or 256, with the index of
+//! `r`
+def vec_of(r : Reg; bits : int) : Reg => bits == 256 ? ymm(index_of(r)) : xmm(index_of(r))
+
 def index_of(r : Reg) : int => int(r) & 15
 
 def bits_of(r : Reg) : int => 8 << (int(r) >> 5)
@@ -330,6 +375,13 @@ def gp_class(r : Reg) : uint {
 def xmm_idx(r : Reg) : uint {
     if (cls_of(r) != 4u) {
         panic("asm_x64: {r} is not an xmm register")
+    }
+    return idx_of(r)
+}
+
+def vec_idx(r : Reg) : uint {
+    if (!is_vec(r)) {
+        panic("asm_x64: {r} is not a vector register")
     }
     return idx_of(r)
 }

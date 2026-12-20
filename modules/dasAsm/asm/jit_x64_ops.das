@@ -103,3 +103,37 @@ let OP1 <- {
     "~" => Op1(what = Do1.complement),
     "!" => Op1(what = Do1.invert)
 }
+
+//! what an operator does to each lane of a vector
+enum LaneDo {
+    none
+    add
+    sub
+    mul
+    div
+    bit_and
+    bit_or
+    bit_xor
+    shl
+    shr
+}
+
+//! what the operator `op` of the row `row` does to the lanes of a
+//! vector; none for one that is not a lane at a time: a comparison, a
+//! remainder, a rotation, an operator of bools
+def lane_do(op : string; row : Op2) : LaneDo {
+    return LaneDo.none if (op == "^^" || op == "^^=")
+    if (row.what == Do2.arith || row.what == Do2.assign) {
+        return LaneDo.add if (row.alu == Alu.add)
+        return LaneDo.sub if (row.alu == Alu.sub)
+        return LaneDo.bit_and if (row.alu == Alu.and)
+        return row.alu == Alu.or ? LaneDo.bit_or : LaneDo.bit_xor
+    }
+    return LaneDo.mul if (row.what == Do2.multiply || row.what == Do2.assign_multiply)
+    return LaneDo.div if ((row.what == Do2.divide || row.what == Do2.assign_divide) && !row.rem)
+    if (row.what == Do2.shift || row.what == Do2.assign_shift) {
+        return LaneDo.shl if (row.shift == Shift.shl)
+        return LaneDo.shr if (row.shift == Shift.shr)
+    }
+    return LaneDo.none
+}

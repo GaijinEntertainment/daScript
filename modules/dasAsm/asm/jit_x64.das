@@ -115,6 +115,16 @@ class JitVisitor : JitVec {
             return
         }
         prog.a |> bind(epilogue)
+        if (ymm_result && this_block == 0ul) {
+            //! a wide result in ymm0 waits where a return through an inner
+            //! section parks it
+            if (result_parked.base == Reg.none) {
+                result_parked = frame_bytes(result_bytes())
+            }
+            prog.a |> sse_store(Sse.movups, result_parked, result_vector())
+            finals |> insert(key(blk), -1)
+            return
+        }
         let s = alloc_slot()
         if (result_in_rax()) {
             prog.a |> movd(Reg.xmm0, Reg.rax)
@@ -141,11 +151,15 @@ class JitVisitor : JitVec {
             return
         }
         let s = finals?[key(blk)] ?? -1
-        prog.a |> sse(Sse.movups, Reg.xmm0, slot_mem(s))
-        if (result_in_rax()) {
-            prog.a |> movd(Reg.rax, Reg.xmm0)
+        if (s < 0) {
+            prog.a |> sse(Sse.movups, result_vector(), result_parked)
+        } else {
+            prog.a |> sse(Sse.movups, Reg.xmm0, slot_mem(s))
+            if (result_in_rax()) {
+                prog.a |> movd(Reg.rax, Reg.xmm0)
+            }
+            slots[s] = false
         }
-        slots[s] = false
         epilogue = new_label(prog.a)
     }
 
@@ -199,7 +213,7 @@ class JitVisitor : JitVec {
             if (outside >= 0) {
                 enter_final(outside, 1)
             } else {
-                prog.a |> sse(Sse.movups, Reg.xmm0, result_parked)
+                prog.a |> sse(Sse.movups, result_vector(), result_parked)
                 if (result_in_rax()) {
                     prog.a |> movd(Reg.rax, Reg.xmm0)
                 }
@@ -292,12 +306,12 @@ class JitVisitor : JitVec {
             return
         }
         if (result_parked.base == Reg.none) {
-            result_parked = frame_bytes(16)
+            result_parked = frame_bytes(result_bytes())
         }
         if (result_in_rax()) {
             prog.a |> movd(Reg.xmm0, Reg.rax)
         }
-        prog.a |> sse_store(Sse.movups, result_parked, Reg.xmm0)
+        prog.a |> sse_store(Sse.movups, result_parked, result_vector())
         enter_final(length(final_stack) - 1, 1)
     }
 
@@ -1448,7 +1462,12 @@ class JitVisitor : JitVec {
             release(v)
             return
         }
-        let src = take_ref(value)
+        let src = isWideValue(value._type) ? take_loc(value) : take_ref(value)
+        if (is_ymm_value(src)) {
+            wide_put(home, src, value._type)
+            release(src)
+            return
+        }
         if (bits != 0 && !is_place(src)) {
             //! a moved scalar that is only a value has no source to empty
             store(direct(home).mem, src, bits)
@@ -2160,6 +2179,15 @@ class JitVisitor : JitVec {
             }
             return
         }
+        if (is_ymm_value(peek(expr.subexpr)) && t.isWideVectorType && !t.isArray
+                && t.sizeOf == 32) {
+            var same = take_loc(expr.subexpr)
+            if (same.homed) {
+                same.stores = false
+            }
+            set_loc(expr, same)
+            return
+        }
         var l = take_ref(expr.subexpr)
         if (l.fp != is_fp(t) || bits != l.bits) {
             l = parked(l)
@@ -2235,7 +2263,8 @@ class JitVisitor : JitVec {
     //! that returns by value, is told to build in the variable itself
     def override preVisitExprLetVariableInit(blk : ExprLet const?; arg : Variable const?;
                                              expr : Expression const?) : void {
-        return if (!empty(failed) || arg._type.flags.ref || !is_addressed(arg._type))
+        return if (!empty(failed) || arg._type.flags.ref || !is_addressed(arg._type)
+                   || reg_homes |> key_exists(intptr(arg)))
         if (builds_in_place(expr)) {
             if (arg.flags.aliasCMRES) {
                 making |> insert(key(expr), Loc(kind = LocKind.ind, mem = result_home))
@@ -2283,7 +2312,7 @@ class JitVisitor : JitVec {
                 let l = take_operand(arg.init)
                 load(reg, unmoved(l))
                 release(l)
-            } elif (is_xmm(reg)) {
+            } elif (is_vec(reg)) {
                 prog.a |> sse(Sse.xorps, reg, reg)
             } else {
                 let low = gp(32, index_of(reg))
@@ -2297,11 +2326,16 @@ class JitVisitor : JitVec {
                 zero_bytes(Loc(kind = LocKind.mem, mem = home), size)
                 return
             }
-            let src = take_ref(arg.init)
-            //! a block's record stays as it is: the node the runtime made for it
-            //! points back at it
-            place_copy(Loc(kind = LocKind.mem, mem = home), src, arg._type, arg.flags.init_via_move
-                       && arg._type.baseType != Type.tBlock && is_place(src))
+            let src = isWideValue(arg._type) ? take_loc(arg.init) : take_ref(arg.init)
+            if (is_ymm_value(src)) {
+                wide_put(Loc(kind = LocKind.mem, mem = home), src, arg._type)
+            } else {
+                //! a block's record stays as it is: the node the runtime made for it
+                //! points back at it
+                place_copy(Loc(kind = LocKind.mem, mem = home), src, arg._type,
+                           arg.flags.init_via_move && arg._type.baseType != Type.tBlock
+                           && is_place(src))
+            }
             release(src)
         } elif (bits == 0) {
             fail("local {arg.name} of an unsupported type {describe(arg._type)}", arg.at)
@@ -2338,6 +2372,10 @@ class JitVisitor : JitVec {
 
     def override visitExprCopy(expr : ExprCopy const?) : void {
         return if (!empty(failed))
+        if (expr.left._type.isWideVectorType && !expr.left._type.isArray) {
+            wide_copy(expr)
+            return
+        }
         if (scalar_bits(expr.left._type) == 0) {
             let src = take_ref(expr.right)
             let dst = take_ref(expr.left)
@@ -2367,6 +2405,24 @@ class JitVisitor : JitVec {
         store(l.mem, unmoved(r), l.bits)
         release(r)
         release(l)
+        done(expr)
+    }
+
+    //! `a = b` of a wide vector: into the register `a` lives in, or to
+    //! its place - one store from a register, a copy from a place
+    def wide_copy(expr : ExprCopy const?) {
+        let src = take_loc(expr.right)
+        let dst = take_ref(expr.left)
+        if (is_ymm_value(dst)) {
+            load_wide(dst.reg, src)
+        } elif (!is_place(dst) || !(is_place(src) || is_ymm_value(src))) {
+            fail("copy of {describe(expr.left._type)} with no place in memory", expr.at)
+            return
+        } else {
+            wide_put(dst, src, expr.left._type)
+        }
+        release(src)
+        release(dst)
         done(expr)
     }
 
@@ -2411,7 +2467,17 @@ class JitVisitor : JitVec {
         prefer = Reg.none
         let r = take_operand(expr.right)
         prefer = into
-        let l = take(expr.left)
+        var l = take_operand(expr.left)
+        let answer = fp && reads_in_place(l) ? pool_reg(l.bits, true) : Reg.none
+        if (answer != Reg.none) {
+            float_op(row.sse, answer, r, l.reg)
+            release(r)
+            finish(expr, answer, l.bits, l.lanes)
+            return
+        }
+        if (l.homed && !l.stores) {
+            l = valued(l)
+        }
         let d = own_reg(l)
         if (fp) {
             float_op(row.sse, d, r)
@@ -2680,12 +2746,17 @@ class JitVisitor : JitVec {
         if (isWideValue(e._type)) {
             //! a wide vector read from a place is that place until it is used: it
             //! is copied aside now
-            if (may_write && is_place(l)) {
-                let v = take_ref(e)
-                let aside = Loc(kind = LocKind.mem, mem = frame_bytes(e._type.sizeOf))
-                copy_bytes(aside, v, e._type.sizeOf)
+            if (may_write && (is_place(l) || (l.homed && !l.stores))) {
+                let v = take_loc(e)
+                if (rides(e._type)) {
+                    load_wide(vec_of(Reg.xmm0, 256), v)
+                    wide_result(e, vec_of(Reg.xmm0, 256))
+                } else {
+                    let aside = Loc(kind = LocKind.mem, mem = frame_bytes(e._type.sizeOf))
+                    copy_bytes(aside, v, e._type.sizeOf)
+                    set_loc(e, aside)
+                }
                 release(v)
-                set_loc(e, aside)
             }
             return
         }
@@ -2777,11 +2848,17 @@ class JitVisitor : JitVec {
             user_operator(expr, expr.func, array<Expression const?>(expr.left, expr.right),
                           expr.stackTop)
         } elif (is_small(expr.left._type) || is_small(expr.right._type)) {
-            half_op2(expr, row)
+            if (!lanes_op2(expr, row)) {
+                half_op2(expr, row)
+            }
         } elif (wide_small_lanes(expr.left._type) || wide_small_lanes(expr.right._type)) {
-            operator_call(expr, expr.func, array<Expression const?>(expr.left, expr.right))
+            if (!lanes_op2(expr, row)) {
+                operator_call(expr, expr.func, array<Expression const?>(expr.left, expr.right))
+            }
         } elif (expr.left._type.isWideVectorType || expr.right._type.isWideVectorType) {
-            wide_op2(expr, row)
+            if (!lanes_op2(expr, row)) {
+                wide_op2(expr, row)
+            }
         } elif (is_range64(expr.left._type) || is_range64(expr.right._type)) {
             range64_op2(expr, row)
         } elif (is_int_vector(expr.left._type) || is_int_vector(expr.right._type)) {
@@ -2833,37 +2910,43 @@ class JitVisitor : JitVec {
         lanes_equal(expr, row.cond, 4, true)
     }
 
-    //! an operator with a wide vector on a side. Two wide vectors of one
-    //! type add, subtract, multiply, divide and compare for equality lane
-    //! by lane right here; every other operator is a function of the
-    //! runtime
+    //! an operator with a wide vector on a side that `lanes_op2` left:
+    //! two wide vectors of one type compare for equality, and two of
+    //! integers divide, lane by lane right here; any other is a function
+    //! of the runtime
     def wide_op2(expr : ExprOp2 const?; row : Op2) {
         let t = expr.left._type
         let alike = (isWideValue(t) && isWideValue(expr.right._type)
             && t.baseType == expr.right._type.baseType)
         let equality = row.what == Do2.compare && (row.cond == Cond.e || row.cond == Cond.ne)
-        let plain = (row.what == Do2.arith && (row.alu == Alu.add || row.alu == Alu.sub)
-            && expr.op != "^^") || row.what == Do2.multiply || (row.what == Do2.divide && !row.rem)
-        if (!alike || !(equality || plain)) {
+        let divides = row.what == Do2.divide && !row.rem && !wide_floats(t)
+        if (!alike || !(equality || divides)) {
             operator_call(expr, expr.func, array<Expression const?>(expr.left, expr.right))
+            return
+        }
+        if (equality) {
+            wide_equal(expr, row, t)
             return
         }
         let r = take_ref(expr.right)
         let l = take_ref(expr.left)
         if (!is_place(l) || !is_place(r)) {
             fail("operator {expr.op} on a wide vector with no place in memory", expr.at)
-        } elif (equality) {
-            wide_equal(expr, row, t, l, r)
         } else {
-            wide_binary(expr, row, t, l, r)
+            wide_divide(expr, t, l, r)
         }
     }
 
-    //! a plain x86-64 has no instruction for half floats, so their
-    //! arithmetic is the interpreter's own, one call of the runtime an
-    //! operator: each lane is widened to a float, computed and rounded
-    //! back. The answer comes back in xmm0
+    //! the arithmetic of half floats: in place where the code is built
+    //! for F16C (`half_inline`); on a plain x86-64, which has no
+    //! instruction for them, the interpreter's own, one call of the
+    //! runtime an operator: each lane is widened to a float, computed and
+    //! rounded back. The answer is in xmm0 either way
     def half_call(expr : Expression const?; a, b : Loc; op : int; lanes : int) {
+        if (half_in_place(op, lanes)) {
+            half_inline(a, b, op, lanes)
+            return
+        }
         var args : array<Loc>
         var lent : array<int>
         args |> reserve(5)
@@ -2875,6 +2958,54 @@ class JitVisitor : JitVec {
         c_invoke(args, array<int>(0, 0, 0, 0, 0), lent, runtime_extern("jit_half_op"), expr.at)
     }
 
+    //! `==` and `!=` of two half floats or two vectors of small lanes:
+    //! equal when every lane is. Integer lanes compare by their bytes;
+    //! half floats compare as the floats they widen to, a NaN unequal to
+    //! everything and the zeros equal, where the code is built for F16C.
+    //! False for anything else, with nothing taken
+    def small_equality(expr : ExprOp2 const?; row : Op2) : bool {
+        let t = expr.left._type
+        let k = lane_kind(t)
+        return false if (row.what != Do2.compare || (row.cond != Cond.e && row.cond != Cond.ne)
+                         || !is_small(t) || t.baseType != expr.right._type.baseType
+                         || k.bytes == 0 || (k.half && !prog.features.f16c))
+        let b = half_operand(expr.right)
+        let a = half_operand(expr.left)
+        load(Reg.xmm0, a)
+        load(Reg.xmm1, b)
+        release(a)
+        release(b)
+        if (k.half) {
+            let wide = t.sizeOf == 16
+            let f0 = wide ? Reg.ymm0 : Reg.xmm0
+            widen_halves(wide)
+            prog.a |> cmpps(f0, wide ? Reg.ymm1 : Reg.xmm1, 0)
+            every_lane(expr, f0, t.sizeOf / 2, row.cond)
+            if (wide) {
+                scratch_ymm_done()
+            }
+        } else {
+            prog.a |> sse(Sse.pcmpeqb, Reg.xmm0, Reg.xmm1)
+            every_lane(expr, Reg.xmm0, t.sizeOf, row.cond, Sse.pmovmskb)
+        }
+        return true
+    }
+
+    //! `+v` of a wide vector is the vector: the register it rides in, or
+    //! its bytes where the consumer wants them
+    def wide_plus(expr : ExprOp1 const?) {
+        var from = take_loc(expr.subexpr)
+        if (is_ymm_value(from) && made(expr).kind == LocKind.none) {
+            from.stores = false
+            set_loc(expr, from)
+            return
+        }
+        let home = wide_home(expr)
+        wide_put(home, from, expr._type)
+        release(from)
+        set_loc(expr, home)
+    }
+
     //! an operator with a half float or a vector of small lanes on a side
     def half_op2(expr : ExprOp2 const?; row : Op2) {
         let ll = half_lanes(expr.left._type)
@@ -2882,7 +3013,9 @@ class JitVisitor : JitVec {
         let op = (ll != 0 && rl != 0 && expr.op != "^^"
             && expr.op != "^^=" ? half_operator(row, ll, rl) : -1)
         if (op < 0) {
-            operator_call(expr, expr.func, array<Expression const?>(expr.left, expr.right))
+            if (!small_equality(expr, row)) {
+                operator_call(expr, expr.func, array<Expression const?>(expr.left, expr.right))
+            }
             return
         }
         let storing = (row.what == Do2.assign || row.what == Do2.assign_multiply
@@ -2911,21 +3044,7 @@ class JitVisitor : JitVec {
         let a = three ? small3_vector(now, expr.left._type.sizeOf) : small_vector(now)
         half_call(expr, a, b, op, max(ll, rl))
         return if (!empty(failed))
-        if (three) {
-            let back = into_slot(Reg.xmm0, 128, 4)
-            copy_bytes(home, back, expr.left._type.sizeOf)
-            release(back)
-            release(home)
-            done(expr)
-            return
-        }
-        let m = direct(home)
-        if (m.bits == 128) {
-            put(m.mem, Reg.xmm0, 128)
-        } else {
-            prog.a |> movd(m.bits == 64 ? Reg.rax : Reg.eax, Reg.xmm0)
-            prog.a |> mov(sized(m.mem, m.bits), gp(m.bits, 0))
-        }
+        small_back(home, expr.left._type)
         release(home)
         done(expr)
     }
@@ -2938,27 +3057,47 @@ class JitVisitor : JitVec {
     }
 
     //! an argument of a call made at a native entry stays where its
-    //! expression left it until the call's registers are filled. False
-    //! for one of a type that cannot be passed
+    //! expression left it until the call's registers are filled; one the
+    //! entry takes in the outgoing arguments is written there now, and
+    //! one it does not take is dropped. False for one of a type that
+    //! cannot be passed
     def stage(arg : Expression const?; index : int) : bool {
         let t = arg._type
-        if (by_address(t)) {
+        let p = call_params[index]
+        note_last_use(arg)
+        if (p.way == ParamWay.nowhere) {
+            release(take_loc(arg))
+            staged |> push(Staged())
+        } elif (p.reg == Reg.none) {
+            staged |> push(Staged())
+            if (p.copied != 0) {
+                let l = take_ref(arg)
+                address(Reg.rax, l)
+                release(l)
+                prog.a |> mov(out_arg(p.stack), Reg.rax)
+                max_args = max(max_args, p.stack + 1)
+            } else {
+                return pass_argument(arg, p.stack) != 0
+            }
+        } elif (p.way == ParamWay.vector) {
+            staged |> push(Staged(l = take_loc(arg)))
+        } elif (p.copied != 0 || by_address(t)) {
             staged |> push(Staged(l = take_ref(arg), by_address = true))
-            return true
-        }
-        if (value_bits(t) == 0) {
+        } elif (value_bits(t) == 0) {
             fail("argument {index} has an unsupported type {describe(t)}", arg.at)
             return false
+        } else {
+            staged |> push(Staged(l = take_loc(arg)))
         }
-        staged |> push(Staged(l = take_loc(arg)))
         return true
     }
 
-    //! the general registers `l` is read through, a bit each
+    //! the registers `l` is read through, a bit each: the general ones
+    //! from 0, the vector ones from 16
     def regs_under(l : Loc) : int {
         var res = 0
-        if (l.reg != Reg.none && !is_xmm(l.reg)) {
-            res |= 1 << index_of(l.reg)
+        if (l.reg != Reg.none) {
+            res |= is_vec(l.reg) ? 1 << (16 + index_of(l.reg)) : 1 << index_of(l.reg)
         }
         if (l.kind == LocKind.mem || (l.kind == LocKind.ind && l.reg == Reg.none)) {
             res |= l.mem.base != Reg.none ? 1 << index_of(l.mem.base) : 0
@@ -2997,30 +3136,62 @@ class JitVisitor : JitVec {
         }
     }
 
+    //! the vector `s` names into the xmm or ymm register `d`; it touches
+    //! no other register but rax and ADDR
+    def into_vector(d : Reg; s : Staged) {
+        let l = s.l
+        if (is_ymm(d)) {
+            load_wide(d, l)
+        } elif (l.kind == LocKind.ind) {
+            load(d, direct(l))
+        } elif (l.kind == LocKind.imm && l.imm != 0l) {
+            prog.a |> mov(Reg.rax, l.imm)
+            prog.a |> movd(d, Reg.rax)
+        } else {
+            load(d, l)
+        }
+    }
+
     //! fills the registers of a native call of `func`: the address
     //! `built` of a result made in memory, and the staged arguments, each
     //! register once nothing still to be moved is read through it; one of
-    //! a ring goes through the outgoing argument array
+    //! a ring waits in bytes of the frame
     def fill_registers(func : Function const?; built : Loc) {
         moves |> clear()
-        if (built.kind != LocKind.none) {
-            moves |> push(Staged(l = built, by_address = true, dest = native_result()))
-        } elif (built_by_address(func)) {
-            moves |> push(Staged(l = Loc(kind = LocKind.imm, bits = 32), dest = native_result()))
+        if (call_shape.result == ResultWay.in_memory) {
+            if (built.kind != LocKind.none) {
+                moves |> push(Staged(l = built, by_address = true, dest = native_result()))
+            } else {
+                moves |> push(Staged(l = Loc(kind = LocKind.imm, bits = 32), dest = native_result()))
+            }
         }
-        for (s, i in staged, count()) {
-            moves |> push(Staged(l = s.l, by_address = s.by_address,
-                                 dest = native_place(func, i)))
+        for (s, p in staged, call_params) {
+            if (p.way != ParamWay.nowhere && p.reg != Reg.none) {
+                moves |> push(Staged(l = s.l, by_address = s.by_address, dest = p.reg))
+            }
         }
-        var dests <- [for (m in moves); index_of(m.dest)]
+        var dests <- [for (m in moves); is_vec(m.dest) ? 16 + index_of(m.dest) : index_of(m.dest)]
         var reads <- [for (m in moves); regs_under(m.l)]
         in_order(dests, reads, $(i : int) {
-            into_register(moves[i].dest, moves[i])
+            if (is_vec(moves[i].dest)) {
+                into_vector(moves[i].dest, moves[i])
+            } else {
+                into_register(moves[i].dest, moves[i])
+            }
         }, $(i : int) : int {
-            into_register(Reg.rax, moves[i])
-            prog.a |> mov(out_arg(i), Reg.rax)
-            max_args = max(max_args, i + 1)
-            moves[i].l = Loc(kind = LocKind.mem, mem = out_arg(i), bits = 64)
+            let wide = is_ymm(moves[i].dest)
+            let at = frame_bytes(wide ? 32 : 16)
+            if (is_vec(moves[i].dest)) {
+                let x = vec_of(Reg.xmm0, wide ? 256 : 128)
+                into_vector(x, moves[i])
+                prog.a |> sse_store(Sse.movups, at, x)
+                moves[i].l = (wide ? Loc(kind = LocKind.mem, mem = at)
+                    : Loc(kind = LocKind.mem, mem = at, bits = 128, fp = true, lanes = 4))
+            } else {
+                into_register(Reg.rax, moves[i])
+                prog.a |> mov(at, Reg.rax)
+                moves[i].l = Loc(kind = LocKind.mem, mem = at, bits = 64)
+            }
             moves[i].by_address = false
             return 0
         })
@@ -3033,8 +3204,12 @@ class JitVisitor : JitVec {
     def das_call(expr : Expression const?; func : Function const?; stack_top : uint; no_sp : bool;
                  why : string; in_registers : bool = false) {
         spill_pool()
+        //! a wide result the native entry hands back in ymm0
+        let rides_back = in_registers && call_shape.result == ResultWay.in_ymm
         var built = Loc()
-        if (isWideValue(expr._type)) {
+        if (rides_back) {
+            built = Loc()
+        } elif (isWideValue(expr._type)) {
             built = wide_home(expr)
         } elif (func.flags.copyOnReturn || func.flags.moveOnReturn) {
             built = call_home(expr, stack_top, no_sp, why)
@@ -3047,7 +3222,15 @@ class JitVisitor : JitVec {
             }
             staged |> clear()
         }
-        if (built.kind != LocKind.none) {
+        if (rides_back) {
+            let home = take_made(expr)
+            if (home.kind == LocKind.none) {
+                wide_result(expr, vec_of(Reg.xmm0, 256))
+            } else {
+                prog.a |> sse_store(Sse.movups, direct(home).mem, vec_of(Reg.xmm0, 256))
+                set_loc(expr, home)
+            }
+        } elif (built.kind != LocKind.none) {
             set_loc(expr, built)
         } else {
             returned(expr, !in_rax, in_rax)
@@ -3328,26 +3511,31 @@ class JitVisitor : JitVec {
         finish(expr, d, l.bits)
     }
 
-    def override visitExprOp1(expr : ExprOp1 const?) : void {
+    def override visitExprOp1(expr : ExprOp1 const?) : void { // nolint:STYLE037 arm per operand
         return if (!empty(failed))
         let bits = scalar_bits(expr.subexpr._type)
         let row = OP1?[string(expr.op)] ?? Op1()
         if (expr.func != null && !expr.func.flags.builtIn) {
             user_operator(expr, expr.func, array<Expression const?>(expr.subexpr), expr.stackTop)
+        } elif (expr.op == "+" && isWideValue(expr.subexpr._type)) {
+            wide_plus(expr)
         } elif (row.what == Do1.negate && half_lanes(expr.subexpr._type) != 0) {
             let v = half_operand(expr.subexpr)
             half_call(expr, v, v, 9, half_lanes(expr.subexpr._type))
             returned(expr, false)
         } elif (is_small(expr.subexpr._type) || is_range64(expr.subexpr._type)
                 || wide_small_lanes(expr.subexpr._type)) {
-            operator_call(expr, expr.func, array<Expression const?>(expr.subexpr))
+            if (row.what != Do1.negate || !lanes_negate(expr)) {
+                operator_call(expr, expr.func, array<Expression const?>(expr.subexpr))
+            }
         } elif (expr.subexpr._type.isWideVectorType) {
             if (row.what == Do1.negate && isWideValue(expr.subexpr._type)) {
                 wide_negate(expr)
             } else {
                 operator_call(expr, expr.func, array<Expression const?>(expr.subexpr))
             }
-        } elif (bits == 0 || (bits == 8) != (row.what == Do1.invert)) {
+        } elif (bits == 0 || ((bits == 8) != (row.what == Do1.invert)
+                && !(bits == 8 && row.what == Do1.complement))) {
             operator_call(expr, expr.func, array<Expression const?>(expr.subexpr))
         } elif (is_fp(expr.subexpr._type)) {
             if (row.what == Do1.negate && lanes_of(expr.subexpr._type) == 0) {
@@ -3369,7 +3557,10 @@ class JitVisitor : JitVec {
             step(expr, row)
         } elif (row.what == Do1.negate || row.what == Do1.complement) {
             let d = own_reg(take(expr.subexpr))
-            prog.a |> unary(row.what == Do1.negate ? Unary.neg : Unary.not, d)
+            //! an 8-bit value is complemented in its own byte: the rest of its
+            //! register stays clear
+            prog.a |> unary(row.what == Do1.negate ? Unary.neg : Unary.not,
+                            bits == 8 ? gp(8, index_of(d)) : d)
             finish(expr, d, bits)
         } elif (row.what == Do1.invert) {
             let d = own_reg(take(expr.subexpr))
@@ -3489,6 +3680,13 @@ class JitVisitor : JitVec {
     //! the arm is a returned `?:` that did so itself
     def return_arm(arm : Expression const?) {
         return if (returned_forks |> key_exists(key(arm)))
+        if (ymm_result) {
+            let wide = take_loc(arm)
+            load_wide(result_vector(), wide)
+            release(wide)
+            leave_function()
+            return
+        }
         let value = take(arm)
         result_from(value)
         release(value)
@@ -3522,6 +3720,13 @@ class JitVisitor : JitVec {
                 return_arm(expr.left)
             }
             prog.a |> bind(labels.otherwise)
+            return
+        }
+        if (rides(expr._type)) {
+            hold_wide_arm(expr.left, labels)
+            prog.a |> jmp(labels.done)
+            prog.a |> bind(labels.otherwise)
+            ifs |> insert(key(expr), labels)
             return
         }
         if (scalar_bits(expr._type) == 0 || expr._type.flags.ref) {
@@ -3567,6 +3772,21 @@ class JitVisitor : JitVec {
             return_arm(expr.right)
             return
         }
+        if (rides(expr._type)) {
+            let labels = labels_of(expr)
+            let second = take_loc(expr.right)
+            if (labels.reg != Reg.none) {
+                load_wide(labels.reg, second)
+                set_loc(expr, ymm_value(labels.reg))
+            } else {
+                let there = Loc(kind = LocKind.mem, mem = labels.wide_at)
+                wide_put(there, second, expr._type)
+                set_loc(expr, there)
+            }
+            release(second)
+            prog.a |> bind(labels.done)
+            return
+        }
         if (scalar_bits(expr._type) == 0 || expr._type.flags.ref) {
             let labels = labels_of(expr)
             let t = expr._type
@@ -3578,6 +3798,37 @@ class JitVisitor : JitVec {
             return
         }
         merge(expr, expr.right)
+    }
+
+    //! the wide vector the first arm of a fork made waits for the other
+    //! arm's: in a pool register, pinned, while the pool has three more
+    //! for that arm, else in bytes of the frame
+    def hold_wide_arm(arm : Expression const?; var labels : IfLabels&) {
+        let first = take_loc(arm)
+        var d = Reg.none
+        if (is_ymm_value(first) && !first.homed) {
+            d = first.reg
+        } else {
+            let x = alloc_xmm()
+            if (x != Reg.none) {
+                d = vec_of(x, 256)
+                load_wide(d, first)
+                release(first)
+            }
+        }
+        if (d != Reg.none && spare(true) >= 3) {
+            owner[owner_of(d)] = PINNED
+            labels.reg = d
+            return
+        }
+        labels.wide_at = frame_bytes(32)
+        let kept = d != Reg.none ? ymm_value(d) : first
+        wide_put(Loc(kind = LocKind.mem, mem = labels.wide_at), kept, arm._type)
+        if (d != Reg.none) {
+            release_reg(d)
+        } else {
+            release(first)
+        }
     }
 
     //! the address of the in-memory value of one arm of a fork, into the
@@ -4092,6 +4343,7 @@ class JitVisitor : JitVec {
                          || top_final || expr.returnFlags.returnReference)
         let fork = expr.subexpr as ExprOp3
         let t = fork._type
+        return true if (ymm_result && rides(t) && !expr.returnFlags.moveSemantics)
         return scalar_bits(t) != 0 && !t.flags.ref && !is_small3(t) && !picks_constant(fork)
     }
 
@@ -4101,6 +4353,7 @@ class JitVisitor : JitVec {
     //! a moved source is left zeroed
     def override preVisitExprReturn(expr : ExprReturn const?) : void {
         return if (!empty(failed) || expr.subexpr == null)
+        note_tail_calls(expr.subexpr, tail_sites)
         if (returns_fork(expr)) {
             returned_forks |> insert(key(expr.subexpr))
         }
@@ -4119,14 +4372,51 @@ class JitVisitor : JitVec {
     //! caller passed. That address is also what the function or the block
     //! returns: an interpreted caller reads the result from it
     def return_in_memory(expr : ExprReturn const?; home : Loc; whence : string) {
-        var src = place_ref(expr.subexpr, "return of an unsupported value of " +
-            "{describe(expr.subexpr._type)}{whence}", expr.at)
-        return if (!is_place(src))
-        place_copy(home, src, expr.subexpr._type, expr.returnFlags.moveSemantics)
+        var src = take_loc(expr.subexpr)
+        if (is_ymm_value(src)) {
+            wide_put(home, src, expr.subexpr._type)
+        } elif (!is_place(src)) {
+            fail("return of an unsupported value of {describe(expr.subexpr._type)}{whence}",
+                 expr.at)
+            return
+        } else {
+            place_copy(home, src, expr.subexpr._type, expr.returnFlags.moveSemantics)
+        }
         release(src)
         unlock_loops(src)
         prog.a |> mov(Reg.rax, home.mem)
         prog.a |> movd(Reg.xmm0, Reg.rax)
+        leave_function()
+        done(expr)
+    }
+
+    //! a wide result the native entry hands back in ymm0
+    def return_in_ymm(expr : ExprReturn const?; from_arm : bool; exit : ArmExit) {
+        var src = take_loc(expr.subexpr)
+        if (!is_place(src) && !is_ymm_value(src)) {
+            fail("return of an unsupported value of {describe(expr.subexpr._type)}", expr.at)
+            return
+        }
+        //! the loops are unlocked by calls: the value waits in the frame
+        //! across them
+        unlock_loops(src)
+        load_wide(result_vector(), src)
+        if (expr.returnFlags.moveSemantics && is_place(src)) {
+            //! a moved source is left zeroed; the value is in ymm0, which the
+            //! zeroing does not touch
+            let x = pool_reg(128, true)
+            if (x == Reg.none) {
+                fail("no register for a wide vector moved out by a return", expr.at)
+                return
+            }
+            prog.a |> sse(Sse.xorps, x, x)
+            prog.a |> sse_store(Sse.movups, direct(src).mem, vec_of(x, 256))
+            release_reg(x)
+        }
+        release(src)
+        if (from_arm) {
+            prog.a |> sse_store(Sse.movups, exit.value, result_vector())
+        }
         leave_function()
         done(expr)
     }
@@ -4228,6 +4518,11 @@ class JitVisitor : JitVec {
             return_in_memory(expr, Loc(kind = LocKind.ind, mem = result_home), "")
             return
         }
+        if (expr.subexpr != null && ymm_result && (this_block == 0ul || from_arm)
+                && !(returned_forks |> key_exists(key(expr.subexpr)))) {
+            return_in_ymm(expr, from_arm, exit)
+            return
+        }
         if (expr.subexpr != null && returned_forks |> key_exists(key(expr.subexpr))) {
             //! each arm of the `?:` put its value where the caller reads it,
             //! and left
@@ -4286,11 +4581,11 @@ class JitVisitor : JitVec {
             //! each argument of a call made at a native entry is asked for in
             //! the register that entry takes it in, when that is a pool
             //! register: a value made there needs no move
-            return if (native_arguments(*prog, expr.func) < 0)
-            for (arg, index in expr.arguments, count()) {
-                let into = native_place(expr.func, index)
-                if (into != Reg.none && POOL |> has_value(index_of(into))) {
-                    asked_in |> insert(key(arg), into)
+            return if (!native_entry(*prog, expr.func, call_params).native)
+            for (arg, p in expr.arguments, call_params) {
+                if (p.way == ParamWay.general && p.reg != Reg.none
+                        && POOL |> has_value(index_of(p.reg))) {
+                    asked_in |> insert(key(arg), p.reg)
                 }
             }
             return
@@ -4704,8 +4999,12 @@ class JitVisitor : JitVec {
             return 1
         }
         if (isWideValue(arg._type) && !one_slot) {
-            let p = take_ref(arg)
-            copy_bytes(Loc(kind = LocKind.mem, mem = at), p, arg._type.sizeOf)
+            let p = take_loc(arg)
+            if (is_ymm_value(p)) {
+                wide_put(Loc(kind = LocKind.mem, mem = at), p, arg._type)
+            } else {
+                copy_bytes(Loc(kind = LocKind.mem, mem = at), p, arg._type.sizeOf)
+            }
             release(p)
             max_args = max(max_args, index + arg._type.argumentSlots)
             return arg._type.argumentSlots
@@ -4871,7 +5170,7 @@ class JitVisitor : JitVec {
             let around = arm_exits?[this_block] ?? ArmExit()
             let passed_on = around.value.base != Reg.none
             let exit = ArmExit(flag = frame_bytes(16),
-                               value = passed_on ? around.value : frame_bytes(16),
+                               value = passed_on ? around.value : frame_bytes(result_bytes()),
                 has_return = exits.hasReturn, has_break = exits.hasBreak,
                 has_continue = exits.hasContinue)
             prog.a |> mov(sized(exit.flag, 32), 0)
@@ -4922,7 +5221,7 @@ class JitVisitor : JitVec {
                 prog.a |> mov(Reg.rax, result_home)
                 prog.a |> movd(Reg.xmm0, Reg.rax)
             } else {
-                prog.a |> sse(Sse.movups, Reg.xmm0, exit.value)
+                prog.a |> sse(Sse.movups, result_vector(), exit.value)
                 if (result_in_rax()) {
                     prog.a |> mov(Reg.rax, exit.value)
                 }
@@ -5076,17 +5375,6 @@ class JitVisitor : JitVec {
         }
     }
 
-    //! a place whose address sits in a pool register keeps that address
-    //! in a slot instead, across calls
-    def settled(home : Loc) : Loc {
-        return home if (home.kind != LocKind.ind || home.reg == Reg.none)
-        let s = alloc_slot()
-        prog.a |> mov(slot_mem(s), home.reg)
-        release(home)
-        return Loc(kind = LocKind.ind, mem = slot_mem(s), offset = home.offset, bits = home.bits,
-                   slot = s)
-    }
-
     //! a clone of a type the runtime binds is the type's own function
     //! over the two places
     def override visitExprClone(expr : ExprClone const?) : void {
@@ -5190,6 +5478,7 @@ class JitVisitor : JitVec {
     //! prologue names the place of the call
     def debug_call(func : Function const?; built : Loc; site : Expression const?) {
         interpreter_call_tail(built_by_address(func), built, site)
+        clean_wide()
         prog.a |> call(debug_thunk_of(*prog, intptr(func)))
     }
 
@@ -5222,7 +5511,12 @@ class JitVisitor : JitVec {
     def call_function(func : Function const?; built : Loc; site : Expression const?;
                       counted : bool = true; in_registers : bool = false) : bool {
         let at = site.at
-        about_to_call("{func.name}")
+        if (!in_registers) {
+            call_shape = native_entry(*prog, func, call_params)
+        }
+        let shape = call_shape
+        about_to_call("{func.name}", shape.native && shape.takes_ymm,
+                      tail_sites |> key_exists(key(site)))
         //! the interpreter counts how deep calls nest, apart for functions
         //! with a frame and without, and raises a panic past the program's
         //! cap; a native call counts the same way, so the cap means one thing
@@ -5240,11 +5534,11 @@ class JitVisitor : JitVec {
         }
         if (!(prog.called |> key_exists(intptr(func)))) {
             let mnh = hash(get_mangled_name(unsafe(reinterpret<Function?>(func))))
-            prog.called |> insert(intptr(func),
-                                  Callee(name = clone_string(string(func.name)), mnh = mnh,
-                by_value = func.flags.copyOnReturn || func.flags.moveOnReturn,
-                wide = isWideValue(func.result), native_args = native_arguments(*prog, func),
-                in_rax = native_in_rax(func.result)))
+            var callee = Callee(name = clone_string(string(func.name)), mnh = mnh,
+                                by_value = func.flags.copyOnReturn || func.flags.moveOnReturn,
+                                wide = isWideValue(func.result), shape = shape)
+            callee.params := call_params
+            prog.called[intptr(func)] <- callee
         }
         if (prog.debug_frames) {
             debug_call(func, built, site)
@@ -5253,29 +5547,31 @@ class JitVisitor : JitVec {
             }
             return false
         }
-        let native_count = native_arguments(*prog, func)
-        let result_in = native_count >= 0 ? native_result() : ca(2)
         if (in_registers) {
             fill_registers(func, built)
             prog.a |> call(native_of(*prog, intptr(func)))
             if (counting) {
                 prog.a |> unary(Unary.dec, depth)
             }
-            return native_in_rax(func.result)
+            return shape.result == ResultWay.in_rax
         }
-        if (built.kind != LocKind.none) {
+        //! the arguments are in the outgoing array: a native entry takes
+        //! each from there
+        let by_address = !shape.native || shape.result == ResultWay.in_memory
+        let result_in = shape.native ? native_result() : ca(2)
+        if (by_address && built.kind != LocKind.none) {
             address(result_in, built)
-        } elif (native_count < 0 || built_by_address(func)) {
+        } elif (by_address) {
             let low = gp(32, index_of(result_in))
             prog.a |> alu(Alu.xor, low, low)
         }
-        if (native_count >= 0) {
-            for (arg, i in func.arguments, count()) {
-                let bits = native_width(arg._type)
-                prog.a |> mov(gp(bits, index_of(native_place(func, i))),
-                              sized(out_arg(i), bits))
-            }
+        if (shape.native) {
+            array_to_native(*prog, call_params, out_arg(0), out_arg(0))
+            max_args = max(max_args, shape.stack)
             prog.a |> call(native_of(*prog, intptr(func)))
+            if (shape.result == ResultWay.in_ymm && built.kind != LocKind.none) {
+                prog.a |> sse_store(Sse.movups, direct(built).mem, vec_of(Reg.xmm0, 256))
+            }
         } else {
             arg_reg(0, CTX)
             arg_out(1)
@@ -5284,7 +5580,7 @@ class JitVisitor : JitVec {
         if (counting) {
             prog.a |> unary(Unary.dec, depth)
         }
-        return native_count >= 0 && native_in_rax(func.result)
+        return shape.native && shape.result == ResultWay.in_rax
     }
 
     def override visitExprCall(expr : ExprCall const?) : void {
@@ -5299,6 +5595,7 @@ class JitVisitor : JitVec {
             }
             return
         }
+        return if (is_isa_verb(expr.func) && jit_intrinsic(self, expr))
         call_with(self, expr, expr.func, expr.arguments, expr.stackTop, expr.doesNotNeedSp,
                   "the result of {expr.name} has no place to be built in")
     }
@@ -5309,7 +5606,8 @@ class JitVisitor : JitVec {
 //! where each was computed; any other in the outgoing argument array
 def private call_with(var f : JitVisitor; expr : Expression const?; func : Function const?; args;
                       stack_top : uint; no_sp : bool; why : string) {
-    if (native_arguments(*f.prog, func) < 0) {
+    f.call_shape = native_entry(*f.prog, func, f.call_params)
+    if (!f.call_shape.native) {
         return if (pass_arguments(f, args) < 0)
         f->das_call(expr, func, stack_top, no_sp, why)
         return
@@ -5318,6 +5616,7 @@ def private call_with(var f : JitVisitor; expr : Expression const?; func : Funct
     for (arg, index in args, count()) {
         return if (!f->stage(arg, index))
     }
+    f.max_args = max(f.max_args, f.call_shape.stack)
     f->das_call(expr, func, stack_top, no_sp, why, true)
 }
 
@@ -5341,6 +5640,7 @@ def private pass_arguments(var f : JitVisitor; args; first : int = 0;
 //! reads or writes a global needs it before it compiles
 def jit_globals(var prog : JitProgram; var ctx : Context) {
     prog.ctx = unsafe(addr(ctx))
+    prog.a.vex = prog.features.avx
     for (i in range(get_total_variables(ctx))) {
         let slot = GlobalSlot(offset = int(get_global_variable_offset(unsafe(addr(ctx)), i)),
                               is_shared = get_global_variable_shared(unsafe(addr(ctx)), i) != 0)
@@ -5373,16 +5673,53 @@ def jit_function(var prog : JitProgram; var fun : Function?) : string {
     return jit_attempt(prog, fun, false)
 }
 
+//! the parameters of a native entry go from the argument array at
+//! `base`, 16 bytes a slot, to where the entry takes them: its
+//! registers, and for those past them the outgoing arguments at
+//! `out`, which may be the lower slots of that same array. It changes
+//! rax and xmm0 beside
+def array_to_native(var prog : JitProgram; params : array<NativeParam>; base, out : Mem) {
+    for (p in params) {
+        let at = shifted(base, 16 * p.slot)
+        let to = shifted(out, 16 * p.stack)
+        if (p.way == ParamWay.nowhere) {
+            continue
+        } elif (p.reg == Reg.none && p.copied != 0) {
+            prog.a |> lea(Reg.rax, at)
+            prog.a |> mov(to, Reg.rax)
+        } elif (p.reg == Reg.none && p.way == ParamWay.vector) {
+            let x = vec_of(Reg.xmm0, p.bits)
+            prog.a |> sse(Sse.movups, x, at)
+            prog.a |> sse_store(Sse.movups, to, x)
+        } elif (p.reg == Reg.none) {
+            prog.a |> mov(Reg.rax, at)
+            prog.a |> mov(to, Reg.rax)
+        } elif (p.copied != 0) {
+            prog.a |> lea(p.reg, at)
+        } elif (p.way == ParamWay.vector) {
+            prog.a |> sse(Sse.movups, p.reg, at)
+        } else {
+            prog.a |> mov(gp(p.bits, index_of(p.reg)), sized(at, p.bits))
+        }
+    }
+}
+
 //! the entry the interpreter calls for a function with a native
 //! entry, laid right after it: it takes the context, the argument
 //! array and the address of a result built in memory, keeps the
 //! caller's CTX and loads the context there, moves each parameter
-//! from the array to the register the native entry wants it in, and
-//! calls it
-def private lay_wrapper(var prog : JitProgram; fun : Function?) {
+//! from the array to where the native entry takes it, and calls it.
+//! A wide result that came back in ymm0 is written to that address
+def private lay_wrapper(var prog : JitProgram; fun : Function?; params : array<NativeParam>;
+                        shape : NativeShape) {
     prog |> note(MapKind.wrapper, "{fun.name}")
-    let below = prog.win64 ? WIN64_SHADOW : 0
-    let room = below + (prog.stack_size != 0u ? 16 : 0)
+    //! from the bottom: the room a callee is owed, or with parameters
+    //! past the registers the outgoing arguments; then, when either is
+    //! kept, the stack's floor and the address of the result
+    let args_at = shape.stack != 0 ? out_base(prog) : (prog.win64 ? WIN64_SHADOW : 0)
+    let keep_at = args_at + 16 * shape.stack
+    let keeps = prog.stack_size != 0u || shape.result == ResultWay.in_ymm
+    let room = keep_at + (keeps ? 16 : 0)
     var inscope keep <- host_kept(prog)
     open_small_frame(prog, room, keep)
     prog.a |> mov(CTX, c_reg(prog, 0))
@@ -5393,7 +5730,7 @@ def private lay_wrapper(var prog : JitProgram; fun : Function?) {
         //! back what it found
         let set = new_label(prog.a)
         prog.a |> mov(Reg.rax, floor)
-        prog.a |> mov(mem(Reg.rsp, below), Reg.rax)
+        prog.a |> mov(mem(Reg.rsp, keep_at), Reg.rax)
         prog.a |> test(Reg.rax, Reg.rax)
         prog.a |> jcc(Cond.ne, set)
         prog.a |> lea(Reg.rax, mem(Reg.rsp, -int(prog.stack_size)))
@@ -5401,20 +5738,29 @@ def private lay_wrapper(var prog : JitProgram; fun : Function?) {
         prog.a |> bind(set)
     }
     prog.a |> mov(ADDR, c_reg(prog, 1))
-    if (built_by_address(fun)) {
+    if (shape.result == ResultWay.in_ymm) {
+        prog.a |> mov(mem(Reg.rsp, keep_at + 8), c_reg(prog, 2))
+    } elif (shape.result == ResultWay.in_memory) {
         prog.a |> mov(native_result(), c_reg(prog, 2))
     }
-    for (arg, i in fun.arguments, count()) {
-        let bits = native_width(arg._type)
-        let to = gp(bits, index_of(native_place(fun, i)))
-        prog.a |> mov(to, sized(mem(ADDR, 16 * i), bits))
-    }
+    array_to_native(prog, params, mem(ADDR), mem(Reg.rsp, args_at))
     prog.a |> call(native_of(prog, intptr(fun)))
     if (prog.stack_size != 0u) {
-        prog.a |> mov(ADDR, mem(Reg.rsp, below))
+        prog.a |> mov(ADDR, mem(Reg.rsp, keep_at))
         prog.a |> mov(floor, ADDR)
     }
-    if (native_in_rax(fun.result)) {
+    if (shape.result == ResultWay.in_ymm) {
+        //! the interpreter reads a wide result through its address, which
+        //! it also takes back in xmm0
+        let none = new_label(prog.a)
+        prog.a |> mov(Reg.rax, mem(Reg.rsp, keep_at + 8))
+        prog.a |> test(Reg.rax, Reg.rax)
+        prog.a |> jcc(Cond.e, none)
+        prog.a |> sse_store(Sse.movups, mem(Reg.rax), vec_of(Reg.xmm0, 256))
+        prog.a |> bind(none)
+        prog.a |> vzeroupper()
+        prog.a |> movd(Reg.xmm0, Reg.rax)
+    } elif (shape.result == ResultWay.in_rax) {
         //! the interpreter reads the result from xmm0
         prog.a |> movd(Reg.xmm0, Reg.rax)
     }
@@ -5430,14 +5776,38 @@ def private lay_thunk(var prog : JitProgram; callee : Callee; kind : ThunkKind) 
     prog |> note(MapKind.thunk, callee.name)
     let with_result = callee.wide || callee.by_value
     let base = (out_base(prog) + 15) & ~15
-    let room = base + 16 * max(callee.native_args, 0) + 8
+    //! above the argument array, the 32 bytes of a wide result the
+    //! caller takes back in ymm0
+    let result_at = base + 16 * callee.shape.slots
+    let room = result_at + 32 + 8
     var inscope none : array<Reg>
     if (native) {
         open_small_frame(prog, room, none)
-        for (i in range(callee.native_args)) {
-            prog.a |> mov(mem(Reg.rsp, base + 16 * i), native_place(with_result, i))
+        //! the caller's outgoing arguments are past this frame and the
+        //! return address
+        let passed = mem(Reg.rsp, room + 8 + out_base(prog))
+        for (p in callee.params) {
+            let at = mem(Reg.rsp, base + 16 * p.slot)
+            let stacked = shifted(passed, 16 * p.stack)
+            if (p.way == ParamWay.nowhere) {
+                prog.a |> mov(qword_ptr(at), 0)
+            } elif (p.copied != 0) {
+                var from = p.reg
+                if (from == Reg.none) {
+                    prog.a |> mov(Reg.rax, stacked)
+                    from = Reg.rax
+                }
+                for (k in range(p.copied / 16)) {
+                    prog.a |> sse(Sse.movups, Reg.xmm0, mem(from, 16 * k))
+                    prog.a |> sse_store(Sse.movups, shifted(at, 16 * k), Reg.xmm0)
+                }
+            } else {
+                param_to_slot(prog, p, at, stacked)
+            }
         }
-        if (with_result) {
+        if (callee.shape.result == ResultWay.in_ymm) {
+            prog.a |> lea(c_reg(prog, 2), mem(Reg.rsp, result_at))
+        } elif (with_result) {
             prog.a |> mov(c_reg(prog, 2), native_result())
         }
         prog.a |> lea(c_reg(prog, 1), mem(Reg.rsp, base))
@@ -5454,9 +5824,14 @@ def private lay_thunk(var prog : JitProgram; callee : Callee; kind : ThunkKind) 
         prog.a |> jmp(Reg.rax)
         return
     }
+    if (prog.features.avx) {
+        prog.a |> vzeroupper()
+    }
     prog.a |> call(Reg.rax)
-    if (callee.in_rax) {
+    if (callee.shape.result == ResultWay.in_rax) {
         prog.a |> movd(Reg.rax, Reg.xmm0)
+    } elif (callee.shape.result == ResultWay.in_ymm) {
+        prog.a |> sse(Sse.movups, vec_of(Reg.xmm0, 256), mem(Reg.rsp, result_at))
     }
     close_small_frame(prog, room, none)
 }
@@ -5504,7 +5879,7 @@ def private pending_thunk(prog : JitProgram; labels : table<uint64; Label>; k : 
     labels |> get(k) $(l) {
         if (!is_bound(prog.a, l)) {
             pending.labels |> push(l)
-            pending.callees |> push(callee)
+            pending.callees |> push_clone(callee)
             pending.kinds |> push(kind)
         }
     }
@@ -5612,10 +5987,11 @@ def private jit_attempt(var prog : JitProgram; var fun : Function?; call_free : 
     var panicked = false
     try {
         let planning = ref_time_ticks()
-        if (!prog.debug_frames) {
-            plan_homes(fun, vis.reg_homes, vis.kept_bodies, vis.pool_bodies, vis.home_ends,
-                       call_free, native_arguments(fun) >= 0, XMM_HOMES, prog.win64)
-        }
+        let native = native_entry(prog, fun, vis.native_params).native
+        vis.wide_ops = (prog.debug_frames
+            || plan_homes(fun, vis.reg_homes, vis.kept_bodies, vis.pool_bodies, vis.home_ends,
+                          call_free, native, XMM_HOMES, prog.win64, prog.features,
+                          prog.vecmath_fma))
         prog.plan_usec += get_time_usec(planning)
         vis->open(fun)
         make_const_visitor(*vis) $(adapter) {
@@ -5647,13 +6023,14 @@ def private jit_attempt(var prog : JitProgram; var fun : Function?; call_free : 
             }
         }
     }
-    let is_native = vis.native_args >= 0
+    let shape = vis.native_shape
+    let params := vis.native_params
     unsafe {
         delete vis
     }
-    if (empty(failed) && is_native) {
+    if (empty(failed) && shape.native) {
         let wrapper = length(prog.a.code)
-        lay_wrapper(prog, fun)
+        lay_wrapper(prog, fun, params, shape)
         prog.a |> bind_to(native_of(prog, intptr(fun)), code_size)
         prog.a |> bind_to(entry_of(prog, intptr(fun)), wrapper)
         prog.compiled |> push(fun)

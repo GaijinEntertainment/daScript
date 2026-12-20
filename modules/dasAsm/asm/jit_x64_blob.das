@@ -95,7 +95,7 @@ def blob_key(prog : Program?) : uint64 {
     let record_key = program_record_key(prog)
     return 0ul if (record_key == 0ul || !can_cache_blob(prog))
     let cli <- parse_args(type<JitX64CliOptions>, get_program_args())
-    var switches = "format {BLOB_FORMAT}"
+    var switches = "format {BLOB_FORMAT} features {uint(host_features())}"
     if (cli |> is_ok()) {
         let o = cli |> unwrap
         switches = "{switches} dump {o.dump} align {o.align} function_align {o.function_align}"

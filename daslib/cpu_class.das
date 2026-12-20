@@ -260,6 +260,19 @@ def public cpu_features_pass(set : CpuFeatures; requires : string) : bool {
     return true
 }
 
+//! The features the dasAsm JIT has encodings for. A compile under it
+//! is built for these of its target's set and none above them.
+let public ASM_JIT_FEATURES = (CpuFeatures.sse4_2 | CpuFeatures.avx | CpuFeatures.avx2 |
+    CpuFeatures.f16c | CpuFeatures.fma)
+
+//! The features a compile under the dasAsm JIT is built for: of the
+//! class `--jit-target-arch` or `env_baseline` names, else of this
+//! box, and of `forced`, the ones that JIT has encodings for.
+def public asm_jit_build_features(cli : JitCliOptions;
+                                  env_baseline, forced : string) : CpuFeatures =>
+    (target_features(cpu_class_of(jit_baseline_class(cli, env_baseline)), true,
+                     cpu_features_of(forced)) & ASM_JIT_FEATURES)
+
 //! The x64 instruction tiers the emitter and the kernel grids select
 //! on.
 bitfield public X64Tiers {
