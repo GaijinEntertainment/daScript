@@ -5074,6 +5074,15 @@ namespace das {
             local->forEachNamed(expr->name, [](Variable * var) { var->marked_used = true; });
             infer->markScopeLetsUsed(expr->name);
         }
+        virtual void preVisit(ExprCallMacro * expr) override {
+            Visitor::preVisit(expr);
+            if (!expr->macro) return;
+            int index = 0;
+            for (auto & arg : expr->arguments) {
+                if (!expr->macro->canVisitArguments(expr, index)) arg->visit(*this);
+                index++;
+            }
+        }
     };
     bool InferTypes::canVisitIfSubexpr(ExprIfThenElse *expr) {
         if (expr->isStatic) {
