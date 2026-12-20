@@ -76,7 +76,7 @@ struct private ApplyShape {
     ok : bool
     macroName : string
     valueCount : int
-    hasBag : bool
+    hasAnnotationList : bool
     firstMark : int
 }
 
@@ -93,6 +93,17 @@ def private mark_zero(bt : Type) : RttiValue {
 
 [macro_function]
 def private is_untyped(t : TypeDeclPtr) : bool => t == null || t.baseType == Type.autoinfer
+
+[macro_function]
+def private is_annotation_list(t : TypeDeclPtr) : bool {
+    return true if (is_untyped(t))
+    return false if (t.baseType != Type.tArray || t.firstType == null)
+    assume row = t.firstType
+    return false if (row.baseType != Type.tTuple || length(row.argTypes) != 2
+        || length(row.argNames) != 2)
+    return (row.argNames[0] == "name" && row.argTypes[0].baseType == Type.tString
+        && row.argNames[1] == "data" && row.argTypes[1].alias == "RttiValue")
+}
 
 [macro_function]
 def private is_mark_type(t : TypeDeclPtr) : bool
@@ -122,8 +133,8 @@ def private apply_shape(prog : ProgramPtr; expr : ExprCallMacro?; isStruct : boo
             + "argument per value, i.e. $(name, field)")
         return shape
     }
-    if (nargs > shape.firstMark && is_untyped(eb.arguments[shape.firstMark]._type)) {
-        shape.hasBag = true
+    if (nargs > shape.firstMark && is_annotation_list(eb.arguments[shape.firstMark]._type)) {
+        shape.hasAnnotationList = true
         shape.firstMark++
     }
     if (nargs > 1 + shape.valueCount && !isStruct) {
@@ -264,7 +275,7 @@ def private inline_apply_field(var bind : FieldBind; blk : ExpressionPtr) : Expr
 
 [macro_function]
 def generateApplyVisitStruct(stype : TypeDeclPtr; frange : range; fnname : string; at : LineInfo;
-                             var names : array<string>; hasBag : bool) {
+                             var names : array<string>; hasAnnotationList : bool) {
     assert(stype.baseType == Type.tStructure)
     let nfields = frange.y - frange.x
     var selfT = clone_type(stype)
@@ -277,7 +288,7 @@ def generateApplyVisitStruct(stype : TypeDeclPtr; frange : range; fnname : strin
         {
             let fld & = unsafe(stype.structType.fields[fldi])
             names |> push(string(fld.name))
-            if (hasBag) {
+            if (hasAnnotationList) {
                 var annExpr = field_rtti_annotations(fld)
                 blkList |> push(qmacro(invoke($i("__arg_{fld.name}"), _`_self.$f(fld.name), $e(annExpr))))
             } else {
@@ -292,7 +303,7 @@ def generateApplyVisitStruct(stype : TypeDeclPtr; frange : range; fnname : strin
                 fldT.flags.ref = true
             }
             emplace(argT.argTypes, fldT)
-            if (hasBag) {
+            if (hasAnnotationList) {
                 argT.argTypes |> emplace_new <| qmacro_type(type<array<tuple<name : string; data : RttiValue>>>)
             }
             argT.firstType = new TypeDecl(baseType = Type.tVoid, at = at)
@@ -309,10 +320,11 @@ def generateApplyVisitStruct(stype : TypeDeclPtr; frange : range; fnname : strin
 
 [macro_function]
 def generateApplyVisitStruct(stype : TypeDeclPtr; fnname : string; at : LineInfo;
-                             hasBag : bool) : array<string> {
+                             hasAnnotationList : bool) : array<string> {
     var names : array<string>
     for_each_subrange(length(stype.structType.fields)) $(frange) {
-        generateApplyVisitStruct(stype, frange, "{fnname}`{frange.x}`{frange.y}", at, names, hasBag)
+        generateApplyVisitStruct(stype, frange, "{fnname}`{frange.x}`{frange.y}", at, names,
+            hasAnnotationList)
     }
     return <- names
 }
@@ -481,10 +493,11 @@ class ApplyMacro : AstCallMacro {
     //! ``static_if (name == "...")`` folds) and ``field`` is a
     //! reference to the field value (read or mutate; writes propagate
     //! to the source). A struct may add an ``annotations`` param
-    //! with no type after the field arguments, receiving
-    //! ``array<tuple<name:string; data:RttiValue>>`` per
-    //! field. A variant runs only its active arm, and a case declared
-    //! without a value runs nothing.
+    //! after the field arguments, with no type or with the type
+    //! ``array<tuple<name:string; data:RttiValue>>``: that list per
+    //! field. A block that skips a field with ``return`` takes it
+    //! with no type. A variant runs only its active arm, and a case
+    //! declared without a value runs nothing.
     //!
     //! For a struct, a typed argument after these is a mark: it is
     //! bound to the field annotation of its name as a constant, so
@@ -599,7 +612,7 @@ def private inline_apply(prog : ProgramPtr; var expr : ExprCallMacro?; argT : Ty
                 bind.otherIsConst = (expr.arguments[1]._type.flags.constant
                     || fld._type.flags.constant)
             }
-            if (shape.hasBag) {
+            if (shape.hasAnnotationList) {
                 bind.annExpr = field_rtti_annotations(fld)
                 bind.bagIndex = shape.firstMark - 1
             }
@@ -649,7 +662,7 @@ def private invoke_apply(prog : ProgramPtr; var expr : ExprCallMacro?; argT : Ty
         callName = "apply`struct`{argT.structType.name}`{expr.at.line}`{expr.at.column}"
         nfields = argT.structType.fields |> length
         names <- generateApplyVisitStruct(  // nolint:PERF030 - fresh target, one of three fills
-            expr.arguments[0]._type, callName, expr.at, shape.hasBag)
+            expr.arguments[0]._type, callName, expr.at, shape.hasAnnotationList)
     } elif (argT.baseType == Type.tTuple) {
         callName = "apply`tuple`{expr.arguments[0]._type.get_mnh}`{expr.at.line}`{expr.at.column}"
         nfields = length(argT.argTypes)
@@ -736,7 +749,7 @@ class ApplyImmMacro : AstCallMacro {
             let fname = string(fld.name)
             var fieldAccess = qmacro($e(expr.arguments[0]).$f(fname))
             var annExpr : ExpressionPtr
-            if (shape.hasBag) {
+            if (shape.hasAnnotationList) {
                 annExpr = field_rtti_annotations(fld)
             }
             var marks <- mark_assumes(prog, fld, expr.arguments[1], shape)
