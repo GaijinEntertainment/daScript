@@ -211,15 +211,25 @@ def private round_hits(tp : DeviceTape; r : TapeRound; d : array<int64>) : int64
     return leading_hits(d, truth)
 }
 
-//! a round's accepted count over `drafts` (one array a taped block, `dflash_tape_drafts`) against the tape `tp`'s truth
+//! a round's accepted count over `drafts` (one array a taped block, `dflash_tape_replay`) against the tape `tp`'s truth
 def private replay_accepts(tp : DeviceTape; rounds : array<TapeRound>; drafts : array<array<int64>>) : array<int64> =>
     <- [for (r, d in rounds, drafts); round_hits(tp, r, d)]
 
+let private DRAFT_TIE = 0.01   //! a walk position's lead over its runner-up, a share of its score, that the two homes' arithmetic can cross
+
+//! where the CPU walk `walk` first parts from the device's drafts `dev`, its runner-up is the device's pick within `DRAFT_TIE`
+def private near_tie_parting(dev, cpu : array<int64>; walk : array<DflashWalkStep>) : bool {
+    let p = common_prefix_len(dev, cpu)
+    return p < min(long_length(dev), long_length(cpu)) && p < long_length(walk) && walk[p].runner == dev[p] && walk[p].margin <= DRAFT_TIE * abs(walk[p].score)
+}
+
 //! The CPU arm over the device arm's taped walk of the drafter file `drafter` (`g_device_tapes`), where one ran this run: the
 //! drafter attached on the CPU home's trunk `m`, the tape's captures committed and its blocks drafted over the device
-//! classifier's taped candidate lists (`dflash_tape_drafts`), every one of the walk's rounds accepting the device's count
-//! against the walk's truth, the device's own drafts reading that count back and its counts summing the walk's; the
-//! control - every capture zeroed and the CPU trunk's own classifier, the arm accepts fewer
+//! classifier's taped candidate lists (`dflash_tape_replay`), every one of the walk's rounds accepting the device's count
+//! against the walk's truth - but a round whose CPU walk first parts from the device's at a near tie, the device's pick its
+//! runner-up within `DRAFT_TIE`, which the two homes' arithmetic can cross -, the device's own drafts reading that count
+//! back and its counts summing the walk's; the control - every capture zeroed and the CPU trunk's own classifier, the arm
+//! accepts fewer
 def cpu_arm_on_device_tape(t : T?; m : Model; drafter, tag : string; chat : bool) {
     let key = tape_key(drafter, chat)
     return if (!key_exists(g_device_tapes, key))
@@ -236,12 +246,27 @@ def cpu_arm_on_device_tape(t : T?; m : Model; drafter, tag : string; chat : bool
         let listed = length([for (r in rounds); 1; where !empty(tp.calls[r.call].cids)])
         t |> equal(listed, length(rounds), "{tag} on the device's tape: every round carries the device classifier's candidate lists")
         var s = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
-        var inscope drafts <- dflash_tape_drafts(m, s, tp.calls)
+        var inscope replay <- dflash_tape_replay(m, s, tp.calls)
         delete s
-        var inscope cpu <- replay_accepts(tp, rounds, drafts)
+        var inscope cpu <- replay_accepts(tp, rounds, replay.drafts)
         to_log(LOG_INFO, "{tag} on the device's tape: {length(cpu)} rounds compared, {tp.passes} device passes in the walk\n")
         t |> success(!empty(cpu) && long_length(cpu) == tp.passes, "{tag} on the device's tape: the rounds compared ({length(cpu)}) are the walk's device passes ({tp.passes})")
-        t |> success(same_counts(cpu, dev_a), "{tag}: the CPU arm on the device's captures accepts the device arm's counts round for round: CPU {cpu}, device {dev_a}")
+        var inscope tied <- [DflashWalkStep(pick = 5l, runner = 7l, score = 30.0, margin = 0.2)]   //! a parting within DRAFT_TIE
+        var inscope wide <- [DflashWalkStep(pick = 5l, runner = 7l, score = 30.0, margin = 0.4)]   //! ... and one past it
+        t |> success(near_tie_parting([7l], [5l], tied) && !near_tie_parting([7l], [5l], wide) && !near_tie_parting([9l], [5l], tied),
+            "{tag}: the near-tie rule excuses a parting within the tie whose device pick is the CPU's runner-up, and not one past the tie or to another id (the control)")
+        var parted = 0
+        for (r, i in rounds, count()) {
+            continue if (long_length(cpu) <= int64(i) || cpu[i] == dev_a[i])
+            let tie = near_tie_parting(tp.calls[r.call].drafts, replay.drafts[i], replay.walks[i])
+            parted += tie ? 0 : 1
+            to_log(LOG_INFO, ("{tag} on the device's tape: round {i} accepts {cpu[i]} on the CPU, {dev_a[i]} on the device, " +
+                "the walks parting {tie ? "at a near tie" : "past a near tie"}\n"))
+            to_log(LOG_INFO, "{tag} on the device's tape: round {i}'s drafts, device: {eyeball_text(m, tp.calls[r.call].drafts)}\n")
+            to_log(LOG_INFO, "{tag} on the device's tape: round {i}'s drafts, CPU:    {eyeball_text(m, replay.drafts[i])}\n")
+        }
+        t |> success(length(cpu) == length(dev_a) && parted == 0, ("{tag}: the CPU arm on the device's captures accepts the " +
+            "device arm's counts round for round, but where its walk parts at a near tie: CPU {cpu}, device {dev_a}, {parted} parted past one"))
         var inscope zeroed := tp.calls
         for (c in zeroed) {
             for (v in c.caps) {
@@ -251,9 +276,9 @@ def cpu_arm_on_device_tape(t : T?; m : Model; drafter, tag : string; chat : bool
             delete c.cvals
         }
         var s0 = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
-        var inscope drafts0 <- dflash_tape_drafts(m, s0, zeroed)
+        var inscope replay0 <- dflash_tape_replay(m, s0, zeroed)
         delete s0
-        var inscope cpu0 <- replay_accepts(tp, rounds, drafts0)
+        var inscope cpu0 <- replay_accepts(tp, rounds, replay0.drafts)
         t |> success(total(cpu0) < tp.na, "{tag}: the control - the CPU arm on zeroed captures accepts {total(cpu0)}, under the device's {tp.na}")
         detach_dflash_drafter()
     }

@@ -230,6 +230,8 @@ var private g_dflash : DflashDrafter
 var private g_dflash_on = false
 var private g_dflash_hc = 0l     //! the attached trunk's hyper-connection stream count (0 = a single residual stream): the capture's mean
 var private g_dflash_trace = false
+var private g_dflash_walk_steps_on = false   //! a tape replay's greedy walks record their positions (`dflash_tape_replay`)
+var private @scratch g_dflash_walk_steps : array<DflashWalkStep>
 var private g_seqs : table<uint64; DflashSeq>
 
 //! A device home's arm of the drafter, registered under the decode override's name: `lane` the image lane its planes are laid
@@ -692,29 +694,50 @@ def private tape_drafts(s : Session; tok, pos, k, nd, at : int64) {
         drafts <- [for (r in range64(nd)); s.mtp_vbatch[r + 1l]], cids <- cids, cvals <- cvals))
 }
 
+//! A greedy walk position of a replayed block: the pick, the runner-up's id (-1 with one slot) and the pick's score and its
+//! lead over the runner-up's
+struct DflashWalkStep {
+    pick : int64
+    runner : int64
+    score : float
+    margin : float
+}
+
+//! A tape's replay: one array a taped block of its drafts, and of the selector's greedy walk positions behind them (empty
+//! for a file with no selector)
+struct DflashTapeReplay {
+    drafts : array<array<int64>>
+    walks : array<array<DflashWalkStep>>
+}
+
 //! The drafts of the attached drafter's arm over `tape` on the session `s`, the tape knob off: each commit's captures into
 //! the context, each block drafted from its anchor - its selector over the block's taped candidate lists where it carries
 //! them, else over the trunk's classifier - and landed; one array a taped block, empty where the context does not reach
-def dflash_tape_drafts(t : Model; var s : Session; tape : array<DflashTapeCall>) : array<array<int64>> {
+def dflash_tape_replay(t : Model; var s : Session; tape : array<DflashTapeCall>) : DflashTapeReplay {
     verify(!g_dflash_taping, "dasLLAMA: a tape replays with the tape knob off")
     let rows = g_dflash.nblock * t.config.dim   //! the classifier's batch scratch a walk's prefill would have sized
     s.xqb |> grow_resize(rows)
     s.xsb |> grow_resize(rows / 32l)
     s.xbsb |> grow_resize(rows / 16l)
-    var out : array<array<int64>>
+    var out : DflashTapeReplay
+    g_dflash_walk_steps_on = true
     for (c in tape) {
         if (c.draft) {
             if (long_length(s.mtp_vbatch) < c.k + 1l) {
                 s.mtp_vbatch |> reserve_resize(c.k + 1l)
             }
+            g_dflash_walk_steps |> clear()
             let nd = dflash_block_draft_given(t, s, c.tok, c.pos, c.k, true, c.cids, c.cvals)
             dflash_land(s)
-            out |> emplace([for (r in range64(nd)); s.mtp_vbatch[r + 1l]])
+            out.drafts |> emplace([for (r in range64(nd)); s.mtp_vbatch[r + 1l]])
+            out.walks |> emplace(clone_to_move(g_dflash_walk_steps))
         } else {
             dflash_capture_rows(s, c.caps, c.rows, c.pos)
             dflash_commit(s, c.pos, c.rows)
         }
     }
+    g_dflash_walk_steps_on = false
+    g_dflash_walk_steps |> clear()
     return <- out
 }
 
@@ -2319,12 +2342,12 @@ def dflash_walk_conf(dr : DflashDrafter; tok, nd : int64; cids : array<int64>; c
     delete picks
 }
 
-//! the first slot of `scores[0 .. n)` at its maximum (slot 0 where every slot is empty)
-def dflash_first_best(scores : array<float>; n : int64) : int64 {
-    var best = 0l
+//! the first slot of `scores[0 .. n)` but `skip` at its maximum (`none` where no slot is left)
+def dflash_first_best(scores : array<float>; n : int64; skip : int64 = -1l; none : int64 = 0l) : int64 {
+    var best = none
     var bests = -3.0e38
     for (j in range64(n)) {
-        if (scores[j] > bests) {
+        if (j != skip && scores[j] > bests) {
             bests = scores[j]
             best = j
         }
@@ -2332,11 +2355,24 @@ def dflash_first_best(scores : array<float>; n : int64) : int64 {
     return best
 }
 
+//! one greedy walk position on the replay's record: its pick `b` of `scores[0 .. n)`, the best of the other slots and the gap
+[cold_path]
+def private walk_step_record(cids : array<int64>; scores : array<float>; n, r, b : int64) {
+    let runner = dflash_first_best(scores, n, b, -1l)
+    let second = runner >= 0l ? scores[runner] : -3.0e38
+    g_dflash_walk_steps |> push(DflashWalkStep(pick = cids[r * n + b], runner = runner >= 0l ? cids[r * n + runner] : -1l,
+        score = scores[b], margin = scores[b] - second))
+}
+
 //! the selector's greedy walk: position r's pick the first best of its top-k scores (`dflash_scores`), the next position's
 //! predecessor; the picks into picks[1 .. nd]
 def dflash_walk(dr : DflashDrafter; tok, nd : int64; cids : array<int64>; cvals, hsel : array<float>; var picks : array<int64>) {
     dflash_walk_with(dr, tok, nd, cids, cvals, hsel, picks) $(_r : int64; scores : array<float>) : int64 {
-        return dflash_first_best(scores, dr.topk)
+        let b = dflash_first_best(scores, dr.topk)
+        if (g_dflash_walk_steps_on) {
+            walk_step_record(cids, scores, dr.topk, _r, b)
+        }
+        return b
     }
 }
 
