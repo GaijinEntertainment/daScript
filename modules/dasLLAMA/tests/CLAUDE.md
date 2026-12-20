@@ -5965,7 +5965,8 @@ tensor and a scale of two values. Both cells pin the draft-head lever on (`with_
 `test_mlx_qwen4exp.das` - model-free cells over a synthetic qwen4_exp snapshot (`test_qwen4exp_snapshot_meta`: the
 family's KVs, the I64 hash constants, the per-tensor quantization entry, the zero-centred gains, the indexer's row split,
 the draft head's column concat, the refuse-or-map rule under the head's prefix, the n-gram table's row shards and the
-`ngram_row_a4g32` decoder, `hc_planes_unserved` as a function), then the stocked Flash-Next pack against its GGUF
+`ngram_row_a4g32` decoder, `hc_planes_unserved` as a function; `test_qwen4exp_layer_kinds`: the indexer's ratio by
+`layer_types` name, an unknown name refused), then the stocked Flash-Next pack against its GGUF
 oracles (`test_qwen4exp_pack_kvs`, `test_qwen4exp_pack_tensors`) tensor by tensor through small windows - never a model
 load: the BF16 shards for the trunk, the shared-head Q8_0 sidecar for the draft head, the served IQ4_XS file for the
 KVs; the pack cells skip where the pack or its oracles are not stocked.

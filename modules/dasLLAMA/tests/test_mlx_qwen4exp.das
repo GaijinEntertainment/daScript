@@ -73,7 +73,7 @@ def private ng_shard(base : string; s : int) : array<tuple<name : string; dtype 
 //! a one-layer qwen4_exp snapshot: a zero-centred q_norm and hc gain, the plain deltanet gain, an inject, the indexer's fused
 //! q|k projection (2 x 2 query rows, 2 key rows), the n-gram constants and the draft head's two input projections; with `stray`
 //! one draft-head tensor no GGUF name maps
-def private write_fn_snapshot(stray : bool) : string {
+def private write_fn_snapshot(stray : bool; layer_kind : string = "full_attention") : string {
     var err = ""
     let dir = create_temp_directory("dasllama_st_fn_", err)
     return "" if (!empty(err))
@@ -105,7 +105,7 @@ def private write_fn_snapshot(stray : bool) : string {
     if (stray) {
         ts |> emplace((name = "mtp.unknown_norm.weight", dtype = "BF16", shape = "[4]", data <- half_bytes([1.0, 1.0, 1.0, 1.0], true)))
     }
-    let ok = write_safetensors(path_join(dir, "model.safetensors"), ts) && fwrite(path_join(dir, "config.json"), FN_CONFIG)
+    let ok = write_safetensors(path_join(dir, "model.safetensors"), ts) && fwrite(path_join(dir, "config.json"), replace(FN_CONFIG, "full_attention\"", "{layer_kind}\""))
     return ok ? dir : ""
 }
 
@@ -227,6 +227,32 @@ def test_qwen4exp_snapshot_meta(t : T?) {
     }
     t |> success(refused, "a draft-head tensor no GGUF name maps refuses the snapshot, never a silent skip")
     rmdir_rec(stray)
+}
+
+//! the compress ratios of the synthetic snapshot with its one layer named `kind`; empty where the snapshot is refused
+def private layer_kind_ratios(kind : string) : array<int64> {
+    let dir = write_fn_snapshot(false, kind)
+    var ratios : array<int64>
+    try {
+        with_hf_snapshot(dir) $(m, bytes) {
+            var inscope got <- gguf_int_array(m, bytes, "qwen4exp.attention.compress_ratios")
+            ratios := got
+        }
+    } recover {
+        ratios |> clear()
+    }
+    rmdir_rec(dir)
+    return <- ratios
+}
+
+[test(description = "A qwen4_exp snapshot's layer_types give the indexer's compress ratio to a full_attention and an indexed_attention layer, 0 to a linear_attention layer, and an unknown layer name refuses the snapshot")]
+def test_qwen4exp_layer_kinds(t : T?) {
+    for (kind, want in ["full_attention", "indexed_attention", "linear_attention"], [4l, 4l, 0l]) {
+        var inscope ratios <- layer_kind_ratios(kind)
+        t |> equal(ratios, [want], "the ratio on a {kind} layer")
+    }
+    var inscope unknown <- layer_kind_ratios("no_such_attention")
+    t |> equal(length(unknown), 0, "a layer name the graph does not run refuses the snapshot")
 }
 
 //! the pack under the kapitsa model cache
