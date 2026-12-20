@@ -771,6 +771,33 @@ namespace das {
         verifyType(var->type);
         return Visitor::visitGlobalLet(var);
     }
+    void InferTypes::visitResultWaiters() {
+        while (!resolvedResults.empty()) {
+            auto callee = resolvedResults.back();
+            resolvedResults.pop_back();
+            auto it = resultWaiters.find(callee);
+            if (it == resultWaiters.end()) continue;
+            auto waiters = das::move(it->second);
+            resultWaiters.erase(it);
+            for (auto waiter : waiters) {
+                if (canVisitFunction(waiter)) {
+                    waiter->visit(*this);
+                }
+            }
+        }
+    }
+    void InferTypes::visitProgram(Program *prog) {
+        visitResultWaiters();
+        resultWaiters.clear();
+        PassVisitor::visitProgram(prog);
+    }
+    void InferTypes::waitForResult(Function *callee) {
+        if (!func || callee == func) return;
+        auto & waiters = resultWaiters[callee];
+        if (waiters.empty() || waiters.back() != func) {
+            waiters.push_back(func);
+        }
+    }
     // src/ast/ARCHITECTURE_INFER.md#fold-memo-collect
     bool InferTypes::canVisitFunction(Function *fun) {
         if ( gcLastCount ) {
@@ -1006,6 +1033,9 @@ namespace das {
         blockLets.clear();
         oneReturn = nullptr;
         returnCount = 0;
+        if (!func->result->isAutoOrAlias() && resultWaiters.find(func) != resultWaiters.end()) {
+            resolvedResults.push_back(func);
+        }
         func = nullptr;
         return Visitor::visit(that);
     }
@@ -1327,6 +1357,7 @@ namespace das {
                       expr->at, CompilationError::cant_address_template_function);
                 expr->type = nullptr;
             } else if (expr->type->isUnresolved()) {
+                if (expr->func->result->isAutoOrAlias()) waitForResult(expr->func);
                 reportPendingType(expr->target, expr->at);
                 expr->type = nullptr;
             } else {
@@ -6807,7 +6838,7 @@ namespace das {
                 }
             }
         }
-        if (expr->func) {
+        if (expr->func && expr->type) {
             for (const auto &ann : expr->func->annotations) {
                 if (ann->annotation->rtti_isFunctionAnnotation()) {
                     auto fnAnn = static_cast<FunctionAnnotation*>(ann->annotation);

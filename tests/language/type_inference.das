@@ -4,6 +4,10 @@ options no_unused_function_arguments = false
 
 require dastest/testing_boost public
 require math
+require daslib/templates
+require daslib/ast_boost
+require daslib/fio
+require daslib/strings_boost
 
 struct ThreeInts {
     a : int
@@ -450,4 +454,148 @@ def test_literal_takes_target_type(t : T?) {
         t |> equal(length(named._0), 0)
         t |> equal(named._1, 5)
     }
+}
+
+def private auto_chain_01(x : int) => auto_chain_02(x) + 1
+def private auto_chain_02(x : int) => auto_chain_03(x) + 1
+def private auto_chain_03(x : int) => auto_chain_04(x) + 1
+def private auto_chain_04(x : int) => auto_chain_05(x) + 1
+def private auto_chain_05(x : int) => auto_chain_06(x) + 1
+def private auto_chain_06(x : int) => auto_chain_07(x) + 1
+def private auto_chain_07(x : int) => auto_chain_08(x) + 1
+def private auto_chain_08(x : int) => auto_chain_09(x) + 1
+def private auto_chain_09(x : int) => auto_chain_10(x) + 1
+def private auto_chain_10(x : int) => auto_chain_11(x) + 1
+def private auto_chain_11(x : int) => auto_chain_12(x) + 1
+def private auto_chain_12(x : int) => auto_chain_13(x) + 1
+def private auto_chain_13(x : int) => auto_chain_14(x) + 1
+def private auto_chain_14(x : int) => auto_chain_15(x) + 1
+def private auto_chain_15(x : int) => auto_chain_16(x) + 1
+def private auto_chain_16(x : int) => auto_chain_17(x) + 1
+def private auto_chain_17(x : int) => auto_chain_18(x) + 1
+def private auto_chain_18(x : int) => auto_chain_19(x) + 1
+def private auto_chain_19(x : int) => auto_chain_20(x) + 1
+def private auto_chain_20(x : int) => auto_chain_21(x) + 1
+def private auto_chain_21(x : int) => auto_chain_22(x) + 1
+def private auto_chain_22(x : int) => auto_chain_23(x) + 1
+def private auto_chain_23(x : int) => auto_chain_24(x) + 1
+def private auto_chain_24(x : int) => auto_chain_25(x) + 1
+def private auto_chain_25(x : int) => auto_chain_26(x) + 1
+def private auto_chain_26(x : int) => auto_chain_27(x) + 1
+def private auto_chain_27(x : int) => auto_chain_28(x) + 1
+def private auto_chain_28(x : int) => auto_chain_29(x) + 1
+def private auto_chain_29(x : int) => auto_chain_30(x) + 1
+def private auto_chain_30(x : int) => auto_chain_31(x) + 1
+def private auto_chain_31(x : int) => auto_chain_32(x) + 1
+def private auto_chain_32(x : int) => auto_chain_33(x) + 1
+def private auto_chain_33(x : int) => auto_chain_34(x) + 1
+def private auto_chain_34(x : int) => auto_chain_35(x) + 1
+def private auto_chain_35(x : int) => auto_chain_36(x) + 1
+def private auto_chain_36(x : int) => auto_chain_37(x) + 1
+def private auto_chain_37(x : int) => auto_chain_38(x) + 1
+def private auto_chain_38(x : int) => auto_chain_39(x) + 1
+def private auto_chain_39(x : int) => auto_chain_40(x) + 1
+def private auto_chain_40(x : int) => auto_chain_41(x) + 1
+def private auto_chain_41(x : int) => auto_chain_42(x) + 1
+def private auto_chain_42(x : int) => auto_chain_43(x) + 1
+def private auto_chain_43(x : int) => auto_chain_44(x) + 1
+def private auto_chain_44(x : int) => auto_chain_45(x) + 1
+def private auto_chain_45(x : int) => auto_chain_46(x) + 1
+def private auto_chain_46(x : int) => auto_chain_47(x) + 1
+def private auto_chain_47(x : int) => auto_chain_48(x) + 1
+def private auto_chain_48(x : int) => auto_chain_49(x) + 1
+def private auto_chain_49(x : int) => auto_chain_50(x) + 1
+def private auto_chain_50(x : int) => auto_chain_51(x) + 1
+def private auto_chain_51(x : int) => auto_chain_52(x) + 1
+def private auto_chain_52(x : int) => auto_chain_53(x) + 1
+def private auto_chain_53(x : int) => auto_chain_54(x) + 1
+def private auto_chain_54(x : int) => auto_chain_55(x) + 1
+def private auto_chain_55(x : int) => auto_chain_56(x) + 1
+def private auto_chain_56(x : int) => auto_chain_57(x) + 1
+def private auto_chain_57(x : int) => auto_chain_58(x) + 1
+def private auto_chain_58(x : int) => auto_chain_59(x) + 1
+def private auto_chain_59(x : int) => auto_chain_60(x) + 1
+def private auto_chain_60(x : int) => x
+
+[test(description = "a call chain of functions with inferred results, each declared before its callee and deeper than the infer pass limit, compiles")]
+def test_auto_result_chain_declared_caller_first(t : T?) {
+    t |> equal(auto_chain_01(1), 60)
+}
+
+[template(a)]
+def private make_empty_of(n : int; a : auto(TT)) : array<TT -const -#> {
+    var res : array<TT -const -#>
+    res |> resize(n)
+    return <- res
+}
+
+def private empty_of_later_count() {
+    let n = later_count()
+    let arr <- make_empty_of(n, type<uint8>)
+    return length(arr)
+}
+
+def private later_count() => 3
+
+[test(description = "a caller revisited once a later function's result is inferred calls a template generic whose instance is not inferred yet, and still gets its element type")]
+def test_revisited_caller_calls_template_generic(t : T?) {
+    t |> equal(empty_of_later_count(), 3)
+}
+
+def private addr_cycle_source() : string {
+    return [
+        "options gen2",
+        "",
+        "let N = M + 1",
+        "let M = 2",
+        "",
+        "def f(a : int[N]) : int \{",
+        "    let _g = @@g",
+        "    return length(a)",
+        "\}",
+        "",
+        "def g(a : int[N]) : int \{",
+        "    let _f = @@f",
+        "    return length(a) + 1",
+        "\}",
+        ""
+    ] |> join("\n")
+}
+
+[test(description = "two functions that take each other's address while the dimension of their argument is still unresolved compile")]
+def test_address_cycle_with_pending_dimension(t : T?) {
+    let path = path_join(get_das_root(), "tests/language/_addr_cycle_fixture.das")
+    var inscope access <- make_file_access("")
+    set_file_source(access, path, addr_cycle_source())
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.threadlock_context = true
+            let group = unsafe(addr(mg))
+            compile_file(path, access, group, cop) $ [unused_argument(_p)] (ok; _p; issues) {
+                t |> success(ok, "the fixture compiles: {issues}")
+            }
+        }
+    }
+}
+
+def private addr_auto_f(x : int) {
+    let _g = @@addr_auto_g
+    return x + 1
+}
+
+def private addr_auto_g(x : int) {
+    let _f = @@addr_auto_f
+    return x + 2
+}
+
+def private addr_auto_self(x : int) {
+    let _self = @@addr_auto_self
+    return x + 3
+}
+
+[test(description = "functions with inferred results that take each other's address, or their own, compile")]
+def test_address_cycle_with_inferred_results(t : T?) {
+    t |> equal(addr_auto_f(1), 2)
+    t |> equal(addr_auto_g(1), 3)
+    t |> equal(addr_auto_self(1), 4)
 }

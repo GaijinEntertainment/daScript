@@ -1966,6 +1966,7 @@ namespace das {
                 return nullptr;
             }
             if (funcC->result->baseType == Type::autoinfer) {
+                waitForResult(funcC);
                 if ( cerr != InferCallError::tryOperator ) {
                     error("cannot infer type for function call '" + expr->name + "' with 'auto' return type", "", "", expr->at, CompilationError::invalid_function_result);
                     return nullptr;
@@ -1981,6 +1982,7 @@ namespace das {
             } else if (!funcC->result->isAutoOrAlias()) {
                 TypeDecl::clone(expr->type, funcC->result);
             } else {
+                waitForResult(funcC);
                 reportPendingType(expr->name, expr->at);
             }
             // infer FORWARD types
