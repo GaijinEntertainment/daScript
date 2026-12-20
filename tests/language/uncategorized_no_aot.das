@@ -395,3 +395,19 @@ def test_generator_module_with(t : T?) {
         }
     }
 }
+
+[test(description = "a field of an apply walk whose static_if arm folds away leaves no NOP node in the simulated function, with or without an annotation on the block", timeout = 1200)]
+def test_folded_apply_field_leaves_no_nop(t : T?) {
+    if (get_running_platform_name() == "emscripten") {
+        t |> skip("no child process on the web")
+        return
+    }
+    let fixture = path_join(get_das_root(), "tests/language/_fixture_apply_nodes.das")
+    var output : string
+    let argv <- [get_das_exe(), "-dasroot", get_das_root(), "-no-module-cache", fixture]
+    let rc = run_and_capture(argv, output, child_deadline(20.0))
+    t |> equal(0, rc, "the child ran, got:\n{output}")
+    t |> success(output |> contains("only_b 4"), "the plain walk printed its value, got:\n{output}")
+    t |> success(output |> contains("only_b_annotated 6"), "the annotated walk printed its value")
+    t |> success(!(output |> contains("(NOP")), "no NOP node in the dump, got:\n{output}")
+}
