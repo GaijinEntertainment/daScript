@@ -116,7 +116,8 @@ def bounded_file_writer_handles_slow_peer_and_keepalive(t : T?) {
     }
 }
 
-//! a peer asks for `path` and leaves once the server holds its writer
+//! a peer asks for `path`, reads nothing, and leaves once the server
+//! holds its writer
 def private ask_and_leave(var server : FileStreamServer?; path : string) : bool {
     server.held = null
     var peer = new WirePeer()
@@ -128,8 +129,13 @@ def private ask_and_leave(var server : FileStreamServer?; path : string) : bool 
     let ask = "GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n"
     let asked = peer->connect("127.0.0.1", server->bound_port()) && peer->write_text(ask)
     return false if (!asked)
-    let held = pump(server, peer, $ => (server.held != null
-        && is_writer_connected(server.server, server.held)))
+    var held = false
+    for (_ in range(3000)) {
+        server->tick()
+        held = server.held != null && is_writer_connected(server.server, server.held)
+        break if (held)
+        sleep(1u)
+    }
     return false if (!held)
     peer->close()
     return pump(server, peer, $ => !is_writer_connected(server.server, server.held))
