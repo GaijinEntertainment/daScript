@@ -2868,6 +2868,14 @@ def jit_converts_halves() : bool {
     return false
 }
 
+//! The CPU features the dasAsm JIT has encodings for, as the bits
+//! of `CpuFeatures` (`daslib/cpu_class`), in code that JIT compiled.
+//! 0 on every other tier.
+[sideeffects]
+def jit_asm_features() : uint {
+    return 0u
+}
+
 def consume_argument(var a : auto(TT)&) : TT& {
     unsafe {
         return <- a

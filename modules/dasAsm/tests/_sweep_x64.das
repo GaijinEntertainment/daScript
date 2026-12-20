@@ -361,14 +361,12 @@ def private sweep_sse(var a : Asm; mems : array<Mem>; // nolint:STYLE037 one arm
                 a |> pshufd(xmm(di), xmm(si), imm)
                 report(a, "pshufd {xmm(di)}, {xmm(si)}, {imm}", blk)
             }
-            a |> pmulld(xmm(di), xmm(si))
-            report(a, "pmulld {xmm(di)}, {xmm(si)}", blk)
             a |> sse(Sse.movmskps, gp(32, di), xmm(si))
             report(a, "movmskps {gp(32, di)}, {xmm(si)}", blk)
             a |> sse(Sse.pmovmskb, gp(32, di), xmm(si))
             report(a, "pmovmskb {gp(32, di)}, {xmm(si)}", blk)
         }
-        for (op in fixed_array(Sse.pslld, Sse.psrld, Sse.psrad)) {
+        for (op in fixed_array(Sse.pslld, Sse.psrld, Sse.psrad, Sse.psllw, Sse.psrlw, Sse.psraw)) {
             for (imm in fixed_array(0, 1, 16, 31)) {
                 a |> pshift(op, xmm(di), imm)
                 report(a, "{op} {xmm(di)}, {imm}", blk)
@@ -409,6 +407,7 @@ def private sweep_sse_rows(var a : Asm; blk : block<(text : string; code : strin
     for (di in GP_IDX) {
         for (si in GP_IDX) {
             for (op in each(Sse38.pshufb)) {
+                continue if (is_vex_only(op))
                 a |> sse38(op, xmm(di), xmm(si))
                 report(a, "{op} {xmm(di)}, {xmm(si)}", blk)
             }
@@ -421,6 +420,242 @@ def private sweep_sse_rows(var a : Asm; blk : block<(text : string; code : strin
                 report(a, "roundps {xmm(di)}, {xmm(si)}, {imm}", blk)
                 a |> roundsd(xmm(di), xmm(si), imm)
                 report(a, "roundsd {xmm(di)}, {xmm(si)}, {imm}", blk)
+            }
+        }
+    }
+}
+
+//! the text of `op dst, src` in the VEX encoding: its destination is
+//! named twice where the instruction reads it
+def private vex_text(name : string; reads_dst : bool; dst, src : string) : string =>
+    reads_dst ? "v{name} {dst}, {dst}, {src}" : "v{name} {dst}, {src}"
+
+//! true for a sum or a product of every float lane: its sources are
+//! never exchanged
+def private keeps_order(op : Sse) : bool =>
+    op == Sse.addps || op == Sse.mulps
+
+let private LANE_SHIFTS = fixed_array(Sse.pslld, Sse.psrld, Sse.psrad, Sse.psllw, Sse.psrlw,
+                                      Sse.psraw)
+
+//! true for a row that shifts lanes by a count in an xmm register,
+//! whatever the width of the lanes' register
+def private shifts_by_register(op : Sse) : bool => LANE_SHIFTS |> has_value(op)
+
+//! true for an `Sse` row that has a 256-bit form
+def private has_wide_form(op : Sse) : bool {
+    let prefix = (uint(op) >> 8u) & 0xff
+    return op == Sse.movdqu || op == Sse.cvttps2dq if (prefix == 0xf3)
+    return (prefix != 0xf2 && op != Sse.movlps && op != Sse.ucomiss && op != Sse.ucomisd
+        && !shifts_by_register(op))
+}
+
+def private sweep_vex_rows(var a : Asm; mems : array<Mem>; // nolint:STYLE037,STYLE038 arm per form
+                           blk : block<(text : string; code : string) : void>) {
+    for (op in each(Sse.movss)) {
+        let from_gp = op == Sse.cvtsi2ss || op == Sse.cvtsi2sd
+        let to_gp = (op == Sse.cvttss2si || op == Sse.cvttsd2si || op == Sse.movmskps
+            || op == Sse.pmovmskb)
+        let widths = has_wide_form(op) ? fixed_array(128, 256) : fixed_array(128, 128)
+        for (width, round in widths, count()) {
+            continue if (round == 1 && width == 128)
+            for (di in GP_IDX) {
+                for (si in GP_IDX) {
+                    for (bits in fixed_array(32, 64)) {
+                        let narrow = !to_gp || op == Sse.movmskps || op == Sse.pmovmskb
+                        continue if ((bits == 64 && !from_gp && narrow) || op == Sse.movlps)
+                        let dst = to_gp ? gp(bits, di) : vec_of(xmm(di), width)
+                        let src = from_gp ? gp(bits, si) : vec_of(xmm(si), width)
+                        a |> sse(op, dst, src)
+                        //! llvm-mc exchanges the sources of a float sum or product
+                        //! for the short prefix, which answers the other NaN of
+                        //! two; the long prefix is asked for by name
+                        let kept = keeps_order(op) && si > 7 && di < 8 ? "\{vex3\} " : ""
+                        report(a, kept + vex_text("{op}", takes_first(op, false), "{dst}", "{src}"),
+                               blk)
+                    }
+                }
+            }
+            continue if (from_gp || op == Sse.movmskps || op == Sse.pmovmskb)
+            for (di in FEW_IDX) {
+                let dst = to_gp ? gp(32, di) : vec_of(xmm(di), width)
+                for (m in mems) {
+                    a |> sse(op, dst, m)
+                    report(a, vex_text("{op}", takes_first(op, true), "{dst}", mem_text(m)), blk)
+                }
+            }
+            continue if ((uint(op) >> 16u) == 0u)
+            for (si in FEW_IDX) {
+                for (m in mems) {
+                    a |> sse_store(op, m, vec_of(xmm(si), width))
+                    report(a, "v{op} {mem_text(m)}, {vec_of(xmm(si), width)}", blk)
+                }
+            }
+        }
+    }
+    for (width in fixed_array(128, 256)) {
+        for (di in GP_IDX) {
+            let d = vec_of(xmm(di), width)
+            for (si in GP_IDX) {
+                let s = vec_of(xmm(si), width)
+                for (op in LANE_SHIFTS) {
+                    a |> sse(op, d, xmm(si))
+                    report(a, "v{op} {d}, {d}, {xmm(si)}", blk)
+                }
+                for (imm in fixed_array(0, 0x55, 0xe4, 0xff)) {
+                    a |> shufps(d, s, imm)
+                    report(a, "vshufps {d}, {d}, {s}, {imm}", blk)
+                    a |> pshufd(d, s, imm)
+                    report(a, "vpshufd {d}, {s}, {imm}", blk)
+                }
+                for (op in each(Sse38.pshufb)) {
+                    let widens = op == Sse38.pmovsxbw || op == Sse38.pmovzxbw
+                    let from = widens ? xmm(si) : s
+                    a |> sse38(op, d, from)
+                    report(a, vex_text("{op}", takes_first(2u, 0x66, uint(op), false), "{d}",
+                                       "{from}"), blk)
+                }
+                for (imm in fixed_array(0, 1, 2, 4)) {
+                    a |> cmpps(d, s, imm)
+                    report(a, "vcmpps {d}, {d}, {s}, {imm}", blk)
+                    a |> cmppd(d, s, imm)
+                    report(a, "vcmppd {d}, {d}, {s}, {imm}", blk)
+                }
+                for (imm in fixed_array(0, 1, 2, 3, 8, 9)) {
+                    a |> roundps(d, s, imm)
+                    report(a, "vroundps {d}, {s}, {imm}", blk)
+                }
+            }
+            for (op in LANE_SHIFTS) {
+                for (imm in fixed_array(0, 1, 16, 31)) {
+                    a |> pshift(op, d, imm)
+                    report(a, "v{op} {d}, {d}, {imm}", blk)
+                }
+            }
+        }
+    }
+    for (xi in GP_IDX) {
+        for (gi in GP_IDX) {
+            for (imm in fixed_array(0, 1, 2, 3, 8, 9)) {
+                a |> roundsd(xmm(xi), xmm(gi), imm)
+                report(a, "vroundsd {xmm(xi)}, {xmm(xi)}, {xmm(gi)}, {imm}", blk)
+            }
+            a |> movd(xmm(xi), gp(32, gi))
+            report(a, "vmovd {xmm(xi)}, {gp(32, gi)}", blk)
+            a |> movd(gp(32, gi), xmm(xi))
+            report(a, "vmovd {gp(32, gi)}, {xmm(xi)}", blk)
+            a |> movd(xmm(xi), gp(64, gi))
+            report(a, "vmovq {xmm(xi)}, {gp(64, gi)}", blk)
+            a |> movd(gp(64, gi), xmm(xi))
+            report(a, "vmovq {gp(64, gi)}, {xmm(xi)}", blk)
+        }
+    }
+    for (di in FEW_IDX) {
+        for (m in mems) {
+            for (op in each(Sse38.pshufb)) {
+                let widens = op == Sse38.pmovsxbw || op == Sse38.pmovzxbw
+                for (width in fixed_array(128, 256)) {
+                    let d = vec_of(xmm(di), width)
+                    a |> sse38(op, d, m)
+                    let half = width == 128 ? "qword" : "xmmword"
+                    let from = widens ? "{half} ptr {mem_text(m)}" : mem_text(m)
+                    report(a, vex_text("{op}", takes_first(2u, 0x66, uint(op), true), "{d}", from),
+                           blk)
+                }
+            }
+        }
+    }
+    for (yi in GP_IDX) {
+        for (xi in GP_IDX) {
+            for (imm in fixed_array(0, 0xd8)) {
+                a |> vpermq(ymm(yi), ymm(xi), imm)
+                report(a, "vpermq {ymm(yi)}, {ymm(xi)}, {imm}", blk)
+            }
+            for (imm in fixed_array(0, 1)) {
+                a |> vinsertf128(ymm(yi), xmm(xi), imm)
+                report(a, "vinsertf128 {ymm(yi)}, {ymm(yi)}, {xmm(xi)}, {imm}", blk)
+                a |> vextractf128(xmm(xi), ymm(yi), imm)
+                report(a, "vextractf128 {xmm(xi)}, {ymm(yi)}, {imm}", blk)
+            }
+        }
+    }
+    sweep_three_operands(a, mems, blk)
+    for (di in GP_IDX) {
+        for (si in GP_IDX) {
+            for (floats in fixed_array(xmm(di), ymm(di))) {
+                a |> vcvtph2ps(floats, xmm(si))
+                report(a, "vcvtph2ps {floats}, {xmm(si)}", blk)
+                for (imm in fixed_array(0, 3)) {
+                    a |> vcvtps2ph(xmm(si), floats, imm)
+                    report(a, "vcvtps2ph {xmm(si)}, {floats}, {imm}", blk)
+                }
+            }
+        }
+    }
+    a |> vzeroupper()
+    report(a, "vzeroupper", blk)
+}
+
+//! the VEX forms that name three operands: a destination and two
+//! sources, the second a register or memory
+def private sweep_three_operands(var a : Asm; mems : array<Mem>; // nolint:STYLE037 arm per form
+                                 blk : block<(text : string; code : string) : void>) {
+    for (op in each(Sse.movss)) {
+        let prefix = (uint(op) >> 8u) & 0xff
+        let moves = op == Sse.movss || op == Sse.movsd || op == Sse.movlps
+        continue if (!takes_first(op, false) || moves || shifts_by_register(op)
+                     || op == Sse.cvtsi2ss || op == Sse.cvtsi2sd)
+        let widths = has_wide_form(op) ? fixed_array(128, 256) : fixed_array(128, 128)
+        for (width, round in widths, count()) {
+            continue if (round == 1 && width == 128)
+            for (di in FEW_IDX) {
+                let d = vec_of(xmm(di), width)
+                for (fi in FEW_IDX) {
+                    let f = vec_of(xmm(fi), width)
+                    for (si in FEW_IDX) {
+                        let src = vec_of(xmm(si), width)
+                        a |> sse(op, d, f, src)
+                        let every_lane = prefix == 0u || prefix == 0x66
+                        let long_prefix = every_lane && keeps_order(op) && si > 7 && fi < 8
+                        let kept = long_prefix ? "\{vex3\} " : ""
+                        report(a, "{kept}v{op} {d}, {f}, {src}", blk)
+                    }
+                    for (m in mems) {
+                        a |> sse(op, d, f, m)
+                        report(a, "v{op} {d}, {f}, {mem_text(m)}", blk)
+                    }
+                }
+            }
+        }
+    }
+    for (width in fixed_array(128, 256)) {
+        for (di in FEW_IDX) {
+            let d = vec_of(xmm(di), width)
+            for (fi in FEW_IDX) {
+                let f = vec_of(xmm(fi), width)
+                for (si in FEW_IDX) {
+                    let src = vec_of(xmm(si), width)
+                    for (op in each(Fma.madd213ps)) {
+                        let lanes = op != Fma.madd213ss
+                        continue if (!lanes && width == 256)
+                        let stem = (op == Fma.nmadd231ps ? "vfnmadd231"
+                            : (op == Fma.madd231ps ? "vfmadd231" : "vfmadd213"))
+                        for (doubles in fixed_array(false, true)) {
+                            a |> fma(op, d, f, src, doubles)
+                            let row = "{stem}{lanes ? "p" : "s"}{doubles ? "d" : "s"}"
+                            report(a, "{row} {d}, {f}, {src}", blk)
+                        }
+                    }
+                    for (op in each(Sse38.pshufb)) {
+                        continue if (!takes_first(2u, 0x66, uint(op), false))
+                        a |> sse38(op, d, f, src)
+                        report(a, "v{op} {d}, {f}, {src}", blk)
+                    }
+                }
+                for (m in mems) {
+                    a |> fma(Fma.madd231ps, d, f, m)
+                    report(a, "vfmadd231ps {d}, {f}, {mem_text(m)}", blk)
+                }
             }
         }
     }
@@ -441,4 +676,6 @@ def sweep_x64(blk : block<(text : string; code : string) : void>) {
     sweep_sse(a, mems, blk)
     sweep_count_and_hint(a, mems, blk)
     sweep_sse_rows(a, blk)
+    a.vex = true
+    sweep_vex_rows(a, few, blk)
 }

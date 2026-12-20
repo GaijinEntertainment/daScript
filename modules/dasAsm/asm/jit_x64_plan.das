@@ -6,6 +6,7 @@ module jit_x64_plan shared public
 require asm/asm_x64
 require asm/jit_x64_frame
 require asm/jit_x64_intrin
+require asm/jit_x64_intrin_mem
 require daslib/ast_boost
 require daslib/cmp
 require daslib/rtti
@@ -36,10 +37,114 @@ struct private Candidate {
     //! statement of that block to use it ended: the walk's clock, its
     //! count of calls, and the statement
     fp : bool   //! its register is an xmm one
+    wide : bool //! a wide vector of 32 bytes: its register is a ymm one
+    loops : int //! how many loops were open where it is declared
+    //! its latest read: the node, how many calls and loops the walk had
+    //! met and opened by then, and how many reads the walk's clock has
+    //! seen at its present tick
+    read_node : uint64
+    read_calls : int
+    read_loops : int
+    read_tick : int = -1
+    tick_reads : int
+    //! how many calls the walk had met once a call took that read as an
+    //! argument with no call between the two, -1 when none did or the
+    //! variable was used since
+    taken_after : int = -1
+    //! that call is the one call in its scope, and its last use: the
+    //! register is the variable's up to there
+    ends_in_call : bool
     depth : int
     last_at : int = -1
     last_calls : int
     last_statement : uint64
+}
+
+//! walks a function that has wide candidates and finds the ones a
+//! register cannot take. A register takes a use that reads the
+//! variable's value or writes it whole; a lane, the variable's
+//! address or a reference to it keeps the variable in memory. The
+//! compiler marks every wide variable that is written as
+//! address-taken, so that mark says nothing here
+class private WideUses : AstConstVisitor {
+    wide : table<uint64>        //! the wide candidates, by variable
+    whole : table<uint64>       //! the uses a register takes, by node
+    kept : table<uint64>        //! the variables with a use it does not take
+
+    def override preVisitExprRef2Value(expr : ExprRef2Value const?) : void {
+        whole |> insert(intptr(expr.subexpr))
+    }
+
+    def override preVisitExprCopy(expr : ExprCopy const?) : void {
+        whole |> insert(intptr(expr.left))
+        whole |> insert(intptr(expr.right))
+    }
+
+    def override preVisitExprReturn(expr : ExprReturn const?) : void {
+        if (expr.subexpr != null && !expr.returnFlags.returnReference) {
+            whole |> insert(intptr(expr.subexpr))
+        }
+    }
+
+    def override preVisitExprLetVariable(expr : ExprLet const?; arg : Variable const?;
+                                         lastArg : bool) : void {
+        if (arg.init != null && !arg._type.flags.ref) {
+            whole |> insert(intptr(arg.init))
+        }
+    }
+
+    //! a wide vector read as another wide type of its size is read whole
+    def override preVisitExprCast(expr : ExprCast const?) : void {
+        let from = expr.subexpr
+        let t = expr._type
+        if (t.isWideVectorType && !t.isArray && t.sizeOf == 32 && from is ExprVar
+                && !(from as ExprVar).varFlags.write) {
+            whole |> insert(intptr(from))
+        }
+    }
+
+    //! an argument a function takes by value is read whole
+    def override preVisitExprCall(expr : ExprCall const?) : void {
+        return if (expr.func == null)
+        for (arg, par in expr.arguments, expr.func.arguments) {
+            if (!par._type.flags.ref) {
+                whole |> insert(intptr(arg))
+            }
+        }
+    }
+
+    //! an operator that assigns to a wide variable works the whole of it
+    //! where it is when its lanes have the instructions: the operators
+    //! `lanes_op2` lowers with both sides of one type, or a count or a
+    //! float on the right
+    def override preVisitExprOp2(expr : ExprOp2 const?) : void {
+        let lt = expr.left._type
+        return if (!lt.isWideVectorType || lt.isArray
+                   || (expr.func != null && !expr.func.flags.builtIn))
+        let op = string(expr.op)
+        let k = lane_kind(lt)
+        let same = lt.baseType == expr.right._type.baseType && !expr.right._type.isArray
+        let bitwise = op == "&=" || op == "|=" || op == "^="
+        let rb = expr.right._type.baseType
+        let count = rb == Type.tInt || rb == Type.tUInt
+        let scale = rb == (k.fp ? Type.tFloat : (k.signed ? Type.tInt : Type.tUInt))
+        if (k.half) {
+            return
+        } elif (same && (op == "+=" || op == "-=" || op == "*=" || (op == "/=" && k.fp)
+                || (bitwise && !k.fp))) {
+            whole |> insert(intptr(expr.left))
+        } elif (k.bytes == 4 && scale && (op == "*=" || (op == "/=" && k.fp))) {
+            whole |> insert(intptr(expr.left))
+        } elif (!k.fp && count && (op == "<<=" || op == ">>=")) {
+            whole |> insert(intptr(expr.left))
+        }
+    }
+
+    def override visitExprVar(expr : ExprVar const?) : void {
+        if (wide |> key_exists(intptr(expr.variable)) && !(whole |> key_exists(intptr(expr)))) {
+            kept |> insert(intptr(expr.variable))
+        }
+    }
 }
 
 //! walks a function before it is emitted and counts what the emitter
@@ -67,6 +172,17 @@ class private JitPlanner : AstConstVisitor {
     //! the candidates the statement being walked uses, each perhaps more
     //! than once
     touched : array<int>
+    wide_ops : bool     //! some operator or call takes or makes a wide vector
+    //! what the code is built for: it says which wide variable may live
+    //! in a ymm register, and which builtin compiles in place
+    features : CpuFeatures
+    fused_runtime : bool    //! the program's `vecmath_fma`
+    wide_candidates : int   //! how many candidates are wide
+    tail_calls : table<uint64>  //! the calls a return hands straight back
+    //! by open loop, whether it runs over an iterator, which the runtime
+    //! closes on any way out of the loop but its end
+    over_iterator : array<bool>
+    taken : array<int>      //! the candidates the call being walked takes the last read of
 
     def use_weight() : int64 => 1l << (3l * int64(min(depth, 8)))
 
@@ -84,8 +200,91 @@ class private JitPlanner : AstConstVisitor {
     //! a builtin with a handler compiles in place, and so does the range
     //! call a loop takes its ends from; every other call is one
     def override visitExprCall(expr : ExprCall const?) : void {
+        wide_ops ||= expr._type.isWideVectorType
+        for (arg in expr.arguments) {
+            wide_ops ||= arg._type.isWideVectorType
+        }
         return if (range_sources |> key_exists(intptr(expr)))
-        if (expr.func == null || !expr.func.flags.builtIn || !is_jit_intrinsic(expr.func)) {
+        let lowered = (expr.func != null && (expr.func.flags.builtIn || is_isa_verb(expr.func))
+            && is_jit_intrinsic(expr.func, features, fused_runtime))
+        wide_ops ||= lowered && is_ymm_verb(expr.func, features)
+        return if (lowered && !copies_unknown_size(expr))
+        let das_call = expr.func != null && !expr.func.flags.builtIn
+        //! nothing of the function runs after a call a return hands back
+        return if (das_call && tail_calls |> key_exists(intptr(expr)))
+        if (das_call && !empty(candidates) && takes_native_entry(expr.func)) {
+            takes_last_reads(expr)
+        }
+        calls ++
+        for (at in taken) {
+            candidates[at].taken_after = calls
+        }
+        taken |> clear()
+    }
+
+    //! the whole number a constant node holds, -1 for any other node
+    def constant_size(e : Expression const?) : int64 {
+        return int64((e as ExprConstInt).value) if (e is ExprConstInt)
+        return int64((e as ExprConstUInt).value) if (e is ExprConstUInt)
+        return (e as ExprConstInt64).value if (e is ExprConstInt64)
+        return int64((e as ExprConstUInt64).value) if (e is ExprConstUInt64)
+        return -1l
+    }
+
+    //! true for a `memcpy`, a `memmove` or a `memset8` the emitter leaves
+    //! to the runtime, a call: one whose size is not a constant, or is
+    //! past what it copies in place
+    def copies_unknown_size(expr : ExprCall const?) : bool {
+        return false if (!expr.func.flags.builtIn || length(expr.arguments) != 3)
+        let name = string(expr.func.name)
+        return false if (name != "memcpy" && name != "memmove" && name != "memset8")
+        return !copies_in_place(name, constant_size(expr.arguments[2]))
+    }
+
+    //! a literal of a dynamic array is sized by the runtime
+    def override visitExprMakeArray(expr : ExprMakeArray const?) : void {
+        if (expr.makeArrayOnHeap && expr._type.baseType == Type.tArray) {
+            calls ++
+        }
+    }
+
+    def override visitExprBreak(expr : ExprBreak const?) : void {
+        if (!empty(over_iterator) && over_iterator[length(over_iterator) - 1]) {
+            calls ++
+        }
+    }
+
+    //! notes in `taken` each candidate whose latest read is an argument
+    //! this call takes by value, with nothing that could read it again
+    //! before the call is made: no call since the read, no other read at
+    //! this tick of the clock, which an operand still waiting could be,
+    //! and no loop open since its declaration, which would bring the
+    //! read round again
+    def takes_last_reads(expr : ExprCall const?) {
+        for (arg, par in expr.arguments, expr.func.arguments) {
+            continue if (par._type.flags.ref)
+            let named = named_variable(arg)
+            continue if (named == null)
+            let at = slot_of?[intptr(named.variable)] ?? -1
+            continue if (at < 0)
+            let c = candidates[at]
+            if (c.read_node == intptr(named) && c.read_calls == calls && c.tick_reads == 1
+                    && c.read_loops == c.loops) {
+                taken |> push(at)
+            }
+        }
+    }
+
+    def override preVisitExprReturn(expr : ExprReturn const?) : void {
+        if (expr.subexpr != null) {
+            note_tail_calls(expr.subexpr, tail_calls)
+        }
+    }
+
+    //! a return from inside a loop over an iterator closes it on the way
+    //! out, after its value is made
+    def override visitExprReturn(expr : ExprReturn const?) : void {
+        if (over_iterator |> has_value(true)) {
             calls ++
         }
     }
@@ -145,20 +344,31 @@ class private JitPlanner : AstConstVisitor {
     }
 
     //! an operator the program defines is a call, and so is a builtin one
-    //! on strings
-    def operator_calls(func : Function const?; operand : Expression const?) {
-        if ((func != null && !func.flags.builtIn) || operand._type.baseType == Type.tString) {
+    //! on strings, and one on half floats that code built for `features`
+    //! leaves to the runtime: every one without F16C, the remainder with
+    //! it
+    def operator_calls(func : Function const?; operand : Expression const?; op : das_string) {
+        let halves = half_lanes(operand._type) != 0
+        if ((func != null && !func.flags.builtIn) || operand._type.baseType == Type.tString
+                || (halves && (!features.f16c || op == "%" || op == "%="))) {
             calls ++
         }
     }
 
     def override visitExprOp1(expr : ExprOp1 const?) : void {
-        operator_calls(expr.func, expr.subexpr)
+        wide_ops ||= expr.subexpr._type.isWideVectorType
+        operator_calls(expr.func, expr.subexpr, expr.op)
     }
 
     def override visitExprOp2(expr : ExprOp2 const?) : void {
-        operator_calls(expr.func, expr.left)
+        wide_ops ||= expr.left._type.isWideVectorType || expr.right._type.isWideVectorType
+        operator_calls(expr.func, expr.left, expr.op)
     }
+
+    //! true for a wide variable that can live in a ymm register, as far
+    //! as the variable itself says: `WideUses` looks at its uses
+    def wide_wants_home(arg : Variable const?) : bool =>
+        rides(features, arg._type) && !arg.flags.aliasCMRES && !arg.flags.init_via_move
 
     def override visitExprAt(expr : ExprAt const?) : void {
         if (expr.subexpr._type.baseType == Type.tTable) {
@@ -177,6 +387,7 @@ class private JitPlanner : AstConstVisitor {
             //! an iterator is stepped by the runtime; a dynamic array is locked
             //! in place
             calls ++
+            over_iterator[length(over_iterator) - 1] = true
         } elif (range_ends_direct(source)) {
             range_sources |> insert(intptr(source))
         }
@@ -222,6 +433,10 @@ class private JitPlanner : AstConstVisitor {
             } else {
                 c.upto = c.last_at
                 c.call_free = c.last_calls == c.calls_at
+                //! one call in the scope, which took the variable's last read
+                c.ends_in_call = (!c.call_free && c.taken_after == c.last_calls
+                    && c.taken_after == c.calls_at + 1)
+                c.call_free ||= c.ends_in_call
             }
         }
     }
@@ -255,15 +470,20 @@ class private JitPlanner : AstConstVisitor {
 
     def override preVisitExprLetVariable(expr : ExprLet const?; arg : Variable const?;
                                          lastArg : bool) : void {
-        return if (empty(marks) || !wants_home(arg))
+        let wide = wide_wants_home(arg)
+        wide_ops ||= arg._type.isWideVectorType
+        return if (empty(marks) || !(wide || wants_home(arg)))
+        wide_candidates += wide ? 1 : 0
         clock ++
         slot_of |> insert(intptr(arg), length(candidates))
         touched |> push(length(candidates))
         candidates |> push(Candidate(variable = intptr(arg),
                                      body = empty(bodies) ? 0ul : bodies[length(bodies) - 1],
                                      from = clock, weight = use_weight(),
-                                     bits = home_bits(arg, false), depth = length(marks),
-                                     fp = !arg._type.flags.ref && lives_in_xmm(arg._type)))
+                                     bits = wide ? 256 : home_bits(arg, false),
+                                     depth = length(marks), wide = wide, loops = depth,
+                                     fp = wide || (!arg._type.flags.ref
+                                                   && lives_in_xmm(arg._type))))
     }
 
     //! the calls of a variable's own initializer come before it is live
@@ -280,11 +500,16 @@ class private JitPlanner : AstConstVisitor {
     //! uses count
     def parameters(fun : Function?) {
         for (arg in fun.arguments) {
-            continue if (!wants_home(arg, true))
+            let wide = wide_wants_home(arg)
+            wide_ops ||= arg._type.isWideVectorType
+            continue if (is_unread(fun, arg) || !(wide || wants_home(arg, true)))
+            wide_candidates += wide ? 1 : 0
             slot_of |> insert(intptr(arg), length(candidates))
-            candidates |> push(Candidate(variable = intptr(arg), bits = home_bits(arg, true),
-                                         depth = 1,
-                                         fp = !holds_address(arg, true) && lives_in_xmm(arg._type)))
+            candidates |> push(Candidate(variable = intptr(arg),
+                                         bits = wide ? 256 : home_bits(arg, true), depth = 1,
+                                         wide = wide,
+                                         fp = wide || (!holds_address(arg, true)
+                                                       && lives_in_xmm(arg._type))))
         }
     }
 
@@ -292,8 +517,18 @@ class private JitPlanner : AstConstVisitor {
         return if (!(expr.varFlags.local || expr.varFlags.argument) || empty(candidates))
         let at = slot_of?[intptr(expr.variable)] ?? -1
         if (at >= 0) {
-            candidates[at].weight += use_weight()
-            candidates[at].reads ++
+            var c & = unsafe(candidates[at])
+            c.weight += use_weight()
+            c.reads ++
+            if (c.read_tick != clock) {
+                c.read_tick = clock
+                c.tick_reads = 0
+            }
+            c.tick_reads ++
+            c.read_node = intptr(expr)
+            c.read_calls = calls
+            c.read_loops = depth
+            c.taken_after = -1
             //! a block body and an arm of a try reach a variable of the code
             //! around them through the frame
             let here = empty(bodies) ? 0ul : bodies[length(bodies) - 1]
@@ -305,6 +540,7 @@ class private JitPlanner : AstConstVisitor {
     def override preVisitExprFor(expr : ExprFor const?) : void {
         depth ++
         for_marks |> push(length(candidates))
+        over_iterator |> push(false)
     }
 
     //! the variable of a range source, and the address of the current
@@ -335,6 +571,7 @@ class private JitPlanner : AstConstVisitor {
 
     def override visitExprFor(expr : ExprFor const?) : void {
         depth --
+        over_iterator |> pop()
         let mark = for_marks[length(for_marks) - 1]
         for_marks |> pop()
         clock ++
@@ -343,10 +580,33 @@ class private JitPlanner : AstConstVisitor {
 
     def override preVisitExprWhile(expr : ExprWhile const?) : void {
         depth ++
+        over_iterator |> push(false)
     }
 
     def override visitExprWhile(expr : ExprWhile const?) : void {
         depth --
+        over_iterator |> pop()
+    }
+
+    //! a wide candidate with a use a register does not take lives in
+    //! memory: a second walk of the function, made only when it has such
+    //! candidates, finds them
+    def keep_wide_in_memory(fun : Function?) {
+        var uses = new WideUses()
+        for (c in candidates) {
+            if (c.wide) {
+                uses.wide |> insert(c.variable)
+            }
+        }
+        make_const_visitor(*uses) $(adapter) {
+            visit(fun, adapter)
+        }
+        for (c in candidates) {
+            c.barred ||= c.wide && uses.kept |> key_exists(c.variable)
+        }
+        unsafe {
+            delete uses
+        }
     }
 
     //! true when no candidate of `c`'s body that was given the register
@@ -370,9 +630,11 @@ class private JitPlanner : AstConstVisitor {
             continue if (!is_free(c, 100 + k, given, regs))
             given |> push(i)
             regs |> push(100 + k)
-            homes |> insert(c.variable, Home(reg = xmm(15 - k), body = c.body, call_free = true))
+            homes |> insert(c.variable,
+                            Home(reg = c.wide ? ymm(15 - k) : xmm(15 - k), body = c.body,
+                                 call_free = true, ends_at = c.ends_in_call ? c.read_node : 0ul))
             pool_bodies[c.body] |= xmm_home_bit(15 - k)
-            if (c.last_statement != 0ul) {
+            if (c.last_statement != 0ul && !c.ends_in_call) {
                 home_ends[c.last_statement] ++
             }
             return
@@ -427,15 +689,17 @@ class private JitPlanner : AstConstVisitor {
             continue if (got < 0)
             given |> push(i)
             regs |> push(got)
+            let ends = got >= KEPT_HOMES && c.ends_in_call
             homes |> insert(c.variable,
                             Home(reg = gp(c.bits, HOMES[got]), body = c.body,
                                  call_free = got >= KEPT_HOMES,
-                                 only_counts = c.counts && c.reads == 0))
+                                 only_counts = c.counts && c.reads == 0,
+                                 ends_at = ends ? c.read_node : 0ul))
             if (got < KEPT_HOMES) {
                 kept_bodies[c.body] |= 1 << HOMES[got]
             } else {
                 pool_bodies[c.body] |= 1 << got
-                if (c.last_statement != 0ul) {
+                if (c.last_statement != 0ul && !ends) {
                     home_ends[c.last_statement] ++
                 }
             }
@@ -450,20 +714,29 @@ class private JitPlanner : AstConstVisitor {
 //! statement how many variables in pool registers are needed no
 //! longer once it ends. Without `call_free` no variable takes a pool
 //! register; with `native` the function's parameters arrive in
-//! registers and are planned with its variables
+//! registers and are planned with its variables; `features` are what
+//! the code is built for and `fused_runtime` is the program's
+//! `vecmath_fma`. True when the function works on wide vectors
 def plan_homes(fun : Function?; var homes : table<uint64; Home>;
                var kept_bodies : table<uint64; int>;
                var pool_bodies : table<uint64; int>; var home_ends : table<uint64; int>;
-               call_free, native : bool; xmm_count : int; xmm_own_body_only : bool) {
-    var planner = new JitPlanner(native = native, own_body_only = xmm_own_body_only)
+               call_free, native : bool; xmm_count : int; xmm_own_body_only : bool;
+               features : CpuFeatures; fused_runtime : bool) : bool {
+    var planner = new JitPlanner(native = native, own_body_only = xmm_own_body_only,
+                                 features = features, fused_runtime = fused_runtime)
     if (native) {
         planner->parameters(fun)
     }
     make_const_visitor(*planner) $(adapter) {
         visit(fun, adapter)
     }
+    if (planner.wide_candidates != 0) {
+        planner->keep_wide_in_memory(fun)
+    }
     planner->give(homes, kept_bodies, pool_bodies, home_ends, call_free, xmm_count)
+    let wide_ops = planner.wide_ops
     unsafe {
         delete planner
     }
+    return wide_ops
 }

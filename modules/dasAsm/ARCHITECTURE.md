@@ -19,9 +19,10 @@ This document follows `ARCHITECTURE_COMMON.md` (repo root). Planned work is in `
 - `asm/jit_x64_plan.das` - which variable lives in which register.
 - `asm/jit_x64_intrin.das` - the table of the builtins the emitter lowers inline; the handlers
   sit one family a file: `_bits`, `_mem`, `_convert` (constructors and conversions), `_math`
-  (lane-by-lane float and integer math), `_vmath` (the functions the runtime computes by
+  (lane-by-lane float and integer math), `_vmath` (the functions computed by
   polynomial), `_cmp` (lane compares and select), `_idot` (the integer lattice: dots, shuffle,
-  interleaves, average), and `_common` (what the families share).
+  interleaves, average), `_x64_avx` (the verbs of `daslib/x64_avx` and the half float
+  conversions of `daslib/f16_cvt`), and `_common` (what the families share).
 - `asm/jit_x64_type_info.das` - the blob's copy of the runtime's type descriptions.
 - `asm/jit_x64_externs.das` - what each address the code reads stands for.
 - `asm/jit_x64_blob.das` - the saved blob of a JIT run, its key and its load.
@@ -71,7 +72,8 @@ key of a module and of a program), folded with the switches the command line pas
 The record key covers the sources of every module the program reaches, the binaries, the host's
 command line, the `DAS*` environment and dasAsm's own modules, so an edit of the emitter keys a
 new blob with no version to bump. `BLOB_FORMAT` names the layout of the
-file itself and is folded into the key too. No blob is saved or loaded for a program with no record key,
+file itself and is folded into the key too, and so are the features the code is built for
+(`host_features`, `asm/asm_x64.das`): a blob made for one set is not loaded for another. No blob is saved or loaded for a program with no record key,
 under `-jit-no-cache` (which clears the `jit_dll_mode` policy), under the debugger or the
 profiler, whose code holds addresses of the context, or for code that holds an address of the
 process (a pointer constant other than null, or a call of an extern no name finds again - a
@@ -98,3 +100,59 @@ too: the LLVM JIT keys its cache by hashes of the nodes simulate builds, and a c
 owns has none. Neither this JIT nor the loader of a blob takes such a context. A macro context is
 taken only when the policies ask: the JIT's own under `jit_self`, any other under
 `jit_macro_modules`.
+
+## Where a wide vector lives {#wide-values}
+
+A wide vector of 32 bytes is a value in a ymm register when the code is built for the
+instructions that work its lanes 32 bytes a step: AVX for lanes of floats, AVX2 for integer
+lanes. Any other wide vector - one of 64 bytes, or one of code built without those features - is
+a place in memory, worked 16 or 32 bytes a step. The features are the program's, not the
+host's, so one emitter serves both and the blob key names them.
+
+A value in a register is a `Loc` of kind `reg` whose register is a ymm one. A consumer that
+asks for it with `take_loc` gets the register. Every other consumer asks with `take_ref` and
+gets a place: the register is stored to bytes of the frame first. A handler written for memory
+is therefore correct as it stands, and reading the register is an optimization of that handler
+alone.
+
+A result stays in a register unless its consumer named the memory it is built in (`making`):
+then the one store goes there.
+
+A wide local lives in a ymm register, from xmm15 down beside the floats, when every use reads
+it whole or writes it whole and no call sits in its scope. Every vector register is the
+caller's to save, so a value in the pool is stored before a call as any pool value is, and a
+variable with a call in its scope lives in memory. The compiler marks every written wide
+variable as address-taken, so the planner decides from the uses themselves: a lane, an address
+or a reference keeps the variable in memory.
+
+A function that works on wide vectors clears the upper halves of the ymm registers before a
+call that takes no ymm parameter and before a return that hands back no ymm result: the code it
+calls and returns to may be SSE-encoded. A call that takes one or a return that hands one back
+keeps them, and the code on the other side, which works on wide vectors too, clears them before
+it reaches any other.
+
+## The native entry {#native-entry}
+
+A compiled function has the interpreter's entry, which C++ calls with the context, an argument
+array of 16-byte slots and the address of a result built in memory. It also has a native entry,
+which compiled code alone calls, unless the program runs under the debugger or the function
+takes a vector of three small lanes by value.
+
+At a native entry the context is in r12. A whole number, a pointer, a float as its bits and the
+address of a value that lives in memory take the general registers rdi, rsi, rdx, rcx, r8 and
+r9, the same under every host. A vector of 12 or 16 bytes takes an xmm register and a 32-byte
+wide vector that rides a ymm one, from xmm2: six of them, four under Windows, where xmm6 and up
+are kept for the C++ that calls the interpreter's entry. A wide vector that does not ride
+travels as the address of the caller's value, and the callee copies it into its own argument
+array, since the parameter is the callee's to write. A parameter past the registers of its kind
+is in the caller's outgoing arguments. A parameter nothing reads is not passed - a `type<T>`
+handed to a generic is one - unless the function runs as something other than its own code: one
+a JIT is told to leave alone, or one bound to a C function.
+
+The result comes back in rax, in xmm0, in ymm0 for a wide vector that rides, or is built at an
+address that takes the first general register.
+
+The interpreter's entry of such a function is a wrapper laid after it: it moves each parameter
+from the array to where the native entry takes it, and writes a ymm result to the address it
+was given. A call of a function that did not compile lands on a thunk that does the reverse and
+hands the call to the interpreter.

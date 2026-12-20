@@ -4,6 +4,8 @@ options rtti
 
 require dastest/testing_boost public
 require asm/asm_x64
+require asm/jit_x64
+require daslib/rtti
 require jit
 require math
 require _jit_x64_common
@@ -372,4 +374,711 @@ def test_lanes_of_their_own_type(t : T?) {
     t |> equal(lanes_of_their_own_type(a, b, s, u, h), want)
     unsafe(remove_jit(@@lanes_of_their_own_type))
     release(code)
+}
+
+[export, sideeffects, no_jit]
+def wide_arithmetic(x, y : float; p, q, n : int) : uint64 {
+    let a = vfloat8(x)
+    let b = vfloat8(y)
+    let c = vint8(p)
+    let d = vint8(q)
+    let f = a * b + a - b
+    let i = c * d + c - d
+    let same = (f == a ? 1 : 0) + (i == -c ? 2 : 0) + (-f == f ? 4 : 0) + (c == vint8(n) ? 8 : 0)
+    return fold(fold(14695981039346656037ul, f), i) + uint64(same)
+}
+
+//! how many loads of 32 unaligned bytes the code of `name` holds when
+//! it is built for `features`, or with `stores` how many stores of
+//! them: 10 or 11 after a VEX prefix that names 256 bits, no first
+//! source and none of f2, f3 and 66. With `debug` the code is built
+//! as under the debugger
+def private wide_loads_for(t : T?; name : string; features : CpuFeatures;
+                           stores : bool = false; debug : bool = false) : int {
+    let opcode = stores ? 0x11u8 : 0x10u8
+    return places_in(t, name, features, debug) $(code : array<uint8>; at : int) {
+        return code[at] == opcode && vex_map0f_at(code, at, 0x7fu, 0x7cu)
+    }
+}
+
+//! how many sums and differences of 32 bytes of lanes the code of
+//! `name` holds when it is built for `features`, of float lanes or
+//! with `ints` of 32-bit integer ones: the opcode after a VEX prefix
+//! of map 0F that names 256 bits, with no prefix for floats and 66
+//! for integers
+def private wide_steps_for(t : T?; name : string; features : CpuFeatures; ints : bool) : int {
+    return places_in(t, name, features, false) $(code : array<uint8>; at : int) {
+        let op = uint(code[at])
+        let adds = ints ? (op == 0xfeu || op == 0xfau) : (op == 0x58u || op == 0x5cu)
+        return adds && vex_map0f_at(code, at, 7u, ints ? 5u : 4u)
+    }
+}
+
+[test(description = "an operator on two wide vectors of 32-bit lanes reads 32 bytes a step where the code is built for AVX - for AVX2 when the lanes are integers - and 16 bytes a step where it is not; built for the host's features and for none above SSE4.2 the answers are the interpreter's")]
+def test_wide_vectors_step_by_features(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let avx = CpuFeatures.sse4_2 | CpuFeatures.avx
+    for (ints in fixed_array(false, true)) {
+        t |> equal(wide_steps_for(t, "wide_arithmetic", CpuFeatures.sse4_2, ints), 0,
+                   "no 32-byte step in code built for SSE4.2")
+    }
+    t |> success(wide_steps_for(t, "wide_arithmetic", avx, false) > 0,
+                 "vectors of floats take 32 bytes a step under AVX")
+    t |> equal(wide_steps_for(t, "wide_arithmetic", avx, true), 0,
+               "vectors of integers take 16 bytes a step under AVX alone")
+    t |> success(wide_steps_for(t, "wide_arithmetic", avx | CpuFeatures.avx2, true) > 0,
+                 "vectors of integers take 32 bytes a step under AVX2")
+    let x = float(g_seven) * 0.75
+    let y = float(g_seven) * -1.5
+    let p = g_seven * 100003
+    let q = -g_seven * 70001
+    for (n in fixed_array(p, 3)) {
+        let want = wide_arithmetic(x, y, p, q, n)
+        for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
+            var code = jit_these_for(t, ["wide_arithmetic"], features)
+            t |> success(has_jit_fastpath(@@wide_arithmetic), "the function is native")
+            t |> equal(wide_arithmetic(x, y, p, q, n), want)
+            unsafe(remove_jit(@@wide_arithmetic))
+            release(code)
+        }
+    }
+}
+
+[export, sideeffects, no_jit]
+def wide_in_registers(x, y : float; p, n : int) : int {
+    let a = vfloat8(x)
+    let b = vfloat8(y)
+    var f = a * b + a
+    f += b
+    f *= x
+    f = f - a
+    let fs = ((x * y + x) + y) * x - x
+    var c = vint8(p)
+    c += vint8(n)
+    c <<= 3
+    c ^= vint8(p)
+    var i = c
+    i *= n
+    i = -i
+    let cs = ((p + n) << 3) ^ p
+    let u = vuint8(i)
+    let w = unsafe(reinterpret<vint8>(u))
+    var z : vfloat8
+    z -= b
+    return ((f == vfloat8(fs) ? 1 : 0) + (c == vint8(cs) ? 2 : 0) + (i == vint8(-cs * n) ? 4 : 0)
+        + (w == i ? 8 : 0) + (z == vfloat8(-y) ? 16 : 0) + (f == b ? 32 : 0))
+}
+
+[export, sideeffects, no_jit]
+def wide_across_calls(x, y : float; p : int) : uint64 {
+    let a = vfloat8(x)
+    var f = a + vfloat8(y)
+    var h = fold(14695981039346656037ul, f)
+    f += a
+    var g = f * a
+    g[3] = y
+    h = fold(h, g)
+    let k = f - g
+    var m : vint8[2]
+    m[1] = vint8(p) + vint8(p)
+    let q = m[1]
+    m[0] = q * q
+    return fold(fold(fold(fold(h, k), f + g), m[0]), q)
+}
+
+//! the features of code built for AVX and nothing above it, or on a
+//! host that cannot run that for none above SSE4.2
+def private avx_alone_or_less() : CpuFeatures =>
+    host_features().avx ? CpuFeatures.sse4_2 | CpuFeatures.avx : CpuFeatures.sse4_2
+
+[test(description = "a 32-byte wide vector is a value in a ymm register where the code is built for AVX2: variables that are read and written whole, the operators, the operators that assign, a constructor from one scalar, a sign reinterpret and a cast between them move no 32 bytes to or from memory with a load or a store; a variable with a call in its scope, or one whose lane is written, lives in memory; built for the host's features and for none above SSE4.2 the answers are the interpreter's")]
+def test_wide_vectors_in_registers(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let avx2 = CpuFeatures.sse4_2 | CpuFeatures.avx | CpuFeatures.avx2
+    t |> equal(wide_loads_for(t, "wide_in_registers", avx2), 0,
+               "no wide vector is read from memory")
+    t |> equal(wide_loads_for(t, "wide_in_registers", avx2, true), 0,
+               "no wide vector is written to memory")
+    t |> success(wide_loads_for(t, "wide_across_calls", avx2, true) > 0,
+                 "a wide vector that lives across a call is in memory")
+    let x = float(g_seven) * 0.75
+    let y = float(g_seven) * -1.5
+    let p = g_seven * 100003
+    t |> equal(wide_in_registers(x, y, p, g_seven), 31, "the interpreter's answer")
+    let want = wide_across_calls(x, y, p)
+    for (features in fixed_array(CpuFeatures.sse4_2, avx_alone_or_less(), host_features())) {
+        var code = jit_these_for(t, ["wide_in_registers", "wide_across_calls"], features)
+        t |> success(has_jit_fastpath(@@wide_in_registers), "wide_in_registers is native")
+        t |> success(has_jit_fastpath(@@wide_across_calls), "wide_across_calls is native")
+        t |> equal(wide_in_registers(x, y, p, g_seven), 31)
+        t |> equal(wide_across_calls(x, y, p), want)
+        unsafe {
+            remove_jit(@@wide_in_registers)
+            remove_jit(@@wide_across_calls)
+        }
+        release(code)
+    }
+}
+
+[test(description = "under the debugger every wide variable lives in the frame, whatever the code is built for: each of the eight wide locals of a function that keeps them all in registers otherwise is stored there, and with interpreter frames and calls made the interpreter's way the answers are still the interpreter's, built for the host's features, for AVX alone where the host has it and for none above SSE4.2")]
+def test_wide_vectors_under_debugger(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let avx2 = CpuFeatures.sse4_2 | CpuFeatures.avx | CpuFeatures.avx2
+    t |> equal(wide_loads_for(t, "wide_in_registers", avx2, true), 0,
+               "without the debugger no wide local is stored")
+    t |> success(wide_loads_for(t, "wide_in_registers", avx2, true, true) >= 8,
+                 "under the debugger each wide local is stored in the frame")
+    let x = float(g_seven) * 0.75
+    let y = float(g_seven) * -1.5
+    let p = g_seven * 100003
+    let want = wide_across_calls(x, y, p)
+    for (features in fixed_array(CpuFeatures.sse4_2, avx_alone_or_less(), host_features())) {
+        var prog <- compiled(t, ["wide_in_registers", "wide_across_calls"], features, false, true)
+        var code = jit_install(prog, this_context())
+        t |> success(is_jit_function(@@wide_in_registers)
+                     && !has_jit_fastpath(@@wide_in_registers),
+                     "wide_in_registers is native and runs in an interpreter frame")
+        t |> success(is_jit_function(@@wide_across_calls)
+                     && !has_jit_fastpath(@@wide_across_calls),
+                     "wide_across_calls is native and runs in an interpreter frame")
+        t |> equal(wide_in_registers(x, y, p, g_seven), 31)
+        t |> equal(wide_across_calls(x, y, p), want)
+        unsafe {
+            remove_jit(@@wide_in_registers)
+            remove_jit(@@wide_across_calls)
+        }
+        release(code)
+    }
+}
+
+[export, sideeffects, no_jit]
+def three_operands(x, y : float; p, q : int) : int {
+    let a = float4(x, y, x, y)
+    let b = float4(y)
+    let s = (a + b) * a - b / a
+    let fa = vfloat8(x)
+    let fb = vfloat8(y)
+    let fs = (fa + fb) * fa - fb / fa
+    let ia = vint8(p)
+    let ib = vint8(q)
+    let iz = (((ia + ib) * ia - ib) & (ia | ib)) ^ ib
+    let c = int4(p)
+    let d = int4(q)
+    let e = (((c + d) * c - d) & (c | d)) ^ d
+    let ss = (x + y) * x - y / x
+    let es = (((p + q) * p - q) & (p | q)) ^ q
+    let sy = (y + y) * y - y / y // nolint:LINT007 the second lane divides y by itself
+    return ((s.x == ss ? 1 : 0) + (fs == vfloat8(ss) ? 2 : 0) + (iz == vint8(es) ? 4 : 0)
+        + (e.x == es && e.w == es ? 8 : 0) + (s.y == sy ? 16 : 0))
+}
+
+//! how many instructions of the code of `name`, built for `features`,
+//! name three vector registers and write the first of them from the
+//! other two: a VEX prefix, an opcode, and a ModRM byte of two
+//! registers whose destination is not the first source. A first
+//! source of xmm0 is not told from none, and is not counted
+def private three_register_forms(t : T?; name : string; features : CpuFeatures) : int {
+    return places_in(t, name, features, false) $(code : array<uint8>; at : int) {
+        let short_vex = code[at - 2] == 0xc5u8
+        return false if (!short_vex && (at < 3 || code[at - 3] != 0xc4u8))
+        let modrm = uint(code[at + 1])
+        let first = (~uint(code[at - 1]) >> 3u) & 15u
+        let high = ~uint(code[short_vex ? at - 1 : at - 2]) >> 7u
+        let dst = ((high & 1u) << 3u) | ((modrm >> 3u) & 7u)
+        return (modrm & 0xc0u) == 0xc0u && first != 0u && first != dst
+    }
+}
+
+[test(description = "in code built for AVX an operator on variables that live in registers reads each where it is and makes its answer in another register, one instruction of three registers - vectors of floats and of integers, 16 bytes and 32 - and code built for SSE4.2 has no such form; built for the host's features, for AVX alone where the host has it and for none above SSE4.2 the answers are the interpreter's")]
+def test_three_operand_operators(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let avx2 = CpuFeatures.sse4_2 | CpuFeatures.avx | CpuFeatures.avx2
+    t |> success(three_register_forms(t, "three_operands", avx2) >= 12,
+                 "each operator on two variables is one instruction of three registers")
+    t |> equal(three_register_forms(t, "three_operands", CpuFeatures.sse4_2), 0,
+               "code built for SSE4.2 has none")
+    let x = float(g_seven) * 0.75
+    let y = float(g_seven) * -1.5
+    for (features in fixed_array(CpuFeatures.sse4_2, avx_alone_or_less(), host_features())) {
+        var code = jit_these_for(t, ["three_operands"], features)
+        t |> success(has_jit_fastpath(@@three_operands), "the function is native")
+        t |> equal(three_operands(x, y, g_seven * 1003, g_seven - 90), 31)
+        unsafe(remove_jit(@@three_operands))
+        release(code)
+    }
+}
+
+[export, sideeffects, no_jit]
+def wide_pick(x, y : float; n : int) : vfloat8 {
+    let a = vfloat8(x)
+    let b = vfloat8(y)
+    return n > 3 ? a + b : a - b
+}
+
+[export, sideeffects, no_jit]
+def wide_forks(x, y : float; n : int) : int {
+    let a = vfloat8(x)
+    let b = vfloat8(y)
+    let m = (n > 3 ? a + b : a - b) * x
+    let k = n > 100 ? m : (n > 5 ? m + a : m - a)
+    let ms = (n > 3 ? x + y : x - y) * x
+    let ks = n > 100 ? ms : (n > 5 ? ms + x : ms - x)
+    return (m == vfloat8(ms) ? 1 : 0) + (k == vfloat8(ks) ? 2 : 0)
+}
+
+[export, sideeffects, no_jit]
+def wide_pick_called(x, y : float; n : int) : int =>
+    wide_pick(x, y, n) == vfloat8(n > 3 ? x + y : x - y) ? 4 : 0
+
+[test(description = "the two arms of a `?:` of wide vectors that ride leave their value in one ymm register, and a returned `?:` returns from each arm: built for AVX2 neither loads or stores 32 bytes, but for the interpreter's entry of the one that returns a wide vector, which writes it where the interpreter reads it; built for the host's features, for AVX alone where the host has it and for none above SSE4.2 each arm gives the interpreter's answer")]
+def test_wide_conditional_in_registers(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let avx2 = CpuFeatures.sse4_2 | CpuFeatures.avx | CpuFeatures.avx2
+    for (name in fixed_array("wide_pick", "wide_forks")) {
+        t |> equal(wide_loads_for(t, name, avx2), 0, "{name} reads no wide vector from memory")
+    }
+    t |> equal(wide_loads_for(t, "wide_forks", avx2, true), 0,
+               "wide_forks writes no wide vector to memory")
+    t |> equal(wide_loads_for(t, "wide_pick", avx2, true), 1,
+               "the one store of wide_pick is its interpreter's entry writing the result")
+    let x = float(g_seven) * 0.75
+    let y = float(g_seven) * -1.5
+    for (features in fixed_array(CpuFeatures.sse4_2, avx_alone_or_less(), host_features())) {
+        var code = jit_these_for(t, ["wide_pick", "wide_forks", "wide_pick_called"], features)
+        t |> success(has_jit_fastpath(@@wide_forks) && has_jit_fastpath(@@wide_pick_called),
+                     "the functions are native")
+        for (n in fixed_array(2, 4, 7, 200)) {
+            t |> equal(wide_forks(x, y, n), 3, "both forks at {n}")
+            t |> equal(wide_pick_called(x, y, n), 4, "the returned fork at {n}")
+        }
+        unsafe {
+            remove_jit(@@wide_pick)
+            remove_jit(@@wide_forks)
+            remove_jit(@@wide_pick_called)
+        }
+        release(code)
+    }
+}
+
+[export, sideeffects, no_jit]
+def adds_scaled(a, b : vfloat8; k : float) : vfloat8 => (a + b) * k
+
+[export, sideeffects, no_jit]
+def forwards_wide(a, b : vfloat8; c : bool; k : float) : vfloat8 {
+    if (c) return a - b
+    return adds_scaled(a, b, k)
+}
+
+[export, sideeffects, no_jit]
+def passes_last_use(x, y : float) : vfloat8 {
+    let v = vfloat8(x) + vfloat8(y)
+    let r = adds_scaled(v, vfloat8(y), x)
+    return r * x
+}
+
+[export, sideeffects, no_jit]
+def passes_in_a_loop(x, y : float; n : int) : vfloat8 {
+    let v = vfloat8(x) + vfloat8(y)
+    var sum = vfloat8(0.0)
+    for (_ in range(n)) {
+        sum += adds_scaled(v, vfloat8(y), x)
+    }
+    return sum
+}
+
+[export, sideeffects, no_jit]
+def reads_beside_the_call(x, y : float) : vfloat8 {
+    let v = vfloat8(x) + vfloat8(y)
+    return v * adds_scaled(v, vfloat8(y), x)
+}
+
+[export, sideeffects, no_jit]
+def passes_twice(x, y : float) : vfloat8 {
+    let v = vfloat8(x) + vfloat8(y)
+    return adds_scaled(v, v, x)
+}
+
+[export, sideeffects, no_jit]
+def last_uses(x, y : float) : int {
+    let p = passes_last_use(x, y)
+    let q = forwards_wide(p, vfloat8(y), false, x)
+    let n = forwards_wide(p, vfloat8(y), true, x)
+    let ps = ((x + y) + y) * x * x
+    let once = ((x + y) + y) * x
+    let looped = passes_in_a_loop(x, y, 3)
+    let beside = reads_beside_the_call(x, y)
+    let twice = passes_twice(x, y)
+    return ((p == vfloat8(ps) ? 1 : 0) + (q == vfloat8((ps + y) * x) ? 2 : 0)
+        + (n == vfloat8(ps - y) ? 4 : 0) + (looped == vfloat8((once + once) + once) ? 8 : 0)
+        + (beside == vfloat8((x + y) * once) ? 16 : 0)
+        + (twice == vfloat8(((x + y) + (x + y)) * x) ? 32 : 0))
+}
+
+[test(description = "a variable keeps its register up to a call that ends its use: a parameter a function only hands on to the call it returns, and a variable whose last read is an argument of a call - but not one a loop reads again, one read beside the call in its statement, or one the call takes twice. Built for AVX2 neither is written to the frame and read back - the 32-byte loads and stores left are those of the interpreter's entry; built for the host's features, for AVX alone where the host has it and for none above SSE4.2 the answers are the interpreter's")]
+def test_registers_end_at_a_call(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let avx2 = CpuFeatures.sse4_2 | CpuFeatures.avx | CpuFeatures.avx2
+    t |> equal(wide_loads_for(t, "forwards_wide", avx2), 2,
+               "the entry the interpreter takes reads the two wide parameters, the code none")
+    t |> equal(wide_loads_for(t, "forwards_wide", avx2, true), 1,
+               "the interpreter's entry of forwards_wide writes the result, and its code nothing")
+    t |> equal(wide_loads_for(t, "passes_last_use", avx2), 0,
+               "passes_last_use reads no wide vector from memory")
+    t |> equal(wide_loads_for(t, "passes_last_use", avx2, true), 1,
+               "the interpreter's entry of passes_last_use writes the result, and its code nothing")
+    let x = float(g_seven) * 0.75
+    let y = float(g_seven) * -1.5
+    t |> equal(last_uses(x, y), 63, "the interpreter's answer")
+    let names = ["adds_scaled", "forwards_wide", "passes_last_use", "passes_in_a_loop",
+                 "reads_beside_the_call", "passes_twice", "last_uses"]
+    for (features in fixed_array(CpuFeatures.sse4_2, avx_alone_or_less(), host_features())) {
+        var code = jit_these_for(t, names, features)
+        t |> success(has_jit_fastpath(@@last_uses), "the function is native")
+        t |> equal(last_uses(x, y), 63)
+        unsafe {
+            remove_jit(@@adds_scaled)
+            remove_jit(@@forwards_wide)
+            remove_jit(@@passes_last_use)
+            remove_jit(@@passes_in_a_loop)
+            remove_jit(@@reads_beside_the_call)
+            remove_jit(@@passes_twice)
+            remove_jit(@@last_uses)
+        }
+        release(code)
+    }
+}
+
+[export, sideeffects, no_jit]
+def takes_vectors(a : float4; b : vfloat8; c : int4; d : vint8; s : float; n : int) : vfloat8 =>
+    (b + vfloat8(a.x + a.w + s)) * vfloat8(float(c.y + d[3] + n))
+
+[export, sideeffects, no_jit]
+def takes_many(i0, i1, i2, i3, i4, i5, i6, i7 : int; v0, v1, v2, v3, v4, v5, v6 : float4;
+               w0, w1, w2, w3, w4, w5, w6 : vint8) : vint8 {
+    let ints = i0 + 2 * i1 + 3 * i2 + 4 * i3 + 5 * i4 + 6 * i5 + 7 * i6 + 8 * i7
+    let floats = v0 + v1 * 2. + v2 * 3. + v3 * 4. + v4 * 5. + v5 * 6. + v6 * 7.
+    return (w0 + w1 * 2 + w2 * 3 + w3 * 4 + w4 * 5 + w5 * 6 + w6 * 7
+        + vint8(ints + int(floats.x + floats.w)))
+}
+
+[export, sideeffects, no_jit]
+def takes_sixteen(a : vfloat16; k : float; b : vint16) : vfloat16 =>
+    a * k + vfloat16(float(b[0] + b[15]))
+
+[export, sideeffects, no_jit]
+def floats_past_registers(i0, i1, i2, i3, i4, i5, i6, i7 : int; f : float; d : double;
+                          g : float) : double {
+    var sum = 0lf
+    for (k in range(i6 & 3)) {
+        sum += double(f) * d + double(g * float(k + i7))
+    }
+    return sum + double(i0 + 2 * i1 + 3 * i2 + 4 * i3 + 5 * i4 + 6 * i5 + 7 * i6 + 8 * i7)
+}
+
+[export, sideeffects]
+def drops_a_type(a : vfloat8; _t : type<vfloat8>; n : int) : vfloat8 => a * float(n)
+
+[export, sideeffects, no_jit]
+def calls_with_vectors(x : float; n : int) : uint64 {
+    let a = float4(x, x + 1., x + 2., x + 3.)
+    let b = vfloat8(x * 2.)
+    let c = int4(n, n + 1, n + 2, n + 3)
+    let d = vint8(n * 7)
+    var h = fold(14695981039346656037ul, takes_vectors(a, b, c, d, x, n))
+    let w = vint8(n)
+    h = fold(h, takes_many(n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7,
+                           a, a * 2., a * 3., a * 4., a * 5., a * 6., a * 7.,
+                           w, w + d, d, w * 3, d * 5, w - d, d + d))
+    h = fold(h, drops_a_type(b, type<vfloat8>, n))
+    h = fold(h, floats_past_registers(n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7, x,
+                                      double(x) * 0.5lf, x + 1.))
+    return fold(h, takes_sixteen(vfloat16(x), x * 0.5, vint16(n)))
+}
+
+[test(description = "a native entry takes a vector of 12 or 16 bytes in an xmm register and a 32-byte wide one that rides in a ymm, from xmm2 up; a wide one that does not ride by its address; whole numbers and floats in the general registers; what is past the registers of its kind, a float and a double among them, in the caller's outgoing arguments; and a parameter nothing reads nowhere, in the layout and in a call. Under Windows four vectors go in registers, none in one a callee keeps, and the functions compile for it. A wide result that rides comes back in ymm0, any other through an address. Calls made that way, to compiled code and through the thunk to the interpreter, give the interpreter's answers")]
+def test_vector_parameters(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let avx2 = CpuFeatures.sse4_2 | CpuFeatures.avx | CpuFeatures.avx2
+    var shape = NativeShape()
+    var rides <- native_of_function("takes_vectors", avx2, shape)
+    t |> success(shape.native && shape.result == ResultWay.in_ymm && shape.takes_ymm
+                 && shape.stack == 0, "built for AVX2 the wide result rides and nothing is stacked")
+    t |> equal("{[for (p in rides); p.reg]}",
+               "{[Reg.xmm2, Reg.ymm3, Reg.xmm4, Reg.ymm5, Reg.rdi, Reg.rsi]}")
+    t |> equal("{[for (p in rides); p.slot]}", "{[0, 1, 3, 4, 6, 7]}")
+    var plain <- native_of_function("takes_vectors", CpuFeatures.sse4_2, shape)
+    t |> success(shape.native && shape.result == ResultWay.in_memory && !shape.takes_ymm,
+                 "built for SSE4.2 the wide result is built at an address")
+    t |> equal("{[for (p in plain); p.reg]}",
+               "{[Reg.xmm2, Reg.rsi, Reg.xmm3, Reg.rdx, Reg.rcx, Reg.r8]}")
+    t |> equal("{[for (p in plain); p.copied]}", "{[0, 32, 0, 32, 0, 0]}")
+    var many <- native_of_function("takes_many", avx2, shape)
+    t |> equal(shape.stack, 2 + 1 + 7 * 2,
+               "two integers, a float4 and the seven wide vectors are stacked")
+    let stacked = [-1, -1, -1, -1, -1, -1, 0, 1, -1, -1, -1, -1, -1, -1, 2, 3, 5, 7, 9, 11, 13, 15]
+    t |> equal("{[for (p in many); p.stack]}", "{stacked}")
+    var sixteen <- native_of_function("takes_sixteen", avx2, shape)
+    t |> success(shape.result == ResultWay.in_memory, "a 64-byte result is built at an address")
+    t |> equal("{[for (p in sixteen); p.copied]}", "{[64, 0, 64]}")
+    var dropped <- native_of_function("drops_a_type", avx2, shape)
+    t |> equal("{[for (p in dropped); p.way]}",
+               "{[ParamWay.vector, ParamWay.nowhere, ParamWay.general]}")
+    t |> equal(dropped[2].reg, Reg.rdi, "the register goes to the next parameter that is passed")
+    let x = float(g_seven) * 0.75
+    let want = calls_with_vectors(x, g_seven)
+    let windows <- native_of_function("takes_many", avx2, shape, true)
+    t |> equal("{[for (i in range(8, 15)); windows[i].stack < 0]}",
+               "{[true, true, true, true, false, false, false]}",
+               "under Windows four vectors go in registers, and none in one a callee keeps")
+    var win = JitProgram(features = host_features())
+    win.win64 = true
+    jit_globals(win, this_context())
+    jit_into(t, win, ["takes_vectors", "takes_many", "takes_sixteen", "drops_a_type",
+                      "calls_with_vectors", "adds_scaled", "forwards_wide", "wide_pick",
+                      "wide_forks"])
+    let callees = ["takes_vectors", "takes_many", "takes_sixteen", "drops_a_type",
+                   "floats_past_registers"]
+    for (features in fixed_array(CpuFeatures.sse4_2, avx_alone_or_less(), host_features())) {
+        for (thunked in fixed_array(false, true)) {
+            var prog = JitProgram(features = features)
+            jit_globals(prog, this_context())
+            if (!thunked) {
+                jit_into(t, prog, callees)
+            }
+            jit_into(t, prog, ["calls_with_vectors"])
+            var code = jit_install(prog, this_context())
+            t |> success(has_jit_fastpath(@@calls_with_vectors), "the caller is native")
+            t |> equal(calls_with_vectors(x, g_seven), want,
+                       thunked ? "through the thunk" : "to compiled code")
+            unsafe {
+                remove_jit(@@calls_with_vectors)
+                if (!thunked) {
+                    remove_jit(@@takes_vectors)
+                    remove_jit(@@takes_many)
+                    remove_jit(@@takes_sixteen)
+                    remove_jit(@@drops_a_type)
+                    remove_jit(@@floats_past_registers)
+                }
+            }
+            release(code)
+        }
+    }
+}
+
+[export, sideeffects, no_jit]
+def unaligned_moves(var p : int8?; var q : float?) : int {
+    unsafe {
+        let a = vload(p, type<byte32>)
+        let b = vload(p + 3l, type<int4>)
+        let c = vload(q, type<float>)
+        let d = vload(p + 1l, type<vint16>)
+        let e = vload(q + 1l, type<float3>)
+        let f = vload(p + 7l, type<vint8>)
+        vstore(p + 32l, a)
+        vstore(p + 80l, b)
+        vstore(q + 8l, c)
+        vstore(p + 128l, d)
+        vstore(q + 12l, e)
+        vstore(p + 200l, f + f)
+        return int(a[5]) + b.y + int(c) + d[15] + int(e.z)
+    }
+}
+
+//! `unaligned_moves` over fresh bytes and floats, and a hash of what
+//! it left in them
+def private unaligned_moves_over() : uint64 {
+    var bytes : int8[256]
+    var floats : float[32]
+    for (i in range(256)) {
+        bytes[i] = int8(i)
+    }
+    for (i in range(32)) {
+        floats[i] = float(i) * 1.5
+    }
+    var h = 14695981039346656037ul
+    unsafe {
+        h = fold(h, unaligned_moves(addr(bytes[0]), addr(floats[0])))
+    }
+    for (b in bytes) {
+        h = fold(h, int(b))
+    }
+    for (f in floats) {
+        h = fold(h, f)
+    }
+    return h
+}
+
+[test(description = "vload and vstore of a scalar, a float3, a 16-byte vector and wide vectors of 32 and 64 bytes compile to the load and the store themselves, with no call of the functions they are written as; built for the host's features, for AVX alone where the host has it and for none above SSE4.2 the bytes read and written are the interpreter's")]
+def test_unaligned_load_and_store(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = unaligned_moves_over()
+    for (features in fixed_array(CpuFeatures.sse4_2, avx_alone_or_less(), host_features())) {
+        var prog <- compiled(t, ["unaligned_moves"], features)
+        t |> equal(length(prog.called), 0, "the code calls no daslang function")
+        var code = jit_install(prog, this_context())
+        t |> success(has_jit_fastpath(@@unaligned_moves), "the function is native")
+        t |> equal(unaligned_moves_over(), want)
+        unsafe(remove_jit(@@unaligned_moves))
+        release(code)
+    }
+}
+
+[export, sideeffects, no_jit]
+def small_lane_operators(n, c : int) : uint64 {
+    var b, d : byte32
+    var u : ubyte32
+    var s, r : short16
+    var w : ushort16
+    var q : byte16
+    var p : ubyte16
+    var e : short8
+    var three : byte3
+    var four : ubyte4
+    for (i in range(32)) {
+        b[i] = int8(i * n - 90)
+        d[i] = int8(n - i * 7)
+        u[i] = uint8(i * n * 3)
+        s[i & 15] = int16(i * n * 300 - 9000)
+        r[i & 15] = int16(n * 77 - i * 1000)
+        w[i & 15] = uint16(i * n * 500)
+        q[i & 15] = int8(i * n + 3)
+        p[i & 15] = uint8(i * n * 9)
+        e[i & 7] = int16(i * n * 1111)
+        three[i % 3] = int8(i - n)
+        four[i & 3] = uint8(i * n)
+    }
+    var h = 14695981039346656037ul
+    h = fold(fold(fold(h, b + d), b - d), b * d)
+    h = fold(fold(fold(h, b & d), b | d), b ^ d)
+    h = fold(fold(fold(h, b << c), b >> c), u >> c)
+    h = fold(fold(fold(h, u << 3), b >> 2), u >> 5)
+    h = fold(fold(fold(h, s * r), s >> c), w >> c)
+    h = fold(fold(fold(h, s << 3), w >> 9), s >> 4)
+    h = fold(fold(fold(h, q * q), q >> c), p >> c)
+    h = fold(fold(fold(h, p * p), -q), -b)
+    h = fold(fold(fold(h, e * e), e << c), -s)
+    h = fold(fold(fold(h, three + three), three * three), three >> 1)
+    h = fold(fold(fold(h, -three), four * four), four >> c)
+    b += d
+    b *= d
+    b -= d
+    b <<= c
+    b >>= 1
+    b &= d
+    b |= d
+    b ^= d
+    s *= r
+    s >>= c
+    u >>= c
+    u <<= 2
+    q += q
+    q *= q
+    q >>= 3
+    three *= three
+    three <<= c
+    four += four
+    four >>= 1
+    h = fold(fold(fold(h, b), s), u)
+    return fold(fold(fold(h, q), three), four)
+}
+
+[export, sideeffects, no_jit]
+def wide_lane_operators(x : float; n, c : int) : uint64 {
+    var f = vfloat8(x)
+    var g = vfloat8(x)
+    var i = vint8(n)
+    var j = vint8(n)
+    var m = vuint8(uint(n))
+    for (k in range(8)) {
+        f[k] = x * float(k + 1)
+        g[k] = x * 0.5 + float(k) + 1.
+        i[k] = n * (k - 3)
+        j[k] = k * 5 - n
+        m[k] = uint(k * n) * 40503u
+    }
+    var h = 14695981039346656037ul
+    h = fold(fold(fold(h, f * 2.5), 2.5 * f), f / 3.)
+    h = fold(fold(fold(h, 3. / g), i * 7), 7 * i)
+    h = fold(fold(fold(h, i & j), i | j), i ^ j)
+    h = fold(fold(fold(h, i << c), i >> c), m >> c)
+    h = fold(fold(fold(h, i << j), i >> j), m >> m)
+    f += g
+    f -= g
+    f *= g
+    f /= g
+    f *= 1.5
+    f /= 2.
+    i += j
+    i -= j
+    i *= j
+    i *= 3
+    i &= j
+    i |= j
+    i ^= j
+    i <<= c
+    i >>= 2
+    m >>= c
+    return fold(fold(fold(h, f), i), m)
+}
+
+[test(description = "the operators of a vector of 8-bit or 16-bit integers and of a wide vector - sums, differences and products, a product of 8-bit lanes among them, the bit operators, shifts by a constant and by a count the code computes, signed and unsigned, a wide vector times and over a scalar, and each one's form that assigns - compile with no call of the runtime, built for the host's features and for none above SSE4.2; the answers are the interpreter's")]
+def test_laned_operators_in_place(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let operators <- ["+", "-", "*", "/", "&", "|", "^", "<<", ">>", "+=", "-=", "*=", "/=", "&=",
+        "|=", "^=", "<<=", ">>="]
+    let x = float(g_seven) * 0.375
+    for (c in fixed_array(3, 0, 13)) {
+        let want_small = small_lane_operators(g_seven, c)
+        let want_wide = wide_lane_operators(x, g_seven * 1009, c)
+        for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
+            var inscope names = ["small_lane_operators", "wide_lane_operators"]
+            var code = jit_in_place(t, names, operators, 0, features)
+            t |> success(has_jit_fastpath(@@small_lane_operators), "the function is native")
+            t |> equal(small_lane_operators(g_seven, c), want_small)
+            t |> equal(wide_lane_operators(x, g_seven * 1009, c), want_wide)
+            unsafe {
+                remove_jit(@@small_lane_operators)
+                remove_jit(@@wide_lane_operators)
+            }
+            release(code)
+        }
+    }
+}
+
+[test(description = "every function the tests here run compiles for Windows too, where a float has four registers of the pool and a callee keeps xmm6 and up: built for the host's features and for none above SSE4.2")]
+def test_lanes_compile_for_windows(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
+        compiles_for_windows(t, features)
+    }
 }

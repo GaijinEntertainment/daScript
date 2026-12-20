@@ -198,8 +198,8 @@ def test_sweep_matches_llvm_mc(t : T?) {
         h = (h ^ hash(text) ^ (hash(code) << 1ul)) * 1099511628211ul
         count ++
     }
-    t |> equal(count, 245897)
-    t |> equal(h, 0x5e79749339ca4ea7ul)
+    t |> equal(count, 320995)
+    t |> equal(h, 0x85fcc69298111918ul)
 }
 
 [test(description = "the old floating point stack's remainder loop and the packed comparison assemble to their bytes")]
@@ -230,6 +230,24 @@ def test_no_executable_memory(t : T?) {
         refused = true
     }
     t |> success(refused)
+}
+
+[test(description = "the assembler refuses what the legacy encoding has no bytes for: a ymm register, and a row that has the VEX encoding alone; each panics where laying it would write another instruction's bytes")]
+def test_legacy_encoding_refuses_vex_forms(t : T?) {
+    var refused = 0
+    var a : Asm
+    a.vex = false
+    try {
+        a |> sse(Sse.movups, Reg.ymm0, Reg.ymm1)
+    } recover {
+        refused ++
+    }
+    try {
+        a |> sse38(Sse38.psllvd, Reg.xmm0, Reg.xmm1)
+    } recover {
+        refused ++
+    }
+    t |> equal(refused, 2)
 }
 
 [test(description = "restore_labels drops every label made since note_labels and gives an earlier one the state it had then: a label jumped to twice since has only its earlier jump left to patch, and one bound since is not bound; a second note_labels forgets what the first one noted")]

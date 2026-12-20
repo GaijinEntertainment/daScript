@@ -114,14 +114,14 @@ def abs_of(var f : JitFrame; expr : ExprCall const?) : bool {
     let vector = lanes_of(t) != 0 || is_small(t) || isWideValue(t)
     return false if (!vector || k.bytes == 0 || k.bytes == 8 || k.half || (k.fp && !isWideValue(t)))
     let row = k.bytes == 1 ? Sse38.pabsb : (k.bytes == 2 ? Sse38.pabsw : Sse38.pabsd)
-    return f->lanewise(expr, false, k.fp ? MAGNITUDE : 0u) $(ops, c, _t) {
-        f->read_lanes(ops[0], c, Reg.xmm0)
+    return f->lanewise(expr, false, k.fp ? MAGNITUDE : 0u, f->wide_step(k.fp)) $(ops, c, _t) {
+        let v = f->lane_reg(ops[0], c, f.x0)
         if (k.fp) {
-            f.prog.a |> sse(Sse.andps, Reg.xmm0, Reg.xmm1)
+            f->lane_op(Sse.andps, f.x0, v, f.x1)
         } else {
-            f.prog.a |> sse38(row, Reg.xmm0, Reg.xmm0)
+            f.prog.a |> sse38(row, f.x0, v)
         }
-        return Reg.xmm0
+        return f.x0
     }
 }
 
@@ -375,11 +375,12 @@ def saturate_of(var f : JitFrame; expr : ExprCall const?) : bool {
     return true
 }
 
-//! `mad(a, b, c)`: a * b + c, the product rounded before the sum, or
-//! wrapped for integers. A runtime built with FMA rounds the float
-//! forms once; either is the builtin's answer, as under the LLVM JIT.
-//! A scalar `b` with vectors is every lane; wide vectors go 16 bytes
-//! at a time
+//! `mad(a, b, c)`: a * b + c, wrapped for integers. Of floats it is
+//! one fused instruction where the code is built for FMA, the sum
+//! rounded once, as under the LLVM JIT; elsewhere the product is
+//! rounded before the sum, as a runtime built without FMA rounds it.
+//! Either is the builtin's answer. A scalar `b` with vectors is every
+//! lane; wide vectors go a step at a time
 def mad_of(var f : JitFrame; expr : ExprCall const?) : bool {
     let t = expr.arguments[0]._type
     return wide_mad(f, expr) if (isWideValue(t))
@@ -394,6 +395,15 @@ def mad_of(var f : JitFrame; expr : ExprCall const?) : bool {
     if (whole) {
         f->imul_loc(d, b)
         f->alu_loc(Alu.add, d, c)
+    } elif (s != MathShape.none && f.prog.features.fma) {
+        var by = Reg.xmm1
+        if (by_lanes) {
+            by = f->read_reg(b, 1)
+        } else {
+            f->spread(Reg.xmm1, b)
+        }
+        f.prog.a |> fma(s == MathShape.lanes ? Fma.madd213ps : Fma.madd213ss, d, by,
+                        f->read_reg(c, 0), s == MathShape.f64)
     } elif (s != MathShape.none) {
         if (by_lanes) {
             f->float_op(Sse.mulss, d, b)
@@ -404,10 +414,10 @@ def mad_of(var f : JitFrame; expr : ExprCall const?) : bool {
         f->float_op(Sse.addss, d, c)
     } else {
         if (lanes_of(expr.arguments[1]._type) != 0) {
-            f.prog.a |> pmulld(d, f->read_reg(b, 1))
+            f.prog.a |> sse38(Sse38.pmulld, d, f->read_reg(b, 1))
         } else {
             f->spread(Reg.xmm1, b)
-            f.prog.a |> pmulld(d, Reg.xmm1)
+            f.prog.a |> sse38(Sse38.pmulld, d, Reg.xmm1)
         }
         f->vec_loc(Sse.paddd, d, c)
     }
@@ -421,27 +431,31 @@ def mad_of(var f : JitFrame; expr : ExprCall const?) : bool {
     return true
 }
 
-//! `mad` of wide vectors, 16 bytes at a time; a scalar `b` is every
+//! `mad` of wide vectors, a step at a time; a scalar `b` is every
 //! lane of a register of the pool
 def private wide_mad(var f : JitFrame; expr : ExprCall const?) : bool {
     let floats = wide_floats(expr.arguments[0]._type)
     let wide_b = isWideValue(expr.arguments[1]._type)
-    return f->lanewise(expr, !wide_b, 0u) $(ops, c, t) {
-        assume a = f.prog.a
-        f->read_lanes(ops[0], c, Reg.xmm0)
-        var by = t
-        if (wide_b) {
-            f->read_lanes(ops[1], c, Reg.xmm1)
-            by = Reg.xmm1
+    return f->lanewise(expr, !wide_b, 0u, f->wide_step(floats)) $(ops, c, t) {
+        if (floats && f.prog.features.fma) {
+            f->read_lanes(ops[2], c, f.x0)
+            let lanes = f->lane_reg(ops[0], c, f.x1)
+            if (wide_b && ops[1].placed) {
+                f.prog.a |> fma(Fma.madd231ps, f.x0, lanes, shifted(ops[1].at, f.lane_step * c))
+            } else {
+                f.prog.a |> fma(Fma.madd231ps, f.x0, lanes, wide_b ? ops[1].l.reg : t)
+            }
+            return f.x0
         }
+        let first = f->lane_reg(ops[0], c, f.x0)
+        let by = wide_b ? f->lane_reg(ops[1], c, f.x1) : t
         if (floats) {
-            a |> sse(Sse.mulps, Reg.xmm0, by)
+            f->lane_op(Sse.mulps, f.x0, first, by)
         } else {
-            a |> pmulld(Reg.xmm0, by)
+            f->lane_op38(Sse38.pmulld, f.x0, first, by)
         }
-        f->read_lanes(ops[2], c, Reg.xmm1)
-        a |> sse(floats ? Sse.addps : Sse.paddd, Reg.xmm0, Reg.xmm1)
-        return Reg.xmm0
+        f->lane_op(floats ? Sse.addps : Sse.paddd, f.x0, f.x0, f->lane_reg(ops[2], c, f.x1))
+        return f.x0
     }
 }
 

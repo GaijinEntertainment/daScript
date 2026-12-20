@@ -241,6 +241,12 @@ def private constant_bytes(var f : JitFrame; size : Expression const?) : int64 {
     return constant_value(l.imm, scalar_bits(size._type), is_signed(size._type))
 }
 
+//! true for a `memcpy`, a `memmove` or a `memset8` of the constant
+//! size `bytes`, -1 for none, that is copied or filled in place: up
+//! to 32 bytes of a memmove, 128 of the other two
+def copies_in_place(name : string; bytes : int64) : bool =>
+    bytes >= 0l && bytes <= (name == "memmove" ? 32l : 128l)
+
 //! `memcpy` and `memmove` of a constant size: the moves the runtime's
 //! memcpy and memmove make, inline. Up to 32 bytes every byte is read
 //! before the first is written, so the two places may overlap; a
@@ -248,7 +254,7 @@ def private constant_bytes(var f : JitFrame; size : Expression const?) : int64 {
 def mem_copy(var f : JitFrame; expr : ExprCall const?) : bool {
     return false if (length(expr.arguments) != 3)
     let n = constant_bytes(f, expr.arguments[2])
-    return false if (n < 0l || n > (expr.func.name == "memmove" ? 32l : 128l))
+    return false if (!copies_in_place(string(expr.func.name), n))
     let size = f->take(expr.arguments[2])
     let dst = f->take(expr.arguments[0])
     let src = f->take(expr.arguments[1])
@@ -309,7 +315,7 @@ def mem_fill(var f : JitFrame; expr : ExprCall const?) : bool {
     let width = expr.arguments[1]._type.sizeOf
     let c = f->peek(expr.arguments[2])
     return false if (c.kind == LocKind.imm && c.imm < 0l)
-    let fixed = c.kind == LocKind.imm && c.imm * int64(width) <= 128l
+    let fixed = c.kind == LocKind.imm && copies_in_place("memset8", c.imm * int64(width))
     return false if (width == 1 && !fixed)
     let count = f->take(expr.arguments[2])
     let value = f->take(expr.arguments[1])
@@ -342,12 +348,9 @@ def private splat(var f : JitFrame; value : Loc; width : int) {
     }
     let r = gp(width == 8 ? 64 : 32, 0)
     f->load(r, value)
-    if (width == 1) {
-        f.prog.a |> movzx(Reg.eax, Reg.al)
-        f.prog.a |> imul(Reg.eax, Reg.eax, 16843009)
-    } elif (width == 2) {
-        f.prog.a |> movzx(Reg.eax, Reg.ax)
-        f.prog.a |> imul(Reg.eax, Reg.eax, 65537)
+    if (width <= 2) {
+        f->lane_in_every(Reg.xmm0, width)
+        return
     }
     f.prog.a |> movd(Reg.xmm0, r)
     f.prog.a |> pshufd(Reg.xmm0, Reg.xmm0, width == 8 ? 68 : 0)
@@ -413,6 +416,19 @@ def standalone_exe(var f : JitFrame; expr : ExprCall const?) : bool {
     return true
 }
 
+//! `jit_converts_halves()`: true in code built for F16C, where a half
+//! float and a float convert in one instruction
+def converts_halves(var f : JitFrame; expr : ExprCall const?) : bool {
+    f->set_loc(expr, Loc(kind = LocKind.imm, imm = f.prog.features.f16c ? 1l : 0l, bits = 8))
+    return true
+}
+
+//! `jit_asm_features()`: the features this JIT has encodings for
+def asm_features(var f : JitFrame; expr : ExprCall const?) : bool {
+    f->set_loc(expr, Loc(kind = LocKind.imm, imm = int64(uint(ASM_JIT_FEATURES)), bits = 32))
+    return true
+}
+
 //! `variant_index`: the 32-bit number of the case, which starts a
 //! variant's memory
 def variant_number(var f : JitFrame; expr : ExprCall const?) : bool {
@@ -444,6 +460,53 @@ def set_variant_number(var f : JitFrame; expr : ExprCall const?) : bool {
     f->store(m.mem, n, 32)
     f->release(n)
     f->release(m)
+    f->done(expr)
+    return true
+}
+
+//! `vload(p, type<T>)`: the value of type `T` at `p`, which needs no
+//! alignment - a wide vector that rides into a ymm register, any
+//! other wide vector copied to where its consumer wants it, a
+//! narrower vector or a scalar into a register. False for a pointer
+//! that is a constant
+def unaligned_load(var f : JitFrame; expr : ExprCall const?) : bool {
+    let t = expr._type
+    let bits = scalar_bits(t)
+    return false if (f->peek(expr.arguments[0]).kind == LocKind.imm
+                     || (bits == 0 && !isWideValue(t)) || is_small3(t))
+    f->release(f->take_loc(expr.arguments[1]))
+    let at = f->pointed_place(f->take(expr.arguments[0]))
+    if (bits != 0) {
+        f->set_loc(expr, f->valued(typed(at, t)))
+    } elif (f->rides(t) && f->made(expr).kind == LocKind.none) {
+        f->load_wide(vec_of(Reg.xmm0, 256), at)
+        f->release(at)
+        f->wide_result(expr, vec_of(Reg.xmm0, 256))
+    } else {
+        let home = f->wide_home(expr)
+        f->copy_bytes(home, at, t.sizeOf)
+        f->release(at)
+        f->set_loc(expr, home)
+    }
+    return true
+}
+
+//! `vstore(p, v)`: the value `v` written at `p`, which needs no
+//! alignment. False for a pointer that is a constant
+def unaligned_store(var f : JitFrame; expr : ExprCall const?) : bool {
+    let t = expr.arguments[1]._type
+    let bits = scalar_bits(t)
+    return false if (f->peek(expr.arguments[0]).kind == LocKind.imm
+                     || (bits == 0 && !isWideValue(t)) || is_small3(t) || t.flags.ref)
+    let v = bits != 0 ? f->take(expr.arguments[1]) : f->take_loc(expr.arguments[1])
+    let at = f->pointed_place(f->take(expr.arguments[0]))
+    if (bits != 0) {
+        f->store(f->direct(at).mem, v, bits)
+    } else {
+        f->wide_put(at, v, t)
+    }
+    f->release(v)
+    f->release(at)
     f->done(expr)
     return true
 }
