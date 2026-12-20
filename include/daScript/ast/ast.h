@@ -293,6 +293,7 @@ namespace das
         };
         mutable bool circularGuard = false;   // we prevent circular lookups with this guard. Do not serialize, do not expose to daslang
         mutable int32_t cachedGcFlags = -1;   // gc flags of the whole structure, -1 until a top-level walk fills it. Not serialized
+        uint64_t inferredSignature = 0;
     };
 
     struct DAS_API Variable : gc_node {

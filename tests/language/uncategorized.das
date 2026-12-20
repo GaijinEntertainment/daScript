@@ -325,3 +325,23 @@ def test_swap_pod_and_owner(t : T?) {
     t |> equal(length(v), 3)
     t |> success(unsafe(addr(v[0])) == data, "the array's data moved with it")
 }
+
+struct LateInner {
+    x : typedecl(late_value)
+}
+
+struct LateOuter {
+    a : LateInner
+    b : int
+}
+
+var late_value = 42
+
+[test(description = "fields after a nested typedecl field resolved from a later global do not overlap it")]
+def test_nested_typedecl_field_layout(t : T?) {
+    var obj : LateOuter
+    obj.a.x = 12
+    obj.b = 34
+    t |> equal(obj.a.x, 12)
+    t |> equal(obj.b, 34)
+}

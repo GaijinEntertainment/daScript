@@ -366,6 +366,8 @@ namespace das {
         size_t beforeGlobalErrors = 0;
         bool restartBeforeGlobal = false;
         bool readsOpenGlobal = false;
+        size_t beforeStructureErrors = 0;
+        bool restartBeforeStructure = false;
         TextWriter *logs = nullptr;
         int32_t consumeDepth = 0;
         bool   fatalAliasLoop = false;
