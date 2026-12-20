@@ -1270,6 +1270,59 @@ def test_vk_home_scratch_qsa_region(t : T?) {
     }
 }
 
+let private FIT_HOME_POS = 4096l   //! the fit cell's home planes, bytes a position
+let private FIT_HOME_FLAT = 3_000_000l   //! ... and at any context
+
+def private fit_home(ask : RdecHomeScratchAsk) : int64 => FIT_HOME_FLAT + ask.seq_cap * FIT_HOME_POS
+[unused_argument(ask)]
+def private fit_home_flat(ask : RdecHomeScratchAsk) : int64 => FIT_HOME_FLAT + 100000l * FIT_HOME_POS
+
+var private g_fit_budget = 0l
+def private fit_budget : int64 => g_fit_budget
+
+[test(description = "A plan past its room, on a home whose own planes grow with the context as an indexer's keys do, shortens to a context that fits and fills the room less its eighth of slack; the same bytes held at any context leave the model no context")]
+def test_plan_pick_home_planes_shorten(t : T?) {
+    let seat = rdec_home_scratch_pin()
+    let budget_was = g_moe_gpu_budget_report
+    let want_was = g_gpu_want
+    with_put_back($ {
+        restore_rdec_home_scratch(seat)
+        g_moe_gpu_budget_report = budget_was
+        g_gpu_want = want_was
+    }) {
+        if (is_some(g_env_gpu.gpu_vram_mb)) {
+            t |> skip("DASLLAMA_GPU_VRAM_MB stands over the cell's room")
+            return
+        }
+        let asked = 100000l
+        var m <- shell(2l, 0ul)
+        m.config.dim = 64l
+        m.config.seq_len = asked
+        m.wo_offs <- [0l, 0l]
+        m.w1_offs <- [0l, 0l]
+        m.w2_offs <- [0l, 0l]
+        m.w3_offs <- [0l, 0l]
+        g_gpu_want.vram_mb = 1l   // a pinned cap takes no headroom and reads no room: the budget below is the room
+        g_moe_gpu_budget_report = @@fit_budget
+        set_rdec_home_scratch_fn(@@fit_home, true, false)
+        g_fit_budget = 1_000_000_000_000l
+        let whole = resident_plan(m, asked, KVDtype.f16, KVDtype.f16)
+        let need = whole.weight_bytes + whole.kv_bytes + whole.scratch_bytes
+        let pos_bytes = whole.kv_bytes / asked + FIT_HOME_POS
+        t |> success(whole.fits && whole.kv_bytes > 0l, "the whole context fits an open budget ({need} bytes)")
+        g_fit_budget = need - asked / 2l * pos_bytes   // the room of half the context
+        var ctx = 0l
+        let plan = resident_plan_pick(m, KVDtype.f16, ctx, false)
+        t |> success(plan.fits, "half the context's room holds a shorter context ({ctx} positions; '{plan.reason}')")
+        t |> success(ctx > asked * 7l / 16l - 64l && ctx <= asked / 2l, "... seven eighths of the half the room holds ({ctx})")
+        set_rdec_home_scratch_fn(@@fit_home_flat, true, false)
+        var flat_ctx = 0l
+        let flat = resident_plan_pick(m, KVDtype.f16, flat_ctx, false)
+        t |> success(!flat.fits, "the control: the same planes at any context leave no room ({flat_ctx} positions)")
+        delete m
+    }
+}
+
 [test(description = "`plan_room` gives the tier cap less WDDM's 27 percent or the 2 GiB floor with no OS answer, the OS budget less other processes and a 1 GiB reserve when it answers, and a pinned cap whole")]
 def test_plan_room(t : T?) {
     with_default_home_scratch() {

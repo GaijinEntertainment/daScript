@@ -2663,7 +2663,9 @@ a plan past its room shortens to (`resident_fit_ctx`): the room past the weights
 staged rows over the mirror's and a block codec's shadow's bytes a position, seven eighths of it -
 the shadow charged whole at the asked context holds fewer positions (the control) - and the same
 over the mirror alone under a scalar codec, 0 where the weights pass the room; its second subtest the rings - their bytes off the
-room, the rest of the mirror over the context (the rings charged a position at the asked context hold fewer, the control). `test_resident_mirror_codec_ask` is
+room, the rest of the mirror over the context (the rings charged a position at the asked context hold fewer, the control). `test_plan_pick_home_planes_shorten` is the pick over
+a home whose own planes grow with the context, under a budget that holds half of it: the plan fits at seven eighths of that half,
+where the same bytes held at any context fit none (the control). `test_resident_mirror_codec_ask` is
 the mirror codec the plan arms, on shells: a block codec's geometry (`kv_codec_geometry_why`: a
 96-wide head holds q8_0 and tq4 names it, a 48-wide head q8_0 names, a scalar codec holds any),
 the ask served at the codec the model holds - a tq4 ask on a 96-wide head or a Q/K/V-biased attention at q8_0, a
@@ -3059,8 +3061,9 @@ mirror regions in both forms (`_two_regions`), the batched step's rows against e
 two streams' NextN rounds verified in one command (`_joint_round`, a lone stream's rounds joining nothing the control).
 `test_gpu_resident_hc_micro_indexer_range` reads the load alone: each of the four indexer layers has a storage range of its
 own for its keys, so the driver arms with the range pinned at one layer's raw-key plane; with the range a byte smaller, or with
-no device memory for the indexer's planes, the load fails by the indexer's name, and the model drop after it leaves no device
-byte counted.
+no room for one of the indexer's buffers (`set_vk_qsa_probe`'s count: the first raw-key plane, the first pooled-key plane, the
+projection weights, the rope's frequencies), the load fails by the indexer's name, no buffer is asked after the one that found
+no room, and the model drop after it leaves no device byte counted.
 `test_gpu_resident_hc_micro_regions_past_dense` runs the two sessions in turn and then in batched steps behind prompts of 3400 and
 3000 tokens, past the indexer's dense rows, on a two-region load at 8192 positions: each reads what it reads alone, so its raw and
 pooled keys are its own region's.

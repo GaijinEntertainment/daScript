@@ -978,28 +978,29 @@ def test_gpu_resident_hc_micro_indexer_rows(t0 : T?) {
     }
 }
 
-//! micro-qwen4exp on one region of `QSA_CTX` positions with an indexer key plane held to `range_bytes`, or under `no_room` with
-//! no device memory for the indexer: whether the driver armed, the model's indexer layers, and the text the load failed with
-def private indexer_under_probe(range_bytes : int64; no_room : bool = false) : tuple<armed : bool; layers : int64; why : string> {
+//! micro-qwen4exp on one region of `QSA_CTX` positions with an indexer key plane held to `range_bytes`, and the indexer's
+//! device buffer `no_room_at` (from 1; 0 = none) finding no room: whether the driver armed, the model's indexer layers, and the
+//! text the load failed with
+def private indexer_under_probe(range_bytes : int64; no_room_at : int64 = 0l) : tuple<armed : bool; layers : int64; why : string> {
     var armed = false
     var layers = 0l
     var why : string
     static_if (typeinfo builtin_module_exists(vulkan)) {
         let was = vk_qsa_probe()
-        set_vk_qsa_probe(range_bytes, no_room)
+        set_vk_qsa_probe(range_bytes, no_room_at)
         why = panic_text() $ {
             var tr <- load_micro_form(0l, 1l, QSA_CTX)
             armed = moe_gpu_resident_active()
             layers = qsa_slot_count(tr.config)
             delete tr
         }
-        set_vk_qsa_probe(was.range_bytes, was.no_room)
+        set_vk_qsa_probe(was.range_bytes, was.no_room_at)
         moe_gpu_drop_model()
     }
     return (armed = armed, layers = layers, why = why)
 }
 
-[test(description = "On micro-qwen4exp on the Vulkan home every indexer layer's keys have a storage range of their own: with the range pinned at one layer's raw-key plane - a quarter of the four indexer layers' keys - the driver arms, and a byte under it, or with no device memory for the indexer, the load fails by the indexer's name, and the model drop leaves no device byte counted")]
+[test(description = "On micro-qwen4exp on the Vulkan home every indexer layer's keys have a storage range of their own: with the range pinned at one layer's raw-key plane - a quarter of the four indexer layers' keys - the driver arms, and a byte under it, or with no room for one of the indexer's buffers - the first layer's raw keys, the first pooled keys, the projection weights, the rope's frequencies - the load fails by the indexer's name, and the model drop leaves no device byte counted")]
 def test_gpu_resident_hc_micro_indexer_range(t0 : T?) {
     return if (!family_on(t0, "qwen4exp"))
     t0 |> run("micro-qwen4exp: an indexer layer's key plane is its own storage range") @(t : T?) {
@@ -1011,14 +1012,21 @@ def test_gpu_resident_hc_micro_indexer_range(t0 : T?) {
         with_dasllama_jobque_() {
             let layer_bytes = QSA_CTX * 128l * 2l   // a 128-wide key of halves a position
             let held = indexer_under_probe(layer_bytes)
+            var bufs = 0l   // the buffers the armed indexer asked
+            static_if (typeinfo builtin_module_exists(vulkan)) {
+                bufs = vk_qsa_buf_count()
+            }
             t |> success(held.armed, "a range of one layer's {layer_bytes} raw-key bytes holds the indexer ('{held.why}')")
             t |> equal(held.layers, 4l, "... whose keys take four layers")
             let short = indexer_under_probe(layer_bytes - 1l)
             t |> success(!short.armed && find(short.why, "the QSA indexer's seats declined") >= 0, "a byte under it fails the load by name: '{short.why}'")
             static_if (typeinfo builtin_module_exists(vulkan)) {
-                let full = indexer_under_probe(0l, true)
-                t |> success(!full.armed && find(full.why, "the QSA indexer's seats declined") >= 0, "no room for the indexer's planes fails the load by name: '{full.why}'")
-                t |> equal(g_gpu.own_dev_bytes, 0l, "... and the drop after it leaves no device byte counted against this context")
+                for (at in fixed_array(1l, held.layers + 1l, bufs - 2l, bufs)) {   // a raw-key plane, a pooled-key plane, the projection weights, the frequencies
+                    let full = indexer_under_probe(0l, at)
+                    t |> success(!full.armed && find(full.why, "the QSA indexer's seats declined") >= 0, "no room for buffer {at} of {bufs} fails the load by name: '{full.why}'")
+                    t |> equal(vk_qsa_buf_count(), at, "... with no buffer asked after it")
+                    t |> equal(g_gpu.own_dev_bytes, 0l, "... and the drop after it leaves no device byte counted against this context")
+                }
             }
         }
     }
