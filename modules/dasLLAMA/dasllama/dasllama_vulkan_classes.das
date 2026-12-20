@@ -1357,196 +1357,28 @@ class FaGatherH256GF16 : FaGatherT {
     }
 }
 
-//! a pick list's word as the block a gathered tensor load decodes: the listed indexer block
-struct VkFaPick {
-    e : uint
-}
-
-[spirv_combine]
-def fa_gx_sum(a, b : float) : float => a + b
-
-//! a key slot past the row's live cells scores under every live one
-[spirv_per_element, unused_argument(c)]
-def fa_gx_dead(r, c : uint; v : float; slot0, nlive : uint) : float => slot0 + r >= nlive ? -1.7e38 : v
-
-//! an indexer layer's window attention that gathers on the cm2 tiles: a workgroup a (row, K/V head), the keys of the row's
-//! listed blocks (`QsaListT`) on the tiles' row side, 64 a step, loaded straight off the mirrors through a decode callback that
-//! reads the list - the K/V head's query heads are the tiles' columns. A step is S^T = K x Q^T, the softmax down the keys, and
-//! O^T += V^T x P^T a half of the head at a time. A head of 256, gated, a block of four cells, a flat layer
-[ |> template_struct_instance]
-class template FaGatherCm2T {
-    @ssbo @binding = 0 qpanel : array<float>     //! the prepped/roped window q rows, the gated [q | gate] plane
-    @ssbo @binding = 1 kh : array<float16>       //! the f16 K mirror
-    @ssbo @binding = 2 vh : array<float16>       //! the f16 V mirror
-    @ssbo @binding = 3 outp : array<OT>          //! attention out plane (rows x qd)
-    @ssbo @binding = 4 lst : array<VkFaPick>     //! the rows' pick lists, `pa.qsa_mw` words a row: the count, then the blocks
-    @push_constant pa : FaArgs
-    @template_constant OUT16 : bool = false      //! the o store as f16
-    @workgroup wg_kv : uint                      //! the K/V head's first element in a mirror row, from the layer's base: staged for the callbacks
-    @workgroup wg_gq : uint                      //! the row's position: a cell past it is the unfinished block's, read at the row's own
-
-    [spirv_decode]
-    def gather_k(blk : VkFaPick; bc, cib : uint2) : float16 =>
-        kh[wg_kv + min(blk.e * 4u + cib.x, wg_gq) * pa.kvd + cib.y]
-
-    [spirv_decode]
-    def gather_v(blk : VkFaPick; bc, cib : uint2) : float16 =>
-        vh[wg_kv + min(blk.e * 4u + cib.y, wg_gq) * pa.kvd + cib.x]
-
-    def fa_gather_cm2_body {   // nolint:STYLE038 - one pass: the loads, the softmax and the accumulators share the step
-        let nkv = max(1u, pa.kvd / 256u)
-        let row = gl_WorkGroupID.x / nkv
-        let kvh = gl_WorkGroupID.x - row * nkv
-        let kv_mul = max(1u, pa.kv_mul)
-        let qstride = pa.qstride == 0u ? pa.qd : pa.qstride
-        let qhs = pa.qhs == 0u ? 256u : pa.qhs
-        let prow = pa.row0 + row
-        let gq = pa.w0 + row
-        let lb = prow * pa.qsa_mw
-        let n = lst[lb].e
-        let last = lst[lb + n].e
-        let nslots = n * 4u
-        // every listed block but the last is one the row sees whole; the last holds the cells up to the row's position
-        let nlive = n == 0u ? 0u : (n - 1u) * 4u + min(4u, gq + 1u - min(last * 4u, gq + 1u))
-        if (gl_LocalInvocationID.x == 0u) {
-            wg_kv = pa.kvbase + kvh * 256u
-            wg_gq = gq
-        }
-        barrier()
-        var tv : tensorView2Dt
-        tensorViewCreate(tv)
-        // the K/V head's query heads of the row, a head a tensor row: the gate half follows each head's q
-        var tlq : tensorLayout2DPad
-        tensorLayoutCreate(tlq)
-        tensorLayoutSetDimension(tlq, kv_mul, 256u)
-        tensorLayoutSetStride(tlq, qhs, 1u)
-        let qbase = prow * qstride + kvh * kv_mul * qhs
-        var q32 : coopmatWgAcc_f32_256x32
-        coopmatLoadTensor(q32, qpanel, qbase, tlq, 0u, 32u, 0u, 256u, tv)
-        coopmatScale(q32, pa.scale)
-        var qb : coopmatWgB_f16_256x32
-        coopmatConvert(qb, q32)
-        // the gathered tensors: K as [slots x 256], V^T as [256 x slots]; a block is one listed entry's four cells
-        var tlk : tensorLayout2D
-        tensorLayoutCreate(tlk)
-        tensorLayoutSetBlockSize(tlk, 4u, 256u)
-        tensorLayoutSetDimension(tlk, nslots, 256u)
-        tensorLayoutSetStride(tlk, 1u, 1u)
-        var tlkp : tensorLayout2DPad
-        tensorLayoutCreate(tlkp)
-        tensorLayoutSetBlockSize(tlkp, 4u, 256u)
-        tensorLayoutSetDimension(tlkp, nslots, 256u)
-        tensorLayoutSetStride(tlkp, 1u, 1u)
-        var tlv : tensorLayout2D
-        tensorLayoutCreate(tlv)
-        tensorLayoutSetBlockSize(tlv, 256u, 4u)
-        tensorLayoutSetDimension(tlv, 256u, nslots)
-        tensorLayoutSetStride(tlv, 1u, 1u)
-        var tlvp : tensorLayout2DPad
-        tensorLayoutCreate(tlvp)
-        tensorLayoutSetBlockSize(tlvp, 256u, 4u)
-        tensorLayoutSetDimension(tlvp, 256u, nslots)
-        tensorLayoutSetStride(tlvp, 1u, 1u)
-        var m, l : coopmatWgAcc_f32_64x32
-        coopmatFill(m, -1.7e38)
-        coopmatFill(l, 0.0)
-        var o0, o1 : coopmatWgAcc_f32_128x32
-        coopmatFill(o0, 0.0)
-        coopmatFill(o1, 0.0)
-        var j = 0u
-        while [dont_unroll] (j < nslots) {
-            let whole = j + 64u <= nslots
-            var ka : coopmatWgA_f16_64x256
-            if (whole) {
-                coopmatLoadTensorDecode(ka, lst, lb + 1u, tlk, j, 64u, 0u, 256u, self.gather_k, true)
-            } else {
-                coopmatLoadTensorDecode(ka, lst, lb + 1u, tlkp, j, 64u, 0u, 256u, self.gather_k, true)
-            }
-            var s : coopmatWgAcc_f32_64x32
-            coopmatFill(s, 0.0)
-            s = coopmatMulAdd(ka, qb, s)
-            coopmatPerElement(s, s, @@fa_gx_dead, j, nlive)
-            var cmax : coopmatWgAcc_f32_64x32
-            coopmatReduce(cmax, s, COOPMAT_REDUCE_COLUMN, @@facm2_max)
-            var mold : coopmatWgAcc_f32_64x32
-            coopmatCopy(mold, m)
-            coopmatPerElement(m, cmax, @@facm2_pick, mold)
-            coopmatSub(s, s, m)
-            coopmatPerElement(s, s, @@facm2_exp)                        // P^T = e^(S^T - M)
-            var em : coopmatWgAcc_f32_64x32
-            coopmatSub(em, mold, m)
-            coopmatPerElement(em, em, @@facm2_exp)                      // eM = e^(Mold - M)
-            var csum : coopmatWgAcc_f32_64x32
-            coopmatReduce(csum, s, COOPMAT_REDUCE_COLUMN, @@fa_gx_sum)
-            coopmatMulElem(l, em, l)
-            coopmatAdd(l, l, csum)                                      // L = eM * L + the step's column sums
-            var pb : coopmatWgB_f16_64x32
-            coopmatConvert(pb, s)
-            var emo : coopmatWgAcc_f32_128x32
-            coopmatReduce(emo, em, COOPMAT_REDUCE_COLUMN, @@facm2_smear)
-            coopmatMulElem(o0, emo, o0)
-            coopmatMulElem(o1, emo, o1)
-            var va0, va1 : coopmatWgA_f16_128x64
-            if (whole) {
-                coopmatLoadTensorDecode(va0, lst, lb + 1u, tlv, 0u, 128u, j, 64u, self.gather_v, true)
-                coopmatLoadTensorDecode(va1, lst, lb + 1u, tlv, 128u, 128u, j, 64u, self.gather_v, true)
-            } else {
-                coopmatLoadTensorDecode(va0, lst, lb + 1u, tlvp, 0u, 128u, j, 64u, self.gather_v, true)
-                coopmatLoadTensorDecode(va1, lst, lb + 1u, tlvp, 128u, 128u, j, 64u, self.gather_v, true)
-            }
-            o0 = coopmatMulAdd(va0, pb, o0)                             // O^T = eM * O^T + V^T x P^T
-            o1 = coopmatMulAdd(va1, pb, o1)
-            j += 64u
-        }
-        var ld : coopmatWgAcc_f32_128x32
-        coopmatReduce(ld, l, COOPMAT_REDUCE_COLUMN, @@facm2_smear)
-        coopmatPerElement(ld, ld, @@facm2_recip)
-        coopmatMulElem(o0, ld, o0)
-        coopmatMulElem(o1, ld, o1)
-        var g0, g1 : coopmatWgAcc_f32_128x32
-        coopmatLoadTensor(g0, qpanel, qbase + 256u, tlq, 0u, 32u, 0u, 128u, tv)
-        coopmatLoadTensor(g1, qpanel, qbase + 256u, tlq, 0u, 32u, 128u, 128u, tv)
-        coopmatPerElement(g0, g0, @@facm2_sigmoid)
-        coopmatPerElement(g1, g1, @@facm2_sigmoid)
-        coopmatMulElem(o0, g0, o0)
-        coopmatMulElem(o1, g1, o1)
-        var tlo : tensorLayout2DPad
-        tensorLayoutCreate(tlo)
-        tensorLayoutSetDimension(tlo, kv_mul, 256u)
-        tensorLayoutSetStride(tlo, 256u, 1u)
-        let obase = prow * pa.qd + kvh * kv_mul * 256u
-        static_if (OUT16) {
-            var h0, h1 : coopmatWgAcc_f16_128x32
-            coopmatConvert(h0, o0)
-            coopmatConvert(h1, o1)
-            coopmatStoreTensor(h0, outp, obase, tlo, 0u, 32u, 0u, 128u, tv)
-            coopmatStoreTensor(h1, outp, obase, tlo, 0u, 32u, 128u, 128u, tv)
-        } else {
-            coopmatStoreTensor(o0, outp, obase, tlo, 0u, 32u, 0u, 128u, tv)
-            coopmatStoreTensor(o1, outp, obase, tlo, 0u, 32u, 128u, 128u, tv)
-        }
-    }
-}
-
-//! the cm2 gather attention's stamps (`FaGatherCm2T`): f32 and f16 out, one set
-[vk_dispatch(name = "fa_gather_cm2_h256_g_cls", kernel = "run", family = "fa_gather_cm2_cls", grid = "wgs", params = "wgs : int64")]
-class FaGatherCm2H256G : FaGatherCm2T {
+//! `FaGatherH256GBlk` off `KvBlkRunT` (through `FaGatherT`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_gather_h256_g_blk_cls", kernel = "run", family = "fa_gather_cls", grid = "wgs", params = "wgs : int64")]
+class FaGatherH256GBlk : FaGatherT {
     typedef OT = float
+    override KVCODEC = true
 
     [spirv_kernel(local_size_x = 128)]
     def run {
-        fa_gather_cm2_body()
+        fa_gather_body()
     }
 }
 
-[vk_dispatch(name = "fa_gather_cm2_h256_g_f16_cls", kernel = "run", family = "fa_gather_cm2_cls", grid = "wgs", params = "wgs : int64")]
-class FaGatherCm2H256GF16 : FaGatherCm2T {
+//! `FaGatherH256GF16Blk` off `KvBlkRunT` (through `FaGatherT`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_gather_h256_g_f16_blk_cls", kernel = "run", family = "fa_gather_cls", grid = "wgs", params = "wgs : int64")]
+class FaGatherH256GF16Blk : FaGatherT {
     typedef OT = float16
     override OUT16 = true
+    override KVCODEC = true
 
     [spirv_kernel(local_size_x = 128)]
     def run {
-        fa_gather_cm2_body()
+        fa_gather_body()
     }
 }
 
@@ -2217,7 +2049,7 @@ class DnScanP3SigHx : DnScanP3T {
 
 // ===== cm2 flash attention (Br=Bc=64, online softmax on
 // whole-workgroup tiles). One wg per (head, 64-query tile); Q loads as an f32 accumulator and
-// use-converts to f16 A; K^T loads through the transpose view from the f16 K shadow; the causal
+// use-converts to f16 A; K^T loads through the transpose view from the f16 K mirror, or under `KVCODEC` from the rows `stage_step` decoded into the workgroup's memory; the causal
 // mask computes on the fly in a per-element callback (no mask buffer); softmax state, the P
 // conversion, and the O rescale ride the reduce/per-element/componentwise rails. =====
 
@@ -3422,25 +3254,845 @@ class FaKhrDecH128S : FaH128T {
     }
 }
 
+//! `FaCm2H64Blk` off `FaT` (through `FaH64T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h64_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H64Blk : FaH64T {
+    typedef OT = float
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H64F16Blk` off `FaT` (through `FaH64T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h64_f16_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H64F16Blk : FaH64T {
+    typedef OT = float16
+    override OUT16 = true
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H64SinkBlk` off `FaT` (through `FaH64T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h64_sink_blk_cls", kernel = "run", family = "fa_cm2_sink_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H64SinkBlk : FaH64T {
+    typedef OT = float
+    override SINK = true
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H64SinkF16Blk` off `FaT` (through `FaH64T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h64_sink_f16_blk_cls", kernel = "run", family = "fa_cm2_sink_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H64SinkF16Blk : FaH64T {
+    typedef OT = float16
+    override OUT16 = true
+    override SINK = true
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H128Blk` off `FaT` (through `FaH128T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h128_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H128Blk : FaH128T {
+    typedef OT = float
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H128F16Blk` off `FaT` (through `FaH128T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h128_f16_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H128F16Blk : FaH128T {
+    typedef OT = float16
+    override OUT16 = true
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H96Blk` off `FaT` (through `FaH96T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h96_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H96Blk : FaH96T {
+    typedef OT = float
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H96F16Blk` off `FaT` (through `FaH96T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h96_f16_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H96F16Blk : FaH96T {
+    typedef OT = float16
+    override OUT16 = true
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H256Blk` off `FaT` (through `FaH256T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h256_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H256Blk : FaH256T {
+    typedef OT = float
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H256F16Blk` off `FaT` (through `FaH256T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h256_f16_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H256F16Blk : FaH256T {
+    typedef OT = float16
+    override OUT16 = true
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H256GBlk` off `FaT` (through `FaH256T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h256_g_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H256GBlk : FaH256T {
+    typedef OT = float
+    override GATED = true
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H256GF16Blk` off `FaT` (through `FaH256T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h256_g_f16_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H256GF16Blk : FaH256T {
+    typedef OT = float16
+    override OUT16 = true
+    override GATED = true
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H256GQsaBlk` off `FaT` (through `FaH256T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h256_g_qsa_blk_cls", kernel = "run", family = "fa_cm2_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H256GQsaBlk : FaH256T {
+    typedef OT = float
+    override GATED = true
+    override QSA = true
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H256GF16QsaBlk` off `FaT` (through `FaH256T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h256_g_f16_qsa_blk_cls", kernel = "run", family = "fa_cm2_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H256GF16QsaBlk : FaH256T {
+    typedef OT = float16
+    override OUT16 = true
+    override GATED = true
+    override QSA = true
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H256QsaBlk` off `FaT` (through `FaH256T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h256_qsa_blk_cls", kernel = "run", family = "fa_cm2_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H256QsaBlk : FaH256T {
+    typedef OT = float
+    override QSA = true
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H256WBlk` off `FaT` (through `FaH256WT`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h256w_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H256WBlk : FaH256WT {
+    typedef OT = float
+    override KVCODEC = true
+    override LANES = 256u
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H256WF16Blk` off `FaT` (through `FaH256WT`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h256w_f16_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H256WF16Blk : FaH256WT {
+    typedef OT = float16
+    override OUT16 = true
+    override KVCODEC = true
+    override LANES = 256u
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H256WGBlk` off `FaT` (through `FaH256WT`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h256w_g_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H256WGBlk : FaH256WT {
+    typedef OT = float
+    override GATED = true
+    override KVCODEC = true
+    override LANES = 256u
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H256WGF16Blk` off `FaT` (through `FaH256WT`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h256w_g_f16_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H256WGF16Blk : FaH256WT {
+    typedef OT = float16
+    override OUT16 = true
+    override GATED = true
+    override KVCODEC = true
+    override LANES = 256u
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H256CapBlk` off `FaT` (through `FaH256T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h256_cap_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H256CapBlk : FaH256T {
+    typedef OT = float
+    override CAP = true
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H256CapF16Blk` off `FaT` (through `FaH256T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h256_cap_f16_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H256CapF16Blk : FaH256T {
+    typedef OT = float16
+    override OUT16 = true
+    override CAP = true
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! a head of 512 over a block codec's mirror: sixteen keys a step, so K's and V's staged rows fit the workgroup's memory together
+[ |> template_struct_instance]
+class template FaBlkCm2H512T : FaT {
+    override HS = 512u
+    override KVCODEC = true
+    override BC = 16u
+    typedef QACC = coopmatWgAcc_f32_64x512
+    typedef QA = coopmatWgA_f16_64x512
+    typedef OF = coopmatWgAcc_f16_64x512
+    typedef SACC = coopmatWgAcc_f32_64x16
+    typedef PA = coopmatWgA_f16_64x16
+    typedef KB = coopmatWgB_f16_512x16
+    typedef VB = coopmatWgB_f16_16x512
+    typedef ONE = coopmatWgB_f16_16x16
+}
+
+//! `FaCm2H512Blk` off `FaT` (through `FaBlkCm2H512T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h512_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H512Blk : FaBlkCm2H512T {
+    typedef OT = float
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! `FaCm2H512F16Blk` off `FaT` (through `FaBlkCm2H512T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_cm2_h512_f16_blk_cls", kernel = "run", family = "fa_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H512F16Blk : FaBlkCm2H512T {
+    typedef OT = float16
+    override OUT16 = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! the KHR flash tile over a block codec's mirror: `NR` groups of sixteen query rows of one head, `BC` keys a step decoded once into
+//! the workgroup's memory for every row, the query tile and the output sums in registers, `SGS / NR` subgroups a group
+[ |> template_struct_instance]
+class template FaBlkT : KvBlkRunT {
+    override KVCODEC = true
+    @ssbo @binding = 0 qpanel : array<float>     //! the prepped/roped window q rows (window-local)
+    @ssbo @binding = 3 outp : array<OT>          //! attention out plane (rows x qd)
+    @ssbo @binding = 4 @role = "weight" @template_gate = SINK sinks : array<float>   //! the per-head sink logits, `pa.sinkoff` the layer's row
+    @ssbo @binding = 4 @role = "read" @template_gate = QSA qmask : array<uint>       //! the window rows' indexer masks, a bit a block, `pa.qsa_mw` words a row
+    @push_constant pa : FaArgs
+    @template_constant HS : uint = 256u          //! the head width
+    @template_constant BC : uint = 32u           //! the keys a step
+    @template_constant NR : uint = 4u            //! the tile's groups of sixteen rows
+    @template_constant SGS : uint = 8u           //! the workgroup's subgroups of 32 lanes
+    @template_constant DSPLIT : bool = false     //! a group's subgroups split the head's columns under the scores, their partial sums added by the lanes; else the step's keys
+    @template_constant OUT16 : bool = false
+    @template_constant GATED : bool = false
+    @template_constant CAP : bool = false
+    @template_constant SINK : bool = false
+    @template_constant QSA : bool = false
+    @workgroup fk : uint[int(BC * (HS / 2u + FA_STAGE_PAD))]          //! the step's decoded rows, K then V, f16 pairs
+    @workgroup fs : float[int(max(NR * 16u * BC, SGS * 256u))]        //! the scores; a subgroup's sixteen columns of sums under a flush and at the store
+    @workgroup fp : uint[int(NR * 8u * BC)]                           //! P as f16 pairs
+    @workgroup fal : float[int(NR * 16u)]                             //! a row's rescale of the sums that stand, then its inverse weight sum
+    @workgroup ffl : uint[8]                                          //! a subgroup's word: a row of its lanes moved its max
+
+    //! the lane's run decoded at word `sat` of the stage, `bb` the block's byte
+    [spirv_inline]
+    def stage_run(wr : KvBlkRun; bb, sat : uint) {
+        for [unroll_full] (w in range(16)) {
+            fk[sat + uint(w)] = run_pair(wr, bb, w)
+        }
+    }
+
+    [arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-block-codecs")]
+    def fa_blk_body {   // nolint:STYLE037,STYLE038 - one barrier-coupled pass: the stages share the workgroup's planes
+        let nheads = max(1u, pa.qd / HS)
+        let h = gl_WorkGroupID.x % nheads
+        let qt = gl_WorkGroupID.x / nheads
+        let q0 = qt * (NR * 16u)
+        let kvh = h / max(1u, pa.kv_mul)
+        let tid = gl_LocalInvocationID.x
+        let sg = tid / 32u
+        let lane = tid % 32u
+        let parts = SGS / NR                 // the subgroups of a row group
+        let rg = sg / parts
+        let part = sg % parts
+        let lanes_a_row = 2u * SGS / NR
+        let keys_a_lane = BC / lanes_a_row
+        let row = tid / lanes_a_row
+        let key0 = (tid % lanes_a_row) * keys_a_lane
+        let hw = HS / 2u
+        let stride = hw + FA_STAGE_PAD
+        let cols = HS / parts                // the output columns a subgroup sums
+        let qstride = pa.qstride == 0u ? pa.qd : pa.qstride
+        let qhs = pa.qhs == 0u ? HS : pa.qhs
+        let kvlen = pa.w0 + pa.rows
+        if (tid < 8u) {
+            ffl[tid] = 0u
+        }
+        // the tile's query rows, BC at a time through the stage, stay in the subgroup's registers
+        var qf : coopmatA_f16_16x16[16]
+        for [unroll_full] (round in range(int(NR * 16u / BC))) {
+            for [unroll] (w in range(int(BC * HS / (SGS * 64u)))) {
+                let at = tid + uint(w) * SGS * 32u
+                let r = at / hw
+                let qr = q0 + uint(round) * BC + r
+                var pair = 0u
+                if (qr < pa.rows) {
+                    let src = (pa.row0 + qr) * qstride + h * qhs + (at % hw) * 2u
+                    pair = packHalf2x16(float2(qpanel[src] * pa.scale, qpanel[src + 1u] * pa.scale))
+                }
+                fk[r * stride + at % hw] = pair
+            }
+            barrier()
+            if (rg * 16u / BC == uint(round)) {
+                for [unroll_full] (d in range(int(DSPLIT ? cols / 16u : HS / 16u))) {
+                    coopmatLoad(qf[d], fk, int((rg * 16u % BC) * stride + (DSPLIT ? part * (cols / 2u) : 0u) + uint(d) * 8u), int(stride), 0)
+                }
+            }
+            barrier()
+        }
+        let gq = pa.w0 + q0 + row
+        let qbase = pa.w0 + q0
+        let kend = pa.w0 + min(q0 + NR * 16u, pa.rows)
+        let jlo = (pa.window != 0u && qbase > pa.window) ? ((qbase - pa.window) / BC) * BC : 0u
+        let nsteps = (kend - jlo + BC - 1u) / BC
+        var at_step = min(nsteps - 1u, uint(fract(float(gl_WorkGroupID.x) * 0.618034) * float(nsteps)))   // the golden ratio spreads any run of workgroups evenly over the keys
+        let back = ((h ^ qt) & 1u) != 0u
+        var left = nsteps
+        var j = jlo + at_step * BC
+        var m = -3.0e38
+        var l = 0.0
+        static_if (SINK) {
+            m = sinks[pa.sinkoff + h]
+            l = 1.0
+        }
+        var qsa_seen_blocks = 0u   // nolint:LINT010,LINT019 - the stamps with no indexer mask keep the zero
+        var qsa_mask_word0 = 0u   // nolint:LINT010,LINT019 - as above
+        static_if (QSA) {
+            qsa_seen_blocks = (gq + 1u) / max(1u, pa.qsa_ratio)
+            qsa_mask_word0 = (pa.row0 + min(q0 + row, pa.rows - 1u)) * pa.qsa_mw
+        }
+        var oacc : coopmatAcc_f32_16x16[8]
+        for [unroll_full] (f in range(int(cols / 16u))) {
+            coopmatFill(oacc[f], 0.0)
+        }
+        // the lane's staged run: one block of one key; a head of 64 leaves half of the lanes none
+        let has_run = tid < BC * (HS / KQ_B32_ELEMS_U)
+        let skey = tid / (HS / KQ_B32_ELEMS_U)
+        let srun = tid % (HS / KQ_B32_ELEMS_U)
+        let sat = skey * stride + srun * 16u
+        var kr, vr : KvBlkRun
+        var wb = head_row(pa.kvbase, min(j + skey, kvlen - 1u), pa.ring, pa.kvd, kvh, HS)
+        if (has_run) {
+            load_run(false, wb, srun, kr)
+        }
+        while [dont_unroll] (left != 0u) {
+            let bb = block_byte(wb, srun)
+            if (has_run) {
+                stage_run(kr, bb, sat)
+                load_run(true, wb, srun, vr)   // the step's values, asked for ahead: they fly under the scores
+            }
+            barrier()
+            static_if (DSPLIT) {
+                var s : coopmatAcc_f32_16x16
+                coopmatFill(s, 0.0)
+                for [unroll_full] (d in range(int(cols / 16u))) {
+                    var kb : coopmatB_f16_16x16
+                    coopmatLoad(kb, fk, int(part * (cols / 2u) + uint(d) * 8u), int(stride), 1)
+                    s = coopmatMulAdd(qf[d], kb, s)
+                }
+                coopmatStore(s, fs, int(sg * 256u), 16, 0)
+            } else {
+                for [unroll_full] (kf in range(int(2u / parts))) {
+                    var s : coopmatAcc_f32_16x16
+                    coopmatFill(s, 0.0)
+                    let kfrag = parts == 1u ? uint(kf) : part
+                    for [unroll_full] (d in range(int(HS / 16u))) {
+                        var kb : coopmatB_f16_16x16
+                        coopmatLoad(kb, fk, int(kfrag * 16u * stride + uint(d) * 8u), int(stride), 1)
+                        s = coopmatMulAdd(qf[d], kb, s)
+                    }
+                    coopmatStore(s, fs, int(rg * 16u * BC + kfrag * 16u), int(BC), 0)
+                }
+            }
+            barrier()
+            let m_old = m
+            var mloc = -3.0e38
+            var sv : float[16]
+            var walk : QsaWalk
+            static_if (QSA) {
+                walk = qsa_walk_at(j + key0, pa.qsa_ratio, qsa_seen_blocks)
+                walk.word = qmask[qsa_mask_word0 + min(walk.blk >> 5u, pa.qsa_mw - 1u)]
+            }
+            for [unroll_full] (c in range(int(keys_a_lane))) {
+                let gk = j + key0 + uint(c)
+                var raw = 0.0
+                static_if (DSPLIT) {
+                    for [unroll_full] (p in range(int(parts))) {
+                        raw += fs[(rg * parts + uint(p)) * 256u + (row % 16u) * 16u + key0 + uint(c)]
+                    }
+                } else {
+                    raw = fs[row * BC + key0 + uint(c)]
+                }
+                var drop = gk > gq || gk >= kvlen || (pa.window != 0u && gk + pa.window <= gq)
+                static_if (QSA) {
+                    var hides = false
+                    qsa_walk_step(walk, pa.qsa_ratio, hides)
+                    drop = drop || hides
+                }
+                sv[c] = drop ? -3.0e38 : (CAP ? softcap_exp(raw, pa.cap) : raw)
+                mloc = max(mloc, sv[c])
+            }
+            mloc = max(mloc, subgroupShuffleXor(mloc, 1u))
+            static_if (SGS >= NR * 2u) {
+                mloc = max(mloc, subgroupShuffleXor(mloc, 2u))
+            }
+            static_if (SGS >= NR * 4u) {
+                mloc = max(mloc, subgroupShuffleXor(mloc, 4u))
+            }
+            let moved = m_old < -1.0e37 || mloc > m_old + FA_LAZY_M
+            let mt = moved ? max(m_old, mloc + FA_MAX_BIAS) : m_old
+            var lloc = 0.0
+            for [unroll_full] (c2 in range(int(keys_a_lane / 2u))) {
+                let e0 = sv[c2 * 2] <= -1.0e38 ? 0.0 : exp(sv[c2 * 2] - mt)
+                let e1 = sv[c2 * 2 + 1] <= -1.0e38 ? 0.0 : exp(sv[c2 * 2 + 1] - mt)
+                fp[row * (BC / 2u) + key0 / 2u + uint(c2)] = packHalf2x16(float2(e0, e1))
+                lloc += e0 + e1
+            }
+            lloc += subgroupShuffleXor(lloc, 1u)
+            static_if (SGS >= NR * 2u) {
+                lloc += subgroupShuffleXor(lloc, 2u)
+            }
+            static_if (SGS >= NR * 4u) {
+                lloc += subgroupShuffleXor(lloc, 4u)
+            }
+            let alpha = exp(m_old - mt)
+            l = l * alpha + lloc
+            m = mt
+            if (key0 == 0u) {
+                fal[row] = alpha
+            }
+            let resc = subgroupAdd((mt != m_old && m_old > -1.0e37) ? 1.0 : 0.0)
+            if (lane == 0u) {
+                ffl[sg] = resc > 0.0 ? 1u : 0u
+            }
+            if (has_run) {
+                stage_run(vr, bb, sat)
+            }
+            barrier()
+            left--
+            at_step = back ? (at_step == 0u ? nsteps - 1u : at_step - 1u) : (at_step + 1u == nsteps ? 0u : at_step + 1u)
+            j = jlo + at_step * BC
+            wb = head_row(pa.kvbase, min(j + skey, kvlen - 1u), pa.ring, pa.kvd, kvh, HS)
+            if (left != 0u && has_run) {
+                load_run(false, wb, srun, kr)   // the next step's keys fly under this one's values
+            }
+            if ((ffl[0] | ffl[1] | ffl[2] | ffl[3] | ffl[4] | ffl[5] | ffl[6] | ffl[7]) != 0u) {
+                for [unroll_full] (f in range(int(cols / 16u))) {
+                    coopmatStore(oacc[f], fs, int(sg * 256u), 16, 0)
+                    barrier()
+                    for [unroll_full] (z in range(8)) {
+                        fs[sg * 256u + lane * 8u + uint(z)] *= fal[rg * 16u + lane / 2u]
+                    }
+                    barrier()
+                    coopmatLoad(oacc[f], fs, int(sg * 256u), 16, 0)
+                    barrier()
+                }
+            }
+            for [unroll_full] (kf in range(int(BC / 16u))) {
+                var pf : coopmatA_f16_16x16
+                coopmatLoad(pf, fp, int(rg * 8u * BC + uint(kf) * 8u), int(BC / 2u), 0)
+                for [unroll_full] (f in range(int(cols / 16u))) {
+                    var vb : coopmatB_f16_16x16
+                    coopmatLoad(vb, fk, int(uint(kf) * 16u * stride + part * (cols / 2u) + uint(f) * 8u), int(stride), 0)
+                    oacc[f] = coopmatMulAdd(pf, vb, oacc[f])
+                }
+            }
+            barrier()
+        }
+        if (key0 == 0u) {
+            fal[row] = 1.0 / l
+        }
+        for [unroll_full] (f in range(int(cols / 16u))) {
+            coopmatStore(oacc[f], fs, int(sg * 256u), 16, 0)
+            barrier()
+            let orow = q0 + rg * 16u + lane / 2u
+            if (orow < pa.rows) {
+                let dim0 = part * cols + uint(f) * 16u + (lane % 2u) * 8u
+                let inv = fal[rg * 16u + lane / 2u]
+                for [unroll_full] (z in range(8)) {
+                    var ov = fs[sg * 256u + lane * 8u + uint(z)] * inv
+                    static_if (GATED) {
+                        ov *= sigmoid_f32(qpanel[(pa.row0 + orow) * qstride + h * qhs + HS + dim0 + uint(z)])
+                    }
+                    static_if (OUT16) {
+                        outp[(pa.row0 + orow) * pa.qd + h * HS + dim0 + uint(z)] = float16(ov)
+                    } else {
+                        outp[(pa.row0 + orow) * pa.qd + h * HS + dim0 + uint(z)] = ov
+                    }
+                }
+            }
+            barrier()
+        }
+    }
+}
+
+//! a head of 64: four subgroups, a row group each
+[ |> template_struct_instance]
+class template FaBlkH64T : FaBlkT {
+    override HS = 64u
+    override SGS = 4u
+}
+
+[ |> template_struct_instance]
+class template FaBlkH128T : FaBlkT {
+    override HS = 128u
+    override SGS = 4u
+}
+
+//! a head of 512: two row groups of four subgroups, each with a quarter of the head's columns, sixteen keys a step
+[ |> template_struct_instance]
+class template FaBlkH512T : FaBlkT {
+    override HS = 512u
+    override BC = 16u
+    override NR = 2u
+    override DSPLIT = true
+}
+
+//! `FaKhrH64Blk` off `KvBlkRunT` (through `FaBlkH64T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_khr_h64_blk_cls", kernel = "run", family = "fa_khr_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH64Blk : FaBlkH64T {
+    typedef OT = float
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_blk_body()
+    }
+}
+
+//! `FaKhrH64F16Blk` off `KvBlkRunT` (through `FaBlkH64T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_khr_h64_f16_blk_cls", kernel = "run", family = "fa_khr_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH64F16Blk : FaBlkH64T {
+    typedef OT = float16
+    override OUT16 = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_blk_body()
+    }
+}
+
+//! `FaKhrH64SinkBlk` off `KvBlkRunT` (through `FaBlkH64T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_khr_h64_sink_blk_cls", kernel = "run", family = "fa_khr_sink_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH64SinkBlk : FaBlkH64T {
+    typedef OT = float
+    override SINK = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_blk_body()
+    }
+}
+
+//! `FaKhrH64SinkF16Blk` off `KvBlkRunT` (through `FaBlkH64T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_khr_h64_sink_f16_blk_cls", kernel = "run", family = "fa_khr_sink_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH64SinkF16Blk : FaBlkH64T {
+    typedef OT = float16
+    override OUT16 = true
+    override SINK = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_blk_body()
+    }
+}
+
+//! `FaKhrH128Blk` off `KvBlkRunT` (through `FaBlkH128T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_khr_h128_blk_cls", kernel = "run", family = "fa_khr_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH128Blk : FaBlkH128T {
+    typedef OT = float
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_blk_body()
+    }
+}
+
+//! `FaKhrH128F16Blk` off `KvBlkRunT` (through `FaBlkH128T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_khr_h128_f16_blk_cls", kernel = "run", family = "fa_khr_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH128F16Blk : FaBlkH128T {
+    typedef OT = float16
+    override OUT16 = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_blk_body()
+    }
+}
+
+//! `FaKhrH256Blk` off `KvBlkRunT` (through `FaBlkT`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_khr_h256_blk_cls", kernel = "run", family = "fa_khr_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH256Blk : FaBlkT {
+    typedef OT = float
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        fa_blk_body()
+    }
+}
+
+//! `FaKhrH256F16Blk` off `KvBlkRunT` (through `FaBlkT`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_khr_h256_f16_blk_cls", kernel = "run", family = "fa_khr_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH256F16Blk : FaBlkT {
+    typedef OT = float16
+    override OUT16 = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        fa_blk_body()
+    }
+}
+
+//! `FaKhrH256GBlk` off `KvBlkRunT` (through `FaBlkT`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_khr_h256_g_blk_cls", kernel = "run", family = "fa_khr_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH256GBlk : FaBlkT {
+    typedef OT = float
+    override GATED = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        fa_blk_body()
+    }
+}
+
+//! `FaKhrH256GQsaBlk` off `KvBlkRunT` (through `FaBlkT`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_khr_h256_g_qsa_blk_cls", kernel = "run", family = "fa_khr_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH256GQsaBlk : FaBlkT {
+    typedef OT = float
+    override GATED = true
+    override QSA = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        fa_blk_body()
+    }
+}
+
+//! `FaKhrH256GF16QsaBlk` off `KvBlkRunT` (through `FaBlkT`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_khr_h256_g_f16_qsa_blk_cls", kernel = "run", family = "fa_khr_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH256GF16QsaBlk : FaBlkT {
+    typedef OT = float16
+    override OUT16 = true
+    override GATED = true
+    override QSA = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        fa_blk_body()
+    }
+}
+
+//! `FaKhrH256QsaBlk` off `KvBlkRunT` (through `FaBlkT`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_khr_h256_qsa_blk_cls", kernel = "run", family = "fa_khr_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH256QsaBlk : FaBlkT {
+    typedef OT = float
+    override QSA = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        fa_blk_body()
+    }
+}
+
+//! `FaKhrH256GF16Blk` off `KvBlkRunT` (through `FaBlkT`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_khr_h256_g_f16_blk_cls", kernel = "run", family = "fa_khr_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH256GF16Blk : FaBlkT {
+    typedef OT = float16
+    override OUT16 = true
+    override GATED = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        fa_blk_body()
+    }
+}
+
+//! `FaKhrH256CapBlk` off `KvBlkRunT` (through `FaBlkT`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_khr_h256_cap_blk_cls", kernel = "run", family = "fa_khr_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH256CapBlk : FaBlkT {
+    typedef OT = float
+    override CAP = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        fa_blk_body()
+    }
+}
+
+//! `FaKhrH256CapF16Blk` off `KvBlkRunT` (through `FaBlkT`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_khr_h256_cap_f16_blk_cls", kernel = "run", family = "fa_khr_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH256CapF16Blk : FaBlkT {
+    typedef OT = float16
+    override OUT16 = true
+    override CAP = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        fa_blk_body()
+    }
+}
+
+//! `FaKhrH512Blk` off `KvBlkRunT` (through `FaBlkH512T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_khr_h512_blk_cls", kernel = "run", family = "fa_khr_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH512Blk : FaBlkH512T {
+    typedef OT = float
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        fa_blk_body()
+    }
+}
+
+//! `FaKhrH512F16Blk` off `KvBlkRunT` (through `FaBlkH512T`): a block codec's mirror read in place
+[vk_dispatch(name = "fa_khr_h512_f16_blk_cls", kernel = "run", family = "fa_khr_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH512F16Blk : FaBlkH512T {
+    typedef OT = float16
+    override OUT16 = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        fa_blk_body()
+    }
+}
+
 //! every flash stamp's stem, four a form - cm2 f32, KHR f32, cm2 f16, KHR f16 - over the forms h64, h128, h256, h512, gated h256,
 //! capped h256, the h64 sink, the h64 and h128 bidirectional twins, h96 (cm2 alone) and the wide h256 pair, plain and gated (cm2
-//! alone); `-` where a form has no such stamp
-let private FA_STAMPS = "fa_cm2_h64 fa_khr_h64 fa_cm2_h64_f16 fa_khr_h64_f16 fa_cm2_h128 fa_khr_h128 fa_cm2_h128_f16 fa_khr_h128_f16 fa_cm2_h256 fa_khr_h256 fa_cm2_h256_f16 fa_khr_h256_f16 fa_cm2_h512 fa_khr_h512 fa_cm2_h512_f16 fa_khr_h512_f16 fa_cm2_h256_g fa_khr_h256_g fa_cm2_h256_g_f16 fa_khr_h256_g_f16 fa_cm2_h256_cap fa_khr_h256_cap fa_cm2_h256_cap_f16 fa_khr_h256_cap_f16 fa_cm2_h64_sink fa_khr_h64_sink fa_cm2_h64_sink_f16 fa_khr_h64_sink_f16 fa_cm2_h64_bidir fa_khr_h64_bidir - - fa_cm2_h128_bidir fa_khr_h128_bidir - - fa_cm2_h96 - fa_cm2_h96_f16 - fa_cm2_h256w - fa_cm2_h256w_f16 - fa_cm2_h256w_g - fa_cm2_h256w_g_f16 -"
+//! alone), then the same forms over a block codec's mirror (`KVCODEC`); `-` where a form has no such stamp
+let private FA_STAMPS = "fa_cm2_h64 fa_khr_h64 fa_cm2_h64_f16 fa_khr_h64_f16 fa_cm2_h128 fa_khr_h128 fa_cm2_h128_f16 fa_khr_h128_f16 fa_cm2_h256 fa_khr_h256 fa_cm2_h256_f16 fa_khr_h256_f16 fa_cm2_h512 fa_khr_h512 fa_cm2_h512_f16 fa_khr_h512_f16 fa_cm2_h256_g fa_khr_h256_g fa_cm2_h256_g_f16 fa_khr_h256_g_f16 fa_cm2_h256_cap fa_khr_h256_cap fa_cm2_h256_cap_f16 fa_khr_h256_cap_f16 fa_cm2_h64_sink fa_khr_h64_sink fa_cm2_h64_sink_f16 fa_khr_h64_sink_f16 fa_cm2_h64_bidir fa_khr_h64_bidir - - fa_cm2_h128_bidir fa_khr_h128_bidir - - fa_cm2_h96 - fa_cm2_h96_f16 - fa_cm2_h256w - fa_cm2_h256w_f16 - fa_cm2_h256w_g - fa_cm2_h256w_g_f16 - fa_cm2_h64_blk fa_khr_h64_blk fa_cm2_h64_f16_blk fa_khr_h64_f16_blk fa_cm2_h128_blk fa_khr_h128_blk fa_cm2_h128_f16_blk fa_khr_h128_f16_blk fa_cm2_h256_blk fa_khr_h256_blk fa_cm2_h256_f16_blk fa_khr_h256_f16_blk fa_cm2_h512_blk fa_khr_h512_blk fa_cm2_h512_f16_blk fa_khr_h512_f16_blk fa_cm2_h256_g_blk fa_khr_h256_g_blk fa_cm2_h256_g_f16_blk fa_khr_h256_g_f16_blk fa_cm2_h256_cap_blk fa_khr_h256_cap_blk fa_cm2_h256_cap_f16_blk fa_khr_h256_cap_f16_blk fa_cm2_h64_sink_blk fa_khr_h64_sink_blk fa_cm2_h64_sink_f16_blk fa_khr_h64_sink_f16_blk - - - - - - - - fa_cm2_h96_blk - fa_cm2_h96_f16_blk - fa_cm2_h256w_blk - fa_cm2_h256w_f16_blk - fa_cm2_h256w_g_blk - fa_cm2_h256w_g_f16_blk -"
+
+let private FA_STAMP_BLK = 48   //! FA_STAMPS' first stamp over a block codec's mirror
 
 //! the flash stamp's ordinal in FA_STAMPS, once the refusals passed
-def private fa_stamp_key(khr : bool; hs : int64; gated, cap, sink, f16, bidir : bool; wide : bool = false) : int {
+def private fa_stamp_key(khr : bool; hs : int64; gated, cap, sink, f16, bidir : bool; wide : bool = false; kvq : bool = false) : int {
     fa_stamp_refuse(khr, hs, gated, cap, sink, f16, bidir)
     if (wide && (khr || hs != 256l || cap || sink || bidir)) {
         panic("vk flash: the wide stamps serve the cm2 tile at head size 256 alone, plain or gated")
     }
-    return (gated ? 11 : 10) * 4 + (f16 ? 2 : 0) if (wide)
+    if (kvq && bidir) {
+        panic("vk flash: the bidirectional stamps read no block codec's mirror")
+    }
+    let kvq_base = kvq ? FA_STAMP_BLK : 0
+    return kvq_base + (gated ? 11 : 10) * 4 + (f16 ? 2 : 0) if (wide)
     let form = bidir ? (hs == 64l ? 7 : 8) : (sink ? 6 : (hs == 64l ? 0 : (hs == 128l ? 1 : (hs == 96l ? 9 : (hs == 512l ? 3 : (gated ? 4 : (cap ? 5 : 2)))))))
-    return form * 4 + (f16 ? 2 : 0) + (khr ? 1 : 0)
+    return kvq_base + form * 4 + (f16 ? 2 : 0) + (khr ? 1 : 0)
 }
 
 //! `bidir` picks the vision towers' bidirectional twins (h64 and h128, f32 output, no gate, cap or sink)
-def fa_stamp_ensure(khr : bool; hs : int64; gated, cap, sink, f16 : bool; bidir : bool = false; wide : bool = false) : bool {   // nolint:STYLE037 — stamp_ladder's generated arms, one a flash stamp
-    let key = fa_stamp_key(khr, hs, gated, cap, sink, f16, bidir, wide)
+def fa_stamp_ensure(khr : bool; hs : int64; gated, cap, sink, f16 : bool; bidir : bool = false; wide : bool = false; kvq : bool = false) : bool {   // nolint:STYLE037 — stamp_ladder's generated arms, one a flash stamp
+    let key = fa_stamp_key(khr, hs, gated, cap, sink, f16, bidir, wide, kvq)
     var r = false
     stamp_ladder(key, FA_STAMPS) <| $() {
         r = stamp_ensure_cls()
@@ -3448,13 +4100,17 @@ def fa_stamp_ensure(khr : bool; hs : int64; gated, cap, sink, f16 : bool; bidir 
     return r
 }
 
-def fa_stamp_pair_ensure(khr : bool; hs : int64; gated, cap, sink, with_f16 : bool) : bool
-    => fa_stamp_ensure(khr, hs, gated, cap, sink, false) && (!with_f16 || fa_stamp_ensure(khr, hs, gated, cap, sink, true))
+//! the ordinal a block-codec flash stamp reads mirror codec `kv` by
+def fa_codec_of(kv : KVDtype) : uint => kv == KVDtype.nvfp4 ? FA_CODEC_NV4 : (kv == KVDtype.tq4 ? FA_CODEC_TQ4 : FA_CODEC_Q8)
+
+def fa_stamp_pair_ensure(khr : bool; hs : int64; gated, cap, sink, with_f16 : bool; kvq : bool = false) : bool
+    => (fa_stamp_ensure(khr, hs, gated, cap, sink, false, false, false, kvq)
+        && (!with_f16 || fa_stamp_ensure(khr, hs, gated, cap, sink, true, false, false, kvq)))
 
 //! the wide h256 stamps, plain or gated: a whole pass's twice-as-tall cm2 tile
-def fa_stamp_wide_ensure(gated, with_f16 : bool) : bool
-    => (fa_stamp_ensure(false, 256l, gated, false, false, false, false, true)
-        && (!with_f16 || fa_stamp_ensure(false, 256l, gated, false, false, true, false, true)))
+def fa_stamp_wide_ensure(gated, with_f16 : bool; kvq : bool = false) : bool
+    => (fa_stamp_ensure(false, 256l, gated, false, false, false, false, true, kvq)
+        && (!with_f16 || fa_stamp_ensure(false, 256l, gated, false, false, true, false, true, kvq)))
 
 //! the head-256 cm2 flash pass of `pc` is one the wide stamps serve: every position attended off the flat rows, no softcap
 def fa_stamp_wide(khr : bool; hs : int64; sink : bool; pc : FaArgs) : bool
@@ -3467,13 +4123,55 @@ def fa_stamp_set(khr : bool; bufs : uint64 const[4]; sizes : int64 const[4]; gbi
 def fa_stamp_sink_set(khr : bool; bufs : uint64 const[5]; sizes : int64 const[5]; gbits : uint const[5]) : VkDescriptorSet
     => khr ? set_fa_khr_sink_cls(bufs, sizes, gbits) : set_fa_cm2_sink_cls(bufs, sizes, gbits)
 
-def fa_stamp_enc(khr : bool; hs : int64; gated, cap, sink, f16 : bool; raw : VkCommandBuffer; var h : VkHaz; var s : VkDescriptorSet; var pc : FaArgs; wgs : int64; bidir : bool = false; wide : bool = false) {   // nolint:STYLE037 — stamp_ladder's generated arms, one a flash stamp
-    let key = fa_stamp_key(khr, hs, gated, cap, sink, f16, bidir, wide)
+def fa_stamp_enc(khr : bool; hs : int64; gated, cap, sink, f16 : bool; raw : VkCommandBuffer; var h : VkHaz; var s : VkDescriptorSet; var pc : FaArgs; wgs : int64; bidir : bool = false; wide : bool = false; kvq : bool = false) {   // nolint:STYLE037 — stamp_ladder's generated arms, one a flash stamp
+    let key = fa_stamp_key(khr, hs, gated, cap, sink, f16, bidir, wide, kvq)
     stamp_ladder(key, FA_STAMPS) <| $() {
         stamp_enc_cls(raw, h, s, pc, wgs)
     }
 }
 
+//! the masked h256 stamps an indexer layer's window takes, the cm2 and the KHR one a form: gated, gated f16 out, ungated (a tq4
+//! window's, its un-rotation gating the rows), then the same over a block codec's mirror
+let private FA_QSA_STAMPS = "fa_cm2_h256_g_qsa fa_khr_h256_g_qsa fa_cm2_h256_g_f16_qsa fa_khr_h256_g_f16_qsa fa_cm2_h256_qsa fa_khr_h256_qsa fa_cm2_h256_g_qsa_blk fa_khr_h256_g_qsa_blk fa_cm2_h256_g_f16_qsa_blk fa_khr_h256_g_f16_qsa_blk fa_cm2_h256_qsa_blk fa_khr_h256_qsa_blk"
+
+def private fa_qsa_stamp_key(khr, gated, f16, kvq : bool) : int => (kvq ? 6 : 0) + (!gated ? 4 : (f16 ? 2 : 0)) + (khr ? 1 : 0)
+
+def fa_qsa_stamp_ensure(khr, gated, f16, kvq : bool) : bool {
+    let key = fa_qsa_stamp_key(khr, gated, f16, kvq)
+    var r = false
+    stamp_ladder(key, FA_QSA_STAMPS) <| $() {
+        r = stamp_ensure_cls()
+    }
+    return r
+}
+
+def fa_qsa_stamp_enc(khr, gated, f16, kvq : bool; raw : VkCommandBuffer; var h : VkHaz; var s : VkDescriptorSet; var pc : FaArgs; wgs : int64) {
+    let key = fa_qsa_stamp_key(khr, gated, f16, kvq)
+    stamp_ladder(key, FA_QSA_STAMPS) <| $() {
+        stamp_enc_cls(raw, h, s, pc, wgs)
+    }
+}
+
+//! the gather stamps an indexer layer's window takes: f32 and f16 out, then the same over a block codec's mirror
+let private FA_GATHER_STAMPS = "fa_gather_h256_g fa_gather_h256_g_f16 fa_gather_h256_g_blk fa_gather_h256_g_f16_blk"
+
+def private fa_gather_stamp_key(f16, kvq : bool) : int => (kvq ? 2 : 0) + (f16 ? 1 : 0)
+
+def fa_gather_stamp_ensure(f16, kvq : bool) : bool {
+    let key = fa_gather_stamp_key(f16, kvq)
+    var r = false
+    stamp_ladder(key, FA_GATHER_STAMPS) <| $() {
+        r = stamp_ensure_cls()
+    }
+    return r
+}
+
+def fa_gather_stamp_enc(f16, kvq : bool; raw : VkCommandBuffer; var h : VkHaz; var s : VkDescriptorSet; var pc : FaArgs; wgs : int64) {
+    let key = fa_gather_stamp_key(f16, kvq)
+    stamp_ladder(key, FA_GATHER_STAMPS) <| $() {
+        stamp_enc_cls(raw, h, s, pc, wgs)
+    }
+}
 
 [vk_dispatch(name = "da_attn_bw_cls", grid = "wgs", params = "wgs : int64")]
 class DaAttnBW : DaAttnBWT {
@@ -3489,6 +4187,18 @@ class DaAttnBW : DaAttnBWT {
 [vk_dispatch(name = "da_attn_bw_f16_cls", grid = "wgs", params = "wgs : int64")]
 class DaAttnBWF16 : DaAttnBWT {
     typedef KT = float16
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        da_attn_bw_body()
+    }
+}
+
+//! `DaAttnBWBlk` off `DaAttnBWT`: a block codec's mirror read in place
+[vk_dispatch(name = "da_attn_bw_blk_cls", grid = "wgs", params = "wgs : int64")]
+class DaAttnBWBlk : DaAttnBWT {
+    typedef KT = float
+    override KVCODEC = true
 
     [spirv_kernel(local_size_x = 256)]
     def run {
@@ -3520,6 +4230,17 @@ class DaAttnBF16 : DaAttnBT {
     }
 }
 
+//! `DaAttnBBlk` off `DaAttnBT`: a block codec's mirror read in place
+[vk_dispatch(name = "da_attn_b_blk_cls", grid = "wgs", params = "wgs : int64")]
+class DaAttnBBlk : DaAttnBT {
+    typedef KT = float
+    override KVCODEC = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        at_attn_body()
+    }
+}
 
 //! DaAttnB's hs=128 twin on f16 MMAs; hs unread, baked to 128
 [ |> template_struct_instance]
@@ -3718,23 +4439,29 @@ class DaAttnBH128F16 : DaAttnBH128T {
 }
 
 //! The chunked prefill attention's stamp: the h128 coopmat twin under `h128`, the wide pass under `wide` (a head past 256),
-//! else the narrow pass; `f16` picks each one's f16-mirror twin
-def da_attn_b_stamp_ensure(h128, wide, f16 : bool) : bool {
+//! else the narrow pass; `f16` picks each one's f16-mirror twin, `kvq` the block codecs' (the h128 twin has none)
+def da_attn_b_stamp_ensure(h128, wide, f16 : bool; kvq : bool = false) : bool {
+    if (kvq) return wide ? ensure_da_attn_bw_blk_cls() : ensure_da_attn_b_blk_cls()
     if (h128) return f16 ? ensure_da_attn_b_h128_f16_cls() : ensure_da_attn_b_h128_cls()
     if (wide) return f16 ? ensure_da_attn_bw_f16_cls() : ensure_da_attn_bw_cls()
     return f16 ? ensure_da_attn_b_f16_cls() : ensure_da_attn_b_cls()
 }
 
 //! ... its set
-def da_attn_b_stamp_set(h128, wide, f16 : bool; bufs : uint64 const[4]; sizes : int64 const[4]; gbits : uint const[4]) : VkDescriptorSet {
+def da_attn_b_stamp_set(h128, wide, f16 : bool; bufs : uint64 const[4]; sizes : int64 const[4]; gbits : uint const[4]; kvq : bool = false) : VkDescriptorSet {
+    if (kvq) return wide ? set_da_attn_bw_blk_cls(bufs, sizes, gbits) : set_da_attn_b_blk_cls(bufs, sizes, gbits)
     if (h128) return f16 ? set_da_attn_b_h128_f16_cls(bufs, sizes, gbits) : set_da_attn_b_h128_cls(bufs, sizes, gbits)
     if (wide) return f16 ? set_da_attn_bw_f16_cls(bufs, sizes, gbits) : set_da_attn_bw_cls(bufs, sizes, gbits)
     return f16 ? set_da_attn_b_f16_cls(bufs, sizes, gbits) : set_da_attn_b_cls(bufs, sizes, gbits)
 }
 
 //! ... and its dispatch
-def da_attn_b_stamp_enc(h128, wide, f16 : bool; raw : VkCommandBuffer; var h : VkHaz; var s : VkDescriptorSet; var pc : DaAttnBArgs; wgs : int64) {
-    if (h128 && f16) {
+def da_attn_b_stamp_enc(h128, wide, f16 : bool; raw : VkCommandBuffer; var h : VkHaz; var s : VkDescriptorSet; var pc : DaAttnBArgs; wgs : int64; kvq : bool = false) {
+    if (kvq && wide) {
+        enc_da_attn_bw_blk_cls(raw, h, s, pc, wgs)
+    } elif (kvq) {
+        enc_da_attn_b_blk_cls(raw, h, s, pc, wgs)
+    } elif (h128 && f16) {
         enc_da_attn_b_h128_f16_cls(raw, h, s, pc, wgs)
     } elif (h128) {
         enc_da_attn_b_h128_cls(raw, h, s, pc, wgs)
@@ -9885,24 +10612,6 @@ class KvTq4Unrot : KvTq4UnrotT {
     }
 }
 
-[vk_dispatch(name = "kv_q8_shadow_cls", grid = "wgs", params = "wgs : int64")]
-class KvQ8Shadow : KvShadowT {
-    [spirv_kernel(local_size_x = 256)]
-    def run {
-        shadow_body()
-    }
-}
-
-[vk_dispatch(name = "kv_tq4_shadow_cls", grid = "wgs", params = "wgs : int64")]
-class KvTq4Shadow : KvShadowT {
-    override TQ4 = true
-
-    [spirv_kernel(local_size_x = 256)]
-    def run {
-        shadow_body()
-    }
-}
-
 //! the nvfp4 store's stamps (`KvNv4StoreT`): the token step's rows by their token blocks; `precise`, so the scale's divide and
 //! the quants round as the CPU's and the stored bytes are the cache's
 [vk_dispatch(name = "kv_nv4_store_cls", grid = "wgs", params = "wgs : int64")]
@@ -9924,26 +10633,16 @@ class KvNv4StoreB : KvNv4StoreT {
     }
 }
 
-//! the nvfp4 mirror's f16 shadow pass
-[vk_dispatch(name = "kv_nv4_shadow_cls", grid = "wgs", params = "wgs : int64")]
-class KvNv4Shadow : KvShadowT {
-    override NV4 = true
-
-    [spirv_kernel(local_size_x = 256)]
-    def run {
-        shadow_body()
-    }
-}
-
-//! every kernel class a block-codec mirror's driver dispatches: the stores, the shadow, tq4's un-rotation, the attention stamps
 //! a mirror codec's three decode attention stamps - the four-head slab, the two-head one and the sink stamp
 def da_attn_stamps_ensure(dt : KVDtype) : bool => da_attn_stamp_ensure(dt, DaSlab.four) && da_attn_stamp_ensure(dt, DaSlab.two) && da_attn_stamp_ensure(dt, DaSlab.sink)
 
+//! the kernel classes a block-codec mirror's driver takes beside the window's attention: the stores, tq4's un-rotation, the
+//! decode attention stamps
 def kv_codec_cls_ensure(dt : KVDtype) : bool {
     let attn = da_attn_stamps_ensure(dt)
-    if (dt == KVDtype.q8_0) return attn && ensure_kv_q8_store_cls() && ensure_kv_q8_store_b_cls() && ensure_kv_q8_shadow_cls()
-    if (dt == KVDtype.nvfp4) return attn && ensure_kv_nv4_store_cls() && ensure_kv_nv4_store_b_cls() && ensure_kv_nv4_shadow_cls()
-    return attn && ensure_kv_tq4_store_cls() && ensure_kv_tq4_store_b_cls() && ensure_kv_tq4_shadow_cls() && ensure_kv_tq4_unrot_cls()
+    if (dt == KVDtype.q8_0) return attn && ensure_kv_q8_store_cls() && ensure_kv_q8_store_b_cls()
+    if (dt == KVDtype.nvfp4) return attn && ensure_kv_nv4_store_cls() && ensure_kv_nv4_store_b_cls()
+    return attn && ensure_kv_tq4_store_cls() && ensure_kv_tq4_store_b_cls() && ensure_kv_tq4_unrot_cls()
 }
 
 [vk_dispatch(name = "q8_gemv_cls", grid = "wgs", params = "wgs : int64")]

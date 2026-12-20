@@ -457,12 +457,12 @@ def private gate_banned_tokens_in(files : array<string>; exempt : string; tokens
     }
 }
 
-//! the K/V mirror's per-slab arrays - the slab pairs, the window store and shadow sets - are indexed by a layer's seat
+//! the K/V mirror's per-slab arrays - the slab pairs, the window store sets - are indexed by a layer's seat
 //! (`mir_slab`) at every dispatch, sync, readback and hydrate; the bare index lives in dasllama_vulkan_common.das's
 //! accessors alone (ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan)
 def private check_mirror_slab_access {
     gate_banned_tokens(["modules/dasLLAMA/dasllama"], "dasllama_vulkan_common.das",
-        ["k_slabs[", "v_slabs[", "pf_kv_store_sets[", "pf_kv_shadow_sets["],
+        ["k_slabs[", "v_slabs[", "pf_kv_store_sets["],
         "indexes a K/V mirror slab array by something other than a layer's seat - take the layer's slab through rd_slab(L), or index the per-slab set by L.mir_slab (ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan)") $(line) {
         return find(line, ".mir_slab]") >= 0
     }

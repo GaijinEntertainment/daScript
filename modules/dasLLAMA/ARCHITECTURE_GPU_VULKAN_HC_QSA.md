@@ -94,7 +94,7 @@ bias plane added to the scores (`qsa_bias_cls`: 0, or a drop under every score),
 query tiles at a time as window segments (`pf_qsa_cm2_attn`), its running max seeded above the
 drop so a dropped key weighs exactly 0. A device whose window has neither stamp attends dense
 past the dense rows and says so once (`pf_qsa_picked`). The seat serves a 128-wide key over an f16 or a block-codec mirror and declines another key width or an f32 mirror at the arm by
-name (`vk_rdec_set_qsa`); both discrete homes' indexer seats read a q8_0, a tq4 and an nvfp4 mirror beside the f16 one (`install_rdec_qsa_block_codecs`: the pick-list row is stamped a mirror codec, `da_attn_qsa_enc` on this home, and the window's tiles read the codec's f16 shadow - a tq4 window on its ungated masked tile, its un-rotation gating the rows, with no gather tile on this home), as the Metal home's read every block codec's (`ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa`, answered by the Metal mode itself, `kv_qsa_block_codec_home`), so an indexer model keeps a block-codec K/V on all three, and on a home that installs none a block-codec cache declines such a model by name; an indexer layer's query group is over two heads, which the layer's set asserts.
+name (`vk_rdec_set_qsa`); both discrete homes' indexer seats read a q8_0, a tq4 and an nvfp4 mirror beside the f16 one (`install_rdec_qsa_block_codecs`: the pick-list row is stamped a mirror codec, `da_attn_qsa_enc` on this home, and the window's tiles are too - on the CUDA home's side off the codec's f16 shadow or its product, on this home in place - a tq4 window on its ungated masked tile, its un-rotation gating the rows, with no gather tile on this home), as the Metal home's read every block codec's (`ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa`, answered by the Metal mode itself, `kv_qsa_block_codec_home`), so an indexer model keeps a block-codec K/V on all three, and on a home that installs none a block-codec cache declines such a model by name; an indexer layer's query group is over two heads, which the layer's set asserts.
 
 The key rows' projections ride the f16 GEMM tile off the lane's halves where it serves (`pf_qsa_gemm`): the KHR tile,
 or the cm2 tile on a device in the cm2 mode; elsewhere the plain projection kernel.
@@ -107,9 +107,6 @@ listed blocks, staged a step at a time from the K mirror, then the V mirror, int
 A row's cost is its picks', where the masked stamp walks every key of the context. The tile's fragments are the
 KHR cooperative matrices, which a device in the cm2 mode has too: its window takes the same tile, and the masked
 cm2 stamp serves the windows that cannot gather.
-A second gather stands on the cm2 matrices (`fa_gather_cm2_h256_g_cls`, the body `FaGatherCm2T`,
-`DASLLAMA_VK_QSA_GATHER_CM2=1`): the keys on the tiles' row side, 64 a step, loaded off the mirrors by a decode callback
-that reads the list's entry as the load's block, the K/V head's query heads the tiles' columns, the softmax down the keys.
 `ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain` says which windows gather; a window that cannot
 says why once - no pick list, a sliding or ring layer, or a device whose shared memory does not hold the
 tile's planes - and takes the masked stamp.

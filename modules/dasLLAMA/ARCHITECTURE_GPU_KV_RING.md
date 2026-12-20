@@ -18,16 +18,16 @@ rows reads back to `window - 1` rows under its own position, so the ring must ho
 slack is the window chain's 512 rows, past the N-row command's 16 and every verify.
 
 **`kv_ring_row` is the one address of a region row.** Every kernel that stores or reads a region row - the rope-and-store
-stamps (`GkRopeKvStore`, `GkQknRopeKv` through their `ring` field), the window's rope store, the block codecs' stores and f16
-shadow pass, the decode attention, the flash tiles and the chunked tiles - maps a position through it from the layer's `ring`
+stamps (`GkRopeKvStore`, `GkQknRopeKv` through their `ring` field), the window's rope store, the block codecs' stores and the
+CUDA home's f16 shadow pass, the decode attention, the flash tiles and the chunked tiles - maps a position through it from the layer's `ring`
 push field, and every host mover reaches the rows through the Vulkan accessors `rd_mir_row` (a position's row in a region) and
 `rd_ring_runs` (a span cut to the runs that sit back to back in the slab: its last `ring` positions, split where the slots
 wrap) or, on the CUDA home, through `kv_ring_runs` itself over the layer's region base; the drafter's borrow of the target's
 region reads through the same accessor. A flash tile's step loads 64 (or 32, or a
 16-row fragment) keys that never straddle the wrap, since both the step start and the ring are multiples of the step; the keys a
 tile loads under a query's window or past the last position land on slots holding other positions' finite rows, which the mask
-drops. The block codecs' f16 shadow stays a row a position: the shadow pass reads each attended position's ring slot and the
-tiles read the shadow flat.
+drops. The CUDA home's f16 shadow stays a row a position: the shadow pass reads each attended position's ring slot and
+the tiles read the shadow flat; the Vulkan tiles read a block codec's ring in place.
 
 **The plan charges the ring, not the context.** `resident_mirror_slabs` seats a ringed layer's `ring` rows in its slab;
 `resident_ring_bytes` is the part of the mirror the context does not scale, which `resident_fit_ctx` holds fixed when a plan

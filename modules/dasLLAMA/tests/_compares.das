@@ -641,6 +641,7 @@ def mismatch_q8(qd : array<int8>; sd : array<float>; qr : array<int8>; sr : arra
 //! The word a kernel cell fills an output with before its dispatch: a NaN, so a stale or unwritten element cannot sit
 //! inside any bar.
 let NAN_SENTINEL_BITS = 0x7fc00000u
+let NAN_HALF_PAIR = 0x7E007E00u   //! a NaN half in both lanes of a word: an f16 plane's sentinel
 let HALF_NAN = uint16(0x7E00)   //! a half plane's sentinel: a NaN no kernel writes
 let NAN_SENTINEL = uint_bits_to_float(NAN_SENTINEL_BITS)   //! the sentinel as a float, the `kept` value of an output's untouched slots
 

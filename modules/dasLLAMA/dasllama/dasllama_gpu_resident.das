@@ -1467,11 +1467,11 @@ let BLOCK_CODEC_SIDE_BYTES = RDEC_CODEC_BYTE_SPAN - 67_108_864l
 
 //! the positions a block-codec mirror's f16 shadow holds under `bcap`, the tier's binding cap (`moe_gpu_binding_cap`: the
 //! device's range less the slack a plane carries past its rows) - one layer's widest rows as halves, one region's context;
-//! 0 = no cap (a scalar codec, no cap known, no attention layer)
+//! 0 = no cap (a home that reads the mirror in place, a scalar codec, no cap known, no attention layer)
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan"), arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-block-codecs")]
 def resident_shadow_ctx(t : Model; dt : KVDtype; bcap : int64) : int64 {
     let kvd = resident_widest_kv_row(t)
-    return (kv_block_codec(dt) && bcap > 0l && kvd > 0l) ? bcap / (2l * kvd) : 0l
+    return (rdec_kv_shadow() && kv_block_codec(dt) && bcap > 0l && kvd > 0l) ? bcap / (2l * kvd) : 0l
 }
 
 //! the attention layers' widest q row, K/V row and head; `flat_only` leaves out the sliding layers a ring holds
@@ -1676,15 +1676,16 @@ def resident_mirror_dtype_of(t : Model; announce : bool = false) : KVDtype {
     return served
 }
 
-//! a block-codec mirror's scratch: both sides' f16 shadow of one layer's rows at the context, and the window's staged float rows
+//! a block-codec mirror's scratch: the window's staged float rows, and on a home that copies (`rdec_kv_shadow`) both sides' f16
+//! shadow of one layer's rows at the context
 [arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-block-codecs")]
 def private resident_shadow_bytes(t : Model; seq_cap : int64; dt : KVDtype) : int64 {
     return 0l if (!kv_block_codec(dt))
     return seq_cap * resident_shadow_pos_bytes(t, dt) + 2l * pf_window_rows() * resident_attn_maxima(t.config).kvd * 4l
 }
 
-//! the shadow's bytes a position: both sides' rows of one layer as halves; 0 under a scalar codec
-def private resident_shadow_pos_bytes(t : Model; dt : KVDtype) : int64 => kv_block_codec(dt) ? 2l * resident_attn_maxima(t.config).kvd * 2l : 0l
+//! the shadow's bytes a position: both sides' rows of one layer as halves; 0 under a scalar codec and on a home with no shadow
+def private resident_shadow_pos_bytes(t : Model; dt : KVDtype) : int64 => rdec_kv_shadow() && kv_block_codec(dt) ? 2l * resident_attn_maxima(t.config).kvd * 2l : 0l
 
 //! the scratch bytes a position of context costs a plan at `seq_cap`: the block codec's shadow rows, the ring of the block drafter
 //! the load sets room aside for, and the home's own planes - an indexer's keys

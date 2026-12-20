@@ -72,7 +72,7 @@ let private Q8KV_BAR_REL = 0.10
 //! chains) differ at 0.002-0.01 of their bytes; the prefill's V rows at 0.39 - its GEMM reads f16 rows where the CPU reads Q8_0
 //! blocks - against 0.97 for a row held to the next one (the control)
 let private ROWS_BARS = StoredRowsBars(k = 0.02, v_step = 0.05, v_prefill_of_ctrl = 0.6)
-//! the regions' tolerance cells under q8_0: the window chain's attention reads the f32 query over the f16 shadow where the token
+//! the regions' tolerance cells under q8_0: the window chain's attention reads the f32 query over the dequantized rows where the token
 //! command's reads its q8_0 blocks, so the one-call and the two-call forms part by the query's rounding - reads 0.82 of an
 //! 11.4 max logit at the 42-token prompt cut at 40, the prompt one token short the control past it
 let private Q8KV_SPLIT_BAR_REL = 0.10

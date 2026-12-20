@@ -260,8 +260,8 @@ var g_pf_ffn_slice = true
 def pf_ffn_slice_row0(l, n_layers, wlen : int64; f16_gate, f16_down : bool) : int64 =>
     g_pf_ffn_slice && g_env_vulkan.vk_ffn_slice && l + 1l == n_layers && f16_gate && f16_down ? max(wlen - 32l, 0l) : 0l
 
-//! the h128 coopmat twin serves a 128-head layer where the cm2 flash tiles do not
-def private pf_fa128s : bool => !(cm2_fa_on() && vk_fa_on() && rd_pf_reads_f16()) && h128_twin_on()
+//! the h128 coopmat twin serves a 128-head layer of an f16 or f32 mirror where the cm2 flash tiles do not
+def private pf_fa128s : bool => !rd_kv_block_codec() && !(cm2_fa_on() && vk_fa_on() && rd_pf_flash_mirror()) && h128_twin_on()
 
 //! the rows a window may hold that starts `keys0` positions into its context: the driver's window, on an integrated GPU
 //! brought down at the model's widest key row (`vk_pf_window_rows`)
@@ -1642,11 +1642,11 @@ def private pf_setup {
     let kvtq4 = rd_kvtq4()
     let kvnv4 = rd_kvnv4()
     let kvq = rd_kv_block_codec()
-    let pf_reads_f16 = rd_pf_reads_f16()
+    let pf_flash_mirror = rd_pf_flash_mirror()
     let gated_stamp = rd_attn_gated()
     // the fa pick is per layer: a model's attention classes may differ in head size, and a class with no fa stamp takes the chunked pair
-    let fa_dev = cm2_fa_on() && vk_fa_on() && pf_reads_f16
-    let fakhr_dev = !fa_dev && khr_kq_tile_on() && vk_fa_on() && pf_reads_f16
+    let fa_dev = cm2_fa_on() && vk_fa_on() && pf_flash_mirror
+    let fakhr_dev = !fa_dev && khr_kq_tile_on() && vk_fa_on() && pf_flash_mirror
     var fa_hs : table<int64>   //! the head sizes the fa tiles serve on this model
     var fakhr_hs : table<int64>   //! ... the KHR flash tile
     var chunked_hs : table<int64>   //! ... and the ones the chunked pair serves
@@ -1670,7 +1670,7 @@ def private pf_setup {
             fakhr_hs |> insert(L.hs)
         } else {
             chunked_hs |> insert(L.hs)
-            let why = pf_chunked_why(fa_dev || fakhr_dev, L.hs, L.attn_cap, gated_stamp)
+            let why = pf_chunked_why(fa_dev || fakhr_dev, L.hs, L.attn_cap, gated_stamp, kvq)
             chunked_why[why] = (chunked_why?[why] ?? 0l) + 1l
         }
     }
@@ -1686,24 +1686,24 @@ def private pf_setup {
     }
     verify(ensure_cls_dn_rq() && ensure_cls_ar() && ensure_cls_ar_rq_b()
         && rope_kv_b_stamp_ensure(kv16)
-        && (!fa128s || da_attn_b_stamp_ensure(true, false, pf_reads_f16))
-        && (!narrow_hs || da_attn_b_stamp_ensure(false, false, pf_reads_f16))
-        && (!wide_hs || da_attn_b_stamp_ensure(false, true, pf_reads_f16))
-        && (!kvq8 || (ensure_kv_q8_store_b_cls() && ensure_kv_q8_shadow_cls()))
-        && (!kvtq4 || (ensure_kv_tq4_store_b_cls() && ensure_kv_tq4_shadow_cls() && ensure_kv_tq4_unrot_cls()))
-        && (!kvnv4 || (ensure_kv_nv4_store_b_cls() && ensure_kv_nv4_shadow_cls()))
-        && (!key_exists(fa_hs, 64l) || fa_stamp_pair_ensure(false, 64l, false, false, sinks, any_f16_feed))
-        && (!key_exists(fa_hs, 96l) || fa_stamp_pair_ensure(false, 96l, false, false, false, any_f16_feed))
-        && (!key_exists(fa_hs, 128l) || fa_stamp_pair_ensure(false, 128l, false, false, false, any_f16_feed))
-        && (!key_exists(fa_hs, 256l) || fa_stamp_pair_ensure(false, 256l, gated_stamp, false, false, any_f16_feed))
-        && (!key_exists(fa_hs, 256l) || g_env_vulkan.vk_fa_wide == 0l || fa_stamp_wide_ensure(gated_stamp, any_f16_feed))
-        && (!any_cap || fa_stamp_pair_ensure(false, 256l, false, true, false, any_f16_feed))
-        && (!key_exists(fa_hs, 512l) || fa_stamp_pair_ensure(false, 512l, false, false, false, any_f16_feed))
-        && (!key_exists(fakhr_hs, 64l) || fa_stamp_pair_ensure(true, 64l, false, false, sinks, any_f16_feed))
-        && (!key_exists(fakhr_hs, 128l) || fa_stamp_pair_ensure(true, 128l, false, false, false, any_f16_feed))
-        && (!key_exists(fakhr_hs, 256l) || fa_stamp_pair_ensure(true, 256l, gated_stamp, false, false, any_f16_feed))
-        && (!any_khr_cap || fa_stamp_pair_ensure(true, 256l, false, true, false, any_f16_feed))
-        && (!key_exists(fakhr_hs, 512l) || fa_stamp_pair_ensure(true, 512l, false, false, false, any_f16_feed))
+        && (!fa128s || da_attn_b_stamp_ensure(true, false, pf_flash_mirror))
+        && (!narrow_hs || da_attn_b_stamp_ensure(false, false, pf_flash_mirror, kvq))
+        && (!wide_hs || da_attn_b_stamp_ensure(false, true, pf_flash_mirror, kvq))
+        && (!kvq8 || ensure_kv_q8_store_b_cls())
+        && (!kvtq4 || (ensure_kv_tq4_store_b_cls() && ensure_kv_tq4_unrot_cls()))
+        && (!kvnv4 || ensure_kv_nv4_store_b_cls())
+        && (!key_exists(fa_hs, 64l) || fa_stamp_pair_ensure(false, 64l, false, false, sinks, any_f16_feed, kvq))
+        && (!key_exists(fa_hs, 96l) || fa_stamp_pair_ensure(false, 96l, false, false, false, any_f16_feed, kvq))
+        && (!key_exists(fa_hs, 128l) || fa_stamp_pair_ensure(false, 128l, false, false, false, any_f16_feed, kvq))
+        && (!key_exists(fa_hs, 256l) || fa_stamp_pair_ensure(false, 256l, gated_stamp, false, false, any_f16_feed, kvq))
+        && (!key_exists(fa_hs, 256l) || g_env_vulkan.vk_fa_wide == 0l || fa_stamp_wide_ensure(gated_stamp, any_f16_feed, kvq))
+        && (!any_cap || fa_stamp_pair_ensure(false, 256l, false, true, false, any_f16_feed, kvq))
+        && (!key_exists(fa_hs, 512l) || fa_stamp_pair_ensure(false, 512l, false, false, false, any_f16_feed, kvq))
+        && (!key_exists(fakhr_hs, 64l) || fa_stamp_pair_ensure(true, 64l, false, false, sinks, any_f16_feed, kvq))
+        && (!key_exists(fakhr_hs, 128l) || fa_stamp_pair_ensure(true, 128l, false, false, false, any_f16_feed, kvq))
+        && (!key_exists(fakhr_hs, 256l) || fa_stamp_pair_ensure(true, 256l, gated_stamp, false, false, any_f16_feed, kvq))
+        && (!any_khr_cap || fa_stamp_pair_ensure(true, 256l, false, true, false, any_f16_feed, kvq))
+        && (!key_exists(fakhr_hs, 512l) || fa_stamp_pair_ensure(true, 512l, false, false, false, any_f16_feed, kvq))
         && (!sinks || long_length(chunked_hs) == 0l)   //! the sink rides the flash tiles alone: a sink model whose layer fell to the chunked pair declined at the sink upload
         && ensure_q8_actrq_cls() && (!g_rd.qk_norm || ensure_qk_rms_cls())
         && (!any_f16_feed || (ensure_tower_clamp_cvt_cls() && ensure_actf16_cls() && ensure_cls_ar_f16_b()))
@@ -1711,10 +1711,10 @@ def private pf_setup {
         && (!ple_f32 || (ensure_dn_ba_cls() && ensure_ple_act_f32_cls())),
         "vk prefill: the class rails must engage on a live device")
     if (g_rd.pf_facm2) {
-        to_log(LOG_INFO, "dasLLAMA vulkan tier: cm2 flash attention armed ({long_length(fa_hs)} head size(s), {kvq ? "the block-codec mirrors' f16 shadow" : "native f16 mirrors"}; {long_length(chunked_hs)} on the chunked pair)\n")
+        to_log(LOG_INFO, "dasLLAMA vulkan tier: cm2 flash attention armed ({long_length(fa_hs)} head size(s), {g_rd.kv_dt} mirrors; {long_length(chunked_hs)} on the chunked pair)\n")
     }
     if (g_rd.pf_fakhr) {
-        to_log(LOG_INFO, "dasLLAMA vulkan tier: KHR flash attention armed ({long_length(fakhr_hs)} head size(s), {kvq ? "the block-codec mirrors' f16 shadow" : "native f16 mirrors"}; {long_length(chunked_hs)} on the chunked pair)\n")
+        to_log(LOG_INFO, "dasLLAMA vulkan tier: KHR flash attention armed ({long_length(fakhr_hs)} head size(s), {g_rd.kv_dt} mirrors; {long_length(chunked_hs)} on the chunked pair)\n")
     }
     vk_fa_wide_say(g_env_vulkan, key_exists(fa_hs, 256l))
     for (k, v in keys(chunked_why), values(chunked_why)) {   //! one line a reason, whether or not any layer armed a tile
@@ -1760,27 +1760,19 @@ def private pf_setup {
         }
     }
     let stagebytes = np * kvd * 4l
-    let shbytes = kvq ? rd_shadow_bytes() : 0l
     g_rd.pf_kv_store_sets |> clear()
-    g_rd.pf_kv_shadow_sets |> clear()
-    for (si in range64(rd_mir_slabs())) {   //! a block codec's window store writes, and its shadow pass reads, the layer's slab: one set a slab
+    for (si in range64(rd_mir_slabs())) {
         let (kmir, vmir) = rd_slab_at(si)
         if (kvtq4) {
             let signbytes = KV_TQ4_SIGNS * 4l
             g_rd.pf_kv_store_sets |> push(set_kv_tq4_store_b_cls(fixed_array(g_rd.pf_q, g_rd.pf_kst, g_rd.pf_vst, kmir, vmir, g_rd.tq4_signs_dev),
                 fixed_array(np * qrow * 4l, stagebytes, stagebytes, mirbytes, mirbytes, signbytes), fixed_array(VHZ_Q, VHZ_VST, VHZ_VST, VHZ_MIR, VHZ_MIR, 0u)))
-            g_rd.pf_kv_shadow_sets |> push(set_kv_tq4_shadow_cls(fixed_array(kmir, vmir, g_rd.ksh_dev, g_rd.vsh_dev),
-                fixed_array(mirbytes, mirbytes, shbytes, shbytes), fixed_array(VHZ_MIR, VHZ_MIR, VHZ_SK, VHZ_SK)))
         }
-        if (kvq8 || kvnv4) {   //! the nvfp4 store and shadow take the q8_0 ones' planes
+        if (kvq8 || kvnv4) {   // the nvfp4 store takes the q8_0 one's planes
             let sbufs = fixed_array(g_rd.pf_kst, g_rd.pf_vst, kmir, vmir)
             let ssizes = fixed_array(stagebytes, stagebytes, mirbytes, mirbytes)
             let sbits = fixed_array(VHZ_VST, VHZ_VST, VHZ_MIR, VHZ_MIR)
-            let hbufs = fixed_array(kmir, vmir, g_rd.ksh_dev, g_rd.vsh_dev)
-            let hsizes = fixed_array(mirbytes, mirbytes, shbytes, shbytes)
-            let hbits = fixed_array(VHZ_MIR, VHZ_MIR, VHZ_SK, VHZ_SK)
             g_rd.pf_kv_store_sets |> push(kvnv4 ? set_kv_nv4_store_b_cls(sbufs, ssizes, sbits) : set_kv_q8_store_b_cls(sbufs, ssizes, sbits))
-            g_rd.pf_kv_shadow_sets |> push(kvnv4 ? set_kv_nv4_shadow_cls(hbufs, hsizes, hbits) : set_kv_q8_shadow_cls(hbufs, hsizes, hbits))
         }
     }
     if (kvtq4) {
@@ -1788,17 +1780,13 @@ def private pf_setup {
         g_rd.pf_unrot_set = set_kv_tq4_unrot_cls(fixed_array(g_rd.pf_attn, g_rd.pf_q, g_rd.tq4_signs_dev),
             fixed_array(np * qd * 4l, np * qrow * 4l, signbytes), fixed_array(VHZ_ATT, VHZ_Q, 0u))
     }
-    let readbytes = kvq ? shbytes : mirbytes
-    let readbit = kvq ? VHZ_SK : VHZ_MIR
     if (g_rd.qsa) {
         pf_qsa_planes(np)
     }
     for (l in range64(g_rd.n_layers)) {
         var L & = unsafe(g_rd.layers[l])
         let b = int(l * PF_ROLES)
-        let slab = L.recurrent ? (k = 0ul, v = 0ul) : rd_slab(L)   //! the f16 mirror's rows are the layer's slab; a block codec's shadow is one plane for every layer
-        let kread = kvq ? g_rd.ksh_dev : slab.k
-        let vread = kvq ? g_rd.vsh_dev : slab.v
+        let slab = L.recurrent ? (k = 0ul, v = 0ul) : rd_slab(L)
         if (L.recurrent) {
             pf_dn_layer_sets(l, dim, g_rd.dn_cd, g_rd.dn_di)
         }
@@ -1819,46 +1807,40 @@ def private pf_setup {
         // 5 attn (class: q, Kmir, Vmir, out) — the cm2 fa tile / h128 coopmat twin when they serve this layer's head size
         let fa128l = fa128s && L.hs == 128l
         if ((L.pf_fa || L.pf_fakhr) && g_rd.has_sinks) {
-            let fbufs = fixed_array(g_rd.pf_q, kread, vread, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.sinks_dev)
-            let fsizes = fixed_array(np * qrow * 4l, readbytes, readbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, g_rd.sinks_bytes)
-            let fgbits = fixed_array(VHZ_Q, readbit, readbit, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, 0u)
+            let fbufs = fixed_array(g_rd.pf_q, slab.k, slab.v, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.sinks_dev)
+            let fsizes = fixed_array(np * qrow * 4l, mirbytes, mirbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, g_rd.sinks_bytes)
+            let fgbits = fixed_array(VHZ_Q, VHZ_MIR, VHZ_MIR, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, 0u)
             g_rd.pf_sets[b + 5] = fa_stamp_sink_set(L.pf_fakhr, fbufs, fsizes, fgbits)
         } elif (L.pf_fa || L.pf_fakhr) {
-            let fbufs = fixed_array(g_rd.pf_q, kread, vread, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn)
-            let fsizes = fixed_array(np * qrow * 4l, readbytes, readbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l)
-            let fgbits = fixed_array(VHZ_Q, readbit, readbit, fa_lands_f16 ? VHZ_AQ : VHZ_ATT)
+            let fbufs = fixed_array(g_rd.pf_q, slab.k, slab.v, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn)
+            let fsizes = fixed_array(np * qrow * 4l, mirbytes, mirbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l)
+            let fgbits = fixed_array(VHZ_Q, VHZ_MIR, VHZ_MIR, fa_lands_f16 ? VHZ_AQ : VHZ_ATT)
             g_rd.pf_sets[b + 5] = fa_stamp_set(L.pf_fakhr, fbufs, fsizes, fgbits)
             let ga_flat = L.window == 0l && L.ring == 0l
             let ga_list = ga_flat && g_rd.pf_qsa_list != 0ul   // a layer the gather tile can serve: flat, with the window's pick lists
-            let ga_bufs = fixed_array(g_rd.pf_q, kread, vread, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.pf_qsa_list)
-            let ga_sizes = fixed_array(np * qrow * 4l, readbytes, readbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, np * g_rd.pf_qsa_lw * 4l)
-            let ga_bits = fixed_array(VHZ_Q, readbit, readbit, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, VHZ_QSA)
+            let ga_bufs = fixed_array(g_rd.pf_q, slab.k, slab.v, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.pf_qsa_list)
+            let ga_sizes = fixed_array(np * qrow * 4l, mirbytes, mirbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, np * g_rd.pf_qsa_lw * 4l)
+            let ga_bits = fixed_array(VHZ_Q, VHZ_MIR, VHZ_MIR, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, VHZ_QSA)
             let gated = rd_attn_gated()   //! a tq4 window's tiles carry no gate - its un-rotation gates the rows - and no gather tile
             if (L.qsa_slot >= 0l && L.pf_fa && L.hs == 256l && g_rd.q_gated && ensure_qsa_bias_cls()
-                    && (!gated ? ensure_fa_cm2_h256_qsa_cls() : fa_lands_f16 ? ensure_fa_cm2_h256_g_f16_qsa_cls() : ensure_fa_cm2_h256_g_qsa_cls())) {
+                    && fa_qsa_stamp_ensure(false, gated, fa_lands_f16, kvq)) {
                 L.pf_qsa_fa = true
-                L.pf_s_fa_qsa = set_fa_cm2_qsa_cls(fixed_array(g_rd.pf_q, kread, vread, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.pf_qsa_score),
-                    fixed_array(np * qrow * 4l, readbytes, readbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, g_rd.pf_qsa_score_bytes),
-                    fixed_array(VHZ_Q, readbit, readbit, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, VHZ_QSA))
+                L.pf_s_fa_qsa = set_fa_cm2_qsa_cls(fixed_array(g_rd.pf_q, slab.k, slab.v, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.pf_qsa_score),
+                    fixed_array(np * qrow * 4l, mirbytes, mirbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, g_rd.pf_qsa_score_bytes),
+                    fixed_array(VHZ_Q, VHZ_MIR, VHZ_MIR, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, VHZ_QSA))
                 if (g_env_vulkan.vk_qsa_gather && ga_list && gated && khr_kq_tile_on()
-                        && (fa_lands_f16 ? ensure_fa_gather_h256_g_f16_cls() : ensure_fa_gather_h256_g_cls())) {
+                        && fa_gather_stamp_ensure(fa_lands_f16, kvq)) {
                     L.pf_qsa_ga = true
                     L.pf_s_fa_ga = set_fa_gather_cls(ga_bufs, ga_sizes, ga_bits)
                 }
-                if (g_env_vulkan.vk_qsa_gather_cm2 && ga_list && gated
-                        && (fa_lands_f16 ? ensure_fa_gather_cm2_h256_g_f16_cls() : ensure_fa_gather_cm2_h256_g_cls())) {
-                    L.pf_qsa_ga = true
-                    L.pf_qsa_ga_cm2 = true
-                    L.pf_s_fa_ga = set_fa_gather_cm2_cls(ga_bufs, ga_sizes, ga_bits)
-                }
             }
             if (L.qsa_slot >= 0l && L.pf_fakhr && L.hs == 256l && g_rd.q_gated
-                    && (!gated ? ensure_fa_khr_h256_qsa_cls() : fa_lands_f16 ? ensure_fa_khr_h256_g_f16_qsa_cls() : ensure_fa_khr_h256_g_qsa_cls())) {
+                    && fa_qsa_stamp_ensure(true, gated, fa_lands_f16, kvq)) {
                 L.pf_qsa_fa = true
-                L.pf_s_fa_qsa = set_fa_khr_qsa_cls(fixed_array(g_rd.pf_q, kread, vread, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.pf_qsa_mask),
-                    fixed_array(np * qrow * 4l, readbytes, readbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, np * g_rd.qsa_cap / 8l),
-                    fixed_array(VHZ_Q, readbit, readbit, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, VHZ_QSA))
-                let ga_cls = ga_list && gated && (fa_lands_f16 ? ensure_fa_gather_h256_g_f16_cls() : ensure_fa_gather_h256_g_cls())
+                L.pf_s_fa_qsa = set_fa_khr_qsa_cls(fixed_array(g_rd.pf_q, slab.k, slab.v, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.pf_qsa_mask),
+                    fixed_array(np * qrow * 4l, mirbytes, mirbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, np * g_rd.qsa_cap / 8l),
+                    fixed_array(VHZ_Q, VHZ_MIR, VHZ_MIR, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, VHZ_QSA))
+                let ga_cls = ga_list && gated && fa_gather_stamp_ensure(fa_lands_f16, kvq)
                 if (!ga_cls && !g_rd.pf_qsa_ga_said) {
                     g_rd.pf_qsa_ga_said = true
                     let why = (g_rd.pf_qsa_list == 0ul ? "no pick list: a block is not four cells, or the list class declined"
@@ -1871,10 +1853,10 @@ def private pf_setup {
                 }
             }
         } else {
-            let abufs5 = fixed_array(g_rd.pf_q, kread, vread, g_rd.pf_attn)
-            let asizes5 = fixed_array(np * qrow * 4l, readbytes, readbytes, np * qd * 4l)
-            let agbits5 = fixed_array(VHZ_Q, readbit, readbit, VHZ_ATT)
-            g_rd.pf_sets[b + 5] = da_attn_b_stamp_set(fa128l, L.hs > 256l, pf_reads_f16, abufs5, asizes5, agbits5)
+            let abufs5 = fixed_array(g_rd.pf_q, slab.k, slab.v, g_rd.pf_attn)
+            let asizes5 = fixed_array(np * qrow * 4l, mirbytes, mirbytes, np * qd * 4l)
+            let agbits5 = fixed_array(VHZ_Q, VHZ_MIR, VHZ_MIR, VHZ_ATT)
+            g_rd.pf_sets[b + 5] = da_attn_b_stamp_set(fa128l, L.hs > 256l, pf_flash_mirror, abufs5, asizes5, agbits5, kvq)
         }
         // 6 quant_at: pf_attn -> pf_aq/pf_as (f16-fed: f16 convert -> pf_af)
         g_rd.pf_sets[b + 6] = pf_feed_set(wo6, g_rd.pf_attn, VHZ_ATT, g_rd.pf_af, g_rd.pf_aq, g_rd.pf_as, qd, VHZ_AQ)
@@ -2915,13 +2897,7 @@ def private pf_qsa_cm2_attn(raw : VkCommandBuffer; var h : VkHaz; var L : RLayer
         pc.row0 = uint(row0 + r0)
         pc.qsa_ratio = uint(g_rd.qsa_ratio)
         pc.qsa_mw = uint(kvl)
-        if (!rd_attn_gated()) {
-            enc_fa_cm2_h256_qsa_cls(raw, h, L.pf_s_fa_qsa, pc, fa_stamp_wgs(false, g_rd.n_heads, n))
-        } elif (lands_f16) {
-            enc_fa_cm2_h256_g_f16_qsa_cls(raw, h, L.pf_s_fa_qsa, pc, fa_stamp_wgs(false, g_rd.n_heads, n))
-        } else {
-            enc_fa_cm2_h256_g_qsa_cls(raw, h, L.pf_s_fa_qsa, pc, fa_stamp_wgs(false, g_rd.n_heads, n))
-        }
+        fa_qsa_stamp_enc(false, rd_attn_gated(), lands_f16, rd_kv_block_codec(), raw, h, L.pf_s_fa_qsa, pc, fa_stamp_wgs(false, g_rd.n_heads, n))
         r0 += n
     }
 }
@@ -3191,11 +3167,12 @@ def vk_rdec_prefill_hc(x_batch : array<float>; cos_batch : array<float>; side : 
 
 //! why an attention layer takes the chunked pair instead of a flash tile: no tile on the device at all (no cooperative matrix at
 //! a width the tiles run at, the tile knob off, or no f16 feed), a softcap off an ungated 256 head, a gated head off 256, or a head size no stamp serves
-def private pf_chunked_why(tile_dev : bool; hs : int64; cap : float; gated : bool) : string {
-    return "no flash tile on this device" if (!tile_dev)
-    return "the softcap off an ungated 256 head" if (cap != 0.0 && (gated || hs != 256l))
-    return "a gated head off 256" if (gated && hs != 256l)
-    return "head size {hs}"
+def private pf_chunked_why(tile_dev : bool; hs : int64; cap : float; gated, kvq : bool) : string {
+    let twin = hs == 128l && kvq && h128_twin_on() ? "; the 128 head's cooperative-matrix twin reads no block codec" : ""
+    return "no flash tile on this device{twin}" if (!tile_dev)
+    return "the softcap off an ungated 256 head{twin}" if (cap != 0.0 && (gated || hs != 256l))
+    return "a gated head off 256{twin}" if (gated && hs != 256l)
+    return "head size {hs}{twin}"
 }
 
 [arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-tq4-basis"), arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-segments")]
@@ -3290,23 +3267,13 @@ def private pf_attn_block(raw : VkCommandBuffer; var h : VkHaz; l : int64; b : i
         let mirb = uint(rd_mir_base(g_rd.layers[l], g_pf_wsegs[0].region))
         rd_enc_kv_store(raw, h, g_rd.pf_kv_store_sets[g_rd.layers[l].mir_slab], true, kvd, hs, wlen, g_rd.n_heads, kvsh ? 0l : kvd / hs, mirb, uint(pos0w), uint(qrow), uint(qhs),
             g_rd.layers[l].ring)
-        let kvlen = pos0w + wlen
-        let shadow_pos0 = kv_shadow_pos0(int64(window), pos0w)
-        var pch = KvQShadowArgs(kvd = uint(kvd), pos0 = uint(shadow_pos0), rows = uint(kvlen - shadow_pos0), layerbase = mirb, ring = uint(g_rd.layers[l].ring))
-        let shwg = (rd_kv_row_units(kvd) * (kvlen - shadow_pos0) + int64(WG_X) - 1l) / int64(WG_X)
-        if (kvtq4) {
-            enc_kv_tq4_shadow_cls(raw, h, g_rd.pf_kv_shadow_sets[g_rd.layers[l].mir_slab], pch, shwg)
-        } elif (rd_kvnv4()) {
-            enc_kv_nv4_shadow_cls(raw, h, g_rd.pf_kv_shadow_sets[g_rd.layers[l].mir_slab], pch, shwg)
-        } else {
-            enc_kv_q8_shadow_cls(raw, h, g_rd.pf_kv_shadow_sets[g_rd.layers[l].mir_slab], pch, shwg)
-        }
     }
     pfq_ts(raw)
     let fa_lands_f16 = pf_fa_lands_f16(fo6)
+    let blk_hs = kvq ? hs : 0l
     for (sg in g_pf_wsegs) {
-        let kv_base = kvq ? 0u : uint(pf_seg_mir_base(g_rd.layers[l], sg))   // the rows the attention reads: the mirror's, or a block codec's shadow of this layer from 0
-        let kv_ring = kvq ? 0u : uint(g_rd.layers[l].ring)   //! the shadow holds its rows at their positions
+        let kv_base = uint(pf_seg_mir_base(g_rd.layers[l], sg))   // in the mirror's units: elements, or a block codec's 32-element blocks
+        let kv_ring = uint(g_rd.layers[l].ring)
         if (g_rd.layers[l].pf_fa || g_rd.layers[l].pf_fakhr) {
             let khr = g_rd.layers[l].pf_fakhr
             var pcf = FaArgs(rows = uint(sg.npos), w0 = uint(sg.pos0), qd = uint(qd),
@@ -3318,32 +3285,17 @@ def private pf_attn_block(raw : VkCommandBuffer; var h : VkHaz; l : int64; b : i
                 pcf.qsa_ratio = uint(g_rd.qsa_ratio)
                 pcf.qsa_mw = uint(g_rd.pf_qsa_lw)
                 let gwgs = sg.npos * (kvd / hs)   // a workgroup a (row, K/V head)
-                if (g_rd.layers[l].pf_qsa_ga_cm2) {
-                    if (fa_lands_f16) {
-                        enc_fa_gather_cm2_h256_g_f16_cls(raw, h, g_rd.layers[l].pf_s_fa_ga, pcf, gwgs)
-                    } else {
-                        enc_fa_gather_cm2_h256_g_cls(raw, h, g_rd.layers[l].pf_s_fa_ga, pcf, gwgs)
-                    }
-                } elif (fa_lands_f16) {
-                    enc_fa_gather_h256_g_f16_cls(raw, h, g_rd.layers[l].pf_s_fa_ga, pcf, gwgs)
-                } else {
-                    enc_fa_gather_h256_g_cls(raw, h, g_rd.layers[l].pf_s_fa_ga, pcf, gwgs)
-                }
+                fa_gather_stamp_enc(fa_lands_f16, kvq, raw, h, g_rd.layers[l].pf_s_fa_ga, pcf, gwgs)
             } elif (!khr && pf_qsa_picked(g_rd.layers[l], sg.npos, sg.pos0)) {
                 pf_qsa_cm2_attn(raw, h, g_rd.layers[l], pcf, sg.npos, sg.pos0, sg.row0, fa_lands_f16)
             } elif (pf_qsa_picked(g_rd.layers[l], sg.npos, sg.pos0)) {
                 pcf.qsa_ratio = uint(g_rd.qsa_ratio)
                 pcf.qsa_mw = uint(g_rd.pf_qsa_wcap / 32l)
-                if (!rd_attn_gated()) {
-                    enc_fa_khr_h256_qsa_cls(raw, h, g_rd.layers[l].pf_s_fa_qsa, pcf, fa_stamp_wgs(true, g_rd.n_heads, sg.npos))
-                } elif (fa_lands_f16) {
-                    enc_fa_khr_h256_g_f16_qsa_cls(raw, h, g_rd.layers[l].pf_s_fa_qsa, pcf, fa_stamp_wgs(true, g_rd.n_heads, sg.npos))
-                } else {
-                    enc_fa_khr_h256_g_qsa_cls(raw, h, g_rd.layers[l].pf_s_fa_qsa, pcf, fa_stamp_wgs(true, g_rd.n_heads, sg.npos))
-                }
+                fa_qsa_stamp_enc(true, rd_attn_gated(), fa_lands_f16, kvq, raw, h, g_rd.layers[l].pf_s_fa_qsa, pcf,
+                    fa_stamp_wgs(true, g_rd.n_heads, sg.npos, false, blk_hs))
             } else {
                 fa_stamp_enc(khr, hs, hs == 256l && rd_attn_gated(), pcf.cap != 0.0, g_rd.has_sinks, fa_lands_f16, raw, h, g_rd.pf_sets[b + 5], pcf,
-                    fa_stamp_wgs(khr, g_rd.n_heads, sg.npos, fa_wide), false, fa_wide)
+                    fa_stamp_wgs(khr, g_rd.n_heads, sg.npos, fa_wide, blk_hs), false, fa_wide, kvq)
             }
         } else {
             let attnwg = fa128 ? g_rd.n_heads * ((sg.npos + 31l) / 32l) : at_attn_tile_wgs(g_rd.n_heads, sg.npos, wide ? 4l : 8l)
@@ -3351,7 +3303,7 @@ def private pf_attn_block(raw : VkCommandBuffer; var h : VkHaz; l : int64; b : i
                 hs = uint(hs), kv_mul = kv_mul, kbase = kv_base, vbase = kv_base,
                 w0 = uint(sg.pos0), scale = g_rd.scale, qhs = uint(qhs), gated = rd_attn_gated() ? 1u : 0u, window = window,
                 cap = g_rd.layers[l].attn_cap, row0 = uint(sg.row0), ring = kv_ring)
-            da_attn_b_stamp_enc(fa128, wide, rd_pf_reads_f16(), raw, h, g_rd.pf_sets[b + 5], pca, attnwg)
+            da_attn_b_stamp_enc(fa128, wide, rd_pf_flash_mirror(), raw, h, g_rd.pf_sets[b + 5], pca, attnwg, kvq)
         }
     }
     if (kvtq4) {

@@ -89,12 +89,11 @@ same change.** The roster's text is what the device-init log prints. Weakening
 
 **Never leave a K/V codec unserved by the kernels that read or write the whole-model driver's
 `k_slabs`/`v_slabs` mirror slabs - a K/V codec is a storage form those slabs take: a value of
-`RDec.kv_dt`.** Three shapes serve a codec: stamps of one template
-cover it; a single-codec kernel has a sibling behind an arming gate on the driver's codec
-(`RDec.kv_dt`); or a kernel that reads f16 or f32 rows binds, in the mirror's place, the float
-rows a block codec's store quantizes from (`RDec.kst_dev`/`vst_dev`, `pf_kst`/`pf_vst`) or its
-f16 copy of one layer's rows (`RDec.ksh_dev`/`vsh_dev`). A codec no kernel covers silently drops
-that codec's GPU path.
+`RDec.kv_dt`.** Three shapes serve a codec: stamps of one template cover it; a single-codec
+kernel has a sibling behind an arming gate on the driver's codec (`RDec.kv_dt`); or a kernel that
+reads f16 or f32 rows binds, in the mirror's place, the float rows a block codec's store
+quantizes from (`RDec.kst_dev`/`vst_dev`, `pf_kst`/`pf_vst`). A codec no kernel covers silently
+drops that codec's GPU path.
 
 **A per-layer dispatch, or the upload of a session's CPU K/V rows into the mirror and their copy
 back, reaches its layer's slab pair through `rd_slab(L)` - never through `rd_slab_at` or a slab

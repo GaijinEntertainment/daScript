@@ -81,8 +81,8 @@ struct StoredRowsBars {
 
 let private PLAN_PROBE_CTX = 4096l
 
-//! the plan charges a block codec's scratch over the f16 plan's: both sides' f16 shadow of one layer's rows at the context,
-//! and the window's staged float rows (layer 0's K/V row is the carrier's widest)
+//! the plan charges a block codec's scratch over the f16 plan's: the window's staged float rows, and on the CUDA home, whose window
+//! attends over a copy, both sides' f16 shadow of one layer's rows at the context (layer 0's K/V row is the carrier's widest)
 def private plan_charges_codec_scratch(t : T?; tr : Model; kv : KVDtype) {
     let kvd = layer_kv_dim(tr.config, 0l)
     let pf_pin = pf_window_rows_pin()
@@ -90,8 +90,10 @@ def private plan_charges_codec_scratch(t : T?; tr : Model; kv : KVDtype) {
     let codec_plan = resident_plan(tr, PLAN_PROBE_CTX, kv, kv)
     let f16_plan = resident_plan(tr, PLAN_PROBE_CTX, KVDtype.f16, KVDtype.f16)
     set_pf_window_rows_pin(pf_pin)
-    let want = kv_block_codec(kv) ? 2l * PLAN_PROBE_CTX * kvd * 2l + 2l * PF_WINDOW_ROWS * kvd * 4l : 0l
-    t |> equal(codec_plan.scratch_bytes - f16_plan.scratch_bytes, want, "{kv}: the plan charges the shadow planes and the staged rows ({want} B at {PLAN_PROBE_CTX} positions of a {kvd}-wide row)")
+    let cuda = gpu_want_cuda()
+    let shadow = cuda ? 2l * PLAN_PROBE_CTX * kvd * 2l : 0l
+    let want = kv_block_codec(kv) ? shadow + 2l * PF_WINDOW_ROWS * kvd * 4l : 0l
+    t |> equal(codec_plan.scratch_bytes - f16_plan.scratch_bytes, want, "{kv} on the {gpu_home_()} home: the plan charges the staged rows and {shadow} B of shadow ({want} B at {PLAN_PROBE_CTX} positions of a {kvd}-wide row)")
 }
 
 let private STORED_PROMPT = 40l   //! the stored-rows form's prompt

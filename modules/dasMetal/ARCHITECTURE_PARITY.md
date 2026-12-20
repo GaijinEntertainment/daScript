@@ -23,6 +23,11 @@ Cross-GPU parity of one source is secondary. Current entries:
   and a 64-bit `OpUMod`, and neither `msl_emit` nor the CUDA emitter lowers either name. Done = one set of forms on the
   three emitters, spelled through the shared rail.
 
+- **A specialization constant (`@constant_id`) is SPIR-V-only, deliberate on the CUDA side, pending on Metal.** `spirv_emit`
+  lowers a `var @constant_id = N` global to an `OpSpecConstant` the pipeline sets; `msl_emit` has no function-constant form
+  and the CUDA emitter's target has no such link step. No stamp off SPIR-V reads one: the only reader is the Vulkan
+  block-codec flash family, whose CUDA twin reads an f16 copy of the K/V rows instead.
+
 - **A `uint8` literal is not level across the emitters; pending, not deliberate.** The CUDA emitter lowers one to an
   `unsigned char` constant and `spirv_emit` to an 8-bit constant; `msl_emit` lowers none - its literal fixed-array path
   admits 8- and 16-bit elements and `emit_value` then refuses them.

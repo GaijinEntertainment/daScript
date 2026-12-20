@@ -180,6 +180,14 @@ def codec_mirror_of_stored(kv : KVDtype; stored : array<float>; n, kvd, base_uni
     return <- (bytes <- bytes, deq <- deq)
 }
 
+//! a mirror's bytes past row `rows` of the layer `base_units` units in at 0xFF, a NaN scale under every codec, which a kernel that
+//! saturates to halves decodes to an end of their range: a read of a row the pass does not hold reds the compares
+def nan_past_rows(var bytes : array<uint8>; kv : KVDtype; base_units, rows, kvd : int) {
+    for (i in range(base_units * int(kv_unit_bytes(kv)) + rows * int(kv_row_bytes(kv, int64(kvd))), length(bytes))) {
+        bytes[i] = 0xFFu8
+    }
+}
+
 //! the query as an nvfp4 decode stamp scores it: through the codec under `product` at whole 64-element heads, else as it arrives
 def nv4_query_roundtrip(q : array<float>; hs : int; product : bool) : array<float> {
     var out := q

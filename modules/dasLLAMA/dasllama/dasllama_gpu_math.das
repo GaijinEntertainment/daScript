@@ -86,9 +86,6 @@ def da_nsplit(wgs, sm_count : int64) : int64 {
     return min((2l * sm_count + wgs - 1l) / wgs, DA_NSPLIT_MAX)
 }
 
-//! the shadow starts on a 64-key step under the window from `pos0`; 0 on a flat layer or a window not yet past its span
-def kv_shadow_pos0(window, pos0 : int64) : int64 => window != 0l && pos0 > window ? ((pos0 - window) / 64l) * 64l : 0l
-
 //! A split-K knee: the grid target in threadgroups (0 keeps every tile whole), the least K a share walks, the K granularity a
 //! share's start keeps (the home's staging chunk), and whether the shares divide K evenly (`exact`) or the last runs short
 struct SplitKnee {

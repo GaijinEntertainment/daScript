@@ -7029,6 +7029,9 @@ def private crd_window_qkn_rope(r : CudRdec; l : int64; L : CudLayer; kmir, vmir
     }
 }
 
+//! the shadow starts on a 64-key step under the window from `pos0`; 0 on a flat layer or a window not yet past its span
+def private kv_shadow_pos0(window, pos0 : int64) : int64 => window != 0l && pos0 > window ? ((pos0 - window) / 64l) * 64l : 0l
+
 //! a block codec's window after the rope staged the floats: the store quantizes them into the mirror, the shadow pass dequantizes what the tiles read off the shadow
 [arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
 def private crd_window_kv_codec(r : CudRdec; L : CudLayer; kmir, vmir : uint64; wsegs : array<RdecPfSeg>; wlen : int64) {

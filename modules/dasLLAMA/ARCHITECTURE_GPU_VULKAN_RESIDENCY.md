@@ -33,7 +33,7 @@ asks for (q8_0, tq4: `ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-block-codecs`) is ab
 arms f32 mirrors as an A/B instrument. Only sessions of the armed codec are served. A home that reports neither a budget nor a carve has no tier armed; a pinned room the streamed slots' carve takes whole is still planned, so its decline names the bytes. A decline carries a reason, and where the numbers allow one it carries
 the remedy that works - a shorter context, because the weights are fixed and the KV is not. The
 plan takes that remedy itself once: a mirror that does not fit is re-planned at seven eighths of
-the room that is left after the weights (`resident_fit_ctx`: a block codec's shadow, a block drafter's ring and the home's own planes - an indexer's keys - shorten with the mirror), as long as that context clears the arming floor - the
+the room that is left after the weights (`resident_fit_ctx`: the CUDA home's block-codec shadow, a block drafter's ring and the home's own planes - an indexer's keys - shorten with the mirror), as long as that context clears the arming floor - the
 built-in 4096 positions, `DASLLAMA_GPU_MIN_CTX` where set, and the caller's own context pin
 (`set_gpu_ctx_max`, `DASLLAMA_GPU_CTX_MAX`; `resident_pinned_seq_cap` reads it first and announces
 it once per walk, not for a prediction of the plan) where that sits under either, since a caller that
@@ -60,14 +60,14 @@ split. Every slab takes the widest slab's stride (`RDec.mir_units`), so a region
 number for every layer and the N-row command's `TokMeta.mirbase` serves every slab's dispatches;
 a layer's seat (`RLayer.mir_slab`, `rd_slab`) is what every kernel set, sync, readback and
 hydrate binds, and the per-slab arrays - `RDec.k_slabs` / `v_slabs`, the window chain's block-codec
-store and shadow sets - are indexed by that seat everywhere but `dasllama_vulkan_common.das`'s
+store sets - are indexed by that seat everywhere but `dasllama_vulkan_common.das`'s
 accessors (`REVIEW.das`'s `check_mirror_slab_access`). A shared-KV layer carries its donor's seat
 and adds no rows; a recurrent layer sits in no slab; the NextN head seats last. The plan charges
 the card what the slabs allocate - both sides of every slab at the widest slab's stride times the
 regions (`resident_mirror_bytes`), so the slabs that seat fewer rows carry padding. The partition
 always succeeds once one layer's rows fit a slab, which is what the plan checks: `seq_cap` is at
 most the range over the widest owning layer's bytes a position (`resident_binding_ctx`,
-`resident_widest_kv_row`; a block codec's f16 shadow caps it too, `resident_shadow_ctx`), and that is where a hybrid is
+`resident_widest_kv_row`; on the CUDA home a block codec's f16 shadow caps it too, `resident_shadow_ctx`), and that is where a hybrid is
 right - a recurrent layer's KV width is zero, so the widest row is an attention layer's; read
 from layer 0 instead - recurrent on Qwen3.5 - the width is zero, the cap is skipped, the plan
 sizes a mirror the device prepare refuses, and the load fails. The prepare keeps its own guard for direct callers.

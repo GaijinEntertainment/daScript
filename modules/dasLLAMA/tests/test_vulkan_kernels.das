@@ -55,7 +55,6 @@ require _discrete_cells   // nolint:STYLE030,LINT019 — I8_SENTINEL_BITS and th
 
 let private NAN_HALF = 0x7E00   //! the sentinel half no kernel writes: a NaN
 let private NEG_ZERO_HALF = uint16(0x8000)   //! the half -0: a device's half conversion may land it as +0
-let private NAN_HALF_PAIR = 0x7E007E00u   //! ... in both lanes of a word
 
 // The model-less Vulkan kernel-unit suite ([vk_dispatch] bring-up): a class kernel dispatched
 // through the GENERATED surface (ensure/set/enc — per-class layout, push constants, hazard rail)

@@ -1126,10 +1126,12 @@ def test_slab_limit(t : T?) {
     }
 }
 
-[test(description = "`resident_shadow_ctx` caps a block codec's region context at one binding of the widest K/V row as halves, equal under q8_0 and tq4, halved by a doubled row, 0 for a scalar codec or no attention")]
+[test(description = "`resident_shadow_ctx` caps a block codec's region context at one binding of the widest K/V row as halves, equal under q8_0 and tq4, halved by a doubled row, 0 for a scalar codec, no attention or a home that reads the mirror in place")]
 def test_resident_shadow_ctx(t : T?) {
     t |> run("a block codec's f16 shadow caps a region's context at one binding of the widest K/V row's halves") @(t : T?) {
         let bcap = 4_294_967_295l
+        let shadow_was = rdec_kv_shadow()
+        install_rdec_kv_shadow(true)
         var hy <- shell(32l, 0x7777_7777ul)
         hy.config.n_kv_heads = 8l
         hy.config.head_size = 128l   // a 1024-wide K/V row: 2048 B of halves a position
@@ -1139,9 +1141,13 @@ def test_resident_shadow_ctx(t : T?) {
         t |> equal(resident_shadow_ctx(hy, KVDtype.q8_0, 0l), 0l, "no cap known reads 0")
         hy.config.head_size = 256l
         t |> equal(resident_shadow_ctx(hy, KVDtype.q8_0, bcap), 1048575l, "a row twice as wide halves it")
+        install_rdec_kv_shadow(false)
+        t |> equal(resident_shadow_ctx(hy, KVDtype.q8_0, bcap), 0l, "a home that reads the mirror in place has no shadow, so no cap")
+        install_rdec_kv_shadow(true)
         delete hy
         var recr <- shell(4l, 0xFul)
         t |> equal(resident_shadow_ctx(recr, KVDtype.q8_0, bcap), 0l, "no attention layer reads 0")
+        install_rdec_kv_shadow(shadow_was)
         delete recr
     }
 }
@@ -2616,7 +2622,7 @@ def test_vk_poison_v_word(t : T?) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
         t |> equal(rdec_poison_v_word(true, true), 0x7BFF7BFFu, "a KHR tile over an f16 mirror: its zero probability times the largest finite half stays zero")
         t |> equal(rdec_poison_v_word(false, true), 0xFFFFFFFFu, "control: an f16 mirror no KHR tile reads keeps NaN")
-        t |> equal(rdec_poison_v_word(true, false), 0xFFFFFFFFu, "... as a block codec's or an f32 mirror under a KHR tile, which reads the shadows")
+        t |> equal(rdec_poison_v_word(true, false), 0xFFFFFFFFu, "... as a block codec's or an f32 mirror under a KHR tile, which reads no row past the window's end")
         t |> equal(rdec_poison_v_word(false, false), 0xFFFFFFFFu, "... and one with neither")
     } else {
         t |> skip("dasVulkan is not built: no mirror to poison")

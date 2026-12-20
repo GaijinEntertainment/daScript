@@ -29,7 +29,7 @@ reciprocal of the stored scale instead of dividing by it: a multiply gives the s
 is free to turn a divide into one, and it is the device's cheaper form. A negative element that rounds to zero keeps its
 sign bit in the nibble and reads back as +0. No store writes the E4M3 NaN code (0x7F): a row no store wrote, started as
 0xFF bytes (`ARCHITECTURE_ENGINE_SERVING.md#kv-slab-start`), reads NaN at every element. A stored value is 6 x 448 at the
-most and seven significant bits wide, so it is exact as a half: the prefill's f16 shadow carries nvfp4 rows with no
+most and seven significant bits wide, so it is exact as a half: the prefill's f16 rows carry nvfp4 with no
 rounding and no clamp.
 
 **One source encodes and decodes.** The encoders are core's `f32_to_ue4m3` and `f32_to_e2m1` (`daslib/fp4_cvt`), the
@@ -46,7 +46,7 @@ forms: the CPU reads this codec as the device kernels' oracle and as the host re
 sub-block, whose largest magnitude folds by xor shuffles that stay inside the sixteen. A sub-block's first lane writes
 its scale byte past its group's quants; each even lane writes the byte of its own nibble and its odd neighbour's.
 
-**The shadow pass (`KvShadowT` under `NV4`) decodes a half of a group to its 32 halves**, word `wi` of the half's quants
+**The CUDA home's shadow pass (`KvShadowT` under `NV4`) decodes a half of a group to its 32 halves**, word `wi` of the half's quants
 under its sub-block `wi / 2`'s scale.
 
 **The decode attention scores a trained model's K rows through the card's e2m1 product.** For a model trained under the
@@ -70,9 +70,11 @@ with the convert that sum is faster than the packed integer dot the q8_0 and tq4
 arithmetic it is slower. The two forms are stamps of their own: on that card one stamp carrying both scores its float
 path slower at a head of 256.
 
-**The Vulkan home stamps the store, the shadow and the float arm alone** (`KvNv4Store`, `KvNv4Shadow`, `DaAttnNv4` with its
-two-head, sink and pick-list twins): SPIR-V has no e2m1 convert, so a quant decodes through the template's own `nv4_pair`,
-and every window tile, an indexer layer's among them, multiplies f16 fragments off the shadow.
+**The Vulkan home stamps the store and the float arm alone** (`KvNv4Store`, `DaAttnNv4` with its two-head, sink and
+pick-list twins): SPIR-V has no e2m1 convert, so a quant decodes through the template's own `nv4_pair`, and every window
+tile, an indexer layer's among them, decodes the groups into halves as it reads them
+(`ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-block-codecs`): a quant's bits sit on a half's exponent and top mantissa bit, so one
+multiply by the scale decodes a pair (`fa_nv4_pair`).
 
 **The Metal home keeps the query float on every row and reads the group as stored.** An Apple device has no e2m1
 product. Its stores are the q8_0 store's shell over one nvfp4 lane (`MetalRopeStoreNv4Base`: the one-row and batched rope

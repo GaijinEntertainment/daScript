@@ -1795,6 +1795,101 @@ class CuKvQ8StoreB : KvQ8StoreT {
 //! the KV store stamps' grid over `nelem` staged elements: a thread an element
 def public kv_store_wgs(nelem : int64) : int64 => (nelem + 255l) / 256l
 
+struct KvQShadowArgs {
+    kvd : uint        //! a K/V row's elements
+    pos0 : uint       //! the first position read
+    rows : uint
+    layerbase : uint  //! the layer's base in its region of the mirror, in blocks
+    ring : uint       //! a sliding layer's ring rows: position `pos` reads its `kv_ring_row` slot; 0 = the flat slab
+}
+
+//! A block-codec mirror's f16 shadow: a thread a block stores the block's 32 dequantized K and V values as halves at their
+//! position's row of the shadow planes, what the window tiles load. tq4's rows stay in the rotated basis.
+[ |> template_struct_instance]
+class template KvShadowT {
+    @ssbo @binding = 0 kmir : array<uint>
+    @ssbo @binding = 1 vmir : array<uint>
+    @ssbo @binding = 2 ksh : array<float16>     //! the K shadow: [position x kvd] halves
+    @ssbo @binding = 3 vsh : array<float16>
+    @push_constant pa : KvQShadowArgs
+    @template_constant TQ4 : bool = false       //!< the tq4 stamp: 18-byte blocks of four-bit quants
+    @template_constant NV4 : bool = false       //!< the nvfp4 stamp: 36-byte groups, 32 bytes of e2m1 quants then four E4M3 scale bytes, decoded a half-group at a time
+
+    def shadow_half(quant, scale : float) : float16 => half_sat(quant * scale)
+
+    [arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
+    def nv4_shadow_block(rb, blk, dst : uint) {
+        let gb = rb + (blk >> 1u) * KV_NVFP4_GROUP_BYTES
+        let ksw = kmir[(gb + 32u) >> 2u] >> ((blk & 1u) * 16u)
+        let vsw = vmir[(gb + 32u) >> 2u] >> ((blk & 1u) * 16u)
+        let wq = (gb + (blk & 1u) * 16u) >> 2u
+        for [unroll] (wi in range(4)) {
+            let kw = kmir[wq + uint(wi)]
+            let vw = vmir[wq + uint(wi)]
+            let kd = nvfp4kv_scale_half((ksw >> uint((wi / 2) * 8)) & 255u)
+            let vd = nvfp4kv_scale_half((vsw >> uint((wi / 2) * 8)) & 255u)
+            for [unroll] (bk in range(4)) {
+                let kby = (kw >> uint(bk * 8)) & 255u
+                let vby = (vw >> uint(bk * 8)) & 255u
+                let at = dst + uint(wi * 8 + bk * 2)
+                ksh[at] = shadow_half(nvfp4kv_quant2(kby & 15u), kd)
+                ksh[at + 1u] = shadow_half(nvfp4kv_quant2(kby >> 4u), kd)
+                vsh[at] = shadow_half(nvfp4kv_quant2(vby & 15u), vd)
+                vsh[at + 1u] = shadow_half(nvfp4kv_quant2(vby >> 4u), vd)
+            }
+        }
+    }
+
+    [spirv_inline, arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-block-codecs")]
+    def shadow_body {
+        let gid = gl_GlobalInvocationID.x
+        let nblk = max(1u, pa.kvd / KQ_B32_ELEMS_U)
+        if (gid < nblk * pa.rows) {
+            let pos = pa.pos0 + gid / nblk
+            let blk = gid % nblk
+            static_if (NV4) {
+                nv4_shadow_block((pa.layerbase + kv_ring_row(pos, pa.ring) * nblk) * KV_NVFP4_BLOCK_BYTES, blk, pos * pa.kvd + blk * KQ_B32_ELEMS_U)
+            } else {
+                var bb = pa.layerbase + kv_ring_row(pos, pa.ring) * nblk + blk
+                static_if (TQ4) {
+                    bb *= KV_TQ4_BLOCK_BYTES
+                } else {
+                    bb *= KV_Q8_BLOCK_BYTES
+                }
+                let kd = kv_blk_scale(kmir[bb >> 2u], bb)
+                let vd = kv_blk_scale(vmir[bb >> 2u], bb)
+                let wq = (bb + 2u) >> 2u
+                let dst = pos * pa.kvd + blk * KQ_B32_ELEMS_U
+                var klo = kmir[wq]
+                var vlo = vmir[wq]
+                for [unroll] (wi in range(TQ4 ? 4 : 8)) {
+                    let khi = kmir[wq + uint(wi) + 1u]
+                    let vhi = vmir[wq + uint(wi) + 1u]
+                    let kw = kv_skew_word(klo, khi, bb + 2u)
+                    let vw = kv_skew_word(vlo, vhi, bb + 2u)
+                    klo = khi
+                    vlo = vhi
+                    for [unroll] (bk in range(4)) {
+                        static_if (TQ4) {
+                            let kby = (kw >> uint(bk * 8)) & 255u
+                            let vby = (vw >> uint(bk * 8)) & 255u
+                            let at = dst + uint(wi * 8 + bk * 2)
+                            ksh[at] = shadow_half(kv_tq4_quant_lo(kby), kd)
+                            ksh[at + 1u] = shadow_half(kv_tq4_quant_hi(kby), kd)
+                            vsh[at] = shadow_half(kv_tq4_quant_lo(vby), vd)
+                            vsh[at + 1u] = shadow_half(kv_tq4_quant_hi(vby), vd)
+                        } else {
+                            let at = dst + uint(wi * 4 + bk)
+                            ksh[at] = shadow_half(kv_q8_quant(kw, bk), kd)
+                            vsh[at] = shadow_half(kv_q8_quant(vw, bk), vd)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 [cuda_dispatch(name = "kv_q8_shadow_cls", grid = "wgs", params = "wgs : int64")]
 class CuKvQ8Shadow : KvShadowT {
     [cuda_kernel(local_size_x = 256, name = "kv_q8_shadow_cls_cuda")]

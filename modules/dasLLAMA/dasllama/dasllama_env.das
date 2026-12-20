@@ -676,9 +676,6 @@ struct public VulkanEnv {
     @clarg_doc = "On a device in the cm2 mode an indexer layer's prompt window attends past the dense rows through the gather tile (a row's picked keys alone); 0 keeps the masked cm2 tile over every key."
     vk_qsa_gather : bool = true
 
-    @clarg_doc = "The gather tile on the cm2 matrices (the picked keys loaded through a decode callback) in place of the gather tile's KHR fragments, on a device in the cm2 mode."
-    vk_qsa_gather_cm2 : bool = false
-
     @clarg_doc = "The prompt window's indexer key and query projections on the f16 GEMM's cm2 tile (a device in the cm2 mode); 0 keeps the plain per-element kernel."
     vk_qsa_proj_cm2 : bool = true
 
@@ -731,7 +728,7 @@ struct public VulkanEnv {
     @clarg_doc = "The Vulkan home's prefill flash pass at a head of 256 on its wide cm2 stamps - 128 query rows of a head a workgroup, the keys walked once for all of them (the deltanet hybrids' attention, gemma-3's global layers): a whole pass with no softcap. 0 = the 64-row stamps."
     vk_fa_wide : int64 = 1l
 
-    @clarg_doc = "The alternate stamps the class slots serve, a bit a slot, in place of the box's raced set (the sidecar's vk_alt_stamps): bit 0 the q8 decode GEMV's load-ahead stamp at the device's own subgroup width, bit 1 every format's KHR window tile with its K walk rotated a weight tile, bit 2 the window's deltanet scan on the per-token stamp in place of the chunked one, bit 3 the q8 decode GEMV that carries the residual step with every row's K walk rotated, bits 4 to 7 the routed block's columns on the int8 tiles (the gate and up m pieces, their s pieces, the down's m pieces, its s pieces), bit 8 every KHR flash-attention stamp with its workgroups tile-first, bit 9 the one-row step's routed gate and up on their own dispatches in place of the fused gate-up leaf, bit 10 the N-column GEMV leaves' rotated twins over a plane whose quant rows sit a power of two apart, bit 11 a wide step's routed down GEMV on a per-32 plane with a region's rows together. 0 serves every class its own stamp; -1 leaves the box's set."
+    @clarg_doc = "The alternate stamps the class slots serve, a bit a slot, in place of the box's raced set (the sidecar's vk_alt_stamps): bit 0 the q8 decode GEMV's load-ahead stamp at the device's own subgroup width, bit 1 every format's KHR window tile with its K walk rotated a weight tile, bit 2 the window's deltanet scan on the per-token stamp in place of the chunked one, bit 3 the q8 decode GEMV that carries the residual step with every row's K walk rotated, bits 4 to 7 the routed block's columns on the int8 tiles (the gate and up m pieces, their s pieces, the down's m pieces, its s pieces), bit 8 every KHR flash-attention stamp over float K/V rows with its workgroups tile-first, bit 9 the one-row step's routed gate and up on their own dispatches in place of the fused gate-up leaf, bit 10 the N-column GEMV leaves' rotated twins over a plane whose quant rows sit a power of two apart, bit 11 a wide step's routed down GEMV on a per-32 plane with a region's rows together. 0 serves every class its own stamp; -1 leaves the box's set."
     vk_alt_stamps : int64 = -1l
 
     @clarg_doc = "Place the planes in the ReBAR device-local host-visible memory type (one larger than 1 GB present) and write uploads straight into them. Off by default: on the NVIDIA WDDM driver a mapped plane is a host-side shadow the manager parks in system memory under pressure, and a host-experts plan then decodes at PCIe speed (gemma-4 26B Q8_0 8.1 tok/s mapped against 32.7 staged, the 35B-A3B 38 against 71, read on an RTX 5060 Ti 16 GB) - the default stages every upload into unmapped device-local planes."
