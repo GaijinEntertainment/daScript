@@ -37,8 +37,10 @@ function's body as it compiles any function, instead of calling a generator. The
 is part of the AST, so the function's AOT hash covers it, and the annotation's arguments fold
 into the cache keys as every `[llvm_code]` argument does (`modules/dasLLVM/ARCHITECTURE_JIT_ENTRY.md`, repo root).
 
-Only the LLVM JIT compiles a stamped body. On a program whose `jit_enabled` policy is off,
-`stamp_llvm_code` adds no annotation and the function keeps its reference body.
+The LLVM JIT and the dasAsm JIT compile a stamped body. Under dasAsm only a `src=` family is
+stamped: `stamp_llvm_code` adds no annotation for a `gen=` row there, whose generator emits LLVM
+IR, and the function keeps its reference body (`ARCHITECTURE_CPU_CLASSES.md#cpu-classes`). On a
+program whose `jit_enabled` policy is off, `stamp_llvm_code` adds no annotation either.
 
 A generator receives the target when the JIT calls it, and declines a row the target cannot run.
 A template body has no such step: it compiles on any target, with each verb whose row the target

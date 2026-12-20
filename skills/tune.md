@@ -5,14 +5,15 @@ grid of code-generation permutations, a per-app record of which one wins, and
 a small policy rail that keeps an application honest about whether it is
 running tuned code. A permutation's body comes from an `[llvm_code]` generator
 (the JIT-time external code generator, `gen=`) or from a `def template`
-function (`src=`), so the family only *generates* under the LLVM JIT; on every
-other tier the reference body runs verbatim.
+function (`src=`), so the family only *generates* under a JIT - both kinds under
+the LLVM JIT, a `src=` family under the dasAsm JIT too; on every other tier the
+reference body runs verbatim.
 
 `daslib/tune` is the framework: it registers the annotations - `[tune]`,
 `[tune_perm]`, `[tune_companion]`, `[tune_scope]`, `[tune_policy]`, `[llvm_code]` -
 and the default-policy pass, and needs no LLVM. **A program that requires
 `daslib/tune` compiles on every tier, with or without dasLLVM in the build**;
-without the LLVM JIT a template family stamps nothing and the reference body IS the
+without a JIT a template family stamps nothing and the reference body IS the
 function.
 
 The design goal is that a shipped application reaches *its own box's* floor
@@ -160,8 +161,9 @@ def scale(var dst : float?; src : float const?; n : int64) : void {
   string. A `bind=` name that is not one of those parameters fails the
   compile at the annotation. Two binds of one template are two separate
   families.
-* **Other tiers.** Only the LLVM JIT compiles a stamp. Under the interpreter
-  and AOT the function keeps its reference body.
+* **Other tiers.** The LLVM JIT and the dasAsm JIT compile a stamp, dasAsm for
+  the features it encodes (AVX2 at most). Under the interpreter and AOT the
+  function keeps its reference body.
 * **`requires=` in the grid.** A generator declines a row its target cannot
   run; a template body compiles anywhere, its verbs falling to their portable
   loops. So in the `tune` and `test` grids a template row whose `requires=`

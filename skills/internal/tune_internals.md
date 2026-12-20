@@ -82,8 +82,11 @@ reader runs in one macro context.
 `tune_aot_gate()` and `tune_exe_gate()` are deliberately separate. `tune_aot_gate()` makes an
 artifact for a cross triple no CPU class serves fully tune-free, but keeps the grid for a
 `--jit-compile-only` dump under it, so the x64 emission rail can inspect it off-box. It is
-also true for a program a JIT driver other than the LLVM one compiles (`tune_other_jit_gate`,
-the `jit_driver` policy): no generator runs there, and the reference bodies are what runs. A triple a
+also true for a program a JIT driver that is neither the LLVM one nor dasAsm's compiles
+(`tune_other_jit_gate`, the `jit_driver` policy): nothing stamps there, and the reference bodies
+are what runs. Under dasAsm's (`tune_asm_jit`) a `src=` template stamps, for the compile's
+target cut to `ASM_JIT_FEATURES` (`daslib/ARCHITECTURE_CPU_CLASSES.md#cpu-classes`), and a `gen=`
+family keeps its reference body: its generator emits LLVM IR. A triple a
 class serves (`jit_cross_class(triple, baseline)` names the class: wasm64's own, or the baseline's under any
 other triple) stamps for that class. `tune_exe_gate()` is true for both
 `-exe` and `-lib`: the command line sets one compile policy for both, `jit_exe_mode`, and the

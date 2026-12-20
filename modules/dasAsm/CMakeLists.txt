@@ -22,6 +22,7 @@ IF(NOT DAS_ASM_INCLUDED)
                 modules/dasAsm/tests/test_jit_x64.das
                 modules/dasAsm/tests/test_jit_x64_intrin.das
                 modules/dasAsm/tests/test_jit_x64_lanes.das
+                modules/dasAsm/tests/uncategorized.das
         )
     endif()
 

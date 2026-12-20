@@ -20,7 +20,7 @@ let ROUNDS = 5
 [export]
 def main {   // nolint:STYLE038 — flat microbench driver: synthetic planes, then the two timed arms on them
     if (!jit_enabled()) {
-        print("run with -jit: the [tune] stamps exist only under the LLVM JIT\n")
+        print("run with -jit: the [tune] stamps exist only under a JIT\n")
         return
     }
     let mr = int64(q8q8_layout_gen())

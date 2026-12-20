@@ -38,7 +38,7 @@ A family's `tune(src = "<template>")` row and each `tune_companion(fn = "<stub>"
 names, and each parameter past them takes the perm's value of the same name, or the value `bind = "fmt=<fmt>"`
 gives it, or its default. A perm argument no template parameter names is part of the perm's suffix alone. One
 template body serves every format of a shape: the family binds `fmt`, a constant every branch of the body
-tests, so each stamp keeps its own format's arms. A stamp happens only under the LLVM JIT; on every other tier, and for a perm whose `requires=` the target
+tests, so each stamp keeps its own format's arms. A stamp happens under the LLVM JIT and under dasAsm's, which stamps for the features it has encodings for (`daslib/ARCHITECTURE_CPU_CLASSES.md`, repo root); on every other tier, and for a perm whose `requires=` the target
 fails, the stub keeps its reference body, and its witness companion answers false (`kq_witness_of`). A
 template body is ordinary source: an edit to it moves the stamped function's hash like any other edit.
 
