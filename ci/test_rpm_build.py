@@ -106,7 +106,7 @@ class DasllamaRpmSpecTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.bundle = os.path.join(self.tmp, "dasllama-server")
         os.makedirs(self.bundle)
-        for name in ("dasllama-server.exe", "dasllama-cli.exe", "dasllama-bench.exe", "watchdog"):
+        for name in ("dasllama-server.exe", "dasllama-cli.exe", "watchdog"):
             p = os.path.join(self.bundle, name)
             with open(p, "wb") as f:
                 f.write(b"\x7fELF")

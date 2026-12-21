@@ -49,12 +49,11 @@ and the reference row stays plain decode - the comparison reads what a served sp
 delivers against the reference's best. The rows' protocol lives in one place,
 `dasllama/dasllama_bench.das` (the synthetic ids, the warmups, the timed reps, the warmup logit
 check, the row statistic; the streams' KV codec is a parameter, f16 on the board), and
-three drivers run it: `lcpp_bench` from its loop, dasllama-server's in-process `/bench` one
-step per tick on the model it serves, and `harness/batch_decline_census.das`, which runs one row
-per carrier under a named codec to read whether the step served or declined, never its rate.
-Only `lcpp_bench`'s rows become records: the server's are
-a self-measure the operator reads on the control page, stamped with the device, the KV codec,
-the exec tier and the tune state they ran under, and they enter no board, ledger or exchange.
+three drivers run it: `lcpp_bench` from its loop, `dasllama-cli bench`
+(`utils/dasllama-server/cli.das`, repo root) on a model it loads, and
+`harness/batch_decline_census.das`, which runs one row per carrier under a named codec to read
+whether the step served or declined, never its rate. Only `lcpp_bench`'s rows become records:
+the CLI's are a quick reading on a shell, and they enter no board, ledger or exchange.
 The real `llama-bench` runs only when `--ref <path>` is passed; the upstream columns come from
 that run, and they are pinned, not re-measured.
 
@@ -86,9 +85,7 @@ its stored mean (fail past 5%, warn past 3%, gains flagged as suspicious). Upstr
 the store is never written, and a text cell's timed child runs `--frozen` - a prepare pass bakes
 and warms its image first (the batch starts wiped), so the timed cell never converts; ASR and
 image-chat cells bake what they need mid-cell, like their publishing legs. A second
-harness with its own protocol would produce numbers that cannot be compared to any of this;
-the server's self-measure shares the protocol and is still not a record, because its session,
-its device and its tune state are whatever the operator's box serves.
+harness with its own protocol would produce numbers that cannot be compared to any of this.
 
 **The tune stamp gates the comparison.** A manifest older than the binary fails every cell, and
 an untuned invocation stamps the shipped class profile (a box the profile does not cover
@@ -206,11 +203,10 @@ cards. `performance/REVIEW.das` checks the records' tree-decidable provenance:
 
 ### A bench run leaves a card in the box's history {#bench-cards}
 
-`performance/bench_cards.das` writes one file a finished run: `benchmarks/lcpp_bench.das`,
-`../../utils/serverbench/model_bench_run.das` and the server's in-process `/bench` each call `write_bench_card` once they
-hold rows. The card sits at `<root>/<box>/<YYYY-MM>/<YYYYMMDD-HHMMSS>-<tool>-<model>.card.json` and holds the
+`performance/bench_cards.das` writes one file a finished run: `benchmarks/lcpp_bench.das` and
+`../../utils/serverbench/model_bench_run.das` each call `write_bench_card` once they hold rows. The card sits at `<root>/<box>/<YYYY-MM>/<YYYYMMDD-HHMMSS>-<tool>-<model>.card.json` and holds the
 tool, the box, the time, a note and the run's records in the board's shape - `performance/bench_record.das`
-is that shape's one home, engine-free, so the server's `user_state` builds the record the rig builds.
+is that shape's one home, engine-free.
 `root` is the folder `DASLLAMA_BENCH_HISTORY` names, else `<home>/.bench-history` where that folder is
 already there: no tool makes it, so a shipped program starts no folder in a user's home, and a box keeps a
 history by having the folder. A card is no board row: the board's rows are `performance/records/<box>.json`'s

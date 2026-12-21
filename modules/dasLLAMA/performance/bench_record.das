@@ -2,7 +2,7 @@ options gen2
 options indenting = 4
 
 // The public bench record's shape (schema: modules/dasLLAMA/METHODOLOGY.md "The record").
-// Engine-free: the rig, a bench run's card and the server's own bench write one record.
+// Engine-free: the rig and a bench run's card write one record.
 
 module bench_record shared public
 

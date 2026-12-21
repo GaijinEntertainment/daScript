@@ -73,7 +73,7 @@ class DebControlTest(unittest.TestCase):
         self.assertEqual(self.field(out, "Version"), "0.7.0~rc1")
 
     def test_dasllama_depends_and_links(self):
-        bundle = self.stage(["dasllama-server.exe", "dasllama-cli.exe", "dasllama-bench.exe", "watchdog"])
+        bundle = self.stage(["dasllama-server.exe", "dasllama-cli.exe", "watchdog"])
         out = self.control(bundle, "v0.6.5", "--package", "dasllama")
         self.assertEqual(self.field(out, "Package"), "dasllama")
         self.assertEqual(self.field(out, "Depends"), "libssl3 | libssl3t64, curl")

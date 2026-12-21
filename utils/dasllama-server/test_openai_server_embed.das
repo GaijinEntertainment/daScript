@@ -464,11 +464,10 @@ def private trained_ctx : int64 {
 }
 
 //! the embeddings-only boot under the worker seam: `first` with no context of its own, `wide` with WIDE_CTX; every
-//! worker parks while `hold` is non-zero, the server holds as a running benchmark while `bench_hold` is, the engine counts
-//! its wakes in `wakes`, and FAULT_TEXT panics its job
-def private with_seam_server(port : int; var hold, bench_hold, wakes : Atomic32?; blk : block<(base_url : string) : void>) {
+//! worker parks while `hold` is non-zero, the engine counts its wakes in `wakes`, and FAULT_TEXT panics its job
+def private with_seam_server(port : int; var hold, wakes : Atomic32?; blk : block<(base_url : string) : void>) {
     with_job_status(1) $(finished) {
-        var seam = WorkerSeam(hold = hold, bench_hold = bench_hold, wakes = wakes, embed_fault = FAULT_TEXT)
+        var seam = WorkerSeam(hold = hold, wakes = wakes, embed_fault = FAULT_TEXT)
         new_thread() <| @capture(= finished, = seam) {
             var seam_was = worker_seam()
             set_worker_seam(seam)
@@ -484,93 +483,75 @@ def private with_seam_server(port : int; var hold, bench_hold, wakes : Atomic32?
     }
 }
 
-//! under the seam's bench hold an embedding is refused 503 by reason; released, the same request answers
-def private bench_hold_refuses(t : T?; client : OpenAIClient; var bench_hold : Atomic32?) {
-    let ask = "\{\"model\":\"first\",\"input\":\"{TEXT}\"}"
-    bench_hold |> set(1)
-    let held = client |> post_json("/v1/embeddings", ask)
-    bench_hold |> set(0)
-    t |> equal(held.status, 503, "an embedding asked under the bench hold is held: {tail_of(held.body)}")
-    t |> success(find(held.body, "a benchmark is running") >= 0, "the hold says why: {tail_of(held.body)}")
-    let freed = client |> post_json("/v1/embeddings", ask)
-    t |> equal(freed.status, 200, "released, the same request answers: {tail_of(freed.body)}")
-}
-
-//! An embeddings-only server: a benchmark's hold refuses an embedding 503; a request naming no model goes to the first
-//! embedding model; an embedder with no context of its own serves min(trained, EMB_SCRATCH_TOKENS) and an explicit one past
+//! An embeddings-only server: a request naming no model goes to the first embedding model; an embedder with no context of its own serves min(trained, EMB_SCRATCH_TOKENS) and an explicit one past
 //! it serves whole; a worker's answer wakes the engine; a job that panics answers 500 and the worker serves on; past
 //! EMB_QUEUE_LIMIT pending a request is refused 503.
-[test(description = "an embeddings-only server refuses during a bench hold, routes the default, sizes the context, wakes the engine, survives a panic and refuses past the queue limit", timeout = 1200)]
+[test(description = "an embeddings-only server routes the default, sizes the context, wakes the engine, survives a panic and refuses past the queue limit", timeout = 1200)]
 def test_embedding_worker_seams(t : T?) {
     return if (model_missing(t, EMB_PATH))
     let trained = trained_ctx()
     with_atomic32() $(hold) {
-        with_atomic32() $(bench_hold) {
-            with_atomic32() $(wakes) {
-                with_seam_server(TEST_PORT + 5, hold, bench_hold, wakes) $(base_url) {
-                    let client = openai_client(base_url)
-                    t |> run("a benchmark holding the server refuses an embedding; released, the same request answers") @(t : T?) {
-                        bench_hold_refuses(t, client, bench_hold)
-                    }
-                    t |> run("an embedder's context: min(trained, EMB_SCRATCH_TOKENS) unset, the explicit one past it whole") @(t : T?) {
-                        t |> success(trained > WIDE_CTX, "Qwen3-Embedding's trained context {trained} is past {WIDE_CTX}")
-                        var inscope q <- embed_queue(client)
-                        t |> equal(q.ctx?["first"] ?? -1l, min(trained, EMB_SCRATCH_TOKENS), "no ctx: the scratch budget")
-                        t |> equal(q.ctx?["wide"] ?? -1l, WIDE_CTX, "an explicit ctx past the budget serves whole")
-                    }
-                    t |> run("a request naming no model goes to the first embedding model") @(t : T?) {
-                        let a = client |> post_json("/v1/embeddings", "\{\"input\":\"{TEXT}\"}")
-                        t |> equal(a.status, 200, "200: {tail_of(a.body)}")
-                        t |> equal(json_string(a.body, ["model"]), "first", "the first embedding model answered")
-                    }
-                    t |> run("a worker's answer wakes the engine") @(t : T?) {
-                        let before = wakes |> get
-                        let a = client |> post_json("/v1/embeddings", "\{\"model\":\"wide\",\"input\":\"{TEXT}\"}")
-                        t |> equal(a.status, 200, "200: {tail_of(a.body)}")
-                        for (_ in range(2000)) {   // the wake rides the front channel behind the answer: wait for it, no deadline asserted
-                            break if ((wakes |> get) > before)
-                            sleep(1u)
-                        }
-                        t |> equal(wakes |> get, before + 1, "the engine took one wake for the one answer")
-                    }
-                    t |> run("a job that panics answers 500, and the worker serves the next") @(t : T?) {
-                        let bad = client |> post_json("/v1/embeddings", "\{\"model\":\"first\",\"input\":[\"{TEXT}\",\"{FAULT_TEXT}\"]}")
-                        t |> equal(bad.status, 500, "the panicked job is a 500: {tail_of(bad.body)}")
-                        t |> success(find(bad.body, "the fixture's embedding fault") >= 0, "naming the failure: {tail_of(bad.body)}")
-                        let next = client |> post_json("/v1/embeddings", "\{\"model\":\"first\",\"input\":\"{TEXT}\"}")
-                        t |> equal(next.status, 200, "the same worker answers the next request: {tail_of(next.body)}")
-                    }
-                    t |> run("past EMB_QUEUE_LIMIT pending, a request is refused at capacity") @(t : T?) {
-                        hold |> set(1)
-                        with_job_status(EMB_QUEUE_LIMIT) $(done) {
-                            with_atomic32() $(answered) {
-                                for (_ in range(EMB_QUEUE_LIMIT)) {
-                                    new_thread() <| @capture(= base_url, = done, = answered) {
-                                        let a = openai_client(base_url) |> post_json("/v1/embeddings", "\{\"model\":\"first\",\"input\":\"{TEXT}\"}")
-                                        if (a.status == 200) {
-                                            answered |> inc
-                                        }
-                                        done |> notify_and_release
-                                    }
-                                }
-                                var pending = 0l
-                                for (_ in range(3000)) {   // the parked worker holds every job: wait until the queue is full
-                                    pending = embed_queue(client).pending
-                                    break if (pending >= int64(EMB_QUEUE_LIMIT))
-                                    sleep(10u)
-                                }
-                                t |> equal(pending, int64(EMB_QUEUE_LIMIT), "the parked worker's queue filled")
-                                let over = client |> post_json("/v1/embeddings", "\{\"model\":\"first\",\"input\":\"{TEXT}\"}")
-                                hold |> set(0)
-                                t |> equal(over.status, 503, "the request past the limit is refused: {tail_of(over.body)}")
-                                t |> success(find(over.body, "at capacity") >= 0, "the refusal says the queue is at capacity: {tail_of(over.body)}")
-                                done |> join
-                                t |> equal(answered |> get, EMB_QUEUE_LIMIT, "every queued request answered once the worker went on")
-                            }
-                        }
-                    }
-                    hold |> set(0)
+        with_atomic32() $(wakes) {
+            with_seam_server(TEST_PORT + 5, hold, wakes) $(base_url) {
+                let client = openai_client(base_url)
+                t |> run("an embedder's context: min(trained, EMB_SCRATCH_TOKENS) unset, the explicit one past it whole") @(t : T?) {
+                    t |> success(trained > WIDE_CTX, "Qwen3-Embedding's trained context {trained} is past {WIDE_CTX}")
+                    var inscope q <- embed_queue(client)
+                    t |> equal(q.ctx?["first"] ?? -1l, min(trained, EMB_SCRATCH_TOKENS), "no ctx: the scratch budget")
+                    t |> equal(q.ctx?["wide"] ?? -1l, WIDE_CTX, "an explicit ctx past the budget serves whole")
                 }
+                t |> run("a request naming no model goes to the first embedding model") @(t : T?) {
+                    let a = client |> post_json("/v1/embeddings", "\{\"input\":\"{TEXT}\"}")
+                    t |> equal(a.status, 200, "200: {tail_of(a.body)}")
+                    t |> equal(json_string(a.body, ["model"]), "first", "the first embedding model answered")
+                }
+                t |> run("a worker's answer wakes the engine") @(t : T?) {
+                    let before = wakes |> get
+                    let a = client |> post_json("/v1/embeddings", "\{\"model\":\"wide\",\"input\":\"{TEXT}\"}")
+                    t |> equal(a.status, 200, "200: {tail_of(a.body)}")
+                    for (_ in range(2000)) {   // the wake rides the front channel behind the answer: wait for it, no deadline asserted
+                        break if ((wakes |> get) > before)
+                        sleep(1u)
+                    }
+                    t |> equal(wakes |> get, before + 1, "the engine took one wake for the one answer")
+                }
+                t |> run("a job that panics answers 500, and the worker serves the next") @(t : T?) {
+                    let bad = client |> post_json("/v1/embeddings", "\{\"model\":\"first\",\"input\":[\"{TEXT}\",\"{FAULT_TEXT}\"]}")
+                    t |> equal(bad.status, 500, "the panicked job is a 500: {tail_of(bad.body)}")
+                    t |> success(find(bad.body, "the fixture's embedding fault") >= 0, "naming the failure: {tail_of(bad.body)}")
+                    let next = client |> post_json("/v1/embeddings", "\{\"model\":\"first\",\"input\":\"{TEXT}\"}")
+                    t |> equal(next.status, 200, "the same worker answers the next request: {tail_of(next.body)}")
+                }
+                t |> run("past EMB_QUEUE_LIMIT pending, a request is refused at capacity") @(t : T?) {
+                    hold |> set(1)
+                    with_job_status(EMB_QUEUE_LIMIT) $(done) {
+                        with_atomic32() $(answered) {
+                            for (_ in range(EMB_QUEUE_LIMIT)) {
+                                new_thread() <| @capture(= base_url, = done, = answered) {
+                                    let a = openai_client(base_url) |> post_json("/v1/embeddings", "\{\"model\":\"first\",\"input\":\"{TEXT}\"}")
+                                    if (a.status == 200) {
+                                        answered |> inc
+                                    }
+                                    done |> notify_and_release
+                                }
+                            }
+                            var pending = 0l
+                            for (_ in range(3000)) {   // the parked worker holds every job: wait until the queue is full
+                                pending = embed_queue(client).pending
+                                break if (pending >= int64(EMB_QUEUE_LIMIT))
+                                sleep(10u)
+                            }
+                            t |> equal(pending, int64(EMB_QUEUE_LIMIT), "the parked worker's queue filled")
+                            let over = client |> post_json("/v1/embeddings", "\{\"model\":\"first\",\"input\":\"{TEXT}\"}")
+                            hold |> set(0)
+                            t |> equal(over.status, 503, "the request past the limit is refused: {tail_of(over.body)}")
+                            t |> success(find(over.body, "at capacity") >= 0, "the refusal says the queue is at capacity: {tail_of(over.body)}")
+                            done |> join
+                            t |> equal(answered |> get, EMB_QUEUE_LIMIT, "every queued request answered once the worker went on")
+                        }
+                    }
+                }
+                hold |> set(0)
             }
         }
     }

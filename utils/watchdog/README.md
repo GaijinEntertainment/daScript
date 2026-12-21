@@ -33,7 +33,7 @@ That works because the watchdog resolves what to supervise in this order, first 
    layout an executable file with no extension, which is how the macOS `.app` names its exe;
    the watchdog's own executable is never a candidate. Among several programs, `discover_program`
    names the one to supervise - a bundle that ships companion executables beside its server (the
-   dasllama bundle's CLI and bench) says which is the server, in its `.exe` and extensionless
+   dasllama bundle's CLI) says which is the server, in its `.exe` and extensionless
    layouts alike. A `main.das` with no daslang in reach is refused, never traded for a program.
    Anything ambiguous is an error, never a guess.
 

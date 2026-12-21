@@ -14,9 +14,8 @@ require math
 
 // The llama-bench protocol, one rep at a time: an untimed full-size warmup, then timed reps of
 // either row - pp: one batched prefill of N synthetic ids from an empty cache; tg: N single-token
-// forwards at pos 0.. with no logit read (llama-bench never samples). lcpp_bench drives the rows
-// from its own loop; dasllama-server runs one pp rep or one tg token per tick so its HTTP stays
-// live between them.
+// forwards at pos 0.. with no logit read (llama-bench never samples). lcpp_bench and dasllama-cli
+// each drive the rows from their own loop.
 
 let public BENCH_PP_TOKENS = 512l   // llama-bench -p
 let public BENCH_TG_TOKENS = 128l   // llama-bench -n
@@ -29,6 +28,11 @@ def public bench_synth_id(i, seed : int64) : int64 => 1000l + ((i * 17l + seed *
 //! the prompt one pp rep prefills: `n` synthetic ids under one seed
 def public bench_prompt(n, seed : int64) : array<int64> =>
     <- [for (i in range64(n)); bench_synth_id(i, seed)]
+
+//! how this program runs its code: `exe-native` baked, `jit` under the JIT, else `interpreted` - the word a
+//! server answers as `exec` on `/v1/stats` and a das row carries as `exec_tier`
+def public exec_tier_word() : string
+    => is_standalone_exe() ? "exe-native" : (jit_enabled() ? "jit" : "interpreted")
 
 struct public BenchRow {
     test : string
@@ -98,8 +102,8 @@ def public bench_warm_sanity(t : Model; s : Session) : tuple<ok : bool; detail :
 }
 
 //! A flat session for the rows, sized the way llama-bench sizes its context - `plen + ngen`
-//! positions, never more than the model serves - under the KV codec the caller names, so a
-//! server's rows read the codec its slot serves and lcpp_bench's read f16, llama-bench's default.
+//! positions, never more than the model serves - under the KV codec the caller names:
+//! dasllama-cli's rows read the codec its flags name and lcpp_bench's read f16, llama-bench's default.
 //! The size is written into the model's own config, not a copy: the engine keys every KV layer
 //! offset on `t.config.seq_len` (`kv_cache_off`), so a session built from a smaller copy is
 //! written past its end at the second layer. A caller that serves the model after the rows

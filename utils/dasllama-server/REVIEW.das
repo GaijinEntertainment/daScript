@@ -298,11 +298,10 @@ def private is_riff_wave(d : array<uint8>) : bool {
     return find(d, "RIFF") == 0 && find(d, "WAVE") == 8
 }
 
-// the programs the bundle bakes: the server, the CLI and the benchmark companion
+// the programs the bundle bakes: the server and the CLI
 var BUNDLE_ENTRY_FILES <- [
     "utils/dasllama-server/main.das",
-    "utils/dasllama-server/cli.das",
-    "modules/dasLLAMA/benchmarks/lcpp_bench.das"
+    "utils/dasllama-server/cli.das"
 ]
 
 // `das_metal`, `dasMetal` and `metal` name one folder

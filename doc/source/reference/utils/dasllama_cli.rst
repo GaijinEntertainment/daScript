@@ -73,8 +73,7 @@ Commands
      - A text's token ids and pieces, one ``id<TAB>piece`` per line, or ``--ids``.
    * - ``bench``
      - The llama-bench rows on a model: ``pp512`` and ``tg128`` (``-p``, ``-n``, ``-r``), and
-       ``tg128@N`` with ``--npl N``; ``-o md`` prints the table. The standalone
-       ``dasllama-bench`` remains the records instrument.
+       ``tg128@N`` with ``--npl N``; ``-o md`` prints the table.
 
 Every example runs as written on a box whose models directory carries the named
 files; ``utils/dasllama-server/test_cli.das`` runs each one:

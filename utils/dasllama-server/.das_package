@@ -14,7 +14,6 @@ def release() {
     release_name("dasllama-server")
     release_include_tool("watchdog")
     release_launcher("watchdog")   // the macOS .app opens the supervisor, which starts the server
-    release_program("dasllama-bench", "../../modules/dasLLAMA/benchmarks/lcpp_bench.das")   // the llama-bench rows from a shell, baked under the server's class
     release_program("dasllama-cli", "cli.das")   // the shell front end: complete / chat / transcribe / speak / talk / embed / tokenize / bench
     release_include("watchdog.json")
     release_include("control.html")

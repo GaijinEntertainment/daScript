@@ -181,7 +181,7 @@ def test_facade_device_kv_rows(t : T?) {
 
 
 // The bench rows' contracts on a real model (stories15M, the llama2.c checkpoint): what the
-// released exe and the server's /bench run per row, held on the smallest model that runs them.
+// released exe runs per row, held on the smallest model that runs them.
 
 let private STORIES_MODEL_PATH = path_join(llama2c_dir(), "stories15M.bin")
 

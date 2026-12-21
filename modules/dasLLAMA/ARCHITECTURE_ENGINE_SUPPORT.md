@@ -32,8 +32,10 @@ anchor.
   per-row, or on the CPU batched stack under a device driver, refuses the row by name), so the
   file requires `dasllama_scheduler`, `dasllama_batch` and `dasllama_gpu_tier`. A sanctioned
   public entry point, like the exchange: the fourth door in `dasllama_lint`'s allowed table.
-  `benchmarks/lcpp_bench.das` drives it from its loop; dasllama-server's in-process `/bench` runs
-  one step per tick (`ARCHITECTURE_MEASUREMENT.md#one-benchmark-rig`).
+  `benchmarks/lcpp_bench.das` drives it from its loop; `dasllama-cli bench` runs the same rows on
+  a model it loads (`ARCHITECTURE_MEASUREMENT.md#one-benchmark-rig`). It also holds `exec_tier_word`,
+  the one word for how a program runs its code - baked, under the JIT or interpreted - that
+  `lcpp_bench.das` stamps on its rows and `dasllama-server` answers on `/v1/stats`.
 - **`dasllama_lint.das`** - the facade boundary as a compile-time lint (DASLLAMA001): every engine
   module carries it, so a consumer requiring anything under `modules/dasLLAMA/` but the entry
   modules (facade, scheduler, exchange pair, bench, the `performance/box_ident.das` box probes)
