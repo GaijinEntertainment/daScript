@@ -2376,6 +2376,7 @@ def intrinsic_math_saturate(var ctx : JitCtx; expr : ExprCallFunc?; arguments : 
     }
 }
 
+[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#lane-sum-order")]
 def build_fadd(var ctx : JitCtx; opType : TypeDeclPtr; v2 : LLVMOpaqueValue?; name : string) : LLVMOpaqueValue? {
     let fadd_name = "llvm.vector.reduce.fadd.v{opType.vectorDim}f32"
     let neg_0 = LLVMConstReal(ctx.types.t_float, -double(0.))
