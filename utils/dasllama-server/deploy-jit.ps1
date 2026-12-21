@@ -63,18 +63,22 @@ $wd = Get-Content (Join-Path $PSScriptRoot "watchdog.json") -Raw | ConvertFrom-J
 $wd | Add-Member -NotePropertyName cwd -NotePropertyValue "utils/dasllama-server" -Force
 [IO.File]::WriteAllText((Join-Path $Dest "watchdog.json"), ($wd | ConvertTo-Json))   # no BOM: Windows PowerShell 5 writes one under -Encoding UTF8
 
-# 5. config: ship a default only when none exists; never clobber a deployed one.
+# 5. config: never clobber a deployed one; ship the repo's (a local file git ignores) when the
+#    bundle has none.
 $cfg = Join-Path $Srv "dasllama-server.toml"
 $flat = Join-Path $Dest "dasllama-server.toml"
+$repoCfg = Join-Path $PSScriptRoot "dasllama-server.toml"
 if ((-not (Test-Path $cfg)) -and (Test-Path $flat)) {
     Move-Item $flat $cfg
     Write-Host "deploy-jit: moved the flat bundle's dasllama-server.toml beside main.das"
 }
-if (-not (Test-Path $cfg)) {
-    Copy-Item (Join-Path $PSScriptRoot "dasllama-server.toml") $cfg -Force
-    Write-Host "deploy-jit: shipped default dasllama-server.toml"
-} else {
+if (Test-Path $cfg) {
     Write-Host "deploy-jit: preserved existing dasllama-server.toml"
+} elseif (Test-Path $repoCfg) {
+    Copy-Item $repoCfg $cfg -Force
+    Write-Host "deploy-jit: shipped the repo's dasllama-server.toml"
+} else {
+    Write-Host "deploy-jit: no dasllama-server.toml here or in the bundle - the server reads the one under ~/.dasllama, else starts in setup mode"
 }
 
 # 6. remove any dead baked exe from a prior daspkg release (it would refuse to start now), and the
