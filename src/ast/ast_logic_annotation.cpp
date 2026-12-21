@@ -42,7 +42,7 @@ namespace das
             ser << subexpr;
         }
         virtual void gc_collect ( gc_root * target, gc_root * from ) override {
-            Annotation::gc_collect(target, from);
+            if ( !gc_claim(target, from) ) return;
             if ( subexpr ) subexpr->gc_collect(target, from);
         }
         AnnotationDeclarationPtr subexpr = nullptr;
@@ -87,7 +87,7 @@ namespace das
             ser << left << right;
         }
         virtual void gc_collect ( gc_root * target, gc_root * from ) override {
-            Annotation::gc_collect(target, from);
+            if ( !gc_claim(target, from) ) return;
             if ( left ) left->gc_collect(target, from);
             if ( right ) right->gc_collect(target, from);
         }

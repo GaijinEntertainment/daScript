@@ -60,6 +60,7 @@ namespace das {
         void gc_unlink();                       // remove from current root (sets gc_owner=nullptr)
         void gc_link ( gc_root * root );        // add to root's list
         void gc_assign ( gc_root * new_root );  // O(1) unlink + relink
+        bool gc_claim ( gc_root * target, gc_root * from );
         bool gc_is_alive() const { return (gc_magic & 0xFFFF0000u) == GC_MAGIC_ALIVE_PREFIX; }
         uint16_t gc_type_tag() const { return gc_magic & 0xFFFFu; }
         const char * gc_type_name() const;      // "TypeDecl", "Expression", or "gc_node"

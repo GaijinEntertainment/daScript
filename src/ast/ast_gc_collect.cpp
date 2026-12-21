@@ -8,19 +8,13 @@ namespace das {
     // ---- annotation ----
 
     void Annotation::gc_collect ( gc_root * target, gc_root * from ) {
-        if ( gc_owner == target ) return;
-        if ( from && gc_owner != from ) return;
-        if ( !from && gc_owner == nullptr ) return;
-        gc_assign(target);
+        gc_claim(target, from);
     }
 
     // ---- annotation declaration ----
 
     void AnnotationDeclaration::gc_collect ( gc_root * target, gc_root * from ) {
-        if ( gc_owner == target ) return;
-        if ( from && gc_owner != from ) return;
-        if ( !from && gc_owner == nullptr ) return;
-        gc_assign(target);
+        if ( !gc_claim(target, from) ) return;
         if ( annotation ) annotation->gc_collect(target, from);
     }
 
@@ -35,19 +29,13 @@ namespace das {
     }
 
     void Expression::gc_collect ( gc_root * target, gc_root * from ) {
-        if ( gc_owner == target ) return;
-        if ( from && gc_owner != from ) return;
-        if ( !from && gc_owner == nullptr ) return;
-        gc_assign(target);
+        if ( !gc_claim(target, from) ) return;
         if ( target->typeRemap ) clearResultTypePosition(type, from);
         gc_collect_type(type, target, from);
     }
 
     void Variable::gc_collect ( gc_root * target, gc_root * from ) {
-        if ( gc_owner == target ) return;
-        if ( from && gc_owner != from ) return;
-        if ( !from && gc_owner == nullptr ) return;
-        gc_assign(target);
+        if ( !gc_claim(target, from) ) return;
         gc_collect_type(type, target, from);
         if ( init ) init->gc_collect(target, from);
         if ( source ) source->gc_collect(target, from);
@@ -55,10 +43,7 @@ namespace das {
     }
 
     void Enumeration::gc_collect ( gc_root * target, gc_root * from ) {
-        if ( gc_owner == target ) return;
-        if ( from && gc_owner != from ) return;
-        if ( !from && gc_owner == nullptr ) return;
-        gc_assign(target);
+        if ( !gc_claim(target, from) ) return;
         for ( auto & val : list ) {
             if ( val.value ) val.value->gc_collect(target, from);
         }
@@ -66,10 +51,7 @@ namespace das {
     }
 
     void Structure::gc_collect ( gc_root * target, gc_root * from ) {
-        if ( gc_owner == target ) return;
-        if ( from && gc_owner != from ) return;
-        if ( !from && gc_owner == nullptr ) return;
-        gc_assign(target);
+        if ( !gc_claim(target, from) ) return;
         for ( auto & field : fields ) {
             gc_collect_type(field.type, target, from);
             if ( field.init ) field.init->gc_collect(target, from);
@@ -82,10 +64,7 @@ namespace das {
     }
 
     void Function::gc_collect ( gc_root * target, gc_root * from ) {
-        if ( gc_owner == target ) return;
-        if ( from && gc_owner != from ) return;
-        if ( !from && gc_owner == nullptr ) return;
-        gc_assign(target);
+        if ( !gc_claim(target, from) ) return;
         gc_collect_type(result, target, from);
         for ( auto & arg : arguments ) if ( arg ) arg->gc_collect(target, from);
         if ( body ) body->gc_collect(target, from);
@@ -500,19 +479,13 @@ namespace das {
     // ---- MakeFieldDecl / MakeStruct (gc_node) ----
 
     void MakeFieldDecl::gc_collect ( gc_root * target, gc_root * from ) {
-        if ( gc_owner == target ) return;
-        if ( from && gc_owner != from ) return;
-        if ( !from && gc_owner == nullptr ) return;
-        gc_assign(target);
+        if ( !gc_claim(target, from) ) return;
         if ( value ) value->gc_collect(target, from);
         if ( tag ) tag->gc_collect(target, from);
     }
 
     void MakeStruct::gc_collect ( gc_root * target, gc_root * from ) {
-        if ( gc_owner == target ) return;
-        if ( from && gc_owner != from ) return;
-        if ( !from && gc_owner == nullptr ) return;
-        gc_assign(target);
+        if ( !gc_claim(target, from) ) return;
         for ( auto & field : *this ) {
             if ( field ) field->gc_collect(target, from);
         }

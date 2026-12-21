@@ -508,6 +508,14 @@ namespace das {
         new_root->gc_link(this);
     }
 
+    bool gc_node::gc_claim ( gc_root * target, gc_root * from ) {
+        if ( gc_owner == target ) return false;
+        if ( from && gc_owner != from ) return false;
+        if ( !from && gc_owner == nullptr ) return false;
+        gc_assign(target);
+        return true;
+    }
+
     const char * gc_node::gc_type_name() const {
         uint16_t tag = gc_magic & 0xFFFFu;
         switch ( tag ) {
