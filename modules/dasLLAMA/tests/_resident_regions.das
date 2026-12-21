@@ -796,6 +796,57 @@ def regions_batched_rows(var h : Held; tr : Model; bar : LogitsBar = LogitsBar.b
     delete pb
 }
 
+//! a batched step at a position its row's region has passed: the caller steps a row back one position, and the row reads
+//! what a one-row step at that position reads - the cell's run on a two-region load the caller made
+def regions_batched_rewind_cell(t : T?; tr : Model) {
+    unsafe {
+        t |> run("a batched step one position back in its row's region reads what the one-row step there reads") @capture(& tr)(t : T ?) {
+            if (tr.config.recr_mask != 0ul) {
+                t |> skip("a recurrent state is forward-only: no step goes back")
+                return
+            }
+            var pa <- prompt_a()
+            var pb <- prompt_b()
+            var fa <- feed_a()
+            var fb <- feed_b()
+            let at = long_length(pa)
+            var alone <- create_session(tr, mirror_kv_dtype())
+            eval(tr, alone, pa)
+            forward(tr, alone, fa[0], at)
+            var off <- [for (x in alone.logits); x]
+            forward(tr, alone, fa[1], at)
+            var want <- [for (x in alone.logits); x]
+            delete alone
+            var sa <- create_session(tr, mirror_kv_dtype())
+            var sb <- create_session(tr, mirror_kv_dtype())
+            eval(tr, sa, pa)
+            eval(tr, sb, pb)
+            with_batch_rows(tr, sa, sb) $(var ws; var sx) {
+                var toks <- [fa[0], fb[0]]
+                eval_batch(tr, ws, sx, toks)
+                sa.n_past = at
+                toks[0] = fa[1]
+                toks[1] = fb[1]
+                eval_batch(tr, ws, sx, toks)
+                delete toks
+            }
+            held_on(t) $(var h) {
+                let groups = batched_groups(h, 2l)
+                h |> held_fact(groups == 1l, "the two rows step as one command")
+                hold_bar(h, tr, sa.logits, want, off, LogitsBar.split_bar, "the row stepped one position back")
+            }
+            delete sa
+            delete sb
+            delete want
+            delete off
+            delete pa
+            delete pb
+            delete fa
+            delete fb
+        }
+    }
+}
+
 //! the two batched-step cells on a two-region load the caller made, each its own cell held to `bar`: at one window
 //! (`regions_batched_rows`), and past the unsplit position so the split N-row command records (`regions_split_rows`)
 def regions_steps_cells(t : T?; var m : Model; bar : LogitsBar) {
@@ -1886,6 +1937,7 @@ def regions_rig_rows(t : T?; var h : Held; tr : Model; rel : float) {
     regions_interleaved_rows(h, tr)
     regions_continues_cell(t, tr, rel)
     regions_batched_rows(h, tr)
+    regions_batched_rewind_cell(t, tr)
     regions_split_rows(h, tr)
     regions_device_home_rows(h, tr)
     regions_park_adopt_cell(t, tr)

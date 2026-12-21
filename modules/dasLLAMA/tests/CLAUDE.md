@@ -3014,7 +3014,7 @@ holds the q8_0 bar. The tq4 arms run on Qwen3-0.6B (`test_gpu_resident_qwen3.das
 tq4). On both homes the regions rig (`_resident_regions.das`) on the default codec and on a q8_0 mirror: the one-region
 form's handover cell; the two-region form's `regions_rig_rows` (the interleaved single steps, the tolerance cells at the
 split bar - under q8_0 at `Q8KV_SPLIT_BAR_REL`, 10%, the window chain's attention reading the f32 query over the dequantized rows
-where the token command reads its q8_0 blocks - the two batched-step cells, the device-home cells, the parked claim, the
+where the token command reads its q8_0 blocks - the two batched-step cells, the batched step one position back, the device-home cells, the parked claim, the
 guards, the driver's reports, the scheduler's device mode and its no-cache request, the prefill-chunks and handoff cells)
 and on the default codec the paged cell and the pool cell after it (under `DASLLAMA_DEVICE_POOL=0` the pool cell holds the
 off rail); the host-planes form's pin and gap pass and the capped form's cap pass, each again under the q8_0 ask - the staged stores and the codec's store pass at one row and at N rows,
@@ -4052,7 +4052,7 @@ the normed k on the 4-bit quant's edge, the steps' V rows within 5%, the prefill
 a row held to the next the control, and the plan's scratch charge for the codec to the byte); the host-planes tq4 form's
 distance form with the prompt on the CPU rails (one `pinned_off` pass asserted, then reset), its prompt's row out of the sums;
 and on both homes the rig on the rotated codec - the two-region tq4 form's `regions_rig_rows` (the interleaved single
-steps, the continuations, the two batched-step cells, the device-home cells, the parked claim, the guards, the driver's
+steps, the continuations, the two batched-step cells, the batched step one position back, the device-home cells, the parked claim, the guards, the driver's
 reports, the scheduler's device mode, the prefill-chunks and handoff cells), the host-planes form's pin and gap pass, and
 the capped form's cap pass (`device_form(..., ctx = REGIONS_CAPPED_CTX, host_ctx = REGIONS_RIG_CTX)`), tq4's un-rotation
 among what they reach. Under a tq4 mirror no share of the peak holds a tolerance cell, so the rig holds each such row nearer
