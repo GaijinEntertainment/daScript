@@ -1084,7 +1084,11 @@ token rows gather on the device, the gguf streamed live gives the reference toke
 the trimmed lane - minted cold, mapped warm, dropped and re-armed - holds no planar family on the host, serves those
 tokens token for token and gathers its token rows wherever the staged load does (an untied table placed off the lane's
 device-layout copy of it), the live load's and each leg's CPU embed row the staged load's planar row bit for bit; the staged
-load's tokens are logged beside the live load's, not held. `test_vulkan_mint_trim_refused_unarmed` mints the trimmed
+load's tokens are logged beside the live load's, not held; each leg's load and the re-arm touch no page of the host's
+token table where the card gathers every row, and the whole table where the card is too short for the model and the plan
+seats routed experts on the host (`token_table_touched_bytes`), the lane loaded with one routed layer's experts on the
+host (`host_experts_touch_leg`; logged and holding nothing on a model that routes no experts or routes them over hyper-connections) touches every page of it, and so does the lane loaded and re-armed with the table named
+onto the host (`host_table_touch_leg`), whose live load touches none; a model with per-layer embeddings is refused by name there. `test_vulkan_mint_trim_refused_unarmed` mints the trimmed
 lane, then loads it under the `set_resident_upload_fault` seam - the whole-model upload declining after the trim admitted
 the model: the load is refused, its text naming the lane, the seam's decline and the trim; the lane stays on disk at its
 minted size, and the same load with the seam off serves on the driver (the control). `test_vulkan_mint_beside_cpu_lane` (and

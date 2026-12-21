@@ -580,6 +580,17 @@ def set_token_table_(home : string) : bool {
     return true
 }
 
+//! `blk` with the token table's home named `home` (a refused word leaves the earlier one in place), the earlier word put back however `blk` leaves
+def with_token_table_(home : string; blk : block<() : void>) {
+    let named_was = token_table_named()
+    set_token_table_(home)
+    with_put_back($ {
+        set_token_table_(named_was)
+    }) {
+        invoke(blk)
+    }
+}
+
 //! the token table's home a caller named, else `unnamed`
 def public token_table_home(unnamed : int64) : int64 => named_or(g_token_table_named, unnamed)
 

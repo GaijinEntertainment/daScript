@@ -17,6 +17,7 @@ require dasllama/dasllama_gpu_tier
 require dasllama/dasllama_gpu_resident   // moe_gpu_resident_active
 require dasllama/dasllama_env   // g_env_engine.image: the rail's switch
 require dasllama/dasllama_kv_dtype
+require dasllama/dasllama_lever   // with_put_back: a leg's pins handed back however it leaves
 require daslib/fio   // stat, remove
 require daslib/rtti   // this_context().last_exception: a refused call's text
 require _model_tier   // models_dir, model_available, family_on, mirror_kv_dtype
@@ -231,6 +232,74 @@ def beside_cpu_lane_cell(t : T?; path : string) {
     remove(img_p)
 }
 
+//! the lane of `path` loaded with at least one routed layer's experts asked onto the host: the one-row split command's row
+//! is the host's to embed, so the load touched the whole table's pages whoever gathers the other commands' rows; a model
+//! that routes no experts, or routes them over hyper-connections, is logged and holds nothing
+def private host_experts_touch_leg(t : T?; path : string) {
+    let pin = gpu_host_layers_pin()
+    set_gpu_host_layers(1l)
+    with_put_back($ {
+        set_gpu_host_layers(pin)
+        moe_gpu_drop_model()
+    }) {
+        let touched0 = token_table_touched_bytes()
+        var split <- load_cached_q8(path)
+        if (split.config.n_expert > 0l && !split.config.hyper_conn) {
+            t |> success(gpu_resident_experts_host(), "host experts: the driver seats a routed layer's experts on the host, as asked")
+            let table_bytes = long_length(split.embq) + long_length(split.embs)
+            t |> success(table_bytes > 0l, "host experts: the lane holds its token table on the host ({table_bytes} bytes; the card gathers the ids commands' rows: {gpu_resident_embed_gathers()})")
+            t |> equal(token_table_touched_bytes() - touched0, table_bytes, "host experts: the load touched every page of it")
+        } else {
+            to_log(LOG_INFO, "host experts: the model routes no experts the split form takes, the leg holds nothing\n")
+        }
+        delete split
+    }
+}
+
+//! the lane `img` of `path` with the token table named onto the host: its load and its re-arm each touch every page of the
+//! table, the gguf streamed live under that word none (its table is a heap copy); under `ple` - a model with per-layer
+//! embeddings - the lane's load is refused by name instead. Removes `img` however it leaves
+def private host_table_touch_leg(t : T?; path, img : string; ple : bool) {
+    let save_pin = image_save_pin()
+    with_put_back($ {
+        restore_image_save(save_pin)
+        moe_gpu_drop_model()
+        remove(img)
+    }) {
+        with_token_table_("host") {
+            if (ple) {
+                var why = ""
+                try {
+                    var refused <- load_cached_q8(path)
+                    delete refused
+                } recover {
+                    why = this_context().last_exception
+                }
+                t |> success(find(why, TRIM_PLE_DECLINE) >= 0, "host table: the lane of a model with per-layer embeddings is refused, naming the per-layer table off the device: '{why}'")
+            } else {
+                let touched0 = token_table_touched_bytes()
+                var hosted <- load_cached_q8(path)
+                t |> success(moe_gpu_resident_active() && !gpu_resident_embed_gathers(), "host table: the driver arms and the host embeds the token rows")
+                let table_bytes = long_length(hosted.embq) + long_length(hosted.embs)
+                t |> success(table_bytes > 0l, "host table: the lane holds its token table on the host ({table_bytes} bytes)")
+                t |> equal(token_table_touched_bytes() - touched0, table_bytes, "host table: the load touched every page of it")
+                t |> equal(rearm_dropped(hosted), "gpu:resident", "host table: the dropped lane re-arms onto the whole-model driver")
+                t |> equal(token_table_touched_bytes() - touched0, 2l * table_bytes, "host table: ... and the re-arm touched every page again")
+                delete hosted
+                moe_gpu_drop_model()
+                remove(img)
+                set_image_save(false)
+                let touched1 = token_table_touched_bytes()
+                var live <- load_cached_q8(path)
+                t |> success(moe_gpu_resident_active() && !gpu_resident_embed_gathers() && live.image_map == null, "host table, live: the gguf streams onto the device and the host embeds the token rows")
+                t |> equal(rearm_dropped(live), "gpu:resident", "host table, live: the dropped load re-arms off the gguf")
+                t |> equal(token_table_touched_bytes(), touched1, "host table, live: the table is a copy on the heap, so neither the load nor its re-arm touches a page of a mapping")
+                delete live
+            }
+        }
+    }
+}
+
 //! the trimmed-lane cell both homes run over `path`: a staged load with its planes on the host says whether the model's token
 //! rows gather on the device; the gguf streamed live (the image save off) is the reference - the same gather, its tokens;
 //! then, the trim on, the lane minted cold with no planar family and served by the whole-model driver to the reference's
@@ -249,6 +318,7 @@ def family_lane_cell(t : T?; path : string) {
     }
     t |> success(gpu_resident_embed_gathers(), "the staged load: the token rows gather on the device (the load log names a host embed)")
     var p <- witness_steps(t, staged, "the staged load")
+    let ple = has_ple(staged.config)
     delete staged
     moe_gpu_drop_model()
     remove(image_path_for(path, moe_gpu_bake_tag()))
@@ -267,10 +337,14 @@ def family_lane_cell(t : T?; path : string) {
     delete live
     moe_gpu_drop_model()
     for (leg in ["cold", "warm"]) {
+        let touched0 = token_table_touched_bytes()
         var lane <- load_cached_q8(path)
         t |> success(moe_gpu_resident_active(), "{leg}: the trimmed lane is served by the whole-model driver (the load log names any decline)")
         t |> success(lane.image_map != null && lane.planes_trimmed && !holds_planes(lane) && stat(img_t).is_valid, "{leg}: the lane maps with no planar family on the host")
         t |> success(gpu_resident_embed_gathers(), "{leg}: the token rows gather on the device, as the staged load's do")
+        let host_rows = gpu_resident_experts_host()
+        let host_bytes = host_rows ? long_length(lane.embq) + long_length(lane.embs) : 0l
+        t |> equal(token_table_touched_bytes() - touched0, host_bytes, "{leg}: ... so the load touched the host's token table only for the split command's rows (routed experts on the host: {host_rows})")
         var b <- witness_steps(t, lane, "the {leg} trimmed lane")
         log_gen_texts(lane, "live load / {leg} trimmed lane", a.ids, b.ids)
         t |> equal(mismatch_exact(a.ids, b.ids), 0, "{leg}: the trimmed lane's greedy tokens are the live load's, token for token (both streams decoded above)")
@@ -279,6 +353,7 @@ def family_lane_cell(t : T?; path : string) {
         if (leg == "warm") {
             t |> equal(rearm_dropped(lane), "gpu:resident", "the dropped lane re-arms onto the whole-model driver")
             t |> success(gpu_resident_embed_gathers(), "re-armed: the token rows gather on the device, as the staged load's do")
+            t |> equal(token_table_touched_bytes() - touched0, 2l * host_bytes, "re-armed: ... and the re-arm touched the host's token table as the load did")
             var r <- witness_steps(t, lane, "the re-armed lane")
             log_gen_texts(lane, "live load / re-armed lane", a.ids, r.ids)
             t |> equal(mismatch_exact(a.ids, r.ids), 0, "re-armed: the same tokens (both streams decoded above)")
@@ -287,7 +362,8 @@ def family_lane_cell(t : T?; path : string) {
         delete lane
         moe_gpu_drop_model()
     }
-    remove(img_t)
+    host_experts_touch_leg(t, path)
+    host_table_touch_leg(t, path, img_t, ple)
     delete a
     delete p
 }

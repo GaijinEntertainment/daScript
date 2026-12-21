@@ -119,14 +119,19 @@ keys (`qsa_row_planes_bytes`) grow with the rows a pass takes and the blocks a r
 the scratch of the selection in parts (`vk_qsa_selp_bytes`) is 5.0 MB at a context of 32,768 positions and past it, and none under it.
 `vk_rdec_home_scratch` counts them all.
 
-### A trimmed lane's token table is touched at load {#token-table-page-touch}
+### A mapped lane's token table is touched where the host embeds {#token-table-page-touch}
 
-**The load of a trimmed lane reads one byte of every page of its token table's two planes** (`touch_token_table` over
-`embq` and `embs`, the span walk and the job count of the n-gram table's touch, `#ngram-page-touch`). A step whose rows the
-host embeds reads each token's row off a random page of the mapped table, and a page no read has reached is a read off the
-disk: sixteen rows a step cost 400 to 590 us a step in a server's first minute and 50 by its third, against 12 once the
-pages stand (the Qwen4-35B's table on an RTX PRO 6000 pod). A lane whose table the card gathers reads the same pages
-once, at its arm.
+**The arm of a mapped lane whose decode rows the host embeds reads one byte of every page of its token table's two
+planes** (`rdec_touch_host_table`: `touch_token_table` over `embq` and `embs`, the span walk and the job count of the n-gram
+table's touch, `#ngram-page-touch`). A step whose rows the host embeds reads each token's row off a random page of the
+mapped table, and a page no read has reached is a read off the disk: sixteen rows a step cost 400 to 590 us a step in a
+server's first minute and 50 by its third, against 12 once the pages stand (the Qwen4-35B's table on an RTX PRO 6000 pod).
+The arm decides who embeds, so the touch sits in it, and a load and a re-arm both pass it. The host embeds a decode row
+where the card gathers none, and where routed experts sit on the host: the one-row split command reads the host's row
+whoever holds the table. A hyper-connection model's card gathers the N-row command's rows alone, so its table is touched.
+A lane whose card gathers every decode row touches no page: the card's plane is read off the lane file, and the mapped
+table stays out of the working set. The rows such a lane still embeds on the host - a recurrent model's short peel window -
+read their pages as they come. A gguf streamed live keeps its table on the heap, where no page of a mapping stands to touch.
 
 ### A mapped n-gram table's pages are touched at load {#ngram-page-touch}
 

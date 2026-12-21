@@ -247,7 +247,7 @@ let private LOADERS = fixed_array("aud_form", "aud_stage", "beside_cpu_lane_cell
     "g2p_pack_form", "g4a_stage", "gemma3v_12b_form", "gemma3v_form", "gemma3v_stage",
     "gemma4a_e2b_form", "gemma4a_e4b_form", "gemma4a_form", "gemma4uv_form", "gemma4uv_stage",
     "gemma4v_form", "gemma4v_stage", "gemma_format_cell", "gemma_model", "gigaam_form", "gigaam_fp32_pin_gpu_refusal",
-    "gigaam_minted", "greedy_turn", "image_file_transcript", "image_tower_form",
+    "gigaam_minted", "greedy_turn", "host_experts_touch_leg", "host_table_touch_leg", "image_file_transcript", "image_tower_form",
     "kq_clone_over_roster", "kquant_cell", "kv_codecs_cell", "lanes_cell", "live_cell",
     "load_and_drop", "load_capped", "load_model_and_drop", "load_outcome", "load_refusal",
     "load_resident_lane", "forced_feed_over", "moe_forced_feed", "moe_forced_feed_pinned", "ngram_arm", "parakeet_form",

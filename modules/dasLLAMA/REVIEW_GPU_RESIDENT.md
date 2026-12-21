@@ -43,7 +43,7 @@ scratch region guards their creation in code with a check that one region no liv
 session holds is free (`gpu_free_regions()` or `gpu_free_regions_()` above zero), and creates
 host-cached sessions when none is.** The driver panics on a device-home session that finds no region.
 
-**A diff that calls a listed setter calls it before the load it governs - the `set_gpu_*` and
+**A diff that calls a listed setter calls it before the load it governs, and calls a listed `with_*` setter with that load inside its block - the `set_gpu_*` and
 `reset_gpu_*` functions of `dasllama/dasllama_core.das`, `set_gpu_resident_block_rounds_`, `set_gpu_resident_speculation_`, `set_rdec_spec_plan`, `set_pf_window_rows_pin`,
 `set_expert_cache_mb`, `set_gpu_want_pf_stream`, `set_cuda_mmq_pin`, `set_resident_upload_fault`,
 `set_cuda_window_fault_`, `set_moe_gpu_streams`, `set_rdec_dn_snaps`, `set_vk_alt_stamps`, `set_vk_qsa_probe`, `set_vk_qsa_one_wg_probe`, `vk_rdec_chain_mode_set`,
@@ -53,10 +53,8 @@ host-cached sessions when none is.** The driver panics on a device-home session 
 `install_moe_gpu_resident_ring_seed`, `install_moe_gpu_resident_dev_picks`, `install_rdec_prefill_hc_segs`,
 `install_rdec_qsa_block_codecs`, `install_rdec_kv_shadow`, `install_rdec_qsa_by_setting`, `install_rdec_hc_emb_gather`, `install_rdec_hc_whole`, `install_rdec_dn_state_f16`, `install_rdec_nvfp4_kv`, `set_rdec_nv4_fp4_query`, `set_cud_attn_wave`,
 `set_cud_attn_wave_blk`, `set_ngram_table_`, `set_token_table_`, `set_qsa_indexer_`, `set_recurrent_state_`, `set_rdec_home_scratch_fn`, `restore_rdec_home_scratch`, `set_rdec_pf_rows_widest`,
-`set_rdec_ring_lend_fn`, `set_rdec_drafter_landed`, `set_moe_gpu_stream_sweep`, `set_nextn_head`, `set_nextn_head_`, `with_nextn_head`, and the home's seat
-switchers `set_gpu_home_`, `reset_gpu_home_seats` and `reinstall_gpu_home_seats`; this list is the trigger.** The load reads these values once,
-to decide what the whole-model GPU driver holds on the device; a value set after the load never
-reaches that decision.
+`set_rdec_ring_lend_fn`, `set_rdec_drafter_landed`, `set_moe_gpu_stream_sweep`, `set_nextn_head`, `set_nextn_head_`, `with_nextn_head`, `with_token_table_`, `set_gpu_home_`,
+`reset_gpu_home_seats` and `reinstall_gpu_home_seats`; this list is the trigger.** The load reads these values once; a value set after it is never read.
 
 **A diff that defines a setter - a function that stores, in a module or process global, a value
 the next load reads to plan what the whole-model GPU driver (`dasllama/dasllama_gpu_resident.das`
