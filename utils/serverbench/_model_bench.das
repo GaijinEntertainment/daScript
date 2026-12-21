@@ -125,7 +125,10 @@ struct RunOut {
 //! the draft model `arm` takes under `s`: the arm's own, else the model's one; "" where it names none
 def drafter_of(s : Settings; arm : string) : string => s.drafters?[arm] ?? s.drafter
 
-def default_config_path() : string => path_join(get_das_root(), "utils/serverbench/model_bench.json")
+//! where the files the bench reads by default sit: the folder of a baked program, else the daslang root
+def bench_root() : string => is_standalone_exe() ? dir_name(get_executable_path()) : get_das_root()
+
+def default_config_path() : string => path_join(bench_root(), "utils/serverbench/model_bench.json")
 
 //! the card pass's text under the models directory, in the order a base is cut from it: `performance/model_specs.das`
 //! pins each as a fixture, so `fetch_models.das -- -o corpus/ --fetch` brings them to a box

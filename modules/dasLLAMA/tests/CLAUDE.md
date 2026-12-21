@@ -5245,7 +5245,7 @@ fake hears it twice and the row is refused), a row answers the text its reps rea
 reps that read different texts or a text other than the one asked, and the loaded row stands while
 the fake chat turn outlasts two fast reps and is refused when the reps outlive the turn, when the
 turn carries no reply text, and when the loaded text differs from the idle one. The model bench's cells
-(`../../../utils/serverbench/model_bench.das` and its runner `model_bench_run.das`, the fake `_fake_chat_server.das`, which
+(`../../../utils/serverbench/model_bench_rows.das` and its runner `model_bench_run.das`, the fake `_fake_chat_server.das`, which
 `_fake_chat_root.das` serves as a child process): `test_model_bench_rules` (the prompt's id line, a turn's refusals and
 the behind pass's own, a wave's task a stream, the eyeball's rules, the ultralong and behind ladders, the corpus
 repeated behind its seam, the behind pass's base and timed message,

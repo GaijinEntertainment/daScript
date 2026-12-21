@@ -3,7 +3,8 @@ options stack = 524288   // every dasLLAMA program root takes this budget (optio
 
 // dasllama-cli — the shell front end of dasLLAMA, a sibling of dasllama-server on the same
 // facade: complete, chat, transcribe, speak, talk (audio in, spoken reply out), translate, embed,
-// tokenize, and the llama-bench rows. It shares this box's tune winners with the server: NO
+// tokenize, the llama-bench rows, and the model bench against a running server (server-bench).
+// It shares this box's tune winners with the server: NO
 // scope declaration of its own — requiring dasLLAMA pulls in the [tune_scope]. The policy is
 // "auto" (like the server): the first run on an untuned box tunes and relaunches; --tune forces
 // a re-tune; a fat build carries no tuner and ignores both.
@@ -31,6 +32,7 @@ require serving_knobs           // the spellings shared with the server + the --
 require model_catalog           // catalog_models_dir
 require user_state              // open_logs - the log lives under ~/.dasllama in a shipped exe
 require dasllama/dasllama_bench // the llama-bench rows - the same rows lcpp_bench runs
+require ../serverbench/model_bench_rows.das   // bench_main: server-bench is the model bench
 require audio/audio_boost       // --play: the spoken reply through the speaker (dasAudio ships with the facade's audio decoding)
 require audio/audio_record      // --mic: the microphone capture
 
@@ -1197,11 +1199,21 @@ def private arm_verbose() {
     logger_set_echo_stderr(true)
 }
 
+def private help_of(cmd : CliCommand) : string {
+    return cli_usage() if (cmd == CliCommand.none)
+    return cmd == CliCommand.server_bench ? bench_help("{TOOL} {SERVER_BENCH}") : command_help(cmd)
+}
+
 [export, tune_policy(missing = "auto")]
 def main : int {
     if (!jit_enabled() && !is_standalone_exe()) {
         // the kernels are [llvm_code]: the interpreter would run them far too slowly to be useful
         return fail("run under the JIT - bin/daslang -jit utils/dasllama-server/cli.das -- <command> ...")
+    }
+    let argv <- get_user_args()
+    var plan <- parse_cli(argv)
+    if (plan.cmd == CliCommand.server_bench && !plan.help) {   // its rows are its stdout: ahead of the log
+        return bench_main(plan.rest, "{TOOL} {SERVER_BENCH}")
     }
     // stdout carries the answer alone: the engine's notices (a missing Metal profile, a decline)
     // go to dasllama-cli.log (user_state's logs_dir), the CLI's own lines to stderr. Not an
@@ -1209,15 +1221,12 @@ def main : int {
     // agent, and two collide. The tune policy guard speaks before main, so from the source
     // tree its one status line still lands on stdout; the shipped exe has no guard.
     open_logs(TOOL, false)
-    let argv <- get_user_args()
-    var plan <- parse_cli(argv)
     if (!empty(plan.error)) {
-        emit("error: {plan.error}\n\n")
-        emit(plan.cmd == CliCommand.none ? cli_usage() : command_help(plan.cmd))
+        emit("error: {plan.error}\n\n{help_of(plan.cmd)}")
         return 2
     }
     if (plan.help) {
-        emit(plan.cmd == CliCommand.none ? cli_usage() : command_help(plan.cmd))
+        emit(help_of(plan.cmd))
         return 0
     }
     if (plan.common.verbose) {

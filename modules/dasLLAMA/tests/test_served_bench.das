@@ -13,7 +13,7 @@ require daslib/strings_boost   // count
 require ../../../utils/serverbench/_row_stats.das
 require ../../../utils/serverbench/_served_turn.das   // reply_rate
 require ../../../utils/serverbench/served_bench.das
-require ../../../utils/serverbench/model_bench.das   // the model bench's turn, cell and wave
+require ../../../utils/serverbench/model_bench_rows.das   // the model bench's turn, cell and wave
 require ../performance/bench_cards.das   // bench_history_entries: the runner's history card
 require ../../../utils/serverbench/model_bench_run.das   // its runner: the command lines, the run files, a model's starts
 require ../../../utils/serverbench/load_bench.das   // the load bench's rules: the draws, the window's totals, the settings check
