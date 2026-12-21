@@ -27,6 +27,7 @@ require daslib/fio              // sleep(), path_join, base_name, remove, get_en
 require daslib/module_path      // get_this_module_dir: control.html ships beside the server sources
 require strings
 require daslib/strings_convert   // try_to_int: a slot route's id
+require daslib/random            // random_uint: the seed of a request that names none
 require math
 require daslib/base64                // base64_decode: the data: URI payload
 require uriparser                    // unescape_uri: a urlencoded /translate form
@@ -2198,6 +2199,18 @@ def private parse_sampling(js : JsonValue?) : SamplingParams {
     return params
 }
 
+var private g_unseeded_requests = 0u   //! so two requests inside one clock tick still draw different seeds
+
+//! the stream's seed: the request's own, else one no other request draws, so a reply repeats only when it is asked to
+def request_seed(js : JsonValue?) : int {
+    let asked = js?["seed"] ?? 0
+    return asked if (asked != 0)
+    g_unseeded_requests++
+    var rng = random_seed(int(uint(uint64(ref_time_ticks()) & 0xfffffffful) ^ (g_unseeded_requests * 0x9e3779b1u)))
+    let drawn = int(random_uint(rng))
+    return drawn != 0 ? drawn : 1
+}
+
 def private warn_ignored_fields(js : JsonValue?; known : table<string>; route : string) {
     if (js == null || !(js.value is _object)) {
         return
@@ -3441,7 +3454,7 @@ def private handle_chat_tail(srv : FrontLink; writer : WriterRef; js : JsonValue
     let msgs_v = js?["messages"]
     let streaming = js?["stream"] ?? false
     let params = parse_sampling(js)
-    let seed = js?["seed"] ?? 0
+    let seed = request_seed(js)
     var req_max = js?["max_tokens"] ?? 0l
     if (req_max <= 0l) {
         req_max = js?["max_completion_tokens"] ?? g_default_max_new   // the newer OpenAI spelling
@@ -3695,7 +3708,7 @@ def private handle_completion(srv : FrontLink; req : FrontReq; writer : WriterRe
     }
     let streaming = js?["stream"] ?? false
     let params = parse_sampling(js)
-    let seed = js?["seed"] ?? 0
+    let seed = request_seed(js)
     let max_new = clamp_max(js?["max_tokens"] ?? g_default_max_new)
     var toks <- encode(cur_model(), prompt, true, false)
     defer() { delete toks }

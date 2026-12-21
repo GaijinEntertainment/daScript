@@ -819,7 +819,7 @@ extensions; an absent field keeps the greedy default.
      - per-occurrence logit subtraction
    * - ``seed``
      - ``0``
-     - non-zero overrides the stream's RNG seed; identical no-seed requests already reproduce
+     - non-zero is the stream's RNG seed, and the same request with the same seed reproduces; absent or ``0``, every request draws a seed of its own
 
 The cutoffs shape the sampled distribution, so they act only with
 ``temperature > 0``; the penalties apply in greedy mode too.
