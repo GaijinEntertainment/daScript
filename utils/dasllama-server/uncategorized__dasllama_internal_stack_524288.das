@@ -7,6 +7,7 @@ require openai_server
 require dasllama/dasllama_core
 require dasllama/dasllama_par
 require daslib/jobque_boost
+require daslib/json_boost
 
 struct WorkerCheck {
     passed : bool
@@ -37,5 +38,20 @@ def test_media_worker_dispatch(t : T?) {
                 t |> success(result.passed, "worker enables its fork pool, dispatches, and preserves the shared queue policy")
             }
         }
+    }
+}
+
+[test(description = "a request that names a seed keeps it, and requests that name none each draw a non-zero seed of their own")]
+def test_request_seed(t : T?) {
+    var asked = JV((seed = 7))
+    t |> equal(request_seed(asked), 7)
+    var plain = JV((temperature = 1.0))
+    let first = request_seed(plain)
+    let second = request_seed(plain)
+    t |> success(first != 0 && second != 0, "a drawn seed is never the 0 that means unset")
+    t |> success(first != second, "two requests with no seed draw differently: {first} and {second}")
+    unsafe {
+        delete asked
+        delete plain
     }
 }

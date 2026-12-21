@@ -760,7 +760,7 @@ absent fields keep the greedy default (`temperature: 0`):
 | `repeat_penalty` | 1 (off) | multiplicative repetition penalty over the recent window, applied once per unique token (llama.cpp semantics) |
 | `presence_penalty` | 0 | flat logit subtraction for every distinct token in the recent window |
 | `frequency_penalty` | 0 | per-occurrence logit subtraction (OpenAI semantics) |
-| `seed` | 0 (default seed) | non-zero overrides the stream's RNG seed; sessions start from a fixed default seed, so identical no-seed requests already reproduce |
+| `seed` | 0 (a fresh seed) | non-zero is the stream's RNG seed, and the same request with the same seed reproduces; absent or 0, every request draws a seed of its own, so a sampled reply differs from request to request |
 
 The cutoffs (`top_k` / `top_p` / `min_p`) shape the sampled distribution, so they only take
 effect with `temperature > 0` - greedy short-circuits to argmax; the penalties apply in greedy
