@@ -8715,14 +8715,16 @@ def private pick_step_slot : int {
 let private SLOT_CARD_WAIT_US = 300_000_000l   //! the longest a GPU slot's work waits for the card before it finishes unserved
 
 //! a GPU slot steps only while it holds the card: it takes the card once the owner drains, else its streams pause and resume
-//! on the card at the re-arm; a re-arm that lands no driver, or a wait past SLOT_CARD_WAIT_US, finishes them unserved
+//! on the card at the re-arm; a re-arm that lands no driver, or a wait past SLOT_CARD_WAIT_US, finishes them unserved, and so
+//! does every later request of a slot that cannot step on the host, until the card has changed hands
 def private slot_waits_for_card(i : int) : bool {
     return false if (!g_slots[i].gpu_capable)
     let owner_was = g_gpu_owner
     maybe_bind_gpu(i)
     if (g_gpu_owner == i) {
         g_slots[i].card_wait_since = 0l
-        return false if (owner_was == i || g_slots[i].backend_effective == "gpu:resident")
+        let steps_on_host = owner_was == i && !g_slots[i].model.planes_trimmed
+        return false if (g_slots[i].backend_effective == "gpu:resident" || steps_on_host)
         refuse_slot(i, "the re-arm of {g_slots[i].name} on the card did not land the whole-model driver: {g_slots[i].resident_decline}")
         return true
     }
