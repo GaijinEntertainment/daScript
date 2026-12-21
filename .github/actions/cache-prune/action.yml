@@ -1,0 +1,21 @@
+name: cache-prune
+description: Deletes every repository cache entry of a key prefix but the newest. The job needs `actions - write`.
+inputs:
+  key:
+    description: key prefix, with the separator that ends it
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        KEY: ${{ inputs.key }}
+      run: |
+        # best effort, and the newest entry survives whatever this run saved: a save that produced
+        # nothing must not wipe the last good entry, and a listing hiccup must not fail the lane
+        set +e
+        gh cache list -R ${{ github.repository }} --key "$KEY" --limit 100 --json id,createdAt \
+          --jq 'sort_by(.createdAt) | reverse | .[1:] | .[].id' \
+          | while read -r id; do gh cache delete "$id" -R ${{ github.repository }}; done
+        true

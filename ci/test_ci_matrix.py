@@ -387,6 +387,23 @@ class WorkflowShapes(unittest.TestCase):
         for name in ("build_matrix.yml", "nightly.yml"):
             self.assertIn("runner.environment == 'self-hosted' && 'C:/vcpkg'", routed[name], name)
 
+    def test_the_deploy_keeps_one_wasm_artifact_entry(self):
+        steps = re.split(r"\n(?=    - )", self.read("pages.yml").split("\n  placeholders:\n", 1)[0])
+        restore, save, prune = ([i for i, s in enumerate(steps) if n in s] for n in (
+            'name: "Restore wasm build artifacts"', 'name: "Save wasm build artifacts"',
+            "uses: ./.github/actions/cache-prune"))
+        self.assertEqual([len(restore), len(save), len(prune)], [1, 1, 1])
+        self.assertLess(restore[0], save[0])
+        self.assertLess(save[0], prune[0])
+        # an entry restores only for the exact path list it was saved with
+        paths = [re.search(r"^        path: \|\n((?:          .*\n)+)", steps[i[0]], re.M).group(1)
+                 for i in (restore, save)]
+        self.assertEqual(paths[0], paths[1])
+        self.assertIn("key: ${{ steps.wasm-cache.outputs.cache-primary-key }}", steps[save[0]])
+        self.assertIn("        key: wasm-${{ runner.os }}-${{ hashFiles(", steps[restore[0]])
+        self.assertRegex(steps[prune[0]], r"(?m)^        key: wasm-\$\{\{ runner\.os \}\}-$")
+        self.assertIn("github.ref == 'refs/heads/master'", steps[prune[0]])
+
     def test_role_conditions_only_exclude(self):
         # `matrix.role == 'core'` would drop the step from the nightly `all` job; the only admitted
         # spelling names the role a step does NOT run in
