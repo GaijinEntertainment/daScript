@@ -49,6 +49,21 @@ authoritative at once. The engine reaches those seams through the tier's forward
 `moe_gpu_dn_release` for one session's copies, and `moe_gpu_dn_invalidate` for every copy at
 once.
 
+**A device-home session of a discrete home has no host copy of its state.** Its K/V lives in its region and nothing on the
+CPU ever steps it, so `make_run_state` leaves `dn_state` and `dn_conv_state` empty (`hostless`, from
+`create_device_session_`; the Metal blob's session keeps its arrays) and gives the session a key a layer instead
+(`Session.dn_keys`): the address a slot records as its owner, and the range the `DnOwner` token releases. Such an owner is
+`hostless` in its `DnSlotOwner` record (a null history address at the bind), and a slot never writes back to it
+(`dn_slot_writes_back`): taking the slot from it, or the prefill's send-home, drops its copy unwritten. Its state reaches
+a slot three ways and no other. From zero - a fresh session, or `dn_reset` - the driver's first ownership call zeroes the
+slot on the card (`Session.dn_from_zero`, the `rdec_dn_own_zero` seat; the window chain zero-fills a fresh prompt's slots
+itself). From a prefill or a restored checkpoint row, the slot is already the session's and the bind names its key
+(`rdec_dn_prefill_own`). From the host pool, the checkpoint's own arrays are uploaded and the slot rebound to the key
+(`gpu_device_dn_import_`). An ownership call for a slot the session does not hold, with none of the three behind it,
+panics by name (`dn_require_host_copy`): the state is in no array to bring up. `dn_state_len` / `dn_conv_len` answer the
+state's size for either kind of session, and a host snapshot of such a session is refused by name (`dn_state_to_host`) -
+its snapshot is the region's (`gpu_device_kv_snapshot`).
+
 ### The whole-model driver's hybrid token command {#hybrid-token-command}
 
 **A recurrent layer rides the same recorded token command as an attention layer.** The

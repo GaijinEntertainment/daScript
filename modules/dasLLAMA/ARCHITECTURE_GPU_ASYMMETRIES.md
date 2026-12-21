@@ -240,10 +240,10 @@ asymmetries a stamp family ledgers - stays in `ARCHITECTURE_GPU.md#gpu-backends`
   in place of the row (Vulkan's recorded command off a host-visible word, Metal's poke). Metal
   also gathers an F32/F16/BF16 table off its exact f32 rows in the blob; a discrete home gathers a
   quantized plane alone.
-- **The deltanet-resident seats are Vulkan-only.** The whole-model driver's recurrent arm
+- **The deltanet-resident seats are the discrete homes' alone.** The whole-model driver's recurrent arm
   installs SEPARATELY from the resident bundle (`install_moe_gpu_resident_dn`: a recurrent
-  layer's plane set, its beta/alpha rows, the per-token owner bind and the prefill's slot
-  handoff), so a tier without the seats declines a recurrent layer by name
+  layer's plane set, its beta/alpha rows, the per-token owner bind, the slot's zero fill and the
+  prefill's slot handoff), so a tier without the seats declines a recurrent layer by name
   (`resident_layer_decline`) and the load fails naming it. Metal has no seat to install: its
   whole-forward driver carries the recurrent branch inside its layer encoder.
 - **The short window's gathered expert route and its knee are Metal-only** (`set_metal_moe_gemv_max`, the

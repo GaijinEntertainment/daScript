@@ -172,6 +172,10 @@ def private rdec_unset_upload_dn_ba(rows : array<float>) {}
 def private rdec_unset_dn_own(l : int64; stp : float?; histp : float?) {}
 [unused_argument(l, stp, histp)]
 def private rdec_unset_dn_prefill_own(l : int64; stp : float?; histp : float?) {}
+[unused_argument(l, stp, histp)]
+def private rdec_unset_dn_own_zero(l : int64; stp : float?; histp : float?) {
+    panic("dasLLAMA: resident recurrent slot zero-fill hit without an installed GPU driver")
+}
 [unused_argument(cls_block, cls_fmt, cap, supp)]
 def private rdec_unset_set_cls(cls_block : int64; cls_fmt : int; cap : float; supp : array<int64>) {}
 [unused_argument(x, cossin, ple_row, token, pos, cnt, pick_only, logits)]
@@ -206,6 +210,7 @@ var g_rdec_set_dn_layer = @@rdec_unset_set_dn_layer
 var g_rdec_upload_dn_ba = @@rdec_unset_upload_dn_ba
 var g_rdec_dn_own = @@rdec_unset_dn_own
 var g_rdec_dn_prefill_own = @@rdec_unset_dn_prefill_own
+var g_rdec_dn_own_zero = @@rdec_unset_dn_own_zero
 var g_rdec_dn_installed = false
 var g_rdec_site_feeds = false
 
@@ -1291,11 +1296,12 @@ def public reinstall_gpu_home_seats() : bool {
 
 //! Install the resident driver's hybrid (deltanet) seats - separately, so a tier without them
 //! declines recurrent layers by name instead of serving a model it cannot step.
-def public install_moe_gpu_resident_dn(set_dn_layer : RdecSetDnLayerFn; upload_dn_ba : RdecUploadDnBaFn; dn_own : RdecDnOwnFn; dn_prefill_own : RdecDnPrefillOwnFn) {
+def public install_moe_gpu_resident_dn(set_dn_layer : RdecSetDnLayerFn; upload_dn_ba : RdecUploadDnBaFn; dn_own : RdecDnOwnFn; dn_prefill_own : RdecDnPrefillOwnFn; dn_own_zero : RdecDnOwnFn) {
     g_rdec_set_dn_layer = set_dn_layer
     g_rdec_upload_dn_ba = upload_dn_ba
     g_rdec_dn_own = dn_own
     g_rdec_dn_prefill_own = dn_prefill_own
+    g_rdec_dn_own_zero = dn_own_zero
     g_rdec_dn_installed = true
 }
 
@@ -1325,8 +1331,10 @@ def public rdec_upload_dn_ba(rows : array<float>) { invoke(g_rdec_upload_dn_ba, 
 def public rdec_dn_own(l : int64; stp : float?; histp : float?) { invoke(g_rdec_dn_own, l, stp, histp) }
 //! After a resident prefill: layer `l`'s device-advanced deltanet state and conv history become the
 //! session's (`stp`/`histp` name the owner) - the slot stays valid and dirty, so the first decode's
-//! owner bind finds it in place and a host read syncs it down through `dn_flush_layer`.
+//! owner bind finds it in place and a host read of an owner with a host copy syncs it down through `dn_flush_layer`.
 def public rdec_dn_prefill_own(l : int64; stp : float?; histp : float?) { invoke(g_rdec_dn_prefill_own, l, stp, histp) }
+//! Layer `l`'s slot in the selected region zeroed on the card, no upload, and bound to the owner `stp` / `histp` name
+def public rdec_dn_own_zero(l : int64; stp : float?; histp : float?) { invoke(g_rdec_dn_own_zero, l, stp, histp) }
 
 //! Install the resident whole-stack decode driver (a GPU backend calls this at [init]).
 def public install_moe_gpu_resident(reserve : RdecReserveFn; place : RdecPlaceFn; prepare : RdecPrepareFn;
@@ -2423,10 +2431,10 @@ def public gpu_kv_room_hook() : GpuKvRoomFn => g_gpu_kv_room
 
 //! a recurrent layer's device state slot as a session's: the ring image the row reads (`parity`), `valid` where the slot holds a
 //! session's state, `dirty` where the device advanced past the host copy, and the owner's host state and history addresses the
-//! flush writes back to - the bookkeeping both discrete homes keep beside a slot's device buffers
+//! flush writes back to (`hostless` where the owner has no host copy: `state_addr` is its key) - both discrete homes' bookkeeping beside a slot
 struct DnSlotOwner {
     parity : int
-    valid, dirty : bool
+    valid, dirty, hostless : bool
     state_addr, hist_addr : uint64
 }
 
@@ -2437,9 +2445,19 @@ def dn_slot_drop(var o : DnSlotOwner) {
 }
 
 //! the slot bound to the session whose state sits at `stp` / `histp`, its device copy on ring image `parity`; `dirty` where the
-//! device already holds the newer copy (a prefill landed it there)
+//! device already holds the newer copy (a prefill landed it there); a null `histp` names an owner with no host copy
 def dn_slot_bind(var o : DnSlotOwner; stp, histp : float const?; parity : int; dirty : bool) {
-    o = DnSlotOwner(parity = parity, valid = true, dirty = dirty, state_addr = intptr(stp), hist_addr = intptr(histp))
+    o = DnSlotOwner(parity = parity, valid = true, dirty = dirty, hostless = histp == null, state_addr = intptr(stp), hist_addr = intptr(histp))
+}
+
+//! the slot's owner has a host copy the device has advanced past: letting the slot go writes it back first
+def dn_slot_writes_back(o : DnSlotOwner) : bool => o.valid && o.dirty && !o.hostless
+
+//! a session with no host copy (`histp` null) asks for a slot it does not hold: its state is on no card and in no array
+def dn_require_host_copy(l : int64; histp : float const?) {
+    if (histp == null) {
+        panic("dasLLAMA: a device-home session's recurrent state of layer {l} is not in its slot past position 0 - it keeps no host copy to bring up")
+    }
 }
 
 //! the slot holds the session whose state sits at `stp`

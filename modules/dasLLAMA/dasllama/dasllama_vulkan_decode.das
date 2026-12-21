@@ -1142,11 +1142,32 @@ def vk_rdec_dn_own(l : int64; stp : float?; histp : float?) {
     let slot = g_rd.region
     var st & = unsafe(L.dn[slot])
     return if (dn_slot_holds(st.own, stp))
+    dn_require_host_copy(l, histp)
     rd_chain_settle()   //! another session's state takes the slot: a chained step on the old owner's is discarded first
-    if (st.own.valid && st.own.dirty) {
+    if (dn_slot_writes_back(st.own)) {
         dnd_flush_down(st)
     }
     rdn_state_upload(st, stp, histp, g_rd.dn_parity[slot])
+}
+
+//! layer `l`'s slot in the selected region zeroed where it stands and bound to the session `stp` / `histp` name
+[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#dn-step-owner")]
+def vk_rdec_dn_own_zero(l : int64; stp : float?; histp : float?) {
+    let slot = g_rd.region
+    var st & = unsafe(g_rd.layers[l].dn[slot])
+    rd_chain_settle()
+    dnd_send_home(st)
+    let par = g_rd.dn_parity[slot]
+    batch_cmd_one_shot() $(raw : VkCommandBuffer) {
+        dnd_zero_slot(raw, st, par)
+    }
+    dn_slot_bind(st.own, stp, histp, par, false)
+}
+
+//! the slot's state and its ring image of parity `par` zeroed in `raw`
+def dnd_zero_slot(raw : VkCommandBuffer; st : DnStep; par : int) {
+    cmd_fill_zero(raw, st.state_dev, st.state_byte_off, st.slot_state_bytes)
+    cmd_fill_zero(raw, st.smalls_dev, st.hist_off * 4l + int64(par) * st.ring_image_bytes, st.ring_image_bytes)
 }
 
 //! the pre-step's projection rows over `ncols` columns of x into the plane its set binds, under the CPU's 1/sqrt(dim) (`ple_pre_finish`)
@@ -6447,9 +6468,9 @@ def vk_dn_step_flush(l : int64; var stp : float?; var histp : float?) {
     }
 }
 
-//! the owner's state goes back to the host where the device holds the newer copy, and the slot is free
+//! the owner's state goes back to the host where it has a host copy the device advanced past, and the slot is free
 def private dnd_send_home(var st : DnStep) {
-    if (st.own.dirty) {
+    if (dn_slot_writes_back(st.own)) {
         dnd_flush_down(st)
     }
     dnd_drop_slot(st)

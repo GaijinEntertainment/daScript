@@ -399,7 +399,7 @@ def vulkan_install_seats() {
     install_rdec_head_warm(@@vk_rdec_head_warm_ask, @@vk_rdec_head_warm_rows)
     install_rdec_hidden(@@vk_rdec_hidden_ask, @@vk_rdec_hidden_rows)
     install_rdec_segs_packed(@@vk_rdec_segs_packed)
-    install_moe_gpu_resident_dn(@@vk_rdec_set_dn_layer, @@vk_rdec_upload_dn_ba, @@vk_rdec_dn_own, @@vk_rdec_prefill_dn_own)
+    install_moe_gpu_resident_dn(@@vk_rdec_set_dn_layer, @@vk_rdec_upload_dn_ba, @@vk_rdec_dn_own, @@vk_rdec_prefill_dn_own, @@vk_rdec_dn_own_zero)
     install_moe_gpu_resident_moe(@@vk_rdec_moe_ok, @@vk_rdec_prepare_moe, @@vk_rdec_set_moe_layer, @@vk_rdec_set_moe_experts)
     install_moe_gpu_resident_hc(@@vk_rdec_set_hc, @@vk_rdec_set_ngram, @@vk_rdec_set_host_experts, @@vk_rdec_token_split, @@vk_rdec_ngram_ring, @@vk_rdec_prefill_hc)
     install_moe_gpu_resident_ngram_device(@@vk_rdec_ngram_table)

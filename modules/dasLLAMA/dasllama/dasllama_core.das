@@ -1248,9 +1248,23 @@ def prefix_take_spare(var cache : PrefixCache) : DnSnapshot {
 
 def gpu_device_kv_import(model : Model; var session : Session; var host : Session; npos : int64) : bool {
     //! Bring the first ``npos`` rows of the paged ``host`` session up into a region for the fresh device-home
-    //! ``session``, whose ``n_past`` becomes ``npos``; a recurrent state goes in the session's host arrays first.
+    //! ``session``, whose ``n_past`` becomes ``npos``; a recurrent model's checkpoint goes through the overload that takes its ``snap``.
     //! False where no region is free or the pool is not the driver's codec.
     return session.kv_pinned ? device_home_pool_up(model, session, host, npos) : gpu_device_kv_import_(model, session, host, npos)
+}
+
+def gpu_device_kv_import(model : Model; var session : Session; var host : Session; npos : int64; var snap : DnSnapshot) : bool {
+    //! ``gpu_device_kv_import`` of a recurrent checkpoint: the rows, and ``snap`` as the state ``session`` holds at
+    //! ``npos`` - in the region's slots on a discrete home, whose device-home session keeps no host copy of it.
+    //! False leaves the session at position 0, its state from zero.
+    dn_snapshot_restore(session, snap)
+    if (!gpu_device_kv_import(model, session, host, npos)) {
+        dn_reset(session)
+        session.dn_pos = 0l
+        return false
+    }
+    gpu_device_dn_import_(session, snap)
+    return true
 }
 
 def gpu_device_kv_pool_armed() : bool {
@@ -1280,10 +1294,11 @@ def prefix_state_match_len(cache : PrefixCache; prompt : array<int64>) : int64 {
     return prefix_state_match_len_(cache, prompt)
 }
 
-def prefix_attach_state_split(var cache : PrefixCache; var pool : KVPool; var pages : Session; var state : Session; prompt : array<int64>) : int64 {
-    //! Attach the deepest recurrent checkpoint opening ``prompt`` apart: its pages shared into ``pages`` (a
-    //! fresh session of ``pool`` that only reads them), its state into ``state``. Answers the positions, 0 = none.
-    return prefix_attach_state_split_(cache, pool, pages, state, prompt)
+def prefix_attach_state_split(var cache : PrefixCache; var pool : KVPool; var pages : Session; prompt : array<int64>; take : block<(var snap : DnSnapshot; n : int64) : bool>) : int64 {
+    //! Attach the deepest recurrent checkpoint opening ``prompt`` apart: its pages shared into ``pages`` (a fresh session
+    //! of ``pool`` that only reads them), its state lent to ``take`` with its positions. Answers the positions where
+    //! ``take`` took the state, 0 = none; a refusal leaves the pages shared for the caller to release.
+    return prefix_attach_state_split_(cache, pool, pages, prompt, take)
 }
 
 def prefix_state_touch(var cache : PrefixCache; tokens : array<int64>; n : int64; opening : bool) : bool {

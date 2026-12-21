@@ -3620,6 +3620,10 @@ struct Session {
     dn_conv_prefix : array<int64>  // per-layer element offsets into the two above; -1 = attention layer
     dn_state_prefix : array<int64>
     dn_owner : DnOwner
+    @exact_size dn_keys : array<float>   //!< a discrete home's device-home session's slot keys, one a layer, in place of `dn_state` / `dn_conv_state` (both empty)
+    dn_card_state_len : int64          //!< the floats its slots hold in place of `dn_state`
+    dn_card_conv_len : int64           //!< and in place of `dn_conv_state`
+    dn_from_zero : bool            //!< a device-home session's state is zero and no slot holds it yet (`dn_reset`)
     dn_qkv : array<float>          // fused [q;k;v] projection out (conv_dim)
     dn_z : array<float>            // z gate projection (d_inner)
     dn_beta : array<float>         // per-v-head β (dt_rank)
@@ -3941,9 +3945,28 @@ def make_run_state(c : Config; kdt : KVDtype = KVDtype.f32; vdt : KVDtype = KVDt
     return <- make_run_state(c, kdt, vdt, alloc_cache, none)
 }
 
+[arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#dn-step-owner"), arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#device-home-session-host-bytes")]
+def private dn_state_alloc(var s : Session; n_layers, co, so : int64; hostless : bool) {
+    return if (so <= 0l)
+    if (hostless) {
+        s.dn_keys |> reserve_resize(n_layers)
+        s.dn_card_conv_len = co
+        s.dn_card_state_len = so
+        s.dn_from_zero = true
+        let lo = intptr(unsafe(addr(s.dn_keys[0])))
+        s.dn_owner = DnOwner(state_lo = lo, state_hi = lo + uint64(n_layers * 4l))
+        return
+    }
+    s.dn_conv_state |> reserve_resize(co)
+    s.dn_state |> reserve_resize(so)   // 27B-class: 48 recurrent layers x 48 heads x 128^2 = 144 MiB in one grow
+    let lo = intptr(unsafe(addr(s.dn_state[0])))
+    s.dn_owner = DnOwner(state_lo = lo, state_hi = lo + uint64(so * 4l))
+}
+
 //! `make_run_state` inside `kept`, a finished session's buffers (`session_strip_buffers_`): what they hold is sized as on a
-//! fresh session, and only a buffer that grew past the one before it takes new room
-def make_run_state(c : Config; kdt, vdt : KVDtype; alloc_cache : bool; var kept : SessionBuffers) : Session {   // nolint:STYLE038 — a flat sizing run: one buffer per line, all against the same geometry
+//! fresh session, and only a buffer that grew past the one before it takes new room; under `hostless` the recurrent host
+//! arrays stay empty: the driver's slots hold the state, keyed by `dn_keys`
+def make_run_state(c : Config; kdt, vdt : KVDtype; alloc_cache : bool; var kept : SessionBuffers; hostless : bool = false) : Session {   // nolint:STYLE038 — a flat sizing run: one buffer per line, all against the same geometry
     guard_interp_inference("session creation")
     kv_validate_q8(c, kdt, vdt)
     var s : Session
@@ -4014,12 +4037,7 @@ def make_run_state(c : Config; kdt, vdt : KVDtype; alloc_cache : bool; var kept 
                 s.dn_state_prefix |> push(-1l)
             }
         }
-        s.dn_conv_state |> reserve_resize(co)
-        s.dn_state |> reserve_resize(so)   // 27B-class: 48 recurrent layers x 48 heads x 128^2 = 144 MB in one grow
-        if (so > 0l) {
-            let lo = intptr(unsafe(addr(s.dn_state[0])))
-            s.dn_owner = DnOwner(state_lo = lo, state_hi = lo + uint64(so * 4l))
-        }
+        dn_state_alloc(s, c.n_layers, co, so, hostless)
         s.dn_qkv |> resize(cd)
         s.dn_z |> resize(c.ssm_d_inner)
         s.dn_beta |> resize(c.ssm_dt_rank)
@@ -4343,7 +4361,7 @@ def create_device_session_(model : Model; kdt : KVDtype) : Session {
 def create_device_session_(model : Model; kdt : KVDtype; var kept : SessionBuffers) : Session {
     let kdt_served = kv_codec_for(model.config, kdt)   // the serving rule, as create_session_ applies it
     session_admit(model, kdt_served, kdt_served)
-    var s <- make_run_state(model.config, kdt_served, kdt_served, false, kept)
+    var s <- make_run_state(model.config, kdt_served, kdt_served, false, kept, !model.metal_blob)
     if (model.metal_blob) {   //! the Metal home keeps the region itself: the session is pinned there, and the driver's `device_kv` contract is not its
         s.kv_pinned = true
     } else {
@@ -6479,6 +6497,15 @@ let DN_CHUNK = 64l
 def dn_cws_head_size(c : Config) : int64 => (8l * DN_CHUNK * c.ssm_d_state
     + 2l * DN_CHUNK * DN_CHUNK + 3l * DN_CHUNK)
 
+//! a session whose recurrent state lives on the card alone: a device-home session of a discrete home
+def dn_hostless(s : Session) : bool => !empty(s.dn_keys)
+
+//! the floats of the session's recurrent state: its host array's, or what its slots on the card hold
+def dn_state_len(s : Session) : int64 => dn_hostless(s) ? s.dn_card_state_len : long_length(s.dn_state)
+
+//! the floats of the session's conv history: its host array's, or what its slots on the card hold
+def dn_conv_len(s : Session) : int64 => dn_hostless(s) ? s.dn_card_conv_len : long_length(s.dn_conv_state)
+
 [arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#dn-step-owner")]
 def dn_reset(var s : Session) {
     for (i in range64(long_length(s.dn_conv_state))) {
@@ -6487,6 +6514,7 @@ def dn_reset(var s : Session) {
     for (i in range64(long_length(s.dn_state))) {
         s.dn_state[i] = 0.0
     }
+    s.dn_from_zero = dn_hostless(s)
     moe_gpu_dn_release(s.dn_owner.state_lo, s.dn_owner.state_hi)
 }
 
@@ -7345,10 +7373,13 @@ def private dn_snapshot_into(s : Session; var snap : DnSnapshot) {
     snap.pos = s.dn_pos
 }
 
-//! `snap`'s arrays, window and position into the session's host state, and no device copy standing.
+//! `snap`'s window and position into the session, its arrays into the host arrays where the session keeps them, and no device copy standing.
 def private dn_snapshot_apply(var s : Session; snap : DnSnapshot) {
-    copy_floats_par(snap.conv, s.dn_conv_state, long_length(snap.conv))
-    copy_floats_par(snap.state, s.dn_state, long_length(snap.state))
+    if (!dn_hostless(s)) {
+        copy_floats_par(snap.conv, s.dn_conv_state, long_length(snap.conv))
+        copy_floats_par(snap.state, s.dn_state, long_length(snap.state))
+    }
+    s.dn_from_zero = false   //! a restored state is not zero: a step with no import behind it is refused by name, never zeroed
     copy_floats_par(snap.ple_hist, s.ple_conv_hist, min(long_length(snap.ple_hist), long_length(s.ple_conv_hist)))
     ple_window_copy(snap.ple_prev, s.ple_prev, false)
     s.ple_ring_device = false   //! the restored ring is the host's: the driver takes it up before its next window or token
@@ -7390,15 +7421,18 @@ def register_dn_host_sync(fn : DnHostSyncFn) {
 }
 
 //! The session's recurrent state in its host arrays, `dn_pos` the position it stands at, wherever
-//! the state was living.
+//! the state was living; a session that keeps none panics by name (`gpu_device_kv_snapshot` copies its state off).
 def dn_state_to_host(var s : Session) {
+    if (dn_hostless(s)) {
+        panic("dasLLAMA: a device-home session keeps its recurrent state on the card alone - gpu_device_kv_snapshot copies it off")
+    }
     dn_flush_all(s)
     for (f in g_dn_host_syncs) {
         invoke(f, s)
     }
 }
 
-//! The recurrent state as it stands (brought to the host first), `pos` the position it expects next.
+//! The recurrent state as it stands (brought to the host first, so a session with no host arrays panics), `pos` the position it expects next.
 def dn_snapshot_take(var s : Session) : DnSnapshot {
     dn_state_to_host(s)
     var snap : DnSnapshot
@@ -7409,11 +7443,12 @@ def dn_snapshot_take(var s : Session) : DnSnapshot {
     return <- snap
 }
 
-//! `snap` into a session of the same geometry: its host arrays, `dn_pos`, and no device copy standing.
+//! `snap` into a session of the same geometry: `dn_pos`, the window, its host arrays where it keeps them (a session with
+//! none takes the state through `gpu_device_dn_import_`), and no device copy standing.
 [arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#dn-step-owner")]
 def dn_snapshot_restore(var s : Session; snap : DnSnapshot) {
-    if (long_length(snap.state) != long_length(s.dn_state) || long_length(snap.conv) != long_length(s.dn_conv_state)) {
-        panic("dn_snapshot_restore: the snapshot holds {long_length(snap.state)} state and {long_length(snap.conv)} conv floats, the session {long_length(s.dn_state)} and {long_length(s.dn_conv_state)} - another model's")
+    if (long_length(snap.state) != dn_state_len(s) || long_length(snap.conv) != dn_conv_len(s)) {
+        panic("dn_snapshot_restore: the snapshot holds {long_length(snap.state)} state and {long_length(snap.conv)} conv floats, the session {dn_state_len(s)} and {dn_conv_len(s)} - another model's")
     }
     dn_snapshot_apply(s, snap)
     if (!empty(snap.mtp_h)) {

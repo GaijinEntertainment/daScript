@@ -2026,13 +2026,15 @@ def private flush_victims(m : Model; var sch : Scheduler) {
 def private pool_import(m : Model; var sch : Scheduler; var session : Session; prompt : array<int64>) : int64 {
     let t0 = prof_ticks()
     pool_carrier(m, sch)
-    let recurrent = !empty(session.dn_state_prefix)
-    var n = recurrent ? prefix_attach_state_split(sch.prefix, sch.pool, sch.pool_host, session, prompt) : prefix_attach(sch.prefix, sch.pool, sch.pool_host, prompt)
-    if (n > 0l && !gpu_device_kv_import(m, session, sch.pool_host, n)) {
-        n = 0l
-        if (recurrent) {   //! the restored state stands for rows the session never got: it starts from zero
-            dn_reset(session)
-            session.dn_pos = 0l
+    var n = 0l
+    if (empty(session.dn_state_prefix)) {
+        n = prefix_attach(sch.prefix, sch.pool, sch.pool_host, prompt)
+        if (n > 0l && !gpu_device_kv_import(m, session, sch.pool_host, n)) {
+            n = 0l
+        }
+    } else {
+        n = prefix_attach_state_split(sch.prefix, sch.pool, sch.pool_host, prompt) $(var snap : DnSnapshot; at : int64) : bool {
+            return gpu_device_kv_import(m, session, sch.pool_host, at, snap)
         }
     }
     pool_carrier_done(sch)
