@@ -3315,6 +3315,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `eval_embd_span` - `eval_embd` for a prompt carrying one NON-CAUSAL image span: rows `[span_lo, span_hi)` prefill with every query attending the whole span, the text around them causally — the gemma vision decode shape (non-causal media chunk).
 - `eval_embd_span_mrope` - `eval_embd_span`'s qwen mrope twin: the span rows rope as a `grid`-shaped merged image (position advance `max(grid.x, grid.y)`, tracked on the session for every later eval) and stay causal in reading order - the grid changes their angles, not what they attend.
 - `eval_segments` - Several sessions' prompt chunks as ONE prefill: segment i runs `toks[i]` at `sessions[i]`'s position and advances it, each segment's logits landing in its own session.
+- `eval_unserved_why` - Why a discrete GPU home that holds `model` cannot serve `eval` of `npos` tokens at the session's position (`non_causal`: they carry a non-causal span), or "" where it can or holds another model.
 - `media_body_rows` - One prefill body's rows for `eval_embd_body` on `session`: `head` text, `n_media` media rows of width `src_w`, `tail` text.
 - `sample` - Sample the next token from `session.logits` per `params`: penalties, then temperature/top-k/top-p/min-p and a CDF draw — or greedy argmax when `params.temp <= 0` (`SamplingParams()` defaults are greedy).
 - `set_seed` - Seed the session's sampling RNG for reproducible generation.

@@ -2818,7 +2818,9 @@ the head's planes are taken at its first prompt warm - and `mtp_head_warm_declin
 the 40-token prompt, the driver saying the warm declined, `cuda_head_warm_declined`, and no head row warmed on the device;
 the one-region form after it is the control, the warm not declined and every head row but the last warmed; where the
 run arms no CUDA home the form is a skipped cell of its own); then
-one region, two regions, the head kept off, depth 8, depth 1, depth 2, the block-rounds ask, and the q8_0 and tq4 mirrors
+one region, two regions, two regions capped at `REGIONS_CAPPED_CTX` (`regions_unserved_rounds_cell`: the ask ahead of a call on a
+recurrent model with a draft head, the round that steps plain at the region's end, and the forced reasoning close queued there), the head kept off, depth 8, depth 1, depth 2,
+the block-rounds ask, and the q8_0 and tq4 mirrors
 (a codec the environment keeps off a logged skip), one region at 512 positions (`MTP_SCHED_CTX`: the resident scheduler
 cells, `test_scheduler_mtp_resident_picks` and `test_scheduler_mtp_device_home`) and the driver's own regions (the
 self-speculative streams against the plain scheduler, `scheduler_mtp_cell`); each asserts the file carries its NextN head (`mtp_carrier_held`). Its q8
@@ -3017,7 +3019,7 @@ split bar - under q8_0 at `Q8KV_SPLIT_BAR_REL`, 10%, the window chain's attentio
 where the token command reads its q8_0 blocks - the two batched-step cells, the batched step one position back, the device-home cells, the parked claim, the
 guards, the driver's reports, the scheduler's device mode and its no-cache request, the prefill-chunks and handoff cells)
 and on the default codec the paged cell and the pool cell after it (under `DASLLAMA_DEVICE_POOL=0` the pool cell holds the
-off rail); the host-planes form's pin and gap pass and the capped form's cap pass, each again under the q8_0 ask - the staged stores and the codec's store pass at one row and at N rows,
+off rail); the host-planes form's pin and gap pass and the capped form's cap pass and ask ahead of a call (`regions_unserved_cell`), each again under the q8_0 ask - the staged stores and the codec's store pass at one row and at N rows,
 the decode attention's codec stamps, the prefill's attention over the codec's rows, the rows a pass brings down as the CPU
 cache's own bytes. On its q8 and uncached CPU forms, on every box, the file's own CPU cells: the q8 form's first codec
 `facade_model_cell` (`_facade_cells.das`), the uncached form `chat_qwen25_cells` (`_chat_cells.das`) and the codec step-down
@@ -4054,7 +4056,7 @@ distance form with the prompt on the CPU rails (one `pinned_off` pass asserted, 
 and on both homes the rig on the rotated codec - the two-region tq4 form's `regions_rig_rows` (the interleaved single
 steps, the continuations, the two batched-step cells, the batched step one position back, the device-home cells, the parked claim, the guards, the driver's
 reports, the scheduler's device mode, the prefill-chunks and handoff cells), the host-planes form's pin and gap pass, and
-the capped form's cap pass (`device_form(..., ctx = REGIONS_CAPPED_CTX, host_ctx = REGIONS_RIG_CTX)`), tq4's un-rotation
+the capped form's cap pass and ask ahead of a call (`device_form(..., ctx = REGIONS_CAPPED_CTX, host_ctx = REGIONS_RIG_CTX)`), tq4's un-rotation
 among what they reach. Under a tq4 mirror no share of the peak holds a tolerance cell, so the rig holds each such row nearer
 to its reference than to the one-token-off row instead (`tq4_within` in `_resident_feed.das`). The prefill-continuation cell
 goes further: a prefill window reads its own rows exact and an earlier window's through the 4-bit mirror, so two splits of

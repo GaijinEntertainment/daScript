@@ -203,6 +203,7 @@ def private qwen2_codec_within(t : T?; c : Qwen2CodecRows) {
 }
 
 //! one form's collection of the 0.5B Q8_0 file's cells into `r`; the regions forms' own cells run on their load
+[cold_path]
 def private qwen2_rows(t : T?; var r : Qwen2Rows; var m : Model; form : ModelForm) {
     if (form.on_metal) {
         qwen2_metal_cells(t, r, m, form)

@@ -287,7 +287,7 @@ the scheduler keeps host-cached streams' prompts off the driver.
 The driver arms a planes-trimmed lane alone, which holds no weight plane on the host, so no CPU
 rail can take a call: every pass - whatever the reason - is counted and fails naming it
 (`rdec_pass_fail`), and a NextN draft or seam the device did not serve fails the same way
-(`rdec_draft_trimmed_panic`).
+(`rdec_draft_trimmed_panic`). A caller that serves several requests asks ahead of each call (`eval_unserved_why`): the answer reads the rungs the seat reads and moves no state - `rdec_step_gate` a step's or a batched row's, `rdec_prefill_gate` a prompt's - and the seat reads them again at the call, since a direct caller never asked. A round asks its own seat (`rdec_round_cold_why` reads `rdec_head_seat_gate`: the session's codec, the context, the region it holds) and steps plain where the head seats would decline. A step's or a prompt's region bookkeeping - a gap in the mirror's rows, rows superseded before their hydration, every region busy - is not asked: it fails the call.
 
 A region another host-cached session takes may hold rows its owner's cache lacks (a window prefill, a one-row step): the taker saves them first (`rdec_bind_region` reads the region's `host_behind` and head counts, `rdec_stash_region` the rows), and the
 owner, back for a bind, writes them into its cache before anything reads it (`rdec_unstash`); the owner's own bind drops a save its steps outdated, and a released session's save goes with it.

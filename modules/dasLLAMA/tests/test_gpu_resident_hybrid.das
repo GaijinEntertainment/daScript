@@ -118,7 +118,8 @@ require ../harness/_parity_dump.das   // the parity dump round trip on the -MTP-
 // home and where the load keeps the recurrent state f32 (`recurrent_state f32`, or a head whose decay passes 1). The segmented window's capture cell skips under
 // DASLLAMA_GPU_DN_SNAPS=1: a region then keeps one checkpoint row, and the cell plants two. The regions rig's no-cache scheduler cell skips its
 // cache-on control on every file here: a recurrent model's claim keeps its state at its last row only, so an opening that ends
-// at the prompt boundary adopts nothing.
+// at the prompt boundary adopts nothing. The regions rig's ask-ahead cell skips where the driver does not run every seat of a
+// round on the device.
 
 //! the K-quant bar on the f16 feed and mirror: CPU-vs-device rounding sits flat at 0.39-0.57 of a ~12.5 max logit on the RTX PRO
 //! 4500 (the Q8 file 0.19-0.36) and 0.45-0.79 of a 10.9-15.6 max logit on the RTX 5060 Ti, with no growth and the one-step-off
@@ -1051,6 +1052,7 @@ def private hybrid_mtp_metal_rows(t : T?; var m : Model; form : ModelForm) {
 }
 
 //! one form's collection of the -MTP- file's cells into `r`
+[cold_path]
 def private hybrid_mtp_rows(t : T?; var r : HybridMtpRows; var m : Model; form : ModelForm) {
     if (form.on_metal) {
         hybrid_mtp_metal_rows(t, m, form)
@@ -1115,6 +1117,8 @@ def private hybrid_mtp_rows(t : T?; var r : HybridMtpRows; var m : Model; form :
                 mtp_verify_reject_cell(t, m)
             }
         }
+    } elif (form.ctx == REGIONS_CAPPED_CTX) {
+        regions_unserved_rounds_cell(t, m, MTP_CARRY_FILE)
     } elif (form.regions == 2l) {
         recurrent_segments_on(t, m, "On the NextN-headed Qwen3.5-0.8B-MTP hybrid segmented windows hold the split bar of solo windows, and checkpoint stops captured inside one call adopt and continue at their rows")
         mtp_carry_batched_rows(r.batched, m)
@@ -1126,7 +1130,7 @@ def private hybrid_mtp_rows(t : T?; var r : HybridMtpRows; var m : Model; form :
     }
 }
 
-//! the -MTP- file's forms: the device forms - one region, two on the rig's context, the head kept off the device, the depth-8 verify and its depth-1 control,
+//! the -MTP- file's forms: the device forms - one region, two on the rig's context, two on the capped context (the ask ahead of a call), the head kept off the device, the depth-8 verify and its depth-1 control,
 //! depth 2 for the sampled selection, the q8_0 and tq4 mirrors (a codec the environment keeps off held as a skip), one region
 //! on MTP_SCHED_CTX for the resident scheduler cells, whose device-home streams leave parked claims and whose pass read is the
 //! form's whole history, and the driver's own regions for the self-speculative streams against the plain scheduler, whose
@@ -1141,6 +1145,7 @@ def private hybrid_mtp_forms(t : T?; var r : HybridMtpRows) : array<ModelForm> {
             + "(DASLLAMA_CUDA=1), whose seat the form pins")
     }
     forms |> push_from([device_form(regions = 1l, host = true), device_form(regions = 2l, host = true, ctx = REGIONS_RIG_CTX),
+        device_form(regions = 2l, host = true, ctx = REGIONS_CAPPED_CTX, host_ctx = REGIONS_RIG_CTX),
         device_form(regions = 1l, host = true, mtp_depth = 8l),
         device_form(regions = 1l, host = true, mtp_depth = 1l), device_form(regions = 1l, host = true, mtp_depth = 2l),
         device_form(regions = 1l, host = true, block_rounds = true)])

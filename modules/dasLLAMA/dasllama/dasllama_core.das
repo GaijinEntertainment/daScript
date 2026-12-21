@@ -1328,6 +1328,13 @@ def gpu_device_session_ctx() : int64 {
     return gpu_device_session_ctx_()
 }
 
+def eval_unserved_why(model : Model; session : Session; npos : int64 = 1l; non_causal : bool = false) : string {
+    //! Why a discrete GPU home that holds ``model`` cannot serve ``eval`` of ``npos`` tokens at the session's position
+    //! (``non_causal``: they carry a non-causal span), or "" where it can or holds another model. Such a call panics - the
+    //! model has no weight plane on the host - so a caller that serves several requests asks first and fails the one.
+    return eval_unserved_why_(model, session, npos, non_causal)
+}
+
 def gpu_device_prefill_window() : int64 {
     //! The positions the device prefills in one window - the shortest chunk worth handing a device-home session.
     return gpu_device_prefill_window_()

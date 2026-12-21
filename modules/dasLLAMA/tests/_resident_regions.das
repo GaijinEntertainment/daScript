@@ -1905,25 +1905,242 @@ def regions_gap_cell(t : T?; tr : Model) {
 //! at the rig's context past it
 let REGIONS_CAPPED_CTX = CAPPED_RIG_CTX
 
+let private CAP_WORDS = "reaches the mirror's context capacity"
+let private UNSERVED_ROOM = 24l   //! the positions the unserved cells' long prompt leaves under the region's context
+
 //! the cap pass on a two-region load the caller made at `REGIONS_CAPPED_CTX` with the host-cached sessions at the rig's
 //! context: the call passes as cap by design and fails by name, so a caller whose load reads the served witness after
 //! resets the passes (`reset_gpu_cpu_passes`)
 def regions_cap_cell(t : T?; tr : Model) {
     unsafe {
         t |> run("a prefill past the region's context passes as cap and fails naming it and the missing host plane") @capture(& tr)(t : T ?) {
+            let pins <- pin_spec_lanes()
             t |> equal(gpu_device_session_ctx(), CAPPED_RIG_CTX, "the regions armed at the capped context")
             var head <- prose_ids(CAPPED_RIG_CTX - 96l, 0l)
             var tail <- prose_ids(200l, 9l)
             var s <- create_session(tr, mirror_kv_dtype())
             eval(tr, s, head)
+            let asked = eval_unserved_why(tr, s, 200l)
             let why = panic_text() $ {
                 forward_prefill(tr, s, tail, 200l, CAPPED_RIG_CTX - 96l)
             }
             only_pass(t, "cap", "200 tokens from 96 short of the region's end: the call passed as cap", 1l)
-            t |> success(fails_by_name(why, "reaches the mirror's context capacity"), "the cap fails by name: '{why}'")
+            t |> success(fails_by_name(why, CAP_WORDS), "the cap fails by name: '{why}'")
+            t |> success(!empty(asked) && find(why, asked) >= 0, "asked ahead of the call, the driver names what the call fails on: '{asked}'")
+            restore_spec_lanes(pins)
             delete s
             delete head
             delete tail
+        }
+    }
+}
+
+//! a session codec the armed mirror does not serve
+def private off_mirror_dtype : KVDtype => mirror_kv_dtype() == KVDtype.f32 ? KVDtype.f16 : KVDtype.f32
+
+//! stream `id`'s finished event, held to "unserved" naming the region's context
+def private unserved_at_cap(t : T?; events : array<SchedEvent>; id : int64; who : string) : SchedEvent {
+    let ev = finished_of(events, id)
+    t |> equal(ev.finish, "unserved", "{who} finishes unserved")
+    t |> success(find(ev.text, CAP_WORDS) >= 0, "... naming the context: '{ev.text}'")
+    return ev
+}
+
+//! the driver's answers ahead of a call on a region of `cap` rows: a prompt and a step at and past its context, a
+//! non-causal span, the prefill pinned off the device, a session outside the mirror's codec
+def private unserved_driver_asks(t : T?; tr : Model; cap : int64) {
+    var s <- create_session(tr, mirror_kv_dtype())
+    t |> equal(eval_unserved_why(tr, s, cap), "", "a prompt of the region's whole context is served")
+    t |> success(find(eval_unserved_why(tr, s, cap + 1l), CAP_WORDS) >= 0, "a prompt one token past it is not, by name")
+    t |> success(find(eval_unserved_why(tr, s, 8l, true), "non-causal span") >= 0, "a prompt with a non-causal span is not, by name")
+    s.n_past = cap - 1l
+    t |> equal(eval_unserved_why(tr, s), "", "the step at the region's last position is served")
+    s.n_past = cap
+    t |> success(find(eval_unserved_why(tr, s), CAP_WORDS) >= 0, "the step past it is not, by name")
+    let stepped = panic_text() $ {
+        forward(tr, s, 1l, cap)
+    }
+    t |> success(fails_by_name(stepped, CAP_WORDS), "... and the step itself, not asked, fails by that name: '{stepped}'")
+    s.n_past = 0l
+    set_resident_prefill_allowed(false)
+    t |> equal(eval_unserved_why(tr, s), "", "with the prefill pinned off the device a step is still served")
+    t |> success(!empty(eval_unserved_why(tr, s, 8l)), "... and a prompt chunk is not: '{eval_unserved_why(tr, s, 8l)}'")
+    set_resident_prefill_allowed(true)
+    delete s
+    var off_codec <- create_session(tr, off_mirror_dtype())
+    t |> success(find(eval_unserved_why(tr, off_codec), "is not the armed mirror codec") >= 0, "a session outside the mirror's codec is not served, by name")
+    delete off_codec
+}
+
+//! a host-cached scheduler's request with a non-causal span finishes unserved at its admission, no prefill call made
+def private unserved_span_stream(t : T?; tr : Model; var events : array<SchedEvent>; short_prompt : array<int64>) {
+    var host_sch <- create_scheduler(tr, 1l, 4l, 64l, 0l, 8l, mirror_kv_dtype())
+    let host_evals0 = host_sch.prefill_evals
+    var image <- PendingReq(id = 7l, params = SamplingParams(), max_new = 1l, media_at = 1l, n_media = 2l, media_non_causal = true)
+    image.prompt := short_prompt
+    image.media_embd |> resize(2l * tr.config.dim * (1l + tr.config.n_deepstack))
+    t |> success(submit(tr, host_sch, image), "a host-cached scheduler takes a request with a non-causal span")
+    drain(tr, host_sch, events)
+    let spanned = finished_of(events, 7l)
+    t |> equal(spanned.finish, "unserved", "... and finishes it unserved at its admission")
+    t |> success(find(spanned.text, "non-causal span") >= 0, "... naming the span: '{spanned.text}'")
+    t |> equal(host_sch.prefill_evals, host_evals0, "... with no prefill call made for it")
+    delete host_sch
+}
+
+//! the driver's answer ahead of a call, and the scheduler that asks it, on a load the caller made at `REGIONS_CAPPED_CTX`
+//! with the model's context past it: no call the scheduler makes passes, so the cell leaves no pass behind
+def regions_unserved_cell(t : T?; tr : Model) {
+    unsafe {
+        t |> run("asked ahead of a call the driver names what it would pass on, and a scheduler ends that stream unserved while the one beside it runs on") @capture(& tr)(t : T ?) {
+            let pins <- pin_spec_lanes()
+            let cap = gpu_device_session_ctx()
+            t |> equal(cap, REGIONS_CAPPED_CTX, "the regions armed at the capped context")
+            unserved_driver_asks(t, tr, cap)
+            var sch <- create_scheduler(tr, 2l, 4l, 64l, 0l, 8l, mirror_kv_dtype())
+            t |> success(set_device_kv(sch, true), "the scheduler serves device-home sessions")
+            var events : array<SchedEvent>
+            var long_prompt <- prose_ids(cap - UNSERVED_ROOM, 0l)
+            var short_prompt <- prose_ids(33l, 11l)
+            var over_prompt <- prose_ids(cap + 8l, 5l)
+            reset_gpu_cpu_passes()
+            var beside <- make_req(2l, short_prompt, 8l)
+            beside.no_cache = true
+            submit(tr, sch, make_req(1l, long_prompt, 4l * UNSERVED_ROOM))
+            submit(tr, sch, beside)
+            drain(tr, sch, events)
+            let ran_out = unserved_at_cap(t, events, 1l, "the stream that reaches the region's context")
+            t |> equal(ran_out.n_gen, UNSERVED_ROOM + 1l, "... after the prompt's token and one per position the region had left")
+            t |> equal(finished_of(events, 2l).finish, "length", "the stream beside it runs to its budget")
+            var fits <- make_req(3l, long_prompt, 8l)
+            fits.no_cache = true
+            var beside_fits <- make_req(5l, short_prompt, 8l)
+            beside_fits.no_cache = true
+            submit(tr, sch, fits)
+            submit(tr, sch, beside_fits)
+            drain(tr, sch, events)
+            t |> equal(finished_of(events, 3l).finish, "length", "control: the long stream with its budget inside the region runs to it")
+            var tb <- toks_of(events, 2l)
+            var ta <- toks_of(events, 5l)
+            log_gen_texts(tr, "the stream beside the long one (CPU = beside the unserved one, GPU = beside the control)", tb, ta)
+            t |> success(length(tb) == 8 && ids_equal(tb, ta), "... on the tokens it writes beside a stream nothing refuses - both pairs decode as one batch of two rows through the same drain, so their logits are bit-identical: {tb} against {ta}")
+            let evals0 = sch.prefill_evals
+            submit(tr, sch, make_req(4l, over_prompt, 8l))
+            drain(tr, sch, events)
+            unserved_at_cap(t, events, 4l, "a prompt past the region's context, asked at its admission,")
+            t |> equal(sch.prefill_evals, evals0, "... with no prefill call made for it")
+            t |> equal(length(sch.parked), 0, "no stream of the cell left a claim: a no-cache stream parks none, an unserved one neither")
+            sch.turn_close = 1
+            var close <- [100l, 200l]
+            var edge_prompt <- prose_ids(cap - 2l, 7l)
+            var closing <- make_req(6l, edge_prompt, 1l)
+            closing.close_toks := close
+            submit(tr, sch, closing)
+            drain(tr, sch, events)
+            t |> equal(finished_of(events, 6l).finish, "length", "a turn whose closing tokens run past the region's context finishes on its budget, the close not evaled")
+            unserved_span_stream(t, tr, events, short_prompt)
+            t |> equal(pass_count(""), 0l, "the driver passed no call: every unserved call was asked ahead")
+            restore_spec_lanes(pins)
+            delete edge_prompt
+            delete close
+            delete ta
+            delete tb
+            delete long_prompt
+            delete short_prompt
+            delete over_prompt
+            delete events
+            delete sch
+        }
+    }
+}
+
+//! a speculating stream whose reasoning budget queues its forced close on the token that fills a region of `cap` rows: the
+//! plain step the tick owes the close after the round is asked first, and the stream finishes unserved with no token of it
+def private unserved_forced_close_stream(t : T?; tr : Model; cap : int64) {
+    var events : array<SchedEvent>
+    var sch <- create_scheduler(tr, 1l, 4l, 64l, 0l, 0l, mirror_kv_dtype(), true)
+    t |> success(set_device_kv(sch, true), "the budgeted scheduler serves device-home sessions")
+    var prompt <- prose_ids(cap - UNSERVED_ROOM, 0l)
+    var req <- make_req(3l, prompt, 4l * UNSERVED_ROOM)
+    req.think_budget = UNSERVED_ROOM + 1l
+    req.think_marks.opened = true
+    req.think_marks.close <- [11l, 13l]
+    reset_gpu_cpu_passes()
+    submit(tr, sch, req)
+    drain(tr, sch, events)
+    let closed = unserved_at_cap(t, events, 3l, "the stream whose budget queues its forced close at the region's context")
+    t |> equal(closed.n_gen, UNSERVED_ROOM + 1l, "... no token of the close stepped: the budget's last token is the stream's last")
+    t |> equal(pass_count(""), 0l, "the driver passed no call: the close's plain step was never made")
+    delete prompt
+    delete events
+    delete sch
+}
+
+//! the ask on a recurrent model with a draft head, on a load the caller made at `REGIONS_CAPPED_CTX` with the model's
+//! context past it: a rewound position is unserved by name, a round whose rows would pass the region's context steps
+//! plain, a speculating scheduler's stream reaches the region's last position and finishes unserved there, and so does one
+//! whose forced reasoning close is queued at that position
+def regions_unserved_rounds_cell(t : T?; tr : Model; file : string) {
+    unsafe {
+        t |> run("asked ahead, a recurrent state's rewind is unserved by name, and a speculating stream drafts up to the region's context, steps plain where a round would pass it and finishes unserved at it") @capture(& tr)(t : T ?) {
+            if (!mtp_capable_(tr) || !gpu_resident_mtp_device_home_(tr)) {
+                t |> skip("{file}: no draft head whose every seat runs on the device")
+                return
+            }
+            let pins <- pin_spec_lanes()
+            let cap = gpu_device_session_ctx()
+            t |> equal(cap, REGIONS_CAPPED_CTX, "the regions armed at the capped context")
+            var prompt <- prose_ids(40l, 0l)
+            var s <- create_session(tr, mirror_kv_dtype())
+            eval(tr, s, prompt)
+            t |> equal(eval_unserved_why(tr, s), "", "the step at the recurrent state's next position is served")
+            t |> equal(mtp_round_cold_seat(tr, s, s.n_past, 4l), "", "a round inside the region's context is not cold")
+            t |> equal(mtp_round_cold_seat(tr, s, cap - 5l, 4l), "", "a round whose verify ends on the region's last row is not cold")
+            t |> success(find(mtp_round_cold_seat(tr, s, cap - 4l, 4l), CAP_WORDS) >= 0, "a round whose verify would pass that row by one is cold, by name")
+            s.n_past = 20l
+            t |> success(find(eval_unserved_why(tr, s), "the recurrent state is forward-only") >= 0, "a step at a rewound position is unserved by name")
+            t |> success(find(eval_unserved_why(tr, s, 8l), "the recurrent state is forward-only") >= 0, "... and so is a prompt chunk there")
+            delete s
+            var fresh <- create_session(tr, mirror_kv_dtype())
+            t |> success(find(mtp_round_cold_seat(tr, fresh, 0l, 4l), "holds no mirror region") >= 0, "a round for a session that holds no region is cold, by name")
+            let rewound = panic_text() $ {
+                forward(tr, fresh, 1l, 20l)
+            }
+            t |> success(!empty(rewound), "a step at a rewound position, not asked, fails: '{rewound}'")
+            t |> equal(moe_gpu_resident_rows(fresh), -1l, "... having taken no region: the step is passed before any state moves")
+            delete fresh
+            var off_codec <- create_session(tr, off_mirror_dtype())
+            t |> success(find(mtp_round_cold_seat(tr, off_codec, 0l, 4l), "is not the armed mirror codec") >= 0, "a round for a session outside the mirror's codec is cold, by name")
+            delete off_codec
+            delete prompt
+            var events : array<SchedEvent>
+            var short_prompt <- prose_ids(33l, 11l)
+            set_mtp_spec(false)
+            var plain <- create_scheduler(tr, 1l, 4l, 64l, 0l, 0l, mirror_kv_dtype())
+            t |> success(set_device_kv(plain, true), "the plain scheduler serves device-home sessions")
+            var plain_req <- make_req(2l, short_prompt, 8l)
+            plain_req.no_cache = true
+            submit(tr, plain, plain_req)
+            drain(tr, plain, events)
+            t |> equal(finished_of(events, 2l).n_drafted, 0l, "control: a stream of a scheduler that does not speculate drafts nothing")
+            delete plain
+            delete short_prompt
+            set_mtp_spec(true)
+            var sch <- create_scheduler(tr, 1l, 4l, 64l, 0l, 0l, mirror_kv_dtype(), true)
+            t |> success(set_device_kv(sch, true), "the speculating scheduler serves device-home sessions")
+            var long_prompt <- prose_ids(cap - UNSERVED_ROOM, 0l)
+            reset_gpu_cpu_passes()
+            submit(tr, sch, make_req(1l, long_prompt, 4l * UNSERVED_ROOM))
+            drain(tr, sch, events)
+            let ran_out = unserved_at_cap(t, events, 1l, "the speculating stream that reaches the region's context")
+            t |> equal(ran_out.n_gen, UNSERVED_ROOM + 1l, "... after the prompt's token and one per position the region had left")
+            t |> success(ran_out.n_drafted > 0l, "... having drafted on the way ({ran_out.n_drafted} drafts, {ran_out.n_accepted} kept)")
+            t |> equal(pass_count(""), 0l, "the driver passed no call: the rounds near the end stepped plain")
+            delete long_prompt
+            delete events
+            delete sch
+            unserved_forced_close_stream(t, tr, cap)
+            restore_spec_lanes(pins)
         }
     }
 }
@@ -1976,6 +2193,7 @@ def regions_rig_form_rows(t : T?; var h : Held; tr : Model; form : ModelForm; re
     if (form.ctx == REGIONS_CAPPED_CTX) {
         regions_cap_cell(t, tr)
         reset_gpu_cpu_passes()
+        regions_unserved_cell(t, tr)
     } elif (form.host) {
         regions_host_rig_rows(t, h, tr)
     } else {

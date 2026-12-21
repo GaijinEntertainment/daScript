@@ -4456,29 +4456,47 @@ def private rdec_session_codec_gate(s : Session) : RdecGate {
     return RdecGate()
 }
 
-def private rdec_session_codec_ok(s : Session) : bool {
-    let gate = rdec_session_codec_gate(s)
-    if (gate.passes) {
-        rdec_pass_once(gate.kind, gate.a, gate.b)
-        return false
-    }
-    return true
+//! `s`'s recurrent state does not stand at `pos`: forward-only, it serves no step or prompt from there
+def private rdec_rewinds(t : Model; s : Session; pos : int64) : bool => t.config.recr_mask != 0ul && pos != 0l && pos != s.dn_pos
+
+//! the head seats' rungs for `s` through row `end`; none moves state, so a caller can ask them ahead of the seat
+def private rdec_head_seat_gate(s : Session; end : int64) : RdecGate {
+    let codec = rdec_session_codec_gate(s)
+    return codec if (codec.passes)
+    return RdecGate(passes = true, kind = RdecPass.cap, a = end, b = g_rdec_cap) if (end > g_rdec_cap)
+    return RdecGate(passes = true, kind = s.rdec_gen != 0l ? RdecPass.superseded : RdecPass.unhomed) if (!rdec_owns(s, s.rdec_region))
+    return RdecGate()
 }
 
-//! the region a head seat (the draft or the verify) serves `s` in through row `end`, or -1 with the pass counted -
-//! the draft's and the verify's shared decline ladder, every rung of it before any state moves
-def private rdec_head_seat_region(s : Session; end : int64) : int64 {
-    return -1l if (!rdec_session_codec_ok(s))
-    if (end > g_rdec_cap) {
-        rdec_pass_once(RdecPass.cap, end, g_rdec_cap)
-        return -1l
-    }
-    let r = s.rdec_region
-    if (!rdec_owns(s, r)) {
-        rdec_pass_once(s.rdec_gen != 0l ? RdecPass.superseded : RdecPass.unhomed, 0l, 0l)
-        return -1l
-    }
-    return r
+//! a decode step's rungs for `s` at `pos`; none moves state, so a caller can ask them ahead of the step
+def private rdec_step_gate(t : Model; s : Session; pos : int64) : RdecGate {
+    let codec = rdec_session_codec_gate(s)
+    return codec if (codec.passes)
+    return RdecGate(passes = true, kind = RdecPass.cap, a = pos, b = g_rdec_cap) if (pos + 1l > g_rdec_cap)
+    return RdecGate(passes = true, kind = RdecPass.rewind, a = pos, b = s.dn_pos) if (rdec_rewinds(t, s, pos))
+    return RdecGate()
+}
+
+//! the seat serves past `gate`; a pass is counted
+def private rdec_gate_serves(gate : RdecGate) : bool {
+    return true if (!gate.passes)
+    rdec_pass_once(gate.kind, gate.a, gate.b)
+    return false
+}
+
+//! what a passing `gate` passes on
+[cold_path]
+def private rdec_gate_text(gate : RdecGate) : string => rdec_pass_text(gate.kind, gate.a, gate.b)
+
+//! the region a head seat (the draft or the verify) serves `s` in through row `end`, or -1 with the pass counted
+def private rdec_head_seat_region(s : Session; end : int64) : int64 => rdec_gate_serves(rdec_head_seat_gate(s, end)) ? s.rdec_region : -1l
+
+//! why a round of `k` drafts for `s` at `pos` would find the head seats passing, "" where they serve it: a cold round
+//! steps plain, where the one-row seat brings the session's rows to the device
+[hot_path, unused_argument(t)]
+def private rdec_round_cold_why(t : Model; s : Session; pos, k : int64) : string {
+    let gate = rdec_head_seat_gate(s, pos + k + 1l)
+    return gate.passes ? rdec_gate_text(gate) : ""
 }
 
 def private vulkan_resident_draft_go(t : Model; var s : Session; token, row : int64; pick_only : bool) : int64 {
@@ -4907,20 +4925,13 @@ def private vulkan_resident_decode(t : Model; var s : Session; token, pos : int6
 }
 
 def private vulkan_resident_decode_go(t : Model; var s : Session; token, pos : int64) : bool {
-    return false if (!rdec_session_codec_ok(s))
-    if (pos + 1l > g_rdec_cap) {
-        return rdec_pass_fail(RdecPass.cap, pos, g_rdec_cap)
-    }
+    let gate = rdec_step_gate(t, s, pos)
+    return rdec_pass_fail(gate.kind, gate.a, gate.b) if (gate.passes && gate.kind == RdecPass.cap)
+    return false if (!rdec_gate_serves(gate))
     let c = t.config
     let r = rdec_bind_region(t, s)
     if (r < 0l) {
         return false
-    }
-    if (c.recr_mask != 0ul) {
-        if (pos != 0l && pos != s.dn_pos) {
-            rdec_pass_once(RdecPass.rewind, pos, s.dn_pos)
-            return false
-        }
     }
     rdec_row_bind(t, s, r, pos, "one-row decode")
     rdec_block_caps_sync(t)
@@ -7352,7 +7363,7 @@ def private rdec_prefill_gate(t : Model; s : Session; npos, start_pos : int64) :
     if (rdec_hidden_passes(t, s)) {
         return RdecGate(passes = true, kind = RdecPass.hidden)
     }
-    if (start_pos != 0l && t.config.recr_mask != 0ul && start_pos != s.dn_pos) {
+    if (rdec_rewinds(t, s, start_pos)) {
         return RdecGate(passes = true, kind = RdecPass.rewind, a = start_pos, b = s.dn_pos)
     }
     if (start_pos + npos > g_rdec_cap) {
@@ -7984,18 +7995,8 @@ def private vulkan_resident_batch_decode(t : Model; var ws : BatchWorkspace; var
 
 //! all rows or none: one row the driver cannot serve passes the whole step
 def private rdec_batch_rows_served(t : Model; ws : BatchWorkspace; sessions : array<Session?>; nrows : int64) : bool {
-    let c = t.config
     for (i in range64(nrows)) {
-        let s = sessions[i]
-        return false if (!rdec_session_codec_ok(*s))
-        if (ws.positions[i] + 1l > g_rdec_cap) {
-            rdec_pass_once(RdecPass.cap, ws.positions[i], g_rdec_cap)
-            return false
-        }
-        if (c.recr_mask != 0ul && ws.positions[i] != 0l && ws.positions[i] != s.dn_pos) {
-            rdec_pass_once(RdecPass.rewind, ws.positions[i], s.dn_pos)
-            return false
-        }
+        return false if (!rdec_gate_serves(rdec_step_gate(t, *sessions[i], ws.positions[i])))
     }
     return true
 }
@@ -8335,6 +8336,7 @@ def resident_driver_register() {
     register_mtp_tick_streams("vulkan", @@rdec_tick_streams)
     register_mtp_verify_groups_override("vulkan", @@vulkan_resident_verify_groups)
     register_mtp_verify_rows_override("vulkan", @@vulkan_verify_rows_cap)
+    register_mtp_cold_override("vulkan", @@rdec_round_cold_why)
     register_mtp_rollback_override("vulkan", @@vulkan_resident_rollback)
     register_ple_gpu_gate(@@vulkan_ple_gate)
     register_ple_gpu_decode_gate(@@vulkan_ple_gate)   //! the one-row token command gathers the row on device too
@@ -9000,6 +9002,15 @@ def gpu_device_kv_import_(t : Model; var s : Session; var host : Session; npos :
 
 //! The positions one device-home session holds: the armed driver's per-region context.
 def gpu_device_session_ctx_() : int64 => g_rdec_cap
+
+//! `eval_unserved_why`'s answer, from the seats' own rungs
+[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-pass-hydrate")]
+def eval_unserved_why_(t : Model; s : Session; npos : int64; non_causal : bool) : string {
+    return "" if (rdec_claim(t) != ResidentClaim.serves)
+    let gate = npos == 1l && !non_causal ? rdec_step_gate(t, s, s.n_past) : rdec_prefill_gate(t, s, npos, s.n_past)
+    return rdec_gate_text(gate) if (gate.passes)
+    return non_causal ? rdec_pass_text(RdecPass.span, 0l, 0l) : ""
+}
 
 //! The rows the device prefills in one window: a host that prefills a device-home session in chunks makes them at least this long.
 def gpu_device_prefill_window_() : int64 => pf_window_rows()

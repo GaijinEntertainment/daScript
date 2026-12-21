@@ -210,6 +210,7 @@ def private qwen3_codec_within(t : T?; c : Qwen3CodecRows) {
 
 //! one form's collection of the Qwen3-0.6B file's cells into `r`; the regions forms' and the fuse bisect's
 //! own cells run on their load
+[cold_path]
 def private qwen3_rows(t : T?; var r : Qwen3Rows; var m : Model; form : ModelForm) {
     if (form.on_metal) {
         matrix_family_metal(t, m, form, matrix_row_qwen3_0_6b(), r.matrix)
