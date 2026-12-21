@@ -37,3 +37,30 @@ def test_bench_main(t : T?) {
     let help = bench_help("dasllama-cli server-bench")
     t |> success(find(help, "dasllama-cli server-bench") >= 0 && find(help, "--url") >= 0 && find(help, "--only") >= 0, "the help is under the name it is asked by and lists the bench's flags")
 }
+
+[test(description = "The model bench reads a server's own words for its kernels and its program off /v1/stats into its run file, reads none from a server without the route or a port nothing listens on, prints them only when the server named one, and a card's flavor is the first of the tune words or the runner's own")]
+def test_stats_words(t : T?) {
+    with_test_server(type<FakeChatServer>) $(base_url) {
+        let said = stats_words(base_url)
+        t |> success(said.tune == FAKE_STATS_TUNE && said.exec == FAKE_STATS_EXEC, "both words, as the server spells them: {said.tune}, {said.exec}")
+        let out = path_join(test_temp_dir(), "stats_words_{ref_time_ticks()}.json")
+        t |> equal(bench_main(eyeball_args(base_url, out), "bench"), 0)
+        var res : RunOut
+        t |> success(sscan_json(fread(out), res) && res.bench.tune == FAKE_STATS_TUNE && res.bench.exec == FAKE_STATS_EXEC, "a run's file carries the words")
+        delete res
+        remove(out)
+    }
+    with_test_server(type<HvWebServer>) $(bare_url) {
+        let none = stats_words(bare_url)
+        t |> success(empty(none.tune) && empty(none.exec), "control: a server with no /v1/stats says neither")
+    }
+    let dead = stats_words("http://127.0.0.1:1")
+    t |> success(empty(dead.tune) && empty(dead.exec), "a port nothing listens on says neither")
+    t |> equal(stats_words_line(StatsWords()), "", "no word: no line")
+    let line = stats_words_line(StatsWords(tune = "fat", exec = "exe-native"))
+    t |> success(find(line, "kernels fat") >= 0 && find(line, "program exe-native") >= 0, "both words on the line: {line}")
+    t |> success(!empty(stats_words_line(StatsWords(exec = "jit"))), "one word alone still prints")
+    t |> equal(card_flavor("", "stock"), "stock", "a server that says nothing: the runner's own flavor")
+    t |> equal(card_flavor("fat", "tuned"), "fat", "one word is the flavor")
+    t |> equal(card_flavor(FAKE_STATS_TUNE, "tuned"), "untuned", "the first word of several")
+}

@@ -371,7 +371,7 @@ def private asr_measure_spec(spec : AsrModelSpec; reps, threads : int; var jsonM
     var leg_ok = true   // nolint:LINT003,LINT019 — falsified in the apple static_if half; the linux flavor sees it const
     var run = BenchRun(engine = "das", backend = gpu ? "metal" : "cpu",   // accel is the FLAVOR, like the LLM rows
         flavor = flavor_stamp(accel ? "accel" : "tuned"),
-        exec_fmt = asr_exec_fmt(m),
+        exec_fmt = asr_exec_fmt(m), exec_tier = exec_tier_word(),
         workload = asr_workload(spec), box = box_name(), threads = threads,
         date = format_time(get_clock(), "%Y-%m-%d"), cmd = bench_cmd_line(), env = bench_env_line(),
         sha = run_capture("git rev-parse --short=9 HEAD", true), version = das_version(),
@@ -679,7 +679,7 @@ def private image_cell_main(model, mmproj, image, prompt, json_path : string; re
                     print("lcpp_bench --image: the timed reply is EMPTY - no cell minted (try --image-think for a model whose suppress form derails it)\n")
                 } else {
                     var run = BenchRun(engine = "das", backend = gpu ? "metal" : (vk_served ? "vulkan" : "cpu"), flavor = flavor_stamp(accel ? "accel" : "tuned"),
-                    exec_fmt = "tower {vision_family(emb)} {vision_exec_fmt(emb)}; {model_exec_fmt(m)}",
+                    exec_fmt = "tower {vision_family(emb)} {vision_exec_fmt(emb)}; {model_exec_fmt(m)}", exec_tier = exec_tier_word(),
                     workload = "image-chat", box = box_name(), threads = threads,
                     date = format_time(get_clock(), "%Y-%m-%d"), cmd = bench_cmd_line(), env = bench_env_line(),
                     sha = run_capture("git rev-parse --short=9 HEAD", true), version = das_version(),
@@ -804,7 +804,7 @@ def private tts_cell_main(model, voice_arg, json_path : string; sentences, reps,
                 ok = false
             }
             var run = BenchRun(engine = "das", backend = backend, flavor = flavor_stamp(accel ? "accel" : "tuned"),
-                exec_fmt = "{m.kind} {tts_serves_q8() ? "q8" : "f32"} lane",
+                exec_fmt = "{m.kind} {tts_serves_q8() ? "q8" : "f32"} lane", exec_tier = exec_tier_word(),
                 workload = "tts", box = box_name(), threads = threads,
                 date = format_time(get_clock(), "%Y-%m-%d"), cmd = bench_cmd_line(), env = bench_env_line(),
                 sha = run_capture("git rev-parse --short=9 HEAD", true), version = das_version(),
@@ -1789,7 +1789,7 @@ def main() : int {
         }
         // the exec REQUEST (exe-native / -jit / interpreted) + the armed GPU tier are stamped;
         // a jit run that produced nothing logs its own LLVM JIT error beside this
-        let exec_state = is_standalone_exe() ? "exe-native" : (jit_enabled() ? "jit" : "INTERPRETED")
+        let exec_state = exec_tier_word()
         let gpu_seg = moe_gpu_tier_installed() ? " | gpu {gpu_tier_status_().backend}" : ""
         say(fmt, "config: dim={c.dim} layers={c.n_layers} vocab={c.vocab_size} | backend {active_kernel_backend()} (batch {active_batch_backend()}) | {exec_state}{gpu_seg} | t{threads} affinity {pinned ? "hard" : "env/off"} | pp{plen} tg{ngen} x {reps} reps\n")
         modelArch = "{t.arch}"
@@ -2179,6 +2179,7 @@ def main() : int {
         tune_sha = tune_manifest_sha(),
         noise = tune_manifest_noise(),
         exec_fmt = execFmt,
+        exec_tier = exec_tier_word(),
         hardware = hw,
         tests <- tests_of(results))
     dr.files |> emplace(file_identity(mpath, "weights"))
