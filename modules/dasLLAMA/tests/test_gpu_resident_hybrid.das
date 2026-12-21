@@ -526,6 +526,7 @@ def private two_state_shapes_metal(t : T?; var m : Model) {
 }
 
 //! one form's collection of the Q8_0 file's cells into `r`; the one- and two-region forms' own cells run on their load
+[cold_path]
 def private hybrid_q8_rows(t : T?; var r : HybridQ8Rows; var m : Model; form : ModelForm) {
     if (form.on_metal) {
         matrix_hybrid_metal(t, m, form, matrix_hybrid_qwen35_0_8b(), r.matrix)
@@ -567,6 +568,8 @@ def private hybrid_q8_rows(t : T?; var r : HybridQ8Rows; var m : Model; form : M
         regions_scheduler_handoff_rows(r.regions, m)
         regions_scheduler_paged_cell(t, m)
         regions_checkpoint_adopt_cell(t, m)
+        regions_hostless_zero_cell(t, m)
+        regions_hostless_state_cell(t, m)
         regions_pool_cell(t, m)
         regions_context_file_cell(t, m)
     } elif (form.on_gpu && form.kv_asked) {

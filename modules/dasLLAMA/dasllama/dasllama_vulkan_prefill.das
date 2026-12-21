@@ -506,9 +506,7 @@ def private pf_dn_zero_region(raw : VkCommandBuffer; var h : VkHaz; r : int64) {
     vhz_dep(raw, h, 0u, VHZ_DNST | VHZ_DNSM, true)
     for (L in g_rd.layers) {
         if (L.recurrent) {
-            let st & = unsafe(L.dn[r])
-            cmd_fill_zero(raw, st.state_dev, st.state_byte_off, st.slot_state_bytes)
-            cmd_fill_zero(raw, st.smalls_dev, st.hist_off * 4l, st.ring_image_bytes)
+            dnd_zero_slot(raw, L.dn[r], 0)
         }
     }
 }

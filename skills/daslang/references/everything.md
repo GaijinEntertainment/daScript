@@ -3265,7 +3265,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 
 - `create_prefix_cache` - A prefix cache for one `create_kv_pool` pool: streams donate KV pages (`prefix_insert`), later requests with the same prefix attach them (`prefix_attach`); `max_groups` caps the pages (0 = unbounded).
 - `prefix_attach` - Attach the longest cached prefix of `prompt` to a FRESH paged `session` of `pool`: matched pages join the session's block table and `n_past` advances past them, so the caller prefills only the tail.
-- `prefix_attach_state_split` - Attach the deepest recurrent checkpoint opening `prompt` apart: its pages shared into `pages` (a fresh session of `pool` that only reads them), its state into `state`.
+- `prefix_attach_state_split` - Attach the deepest recurrent checkpoint opening `prompt` apart: its pages shared into `pages` (a fresh session of `pool` that only reads them), its state lent to `take` with its positions.
 - `prefix_chain_list` - Snapshot of the cache's donated chains for dashboards: per donation — page-covered token count, live pages, hit count, born/last-hit ticks, and the caller-provided preview.
 - `prefix_checkpoint_at` - Where a recurrent `session`'s prefill of `prompt` should stop for a `prefix_insert`, after `prefix_attach` matched `matched` tokens: `stable_at` (`render_turn_marked`'s opening) when the caller knows it, else the longest opening an earlier checkpoint shares.
 - `prefix_file_restore` - Read the context file at `path` into the cache, as a finished turn's donation: a prompt opening with its tokens (`ids`) attaches there and prefills only the rest.
@@ -3290,7 +3290,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `gpu_device_kv_evict_first` - A parked `claim` whose rows another region holds whole gives its region up `first` when a fresh session needs one, and returns to its least recently used order once `first` is false; a no-op off a home that keeps its own regions (Metal).
 - `gpu_device_kv_export` - Copy the rows `[lo, hi)` the region of a live or parked `claim` holds down into the paged `host` session's pages (grown to `hi`), so a prefix cache keeps them past the region.
 - `gpu_device_kv_floor` - The fewest rows a copy or an adoption of `claim` takes: under that the ring layers no longer hold the opening.
-- `gpu_device_kv_import` - Bring the first `npos` rows of the paged `host` session up into a region for the fresh device-home `session`, whose `n_past` becomes `npos`; a recurrent state goes in the session's host arrays first.
+- `gpu_device_kv_import` - Bring the first `npos` rows of the paged `host` session up into a region for the fresh device-home `session`, whose `n_past` becomes `npos`; a recurrent model's checkpoint goes through the overload that takes its `snap`.
 - `gpu_device_kv_parked_pos` - The position a kept `claim`'s recurrent state stands at - the one row count `gpu_device_kv_adopt` may take on a recurrent model; 0 where the claim is gone or the model keeps no recurrent state.
 - `gpu_device_kv_parked_snapshot` - The recurrent state a parked `claim` keeps at position `at` (where its state stands, or a checkpoint), copied off the device into `into` (moved in; `prefix_take_spare` hands one whose arrays keep their room) shaped as `like`; `pos` -1 where none stands at `at`.
 - `gpu_device_kv_pool_armed` - Whether a paged scheduler keeps its device-home streams' openings in its prefix cache too (`DASLLAMA_DEVICE_POOL` not off; under auto a Metal scheduler whose pool does not fit keeps none).

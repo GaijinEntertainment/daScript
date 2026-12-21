@@ -102,6 +102,13 @@ def private d_dn_prefill_own(l : int64; stp : float?; histp : float?) {
     g_dn_prefill_own_l = l
 }
 
+var private g_dn_own_zero_l = -1l
+
+[unused_argument(stp, histp)]
+def private d_dn_own_zero(l : int64; stp : float?; histp : float?) {
+    g_dn_own_zero_l = l
+}
+
 [unused_argument(cls_block, cls_fmt, cap, supp)]
 def private d_set_cls(cls_block : int64; cls_fmt : int; cap : float; supp : array<int64>) {}
 
@@ -536,11 +543,15 @@ def test_rdec_head_warm_seat(t : T?) {
     }
 }
 
-[test(description = "The hybrid deltanet seats install apart and forward the layer, beta/alpha offset, uploaded row count, owned state pointer and prefill slot handoff to their doubles")]
+[test(description = "The hybrid deltanet seats install apart and forward the layer, beta/alpha offset, uploaded row count, owned state pointer and prefill slot handoff to their doubles; the zeroing seat unset panics by name")]
 def test_rdec_dn_seats(t : T?) {
     t |> run("the hybrid seats install separately and forward what they are handed") @(t : T?) {
         t |> success(!rdec_dn_installed(), "no hybrid seats before their install")
-        install_moe_gpu_resident_dn(@@d_set_dn_layer, @@d_upload_dn_ba, @@d_dn_own, @@d_dn_prefill_own)
+        let unset = panic_text() $ {
+            rdec_dn_own_zero(0l, null, null)
+        }
+        t |> success(find(unset, "zero-fill hit without") >= 0, "the zeroing seat unset panics by name: '{unset}'")
+        install_moe_gpu_resident_dn(@@d_set_dn_layer, @@d_upload_dn_ba, @@d_dn_own, @@d_dn_prefill_own, @@d_dn_own_zero)
         t |> success(rdec_dn_installed(), "the hybrid install must flip its witness")
         rdec_set_dn_layer(3l, 1l, 2l, 3l, -1l, -1l, 4l, 5l, 6l, 4096l, 0, 0, 0, 0, 0, 0, 0, 0, null, null, null, null)
         t |> equal(g_dn_layer_l, 3l)
@@ -557,6 +568,8 @@ def test_rdec_dn_seats(t : T?) {
             t |> equal(g_dn_own_state, intptr(addr(st[0])))
             rdec_dn_prefill_own(5l, addr(st[0]), addr(st[4]))   // the prefill's slot handoff seat forwards like the owner bind
             t |> equal(g_dn_prefill_own_l, 5l)
+            rdec_dn_own_zero(6l, addr(st[0]), null)
+            t |> equal(g_dn_own_zero_l, 6l, "the zeroing seat forwards its layer")
         }
     }
 }

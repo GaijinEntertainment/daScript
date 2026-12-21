@@ -998,9 +998,11 @@ def regions_device_home_rows(var h : Held; tr : Model) {
     var pa <- prompt_a()
     var pb <- prompt_b()
     var al <- alone_runs(tr, pa, pb)
+    let prefill_was = resident_prefill_allowed()
     set_resident_prefill_allowed(false)   // the server's setting: the pin binds host-cached sessions, a device-home one prefills on the device all the same
     with_device_pair(tr, pa, pb) $(var sa; var sb) {
         h |> held_equal(length(sa.key_cache) + length(sa.value_cache), 0, "a device-home session allocates no host cache")
+        h |> held_equal(long_length(sa.dn_state) + long_length(sa.dn_conv_state), 0l, "nor a host copy of its recurrent state")
         hold_equal(h, tr, sa.logits, al.ra[0], al.ra[1], "device-home A's prefill")
         hold_equal(h, tr, sb.logits, al.rb[0], al.rb[1], "device-home B's prefill")
         let half = STEPS / 2l
@@ -1025,7 +1027,7 @@ def regions_device_home_rows(var h : Held; tr : Model) {
                 hold_equal(h, tr, sb.logits, al.rb[st + 1l], al.rb[st], "device-home batched step {st}, row B")
             }
         }
-        set_resident_prefill_allowed(true)
+        set_resident_prefill_allowed(prefill_was)
         h |> held_served("the device served every call, the prefills under the pin among them")
     }
     delete al
@@ -1148,6 +1150,115 @@ def regions_park_adopt_recurrent_cell(t : T?; tr : Model) {
             delete prompt
             delete head
             delete tail
+        }
+    }
+}
+
+//! a device-home session's slots zeroed on the card: its own first token, and the stream whose slots it took
+def regions_hostless_zero_cell(t : T?; tr : Model) {
+    unsafe {
+        t |> run("a device-home session's first token steps from zero on regions whose slots hold what another stream left") @capture(& tr)(t : T ?) {
+            var prompt <- prose_ids(40l, 0l)
+            var less <- [for (i in range64(39l)); prompt[i]]
+            var first <- [prompt[0]]
+            var rest <- [for (i in range64(39l)); prompt[1l + i]]
+            var whole <- device_session(tr)
+            eval(tr, whole, prompt)
+            var want <- logits_of(whole, tr.config.vocab_size)
+            var shorter <- device_session(tr)
+            eval(tr, shorter, less)
+            var control <- logits_of(shorter, tr.config.vocab_size)
+            gpu_device_kv_park(whole)
+            gpu_device_kv_park(shorter)
+            delete whole
+            delete shorter
+            var s <- device_session(tr)
+            eval(tr, s, first)
+            eval(tr, s, rest)
+            hold_within(t, tr, s.logits, want, control, "one token then the rest against the whole prompt in one call, whose window zero-fills its own slots")
+            gpu_device_kv_park(s)
+            var blank : DnSnapshot
+            var gone <- gpu_device_kv_snapshot(s, s.dn_pos, blank)
+            t |> equal(gone.pos, -1l, "a parked session's state is its claim's: a snapshot of the session answers none")
+            delete gone
+            delete s
+            delete control
+            delete want
+            delete rest
+            delete first
+            delete less
+            delete prompt
+        }
+        t |> run("a host-cached stream whose slots a device-home session zeroed steps on from its own state") @capture(& tr)(t : T ?) {
+            var prompt <- prose_ids(40l, 0l)
+            var first <- [prompt[0]]
+            var alone <- create_session(tr, mirror_kv_dtype())
+            eval(tr, alone, prompt)
+            var control <- logits_of(alone, tr.config.vocab_size)
+            eval(tr, alone, first)
+            var want <- logits_of(alone, tr.config.vocab_size)
+            delete alone
+            var kept <- create_session(tr, mirror_kv_dtype())
+            eval(tr, kept, prompt)
+            var da <- device_session(tr)
+            var db <- device_session(tr)
+            eval(tr, da, first)
+            eval(tr, db, first)
+            gpu_device_kv_park(da)
+            gpu_device_kv_park(db)
+            delete da
+            delete db
+            eval(tr, kept, first)
+            hold_within(t, tr, kept.logits, want, control, "the host-cached stream's step after each region went to a device-home session from zero")
+            delete kept
+            delete want
+            delete control
+            delete first
+            delete prompt
+        }
+    }
+}
+
+//! a discrete home's device-home session keeps its recurrent state in its region's slots alone
+def regions_hostless_state_cell(t : T?; tr : Model) {
+    unsafe {
+        t |> run("a device-home session's recurrent state is the card's alone: no host array, a host snapshot and a lost slot refused by name, a refused import back at position 0") @capture(& tr)(t : T ?) {
+            var s <- device_session(tr)
+            let sized = dn_state_len(s) + dn_conv_len(s)
+            let host = long_length(s.dn_state) + long_length(s.dn_conv_state)
+            t |> equal(sized, dn_state_floats(tr.config), "the session answers the size of its recurrent state")
+            t |> equal(host, 0l, "no host array holds it")
+            var prompt <- prose_ids(40l, 0l)
+            eval(tr, s, prompt)
+            let taken = panic_text() $ {
+                var snap <- dn_snapshot_take(s)
+                delete snap
+            }
+            t |> success(find(taken, "on the card alone") >= 0, "a host snapshot of it is refused by name: '{taken}'")
+            var blank : DnSnapshot
+            var snap <- gpu_device_kv_snapshot(s, s.dn_pos, blank)
+            t |> equal(snap.pos, s.dn_pos, "its state copies off the region where it stands")
+            var bare <- device_session(tr)
+            dn_snapshot_restore(bare, snap)
+            t |> success(!bare.dn_from_zero, "a restore alone leaves no state from zero: a step with no import behind it is refused, never zeroed")
+            delete bare
+            var up <- device_session(tr)
+            var none <- device_session(tr)
+            t |> success(!gpu_device_kv_import(tr, up, none, 0l, snap), "an import of no rows is refused")
+            t |> success(up.dn_pos == 0l && up.dn_from_zero, "the refused import leaves the session at position 0, its state from zero")
+            delete none
+            delete up
+            delete snap
+            moe_gpu_dn_release(s.dn_owner.state_lo, s.dn_owner.state_hi)
+            var next <- [prompt[0]]
+            let lost = panic_text() $ {
+                eval(tr, s, next)
+            }
+            t |> success(find(lost, "keeps no host copy") >= 0, "a slot the session lost past position 0 is refused by name: '{lost}'")
+            gpu_device_kv_park(s)
+            delete next
+            delete prompt
+            delete s
         }
     }
 }

@@ -789,7 +789,12 @@ def test_prefix_pool_carrier(t : T?) {   // nolint:STYLE038 — one pool and cac
         t |> equal(10l, prefix_state_match_len_(cache, prompt), "the probe reads the deepest checkpoint opening the prompt")
         var taker <- mk_recurrent(c, pool, 0l)
         let hits0 = cache.n_state_hits
-        t |> equal(10l, prefix_attach_state_split_(cache, pool, carrier, taker, prompt))
+        let attached = prefix_attach_state_split_(cache, pool, carrier, prompt) $(var kept : DnSnapshot; at : int64) : bool {
+            t |> equal(10l, at, "the taker is told the checkpoint's count")
+            dn_snapshot_restore(taker, kept)
+            return true
+        }
+        t |> equal(10l, attached)
         t |> equal(cache.states[1].groups[2], carrier.block_table[2], "the page of the last row is shared, not copied: the carrier only reads it")
         t |> equal(3, length(carrier.block_table))
         t |> equal(10l, carrier.n_past)
@@ -801,13 +806,24 @@ def test_prefix_pool_carrier(t : T?) {   // nolint:STYLE038 — one pool and cac
         t |> equal(0l, prefix_state_match_len_(cache, other), "a prompt no checkpoint opens: nothing")
         let refs_miss = live_refs(pool)
         let hits_miss = cache.n_state_hits
-        t |> equal(0l, prefix_attach_state_split_(cache, pool, carrier, taker, other),
-            "an attach apart no checkpoint opens attaches nothing")
+        var asked = false
+        let missed = prefix_attach_state_split_(cache, pool, carrier, other) $ [unused_argument(kept, at)] (var kept : DnSnapshot; at : int64) : bool {
+            asked = true
+            return true
+        }
+        t |> equal(0l, missed, "an attach apart no checkpoint opens attaches nothing")
+        t |> success(!asked, "and lends no state")
         t |> equal(3, length(carrier.block_table), "the miss shares no page")
         t |> equal(10l, carrier.n_past)
         t |> equal(refs_miss, live_refs(pool), "and takes no page reference")
         t |> equal(10l, taker.dn_pos, "nor restores a state")
         t |> equal(hits_miss, cache.n_state_hits, "and counts no hit")
+        release_kv_pages_(carrier)
+        carrier.n_past = 0l
+        let refused = prefix_attach_state_split_(cache, pool, carrier, prompt) $ [unused_argument(kept, at)] (var kept : DnSnapshot; at : int64) : bool {
+            return false
+        }
+        t |> equal(0l, refused, "a taker that refuses the state attaches no position")
         release_kv_pages_(carrier)
         release_kv_pages_(dev)
         release_kv_pages_(dev10)

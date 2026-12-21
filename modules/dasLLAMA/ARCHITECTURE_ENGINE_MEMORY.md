@@ -162,6 +162,12 @@ table one a row shard. The meta's own buffer holds what it synthesizes: the 1 + 
 deltanet's smalls and the joined head projection in the checkpoint's dtype. All of it lives for the load alone - the meta is
 freed when the load, or the mint, returns.
 
+### A discrete home's device-home session holds a key a layer for its recurrent state {#device-home-session-host-bytes}
+
+A device-home session of a discrete home allocates no host array for its recurrent state
+(`ARCHITECTURE_GPU_VULKAN_DECODE.md#dn-step-owner`): the two arrays, 19 MiB on Qwen3.5-0.8B Q8_0, stay empty. In their
+place it holds `Session.dn_keys`, `4 x n_layers` bytes: 96 at 24 layers, 256 at 64.
+
 ### The Metal home's K/V arena and checkpoint rows hold a session's whole state on the device {#metal-kv-arena-bytes}
 
 The Metal home keeps every session's K/V in one device buffer (`arena_open`,

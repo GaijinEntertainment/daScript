@@ -298,9 +298,10 @@ def prefix_state_match_len_(cache : PrefixCache; prompt : array<int64>) : int64 
 }
 
 //! The deepest checkpoint opening `prompt`, attached apart: every page it holds shared into `pages` (a fresh session of the
-//! pool that reads them and writes nothing - a device's upload), its state restored into `state`; the count, 0 where none does
+//! pool that reads them and writes nothing - a device's upload), then its state lent to `take` with its count; the count
+//! where `take` took it, 0 where none opens the prompt or `take` refused - the pages then stay shared for the caller to release
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#device-home-pool")]
-def prefix_attach_state_split_(var cache : PrefixCache; var pool : KVPool; var pages : Session; var state : Session; prompt : array<int64>) : int64 {
+def prefix_attach_state_split_(var cache : PrefixCache; var pool : KVPool; var pages : Session; prompt : array<int64>; take : block<(var snap : DnSnapshot; n : int64) : bool>) : int64 {
     let best = prefix_state_best(cache, prompt)
     return 0l if (best < 0)
     pages.block_table |> reserve(length(cache.states[best].groups))
@@ -310,9 +311,9 @@ def prefix_attach_state_split_(var cache : PrefixCache; var pool : KVPool; var p
     }
     let n = long_length(cache.states[best].tokens)
     pages.n_past = n
-    dn_snapshot_restore(state, cache.states[best].snap)
+    let took = invoke(take, cache.states[best].snap, n)
     prefix_state_hit(cache, best)
-    return n
+    return took ? n : 0l
 }
 
 //! Whether a checkpoint of the first `n` of `tokens` stands. One that does is used now, and a stop at a shared position
@@ -755,8 +756,8 @@ def private context_header_why(c : Config; pool : KVPool; h : ContextHeader; row
     if (h.keyed == 0l && context_keyed(pool) != 0l) {
         return "the file's pages hold no indexer keys of their own (a home with no indexer recorded it), and this server's sessions pick their attention's keys off them"
     }
-    let state = long_length(s.dn_state)
-    let conv = long_length(s.dn_conv_state)
+    let state = dn_state_len(s)
+    let conv = dn_conv_len(s)
     let ple_hist = long_length(s.ple_conv_hist)
     if (h.conv != conv || h.state != state || h.ple_hist != ple_hist || (h.checkpoints > 0l) != (h.state > 0l)) {
         return "the file's recurrent state ({h.checkpoints} checkpoints of {h.state} state, {h.conv} conv and {h.ple_hist} window floats) is not this model's ({state}, {conv}, {ple_hist})"

@@ -218,7 +218,7 @@ def cuda_install_seats() {
         @@cud_rdec_kv_sync, @@cud_rdec_kv_read)
     install_moe_gpu_resident_regions(@@cud_rdec_select_region)
     install_moe_gpu_resident_batch(@@cud_rdec_token_n, @@cud_rdec_token_n_rows)
-    install_moe_gpu_resident_dn(@@cud_rdec_set_dn_layer, @@cud_rdec_upload_dn_ba, @@cud_rdec_dn_own, @@cud_rdec_prefill_dn_own)
+    install_moe_gpu_resident_dn(@@cud_rdec_set_dn_layer, @@cud_rdec_upload_dn_ba, @@cud_rdec_dn_own, @@cud_rdec_prefill_dn_own, @@cud_rdec_dn_own_zero)
     install_moe_gpu_resident_site_feeds(true)
     install_moe_gpu_resident_moe(@@cud_rdec_moe_ok, @@cud_rdec_prepare_moe, @@cud_rdec_set_moe_layer, @@cud_rdec_set_moe_experts)
     install_moe_gpu_resident_bias(@@cud_rdec_upload_bias)

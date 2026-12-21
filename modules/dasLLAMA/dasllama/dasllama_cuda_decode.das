@@ -2372,10 +2372,15 @@ def private crd_dn_drop_slot(var st : CudDnSlot) {
 }
 
 def private crd_dn_send_home(var st : CudDnSlot) {
-    if (st.own.dirty) {
+    if (dn_slot_writes_back(st.own)) {
         crd_dn_flush_down(st)
     }
     crd_dn_drop_slot(st)
+}
+
+def private crd_dn_zero_slot(st : CudDnSlot; par : int) {
+    cuda_memset_d8(st.state_dev + uint64(st.state_byte_off), 0u8, uint64(st.slot_state_bytes), g_cud.stream)
+    cuda_memset_d8(st.smalls_dev + uint64(st.hist_float_off * 4l + int64(par) * st.ring_image_bytes), 0u8, uint64(st.ring_image_bytes), g_cud.stream)
 }
 
 def private crd_dn_state_upload(var st : CudDnSlot; stp : float const?; histp : float const?; cur_par : int) {
@@ -2393,11 +2398,25 @@ def cud_rdec_dn_own(l : int64; stp : float?; histp : float?) {
     let slot = g_crd.region
     var st & = unsafe(L.dn[slot])
     return if (dn_slot_holds(st.own, stp))
+    dn_require_host_copy(l, histp)
     crd_state_settle()   // another session's state takes the slot: a chained step on the old owner's is discarded first
-    if (st.own.valid && st.own.dirty) {
+    if (dn_slot_writes_back(st.own)) {
         crd_dn_flush_down(st)
     }
     crd_dn_state_upload(st, stp, histp, g_crd.dn_parity[slot])
+}
+
+//! layer `l`'s slot in the selected region zeroed where it stands and bound to the session `stp` / `histp` name
+[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#dn-step-owner")]
+def cud_rdec_dn_own_zero(l : int64; stp : float?; histp : float?) {
+    cud_bind()
+    let slot = g_crd.region
+    var st & = unsafe(g_crd.layers[l].dn[slot])
+    crd_state_settle()
+    crd_dn_send_home(st)
+    let par = g_crd.dn_parity[slot]
+    crd_dn_zero_slot(st, par)
+    dn_slot_bind(st.own, stp, histp, par, false)
 }
 
 //! After a resident prefill, hand recurrent layer `l`'s device slot to the session `stp` / `histp` name (valid, dirty, bound)
@@ -2489,9 +2508,7 @@ def private crd_dn_zero_fresh(r : CudRdec; wsegs : array<RdecPfSeg>) {
         continue if (ws.pos0 != 0l)
         for (L in r.layers) {
             continue if (!L.recurrent)
-            let st & = unsafe(L.dn[ws.region])
-            cuda_memset_d8(st.state_dev + uint64(st.state_byte_off), 0u8, uint64(st.slot_state_bytes), g_cud.stream)
-            cuda_memset_d8(st.smalls_dev + uint64(st.hist_float_off * 4l), 0u8, uint64(st.ring_image_bytes), g_cud.stream)
+            crd_dn_zero_slot(L.dn[ws.region], 0)
         }
     }
 }

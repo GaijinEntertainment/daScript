@@ -279,10 +279,10 @@ host-cached session in the mirror codec stays served. Ahead of each engine call 
   fault in).
 - **Up.** At admission (`device_attach`) the parked claim sharing the longest opening is weighed against the cache's longest
   (`prefix_state_match_len`, `prefix_match_len`); the device's is taken where it is as long - it costs no copy - and the pool's
-  where it is longer: `prefix_attach_state_split` shares the checkpoint's pages into the carrier and restores its state into
-  the fresh session's host arrays, and `gpu_device_kv_import` binds a region to the session and takes the rows up, the state
-  following at the session's next prefill, which hands its host arrays to the region's slots (`rdec_dn_prefill_entry`). A
-  dense model attaches pages the usual way (`prefix_attach`) into the carrier.
+  where it is longer: `prefix_attach_state_split` shares the checkpoint's pages into the carrier and lends its state to the
+  scheduler's block, where `gpu_device_kv_import` binds a region to the session, takes the rows up and uploads the state from
+  the checkpoint's arrays into the region's slots as the session's own (`gpu_device_dn_import_`) - a discrete home's session has
+  no host array for it (`ARCHITECTURE_GPU_VULKAN_DECODE.md#dn-step-owner`). A dense model attaches pages the usual way (`prefix_attach`) into the carrier.
 - **Budget.** The pool is the host cache, so its bounds are `--prefix-state-mb` and `--prefix-states` with their accounting -
   every snapshot plus each held page once - and their order: tails used longest ago first, openings only when no tail stands
   (`#prefix-recurrent-checkpoints`). A dense model's pages fall under `prefix_groups`. The server's quarter of RAM is the

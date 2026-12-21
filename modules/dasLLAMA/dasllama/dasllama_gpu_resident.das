@@ -3993,21 +3993,26 @@ def private rdec_dn_row_own(var s : Session; c : Config; pos : int64) {
     rdec_dn_own_all(s, c.n_layers)
 }
 
-//! every recurrent layer's state and conv history of `s` handed to the driver - the window chain's seat under `prefill`
-[hot_path]
-def private rdec_dn_own_all(var s : Session; n_layers : int64; prefill : bool = false) {
+//! every recurrent layer's state and conv history of `s` handed to the driver; under `held` the slots already hold the
+//! session's state (a prefill, an adopt or an import landed it) and are bound where they stand
+[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#dn-step-owner")]
+def private rdec_dn_own_all(var s : Session; n_layers : int64; held : bool = false) {
+    let hostless = dn_hostless(s)
     for (l in range64(n_layers)) {
         continue if (s.dn_state_prefix[l] < 0l)
         unsafe {
-            let stp = addr(s.dn_state[s.dn_state_prefix[l]])
-            let histp = addr(s.dn_conv_state[s.dn_conv_prefix[l]])
-            if (prefill) {
+            let stp = hostless ? addr(s.dn_keys[l]) : addr(s.dn_state[s.dn_state_prefix[l]])
+            let histp = hostless ? null : addr(s.dn_conv_state[s.dn_conv_prefix[l]])
+            if (held) {
                 rdec_dn_prefill_own(l, stp, histp)
+            } elif (s.dn_from_zero) {
+                rdec_dn_own_zero(l, stp, histp)
             } else {
                 rdec_dn_own(l, stp, histp)
             }
         }
     }
+    s.dn_from_zero = false
 }
 
 var private @scratch g_rdec_one_tok : array<int64>   //! the token's id as the gather's one-row list
@@ -8793,17 +8798,11 @@ def private rdec_peek_snapshot(like : Session; slot : int; var into : DnSnapshot
     snap.ple_hist |> clear()
     snap.ple_prev |> clear()
     snap.mtp_h |> clear()
-    snap.state |> reserve(long_length(like.dn_state))
-    snap.state |> resize_no_init(long_length(like.dn_state))   //! every float is the peek's
-    snap.conv |> reserve(long_length(like.dn_conv_state))
-    snap.conv |> resize_no_init(long_length(like.dn_conv_state))
-    g_rdec_pool_dsts |> clear()
-    for (l in range64(long_length(like.dn_state_prefix))) {
-        continue if (like.dn_state_prefix[l] < 0l)
-        unsafe {
-            g_rdec_pool_dsts |> push(RdecDnDst(l = l, stp = addr(snap.state[like.dn_state_prefix[l]]), histp = addr(snap.conv[like.dn_conv_prefix[l]])))
-        }
-    }
+    snap.state |> reserve(dn_state_len(like))
+    snap.state |> resize_no_init(dn_state_len(like))   //! every float is the peek's
+    snap.conv |> reserve(dn_conv_len(like))
+    snap.conv |> resize_no_init(dn_conv_len(like))
+    rdec_snapshot_dsts(like, snap)
     var held = rdec_dn_peek(int64(slot), g_rdec_pool_dsts)
     g_rdec_pool_dsts |> clear()
     if (held && !empty(like.ple_conv_hist)) {
@@ -8820,6 +8819,17 @@ def private rdec_peek_snapshot(like : Session; slot : int; var into : DnSnapshot
 
 var private @scratch g_rdec_pool_spans : array<RdecKvSpan>
 var private @scratch g_rdec_pool_dsts : array<RdecDnDst>
+
+//! `g_rdec_pool_dsts` = one row a recurrent layer of `like`, naming that layer's floats in `snap`'s arrays
+def private rdec_snapshot_dsts(like : Session; var snap : DnSnapshot) {
+    g_rdec_pool_dsts |> clear()
+    for (l in range64(long_length(like.dn_state_prefix))) {
+        continue if (like.dn_state_prefix[l] < 0l)
+        unsafe {
+            g_rdec_pool_dsts |> push(RdecDnDst(l = l, stp = addr(snap.state[like.dn_state_prefix[l]]), histp = addr(snap.conv[like.dn_conv_prefix[l]])))
+        }
+    }
+}
 
 //! positions [lo, hi) of every K/V-owning layer, and the NextN head's [lo, head_hi) where `head_hi` > `lo`, between `host`'s
 //! cache and the selected region in one batch (`rdec_kv_spans_move`); a shared-KV layer's rows move once, through its donor
@@ -8974,7 +8984,7 @@ def gpu_device_kv_snapshot_(var s : Session; at : int64; var into : DnSnapshot) 
     var snap <- held ? rdec_peek_snapshot(s, slot, into) : DnSnapshot(pos = -1l)
     if (snap.pos < 0l) {
         delete snap
-        return <- at == s.dn_pos ? dn_snapshot_take(s) : DnSnapshot(pos = -1l)
+        return <- at == s.dn_pos && !dn_hostless(s) ? dn_snapshot_take(s) : DnSnapshot(pos = -1l)
     }
     snap.ple_prev := s.ple_prev
     snap.pos = at
@@ -8986,8 +8996,8 @@ def gpu_device_kv_snapshot_(var s : Session; at : int64; var into : DnSnapshot) 
 }
 
 //! The first `npos` rows of the paged host session `host` taken up into a region for the fresh device-home session `s`, under a
-//! claim of its own - a pool's opening a later request continues from; the caller puts a recurrent state in `s`'s host arrays
-//! (the next prefill hands them to the region's slots). False where no region is free or the pages are not the mirror's codec.
+//! claim of its own - a pool's opening a later request continues from; a recurrent state follows through `gpu_device_dn_import_`.
+//! False where no region is free or the pages are not the mirror's codec.
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#device-home-pool")]
 def gpu_device_kv_import_(t : Model; var s : Session; var host : Session; npos : int64) : bool {
     return false if (!moe_gpu_resident_serves(t) || !s.device_kv || s.rdec_gen != 0l || npos <= 0l || npos > g_rdec_cap || host.kv_pool == null
@@ -9010,6 +9020,20 @@ def gpu_device_kv_import_(t : Model; var s : Session; var host : Session; npos :
     g_rdec_pool_moves.rows_up += npos
     g_rdec_pool_moves.up_us += int64(get_time_usec(t0))
     return true
+}
+
+//! `snap`'s recurrent state into the slots of the region `gpu_device_kv_import_` bound for `s`, rebound to its keys; a no-op
+//! where `s` keeps host arrays
+[arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#dn-step-owner")]
+def gpu_device_dn_import_(var s : Session; var snap : DnSnapshot) {
+    return if (!dn_hostless(s))
+    rdec_select_region(s.rdec_region)
+    rdec_snapshot_dsts(s, snap)
+    for (d in g_rdec_pool_dsts) {
+        rdec_dn_own(d.l, d.stp, d.histp)
+    }
+    g_rdec_pool_dsts |> clear()
+    rdec_dn_own_all(s, long_length(s.dn_state_prefix), true)
 }
 
 //! The positions one device-home session holds: the armed driver's per-region context.
