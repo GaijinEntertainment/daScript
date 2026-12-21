@@ -2974,7 +2974,7 @@ portable-pinned CPU form, on every box, runs the planes' load layout (`kq_nv4_lo
 The file's model-free cells: `test_kernel_census_by_name` holds that the census accessor panics on a
 kernel name nothing seeded, so a misspelt key cannot read as a zero count; `test_row_bar_nan_reference`
 holds the resident rigs' bar (`row_bar`, `_model_tier.das`: rel of the CPU row's largest |logit|
-with NaNs and the suppressed ids' floor left out - `live_maxabs`, `_model_tier.das`) - a NaN in the reference row scales
+with NaNs and the suppressed ids' floor left out - `live_maxabs`, `_compares.das`) - a NaN in the reference row scales
 no bar and reads past it, while a bar scaled by `logits_maxabs` is infinite over the NaN and the same
 row holds it (the control); `test_row_bars_red_a_nan` runs the rigs' two row bars -
 `rows_within_control` and `tq4_within`, both in `_resident_feed.das` - on synthetic rows through
@@ -3290,11 +3290,12 @@ carriers' skips; the qwen3 and qwen2 families' CUDA feeds are their blocks' (`te
 `with_cpu_and_gpu_model` block under the MMQ route pinned `CUDA_MMQ_WINNERS` on the CUDA home (`with_cuda_mmq_winners`).
 Phi-3.5-mini Q4_K_M (the fused qkv and gate-up planes, the long-rope factors, the K-quant planes) on both homes at two regions:
 the regions rig's two batched-step cells on a K-quant carrier, at one window and past the unsplit position, held to the split
-bar with the one-token-off control rather than bit for bit; on the CUDA home (no CPU form answering a device form loads on the Vulkan home) its
-forced feed (`dense_feeds`, head 96: the window's attention on the h96 flash tile) at the two-window prompt - after the
-40-token prompt the K-quant file's one-row steps at positions 41 and 44 sit 4.5 and 5.96 percent of the max logit off the CPU
-chain (the Vulkan home 4.1 and 5.8), at the llama bar with the one-step-off control 10 percent off at three steps, so that
-file holds no one-window arm - and the Q8_0 file (the q8 decode chain) at one window and two, on the CUDA home alone;
+bar with the one-token-off control rather than bit for bit; on both homes its forced feed
+(`dense_feeds`, head 96: the window's attention on the h96 flash tile) at the 40-token prompt, held by the same-or-better
+witness (`dense_feeds_witness`, `f32_chain_witness` at `PHI35_F32_DIST_REL`): the device sits no further from the file's
+f32 chain than the CPU q8 chain does, since no bar against the CPU q8 chain holds the K-quant file's one-window feed
+(`../ARCHITECTURE_CELL_BARS.md#rederived-cell-bars`); on the CUDA home the two-window prompt at the llama bar -
+and the Q8_0 file (the q8 decode chain) at one window and two, on the CUDA home alone;
 the same skips. On every box the Q4_K_M block's uncached CPU form runs the Phi-3 prefill (`chat_phi_cells`,
 `_chat_cells.das`) and its K-quant-native portable-pinned form the fused qkv's slices and the long-rope factors
 (`kq_fused_qkv_slices_cell`, `kq_phi3_longrope_factors_cell`, `_kquant_cells.das`).
@@ -4135,7 +4136,9 @@ one-window cell to the routed bar where the home's N-column leaves walk a collid
 cell past the unsplit position to it where the home's one-row routed step fuses the gate and up (`home_routed_fuses`: the
 Vulkan home with the fuse rail on and the gate-up split off) - (the
 K-quant projection leaves round apart from the one-row command's, and a MoE's expert planes carry that rounding through
-every layer - the bar's reading is `_resident_regions.das`'s).
+every layer - the bar's reading is `_resident_regions.das`'s). On the CUDA home the far row's cell (`cuda_far_row_rows`)
+follows on the same load at the MoE logits bar (`MOE_LOGIT_BAR_REL`), whose cause is
+`../ARCHITECTURE_CELL_BARS.md#rederived-cell-bars`.
 `test_gpu_resident_moe_iq4xs` (`test_gpu_resident_qwen_moe.das`) - Qwen3.6-35B-A3B-4L-MTP-IQ4_XS-pure, the four-block cut of the
 routed deltanet hybrid with its NextN block, one `with_cpu_and_gpu_model` block (its four trunk blocks asserted on each form
 whose cells read the load): the unpinned one-region form on the rig's context runs the IQ4_XS census first - every site native
@@ -4288,7 +4291,18 @@ gemma-3-1b at 1100 tokens - a third prefill window, which starts past the 512-ke
 so a sliding layer's attended rows start a tile's key step under its window - in the forced-feed
 form under q8_0 (reads 0.46-1.37 against bars of 3.3-5.1) and the perplexity form (1100 + 80)
 under tq4 (reads 1.022 against the CPU chain's 1.033, 80 of 80 hits; a 4-bit mirror reads one step
-5.0 of a 33.7 max logit from the CPU's, so no logit bar holds it with room). `test_gpu_resident_gemma4_e2b` peels short tails of 1, 2 and 5 rows on the E2B through the token commands, the side rows riding them, within the split bar of the same tail stepped a row at a time (`e_series_peel_rows` of `_gemma_resident.das`, the CUDA E2B Q4_K_M peel cell's collection in `test_gpu_resident_gemma4_e2b_ple_planes`). `test_gpu_resident_gemma4_e2b`
+5.0 of a 33.7 max logit from the CPU's, so no logit bar holds it with room).
+`test_gpu_resident_gemma4_e2b` peels short
+tails of 1, 2, 4 and 5 rows on the E2B through the token commands, the side rows riding them,
+within the split bar of the same tail stepped a row at a time (`e_series_peel_rows` and
+`e_series_peels_within` of `_gemma_resident.das`). Under `DASLLAMA_CUDA=1` the collection pins the
+rows tensor leaf from `PEEL_LEAF_ROWS` rows (`with_rows_leaf_from`) and the driver serves both
+sessions' positions; in this test a tail of that many rows or more holds the apart bar
+(`SPLIT_BAR_REL_APART`), each tail launches the leaf exactly when it reaches that count
+(`PeelTail.on_rows_leaf`), and the tails sit on both sides of it (`e2b_tails_straddle_leaf`). The
+CUDA E2B Q4_K_M peel cell in `test_gpu_resident_gemma4_e2b_ple_planes` runs the same collection
+with the leaf pinned the same way, on tails of 2, 9 and 16 rows, every tail at
+`GEMMA_LOGIT_BAR_REL`. `test_gpu_resident_gemma4_e2b`
 runs the shared-KV carrier - its upper layers store no K/V row of their own, and under tq4 still
 rotate their query - at forty tokens in the forced-feed form under q8_0 and at 150 + 150 in the
 perplexity form under tq4 (reads 1.032 against 1.032, 148 of 150 hits each).

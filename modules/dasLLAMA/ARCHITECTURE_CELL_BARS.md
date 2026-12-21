@@ -45,3 +45,29 @@ RTX PRO 4500 fleet pod, one home a run.
   the last-row logits after an 8-row span from position 0 the decode's fused attention serves and a 20-row continuation,
   against the same rows as one window the key-split flash serves, 0.4% of the row's largest logit. Read at 0.0132 of 24.28
   on Llama-3.2-1B-Instruct Q8_0 on the M5 Max (`--area llm --arm region`); the span read causally lands 2.21 off.
+- **The gemma-4-E2B peel's tail on the CUDA rows tensor leaf** (`SPLIT_BAR_REL_APART`, `tests/_resident_feed.das`): the
+  last row and four fed steps after a tail peeled through one token command, against the same tail stepped a row at a
+  time on the same driver, 0.09 of the row's largest logit for a tail of `PEEL_LEAF_ROWS` rows or more; a shorter tail
+  stays on the column tiles at the split bar. The leaf adds a row's columns in another order than the one-row GEMV, and
+  the int8 activation requant carries a last-digit difference into a whole logit at a step near a tie. Read on the RTX
+  5060 Ti (`test_gpu_resident_gemma4_e2b` through dastest under `-jit`, `DASLLAMA_GPU=1` and `DASLLAMA_CUDA=1`): the
+  5-row tail's widest step 0.082, the tails of 2 and 4 rows 0.040 and 0.035, the 1-row tail bit for bit; the row one
+  step off lands 0.51 off.
+- **The Phi-3.5-mini Q4_K_M one-window feed** (`PHI35_F32_DIST_REL`, `tests/test_gpu_resident_llama.das`): the device's
+  prompt row and eight fed steps after a 40-token prompt, held no further from the file's f32 chain than 1.0 of the CPU
+  q8 chain's own summed distance from it (`f32_chain_witness`). The K-quant rows sit 6.6 to 7.7% of the largest logit off
+  the CPU q8 chain and the rows one step off 6.5%, so no bar on the q8 chain holds the feed. Read on the RTX 5060 Ti
+  (`test_gpu_resident_phi35_mini` through dastest under `-jit` and `DASLLAMA_GPU=1`, the CUDA home under
+  `DASLLAMA_CUDA=1`): 0.48 on CUDA (4.80 against 10.07) and 0.49 on Vulkan (4.98 against 10.07); the f32 rows one step
+  off land 11 times the CPU chain's distance off.
+- **The Qwen3-30B cut's far row** (`MOE_LOGIT_BAR_REL`, `tests/_moe_resident.das`; `cuda_far_row_rows`): one step after
+  a 40-token prompt on the CUDA decode tile form against the same step on the row form of the same driver, 0.20 of the
+  row's largest logit - the MoE logits bar, since a router near-tie carries the two forms' last-digit
+  difference into whole logits. Read at 0.019 (0.34 of 17.9) on the RTX 5060 Ti (`test_regions_batched_steps_q30`
+  through dastest under `-jit`, `DASLLAMA_GPU=1` and `DASLLAMA_CUDA=1`); the step over a token one off lands 19.2 off.
+- **The DFlash probe's greedy parting** (`NEAR_TIE_REL`, `harness/dflash_probe.das`): where a greedy speculative walk's
+  ids part from the plain greedy walk's, the speculative pick may sit 0.06 of the step's largest logit under the plain
+  pick on the plain walk's own one-row step - as far as the verify's rows read off the one-row steps
+  (`harness/verify_rows_probe.das`: 0.061 at one and three drafts, 0.041 at four and five, no pick differing over 96
+  steps). Read on the RTX 5060 Ti's CUDA home, gemma-4-E2B Q8_0 under its DFlash2 drafter: the walks part at id 20 with
+  the speculative pick 0.012 under; the bar at 0.01 exits the probe with 2.

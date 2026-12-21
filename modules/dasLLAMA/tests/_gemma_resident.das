@@ -290,43 +290,57 @@ def e_series_peel_cell(t : T?; tr : Model; tails : array<int64>; rel : float) {
 struct PeelTail {
     rows : int64
     peels : int64
+    on_rows_leaf : bool   //! (`home_rows_leaf_launches`)
+    served : int64   //! the positions the CUDA driver served over both sessions; -1 off the CUDA home
+    asked : int64   //! the positions both sessions ran
     got : array<array<float>>
     want : array<array<float>>
 }
 
-//! `e_series_peel_cell`'s collection on the armed driver: each tail's peel count and both sessions' rows, the argmax rows logged
+let private PEEL_OPENING = 40l   //! the rows both sessions prefill ahead of the tail
+let PEEL_LEAF_ROWS = 5l   //! the token rows the peel cells pin the CUDA home's rows tensor leaf from
+
+//! `e_series_peel_cell`'s collection on the armed driver, the CUDA home's rows tensor leaf pinned from `PEEL_LEAF_ROWS` rows:
+//! each tail's peel count and both sessions' rows, the argmax rows logged
 def e_series_peel_rows(tr : Model; tails : array<int64>) : array<PeelTail> {
     var out : array<PeelTail>
     out |> reserve(length(tails))
-    var opening <- resident_prompt(40l)
+    var opening <- resident_prompt(PEEL_OPENING)
     var feed <- resident_feed(RDEC_NROW_MAX)
     let lever = vulkan_prefill_peel()
     set_vulkan_prefill_peel(true)
-    for (rows in tails) {
-        var tail <- [for (i in range64(rows)); feed[i]]
-        var steps <- ramp_ids(4l, rows, 2500l, 71l, 4500l)
-        var sa <- create_session(tr, mirror_kv_dtype())
-        eval(tr, sa, opening)
-        let peels0 = moe_gpu_resident_peels()
-        forward_prefill(tr, sa, tail, rows, 40l)
-        let peels = moe_gpu_resident_peels() - peels0
-        sa.n_past = 40l + rows
-        var got <- steps_after(tr, sa, steps)
-        var sb <- create_session(tr, mirror_kv_dtype())
-        eval(tr, sb, opening)
-        var inscope one : array<int64>
-        one |> resize(1)
-        for (i in range64(rows)) {
-            one[0] = tail[i]
-            eval_(tr, sb, one)
+    with_rows_leaf_from(PEEL_LEAF_ROWS) {
+        for (rows in tails) {
+            var tail <- [for (i in range64(rows)); feed[i]]
+            var steps <- ramp_ids(4l, rows, 2500l, 71l, 4500l)
+            let c0 = cuda_positions_served()
+            var sa <- create_session(tr, mirror_kv_dtype())
+            eval(tr, sa, opening)
+            let peels0 = moe_gpu_resident_peels()
+            let leaf0 = home_rows_leaf_launches()
+            forward_prefill(tr, sa, tail, rows, PEEL_OPENING)
+            let peels = moe_gpu_resident_peels() - peels0
+            let on_rows_leaf = home_rows_leaf_launches() > leaf0
+            sa.n_past = PEEL_OPENING + rows
+            var got <- steps_after(tr, sa, steps)
+            var sb <- create_session(tr, mirror_kv_dtype())
+            eval(tr, sb, opening)
+            var inscope one : array<int64>
+            one |> resize(1)
+            for (i in range64(rows)) {
+                one[0] = tail[i]
+                eval_(tr, sb, one)
+            }
+            var want <- steps_after(tr, sb, steps)
+            let served = c0 < 0l ? -1l : cuda_positions_served() - c0
+            log_argmax_rows(tr, "a tail of {rows} rows: the row-at-a-time rows, then the tail's", got, want)
+            out |> emplace(PeelTail(rows = rows, peels = peels, on_rows_leaf = on_rows_leaf, served = served,
+                asked = 2l * (PEEL_OPENING + rows + long_length(steps)), got <- got, want <- want))
+            delete sa
+            delete sb
+            delete tail
+            delete steps
         }
-        var want <- steps_after(tr, sb, steps)
-        log_argmax_rows(tr, "a tail of {rows} rows: the row-at-a-time rows, then the tail's", got, want)
-        out |> emplace(PeelTail(rows = rows, peels = peels, got <- got, want <- want))
-        delete sa
-        delete sb
-        delete tail
-        delete steps
     }
     set_vulkan_prefill_peel(lever)
     delete opening
@@ -334,11 +348,17 @@ def e_series_peel_rows(tr : Model; tails : array<int64>) : array<PeelTail> {
     return <- out
 }
 
-//! each collected tail peeled once, its rows within `rel` of the row-at-a-time rows, the row one step off the control
-def e_series_peels_within(t : T?; peels : array<PeelTail>; rel : float) {
+//! each collected tail peeled once, its rows within `rel` of the row-at-a-time rows - `leaf_rel` for a tail of `leaf_rows`
+//! rows or more (0: no tail) - the row one step off the control; on the CUDA home the driver served both sessions' positions
+def e_series_peels_within(t : T?; peels : array<PeelTail>; rel : float; leaf_rows : int64 = 0l; leaf_rel : float = 0.0) {
     for (p in peels) {
         t |> equal(p.peels, 1l, "a tail of {p.rows} rows peels through the token commands")
-        rows_within_control(t, "a tail of {p.rows} rows", p.got, p.want, rel, 1l, 1.0, $(r) => r == 0l ? "the tail's last row" : "step {r}")
+        if (p.served >= 0l) {
+            cuda_served_within(t, p.served, p.asked, "a tail of {p.rows} rows, the peeled session and the row-at-a-time one")
+        }
+        let on_leaf = leaf_rows > 0l && p.rows >= leaf_rows
+        let tag = on_leaf ? "a tail of {p.rows} rows on the rows tensor leaf under DASLLAMA_CUDA=1" : "a tail of {p.rows} rows"
+        rows_within_control(t, tag, p.got, p.want, on_leaf ? leaf_rel : rel, 1l, 1.0, $(r) => r == 0l ? "the tail's last row" : "step {r}")
     }
 }
 

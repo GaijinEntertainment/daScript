@@ -34,8 +34,6 @@ require _model_categories public   // category_gate - the files a run opens only
 //! The KV codec a session takes to be served by the mirror the last load armed - a session on another codec rides the CPU rails.
 def mirror_kv_dtype() : KVDtype => gpu_device_session_dtype_()
 
-let SUPPRESSED_LOGIT = -1.0e30   //! a pinned id's logit on both arms
-
 //! the log-probability of `target` under the logits row `v`: a NaN anywhere reads NaN (`hmax` and `hlse` fold with `max`, which drops
 //! a NaN operand, so the row is scanned first); a pinned id at SUPPRESSED_LOGIT drops out of the sum on its own; the floor keeps an all-pinned or empty row finite
 def target_logp(v : array<float>; target : int64) : float {
@@ -44,18 +42,6 @@ def target_logp(v : array<float>; target : int64) : float {
     }
     let m = max(SUPPRESSED_LOGIT, hmax(unsafe(addr<float const?>(v[0])), long_length(v)))
     return v[target] - m - float(log(hlse(v, m)))
-}
-
-//! the largest |logit| among the live ones: a suppressed id (`SUPPRESSED_LOGIT`) would set a relative bar to nonsense
-def live_maxabs(v : array<float>) : float {
-    var m = 0.0
-    for (x in v) {
-        let a = abs(x)
-        if (a < -SUPPRESSED_LOGIT * 0.1 && a > m) {
-            m = a
-        }
-    }
-    return m
 }
 
 //! the bar a CPU row `cpu` holds a device row to: `rel` of its

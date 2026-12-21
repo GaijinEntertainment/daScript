@@ -999,6 +999,38 @@ def dense_feeds_block(t : T?; file : string; ctx : int64; var c : DenseFeeds; ba
     }
 }
 
+//! the feeds' compares after the block by the same-or-better witness: what the device held, then each device feed's rows no
+//! further from the f32 form's than `ratio` of the CPU form's own distance (`f32_chain_witness`), the resident window chain
+//! serving its prompt, and `served` with the feed and its name; where `bar_rel` is past 0 a prompt past the window is held
+//! within it of the CPU form instead. `note` ends each feed's name. A feed with no twin on either chain is a failure
+def dense_feeds_witness(t : T?; file : string; c : DenseFeeds; ratio : float; note : string; bar_rel : float;
+                        served : block<(what : string; f : FeedRows) : void>) {
+    return if (!c.main.ran)
+    held_within(t, c.carrier, "{file}: ", false)
+    with_dasllama_jobque_() {
+        for (f, i in c.gpu, count()) {
+            let what = "{file}{c.cuda ? " under DASLLAMA_CUDA=1" : ""} prefill ({f.nprompt} tokens) and {DENSE_FED_STEPS} steps{note}"
+            continue if (!twin_collected(t, i, length(c.cpu), "{what}: "))
+            if (bar_rel > 0.0 && f.nprompt > c.window) {
+                feed_rows_within(t, "{what}: ", f, c.cpu[i], bar_rel)
+                continue
+            }
+            continue if (!twin_collected(t, i, length(c.f32), "{what}, the f32 chain: "))
+            t |> equal(f.prefills, 1l, "{what}: the resident window chain served the {f.nprompt}-token prompt")
+            invoke(served, what, f)
+            f32_chain_witness(t, what, f.rows, c.cpu[i].rows, c.f32[i].rows, ratio) $(id) {
+                return feed_piece(f, c.cpu[i], id)
+            }
+        }
+    }
+}
+
+//! under DASLLAMA_CUDA=1 the driver served every position of the feed `f`, named `what`
+def feed_served_whole(t : T?; what : string; f : FeedRows) {
+    return if (!gpu_want_cuda())
+    t |> equal(f.cuda, f.nprompt + long_length(f.toks), "{what}: the CUDA driver served every position of the feed")
+}
+
 //! each device feed of `gpu` against its CPU twin of `cpu` within `bar_rel` (`feed_rows_within`), named
 //! "{lead}{n} tokens{tail}: "; where `cpu_steps` is past 0 the twin's prompt row and first `cpu_steps` steps
 //! (`feed_prefix`); a feed with no twin a failure (`twin_collected`)

@@ -38,6 +38,19 @@ def test_maxdiff_sees_nan(t : T?) {
     }
 }
 
+[test(description = "live_maxabs leaves a suppressed id out of a row's scale, and pick_gap_rel reads the gap between two logits as a share of that scale, a NaN anywhere in the row reading NaN")]
+def test_pick_gap_on_the_live_scale(t : T?) {
+    t |> equal(live_maxabs([20.0, -10.0, SUPPRESSED_LOGIT]), 20.0, "a suppressed id sets no scale")
+    t |> equal(live_maxabs([20.0, -40.0, 10.0]), 40.0, "control: the largest live magnitude")
+    t |> equal(pick_gap_rel([20.0, 10.0, SUPPRESSED_LOGIT], 0l, 1l), 0.5, "beside a suppressed id the gap is a share of the largest live logit")
+    t |> equal(pick_gap_rel([20.0, 10.0, -40.0], 0l, 1l), 0.25, "control: a live id sets the scale")
+    for (at in range(3)) {
+        var inscope row <- [20.0, 10.0, 5.0]
+        row[at] = NAN_SENTINEL
+        t |> success(is_nan(pick_gap_rel(row, 0l, 1l)), "a NaN at {at} reads NaN")
+    }
+}
+
 [test(description = "mismatch_exact counts each missing or extra element of a length difference as a mismatch, spans index correctly, and mismatch_rel counts a NaN as off at a relative or absolute bar")]
 def test_mismatch_counts(t : T?) {
     t |> run("the exact count takes a length difference as mismatches") @(t : T?) {

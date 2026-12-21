@@ -174,15 +174,6 @@ top-2 margin at any step sits under a floor.
 **Done when:** The clip is one the rig fetches, the repository tracks or the test builds, and the cell's expected ids
 are pinned on it.
 
-## The Phi-3.5-mini K-quant one-window feed has no cell
-
-**Code:** `test_gpu_resident_phi35_mini` (`tests/test_gpu_resident_llama.das`), `dense_feeds`
-(`tests/_cpu_gpu_model.das`).
-**Problem:** No cell holds the Q4_K_M file's one-window forced feed on the discrete homes, and the comment above the
-test quotes readings that newer runs replaced.
-**Done when:** The one-window arm runs in both homes' cells at the llama bar, and the comment states the current
-readings.
-
 ## No seam empties a loaded model's hot pool
 
 **Code:** `gpu_resident_hot_stats`, `gpu_resident_hot_slots` (`dasllama/dasllama_gpu_resident.das`),

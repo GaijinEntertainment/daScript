@@ -123,10 +123,13 @@ def home_routed_splits : bool {
     return false
 }
 let private FAR_ROW_TOK = 1234l   //! the token the far row's step takes
+let private FAR_ROW_SESSIONS = fixed_array("tile-form", "row-form", "one-token-off")   //! `cuda_far_row_rows`'s three sessions, in order
 //! ... on a device whose compiler rounds a shader at a time (`home_rounds_alike`), where the row command's residual GEMV
 //! walks its K rotated and the rows command's tiles do not: the gemma-4-E2B's peel on the Radeon 8060S reads a 1-row tail bit
 //! for bit, a 5-row tail under the bar above, and one step of a 2-row tail past it, the row one step off well past this
-//! bar
+//! bar; and on the CUDA home a tail its rows tensor leaf serves, whose tiles add a row's blocks in another order than the
+//! one-row GEMV: the gemma-4-E2B's peel on the RTX 5060 Ti reads tails of 2 to 8 rows 0.03-0.04 of the peak and one step of
+//! the 5-row tail 0.082, the row one step off 0.51
 let SPLIT_BAR_REL_APART = 0.09
 
 //! the split bar this device's two commands hold: `SPLIT_BAR_REL`, or `SPLIT_BAR_REL_APART` where they round apart
@@ -1019,15 +1022,15 @@ def home_rows_leaf_launches : int64 {
     return -1l
 }
 
-//! `body` with the CUDA home's rows tensor leaf pinned - on: every format's knee written back as its getter read it; off:
-//! every knee at 0, the N-column GEMVs at every row count - each knee put back as found; `body` alone on a home with no
-//! rows leaf
-def with_rows_leaf(on : bool; body : block<() : void>) {
+//! `body` with the CUDA home's rows tensor leaf taken from `rows` token rows at every format's sites (0: never, the N-column
+//! GEMVs at every row count; under 0: each format's own knee written back as its getter read it) - each knee put back as
+//! found; `body` alone on a home with no rows leaf
+def with_rows_leaf_from(rows : int64; body : block<() : void>) {
     static_if (typeinfo builtin_module_exists(cuda)) {
         if (gpu_want_cuda()) {
             var found <- [for (f in range(KQ_FMT_COUNT)); cuda_rows_mma_min(f)]
             for (f in range(KQ_FMT_COUNT)) {
-                set_cuda_rows_mma_min(on ? found[f] : 0l, f)
+                set_cuda_rows_mma_min(rows < 0l ? found[f] : rows, f)
             }
             invoke(body)
             for (f in range(KQ_FMT_COUNT)) {
@@ -1038,6 +1041,11 @@ def with_rows_leaf(on : bool; body : block<() : void>) {
         }
     }
     invoke(body)
+}
+
+//! `with_rows_leaf_from` at each format's own knee (`on`) or with no leaf
+def with_rows_leaf(on : bool; body : block<() : void>) {
+    with_rows_leaf_from(on ? -1l : 0l, body)
 }
 
 //! `got` nearer to `want` than to `control`, the row one off: no share of the peak holds a tq4 mirror, and no share of the
@@ -1958,10 +1966,11 @@ def with_cuda_far_row_off(body : block<() : void>) {
 }
 
 //! the CUDA token step's far row on the loaded model: after a 40-id prompt one step on the decode tile form (the far count
-//! pinned to the first key), on the row form (pinned off), and on the tile form over a token one off - the logits each, and the
-//! steps the tile form served; nothing on a build without the CUDA module
-[unused_argument(h, m)]
-def cuda_far_row_rows(var h : Held; m : Model) {
+//! pinned to the first key), on the row form (pinned off), and on the tile form over a token one off - the logits each, the
+//! two forms held within `rel` of the peak, the steps the tile form served and the positions the driver served each session;
+//! nothing on a build without the CUDA module
+[unused_argument(h, m, rel)]
+def cuda_far_row_rows(var h : Held; m : Model; rel : float = SPLIT_BAR_REL) {
     static_if (typeinfo builtin_module_exists(cuda)) {
         var prompt <- resident_prompt(40l)
         var rows : array<float>[3]
@@ -1970,15 +1979,18 @@ def cuda_far_row_rows(var h : Held; m : Model) {
         for (i in range(3)) {
             set_cuda_attn_tile_far_pin(i == 1 ? 0l : 1l)
             var sc <- create_session(m, mirror_kv_dtype())
+            let c0 = cuda_positions_served()
             forward_prefill(m, sc, prompt, 40l, 0l)
             let f0 = cud_rdec_far_tokens()
             forward(m, sc, FAR_ROW_TOK + (i == 2 ? 1l : 0l), 40l)
             far[i] = cud_rdec_far_tokens() - f0
+            h |> held_cuda_served(c0, 41l, "the far row's {FAR_ROW_SESSIONS[i]} session")
             rows[i] := sc.logits
             delete sc
         }
         set_cuda_attn_tile_far_pin(far_pin)
-        h |> held_row("a step's logits on the decode tile form against the row form", rows[0], rows[1], rows[2], SPLIT_BAR_REL)
+        to_log(LOG_INFO, "under DASLLAMA_CUDA=1, a step's pick: the row form {eyeball_text(m, [argmax_of(rows[1])])}, the decode tile form {eyeball_text(m, [argmax_of(rows[0])])}\n")
+        h |> held_row("under DASLLAMA_CUDA=1, a step's logits on the decode tile form against the row form", rows[0], rows[1], rows[2], rel)
         h |> held_equal(far[0], 1l, "the far count pinned to the first key: the step's flat layers took the tile form")
         h |> held_equal(far[1], 0l, "control: the far count pinned off, the row form serves the step")
         for (i in range(3)) {
