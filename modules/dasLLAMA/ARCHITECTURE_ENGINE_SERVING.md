@@ -135,7 +135,8 @@ answer. The marks are looked up by name, not through the tokenizer's special par
 see an asymmetric bracket such as `<channel|>`. A stream with a forced close pending
 leaves the speculative round for a plain step, as a constrained stream does: the round's drafts
 would run past the close. A budget on a turn that does not think, or on a vocab without the
-markers, has empty marks and acts on nothing.
+markers, has empty marks and acts on nothing. `PendingReq.think_repeat_stop` forces the same close
+where the span's second repeated one-line paragraph ends (`think_repeat_feed`), with no budget set.
 
 ### Prefill ahead of decode {#prefill-first}
 
