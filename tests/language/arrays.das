@@ -1490,3 +1490,44 @@ def test_sort_locks_the_array(t : T?) {
     }
     t |> success(named_panicked, "the das sort locks the array")
 }
+
+var g_rounds_over_array = 0
+
+[export, sideeffects]
+def rounds_over(var a : array<int>) {
+    for (x in a) {
+        g_rounds_over_array += x
+    }
+}
+
+//! the mark and the lock count of a dynamic array
+def private lock_words(var a : array<int>) : uint? {
+    unsafe {
+        return reinterpret<uint?>(addr<uint8?>(a) + 24)
+    }
+}
+
+[test(description = "a loop over an array whose lock count has no room for one more lock panics before it runs a round and leaves the count wrapped to zero")]
+def test_array_lock_count_overflow(t : T?) {
+    var a <- [1, 2, 3]
+    var words = lock_words(a)
+    unsafe {
+        words[0] = 0xa11b3da7u
+        words[1] = 0xffffffffu
+    }
+    g_rounds_over_array = 0
+    var panicked = false
+    try {
+        rounds_over(a)
+    } recover {
+        panicked = true
+    }
+    let count_left = unsafe(words[1])
+    unsafe {
+        words[0] = 0u
+        words[1] = 0u
+    }
+    t |> success(panicked, "the lock was refused")
+    t |> equal(count_left, 0u, "the refused lock leaves the count wrapped to zero")
+    t |> equal(g_rounds_over_array, 0, "and the loop ran no round")
+}
