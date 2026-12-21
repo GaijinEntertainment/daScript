@@ -7,6 +7,7 @@ require dastest/testing_boost public
 require dasllama/dasllama_scheduler   // the scheduler under test
 require dasllama/dasllama   // Model, gpu_device_sessions: the regions refusal's planes-trimmed shell
 require strings
+require daslib/strings_boost   // split: a reasoning span fed a word at a time
 
 // The continuous-batching scheduler's model-free tests: the stop scan,
 // the idle chunk, the checkpoint stops' plan. The model cells of
@@ -187,4 +188,60 @@ def test_scheduler_regions_refusal(t : T?) {
     shell.planes_trimmed = false
     t |> equal(scheduler_regions_why(shell, regions + 2l), "", "a model that holds its planes is not this rule's")
     delete shell
+}
+
+// ===== reasoning that loops: the paragraph reader, then the span read as it is written =====
+
+def private paragraph_of(text : string) : ThinkParagraph {
+    var read = ThinkParagraph()
+    peek_data(text) $(bytes) {
+        read = think_paragraph(bytes, 0, length(bytes))
+    }
+    return read
+}
+
+[test(description = "`think_paragraph` counts a paragraph's words, says whether it is one line and holds a letter, and keys it the same whatever its edge whitespace and ASCII case")]
+def test_scheduler_think_paragraph(t : T?) {
+    let plain = paragraph_of("Let me fix it.")
+    t |> equal(plain.words, 4)
+    t |> success(plain.one_line && plain.lettered, "one line holding a letter")
+    t |> equal(paragraph_of("  LET ME FIX IT.\n").key, plain.key, "edge whitespace and case do not change the key")
+    t |> success(paragraph_of("Let me fix it!").key != plain.key, "another paragraph has another key")
+    t |> success(!paragraph_of("one\ntwo").one_line, "a line break inside is two lines")
+    t |> success(!paragraph_of("--- 12 ---").lettered, "digits and punctuation are no letter")
+    t |> success(paragraph_of("\xd0\xb4\xd0\xb0").lettered, "a byte past ASCII counts as a letter")
+}
+
+[test(description = "`think_repeat_feed` says a span loops at the blank line that ends its second repeated one-line paragraph, however the pieces split, and never for a long or a many-line paragraph")]
+def test_scheduler_think_repeat_feed(t : T?) {
+    let stem = "I need to fix the lexer, which drops the last token of every line it reads from the file."
+    t |> run("the second repeat fires at its closing blank line, fed a word at a time") @(t : T?) {
+        var inscope track : ThinkRepeatTrack
+        var inscope pieces <- split("{stem}\n\nLet me fix it.\n\nI will do it now.\n\nLet me fix it.\n\n i will do it NOW.", " ")
+        var fired = false
+        for (piece in pieces) {
+            fired ||= think_repeat_feed(track, "{piece} ")
+        }
+        t |> success(!fired, "one repeat, and a second not yet ended, is no loop")
+        t |> success(!think_repeat_feed(track, "\n"), "half of the blank line")
+        t |> success(think_repeat_feed(track, "\nLet me"), "the blank line ends the second repeat")
+        t |> equal(track.repeats, 2)
+    }
+    t |> run("a paragraph past the byte limit that ends where a piece ends still ends at its blank line") @(t : T?) {
+        var inscope track : ThinkRepeatTrack
+        t |> success(!think_repeat_feed(track, "{repeat("word ", 1000)}\n"), "the long paragraph and the first half of its blank line")
+        t |> success(!think_repeat_feed(track, "\nLet me fix it.\n\n"), "the blank line's second half, then a first sight")
+        t |> success(!think_repeat_feed(track, "Let me fix it.\n\n"), "one repeat")
+        t |> success(think_repeat_feed(track, "Let me fix it.\n\n"), "the second repeat")
+    }
+    t |> run("a paragraph past the word limit and a paragraph of several lines never count") @(t : T?) {
+        var inscope track : ThinkRepeatTrack
+        let wordy = "{stem} It also drops the first token of every other line, and the tests cover neither of the two cases."
+        var fired = false
+        for (_ in range(4)) {
+            fired ||= think_repeat_feed(track, "{wordy}\n\none\ntwo\n\n")
+        }
+        t |> success(!fired, "nothing the rule counts repeated")
+        t |> equal(track.repeats, 0)
+    }
 }

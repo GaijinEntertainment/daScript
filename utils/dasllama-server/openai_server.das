@@ -2967,7 +2967,7 @@ def private register_request(srv : FrontLink; writer : WriterRef;
     var no_marks = ThinkBudgetMarks()
     register_request(srv, writer, prompt, stop_ids, close_toks, stop_strs, spans, params, max_new, streaming, is_chat, prefix,
                      tools_declared, call_open, call_close, seed, think, tool_mode, reuse_id, nothink, stable_at, include_usage,
-                     resumed, constraint, system_at, system_head_at, messages_end_at, no_types, 0l, no_marks, no_cache)
+                     resumed, constraint, system_at, system_head_at, messages_end_at, no_types, 0l, no_marks, false, no_cache)
 }
 
 //! `register_request` with the declared tools' parameter types, what a Qwen3.5/3.6 reply's values are typed by
@@ -2983,7 +2983,7 @@ def private register_request(srv : FrontLink; writer : WriterRef;
                              var nothink : NothinkStopGuard; stable_at : int64;
                              include_usage : bool; resumed : bool;
                              var constraint : TokenConstraint?; system_at : int64; system_head_at : int64; messages_end_at : int64;
-                             var tool_types : table<string; table<string; string>>; think_budget : int64; var think_marks : ThinkBudgetMarks;
+                             var tool_types : table<string; table<string; string>>; think_budget : int64; var think_marks : ThinkBudgetMarks; think_repeat_stop : bool;
                              no_cache : bool) {
     let np = long_length(prompt)   // media positions included: a span's ids stand in the prompt
     if (np + 1l > cur_model().config.seq_len) {
@@ -2999,6 +2999,7 @@ def private register_request(srv : FrontLink; writer : WriterRef;
     var preq <- PendingReq(id = rid, params = params, max_new = max_new, seed = seed, stable_at = stable_at, system_at = system_at, system_head_at = system_head_at,
                            messages_end_at = messages_end_at, think_budget = think_budget, no_cache = no_cache)
     preq.think_marks <- think_marks
+    preq.think_repeat_stop = think_repeat_stop
     let call_marks = tool_call_marks(cur_model(), call_open, call_close)
     preq.call_open_tok = call_marks.open
     preq.call_close_tok = call_marks.close
@@ -3037,13 +3038,94 @@ def private register_request(srv : FrontLink; writer : WriterRef;
     }
 }
 
+let THINK_SHORT_WORDS = 8
+
+//! What the think blocks one request replays have in common, and what the trim took out of them.
+struct ThinkReplayTrim {
+    seen : table<uint64>   //! the keys of the lines of at most THINK_SHORT_WORDS words the blocks replayed so far hold
+    blocks : int
+    trimmed : int
+    dropped_bytes : int64
+}
+
+def private think_paragraph_of(para : string) : ThinkParagraph {
+    var read = ThinkParagraph(one_line = true)
+    peek_data(para) $(bytes) {
+        read = think_paragraph(bytes, 0, length(bytes))
+    }
+    return read
+}
+
+//! how many of `kept`'s paragraphs ahead of `cut` stay: through the last one that is not a short line
+def private loop_stem_length(kept : array<string>; cut : int) : int {
+    var stem = 0
+    for (i in range(cut)) {
+        let read = think_paragraph_of(kept[i])
+        if (!read.one_line || read.words > THINK_SHORT_WORDS) {
+            stem = i + 1
+        }
+    }
+    return stem
+}
+
+def trim_replayed_thinking(var trim : ThinkReplayTrim; reasoning : string) : string {
+    //! One replayed think block less its repetition, so a block that looped does not seed the reply after it. A
+    //! one-line paragraph of at most 30 words the block already holds is dropped; at the second such repeat the
+    //! block ends where the paragraph that repeated first stood, less the short lines ahead of it; a line of at
+    //! most 8 words an earlier block of the request replayed is dropped. Matching ignores ASCII case. A block
+    //! with nothing to drop returns as given, so the prompt still matches the tokens the model generated.
+    trim.blocks++
+    var inscope paragraphs <- split(reasoning, "\n\n")
+    var inscope kept : array<string>
+    var inscope keys : array<uint64>
+    var inscope kept_words : array<int>
+    var inscope block_seen : table<uint64>
+    var repeats = 0
+    var cut = -1
+    var changed = false
+    for (para in paragraphs) {
+        let read = think_paragraph_of(para)
+        let words = read.one_line && read.lettered ? read.words : THINK_PARAGRAPH_WORDS + 1
+        if (words <= THINK_PARAGRAPH_WORDS && key_exists(block_seen, read.key)) {
+            changed = true
+            repeats++
+            if (repeats >= THINK_LOOP_REPEATS) {
+                cut = find_index(keys, read.key)
+                break
+            }
+        } elif (words <= THINK_SHORT_WORDS && key_exists(trim.seen, read.key)) {
+            changed = true
+        } else {
+            if (words <= THINK_PARAGRAPH_WORDS) {
+                block_seen |> insert(read.key)
+            }
+            kept |> push(para)
+            keys |> push(read.key)
+            kept_words |> push(words)
+        }
+    }
+    if (cut >= 0) {
+        kept |> resize(loop_stem_length(kept, cut))
+    }
+    for (i in range(length(kept))) {
+        if (kept_words[i] <= THINK_SHORT_WORDS) {
+            trim.seen |> insert(keys[i])
+        }
+    }
+    return reasoning if (!changed)
+    let trimmed = join(kept, "\n\n")
+    trim.trimmed++
+    trim.dropped_bytes += long_length(reasoning) - long_length(trimmed)
+    return trimmed
+}
+
 // Parse + validate + render + register, then return — no generation in the handler. The prompt is
 // rendered through the S1 render seam (tokens only, no KV), so a queued request holds no cache
 // memory; the session exists only once the scheduler admits the stream.
 // Render a user-led suffix of the transcript. System messages are always retained (they were
 // folded into `system`); `start` applies only to conversational messages in the original array.
 def private render_chat_suffix(msgs_v : JsonValue?; system : string; tools : array<string>;   // nolint:STYLE037,STYLE038 — one arm per message role, each accumulating into the same renderer state
-                               max_new : int64; start : int; think_set, think_val, preserve_set, preserve_think : bool; effort : string; refs : array<MediaRef>;
+                               max_new : int64; start : int; think_set, think_val, preserve_set, preserve_think, trim_think : bool; effort : string; refs : array<MediaRef>;
                                var prompt, stop_ids, close : array<int64>&;
                                var nothink_out : NothinkStopGuard&;
                                var call_open, call_close : string&; var think_out : ThinkStream&;
@@ -3094,6 +3176,7 @@ def private render_chat_suffix(msgs_v : JsonValue?; system : string; tools : arr
         delete tool_results
         delete tool_names
     }
+    var inscope think_trim : ThinkReplayTrim
     for (i in range(length(msgs_v.value as _array))) {
         let mv = (msgs_v.value as _array)[i]
         let role = mv?["role"] ?? ""
@@ -3143,7 +3226,8 @@ def private render_chat_suffix(msgs_v : JsonValue?; system : string; tools : arr
                 }
             }
             if (pending) {
-                let reasoning = mv?["reasoning_content"] ?? ""
+                let thought = mv?["reasoning_content"] ?? ""
+                let reasoning = trim_think && chat.preserve_thinking ? trim_replayed_thinking(think_trim, thought) : thought
                 if (!empty(calls)) {
                     render_assistant_calls(cur_model(), chat, content, calls, rendered, reasoning)
                 } else {
@@ -3167,6 +3251,9 @@ def private render_chat_suffix(msgs_v : JsonValue?; system : string; tools : arr
     if (!pending) {
         delete rendered
         return "the last message must be a user or tool message"
+    }
+    if (think_trim.trimmed > 0) {
+        to_log(LOG_INFO, "/v1/chat/completions: {think_trim.trimmed} of {think_trim.blocks} replayed think blocks trimmed, {think_trim.dropped_bytes} bytes of repetition dropped\n")
     }
     var turn <- render_turn_marked(cur_model(), chat)
     stable_at = long_length(rendered) + turn.opening   //! every earlier turn and the last turn's own opening: where the requests that share this history part
@@ -3516,12 +3603,14 @@ def private handle_chat_tail(srv : FrontLink; writer : WriterRef; js : JsonValue
         }
     }
     // top-level enable_thinking, or the llama.cpp-server spelling chat_template_kwargs.enable_thinking, and the
-    // kwargs' preserve_thinking (every replayed assistant turn renders its think block); other kwargs keys warn
+    // kwargs' preserve_thinking (every replayed assistant turn renders its think block), trim_repeated_thinking
+    // (false replays a think block's repetition as the client sent it) and stop_repeated_thinking (true closes the
+    // reply's think block where its reasoning loops); other kwargs keys warn
     // like any unsupported field instead of vanishing
     let ctk = js?["chat_template_kwargs"]
     if (ctk != null && ctk.value is _object) {
         for (k in keys(ctk.value as _object)) {
-            if (k != "enable_thinking" && k != "preserve_thinking") {
+            if (k != "enable_thinking" && k != "preserve_thinking" && k != "trim_repeated_thinking" && k != "stop_repeated_thinking") {
                 to_log(LOG_WARNING, "/v1/chat/completions: ignoring unsupported chat_template_kwargs key '{k}'\n")
             }
         }
@@ -3531,6 +3620,8 @@ def private handle_chat_tail(srv : FrontLink; writer : WriterRef; js : JsonValue
     let pv = ctk?["preserve_thinking"]
     let preserve_set = pv != null && pv.value is _bool   //! any other type leaves the template's own default, as `enable_thinking` does
     let preserve_think = pv ?? false
+    let trim_think = ctk?["trim_repeated_thinking"] ?? true
+    let stop_think = ctk?["stop_repeated_thinking"] ?? false
     let effort = js?["reasoning_effort"] ?? ""   //! OpenAI's field: harmony's `Reasoning:` line (`minimal` and `none` read as `low`), Qwen4's level line (`none` and `off` end thinking); other families render nothing for it
     if (!empty(effort) && effort != "low" && effort != "medium" && effort != "high" && effort != "xhigh" && effort != "minimal" && effort != "none" && effort != "off") {
         bad_request(srv, writer, "'reasoning_effort' is one of none, off, minimal, low, medium, high, xhigh")
@@ -3578,7 +3669,7 @@ def private handle_chat_tail(srv : FrontLink; writer : WriterRef; js : JsonValue
     defer() { delete think_marks }
     var start = 0
     while (true) {
-        let render_error = render_chat_suffix(msgs_v, system, tools, max_new, start, think_set, think_val, preserve_set, preserve_think, effort,
+        let render_error = render_chat_suffix(msgs_v, system, tools, max_new, start, think_set, think_val, preserve_set, preserve_think, trim_think, effort,
                                               refs, prompt, stop_ids, close, nothink, call_open, call_close,
                                               think_stream, wire_tool_mode, stable_at, system_at, system_head_at, messages_end_at, think_marks)
         if (!empty(render_error)) {
@@ -3637,7 +3728,7 @@ def private handle_chat_tail(srv : FrontLink; writer : WriterRef; js : JsonValue
                      streaming, true, "chatcmpl",
                      has_tools, call_open, call_close, seed, think_stream, wire_tool_mode, resume_rid,
                      nothink, stable_at, wants_usage(js), resumed, constraint, system_at, system_head_at, messages_end_at,
-                     tool_param_types(tools), think_budget, think_marks, wants_no_cache(js))
+                     tool_param_types(tools), think_budget, think_marks, stop_think, wants_no_cache(js))
 }
 
 //! Marks the refs that bring no rows and whose span the slot's prefix cache does not hold under `prompt`; true when

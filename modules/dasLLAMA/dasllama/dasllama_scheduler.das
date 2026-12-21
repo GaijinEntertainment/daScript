@@ -78,6 +78,7 @@ struct PendingReq {
     messages_end_at : int64 = 0l            //! prompt tokens through the last message's close, ahead of the generation prompt (`RenderedTurn.messages_end`): the last checkpoint sits there, where the conversation's next turn still matches whatever its replayed assistant turn renders (0 = unknown; the prompt's end less one token stands in)
     think_budget : int64 = 0l               //! reasoning tokens the reply may spend before the span is closed for it (0 = no budget)
     think_marks : ThinkBudgetMarks = ThinkBudgetMarks()   //! the span's open and forced-close tokens (`think_budget_marks_`); an empty close leaves the budget inert
+    think_repeat_stop : bool = false        //! the span is closed for the reply where its reasoning loops (`think_repeat_feed`)
     call_open_tok : int64 = -1l             //! the one token the family writes to open a tool call, and the one that closes it; -1 where the family has no such pair of single tokens - a stream missing either is never inside a call
     call_close_tok : int64 = -1l
     // MEDIA splice (images today; audio rides the same fields): `n_media` embedding rows that
@@ -121,6 +122,8 @@ struct Stream {
     stop_row_tok : int64 = -1l              //! the stop token a speculative round's verify evaled before it finished the stream (its row stands); -1 = none
     think_budget : int64 = 0l               //! the request's reasoning budget (0 = none)
     think_marks : ThinkBudgetMarks = ThinkBudgetMarks()   //! the span's marks the budget acts on
+    think_repeat_stop : bool                //! the request's ask to close a looping span (`PendingReq.think_repeat_stop`)
+    think_track : ThinkRepeatTrack = ThinkRepeatTrack()   //! the span's paragraphs, kept while `think_repeat_stop` reads them
     n_think : int64                         //! reasoning tokens emitted so far
     think_state : int = 0                   //! 0 = the span not opened, 1 = inside the span, 2 = past it (closed by the model or forced)
     forced : array<int64>                   //! tokens the next steps emit in place of their samples - the budget's forced close
@@ -648,6 +651,99 @@ def stop_scan(var hold : string&; piece : string; stops : array<string>; var emi
     return false
 }
 
+let THINK_PARAGRAPH_WORDS = 30   //! the longest one-line paragraph the repeat rule counts
+let THINK_PARAGRAPH_BYTES = 4096   //! a paragraph past this many bytes is none the repeat rule counts: its bytes are not kept
+let THINK_LOOP_REPEATS = 2   //! the repeated paragraphs at which a span is looping
+
+//! How the repeat rule reads one paragraph of reasoning (`think_paragraph`).
+struct ThinkParagraph {
+    key : uint64      //! its bytes hashed with the edge whitespace gone and ASCII case folded
+    words : int
+    one_line : bool
+    lettered : bool   //! it holds a letter; a byte past ASCII counts as one
+}
+
+def think_paragraph(bytes : array<uint8> const implicit; from, to : int) : ThinkParagraph {
+    //! The paragraph in ``bytes[from .. to)`` as the repeat rule reads it: two paragraphs that differ in their edge
+    //! whitespace or in ASCII case alone share a key.
+    var lo = from
+    var hi = to
+    while (lo < hi && is_white_space(int(bytes[lo]))) {
+        lo++
+    }
+    while (hi > lo && is_white_space(int(bytes[hi - 1]))) {
+        hi--
+    }
+    var para = ThinkParagraph(key = 0xcbf29ce484222325ul, one_line = true)
+    var in_word = false
+    for (i in range(lo, hi)) {
+        var ch = int(bytes[i])
+        para.one_line &&= ch != '\n'
+        para.lettered ||= is_alpha(ch) || ch >= 0x80
+        let white = is_white_space(ch)
+        if (!white && !in_word) {
+            para.words++
+        }
+        in_word = !white
+        if (ch >= 'A' && ch <= 'Z') {
+            ch += 'a' - 'A'
+        }
+        para.key = (para.key ^ uint64(ch)) * 0x100000001b3ul
+    }
+    return para
+}
+
+//! A reasoning span read as the reply writes it, a paragraph at a time, for the paragraphs it repeats (`think_repeat_feed`).
+struct ThinkRepeatTrack {
+    para : array<uint8>    //! the paragraph being written
+    seen : table<uint64>   //! the keys of the one-line paragraphs the span holds
+    repeats : int          //! paragraphs the span wrote that it already held
+    overlong : bool        //! the paragraph being written outgrew THINK_PARAGRAPH_BYTES
+}
+
+def private think_paragraph_repeats(var track : ThinkRepeatTrack; end : int) : bool {
+    let para = think_paragraph(track.para, 0, end)
+    return false if (!para.one_line || !para.lettered || para.words > THINK_PARAGRAPH_WORDS)
+    if (key_exists(track.seen, para.key)) {
+        track.repeats++
+        return track.repeats >= THINK_LOOP_REPEATS
+    }
+    track.seen |> insert(para.key)
+    return false
+}
+
+def think_repeat_feed(var track : ThinkRepeatTrack; text : string) : bool {
+    //! ``text`` joins the span. True where it ends a paragraph - one line of at most THINK_PARAGRAPH_WORDS words - that
+    //! the span already holds, for the THINK_LOOP_REPEATS-th time: the reasoning is looping. A paragraph ends at a
+    //! blank line, and no other byte of the span is looked at twice.
+    var scan = max(length(track.para) - 1, 0)
+    peek_data(text) $(bytes) {
+        for (b in bytes) {
+            track.para |> push(b)
+        }
+    }
+    var looped = false
+    while (scan + 1 < length(track.para)) {
+        if (int(track.para[scan]) != '\n' || int(track.para[scan + 1]) != '\n') {
+            scan++
+            continue
+        }
+        looped ||= !track.overlong && think_paragraph_repeats(track, scan)
+        track.overlong = false
+        track.para |> erase(0, scan + 2)
+        scan = 0
+    }
+    if (length(track.para) > THINK_PARAGRAPH_BYTES) {
+        let ends_line = int(track.para[length(track.para) - 1]) == '\n'
+        track.overlong = true
+        track.para |> clear()
+        if (ends_line) {   // the first half of a blank line the next piece may finish
+            track.para |> push(uint8('\n'))
+        }
+    }
+    return looped
+}
+
 def private finish_stream(var st : Stream; finish : string; var events : array<SchedEvent>) {
     if (!empty(st.stop_hold)) {   //! held back for a stop string that never completed
         events |> push(SchedEvent(stream = st.id, text = st.stop_hold))
@@ -750,7 +846,7 @@ def private advance_with(m : Model; var st : Stream; tok : int64; var events : a
         finish_stream(st, "stop", events)
         return false
     }
-    think_budget_track(st, tok)
+    think_budget_track(st, tok, ptxt)
     call_span_track(st, tok)
     var emit = ptxt
     if (!empty(st.stop_strs) && stop_scan(st.stop_hold, ptxt, st.stop_strs, emit)) {
@@ -785,7 +881,7 @@ def private advance_with(m : Model; var st : Stream; tok : int64; var events : a
 }
 
 //! the stream's reasoning budget can still force a close: a token it emits may queue one, so its round drafts one token
-def private think_budget_armed(st : Stream) : bool => st.think_budget > 0l && !empty(st.think_marks.close) && st.think_state != 2
+def private think_budget_armed(st : Stream) : bool => (st.think_budget > 0l || st.think_repeat_stop) && !empty(st.think_marks.close) && st.think_state != 2
 
 def private round_depth_cap(st : Stream) : int64 => think_budget_armed(st) ? 1l : max(st.max_new - st.n_gen, 1l)
 
@@ -810,7 +906,7 @@ def private round_skips(sch : Scheduler; st : Stream) : RoundSkip {
 //! the close token the model writes leaves it, and the budget reached inside it - or the length cap drawing closer than the
 //! forced close is long - queues the forced close for the steps that follow.
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#think-budget")]
-def private think_budget_track(var st : Stream; tok : int64) {
+def private think_budget_track(var st : Stream; tok : int64; text : string) {
     return if (!think_budget_armed(st))
     if (st.think_state == 0) {
         let nopen = length(st.think_marks.open)
@@ -829,7 +925,9 @@ def private think_budget_track(var st : Stream; tok : int64) {
     st.n_think ++
     let left = st.max_new - st.n_gen - 1l   //! the steps after this token, which the length check has not counted yet
     let nclose = long_length(st.think_marks.close)
-    if (st.n_think >= st.think_budget || left <= nclose) {
+    let looped = st.think_repeat_stop && think_repeat_feed(st.think_track, text)
+    let spent = st.think_budget > 0l && (st.n_think >= st.think_budget || left <= nclose)
+    if (spent || looped) {
         if (left >= nclose) {
             st.forced := st.think_marks.close
         } elif (left >= 1l) {
@@ -837,13 +935,14 @@ def private think_budget_track(var st : Stream; tok : int64) {
             st.forced <- [st.think_marks.close_tok]
         }
         st.think_state = 2
-        think_budget_forced_log(st, left)
+        think_budget_forced_log(st, left, looped)
     }
 }
 
 [cold_path]
-def private think_budget_forced_log(st : Stream; left : int64) {
-    let why = st.n_think >= st.think_budget ? "thinking budget of {st.think_budget} tokens reached" : "{left} tokens left under max_tokens"
+def private think_budget_forced_log(st : Stream; left : int64; looped : bool) {
+    let spent = st.think_budget > 0l && st.n_think >= st.think_budget
+    let why = looped ? "the reasoning repeats a paragraph for the {THINK_LOOP_REPEATS}nd time after {st.n_think} tokens" : (spent ? "thinking budget of {st.think_budget} tokens reached" : "{left} tokens left under max_tokens")
     to_log(LOG_INFO, "[stream {st.id}] {why}: the span's close is forced\n")
 }
 
@@ -1073,6 +1172,7 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
                          spans <- sch.queue[0].spans, constraint <- sch.queue[0].constraint,
                          max_new = sch.queue[0].max_new, t_admit = ref_time_ticks(),
                          think_budget = sch.queue[0].think_budget, think_marks <- sch.queue[0].think_marks,
+                         think_repeat_stop = sch.queue[0].think_repeat_stop,
                          call_open_tok = sch.queue[0].call_open_tok, call_close_tok = sch.queue[0].call_close_tok,
                          no_cache = sch.queue[0].no_cache)
         st.think_state = st.think_marks.opened ? 1 : 0

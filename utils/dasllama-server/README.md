@@ -810,6 +810,21 @@ thinking-off generation prompt carried), `</think>` and the content - the tokens
 on that turn, so the prefix cache matches the whole earlier exchange instead of stopping at the first
 assistant header. The same no-op as `enable_thinking` on a model whose vocab has no think tokens.
 
+A replayed think block renders less its repetition, so a block that looped does not seed the reply
+after it: a one-line paragraph of at most 30 words the block already holds is dropped; at the second
+such repeat the block ends where the paragraph that repeated first stood, less the short lines ahead
+of it; and a line of at most 8 words an earlier think block of the request replayed is dropped.
+Matching ignores ASCII case. A block with nothing to drop renders as the client sent it, and a block
+that lost text stops matching the prefix cache where its first dropped paragraph stood. The log
+counts the trimmed blocks of a request and the bytes dropped. `"chat_template_kwargs":
+{"trim_repeated_thinking": false}` replays every block whole.
+
+The reply's own think block is closed for it where its reasoning loops when the request sets
+`"chat_template_kwargs": {"stop_repeated_thinking": true}`: at the blank line that ends the block's
+second repeat of a one-line paragraph of at most 30 words, the scheduler forces the close a spent
+`thinking_budget` forces, and the log names the stream and the reasoning tokens it spent. Off unless
+asked. While it is on, a speculating slot drafts one token a step inside the block, as under a budget.
+
 ### Context truncation
 
 By default, an over-context rendered prompt returns HTTP 400. Set `truncation: "auto"` to preserve
@@ -846,7 +861,8 @@ rather than a marker (harmony) is framed whole at the finish.
 
 Requests the server does NOT fully understand are visible in the log: unknown endpoints 404
 through a catch-all that logs method + path + body head, and known routes warn per ignored field
-(`logprobs`, a `chat_template_kwargs` key other than `enable_thinking` and `preserve_thinking`, ...).
+(`logprobs`, a `chat_template_kwargs` key other than `enable_thinking`, `preserve_thinking`,
+`trim_repeated_thinking` and `stop_repeated_thinking`, ...).
 
 ### Structured output
 
