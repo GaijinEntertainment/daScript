@@ -127,7 +127,7 @@ def private walk_depth(tr : Model; npos, depth : int64; skip, form : string) {
             if (walk == 0) {
                 want := s.logits
             } elif (!held) {
-                print("p0 depth walk={walk} logits, {form} serving vs held: max difference {logits_maxdiff(s.logits, want)} of max {logits_maxabs(want)}, top token {argmax_of(s.logits)} vs {argmax_of(want)}\n")
+                print("p0 depth walk={walk} logits, {form} serving vs held: max difference {logits_maxdiff(s.logits, want)} of max {live_maxabs(want)}, top token {argmax_of(s.logits)} vs {argmax_of(want)}\n")
             }
             delete s
         }
@@ -219,7 +219,7 @@ def private race_lever(tr : Model; npos : int64; arms : array<string>; name : st
                 let ms = measure_one(tr, npos, 3)
                 invoke(lever, was)
                 var got <- logits_at(tr, npos, avg, lever)
-                print("p0 race npos={npos} round={round} {name}={a} ms={ms} | logits vs {name}={arms[0]}: max difference {logits_maxdiff(got, want)} of max {logits_maxabs(want)}\n")
+                print("p0 race npos={npos} round={round} {name}={a} ms={ms} | logits vs {name}={arms[0]}: max difference {logits_maxdiff(got, want)} of max {live_maxabs(want)}\n")
                 delete got
             }
         }
