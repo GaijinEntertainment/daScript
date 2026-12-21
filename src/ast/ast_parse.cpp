@@ -767,8 +767,12 @@ namespace das {
         return decls;
     }
 
+    static constexpr uint8_t RECORD_NEVER_SERVED = 1;
+
+    // src/ast/ARCHITECTURE.md#module-cache-read
     static uint8_t recordFlags ( Module * module ) {
-        return module->registersAtCompile ? 1 : 0;
+        bool neverServed = module->registersAtCompile || !AstSerializer::canReplayRegistrations(*module);
+        return neverServed ? RECORD_NEVER_SERVED : 0;
     }
 
     static void writeRecordHeader ( AstSerializer & ser, const string & fileName, uint64_t fileHash, int64_t fileSize,
@@ -1019,7 +1023,7 @@ namespace das {
 
         size_t payload_start = serializer_read->buffer->bufferPos;
         // a marked record is never served - src/ast/ARCHITECTURE.md#module-cache-read
-        if ( (saved_flags & 1) != 0 ) {
+        if ( (saved_flags & RECORD_NEVER_SERVED) != 0 ) {
             if ( payload_size != 0 && uint64_t(payload_size) <= uint64_t(serializer_read->buffer->buffer.size() - payload_start) ) {
                 serializer_read->buffer->bufferPos = payload_start + size_t(payload_size);
                 serializer_read->resumedModules ++;
@@ -2152,7 +2156,8 @@ namespace das {
         }
         for ( size_t pi = serializer_write->writtenModules; pi < serializer_write->parsedModules.size(); ++pi ) {
             auto & [fileName, fileHash, fileSize, program, thisModule, requireNames, requireDecls] = serializer_write->parsedModules[pi];
-            writeRecordHeader(*serializer_write, fileName, fileHash, fileSize, recordFlags(thisModule), program->moduleCacheDependencies,
+            uint8_t flags = recordFlags(thisModule);
+            writeRecordHeader(*serializer_write, fileName, fileHash, fileSize, flags, program->moduleCacheDependencies,
                 requireNames, requireDecls);
             // record length, backpatched after the payload: lets the reader skip a record
             // that fails to deserialize for an UNCHANGED file and keep serving later ones.
@@ -2166,7 +2171,7 @@ namespace das {
             profRecord.file = fileName;
             auto profT0 = ref_time_ticks();
 #endif
-            if ( thisModule->registersAtCompile ) {
+            if ( flags & RECORD_NEVER_SERVED ) {
                 uint8_t unreadPayload = 0;
                 *serializer_write << unreadPayload;
                 serializer_write->writingReadyModules.insert(thisModule);

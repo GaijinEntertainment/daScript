@@ -56,14 +56,11 @@ def test_apply_macro_reparse(t : T?) {
     rmdir_rec(tmp, err)
 }
 
-//! a module whose compile registered an extern proxy into dasbind is never served from the
-//! cache: its record is skipped on the mark, without the payload read that used to fail on
-//! dasbind's cumulative hash, and it reparses in place while the driver still serves
 //! (src/ast/ARCHITECTURE.md#module-cache-read)
-[test(description = "A module whose compile registered an extern proxy into dasbind is never served from the cache and reparses in place while the driver still serves", timeout = 1200)]
-def test_extern_registrar_reparse(t : T?) {
+[test(description = "A module of extern functions is served from the cache, and both a served driver and a driver parsed from source after it still call into it", timeout = 1200)]
+def test_extern_registrar_served(t : T?) {
     if (typeinfo sizeof(type<void?>) != 8) {
-        t |> skip("a 32-bit host builds no extern binder, so nothing registers at compile time")
+        t |> skip("a 32-bit host builds no extern binder, so the module does not compile")
         return
     }
     var terr : string
@@ -83,28 +80,35 @@ def test_extern_registrar_reparse(t : T?) {
     let coldRc = run_child(cmd, cold)
     var coldOk = report_child(t, "cold", coldRc, cold, "ser: wrote")
     coldOk = coldOk && report_child(t, "cold", coldRc, cold, "EXTERN_DRV=7")
+    if (find(cold, "unregistered id") >= 0) {
+        t |> failure("the cold run wrote a proxy the record does not number:\n{cold}")
+        coldOk = false
+    }
     t |> success(coldOk, "cold run wrote the cache")
     var warm : string
     let warmRc = run_child(cmd, warm)
-    var warmOk = report_child(t, "warm", warmRc, warm, "mc_extern_lib.das' (registers at compile time)")
-    warmOk = warmOk && report_child(t, "warm", warmRc, warm, "deser: partial - 1 module(s) reparsed in place, rest from cache")
+    var warmOk = report_child(t, "warm", warmRc, warm, "deser: clean - all modules from cache")
     warmOk = warmOk && report_child(t, "warm", warmRc, warm, "EXTERN_DRV=7")
-    if (find(warm, "cumulative hash") >= 0 || find(warm, "ser: program failed") >= 0) {
-        t |> failure("the warm run read the registrar's payload and failed it on the hash instead of skipping the record")
-        warmOk = false
-    }
-    t |> success(warmOk, "warm run skips the registrar's record on its mark and serves the driver")
+    t |> success(warmOk, "warm run serves the module of externs and the driver that calls into it")
+    fwrite(drv, "{fread(drv)}\n// the driver changed\n")
+    var changed : string
+    let changedRc = run_child(cmd, changed)
+    var chOk = report_child(t, "changed", changedRc, changed,
+        "deser: FALLBACK - 2 module(s) served from cache")
+    chOk = chOk && report_child(t, "changed", changedRc, changed,
+        "mc_extern_drv.das' (file changed)")
+    chOk = chOk && report_child(t, "changed", changedRc, changed, "EXTERN_DRV=7")
+    t |> success(chOk, "a driver parsed from source finds the proxies of the served module")
     var err : string
     rmdir_rec(tmp, err)
 }
 
-//! a module compiled between two registrars is served: dasbind's proxies are not part of its hash,
-//! so the later registrar's proxies do not fail it and the cache is not rewritten. A child process:
-//! in this one dasbind keeps the cold compile's proxies, so the warm read never sees fewer
-[test(description = "A module compiled between two dasbind registrars is served from the cache and the cache is not rewritten", timeout = 1200)]
-def test_extern_between_registrars_served(t : T?) {
+//! an entry script drops its `[extern]` declarations as unused and
+//! keeps their proxies, which nothing makes again
+[test(description = "An entry script that declares an extern reparses in place while the two modules it requires are served from the cache, and the cache is not rewritten", timeout = 1200)]
+def test_extern_entry_script_reparses(t : T?) {
     if (typeinfo sizeof(type<void?>) != 8) {
-        t |> skip("a 32-bit host builds no extern binder, so nothing registers at compile time")
+        t |> skip("a 32-bit host builds no extern binder, so the modules do not compile")
         return
     }
     var terr : string
@@ -123,12 +127,17 @@ def test_extern_between_registrars_served(t : T?) {
     var cold : string
     t |> success(run_child_reported(t, "cold", cmd, cold, "EXTERN2_DRV=8"), "cold run")
     var warm : string
-    var warmOk = run_child_reported(t, "warm", cmd, warm, "deser: partial - 2 module(s) reparsed in place, rest from cache")
-    if (find(warm, "cumulative hash") >= 0 || find(warm, "ser: wrote") >= 0) {
-        t |> failure("the warm run failed the middle module on dasbind's hash and rewrote the cache:\n{warm}")
+    let warmRc = run_child(cmd, warm)
+    var warmOk = report_child(t, "warm", warmRc, warm,
+        "mc_extern2_drv.das' (registers at compile time)")
+    warmOk = warmOk && report_child(t, "warm", warmRc, warm,
+        "deser: partial - 1 module(s) reparsed in place, rest from cache")
+    warmOk = warmOk && report_child(t, "warm", warmRc, warm, "EXTERN2_DRV=8")
+    if (find(warm, "ser: wrote") >= 0) {
+        t |> failure("the warm run rewrote the cache:\n{warm}")
         warmOk = false
     }
-    t |> success(warmOk && find(warm, "EXTERN2_DRV=8") >= 0, "warm run serves the module between the registrars")
+    t |> success(warmOk, "warm run serves the two modules and reparses the entry script alone")
     var err : string
     rmdir_rec(tmp, err)
 }

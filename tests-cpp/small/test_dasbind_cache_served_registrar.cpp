@@ -29,6 +29,8 @@ struct ProbeRun {
     int32_t     result = 0;
     string      exception;
     uint64_t    served = 0;
+    bool        clean = false;
+    string      proxies;
     bool        wrote = false;
     string      cutoff;
 };
@@ -51,6 +53,14 @@ ProbeRun run_probe ( const string & script, const string & cachePath ) {
         run.simulated = program->simulate(ctx, tout);
         auto res = cache.finish();
         run.served = res.served;
+        run.clean = res.verdict == ModuleFileCache::ReadVerdict::clean;
+        if ( auto registrar = program->library.findModule("test_dasbind_cache_own_reg") ) {
+            registrar->functions.foreach([&]( FunctionPtr fn ) {
+                if ( !fn->builtIn ) return;
+                run.proxies += fn->getMangledName() + " effects " + to_string(fn->sideEffectFlags)
+                    + " flags " + to_string(fn->flags) + " " + to_string(fn->moreFlags) + "\n";
+            });
+        }
         run.wrote = res.wrote;
         run.cutoff = res.cutoffFile + ": " + res.cutoffReason;
         if ( run.simulated ) {
@@ -83,8 +93,7 @@ TEST_CASE("dasbind: a registrar served from the module cache still retargets a f
     CHECK_EQ(cold.result, 7);
     REQUIRE_MESSAGE(cold.wrote, "the cold compile wrote no cache");
 
-    // warm, in the same process: a different driver reparses, the registrar is served - its
-    // builtin hash matches the process that populated it, so no drift resume reparses it
+    // warm, in the same process: a different driver reparses, the registrar is served
     auto warm = run_probe(root + "test_dasbind_cache_drv_b.das", cachePath);
     REQUIRE_MESSAGE(warm.compiled, "warm compile failed");
     REQUIRE_MESSAGE(warm.simulated, "warm simulate failed");
@@ -92,14 +101,36 @@ TEST_CASE("dasbind: a registrar served from the module cache still retargets a f
     CHECK_MESSAGE(warm.called, "warm call threw: " << warm.exception);
     CHECK_EQ(warm.result, 109);
 
-    // a third compile reads the proxy the served registrar left in the dasbind module after
-    // its own program died: the proxy's types must be the module's, not that program's
+    // a third compile, after the served registrar's program died
     auto again = run_probe(root + "test_dasbind_cache_drv_a.das", cachePath);
     remove(cachePath.c_str());
     REQUIRE_MESSAGE(again.compiled, "third compile failed");
     REQUIRE_MESSAGE(again.simulated, "third simulate failed");
     CHECK_MESSAGE(again.called, "third call threw: " << again.exception);
     CHECK_EQ(again.result, 7);
+}
+
+TEST_CASE("dasbind: a registrar and its dependent read from the module cache call the registrar's externs") {
+    const string root = getDasRoot() + "/tests-cpp/small/";
+    const string cachePath = getDasRoot() + "/.cache/daslang/tests_cpp_dasbind_own_cache.dascache";
+    remove(cachePath.c_str());
+
+    auto cold = run_probe(root + "test_dasbind_cache_own_drv.das", cachePath);
+    REQUIRE_MESSAGE(cold.compiled, "cold compile failed");
+    REQUIRE_MESSAGE(cold.simulated, "cold simulate failed");
+    CHECK_MESSAGE(cold.called, "cold call threw: " << cold.exception);
+    CHECK_EQ(cold.result, 12);
+    REQUIRE_MESSAGE(cold.wrote, "the cold compile wrote no cache");
+
+    auto warm = run_probe(root + "test_dasbind_cache_own_drv.das", cachePath);
+    remove(cachePath.c_str());
+    REQUIRE_MESSAGE(warm.compiled, "warm compile failed");
+    REQUIRE_MESSAGE(warm.simulated, "warm simulate failed");
+    CHECK_MESSAGE(warm.clean, "the warm compile served " << warm.served << " modules; cutoff " << warm.cutoff);
+    CHECK_MESSAGE(warm.called, "warm call threw: " << warm.exception);
+    CHECK_EQ(warm.result, 12);
+    CHECK_FALSE(cold.proxies.empty());
+    CHECK_EQ(warm.proxies, cold.proxies);
 }
 
 #endif

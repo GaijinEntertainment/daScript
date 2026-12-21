@@ -5,13 +5,11 @@ module mc_extern_lib
 
 require dasbind
 
-//! a late binding resolves at the first call, so the library need not exist to compile this;
-//! the binder still registers the call's proxy into dasbind while this module compiles
-[extern(cdecl, late, name="mc_extern_nope", library="mc_extern_nope")]
-def mc_extern_nope(x : int) : int {
-    return 0
-}
+let @extern_library nope = "mc_extern_nope"
 
-def mc_extern_probe() : int {
-    return 7
-}
+//! a late binding resolves at the first call: no library is needed
+[extern(cdecl, late, name="mc_extern_nope", lib=nope)]
+def mc_extern_nope(x : int) : int => 0
+
+//! the call puts the proxy into this module's own record
+def mc_extern_probe(call_extern : bool = false) : int => call_extern ? mc_extern_nope(1) : 7

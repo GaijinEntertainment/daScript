@@ -449,6 +449,9 @@ namespace das
         virtual bool isSpecialized() const { return false; }
         virtual void appendToMangledName( const FunctionPtr &, const AnnotationDeclaration &, string & /* mangledName */ ) const { }
         virtual bool isAppliedToGeneric() const { return false; }
+        // src/ast/ARCHITECTURE.md#module-cache-read
+        virtual Function * registeredFunction ( Function *, Module *, const AnnotationArgumentList &, string & ) { return nullptr; }
+        virtual bool replayRegistration ( Function *, Module *, const AnnotationArgumentList &, string & ) { return true; }
     };
 
     struct TransformFunctionAnnotation : FunctionAnnotation {
@@ -2002,7 +2005,7 @@ namespace das
     };
 
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#shared-module-vintage
-    #define DAS_ABI_VERSION 21
+    #define DAS_ABI_VERSION 22
     constexpr DAS_ABI_LOCAL uint64_t das_abi_vintage () {
         constexpr uint64_t sizes[] = {
             uint64_t(DAS_BUILD_ID), uint64_t(DAS_ABI_VERSION),

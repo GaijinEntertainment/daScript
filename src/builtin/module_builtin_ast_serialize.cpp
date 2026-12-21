@@ -771,7 +771,7 @@ namespace das {
     }
 
     bool AstSerializer::isInThisModule ( Function * & ptr ) {
-        return ptr->module == thisModule && !ptr->builtIn;
+        return ptr->module == thisModule;
     }
 
     // A module-less struct/enum (e.g. a local/anonymous type reached through a
@@ -3229,6 +3229,79 @@ namespace das {
         }
     }
 
+    static bool holdsRegisteredFunction ( Module & module ) {
+        bool holds = false;
+        module.functions.foreach ( [&] ( FunctionPtr g ) { holds |= g->builtIn; } );
+        return holds;
+    }
+
+    void AstSerializer::collectRegistrations ( Module & module, vector<Registration> & registrations ) {
+        if ( !holdsRegisteredFunction(module) ) return;
+        uint32_t functionIndex = 0;
+        module.functions.foreach ( [&] ( FunctionPtr g ) {
+            if ( g->builtIn ) return;
+            for ( uint32_t annotationIndex = 0, total = uint32_t(g->annotations.size()); annotationIndex != total; ++annotationIndex ) {
+                auto & decl = g->annotations[annotationIndex];
+                if ( !decl->annotation || !decl->annotation->rtti_isFunctionAnnotation() ) continue;
+                string err;
+                auto registered = static_cast<FunctionAnnotation *>(decl->annotation)->registeredFunction(g, &module, decl->arguments, err);
+                if ( registered ) registrations.push_back({functionIndex, annotationIndex, registered});
+            }
+            functionIndex ++;
+        });
+    }
+
+    bool AstSerializer::canReplayRegistrations ( Module & module ) {
+        if ( !holdsRegisteredFunction(module) ) return true;
+        vector<Registration> registrations;
+        collectRegistrations(module, registrations);
+        das_hash_set<Function *> replayable;
+        for ( auto & registration : registrations ) replayable.insert(registration.registered);
+        bool allReplayable = true;
+        module.functions.foreach ( [&] ( FunctionPtr g ) {
+            if ( g->builtIn && replayable.find(g) == replayable.end() ) allReplayable = false;
+        });
+        return allReplayable;
+    }
+
+    // src/ast/ARCHITECTURE.md#module-cache-read
+    static void serializeRegistrations ( AstSerializer & ser, Module & module ) {
+        DAS_SER_PROFILE(ser, "Module.registrations");
+        if ( ser.writing ) {
+            vector<AstSerializer::Registration> registrations;
+            AstSerializer::collectRegistrations(module, registrations);
+            uint32_t count = uint32_t(registrations.size());
+            ser << count;
+            for ( auto & registration : registrations ) {
+                auto id = ser.getSerializeId(registration.registered);
+                ser << registration.functionIndex << registration.annotationIndex << id;
+                ser.markWritten(id);
+            }
+        } else {
+            uint32_t count = 0; ser << count;
+            if ( !count ) return;
+            vector<Function *> declared;
+            module.functions.foreach ( [&] ( FunctionPtr g ) { if ( !g->builtIn ) declared.push_back(g); } );
+            for ( uint32_t i = 0; i < count; i++ ) {
+                uint32_t functionIndex = 0, annotationIndex = 0;
+                SerializeNodeId id;
+                ser << functionIndex << annotationIndex << id;
+                SERIALIZER_VERIFYF(functionIndex < declared.size() && annotationIndex < declared[functionIndex]->annotations.size(),
+                    "corrupt stream: registration %u names function %u, annotation %u of module '%s'", i, functionIndex, annotationIndex, module.name.c_str());
+                auto fun = declared[functionIndex];
+                auto & decl = fun->annotations[annotationIndex];
+                SERIALIZER_VERIFYF(decl->annotation && decl->annotation->rtti_isFunctionAnnotation(),
+                    "corrupt stream: annotation %u of function '%s' registers no function", annotationIndex, fun->name.c_str());
+                auto annotation = static_cast<FunctionAnnotation *>(decl->annotation);
+                string err;
+                bool replayed = annotation->replayRegistration(fun, &module, decl->arguments, err);
+                auto registered = replayed ? annotation->registeredFunction(fun, &module, decl->arguments, err) : nullptr;
+                SERIALIZER_VERIFYF(registered, "function '%s' did not replay its registration: %s", fun->name.c_str(), err.c_str());
+                ser.setReadNode(id, registered);
+            }
+        }
+    }
+
     void serializeFunctionPointerVector ( AstSerializer & ser, vector<Function *> & functions ) {
         ser.dtag("Vector",hash_tag("Vector"));
         if ( ser.writing ) {
@@ -3390,6 +3463,8 @@ namespace das {
             DAS_SER_PROFILE(ser, "Module.generics");
             serializeFunctions(ser, generics);
         }
+        if ( ser.failed ) return;
+        serializeRegistrations(ser, *this);
         if ( ser.failed ) return;
         {
             DAS_SER_PROFILE(ser, "Module.functionsByName");

@@ -410,12 +410,21 @@ namespace das {
         void ctxLeave () { if ( coder ) ctxLeaveImpl(); }
 
         static constexpr uint32_t getVersion () {
-            return 341;
+            return 342;
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;
         void serializeProgramImpl ( ProgramPtr program, ModuleGroup & libGroup, const CodeOfPolicies * expected ); // throws dasException; expected == null adopts the stored policies
         bool serializeScript ( ProgramPtr program ) noexcept;
+
+        struct Registration {
+            uint32_t    functionIndex = 0;
+            uint32_t    annotationIndex = 0;
+            Function *  registered = nullptr;
+        };
+        // src/ast/ARCHITECTURE.md#module-cache-read
+        static void collectRegistrations ( Module & module, vector<Registration> & registrations );
+        static bool canReplayRegistrations ( Module & module );
 
         template <uint64_t n>
         AstSerializer& operator << ( int (&value)[n] ) {

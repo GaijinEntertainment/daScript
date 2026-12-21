@@ -51,10 +51,16 @@ this document states what the folder is and why its tests take the shape they do
 - `test_generic_call_macro_cache` in `test_macro_cache.das` - a script whose function annotation registers a call
   macro into it, and whose generic body still holds that call uninferred, writes its record: the
   cold run writes the cache and prints the result, and the warm run reparses the script in place.
-- `test_extern_registrar_reparse` in `test_macro_cache.das` - a module whose compile registered an extern proxy into
-  `dasbind` (a `late` `[extern]` def, so no library is needed) carries the same mark: the warm
-  read skips its record and reparses it in place without reading the payload, so no cumulative
-  hash warning and no failed read, and the driver still serves.
+- `test_extern_registrar_served` in `test_macro_cache.das` - a module of `[extern]` functions (a
+  `late` def bound through `lib=`, so no library is needed) is served: the cold run writes the
+  cache and numbers every proxy, the warm read is clean, with the module's own call of its
+  extern and the driver's call both in served records, and a driver edited after it is the
+  cutoff - the builtin module and the module of externs before it are the two served - and
+  parses from source against the served module and still runs.
+- `test_extern_entry_script_reparses` in `test_macro_cache.das` - an entry script that
+  declares an `[extern]` reparses in place, since it drops the declaration and keeps the proxy,
+  while the two modules it requires, a module of `[extern]` functions and a plain one, are
+  served, and the warm run writes no cache.
 - `test_builtin_embedded_not_cached` in `uncategorized.das` - a builtin module's embedded source (`UnitTest`'s
   `unit_test.das`) leaves no record in the cache, and a program requiring the module serves
   clean on the warm run with no cumulative hash warning.

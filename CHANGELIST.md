@@ -133,6 +133,8 @@
 - **`options no_aliasing` no longer turns off auto-inline** (#4513) - aliasing is reported once, on the calls as written, before the first splice, so a host under `no_aliasing` and an AOT tool under the default policy compute the same semantic hashes
 - **Inline splices keep the AST typed, and an annotated block is never spliced** (#4437, #4521) - no infer pass follows a splice, and a block literal carrying an annotation keeps its call-site semantics
 - **A finished module is never written by a later compile** (#4427, #4434) - the overload cache lives on the program and is cleared after a mid-inference collect, an `[extern]` proxy goes into the module that declares it, and visitor reads stop storing into shared AST
+- **A module of `[extern]` functions is served from the module cache** - the reader registers each function's proxy again from its `[extern]` annotation, where such a module was compiled from source on every start; the LLVM JIT's three binding modules took 22 ms of each warm `-jit` start
+- **ABI: `FunctionAnnotation` gains the virtuals `registeredFunction` and `replayRegistration`** - `DAS_ABI_VERSION` is 22; a shared module built against earlier headers is rebuilt.
 - **`[extern(..., lib=name)]` names an `@extern_library` global** (#4577) - one `let @extern_library llvm = "LLVM.dll"` replaces the path repeated on every generated `[extern]`, and `DAS_EXTERN_LIB_<ALIAS>` overrides it when the library loads
 
 #### JIT, AOT, and dasLLVM
