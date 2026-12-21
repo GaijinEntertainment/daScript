@@ -1024,7 +1024,7 @@ in :ref:`the dasLLAMA knob reference <dasllama_env>`)::
   against JSON/SSE fixtures captured from a real server; ``npm ci && npx
   playwright test`` in that directory.
 
-``server_bench.das`` (same directory) measures the serving latencies through
+``scheduler_bench.das`` (same directory) measures the serving latencies through
 the scheduler seam: tok/s, TTFT and inter-token percentiles against batch size,
 the decode stall per prefill chunk size, and warm against cold TTFT for the
 prefix cache.

@@ -18,7 +18,7 @@ require dasllama/dasllama_math   // with_dasllama_jobque_
 require dasllama/dasllama_gpu_tier   // gpu_cpu_passes_
 require dasllama/dasllama_gpu_resident   // moe_gpu_resident_active, gpu_resident_decline_, gpu_resident_assist_rows
 require dasllama/dasllama_bench   // bench_tg_batched_rep
-require _prompt_files   // id_list
+require ../../../utils/serverbench/_prompt_files.das   // id_list
 require ?cuda dasllama/dasllama_cuda_common   // nolint:STYLE030,LINT019 - the launch timing rail, inside the CUDA half
 require ?vulkan dasllama/dasllama_vulkan_common   // nolint:STYLE030,LINT019 - the module the Vulkan half is gated on
 require ?vulkan dasllama/dasllama_vulkan_decode   // nolint:STYLE030,LINT019 - the pricing rail, inside the Vulkan half

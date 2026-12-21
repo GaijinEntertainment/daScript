@@ -3,9 +3,9 @@ options indenting = 4
 
 // served_bench - what a client of a live chat server waits for, read on ONE client clock for any
 // OpenAI-compatible server: dasllama-server, or a third-party server beside it on the same box.
-// ARCHITECTURE_MEASUREMENT_SERVED.md#served-turn-instrument names what its rows are and are not.
+// ARCHITECTURE.md#served-turn-instrument names what its rows are and are not.
 //
-//   bin/daslang modules/dasLLAMA/harness/served_bench.das -- --url http://127.0.0.1:8080 [--label ours]
+//   bin/daslang utils/serverbench/served_bench.das -- --url http://127.0.0.1:8080 [--label ours]
 //       [--model <id>] [--sizes 3000,9000] [--reply 200] [--reps 3] [--settle 0] [--corpus <file>] [--think] [--follow-up]
 //       [--short [--short-sizes 8,24,48,96,256,512] [--short-reply 64]]
 //       [--asr-url <base> --clip a.wav --clip b.wav [--asr-model <id>] [--under-load [--load-tokens 1500]]] [--no-chat]

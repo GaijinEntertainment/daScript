@@ -13,7 +13,7 @@ require daslib/f16_cvt
 require metal/das_metal_boost
 require dasllama/dasllama_metal_common   // race_uniform_u32
 require _race_fixture   // held: the largest difference and its magnitude bound
-require _row_stats   // spread_of: the mean and cv of the timed chains
+require ../../../utils/serverbench/_row_stats.das   // spread_of: the mean and cv of the timed chains
 
 //! a timed figure's shape: `rounds` chains timed after `burn` untimed ones
 struct RaceClock {

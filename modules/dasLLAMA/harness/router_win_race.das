@@ -30,7 +30,7 @@ require dasllama/dasllama_metal_prefill
 require dasllama/dasllama_gpu_kernels_common
 require _race_fixture
 require _metal_race_fixture
-require _row_stats
+require ../../../utils/serverbench/_row_stats.das
 
 let NL = 12            //! the weight layers a chain rotates over
 let XLEAD = 2          //! NaN rows ahead of a copy's x rows (the stamps' `col0`)

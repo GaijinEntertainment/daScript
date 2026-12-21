@@ -76,7 +76,11 @@ COMPILE_TESTS=(
     "dasllama-convert|utils/dasllama-convert/main.das"
     "dasllama-server|utils/dasllama-server/main.das"
     "dasllama-cli|utils/dasllama-server/cli.das"
-    "dasllama-server-bench|utils/dasllama-server/server_bench.das"
+    "dasllama-scheduler-bench|utils/dasllama-server/scheduler_bench.das"
+    "model-bench|utils/serverbench/model_bench.das"
+    "model-bench-run|utils/serverbench/model_bench_run.das"
+    "served-bench|utils/serverbench/served_bench.das"
+    "load-bench|utils/serverbench/load_bench.das"
     "daspkg|utils/daspkg/main.das"
     "daspkg-index-compile|utils/daspkg/index_compile.das"
     "detect-dupe|utils/detect-dupe/main.das"
@@ -315,6 +319,8 @@ run_check "mcp.das (empty stdin)" bash -c \
     "'$DASLANG' utils/mcp/main.das < /dev/null"
 run_check "dap.das (empty stdin)" bash -c \
     "'$DASLANG' utils/dap/main.das < /dev/null"
+run_check "model_bench.das --show-help" bash -c \
+    "'$DASLANG' utils/serverbench/model_bench.das -- --show-help | grep -q -- '--url'"
 run_check "watchdog --help" bash -c \
     "out=\"\$('$BUNDLE/bin/watchdog${CPP_SUFFIX}' --help)\" && printf '%s' \"\$out\" | grep -q -- '--stable-seconds'"
 run_check "watchdog --lsp (empty stdin)" bash -c \
@@ -444,8 +450,9 @@ fi
 # skills content, with repo-only marker semantics this raw grep cannot honor.
 # CHANGELIST.md is excluded: release history legitimately NAMES the utils/internal
 # split; prose there is documentation, not a reference that can dangle.
+# python_context.txt is excluded: it is the text a bench cuts its prompts from.
 printf '  %-30s ' "no utils/internal references"
-INTERNAL_REFS="$(grep -rIl 'utils/internal' "$BUNDLE" --exclude-dir=skills --exclude=CHANGELIST.md 2>/dev/null || true)"
+INTERNAL_REFS="$(grep -rIl 'utils/internal' "$BUNDLE" --exclude-dir=skills --exclude=CHANGELIST.md --exclude=python_context.txt 2>/dev/null || true)"
 if [[ -z "$INTERNAL_REFS" ]]; then
     echo "OK"
     PASS=$((PASS + 1))

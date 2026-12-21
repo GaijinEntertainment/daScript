@@ -103,7 +103,7 @@ let PUREDOOM_RAW = "https://raw.githubusercontent.com/Daivuk/PureDOOM/355cfbd16f
 //! The files a test or a bench reads that are no catalog model: llama.cpp's tokenizer vocabularies, each with the `.inp` / `.out`
 //! corpora beside it, llama2.c's stories15M checkpoint and tokenizer, the three files a snapshot's tokenizer reads
 //! (`hf-tokenizers/<name>/`), and the two source files the model bench's card pass cuts a long base from (`corpus/`,
-//! `harness/_model_bench.das`'s `CARD_CORPUS`), pinned at a commit. No catalog view reads this list, so no sweep loads one;
+//! `utils/serverbench/_model_bench.das`'s `CARD_CORPUS`), pinned at a commit. No catalog view reads this list, so no sweep loads one;
 //! `fetch_models.das --run` plans a fixture where a run names it, its corpora beside it
 def test_fixtures() : array<ProvEntry> {
     let llama32 = "{HF}/mlx-community/Llama-3.2-1B-Instruct-8bit/resolve/d48cdf0a4ea22d893b7c63a99d6a693e24822795"

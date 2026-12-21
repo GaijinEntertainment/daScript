@@ -1,10 +1,10 @@
-# dasLLAMA Architecture - streams on one shared base
+# serverbench Architecture - streams on one shared base
 
-Companion to `ARCHITECTURE_MEASUREMENT_SERVED.md`; a section is cited by its anchor. This document
+Companion to `ARCHITECTURE.md`; a section is cited by its anchor. This document
 carries the model bench's shared-base pass (`#shared-base-pass`), the runner's card pass that starts
 a server for each of its cells (`#card-pass`), and the load bench's long system prompt
 (`#load-bench-base`). The bench's other rows, its runner and the load bench's totals stay in
-`ARCHITECTURE_MEASUREMENT_SERVED.md`.
+`ARCHITECTURE.md`.
 
 ### The shared-base pass {#shared-base-pass}
 
@@ -12,7 +12,7 @@ The pass reads a server at many streams deep in a long context without paying th
 a stream (`model_bench.das --shared-base <tokens>`). Every stream opens on one base, sent as the
 system message, so a server's prefix cache holds it once and every stream reads it from there: a
 recurrent model's prefill leaves a checkpoint where the system opening ends
-(`ARCHITECTURE_ENGINE_SERVING.md#prefix-recurrent-checkpoints`), and a base sent in a user message
+(dasLLAMA's serving architecture says where a checkpoint stands), and a base sent in a user message
 has no such stop.
 
 One turn alone prefills the base before any wave goes (`shared_base_prime`): a server admits the
@@ -28,7 +28,7 @@ The name carries the streams even at one: the base is the server's, and a one-st
 server start of its own.
 
 The base is the `--base-corpus` files read whole and cut into numbered sections of about 4096
-characters (`harness/_shared_base.das`), each under a head line that names it and each starting on
+characters (`_shared_base.das`), each under a head line that names it and each starting on
 a whole line (`section_at`): a model asked to quote a section that opens mid-word writes the word
 whole, and the quote then reads wrong. The pass repeats no text - files
 shorter than the base refuse it - because an indexer layer picks a row's key blocks by score, and
@@ -64,7 +64,7 @@ tokens and takes a stream past its context - as is one that leaves the timed tur
 
 ### The card pass {#card-pass}
 
-A card is a profile of the config (`harness/model_bench.json`, `cards`): the cells one card holds, in
+A card is a profile of the config (`model_bench.json`, `cards`): the cells one card holds, in
 explicit numbers - the streams, the context a stream and the base's tokens. The runner's `--card
 <name>` starts a server a cell (`run_card`) and runs the shared-base pass against it; `--only card`
 runs that pass alone. The numbers are explicit so a row keeps its name from run to run: a cell that
@@ -73,7 +73,7 @@ arms (`arms`) gets one more start an arm and the plain long-reply rows beside th
 unless a run names a card, so a standard run on a small box never opens a context of that size.
 
 The base's text is two source files under the models directory (`CARD_CORPUS`), each a test fixture
-pinned at a commit with its size and hash (`performance/model_specs.das`), so every box cuts the
+pinned at a commit with its size and hash (`../../modules/dasLLAMA/performance/model_specs.das`), so every box cuts the
 same base from the same bytes and no run repeats a file to reach a million tokens. A plain card
 start runs with speculation off (`--mtp=false`), as the behind pass does. An entry's `file` names
 its model under the models directory where it is not `<entry>.gguf` - a file in a folder, or a

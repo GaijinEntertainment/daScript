@@ -35,6 +35,7 @@ built-in leak-detection mechanism.
    utils/dasllama_server.rst
    utils/dasllama_cli.rst
    utils/dasllama_convert.rst
+   utils/serverbench.rst
    utils/watchdog.rst
    utils/vscode_daslang_test.rst
    utils/zed_daslang.rst

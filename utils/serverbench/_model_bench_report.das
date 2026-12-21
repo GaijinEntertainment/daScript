@@ -185,7 +185,7 @@ def private row_cells(row : PageRow; ours, theirs : ReportSide) : array<string> 
     return <- [row.name, rates, times, flags]
 }
 
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench-runner")]
+[arch(at = "ARCHITECTURE.md#model-bench-runner")]
 def private wave_rate(key : RowKey; row : TestRow) : double
     => key.decode && row.done_ms > 0.0lf ? double(key.width * key.reply) * 1000.0lf / row.done_ms : row.tok_s
 
@@ -300,7 +300,7 @@ def private refused_text(ours, theirs : ReportSide) : string {
     return text
 }
 
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench-runner")]
+[arch(at = "ARCHITECTURE.md#model-bench-runner")]
 def model_report(entry : string; ours, theirs : ReportSide) : string {
     let a = label_of(ours, "ours")
     let b = label_of(theirs, "reference")

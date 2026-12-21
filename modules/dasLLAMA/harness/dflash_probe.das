@@ -21,9 +21,9 @@ require ?cuda dasllama/dasllama_cuda_mtp_gemma   // nolint:STYLE030,LINT019 - th
 require ?cuda _cuda_time   // nolint:STYLE030,LINT019 - the profile rail's report, inside the CUDA half
 require ?das_metal dasllama/dasllama_metal_mtp_gemma   // nolint:STYLE030,LINT019 - the assistant drafter's Metal arm registers at init
 require ../performance/profile_common.das   // nolint:STYLE029,LINT019 - tune_gate, inside the das_metal half
-require _prompt_files   // read_ids, read_lines
+require ../../../utils/serverbench/_prompt_files.das   // read_ids, read_lines
 require ../tests/_compares.das   // pick_gap_rel: a parting's gap as a share of the step's largest live logit
-require _row_stats   // spread_of: a --race candidate's median and range
+require ../../../utils/serverbench/_row_stats.das   // spread_of: a --race candidate's median and range
 require daslib/clargs
 require daslib/linq   // sequence_equal: a --race walk's ids against the first walk's
 require daslib/fio

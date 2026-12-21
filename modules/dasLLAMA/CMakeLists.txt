@@ -30,11 +30,10 @@ IF(NOT DAS_LLAMA_INCLUDED)
         modules/dasLLAMA/tests/_kq_dot.das
         modules/dasLLAMA/tests/_compares.das
         modules/dasLLAMA/tests/_daslang_argv.das)
-    # dasllama/, the tuner set, the box probes, the model-set table and the bench card carry [arch]
-    # citations; ship generated excerpts of the cited sections (registry processed by the root CMakeLists)
+    # the [arch]-citing sources: ship generated excerpts of the cited sections (registry processed by the root CMakeLists)
     string(JOIN "," _das_llama_arch_scan modules/dasLLAMA/dasllama ${DAS_LLAMA_TUNER_FILES}
         modules/dasLLAMA/performance/box_ident.das modules/dasLLAMA/performance/model_specs.das
-        modules/dasLLAMA/performance/bench_cards.das)
+        modules/dasLLAMA/performance/bench_cards.das modules/dasLLAMA/performance/profile_common.das)
     set_property(GLOBAL APPEND PROPERTY DAS_ARCH_EXTRACT_SPECS
         "${_das_llama_arch_scan}|modules/dasLLAMA|${DAS_INSTALL_MODULESDIR}/dasLLAMA")
     install(FILES ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/.das_module
@@ -65,7 +64,15 @@ IF(NOT DAS_LLAMA_INCLUDED)
         ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/performance/box_ident.das
         ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/performance/bench_cards.das
         ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/performance/bench_record.das
+        ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/performance/profile_common.das
         DESTINATION ${DAS_INSTALL_MODULESDIR}/dasLLAMA/performance
+    )
+    install(FILES ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/benchmarks/data/wikitext2_prompts.txt
+        ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/benchmarks/data/python_context.txt
+        DESTINATION ${DAS_INSTALL_MODULESDIR}/dasLLAMA/benchmarks/data
+    )
+    install(FILES ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/harness/tts_corpus.das
+        DESTINATION ${DAS_INSTALL_MODULESDIR}/dasLLAMA/harness
     )
     # shipped defaults profiles ([tune_scope(defaults = ...)]): an untuned SDK box adopts its
     # CPU class's winners instead of racing — the scope resolves this dir against the installed

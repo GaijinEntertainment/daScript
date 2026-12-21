@@ -36,7 +36,7 @@ require ../tests/_kernel_oracles.das   // dn_step_ref: the baseline's CPU refere
 require ../tests/_compares.das   // copy_span
 require _race_fixture
 require _metal_race_fixture
-require _row_stats   // spread_of: a row's best round and cv
+require ../../../utils/serverbench/_row_stats.das   // spread_of: a row's best round and cv
 
 let NKH = 16
 let NVH = 32

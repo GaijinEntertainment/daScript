@@ -38,7 +38,7 @@ require ../tests/_dflash_oracle.das   // df_codebook, df_hash, df_walk_oracle: t
 require ../tests/_compares.das   // copy_span
 require _race_fixture
 require _metal_race_fixture
-require _row_stats   // spread_of: a row's best round and cv
+require ../../../utils/serverbench/_row_stats.das   // spread_of: a row's best round and cv
 
 let ND = 7
 let K = 16

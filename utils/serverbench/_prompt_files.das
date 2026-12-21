@@ -7,7 +7,7 @@ module _prompt_files shared public
 
 require daslib/fio
 require daslib/strings_convert   // try_to_int64: a part that is not a number is dropped, never a 0
-require ../../../utils/common/text_lines.das   // split_trimmed, non_empty_lines
+require ../common/text_lines.das   // split_trimmed, non_empty_lines
 
 //! the numbers of a comma list, each part stripped; an empty part, one that is not a number, or one outside `lo` .. `hi`
 //! is dropped

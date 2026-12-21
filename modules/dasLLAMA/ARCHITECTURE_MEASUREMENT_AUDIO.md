@@ -145,7 +145,7 @@ The Pocket family's reference rows outside the board take two more scripts under
 `harness/pocket_ref_time.py <configs> <threads> <device>` times the package on the served bench's one sentence at
 `alba` (one untimed request, then eight; the median wall, the seconds of speech, the real-time factor and the
 spread; `0` threads leaves torch's default, `cpu`, `cuda` or `mps` the device) - the third-party row beside a
-`dasllama-server --tts` row of `harness/served_bench.das`; `harness/pocket_ref_pace.py` reads the package's pace
+`dasllama-server --tts` row of `../../utils/serverbench/served_bench.das`; `harness/pocket_ref_pace.py` reads the package's pace
 on three texts (total seconds, the lead and tail silence, the pauses of five or more quiet 20 ms windows, the words
 a second of speech), the twin of `harness/pocket_pace.das`'s reading of our files, whose `DAS_LOG_LEVEL=info`
 timings lines are the stage split (prompt, backbone, head, codec) of each synthesis. A reading from either

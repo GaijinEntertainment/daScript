@@ -17,7 +17,7 @@ require ../tests/_gpu_knobs.das   // serving_tower_dev: the serving home's flavo
 require daslib/jobque_boost
 require daslib/strings_convert
 require daslib/strings_boost
-require _row_stats
+require ../../../utils/serverbench/_row_stats.das
 
 let WARM = 3
 let TIMED = 10

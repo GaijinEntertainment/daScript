@@ -7,7 +7,7 @@ options _dasllama_internal = true
 // until it answers, runs `model_bench.das` against it, stops the server, and writes the model's card - a ladder record
 // with the bench's rows as its tests. ONE model process on the box at a time.
 //
-//   bin/daslang modules/dasLLAMA/harness/model_bench_run.das -- [--model <entry> ...] [--server-tree <daslang tree>]
+//   bin/daslang utils/serverbench/model_bench_run.das -- [--model <entry> ...] [--server-tree <daslang tree>]
 //       [--llama-server <llama-server binary>] [--server-arg <argument> ... [--server-engine <name>]] [--gpu vulkan]
 //       [--models-dir <dir>] [--out-dir <dir>] [--port 8911] [--config <json>] [--quick]
 //       [--max-length N] [--cell-seconds S] [--reps N] [--wide] [--boot-seconds 900] [--report]
@@ -38,9 +38,9 @@ options _dasllama_internal = true
 // each with room for the longest width prompt - and the bench's `--wide` rows (8, 16, 32 streams at once).
 // Exit 1 when a model's server did not serve, its bench reported a refusal, or its card could not be written.
 
-require ../performance/bench_cards.das   // write_bench_card: the card's copy in the bench history folder
+require ../../modules/dasLLAMA/performance/bench_cards.das   // write_bench_card: the card's copy in the bench history folder
 require dasllama/dasllama_env   // bench_history_root
-require ../performance/profile_common.das   // BenchModel / BenchRun, gather_hardware, file_identity, bench_env_line, git_commit_at
+require ../../modules/dasLLAMA/performance/profile_common.das   // BenchModel / BenchRun, gather_hardware, file_identity, bench_env_line, git_commit_at
 require dashv/dashv_boost   // GET / POST: the server's model list and its shutdown
 require daslib/clargs
 require daslib/command_line   // get_das_exe: the bench child runs on this process's binary
@@ -49,8 +49,8 @@ require daslib/strings_boost   // join, replace, find
 require strings
 require math
 require _model_bench  // the config's shape and the run file the bench writes
-require ../../../utils/common/container_memory.das   // the container's memory limit and its counters
-require ../../../utils/common/disk_room.das   // gb_text: the limit as its log line states it
+require ../common/container_memory.das   // the container's memory limit and its counters
+require ../common/disk_room.das   // gb_text: the limit as its log line states it
 require _model_bench_report  // the model's page over both sides' run files
 
 [CommandLineArgs]
@@ -90,7 +90,7 @@ struct RunnerArgs {
     @clarg_doc = "The port the server listens on (default 8911)"
     port : int
 
-    @clarg_doc = "The config file (default: modules/dasLLAMA/harness/model_bench.json)"
+    @clarg_doc = "The config file (default: utils/serverbench/model_bench.json)"
     config : string
 
     @clarg_doc = "Pass --quick to the bench: one rep a cell"
@@ -362,7 +362,7 @@ def card_bench_flags(args : RunnerArgs; arm : string; long_plain : bool; cell : 
 //! the bench child's command line against the server at `port`, the runner's own bench flags passed on
 def bench_argv(args : RunnerArgs; entry, stem, arm : string; port, streams : int; long_plain : bool = false; ctx : int = 0; behind_tag : string = "";
                cell : CardCell = CardCell()) : array<string> {
-    var a <- [get_das_exe(), path_join(get_das_root(), "modules/dasLLAMA/harness/model_bench.das"), "-dasroot", get_das_root(), "--",
+    var a <- [get_das_exe(), path_join(get_das_root(), "utils/serverbench/model_bench.das"), "-dasroot", get_das_root(), "--",
         "--url", "http://127.0.0.1:{port}", "--model", entry, "--out", "{stem}.bench.json", "--raw", "{stem}.requests.jsonl"]
     if (cell.streams > 0) {
         var inscope flags <- card_bench_flags(args, arm, long_plain, cell)
@@ -620,7 +620,7 @@ def run_server(server : Server; port, boot_secs : int; log, model : string; benc
 }
 
 //! `--mtp=false` stays one argument: our server reads the flag alone as on
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench")]
+[arch(at = "ARCHITECTURE.md#model-bench")]
 def pass_flags(args : RunnerArgs; arm, out_dir : string; var extra : array<string>; behind_arm : bool = false; card_plain : bool = false) {
     if ((arm == "behind" || arm == "ultralong" || card_plain) && empty(args.llama_server) && empty(args.server_arg)) {
         extra |> push("--mtp=false")
@@ -710,7 +710,7 @@ def run_arm(args : RunnerArgs; var config : BenchConfig; entry, arm, gguf, out_d
 }
 
 //! false where the config names no such card, a corpus file is not under the models directory, or a start failed
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED_BASE.md#card-pass")]
+[arch(at = "ARCHITECTURE_BASE.md#card-pass")]
 def run_card(args : RunnerArgs; var config : BenchConfig; entry, gguf, out_dir : string; s : Settings; var card : CardServer&; var into : RunOut) : bool {
     if (!key_exists(config.cards, args.card)) {
         print("model_bench_run: {entry} REFUSED - the config names no card '{args.card}'\n")
@@ -745,7 +745,7 @@ def model_path(args : RunnerArgs; entry : string; s : Settings) : string
 
 //! One model: the arms of its entry and the passes that `--only` and the flags start, then its card and page over their
 //! rows; `--report` writes the page alone. False when a start failed, or a run that times rows wrote no card
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench-runner")]
+[arch(at = "ARCHITECTURE.md#model-bench-runner")]
 def run_model(args : RunnerArgs; var config : BenchConfig; entry : string; s : Settings; hardware : HardwareInfo) : bool {
     let gguf = model_path(args, entry, s)
     let out_dir = empty(args.out_dir) ? path_join(get_das_root(), "logs/model_bench") : args.out_dir
@@ -820,7 +820,7 @@ def run_models(args : RunnerArgs; var config : BenchConfig) : int {
     return failed
 }
 
-[export, arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench-runner")]
+[export, arch(at = "ARCHITECTURE.md#model-bench-runner")]
 def main : int {
     var r <- parse_args(type<RunnerArgs>)
     if (r |> is_err) {

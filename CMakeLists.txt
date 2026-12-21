@@ -2479,6 +2479,16 @@ install(FILES ${DAS_LLAMA_SERVER_FILES}
     DESTINATION utils/dasllama-server
 )
 
+# Install serverbench (the benches that read a chat server through its ports)
+file(GLOB DAS_SERVER_BENCH_FILES CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/utils/serverbench/*.das)
+install(FILES ${DAS_SERVER_BENCH_FILES}
+    ${PROJECT_SOURCE_DIR}/utils/serverbench/README.md
+    ${PROJECT_SOURCE_DIR}/utils/serverbench/model_bench.json
+    DESTINATION utils/serverbench
+)
+set_property(GLOBAL APPEND PROPERTY DAS_ARCH_EXTRACT_SPECS
+    "utils/serverbench|utils/serverbench|utils/serverbench")
+
 # Install dasllama-convert (offline GGUF -> .dlim model prep)
 install(FILES ${PROJECT_SOURCE_DIR}/utils/dasllama-convert/main.das
     ${PROJECT_SOURCE_DIR}/utils/dasllama-convert/convert_sniff.das

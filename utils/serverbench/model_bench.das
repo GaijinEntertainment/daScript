@@ -4,7 +4,7 @@ options indenting = 4
 // model_bench - a model's own prefill and decode rates, read through any OpenAI-compatible chat server on ONE client
 // clock: dasllama-server, or a third-party server beside it on the same box.
 //
-//   bin/daslang modules/dasLLAMA/harness/model_bench.das -- --url http://127.0.0.1:8080 [--model <config entry>]
+//   bin/daslang utils/serverbench/model_bench.das -- --url http://127.0.0.1:8080 [--model <config entry>]
 //       [--config <json>] [--quick] [--max-length N] [--cell-seconds S] [--reps N] [--model-id <id>] [--corpus <file>]
 //       [--streams N] [--wide] [--arm <name>] [--out <tests.json>] [--raw <requests.jsonl>] [--label <label>]
 //       [--ultralong <ctx>] [--behind <ctx>] [--slot-tag <tag>] [--only <kinds>] [--lengths <n,n,...>]
@@ -81,7 +81,7 @@ struct BenchArgs {
     @clarg_name = "model"
     entry : string
 
-    @clarg_doc = "The config file (default: modules/dasLLAMA/harness/model_bench.json)"
+    @clarg_doc = "The config file (default: utils/serverbench/model_bench.json)"
     config : string
 
     @clarg_doc = "Quick mode: one rep a cell"
@@ -133,7 +133,7 @@ struct BenchArgs {
     @clarg_doc = "The request's \"model\" field (default: none - the server's own default model)"
     model_id : string
 
-    @clarg_doc = "Text the context is cut from (default: benchmarks/data/python_context.txt)"
+    @clarg_doc = "Text the context is cut from (default: modules/dasLLAMA/benchmarks/data/python_context.txt)"
     corpus : string
 
     @clarg_doc = "Write the run - its rows as a ladder record's \"tests\" object, what it refused, how it ran - to this file"
@@ -198,7 +198,7 @@ let WAVE_SUBJECTS = fixed_array(
 let WAVE_LANGUAGES = fixed_array("Python", "Go", "Rust", "TypeScript", "Java", "C#", "Kotlin", "Swift")
 
 //! stream `i`'s task of a wave: stream 0's subject and language are `TASK`'s
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench")]
+[arch(at = "ARCHITECTURE.md#model-bench")]
 def wave_task(i : int) : string
     => "Write {wave_module(i)}. Write at least 600 lines. Do not stop early. Reply with the code only: start with the first line of the module, no introduction."
 
@@ -263,6 +263,12 @@ def base_cached_why(turn : BenchTurn; base_tokens : int64) : string
 
 def prefill_rate(turn : BenchTurn) : float => float(turn.prompt_tokens - max(turn.cached_tokens, 0l)) * 1.0e6 / float(turn.ttft_us)
 
+
+def private push_turn_rates(turn : BenchTurn; var prefill, decode, ttft : array<float>) {
+    prefill |> push(prefill_rate(turn))
+    decode |> push(reply_rate(turn.completion_tokens, float(turn.gen_us)))
+    ttft |> push(float(turn.ttft_us) / 1000.0)
+}
 
 def private append_line(path, line : string) {
     return if (empty(path))
@@ -390,9 +396,7 @@ def run_cell(args : BenchArgs; name, base, run : string; chars, reps, budget, ti
             cell.why = "at rep {rep}: {cell.why}"
             break
         }
-        prefill |> push(prefill_rate(turn))
-        decode |> push(reply_rate(turn.completion_tokens, float(turn.gen_us)))
-        ttft |> push(float(turn.ttft_us) / 1000.0)
+        push_turn_rates(turn, prefill, decode, ttft)
         server_prefill |> push(turn.server_ttft_ms > 0.0 ? float(turn.prompt_tokens - max(turn.cached_tokens, 0l)) * 1000.0 / turn.server_ttft_ms : 0.0)
         server_decode |> push(reply_rate(turn.completion_tokens, turn.server_gen_ms * 1000.0))
         cell.prompt_tokens = turn.prompt_tokens
@@ -601,7 +605,7 @@ def private rung_rows(args : BenchArgs; s : Settings; kinds : RowKinds; row_labe
     print("{row_label}  {tg_name}: {cell.decode.median:.1f} tok/s (cv {cell.decode.cv:.1f}%) after {cell.prompt_tokens} prompt tokens{drafts_note(args.arm, cell.draft_n, cell.draft_n_accepted)}{server_note(cell.server_decode)}{flag_note(tg_flags)}\n")
 }
 
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench")]
+[arch(at = "ARCHITECTURE.md#model-bench")]
 def private length_ladder(args : BenchArgs; s : Settings; kinds : RowKinds; row_label, base, run : string; chars_per_token : float; base_tokens : int64; probe_rate : float; var into : RunOut; var bases : table<int; LengthBase>) {
     var last_len = 0
     var last_pp = probe_rate
@@ -795,7 +799,7 @@ def private eyeball_reply(var into : RunOut; mode : string; ask : EyeballAsk; tu
     return 1
 }
 
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench")]
+[arch(at = "ARCHITECTURE.md#model-bench")]
 def run_eyeball(args : BenchArgs; reply : int; var into : RunOut) : int {
     let arm = !empty(args.arm)
     let one = arm ? ":{args.arm}" : "plain"
@@ -853,7 +857,7 @@ def private lengths_under(top : int; rungs : array<int>) : array<int> {
 def behind_lengths(ctx : int) : array<int>
     => <- lengths_under(ctx - BEHIND_EXTRA - ULTRALONG_TAIL, [32768, 65536, 131072])
 
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench")]
+[arch(at = "ARCHITECTURE.md#model-bench")]
 def behind_base(base : string; chars : int) : string
     => "The files of a code base follow; more files and the task come in a later message.\n\n{slice(base, 0, min(chars, length(base)))}"
 
@@ -923,13 +927,13 @@ def slot_action(url, action, filename : string) : SlotDone {
     return done
 }
 
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench")]
+[arch(at = "ARCHITECTURE.md#model-bench")]
 def private slot_row(done : SlotDone) : TestRow
     => TestRow(tok_s = done.ms > 0.0 ? double(done.tokens) * 1000.0lf / double(done.ms) : 0.0lf, prompt_tokens = done.tokens, reps = 1)
 
 //! A rung's base on the server: restored off `file`, else prefilled cold and saved. `plain` records the base's rows. False
 //! where it neither restored nor ran
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench")]
+[arch(at = "ARCHITECTURE.md#model-bench")]
 def private behind_base_turn(args : BenchArgs; row_label, base_text, file : string; len : int; cold_rate : float; plain : bool; var into : RunOut) : bool {
     let restored = slot_action(args.url, "restore", file)
     if (empty(restored.why)) {
@@ -969,7 +973,7 @@ def private behind_base_turn(args : BenchArgs; row_label, base_text, file : stri
 }
 
 //! false where the base neither restored nor ran
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench")]
+[arch(at = "ARCHITECTURE.md#model-bench")]
 def private behind_rung(args : BenchArgs; s : Settings; row_label, base, run : string; len : int; chars_per_token, cold_rate : float; var into : RunOut) : bool {
     let chars = int(float(len) * chars_per_token)
     let file = "{empty(args.slot_tag) ? "slot" : args.slot_tag}-{len}-{chars}.ctx"
@@ -999,9 +1003,7 @@ def private behind_rung(args : BenchArgs; s : Settings; row_label, base, run : s
             why = "at rep {rep}: {refusal}"
             break
         }
-        prefill |> push(prefill_rate(turn))
-        decode |> push(reply_rate(turn.completion_tokens, float(turn.gen_us)))
-        ttft |> push(float(turn.ttft_us) / 1000.0)
+        push_turn_rates(turn, prefill, decode, ttft)
         prompt_tokens = turn.prompt_tokens
         cached = max(turn.cached_tokens, 0l)
         draft_n += turn.draft_n
@@ -1073,7 +1075,7 @@ def add_cut_next(cut : int; tokens : int64; most : int) : tuple<cut : int; near 
 //! sized by turns of its own, the text alone: the first over the texts' whole stride, each next over the cut the one before
 //! gave, until the count is near. A turn the server refuses - the text past its context - halves the cut; a server that
 //! counts no tokens leaves it at `chars`
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED_BASE.md#shared-base-pass")]
+[arch(at = "ARCHITECTURE_BASE.md#shared-base-pass")]
 def sized_adds(args : BenchArgs; corpus, run : string; sections, count, chars : int) : array<int> {
     let ask = "{run}-add"
     let stride = BASE_ADD_STRIDE * chars
@@ -1137,7 +1139,7 @@ struct BaseCut {
     why : string
 }
 
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED_BASE.md#shared-base-pass")]
+[arch(at = "ARCHITECTURE_BASE.md#shared-base-pass")]
 def base_cut(args : BenchArgs; corpus, run : string; chars_per_token : float) : BaseCut {
     let have = length(corpus) / SECTION_CHARS
     if (have < BASE_SAMPLE_SECTIONS) {
@@ -1215,7 +1217,7 @@ def private shared_base_prime(args : BenchArgs; row_label, base_text, run, cold_
     return turn.prompt_tokens
 }
 
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED_BASE.md#shared-base-pass")]
+[arch(at = "ARCHITECTURE_BASE.md#shared-base-pass")]
 def private run_shared_base(args : BenchArgs; s : Settings; row_label, run : string; chars_per_token, cold_rate : float; var res : RunOut) : int {
     let width = args.streams
     let unfit = shared_base_unfit(args.shared_base, width, args.ctx, s.reply_tokens)
@@ -1296,11 +1298,11 @@ def private run_shared_base(args : BenchArgs; s : Settings; row_label, run : str
 let ULTRALONG_CELL_SECONDS = 3600   //! what a cell of the ultralong pass may take
 let ULTRALONG_TAIL = 512            //! the room the pass's longest prompt leaves in the context: the reply and the template
 
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench")]
+[arch(at = "ARCHITECTURE.md#model-bench")]
 def ultralong_lengths(ctx : int) : array<int>
     => <- lengths_under(ctx - ULTRALONG_TAIL, [65536, 131072])
 
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench")]
+[arch(at = "ARCHITECTURE.md#model-bench")]
 def repeated_corpus(base : string; chars : int) : string {
     return base if (empty(base) || length(base) >= chars)
     return build_string() $(var w) {
@@ -1419,7 +1421,7 @@ def private named_lengths(text : string; lowest : int64) : array<int> {
 //! One bench run against `args.url` under its config entry: the ladder, then the width rows, every row and refusal into
 //! `res` and the run file written. 0 when every cell reported; 1 when one was refused, a run that times rows reported
 //! none, or the run could not start (the config, the corpus, the calibration turns)
-[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench")]
+[arch(at = "ARCHITECTURE.md#model-bench")]
 def run_bench(args : BenchArgs; var res : RunOut) : int {
     let conflict = pass_conflict(args)
     if (!empty(conflict)) {

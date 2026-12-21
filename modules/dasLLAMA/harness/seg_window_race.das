@@ -19,7 +19,7 @@ require ../tests/_compares.das     // nolint:STYLE030,LINT019 - logits_maxdiff
 require ?das_metal dasllama/dasllama_metal_prefill   // metal_prefill_segment_windows, metal_prefill_shutdown
 require dastest/testing_boost
 require _window_race_fixture   // nolint:STYLE030,LINT019 - used only under static_if das_metal
-require _prompt_files   // nolint:STYLE030,LINT019 - id_list, used only under static_if das_metal
+require ../../../utils/serverbench/_prompt_files.das   // nolint:STYLE030,LINT019 - id_list, used only under static_if das_metal
 
 [CommandLineArgs]
 struct RaceArgs {

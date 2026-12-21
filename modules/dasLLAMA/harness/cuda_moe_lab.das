@@ -24,7 +24,7 @@ require dasllama/dasllama_math   // reserve_resize
 require daslib/clargs
 require _cuda_time
 require _lab_cuda_moe
-require _prompt_files   // id_list
+require ../../../utils/serverbench/_prompt_files.das   // id_list
 require ../tests/_vk_kq_fixtures.das   // kq_dev_wq_plane, q8_plane
 require math
 

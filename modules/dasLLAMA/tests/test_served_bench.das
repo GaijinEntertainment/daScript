@@ -10,25 +10,25 @@ require audio/audio_wav   // write_wav: the speech fake's answer
 require openai/openai_vision   // image_file_data_uri
 require math
 require daslib/strings_boost   // count
-require ../harness/_row_stats.das
-require ../harness/_served_turn.das   // reply_rate
-require ../harness/served_bench.das
-require ../harness/model_bench.das   // the model bench's turn, cell and wave
+require ../../../utils/serverbench/_row_stats.das
+require ../../../utils/serverbench/_served_turn.das   // reply_rate
+require ../../../utils/serverbench/served_bench.das
+require ../../../utils/serverbench/model_bench.das   // the model bench's turn, cell and wave
 require ../performance/bench_cards.das   // bench_history_entries: the runner's history card
-require ../harness/model_bench_run.das   // its runner: the command lines, the run files, a model's starts
-require ../harness/load_bench.das   // the load bench's rules: the draws, the window's totals, the settings check
+require ../../../utils/serverbench/model_bench_run.das   // its runner: the command lines, the run files, a model's starts
+require ../../../utils/serverbench/load_bench.das   // the load bench's rules: the draws, the window's totals, the settings check
 require daslib/random   // random_seed: the draws' seed
 require daslib/command_line   // get_das_exe: the fake's child runs on this process's binary
-require ../harness/_model_bench.das   // its settings
-require ../harness/_model_bench_report.das   // its page
-require ../harness/_corpus.das   // corpus_text
-require ../harness/_shared_base.das   // the shared-base pass's sections and quotes
-require ../harness/_prompt_files.das   // id_list, read_ids: the harness's comma lists of numbers
+require ../../../utils/serverbench/_model_bench.das   // its settings
+require ../../../utils/serverbench/_model_bench_report.das   // its page
+require ../../../utils/serverbench/_corpus.das   // corpus_text
+require ../../../utils/serverbench/_shared_base.das   // the shared-base pass's sections and quotes
+require ../../../utils/serverbench/_prompt_files.das   // id_list, read_ids: the harness's comma lists of numbers
 require ../../../tests/dasHV/_dashv_test_common.das   // with_test_server: a server on its own thread and port
 require _fake_chat_server   // FakeChatServer and the SSE lines it answers with
 require _daslang_argv   // daslang_argv: the fake server leaves out the modules this run leaves out
 
-// The served-turn instrument (harness/served_bench.das), with no model behind it: the stream reader's two clock marks
+// The served-turn instrument (utils/serverbench/served_bench.das), with no model behind it: the stream reader's two clock marks
 // and its usage read over hand-built SSE lines, the system prompt's nonce and size, the corpus filter, the row
 // statistic, and whole turns against a fake chat server that answers by the request's "model" field - a complete
 // stream, one with no usage chunk, one with no reply text, one of a single token, a failed request.
@@ -1414,7 +1414,7 @@ def test_model_bench_cell_reads(t : T?) {
     }
     t |> run("the shipped config, and an entry's fields over the defaults") @(t : T?) {
         var shipped : BenchConfig
-        t |> success(read_config(default_config_path(), shipped), "modules/dasLLAMA/harness/model_bench.json reads")
+        t |> success(read_config(default_config_path(), shipped), "utils/serverbench/model_bench.json reads")
         var gemma <- settings_of(shipped, "gemma-4-26B-A4B-it-Q4_K_M")
         t |> success(gemma.known && join(gemma.s.arms, " ") == "off assistant dflash", "the 26B's arms ({join(gemma.s.arms, " ")})")
         t |> success(ends_with(drafter_of(gemma.s, "dflash"), "DFlash-Q8_0.gguf") && drafter_of(gemma.s, "dflash") != drafter_of(gemma.s, "assistant"), "an arm's own drafter")

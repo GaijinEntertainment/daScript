@@ -20,7 +20,7 @@ require ?das_metal dasllama/dasllama_metal_common   // nolint:STYLE030,LINT019 -
 require ../performance/profile_common.das   // nolint:STYLE029,LINT019 - tune_gate, inside the das_metal half
 require ../tests/_scheduler_rig.das   // nolint:STYLE029,LINT019 - make_req, drain, toks_of
 require ../tests/_compares.das   // nolint:STYLE029,LINT019 - first_mismatch: where a drafted stream parts from its plain walk
-require _prompt_files   // read_lines
+require ../../../utils/serverbench/_prompt_files.das   // read_lines
 require daslib/clargs
 require math
 require daslib/strings_boost

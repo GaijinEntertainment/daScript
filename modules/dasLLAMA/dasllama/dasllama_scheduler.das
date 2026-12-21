@@ -275,7 +275,7 @@ struct Scheduler {
     @exact_size body : array<float>         // a media body's rows
     donate_toks : array<int64>              // reap-time scratch: tail eval + the insert token list
     last_toks : array<int64>                //! the token list the last finished stream's rows hold: the context `context_save` writes
-    // counters (/v1/stats and server_bench read these)
+    // counters (/v1/stats and scheduler_bench read these)
     n_admitted : int64
     mrope_streams : int64                   // admitted streams whose media rode the mrope grid walk
     n_finished : int64                      // reaped streams (any finish, evictions included)

@@ -10,7 +10,7 @@ require _model_categories   // model_category: the category that holds a file
 require run   // spec_files_of: the runner census's text read of the table
 require ../../../utils/common/verified_download.das   // verified_download: the rail fetch_models downloads through
 require daslib/fio
-require ../harness/_model_bench.das   // CARD_CORPUS: the files the model bench's card pass cuts its base from
+require ../../../utils/serverbench/_model_bench.das   // CARD_CORPUS: the files the model bench's card pass cuts its base from
 require ../../../tests/dasHV/_dashv_test_common.das   // with_test_server: the hub stand-in a failed fetch reads
 require ../../../utils/common/tests/_gzip_fixture.das   // gzip_stored: the .gz a gzipped row's fetch unpacks
 

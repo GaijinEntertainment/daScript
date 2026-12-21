@@ -44,6 +44,7 @@ anchor.
   re-exports `model_specs` so the server's catalog tests can gate the serve rows),
   `utils/dasllama-server/test_openai_server*.das` (env-registry test knobs),
   `utils/dasllama-server/user_state.das` (the env rail: the per-user directory and config lookup),
+  `utils/serverbench/model_bench_run.das` (the model bench's runner: the bench card and its record),
   `modules/dasLLVM/daslib/llvm_user_modules.das` + `modules/dasLLVM/tests/test_{grid,tune,tuned}.das`
   (the tune-generator contract).
 - **`performance/model_specs.das`** - the ONE model-set table: per carrier, the profiled-catalog

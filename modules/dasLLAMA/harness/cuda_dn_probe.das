@@ -18,7 +18,7 @@ require dasllama/dasllama_math   // reserve_resize
 require dasllama/dasllama_gpu_math   // dn_scan_wgs, dn_conv_wgs
 require daslib/clargs
 require _cuda_time   // cuda_time_best
-require _prompt_files   // id_list
+require ../../../utils/serverbench/_prompt_files.das   // id_list
 require math
 
 [CommandLineArgs]

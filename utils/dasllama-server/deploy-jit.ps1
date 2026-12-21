@@ -41,13 +41,14 @@ robocopy (Join-Path $Repo "lib\Release") (Join-Path $Dest "lib\Release") libDaSc
 
 # 3. daslib (whole) + the module dirs in the server's require closure.
 robocopy (Join-Path $Repo "daslib") (Join-Path $Dest "daslib") @rc | Out-Null
-foreach ($m in @("dasLLAMA","dasLLVM","dasVulkan","dasHV","dasSpirv","dasAudio","dasLiveHost","dasTreeSitter","dasLR1","dasStbImage")) {
+foreach ($m in @("dasLLAMA","dasLLVM","dasVulkan","dasHV","dasOPENAI","dasSpirv","dasAudio","dasLiveHost","dasTreeSitter","dasLR1","dasStbImage")) {
     robocopy (Join-Path $Repo "modules\$m") (Join-Path $Dest "modules\$m") @rc | Out-Null
 }
 
 # 4. server sources at their repo path - the whole folder minus its tests, so a new sibling the
 #    server requires ships without a list to keep - and utils/common, which main.das requires as
-#    ../common. The box tune sidecar (main.tune.json, beside main.das) is copied when the repo has
+#    ../common, and utils/serverbench, the benches that read the server through its ports (their
+#    HTTP client is dasOPENAI, in step 3). The box tune sidecar (main.tune.json, beside main.das) is copied when the repo has
 #    one and kept otherwise (the mirror skips it), so first launch
 #    runs the tuned kernels instead of re-tuning (which would exit 3 restart-loop under the watchdog).
 #    The watchdog (the shared supervisor, the static bin\Release\watchdog.exe) sits at the bundle
@@ -58,6 +59,7 @@ robocopy $PSScriptRoot $Srv @rc @xt | Out-Null
 $tune = Join-Path $PSScriptRoot "main.tune.json"
 if (Test-Path $tune) { Copy-Item $tune (Join-Path $Srv "main.tune.json") -Force }
 robocopy (Join-Path $Repo "utils\common") (Join-Path $Dest "utils\common") @rc "/XD" "tests" | Out-Null
+robocopy (Join-Path $Repo "utils\serverbench") (Join-Path $Dest "utils\serverbench") @rc "/XD" "tests" | Out-Null
 Copy-Item (Join-Path $Repo "bin\Release\watchdog.exe") $Dest -Force
 $wd = Get-Content (Join-Path $PSScriptRoot "watchdog.json") -Raw | ConvertFrom-Json
 $wd | Add-Member -NotePropertyName cwd -NotePropertyValue "utils/dasllama-server" -Force

@@ -263,8 +263,8 @@ Each companion's sections are anchored by topic; a citation spells `<doc>.md#<an
   sidecar (`ARCHITECTURE_MEASUREMENT_FAT_START.md#fat-first-start`), and the per-box runtime
   file a run with no sidecar of its own races into
   (`ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file`).
-- `ARCHITECTURE_MEASUREMENT_SERVED.md` - the client clock around a live chat server's turns and
-  what its figures are (`ARCHITECTURE_MEASUREMENT_SERVED.md#served-turn-instrument`), the model bench with its runner (`#model-bench`, `#model-bench-runner`), and the load bench (`#load-bench`); `ARCHITECTURE_MEASUREMENT_SERVED_BASE.md` - many streams on one shared long base (`ARCHITECTURE_MEASUREMENT_SERVED_BASE.md#shared-base-pass`, `#card-pass`) and the load bench's long system prompt (`#load-bench-base`).
+- `../../utils/serverbench/ARCHITECTURE.md`, beside the benches it describes and no companion of this set - the client clock around a live chat server's turns and
+  what its figures are (`../../utils/serverbench/ARCHITECTURE.md#served-turn-instrument`), the model bench with its runner (`#model-bench`, `#model-bench-runner`), and the load bench (`#load-bench`); `../../utils/serverbench/ARCHITECTURE_BASE.md` - many streams on one shared long base (`../../utils/serverbench/ARCHITECTURE_BASE.md#shared-base-pass`, `#card-pass`) and the load bench's long system prompt (`#load-bench-base`).
 - `ARCHITECTURE_MEASUREMENT_FORCED_FEED.md` - the reference build's forced feed on the E2B Q4_K_M:
   its driver, build, command line and readings (`ARCHITECTURE_MEASUREMENT_FORCED_FEED.md#reference-forced-feed`).
 - `ARCHITECTURE_MEASUREMENT_VK_GEMM_PROBE.md` - the Vulkan GEMM probe's arms, the shapes they run

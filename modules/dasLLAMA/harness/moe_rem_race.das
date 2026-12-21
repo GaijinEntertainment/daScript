@@ -30,7 +30,7 @@ require dasllama/dasllama_kqformat
 require ?das_metal ../tests/_metal_kernel_common.das   // kq_fill_planes, kq_split_doff
 require _race_fixture
 require _metal_race_fixture
-require _row_stats
+require ../../../utils/serverbench/_row_stats.das
 
 let NE = 512
 let TWB_BYTES = 12288
