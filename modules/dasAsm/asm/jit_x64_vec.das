@@ -51,7 +51,7 @@ class JitVec : JitFrame {
 
     //! lanes of a vector of small lanes: the ones that follow one another
     //! are the same memory read as fewer lanes, any other pick is copied
-    //! lane by lane into a slot
+    //! lane by lane into a slot, or into memory for a wide result
     def small_swizzle(expr : ExprSwizzle const?) {
         let lane = lane_bytes(expr.value._type)
         let count = length(expr.fields)
@@ -59,6 +59,19 @@ class JitVec : JitFrame {
         let l = in_memory(take_ref(expr.value))
         if (lanes_in_a_row(expr)) {
             set_loc(expr, typed(shifted(l, lane * first), expr._type))
+            return
+        }
+        if (expr._type.isWideVectorType) {
+            let home = wide_home(expr)
+            address(Reg.rcx, l)
+            address(Reg.rdx, home)
+            for (i in range(count)) {
+                let from = mem(Reg.rcx, lane * int(expr.fields[i]))
+                load(Reg.eax, Loc(kind = LocKind.mem, mem = from, bits = 8 * lane))
+                prog.a |> mov(mem(Reg.rdx, lane * i), gp(8 * lane, 0))
+            }
+            release(l)
+            set_loc(expr, home)
             return
         }
         let s = alloc_slot()

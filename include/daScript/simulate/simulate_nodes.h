@@ -3166,6 +3166,38 @@ SIM_NODE_AT_WIDE(Float, float)
         }
     };
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-operations
+    template <typename TT>
+    struct SimNode_SwizzleWideToWideSmall : SimNode_SwizzleWideToWide {
+        using SimNode_SwizzleWideToWide::SimNode_SwizzleWideToWide;
+        virtual SimNode * visit ( SimVisitor & vis ) override {
+            return visitPicked(vis, "SwizzleWideToWideSmall");
+        }
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            alignas(16) TT lanes[64/sizeof(TT)];
+            value->evalTo(context, (char *) lanes);
+            TT * picked = (TT *) dst;
+            for ( int i = 0; i != count; ++i ) picked[i] = lanes[fields[i]];
+        }
+    };
+
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-operations
+    template <typename TT>
+    struct SimNode_SwizzleVecToWideSmall : SimNode_SwizzleWideToWide {
+        using SimNode_SwizzleWideToWide::SimNode_SwizzleWideToWide;
+        virtual SimNode * visit ( SimVisitor & vis ) override {
+            return visitPicked(vis, "SwizzleVecToWideSmall");
+        }
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            alignas(16) TT lanes[16/sizeof(TT)];
+            v_st(lanes, value->eval(context));
+            TT * picked = (TT *) dst;
+            for ( int i = 0; i != count; ++i ) picked[i] = lanes[fields[i]];
+        }
+    };
+
     struct DAS_CC_API SimNode_DiscardWide : SimNode {
         SimNode_DiscardWide ( const LineInfo & at, SimNode * s )
             : SimNode(at), subexpr(s) {}
