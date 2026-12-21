@@ -916,6 +916,7 @@ def private driver_eyeball_cell(t : T?; base_url, config : string) {
     sort(modes)
     t |> equal(join(modes, ", "), "@2 count, @2 sky, @4 capital, @4 count, @4 sky, @4 sum, plain count, plain sky", "one stream's two asks, a wave of two, a wave of four")
     t |> success(empty(plain.tests) && empty(plain.refused), "... and no timed cell ran")
+    t |> success(plain.bench.tune == FAKE_STATS_TUNE && plain.bench.exec == FAKE_STATS_EXEC, "the run carries the server's own words for its kernels and its program: {plain.bench.tune}, {plain.bench.exec}")
     var drift : RunOut
     t |> equal(run_bench(BenchArgs(url = base_url, model_id = "fakesized-fakedrift", config = config, entry = "stub", only = "eyeball"), drift), 0, "a wave's reply worded apart from the one-stream reply still reads right")
     var noted <- [for (r in drift.eyeball); "{r.mode} {r.ask}"; where !empty(r.note)]
@@ -1806,6 +1807,9 @@ def private runner_card_cell(t : T?; dir, config_path : string) {
     let card = fread(path_join(dir, "stub.card.json"))
     t |> success(find(card, "\"tg3\"") >= 0 && find(card, "\"pp400\"") >= 0 && find(card, "\"tg3:x\"") >= 0 && find(card, "\"tg3+400:x\"") >= 0, "the card carries the ladder's rows and the arm's")
     t |> success(find(card, "\"engine\":\"fake\"") >= 0 || find(card, "\"engine\": \"fake\"") >= 0, "... under the engine the flags name")
+    t |> success(find(card, "\"flavor\":\"untuned\"") >= 0 || find(card, "\"flavor\": \"untuned\"") >= 0, "... its flavor the first word of what the server said of its kernels")
+    t |> success(find(card, FAKE_STATS_TUNE) >= 0, "... and the whole of it as the run's tune")
+    t |> success(find(card, "\"exec_tier\":\"{FAKE_STATS_EXEC}\"") >= 0 || find(card, "\"exec_tier\": \"{FAKE_STATS_EXEC}\"") >= 0, "... and how the server said its program runs as the run's exec_tier")
     t |> success(fexist(path_join(dir, "stub.server.log")) && fexist(path_join(dir, "stub.x.server.log")) && fexist(path_join(dir, "stub.long.bench.json")), "a log a server start, and the arms' plain rows' run file")
     t |> success(empty(server_models(RUNNER_TEST_PORT)), "no server is left on the port")
     let page = fread(path_join(dir, "stub.md"))

@@ -268,8 +268,8 @@ built with `cmake -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON` and `-DGGML_CUDA=
 model file, the context its servers started at and the box.
 
 A card is one run of the ladder's record (`BenchModel` / `BenchRun`, `../../modules/dasLLAMA/performance/profile_common`):
-the engine, backend, box and hardware, the server's commit, both command lines, the model file's
-identity, and the bench's rows as its `tests`. The bench's own run file beside it keeps what the
+the engine, backend, box and hardware, the server's commit, both command lines, the model file's identity, the bench's
+rows as its `tests`, and as its `tune` what the server says of its kernels on `/v1/stats` (the flavor is its first word, the runner's own where a server says none), as its `exec_tier` what the server says there of how its program runs. The bench's own run file beside it keeps what the
 record's schema does not carry - a row's token count, flags and draft counts, what was refused and
 why - and every timed request is a line of a third file. The files land under the tree's ignored
 `logs/model_bench` unless the run names a folder.

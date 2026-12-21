@@ -7,6 +7,7 @@ module _model_bench shared public
 //! it: the config file's shape, a model's settings resolved from it, and the run file the bench writes for the runner.
 
 require daslib/fio
+require strings   // find, slice
 
 //! how a runner starts the server for a model
 struct ServerPlan {
@@ -102,6 +103,14 @@ struct Provenance {
     chars_per_token : float
     base_tokens : int64         //! the prompt tokens of the task alone, the chat template's among them
     stopped : string            //! why the ladder ended short of its last length, "" when it did not
+    @optional tune : string     //! the server's own word for how its kernels were chosen, "" where it says none
+    @optional exec : string     //! the server's own word for how its program runs, "" where it says none
+}
+
+[arch(at = "ARCHITECTURE.md#model-bench-runner")]
+def card_flavor(tune, runner_flavor : string) : string {
+    let word_end = find(tune, " ")
+    return empty(tune) ? runner_flavor : (word_end < 0 ? tune : slice(tune, 0, word_end))
 }
 
 //! one reply of a run's eyeball: the mode it was asked in (`plain`, `@2`, `:dflash2`), the ask, the reply's opening, why it

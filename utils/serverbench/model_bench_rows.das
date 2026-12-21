@@ -900,6 +900,25 @@ def chat_turn(url, model_id : string; var messages : array<ChatMessage>; budget,
     return turn
 }
 
+//! what a server says of itself on `/v1/stats`: how its kernels were chosen and how its program runs
+struct StatsWords {
+    @optional tune : string
+    @optional exec : string
+}
+
+//! the words the server at `url` names on `/v1/stats`; each "" where it does not answer, has no such route or names none
+def stats_words(url : string) : StatsWords {
+    var said : StatsWords
+    get_and_decode(openai_client("{url}/v1"), "/stats", said)
+    return said
+}
+
+//! the line a run prints for `said`; "" for a server that named neither word
+def stats_words_line(said : StatsWords) : string {
+    return "" if (empty(said.tune) && empty(said.exec))
+    return "model_bench: the server reports kernels {said.tune}, program {said.exec}\n"
+}
+
 //! what a slot route answered: the tokens it saved or restored and its own milliseconds, or why it did neither
 struct SlotDone {
     why : string
@@ -1464,6 +1483,10 @@ def run_bench(args : BenchArgs; var res : RunOut) : int {
     res.bench = Provenance(cmd = join(get_command_line_arguments(), " "), url = args.url, entry = args.entry,
         reply_tokens = s.reply_tokens, reps = s.reps, cell_seconds = s.cell_seconds, corpus = base_name(corpus),
         corpus_bytes = length(base), chars_per_token = chars_per_token, base_tokens = short.prompt_tokens)
+    let said = stats_words(args.url)
+    res.bench.tune = said.tune
+    res.bench.exec = said.exec
+    print(stats_words_line(said))
     print("model_bench: {row_label} at {args.url}, reply {s.reply_tokens} tokens, {s.reps} rep(s) a cell, {s.cell_seconds} s a cell, {chars_per_token:.3f} chars per token, the task alone {short.prompt_tokens} tokens\n")
     if (args.behind > 0) {
         return run_behind(args, s, row_label, base, run, chars_per_token, prefill_rate(probe), res)

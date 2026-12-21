@@ -233,6 +233,27 @@ def test_hostile_records(t : T?) {
     }
 }
 
+[test(description = "The record validator accepts an exec tier word on a run and rejects one past 64 characters")]
+def test_exec_tier_bound(t : T?) {
+    t |> run("the exec tier is a bounded string") @(t : T?) {
+        var r1 <- make_das_run()
+        r1.exec_tier = "jit"
+        var runs1 : array<BenchRun>
+        runs1 |> emplace(r1)
+        var e1 : array<string>
+        t |> success(validate_record_store(write_store(runs1), e1), "a tier word passes (the control)")
+        delete e1
+        var r2 <- make_das_run()
+        r2.exec_tier = repeat("x", 65)
+        var runs2 : array<BenchRun>
+        runs2 |> emplace(r2)
+        var e2 : array<string>
+        t |> success(!validate_record_store(write_store(runs2), e2), "an over-long tier word is refused")
+        delete e2
+        remove(TMP)
+    }
+}
+
 [test(description = "The record validator accepts a held reason string and rejects a numeric held and one past 1024 characters, naming the .held path in both errors")]
 def test_held_bound(t : T?) {
     t |> run("the held annotation is a bounded string") @(t : T?) {

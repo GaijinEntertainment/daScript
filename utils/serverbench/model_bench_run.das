@@ -280,9 +280,9 @@ def reference_side(args : RunnerArgs) : bool => !empty(args.llama_server) && emp
 //! the model's card: one run of a ladder record, the bench's rows as its tests; kept under `history` too
 def write_card(path, gguf, gpu, note, history : string; server : CardServer; hardware : HardwareInfo; res : RunOut) : bool {
     let box = box_name()
-    var run <- BenchRun(engine = server.engine, backend = gpu, flavor = server.flavor, box = box,
+    var run <- BenchRun(engine = server.engine, backend = gpu, flavor = card_flavor(res.bench.tune, server.flavor), box = box,
         date = format_time(get_clock(), "%Y-%m-%d"), cmd = "{server.line} ; {res.bench.cmd}", hardware = hardware,
-        sha = server.sha, version = server.versioned ? das_version() : "", env = bench_env_line())
+        sha = server.sha, version = server.versioned ? das_version() : "", tune = res.bench.tune, exec_tier = res.bench.exec, env = bench_env_line())
     for (name, row in keys(res.tests), values(res.tests)) {
         run.tests |> insert(name, BenchTest(tok_s = row.tok_s, stddev = row.stddev))
     }

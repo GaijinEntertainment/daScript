@@ -27,6 +27,9 @@ var private g_fake_sized = false    //! every request is the `fakesized` model's
 var private g_fake_word_ms = 100u   //! the pause ahead of every word of a reply
 var private g_fake_sky_asks = 0     //! the eyeball's sky asks answered: `fakedrift` ends each reply on its count
 
+let FAKE_STATS_TUNE = "untuned (3 of 40 on fallback)"
+let FAKE_STATS_EXEC = "jit"
+
 //! what a process serving the fake sets before it starts: its model list's id, whether every request is sized, and
 //! the pause ahead of a word
 def set_fake_chat(name : string; sized : bool; word_ms : int = 100) {
@@ -166,6 +169,9 @@ class FakeChatServer : HvWebServer {
         }
         GET("/v1/models") <| @(var req : HttpRequest?; var resp : HttpResponse?) : http_status {
             return resp |> JSON("\{\"object\":\"list\",\"data\":[\{\"id\":\"{g_fake_name}\"}]}")
+        }
+        GET("/v1/stats") <| @(var req : HttpRequest?; var resp : HttpResponse?) : http_status {
+            return resp |> JSON("\{\"tune\":\"{FAKE_STATS_TUNE}\",\"exec\":\"{FAKE_STATS_EXEC}\"}")
         }
         STREAM("/v1/chat/completions") <| @(var req : HttpRequest?; var writer : HttpResponseWriter?) {
             let body = string(req.body)

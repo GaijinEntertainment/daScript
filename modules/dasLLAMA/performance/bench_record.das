@@ -58,7 +58,7 @@ struct InputFile {
 struct BenchRun {
     engine : string          // "das" | the reference engine's stored name (pinned by tests/test_bench_records_schema.das) | ASR references ("whisper-cli", "parakeet-cli", "llama-mtmd-cli", "onnx", "nemo")
     backend : string         // "cpu" | "metal" | "vulkan" | "cuda"
-    flavor : string          // das: "tuned" | "accel" (+AMX tier); reference build flavor: "stock" | "clean-cpu"
+    flavor : string          // das: "tuned" | "accel" (+AMX tier), on a model bench card the server's own tune word ("fat" | "tuned" | "untuned" | "none"); reference build flavor: "stock" | "clean-cpu"
     box : string
     threads : int
     date : string            // YYYY-MM-DD
@@ -72,7 +72,7 @@ struct BenchRun {
     @optional dasllama_version : int // dasLLAMA's own release counter (das rows only) — the
                                 // sidecar-exchange roster key; see dasllama_version.das
     @optional versions : string // reference-tool version line (venv package pins, patch sha) — see B4
-    @optional tune : string     // das gen-kernel stamp provenance — required for reproducibility
+    @optional tune : string     // das gen-kernel stamp provenance — required for reproducibility; on a model bench card the server's `/v1/stats` tune words
     @optional tune_sha : string // sha256 of the tune sidecar the exe shipped with — the sidecar
                                 // GENERATION; rows across generations are not comparable
     @optional noise : string    // the mint's noise verdict from the sidecar provenance ("ok" |
@@ -83,6 +83,8 @@ struct BenchRun {
     @optional exec_fmt : string // what this engine EXECUTES for this file (weight formats per site
                                 // class + activation/scale treatment) — the apples-to-apples receipt;
                                 // das derives it from the loaded Model, reference rows from flavor
+    @optional exec_tier : string // how the engine's program ran: "exe-native" | "jit" | "interpreted" - a das row's
+                                // own `exec_tier_word`, on a model bench card the server's `/v1/stats` `exec` word
     @optional env : string      // the arming environment `cmd` was run under — see [[bench_env_line]].
                                 // Load-bearing: most GPU/tier levers arm via env, so a `cmd` alone
                                 // does NOT reproduce a row and two configs can look identical

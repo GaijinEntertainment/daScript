@@ -2200,7 +2200,8 @@ folders and non-card files, its word match and the run before a run, the history
 cards a git listing names, their `git add` and the commit's message.
 `test_exchange_schema.das` - model-free: the exchange validator, sweeping the ENTIRE in-tree
 records/sidecar corpus, so a writer-schema change reds here first; and hostile documents refused
-by named path - among them a `held` annotation that is a number or past its length bound, a
+by named path - among them a `held` annotation that is a number or past its length bound, an
+`exec_tier` word past its own, a
 ledger-row hold the control.
 `test_fat_start.das` - model-free: the runtime section's writer and a fat exe's first-start race
 (`dasllama_fat_start`) - the snapshot's crowns and knobs, the writer (`dasllama_write_runtime_section`) writing the
@@ -5262,7 +5263,7 @@ as a child: the ultralong pass a start `--only` picks alone, the behind pass wit
 `test_model_bench_cell_reads` (`cache_prompt` on the wire, a cell's draft sums, a stall, llama.cpp's timing names,
 an unfair wave, the shipped config), `test_model_bench_runner` (the command lines, the joined run files, a model's page over two sides' rows and over a
 folder's run files), `test_model_bench_runner_card` (a model run end to end against the fake as a child on port 18171:
-one card, its copy in the history folder and the page beside it) and
+one card, its copy in the history folder and the page beside it, its flavor and `tune` the fake's own `/v1/stats` words) and
 `test_model_bench_runner_failures` (the runs a model fails), `test_shared_base_rules` (a base's numbered sections, a
 stream's own section over the base's depth, what opens a reply on its section, the added text's wrap, a wave short of
 its rows - `wave_short_of_rows` over a wave of sixteen: whole, one reply that ended by itself, two, an unserved turn, a
