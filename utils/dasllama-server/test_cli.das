@@ -844,6 +844,34 @@ def test_doc_chat_commands(t : T?) {
     }
 }
 
+[test(description = "server-bench in the built exe prints the model bench's help under its own name, refuses a run with no --url, and reads its config and corpus from beside the exe: without them it names the config it missed, with them it gets as far as the server", timeout = 1200)]
+def test_server_bench(t : T?) {
+    t |> run("server-bench: the help, and a run with no --url") @(t : T?) {
+        let help = run_cli(["server-bench", "--help"])
+        return if (!pass_cell(t, help, "server-bench --help"))
+        t |> success(find(help.out, "dasllama-cli server-bench") >= 0 && find(help.out, "--url") >= 0, "the model bench's flags under the command's name: {tail_of(help.out)}")
+        let bare = run_cli(["server-bench"])
+        t |> success(bare.rc == 1 && find(bare.out, "--url") >= 0, "no --url: exit 1 and the help - tail: {tail_of(bare.out)}")
+    }
+    t |> run("server-bench: the config and the corpus sit beside the exe") @(t : T?) {
+        let dead <- ["server-bench", "--url", "http://127.0.0.1:1", "--only", "eyeball"]
+        let alone = run_cli(dead)
+        t |> success(alone.rc == 1 && find(alone.out, "model_bench.json does not read") >= 0, "nothing beside the exe: the config it looked for - tail: {tail_of(alone.out)}")
+        return if (empty(cli_exe()))
+        let reads = fixed_array("utils/serverbench/model_bench.json", "modules/dasLLAMA/benchmarks/data/python_context.txt")
+        for (rel in reads) {
+            let dst = path_join(dir_name(cli_exe()), rel)
+            mkdir_rec(dir_name(dst))
+            t |> success(fwrite(dst, fread(path_join(get_das_root(), rel))), "laid out as a bundle lays it: {dst}")
+        }
+        let beside = run_cli(dead)
+        t |> success(beside.rc == 1 && find(beside.out, "calibration turns") >= 0, "both beside the exe: the run gets as far as the server that is not there - tail: {tail_of(beside.out)}")
+        for (rel in reads) {
+            remove(path_join(dir_name(cli_exe()), rel))
+        }
+    }
+}
+
 [test(description = "the documented refusals (--lang on a self-detecting ASR, a missing tower, an unknown voice, an unsupported speed) are clean refusals, not crashes", timeout = 1200)]
 def test_doc_refusals(t : T?) {
     t |> run("transcribe --lang on a model that detects the language itself is refused, not a crash") @(t : T?) {

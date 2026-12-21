@@ -150,6 +150,16 @@ the SDK and a source tree carry::
 
    bin/daslang utils/serverbench/model_bench.das -- --url http://127.0.0.1:8080
 
+The download carries the same model bench (:ref:`utils_serverbench`) as a
+``dasllama-cli`` command, so it runs on a box with no daslang.  Start the
+server, then::
+
+   dasllama-cli server-bench --url http://127.0.0.1:8080
+
+``--quick`` times every row once.  ``--only eyeball`` times nothing: it prints
+the model's replies to a few fixed questions, for a reader to check.
+``--out <file>`` writes the results as JSON.
+
 They are clients of any OpenAI-compatible server, so the same run measures
 another server on the same model. ``GET /v1/stats`` names what served the
 turns: the ``hardware`` line, how the program runs (``exec``) and how its

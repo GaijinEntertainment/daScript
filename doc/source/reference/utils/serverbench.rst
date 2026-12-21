@@ -33,6 +33,9 @@ standing load of coding agents.  ``model_bench_run.das`` is the model bench's
 runner: for each model of ``model_bench.json`` it starts a server, runs the
 bench against it, stops it, and writes what the run measured.
 
+``dasllama-cli server-bench`` is the same model bench as a command of the
+server's download, for a box with no daslang.
+
 ``README.md`` beside them names each program's flags and says what each row
 means.
 

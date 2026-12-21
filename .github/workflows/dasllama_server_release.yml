@@ -16,6 +16,7 @@ name: dasllama-server release
 #   * workflow_dispatch - full matrix build + smoke; uploads to the rolling release only when
 #     the `publish` input is set. A dispatch without it is a build check, nothing moves.
 #   * a pull request editing this file or what the bundle carries (the server, the watchdog,
+#     the model bench its server-bench runs and that bench's HTTP client,
 #     daspkg, dasHV, the rows the CLI's bench drives, the class
 #     profiles a fat build clones its kernels from) - the same build check, as workflow
 #     artifacts, so an edit proves itself before it reaches master (a dispatch needs the file
@@ -44,6 +45,9 @@ on:
       - 'daslib/daspkg.das'
       - 'modules/dasHV/**'
       - 'modules/dasLLAMA/dasllama/dasllama_bench.das'
+      - 'utils/serverbench/**'
+      - 'modules/dasOPENAI/**'
+      - 'modules/dasLLAMA/benchmarks/data/python_context.txt'
       - 'modules/dasLLAMA/performance/defaults/**'
       - 'ci/packaging/**'
       - 'ci/dasllama_tree.sh'
@@ -196,6 +200,9 @@ jobs:
           test -f "$APP/watchdog.json"
           # the Silero VAD weights sit where the engine looks under the executable's folder
           test -f "$APP/modules/dasLLAMA/models/silero_vad.bin"
+          # what `dasllama-cli server-bench` reads by default sits where it looks under the executable's folder
+          test -f "$APP/utils/serverbench/model_bench.json"
+          test -f "$APP/modules/dasLLAMA/benchmarks/data/python_context.txt"
           # the notices ride in every bundle: the daslang license, and the engine's and a shipped
           # module's third-party terms as the samples (the .das_package lists the full set)
           test -f "$APP/licenses/LICENSE"
@@ -211,6 +218,10 @@ jobs:
           # a refusal that names the flag, not a crash
           "$CLI" --help
           "$CLI" talk --help
+          "$CLI" server-bench --help
+          # from another folder it still finds its config and corpus, and stops at the server that is not there
+          if (cd "$SMOKE" && "$CLI" server-bench --url http://127.0.0.1:1) > smoke_bench.log 2>&1; then echo "server-bench ran with no server"; cat smoke_bench.log; exit 1; fi
+          grep -q "calibration turns" smoke_bench.log
           if (cd "$SMOKE" && "$CLI" complete "hi") > smoke_cli.log 2>&1; then echo "the CLI completed with no model"; cat smoke_cli.log; exit 1; fi
           grep -q -- "--model" smoke_cli.log
           if [[ "${{ runner.os }}" == "macOS" ]]; then

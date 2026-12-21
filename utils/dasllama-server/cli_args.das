@@ -27,9 +27,12 @@ enum CliCommand {
     embed
     tokenize
     bench
+    server_bench
 }
 
-let CLI_COMMANDS : array<string> <- ["complete", "chat", "transcribe", "speak", "talk", "translate", "embed", "tokenize", "bench"]
+let SERVER_BENCH = "server-bench"   //! the one command word that is no enum name
+
+let CLI_COMMANDS : array<string> <- ["complete", "chat", "transcribe", "speak", "talk", "translate", "embed", "tokenize", "bench", SERVER_BENCH]
 
 let CLI_USAGE_LINES : array<string> <- [
     "usage: dasllama-cli <command> [flags]",
@@ -43,6 +46,7 @@ let CLI_USAGE_LINES : array<string> <- [
     "  embed        a text's embedding vector",
     "  tokenize     a text's token ids and pieces",
     "  bench        the llama-bench rows (pp512 / tg128, tg128@N) on a model",
+    "  server-bench a running chat server's rows, read through its ports (--url): the model bench",
     "",
     "dasllama-cli <command> --help lists that command's flags.",
     "A dasllama-server.toml in the current directory, in ~/.dasllama or beside the program supplies the model,",
@@ -51,9 +55,13 @@ let CLI_USAGE_LINES : array<string> <- [
 
 def cli_usage() : string => "{join(CLI_USAGE_LINES, "\n")}\n"
 
-def command_of(name : string) : CliCommand => to_enum(type<CliCommand>, name, CliCommand.none)
+def command_of(name : string) : CliCommand {
+    return CliCommand.server_bench if (name == SERVER_BENCH)
+    let cmd = to_enum(type<CliCommand>, name, CliCommand.none)
+    return cmd == CliCommand.server_bench ? CliCommand.none : cmd
+}
 
-//! The flags every subcommand takes; the config keys of the same names fill the empty ones.
+//! The flags every subcommand but `server-bench` takes; the config keys of the same names fill the empty ones.
 [CommandLineArgs]
 struct CommonArgs {
     @clarg_short = "c"
@@ -558,7 +566,8 @@ def command_help(cmd : CliCommand) : string {
 
 //! `argv` is the program's own arguments (after the daslang `--` under the JIT): the subcommand
 //! first, its flags after. Nothing loads here; a plan whose `error` is non-empty is refused
-//! with that text, `help` asks for the usage or the subcommand's help.
+//! with that text, `help` asks for the usage or the subcommand's help. `server-bench` keeps
+//! `rest` whole: its flags are the model bench's.
 def parse_cli(argv : array<string>) : CliPlan {
     var plan = CliPlan()
     if (empty(argv)) {
@@ -582,6 +591,7 @@ def parse_cli(argv : array<string>) : CliPlan {
             return <- plan
         }
     }
+    return <- plan if (plan.cmd == CliCommand.server_bench)
     var err = ""
     if (!parse_into(plan.common, plan.rest, err)) {
         plan.error = err

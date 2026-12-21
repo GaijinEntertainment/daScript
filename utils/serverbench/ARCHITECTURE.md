@@ -132,7 +132,8 @@ servers' flags beside the figures.
 
 ### The model bench {#model-bench}
 
-`model_bench.das` reads a model's own rates through a chat server: prefill and decode, at
+The model bench - the rows of `model_bench_rows.das`, run by `model_bench.das` beside it and by
+`dasllama-cli server-bench` - reads a model's own rates through a chat server: prefill and decode, at
 one stream and at several, with a drafter and without, on the same client clock and wire as the
 served-turn instrument. Where that instrument times what a client of a server waits for - a cold
 turn, a warm one, the cache between them - the model bench keeps every cache out of its clock. Each

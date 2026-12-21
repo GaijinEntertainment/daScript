@@ -96,6 +96,16 @@ in `utils/serverbench/` (`README.md` there), which the SDK and a source tree car
 bin/daslang utils/serverbench/model_bench.das -- --url http://127.0.0.1:8080
 ```
 
+The download carries the same model bench as a `dasllama-cli` command, so it runs on a box with
+no daslang. Start the server, then:
+
+```sh
+dasllama-cli server-bench --url http://127.0.0.1:8080
+```
+
+`--quick` times every row once. `--only eyeball` times nothing: it prints the model's replies
+to a few fixed questions, for a reader to check. `--out <file>` writes the results as JSON.
+
 They are clients of any OpenAI-compatible server, so the same run measures another server on
 the same model. `GET /v1/stats` names what served the turns: the `hardware` line, how the
 program runs (`exec`) and how its kernels were chosen (`tune`).
@@ -126,6 +136,7 @@ a line without a server up.
 | `translate` | type (or say) a sentence, read its translation: a Firefox Translations model (`model.<pair>.intgemm.alphas.bin`, its `vocab.<pair>.spm` beside it; one direction) or a translation LLM GGUF (MiLMMT-46; any direction among its 46 languages) from the terminal, the microphone or a `--script`, one sentence a line; /langs picks an LLM's direction, with `--tts` every translation is spoken into `translation_<n>.wav` under `--out-dir` from the start, /speak off and /speak on toggle it, /exit quits | `--nmt` (or the first bare argument), `--from` / `--to` (an LLM's direction, `--to` default `en`), `--script`, `--exact` (the f32 lane, the CPU home's: the run serves on the CPU unless `--gpu` names a GPU home, which refuses it by name), `--tts`, `--voice` / `-v`, `--speed`, `--out-dir`, `--quiet` (no timing), and the microphone flags |
 | `embed` | a text's embedding vector, one float per line or `--json` | `--text` (or `--file` / `-f`, or the first bare argument), `--json` |
 | `tokenize` | a text's token ids and pieces | `--text` (or `--file` / `-f`, or the first bare argument), `--ids` (the ids alone, space-separated), `--no-special` (no BOS / leading specials) |
+| `server-bench` | the model bench against a running chat server, read through its ports; loads no model and reads no `dasllama-server.toml` | `--url` (the server), then the model bench's own flags - `dasllama-cli server-bench --help` lists them |
 | `bench` | the llama-bench rows on a model - `pp512`, `tg128`, and `tg128@N` with `--npl N` - `-o md` for the table | `--plen` / `-p` (default 512), `--ngen` / `-n` (default 128), `--reps` / `-r` (default 5), `--npl` (streams of the batched row), `--output` / `-o` `txt \| md` |
 
 Every example below runs as written on a box whose models directory carries the named files
@@ -141,7 +152,7 @@ dasllama-cli chat -m gemma-4-E2B-it-Q4_K_M.gguf --image-mmproj mmproj-gemma-4-E2
 dasllama-cli bench -m SmolLM2-135M-Instruct-Q8_0.gguf --npl 2 -o md
 ```
 
-Every command takes the shared flags the server takes for the same knobs, with the server's
+Every command but `server-bench` takes the shared flags the server takes for the same knobs, with the server's
 meanings and defaults (the table under *Run from the source tree*): `--config` / `-c`, `--model` /
 `-m`, `--quant` / `-q`, `--kv-dtype`, `--gpu auto | off | metal | metal-required | vulkan` (the
 same auto pick: Metal on a Mac, Vulkan on a card, CPU otherwise; `--gpu vulkan` serves a model
@@ -525,6 +536,11 @@ on whatever box runs it (the Metal twin kernels race where a Metal device exists
 records the knob defaults). The `.das_package` names the launcher: on macOS the `.app` opens the
 watchdog, so a double click supervises. The exchange levers on the control page - apply a
 sidecar, share, re-tune - refuse on a fat release, which has no tune of its own.
+
+The bundle also carries what `dasllama-cli server-bench` reads by default - the model bench's
+config (`utils/serverbench/model_bench.json`) and its corpus
+(`modules/dasLLAMA/benchmarks/data/python_context.txt`) - at those paths under the executable's
+folder.
 
 A JIT deployment instead stages the toolchain - `bin/Release/daslang.exe` plus the runtime DLLs
 and shared modules, the server sources at their repo path (`utils/dasllama-server/`, with

@@ -74,6 +74,10 @@ Commands
    * - ``bench``
      - The llama-bench rows on a model: ``pp512`` and ``tg128`` (``-p``, ``-n``, ``-r``), and
        ``tg128@N`` with ``--npl N``; ``-o md`` prints the table.
+   * - ``server-bench``
+     - The model bench (:ref:`utils_serverbench`) against a running chat server, read through
+       its ports: ``--url <server>``. It takes none of the shared flags; its flags are
+       the model bench's own, listed by ``dasllama-cli server-bench --help``.
 
 Every example runs as written on a box whose models directory carries the named
 files; ``utils/dasllama-server/test_cli.das`` runs each one:
@@ -98,7 +102,7 @@ server's names; the config file fills whatever they leave empty (below). An argu
 no flag of the command claims - a flag and its value passed as one argument
 (``"--gpu metal"``), or another command's flag - is refused, naming it.
 
-.. list-table:: Shared flags (every command)
+.. list-table:: Shared flags (every command but ``server-bench``)
    :header-rows: 1
    :widths: 22 78
 

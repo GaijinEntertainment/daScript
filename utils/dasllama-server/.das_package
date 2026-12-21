@@ -14,7 +14,7 @@ def release() {
     release_name("dasllama-server")
     release_include_tool("watchdog")
     release_launcher("watchdog")   // the macOS .app opens the supervisor, which starts the server
-    release_program("dasllama-cli", "cli.das")   // the shell front end: complete / chat / transcribe / speak / talk / embed / tokenize / bench
+    release_program("dasllama-cli", "cli.das")   // the shell front end
     release_include("watchdog.json")
     release_include("control.html")
     release_include("tray.ico")   // the forge dasllama mark, served as the control page's favicon
@@ -50,6 +50,9 @@ def release() {
     release_include_from("modules/dasLLAMA/LICENSE.SILERO", "licenses/SILERO.LICENSE")
     // the Silero VAD weights a long GigaAM clip splits at and the /vad preview reads, at the path `vad_model_path` looks under the executable's folder
     release_include_from("modules/dasLLAMA/models/silero_vad.bin", "modules/dasLLAMA/models/silero_vad.bin")
+    // what `dasllama-cli server-bench` reads by default, at the paths the model bench looks under the executable's folder
+    release_include_from("utils/serverbench/model_bench.json", "utils/serverbench/model_bench.json")
+    release_include_from("modules/dasLLAMA/benchmarks/data/python_context.txt", "modules/dasLLAMA/benchmarks/data/python_context.txt")
     release_include_from("modules/dasLLAMA/LICENSE.APACHE-2.0", "licenses/APACHE-2.0.LICENSE")
     release_include_from("modules/dasLLAMA/LICENSE.STYLETTS2", "licenses/STYLETTS2.LICENSE")
     release_include_from("modules/dasLLAMA/LICENSE.POCKET_TTS", "licenses/POCKET_TTS.LICENSE")

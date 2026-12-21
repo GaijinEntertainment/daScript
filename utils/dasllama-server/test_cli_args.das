@@ -14,7 +14,7 @@ require daslib/strings_boost   // join
 require strings
 require math
 
-[test(description = "the command word dispatches to its plan: no arguments, --help and an unknown command ask for usage or a refusal, and every command name and help spelling resolves")]
+[test(description = "the command word dispatches to its plan: no arguments, --help and an unknown command ask for usage or a refusal, every command name and help spelling resolves, and server-bench keeps its arguments whole for the model bench")]
 def test_plan_dispatch(t : T?) {
     t |> run("no arguments asks for the usage") @(t : T?) {
         let none : array<string>
@@ -40,8 +40,18 @@ def test_plan_dispatch(t : T?) {
             t |> success(plan.cmd != CliCommand.none && empty(plan.error), "{name} parses")
         }
     }
+    t |> run("server-bench hands its arguments to the model bench whole: none is read as a shared flag") @(t : T?) {
+        let plan <- parse_cli([SERVER_BENCH, "--url", "http://h:1", "--config", "b.json", "--model", "entry", "--only", "eyeball"])
+        t |> equal(plan.cmd, CliCommand.server_bench)
+        t |> equal(plan.error, "", "a flag no cli struct declares is not refused here")
+        t |> equal(join(plan.rest, " "), "--url http://h:1 --config b.json --model entry --only eyeball", "the slice is verbatim")
+        t |> success(empty(plan.common.config) && empty(plan.common.model), "--config and --model are the bench's, not the TOML and the model file")
+        t |> equal(command_of("server_bench"), CliCommand.none, "control: the enum's own spelling is no command word")
+        t |> equal(command_of("bench"), CliCommand.bench, "control: bench is still its own command")
+    }
     t |> run("<command> --help asks for that command's help, in every spelling and any position") @(t : T?) {
-        for (a in [["speak", "--show-help"], ["talk", "--help"], ["complete", "-h"], ["bench", "-m", "x.gguf", "--help"], ["chat", "-?"]]) {
+        for (a in [["speak", "--show-help"], ["talk", "--help"], ["complete", "-h"], ["bench", "-m", "x.gguf", "--help"], ["chat", "-?"],
+                [SERVER_BENCH, "--url", "http://h:1", "--help"]]) {
             let plan <- parse_cli(a)
             t |> success(plan.help, "{join(a, " ")} is help")
             t |> equal(plan.error, "", "{join(a, " ")} is not refused")
