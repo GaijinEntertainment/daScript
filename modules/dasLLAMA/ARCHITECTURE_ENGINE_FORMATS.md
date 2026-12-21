@@ -167,7 +167,7 @@ serves as, `q20` and `q10` the members every Q2_0 and Q1_0 row serves as:
 ### The load and image rail {#the-load-and-image-rail}
 
 **`dasllama_load.das`** is the GGUF load walk: metadata to `Config`, the plane layout, disk-format
-detection, the eager and streamed conversion ladders, and the load entry points. It owns nothing the
+detection, the eager and streamed conversion ladders, the load entry points, and the page touch of a mapped table (`touch_ngram_table`, `touch_token_table`). It owns nothing the
 forward path touches at run time - a loaded `Model` is the whole handoff - and it requires
 `dasllama_common` back for `Model`/`Session`, so the transformer umbrella requires it `public` and
 breaks the cycle. That re-export is what keeps every consumer on the facade. A file carrying a tensor

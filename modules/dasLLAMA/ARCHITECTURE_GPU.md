@@ -223,12 +223,12 @@ tier, not the backend serving it. The roles:
 - **`dasllama_gpu_resident.das`** - the WHOLE-MODEL residency rail, and the Model's per-format plane-pair accessors (`kq_plane_pair` / `kq_plane_pair_names`) the rail's walk and the mint's section names both read: bake the device layout offline into the flavor
   image, upload a model's stacks to the tier, drive decode/prefill entirely on device, record the routed pick trace
   (`DASLLAMA_MOE_TRACE`, the pool's offline instrument), move the host pool's rows for the device-home regions - the trunk's and the draft head's (`ARCHITECTURE_ENGINE_SERVING.md#device-home-pool`) - and decide the trimmed lane -
-  its admission (`resident_would_serve`) and the token table it stores in device layout (`trim_emb_alias_cls`). It is device-AGNOSTIC - it
+  its admission (`resident_would_serve`), the token table it stores in device layout (`trim_emb_alias_cls`) and that table's page touch at the arm (`rdec_touch_host_table`). It is device-AGNOSTIC - it
   holds no device call and requires no GPU module, reaching the hardware only through the `dasllama_gpu_tier` SPI and
   entering the engine only through common's override registries. `"vulkan"` is the tier string it registers under, not
   a dependency, which is why it compiles on every box. It requires common back for `Model`/`Session`, so like the
   Metal drivers it is required from the transformer umbrella, never from common; it requires `dasllama_moe` and
-  `dasllama_blocks` for the routed sums it runs on the host. On a hyper-connection MoE it keeps the routed experts
+  `dasllama_blocks` for the routed sums it runs on the host, and `dasllama_load` for the page touch. On a hyper-connection MoE it keeps the routed experts
   on the host and sums them between the command's segments (`ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command`),
   and it owns the hot expert pool's POLICY - which experts sit in the tier's slots, which picks the device serves
   (`ARCHITECTURE_GPU_VULKAN_POOL.md#hc-hot-pool`); the pool's device side is the tier's four hot seats.

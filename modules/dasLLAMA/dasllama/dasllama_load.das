@@ -2412,6 +2412,11 @@ def touch_ngram_table(base : void?; nb : int64; read_ahead : bool) {
     to_log(LOG_INFO, "dasLLAMA: PLE n-gram table's pages touched into the working set, {(nb + NGRAM_TOUCH_STRIDE - 1l) / NGRAM_TOUCH_STRIDE} steps in {get_time_usec(ts) / 1000} ms (byte sum {sum})\n")
 }
 
+var private g_token_table_touched_bytes = 0l
+
+//! the token-table bytes `touch_token_table` has touched since the process began
+def token_table_touched_bytes() : int64 => g_token_table_touched_bytes
+
 //! Reads one byte of every page of the mapped planes `quants` and `scales`; returns the bytes' sum
 [arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#token-table-page-touch")]
 def touch_token_table(quants, scales : array<uint8>; read_ahead : bool) : uint {
@@ -2429,6 +2434,7 @@ def touch_token_table(quants, scales : array<uint8>; read_ahead : bool) : uint {
             nb += long_length(scales)
         }
     }
+    g_token_table_touched_bytes += nb
     if (nb > 0l) {
         to_log(LOG_INFO, "dasLLAMA: the token table's pages touched into the working set, {nb >> 20l} MB in {get_time_usec(ts) / 1000} ms (byte sum {sum})\n")
     }

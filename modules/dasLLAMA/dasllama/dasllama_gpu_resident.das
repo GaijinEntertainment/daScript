@@ -32,6 +32,7 @@ require dasllama/dasllama_qsa   // qsa_host_rows_in / _out / _hold: a session's 
 require dasllama/dasllama_blocks   // moe_routed_sum_rows: the host's routed sums of a window's rows between the hyper-connection chain's segments
 require dasllama/dasllama_ple   // ple_plane, moe_down_scale_fold: the per-layer-embedding planes and the gemma-4 down-scale fold
 require dasllama/dasllama_tower   // own_home_refusal: the CPU image's refusal at the arm
+require dasllama/dasllama_load   // touch_token_table: a mapped lane's token table, where the host embeds a row
 require math
 require daslib/cmp
 
@@ -2799,6 +2800,16 @@ def private resident_emb_arm_or_why(t : Model; plan : ResidentPlan; ple_tbl_plac
     return "the {moe_gpu_home_word()} home's commands gather no token row for this model"
 }
 
+//! a token command gathers its row off the token id: the table sits on the card, and no routed layer's split command opens
+//! on the host's row
+def private rdec_row_gathers() : bool => g_rdec_emb_gpu && !g_rdec_experts_host
+
+[arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#token-table-page-touch")]
+def private rdec_touch_host_table(t : Model) {
+    return if (t.image_map == null || rdec_row_gathers())
+    touch_token_table(t.embq, t.embs, !g_env_engine.prefetch_image)
+}
+
 //! the token-table gather armed off the plane that holds the table - a tied table's classifier plane `bcls`, an untied one's own
 //! `bemb` - for the ids prefill and the one-row command, or for a hyper-connection model's N-row command; "" where it armed,
 //! else why the host embeds, logged
@@ -3499,6 +3510,7 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     if (!empty(emb_why) && resident_token_home() == TOKEN_TABLE_CARD) {
         return rdec_decline("the token table is asked onto the card (token_table card, set_token_table) and {emb_why}")
     }
+    rdec_touch_host_table(t)
     resident_emb_pin_say(c, rdec_prefill_ids_installed())
     let last = c.n_layers - 1l
     rdec_tail_cut_say(g_env_gpu, kv_shared_layer(t, last) && !layer_is_recurrent(c, last) && !layer_is_moe(t, last))
@@ -4936,7 +4948,7 @@ def private vulkan_resident_decode_go(t : Model; var s : Session; token, pos : i
     rdec_row_bind(t, s, r, pos, "one-row decode")
     rdec_block_caps_sync(t)
     let dim = c.dim
-    let gathered = g_rdec_emb_gpu && !g_rdec_experts_host   //! the one-row command gathers the row off the token id; the split command reads the host's
+    let gathered = rdec_row_gathers()   //! the one-row command gathers the row off the token id; the split command reads the host's
     g_rdec_x |> grow_resize(dim)
     if (!gathered) {
         embed_row(t, token, unsafe(addr(g_rdec_x[0])))
@@ -8301,7 +8313,7 @@ def private vulkan_embed_decode_gate(t : Model; s : Session; npos, pos : int64) 
 //! command opens on the host's row; a hyper-connection model's rows where its table is placed and the session is device-home
 [hot_path, unused_argument(npos, pos), arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command")]
 def private vulkan_embed_batch_gate(t : Model; s : Session; npos, pos : int64) : bool
-    => rdec_takes(t) && ((g_rdec_emb_gpu && !g_rdec_experts_host) || rdec_hc_rows_unembedded(t, s))
+    => rdec_takes(t) && (rdec_row_gathers() || rdec_hc_rows_unembedded(t, s))
 
 [arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
 def private resident_install_loader_seats() {

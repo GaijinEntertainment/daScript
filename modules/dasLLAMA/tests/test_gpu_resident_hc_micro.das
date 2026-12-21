@@ -1671,18 +1671,17 @@ def private token_table_load(path, home : string) : tuple<armed : bool; gathers 
     var armed = false
     var gathers = false
     var why = ""
-    let named_was = token_table_named()
-    set_token_table_(home)
     try {
-        var tr <- load_resident(path)
-        armed = moe_gpu_resident_active()
-        gathers = gpu_resident_hc_rows_gather()
-        why = gpu_resident_decline()
-        delete tr
+        with_token_table_(home) {
+            var tr <- load_resident(path)
+            armed = moe_gpu_resident_active()
+            gathers = gpu_resident_hc_rows_gather()
+            why = gpu_resident_decline()
+            delete tr
+        }
     } recover {
         why = this_context().last_exception
     }
-    set_token_table_(named_was)
     moe_gpu_drop_model()
     return (armed = armed, gathers = gathers, why = why)
 }
