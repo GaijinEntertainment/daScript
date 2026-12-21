@@ -19,7 +19,7 @@ require daslib/clargs
 require daslib/f16_cvt   // f32_to_f16: the rings are halves
 require _cuda_time   // cuda_time_best
 require _race_fixture   // race_fill
-require _prompt_files   // id_list
+require ../../../utils/serverbench/_prompt_files.das   // id_list
 require math
 
 [CommandLineArgs]

@@ -847,6 +847,26 @@ def tests_requiring(stem : string) : array<string> {
     return <- files
 }
 
+let private SERVERBENCH_DIR = "utils/serverbench/"
+
+//! the test files a file of `utils/serverbench/` reaches: the cells' file, and each per-PR test whose `require` names
+//! the file by its path
+def private serverbench_reach(name : string) : array<string> {
+    var files <- ["test_served_bench.das"]
+    return <- files if (!(name |> ends_with(".das")))
+    var listed <- free_files()
+    listed |> push_from(suite_files("stocked"))
+    var c : RunCensus
+    let line = "require ../../../{SERVERBENCH_DIR}{name}"
+    for (f in listed) {
+        let test = base_name(f)
+        continue if (test == files[0] || find(census_text(c, test), line) < 0)
+        files |> push(test)
+    }
+    sort(files)
+    return <- files
+}
+
 //! the llm reach of a change that lands in `areas`: nothing without llm among them, a module's own witness row, else
 //! the core - every model-free llm file and the core witnesses
 def private llm_reach(var r : Reach; areas : array<string>; witness : string) {
@@ -861,10 +881,15 @@ def private llm_reach(var r : Reach; areas : array<string>; witness : string) {
 
 //! a changed path -> what --changed runs for it: a test file itself, a fixture the tests requiring it, an engine
 //! module its MODULE_AREAS areas whole but llm, where it runs its MODULE_WITNESSES row or the core set, a
-//! benchmark the bench rows' files, any other path its areas the same way. Non-private: test_run_suites.das pins it
+//! benchmark the bench rows' files, a file under `utils/serverbench/` but a document `serverbench_reach`, any other
+//! path its areas the same way. Non-private: test_run_suites.das pins it
 def reach_for_path(path : string) : Reach {
     var r : Reach
     let p = path |> replace("\\", "/")
+    if (p |> starts_with(SERVERBENCH_DIR) && !(p |> ends_with(".md"))) {
+        r.files <- serverbench_reach(slice(p, length(SERVERBENCH_DIR)))
+        return <- r
+    }
     return <- r if (!(p |> starts_with("modules/dasLLAMA/")))
     let rel = slice(p, length("modules/dasLLAMA/"))
     let name = base_name(p)

@@ -43,7 +43,7 @@ require dasllama/dasllama_metal_kernels
 require dasllama/dasllama_metal_prefill
 require _race_fixture
 require _metal_race_fixture
-require _row_stats
+require ../../../utils/serverbench/_row_stats.das
 
 let HS = 256
 let NH = 24

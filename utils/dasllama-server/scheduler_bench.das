@@ -9,7 +9,7 @@ options fast_math = true  // ggml-parity FP laxity — a serving benchmark, not 
 //      per chunk size K — the data that tunes --chunk; then the prefill rate of that prompt
 //      alone per K — the data that tunes --chunk-idle
 //   3. warm vs cold TTFT for an identical prompt — the prefix-cache collapse
-//   bin/daslang -jit utils/dasllama-server/server_bench.das -- -m <model.gguf> [-b 8] [-n 64] [--long-prompt 512]
+//   bin/daslang -jit utils/dasllama-server/scheduler_bench.das -- -m <model.gguf> [-b 8] [-n 64] [--long-prompt 512]
 
 require dasllama/dasllama_scheduler   // the scheduler under bench
 require dasllama/dasllama       // facade: load_model / setup_dasllama_jobque
@@ -84,7 +84,7 @@ def private drive(m : Model; var sch : Scheduler; nreq, p_tokens, max_new, salt0
         var req <- PendingReq(id = salt0 * 1000l + i, max_new = max_new)
         req.prompt <- build_prompt(p_tokens, salt0 * 97l + i)
         if (!submit(m, sch, req)) {
-            panic("server_bench: submit rejected (queue too small for the sweep)")
+            panic("scheduler_bench: submit rejected (queue too small for the sweep)")
         }
     }
     let t0 = ref_time_ticks()
@@ -115,7 +115,7 @@ def private drive(m : Model; var sch : Scheduler; nreq, p_tokens, max_new, salt0
         events |> clear()
         guard ++
         if (guard > 1000000) {
-            panic("server_bench: scheduler did not go idle")
+            panic("scheduler_bench: scheduler did not go idle")
         }
     }
     if (final_us > first_us && first_us >= 0l) {
@@ -135,7 +135,7 @@ def private interference_run(m : Model; var sch : Scheduler; long_p, salt : int6
     var req_a <- PendingReq(id = 1l, max_new = long_p)   // enough budget to outlast B's prefill
     req_a.prompt <- build_prompt(64l, salt * 7l + 1l)
     if (!submit(m, sch, req_a)) {
-        panic("server_bench: submit A rejected")
+        panic("scheduler_bench: submit A rejected")
     }
     let t0 = ref_time_ticks()
     var a_last = -1l
@@ -159,7 +159,7 @@ def private interference_run(m : Model; var sch : Scheduler; long_p, salt : int6
                     var req_b <- PendingReq(id = 2l, max_new = 2l)
                     req_b.prompt <- build_prompt(long_p, salt * 7l + 2l)
                     if (!submit(m, sch, req_b)) {
-                        panic("server_bench: submit B rejected")
+                        panic("scheduler_bench: submit B rejected")
                     }
                     b_running = true
                     b_at = now
@@ -172,7 +172,7 @@ def private interference_run(m : Model; var sch : Scheduler; long_p, salt : int6
         events |> clear()
         guard ++
         if (guard > 1000000) {
-            panic("server_bench: interference run did not converge")
+            panic("scheduler_bench: interference run did not converge")
         }
     }
     evict(sch, 1l, events)
@@ -195,12 +195,12 @@ def main() {   // nolint:STYLE038 — bench driver: three numbered arms sharing 
     var r <- parse_args(type<Args>)
     if (r |> is_err) {
         print("error: {r |> unwrap_err}\n\n")
-        print_help(get_command_info(type<Args>), "server_bench")
+        print_help(get_command_info(type<Args>), "scheduler_bench")
         return
     }
     let cfg <- r |> move_unwrap
     if (cfg.help) {
-        print_help(get_command_info(type<Args>), "server_bench")
+        print_help(get_command_info(type<Args>), "scheduler_bench")
         return
     }
     let p = max(int64(cfg.prompt), 8l)

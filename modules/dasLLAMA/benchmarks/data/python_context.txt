@@ -1,4 +1,4 @@
-# The model bench's context corpus (harness/model_bench.das): Python sources of this repository, frozen, one
+# The model bench's context corpus (utils/serverbench/model_bench.das): Python sources of this repository, frozen, one
 # segment a file. A prompt of N tokens is cut from the segments in order; the task follows the context.
 %%
 File: ci/check_profile_records.py

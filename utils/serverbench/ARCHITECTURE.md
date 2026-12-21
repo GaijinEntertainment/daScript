@@ -1,19 +1,19 @@
-# dasLLAMA Architecture - the served-turn instrument
+# serverbench Architecture
 
-Companion to `ARCHITECTURE_MEASUREMENT.md`; a section is cited by its anchor. This document
+How the benches of this folder read a chat server; a section is cited by its anchor. This document
 carries the client clock around a live chat server's turns and what its figures are
 (`#served-turn-instrument`), the third-party servers it reads under the same clock,
 and the model bench, which reads a model's own rates through a server
-(`#model-bench`, `#model-bench-runner`), and the load bench, a server's throughput under a standing load of agents (`#load-bench`); the bench's shared-base pass, the runner's card pass and the load bench's long system prompt are `ARCHITECTURE_MEASUREMENT_SERVED_BASE.md`. The benchmark rig, the tune gate and the instrumentation rails stay in
-`ARCHITECTURE_MEASUREMENT.md`.
+(`#model-bench`, `#model-bench-runner`), and the load bench, a server's throughput under a standing load of agents (`#load-bench`); the bench's shared-base pass, the runner's card pass and the load bench's long system prompt are `ARCHITECTURE_BASE.md`. The engine's benchmark rig, its tune gate and its instrumentation rails are
+`../../modules/dasLLAMA/ARCHITECTURE_MEASUREMENT.md`.
 
 ### The served-turn instrument {#served-turn-instrument}
 
-`harness/served_bench.das` reads what a client of a live chat server waits for. It streams chat
+`served_bench.das` reads what a client of a live chat server waits for. It streams chat
 turns at any OpenAI-compatible endpoint and times them on its own clock: the request sent, the
 first chunk that carries reply text, the last one that does. The wire is `dasOPENAI`'s client
 (`chat_stream`, whose delta callback takes the clock marks; `transcribe` for the speech rows) and
-the corpus reader is the profiling rig's (`harness/_corpus.das`); the instrument loads no engine
+the corpus reader is the profiling rig's (`_corpus.das`); the instrument loads no engine
 module and dispatches no kernel - the server under the clock is another process, ours or a third
 party's, and the clock is the same for both. A third-party server keeps no clock a caller can read, so the
 one ruler that fits both sides of a served comparison sits in the client. Beside a dasllama-server
@@ -90,7 +90,7 @@ under `DAS_TUNE_MANIFEST=modules/dasLLAMA/performance/m5.tune.json`; the referen
 llama.cpp `b6fdd0ac` (`llama-server --version`: 0.3.0-dev, build 832, commit 6fdd0ac89, AppleClang 21
 arm64, a stock Metal build) as `llama-server -m <gguf> --port 8902 -ngl 99 -c 16384 -np 1 -ctk f16 -ctv f16`,
 and `mlx_lm.server` from mlx-lm 0.32 where an entry names it; the client is
-`harness/served_bench.das -- --url <server> --sizes 3000,9000 --reply 200 --reps 5` (two reps on a
+`served_bench.das -- --url <server> --sizes 3000,9000 --reply 200 --reps 5` (two reps on a
 model past 20 GB), after a rest of 120 s before each life, the box otherwise idle. Its rows are
 `out-of-process` readings by construction, and `direction-grade` where an entry sets one life
 against another.
@@ -132,7 +132,7 @@ servers' flags beside the figures.
 
 ### The model bench {#model-bench}
 
-`harness/model_bench.das` reads a model's own rates through a chat server: prefill and decode, at
+`model_bench.das` reads a model's own rates through a chat server: prefill and decode, at
 one stream and at several, with a drafter and without, on the same client clock and wire as the
 served-turn instrument. Where that instrument times what a client of a server waits for - a cold
 turn, a warm one, the cache between them - the model bench keeps every cache out of its clock. Each
@@ -144,7 +144,7 @@ stop, nothing left behind - and off llama.cpp-server's.
 One streamed turn gives both rates: the prompt's tokens over the time to the first reply text, and
 the reply's tokens after the first over the time after it, which is the decode rate at that context
 length. The prompt is a frozen corpus of this repository's Python sources
-(`benchmarks/data/python_context.txt`) cut to the length, then a task that asks for code alone; one
+(`../../modules/dasLLAMA/benchmarks/data/python_context.txt`) cut to the length, then a task that asks for code alone; one
 untimed turn a cell reads the tokens its cut makes, so a cell's prompts land within a hundredth of
 the length it names. The ladder climbs the config's lengths and stops at the first cell its own
 measured rates predict past the cell's time, and a turn that outlasts three times its prediction is
@@ -201,7 +201,7 @@ kept opening is one character alone, sixteen of it or more (`ONE_CHAR_RUN`) - a 
 full speed - and a base that leaves the timed turn no room refuses the pass. The base carries no id and its characters
 come from the run's own calibration, so one server life's file opens the next life's prompt; the files stay in the
 runner's `--slot-dir` from run to run, a tag a model and side. A restored base carries the rounding of the build that
-recorded it (`ARCHITECTURE_ENGINE_SERVING.md#context-file`): the pass times what follows a long context and is no
+recorded it (the engine's context file keeps it; dasLLAMA's serving architecture says how): the pass times what follows a long context and is no
 correctness cell. Our server arms a NextN head by itself for a slot of one stream, so the runner starts this pass and the
 ultralong one with `--mtp=false`: their decode rows are plain rows, as the reference's are.
 
@@ -232,7 +232,7 @@ pathological case shows as a flagged or refused row without a reader comparing c
 
 ### The model bench's runner and its cards {#model-bench-runner}
 
-`harness/model_bench_run.das` owns everything the bench does not: it starts a server for a model,
+`model_bench_run.das` owns everything the bench does not: it starts a server for a model,
 waits until it answers, runs the bench against it, stops it, and writes the model's card. The
 server and the bench are children of the runner (`daslib/fio`'s process handle): the runner drains
 the server's output into a log while the bench runs, and closing the handle stops whatever of the
@@ -244,7 +244,7 @@ another; under `--llama-server` the server is llama.cpp's on the same file - eve
 the config's slots with the config's context a slot, greedy - and its card is an engine `llama.cpp`
 run beside ours; `--server-arg` gives any other server's command line an argument at a time, with the
 model file, the port and the entry's server plan filled in. A model's entry in
-`harness/model_bench.json` is its whole setup: the lengths and widths, the server's streams and
+`model_bench.json` is its whole setup: the lengths and widths, the server's streams and
 context, its arms with the drafter each takes, and the wide pass's server, which holds enough
 streams, each with room for the longest width prompt, for a wave of sixteen. An arm is a server
 start of its own, with the arguments the config's `arm_flags` table gives that arm on that server,
@@ -266,14 +266,14 @@ temperature. The runner sets no environment variable for the reference. The refe
 built with `cmake -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON` and `-DGGML_CUDA=ON` or `-DGGML_VULKAN=ON`; a row names the
 model file, the context its servers started at and the box.
 
-A card is one run of the ladder's record (`BenchModel` / `BenchRun`, `performance/profile_common`):
+A card is one run of the ladder's record (`BenchModel` / `BenchRun`, `../../modules/dasLLAMA/performance/profile_common`):
 the engine, backend, box and hardware, the server's commit, both command lines, the model file's
 identity, and the bench's rows as its `tests`. The bench's own run file beside it keeps what the
 record's schema does not carry - a row's token count, flags and draft counts, what was refused and
 why - and every timed request is a line of a third file. The files land under the tree's ignored
 `logs/model_bench` unless the run names a folder.
 
-The page (`<entry>.md`, `harness/_model_bench_report.das`) is what a reader opens. The reference's
+The page (`<entry>.md`, `_model_bench_report.das`) is what a reader opens. The reference's
 files carry `.ref` in their names, so both servers' runs of a model share a folder, and each run
 ends by writing the page again from every run file and card the folder holds for the model: who ran
 each side, then a table a section - prefill and decode at one stream, the streams at once, the
@@ -289,10 +289,10 @@ close the page. `--report` writes the pages of a folder and starts nothing.
 
 ### The load bench {#load-bench}
 
-`harness/load_bench.das` reads how much a chat server gets through under a standing load: `--agents` conversations
+`load_bench.das` reads how much a chat server gets through under a standing load: `--agents` conversations
 at once for `--minutes`, each a coding agent's script of tool steps the bench answers itself (`read_file`, `terminal`,
 `write_file`), its kind by the shares and its lengths log-uniform, drawn from the agent's seed. Its answer is totals, not times:
 `pp-total`, the prompt tokens the server prefilled (a turn's prompt less what its usage chunk reports cached),
 `tg-total`, the reply tokens, and the turns that ended inside the window (`totals_of`); a turn in flight at the window's
 end counts in part, by time from its first reply text, and a reply that began past the window not at all (`reply_share`).
-Every request is greedy and the counts are the server's own, so two servers of one model are asked for the same work. One turn alone prefills the opening ahead of the window (`ARCHITECTURE_MEASUREMENT_SERVED_BASE.md#load-bench-base`).
+Every request is greedy and the counts are the server's own, so two servers of one model are asked for the same work. One turn alone prefills the opening ahead of the window (`ARCHITECTURE_BASE.md#load-bench-base`).

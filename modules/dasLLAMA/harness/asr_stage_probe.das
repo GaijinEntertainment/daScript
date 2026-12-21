@@ -14,7 +14,7 @@ require dasllama/dasllama_tower_image   // with_cpu_home_: the CPU lanes load th
 require ?das_metal dasllama/dasllama_metal_tower     // set_metal_fc_prof_replay: the replay pin
 require ?das_metal dasllama/dasllama_metal_common    // metal_dispatch_calls: a Metal encode's dispatch count
 require ../performance/profile_common.das   // tune_gate + apply_box_profile_runtime, the standing pre-measure stack
-require _row_stats   // spread_of: the row statistic over reps
+require ../../../utils/serverbench/_row_stats.das   // spread_of: the row statistic over reps
 require math   // the parakeet mel worker resolves log at the instantiation site
 require daslib/clargs
 require daslib/jobque_boost

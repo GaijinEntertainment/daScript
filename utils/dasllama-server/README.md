@@ -542,7 +542,8 @@ sidecar, share, re-tune - refuse on a fat release, which has no tune of its own.
 
 A JIT deployment instead stages the toolchain - `bin/Release/daslang.exe` plus the runtime DLLs
 and shared modules, the server sources at their repo path (`utils/dasllama-server/`, with
-`utils/common/` beside it, so the relative requires resolve), and `watchdog.exe` at the root with
+`utils/common/` beside it, so the relative requires resolve), the benches of `utils/serverbench/`,
+and `watchdog.exe` at the root with
 a `watchdog.json` whose `cwd` points at the server - into the target directory (`deploy-jit.ps1`
 does it on Windows); keep the server's `main.tune.json`, the box's tuned kernels, across upgrades. Either way, stop a running server first - Windows locks the
 DLLs; the config and the bundle's tune state live in `~/.dasllama` and survive the upgrade.
@@ -1057,7 +1058,7 @@ absent; set `DASLLAMA_MODELS_DIR`):
 bin/daslang -jit dastest/dastest.das -- --test utils/dasllama-server/test_openai_server.das
 ```
 
-`server_bench.das` (same directory) measures the serving latencies directly through the scheduler
+`scheduler_bench.das` (same directory) measures the serving latencies directly through the scheduler
 seam: tok/s + TTFT + inter-token percentiles vs batch size, decode stall per prefill chunk size,
 and warm-vs-cold TTFT for the prefix cache.
 

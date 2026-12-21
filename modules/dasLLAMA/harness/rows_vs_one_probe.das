@@ -14,7 +14,7 @@ require ?das_metal dasllama/dasllama_metal_common   // nolint:STYLE030,LINT019 -
 require ?das_metal dasllama/dasllama_metal_decode   // nolint:STYLE030,LINT019 - set_metal_decode_concurrent, set_metal_decode_fuse, inside the das_metal half
 require ../performance/profile_common.das   // nolint:STYLE029,LINT019 - tune_gate, inside the das_metal half
 require _parity_dump   // ParityDump: an arm's rows to a file and back
-require _prompt_files   // read_ids
+require ../../../utils/serverbench/_prompt_files.das   // read_ids
 require _forced_drafter   // the forced drafter in the real one's place
 require ../tests/_compares.das   // logits_maxdiff, logits_of, top2_margin
 require ../tests/_model_tier.das   // live_maxabs: a row's scale without the suppressed ids

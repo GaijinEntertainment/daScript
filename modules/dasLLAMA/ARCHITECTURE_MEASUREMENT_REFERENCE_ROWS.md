@@ -60,7 +60,7 @@ no rig leg re-measures them.
 
 ### The server test's third-party servers
 
-The server test (`harness/load_bench.das -- --url <server> --agents 16 --minutes 3 --seed <n>`) times two more
+The server test (`../../utils/serverbench/load_bench.das -- --url <server> --agents 16 --minutes 3 --seed <n>`) times two more
 servers on Qwen4-35B-A3B NVFP4, each greedy and at sixteen streams of 32,768. SGLang serves the safetensors
 checkpoint the GGUF's layout comes from, under the GGUF's name, on the CUDA 13.0 toolkit: `python -m
 sglang.launch_server --model-path <RadixArk-Qwen4-35B-A3B-NVFP4> --served-model-name Qwen4-35B-A3B-NVFP4.gguf

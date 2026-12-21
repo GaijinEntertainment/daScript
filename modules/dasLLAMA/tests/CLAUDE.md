@@ -45,7 +45,9 @@ and the `LLM_CORE_WITNESSES`, one stocked witness a family and home, the codec r
 form, the segmented window, the CPU chains, the micro rig of the Vulkan decode's row splits and wave; `benchmarks/`'s `.das` the bench rows' files (`BENCH_WITNESSES`, the
 facade file's `test_pp_rows_capacity` among them); the
 checked-in `models/` weights `audio` whole; any non-`.das` file - `run.das` included -,
-`performance/` and `harness/` `infra` whole; any other path under the module every standing area, `llm` as
+`performance/` and `harness/` `infra` whole; a file under `utils/serverbench/` but a `.md` the served-bench
+file `test_served_bench.das`, and a `.das` there every per-PR test whose `require` names it by path as well;
+any other path under the module every standing area, `llm` as
 the core. Each path prints as a `CHANGED path -> ...` line, the `PLAN` line counts the files and
 says when the core changed, and a changed model-suite file prints a hint instead, because its arms
 are the caller's to scope. A core change is the per-edit gate only: the whole stocked set
@@ -5226,7 +5228,7 @@ output (an ssh warning ahead of it) and on texts that are no summary, each failu
 `keeps_memory` at, over and under the floor, unread and with the check off (`--min-gbs 0`), `pod_reading`
 keeping a pod over both floors alone, the floor's default, both readings' text, and
 `DAS_NO_HUGEPAGE_HINT=1` in a run's environment.
-`test_served_bench.das` - model-free: the served-turn instrument (`../harness/served_bench.das`, required
+`test_served_bench.das` - model-free: the served-turn instrument (`../../../utils/serverbench/served_bench.das`, required
 by relative path; it loads no engine module - its wire is `dasOPENAI`'s `chat_stream`, whose
 reader cells are `modules/dasOPENAI/tests/test_chat_stream_mock.das`'s: the reasoning delta, the
 usage chunk's counts, cache hit and timings, a usage chunk without details reading no cache hit) -
@@ -5243,7 +5245,7 @@ fake hears it twice and the row is refused), a row answers the text its reps rea
 reps that read different texts or a text other than the one asked, and the loaded row stands while
 the fake chat turn outlasts two fast reps and is refused when the reps outlive the turn, when the
 turn carries no reply text, and when the loaded text differs from the idle one. The model bench's cells
-(`../harness/model_bench.das` and its runner `model_bench_run.das`, the fake `_fake_chat_server.das`, which
+(`../../../utils/serverbench/model_bench.das` and its runner `model_bench_run.das`, the fake `_fake_chat_server.das`, which
 `_fake_chat_root.das` serves as a child process): `test_model_bench_rules` (the prompt's id line, a turn's refusals and
 the behind pass's own, a wave's task a stream, the eyeball's rules, the ultralong and behind ladders, the corpus
 repeated behind its seam, the behind pass's base and timed message,
@@ -5278,7 +5280,7 @@ its own length, the decode row flagged `short`). The fake's `fakecut<n>` and `fa
 stream 0 of a based wave early, counted a server's life by the model field from the mode's name on, and count every whole
 reply at the request's `max_tokens`. The runner's
 fake child pauses 20 ms a word.
-`test_load_bench_draws` and `test_load_bench_rules`: the load bench's rules (`../harness/load_bench.das`) - a drawn length inside its range and
+`test_load_bench_draws` and `test_load_bench_rules`: the load bench's rules (`../../../utils/serverbench/load_bench.das`) - a drawn length inside its range and
 log-uniform (a uniform draw the control), a step's kind by the shares; the window's totals (a turn in flight counted
 by the share of its reply inside the window, a reply with no text mark whole or not at all, a prompt less its cached
 tokens, a failed turn apart, every count), the primed opening's rule (`unshared_openings`: a conversation's first turn
@@ -5293,7 +5295,7 @@ where the server calls no tool, the system prompt and the tool list prefilled ah
 turns, settings that cannot run, a server that prefills the system prompt again where it held it (the fake's
 `fakecoldbase`, no run file) and a system prompt longer than the corpus's text (never repeated, no run file).
 `test_prompt_files_id_list`:
-`../harness/_prompt_files.das`'s `id_list` keeping a comma list's numbers in order (an empty part and a word dropped, every
+`../../../utils/serverbench/_prompt_files.das`'s `id_list` keeping a comma list's numbers in order (an empty part and a word dropped, every
 number kept unbounded - the control), dropping numbers below `lo` and past `hi` with both bounds kept, and an absent file's
 `read_ids` none. The synthesis and
 scene cells: a WAV's seconds off its header (a header with no sample and text bytes reading 0), a

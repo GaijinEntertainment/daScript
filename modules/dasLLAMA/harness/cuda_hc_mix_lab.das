@@ -24,7 +24,7 @@ require dasllama/dasllama_math   // reserve_resize
 require daslib/f16_cvt
 require daslib/clargs
 require _cuda_time
-require _prompt_files   // id_list
+require ../../../utils/serverbench/_prompt_files.das   // id_list
 require ../tests/_vk_kq_fixtures.das   // hashed_words
 require ../tests/_compares.das   // span_maxdiff, logits_maxabs
 require math

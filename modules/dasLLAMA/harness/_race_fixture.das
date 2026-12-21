@@ -11,7 +11,7 @@ module _race_fixture shared public
 require math
 require daslib/strings_boost
 require ../tests/_compares.das   // nan_fill: the suites' NaN sentinel, an element the walk leaves reading outside every bound
-require _row_stats   // spread_of: the row statistic the served bench shares
+require ../../../utils/serverbench/_row_stats.das   // spread_of: the row statistic the served bench shares
 
 typedef Held = tuple<diff : float; bound : float; ok : bool>
 

@@ -9,7 +9,7 @@ require dasllama/dasllama_tower   // TowerDev
 require dasllama/dasllama_tower_tts   // tts_home_stats: the CUDA home's served seats and declines
 require ?cuda dasllama/dasllama_cuda_common   // the carveout seam
 require ?cuda dasllama/dasllama_cuda_rail   // the speech shot's launch-order seam
-require _row_stats   // spread_of: the row statistic over rounds
+require ../../../utils/serverbench/_row_stats.das   // spread_of: the row statistic over rounds
 require _seam_race   // the candidates over the seam table, the preamble, the rotated rounds
 require tts_corpus   // tts_corpus_path / tts_corpus_head - the rig's sentences
 require daslib/clargs   // [CommandLineArgs]

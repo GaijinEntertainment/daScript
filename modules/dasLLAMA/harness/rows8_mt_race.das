@@ -25,7 +25,7 @@ require dasllama/dasllama_gemm_schema   // Q8_BLOCK_ELEMS, Q8_BLOCK_BYTES
 require dasllama/dasllama_math
 require _race_fixture   // arm_wanted
 require _metal_race_fixture   // chain_ms
-require _row_stats   // spread_of
+require ../../../utils/serverbench/_row_stats.das   // spread_of
 
 let CH = 8
 let REF_ROWS = 64

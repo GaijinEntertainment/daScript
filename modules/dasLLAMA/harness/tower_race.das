@@ -14,7 +14,7 @@ require ?cuda dasllama/dasllama_cuda_common   // the launch census, the carveout
 require ?cuda dasllama/dasllama_cuda_rail   // the q / k / v fork seam
 require ?cuda dasllama/dasllama_cuda_tower_seat   // the column and split-floor seams, the tower's served counters
 require ?cuda dasllama/dasllama_cuda_tower_fc   // the FastConformer front handoff seam
-require _row_stats   // spread_of: the row statistic over rounds
+require ../../../utils/serverbench/_row_stats.das   // spread_of: the row statistic over rounds
 require _seam_race   // the candidates over the seam table, the preamble, the rotated rounds
 require daslib/clargs   // [CommandLineArgs]
 require daslib/jobque_boost

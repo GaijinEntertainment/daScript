@@ -4,7 +4,7 @@ options indenting = 4
 // load_bench - how much a chat server gets through under a standing load of coding agents, read through any
 // OpenAI-compatible chat server: dasllama-server, or a third-party server beside it on the same box.
 //
-//   bin/daslang modules/dasLLAMA/harness/load_bench.das -- --url http://127.0.0.1:8080 [--minutes 3] [--agents 8]
+//   bin/daslang utils/serverbench/load_bench.das -- --url http://127.0.0.1:8080 [--minutes 3] [--agents 8]
 //       [--context 32768] [--system 4096] [--chunk-min 400] [--chunk-max 12000] [--reply-min 300] [--reply-max 4000]
 //       [--terminal-min 40] [--terminal-max 2500] [--note-min 60] [--note-max 1500] [--step-tokens 4096] [--read-share 6] [--terminal-share 88]
 //       [--write-share 6] [--no-thinking] [--seed 1] [--model-id <id>] [--corpus <file> ...] [--out <run.json>]
@@ -36,7 +36,7 @@ options indenting = 4
 // server's cache and `--system` can stand for a long context every conversation runs behind. A run with a failed turn
 // prints the failure and no totals, as does one where a conversation's first turn prefilled the opening again. Exit 1
 // when a turn failed, an opening was prefilled again, or no turn was counted.
-// ARCHITECTURE_MEASUREMENT_SERVED.md#load-bench names what its totals are.
+// ARCHITECTURE.md#load-bench names what its totals are.
 
 require daslib/clargs
 require daslib/strings_boost
@@ -478,7 +478,7 @@ def run_agents(var jobs_in : array<AgentJob>) : array<LoadTurn> {
     return <- turns
 }
 
-[arch(at="../ARCHITECTURE_MEASUREMENT_SERVED.md#load-bench")]
+[arch(at="ARCHITECTURE.md#load-bench")]
 def reply_share(turn : LoadTurn; window_us : int64) : float {
     return (turn.end_us <= window_us ? 1.0 : 0.0) if (turn.ttft_us < 0l)   // a reply of a tool call alone carries no text mark
     let first_us = turn.start_us + turn.ttft_us
@@ -486,7 +486,7 @@ def reply_share(turn : LoadTurn; window_us : int64) : float {
     return turn.end_us <= window_us || turn.end_us <= first_us ? 1.0 : float(window_us - first_us) / float(turn.end_us - first_us)
 }
 
-[arch(at="../ARCHITECTURE_MEASUREMENT_SERVED.md#load-bench")]
+[arch(at="ARCHITECTURE.md#load-bench")]
 def totals_of(turns : array<LoadTurn>; window_us : int64) : LoadTotals {
     var totals = LoadTotals()
     for (turn in turns) {
@@ -523,7 +523,7 @@ def totals_of(turns : array<LoadTurn>; window_us : int64) : LoadTotals {
 //! the conversations whose first turn read under half the opening the run primed (`primed` prompt tokens) off the
 //! cache, at a server that reports its cache: it did not serve them the opening it held. The turn's own first message
 //! is its own prefill
-[arch(at="../ARCHITECTURE_MEASUREMENT_SERVED_BASE.md#load-bench-base")]
+[arch(at="ARCHITECTURE_BASE.md#load-bench-base")]
 def unshared_openings(turns : array<LoadTurn>; primed : int64) : int {
     var unshared = 0
     for (turn in turns) {
@@ -534,7 +534,7 @@ def unshared_openings(turns : array<LoadTurn>; primed : int64) : int {
 }
 
 //! the opening turn's prompt tokens, and why the server did not serve it ("" when it did)
-[arch(at="../ARCHITECTURE_MEASUREMENT_SERVED_BASE.md#load-bench-base")]
+[arch(at="ARCHITECTURE_BASE.md#load-bench-base")]
 def prime_system(url, model_id, system : string; thinking : bool; timeout_s : int) : tuple<tokens : int64; why : string> {
     var opening <- [ChatMessage(role = "system", content = system), ChatMessage(role = "user", content = BASE_READY)]
     var served <- send_turn(url, model_id, opening, PROBE_TOKENS, [tools = true, thinking = thinking, timeout_s = timeout_s])

@@ -18,7 +18,7 @@ require dasllama/dasllama_gpu_resident  // moe_gpu_resident_active, moe_gpu_resi
 require dasllama/dasllama_gpu_tier      // gpu_device_session_dtype_, rdec_token_n_rows
 require ../tests/_compares.das          // nolint:STYLE030,LINT019 - logits_maxdiff
 require _window_race_fixture   // counting_tokens
-require _prompt_files   // id_list
+require ../../../utils/serverbench/_prompt_files.das   // id_list
 
 [CommandLineArgs]
 struct RaceArgs {

@@ -27,7 +27,7 @@ require daslib/strings_convert            // try_to_float — the batched refere
 require daslib/tune                       // tune_status, the stamp provenance
 require model_specs public                // the model-set table + its llm/official views
 require ../harness/tts_corpus.das public   // tts_corpus_path / tts_corpus_head - the TTS cells' sentences
-require ../harness/_corpus.das public     // load_corpus - the prompt corpus reader the served instrument shares
+require ../../../utils/serverbench/_corpus.das public     // load_corpus - the prompt corpus reader the served instrument shares
 require ../../../utils/common/verified_download.das   // file_sha256, write_sha_sidecar: the .sha sidecar the downloads write
 require bench_record public              // HardwareInfo, BenchTest, InputFile, BenchRun, BenchModel
 require box_ident public                  // derive_box_name, box_ram_gb, wmi_*, run_capture_argv — the box tag and the engine-free box probes, re-exported to the rigs

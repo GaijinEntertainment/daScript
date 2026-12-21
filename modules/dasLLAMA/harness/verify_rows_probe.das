@@ -22,7 +22,7 @@ require ?cuda dasllama/dasllama_cuda_decode   // nolint:STYLE030,LINT019 - set_c
 require ?cuda dasllama/dasllama_cuda_common   // nolint:STYLE030,LINT019 - the launch census, inside the CUDA half
 require ?cuda _cuda_time   // nolint:STYLE030,LINT019 - the profile rail's report, inside the CUDA half
 require _forced_drafter   // the oracle drafter in the block drafter's seat
-require _prompt_files   // id_list
+require ../../../utils/serverbench/_prompt_files.das   // id_list
 require ../tests/_compares.das   // top2_margin, live_maxabs
 require daslib/jobque_boost
 require daslib/clargs

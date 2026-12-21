@@ -7,7 +7,7 @@ shapes and alternates are `ARCHITECTURE_MEASUREMENT_VK_GEMM_PROBE.md#vk-gemm-pro
 first-start race and where it keeps its sidecar are
 `ARCHITECTURE_MEASUREMENT_FAT_START.md#fat-first-start`; how a `[tuned]` kernel picks its perm at its own
 compile is `ARCHITECTURE_MEASUREMENT_TUNED_PERM.md#tuned-perm-precedence`; the client clock around a live server's
-turns is `ARCHITECTURE_MEASUREMENT_SERVED.md#served-turn-instrument` a model's own rates through a server `#model-bench` and a server's throughput under a standing load `#load-bench` there, many streams on one shared long base `ARCHITECTURE_MEASUREMENT_SERVED_BASE.md#shared-base-pass`; the reference build's forced
+turns is `../../utils/serverbench/ARCHITECTURE.md#served-turn-instrument` a model's own rates through a server `#model-bench` and a server's throughput under a standing load `#load-bench` there, many streams on one shared long base `../../utils/serverbench/ARCHITECTURE_BASE.md#shared-base-pass`; the reference build's forced
 feed beside the gemma feed cells is `ARCHITECTURE_MEASUREMENT_FORCED_FEED.md#reference-forced-feed`;
 the ASR board's GPU row pairs (`ARCHITECTURE_MEASUREMENT_AUDIO.md#asr-gpu-pairs`), the MLX ASR
 reference (`ARCHITECTURE_MEASUREMENT_AUDIO.md#mlx-asr-reference`), the TTS reference instrument
@@ -207,7 +207,7 @@ cards. `performance/REVIEW.das` checks the records' tree-decidable provenance:
 ### A bench run leaves a card in the box's history {#bench-cards}
 
 `performance/bench_cards.das` writes one file a finished run: `benchmarks/lcpp_bench.das`,
-`harness/model_bench_run.das` and the server's in-process `/bench` each call `write_bench_card` once they
+`../../utils/serverbench/model_bench_run.das` and the server's in-process `/bench` each call `write_bench_card` once they
 hold rows. The card sits at `<root>/<box>/<YYYY-MM>/<YYYYMMDD-HHMMSS>-<tool>-<model>.card.json` and holds the
 tool, the box, the time, a note and the run's records in the board's shape - `performance/bench_record.das`
 is that shape's one home, engine-free, so the server's `user_state` builds the record the rig builds.

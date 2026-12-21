@@ -29,7 +29,7 @@ require dasllama/dasllama_math
 require dasllama/dasllama_convert
 require dasllama/dasllama_gemm_schema
 require ../performance/profile_common.das   // tune_gate + apply_box_profile_runtime, the standing pre-measure stack
-require _prompt_files   // read_lines
+require ../../../utils/serverbench/_prompt_files.das   // read_lines
 require daslib/clargs
 require daslib/fio
 require daslib/json_boost
