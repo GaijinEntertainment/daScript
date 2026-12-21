@@ -1641,6 +1641,10 @@ def test_asm_features_are_told(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
+    if (other_jit_host()) {
+        t |> skip("under another JIT the call reaches that JIT's code")
+        return
+    }
     var prog <- compiled(t, ["asm_features_asked"])
     t |> equal(length(prog.called), 0, "the code calls no daslang function")
     t |> equal(prog.replanned, 0, "the function was planned once")

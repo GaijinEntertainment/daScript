@@ -150,3 +150,18 @@ local would also read past a 12-byte stack slot.
 What the optimizer does with the wide load is its choice for the target: an x86-avx2 compile
 keeps it, an arm64 compile narrows a read whose fourth lane nothing uses. `tests/llvm_jit_hints.das`
 asserts the emitted loads on the host and the kept load on an x86-avx2 compile.
+
+## A float lane sum adds in the JIT's own order {#lane-sum-order}
+
+`hadd` of a `float3` or `float4`, and the sum inside `dot`, `length`, `length_sq` and the
+functions built on them, is `llvm.vector.reduce.fadd` (`build_fadd`, `llvm_jit_intrin.das`):
+the lanes added in lane order, x first, and in an order the optimizer picks where the call
+carries the fast-math stamp (`ARCHITECTURE_FAST_MATH.md#never-fast-math`). The runtime's vecmath
+(`v_hadd4_x`) pairs four lanes - x + z and y + w on an x86-64 build below SSE4, x + y and z + w
+from SSE4 up - so a four-lane sum under the JIT differs from interp and AOT by the rounding of
+another order: the last bit where the lanes do not cancel, the whole sum where they do. The
+lanes 2^24, 1, -2^24, 1 add to 1 in lane order and to 2 paired x + z and y + w; some order
+gives 0. Three lanes add in lane order on both. The x86-64 JIT of dasAsm emits the host build's
+pairing; `test_vector_reductions` (`modules/dasAsm/tests/test_jit_x64.das`) holds that sum to
+the pairing when its calls reach dasAsm's code, and to those three values when the suite itself
+runs under this JIT.

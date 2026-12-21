@@ -11,6 +11,11 @@ require strings
 
 var g_seven = 7
 
+//! the suite's own functions are the native code of another JIT: a
+//! call a test makes reaches that JIT's code, not the code the test
+//! installed
+def other_jit_host() : bool => jit_enabled() && jit_driver() != "just_in_time_x64_asm"
+
 //! compiles the named functions of the test's module into one blob
 //! and installs them
 def jit_these(t : T?; names : array<string>; vec3_ldu : bool = false; align : int = 0;
