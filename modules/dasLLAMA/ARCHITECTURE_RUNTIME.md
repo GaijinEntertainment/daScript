@@ -185,7 +185,7 @@ override, a batch-only backend) carries it too, because backends are also reache
 region contracts - its perf gate is the `--tok` scaling rows, whose instrument (the size-ladder ratio) catches what the
 contracts cannot. So is the scheduler's tick (`scheduler_step` and its per-token `advance_with`): it builds its events array
 and stop-string tails a tick by design, so an entry contract would name its own mechanism; its perf gate is the served-turn
-instrument (`harness/served_bench.das`), and its one logging per-token branch - the budget's forced close - is a `[cold_path]` helper.
+instrument (`harness/served_bench.das`), and its logging per-token branches - the budget's forced close, a stream the GPU driver would pass (`finish_unserved`) - are `[cold_path]` helpers.
 The batched step's `eval_batch_` (reached through `scheduler_step` and the public `eval_batch`) and the media prefill's
 `eval_embd_` are uncovered the same way: each grows its workspace and its row set a call by design, and their perf gates are
 the batched-row cells and the served-turn instrument. The qwen3a log-mel (`log_mel_qwen3a`) is uncovered the same

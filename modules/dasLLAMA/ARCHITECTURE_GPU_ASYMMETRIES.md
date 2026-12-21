@@ -163,11 +163,11 @@ asymmetries a stamp family ledgers - stays in `ARCHITECTURE_GPU.md#gpu-backends`
   flips one form between two steps and drops the pre-encoded step; the Vulkan driver builds its token commands' sets at
   the load and resubmits them, so its counterparts are load-time pins over every command - `set_gpu_resident_embed(0)` for the host-embedded
   rows, the `g_vk_fuse` pin of `DASLLAMA_VK_FUSE` for the split MoE tail - and no per-step setter.
-- **The round's cold seat is Metal-only.** `register_mtp_cold_override("metal", ...)` has one registrant, `metal_mtp_cold_why`
-  (`ARCHITECTURE_GPU_MTP.md#mtp-round-one-join`): a blob model has no CPU rails, so a round the Metal seats cannot take steps
-  plain before any seat is reached; the Vulkan seats decline per call into the CPU verify window, which fails by name
-  (`ARCHITECTURE_GPU_VULKAN_MTP.md#resident-verify-window`). The draft, verify, verify-rows and rollback seats have a registrant
-  on both homes, and the round is the common one (`mtp_spec_round_k`) everywhere.
+- **The ask ahead of an engine call answers on the discrete homes alone.** `eval_unserved_why` reads the whole-model driver's
+  gates (`ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-pass-hydrate`) and answers "" for a Metal model: a call the Metal home
+  cannot serve for a blob model fails by name (`blob_only_panic`) with no ask ahead of it. A round's cold seat has a registrant
+  on every home - `metal_mtp_cold_why` (`ARCHITECTURE_GPU_MTP.md#mtp-round-one-join`), `rdec_round_cold_why` - as the draft,
+  verify, verify-rows and rollback seats do, and the round is the common one (`mtp_spec_round_k`) everywhere.
 - **The assistant drafter's drafts reach its verify on the device on Metal alone.** Metal's verify gathers the draft rows' embeds off
   the chain's token buffer, so drafts and verify run behind one another with no join between
   (`ARCHITECTURE_GPU_MTP.md#mtp-round-one-join`). The Vulkan N-row command takes host-staged ids and rope rows - each row's id

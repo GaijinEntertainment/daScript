@@ -249,7 +249,7 @@ export writes them beside its K/V rows and its import brings them up (`ARCHITECT
 A model that holds no weight plane on the host serves a stream from a device region alone, so a scheduler over it takes no
 more streams than the armed driver's regions: `create_scheduler` refuses that shape at creation, by name
 (`scheduler_regions_why`), in the sentence dasllama-server's slot refusal gives (`streams_regions_why`), and one stream on a
-host-cached session in the mirror codec stays served.
+host-cached session in the mirror codec stays served. Ahead of each engine call for a stream of a model the driver holds - the whole prompt at its admission, each decode step - the scheduler asks the driver (`eval_unserved_why`, `ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-pass-hydrate`): a stream the driver would pass finishes "unserved", the driver's reason its finished event's text, with no call made and nothing of it kept for a later turn (`finish_unserved`), and the streams beside it step on; a turn's closing tokens the driver would pass are not evaled (`close_turn`).
 
 - **Down.** A copy is made when the card is about to lose the state, not before: nothing crosses the bus before a stream's
   first token, and a conversation that goes on in its own region copies nothing. Each checkpoint stop the region keeps

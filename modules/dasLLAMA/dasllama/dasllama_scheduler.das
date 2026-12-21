@@ -35,8 +35,8 @@ struct SchedEvent {
     stream : int64                          // Stream/PendingReq id
     kind : SchedEventKind = SchedEventKind.piece
     token : int64 = -1l                     // piece: the sampled token id; -1 on the text a stop-string hold releases at the finish, which no one token made
-    text : string = ""                      // piece: its decoded text
-    finish : string = ""                    // finished: "stop" | "length" | "evicted"
+    text : string = ""                      // piece: its decoded text; finished "unserved": why
+    finish : string = ""                    // finished: "stop" | "length" | "evicted" | "media_lost" | "unserved"
     n_prompt : int64 = 0l                   // finished: prompt tokens prefilled
     n_gen : int64 = 0l                      // finished: tokens generated
     n_cached : int64 = 0l                   // finished: prefix-cache hit length (tokens attached at admit)
@@ -665,6 +665,37 @@ def private finish_stream(var st : Stream; finish : string; var events : array<S
                               n_drafted = st.session.mtp_drafted, n_accepted = st.session.mtp_accepted))
 }
 
+//! The stream leaves "unserved", `why` its finished event's text: the home that holds the model whole cannot serve the
+//! stream's next call (`eval_unserved_why`), so the call is never made and nothing of the stream is kept for a later turn
+[cold_path]
+def private finish_unserved(var st : Stream; why : string; var events : array<SchedEvent>) {
+    to_log(LOG_WARNING, "[stream {st.id}] unserved: {why}\n")
+    st.no_cache = true
+    finish_stream(st, "unserved", events)
+    events[length(events) - 1].text = why
+}
+
+//! The stream's next decode step is not made, the stream finished here: "length" where its position is the context's end,
+//! "unserved" where the home that holds the model whole cannot serve the step (`eval_unserved_why`)
+def private step_refused(m : Model; var st : Stream; var events : array<SchedEvent>) : bool {
+    if (st.session.n_past + 1l > m.config.seq_len) {
+        finish_stream(st, "length", events)
+        return true
+    }
+    let unserved = eval_unserved_why(m, st.session)
+    return false if (empty(unserved))
+    finish_unserved(st, unserved, events)
+    return true
+}
+
+//! a span of the stream's prompt still to eval is non-causal
+def private prompt_has_non_causal_span(st : Stream) : bool {
+    for (sp in st.spans) {
+        return true if (!sp.done && sp.non_causal)
+    }
+    return false
+}
+
 // Sample the next token from st.session's fresh logits and run the emit protocol — stop-id check,
 // piece event, recent push, budget check — identical for the inline first token and every decode
 // step (generate_'s ordering). Returns true when a piece was emitted (the caller counts it).
@@ -863,8 +894,7 @@ def private plain_batch_step(m : Model; var sch : Scheduler; var events : array<
 def refuse_all(var sch : Scheduler; why : string; var events : array<SchedEvent>) {
     for (st in sch.streams) {
         if (st.state != StreamState.done) {
-            finish_stream(st, "unserved", events)
-            events[length(events) - 1].text = why
+            finish_unserved(st, why, events)
         }
         if (sch.paged) {
             release_kv_pages(st.session)
@@ -1137,6 +1167,11 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
         to_log(LOG_INFO, "[stream {st.id}] start: prompt={length(st.prompt)} pos{media_note} (cached={st.n_cached}), queue_wait={wait_ms}ms, active={length(sch.streams) + 1}/{sch.max_streams}\n")
         if (lost) {   // the request counted on the cache for a span the cache no longer holds: the caller encodes it and asks again
             finish_stream(st, "media_lost", events)
+        } else {
+            let unserved = eval_unserved_why(m, st.session, long_length(st.prompt) - st.n_prefilled, prompt_has_non_causal_span(st))
+            if (!empty(unserved)) {
+                finish_unserved(st, unserved, events)
+            }
         }
         for (tk in st.prompt) {   // poll-surface preview: whole pieces up to the head cap
             continue if (is_media_position(tk))
@@ -1182,15 +1217,9 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
     }
     let rounds = sch.mtp && mtp_tick_rounds(m, free, picks)
     for (i in range64(long_length(sch.streams))) {
-        if (sch.streams[i].state != StreamState.decoding) {
+        //! a stream the round skips is asked here too, and decodes plain after the speculative round (below)
+        if (sch.streams[i].state != StreamState.decoding || step_refused(m, sch.streams[i], events) || (rounds && sch.streams[i].round_skip != RoundSkip.none)) {
             continue
-        }
-        if (sch.streams[i].session.n_past + 1l > m.config.seq_len) {   // pre-check: never reach the eval_batch panic
-            finish_stream(sch.streams[i], "length", events)
-            continue
-        }
-        if (rounds && sch.streams[i].round_skip != RoundSkip.none) {
-            continue   // a stream the round skips decodes plain, after the speculative round (below)
         }
         //! the stream's sampler at the step: the selection ask and the sampled chain read it on the plain tick, the round on its own;
         //! the pointer aims into `streams`, which admission and reaping move, so every tick clears it after the step
@@ -1248,6 +1277,8 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
     if (rounds) {
         for (i in range64(long_length(sch.streams))) {   // the streams the round skipped, and one whose round's own tokens queued a forced close: one plain step, round or no round
             if (sch.streams[i].state == StreamState.decoding && (sch.streams[i].round_skip != RoundSkip.none || !empty(sch.streams[i].forced))) {
+                //! a stream the round stepped stands past the position the tick asked about
+                continue if (sch.streams[i].round_skip == RoundSkip.none && step_refused(m, sch.streams[i], events))
                 if (sch.streams[i].round_skip == RoundSkip.outside_call) {
                     sch.streams[i].session.spec_params = unsafe(addr(sch.streams[i].params))   //! outside its call the stream's step is a plain tick's, its sampler's selection ask with it
                 }
@@ -1993,7 +2024,8 @@ def private close_turn(m : Model; var sch : Scheduler; var st : Stream; evals : 
             sch.donate_toks |> push(st.close_toks[k])
         }
         if (!empty(sch.donate_toks)
-                && st.session.n_past + long_length(sch.donate_toks) <= m.config.seq_len) {
+                && st.session.n_past + long_length(sch.donate_toks) <= m.config.seq_len
+                && empty(eval_unserved_why(m, st.session, long_length(sch.donate_toks)))) {
             eval(m, st.session, sch.donate_toks)
         }
     }

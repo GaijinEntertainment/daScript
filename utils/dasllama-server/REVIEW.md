@@ -112,6 +112,19 @@ driver panics on the call that finds no region free.
 step, every scheduler device mode (`set_device_kv`) this folder turned on, in the same change.**
 The regions go with the model, and a scheduler left in device mode admits a session that has none.
 
+**A diff in this folder that changes what happens to a request that a slot whose model keeps no
+weights in host memory (`model.planes_trimmed`) cannot step on the GPU - the slot's switch-in left
+its `backend_effective` other than `gpu:resident`, the slot waited for the GPU longer than
+`SLOT_CARD_WAIT_US`, or `eval_unserved_why` gives a reason for the request's next engine call -
+ends the request with an error reply naming that reason, through the scheduler's `"unserved"`
+finished event, whose text `unserved_reply` sends as the error reply, and never runs the request on
+the CPU or lets it panic the server.** The slot has no weights in host memory for the CPU to run.
+
+**A diff that makes the `scheduler_step` call of `openai_server.das` run inside a `try`/`recover` -
+around the call itself, around a function that reaches it, or through a helper such as
+`catch_worker_panic` - is a defect - a request that a slot cannot step on the GPU ends through the
+scheduler's `"unserved"` finished event instead.** A `recover` around the step also swallows every panic that is not such a refusal.
+
 **A reference in this folder to a symbol of a module the folder requires conditionally - a
 `require ?<guard>` or a `require [<group>]` line - outside a `static_if (typeinfo module_exists(M))`
 arm, where M is that module or a module whose own `require` brings it in, is a defect - wrap the

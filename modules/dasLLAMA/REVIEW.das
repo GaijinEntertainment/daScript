@@ -89,6 +89,7 @@ var private FACADE_DEFS_WITHOUT_TUTORIAL <- {
     "nextn_head", "set_nextn_head", "with_nextn_head",   //! a server slot's `mtp = 0` load asks it; a user's program sets DASLLAMA_NEXTN=0
     "finalize", "tts_finish_styletts2", "tts_ru_stress_model_path",   //! the runtime or a loader chain calls them, never a user - `ARCHITECTURE_TTS.md#text-to-speech` lists them
     "gpu_resident_mtp_device_home", "gpu_device_prefill_segments",   //! the scheduler's device-mode and segmented-window decisions; a user's program asks the scheduler
+    "eval_unserved_why",   //! the scheduler asks it ahead of each engine call; a user's program asks the scheduler
     "gpu_device_prefill_ride", "session_strip_buffers",   //! the scheduler's: whether a prompt's short part rides its last window, and a finished session's buffers handed to the next
     "create_pool_carrier",   //! the scheduler's: the paged session its pool moves go through
     "file_has_nextn_head", "set_gpu_resident_speculation", "set_ngram_table",   //! a server slot's load asks them ahead of the model: the head a file carries, what speculates, where the n-gram table sits

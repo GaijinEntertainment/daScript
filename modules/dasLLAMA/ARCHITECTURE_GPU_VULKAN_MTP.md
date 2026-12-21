@@ -189,7 +189,7 @@ passes the call as `RdecPass.verify_window`, and that pass fails naming the wind
 holds no weight plane on the host, so no CPU verify runs on a discrete home. The seat declines
 where it cannot take the round at all - the driver unarmed, no verify seat installed, the
 speculative knob off, a block drafter the plain verify does not step, or a session it holds no
-region for (`rdec_head_seat_region`: another codec, past the cap, superseded, never homed). A
+region for (`rdec_head_seat_region`: another codec, past the cap, superseded, never homed; a round asks the same rungs ahead, `rdec_round_cold_why`, and steps plain). A
 round past the region's rows (`RdecPass.gap`) or off the recurrent state's position
 (`RdecPass.rewind`, the state forward-only on every rail) fails inside the seat by name
 (`vulkan_resident_verify_gated`; `mtp_rewind_refused_cell` holds the rewind's refusal).
