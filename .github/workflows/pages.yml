@@ -19,7 +19,7 @@ jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 150
-    # actions: write needed for `gh cache delete` in the sccache refresh step.
+    # actions: write needed for `gh cache delete` in the cache prune steps.
     permissions:
       contents: read
       actions: write
@@ -100,9 +100,9 @@ jobs:
         path: ~/.cache/dasllama-web-models
         key: dasllama-web-models-${{ hashFiles('examples/dasLLAMA/*/models.json') }}
 
-    - name: "Cache wasm build artifacts"
+    - name: "Restore wasm build artifacts"
       id: wasm-cache
-      uses: actions/cache@v4
+      uses: actions/cache/restore@v4
       with:
         # Shared modules are globbed, not enumerated: das2rst dlopens EVERY
         # dynamic module its doc sweep requires (stbimage via dasGLTF, pugixml,
@@ -681,6 +681,30 @@ jobs:
         if [ -s "$RUNNER_TEMP/placeholders" ]; then
             echo "list=$(paste -sd ';' "$RUNNER_TEMP/placeholders")" >> "$GITHUB_OUTPUT"
         fi
+
+    # Last, so a failed deploy saves nothing. The key is the restore step's own output: the build
+    # writes files the key hashes.
+    - name: "Save wasm build artifacts"
+      if: steps.wasm-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          bin
+          lib
+          modules/**/*.shared_module
+          examples/**/*.shared_module
+          modules/dasGlfw/glfw_dyn
+          web/output
+          web/output64
+          site/playground/samples
+          site/playground/tutorials
+        key: ${{ steps.wasm-cache.outputs.cache-primary-key }}
+
+    - name: "Prune older wasm build artifacts"
+      if: steps.wasm-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master'
+      uses: ./.github/actions/cache-prune
+      with:
+        key: wasm-${{ runner.os }}-
 
   # A placeholder ships inside a green build-and-deploy, so the rest of the site deploys and the
   # job's caches save. This job reds the run for it: GitHub mails a failed run to whoever pushed.
