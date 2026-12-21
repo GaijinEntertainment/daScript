@@ -78,14 +78,28 @@ found before.
 
 A served module replays what its own init registered - the macro classes a `[call_macro]` or
 `[reader_macro]` annotation adds through the module's init function come back when the record
-re-instantiates its macro program - but not a registration made while the module compiled,
-into itself or into another module: an annotation's `apply`, running in another module's macro
-context, that calls `add_call_macro` (or any other `add_*_macro` / `add_*_annotation`) on
-`compiling_module()`; the `[extern]` binder's `apply`, which adds the proxy every call site is
-retargeted to into the `dasbind` builtin. The registering site marks the compiling module
-(`Module::registersAtCompile` - the adapters set it when the target has no macro context yet,
-which is what a module being compiled looks like; the binder sets it on the program's own
-module) and the record header carries the mark. A marked record is never served: it reparses in
+re-instantiates its macro program. It also replays a function the compile registered into the
+module, when the annotation that registered it can do so again from the function it sits on.
+`registeredFunction` (`FunctionAnnotation`, `ast.h`) answers the function an annotation
+registered for the function it sits on, and `replayRegistration` registers it again. The
+`[extern]` binder answers with the function's proxy, the function every call site is retargeted
+to, so a module of `[extern]` functions is served. A proxy is a C++ function object the record
+cannot carry: after the module's functions the record lists each registration - the function,
+which of its annotations made it, and the node number of what it registered - and the module's
+own code refers to a registered function by that number. The reader replays each listed
+registration once the module's functions are read and gives the number to the function the
+replay made. A registration that does not replay fails the record, which reparses in place.
+A module that holds a registered function none of its annotations answers for carries the mark
+described next: an entry script drops its unused functions, an `[extern]` declaration among
+them since every call goes to the proxy, and keeps the proxy.
+
+A registration no annotation replays is a mark on the module instead: an annotation's `apply`,
+running in another module's macro context, that calls `add_call_macro` (or any other
+`add_*_macro` / `add_*_annotation`) on `compiling_module()`. The registering site marks the
+compiling module (`Module::registersAtCompile` - the adapters set it when the target has no macro
+context yet, which is what a module being compiled looks like), the writer marks a module that
+holds a registered function no annotation answers for, and the record header carries the
+mark. A marked record is never served: it reparses in
 place, the records after it still serve, and the cache is not rewritten for it; a marked record
 whose length word cannot skip it cuts the stream like a changed file. The writer gives a marked
 record its header and a one-byte payload in place of the module: nothing reads that payload, and
@@ -94,7 +108,7 @@ uninferred, so a call macro registered into the module survives there as an `Exp
 reference the payload cannot carry. Serving it would leave any
 module parsed from source against it - after a cutoff in the same read, or in a later compile of
 the same process once a `shared` module is promoted - without the registrations, and its call
-sites would fail to resolve (or, for a binder, find no proxy).
+sites would fail to resolve.
 
 A builtin module's embedded source (`compileBuiltinModule`, the `unit_test.das` of `UnitTest`)
 compiles with the stream hidden: its program is never read from or written to the cache. That

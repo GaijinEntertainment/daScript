@@ -703,9 +703,19 @@ FastCallWrapper getExtraWrapper ( int nargs, int res, int perm ) {
                 err = "[extern] applies only while its module compiles";
                 return false;
             }
-            // src/ast/ARCHITECTURE.md#module-cache-read
-            program->thisModule->noteRegistrationAtCompile();
             return !registerProxy(fun, ba, program->thisModule.get(), err).empty();
+        }
+
+        // src/ast/ARCHITECTURE.md#module-cache-read
+        virtual Function * registeredFunction ( Function * fun, Module * owner, const AnnotationArgumentList & args, string & err ) override {
+            auto [is_ok, ba] = parseExternArgs(args, owner, err);
+            return is_ok ? findProxy(fun, mangleFunction(ba.fn_name, ba.library, ba.api), owner) : nullptr;
+        }
+
+        // src/ast/ARCHITECTURE.md#module-cache-read
+        virtual bool replayRegistration ( Function * fun, Module * owner, const AnnotationArgumentList & args, string & err ) override {
+            auto [is_ok, ba] = parseExternArgs(args, owner, err);
+            return is_ok && !registerProxy(fun, ba, owner, err).empty();
         }
 
         // the proxy outlives the registrar's program: its types are clones, with no location
@@ -770,6 +780,15 @@ FastCallWrapper getExtraWrapper ( int nargs, int res, int perm ) {
             return true;
         }
 
+        static Function * findProxy ( Function * fun, const string & bindName, Module * owner ) {
+            if ( auto proxies = owner->functionsByName.find(hash64z(bindName.c_str())) ) {
+                for ( auto * proxy : proxies->second ) {
+                    if ( sameSignature(proxy, fun) ) return proxy;
+                }
+            }
+            return nullptr;
+        }
+
         // the bind name from the call target's own [extern] declaration (a cache-served
         // registrar never passed apply here), registering the proxy when the module lacks it;
         // empty for a non-extern, empty with `err` set when the bind fails
@@ -781,12 +800,7 @@ FastCallWrapper getExtraWrapper ( int nargs, int res, int perm ) {
                 string bindName = mangleFunction(ba.fn_name, ba.library, ba.api);
                 auto owner = fun->module;
                 string callName = owner->name.empty() ? bindName : owner->name + "::" + bindName;
-                // one bind name per native symbol, one proxy per das signature
-                if ( auto proxies = owner->functionsByName.find(hash64z(bindName.c_str())) ) {
-                    for ( auto * proxy : proxies->second ) {
-                        if ( sameSignature(proxy, fun) ) return callName;
-                    }
-                }
+                if ( findProxy(fun, bindName, owner) ) return callName;
                 if ( owner->frozen ) {
                     err = "module " + owner->name + " has no proxy for [extern] " + fun->name;
                     return string();

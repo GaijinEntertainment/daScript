@@ -113,6 +113,11 @@ is found by the hash of its mangled name. A module parsed nameless renames itsel
 changes its mangled names, so its functions stream the full name instead.
 A module's own function tables stream no keys: the reader computes each function's mangled
 name from the function it has just read, again except in a module parsed nameless.
+A function the module holds that is no das function - the proxy of an `[extern]` - has no
+payload. The module's functions are followed by a list of registrations, each the place of a
+function in the module's function table, the place of the annotation on it that registered the
+proxy, and the proxy's node number; a reference to the proxy from the module's own record is the
+node number (`src/ast/ARCHITECTURE.md#module-cache-read`).
 
 **The storage.** The vector storage (`SerializationStorageVector`, `ast_serializer.h`) backs
 every in-process stream. Writing grows the vector by doubling and counts the bytes in `writePos`,
