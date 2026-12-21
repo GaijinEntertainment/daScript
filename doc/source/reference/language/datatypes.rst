@@ -161,7 +161,8 @@ up within each 16-byte block: lane ``i`` reads ``lut`` at the start of its block
 Swizzles work on the 32-bit lane types as on other vectors (``v.s7``, ``v.s7531``, ``v.lo`` of
 an 8-lane vector), and a swizzle that yields 8 or 16 lanes of ``float``, ``int`` or ``uint`` is
 the wide vector of that lane type, whatever its source: ``v8.s76543210``, ``f4.s01230123``,
-``v16.hi``. The low or the high half of a 16-lane variable (``.lo``, ``.hi``, or the same eight
+``v16.hi``. A swizzle that yields 16 lanes of 16 bits is a ``short16``, a ``ushort16`` or a
+``half16`` in the same way: ``s8.s0123456701234567``, ``s16.s0000000011111111``. The low or the high half of a 16-lane variable (``.lo``, ``.hi``, or the same eight
 lanes as digits) can be stored into. ``vfloat4``, ``vint4`` and ``vuint4`` are aliases of
 ``float4``, ``int4`` and ``uint4``, so code written over a lane count names all three widths
 alike.

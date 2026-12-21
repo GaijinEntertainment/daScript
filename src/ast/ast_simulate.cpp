@@ -2361,12 +2361,21 @@ namespace das
             bool seq = TypeDecl::isSequencialMask(expr->fields);
             if (seq && expr->value->type->ref) {
                 setE(expr, sv_trySimulate(expr, 0, expr->type));
-            } else if ( expr->type->isWideVectorType() && expr->value->type->isWideVectorType() ) {
-                setE(expr, context.code->makeNode<SimNode_SwizzleWideToWide>(at, getE(expr->value),
-                    expr->fields.data(), uint8_t(expr->fields.size())));
             } else if ( expr->type->isWideVectorType() ) {
-                setE(expr, context.code->makeNode<SimNode_SwizzleVecToWide>(at, getE(expr->value),
-                    expr->fields.data(), uint8_t(expr->fields.size())));
+                auto simV = getE(expr->value);
+                auto picked = expr->fields.data();
+                auto count = uint8_t(expr->fields.size());
+                bool fromWide = expr->value->type->isWideVectorType();
+                auto laneBT = expr->type->getVectorBaseType();
+                if ( laneBT==Type::tFloat16 || laneBT==Type::tInt16 || laneBT==Type::tUInt16 ) {
+                    setE(expr, fromWide
+                        ? (SimNode *) context.code->makeNode<SimNode_SwizzleWideToWideSmall<uint16_t>>(at, simV, picked, count)
+                        : (SimNode *) context.code->makeNode<SimNode_SwizzleVecToWideSmall<uint16_t>>(at, simV, picked, count));
+                } else {
+                    setE(expr, fromWide
+                        ? (SimNode *) context.code->makeNode<SimNode_SwizzleWideToWide>(at, simV, picked, count)
+                        : (SimNode *) context.code->makeNode<SimNode_SwizzleVecToWide>(at, simV, picked, count));
+                }
             } else if ( expr->value->type->isWideVectorType() ) {
                 auto wideBT = expr->value->type->getVectorBaseType();
                 if ( wideBT==Type::tFloat16 || wideBT==Type::tInt16 || wideBT==Type::tUInt16 ) {

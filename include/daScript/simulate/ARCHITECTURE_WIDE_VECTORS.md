@@ -21,7 +21,8 @@ function bound through the interop templates takes and returns one through `eval
 They are vectors for the dimension helpers: `isVectorType()` is true, `getVectorDim()`
 answers the lane count, `getVectorBaseType()` answers the lane type, and a lane sits at
 `index` times the lane's size. `hasVectorType` answers yes for 8 and 16 lanes of `float`,
-`int` and `uint`, so a swizzle that yields that many lanes is a wide vector (`#wide-operations`).
+`int` and `uint` and for 16 lanes of 16 bits, so a swizzle that yields that many lanes is a
+wide vector (`#wide-operations`).
 They are constructor types (`isCtorType`), so an alias of one is a constructor for it.
 
 Their alignment is 16, not 32 or 64: the heap, the globals block, a stack frame and the `vec4f`
@@ -184,10 +185,11 @@ it is allowed only to a type of the same size, where `SimNode_ReinterpretSlot` f
 `evalTo`; a value of another size is a compile error, because the two sides travel on
 different rails. `RefFolding` keeps the `ExprRef2Value` of a wide operand outside the cast.
 
-A swizzle that yields eight or sixteen lanes of 32 bits is the wide vector of that lane type,
-whatever its source: `.lo` of a 16-lane vector, a reversed 8-lane one, a `float4` repeated
-twice (`TypeDecl::hasVectorType`). A swizzle of a wide vector to four lanes or fewer is the
-4-lane type.
+A swizzle that yields eight or sixteen lanes of 32 bits, or sixteen lanes of 16 bits, is the
+wide vector of that lane type, whatever its source: `.lo` of a 16-lane vector, a reversed
+8-lane one, a `float4` or a `short8` repeated twice (`TypeDecl::hasVectorType`). A mask names
+at most sixteen lanes, so no swizzle yields a wide vector of 8-bit lanes. A swizzle of a wide
+vector to four lanes or fewer is the 4-lane type.
 
 A sequential swizzle of an lvalue (`.x`, `.s7`, `.lo`, `.hi`) is an offset from the value's
 address, as on any vector, and can be stored into; a wide result is such a place only when it
@@ -196,7 +198,9 @@ order, or a source that is not an lvalue - puts the source into a buffer. A resu
 `vec4f` comes back in one: `SimNode_SwizzleWide` picks 32-bit lanes, and
 `SimNode_SwizzleWideSmall<T,N>` picks lanes of the source's own size, up to `N` of them - 8 for
 16-bit lanes, 16 for 8-bit ones. `SimNode_SwizzleWideToWide` writes a wide result to `dst`;
-`SimNode_SwizzleVecToWide` does that from a source that fits a `vec4f`.
+`SimNode_SwizzleVecToWide` does that from a source that fits a `vec4f`. Both pick 32-bit
+lanes; `SimNode_SwizzleWideToWideSmall<T>` and `SimNode_SwizzleVecToWideSmall<T>` pick lanes
+of the size of `T`.
 
 The vector-scalar operators, unary plus and the compound assignments are bound C++ functions
 over the same lane arithmetic (`wide_op_scalar`, `wide_set_op` and their two siblings in

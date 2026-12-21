@@ -2465,7 +2465,7 @@ namespace das
             case Type::tUInt:       return (dim>=2 && dim<=4) || dim==8 || dim==16;
             case Type::tFloat16:
             case Type::tInt16:
-            case Type::tUInt16:     return dim==2 || dim==3 || dim==4 || dim==8;
+            case Type::tUInt16:
             case Type::tInt8:
             case Type::tUInt8:      return dim==2 || dim==3 || dim==4 || dim==8 || dim==16;
             default:                return false;

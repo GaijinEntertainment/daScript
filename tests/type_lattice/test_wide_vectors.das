@@ -1142,6 +1142,59 @@ def test_wide_small_lane_temporaries(t : T?) {
     }
 }
 
+[never_inline]
+def private short_swizzle_to_wide_failures(s8 : short8; s16 : short16; u16 : ushort16;
+                                           h8 : half8; s32 : short32) : array<string> {
+    var failed : array<string>
+    fail_unless(failed, "short8 twice",
+        small_lanes_are(s8.s0123456701234567, $(k) => int(s8[k & 7])))
+    fail_unless(failed, "two lanes spread over the halves",
+        small_lanes_are(s16.s0000000011111111, $(k) => int(s16[k / 8])))
+    fail_unless(failed, "16 lanes reversed",
+        small_lanes_are(s16.sfedcba9876543210, $(k) => int(s16[15 - k])))
+    fail_unless(failed, "ushort16 reversed",
+        small_lanes_are(u16.sfedcba9876543210, $(k) => int(u16[15 - k])))
+    fail_unless(failed, "half8 to 16 lanes",
+        half_lanes_are(h8.s0011223344556677, $(k) => float(h8[k / 2])))
+    fail_unless(failed, "16 of 32 lanes out of order",
+        small_lanes_are(s32.sf0e1d2c3b4a59687,
+            $(k) => int(s32[(k & 1) == 0 ? 15 - k / 2 : k / 2])))
+    fail_unless(failed, "a short16 call result reversed",
+        small_lanes_are(small_roundtrip(s16).sfedcba9876543210, $(k) => int(s16[15 - k])))
+    fail_unless(failed, "a short8 call result, reversed then in order",
+        small_lanes_are(small_roundtrip(s8).s7654321001234567,
+            $(k) => int(s8[k < 8 ? 7 - k : k - 8])))
+    let into : short16 = s8.s0011223344556677
+    fail_unless(failed, "assigned to a variable", small_lanes_are(into, $(k) => int(s8[k / 2])))
+    let w16 = s16
+    fail_unless(failed, "all 16 lanes of a variable in order",
+        small_lanes_are(w16.s0123456789abcdef, $(k) => int(s16[k])))
+    var w32 = s32
+    fail_unless(failed, "the first 16 lanes of a 32-lane variable",
+        small_lanes_are(w32.s0123456789abcdef, $(k) => int(s32[k])))
+    w32.s0123456789abcdef = s16
+    fail_unless(failed, "16 lanes stored at lane 0",
+        small_lanes_are(w32, $(k) => int(k < 16 ? s16[k] : s32[k])))
+    return <- failed
+}
+
+[test(description = "A swizzle that yields 16 lanes of 16 bits is the 16-lane vector of that lane type: from an 8-lane vector, from a 16- or 32-lane one in any lane order, from a call result, and the first 16 lanes of a 32-lane variable are a place to store.")]
+def test_short_swizzle_to_wide(t : T?) {
+    let s8 = small_from(type<short8>) $(k) => k * 11 - 30
+    let s16 = small_from(type<short16>) $(k) => k * 7 - 20
+    let u16 = small_from(type<ushort16>) $(k) => 65000 + k
+    let s32 = small_from(type<short32>) $(k) => 1000 - k * 3
+    var h8 = half8(0.0)
+    for (k in range(8)) {
+        h8[k] = float16(float(k) * 0.5 - 1.0)
+    }
+    no_failures(t, "16 lanes of 16 bits", short_swizzle_to_wide_failures(s8, s16, u16, h8, s32))
+    if (jit_enabled()) {
+        t |> success(is_jit_function(@@short_swizzle_to_wide_failures),
+                     "short_swizzle_to_wide_failures is compiled")
+    }
+}
+
 [test(description = "A wide vector of 8- or 16-bit lanes prints its lanes joined by commas through the string builder and sprint, in lane order, with the lane minimum and maximum written as numbers.")]
 def test_wide_small_lane_print(t : T?) {
     var b32 = byte32(1)

@@ -569,7 +569,7 @@ class JitVisitor : JitVec {
     //! offset, in a register it moves to lane 0
     def override visitExprSwizzle(expr : ExprSwizzle const?) : void {
         return if (!empty(failed))
-        if (wide_small_lanes(expr.value._type)) {
+        if (wide_small_lanes(expr.value._type) || wide_small_lanes(expr._type)) {
             small_swizzle(expr)
             return
         }
