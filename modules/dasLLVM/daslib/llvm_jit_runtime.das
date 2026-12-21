@@ -84,7 +84,9 @@ def private define_lock(name, what : string) : LLVMOpaqueValue? {
         throw_if(load32(header(JIT_ARRAY.MAGIC)) != select(first, ir(0u), ir(ARRAY_MAGIC)), select(first,
             text("{what} magic mismatch on first lock, was it moved or overwritten?"),
             text("{what} magic mismatch on lock, was it moved or overwritten?")))
-        store(header(JIT_ARRAY.LOCK), lock + ir(1u))
+        let counted = lock + ir(1u)
+        store(header(JIT_ARRAY.LOCK), counted)
+        throw_if(counted == ir(0u), text("{what} lock overflow, was it moved or overwritten?"))
         store(header(JIT_ARRAY.MAGIC), ir(ARRAY_MAGIC))
     }
 }
