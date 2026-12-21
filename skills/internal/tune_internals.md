@@ -132,9 +132,9 @@ Mechanism: `daslib/ARCHITECTURE_CPU_CLASSES.md#fat-mode`. Maintenance notes:
   clone. A new word takes a new `TUNE_WORD_*` constant beside the others in `tune.das`, on a slot
   no other `process_word` caller uses. The fixture's `FORK` value is that cell.
 - `tune` must never require the LLVM bindings (`llvm_boost`, `llvm_jit_code`, anything
-  under `bindings/`): its closure reaches every `[tune_policy]` program, JIT or not, and the
-  bindings' `[extern]` stubs land in the `dasbind` builtin in a per-process set and order, which
-  the module cache reads as a builtin hash drift (`test_tuned.das`'s cache cell reds first).
+  under `bindings/`): its closure reaches every `[tune_policy]` program, JIT or not, and each
+  `[extern]` of the bindings looks its function up in the LLVM library when its module loads,
+  so a program on a host without that library would not compile.
   Generators live in modules `llvm_user_modules` requires.
 
 ## The forced file
