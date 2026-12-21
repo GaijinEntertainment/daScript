@@ -1099,10 +1099,7 @@ namespace das
     }
 
     void TypeDecl::gc_collect ( gc_root * target, gc_root * from ) {
-        if ( gc_owner == target ) return;                           // already collected
-        if ( from && gc_owner != from ) return;                     // not from our scope
-        if ( !from && gc_owner == nullptr ) return;                 // detached
-        gc_assign(target);
+        if ( !gc_claim(target, from) ) return;
         gc_collect_type(firstType, target, from);
         gc_collect_type(secondType, target, from);
         for ( auto & t : argTypes ) gc_collect_type(t, target, from);
