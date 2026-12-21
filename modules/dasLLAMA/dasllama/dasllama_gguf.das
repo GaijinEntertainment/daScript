@@ -481,6 +481,10 @@ def parse_gguf_meta(bytes : array<uint8> | #) : GGUFMeta {
             ti.dims |> push(dv)
             ti.n_elem *= dv
         }
+        // a writer may pad a shape with unit axes (llama-quantize writes four of them): the shape is the one without
+        while (length(ti.dims) > 1 && ti.dims[length(ti.dims) - 1] == 1l) {
+            ti.dims |> pop()
+        }
         ti.ggml_type = rd_i32(bytes, off)
         off += 4l
         ti.offset = rd_i64(bytes, off)
