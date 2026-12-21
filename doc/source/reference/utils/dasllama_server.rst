@@ -62,12 +62,11 @@ https://github.com/GaijinEntertainment/daScript/releases/tag/dasllama-server:
 ``dasllama-windows-x64.zip``, ``dasllama-linux-x86_64.tar.gz`` and
 ``dasllama-linux-arm64.tar.gz``.
 
-Every form carries the same four programs. A package manager puts them on PATH
-as ``dasllama-server``, ``dasllama-cli``, ``dasllama-bench`` and
-``dasllama-watchdog``. Inside an archive they are ``dasllama-server.exe``,
-``dasllama-cli.exe``, ``dasllama-bench.exe`` and ``watchdog`` (``watchdog.exe``
-on Windows) on Linux and Windows alike; the macOS ``.app`` carries them without
-the suffix in ``Contents/MacOS``.
+Every form carries the same three programs. A package manager puts them on PATH
+as ``dasllama-server``, ``dasllama-cli`` and ``dasllama-watchdog``. Inside an
+archive they are ``dasllama-server.exe``, ``dasllama-cli.exe`` and ``watchdog``
+(``watchdog.exe`` on Windows) on Linux and Windows alike; the macOS ``.app``
+carries them without the suffix in ``Contents/MacOS``.
 
 The Linux builds need glibc 2.35 or newer (Debian 12, Ubuntu 22.04 and later),
 the system OpenSSL 3 (``libssl3`` on Debian and Ubuntu, ``openssl-libs`` on
@@ -136,28 +135,25 @@ shows an unknown publisher: *More info*, *Run anyway*.
 Measure your box
 ================
 
-The control page's *benchmark* button runs the llama-bench rows on the served
-model right in the server - pp512 and tg128, three timed reps each after an
-untimed warmup, and on a slot that serves two streams or more tg128@N, N
-streams (up to four) through the scheduler, the summed rate - and shows tokens
-per second beside the hardware line. Every route that could contend holds for
-the run (the text, audio and speech routes answer 503, the model-switching,
-bake and download routes 409). A run is seconds on a small model. The same
-rows from a shell, and the llama.cpp comparison the page cannot run itself,
-come from ``dasllama-bench`` (on PATH from a package; in an archive
-``dasllama-bench.exe`` beside the server on Linux and Windows,
-``dasllama-server.app/Contents/MacOS/dasllama-bench`` on a Mac)::
+``dasllama-cli bench`` runs the llama-bench rows on a model from a shell - pp512
+and tg128, five timed reps each after an untimed warmup, and tg128@N with
+``--npl N``::
 
-   dasllama-bench -m ~/.dasllama/models/<model>.gguf           # pp512/tg128, five reps
-   dasllama-bench -m <model.gguf> --ref /path/to/llama-bench   # and llama.cpp on the same GGUF
+   dasllama-cli bench -m ~/.dasllama/models/<model>.gguf -o md
 
-The two run the same rows, not the same numbers: the page measures the served
-slot as it is - its device, its KV codec - while ``dasllama-bench`` runs f16
-KV on the CPU unless ``-ngl`` says otherwise, five reps to the page's three.
-The page's result names what produced it: the device that served the rows,
-the KV codec, the exec tier (``exe-native`` in a bundle, ``jit`` from the SDK),
-the tune state (``fat`` in a bundle; ``tuned`` or ``untuned`` under the JIT),
-and the ``llama-bench`` line that matches it.
+Those rows time the engine alone: no server runs, and the context is only as
+long as a row needs.  What a served model does - its prefill and decode rates
+up a ladder of prompt lengths, with several streams at once, with speculative
+decoding on - is measured
+through the server's own ports by the benches in ``utils/serverbench/``, which
+the SDK and a source tree carry::
+
+   bin/daslang utils/serverbench/model_bench.das -- --url http://127.0.0.1:8080
+
+They are clients of any OpenAI-compatible server, so the same run measures
+another server on the same model. ``GET /v1/stats`` names what served the
+turns: the ``hardware`` line, how the program runs (``exec``) and how its
+kernels were chosen (``tune``).
 
 
 Run from the source tree
@@ -403,10 +399,6 @@ no default stands in for it. An argument no flag claims - a flag and its value p
      -
      - *file*
      - YaRN: the original training context the factor extends; unset reads the file's ``original_context_length``, else its ``context_length`` (config key ``yarn_orig_ctx``; llama.cpp's ``--yarn-orig-ctx``)
-   * - ``--lcpp-bin``
-     -
-     - ---
-     - Path to a llama.cpp ``llama-bench`` binary: the control page's benchmark button then runs the A/B child (our bench, then llama-bench on the same GGUF) instead of the in-process rows; source-tree daslang only (config key ``lcpp_bin``)
    * - ``--models-dir``
      -
      - ``~/.dasllama/models``
@@ -698,7 +690,7 @@ Endpoints
      - Speech to English text (needs ``--asr``); ``model`` and ``language`` are read as the transcription route reads them, the 404 included; a model whose caps declare no translation is a 400. An optional ``target`` form field (needs ``--translate``) transcribes instead and routes the transcript through the translation model for (``language``, ``target``) --- ``language`` is the source, or, absent, the language the ASR model heard --- answering in the same ``response_format`` shapes (``verbose_json`` keeps the segments' timing, each segment's text translated). Errors with ``target``: before the audio is heard, a 400 naming the pair when ``language`` is given and no loaded translation model serves it, or naming the target when ``language`` is absent and no loaded model writes it; after the transcript, a 400 when ``language`` is absent and the ASR model reported none, or the language it heard has no served pair into ``target``; a 503 while the translation queue (32) is full; a 500 when the ASR model's verbose transcript does not parse or the translation worker panics. The caps check does not apply
    * - ``POST``
      - ``/translate``
-     - LibreTranslate's route (needs ``--translate``): a JSON or form body ``{q, source, target, format?, api_key?}``, ``q`` a string or an array of strings, answered ``{"translatedText": ...}`` (an array for an array). Each input is split into sentences (``.``, ``!`` or ``?`` before a space, or a newline) and translated a sentence at a time, the separators kept. Errors are ``{"error": "..."}``: 400 for a missing field, a body that is neither a JSON object nor a form, a ``format`` other than ``text``, ``source: "auto"`` (no language detection), an unserved pair or input past 20000 characters; 503 while no translation model is loaded, the queue (32) is full, the server drains or a benchmark runs; 500 when the translation worker panics. A urlencoded form's repeated ``q`` (``q=a&q=b``) is an array; a multipart form carries one value a field. ``api_key`` is ignored
+     - LibreTranslate's route (needs ``--translate``): a JSON or form body ``{q, source, target, format?, api_key?}``, ``q`` a string or an array of strings, answered ``{"translatedText": ...}`` (an array for an array). Each input is split into sentences (``.``, ``!`` or ``?`` before a space, or a newline) and translated a sentence at a time, the separators kept. Errors are ``{"error": "..."}``: 400 for a missing field, a body that is neither a JSON object nor a form, a ``format`` other than ``text``, ``source: "auto"`` (no language detection), an unserved pair or input past 20000 characters; 503 while no translation model is loaded, the queue (32) is full or the server drains; 500 when the translation worker panics. A urlencoded form's repeated ``q`` (``q=a&q=b``) is an array; a multipart form carries one value a field. ``api_key`` is ignored
    * - ``GET``
      - ``/languages``
      - LibreTranslate's language list over every loaded translation model: ``[{"code", "name", "targets"}]``, codes sorted (``name`` is the language's English name where the translation facade knows it, else the code)
@@ -726,9 +718,6 @@ Endpoints
    * - ``POST``
      - ``/catalog/download``
      - ``{"name": <entry>}`` --- start one catalog download (sha-verified; ``{"name", "tower": "vision"}`` / ``{"tower": "asr"}`` pull a tower, ``{"tower": "tts", "file": <file>}`` one file of the speech set)
-   * - ``GET`` / ``POST``
-     - ``/bench``
-     - Read the bench state, mode, log and result / start the quiesced benchmark: in process by default (pp512 and tg128 on the served model, then tg128@N on a slot serving two streams or more), or the llama.cpp A/B child when ``lcpp_bin`` is configured on a source-tree daslang (``POST`` is loopback-only)
    * - ``GET`` / ``POST``
      - ``/bake``
      - Read the bake state and log / bake the slot's prepared ``.dlim`` image through ``dasllama-convert`` (``POST`` is loopback-only)
@@ -761,7 +750,7 @@ Endpoints
      - Loopback-only: drop every slot's prompt cache (donated pages and checkpoints) while the model stays loaded, so the next request prefills cold; 409 while streams are live
    * - ``POST``
      - ``/slots/{id}?action=save|restore|erase``
-     - Loopback-only; a slot is a served model by its index in ``GET /v1/models``. ``save`` with ``{"filename": "<name>"}`` writes the context the slot's last finished request left under ``--slot-save-path``; ``restore`` reads one back into the slot's prompt cache, so the next request opening with those tokens prefills only what follows; ``erase`` drops the slot's prompt cache. 501 with no ``--slot-save-path``, 409 while a stream, an upload or an embedding request is in flight or a bench holds the engine, 400 with the reason for anything the route does not take
+     - Loopback-only; a slot is a served model by its index in ``GET /v1/models``. ``save`` with ``{"filename": "<name>"}`` writes the context the slot's last finished request left under ``--slot-save-path``; ``restore`` reads one back into the slot's prompt cache, so the next request opening with those tokens prefills only what follows; ``erase`` drops the slot's prompt cache. 501 with no ``--slot-save-path``, 409 while a stream, an upload or an embedding request is in flight, 400 with the reason for anything the route does not take
    * - ``POST``
      - ``/restart``
      - Drain, then exit 4 --- the watchdog relaunches with the saved config
@@ -975,8 +964,8 @@ minidump with the matching JIT artifacts, tune manifest and log into
 
 ``daspkg release --root utils/dasllama-server --out <dir>`` bakes the server
 into a standalone bundle: the exe, the shared modules and runtime libraries it
-needs, ``watchdog`` beside it, ``dasllama-cli``, ``dasllama-bench``,
-``watchdog.json``, ``control.html`` and ``tray.ico``. Plain ``release`` tunes
+needs, ``watchdog`` beside it, ``dasllama-cli``, ``watchdog.json``,
+``control.html`` and ``tray.ico``. Plain ``release`` tunes
 the kernels on the build box and ships that box's sidecar; ``release --fat
 x86-avx2`` (``arm-neon`` on arm64) is what the public download is built from.
 The config and the tune sidecar live under ``~/.dasllama``, so an upgrade

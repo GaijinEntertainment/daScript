@@ -57,8 +57,9 @@ IF(NOT DAS_LLAMA_INCLUDED)
     )
     # the ONE model set (provenance + serving-catalog rows) — dasllama-server's /catalog is a
     # view over it - the engine-free box probes (CPU brand, RAM, WMI) the server's hardware
-    # line and its checkpoint budget read, and the bench card with its record structs, which the
-    # server's /bench writes; the bundle must carry all four or the server dies at require
+    # line and its checkpoint budget read: the server dies at require without model_specs and
+    # box_ident. The model bench's runner writes its card through bench_cards, bench_record and
+    # profile_common
     install(FILES
         ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/performance/model_specs.das
         ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/performance/box_ident.das

@@ -6,7 +6,7 @@ module openai_server
 
 require dasllama/dasllama       // the public facade — the main dasLLAMA surface this tool touches
 require dasllama/dasllama_scheduler   // continuous-batching scheduler (layer 3 over the facade)
-require dasllama/dasllama_bench       // the llama-bench rows the in-process /bench runs on the served model
+require dasllama/dasllama_bench       // exec_tier_word: the word /v1/stats answers as `exec`
 require constraints                   // response_format / tool_choice grammars - the sampler's token admission
 require user_state                    // write_config - the /config save
 require dashv/dashv_boost public
@@ -76,8 +76,6 @@ enum private Route {
     exchange_submit
     exchange_retune
     exchange_consent
-    bench_start
-    bench_get
     bake_start
     catalog
     catalog_download
@@ -486,9 +484,6 @@ def add_model(var m : Model; name : string; opts : SlotOpts = SlotOpts(); path :
 //! is the id reported by ``/v1/models`` and echoed back in responses. Single-model compatibility
 //! wrapper over ``add_model``; multi-model hosts call ``add_model`` per entry instead.
 def set_model(var m : Model; name : string) {
-    if (ibench_running()) {
-        ibench_stop("idle", "the model set was replaced under it")
-    }
     unsafe {
         delete g_slots
     }
@@ -999,13 +994,11 @@ def add_embedding_model(path, id : string; quant : QuantMode = QuantMode.q8; ctx
 }
 
 //! The test fixture's worker seam, set before ``run_server`` on the server's thread: `hold` non-zero parks every embedding
-//! worker before its next job, `bench_hold` non-zero holds the server as a running benchmark does (``bench_hold_active``),
-//! `wakes` counts the worker wakes the engine takes off the front channel, `embed_fault` is an input text whose embedding
-//! job panics on its worker, and `media_fault` panics every media encode job outside the encode's own catch. The zero
-//! value is off.
+//! worker before its next job, `wakes` counts the worker wakes the engine takes off the front channel, `embed_fault` is
+//! an input text whose embedding job panics on its worker, and `media_fault` panics every media encode job outside the
+//! encode's own catch. The zero value is off.
 struct WorkerSeam {
     hold : Atomic32?
-    bench_hold : Atomic32?
     wakes : Atomic32?
     embed_fault : string
     media_fault : bool
@@ -1065,38 +1058,11 @@ def set_config_surface(surface_json : string; save_path : string; model_path : s
 //! watchdog's config-restart code (4) instead of 0 so it relaunches with the saved config.
 def server_restart_requested : bool => g_restart_requested
 
-//! True while a benchmark runs - the A/B child measuring this box, or the in-process rows.
-def server_bench_running : bool => g_bench_state == "running"
-
-// ===== benchmark button (the llama.cpp A/B) =====
-// POST /bench runs, QUIESCED ONLY, one lcpp_bench child (--ref runs llama-bench inside it — same
-// model, same thread budget, llama-bench methodology) on a worker thread; progress and results
-// flow back over a channel the tick loop drains. GET /bench serves state/log/result. Numbers come
-// from the child's --json-path record file (the machine rail — stdout carries engine logs), and
-// the raw record rides along in the result as `record` for the copy-record affordance.
-
-var private g_lcpp_bin = ""
 var private g_daslang_bin = ""
-var private g_bench_state = "idle"        // idle | running | done | failed
-var private g_bench_log : array<string>
-var private g_bench_result_json = ""      // "" until a run completes
-var private g_bench_events : Channel?
 
-struct private BenchEvent {
-    kind : int         // 0 = log line, 1 = result (text = result json), 2 = failed (text = reason)
-    text : string
-}
-
-//! Register the benchmark configuration (call before run_server): ``lcpp_bin`` is the llama-bench
-//! binary (config key; empty disables the button), ``daslang_bin`` the running daslang used to
-//! spawn our bench child ("" in a standalone-exe deployment — also disables).
-def set_bench_config(lcpp_bin : string; daslang_bin : string) {
-    g_lcpp_bin = lcpp_bin
+//! Register the running daslang ``POST /bake`` spawns the converter child with; call before run_server.
+def set_daslang_bin(daslang_bin : string) {
     g_daslang_bin = daslang_bin
-}
-
-def private bench_emit(events : Channel?; kind : int; text : string) {
-    events |> push_clone(BenchEvent(kind = kind, text = text))
 }
 
 // argv joined into a copy-pasteable shell line (quotes only where a space demands one)
@@ -1107,241 +1073,10 @@ def private cmdline(args : array<string>) : string {
     return line
 }
 
-def private bench_worker(daslang_bin, lcpp_bin, model_path : string; threads : int; var events : Channel?&) {
-    // release nulls the lambda's captured pointer — the capture teardown guard
-    // (release_capture_jobque_channel) panics on a still-held channel, and a panic on a
-    // catch-less new_thread worker is std::terminate -> silent fail-fast (the "S8
-    // second-spawn crash": it was this defer missing, detonating at worker EXIT)
-    defer() {
-        events |> release
-    }
-    let t0 = ref_time_ticks()
-    let logs_dir = path_join(get_das_root(), "logs")
-    mkdir_rec(logs_dir)   // the child writes its --json-path record here; a fresh checkout has no logs/
-    let record_path = path_join(logs_dir, "server_bench_record.json")
-    remove(record_path)   // drop any prior run's record — a rc=0 child that wrote nothing must not read stale
-    bench_emit(events, 0, "lcpp_bench A/B: das + llama-bench, pp512/tg128 x 3 reps (llama-bench methodology) — minutes-class, hold on")
-    var out = ""
-    var args <- [daslang_bin, "-jit", path_join(get_das_root(), "modules/dasLLAMA/benchmarks/lcpp_bench.das"), "--",
-                 "-m", model_path, "-r", "3", "-t", "{threads}",
-                 "--ref", lcpp_bin, "-o", "json", "--json-path", record_path]
-    bench_emit(events, 0, "$ {cmdline(args)}")
-    var rc = run_and_capture(args, out, 3600.0)
-    if (rc == 3 && find(out, "restart to apply") >= 0) {
-        // [tune] bootstrap: the child tuned this box's kernels and exited with the restart code
-        // (the watchdog convention) — relaunch once to run with the winners
-        bench_emit(events, 0, "bench child tuned this box's kernels first — relaunching with the winners")
-        out = ""
-        rc = run_and_capture(args, out, 3600.0)
-    }
-    delete args
-    if (rc != 0) {   // child died — check rc BEFORE parsing so js is never allocated (and leaked) on the failure path
-        bench_emit(events, 2, "bench failed (rc={rc}) — tail: {slice(out, max(0, length(out) - 300))}")
-        return
-    }
-    var record_text = ""
-    if (stat(record_path).is_valid) {
-        record_text = fread(record_path)
-    }
-    var jerr = ""
-    var js = read_json(record_text, jerr)
-    if (js == null) {   // rc==0 but the record didn't materialize or parse (see bench_worker's remove-before-launch)
-        bench_emit(events, 2, "bench failed (rc={rc}, no parseable record) — tail: {slice(out, max(0, length(out) - 300))}")
-        return
-    }
-    var ours_pp = 0.0lf
-    var ours_tg = 0.0lf
-    var theirs_pp = 0.0lf
-    var theirs_tg = 0.0lf
-    let runs = js?[0]?["runs"]
-    if (runs != null && runs is _array) {
-        for (rv in runs as _array) {
-            let eng : string = rv?["engine"] ?? ""
-            let pp : double = rv?["tests"]?["pp512"]?["tok_s"] ?? 0.0lf
-            let tg : double = rv?["tests"]?["tg128"]?["tok_s"] ?? 0.0lf
-            if (eng == "das") {
-                ours_pp = pp
-                ours_tg = tg
-            } elif (eng == "llama.cpp") {
-                theirs_pp = pp
-                theirs_tg = tg
-            }
-        }
-    }
-    unsafe {
-        delete js
-    }
-    if (ours_pp <= 0.0lf || ours_tg <= 0.0lf) {
-        bench_emit(events, 2, "bench produced no das rows — tail: {slice(out, max(0, length(out) - 300))}")
-        return
-    }
-    bench_emit(events, 0, "ours: pp512 {ours_pp} tok/s · tg128 {ours_tg} tok/s")
-    if (theirs_pp <= 0.0lf || theirs_tg <= 0.0lf) {
-        bench_emit(events, 2, "llama-bench rows missing from the record — tail: {slice(out, max(0, length(out) - 300))}")
-        return
-    }
-    bench_emit(events, 0, "theirs: pp512 {theirs_pp} tok/s · tg128 {theirs_tg} tok/s")
-    let elapsed = int64(get_time_usec(t0)) / 1000000l
-    bench_emit(events, 1,
-        "\{\"ours_pp\":{ours_pp},\"ours_tg\":{ours_tg},\"theirs_pp\":{theirs_pp},\"theirs_tg\":{theirs_tg},\"pp_ratio\":{ours_pp / theirs_pp},\"tg_ratio\":{ours_tg / theirs_tg},\"threads\":{threads},\"elapsed_s\":{elapsed},\"ts\":{created_ts()},\"record\":{record_text}}")
-}
-
-def private drain_bench_events() {
-    if (g_bench_events == null) {
-        return
-    }
-    var more = true
-    while (more) {
-        more = g_bench_events |> try_pop_clone() $(ev : BenchEvent#) {
-            if (ev.kind == 0) {
-                g_bench_log |> push(clone_string(ev.text))
-                to_log(LOG_INFO, "dasllama-server: bench: {ev.text}\n")
-            } elif (ev.kind == 1) {
-                g_bench_result_json = clone_string(ev.text)
-                g_bench_state = "done"
-                to_log(LOG_INFO, "dasllama-server: bench complete\n")
-            } else {
-                g_bench_log |> push(clone_string(ev.text))
-                g_bench_state = "failed"
-                to_log(LOG_WARNING, "dasllama-server: bench failed: {ev.text}\n")
-            }
-        }
-    }
-}
-
-//! `ab` when POST /bench spawns the lcpp_bench + llama-bench child (a source-tree daslang and
-//! `lcpp_bin` both configured), else `inprocess`: the rows run on the served model right here.
-def private bench_mode() : string =>
-    (!empty(g_lcpp_bin) && !empty(g_daslang_bin)) ? "ab" : "inprocess"
-
-def private handle_bench_start(var resp : Reply) : http_status {
-    if (g_bench_state == "running") {
-        return resp |> JSON(error_body("a benchmark is already running", "invalid_request_error"), http_status.CONFLICT)
-    }
-    if (bench_mode() == "inprocess") {
-        return ibench_start(resp)
-    }
-    if (streams_busy()) {
-        return resp |> JSON(
-            error_body("streams are active — contended numbers are misleading; drain first, then bench", "invalid_request_error"),
-            http_status.CONFLICT)
-    }
-    g_bench_state = "running"
-    delete g_bench_log
-    g_bench_result_json = ""
-    let daslang_bin = g_daslang_bin
-    let lcpp_bin = g_lcpp_bin
-    let model_path = g_config_model_path
-    let threads = get_dispatch_worker_limit() > 0 ? get_dispatch_worker_limit() : 16
-    var events_capture = g_bench_events
-    new_thread() <| @capture(= daslang_bin, = lcpp_bin, = model_path, = threads, = events_capture) {
-        bench_worker(daslang_bin, lcpp_bin, model_path, threads, events_capture)
-    }
-    to_log(LOG_INFO, "dasllama-server: benchmark started (quiesced) — ours then {lcpp_bin}\n")
-    return resp |> JSON("\{\"ok\":true,\"state\":\"running\"}", http_status.ACCEPTED)
-}
-
-def private handle_bench_get(var resp : Reply) : http_status {
-    var log_doc = JV(g_bench_log)
-    let log_json = write_json_compact(log_doc)
-    unsafe {
-        delete log_doc
-    }
-    let result = empty(g_bench_result_json) ? "null" : g_bench_result_json
-    return resp |> JSON(
-        "\{\"state\":{json_str(g_bench_state)},\"mode\":{json_str(bench_mode())},\"log\":{log_json},\"result\":{result},\"hardware\":{json_str(g_hardware_line)}}",
-        http_status.OK)
-}
-
-// ===== the in-process benchmark =====
-// A bundle carries no daslang to spawn and no llama-bench to compare against, so /bench runs the
-// llama-bench rows itself on the served model: pp512 and tg128, an untimed warmup then three
-// timed reps each - one pp prefill, or one tg token, per tick, so the HTTP surface stays live
-// between them - and, on a slot serving two streams or more, tg128@N: N streams through the
-// scheduler (device-home where the device homes them), the summed rate, one rep a tick. Every route that reaches the model or the cores holds for the run's duration
-// (the text, audio and speech routes with a 503, the model-switching, bake and download routes
-// with a 409): work admitted mid-row would share the cores with it and the numbers would
-// measure the contention. The rows run llama-bench's flat session, sized to the rows, under the
-// slot's KV codec; the result names the device that served them, the exec tier and the tune
-// state, so a number never travels without what produced it.
-
-let private IBENCH_REPS = 3
-let private IBENCH_NPL = 4l   //! the batched row's streams, where the device homes that many (fewer homes, fewer streams; under two, no row)
-
-let private IBENCH_PHASE_IDLE = 0
-let private IBENCH_PHASE_BIND = 1   //! the bind and the pp warmup
-let private IBENCH_PHASE_PP = 2
-let private IBENCH_PHASE_TG_WARM = 3
-let private IBENCH_PHASE_TG = 4
-let private IBENCH_PHASE_BATCHED = 5
-
-var private g_ibench_phase = IBENCH_PHASE_IDLE
-var private g_ibench_rep = 0
-var private g_ibench_tok = 0l      // the tg rep's next token position
-var private g_ibench_tok_ns = 0l   // the tg rep's forwards so far, nanoseconds
-var private g_ibench_slot = 0
-var private g_ibench_threads = 0
-var private g_ibench_t0 : int64
-var private g_ibench_full_seq = 0l   // the benched model's served seq_len, restored when the rows' session goes
-var private g_ibench_pp : array<double>
-var private g_ibench_tg : array<double>
-var private g_ibench_tgb : array<double>   //! the batched row's reps, the summed rate each
-var private g_ibench_npl = 0l              //! ... its streams; 0 = the slot serves too few for the row
-var private g_ibench_kv = ""               //! the codec the rows ran, and the device that served them, read before the flat session goes
-var private g_ibench_backend = ""
-var private g_ibench_session : Session
-var private g_ibench_passes0 = 0l   // the CPU-pass count as the rows began: a GPU slot's rows that move it say so
-
-//! True while the in-process rows run.
-def ibench_running() : bool => g_ibench_phase != IBENCH_PHASE_IDLE
-
-//! True while any benchmark measures this box - the in-process rows, or the A/B child: every
-//! route that could contend with it holds on this, whichever mode runs.
-def bench_hold_active() : bool => server_bench_running() || (g_worker_seam.bench_hold != null && (g_worker_seam.bench_hold |> get) != 0)
-
-def private ibench_hold_text() : string =>
-    "a benchmark is running on this server - retry when GET /bench reports it done"
-
-//! the deferred routes' hold: the audio and speech workers share the cores the timed reps run
-//! on, so their queues answer 503 for the run's duration like the text routes do
-def private reject_while_benching(srv : FrontLink; writer : WriterRef) : bool {
-    if (!bench_hold_active()) {
-        return false
-    }
-    service_unavailable(srv, writer, ibench_hold_text())
-    return true
-}
-
-//! the llama-bench line that measures the same GGUF with the same shapes on the same device,
-//! for the comparison a bundle cannot run itself: `-ngl 99` where a GPU served the rows (Metal,
-//! or the Vulkan tier's `gpu:*` words), `-ngl 0` where the CPU did (lcpp_bench's own --ref spelling)
-def private ibench_ref_cmd(gguf : string; threads : int; backend : string; npl : int64) : string {
-    let ngl = (backend == "metal" || (backend |> starts_with("gpu"))) ? 99 : 0
-    let flat = "llama-bench -m \"{gguf}\" -ngl {ngl} -p {BENCH_PP_TOKENS} -n {BENCH_TG_TOKENS} -r {IBENCH_REPS} -t {threads}"
-    if (npl <= 0l) {
-        return flat
-    }
-    let batched <- llama_batched_bench_args("llama-batched-bench", "\"{gguf}\"", ngl, threads, BENCH_PP_TOKENS, BENCH_TG_TOKENS, npl)
-    return "{flat} ; {join(batched, " ")}"
-}
-
-//! what served the rows, read from the session after they ran: `metal` when the slot maps the
-//! Metal flavor (the tier's `backend_effective` speaks only of the Vulkan tier and reads `cpu`
-//! under Metal); `gpu:resident` when the resident driver stamped the session - it takes the
-//! rows' flat session where it declines the paged serving one - else the slot's own word
-def private ibench_backend(si : int) : string {
-    if (slot_flavor(g_slots[si]) == "metal") {
-        return "metal"
-    }
-    if (g_ibench_session.rdec_gen != 0l) {
-        return "gpu:resident"
-    }
-    return g_slots[si].backend_effective
-}
-
-//! the tune state the rows measured on - `fat` (the shipped class clones), `tuned` (every kernel
-//! from a manifest or a profile), `untuned (N of M on fallback)`, or `none` when nothing was stamped
-def private ibench_tune_state() : string {
+//! The tune state this server's kernels run on - `fat` (the shipped class clones), `tuned` (every
+//! kernel from a manifest or a profile), `untuned (N of M on fallback)`, or `none` when nothing
+//! was stamped.
+def private tune_state_word() : string {
     if (tune_fat_built()) {
         return "fat"
     }
@@ -1356,238 +1091,8 @@ def private ibench_tune_state() : string {
     return fallback == 0 ? "tuned" : "untuned ({fallback} of {length(rows)} on fallback)"
 }
 
-def private ibench_log(text : string) {
-    g_bench_log |> push(text)
-    to_log(LOG_INFO, "dasllama-server: bench: {text}\n")
-}
-
-def private ibench_start(var resp : Reply) : http_status {
-    if (empty(g_slots)) {
-        return resp |> JSON(error_body("no model is loaded - setup mode: pick one from the catalog first", "invalid_request_error"), http_status.BAD_REQUEST)
-    }
-    if (g_shutdown_requested) {
-        return resp |> JSON(error_body("the server is draining - nothing starts now", "invalid_request_error"), http_status.SERVICE_UNAVAILABLE)
-    }
-    let ctx = g_slots[g_default_slot].model.config.seq_len
-    if (ctx < BENCH_PP_TOKENS) {   // the pp row prefills 512 tokens into the rows' session, and a flat session's prefill has no capacity check - a shorter cache would be written past
-        return resp |> JSON(error_body("the served context is {ctx} tokens and the pp{BENCH_PP_TOKENS} row needs {BENCH_PP_TOKENS} - raise --ctx (or the slot's ctx) to bench", "invalid_request_error"), http_status.BAD_REQUEST)
-    }
-    if (streams_busy() || g_tts_pending > 0) {
-        return resp |> JSON(
-            error_body("streams are active — contended numbers are misleading; drain first, then bench", "invalid_request_error"),
-            http_status.CONFLICT)
-    }
-    if (g_bake_state == "running" || catalog_download_running()) {   // a converter child or a download shares the cores and the disk with the rows
-        return resp |> JSON(
-            error_body(g_bake_state == "running" ? "a bake is running — its converter competes for the cores; bench when it finishes" : "a catalog download is running — bench when it finishes", "invalid_request_error"),
-            http_status.CONFLICT)
-    }
-    g_bench_state = "running"
-    delete g_bench_log
-    g_bench_result_json = ""
-    if (!empty(g_lcpp_bin)) {   // the A/B the config asks for needs a source-tree daslang to spawn; a bundle has none
-        ibench_log("lcpp_bin is set but no daslang is here to spawn the A/B child - measuring in process")
-    }
-    g_ibench_slot = g_default_slot
-    g_ibench_threads = served_lanes()
-    g_ibench_t0 = ref_time_ticks()
-    delete g_ibench_pp
-    delete g_ibench_tg
-    g_ibench_rep = 0
-    g_ibench_phase = IBENCH_PHASE_BIND
-    return resp |> JSON("\{\"ok\":true,\"state\":\"running\"}", http_status.ACCEPTED)
-}
-
-//! a device-home session lets go of its K/V region before it is deleted, or the region stays pinned to a dead session
-def private ibench_park_session() {
-    if (g_ibench_session.device_kv && g_ibench_slot < length(g_slots)) {
-        install_slot_marks(g_ibench_slot)
-        gpu_device_kv_park(g_ibench_session)
-    }
-}
-
-//! ends the run in `state`; `why` names an abandoned run in the log the page shows
-def private ibench_stop(state, why : string) {
-    ibench_park_session()
-    delete g_ibench_session
-    if (g_ibench_full_seq != 0l && g_ibench_slot < length(g_slots)) {   // the rows shrank the model's seq_len to their session; the serving session was built at the full one
-        g_slots[g_ibench_slot].model.config.seq_len = g_ibench_full_seq
-    }
-    g_ibench_full_seq = 0l
-    delete g_ibench_pp
-    delete g_ibench_tg
-    delete g_ibench_tgb
-    g_ibench_phase = IBENCH_PHASE_IDLE
-    g_bench_state = state
-    if (!empty(why)) {
-        ibench_log("run abandoned - {why}")
-    }
-}
-
-def private ibench_finish() {
-    let pp = bench_row("pp{BENCH_PP_TOKENS}", g_ibench_pp)
-    let tg = bench_row("tg{BENCH_TG_TOKENS}", g_ibench_tg)
-    let name = g_slots[g_ibench_slot].name
-    let path = g_slots[g_ibench_slot].path
-    let backend = g_ibench_backend
-    let kv = g_ibench_kv
-    let cpu_calls = cpu_pass_total() - g_ibench_passes0
-    if (cpu_calls > 0l) {
-        ibench_log("WARNING: the device handed back {cpu_calls} of the rows' calls instead of serving them - the model card lists the reasons; these numbers are not the GPU's")
-    }
-    let exec = is_standalone_exe() ? "exe-native" : (jit_enabled() ? "jit" : "interpreted")
-    let tune = ibench_tune_state()
-    let elapsed = double(get_time_nsec(g_ibench_t0)) / 1.0e9lf   // the 64-bit clock: three reps of a big model on a slow box can pass the 32-bit microsecond one
-    var tgb_text = ""
-    var tgb_json = ""
-    var card_rows <- [pp, tg]
-    if (g_ibench_npl > 0l) {   //! the batched row: its rate is the streams' summed one
-        let tgb = bench_row("tg{BENCH_TG_TOKENS}@{g_ibench_npl}", g_ibench_tgb)
-        tgb_text = " · tg{BENCH_TG_TOKENS}@{g_ibench_npl} {tgb.mean:.1f} ± {tgb.sd:.1f} tok/s summed over {g_ibench_npl} streams"
-        tgb_json = ",\"ours_tgb\":{tgb.mean},\"tgb_sd\":{tgb.sd},\"npl\":{g_ibench_npl}"
-        card_rows |> push(tgb)
-    }
-    ibench_log("ours: pp{BENCH_PP_TOKENS} {pp.mean:.1f} ± {pp.sd:.1f} tok/s · tg{BENCH_TG_TOKENS} {tg.mean:.1f} ± {tg.sd:.1f} tok/s{tgb_text} ({IBENCH_REPS} reps, {elapsed:.1f}s, {backend}, kv {kv}, {exec}, tune {tune})")
-    g_bench_result_json = "\{\"mode\":\"inprocess\",\"ours_pp\":{pp.mean},\"ours_tg\":{tg.mean},\"pp_sd\":{pp.sd},\"tg_sd\":{tg.sd}{tgb_json},\"reps\":{IBENCH_REPS},\"model\":{json_str(name)},\"gguf\":{json_str(base_name(path))},\"backend\":{json_str(backend)},\"kv\":{json_str(kv)},\"exec\":{json_str(exec)},\"tune\":{json_str(tune)},\"threads\":{g_ibench_threads},\"elapsed_s\":{elapsed:.1f},\"ts\":{created_ts()},\"ref_cmd\":{json_str(ibench_ref_cmd(path, g_ibench_threads, backend, g_ibench_npl))}}"
-    let card_line = keep_bench_card(path, backend, tune, "dasllama-server /bench, in process: kv {kv}, {exec}, tune {tune}",
-        g_ibench_threads, card_rows)
-    if (!empty(card_line)) {
-        ibench_log(card_line)
-    }
-    delete card_rows
-    ibench_stop("done", "")
-    to_log(LOG_INFO, "dasllama-server: bench complete\n")
-}
-
-//! one step of the rows per tick - the bind and the pp warmup, one pp rep, the tg warmup, or one
-//! tg token - on the default slot's model; a panic inside ends the run as failed, never the server
-def private ibench_tick() {
-    return if (g_ibench_phase == IBENCH_PHASE_IDLE)
-    var failure = ""
-    let panicked = catch_worker_panic(failure) {
-        ibench_step()
-    }
-    if (panicked) {
-        ibench_log("the rows panicked: {failure}")
-        ibench_stop("failed", "")
-    }
-}
-
-def private ibench_step() {
-    let si = g_ibench_slot
-    install_slot_marks(si)
-    maybe_bind_gpu(si)
-    set_mtp_spec(g_slots[si].sched.mtp)   // the engine's prefill-warm gate follows the benched slot, as it follows the stepped one
-    g_cur = si
-    let m & = cur_model()
-    if (g_ibench_phase == IBENCH_PHASE_BIND) {
-        let device = slot_flavor(g_slots[si]) == "metal" ? "metal" : g_slots[si].backend_effective   // the tier's word speaks only of Vulkan and reads `cpu` under Metal
-        ibench_log("in-process: pp{BENCH_PP_TOKENS}/tg{BENCH_TG_TOKENS} x {IBENCH_REPS} reps on {g_slots[si].name} ({device}, kv {g_slots[si].opts.kv_dtype}, {g_ibench_threads} lanes), llama-bench shape - the text, audio and speech routes hold until it finishes")
-        let device_home = device != "metal" && slot_wants_device_kv(g_slots[si])   // a Metal slot's rows run in a region whatever the session's kind: its bench takes the slot's own codec and streams
-        let served_ctx = g_slots[si].model.config.seq_len   //! read before the flat rows' session narrows it
-        if (!device_home) {   // a device-home run takes its region's context, which the slot's seq_len already is: nothing to put back
-            g_ibench_full_seq = served_ctx
-        }
-        ibench_park_session()
-        delete g_ibench_session   // the previous run's cache, when a run ended without its stop
-        g_ibench_session <- (device_home ? create_device_session(g_slots[si].model, gpu_device_session_dtype())
-            : bench_session(g_slots[si].model, BENCH_PP_TOKENS, BENCH_TG_TOKENS, g_slots[si].opts.kv_dtype, g_slots[si].opts.kv_dtype))
-        g_ibench_kv = device_home ? "{gpu_device_session_dtype()}" : "{g_slots[si].opts.kv_dtype}"
-        g_ibench_npl = min(IBENCH_NPL, device_home ? gpu_device_sessions() : g_slots[si].sched.max_streams)   //! the batched row's streams: a region each where the device homes them, else the slot's served count
-        if (g_ibench_npl < 2l) {
-            g_ibench_npl = 0l
-        }
-        let row_needs_ctx = BENCH_PP_TOKENS + BENCH_TG_TOKENS + g_ibench_npl
-        if (g_ibench_npl > 0l && served_ctx < row_needs_ctx) {
-            ibench_log("no tg{BENCH_TG_TOKENS}@{g_ibench_npl} row: the served context is {served_ctx} tokens and the row's streams need {row_needs_ctx}")
-            g_ibench_npl = 0l
-        }
-        g_ibench_passes0 = cpu_pass_total()
-        bench_pp_warm(m, g_ibench_session, BENCH_PP_TOKENS)
-        let sane = bench_warm_sanity(m, g_ibench_session)
-        if (!sane.ok) {
-            ibench_log("REFUSED (pp{BENCH_PP_TOKENS}): {sane.detail}; the serving pipeline is broken and its timings would be meaningless")
-            ibench_stop("failed", "")
-            return
-        }
-        ibench_log("sanity (pp{BENCH_PP_TOKENS}): {sane.detail}")
-        g_ibench_phase = IBENCH_PHASE_PP
-        g_ibench_rep = 0
-    } elif (g_ibench_phase == IBENCH_PHASE_PP) {
-        let tps = bench_pp_rep(m, g_ibench_session, BENCH_PP_TOKENS, int64(g_ibench_rep))
-        g_ibench_pp |> push(tps)
-        ibench_log("pp{BENCH_PP_TOKENS} rep {g_ibench_rep + 1}/{IBENCH_REPS}: {tps:.1f} tok/s")
-        g_ibench_rep ++
-        if (g_ibench_rep >= IBENCH_REPS) {
-            g_ibench_phase = IBENCH_PHASE_TG_WARM
-        }
-    } elif (g_ibench_phase == IBENCH_PHASE_TG_WARM) {
-        bench_tg_warm(m, g_ibench_session)
-        let sane = bench_warm_sanity(m, g_ibench_session)
-        if (!sane.ok) {
-            ibench_log("REFUSED (tg{BENCH_TG_TOKENS}): {sane.detail}; the serving pipeline is broken and its timings would be meaningless")
-            ibench_stop("failed", "")
-            return
-        }
-        ibench_log("sanity (tg{BENCH_TG_TOKENS}): {sane.detail}")
-        g_ibench_phase = IBENCH_PHASE_TG
-        g_ibench_rep = 0
-        g_ibench_tok = 0l
-        g_ibench_tok_ns = 0l
-    } elif (g_ibench_phase == IBENCH_PHASE_TG) {
-        ibench_tg_token(m, si)
-    } else {
-        ibench_batched_rep(m)
-    }
-}
-
-//! one tg token per tick: a tg rep is 128 forwards, seconds on a real model, and the tick between them is what answers
-//! the supervisor's health probe; the last rep hands over to the batched row, or finishes
-def private ibench_tg_token(m : Model; si : int) {
-    g_ibench_tok_ns += bench_tg_step(m, g_ibench_session, g_ibench_tok, int64(g_ibench_rep))
-    g_ibench_tok ++
-    if (g_ibench_tok < BENCH_TG_TOKENS) return
-    let tps = double(BENCH_TG_TOKENS) * 1.0e9lf / double(g_ibench_tok_ns)
-    g_ibench_tg |> push(tps)
-    ibench_log("tg{BENCH_TG_TOKENS} rep {g_ibench_rep + 1}/{IBENCH_REPS}: {tps:.1f} tok/s")
-    g_ibench_rep ++
-    g_ibench_tok = 0l
-    g_ibench_tok_ns = 0l
-    if (g_ibench_rep < IBENCH_REPS) return
-    g_ibench_backend = ibench_backend(si)   // before the flat session goes
-    if (g_ibench_npl > 0l) {
-        ibench_park_session()   //! the flat row's region goes back: the batched row's streams take every region
-        delete g_ibench_session
-        if (g_ibench_full_seq != 0l) {   //! the flat rows' session narrowed the context; the batched row's streams need the served one
-            g_slots[si].model.config.seq_len = g_ibench_full_seq
-        }
-        g_ibench_phase = IBENCH_PHASE_BATCHED
-        g_ibench_rep = 0
-    } else {
-        ibench_finish()
-    }
-}
-
-//! one batched rep per tick: the streams' prefills and 128 batched steps, a second or so on a small model;
-//! a refused rep omits the batched row and the flat rows already measured stand as the result
-def private ibench_batched_rep(m : Model) {
-    let br = bench_tg_batched_rep(m, g_ibench_npl, BENCH_PP_TOKENS, BENCH_TG_TOKENS, int64(g_ibench_rep), g_slots[g_ibench_slot].sched.mtp)   //! a slot serving self-speculative streams benches them as it serves them
-    if (!empty(br.why)) {
-        ibench_log("REFUSED (tg{BENCH_TG_TOKENS}@{g_ibench_npl}): {br.why} - the batched row is omitted")
-        g_ibench_npl = 0l
-        ibench_finish()
-        return
-    }
-    g_ibench_tgb |> push(br.tps)
-    ibench_log("tg{BENCH_TG_TOKENS}@{g_ibench_npl} rep {g_ibench_rep + 1}/{IBENCH_REPS}: {br.tps:.1f} tok/s summed")
-    g_ibench_rep ++
-    if (g_ibench_rep >= IBENCH_REPS) {
-        ibench_finish()
-    }
-}
-
 // ===== bake button (the .dlim converter) =====
-// POST /bake spawns dasllama-convert as a child (the bench worker's proven single-spawn shape):
+// POST /bake spawns dasllama-convert as a child:
 // planar slots stream (peak ~16 GB regardless of model size), the GPU-owner slot bakes the
 // vulkan flavor against the server's LIVE config (--config, eager — RAM peak ≈ the planes).
 // GET /bake serves state/log. The dlim GC (never-loadable images) runs when a bake completes.
@@ -1609,7 +1114,7 @@ def private bake_emit(events : Channel?; kind : int; text : string) {
 }
 
 def private bake_worker(daslang_bin, gguf_path, flavor, cfg_path : string; var events : Channel?&) {
-    // same defer the bench worker carries: a still-held channel at worker exit is std::terminate
+    // a still-held channel at worker exit is std::terminate
     defer() {
         events |> release
     }
@@ -1696,17 +1201,14 @@ def private handle_bake_start(req : FrontReq; var resp : Reply) : http_status {
     if (g_bake_state == "running") {
         return resp |> JSON(error_body("a bake is already running", "invalid_request_error"), http_status.CONFLICT)
     }
-    if (server_bench_running()) {
-        return resp |> JSON(error_body("a benchmark is running — a bake and a benchmark are one at a time; retry when GET /bench reports it done", "invalid_request_error"), http_status.CONFLICT)
-    }
     if (empty(g_daslang_bin)) {
         return resp |> JSON(
             error_body("baking needs a source-tree daslang (standalone exe cannot spawn the converter child)", "invalid_request_error"),
             http_status.BAD_REQUEST)
     }
-    if (streams_busy() || bench_hold_active()) {
+    if (streams_busy()) {
         return resp |> JSON(
-            error_body(bench_hold_active() ? ibench_hold_text() : "streams are active — the converter competes for cores and RAM; drain first, then bake", "invalid_request_error"),
+            error_body("streams are active — the converter competes for cores and RAM; drain first, then bake", "invalid_request_error"),
             http_status.CONFLICT)
     }
     var model_field = ""
@@ -1773,9 +1275,6 @@ def private handle_bake_start(req : FrontReq; var resp : Reply) : http_status {
 }
 
 def private handle_catalog_download(req : FrontReq; var resp : Reply) : http_status {
-    if (bench_hold_active()) {   // the twin of the start refusal: a download shares the cores and the disk with the rows
-        return resp |> JSON(error_body(ibench_hold_text(), "invalid_request_error"), http_status.CONFLICT)
-    }
     var jerr = ""
     var js = read_json(req.body, jerr)
     defer() {
@@ -2951,9 +2450,6 @@ def private handle_embeddings(js : JsonValue?; var resp : Reply) : http_status {
     if (mi < 0) {
         return resp_error(resp, http_status.NOT_FOUND, "model '{want_model}' not found — GET /v1/models lists the served ids{empty(g_slots) ? " (setup mode: no model loaded yet — download one from /catalog)" : ""}")
     }
-    if (bench_hold_active()) {
-        return resp_error(resp, http_status.SERVICE_UNAVAILABLE, ibench_hold_text())
-    }
     g_cur = mi
     install_slot_marks(mi)   // this handler evals IN-handler — the embed forward needs ITS marks
     var inscope ask <- embeddings_ask(js, cur_model().config.dim)
@@ -2978,10 +2474,10 @@ def private streams_busy() : bool =>
 //! ``POST /cache/drop``: every slot's prompt cache - the donated pages and a recurrent model's checkpoints -
 //! goes back to its pool, so the next request prefills cold on a server that keeps its model loaded. A
 //! bench that replays the same requests on one server starts each phase here instead of booting a server a
-//! phase. The counters stay. 409 while a stream, an upload or a bench holds the engine.
+//! phase. The counters stay. 409 while a stream or an upload holds the engine.
 def private handle_cache_drop(var resp : Reply) : http_status {
-    if (streams_busy() || bench_hold_active()) {
-        return resp |> JSON(error_body(bench_hold_active() ? ibench_hold_text() : "streams are live (active {total_active()}, queued {total_queued()}) — retry when idle", "busy"), http_status.CONFLICT)
+    if (streams_busy()) {
+        return resp |> JSON(error_body("streams are live (active {total_active()}, queued {total_queued()}) — retry when idle", "busy"), http_status.CONFLICT)
     }
     var pages = 0l
     var states = 0l
@@ -3025,8 +2521,8 @@ def private handle_slot_action(req : FrontReq; var resp : Reply) : http_status {
     if (id < 0 || id >= length(g_slots)) {
         return resp_error(resp, http_status.BAD_REQUEST, "slot '{req.slot}' is not one of the {length(g_slots)} this server holds (GET /v1/models lists them in order, from 0)")
     }
-    if (streams_busy() || bench_hold_active()) {
-        return resp |> JSON(error_body(bench_hold_active() ? ibench_hold_text() : "streams are live (active {total_active()}, queued {total_queued()}) — retry when idle", "busy"), http_status.CONFLICT)
+    if (streams_busy()) {
+        return resp |> JSON(error_body("streams are live (active {total_active()}, queued {total_queued()}) — retry when idle", "busy"), http_status.CONFLICT)
     }
     if (req.action == "erase") {
         let erased = long_length(g_slots[id].sched.last_toks)
@@ -3208,8 +2704,8 @@ def private handle_model_load(req : FrontReq; var resp : Reply) : http_status { 
     if (!empty(conflict)) {
         return resp |> JSON(error_body(conflict, "conflict"), http_status.CONFLICT)
     }
-    if (streams_busy() || bench_hold_active()) {
-        return resp |> JSON(error_body(bench_hold_active() ? ibench_hold_text() : "streams are live (active {total_active()}, queued {total_queued()}) — retry when idle", "busy"), http_status.CONFLICT)
+    if (streams_busy()) {
+        return resp |> JSON(error_body("streams are live (active {total_active()}, queued {total_queued()}) — retry when idle", "busy"), http_status.CONFLICT)
     }
     let backend = js?["backend"] ?? "auto"
     if (backend != "auto" && backend != "cpu") {
@@ -3312,8 +2808,8 @@ def private handle_model_unload(req : FrontReq; var resp : Reply) : http_status 
     if (mi == g_default_slot) {
         return resp |> JSON(error_body("'{want}' is the default slot — activate another model first (POST /v1/models/activate)", "invalid_request_error"), http_status.BAD_REQUEST)
     }
-    if (streams_busy() || bench_hold_active()) {
-        return resp |> JSON(error_body(bench_hold_active() ? ibench_hold_text() : "streams are live (active {total_active()}, queued {total_queued()}) — retry when idle", "busy"), http_status.CONFLICT)
+    if (streams_busy()) {
+        return resp |> JSON(error_body("streams are live (active {total_active()}, queued {total_queued()}) — retry when idle", "busy"), http_status.CONFLICT)
     }
     if (g_gpu_owner == mi) {
         install_slot_marks(mi)
@@ -3402,9 +2898,9 @@ def private handle_activate(req : FrontReq; var resp : Reply) : http_status {
             error_body("model '{want}' not found — GET /v1/models lists the served ids{empty(g_slots) ? " (setup mode: no model loaded yet — download one from /catalog)" : ""}", "model_not_found"),
             http_status.NOT_FOUND)
     }
-    if (streams_busy() || bench_hold_active()) {
+    if (streams_busy()) {
         return resp |> JSON(
-            error_body(bench_hold_active() ? ibench_hold_text() : "streams are live (active {total_active()}, queued {total_queued()}) — retry when idle", "busy"),
+            error_body("streams are live (active {total_active()}, queued {total_queued()}) — retry when idle", "busy"),
             http_status.CONFLICT)
     }
     let t0 = ref_time_ticks()
@@ -3476,13 +2972,6 @@ def private register_request(srv : FrontLink; writer : WriterRef;
                              var constraint : TokenConstraint?; system_at : int64; system_head_at : int64; messages_end_at : int64;
                              var tool_types : table<string; table<string; string>>; think_budget : int64; var think_marks : ThinkBudgetMarks;
                              no_cache : bool) {
-    if (bench_hold_active()) {
-        unsafe {
-            delete constraint
-        }
-        service_unavailable(srv, writer, ibench_hold_text())
-        return
-    }
     let np = long_length(prompt)   // media positions included: a span's ids stand in the prompt
     if (np + 1l > cur_model().config.seq_len) {
         unsafe {
@@ -3715,7 +3204,7 @@ def private req_path_said(rid : int64) {
 }
 
 def private handle_chat(srv : FrontLink; req : FrontReq; writer : WriterRef) {
-    if (reject_deferred_while_draining(srv, writer) || reject_while_benching(srv, writer)) {
+    if (reject_deferred_while_draining(srv, writer)) {
         return
     }
     g_req_arrived = req.arrived
@@ -4185,7 +3674,7 @@ def private wants_usage(js : JsonValue?) : bool => js?["stream_options"]?["inclu
 def private wants_no_cache(js : JsonValue?) : bool => !(js?["cache_prompt"] ?? true)
 
 def private handle_completion(srv : FrontLink; req : FrontReq; writer : WriterRef) {
-    if (reject_deferred_while_draining(srv, writer) || reject_while_benching(srv, writer)) {
+    if (reject_deferred_while_draining(srv, writer)) {
         return
     }
     var perr = ""
@@ -4669,6 +4158,8 @@ struct private OaiStatsResponse {
     gpu_vram_bytes : int64    // resident weight bytes on the device (0 = no tier / nothing resident)
     gpu_budget_bytes : int64  // the tier's weight cap — the page's VRAM bar denominator
     hardware : string
+    tune : string
+    exec : string
     asr_done_jobs : int64
     asr_audio_s : float
     tts_done_jobs : int64     // cumulative served syntheses
@@ -4809,7 +4300,7 @@ def private handle_stats(var resp : Reply) : http_status {
         string_heap_bytes = int64(string_heap_bytes_allocated()),
         gpu_vram_bytes = tier.vram_bytes,
         gpu_budget_bytes = gpu_weight_budget_bytes(),
-        hardware = g_hardware_line,
+        hardware = g_hardware_line, tune = tune_state_word(), exec = exec_tier_word(),
         asr_done_jobs = g_asr_done_jobs, asr_audio_s = g_asr_audio_s,
         tts_done_jobs = g_tts_done_jobs, tts_audio_s = g_tts_audio_s,
         // DEFAULT slot, not g_active: these two gate the page's request UI, and a page request
@@ -4969,7 +4460,7 @@ let private CONFIG_KEY_KINDS <- {
     "ctx" => "i", "max_tokens" => "i", "stream_interval" => "i", "streams" => "i", "threads" => "i", "team_dispatch" => "s",
     "affinity" => "i", "chunk" => "i", "chunk_idle" => "i", "prefill_decode_steps" => "i", "page_rows" => "i", "prefix" => "i", "prefix_states" => "i", "prefix_state_mb" => "i", "flat" => "b",
     "mtp" => "b", "mtp_calls_only" => "b", "mtp_accept" => "s", "draft_confidence" => "f", "mtp_depth" => "i", "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i", "ngram_table" => "s", "token_table" => "s", "qsa_indexer" => "s", "recurrent_state" => "s",
-    "lcpp_bin" => "s", "models_dir" => "s", "image_mmproj" => "s", "audio_mmproj" => "s", "drafter" => "s", "models" => "a",
+    "models_dir" => "s", "image_mmproj" => "s", "audio_mmproj" => "s", "drafter" => "s", "models" => "a",
     "exchange_url" => "s", "exchange_accept" => "s", "exchange_submit" => "s", "host" => "s"
 }
 
@@ -5109,10 +4600,6 @@ var private g_vad = VadModel()
 let private VAD_PREVIEW_CAP_S = 120
 
 def private handle_vad(req : FrontReq; var resp : Reply) : http_status {
-    if (bench_hold_active()) {   // Silero runs in-handler, on the cores the timed reps own
-        drop_upload(req)
-        return resp_error(resp, http_status.SERVICE_UNAVAILABLE, ibench_hold_text())
-    }
     if (!g_vad_loaded) {
         let path = vad_model_path()
         if (!stat(path).is_valid) {
@@ -5657,7 +5144,7 @@ def private queue_transcription(
                                 writer : WriterRef;
                                 translate : bool
                                 ) {
-    if (reject_deferred_while_draining(srv, writer) || reject_while_benching(srv, writer)) {
+    if (reject_deferred_while_draining(srv, writer)) {
         drop_upload(req)
         return
     }
@@ -6098,7 +5585,7 @@ def private tts_worker_main(slot : int; model_path : string; lane : string; voic
 // The readiness gate both TTS routes answer with, since both ride the one worker queue. True when
 // the request has already been refused.
 def private tts_route_unavailable(srv : FrontLink; writer : WriterRef) : bool {
-    if (reject_deferred_while_draining(srv, writer) || reject_while_benching(srv, writer)) {
+    if (reject_deferred_while_draining(srv, writer)) {
         return true
     }
     if (tts_default() < 0) {
@@ -6157,7 +5644,7 @@ def private enqueue_tts_job(srv : FrontLink; writer : WriterRef; slot : int; job
 // voice's dialect, answered by the worker that owns the packs; the control page draws it under
 // the studio's waveform.
 def private queue_phonemes(srv : FrontLink; req : FrontReq; writer : WriterRef) {
-    if (tts_route_unavailable(srv, writer) || reject_while_benching(srv, writer)) {
+    if (tts_route_unavailable(srv, writer)) {
         return
     }
     var perr = ""
@@ -6180,7 +5667,7 @@ def private queue_phonemes(srv : FrontLink; req : FrontReq; writer : WriterRef) 
 
 // POST /v1/audio/speech: {"model"?, "input", "voice"?, "speed"?, "response_format"?: "wav" | "pcm"}.
 def private queue_speech(srv : FrontLink; req : FrontReq; writer : WriterRef) {
-    if (tts_route_unavailable(srv, writer) || reject_while_benching(srv, writer)) {
+    if (tts_route_unavailable(srv, writer)) {
         return
     }
     var perr = ""
@@ -6613,10 +6100,6 @@ def private queue_text_translation(srv : FrontLink; req : FrontReq; writer : Wri
         libre_error(srv, writer, http_status.SERVICE_UNAVAILABLE, "the server is draining for shutdown - retry shortly")
         return
     }
-    if (bench_hold_active()) {
-        libre_error(srv, writer, http_status.SERVICE_UNAVAILABLE, ibench_hold_text())
-        return
-    }
     var perr = ""
     var js = read_json(req.body, perr)
     defer() {
@@ -6967,12 +6450,8 @@ def private embedder_index(model_field : string) : int {
 }
 
 //! Queue a request naming embedding model `ei` to its worker: true once queued, the drain answers it. A refusal - the
-//! bench hold, the request's fields, the queue at capacity - is answered in `resp` and false.
+//! request's fields, the queue at capacity - is answered in `resp` and false.
 def private queue_embedding(js : JsonValue?; ei : int; writer : WriterRef; var resp : Reply) : bool {
-    if (bench_hold_active()) {
-        resp_error(resp, http_status.SERVICE_UNAVAILABLE, ibench_hold_text())
-        return false
-    }
     var inscope ask <- embeddings_ask(js, g_embedders[ei].dim)
     if (!empty(ask.refusal)) {
         resp_error(resp, http_status.BAD_REQUEST, ask.refusal)
@@ -7450,8 +6929,6 @@ let private ROUTES = fixed_array(
     RouteRow(path = "/exchange/submit", method = "POST", route = Route.exchange_submit),
     RouteRow(path = "/exchange/retune", method = "POST", route = Route.exchange_retune),
     RouteRow(path = "/exchange/consent", method = "POST", route = Route.exchange_consent),
-    RouteRow(path = "/bench", method = "POST", route = Route.bench_start),
-    RouteRow(path = "/bench", method = "GET", route = Route.bench_get),
     RouteRow(path = "/bake", method = "POST", route = Route.bake_start),
     RouteRow(path = "/bake", method = "GET", route = Route.bake_get),
     RouteRow(path = "/catalog", method = "GET", route = Route.catalog),
@@ -7766,7 +7243,7 @@ def private reply_on(wid : int64; resp : Reply) {
 }
 
 def private operator_route(route : Route) : bool
-    => (route == Route.config_save || route == Route.bench_start || route == Route.bake_start
+    => (route == Route.config_save || route == Route.bake_start
         || route == Route.catalog_download || route == Route.restart || route == Route.shutdown || route == Route.gc
         || route == Route.cache_drop || route == Route.slot_action)
 
@@ -7799,8 +7276,6 @@ def private buffered_route(req : FrontReq; var resp : Reply) : http_status {   /
     if (req.route == Route.exchange_submit) return handle_exchange_submit(req, resp)
     if (req.route == Route.exchange_retune) return handle_exchange_retune(req, resp)
     if (req.route == Route.exchange_consent) return handle_exchange_consent(req, resp)
-    if (req.route == Route.bench_start) return handle_bench_start(resp)
-    if (req.route == Route.bench_get) return handle_bench_get(resp)
     if (req.route == Route.bake_start) return handle_bake_start(req, resp)
     if (req.route == Route.bake_get) return handle_bake_get(resp)
     if (req.route == Route.catalog) {
@@ -8302,9 +7777,6 @@ def private stop_speech_thread {
 //! see ``KVDtype`` — ``tq4`` needs a power-of-two head_size).
 // created here, torn down together by shutdown_server's channel_remove block
 def private init_worker_rails {
-    g_bench_events = worker_channel()
-    g_bench_state = "idle"
-    g_bench_result_json = ""
     g_bake_events = worker_channel()
     g_bake_state = "idle"
     g_bake_result_json = ""
@@ -8829,11 +8301,6 @@ def private tick_intake() : TickParts {
     drain_tts_events(g_link)
     drain_media_events(g_link)
     drain_embedding_events(g_link)
-    drain_bench_events()
-    if (g_shutdown_requested && ibench_running()) {
-        ibench_stop("idle", "the server is shutting down")   // a benchmark holds nothing worth draining for, and no rep runs on the tick that learns it
-    }
-    ibench_tick()
     drain_bake_events()
     catalog_download_tick()
     parts.drain_us = int64(get_time_usec(t_drain))
@@ -8938,9 +8405,6 @@ def private remove_worker_channels(var jobs : Channel?; var events : Channel?) {
 
 //! Release every lifecycle-owned object in dependency order. Safe after a partially failed init.
 def shutdown_server() {   // nolint:STYLE038 — one ordered teardown: workers stop before their channels, VRAM drops before the slots, the jobque dies last
-    if (ibench_running()) {
-        ibench_stop("idle", "the server stopped")   // the rows' cache goes before the model it was sized from
-    }
     stop_front()   // the sockets go first: no request arrives while the workers stop
     stop_speech_thread()
     g_server_started = false
@@ -8986,7 +8450,6 @@ def shutdown_server() {   // nolint:STYLE038 — one ordered teardown: workers s
     delete g_media_wires
     var vision_jobs = g_media_jobs
     var vision_events = g_media_events
-    var bench_events = g_bench_events
     var bake_events = g_bake_events
     let front_let_go = g_front_stopped || !g_front_launched
     var front_in = front_let_go ? g_front_in : null
@@ -8997,31 +8460,20 @@ def shutdown_server() {   // nolint:STYLE038 — one ordered teardown: workers s
     g_front_launched = false
     g_media_jobs = null
     g_media_events = null
-    g_bench_events = null
     g_bake_events = null
     catalog_events_shutdown()
-    unsafe {
-        remove_worker_channels(vision_jobs, vision_events)
-        remove_worker_channels(front_in, front_out)
-        // a still-running worker holds a channel ref, and channel_remove throws on outstanding
-        // refs — leave the channel to the worker (its exit release is safe on the live object;
-        // the worker can't be cancelled, its child process runs minutes) instead of aborting stop
-        if (bench_events != null) {
-            if (g_bench_state == "running") {
-                to_log(LOG_WARNING, "dasllama-server: shutdown with a bench still running — channel left to the worker\n")
-            } else {
-                bench_events |> channel_remove
-            }
-        }
-        if (bake_events != null) {
-            if (g_bake_state == "running") {
-                to_log(LOG_WARNING, "dasllama-server: shutdown with a bake still running — channel left to the worker\n")
-            } else {
-                bake_events |> channel_remove
-            }
+    remove_worker_channels(vision_jobs, vision_events)
+    remove_worker_channels(front_in, front_out)
+    // a still-running worker holds a channel ref, and channel_remove throws on outstanding
+    // refs — leave the channel to the worker (its exit release is safe on the live object;
+    // the worker can't be cancelled, its child process runs minutes) instead of aborting stop
+    if (bake_events != null) {
+        if (g_bake_state == "running") {
+            to_log(LOG_WARNING, "dasllama-server: shutdown with a bake still running — channel left to the worker\n")
+        } else {
+            unsafe(channel_remove(bake_events))
         }
     }
-    delete g_bench_log
     if (g_mtp_spec_changed) {
         set_mtp_spec(g_prev_mtp_spec)   // a /shutdown + restart in the same context starts from a clean gate
         g_mtp_spec_changed = false

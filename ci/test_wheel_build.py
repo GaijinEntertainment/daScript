@@ -327,8 +327,8 @@ class DasllamaWheelTest(BundleFixture):
         return wb.build(self.bundle, "v0.6.5-RC1", self.out, package="dasllama", **kw)
 
     def test_flat_bundle_shims_every_command(self):
-        self.stage({"dasllama-server.exe": elf_with("2.35"), "dasllama-cli.exe": elf_with("2.35"),
-                    "dasllama-bench.exe": elf_with("2.34"), "watchdog": elf_with("2.35"),
+        self.stage({"dasllama-server.exe": elf_with("2.35"), "dasllama-cli.exe": elf_with("2.34"),
+                    "watchdog": elf_with("2.35"),
                     "control.html": b"<html>", "include/x.h": b"kept"})
         whl = self.build(system="Linux", machine="x86_64")
         self.assertTrue(whl.endswith("dasllama-0.6.5rc1-py3-none-manylinux_2_35_x86_64.whl"))
@@ -354,12 +354,12 @@ class DasllamaWheelTest(BundleFixture):
     def test_mac_app_resolves_inside_the_bundle(self):
         macos = "dasllama-server.app/Contents/MacOS/"
         self.stage({macos + n: macho_with(14, 0) for n in
-                    ("dasllama-server", "dasllama-cli", "dasllama-bench", "watchdog")})
+                    ("dasllama-server", "dasllama-cli", "watchdog")})
         whl = self.build(system="Darwin", machine="arm64")
         self.assertTrue(whl.endswith("py3-none-macosx_14_0_arm64.whl"))
 
     def test_missing_command_is_fatal(self):
-        self.stage({"dasllama-server.exe": b"MZ", "dasllama-cli.exe": b"MZ", "watchdog.exe": b"MZ"})
+        self.stage({"dasllama-server.exe": b"MZ", "watchdog.exe": b"MZ"})
         with self.assertRaises(SystemExit):
             self.build(platform_tag="win_amd64")
 

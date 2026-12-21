@@ -219,9 +219,6 @@ struct ServerArgs {
     @clarg_doc = "YaRN: the original training context the factor extends (default: the file's)"
     yarn_orig_ctx : int
 
-    @clarg_doc = "Path to a llama.cpp llama-bench binary: the control page's benchmark button then runs the A/B child (our bench, then llama-bench on the same GGUF) instead of the in-process rows; source-tree daslang only"
-    lcpp_bin : string
-
     @clarg_doc = "Directory the model catalog downloads into (default ~/.dasllama/models; DASLLAMA_MODELS_DIR overrides)"
     models_dir : string
 
@@ -355,7 +352,7 @@ var private g_cfg_authoritative = false
 let CONFIG_KEYS = fixed_array("model", "port", "host", "quant", "kv_dtype", "metal", "gpu",
     "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "audio_mmproj", "drafter", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
     "translate", "ctx", "max_tokens", "stream_interval", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "prefill_decode_steps", "page_rows",
-    "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "ngram_table", "token_table", "qsa_indexer", "recurrent_state", "lcpp_bin", "models_dir", "models")
+    "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "ngram_table", "token_table", "qsa_indexer", "recurrent_state", "models_dir", "models")
 
 //! a policy that is on unless the command line or the config file set it: `value` where either named `key`, else on
 def private default_on(key : string; value : bool) : bool => cfg_sourced(key) ? value : true
@@ -677,9 +674,6 @@ def mark_cli_sources(cfg : ServerArgs) {   // nolint:STYLE037,STYLE038 — one f
     if (cfg.yarn_orig_ctx > 0) {
         g_cfg_sources["yarn_orig_ctx"] = "cli"
     }
-    if (!empty(cfg.lcpp_bin)) {
-        g_cfg_sources["lcpp_bin"] = "cli"
-    }
     if (!empty(cfg.models_dir)) {
         g_cfg_sources["models_dir"] = "cli"
     }
@@ -778,7 +772,6 @@ def apply_config(var cfg : ServerArgs) : bool {
     cfg_from_toml(root, "drafter", cfg.drafter, auth)
     cfg_from_toml(root, "asr_workers", cfg.asr_workers, auth)
     apply_session_keys(root, cfg, auth)
-    cfg_from_toml(root, "lcpp_bin", cfg.lcpp_bin, auth)
     cfg_from_toml(root, "models_dir", cfg.models_dir, auth)
     if (toml_has(root, "models")) {
         apply_models_roster(root)
@@ -1122,7 +1115,6 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {   // n
         recurrent_state = empty(cfg.recurrent_state) ? "auto" : cfg.recurrent_state,
         rope_scale = double(cfg.rope_scale),
         yarn_orig_ctx = cfg.yarn_orig_ctx,
-        lcpp_bin = cfg.lcpp_bin,
         models_dir = cfg.models_dir))
     var sources <- { for (k in CONFIG_KEYS); k => JV(g_cfg_sources?[k] ?? "default") }
     // the [[models]] roster — the page's roster editor reads/writes this shape (a config-less
@@ -1561,9 +1553,8 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
         to_log(LOG_INFO, "dasllama-server: models dir {catalog_dir} (DASLLAMA_MODELS_DIR overrides the models_dir config key)\n")
     }
     set_setup_mode(g_setup_mode)
-    // the A/B bench and the bake spawn a child daslang process (lcpp_bench.das, the converter) — a
-    // standalone-exe deployment has no script runner, so /bake refuses there and /bench measures
-    // in process instead
+    // the bake spawns a child daslang process (the converter) — a standalone-exe deployment has
+    // no script runner, so /bake refuses there
     var daslang_bin = ""
     if (!is_standalone_exe()) {
         for (a in get_command_line_arguments()) {   // argv[0] = the running daslang binary (locked temp — no delete)
@@ -1571,7 +1562,7 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
             break
         }
     }
-    set_bench_config(g_cfg.lcpp_bin, daslang_bin)
+    set_daslang_bin(daslang_bin)
 
     set_slot_policies(SlotPolicies(prewarm = default_on("prewarm", g_cfg.prewarm),
         turn_close = mtp_setting(cfg_sourced("turn_close"), g_cfg.turn_close), kv_fixed = default_on("kv_fixed", g_cfg.kv_fixed),

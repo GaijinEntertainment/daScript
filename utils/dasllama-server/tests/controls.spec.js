@@ -1,4 +1,4 @@
-// §11 controls + §12 benchmark + the restart guard: destructive actions are
+// §11 controls + the restart guard: destructive actions are
 // confirm-gated, a dismissed confirm fires nothing, and a restart with dirty
 // edits saves first (a failed save must abort the restart).
 
@@ -53,78 +53,4 @@ test('confirmed clean restart posts /restart and flips the badge to restarting',
     await expect(page.locator('#badge')).toHaveText(/restarting/);
     await expect(page.locator('#badge')).toHaveClass(/warn/);
     expect(posts.some(p => p.path === '/restart')).toBe(true);
-});
-
-test('a failed benchmark shows its log and the failure note', async ({ page }) => {
-    // the A/B mode's failure: an in-tree server whose lcpp_bin holds no llama-bench fails its
-    // child run, which is what this fixture pins
-    const b = fx('bench_failed');
-    await openControl(page, { bench: b });
-    await expect(page.locator('#bench-note')).toHaveText('failed — see the log above');
-    await expect(page.locator('#bench-log')).toBeVisible();
-    await expect(page.locator('#bench-log')).toContainText(b.log[b.log.length - 1]);
-    await expect(page.locator('#bench-table')).toBeHidden();
-    await expect(page.locator('#bench-record-row')).toBeHidden();
-    await expect(page.locator('#b-bench')).toBeEnabled();
-});
-
-test('an A/B-mode server relabels the button for the llama.cpp race', async ({ page }) => {
-    const b = fx('bench_failed');   // captured in the A/B mode
-    expect(b.mode).toBe('ab');
-    await openControl(page, { bench: b });
-    await expect(page.locator('#b-bench')).toHaveText('run llama.cpp A/B');
-});
-
-test('a run in flight disables the button and clears the previous numbers', async ({ page }) => {
-    const b = { ...fx('bench_done'), state: 'running' };   // the done capture, mid-run: no result yet
-    delete b.result;
-    await openControl(page, { bench: b });
-    await expect(page.locator('#bench-note')).toContainText('running — one rep per tick');
-    await expect(page.locator('#b-bench')).toBeDisabled();
-    await expect(page.locator('#bench-table')).toBeHidden();
-    await expect(page.locator('#bench-meta')).toHaveText('');
-    await expect(page.locator('#bench-log')).toContainText(b.log[b.log.length - 1]);
-});
-
-test('an in-process result shows the served row, the comparison line, and no ratio', async ({ page }) => {
-    // the bundle's mode: no daslang to spawn, no llama-bench - the server measured itself
-    const b = fx('bench_done');
-    await openControl(page, { bench: b });
-    await expect(page.locator('#b-bench')).toHaveText('measure this box (pp512 / tg128)');
-    await expect(page.locator('#bench-note')).toHaveText('done');
-    await expect(page.locator('#bench-table')).toBeVisible();
-    await expect(page.locator('#bench-body tr')).toHaveCount(1);
-    await expect(page.locator('#bench-body')).toContainText(b.result.ours_pp.toFixed(1));
-    await expect(page.locator('#bench-body')).toContainText(b.result.ours_tg.toFixed(1));
-    await expect(page.locator('#bench-body')).not.toContainText('ratio');
-    await expect(page.locator('#bench-meta')).toContainText(b.result.model);
-    await expect(page.locator('#bench-meta')).toContainText('compare: ' + b.result.ref_cmd);
-    await expect(page.locator('#bench-log')).toContainText(b.log[b.log.length - 1]);
-    await expect(page.locator('#bench-record-row')).toBeHidden();   // no record: nothing to submit from a self-measure
-});
-
-test('an in-process result on a slot serving several streams shows the batched column', async ({ page }) => {
-    const b = fx('bench_done_batched');
-    expect(b.result.npl).toBe(4);
-    await openControl(page, { bench: b });
-    await expect(page.locator('#bench-table')).toBeVisible();
-    await expect(page.locator('#bench-body tr')).toHaveCount(1);
-    await expect(page.locator('#bench-body')).toContainText(b.result.ours_tgb.toFixed(1) + ' @' + b.result.npl);
-    await expect(page.locator('#bench-body')).toContainText(b.result.ours_tg.toFixed(1));
-    await expect(page.locator('#bench-log')).toContainText(b.log[b.log.length - 1]);
-});
-
-test('the idle panel names the mode the server would run', async ({ page }) => {
-    const b = fx('bench_idle');   // captured in the in-process mode
-    await openControl(page, { bench: b });
-    await expect(page.locator('#b-bench')).toHaveText(b.mode === 'inprocess' ? 'measure this box (pp512 / tg128)' : 'run llama.cpp A/B');
-    await expect(page.locator('#bench-note')).toContainText('quiesced only');
-});
-
-test('a refused bench start surfaces the reason', async ({ page }) => {
-    await openControl(page, {
-        responses: { '/bench': { status: 409, json: { error: { message: 'streams are active — quiesce first' } } } },
-    });
-    await page.locator('#b-bench').click();
-    await expect(page.locator('#bench-note')).toHaveText('streams are active — quiesce first');
 });

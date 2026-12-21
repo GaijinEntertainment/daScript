@@ -16,7 +16,7 @@ name: dasllama-server release
 #   * workflow_dispatch - full matrix build + smoke; uploads to the rolling release only when
 #     the `publish` input is set. A dispatch without it is a build check, nothing moves.
 #   * a pull request editing this file or what the bundle carries (the server, the watchdog,
-#     daspkg, dasHV, the benchmark companion's script and the rows it drives, the class
+#     daspkg, dasHV, the rows the CLI's bench drives, the class
 #     profiles a fat build clones its kernels from) - the same build check, as workflow
 #     artifacts, so an edit proves itself before it reaches master (a dispatch needs the file
 #     on master). The engine itself is not on the list: every dasLLAMA pull request rebuilding four
@@ -43,7 +43,6 @@ on:
       - 'utils/daspkg/**'
       - 'daslib/daspkg.das'
       - 'modules/dasHV/**'
-      - 'modules/dasLLAMA/benchmarks/lcpp_bench.das'
       - 'modules/dasLLAMA/dasllama/dasllama_bench.das'
       - 'modules/dasLLAMA/performance/defaults/**'
       - 'ci/packaging/**'
@@ -186,9 +185,9 @@ jobs:
           cp -R dist "$SMOKE/dist"
           export HOME="$SMOKE/home" USERPROFILE="$SMOKE/home"
           case "${{ runner.os }}" in
-            macOS)   APP="$SMOKE/dist/dasllama-server.app/Contents/MacOS"; SERVER="$APP/dasllama-server"; WATCHDOG="$APP/watchdog"; BENCH="$APP/dasllama-bench"; CLI="$APP/dasllama-cli" ;;
-            Windows) APP="$SMOKE/dist/dasllama-server"; SERVER="$APP/dasllama-server.exe"; WATCHDOG="$APP/watchdog.exe"; BENCH="$APP/dasllama-bench.exe"; CLI="$APP/dasllama-cli.exe" ;;
-            *)       APP="$SMOKE/dist/dasllama-server"; SERVER="$APP/dasllama-server.exe"; WATCHDOG="$APP/watchdog"; BENCH="$APP/dasllama-bench.exe"; CLI="$APP/dasllama-cli.exe" ;;
+            macOS)   APP="$SMOKE/dist/dasllama-server.app/Contents/MacOS"; SERVER="$APP/dasllama-server"; WATCHDOG="$APP/watchdog"; CLI="$APP/dasllama-cli" ;;
+            Windows) APP="$SMOKE/dist/dasllama-server"; SERVER="$APP/dasllama-server.exe"; WATCHDOG="$APP/watchdog.exe"; CLI="$APP/dasllama-cli.exe" ;;
+            *)       APP="$SMOKE/dist/dasllama-server"; SERVER="$APP/dasllama-server.exe"; WATCHDOG="$APP/watchdog"; CLI="$APP/dasllama-cli.exe" ;;
           esac
           (cd "$SMOKE/dist" && find . | sort) > "$SMOKE/before.txt"
           if [[ "${{ runner.os }}" != "Windows" ]]; then chmod -R a-w "$SMOKE/dist"; fi
@@ -208,9 +207,6 @@ jobs:
             if [ -e "$f" ]; then echo "linker residue in the bundle: $f"; exit 1; fi
           done
           "$WATCHDOG" --help
-          # the companion loads the same runtime and modules the server does; -m is required, so
-          # the help form carries a placeholder
-          "$BENCH" -m none.gguf --help
           # the CLI: the usage exits 0, a subcommand's help exits 0, and a run with no model is
           # a refusal that names the flag, not a crash
           "$CLI" --help
@@ -293,7 +289,6 @@ jobs:
           [ "$(readlink /usr/bin/dasllama-watchdog)" = /opt/dasllama/watchdog ]
           dasllama-cli --help
           dasllama-watchdog --help
-          dasllama-bench -m none.gguf --help
           export HOME="$RUNNER_TEMP/deb_home"
           mkdir -p "$HOME"
           dasllama-server --port 18098 > deb_server.log 2>&1 &
@@ -311,7 +306,7 @@ jobs:
           rpm=$(ls artifacts/*.rpm)
           rpm -qpi "$rpm"
           rpm -qpR "$rpm" | grep -qx openssl-libs
-          for cmd in dasllama-server dasllama-cli dasllama-bench dasllama-watchdog; do
+          for cmd in dasllama-server dasllama-cli dasllama-watchdog; do
             rpm -qpl "$rpm" | grep -qx "/usr/bin/$cmd"
           done
           [ "$(rpm -qp --queryformat '%{ARCH}' "$rpm")" = "$(rpm --eval '%{_arch}')" ]
@@ -342,7 +337,6 @@ jobs:
           "$VB/dasllama-cli" --help
           "$VB/dasllama-cli" talk --help
           "$VB/dasllama-watchdog" --help
-          "$VB/dasllama-bench" -m none.gguf --help
           "$VB/python" -c "import dasllama; print(dasllama.__version__, dasllama.tool_path('dasllama-server'))"
 
       - name: Checksum every asset

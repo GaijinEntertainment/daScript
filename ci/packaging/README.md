@@ -92,7 +92,7 @@ The dasllama wheel keeps a console_scripts shim per command (`launch: "shim"`): 
 are `-exe` builds that read their files from beside themselves. Users:
 `pip install daslang` (RC: `pip install -i https://test.pypi.org/simple/ daslang==<ver>rcN`),
 then the daslang commands above are on PATH and `python -m daslang file.das` (or
-`python -m daslang -tool <name>`) works; `pip install dasllama` puts `dasllama-server`, `dasllama-cli`, `dasllama-bench` and
+`python -m daslang -tool <name>`) works; `pip install dasllama` puts `dasllama-server`, `dasllama-cli` and
 `dasllama-watchdog` on PATH.
 
 ## Fixture tests

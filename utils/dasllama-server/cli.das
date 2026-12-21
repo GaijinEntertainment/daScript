@@ -30,7 +30,7 @@ require cli_repl                // the chat loop's logic
 require serving_knobs           // the spellings shared with the server + the --gpu pick
 require model_catalog           // catalog_models_dir
 require user_state              // open_logs - the log lives under ~/.dasllama in a shipped exe
-require dasllama/dasllama_bench // the llama-bench rows - the same rows dasllama-bench and the server's in-process bench run
+require dasllama/dasllama_bench // the llama-bench rows - the same rows lcpp_bench runs
 require audio/audio_boost       // --play: the spoken reply through the speaker (dasAudio ships with the facade's audio decoding)
 require audio/audio_record      // --mic: the microphone capture
 

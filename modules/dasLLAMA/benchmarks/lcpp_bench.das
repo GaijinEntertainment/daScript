@@ -8,7 +8,7 @@ options log_compile_time = true   // front-end compile wall + the jit backend's 
 options _dasllama_internal = true
 
 require dasllama/dasllama_transformer   // umbrella fires each arch [init] registration; requiring dasllama_common directly would drop them
-require dasllama/dasllama_bench   // the pp/tg rows one rep at a time, the warmup sanity check and the row statistic - shared with dasllama-server's in-process bench
+require dasllama/dasllama_bench   // the pp/tg rows one rep at a time, the warmup sanity check and the row statistic
 require dasllama/dasllama   // --npl: set_gpu_resident_regions before the load, a region a batched-row stream
 require ?vulkan dasllama/dasllama_vulkan_decode   // nolint:STYLE030,LINT019 — DASLLAMA_VK_NROW_BISECT: the N-row command's bisect knob, read in the vulkan half
 require ?vulkan dasllama/dasllama_vulkan_tower   // nolint:STYLE030,LINT019 — the image cell's engage witness, read in the vulkan half

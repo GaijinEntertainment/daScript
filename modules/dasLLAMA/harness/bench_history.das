@@ -3,7 +3,7 @@ options indenting = 4
 options _dasllama_internal = true
 
 // bench_history - what the bench tools measured on this box and the boxes whose cards it holds.
-// Every run of lcpp_bench, model_bench_run and the server's /bench leaves a card under the
+// Every run of lcpp_bench and model_bench_run leaves a card under the
 // history folder (DASLLAMA_BENCH_HISTORY, by default ~/.bench-history): <box>/<YYYY-MM>/<card>.
 //
 //   bin/daslang modules/dasLLAMA/harness/bench_history.das -- [word ...] [--last N]

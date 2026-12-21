@@ -51,22 +51,21 @@ PROFILES = {
         },
     },
     "dasllama": {
-        "summary": "OpenAI-compatible local LLM server, CLI and benchmark over dasLLAMA",
+        "summary": "OpenAI-compatible local LLM server and CLI over dasLLAMA",
         "description": ("dasllama-server, an OpenAI-compatible HTTP server for local GGUF models,\n"
-                        "with its supervisor (dasllama-watchdog), the dasllama-cli shell front\n"
-                        "end and dasllama-bench. Installed under /opt/dasllama."),
+                        "with its supervisor (dasllama-watchdog) and the dasllama-cli shell\n"
+                        "front end. Installed under /opt/dasllama."),
         "deb_summary": "OpenAI-compatible local LLM server over dasLLAMA",
         "deb_section": "net",
         # Ubuntu 24.04 renamed the OpenSSL 3 runtime to libssl3t64
         "deb_depends": "libssl3 | libssl3t64, curl",
         "rpm_requires": ["openssl-libs", "curl"],
         "prefix": "/opt/dasllama",
-        "links": ["dasllama-server", "dasllama-cli", "dasllama-bench", "dasllama-watchdog"],
+        "links": ["dasllama-server", "dasllama-cli", "dasllama-watchdog"],
         # daspkg keeps .exe on every flat bundle; the mac .app carries the bare names
         "commands": {
             "dasllama-server": ["dasllama-server.exe", "dasllama-server.app/Contents/MacOS/dasllama-server"],
             "dasllama-cli": ["dasllama-cli.exe", "dasllama-server.app/Contents/MacOS/dasllama-cli"],
-            "dasllama-bench": ["dasllama-bench.exe", "dasllama-server.app/Contents/MacOS/dasllama-bench"],
             # the Debian `watchdog` package owns /usr/sbin/watchdog
             "dasllama-watchdog": ["watchdog", "watchdog.exe", "dasllama-server.app/Contents/MacOS/watchdog"],
         },

@@ -472,6 +472,25 @@ def test_drafter_flag_and_key(t : T?) {
     }
 }
 
+[test(description = "a config that still carries the retired `lcpp_bin` key reads, the key beside it lands, and the config surface names no `lcpp_bin`")]
+def test_retired_lcpp_bin_key(t : T?) {
+    let path = path_join(test_temp_dir(), "retired_key.toml")
+    t |> success(fwrite(path, "lcpp_bin = \"/opt/reference/bench\"\nmodels_dir = \"m\"\n"), "wrote the config")
+    var cfg = ServerArgs(config = path)
+    t |> success(apply_config(cfg), "a config with the retired key reads")
+    var err = ""
+    var js = read_json(build_config_surface(cfg, ""), err)
+    t |> equal(js?["config"]?["models_dir"] ?? "", "m", "the key beside it lands")
+    t |> equal(js?["sources"]?["models_dir"] ?? "", "toml", "... from the config")
+    t |> success(!key_exists(js?["config"], "lcpp_bin"), "the surface carries no lcpp_bin")
+    t |> success(!key_exists(js?["sources"], "lcpp_bin"), "... and no source for it")
+    t |> success(key_exists(js?["config"], "models_dir"), "control: a served key is found")
+    unsafe {
+        delete js
+    }
+    remove(path)
+}
+
 //! The audio tower's two spellings: `--audio-mmproj` on the command line and `audio_mmproj` in the config, the flag
 //! winning over a config that is not authoritative.
 [test(description = "--audio-mmproj parses onto the server arguments and the config key lands only when the config is authoritative")]

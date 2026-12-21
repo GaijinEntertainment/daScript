@@ -759,6 +759,8 @@ def test_openai_server(t : T?) {   // nolint:STYLE038 — one live server sessio
                     t |> success((js?["kv_bytes"] ?? 0l) > 0l, "kv pool bytes reported")
                     t |> success((js?["ttft_avg_ms"] ?? 0.0lf) > 0.0lf, "ttft aggregate reported")
                     t |> success(!empty(js?["hardware"] ?? ""), "hardware line composed")
+                    t |> success(!empty(js?["tune"] ?? ""), "the kernels' tune state is named: {js?["tune"] ?? ""}")
+                    t |> equal(js?["exec"] ?? "", "jit", "the exec tier is named: this cell runs under the JIT")
                     t |> equal(js?["asr_done_jobs"] ?? -1l, 0l)
                     unsafe {
                         delete js
@@ -805,9 +807,7 @@ def test_openai_server(t : T?) {   // nolint:STYLE038 — one live server sessio
             }
             // a load that panics inside load_model answers 400, not a dead server (the next cell
             // proves the tick thread survived)
-            var tderr = ""
-            let td = temp_directory(tderr)
-            let junk = to_generic_path(path_join(empty(td) ? "/tmp" : td, "dasllama_test_junk.gguf"))
+            let junk = to_generic_path(path_join(test_temp_dir(), "dasllama_test_junk.gguf"))
             fwrite(junk, "not a gguf at all")
             POST("{base_url}/v1/models/load", "\{\"path\":\"{junk}\"}") $(resp) {
                 t |> equal(int(resp.status_code), int(http_status.BAD_REQUEST), "a corrupt GGUF load answers 400")
@@ -946,7 +946,7 @@ def private ascii_only(s : string) : bool {
     return ascii
 }
 
-let TEST_PORT_PRESERVE = 18190   // 18140-18141 are the bench and catalog cells', 18150-18157 test_openai_server_mtp.das's
+let TEST_PORT_PRESERVE = 18190   // 18141 is the catalog cell's, 18150-18157 test_openai_server_mtp.das's
 let QWEN3_PATH = path_join(models_dir(), "Qwen3-0.6B-Q8_0.gguf")
 
 [test(description = "preserve_thinking replays the think block so the next turn attaches the whole first exchange off the prefix cache", timeout = 1200)]
@@ -1263,156 +1263,6 @@ def test_openai_server_checkpoint_bytes(t : T?) {
             let b1 = chat_usage(base_url, "\{\"messages\":[\{\"role\":\"system\",\"content\":\"{sys}\"},\{\"role\":\"user\",\"content\":\"What is two plus two? One word.\"}],{kw}}")
             t |> success(a1.prompt > 16 && b1.cached == 0, "under a 1 MB budget A's opening did not outlive A's finished turn: B attaches nothing ({b1.cached} cached of {b1.prompt}); the 32-checkpoint boot attaches the opening")
         }
-    }
-}
-
-let TEST_PORT_BENCH = 18140   // 18097/18098/18099/18101/18102/18120/18121/18131/18135-18139 are the other server suites'
-
-//! the state GET /bench reports, "" on any failure
-def private bench_state(base_url : string) : string {
-    var state = ""
-    GET("{base_url}/bench") $(resp) {
-        if (resp != null && resp.status_code == http_status.OK) {
-            var err : string
-            var js = read_json(string(resp.body), err)
-            state = js?["state"] ?? ""
-            unsafe {
-                delete js
-            }
-        }
-    }
-    return state
-}
-
-[test(description = "the in-process bench reports pp512 and tg128 on the served model while the text routes hold and leaves its card in the history folder, and a context below pp512 refuses the run", timeout = 1200)]
-def test_bench_inprocess(t : T?) {   // nolint:STYLE038 — one live server session per test: every endpoint assertion runs against that one boot
-    t |> run("the in-process bench: pp512 and tg128 on the served model, the text routes holding meanwhile (needs tinyllama q8)") @(t : T?) {
-        if (!jit_enabled()) {
-            t |> skip("interpreted (dasLLAMA server test is JIT-only)")
-            return
-        }
-        if (!stat(MODEL_PATH).is_valid) {
-            t |> skip("{base_name(MODEL_PATH)} not present (set DASLLAMA_MODELS_DIR)")
-            return
-        }
-        let slot_dir = path_join(test_temp_dir(), "dasllama_slot_bench")
-        mkdir(slot_dir)
-        let history = to_generic_path(path_join(test_temp_dir(), "dasllama_bench_history_{ref_time_ticks()}"))
-        mkdir(history)
-        let history_was = env_value_of("DASLLAMA_BENCH_HISTORY")
-        set_env_variable("DASLLAMA_BENCH_HISTORY", history)   // the server's context reads it at its start: the run's card stays out of the box's own history
-        with_llama_server(MODEL_PATH, TEST_PORT_BENCH, MetalMode.off, 64l, -1l, 0l, slot_dir) $(base_url) {
-            GET("{base_url}/bench") $(resp) {   // no daslang and no lcpp_bin registered: the in-process mode
-                t |> equal(int(resp.status_code), int(http_status.OK))
-                var err : string
-                var js = read_json(string(resp.body), err)
-                t |> equal(js?["state"] ?? "", "idle")
-                t |> equal(js?["mode"] ?? "", "inprocess", "a server with nothing to spawn benches in process")
-                unsafe {
-                    delete js
-                }
-            }
-            POST("{base_url}/bench", "") $(resp) {
-                t |> equal(int(resp.status_code), int(http_status.ACCEPTED), "the run starts")
-            }
-            var state = bench_state(base_url)
-            t |> equal(state, "running", "the run is observed running right after the start")
-            if (state == "running") {   // the holds, while it runs: the text and embedding routes 503, the switching and bake routes 409
-                POST("{base_url}/v1/chat/completions", "\{\"messages\":[\{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4}") $(resp) {
-                    if (resp != null) {
-                        t |> equal(int(resp.status_code), int(http_status.SERVICE_UNAVAILABLE), "a chat during the run is held")
-                        t |> success(find(string(resp.body), "benchmark is running") >= 0, "and the reply says why: {resp.body}")
-                    }
-                }
-                POST("{base_url}/v1/embeddings", "\{\"input\":\"hi\"}") $(resp) {
-                    t |> equal(int(resp.status_code), int(http_status.SERVICE_UNAVAILABLE), "an embedding during the run is held")
-                }
-                POST("{base_url}/v1/models/activate", "\{\"model\":\"test-llm\"}") $(resp) {
-                    t |> equal(int(resp.status_code), int(http_status.CONFLICT), "a model switch during the run is refused")
-                }
-                POST("{base_url}/bake", "") $(resp) {
-                    t |> equal(int(resp.status_code), int(http_status.CONFLICT), "a bake during the run is refused")
-                }
-                POST("{base_url}/cache/drop", "") $(resp) {
-                    t |> equal(int(resp.status_code), int(http_status.CONFLICT), "a cache drop during the run is refused")
-                }
-                POST("{base_url}/slots/0?action=erase", "") $(resp) {
-                    t |> equal(int(resp.status_code), int(http_status.CONFLICT), "a slot route during the run is refused")
-                }
-            }
-            let started = ref_time_ticks()
-            while (state == "running" && int64(get_time_usec(started)) < 240000000l) {
-                sleep(500u)
-                state = bench_state(base_url)
-            }
-            t |> equal(state, "done", "the run finished")
-            GET("{base_url}/bench") $(resp) {
-                var err : string
-                var js = read_json(string(resp.body), err)
-                let r = js?["result"]
-                t |> success(r != null, "a result is reported")
-                if (r != null) {
-                    t |> equal(r?["mode"] ?? "", "inprocess")
-                    let pp : double = r?["ours_pp"] ?? 0.0lf
-                    let tg : double = r?["ours_tg"] ?? 0.0lf
-                    t |> success(pp > 0.0lf, "pp512 measured: {pp} tok/s")
-                    t |> success(tg > 0.0lf, "tg128 measured: {tg} tok/s")
-                    t |> equal(int(r?["npl"] ?? 0l), 4, "the slot serves four streams, so the batched row rides host-cached through the CPU batched stack")
-                    let tgb : double = r?["ours_tgb"] ?? 0.0lf
-                    t |> success(tgb > 0.0lf, "tg128@4 measured: {tgb} tok/s summed")
-                    t |> success(find(r?["ref_cmd"] ?? "", "llama-batched-bench") >= 0, "the batched reference's command line rides along")
-                    t |> equal(int(r?["reps"] ?? 0l), 3, "three reps per row")
-                    t |> success(find(r?["ref_cmd"] ?? "", "llama-bench") >= 0, "the llama-bench comparison line rides along")
-                    t |> equal(r?["model"] ?? "", "test-llm", "the row names the slot it ran on")
-                    t |> equal(r?["backend"] ?? "", "cpu", "the harness serves on the CPU, and the row says so")
-                    t |> success(find(r?["ref_cmd"] ?? "", "-ngl 0") >= 0, "so the comparison line asks llama.cpp for the CPU too")
-                    t |> equal(r?["kv"] ?? "", "f16", "the row names the slot's KV codec")
-                    t |> equal(r?["exec"] ?? "", "jit", "and the exec tier it ran under")
-                    t |> success(!empty(r?["tune"] ?? ""), "and the tune state: {r?["tune"] ?? ""}")
-                    t |> success(int(r?["threads"] ?? 0l) > 0, "and the lanes it dispatched on")
-                    t |> success((r?["theirs_pp"]).value is _null && (r?["record"]).value is _null, "an in-process result carries no llama.cpp row and no record")   // a missing key reads as the null sentinel, never a null pointer
-                }
-                let logs = js?["log"]
-                var sanity = false
-                var warned = false
-                var carded = false
-                if (logs != null && logs is _array) {
-                    for (lv in logs as _array) {
-                        let line : string = lv ?? ""
-                        sanity = sanity || find(line, "sanity (pp512)") >= 0
-                        warned = warned || find(line, "the device handed back") >= 0
-                        carded = carded || (find(line, "card: {history}/") == 0 && find(line, "-server_bench-") > 0)
-                    }
-                }
-                t |> success(carded, "the run's card is written under the folder the knob names, and the log says where")
-                t |> success(sanity, "the pp warmup passed the logit sanity check and said so")
-                t |> success(!warned, "a CPU slot's rows pass nothing to the CPU from a GPU: no warning line")
-                unsafe {
-                    delete js
-                }
-            }
-            POST("{base_url}/v1/chat/completions", "\{\"messages\":[\{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4}") $(resp) {
-                t |> equal(int(resp.status_code), int(http_status.OK), "the text routes serve again once the run is done")
-            }
-            // a default slot whose context is shorter than the pp row is refused, not prefilled into a
-            // capacity panic (a runtime load of a second file, activated, so it is the default)
-            t |> run("a context below pp512 refuses the run (needs SmolLM2-135M q8)") @(t : T?) {
-                let smol = to_generic_path(path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf"))
-                if (!stat(smol).is_valid) {
-                    t |> skip("{base_name(smol)} not present (set DASLLAMA_MODELS_DIR)")
-                    return
-                }
-                POST("{base_url}/v1/models/load", "\{\"path\":\"{smol}\",\"id\":\"smol-256\",\"ctx\":256,\"activate\":true}") $(resp) {
-                    t |> equal(int(resp.status_code), int(http_status.OK), "a 256-token slot loads and becomes the default")
-                }
-                POST("{base_url}/bench", "") $(resp) {
-                    t |> equal(int(resp.status_code), int(http_status.BAD_REQUEST), "a context below pp512 refuses the run")
-                    t |> success(find(string(resp.body), "context is 256") >= 0, "and names the context: {resp.body}")
-                }
-            }
-        }
-        set_env_variable("DASLLAMA_BENCH_HISTORY", history_was)
-        rmdir_rec(history)
     }
 }
 

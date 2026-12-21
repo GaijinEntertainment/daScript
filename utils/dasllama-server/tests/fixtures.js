@@ -28,7 +28,6 @@ const GET_MAP = {
     '/config': 'config',
     '/exchange': 'exchange',
     '/exchange/matches': 'matches',
-    '/bench': 'bench',
     '/v1/images': 'images',
     '/catalog': 'catalog',
 };
@@ -42,7 +41,6 @@ async function mockServer(page, opts = {}) {
         config: opts.config ?? fx('config'),
         exchange: opts.exchange ?? fx('exchange'),
         matches: opts.matches ?? { reachable: false },
-        bench: opts.bench ?? fx('bench_idle'),
         images: opts.images ?? fx('images'),
         catalog: opts.catalog ?? fx('catalog_idle'),
         // POST pathname -> {status, json}, or {status, body, contentType} for a captured
@@ -94,8 +92,8 @@ async function mockServer(page, opts = {}) {
     return posts;
 }
 
-// The page has three independent load chains (stats poll, loadExchange().then(loadConfig),
-// bench probe). Returning on the badge alone lets a test act before the config form and
+// The page has two independent load chains (stats poll, loadExchange().then(loadConfig)).
+// Returning on the badge alone lets a test act before the config form and
 // exchange policy exist — so also wait out the chains whose fixture will render (a fixture
 // served as an error is deliberate: its test owns the not-loaded state).
 async function openControl(page, opts = {}) {
