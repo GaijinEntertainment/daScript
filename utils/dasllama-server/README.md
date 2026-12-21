@@ -679,6 +679,9 @@ A GPU slot steps only while it holds the card. Its work waits while another slot
 the card moves to it once that slot drains, and its streams resume there from their saved rows.
 A re-arm that lands no whole-model driver, or a wait past five minutes, finishes the waiting
 streams and requests with an error naming why (`slot_waits_for_card`) - none steps on the host.
+A slot with no weight plane on the host whose re-arm landed no driver answers every later
+request with the same error and re-arms at its next switch-in, once another slot has held the
+card.
 
 ### Valid UTF-8 replies {#utf8-replies}
 
