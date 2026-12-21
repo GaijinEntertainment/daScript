@@ -3943,6 +3943,23 @@ def private rdec_take_mirror(t : Model; var s : Session; r, pos : int64) {
     rdec_host_mark(s, true)   // the host still holds everything the mirror does
 }
 
+//! region `r` holds `s`'s rows under `pos`: the owner's in place (true), or the host's taken up. An owner short of `pos` is a
+//! gap that fails by name, unless `host_serves` and its host is current; rows another session superseded before their
+//! hydration panic, naming the `seat`
+[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan")]
+def private rdec_region_rows_to(t : Model; var s : Session; r, pos : int64; host_serves : bool; seat : string) : bool {
+    let owns = rdec_owns(s, r)
+    return true if (owns && g_rdec_regions[r].cnt >= pos)
+    if (owns && !(host_serves && s.rdec_host_current)) {
+        rdec_pass_fail(RdecPass.gap, pos, g_rdec_regions[r].cnt)
+    }
+    if (!owns && s.rdec_gen != 0l && !s.rdec_host_current) {
+        panic("dasLLAMA resident {seat}: the session's mirror rows were superseded before hydration (region {r}, gen {s.rdec_gen}, pos {pos}) - engine bug (the steal path must hydrate first)")
+    }
+    rdec_take_mirror(t, s, r, pos)
+    return false
+}
+
 //! a prefill's recurrent state into the selected region's slots before its window chain or its peel: zero for a prompt from position
 //! zero, the live state at `dn_pos` for a continuation (the owner's are in place already)
 [arch(at="../ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain")]
@@ -4033,7 +4050,7 @@ def assist_bind_rung(active, codec_ok : bool; end, cap : int64; owns : bool; nre
     return AssistBindRung.no_region
 }
 
-//! the region `s`'s round of `nr` rows from `pos` serves in, bound and holding its rows to `pos`, or -1 (another codec or past the
+//! the region `s`'s round of `nr` rows from `pos` serves in, bound with its rows under `pos` on the device, or -1 (another codec or past the
 //! region's context: a skipped round, no pass - the plain step counts its own; no free region but `taken`) - every rung before
 //! any state moves, so a refused stream steps plain after the tick's verify and takes no region from it
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-assistant-drafter")]
@@ -4045,7 +4062,7 @@ def gpu_resident_assist_bind(t : Model; var s : Session; pos, nr : int64; taken 
     return -1l if (rung != AssistBindRung.bind)
     let r = rdec_bind_region(t, s)
     return -1l if (r < 0l)
-    rdec_row_bind(t, s, r, pos, 0l, "assistant")
+    rdec_row_bind(t, s, r, pos, "assistant decode")
     return r
 }
 
@@ -4899,22 +4916,13 @@ def private vulkan_resident_decode_go(t : Model; var s : Session; token, pos : i
     if (r < 0l) {
         return false
     }
-    if (!rdec_owns(s, r) || pos > g_rdec_regions[r].cnt) {
-        if (rdec_owns(s, r)) {
-            return rdec_pass_fail(RdecPass.gap, pos, g_rdec_regions[r].cnt)
-        }
-        if (s.rdec_gen != 0l && !s.rdec_host_current) {
-            panic("dasLLAMA resident decode: session's mirror rows were superseded before hydration - engine bug (the steal path must hydrate first)")
-        }
-        rdec_take_mirror(t, s, r, pos)
-    }
     if (c.recr_mask != 0ul) {
         if (pos != 0l && pos != s.dn_pos) {
             rdec_pass_once(RdecPass.rewind, pos, s.dn_pos)
             return false
         }
-        rdec_dn_row_own(s, c, pos)
     }
+    rdec_row_bind(t, s, r, pos, "one-row decode")
     rdec_block_caps_sync(t)
     let dim = c.dim
     let gathered = g_rdec_emb_gpu && !g_rdec_experts_host   //! the one-row command gathers the row off the token id; the split command reads the host's
@@ -7700,19 +7708,9 @@ def private rdec_prefill_region(t : Model; var s : Session; start_pos : int64) :
     if (start_pos == 0l || r < 0l) {
         return r
     }
-    let owns = rdec_owns(s, r)
-    if (owns && g_rdec_regions[r].cnt >= start_pos) {
+    if (rdec_region_rows_to(t, s, r, start_pos, true, "prefill")) {
         rdec_rows_hold(s, r, start_pos)   // rows past the start are dead: the windows rewrite them
-        return r
     }
-    if (owns && !s.rdec_host_current) {
-        rdec_pass_fail(RdecPass.gap, start_pos, g_rdec_regions[r].cnt)   //! our own region short of the start
-        return -1l
-    }
-    if (!owns && s.rdec_gen != 0l && !s.rdec_host_current) {
-        panic("dasLLAMA resident prefill: session's mirror rows were superseded before hydration - engine bug (the steal path must hydrate first)")
-    }
-    rdec_take_mirror(t, s, r, start_pos)
     return r
 }
 
@@ -8022,15 +8020,9 @@ def private rdec_batch_ple_row(t : Model; ws : BatchWorkspace; i : int64) {
     rdec_ple_side_rows(t, g_rdec_one_tok, 1l, ws, i * t.config.n_layers * t.config.n_embd_per_layer)
 }
 
-//! batch row `i`'s session takes region `r` at `pos` (the host's rows up where it does not own them; rows another session
-//! superseded before their hydration panic, naming the `form` of decode) and owns its recurrent slot
-def private rdec_row_bind(t : Model; var s : Session; r, pos, i : int64; form : string) {
-    if (!rdec_owns(s, r) || g_rdec_regions[r].cnt != pos) {
-        if (!rdec_owns(s, r) && s.rdec_gen != 0l && !s.rdec_host_current) {
-            panic("dasLLAMA resident {form} decode: row {i}'s mirror rows were superseded before hydration (region {r}, gen {s.rdec_gen}, pos {pos}) - engine bug (the steal path must hydrate first)")
-        }
-        rdec_take_mirror(t, s, r, pos)
-    }
+//! a row's session takes region `r` at `pos` (`rdec_region_rows_to`, a gap failing by name) and owns its recurrent slot
+def private rdec_row_bind(t : Model; var s : Session; r, pos : int64; seat : string) {
+    rdec_region_rows_to(t, s, r, pos, false, seat)
     if (t.config.recr_mask != 0ul) {
         rdec_dn_row_own(s, t.config, pos)
     }
@@ -8070,7 +8062,7 @@ def private rdec_batch_rows_at_once(t : Model; ws : BatchWorkspace; var sessions
         if (r < 0l || rdec_region_repeats(g_rdec_bregs, i, r)) {   //! no region, or two rows one region: the row-at-a-time loop resyncs between them
             return false
         }
-        rdec_row_bind(t, s, r, ws.positions[i], i, "batch")
+        rdec_row_bind(t, s, r, ws.positions[i], "batch decode")
         g_rdec_bregs[i] = r
         if (t.config.hyper_conn && has_ple_ngram(t.config) && !s.ple_ring_device) {
             rdec_select_region(r)
@@ -8279,9 +8271,9 @@ def private vulkan_resident_batch_decode_go(t : Model; var ws : BatchWorkspace; 
         let r = rdec_bind_region(t, s)
         if (r < 0l) {
             rdec_unland_picks(sessions, i)
-            return false   //! the per-row path redoes the whole step or fails by name: rows already stepped here rewrite the same position, and their regions resync from the host
+            return false   //! the per-row path redoes the whole step or fails by name: rows already stepped here rewrite the same position in place
         }
-        rdec_row_bind(t, s, r, ws.positions[i], i, "row-at-a-time")
+        rdec_row_bind(t, s, r, ws.positions[i], "row-at-a-time decode")
         if (hc) {
             rdec_hc_row_pre_step(t, s, ws, i, false)
         }
