@@ -1764,8 +1764,8 @@ namespace das {
         }
         template <typename QQ>
         __forceinline bool first(Context * __context__, QQ * & i) {
-            context = __context__;
             array_lock(*__context__, *that, /*at*/nullptr);
+            context = __context__;
             i = (QQ *)that->data;
             return i != (QQ *)array_end;
         }
@@ -1797,8 +1797,8 @@ namespace das {
         }
         template <typename QQ>
         __forceinline bool first ( Context * __context__, const QQ * & i ) {
-            context = __context__;
             array_lock(*__context__, *(Array *)(that), /*at*/nullptr); // technically we don't need for the const array, but...
+            context = __context__;
             i = (const QQ *) that->data;
             return i!=(const QQ *)array_end;
         }
