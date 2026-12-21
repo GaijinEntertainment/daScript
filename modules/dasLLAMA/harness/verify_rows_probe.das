@@ -3,11 +3,12 @@ options stack = 524288   // every dasLLAMA program root takes this budget (optio
 options persistent_heap
 options _dasllama_internal = true
 
-// The same-slab verify against the one-row step on the armed GPU home: a plain greedy walk of the prompt records every
-// step's logits, then the same walk again through speculative rounds whose drafts are the plain walk's own next tokens (an
-// oracle in the block drafter's seat), at each depth of --rows. A row reports the verify's wall a round against the plain
-// steps it replaces, and how far the verify's rows sit from the one-row steps' logits: the widest difference as a share of the
-// step's largest logit, the rows whose pick differs, and the narrowest top-two margin among the plain steps.
+// The same-slab verify against the one-row step on the armed GPU home: under an oracle in the block drafter's seat, a plain
+// greedy walk of the prompt records every step's logits, then the same walk again through speculative rounds whose drafts
+// are the plain walk's own next tokens, at each depth of --rows. Both walks' prompts run the prefill window an attached
+// drafter takes, so the plain steps and the verify start from one prefill. A row reports the verify's wall a round against
+// the plain steps it replaces, and how far the verify's rows sit from the one-row steps' logits: the widest difference as a
+// share of the step's largest logit, the rows whose pick differs, and the narrowest top-two margin among the plain steps.
 //
 //   DASLLAMA_GPU=1 [DASLLAMA_CUDA=1] bin/daslang -jit modules/dasLLAMA/harness/verify_rows_probe.das -- -m <model.gguf>
 //       [--rows 1,3,7] [--steps 96] [--ctx 8192] [--prompt "<text>"]
@@ -22,7 +23,7 @@ require ?cuda dasllama/dasllama_cuda_common   // nolint:STYLE030,LINT019 - the l
 require ?cuda _cuda_time   // nolint:STYLE030,LINT019 - the profile rail's report, inside the CUDA half
 require _forced_drafter   // the oracle drafter in the block drafter's seat
 require _prompt_files   // id_list
-require ../tests/_compares.das   // top2_margin, logits_maxabs
+require ../tests/_compares.das   // top2_margin, live_maxabs
 require daslib/jobque_boost
 require daslib/clargs
 require math
@@ -185,6 +186,7 @@ def private run(a : Args) : int {   // nolint:STYLE038 — one linear measuremen
         plain_logits |> resize(int64(a.steps + 1) * vocab)
         var margin = 1.0
         {
+            attach_forced_drafter([0l], deepest)
             var s <- create_session(m)
             eval(m, s, prompt)
             var one : array<int64>
@@ -194,7 +196,7 @@ def private run(a : Args) : int {   // nolint:STYLE038 — one linear measuremen
                 for (e in range64(vocab)) {
                     plain_logits[int64(i) * vocab + e] = s.logits[e]
                 }
-                margin = min(margin, top2_margin(s.logits, vocab) / max(logits_maxabs(s.logits), 1.0e-30))
+                margin = min(margin, top2_margin(s.logits, vocab) / max(live_maxabs(s.logits), 1.0e-30))
                 let tok = parallel_argmax(s.logits, vocab)
                 g_forced_seq |> push(tok)
                 break if (i == a.steps)
@@ -213,7 +215,6 @@ def private run(a : Args) : int {   // nolint:STYLE038 — one linear measuremen
             print("plain: {a.steps} steps at {plain_ms:.2f} ms ({1000.0lf / plain_ms:.1f} tok/s); the narrowest top-two margin {margin * 100.0:.3f}% of the step's largest logit\n")
             delete one
             delete s
-            attach_forced_drafter([0l], deepest)
             for (d in depths) {
                 set_mtp_depth(d)
                 if (a.census) {

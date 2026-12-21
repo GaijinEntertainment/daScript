@@ -22,6 +22,7 @@ require ?cuda _cuda_time   // nolint:STYLE030,LINT019 - the profile rail's repor
 require ?das_metal dasllama/dasllama_metal_mtp_gemma   // nolint:STYLE030,LINT019 - the assistant drafter's Metal arm registers at init
 require ../performance/profile_common.das   // nolint:STYLE029,LINT019 - tune_gate, inside the das_metal half
 require _prompt_files   // read_ids, read_lines
+require ../tests/_compares.das   // pick_gap_rel: a parting's gap as a share of the step's largest live logit
 require _row_stats   // spread_of: a --race candidate's median and range
 require daslib/clargs
 require daslib/linq   // sequence_equal: a --race walk's ids against the first walk's
@@ -32,7 +33,8 @@ require daslib/strings_boost
 
 // The speculative round - the DFlash2 block drafter with -r, the trunk's own NextN head without - against the plain walk of
 // the same sampler: the same prompt, the same budget, the same seed. Three accept modes
-// (ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-sampled-drafts, #nextn-draft-temp): greedy (ids equal by construction), sample
+// (ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-sampled-drafts, #nextn-draft-temp): greedy (ids equal up to a near-tie: a parting
+// is replayed and its gap printed, and a walk parting past NEAR_TIE_REL of the step's largest logit exits 2), sample
 // (the exact draw-and-compare walk; ids equal where the verify's rows and the plain steps' give the draws one distribution)
 // and residual (rejection sampling, the drafter at --draft-temp; distributed as the plain stream, not token-equal to it).
 // Each prints tokens a round, drafts accepted of drafted, both walks' decode tok/s and both texts. --prompts runs one
@@ -276,6 +278,41 @@ def private walk_spec(a : Args; m : Model; prompt : array<int64>; var stops : ar
     return <- w
 }
 
+//! how far under the plain walk's pick a greedy speculative walk's may sit where the two part, as a share of the step's largest
+//! logit: the verify's rows and the one-row step round this far apart (`../ARCHITECTURE_CPU_KERNELS.md`) - the E2B Q8_0 trunk
+//! under DFlash2 on the RTX 5060 Ti's CUDA home reads the rows 0.06 apart and parts at 0.012
+let private NEAR_TIE_REL = 0.06
+
+//! how far the speculative walk's id at the parting `at` sits under the plain walk's, as a share of the step's largest live
+//! logit (`pick_gap_rel`), read on the plain walk's own one-row step replayed
+def private parting_gap_rel(m : Model; prompt : array<int64>; p : PairWalk; at : int64) : float {
+    var s = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
+    eval(m, s, prompt)
+    var one : array<int64>
+    one |> resize(1l)
+    for (i in range64(at)) {
+        one[0] = p.plain[i]
+        eval(m, s, one)
+    }
+    let gap = pick_gap_rel(s.logits, p.plain[at], p.spec.ids[at])
+    delete one
+    delete s
+    return gap
+}
+
+//! whether a greedy pair's walks, parting at their id `at`, part past a near-tie: the speculative pick more than
+//! `NEAR_TIE_REL` under the plain pick at that step (the gap printed), or the step's row holding a NaN
+def private parted_past_tie(m : Model; prompt : array<int64>; p : PairWalk; at : int64) : bool {
+    let gap = parting_gap_rel(m, prompt, p, at)
+    if (is_nan(gap)) {
+        print("parted at {at}: the plain walk's step holds a NaN logit\n")
+        return true
+    }
+    let tie = gap <= NEAR_TIE_REL
+    print("parted at {at}: the speculative pick sits {fmt(":.3f", double(gap) * 100.0lf)}% of the step's largest logit under the plain pick - {tie ? "a near-tie" : "past a near-tie"}\n")
+    return !tie
+}
+
 //! the leading ids both walks share
 def private ids_equal(p : PairWalk) : int64 {
     var same = 0l
@@ -294,7 +331,7 @@ def private mode_line(a : Args) {
     print("mode {a.mode}: temp {params.temp} top-p {params.top_p} top-k {params.top_k}, draft temp {draft_temp}, seed {a.seed}, depth {depth}\n")
 }
 
-//! one prompt's two walks reported; 2 where a greedy walk's ids part from the plain walk's
+//! one prompt's two walks reported; 2 where a greedy walk's ids part from the plain walk's past a near-tie
 def private walk_one(a : Args; m : Model; prompt : array<int64>) : int {
     var none : array<int64>
     var inscope p <- walk_pair(a, m, prompt, none)
@@ -318,7 +355,7 @@ def private walk_one(a : Args; m : Model; prompt : array<int64>) : int {
     var rc = 0
     if (same < min(long_length(p.plain), long_length(w.ids))) {
         print("{a.mode == "residual" ? "diverged (rejection sampling's draws are not the plain stream's)" : "MISMATCH"} at {same}: plain {p.plain[same]} vs speculative {w.ids[same]}\n")
-        if (a.mode == "greedy") {
+        if (a.mode == "greedy" && parted_past_tie(m, prompt, p, same)) {
             rc = 2
         }
     }
@@ -463,7 +500,7 @@ def private census_report(rounds : int64) {
 }
 
 //! every --prompts line's two walks, `ctx` ahead of each, pooled: tokens a round, drafts accepted, the mean decode a request
-//! (the first draw to the last id) and the pooled rate of both walks; 2 where a greedy walk's ids part from the plain walk's
+//! (the first draw to the last id) and the pooled rate of both walks; 2 where a greedy walk's ids part from the plain walk's past a near-tie
 def private walk_pool(a : Args; m : Model; ctx : array<int64>) : int {
     var inscope questions <- read_lines(a.prompts)
     var inscope tools <- empty(a.tools) ? array<string>() : read_lines(a.tools)
@@ -481,13 +518,19 @@ def private walk_pool(a : Args; m : Model; ctx : array<int64>) : int {
     var drafted = 0l
     var accepted = 0l
     var parted = 0
+    var past_tie = 0
     for (q, i in questions, count()) {
         var turn <- chat_turn(m, q, tools)
         var prompt := ctx
         prompt |> push_from(turn.ids)
         var inscope p <- walk_pair(a, m, prompt, turn.stops)
         let same = ids_equal(p)
-        parted += same < min(long_length(p.plain), long_length(p.spec.ids)) ? 1 : 0
+        if (same < min(long_length(p.plain), long_length(p.spec.ids))) {
+            parted++
+            if (a.mode == "greedy" && parted_past_tie(m, prompt, p, same)) {
+                past_tie++
+            }
+        }
         print("prompt {i}: {length(prompt)} ids; plain {length(p.plain)} ids in {fmt(":.1f", double(p.plain_us) / 1000.0lf)} ms, spec {length(p.spec.ids)} ids in {fmt(":.1f", double(p.spec.gen_us) / 1000.0lf)} ms, {p.spec.rounds} rounds, accepted {p.spec.accepted} of {p.spec.drafted}, ids equal {same}\n")
         print("  spec: {one_line(decode(m, p.spec.ids))}\n")
         plain_ids += long_length(p.plain)
@@ -504,7 +547,7 @@ def private walk_pool(a : Args; m : Model; ctx : array<int64>) : int {
     let pct = drafted > 0l ? double(accepted) * 100.0lf / double(drafted) : 0.0lf
     print("POOLED tokens a round {fmt(":.3f", tokens_a_round(accepted, rounds))} over {rounds} rounds; drafts accepted {accepted} of {drafted} ({fmt(":.1f", pct)}%)\n")
     print("POOLED speculative {spec_ids} ids, {fmt(":.1f", double(spec_us) / 1000.0lf / n)} ms a request, {fmt(":.2f", tok_per_s(spec_ids, spec_us))} tok/s; plain {plain_ids} ids, {fmt(":.1f", double(plain_us) / 1000.0lf / n)} ms a request, {fmt(":.2f", tok_per_s(plain_ids, plain_us))} tok/s\n")
-    print("POOLED walks whose ids part: {parted} of {length(questions)}\n")
+    print("POOLED walks whose ids part: {parted} of {length(questions)}, {past_tie} past a near-tie\n")
     static_if (typeinfo module_exists(dasllama_cuda_dflash)) {
         if (a.times && rounds > 0l) {
             cuda_times_report("a round", rounds, 0.4lf, "ms in the timed launches of the speculative walks")
@@ -535,7 +578,7 @@ def private walk_pool(a : Args; m : Model; ctx : array<int64>) : int {
             }
         }
     }
-    return parted > 0 && a.mode == "greedy" ? 2 : 0
+    return past_tie > 0 ? 2 : 0
 }
 
 //! the one prompt a race or a single walk runs: the first --prompts line's chat turn, else --prompt-ids or the built-in text

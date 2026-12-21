@@ -205,7 +205,11 @@ chain then lands anywhere in the band the reference build's quantized CPU path l
 attention form and batching, and the file's f32 chain is the reference a device chain is held to.
 A sampled speculative walk parts from the plain seeded walk where a draw lands near a boundary the
 verify row and the one-token decode place an ulp apart, on the CPU chains and on the Metal chain
-alike.
+alike. A greedy speculative walk parts from the plain greedy walk the same way, at a step whose
+top two logits sit closer than the verify's rows and the one-row step round apart: on the RTX
+5060 Ti's CUDA home the gemma-4-E2B Q8_0 trunk under its DFlash2 drafter parts where the
+runner-up sits 1.2% of the step's largest logit under the pick, the rows themselves up to 6% of it
+apart.
 
 The figures are a scratch probe's on the M5 Max (an engine build instrumented at every GEMV input,
 kept outside the tree), over `gemma-4-E2B-it-Q4_K_M.gguf` and the forced-feed cells' 48 prose ids

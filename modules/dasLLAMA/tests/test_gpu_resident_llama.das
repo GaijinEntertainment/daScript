@@ -1133,17 +1133,10 @@ def test_gpu_resident_llama_1b_iq4nl(t : T?) {
 //! window chain served the prompt, the CUDA driver every position), and the MMQ-off feed at the dense bar, the FP4 arm's control
 def private nv4_within(t : T?; r : DenseFeeds) {
     return if (!r.main.ran)
-    held_within(t, r.carrier, "{FILE_1B_NV4}: ", false)
+    dense_feeds_witness(t, FILE_1B_NV4, r, FP4_F32_DIST_REL, " [{tile_arm_tag()}]", 0.0) $(what, f) {
+        cuda_served_within(t, f.cuda, f.nprompt + long_length(f.toks), "{what}: the resident feed")
+    }
     with_dasllama_jobque_() {
-        for (f, i in r.gpu, count()) {
-            let what = "{FILE_1B_NV4} cuda prefill ({f.nprompt} tokens) and {DENSE_FED_STEPS} steps [{tile_arm_tag()}]"
-            continue if (!twin_collected(t, i, length(r.cpu), "{what}: ") || !twin_collected(t, i, length(r.f32), "{what}, the f32 chain: "))
-            t |> equal(f.prefills, 1l, "{what}: the resident window chain served the {f.nprompt}-token prompt")
-            cuda_served_within(t, f.cuda, f.nprompt + long_length(f.toks), "{what}: the resident feed")
-            f32_chain_witness(t, what, f.rows, r.cpu[i].rows, r.f32[i].rows, FP4_F32_DIST_REL) $(id) {
-                return feed_piece(f, r.cpu[i], id)
-            }
-        }
         mmq_off_within(t, r.mmq, r.cpu, "{FILE_1B_NV4} pinned CUDA_MMQ_OFF: ",
             "{FILE_1B_NV4} cuda, pinned CUDA_MMQ_OFF - the cm2 tiles over f16 activations (the FP4 arm's control): ", LOGIT_BAR_REL)
     }
@@ -1507,20 +1500,8 @@ let private LOWBIT_F32_DIST_REL = 1.0
 
 //! a low-bit 1B mint's device feeds against the f32 chain by the distance form, each prompt one window chain (every position on CUDA)
 def private lowbit_within(t : T?; r : DenseFeeds; file : string) {
-    return if (!r.main.ran)
-    held_within(t, r.carrier, "{file}: ", false)
-    with_dasllama_jobque_() {
-        for (f, i in r.gpu, count()) {
-            let what = "{file}{r.cuda ? " cuda" : ""} prefill ({f.nprompt} tokens) and {DENSE_FED_STEPS} steps"
-            continue if (!twin_collected(t, i, length(r.cpu), "{what}: ") || !twin_collected(t, i, length(r.f32), "{what}, the f32 chain: "))
-            t |> equal(f.prefills, 1l, "{what}: the resident window chain served the {f.nprompt}-token prompt")
-            if (gpu_want_cuda()) {
-                t |> equal(f.cuda, f.nprompt + long_length(f.toks), "{what}: the CUDA driver served every position of the feed")
-            }
-            f32_chain_witness(t, what, f.rows, r.cpu[i].rows, r.f32[i].rows, LOWBIT_F32_DIST_REL) $(id) {
-                return feed_piece(f, r.cpu[i], id)
-            }
-        }
+    dense_feeds_witness(t, file, r, LOWBIT_F32_DIST_REL, "", 0.0) $(what, f) {
+        feed_served_whole(t, what, f)
     }
 }
 
@@ -1869,38 +1850,38 @@ def test_gpu_resident_cuda_shutdown_drops_the_model(t : T?) {
 // - Phi-3.5-mini Q4_K_M (`test_gpu_resident_phi35_mini`): on both homes, at two regions, the regions rig's batched-step cells
 //   on a K-quant carrier - the N-row token command's K-quant GEMV leaves and its split Q8_K sites serve two rows against the
 //   sessions alone at one window and past the unsplit position, at the split bar with the one-token-off control, not bit for
-//   bit; on the CUDA home the CUDA llama carriers' forced feed (`dense_feeds`, the driver's
-//   counters and their control) at the two-window prompt alone; on its uncached CPU form, on every box, the Phi-3 prefill
+//   bit; on both homes the forced feed (`dense_feeds`) at the 40-token prompt, held by its distance from the file's f32
+//   chain (`f32_chain_witness`), and on the CUDA home the CUDA llama carriers' forced feed (the driver's counters and
+//   their control) at the two-window prompt at the llama bar; on its uncached CPU form, on every box, the Phi-3 prefill
 //   (`_chat_cells.das`); on its K-quant-native CPU form under the portable backend's pin, on every box, the fused qkv's
 //   K-quant slices at their plane offsets and the LongRoPE long factors (`_kquant_cells.das`).
 // - Phi-3.5-mini Q8_0 (`test_gpu_resident_cuda_phi35_mini_q8`, the q8 decode chain): the CUDA home's forced feed at one
 //   window and two.
 // Every test skips off the JIT, without DASLLAMA_GPU=1 on a device the driver serves, without its file under models_dir(), or
-// where a form's plan does not fit the card; the feeds without DASLLAMA_CUDA=1, a two-window feed where the prompt window is
-// not PF_WINDOW_ROWS rows.
+// where a form's plan does not fit the card; the Q8_0 file's feeds and a two-window feed without DASLLAMA_CUDA=1, a
+// two-window feed where the prompt window is not PF_WINDOW_ROWS rows.
 
 let private FILE_35 = "Phi-3.5-mini-instruct-Q4_K_M.gguf"   //! head 96: the h96 flash tile, the K-quant planes
 
-//! the K-quant file runs the two-window prompt alone: after a 40-token prompt its steps at 41 and 44 read 7.7 and 6.6% of the max logit off the CPU's (the Q8_0 file's within 0.73 of a 1.9 bar) while the one-step-off rows sit 6.5% apart, so no one bar holds both arms
-[test(description = "On Phi-3.5-mini Q4_K_M with fused qkv and gate-up planes and long-rope factors, a batched step over two sessions holds the split bar of each alone, at one window and past the unsplit position, the one-token-off control past it; on the CUDA whole-model driver, head 96 on the h96 flash tile, two-window forced-feed logits within 6 percent of max logit of the CPU chain; on the uncached CPU form, on every box, the first-turn prefill equals the hand-built Phi-3 sequence of system, user, end and assistant special ids around the encoded text token for token; on the K-quant-native portable-pinned CPU form the fused attn_qkv splits into k5 q and k slices within 1e-3 relative L2 of the file dequant, the k slice at its dim x qd source offset, and the model, its context past the original 4096, carries the file's 48 long rope factors bit for bit, apart from the short set; on the Metal home, a das_metal build, the support matrix's phi3 K-quant row derives the NEOX need, engages the three Metal paths on f16 and q8_0 K/V and its metal-overrides generate emits the portable CPU's ids, the single row past the ceiling on the narrow fused stamp within its bar; each form loads once")]
+//! the K-quant rows sit 6.6-7.7% of the max logit off the CPU q8 chain, the one-step-off rows 6.5%, so no bar on that chain holds
+//! the one-window feed; off the file's f32 chain the device reads 0.48 (CUDA) and 0.49 (Vulkan) of the CPU q8 chain's distance on
+//! the RTX 5060 Ti (4.80 and 4.98 against 10.07), the f32 rows one step off 11 times it
+let private PHI35_F32_DIST_REL = 1.0
+
+[test(description = "On Phi-3.5-mini Q4_K_M with fused qkv and gate-up planes and long-rope factors, a batched step over two sessions holds the split bar of each alone, at one window and past the unsplit position, the one-token-off control past it; on both discrete homes, head 96 on the h96 flash tile, the 40-token forced feed sits no further from the file's f32 chain than the CPU q8 chain does, the f32 rows one step off past that bound, and on the CUDA whole-model driver the two-window forced-feed logits sit within 6 percent of max logit of the CPU chain; on the uncached CPU form, on every box, the first-turn prefill equals the hand-built Phi-3 sequence of system, user, end and assistant special ids around the encoded text token for token; on the K-quant-native portable-pinned CPU form the fused attn_qkv splits into k5 q and k slices within 1e-3 relative L2 of the file dequant, the k slice at its dim x qd source offset, and the model, its context past the original 4096, carries the file's 48 long rope factors bit for bit, apart from the short set; on the Metal home, a das_metal build, the support matrix's phi3 K-quant row derives the NEOX need, engages the three Metal paths on f16 and q8_0 K/V and its metal-overrides generate emits the portable CPU's ids, the single row past the ceiling on the narrow fused stamp within its bar; each form loads once")]
 def test_gpu_resident_phi35_mini(t : T?) {
     return if (!family_on(t, "phi3"))
     var c : DenseFeeds
-    var forms <- [device_form(regions = 2l), cpu_cells_form(uncached = true), prefill_cpu_form()]
-    if (gpu_want_cuda()) {
-        dense_feeds(c, [TWO_WINDOWS])
-        forms |> push(device_form())
-    } else {
-        skip_cell(t, "{FILE_35}: the forced feed on the CUDA driver: {cuda_home_why()}")
-    }
-    forms |> push(metal_form(ctx = KERNEL_COVERAGE_CTX))
+    var forms <- [device_form(regions = 2l), cpu_cells_form(uncached = true), prefill_cpu_form(), device_form(), f32_form(),
+        metal_form(ctx = KERNEL_COVERAGE_CTX)]
+    dense_feeds(c, gpu_want_cuda() ? [40l, TWO_WINDOWS] : [40l])
     let cpu_forms = length(forms)
     metal_cpu_forms(forms, [prefill_cpu_form()])
     let matrix_cpu = length(forms) > cpu_forms   //! the matrix's CPU side rides the portable form
     var family : MatrixFamilyKept
     var ran = false
     with_cuda_mmq_winners() {
-        ran = with_cpu_and_gpu_model(t, "llm", "Phi-3.5-mini-instruct-Q4_K_M.gguf", REGIONS_RIG_CTX, forms, c.cuda) $(var m, form) {
+        ran = with_cpu_and_gpu_model(t, "llm", "Phi-3.5-mini-instruct-Q4_K_M.gguf", REGIONS_RIG_CTX, forms) $(var m, form) {
             if (form.on_metal) {
                 matrix_family_metal(t, m, form, matrix_row_phi35_k4(), family)
             } elif (alone_pass_of(form, prefill_cpu_form())) {
@@ -1919,7 +1900,9 @@ def test_gpu_resident_phi35_mini(t : T?) {
         }
     }
     if (ran) {
-        dense_feeds_within(t, FILE_35, c, LOGIT_BAR_REL)
+        dense_feeds_witness(t, FILE_35, c, PHI35_F32_DIST_REL, "", LOGIT_BAR_REL) $(what, f) {
+            feed_served_whole(t, what, f)
+        }
     }
     matrix_family_verdict(t, matrix_row_phi35_k4(), family)
     delete c

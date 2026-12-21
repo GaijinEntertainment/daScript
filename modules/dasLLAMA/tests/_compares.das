@@ -268,6 +268,29 @@ def logits_maxabs(a : array<float>) : float {
     return m
 }
 
+let SUPPRESSED_LOGIT = -1.0e30   //! a pinned id's logit on both arms
+
+//! the largest |logit| among the live ones: a suppressed id (`SUPPRESSED_LOGIT`) would set a relative bar to nonsense
+def live_maxabs(v : array<float>) : float {
+    var m = 0.0
+    for (x in v) {
+        let a = abs(x)
+        if (a < -SUPPRESSED_LOGIT * 0.1 && a > m) {
+            m = a
+        }
+    }
+    return m
+}
+
+//! how far the logit of `other` sits under the logit of `pick` in the row `v`, as a share of its largest live |logit|
+//! (`live_maxabs`); a NaN where the row holds one
+def pick_gap_rel(v : array<float>; pick, other : int64) : float {
+    for (x in v) {
+        return x if (is_nan(x))
+    }
+    return (v[pick] - v[other]) / max(live_maxabs(v), 1.0e-30)
+}
+
 //! Element-for-element equality of two id lists - the token oracles' compare, named for the sites that read it.
 def ids_equal(a, b : array<int64>) : bool => sequence_equal(a, b)
 
