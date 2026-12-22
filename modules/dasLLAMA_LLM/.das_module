@@ -4,7 +4,7 @@ require daslib/fio
 [export]
 def initialize(project_path : string) {
     let dasllama_llm_paths = [
-        "dasllama_llm", "dasllama_scheduler"
+        "dasllama_llm", "dasllama_mem_plan", "dasllama_scheduler"
     ]
     for (path in dasllama_llm_paths) {
         register_native_path("dasllama_llm", "{path}", "{project_path}/dasllama_llm/{path}.das")
