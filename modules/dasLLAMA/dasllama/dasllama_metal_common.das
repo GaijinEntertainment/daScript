@@ -2202,7 +2202,7 @@ def private kv_region_register {
     register_session_release_listener(@@kv_region_session_released)
     register_device_home_seat(DeviceHomeSeat(park = @@metal_kv_park, adopt = @@metal_kv_adopt, claim = @@metal_kv_claim,
         parked_pos = @@metal_kv_parked_pos, checkpoint = @@metal_kv_checkpoint, checkpoints = @@metal_kv_checkpoints,
-        pool_down = @@metal_kv_pool_down, pool_up = @@metal_kv_pool_up, copy = @@metal_kv_copy, fit = @@metal_kv_fit, evict_first = @@metal_kv_evict_first, floor = @@metal_kv_floor, unheld = @@metal_kv_unheld, victims = @@metal_kv_victim_claims,
+        pool_down = @@metal_kv_pool_down, pool_up = @@metal_kv_pool_up, copy = @@metal_kv_copy, fit = @@metal_kv_fit, evict_first = @@metal_kv_evict_first, floor = @@metal_kv_floor, release = @@metal_kv_release, unheld = @@metal_kv_unheld, victims = @@metal_kv_victim_claims,
         snapshot = @@metal_kv_snapshot, parked_snapshot = @@metal_kv_parked_snapshot, snaps = @@metal_dn_snaps_pick))
     register_gpu_home_shared(@@kv_region_install_room)
     kv_region_install_room()
@@ -2421,12 +2421,10 @@ def private kv_region_bind(t : Model; s : Session) {
         if (!victim.found) {
             kv_no_region_panic()
         }
-        kv_region_quiesce()   //! no step in flight or encoded ahead writes the slice that changes hands
-        if (victim.claim != 0l) {   //! a slice's recurrent state goes with it
-            kv_region_release(g_parked[victim.claim])
-            g_parked |> erase(victim.claim)
-            g_dn_parked |> erase(victim.claim)
+        if (victim.claim != 0l) {
+            metal_kv_release(victim.claim)
         } else {
+            kv_region_quiesce()   //! no step in flight or encoded ahead writes the slice that changes hands
             kv_region_release(g_kv_regions[victim.uid])
             g_kv_regions |> erase(victim.uid)
             g_dn_slots |> erase(victim.uid)
@@ -2456,6 +2454,17 @@ def private metal_kv_park(var s : Session) : int64 {
     g_parked[claim] = mr
     dn_slot_park(s.uid, claim)
     return claim
+}
+
+//! `DeviceHomeSeat.release`: parked `claim`'s slice goes back to the arena, its recurrent state with it; nothing where no
+//! slice is parked under it
+[cold_path]
+def private metal_kv_release(claim : int64) {
+    return if (!key_exists(g_parked, claim))
+    kv_region_quiesce()   //! no step in flight or encoded ahead writes the slice that changes hands
+    kv_region_release(g_parked[claim])
+    g_parked |> erase(claim)
+    g_dn_parked |> erase(claim)
 }
 
 //! `DeviceHomeSeat.adopt`: the first `npos` rows parked `claim` holds become fresh session `s`'s, its slice pinned under

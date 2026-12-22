@@ -4247,6 +4247,7 @@ struct DeviceHomeSeat {
     fit : function<(t : Model; kdt, vdt : KVDtype; sessions : int64; pool_bytes : uint64; snaps : int) : DeviceFit>   //! the device memory `sessions` streams, their recurrent slices keeping `snaps` checkpoint rows, and a pool of `pool_bytes` take
     evict_first : function<(claim : int64; first : bool) : void>                                   //! a parked claim's slice taken ahead of the least recently used, or back in its order
     floor : function<(claim : int64) : int64>                                                      //! the fewest rows a copy or an adoption of a claim takes
+    release : function<(claim : int64) : void>                                                     //! a parked claim given up: its slice is free, its rows gone
     unheld : function<() : int64>                                                                  //! the slices no live session and no parked claim holds
     victims : function<(n : int) : array<int64>>                                                  //! the claims the next `n` fresh sessions take the regions of
     snapshot : function<(var s : Session; at : int64; var into : DnSnapshot) : DnSnapshot>        //! a live session's recurrent state at `at`, off the device
@@ -4282,6 +4283,11 @@ def device_home_park(var s : Session) : int64 => invoke(device_home_seat().park,
 
 //! the seated home's adopt (`DeviceHomeSeat.adopt`)
 def device_home_adopt(var s : Session; claim, npos : int64) : bool => invoke(device_home_seat().adopt, s, claim, npos)
+
+//! the seated home gives parked `claim` up (`DeviceHomeSeat.release`)
+def device_home_release(claim : int64) {
+    invoke(device_home_seat().release, claim)
+}
 
 //! the seated home's claim of a live `s` (`DeviceHomeSeat.claim`)
 def device_home_claim(s : Session) : int64 => invoke(device_home_seat().claim, s)

@@ -8694,6 +8694,14 @@ def gpu_device_kv_evict_first_(claim : int64; first : bool) {
     }
 }
 
+//! parked `claim` given up: the home that keeps its own regions frees its slice (`DeviceHomeSeat.release`); a mirror region
+//! is free from its park on
+def gpu_device_kv_release_(claim : int64) {
+    if (claim < 0l && device_home_seated()) {
+        device_home_release(claim)
+    }
+}
+
 //! the fewest rows a copy or an adoption of a negative `claim` takes on the home that keeps its own regions - its ring's floor
 //! (`DeviceHomeSeat.floor`); 0 off it
 def gpu_device_kv_floor_(claim : int64) : int64 => claim < 0l && device_home_seated() ? device_home_floor(claim) : 0l

@@ -2484,23 +2484,25 @@ def private handle_embeddings(js : JsonValue?; var resp : Reply) : http_status {
 def private streams_busy() : bool =>
     total_active() > 0l || total_queued() > 0l || g_asr_pending > 0 || g_media_pending > 0 || g_emb_pending > 0
 
-//! ``POST /cache/drop``: every slot's prompt cache - the donated pages and a recurrent model's checkpoints -
-//! goes back to its pool, so the next request prefills cold on a server that keeps its model loaded. A
-//! bench that replays the same requests on one server starts each phase here instead of booting a server a
-//! phase. The counters stay. 409 while a stream or an upload holds the engine.
+//! ``POST /cache/drop``: every slot's prompt cache - the donated pages, a recurrent model's checkpoints
+//! and the finished turns parked in GPU regions - is let go, so the next request prefills cold on a server
+//! that keeps its model loaded. A bench that replays the same requests on one server starts each phase here
+//! instead of booting a server a phase. The counters stay. 409 while a stream or an upload holds the engine.
 def private handle_cache_drop(var resp : Reply) : http_status {
     if (streams_busy()) {
         return resp |> JSON(error_body("streams are live (active {total_active()}, queued {total_queued()}) — retry when idle", "busy"), http_status.CONFLICT)
     }
     var pages = 0l
     var states = 0l
+    var parked = 0l
     for (s in g_slots) {
-        pages += prefix_held_groups(s.sched.prefix)
-        states += long_length(s.sched.prefix.states)
-        prefix_release(s.sched.prefix, s.sched.pool)
+        let gone = cache_drop(s.sched)
+        pages += gone.pages
+        states += gone.checkpoints
+        parked += gone.parked
     }
-    to_log(LOG_INFO, "dasllama-server: prompt cache dropped via POST /cache/drop - {pages} pages, {states} checkpoints over {length(g_slots)} slot(s)\n")
-    return resp |> JSON("\{\"ok\":true,\"pages_dropped\":{pages},\"checkpoints_dropped\":{states}}", http_status.OK)
+    to_log(LOG_INFO, "dasllama-server: prompt cache dropped via POST /cache/drop - {pages} pages, {states} checkpoints, {parked} parked turns over {length(g_slots)} slot(s)\n")
+    return resp |> JSON("\{\"ok\":true,\"pages_dropped\":{pages},\"checkpoints_dropped\":{states},\"parked_dropped\":{parked}}", http_status.OK)
 }
 
 var private g_slot_save_path = ""
@@ -2538,9 +2540,7 @@ def private handle_slot_action(req : FrontReq; var resp : Reply) : http_status {
         return resp |> JSON(error_body("streams are live (active {total_active()}, queued {total_queued()}) — retry when idle", "busy"), http_status.CONFLICT)
     }
     if (req.action == "erase") {
-        let erased = long_length(g_slots[id].sched.last_toks)
-        prefix_release(g_slots[id].sched.prefix, g_slots[id].sched.pool)
-        g_slots[id].sched.last_toks |> clear()
+        let erased = cache_drop(g_slots[id].sched).context
         return resp |> JSON("\{\"id_slot\":{id},\"n_erased\":{erased}}", http_status.OK)
     }
     var perr = ""
