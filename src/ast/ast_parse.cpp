@@ -388,10 +388,6 @@ namespace das {
         }
     }
 
-    void getAllRequireReq ( FileInfo * fi, const FileAccessPtr & access, string& modName, vector<RequireRecord> & req, vector<FileInfo *> & chain, das_set<FileInfo *> & collected ) {
-        scanRequires(fi, access, modName, req, chain, collected, nullptr);
-    }
-
     vector<RequireRecord> getAllRequire ( FileInfo * fi, string &modName, vector<FileInfo *> & chain, const FileAccessPtr & access,
             bool * visibleEverywhere ) {
         das_set<FileInfo *> collected;
