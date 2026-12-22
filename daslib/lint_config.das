@@ -486,6 +486,16 @@ def public is_lint_cache_entry(name : string) : bool {
     return true
 }
 
+//! Replaces the result-cache file ``path`` with ``text`` in one step:
+//! a lint running beside this one reads the old text or the new one,
+//! never a half-written file. False leaves the old file in place
+def public publish_lint_cache_file(path, text : string) : bool {
+    let tmp = "{path}.{ref_time_ticks()}.tmp"
+    return true if (fwrite(tmp, text) && rename(tmp, path))
+    remove(tmp)
+    return false
+}
+
 //! Empties the cache under ``cache_dir`` when its ``lint_hash.txt``
 //! records another ``tool_version``, and stamps the new one; only the
 //! entries go, so a ``--cache-dir`` naming the checkout loses nothing
@@ -497,7 +507,7 @@ def public reset_lint_cache_in(cache_dir : string; tool_version : string) {
         remove("{cache_dir}/{name}") if (is_lint_cache_entry(name))
     }
     mkdir_rec(cache_dir)
-    fwrite(stamp, tool_version)
+    publish_lint_cache_file(stamp, tool_version)
 }
 
 def private reset_lint_cache(tool_hash : string) {

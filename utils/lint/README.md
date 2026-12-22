@@ -21,8 +21,9 @@ keep each compile's modules isolated: a resolver can choose another file
 between compiles.
 
 Clean results are cached in `.cache/daslang/lint_cache/` (`--cache-dir` moves it, `--no-cache` skips
-it). A file has one entry per flag and rule-filter set, named by their hash and rewritten in place,
-so the folder never outgrows the tree. The entry opens with the `DAS_LINT_CONFIG_PATH` in force,
+it). A file has one entry per flag and rule-filter set, named by their hash and replaced by a rename,
+so the folder never outgrows the tree and a lint running beside this one never reads half a file.
+The entry opens with the `DAS_LINT_CONFIG_PATH` in force,
 then lists the content hash of every module source the file's compile read and of every
 `.lint_config` that can steer it. A run that finds all of it unchanged prints `CACHED` for the file
 and does not compile it. A file with findings, or one that fails to compile, is never recorded. The

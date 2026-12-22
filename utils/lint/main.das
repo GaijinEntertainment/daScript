@@ -1146,7 +1146,9 @@ def host_disabled_modules() : array<string> {
     return <- names
 }
 
-//! The cache entry of ``file`` under these options: one per file and option set, rewritten in place, so the folder never outgrows the tree
+//! The cache entry of ``file`` under these options: one per file and
+//! option set, replaced on a re-lint, so the folder never outgrows
+//! the tree
 def lint_cache_entry(file : string; run_paranoid, run_perf, run_style, comment_hygiene, lint_fixtures, lint_excluded_paths : bool;
                      disabled_codes, enabled_codes : table<string>;
                      cop_overrides : array<string>) : string {
@@ -1190,7 +1192,7 @@ def lint_cache_inputs(program : ProgramPtr; file : string) : array<string> {
 }
 
 def lint_cache_store(entry : string; inputs : array<string>) {
-    fwrite(entry, build_string() $(var w) {
+    publish_lint_cache_file(entry, build_string() $(var w) {
         w |> write("{lint_cache_header}\n")
         for (path in inputs) {
             w |> write("{content_hash(path)} {path}\n")

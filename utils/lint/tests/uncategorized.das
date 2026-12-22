@@ -94,6 +94,30 @@ def test_lint_result_cache(t : T?) {
     }
 }
 
+[test(description = "a cache file replaced under a lint that has it open still reads whole, and no temporary stays behind")]
+def test_lint_cache_file_replaced_whole(t : T?) {
+    t |> run("a reader of the stamp or an entry gets the old text whole") @(t : T?) {
+        let cache = path_join(test_temp_dir(), "replace")
+        mkdir_rec(cache)
+        for (name in ["lint_hash.txt", "0x1"]) {
+            let path = path_join(cache, name)
+            t |> success(publish_lint_cache_file(path, "old"), "{name} is written")
+            var seen = ""
+            fopen(path, "rb") $(f) {
+                publish_lint_cache_file(path, "newer")
+                seen = fread(f)
+            }
+            t |> equal(seen, "old", "{name} is never rewritten under its reader")
+            t |> success(publish_lint_cache_file(path, "newer"),
+                "{name} is replaced once nobody holds it")
+            t |> equal(fread(path), "newer", "and holds the new text")
+        }
+        dir(cache) $(name) {
+            t |> success(!ends_with(name, ".tmp"), "{name} is left behind")
+        }
+    }
+}
+
 //! A tree of five files over one shared module: `a.das` and `c.das`
 //! require the shared `b.das`, `sub/e.das` requires it by file path,
 //! `c.das` carries a LINT003 finding, `d.das` requires only a builtin
