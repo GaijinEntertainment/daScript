@@ -82,11 +82,13 @@ class PrimitiveTypes {
 
     def const ConstI1(val : bool) => LLVMConstInt(t_int1, uint64(val ? 1 : 0), 0)
 
-    def const ConstI8(val : int8) => LLVMConstInt(t_int8, val |> uint64(), 0)
+    def const ConstI8(val : int8) => LLVMConstInt(t_int8, uint64(val), 1)
 
-    def const ConstI16(val : int16) => LLVMConstInt(t_int16, val |> uint64, 0)
+    def const ConstI16(val : int16) => LLVMConstInt(t_int16, uint64(val), 1)
 
-    def const ConstI32(val : uint64) => LLVMConstInt(t_int32, val, 0)
+    def const ConstI32(val : int) => LLVMConstInt(t_int32, uint64(val), 1)
+
+    def const ConstU32(val : uint) => LLVMConstInt(t_int32, uint64(val), 0)
 
     def const ConstI64(val : uint64) => LLVMConstInt(t_int64, val, 0)
 
@@ -143,12 +145,14 @@ def LLVMBuildLoadVector3(builder : LLVMOpaqueBuilder?; var types : PrimitiveType
     verify(LLVMGetVectorSize(typ) == 3u)
     let elemT = LLVMGetElementType(typ)
     var x = LLVMBuildLoad2(builder, elemT, ptr, "")
-    var y = LLVMBuildLoad2(builder, elemT, LLVMBuildGEP2(builder, elemT, ptr, types.ConstI32(1ul), "", true), "")
-    var z = LLVMBuildLoad2(builder, elemT, LLVMBuildGEP2(builder, elemT, ptr, types.ConstI32(2ul), "", true), "")
+    var y = LLVMBuildLoad2(builder, elemT, LLVMBuildGEP2(builder, elemT, ptr, types.ConstI32(1), "",
+        true), "")
+    var z = LLVMBuildLoad2(builder, elemT, LLVMBuildGEP2(builder, elemT, ptr, types.ConstI32(2), "",
+        true), "")
     var xyz = LLVMGetUndef(LLVMVectorType(elemT, 3u))
-    xyz = LLVMBuildInsertElement(builder, xyz, x, types.ConstI32(0ul), "")
-    xyz = LLVMBuildInsertElement(builder, xyz, y, types.ConstI32(1ul), "")
-    xyz = LLVMBuildInsertElement(builder, xyz, z, types.ConstI32(2ul), "")
+    xyz = LLVMBuildInsertElement(builder, xyz, x, types.ConstI32(0), "")
+    xyz = LLVMBuildInsertElement(builder, xyz, y, types.ConstI32(1), "")
+    xyz = LLVMBuildInsertElement(builder, xyz, z, types.ConstI32(2), "")
     return xyz
 }
 
@@ -171,7 +175,7 @@ def LLVMBuildLoadVector3Wide(builder : LLVMOpaqueBuilder?; var types : Primitive
 
 def LLVMBuildFloat2Lane(builder : LLVMOpaqueBuilder?; var types : PrimitiveTypes?;
                         vec : LLVMOpaqueValue?; lane : int) {
-    var value = LLVMBuildExtractElement(builder, vec, types.ConstI32(uint64(lane)), "")
+    var value = LLVMBuildExtractElement(builder, vec, types.ConstI32(lane), "")
     return value
 }
 
@@ -268,7 +272,7 @@ def LLVMBuildShuffleVector(builder : LLVMOpaqueBuilder?; var types : PrimitiveTy
     var elem : array<LLVMOpaqueValue?>
     for (m in mask) {
         if (m != -1) {
-            elem |> push(types.ConstI32(uint64(m)))
+            elem |> push(types.ConstI32(m))
         } else {
             elem |> push(LLVMGetUndef(types.t_int32))
         }
@@ -358,50 +362,50 @@ def LLVMCreateExecutionEngineForModule(var engine : LLVMExecutionEngineRef&; mod
 
 def LLVMBuildAnyInt2_xy(builder : LLVMOpaqueBuilder?; var types : PrimitiveTypes?; int2type : LLVMOpaqueType?; x, y : LLVMOpaqueValue?; name : string) {
     var vres = LLVMGetUndef(int2type)
-    vres = LLVMBuildInsertElement(builder, vres, x, types.ConstI32(0ul), "")
-    return LLVMBuildInsertElement(builder, vres, y, types.ConstI32(1ul), name)
+    vres = LLVMBuildInsertElement(builder, vres, x, types.ConstI32(0), "")
+    return LLVMBuildInsertElement(builder, vres, y, types.ConstI32(1), name)
 }
 
 def LLVMBuildInt2_xy(builder : LLVMOpaqueBuilder?; var types : PrimitiveTypes?; x, y : LLVMOpaqueValue?; name : string) {
     var vres = LLVMGetUndef(types.LLVMInt2Type())
-    vres = LLVMBuildInsertElement(builder, vres, x, types.ConstI32(0ul), "")
-    return LLVMBuildInsertElement(builder, vres, y, types.ConstI32(1ul), name)
+    vres = LLVMBuildInsertElement(builder, vres, x, types.ConstI32(0), "")
+    return LLVMBuildInsertElement(builder, vres, y, types.ConstI32(1), name)
 }
 
 def LLVMBuildInt3_xyz(builder : LLVMOpaqueBuilder?; var types : PrimitiveTypes?; x, y, z : LLVMOpaqueValue?; name : string) {
     var vres = LLVMGetUndef(types.LLVMInt3Type())
-    vres = LLVMBuildInsertElement(builder, vres, x, types.ConstI32(0ul), "")
-    vres = LLVMBuildInsertElement(builder, vres, y, types.ConstI32(1ul), "")
-    return LLVMBuildInsertElement(builder, vres, z, types.ConstI32(2ul), name)
+    vres = LLVMBuildInsertElement(builder, vres, x, types.ConstI32(0), "")
+    vres = LLVMBuildInsertElement(builder, vres, y, types.ConstI32(1), "")
+    return LLVMBuildInsertElement(builder, vres, z, types.ConstI32(2), name)
 }
 
 def LLVMBuildInt4_xyzw(builder : LLVMOpaqueBuilder?; var types : PrimitiveTypes?; x, y, z, w : LLVMOpaqueValue?; name : string) {
     var vres = LLVMGetUndef(types.LLVMInt4Type())
-    vres = LLVMBuildInsertElement(builder, vres, x, types.ConstI32(0ul), "")
-    vres = LLVMBuildInsertElement(builder, vres, y, types.ConstI32(1ul), "")
-    vres = LLVMBuildInsertElement(builder, vres, z, types.ConstI32(2ul), "")
-    return LLVMBuildInsertElement(builder, vres, w, types.ConstI32(3ul), name)
+    vres = LLVMBuildInsertElement(builder, vres, x, types.ConstI32(0), "")
+    vres = LLVMBuildInsertElement(builder, vres, y, types.ConstI32(1), "")
+    vres = LLVMBuildInsertElement(builder, vres, z, types.ConstI32(2), "")
+    return LLVMBuildInsertElement(builder, vres, w, types.ConstI32(3), name)
 }
 
 def LLVMBuildFloat2_xy(builder : LLVMOpaqueBuilder?; var types : PrimitiveTypes?; x, y : LLVMOpaqueValue?; name : string) {
     var vres = LLVMGetUndef(types.LLVMFloat2Type())
-    vres = LLVMBuildInsertElement(builder, vres, x, types.ConstI32(0ul), "")
-    return LLVMBuildInsertElement(builder, vres, y, types.ConstI32(1ul), name)
+    vres = LLVMBuildInsertElement(builder, vres, x, types.ConstI32(0), "")
+    return LLVMBuildInsertElement(builder, vres, y, types.ConstI32(1), name)
 }
 
 def LLVMBuildFloat3_xyz(builder : LLVMOpaqueBuilder?; var types : PrimitiveTypes?; x, y, z : LLVMOpaqueValue?; name : string) {
     var vres = LLVMGetUndef(types.LLVMFloat3Type())
-    vres = LLVMBuildInsertElement(builder, vres, x, types.ConstI32(0ul), "")
-    vres = LLVMBuildInsertElement(builder, vres, y, types.ConstI32(1ul), "")
-    return LLVMBuildInsertElement(builder, vres, z, types.ConstI32(2ul), name)
+    vres = LLVMBuildInsertElement(builder, vres, x, types.ConstI32(0), "")
+    vres = LLVMBuildInsertElement(builder, vres, y, types.ConstI32(1), "")
+    return LLVMBuildInsertElement(builder, vres, z, types.ConstI32(2), name)
 }
 
 def LLVMBuildFloat4_xyzw(builder : LLVMOpaqueBuilder?; var types : PrimitiveTypes?; x, y, z, w : LLVMOpaqueValue?; name : string) {
     var vres = LLVMGetUndef(types.LLVMFloat4Type())
-    vres = LLVMBuildInsertElement(builder, vres, x, types.ConstI32(0ul), "")
-    vres = LLVMBuildInsertElement(builder, vres, y, types.ConstI32(1ul), "")
-    vres = LLVMBuildInsertElement(builder, vres, z, types.ConstI32(2ul), "")
-    return LLVMBuildInsertElement(builder, vres, w, types.ConstI32(3ul), name)
+    vres = LLVMBuildInsertElement(builder, vres, x, types.ConstI32(0), "")
+    vres = LLVMBuildInsertElement(builder, vres, y, types.ConstI32(1), "")
+    vres = LLVMBuildInsertElement(builder, vres, z, types.ConstI32(2), "")
+    return LLVMBuildInsertElement(builder, vres, w, types.ConstI32(3), name)
 }
 
 def LLVMBuildCall2(builder : LLVMOpaqueBuilder?; typ : LLVMOpaqueType?; func : LLVMOpaqueValue?; var args : LLVMOpaqueValue? []; name : string) =>

@@ -241,7 +241,7 @@ def public emit_thunk(ctx : LLVMContextRef; var e : CExport; var uids : UidNodes
     var guard_args = array(LLVMGetParam(made.fn, 0u),
         LLVMBuildPointerCast(b, tramp, types.LLVMVoidPtrType(), ""),
         LLVMBuildPointerCast(b, frame, types.LLVMVoidPtrType(), ""),
-        types.ConstI32(uint64(frame_size)))
+        types.ConstU32(frame_size))
     var ok = LLVMBuildCall2(b, guard_type, guard, guard_args, "ok")
     if (!abi.has_slot) {
         LLVMBuildRetVoid(b)
@@ -249,7 +249,7 @@ def public emit_thunk(ctx : LLVMContextRef; var e : CExport; var uids : UidNodes
     }
     let ok_bb = LLVMAppendBasicBlockInContext(ctx, made.fn, "ok")
     let fail_bb = LLVMAppendBasicBlockInContext(ctx, made.fn, "raised")
-    var cond = LLVMBuildICmp(b, LLVMIntPredicate.LLVMIntNE, ok, types.ConstI32(0ul), "ran")
+    var cond = LLVMBuildICmp(b, LLVMIntPredicate.LLVMIntNE, ok, types.ConstI32(0), "ran")
     LLVMBuildCondBr(b, cond, ok_bb, fail_bb)
     let slot_index = uint(length(abi.arg_types))
     LLVMPositionBuilderAtEnd(b, ok_bb)
@@ -310,7 +310,7 @@ def private emit_destroy(ctx : LLVMContextRef; types : PrimitiveTypes?; prefix :
         var guard = declare_extern_fn("jit_lib_invoke_guarded", guard_type)
         let tramp = LLVMBuildPointerCast(b, shutdown_tramp, void_ptr, "")
         LLVMBuildCall2(b, guard_type, guard,
-            array(ctx_arg, tramp, LLVMConstNull(void_ptr), types.ConstI32(uint64(frame_size))), "")
+            array(ctx_arg, tramp, LLVMConstNull(void_ptr), types.ConstU32(frame_size)), "")
     }
     let destroy_type = jit_fn_type($(ctx : void?) : void {})
     var destroy = declare_extern_fn("jit_destroy_standalone_ctx", destroy_type)

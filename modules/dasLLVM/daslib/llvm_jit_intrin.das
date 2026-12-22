@@ -787,7 +787,7 @@ def any2int(var ctx : JitCtx; val : LLVMOpaqueValue?; argType : Type; _outType :
 def intrinsic_builtin_int_vec(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume resType = expr._type
     assume argType = expr.arguments[0]._type
-    if (empty(arguments)) return build_broadcast_vector(ctx.builder, resType, ctx.types.ConstI32(0ul))
+    if (empty(arguments)) return build_broadcast_vector(ctx.builder, resType, ctx.types.ConstI32(0))
     let outSigned = resType.vectorBaseType == Type.tInt
     // this works around the bug of fp2ui not working correctly for vectors on some values
     let isFloatToUintVec = argType.isVectorType && (argType.vectorBaseType == Type.tFloat) && !outSigned
@@ -812,13 +812,15 @@ def intrinsic_builtin_int_vec(var ctx : JitCtx; expr : ExprCallFunc?; arguments 
     for (earg, arg in expr.arguments, arguments) {
         if (earg._type.isVectorType) {
             for (ei in range(earg._type.vectorDim)) {
-                var eval = LLVMBuildExtractElement(ctx.builder, arg, ctx.types.ConstI32(uint64(ei)), "")
+                var eval = LLVMBuildExtractElement(ctx.builder, arg, ctx.types.ConstI32(ei), "")
                 var val = any2int(ctx, eval, earg._type.vectorBaseType, null, 4, 4, outSigned)
-                vres = LLVMBuildInsertElement(ctx.builder, vres, val, ctx.types.ConstI32(uint64(elemIndex++)), "")
+                vres = LLVMBuildInsertElement(ctx.builder, vres, val,
+                    ctx.types.ConstI32(elemIndex++), "")
             }
         } else {
             var val = any2int(ctx, arg, earg._type.baseType, null, earg._type.sizeOf, 4, outSigned)
-            vres = LLVMBuildInsertElement(ctx.builder, vres, val, ctx.types.ConstI32(uint64(elemIndex++)), "")
+            vres = LLVMBuildInsertElement(ctx.builder, vres, val, ctx.types.ConstI32(elemIndex++),
+                "")
         }
     }
     if (elemIndex != resType.vectorDim) {
@@ -854,13 +856,15 @@ def intrinsic_builtin_float_vec(var ctx : JitCtx; expr : ExprCallFunc?; argument
     for (earg, arg in expr.arguments, arguments) {
         if (earg._type.isVectorType) {
             for (ei in range(earg._type.vectorDim)) {
-                var eval = LLVMBuildExtractElement(ctx.builder, arg, ctx.types.ConstI32(uint64(ei)), "")
+                var eval = LLVMBuildExtractElement(ctx.builder, arg, ctx.types.ConstI32(ei), "")
                 var val = any2float(ctx, eval, earg._type.vectorBaseType)
-                vres = LLVMBuildInsertElement(ctx.builder, vres, val, ctx.types.ConstI32(uint64(elemIndex++)), "")
+                vres = LLVMBuildInsertElement(ctx.builder, vres, val,
+                    ctx.types.ConstI32(elemIndex++), "")
             }
         } else {
             var val = any2float(ctx, arg, earg._type.baseType)
-            vres = LLVMBuildInsertElement(ctx.builder, vres, val, ctx.types.ConstI32(uint64(elemIndex++)), "")
+            vres = LLVMBuildInsertElement(ctx.builder, vres, val, ctx.types.ConstI32(elemIndex++),
+                "")
         }
     }
     if (elemIndex != resType.vectorDim) {
@@ -982,7 +986,7 @@ def intrinsic_builtin_lattice_vec(var ctx : JitCtx; expr : ExprCallFunc?; argume
     var elemIndex = 0
     for (earg, arg in expr.arguments, arguments) {
         let lane = lattice_scalar_to_elem(ctx, arg, earg._type.baseType, dstBt)
-        vres = LLVMBuildInsertElement(ctx.builder, vres, lane, ctx.types.ConstI32(uint64(elemIndex++)), "")
+        vres = LLVMBuildInsertElement(ctx.builder, vres, lane, ctx.types.ConstI32(elemIndex++), "")
     }
     if (elemIndex != resType.vectorDim) {
         failed_E(expr, "vector ctor {expr.name}({describe(expr._type)}) has {elemIndex} elements, but {resType.vectorDim} are expected")
@@ -991,7 +995,7 @@ def intrinsic_builtin_lattice_vec(var ctx : JitCtx; expr : ExprCallFunc?; argume
 }
 
 def build_const_int_splat(elemT : LLVMOpaqueType?; lanes : int; value : int) : LLVMOpaqueValue? {
-    var elems <- [for (_i in range(lanes)); LLVMConstInt(elemT, uint64(int64(value)), value < 0 ? 1 : 0)]
+    var elems <- [for (_i in range(lanes)); LLVMConstInt(elemT, uint64(value), 1)]
     return LLVMConstVector(array_data_ptr(elems), uint(lanes))
 }
 
@@ -1406,11 +1410,11 @@ def private vmath_fma(builder : LLVMOpaqueBuilder?; decl : LLVMOpaqueValue?; fty
     return LLVMBuildFAdd(builder, LLVMBuildFMul(builder, a, b, ""), c, "")
 }
 
-def private vmath_isplat(ctx : JitCtx; dim : int; v : uint64) : LLVMOpaqueValue? {
+def private vmath_isplat(ctx : JitCtx; dim : int; v : uint) : LLVMOpaqueValue? {
     var res = LLVMGetUndef(LLVMVectorType(ctx.types.t_int32, uint(dim)))
-    let cv = LLVMConstInt(ctx.types.t_int32, v, 0)
+    let cv = ctx.types.ConstU32(v)
     for (d in range(dim)) {
-        res = LLVMBuildInsertElement(ctx.builder, res, cv, LLVMConstInt(ctx.types.t_int32, uint64(d), 0), "")
+        res = LLVMBuildInsertElement(ctx.builder, res, cv, ctx.types.ConstI32(d), "")
     }
     return res
 }
@@ -1501,15 +1505,18 @@ def private build_vector_expf(ctx : JitCtx; opType : TypeDeclPtr; x : LLVMOpaque
         vmath_fma(bld, fma_decl, fty, C2, bred, C1))
     let poly = vmath_fma(bld, fma_decl, fty, inner, u, LLVMBuildFMul(bld, C0, bred, ""))
     let e = LLVMBuildShl(bld, LLVMBuildBitCast(bld, z, LLVMVectorType(ctx.types.t_int32, uint(dim)), ""),
-        vmath_isplat(ctx, dim, 23ul), "")                                   // exponent field of 2^n
-    let k = LLVMBuildBitCast(bld, LLVMBuildAdd(bld, e, vmath_isplat(ctx, dim, 0x3f800000ul), ""), lt, "")
+        vmath_isplat(ctx, dim, 23u), "")                                   // exponent field of 2^n
+    let k = LLVMBuildBitCast(bld, LLVMBuildAdd(bld, e, vmath_isplat(ctx, dim, 0x3f800000u), ""), lt,
+        "")
     let fast = vmath_fma(bld, fma_decl, fty, poly, k, k)                     // k*(1+poly), normal range
     let nabs = vmath_call1(ctx, opType, "fabs", n)
     let c126 = LLVMBuildFCmp(bld, LLVMRealPredicate.LLVMRealOGT, nabs, vmath_fsplat(ctx, opType, 126.0lf), "")
     let c192 = LLVMBuildFCmp(bld, LLVMRealPredicate.LLVMRealOGT, nabs, vmath_fsplat(ctx, opType, 192.0lf), "")
     let nlez = LLVMBuildFCmp(bld, LLVMRealPredicate.LLVMRealOLE, n, vmath_fsplat(ctx, opType, 0.0lf), "")
-    let d = LLVMBuildSelect(bld, nlez, vmath_isplat(ctx, dim, 0x82000000ul), vmath_isplat(ctx, dim, 0ul), "")
-    let s1 = LLVMBuildBitCast(bld, LLVMBuildAdd(bld, d, vmath_isplat(ctx, dim, 0x7f000000ul), ""), lt, "")
+    let d = LLVMBuildSelect(bld, nlez, vmath_isplat(ctx, dim, 0x82000000u), vmath_isplat(ctx, dim,
+        0u), "")
+    let s1 = LLVMBuildBitCast(bld, LLVMBuildAdd(bld, d, vmath_isplat(ctx, dim, 0x7f000000u), ""),
+        lt, "")
     let s2 = LLVMBuildBitCast(bld, LLVMBuildSub(bld, e, d, ""), lt, "")
     let mid = LLVMBuildFMul(bld, vmath_fma(bld, fma_decl, fty, s2, poly, s2), s1, "")  // |n|>126 underflow/overflow
     let big = LLVMBuildFMul(bld, s1, s1, "")                                 // |n|>192 saturates to inf/0
@@ -1549,8 +1556,10 @@ def private build_vector_sincos(ctx : JitCtx; opType : TypeDeclPtr; x : LLVMOpaq
     let CC2 = vmath_fsplat(ctx, opType, -0.4999990225lf)
     let SC0 = vmath_fsplat(ctx, opType, -0.0001950727lf); let SC1 = vmath_fsplat(ctx, opType, 0.0083320758lf)
     let SC2 = vmath_fsplat(ctx, opType, -0.1666665247lf)
-    let sgn = LLVMBuildAnd(bld, LLVMBuildBitCast(bld, x, it, ""), vmath_isplat(ctx, dim, 0x80000000ul), "")
-    let half = LLVMBuildBitCast(bld, LLVMBuildOr(bld, sgn, vmath_isplat(ctx, dim, 0x3f000000ul), ""), lt, "")
+    let sgn = LLVMBuildAnd(bld, LLVMBuildBitCast(bld, x, it, ""), vmath_isplat(ctx, dim,
+        0x80000000u), "")
+    let half = LLVMBuildBitCast(bld, LLVMBuildOr(bld, sgn, vmath_isplat(ctx, dim, 0x3f000000u), ""),
+        lt, "")
     let xl = LLVMBuildFAdd(bld, LLVMBuildFMul(bld, x, TWO_DIV_PI, ""), half, "")  // x*2/pi + copysign(0.5,x)
     let q = vmath_call1_2t(ctx, "llvm.fptosi.sat", it, lt, xl)                    // round(x*2/pi), the quadrant
     let qf = vmath_call1(ctx, opType, "trunc", xl)
@@ -1561,16 +1570,17 @@ def private build_vector_sincos(ctx : JitCtx; opType : TypeDeclPtr; x : LLVMOpaq
     let st = vmath_fma(bld, fma_decl, fty, vmath_fma(bld, fma_decl, fty, SC0, x2, SC1), x2, SC2)
     let cx = vmath_fma(bld, fma_decl, fty, ct, x2, vmath_fsplat(ctx, opType, 1.0lf))
     let sx = vmath_fma(bld, fma_decl, fty, st, x3, xr)
-    var off = LLVMBuildAnd(bld, q, vmath_isplat(ctx, dim, 3ul), "")
+    var off = LLVMBuildAnd(bld, q, vmath_isplat(ctx, dim, 3u), "")
     if (wantCos) {                                                                // cos(x) == sin(x + pi/2)
-        off = LLVMBuildAdd(bld, off, vmath_isplat(ctx, dim, 1ul), "")
+        off = LLVMBuildAdd(bld, off, vmath_isplat(ctx, dim, 1u), "")
     }
-    let zero = vmath_isplat(ctx, dim, 0ul)
+    let zero = vmath_isplat(ctx, dim, 0u)
     let even = LLVMBuildICmp(bld, LLVMIntPredicate.LLVMIntEQ,
-        LLVMBuildAnd(bld, off, vmath_isplat(ctx, dim, 1ul), ""), zero, "")
+        LLVMBuildAnd(bld, off, vmath_isplat(ctx, dim, 1u), ""), zero, "")
     let res = LLVMBuildSelect(bld, even, sx, cx, "")
     let pos = LLVMBuildICmp(bld, LLVMIntPredicate.LLVMIntEQ,
-        LLVMBuildAnd(bld, off, vmath_isplat(ctx, dim, 2ul), ""), zero, "")        // offsets 2,3 flip the sign
+        LLVMBuildAnd(bld, off, vmath_isplat(ctx, dim, 2u),
+            ""), zero, "")  // offsets 2,3 flip the sign
     return LLVMBuildSelect(bld, pos, res, LLVMBuildFNeg(bld, res, ""), "")
 }
 
@@ -1595,13 +1605,14 @@ def private build_vector_tan(ctx : JitCtx; opType : TypeDeclPtr; ang : LLVMOpaqu
     let it = LLVMVectorType(ctx.types.t_int32, uint(dim))
     let fty = LLVMFunctionType(lt, [ lt, lt, lt])
     let fma_decl = vmath_fma_decl(opType, lt)
-    let sgn = LLVMBuildAnd(bld, LLVMBuildBitCast(bld, ang, it, ""), vmath_isplat(ctx, dim, 0x80000000ul), "")
+    let sgn = LLVMBuildAnd(bld, LLVMBuildBitCast(bld, ang, it, ""), vmath_isplat(ctx, dim,
+        0x80000000u), "")
     let ax = vmath_call1(ctx, opType, "fabs", ang)
     let big = LLVMBuildFCmp(bld, LLVMRealPredicate.LLVMRealOGT, ax, vmath_fsplat(ctx, opType, 1.0e-4lf), "")
     let oct = vmath_call1_2t(ctx, "llvm.fptosi.sat", it, lt,
         LLVMBuildFMul(bld, ax, vmath_fsplat(ctx, opType, 1.27323954lf), ""))
-    let q = LLVMBuildAnd(bld, LLVMBuildAdd(bld, oct, vmath_isplat(ctx, dim, 1ul), ""),
-        vmath_isplat(ctx, dim, 0xfffffffeul), "")                                  // round the octant up to even
+    let q = LLVMBuildAnd(bld, LLVMBuildAdd(bld, oct, vmath_isplat(ctx, dim, 1u), ""),
+        vmath_isplat(ctx, dim, 0xfffffffeu), "")  // round the octant up to even
     let qf = LLVMBuildSIToFP(bld, q, lt, "")
     let r1 = vmath_fma(bld, fma_decl, fty, qf, vmath_fsplat(ctx, opType, -0.78515625lf), ax)
     let r2 = vmath_fma(bld, fma_decl, fty, qf, vmath_fsplat(ctx, opType, -2.4187564849853515625e-4lf), r1)
@@ -1615,7 +1626,7 @@ def private build_vector_tan(ctx : JitCtx; opType : TypeDeclPtr; ang : LLVMOpaqu
     y = vmath_fma(bld, fma_decl, fty, LLVMBuildFMul(bld, y, x2, ""), xr, xr)
     let poly = LLVMBuildSelect(bld, big, y, xr, "")
     let even = LLVMBuildICmp(bld, LLVMIntPredicate.LLVMIntEQ,
-        LLVMBuildAnd(bld, q, vmath_isplat(ctx, dim, 2ul), ""), vmath_isplat(ctx, dim, 0ul), "")
+        LLVMBuildAnd(bld, q, vmath_isplat(ctx, dim, 2u), ""), vmath_isplat(ctx, dim, 0u), "")
     let recip = LLVMBuildFDiv(bld, vmath_fsplat(ctx, opType, -1.0lf), poly, "")
     let res = LLVMBuildSelect(bld, even, poly, recip, "")
     return LLVMBuildBitCast(bld, LLVMBuildXor(bld, LLVMBuildBitCast(bld, res, it, ""), sgn, ""), lt, "")
@@ -1646,7 +1657,8 @@ def private build_vector_exp2(ctx : JitCtx; opType : TypeDeclPtr; x0 : LLVMOpaqu
     let ipart = LLVMBuildFPToSI(bld, vmath_call1(ctx, opType, "roundeven", biased), it, "")
     let fpart = LLVMBuildFSub(bld, x, LLVMBuildSIToFP(bld, ipart, lt, ""), "")
     let expipart = LLVMBuildBitCast(bld, LLVMBuildShl(bld,
-        LLVMBuildAdd(bld, ipart, vmath_isplat(ctx, dim, 127ul), ""), vmath_isplat(ctx, dim, 23ul), ""), lt, "")
+        LLVMBuildAdd(bld, ipart, vmath_isplat(ctx, dim, 127u), ""), vmath_isplat(ctx, dim,
+            23u), ""), lt, "")
     var p = vmath_poly_step(bld, vmath_fsplat(ctx, opType, 1.8775767e-3lf), fpart, vmath_fsplat(ctx, opType, 8.9893397e-3lf))
     p = vmath_poly_step(bld, p, fpart, vmath_fsplat(ctx, opType, 5.5826318e-2lf))
     p = vmath_poly_step(bld, p, fpart, vmath_fsplat(ctx, opType, 2.4015361e-1lf))
@@ -1672,10 +1684,12 @@ def private build_vector_log2(ctx : JitCtx; opType : TypeDeclPtr; x : LLVMOpaque
     let it = LLVMVectorType(ctx.types.t_int32, uint(dim))
     let i = LLVMBuildBitCast(bld, x, it, "")
     let e = LLVMBuildSIToFP(bld, LLVMBuildSub(bld,
-        LLVMBuildLShr(bld, LLVMBuildAnd(bld, i, vmath_isplat(ctx, dim, 0x7f800000ul), ""), vmath_isplat(ctx, dim, 23ul), ""),
-        vmath_isplat(ctx, dim, 127ul), ""), lt, "")
+        LLVMBuildLShr(bld, LLVMBuildAnd(bld, i, vmath_isplat(ctx, dim, 0x7f800000u), ""),
+            vmath_isplat(ctx, dim, 23u), ""),
+        vmath_isplat(ctx, dim, 127u), ""), lt, "")
     let m = LLVMBuildBitCast(bld, LLVMBuildOr(bld,
-        LLVMBuildAnd(bld, i, vmath_isplat(ctx, dim, 0x007ffffful), ""), vmath_isplat(ctx, dim, 0x3f800000ul), ""), lt, "")
+        LLVMBuildAnd(bld, i, vmath_isplat(ctx, dim, 0x007fffffu), ""), vmath_isplat(ctx, dim,
+            0x3f800000u), ""), lt, "")
     var p = vmath_poly_step(bld, vmath_fsplat(ctx, opType, -3.4436006e-2lf), m, vmath_fsplat(ctx, opType, 3.1821337e-1lf))
     p = vmath_poly_step(bld, p, m, vmath_fsplat(ctx, opType, -1.2315303lf))
     p = vmath_poly_step(bld, p, m, vmath_fsplat(ctx, opType, 2.5988452lf))
@@ -1719,7 +1733,7 @@ def intrinsic_math_pow(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array
     let bld = ctx.builder
     let it = LLVMVectorType(ctx.types.t_int32, uint(opType.vectorDim))
     let odd = LLVMBuildShl(bld, LLVMBuildAnd(bld, vmath_call1_2t(ctx, "llvm.fptosi.sat", it, type_to_llvm_type(opType), arguments[1]),
-        vmath_isplat(ctx, opType.vectorDim, 1ul), ""), vmath_isplat(ctx, opType.vectorDim, 31ul), "")
+        vmath_isplat(ctx, opType.vectorDim, 1u), ""), vmath_isplat(ctx, opType.vectorDim, 31u), "")
     let sgn = LLVMBuildAnd(bld, odd, LLVMBuildBitCast(bld, arguments[0], it, ""), "")
     let r = build_vector_pow(ctx, opType, arguments[0], arguments[1])
     return LLVMBuildBitCast(bld, LLVMBuildXor(bld, LLVMBuildBitCast(bld, r, it, ""), sgn, ""), type_to_llvm_type(opType), "")
@@ -2023,8 +2037,8 @@ def intrinsic_zip_high(var ctx : JitCtx; _expr : ExprCallFunc?;
 
 def intrinsic_prefetch(var ctx : JitCtx; _expr : ExprCallFunc?;
                        arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    let args <- [arguments[0], ctx.types.ConstI32(0ul), ctx.types.ConstI32(3ul),
-        ctx.types.ConstI32(1ul)]
+    let args <- [arguments[0], ctx.types.ConstI32(0), ctx.types.ConstI32(3),
+        ctx.types.ConstI32(1)]
     return call_intrinsic(ctx, "llvm.prefetch", args, 4, ctx.types.LLVMVoidPtrType())
 }
 
@@ -2587,7 +2601,7 @@ def intrinsic_das_ptr_dec(var ctx : JitCtx; expr : ExprCallFunc?; arguments : ar
     var args := arguments
     var stride = args[1]
     args |> push(stride)
-    args[1] = LLVMConstInt(ctx.types.t_int32, 0xfffffffful, 1)
+    args[1] = ctx.types.ConstI32(-1)
     return intrinsic_das_ptr_set_add(ctx, expr, args)
 }
 
@@ -2787,8 +2801,8 @@ def build_memset_64(var ctx : JitCtx; ptr_type : LLVMOpaqueType?; _ptr, val, _si
     var ptr = LLVMBuildPointerCast(ctx.builder, ps._0, LLVMPointerType(ctx.types.LLVMInt4Type(), 0u), "")
     var size = ps._1
     var value = LLVMGetUndef(LLVMVectorType(ctx.types.t_int64, 2u))
-    value = LLVMBuildInsertElement(ctx.builder, value, val, ctx.types.ConstI32(0ul), "")
-    value = LLVMBuildInsertElement(ctx.builder, value, val, ctx.types.ConstI32(1ul), "")
+    value = LLVMBuildInsertElement(ctx.builder, value, val, ctx.types.ConstI32(0), "")
+    value = LLVMBuildInsertElement(ctx.builder, value, val, ctx.types.ConstI32(1), "")
     value = LLVMBuildBitCast(ctx.builder, value, ctx.types.LLVMInt4Type(), "")
     return build_memset_128(ctx, ptr, value, size)
 }
@@ -2819,7 +2833,8 @@ def build_memset_16(var ctx : JitCtx; ptr_type : LLVMOpaqueType?; _ptr, val, _si
     var ptr = LLVMBuildPointerCast(ctx.builder, ps._0, LLVMPointerType(ctx.types.t_int32, 0u), "")
     var size = ps._1
     var value = LLVMBuildZExtOrBitCast(ctx.builder, val, ctx.types.t_int32, "")
-    value = LLVMBuildOr(ctx.builder, value, LLVMBuildShl(ctx.builder, value, ctx.types.ConstI32(16ul), ""), "")
+    value = LLVMBuildOr(ctx.builder, value, LLVMBuildShl(ctx.builder, value, ctx.types.ConstI32(16),
+        ""), "")
     return build_memset_32(ctx, ctx.types.t_int32, ptr, value, size)
 }
 
@@ -3157,7 +3172,7 @@ def intrinsic_dot32_ps_x64(var ctx : JitCtx; _expr : ExprCallFunc?; arguments : 
     let v4f32 = LLVMVectorType(ctx.types.t_float, 4u)
     var fp = LLVMBuildSIToFP(ctx.builder, folded, v4f32, "dot32ps.cvt")
     var sv = LLVMGetUndef(v4f32)
-    sv = LLVMBuildInsertElement(ctx.builder, sv, arguments[3], ctx.types.ConstI32(0ul), "")
+    sv = LLVMBuildInsertElement(ctx.builder, sv, arguments[3], ctx.types.ConstI32(0), "")
     sv = LLVMBuildShuffleVector(ctx.builder, ctx.types, sv, sv, [0, 0, 0, 0], "dot32ps.splat")
     var scaled = LLVMBuildFMul(ctx.builder, fp, sv, "dot32ps.scale")
     return LLVMBuildFAdd(ctx.builder, arguments[0], scaled, "dot32_ps")
@@ -3187,7 +3202,7 @@ def emit_dot32_acc8(var ctx : JitCtx; _expr : ExprCallFunc?; arguments : array<L
     LLVMSetAlignment(accVec, 4u)
     var fp = LLVMBuildSIToFP(ctx.builder, quads, v8f32, "acc8.cvt")
     var sv = LLVMGetUndef(v8f32)
-    sv = LLVMBuildInsertElement(ctx.builder, sv, arguments[3], ctx.types.ConstI32(0ul), "")
+    sv = LLVMBuildInsertElement(ctx.builder, sv, arguments[3], ctx.types.ConstI32(0), "")
     sv = LLVMBuildShuffleVector(ctx.builder, ctx.types, sv, sv, [0, 0, 0, 0, 0, 0, 0, 0], "acc8.splat")
     var scaled = LLVMBuildFMul(ctx.builder, fp, sv, "acc8.scale")
     var sum = LLVMBuildFAdd(ctx.builder, accVec, scaled, "acc8.sum")
@@ -3448,8 +3463,8 @@ def emit_dot64_acc16(var ctx : JitCtx; _expr : ExprCallFunc?; arguments : array<
     var fp = LLVMBuildSIToFP(ctx.builder, quads, v16f32, "acc16.cvt")
     // scale vector = [s0 x8 | s1 x8]: block 0's quads scale by s0, block 1's by s1
     var sv = LLVMGetUndef(v16f32)
-    sv = LLVMBuildInsertElement(ctx.builder, sv, arguments[3], ctx.types.ConstI32(0ul), "")
-    sv = LLVMBuildInsertElement(ctx.builder, sv, arguments[4], ctx.types.ConstI32(1ul), "")
+    sv = LLVMBuildInsertElement(ctx.builder, sv, arguments[3], ctx.types.ConstI32(0), "")
+    sv = LLVMBuildInsertElement(ctx.builder, sv, arguments[4], ctx.types.ConstI32(1), "")
     sv = LLVMBuildShuffleVector(ctx.builder, ctx.types, sv, sv, [for (j in range(16)); j / 8], "acc16.splat")
     var scaled = LLVMBuildFMul(ctx.builder, fp, sv, "acc16.scale")
     var sum = LLVMBuildFAdd(ctx.builder, accVec, scaled, "acc16.sum")
@@ -3515,7 +3530,7 @@ def intrinsic_math_sign(var ctx : JitCtx; expr : ExprCallFunc?; arguments : arra
         var itype = base_type_to_llvm_type(resType.isSignedInteger ? resType.baseType : resType.vectorBaseType)
         var zero = build_broadcast_vector(ctx.builder, resType, LLVMConstInt(itype, 0ul, 0))
         var one = build_broadcast_vector(ctx.builder, resType, LLVMConstInt(itype, 1ul, 0))
-        var minus_one = build_broadcast_vector(ctx.builder, resType, LLVMConstInt(itype, uint64(-1), 0))
+        var minus_one = build_broadcast_vector(ctx.builder, resType, LLVMConstAllOnes(itype))
         var cond_z = LLVMBuildICmp(ctx.builder, LLVMIntPredicate.LLVMIntEQ, arguments[0], zero, "")
         var cond_gt = LLVMBuildICmp(ctx.builder, LLVMIntPredicate.LLVMIntSGT, arguments[0], zero, "")
         var res = LLVMBuildSelect(ctx.builder, cond_gt, one, minus_one, "")
@@ -3554,7 +3569,7 @@ def intrinsic_mul_128(var ctx : JitCtx; _expr : ExprCallFunc?; arguments : array
     var hi = LLVMBuildLShr(ctx.builder, ab, LLVMConstInt(ctx.types.t_int128, 64ul, 0), "")
     hi = LLVMBuildTrunc(ctx.builder, hi, ctx.types.t_int64, "")
     var value = LLVMGetUndef(ctx.types.LLVMRange64Type())
-    value = LLVMBuildInsertElement(ctx.builder, value, lo, ctx.types.ConstI32(0ul), "")
-    value = LLVMBuildInsertElement(ctx.builder, value, hi, ctx.types.ConstI32(1ul), "")
+    value = LLVMBuildInsertElement(ctx.builder, value, lo, ctx.types.ConstI32(0), "")
+    value = LLVMBuildInsertElement(ctx.builder, value, hi, ctx.types.ConstI32(1), "")
     return value
 }

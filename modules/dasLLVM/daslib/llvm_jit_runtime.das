@@ -279,8 +279,9 @@ def public build_fp_convert(target : JitTarget; b : LLVMBuilderRef; val : LLVMOp
     let dstLane = LLVMGetElementType(dstType)
     var res = LLVMGetUndef(dstType)
     for (i in range(int(LLVMGetVectorSize(srcType)))) {
-        let lane = LLVMBuildExtractElement(b, val, g_prim_t.ConstI32(uint64(i)), "")
-        res = LLVMBuildInsertElement(b, res, soft_fp_lane(b, lane, dstLane), g_prim_t.ConstI32(uint64(i)), "")
+        let lane = LLVMBuildExtractElement(b, val, g_prim_t.ConstI32(i), "")
+        res = LLVMBuildInsertElement(b, res, soft_fp_lane(b, lane, dstLane), g_prim_t.ConstI32(i),
+            "")
     }
     return res
 }

@@ -284,12 +284,12 @@ class public CollectExternVisitor : AstVisitor {
             get_string_constant_ptr(builder, string(fn.name)),
             get_string_constant_ptr(builder, fn |> get_mangled_name()),
             types.ConstI64(fn.getMangledNameHash),
-            types.ConstI32(fn.totalStackSize |> uint64),
+            types.ConstU32(fn.totalStackSize),
             fn_ptr_cast,
             types.ConstI1(isCMRES(fn)),
             types.ConstI1(fn.flags.fastCall),
             types.ConstI1(fn.moreFlags.pinvoke),
-            types.ConstI32(fn.arguments |> length |> uint64),
+            types.ConstI32(length(fn.arguments)),
         )
         let reg = LLVMBuildCall2(builder, reg_standalone_fn_type, reg_standalone_fn, reg_args, "")
         if (fn.hasWideSignature) {
@@ -433,7 +433,7 @@ class public CollectExternVisitor : AstVisitor {
         let global_var = LLVMGetNamedGlobal(g_mod, name.glob())
         if (global_var == null) return
         let ann_ptr = get_annotation(ann)
-        var call_args = array<LLVMValueRef>(ann_ptr, types.ConstI32(uint64(index_base_type)))
+        var call_args = array<LLVMValueRef>(ann_ptr, types.ConstI32(index_base_type))
         let fn_ptr = LLVMBuildCall2(builder, c_get_jit_at_type, c_get_jit_at, call_args, "")
         LLVMBuildStore(builder, fn_ptr, global_var)
     }
@@ -564,7 +564,7 @@ class public CollectExternVisitor : AstVisitor {
             return
         }
         let null_ptr = LLVMConstPointerNull(types.LLVMVoidPtrType())
-        var call_args = array<LLVMValueRef>(types.ConstI32(uint64(typ)), null_ptr, null_ptr)
+        var call_args = array<LLVMValueRef>(types.ConstI32(int(typ)), null_ptr, null_ptr)
         let tab_ptr = LLVMBuildCall2(builder, reg_extern_tab_type, tab_at_accessor, call_args, "")
         LLVMBuildStore(builder, tab_ptr, tab_method)
     }
@@ -580,7 +580,7 @@ class public CollectExternVisitor : AstVisitor {
             return
         }
         let null_ptr = LLVMConstPointerNull(types.LLVMVoidPtrType())
-        var call_args = array<LLVMValueRef>(types.ConstI32(uint64(typ)), null_ptr, null_ptr)
+        var call_args = array<LLVMValueRef>(types.ConstI32(int(typ)), null_ptr, null_ptr)
         let tab_ptr = LLVMBuildCall2(builder, reg_extern_tab_type, tab_find_accessor, call_args, "")
         LLVMBuildStore(builder, tab_ptr, tab_method)
     }
@@ -592,7 +592,7 @@ class public CollectExternVisitor : AstVisitor {
             return
         }
         let null_ptr = LLVMConstPointerNull(types.LLVMVoidPtrType())
-        var call_args = array<LLVMValueRef>(types.ConstI32(uint64(typ)), null_ptr, null_ptr)
+        var call_args = array<LLVMValueRef>(types.ConstI32(int(typ)), null_ptr, null_ptr)
         let tab_ptr = LLVMBuildCall2(builder, reg_extern_tab_type, tab_erase_accessor, call_args, "")
         LLVMBuildStore(builder, tab_ptr, tab_method)
     }
@@ -728,7 +728,8 @@ def collect_external_functions(standalone_context : LLVMOpaqueValue?; ctx : LLVM
             jit_init_done = LLVMAddFunctionWithType(g_mod, "jit_initialize_modules_done", init_done_type)
         }
         var lib_guard = LLVMGetNamedGlobal(g_mod, LIB_GUARD_GLOBAL)
-        var guard_arg = lib_guard == null ? t.ConstI32(0ul) : LLVMBuildLoad2(ib, t.t_int32, lib_guard, "guard")
+        var guard_arg = lib_guard == null ? t.ConstI32(0) : LLVMBuildLoad2(ib, t.t_int32, lib_guard,
+            "guard")
         LLVMBuildCall2(ib, init_done_type, jit_init_done, array(guard_arg), "")
     }
     // Wasm: fill per-(handled-type, field) offset globals from the TARGET runtime's annotations (now registered) — each access reads a global, not a host-baked constant.
@@ -768,7 +769,7 @@ def collect_external_functions(standalone_context : LLVMOpaqueValue?; ctx : LLVM
 
 def private emit_const_words(name : string; words : array<uint64>; elem : LLVMOpaqueType?; types : PrimitiveTypes?) : LLVMOpaqueValue? {
     let wide = elem == types.t_int64
-    var consts <- [for (w in words); wide ? types.ConstI64(w) : types.ConstI32(w)]
+    var consts <- [for (w in words); wide ? types.ConstI64(w) : types.ConstU32(uint(w))]
     let arr_type = LLVMArrayType(elem, uint(length(consts)))
     var glob = LLVMAddGlobal(g_mod, arr_type, name)
     LLVMSetInitializer(glob, LLVMConstArray(elem, unsafe(addr(consts[0])), uint(length(consts))))
@@ -802,12 +803,12 @@ def private emit_static_lookup(prefix : string; lookup : NameLookup?; var types 
     var g_mnh_disp = emit_const_words(".{prefix}_mnh_disp", mnh_disp, types.t_int32, types)
     var g_name_disp = emit_const_words(".{prefix}_name_disp", name_disp, types.t_int32, types)
     var fields <- array<LLVMOpaqueValue?>(
-        types.ConstI32(uint64(name_lookup_mnh_buckets(lookup))),
-        types.ConstI32(uint64(name_lookup_mnh_slots(lookup))),
-        types.ConstI32(uint64(name_lookup_name_buckets(lookup))),
-        types.ConstI32(uint64(name_lookup_name_slots(lookup))),
-        types.ConstI32(uint64(name_lookup_count(lookup))),
-        types.ConstI32(0ul),
+        types.ConstU32(name_lookup_mnh_buckets(lookup)),
+        types.ConstU32(name_lookup_mnh_slots(lookup)),
+        types.ConstU32(name_lookup_name_buckets(lookup)),
+        types.ConstU32(name_lookup_name_slots(lookup)),
+        types.ConstU32(name_lookup_count(lookup)),
+        types.ConstI32(0),
         g_mnh_disp, g_name_disp, g_entries, g_names)
     let static_table = LLVMConstStructInContext(ctx, unsafe(addr(fields[0])), uint(length(fields)), 0)
     var glob = LLVMAddGlobal(g_mod, LLVMTypeOf(static_table), ".{prefix}_table")
@@ -865,13 +866,13 @@ def private emit_handled_abi_check(ib : LLVMBuilderRef; prog : Program?) {
             let mod_str = get_string_constant_ptr(ib, modName)
             let type_str = get_string_constant_ptr(ib, typeName)
             LLVMBuildCall2(ib, size_type, size_fn,
-                fixed_array(mod_str, type_str, g_prim_t.ConstI32(uint64(host_size))), "")
+                fixed_array(mod_str, type_str, g_prim_t.ConstI32(host_size)), "")
             n_types ++
             for_each_field(*unsafe(reinterpret<BasicStructureAnnotation?>(value))) $(name, _cppName, _xtype, offset) {
                 if (offset == -1u) return
                 let field_str = get_string_constant_ptr(ib, name)
                 LLVMBuildCall2(ib, off_type, off_fn,
-                    fixed_array(mod_str, type_str, field_str, g_prim_t.ConstI32(uint64(offset))), "")
+                    fixed_array(mod_str, type_str, field_str, g_prim_t.ConstU32(offset)), "")
                 n_fields ++
             }
         }
@@ -1392,7 +1393,7 @@ def public emit_standalone_context_init(builder : LLVMBuilderRef; fusion_builder
             get_string_constant_ptr(builder, get_global_variable_name(program_context, i)),
             types.ConstI64(get_global_variable_mnh(program_context, i)),
             types.ConstI64(get_global_variable_offset(program_context, i)),
-            types.ConstI32(uint64(get_global_variable_shared(program_context, i))),
+            types.ConstI32(get_global_variable_shared(program_context, i)),
         )
         LLVMBuildCall2(builder, init_global_var_type, init_global_var, var_params, "")
     }
@@ -1600,10 +1601,10 @@ def public inject_main(program_context : Context?; ctx : LLVMContextRef; // noli
             }
             let rv = update_returns_value ? 1 : 0
             LLVMBuildCall2(builder, lifecycle_type, lifecycle_fn,
-                fixed_array(global_context, update_ptr, types.ConstI32(uint64(rv)), shutdown_ptr), "")
+                fixed_array(global_context, update_ptr, types.ConstI32(rv), shutdown_ptr), "")
             // jit_run_web_lifecycle never returns (simulate_infinite_loop); the block
             // still needs a terminator, so ret 0 (unreachable in practice).
-            LLVMBuildRet(builder, types.ConstI32(0ul))
+            LLVMBuildRet(builder, types.ConstI32(0))
             to_log(LOG_INFO, "LLVM EXE: wasm browser lifecycle installed (init/update/shutdown); `main` bypassed\n")
             return (fn = main_fn, link_whole_lib = needs_whole_lib)
         }
@@ -1625,7 +1626,7 @@ def public inject_main(program_context : Context?; ctx : LLVMContextRef; // noli
     }
     let guard_kind = no_return ? 0 : (bool_return ? 2 : 1)
     let start_ptr = LLVMBuildPointerCast(builder, LLVMGetNamedFunction(g_mod, start_fn_name), types.LLVMVoidPtrType(), "")
-    var guard_params <- fixed_array(global_context, start_ptr, types.ConstI32(uint64(guard_kind)))
+    var guard_params <- fixed_array(global_context, start_ptr, types.ConstI32(guard_kind))
     let main_ret = LLVMBuildCall2(builder, guard_type, guard_fn, guard_params, "main_rc")
     // Drain debug agents, modules, AOT library, env — the interpreter's teardown minus the handle-leak
     // dump. Without it the static g_DebugAgents map dtor races ref_count_mutex at exit (#2583).
@@ -1652,7 +1653,7 @@ var public g_lib_exports : array<CExport>
 def private emit_lib_globals(var types : PrimitiveTypes?) {
     var guard = LLVMAddGlobal(g_mod, types.t_int32, LIB_GUARD_GLOBAL)
     set_private_linkage(guard)
-    LLVMSetInitializer(guard, types.ConstI32(0ul))
+    LLVMSetInitializer(guard, types.ConstI32(0))
     for (name in [LIB_ENV_GLOBAL, LIB_ERROR_GLOBAL]) {
         var slot = LLVMAddGlobal(g_mod, types.LLVMVoidPtrType(), name)
         set_private_linkage(slot)
@@ -1710,7 +1711,8 @@ def private emit_create(target : JitTarget; ctx : LLVMContextRef; program_contex
             LLVMBuildPointerCast(b, runtime_init, void_ptr, "")), "registered")
     let ready_bb = LLVMAppendBasicBlockInContext(ctx, made.fn, "ready")
     let declined_bb = LLVMAppendBasicBlockInContext(ctx, made.fn, "declined")
-    var can_run = LLVMBuildICmp(b, LLVMIntPredicate.LLVMIntNE, registered, types.ConstI32(0ul), "can_run")
+    var can_run = LLVMBuildICmp(b, LLVMIntPredicate.LLVMIntNE, registered, types.ConstI32(0),
+        "can_run")
     LLVMBuildCondBr(b, can_run, ready_bb, declined_bb)
     LLVMPositionBuilderAtEnd(b, declined_bb)
     LLVMBuildRet(b, LLVMConstNull(void_ptr))
@@ -1720,7 +1722,7 @@ def private emit_create(target : JitTarget; ctx : LLVMContextRef; program_contex
     var guard = declare_extern_fn("jit_lib_invoke_guarded", guard_type)
     var ok = LLVMBuildCall2(b, guard_type, guard,
         array(global_context, LLVMBuildPointerCast(b, ctx_init.fn, void_ptr, ""),
-            LLVMConstNull(void_ptr), types.ConstI32(uint64(frame_size))), "ok")
+            LLVMConstNull(void_ptr), types.ConstU32(frame_size)), "ok")
     let finish_type = jit_fn_type($(ctx : void?; ok : int; err : void?) : void? {})
     var finish = declare_extern_fn("jit_lib_create_finish", finish_type)
     LLVMBuildRet(b, LLVMBuildCall2(b, finish_type, finish,

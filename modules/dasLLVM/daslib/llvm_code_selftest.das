@@ -40,7 +40,7 @@ def private add_plus_k_gen(var gc : LlvmCodeCtx) : bool {
     var entry = LLVMAppendBasicBlockInContext(gc.jit.ctx, gc.impl, "entry")
     LLVMPositionBuilderAtEnd(gc.jit.builder, entry)
     var sum = LLVMBuildAdd(gc.jit.builder, LLVMGetParam(gc.impl, 0u), LLVMGetParam(gc.impl, 1u), "llvm_code.sum")
-    sum = LLVMBuildAdd(gc.jit.builder, sum, gc.jit.types->ConstI32(uint64(k)), "llvm_code.sumk")
+    sum = LLVMBuildAdd(gc.jit.builder, sum, gc.jit.types->ConstI32(k), "llvm_code.sumk")
     LLVMBuildRet(gc.jit.builder, sum)
     return true
 }
@@ -57,7 +57,7 @@ def private k_value_gen(var gc : LlvmCodeCtx) : bool {
     if (kv is tInt) { k = kv as tInt }
     var entry = LLVMAppendBasicBlockInContext(gc.jit.ctx, gc.impl, "entry")
     LLVMPositionBuilderAtEnd(gc.jit.builder, entry)
-    LLVMBuildRet(gc.jit.builder, gc.jit.types->ConstI32(uint64(k)))
+    LLVMBuildRet(gc.jit.builder, gc.jit.types->ConstI32(k))
     return true
 }
 
@@ -68,7 +68,7 @@ def private host_features_gen(var gc : LlvmCodeCtx) : bool {
     if (!empty(gc.fn.arguments) || gc.fn.result.baseType != Type.tInt) return false
     var entry = LLVMAppendBasicBlockInContext(gc.jit.ctx, gc.impl, "entry")
     LLVMPositionBuilderAtEnd(gc.jit.builder, entry)
-    LLVMBuildRet(gc.jit.builder, gc.jit.types->ConstI32(gc.jit.target.host_features ? 1ul : 0ul))
+    LLVMBuildRet(gc.jit.builder, gc.jit.types->ConstI32(gc.jit.target.host_features ? 1 : 0))
     return true
 }
 
@@ -76,10 +76,10 @@ def private host_features_gen(var gc : LlvmCodeCtx) : bool {
 // artifact-side witness of which class a build emitted for.
 def private tier_bits_gen(var gc : LlvmCodeCtx) : bool {
     if (!empty(gc.fn.arguments) || gc.fn.result.baseType != Type.tInt) return false
-    let bits = uint64(uint(gc.jit.target.features))
+    let bits = uint(gc.jit.target.features)
     var entry = LLVMAppendBasicBlockInContext(gc.jit.ctx, gc.impl, "entry")
     LLVMPositionBuilderAtEnd(gc.jit.builder, entry)
-    LLVMBuildRet(gc.jit.builder, gc.jit.types->ConstI32(bits))
+    LLVMBuildRet(gc.jit.builder, gc.jit.types->ConstU32(bits))
     return true
 }
 

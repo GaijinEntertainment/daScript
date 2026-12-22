@@ -998,7 +998,7 @@ class public LlvmJitVisitor : AstVisitor {
     }
 
     def arg_slot_ptr(args : LLVMOpaqueValue?; slot : int; name : string) : LLVMOpaqueValue? =>
-        LLVMBuildGEP2(g_builder, types.LLVMFloat4Type(), args, types.ConstI32(uint64(slot)), name)
+        LLVMBuildGEP2(g_builder, types.LLVMFloat4Type(), args, types.ConstI32(slot), name)
 
     [arch(at="../ARCHITECTURE_WIDE_VECTORS.md#wide-jit-alignment")]
     def clamp_wide_alignment(fn : LLVMOpaqueValue?) {
@@ -1120,10 +1120,10 @@ class public LlvmJitVisitor : AstVisitor {
         let line_info_global = LLVMAddGlobal(g_mod, line_info_type, "li_{int(at.line)}_{int(at.column)}")
         set_globalvar_linkage(line_info_global)
         var init_values = fixed_array(g_builder |> LLVMBuildPointerCast(dummy, uint8_ptr, ""),
-            types.ConstI32(at.column |> uint64()),
-            types.ConstI32(at.line |> uint64()),
-            types.ConstI32(at.last_column |> uint64()),
-            types.ConstI32(at.last_line |> uint64())
+            types.ConstU32(at.column),
+            types.ConstU32(at.line),
+            types.ConstU32(at.last_column),
+            types.ConstU32(at.last_line)
         )
         let line_info_init = LLVMConstStructInContext(g_ctx, array_data_ptr(init_values), init_values |> length() |> uint(), 0)
         LLVMSetInitializer(line_info_global, line_info_init)
@@ -1216,7 +1216,7 @@ class public LlvmJitVisitor : AstVisitor {
             var params = fixed_array(
                 get_string_constant_ptr(g_builder, "{thisFunc.name}"),
                 get_line_info_ptr(prologue.at),
-                types.ConstI32(uint64(prologue.size)),
+                types.ConstU32(prologue.size),
                 prologue.state,
                 get_context_param(),
                 get_line_info_ptr(prologue.at)
@@ -1267,7 +1267,7 @@ class public LlvmJitVisitor : AstVisitor {
         let message = "stack overflow, max_fast_call_depth {cap} exceeded while calling {name}"
         var params = fixed_array(
             get_string_constant_ptr(g_builder, message),
-            types.ConstI32(uint64(g_jit_max_fast_call_depth)),
+            types.ConstU32(g_jit_max_fast_call_depth),
             get_context_param(),
             get_line_info_ptr(fun.at)
         )
@@ -1279,7 +1279,7 @@ class public LlvmJitVisitor : AstVisitor {
     //! an entry further out did; null with no limit
     def build_enter_stack(ctx : LLVMOpaqueValue?) : LLVMOpaqueValue? {
         return null if (g_jit_max_stack_size == 0u)
-        var params = fixed_array(types.ConstI32(uint64(g_jit_max_stack_size)), ctx)
+        var params = fixed_array(types.ConstU32(g_jit_max_stack_size), ctx)
         return build_jit_runtime_call(g_builder, JitRuntime.jit_enter_stack, params)
     }
 
@@ -1370,7 +1370,7 @@ class public LlvmJitVisitor : AstVisitor {
             if (blk |> hasFinalSection()) {
                 var after = append_basic_block("{from_where}_after_call_finally_block_{int(blk.at.line)}")
                 afterFinallyBlocks[blk] |> push(after)
-                let way = types.ConstI32(uint64(long_length(afterFinallyBlocks[blk])))
+                let way = types.ConstI32(length(afterFinallyBlocks[blk]))
                 LLVMBuildStore(g_builder, way, finallySelector[blk])
                 var fblk = finallyBlocks[blk]
                 LLVMBuildBr(g_builder, fblk)
@@ -1409,7 +1409,7 @@ class public LlvmJitVisitor : AstVisitor {
         if (finallyBlocks |> key_exists(blk)) {
             var fblk = finallyBlocks[blk]
             if (!current_block_terminates()) {
-                LLVMBuildStore(g_builder, types.ConstI32(0ul), finallySelector[blk])
+                LLVMBuildStore(g_builder, types.ConstI32(0), finallySelector[blk])
                 LLVMBuildBr(g_builder, fblk)
             }
             LLVMPositionBuilderAtEnd(g_builder, fblk)
@@ -1424,7 +1424,7 @@ class public LlvmJitVisitor : AstVisitor {
                 var fall_through = append_basic_block(needCond ? "skip_jump_blk_line_{int(blk.at.line)}_" : "no_jump_blk_line_{int(blk.at.line)}_")
                 var sw = LLVMBuildSwitch(g_builder, cc, fall_through, uint(length(AfterFinallyBlocks)))
                 for (bb, index in AfterFinallyBlocks, count(1)) {
-                    LLVMAddCase(sw, types.ConstI32(uint64(index)), bb)
+                    LLVMAddCase(sw, types.ConstI32(index), bb)
                 }
                 LLVMPositionBuilderAtEnd(g_builder, fall_through)
                 if (!needCond) {
@@ -1491,7 +1491,7 @@ class public LlvmJitVisitor : AstVisitor {
         } else {
             at_function_entry() {
                 v_ptr = LLVMBuildAlloca(g_builder, vtype, "variable_{arg.name}")
-                LLVMBuildMemSet(g_builder, v_ptr, 0ul, uint64(vsize), uint(valign))
+                LLVMBuildMemSet(g_builder, v_ptr, 0ul, vsize, uint(valign))
                 LLVMSetAlignment(v_ptr, 16u)
                 v_ptr = LLVMBuildPointerCast(g_builder, v_ptr, vptrtype, "variable_{arg.name}")
             }
@@ -1499,7 +1499,7 @@ class public LlvmJitVisitor : AstVisitor {
         setV(arg, v_ptr)
         debug_declare_local(arg, v_ptr)
         if (arg.init == null) {
-            LLVMBuildMemSet(g_builder, v_ptr, 0ul, uint64(vsize), uint(valign))
+            LLVMBuildMemSet(g_builder, v_ptr, 0ul, vsize, uint(valign))
         } elif (make_call_to_cmres(arg.init, v_ptr)) {
             pass    // do nothing
         } elif (isMakeLocal(arg.init)) {
@@ -1556,7 +1556,7 @@ class public LlvmJitVisitor : AstVisitor {
         }
         var params <- array<LLVMOpaqueValue?>(
             get_context_param(),
-            types.ConstI32(nArgs |> uint64()),
+            types.ConstU32(nArgs),
             types_arr_ptr,
             get_line_info_ptr(expr.at),
             args
@@ -1598,7 +1598,7 @@ class public LlvmJitVisitor : AstVisitor {
 
     def build_alloc(bytes : int; persistent : bool) {
         var params = fixed_array(
-            types.ConstI32(uint64(bytes)),    // bytes
+            types.ConstI32(bytes),    // bytes
             get_context_param()
         )
         var typ = g_fn_types[persistent ? FN_JIT_ALLOC_PERSISTENT : FN_JIT_ALLOC_HEAP]
@@ -1609,17 +1609,19 @@ class public LlvmJitVisitor : AstVisitor {
     def build_fixed_loop(count : int; blk : block<(var index : LLVMOpaqueValue?) : void>) {
         return if (count == 0)
         if (count == 1) {
-            invoke(blk, types.ConstI32(0ul))
+            invoke(blk, types.ConstI32(0))
         } else {
             var loop = LLVMBuildAlloca(g_builder, types.t_int32, "loop_var")
-            LLVMBuildStore(g_builder, types.ConstI32(0ul), loop)
+            LLVMBuildStore(g_builder, types.ConstI32(0), loop)
             var loop_bb = append_basic_block("loop_begin")
             var loop_end_bb = append_basic_block("loop_end")
             LLVMBuildBr(g_builder, loop_bb)
             LLVMPositionBuilderAtEnd(g_builder, loop_bb)
             invoke(blk, LLVMBuildLoad2(g_builder, types.t_int32, loop, ""))
-            LLVMBuildStore(g_builder, LLVMBuildAdd(g_builder, LLVMBuildLoad2(g_builder, types.t_int32, loop, ""), types.ConstI32(1ul), ""), loop)
-            var loop_cond = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntULT, LLVMBuildLoad2(g_builder, types.t_int32, loop, ""), types.ConstI32(uint64(count)), "")
+            LLVMBuildStore(g_builder, LLVMBuildAdd(g_builder, LLVMBuildLoad2(g_builder,
+                types.t_int32, loop, ""), types.ConstI32(1), ""), loop)
+            var loop_cond = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntULT,
+                LLVMBuildLoad2(g_builder, types.t_int32, loop, ""), types.ConstI32(count), "")
             LLVMBuildCondBr(g_builder, loop_cond, loop_bb, loop_end_bb)
             LLVMPositionBuilderAtEnd(g_builder, loop_end_bb)
         }
@@ -1645,7 +1647,7 @@ class public LlvmJitVisitor : AstVisitor {
             call2cmres[get_expr_ptr(expr)] = new_ptr
             make_call(expr, false)
         } else {
-            LLVMBuildMemSet(g_builder, new_ptr, 0ul, uint64(bytes), 16u)
+            LLVMBuildMemSet(g_builder, new_ptr, 0ul, bytes, 16u)
         }
         return LLVMBuildPointerCast(g_builder, new_ptr, dim_element_type_to_llvm_type(expr._type), "new")
     }
@@ -2260,7 +2262,7 @@ class public LlvmJitVisitor : AstVisitor {
                 LLVMBuildCall2(g_builder, simnode_interop_type,
                     jit_simnode_interop, fixed_array(
                         typeinfo_memory,
-                        types.ConstI32(nArgs |> uint64),
+                        types.ConstU32(nArgs),
                         types_arr_ptr
                     ), "")
 
@@ -2506,7 +2508,7 @@ class public LlvmJitVisitor : AstVisitor {
         var params = fixed_array(
             tab,                                                        // table ptr
             table_key_param(ttype, key),                                // key
-            types.ConstI32(uint64(valueTypeSize)),    // valueTypeSize
+            types.ConstI32(valueTypeSize),    // valueTypeSize
             get_context_param(),
             get_line_info_ptr(at)
         )
@@ -2525,7 +2527,7 @@ class public LlvmJitVisitor : AstVisitor {
         var params = fixed_array(
             tab,                                                        // table ptr
             table_key_param(ttype, key),                                // key
-            types.ConstI32(uint64(valueTypeSize)),    // valueTypeSize
+            types.ConstI32(valueTypeSize),    // valueTypeSize
             get_context_param()
         )
         let type_id = unsafe(reinterpret<int>(ttype))
@@ -2572,7 +2574,7 @@ class public LlvmJitVisitor : AstVisitor {
         var ctz = LLVMBuildCall2(g_builder, cttzTy, decl, cttzArgs, "lane.cttz")
         var ctz32 = LLVMBuildZExt(g_builder, ctz, types.t_int32, "lane.cttz32")
         var none = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, maskI8, LLVMConstInt(types.t_int8, 0ul, 0), "lane.none")
-        return LLVMBuildSelect(g_builder, none, types.ConstI32(uint64(-1)), ctz32, "lane.idx")
+        return LLVMBuildSelect(g_builder, none, types.ConstI32(-1), ctz32, "lane.idx")
     }
 
     // nolint:STYLE014
@@ -2608,7 +2610,7 @@ class public LlvmJitVisitor : AstVisitor {
         LLVMBuildBr(g_builder, checks[0])
         for (i in range(N)) {
             LLVMPositionBuilderAtEnd(g_builder, checks[i])
-            var ci = types.ConstI32(uint64(i))
+            var ci = types.ConstI32(i)
             var ptr = LLVMBuildGEP2(g_builder, elemTy, elemPtr, ci, "pf.gep")
             var ld = LLVMBuildLoad2(g_builder, elemTy, ptr, "pf.ld")
             LLVMSetAlignment(ld, loadAlign)
@@ -2626,8 +2628,8 @@ class public LlvmJitVisitor : AstVisitor {
         LLVMBuildBr(g_builder, bb_merge)
         LLVMPositionBuilderAtEnd(g_builder, bb_merge)
         var phi = LLVMBuildPhi(g_builder, types.t_int32, "pf.idx")
-        var vals <- [for (i in range(N)); types.ConstI32(uint64(i))]
-        vals |> push(types.ConstI32(uint64(-1)))
+        var vals <- [for (i in range(N)); types.ConstI32(i)]
+        vals |> push(types.ConstI32(-1))
         var blks <- [for (i in range(N)); founds[i]]
         blks |> push(bb_nf)
         LLVMAddIncoming(phi, vals, blks)
@@ -2679,7 +2681,7 @@ class public LlvmJitVisitor : AstVisitor {
             tab,                                                        // table ptr
             key,                                                        // key
             h,                                                          // precomputed hash
-            types.ConstI32(uint64(valueTypeSize)),    // valueTypeSize
+            types.ConstI32(valueTypeSize),    // valueTypeSize
             get_context_param(),
             get_line_info_ptr(at)
         )
@@ -2708,7 +2710,7 @@ class public LlvmJitVisitor : AstVisitor {
     def build_string_table_at_after_packed_miss(tab : LLVMOpaqueValue?; key : LLVMOpaqueValue?; h : LLVMOpaqueValue?; valueTypeSize : int, at : LineInfo) : LLVMOpaqueValue? {
         var params = fixed_array(
             tab, key, h,
-            types.ConstI32(uint64(valueTypeSize)),
+            types.ConstI32(valueTypeSize),
             get_context_param(),
             get_line_info_ptr(at)
         )
@@ -2755,7 +2757,8 @@ class public LlvmJitVisitor : AstVisitor {
 
         LLVMPositionBuilderAtEnd(g_builder, bb_packed)
         var idxFound = packed_find_hashes64(hashesV, h)
-        var isMiss = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, idxFound, types.ConstI32(uint64(-1)), "at.ismiss")
+        var isMiss = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, idxFound,
+            types.ConstI32(-1), "at.ismiss")
         var packedEnd = LLVMGetInsertBlock(g_builder)
         LLVMBuildCondBr(g_builder, isMiss, bb_miss, bb_merge)
 
@@ -2780,8 +2783,9 @@ class public LlvmJitVisitor : AstVisitor {
     // Mirrors hashToHashKey (runtime_table.h).
     def build_string_hashkey32(h64 : LLVMOpaqueValue?) : LLVMOpaqueValue? {
         var hk = LLVMBuildTrunc(g_builder, h64, types.t_int32, "shk.tr")
-        var le1 = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntULE, hk, types.ConstI32(1ul), "shk.le1")
-        return LLVMBuildSelect(g_builder, le1, types.ConstI32(16777619ul), hk, "shk")
+        var le1 = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntULE, hk, types.ConstI32(1),
+            "shk.le1")
+        return LLVMBuildSelect(g_builder, le1, types.ConstI32(16777619), hk, "shk")
     }
 
     // nolint:STYLE014
@@ -2825,7 +2829,8 @@ class public LlvmJitVisitor : AstVisitor {
         var idx = LLVMBuildPhi(g_builder, types.t_int64, "slf.idx")
         var hp = LLVMBuildGEP2(g_builder, types.t_int32, hashesPtr, idx, "slf.hpi")
         var kh = LLVMBuildLoad2(g_builder, types.t_int32, hp, "slf.kh")
-        var isEmpty = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, kh, types.ConstI32(0ul), "slf.empty")
+        var isEmpty = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, kh, types.ConstI32(0),
+            "slf.empty")
         LLVMBuildCondBr(g_builder, isEmpty, bb_nf, bb_chk)
 
         LLVMPositionBuilderAtEnd(g_builder, bb_chk)
@@ -2840,7 +2845,8 @@ class public LlvmJitVisitor : AstVisitor {
 
         LLVMPositionBuilderAtEnd(g_builder, bb_scmp)
         var cmp = build_str_cmp(slotKey, qkey)
-        var cmpEq = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, cmp, types.ConstI32(0ul), "slf.cmpeq")
+        var cmpEq = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, cmp, types.ConstI32(0),
+            "slf.cmpeq")
         let scmpEnd = LLVMGetInsertBlock(g_builder)
         LLVMBuildCondBr(g_builder, cmpEq, bb_found, bb_adv)
 
@@ -2862,7 +2868,7 @@ class public LlvmJitVisitor : AstVisitor {
 
         LLVMPositionBuilderAtEnd(g_builder, bb_merge)
         var res = LLVMBuildPhi(g_builder, types.t_int32, "slf.res")
-        LLVMAddIncoming(res, [foundIdx, types.ConstI32(uint64(-1))], [foundEnd, bb_nf])
+        LLVMAddIncoming(res, [foundIdx, types.ConstI32(-1)], [foundEnd, bb_nf])
         return res
     }
 
@@ -2927,7 +2933,8 @@ class public LlvmJitVisitor : AstVisitor {
         var insI = LLVMBuildPhi(g_builder, types.t_int64, "sla.insI")
         var hp = LLVMBuildGEP2(g_builder, types.t_int32, hashesPtr, idx, "sla.hpi")
         var kh = LLVMBuildLoad2(g_builder, types.t_int32, hp, "sla.kh")
-        var isEmpty = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, kh, types.ConstI32(0ul), "sla.empty")
+        var isEmpty = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, kh, types.ConstI32(0),
+            "sla.empty")
         LLVMBuildCondBr(g_builder, isEmpty, bb_commit, bb_chk)
 
         LLVMPositionBuilderAtEnd(g_builder, bb_chk)
@@ -2942,11 +2949,13 @@ class public LlvmJitVisitor : AstVisitor {
 
         LLVMPositionBuilderAtEnd(g_builder, bb_scmp)
         var cmp = build_str_cmp(slotKey, qkey)
-        var cmpEq = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, cmp, types.ConstI32(0ul), "sla.cmpeq")
+        var cmpEq = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, cmp, types.ConstI32(0),
+            "sla.cmpeq")
         LLVMBuildCondBr(g_builder, cmpEq, bb_dedup, bb_adv)
 
         LLVMPositionBuilderAtEnd(g_builder, bb_adv)
-        var isTomb = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, kh, types.ConstI32(1ul), "sla.istomb")
+        var isTomb = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, kh, types.ConstI32(1),
+            "sla.istomb")
         var insUnset = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, insI, neg1, "sla.insunset")
         var setNow = LLVMBuildAnd(g_builder, isTomb, insUnset, "sla.setnow")
         var insIn = LLVMBuildSelect(g_builder, setNow, idx, insI, "sla.insIn")
@@ -3085,7 +3094,7 @@ class public LlvmJitVisitor : AstVisitor {
 
         LLVMPositionBuilderAtEnd(g_builder, bb_merge)
         var res = LLVMBuildPhi(g_builder, types.t_int32, "oa.res")
-        LLVMAddIncoming(res, [foundIdx, types.ConstI32(uint64(-1))], [bb_found, bb_nf])
+        LLVMAddIncoming(res, [foundIdx, types.ConstI32(-1)], [bb_found, bb_nf])
         return res
     }
 
@@ -3267,7 +3276,8 @@ class public LlvmJitVisitor : AstVisitor {
             let maxIndex = subExprT.fixedDim
             var etype = clone_type(subExprT.firstType)   // element of the fixed-array chain
             if (!expr.atFlags.no_bound_check) {
-                check_range(tidx, types.ConstI32(uint64(maxIndex)), expr.at, "dim index out of range", is_signed_index_type(expr.index._type))
+                check_range(tidx, types.ConstI32(maxIndex), expr.at, "dim index out of range",
+                    is_signed_index_type(expr.index._type))
             }
             var ptr_idx = build_array_index(tsrc, tidx, etype, "dim_at")
             if (expr.atFlags.r2v) {
@@ -3308,7 +3318,8 @@ class public LlvmJitVisitor : AstVisitor {
             }
         } elif (subExprT.isVectorType) {
             if (!expr.atFlags.no_bound_check) {
-                check_range(tidx, types.ConstI32(uint64(subExprT.vectorDim)), expr.at, "vector index out of range", is_signed_index_type(expr.index._type))
+                check_range(tidx, types.ConstI32(subExprT.vectorDim), expr.at,
+                    "vector index out of range", is_signed_index_type(expr.index._type))
             }
             if (expr.atFlags.r2v) {
                 var lvec = LLVMBuildLoadData2Aligned(g_builder, type_to_llvm_type(expr.subexpr._type),
@@ -3361,7 +3372,7 @@ class public LlvmJitVisitor : AstVisitor {
             var resType = LLVMPointerType(type_to_llvm_type(etype), 0u)
             var if_not_null = subExprT.baseType != Type.tFixedArray ? LLVMBuildIsNotNull(g_builder, tsrc, "") : LLVMConstInt(types.t_int1, 1ul, 0)
             res = build_select(if_not_null, resType) {
-                var maxIdx = types.ConstI32(uint64(maxIndex))
+                var maxIdx = types.ConstI32(maxIndex)
                 let (nidx, nmax) = normalize_int_widths(tidx, maxIdx)
                 var if_range = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntULT, nidx, nmax, "dim_range")
                 var subRes = build_select(if_range, resType) {
@@ -3407,7 +3418,8 @@ class public LlvmJitVisitor : AstVisitor {
                 var tab_ptr = LLVMBuildPointerCast(g_builder, tsrc, types.LLVMVoidPtrType(), "tab_ptr")
                 let keyType = table_key_storage_base_type(etype.firstType)
                 var at_tab = build_table_find(keyType, tab_ptr, tidx, etype.secondType.sizeOf)
-                var if_found = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntNE, at_tab, types.ConstI32(uint64(-1)), "table_found")
+                var if_found = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntNE, at_tab,
+                    types.ConstI32(-1), "table_found")
                 var subRes = build_select(if_found, resType) {
                     var data = LLVMBuildExtractValue(g_builder, tab, uint(JIT_TABLE.DATA), "table.data")
                     return LLVMBuildGEP2(g_builder, type_to_llvm_type(etype.secondType), data, at_tab, "table_at")
@@ -3425,7 +3437,7 @@ class public LlvmJitVisitor : AstVisitor {
             var etype = subExprT.isPointer ? subExprT.firstType : subExprT
             var resType = LLVMPointerType(type_to_llvm_type(etype), 0u)
             res = build_select(if_not_null, resType) {
-                let (nidx, nmax) = normalize_int_widths(tidx, types.ConstI32(uint64(etype.vectorDim)))
+                let (nidx, nmax) = normalize_int_widths(tidx, types.ConstI32(etype.vectorDim))
                 var if_range = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntULT, nidx, nmax, "dim_range")
                 var subRes = build_select(if_range, resType) {
                     if (expr.atFlags.r2v) {
@@ -3632,9 +3644,9 @@ class public LlvmJitVisitor : AstVisitor {
 
 
     def reduce_bit_vector(i1v : LLVMOpaqueValue?; bits : int; op : string) {
-        var result = LLVMBuildExtractElement(g_builder, i1v, types.ConstI32(0ul), "bit_0")
+        var result = LLVMBuildExtractElement(g_builder, i1v, types.ConstI32(0), "bit_0")
         for (b in range(1, bits)) {
-            var bit = LLVMBuildExtractElement(g_builder, i1v, types.ConstI32(uint64(b)), "bit_{b}")
+            var bit = LLVMBuildExtractElement(g_builder, i1v, types.ConstI32(b), "bit_{b}")
             if (op == "==") {
                 result = LLVMBuildAnd(g_builder, result, bit, "")
             } elif (op == "!=") {
@@ -3915,7 +3927,8 @@ class public LlvmJitVisitor : AstVisitor {
                 opR = LLVMBuildICmp(g_builder, get_uint_compare_op(expr, string(expr.op)), lptr, rptr, "")
             } elif (expr.left._type.baseType == Type.tString) {
                 var cmpR = build_str_cmp(left, right)
-                opR = LLVMBuildICmp(g_builder, get_int_compare_op(expr, string(expr.op)), cmpR, types.ConstI32(0ul), "")
+                opR = LLVMBuildICmp(g_builder, get_int_compare_op(expr, string(expr.op)), cmpR,
+                    types.ConstI32(0), "")
             } elif (expr.left._type.baseType == Type.tFunction) {
                 var lptr = (expr.left is ExprConstPtr) ? left : LLVMBuildExtractValue(g_builder, left, uint(JIT_FUNCTION.SIM_FUNCTION), "SIMFUNCTION")
                 var rptr = (expr.right is ExprConstPtr) ? right : LLVMBuildExtractValue(g_builder, right, uint(JIT_FUNCTION.SIM_FUNCTION), "SIMFUNCTION")
@@ -4172,7 +4185,7 @@ class public LlvmJitVisitor : AstVisitor {
                     LLVMBuildStoreAligned(g_builder, temp, tdst, ralign)
                 }
             } else {
-                let rsize = types.ConstI32(uint64(right._type.sizeOf))
+                let rsize = types.ConstI32(right._type.sizeOf)
                 LLVMBuildMemCpy(g_builder, tdst, ralign, tsrc, ralign, rsize)
             }
         } else {
@@ -4235,15 +4248,15 @@ class public LlvmJitVisitor : AstVisitor {
                 var move_end = append_basic_block("move_end")
                 LLVMBuildCondBr(g_builder, cmpR, move_end, move_start)
                 LLVMPositionBuilderAtEnd(g_builder, move_start)
-                let rsize = types.ConstI32(uint64(right._type.sizeOf))
+                let rsize = types.ConstI32(right._type.sizeOf)
                 LLVMBuildMemCpy(g_builder, tdst, ralign, tsrc, ralign, rsize)
-                LLVMBuildMemSet(g_builder, tsrc, 0ul, right._type.sizeOf |> uint64(), ralign)
+                LLVMBuildMemSet(g_builder, tsrc, 0ul, right._type.sizeOf, ralign)
                 LLVMBuildBr(g_builder, move_end)
                 LLVMPositionBuilderAtEnd(g_builder, move_end)
             } else {
-                let rsize = types.ConstI32(uint64(right._type.sizeOf))
+                let rsize = types.ConstI32(right._type.sizeOf)
                 LLVMBuildMemCpy(g_builder, tdst, ralign, tsrc, ralign, rsize)
-                LLVMBuildMemSet(g_builder, tsrc, 0ul, right._type.sizeOf |> uint64(), ralign)
+                LLVMBuildMemSet(g_builder, tsrc, 0ul, right._type.sizeOf, ralign)
             }
         } else {
             if (right is ExprConstPtr) {
@@ -4328,7 +4341,7 @@ class public LlvmJitVisitor : AstVisitor {
             at_function_entry() {
                 flag = LLVMBuildAlloca(g_builder, types.t_int32, "try_exit_flag_{line}_")
             }
-            LLVMBuildStore(g_builder, types.ConstI32(0ul), flag)
+            LLVMBuildStore(g_builder, types.ConstI32(0), flag)
             if (exits.hasReturn) {
                 if (try_exit_slot != null) {
                     slot = try_exit_slot
@@ -4373,7 +4386,7 @@ class public LlvmJitVisitor : AstVisitor {
             let hit = append_basic_block("try_exit_{k.name}_{int(expr.at.line)}_")
             let miss = append_basic_block("try_exit_not_{k.name}_{int(expr.at.line)}_")
             let is_kind = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, taken,
-                types.ConstI32(uint64(k.kind)), "")
+                types.ConstI32(k.kind), "")
             LLVMBuildCondBr(g_builder, is_kind, hit, miss)
             LLVMPositionBuilderAtEnd(g_builder, hit)
             if (k.kind == TRY_EXIT_BREAK) {
@@ -4507,8 +4520,8 @@ class public LlvmJitVisitor : AstVisitor {
     def build_array_resize(array_ptr : LLVMOpaqueValue?; count : int; stride : int; at : LineInfo) {
         var params = fixed_array(
             array_ptr,                                                               // array (already voidptr)
-            types.ConstI32(uint64(count)),                                           // newSize
-            types.ConstI32(uint64(stride)),                                          // stride
+            types.ConstI32(count),                                           // newSize
+            types.ConstI32(stride),                                          // stride
             get_context_param(),                                                     // context
             LLVMConstPointerNull(types.LLVMVoidPtrType())                            // at
         )
@@ -4717,7 +4730,7 @@ class public LlvmJitVisitor : AstVisitor {
         }
         // initialize its memory with 0 (should we?)
         let vsize = svar._type.flags.ref ? typeinfo sizeof(type<void?>) : svar._type.sizeOf
-        LLVMBuildMemSet(g_builder, v_ptr, 0ul, uint64(vsize), 16u)
+        LLVMBuildMemSet(g_builder, v_ptr, 0ul, vsize, 16u)
     }
 
     def override preVisitExprForBody(expr : ExprFor?) : void {
@@ -4740,8 +4753,10 @@ class public LlvmJitVisitor : AstVisitor {
             let ssrc = inline_each_source(ssource)
             if (ssrc._type.isRange) {// range()->first()
                 var srange = getE(ssrc)
-                var sfrom = LLVMBuildExtractElement(g_builder, srange, types.ConstI32(0ul), "range_from_{svar.name}")
-                var sto = LLVMBuildExtractElement(g_builder, srange, types.ConstI32(1ul), "range_to_{svar.name}")
+                var sfrom = LLVMBuildExtractElement(g_builder, srange, types.ConstI32(0),
+                    "range_from_{svar.name}")
+                var sto = LLVMBuildExtractElement(g_builder, srange, types.ConstI32(1),
+                    "range_to_{svar.name}")
                 let unsignedRange = (ssrc._type.baseType == Type.tURange
                     || ssrc._type.baseType == Type.tURange64)
                 let lt = unsignedRange ? LLVMIntPredicate.LLVMIntULT : LLVMIntPredicate.LLVMIntSLT
@@ -4759,10 +4774,10 @@ class public LlvmJitVisitor : AstVisitor {
                 var etype = clone_type(ssrc._type.firstType)   // element of the fixed-array chain
                 var element_type = type_to_llvm_type(svar._type)
                 var sdim = getE(ssrc)
-                var s0 = LLVMBuildGEP2(g_builder, element_type, sdim, types.ConstI32(0ul), "dim_0")
+                var s0 = LLVMBuildGEP2(g_builder, element_type, sdim, types.ConstI32(0), "dim_0")
                 LLVMBuildStore(g_builder, s0, getV(svar))
                 let dimSize = ssrc._type.fixedDim
-                var tail = types.ConstI32(uint64(dimSize - 1))
+                var tail = types.ConstI32(dimSize - 1)
                 // nolint:STYLE014
                 // Stash end-element pointer as-is; compare directly in next-step.
                 // Previous code ptrtoint'd to LLVMIntPtrType which is statically i64
@@ -4960,7 +4975,7 @@ class public LlvmJitVisitor : AstVisitor {
             } elif (ssrc._type.baseType == Type.tFixedArray) {// []->next()
                 var etype = clone_type(ssrc._type.firstType)   // element of the fixed-array chain
                 var svar_v = LLVMBuildLoad2(g_builder, LLVMPointerType(type_to_llvm_type(svar._type), 0u), getV(svar), "")
-                var svar_i = build_array_index(svar_v, types.ConstI32(1ul), etype, "next_element")
+                var svar_i = build_array_index(svar_v, types.ConstI32(1), etype, "next_element")
                 LLVMBuildStore(g_builder, svar_i, getV(svar))
                 // Direct ptr compare — avoids LLVMIntPtrType host/wasm32 width mismatch.
                 var sto = range2[ssrc]
@@ -4970,7 +4985,8 @@ class public LlvmJitVisitor : AstVisitor {
                 LLVMPositionBuilderAtEnd(g_builder, nextOk)
             } elif (ssrc._type.isGoodArrayType) {// {}->next()
                 var svar_v = LLVMBuildLoad2(g_builder, LLVMPointerType(type_to_llvm_type(svar._type), 0u), getV(svar), "")
-                var svar_i = build_array_index(svar_v, types.ConstI32(1ul), ssrc._type.firstType, "next_element")
+                var svar_i = build_array_index(svar_v, types.ConstI32(1), ssrc._type.firstType,
+                    "next_element")
                 LLVMBuildStore(g_builder, svar_i, getV(svar))
                 // Direct ptr compare — avoids LLVMIntPtrType host/wasm32 width mismatch.
                 var sto = range2[ssrc]
@@ -5005,7 +5021,8 @@ class public LlvmJitVisitor : AstVisitor {
                 }
             } elif (ssrc._type.isString) {
                 var svar_val = LLVMBuildLoad2(g_builder, LLVMPointerType(types.t_int8, 0u), range2[ssrc], "")
-                var svar_i = LLVMBuildGEP2(g_builder, types.t_int8, svar_val, types.ConstI32(1ul), "next_element")
+                var svar_i = LLVMBuildGEP2(g_builder, types.t_int8, svar_val, types.ConstI32(1),
+                    "next_element")
                 var val = LLVMBuildLoad2(g_builder, types.t_int8, svar_i, "")
                 let zero_i8 = types.ConstI8(0 |> int8)
                 var is_empty_str = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, val, zero_i8, "is_zero")
@@ -5081,7 +5098,7 @@ class public LlvmJitVisitor : AstVisitor {
     def override preVisitExprMakeVariant(expr : ExprMakeVariant?) : void {
         var mkv_ptr : LLVMOpaqueValue?
         let eo = nested_extra_offset(unsafe(reinterpret<ExprMakeLocal?>(expr)))
-        var eo_c = types.ConstI32(uint64(eo))
+        var eo_c = types.ConstU32(eo)
         if (return_by_cmres(expr)) {
             mkv_ptr = get_cmres_param()
             mkv_ptr = LLVMBuildPointerCast(g_builder, mkv_ptr, LLVMPointerType(types.t_int8, 0u), "")
@@ -5109,7 +5126,7 @@ class public LlvmJitVisitor : AstVisitor {
             let total = expr.variants |> length
             let bytes = max(total, 1) * stride
             let align = uint(expr.makeType.alignOf)
-            LLVMBuildMemSet(g_builder, mkv_ptr, 0ul, uint64(bytes), align)
+            LLVMBuildMemSet(g_builder, mkv_ptr, 0ul, bytes, align)
         }
         setE(expr, mkv_ptr)
     }
@@ -5125,10 +5142,11 @@ class public LlvmJitVisitor : AstVisitor {
         let offset =  index * stride
         var v_ptr = getE(expr)
         verify(v_ptr != null && LLVMIsUndef(v_ptr) == 0, "make variant field, but no pointer")
-        let index_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr, types.ConstI32(uint64(offset)), "")
-        LLVMBuildStore2(g_builder, types, types.t_int32, types.ConstI32(uint64(field_index)), index_ptr)
+        let index_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr, types.ConstI32(offset), "")
+        LLVMBuildStore2(g_builder, types, types.t_int32, types.ConstI32(field_index), index_ptr)
         if (decl.value == null) return
-        let field_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr, types.ConstI32(uint64(offset + field_offset)), "")
+        let field_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr,
+            types.ConstI32(offset + field_offset), "")
         if (decl.value |> isMakeLocal) {
             let val = unsafe(reinterpret<ExprMakeLocal?>(decl.value))
             if (!expr.makeFlags.useCMRES) {
@@ -5151,7 +5169,8 @@ class public LlvmJitVisitor : AstVisitor {
         let stride = expr.makeType.stride
         let offset =  index * stride
         var v_ptr = getE(expr)
-        v_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr, types.ConstI32(uint64(offset + field_offset)), "[{index}].{decl.name}")
+        v_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr, types.ConstI32(offset + field_offset),
+            "[{index}].{decl.name}")
         v_ptr = LLVMBuildPointerCast(g_builder, v_ptr, get_type_pointer(expr.makeType.argTypes[field_index]), "")
         if (decl.value |> isMakeLocal) {
             pass // do nothing. we already took care of makeLocal in preVisitExprMakeVariantField
@@ -5205,7 +5224,7 @@ class public LlvmJitVisitor : AstVisitor {
     def override preVisitExprMakeStruct(expr : ExprMakeStruct?) : void {
         var mks_ptr : LLVMOpaqueValue?
         let eo = nested_extra_offset(unsafe(reinterpret<ExprMakeLocal?>(expr)))
-        var eo_c = types.ConstI32(uint64(eo))
+        var eo_c = types.ConstU32(eo)
         if (return_by_cmres(expr)) {
             mks_ptr = get_cmres_param()
             mks_ptr = LLVMBuildPointerCast(g_builder, mks_ptr, LLVMPointerType(types.t_int8, 0u), "")
@@ -5239,7 +5258,7 @@ class public LlvmJitVisitor : AstVisitor {
             let total = expr.structs |> length
             let bytes = total != 0 ? total * stride : expr.makeType.sizeOf
             let align = uint(expr.makeType.alignOf)
-            LLVMBuildMemSet(g_builder, mks_ptr, 0ul, uint64(bytes), align)
+            LLVMBuildMemSet(g_builder, mks_ptr, 0ul, bytes, align)
         }
         setE(expr, mks_ptr)
     }
@@ -5250,7 +5269,8 @@ class public LlvmJitVisitor : AstVisitor {
             mks_ptr = LLVMBuildPointerCast(g_builder, mks_ptr, LLVMPointerType(types.t_int8, 0u), "")
             let stride = expr.makeType.stride
             let offset = index * stride
-            mks_ptr = LLVMBuildGEP2(g_builder, types.t_int8, mks_ptr, types.ConstI32(uint64(offset)), "mks_index_{index}")
+            mks_ptr = LLVMBuildGEP2(g_builder, types.t_int8, mks_ptr, types.ConstI32(offset),
+                "mks_index_{index}")
             mks_ptr = LLVMBuildPointerCast(g_builder, mks_ptr, LLVMPointerType(type_to_llvm_type(expr.makeType), 0u), "")
             callConstructor(expr, mks_ptr)
         }
@@ -5273,7 +5293,8 @@ class public LlvmJitVisitor : AstVisitor {
                 LLVMSetAlignment(args, 16u)
                 args = LLVMBuildPointerCast(g_builder, args, LLVMPointerType(types.LLVMFloat4Type(), 0u), "call_args_ptr")
             }
-            var arg_ptr = LLVMBuildGEP2(g_builder, types.LLVMFloat4Type(), args, types.ConstI32(0 |> uint64()), "call_arg__ptr")
+            var arg_ptr = LLVMBuildGEP2(g_builder, types.LLVMFloat4Type(), args, types.ConstI32(0),
+                "call_arg__ptr")
             var arg_val = mks_ptr
             LLVMBuildStore2(g_builder, types, types.LLVMVoidPtrType(), arg_val, arg_ptr)
 
@@ -5320,7 +5341,8 @@ class public LlvmJitVisitor : AstVisitor {
         var v_ptr = getE(expr)
         verify(v_ptr != null && LLVMIsUndef(v_ptr) == 0, "make struct field, but no pointer")
         v_ptr = LLVMBuildPointerCast(g_builder, v_ptr, LLVMPointerType(types.t_int8, 0u), "")
-        let field_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr, types.ConstI32(uint64(offset)), "mks_{decl.name}")
+        let field_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr, types.ConstI32(offset),
+            "mks_{decl.name}")
         if (decl.value |> isMakeLocal) {
             let val = unsafe(reinterpret<ExprMakeLocal?>(decl.value))
             if (!expr.makeFlags.useCMRES) {
@@ -5352,7 +5374,8 @@ class public LlvmJitVisitor : AstVisitor {
         let offset =  index * stride + field_offset
         var v_ptr = getE(expr)
         v_ptr = LLVMBuildPointerCast(g_builder, v_ptr, LLVMPointerType(types.t_int8, 0u), "")
-        v_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr, types.ConstI32(uint64(offset)), "_[{index}].{decl.name}")
+        v_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr, types.ConstI32(offset),
+            "_[{index}].{decl.name}")
         v_ptr = LLVMBuildPointerCast(g_builder, v_ptr, get_type_pointer(field_type), "")
         if (decl.value |> isMakeLocal) {
             pass // do nothing. we already took care of makeLocal in preVisitExprMakeStructField
@@ -5434,7 +5457,8 @@ class public LlvmJitVisitor : AstVisitor {
             LLVMBuildMemCpy(g_builder, dst, uint(expr.recordType.alignOf), data, data_align, types.ConstI64(uint64(n) * uint64(stride)))
         } else {
             for (v, i in constMkaVals, count()) {
-                var slot = LLVMBuildGEP2(g_builder, types.t_int8, dst, types.ConstI32(uint64(i * stride)), "[{i}]")
+                var slot = LLVMBuildGEP2(g_builder, types.t_int8, dst, types.ConstI32(i * stride),
+                    "[{i}]")
                 slot = LLVMBuildPointerCast(g_builder, slot, get_type_pointer(expr.recordType), "")
                 LLVMBuildStoreAligned(g_builder, v, slot, uint(expr.recordType.alignOf))   // the element's own alignment, as the store path claims it
             }
@@ -5453,7 +5477,7 @@ class public LlvmJitVisitor : AstVisitor {
         // SimNode_MakeArrayHeap returns stackTop, not the function cmres). The cmres flag set in
         // allocate_stack only directs element writes — handled here via heapMkaData. So always alloca.
         let eo = nested_extra_offset(unsafe(reinterpret<ExprMakeLocal?>(expr)))
-        var eo_c = types.ConstI32(uint64(eo))
+        var eo_c = types.ConstU32(eo)
         if (return_by_cmres(expr) && !expr.makeArrayOnHeap) {
             mks_ptr = get_cmres_param()
             mks_ptr = LLVMBuildPointerCast(g_builder, mks_ptr, LLVMPointerType(types.t_int8, 0u), "")
@@ -5481,7 +5505,7 @@ class public LlvmJitVisitor : AstVisitor {
             // build the dynamic array<T> on the heap directly (mirrors interp SimNode_MakeArrayHeap):
             // zero the Array header, size it once, then point the per-element stores at arr.data so they
             // land straight in the heap buffer (no stack T[N] + copy).
-            LLVMBuildMemSet(g_builder, mks_ptr, 0ul, uint64(expr._type.sizeOf), uint(expr._type.alignOf))
+            LLVMBuildMemSet(g_builder, mks_ptr, 0ul, expr._type.sizeOf, uint(expr._type.alignOf))
             // element slots are recordType.sizeOf apart - makeType.stride is the INNER stride when the
             // element is itself a fixed array (interp mirror: simulateExprMakeArray's recordType->getSizeOf())
             build_array_resize(mks_ptr, expr.values |> length, expr.recordType.sizeOf, expr.at)
@@ -5495,7 +5519,7 @@ class public LlvmJitVisitor : AstVisitor {
             let total = expr.values |> length
             let bytes = max(total, 1) * stride
             let align = uint(expr.recordType.alignOf)
-            LLVMBuildMemSet(g_builder, mks_ptr, 0ul, uint64(bytes), align)
+            LLVMBuildMemSet(g_builder, mks_ptr, 0ul, bytes, align)
         }
         setE(expr, mks_ptr)
     }
@@ -5508,7 +5532,8 @@ class public LlvmJitVisitor : AstVisitor {
         var v_ptr = getE(expr)
         if (expr.makeArrayOnHeap) { v_ptr = heapMkaData |> back() }
         verify(v_ptr != null && LLVMIsUndef(v_ptr) == 0, "make array index, but no pointer")
-        let record_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr, types.ConstI32(uint64(offset)), "ema_ind_{index}_{expr.at.line}")
+        let record_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr, types.ConstI32(offset),
+            "ema_ind_{index}_{expr.at.line}")
         if (init |> isMakeLocal) {
             let val = unsafe(reinterpret<ExprMakeLocal?>(init))
             // heap literals set useCMRES (allocate_stack) but, like interp's per-element
@@ -5532,7 +5557,7 @@ class public LlvmJitVisitor : AstVisitor {
         let offset =  index * stride
         var v_ptr = getE(expr)
         if (expr.makeArrayOnHeap) { v_ptr = heapMkaData |> back() }
-        v_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr, types.ConstI32(uint64(offset)), "[{index}]")
+        v_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr, types.ConstI32(offset), "[{index}]")
         v_ptr = LLVMBuildPointerCast(g_builder, v_ptr, get_type_pointer(expr.recordType), "")
         if (init |> isMakeLocal) {
             pass // do nothing. we already took care of makeLocal in preVisitExprMakeArrayIndex
@@ -5564,7 +5589,7 @@ class public LlvmJitVisitor : AstVisitor {
     def override preVisitExprMakeTuple(expr : ExprMakeTuple?) : void {
         var mks_ptr : LLVMOpaqueValue?
         let eo = nested_extra_offset(unsafe(reinterpret<ExprMakeLocal?>(expr)))
-        var eo_c = types.ConstI32(uint64(eo))
+        var eo_c = types.ConstU32(eo)
         if (return_by_cmres(expr)) {
             mks_ptr = get_cmres_param()
             mks_ptr = LLVMBuildPointerCast(g_builder, mks_ptr, LLVMPointerType(types.t_int8, 0u), "")
@@ -5590,7 +5615,7 @@ class public LlvmJitVisitor : AstVisitor {
         let stride = expr.makeType.stride
         if (!expr.makeFlags.doesNotNeedInit && !expr.makeFlags.initAllFields && stride != 0) {
             let align = uint(expr.makeType.alignOf)
-            LLVMBuildMemSet(g_builder, mks_ptr, 0ul, uint64(stride), align)
+            LLVMBuildMemSet(g_builder, mks_ptr, 0ul, stride, align)
         }
         setE(expr, mks_ptr)
     }
@@ -5599,7 +5624,7 @@ class public LlvmJitVisitor : AstVisitor {
         let offset = get_tuple_field_offset(expr.makeType, index)
         var v_ptr = getE(expr)
         verify(v_ptr != null && LLVMIsUndef(v_ptr) == 0, "make tuple index, but no pointer")
-        let field_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr, types.ConstI32(uint64(offset)), "")
+        let field_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr, types.ConstI32(offset), "")
         if (init |> isMakeLocal) {
             let val = unsafe(reinterpret<ExprMakeLocal?>(init))
             if (!expr.makeFlags.useCMRES) {
@@ -5623,7 +5648,8 @@ class public LlvmJitVisitor : AstVisitor {
         let offset = get_tuple_field_offset(expr.makeType, index)
         var v_ptr = getE(expr)
         let argName = "_{tuple_field_name(expr.makeType,index)}"
-        v_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr, types.ConstI32(uint64(offset)), "tuple_{index}{argName}")
+        v_ptr = LLVMBuildGEP2(g_builder, types.t_int8, v_ptr, types.ConstI32(offset),
+            "tuple_{index}{argName}")
         v_ptr = LLVMBuildPointerCast(g_builder, v_ptr, get_type_pointer(expr.makeType.argTypes[index]), "")
         if (init |> isMakeLocal) {
             pass // do nothing. we already took care of makeLocal in preVisitExprMakeTupleIndex
@@ -5723,11 +5749,11 @@ class public LlvmJitVisitor : AstVisitor {
                 continue if (owner == null)
                 if (jump_leaves_work(owner)) {
                     var leave = append_basic_block("goto_{kv.index}_leaves_")
-                    LLVMAddCase(sw, types.ConstI32(uint64(kv.index)), leave)
+                    LLVMAddCase(sw, types.ConstI32(kv.index), leave)
                     LLVMPositionBuilderAtEnd(g_builder, leave)
                     jump_to_label(kv.index, kv.blk)
                 } else {
-                    LLVMAddCase(sw, types.ConstI32(uint64(kv.index)), kv.blk)
+                    LLVMAddCase(sw, types.ConstI32(kv.index), kv.blk)
                 }
             }
             LLVMPositionBuilderAtEnd(g_builder, badLab)
@@ -5891,7 +5917,7 @@ class public LlvmJitVisitor : AstVisitor {
     def record_value(v : TypeInfoValue) : LLVMValueRef {
         return record_global(v.record) if (v.kind == TypeInfoValueKind.record)
         return get_string_constant_ptr(g_builder, v.text) if (v.kind == TypeInfoValueKind.text)
-        return types.ConstI32(v.bits) if (v.kind == TypeInfoValueKind.word32)
+        return types.ConstU32(uint(v.bits)) if (v.kind == TypeInfoValueKind.word32)
         return LLVMConstInt(types.t_int64, v.bits, 0) if (v.kind == TypeInfoValueKind.word64)
         let zero = types.ConstReal(0.0lf)
         return LLVMBuildFloat4_xyzw(g_builder, types, zero, zero, zero, zero, "float4")
@@ -5999,7 +6025,7 @@ class public LlvmJitVisitor : AstVisitor {
                             wide_res : LLVMOpaqueValue? = null) : LLVMOpaqueValue? {
         var slot = LLVMBuildGEP2(g_builder, types.t_int8,
             LLVMBuildPointerCast(g_builder, simfunc, LLVMPointerType(types.t_int8, 0u), ""),
-            types.ConstI32(uint64(SIMFUNCTION_OFFSET_OF_JIT_FUNCTION)), "simfn.jitp")
+            types.ConstU32(SIMFUNCTION_OFFSET_OF_JIT_FUNCTION), "simfn.jitp")
         var jitfn = LLVMBuildLoad2(g_builder, types.LLVMVoidPtrType(), slot, "simfn.jitfn")
         var direct = LLVMBuildIsNotNull(g_builder, jitfn, "simfn.jitted")
         let resArg = cmres != null ? cmres : wide_res
@@ -6074,7 +6100,8 @@ class public LlvmJitVisitor : AstVisitor {
             var args = build_array_of_arguments(expr.arguments, true)
             var classPtr = getE(expr.arguments[1])
             classPtr = LLVMBuildPointerCast(g_builder, classPtr, LLVMPointerType(types.t_int8, 0u), "")
-            classPtr = LLVMBuildGEP2(g_builder, types.t_int8, classPtr, types.ConstI32(uint64(methodOffset)), "")
+            classPtr = LLVMBuildGEP2(g_builder, types.t_int8, classPtr,
+                types.ConstI32(methodOffset), "")
             var FUNC = LLVMBuildPointerCast(g_builder, classPtr, LLVMPointerType(g_t_function, 0u), "")
             FUNC = LLVMBuildLoad2(g_builder, g_t_function, FUNC, "FUNC")
             var SIMFUNCTION = LLVMBuildExtractValue(g_builder, FUNC, uint(JIT_FUNCTION.SIM_FUNCTION), "SIMFUNCTION")
@@ -6157,7 +6184,7 @@ class public LlvmJitVisitor : AstVisitor {
         var params = fixed_array(
             tab,                                                        // table ptr
             table_key_param(ttype, key),                                // key
-            types.ConstI32(uint64(valueTypeSize)),    // valueTypeSize
+            types.ConstI32(valueTypeSize),    // valueTypeSize
             get_context_param(),
             get_line_info_ptr(at)
         )
@@ -6205,7 +6232,8 @@ class public LlvmJitVisitor : AstVisitor {
         var tab_ptr = LLVMBuildPointerCast(g_builder, tsrc, types.LLVMVoidPtrType(), "tab_ptr")
         let keyType = table_key_storage_base_type(subExprT.firstType)
         var at_tab = build_table_find(keyType, tab_ptr, tidx, subExprT.secondType.sizeOf)
-        var cond = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntNE, at_tab, types.ConstI32(uint64(-1)), "")
+        var cond = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntNE, at_tab, types.ConstI32(-1),
+            "")
         var resType = LLVMPointerType(type_to_llvm_type(subExprT.secondType), 0u)
         var res = build_select(cond, resType) {
             var tab_ty = expr.arguments[0]._type.isPointer ? expr.arguments[0]._type.firstType : expr.arguments[0]._type
@@ -6228,7 +6256,8 @@ class public LlvmJitVisitor : AstVisitor {
         var tab_ptr = LLVMBuildPointerCast(g_builder, tsrc, types.LLVMVoidPtrType(), "tab_ptr")
         let keyType = table_key_storage_base_type(subExprT.firstType)
         var at_tab = build_table_find(keyType, tab_ptr, tidx, subExprT.secondType.sizeOf)
-        var res = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntNE, at_tab, types.ConstI32(uint64(-1)), "")
+        var res = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntNE, at_tab, types.ConstI32(-1),
+            "")
         setE(expr, res)
         return expr
     }
@@ -6269,7 +6298,7 @@ class public LlvmJitVisitor : AstVisitor {
             memset_bytes -= 16
         }
         if (needMemset) {
-            LLVMBuildMemSet(g_builder, mks_ptr, 0ul, uint64(memset_bytes), 16u)
+            LLVMBuildMemSet(g_builder, mks_ptr, 0ul, memset_bytes, 16u)
         }
         if (expr.ascendFlags.useStackRef || onStack) {
             let stackref_ptr = LLVMBuildPointerCast(g_builder, mks_ptr, LLVMPointerType(types.t_int8, 0u), "")
@@ -6317,7 +6346,8 @@ class public LlvmJitVisitor : AstVisitor {
         LLVMPositionBuilderAtEnd(g_builder, is_zero)
         // build arguments (1, and its 'capture')
         let ai = 0
-        var arg_ptr = LLVMBuildGEP2(g_builder, types.LLVMFloat4Type(), args, types.ConstI32(uint64(ai)), "call_arg_{ai}_ptr")
+        var arg_ptr = LLVMBuildGEP2(g_builder, types.LLVMFloat4Type(), args, types.ConstI32(ai),
+            "call_arg_{ai}_ptr")
         var arg_val = lmb
         var arg_cast_type = types.LLVMVoidPtrType()
         LLVMBuildStore2(g_builder, types, arg_cast_type, arg_val, arg_ptr)
@@ -6511,7 +6541,7 @@ class public LlvmJitVisitor : AstVisitor {
                         var lmb = LLVMBuildIntToPtr(g_builder, sub16, types.LLVMVoidPtrType(), "")
                         var params = fixed_array(
                             lmb,
-                            types.ConstI32(uint64(structSize)),
+                            types.ConstI32(structSize),
                             get_context_param()
                         )
                         var typ = g_fn_types[FN_JIT_FREE_HEAP]
@@ -6519,7 +6549,7 @@ class public LlvmJitVisitor : AstVisitor {
                     } else {
                         var params = fixed_array(
                             ps,
-                            types.ConstI32(uint64(structSize)),
+                            types.ConstI32(structSize),
                             get_context_param()
                         )
                         var typ = g_fn_types[FN_JIT_FREE_HEAP]
@@ -6570,7 +6600,7 @@ class public LlvmJitVisitor : AstVisitor {
                 var ps = LLVMBuildLoad2(g_builder, types.LLVMVoidPtrType(), pps, "pData")
                 var params = fixed_array(
                     ps,
-                    types.ConstI32(uint64(structSize)),
+                    types.ConstI32(structSize),
                     get_context_param()
                 )
                 var typ = g_fn_types[FN_JIT_FREE_HEAP]
@@ -6671,7 +6701,8 @@ class public LlvmJitVisitor : AstVisitor {
                         expr.variable.flags.global_shared)
                     let global_ptr = LLVMBuildLoad2(g_builder, LLVMPointerType(types.t_int8, 0u), gp, "")
                     mark_context_block_load(global_ptr)
-                    let vptr = LLVMBuildGEP2(g_builder, types.t_int8, global_ptr, types.ConstI32(uint64(expr.variable.stackTop)), "")
+                    let vptr = LLVMBuildGEP2(g_builder, types.t_int8, global_ptr,
+                        types.ConstU32(expr.variable.stackTop), "")
                     tryV = LLVMBuildPointerCast(g_builder, vptr, get_type_pointer(expr.variable._type), "global_var_{expr.variable.name}")
                 }
                 g2v[expr.variable] = tryV
@@ -6703,8 +6734,8 @@ class public LlvmJitVisitor : AstVisitor {
             var llvm_mask : LLVMOpaqueValue? = null
             var llvm_zero : LLVMOpaqueValue? = null
             if (value_t.baseType == Type.tBitfield) {
-                llvm_mask = types.ConstI32(uint64(mask))
-                llvm_zero = types.ConstI32(0ul)
+                llvm_mask = types.ConstU32(mask)
+                llvm_zero = types.ConstI32(0)
             } elif (value_t.baseType == Type.tBitfield8) {
                 llvm_mask = types.ConstI8(mask |> int8)
                 llvm_zero = types.ConstI8(0 |> int8)
@@ -6726,7 +6757,7 @@ class public LlvmJitVisitor : AstVisitor {
             }
             field_ptr = res
         } else {
-            var field_offset = 0U
+            var field_offset = 0
             var field_offset_val : LLVMOpaqueValue? = null   // handled-type: runtime offset on wasm
             var field_type : LLVMOpaqueType?
             var field_name : string;
@@ -6736,8 +6767,9 @@ class public LlvmJitVisitor : AstVisitor {
             }
             val_ptr = LLVMBuildPointerCast(g_builder, val_ptr, LLVMPointerType(types.t_int8, 0u), "")
             if (expr.field == null && expr.fieldIndex == -1) {
-                field_offset = expr.annotation |> get_handled_type_field_offset(string(expr.name))
-                if (field_offset == -1U) {
+                field_offset = int(get_handled_type_field_offset(expr.annotation,
+                    string(expr.name)))
+                if (field_offset == -1) {
                     setE(expr, LLVMGetUndef(type_to_llvm_type(expr._type)))
                     failed_E(expr, "field {expr.name} offset is -1")
                     return expr
@@ -6748,24 +6780,24 @@ class public LlvmJitVisitor : AstVisitor {
             } elif (expr.value._type.isTuple || (expr.value._type.isPointer && expr.value._type.firstType.isTuple)) {
                 assert(expr.fieldIndex != -1)
                 assume tt = expr.value._type.isPointer ? expr.value._type.firstType : expr.value._type;
-                field_offset = get_tuple_field_offset(tt, expr.fieldIndex) |> uint()
+                field_offset = get_tuple_field_offset(tt, expr.fieldIndex)
                 let argName = tuple_field_name(tt, expr.fieldIndex)
                 field_type = get_type_pointer(tt.argTypes[expr.fieldIndex]);
                 field_name = "{describe(tt,false,false,false)}.{argName}";
             } elif (expr.value._type.isVariant || (expr.value._type.isPointer && expr.value._type.firstType.isVariant)) {
                 assume tv = expr.value._type.isPointer ? expr.value._type.firstType : expr.value._type;
                 assert(expr.fieldIndex != -1)
-                field_offset = get_variant_field_offset(tv, expr.fieldIndex) |> uint()
+                field_offset = get_variant_field_offset(tv, expr.fieldIndex)
                 let argName = variant_field_name(tv, expr.fieldIndex)
                 field_type = get_type_pointer(tv.argTypes[expr.fieldIndex]);
                 field_name = "{describe(tv,false,false,false)}.{argName}";
             } else {
                 assert(expr.field != null)
-                field_offset = expr.field.offset |> uint();
+                field_offset = expr.field.offset;
                 field_type = get_type_pointer(expr.field._type)
                 field_name = "{describe(expr.value._type,false,false,false)}.{expr.field.name}"
             }
-            var off_idx = field_offset_val != null ? field_offset_val : types.ConstI32(uint64(field_offset))
+            var off_idx = field_offset_val != null ? field_offset_val : types.ConstI32(field_offset)
             field_ptr = LLVMBuildGEP2(g_builder, types.t_int8, val_ptr, off_idx, "")
             field_ptr = LLVMBuildPointerCast(g_builder, field_ptr, field_type, field_name)
         }
@@ -6805,7 +6837,7 @@ class public LlvmJitVisitor : AstVisitor {
             }
             field_offset_val = handled_field_offset_value(expr.annotation, string(expr.name))
         }
-        var off_idx = field_offset_val != null ? field_offset_val : types.ConstI32(uint64(fieldOffset))
+        var off_idx = field_offset_val != null ? field_offset_val : types.ConstI32(fieldOffset)
         if (expr.skipQQ) {
             var val_ptr = getE(expr.value)
             var cond = LLVMBuildIsNotNull(g_builder, val_ptr, "")
@@ -6840,7 +6872,7 @@ class public LlvmJitVisitor : AstVisitor {
         if (expr._type.flags.ref) {
             var val_ptr = LLVMBuildBitCast(g_builder, val, get_basetype_pointer(expr.value._type.vectorBaseType), "swizzle_ref")
             val_ptr = LLVMBuildGEP2(g_builder, base_type_to_llvm_type(expr.value._type.vectorBaseType),
-                    val_ptr, types.ConstI32(uint64(expr.fields[0])), "")
+                    val_ptr, types.ConstI32(int(expr.fields[0])), "")
             val_ptr = LLVMBuildPointerCast(g_builder, val_ptr, get_type_pointer(expr._type), "")
             setE(expr, val_ptr)
         } else {
@@ -6854,7 +6886,7 @@ class public LlvmJitVisitor : AstVisitor {
             if (expr.value._type.flags.ref && isSequencial) {
                 var val_ptr = LLVMBuildBitCast(g_builder, val, get_basetype_pointer(expr.value._type.vectorBaseType), "swizzle")
                 val_ptr = LLVMBuildGEP2(g_builder, base_type_to_llvm_type(expr.value._type.vectorBaseType),
-                        val_ptr, types.ConstI32(uint64(expr.fields[0])), "")
+                        val_ptr, types.ConstI32(int(expr.fields[0])), "")
                 val_ptr = LLVMBuildPointerCast(g_builder, val_ptr, get_type_pointer(expr._type), "")
                 assume srcT = expr.value._type
                 let laneBytes = srcT.sizeOf / srcT.vectorDim
@@ -6866,13 +6898,13 @@ class public LlvmJitVisitor : AstVisitor {
             } else {
                 if (expr.fields |> length == 1) {
                     let fi = expr.fields[0]
-                    let res = LLVMBuildExtractElement(g_builder, val, types.ConstI32(uint64(fi)), "")
+                    let res = LLVMBuildExtractElement(g_builder, val, types.ConstI32(int(fi)), "")
                     setE(expr, res)
                 } else {
                     var res = LLVMGetUndef(type_to_llvm_type(expr._type))
                     for (i, fi in count(), expr.fields) {
-                        var f = LLVMBuildExtractElement(g_builder, val, types.ConstI32(uint64(fi)), "")
-                        res = LLVMBuildInsertElement(g_builder, res, f, types.ConstI32(uint64(i)), "")
+                        var f = LLVMBuildExtractElement(g_builder, val, types.ConstI32(int(fi)), "")
+                        res = LLVMBuildInsertElement(g_builder, res, f, types.ConstI32(i), "")
                     }
                     setE(expr, res)
                 }
@@ -6890,14 +6922,15 @@ class public LlvmJitVisitor : AstVisitor {
         }
         var vptr = getE(expr.value)
         var vint = LLVMBuildLoad2(g_builder, types.t_int32, vptr, "variant_index")
-        let cond = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, vint, types.ConstI32(uint64(field_index)), "is_variant")
+        let cond = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, vint,
+            types.ConstI32(field_index), "is_variant")
         setE(expr, cond)
         return expr
     }
 
 // ExprAsVariant
     def check_variant_index(tidx : LLVMOpaqueValue?; at : LineInfo; vidx : int; message : string) {
-        var cmpIdx = types.ConstI32(uint64(vidx))
+        var cmpIdx = types.ConstI32(vidx)
         var check_null_ptr = append_basic_block("check_variant_index")
         var check_true = append_basic_block("check_true")
         var check_end = append_basic_block("check_end")
@@ -6922,7 +6955,7 @@ class public LlvmJitVisitor : AstVisitor {
         check_variant_index(vint, expr.at, field_index, "variant mismatch, expecting {expr.value._type.argNames[field_index]}")
         let field_offset = get_variant_field_offset(expr.value._type, field_index)
         var fptr = LLVMBuildPointerCast(g_builder, vptr, LLVMPointerType(types.t_int8, 0u), "")
-        fptr = LLVMBuildGEP2(g_builder, types.t_int8, fptr, types.ConstI32(uint64(field_offset)), "")
+        fptr = LLVMBuildGEP2(g_builder, types.t_int8, fptr, types.ConstI32(field_offset), "")
         fptr = LLVMBuildPointerCast(g_builder, fptr, LLVMPointerType(type_to_llvm_type(expr._type), 0u), "variant_field_ptr")
         if (expr.fieldFlags.r2v) {
             setE(expr, LLVMBuildLoadData2Aligned(g_builder, type_to_llvm_type(expr._type), fptr, expr._type.alignOf, "variant_field"))
@@ -6945,12 +6978,13 @@ class public LlvmJitVisitor : AstVisitor {
         var resType = type_to_llvm_type(expr._type)
         var res = build_select(if_not_null, resType) {
             var vint = LLVMBuildLoad2(g_builder, types.t_int32, vptr, "variant_index")
-            var fidx = types.ConstI32(uint64(field_index))
+            var fidx = types.ConstI32(field_index)
             var if_index = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, vint, fidx, "index_check")
             var subRes = build_select(if_index, resType) {
                 let field_offset = get_variant_field_offset(valueT.isPointer ? valueT.firstType : valueT, field_index)
                 var fptr = LLVMBuildPointerCast(g_builder, vptr, LLVMPointerType(types.t_int8, 0u), "")
-                fptr = LLVMBuildGEP2(g_builder, types.t_int8, fptr, types.ConstI32(uint64(field_offset)), "")
+                fptr = LLVMBuildGEP2(g_builder, types.t_int8, fptr, types.ConstI32(field_offset),
+                    "")
                 return LLVMBuildPointerCast(g_builder, fptr, resType, "variant_field_ptr")
             }
             lpipe() {
@@ -7266,7 +7300,7 @@ class public LlvmJitVisitor : AstVisitor {
     [arch(at="../ARCHITECTURE.md#try-arm-exits")]
     def emit_arm_exit(kind : int; from_where : string; at : LineInfo) {
         call_all_finally_blocks(from_where, kind != TRY_EXIT_RETURN)
-        LLVMBuildStore(g_builder, types.ConstI32(uint64(kind)), try_exit_flag)
+        LLVMBuildStore(g_builder, types.ConstI32(kind), try_exit_flag)
         build_exit(at)
         emit_ret(null)
     }
@@ -7521,7 +7555,7 @@ class public LlvmJitVisitor : AstVisitor {
             let nargs = length(rawBlock.arguments)
             let entry = make_block_entry(blk_make.impl, nargs, rawBlock.returnType)
             ir_at(g_builder, null, null) {
-                call(FN_JIT_MAKE_BLOCK, [ir(das), ir(types.ConstI32(0ul)),
+                call(FN_JIT_MAKE_BLOCK, [ir(das), ir(types.ConstI32(0)),
                     ir(ann_data), ir(blk_make.func), ir(entry),
                     ir(LLVMConstPointerNull(types.LLVMVoidPtrType())),
                     ir(get_line_info_ptr(at)), ir(get_context_param())])
@@ -7562,7 +7596,7 @@ class public LlvmJitVisitor : AstVisitor {
         ptr = LLVMBuildPointerCast(g_builder, ptr, LLVMPointerType(types.t_int8, 0u), "")
         assume sizeOf = subexpr._type.sizeOf
         assume alignOf = subexpr._type.alignOf
-        LLVMBuildMemSet(g_builder, ptr, 0ul, uint64(sizeOf), uint(alignOf))
+        LLVMBuildMemSet(g_builder, ptr, 0ul, sizeOf, uint(alignOf))
         return expr
     }
 
@@ -7582,7 +7616,8 @@ class public LlvmJitVisitor : AstVisitor {
 // ExprConstEnumeration
     def override visitExprConstEnumeration(expr : ExprConstEnumeration?) : ExpressionPtr {
         let value = find_enum_value(unsafe(reinterpret<EnumerationPtr>(expr._type.enumType)), string(expr.value))
-        setE(expr, LLVMConstInt(base_type_to_llvm_type(expr._type.enumType.baseType), uint64(value), 0))
+        setE(expr, LLVMConstInt(base_type_to_llvm_type(expr._type.enumType.baseType), uint64(value),
+            1))
         return expr
     }
 
@@ -7595,7 +7630,6 @@ class public LlvmJitVisitor : AstVisitor {
 // ExprConstInt8
     def override visitExprConstInt8(expr : ExprConstInt8?) : ExpressionPtr {
         setE(expr, types.ConstI8(expr.value))
-        setE(expr, LLVMConstInt(types.t_int8, uint64(expr.value), 0))
         return expr
     }
 
@@ -7613,33 +7647,33 @@ class public LlvmJitVisitor : AstVisitor {
 
 // ExprConstInt
     def override visitExprConstInt(expr : ExprConstInt?) : ExpressionPtr {
-        setE(expr, types.ConstI32(expr.value |> uint64()))
+        setE(expr, types.ConstI32(expr.value))
         return expr
     }
 
 // ExprConstInt2
     def override visitExprConstInt2(expr : ExprConstInt2?) : ExpressionPtr {
-        var x = types.ConstI32(uint64(expr.value.x))
-        var y = types.ConstI32(uint64(expr.value.y))
+        var x = types.ConstI32(expr.value.x)
+        var y = types.ConstI32(expr.value.y)
         setE(expr, LLVMBuildInt2_xy(g_builder, types, x, y, "int2"))
         return expr
     }
 
 // ExprConstInt3
     def override visitExprConstInt3(expr : ExprConstInt3?) : ExpressionPtr {
-        var x = types.ConstI32(uint64(expr.value.x))
-        var y = types.ConstI32(uint64(expr.value.y))
-        var z = types.ConstI32(uint64(expr.value.z))
+        var x = types.ConstI32(expr.value.x)
+        var y = types.ConstI32(expr.value.y)
+        var z = types.ConstI32(expr.value.z)
         setE(expr, LLVMBuildInt3_xyz(g_builder, types, x, y, z, "int3"))
         return expr
     }
 
 // ExprConstInt4
     def override visitExprConstInt4(expr : ExprConstInt4?) : ExpressionPtr {
-        var x = types.ConstI32(uint64(expr.value.x))
-        var y = types.ConstI32(uint64(expr.value.y))
-        var z = types.ConstI32(uint64(expr.value.z))
-        var w = types.ConstI32(uint64(expr.value.w))
+        var x = types.ConstI32(expr.value.x)
+        var y = types.ConstI32(expr.value.y)
+        var z = types.ConstI32(expr.value.z)
+        var w = types.ConstI32(expr.value.w)
         setE(expr, LLVMBuildInt4_xyzw(g_builder, types, x, y, z, w, "int4"))
         return expr
     }
@@ -7664,49 +7698,49 @@ class public LlvmJitVisitor : AstVisitor {
 
 // ExprConstUInt
     def override visitExprConstUInt(expr : ExprConstUInt?) : ExpressionPtr {
-        setE(expr, types.ConstI32(expr.value |> uint64()))
+        setE(expr, types.ConstU32(expr.value))
         return expr
     }
 
 // ExprConstUInt2
     def override visitExprConstUInt2(expr : ExprConstUInt2?) : ExpressionPtr {
-        var x = types.ConstI32(uint64(expr.value.x))
-        var y = types.ConstI32(uint64(expr.value.y))
+        var x = types.ConstU32(expr.value.x)
+        var y = types.ConstU32(expr.value.y)
         setE(expr, LLVMBuildInt2_xy(g_builder, types, x, y, "uint2"))
         return expr
     }
 
 // ExprConstUInt3
     def override visitExprConstUInt3(expr : ExprConstUInt3?) : ExpressionPtr {
-        var x = types.ConstI32(uint64(expr.value.x))
-        var y = types.ConstI32(uint64(expr.value.y))
-        var z = types.ConstI32(uint64(expr.value.z))
+        var x = types.ConstU32(expr.value.x)
+        var y = types.ConstU32(expr.value.y)
+        var z = types.ConstU32(expr.value.z)
         setE(expr, LLVMBuildInt3_xyz(g_builder, types, x, y, z, "uint3"))
         return expr
     }
 
 // ExprConstUInt4
     def override visitExprConstUInt4(expr : ExprConstUInt4?) : ExpressionPtr {
-        var x = types.ConstI32(uint64(expr.value.x))
-        var y = types.ConstI32(uint64(expr.value.y))
-        var z = types.ConstI32(uint64(expr.value.z))
-        var w = types.ConstI32(uint64(expr.value.w))
+        var x = types.ConstU32(expr.value.x)
+        var y = types.ConstU32(expr.value.y)
+        var z = types.ConstU32(expr.value.z)
+        var w = types.ConstU32(expr.value.w)
         setE(expr, LLVMBuildInt4_xyzw(g_builder, types, x, y, z, w, "uint4"))
         return expr
     }
 
 // ExprConstRange
     def override visitExprConstRange(expr : ExprConstRange?) : ExpressionPtr {
-        var x = types.ConstI32(uint64(expr.value.x))
-        var y = types.ConstI32(uint64(expr.value.y))
+        var x = types.ConstI32(expr.value.x)
+        var y = types.ConstI32(expr.value.y)
         setE(expr, LLVMBuildInt2_xy(g_builder, types, x, y, "range"))
         return expr
     }
 
 // ExprConstURange
     def override visitExprConstURange(expr : ExprConstURange?) : ExpressionPtr {
-        var x = types.ConstI32(uint64(expr.value.x))
-        var y = types.ConstI32(uint64(expr.value.y))
+        var x = types.ConstU32(expr.value.x)
+        var y = types.ConstU32(expr.value.y)
         setE(expr, LLVMBuildInt2_xy(g_builder, types, x, y, "urange"))
         return expr
     }
@@ -7818,10 +7852,10 @@ class public LlvmJitVisitor : AstVisitor {
         var tres : LLVMOpaqueValue?
         static_if (typeinfo sizeof(type<void?>) == 8) {
             var v2 = LLVMBuildBitCast(g_builder, v4f, LLVMVectorType(types.t_int64, 2u), "")
-            var tbit = LLVMBuildExtractElement(g_builder, v2, types.ConstI32(0ul), "")
+            var tbit = LLVMBuildExtractElement(g_builder, v2, types.ConstI32(0), "")
             tres = LLVMBuildIntToPtr(g_builder, tbit, ptr_type, "vec4f_to_ptr")
         } else {
-            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0ul), "")
+            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
             tres = LLVMBuildBitCast(g_builder, tbit, types.t_int32, "")
             tres = LLVMBuildIntToPtr(g_builder, tres, ptr_type, "vec4f_to_ptr")
         }
@@ -7867,63 +7901,63 @@ class public LlvmJitVisitor : AstVisitor {
     def cast_from_vec4f_workhorse(etype : TypeDeclPtr; expr : ExpressionPtr; v4f : LLVMOpaqueValue?) {
         let bt = etype.baseType
         if (bt == Type.tInt || bt == Type.tUInt || bt == Type.tBitfield || bt == Type.tEnumeration) {
-            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0ul), "")
+            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
             return LLVMBuildBitCast(g_builder, tbit, types.t_int32, "vec4f_to_int")
         } elif (bt == Type.tInt64 || bt == Type.tUInt64 || bt == Type.tEnumeration64 || bt == Type.tBitfield64) {
             var tvec = LLVMBuildBitCast(g_builder, v4f, LLVMVectorType(types.t_int64, 2u), "")
-            let tbit = LLVMBuildExtractElement(g_builder, tvec, types.ConstI32(0ul), "")
+            let tbit = LLVMBuildExtractElement(g_builder, tvec, types.ConstI32(0), "")
             return tbit
         } elif (bt == Type.tInt8 || bt == Type.tUInt8 || bt == Type.tEnumeration8 || bt == Type.tBitfield8) {
-            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0ul), "")
+            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
             var tres = LLVMBuildBitCast(g_builder, tbit, types.t_int32, "vec4f_to_int")
             return LLVMBuildTruncOrBitCast(g_builder, tres, types.t_int8, "int_to_int8")
         } elif (bt == Type.tInt16 || bt == Type.tUInt16 || bt == Type.tEnumeration16 || bt == Type.tBitfield16) {
-            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0ul), "")
+            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
             var tres = LLVMBuildBitCast(g_builder, tbit, types.t_int32, "vec4f_to_int")
             return LLVMBuildTruncOrBitCast(g_builder, tres, types.t_int16, "int_to_int16")
         } elif (bt == Type.tFloat) {
-            return LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0ul), "vec4f_to_float")
+            return LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "vec4f_to_float")
         } elif (bt == Type.tDouble) {
             var tvec = LLVMBuildBitCast(g_builder, v4f, LLVMVectorType(types.t_double, 2u), "")
-            return LLVMBuildExtractElement(g_builder, tvec, types.ConstI32(0ul), "vec4f_to_double")
+            return LLVMBuildExtractElement(g_builder, tvec, types.ConstI32(0), "vec4f_to_double")
         } elif (bt == Type.tFloat2) {
             var vec = LLVMGetUndef(types.LLVMFloat2Type())
-            var x = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0ul), "")
-            var y = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(1ul), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, x, types.ConstI32(0ul), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, y, types.ConstI32(1ul), "vec4f_to_float2")
+            var x = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
+            var y = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(1), "")
+            vec = LLVMBuildInsertElement(g_builder, vec, x, types.ConstI32(0), "")
+            vec = LLVMBuildInsertElement(g_builder, vec, y, types.ConstI32(1), "vec4f_to_float2")
             return vec
         } elif (bt == Type.tFloat3) {
             var vec = LLVMGetUndef(types.LLVMFloat3Type())
-            var x = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0ul), "")
-            var y = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(1ul), "")
-            var z = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(2ul), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, x, types.ConstI32(0ul), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, y, types.ConstI32(1ul), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, z, types.ConstI32(2ul), "vec4f_to_float3")
+            var x = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
+            var y = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(1), "")
+            var z = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(2), "")
+            vec = LLVMBuildInsertElement(g_builder, vec, x, types.ConstI32(0), "")
+            vec = LLVMBuildInsertElement(g_builder, vec, y, types.ConstI32(1), "")
+            vec = LLVMBuildInsertElement(g_builder, vec, z, types.ConstI32(2), "vec4f_to_float3")
             return vec
         } elif (bt == Type.tFloat4 || bt == Type.anyArgument) {
             return v4f
         } elif (bt == Type.tInt2 || bt == Type.tUInt2 || bt == Type.tRange || bt == Type.tURange) {
             var vec = LLVMGetUndef(types.LLVMFloat2Type())
-            var x = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0ul), "")
-            var y = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(1ul), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, x, types.ConstI32(0ul), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, y, types.ConstI32(1ul), "")
+            var x = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
+            var y = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(1), "")
+            vec = LLVMBuildInsertElement(g_builder, vec, x, types.ConstI32(0), "")
+            vec = LLVMBuildInsertElement(g_builder, vec, y, types.ConstI32(1), "")
             return LLVMBuildBitCast(g_builder, vec, types.LLVMInt2Type(), "vec4f_to_int2")
         } elif (bt == Type.tInt3 || bt == Type.tUInt3) {
             var vec = LLVMGetUndef(types.LLVMFloat3Type())
-            var x = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0ul), "")
-            var y = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(1ul), "")
-            var z = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(2ul), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, x, types.ConstI32(0ul), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, y, types.ConstI32(1ul), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, z, types.ConstI32(2ul), "vec4f_to_float3")
+            var x = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
+            var y = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(1), "")
+            var z = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(2), "")
+            vec = LLVMBuildInsertElement(g_builder, vec, x, types.ConstI32(0), "")
+            vec = LLVMBuildInsertElement(g_builder, vec, y, types.ConstI32(1), "")
+            vec = LLVMBuildInsertElement(g_builder, vec, z, types.ConstI32(2), "vec4f_to_float3")
             return LLVMBuildBitCast(g_builder, vec, types.LLVMInt3Type(), "vec4f_to_int2")
         } elif (bt == Type.tInt4 || bt == Type.tUInt4) {
             return LLVMBuildBitCast(g_builder, v4f, types.LLVMInt4Type(), "vec4f_to_int4")
         } elif (bt == Type.tBool) {
-            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0ul), "")
+            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
             var tres = LLVMBuildBitCast(g_builder, tbit, types.t_int32, "")
             return LLVMBuildTruncOrBitCast(g_builder, tres, types.t_int1, "vec4f_to_bool")
         } elif (bt == Type.tString || bt == Type.tPointer) {
@@ -7933,7 +7967,7 @@ class public LlvmJitVisitor : AstVisitor {
             return LLVMBuildBitCast(g_builder, v4f, types.LLVMRange64Type(), "vec4f_to_range64")
         } elif (bt == Type.tFloat16) {
             // scalar convention: bits ride widened in lane 0, like int16 (cast<float16_t>)
-            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0ul), "")
+            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
             var tres = LLVMBuildBitCast(g_builder, tbit, types.t_int32, "vec4f_to_int")
             var hbits = LLVMBuildTruncOrBitCast(g_builder, tres, types.t_int16, "int_to_half_bits")
             return LLVMBuildBitCast(g_builder, hbits, types.t_half, "vec4f_to_half")
@@ -7988,12 +8022,12 @@ class public LlvmJitVisitor : AstVisitor {
         static_if (typeinfo sizeof(type<void?>) == 8) {
             var vvec = LLVMGetUndef(LLVMVectorType(types.t_int64, 2u))
             var tval = LLVMBuildPtrToInt(g_builder, tsrc, types.t_int64, "")
-            var vsrc = LLVMBuildInsertElement(g_builder, vvec, tval, types.ConstI32(0ul), "")
+            var vsrc = LLVMBuildInsertElement(g_builder, vvec, tval, types.ConstI32(0), "")
             return LLVMBuildBitCast(g_builder, vsrc, types.LLVMFloat4Type(), "ptr_to_vec4f")
         } else {
             var tval = LLVMBuildPtrToInt(g_builder, tsrc, types.t_int32, "")
             var tbit = LLVMBuildBitCast(g_builder, tval, types.t_float, "")
-            return LLVMBuildInsertElement(g_builder, vres, tbit, types.ConstI32(0ul), "ptr_to_vec4f")
+            return LLVMBuildInsertElement(g_builder, vres, tbit, types.ConstI32(0), "ptr_to_vec4f")
         }
     }
 
@@ -8018,23 +8052,28 @@ class public LlvmJitVisitor : AstVisitor {
             let bt = etype.baseType
             if (bt == Type.tInt || bt == Type.tUInt || bt == Type.tBitfield || bt == Type.tEnumeration) {
                 var tbit = LLVMBuildBitCast(g_builder, tsrc, types.t_float, "tbit")
-                tres = LLVMBuildInsertElement(g_builder, vres, tbit, types.ConstI32(0ul), "return_result")
+                tres = LLVMBuildInsertElement(g_builder, vres, tbit, types.ConstI32(0),
+                    "return_result")
             } elif (bt == Type.tBool || bt == Type.tInt8 || bt == Type.tInt16 ||
                                         bt == Type.tUInt8 || bt == Type.tUInt16 ||
                                         bt == Type.tEnumeration8 || bt == Type.tEnumeration16 ||
                                         bt == Type.tBitfield8 || bt == Type.tBitfield16) {
                 var tibit = LLVMBuildZExtOrBitCast(g_builder, tsrc, types.t_int32, "int_bit")
                 var tbit = LLVMBuildBitCast(g_builder, tibit, types.t_float, "tbit")
-                tres = LLVMBuildInsertElement(g_builder, vres, tbit, types.ConstI32(0ul), "return_result")
+                tres = LLVMBuildInsertElement(g_builder, vres, tbit, types.ConstI32(0),
+                    "return_result")
             } elif (bt == Type.tInt64 || bt == Type.tUInt64 || bt == Type.tEnumeration64 || bt == Type.tBitfield64) {
                 var vvec = LLVMGetUndef(LLVMVectorType(types.t_int64, 2u))
-                var vsrc = LLVMBuildInsertElement(g_builder, vvec, tsrc, types.ConstI32(0ul), "int64_vec")
+                var vsrc = LLVMBuildInsertElement(g_builder, vvec, tsrc, types.ConstI32(0),
+                    "int64_vec")
                 tres = LLVMBuildBitCast(g_builder, vsrc, types.LLVMFloat4Type(), "return_result")
             } elif (bt == Type.tFloat) {
-                tres = LLVMBuildInsertElement(g_builder, vres, tsrc, types.ConstI32(0ul), "return_result")
+                tres = LLVMBuildInsertElement(g_builder, vres, tsrc, types.ConstI32(0),
+                    "return_result")
             } elif (bt == Type.tDouble) {
                 var vvec = LLVMGetUndef(LLVMVectorType(types.t_double, 2u))
-                var vsrc = LLVMBuildInsertElement(g_builder, vvec, tsrc, types.ConstI32(0ul), "double_vec")
+                var vsrc = LLVMBuildInsertElement(g_builder, vvec, tsrc, types.ConstI32(0),
+                    "double_vec")
                 tres = LLVMBuildBitCast(g_builder, vsrc, types.LLVMFloat4Type(), "return_result")
             } elif (bt == Type.tInt2 || bt == Type.tUInt2 || bt == Type.tRange || bt == Type.tURange) {
                 var tbit = LLVMBuildShuffleVector(g_builder, types, tsrc, tsrc, [ 0, 1, -1, -1], "int2_vec")
@@ -8055,7 +8094,8 @@ class public LlvmJitVisitor : AstVisitor {
                 var hbits = LLVMBuildBitCast(g_builder, tsrc, types.t_int16, "half_bits")
                 var tibit = LLVMBuildZExt(g_builder, hbits, types.t_int32, "int_bit")
                 var tbit = LLVMBuildBitCast(g_builder, tibit, types.t_float, "tbit")
-                tres = LLVMBuildInsertElement(g_builder, vres, tbit, types.ConstI32(0ul), "return_result")
+                tres = LLVMBuildInsertElement(g_builder, vres, tbit, types.ConstI32(0),
+                    "return_result")
             } elif (is_lattice_small_type(bt)) {
                 tres = lattice_vec_to_vec4f(etype, tsrc)
             } elif (bt == Type.tString || bt == Type.tPointer) {
@@ -8070,7 +8110,7 @@ class public LlvmJitVisitor : AstVisitor {
             var vvec = LLVMGetUndef(LLVMVectorType(types.t_int64, 2u))
             var tbits = LLVMBuildExtractValue(g_builder, tsrc, 0u, "")
             tbits = LLVMBuildPtrToInt(g_builder, tbits, types.t_int64, "")
-            var vsrc = LLVMBuildInsertElement(g_builder, vvec, tbits, types.ConstI32(0ul), "function")
+            var vsrc = LLVMBuildInsertElement(g_builder, vvec, tbits, types.ConstI32(0), "function")
             tres = LLVMBuildBitCast(g_builder, vsrc, types.LLVMFloat4Type(), "return_result")
         } elif (etype.isHandle) {
             var tp = get_underlying_value_type(etype)
@@ -8192,7 +8232,7 @@ class public LlvmJitVisitor : AstVisitor {
     def make_loop_md_pair_i32(name : string; n : int) : LLVMOpaqueMetadata? {
         var arr : LLVMOpaqueMetadata? [2]
         arr[0] = LLVMMDStringInContext2(g_ctx, name, uint64(long_length(name)))
-        arr[1] = LLVMValueAsMetadata(LLVMConstInt(types.t_int32, uint64(n), 0))
+        arr[1] = LLVMValueAsMetadata(types.ConstI32(n))
         return LLVMMDNodeInContext2(g_ctx, array_data_ptr(arr), 2ul)
     }
 
@@ -8363,7 +8403,7 @@ def private get_llvm_function_type(func : FunctionPtr; types : PrimitiveTypes?) 
 def private add_ctor_dtor_function(target : JitTarget;
                                    ctor_dtor : array<tuple<LLVMOpaqueValue?, LLVMOpaqueValue?>>;
                                    types : PrimitiveTypes?; skip_dtors : bool) {
-    let priority = target_wasm(target) ? 65535ul : 0ul
+    let priority = target_wasm(target) ? 65535 : 0
     let dataPointerType = LLVMPointerType(types.t_int8, 0u)
     let funcType = LLVMPointerType(LLVMFunctionType(types.t_void, null, 0u, 0), 0u)
     var ctorTypes = fixed_array(types.t_int32, funcType, dataPointerType)
@@ -8550,7 +8590,8 @@ def public generate_globals_initialization_fn(target : JitTarget; ctx : Context?
                                 glob.flags.global_shared)
                             let global_ptr = LLVMBuildLoad2(visitor.g_builder, LLVMPointerType(types.t_int8, 0u), gp, "")
                             visitor.mark_context_block_load(global_ptr)
-                            vptr = LLVMBuildGEP2(visitor.g_builder, types.t_int8, global_ptr, types.ConstI32(uint64(glob.stackTop)), "")
+                            vptr = LLVMBuildGEP2(visitor.g_builder, types.t_int8, global_ptr,
+                                types.ConstU32(glob.stackTop), "")
                         }
                         // register CMRES destination so init expressions that return by copy/move
                         // write directly into the global variable's memory
@@ -8597,7 +8638,7 @@ def public generate_globals_initialization_fn(target : JitTarget; ctx : Context?
                     types.ConstI64(uint64(gvi)),
                     types.ConstI64(get_global_variable_offset(ctx, gvi)),
                     tinfo_ptr,
-                    types.ConstI32(uint64(get_global_variable_shared(ctx, gvi)))
+                    types.ConstI32(get_global_variable_shared(ctx, gvi))
                 )
                 LLVMBuildCall2(visitor.g_builder, set_gv_type, set_gv_fn, gv_args, "")
             }
@@ -8620,7 +8661,7 @@ def public generate_globals_initialization_fn(target : JitTarget; ctx : Context?
                 var fa_args = fixed_array(
                     ctx_param,
                     types.ConstI64(uint64(fi)),
-                    types.ConstI32(0ul),
+                    types.ConstI32(0),
                     tinfo_ptr
                 )
                 LLVMBuildCall2(visitor.g_builder, set_fa_type, set_fa_fn, fa_args, "")
