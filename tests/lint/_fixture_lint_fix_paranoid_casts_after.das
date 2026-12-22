@@ -3,6 +3,8 @@ options gen2
 options auto_inline_functions = false
 
 require strings
+require daslib/fio
+require math
 
 def clones(s : string; var strs : array<string>) : string {
     strs |> push_clone(s)
@@ -43,6 +45,45 @@ def products(s : string; a : int) : int64 {
     let y = long_length(s) * int64(a) + 1l
     let z = 100l / (int64(a) * long_length(s))
     return x + y + z
+}
+
+def get_time_usec(var steps : int64&) : int {
+    steps += 10l
+    return int(steps / 10l)
+}
+
+def piped(s : string; arr : array<int>; t0 : int64) : int64 {
+    var steps = 30l
+    var us = int64(get_time_usec(steps))
+    us += (t0 |> get_time_usec()) |> int64()
+    us += (arr |> length()) |> int64()
+    us += (s |> to_int()) |> int64()
+    us += ((arr |> length()) * 3) |> int64()
+    return us + (int64(find(s, "(")) * 2l + long_length(arr))
+}
+
+struct Took {
+    us : int64
+    n : int64
+}
+
+def clocks(t0, n : int64) : uint64 {
+    var us = get_time_nsec(t0) / 1000l
+    us += get_time_nsec(t0) / 1000l - n
+    us -= n - get_time_nsec(t0) / 1000l
+    us += get_time_nsec(t0) / 1000l / 1000l
+    us += n * (get_time_nsec(t0) / 1000l)
+    us += n / (get_time_nsec(t0) / 1000l)
+    us = max(get_time_nsec(t0) / 1000l, us)
+    us += -(get_time_nsec(t0) / 1000l)
+    if (get_time_nsec(t0) / 1000l > n) {
+        us = n
+    }
+    us = n > 0l ? get_time_nsec(t0) / 1000l : n
+    let took = Took(us = get_time_nsec(t0) / 1000l, n = n)
+    us += took.us
+    let said = "{get_time_nsec(t0) / 1000l} us"
+    return empty(said) ? 0ul : uint64(get_time_nsec(t0) / 1000l)
 }
 
 def sum_body(s : string; a : int) : int64 => long_length(s) * int64(a) - 1l // the pad

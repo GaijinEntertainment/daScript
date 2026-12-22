@@ -767,6 +767,19 @@ value is unchanged, and the ``hex`` argument is the site's own.
     let hexed = to_int64(s, true)
     let mixed = uint64(to_int64(s, false))
 
+So does the microsecond clock: ``get_time_usec`` returns ``int``, which wraps
+negative past 35 minutes. ``get_time_nsec`` is 64-bit.
+
+.. das-doc: given var t0 : int64
+.. das-doc: alt
+.. code-block:: das
+
+    // Bad — negative once t0 is 36 minutes old
+    let waited = int64(get_time_usec(t0))
+
+    // Good
+    let waited = get_time_nsec(t0) / 1000l
+
 The pair table is hardcoded on purpose. An "does this function exist" check is
 not meaningful for user functions — a macro may add or remove them during
 compilation — so the only well-defined domain is the builtin and ``daslib``

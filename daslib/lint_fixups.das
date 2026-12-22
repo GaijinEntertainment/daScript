@@ -54,12 +54,40 @@ def public lint_expr_text(e : Expression?) : string =>
 //! counts too, which only costs a fix.
 def public lint_has_comment(text : string) : bool => find(text, "//") >= 0 || find(text, "/*") >= 0
 
+//! Whether the parentheses in ``text`` pair up, literals aside.
+//! The span of ``(x |> f()) |> g()`` starts inside the parenthesis.
+def private lint_is_balanced(text : string) : bool {
+    var depth = 0
+    var quoted = false
+    peek_data(text) $(d) {
+        let n = length(d)
+        var i = 0
+        while (i < n && depth >= 0) {
+            let ch = int(d[i])
+            if (quoted && ch == '\\') {
+                i ++
+            } elif (ch == '"') {
+                quoted = !quoted
+            } elif (!quoted && ch == '\'') {
+                i += i + 1 < n && int(d[i + 1]) == '\\' ? 3 : 2
+            } elif (!quoted && ch == '(') {
+                depth ++
+            } elif (!quoted && ch == ')') {
+                depth --
+            }
+            i ++
+        }
+    }
+    return depth == 0
+}
+
 //! A fix replacing the whole source of ``e`` with ``replacement``;
 //! none for a generated node, an empty replacement, or a span holding
-//! a comment.
+//! a comment or half of a parenthesis.
 def public lint_replace_fix(e : Expression?; replacement : string) : LintFix {
     let text = lint_expr_text(e)
-    if (empty(text) || empty(replacement) || lint_has_comment(text)) return LintFix()
+    if (empty(text) || empty(replacement)
+        || lint_has_comment(text) || !lint_is_balanced(text)) return LintFix()
     return lint_fix(e.at, replacement)
 }
 
