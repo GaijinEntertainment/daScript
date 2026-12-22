@@ -45,18 +45,28 @@ struct public TextEditCppProvider {
     discovered : bool = false
 }
 
-def public text_edit_cpp_compiler_discover : string {
-    //! First clang found by the dasClangBind convention — `libclang/` as a
-    //! sibling of an ancestor of the das root — falling back to PATH.
-    var at = get_das_root()
+def public text_edit_cpp_compiler_candidates(das_root : string) : array<string> {
+    //! Where the dasClangBind convention puts clang: `libclang/` in
+    //! each of the nearest six ancestors of `das_root`, short of the
+    //! filesystem root.
+    var candidates : array<string>
+    candidates |> reserve(12)
+    var at = das_root
     for (_step in range(6)) {
         at = dir_name(at)
-        break if (empty(at) || at == "/" || ends_with(at, ":"))
+        break if (empty(at) || dir_name(at) == at)
         // .exe first for Windows, then the POSIX name
         for (exe in ["clang.exe", "clang"]) {
-            let candidate = "{at}/libclang/bin/{exe}"
-            return candidate if (fexist(candidate))
+            candidates |> push("{at}/libclang/bin/{exe}")
         }
+    }
+    return <- candidates
+}
+
+def public text_edit_cpp_compiler_discover : string {
+    //! First of the candidates that exists, falling back to PATH.
+    for (candidate in text_edit_cpp_compiler_candidates(get_das_root())) {
+        return candidate if (fexist(candidate))
     }
     return "clang"
 }

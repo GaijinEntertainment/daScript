@@ -1096,12 +1096,11 @@ namespace das {
             char fname[ _MAX_FNAME ];
             char ext[ _MAX_EXT ];
             _splitpath(name, full_path, dir, fname, ext);
+            const uint32_t root_len = uint32_t(strlen(full_path)) + 1;
             strcat(full_path, dir);
             uint32_t len = uint32_t(strlen(full_path));
-            if (len) {
-                if (full_path[len - 1] == '/' || full_path[len - 1] == '\\') {
-                    full_path[--len] = 0;
-                }
+            if (len > root_len) {
+                full_path[--len] = 0;
             }
             return context->allocateMaybeTempString(full_path, len, at);
 #else

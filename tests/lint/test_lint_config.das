@@ -290,3 +290,11 @@ def test_daslib_policy_comments_harvested(t : T?) {
         t |> success(!pol.force_clean_comments, "daslib comments are harvested, not formatter-stripped; re-arming the strip is a decision, not drift")
     }
 }
+
+[test(description = "a file directly under the root names the root's config with one separator")]
+def test_lint_config_at_the_root(t : T?) {
+    let configs <- lint_configs_for("/no_such_file_at_the_root.das")
+    t |> success(!empty(configs))
+    return if (empty(configs))
+    t |> equal(configs[0], "/.lint_config")
+}

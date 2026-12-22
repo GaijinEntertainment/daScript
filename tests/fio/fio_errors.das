@@ -63,6 +63,41 @@ def test_is_absolute(t : T?) {
     }
 }
 
+[test(description = "dir_name keeps the separator of a root directory and drops any other trailing one")]
+def test_dir_name(t : T?) {
+    t |> run("a relative path") @(t : T?) {
+        t |> equal(dir_name("a/b"), "a")
+        t |> equal(dir_name("a/b/c"), "a/b")
+    }
+    t |> run("a path under the root") @(t : T?) {
+        t |> equal(dir_name("/a/b"), "/a")
+        t |> equal(dir_name("/a"), "/")
+        t |> equal(dir_name("/"), "/")
+        t |> equal(to_generic_path(path_join(dir_name("/a"), "b")), "/b")
+    }
+    if (get_platform_name() == "windows") {
+        t |> run("a path under a Windows root") @(t : T?) {
+            t |> equal(dir_name("D:\\a\\b"), "D:\\a")
+            t |> equal(dir_name("D:\\a"), "D:\\")
+            t |> equal(dir_name("D:/a"), "D:/")
+            t |> equal(dir_name("D:\\"), "D:\\")
+            t |> equal(dir_name("\\a"), "\\")
+        }
+        t |> run("a drive-relative path names no root") @(t : T?) {
+            t |> equal(dir_name("D:a"), "D:")
+            t |> equal(dir_name("D:a\\b"), "D:a")
+        }
+    }
+    t |> run("climbing from the working directory ends at an absolute root") @(t : T?) {
+        var dir = getcwd()
+        for (_ in range(64)) {
+            dir = dir_name(dir)
+        }
+        t |> success(is_absolute(dir), dir)
+        t |> equal(dir_name(dir), dir)
+    }
+}
+
 [test(description = "parent returns the parent directory")]
 def test_parent(t : T?) {
     t |> run("returns parent directory") @(t : T?) {
