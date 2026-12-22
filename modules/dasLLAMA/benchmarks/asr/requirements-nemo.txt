@@ -118,7 +118,7 @@ toolz==1.1.0
 torch==2.12.1
 torchmetrics==1.9.0
 tqdm==4.68.4
-transformers==5.13.0
+transformers==5.25.0
 typer==0.26.8
 typing-inspection==0.4.2
 typing_extensions==4.16.0
