@@ -16,7 +16,8 @@ function(run_patch src_dir out_rc out_log)
     execute_process(COMMAND ${CMAKE_COMMAND} ${args} -P ${PATCH_SCRIPT}
         RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
     set(${out_rc} "${rc}" PARENT_SCOPE)
-    set(${out_log} "${out}${err}" PARENT_SCOPE)
+    string(REGEX REPLACE "[ \r\n]+" " " one_line "${out}${err}")
+    set(${out_log} "${one_line}" PARENT_SCOPE)
 endfunction()
 
 function(fail message)
