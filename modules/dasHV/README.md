@@ -135,7 +135,7 @@ and explicitly decide which responses and destinations are acceptable.
 
 Every client and the server's proxy routes resolve hostnames through the operating
 system resolver. libhv's own UDP resolver is not used: it reads only the first
-nameservers the adapters list and knows no search domain, mDNS name or `localhost`.
+nameservers the adapters list and knows no search domain or mDNS name.
 A WebSocket client's `init` fails at once for a name that does not resolve.
 
 ## Request logging

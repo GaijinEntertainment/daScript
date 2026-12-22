@@ -1,4 +1,4 @@
-// Excerpts from pinned libhv 060a4b6c, used to test patch anchors.
+// Excerpts from pinned libhv 7ed167ce, used to test patch anchors.
 
     for (const auto& pair : cli->headers) {
         if (req->headers.find(pair.first) == req->headers.end()) {

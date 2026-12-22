@@ -1,4 +1,4 @@
-// Excerpts from pinned libhv 060a4b6c, used to test patch anchors.
+// Excerpts from pinned libhv 7ed167ce, used to test patch anchors.
 
     sscanf(__DATE__, "%s %d %d", month, &dt.day, &dt.year);
     sscanf(__TIME__, "%d:%d:%d", &dt.hour, &dt.min, &dt.sec);

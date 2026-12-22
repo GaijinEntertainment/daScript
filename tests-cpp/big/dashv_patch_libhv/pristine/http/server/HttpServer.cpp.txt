@@ -1,4 +1,4 @@
-// Excerpts from pinned libhv 060a4b6c, used to test patch anchors.
+// Excerpts from pinned libhv 7ed167ce, used to test patch anchors.
 
             gmtime_fmt(hloop_now(hevent_loop(timer)), HttpMessage::s_date);
 
