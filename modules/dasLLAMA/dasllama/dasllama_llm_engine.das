@@ -1000,14 +1000,13 @@ def private drop_parked(var eng : LlmEngine; at : int) {
     eng.parked |> erase(at)
 }
 
-//! why the scheduler cannot save or restore a context now; "" where it can
-def private context_file_why(m : Model; eng : LlmEngine; busy : string) : string {
+//! why the engine cannot save or restore a context; "" where it can
+def private context_file_why(m : Model; eng : LlmEngine) : string {
     if (!eng.paged && !eng.pooled) {
         return (eng.pool.page_rows > 0l ? "the streams' regions keep no host pool (DASLLAMA_DEVICE_POOL={device_pool_spelling()}): their rows live on the GPU alone"
             : "the scheduler keeps no prefix cache: paged serving is off")
     }
     return "the scheduler's streams keep their rows in their own device regions and it is not in device mode: no prefix cache holds a row" if (eng.pooled && !eng.device_kv)
-    return busy if (!empty(busy))
     if (eng.device_kv && !device_pool_on(m, eng, eng.pool_host)) {
         return "the streams are device-home and keep no host pool (DASLLAMA_DEVICE_POOL=off, or a scheduler whose streams cannot use one): their rows live on the GPU alone"
     }
@@ -1015,8 +1014,8 @@ def private context_file_why(m : Model; eng : LlmEngine; busy : string) : string
 }
 
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#context-file")]
-def context_save(m : Model; var eng : LlmEngine; path, busy : string) : ContextFile {
-    var why = context_file_why(m, eng, busy)
+def context_save(m : Model; var eng : LlmEngine; path : string) : ContextFile {
+    var why = context_file_why(m, eng)
     if (empty(why) && empty(eng.last_toks)) {
         why = "no request has finished here: there is no context to save"
     }
@@ -1030,8 +1029,8 @@ def context_save(m : Model; var eng : LlmEngine; path, busy : string) : ContextF
 }
 
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#context-file")]
-def context_restore(m : Model; var eng : LlmEngine; path, busy : string) : ContextFile {
-    let why = context_file_why(m, eng, busy)
+def context_restore(m : Model; var eng : LlmEngine; path : string) : ContextFile {
+    let why = context_file_why(m, eng)
     if (!empty(why)) {
         return <- ContextFile(why = why)
     }
@@ -1040,14 +1039,6 @@ def context_restore(m : Model; var eng : LlmEngine; path, busy : string) : Conte
         eng.last_toks := out.ids
     }
     return <- out
-}
-
-//! What `cache_drop` let go of
-struct CacheDropped {
-    pages : int64        //! host pages the prefix cache held
-    checkpoints : int64  //! a recurrent model's host checkpoints
-    parked : int64       //! finished turns whose rows waited in a device region
-    context : int64      //! tokens of the last finished context, which `context_save` can write no more
 }
 
 def cache_drop(var eng : LlmEngine) : CacheDropped {

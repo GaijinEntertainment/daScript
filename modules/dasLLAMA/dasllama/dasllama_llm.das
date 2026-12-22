@@ -99,9 +99,28 @@ struct LlmInfo {
 }
 
 struct LlmStats {
-    weights_bytes : int64
-    kv_bytes : int64
-    note : string
+    kv_bytes : int64            //! host memory the streams' rows and the cache take
+    cache_pages : int64         //! pages the prompt cache holds of it
+    on_card : bool              //! the streams' rows live on the card alone
+    kept : string               //! how the rows are kept, a few words for the log
+}
+
+//! One prompt the cache holds
+struct CachedPrompt {
+    tokens : int64
+    pages : int64
+    hits : int64
+    born_at : int64             //! ref_time_ticks
+    last_hit_at : int64         //! 0 until the first hit
+    preview : string
+}
+
+//! What `cache_clear` let go of
+struct CacheDropped {
+    pages : int64        //! host pages the prefix cache held
+    checkpoints : int64  //! a recurrent model's host checkpoints
+    parked : int64       //! finished turns whose rows waited in a device region
+    context : int64      //! tokens of the last finished context, which `context_save` can write no more
 }
 
 //! How a stream ends
@@ -131,14 +150,14 @@ class LlmModel {
     def abstract const stats : LlmStats
     def abstract const cached_len(prompt : array<int64>) : int64
     // the rest may be left out by a family
-    def cache_clear : void {
-        pass
-    }
-    def context_save(path : string) : string => "{info().family} keeps no context file"
-    def context_restore(path : string) : string => "{info().family} keeps no context file"
+    def const cache_list : array<CachedPrompt> => <- array<CachedPrompt>()
+    def cache_clear : CacheDropped => CacheDropped()
+    //! the last finished stream's tokens and what stands for them, to a file and back
+    def context_save(path : string) : ContextFile => <- ContextFile(why = "{info().family} keeps no context file")
+    def context_restore(path : string) : ContextFile => <- ContextFile(why = "{info().family} keeps no context file")
     def embed(prompts : array<array<int64>>; pooling : int64; var out : array<array<float>>) : string =>
         "{info().family} makes no embeddings"
-    // several models, one card
+    // several models, one card: what a stream has on it alone comes down to the host
     def leave_card : void {
         pass
     }

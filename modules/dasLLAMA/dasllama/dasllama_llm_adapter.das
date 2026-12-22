@@ -36,10 +36,21 @@ class EngineModel : LlmModel {
     }
     def override const info : LlmInfo => engine_info(*model, eng)
     def override const text : LlmText const? => words
-    def override const stats : LlmStats => LlmStats(kv_bytes = kv_pool_bytes(eng.pool))
+    def override const stats : LlmStats => LlmStats(kv_bytes = kv_pool_bytes(eng.pool), cache_pages = prefix_held_groups(eng.prefix),
+        on_card = eng.device_kv, kept = eng.device_kv ? "device regions" : eng.paged ? "paged P={eng.pool.page_rows}" : "flat")
     def override const cached_len(prompt : array<int64>) : int64 => eng.paged ? prefix_match_len(eng.prefix, eng.pool, prompt) : 0l
-    def override cache_clear : void {
-        cache_drop(eng)
+    def override const cache_list : array<CachedPrompt> {
+        var inscope chains <- prefix_chain_list(eng.prefix)
+        return <- [for (c in chains); CachedPrompt(tokens = c.n_tokens, pages = c.pages_live, hits = c.hits, born_at = c.born_at,
+                                                   last_hit_at = c.last_hit_at, preview = c.preview)]
+    }
+    def override cache_clear : CacheDropped => cache_drop(eng)
+    def override context_save(path : string) : ContextFile => <- dasllama_llm_engine::context_save(*model, eng, path)
+    def override context_restore(path : string) : ContextFile => <- dasllama_llm_engine::context_restore(*model, eng, path)
+    def override leave_card : void {
+        for (row in eng.rows) {
+            moe_gpu_hydrate_session(*model, row.session)
+        }
     }
 }
 
@@ -141,13 +152,20 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
     return scheduler_step(sch, events)
 }
 
-def context_save(m : Model; var sch : Scheduler; path : string) : ContextFile
-    => <- context_save(m, sch.eng, path, busy_why(sch))
+def context_save(m : Model; var sch : Scheduler; path : string) : ContextFile {
+    lend(sch, m)
+    return <- context_save(sch, path)
+}
 
-def context_restore(m : Model; var sch : Scheduler; path : string) : ContextFile
-    => <- context_restore(m, sch.eng, path, busy_why(sch))
+def context_restore(m : Model; var sch : Scheduler; path : string) : ContextFile {
+    lend(sch, m)
+    return <- context_restore(sch, path)
+}
 
-def cache_drop(var sch : Scheduler) : CacheDropped => cache_drop(sch.eng)
+def leave_card(m : Model; var sch : Scheduler) {
+    lend(sch, m)
+    sch.model->leave_card()
+}
 
 //! `set_device_kv` of the scheduler's engine
 def set_device_kv(var sch : Scheduler; on : bool) : bool => set_device_kv(sch.eng, on)
