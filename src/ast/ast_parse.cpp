@@ -13,7 +13,7 @@
 #include "daScript/ast/ast_expressions.h"
 #include "ast_gc_report.h"
 #include "ast_escape_analysis.h"
-#include "daScript/ast/ast_cfg.h"
+#include "ast_cfg.h"
 #include "ast_bound_check_elision.h"
 #include "ast_compile_modules.h"
 #include "ast_parse.h"
