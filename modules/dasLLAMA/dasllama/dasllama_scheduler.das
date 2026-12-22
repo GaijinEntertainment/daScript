@@ -895,8 +895,32 @@ def private reap_finished(var sch : Scheduler) {
 }
 
 //! why a context file can neither be written nor read while the scheduler has work; "" with none
-def busy_why(sch : Scheduler) : string
+def private busy_why(sch : Scheduler) : string
     => empty(sch.streams) && empty(sch.queue) ? "" : "a request is in flight ({length(sch.streams)} active, {length(sch.queue)} queued)"
+
+def context_save(var sch : Scheduler; path : string) : ContextFile {
+    let why = busy_why(sch)
+    return <- ContextFile(why = why) if (!empty(why))
+    return <- sch.model->context_save(path)
+}
+
+def context_restore(var sch : Scheduler; path : string) : ContextFile {
+    let why = busy_why(sch)
+    return <- ContextFile(why = why) if (!empty(why))
+    return <- sch.model->context_restore(path)
+}
+
+//! The questions a server asks between ticks; a scheduler over no model answers them as one that holds nothing
+def stats(sch : Scheduler) : LlmStats => sch.model == null ? LlmStats() : sch.model->stats()
+
+def cached_len(sch : Scheduler; prompt : array<int64>) : int64 => sch.model == null ? 0l : sch.model->cached_len(prompt)
+
+def cache_list(sch : Scheduler) : array<CachedPrompt> {
+    return <- array<CachedPrompt>() if (sch.model == null)
+    return <- sch.model->cache_list()
+}
+
+def cache_drop(var sch : Scheduler) : CacheDropped => sch.model == null ? CacheDropped() : sch.model->cache_clear()
 
 //! One scheduler tick: events append to `events` (the caller drains it); true while any stream or queued request remains
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#scheduler-step")]
