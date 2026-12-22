@@ -39,6 +39,28 @@ namespace das {
         virtual bool canVisitArgumentInit ( Function * /*fun*/, const VariablePtr & /*var*/, Expression * /*init*/ ) override { return false; }
 
     protected:
+        static bool armsReadConstGlobals ( Expression * expr ) {
+            if ( expr->rtti_isOp3() ) {
+                auto op3 = static_cast<ExprOp3 *>(expr);
+                return armsReadConstGlobals(op3->left) && armsReadConstGlobals(op3->right);
+            }
+            if ( !expr->rtti_isVar() ) return false;
+            auto var = static_cast<ExprVar *>(expr);
+            return var->variable && var->variable->type->isConst() && !var->local && !var->argument && !var->block;
+        }
+        ExpressionPtr ternaryByValue ( Expression * expr ) {
+            if ( !expr->rtti_isOp3() || expr->type->isWideVectorType() ) return expr;
+            auto value = Expression::autoDereference(expr);
+            return value==expr ? expr : visit(static_cast<ExprRef2Value *>(value));
+        }
+        virtual ExpressionPtr visitLetInit ( ExprLet * expr, const VariablePtr & var, Expression * init ) override {
+            if ( !var->type->ref && !var->init_via_move && !var->init_via_clone ) init = ternaryByValue(init);
+            return Visitor::visitLetInit(expr,var,init);
+        }
+        virtual ExpressionPtr visit ( ExprCopy * expr ) override {
+            if ( armsReadConstGlobals(expr->right) ) expr->right = ternaryByValue(expr->right);
+            return Visitor::visit(expr);
+        }
         // note: loop_source is set during type inference (ast_infer_type.cpp)
         virtual ExpressionPtr visit ( ExprRef2Value * expr ) override {
             // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#eval-to
