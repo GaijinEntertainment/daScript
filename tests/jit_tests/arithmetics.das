@@ -136,7 +136,7 @@ def test_mod_equ(t : T?; a, b : auto(TT)) {
     }
 }
 
-[test(description = "JIT-compiled binary + - * / % and their compound-assignment forms return the interpreter's results on fuzzed operands")]
+[test(description = "binary + - * / % give one answer inline and in a JIT-compiled function, and the compound-assignment forms give the answer of the binary ones, on fuzzed operands")]
 def test_arithmetics_op2(t : T?) {
     t |> run("+, -, *, /, %") @(t : T?) {
         var fake <- Faker()
@@ -155,10 +155,7 @@ def test_arithmetics_op2(t : T?) {
             fuzz_numeric_and_vector_op2(t, fake, "test_add_equ")
             fuzz_numeric_and_vector_op2(t, fake, "test_sub_equ")
             fuzz_numeric_and_vector_op2(t, fake, "test_mul_equ")
-            // on a fast-math host dasAsm's `/=` and `/` differ in bits
-            if (!HOST_FAST_MATH || jit_driver() != "just_in_time_x64_asm") {
-                fuzz_numeric_and_vector_op2(t, fake, "test_div_equ")
-            }
+            fuzz_numeric_and_vector_op2(t, fake, "test_div_equ")
             fuzz_numeric_op2(t, fake, "test_mod_equ")
         }
     }

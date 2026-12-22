@@ -106,11 +106,6 @@ is refuted.
   repo root). The change: the helpers of a stamped kernel spliced into it, and the encodings
   above AVX2.
 
-- **On a fast-math host `a /= b` and `a / b` differ in bits.** `tests/jit_tests/arithmetics.das`
-  skips its `test_div_equ` fuzz under this JIT where `HOST_FAST_MATH` is set: one spelling
-  divides inline and the other reaches host code that a fast-math build compiles to a
-  reciprocal multiply. The change: both spellings take one division, the host's.
-
 - **A 64-byte wide vector lives in memory.** A vector of 32 bytes is a value in a ymm register
   (`ARCHITECTURE.md#wide-values`); one of 64 bytes is a place, worked 32 bytes a step. The
   change: EVEX encodings in the assembler, and the 64-byte vectors in zmm registers on a host
