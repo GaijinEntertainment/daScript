@@ -220,12 +220,12 @@ namespace das {
             if (neg) cur++;
             if (end - cur >= 8 && memcmp(cur, "Infinity", 8) == 0) {
                 cur += 8;
-                out = neg ? -double(INFINITY) : double(INFINITY);
+                out = wide_bits<double>(neg ? UINT64_C(0xFFF0000000000000) : UINT64_C(0x7FF0000000000000));
                 return true;
             }
             if (!neg && end - cur >= 3 && memcmp(cur, "NaN", 3) == 0) {
                 cur += 3;
-                out = double(NAN);
+                out = wide_bits<double>(UINT64_C(0x7FF8000000000000));
                 return true;
             }
             if (cur >= end || *cur < '0' || *cur > '9') { cur = start; return false; }

@@ -1,1 +1,1 @@
-Converts a float value to C++ source text that reads back to the same bits: a named constant for FLT_MIN, FLT_MAX and the infinities, a bit pattern for a NaN, and enough decimal digits to read back exactly otherwise.
+Converts a float value to C++ source text that reads back to the same bits: a named constant for FLT_MIN and FLT_MAX, a bit pattern for an infinity or a NaN, and enough decimal digits to read back exactly otherwise.

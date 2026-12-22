@@ -1,1 +1,1 @@
-Converts a double value to C++ source text that reads back to the same bits: a named constant for DBL_MIN, DBL_MAX and the infinities, a bit pattern for a NaN, and enough decimal digits to read back exactly otherwise.
+Converts a double value to C++ source text that reads back to the same bits: a named constant for DBL_MIN and DBL_MAX, a bit pattern for an infinity or a NaN, and enough decimal digits to read back exactly otherwise.
