@@ -4,6 +4,7 @@ options _dasllama_internal = true
 module dasllama_scheduler shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_llm_engine public   // the sessions and the prompt cache behind the streams
 require dasllama/dasllama_llm public   // MediaSpan: the prompt spans a request carries
 require dasllama/dasllama   // the public facade — the scheduler reaches no engine internals
 require dasllama/dasllama_env   // g_env_engine.turn_close: the finished turn's close; g_env_gpu.gpu_prof: the reap's time line
@@ -94,7 +95,6 @@ enum RoundSkip {
 //! the scheduler; readable for stats and tests.
 struct Stream {
     id : int64
-    session : Session
     params : SamplingParams = SamplingParams()
     prompt : array<int64>
     close_toks : array<int64>
@@ -133,7 +133,6 @@ struct Stream {
     ckpt_at_tail : bool                     //! `ckpt_at` is the request's own stable opening and no shared stop: its checkpoint is a tail, which only this conversation's next turn extends
     ckpt_end_at : int64                     //! the last stop - the last message's close when the request names it, else one token short of the prompt - so the same prompt asked again and the conversation's next turn attach there (0 = none; a page or more past `ckpt_at`)
     ckpt_shared_to : int64                  //! a device-home stream's deepest stop other requests share (the opening's head, the system opening): the host pool keeps a stop at or under it as an opening, past it as this conversation's tail
-    pool_stops : array<tuple<at : int64; opening : bool>>   //! a device-home stream's checkpoint stops its region kept, in order, copied into the host pool at the park
     t_admit : int64                         // ref_time_ticks at admit
     t_first : int64                         // ref_time_ticks at the first sampled token (0 until then)
     ttft_us : int64
@@ -176,7 +175,7 @@ def private device_chunk_floor(m : Model) : int64 => m.metal_blob ? METAL_IDLE_C
 def private prefill_chunk(m : Model; sch : Scheduler; head_end : int64) : int64 {
     let stalls = !prefills_first(sch) && any_stream_in(sch, StreamState.decoding)
     let chunk = stalls ? sch.chunk_tokens : max(sch.chunk_tokens, sch.idle_chunk_tokens)
-    if (!sch.device_kv) {
+    if (!sch.eng.device_kv) {
         return chunk
     }
     let cap = prefill_window_cap(m)   //! the device's window bound: a longer call goes in pieces of it anyway
@@ -204,32 +203,8 @@ def chunk_defaults(m : Model) : tuple<chunk : int64; idle : int64> {
     return (chunk = chunk_default(on_gpu, m.metal_blob), idle = idle_chunk_default(on_gpu, m.metal_blob ? METAL_IDLE_CHUNK_TOKENS : gpu_device_prefill_window()))
 }
 
-//! A finished device-home stream's K/V rows - and a recurrent model's state at their end - kept on the device for the next request that opens with the same tokens.
-struct ParkedKv {
-    claim : int64           //! the region claim the rows sit under (`gpu_device_kv_park`)
-    tokens : array<int64>   //! the tokens those rows hold, in order
-    whole : bool            //! a recurrent model's claim: its state stands after the last of `tokens` alone, so only a prompt opening with all of them adopts it
-    tails : array<int64>    //! the positions whose states the region alone holds (the conversation's own stops, the finished turn - all its rows on a dense model): the host pool takes them before the region is lost (`flush_parked`)
-}
-
-//! The continuous-batching scheduler: active streams, the admission queue, the shared eval_batch
-//! workspace, knobs, and counters. One per served model; drive it with scheduler_step.
-//! a context a scheduler stated to the GPU driver (`gpu_kv_fixed_room`): its deletion withdraws it, so the rooms the
-//! driver holds are the live schedulers'
-struct KvFixedRoom {
-    sessions : int64
-    rows : int64
-}
-
-def finalize(var room : KvFixedRoom) {
-    if (room.sessions > 0l) {
-        gpu_kv_fixed_room(-room.sessions, room.rows)
-    }
-    room.sessions = 0l
-}
-
 struct Scheduler {
-    ws : BatchWorkspace
+    eng : LlmEngine <- LlmEngine()     //! the sessions, one row a stream at the stream's own index, and the prompt cache
     streams : array<Stream>                 // admission order (the FCFS prefill scan is first-to-last)
     queue : array<PendingReq>
     max_streams : int64 = 4l
@@ -238,19 +213,7 @@ struct Scheduler {
     idle_chunk_tokens : int64 = DEFAULT_CHUNK_TOKENS   //! the quantum's floor on a tick with no stream decoding (0 = `chunk_tokens` always)
     // paged serving (page_rows > 0 at create): sessions page KV out of the pool, and finished
     // streams donate their pages to the prefix cache so repeat prefixes skip their prefill
-    paged : bool
-    pooled : bool                           //! a Metal-image model's scheduler asked for pages and keeps a host pool (`DASLLAMA_DEVICE_POOL`): `pool` and `prefix` stand behind its device-home streams' regions alone
     turn_close : int = TURN_CLOSE_BY_KIND   //! a finished turn's close: `turn_closes` reads it
-    pool : KVPool
-    prefix : PrefixCache
-    @pool spare_buffers : array<SessionBuffers>   //! reaped device-home sessions' buffers, a set a stream at most: the next admission sizes inside one
-    kv_dtype : KVDtype = KVDtype.automatic       // KV codec for every stream (pool-wide when paged)
-    device_kv : bool                        //! admitted sessions are DEVICE-HOME: their K/V lives only in the GPU driver's regions (`set_device_kv`)
-    slice_ckpt_rows : int64                 //! a Metal-image recurrent stream's slice keeps this many checkpoint rows, picked at the fit and handed to each of its sessions (0: the whole-model driver's count)
-    kv_room : KvFixedRoom                   //! the context `kv_fixed` stated, withdrawn when the scheduler is deleted
-    parked : array<ParkedKv>
-    pool_host : Session                     //! device mode's carrier between the regions and the prefix cache: a paged session of `pool` whose pages hold the rows a device-home stream's opening brings down or a pooled opening takes up, released after each move (`pool_carrier`)
-    pool_host_made : bool
     mtp_calls_only : bool                  //! a speculating scheduler runs a stream's rounds only while its reply is inside a tool call (`Stream.in_call`); every other step of it is plain
     mtp : bool                             // MTP/NextN self-spec ticks for every decoding stream - sampled and penalized ones draw the walk through their own sampler (the server also sets the engine's prefill-warm gate)
     // per-step gather scratch. @do_not_delete is load-bearing: delete of a plain array<T?>
@@ -265,8 +228,6 @@ struct Scheduler {
     chunk : array<int64>                    // the current prefill chunk
     chunk_tail : array<int64>               // a media body's text past its span
     @exact_size body : array<float>         // a media body's rows
-    donate_toks : array<int64>              // reap-time scratch: tail eval + the insert token list
-    last_toks : array<int64>                //! the token list the last finished stream's rows hold: the context `context_save` writes
     // counters (/v1/stats and scheduler_bench read these)
     n_admitted : int64
     mrope_streams : int64                   // admitted streams whose media rode the mrope grid walk
@@ -353,104 +314,16 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
         mtp_head_left_refusal(model)
     }
     let dflt = chunk_defaults(model)
-    let dfit = model.metal_blob ? device_fit_checked(model, kv_dtype, max(1l, max_streams)) : (fit = DeviceFit(), snaps = 0)   //! refused ahead of every room and workspace the scheduler states
-    let fit = dfit.fit
-    var sch <- Scheduler(ws <- create_batch_workspace(model), max_streams = max(1l, max_streams),
+    var eng <- create_llm_engine(model, max(1l, max_streams), page_rows, prefix_groups, kv_dtype, mtp && mtp_capable_(model),
+                                 prefix_states, prefix_state_bytes, kv_fixed)
+    var sch <- Scheduler(eng <- eng, max_streams = max(1l, max_streams),
                          max_queue = max(1l, max_queue), chunk_tokens = chunk_tokens > 0l ? chunk_tokens : dflt.chunk,
                          idle_chunk_tokens = idle_chunk_tokens >= 0l ? idle_chunk_tokens : dflt.idle,
-                         kv_dtype = kv_dtype, mtp = mtp && mtp_capable_(model))
+                         mtp = mtp && mtp_capable_(model))
     sch.turn_close = turn_close
     sch.mtp_calls_only = mtp_calls_only
     sch.prefill_decode_steps = max(prefill_decode_steps, 0l)
-    if (model.metal_blob && model.config.recr_mask != 0ul) {
-        sch.slice_ckpt_rows = int64(dfit.snaps)
-    }
-    if (kv_fixed || model.metal_blob) {   //! the streams' device K/V stated ahead of them: a Metal-image model's streams hold a region each
-        gpu_kv_fixed_room(sch.max_streams, model.config.seq_len)
-        sch.kv_room = KvFixedRoom(sessions = sch.max_streams, rows = model.config.seq_len)
-    }
-    if (page_rows > 0l) {
-        sch.paged = !model.metal_blob   //! a Metal-image model's streams take no page: their K/V is a device region each
-        sch.pool <- create_kv_pool(model, page_rows, kv_dtype)
-        let stream_rows = sch.paged ? sch.max_streams * (model.config.seq_len + page_rows) : model.config.seq_len + page_rows   //! the pooled form holds the carrier's one context beside the cache's pages
-        let positions = stream_rows + prefix_groups * page_rows
-        sch.pooled = model.metal_blob && device_pool_kept(fit, kv_pool_row_bytes(sch.pool) * uint64(positions))
-        if (sch.pooled || sch.paged) {
-            kv_pool_reserve(sch.pool, positions)
-            sch.prefix <- create_prefix_cache(prefix_groups, prefix_states, prefix_state_bytes)
-        }
-    }
-    if (model.metal_blob) {   //! a Metal-image stream's K/V is its region alone: device mode is what keeps it between turns; the regions are cut for `max_streams` above
-        set_device_kv(sch, true)
-    }
     return <- sch
-}
-
-[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#device-home-checkpoints")]
-def private device_fit_checked(model : Model; kv_dtype : KVDtype; streams : int64) : tuple<fit : DeviceFit; snaps : int> {
-    let kdt = kv_codec_for(model.config, kv_dtype)
-    let snaps = device_home_snaps(model, kdt, streams)   //! a recurrent slice's checkpoint rows: the most the device holds, down to one
-    let fit = device_home_fit(model, kdt, kdt, streams, 0ul, snaps)
-    let why = device_fit_why(fit, streams, model.config.seq_len, kdt)
-    if (!empty(why)) {
-        panic("dasllama_scheduler: {why}")
-    }
-    return (fit = fit, snaps = snaps)
-}
-
-//! why `streams` streams of `rows` rows of `kdt` K/V pass the working set `fit` reads, the bytes named; "" where they fit or `fit` names none
-def device_fit_why(fit : DeviceFit; streams, rows : int64; kdt : KVDtype) : string {
-    let arena = fit.regions + fit.states
-    if (fit.buffer_max > 0ul && arena > fit.buffer_max) {
-        return "{streams} stream(s) of {rows} rows of {kdt} K/V in {fit.slices} region(s) take {int64(arena >> 20ul)} MiB of regions and recurrent state, past the device's largest buffer of {int64(fit.buffer_max >> 20ul)} MiB, which holds them as one arena: serve fewer streams or a shorter context"
-    }
-    let need = fit_need(fit, 0ul)
-    return "" if (fit_holds(fit, need))
-    return "{streams} stream(s) of {rows} rows of {kdt} K/V in {fit.slices} region(s) - the other schedulers' streams and the regions asked beside them - take {int64(fit.regions >> 20ul)} MiB of regions and {int64(fit.states >> 20ul)} MiB of recurrent state beside {int64(fit.image >> 20ul)} MiB of weights - {int64(need >> 20ul)} MiB, past the device's working set of {int64(fit.working_set >> 20ul)} MiB: serve fewer streams or a shorter context"
-}
-
-//! the device memory `fit`'s weights, regions and states take beside a host pool of `pool_bytes`
-def private fit_need(fit : DeviceFit; pool_bytes : uint64) : uint64 => fit.image + fit.regions + fit.states + pool_bytes
-
-//! `need` bytes fit `fit`'s working set: under it, or a device that names none and so bounds nothing
-def private fit_holds(fit : DeviceFit; need : uint64) : bool => fit.working_set == 0ul || need <= fit.working_set
-
-//! whether a Metal-image scheduler keeps a host pool of `pool_bytes` under `mode` beside `fit`
-[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
-def device_pool_choice(mode : DevicePoolMode; fit : DeviceFit; pool_bytes : uint64) : bool
-    => mode == DevicePoolMode.on || (mode == DevicePoolMode.auto_fit && fit_holds(fit, fit_need(fit, pool_bytes)))
-
-//! the host pool's choice for a scheduler under the knob, said with the knob's spelling and, under auto, the bytes it weighed
-def private device_pool_kept(fit : DeviceFit; pool_bytes : uint64) : bool {
-    let mode = device_pool_mode()
-    let kept = device_pool_choice(mode, fit, pool_bytes)
-    let need = fit_need(fit, pool_bytes)
-    let weighed = mode == DevicePoolMode.auto_fit ? ": {int64(need >> 20ul)} MiB with the pool's {int64(pool_bytes >> 20ul)} MiB {kept ? "fits" : "passes"} the device's working set of {int64(fit.working_set >> 20ul)} MiB" : ""
-    to_log(LOG_INFO, "dasLLAMA scheduler: {kept ? "a host pool keeps openings behind the streams' regions" : "no host pool: a new stream copies its opening off another stream's region on the device"} (DASLLAMA_DEVICE_POOL={device_pool_spelling()}{weighed}; on, off or auto)\n")
-    return kept
-}
-
-//! Serve the streams admitted from here on as DEVICE-HOME sessions (`on`) - a Metal-image model's scheduler starts so -, or
-//! as HOST-CACHED ones (`!on`). Only an idle
-//! scheduler switches - one batched step takes one kind of session - so the answer is what it now does.
-def set_device_kv(var sch : Scheduler; on : bool) : bool {
-    if (sch.device_kv != on && empty(sch.streams)) {
-        sch.device_kv = on
-        to_log(LOG_INFO, "dasLLAMA scheduler: streams admitted from here on are {on ? "device-home (their K/V lives only on the GPU)" : "host-cached"} (set_device_kv)\n")
-        if (on && (sch.paged || sch.pooled)) {
-            let pool_words = (gpu_device_kv_pool_armed()
-                ? "keeps their openings in host RAM too (DASLLAMA_DEVICE_POOL=off turns it off)"
-                : "is off (DASLLAMA_DEVICE_POOL=off): the regions' claims alone hold openings")
-            to_log(LOG_INFO, "dasLLAMA scheduler: the host pool {pool_words}\n")
-            if (sch.mtp && gpu_device_kv_pool_armed()) {
-                to_log(LOG_INFO, "dasLLAMA scheduler: a speculating scheduler keeps the host pool only where the driver runs its whole round on the device (gpu_resident_mtp_device_home); elsewhere the regions' claims alone hold openings\n")
-            }
-        }
-        if (!on) {
-            forget_parked(sch)
-        }
-    }
-    return sch.device_kv
 }
 
 //! Active stream count (prefilling + decoding).
@@ -460,9 +333,9 @@ def n_active(sch : Scheduler) : int64 => long_length(sch.streams)
 def private mtp_totals(sch : Scheduler) : tuple<drafted : int64; accepted : int64> {
     var d = 0l
     var a = 0l
-    for (st in sch.streams) {
-        d += st.session.mtp_drafted
-        a += st.session.mtp_accepted
+    for (row in sch.eng.rows) {
+        d += row.session.mtp_drafted
+        a += row.session.mtp_accepted
     }
     return (drafted = d, accepted = a)
 }
@@ -494,7 +367,7 @@ def splice_to_span(var req : PendingReq) {
 
 //! a media request under device mode: the Metal home's window serves a span, the whole-model driver's device-home session none
 def private device_media_check(model : Model; sch : Scheduler; id : int64) {
-    if (sch.device_kv && !model.metal_blob) {
+    if (sch.eng.device_kv && !model.metal_blob) {
         panic("dasllama_scheduler: a media request in device mode (stream {id}) - the whole-model driver's device-home session serves no media span; the wiring keeps `set_device_kv` off for a model that takes media")
     }
 }
@@ -733,7 +606,7 @@ def think_repeat_feed(var track : ThinkRepeatTrack; text : string) : bool {
     return looped
 }
 
-def private finish_stream(var st : Stream; finish : string; var events : array<SchedEvent>) {
+def private finish_stream(var st : Stream; row : EngineRow; finish : string; var events : array<SchedEvent>) {
     if (!empty(st.stop_hold)) {   //! held back for a stop string that never completed
         events |> push(SchedEvent(stream = st.id, text = st.stop_hold))
         st.stop_hold = ""
@@ -747,29 +620,30 @@ def private finish_stream(var st : Stream; finish : string; var events : array<S
                               n_prompt = long_length(st.prompt), n_gen = st.n_gen,
                               n_cached = st.n_cached, ttft_us = st.ttft_us,
                               gen_us = gen_us,
-                              n_drafted = st.session.mtp_drafted, n_accepted = st.session.mtp_accepted))
+                              n_drafted = row.session.mtp_drafted, n_accepted = row.session.mtp_accepted))
 }
 
 //! The stream leaves "unserved", `why` its finished event's text: the home that holds the model whole cannot serve the
 //! stream's next call (`eval_unserved_why`), so the call is never made and nothing of the stream is kept for a later turn
 [cold_path]
-def private finish_unserved(var st : Stream; why : string; var events : array<SchedEvent>) {
+def private finish_unserved(var st : Stream; var row : EngineRow; why : string; var events : array<SchedEvent>) {
     to_log(LOG_WARNING, "[stream {st.id}] unserved: {why}\n")
     st.no_cache = true
-    finish_stream(st, "unserved", events)
+    row.no_cache = true
+    finish_stream(st, row, "unserved", events)
     events[length(events) - 1].text = why
 }
 
 //! The stream's next decode step is not made, the stream finished here: "length" where its position is the context's end,
 //! "unserved" where the home that holds the model whole cannot serve the step (`eval_unserved_why`)
-def private step_refused(m : Model; var st : Stream; var events : array<SchedEvent>) : bool {
-    if (st.session.n_past + 1l > m.config.seq_len) {
-        finish_stream(st, "length", events)
+def private step_refused(m : Model; var st : Stream; var row : EngineRow; var events : array<SchedEvent>) : bool {
+    if (row.session.n_past + 1l > m.config.seq_len) {
+        finish_stream(st, row, "length", events)
         return true
     }
-    let unserved = eval_unserved_why(m, st.session)
+    let unserved = eval_unserved_why(m, row.session)
     return false if (empty(unserved))
-    finish_unserved(st, unserved, events)
+    finish_unserved(st, row, unserved, events)
     return true
 }
 
@@ -781,7 +655,7 @@ def private prompt_has_non_causal_span(st : Stream) : bool {
     return false
 }
 
-// Sample the next token from st.session's fresh logits and run the emit protocol — stop-id check,
+// Sample the next token from row.session's fresh logits and run the emit protocol — stop-id check,
 // piece event, recent push, budget check — identical for the inline first token and every decode
 // step (generate_'s ordering). Returns true when a piece was emitted (the caller counts it).
 // Shared emit bookkeeping for one FINAL token (freshly sampled, or a verified spec draft):
@@ -814,9 +688,9 @@ def utf8_trim_partial_end(s : string) : string {
     return cut == n ? s : slice(s, 0, cut)
 }
 
-def private advance_with(m : Model; var st : Stream; tok : int64; var events : array<SchedEvent>) : bool {
+def private advance_with(m : Model; var st : Stream; var row : EngineRow; tok : int64; var events : array<SchedEvent>) : bool {
     if (tok < 0l) {   //! the constraint admits no token: the reply ends where the grammar left it
-        finish_stream(st, "constraint", events)
+        finish_stream(st, row, "constraint", events)
         return false
     }
     if (st.t_first == 0l) {
@@ -826,13 +700,13 @@ def private advance_with(m : Model; var st : Stream; tok : int64; var events : a
     }
     for (sid in st.stop_ids) {
         if (tok == sid) {
-            finish_stream(st, "stop", events)
+            finish_stream(st, row, "stop", events)
             return false
         }
     }
     let ptxt = piece(m, tok)
     if (nothink_stop_here(st.nothink, tok, ptxt)) {
-        finish_stream(st, "stop", events)
+        finish_stream(st, row, "stop", events)
         return false
     }
     think_budget_track(st, tok, ptxt)
@@ -842,7 +716,7 @@ def private advance_with(m : Model; var st : Stream; tok : int64; var events : a
         if (!empty(emit)) {
             events |> push(SchedEvent(stream = st.id, token = tok, text = emit))
         }
-        finish_stream(st, "stop", events)
+        finish_stream(st, row, "stop", events)
         return false
     }
     peek_data(ptxt) $(bytes) {
@@ -860,11 +734,11 @@ def private advance_with(m : Model; var st : Stream; tok : int64; var events : a
         st.gen_tail_bytes |> erase(0, cut)
     }
     events |> push(SchedEvent(stream = st.id, token = tok, text = emit))
-    st.session.recent |> push(tok)
+    row.session.recent |> push(tok)
     st.n_gen ++
     st.cur_tok = tok
     if (st.n_gen >= st.max_new) {
-        finish_stream(st, "length", events)
+        finish_stream(st, row, "length", events)
     }
     return true
 }
@@ -938,14 +812,14 @@ def private think_budget_forced_log(st : Stream; left : int64; looped : bool) {
 //! the step's token: the sample, or the next forced token where the budget queued a close - the sample is still drawn, so a
 //! device pick landed for the step is consumed and the sampler's state advances as on every other step
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#think-budget")]
-def private sample_advance(m : Model; var st : Stream; var events : array<SchedEvent>) : bool {
-    let sampled = sample(st.session, st.params)
+def private sample_advance(m : Model; var st : Stream; var row : EngineRow; var events : array<SchedEvent>) : bool {
+    let sampled = sample(row.session, st.params)
     if (empty(st.forced)) {
-        return advance_with(m, st, sampled, events)
+        return advance_with(m, st, row, sampled, events)
     }
     let tok = st.forced[0]
     st.forced |> erase(0)
-    let alive = advance_with(m, st, tok, events)
+    let alive = advance_with(m, st, row, tok, events)
     if (empty(st.forced) && !empty(st.think_marks.reopen)) {
         //! the forced close is out: from here a re-opened span ends the turn, as a marker after content does in instruct mode
         st.nothink.ids := st.think_marks.reopen
@@ -960,19 +834,19 @@ def private plain_batch_step(m : Model; var sch : Scheduler; var events : array<
     return if (empty(sch.batch_rows))
     let ts_step = prof_ticks()
     for (si in sch.batch_idx) {
-        sch.streams[si].session.pick_asked = sampler_is_argmax(sch.streams[si].params) && sch.streams[si].constraint.constraint == null
+        sch.eng.rows[si].session.pick_asked = sampler_is_argmax(sch.streams[si].params) && sch.streams[si].constraint.constraint == null
     }
-    eval_batch(m, sch.ws, sch.batch_rows, sch.batch_toks)
+    eval_batch(m, sch.eng.ws, sch.batch_rows, sch.batch_toks)
     prof_add("sched_eval_batch", ts_step)
     sch.decode_steps ++
     sch.sum_batch += long_length(sch.batch_rows)
     let ts_sample = prof_ticks()
     for (bi in range64(long_length(sch.batch_idx))) {
-        if (sample_advance(m, sch.streams[sch.batch_idx[bi]], events)) {
+        if (sample_advance(m, sch.streams[sch.batch_idx[bi]], sch.eng.rows[sch.batch_idx[bi]], events)) {
             sch.gen_tokens ++
         }
-        sch.streams[sch.batch_idx[bi]].session.pick_asked = false   //! the ask is a step's
-        sch.streams[sch.batch_idx[bi]].session.spec_params = null
+        sch.eng.rows[sch.batch_idx[bi]].session.pick_asked = false   //! the ask is a step's
+        sch.eng.rows[sch.batch_idx[bi]].session.spec_params = null
     }
     prof_add("sched_sample", ts_sample)
 }
@@ -980,16 +854,17 @@ def private plain_batch_step(m : Model; var sch : Scheduler; var events : array<
 //! Finish every stream and queued request "unserved", `why` the finished event's `text`, and release them now with no
 //! step: the model cannot step (its home is gone), so nothing of theirs parks or joins the prefix cache
 def refuse_all(var sch : Scheduler; why : string; var events : array<SchedEvent>) {
-    for (st in sch.streams) {
+    for (st, row in sch.streams, sch.eng.rows) {
         if (st.state != StreamState.done) {
-            finish_unserved(st, why, events)
+            finish_unserved(st, row, why, events)
         }
-        if (sch.paged) {
-            release_kv_pages(st.session)
+        if (sch.eng.paged) {
+            release_kv_pages(row.session)
         }
         sch.n_finished ++
     }
     delete sch.streams
+    delete sch.eng.rows
     events |> reserve(length(events) + length(sch.queue))
     for (q in sch.queue) {
         events |> push(SchedEvent(stream = q.id, kind = SchedEventKind.finished, finish = "unserved", text = why,
@@ -1005,7 +880,7 @@ def evict(var sch : Scheduler; id : int64; var events : array<SchedEvent>) : boo
     for (i in range64(long_length(sch.streams))) {
         if (sch.streams[i].id == id && sch.streams[i].state != StreamState.done) {
             to_log(LOG_WARNING, "[stream {id}] evicting: client disconnected mid-generation\n")
-            finish_stream(sch.streams[i], "evicted", events)
+            finish_stream(sch.streams[i], sch.eng.rows[i], "evicted", events)
             sch.n_evicted ++
             return true
         }
@@ -1023,34 +898,27 @@ def evict(var sch : Scheduler; id : int64; var events : array<SchedEvent>) : boo
     return false
 }
 
-//! a finished stream's reap of a millisecond or more on one INFO line: its close, its pages' release, its session's delete
-[cold_path]
-def private reap_said(id, close_us, pages_us, delete_us : int64) {
-    if (g_env_gpu.gpu_prof && close_us + pages_us + delete_us >= 1000l) {
-        to_log(LOG_INFO, "[stream {id}] reaped in {(close_us + pages_us + delete_us) / 1000l} ms: the close {close_us / 1000l}, the pages' release {pages_us / 1000l}, the session's delete {delete_us / 1000l}\n")
+//! What a finished stream leaves for later prompts. A "length" finish leaves the last emitted token pending (sampled, never fed
+//! back); a "stop" finish already evaled every emitted token, so only the close tokens are pending, less a stop token a
+//! speculative round's verify evaled itself. An evicted stream keeps only what ran.
+def private stream_end_how(sch : Scheduler; st : Stream) : RowEnd {
+    let closes = turn_closes(sch.turn_close, sch.eng.device_kv, g_env_engine.turn_close)
+    var how <- RowEnd(keep = !st.no_cache && (sch.eng.device_kv || (closes && st.finish != "media_lost")), head = st.prompt_head)
+    let stop_closes = st.stop_row_tok >= 0l && !empty(st.close_toks) && st.close_toks[0] == st.stop_row_tok
+    let close_from = st.stop_row_tok < 0l ? 0l : (stop_closes ? 1l : long_length(st.close_toks))
+    if (closes && st.finish != "evicted") {
+        how.feed |> reserve(length(st.close_toks) + 1)
+        if (st.finish == "length" && st.cur_tok >= 0l) {
+            how.feed |> push(st.cur_tok)
+        }
+        for (k in range64(close_from, long_length(st.close_toks))) {
+            how.feed |> push(st.close_toks[k])
+        }
     }
-}
-
-//! the last reaped session's buffers, or an empty set where none waits
-def private spare_buffers_take(var sch : Scheduler) : SessionBuffers {
-    return <- SessionBuffers() if (empty(sch.spare_buffers))
-    var kept <- sch.spare_buffers[length(sch.spare_buffers) - 1]
-    sch.spare_buffers |> pop()
-    return <- kept
-}
-
-//! a device-home session for the next stream, sized inside the last reaped session's buffers where the scheduler holds a set
-def private device_session_in_spare(m : Model; var sch : Scheduler) : Session {
-    var kept <- spare_buffers_take(sch)
-    let t_make = ref_time_ticks()
-    let held = kept.bytes
-    var s <- create_device_session(m, m.metal_blob ? sch.kv_dtype : gpu_device_session_dtype(), kept)   //! the Metal home serves the scheduler's codec, the driver its armed one
-    s.dn_slice_snaps = int(sch.slice_ckpt_rows)   //! its slice keeps the rows the scheduler's checkpoint stops plan
-    if (g_env_gpu.gpu_prof) {
-        to_log(LOG_INFO, "device session made in {get_time_usec(t_make) / 1000} ms inside {held >> 20l} MB of a reaped session's buffers\n")
+    if (close_from < long_length(st.close_toks)) {
+        how.close_toks := st.close_toks
     }
-    delete kept
-    return <- s
+    return <- how
 }
 
 def private reap_finished(m : Model; var sch : Scheduler) {
@@ -1069,28 +937,11 @@ def private reap_finished(m : Model; var sch : Scheduler) {
                 n_gen = sch.streams[i].n_gen, ttft_us = sch.streams[i].ttft_us,
                 prompt_head = sch.streams[i].prompt_head, gen_tail = string(sch.streams[i].gen_tail_bytes),
                 done_at = ref_time_ticks()))
-            let t_reap = ref_time_ticks()
-            let reaped_id = sch.streams[i].id
-            var close_us = 0l
-            if (sch.device_kv) {
-                let t_park = prof_ticks()
-                park_stream(m, sch, sch.streams[i])
-                prof_add("sched_park", t_park)
-            } elif (sch.paged) {
-                if (sch.streams[i].finish != "media_lost" && !sch.streams[i].no_cache && turn_closes(sch.turn_close, false, g_env_engine.turn_close)) {
-                    donate_stream(m, sch, sch.streams[i])
-                }
-                close_us = int64(get_time_usec(t_reap))
-                release_kv_pages(sch.streams[i].session)
-            }
-            let pages_us = int64(get_time_usec(t_reap))
-            if (sch.device_kv && long_length(sch.spare_buffers) < sch.max_streams) {
-                var kept <- session_strip_buffers(sch.streams[i].session)
-                sch.spare_buffers |> emplace(kept)
-            }
-            delete sch.streams[i]   // erase is a raw memmove — finalize the owned session first
+            var how <- stream_end_how(sch, sch.streams[i])
+            row_end(m, sch.eng, i, how)
+            delete how
+            delete sch.streams[i]   // erase is a raw memmove — finalize the entry first
             sch.streams |> erase(i)
-            reap_said(reaped_id, close_us, pages_us - close_us, int64(get_time_usec(t_reap)) - pages_us)
             sch.n_finished ++
         } else {
             i ++
@@ -1098,66 +949,20 @@ def private reap_finished(m : Model; var sch : Scheduler) {
     }
 }
 
-//! why the scheduler cannot save or restore a context now; "" where it can
-def private context_file_why(m : Model; sch : Scheduler) : string {
-    if (!sch.paged && !sch.pooled) {
-        return (sch.pool.page_rows > 0l ? "the streams' regions keep no host pool (DASLLAMA_DEVICE_POOL={device_pool_spelling()}): their rows live on the GPU alone"
-            : "the scheduler keeps no prefix cache: paged serving is off")
-    }
-    return "the scheduler's streams keep their rows in their own device regions and it is not in device mode: no prefix cache holds a row" if (sch.pooled && !sch.device_kv)
-    return "a request is in flight ({length(sch.streams)} active, {length(sch.queue)} queued)" if (!empty(sch.streams) || !empty(sch.queue))
-    if (sch.device_kv && !device_pool_on(m, sch, sch.pool_host)) {
-        return "the streams are device-home and keep no host pool (DASLLAMA_DEVICE_POOL=off, or a scheduler whose streams cannot use one): their rows live on the GPU alone"
-    }
-    return ""
-}
+//! why a context file can neither be written nor read while the scheduler has work; "" with none
+def private busy_why(sch : Scheduler) : string
+    => empty(sch.streams) && empty(sch.queue) ? "" : "a request is in flight ({length(sch.streams)} active, {length(sch.queue)} queued)"
 
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#context-file")]
-def context_save(m : Model; var sch : Scheduler; path : string) : ContextFile {
-    var why = context_file_why(m, sch)
-    if (empty(why) && empty(sch.last_toks)) {
-        why = "no request has finished here: there is no context to save"
-    }
-    if (!empty(why)) {
-        return <- ContextFile(why = why)
-    }
-    for (i in range(length(sch.parked))) {
-        flush_parked(m, sch, i, 0l)
-    }
-    return <- prefix_file_save(m, sch.prefix, sch.pool, sch.last_toks, path)
-}
+def context_save(m : Model; var sch : Scheduler; path : string) : ContextFile
+    => <- context_save(m, sch.eng, path, busy_why(sch))
 
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#context-file")]
-def context_restore(m : Model; var sch : Scheduler; path : string) : ContextFile {
-    let why = context_file_why(m, sch)
-    if (!empty(why)) {
-        return <- ContextFile(why = why)
-    }
-    var out <- prefix_file_restore(m, sch.prefix, sch.pool, path)
-    if (empty(out.why)) {
-        sch.last_toks := out.ids
-    }
-    return <- out
-}
+def context_restore(m : Model; var sch : Scheduler; path : string) : ContextFile
+    => <- context_restore(m, sch.eng, path, busy_why(sch))
 
-//! What `cache_drop` let go of
-struct CacheDropped {
-    pages : int64        //! host pages the prefix cache held
-    checkpoints : int64  //! a recurrent model's host checkpoints
-    parked : int64       //! finished turns whose rows waited in a device region
-    context : int64      //! tokens of the last finished context, which `context_save` can write no more
-}
+def cache_drop(var sch : Scheduler) : CacheDropped => cache_drop(sch.eng)
 
-def cache_drop(var sch : Scheduler) : CacheDropped {
-    //! Forget every cached prompt - the host pages and checkpoints, and the finished turns parked in device regions - so the
-    //! next request prefills whole. A live stream keeps its own rows.
-    let out = CacheDropped(pages = prefix_held_groups(sch.prefix), checkpoints = long_length(sch.prefix.states),
-                           parked = long_length(sch.parked), context = long_length(sch.last_toks))
-    prefix_release(sch.prefix, sch.pool)
-    forget_parked(sch)
-    sch.last_toks |> clear()
-    return out
-}
+//! `set_device_kv` of the scheduler's engine
+def set_device_kv(var sch : Scheduler; on : bool) : bool => set_device_kv(sch.eng, on)
 
 //! One scheduler tick: events append to `events` (the caller drains it); true while any stream or queued request remains
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#scheduler-step")]
@@ -1183,50 +988,53 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
                          think_repeat_stop = sch.queue[0].think_repeat_stop,
                          call_open_tok = sch.queue[0].call_open_tok, call_close_tok = sch.queue[0].call_close_tok,
                          no_cache = sch.queue[0].no_cache)
+        var row <- EngineRow(id = st.id, prompt := st.prompt, no_cache = st.no_cache)
         st.think_state = st.think_marks.opened ? 1 : 0
-        if (sch.device_kv && st.no_cache) {
-            st.session <- device_session_in_spare(m, sch)
-            if (device_pool_on(m, sch, st.session)) {   // the fresh session takes a region a parked claim may hold: that claim's tails go to the pool first
-                flush_victims(m, sch)
+        if (sch.eng.device_kv && st.no_cache) {
+            row.session <- device_session_in_spare(m, sch.eng)
+            if (device_pool_on(m, sch.eng, row.session)) {   // the fresh session takes a region a parked claim may hold: that claim's tails go to the pool first
+                flush_victims(m, sch.eng)
             }
             to_log(LOG_INFO, "[stream {st.id}] device prefix: none asked for, full {length(st.prompt)}-tok prefill, no stops\n")
-        } elif (sch.device_kv) {
+        } elif (sch.eng.device_kv) {
             let t_attach = prof_ticks()
-            st.session <- device_session_in_spare(m, sch)
-            let hit = device_attach(m, sch, st.session, st.prompt)
+            row.session <- device_session_in_spare(m, sch.eng)
+            let hit = device_attach(m, sch.eng, row.session, st.prompt)
             prof_add("sched_device_attach", t_attach)
             var matched = hit.n
             if (cuts_a_span(st.spans, matched)) {   //! a span evals whole: a hit that ends inside one is no hit, and the session starts at its region's first row
                 matched = 0l
-                st.session.n_past = 0l
+                row.session.n_past = 0l
             }
-            adopt_spans(st, matched)
-            device_checkpoints_plan(st, sch.queue[0], matched, device_checkpoint_rows(sch))
+            adopt_spans(st, row, matched)
+            device_checkpoints_plan(st, row, sch.queue[0], matched, device_checkpoint_rows(sch.eng))
             st.n_prefilled = matched
+            row.n_prefilled = matched
             st.n_cached = matched
             sch.cached_tokens += matched
-            to_log(LOG_INFO, "[stream {st.id}] device prefix: {matched}/{length(st.prompt)} tok {hit.pooled ? "taken up from the host pool" : hit.copied ? "copied off another stream's region" : "already on the device"} (stops at {st.ckpt_head_at}, {st.ckpt_sys_at}, {st.ckpt_at}, {st.ckpt_end_at}; pool {length(sch.prefix.states)} checkpoints, {sch.prefix.state_bytes / 1048576l} MB)\n")
-        } elif (sch.paged && st.no_cache) {
-            st.session <- create_session(m, sch.pool)
+            to_log(LOG_INFO, "[stream {st.id}] device prefix: {matched}/{length(st.prompt)} tok {hit.pooled ? "taken up from the host pool" : hit.copied ? "copied off another stream's region" : "already on the device"} (stops at {st.ckpt_head_at}, {st.ckpt_sys_at}, {st.ckpt_at}, {st.ckpt_end_at}; pool {length(sch.eng.prefix.states)} checkpoints, {sch.eng.prefix.state_bytes / 1048576l} MB)\n")
+        } elif (sch.eng.paged && st.no_cache) {
+            row.session <- create_session(m, sch.eng.pool)
             to_log(LOG_INFO, "[stream {st.id}] prefix cache: none asked for, full {length(st.prompt)}-tok prefill, no checkpoints\n")
-        } elif (sch.paged) {
-            st.session <- create_session(m, sch.pool)
-            var matched = prefix_attach(sch.prefix, sch.pool, st.session, st.prompt)
+        } elif (sch.eng.paged) {
+            row.session <- create_session(m, sch.eng.pool)
+            var matched = prefix_attach(sch.eng.prefix, sch.eng.pool, row.session, st.prompt)
             if (cuts_a_span(st.spans, matched)) {   // a span evals whole: a hit that ends inside one is no hit
-                release_kv_pages(st.session)
-                delete st.session
-                st.session <- create_session(m, sch.pool)
+                release_kv_pages(row.session)
+                delete row.session
+                row.session <- create_session(m, sch.eng.pool)
                 matched = 0l
             }
-            adopt_spans(st, matched)
+            adopt_spans(st, row, matched)
             st.n_prefilled = matched
+            row.n_prefilled = matched
             st.n_cached = matched
             sch.cached_tokens += matched
-            st.ckpt_at = prefix_checkpoint_at(sch.prefix, sch.pool, st.session, st.prompt, matched, sch.queue[0].stable_at)
+            st.ckpt_at = prefix_checkpoint_at(sch.eng.prefix, sch.eng.pool, row.session, st.prompt, matched, sch.queue[0].stable_at)
             //! the shared system opening gets its own stop when it sits a page or more past the hit and under the request's
             //! own stop - a request's own stop under a page past the opening yields to it instead, since the opening serves
             //! every request on it - and the opening's shared head one more, a page or more under the opening's
-            let pr = sch.pool.page_rows
+            let pr = sch.eng.pool.page_rows
             let sys_at = sch.queue[0].system_at
             if (st.ckpt_at > 0l && sys_at >= matched + pr) {
                 if (sys_at + pr <= st.ckpt_at) {
@@ -1247,7 +1055,7 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
             //! past the last stop, else that stop stands for it
             let msg_end = sch.queue[0].messages_end_at
             let end_at = msg_end > 0l && msg_end < long_length(st.prompt) ? msg_end : long_length(st.prompt) - 1l
-            if (sch.prefix.max_states > 0l && !empty(st.session.dn_state_prefix) && end_at >= max(st.ckpt_at, matched) + pr) {
+            if (sch.eng.prefix.max_states > 0l && !empty(row.session.dn_state_prefix) && end_at >= max(st.ckpt_at, matched) + pr) {
                 st.ckpt_end_at = end_at
             }
             if (matched > 0l) {
@@ -1256,12 +1064,12 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
                 to_log(LOG_INFO, "[stream {st.id}] prefix cache MISS: full {length(st.prompt)}-tok prefill (checkpoints planned at {st.ckpt_head_at}, {st.ckpt_sys_at}, {st.ckpt_at}, {st.ckpt_end_at}; stable {sch.queue[0].stable_at}, system {sys_at}, head {head_at})\n")
             }
         } else {
-            st.session <- create_session(m, sch.kv_dtype)
+            row.session <- create_session(m, sch.eng.kv_dtype)
         }
         if (sch.queue[0].seed != 0) {
-            set_seed(st.session, sch.queue[0].seed)
+            set_seed(row.session, sch.queue[0].seed)
         }
-        st.session.constrain = st.constraint.constraint   // the sampler's view; a constrained stream never joins a speculative round or asks the device for its pick
+        row.session.constrain = st.constraint.constraint   // the sampler's view; a constrained stream never joins a speculative round or asks the device for its pick
         var lost = false
         for (sp in st.spans) {
             st.n_media += sp.n
@@ -1274,11 +1082,11 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
         let media_note = st.n_media > 0l ? " ({st.n_media} media rows in {length(st.spans)} span(s))" : ""
         to_log(LOG_INFO, "[stream {st.id}] start: prompt={length(st.prompt)} pos{media_note} (cached={st.n_cached}), queue_wait={wait_ms}ms, active={length(sch.streams) + 1}/{sch.max_streams}\n")
         if (lost) {   // the request counted on the cache for a span the cache no longer holds: the caller encodes it and asks again
-            finish_stream(st, "media_lost", events)
+            finish_stream(st, row, "media_lost", events)
         } else {
-            let unserved = eval_unserved_why(m, st.session, long_length(st.prompt) - st.n_prefilled, prompt_has_non_causal_span(st))
+            let unserved = eval_unserved_why(m, row.session, long_length(st.prompt) - st.n_prefilled, prompt_has_non_causal_span(st))
             if (!empty(unserved)) {
-                finish_unserved(st, unserved, events)
+                finish_unserved(st, row, unserved, events)
             }
         }
         for (tk in st.prompt) {   // poll-surface preview: whole pieces up to the head cap
@@ -1289,6 +1097,7 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
         }
         st.prompt_head = utf8_trim_partial_end(st.prompt_head)   // byte-fallback pieces can end mid-codepoint
         st.gen_tail_bytes |> reserve(512)   // one allocation per stream; the compaction keeps it
+        sch.eng.rows |> emplace(row)
         sch.streams |> emplace(st)
         delete sch.queue[0]   // erase is a raw memmove — finalize what the move-out left behind
         sch.queue |> erase(0)
@@ -1326,20 +1135,20 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
     let rounds = sch.mtp && mtp_tick_rounds(m, free, picks)
     for (i in range64(long_length(sch.streams))) {
         //! a stream the round skips is asked here too, and decodes plain after the speculative round (below)
-        if (sch.streams[i].state != StreamState.decoding || step_refused(m, sch.streams[i], events) || (rounds && sch.streams[i].round_skip != RoundSkip.none)) {
+        if (sch.streams[i].state != StreamState.decoding || step_refused(m, sch.streams[i], sch.eng.rows[i], events) || (rounds && sch.streams[i].round_skip != RoundSkip.none)) {
             continue
         }
         //! the stream's sampler at the step: the selection ask and the sampled chain read it on the plain tick, the round on its own;
         //! the pointer aims into `streams`, which admission and reaping move, so every tick clears it after the step
-        sch.streams[i].session.spec_params = unsafe(addr(sch.streams[i].params))
+        sch.eng.rows[i].session.spec_params = unsafe(addr(sch.streams[i].params))
         if (rounds) {
             // self-spec tick: the stream trades its cross-stream batch row for the round's positions per
             // tick, every stream's round verified together below.
-            sch.streams[i].session.spec_stops = unsafe(addr(sch.streams[i].stop_ids))
-            sch.streams[i].session.pick_asked = sampler_is_argmax(sch.streams[i].params)
-            sch.streams[i].session.mtp_depth_cap = round_depth_cap(sch.streams[i])
+            sch.eng.rows[i].session.spec_stops = unsafe(addr(sch.streams[i].stop_ids))
+            sch.eng.rows[i].session.pick_asked = sampler_is_argmax(sch.streams[i].params)
+            sch.eng.rows[i].session.mtp_depth_cap = round_depth_cap(sch.streams[i])
         }
-        sch.batch_rows |> push(unsafe(addr(sch.streams[i].session)))
+        sch.batch_rows |> push(unsafe(addr(sch.eng.rows[i].session)))
         sch.batch_toks |> push(sch.streams[i].cur_tok)
         sch.batch_idx |> push(i)
     }
@@ -1353,25 +1162,25 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
         for (i, acc in sch.batch_idx, sch.mtp_acc) {
             for (j in range64(1l, acc + 1l)) {   //! the round's accepted drafts in order, each evaled already
                 break if (sch.streams[i].state != StreamState.decoding)
-                if (advance_with(m, sch.streams[i], sch.streams[i].session.mtp_vbatch[j], events)) {
+                if (advance_with(m, sch.streams[i], sch.eng.rows[i], sch.eng.rows[i].session.mtp_vbatch[j], events)) {
                     sch.gen_tokens ++
                 }
                 if (sch.streams[i].state == StreamState.done) {
                     sch.streams[i].cur_tok = -1l   //! the accepted draft is evaled already: the close has nothing pending
                     if (sch.streams[i].finish == "stop") {
-                        sch.streams[i].stop_row_tok = sch.streams[i].session.mtp_vbatch[j]
+                        sch.streams[i].stop_row_tok = sch.eng.rows[i].session.mtp_vbatch[j]
                         sch.mtp_stop_rows ++
                     }
                 }
             }
             if (sch.streams[i].state == StreamState.decoding) {
-                if (sample_advance(m, sch.streams[i], events)) {
+                if (sample_advance(m, sch.streams[i], sch.eng.rows[i], events)) {
                     sch.gen_tokens ++
                 }
             }
-            sch.streams[i].session.spec_params = null
-            sch.streams[i].session.spec_stops = null
-            sch.streams[i].session.pick_asked = false
+            sch.eng.rows[i].session.spec_params = null
+            sch.eng.rows[i].session.spec_stops = null
+            sch.eng.rows[i].session.pick_asked = false
         }
         let after = mtp_totals(sch)
         sch.mtp_drafted += after.drafted - before.drafted
@@ -1386,11 +1195,11 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
         for (i in range64(long_length(sch.streams))) {   // the streams the round skipped, and one whose round's own tokens queued a forced close: one plain step, round or no round
             if (sch.streams[i].state == StreamState.decoding && (sch.streams[i].round_skip != RoundSkip.none || !empty(sch.streams[i].forced))) {
                 //! a stream the round stepped stands past the position the tick asked about
-                continue if (sch.streams[i].round_skip == RoundSkip.none && step_refused(m, sch.streams[i], events))
+                continue if (sch.streams[i].round_skip == RoundSkip.none && step_refused(m, sch.streams[i], sch.eng.rows[i], events))
                 if (sch.streams[i].round_skip == RoundSkip.outside_call) {
-                    sch.streams[i].session.spec_params = unsafe(addr(sch.streams[i].params))   //! outside its call the stream's step is a plain tick's, its sampler's selection ask with it
+                    sch.eng.rows[i].session.spec_params = unsafe(addr(sch.streams[i].params))   //! outside its call the stream's step is a plain tick's, its sampler's selection ask with it
                 }
-                sch.batch_rows |> push(unsafe(addr(sch.streams[i].session)))
+                sch.batch_rows |> push(unsafe(addr(sch.eng.rows[i].session)))
                 sch.batch_toks |> push(sch.streams[i].cur_tok)
                 sch.batch_idx |> push(i)
             }
@@ -1443,7 +1252,7 @@ def private start_held_streams(m : Model; var sch : Scheduler; var events : arra
 //! that is no tail: a request admitted now would prefill the opening that stop is about to leave for it, so admission
 //! waits; a stream past its shared stops, with only its own conversation's stops ahead, or with none, holds nothing back
 def private any_prefilling_before_a_shared_checkpoint(sch : Scheduler) : bool {
-    return false if (sch.device_kv)   //! a live device-home stream's checkpoint is its own region's: no request adopts it before the stream parks
+    return false if (sch.eng.device_kv)   //! a live device-home stream's checkpoint is its own region's: no request adopts it before the stream parks
     for (st in sch.streams) {
         continue if (st.state != StreamState.prefilling)
         return true if (st.ckpt_head_at > st.n_prefilled || st.ckpt_sys_at > st.n_prefilled || (!st.ckpt_at_tail && st.ckpt_at > st.n_prefilled))
@@ -1464,8 +1273,8 @@ def window_take(left, quantum : int64) : int64 {
 }
 
 //! ... within `budget` rows of the tick's window, and cut at the stream's checkpoint stops
-def private chunk_take(st : Stream; quantum, budget, prompt_end : int64) : int64
-    => take_within_rows(st, min(budget, window_take(prompt_end - st.n_prefilled, quantum)))
+def private chunk_take(st : Stream; row : EngineRow; quantum, budget, prompt_end : int64) : int64
+    => take_within_rows(st, row, min(budget, window_take(prompt_end - st.n_prefilled, quantum)))
 
 //! `take` rows of a window from row `lo`, cut where it would hold more of `stops` strictly inside it than `rows`: the window
 //! ends at the stop past that count
@@ -1482,31 +1291,31 @@ def take_within_stops(stops : int64[4]; lo, take, rows : int64) : int64 {
 //! window ends at the stop past that count, which the window's end files. A region a home keeps for itself (`kv_pinned`)
 //! takes no stop inside a window: its window ends at the first one
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefix-recurrent-checkpoints")]
-def private take_within_rows(st : Stream; take : int64) : int64 {
-    return take if (empty(st.session.dn_state_prefix))
-    return take_within_stops(ckpt_stops(st), st.n_prefilled, take, st.session.kv_pinned ? 0l : gpu_device_kv_checkpoint_rows())
+def private take_within_rows(st : Stream; row : EngineRow; take : int64) : int64 {
+    return take if (empty(row.session.dn_state_prefix))
+    return take_within_stops(ckpt_stops(st), st.n_prefilled, take, row.session.kv_pinned ? 0l : gpu_device_kv_checkpoint_rows())
 }
 
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefix-recurrent-checkpoints")]
-def private window_stops(var st : Stream; take : int64) {
-    st.session.dn_stops |> clear()
+def private window_stops(st : Stream; var row : EngineRow; take : int64) {
+    row.session.dn_stops |> clear()
     let lo = st.n_prefilled
     let hi = lo + take
     for (at in ckpt_stops(st)) {
-        if (at > lo && at < hi && find_index(st.session.dn_stops, at) < 0) {
-            st.session.dn_stops |> push(at)
+        if (at > lo && at < hi && find_index(row.session.dn_stops, at) < 0) {
+            row.session.dn_stops |> push(at)
         }
     }
-    sort(st.session.dn_stops)
+    sort(row.session.dn_stops)
 }
 
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefix-recurrent-checkpoints")]
 def private file_captures(m : Model; var sch : Scheduler; i : int64) {
-    for (k in range64(long_length(sch.streams[i].session.dn_captures))) {
-        file_checkpoint(m, sch, i, sch.streams[i].session.dn_captures[k].pos, k)
+    for (k in range64(long_length(sch.eng.rows[i].session.dn_captures))) {
+        file_checkpoint(m, sch, i, sch.eng.rows[i].session.dn_captures[k].pos, k)
     }
-    sch.streams[i].session.dn_captures |> resize(0)
-    sch.streams[i].session.dn_stops |> clear()
+    sch.eng.rows[i].session.dn_captures |> resize(0)
+    sch.eng.rows[i].session.dn_stops |> clear()
 }
 
 //! Stream `i`'s checkpoint at row `at` is filed: a device-home stream notes a stop its region kept for the park's host
@@ -1515,23 +1324,24 @@ def private file_captures(m : Model; var sch : Scheduler; i : int64) {
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefix-recurrent-checkpoints")]
 def private file_checkpoint(m : Model; var sch : Scheduler; i, at, cap : int64) {
     var st & = unsafe(sch.streams[i])
+    var row & = unsafe(sch.eng.rows[i])
     let site = cap >= 0l ? "inside the window" : "at the window's end"
-    if (sch.device_kv) {
-        let kept = cap >= 0l || gpu_device_kv_checkpoint(st.session)
-        if (kept && device_pool_on(m, sch, st.session)) {   //! the host pool's copy waits for the park: nothing crosses the bus before the first token
-            st.pool_stops |> push((at = at, opening = at <= st.ckpt_shared_to))
+    if (sch.eng.device_kv) {
+        let kept = cap >= 0l || gpu_device_kv_checkpoint(row.session)
+        if (kept && device_pool_on(m, sch.eng, row.session)) {   //! the host pool's copy waits for the park: nothing crosses the bus before the first token
+            row.pool_stops |> push((at = at, opening = at <= st.ckpt_shared_to))
         }
         to_log(LOG_INFO, "[stream {st.id}] device checkpoint at {at} tok {site}: {kept ? "the region keeps the recurrent state here" : "not kept"}\n")
         return
     }
     let tail = checkpoint_is_tail(st, at)
     if (cap >= 0l) {
-        prefix_insert_snapshot(sch.prefix, sch.pool, st.session, st.prompt, st.session.dn_captures[cap], !tail, at)
+        prefix_insert_snapshot(sch.eng.prefix, sch.eng.pool, row.session, st.prompt, row.session.dn_captures[cap], !tail, at)
     } else {
-        moe_gpu_hydrate_session(m, st.session)   //! the pages the checkpoint holds come down from a GPU driver's copy first
-        prefix_insert(sch.prefix, sch.pool, st.session, st.prompt, "", !tail)
+        moe_gpu_hydrate_session(m, row.session)   //! the pages the checkpoint holds come down from a GPU driver's copy first
+        prefix_insert(sch.eng.prefix, sch.eng.pool, row.session, st.prompt, "", !tail)
     }
-    to_log(LOG_INFO, "[stream {st.id}] prefix checkpoint at {at} tok {site}: {tail ? "this conversation's next turn" : "the next prompt on this opening"} attaches here ({length(sch.prefix.states)} checkpoints, {sch.prefix.state_bytes / 1048576l} MB)\n")
+    to_log(LOG_INFO, "[stream {st.id}] prefix checkpoint at {at} tok {site}: {tail ? "this conversation's next turn" : "the next prompt on this opening"} attaches here ({length(sch.eng.prefix.states)} checkpoints, {sch.eng.prefix.state_bytes / 1048576l} MB)\n")
 }
 
 //! false when no stream is on its prompt: no call ran
@@ -1539,7 +1349,7 @@ def private file_checkpoint(m : Model; var sch : Scheduler; i, at, cap : int64) 
 def private prefill_tick(m : Model; var sch : Scheduler; var events : array<SchedEvent>) : bool {
     let first = next_prefilling(sch)
     return false if (first < 0l)
-    if (stream_has_span_ahead(sch.streams[first]) || (sch.device_kv && !gpu_device_prefill_segments(m))) {
+    if (stream_has_span_ahead(sch.streams[first]) || (sch.eng.device_kv && !gpu_device_prefill_segments(m))) {
         prefill_one_chunk(m, sch, events, first)
         return true
     }
@@ -1551,17 +1361,18 @@ def private prefill_tick(m : Model; var sch : Scheduler; var events : array<Sche
     for (i in range64(long_length(sch.streams))) {
         break if (budget <= 0l)
         var st & = unsafe(sch.streams[i])
+        var row & = unsafe(sch.eng.rows[i])
         continue if (st.state != StreamState.prefilling || stream_has_span_ahead(st))
-        let take = chunk_take(st, quantum, budget, long_length(st.prompt))
+        let take = chunk_take(st, row, quantum, budget, long_length(st.prompt))
         continue if (take <= 0l)
-        window_stops(st, take)
+        window_stops(st, row, take)
         let k = long_length(sch.seg_stream_idx)
         sch.seg_toks |> resize(k + 1l)
         sch.seg_toks[k] |> resize(take)
         for (j in range64(take)) {
             sch.seg_toks[k][j] = st.prompt[st.n_prefilled + j]
         }
-        sch.seg_rows |> push(unsafe(addr(st.session)))
+        sch.seg_rows |> push(unsafe(addr(row.session)))
         sch.seg_stream_idx |> push(i)
         budget -= take
     }
@@ -1579,8 +1390,9 @@ def private prefill_tick(m : Model; var sch : Scheduler; var events : array<Sche
 //! and a wholly prefilled stream is held or turns to decoding
 def private note_prefilled(m : Model; var sch : Scheduler; var events : array<SchedEvent>; i, take : int64) {
     sch.streams[i].n_prefilled += take
+    sch.eng.rows[i].n_prefilled += take
     sch.prefill_tokens += take
-    if (!empty(sch.streams[i].session.dn_captures)) {
+    if (!empty(sch.eng.rows[i].session.dn_captures)) {
         file_captures(m, sch, i)
     }
     if (at_checkpoint(sch.streams[i])) {
@@ -1607,7 +1419,7 @@ def private begin_decoding(m : Model; var sch : Scheduler; var events : array<Sc
     let pf_rate = pf_ms > 0l ? 1000.0 * float(pf_tok) / float(pf_ms) : 0.0
     to_log(LOG_INFO, "[stream {sch.streams[i].id}] prefill done: {pf_tok} tok in {pf_ms}ms ({pf_rate} tok/s)\n")
     sch.streams[i].state = StreamState.decoding   //! before sampling: sample_advance may finish it
-    if (sample_advance(m, sch.streams[i], events)) {
+    if (sample_advance(m, sch.streams[i], sch.eng.rows[i], events)) {
         sch.gen_tokens ++
     }
 }
@@ -1619,25 +1431,26 @@ def private prefill_one_chunk(m : Model; var sch : Scheduler; var events : array
         // a media span takes the whole quantum: its rows eval as ONE body, because the mask (gemma vision's
         // non-causal span) is per-call and a chunk boundary would split it. Text chunks normally up to the next span.
         let si = next_span(sch.streams[i].spans)
-        if (si >= 0 && prefill_media_body(m, sch, sch.streams[i], si)) {
+        if (si >= 0 && prefill_media_body(m, sch, sch.streams[i], sch.eng.rows[i], si)) {
             pass
         } elif (si >= 0 && sch.streams[i].n_prefilled >= sch.streams[i].spans[si].at) {
             let sn = sch.streams[i].spans[si].n
             if (sch.streams[i].spans[si].grid.x > 0) {   // qwen mrope: grid angles + the session-tracked position delta
-                eval_embd_span_mrope(m, sch.streams[i].session, sch.streams[i].spans[si].rows, sn, 0l, sn,
+                eval_embd_span_mrope(m, sch.eng.rows[i].session, sch.streams[i].spans[si].rows, sn, 0l, sn,
                                      sch.streams[i].spans[si].grid)
             } else {
-                eval_embd(m, sch.streams[i].session, sch.streams[i].spans[si].rows, sn, sch.streams[i].spans[si].non_causal)
+                eval_embd(m, sch.eng.rows[i].session, sch.streams[i].spans[si].rows, sn, sch.streams[i].spans[si].non_causal)
             }
             sch.streams[i].spans[si].done = true
             sch.streams[i].n_prefilled += sn
+            sch.eng.rows[i].n_prefilled += sn
             sch.prefill_tokens += sn
             sch.prefill_evals ++
         } else {
             let head_end = si >= 0 ? sch.streams[i].spans[si].at : np   //! never past the next media span's start: a stop inside or past a span waits for the span's own eval
             var quantum = prefill_chunk(m, sch, head_end)
             var whole = false
-            if (sch.device_kv && !m.metal_blob && quantum >= gpu_device_prefill_window()) {   // the armed driver's window chain: a short part that can ride a window's layers goes last, in one call with the window before it: whole windows until then
+            if (sch.eng.device_kv && !m.metal_blob && quantum >= gpu_device_prefill_window()) {   // the armed driver's window chain: a short part that can ride a window's layers goes last, in one call with the window before it: whole windows until then
                 let left = head_end - sch.streams[i].n_prefilled
                 let odd = left % quantum
                 if (left > quantum && odd != 0l && odd <= gpu_device_prefill_ride()) {
@@ -1645,13 +1458,13 @@ def private prefill_one_chunk(m : Model; var sch : Scheduler; var events : array
                     quantum = whole ? quantum : left
                 }
             }
-            let take = whole ? take_within_rows(sch.streams[i], quantum) : chunk_take(sch.streams[i], quantum, quantum, head_end)
-            window_stops(sch.streams[i], take)
+            let take = whole ? take_within_rows(sch.streams[i], sch.eng.rows[i], quantum) : chunk_take(sch.streams[i], sch.eng.rows[i], quantum, quantum, head_end)
+            window_stops(sch.streams[i], sch.eng.rows[i], take)
             sch.chunk |> resize(take)
             for (k in range64(take)) {
                 sch.chunk[k] = sch.streams[i].prompt[sch.streams[i].n_prefilled + k]
             }
-            eval(m, sch.streams[i].session, sch.chunk)
+            eval(m, sch.eng.rows[i].session, sch.chunk)
             sch.prefill_evals ++
             note_prefilled(m, sch, events, i, take)
             return
@@ -1660,11 +1473,10 @@ def private prefill_one_chunk(m : Model; var sch : Scheduler; var events : array
     }
 }
 
-
 //! One eval for span `si` and the text around it, up to a chunk of text: a prefill call's cost is mostly fixed, so
 //! the text either side of a span rides the span's call. False where the body is not one eval - a recurrent
 //! checkpoint ends a chunk, the span stands bare.
-def private prefill_media_body(m : Model; var sch : Scheduler; var st : Stream; si : int) : bool {
+def private prefill_media_body(m : Model; var sch : Scheduler; var st : Stream; var row : EngineRow; si : int) : bool {
     let lo = st.n_prefilled
     let at = st.spans[si].at
     let sn = st.spans[si].n
@@ -1683,11 +1495,12 @@ def private prefill_media_body(m : Model; var sch : Scheduler; var st : Stream; 
     for (k in range64(ntail)) {
         sch.chunk_tail[k] = st.prompt[at + sn + k]
     }
-    media_body_rows(m, st.session, sch.chunk, st.spans[si].rows, sn, long_length(st.spans[si].rows) / sn, sch.chunk_tail, sch.body)
+    media_body_rows(m, row.session, sch.chunk, st.spans[si].rows, sn, long_length(st.spans[si].rows) / sn, sch.chunk_tail, sch.body)
     let masked = st.spans[si].non_causal || st.spans[si].grid.x > 0
-    eval_embd_body(m, st.session, sch.body, hi - lo, masked ? head : 0l, masked ? head + sn : 0l, st.spans[si].grid)
+    eval_embd_body(m, row.session, sch.body, hi - lo, masked ? head : 0l, masked ? head + sn : 0l, st.spans[si].grid)
     st.spans[si].done = true
     st.n_prefilled = hi
+    row.n_prefilled = hi
     sch.prefill_tokens += hi - lo
     sch.prefill_evals ++
     return true
@@ -1711,363 +1524,14 @@ def private cuts_a_span(spans : array<MediaSpan>; matched : int64) : bool {
 
 //! The spans a prefix hit of `matched` positions covers stand as attached: their rows are never evaled, and a grid
 //! span's rope advance is restored on the session, which ropes the positions after it by that delta.
-def private adopt_spans(var st : Stream; matched : int64) {
+def private adopt_spans(var st : Stream; var row : EngineRow; matched : int64) {
     for (sp in st.spans) {
         continue if (sp.at + sp.n > matched)
         sp.done = true
         if (sp.grid.x > 0) {
-            st.session.rope_pos_delta += int64(max(sp.grid.x, sp.grid.y)) - sp.n
+            row.session.rope_pos_delta += int64(max(sp.grid.x, sp.grid.y)) - sp.n
         }
     }
-}
-
-// Donate a finished stream's KV pages, first evaling what the cache still lacks. A "length"
-// finish leaves the last emitted token pending (sampled, never fed back); a "stop" finish already
-// evaled every emitted token — the stop was sampled from the last one's eval — so only the close
-// tokens are pending (re-evaling the last token would shift every row past the reply boundary
-// against the page's token list). Either way the close tokens follow, so the NEXT turn of this
-// conversation (prompt + reply + close + new user turn) extends the cached prefix. The tail is
-// skipped when it cannot fit; evicted streams donate only what ran. prefix_insert trims to n_past.
-def private donate_stream(m : Model; var sch : Scheduler; var st : Stream) {
-    let t_close = ref_time_ticks()
-    close_turn(m, sch, st)
-    let window_us = int64(get_time_usec(t_close))
-    moe_gpu_hydrate_session(m, st.session)   //! rows a GPU driver stepped live on its copy alone until they come down into the pages
-    let why = prefix_insert(sch.prefix, sch.pool, st.session, sch.donate_toks, st.prompt_head)
-    let close_us = int64(get_time_usec(t_close))
-    sch.last_toks := sch.donate_toks
-    sch.last_toks |> resize(min(long_length(sch.last_toks), st.session.n_past))
-    if (!empty(st.session.dn_state_prefix)) {
-        let kept = empty(why) ? "this conversation's next turn attaches here" : "not kept - " + why
-        to_log(LOG_INFO, "[stream {st.id}] finished turn checkpoint at {st.session.n_past} tok: {kept} ({length(sch.prefix.states)} checkpoints, {sch.prefix.state_bytes / 1048576l} MB); the close took {close_us / 1000l} ms, {window_us / 1000l} of them its closing tokens' eval\n")
-    }
-}
-
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#scheduler-step")]
-def private park_stream(m : Model; var sch : Scheduler; var st : Stream) {
-    if (!gpu_device_prefill_continues(m) || st.no_cache) {   // the region is given up with no claim kept: nothing adopts its rows
-        gpu_device_kv_release(gpu_device_kv_park(st.session))
-        return
-    }
-    close_turn(m, sch, st, turn_closes(sch.turn_close, true, g_env_engine.turn_close))
-    sch.donate_toks |> resize(min(long_length(sch.donate_toks), st.session.n_past))
-    sch.last_toks := sch.donate_toks
-    let pooled = device_pool_on(m, sch, st.session)
-    var tails : array<int64>
-    if (pooled) {   //! the shared openings go to the pool now; the conversation's own tails stay the region's until it is lost (`flush_parked`)
-        for (stop in st.pool_stops) {
-            if (stop.opening) {
-                pool_export_live(m, sch, st.session, st.prompt, stop.at, true)
-            } else {
-                tails |> push(stop.at)
-            }
-        }
-        tails |> push(long_length(sch.donate_toks))
-    }
-    let claim = gpu_device_kv_park(st.session)
-    if (claim == 0l) {
-        delete tails
-        return
-    }
-    while (long_length(sch.parked) >= sch.max_streams) {
-        let at = parked_drop_at(m, sch)
-        flush_parked(m, sch, at, 0l)
-        drop_parked(sch, at)
-    }
-    sch.parked |> emplace(ParkedKv(claim = claim, tokens := sch.donate_toks, whole = !empty(st.session.dn_state_prefix), tails <- tails))
-}
-
-//! The longest opening a fresh device-home `session` can start `prompt` from, attached: the parked rows sharing it on the device,
-//! a live stream's copied off its region, or the host pool's where that is longer (taken up into a region). `pooled` and
-//! `copied` say which served it.
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#device-home-pool")]
-def private device_attach(m : Model; var sch : Scheduler; var session : Session; prompt : array<int64>) : tuple<n : int64; pooled : bool; copied : bool> {
-    var held_elsewhere <- mark_held_elsewhere(m, sch)
-    let dev = parked_best(sch, prompt, held_elsewhere)
-    delete held_elsewhere
-    let live = live_best(sch, prompt)
-    log_parked(sch, prompt)
-    let device_n = max(live.n, dev.n)
-    if (device_pool_on(m, sch, session)) {
-        let recurrent = !empty(session.dn_state_prefix)
-        let pool_n = recurrent ? prefix_state_match_len(sch.prefix, prompt) : prefix_match_len(sch.prefix, sch.pool, prompt)
-        if (pool_n > device_n || dev.at < 0 || live.n > dev.n) {   // a region another claim holds is about to be taken: its tails go to the pool first
-            flush_victims(m, sch)
-        }
-        if (pool_n > device_n) {
-            let n = pool_import(m, sch, session, prompt)
-            return (n = n, pooled = true, copied = false) if (n > 0l)
-        }
-        if (dev.at >= 0 && !empty(sch.parked[dev.at].tails) && dev.n < sch.parked[dev.at].tails[0]) {
-            flush_parked(m, sch, dev.at, dev.n)   //! another conversation on the claim's opening rewrites the rows past it; the claim's own next turn, past its first tail, supersedes them
-        }
-    }
-    let src = live.n > dev.n ? live.claim : parked_copy_claim(sch, dev.at, dev.n)
-    if (src != 0l && gpu_device_kv_copy(m, session, src, device_n)) {
-        if (!empty(session.ple_prev)) {
-            ple_window_seed(session.ple_prev, prompt, device_n)
-        }
-        return (n = device_n, pooled = false, copied = true)
-    }
-    return (n = parked_adopt(sch, session, dev.at, dev.n), pooled = false, copied = false)
-}
-
-[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
-def private parked_copy_claim(sch : Scheduler; at : int; n : int64) : int64 {
-    return 0l if (at < 0 || n <= 0l || n >= long_length(sch.parked[at].tokens) || gpu_device_kv_unheld() <= 0l)
-    return sch.parked[at].claim
-}
-
-//! the parked claim a full list gives up: the first whose rows another region holds whole, else the oldest
-[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
-def private parked_drop_at(m : Model; sch : Scheduler) : int {
-    var held_elsewhere <- mark_held_elsewhere(m, sch)
-    var at = 0
-    for (h, i in held_elsewhere, count()) {
-        if (h) {
-            at = i
-            break
-        }
-    }
-    delete held_elsewhere
-    return at
-}
-
-[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
-def private mark_held_elsewhere(m : Model; sch : Scheduler) : array<bool> {
-    var out : array<bool>
-    out |> resize(length(sch.parked))
-    return <- out if (!m.metal_blob)   // a discrete home's regions sit in its driver's mirror: no claim is marked
-    for (p, pi in sch.parked, count()) {
-        continue if (p.whole)
-        let n = long_length(p.tokens)
-        var elsewhere = false
-        for (q, qi in sch.parked, count()) {
-            elsewhere ||= (qi != pi && (long_length(q.tokens) > n || (long_length(q.tokens) == n && qi > pi)) && common_prefix_len(q.tokens, p.tokens) == n
-                && gpu_device_kv_floor(q.claim) <= n)
-        }
-        for (st in sch.streams) {
-            elsewhere ||= (st.session.kv_pinned && !st.no_cache && min(st.n_prefilled, st.session.n_past) >= n && common_prefix_len(st.prompt, p.tokens) == n
-                && gpu_device_kv_floor(gpu_device_kv_claim(st.session)) <= n)
-        }
-        gpu_device_kv_evict_first(p.claim, elsewhere)
-        out[pi] = elsewhere
-    }
-    return <- out
-}
-
-//! the claim of the live stream whose laid-down prompt rows share the longest opening with `prompt`, short of its last token, and that length; 0 and 0 for none
-[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
-def private live_best(sch : Scheduler; prompt : array<int64>) : tuple<claim : int64; n : int64> {
-    var best = (claim = 0l, n = 0l)
-    for (st in sch.streams) {
-        continue if (!st.session.kv_pinned || st.no_cache)
-        let claim = gpu_device_kv_claim(st.session)
-        continue if (claim == 0l)
-        var n = min(common_prefix_len(st.prompt, prompt), min(min(st.n_prefilled, st.session.n_past), long_length(prompt) - 1l))
-        if (!empty(st.session.dn_state_prefix)) {
-            n = claim_state_at(claim, n, st.session.n_past)
-        }
-        continue if (n < gpu_device_kv_floor(claim))   // the ring layers past the opening: nothing to copy
-        if (n > best.n) {
-            best = (claim = claim, n = n)
-        }
-    }
-    return best
-}
-
-//! what the device holds for `prompt`, a parked claim a line: its rows, the opening it shares with the prompt, the positions its
-//! state stands at - the record a prefix miss is read from
-def private log_parked(sch : Scheduler; prompt : array<int64>) {
-    for (p in sch.parked) {
-        var ckpts <- gpu_device_kv_checkpoints(p.claim)
-        to_log(LOG_INFO, "  parked claim {p.claim}: {length(p.tokens)} rows, {common_prefix_len(p.tokens, prompt)} shared, state at {p.whole ? gpu_device_kv_parked_pos(p.claim) : 0l} and {ckpts}\n")
-        delete ckpts
-    }
-}
-
-//! The parked claim sharing the longest opening with `prompt` (always short of its last token, whose logits the prefill must
-//! produce), a recurrent claim only at a position its state stands at: its index and that opening's length, -1 and 0 for none
-[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
-def private parked_best(sch : Scheduler; prompt : array<int64>; held_elsewhere : array<bool>) : tuple<at : int; n : int64> {
-    var best = -1
-    var best_len = 0l
-    for (p, pi in sch.parked, count()) {
-        var n = 0l
-        let cap = min(long_length(p.tokens), long_length(prompt) - 1l)
-        while (n < cap && p.tokens[n] == prompt[n]) {
-            n ++
-        }
-        if (p.whole) {
-            n = parked_state_at(p, n)
-        }
-        continue if (n < gpu_device_kv_floor(p.claim))   // the ring layers past the opening: nothing to adopt
-        if (n > best_len || (n > 0l && n == best_len && held_elsewhere[pi] && !held_elsewhere[best])) {
-            best = pi
-            best_len = n
-        }
-    }
-    return (at = best, n = best_len)
-}
-
-//! Adopt `n` rows of parked claim `at`; 0 when none stands. A claim another session took since is dropped where it is found.
-def private parked_adopt(var sch : Scheduler; var session : Session; at : int; n : int64) : int64 {
-    return 0l if (at < 0)
-    let adopted = gpu_device_kv_adopt(session, sch.parked[at].claim, n)
-    if (adopted && !empty(session.ple_prev)) {
-        ple_window_seed(session.ple_prev, sch.parked[at].tokens, n)
-    }
-    drop_parked(sch, at)
-    return adopted ? n : 0l
-}
-
-//! The host pool serves device mode: a paged scheduler, the pool's pages in the device's codec, a draft head only where the
-//! driver runs its whole round on the device (its rows ride the moves beside the trunk's), and a model whose device prefill
-//! continues past zero (a hyper-connection model's n-gram ring rides its checkpoints and snapshots)
-def private device_pool_on(m : Model; sch : Scheduler; session : Session) : bool {
-    let states = empty(session.dn_state_prefix) || sch.prefix.max_states > 0l
-    if (m.metal_blob) {   //! the Metal home's pool: the scheduler's codec, a draft head's rows a layer among the rest
-        return gpu_device_kv_pool_armed() && sch.pooled && states
-    }
-    return (gpu_device_kv_pool_armed() && sch.paged && (!sch.mtp || gpu_resident_mtp_device_home(m)) && sch.pool.kdt == gpu_device_session_dtype()
-        && gpu_device_prefill_continues(m) && states)
-}
-
-//! the scheduler's carrier session, made at its first move and pointed at the pool where the scheduler stands now (a moved
-//! scheduler moves its pool), holding no pages
-def private pool_carrier(m : Model; var sch : Scheduler) {
-    if (!sch.pool_host_made) {
-        sch.pool_host <- create_pool_carrier(m, sch.pool)
-        sch.pool_host_made = true
-    }
-    sch.pool_host.kv_pool = unsafe(addr(sch.pool))
-}
-
-//! the carrier's pages back to the pool: it holds nothing between moves
-def private pool_carrier_done(var sch : Scheduler) {
-    release_kv_pages(sch.pool_host)
-    sch.pool_host.n_past = 0l
-}
-
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#device-home-pool")]
-def private pool_export_live(m : Model; var sch : Scheduler; var session : Session; tokens : array<int64>; n : int64; opening : bool) {
-    return if (n <= 0l || prefix_state_touch(sch.prefix, tokens, n, opening))
-    var spare <- prefix_take_spare(sch.prefix)
-    var snap <- gpu_device_kv_snapshot(session, n, spare)
-    pool_keep(m, sch, gpu_device_kv_claim(session), tokens, n, opening, true, snap)
-}
-
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#device-home-pool")]
-def private pool_export_parked(m : Model; var sch : Scheduler; p : ParkedKv; n : int64) {
-    return if (n <= 0l || (p.whole && prefix_state_touch(sch.prefix, p.tokens, n, false)))
-    pool_carrier(m, sch)
-    var spare <- prefix_take_spare(sch.prefix)
-    var snap <- p.whole ? gpu_device_kv_parked_snapshot(p.claim, n, sch.pool_host, spare) : DnSnapshot()
-    delete spare
-    pool_keep(m, sch, p.claim, p.tokens, n, false, p.whole, snap)
-}
-
-//! The first `n` of `tokens` the region of `claim` holds copied into the prefix cache - a recurrent model's checkpoint with the state
-//! `snap` (moved in; one standing elsewhere than `n` keeps nothing), a dense model's pages - reading down only the rows past the
-//! pages the cache already holds
-def private pool_keep(m : Model; var sch : Scheduler; claim : int64; tokens : array<int64>; n : int64; opening, recurrent : bool; var snap : DnSnapshot) {
-    if (recurrent && snap.pos != n) {
-        delete snap
-        return
-    }
-    pool_carrier(m, sch)   //! made before the seed reads its id window: the first opening a fresh scheduler pools has no carrier yet
-    if (recurrent && !empty(sch.pool_host.ple_prev)) {
-        snap.ple_prev |> reserve(long_length(sch.pool_host.ple_prev))
-        snap.ple_prev |> resize(long_length(sch.pool_host.ple_prev))
-        ple_window_seed(snap.ple_prev, tokens, n)
-    }
-    let t0 = prof_ticks()
-    let held = prefix_share_pages(sch.prefix, sch.pool, sch.pool_host, tokens, n)
-    let moved = gpu_device_kv_export(m, claim, sch.pool_host, held, n)
-    if (moved && recurrent) {
-        prefix_insert_snapshot(sch.prefix, sch.pool, sch.pool_host, tokens, snap, opening)
-    } elif (moved) {
-        prefix_insert(sch.prefix, sch.pool, sch.pool_host, tokens)
-    }
-    delete snap
-    pool_carrier_done(sch)
-    prof_add("sched_pool_down", t0)
-    let kind = opening ? "opening" : "tail"
-    to_log(LOG_INFO, moved ? "  host pool: {n} tok {kind} down, {n - held} rows read\n" : "  host pool: {n} tok {kind} declined - the region no longer holds it, or not every row the {kind} needs\n")
-}
-
-//! the tails a parked claim's region alone holds past `above` copied into the pool before the region is lost; the claim keeps none
-def private flush_parked(m : Model; var sch : Scheduler; at : int; above : int64) {
-    return if (at < 0 || empty(sch.parked[at].tails) || !device_pool_on(m, sch, sch.pool_host))
-    for (n in sch.parked[at].tails) {
-        if (n > above) {
-            pool_export_parked(m, sch, sch.parked[at], n)
-        }
-    }
-    sch.parked[at].tails |> clear()
-}
-
-//! the parked claims whose regions the fresh device-home sessions admitted this tick take - one for each not yet in a region, and
-//! one for the session about to be admitted - flushed into the pool first
-def private flush_victims(m : Model; var sch : Scheduler) {
-    var fresh = 1
-    for (st in sch.streams) {
-        if ((st.session.device_kv || st.session.kv_pinned) && gpu_device_kv_claim(st.session) == 0l) {
-            fresh ++
-        }
-    }
-    var victims <- gpu_device_kv_victim_claims(m, fresh)
-    for (claim in victims) {
-        for (p, pi in sch.parked, count()) {
-            if (p.claim == claim) {
-                flush_parked(m, sch, pi, 0l)
-            }
-        }
-    }
-    delete victims
-}
-
-//! The prefix cache's longest opening of `prompt` taken up into a region for the fresh device-home `session`: a recurrent model's
-//! checkpoint (its state into the session, which its next prefill hands to the region), a dense model's pages; 0 where none opens
-//! it or no region is free
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#device-home-pool")]
-def private pool_import(m : Model; var sch : Scheduler; var session : Session; prompt : array<int64>) : int64 {
-    let t0 = prof_ticks()
-    pool_carrier(m, sch)
-    var n = 0l
-    if (empty(session.dn_state_prefix)) {
-        n = prefix_attach(sch.prefix, sch.pool, sch.pool_host, prompt)
-        if (n > 0l && !gpu_device_kv_import(m, session, sch.pool_host, n)) {
-            n = 0l
-        }
-    } else {
-        n = prefix_attach_state_split(sch.prefix, sch.pool, sch.pool_host, prompt) $(var snap : DnSnapshot; at : int64) : bool {
-            return gpu_device_kv_import(m, session, sch.pool_host, at, snap)
-        }
-    }
-    pool_carrier_done(sch)
-    prof_add("sched_pool_up", t0)
-    to_log(LOG_INFO, "  host pool: {n} tok up\n")
-    return n
-}
-
-//! the longest opening of a recurrent claim `p` within `n` shared tokens at which a state stands: all of its tokens, else its
-//! longest checkpoint under `n`; 0 where none does
-def private parked_state_at(p : ParkedKv; n : int64) : int64 => claim_state_at(p.claim, n, long_length(p.tokens))
-
-//! the deepest position at or under `n` a live or parked `claim`'s recurrent state stands at: `state_pos`, where it stands now, or
-//! a checkpoint row's
-def private claim_state_at(claim, n, state_pos : int64) : int64 {
-    return n if (n == state_pos)
-    var best = 0l
-    var ckpts <- gpu_device_kv_checkpoints(claim)
-    for (c in ckpts) {
-        if (c <= n && c > best) {
-            best = c
-        }
-    }
-    delete ckpts
-    return best
 }
 
 //! the stops a region of `rows` checkpoint rows keeps out of a request's markers `marks`, given in the order later requests take
@@ -2097,14 +1561,11 @@ def checkpoint_stops_plan(marks : int64[4]; matched, n, rows : int64) : int64[4]
 def device_checkpoint_marks(req : PendingReq) : int64[4]
     => fixed_array(req.system_at, req.messages_end_at, req.stable_at, req.system_head_at)
 
-//! the checkpoint rows a device-home recurrent stream's region keeps: its slice's on Metal, the whole-model driver's elsewhere
-def private device_checkpoint_rows(sch : Scheduler) : int64 => sch.slice_ckpt_rows > 0l ? sch.slice_ckpt_rows : gpu_device_kv_checkpoint_rows()
-
 //! a device-home recurrent stream's checkpoint stops: the request's openings, its last message's start and end, each past the
 //! adopted rows and short of the prompt's end, in order - its region keeps the state at each for a later request that shares it
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#device-home-checkpoints")]
-def private device_checkpoints_plan(var st : Stream; req : PendingReq; matched, rows : int64) {
-    return if (empty(st.session.dn_state_prefix))
+def private device_checkpoints_plan(var st : Stream; row : EngineRow; req : PendingReq; matched, rows : int64) {
+    return if (empty(row.session.dn_state_prefix))
     let fields = checkpoint_stops_plan(device_checkpoint_marks(req), matched, long_length(st.prompt), rows)
     st.ckpt_head_at = fields[0]
     st.ckpt_sys_at = fields[1]
@@ -2113,48 +1574,3 @@ def private device_checkpoints_plan(var st : Stream; req : PendingReq; matched, 
     st.ckpt_shared_to = max(req.system_head_at, req.system_at)
 }
 
-//! every parked claim given up, its region free
-def private forget_parked(var sch : Scheduler) {
-    while (!empty(sch.parked)) {
-        drop_parked(sch, length(sch.parked) - 1)
-    }
-}
-
-//! Forget a parked claim: its region is freed, or stands under the session that took it. `erase` moves the entries after it
-//! down and finalizes nothing, so the entry's lists go first
-def private drop_parked(var sch : Scheduler; at : int) {
-    gpu_device_kv_release(sch.parked[at].claim)
-    delete sch.parked[at]
-    sch.parked |> erase(at)
-}
-
-//! Eval the turn's closing tokens and leave in `donate_toks` the token list the session's rows hold; without `evals` nothing
-//! is evaled and the list ends where the rows do once its caller trims it to them.
-def private close_turn(m : Model; var sch : Scheduler; var st : Stream; evals : bool = true) {
-    let stop_closes = st.stop_row_tok >= 0l && !empty(st.close_toks) && st.close_toks[0] == st.stop_row_tok
-    let close_from = st.stop_row_tok < 0l ? 0l : (stop_closes ? 1l : long_length(st.close_toks))
-    if (evals && st.finish != "evicted") {
-        sch.donate_toks |> clear()
-        sch.donate_toks |> reserve(length(st.close_toks) + 1)
-        if (st.finish == "length" && st.cur_tok >= 0l) {
-            sch.donate_toks |> push(st.cur_tok)
-        }
-        for (k in range64(close_from, long_length(st.close_toks))) {
-            sch.donate_toks |> push(st.close_toks[k])
-        }
-        if (!empty(sch.donate_toks)
-                && st.session.n_past + long_length(sch.donate_toks) <= m.config.seq_len
-                && empty(eval_unserved_why(m, st.session, long_length(sch.donate_toks)))) {
-            eval(m, st.session, sch.donate_toks)
-        }
-    }
-    sch.donate_toks |> clear()
-    sch.donate_toks |> reserve(int(st.n_prefilled) + length(st.session.recent) + length(st.close_toks))
-    for (k in range64(st.n_prefilled)) {
-        sch.donate_toks |> push(st.prompt[k])
-    }
-    sch.donate_toks |> push_from(st.session.recent)
-    if (close_from < long_length(st.close_toks)) {
-        sch.donate_toks |> push_from(st.close_toks)
-    }
-}

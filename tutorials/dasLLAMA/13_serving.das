@@ -316,7 +316,7 @@ def section_gpu_slots(m : Model) {
 
 def section_device_streams(m : Model; var sch : Scheduler) {
     let regions = gpu_device_sessions()
-    if (regions == 0l && sch.device_kv) {
+    if (regions == 0l && sch.eng.device_kv) {
         // a Metal model: the scheduler made a region for each stream
         print("the scheduler serves device-home streams, ")
         print("each stream's K/V in a region of its own\n")
@@ -358,7 +358,7 @@ def section_device_streams(m : Model; var sch : Scheduler) {
     // the scheduler does all of the above per stream once it is in device mode;
     // a Metal model's scheduler starts in it; elsewhere only an idle
     // scheduler switches, and only when every stream gets a region
-    let on = sch.device_kv || set_device_kv(sch, regions >= STREAMS)
+    let on = sch.eng.device_kv || set_device_kv(sch, regions >= STREAMS)
     print("scheduler device mode: {on}\n")
     set_device_kv(sch, false)
 
