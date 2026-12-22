@@ -15,6 +15,40 @@
 
 namespace das {
 
+    static bool isCircularType ( const TypeDeclPtr & type, das_hash_set<const TypeDecl *> & onPath, das_hash_set<const Structure *> & clean ) {
+        switch ( type->baseType ) {
+            case Type::tStructure: case Type::tTuple: case Type::tVariant: case Type::option: case Type::tFixedArray: break;
+            default: return false;
+        }
+        if ( type->baseType==Type::tStructure && type->structType && clean.find(type->structType)!=clean.end() ) return false;
+        if ( !onPath.insert(type).second ) return true;
+        bool circular = false;
+        if ( type->baseType==Type::tStructure ) {
+            if ( type->structType ) {
+                for ( auto & fd : type->structType->fields ) {
+                    if ( isCircularType(fd.type, onPath, clean) ) { circular = true; break; }
+                }
+            }
+        }  else if ( type->baseType==Type::tTuple || type->baseType==Type::tVariant || type->baseType == Type::option ) {
+            for ( auto & arg : type->argTypes ) {
+                if ( isCircularType(arg, onPath, clean) ) { circular = true; break; }
+            }
+        } else if ( type->baseType==Type::tFixedArray ) {
+            // inline storage — no heap indirection to break the cycle, must descend
+            circular = type->firstType && isCircularType(type->firstType, onPath, clean);
+        }
+        if ( circular ) return true;
+        onPath.erase(type);
+        if ( type->baseType==Type::tStructure && type->structType ) clean.insert(type->structType);
+        return false;
+    }
+
+    static bool isCircularType ( const TypeDeclPtr & type ) {
+        das_hash_set<const TypeDecl *> onPath;
+        das_hash_set<const Structure *> clean;
+        return isCircularType(type, onPath, clean);
+    }
+
     // local or global (only used by type inference)
     static bool isLocalOrGlobal ( ExpressionPtr expr ) {
         if ( expr->rtti_isVar() ) {

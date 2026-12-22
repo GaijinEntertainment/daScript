@@ -67,11 +67,6 @@ namespace das {
         }
     }
 
-    bool isPlainIdentifier ( const string & name ) {
-        if ( name.empty() ) return false;
-        return isalpha(uint8_t(name[0])) || name[0]=='_';
-    }
-
     // MODULE
 
     void Module::addDependency ( Module * mod, bool pub ) {

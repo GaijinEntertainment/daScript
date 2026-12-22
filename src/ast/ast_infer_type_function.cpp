@@ -3,6 +3,7 @@
 #include "daScript/ast/ast.h"
 #include "daScript/ast/ast_generate.h"
 #include "ast_infer_type.h"
+#include "ast_parse.h"
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/simulate/das_qsort_r.h"
 
