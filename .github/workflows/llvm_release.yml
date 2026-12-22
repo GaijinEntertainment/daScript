@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       llvm_version:
-        description: "LLVM version (e.g. 22.1.5)"
+        description: "LLVM version (e.g. 23.1.7)"
         required: true
-        default: "22.1.5"
+        default: "23.1.7"
 
 env:
   # daslang needs the C-API only; llvm_targets.das initializes exactly these targets

@@ -87,7 +87,7 @@ Publishing is two `rsync`s over ssh to `boris@dasweb-1`, `runs/` first and then 
 `caddy.snippet`, pasted into the `daslang.io` block of its Caddyfile. dasweb-1 builds nothing and has
 no CI runner; the repository is public.
 
-zen4 needs `llvm-22-dev` (apt.llvm.org carries it for bookworm; without it there is no jit lane),
+zen4 needs `llvm-23-dev` (apt.llvm.org carries it for bookworm; without it there is no jit lane),
 `cmake`, `ninja-build`, `clang` and the module libraries' dev packages.
 
 `BENCH_STAND_ARGS` goes to `benchctl run` - `-DBENCH_STAND_ARGS="--filter core/math/ --repeat 1"` is

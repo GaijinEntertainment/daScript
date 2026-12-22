@@ -23,7 +23,7 @@ let FIXTURE_DIR = "{get_das_root()}/tests/jit_tests"
 
 let WASM_LOWERING_FIXTURE = "{get_das_root()}/tests/jit_tests/_wasm_lowering_fixture.das"
 
-let TWO_POW_112 = "0x46F0000000000000"
+let TWO_POW_112 = "f0x77800000"
 
 //! no DLL cache; module cache on, so the emitter compiles once a run
 let NO_DLL_CACHE_JIT = "-dasroot \"{get_das_root()}\" -jit -jit-no-cache"
