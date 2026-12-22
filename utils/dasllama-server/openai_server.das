@@ -63,6 +63,9 @@ enum private Route {
     text_translate
     languages
     embeddings
+    tokenize
+    detokenize
+    apply_template
     activate
     load
     unload
@@ -281,6 +284,28 @@ var g_cur = 0                   // slot the request being handled resolved to (h
 var g_gpu_owner = -1            // slot holding the GPU tier's VRAM state (-1 = none)
 var g_marks_slot = -1           // slot whose routing marks are INSTALLED in the engine globals
 
+def private text_part(m : ModelText) : ModelText const& {
+    unsafe {
+        return m
+    }
+}
+
+//! the words a slot's prompts render and its replies are read off: the served model's own, else the slot's `Model`
+def private slot_text(s : ModelSlot) : ModelText const& {
+    let served = s.served != null ? s.served : s.sched.model
+    let words = served != null ? served->text()->words() : null
+    unsafe {
+        if (words != null) return *words
+        return text_part(s.model)
+    }
+}
+
+def private cur_text : ModelText const& {
+    unsafe {
+        return slot_text(g_slots[g_cur])
+    }
+}
+
 def private cur_model : Model& {
     unsafe {
         return g_slots[g_cur].model
@@ -472,7 +497,7 @@ def add_model(var m : Model; name : string; opts : SlotOpts = SlotOpts(); path :
     slot.backend_effective = gpu_slot_capture(slot.gpu_marks)
     slot.resident_decline = slot.backend_effective == "gpu:resident" ? "" : gpu_resident_decline()
     let was_gpu = slot.backend_effective != "cpu"
-    var probe <- create_chat_renderer(slot.model, "", 1l)
+    var probe <- create_chat_renderer(slot_text(slot), "", 1l)
     // reporting the raw template default would show the page a checked box for a family whose
     // vocab cannot think
     slot.think_default = probe.enable_thinking && probe.think_vocab
@@ -766,8 +791,8 @@ def private arm_slot_vision(mi : int; path : string) : string {
     if (vision_deepstack(emb) != g_slots[mi].model.config.n_deepstack) {
         return "{base_name(path)} carries {vision_deepstack(emb)} deepstack slices but {g_slots[mi].name} expects {g_slots[mi].model.config.n_deepstack} - mismatched pair"
     }
-    var probe <- create_chat_renderer(g_slots[mi].model, "", 1l)
-    let no_markers = empty(probe.tmpl.image_pre.parts) || !image_vocab_ok(g_slots[mi].model, probe.tmpl)
+    var probe <- create_chat_renderer(slot_text(g_slots[mi]), "", 1l)
+    let no_markers = empty(probe.tmpl.image_pre.parts) || !image_vocab_ok(slot_text(g_slots[mi]), probe.tmpl)
     delete probe
     if (no_markers) {
         return "{g_slots[mi].name}'s chat template or vocab carries no image span markers - it has no vision arm"
@@ -811,9 +836,9 @@ def private arm_slot_audio(mi : int; path : string) : string {
     if (proj_dim != g_slots[mi].model.config.dim) {
         return "{base_name(path)}'s audio encoder projects to {proj_dim} but {g_slots[mi].name} is {g_slots[mi].model.config.dim}-wide - mismatched pair"
     }
-    var probe <- create_chat_renderer(g_slots[mi].model, "", 1l)
+    var probe <- create_chat_renderer(slot_text(g_slots[mi]), "", 1l)
     // an ultravox span takes no marker: the stock decoder it pairs with declares none
-    let no_markers = !audio_probe_span_bare(path) && (empty(probe.tmpl.audio_pre.parts) || !audio_vocab_ok(g_slots[mi].model, probe.tmpl))
+    let no_markers = !audio_probe_span_bare(path) && (empty(probe.tmpl.audio_pre.parts) || !audio_vocab_ok(slot_text(g_slots[mi]), probe.tmpl))
     delete probe
     if (no_markers) {
         return "{g_slots[mi].name}'s chat template or vocab carries no audio span markers - it has no audio arm"
@@ -2183,6 +2208,8 @@ let CHAT_FIELDS : table<string> <- { "model", "messages", "stream", "temperature
 let COMPL_FIELDS : table<string> <- { "model", "prompt", "stream", "temperature", "top_k", "top_p", "min_p",
                                      "presence_penalty", "frequency_penalty", "repeat_penalty", "seed",
                                      "max_tokens", "stream_options", "stop", "cache_prompt" }
+let TOKENIZE_FIELDS : table<string> <- { "model", "content", "add_special" }
+let DETOKENIZE_FIELDS : table<string> <- { "model", "tokens" }
 let EMB_FIELDS : table<string> <- { "model", "input", "pooling", "dimensions" }
 
 // Sampling knobs shared by both completion routes — OpenAI names, plus the llama.cpp-style
@@ -2257,7 +2284,7 @@ def private read_stop_field(js : JsonValue?; var stop_ids : array<int64>; var st
         }
         //! a special token's spelling stops on its id - a special never surfaces as text; any other text rides the text scan,
         //! which also catches it inside a wider token (its own id would not)
-        let sid = special_id(cur_model(), s)
+        let sid = special_id(cur_text(), s)
         if (sid >= 0l) {
             stop_ids |> push(sid)
         } else {
@@ -2479,6 +2506,52 @@ def private handle_embeddings(js : JsonValue?; var resp : Reply) : http_status {
     resp := embed_request(cur_model(), ask, cur_name())
     set_resident_prefill_allowed(prefill_was)
     return resp.status == int(http_status.OK) ? http_status.OK : http_status.BAD_REQUEST
+}
+
+//! Runs `blk` on the body of a request to a text route, the slot it names in `g_cur`, or answers why it cannot
+def private with_text_request(req : FrontReq; fields : table<string>; path : string; var resp : Reply; blk : block<(js : JsonValue?) : http_status>) : http_status {
+    var perr = ""
+    var js = read_json(req.body, perr)
+    return resp_error(resp, http_status.BAD_REQUEST, "invalid JSON: {perr}") if (js == null)
+    defer() { unsafe { delete js } }
+    warn_ignored_fields(js, fields, path)
+    let want = js?["model"] ?? ""
+    g_cur = slot_index(want)
+    if (g_cur < 0) {
+        g_cur = g_default_slot
+        return resp_error(resp, http_status.NOT_FOUND, "model '{want}' not found - GET /v1/models lists the served ids")
+    }
+    return invoke(blk, js)
+}
+
+//! ``POST /tokenize``: the tokens of `content` on its own, no chat template around it; `add_special` puts the BOS the vocabulary asks for ahead
+def private handle_tokenize(req : FrontReq; var resp : Reply) : http_status {
+    return with_text_request(req, TOKENIZE_FIELDS, "/tokenize", resp) $(js) {
+        let content = js?["content"]
+        if (content == null || !(content.value is _string)) {
+            return resp_error(resp, http_status.BAD_REQUEST, "'content' must be a string")
+        }
+        var inscope toks <- encode(cur_text(), content ?? "", js?["add_special"] ?? false, false)
+        return resp |> JSON("\{\"tokens\":[{join(toks, ",")}]}")
+    }
+}
+
+//! ``POST /detokenize``: the text of `tokens`, control tokens spelled out
+def private handle_detokenize(req : FrontReq; var resp : Reply) : http_status {
+    return with_text_request(req, DETOKENIZE_FIELDS, "/detokenize", resp) $(js) {
+        let listed = js?["tokens"]
+        if (listed == null || !(listed.value is _array)) {
+            return resp_error(resp, http_status.BAD_REQUEST, "'tokens' must be an array of token ids")
+        }
+        let vocab = vocab_len(cur_text())
+        var inscope toks <- [for (tv in listed.value as _array); tv ?? -1l]
+        for (tok in toks) {
+            if (tok < 0l || tok >= vocab) {
+                return resp_error(resp, http_status.BAD_REQUEST, "'tokens' holds an entry that is no token id: ids run from 0 to {vocab - 1l}")
+            }
+        }
+        return resp |> JSON("\{\"content\":{json_str(utf8_sanitize(spell_tokens(cur_text(), toks)))}}")
+    }
 }
 
 def private streams_busy() : bool =>
@@ -2939,7 +3012,7 @@ def private resolve_stream_slot(srv : FrontLink; writer : WriterRef; js : JsonVa
 //! The two tokens a reply's tool call sits between, as the scheduler tracks them (`PendingReq.call_open_tok`,
 //! `call_close_tok`): the template's two markers by name, both -1 unless each is one piece of the vocabulary.
 //! Non-private: test_server_flags.das reads it.
-def tool_call_marks(m : Model; call_open, call_close : string) : tuple<open : int64; close : int64> {
+def tool_call_marks(m : ModelText; call_open, call_close : string) : tuple<open : int64; close : int64> {
     let open = !empty(call_open) && !empty(call_close) ? special_id(m, call_open) : -1l
     let close = open >= 0l ? special_id(m, call_close) : -1l
     return close >= 0l ? (open = open, close = close) : (open = -1l, close = -1l)
@@ -2998,7 +3071,7 @@ def private register_request(srv : FrontLink; writer : WriterRef;
                            messages_end_at = messages_end_at, think_budget = think_budget, no_cache = no_cache)
     preq.think_marks <- think_marks
     preq.think_repeat_stop = think_repeat_stop
-    let call_marks = tool_call_marks(cur_model(), call_open, call_close)
+    let call_marks = tool_call_marks(cur_text(), call_open, call_close)
     preq.call_open_tok = call_marks.open
     preq.call_close_tok = call_marks.close
     var encoded_rows = 0l
@@ -3129,7 +3202,7 @@ def private render_chat_suffix(msgs_v : JsonValue?; system : string; tools : arr
                                var call_open, call_close : string&; var think_out : ThinkStream&;
                                var tool_mode_out : ToolMode&; var stable_at : int64&; var system_at : int64&; var system_head_at : int64&;
                                var messages_end_at : int64&; var think_marks_out : ThinkBudgetMarks&) : string {
-    var chat <- create_chat_renderer(cur_model(), system, max_new)
+    var chat <- create_chat_renderer(cur_text(), system, max_new)
     defer() { delete chat }
     if (think_set) {   // absent from the request => the family's own default (gemma-4 E: off)
         set_thinking(chat, think_val)
@@ -3190,12 +3263,12 @@ def private render_chat_suffix(msgs_v : JsonValue?; system : string; tools : arr
         }
         if (role == "user") {
             if (chat.has_pending && !chat.pending_is_tool) {   //! a user message after a user message: the earlier one is its own turn
-                render_user(cur_model(), chat, rendered)
+                render_user(cur_text(), chat, rendered)
             }
             add_user(chat, content)
             for (r in refs) {   // the message's media, inline where its parts sit among the text
                 continue if (r.msg != i)
-                add_user_span(cur_model(), chat, r.key, r.n_rows, r.text_before, !r.is_audio, r.is_audio && g_slots[g_cur].audio_bare)
+                add_user_span(cur_text(), chat, r.key, r.n_rows, r.text_before, !r.is_audio, r.is_audio && g_slots[g_cur].audio_bare)
             }
             pending = true
         } elif (role == "assistant") {
@@ -3227,9 +3300,9 @@ def private render_chat_suffix(msgs_v : JsonValue?; system : string; tools : arr
                 let thought = mv?["reasoning_content"] ?? ""
                 let reasoning = trim_think && chat.preserve_thinking ? trim_replayed_thinking(think_trim, thought) : thought
                 if (!empty(calls)) {
-                    render_assistant_calls(cur_model(), chat, content, calls, rendered, reasoning)
+                    render_assistant_calls(cur_text(), chat, content, calls, rendered, reasoning)
                 } else {
-                    render_assistant(cur_model(), chat, content, rendered, reasoning)
+                    render_assistant(cur_text(), chat, content, rendered, reasoning)
                 }
                 pending = false
             }
@@ -3253,7 +3326,7 @@ def private render_chat_suffix(msgs_v : JsonValue?; system : string; tools : arr
     if (think_trim.trimmed > 0) {
         to_log(LOG_INFO, "/v1/chat/completions: {think_trim.trimmed} of {think_trim.blocks} replayed think blocks trimmed, {think_trim.dropped_bytes} bytes of repetition dropped\n")
     }
-    var turn <- render_turn_marked(cur_model(), chat)
+    var turn <- render_turn_marked(cur_text(), chat)
     stable_at = long_length(rendered) + turn.opening   //! every earlier turn and the last turn's own opening: where the requests that share this history part
     system_at = chat.first_opening > 0l ? chat.first_opening : turn.opening   //! the conversation's opening, from the replayed first turn or this one
     system_head_at = chat.system_head_at > 0l ? chat.system_head_at : turn.system_head   //! ... and its system text before the tool block
@@ -3264,11 +3337,11 @@ def private render_chat_suffix(msgs_v : JsonValue?; system : string; tools : arr
     prompt <- rendered      // nolint:PERF030 — empty on entry
     stop_ids <- turn_stop_ids(chat)   // nolint:PERF030 — empty on entry; the thinking-off extras ride the guard
     nothink_out <- make_nothink_guard(chat)   // nolint:PERF030 — empty on entry, like stop_ids
-    close <- render_close(cur_model(), chat)   // nolint:PERF030 — empty on entry
+    close <- render_close(cur_text(), chat)   // nolint:PERF030 — empty on entry
     call_open = chat.tmpl.tool_call_open
     call_close = chat.tmpl.tool_call_close
     think_out = make_think_stream(chat)   // armed per the family's reply format + effective thinking
-    think_marks_out <- think_budget_marks(cur_model(), chat)   // nolint:PERF030 — empty on entry, like stop_ids
+    think_marks_out <- think_budget_marks(cur_text(), chat)   // nolint:PERF030 — empty on entry, like stop_ids
     tool_mode_out = chat.tmpl.tool_mode
     return ""
 }
@@ -3301,7 +3374,8 @@ def private req_path_said(rid : int64) {
     g_req_arrived = 0l
 }
 
-def private handle_chat(srv : FrontLink; req : FrontReq; writer : WriterRef) {
+//! `render_only`: answer with the prompt the request renders to, and run nothing
+def private handle_chat(srv : FrontLink; req : FrontReq; writer : WriterRef; render_only : bool = false) {
     if (reject_deferred_while_draining(srv, writer)) {
         return
     }
@@ -3324,6 +3398,17 @@ def private handle_chat(srv : FrontLink; req : FrontReq; writer : WriterRef) {
         bad_request(srv, writer, "'messages' must be an array")
         return
     }
+    var no_refs : array<MediaRef>
+    defer() { delete no_refs }
+    if (render_only) {
+        collect_media_refs(msgs_v, no_refs)
+        if (!empty(no_refs)) {
+            bad_request(srv, writer, "a media part has no tokens until it is encoded: /apply-template takes text alone")
+            return
+        }
+        handle_chat_tail(srv, writer, js, g_cur, no_refs, [render_only = true])
+        return
+    }
     let parked = park_media_request(srv, writer, js, msgs_v)
     if (parked == MediaPark.parked) {
         js = null   // ownership parked with the wire; the defer above must not free it
@@ -3332,8 +3417,6 @@ def private handle_chat(srv : FrontLink; req : FrontReq; writer : WriterRef) {
     if (parked == MediaPark.answered) {
         return   // an error already went out; the defer frees js
     }
-    var no_refs : array<MediaRef>
-    defer() { delete no_refs }
     handle_chat_tail(srv, writer, js, g_cur, no_refs)
 }
 
@@ -3534,7 +3617,7 @@ def private retry_lost_media(rid : int64) : bool {
 // and registers. Runs synchronously for a text request; an image request re-enters here from
 // drain_media_events with the worker's rows.
 def private handle_chat_tail(srv : FrontLink; writer : WriterRef; js : JsonValue?;   // nolint:STYLE037,STYLE038 — flat request-field derivation: one guard and one client-facing message per field
-                             slot : int; var refs : array<MediaRef>; resume_rid : int64 = 0l; resumed : bool = false) {
+                             slot : int; var refs : array<MediaRef>; resume_rid : int64 = 0l; resumed : bool = false; render_only : bool = false) {
     g_cur = slot
     let msgs_v = js?["messages"]
     let streaming = js?["stream"] ?? false
@@ -3581,7 +3664,7 @@ def private handle_chat_tail(srv : FrontLink; writer : WriterRef; js : JsonValue
     // reasoning preamble, so thinking is off for it. The markers a forced call is wrapped in are the template's.
     var spec : ConstraintSpec
     if (constraint_fields_present(js)) {
-        let tmpl = chat_template(cur_model())
+        let tmpl = chat_template(cur_text())
         spec <- read_constraint_spec(js, tools, tmpl.tool_call_open, tmpl.tool_call_close, tmpl.tool_mode)
         if (!empty(spec.err)) {
             bad_request(srv, writer, spec.err)
@@ -3692,6 +3775,11 @@ def private handle_chat_tail(srv : FrontLink; writer : WriterRef; js : JsonValue
         delete close
         delete think_marks
     }
+    if (render_only) {
+        respond(srv, writer, int(http_status.OK), "application/json",
+                "\{\"prompt\":{json_str(utf8_sanitize(spell_tokens(cur_text(), prompt)))},\"tokens\":[{join(prompt, ",")}]}")
+        return
+    }
     if (resume_rid != 0l && g_media_cover_probe && uncovered_media(prompt, refs, wants_no_cache(js))) {
         // a part this slot knows, under a prompt whose cached prefix stops short of it: the worker encodes it, and
         // the request resumes here with its rows
@@ -3799,7 +3887,7 @@ def private handle_completion(srv : FrontLink; req : FrontReq; writer : WriterRe
     let params = parse_sampling(js)
     let seed = request_seed(js)
     let max_new = clamp_max(js?["max_tokens"] ?? g_default_max_new)
-    var toks <- encode(cur_model(), prompt, true, false)
+    var toks <- encode(cur_text(), prompt, true, false)
     defer() { delete toks }
     // no template stops and no close: a raw completion runs to the budget, matching bare generate(), unless
     // the request's own `stop` ends it
@@ -7019,6 +7107,9 @@ let private ROUTES = fixed_array(
     RouteRow(path = "/translate", method = "POST", route = Route.text_translate),
     RouteRow(path = "/languages", method = "GET", route = Route.languages),
     RouteRow(path = "/v1/embeddings", method = "POST", route = Route.embeddings),
+    RouteRow(path = "/tokenize", method = "POST", route = Route.tokenize),
+    RouteRow(path = "/detokenize", method = "POST", route = Route.detokenize),
+    RouteRow(path = "/apply-template", method = "POST", route = Route.apply_template),
     RouteRow(path = "/v1/models/activate", method = "POST", route = Route.activate),
     RouteRow(path = "/v1/models/load", method = "POST", route = Route.load),
     RouteRow(path = "/v1/models/unload", method = "POST", route = Route.unload),
@@ -7366,6 +7457,8 @@ def private buffered_route(req : FrontReq; var resp : Reply) : http_status {   /
         refresh_speech_snapshot()
     }
     if (req.route == Route.models) return handle_models(resp)
+    if (req.route == Route.tokenize) return handle_tokenize(req, resp)
+    if (req.route == Route.detokenize) return handle_detokenize(req, resp)
     if (req.route == Route.activate) return handle_activate(req, resp)
     if (req.route == Route.load) return handle_model_load(req, resp)
     if (req.route == Route.unload) return handle_model_unload(req, resp)
@@ -7425,6 +7518,8 @@ def private engine_dispatch(req : FrontReq) {
     let writer = WriterRef(id = req.wid)
     if (req.route == Route.chat) {
         handle_chat(g_link, req, writer)
+    } elif (req.route == Route.apply_template) {
+        handle_chat(g_link, req, writer, true)
     } elif (req.route == Route.completion) {
         handle_completion(g_link, req, writer)
     } elif (speech_route(req.route)) {

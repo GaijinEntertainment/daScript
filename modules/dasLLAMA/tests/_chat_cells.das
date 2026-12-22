@@ -478,10 +478,12 @@ def private test_chat_xml_function_turns(t : T?; m : Model) {   // nolint:STYLE0
             let rep4_text = pieces_text(m, rep4)
             t |> success(find(rep4_text, "<|im_start|>assistant\n<think>\nI should switch it.\n</think>\n\nDone.<|im_end|>") >= 0, "the replayed turn: the plain header, the think block once, the answer")
             var openers = 0
-            var at = find(rep4_text, "<think>")
-            while (at >= 0) {
-                openers ++
-                at = find(rep4_text, "<think>", at + 1)
+            peek_data(rep4_text) $(d) {
+                var at = find(d, "<think>")
+                while (at >= 0) {
+                    openers ++
+                    at = find(d, "<think>", at + 1)
+                }
             }
             t |> equal(1, openers, "one think opener in the replay, not the generation prompt's and the block's")
             delete c4
@@ -975,6 +977,7 @@ def private test_chat_pending_cleared_on_consume(t : T?; m : Model) {
             // queued media dies with the turn it was queued for: rows an assistant-path consume
             // leaves armed would silently splice a stale image into a later unrelated turn
             c.n_image_rows = 2l   // planted: content is never read on this text path
+            c.image_rows |> reserve(8l)
             c.image_rows |> resize(8l)
             c.n_audio_rows = 3l   // both modalities: the consume clears each independently
             c.audio_rows |> resize(12l)

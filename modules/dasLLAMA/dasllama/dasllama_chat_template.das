@@ -33,6 +33,21 @@ def special_id(m : ModelText; name : string) : int64 => special_id(m.tok, name)
 //! The model's BOS token id (per the tokenizer metadata).
 def bos_id(m : ModelText) : int64 => bos_id(m.tok)
 
+//! How many tokens the vocabulary holds.
+def vocab_len(m : ModelText) : int64 =>
+    m.tok.kind == TokKind.bpe ? long_length(m.tok.bpe.vocab) : long_length(m.tok.spm.vocab)
+
+//! The text of `ids` with every control token spelled out, where `decode` leaves a BPE vocabulary's out of the reply.
+def spell_tokens(m : ModelText; ids : array<int64>) : string {
+    return decode_(m, ids) if (m.tok.kind != TokKind.bpe)
+    return build_string() $(var w) {
+        for (id in ids) {
+            let control = id >= 0l && id < vocab_len(m) && m.tok.bpe.token_type[id] == 3l
+            w |> write(control ? m.tok.bpe.vocab[id] : piece_(m, id))
+        }
+    }
+}
+
 // ===== Chat templates =====
 
 //! A chat-template part: literal `text`, a `special`-token spelling (the chat layer resolves it to an
