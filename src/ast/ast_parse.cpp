@@ -665,6 +665,11 @@ namespace das {
     static constexpr uint32_t SER_MAX_MACRO_DEPS = 4096u;
     static constexpr uint64_t FNV64A_SEED = 14695981039346656037ull;   // any nonzero constant serves: size (-1 absent vs 0 empty) already separates the states
 
+    bool isPlainIdentifier ( const string & name ) {
+        if ( name.empty() ) return false;
+        return isalpha(uint8_t(name[0])) || name[0]=='_';
+    }
+
     bool isBuiltinModulePresent ( const string & name ) {
         // allowPromoted: pairs with the `require ?guard` check, which also accepts shared das
         // modules compiled earlier in the process

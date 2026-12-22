@@ -33,4 +33,5 @@ namespace das {
     void recordCompiledModule ( AstSerializer * write, const FileAccessPtr & access, const string & fileName,
         const ProgramPtr & program, Module * module );
     bool isBuiltinModulePresent ( const string & name );
+    bool isPlainIdentifier ( const string & name );
 }
