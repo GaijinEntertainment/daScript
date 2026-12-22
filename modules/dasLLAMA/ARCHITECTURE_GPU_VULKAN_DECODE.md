@@ -59,7 +59,7 @@ a slot three ways and no other. From zero - a fresh session, or `dn_reset` - the
 slot on the card (`Session.dn_from_zero`, the `rdec_dn_own_zero` seat; the window chain zero-fills a fresh prompt's slots
 itself). From a prefill or a restored checkpoint row, the slot is already the session's and the bind names its key
 (`rdec_dn_prefill_own`). From the host pool, the checkpoint's own arrays are uploaded and the slot rebound to the key
-(`gpu_device_dn_import_`). An ownership call for a slot the session does not hold, with none of the three behind it,
+(`gpu_device_dn_import`). An ownership call for a slot the session does not hold, with none of the three behind it,
 panics by name (`dn_require_host_copy`): the state is in no array to bring up. `dn_state_len` / `dn_conv_len` answer the
 state's size for either kind of session, and a host snapshot of such a session is refused by name (`dn_state_to_host`) -
 its snapshot is the region's (`gpu_device_kv_snapshot`).

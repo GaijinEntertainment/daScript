@@ -266,7 +266,7 @@ def private host_table_touch_leg(t : T?; path, img : string; ple : bool) {
         moe_gpu_drop_model()
         remove(img)
     }) {
-        with_token_table_("host") {
+        with_token_table("host") {
             if (ple) {
                 var why = ""
                 try {

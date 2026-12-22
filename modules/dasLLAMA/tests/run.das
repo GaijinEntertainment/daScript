@@ -457,7 +457,8 @@ let MODULE_AREAS <- {
     "dasllama_tts_blocks" => "tts", "dasllama_tts_types" => "tts",
     "dasllama_exchange" => "infra", "dasllama_exchange_schema" => "infra", "dasllama_lint" => "infra",
     "dasllama_version" => "infra", "dasllama_fat_start" => "infra",
-    "dasllama_chat" => "llm,vision,audio", "dasllama_tools" => "llm,vision,audio",
+    "dasllama_chat" => "llm,vision,audio", "dasllama_chat_text" => "llm,vision,audio", "dasllama_chat_template" => "llm,vision,audio",
+    "dasllama_tools" => "llm,vision,audio",
     // an arch a media file's chat decoder loads through reaches that file's area: the vision and audio blocks load
     // gemma-3/4, Qwen2.5-Omni, Qwen3-VL, Qwen3-Omni, the canary (qwen3) and SmolLM2 (llama) decoders
     "dasllama_arch_gemma2" => "llm", "dasllama_arch_gemma3" => "llm,vision", "dasllama_arch_gemma4" => "llm,vision,audio",
@@ -562,6 +563,7 @@ let MODULE_WITNESSES <- {
     "dasllama_safetensors" => "test_gguf_shards.das,test_mlx_snapshot.das,test_mlx_qwen4exp.das,test_tokenizer.das",
     "dasllama_pretok" => TOKENIZER_WITNESSES, "dasllama_unicode" => TOKENIZER_WITNESSES,
     "dasllama_chat" => "test_chat.das,test_tool_formats.das,test_think_split.das,test_scheduler.das,test_dflash_drafter.das,test_gpu_resident_qwen3.das",
+    "dasllama_chat_text" => "test_chat.das,test_tool_formats.das,test_think_split.das,test_scheduler.das", "dasllama_chat_template" => "test_chat.das,test_tool_formats.das,test_think_split.das,test_scheduler.das",
     "dasllama_tools" => "test_chat.das,test_tool_formats.das,test_think_split.das,test_scheduler.das",
     "dasllama_attn_prefill" => "test_prefill.das,test_prefill_cpu_kernels.das,test_attn_span.das"
 }

@@ -208,7 +208,7 @@ host-cached session in the mirror codec stays served. Ahead of each engine call 
   (`prefix_state_match_len`, `prefix_match_len`); the device's is taken where it is as long - it costs no copy - and the pool's
   where it is longer: `prefix_attach_state_split` shares the checkpoint's pages into the carrier and lends its state to the
   scheduler's block, where `gpu_device_kv_import` binds a region to the session, takes the rows up and uploads the state from
-  the checkpoint's arrays into the region's slots as the session's own (`gpu_device_dn_import_`) - a discrete home's session has
+  the checkpoint's arrays into the region's slots as the session's own (`gpu_device_dn_import`) - a discrete home's session has
   no host array for it (`ARCHITECTURE_GPU_VULKAN_DECODE.md#dn-step-owner`). A dense model attaches pages the usual way (`prefix_attach`) into the carrier.
 - **Budget.** The pool is the host cache, so its bounds are `--prefix-state-mb` and `--prefix-states` with their accounting -
   every snapshot plus each held page once - and their order: tails used longest ago first, openings only when no tail stands

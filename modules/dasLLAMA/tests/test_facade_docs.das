@@ -33,6 +33,8 @@ let ENGINE_FILES = [
     "modules/dasLLAMA/dasllama/dasllama_dflash.das",    // attach_block_drafter_ / detach_block_drafter_ / block_drafter_attached_
     "modules/dasLLAMA/dasllama/dasllama_prefix.das",
     "modules/dasLLAMA/dasllama/dasllama_chat.das",
+    "modules/dasLLAMA/dasllama/dasllama_chat_text.das",
+    "modules/dasLLAMA/dasllama/dasllama_chat_template.das",   // encode_ / decode_ / piece_
     "modules/dasLLAMA/dasllama/dasllama_gemma4uv.das",   // encode_image_ (the vision splice's encode half)
     "modules/dasLLAMA/dasllama/dasllama_audio_embedder.das",   // encode_audio_ (encode_image_'s audio twin)
     "modules/dasLLAMA/dasllama/dasllama_math.das",   // setup_dasllama_jobque_ + the dispatch knobs

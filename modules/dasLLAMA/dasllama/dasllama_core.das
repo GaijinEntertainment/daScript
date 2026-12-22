@@ -237,19 +237,19 @@ def prefix_held_groups(cache : PrefixCache) : int64 {
     return prefix_held_groups_(cache)
 }
 
-def encode(model : Model; text : string; add_special = true; parse_special = false) : array<int64> {
+def encode(model : ModelText; text : string; add_special = true; parse_special = false) : array<int64> {
     //! Encode ``text`` to token ids with the model's tokenizer. ``add_special`` prepends BOS where the
     //! model expects one. ``parse_special`` is reserved and not yet honored — special tokens reach the
     //! model as atomic ids from the chat layer's template renderer, never by spelling them in text.
     return <- encode_(model, text, add_special, parse_special)
 }
 
-def decode(model : Model; ids : array<int64>) : string {
+def decode(model : ModelText; ids : array<int64>) : string {
     //! Decode a token-id sequence back to text with the model's tokenizer.
     return decode_(model, ids)
 }
 
-def piece(model : Model; id : int64) : string {
+def piece(model : ModelText; id : int64) : string {
     //! Decode a single token to its text piece — the streaming counterpart of ``decode``.
     return piece_(model, id)
 }
@@ -473,14 +473,14 @@ def create_chat(model : Model; var embedder : VisionEmbedder; system : string = 
     return <- create_chat_(model, embedder, system, max_new, kv_dtype)
 }
 
-def create_chat_renderer(model : Model; system : string = ""; max_new : int64 = 256l) : ChatSession {
+def create_chat_renderer(model : ModelText; system : string = ""; max_new : int64 = 256l) : ChatText {
     //! ``create_chat``'s RENDER-ONLY twin: resolves the template/stop ids/turn close but creates NO
     //! KV session — a queued request can render its whole prompt holding tokens only, no cache
     //! memory. It cannot ``respond``/``eval``.
     return <- create_chat_renderer_(model, system, max_new)
 }
 
-def add_user(var chat : ChatSession; text : string) {
+def add_user(var chat : ChatText; text : string) {
     //! Queue a user message for the next ``respond``.
     add_user_(chat, text)
 }
@@ -505,7 +505,7 @@ def set_chat_date(date : string) {
     set_chat_date_(date)
 }
 
-def add_user_span(model : Model; var chat : ChatSession; key : uint64; n_rows : int64; text_before : int; is_image : bool; bare : bool = false) {
+def add_user_span(model : ModelText; var chat : ChatText; key : uint64; n_rows : int64; text_before : int; is_image : bool; bare : bool = false) {
     //! Mark the pending user turn as carrying a media span inline: ``render_turn`` and ``render_assistant`` then lay
     //! ``n_rows`` position ids (``media_position_id`` over the media's content ``key``) where the media sits,
     //! ``text_before`` bytes into the turn's text. The rows themselves are the caller's to eval at those positions.
@@ -556,121 +556,121 @@ def caps(model : Model) : LlmCaps {
     return caps_(model)
 }
 
-def render_turn(model : Model; chat : ChatSession) : array<int64> {
+def render_turn(model : ModelText; chat : ChatText) : array<int64> {
     //! Render the next turn's prefill token ids — BOS + system on the first turn, then the user turn
     //! and the generation prompt — WITHOUT running the model. For inspection, token budgeting, tests.
     return <- render_turn_(model, chat)
 }
 
-def render_turn_marked(model : Model; chat : ChatSession) : RenderedTurn {
+def render_turn_marked(model : ModelText; chat : ChatText) : RenderedTurn {
     //! ``render_turn`` with its opening marked: ``opening`` leading tokens - BOS, prelude and the system turn of a
     //! conversation's first turn - are the same for any user text, so a prefix cache can checkpoint there.
     return <- render_turn_marked_(model, chat)
 }
 
-def render_turn_image(model : Model; chat : ChatSession; var head : array<int64>; var tail : array<int64>; text_before : int = 0) {
+def render_turn_image(model : ModelText; chat : ChatText; var head : array<int64>; var tail : array<int64>; text_before : int = 0) {
     //! ``render_turn``'s IMAGE twin: the two token spans that bracket the image soft-token splice — ``head`` before the
     //! rows, ``tail`` after. Render-only (no KV, no embedder): the rows come from ``encode_image``.
     //! ``text_before`` bytes of the user text render ahead of the image (0: the image leads the turn).
     render_turn_image_(model, chat, head, tail, text_before)
 }
 
-def render_turn_audio(model : Model; chat : ChatSession; var head : array<int64>; var tail : array<int64>; text_before : int = 0) {
+def render_turn_audio(model : ModelText; chat : ChatText; var head : array<int64>; var tail : array<int64>; text_before : int = 0) {
     //! ``render_turn``'s AUDIO twin: the same two-span contract around the audio soft-token splice
     //! (the template's audio span markers). Render-only (no KV, no encoder): the rows come from
     //! ``encode_audio``, and a scheduler prefills head, rows, tail. ``text_before`` as in ``render_turn_image``.
     render_turn_audio_(model, chat, head, tail, text_before)
 }
 
-def render_assistant(model : Model; var chat : ChatSession; text : string; var out : array<int64>; reasoning : string = "") {
+def render_assistant(model : ModelText; var chat : ChatText; text : string; var out : array<int64>; reasoning : string = "") {
     //! ``add_assistant``'s render half: appends the exact token stream a known reply prefills to ``out``
     //! WITHOUT running the model, advancing the transcript like ``add_assistant`` (a ``create_chat_renderer``
     //! chat replays history with no KV). ``reasoning`` renders in its think block under ``set_preserve_thinking``.
     render_assistant_(model, chat, text, out, reasoning)
 }
 
-def render_user(model : Model; var chat : ChatSession; var out : array<int64>) {
+def render_user(model : ModelText; var chat : ChatText; var out : array<int64>) {
     //! Render the pending user turn alone and consume it, with no generation prompt: the turn a user message
     //! that follows another user message makes, as every template writes them one after the other. Precondition:
     //! a user message pending; a no-op otherwise.
     render_user_(model, chat, out)
 }
 
-def render_close(model : Model; chat : ChatSession) : array<int64> {
+def render_close(model : ModelText; chat : ChatText) : array<int64> {
     //! The tokens that TERMINATE an assistant turn (what ``respond`` evals after the reply) — for
     //! schedulers that close a finished stream's turn themselves.
     return <- render_close_(model, chat)
 }
 
-def set_tools(var chat : ChatSession; var tools : array<string>) {
+def set_tools(var chat : ChatText; var tools : array<string>) {
     //! Declare the conversation's tools (verbatim OpenAI ``tools[]`` JSON objects, moved in)
     //! BEFORE the first turn renders — the system turn carries the family's tool block. Families
     //! with no tool format (``tmpl.tool_mode`` none) ignore them.
     set_tools_(chat, tools)
 }
 
-def add_tool_results(var chat : ChatSession; results : array<string>) {
+def add_tool_results(var chat : ChatText; results : array<string>) {
     //! Queue tool results as the next pending turn — the reply to an assistant turn that called
     //! tools. Call in place of ``add_user``, then ``respond``/``render_turn`` as usual.
     add_tool_results_(chat, results)
 }
 
-def add_tool_results(var chat : ChatSession; results : array<string>; names : array<string>) {
+def add_tool_results(var chat : ChatText; results : array<string>; names : array<string>) {
     //! ``add_tool_results`` with each result's function NAME known (e.g. mapped back from its
     //! ``tool_call_id``) — the name-spelling framings (harmony, gemma-4) then pair results
     //! correctly even out of call order. An empty name slot falls back to the last call set.
     add_tool_results_(chat, results, names)
 }
 
-def parse_calls(chat : ChatSession; reply : string) : ToolReply {
+def parse_calls(chat : ChatText; reply : string) : ToolReply {
     //! Parse a complete reply per the model family's wire format into a ToolReply — the reasoning
     //! span, the content, and the calls with arguments normalized to JSON object text. A family with
     //! no tool format returns the reasoning/content split alone (safe on every reply); the buffered twin of the server's streaming parse.
     return <- parse_calls_(chat, reply)
 }
 
-def set_thinking(var chat : ChatSession; on : bool) {
+def set_thinking(var chat : ChatText; on : bool) {
     //! Toggle reasoning for a hybrid thinking model (Qwen3 family): ``false`` appends the
     //! template's empty think block so the model answers directly. No-op without a suppress
     //! form or think specials in the vocab; default is on.
     set_thinking_(chat, on)
 }
 
-def set_preserve_thinking(var chat : ChatSession; on : bool) {
+def set_preserve_thinking(var chat : ChatText; on : bool) {
     //! ``true`` makes every replayed assistant turn carry its think block - its ``reasoning`` between the template's
     //! markers, the empty block when it had none - so a replayed transcript renders the tokens the model generated and a
     //! prefix cache matches through it. No-op where ``set_thinking`` is; default off, on where the template keeps reasoning (Qwen4).
     set_preserve_thinking_(chat, on)
 }
 
-def set_reasoning_effort(var chat : ChatSession; effort : string) {
+def set_reasoning_effort(var chat : ChatText; effort : string) {
     //! The reasoning level the next turn asks for, on the families whose template states one - gpt-oss (harmony): ``low``,
     //! ``medium`` or ``high``, unset following ``set_thinking`` (``medium`` on, ``low`` off); Qwen4: ``xhigh``, ``high`` (its
     //! default) or ``low``, and ``off`` or ``none`` ends its thinking. No-op on every other family.
     set_reasoning_effort_(chat, effort)
 }
 
-def render_assistant_calls(model : Model; var chat : ChatSession; text : string; calls : array<string>; var out : array<int64>; reasoning : string = "") {
+def render_assistant_calls(model : ModelText; var chat : ChatText; text : string; calls : array<string>; var out : array<int64>; reasoning : string = "") {
     //! ``render_assistant``'s tool-calling twin: replay an assistant turn that emitted tool calls
     //! (verbatim ``\{"name":…,"arguments":…}`` objects) plus any ``text`` alongside.
     render_assistant_calls_(model, chat, text, calls, out, reasoning)
 }
 
-def effective_stop_ids(chat : ChatSession) : array<int64> {
+def effective_stop_ids(chat : ChatText) : array<int64> {
     //! Every stop id for the NEXT generation as one list: the template's stops plus the
     //! thinking-off extras while thinking is off. A scheduler that stops streams itself reads
     //! ``turn_stop_ids`` and runs the extras through ``nothink_stop_here`` instead.
     return <- effective_stop_ids_(chat)
 }
 
-def turn_stop_ids(chat : ChatSession) : array<int64> {
+def turn_stop_ids(chat : ChatText) : array<int64> {
     //! The template's own stop ids for the NEXT generation (``<turn|>``, ``<eos>`` and their
     //! kin): a token among them ends the turn outright. The thinking-off extras are the
     //! ``make_nothink_guard`` guard's.
     return <- turn_stop_ids_(chat)
 }
 
-def make_nothink_guard(chat : ChatSession) : NothinkStopGuard {
+def make_nothink_guard(chat : ChatText) : NothinkStopGuard {
     //! The instruct-mode stop guard for ``chat``'s next turn over the family's channel markers
     //! (gemma-4): unarmed on a thinking turn. Feed every sampled token through
     //! ``nothink_stop_here`` after the ``turn_stop_ids`` check.
@@ -683,21 +683,21 @@ def nothink_stop_here(var guard : NothinkStopGuard; id : int64; piece : string) 
     return nothink_stop_here_(guard, id, piece)
 }
 
-def split_reasoning(chat : ChatSession; reply : string) : ThinkSplit {
+def split_reasoning(chat : ChatText; reply : string) : ThinkSplit {
     //! Split a complete reply at its reasoning boundary per the model family's reply format
     //! (``<think>`` pair, Harmony channels, gemma-4's thought channel). Both halves come back
     //! stripped when a reasoning span is found; a reply with no reasoning passes through untouched.
     return split_reasoning_(chat, reply)
 }
 
-def make_think_stream(chat : ChatSession) : ThinkStream {
+def make_think_stream(chat : ChatText) : ThinkStream {
     //! The incremental reasoning/content splitter for ``chat``'s next turn (``think_feed`` per
     //! piece, ``think_finish`` at the end). Armed when the turn thinks, and on an instruct turn of
     //! a family with guarded channel markers (gemma-4); else a pass-through stream.
     return make_think_stream_(chat)
 }
 
-def think_budget_marks(model : Model; chat : ChatSession) : ThinkBudgetMarks {
+def think_budget_marks(model : ModelText; chat : ChatText) : ThinkBudgetMarks {
     //! The token marks a reasoning budget acts on for ``chat``'s next turn (``ThinkBudgetMarks``): the span's open token,
     //! the close tokens a scheduler forces at a stream's ``think_budget`` (the family's close special; harmony's end mark
     //! and final-channel header), and whether the prompt opened the span. Empty where the turn does not think.
@@ -1269,7 +1269,7 @@ def gpu_device_kv_import(model : Model; var session : Session; var host : Sessio
         session.dn_pos = 0l
         return false
     }
-    gpu_device_dn_import_(session, snap)
+    gpu_device_dn_import(session, snap)
     return true
 }
 

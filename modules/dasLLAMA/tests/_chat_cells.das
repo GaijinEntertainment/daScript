@@ -1012,8 +1012,6 @@ def private render_seam_cell(t : T?; m : Model) {
             render_assistant(m, b, "One, two, three.", toks)
             add_user(b, "And four?")
             render_assistant(m, b, "Four.", toks)
-            t |> equal(length(b.session.key_cache), 0, "renderer chat allocates no KV")
-            t |> equal(b.session.n_past, 0l, "renderer chat never evals")
             t |> equal(a.session.n_past, long_length(toks), "rendered token count == evaled positions")
             t |> equal(length(b.history), length(a.history), "transcripts advance in lockstep")
             t |> equal(b.pending, "", "render_assistant consumed the pending text")

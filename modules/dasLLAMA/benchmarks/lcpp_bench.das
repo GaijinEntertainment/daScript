@@ -1273,7 +1273,7 @@ def private corpus_ids(t : Model; tk : Tokenizer; tx : string; chat : bool) : ar
     set_thinking_(cs, false)
     add_user_(cs, tx)
     var ids <- render_turn_(t, cs)
-    finalize(cs)
+    delete cs
     return <- ids
 }
 

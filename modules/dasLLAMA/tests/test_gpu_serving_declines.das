@@ -3155,7 +3155,7 @@ def test_resident_pool_after_table(t : T?) {
 [test(description = "A hyper-connection model's plan sets its token table aside on the card only where every routed layer's experts sit there: with experts on the host the N-row command, the table's one reader, has no form, so the plan leaves the table's room to the hot pool; with no tier's seat for the gather it sets none aside at all")]
 def test_resident_table_wants_card_experts(t : T?) {
     let seat_was = rdec_hc_emb_gather_installed()
-    with_token_table_("auto") {
+    with_token_table("auto") {
         install_rdec_hc_emb_gather(true)
         let hc = Config(hyper_conn = true)
         t |> success(resident_emb_plan_want(hc, 0l), "every expert on the card: the table is set aside")
