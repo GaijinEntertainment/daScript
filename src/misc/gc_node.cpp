@@ -1,7 +1,7 @@
 #include "daScript/misc/platform.h"
 #include "daScript/misc/gc_node.h"
 #include "daScript/misc/crash_handler.h"
-#include "daScript/misc/env_cfg.h"
+#include "env_cfg.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
