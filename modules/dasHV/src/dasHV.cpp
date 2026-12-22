@@ -337,6 +337,9 @@ void das_hv_set_log_file ( const char * path ) {
     if ( hv_log_unrouted ) hlog_set_handler(named ? nullptr : discard_hv_log);
 }
 
+// modules/dasHV/ARCHITECTURE.md#no-tls-build
+bool das_hv_has_tls () { return HV_WITH_SSL; }
+
 bool das_wsc_is_connected ( Handle<hv::WebSocketClient> h ) {
     auto p = HandleRegistry<hv::WebSocketClient>::instance().lookup(h);
     if ( !p ) return false;
@@ -856,6 +859,7 @@ static WebServer_Adapter * lookup_server ( Handle<hv::WebSocketServer> h ) {
 
 Handle<hv::WebSocketServer> makeWebSocketServer ( int port, int httpsPort, const char * pathToCert, const void * pClass, const StructInfo * info, Context * context, LineInfoArg * at ) {
     if ( httpsPort ) {
+        if ( !das_hv_has_tls() ) context->throw_error_at(at, "libHV: no HTTPS on port %i, dasHV is built without TLS (DAS_HV_OPENSSL_DISABLED)", httpsPort);
         hssl_ctx_init_param_t param;
         memset(&param, 0, sizeof(param));
         string crt_root = pathToCert ? pathToCert : getDasRoot() + "/modules/dasHV/cert";
@@ -1941,6 +1945,8 @@ public:
         addExtern<DAS_BIND_FUN(das_hv_set_log_file)>(*this, lib, "hv_set_log_file",
             SideEffects::modifyExternal, "das_hv_set_log_file")
                 ->args({"path"});
+        addExtern<DAS_BIND_FUN(das_hv_has_tls)>(*this, lib, "has_tls",
+            SideEffects::accessExternal, "das_hv_has_tls");
         // client — handle-backed
         addHandleAnnotation<hv::WebSocketClient>(this, lib, "WebSocketClient",
             "destroy_web_socket_client", "das::Handle<hv::WebSocketClient>");

@@ -1,0 +1,1 @@
+Answers whether dasHV was built with TLS. When it was not (``-DDAS_HV_OPENSSL_DISABLED=ON``), every ``https://`` request and ``wss://`` connection fails, and ``init_wss`` panics when it is given an HTTPS port.

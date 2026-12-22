@@ -1,0 +1,3 @@
+// Excerpts from pinned libhv 7ed167ce, used to test patch anchors.
+
+    fprintf(stderr, "Please recompile WITH_SSL.\n");

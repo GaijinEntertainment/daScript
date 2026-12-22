@@ -1294,6 +1294,10 @@ The DASHV module provides HTTP and WebSocket networking built on top of the `lib
 
 - `hv_set_log_file` - Sends libhv's own log to a daily file <path>.YYYYMMDD.log (the directory must exist).
 
+### Build capabilities
+
+- `has_tls` - Answers whether dasHV was built with TLS.
+
 ## openai_common
 
 A pure-daslang client for OpenAI-compatible REST APIs — OpenAI itself, plus any server that speaks the same surface (Ollama, OpenRouter, Kokoro, LM Studio, vLLM, …). Built on `dashv` for HTTP and `daslib/json_boost` for serialization.

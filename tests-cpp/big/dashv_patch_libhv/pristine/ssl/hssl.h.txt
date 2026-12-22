@@ -1,0 +1,13 @@
+// Excerpts from pinned libhv 7ed167ce, used to test patch anchors.
+
+#ifdef OS_WIN
+    #define WITH_WINTLS
+    #ifdef _MSC_VER
+        #pragma comment(lib, "secur32.lib")
+        #pragma comment(lib, "crypt32.lib")
+    #endif
+#elif defined(OS_DARWIN)
+    #define WITH_APPLETLS
+#else
+    #define HV_WITHOUT_SSL
+#endif

@@ -149,6 +149,10 @@ def section_trusted(https_url : string) {
 [export]
 def main() {
     print("HV-08: HTTPS / WSS server with TLS\n\n")
+    if (!has_tls()) {
+        print("This dasHV was built without TLS (DAS_HV_OPENSSL_DISABLED).\n")
+        return
+    }
     with_wss_server(SERVER_PORT, SERVER_HTTPS_PORT) $(http_url, https_url) {
         section_plain_http(http_url)
         if (empty(certificate_dir())) {

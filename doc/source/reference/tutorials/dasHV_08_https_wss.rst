@@ -51,8 +51,10 @@ The Certificate
    server->init_wss(18091, 18443, "/path/certs")  // your own crt/key
 
 TLS requires that dasHV was built with OpenSSL (the build enables it by
-default). If the certificate files cannot be loaded, ``init_wss`` reports an
-error naming the expected ``server.crt`` / ``server.key`` paths.
+default, and ``-DDAS_HV_OPENSSL_DISABLED=ON`` turns it off). ``has_tls()``
+answers whether it was; without it ``init_wss`` panics. If the certificate
+files cannot be loaded, ``init_wss`` reports an error naming the expected
+``server.crt`` / ``server.key`` paths.
 
 The Client Checks the Certificate
 =================================

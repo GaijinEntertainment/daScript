@@ -102,6 +102,15 @@ fails with an error, the request fails, and the das caller gets a null response,
 for a refused connection. A supervisor that polls the health of a child it has just ended
 (`utils/watchdog`) depends on this.
 
+## A build without OpenSSL has no TLS {#no-tls-build}
+
+libhv built without OpenSSL falls back to the platform's own TLS: SChannel on Windows, which accepts any
+certificate, and Secure Transport on macOS, which checks one only when the caller asks. The certificate and host name
+checks dasHV promises live in the OpenSSL backend. Under `DAS_HV_OPENSSL_DISABLED` `patch_libhv_tls.cmake` therefore
+selects libhv's empty backend on every platform. That backend creates no TLS context, so every TLS call fails before
+a byte is sent. `has_tls` asks libhv which backend it was built with, so the answer is the library's and not a
+second flag.
+
 ## libhv is linked in one group with OpenSSL
 
 `libhv.a` is a file the build names by path, so CMake knows nothing it depends on, and it writes
