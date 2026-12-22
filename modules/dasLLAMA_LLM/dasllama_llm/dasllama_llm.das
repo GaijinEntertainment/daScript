@@ -132,7 +132,9 @@ struct StreamEnd {
 
 //! The model's words, on the CPU
 class LlmText {
-    def abstract const piece(tok : int64) : string
+    //! what prompts render and replies are read off; null = the caller holds the `Model` this text is of
+    def const words : ModelText const? => null
+    def const piece(tok : int64) : string => piece(*words(), tok)
 }
 
 class LlmModel {

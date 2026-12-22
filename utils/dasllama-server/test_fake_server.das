@@ -25,8 +25,10 @@ def private with_fake_server(port : int; recurrent : bool; depth : int64; ctx : 
     var ready = false
     with_job_status(1) $(finished) {
         new_thread() @() {
-            var words <- fake_words(ctx)
-            set_model(words, "fake", new FakeModel(recurrent = recurrent, depth = depth, from = FAKE_WORDS, ctx = ctx, pause_ms = 2u))
+            var shell = Model()   // no words in it: the server renders with the served model's own
+            shell.config.seq_len = ctx
+            shell.config.dim = 8l
+            set_model(shell, "fake", new FakeModel(recurrent = recurrent, depth = depth, from = FAKE_WORDS, ctx = ctx, pause_ms = 2u))
             set_default_max_tokens(4l)
             run_server(port)
             finished |> notify_and_release
@@ -77,7 +79,7 @@ def private expected(prompt : array<int64>; n : int64) : string {
 }
 
 //! the prompt a chat of `said` - user, assistant, user, .. - renders to
-def private rendered(words : Model; said : array<string>) : array<int64> {
+def private rendered(words : ModelText; said : array<string>) : array<int64> {
     var chat <- create_chat_renderer(words, "", 1l)
     var out : array<int64>
     for (i in range(length(said) / 2)) {
@@ -102,7 +104,7 @@ def private long_text(k : int) : string => build_string() $(var w) {
     }
 }
 
-def private fake_chat(t : T?; base_url : string; words : Model; kind : string) {
+def private fake_chat(t : T?; base_url : string; words : ModelText; kind : string) {
     var said <- ["Where is it?"]
     said |> reserve(9)
     var before = 0l
@@ -118,6 +120,68 @@ def private fake_chat(t : T?; base_url : string; words : Model; kind : string) {
         said |> push("And item {turn}?")
     }
     delete said
+}
+
+struct Rendered {
+    status : int
+    prompt : string
+    tokens : array<int64>
+}
+
+//! a text route's answer: `prompt` is the text it holds, whatever the route calls it
+def private ask_text(base_url, route, body : string) : Rendered {
+    var out = Rendered()
+    POST("{base_url}{route}", body) $(resp) {
+        return if (resp == null)
+        out.status = int(resp.status_code)
+        var err = ""
+        var js = read_json(string(resp.body), err)
+        return if (js == null)
+        out.prompt = clone_string(js?["prompt"] ?? (js?["content"] ?? ""))
+        let toks = js?["tokens"]
+        if (toks != null && toks.value is _array) {
+            out.tokens <- [for (v in toks.value as _array); v ?? -1l]
+        }
+        unsafe {
+            delete js
+        }
+    }
+    return <- out
+}
+
+//! /tokenize and /detokenize: the served model's own words, there and back
+def private fake_tokenize(t : T?; base_url : string; words : ModelText) {
+    let text = "item 7; t42 \u00e9"
+    var inscope bare <- encode(words, text, false, false)
+    var inscope got <- ask_text(base_url, "/tokenize", "\{\"content\":\"{text}\"}")
+    t |> equal(got.status, 200)
+    t |> equal(join(got.tokens, " "), join(bare, " "))
+    var inscope opened <- ask_text(base_url, "/tokenize", "\{\"content\":\"{text}\",\"add_special\":true}")
+    t |> equal(join(opened.tokens, " "), "1 {join(bare, " ")}", "add_special puts the BOS ahead")
+    var inscope back <- ask_text(base_url, "/detokenize", "\{\"tokens\":[{join(got.tokens, ",")}]}")
+    t |> equal(back.prompt, text)
+}
+
+//! /apply-template: the prompt the chat route runs
+def private fake_template(t : T?; base_url : string; words : ModelText) {
+    let said <- ["Where is it?", "Here.", "And item 3?"]
+    let body = chat_body(said, ",\"max_tokens\":1")
+    var inscope want <- rendered(words, said)
+    var inscope got <- ask_text(base_url, "/apply-template", body)
+    t |> equal(join(got.tokens, " "), join(want, " "))
+    t |> equal(got.prompt, spell_tokens(words, want))
+    t |> success(find(got.prompt, "</s>") > 0, "a control token is spelled out")
+    t |> equal(ask(base_url, "/v1/chat/completions", body).prompt, long_length(got.tokens))
+}
+
+def private fake_text_refusals(t : T?; base_url : string) {
+    t |> equal(ask_text(base_url, "/tokenize", "\{\"content\":7}").status, 400)
+    t |> equal(ask_text(base_url, "/tokenize", "\{").status, 400)
+    t |> equal(ask_text(base_url, "/tokenize", "\{\"model\":\"nobody\",\"content\":\"a\"}").status, 404)
+    t |> equal(ask_text(base_url, "/detokenize", "\{\"tokens\":[1,1000]}").status, 400, "the vocabulary ends at 999")
+    t |> equal(ask_text(base_url, "/detokenize", "\{\"tokens\":\"1\"}").status, 400)
+    t |> equal(ask_text(base_url, "/apply-template", "\{\"messages\":7}").status, 400)
+    t |> equal(ask_text(base_url, "/apply-template", "\{\"messages\":[\{\"role\":\"user\",\"content\":[\{\"type\":\"image_url\",\"image_url\":\{\"url\":\"data:,x\"}}]}]}").status, 400)
 }
 
 def private fake_together(t : T?; base_url : string) {
@@ -157,7 +221,7 @@ def private fake_together(t : T?; base_url : string) {
     }
 }
 
-def private fake_one_by_one(t : T?; base_url : string; words : Model) {
+def private fake_one_by_one(t : T?; base_url : string; words : ModelText) {
     let text = "Say something short."
     var inscope prompt <- encode(words, text, true, false)
     let whole = expected(prompt, 12l)
@@ -201,7 +265,7 @@ def private fake_one_by_one(t : T?; base_url : string; words : Model) {
     }
 }
 
-[test(description = "The whole server over the fake model, no model file: chats, twelve clients at once, streaming, stop strings, a refused prompt and a dropped cache each give the reply a client computes for its own prompt, on a model that resumes anywhere and on one that drafts and resumes at checkpoints", timeout = 300, standalone = "a CI target runs it under the JIT, where the folder's other server tests need a model file")]
+[test(description = "The whole server over the fake model, no model file: chats, twelve clients at once, streaming, stop strings, a refused prompt and a dropped cache each give the reply a client computes for its own prompt, and the text routes its tokens, on a model that resumes anywhere and on one that drafts and resumes at checkpoints", timeout = 300, standalone = "a CI target runs it under the JIT, where the folder's other server tests need a model file")]
 def test_fake_server(t : T?) {
     for (hard in [false, true]) {
         let ready = with_fake_server(TEST_PORT + (hard ? 1 : 0), hard, hard ? 4l : 1l, 4096l) $(base_url) {
@@ -211,6 +275,9 @@ def test_fake_server(t : T?) {
                 fake_together(t, base_url)
             }
             fake_one_by_one(t, base_url, words)
+            fake_tokenize(t, base_url, words)
+            fake_template(t, base_url, words)
+            fake_text_refusals(t, base_url)
             delete words
         }
         t |> success(ready, "the server came up")

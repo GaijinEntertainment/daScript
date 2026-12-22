@@ -682,6 +682,15 @@ Endpoints
      - ``/v1/completions``
      - Raw completion; ``stream: true`` gives SSE, else buffered; the same ``stream_options.include_usage`` closing chunk as the chat route
    * - ``POST``
+     - ``/tokenize``
+     - The tokens of ``content``, with no chat template around it: ``{tokens: [ids]}``; ``add_special: true`` puts the BOS the vocabulary asks for ahead
+   * - ``POST``
+     - ``/detokenize``
+     - The text of ``tokens``, control tokens spelled out: ``{content}``; ``400`` on an id the vocabulary does not hold
+   * - ``POST``
+     - ``/apply-template``
+     - The prompt a chat request renders to, and nothing run: takes the body of ``/v1/chat/completions``, replies ``{prompt, tokens}``. Text parts only
+   * - ``POST``
      - ``/v1/embeddings``
      - L2-normalized sentence embeddings, pooled the way the model's file asks (``pooling_type``:
        last token for Qwen3-Embedding, mean for a chat model); ``pooling`` (``mean`` | ``cls`` |

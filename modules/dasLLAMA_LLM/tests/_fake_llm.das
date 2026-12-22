@@ -3,7 +3,7 @@ options _dasllama_internal = true
 module _fake_llm shared public
 
 require dasllama_llm/dasllama_llm public
-require dasllama/dasllama   // Model: the words the prompt renderers read
+require dasllama/dasllama   // ModelText: the words the prompt renderers read
 require dasllama/dasllama_tokenizer
 require daslib/fio
 require math
@@ -45,11 +45,9 @@ def lone(prompt : array<int64>; n : int64; at : int64 = 0l; forced : array<int64
 
 let FAKE_WORDS = 349l   //! the first of the vocabulary's words: a token from here on reads " t<its number>" and encodes back to itself
 
-//! A `Model` that is its words alone - a SentencePiece vocabulary of 1000 with a zephyr template -, for the callers that render prompts
-def fake_words(ctx : int64 = 4096l) : Model {
-    var m = Model(arch = "llama")
-    m.config.seq_len = ctx
-    m.config.dim = 8l
+//! a SentencePiece vocabulary of 1000 with a zephyr template
+def fake_words : ModelText {
+    var m = ModelText(arch = "llama")
     m.tok.kind = TokKind.spm
     var tk & = unsafe(m.tok.spm)
     tk.add_space_prefix = false
@@ -64,8 +62,9 @@ def fake_words(ctx : int64 = 4096l) : Model {
     return <- m
 }
 
-//! a token's piece, as `fake_words` spells its words
 class FakeText : LlmText {
+    said : ModelText <- fake_words()
+    def override const words : ModelText const? => unsafe(addr(said))
     def override const piece(tok : int64) : string => " t{tok}"
 }
 
