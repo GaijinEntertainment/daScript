@@ -264,7 +264,7 @@ def private batched_row_nextn_plain(t : T?; tr : Model) {   // nolint:LINT012,LI
             scheduler_step(tr, sch, events)
             delete events
         }
-        for (st in sch.streams) {
+        for (st in sch.eng.rows) {
             //! the encode-ahead pipeline lands a step at the next step's start, so the carry trails n_past by at most one
             t |> success(st.session.mtp_h_pos1 >= st.session.n_past - 1l && st.session.n_past > 36l, "stream {st.id}: the plain batched steps landed the row's post-norm hidden as the carry (h_pos1 {st.session.mtp_h_pos1}, n_past {st.session.n_past})")
         }
@@ -394,7 +394,7 @@ def private kv_regions_stated_cell(t : T?; var tr : Model) {   // nolint:LINT012
             var one_s <- streams_scheduler(tr, 1l, KV_REGIONS_CTX)
             var two_s <- streams_scheduler(tr, 2l, KV_REGIONS_CTX)
             t |> equal(metal_kv_sessions_asked(), 3l, "both schedulers' streams are stated: three regions asked")
-            t |> success(one_s.device_kv && two_s.device_kv, "a Metal-image model's schedulers start in device mode")
+            t |> success(one_s.eng.device_kv && two_s.eng.device_kv, "a Metal-image model's schedulers start in device mode")
             t |> success(!set_device_kv(one_s, false), "the idle one-stream scheduler turns the mode off: the control")
             var none : array<int64>
             var events : array<SchedEvent>
@@ -740,9 +740,9 @@ def private device_mode_turns_rows(t : T?; tr : Model; rows : int) {   // nolint
             let kind = device ? "device mode" : "the mode off"
             var sch <- create_scheduler(tr, 1l, 4l, 64l, 0l, 0l, KVDtype.f16, false, 64l)
             if (rows > 0) {
-                t |> equal(sch.slice_ckpt_rows, int64(rows), "{kind}: the scheduler's slices keep the checkpoint rows asked")
+                t |> equal(sch.eng.slice_ckpt_rows, int64(rows), "{kind}: the scheduler's slices keep the checkpoint rows asked")
             } else {
-                t |> success(sch.slice_ckpt_rows >= 1l && sch.slice_ckpt_rows <= int64(RDEC_DN_SNAPS), "{kind}: unasked, the pick keeps 1 to {RDEC_DN_SNAPS} rows ({sch.slice_ckpt_rows}: the knob's, or the most the device holds)")
+                t |> success(sch.eng.slice_ckpt_rows >= 1l && sch.eng.slice_ckpt_rows <= int64(RDEC_DN_SNAPS), "{kind}: unasked, the pick keeps 1 to {RDEC_DN_SNAPS} rows ({sch.eng.slice_ckpt_rows}: the knob's, or the most the device holds)")
             }
             t |> equal(set_device_kv(sch, device), device, "{kind}: an idle scheduler takes the mode")
             var events : array<SchedEvent>
@@ -974,7 +974,7 @@ def private paged_mtp(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the bo
         for (page_rows in [0l, 64l]) {
             let kind = page_rows == 0l ? "flat" : "paged"
             var sch <- create_scheduler(tr, 1l, 4l, 64l, page_rows, 0l, KVDtype.f16, true)
-            t |> success(!sch.paged && sch.pooled == (page_rows > 0l), "{kind}: a Metal-image model's streams take no page - their K/V lives on the device - and the pages asked stand behind the regions")
+            t |> success(!sch.eng.paged && sch.eng.pooled == (page_rows > 0l), "{kind}: a Metal-image model's streams take no page - their K/V lives on the device - and the pages asked stand behind the regions")
             var events : array<SchedEvent>
             t |> success(submit(tr, sch, make_req(1l, prompt, greedy, PAGED_MTP_NEW, none)), "{kind} stream queued")
             drain(tr, sch, events)
@@ -1546,7 +1546,7 @@ def private device_fit_refusal(t : T?; tr : Model) {   // nolint:LINT012,LINT019
 
 //! the ring's floor of the stream in `sch` whose prompt is `rows` long; -1 where no stream's is
 def private stream_floor(sch : Scheduler; rows : int64) : int64 {
-    for (st in sch.streams) {
+    for (st in sch.eng.rows) {
         return gpu_device_kv_floor(gpu_device_kv_claim(st.session)) if (long_length(st.prompt) == rows)
     }
     return -1l
@@ -1708,7 +1708,7 @@ def private device_ring_evicts(t : T?; tr : Model) {   // nolint:LINT012,LINT019
                 drain(tr, sch, events)
                 if (device) {
                     t |> equal(metal_kv_parked_(), 3l, "device mode: three parked claims hold the three regions")
-                    let long_claim = sch.parked[length(sch.parked) - 1].claim
+                    let long_claim = sch.eng.parked[length(sch.eng.parked) - 1].claim
                     let floor = gpu_device_kv_floor(long_claim)
                     t |> success(floor > ndays, "device mode: the long claim's ring floor {floor} passes the {ndays} rows the short claim holds")
                 }
@@ -1775,7 +1775,7 @@ def private device_copy_live(t : T?; tr : Model) {   // nolint:LINT012,LINT019 -
             for (device, o in [true, false], outs) {
                 let kind = device ? "device mode" : "the mode off"
                 var sch <- create_scheduler(tr, 2l, 4l, 64l, 64l, 0l, KVDtype.f16, false, 64l)
-                t |> success(!sch.pooled && !sch.paged, "{kind}: DASLLAMA_DEVICE_POOL=off keeps no host pool and its streams take no page")
+                t |> success(!sch.eng.pooled && !sch.eng.paged, "{kind}: DASLLAMA_DEVICE_POOL=off keeps no host pool and its streams take no page")
                 t |> equal(set_device_kv(sch, device), device, "{kind}: an idle scheduler takes the mode")
                 let copies0 = metal_kv_prefix_copies_()
                 let steps0 = metal_decode_stats().decodes + metal_batch_decode_stats().steps
@@ -1922,7 +1922,7 @@ def private device_pool_turns_of(t : T?; tr : Model; mtp : bool) {   // nolint:L
             for (device, o in [true, false], outs) {
                 let kind = device ? "device mode" : "the mode off"
                 var sch <- create_scheduler(tr, 1l, 4l, 64l, 64l, 0l, KVDtype.f16, mtp, 64l, 256l)
-                t |> success(sch.pooled && !sch.paged && sch.mtp == mtp, "{kind}: the scheduler keeps a pool, its streams take no page{mtp ? ", and it speculates" : ""}")
+                t |> success(sch.eng.pooled && !sch.eng.paged && sch.mtp == mtp, "{kind}: the scheduler keeps a pool, its streams take no page{mtp ? ", and it speculates" : ""}")
                 t |> equal(set_device_kv(sch, device), device, "{kind}: an idle scheduler takes the mode")
                 let rows0 = metal_kv_pool_rows_()
                 var a1 <- sched_turn(tr, sch, 1l, ask_a)
@@ -1973,7 +1973,7 @@ def private device_context_file(t : T?; tr : Model) {   // nolint:LINT012,LINT01
         var first <- encode(tr, "Count from one to twenty: one, two, three,", true, false)
         var more <- encode(tr, " and then", false, false)
         var a <- create_scheduler(tr, 1l, 4l, 64l, 64l, 0l, KVDtype.f16, false, 64l, 256l)
-        t |> success(a.device_kv && !set_device_kv(a, false), "a Metal scheduler starts in device mode and an idle one turns it off")
+        t |> success(a.eng.device_kv && !set_device_kv(a, false), "a Metal scheduler starts in device mode and an idle one turns it off")
         var unmoded <- context_save(tr, a, path)
         t |> success(find(unmoded.why, "not in device mode") >= 0, "a Metal scheduler outside device mode keeps no context to save: '{unmoded.why}'")
         delete unmoded

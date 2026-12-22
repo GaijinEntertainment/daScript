@@ -18,7 +18,7 @@ require strings
 require daslib/fio
 
 let private ALLOWED_DASLLAMA : table<string> <- {
-    "dasllama", "dasllama_core", "dasllama_host", "dasllama_llm", "dasllama_scheduler", "dasllama_exchange", "dasllama_exchange_schema", "dasllama_bench", "dasllama_lint", "box_ident"
+    "dasllama", "dasllama_core", "dasllama_host", "dasllama_llm", "dasllama_llm_engine", "dasllama_scheduler", "dasllama_exchange", "dasllama_exchange_schema", "dasllama_bench", "dasllama_lint", "box_ident"
 }
 
 [lint_macro]

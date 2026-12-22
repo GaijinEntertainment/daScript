@@ -1103,7 +1103,7 @@ def test_scheduler_prefix_cache(t : T?; m : Model) {   // nolint:STYLE038 — on
             drain(m, sch, events)
             var cold <- toks_of(events, 1l)
             t |> equal(finished_of(events, 1l).n_cached, 0l)
-            t |> success(prefix_held_groups(sch.prefix) > 0l, "the finished stream donated its pages")
+            t |> success(prefix_held_groups(sch.eng.prefix) > 0l, "the finished stream donated its pages")
             t |> equal(sch.cached_tokens, 0l)
             events |> clear()
             t |> success(submit(m, sch, make_req(2l, prompt, greedy, 8l, none)), "warm stream queued")
@@ -1114,11 +1114,11 @@ def test_scheduler_prefix_cache(t : T?; m : Model) {   // nolint:STYLE038 — on
             t |> success(ids_equal(warm, cold), "warm stream identical to cold")
             t |> equal(sch.cached_tokens, fin2.n_cached)
             // idle scheduler: the only live page holds are the cache's
-            t |> equal(int64(length(sch.pool.free_groups)),
-                       sch.pool.capacity_groups - prefix_held_groups(sch.prefix))
+            t |> equal(int64(length(sch.eng.pool.free_groups)),
+                       sch.eng.pool.capacity_groups - prefix_held_groups(sch.eng.prefix))
             t |> equal(fin2.n_drafted, 0l, "a plain stream's finish carries no draft count")
 
-            let held = prefix_held_groups(sch.prefix)
+            let held = prefix_held_groups(sch.eng.prefix)
             events |> clear()
             var off <- make_req(3l, prompt, greedy, 8l, none)
             off.no_cache = true
@@ -1128,8 +1128,8 @@ def test_scheduler_prefix_cache(t : T?; m : Model) {   // nolint:STYLE038 — on
             t |> equal(finished_of(events, 3l).n_cached, 0l, "a no-cache request attaches nothing off a cache that holds its prompt")
             t |> success(ids_equal(uncached, cold), "... and emits the cold stream ('{decode(m, uncached)}' against '{decode(m, cold)}')")
             t |> equal(sch.cached_tokens, fin2.n_cached, "... and counts no cached token")
-            t |> equal(prefix_held_groups(sch.prefix), held, "... and donates no page")
-            t |> equal(int64(length(sch.pool.free_groups)), sch.pool.capacity_groups - held, "... and holds no page once reaped")
+            t |> equal(prefix_held_groups(sch.eng.prefix), held, "... and donates no page")
+            t |> equal(int64(length(sch.eng.pool.free_groups)), sch.eng.pool.capacity_groups - held, "... and holds no page once reaped")
             delete uncached
             var sch0 <- create_scheduler(m, 1l, 4l, 64l, 16l)
             events |> clear()
@@ -1137,7 +1137,7 @@ def test_scheduler_prefix_cache(t : T?; m : Model) {   // nolint:STYLE038 — on
             lone.no_cache = true
             t |> success(submit(m, sch0, lone), "no-cache stream queued on an empty cache")
             drain(m, sch0, events)
-            t |> equal(prefix_held_groups(sch0.prefix), 0l, "control: a no-cache request leaves an empty cache empty, where the cold stream above donated")
+            t |> equal(prefix_held_groups(sch0.eng.prefix), 0l, "control: a no-cache request leaves an empty cache empty, where the cold stream above donated")
             delete sch0
 
             // ===== stop-finished streams donate an ALIGNED history: continuation attach == cold.
@@ -1781,7 +1781,7 @@ def counting_prompt(m : Model; numbers : int) : array<int64> {
 //! openings; the stable stop (the request's own opening, `ckpt_at_tail`), the message end and the finished turn are tails
 def private check_capture_kinds(t : T?; sch : Scheduler; stops : array<int64>; tag : string; held : int) {
     var seen = 0
-    for (ps in sch.prefix.states) {
+    for (ps in sch.eng.prefix.states) {
         let n = long_length(ps.tokens)
         let at = find_index(stops, n)
         let want = at == 0 || at == 1 ? PrefixStateKind.opening : PrefixStateKind.tail
@@ -1816,7 +1816,7 @@ struct StopState {
 }
 
 def private stop_state(sch : Scheduler; at : int64) : StopState {
-    for (ps in sch.prefix.states) {
+    for (ps in sch.eng.prefix.states) {
         if (long_length(ps.tokens) == at) {
             return <- StopState(state := ps.snap.state, conv := ps.snap.conv, ple_hist := ps.snap.ple_hist, ple_prev := ps.snap.ple_prev)
         }
@@ -1856,9 +1856,9 @@ def capture_stops_leg(t : T?; m : Model; prompt, stops : array<int64>; chunk : i
     let windows = device ? stop_windows(np, chunk, stops) : cut > 0l ? 1l + (np - cut + chunk - 1l) / chunk : (np + chunk - 1l) / chunk
     t |> equal(sch.prefill_evals - evals0, windows, "{tag}: the prompt prefilled in {windows} window(s) of {chunk} rows{device ? ", every stop ending one" : ""}")
     if (device) {
-        t |> equal(long_length(sch.prefix.states), 2l, "{tag}: the two shared openings went to the prefix cache at the park ({length(sch.prefix.states)} checkpoints)")
+        t |> equal(long_length(sch.eng.prefix.states), 2l, "{tag}: the two shared openings went to the prefix cache at the park ({length(sch.eng.prefix.states)} checkpoints)")
     } else {
-        t |> equal(long_length(sch.prefix.states), 5l, "{tag}: four stops captured and the finished turn kept ({length(sch.prefix.states)} checkpoints)")
+        t |> equal(long_length(sch.eng.prefix.states), 5l, "{tag}: four stops captured and the finished turn kept ({length(sch.eng.prefix.states)} checkpoints)")
     }
     check_capture_kinds(t, sch, stops, tag, device ? 2 : length(stops))
     var held <- [stop_state(sch, stops[0]), stop_state(sch, stops[1])]
@@ -2239,7 +2239,7 @@ def test_scheduler_media_splice(t : T?; m : Model) {   // nolint:STYLE038 — on
             t |> success(long_length(text_only) > 16l, "the priming prompt fills a page ({length(text_only)} tokens)")
             t |> success(submit(m, schp, make_req(9l, text_only, greedy, 4l, none)), "priming text stream queued")
             drain(m, schp, ev)
-            let primed = prefix_held_groups(schp.prefix)
+            let primed = prefix_held_groups(schp.eng.prefix)
             t |> success(primed > 0l, "the priming stream donated its pages")
             ev |> clear()
             var r1 <- media_req(m, 10l, prompt, mlo, mhi, false, greedy, 6l)
@@ -2248,7 +2248,7 @@ def test_scheduler_media_splice(t : T?; m : Model) {   // nolint:STYLE038 — on
             t |> equal(finished_of(ev, 10l).n_cached, mlo)   // the text ahead of the span attaches; the span's ids are no token's, so the hit stops there
             var paged_toks <- toks_of(ev, 10l)
             t |> success(ids_equal(paged_toks, base.toks), "paged media stream == the all-token stream")
-            t |> success(prefix_held_groups(schp.prefix) > primed, "the media stream donates its pages")
+            t |> success(prefix_held_groups(schp.eng.prefix) > primed, "the media stream donates its pages")
             // the same media again: everything but the last position attaches, the span included
             ev |> clear()
             var r2 <- media_req(m, 11l, prompt, mlo, mhi, false, greedy, 6l)
@@ -2283,7 +2283,7 @@ def test_scheduler_media_splice(t : T?; m : Model) {   // nolint:STYLE038 — on
             t |> success(submit(m, schl, r5), "a rowless request on a cold cache queued")
             drain(m, schl, evl)
             t |> equal(finished_of(evl, 14l).finish, "media_lost")
-            t |> equal(prefix_held_groups(schl.prefix), 0l)
+            t |> equal(prefix_held_groups(schl.eng.prefix), 0l)
             delete evl
             delete schl
             delete other
@@ -2462,7 +2462,7 @@ def private mrope_paged_leg(t : T?; m : Model; prompt : array<int64>; lo, hi : i
         var rqp <- media_req(m, id, prompt, lo, hi, true, SamplingParams(), 8l, grid)
         t |> success(submit(m, schp, rqp), "paged mrope stream {id} queued")
         scheduler_step(m, schp, ep)   // admits the stream and prefills what the cache does not hold
-        t |> success(length(schp.streams) == 1 && schp.streams[0].session.rope_pos_delta == int64(max(grid.x, grid.y)) - (hi - lo),
+        t |> success(length(schp.streams) == 1 && schp.eng.rows[0].session.rope_pos_delta == int64(max(grid.x, grid.y)) - (hi - lo),
             "paged mrope stream {id}: the session ropes past the span by the grid's advance ({max(grid.x, grid.y)} positions for {hi - lo} rows)")
         drain(m, schp, ep)
         var inscope gp <- toks_of(ep, id)
@@ -2635,7 +2635,7 @@ def test_scheduler_span_cut(t : T?; m : Model) {
             var got_a <- toks_of(ev, 1l)
             to_log(LOG_INFO, "span stream A: {eyeball_text(m, got_a)}\nits reference: {eyeball_text(m, ref_a)}\n")
             t |> success(ids_equal(got_a, ref_a), "the first span stream == generate_embd's span form")
-            t |> success(prefix_held_groups(sch.prefix) > 0l, "the first stream donates its pages")
+            t |> success(prefix_held_groups(sch.eng.prefix) > 0l, "the first stream donates its pages")
             var rb <- inline_span_req(m, 2l, other, lo, hi, split, 0xa11ul, 0xb22ul, greedy, 6l)
             t |> success(submit(m, sch, rb), "the second span stream queued")
             drain(m, sch, ev)

@@ -1,0 +1,670 @@
+options gen2
+options _dasllama_internal = true
+
+module dasllama_llm_engine shared public
+
+require dasllama/dasllama_lint public
+require dasllama/dasllama
+require dasllama/dasllama_env   // g_env_gpu.gpu_prof: the reap's time line
+require math
+
+//! A finished device-home stream's K/V rows - and a recurrent model's state at their end - kept on the device for the next request that opens with the same tokens.
+struct ParkedKv {
+    claim : int64           //! the region claim the rows sit under (`gpu_device_kv_park`)
+    tokens : array<int64>   //! the tokens those rows hold, in order
+    whole : bool            //! a recurrent model's claim: its state stands after the last of `tokens` alone, so only a prompt opening with all of them adopts it
+    tails : array<int64>    //! the positions whose states the region alone holds (the conversation's own stops, the finished turn - all its rows on a dense model): the host pool takes them before the region is lost (`flush_parked`)
+}
+
+//! The continuous-batching scheduler: active streams, the admission queue, the shared eval_batch
+//! workspace, knobs, and counters. One per served model; drive it with scheduler_step.
+//! a context a scheduler stated to the GPU driver (`gpu_kv_fixed_room`): its deletion withdraws it, so the rooms the
+//! driver holds are the live schedulers'
+struct KvFixedRoom {
+    sessions : int64
+    rows : int64
+}
+
+def finalize(var room : KvFixedRoom) {
+    if (room.sessions > 0l) {
+        gpu_kv_fixed_room(-room.sessions, room.rows)
+    }
+    room.sessions = 0l
+}
+
+//! One stream's half on the engine's side, at the same index as the scheduler's `Stream`
+struct EngineRow {
+    id : int64
+    session : Session
+    prompt : array<int64>
+    n_prefilled : int64     //! prompt positions whose K/V stands: attached or evaled
+    no_cache : bool         //! nothing attached at the start, nothing kept at the end
+    pool_stops : array<tuple<at : int64; opening : bool>>   //! a device-home stream's checkpoint stops its region kept, in order, copied into the host pool at the park
+}
+
+//! How a stream ends (`row_end`)
+struct RowEnd {
+    keep : bool                 //! the rows stay for later prompts
+    feed : array<int64>         //! tokens still to eval ahead of the keep: the pending one, the turn's close
+    close_toks : array<int64>   //! the turn's close as the kept token list spells it, empty where the reply holds it already
+    head : string               //! the prompt's first words, the cache's label
+}
+
+//! The sessions and everything they leave behind for later prompts: the page pool and its prefix cache, the finished turns
+//! parked in device regions. It knows no queue, no sampling and no reply.
+struct LlmEngine {
+    ws : BatchWorkspace
+    rows : array<EngineRow>
+    max_streams : int64 = 4l
+    mtp : bool                              //! the streams speculate: a host pool behind device regions must carry the head's rows
+    paged : bool
+    pooled : bool                           //! a Metal-image model's scheduler asked for pages and keeps a host pool (`DASLLAMA_DEVICE_POOL`): `pool` and `prefix` stand behind its device-home streams' regions alone
+    pool : KVPool
+    prefix : PrefixCache
+    @pool spare_buffers : array<SessionBuffers>   //! reaped device-home sessions' buffers, a set a stream at most: the next admission sizes inside one
+    kv_dtype : KVDtype = KVDtype.automatic       // KV codec for every stream (pool-wide when paged)
+    device_kv : bool                        //! admitted sessions are DEVICE-HOME: their K/V lives only in the GPU driver's regions (`set_device_kv`)
+    slice_ckpt_rows : int64                 //! a Metal-image recurrent stream's slice keeps this many checkpoint rows, picked at the fit and handed to each of its sessions (0: the whole-model driver's count)
+    kv_room : KvFixedRoom                   //! the context `kv_fixed` stated, withdrawn when the scheduler is deleted
+    parked : array<ParkedKv>
+    pool_host : Session                     //! device mode's carrier between the regions and the prefix cache: a paged session of `pool` whose pages hold the rows a device-home stream's opening brings down or a pooled opening takes up, released after each move (`pool_carrier`)
+    pool_host_made : bool
+    donate_toks : array<int64>              // reap-time scratch: tail eval + the insert token list
+    last_toks : array<int64>                //! the token list the last finished stream's rows hold: the context `context_save` writes
+}
+
+def create_llm_engine(model : Model; max_streams, page_rows, prefix_groups : int64; kv_dtype : KVDtype; mtp : bool;
+                      prefix_states, prefix_state_bytes : int64; kv_fixed : bool) : LlmEngine {
+    let dfit = model.metal_blob ? device_fit_checked(model, kv_dtype, max_streams) : (fit = DeviceFit(), snaps = 0)   //! refused ahead of every room and workspace the engine states
+    let fit = dfit.fit
+    var eng <- LlmEngine(ws <- create_batch_workspace(model), max_streams = max_streams, mtp = mtp, kv_dtype = kv_dtype)
+    if (model.metal_blob && model.config.recr_mask != 0ul) {
+        eng.slice_ckpt_rows = int64(dfit.snaps)
+    }
+    if (kv_fixed || model.metal_blob) {   //! the streams' device K/V stated ahead of them: a Metal-image model's streams hold a region each
+        gpu_kv_fixed_room(eng.max_streams, model.config.seq_len)
+        eng.kv_room = KvFixedRoom(sessions = eng.max_streams, rows = model.config.seq_len)
+    }
+    if (page_rows > 0l) {
+        eng.paged = !model.metal_blob   //! a Metal-image model's streams take no page: their K/V is a device region each
+        eng.pool <- create_kv_pool(model, page_rows, kv_dtype)
+        let stream_rows = eng.paged ? eng.max_streams * (model.config.seq_len + page_rows) : model.config.seq_len + page_rows   //! the pooled form holds the carrier's one context beside the cache's pages
+        let positions = stream_rows + prefix_groups * page_rows
+        eng.pooled = model.metal_blob && device_pool_kept(fit, kv_pool_row_bytes(eng.pool) * uint64(positions))
+        if (eng.pooled || eng.paged) {
+            kv_pool_reserve(eng.pool, positions)
+            eng.prefix <- create_prefix_cache(prefix_groups, prefix_states, prefix_state_bytes)
+        }
+    }
+    if (model.metal_blob) {   //! a Metal-image stream's K/V is its region alone: device mode is what keeps it between turns; the regions are cut for `max_streams` above
+        set_device_kv(eng, true)
+    }
+    return <- eng
+}
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#device-home-checkpoints")]
+def device_fit_checked(model : Model; kv_dtype : KVDtype; streams : int64) : tuple<fit : DeviceFit; snaps : int> {
+    let kdt = kv_codec_for(model.config, kv_dtype)
+    let snaps = device_home_snaps(model, kdt, streams)   //! a recurrent slice's checkpoint rows: the most the device holds, down to one
+    let fit = device_home_fit(model, kdt, kdt, streams, 0ul, snaps)
+    let why = device_fit_why(fit, streams, model.config.seq_len, kdt)
+    if (!empty(why)) {
+        panic("dasllama_scheduler: {why}")
+    }
+    return (fit = fit, snaps = snaps)
+}
+
+//! why `streams` streams of `rows` rows of `kdt` K/V pass the working set `fit` reads, the bytes named; "" where they fit or `fit` names none
+def device_fit_why(fit : DeviceFit; streams, rows : int64; kdt : KVDtype) : string {
+    let arena = fit.regions + fit.states
+    if (fit.buffer_max > 0ul && arena > fit.buffer_max) {
+        return "{streams} stream(s) of {rows} rows of {kdt} K/V in {fit.slices} region(s) take {int64(arena >> 20ul)} MiB of regions and recurrent state, past the device's largest buffer of {int64(fit.buffer_max >> 20ul)} MiB, which holds them as one arena: serve fewer streams or a shorter context"
+    }
+    let need = fit_need(fit, 0ul)
+    return "" if (fit_holds(fit, need))
+    return "{streams} stream(s) of {rows} rows of {kdt} K/V in {fit.slices} region(s) - the other schedulers' streams and the regions asked beside them - take {int64(fit.regions >> 20ul)} MiB of regions and {int64(fit.states >> 20ul)} MiB of recurrent state beside {int64(fit.image >> 20ul)} MiB of weights - {int64(need >> 20ul)} MiB, past the device's working set of {int64(fit.working_set >> 20ul)} MiB: serve fewer streams or a shorter context"
+}
+
+//! the device memory `fit`'s weights, regions and states take beside a host pool of `pool_bytes`
+def private fit_need(fit : DeviceFit; pool_bytes : uint64) : uint64 => fit.image + fit.regions + fit.states + pool_bytes
+
+//! `need` bytes fit `fit`'s working set: under it, or a device that names none and so bounds nothing
+def private fit_holds(fit : DeviceFit; need : uint64) : bool => fit.working_set == 0ul || need <= fit.working_set
+
+//! whether a Metal-image scheduler keeps a host pool of `pool_bytes` under `mode` beside `fit`
+[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
+def device_pool_choice(mode : DevicePoolMode; fit : DeviceFit; pool_bytes : uint64) : bool
+    => mode == DevicePoolMode.on || (mode == DevicePoolMode.auto_fit && fit_holds(fit, fit_need(fit, pool_bytes)))
+
+//! the host pool's choice for a scheduler under the knob, said with the knob's spelling and, under auto, the bytes it weighed
+def device_pool_kept(fit : DeviceFit; pool_bytes : uint64) : bool {
+    let mode = device_pool_mode()
+    let kept = device_pool_choice(mode, fit, pool_bytes)
+    let need = fit_need(fit, pool_bytes)
+    let weighed = mode == DevicePoolMode.auto_fit ? ": {int64(need >> 20ul)} MiB with the pool's {int64(pool_bytes >> 20ul)} MiB {kept ? "fits" : "passes"} the device's working set of {int64(fit.working_set >> 20ul)} MiB" : ""
+    to_log(LOG_INFO, "dasLLAMA scheduler: {kept ? "a host pool keeps openings behind the streams' regions" : "no host pool: a new stream copies its opening off another stream's region on the device"} (DASLLAMA_DEVICE_POOL={device_pool_spelling()}{weighed}; on, off or auto)\n")
+    return kept
+}
+
+//! Serve the streams admitted from here on as DEVICE-HOME sessions (`on`) - a Metal-image model's scheduler starts so -, or
+//! as HOST-CACHED ones (`!on`). Only an idle
+//! scheduler switches - one batched step takes one kind of session - so the answer is what it now does.
+def set_device_kv(var eng : LlmEngine; on : bool) : bool {
+    if (eng.device_kv != on && empty(eng.rows)) {
+        eng.device_kv = on
+        to_log(LOG_INFO, "dasLLAMA scheduler: streams admitted from here on are {on ? "device-home (their K/V lives only on the GPU)" : "host-cached"} (set_device_kv)\n")
+        if (on && (eng.paged || eng.pooled)) {
+            let pool_words = (gpu_device_kv_pool_armed()
+                ? "keeps their openings in host RAM too (DASLLAMA_DEVICE_POOL=off turns it off)"
+                : "is off (DASLLAMA_DEVICE_POOL=off): the regions' claims alone hold openings")
+            to_log(LOG_INFO, "dasLLAMA scheduler: the host pool {pool_words}\n")
+            if (eng.mtp && gpu_device_kv_pool_armed()) {
+                to_log(LOG_INFO, "dasLLAMA scheduler: a speculating scheduler keeps the host pool only where the driver runs its whole round on the device (gpu_resident_mtp_device_home); elsewhere the regions' claims alone hold openings\n")
+            }
+        }
+        if (!on) {
+            forget_parked(eng)
+        }
+    }
+    return eng.device_kv
+}
+
+//! the last reaped session's buffers, or an empty set where none waits
+def private spare_buffers_take(var eng : LlmEngine) : SessionBuffers {
+    return <- SessionBuffers() if (empty(eng.spare_buffers))
+    var kept <- eng.spare_buffers[length(eng.spare_buffers) - 1]
+    eng.spare_buffers |> pop()
+    return <- kept
+}
+
+//! a device-home session for the next stream, sized inside the last reaped session's buffers where the scheduler holds a set
+def device_session_in_spare(m : Model; var eng : LlmEngine) : Session {
+    var kept <- spare_buffers_take(eng)
+    let t_make = ref_time_ticks()
+    let held = kept.bytes
+    var s <- create_device_session(m, m.metal_blob ? eng.kv_dtype : gpu_device_session_dtype(), kept)   //! the Metal home serves the scheduler's codec, the driver its armed one
+    s.dn_slice_snaps = int(eng.slice_ckpt_rows)   //! its slice keeps the rows the scheduler's checkpoint stops plan
+    if (g_env_gpu.gpu_prof) {
+        to_log(LOG_INFO, "device session made in {get_time_usec(t_make) / 1000} ms inside {held >> 20l} MB of a reaped session's buffers\n")
+    }
+    delete kept
+    return <- s
+}
+
+//! Row `at` is over: its rows are kept for later prompts or given up, its session is released and the rows after it move down
+def row_end(m : Model; var eng : LlmEngine; at : int; how : RowEnd) {
+    let t_reap = ref_time_ticks()
+    let id = eng.rows[at].id
+    var close_us = 0l
+    if (eng.device_kv) {
+        let t_park = prof_ticks()
+        park_stream(m, eng, eng.rows[at], how)
+        prof_add("sched_park", t_park)
+    } elif (eng.paged) {
+        if (how.keep) {
+            donate_stream(m, eng, eng.rows[at], how)
+        }
+        close_us = int64(get_time_usec(t_reap))
+        release_kv_pages(eng.rows[at].session)
+    }
+    let pages_us = int64(get_time_usec(t_reap))
+    if (eng.device_kv && long_length(eng.spare_buffers) < eng.max_streams) {
+        var kept <- session_strip_buffers(eng.rows[at].session)
+        eng.spare_buffers |> emplace(kept)
+    }
+    row_drop(eng, at)
+    reap_said(id, close_us, pages_us - close_us, int64(get_time_usec(t_reap)) - pages_us)
+}
+
+//! Row `at` released with nothing kept: `erase` is a raw memmove, so the session goes first
+def row_drop(var eng : LlmEngine; at : int) {
+    delete eng.rows[at]
+    eng.rows |> erase(at)
+}
+
+//! a finished stream's reap of a millisecond or more on one INFO line: its close, its pages' release, its session's delete
+[cold_path]
+def private reap_said(id, close_us, pages_us, delete_us : int64) {
+    if (g_env_gpu.gpu_prof && close_us + pages_us + delete_us >= 1000l) {
+        to_log(LOG_INFO, "[stream {id}] reaped in {(close_us + pages_us + delete_us) / 1000l} ms: the close {close_us / 1000l}, the pages' release {pages_us / 1000l}, the session's delete {delete_us / 1000l}\n")
+    }
+}
+
+//! Eval `how.feed` where it fits and leave in `donate_toks` the token list the session's rows hold, trimmed by the caller to them
+def private close_turn(m : Model; var eng : LlmEngine; var st : EngineRow; how : RowEnd) {
+    if (!empty(how.feed)
+            && st.session.n_past + long_length(how.feed) <= m.config.seq_len
+            && empty(eval_unserved_why(m, st.session, long_length(how.feed)))) {
+        eval(m, st.session, how.feed)
+    }
+    eng.donate_toks |> clear()
+    eng.donate_toks |> reserve(st.n_prefilled + long_length(st.session.recent) + long_length(how.close_toks))
+    for (k in range64(st.n_prefilled)) {
+        eng.donate_toks |> push(st.prompt[k])
+    }
+    eng.donate_toks |> push_from(st.session.recent, how.close_toks)
+}
+
+// Donate a finished stream's KV pages, first evaling what the cache still lacks (`RowEnd.feed`), so the NEXT turn of this
+// conversation (prompt + reply + close + new user turn) extends the cached prefix. The tail is skipped when it cannot fit.
+// prefix_insert trims to n_past.
+def private donate_stream(m : Model; var eng : LlmEngine; var st : EngineRow; how : RowEnd) {
+    let t_close = ref_time_ticks()
+    close_turn(m, eng, st, how)
+    let window_us = int64(get_time_usec(t_close))
+    moe_gpu_hydrate_session(m, st.session)   //! rows a GPU driver stepped live on its copy alone until they come down into the pages
+    let why = prefix_insert(eng.prefix, eng.pool, st.session, eng.donate_toks, how.head)
+    let close_us = int64(get_time_usec(t_close))
+    eng.last_toks := eng.donate_toks
+    eng.last_toks |> resize(min(long_length(eng.last_toks), st.session.n_past))
+    if (!empty(st.session.dn_state_prefix)) {
+        let kept = empty(why) ? "this conversation's next turn attaches here" : "not kept - " + why
+        to_log(LOG_INFO, "[stream {st.id}] finished turn checkpoint at {st.session.n_past} tok: {kept} ({length(eng.prefix.states)} checkpoints, {eng.prefix.state_bytes / 1048576l} MB); the close took {close_us / 1000l} ms, {window_us / 1000l} of them its closing tokens' eval\n")
+    }
+}
+
+[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#scheduler-step")]
+def private park_stream(m : Model; var eng : LlmEngine; var st : EngineRow; how : RowEnd) {
+    if (!gpu_device_prefill_continues(m) || !how.keep) {   // the region is given up with no claim kept: nothing adopts its rows
+        gpu_device_kv_release(gpu_device_kv_park(st.session))
+        return
+    }
+    close_turn(m, eng, st, how)
+    eng.donate_toks |> resize(min(long_length(eng.donate_toks), st.session.n_past))
+    eng.last_toks := eng.donate_toks
+    let pooled = device_pool_on(m, eng, st.session)
+    var tails : array<int64>
+    if (pooled) {   //! the shared openings go to the pool now; the conversation's own tails stay the region's until it is lost (`flush_parked`)
+        for (stop in st.pool_stops) {
+            if (stop.opening) {
+                pool_export_live(m, eng, st.session, st.prompt, stop.at, true)
+            } else {
+                tails |> push(stop.at)
+            }
+        }
+        tails |> push(long_length(eng.donate_toks))
+    }
+    let claim = gpu_device_kv_park(st.session)
+    if (claim == 0l) {
+        delete tails
+        return
+    }
+    while (long_length(eng.parked) >= eng.max_streams) {
+        let at = parked_drop_at(m, eng)
+        flush_parked(m, eng, at, 0l)
+        drop_parked(eng, at)
+    }
+    eng.parked |> emplace(ParkedKv(claim = claim, tokens := eng.donate_toks, whole = !empty(st.session.dn_state_prefix), tails <- tails))
+}
+
+//! The longest opening a fresh device-home `session` can start `prompt` from, attached: the parked rows sharing it on the device,
+//! a live stream's copied off its region, or the host pool's where that is longer (taken up into a region). `pooled` and
+//! `copied` say which served it.
+[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#device-home-pool")]
+def device_attach(m : Model; var eng : LlmEngine; var session : Session; prompt : array<int64>) : tuple<n : int64; pooled : bool; copied : bool> {
+    var held_elsewhere <- mark_held_elsewhere(m, eng)
+    let dev = parked_best(eng, prompt, held_elsewhere)
+    delete held_elsewhere
+    let live = live_best(eng, prompt)
+    log_parked(eng, prompt)
+    let device_n = max(live.n, dev.n)
+    if (device_pool_on(m, eng, session)) {
+        let recurrent = !empty(session.dn_state_prefix)
+        let pool_n = recurrent ? prefix_state_match_len(eng.prefix, prompt) : prefix_match_len(eng.prefix, eng.pool, prompt)
+        if (pool_n > device_n || dev.at < 0 || live.n > dev.n) {   // a region another claim holds is about to be taken: its tails go to the pool first
+            flush_victims(m, eng)
+        }
+        if (pool_n > device_n) {
+            let n = pool_import(m, eng, session, prompt)
+            return (n = n, pooled = true, copied = false) if (n > 0l)
+        }
+        if (dev.at >= 0 && !empty(eng.parked[dev.at].tails) && dev.n < eng.parked[dev.at].tails[0]) {
+            flush_parked(m, eng, dev.at, dev.n)   //! another conversation on the claim's opening rewrites the rows past it; the claim's own next turn, past its first tail, supersedes them
+        }
+    }
+    let src = live.n > dev.n ? live.claim : parked_copy_claim(eng, dev.at, dev.n)
+    if (src != 0l && gpu_device_kv_copy(m, session, src, device_n)) {
+        if (!empty(session.ple_prev)) {
+            ple_window_seed(session.ple_prev, prompt, device_n)
+        }
+        return (n = device_n, pooled = false, copied = true)
+    }
+    return (n = parked_adopt(eng, session, dev.at, dev.n), pooled = false, copied = false)
+}
+
+[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
+def private parked_copy_claim(eng : LlmEngine; at : int; n : int64) : int64 {
+    return 0l if (at < 0 || n <= 0l || n >= long_length(eng.parked[at].tokens) || gpu_device_kv_unheld() <= 0l)
+    return eng.parked[at].claim
+}
+
+//! the parked claim a full list gives up: the first whose rows another region holds whole, else the oldest
+[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
+def private parked_drop_at(m : Model; eng : LlmEngine) : int {
+    var held_elsewhere <- mark_held_elsewhere(m, eng)
+    var at = 0
+    for (h, i in held_elsewhere, count()) {
+        if (h) {
+            at = i
+            break
+        }
+    }
+    delete held_elsewhere
+    return at
+}
+
+[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
+def private mark_held_elsewhere(m : Model; eng : LlmEngine) : array<bool> {
+    var out : array<bool>
+    out |> resize(length(eng.parked))
+    return <- out if (!m.metal_blob)   // a discrete home's regions sit in its driver's mirror: no claim is marked
+    for (p, pi in eng.parked, count()) {
+        continue if (p.whole)
+        let n = long_length(p.tokens)
+        var elsewhere = false
+        for (q, qi in eng.parked, count()) {
+            elsewhere ||= (qi != pi && (long_length(q.tokens) > n || (long_length(q.tokens) == n && qi > pi)) && common_prefix_len(q.tokens, p.tokens) == n
+                && gpu_device_kv_floor(q.claim) <= n)
+        }
+        for (st in eng.rows) {
+            elsewhere ||= (st.session.kv_pinned && !st.no_cache && min(st.n_prefilled, st.session.n_past) >= n && common_prefix_len(st.prompt, p.tokens) == n
+                && gpu_device_kv_floor(gpu_device_kv_claim(st.session)) <= n)
+        }
+        gpu_device_kv_evict_first(p.claim, elsewhere)
+        out[pi] = elsewhere
+    }
+    return <- out
+}
+
+//! the claim of the live stream whose laid-down prompt rows share the longest opening with `prompt`, short of its last token, and that length; 0 and 0 for none
+[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
+def private live_best(eng : LlmEngine; prompt : array<int64>) : tuple<claim : int64; n : int64> {
+    var best = (claim = 0l, n = 0l)
+    for (st in eng.rows) {
+        continue if (!st.session.kv_pinned || st.no_cache)
+        let claim = gpu_device_kv_claim(st.session)
+        continue if (claim == 0l)
+        var n = min(common_prefix_len(st.prompt, prompt), min(min(st.n_prefilled, st.session.n_past), long_length(prompt) - 1l))
+        if (!empty(st.session.dn_state_prefix)) {
+            n = claim_state_at(claim, n, st.session.n_past)
+        }
+        continue if (n < gpu_device_kv_floor(claim))   // the ring layers past the opening: nothing to copy
+        if (n > best.n) {
+            best = (claim = claim, n = n)
+        }
+    }
+    return best
+}
+
+//! what the device holds for `prompt`, a parked claim a line: its rows, the opening it shares with the prompt, the positions its
+//! state stands at - the record a prefix miss is read from
+def private log_parked(eng : LlmEngine; prompt : array<int64>) {
+    for (p in eng.parked) {
+        var ckpts <- gpu_device_kv_checkpoints(p.claim)
+        to_log(LOG_INFO, "  parked claim {p.claim}: {length(p.tokens)} rows, {common_prefix_len(p.tokens, prompt)} shared, state at {p.whole ? gpu_device_kv_parked_pos(p.claim) : 0l} and {ckpts}\n")
+        delete ckpts
+    }
+}
+
+//! The parked claim sharing the longest opening with `prompt` (always short of its last token, whose logits the prefill must
+//! produce), a recurrent claim only at a position its state stands at: its index and that opening's length, -1 and 0 for none
+[arch(at="../ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy")]
+def private parked_best(eng : LlmEngine; prompt : array<int64>; held_elsewhere : array<bool>) : tuple<at : int; n : int64> {
+    var best = -1
+    var best_len = 0l
+    for (p, pi in eng.parked, count()) {
+        var n = 0l
+        let cap = min(long_length(p.tokens), long_length(prompt) - 1l)
+        while (n < cap && p.tokens[n] == prompt[n]) {
+            n ++
+        }
+        if (p.whole) {
+            n = parked_state_at(p, n)
+        }
+        continue if (n < gpu_device_kv_floor(p.claim))   // the ring layers past the opening: nothing to adopt
+        if (n > best_len || (n > 0l && n == best_len && held_elsewhere[pi] && !held_elsewhere[best])) {
+            best = pi
+            best_len = n
+        }
+    }
+    return (at = best, n = best_len)
+}
+
+//! Adopt `n` rows of parked claim `at`; 0 when none stands. A claim another session took since is dropped where it is found.
+def private parked_adopt(var eng : LlmEngine; var session : Session; at : int; n : int64) : int64 {
+    return 0l if (at < 0)
+    let adopted = gpu_device_kv_adopt(session, eng.parked[at].claim, n)
+    if (adopted && !empty(session.ple_prev)) {
+        ple_window_seed(session.ple_prev, eng.parked[at].tokens, n)
+    }
+    drop_parked(eng, at)
+    return adopted ? n : 0l
+}
+
+//! The host pool serves device mode: a paged scheduler, the pool's pages in the device's codec, a draft head only where the
+//! driver runs its whole round on the device (its rows ride the moves beside the trunk's), and a model whose device prefill
+//! continues past zero (a hyper-connection model's n-gram ring rides its checkpoints and snapshots)
+def device_pool_on(m : Model; eng : LlmEngine; session : Session) : bool {
+    let states = empty(session.dn_state_prefix) || eng.prefix.max_states > 0l
+    if (m.metal_blob) {   //! the Metal home's pool: the scheduler's codec, a draft head's rows a layer among the rest
+        return gpu_device_kv_pool_armed() && eng.pooled && states
+    }
+    return (gpu_device_kv_pool_armed() && eng.paged && (!eng.mtp || gpu_resident_mtp_device_home(m)) && eng.pool.kdt == gpu_device_session_dtype()
+        && gpu_device_prefill_continues(m) && states)
+}
+
+//! the scheduler's carrier session, made at its first move and pointed at the pool where the scheduler stands now (a moved
+//! scheduler moves its pool), holding no pages
+def private pool_carrier(m : Model; var eng : LlmEngine) {
+    if (!eng.pool_host_made) {
+        eng.pool_host <- create_pool_carrier(m, eng.pool)
+        eng.pool_host_made = true
+    }
+    eng.pool_host.kv_pool = unsafe(addr(eng.pool))
+}
+
+//! the carrier's pages back to the pool: it holds nothing between moves
+def private pool_carrier_done(var eng : LlmEngine) {
+    release_kv_pages(eng.pool_host)
+    eng.pool_host.n_past = 0l
+}
+
+[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#device-home-pool")]
+def private pool_export_live(m : Model; var eng : LlmEngine; var session : Session; tokens : array<int64>; n : int64; opening : bool) {
+    return if (n <= 0l || prefix_state_touch(eng.prefix, tokens, n, opening))
+    var spare <- prefix_take_spare(eng.prefix)
+    var snap <- gpu_device_kv_snapshot(session, n, spare)
+    pool_keep(m, eng, gpu_device_kv_claim(session), tokens, n, opening, true, snap)
+}
+
+[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#device-home-pool")]
+def private pool_export_parked(m : Model; var eng : LlmEngine; p : ParkedKv; n : int64) {
+    return if (n <= 0l || (p.whole && prefix_state_touch(eng.prefix, p.tokens, n, false)))
+    pool_carrier(m, eng)
+    var spare <- prefix_take_spare(eng.prefix)
+    var snap <- p.whole ? gpu_device_kv_parked_snapshot(p.claim, n, eng.pool_host, spare) : DnSnapshot()
+    delete spare
+    pool_keep(m, eng, p.claim, p.tokens, n, false, p.whole, snap)
+}
+
+//! The first `n` of `tokens` the region of `claim` holds copied into the prefix cache - a recurrent model's checkpoint with the state
+//! `snap` (moved in; one standing elsewhere than `n` keeps nothing), a dense model's pages - reading down only the rows past the
+//! pages the cache already holds
+def private pool_keep(m : Model; var eng : LlmEngine; claim : int64; tokens : array<int64>; n : int64; opening, recurrent : bool; var snap : DnSnapshot) {
+    if (recurrent && snap.pos != n) {
+        delete snap
+        return
+    }
+    pool_carrier(m, eng)   //! made before the seed reads its id window: the first opening a fresh scheduler pools has no carrier yet
+    if (recurrent && !empty(eng.pool_host.ple_prev)) {
+        snap.ple_prev |> reserve(long_length(eng.pool_host.ple_prev))
+        snap.ple_prev |> resize(long_length(eng.pool_host.ple_prev))
+        ple_window_seed(snap.ple_prev, tokens, n)
+    }
+    let t0 = prof_ticks()
+    let held = prefix_share_pages(eng.prefix, eng.pool, eng.pool_host, tokens, n)
+    let moved = gpu_device_kv_export(m, claim, eng.pool_host, held, n)
+    if (moved && recurrent) {
+        prefix_insert_snapshot(eng.prefix, eng.pool, eng.pool_host, tokens, snap, opening)
+    } elif (moved) {
+        prefix_insert(eng.prefix, eng.pool, eng.pool_host, tokens)
+    }
+    delete snap
+    pool_carrier_done(eng)
+    prof_add("sched_pool_down", t0)
+    let kind = opening ? "opening" : "tail"
+    to_log(LOG_INFO, moved ? "  host pool: {n} tok {kind} down, {n - held} rows read\n" : "  host pool: {n} tok {kind} declined - the region no longer holds it, or not every row the {kind} needs\n")
+}
+
+//! the tails a parked claim's region alone holds past `above` copied into the pool before the region is lost; the claim keeps none
+def private flush_parked(m : Model; var eng : LlmEngine; at : int; above : int64) {
+    return if (at < 0 || empty(eng.parked[at].tails) || !device_pool_on(m, eng, eng.pool_host))
+    for (n in eng.parked[at].tails) {
+        if (n > above) {
+            pool_export_parked(m, eng, eng.parked[at], n)
+        }
+    }
+    eng.parked[at].tails |> clear()
+}
+
+//! the parked claims whose regions the fresh device-home sessions admitted this tick take - one for each not yet in a region, and
+//! one for the session about to be admitted - flushed into the pool first
+def flush_victims(m : Model; var eng : LlmEngine) {
+    var fresh = 1
+    for (st in eng.rows) {
+        if ((st.session.device_kv || st.session.kv_pinned) && gpu_device_kv_claim(st.session) == 0l) {
+            fresh ++
+        }
+    }
+    var victims <- gpu_device_kv_victim_claims(m, fresh)
+    for (claim in victims) {
+        for (p, pi in eng.parked, count()) {
+            if (p.claim == claim) {
+                flush_parked(m, eng, pi, 0l)
+            }
+        }
+    }
+    delete victims
+}
+
+//! The prefix cache's longest opening of `prompt` taken up into a region for the fresh device-home `session`: a recurrent model's
+//! checkpoint (its state into the session, which its next prefill hands to the region), a dense model's pages; 0 where none opens
+//! it or no region is free
+[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#device-home-pool")]
+def private pool_import(m : Model; var eng : LlmEngine; var session : Session; prompt : array<int64>) : int64 {
+    let t0 = prof_ticks()
+    pool_carrier(m, eng)
+    var n = 0l
+    if (empty(session.dn_state_prefix)) {
+        n = prefix_attach(eng.prefix, eng.pool, eng.pool_host, prompt)
+        if (n > 0l && !gpu_device_kv_import(m, session, eng.pool_host, n)) {
+            n = 0l
+        }
+    } else {
+        n = prefix_attach_state_split(eng.prefix, eng.pool, eng.pool_host, prompt) $(var snap : DnSnapshot; at : int64) : bool {
+            return gpu_device_kv_import(m, session, eng.pool_host, at, snap)
+        }
+    }
+    pool_carrier_done(eng)
+    prof_add("sched_pool_up", t0)
+    to_log(LOG_INFO, "  host pool: {n} tok up\n")
+    return n
+}
+
+//! the longest opening of a recurrent claim `p` within `n` shared tokens at which a state stands: all of its tokens, else its
+//! longest checkpoint under `n`; 0 where none does
+def private parked_state_at(p : ParkedKv; n : int64) : int64 => claim_state_at(p.claim, n, long_length(p.tokens))
+
+//! the deepest position at or under `n` a live or parked `claim`'s recurrent state stands at: `state_pos`, where it stands now, or
+//! a checkpoint row's
+def private claim_state_at(claim, n, state_pos : int64) : int64 {
+    return n if (n == state_pos)
+    var best = 0l
+    var ckpts <- gpu_device_kv_checkpoints(claim)
+    for (c in ckpts) {
+        if (c <= n && c > best) {
+            best = c
+        }
+    }
+    delete ckpts
+    return best
+}
+
+//! the checkpoint rows a device-home recurrent stream's region keeps: its slice's on Metal, the whole-model driver's elsewhere
+def device_checkpoint_rows(eng : LlmEngine) : int64 => eng.slice_ckpt_rows > 0l ? eng.slice_ckpt_rows : gpu_device_kv_checkpoint_rows()
+
+//! every parked claim given up, its region free
+def forget_parked(var eng : LlmEngine) {
+    while (!empty(eng.parked)) {
+        drop_parked(eng, length(eng.parked) - 1)
+    }
+}
+
+//! Forget a parked claim: its region is freed, or stands under the session that took it. `erase` moves the entries after it
+//! down and finalizes nothing, so the entry's lists go first
+def private drop_parked(var eng : LlmEngine; at : int) {
+    gpu_device_kv_release(eng.parked[at].claim)
+    delete eng.parked[at]
+    eng.parked |> erase(at)
+}
+
+//! why the scheduler cannot save or restore a context now; "" where it can
+def private context_file_why(m : Model; eng : LlmEngine; busy : string) : string {
+    if (!eng.paged && !eng.pooled) {
+        return (eng.pool.page_rows > 0l ? "the streams' regions keep no host pool (DASLLAMA_DEVICE_POOL={device_pool_spelling()}): their rows live on the GPU alone"
+            : "the scheduler keeps no prefix cache: paged serving is off")
+    }
+    return "the scheduler's streams keep their rows in their own device regions and it is not in device mode: no prefix cache holds a row" if (eng.pooled && !eng.device_kv)
+    return busy if (!empty(busy))
+    if (eng.device_kv && !device_pool_on(m, eng, eng.pool_host)) {
+        return "the streams are device-home and keep no host pool (DASLLAMA_DEVICE_POOL=off, or a scheduler whose streams cannot use one): their rows live on the GPU alone"
+    }
+    return ""
+}
+
+[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#context-file")]
+def context_save(m : Model; var eng : LlmEngine; path, busy : string) : ContextFile {
+    var why = context_file_why(m, eng, busy)
+    if (empty(why) && empty(eng.last_toks)) {
+        why = "no request has finished here: there is no context to save"
+    }
+    if (!empty(why)) {
+        return <- ContextFile(why = why)
+    }
+    for (i in range(length(eng.parked))) {
+        flush_parked(m, eng, i, 0l)
+    }
+    return <- prefix_file_save(m, eng.prefix, eng.pool, eng.last_toks, path)
+}
+
+[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#context-file")]
+def context_restore(m : Model; var eng : LlmEngine; path, busy : string) : ContextFile {
+    let why = context_file_why(m, eng, busy)
+    if (!empty(why)) {
+        return <- ContextFile(why = why)
+    }
+    var out <- prefix_file_restore(m, eng.prefix, eng.pool, path)
+    if (empty(out.why)) {
+        eng.last_toks := out.ids
+    }
+    return <- out
+}
+
+//! What `cache_drop` let go of
+struct CacheDropped {
+    pages : int64        //! host pages the prefix cache held
+    checkpoints : int64  //! a recurrent model's host checkpoints
+    parked : int64       //! finished turns whose rows waited in a device region
+    context : int64      //! tokens of the last finished context, which `context_save` can write no more
+}
+
+def cache_drop(var eng : LlmEngine) : CacheDropped {
+    //! Forget every cached prompt - the host pages and checkpoints, and the finished turns parked in device regions - so the
+    //! next request prefills whole. A live stream keeps its own rows.
+    let out = CacheDropped(pages = prefix_held_groups(eng.prefix), checkpoints = long_length(eng.prefix.states),
+                           parked = long_length(eng.parked), context = long_length(eng.last_toks))
+    prefix_release(eng.prefix, eng.pool)
+    forget_parked(eng)
+    eng.last_toks |> clear()
+    return out
+}

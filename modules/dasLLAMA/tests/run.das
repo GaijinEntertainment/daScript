@@ -477,7 +477,7 @@ let MODULE_AREAS <- {
     // picks its factor tensor through it, and the vision and audio
     // tests load decoders
     "dasllama_rope" => "llm,tts,vision,audio",
-    "dasllama_sampling" => "llm,vision,audio", "dasllama_llm" => "llm", "dasllama_scheduler" => "llm",
+    "dasllama_sampling" => "llm,vision,audio", "dasllama_llm" => "llm", "dasllama_llm_engine" => "llm", "dasllama_scheduler" => "llm",
     "dasllama_spm" => "llm,tts,translate",   // the unigram arm is the Pocket tokenizer (test_tts_pocket); the model-file reader is Bergamot's
     "dasllama_bench" => "llm,infra",   // the rows serve lcpp_bench (llm) and the server's /bench (infra's tooling)
     "dasllama_tokenizer" => "llm", "dasllama_transformer" => "llm",
@@ -550,6 +550,7 @@ let MODULE_WITNESSES <- {
     "dasllama_metal_decode" => METAL_WITNESSES, "dasllama_metal_prefill" => METAL_WITNESSES,
     "dasllama_metal_mtp_gemma" => METAL_WITNESSES,
     "dasllama_llm" => "test_scheduler.das",
+    "dasllama_llm_engine" => "test_scheduler.das,test_gpu_resident_llama.das,test_gpu_resident_hybrid.das,test_gpu_resident_hc.das,test_gpu_resident_qwen2.das",
     "dasllama_scheduler" => "test_scheduler.das,test_gpu_resident_llama.das,test_gpu_resident_hybrid.das,test_gpu_resident_hc.das,test_gpu_resident_qwen2.das",
     "dasllama_sampling" => "test_sampling.das,test_mtp_sampled_walk.das,test_mtp_accept_walks.das,test_scheduler.das,test_dflash_drafter.das,test_gpu_resident_gemma4_e2b.das,test_gpu_resident_llama.das,test_gpu_resident_gemma2_3.das",
     "dasllama_batch" => "test_batch_decode.das,test_matmul_batch.das,test_gpu_resident_llama.das",

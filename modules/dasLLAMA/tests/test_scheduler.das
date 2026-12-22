@@ -195,13 +195,13 @@ def test_scheduler_regions_refusal(t : T?) {
 [test(description = "`cache_drop` forgets a finished turn parked in a device region and the context `context_save` would write, not the host pages alone, and says what it let go of")]
 def test_scheduler_cache_drop(t : T?) {
     var sch <- Scheduler()
-    sch.parked |> emplace(ParkedKv(claim = 0l, tokens <- [1l, 2l, 3l]))
-    sch.last_toks <- [1l, 2l, 3l]
+    sch.eng.parked |> emplace(ParkedKv(claim = 0l, tokens <- [1l, 2l, 3l]))
+    sch.eng.last_toks <- [1l, 2l, 3l]
     let gone = cache_drop(sch)
     t |> equal(gone.parked, 1l)
     t |> equal(gone.context, 3l)
-    t |> equal(length(sch.parked), 0, "no parked turn is left to match the next prompt")
-    t |> equal(length(sch.last_toks), 0)
+    t |> equal(length(sch.eng.parked), 0, "no parked turn is left to match the next prompt")
+    t |> equal(length(sch.eng.last_toks), 0)
     delete sch
 }
 

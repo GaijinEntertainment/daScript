@@ -576,7 +576,7 @@ def private bind_gpu_slot(si : int) {
     var prev_note = ""
     if (prev >= 0) {
         install_slot_marks(prev)   // the drop acts on the INSTALLED per-model state
-        for (st in g_slots[prev].sched.streams) {   // server flow keeps host KV authoritative; belt-and-braces
+        for (st in g_slots[prev].sched.eng.rows) {   // server flow keeps host KV authoritative; belt-and-braces
             moe_gpu_hydrate_session(g_slots[prev].model, st.session)
         }
         moe_gpu_drop_model()
@@ -632,7 +632,7 @@ def slot_device_kv_why(s : ModelSlot) : string {
 
 def private sync_slot_device_kv(var s : ModelSlot; holds_gpu : bool) {
     let want = (holds_gpu || slot_flavor(s) == "metal") && slot_wants_device_kv(s)   // a slot the tier is not armed for keeps host-cached sessions until it holds the card again; a Metal slot always holds its device
-    let was = s.sched.device_kv
+    let was = s.sched.eng.device_kv
     if (set_device_kv(s.sched, want) != was) {
         let kind = (!want ? "host-cached sessions" : (slot_flavor(s) == "metal" ? "device-home sessions: a finished stream parks its rows for the next turn"
             : "device-home sessions: every stream's K/V stays on the GPU, {gpu_device_session_ctx()} positions each"))
@@ -2578,7 +2578,7 @@ def private free_gpu_tier_for_load(cpu_only : bool) : int {
     if (!cpu_only && g_gpu_owner >= 0) {
         prev_owner = g_gpu_owner
         install_slot_marks(g_gpu_owner)
-        for (st in g_slots[g_gpu_owner].sched.streams) {
+        for (st in g_slots[g_gpu_owner].sched.eng.rows) {
             moe_gpu_hydrate_session(g_slots[g_gpu_owner].model, st.session)
         }
         moe_gpu_drop_model()
@@ -3735,7 +3735,7 @@ def private handle_chat_tail(srv : FrontLink; writer : WriterRef; js : JsonValue
 //! there is one. A flat (unpaged) scheduler holds nothing, and a request that asks for no cache attaches nothing, so
 //! every rowless ref of either is marked.
 def private uncovered_media(prompt : array<int64>; var refs : array<MediaRef>; no_cache : bool) : bool {
-    let covered = cur_sched().paged && !no_cache ? prefix_match_len(cur_sched().prefix, cur_sched().pool, prompt) : 0l
+    let covered = cur_sched().eng.paged && !no_cache ? prefix_match_len(cur_sched().eng.prefix, cur_sched().eng.pool, prompt) : 0l
     var any = false
     var from = 0l
     for (r in refs) {
@@ -4389,7 +4389,7 @@ def private handle_stats(var resp : Reply) : http_status {
         decode_steps = g_slots[g_active].sched.decode_steps, gen_tokens = g_slots[g_active].sched.gen_tokens,
         avg_batch = float(g_slots[g_active].sched.sum_batch) / float(max(g_slots[g_active].sched.decode_steps, 1l)),
         cached_tokens = g_slots[g_active].sched.cached_tokens,
-        prefix_pages = prefix_held_groups(g_slots[g_active].sched.prefix),
+        prefix_pages = prefix_held_groups(g_slots[g_active].sched.eng.prefix),
         max_streams = g_slots[g_active].sched.max_streams, chunk_tokens = g_slots[g_active].sched.chunk_tokens,
         asr_workers = [for (a in g_asr); a.workers] |> sum(), asr_ready = [for (a in g_asr); a.ready] |> sum(),
         asr_active = g_asr_active, asr_pending = g_asr_pending,
@@ -4399,7 +4399,7 @@ def private handle_stats(var resp : Reply) : http_status {
             ? float(g_slots[g_active].sched.ttft_sum_us / g_slots[g_active].sched.ttft_count) / 1000.0 : 0.0,
         ttft_last_ms = float(g_slots[g_active].sched.last_ttft_us) / 1000.0,
         weights_bytes = model_weights_bytes(g_slots[g_active].model),
-        kv_bytes = kv_pool_bytes(g_slots[g_active].sched.pool),
+        kv_bytes = kv_pool_bytes(g_slots[g_active].sched.eng.pool),
         heap_bytes = int64(heap_bytes_allocated()),
         string_heap_bytes = int64(string_heap_bytes_allocated()),
         gpu_vram_bytes = tier.vram_bytes,
@@ -4419,7 +4419,7 @@ def private handle_stats(var resp : Reply) : http_status {
     for (i in range(length(g_slots))) {
         var s & = unsafe(g_slots[i])
         let holds_gpu = i == g_gpu_owner
-        let device_kv = holds_gpu ? slot_wants_device_kv(s) : s.sched.device_kv
+        let device_kv = holds_gpu ? slot_wants_device_kv(s) : s.sched.eng.device_kv
         out.models |> push(OaiSlotStats(
             name = s.name, file = base_name(s.path), is_default = s.is_default, is_active = i == g_active,
             holds_gpu = holds_gpu,
@@ -4432,9 +4432,9 @@ def private handle_stats(var resp : Reply) : http_status {
             admitted = s.sched.n_admitted, finished = s.sched.n_finished,
             gen_tokens = s.sched.gen_tokens, cached_tokens = s.sched.cached_tokens,
             prefill_tokens = s.sched.prefill_tokens,
-            prefix_pages = prefix_held_groups(s.sched.prefix),
+            prefix_pages = prefix_held_groups(s.sched.eng.prefix),
             weights_bytes = model_weights_bytes(s.model),
-            kv_bytes = kv_pool_bytes(s.sched.pool),
+            kv_bytes = kv_pool_bytes(s.sched.eng.pool),
             served = slot_served(s, device_kv, holds_gpu), served_note = slot_served_note(s, device_kv, holds_gpu), device_kv = device_kv,
             last_used_s = s.last_used > 0l ? age_seconds(s.last_used) : -1.0,
             sw_count = s.sw_count,
@@ -4531,7 +4531,7 @@ def private handle_streams(var resp : Reply) : http_status {
                 ttft_ms = float(d.ttft_us) / 1000.0,
                 prompt_head = d.prompt_head, gen_tail = utf8_trim_partial_end(d.gen_tail)))
         }
-        var inscope chains <- prefix_chain_list(sch.prefix)
+        var inscope chains <- prefix_chain_list(sch.eng.prefix)
         out.cache |> reserve(length(out.cache) + length(chains))
         for (c in chains) {
             let age = age_seconds(c.born_at)
@@ -8222,8 +8222,8 @@ def init_server(port : int; max_streams : int64 = 4l; max_queue : int64 = 32l; c
     compose_hardware_line()
     var names <- [for (s in g_slots); s.is_default && length(g_slots) > 1 ? "{s.name}*" : s.name]
     let kv_name = kv_dtype == KVDtype.automatic ? "auto" : "{kv_dtype}"
-    let on_device = !empty(g_slots) && g_slots[g_active].sched.device_kv
-    let paged = page_rows > 0l && (empty(g_slots) || g_slots[g_active].sched.paged)
+    let on_device = !empty(g_slots) && g_slots[g_active].sched.eng.device_kv
+    let paged = page_rows > 0l && (empty(g_slots) || g_slots[g_active].sched.eng.paged)
     let kv_mode = on_device ? "{kv_name} device regions" : paged ? "{kv_name} paged P={page_rows}" : "{kv_name} flat"
     let chunk_note = empty(g_slots) ? "none" : "{g_slots[g_active].sched.chunk_tokens}, {g_slots[g_active].sched.idle_chunk_tokens} idle"
     to_log(LOG_INFO, "dasllama-server listening on http://127.0.0.1:{port}/v1  (models: {join(names, ", ")}; streams: {max_streams}, prefill chunk: {chunk_note}, kv: {kv_mode})\n")
@@ -8271,7 +8271,7 @@ def private slot_card_refusal(si : int) : string {
         install_slot_marks(si)
     }
     sync_slot_device_kv(g_slots[si], holds)
-    return "" if (holds && g_slots[si].sched.device_kv)
+    return "" if (holds && g_slots[si].sched.eng.device_kv)
     let why = !holds ? "it does not hold the device tier" : slot_device_kv_why(g_slots[si])
     return "slot '{g_slots[si].name}' serves a planes-trimmed lane - no CPU planes - and {why}"
 }

@@ -1288,7 +1288,7 @@ def private serve_four(m : Model; device : bool; var events : array<SchedEvent>;
     delete pb
     delete pc
     delete turn2
-    let parked = length(sch.parked)
+    let parked = length(sch.eng.parked)
     let rows_stepped = sch.sum_batch
     delete sch
     return (on = on, parked = parked, rows_stepped = rows_stepped)
@@ -1376,13 +1376,13 @@ def regions_scheduler_no_cache_rows(var h : Held; tr : Model) {
     var prompt <- prose_ids(33l, 11l)
     submit(tr, sch, make_req(1l, prompt, 8l))
     drain(tr, sch, events)
-    let claims = length(sch.parked)
+    let claims = length(sch.eng.parked)
     var uncached <- make_req(2l, prompt, 8l)
     uncached.no_cache = true
     submit(tr, sch, uncached)
     drain(tr, sch, events)
     h |> held_equal(cached_of(events, 2l), 0l, "a no-cache request adopts nothing off a region that holds its prompt")
-    h |> held_equal(length(sch.parked), claims, "... and parks no claim of its own ({length(sch.parked)} parked, {claims} before it)")
+    h |> held_equal(length(sch.eng.parked), claims, "... and parks no claim of its own ({length(sch.eng.parked)} parked, {claims} before it)")
     submit(tr, sch, make_req(3l, prompt, 8l))
     drain(tr, sch, events)
     if (tr.config.recr_mask != 0ul) {
@@ -1505,7 +1505,7 @@ def private serve_pooled(m : Model; device : bool; page_rows, max_states : int64
         delete prompt
     }
     let moves = gpu_device_kv_pool_moves()
-    let out = PooledRun(states = length(sch.prefix.states), evicted = sch.prefix.n_state_evicted,
+    let out = PooledRun(states = length(sch.eng.prefix.states), evicted = sch.eng.prefix.n_state_evicted,
                         imports = moves.imports - moves0.imports, exports = moves.exports - moves0.exports,
                         drafted = sch.mtp_drafted, accepted = sch.mtp_accepted)
     set_device_kv(sch, false)
@@ -2140,7 +2140,7 @@ def regions_unserved_cell(t : T?; tr : Model) {
             drain(tr, sch, events)
             unserved_at_cap(t, events, 4l, "a prompt past the region's context, asked at its admission,")
             t |> equal(sch.prefill_evals, evals0, "... with no prefill call made for it")
-            t |> equal(length(sch.parked), 0, "no stream of the cell left a claim: a no-cache stream parks none, an unserved one neither")
+            t |> equal(length(sch.eng.parked), 0, "no stream of the cell left a claim: a no-cache stream parks none, an unserved one neither")
             sch.turn_close = 1
             var close <- [100l, 200l]
             var edge_prompt <- prose_ids(cap - 2l, 7l)

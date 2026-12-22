@@ -637,10 +637,10 @@ def private slot_mtp_device_home(t : T?; file : string) {
         t |> success(spec, "the unset mtp arms one stream whose decode the whole-model driver serves, on a catalog row listing vulkan")
         s.sched <- create_scheduler(s.model, 1l, 4l, 64l, SLOT_PAGE_ROWS, (s.model.config.seq_len + SLOT_PAGE_ROWS - 1l) / SLOT_PAGE_ROWS,
                                     KVDtype.f16, spec)
-        t |> success(s.sched.mtp && s.sched.paged, "the slot speculates on the server's paged sessions")
+        t |> success(s.sched.mtp && s.sched.eng.paged, "the slot speculates on the server's paged sessions")
         t |> success(slot_wants_device_kv(s), "the speculating slot homes its stream on the device: the draft head, its verify and its rollback run there")
         t |> success(set_device_kv(s.sched, slot_wants_device_kv(s)), "the scheduler admits device-home sessions")
-        t |> equal(slot_served(s, s.sched.device_kv, true), "GPU: the whole model and every stream's cache on the card", "the model card names where the stream's cache lives")
+        t |> equal(slot_served(s, s.sched.eng.device_kv, true), "GPU: the whole model and every stream's cache on the card", "the model card names where the stream's cache lives")
         let prev = get_mtp_spec()
         set_mtp_spec(true)
         let drafts0 = moe_gpu_resident_drafts()
