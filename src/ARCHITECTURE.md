@@ -56,7 +56,7 @@ Two things have to agree across the sites that read a `require`.
 The text. The grammars - the `require_module`, `require_module_name` and `optional_require_guard`
 productions of `parser/ds2_parser.ypp`, and the `require_module` and `require_module_name`
 productions of the gen-1 `parser/ds_parser.ypp` - and the source-text collector
-`getAllRequireReq` (`ast/ast_parse.cpp`) each decide what a `require` line names.
+`getAllRequire` (`ast/ast_parse.cpp`) each decide what a `require` line names.
 
 The guard. The collector, the parser's `ast_requireGuardAvailable` (`parser/parser_impl.cpp`) and
 the member walk `moduleGroupMemberAvailable` (`builtin/module_builtin_rtti.cpp`) each decide

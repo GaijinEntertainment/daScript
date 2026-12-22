@@ -1934,8 +1934,6 @@ namespace das
                           const string & reqNameHint = "",
                           int32_t reqLineHint = 0 );
 
-    void getAllRequireReq ( FileInfo * fi, const FileAccessPtr & access, das::string &modName, vector<RequireRecord> & req, vector<FileInfo *> & chain, das_set<FileInfo *> & collected );
-
 
     // note: this has sifnificant performance implications
     //      i.e. this is ok for the load time \ map time

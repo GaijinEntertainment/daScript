@@ -414,13 +414,6 @@ namespace das
         return sv.simulateExpression(expr);
     }
 
-    SimNode * trySimulateExpression ( Context & context, const Expression * expr, uint32_t extraOffset, const TypeDeclPtr & r2vType ) {
-        ExprSimMap e2v;
-        SimulateVisitor sv(context, e2v);
-        sv.simulateExpression(expr);
-        return sv.sv_trySimulate(expr, extraOffset, r2vType);
-    }
-
     SimNode * simulateLetInit ( Context & context, const VariablePtr & var, bool local ) {
         ExprSimMap e2v;
         SimulateVisitor sv(context, e2v);
