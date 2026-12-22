@@ -8891,6 +8891,7 @@ def public optimize_llvm_module(target : JitTarget; opt_level : uint; size_level
         run_pass_pipeline(target, opt_level, size_level, inline_threshold, use_host_cpu,
                           in_memory, sanitize)
     }
+    fill_zeroed_vectors_from_half_loads(target, g_mod)
     if (take_solid_globals()) {
         hide_solid_array_bases(g_mod, g_ctx)
     }

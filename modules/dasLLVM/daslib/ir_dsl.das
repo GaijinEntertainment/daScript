@@ -53,6 +53,7 @@ def zext(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildZExt(g_ir.b, a.v, t, "
 def trunc(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildTrunc(g_ir.b, a.v, t, ""))
 def bits_as(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildBitCast(g_ir.b, a.v, t, ""))
 def fptrunc(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildFPTrunc(g_ir.b, a.v, t, ""))
+def fpext(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildFPExt(g_ir.b, a.v, t, ""))
 def icmp(a, b : Ir; p : LLVMIntPredicate) : Ir => ir(LLVMBuildICmp(g_ir.b, p, a.v, b.v, ""))
 def fcmp(a, b : Ir; p : LLVMRealPredicate) : Ir => ir(LLVMBuildFCmp(g_ir.b, p, a.v, b.v, ""))
 def element(v, i : Ir) : Ir => ir(LLVMBuildExtractElement(g_ir.b, v.v, i.v, ""))
@@ -77,6 +78,8 @@ def ptr_slot(p : Ir; i : int; inbounds : bool = false) : Ir {
 }
 def field(p : Ir; st : LLVMOpaqueType?; index : int) : Ir => ir(LLVMBuildStructGEP2(g_ir.b, st, p.v, uint(index), ""))
 def load(p : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildLoad2(g_ir.b, t, p.v, ""))
+def load(p : Ir; t : LLVMOpaqueType?; alignment : uint) : Ir =>
+    ir(LLVMBuildLoad2Aligned(g_ir.b, t, p.v, alignment, ""))
 def load32(p : Ir) : Ir => load(p, g_prim_t.t_int32)
 def load_ptr(p : Ir) : Ir => load(p, g_prim_t.LLVMVoidPtrType())
 def ir_builder : LLVMBuilderRef => g_ir.b

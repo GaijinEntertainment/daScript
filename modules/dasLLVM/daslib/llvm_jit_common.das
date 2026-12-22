@@ -96,8 +96,12 @@ def public take_solid_globals() : bool {
     return solid
 }
 
+//! `fn`'s own string attribute `name`; null when it carries none
+def public fn_string_attr(fn : LLVMOpaqueValue?; name : string) : LLVMOpaqueAttributeRef? =>
+    LLVMGetStringAttributeAtIndex(fn, 0xFFFFFFFFu, name, uint(length(name)))
+
 //! every instruction of `fn`, block by block
-def public for_each_instruction(fn : LLVMOpaqueValue?; blk : block<(inst : LLVMOpaqueValue?)>) {
+def public for_each_instruction(fn : LLVMOpaqueValue?; blk : block<(var inst : LLVMOpaqueValue?)>) {
     var bb = LLVMGetFirstBasicBlock(fn)
     while (bb != null) {
         var inst = LLVMGetFirstInstruction(bb)
@@ -117,8 +121,7 @@ def public stamped_kernel_calls(mod : LLVMOpaqueModule?) : array<string> {
     var fn = LLVMGetFirstFunction(mod)
     while (fn != null) {
         let stamped = (LLVMIsDeclaration(fn) == 0
-            && LLVMGetStringAttributeAtIndex(fn, 0xFFFFFFFFu, STAMPED_KERNEL_ATTR,
-                uint(length(STAMPED_KERNEL_ATTR))) != null)
+            && fn_string_attr(fn, STAMPED_KERNEL_ATTR) != null)
         if (stamped) {
             var kernel_len = 0ul
             let kernel = LLVMGetValueName2(fn, safe_addr(kernel_len))
@@ -1206,7 +1209,7 @@ def public stamp_target_attrs(m : LLVMOpaqueModule?; cpu, features : string) {
     var fn = LLVMGetFirstFunction(m)
     while (fn != null) {
         //! a function that already names its cpu (a fat-mode clone lowered for its class) keeps it: the stamp is the module default, never an override
-        if (LLVMIsDeclaration(fn) == 0 && LLVMGetStringAttributeAtIndex(fn, 0xFFFFFFFFu, "target-cpu", 10u) == null) {
+        if (LLVMIsDeclaration(fn) == 0 && fn_string_attr(fn, "target-cpu") == null) {
             if (!empty(cpu)) {
                 LLVMAddTargetDependentFunctionAttr(fn, "target-cpu", cpu)
             }

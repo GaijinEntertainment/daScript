@@ -212,6 +212,42 @@ def test_f16_to_f32_exhaustive(t : T?) {
     }
 }
 
+//! a call per half, so the convert is never part of a vector loop
+[never_inline, hint(noinline)]
+def widen_at(halves : array<uint16>; i : int) : float => f16_to_f32(uint(halves[i]))
+
+[never_inline, hint(noinline)]
+def widen_at_double(halves : array<uint16>; i : int) : double => double(f16_to_f32(uint(halves[i])))
+
+[test(description = "a scalar f16 to f32 or to double conversion of a half loaded from memory equals the reference bitwise for all 65536 half patterns (NaNs by predicate only)")]
+def test_f16_to_f32_from_memory(t : T?) {
+    let halves <- [for (h in range(65536)); uint16(h)]
+    var bad_float = 0
+    var bad_double = 0
+    var bad_nan = 0
+    for (h in range(65536)) {
+        let as_float = widen_at(halves, h)
+        let as_double = widen_at_double(halves, h)
+        if (is_f16_nan(uint(h))) {
+            if (!is_f32_nan_bits(as_float) || !is_f32_nan_bits(float(as_double))) {
+                bad_nan++
+            }
+            continue
+        }
+        let expected = ref_f16_to_f32(uint(h))
+        if (f32_bits(as_float) != f32_bits(expected)) {
+            bad_float++
+        }
+        let wide = double(expected)
+        if (unsafe(reinterpret<uint64>(as_double)) != unsafe(reinterpret<uint64>(wide))) {
+            bad_double++
+        }
+    }
+    t |> equal(0, bad_float, "non-nan f16->f32 off memory is bit-exact vs the reference")
+    t |> equal(0, bad_double, "non-nan f16->double off memory is bit-exact vs the reference")
+    t |> equal(0, bad_nan, "every f16 nan pattern converts to a nan")
+}
+
 [test(description = "the hardware f32 to f16 conversion equals the reference across 65536 upper halves crossed with rounding and sticky low patterns")]
 def test_f32_to_f16_sweep(t : T?) {
     t |> run("65536 upper halves x round/sticky low patterns: hardware == reference") @(t : T?) {
