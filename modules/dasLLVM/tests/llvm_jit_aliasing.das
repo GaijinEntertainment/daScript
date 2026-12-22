@@ -1,7 +1,9 @@
 options gen2
 require dastest/testing_boost public
 require strings
+require daslib/fio
 require _exe_test_common
+require _spawn_common
 
 //! under the typed model every load and store carries the class of
 //! the type it accesses, so the `int?` reads leave a loop that stores
@@ -134,8 +136,27 @@ def private lambda_loops(out : string) : array<string> {
 //! view from another partition excludes its caller under split
 [test(description = "under --jit-split-modules a caller of a punned view from another partition is untagged while the typed function stays tagged", timeout = 1200)]
 def test_the_exclusion_crosses_split_partitions(t : T?) {
-    let out = jit_dump(t, "modules/dasLLVM/tests/_strict_aliasing_root.das",
-        ["--jit-split-modules=1"])
+    if (!das_is_dll_build()) {
+        t->skipNow()
+        return
+    }
+    var err : string
+    let dir = create_temp_directory("das_split_aliasing", err)
+    if (empty(dir)) {
+        t |> failure("create_temp_directory: {err}")
+        return
+    }
+    var out = ""
+    var rc = 0
+    let args <- [das_exe(), "-no-module-cache", "-jit", "-output", "{dir}/split",
+        "modules/dasLLVM/tests/_strict_aliasing_root.das", "--", "--jit-dump",
+        "--jit-split-modules=1", "--jit-obj-cache=0"]
+    with_child_log_info() {
+        rc = run_and_capture(args, out, 300.0)
+    }
+    rmdir_rec(dir, err)
+    t |> equal(0, rc, "the fixture runs under -jit: {tail(out)}")
+    t |> success(find(out, "LLVM JIT: split codegen") >= 0, "the build is split: {tail(out)}")
     t |> success(find(out, "VIEW true") >= 0, "the fixture printed its results: {tail(out)}")
     let far = scale_loop_of(t, out, "scale_through_far_view")
     t |> equal(-1, find(far.ir, "!tbaa"),
