@@ -13,7 +13,7 @@ require dasllama/dasllama
 require dasllama/dasllama_common   // set_metal_mode, allow_cpu_prefill, set_mtp_depth, the overrides
 require dasllama/dasllama_dflash   // attach_dflash_drafter
 require dasllama/dasllama_chat   // create_chat_renderer_, render_turn_
-require dasllama/dasllama_scheduler
+require dasllama/dasllama_llm_adapter
 require ?das_metal dasllama/dasllama_metal_kernels   // nolint:STYLE030,LINT019 - the Metal decode driver, inside the das_metal half
 require ?das_metal dasllama/dasllama_metal_dflash   // nolint:STYLE030,LINT019 - the drafter's device pass registers at init
 require ?das_metal dasllama/dasllama_metal_common   // nolint:STYLE030,LINT019 - metal_kernel_coverage, inside the das_metal half
@@ -137,7 +137,7 @@ def private sched_run(m : Model; prompts : array<array<int64>>; budget : int64; 
     }
     run.drafted = sch.mtp_drafted
     run.accepted = sch.mtp_accepted
-    run.joined_max = sch.mtp_joined_max
+    run.joined_max = sch.eng.joined_max
     delete sch
     delete ev
     return <- run

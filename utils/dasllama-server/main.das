@@ -28,7 +28,7 @@ require openai_server           // the server + route handlers (this directory)
 require model_catalog           // catalog_models_dir — the models-dir resolution
 require user_state              // discover_config + config_save_path + open_logs — what the server writes lives under ~/.dasllama
 require dasllama/dasllama       // load_model / QuantMode / load_asr_model
-require dasllama/dasllama_scheduler
+require dasllama/dasllama_llm_adapter
 require daslib/enum_trait   // to_enum: --mtp-accept by the MtpAccept member's name
 require daslib/tune             // [tune_policy] + log_tune_status (the injected guard resolves here)
 require ?llvm dasllama/dasllama_exchange   // nolint:STYLE030,LINT019 — OPTIONAL: the sidecar exchange (boot resolver + submit check), built only with dasLLVM

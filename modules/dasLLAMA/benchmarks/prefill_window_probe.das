@@ -5,7 +5,7 @@ options _dasllama_internal = true
 
 require dasllama/dasllama
 require dasllama/dasllama_common   // apply_box_profile_runtime, set_metal_mode, the route knee setter
-require dasllama/dasllama_scheduler   // nolint:STYLE030,LINT019 - the served decode leg's scheduler, inside the das_metal half
+require dasllama/dasllama_llm_adapter   // nolint:STYLE030,LINT019 - the served decode leg's scheduler, inside the das_metal half
 require ?das_metal dasllama/dasllama_metal_prefill   // the driver's per-window stage report
 require ?das_metal dasllama/dasllama_metal_common    // the decode stage report, the per-kernel profile
 require ../performance/profile_common.das   // nolint:STYLE029,LINT019 - tune_gate, used only inside the das_metal static_if halves

@@ -11,7 +11,7 @@ options fast_math = true  // ggml-parity FP laxity — a serving benchmark, not 
 //   3. warm vs cold TTFT for an identical prompt — the prefix-cache collapse
 //   bin/daslang -jit utils/dasllama-server/scheduler_bench.das -- -m <model.gguf> [-b 8] [-n 64] [--long-prompt 512]
 
-require dasllama/dasllama_scheduler   // the scheduler under bench
+require dasllama/dasllama_llm_adapter   // the scheduler under bench
 require dasllama/dasllama       // facade: load_model / setup_dasllama_jobque
 require daslib/jobque_boost
 require daslib/clargs

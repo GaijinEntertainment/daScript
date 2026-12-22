@@ -32,7 +32,7 @@ require _model_tier   // _model_tier::models_dir() + model_available() presence/
 require _compares   // first_mismatch
 require _resident_feed   // served_every_call, cuda_served_since: the discrete walks' served witnesses
 require _model_form   // device_form, asking, with_ctx_cut: the drafter form and the CPU drafter scope
-require dasllama/dasllama_scheduler   // the joint round's two streams
+require dasllama/dasllama_llm_adapter   // the joint round's two streams
 require _scheduler_rig   // make_req, drain, toks_of: the scheduler's streams
 require _metal_blob_twin   // nolint:STYLE029,STYLE030,LINT019 - the tile's counts, das_metal halves
 require ?vulkan dasllama/dasllama_vulkan_dflash   // nolint:STYLE030,LINT019 - the discrete cell's static_if reads the Vulkan arm
@@ -1023,7 +1023,7 @@ def private sched_streams(m : Model; prompts : array<array<int64>>; budget : int
     drain(m, sch, ev)
     var out <- [for (i in range64(n)); toks_of(ev, i + 1l)]
     accepted = sch.mtp_accepted
-    joined = sch.mtp_joined_max
+    joined = sch.eng.joined_max
     delete sch
     delete ev
     return <- out

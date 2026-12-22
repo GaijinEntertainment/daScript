@@ -14,7 +14,7 @@ require dasllama/dasllama_gpu_resident
 require dasllama/dasllama_gguf
 require dasllama/dasllama_sampling
 require dasllama/dasllama_env   // pf_window_rows, PF_ROWS_WIDE: the window the plan picks with no pin, beside the home's `rdec_pf_rows_widest`
-require dasllama/dasllama_scheduler   // chunk_defaults, GPU_IDLE_CHUNK_TOKENS: the idle chunk follows the driver's window
+require dasllama/dasllama_llm_adapter   // chunk_defaults, GPU_IDLE_CHUNK_TOKENS: the idle chunk follows the driver's window
 require dasllama/dasllama_moe   // moe_pick_tape: the CPU arm routes as the device arm did
 require dasllama/dasllama_qsa   // qsa_host_rows_out / qsa_host_rows_in: the device's head keys carried to the CPU arm
 require dasllama/dasllama_common   // allow_cpu_prefill: the feed cell's CPU arm prefills on the CPU

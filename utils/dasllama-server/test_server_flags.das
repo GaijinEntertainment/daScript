@@ -17,7 +17,7 @@ require daslib/json_boost                               // the translate cell re
 require math
 require _server_rig
 require dasllama/dasllama_gpu_resident
-require dasllama/dasllama_scheduler
+require dasllama/dasllama_llm_adapter
 require dasllama/dasllama_tokenizer   // TokKind: the marks cell's model is a vocabulary alone
 require dasllama/dasllama_image   // load_model_uncached: the product's load with no image
 

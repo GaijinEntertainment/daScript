@@ -26,7 +26,7 @@ require daslib/jobque_boost
 require daslib/defer   // defer: each test puts back the window pin it found
 require dasllama/dasllama_math   // with_dasllama_jobque_ (the engine-standard jobque config)
 require dasllama/dasllama_sampling
-require dasllama/dasllama_scheduler   // create_scheduler: the head-off load refuses a speculating scheduler by name
+require dasllama/dasllama_llm_adapter   // create_scheduler: the head-off load refuses a speculating scheduler by name
 require dasllama/dasllama_gpu_tier   // reset_gpu_cpu_passes: the passes the by-design cells leave
 require dasllama/dasllama_env   // set_pf_window_rows_pin: the file's 512-row window; PF_ROWS_WIDE
 require dasllama/dasllama_gpu_resident   // moe_gpu_resident_active: did the whole-model driver take the hybrid

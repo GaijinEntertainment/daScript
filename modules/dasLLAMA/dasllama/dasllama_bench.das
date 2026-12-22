@@ -7,7 +7,7 @@ module dasllama_bench shared public
 require dasllama/dasllama_lint public
 require dasllama/dasllama_common   // Model, Session, Config, make_run_state, forward_prefill, forward, piece_
 require dasllama/dasllama   // gpu_device_sessions: a whole-model driver homes the batched row's streams
-require dasllama/dasllama_scheduler   // the batched row runs the served shape: N streams through the scheduler
+require dasllama/dasllama_llm_adapter   // the batched row runs the served shape: N streams through the scheduler
 require dasllama/dasllama_gpu_tier   // gpu_cpu_passes_: a step the driver handed to the CPU refuses the batched row
 require dasllama/dasllama_batch   // batch_step_census: a timed step served a row at a time refuses the batched row
 require math

@@ -46,13 +46,6 @@ struct EngineRow {
     pool_stops : array<tuple<at : int64; opening : bool>>   //! a device-home stream's checkpoint stops its region kept, in order, copied into the host pool at the park
 }
 
-//! How a stream ends (`row_end`)
-struct RowEnd {
-    keep : bool                 //! the rows stay for later prompts
-    feed : array<int64>         //! tokens still to eval ahead of the keep: the pending one, the turn's close
-    head : string               //! the prompt's first words, the cache's label
-}
-
 //! The sessions and everything they leave behind for later prompts: the page pool and its prefix cache, the finished turns
 //! parked in device regions. It knows no queue, no sampling and no reply.
 struct LlmEngine {
@@ -76,6 +69,7 @@ struct LlmEngine {
     // a decode call's scratch: @do_not_delete is load-bearing, since delete of a plain array<T?> frees the pointees - these are borrowed off `rows`
     @do_not_delete batch_rows : array<Session?>
     batch_toks : array<int64>
+    joined_max : int64                      //! the most streams one joint verify carried (0 = every round stepped its streams alone)
     batch_idx : array<int64>                // batch row -> the ask it steps
     mtp_acc : array<int64>                  // the joint speculative tick's answer per batch row: the accepted draft, or -1
     // a prefill call's scratch; the sessions are borrowed off `rows`
@@ -208,7 +202,8 @@ def device_session_in_spare(m : Model; var eng : LlmEngine) : Session {
 //! the engine's window sizes and checkpoint room as the scheduler reads them
 def engine_info(m : Model; eng : LlmEngine) : LlmInfo {
     let window = m.metal_blob ? METAL_IDLE_CHUNK_TOKENS : gpu_device_prefill_window()
-    return LlmInfo(ctx = m.config.seq_len, max_streams = eng.max_streams, dim = m.config.dim,
+    let spans = m.metal_blob || !eng.device_kv   //! the whole-model driver's device-home session serves no media span
+    return LlmInfo(family = m.arch, ctx = m.config.seq_len, max_streams = eng.max_streams, dim = m.config.dim,
         prefill_rows = eng.device_kv ? window : 0l,
         prefill_cap = eng.device_kv ? prefill_window_cap(m) : 0l,
         prefill_ride = eng.device_kv && !m.metal_blob ? gpu_device_prefill_ride() : 0l,
@@ -216,7 +211,8 @@ def engine_info(m : Model; eng : LlmEngine) : LlmInfo {
         prefill_joint = !eng.device_kv || (gpu_device_prefill_segments(m) && gpu_device_prefill_continues(m)),
         keep_gap = eng.device_kv ? 0l : eng.pool.page_rows,
         keep_inside = eng.device_kv && m.metal_blob ? 0l : gpu_device_kv_checkpoint_rows(),
-        shares_filed = !eng.device_kv)
+        shares_filed = !eng.device_kv, keeps_unclosed = eng.device_kv, speculates = eng.mtp,
+        media_width = spans ? m.config.dim * (1l + m.config.n_deepstack) : 0l, audio_width = spans ? m.config.dim : 0l)
 }
 
 //! the row of stream `id`, -1 where none is
@@ -254,7 +250,7 @@ def private span_ahead(row : EngineRow) : int {
     return -1
 }
 
-//! A session for `ask`'s stream, the last of `rows` whatever the answer, standing past the longest opening of its prompt the
+//! A session for `ask`'s stream, the last of `rows` where the answer is ok, standing past the longest opening of its prompt the
 //! engine holds. A media span is attached whole or evaled whole: a hit that ends inside one is no hit.
 def row_begin(m : Model; var eng : LlmEngine; var ask : StreamAsk) : BeginAnswer {
     var row <- EngineRow(id = ask.id, prompt <- ask.prompt, spans <- ask.spans, params = ask.sampler, stop_ids <- ask.stop_ids,
@@ -305,6 +301,10 @@ def row_begin(m : Model; var eng : LlmEngine; var ask : StreamAsk) : BeginAnswer
         out.state = empty(out.why) ? BeginState.ok : BeginState.refused
     }
     eng.rows |> emplace(row)
+    if (out.state != BeginState.ok) {   //! an opening the region already holds goes back to the parked ones
+        let how = StreamEnd(keep = lost && eng.device_kv && !ask.no_cache)
+        row_end(m, eng, length(eng.rows) - 1, how)
+    }
     return out
 }
 
@@ -458,11 +458,9 @@ def private file_checkpoint(m : Model; var eng : LlmEngine; var row : EngineRow;
 }
 
 //! One decode call: each ask's last token is fed and its next ones answered, in the asks' order. The streams that may take several
-//! tokens share a speculative round where the home runs one, the rest one batched step. Answers the steps run, the rows they
-//! carried and the most streams one verify joined.
-def row_decode(m : Model; var eng : LlmEngine; asks : array<DecodeAsk>; var out : array<DecodeAnswer>) : tuple<steps : int64; rows : int64; joined : int64> {
+//! tokens share a speculative round where the home runs one, the rest one batched step.
+def row_decode(m : Model; var eng : LlmEngine; asks : array<DecodeAsk>; var out : array<DecodeAnswer>) {
     let ts_gather = prof_ticks()
-    var ran = (steps = 0l, rows = 0l, joined = 0l)
     delete out
     out |> reserve(length(asks))
     var free = 0l
@@ -493,18 +491,14 @@ def row_decode(m : Model; var eng : LlmEngine; asks : array<DecodeAsk>; var out 
     }
     if (rounds) {
         batch_gather(eng, asks, out, true, true)
-        ran.joined = decode_round(m, eng, out)
-        ran.steps++
-        ran.rows += long_length(eng.batch_rows)
+        let joined = decode_round(m, eng, out)
+        eng.joined_max = max(eng.joined_max, joined)
     }
     batch_gather(eng, asks, out, rounds, false)
     if (!empty(eng.batch_rows)) {
         decode_plain(m, eng, out)
-        ran.steps++
-        ran.rows += long_length(eng.batch_rows)
     }
     eng.batch_rows |> clear()
-    return ran
 }
 
 //! The rows of a round (`in_round`) or of the plain step beside it into the batch, each with its sampler set for the step: the
@@ -590,7 +584,7 @@ def rows_drop(var eng : LlmEngine) {
 }
 
 //! Row `at` is over: its rows are kept for later prompts or given up, its session is released and the rows after it move down
-def row_end(m : Model; var eng : LlmEngine; at : int; how : RowEnd) {
+def row_end(m : Model; var eng : LlmEngine; at : int; how : StreamEnd) {
     let t_reap = ref_time_ticks()
     let id = eng.rows[at].id
     var close_us = 0l
@@ -629,7 +623,7 @@ def private reap_said(id, close_us, pages_us, delete_us : int64) {
 }
 
 //! Eval `how.feed` where it fits and leave in `donate_toks` the token list the session's rows hold, trimmed by the caller to them
-def private close_turn(m : Model; var eng : LlmEngine; var st : EngineRow; how : RowEnd) {
+def private close_turn(m : Model; var eng : LlmEngine; var st : EngineRow; how : StreamEnd) {
     if (!empty(how.feed)
             && st.session.n_past + long_length(how.feed) <= m.config.seq_len
             && empty(eval_unserved_why(m, st.session, long_length(how.feed)))) {
@@ -643,10 +637,10 @@ def private close_turn(m : Model; var eng : LlmEngine; var st : EngineRow; how :
     eng.donate_toks |> push_from(st.session.recent, how.feed)
 }
 
-// Donate a finished stream's KV pages, first evaling what the cache still lacks (`RowEnd.feed`), so the NEXT turn of this
+// Donate a finished stream's KV pages, first evaling what the cache still lacks (`StreamEnd.feed`), so the NEXT turn of this
 // conversation (prompt + reply + close + new user turn) extends the cached prefix. The tail is skipped when it cannot fit.
 // prefix_insert trims to n_past.
-def private donate_stream(m : Model; var eng : LlmEngine; var st : EngineRow; how : RowEnd) {
+def private donate_stream(m : Model; var eng : LlmEngine; var st : EngineRow; how : StreamEnd) {
     let t_close = ref_time_ticks()
     close_turn(m, eng, st, how)
     let window_us = int64(get_time_usec(t_close))
@@ -662,7 +656,7 @@ def private donate_stream(m : Model; var eng : LlmEngine; var st : EngineRow; ho
 }
 
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#scheduler-step")]
-def private park_stream(m : Model; var eng : LlmEngine; var st : EngineRow; how : RowEnd) {
+def private park_stream(m : Model; var eng : LlmEngine; var st : EngineRow; how : StreamEnd) {
     if (!gpu_device_prefill_continues(m) || !how.keep) {   // the region is given up with no claim kept: nothing adopts its rows
         gpu_device_kv_release(gpu_device_kv_park(st.session))
         return

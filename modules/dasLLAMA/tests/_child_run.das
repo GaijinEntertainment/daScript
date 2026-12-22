@@ -172,7 +172,7 @@ def child_exe_key_for(cpu : string) : string {
 }
 
 //! the engine's public entry modules: what a program with no escape line may require
-let ENTRY_REQUIRES = fixed_array("require dasllama/dasllama", "require dasllama/dasllama_scheduler",
+let ENTRY_REQUIRES = fixed_array("require dasllama/dasllama", "require dasllama/dasllama_llm_adapter",
     "require dasllama/dasllama_exchange_schema", "require dasllama/dasllama_bench")
 
 //! a one-function program requiring `requires` (one a line), no escape line
