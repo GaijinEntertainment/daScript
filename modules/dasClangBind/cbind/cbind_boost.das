@@ -166,7 +166,8 @@ def clang_getCursorLocationFullPath(var c : CXCursor) {
 def clang_getCursorLocationFileName(var c : CXCursor) {
     var file : CXFile
     var line, column, offset : uint
-    clang_getSpellingLocation(clang_getCursorLocation(c), safe_addr(file), safe_addr(line), safe_addr(column), safe_addr(offset))
+    clang_getFileLocation(clang_getCursorLocation(c), safe_addr(file), safe_addr(line),
+        safe_addr(column), safe_addr(offset))
     let fname = clang_getFileName(file)
     return "{string(fname)}"
 }
@@ -449,7 +450,8 @@ class AnyGenBind {
         clang_visitChildren(cursor) $(var c, parent) {   // nolint:STYLE037 - same ladder
             var file : CXFile
             var line, column, offset : uint
-            clang_getSpellingLocation(clang_getCursorLocation(c), safe_addr(file), safe_addr(line), safe_addr(column), safe_addr(offset))
+            clang_getFileLocation(clang_getCursorLocation(c), safe_addr(file), safe_addr(line),
+                safe_addr(column), safe_addr(offset))
             let fname = clang_getFileName(file)
             peek(fname) $(fn) {
                 if (prevFileName != fn) {
