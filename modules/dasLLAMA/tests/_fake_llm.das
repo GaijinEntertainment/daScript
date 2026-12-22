@@ -3,6 +3,9 @@ options _dasllama_internal = true
 module _fake_llm shared public
 
 require dasllama/dasllama_llm public
+require dasllama/dasllama   // Model: the words the prompt renderers read
+require dasllama/dasllama_tokenizer
+require daslib/fio
 require math
 
 // Token = hash of everything the stream was fed. A lost, repeated, crossed or badly resumed token changes the output.
@@ -18,17 +21,52 @@ struct FakeKept {
     marks : array<int64>
 }
 
-def fake_next(fed : array<int64>) : int64 {
+def fake_next(fed : array<int64>; from : int64 = 0l) : int64 {
     var h = 1469598103934665603ul
     for (t in fed) {
         h = (h ^ uint64(t)) * 1099511628211ul
     }
-    return int64((h >> 20ul) % 1000ul)
+    return from + int64((h >> 20ul) % uint64(1000l - from))
 }
 
-//! a token's piece is its number and a space
+//! `n` tokens the fake says after `prompt`, `forced` standing in for its own from reply position `at`
+def lone(prompt : array<int64>; n : int64; at : int64 = 0l; forced : array<int64> = array<int64>(); from : int64 = 0l) : array<int64> {
+    var fed := prompt
+    var out : array<int64>
+    out |> reserve(n)
+    fed |> reserve(long_length(fed) + n)
+    for (i in range64(n)) {
+        let tok = i >= at && i < at + long_length(forced) ? forced[i - at] : fake_next(fed, from)
+        out |> push(tok)
+        fed |> push(tok)
+    }
+    return <- out
+}
+
+let FAKE_WORDS = 349l   //! the first of the vocabulary's words: a token from here on reads " t<its number>" and encodes back to itself
+
+//! A `Model` that is its words alone - a SentencePiece vocabulary of 1000 with a zephyr template -, for the callers that render prompts
+def fake_words(ctx : int64 = 4096l) : Model {
+    var m = Model(arch = "llama")
+    m.config.seq_len = ctx
+    m.config.dim = 8l
+    m.tok.kind = TokKind.spm
+    var tk & = unsafe(m.tok.spm)
+    tk.add_space_prefix = false
+    tk.vocab |> reserve(1000)
+    tk.vocab |> push_from(["<unk>", "<s>", "</s>"], [for (b in range(256)); byte_token_name(b)], [" ", "t"], [for (d in range(10)); "{d}"])
+    tk.vocab |> push(" t")
+    tk.vocab |> push_from([for (d in range(3, 10)); " t{d}"], [for (d in range(30, 100)); " t{d}"], [for (d in range64(FAKE_WORDS, 1000l)); " t{d}"])
+    tk.scores <- [for (v in tk.vocab); float(length(v))]
+    tk.lookup <- { for (v, i in tk.vocab, count()); v => int64(i) }
+    tk.max_token_length = 6
+    build_spm_derived(tk)
+    return <- m
+}
+
+//! a token's piece, as `fake_words` spells its words
 class FakeText : LlmText {
-    def override const piece(tok : int64) : string => "{tok} "
+    def override const piece(tok : int64) : string => " t{tok}"
 }
 
 class FakeModel : LlmModel {
@@ -37,14 +75,22 @@ class FakeModel : LlmModel {
     cache : array<FakeKept>
     recurrent : bool            //! resumes only where a checkpoint stands
     chunk : int64 = 16l
+    ctx : int64 = 4096l
     depth : int64 = 1l
     max_streams : int64 = 4l
     seats : int64 = 4l          //! streams it takes at once, its own business: `max_streams` is what it says
+    from : int64                //! the least token it says
+    pause_ms : uint             //! how long a decode call takes: clients on threads of their own overlap only where it is above 0
     passes : int64
     def override const info : LlmInfo =>
-        LlmInfo(family = "fake", home = "cpu", ctx = 4096l, max_streams = max_streams, prefill_rows = chunk, prefill_joint = true, dim = 8l,
+        LlmInfo(family = "fake", home = "cpu", ctx = ctx, max_streams = max_streams, prefill_rows = chunk, prefill_joint = true, dim = 8l,
             media_width = 8l, audio_width = 8l, speculates = depth > 1l, chunk = chunk, chunk_idle = chunk, keep_inside = 4l)
-    def override const stats : LlmStats => LlmStats()
+    def override const stats : LlmStats => LlmStats(cache_pages = long_length(cache), kept = "a list")
+    def override cache_clear : CacheDropped {
+        let gone = CacheDropped(pages = long_length(cache))
+        delete cache
+        return gone
+    }
     def override const cached_len(prompt : array<int64>) : int64 {
         var best = 0l
         for (c in cache) {
@@ -103,6 +149,9 @@ class FakeModel : LlmModel {
     }
     def override decode(asks : array<DecodeAsk>; var out : array<DecodeAnswer>) : void {
         passes++
+        if (pause_ms > 0u) {
+            sleep(pause_ms)
+        }
         delete out
         out |> reserve(length(asks))
         for (a in asks) {
@@ -116,7 +165,7 @@ class FakeModel : LlmModel {
                 }
                 var left = a.feed >= 0l ? min(depth, a.max_tokens) : 1l
                 while (left > 0l) {
-                    let tok = fake_next(st.fed)
+                    let tok = fake_next(st.fed, from)
                     ans.toks |> push(tok)
                     left--
                     if (left > 0l) {

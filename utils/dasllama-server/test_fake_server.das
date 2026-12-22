@@ -1,0 +1,218 @@
+options gen2
+options stack = 1048576   // the server's slot carries a whole Model and Scheduler
+options persistent_heap
+options _dasllama_internal = true
+
+require dastest/testing_boost public
+require openai_server
+require ../../modules/dasLLAMA/tests/_fake_llm.das
+require _server_rig
+require dasllama/dasllama
+require dashv/dashv_boost
+require daslib/jobque_boost
+require daslib/json_boost
+require daslib/strings_boost
+require strings
+require daslib/fio
+
+// The whole server with no model file: the front, the prompt renderer, the scheduler and the reply's framing are the real ones,
+// the model is the fake whose every token hashes all the tokens it was fed. A reply is right when it is the one a client computes
+// for its own prompt alone.
+
+let TEST_PORT = 18250
+
+def private with_fake_server(port : int; recurrent : bool; depth : int64; ctx : int64; blk : block<(base_url : string) : void>) : bool {
+    var ready = false
+    with_job_status(1) $(finished) {
+        new_thread() @() {
+            var words <- fake_words(ctx)
+            set_model(words, "fake", new FakeModel(recurrent = recurrent, depth = depth, from = FAKE_WORDS, ctx = ctx, pause_ms = 2u))
+            set_default_max_tokens(4l)
+            run_server(port)
+            finished |> notify_and_release
+        }
+        ready = serve_clients(port, 300, "/v1/models", blk)
+        finished |> join
+    }
+    return ready
+}
+
+struct Said {
+    status : int
+    text : string
+    finish : string
+    prompt : int64
+    cached : int64
+}
+
+def private ask(base_url, route, body : string) : Said {
+    var out = Said()
+    POST("{base_url}{route}", body) $(resp) {
+        return if (resp == null)
+        out.status = int(resp.status_code)
+        var err = ""
+        var js = read_json(string(resp.body), err)
+        return if (js == null)
+        let one = js?["choices"]?[0]
+        out.text = clone_string(one?["text"] ?? (one?["message"]?["content"] ?? ""))
+        out.finish = clone_string(one?["finish_reason"] ?? "")
+        out.prompt = js?["usage"]?["prompt_tokens"] ?? 0l
+        out.cached = js?["usage"]?["prompt_tokens_details"]?["cached_tokens"] ?? 0l
+        unsafe {
+            delete js
+        }
+    }
+    return out
+}
+
+def private words_of(toks : array<int64>) : string => build_string() $(var w) {
+    for (tok in toks) {
+        w |> write(" t{tok}")
+    }
+}
+
+def private expected(prompt : array<int64>; n : int64) : string {
+    var inscope toks <- lone(prompt, n, [from = FAKE_WORDS])
+    return words_of(toks)
+}
+
+//! the prompt a chat of `said` - user, assistant, user, .. - renders to
+def private rendered(words : Model; said : array<string>) : array<int64> {
+    var chat <- create_chat_renderer(words, "", 1l)
+    var out : array<int64>
+    for (i in range(length(said) / 2)) {
+        add_user(chat, said[i * 2])
+        render_assistant(words, chat, said[i * 2 + 1], out)
+    }
+    add_user(chat, said[length(said) - 1])
+    var inscope turn <- render_turn(words, chat)
+    out |> push_from(turn)
+    delete chat
+    return <- out
+}
+
+def private chat_body(said : array<string>; more : string) : string {
+    let msgs = join([for (s, i in said, count()); "\{\"role\":\"{i % 2 == 0 ? "user" : "assistant"}\",\"content\":\"{s}\"}"], ",")
+    return "\{\"messages\":[{msgs}]{more}}"
+}
+
+def private long_text(k : int) : string => build_string() $(var w) {
+    for (i in range(20 + k * 13)) {
+        w |> write("item {i * 7 + k}; ")
+    }
+}
+
+def private fake_chat(t : T?; base_url : string; words : Model; kind : string) {
+    var said <- ["Where is it?"]
+    said |> reserve(9)
+    var before = 0l
+    for (turn in range(4)) {
+        var inscope prompt <- rendered(words, said)
+        let got = ask(base_url, "/v1/chat/completions", chat_body(said, ",\"max_tokens\":{7 + turn}"))
+        t |> equal(got.status, 200)
+        t |> equal(got.prompt, long_length(prompt), "{kind}, turn {turn}: the prompt a client renders is the one the server counts")
+        t |> equal(got.text, expected(prompt, int64(7 + turn)), "{kind}, turn {turn}: the reply is its prompt's own")
+        t |> success(got.cached >= before, "{kind}, turn {turn}: {got.cached} of {got.prompt} stood, {before} were asked for before")
+        before = long_length(prompt)
+        said |> push(got.text)
+        said |> push("And item {turn}?")
+    }
+    delete said
+}
+
+def private fake_together(t : T?; base_url : string) {
+    with_atomic32() $(right) {
+        with_atomic32() $(ready) {
+            with_job_status(12) $(done) {
+                for (k in range(12)) {   // three times the streams: the rest wait their turn
+                    new_thread() <| @capture(= base_url, = right, = ready, = done, = k) {
+                        var words <- fake_words()
+                        let text = long_text(k)
+                        var inscope prompt <- encode(words, text, true, false)
+                        let want = expected(prompt, int64(40 + k))
+                        ready |> inc
+                        while (ready |> get < 12) {   // all of them ask at once
+                            sleep(1u)
+                        }
+                        let got = ask(base_url, "/v1/completions", "\{\"prompt\":\"{text}\",\"max_tokens\":{40 + k}}")
+                        if (got.status == 200 && got.finish == "length" && got.text == want) {
+                            right |> inc
+                        }
+                        delete words
+                        done |> notify_and_release
+                    }
+                }
+                done |> join
+            }
+        }
+        t |> equal(right |> get, 12, "twelve clients at once each got their own prompt's reply")
+        GET("{base_url}/v1/stats") $(resp) {
+            var err = ""
+            var js = read_json(string(resp.body), err)
+            t |> equal(js?["peak_active"] ?? 0l, 4l, "the control: every stream ran beside the others")
+            unsafe {
+                delete js
+            }
+        }
+    }
+}
+
+def private fake_one_by_one(t : T?; base_url : string; words : Model) {
+    let text = "Say something short."
+    var inscope prompt <- encode(words, text, true, false)
+    let whole = expected(prompt, 12l)
+    let open = "\{\"prompt\":\"{text}\",\"max_tokens\":12"
+    t |> run("a streamed reply's pieces are the plain reply") @(t : T?) {
+        var streamed = ""
+        POST("{base_url}/v1/completions", "{open},\"stream\":true}") $(resp) {
+            var inscope lines <- sse_datas(string(resp.body))
+            t |> equal(lines[length(lines) - 1], "[DONE]")
+            for (ln in lines) {
+                var err = ""
+                var js = read_json(ln, err)
+                continue if (js == null)
+                streamed += js?["choices"]?[0]?["text"] ?? ""
+                unsafe {
+                    delete js
+                }
+            }
+        }
+        t |> equal(streamed, whole)
+    }
+    t |> run("a stop string ends the reply ahead of itself") @(t : T?) {
+        let at = 5 * 5   // the sixth word: each is five bytes
+        let got = ask(base_url, "/v1/completions", "{open},\"stop\":[\"{slice(whole, at, at + 5)}\"]}")
+        t |> equal(got.text, slice(whole, 0, at))
+        t |> equal(got.finish, "stop")
+    }
+    t |> run("a prompt past the context is refused, and the next request served") @(t : T?) {
+        let long_one = repeat("x", 5000)
+        t |> equal(ask(base_url, "/v1/completions", "\{\"prompt\":\"{long_one}\"}").status, 400)
+        t |> equal(ask(base_url, "/v1/completions", "{open}}").text, whole)
+    }
+    t |> run("a dropped cache starts the same prompt cold, with the same reply") @(t : T?) {
+        t |> success(ask(base_url, "/v1/completions", "{open}}").cached > 0l, "the control: the repeat stood")
+        POST("{base_url}/cache/drop", "") $(resp) {
+            t |> equal(int(resp.status_code), 200)
+        }
+        let cold = ask(base_url, "/v1/completions", "{open}}")
+        t |> equal(cold.cached, 0l)
+        t |> equal(cold.text, whole)
+    }
+}
+
+[test(description = "The whole server over the fake model, no model file: chats, twelve clients at once, streaming, stop strings, a refused prompt and a dropped cache each give the reply a client computes for its own prompt, on a model that resumes anywhere and on one that drafts and resumes at checkpoints", timeout = 300, standalone = "a CI target runs it under the JIT, where the folder's other server tests need a model file")]
+def test_fake_server(t : T?) {
+    for (hard in [false, true]) {
+        let ready = with_fake_server(TEST_PORT + (hard ? 1 : 0), hard, hard ? 4l : 1l, 4096l) $(base_url) {
+            var words <- fake_words()
+            fake_chat(t, base_url, words, hard ? "drafted, at checkpoints" : "plain")
+            t |> run("twelve clients{hard ? ", drafted and at checkpoints" : ""}") @(t : T?) {
+                fake_together(t, base_url)
+            }
+            fake_one_by_one(t, base_url, words)
+            delete words
+        }
+        t |> success(ready, "the server came up")
+    }
+}

@@ -451,20 +451,6 @@ def private drain(var sch : Scheduler) : table<int64; Reply>
         pass
     })
 
-//! `n` tokens the fake says after `prompt`, `forced` standing in for its own from reply position `at`
-def private lone(prompt : array<int64>; n : int64; at : int64 = 0l; forced : array<int64> = array<int64>()) : array<int64> {
-    var fed := prompt
-    var out : array<int64>
-    out |> reserve(n)
-    fed |> reserve(long_length(fed) + n)
-    for (i in range64(n)) {
-        let tok = i >= at && i < at + long_length(forced) ? forced[i - at] : fake_next(fed)
-        out |> push(tok)
-        fed |> push(tok)
-    }
-    return <- out
-}
-
 def private same(a, b : array<int64>) : bool {
     return false if (length(a) != length(b))
     for (x, y in a, b) {

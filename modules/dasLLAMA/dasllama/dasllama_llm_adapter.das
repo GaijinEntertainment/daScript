@@ -7,6 +7,7 @@ require dasllama/dasllama_lint public
 require dasllama/dasllama_scheduler public
 require dasllama/dasllama_llm_engine public
 require dasllama/dasllama
+require daslib/dynamic_cast_rtti
 require math
 
 //! The `Model` engine behind the scheduler's interface, and the scheduler's calls as a caller that holds a `Model` makes them. A
@@ -54,19 +55,22 @@ class EngineModel : LlmModel {
     }
 }
 
+//! a scheduler over a model of its own kind borrows nothing
 def private lend(sch : Scheduler; model : Model) {
-    var mine = unsafe(reinterpret<EngineModel?>(sch.model))
+    var mine = dynamic_type_cast(sch.model, type<EngineModel>)
+    return if (mine == null)
     mine.model = unsafe(addr(model))
     mine.words.model = mine.model
 }
 
 var private g_no_engine : LlmEngine <- LlmEngine()
 
-//! the engine behind a scheduler; a scheduler made over none (an idle slot's) reads one that holds nothing
+//! the engine behind a scheduler; a scheduler over none (an idle slot's), or over another kind of model, reads one that holds nothing
 def operator . eng(sch : Scheduler) : LlmEngine& {
+    var mine = dynamic_type_cast(sch.model, type<EngineModel>)
     unsafe {
-        return g_no_engine if (sch.model == null)
-        return reinterpret<EngineModel?>(sch.model).eng
+        return g_no_engine if (mine == null)
+        return mine.eng
     }
 }
 
