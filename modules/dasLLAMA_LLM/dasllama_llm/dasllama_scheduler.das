@@ -943,6 +943,7 @@ def scheduler_step(var sch : Scheduler; var events : array<SchedEvent>) : bool {
         for (sp in ask.spans) {
             spans |> emplace(MediaSpan(at = sp.at, n = sp.n, non_causal = sp.non_causal, grid = sp.grid))
         }
+        let t_admit = ref_time_ticks()   // ahead of `begin`, whose cache attach is part of the wait for a first token
         let begun = sch.model->begin(ask)
         if (begun.state == BeginState.wait && !empty(sch.streams)) {   // a stream that ends makes the room: the request keeps its place
             sch.queue[0].spans <- ask.spans
@@ -956,7 +957,7 @@ def scheduler_step(var sch : Scheduler; var events : array<SchedEvent>) : bool {
                          close_toks <- sch.queue[0].close_toks, stop_ids <- sch.queue[0].stop_ids,
                          stop_strs <- sch.queue[0].stop_strs, nothink <- sch.queue[0].nothink,
                          spans <- spans, begun = begun.state == BeginState.ok, constraint <- sch.queue[0].constraint,
-                         max_new = sch.queue[0].max_new, t_admit = ref_time_ticks(),
+                         max_new = sch.queue[0].max_new, t_admit = t_admit,
                          think_budget = sch.queue[0].think_budget, think_marks <- sch.queue[0].think_marks,
                          think_repeat_stop = sch.queue[0].think_repeat_stop,
                          call_open_tok = sch.queue[0].call_open_tok, call_close_tok = sch.queue[0].call_close_tok,
@@ -979,6 +980,8 @@ def scheduler_step(var sch : Scheduler; var events : array<SchedEvent>) : bool {
             finish_stream(st, "media_lost", events)
         } elif (begun.state != BeginState.ok) {
             finish_unserved(st, begun.state == BeginState.wait ? "the model has no room for it with nothing else running" : begun.why, events)
+        } elif (begun.cached >= long_length(st.prompt)) {   // no window of it would leave logits to start from
+            finish_unserved(st, "the model says it holds {begun.cached} of a {length(st.prompt)}-token prompt, with none left to prefill", events)
         }
         for (tk in st.prompt) {   // poll-surface preview: whole pieces up to the head cap
             continue if (is_media_position(tk))
@@ -1194,8 +1197,8 @@ def private begin_decoding(var sch : Scheduler; var events : array<SchedEvent>; 
     let pf_rate = pf_ms > 0l ? 1000.0 * float(pf_tok) / float(pf_ms) : 0.0
     to_log(LOG_INFO, "[stream {sch.streams[i].id}] prefill done: {pf_tok} tok in {pf_ms}ms ({pf_rate} tok/s)\n")
     sch.streams[i].state = StreamState.decoding   //! before sampling: sample_advance may finish it
-    let who <- [i]
-    let asks <- [DecodeAsk(id = sch.streams[i].id)]
+    var inscope who <- [i]
+    var inscope asks <- [DecodeAsk(id = sch.streams[i].id)]
     decode_streams(sch, who, asks, events)
 }
 

@@ -81,6 +81,8 @@ class FakeModel : LlmModel {
     seats : int64 = 4l          //! streams it takes at once, its own business: `max_streams` is what it says
     from : int64                //! the least token it says
     pause_ms : uint             //! how long a decode call takes: clients on threads of their own overlap only where it is above 0
+    begin_ms : uint             //! how long a `begin` takes
+    holds_all : bool            //! breaks the contract: says each prompt is in place whole
     passes : int64
     def override const info : LlmInfo =>
         LlmInfo(family = "fake", home = "cpu", ctx = ctx, max_streams = max_streams, prefill_rows = chunk, prefill_joint = true, dim = 8l,
@@ -118,12 +120,16 @@ class FakeModel : LlmModel {
         for (sp in ask.spans) {
             return BeginAnswer(state = BeginState.need_media) if (empty(sp.rows) && sp.at + sp.n > hit)
         }
+        if (begin_ms > 0u) {
+            sleep(begin_ms)
+        }
         var st = FakeStream()
+        let n = long_length(ask.prompt)
         st.fed <- [for (i in range64(hit)); ask.prompt[i]]
         let id = ask.id
         st.ask <- ask
         streams[id] <- st
-        return BeginAnswer(cached = hit, keeps = recurrent ? 4l : 0l)
+        return BeginAnswer(cached = holds_all ? n : hit, keeps = recurrent ? 4l : 0l)
     }
     def override prefill(asks : array<PrefillAsk>) : void {
         passes++
@@ -187,6 +193,9 @@ class FakeModel : LlmModel {
             kept.toks |> push_from(how.feed)
             kept.marks |> push(long_length(kept.toks))
             cache |> emplace(kept)
+        }
+        streams |> get(id) $(var st) {   // erase drops the slot without freeing what it holds
+            delete st
         }
         streams |> erase(id)
     }

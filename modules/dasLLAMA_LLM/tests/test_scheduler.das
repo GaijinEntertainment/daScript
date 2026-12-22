@@ -327,6 +327,7 @@ struct Reply {
     finish : string
     why : string
     cached : int64
+    ttft_us : int64
 }
 
 //! ticks until nothing is left, `on_tick` between them; each stream's reply by its id
@@ -344,6 +345,7 @@ def private drain(var sch : Scheduler; on_tick : block<(var sch : Scheduler; var
                 r.finish = ev.finish
                 r.why = ev.text
                 r.cached = ev.n_cached
+                r.ttft_us = ev.ttft_us
             } else {
                 r.toks |> push(ev.token)
                 r.text += ev.text
@@ -530,4 +532,53 @@ def test_scheduler_fake_turned_away(t : T?) {
         t |> equal(sch.n_evicted, 2l)
         delete sch
     }
+}
+
+[test(description = "A model that says a whole prompt is in place, leaving no window to sample from, loses that request alone: it ends with the reason, the model is told, and a sound model's request is served")]
+def test_scheduler_fake_whole_prompt_cached(t : T?) {
+    for (broken in [true, false]) {
+        var fake = new FakeModel(holds_all = broken)
+        var sch <- create_scheduler(fake, 32l)
+        for (id in range64(1l, 4l)) {
+            var req = PendingReq(id = id, prompt <- [id, 2l, 3l], max_new = 4l)
+            submit(sch, req)
+        }
+        var inscope got <- drain(sch)
+        for (id in range64(1l, 4l)) {
+            got |> get(id) $(r) {
+                t |> equal(r.finish, broken ? "unserved" : "length", "request {id}")
+                t |> equal(find(r.why, "holds 3 of a 3-token prompt") >= 0, broken, "the reason names it: {r.why}")
+            }
+        }
+        t |> equal(length(fake.streams), 0, "the model was told each stream ended")
+        delete sch
+    }
+}
+
+[test(description = "The time to a first token counts what the model spends on taking the request in, a cache attach among it")]
+def test_scheduler_fake_ttft_counts_begin(t : T?) {
+    var sch <- create_scheduler(new FakeModel(begin_ms = 40u), 32l)
+    var req = PendingReq(id = 1l, prompt <- [1l, 2l, 3l], max_new = 2l)
+    submit(sch, req)
+    var inscope got <- drain(sch)
+    got |> get(1l) $(r) {
+        t |> success(r.ttft_us >= 40000l, "{r.ttft_us} us, 40 ms of them in `begin`")
+    }
+    delete sch
+}
+
+[test(description = "A served request leaves nothing on the heap: what stands after 200 more of them is what stood after the first 100")]
+def test_scheduler_fake_keeps_no_heap(t : T?) {
+    var sch <- fake_scheduler(false, 1l)
+    var stood : uint64
+    for (n in [100l, 200l]) {
+        stood = heap_bytes_allocated()   // read before the second round: the first one grew what the scheduler reuses
+        for (_ in range64(n)) {
+            var req = PendingReq(id = 1l, prompt <- [1l, 2l, 3l], max_new = 3l, no_cache = true)
+            submit(sch, req)
+            var inscope got <- drain(sch)
+        }
+    }
+    t |> equal(heap_bytes_allocated(), stood)
+    delete sch
 }

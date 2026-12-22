@@ -41,7 +41,7 @@ enum BeginState {
 
 struct BeginAnswer {
     state : BeginState
-    cached : int64  //! prompt tokens already in place
+    cached : int64  //! prompt tokens already in place, always fewer than the prompt: the first token is sampled from a window's logits
     keeps : int64   //! the checkpoints this stream may leave; 0 = its rows are taken up at any length, or nothing of it is kept
     fork : int64    //! where an earlier checkpoint's tokens part from this prompt, a gap or more past `cached`; 0 = nowhere
     why : string
