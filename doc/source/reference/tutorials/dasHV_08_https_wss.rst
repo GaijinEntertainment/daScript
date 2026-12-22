@@ -54,18 +54,54 @@ TLS requires that dasHV was built with OpenSSL (the build enables it by
 default). If the certificate files cannot be loaded, ``init_wss`` reports an
 error naming the expected ``server.crt`` / ``server.key`` paths.
 
-Making an HTTPS Request
-=======================
+The Client Checks the Certificate
+=================================
 
-The client follows the ``https://`` scheme and negotiates TLS automatically.
-The bundled certificate is self-signed, which the local client accepts:
+A dasHV client checks who signed the certificate and which host it names. The
+bundled one is self-signed and names no host, so the client refuses it and the
+response is null. Check for null before reading a response:
 
 .. code-block:: das
 
    GET("https://127.0.0.1:18443/secure") $(resp) {
-       assert(resp.status_code == http_status.OK)
-       // resp.body == "secure hello over TLS"
+       if (resp == null) {
+           print("no response, the certificate is not trusted\n")
+       }
    }
+
+Using Your Own Certificate
+==========================
+
+Make a certificate that names the host you connect to, in a directory of its
+own:
+
+.. code-block:: bash
+
+   mkdir my_cert
+   openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=localhost" \
+       -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+       -keyout my_cert/server.key -out my_cert/server.crt
+
+Start the server with that directory. ``request_checked`` takes the file of
+certificates to trust for one call, and returns ``0`` when the server proved
+its name and the response arrived:
+
+.. code-block:: das
+
+   with_http_request() $(var request) {
+       request.url := "https://127.0.0.1:18443/secure"
+       request.timeout = 5
+       let error = request_checked(request, "my_cert/server.crt", 4096) $(resp) {
+           print("{resp.status_code}: {resp.body}\n")
+       }
+       assert(error == 0)
+   }
+
+Run the tutorial with the directory to see this request succeed:
+
+.. code-block:: bash
+
+   daslang.exe tutorials/dasHV/08_https_wss.das -- my_cert
 
 The same threaded server-lifecycle helper from :ref:`tutorial_dasHV_http_server`
 works unchanged — only ``init`` becomes ``init_wss`` and the client URL becomes
