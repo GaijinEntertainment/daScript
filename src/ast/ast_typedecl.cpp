@@ -555,10 +555,22 @@ namespace das
     }
 
     static uint64_t finishSemanticHash ( const TypeDecl * td, HashBuilder & hb ) {
-        TextWriter wr;
-        for ( auto & argN : td->argNames ) {
-            hb.updateString(argN);
+        bool callable = td->baseType==Type::tFunction || td->baseType==Type::tLambda || td->baseType==Type::tBlock;
+        if ( !(hb.dataOnly && callable) ) {
+            for ( auto & argN : td->argNames ) {
+                hb.updateString(argN);
+            }
         }
+        if ( hb.dataOnly ) {
+            if ( td->baseType==Type::tFixedArray ) {
+                hb.update(td->fixedDim);
+            }
+            hb.update(bool(td->ref));
+            hb.update(bool(td->smartPtr));
+            hb.update(bool(td->smartPtrNative));
+            return hb.getHash();
+        }
+        TextWriter wr;
         if ( td->baseType==Type::tFixedArray ) {
             hb.update(td->fixedDim);
             hb.update(td->fixedDimExpr != nullptr);
@@ -607,12 +619,29 @@ namespace das
         return getOwnSemanticHash(hb, dep, adep);
     }
 
+    uint64_t TypeDecl::getDataSemanticHash ( bool & inferred ) const {
+        HashBuilder hb;
+        hb.dataOnly = true;
+        das_set<Structure *> dep;
+        das_set<Annotation *> adep;
+        auto hash = getOwnSemanticHash(hb, dep, adep);
+        inferred = hb.inferred;
+        return hash;
+    }
+
     uint64_t TypeDecl::getOwnSemanticHash(HashBuilder & hb,das_set<Structure *> & dep, das_set<Annotation *> & adep) const {
+        bool unresolvedDim = baseType==Type::tFixedArray && fixedDim==TypeDecl::dimConst;
+        if ( hb.dataOnly && (unresolvedDim || isAutoOrAlias()) ) {
+            hb.inferred = false;
+            return hb.getHash();
+        }
         hb.update(baseType);
         if ( structType ) {
             if ( dep.find(structType) == dep.end() ) {
                 dep.insert(structType);
                 structType->getOwnSemanticHash(hb, dep, adep);
+            } else {
+                hb.updateString(structType->getMangledName());
             }
         } else if ( enumType ) {
             enumType->getOwnSemanticHash(hb);
@@ -620,6 +649,8 @@ namespace das
             if ( adep.find(annotation) == adep.end() ) {
                 adep.insert(annotation);
                 annotation->getOwnSemanticHash(hb, dep, adep);
+            } else {
+                hb.updateString(annotation->getMangledName());
             }
         }
         if ( firstType ) {

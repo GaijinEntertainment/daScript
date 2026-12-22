@@ -2,6 +2,9 @@ options gen2
 options no_unused_function_arguments = false
 require daslib/ast
 require daslib/rtti
+require daslib/debugger
+require math
+require UnitTest
 require strings
 require daslib/strings_boost
 require dastest/testing_boost public
@@ -633,4 +636,96 @@ def test_storage_types(t : T?) {
         sq.i8 = i8
         t |> equal(int(sq.i8), 1)
     }
+}
+
+typedef HashInts = array<int>
+
+struct HashFirst {
+    x : int
+}
+
+struct HashSecond {
+    x : int
+}
+
+[test(description = "typeinfo semantic_hash is the same for a type under const, temporary, an outer reference, a typedef or other function argument names")]
+def test_semantic_hash_ignores_qualifiers(t : T?) {
+    let base = typeinfo semantic_hash(type<array<int>>)
+    t |> equal(typeinfo semantic_hash(type<array<int> const>), base)
+    t |> equal(typeinfo semantic_hash(type<array<int const>>), base)
+    t |> equal(typeinfo semantic_hash(type<array<int>#>), base)
+    t |> equal(typeinfo semantic_hash(type<array<int>&>), base)
+    t |> equal(typeinfo semantic_hash(type<HashInts>), base)
+    t |> equal(typeinfo semantic_hash(type<function<(a : int) : int>>),
+        typeinfo semantic_hash(type<function<(b : int) : int>>))
+    t |> equal(typeinfo semantic_hash(type<lambda<(a : int) : int>>),
+        typeinfo semantic_hash(type<lambda<(b : int) : int>>))
+}
+
+[test(description = "typeinfo semantic_hash tells apart two names over the same fields, a reference argument, a smart pointer, and which structure or handled type repeats in a tuple")]
+def test_semantic_hash_tells_types_apart(t : T?) {
+    t |> success(typeinfo semantic_hash(type<HashFirst>)
+        != typeinfo semantic_hash(type<HashSecond>), "structure name")
+    t |> success(typeinfo semantic_hash(type<function<(x : int&) : int>>)
+        != typeinfo semantic_hash(type<function<(x : int) : int>>), "reference argument")
+    t |> success(typeinfo semantic_hash(type<smart_ptr<Context>>)
+        != typeinfo semantic_hash(type<Context?>), "smart pointer")
+    t |> success(typeinfo semantic_hash(type<tuple<HashFirst; HashSecond; HashFirst>>)
+        != typeinfo semantic_hash(type<tuple<HashFirst; HashSecond; HashSecond>>),
+        "repeated structure")
+    t |> success(typeinfo semantic_hash(type<tuple<float4x4; float3x4; float4x4>>)
+        != typeinfo semantic_hash(type<tuple<float4x4; float3x4; float3x4>>),
+        "repeated handled type")
+}
+
+[test(description = "typeinfo semantic_hash of a structure and of a handled structure is one number on every platform, 32-bit ones included")]
+def test_semantic_hash_is_portable(t : T?) {
+    t |> equal(typeinfo semantic_hash(type<HashFirst>), 0xa26366e4dcd2f8a2ul)
+    t |> equal(typeinfo semantic_hash(type<TestObjectNotLocal>), 0xf80df3969360b344ul)
+}
+
+def private record_hash(t : T?; declarations : string) : uint64 {
+    var result = 0ul
+    let options_text = "options gen2\noptions threadlock_context\n"
+    let body = "unsafe \{ *p = typeinfo semantic_hash(type<array<Record>>); \}"
+    let probe = "[export]\ndef probe(var p : uint64?) \{ {body} \}\n"
+    let text = "{options_text}{declarations}\n{probe}"
+    compile("record", text, CodeOfPolicies()) $(ok; program; errors) {
+        t |> success(ok, "{errors}")
+        return if (!ok)
+        simulate(program) $(simulated; context; simulate_errors) {
+            t |> success(simulated, "{simulate_errors}")
+            return if (!simulated)
+            unsafe { invoke_in_context(context, "probe", addr(result)) }
+        }
+    }
+    return result
+}
+
+[test(description = "the semantic hash of an array of structs is the same however the same field types and enum values are spelled, and changes with a field's type, order or count, a fixed array size or an enum value")]
+def test_semantic_hash_follows_declaration(t : T?) {
+    let kind = "enum Kind \{\n a = 1\n b = 2\n\}\n"
+    let fields = "x : int; y : int; k : Kind;"
+    let record = "struct Record \{ {fields} \}"
+    let base = record_hash(t, "{kind}{record}")
+    let typedefed = "{kind}typedef Num = int\nstruct Record \{ x : Num; y = 5; k = Kind.a; \}"
+    t |> equal(record_hash(t, typedefed), base, "typedef and inferred field types")
+    let inner_typedef = "{kind}struct Record \{ typedef Num = float; {fields} \}"
+    t |> equal(record_hash(t, inner_typedef), base, "typedef inside the structure")
+    let late_field = "{kind}def five() => 5\nstruct Record \{ x : int; y = five(); k : Kind; \}"
+    t |> equal(record_hash(t, late_field), base, "field type known on a later pass")
+    let late_enum = "enum Kind \{\n a = 1\n b = int(Other.z) + 1\n\}\nenum Other \{\n z = 1\n\}\n"
+    t |> equal(record_hash(t, "{late_enum}{record}"), base, "enum value known on a later pass")
+    let late_size = "struct Record \{ x : int[N]; \}\nlet N = "
+    let two = record_hash(t, "{late_size}2")
+    t |> equal(two, record_hash(t, "let N = 2\nstruct Record \{ x : int[N]; \}"), "late array size")
+    t |> success(two != record_hash(t, "{late_size}3"), "fixed array size")
+    let field_type = "{kind}struct Record \{ x : float; y : int; k : Kind; \}"
+    t |> success(base != record_hash(t, field_type), "field type")
+    let field_order = "{kind}struct Record \{ y : int; x : int; k : Kind; \}"
+    t |> success(base != record_hash(t, field_order), "field order")
+    let added_field = "{kind}struct Record \{ {fields} z : int; \}"
+    t |> success(base != record_hash(t, added_field), "added field")
+    let enum_value = "enum Kind \{\n a = 1\n b = 3\n\}\n"
+    t |> success(base != record_hash(t, "{enum_value}{record}"), "enum value")
 }

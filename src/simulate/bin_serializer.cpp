@@ -69,31 +69,11 @@ namespace das {
                 write ( &data, sizeof(TT) );
             }
         }
-        __forceinline void verify ( uint32_t & data ) {
-            if ( reading ) {
-                uint32_t test = 0;
-                load(test);
-                DEBUG_BIN_DATA("verify, reading %xi\n", test);
-                if ( test != data ) {
-                    error("binary data type mismatch");
-                }
-            } else {
-                DEBUG_BIN_DATA("verify, writing %xi\n", data);
-                save(data);
-            }
-        }
-        __forceinline void verify_hash ( uint64_t & data ) {
-            if ( reading ) {
-                uint64_t test = 0;
-                load(test);
-                DEBUG_BIN_DATA("verify, reading %xi\n", test);
-                if ( test != data ) {
-                    error("binary data type mismatch");
-                }
-            } else {
-                DEBUG_BIN_DATA("verify, writing %xi\n", data);
-                save(data);
-            }
+        // src/ast/ARCHITECTURE_SEMANTIC_HASH.md#data-semantic-hash
+        void serializeSemanticHash ( uint64_t semanticHash ) {
+            uint64_t stored = semanticHash;
+            serialize(stored);
+            if ( stored != semanticHash ) error("binary data type mismatch");
         }
         void close () {
             if ( !reading && bytesAt ) {
@@ -121,15 +101,7 @@ namespace das {
             }
             return false;
         }
-        virtual void beforeStructure ( char *, StructInfo * si ) override {
-            verify_hash(si->hash);
-        }
-        virtual void beforeDim ( char *, TypeInfo * ti ) override {
-            verify_hash(ti->hash);
-            verify(ti->dimSize);
-        }
         virtual void beforeArray ( Array * pa, TypeInfo * ti ) override {
-            verify_hash(ti->hash);
             if ( reading ) {
                 uint64_t newSize = 0;
                 load(newSize);
@@ -163,9 +135,6 @@ namespace das {
         }
         virtual void beforePtr ( char *, TypeInfo * ) override {
             error("binary serialization of pointers is not supported");
-        }
-        virtual void beforeHandle ( char *, TypeInfo * ti ) override {
-            verify_hash(ti->hash);
         }
     // types
         virtual void String ( char * & data ) override {
@@ -387,20 +356,16 @@ namespace das {
         virtual void FakeContext ( Context * ) override {
             DAS_ASSERT(0 && "can't serialize context");
         }
-        virtual void WalkEnumeration ( int32_t & data, EnumInfo * ei ) override {
-            verify_hash(ei->hash);
+        virtual void WalkEnumeration ( int32_t & data, EnumInfo * ) override {
             serialize(data);
         }
-        virtual void WalkEnumeration8 ( int8_t & data, EnumInfo * ei ) override {
-            verify_hash(ei->hash);
+        virtual void WalkEnumeration8 ( int8_t & data, EnumInfo * ) override {
             serialize(data);
         }
-        virtual void WalkEnumeration16 ( int16_t & data, EnumInfo * ei ) override {
-            verify_hash(ei->hash);
+        virtual void WalkEnumeration16 ( int16_t & data, EnumInfo * ) override {
             serialize(data);
         }
-        virtual void WalkEnumeration64 ( int64_t & data, EnumInfo * ei ) override {
-            verify_hash(ei->hash);
+        virtual void WalkEnumeration64 ( int64_t & data, EnumInfo * ) override {
             serialize(data);
         }
         virtual void Null ( TypeInfo * ) override {
@@ -430,41 +395,25 @@ namespace das {
             }
         }
         virtual void beforeLambda ( Lambda * lambda, TypeInfo * ) override {
-            TypeInfo * info = nullptr;
             if ( reading ) {
-                uint64_t hash = 0;
-                serialize(hash);
-                if ( hash == 0 ) {
-                    lambda->capture = nullptr;
-                    nullLambda = true;
-                    return;
-                }
-                info = context->debugInfo->lookup[hash];    // TODO: verify if there is capture, all that
-                DAS_ASSERTF(info,"type info not found. how did we get type, which is not in the typeinfo hash?");
-                uint32_t size = getTypeSize(info) + 16;
-                char * ptr = context->allocate(size);
-                context->heap->mark_comment(ptr, "lambda (via bin serializer)");
-                memset ( ptr, 0, size );
-                *((TypeInfo **)ptr) = info;
-                ptr += 16;
-                lambda->capture = ptr;
-            } else {
-                info = lambda->getTypeInfo();
-                uint64_t hash = info ? info->hash : 0;
-                serialize(hash);
-                nullLambda = info == nullptr;
+                lambda->capture = nullptr;
+            } else if ( lambda->capture ) {
+                error("binary serialization of lambdas is not supported");
+                return;
             }
+            nullLambda = true;
         }
     };
 
-    // save ( obj, block<(bytesAt)> )
     vec4f _builtin_binary_save ( Context & context, SimNode_CallBase * call, vec4f * args ) {
         bool ok = false;
         {
             BinDataSerialize writer(context, &call->debugInfo);
             Block * block = cast<Block *>::to(args[1]);
             auto info = call->types[0];
+            auto semanticHash = cast<uint64_t>::to(args[2]);
             ok = context.runWithCatch([&]() {
+                writer.serializeSemanticHash(semanticHash);
                 writer.walk(args[0], info);
                 writer.close();
                 Array borrowedBytesView;
@@ -478,14 +427,14 @@ namespace das {
         return v_zero();
     }
 
-    // load ( obj, bytesAt )
-    void _builtin_binary_load ( Context & context, LineInfo * at, TypeInfo* info, const char *data, uint64_t len, char *to) {
+    void _builtin_binary_load ( Context & context, LineInfo * at, TypeInfo* info, const char *data, uint64_t len, char *to, uint64_t semanticHash) {
         if ( !(info->flags&(TypeInfo::flag_refType | TypeInfo::flag_ref)) )
             return;
         bool ok = false;
         {
             BinDataSerialize reader(context, at, const_cast<char*>(data), len);
             ok = context.runWithCatch([&]() {
+                reader.serializeSemanticHash(semanticHash);
                 reader.walk(to, info);
             });
         }
@@ -494,7 +443,7 @@ namespace das {
 
     vec4f _builtin_binary_load ( Context & context, SimNode_CallBase * call, vec4f * args ) {
         Array * ba = cast<Array *>::to(args[1]);
-        _builtin_binary_load(context, &call->debugInfo, call->types[0], ba->data, ba->size, cast<char *>::to(args[0]));
+        _builtin_binary_load(context, &call->debugInfo, call->types[0], ba->data, ba->size, cast<char *>::to(args[0]), cast<uint64_t>::to(args[2]));
         return v_zero();
     }
 

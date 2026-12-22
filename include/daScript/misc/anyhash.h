@@ -88,6 +88,9 @@ namespace das {
     class HashBuilder {
         uint64_t seed = DAS_WYHASH_SEED;
     public:
+        // src/ast/ARCHITECTURE_SEMANTIC_HASH.md#data-semantic-hash
+        bool dataOnly = false;
+        bool inferred = true;
         __forceinline uint64_t getHash() {
             return seed <= HASH_KILLED64 ? UINT64_C(1099511628211) : seed;
         }

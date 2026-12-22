@@ -2005,7 +2005,7 @@ namespace das
     };
 
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#shared-module-vintage
-    #define DAS_ABI_VERSION 22
+    #define DAS_ABI_VERSION 23
     constexpr DAS_ABI_LOCAL uint64_t das_abi_vintage () {
         constexpr uint64_t sizes[] = {
             uint64_t(DAS_BUILD_ID), uint64_t(DAS_ABI_VERSION),
@@ -2013,7 +2013,7 @@ namespace das
             sizeof(TypeDecl), sizeof(Function), sizeof(Structure), sizeof(Variable),
             sizeof(Expression), sizeof(TypeAnnotation), sizeof(CodeOfPolicies),
             sizeof(daScriptEnvironment), sizeof(StructInfo), sizeof(TypeInfo),
-            sizeof(FuncInfo), sizeof(LineInfo),
+            sizeof(FuncInfo), sizeof(LineInfo), sizeof(HashBuilder),
         };
         uint64_t h = 14695981039346656037ul;    // FNV-1a over the size list
         for ( auto v : sizes ) h = (h ^ v) * 1099511628211ul;

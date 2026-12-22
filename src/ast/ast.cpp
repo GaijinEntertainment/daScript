@@ -61,6 +61,10 @@ namespace das {
         hb.update(baseType);
         for ( auto & e : list ) {
             hb.updateString(e.name);
+            if ( hb.dataOnly && !(e.value && e.value->rtti_isConstant()) ) {
+                hb.inferred = false;
+                continue;
+            }
             hb.update(e.value ? getConstExprIntOrUInt(e.value) : int64_t(-1));   // the folded constant, not the printer's text
         }
         return hb.getHash();
@@ -186,11 +190,12 @@ namespace das {
 
     uint64_t Structure::getOwnSemanticHash(HashBuilder & hb, das_set<Structure *> & dep, das_set<Annotation *> & adep) const {
         hb.updateString(getMangledName());
-        hb.update(fields.size());
+        hb.update(uint64_t(fields.size()));
         for ( auto & fld : fields ) {
             hb.updateString(fld.name);
             hb.update(fld.type->getOwnSemanticHash(hb, dep, adep));
         }
+        if ( hb.dataOnly ) return hb.getHash();
         aliases.foreach([&](const TypeDeclPtr & atype) {
             hb.update(atype->getOwnSemanticHash(hb, dep, adep));
             return true;

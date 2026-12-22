@@ -94,6 +94,11 @@ constant. Every trait takes exactly one argument; a few take extra names in angl
 **Names** - `typename`, `fulltypename`, `stripped_typename`, `undecorated_typename`, `modulename`,
 `struct_name`, `struct_modulename`, `mangled_name`
 
+**Identity** - `semantic_hash`: a `uint64` hash of the type's description, not of a value - type
+names, field names and types, enumeration values, nested types. `const`, temporary, a typedef's
+name and an outer `ref` do not change it. `binary_save` stores it, and `binary_load` panics when
+the stored hash differs from the hash of the type it loads into
+
 **Size and layout** - `sizeof`, `alignof`, `dim`, `dim_table_value`, `vector_dim`, `offsetof<field>`
 
 **Kind queries** - `is_pod`, `is_raw`, `is_struct`, `is_class`, `is_handle`, `is_distinct`,

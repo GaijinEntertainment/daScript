@@ -10,6 +10,7 @@ options no_coverage
 require dastest/testing_boost public
 require daslib/archive
 require math
+require strings
 
 struct Player {
     name : string
@@ -303,6 +304,18 @@ def test_bin_serializer_null_lambda(t : T?) {
     t |> equal(loaded.fn == null, true)
 }
 
+[test(description = "binary_save of a lambda that is not null panics, and a saved null lambda replaces a live one on load")]
+def test_bin_serializer_live_lambda(t : T?) {
+    let live <- WithLambda(fn <- @(x : int) => x + 1, v = 7)
+    let message = panic_text() $ { binary_save(live) $(data) { let _size = length(data) } }
+    t |> success(find(message, "binary serialization of lambdas is not supported") >= 0, message)
+    var loaded <- WithLambda(fn <- @(x : int) => x + 1, v = 7)
+    let empty_record = WithLambda(v = 13)
+    binary_save(empty_record) $(data) { binary_load(loaded, data) }
+    t |> equal(loaded.v, 13)
+    t |> success(loaded.fn == null)
+}
+
 struct BinaryEmptyStrings {
     null_text : string
     empty_text : string
@@ -391,5 +404,99 @@ def test_binary_variant_active_member(t : T?) {
         var refused = false
         try { binary_load(loaded, damaged) } recover { refused = true }
         t |> success(refused, "variant index past the last member")
+    }
+}
+
+def binary_loads_generic(src : array<auto(Element)>; var dst) : bool => binary_loads(src, dst)
+
+typedef BinaryInts = array<int>
+
+struct BinaryRecord {
+    id : int
+    names : array<string>
+}
+
+enum BinaryKind {
+    small = 1
+    large = 2
+}
+
+def binary_double(x : int) : int => x * 2
+
+def binary_loads_functions(src : array<function<(a : auto(TT)) : int>>; var dst) : bool =>
+    binary_loads(src, dst)
+
+[test(description = "a top-level array, fixed array, matrix, tuple, variant, array of structs, enums or functions binary round-trips from a const source")]
+def test_binary_top_level_round_trip(t : T?) {
+    let ints <- [1, 2, 3]
+    var ints_back : array<int>
+    t |> success(binary_loads(ints, ints_back), "array<int>")
+    t |> equal(hash(ints_back), hash(ints))
+    let fixed = fixed_array(4, 5, 6)
+    var fixed_back : int[3]
+    t |> success(binary_loads(fixed, fixed_back), "int[3]")
+    t |> equal(fixed_back[2], 6)
+    var grid : int[2][3]
+    grid[1][2] = 7
+    var grid_back : int[2][3]
+    t |> success(binary_loads(grid, grid_back), "int[2][3]")
+    t |> equal(grid_back[1][2], 7)
+    var matrix = float4x4()
+    matrix[3] = float4(1.0, 2.0, 3.0, 4.0)
+    var matrix_back : float4x4
+    t |> success(binary_loads(matrix, matrix_back), "float4x4")
+    t |> equal(matrix_back[3].w, 4.0)
+    let pair <- (7, [8, 9])
+    var pair_back : tuple<int; array<int>>
+    t |> success(binary_loads(pair, pair_back), "tuple")
+    t |> equal(pair_back._1[1], 9)
+    let choice <- BinaryChoice(values <- [3, 4])
+    var choice_back : BinaryChoice
+    t |> success(binary_loads(choice, choice_back), "variant")
+    t |> success(choice_back is values && length(choice_back as values) == 2)
+    let records <- [BinaryRecord(id = 5, names <- ["a", "b"])]
+    var records_back : array<BinaryRecord>
+    t |> success(binary_loads(records, records_back), "array of structs")
+    t |> equal(records_back[0].names[1], "b")
+    let kinds <- [BinaryKind.large, BinaryKind.small]
+    var kinds_back : array<BinaryKind>
+    t |> success(binary_loads(kinds, kinds_back), "array of enums")
+    t |> equal(kinds_back[0], BinaryKind.large)
+    let functions <- [@@binary_double]
+    var functions_back : array<function<(other : int) : int>>
+    t |> success(binary_loads_functions(functions, functions_back), "array of functions")
+    t |> equal(invoke(functions_back[0], 21), 42)
+}
+
+[test(description = "an array of arrays saved under a generic's alias loads into a plain one, and a plain one loads into an array of a typedef")]
+def test_binary_type_ignores_call_path(t : T?) {
+    let rows <- [[1, 2], [3]]
+    var rows_back : array<array<int>>
+    t |> success(binary_loads_generic(rows, rows_back), "inner array under a generic alias")
+    t |> equal(hash(rows_back), hash(rows))
+    var aliased_back : array<BinaryInts>
+    t |> success(binary_loads(rows, aliased_back), "inner array under a typedef")
+}
+
+[test(description = "binary data starts with the semantic hash of its type, and binary_load refuses data of another type with a type mismatch")]
+def test_binary_type_is_checked(t : T?) {
+    var floats : array<float>
+    t |> success(!binary_loads([1, 2, 3], floats), "int elements as float")
+    var pair_back : tuple<int; int>
+    t |> success(!binary_loads((1, 2.0), pair_back), "tuple member type")
+    let wide : int[3][2]
+    var tall : int[2][3]
+    t |> success(!binary_loads(wide, tall), "fixed array dimensions")
+    var kinds : array<BinaryKind>
+    t |> success(!binary_loads([1, 2], kinds), "int elements as enum")
+    let ints <- [1, 2, 3]
+    binary_save(ints) $(data) {
+        var stored = 0ul
+        for (i in range(8)) {
+            stored |= uint64(data[i]) << uint64(i * 8)
+        }
+        t |> equal(stored, typeinfo semantic_hash(ints))
+        let message = panic_text() $ { binary_load(floats, data) }
+        t |> success(find(message, "binary data type mismatch") >= 0, message)
     }
 }

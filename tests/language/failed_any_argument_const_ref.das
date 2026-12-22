@@ -20,17 +20,17 @@ def make_foo() : Foo {
 }
 
 def load_temporaries(pick : bool; var held : Foo; bytes : array<uint8>) {
-    _builtin_binary_load(Foo(a = 4), bytes)             // struct literal
-    _builtin_binary_load(make_foo(), bytes)             // function result
-    _builtin_binary_load(pick ? held : make_foo(), bytes) // `?:` with a temporary arm
+    _builtin_binary_load(Foo(a = 4), bytes, 0ul)             // struct literal
+    _builtin_binary_load(make_foo(), bytes, 0ul)             // function result
+    _builtin_binary_load(pick ? held : make_foo(), bytes, 0ul) // `?:` with a temporary arm
 }
 
 def test {
     var bytes : array<uint8>
     let local = Foo(a = 2)
-    _builtin_binary_load(CFG, bytes)        // const global
-    _builtin_binary_load(local, bytes)      // const local
-    _builtin_binary_load(1, bytes)          // non-ref value
+    _builtin_binary_load(CFG, bytes, 0ul)        // const global
+    _builtin_binary_load(local, bytes, 0ul)      // const local
+    _builtin_binary_load(1, bytes, 0ul)          // non-ref value
     var held : Foo
     load_temporaries(true, held, bytes)
 }

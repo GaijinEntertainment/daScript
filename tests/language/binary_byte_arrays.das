@@ -15,7 +15,7 @@ def test_byte_wire(t : T?) {
     for (value, i in source.bytes, count()) { value = uint8(i) }
     binary_save(source) $(data) {
         t |> equal(sha256_hex(data),
-            "94ac9ad7d8e044c6e4bf4cf95700669bba1fcd9223ece6a70ef74f6a88bd7121",
+            "2d4a83efebbb7326561e90115d28aa0ea5e458beac9ef52367e0fdf6f73d6408",
             "scalar serializer wire format")
         var decoded = BytePayload()
         binary_load(decoded, data)
@@ -61,7 +61,7 @@ def test_byte_containers(t : T?) {
     }
 }
 
-[test(description = "binary byte arrays reject truncated payloads and mismatched type headers")]
+[test(description = "binary byte arrays reject truncated payloads and a damaged type hash")]
 def test_byte_invalid(t : T?) {
     let source = BytePayload(bytes <- [1u8, 2u8, 3u8])
     binary_save(source) $(data) {
@@ -72,10 +72,10 @@ def test_byte_invalid(t : T?) {
         try { binary_load(decoded, damaged) } recover { failed = true }
         t |> success(failed, "truncated byte payload must be rejected")
         delete damaged; damaged <- clone(data)
-        damaged[12] = uint8(uint(damaged[12]) ^ 1u)
+        damaged[0] = uint8(uint(damaged[0]) ^ 1u)
         failed = false
         try { binary_load(decoded, damaged) } recover { failed = true }
-        t |> success(failed, "byte-array type mismatch must be rejected")
+        t |> success(failed, "damaged type hash must be rejected")
     }
 }
 
@@ -84,8 +84,8 @@ def test_byte_invalid_length(t : T?) {
     let source = BytePayload(bytes <- [1u8, 2u8, 3u8])
     binary_save(source) $(data) {
         var damaged <- clone(data)
-        for (i in range(20, 28)) { damaged[i] = 0u8 }
-        damaged[22] = 16u8
+        for (i in range(12, 20)) { damaged[i] = 0u8 }
+        damaged[14] = 16u8
         var decoded = BytePayload(bytes <- [99u8, 100u8])
         var failed = false
         try { binary_load(decoded, damaged) } recover { failed = true }
