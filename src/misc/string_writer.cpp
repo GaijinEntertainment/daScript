@@ -3,6 +3,7 @@
 #include "daScript/misc/sysos.h"
 #include "misc/include_fmt.h"
 #include "daScript/misc/float2string.h"
+#include "daScript/simulate/aot_builtin_math.h"
 
 #include <stdarg.h>
 
@@ -67,12 +68,12 @@ namespace das {
     StringWriter & StringWriter::operator << (const char * v)         { return write(v ? v : ""); }
     StringWriter & StringWriter::operator << (const string & v)       { return v.length() ? writeStr(v.c_str(), v.length()) : *this; }
     StringWriter & StringWriter::operator << (float v) {
-        if ( fixed ) return format("{:.9}", v);
+        if ( fixed && fisfinite(v) ) return format("{:.9}", v);
         char buf[DAS_F2S_BUFFER_SIZE];
         return writeStr(buf, size_t(float2string(buf, v) - buf));
     }
     StringWriter & StringWriter::operator << (double v) {
-        if ( fixed ) return format("{:.17}", v);
+        if ( fixed && disfinite(v) ) return format("{:.17}", v);
         char buf[DAS_F2S_BUFFER_SIZE];
         return writeStr(buf, size_t(double2string(buf, v) - buf));
     }
