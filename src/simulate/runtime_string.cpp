@@ -11,6 +11,34 @@
 #include "misc/include_fmt.h"
 #include "daScript/misc/float2string.h"
 
+#if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
+
+namespace das {
+    struct NonFinite {
+        bool nan;
+        bool negative;
+    };
+}
+
+template <> struct fmt::formatter<das::NonFinite> {
+    detail::dynamic_format_specs<> specs;
+    template <typename ParseContext>
+    FMT_CONSTEXPR auto parse ( ParseContext & ctx ) -> const char * {
+        return parse_format_specs(ctx.begin(), ctx.end(), specs, ctx, detail::type::double_type);
+    }
+    template <typename FormatContext>
+    auto format ( das::NonFinite value, FormatContext & ctx ) const -> decltype(ctx.out()) {
+        auto resolved = specs;
+        detail::handle_dynamic_spec<detail::width_checker>(resolved.width, resolved.width_ref, ctx);
+        detail::handle_dynamic_spec<detail::precision_checker>(resolved.precision, resolved.precision_ref, ctx);
+        auto real = detail::parse_float_type_spec(resolved);
+        real.sign = value.negative ? sign::minus : resolved.sign==sign::minus ? sign::none : resolved.sign;
+        return detail::write_nonfinite(ctx.out(), value.nan, resolved, real);
+    }
+};
+
+#endif
+
 namespace das
 {
 
@@ -76,6 +104,27 @@ namespace das
     #endif
 
     template <typename TT>
+    __forceinline fmt::format_to_n_result<char *> format_value ( char * buf, size_t size, const char * ffmt, TT value ) {
+        return fmt::format_to_n(buf, size, fmt::runtime(ffmt), value);
+    }
+
+#if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
+
+    __forceinline fmt::format_to_n_result<char *> format_value ( char * buf, size_t size, const char * ffmt, float value ) {
+        volatile float laundered = value;
+        if ( !fisfinite(value) ) return format_value(buf, size, ffmt, NonFinite{ fisnan(value), wide_bits<int32_t,float>(laundered)<0 });
+        return format_value<float>(buf, size, ffmt, value);
+    }
+
+    __forceinline fmt::format_to_n_result<char *> format_value ( char * buf, size_t size, const char * ffmt, double value ) {
+        volatile double laundered = value;
+        if ( !disfinite(value) ) return format_value(buf, size, ffmt, NonFinite{ disnan(value), wide_bits<int64_t,double>(laundered)<0 });
+        return format_value<double>(buf, size, ffmt, value);
+    }
+
+#endif
+
+    template <typename TT>
     __forceinline StringBuilderWriter & fmt_and_write_T ( StringBuilderWriter & writer, const char * fmt, TT value, Context * context, LineInfoArg * at ) {
         char ffmt[64] = "{";
         char buf[256];
@@ -87,7 +136,7 @@ namespace das
         *head++ = '}'; *head = 0;
 #if DAS_ENABLE_EXCEPTIONS
         try {
-            auto result = fmt::format_to_n(buf, sizeof(buf)-1, fmt::runtime(ffmt), value);
+            auto result = format_value(buf, sizeof(buf)-1, ffmt, value);
             auto len = result.size < sizeof(buf) ? result.size : sizeof(buf)-1;
             buf[len] = 0;
             writer.writeStr(buf, len);
@@ -99,7 +148,7 @@ namespace das
         }
 #else
         das_trycatch([&]{
-            auto result = fmt::format_to_n(buf, sizeof(buf)-1, fmt::runtime(ffmt), value);
+            auto result = format_value(buf, sizeof(buf)-1, ffmt, value);
             auto len = result.size < sizeof(buf) ? result.size : sizeof(buf)-1;
             buf[len] = 0;
             writer.writeStr(buf, len);
@@ -156,7 +205,7 @@ namespace das
         *head++ = '}'; *head = 0;
 #if DAS_ENABLE_EXCEPTIONS
         try {
-            auto result = fmt::format_to_n(buf, sizeof(buf)-1, fmt::runtime(ffmt), value);
+            auto result = format_value(buf, sizeof(buf)-1, ffmt, value);
             auto len = result.size < sizeof(buf) ? result.size : sizeof(buf)-1;
             buf[len] = 0;
             if ( result.size >= sizeof(buf) ) {
@@ -170,7 +219,7 @@ namespace das
 #else
     char * return_value = nullptr;
     das_trycatch([&]{
-        auto result = fmt::format_to_n(buf, sizeof(buf)-1, fmt::runtime(ffmt), value);
+        auto result = format_value(buf, sizeof(buf)-1, ffmt, value);
         auto len = result.size < sizeof(buf) ? result.size : sizeof(buf)-1;
         buf[len] = 0;
         if ( result.size >= sizeof(buf) ) {

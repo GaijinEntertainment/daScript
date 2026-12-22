@@ -487,10 +487,28 @@ namespace das
     }
 
     template <typename TT>
+    fast_float::from_chars_result real_from_chars ( const char * b, const char * e, TT & value ) {
+        auto res = fast_float::from_chars(b, e, value);
+#if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
+        const bool negative = b!=e && *b=='-';
+        const char * name = b + negative;
+        if ( res.ec==std::errc() && is_alpha(*name) ) {
+            const bool nan = *name=='n' || *name=='N';
+            if constexpr ( sizeof(TT)==sizeof(uint32_t) ) {
+                value = wide_bits<float>((nan ? 0x7FC00000u : 0x7F800000u) | (negative ? 0x80000000u : 0u));
+            } else {
+                value = wide_bits<double>((nan ? UINT64_C(0x7FF8000000000000) : UINT64_C(0x7FF0000000000000)) | (negative ? UINT64_C(0x8000000000000000) : 0));
+            }
+        }
+#endif
+        return res;
+    }
+
+    template <typename TT>
     TT string_to_real_number ( const char *str, Context * context, LineInfoArg * at ) {
         TT result = 0;
         while ( is_white_space(*str) ) str++;
-        auto res = fast_float::from_chars(str, str+strlen(str), result);
+        auto res = real_from_chars(str, str+strlen(str), result);
         if (res.ec != std::errc()) context->throw_error_at(at, "failed to convert '%s' to number", str);
         return result;
     }
@@ -507,7 +525,7 @@ namespace das
     TT fast_to_real ( const char *str ) {
         TT result = 0;
         while ( is_white_space(*str) ) str++;
-        auto res = fast_float::from_chars(str, str+strlen(str), result);
+        auto res = real_from_chars(str, str+strlen(str), result);
         return (res.ec == std::errc()) ? result : 0;
     }
 
@@ -946,7 +964,7 @@ namespace das
         const char * b = str + from, * e = str + len;
         while ( b!=e && is_white_space(*b) ) b++;
         TT value = 0;
-        auto res = fast_float::from_chars(b, e, value);
+        auto res = real_from_chars(b, e, value);
         if (res.ec != std::errc()) {
             result = ConversionResult(res.ec);
             return TT();

@@ -1,6 +1,7 @@
 options gen2
 require dastest/testing_boost
 require daslib/math_boost
+require strings
 
 let inf = 1.0 / 0.0         // nolint:LINT006 — deliberate: this test is about IEEE inf/nan
 let neg_inf = -1.0 / 0.0    // nolint:LINT006
@@ -185,4 +186,113 @@ def test_is_nan_and_is_finite_hold_on_every_host(t : T?) {
     }
 }
 
+def private formatted(spec : string; value : auto(TT)) : string {
+    let returned = fmt(spec, value)
+    let written = build_string() $(var writer) {
+        writer |> fmt(spec, value)
+    }
+    return returned == written ? returned : "fmt returned '{returned}' and wrote '{written}'"
+}
 
+def private check_formats(t : T?; positive_inf, negative_inf, positive_nan,
+                          negative_nan : auto(TT)) {
+    for (spec in [":.3f", ":g", ":#g", ":-f", ""]) {
+        t |> equal(formatted(spec, positive_inf), "inf", spec)
+        t |> equal(formatted(spec, negative_inf), "-inf", spec)
+        t |> equal(formatted(spec, positive_nan), "nan", spec)
+        t |> equal(formatted(spec, negative_nan), "-nan", spec)
+    }
+    t |> equal(formatted(":G", negative_inf), "-INF")
+    t |> equal(formatted(":E", positive_nan), "NAN")
+    t |> equal(formatted(":+.1f", positive_inf), "+inf")
+    t |> equal(formatted(": f", positive_nan), " nan")
+    t |> equal(formatted(":+.1f", negative_inf), "-inf")
+    t |> equal(formatted(":8.2f", positive_inf), "inf     ")
+    t |> equal(formatted(":<8.2f", positive_inf), "inf     ")
+    t |> equal(formatted(":#8.3g", positive_inf), "inf     ")
+    t |> equal(formatted(":>8.2f", negative_inf), "    -inf")
+    t |> equal(formatted(":>08.2f", positive_inf), "     inf")
+    t |> equal(formatted(":08.2f", positive_nan), "     nan")
+    t |> equal(formatted(":0>8", positive_inf), "     inf")
+    t |> equal(formatted(":*^+9.1F", positive_inf), "**+INF***")
+    t |> equal(formatted(":é>6", negative_inf), "éé-inf")
+    let values = [positive_inf, negative_inf, positive_nan, negative_nan]
+    for (value, text in values, ["inf", "-inf", "nan", "-nan"]) {
+        let printed = sprint(value, print_flags.fixedPoint)
+        t |> success(printed |> ends_with(" = {text}"), "fixed point {text}")
+    }
+    for (spec in [":d", ":\{\}", ":.\{\}f", "0:\{0\}f", "0:.\{0\}f"]) {
+        var raised = false
+        try {
+            let text = fmt(spec, positive_inf)
+            t |> equal(text, "", spec)
+        } recover {
+            raised = true
+        }
+        t |> success(raised, "the format raises: {spec}")
+    }
+}
+
+[test(description = "a fixed-point sprint writes an infinity and a NaN by name; fmt does it with the sign, case, fill and width of the format, turns a zero fill into spaces, and raises on a format that is not of a float or takes a width or precision from an argument, on every host")]
+def test_format_of_inf_and_nan(t : T?) {
+    t |> run("float") @@(t : T?) {
+        let bits = [0x7F800000u, 0xFF800000u, 0x7FC00000u, 0xFFC00000u]
+        let values <- [for (b in bits); opaque(unsafe(reinterpret<float>(b)))]
+        check_formats(t, values[0], values[1], values[2], values[3])
+    }
+    t |> run("double") @@(t : T?) {
+        let bits = [0x7FF0000000000000ul, 0xFFF0000000000000ul,
+            0x7FF8000000000000ul, 0xFFF8000000000000ul]
+        let values <- [for (b in bits); opaque(unsafe(reinterpret<double>(b)))]
+        check_formats(t, values[0], values[1], values[2], values[3])
+    }
+}
+
+[test(description = "text that names an infinity or a NaN converts to its bits through every string and byte-view conversion to float and double, which stop after the name; a part of a name is an invalid argument, on every host")]
+def test_parse_of_inf_and_nan(t : T?) {
+    let names <- [
+        (text = "inf", float_bits = 0x7F800000u, length = 3),
+        (text = "-INF", float_bits = 0xFF800000u, length = 4),
+        (text = "Infinity", float_bits = 0x7F800000u, length = 8),
+        (text = "-infinityx", float_bits = 0xFF800000u, length = 9),
+        (text = "infinit", float_bits = 0x7F800000u, length = 3),
+        (text = "nan", float_bits = 0x7FC00000u, length = 3),
+        (text = "-NaN(abc_1)", float_bits = 0xFFC00000u, length = 11),
+        (text = "nan(ab", float_bits = 0x7FC00000u, length = 3)
+    ]
+    for (name in names) {
+        let sign = uint64(name.float_bits & 0x80000000u) << 32ul
+        let double_bits = sign | (0x7FFul << 52ul) | (uint64(name.float_bits & 0x00400000u) << 29ul)
+        t |> equal(unsafe(reinterpret<uint>(to_float(name.text))), name.float_bits, name.text)
+        t |> equal(unsafe(reinterpret<uint>(float(name.text))), name.float_bits, name.text)
+        t |> equal(unsafe(reinterpret<uint64>(to_double(name.text))), double_bits, name.text)
+        t |> equal(unsafe(reinterpret<uint64>(double(name.text))), double_bits, name.text)
+        var result : ConversionResult
+        var offset = 0
+        let value = float(name.text, result, offset)
+        t |> equal(unsafe(reinterpret<uint>(value)), name.float_bits, name.text)
+        t |> success(result == ConversionResult.ok, name.text)
+        t |> equal(offset, name.length, name.text)
+        offset = 0
+        let double_value = double(name.text, result, offset)
+        t |> equal(unsafe(reinterpret<uint64>(double_value)), double_bits, name.text)
+        t |> equal(offset, name.length, name.text)
+        peek_data(name.text) $(bytes) {
+            offset = 0
+            let from_view = float(bytes, result, offset)
+            t |> equal(unsafe(reinterpret<uint>(from_view)), name.float_bits, name.text)
+            t |> equal(offset, name.length, name.text)
+            offset = 0
+            let double_from_view = double(bytes, result, offset)
+            t |> equal(unsafe(reinterpret<uint64>(double_from_view)), double_bits, name.text)
+            t |> equal(offset, name.length, name.text)
+        }
+    }
+    for (text in ["in", "na", "-", "ifn"]) {
+        var result : ConversionResult
+        var offset = 0
+        let value = float(text, result, offset)
+        t |> equal(value, 0.0, text)
+        t |> success(result == ConversionResult.invalid_argument, text)
+    }
+}
