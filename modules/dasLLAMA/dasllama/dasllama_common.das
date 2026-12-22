@@ -30,6 +30,7 @@ require ?das_metal dasllama/dasllama_metal_gemm  // [init]-only: registers the M
 require ?das_accelerate dasllama/dasllama_math_accelerate  // [init]-only: arms the "+AMX" float-batch override when DASLLAMA_ACCEL=1. Same Apple-only guard shape as the metal driver
 require dasllama/dasllama_gguf
 require dasllama/dasllama_tokenizer  // Model owns its tokenizer; load_model populates it
+require dasllama/dasllama_chat_template public  // ModelText, the text half of a Model, and the chat templates an arch registers
 require dasllama/dasllama_par  // maybe_parallel_for (+ get_total_hw_jobs): thread the prefill attention over heads
 require dasllama/dasllama_tune  // [tuned]
 require daslib/json_boost  // read_json / read_json_field for the box profile's "runtime" section
@@ -1833,11 +1834,8 @@ struct KqPlanes {
 //! The whole model. `fblob` holds the fp32 embedding + norm weights; the big 2D weights live in
 //! exactly one of wblob (fp32) / qblob+qscales (Q8) per `quant`. A Q8 load of
 //! a q8 token table (emb_q8) drops the fp32 table: rows read qblob; tied (cls_q8), the classifier reads it too.
-struct Model {
+struct Model : ModelText {
     config : Config = Config()
-    arch : string = ""              // GGUF general.architecture, resolved at load — drives the chat template
-    chat_template_str : string = "" // GGUF tokenizer.chat_template (verbatim Jinja source, "" if absent) — sniffed, never executed
-    tok : Tokenizer = Tokenizer()   // tokenizer loaded alongside the weights (unset unless loaded via load_model)
     blocks : ArchBlocks = ArchBlocks()   // per-arch attention/ffn kernels, resolved from the registry at load
     // fp32 aux: embedding + norms
     fblob : array<float>
@@ -2314,102 +2312,6 @@ def emb_views_lane(t : Model) : bool => t.planes_trimmed && t.config.shared_weig
 
 // ===== Arch registry: per-architecture blocks + chat template =====
 
-//! A chat-template part: literal `text`, a `special`-token spelling (the chat layer resolves it to an
-//! id), or the `content` slot the message text fills. Data only in this phase — the chat engine that
-//! renders these lands in phase 5.
-enum ChatPartKind {
-    text
-    special
-    content
-}
-
-struct ChatPart {
-    kind : ChatPartKind = ChatPartKind.text
-    s : string = ""   // literal for `text`; special-token spelling for `special`; unused for `content`
-}
-
-//! One templated turn as an ordered part list.
-struct ChatTurn {
-    parts : array<ChatPart>
-}
-
-//! How a thinking family marks its reasoning span in the DECODED reply (the reply-side matcher's
-//! mode; the prompt-side forms are `think_suppress` / `think_gate` / `assistant_open_think`).
-enum ThinkMode {
-    none            // non-thinking family, or no reply-side format declared
-    symmetric       // <think> ... </think> (Qwen, GLM)
-    channel_switch  // Harmony channels (gpt-oss): <|channel|>analysis ... <|channel|>final
-    asymmetric      // gemma-4: <|channel>thought ... <channel|> (asymmetric brackets by design)
-}
-
-//! The token marks a reasoning budget acts on, resolved per request from the family's template and the model's vocab
-//! (`think_budget_marks_`); an empty `close` means no budget can act - thinking off, or a vocab without the markers.
-struct ThinkBudgetMarks {
-    open : array<int64>      //!< the token sequence a reply writes to open its reasoning span (a special, or harmony's channel mark and `analysis`)
-    close : array<int64>     //!< the tokens forced at the budget to end the span: a close special, or harmony's end mark + final header
-    close_tok : int64 = -1l  //!< the one token the model itself writes to leave the span (the close special; harmony's end mark)
-    reopen : array<int64>    //!< the markers that end the turn once the forced close is out - a span re-opened past the budget is the model rambling past its answer
-    opened : bool = false    //!< the generation prompt left the reply inside the span
-}
-
-//! The family's tool-calling convention — defs render, call parse, replay, and results framing
-//! all dispatch on it (`ToolMode.none` = no format declared; the server answers `tools` with an
-//! honest 400 there).
-enum ToolMode {
-    none        // no tool format declared
-    hermes      // Qwen: JSON defs in the system prose, <tool_call> marker pair, results ride user turns
-    harmony     // gpt-oss: developer-turn `functions` namespace defs, commentary-channel recipient calls
-    gemma4      // gemma-4: asymmetric <|tool_call> ... <tool_call|> pair
-    mistral     // Mistral v0.3+: [AVAILABLE_TOOLS] defs, [TOOL_CALLS] + JSON array, [TOOL_RESULTS]
-    llama_json  // Llama-3.x custom functions: the whole reply is one JSON object; results on the ipython role
-    xml_function   // Qwen3.5/3.6: the tool block AHEAD of the system text, <function=NAME><parameter=K> calls inside <tool_call>, results ride user turns
-}
-
-//! Per-arch chat template. `user` frames a user message; `assistant_open` is the generation prompt;
-//! `stop` lists the special-token spellings that end a turn. `system` is empty for arches with no
-//! system role (folded into the first user turn, e.g. Gemma).
-struct ChatTemplate {
-    add_bos : bool = false                    // prepend the tokenizer BOS at conversation start
-    prelude : ChatTurn = ChatTurn()           // conversation-start parts after BOS (glm4moe: [gMASK]<sop>)
-    system : ChatTurn = ChatTurn()
-    default_system : string = ""              // the system text the model's own template states for a conversation that opens with none
-    system_lead : string = ""                 // text the template writes ahead of every system turn's content (Llama-3.1+: the knowledge-cutoff line)
-    system_dated : bool = false               // the template follows `system_lead` with a "Today Date:" line, so a system turn renders on every conversation
-    system_date : string = ""                 // that line's date where the template fixes one; "" = the day the turn renders
-    user : ChatTurn = ChatTurn()
-    assistant_open : ChatTurn = ChatTurn()
-    assistant_close : ChatTurn = ChatTurn()   // empty = derive from the user turn's tail parts
-    think_suppress : ChatTurn = ChatTurn()    // appended to the generation prompt when thinking is off
-                                              // (Qwen3-style empty think block; empty = no suppress form)
-    // reply-side reasoning format (split_reasoning_/think_feed_ in the chat layer)
-    think_mode : ThinkMode = ThinkMode.none
-    think_open : string = ""                  // reasoning opener as decoded in the reply (symmetric/asymmetric)
-    think_close : string = ""                 // closer; channel_switch carries Harmony's markers in the mode itself
-    think_default : bool = true               // per-family; THINKING.md's table is the roster
-    think_gate : ChatTurn = ChatTurn()        // spliced before the system content when thinking is ON (gemma-4 <|think|>)
-    assistant_open_think : ChatTurn = ChatTurn()   // replaces assistant_open when thinking is ON (gemma-4 bare header)
-    audio_pre : ChatTurn = ChatTurn()
-    audio_post : ChatTurn = ChatTurn()
-    image_pre : ChatTurn = ChatTurn()    // opens the image soft-token span (gemma-4: <|image>)
-    image_post : ChatTurn = ChatTurn()   // closes it (gemma-4: <image|>); empty = family has no image arm
-    stop : array<string>
-    stop_nothink : array<string>   // extra stops when thinking is OFF (gemma-4: a channel marker in an instruct turn is framing noise — the turn is over)
-    // tool-calling format (ToolMode.none = the family declares none; see hermes_tools)
-    tool_mode : ToolMode = ToolMode.none
-    tool_sys_prelude : string = ""    // opens the tool-definitions block in the system turn (marker modes)
-    tool_sys_epilogue : string = ""   // closes the block + the call-format instructions
-    tool_call_open : string = ""      // marker opening one call in assistant output
-    tool_call_close : string = ""
-    tool_resp_open : string = ""      // wraps one tool result in the reply turn
-    tool_resp_close : string = ""
-    tool_result : ChatTurn = ChatTurn()   //! one tool result's own turn (Qwen4's `tool` role); empty = the tool mode's framing
-    call_tight : bool = false         //! replayed call blocks follow the content and one another with nothing between (Qwen4)
-    trim_replay : bool = false        //! a replayed assistant turn's content is written without its edge whitespace (Qwen4)
-    effort_lead : string = ""         //! opens every conversation as a system turn of its own, ahead of the reasoning level and a period (Qwen4); the tool block rides that turn, the caller's system text a system turn after it
-    think_block_always : bool = false //! a replayed assistant turn writes its think block whether or not its reasoning is kept
-    preserve_default : bool = false   //! a replayed turn keeps its reasoning unless the caller says otherwise
-}
-
 //! What a decoder honestly supports at the chat layer — declared by each arch registration,
 //! queried via `caps(model)`. First honest entry: gemma has no system role, so the chat layer
 //! folds the system prompt into the first user turn; `system_prompt = false` surfaces that.
@@ -2422,7 +2324,7 @@ struct LlmCaps {
 typedef ConfigureFn = function<(var c : Config) : void>
 
 //! Full architecture descriptor. Lives only in the registry — non-copyable, because it holds a
-//! ChatTemplate. `blocks` (copyable) is copied onto the Model at load; `chat` is read by the chat layer.
+//! ChatTemplate. `blocks` (copyable) is copied onto the Model at load; `chat` moves to the chat templates' own registry.
 struct ArchDesc {
     name : string = ""
     configure : ConfigureFn
@@ -2562,6 +2464,7 @@ var private g_arch_registry : table<string; ArchDesc>
 
 //! Register an architecture descriptor under `name` (its GGUF architecture string). Called from [init].
 def register_arch(name : string; var desc : ArchDesc) {
+    register_chat_template(name, desc.chat)
     g_arch_registry[name] <- desc
 }
 
@@ -2570,13 +2473,6 @@ def has_arch(name : string) : bool => key_exists(g_arch_registry, name)
 
 //! The registered architecture names (for diagnostics / tests).
 def arch_names() : array<string> => <- [for (k in keys(g_arch_registry)); k]
-
-//! A clone of `name`'s chat template (the chat layer / tests consume this).
-def arch_chat(name : string) : ChatTemplate {
-    var out = ChatTemplate()
-    out := g_arch_registry[name].chat
-    return <- out
-}
 
 //! `name`'s declared LLM capabilities (see LlmCaps).
 def arch_lcaps(name : string) : LlmCaps =>
@@ -4645,22 +4541,6 @@ def public set_metal_moe_gemv_max(v : int64) {
 }
 
 def public metal_moe_gemv_max : int64 => g_metal_moe_gemv_max
-
-//! Encode text to token ids using the model's tokenizer.
-def encode_(m : Model; text : string; add_special = true; parse_special = false) : array<int64> =>
-    <- encode(m.tok, text, add_special, parse_special)
-
-//! Decode a full id sequence to text using the model's tokenizer.
-def decode_(m : Model; ids : array<int64>) : string => decode(m.tok, ids)
-
-//! Decode a single token to text (streaming) using the model's tokenizer.
-def piece_(m : Model; id : int64) : string => piece(m.tok, id)
-
-//! Resolve a special-token id by its surface form (chat templates reference these by spelling).
-def special_id(m : Model; name : string) : int64 => special_id(m.tok, name)
-
-//! The model's BOS token id (per the tokenizer metadata).
-def bos_id(m : Model) : int64 => bos_id(m.tok)
 
 // fp32 matmul with the weight at element offset `woff` in the big-weight blob (blob+offset kernel
 // form — array_view's block invoke is an LLVM optimization boundary, and the kernel only ever
@@ -7450,7 +7330,7 @@ def dn_snapshot_take(var s : Session) : DnSnapshot {
 }
 
 //! `snap` into a session of the same geometry: `dn_pos`, the window, its host arrays where it keeps them (a session with
-//! none takes the state through `gpu_device_dn_import_`), and no device copy standing.
+//! none takes the state through `gpu_device_dn_import`), and no device copy standing.
 [arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#dn-step-owner")]
 def dn_snapshot_restore(var s : Session; snap : DnSnapshot) {
     if (long_length(snap.state) != dn_state_len(s) || long_length(snap.conv) != dn_conv_len(s)) {
@@ -8467,106 +8347,6 @@ def generate(t : Model; var s : Session; prompt_tokens : array<int64>; steps : i
 }
 
 // ===== Shared arch-registration surface =====
-// Chat-template part builders + the default dense block set; each arch self-registers at [init].
-
-//! Chat-template part builders (for arch registration + the chat engine). `chat_text` is literal
-//! text; `chat_special` is a special-token spelling the renderer resolves to an id; `chat_content`
-//! is the slot the message text fills.
-def chat_text(s : string) : ChatPart => ChatPart(kind = ChatPartKind.text, s = s)
-def chat_special(s : string) : ChatPart => ChatPart(kind = ChatPartKind.special, s = s)
-def chat_content() : ChatPart => ChatPart(kind = ChatPartKind.content, s = "")
-
-//! Install the ChatML turns every ``<|im_start|>`` GGUF maps to, including empty-think suppression.
-//! Template resolution removes unsupported reasoning forms; suppression also requires the think
-//! specials in the vocab.
-def chatml_chat(var ct : ChatTemplate) {
-    ct.system.parts <- [chat_special("<|im_start|>"), chat_text("system\n"), chat_content(), chat_special("<|im_end|>"), chat_text("\n")]
-    ct.user.parts <- [chat_special("<|im_start|>"), chat_text("user\n"), chat_content(), chat_special("<|im_end|>"), chat_text("\n")]
-    ct.assistant_open.parts <- [chat_special("<|im_start|>"), chat_text("assistant\n")]
-    ct.think_suppress.parts <- [chat_special("<think>"), chat_text("\n\n"), chat_special("</think>"), chat_text("\n\n")]
-    ct.think_mode = ThinkMode.symmetric   // reply-side: <think> ... </think>, thinking fine-tunes only
-    ct.think_open = "<think>"
-    ct.think_close = "</think>"
-    // qwen vision (<|vision_start|> ... embeddings ... <|vision_end|>). Declared on the
-    // SHARED ChatML shape like gemma3's on gemma_chat: a text-only vocab lacks the markers and
-    // the chat layer's image_vocab_ok gate refuses the pair there.
-    ct.image_pre.parts <- [chat_special("<|vision_start|>")]
-    ct.image_post.parts <- [chat_special("<|vision_end|>")]
-    ct.stop <- ["<|im_end|>", "<|endoftext|>"]
-}
-
-//! Install the Gemma turn set (``<start_of_turn>``/``<end_of_turn>``, BOS at conversation start,
-//! no system role — the chat layer folds it into the first user turn; pair with
-//! ``lcaps.system_prompt = false``). gemma4's channel-based format diverges and stays in its file.
-def gemma_chat(var ct : ChatTemplate) {
-    ct.add_bos = true   // BOS = <bos>
-    ct.user.parts <- [chat_special("<start_of_turn>"), chat_text("user\n"), chat_content(), chat_special("<end_of_turn>"), chat_text("\n")]
-    ct.assistant_open.parts <- [chat_special("<start_of_turn>"), chat_text("model\n")]
-    // gemma3 vision (<start_of_image> ... 256 embeddings ... <end_of_image>). Declared on
-    // the SHARED shape because template detection cannot tell gemma3 from gemma2; a text-only
-    // vocab lacks the markers and the chat layer's image_vocab_ok gate refuses the pair there.
-    ct.image_pre.parts <- [chat_special("<start_of_image>")]
-    ct.image_post.parts <- [chat_special("<end_of_image>")]
-    ct.stop <- ["<end_of_turn>", "<eos>"]
-}
-
-let private HERMES_TOOLS_PRELUDE = "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>"   //! opens the tool block of the Hermes and the Qwen4 forms
-let QWEN4_EFFORT_LEAD = "Reasoning effort is set to "   //! the line a Qwen4 template opens every conversation with, ahead of the level
-//! ... as a Qwen4 template spells it: the lead joined to the level, a system turn at every level. A template that carries the
-//! lead inside whole sentences alone states a level only while it thinks, and is no Qwen4 template
-let QWEN4_LEVEL_LINE = "'{QWEN4_EFFORT_LEAD}' + effort"
-
-//! Install the Hermes-style tool-calling format (the Qwen2.5/Qwen3 chat template's tool block):
-//! ``<tools>`` JSON definitions in the system turn, ``<tool_call>`` JSON calls in assistant
-//! output, ``<tool_response>`` results riding user turns.
-def hermes_tools(var ct : ChatTemplate) {
-    ct.tool_mode = ToolMode.hermes
-    ct.tool_sys_prelude = HERMES_TOOLS_PRELUDE
-    ct.tool_sys_epilogue = "</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n\{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>"
-    ct.tool_call_open = "<tool_call>"
-    ct.tool_call_close = "</tool_call>"
-    ct.tool_resp_open = "<tool_response>"
-    ct.tool_resp_close = "</tool_response>"
-}
-
-//! how many leading elements `a` and `b` share
-def common_prefix_len(a, b : array<int64>) : int64 {
-    let cap = min(long_length(a), long_length(b))
-    var n = 0l
-    while (n < cap && a[n] == b[n]) {
-        n ++
-    }
-    return n
-}
-
-//! Install the Qwen3.5/3.6 tool format: the ``<tools>`` JSON definitions open the system turn AHEAD of the system text
-//! under a fixed instruction, a call is ``<tool_call>\n<function=NAME>\n<parameter=K>\nvalue\n</parameter>\n</function>\n</tool_call>``,
-//! results ride user turns as with Hermes, and a thinking turn's generation prompt ends in an open ``<think>`` line.
-def xml_function_tools(var ct : ChatTemplate) {
-    hermes_tools(ct)   // the same four markers; the mode, the instruction text and the opener differ
-    ct.tool_mode = ToolMode.xml_function
-    ct.tool_sys_prelude = "# Tools\n\nYou have access to the following functions:\n\n<tools>"
-    ct.tool_sys_epilogue = "</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT>"
-    ct.assistant_open_think.parts <- [chat_special("<|im_start|>"), chat_text("assistant\n"), chat_special("<think>"), chat_text("\n")]
-}
-
-//! Install the Qwen4 chat form over the ChatML turns: a first system turn that states the reasoning level and carries the
-//! tool block, the think block opened bare on every assistant turn (closed at once on a turn that does not think, and
-//! written on every replayed turn), the Qwen3.5/3.6 call blocks tight under the content, and a tool result a turn of its own.
-def qwen4_chat(var ct : ChatTemplate) {
-    xml_function_tools(ct)
-    ct.tool_sys_prelude = HERMES_TOOLS_PRELUDE
-    ct.tool_sys_epilogue = "</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function=\{function-name}>\n<parameter=\{parameter-name}>\n\{parameter-value}\n</parameter>\n</function>\n</tool_call>"
-    ct.tool_result.parts <- [chat_special("<|im_start|>"), chat_text("tool\n"), chat_content(), chat_text("\n"), chat_special("<|im_end|>"), chat_text("\n")]
-    ct.call_tight = true
-    ct.trim_replay = true
-    ct.effort_lead = QWEN4_EFFORT_LEAD
-    ct.default_system = ""
-    ct.assistant_open_think.parts <- [chat_special("<|im_start|>"), chat_text("assistant\n"), chat_special("<think>")]
-    ct.think_suppress.parts <- [chat_special("<think>"), chat_special("</think>")]
-    ct.think_block_always = true
-    ct.preserve_default = true
-}
 
 // ===== forward drivers (prefill, batched) =====
 // The prefill/batch entry points and the shared QKV+RoPE prefix; the block kernels themselves

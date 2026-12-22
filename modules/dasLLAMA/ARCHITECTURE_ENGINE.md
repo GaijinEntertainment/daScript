@@ -181,8 +181,12 @@ the module declares every such buffer `@exact_size` and sizes it through a reser
   control tokens, llama JSON, the `<function=NAME>` blocks of Qwen3.5 and 3.6). Every byte of tool wire text is produced here - pure string+JSON
   functions, model-free testable; the chat layer assembles the output into ChatParts and the
   server parses through the parsers.
-- **`dasllama_chat.das`** - conversation turns and chat-template application. Per-arch template
-  *content* is registered by the arch file (`ARCHITECTURE_ENGINE.md#architecture-registrations`), not written here.
+- **`dasllama_chat_template.das`** - `ModelText`, what a model's text needs of its file (architecture, template source,
+  tokenizer), and the chat templates: their parts, the registry by architecture, the pick off a file's own template. A `Model`
+  is a `ModelText`. Per-arch template *content* is registered by the arch file (`ARCHITECTURE_ENGINE.md#architecture-registrations`).
+- **`dasllama_chat_text.das`** - a conversation as text (`ChatText`): prompts rendered to tokens, replies split into reasoning,
+  content and calls. It takes a `ModelText` and runs with no weights loaded.
+- **`dasllama_chat.das`** - `ChatSession`, a `ChatText` with a session and media towers, and the calls that run the model.
 - **`dasllama_par.das`** - `maybe_parallel_for` plus the dispatch counters its arms call at RUN
   time, so the module AOTs, and the single-thread gate those arms read (`set_single_thread_`, `ARCHITECTURE_RUNTIME_JOBQUE.md#single-thread`). Threading policy (job counts, thresholds) belongs to the caller.
 - **`dasllama_boot_restore.das`** - the `[boot_restore]` function annotation: on a module's

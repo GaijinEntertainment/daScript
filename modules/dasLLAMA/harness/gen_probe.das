@@ -89,7 +89,7 @@ def main() {
         set_thinking_(cs, cfg.think)
         add_user_(cs, strip(text))
         var ids <- render_turn_(t, cs)
-        finalize(cs)
+        delete cs
         print("== rendered prompt ({long_length(ids)} tokens)\n")
         for (id in ids) {
             print("{piece(tk, id)}")

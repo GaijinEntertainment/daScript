@@ -184,7 +184,7 @@ def private render_prompts(model : string; texts : array<string>; ngen : int; gp
             set_thinking_(cs, false)
             add_user_(cs, text)
             var inscope ids <- render_turn_(t, cs)
-            finalize(cs)
+            delete cs
             let sb = build_string() $(w) {
                 var first = true
                 for (id in ids) {

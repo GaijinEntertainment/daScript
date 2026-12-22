@@ -9004,7 +9004,7 @@ def gpu_device_kv_snapshot_(var s : Session; at : int64; var into : DnSnapshot) 
 }
 
 //! The first `npos` rows of the paged host session `host` taken up into a region for the fresh device-home session `s`, under a
-//! claim of its own - a pool's opening a later request continues from; a recurrent state follows through `gpu_device_dn_import_`.
+//! claim of its own - a pool's opening a later request continues from; a recurrent state follows through `gpu_device_dn_import`.
 //! False where no region is free or the pages are not the mirror's codec.
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#device-home-pool")]
 def gpu_device_kv_import_(t : Model; var s : Session; var host : Session; npos : int64) : bool {
@@ -9033,7 +9033,7 @@ def gpu_device_kv_import_(t : Model; var s : Session; var host : Session; npos :
 //! `snap`'s recurrent state into the slots of the region `gpu_device_kv_import_` bound for `s`, rebound to its keys; a no-op
 //! where `s` keeps host arrays
 [arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#dn-step-owner")]
-def gpu_device_dn_import_(var s : Session; var snap : DnSnapshot) {
+def gpu_device_dn_import(var s : Session; var snap : DnSnapshot) {
     return if (!dn_hostless(s))
     rdec_select_region(s.rdec_region)
     rdec_snapshot_dsts(s, snap)

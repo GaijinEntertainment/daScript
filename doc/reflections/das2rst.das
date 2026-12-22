@@ -371,6 +371,8 @@ def document_module_dasllama(_root : string) {  // nolint:STYLE038 — flat doc-
         fwrite(f, "functions of this module; their remaining fields are engine implementation detail.\n\n")
         dasllama_type_stanza(f, "struct-dasllama_common-Model", "Model",
             "A loaded model: weights, ``config``, tokenizer, and the architecture's blocks and chat template, as produced by ``load_model``. User code touches ``config`` (e.g. cap ``config.seq_len`` before ``create_session`` on large-context models) and ``arch`` (the GGUF architecture name).")
+        dasllama_type_stanza(f, "struct-dasllama_chat_template-ModelText", "ModelText",
+            "What a model's text needs of its file: the architecture's name, the chat template and the tokenizer. A ``Model`` is one, so a call that takes a ``ModelText`` takes a ``Model``.")
         dasllama_type_stanza(f, "struct-dasllama_common-Session", "Session",
             "One generation stream over a model: the KV cache, scratch buffers, sampling RNG, and the current position ``n_past``. ``logits`` holds the distribution produced by the last ``eval``. A model serves many independent sessions.")
         dasllama_type_stanza(f, "struct-dasllama_common-BatchWorkspace", "BatchWorkspace",
@@ -393,15 +395,17 @@ def document_module_dasllama(_root : string) {  // nolint:STYLE038 — flat doc-
             "Timing of the last ``generate``/``respond`` call: ``n_prompt``/``n_gen`` token counts, ``ttft_s`` (seconds to first token), and ``prefill_tps``/``gen_tps`` throughput in tokens per second.")
         dasllama_type_stanza(f, "struct-dasllama_common-LlmCaps",  "LlmCaps",
             "What the model honestly supports at the chat layer, as returned by ``caps``: ``system_prompt`` is false for architectures with no system role (gemma), where the chat layer silently folds the system prompt into the first user turn. Grows as gaps surface.")
+        dasllama_type_stanza(f, "struct-dasllama_chat_text-ChatText", "ChatText",
+            "A conversation as text: prompts rendered to tokens, replies split into reasoning, content and calls, with no weights loaded. A ``ChatSession`` is one.")
         dasllama_type_stanza(f, "struct-dasllama_chat-ChatSession", "ChatSession",
             "A conversation over a model: its ``session``, the resolved chat template, and the running transcript in ``history``. Create with ``create_chat``, then drive with ``add_user`` + ``respond``.")
-        dasllama_type_stanza(f, "struct-dasllama_chat-ThinkStream", "ThinkStream",
+        dasllama_type_stanza(f, "struct-dasllama_chat_text-ThinkStream", "ThinkStream",
             "The incremental reasoning/content splitter for a streamed reply (``make_think_stream``): feed decoded pieces through ``think_feed``, flush with ``think_finish``. Holds partial reasoning markers back across chunk boundaries; a non-thinking family yields a pass-through stream.")
-        dasllama_type_stanza(f, "struct-dasllama_common-ThinkBudgetMarks", "ThinkBudgetMarks",
+        dasllama_type_stanza(f, "struct-dasllama_chat_template-ThinkBudgetMarks", "ThinkBudgetMarks",
             "The token marks a reasoning budget acts on (``think_budget_marks``): ``open`` the token a reply writes to open its reasoning span (empty where the prompt opened it), ``close`` the tokens a scheduler forces to end the span at the request's ``think_budget`` - a family's close special, or harmony's end mark and final-channel header - and ``opened`` whether the generation prompt left the reply inside the span. An empty ``close`` means no budget can act.")
-        dasllama_type_stanza(f, "struct-dasllama_chat-ThinkSplit", "ThinkSplit",
+        dasllama_type_stanza(f, "struct-dasllama_chat_text-ThinkSplit", "ThinkSplit",
             "One reply split at its reasoning boundary, as returned by ``split_reasoning``: ``reasoning`` holds the thinking span (empty when the model answered directly), ``content`` the answer.")
-        dasllama_type_stanza(f, "struct-dasllama_chat-NothinkStopGuard", "NothinkStopGuard",
+        dasllama_type_stanza(f, "struct-dasllama_chat_text-NothinkStopGuard", "NothinkStopGuard",
             "The instruct-mode stop guard over a family's channel markers (``make_nothink_guard``): a loop that samples tokens itself checks ``turn_stop_ids`` first, then asks ``nothink_stop_here`` - a marker before the reply's first content piece is a leading thought the reply matcher splits, one after content ends the turn. Unarmed (every token passes) on a thinking turn and on families with no such markers.")
         dasllama_type_stanza(f, "struct-dasllama_tools-ToolReply", "ToolReply",
             "A fully classified tool-capable reply, as returned by ``parse_calls``: the ``reasoning`` span, the ``content``, and the ``calls`` the model made (empty when it answered directly).")

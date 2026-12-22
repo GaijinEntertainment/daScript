@@ -1672,7 +1672,7 @@ def private token_table_load(path, home : string) : tuple<armed : bool; gathers 
     var gathers = false
     var why = ""
     try {
-        with_token_table_(home) {
+        with_token_table(home) {
             var tr <- load_resident(path)
             armed = moe_gpu_resident_active()
             gathers = gpu_resident_hc_rows_gather()
