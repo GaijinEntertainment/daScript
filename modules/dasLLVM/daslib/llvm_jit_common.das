@@ -528,13 +528,13 @@ def public target_offset_global(modName, typeName, fieldName : string) : string 
 //! modName names a Context slot
 def public target_offset_value(builder : LLVMOpaqueBuilder?; modName, typeName, fieldName : string;
                                host_offset : int) : LLVMOpaqueValue? {
-    return g_prim_t.ConstI32(uint64(host_offset)) if (!g_target_wasm)
+    return g_prim_t.ConstI32(host_offset) if (!g_target_wasm)
     let globName = target_offset_global(modName, typeName, fieldName)
     var glob = LLVMGetNamedGlobal(g_mod, globName)
     if (glob == null) {
         glob = LLVMAddGlobal(g_mod, g_prim_t.t_int32, globName)
         set_private_linkage(glob)
-        LLVMSetInitializer(glob, g_prim_t.ConstI32(0ul))
+        LLVMSetInitializer(glob, g_prim_t.ConstI32(0))
         g_handled_field_offset_globals[globName] = (modName = modName, typeName = typeName,
             fieldName = fieldName)
     }
@@ -1743,7 +1743,7 @@ def public build_broadcast_vector(builder : LLVMOpaqueBuilder?; opType : TypeDec
     if (opType.isVectorType) {
         var vres = LLVMGetUndef(type_to_llvm_type(opType))
         for (i in range(opType.vectorDim)) {
-            vres = LLVMBuildInsertElement(builder, vres, right, g_prim_t.ConstI32(uint64(i)), "")
+            vres = LLVMBuildInsertElement(builder, vres, right, g_prim_t.ConstI32(i), "")
         }
         return vres
     } else {
@@ -1770,14 +1770,15 @@ def public LLVMBuildLoadData2Aligned(builder : LLVMOpaqueBuilder?; var typ : LLV
     return LLVMBuildLoad2Aligned(builder, typ, ptr, alignment |> uint, name)
 }
 
-def public LLVMBuildMemSet(builder : LLVMOpaqueBuilder?; ptr : LLVMOpaqueValue?; value : uint64; length : uint64; alignment : uint) {
+def public LLVMBuildMemSet(builder : LLVMOpaqueBuilder?; ptr : LLVMOpaqueValue?;
+                           value : uint64; length : int; alignment : uint) {
     LLVMBuildMemSet(builder, ptr, LLVMConstInt(g_prim_t.t_int8, value, 0), g_prim_t.ConstI32(length), alignment)
 }
 
 def public expand_scalar(builder : LLVMOpaqueBuilder?; scalar : LLVMOpaqueValue?; vecType : TypeDeclPtr) {
     var vec = LLVMGetUndef(type_to_llvm_type(vecType))
     for (d in range(vecType.vectorDim)) {
-        var idx = g_prim_t.ConstI32(uint64(d))
+        var idx = g_prim_t.ConstI32(d)
         vec = LLVMBuildInsertElement(builder, vec, scalar, idx, "")
     }
     return vec

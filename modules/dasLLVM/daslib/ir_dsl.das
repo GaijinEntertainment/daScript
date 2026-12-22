@@ -29,7 +29,7 @@ struct private IrHelper {
 var private g_ir : IrHelper
 
 def ir(v : LLVMOpaqueValue?) : Ir => Ir(v = v)
-def ir(v : uint) : Ir => Ir(v = g_prim_t.ConstI32(uint64(v)))
+def ir(v : uint) : Ir => Ir(v = g_prim_t.ConstU32(v))
 def arg(i : int) : Ir => ir(LLVMGetParam(g_ir.fn, uint(i)))
 def text(s : string) : Ir => ir(build_string_constant(s))
 def operator +(a, b : Ir) : Ir => ir(LLVMBuildAdd(g_ir.b, a.v, b.v, ""))
@@ -58,7 +58,7 @@ def icmp(a, b : Ir; p : LLVMIntPredicate) : Ir => ir(LLVMBuildICmp(g_ir.b, p, a.
 def fcmp(a, b : Ir; p : LLVMRealPredicate) : Ir => ir(LLVMBuildFCmp(g_ir.b, p, a.v, b.v, ""))
 def element(v, i : Ir) : Ir => ir(LLVMBuildExtractElement(g_ir.b, v.v, i.v, ""))
 def with_element(v, e, i : Ir) : Ir => ir(LLVMBuildInsertElement(g_ir.b, v.v, e.v, i.v, ""))
-def const_int(t : LLVMOpaqueType?; v : int) : Ir => ir(LLVMConstInt(t, uint64(v), 0))
+def const_int(t : LLVMOpaqueType?; v : int) : Ir => ir(LLVMConstInt(t, uint64(v), 1))
 def shuffle(a, b : Ir; mask : array<int>) : Ir => ir(LLVMBuildShuffleVector(g_ir.b, g_prim_t,
     a.v, b.v, mask, ""))
 //! the float of an unsigned 32-bit value
@@ -73,8 +73,8 @@ def offset(p : Ir; var bytes : Ir; inbounds : bool = false) : Ir =>
 def offset(p : Ir; bytes : uint; inbounds : bool = false) : Ir => offset(p, ir(bytes), inbounds)
 //! the pointer-sized slot `i` slots away from `p`, stepped by the target's pointer size
 def ptr_slot(p : Ir; i : int; inbounds : bool = false) : Ir {
-    var index = LLVMConstInt(g_prim_t.t_int32, uint64(int64(i)), 1)
-    return ir(LLVMBuildGEP2(g_ir.b, g_prim_t.LLVMVoidPtrType(), p.v, index, "", inbounds))
+    return ir(LLVMBuildGEP2(g_ir.b, g_prim_t.LLVMVoidPtrType(), p.v, g_prim_t.ConstI32(i), "",
+        inbounds))
 }
 def field(p : Ir; st : LLVMOpaqueType?; index : int) : Ir => ir(LLVMBuildStructGEP2(g_ir.b, st, p.v, uint(index), ""))
 def load(p : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildLoad2(g_ir.b, t, p.v, ""))
