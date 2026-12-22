@@ -67,7 +67,7 @@ through that lock.
 
 Every hostname dasHV looks up resolves through the operating system resolver. libhv resolves
 a client's hostname on its event loop with a resolver of its own, which asks only the first
-nameservers the adapters list and knows no search domain, mDNS name or `localhost`.
+nameservers the adapters list and knows no search domain or mDNS name.
 `patch_libhv_dns.cmake` answers a query that names no nameserver of its own with `getaddrinfo`
 instead, and neither libhv's clients nor dasHV name one. Because that lookup
 runs on the loop, libhv's `open` returns before the name is known. `das_wsc_open` resolves the

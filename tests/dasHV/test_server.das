@@ -515,6 +515,11 @@ def test_query_params_server(t : T?) {
                 t |> success(find(body, "page=1") >= 0, "query contains page=1")
             }
         }
+        t |> run("a pair with no key leaves the pairs after it intact") @(t : T?) {
+            GET("{base_url}/search?=AAAA&k=v&z=1") $(resp) {
+                t |> equal(string(resp.body), "query: k=v z=1")
+            }
+        }
     }
 }
 

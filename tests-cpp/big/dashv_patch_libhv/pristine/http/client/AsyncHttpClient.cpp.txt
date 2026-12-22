@@ -1,4 +1,4 @@
-// Excerpts from pinned libhv 060a4b6c, used to test patch anchors.
+// Excerpts from pinned libhv 7ed167ce, used to test patch anchors.
 
         if (!is_ipaddr(req->host.c_str())) {
             hio_set_hostname(connio, req->host.c_str());

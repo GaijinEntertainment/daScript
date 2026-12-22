@@ -2,7 +2,7 @@
 # libhv's own: modules/dasHV/ARCHITECTURE.md#name-resolution
 das_hv_patch_begin("event/hdns.c")
 das_hv_hunk([=[
-    // 2) hosts + cache lookups (need config loaded)
+    // 2) localhost and its subdomains always resolve locally (RFC 6761).
 ]=] [=[
     if (!q->opt.nameserver) {
         struct addrinfo hints;
@@ -24,6 +24,6 @@ das_hv_hunk([=[
         return q;
     }
 
-    // 2) hosts + cache lookups (need config loaded)
+    // 2) localhost and its subdomains always resolve locally (RFC 6761).
 ]=])
 das_hv_patch_end()
