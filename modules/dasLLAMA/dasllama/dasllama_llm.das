@@ -1,0 +1,129 @@
+options gen2
+options _dasllama_internal = true
+
+module dasllama_llm shared public
+
+require dasllama/dasllama_lint public
+require dasllama/dasllama   // SamplingParams, TokenConstraint
+
+//! What the scheduler and the server may ask of a served language model, and nothing else: no session, no config, no
+//! weight crosses here. A family implements `LlmModel` and registers an `LlmFamily`.
+
+//! One media span of a prompt: `n` positions from prompt index `at`, each entry a `media_position_id` of the media's
+//! content key, so the prefix cache matches across the span as across text. `rows` are the span's soft tokens (dim-wide
+//! audio, dim*(1+n_deepstack)-wide images); a request leaves them empty for a span it counts on the cache to hold.
+struct MediaSpan {
+    at : int64
+    n : int64
+    non_causal : bool                       // the rows attend each other in full (an image span); audio is causal
+    grid : int2                             // qwen mrope: the merged image grid roping the rows; (0,0) = sequential positions
+    rows : array<float>
+    done : bool                             // the span's K/V stands: attached off the prefix cache, or evaled
+}
+
+struct StreamAsk {
+    id : int64
+    prompt : array<int64>
+    spans : array<MediaSpan>
+    sampler : SamplingParams = SamplingParams()
+    seed : int = 0                  //! 0 = the model's own start
+    @do_not_delete constraint : TokenConstraint?   //! borrowed; the scheduler owns it
+    stop_ids : array<int64>         //! lets a speculative round end at a stop by itself
+    no_cache : bool
+}
+
+enum BeginState {
+    ok
+    wait            //! not now: no room, or another stream is prefilling an opening this one shares
+    need_media      //! a span has no rows and the cache does not hold it
+    refused         //! never: `why` says it
+}
+
+struct BeginAnswer {
+    state : BeginState
+    cached : int64  //! prompt tokens already in place
+    why : string
+}
+
+//! One stream's part of a prefill call. The server cuts the prompts; the model runs exactly these rows
+struct PrefillAsk {
+    id : int64
+    rows : int64    //! the stream's next prompt tokens; a call's rows together never pass LlmInfo.prefill_rows
+    keep_at : array<int64>  //! prompt lengths within these rows to leave a checkpoint at; a family that can resume anywhere ignores them
+}
+
+struct DecodeAsk {
+    id : int64
+    feed : int64 = -1l          //! the stream's last token, which the server may have swapped for its own; -1 = the first call after the prompt
+    max_tokens : int64 = 1l     //! 1 = no speculation on this stream this call
+}
+
+struct DecodeAnswer {
+    id : int64
+    toks : array<int64>         //! 1 .. max_tokens tokens, in order; all but the last are fed already; empty = the constraint admits none
+}
+
+//! Fixed once the model is loaded
+struct LlmInfo {
+    family : string
+    home : string               //! cpu, cuda, metal, vulkan; a family may add its own word: "cuda hybrid"
+    ctx : int64
+    max_streams : int64
+    prefill_rows : int64        //! the most prompt rows one prefill call takes, all its streams together: its best size
+    dim : int64                 //! an embedding's width
+    media_width : int64         //! floats per image row
+    audio_width : int64
+    can_embed : bool
+}
+
+struct LlmStats {
+    weights_bytes : int64
+    kv_bytes : int64
+    drafted : int64
+    accepted : int64
+    note : string
+}
+
+class LlmModel {
+    // the four that do the work. Each takes many streams at once; which streams, and when, is the server's decision
+    def abstract begin(var ask : StreamAsk) : BeginAnswer
+    def abstract prefill(asks : array<PrefillAsk>) : void
+    def abstract decode(asks : array<DecodeAsk>; var out : array<DecodeAnswer>) : void
+    //! the stream's first `rows` fed tokens stay for later prompts, `close` fed after them; rows = 0 keeps nothing
+    def abstract end(id : int64; rows : int64; close : array<int64>) : void
+    // questions
+    def abstract info : LlmInfo
+    def abstract stats : LlmStats
+    def abstract cached_len(prompt : array<int64>) : int64
+    // the rest may be left out by a family
+    def cache_clear : void {
+        pass
+    }
+    def context_save(path : string) : string => "{info().family} keeps no context file"
+    def context_restore(path : string) : string => "{info().family} keeps no context file"
+    def embed(prompts : array<array<int64>>; pooling : int64; var out : array<array<float>>) : string =>
+        "{info().family} makes no embeddings"
+    // several models, one card
+    def leave_card : void {
+        pass
+    }
+    def take_card : string => ""
+}
+
+struct LlmSettings {
+    home : string               //! cpu, cuda, metal, vulkan
+    mode : string               //! the family's own word for a way to serve: "" or "hybrid"
+    ctx : int64
+    streams : int64
+    drafter : string            //! a drafter file ("" = none)
+}
+
+//! A family, before any weights are loaded. One instance a family, registered at init.
+class LlmFamily {
+    def abstract name : string
+    def abstract refuses(path : string; how : LlmSettings) : string      //! "" = it serves this file this way
+    def abstract image_name(path : string; how : LlmSettings) : string   //! blah.cuda.dlim, blah.cuda.hybrid.dlim
+    def abstract image_ready(path : string; how : LlmSettings) : bool    //! it stands, and was baked for this box and settings
+    def abstract bake(path : string; how : LlmSettings) : string         //! "" = done, else why not
+    def abstract load(path : string; how : LlmSettings; var why : string&) : LlmModel?   //! serves a ready image, never bakes
+}

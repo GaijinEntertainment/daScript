@@ -8,6 +8,8 @@ require dasllama/dasllama_scheduler   // the scheduler under test
 require dasllama/dasllama   // Model, gpu_device_sessions: the regions refusal's planes-trimmed shell
 require strings
 require daslib/strings_boost   // split: a reasoning span fed a word at a time
+require _fake_llm
+require math
 
 // The continuous-batching scheduler's model-free tests: the stop scan,
 // the idle chunk, the checkpoint stops' plan. The model cells of
@@ -256,5 +258,151 @@ def test_scheduler_think_repeat_feed(t : T?) {
         }
         t |> success(!fired, "nothing the rule counts repeated")
         t |> equal(track.repeats, 0)
+    }
+}
+
+let FORCE_AT = 4l       // the server swaps its own token in here, as the reasoning budget does
+let FORCED = 7777l
+let SHARED = 5l         // every prompt opens with the same five tokens
+
+struct Seen {
+    shared_calls : int64
+    widest : int64
+    cached : table<int64; int64>
+}
+
+// prefill first: every waiting prompt goes in, several streams a call, then one decode batch over all of them
+def run(var m : LlmModel?; prompts : array<array<int64>>; n_gen : int64; var seen : Seen) : array<array<int64>> {
+    var got : array<array<int64>>
+    got |> resize(length(prompts))
+    var waiting <- [for (i in range64(long_length(prompts))); i]
+    var filling, live : array<int64>
+    var have : table<int64; int64>
+    let window = m->info().prefill_rows
+    live |> reserve(length(prompts))
+    while (!empty(waiting) || !empty(live)) {
+        while (!empty(waiting)) {
+            var ask = StreamAsk(id = waiting[0], prompt := prompts[waiting[0]])
+            let began = m->begin(ask)
+            break if (began.state != BeginState.ok)
+            have[waiting[0]] = began.cached
+            seen.cached[waiting[0]] = began.cached
+            filling |> push(waiting[0])
+            waiting |> erase(0)
+        }
+        while (!empty(filling)) {
+            var inscope asks : array<PrefillAsk>
+            var room = window
+            while (room > 0l && !empty(filling)) {
+                let id = filling[0]
+                let lo = have[id]
+                let left = long_length(prompts[id]) - lo
+                let take = min(room, left)
+                var ask = PrefillAsk(id = id, rows = take)
+                if (SHARED > lo && SHARED <= lo + take) {
+                    ask.keep_at |> push(SHARED)
+                }
+                asks |> emplace(ask)
+                have[id] = lo + take
+                room -= take
+                if (take == left) {
+                    filling |> erase(0)
+                    live |> push(id)
+                }
+            }
+            seen.shared_calls += length(asks) > 1 ? 1l : 0l
+            m->prefill(asks)
+        }
+        seen.widest = max(seen.widest, long_length(live))
+        var inscope asks : array<DecodeAsk>
+        asks |> reserve(length(live))
+        for (id in live) {
+            let n = long_length(got[id])
+            let feed = n > 0l ? got[id][n - 1l] : -1l
+            asks |> push(DecodeAsk(id = id, feed = feed, max_tokens = n <= FORCE_AT ? FORCE_AT - n + 1l : 8l))
+        }
+        var inscope ans : array<DecodeAnswer>
+        m->decode(asks, ans)
+        for (a in ans) {
+            for (tok in a.toks) {
+                let n = long_length(got[a.id])
+                if (n < n_gen) {
+                    got[a.id] |> push(n == FORCE_AT ? FORCED : tok)
+                }
+            }
+            if (long_length(got[a.id]) >= n_gen) {   // the last token is not fed: the close carries it
+                var inscope close <- [got[a.id][n_gen - 1l]]
+                m->end(a.id, long_length(prompts[a.id]) + n_gen - 1l, close)
+                live |> erase(find_index(live, a.id))
+            }
+        }
+    }
+    return <- got
+}
+
+def truth(prompt : array<int64>; n_gen : int64) : array<int64> {
+    var fed := prompt
+    var out : array<int64>
+    out |> reserve(n_gen)
+    fed |> reserve(long_length(fed) + n_gen)
+    for (i in range64(n_gen)) {
+        let t = i == FORCE_AT ? FORCED : fake_next(fed)
+        out |> push(t)
+        fed |> push(t)
+    }
+    return <- out
+}
+
+def make_prompts : array<array<int64>> {
+    var prompts : array<array<int64>>
+    prompts |> reserve(6)
+    for (i in range(6)) {
+        prompts |> emplace <| [for (k in range(7 + i * 7)); int64(k < int(SHARED) ? k : k * 31 + i)]
+    }
+    return <- prompts
+}
+
+[test(description = "Batched, chunked, speculative, forced and cached runs all give each stream its own lone answer")]
+def test_calls(t : T?) {
+    var prompts <- make_prompts()
+    for (recurrent in [false, true]) {
+        for (depth in range64(1l, 5l)) {
+            var m = new FakeModel(depth = depth, recurrent = recurrent)
+            var seen = Seen()
+            for (_round in range(2)) {   // the second round starts from cached openings
+                var inscope got <- run(m, prompts, 10l, seen)
+                for (g, p in got, prompts) {
+                    var inscope want <- truth(p, 10l)
+                    t |> equal(length(g), 10)
+                    for (a, b in g, want) {
+                        t |> equal(a, b)
+                    }
+                }
+            }
+            t |> success(seen.shared_calls > 0l, "some prefill calls carried several streams")
+            t |> equal(seen.widest, 4l, "decode ran a full batch")
+            // a recurrent model resumes at the checkpoint the server asked for, a plain one anywhere
+            t |> equal(seen.cached[5l], recurrent ? SHARED : long_length(prompts[5]) - 1l)
+            var inscope next := prompts[5]
+            next |> push_from(truth(prompts[5], 10l))
+            next |> push(1l)
+            t |> equal(m->cached_len(next), long_length(next) - 1l, "the next turn starts at the finished turn's end")
+            unsafe {
+                delete m
+            }
+        }
+    }
+}
+
+[test(description = "A prompt past the context is refused with a reason, and nothing starts")]
+def test_refused(t : T?) {
+    var m = new FakeModel()
+    var ask = StreamAsk(id = 1l, prompt <- [for (i in range(5000)); int64(i)])
+    let began = m->begin(ask)
+    t |> equal(began.state, BeginState.refused)
+    t |> success(!empty(began.why))
+    t |> equal(length(m.streams), 0)
+    unsafe {
+        delete m
     }
 }

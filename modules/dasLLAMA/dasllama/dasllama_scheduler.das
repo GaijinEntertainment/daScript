@@ -4,6 +4,7 @@ options _dasllama_internal = true
 module dasllama_scheduler shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_llm public   // MediaSpan: the prompt spans a request carries
 require dasllama/dasllama   // the public facade — the scheduler reaches no engine internals
 require dasllama/dasllama_env   // g_env_engine.turn_close: the finished turn's close; g_env_gpu.gpu_prof: the reap's time line
 require math
@@ -44,18 +45,6 @@ struct SchedEvent {
     gen_us : int64 = 0l                     // finished: first sampled token -> finish (microseconds)
     n_drafted : int64 = 0l                  //! finished: tokens the stream's speculative rounds drafted
     n_accepted : int64 = 0l                 //! finished: the drafted tokens its verify accepted
-}
-
-//! One media span of a prompt: `n` positions from prompt index `at`, each entry a `media_position_id` of the media's
-//! content key, so the prefix cache matches across the span as across text. `rows` are the span's soft tokens (dim-wide
-//! audio, dim*(1+n_deepstack)-wide images); a request leaves them empty for a span it counts on the cache to hold.
-struct MediaSpan {
-    at : int64
-    n : int64
-    non_causal : bool                       // the rows attend each other in full (an image span); audio is causal
-    grid : int2                             // qwen mrope: the merged image grid roping the rows; (0,0) = sequential positions
-    rows : array<float>
-    done : bool                             // the span's K/V stands: attached off the prefix cache, or evaled
 }
 
 //! A parsed + rendered request awaiting admission: tokens only, NO session — queued requests hold
