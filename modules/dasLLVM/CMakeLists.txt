@@ -26,7 +26,7 @@ IF ((NOT DAS_LLVM_INCLUDED) AND ((NOT ${DAS_LLVM_DISABLED}) OR (NOT DEFINED DAS_
     # (or missing file) forces re-discovery / re-download. Without this, bumping
     # the LLVM version in this file does NOT replace a stale lib/LLVM.dll from
     # a prior build.
-    SET(DAS_LLVM_TARGET_VERSION "22.1.5")
+    SET(DAS_LLVM_TARGET_VERSION "23.1.7")
     # Sentinel value carries a -r<N> revision on top of the LLVM version: the
     # prebuilt can change (different cmake flags) without an LLVM version bump.
     SET(DAS_LLVM_SENTINEL_VERSION "${DAS_LLVM_TARGET_VERSION}-r4")
@@ -87,12 +87,12 @@ IF ((NOT DAS_LLVM_INCLUDED) AND ((NOT ${DAS_LLVM_DISABLED}) OR (NOT DEFINED DAS_
             SET(DAS_LLVM_HAS_PREBUILT TRUE)
             IF(WIN32)
                 SET(DAS_LLVM_FILE_PLATFORM win64)
-                SET(DAS_LLVM_FILE_HASH "7f67cbfa1b8196d13b020f8fea721c4c586204b3d0f9f0c73b289514a888c899")
+                SET(DAS_LLVM_FILE_HASH "68f868a8b4429d488b429a9c67c425c5de15f5e1813692a8310e4042d91b2b57")
             ELSEIF(APPLE)
                 MESSAGE(STATUS ${CMAKE_SYSTEM_PROCESSOR})
                 IF(${CMAKE_SYSTEM_PROCESSOR} MATCHES "arm|aarch64")
                     SET(DAS_LLVM_FILE_PLATFORM mac_arm64)
-                    SET(DAS_LLVM_FILE_HASH "affbdb6a19f8ff0efac24bd572a655e5e656483be928e2479ba75ddebe147624")
+                    SET(DAS_LLVM_FILE_HASH "54a883241ba6d4078b0ceb7b6c5763358477dc9af4225e0389dc53cf5a64c0a2")
                 ELSE()
                     SET(DAS_LLVM_HAS_PREBUILT FALSE)
                 ENDIF()
@@ -100,10 +100,10 @@ IF ((NOT DAS_LLVM_INCLUDED) AND ((NOT ${DAS_LLVM_DISABLED}) OR (NOT DEFINED DAS_
                 MESSAGE(STATUS ${CMAKE_SYSTEM_PROCESSOR})
                 IF(${CMAKE_SYSTEM_PROCESSOR} MATCHES "arm|aarch64")
                     SET(DAS_LLVM_FILE_PLATFORM linux_arm64)
-                    SET(DAS_LLVM_FILE_HASH "7d1580db4e6f0927b7c79bddc5e403cb4d1575767e00f4d5a23f77fa38be49cf")
+                    SET(DAS_LLVM_FILE_HASH "454f8c6164b50170e4923beaaa5e2472aa97975300dff30c8a33aaa87d5fb0c2")
                 ELSE()
                     SET(DAS_LLVM_FILE_PLATFORM linux_64)
-                    SET(DAS_LLVM_FILE_HASH "66cb1e970004fdae57513eecb16a311932e74bcbaa0f05bcc8b8acf457b82d6e")
+                    SET(DAS_LLVM_FILE_HASH "3cf7f625f144da9c8074ffd5149f2f81b7ec2c8a849d0689e020e1e8a803c5e2")
                 ENDIF()
             ENDIF()
             IF (NOT DAS_LLVM_HAS_PREBUILT)

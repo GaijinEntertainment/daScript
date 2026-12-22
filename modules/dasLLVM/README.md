@@ -1,16 +1,16 @@
 # dasLLVM
 LLVM-C Bindings for daScript
 
-This project provides LLVM-C bindings for daScript, generated for `LLVM 22.1.5`.
+This project provides LLVM-C bindings for daScript, generated for `LLVM 23.1.7`.
 These bindings allow you to interact with LLVM's compiler infrastructure
 directly from daScript.
 
 # Installation
 ## Automatic Installation (Recommended)
 During the CMake configuration process, the build system will:
-- First attempt to locate a system-installed `LLVM 22`
+- First attempt to locate a system-installed `LLVM 23`
 - If not found, automatically download prebuilt LLVM packages from:
-https://github.com/GaijinEntertainment/daScript/releases/tag/llvm-v22.1.5
+https://github.com/GaijinEntertainment/daScript/releases/tag/llvm-v23.1.7
 (curated z3-free builds produced by the `llvm-release` workflow,
 `.github/workflows/llvm_release.yml`)
 - Place the library into `das_root/lib/LLVM.dll`.
@@ -21,14 +21,14 @@ The reason is [bindings](bindings/llvm_func.das)
 ### Manual installation
 #### Linux (Debian/Ubuntu)
 ```bash
-sudo apt-get install -y libclang-22-dev clang-22 llvm-22-dev
+sudo apt-get install -y libclang-23-dev clang-23 llvm-23-dev
 ```
 #### Darwin
 ```sh
-brew install llvm@22
+brew install llvm@23
 ```
 #### Windows
-Note: The `LLVM 22.0.0` release on the `LLVM` website does not ship developer headers.
+Note: The `LLVM 23.1.7` release on the `LLVM` website does not ship developer headers.
 Consider building it from scratch.
 
 ## Regenerating bindings
@@ -40,7 +40,7 @@ include tree. `--output` overrides the bindings folder (defaults to
 the full flag list.
 ```sh
 ./bin/daslang modules/dasClangBind/bind/bind_llvm.das -- \
-  --input /usr/lib/llvm-22/include
+  --input /usr/lib/llvm-23/include
 ```
 This rewrites `bindings/llvm_func.das`, `bindings/llvm_struct.das`,
 `bindings/llvm_enum.das`, `bindings/llvm_const.das`.

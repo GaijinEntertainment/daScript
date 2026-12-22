@@ -121,11 +121,11 @@ jobs:
         case "${{ matrix.target }}" in
           linux)
             echo "MARCH=64" >> $GITHUB_ENV
-            # apt.llvm.org carries LLVM 22 per Ubuntu codename; ubuntu-latest moves between them.
+            # apt.llvm.org carries LLVM 23 per Ubuntu codename; ubuntu-latest moves between them.
             wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
               | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/llvm.gpg
             codename=$(lsb_release -cs)
-            echo "deb http://apt.llvm.org/$codename/ llvm-toolchain-$codename-22 main" \
+            echo "deb http://apt.llvm.org/$codename/ llvm-toolchain-$codename-23 main" \
               | sudo tee /etc/apt/sources.list.d/llvm.list
             sudo bash ci/apt_install.sh --no-install-recommends \
               mesa-common-dev \
@@ -138,7 +138,7 @@ jobs:
               libxcursor-dev \
               libxinerama-dev \
               libxi-dev \
-              llvm-22-dev \
+              llvm-23-dev \
               xvfb \
               gcc-arm-none-eabi \
               libnewlib-arm-none-eabi \

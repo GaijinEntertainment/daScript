@@ -17,7 +17,8 @@ enum LLVMComdatSelectionKind {
 }
 enum LLVMOpcode {
     LLVMRet = 1
-    LLVMBr = 2
+    LLVMUncondBr = 70
+    LLVMCondBr = 71
     LLVMSwitch = 3
     LLVMIndirectBr = 4
     LLVMInvoke = 5
@@ -106,6 +107,7 @@ enum LLVMTypeKind {
     LLVMBFloatTypeKind = 18
     LLVMX86_AMXTypeKind = 19
     LLVMTargetExtTypeKind = 20
+    LLVMByteTypeKind = 21
 }
 enum LLVMLinkage {
     LLVMExternalLinkage = 0
@@ -204,15 +206,16 @@ enum LLVMValueKind {
     LLVMConstantDataArrayValueKind = 16
     LLVMConstantDataVectorValueKind = 17
     LLVMConstantIntValueKind = 18
-    LLVMConstantFPValueKind = 19
-    LLVMConstantPointerNullValueKind = 20
-    LLVMConstantTokenNoneValueKind = 21
-    LLVMMetadataAsValueValueKind = 22
-    LLVMInlineAsmValueKind = 23
-    LLVMInstructionValueKind = 24
-    LLVMPoisonValueValueKind = 25
-    LLVMConstantTargetNoneValueKind = 26
-    LLVMConstantPtrAuthValueKind = 27
+    LLVMConstantByteValueKind = 19
+    LLVMConstantFPValueKind = 20
+    LLVMConstantPointerNullValueKind = 21
+    LLVMConstantTokenNoneValueKind = 22
+    LLVMMetadataAsValueValueKind = 23
+    LLVMInlineAsmValueKind = 24
+    LLVMInstructionValueKind = 25
+    LLVMPoisonValueValueKind = 26
+    LLVMConstantTargetNoneValueKind = 27
+    LLVMConstantPtrAuthValueKind = 28
 }
 enum LLVMIntPredicate {
     LLVMIntEQ = 32
@@ -282,6 +285,8 @@ enum LLVMAtomicRMWBinOp {
     USubSat = 18
     FMaximum = 19
     FMinimum = 20
+    FMaximumNum = 21
+    FMinimumNum = 22
 }
 enum LLVMDiagnosticSeverity {
     LLVMDSError = 0
@@ -312,6 +317,12 @@ enum LLVMDbgRecordKind {
     LLVMDbgRecordDeclare = 1
     LLVMDbgRecordValue = 2
     LLVMDbgRecordAssign = 3
+}
+enum LLVMDenormalModeKind {
+    IEEE = 0
+    PreserveSign = 1
+    PositiveZero = 2
+    Dynamic = 3
 }
 enum LLVMDIFlags {
     LLVMDIFlagZero = 0

@@ -38,8 +38,8 @@ def private skip_per_target_initializer(function_name : string) : bool {
 [CommandLineArgs]
 struct Config {
     @clarg_short = "i"
-    @clarg_doc = "Path to the llvm-c/ C include tree (default: /usr/lib/llvm-22/include)"
-    input : string = "/usr/lib/llvm-22/include"
+    @clarg_doc = "Path to the llvm-c/ C include tree (default: /usr/lib/llvm-23/include)"
+    input : string = "/usr/lib/llvm-23/include"
 
     @clarg_short = "o"
     @clarg_doc = "Output folder for generated bindings (default: <das_root>/modules/dasLLVM/bindings)"

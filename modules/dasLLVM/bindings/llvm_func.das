@@ -97,6 +97,8 @@ def LLVMCreateTypeAttribute(C : LLVMOpaqueContext? implicit; KindID : uint; type
 def LLVMGetTypeAttributeValue(A : LLVMOpaqueAttributeRef? implicit) : LLVMOpaqueType? {}
 [extern(cdecl, name="LLVMCreateConstantRangeAttribute", lib=llvm)]
 def LLVMCreateConstantRangeAttribute(C : LLVMOpaqueContext? implicit; KindID : uint; NumBits : uint; LowerWords : void? const; UpperWords : void? const) : LLVMOpaqueAttributeRef? {}
+[extern(cdecl, name="LLVMCreateDenormalFPEnvAttribute", lib=llvm)]
+def LLVMCreateDenormalFPEnvAttribute(C : LLVMOpaqueContext? implicit; DefaultModeOutput : LLVMDenormalModeKind; DefaultModeInput : LLVMDenormalModeKind; FloatModeOutput : LLVMDenormalModeKind; FloatModeInput : LLVMDenormalModeKind) : LLVMOpaqueAttributeRef? {}
 [extern(cdecl, name="LLVMCreateStringAttribute", lib=llvm)]
 def LLVMCreateStringAttribute(C : LLVMOpaqueContext? implicit; K : string implicit; KLength : uint; V : string implicit; VLength : uint) : LLVMOpaqueAttributeRef? {}
 [extern(cdecl, name="LLVMGetStringAttributeKind", lib=llvm)]
@@ -243,6 +245,10 @@ def LLVMGetTypeContext(Ty : LLVMOpaqueType? implicit) : LLVMOpaqueContext? {}
 def LLVMDumpType(Val : LLVMOpaqueType? implicit) : void {}
 [extern(cdecl, name="LLVMPrintTypeToString", lib=llvm)]
 def LLVMPrintTypeToString(Val : LLVMOpaqueType? implicit) : string {}
+[extern(cdecl, name="LLVMByteTypeInContext", lib=llvm)]
+def LLVMByteTypeInContext(C : LLVMOpaqueContext? implicit; NumBits : uint) : LLVMOpaqueType? {}
+[extern(cdecl, name="LLVMGetByteTypeWidth", lib=llvm)]
+def LLVMGetByteTypeWidth(ByteTy : LLVMOpaqueType? implicit) : uint {}
 [extern(cdecl, name="LLVMInt1TypeInContext", lib=llvm)]
 def LLVMInt1TypeInContext(C : LLVMOpaqueContext? implicit) : LLVMOpaqueType? {}
 [extern(cdecl, name="LLVMInt8TypeInContext", lib=llvm)]
@@ -449,6 +455,8 @@ def LLVMIsAConstantExpr(Val : LLVMOpaqueValue? implicit) : LLVMOpaqueValue? {}
 def LLVMIsAConstantFP(Val : LLVMOpaqueValue? implicit) : LLVMOpaqueValue? {}
 [extern(cdecl, name="LLVMIsAConstantInt", lib=llvm)]
 def LLVMIsAConstantInt(Val : LLVMOpaqueValue? implicit) : LLVMOpaqueValue? {}
+[extern(cdecl, name="LLVMIsAConstantByte", lib=llvm)]
+def LLVMIsAConstantByte(Val : LLVMOpaqueValue? implicit) : LLVMOpaqueValue? {}
 [extern(cdecl, name="LLVMIsAConstantPointerNull", lib=llvm)]
 def LLVMIsAConstantPointerNull(Val : LLVMOpaqueValue? implicit) : LLVMOpaqueValue? {}
 [extern(cdecl, name="LLVMIsAConstantStruct", lib=llvm)]
@@ -525,8 +533,10 @@ def LLVMIsASelectInst(Val : LLVMOpaqueValue? implicit) : LLVMOpaqueValue? {}
 def LLVMIsAShuffleVectorInst(Val : LLVMOpaqueValue? implicit) : LLVMOpaqueValue? {}
 [extern(cdecl, name="LLVMIsAStoreInst", lib=llvm)]
 def LLVMIsAStoreInst(Val : LLVMOpaqueValue? implicit) : LLVMOpaqueValue? {}
-[extern(cdecl, name="LLVMIsABranchInst", lib=llvm)]
-def LLVMIsABranchInst(Val : LLVMOpaqueValue? implicit) : LLVMOpaqueValue? {}
+[extern(cdecl, name="LLVMIsAUncondBrInst", lib=llvm)]
+def LLVMIsAUncondBrInst(Val : LLVMOpaqueValue? implicit) : LLVMOpaqueValue? {}
+[extern(cdecl, name="LLVMIsACondBrInst", lib=llvm)]
+def LLVMIsACondBrInst(Val : LLVMOpaqueValue? implicit) : LLVMOpaqueValue? {}
 [extern(cdecl, name="LLVMIsAIndirectBrInst", lib=llvm)]
 def LLVMIsAIndirectBrInst(Val : LLVMOpaqueValue? implicit) : LLVMOpaqueValue? {}
 [extern(cdecl, name="LLVMIsAInvokeInst", lib=llvm)]
@@ -599,6 +609,8 @@ def LLVMIsAAtomicCmpXchgInst(Val : LLVMOpaqueValue? implicit) : LLVMOpaqueValue?
 def LLVMIsAAtomicRMWInst(Val : LLVMOpaqueValue? implicit) : LLVMOpaqueValue? {}
 [extern(cdecl, name="LLVMIsAFenceInst", lib=llvm)]
 def LLVMIsAFenceInst(Val : LLVMOpaqueValue? implicit) : LLVMOpaqueValue? {}
+[extern(cdecl, name="LLVMIsABranchInst", lib=llvm)]
+def LLVMIsABranchInst(Val : LLVMOpaqueValue? implicit) : LLVMOpaqueValue? {}
 [extern(cdecl, name="LLVMIsAMDNode", lib=llvm)]
 def LLVMIsAMDNode(Val : LLVMOpaqueValue? implicit) : LLVMOpaqueValue? {}
 [extern(cdecl, name="LLVMIsAValueAsMetadata", lib=llvm)]
@@ -645,6 +657,12 @@ def LLVMConstIntOfArbitraryPrecision(IntTy : LLVMOpaqueType? implicit; NumWords 
 def LLVMConstIntOfString(IntTy : LLVMOpaqueType? implicit; Text : string implicit; Radix : uint8) : LLVMOpaqueValue? {}
 [extern(cdecl, name="LLVMConstIntOfStringAndSize", lib=llvm)]
 def LLVMConstIntOfStringAndSize(IntTy : LLVMOpaqueType? implicit; Text : string implicit; SLen : uint; Radix : uint8) : LLVMOpaqueValue? {}
+[extern(cdecl, name="LLVMConstByte", lib=llvm)]
+def LLVMConstByte(ByteTy : LLVMOpaqueType? implicit; N : uint64) : LLVMOpaqueValue? {}
+[extern(cdecl, name="LLVMConstByteOfArbitraryPrecision", lib=llvm)]
+def LLVMConstByteOfArbitraryPrecision(ByteTy : LLVMOpaqueType? implicit; NumWords : uint; Words : void? const) : LLVMOpaqueValue? {}
+[extern(cdecl, name="LLVMConstByteOfStringAndSize", lib=llvm)]
+def LLVMConstByteOfStringAndSize(ByteTy : LLVMOpaqueType? implicit; Text : string implicit; SLen : uint64; Radix : uint8) : LLVMOpaqueValue? {}
 [extern(cdecl, name="LLVMConstReal", lib=llvm)]
 def LLVMConstReal(RealTy : LLVMOpaqueType? implicit; N : double) : LLVMOpaqueValue? {}
 [extern(cdecl, name="LLVMConstRealOfString", lib=llvm)]
@@ -657,6 +675,10 @@ def LLVMConstFPFromBits(Ty : LLVMOpaqueType? implicit; N : void? const) : LLVMOp
 def LLVMConstIntGetZExtValue(ConstantVal : LLVMOpaqueValue? implicit) : uint64 {}
 [extern(cdecl, name="LLVMConstIntGetSExtValue", lib=llvm)]
 def LLVMConstIntGetSExtValue(ConstantVal : LLVMOpaqueValue? implicit) : int64 {}
+[extern(cdecl, name="LLVMConstByteGetZExtValue", lib=llvm)]
+def LLVMConstByteGetZExtValue(ConstantVal : LLVMOpaqueValue? implicit) : uint64 {}
+[extern(cdecl, name="LLVMConstByteGetSExtValue", lib=llvm)]
+def LLVMConstByteGetSExtValue(ConstantVal : LLVMOpaqueValue? implicit) : int64 {}
 [extern(cdecl, name="LLVMConstRealGetDouble", lib=llvm)]
 def LLVMConstRealGetDouble(ConstantVal : LLVMOpaqueValue? implicit; losesInfo : int? implicit) : double {}
 [extern(cdecl, name="LLVMConstStringInContext", lib=llvm)]
@@ -872,15 +894,15 @@ def LLVMLookupIntrinsicID(Name : string implicit; NameLen : uint64) : uint {}
 [extern(cdecl, name="LLVMGetIntrinsicID", lib=llvm)]
 def LLVMGetIntrinsicID(Fn : LLVMOpaqueValue? implicit) : uint {}
 [extern(cdecl, name="LLVMGetIntrinsicDeclaration", lib=llvm)]
-def LLVMGetIntrinsicDeclaration(Mod : LLVMOpaqueModule? implicit; ID : uint; ParamTypes : LLVMOpaqueType ?? implicit; ParamCount : uint64) : LLVMOpaqueValue? {}
+def LLVMGetIntrinsicDeclaration(Mod : LLVMOpaqueModule? implicit; ID : uint; OverloadTypes : LLVMOpaqueType ?? implicit; OverloadCount : uint64) : LLVMOpaqueValue? {}
 [extern(cdecl, name="LLVMIntrinsicGetType", lib=llvm)]
-def LLVMIntrinsicGetType(Ctx : LLVMOpaqueContext? implicit; ID : uint; ParamTypes : LLVMOpaqueType ?? implicit; ParamCount : uint64) : LLVMOpaqueType? {}
+def LLVMIntrinsicGetType(Ctx : LLVMOpaqueContext? implicit; ID : uint; OverloadTypes : LLVMOpaqueType ?? implicit; OverloadCount : uint64) : LLVMOpaqueType? {}
 [extern(cdecl, name="LLVMIntrinsicGetName", lib=llvm)]
 def LLVMIntrinsicGetName(ID : uint; NameLength : uint64? implicit) : string {}
 [extern(cdecl, name="LLVMIntrinsicCopyOverloadedName", lib=llvm)]
-def LLVMIntrinsicCopyOverloadedName(ID : uint; ParamTypes : LLVMOpaqueType ?? implicit; ParamCount : uint64; NameLength : uint64? implicit) : string {}
+def LLVMIntrinsicCopyOverloadedName(ID : uint; OverloadTypes : LLVMOpaqueType ?? implicit; OverloadCount : uint64; NameLength : uint64? implicit) : string {}
 [extern(cdecl, name="LLVMIntrinsicCopyOverloadedName2", lib=llvm)]
-def LLVMIntrinsicCopyOverloadedName2(Mod : LLVMOpaqueModule? implicit; ID : uint; ParamTypes : LLVMOpaqueType ?? implicit; ParamCount : uint64; NameLength : uint64? implicit) : string {}
+def LLVMIntrinsicCopyOverloadedName2(Mod : LLVMOpaqueModule? implicit; ID : uint; OverloadTypes : LLVMOpaqueType ?? implicit; OverloadCount : uint64; NameLength : uint64? implicit) : string {}
 [extern(cdecl, name="LLVMIntrinsicIsOverloaded", lib=llvm)]
 def LLVMIntrinsicIsOverloaded(ID : uint) : int {}
 [extern(cdecl, name="LLVMGetFunctionCallConv", lib=llvm)]
@@ -1603,7 +1625,6 @@ def LLVMDIBuilderFinalize(Builder : LLVMOpaqueDIBuilder? implicit) : void {}
 def LLVMDIBuilderFinalizeSubprogram(Builder : LLVMOpaqueDIBuilder? implicit; Subprogram : LLVMOpaqueMetadata? implicit) : void {}
 [extern(cdecl, name="LLVMDIBuilderCreateCompileUnit", lib=llvm)]
 def LLVMDIBuilderCreateCompileUnit(Builder : LLVMOpaqueDIBuilder? implicit; Lang : LLVMDWARFSourceLanguage; FileRef : LLVMOpaqueMetadata? implicit; Producer : string implicit; ProducerLen : uint64; isOptimized : int; Flags : string implicit; FlagsLen : uint64; RuntimeVer : uint; SplitName : string implicit; SplitNameLen : uint64; Kind : LLVMDWARFEmissionKind; DWOId : uint; SplitDebugInlining : int; DebugInfoForProfiling : int; SysRoot : string implicit; SysRootLen : uint64; SDK : string implicit; SDKLen : uint64) : LLVMOpaqueMetadata? {}
-
 [extern(cdecl, name="LLVMDIBuilderCreateFile", lib=llvm)]
 def LLVMDIBuilderCreateFile(Builder : LLVMOpaqueDIBuilder? implicit; Filename : string implicit; FilenameLen : uint64; Directory : string implicit; DirectoryLen : uint64) : LLVMOpaqueMetadata? {}
 [extern(cdecl, name="LLVMDIBuilderCreateFileWithChecksum", lib=llvm)]
@@ -1666,8 +1687,8 @@ def LLVMDIBuilderCreateArrayType(Builder : LLVMOpaqueDIBuilder? implicit; Size :
 def LLVMDIBuilderCreateSetType(Builder : LLVMOpaqueDIBuilder? implicit; Scope : LLVMOpaqueMetadata? implicit; Name : string implicit; NameLen : uint64; File : LLVMOpaqueMetadata? implicit; LineNumber : uint; SizeInBits : uint64; AlignInBits : uint; BaseTy : LLVMOpaqueMetadata? implicit) : LLVMOpaqueMetadata? {}
 [extern(cdecl, name="LLVMDIBuilderCreateSubrangeType", lib=llvm)]
 def LLVMDIBuilderCreateSubrangeType(Builder : LLVMOpaqueDIBuilder? implicit; Scope : LLVMOpaqueMetadata? implicit; Name : string implicit; NameLen : uint64; LineNo : uint; File : LLVMOpaqueMetadata? implicit; SizeInBits : uint64; AlignInBits : uint; Flags : LLVMDIFlags; BaseTy : LLVMOpaqueMetadata? implicit; LowerBound : LLVMOpaqueMetadata? implicit; UpperBound : LLVMOpaqueMetadata? implicit; Stride : LLVMOpaqueMetadata? implicit; Bias : LLVMOpaqueMetadata? implicit) : LLVMOpaqueMetadata? {}
-// Function `LLVMDIBuilderCreateDynamicArrayType` has too many arguments. Ignore.
-
+[extern(cdecl, name="LLVMDIBuilderCreateDynamicArrayType", lib=llvm)]
+def LLVMDIBuilderCreateDynamicArrayType(Builder : LLVMOpaqueDIBuilder? implicit; Scope : LLVMOpaqueMetadata? implicit; Name : string implicit; NameLen : uint64; LineNo : uint; File : LLVMOpaqueMetadata? implicit; Size : uint64; AlignInBits : uint; Ty : LLVMOpaqueMetadata? implicit; Subscripts : LLVMOpaqueMetadata ?? implicit; NumSubscripts : uint; DataLocation : LLVMOpaqueMetadata? implicit; Associated : LLVMOpaqueMetadata? implicit; Allocated : LLVMOpaqueMetadata? implicit; Rank : LLVMOpaqueMetadata? implicit; BitStride : LLVMOpaqueMetadata? implicit) : LLVMOpaqueMetadata? {}
 [extern(cdecl, name="LLVMReplaceArrays", lib=llvm)]
 def LLVMReplaceArrays(Builder : LLVMOpaqueDIBuilder? implicit; T : LLVMOpaqueMetadata ?? implicit; Elements : LLVMOpaqueMetadata ?? implicit; NumElements : uint) : void {}
 [extern(cdecl, name="LLVMDIBuilderCreateVectorType", lib=llvm)]
@@ -1678,8 +1699,8 @@ def LLVMDIBuilderCreateUnspecifiedType(Builder : LLVMOpaqueDIBuilder? implicit; 
 def LLVMDIBuilderCreateBasicType(Builder : LLVMOpaqueDIBuilder? implicit; Name : string implicit; NameLen : uint64; SizeInBits : uint64; Encoding : uint; Flags : LLVMDIFlags) : LLVMOpaqueMetadata? {}
 [extern(cdecl, name="LLVMDIBuilderCreatePointerType", lib=llvm)]
 def LLVMDIBuilderCreatePointerType(Builder : LLVMOpaqueDIBuilder? implicit; PointeeTy : LLVMOpaqueMetadata? implicit; SizeInBits : uint64; AlignInBits : uint; AddressSpace : uint; Name : string implicit; NameLen : uint64) : LLVMOpaqueMetadata? {}
-// Function `LLVMDIBuilderCreateStructType` has too many arguments. Ignore.
-
+[extern(cdecl, name="LLVMDIBuilderCreateStructType", lib=llvm)]
+def LLVMDIBuilderCreateStructType(Builder : LLVMOpaqueDIBuilder? implicit; Scope : LLVMOpaqueMetadata? implicit; Name : string implicit; NameLen : uint64; File : LLVMOpaqueMetadata? implicit; LineNumber : uint; SizeInBits : uint64; AlignInBits : uint; Flags : LLVMDIFlags; DerivedFrom : LLVMOpaqueMetadata? implicit; Elements : LLVMOpaqueMetadata ?? implicit; NumElements : uint; RunTimeLang : uint; VTableHolder : LLVMOpaqueMetadata? implicit; UniqueId : string implicit; UniqueIdLen : uint64) : LLVMOpaqueMetadata? {}
 [extern(cdecl, name="LLVMDIBuilderCreateMemberType", lib=llvm)]
 def LLVMDIBuilderCreateMemberType(Builder : LLVMOpaqueDIBuilder? implicit; Scope : LLVMOpaqueMetadata? implicit; Name : string implicit; NameLen : uint64; File : LLVMOpaqueMetadata? implicit; LineNo : uint; SizeInBits : uint64; AlignInBits : uint; OffsetInBits : uint64; Flags : LLVMDIFlags; Ty : LLVMOpaqueMetadata? implicit) : LLVMOpaqueMetadata? {}
 [extern(cdecl, name="LLVMDIBuilderCreateStaticMemberType", lib=llvm)]
@@ -1708,8 +1729,8 @@ def LLVMDIBuilderCreateForwardDecl(Builder : LLVMOpaqueDIBuilder? implicit; Tag 
 def LLVMDIBuilderCreateReplaceableCompositeType(Builder : LLVMOpaqueDIBuilder? implicit; Tag : uint; Name : string implicit; NameLen : uint64; Scope : LLVMOpaqueMetadata? implicit; File : LLVMOpaqueMetadata? implicit; Line : uint; RuntimeLang : uint; SizeInBits : uint64; AlignInBits : uint; Flags : LLVMDIFlags; UniqueIdentifier : string implicit; UniqueIdentifierLen : uint64) : LLVMOpaqueMetadata? {}
 [extern(cdecl, name="LLVMDIBuilderCreateBitFieldMemberType", lib=llvm)]
 def LLVMDIBuilderCreateBitFieldMemberType(Builder : LLVMOpaqueDIBuilder? implicit; Scope : LLVMOpaqueMetadata? implicit; Name : string implicit; NameLen : uint64; File : LLVMOpaqueMetadata? implicit; LineNumber : uint; SizeInBits : uint64; OffsetInBits : uint64; StorageOffsetInBits : uint64; Flags : LLVMDIFlags; Type : LLVMOpaqueMetadata? implicit) : LLVMOpaqueMetadata? {}
-// Function `LLVMDIBuilderCreateClassType` has too many arguments. Ignore.
-
+[extern(cdecl, name="LLVMDIBuilderCreateClassType", lib=llvm)]
+def LLVMDIBuilderCreateClassType(Builder : LLVMOpaqueDIBuilder? implicit; Scope : LLVMOpaqueMetadata? implicit; Name : string implicit; NameLen : uint64; File : LLVMOpaqueMetadata? implicit; LineNumber : uint; SizeInBits : uint64; AlignInBits : uint; OffsetInBits : uint64; Flags : LLVMDIFlags; DerivedFrom : LLVMOpaqueMetadata? implicit; Elements : LLVMOpaqueMetadata ?? implicit; NumElements : uint; VTableHolder : LLVMOpaqueMetadata? implicit; TemplateParamsNode : LLVMOpaqueMetadata? implicit; UniqueIdentifier : string implicit; UniqueIdentifierLen : uint64) : LLVMOpaqueMetadata? {}
 [extern(cdecl, name="LLVMDIBuilderCreateArtificialType", lib=llvm)]
 def LLVMDIBuilderCreateArtificialType(Builder : LLVMOpaqueDIBuilder? implicit; Type : LLVMOpaqueMetadata? implicit) : LLVMOpaqueMetadata? {}
 [extern(cdecl, name="LLVMDITypeGetName", lib=llvm)]

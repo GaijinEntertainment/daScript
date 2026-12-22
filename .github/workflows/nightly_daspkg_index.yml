@@ -49,7 +49,7 @@ jobs:
       uses: lukka/get-cmake@latest
 
     - name: "Install: Required Dev Packages"
-      # mirrors extended_checks' linux lane: apt.llvm.org for llvm-22-dev
+      # mirrors extended_checks' linux lane: apt.llvm.org for llvm-23-dev
       # (release_modules.txt flips DAS_LLVM_DISABLED=OFF), mesa/glfw/x11 for
       # the in-tree dasImgui build + its external dependents (ImPlot/NodeEditor);
       # xss/xtst for the SDL3 that dasSDL3 builds from source (its configure
@@ -59,7 +59,7 @@ jobs:
         wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
           | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/llvm.gpg
         codename=$(lsb_release -cs)
-        echo "deb http://apt.llvm.org/$codename/ llvm-toolchain-$codename-22 main" \
+        echo "deb http://apt.llvm.org/$codename/ llvm-toolchain-$codename-23 main" \
           | sudo tee /etc/apt/sources.list.d/llvm.list
         sudo bash ci/apt_install.sh --no-install-recommends \
           mesa-common-dev \
@@ -74,7 +74,7 @@ jobs:
           libxi-dev \
           libxss-dev \
           libxtst-dev \
-          llvm-22-dev \
+          llvm-23-dev \
           jq
 
     # sccache with local-disk backend, RESTORE-ONLY from extended_checks'
