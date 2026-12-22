@@ -1,6 +1,6 @@
 #include "daScript/misc/platform.h"
 
-#include "daScript/ast/ast_cfg.h"
+#include "ast_cfg.h"
 #include "daScript/ast/ast_expressions.h"
 
 #include "daScript/misc/string_writer.h"
