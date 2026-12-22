@@ -1087,6 +1087,10 @@ def private lint_policies(var cop : CodeOfPolicies; cop_overrides : array<string
 }
 
 var lint_cache_dir = ""
+//! this runner's semantic hash, written by the `lint_tool_hash` macro
+//! once the globals are initialized; 0 where the macro did not run
+var lint_tool_version = 0ul
+var lint_cache_version = ""   //! what an entry records as its writer
 var lint_shared_modules = false   //! the run's compiles promote and reuse the shared modules
 def private apply_cop_overrides(var cop : CodeOfPolicies; cop_overrides : array<string>) : bool {
     var ok = true
@@ -1155,7 +1159,8 @@ def lint_cache_entry(file : string; run_paranoid, run_perf, run_style, comment_h
     content_hashes |> erase(file)
     if (empty(lint_cache_header)) {
         let config_env = has_env_variable("DAS_LINT_CONFIG_PATH") ? get_env_variable("DAS_LINT_CONFIG_PATH") : ""
-        lint_cache_header = "config {config_env} modules {join(host_disabled_modules(), ",")}"
+        let modules = join(host_disabled_modules(), ",")
+        lint_cache_header = "version {lint_cache_version} config {config_env} modules {modules}"
         mkdir_rec(lint_cache_dir)
     }
     let codes = "{join(sort_keys(disabled_codes), ",")}|{join(sort_keys(enabled_codes), ",")}"
@@ -1866,15 +1871,18 @@ def private lint_order(files : array<string>) : array<int> =>
     <- lint_shared_modules ? require_order(files) : [for (i in range(length(files))); i]
 
 def private configure_lint(cfg : Config) {
-    // a standalone exe is JIT-compiled code too, but it versions its
-    // cache by itself (below), so only a `-jit` run of the script, which
-    // the `lint_tool_hash` macro cannot version, runs without one
-    let unversioned = jit_enabled() && !is_standalone_exe()
-    lint_cache_dir = cfg.no_cache || unversioned ? "" : cfg.cache_dir
+    // a run no version names caches nothing: a `-jit` run of the script,
+    // which the `lint_tool_hash` macro leaves alone, is one
+    if (is_standalone_exe()) {
+        lint_cache_version = standalone_lint_version()
+    } elif (lint_tool_version != 0ul) {
+        lint_cache_version = "{lint_tool_version}"
+    }
+    lint_cache_dir = cfg.no_cache || empty(lint_cache_version) ? "" : cfg.cache_dir
     if (is_standalone_exe() && !empty(lint_cache_dir)) {
         // the version check `lint_tool_hash` does while the runner
         // compiles; a standalone exe never compiles, so it runs here
-        reset_lint_cache_in(lint_cache_dir, standalone_lint_version())
+        reset_lint_cache_in(lint_cache_dir, lint_cache_version)
     }
     lint_shared_modules = !cfg.no_shared_modules && empty(cfg.project)
     lint_exclude_roots |> reserve(length(cfg.exclude))
