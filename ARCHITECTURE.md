@@ -53,8 +53,9 @@ show.
   `Context` unmodified. `nano/REVIEW.das` checks that every directory linking it clears its
   inherited include dirs. Mechanisms: `nano/ARCHITECTURE.md`.
 - `tests/aot/CMakeLists.txt` - the registry of test directories compiled ahead of time. It
-  builds two binaries. `test_aot_subset` covers `tests/language` only and is part of ALL: the
-  per-PR build lane builds and runs it, with cached results. The full `test_aot` is
+  builds two binaries. `test_aot_subset` covers `tests/language` and `tests/optimization`, plus
+  `tests/math` in a fast-math build, and is part of ALL: the per-PR build lane builds and runs
+  it, with cached results. The full `test_aot` is
   `EXCLUDE_FROM_ALL`, about 1080 translation units; the nightly CI and `preflight --full` build
   it through `--target test_aot` or `run_tests_aot`.
 - `dastest/` - the test framework. `tests/` uses it, and so do external repos.

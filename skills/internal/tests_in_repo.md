@@ -9,8 +9,8 @@ to a test written against an installed SDK.
 ## AOT registration (REQUIRED for new test directories)
 
 The full `test_aot` binary runs EVERY test under `tests/` with AOT enabled (`fail_on_no_aot`).
-It builds+runs on the NIGHTLY CI cron and in `preflight --full` - per-PR CI only builds the
-`tests/language` subset (`test_aot_subset`) as a compile gate, so a missing registration
+It builds+runs on the NIGHTLY CI cron and in `preflight --full` - per-PR CI only builds and runs the
+`tests/language` and `tests/optimization` subset (`test_aot_subset`), so a missing registration
 passes PR CI and fails the nightly. Creating a new test directory => register it in
 `tests/aot/CMakeLists.txt` - for a plain suite that is one entry in `set(DAS_AOT_SUITES ...)`;
 see `skills/internal/aot_testing.md` sec. "Registering a New Test Directory" for the irregular cases -

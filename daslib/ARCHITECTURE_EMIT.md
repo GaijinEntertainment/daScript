@@ -68,7 +68,7 @@ Companion to `ARCHITECTURE.md` in this folder.
   so a `break` or `continue` it reports sits at the arm's own level; `CppAot`'s `flowLevel`
   and the JIT's `emit_arm_exit` (`modules/dasLLVM/daslib/llvm_jit.das`, whose arm visitor
   starts with an empty loop stack) read the same level. The pair moves together; a mismatch
-  shows only under a JIT or full `test_aot` run of `tests/language/control_flow.das`.
+  shows only under a JIT or AOT run of `tests/language/control_flow.das`.
 - **C++ identifier mangling**: `aotSuffixNameEx` prepends `_S`/`_E`/`_V`/`_f_` to a C++ keyword,
   a name with a non-alnum char, or `DELETE` (winnt.h). `buildStructEnumCollisions` forces the
   suffix on a struct and an enum of one name (one C++ namespace, two das tables) and on a name the
