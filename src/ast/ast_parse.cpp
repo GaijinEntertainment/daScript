@@ -16,6 +16,7 @@
 #include "ast_cfg.h"
 #include "ast_bound_check_elision.h"
 #include "ast_compile_modules.h"
+#include "ast_optimize.h"
 #include "ast_parse.h"
 #include "daScript/misc/job_que.h"
 #include "daScript/misc/das_common.h"

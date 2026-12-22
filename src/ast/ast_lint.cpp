@@ -3,6 +3,7 @@
 #include "daScript/ast/ast.h"
 #include "daScript/ast/ast_generate.h"
 #include "ast_bound_check_elision.h"
+#include "ast_optimize.h"
 #include "daScript/ast/ast_expressions.h"
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/simulate/aot_builtin_ast.h"
@@ -45,8 +46,6 @@ namespace das {
         }
         return false;
     }
-
-    bool exprReturns ( ExpressionPtr expr );
 
     static bool bodyLeavesPass ( Expression * expr, bool orContinues ) {
         if ( expr->rtti_isBreak() || (orContinues && expr->rtti_isContinue()) ) {

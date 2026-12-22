@@ -11,4 +11,7 @@ namespace das {
     bool isFloatConst ( ExpressionPtr expr, float value );
     bool isIntOrUIntConst ( ExpressionPtr expr, int64_t value );
     bool isPtrZero ( ExpressionPtr expr );
+
+    struct ExprMakeArray;
+    int plainConstantRun ( const ExprMakeArray * mka, int index );
 }

@@ -7,6 +7,7 @@
 #include "ast_effects.h"
 #include "ast_generate_typed.h"
 #include "ast_inscope_pod.h"
+#include "ast_optimize.h"
 #include "ast_derive_alias.h"
 
 namespace das {

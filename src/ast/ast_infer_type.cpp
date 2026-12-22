@@ -5,6 +5,7 @@
 #include "ast_generate_typed.h"
 #include "ast_infer_type.h"
 #include "ast_inscope_pod.h"
+#include "ast_optimize.h"
 #include "ast_pass_macros.h"
 #include "daScript/ast/ast_visitor.h"
 

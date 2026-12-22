@@ -1912,15 +1912,6 @@ namespace das
     DAS_CC_API ProgramPtr buildDaScriptProgram ( const FileAccessPtr & access, TextWriter & logs, ModuleGroup & libGroup,
         CodeOfPolicies policies, const callable<void (Program *)> & fill );
 
-    // optimization pass (compiler lib); runs after type inference
-    void optimizeProgram ( Program * program, TextWriter & logs, ModuleGroup & libGroup );
-
-    // [inline] shape contract (ast_inline.cpp); shared between the patch pass (skips
-    // non-conforming callees) and the annotation lint hook (reports them as errors)
-    bool canFunctionInline ( Function * fn, string & err );
-    bool isInlineRecursionFree ( Function * fn, string & err );
-    bool exprReturns ( ExpressionPtr expr );
-
     // compile an embedded builtin module's source into `module` (compiler lib)
     DAS_CC_API bool compileBuiltinModule ( Module * module, const string & name, const unsigned char * const str, unsigned int str_len );
 
