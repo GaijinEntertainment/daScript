@@ -1,0 +1,4 @@
+# Written to the width of modules/dasLLAMA: neither line-length measure is checked here.
+[line_length]
+code = 0
+comment = 0

@@ -1,0 +1,24 @@
+IF(NOT DAS_LLAMA_LLM_INCLUDED)
+    SET(DAS_LLAMA_LLM_INCLUDED TRUE)
+    MESSAGE(STATUS "dasLLAMA_LLM module included.")
+
+    ADD_MODULE_DAS_FROM_DESCRIPTOR(dasllama_llm dasllama_llm)
+
+    install(DIRECTORY ${PROJECT_SOURCE_DIR}/modules/dasLLAMA_LLM/dasllama_llm
+        DESTINATION ${DAS_INSTALL_MODULESDIR}/dasLLAMA_LLM
+        FILES_MATCHING
+        PATTERN "*.das"
+    )
+    install(FILES ${PROJECT_SOURCE_DIR}/modules/dasLLAMA_LLM/.das_module
+        DESTINATION ${DAS_INSTALL_MODULESDIR}/dasLLAMA_LLM
+    )
+    set_property(GLOBAL APPEND PROPERTY DAS_ARCH_EXTRACT_SPECS
+        "modules/dasLLAMA_LLM/dasllama_llm|modules/dasLLAMA_LLM|${DAS_INSTALL_MODULESDIR}/dasLLAMA_LLM")
+ENDIF()
+
+if(NOT DAS_TOOLS_DISABLED)
+    das_lane_dastest_target(run_tests_dasllama_llm COMMENT "Testing the LLM scheduler and dasllama-server over the fake model"
+        JIT_FILES
+            modules/dasLLAMA_LLM/tests/test_scheduler.das
+            utils/dasllama-server/test_fake_server.das)
+endif()

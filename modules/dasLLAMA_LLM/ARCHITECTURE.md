@@ -1,0 +1,84 @@
+# dasLLAMA_LLM Architecture
+
+The language models `utils/dasllama-server` serves, each a family folder behind one interface. A model no family here
+serves yet runs on the engine of `modules/dasLLAMA`, whose `dasllama/dasllama_llm_adapter.das` makes it one more
+`LlmModel`. Kernels, media encoders and the image format are `modules/dasLLAMA`'s, called from here.
+
+- **`dasllama_llm/dasllama_llm.das`** - the interface: what the scheduler and the server ask of a served model. No
+  session, config or weight crosses it. A stream belongs to the model from an ok `begin` to its `end`.
+- **`dasllama_llm/dasllama_scheduler.das`** - continuous batching over an `LlmModel`, on one synchronous thread, with no HTTP.
+- **`tests/_fake_llm.das`** - an `LlmModel` whose every token hashes all the tokens its stream was fed, so a lost, repeated or
+  crossed token changes the reply. The scheduler's tests and the server's `test_fake_server.das` run on it.
+
+## Prefill ahead of decode {#prefill-first}
+
+While a stream is on its prompt a tick is that prompt's prefill call and nothing else: no stream
+decodes, and a stream whose prompt is in does not start (`Stream.start_held`). The first tick with no
+prompt left starts every held stream - each samples its first token from its own window's logits,
+which its session holds - and ends there, so the first tokens reach the wire ahead of the first
+decode step; from then on a tick is one batched decode step. A stream is held to the next tick even
+where no other prompt is left at its window's end: a request that came in under the window is admitted
+at that tick's start, ahead of the start. The order is a loaded server's: a wave's prompts cost their
+windows back to back, and the decode that follows carries every stream of the wave in one batch from
+its first step. It costs the first token of a stream that was ready early, and the tokens of the
+streams already decoding when a prompt arrives, which wait out its prefill.
+
+`create_scheduler`'s `prefill_decode_steps` above 0 (the server's `prefill_decode_steps` key) is the
+other order: that many decode ticks run between two prefill calls while a stream is on its prompt
+(`Scheduler.steps_since_prefill`), a stream starts at its window's end, and a decode tick that emitted an
+event ends ahead of the call it owes (`chunk_owed`), so the caller drains a token to the wire before
+another stream's window. At 1 a decode tick and a prefill call alternate.
+
+## The reasoning budget {#think-budget}
+
+A request's `thinking_budget` (`PendingReq.think_budget`, the server's field of that name; 0 = none)
+is the number of reasoning tokens a thinking reply may spend before the scheduler closes the span
+for it. The scheduler reads tokens, not text, so the span's bounds come with the request as token
+marks (`ThinkBudgetMarks`, `think_budget_marks_`): the token SEQUENCE a reply writes to open the
+span (the family's open marker encoded with its specials parsed - Qwen's `<think>` is one token,
+gemma-4's `<|channel>thought` the channel mark and a word, harmony's the channel mark and
+`analysis`, which the answer's `final` channel does not match), the one token the model writes to
+leave it (`close_tok`: the close special, harmony's `<|end|>`), the tokens the budget forces, and
+whether the generation prompt already opened it (Qwen3.5/3.6's opener ends inside the block;
+gemma-4's continuation after a tool result re-opens the channel). A stream matches the open
+sequence token by token (`think_budget_track`, `Stream.think_open_at`), counts every token it emits
+inside the span, leaves on `close_tok` - never on a token of the forced close, whose first token a
+symmetric family's reasoning writes freely - and, at the budget, queues the forced close as
+`Stream.forced`: the steps that follow emit it in the sample's place, the sample still drawn so a
+device pick landed for the step is consumed and the sampler's state advances as on every other
+step (`sample_advance`). The length cap drawing within the forced close's length forces it early,
+so the close lands inside `max_tokens`; a cap already shorter than the forced close keeps the
+model's own close marker alone, so the span still ends. The forced close is the family's own - a symmetric family's
+close special after the sentence the Qwen3 recipe inserts at a spent budget (a bare close
+mid-thought leaves the model reasoning on in its content and closing again at the end), gemma-4's
+`<channel|>`, harmony's `<|end|>` followed by the final channel's header, each followed by the
+template's blank line - so the server's reply-side splitter reads it as the model's and the answer
+begins as content. Once the forced close is out, the marks' `reopen` tokens arm the stream's
+instruct-mode marker guard (`Stream.nothink`, its content already seen): a span the model re-opens
+past the budget - gemma-4's channel markers, harmony's channel mark, a symmetric family's open
+special - ends the turn as a
+marker after content does in instruct mode, since a thought re-opened after the cut never reaches an
+answer. The marks are looked up by name, not through the tokenizer's special parse, which does not
+see an asymmetric bracket such as `<channel|>`. A stream with a forced close pending
+leaves the speculative round for a plain step, as a constrained stream does: the round's drafts
+would run past the close. A budget on a turn that does not think, or on a vocab without the
+markers, has empty marks and acts on nothing. `PendingReq.think_repeat_stop` forces the same close
+where the span's second repeated one-line paragraph ends (`think_repeat_feed`), with no budget set.
+
+## Speculative rounds inside a tool call only {#mtp-calls-only}
+
+A speculating scheduler created with `mtp_calls_only` runs a stream's round only on a tick the stream
+enters inside a tool call; every other step of the reply is plain. The policy is for a model whose
+round pays on a call's fixed shape and not on free prose. The call's bounds come with the request as two tokens
+(`PendingReq.call_open_tok`, `call_close_tok`): the one token the family writes to open a call and
+the one that closes it, which the server looks up by name from the template's `tool_call_open` and
+`tool_call_close`. A stream sets `Stream.in_call` on the open token and clears it on the close
+(`call_span_track`), a round's accepted drafts included. A tick rules on each stream once, at its
+start (`round_skips` into `Stream.round_skip`): a stream outside a call is one more stream the round
+skips, and it takes the tick's plain step beside the constrained and forced-close streams, with its
+sampler's selection ask as on a plain tick. A stream whose round closes its call takes its next
+plain step on the next tick. A stream missing either
+token - a family whose call does not sit between two single tokens, a raw completion - is never
+inside a call and drafts nothing. A plain step of a speculating scheduler lands the trunk's carry
+row for the draft head, so a call's first round starts warm; the head's own K/V rows for the plain
+stretch stay unwritten, and a round reads them as they stand.

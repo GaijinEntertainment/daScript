@@ -10,7 +10,8 @@ a module registered under `modules/<M>/` answers to `modules/<M>/REVIEW.md` too.
 
 **A `.das` under this folder but outside `modules/<M>/` that requires at least one module outside
 `daslib/`, every such module registered under that one `modules/<M>/`, answers to
-`modules/<M>/REVIEW.md` too.**
+`modules/<M>/REVIEW.md` too - except a file under `modules/dasLLAMA_LLM/`, which never answers to
+`modules/dasLLAMA/REVIEW.md` or a checklist that one routes to.**
 
 **A `[test]` file under `modules/<M>/`, wherever the diff puts it there, answers to
 `modules/<M>/tests/REVIEW.md` when that checklist exists, and to `tests/REVIEW.md` (repo root) when

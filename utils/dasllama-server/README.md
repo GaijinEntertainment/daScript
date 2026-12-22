@@ -416,7 +416,7 @@ Embeddings) and is never the default, whether `--model` or `default = true` name
 logs a warning and the first chat entry is the default; with no chat entry the server serves
 `/v1/embeddings` alone.
 
-Chat and completion requests **batch continuously** (`dasllama/dasllama_scheduler.das`): up to `--streams`
+Chat and completion requests **batch continuously** (`modules/dasLLAMA_LLM/dasllama_llm/dasllama_scheduler.das`): up to `--streams`
 generations run concurrently through one `eval_batch` decode step per tick. A prompt prefills
 ahead of decode, in `--chunk-idle`-token slices: while a request is on its prompt the running
 streams wait, and its reply then decodes in one batch with theirs. `--prefill-decode-steps N` gives
@@ -944,7 +944,7 @@ absent; set `DASLLAMA_MODELS_DIR`):
   that cannot load degrading its model; on a Vulkan box, a trimmed chat model named in the route
   answering 503 while every device region holds a live stream and 200 once they finish. Needs `Qwen3-Embedding-0.6B-Q8_0.gguf` and
   `Qwen3-0.6B-Q8_0.gguf`.
-- `modules/dasLLAMA/tests/test_scheduler.das` - the continuous-batching scheduler against `generate()` references (moved with the module)
+- `modules/dasLLAMA/tests/_scheduler_cells.das` - the continuous-batching scheduler against `generate()` references
   (bit-exact single stream, chunk invariance, staggered admits, eviction); needs
   `SmolLM2-135M-Instruct-Q8_0.gguf`.
 - `test_openai_server.das`, the collection cell - `main.das` spawned on four streams, four chats

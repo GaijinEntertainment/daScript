@@ -5,7 +5,7 @@ options _dasllama_internal = true
 
 require dasllama/dasllama   // nolint:STYLE029,LINT019 - the facade's Metal entries, used only inside the das_metal half
 require dasllama/dasllama_common   // apply_box_profile_runtime, set_metal_mode, sel_selections
-require dasllama/dasllama_llm_adapter
+require dasllama/dasllama_llm_adapter   // nolint:STYLE029,LINT019 - the scheduler over a Model, used only inside the das_metal half
 require ?das_metal dasllama/dasllama_metal_common   // nolint:STYLE030,LINT019 - metal_decode_spec_stats, inside the das_metal half
 require ../performance/profile_common.das   // nolint:STYLE029,LINT019 - tune_gate, inside the das_metal half
 require daslib/clargs

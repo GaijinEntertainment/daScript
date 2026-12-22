@@ -6,6 +6,9 @@ Planned work: the `followup_<theme>.md` files beside this file. `tests/`, `bench
 `harness/` carry their own `REVIEW.md`; a diff that removes or renames a `[tune]` perm or kernel family applies
 `harness/REVIEW.md` too.
 
+**A file under `modules/dasLLAMA_LLM/` (repo root) answers to that folder's `REVIEW.md` alone: no rule here, and none of a
+checklist routed to from here, binds it, "wherever it puts it" included.**
+
 **A change to the tokenizer - `dasllama/dasllama_tokenizer.das`, `dasllama/dasllama_spm.das`,
 `dasllama/dasllama_bpe.das` or `dasllama/dasllama_pretok.das` - or to a string any `special_id` overload
 receives, wherever that string is written, applies `REVIEW_TOKENIZER.md` (beside this file) too.**

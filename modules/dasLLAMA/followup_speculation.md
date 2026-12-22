@@ -54,7 +54,7 @@ the loser's knob is deleted.
 
 ## A sampled stream keeps speculating when the round loses
 
-**Code:** the tick of `dasllama/dasllama_scheduler.das`.
+**Code:** the tick of `modules/dasLLAMA_LLM/dasllama_llm/dasllama_scheduler.das`.
 **Problem:** A hot sampler drops acceptance below what pays for the round, and the tick keeps speculating, so a
 high-temperature stream decodes slower than plain.
 **Done when:** The tick keeps a running acceptance a stream, decodes plain while it sits under the round's break-even

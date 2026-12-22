@@ -4,7 +4,7 @@ options _dasllama_internal = true
 module dasllama_scheduler shared public
 
 require dasllama/dasllama_lint public
-require dasllama/dasllama_llm public   // the served model, all the scheduler knows of it
+require dasllama_llm/dasllama_llm public   // the served model, all the scheduler knows of it
 require dasllama/dasllama   // SamplingParams, the stop guards, the media position ids
 require dasllama/dasllama_env   // g_env_engine.turn_close: the finished turn's close; g_env_gpu.gpu_prof: the reap's time line
 require math
@@ -674,13 +674,13 @@ def private think_budget_armed(st : Stream) : bool => (st.think_budget > 0l || s
 
 //! the most tokens the stream takes from one decode call: one where it cannot join a round - a constraint, a forced close under way,
 //! or a scheduler that speculates inside tool calls alone - else its round's drafts and the token after them
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#mtp-calls-only")]
+[arch(at="../ARCHITECTURE.md#mtp-calls-only")]
 def private step_tokens(sch : Scheduler; st : Stream) : int64 {
     return 1l if (!sch.mtp || st.constraint.constraint != null || !empty(st.forced) || (sch.mtp_calls_only && !st.in_call))
     return (think_budget_armed(st) ? 1l : max(st.max_new - st.n_gen, 1l)) + 1l
 }
 
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#mtp-calls-only")]
+[arch(at="../ARCHITECTURE.md#mtp-calls-only")]
 def private call_span_track(var st : Stream; tok : int64) {
     return if (st.call_open_tok < 0l || st.call_close_tok < 0l)
     if (tok == st.call_open_tok) {
@@ -693,7 +693,7 @@ def private call_span_track(var st : Stream; tok : int64) {
 //! Where the emitted token stands against the reasoning budget: the span's open token enters it, every token inside it counts,
 //! the close token the model writes leaves it, and the budget reached inside it - or the length cap drawing closer than the
 //! forced close is long - queues the forced close for the steps that follow.
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#think-budget")]
+[arch(at="../ARCHITECTURE.md#think-budget")]
 def private think_budget_track(var st : Stream; tok : int64; text : string) {
     return if (!think_budget_armed(st))
     if (st.think_state == 0) {
@@ -736,7 +736,7 @@ def private think_budget_forced_log(st : Stream; left : int64; looped : bool) {
 
 //! The step's sampled token, or the next forced one in its place where the budget queued a close; `tok` is -1 where the constraint
 //! admits none
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#think-budget")]
+[arch(at="../ARCHITECTURE.md#think-budget")]
 def private sample_advance(sch : Scheduler; var st : Stream; sampled : int64; var events : array<SchedEvent>) : bool {
     if (empty(st.forced)) {
         return advance_with(sch, st, sampled, events)
@@ -923,7 +923,6 @@ def cache_list(sch : Scheduler) : array<CachedPrompt> {
 def cache_drop(var sch : Scheduler) : CacheDropped => sch.model == null ? CacheDropped() : sch.model->cache_clear()
 
 //! One scheduler tick: events append to `events` (the caller drains it); true while any stream or queued request remains
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#scheduler-step")]
 def scheduler_step(var sch : Scheduler; var events : array<SchedEvent>) : bool {  // nolint:STYLE037,STYLE038 - linger/reap/admit/decode/prefill, one linear pass
     let ts_head = prof_ticks()
     // drop finished-stream linger entries past their poll window (bounded backstop at 32).
@@ -1042,7 +1041,7 @@ def private next_prefilling(sch : Scheduler) : int64 {
     return -1l
 }
 
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefill-first")]
+[arch(at="../ARCHITECTURE.md#prefill-first")]
 def private start_held_streams(var sch : Scheduler; var events : array<SchedEvent>) : bool {
     var started = false
     for (i in range64(long_length(sch.streams))) {
@@ -1087,7 +1086,6 @@ def window_take(left, quantum : int64) : int64 {
 
 //! `take` rows of a window from row `lo`, cut where it would hold more of `stops` strictly inside it than `rows`: the window
 //! ends at the stop past that count
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefix-recurrent-checkpoints")]
 def take_within_stops(stops : int64[4]; lo, take, rows : int64) : int64 {
     var inside <- [for (at in stops); at; where at > lo && at < lo + take]   // a stream's stops are distinct rows
     sort(inside)
@@ -1107,7 +1105,6 @@ def private prefill_quantum(sch : Scheduler; info : LlmInfo; left : int64) : int
 }
 
 //! `rows` of the stream's prompt as an ask, cut where they hold more checkpoints than a call takes inside
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefix-recurrent-checkpoints")]
 def private text_ask(st : Stream; info : LlmInfo; rows : int64) : PrefillAsk {
     let take = take_within_stops(stop_rows(st), st.n_prefilled, rows, info.keep_inside)
     return <- PrefillAsk(id = st.id, rows = take,
@@ -1143,7 +1140,6 @@ def private lone_ask(sch : Scheduler; info : LlmInfo; st : Stream) : PrefillAsk 
 }
 
 //! One prefill call over the streams still on their prompts, first come first served; false when none is
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#scheduler-step")]
 def private prefill_tick(var sch : Scheduler; var events : array<SchedEvent>) : bool {
     let first = next_prefilling(sch)
     return false if (first < 0l)
@@ -1226,7 +1222,6 @@ def checkpoint_stops_plan(marks : int64[4]; matched, n, rows : int64) : int64[4]
 }
 
 //! a request's checkpoint markers in the order later requests take them up. Non-private: test_scheduler.das pins it
-[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#device-home-checkpoints")]
 def device_checkpoint_marks(req : PendingReq) : int64[4]
     => fixed_array(req.system_at, req.messages_end_at, req.stable_at, req.system_head_at)
 
