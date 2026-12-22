@@ -2,7 +2,7 @@
 #include <doctest/doctest.h>
 
 #include "daScript/daScript.h"
-#include "daScript/ast/ast_cfg.h"
+#include "../../src/ast/ast_cfg.h"
 
 using namespace das;
 
