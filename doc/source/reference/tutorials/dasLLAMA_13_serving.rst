@@ -265,7 +265,7 @@ whose speculative round a server leaves off):
        reset_gpu_kv_dtype()   // nobody had asked: DASLLAMA_GPU_KV decides again
    }
    let regions = gpu_device_sessions()
-   if (regions == 0l && sch.device_kv) {   // a Metal model: a region for each of the scheduler's streams
+   if (regions == 0l && sch.eng.device_kv) {   // a Metal model: a region for each of the scheduler's streams
        print("the scheduler serves device-home streams, each stream's K/V in a region of its own\n")
    } elif (regions == 0l) {
        print("no device-home sessions here: {gpu_resident_decline()}\n")
