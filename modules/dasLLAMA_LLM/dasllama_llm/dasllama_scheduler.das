@@ -315,7 +315,7 @@ def submit(var sch : Scheduler; var req : PendingReq) : bool {
         }
         if (req.media_grid.x > 0) {
             if (int64(req.media_grid.x) * int64(req.media_grid.y) != req.n_media) {
-                panic("dasllama_scheduler: media_grid {req.media_grid} shapes {req.media_grid.x * req.media_grid.y} rows but n_media is {req.n_media} (stream {req.id})")
+                panic("dasllama_scheduler: media_grid {req.media_grid} shapes {int64(req.media_grid.x) * int64(req.media_grid.y)} rows but n_media is {req.n_media} (stream {req.id})")
             }
             if (!req.media_non_causal) {
                 panic("dasllama_scheduler: media_grid on causal media rows (stream {req.id}) - the mrope walk is an image-span contract")

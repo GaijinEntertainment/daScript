@@ -1,8 +1,10 @@
 # dasLLAMA_LLM Architecture
 
-The language models `utils/dasllama-server` serves, each a family folder behind one interface. A model no family here
-serves yet runs on the engine of `modules/dasLLAMA`, whose `dasllama/dasllama_llm_adapter.das` makes it one more
-`LlmModel`. Kernels, media encoders and the image format are `modules/dasLLAMA`'s, called from here.
+The language models `utils/dasllama-server` serves, each a family folder behind one interface. `modules/dasLLAMA` is the
+platform under them: kernels, tokenizers, prompt text, file and image formats, cache parts, media encoders. A family calls
+the platform; the platform requires no family. A model no family here serves yet runs on the engine of `modules/dasLLAMA`,
+whose `dasllama/dasllama_llm_adapter.das` makes it one more `LlmModel`. The interface, the scheduler and the memory plan
+below know no family; they stand beside the families, not in the platform, while that engine is there.
 
 - **`dasllama_llm/dasllama_llm.das`** - the interface: what the scheduler and the server ask of a served model. No
   session, config or weight crosses it. A stream belongs to the model from an ok `begin` to its `end`.
