@@ -7,6 +7,8 @@ serves yet runs on the engine of `modules/dasLLAMA`, whose `dasllama/dasllama_ll
 - **`dasllama_llm/dasllama_llm.das`** - the interface: what the scheduler and the server ask of a served model. No
   session, config or weight crosses it. A stream belongs to the model from an ok `begin` to its `end`.
 - **`dasllama_llm/dasllama_scheduler.das`** - continuous batching over an `LlmModel`, on one synchronous thread, with no HTTP.
+- **`dasllama_llm/dasllama_mem_plan.das`** - context length, streams, checkpoints and extra cache against the memory there is:
+  a whole plan or a refusal, from numbers alone. It allocates nothing and knows no device.
 - **`tests/_fake_llm.das`** - an `LlmModel` whose every token hashes all the tokens its stream was fed, so a lost, repeated or
   crossed token changes the reply. The scheduler's tests and the server's `test_fake_server.das` run on it.
 

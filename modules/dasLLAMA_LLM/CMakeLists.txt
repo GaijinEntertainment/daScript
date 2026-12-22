@@ -19,6 +19,7 @@ ENDIF()
 if(NOT DAS_TOOLS_DISABLED)
     das_lane_dastest_target(run_tests_dasllama_llm COMMENT "Testing the LLM scheduler and dasllama-server over the fake model"
         JIT_FILES
+            modules/dasLLAMA_LLM/tests/test_mem_plan.das
             modules/dasLLAMA_LLM/tests/test_scheduler.das
             utils/dasllama-server/test_fake_server.das)
 endif()
