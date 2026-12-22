@@ -39,6 +39,8 @@ struct EngineRow {
     session : Session
     prompt : array<int64>
     spans : array<MediaSpan>
+    params : SamplingParams = SamplingParams()
+    stop_ids : array<int64>
     n_prefilled : int64     //! prompt positions whose K/V stands: attached or evaled
     no_cache : bool         //! nothing attached at the start, nothing kept at the end
     pool_stops : array<tuple<at : int64; opening : bool>>   //! a device-home stream's checkpoint stops its region kept, in order, copied into the host pool at the park
@@ -48,7 +50,6 @@ struct EngineRow {
 struct RowEnd {
     keep : bool                 //! the rows stay for later prompts
     feed : array<int64>         //! tokens still to eval ahead of the keep: the pending one, the turn's close
-    close_toks : array<int64>   //! the turn's close as the kept token list spells it, empty where the reply holds it already
     head : string               //! the prompt's first words, the cache's label
 }
 
@@ -72,6 +73,11 @@ struct LlmEngine {
     pool_host : Session                     //! device mode's carrier between the regions and the prefix cache: a paged session of `pool` whose pages hold the rows a device-home stream's opening brings down or a pooled opening takes up, released after each move (`pool_carrier`)
     pool_host_made : bool
     donate_toks : array<int64>              // reap-time scratch: tail eval + the insert token list
+    // a decode call's scratch: @do_not_delete is load-bearing, since delete of a plain array<T?> frees the pointees - these are borrowed off `rows`
+    @do_not_delete batch_rows : array<Session?>
+    batch_toks : array<int64>
+    batch_idx : array<int64>                // batch row -> the ask it steps
+    mtp_acc : array<int64>                  // the joint speculative tick's answer per batch row: the accepted draft, or -1
     // a prefill call's scratch; the sessions are borrowed off `rows`
     @do_not_delete seg_rows : array<Session?>   //!< the tick's prefill segments' sessions, borrowed like batch_rows
     seg_toks : array<array<int64>>              //!< segment i's tokens
@@ -251,7 +257,8 @@ def private span_ahead(row : EngineRow) : int {
 //! A session for `ask`'s stream, the last of `rows` whatever the answer, standing past the longest opening of its prompt the
 //! engine holds. A media span is attached whole or evaled whole: a hit that ends inside one is no hit.
 def row_begin(m : Model; var eng : LlmEngine; var ask : StreamAsk) : BeginAnswer {
-    var row <- EngineRow(id = ask.id, prompt <- ask.prompt, spans <- ask.spans, no_cache = ask.no_cache)
+    var row <- EngineRow(id = ask.id, prompt <- ask.prompt, spans <- ask.spans, params = ask.sampler, stop_ids <- ask.stop_ids,
+                         no_cache = ask.no_cache)
     var out = BeginAnswer()
     if (eng.device_kv) {
         let t_attach = prof_ticks()
@@ -450,6 +457,138 @@ def private file_checkpoint(m : Model; var eng : LlmEngine; var row : EngineRow;
     to_log(LOG_INFO, "[stream {row.id}] prefix checkpoint at {at} tok {site}: {opening ? "the next prompt on this opening" : "this conversation's next turn"} attaches here ({length(eng.prefix.states)} checkpoints, {eng.prefix.state_bytes / 1048576l} MB)\n")
 }
 
+//! One decode call: each ask's last token is fed and its next ones answered, in the asks' order. The streams that may take several
+//! tokens share a speculative round where the home runs one, the rest one batched step. Answers the steps run, the rows they
+//! carried and the most streams one verify joined.
+def row_decode(m : Model; var eng : LlmEngine; asks : array<DecodeAsk>; var out : array<DecodeAnswer>) : tuple<steps : int64; rows : int64; joined : int64> {
+    let ts_gather = prof_ticks()
+    var ran = (steps = 0l, rows = 0l, joined = 0l)
+    delete out
+    out |> reserve(length(asks))
+    var free = 0l
+    var picks = true
+    for (ask in asks) {
+        var row & = unsafe(eng.rows[row_of(eng, ask.id)])
+        var ans = DecodeAnswer(id = ask.id)
+        if (ask.feed >= 0l) {
+            ans.why = eval_unserved_why(m, row.session)
+            if (!empty(ans.why)) {
+                row.no_cache = true
+            } else {
+                row.session.recent |> push(ask.feed)
+                if (ask.max_tokens > 1l) {
+                    free++
+                    picks &&= sampler_is_argmax(row.params)
+                }
+            }
+        }
+        out |> emplace(ans)
+    }
+    let rounds = eng.mtp && free > 0l && mtp_tick_rounds(m, free, picks)
+    prof_add("sched_gather", ts_gather)
+    for (ask, ans in asks, out) {   // the first token after a prompt: its logits stand
+        if (ask.feed < 0l) {
+            row_answer(eng.rows[row_of(eng, ask.id)], 0l, ans)
+        }
+    }
+    if (rounds) {
+        batch_gather(eng, asks, out, true, true)
+        ran.joined = decode_round(m, eng, out)
+        ran.steps++
+        ran.rows += long_length(eng.batch_rows)
+    }
+    batch_gather(eng, asks, out, rounds, false)
+    if (!empty(eng.batch_rows)) {
+        decode_plain(m, eng, out)
+        ran.steps++
+        ran.rows += long_length(eng.batch_rows)
+    }
+    eng.batch_rows |> clear()
+    return ran
+}
+
+//! The rows of a round (`in_round`) or of the plain step beside it into the batch, each with its sampler set for the step: the
+//! selection ask, the sampled chain and the round's draft walk read it off the session, and the step clears it
+def private batch_gather(var eng : LlmEngine; asks : array<DecodeAsk>; out : array<DecodeAnswer>; rounds, in_round : bool) {
+    eng.batch_rows |> clear()
+    eng.batch_toks |> clear()
+    eng.batch_idx |> clear()
+    eng.batch_rows |> reserve(length(asks))
+    eng.batch_toks |> reserve(length(asks))
+    eng.batch_idx |> reserve(length(asks))
+    for (ask, ans, k in asks, out, count()) {
+        continue if (ask.feed < 0l || !empty(ans.why) || (rounds && ask.max_tokens > 1l) != in_round)
+        var row & = unsafe(eng.rows[row_of(eng, ask.id)])
+        row.session.spec_params = unsafe(addr(row.params))
+        row.session.pick_asked = sampler_is_argmax(row.params) && row.session.constrain == null
+        if (in_round) {
+            row.session.spec_stops = unsafe(addr(row.stop_ids))
+            row.session.mtp_depth_cap = ask.max_tokens - 1l
+        }
+        eng.batch_rows |> push(unsafe(addr(row.session)))
+        eng.batch_toks |> push(ask.feed)
+        eng.batch_idx |> push(int64(k))
+    }
+}
+
+//! the batch's rows through one speculative round, every stream's drafts verified together; the streams one verify joined
+def private decode_round(m : Model; var eng : LlmEngine; var out : array<DecodeAnswer>) : int64 {
+    let ts_step = prof_ticks()
+    for (k in eng.batch_idx) {
+        var row & = unsafe(eng.rows[row_of(eng, out[k].id)])
+        out[k].drafted = -row.session.mtp_drafted
+        out[k].accepted = -row.session.mtp_accepted
+    }
+    let joined = mtp_spec_eval_batch(m, eng.batch_rows, eng.batch_toks, eng.mtp_acc)
+    note_batch_step(joined == long_length(eng.batch_rows))
+    prof_add("sched_eval_batch", ts_step)
+    for (k, acc in eng.batch_idx, eng.mtp_acc) {
+        var row & = unsafe(eng.rows[row_of(eng, out[k].id)])
+        out[k].drafted += row.session.mtp_drafted
+        out[k].accepted += row.session.mtp_accepted
+        row_answer(row, acc, out[k])
+    }
+    return joined
+}
+
+//! the batch's rows through one step, a token each
+def private decode_plain(m : Model; var eng : LlmEngine; var out : array<DecodeAnswer>) {
+    let ts_step = prof_ticks()
+    eval_batch(m, eng.ws, eng.batch_rows, eng.batch_toks)
+    prof_add("sched_eval_batch", ts_step)
+    let ts_sample = prof_ticks()
+    for (k in eng.batch_idx) {
+        row_answer(eng.rows[row_of(eng, out[k].id)], 0l, out[k])
+    }
+    prof_add("sched_sample", ts_sample)
+}
+
+//! The row's tokens of the step: its round's `drafts` accepted ones, evaled already, then the one sampled off the last logits
+def private row_answer(var row : EngineRow; drafts : int64; var ans : DecodeAnswer) {
+    ans.toks |> reserve(drafts + 1l)
+    for (j in range64(1l, drafts + 1l)) {
+        ans.toks |> push(row.session.mtp_vbatch[j])
+    }
+    row.session.recent |> push_from(ans.toks)
+    let tok = sample(row.session, row.params)
+    if (tok >= 0l) {
+        ans.toks |> push(tok)
+    }
+    row.session.spec_params = null   //! the asks are a step's
+    row.session.spec_stops = null
+    row.session.pick_asked = false
+}
+
+//! Every row released with nothing kept: the model can step no more
+def rows_drop(var eng : LlmEngine) {
+    if (eng.paged) {
+        for (row in eng.rows) {
+            release_kv_pages(row.session)
+        }
+    }
+    delete eng.rows
+}
+
 //! Row `at` is over: its rows are kept for later prompts or given up, its session is released and the rows after it move down
 def row_end(m : Model; var eng : LlmEngine; at : int; how : RowEnd) {
     let t_reap = ref_time_ticks()
@@ -497,11 +636,11 @@ def private close_turn(m : Model; var eng : LlmEngine; var st : EngineRow; how :
         eval(m, st.session, how.feed)
     }
     eng.donate_toks |> clear()
-    eng.donate_toks |> reserve(st.n_prefilled + long_length(st.session.recent) + long_length(how.close_toks))
+    eng.donate_toks |> reserve(st.n_prefilled + long_length(st.session.recent) + long_length(how.feed))
     for (k in range64(st.n_prefilled)) {
         eng.donate_toks |> push(st.prompt[k])
     }
-    eng.donate_toks |> push_from(st.session.recent, how.close_toks)
+    eng.donate_toks |> push_from(st.session.recent, how.feed)
 }
 
 // Donate a finished stream's KV pages, first evaling what the cache still lacks (`RowEnd.feed`), so the NEXT turn of this
