@@ -34,10 +34,10 @@ Key helpers used by the emitter:
 
 | Binary | Contents | In default build (ALL)? | Who builds/runs it |
 |---|---|---|---|
-| `test_aot_subset` | `tests/language` + its `_*` fixtures + `dastest/testing.das` + the minimal daslib runtime closure (`AOT_SUBSET_DASLIB_MODULE_FILES` - random/regex/faker/fuzzer/coroutines/archive/strings_boost etc., ~15 small files; a language test requiring another runtime daslib module fails 50101 -> extend that list) - ~230 AOT TUs total | YES - every CI lane, Debug included | Per-PR CI: built in ALL, then run by the `run_build` lane through `run_tests_aot_subset`, result-cached in the shared `.cache/daslang/test_cache` (the cache guard hashes the subset binary) |
+| `test_aot_subset` | `tests/language` and `tests/optimization` (a fast-math build adds `tests/math`) + their `_*` fixtures + `dastest/testing.das` + `benchmarks/core/jit_aot/*.das` (compiled, not swept) + the minimal daslib runtime closure (`AOT_SUBSET_DASLIB_MODULE_FILES` - random/regex/faker/fuzzer/coroutines/archive/strings_boost etc.; a test in those folders requiring another runtime daslib module fails 50101 -> extend that list) | YES - every CI lane, Debug included | Per-PR CI: built in ALL, then run by the `run_build` lane through `run_tests_aot_subset`, result-cached in the shared `.cache/daslang/test_cache` (the cache guard hashes the subset binary) |
 | `test_aot` | everything (~1080 AOT TUs) | NO - `EXCLUDE_FROM_ALL` | Nightly CI cron (all Release matrix lanes incl. sanitizers, plus mingw/clang-cl) and `preflight --full`, both via `--target test_aot` / `run_tests_aot` |
 
-Neither binary uses LTO (the full binary's LTCG link alone was ~21 min on MSVC CI). Consequence: **an AOT regression outside `tests/language` does NOT fail PR CI** - it's caught by local `preflight --full` before push, or by the nightly.
+Neither binary uses LTO (the full binary's LTCG link alone was ~21 min on MSVC CI). Consequence: **an AOT regression outside `tests/language` and `tests/optimization` does NOT fail PR CI** - it's caught by local `preflight --full` before push, or by the nightly.
 
 ### Structure
 
@@ -102,7 +102,7 @@ bin/Release/daslang.exe dastest/dastest.das -- --test tests/aot
 
 ## Adding Tests to AOT - CRITICAL
 
-**Every test directory under `tests/` must be registered in `tests/aot/CMakeLists.txt`**. The full `test_aot` binary (nightly CI + `preflight --full`) runs ALL tests under `tests/` with AOT enabled. If a test directory's AOT stubs aren't generated and linked, `test_aot` will fail with `error[50101]: AOT link failed`. PR CI won't catch the missing registration (it only builds the `tests/language` subset) - the nightly and preflight will, so register up front.
+**Every test directory under `tests/` must be registered in `tests/aot/CMakeLists.txt`**. The full `test_aot` binary (nightly CI + `preflight --full`) runs ALL tests under `tests/` with AOT enabled. If a test directory's AOT stubs aren't generated and linked, `test_aot` will fail with `error[50101]: AOT link failed`. PR CI won't catch the missing registration (it only builds the `tests/language` and `tests/optimization` subset) - the nightly and preflight will, so register up front.
 
 This applies to ALL test directories (e.g., `tests/fio/`, `tests/fs/`, `tests/json/`), not just `tests/aot/`. See the "Registering a New Test Directory" section below.
 
@@ -367,7 +367,7 @@ Common causes of AOT link failures:
 
 ## CI Integration
 
-The full AOT sweep runs in `.github/workflows/build.yml` on **Release lanes of the nightly cron / `workflow_dispatch` only** - the step guard is `if: matrix.cmake_preset == 'Release' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')`. It is driven through the `run_tests_aot` CMake target (`tests/CMakeLists.txt`) rather than a direct test_aot invocation - look for the "Slow Release Tests" / "Slow Release Tests (AOT)" / "Test: AOT sweep" steps (`cmake --build ... --target run_tests_aot`). Per-PR lanes run only `test_aot_subset` over `tests/language`, through the `run_build` lane. `windows32` is skipped (the matrix variable is `matrix.cmake_preset`).
+The full AOT sweep runs in `.github/workflows/build.yml` on **Release lanes of the nightly cron / `workflow_dispatch` only** - the step guard is `if: matrix.cmake_preset == 'Release' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')`. It is driven through the `run_tests_aot` CMake target (`tests/CMakeLists.txt`) rather than a direct test_aot invocation - look for the "Slow Release Tests" / "Slow Release Tests (AOT)" / "Test: AOT sweep" steps (`cmake --build ... --target run_tests_aot`). Per-PR lanes run only `test_aot_subset` over `tests/language` and `tests/optimization`, through the `run_build` lane. `windows32` is skipped (the matrix variable is `matrix.cmake_preset`).
 
 ## _aot_generated Directories
 
