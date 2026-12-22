@@ -300,7 +300,7 @@ def run(var m : LlmModel?; prompts : array<array<int64>>; n_gen : int64; var see
                 let take = min(room, left)
                 var ask = PrefillAsk(id = id, rows = take)
                 if (SHARED > lo && SHARED <= lo + take) {
-                    ask.keep_at |> push(SHARED)
+                    ask.keep_at |> push(KeepAt(at = SHARED, opening = true))
                 }
                 asks |> emplace(ask)
                 have[id] = lo + take

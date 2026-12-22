@@ -79,7 +79,9 @@ class FakeModel : LlmModel {
                 for (i in range64(have, have + a.rows)) {
                     st.fed |> push(st.ask.prompt[i])
                 }
-                st.marks |> push_from(a.keep_at)
+                for (keep in a.keep_at) {
+                    st.marks |> push(keep.at)
+                }
             }
         }
     }
