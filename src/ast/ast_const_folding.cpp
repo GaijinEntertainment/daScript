@@ -1172,7 +1172,9 @@ namespace das {
             return Visitor::visit(var);
         }
         virtual ExpressionPtr visitLetInit ( ExprLet * expr, const VariablePtr & var, Expression * init ) override {
-            if ( auto folded = foldConstGlobalRead(init) ) return folded;
+            if ( !var->type->ref ) {
+                if ( auto folded = foldConstGlobalRead(init) ) return folded;
+            }
             return Visitor::visitLetInit(expr,var,init);
         }
         virtual ExpressionPtr visit ( ExprCopy * expr ) override {

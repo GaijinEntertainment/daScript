@@ -368,6 +368,27 @@ def test_address_cast_is_not_folded(t : T?) {
         "the pointer's address stays a call")
 }
 
+let K_PICKED : int = 7
+
+[export]
+def target_reference_reads_global() : int {
+    let x & = K_PICKED
+    let p = unsafe(addr(x))
+    return *p + x
+}
+
+[export]
+def target_reference_is_global() : bool {
+    let x & = K_PICKED
+    return unsafe(addr(x)) == unsafe(addr(K_PICKED))
+}
+
+[test(description = "a reference local bound to a const global has the global's address, and a read through that address finds the value")]
+def test_reference_to_const_global_is_not_folded(t : T?) {
+    t |> equal(target_reference_reads_global(), 14)
+    t |> success(target_reference_is_global(), "the reference is the global itself")
+}
+
 def walk_down(n : int) {
     var i = n
     while (i > 0) {
