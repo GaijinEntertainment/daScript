@@ -2197,6 +2197,18 @@ class LintVisitor : AstVisitor {
         return same_sign ? widened : "{cast_name}({widened})"
     }
 
+    def lint017_is_32bit_clock(fname : string; icall : ExprCall?) : bool {
+        return (fname == "get_time_usec" && icall.func != null && icall.func.flags.builtIn
+            && icall.func._module.name == "$")
+    }
+
+    //! The 64-bit clock in microseconds, as ``expr`` widens it
+    def lint017_wide_clock(expr : ExprCall?; ticks : string) : string {
+        let wide = "get_time_nsec({ticks}) / 1000l"
+        if (expr.name == "uint64") return "uint64({wide})"
+        return lint_parent_takes_bare(expr, "/") ? wide : "({wide})"
+    }
+
     def check_lint017_32bit_cast(expr : ExprCall?) : void {
         if (noLint || genericDepth > 0
             || (expr.name != "int64" && expr.name != "uint64")
@@ -2227,6 +2239,14 @@ class LintVisitor : AstVisitor {
                 "{iname} answers 0 for any value that overflows 32 bits, so the cast asks for a " +
                 "range the parse cannot give; call " +
                 "{lint017_parse_remedy(string(expr.name), iname, icall)} instead", expr.at, fix)
+        }
+        if (lint017_is_32bit_clock(iname, icall)) {
+            let args <- lint_written_args(icall)
+            let fix = (empty(args) ? LintFix()
+                : lint_replace_fix(expr, lint017_wide_clock(expr, args[0])))
+            lint_error("LINT017: {expr.name}(get_time_usec(...)) widens a 32-bit clock - " +
+                "it wraps negative past 35 minutes, before the cast runs; " +
+                "get_time_nsec(...) is 64-bit, divide it by 1000l", expr.at, fix)
         }
     }
 
@@ -2278,6 +2298,31 @@ class LintVisitor : AstVisitor {
         return <- [lint_replace_fix(expr, leaf)]
     }
 
+    //! True when ``expr`` - the visited node - becomes a sum, product or
+    //! quotient whose operator is ``top`` and its parent needs no
+    //! parentheses around it
+    def lint_parent_takes_bare(expr : ExprCall?; top : string) : bool {
+        let n = length(lint_expr_stack)
+        let parent = n >= 2 ? lint_expr_stack[n - 2] : null
+        if (parent == null || parent is ExprLet || parent is ExprReturn || parent is ExprCopy
+            || parent is ExprMove || parent is ExprClone || parent is ExprStringBuilder
+            || parent is ExprMakeStruct) return true
+        if (parent is ExprOp3) return (parent as ExprOp3).subexpr != expr
+        if (parent is ExprCall) {
+            let call = parent as ExprCall
+            return empty(call.arguments) || call.arguments[0] != expr || !(
+                lint_start(call.at) == lint_start(expr.at))
+        }
+        if (!(parent is ExprOp2)) return false
+        let op2 = parent as ExprOp2
+        let op = string(op2.op)
+        let factor = top == "*" || top == "/"
+        return (ends_with(op, "=") || op == "<" || op == ">"
+            || op == "&&" || op == "||" || op == "^^"
+            || ((op == "+" || op == "-") && (factor || op2.left == expr))
+            || ((op == "*" || op == "/" || op == "%") && factor && op2.left == expr))
+    }
+
     //! ``int64(a * b)`` rewritten to widen every operand of the 32-bit
     //! sum or product - ``int64(a) * int64(b)`` - parenthesized unless
     //! its parent takes it bare
@@ -2296,23 +2341,7 @@ class LintVisitor : AstVisitor {
         tail.column = inner.at.last_column
         if (strip(lint_span_text(head)) != "{wide}("
             || strip(lint_span_text(tail)) != ")") return LintFix()
-        let n = length(lint_expr_stack)
-        let parent = n >= 2 ? lint_expr_stack[n - 2] : null
-        let top = string((inner as ExprOp2).op)
-        var bare = (parent == null || parent is ExprLet || parent is ExprReturn
-                || parent is ExprCopy || parent is ExprMove || parent is ExprClone)
-        if (!bare && parent is ExprCall) {
-            let call = parent as ExprCall
-            bare = empty(call.arguments) || call.arguments[0] != expr || !(
-                lint_start(call.at) == lint_start(expr.at))
-        } elif (!bare && parent is ExprOp2) {
-            let op2 = parent as ExprOp2
-            let op = string(op2.op)
-            bare = (ends_with(op, "=") || op == "<" || op == ">" || op == "&&" || op == "||"
-                    || op == "^^"
-                || ((op == "+" || op == "-") && (top == "*" || op2.left == expr))
-                || (op == "*" && top == "*" && op2.left == expr))
-        }
+        let bare = lint_parent_takes_bare(expr, string((inner as ExprOp2).op))
         edits |> push(lint_fix(head, bare ? "" : "("))
         edits |> push(lint_fix(tail, bare ? "" : ")"))
         return lint_merge_fixes(expr.at, edits)

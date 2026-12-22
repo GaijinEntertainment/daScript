@@ -25,12 +25,17 @@ options auto_inline_functions = false   // lint fixtures assert SOURCE shapes; s
 // site's outer cast, so only the parse width changes:
 //   int64(to_int(s, true))  -> to_int64(s, true)
 //   int64(to_uint(s))       -> int64(to_uint64(s, false))
+//
+// The microsecond clock is 32-bit and wraps past 35 minutes;
+// the nanosecond one is 64-bit:
+//   int64(get_time_usec(t0))  -> get_time_nsec(t0) / 1000l
 
-expect 50503:12
+expect 50503:14
 
 require strings
 require daslib/lint
 require daslib/linq
+require daslib/fio
 
 // bad: int64 of array length (1 warning)
 def bad_int64_length(arr : array<int>) : int64 {
@@ -92,11 +97,25 @@ def bad_int64_to_int_var_hex(s : string; isHex : bool) : int64 {
     return int64(to_int(s, isHex))
 }
 
+// bad: int64 of the 32-bit microsecond clock (1 warning)
+def bad_int64_usec(t0 : int64) : int64 {
+    return int64(get_time_usec(t0))
+}
+
+// bad: uint64 of it (1 warning)
+def bad_uint64_usec(t0 : int64) : uint64 {
+    return uint64(get_time_usec(t0))
+}
+
 struct Parsed {
     n : int
 }
 
 def to_int(p : Parsed) : int {
+    return p.n
+}
+
+def get_time_usec(p : Parsed) : int {
     return p.n
 }
 
@@ -118,6 +137,31 @@ def good_float_parse(s : string) : int64 {
 // good: to_int over a non-string argument is not a string parse at all
 def good_non_string_to_int(p : Parsed) : int64 {
     return int64(to_int(p))
+}
+
+// good: the nanosecond clock is 64-bit
+def good_nsec(t0 : int64) : int64 {
+    return get_time_nsec(t0) / 1000l
+}
+
+// good: a caller that keeps the clock's own width
+def good_int_usec(t0 : int64) : int {
+    return get_time_usec(t0)
+}
+
+// good: a same-named function over something else is not the clock
+def good_non_clock_usec(p : Parsed) : int64 {
+    return int64(get_time_usec(p))
+}
+
+def get_time_usec(var steps : int64&) : int {
+    steps += 10l
+    return int(steps / 10l)
+}
+
+// good: the module's own overload is not the clock
+def good_own_usec(var steps : int64) : int64 {
+    return int64(get_time_usec(steps))
 }
 
 // good: a fixed array has no long_length twin, so the cast is the only spelling

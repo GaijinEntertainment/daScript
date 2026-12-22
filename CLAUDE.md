@@ -343,6 +343,7 @@ diagnostic in any tier.
 | `dst := src` / `push_clone(src)` on a plain `string` | `dst = src` / `push(src)`; cross-context copy = `clone_string(src)` | LINT016: the clone spelling copies only the pointer |
 | `int64(length(x))` / `uint64(capacity(x))` (also `count`, `find_index`, `fread`, `fwrite`) | `long_length(x)` / `long_capacity(x)` / ... | LINT017: the inner call returns `int` - 2^31 is hit before the cast |
 | `int64(to_int(s))` / `uint64(to_uint(s))`, and the mixed-sign spellings | `to_int64(s, false)` / `to_uint64(s, false)` | LINT017: a 32-bit parse answers `0` once the value overflows 32 bits - the cast asks for range the parse already threw away |
+| `int64(get_time_usec(t0))` | `get_time_nsec(t0) / 1000l` | LINT017: the microsecond clock is an `int` that wraps negative past 35 minutes |
 | `memcpy(d, s, int(n))` / `arr \|> resize(int(n64))` with a 64-bit `n` | `memcpy(d, s, n)` / `resize(n64)` - the 64-bit overloads exist | LINT018 |
 | `int64(length(a) * 4)` - a 32-bit product with a call among the factors | `long_length(a) * 4l` - the product wrapped before the cast | LINT024 |
 | `range(int(n64))` / `urange(uint(u64))` | `range64(n64)` / `urange64(u64)` | LINT020. Vector components and `string` index stay 32-bit |

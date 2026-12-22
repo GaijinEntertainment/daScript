@@ -228,7 +228,7 @@ def test_lint_fix_paranoid(t : T?) {
     t |> run("LINT016 / LINT017 / LINT018 / LINT020 / LINT024 rewrite the narrowing and cloning " +
         "spellings") @@(t : T?) {
         check_paranoid_pair(t, "casts", { "LINT016", "LINT017", "LINT018", "LINT020", "LINT024" },
-                            13)
+                            27)
     }
     t |> run("LINT001 / LINT008 / LINT009 drop dead or redundant code") @@(t : T?) {
         check_paranoid_pair(t, "dead", { "LINT001", "LINT008", "LINT009" }, 4)
