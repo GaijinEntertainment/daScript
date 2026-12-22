@@ -1052,7 +1052,7 @@ def test_scheduler_batching(t : T?; m : Model) {
             t |> equal(finished_of(events, 13l).finish, "evicted")
             t |> equal(n_queued(sch), 1l)
             drain(m, sch, events)
-            t |> success(empty(sch.batch_rows), "no row pointer outlives the step that reaped its batched stream (a validating heap collect between steps walks them)")
+            t |> success(empty(sch.eng.batch_rows), "no row pointer outlives the step that reaped its batched stream (a validating heap collect between steps walks them)")
             var ga <- toks_of(events, 10l)
             var gb <- toks_of(events, 11l)
             var gc <- toks_of(events, 12l)

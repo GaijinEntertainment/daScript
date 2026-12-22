@@ -69,6 +69,9 @@ struct DecodeAsk {
 struct DecodeAnswer {
     id : int64
     toks : array<int64>         //! 1 .. max_tokens tokens, in order; all but the last are fed already; empty = the constraint admits none
+    why : string                //! the step cannot be served and never will be, and this is the reason; "" = it was
+    drafted : int64             //! tokens this call drafted for the stream, and those it accepted
+    accepted : int64
 }
 
 //! Fixed once the model is loaded

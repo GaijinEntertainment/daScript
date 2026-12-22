@@ -84,13 +84,6 @@ struct PendingReq {
     no_cache : bool                         //! the request takes no part in the prefix cache: it attaches no cached opening, stops at no checkpoint and leaves nothing behind
 }
 
-//! Why a speculating tick steps a stream plain beside its round
-enum RoundSkip {
-    none
-    held            //! constrained, or a forced close pending
-    outside_call    //! under `mtp_calls_only`, the reply is not inside a tool call
-}
-
 //! One active generation stream: the owned KV session plus its request state. Managed wholly by
 //! the scheduler; readable for stats and tests.
 struct Stream {
@@ -107,6 +100,8 @@ struct Stream {
     n_media : int64                         // media positions in the prompt, every span's
     max_new : int64
     n_gen : int64                           // tokens emitted so far
+    n_drafted : int64                       //! tokens its speculative rounds drafted, and those they accepted
+    n_accepted : int64
     cur_tok : int64 = -1l                   // sampled but not yet evaled — the next decode step's input
     stop_row_tok : int64 = -1l              //! the stop token a speculative round's verify evaled before it finished the stream (its row stands); -1 = none
     think_budget : int64 = 0l               //! the request's reasoning budget (0 = none)
@@ -119,7 +114,6 @@ struct Stream {
     call_open_tok : int64 = -1l             //! the request's tool-call marks (`PendingReq.call_open_tok`, `call_close_tok`)
     call_close_tok : int64 = -1l
     in_call : bool                          //! the reply's last token left it inside a tool call: past the open mark, short of the close
-    round_skip : RoundSkip = RoundSkip.none //! a speculating tick's ruling on the stream, taken once at the tick's start (`round_skips`)
     think_open_at : int = 0                 //! how many tokens of the span's open sequence the reply has written in a row
     state : StreamState = StreamState.prefilling
     start_held : bool                       //! the prompt is in and the first token waits for the next tick: prefill first starts no stream while another is on its prompt
@@ -197,13 +191,6 @@ struct Scheduler {
     turn_close : int = TURN_CLOSE_BY_KIND   //! a finished turn's close: `turn_closes` reads it
     mtp_calls_only : bool                  //! a speculating scheduler runs a stream's rounds only while its reply is inside a tool call (`Stream.in_call`); every other step of it is plain
     mtp : bool                             // MTP/NextN self-spec ticks for every decoding stream - sampled and penalized ones draw the walk through their own sampler (the server also sets the engine's prefill-warm gate)
-    // per-step gather scratch. @do_not_delete is load-bearing: delete of a plain array<T?>
-    // CASCADES to the pointees — these are borrowed rows into streams[i].session
-    @do_not_delete batch_rows : array<Session?>
-    batch_toks : array<int64>
-    batch_idx : array<int64>                // batch row -> streams index
-    mtp_acc : array<int64>                  // the joint speculative tick's answer per batch row: the accepted draft, or -1
-    // counters (/v1/stats and scheduler_bench read these)
     n_admitted : int64
     mrope_streams : int64                   // admitted streams whose media rode the mrope grid walk
     n_finished : int64                      // reaped streams (any finish, evictions included)
@@ -303,17 +290,6 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
 
 //! Active stream count (prefilling + decoding).
 def n_active(sch : Scheduler) : int64 => long_length(sch.streams)
-
-//! the streams' own speculative telemetry summed, read around a joint tick for the scheduler's totals
-def private mtp_totals(sch : Scheduler) : tuple<drafted : int64; accepted : int64> {
-    var d = 0l
-    var a = 0l
-    for (row in sch.eng.rows) {
-        d += row.session.mtp_drafted
-        a += row.session.mtp_accepted
-    }
-    return (drafted = d, accepted = a)
-}
 
 //! Queued (not yet admitted) request count.
 def n_queued(sch : Scheduler) : int64 => long_length(sch.queue)
@@ -629,7 +605,7 @@ def think_repeat_feed(var track : ThinkRepeatTrack; text : string) : bool {
     return looped
 }
 
-def private finish_stream(var st : Stream; row : EngineRow; finish : string; var events : array<SchedEvent>) {
+def private finish_stream(var st : Stream; finish : string; var events : array<SchedEvent>) {
     if (!empty(st.stop_hold)) {   //! held back for a stop string that never completed
         events |> push(SchedEvent(stream = st.id, text = st.stop_hold))
         st.stop_hold = ""
@@ -643,34 +619,27 @@ def private finish_stream(var st : Stream; row : EngineRow; finish : string; var
                               n_prompt = long_length(st.prompt), n_gen = st.n_gen,
                               n_cached = st.n_cached, ttft_us = st.ttft_us,
                               gen_us = gen_us,
-                              n_drafted = row.session.mtp_drafted, n_accepted = row.session.mtp_accepted))
+                              n_drafted = st.n_drafted, n_accepted = st.n_accepted))
 }
 
 //! The stream leaves "unserved", `why` its finished event's text: the home that holds the model whole cannot serve the
 //! stream's next call (`eval_unserved_why`), so the call is never made and nothing of the stream is kept for a later turn
 [cold_path]
-def private finish_unserved(var st : Stream; var row : EngineRow; why : string; var events : array<SchedEvent>) {
+def private finish_unserved(var st : Stream; why : string; var events : array<SchedEvent>) {
     to_log(LOG_WARNING, "[stream {st.id}] unserved: {why}\n")
     st.no_cache = true
-    row.no_cache = true
-    finish_stream(st, row, "unserved", events)
+    finish_stream(st, "unserved", events)
     events[length(events) - 1].text = why
 }
 
-//! The stream's next decode step is not made, the stream finished here: "length" where its position is the context's end,
-//! "unserved" where the home that holds the model whole cannot serve the step (`eval_unserved_why`)
-def private step_refused(m : Model; var st : Stream; var row : EngineRow; var events : array<SchedEvent>) : bool {
-    if (row.session.n_past + 1l > m.config.seq_len) {
-        finish_stream(st, row, "length", events)
-        return true
-    }
-    let unserved = eval_unserved_why(m, row.session)
-    return false if (empty(unserved))
-    finish_unserved(st, row, unserved, events)
+//! the stream's position is the context's end: its next decode step is not made and it finishes "length" here
+def private step_refused(ctx : int64; var st : Stream; var events : array<SchedEvent>) : bool {
+    return false if (st.n_prefilled + st.n_gen <= ctx)
+    finish_stream(st, "length", events)
     return true
 }
 
-// Sample the next token from row.session's fresh logits and run the emit protocol — stop-id check,
+// Run the emit protocol on a stream's next token — stop-id check,
 // piece event, recent push, budget check — identical for the inline first token and every decode
 // step (generate_'s ordering). Returns true when a piece was emitted (the caller counts it).
 // Shared emit bookkeeping for one FINAL token (freshly sampled, or a verified spec draft):
@@ -703,9 +672,9 @@ def utf8_trim_partial_end(s : string) : string {
     return cut == n ? s : slice(s, 0, cut)
 }
 
-def private advance_with(m : Model; var st : Stream; var row : EngineRow; tok : int64; var events : array<SchedEvent>) : bool {
+def private advance_with(m : Model; var st : Stream; tok : int64; var events : array<SchedEvent>) : bool {
     if (tok < 0l) {   //! the constraint admits no token: the reply ends where the grammar left it
-        finish_stream(st, row, "constraint", events)
+        finish_stream(st, "constraint", events)
         return false
     }
     if (st.t_first == 0l) {
@@ -715,13 +684,13 @@ def private advance_with(m : Model; var st : Stream; var row : EngineRow; tok : 
     }
     for (sid in st.stop_ids) {
         if (tok == sid) {
-            finish_stream(st, row, "stop", events)
+            finish_stream(st, "stop", events)
             return false
         }
     }
     let ptxt = piece(m, tok)
     if (nothink_stop_here(st.nothink, tok, ptxt)) {
-        finish_stream(st, row, "stop", events)
+        finish_stream(st, "stop", events)
         return false
     }
     think_budget_track(st, tok, ptxt)
@@ -731,7 +700,7 @@ def private advance_with(m : Model; var st : Stream; var row : EngineRow; tok : 
         if (!empty(emit)) {
             events |> push(SchedEvent(stream = st.id, token = tok, text = emit))
         }
-        finish_stream(st, row, "stop", events)
+        finish_stream(st, "stop", events)
         return false
     }
     peek_data(ptxt) $(bytes) {
@@ -749,11 +718,10 @@ def private advance_with(m : Model; var st : Stream; var row : EngineRow; tok : 
         st.gen_tail_bytes |> erase(0, cut)
     }
     events |> push(SchedEvent(stream = st.id, token = tok, text = emit))
-    row.session.recent |> push(tok)
     st.n_gen ++
     st.cur_tok = tok
     if (st.n_gen >= st.max_new) {
-        finish_stream(st, row, "length", events)
+        finish_stream(st, "length", events)
     }
     return true
 }
@@ -761,7 +729,13 @@ def private advance_with(m : Model; var st : Stream; var row : EngineRow; tok : 
 //! the stream's reasoning budget can still force a close: a token it emits may queue one, so its round drafts one token
 def private think_budget_armed(st : Stream) : bool => (st.think_budget > 0l || st.think_repeat_stop) && !empty(st.think_marks.close) && st.think_state != 2
 
-def private round_depth_cap(st : Stream) : int64 => think_budget_armed(st) ? 1l : max(st.max_new - st.n_gen, 1l)
+//! the most tokens the stream takes from one decode call: one where it cannot join a round - a constraint, a forced close under way,
+//! or a scheduler that speculates inside tool calls alone - else its round's drafts and the token after them
+[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#mtp-calls-only")]
+def private step_tokens(sch : Scheduler; st : Stream) : int64 {
+    return 1l if (!sch.mtp || st.constraint.constraint != null || !empty(st.forced) || (sch.mtp_calls_only && !st.in_call))
+    return (think_budget_armed(st) ? 1l : max(st.max_new - st.n_gen, 1l)) + 1l
+}
 
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#mtp-calls-only")]
 def private call_span_track(var st : Stream; tok : int64) {
@@ -771,13 +745,6 @@ def private call_span_track(var st : Stream; tok : int64) {
     } elif (tok == st.call_close_tok) {
         st.in_call = false
     }
-}
-
-//! why the stream steps plain on a tick whose other streams run rounds; a tick asks once, at its start (`Stream.round_skip`)
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#mtp-calls-only")]
-def private round_skips(sch : Scheduler; st : Stream) : RoundSkip {
-    return RoundSkip.held if (st.constraint.constraint != null || !empty(st.forced))
-    return sch.mtp_calls_only && !st.in_call ? RoundSkip.outside_call : RoundSkip.none
 }
 
 //! Where the emitted token stands against the reasoning budget: the span's open token enters it, every token inside it counts,
@@ -824,17 +791,16 @@ def private think_budget_forced_log(st : Stream; left : int64; looped : bool) {
     to_log(LOG_INFO, "[stream {st.id}] {why}: the span's close is forced\n")
 }
 
-//! the step's token: the sample, or the next forced token where the budget queued a close - the sample is still drawn, so a
-//! device pick landed for the step is consumed and the sampler's state advances as on every other step
+//! The step's sampled token, or the next forced one in its place where the budget queued a close; `tok` is -1 where the constraint
+//! admits none
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#think-budget")]
-def private sample_advance(m : Model; var st : Stream; var row : EngineRow; var events : array<SchedEvent>) : bool {
-    let sampled = sample(row.session, st.params)
+def private sample_advance(m : Model; var st : Stream; sampled : int64; var events : array<SchedEvent>) : bool {
     if (empty(st.forced)) {
-        return advance_with(m, st, row, sampled, events)
+        return advance_with(m, st, sampled, events)
     }
     let tok = st.forced[0]
     st.forced |> erase(0)
-    let alive = advance_with(m, st, row, tok, events)
+    let alive = advance_with(m, st, tok, events)
     if (empty(st.forced) && !empty(st.think_marks.reopen)) {
         //! the forced close is out: from here a re-opened span ends the turn, as a marker after content does in instruct mode
         st.nothink.ids := st.think_marks.reopen
@@ -843,43 +809,59 @@ def private sample_advance(m : Model; var st : Stream; var row : EngineRow; var 
     return alive
 }
 
-// one plain decode step over the gathered batch arrays (nothing when they are empty): the device pick
-// asked for an argmax stream with no constraint, then every row sampled and advanced
-def private plain_batch_step(m : Model; var sch : Scheduler; var events : array<SchedEvent>) {
-    return if (empty(sch.batch_rows))
-    let ts_step = prof_ticks()
-    for (si in sch.batch_idx) {
-        sch.eng.rows[si].session.pick_asked = sampler_is_argmax(sch.streams[si].params) && sch.streams[si].constraint.constraint == null
+//! The stream takes a decode call's answer: each accepted draft, evaled already, then the token sampled after them
+def private take_answer(m : Model; var sch : Scheduler; var st : Stream; ans : DecodeAnswer; var events : array<SchedEvent>) {
+    if (!empty(ans.why)) {
+        finish_unserved(st, ans.why, events)
+        return
     }
-    eval_batch(m, sch.eng.ws, sch.batch_rows, sch.batch_toks)
-    prof_add("sched_eval_batch", ts_step)
-    sch.decode_steps ++
-    sch.sum_batch += long_length(sch.batch_rows)
-    let ts_sample = prof_ticks()
-    for (bi in range64(long_length(sch.batch_idx))) {
-        if (sample_advance(m, sch.streams[sch.batch_idx[bi]], sch.eng.rows[sch.batch_idx[bi]], events)) {
+    st.n_drafted += ans.drafted
+    st.n_accepted += ans.accepted
+    sch.mtp_drafted += ans.drafted
+    sch.mtp_accepted += ans.accepted
+    for (k in range(length(ans.toks) - 1)) {
+        if (advance_with(m, st, ans.toks[k], events)) {
             sch.gen_tokens ++
         }
-        sch.eng.rows[sch.batch_idx[bi]].session.pick_asked = false   //! the ask is a step's
-        sch.eng.rows[sch.batch_idx[bi]].session.spec_params = null
+        if (st.state == StreamState.done) {
+            st.cur_tok = -1l   //! the accepted draft is evaled already: the close has nothing pending
+            if (st.finish == "stop") {
+                st.stop_row_tok = ans.toks[k]
+                sch.mtp_stop_rows ++
+            }
+            return
+        }
     }
-    prof_add("sched_sample", ts_sample)
+    if (sample_advance(m, st, empty(ans.toks) ? -1l : ans.toks[length(ans.toks) - 1], events)) {
+        sch.gen_tokens ++
+    }
+}
+
+//! One decode call over the streams `who`, and what each makes of its answer
+def private decode_streams(m : Model; var sch : Scheduler; who : array<int64>; asks : array<DecodeAsk>; var events : array<SchedEvent>) {
+    return if (empty(asks))
+    var out : array<DecodeAnswer>
+    let ran = row_decode(m, sch.eng, asks, out)
+    sch.decode_steps += ran.steps
+    sch.sum_batch += ran.rows
+    sch.mtp_joined_max = max(sch.mtp_joined_max, ran.joined)
+    for (i, ans in who, out) {
+        take_answer(m, sch, sch.streams[i], ans, events)
+    }
+    delete out
 }
 
 //! Finish every stream and queued request "unserved", `why` the finished event's `text`, and release them now with no
 //! step: the model cannot step (its home is gone), so nothing of theirs parks or joins the prefix cache
 def refuse_all(var sch : Scheduler; why : string; var events : array<SchedEvent>) {
-    for (st, row in sch.streams, sch.eng.rows) {
+    for (st in sch.streams) {
         if (st.state != StreamState.done) {
-            finish_unserved(st, row, why, events)
-        }
-        if (sch.eng.paged) {
-            release_kv_pages(row.session)
+            finish_unserved(st, why, events)
         }
         sch.n_finished ++
     }
     delete sch.streams
-    delete sch.eng.rows
+    rows_drop(sch.eng)
     events |> reserve(length(events) + length(sch.queue))
     for (q in sch.queue) {
         events |> push(SchedEvent(stream = q.id, kind = SchedEventKind.finished, finish = "unserved", text = why,
@@ -895,7 +877,7 @@ def evict(var sch : Scheduler; id : int64; var events : array<SchedEvent>) : boo
     for (i in range64(long_length(sch.streams))) {
         if (sch.streams[i].id == id && sch.streams[i].state != StreamState.done) {
             to_log(LOG_WARNING, "[stream {id}] evicting: client disconnected mid-generation\n")
-            finish_stream(sch.streams[i], sch.eng.rows[i], "evicted", events)
+            finish_stream(sch.streams[i], "evicted", events)
             sch.n_evicted ++
             return true
         }
@@ -929,9 +911,6 @@ def private stream_end_how(sch : Scheduler; st : Stream) : RowEnd {
         for (k in range64(close_from, long_length(st.close_toks))) {
             how.feed |> push(st.close_toks[k])
         }
-    }
-    if (close_from < long_length(st.close_toks)) {
-        how.close_toks := st.close_toks
     }
     return <- how
 }
@@ -1011,7 +990,7 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
             }
         }
         var ask <- StreamAsk(id = st.id, prompt := st.prompt, seed = sch.queue[0].seed, no_cache = st.no_cache,
-                             spans <- st.spans, constraint = st.constraint.constraint)
+                             spans <- st.spans, sampler = st.params, stop_ids := st.stop_ids, constraint = st.constraint.constraint)
         st.spans |> reserve(length(ask.spans))
         for (sp in ask.spans) {
             st.spans |> emplace(MediaSpan(at = sp.at, n = sp.n, non_causal = sp.non_causal, grid = sp.grid))
@@ -1025,11 +1004,10 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
         let wait_ms = sch.queue[0].t_submit != 0l ? int64(get_time_usec(sch.queue[0].t_submit)) / 1000l : 0l
         let media_note = st.n_media > 0l ? " ({st.n_media} media rows in {length(st.spans)} span(s))" : ""
         to_log(LOG_INFO, "[stream {st.id}] start: prompt={length(st.prompt)} pos{media_note} (cached={st.n_cached}, checkpoints at {[for (k in st.stops); k.at]}), queue_wait={wait_ms}ms, active={length(sch.streams) + 1}/{sch.max_streams}\n")
-        let at = length(sch.eng.rows) - 1
         if (begun.state == BeginState.need_media) {   // the caller encodes the span and asks again
-            finish_stream(st, sch.eng.rows[at], "media_lost", events)
+            finish_stream(st, "media_lost", events)
         } elif (begun.state != BeginState.ok) {
-            finish_unserved(st, sch.eng.rows[at], begun.why, events)
+            finish_unserved(st, begun.why, events)
         }
         for (tk in st.prompt) {   // poll-surface preview: whole pieces up to the head cap
             continue if (is_media_position(tk))
@@ -1055,107 +1033,23 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
         return !empty(sch.streams) || !empty(sch.queue)
     }
     prof_add("sched_head", ts_head)
-    let ts_gather = prof_ticks()
     let n_events0 = length(events)
-    // ONE batched decode step over every decoding stream (decode priority). Rows are gathered
-    // fresh each step: admission above may have reallocated `streams`, and nothing below grows it.
-    sch.batch_rows |> clear()
-    sch.batch_toks |> clear()
-    sch.batch_idx |> clear()
-    var free = 0l
-    var picks = true
-    if (sch.mtp) {
-        for (st in sch.streams) {
-            st.round_skip = round_skips(sch, st)
-            if (st.state == StreamState.decoding && st.round_skip == RoundSkip.none) {
-                free++
-                picks = picks && sampler_is_argmax(st.params)
-            }
-        }
+    let ctx = engine_info(m, sch.eng).ctx
+    var asks : array<DecodeAsk>
+    var who : array<int64>
+    asks |> reserve(length(sch.streams))
+    who |> reserve(length(sch.streams))
+    for (st, i in sch.streams, range64(long_length(sch.streams))) {
+        continue if (st.state != StreamState.decoding || step_refused(ctx, st, events))
+        asks |> push(DecodeAsk(id = st.id, feed = st.cur_tok, max_tokens = step_tokens(sch, st)))
+        who |> push(i)
     }
-    let rounds = sch.mtp && mtp_tick_rounds(m, free, picks)
-    for (i in range64(long_length(sch.streams))) {
-        //! a stream the round skips is asked here too, and decodes plain after the speculative round (below)
-        if (sch.streams[i].state != StreamState.decoding || step_refused(m, sch.streams[i], sch.eng.rows[i], events) || (rounds && sch.streams[i].round_skip != RoundSkip.none)) {
-            continue
-        }
-        //! the stream's sampler at the step: the selection ask and the sampled chain read it on the plain tick, the round on its own;
-        //! the pointer aims into `streams`, which admission and reaping move, so every tick clears it after the step
-        sch.eng.rows[i].session.spec_params = unsafe(addr(sch.streams[i].params))
-        if (rounds) {
-            // self-spec tick: the stream trades its cross-stream batch row for the round's positions per
-            // tick, every stream's round verified together below.
-            sch.eng.rows[i].session.spec_stops = unsafe(addr(sch.streams[i].stop_ids))
-            sch.eng.rows[i].session.pick_asked = sampler_is_argmax(sch.streams[i].params)
-            sch.eng.rows[i].session.mtp_depth_cap = round_depth_cap(sch.streams[i])
-        }
-        sch.batch_rows |> push(unsafe(addr(sch.eng.rows[i].session)))
-        sch.batch_toks |> push(sch.streams[i].cur_tok)
-        sch.batch_idx |> push(i)
-    }
-    if (rounds && !empty(sch.batch_rows)) {
-        let ts_step = prof_ticks()
-        let before = mtp_totals(sch)
-        let joined = mtp_spec_eval_batch(m, sch.batch_rows, sch.batch_toks, sch.mtp_acc)
-        note_batch_step(joined == long_length(sch.batch_rows))
-        sch.mtp_joined_max = max(sch.mtp_joined_max, joined)
-        prof_add("sched_eval_batch", ts_step)
-        for (i, acc in sch.batch_idx, sch.mtp_acc) {
-            for (j in range64(1l, acc + 1l)) {   //! the round's accepted drafts in order, each evaled already
-                break if (sch.streams[i].state != StreamState.decoding)
-                if (advance_with(m, sch.streams[i], sch.eng.rows[i], sch.eng.rows[i].session.mtp_vbatch[j], events)) {
-                    sch.gen_tokens ++
-                }
-                if (sch.streams[i].state == StreamState.done) {
-                    sch.streams[i].cur_tok = -1l   //! the accepted draft is evaled already: the close has nothing pending
-                    if (sch.streams[i].finish == "stop") {
-                        sch.streams[i].stop_row_tok = sch.eng.rows[i].session.mtp_vbatch[j]
-                        sch.mtp_stop_rows ++
-                    }
-                }
-            }
-            if (sch.streams[i].state == StreamState.decoding) {
-                if (sample_advance(m, sch.streams[i], sch.eng.rows[i], events)) {
-                    sch.gen_tokens ++
-                }
-            }
-            sch.eng.rows[i].session.spec_params = null
-            sch.eng.rows[i].session.spec_stops = null
-            sch.eng.rows[i].session.pick_asked = false
-        }
-        let after = mtp_totals(sch)
-        sch.mtp_drafted += after.drafted - before.drafted
-        sch.mtp_accepted += after.accepted - before.accepted
-        sch.decode_steps ++
-        sch.sum_batch += long_length(sch.batch_rows)
-        sch.batch_rows |> clear()
-        sch.batch_toks |> clear()
-        sch.batch_idx |> clear()
-    }
-    if (rounds) {
-        for (i in range64(long_length(sch.streams))) {   // the streams the round skipped, and one whose round's own tokens queued a forced close: one plain step, round or no round
-            if (sch.streams[i].state == StreamState.decoding && (sch.streams[i].round_skip != RoundSkip.none || !empty(sch.streams[i].forced))) {
-                //! a stream the round stepped stands past the position the tick asked about
-                continue if (sch.streams[i].round_skip == RoundSkip.none && step_refused(m, sch.streams[i], sch.eng.rows[i], events))
-                if (sch.streams[i].round_skip == RoundSkip.outside_call) {
-                    sch.eng.rows[i].session.spec_params = unsafe(addr(sch.streams[i].params))   //! outside its call the stream's step is a plain tick's, its sampler's selection ask with it
-                }
-                sch.batch_rows |> push(unsafe(addr(sch.eng.rows[i].session)))
-                sch.batch_toks |> push(sch.streams[i].cur_tok)
-                sch.batch_idx |> push(i)
-            }
-        }
-    }
-    prof_add("sched_gather", ts_gather)
-    plain_batch_step(m, sch, events)
-    let ts_tail = prof_ticks()
-    sch.batch_rows |> clear()
-    sch.batch_toks |> clear()
-    sch.batch_idx |> clear()
+    decode_streams(m, sch, who, asks, events)
+    delete asks
+    delete who
     // a decode step that emitted events ends the tick here, so the caller drains them first; the prefill call is owed once
     // `prefill_decode_steps` such steps ran
     let next = next_prefilling(sch)
-    prof_add("sched_tail", ts_tail)
     if (next >= 0l) {
         if (length(events) > n_events0) {
             sch.steps_since_prefill ++
@@ -1332,9 +1226,9 @@ def private begin_decoding(m : Model; var sch : Scheduler; var events : array<Sc
     let pf_rate = pf_ms > 0l ? 1000.0 * float(pf_tok) / float(pf_ms) : 0.0
     to_log(LOG_INFO, "[stream {sch.streams[i].id}] prefill done: {pf_tok} tok in {pf_ms}ms ({pf_rate} tok/s)\n")
     sch.streams[i].state = StreamState.decoding   //! before sampling: sample_advance may finish it
-    if (sample_advance(m, sch.streams[i], sch.eng.rows[i], events)) {
-        sch.gen_tokens ++
-    }
+    let who <- [i]
+    let asks <- [DecodeAsk(id = sch.streams[i].id)]
+    decode_streams(m, sch, who, asks, events)
 }
 
 //! the stops a region of `rows` checkpoint rows keeps out of a request's markers `marks`, given in the order later requests take
