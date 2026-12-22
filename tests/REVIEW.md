@@ -3,6 +3,9 @@
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
 doc: `ARCHITECTURE.md`.
 
+**`language/` carries its own `REVIEW.md`; a diff that adds or changes a file there applies it
+too.**
+
 **A test of lint suppression or lint configuration, wherever under this folder the diff puts
 it, answers to `lint/REVIEW.md`.**
 
@@ -98,12 +101,6 @@ writes its cached DLLs, or the exe's cached objects, under its working directory
 concurrent runs share. A `--jit-lto` build fills the same cache on a box with no `clang++` that can
 link it.
 
-**A diff that adds or changes a test under `tests/language/` that reads a file by a path built
-from `get_das_root()` skips on `get_running_platform_name() == "emscripten"`, or hands
-`compile_file` its source with `set_file_source`.** The web lane's das root does not hold the repo
-(`ARCHITECTURE.md#web-lane`). `REVIEW.das` reports only a `compile_file` in a file with no
-emscripten skip anywhere; the reviewer checks every other read.
-
 **A diff that widens the `dasbind` skip in `.das_test` or drops one of the `[extern]` probe
 functions or one of their assertions from
 `dasbind/uncategorized_no_aot_rtti_strict_smart_pointers_false.das` is a defect.** This file is the
@@ -120,13 +117,13 @@ run_tests_aot` build, either configured with `DAS_LLVM_DISABLED=OFF`, or a link 
 variable, its top-level files, none of them marked `options no_aot` or named `failed_*`, `cant_*` or
 `invalid_*`. Per-PR CI does not build it.
 
-**A diff that adds or changes a run file (a `.das` under `tests/` (repo root) with no `_`-prefixed
-file or folder name on its path) not named `failed_*`, `cant_*` or `invalid_*` that `test_aot` does
-not compile or does not run (`ARCHITECTURE.md#test-aot`) leaves a reason beside what keeps it out -
-its `options no_aot`, the `DAS_AOT_SUITES` list, the `AOT_*_FILES` variable in `aot/CMakeLists.txt`
-that leaves it out, or the `--use-aot` skip in `.das_test`: what would stop an AOT build compiling
-or running the file, or, when nothing would, why an AOT build of it tests nothing.** Without a
-stated reason no later diff can tell whether the opt-out is still needed.
+**A diff that adds or changes a run file (a `.das` under `tests/` (repo root), other than
+`REVIEW.das`, with no `_`-prefixed name on its path) not named `failed_*`, `cant_*` or `invalid_*`
+that `test_aot` does not compile or does not run (`ARCHITECTURE.md#test-aot`) leaves a reason beside
+what keeps it out - its `options no_aot`, the `DAS_AOT_SUITES` list, the `AOT_*_FILES` variable in
+`aot/CMakeLists.txt` that leaves it out, or the `--use-aot` skip in `.das_test`: what would stop an
+AOT build compiling or running the file, or, when nothing would, why an AOT build of it tests
+nothing.** Without a stated reason no later diff can tell whether the opt-out is still needed.
 
 **A diff that adds a `[test]` to a file `test_aot` does not compile or does not run checks that the
 reason written beside the opt-out holds for that test; a test whose assertions an AOT build would

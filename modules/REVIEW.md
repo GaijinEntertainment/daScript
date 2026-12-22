@@ -28,8 +28,8 @@ build configured with `DAS_LLVM_DISABLED=OFF`, a `--target run_tests_aot` build 
 a link to a `.github/workflows/nightly.yml` (repo root) run whose Nightly Tests step passed.** The
 full `test_aot` binary compiles every file `tests/aot/CMakeLists.txt` (repo root) feeds to the
 `test_aot` target with dasLLVM enabled, directly or through a module's `*_AOT_FILES` list, and
-every file such a file requires, directly or through other requires. Per-PR CI compiles only the
-`tests/language` AOT subset.
+every file such a file requires, directly or through other requires. Per-PR CI builds a smaller
+AOT subset instead.
 
 **A diff that links an in-tree module into the CMake target of a C++ module whose
 `initDependencies` is hand-written calls `Module::require` with the linked module's registered

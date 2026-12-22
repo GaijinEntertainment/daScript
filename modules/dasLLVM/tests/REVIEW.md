@@ -58,6 +58,7 @@ dropping or loosening an assertion weakens it.
 instruction by its opcode and flags (`fmul reassoc`), never by a numbered register (`%12`).** The
 numbering shifts with any unrelated change to the emitted function.
 
-**A `[test]` a diff adds or changes comparing a float emitter's emitted and interpreted results also
-asserts both answer NaN in the same lanes.** A clamp or a conversion written with ordered compares
-turns a NaN lane into a number, and an accuracy bound reads that as success.
+**A `[test]` a diff adds or changes that compares the JIT's result with the interpreter's for an
+operation that answers a float or a float vector also asserts both answer NaN in the same lanes.** A
+clamp or a conversion written with ordered compares turns a NaN lane into a number, and an accuracy
+bound reads that as success.

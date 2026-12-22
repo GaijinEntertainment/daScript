@@ -135,13 +135,13 @@ answers to it wherever the diff puts it under this module, and to this checklist
   one; choosing the target machine, or writing nothing, is. An argument of `[tune]`, a `[tune_*]`
   annotation, `[llvm_code]` or `[hint]` is not one.
 
-- **A diff that emits an instruction into the entry block of a function whose body das
-  statements emit - the impl half of a generated function pair (the body the wrapper half
-  calls), or a block body - gives it no debug location, and one it emits into a loop's latch
-  (the block that jumps back to the loop head) gives it the loop's own line**
-  (`daslib/llvm_jit.das`). Those are the two places the emitter fills out of das statement
-  order, and an instruction that keeps whatever location was current when it was emitted moves a
-  `break file:line` stop onto a statement that has not run
+- **An instruction a diff makes the JIT build (`daslib/llvm_jit.das`; not one that a pass over
+  finished IR puts in place of an instruction it removes) in the entry block of a function whose
+  body das statements emit - the impl half of a generated function pair (the body the wrapper half
+  calls), or a block body - carries no debug location, and one it builds in a loop's latch (the
+  block that jumps back to the loop head) carries the loop's own line.** Both places are filled out
+  of das statement order, and an instruction that keeps whatever location was current when it was
+  emitted moves a `break file:line` stop onto a statement that has not run
   (`ARCHITECTURE_DEBUG_INFO.md#di-variable-locations`).
 
 - **A diff that adds a teardown step to `reset_jit_globals_after_failure`
@@ -175,12 +175,13 @@ answers to it wherever the diff puts it under this module, and to this checklist
 
 - **A diff that changes the machine code a twinned emitter produces - its body, which of its
   arms a call selects, or the feature set its output is lowered under - leaves it covered by a
-  `[test]` comparing the emitted result with the interpreted result over the operand range that
-  emitter serves (every vector width for a vector emitter, every operand value for one over
-  8-bit operands, each operand class its arms branch on otherwise), adding the comparison in
-  the same change when none covers that range.** A twinned emitter - a `daslib/llvm_jit_intrin.das`
-  table row, a `build_vector_*` emitter, an `[llvm_code]` generator, a template stamp - emits a
-  call the interpreter also answers, so the two can drift apart.
+  `[test]` comparing the emitted result with the interpreted result, or both bit for bit with
+  one expected value, over the operand range that emitter serves (every vector width for a
+  vector emitter, every operand value for one over 8-bit operands, each operand class its arms
+  branch on otherwise), adding the comparison when none covers that range.** A twinned emitter -
+  a `daslib/llvm_jit_intrin.das` table row, a `build_vector_*` emitter, an `[llvm_code]`
+  generator, a template stamp - emits a call the interpreter also answers, so the two can drift
+  apart.
 
 - **A diff that lets a class copy - a callee `generate_class_copies` (`daslib/llvm_jit.das`)
   compiles again for a fat clone's class - be emitted in a compile the JIT cache serves (the DLL

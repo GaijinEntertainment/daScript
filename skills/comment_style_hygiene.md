@@ -91,9 +91,10 @@ spelling is no evidence the comment is a doc.
 
 **The header block - the comments above the first declaration - describes the FILE.** A
 comment there that describes the next declaration moves onto that declaration: as a `//!`
-doc when it states a contract a caller must know, otherwise it goes, like any other
-narration. The formatter keeps every full-line comment above the first declaration and
-cannot tell the two apart, so this boundary is the reviewer's to hold.
+when it states a contract a caller must know or a constraint the site needs and the code
+cannot say, otherwise it goes, like any other narration. The formatter keeps every full-line
+comment above the first declaration and cannot tell the two apart, so this boundary is the
+reviewer's to hold.
 
 **C, C++ and CMake: no NEW comments.** Comments go stale, code does not - new C-family code says
 it in a name, a shape, or a test, or documents itself in the module's `.md`. Code a diff moves
