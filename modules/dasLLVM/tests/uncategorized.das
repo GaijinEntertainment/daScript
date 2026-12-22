@@ -9,8 +9,12 @@ require daslib/debugger
 require strings
 require math
 require llvm/daslib/llvm_jit_common
+require llvm/daslib/llvm_jit_lower
 require daslib/cpu_class
 require llvm/bindings/llvm_func
+require llvm/bindings/llvm_enum
+require llvm/bindings/llvm_struct
+require daslib/safe_addr
 require daslib/jit_cli
 require llvm/daslib/llvm_jit_run
 require _llvm_cache_common
@@ -730,4 +734,148 @@ def test_jit_script_pins_reach_the_plan(t : T?) {
         t |> equal(LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS, flipped)
     }
     LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS = was
+}
+
+def private filled_half_ir(t : T?; target : JitTarget;
+                           module_text : string) : tuple<ir : string; count : int> {
+    let ctx = LLVMContextCreate()
+    let buf = LLVMCreateMemoryBufferWithMemoryRangeCopy(module_text,
+        uint64(long_length(module_text)), "half_load")
+    var mod : LLVMOpaqueModule?
+    var why : string
+    let failed = LLVMParseIRInContext(ctx, buf, unsafe(addr(mod)), safe_addr(why))
+    t |> equal(0, failed, "the IR parses: {why}")
+    return (ir = "", count = -1) if (failed != 0)
+    let count = fill_zeroed_vectors_from_half_loads(target, mod)
+    let action = LLVMVerifierFailureAction.LLVMReturnStatusAction
+    t |> equal(0, LLVMVerifyModule(mod, action, safe_addr(why)), "the module verifies: {why}")
+    let text = LLVMPrintModuleToString(mod)
+    let ir = clone_string(text)
+    LLVMDisposeMessage(text)
+    LLVMDisposeModule(mod)
+    LLVMContextDispose(ctx)
+    return (ir = ir, count = count)
+}
+
+let private PACKED_WIDEN = "fpext <4 x half>"
+let private LOAD_HALF = "%h = load half, ptr %p, align 2\n"
+let private WIDEN_RET = "%f = fpext half %h to float\nret float %f"
+let private F16C_X64 = JitTarget(klass = CpuClass.x86_generic, features = CpuFeatures.f16c)
+
+def private half_fn(body : string; attrs = "") : string =>
+    "define float @f(ptr %p, ptr %q, half %x) {attrs} \{\n{body}\n\}\n"
+
+def private has_all(t : T?; ir : string; wanted : array<string>) {
+    for (w in wanted) {
+        t |> success(find(ir, w) >= 0, "'{w}' is in:\n{ir}")
+    }
+}
+
+def private has_none(t : T?; ir : string; unwanted : array<string>) {
+    for (w in unwanted) {
+        t |> success(find(ir, w) < 0, "'{w}' is not in:\n{ir}")
+    }
+}
+
+[test(description = "fill_zeroed_vectors_from_half_loads rewrites a widened half load in an x86-64 F16C function - loaded as a half or as an i16, shared or widened to double - and leaves a volatile or atomic load, a half from elsewhere, a function without F16C and another target alone")]
+def test_half_loads_fill_zeroed_vectors(t : T?) {
+    let bare = JitTarget(klass = CpuClass.x86_generic)
+    t |> run("a loaded half fills a zeroed vector, whichever type it was loaded as") @(t : T?) {
+        let as_i16 = "%i = load i16, ptr %p, align 2\n%h = bitcast i16 %i to half\n"
+        for (load_text in [LOAD_HALF, as_i16]) {
+            let res = filled_half_ir(t, F16C_X64, half_fn("{load_text}{WIDEN_RET}"))
+            t |> equal(1, res.count, "one load rewritten")
+            has_all(t, res.ir, [PACKED_WIDEN, "insertelement <4 x i16> zeroinitializer, i16"])
+            has_none(t, res.ir, ["fpext half", "load half", "bitcast i16"])
+            t |> equal(length(split(res.ir, "load i16")), 2, "one i16 load stands:\n{res.ir}")
+        }
+    }
+    t |> run("a load with another use keeps it and gets a load of its own") @(t : T?) {
+        let body = "{LOAD_HALF}store half %h, ptr %q, align 2\n{WIDEN_RET}"
+        let res = filled_half_ir(t, F16C_X64, half_fn(body))
+        t |> equal(1, res.count, "one load rewritten")
+        has_all(t, res.ir, ["load i16, ptr %p", "load half, ptr %p"])
+    }
+    t |> run("the new load stays ahead of a store to the same address") @(t : T?) {
+        let body = "{LOAD_HALF}store half %x, ptr %p, align 2\n{WIDEN_RET}"
+        let res = filled_half_ir(t, F16C_X64, half_fn(body))
+        t |> equal(1, res.count, "one load rewritten")
+        let load_at = find(res.ir, "load i16, ptr %p")
+        let store_at = find(res.ir, "store half %x")
+        t |> success(load_at >= 0 && load_at < store_at, "the load comes first:\n{res.ir}")
+    }
+    t |> run("the new load keeps the old one's alignment") @(t : T?) {
+        let body = "%h = load half, ptr %p, align 1\n{WIDEN_RET}"
+        let res = filled_half_ir(t, F16C_X64, half_fn(body))
+        has_all(t, res.ir, ["load i16, ptr %p, align 1"])
+    }
+    t |> run("a half widened to double goes through float") @(t : T?) {
+        let body = "{LOAD_HALF}%d = fpext half %h to double\nret double %d"
+        let res = filled_half_ir(t, F16C_X64, "define double @f(ptr %p) \{\n{body}\n\}\n")
+        t |> equal(1, res.count, "one load rewritten")
+        has_all(t, res.ir, [PACKED_WIDEN, "fpext float"])
+    }
+    t |> run("a volatile load, an atomic load and a half from elsewhere stay") @(t : T?) {
+        let vector = ("%v = load <4 x half>, ptr %p, align 2\n"
+            + "%w = fpext <4 x half> %v to <4 x float>\n"
+            + "%f = extractelement <4 x float> %w, i64 0\nret float %f")
+        for (body in ["%h = load volatile half, ptr %p, align 2\n{WIDEN_RET}",
+                "%h = load atomic half, ptr %p monotonic, align 2\n{WIDEN_RET}",
+                "%f = fpext half %x to float\nret float %f", vector]) {
+            let res = filled_half_ir(t, F16C_X64, half_fn(body))
+            t |> equal(0, res.count, "left alone:\n{body}")
+        }
+    }
+    let plain = "{LOAD_HALF}{WIDEN_RET}"
+    t |> run("a function's own feature list decides before the target's") @(t : T?) {
+        let with_f16c = half_fn(plain, "\"target-features\"=\"+avx,+f16c\"")
+        let without = half_fn(plain, "\"target-features\"=\"+sse4.2\"")
+        t |> equal(0, filled_half_ir(t, bare, half_fn(plain)).count, "a target without F16C")
+        t |> equal(1, filled_half_ir(t, bare, with_f16c).count, "a clone with F16C")
+        t |> equal(0, filled_half_ir(t, F16C_X64, without).count, "a function without F16C")
+    }
+    t |> run("another architecture is untouched") @(t : T?) {
+        let arm = JitTarget(klass = CpuClass.arm_generic, features = CpuFeatures.f16c)
+        t |> equal(0, filled_half_ir(t, arm, half_fn(plain)).count, "an arm64 target")
+    }
+}
+
+[test(description = "a scalar f16_to_f32 of a loaded uint16 leaves the optimizer as a zeroed-vector load in a one-module build and, where the JIT writes DLLs, in a split one", timeout = 1200)]
+def test_half_load_fills_zeroed_vector_in_every_build(t : T?) {
+    if (get_architecture_name() != "x86_64" || !cpu_supports("f16c")) {
+        t->skipNow()
+        return
+    }
+    var terr : string
+    let dir = create_temp_directory("das_half_load", terr)
+    if (empty(dir)) {
+        t |> failure("create_temp_directory: {terr}")
+        return
+    }
+    var builds <- ["0"]
+    if (das_is_dll_build()) {
+        builds |> push("1")
+    }
+    for (parts in builds) {
+        t |> run("--jit-split-modules={parts}") @(t : T?) {
+            var out = ""
+            var rc = 0
+            let args <- [das_exe(), "-no-module-cache", "-jit", "-output", "{dir}/half{parts}",
+                "modules/dasLLVM/tests/_half_load_root.das", "--", "--jit-dump",
+                "--jit-split-modules={parts}", "--jit-obj-cache=0"]
+            with_child_log_info() {
+                rc = run_and_capture(args, "", ["DAS_JIT_BASELINE="], out, 300.0)
+            }
+            t |> equal(0, rc, "the fixture runs: {tail(out)}")
+            t |> success(find(out, "HALF_CHAIN -0.375") >= 0, "it answers: {tail(out)}")
+            let was_split = find(out, "LLVM JIT: split codegen") >= 0
+            t |> equal(parts == "1", was_split, "the build is the one asked for: {tail(out)}")
+            let ir = function_ir(out, "`half_chain C1`Lt`Cu16`Gt`? Ci64 implementation")
+            t |> success(!empty(ir), "the dump carries half_chain: {tail(out)}")
+            has_all(t, ir, [PACKED_WIDEN])
+            has_none(t, ir, ["fpext half"])
+        }
+    }
+    var err : string
+    rmdir_rec(dir, err)
 }

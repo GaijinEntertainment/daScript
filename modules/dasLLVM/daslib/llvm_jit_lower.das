@@ -6,8 +6,11 @@ module llvm_jit_lower shared private
 require llvm/daslib/llvm_boost
 require llvm/daslib/llvm_jit_common
 require llvm/daslib/llvm_jit_intrin
+require llvm/daslib/ir_dsl
 require daslib/ast_boost
 require daslib/lpipe
+require daslib/safe_addr
+require strings
 
 def private jit_append_bb(ctx : JitCtx; name : string) {
     let ffunc = LLVMGetBasicBlockParent(LLVMGetInsertBlock(ctx.builder))
@@ -188,4 +191,82 @@ def public jit_reinterpret(jit : JitCtx; var value : LLVMOpaqueValue?;
     let width = is_bool ? 8u : reinterpret_bit_width(dst)
     var bits = reinterpret_resize(jit, reinterpret_to_bits(jit, value), width)
     return reinterpret_from_bits(jit, bits, dst)
+}
+
+//! a fat clone's own feature list outranks the target's
+def private lowers_with_f16c(target : JitTarget; fn : LLVMOpaqueValue?) : bool {
+    let attr = fn_string_attr(fn, "target-features")
+    return target.features.f16c if (attr == null)
+    var len = 0u
+    return find(LLVMGetStringAttributeValue(attr, safe_addr(len)), "+f16c") >= 0
+}
+
+//! the plain load `inst` widens one half from; null when it does not
+def private widened_half_load(inst : LLVMOpaqueValue?) : LLVMOpaqueValue? {
+    return null if (LLVMIsAFPExtInst(inst) == null)
+    var half = LLVMGetOperand(inst, 0u)
+    return null if (LLVMGetTypeKind(LLVMTypeOf(half)) != LLVMTypeKind.LLVMHalfTypeKind)
+    var src = LLVMIsABitCastInst(half) != null ? LLVMGetOperand(half, 0u) : half
+    return null if (LLVMIsALoadInst(src) == null || LLVMGetVolatile(src) != 0
+        || LLVMGetOrdering(src) != LLVMAtomicOrdering.NotAtomic)
+    return src
+}
+
+def private erase_if_unused(inst : LLVMOpaqueValue?) {
+    if (LLVMGetFirstUse(inst) == null) {
+        LLVMInstructionEraseFromParent(inst)
+    }
+}
+
+//! returns the number of loads it rewrote
+[arch(at = "../ARCHITECTURE_TARGET_FEATURES.md#half-load-merge")]
+def public fill_zeroed_vectors_from_half_loads(target : JitTarget; mod : LLVMOpaqueModule?) : int {
+    return 0 if (!target_x64(target))
+    var widens : array<LLVMOpaqueValue?>
+    var fn = LLVMGetFirstFunction(mod)
+    while (fn != null) {
+        if (lowers_with_f16c(target, fn)) {
+            for_each_instruction(fn) $(var inst) {
+                if (widened_half_load(inst) != null) {
+                    widens |> push(inst)
+                }
+            }
+        }
+        fn = LLVMGetNextFunction(fn)
+    }
+    return 0 if (empty(widens))
+    let ctx = LLVMGetModuleContext(mod)
+    let i16 = LLVMInt16TypeInContext(ctx)
+    let i32 = LLVMInt32TypeInContext(ctx)
+    let f32 = LLVMFloatTypeInContext(ctx)
+    let four_bits = LLVMVectorType(i16, 4u)
+    let four_halves = LLVMVectorType(LLVMHalfTypeInContext(ctx), 4u)
+    let four_floats = LLVMVectorType(f32, 4u)
+    let bld = LLVMCreateBuilderInContext(ctx)
+    for (widen in widens) {
+        let half = LLVMGetOperand(widen, 0u)
+        let half_load = widened_half_load(widen)
+        var filled : Ir
+        LLVMPositionBuilderBefore(bld, half_load)
+        ir_at(bld, null, null) {
+            let bits = load(ir(LLVMGetOperand(half_load, 0u)), i16, LLVMGetAlignment(half_load))
+            filled = with_element(ir(LLVMConstNull(four_bits)), bits, const_int(i32, 0))
+        }
+        LLVMPositionBuilderBefore(bld, widen)
+        var widened : Ir
+        ir_at(bld, null, null) {
+            widened = element(fpext(bits_as(filled, four_halves), four_floats), const_int(i32, 0))
+            if (LLVMTypeOf(widen) != f32) {
+                widened = fpext(widened, LLVMTypeOf(widen))
+            }
+        }
+        LLVMReplaceAllUsesWith(widen, widened.v)
+        LLVMInstructionEraseFromParent(widen)
+        if (half != half_load) {
+            erase_if_unused(half)
+        }
+        erase_if_unused(half_load)
+    }
+    LLVMDisposeBuilder(bld)
+    return length(widens)
 }

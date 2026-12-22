@@ -15,6 +15,7 @@ require daslib/c_api_header
 require llvm/daslib/llvm_aot
 require llvm/daslib/llvm_jit
 require llvm/daslib/llvm_jit_common
+require llvm/daslib/llvm_jit_lower
 require llvm/daslib/llvm_jit_di
 require daslib/jit_env
 
@@ -42,7 +43,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0xce6d2ea802aadc74ul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0x5d7d1ef85e03675bul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -85,7 +86,7 @@ def private tbaa_class_of(ty : LLVMOpaqueType?) : string {
 }
 
 def private has_fn_attr(fn : LLVMOpaqueValue?; name : string) : bool =>
-    LLVMGetStringAttributeAtIndex(fn, 0xFFFFFFFFu, name, uint(length(name))) != null
+    fn_string_attr(fn, name) != null
 
 //! the TBAA tree for one module: a root, one scalar node per access
 //! class, one access tag per node
@@ -545,6 +546,7 @@ struct private SplitEmitJob {
     pbo : uint64
     pipeline : string
     obj : string
+    target : JitTarget
 }
 
 struct private SplitEmitResult {
@@ -569,6 +571,7 @@ def private run_split_emit_job(job : SplitEmitJob implicit) : SplitEmitResult {
             return <- res
         }
     }
+    fill_zeroed_vectors_from_half_loads(job.target, mod)
     var verify_msg : string
     let verify_action = LLVMVerifierFailureAction.LLVMReturnStatusAction
     if (LLVMVerifyModule(mod, verify_action, safe_addr(verify_msg)) != 0) {
@@ -837,7 +840,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
             let obj = (lto_run || hide_run) ? "" : p.obj
             emit_jobs |> push(SplitEmitJob(
                 mod = intptr(p.mod), tm = intptr(p.tm), pbo = intptr(p.pbo),
-                pipeline = pipeline, obj = obj))
+                pipeline = pipeline, obj = obj, target = jit_target))
         }
     }
     let tIr = get_time_usec(phase_tm)
@@ -857,7 +860,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
                 }
                 emit_jobs |> push(SplitEmitJob(
                     mod = intptr(p.mod), tm = intptr(p.tm), pbo = intptr(p.pbo),
-                    pipeline = "", obj = p.obj))
+                    pipeline = "", obj = p.obj, target = jit_target))
             }
             ok = run_split_emit(emit_jobs, split_threads, log_jit_time)
         }

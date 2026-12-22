@@ -202,3 +202,22 @@ pointers.
 Of the two settings the code model is the one that changes what the pipeline emits: no pass
 builds a relative table under the large code model, whatever the relocation model. The
 relocation model is the engine's so that the pipeline and the engine describe one machine.
+
+## A widened half load fills a zeroed vector {#half-load-merge}
+
+LLVM's x86 backend loads a lone half with VPINSRW, which merges the 16 bits into a register, and
+marks that register undefined. The CPU still waits for it, and the register allocator is free to
+name a live one: a row's running sum, for example, so each block's scale waits for the block
+before it. Which function is hit changes with register allocation. `fill_zeroed_vectors_from_half_loads`
+(`daslib/llvm_jit_lower.das`) replaces each scalar `fpext` of a half that comes from a plain load
+with a 16-bit integer load into a zeroed four-lane vector, an `fpext` of the vector and lane 0 of
+the result. The backend loads that vector with VPBROADCASTW under AVX2, and with MOVZX and VMOVD
+without it. The load is a new one even where the half has other uses, because a shared load is
+selected as VPINSRW again.
+
+The pass runs after the optimizer - in `optimize_llvm_module` for a one-module build, in each
+partition's worker for a split build - because InstCombine folds the vector form back into the
+scalar one. An LTO link optimizes again, so there the backend may see the scalar form. The pass
+goes function by function: a fat clone's own feature list decides whether it has F16C, and without
+F16C a half converts through a library call, four of them for a four-lane vector. A target with
+AVX512-FP16 loads a half without a merge in either form.
