@@ -458,7 +458,7 @@ def set_device_kv(var sch : Scheduler; on : bool) : bool {
             }
         }
         if (!on) {
-            delete sch.parked   // the claims die with the device state
+            forget_parked(sch)
         }
     }
     return sch.device_kv
@@ -1151,6 +1151,25 @@ def context_restore(m : Model; var sch : Scheduler; path : string) : ContextFile
     return <- out
 }
 
+//! What `cache_drop` let go of
+struct CacheDropped {
+    pages : int64        //! host pages the prefix cache held
+    checkpoints : int64  //! a recurrent model's host checkpoints
+    parked : int64       //! finished turns whose rows waited in a device region
+    context : int64      //! tokens of the last finished context, which `context_save` can write no more
+}
+
+def cache_drop(var sch : Scheduler) : CacheDropped {
+    //! Forget every cached prompt - the host pages and checkpoints, and the finished turns parked in device regions - so the
+    //! next request prefills whole. A live stream keeps its own rows.
+    let out = CacheDropped(pages = prefix_held_groups(sch.prefix), checkpoints = long_length(sch.prefix.states),
+                           parked = long_length(sch.parked), context = long_length(sch.last_toks))
+    prefix_release(sch.prefix, sch.pool)
+    forget_parked(sch)
+    sch.last_toks |> clear()
+    return out
+}
+
 //! One scheduler tick: events append to `events` (the caller drains it); true while any stream or queued request remains
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#scheduler-step")]
 def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent>) : bool {  // nolint:STYLE037,STYLE038 - linger/reap/admit/decode/prefill, one linear pass
@@ -1738,7 +1757,7 @@ def private donate_stream(m : Model; var sch : Scheduler; var st : Stream) {
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#scheduler-step")]
 def private park_stream(m : Model; var sch : Scheduler; var st : Stream) {
     if (!gpu_device_prefill_continues(m) || st.no_cache) {   // the region is given up with no claim kept: nothing adopts its rows
-        gpu_device_kv_park(st.session)
+        gpu_device_kv_release(gpu_device_kv_park(st.session))
         return
     }
     close_turn(m, sch, st, turn_closes(sch.turn_close, true, g_env_engine.turn_close))
@@ -2105,8 +2124,17 @@ def private device_checkpoints_plan(var st : Stream; req : PendingReq; matched, 
     st.ckpt_shared_to = max(req.system_head_at, req.system_at)
 }
 
-//! `erase` moves the entries after it down and finalizes nothing, so the entry's lists go first
+//! every parked claim given up, its region free
+def private forget_parked(var sch : Scheduler) {
+    while (!empty(sch.parked)) {
+        drop_parked(sch, length(sch.parked) - 1)
+    }
+}
+
+//! Forget a parked claim: its region is freed, or stands under the session that took it. `erase` moves the entries after it
+//! down and finalizes nothing, so the entry's lists go first
 def private drop_parked(var sch : Scheduler; at : int) {
+    gpu_device_kv_release(sch.parked[at].claim)
     delete sch.parked[at]
     sch.parked |> erase(at)
 }

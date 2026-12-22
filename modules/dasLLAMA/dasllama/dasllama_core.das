@@ -1161,6 +1161,12 @@ def gpu_device_kv_evict_first(claim : int64; first : bool) {
     gpu_device_kv_evict_first_(claim, first)
 }
 
+def gpu_device_kv_release(claim : int64) {
+    //! Give a parked ``claim`` up: its rows are gone and its region is free for the next fresh session. A claim another
+    //! session took since, or 0, is nothing to give.
+    gpu_device_kv_release_(claim)
+}
+
 def gpu_device_kv_floor(claim : int64) : int64 {
     //! The fewest rows a copy or an adoption of ``claim`` takes: under that the ring layers no longer hold the opening. 0 off a
     //! home that keeps its own regions (Metal) and for a claim of no ringed slice.

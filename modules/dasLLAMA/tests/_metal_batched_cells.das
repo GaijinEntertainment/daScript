@@ -1627,6 +1627,50 @@ def private device_ring_live(t : T?; tr : Model) {   // nolint:LINT012,LINT019 -
     }
 }
 
+//! A cache drop frees the parked regions: two conversations that share an opening, admitted after it, take a region each as
+//! on a fresh arena - the second copies the opening - so the first one asked again finds all its rows.
+def private device_drop_frees(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        metal_decode_shutdown()
+        metal_prefill_shutdown()
+        var ask_colors <- encode(tr, "Colors of the rainbow: red, orange,", false, false)   // no BOS: it matches no claim
+        var ask_fruit <- encode(tr, "Fruits of the garden: apple, pear,", false, false)
+        var opening <- encode(tr, "You answer in one short sentence and never ask questions back.", true, false)
+        var tail_a <- encode(tr, " Name the days of the week: Monday, Tuesday,", false, false)
+        var tail_b <- encode(tr, " What number comes next?", false, false)
+        var ask_a := opening
+        ask_a |> push_from(tail_a)
+        var ask_b := opening
+        ask_b |> push_from(tail_b)
+        let pin = get_device_pool_pin_()
+        set_device_pool_pin_("off")
+        with_kv_regions(2l) {
+            var sch <- create_scheduler(tr, 2l, 4l, 64l, 64l, 0l, KVDtype.f16, false, 64l)
+            t |> success(set_device_kv(sch, true), "an idle scheduler takes device mode")
+            sched_turn(tr, sch, 1l, ask_colors)
+            sched_turn(tr, sch, 2l, ask_fruit)
+            t |> equal(metal_kv_parked_(), 2l, "two parked claims hold the two regions")
+            t |> equal(cache_drop(sch).parked, 2l, "the drop counts both")
+            t |> equal(metal_kv_parked_(), 0l, "... and frees their regions")
+            let first = sched_turn(tr, sch, 3l, ask_a).cached
+            let second = sched_turn(tr, sch, 4l, ask_b).cached
+            let again = sched_turn(tr, sch, 5l, ask_a).cached
+            t |> equal(first, 0l, "the first conversation after the drop is prefilled whole")
+            t |> success(second >= long_length(opening) - 1l, "the second takes the {long_length(opening)}-row opening off it ({second} rows)")
+            t |> equal(again, long_length(ask_a) - 1l, "the first asked again finds all its rows: the second copied them and took no region")
+            delete sch
+        }
+        set_device_pool_pin_(pin)
+        delete ask_colors
+        delete ask_fruit
+        delete opening
+        delete tail_a
+        delete tail_b
+        delete ask_a
+        delete ask_b
+    }
+}
+
 //! A ringed model's eviction (`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy`): a parked claim whose tokens open a longer
 //! claim whose ring has passed them is not held elsewhere, so a fresh conversation takes the least recently used region and the
 //! short claim's prompt asked again finds its rows.
@@ -2042,6 +2086,8 @@ def metal_llama_1b_cells(t : T?; var tr : Model) {
         "llama", tr, METAL_ROW_CTX, @@per_row_tick_sampled)
     metal_cell(t, "a parked Metal session's rows are adopted by a fresh one with no prefill, and a claim is spent, bounded and mortal (Llama-3.2-1B Q8)",
         "llama", tr, METAL_ROW_CTX, @@device_park_adopt)
+    metal_cell(t, "a cache drop frees the parked regions for the conversations after it (Llama-3.2-1B Q8)",
+        "llama", tr, METAL_ROW_CTX, @@device_drop_frees)
     metal_cell(t, "a parked claim dies with its region and a pinned Metal session's region is taken by no outsider (Llama-3.2-1B Q8)",
         "llama", tr, METAL_ROW_CTX, @@device_pin_and_claim_loss)
     metal_cell(t, "a region asked while the arena's one is held grows the arena, and the holder's rows stand (Llama-3.2-1B Q8)",
