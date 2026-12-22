@@ -32,4 +32,5 @@ namespace das {
     void addNewModules ( ModuleGroup & libGroup, ProgramPtr program );
     void recordCompiledModule ( AstSerializer * write, const FileAccessPtr & access, const string & fileName,
         const ProgramPtr & program, Module * module );
+    bool isBuiltinModulePresent ( const string & name );
 }

@@ -116,8 +116,6 @@ namespace das
 
     typedef vector<AnnotationDeclarationPtr> AnnotationList;
 
-    AnnotationList cloneAnnotationList ( const AnnotationList & list );
-
     class DAS_API Enumeration : public gc_node {
     public:
         struct EnumEntry {
@@ -1864,13 +1862,7 @@ namespace das
         bool                        aliasesChecked = false;
     };
 
-    // the shared capture/validate stat for Program::moduleCacheDependencies: size -1 + hash 0
-    // when the input is absent (file unreadable, variable unset, flag not given), else (byte
-    // size, hash_block64 of the content - the file's bytes, the variable's value, the flag's
-    // occurrences)
-    DAS_API void statAndHashFileDependency ( const string & path, int64_t & size, uint64_t & hash );
     DAS_API void pinModuleCacheDependency ( Program * program, const string & path );
-    DAS_API bool isBuiltinModulePresent ( const string & name );
 
     // access function from class adapter
     DAS_API int adapt_field_offset ( const char * fName, const StructInfo * info );

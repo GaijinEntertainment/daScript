@@ -671,6 +671,12 @@ namespace das {
         return Module::requireEx(name, true) != nullptr || guardModuleAvailable(name);
     }
 
+    // the shared capture/validate stat for Program::moduleCacheDependencies: size -1 + hash 0
+    // when the input is absent (file unreadable, variable unset, flag not given), else (byte
+    // size, hash_block64 of the content - the file's bytes, the variable's value, the flag's
+    // occurrences)
+    static void statAndHashFileDependency ( const string & path, int64_t & size, uint64_t & hash );
+
     void pinModuleCacheDependency ( Program * program, const string & path ) {
         int64_t size = -1;
         uint64_t hash = 0;
@@ -704,7 +710,7 @@ namespace das {
 #endif
     }
 
-    void statAndHashFileDependency ( const string & path, int64_t & size, uint64_t & hash ) {
+    static void statAndHashFileDependency ( const string & path, int64_t & size, uint64_t & hash ) {
         size = -1;
         hash = 0;
         if ( path.compare(0, 4, "env:") == 0 ) {
