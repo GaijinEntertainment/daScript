@@ -8,7 +8,7 @@
 #include "daScript/simulate/debug_info.h"
 #include "daScript/simulate/aot_builtin_jobque.h"
 #include "daScript/misc/string_writer.h"
-#include "daScript/misc/env_cfg.h"
+#include "env_cfg.h"
 
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
@@ -308,6 +308,8 @@ namespace das {
         else cpu = slot % hw;
         SetCurrentThreadAffinityCpu(cpu, mode >= 2);
     }
+
+    static void SetCurrentThreadName ( const string & str );
 
     JobQue::JobQue()
         : mSleepMs(1)
@@ -1479,7 +1481,7 @@ namespace das {
 #include <pthread/qos.h>
 
 namespace das {
-    void SetCurrentThreadName ( const string & str ) {
+    static void SetCurrentThreadName ( const string & str ) {
         pthread_setname_np(str.c_str());
     }
 
@@ -1529,7 +1531,7 @@ typedef struct tagTHREADNAME_INFO
 
 namespace das {
     // http://msdn.microsoft.com/en-us/library/xcb2z8hs(VS.90).aspx
-    void SetCurrentThreadName ( const string & str ) {
+    static void SetCurrentThreadName ( const string & str ) {
         DWORD dwThreadID = GetCurrentThreadId();
         THREADNAME_INFO info;
         info.dwType = 0x1000;
@@ -1574,7 +1576,7 @@ namespace das {
 
 namespace das
 {
-    void SetCurrentThreadName ( const string & str ) {
+    static void SetCurrentThreadName ( const string & str ) {
         pthread_setname_np(pthread_self(), str.c_str());
     }
 
@@ -1614,7 +1616,7 @@ namespace das
 
 namespace das
 {
-    void SetCurrentThreadName ( const string & ) {}
+    static void SetCurrentThreadName ( const string & ) {}
     void SetCurrentThreadPriority ( JobPriority ) {}
     void SetCurrentThreadAffinityCpu ( int, bool ) {}
     int GetCurrentProcessorIndex () { return -1; }
