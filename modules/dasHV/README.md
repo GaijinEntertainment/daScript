@@ -1,7 +1,7 @@
 # dasHV - bindings for HV - cross platform network library
 
 ## PREREQUISITES:
-- **OpenSSL** (works with `3.5.1`)
+- **OpenSSL** (works with `3.5.1`), unless the build is configured without TLS (below)
 
 ## Installation:
 
@@ -32,6 +32,13 @@ If OpenSSL is missing on Windows it will be built from sources.
 *Troubleshooting:*
 - OpenSSL build requires Strawberry Perl
 - Under Ninja you may need to run under VS Developer Command Prompt to ensure all variables are set for OpenSSL build
+
+## Building without OpenSSL
+
+`-DDAS_HV_OPENSSL_DISABLED=ON` builds dasHV with no TLS library. HTTP and `ws://` work as usual, which is all
+that `daslang-live`, the watchdog and the MCP `live_*` tools use. There is no TLS on any platform:
+an `https://` request returns a null response, a `wss://` connection fails, `request_checked` returns an error, and
+`init_wss` with an HTTPS port panics and names the option. `has_tls()` tells a program which build it runs on.
 
 ## Bounded servers and deferred responses
 

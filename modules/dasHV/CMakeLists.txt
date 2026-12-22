@@ -1,15 +1,21 @@
 
 IF ((NOT DAS_HV_INCLUDED) AND ((NOT ${DAS_HV_DISABLED}) OR (NOT DEFINED DAS_HV_DISABLED)))
-    include(${PROJECT_SOURCE_DIR}/cmake/DasOpenSSL.cmake)
-    IF(NOT DAS_OPENSSL_FOUND)
-        MESSAGE(WARNING "dasHV disabled: ${DAS_OPENSSL_MISSING}. Pass -DDAS_HV_DISABLED=ON to silence this.")
-        SET(DAS_HV_DISABLED ON)
+    IF(NOT DAS_HV_OPENSSL_DISABLED)
+        include(${PROJECT_SOURCE_DIR}/cmake/DasOpenSSL.cmake)
+        IF(NOT DAS_OPENSSL_FOUND)
+            MESSAGE(WARNING "dasHV disabled: ${DAS_OPENSSL_MISSING}. Pass -DDAS_HV_OPENSSL_DISABLED=ON to build it without TLS, or -DDAS_HV_DISABLED=ON to silence this.")
+            SET(DAS_HV_DISABLED ON)
+        ENDIF()
     ENDIF()
 ENDIF()
 
 IF ((NOT DAS_HV_INCLUDED) AND ((NOT ${DAS_HV_DISABLED}) OR (NOT DEFINED DAS_HV_DISABLED)))
     SET(DAS_HV_INCLUDED TRUE)
-    MESSAGE(STATUS "dasHV module included.")
+    IF(DAS_HV_OPENSSL_DISABLED)
+        MESSAGE(STATUS "dasHV module included, without TLS (DAS_HV_OPENSSL_DISABLED).")
+    ELSE()
+        MESSAGE(STATUS "dasHV module included.")
+    ENDIF()
 
 	SET(DAS_HV_DIR ${PROJECT_SOURCE_DIR}/modules/dasHV)
 
@@ -38,11 +44,17 @@ IF ((NOT DAS_HV_INCLUDED) AND ((NOT ${DAS_HV_DISABLED}) OR (NOT DEFINED DAS_HV_D
 		-DCMAKE_POSITION_INDEPENDENT_CODE=ON
 		-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
 		-DCMAKE_LINKER=${CMAKE_LINKER}
-		-DWITH_OPENSSL=ON
-		-DOPENSSL_INCLUDE_DIR=${OPENSSL_INCLUDE_DIR}
-		-DOPENSSL_ROOT_DIR=${OPENSSL_ROOT_DIR}
-		-DOPENSSL_LIBRARIES="${OPENSSL_CRYPTO_LIBRARY};${OPENSSL_SSL_LIBRARY}"
 	)
+	IF(DAS_HV_OPENSSL_DISABLED)
+		LIST(APPEND HV_CMAKE_FLAGS -DWITH_OPENSSL=OFF)
+	ELSE()
+		LIST(APPEND HV_CMAKE_FLAGS
+			-DWITH_OPENSSL=ON
+			-DOPENSSL_INCLUDE_DIR=${OPENSSL_INCLUDE_DIR}
+			-DOPENSSL_ROOT_DIR=${OPENSSL_ROOT_DIR}
+			-DOPENSSL_LIBRARIES="${OPENSSL_CRYPTO_LIBRARY};${OPENSSL_SSL_LIBRARY}"
+		)
+	ENDIF()
 	# Forward the parent build's C/C++ + linker flags into the libhv sub-build so its
 	# stdlib/ABI matches daslang. Without this a libc++ host build (-stdlib=libc++, the
 	# wasm cross-compile host) leaves libhv on clang's default libstdc++, and the resulting
@@ -94,7 +106,7 @@ IF ((NOT DAS_HV_INCLUDED) AND ((NOT ${DAS_HV_DISABLED}) OR (NOT DEFINED DAS_HV_D
 		LIST(APPEND HV_CMAKE_FLAGS -DBUILD_FOR_MT=ON)
 	ENDIF()
     set(HV_BUILD_DEPENDENCIES)
-    if(TARGET openssl_build)
+    if(TARGET openssl_build AND NOT DAS_HV_OPENSSL_DISABLED)
         list(APPEND HV_BUILD_DEPENDENCIES openssl_build)
     endif()
 	ExternalProject_Add(
@@ -146,16 +158,23 @@ IF ((NOT DAS_HV_INCLUDED) AND ((NOT ${DAS_HV_DISABLED}) OR (NOT DEFINED DAS_HV_D
 
 	ADD_MODULE_CPP(HV)
 	ADD_MODULE_LIB(libDasModuleHV dasModuleHV ${DAS_HV_MODULE_SRC} ${DAS_HV_MODULE_PLATFORM_SRC})
+	FUNCTION(DAS_HV_LINK_SYSTEM_LIBS target)
+		IF(NOT DAS_HV_OPENSSL_DISABLED)
+			das_link_openssl(${target})
+		ELSEIF(WIN32)
+			TARGET_LINK_LIBRARIES(${target} PRIVATE ws2_32)
+		ENDIF()
+	ENDFUNCTION()
 	MACRO(SETUP_HV lib)
 		TARGET_INCLUDE_DIRECTORIES(${lib} SYSTEM PRIVATE "${DAS_HV_DIR}/hv/$<CONFIG>/include")
 		# ARCHITECTURE.md, the section "libhv is linked in one group with OpenSSL"
-		IF(MSVC OR APPLE)
+		IF(MSVC OR APPLE OR DAS_HV_OPENSSL_DISABLED)
 			TARGET_LINK_LIBRARIES(${lib} PRIVATE ${HV_LIBRARIES})
 		ELSE()
 			TARGET_LINK_LIBRARIES(${lib} PRIVATE
 				"$<LINK_GROUP:RESCAN,${HV_LIBRARIES},${OPENSSL_LIBRARIES_FILES}>")
 		ENDIF()
-        das_link_openssl(${lib})
+        DAS_HV_LINK_SYSTEM_LIBS(${lib})
         if(APPLE)
             target_link_libraries(${lib} PRIVATE "-framework Security" "-framework CoreFoundation")
         endif()
@@ -165,7 +184,9 @@ IF ((NOT DAS_HV_INCLUDED) AND ((NOT ${DAS_HV_DISABLED}) OR (NOT DEFINED DAS_HV_D
 	SETUP_HV(libDasModuleHV)
 	SETUP_HV(dasModuleHV)
 
-    das_copy_openssl_runtime(dasModuleHV dasHV)
+    IF(NOT DAS_HV_OPENSSL_DISABLED)
+        das_copy_openssl_runtime(dasModuleHV dasHV)
+    ENDIF()
 
 	ADD_MODULE_DAS_FROM_DESCRIPTOR(dashv dashv)
 
@@ -195,6 +216,8 @@ IF ((NOT DAS_HV_INCLUDED) AND ((NOT ${DAS_HV_DISABLED}) OR (NOT DEFINED DAS_HV_D
 
 	install(FILES ${DAS_HV_DIR}/HV.LICENSE DESTINATION ${DAS_INSTALL_DOCDIR} RENAME HV.LICENSE)
 	# OpenSSL is statically linked (MSVC) or shipped as DLLs (mingw) — Apache-2.0 notice must ride along
-	install(FILES ${DAS_HV_DIR}/OPENSSL.LICENSE DESTINATION ${DAS_INSTALL_DOCDIR} RENAME OPENSSL.LICENSE)
+	IF(NOT DAS_HV_OPENSSL_DISABLED)
+		install(FILES ${DAS_HV_DIR}/OPENSSL.LICENSE DESTINATION ${DAS_INSTALL_DOCDIR} RENAME OPENSSL.LICENSE)
+	ENDIF()
 
 ENDIF()

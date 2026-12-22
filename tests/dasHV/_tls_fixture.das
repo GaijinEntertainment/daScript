@@ -9,11 +9,15 @@ require daslib/strings_boost public
 require strings public
 
 def with_tls_fixture_mode(t : T?; mode : string; run : block<(root : string; dns_port, ip_port : int) : void>) {
+    let suffix = get_platform_name() == "windows" ? ".exe" : ""
+    let executable = "{dir_name(get_host_binary())}/hv_tls_fixture{suffix}"
+    if (!has_tls()) {
+        t |> success(!fexist(executable), "a build that makes the TLS fixture has TLS")
+        t->skip("dasHV is built without TLS")
+    }
     var error : string
     let root = create_temp_directory("dashv_tls", error)
     if (!empty(error)) { t |> failure(error); return }
-    let suffix = get_platform_name() == "windows" ? ".exe" : ""
-    let executable = "{dir_name(get_host_binary())}/hv_tls_fixture{suffix}"
     var arguments <- [executable, root]
     with_process(arguments) $(var process) {
         let started = ref_time_ticks()

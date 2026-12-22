@@ -1,4 +1,5 @@
-# Verified client TLS, platform trust anchors and bounded HTTP response parsing.
+# Verified client TLS, platform trust anchors, bounded HTTP response parsing, and the backend
+# of a build without TLS.
 
 das_hv_patch_begin("ssl/openssl.c")
 das_hv_hunk([=[
@@ -331,5 +332,32 @@ int HttpRequest::RedirectTo(const std::string& location) {
 }
 
 void HttpRequest::ParseUrl() {
+]=])
+das_hv_patch_end()
+
+# modules/dasHV/ARCHITECTURE.md#no-tls-build
+das_hv_patch_begin("ssl/hssl.h")
+das_hv_hunk([=[
+#ifdef OS_WIN
+    #define WITH_WINTLS
+    #ifdef _MSC_VER
+        #pragma comment(lib, "secur32.lib")
+        #pragma comment(lib, "crypt32.lib")
+    #endif
+#elif defined(OS_DARWIN)
+    #define WITH_APPLETLS
+#else
+    #define HV_WITHOUT_SSL
+#endif
+]=] [=[
+    #define HV_WITHOUT_SSL
+]=])
+das_hv_patch_end()
+
+das_hv_patch_begin("ssl/nossl.c")
+das_hv_hunk([=[
+    fprintf(stderr, "Please recompile WITH_SSL.\n");
+]=] [=[
+    fprintf(stderr, "dasHV is built without TLS (DAS_HV_OPENSSL_DISABLED): https:// and wss:// fail\n");
 ]=])
 das_hv_patch_end()

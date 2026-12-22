@@ -36,6 +36,7 @@ option(DAS_LLVM_DISABLED "Disable dasLLVM (llvm bindings)" OFF)
 option(DAS_CUDA_DISABLED "Disable dasCUDA (CUDA driver + NVRTC late externs and the CUDA C emitter; pure das, no toolkit at build time; 64-bit hosts only)" OFF)
 option(DAS_SMT_DISABLED "Disable dasSMT (Z3 SMT solver bindings)" ON)
 option(DAS_HV_DISABLED "Disable dasHV (websokets,http server and client)" OFF)
+option(DAS_HV_OPENSSL_DISABLED "Build dasHV without OpenSSL: plain HTTP and WebSocket only, every https:// and wss:// call fails" OFF)
 option(DAS_GLFW_DISABLED "Disable dasGLFW (GLFW window for graphics apps)" OFF)
 option(DAS_IMGUI_DISABLED "Disable dasImgui (Dear ImGui bindings + widget DSL; needs dasGlfw + dasClipboard)" OFF)
 # Apple builds run Vulkan only through MoltenVK, whose compute limits decline the kernels the

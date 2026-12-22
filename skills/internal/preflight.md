@@ -65,7 +65,7 @@ working-tree copy.
 | Workflow | Trigger | Jobs |
 |---|---|---|
 | `build.yml` (per-PR) | every PR commit (`pull_request`) + pushes to `master`, `workflow_dispatch` | `build` matrix (`build_matrix.yml`, lane `build`: Debug + Release on linux (linux Debug prints vector lanes with `", "`, a host's separator), linux_arm, darwin15, darwin26; windows 32 Release, windows 64 Release (self-hosted label `dasci-win` - section `Self-hosted runners`)), `bundle_smoke`, `build_linux_gcc` |
-| `nightly.yml` | `schedule` cron (daily 02:00 UTC), `workflow_dispatch`, and a `pull_request` whose body says `#nightly`, that carries `run-nightly` / `nightly-failure`, or that changes a file under `include/` or `src/` | `build` matrix (`build_matrix.yml`, lane `build_nightly`: the per-PR Release cells running `run_build_nightly` - the full AOT sweep and the three backend sweeps - plus the sanitizer cells - each three jobs, `tests`, `slow`, `backend`; `tests` and `backend` share one sccache slot, `slow` keeps its own - the fast-math cell, which runs `run_build` alone, and windows 64 Debug, which compiles and runs no test), `build_windows_relwithdebinfo_nightly`, `build_windows_release_llvm_nightly`, `build_windows_mingw`, `build_windows_clangcl`, `dasllama_seed` (the linux and macOS sccache slots of `dasllama_server_release.yml`; never on a pull request), and calls to `extended_checks.yml` (lane `extended_nightly`, and `extended_seed` when the linux job runs on the self-hosted runner), `nightly_daspkg_index.yml`, `nightly_imgui.yml`, `nightly_playground.yml` and `nightly_vulkan.yml` - the only cron. `nightly_playground.yml` drives the deployed site, which no pull request's tree reaches before a deploy, so a pull request armed only by its `include/` or `src/` paths does not run it; the cron, a manual run and a pull request armed by tag or label do. Breaks surface within ~24 h, not at PR time |
+| `nightly.yml` | `schedule` cron (daily 02:00 UTC), `workflow_dispatch`, and a `pull_request` whose body says `#nightly`, that carries `run-nightly` / `nightly-failure`, or that changes a file under `include/` or `src/` | `build` matrix (`build_matrix.yml`, lane `build_nightly`: the per-PR Release cells running `run_build_nightly` - the full AOT sweep and the three backend sweeps - plus the sanitizer cells - each three jobs, `tests`, `slow`, `backend`; `tests` and `backend` share one sccache slot, `slow` keeps its own - the fast-math cell, which runs `run_build` alone, and windows 64 Debug, which compiles and runs no test), `build_windows_relwithdebinfo_nightly`, `build_windows_release_llvm_nightly`, `build_windows_mingw`, `build_windows_clangcl`, `build_windows_hv_no_openssl`, `dasllama_seed` (the linux and macOS sccache slots of `dasllama_server_release.yml`; never on a pull request), and calls to `extended_checks.yml` (lane `extended_nightly`, and `extended_seed` when the linux job runs on the self-hosted runner), `nightly_daspkg_index.yml`, `nightly_imgui.yml`, `nightly_playground.yml` and `nightly_vulkan.yml` - the only cron. `nightly_playground.yml` drives the deployed site, which no pull request's tree reaches before a deploy, so a pull request armed only by its `include/` or `src/` paths does not run it; the cron, a manual run and a pull request armed by tag or label do. Breaks surface within ~24 h, not at PR time |
 | `build_matrix.yml` | `workflow_call` from `build.yml` and `nightly.yml`, with the lane | the build matrix job - section below |
 | `nightly_imgui.yml` | `workflow_call` from `nightly.yml` + `workflow_dispatch` | dasImgui playwright suite on ubuntu + macos - section below |
 | `extended_checks.yml` (per-PR) | every PR, a push to `master`, `workflow_dispatch` | linux x86_64, ALL release modules ON: one job, `pr`, on the self-hosted label `dasci` (`ci/ci_matrix.py extended` - section `Self-hosted runners`), or two, `core` and `modules`, when the run goes to hosted runners (`ci/ci_matrix.py extended_hosted`); plus small ubuntu jobs with no build (`commit_messages` and the others) - sections below |
@@ -309,6 +309,18 @@ clang-cl /Zs /EHsc /std:c++17 -Iinclude -I3rdparty/fmt/include -I3rdparty/uripar
 
 `-Ibuild/include` matters - the configure-generated `modules/external_*.inc`
 headers live there, and TUs like `src/simulate/fs_file_info.cpp` include them.
+
+## nightly.yml - build_windows_hv_no_openssl
+
+Builds dasHV with `DAS_HV_OPENSSL_DISABLED=ON` and runs `tests/dasHV` on it: the TLS tests skip, and
+`build_without_tls_fails_every_https_call` runs nowhere else. All build dirs of one source tree share
+`modules/dasHV/hv` and the shared modules, so mirror it in a separate worktree:
+
+| CI step | Local mirror | Notes |
+|---|---|---|
+| Build: dasHV without OpenSSL | `cmake -B build-notls -G Ninja -DCMAKE_BUILD_TYPE=Release -DDAS_HV_OPENSSL_DISABLED=ON -DDAS_LTO_DISABLED=ON -DDAS_LLVM_DISABLED=ON`, then `cmake --build build-notls --target daslang dasModuleHV watchdog` | CI also turns off the modules the tests do not need |
+| Check: the build has no TLS | a script that panics when `has_tls()` is true | a build that got TLS from anywhere would skip the no-TLS test, and the lane would stay green |
+| Test: dasHV without OpenSSL | `bin/daslang dastest/dastest.das -- --test tests/dasHV` | |
 
 ## extended_checks.yml
 

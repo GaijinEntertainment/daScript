@@ -621,11 +621,67 @@ def server_without_https_port_reports_none(t : T?) {
 
 [test(description = "A server given an HTTPS port reports that port")]
 def server_with_https_port_reports_it(t : T?) {
+    if (!has_tls()) {
+        t->skip("dasHV is built without TLS")
+    }
     var server = new RouteTestServer()
     server->init_wss(0, 8443)
     t |> equal(server->bound_https_port(), 8443)
     server->cleanup()
     unsafe {
         delete server
+    }
+}
+
+class OpenProbeClient : HvWebSocketClient {
+    opened : bool
+    def override onOpen { opened = true }
+    def override onClose { }
+    def override onMessage(msg : string#) { }
+}
+
+def private websocket_opens(url : string) : bool {
+    var client = new OpenProbeClient()
+    client->init(url)
+    for (_ in range(500)) {
+        client->process_event_que()
+        break if (client.opened)
+        sleep(1u)
+    }
+    let opened = client.opened
+    unsafe {
+        delete client
+    }
+    return opened
+}
+
+[test(description = "Without TLS an HTTPS port is refused by name, and https and wss calls fail")]
+def build_without_tls_fails_every_https_call(t : T?) {
+    if (has_tls()) {
+        t->skip("dasHV is built with TLS")
+    }
+    var server = new RouteTestServer()
+    var panic_text = ""
+    try {
+        server->init_wss(0, 8443)
+    } recover {
+        panic_text = clone_string(this_context().last_exception)
+    }
+    t |> success(find(panic_text, "DAS_HV_OPENSSL_DISABLED") >= 0, panic_text)
+    unsafe {
+        delete server
+    }
+    with_test_server(type<RouteTestServer>) $(base_url) {
+        GET(replace(base_url, "http://", "https://") + "/hello") $(resp) {
+            t |> success(resp == null, "the request never goes out in plaintext")
+        }
+        with_http_request() $(var request) {
+            request.url := replace(base_url, "http://", "https://") + "/hello"
+            request.timeout = 3
+            let checked = request_checked(request, "", 64) $(_response) { }
+            t |> success(checked != 0, "request_checked fails")
+        }
+        t |> success(websocket_opens(replace(base_url, "http://", "ws://")), "ws:// opens")
+        t |> success(!websocket_opens(replace(base_url, "http://", "wss://")), "wss:// fails")
     }
 }

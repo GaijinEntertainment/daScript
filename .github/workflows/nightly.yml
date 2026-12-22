@@ -761,6 +761,58 @@ jobs:
           | while read -r id; do gh cache delete "$id" -R ${{ github.repository }}; done
         true
 
+  build_windows_hv_no_openssl:
+  ###########################################################
+  # Windows, because libhv without OpenSSL would pick SChannel there, which accepts any
+  # certificate.
+  ###########################################################
+    needs: pre_job
+    if: needs.pre_job.outputs.nightly == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+    - name: "SCM Checkout"
+      uses: actions/checkout@v4
+
+    - name: "Install CMake and Ninja"
+      uses: lukka/get-cmake@latest
+
+    - name: "Set up MSVC environment"
+      uses: ilammy/msvc-dev-cmd@v1
+      with:
+        arch: x64
+
+    - name: "Build: dasHV without OpenSSL"
+      run: |
+        set -eux
+        cmake --no-warn-unused-cli -B build-notls -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          -DDAS_HV_OPENSSL_DISABLED=ON -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON -DDAS_LTO_DISABLED=ON \
+          -DDAS_LLVM_DISABLED=ON -DDAS_GLFW_DISABLED=ON -DDAS_IMGUI_DISABLED=ON \
+          -DDAS_AUDIO_DISABLED=ON -DDAS_VULKAN_DISABLED=ON -DDAS_CUDA_DISABLED=ON
+        cmake --build build-notls --target daslang dasModuleHV watchdog --parallel
+
+    - name: "Check: the build has no TLS"
+      run: |
+        set -eux
+        cat > no_tls_check.das <<'EOF'
+        options gen2
+        require dashv
+        [export]
+        def main() {
+            if (has_tls()) {
+                panic("TLS is on")
+            }
+            print("no TLS\n")
+        }
+        EOF
+        ./bin/daslang no_tls_check.das | tee no_tls_check.log
+        grep -q '^no TLS' no_tls_check.log
+
+    - name: "Test: dasHV without OpenSSL"
+      run: ./bin/daslang dastest/dastest.das -- --color --failures-only --timeout 1200 --test tests/dasHV
+
   nightly_issue:
     needs:
       - build
@@ -775,6 +827,7 @@ jobs:
       - build_windows_release_llvm_nightly
       - build_windows_mingw
       - build_windows_clangcl
+      - build_windows_hv_no_openssl
     if: failure() && github.event_name == 'schedule'
     permissions:
       issues: write
