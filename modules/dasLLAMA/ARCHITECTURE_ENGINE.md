@@ -148,23 +148,25 @@ the module declares every such buffer `@exact_size` and sizes it through a reser
   a backend), which each GPU drafter driver registers at init and which read as "no assistant" where no
   driver took the trunk - `mtp_capable_` is what a scheduler's `mtp` asks for, a NextN head of the
   model's own or an attached drafter, so a head-less target speculates once attached and never before.
-- **`dasllama_sampling.das`** - token sampling and the generation drivers: the sampler over
-  `dasllama_common`'s `SamplingParams`. A top-k within `SAMPLE_TOPK_FAST_CAP` is a candidate-list
+- **`dasllama_sampler.das`** - a stream's sampler with no engine under it: `SamplingParams`, the abstract `TokenConstraint`, and
+  `SamplerState` - the standing logits, the draw's seed, the recent tokens and the scratch. `sample_next` picks the next token
+  from them. A `Session` is a `SamplerState`.
+- **`dasllama_sampling.das`** - a `Session`'s sampling and the generation drivers, over `dasllama_sampler`'s pick. A top-k within `SAMPLE_TOPK_FAST_CAP` is a candidate-list
   sampler - one pass over the row selects the k largest logits into a heap (ties at the k-th all
   survive), and the temperature, softmax, nucleus and min-p cuts and the one draw run over those
-  survivors in `Session.cand`, so a sampled decode costs what a greedy one does at a 250K vocab;
+  survivors in `SamplerState.cand`, so a sampled decode costs what a greedy one does at a 250K vocab;
   top-k off or past the cap takes the vocab-wide reference path, which is also the fast path's
   parity oracle in `tests/test_sampling.das`. It registers the accept walk's row judge
   (`register_mtp_judge`) and the rejection-sampling drafter's draw (`register_mtp_draft_draw`) at
   init, and those two registrations are the only way the engine reaches this file
-  (`ARCHITECTURE_GPU_MTP_ACCEPT.md#mtp-accept-modes`). A `Session` may carry a `TokenConstraint` (`dasllama_common`'s abstract class: `admits`
+  (`ARCHITECTURE_GPU_MTP_ACCEPT.md#mtp-accept-modes`). A `Session` may carry a `TokenConstraint` (`dasllama_sampler`'s abstract class: `admits`
   asks whether a token may come next, `admit_all` answers for the whole row, `commit` advances past the one emitted); the sampler never
   emits a token it refuses - the greedy pick probes the argmax, then the `CONSTRAINED_PROBE_K`
   largest, then the largest logit among the tokens one `admit_all` call admits (the lowest id of a tie), and the sampled path draws over its candidate list
   (capped at `SAMPLE_TOPK_FAST_CAP`, where an unconstrained draw past the cap takes the vocab-wide
   path) unconstrained first, one probe when the pick is admitted, and on a refused pick filters the
   list to the admitted candidates and draws again over them alone - and commits what it emits. A state no token extends is a dead end: the
-  sampler returns -1, sets `Session.constrain_dead` and commits nothing, and every caller that
+  sampler returns -1, sets `SamplerState.constrain_dead` and commits nothing, and every caller that
   feeds tokens back (the generation drivers, the scheduler) stops there instead of feeding -1. A
   constrained stream reads as sampled (`Session.sampled`), since its pick can differ from the raw
   argmax, so every greedy-chain shortcut stands down for it. The engine knows only the class; the

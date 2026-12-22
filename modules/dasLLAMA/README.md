@@ -211,7 +211,8 @@ modules/dasLLAMA/
     dasllama_attn_prefill.das #   the CPU batch-attention prefill driver
     dasllama_qsa.das          #   the QSA indexer: an attention layer's picked keys
     dasllama_batch.das        #   batch decode — BatchWorkspace stepping over multiple sequences
-    dasllama_sampling.das     #   SamplingParams / Stats + the samplers (greedy, top-k, penalties)
+    dasllama_sampler.das      #   SamplingParams + the samplers (greedy, top-k, penalties) over a stream's logits, no engine
+    dasllama_sampling.das     #   a Session's sampling, Stats, the generation drivers
     dasllama_prefix.das       #   vLLM-style page-granular prefix cache over the paged KV pool
     dasllama_asr_types.das    #   the ASR floor types — AsrCaps/AsrTimestamps/TranscribeSegment (+ asr_ctx_guard); family files require this, never each other
     dasllama_audio_io.das     #   miniaudio decode (wav/mp3/flac/ogg -> 16 kHz mono f32) + mic capture

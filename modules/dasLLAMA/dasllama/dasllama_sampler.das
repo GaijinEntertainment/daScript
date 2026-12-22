@@ -1,0 +1,477 @@
+options gen2
+options _comment_hygiene = true
+options _dasllama_internal = true
+
+module dasllama_sampler shared public
+
+require dasllama/dasllama_lint public
+require dasllama/dasllama_math   // softmax, parallel_argmax
+require daslib/random
+require daslib/sort_boost   // the top-k selection heap
+require daslib/algorithm   // lower_bound: a candidate by id
+require math
+require daslib/cmp
+
+//! Sampling parameters. Defaults are greedy (temp = 0, all cutoffs/penalties off) — bit-identical
+//! to argmax. Cutoff order: top-k on logits, then top-p and min-p on the softmaxed probabilities.
+struct SamplingParams {
+    temp : float = 0.0             // <= 0 => greedy argmax; otherwise softmax temperature
+    top_k : int64 = 0l             // <= 0 or >= vocab => no top-k cutoff
+    top_p : float = 1.0            // nucleus: keep the smallest prob mass >= top_p (>= 1 = off)
+    min_p : float = 0.0            // drop tokens with prob < min_p * max prob (<= 0 = off)
+    penalty : float = 1.0          // multiplicative repetition penalty over recent tokens (1 = none; <= 0 treated as none)
+    presence_penalty : float = 0.0   // subtracted from the logit of every distinct token in the window
+    frequency_penalty : float = 0.0  // subtracted per occurrence in the window (OpenAI semantics)
+    penalty_last_n : int64 = 64l   // penalty window (most recent N generated tokens)
+}
+
+//! The token admission a constrained stream carries: `admits` asks whether a token may come next, `commit`
+//! advances past the token the sampler emitted; null = unconstrained. A dead end (nothing admitted) returns -1
+//! from the sampler with `SamplerState.constrain_dead` set; the mechanism is `ARCHITECTURE_ENGINE.md`'s sampler charter.
+class TokenConstraint {
+    def abstract admits(tok : int64) : bool
+    def abstract commit(tok : int64) : void
+    def admit_all(var ok : array<bool>) : void {
+        //! `ok[tok]` = `admits(tok)` for the whole row, in one call: a constraint that can answer for every
+        //! token at once overrides it
+        for (flag, tok in ok, count()) {
+            flag = admits(int64(tok))
+        }
+    }
+}
+
+//! The owner of a constraint: a request, then the stream that admits it. Freed with its holder, so no
+//! holder's finalizer needs `unsafe` for the pointer; a `SamplerState` only borrows the pointer.
+struct TokenConstraintBox {
+    @do_not_delete constraint : TokenConstraint?
+}
+
+def finalize(var b : TokenConstraintBox) {
+    unsafe {
+        delete b.constraint
+    }
+}
+
+//! One survivor of the sampler's top-k selection: the token and its logit, then its probability.
+struct SampleCand {
+    id : int64
+    v : float
+}
+
+//! No penalty of any kind is armed: a repetition penalty at or below zero counts as off (zero would
+//! inf/NaN the logits, and additive-penalty clients send it).
+def penalties_off(p : SamplingParams) : bool {
+    let rep = p.penalty > 0.0 && p.penalty != 1.0
+    return !rep && p.presence_penalty == 0.0 && p.frequency_penalty == 0.0
+}
+
+//! A sampler that is a bare argmax: temperature at or below zero and no penalty - the only sampler
+//! whose pick equals the raw argmax the greedy accept walk compares.
+def sampler_is_argmax(p : SamplingParams) : bool => p.temp <= 0.0 && penalties_off(p)
+
+//! What the next token is drawn from: a stream's logits, its recent tokens and its random state, with no model beside it.
+struct SamplerState {
+    logits : array<float>     // output logits (vocab_size)
+    rng : int4                // sampling RNG state (random_seed)
+    recent : array<int64>     // recently generated tokens, for the repetition penalty
+    @do_not_delete constrain : TokenConstraint?   //! the stream's token admission (null = none); the stream owns it
+    constrain_dead : bool     //! the last sample_ found no token the constraint admits and returned -1
+    @scratch @exact_size cand : array<SampleCand>   //! the top-k sampler's candidate list, a reused buffer: the k largest logits (ties at the k-th kept), ascending by id after selection
+    @scratch @exact_size cand_full : array<SampleCand>   //! a constrained draw's copy of the candidates' logits: the draw runs unconstrained first, and a refused pick refilters from this copy
+    @scratch @exact_size admitted : array<bool>   //! a constrained pick's whole-row answer: the tokens the constraint admits
+    sample_scratch : array<float>  // vocab-sized scratch for the reference sampler (top-k off)
+}
+
+//! The candidates a constrained draw probes before it walks the whole vocabulary.
+let CONSTRAINED_PROBE_K = 256l
+
+//! The widest top-k the candidate-list sampler serves; a wider (or absent) top-k takes the
+//! vocab-wide reference path - under a constraint it takes the candidate list at this cap instead,
+//! since a refused pick probes every candidate.
+let SAMPLE_TOPK_FAST_CAP = 1024l
+
+//! the nucleus selection's first width and the widest before the whole row is taken: a flat row past the cap pays one more pass
+let NUCLEUS_SELECT_K = 64l
+
+let NUCLEUS_SELECT_CAP = 4096l
+
+//! whether `id` occurs in `s.recent[pstart .. k)`
+def private recent_has_before(s : SamplerState; pstart, k : int; id : int64) : bool {
+    for (j in range(pstart, k)) {
+        return true if (s.recent[j] == id)
+    }
+    return false
+}
+
+//! the penalized ids of the last `penalty_last_n` of `s.recent`, each once with its count in that window: `blk(id, count)`
+def each_penalized(s : SamplerState; params : SamplingParams; blk : block<(id : int64; cnt : int) : void>) {
+    let n = length(s.recent)
+    let win = int(params.penalty_last_n)
+    let pstart = n > win ? n - win : 0
+    for (k in range(pstart, n)) {
+        let id = s.recent[k]
+        continue if (recent_has_before(s, pstart, k, id))
+        var cnt = 1
+        for (j in range(k + 1, n)) {
+            if (s.recent[j] == id) {
+                cnt++
+            }
+        }
+        blk |> invoke(id, cnt)
+    }
+}
+
+//! logit `v` of a token seen `cnt` times in the window under `params`: multiplicative, then presence + frequency * count
+def penalized(params : SamplingParams; v : float; cnt : int) : float {
+    var r = v
+    if (params.penalty > 0.0 && params.penalty != 1.0) {
+        r = r > 0.0 ? r / params.penalty : r * params.penalty
+    }
+    return r - (params.presence_penalty + params.frequency_penalty * float(cnt))
+}
+
+//! penalties over the last `penalty_last_n` of `s.recent` onto the row at `off` in `row`
+def apply_penalties(s : SamplerState; params : SamplingParams; var row : array<float>; off : int64) {
+    return if (penalties_off(params))
+    each_penalized(s, params) $(id : int64; cnt : int) {
+        row[off + id] = penalized(params, row[off + id], cnt)
+    }
+}
+
+// the first candidate the constraint admits, in logit order, committed; -1 when it admits none
+def private first_admitted(var s : SamplerState) : int64 {
+    sort(s.cand) $(x, y : SampleCand) : bool { return cand_precedes(x, y) }
+    for (c in s.cand) {
+        if (s.constrain->admits(c.id)) {
+            s.constrain->commit(c.id)
+            return c.id
+        }
+    }
+    return -1l
+}
+
+// the best admitted token of the row: the argmax when it passes, else the row's k largest in logit order,
+// else the largest logit among every token the constraint admits, asked in one call (the lowest id of a
+// tie; the row is read, not written); the winner is committed. -1 and `constrain_dead` when nothing is admitted.
+def constrained_pick(var s : SamplerState; vocab : int64) : int64 {
+    let best = parallel_argmax(s.logits, vocab)
+    if (s.constrain->admits(best)) {
+        s.constrain->commit(best)
+        return best
+    }
+    select_top_k(s, s.logits, 0l, vocab, min(CONSTRAINED_PROBE_K, vocab))
+    let near = first_admitted(s)
+    if (near >= 0l) {
+        return near
+    }
+    s.admitted |> reserve(vocab)
+    s.admitted |> resize_no_init(vocab)   // admit_all writes every entry
+    s.constrain->admit_all(s.admitted)
+    var far = -1l
+    for (flag, i in s.admitted, count()) {
+        if (flag && (far < 0l || s.logits[i] > s.logits[far])) {
+            far = int64(i)
+        }
+    }
+    if (far < 0l) {
+        s.constrain_dead = true
+    } else {
+        s.constrain->commit(far)
+    }
+    return far
+}
+
+def cand_precedes(x, y : SampleCand) : bool => x.v > y.v   // the heap's root is the smallest survivor
+
+//! the index of `id` in `s.cand` (id ascending), -1 where it holds none
+def cand_index(s : SamplerState; id : int64) : int {
+    let at = lower_bound(s.cand, id) $(c : SampleCand const -&; v : int64) : bool { return c.id < v }
+    return at < length(s.cand) && s.cand[at].id == id ? at : -1
+}
+
+//! the `k`-th largest `v` over `s.cand` (`s.cand_full` the sorted copy afterwards)
+def cand_kth(var s : SamplerState; k : int) : float {
+    s.cand_full |> reserve(length(s.cand))
+    s.cand_full |> resize(length(s.cand))
+    for (c, i in s.cand, count()) {
+        s.cand_full[i] = c
+    }
+    sort(s.cand_full) $(x, y : SampleCand) : bool { return cand_precedes(x, y) }
+    return s.cand_full[min(k, length(s.cand_full)) - 1].v
+}
+
+//! `s.cand` narrowed in place to the entries at or above `kth` (ties kept), its order kept
+def keep_cands_from(var s : SamplerState; kth : float) {
+    var kept = 0
+    for (c in s.cand) {
+        if (c.v >= kth) {
+            s.cand[kept] = c
+            kept++
+        }
+    }
+    s.cand |> reserve(kept)
+    s.cand |> resize(kept)
+}
+
+//! every `s.cand` entry under `thr` cut to 0
+def cut_cands_under(var s : SamplerState; thr : float) {
+    for (c in s.cand) {
+        if (c.v < thr) {
+            c.v = 0.0
+        }
+    }
+}
+
+//! the min-p floor over `s.cand` (probabilities in `v`): `min_p` of the largest
+def cand_min_p_thr(s : SamplerState; min_p : float) : float {
+    var maxp = 0.0
+    for (c in s.cand) {
+        maxp = max(maxp, c.v)
+    }
+    return min(min_p, 1.0) * maxp
+}
+
+//! Fill `s.cand` with every id whose logit is >= the k-th largest in the row, ascending by id
+//! (ties at the k-th value all survive, as the reference's `< kth` mask keeps them).
+def select_top_k(var s : SamplerState; row : array<float>; off, vocab, k : int64) {
+    s.cand |> clear()
+    for (i in range64(vocab)) {
+        let v = row[off + i]
+        if (long_length(s.cand) < k) {
+            s.cand |> push(SampleCand(id = i, v = v))
+            push_heap(s.cand) $(x, y : SampleCand) : bool { return cand_precedes(x, y) }
+        } elif (v > s.cand[0].v) {
+            pop_heap(s.cand) $(x, y : SampleCand) : bool { return cand_precedes(x, y) }
+            s.cand[length(s.cand) - 1] = SampleCand(id = i, v = v)
+            push_heap(s.cand) $(x, y : SampleCand) : bool { return cand_precedes(x, y) }
+        }
+    }
+    let kth = s.cand[0].v
+    s.cand |> clear()
+    for (i in range64(vocab)) {
+        if (row[off + i] >= kth) {
+            s.cand |> push(SampleCand(id = i, v = row[off + i]))
+        }
+    }
+}
+
+//! Temperature, softmax, the nucleus and min-p cuts and one draw over `s.cand` (logits in `v` on
+//! entry, probabilities on exit); the same arithmetic as the reference over the survivors alone.
+def sample_candidates(var s : SamplerState; params : SamplingParams) : int64 {
+    cut_candidates(s, params)
+    return draw_candidates(s)
+}
+
+//! one draw over `n` weights `w(i)` (a cut entry at 0), the cdf walked in index order: the index the draw crosses at, else the last positive
+def cdf_draw(var s : SamplerState; n : int64; w : block<(i : int64) : float>) : int64 {
+    var total = 0.0
+    for (i in range64(n)) {
+        total += w |> invoke(i)
+    }
+    let r = random_float(s.rng) * total
+    var cdf = 0.0
+    var last = 0l
+    for (i in range64(n)) {
+        let wi = w |> invoke(i)
+        continue if (wi <= 0.0)
+        last = i
+        cdf += wi
+        return i if (r < cdf)
+    }
+    return last
+}
+
+//! one draw over `s.cand`'s surviving mass (probabilities in `v`, a cut token at 0)
+def draw_candidates(var s : SamplerState) : int64 {
+    let at = cdf_draw(s, long_length(s.cand)) $(i : int64) : float { return s.cand[i].v }
+    return s.cand[at].id
+}
+
+//! the cuts over `s.cand` with no draw: temperature, softmax, the nucleus and min-p (logits in `v` on entry, probabilities on
+//! exit, a cut token at 0)
+def cut_candidates(var s : SamplerState; params : SamplingParams) {
+    let inv = 1.0 / params.temp
+    var mx = -1.0e30
+    for (c in s.cand) {
+        c.v *= inv
+        mx = max(mx, c.v)
+    }
+    var sum = 0.0
+    for (c in s.cand) {
+        c.v = exp(max(c.v - mx, -80.0))
+        sum += c.v
+    }
+    let inv_sum = 1.0 / sum
+    for (c in s.cand) {
+        c.v *= inv_sum
+    }
+    if (params.top_p < 1.0) {
+        // the survivors sorted by probability, largest first: the smallest prefix whose mass reaches top_p sets the cut
+        sort(s.cand) $(x, y : SampleCand) : bool { return cand_precedes(x, y) }
+        let target = max(params.top_p, 0.0)
+        var mass = 0.0
+        var cut = 0.0
+        for (c in s.cand) {
+            cut = c.v
+            mass += cut
+            break if (mass >= target)
+        }
+        cut_cands_under(s, cut)
+        sort(s.cand) <| cmp_by(_.id)
+    }
+    if (params.min_p > 0.0) {
+        cut_cands_under(s, cand_min_p_thr(s, params.min_p))
+    }
+}
+
+//! The vocab-wide sampler: temperature over the row, top-k as k max passes, softmax over the row,
+//! the nucleus cut over a sorted copy, min-p, and a CDF walk over the row. Serves a top-k the
+//! candidate list does not (off, or past SAMPLE_TOPK_FAST_CAP) and is the fast path's oracle.
+def sample_logits_row_reference(var s : SamplerState; params : SamplingParams; var row : array<float>; off, vocab : int64) : int64 {
+    if (params.temp <= 0.0) {
+        var mi = 0l
+        for (i in range64(1l, vocab)) {
+            if (row[off + i] > row[off + mi]) {
+                mi = i
+            }
+        }
+        return mi
+    }
+    cut_row_reference(s, params, row, off, vocab)
+    return draw_row_reference(s, row, off, vocab)
+}
+
+//! one draw over the row's surviving mass (probabilities in the row, a cut token at 0): the cuts zero probabilities without
+//! renormalizing, and the cdf accumulates in `total`'s order, so the walk always lands on a surviving token
+def draw_row_reference(var s : SamplerState; row : array<float>; off, vocab : int64) : int64
+    => cdf_draw(s, vocab) $(i : int64) : float { return row[off + i] }
+
+//! the nucleus's boundary probability: the smallest descending prefix whose mass reaches `target`, read off the row's largest
+//! `k` probabilities (ties kept, sorted; `k` doubling from NUCLEUS_SELECT_K while the prefix falls short, the whole row past
+//! NUCLEUS_SELECT_CAP) - every probability outside the set sits under the k-th, so the prefix found is the sorted row's own
+def private nucleus_cut(var s : SamplerState; row : array<float>; off, vocab : int64; target : float) : float {
+    var k = min(NUCLEUS_SELECT_K, vocab)
+    while (true) {
+        select_top_k(s, row, off, vocab, k)
+        sort(s.cand) $(x, y : SampleCand) : bool { return cand_precedes(x, y) }
+        var mass = 0.0
+        for (c in s.cand) {
+            mass += c.v
+            return c.v if (mass >= target)
+        }
+        return s.cand[length(s.cand) - 1].v if (k >= vocab)
+        k = min(k * 2l, k >= NUCLEUS_SELECT_CAP ? vocab : NUCLEUS_SELECT_CAP)
+    }
+    return 0.0
+}
+
+//! the vocab-wide cuts with no draw (a temperature above zero): the row's logits become its probabilities, a cut token at 0
+def cut_row_reference(var s : SamplerState; params : SamplingParams; var row : array<float>; off, vocab : int64) {
+    let inv = 1.0 / params.temp
+    for (i in range64(vocab)) {
+        row[off + i] *= inv
+    }
+    if (params.top_k > 0l && params.top_k < vocab) {
+        for (i in range64(vocab)) {
+            s.sample_scratch[i] = row[off + i]
+        }
+        var kth = -1.0e30
+        for (_j in range64(params.top_k)) {
+            var mx = -1.0e30
+            var mi = 0l
+            for (i in range64(vocab)) {
+                if (s.sample_scratch[i] > mx) {
+                    mx = s.sample_scratch[i]
+                    mi = i
+                }
+            }
+            kth = mx
+            s.sample_scratch[mi] = -1.0e30
+        }
+        for (i in range64(vocab)) {
+            if (row[off + i] < kth) {
+                row[off + i] = -1.0e30
+            }
+        }
+    }
+    softmax(unsafe(addr(row[off])), vocab)
+    if (params.top_p < 1.0) {
+        let cut = nucleus_cut(s, row, off, vocab, max(params.top_p, 0.0))
+        for (i in range64(vocab)) {
+            if (row[off + i] < cut) {
+                row[off + i] = 0.0
+            }
+        }
+    }
+    if (params.min_p > 0.0) {
+        var maxp = 0.0
+        for (i in range64(vocab)) {
+            maxp = max(maxp, row[off + i])
+        }
+        let thr = min(params.min_p, 1.0) * maxp
+        for (i in range64(vocab)) {
+            if (row[off + i] < thr) {
+                row[off + i] = 0.0
+            }
+        }
+    }
+}
+
+//! One token off the `vocab`-wide logits row at `off` in `row`, which is the sampler's scratch afterwards. A top-k within
+//! SAMPLE_TOPK_FAST_CAP runs every cut and the draw over its k survivors alone.
+def sample_row(var s : SamplerState; params : SamplingParams; var row : array<float>; off, vocab : int64) : int64 {
+    apply_penalties(s, params, row, off)
+    if (s.constrain != null && params.temp > 0.0 && off == 0l) {
+        //! a constrained draw over the k largest logits (a wider or absent top-k reads as the cap). With no nucleus or min-p cut the
+        //! draw goes first and a refused pick redraws over the admitted candidates - rejection sampling, the filtered draw's own
+        //! distribution at one probe a token; a cut must see the admitted set alone, so under one every candidate is probed first
+        let k = params.top_k > 0l ? min(params.top_k, SAMPLE_TOPK_FAST_CAP) : SAMPLE_TOPK_FAST_CAP
+        select_top_k(s, row, off, vocab, min(k, vocab))
+        let no_cut = params.top_p >= 1.0 && params.min_p <= 0.0
+        var first = -1l
+        if (no_cut) {
+            s.cand_full |> reserve(length(s.cand))
+            s.cand_full |> resize(length(s.cand))
+            for (c, i in s.cand, count()) {
+                s.cand_full[i] = c
+            }
+            first = sample_candidates(s, params)
+            if (s.constrain->admits(first)) {
+                s.constrain->commit(first)
+                return first
+            }
+        }
+        var kept = 0
+        for (c in no_cut ? s.cand_full : s.cand) {
+            if (c.id != first && s.constrain->admits(c.id)) {
+                s.cand[kept] = c
+                kept++
+            }
+        }
+        if (kept == 0) {
+            return constrained_pick(s, vocab)
+        }
+        s.cand |> reserve(kept)   // the list only shrinks here; the reserve is the exact-size contract's
+        s.cand |> resize(kept)
+        let tok = sample_candidates(s, params)
+        s.constrain->commit(tok)
+        return tok
+    }
+    if (params.temp > 0.0 && params.top_k > 0l && params.top_k < vocab && params.top_k <= SAMPLE_TOPK_FAST_CAP) {
+        select_top_k(s, row, off, vocab, params.top_k)
+        return sample_candidates(s, params)
+    }
+    return sample_logits_row_reference(s, params, row, off, vocab)
+}
+
+//! the penalized argmax of `s.logits`, or the best token the constraint admits
+def sample_greedy(var s : SamplerState; params : SamplingParams) : int64 {
+    let vocab = long_length(s.logits)
+    apply_penalties(s, params, s.logits, 0l)
+    return s.constrain != null ? constrained_pick(s, vocab) : parallel_argmax(s.logits, vocab)
+}
+
+//! The next token from `s.logits`, which it consumes; -1 with `constrain_dead` where the constraint admits none.
+[hot_path]   // once per generated token
+def sample_next(var s : SamplerState; params : SamplingParams) : int64 =>
+    params.temp <= 0.0 ? sample_greedy(s, params) : sample_row(s, params, s.logits, 0l, long_length(s.logits))

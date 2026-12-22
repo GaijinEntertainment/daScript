@@ -30,6 +30,7 @@ require ?das_metal dasllama/dasllama_metal_gemm  // [init]-only: registers the M
 require ?das_accelerate dasllama/dasllama_math_accelerate  // [init]-only: arms the "+AMX" float-batch override when DASLLAMA_ACCEL=1. Same Apple-only guard shape as the metal driver
 require dasllama/dasllama_gguf
 require dasllama/dasllama_tokenizer  // Model owns its tokenizer; load_model populates it
+require dasllama/dasllama_sampler public   // SamplerState, the half of a Session the next token is drawn from
 require dasllama/dasllama_chat_template public  // ModelText, the text half of a Model, and the chat templates an arch registers
 require dasllama/dasllama_par  // maybe_parallel_for (+ get_total_hw_jobs): thread the prefill attention over heads
 require dasllama/dasllama_tune  // [tuned]
@@ -1106,17 +1107,6 @@ def sel_land_rows(row0, nrows : int64; var dst : array<float>) {
     g_sel_landing.rows = 0l
     g_sel_fallbacks++
 }
-
-//! No penalty of any kind is armed: a repetition penalty at or below zero counts as off (zero would
-//! inf/NaN the logits, and additive-penalty clients send it).
-def penalties_off(p : SamplingParams) : bool {
-    let rep = p.penalty > 0.0 && p.penalty != 1.0
-    return !rep && p.presence_penalty == 0.0 && p.frequency_penalty == 0.0
-}
-
-//! A sampler that is a bare argmax: temperature at or below zero and no penalty - the only sampler
-//! whose pick equals the raw argmax the greedy accept walk compares.
-def sampler_is_argmax(p : SamplingParams) : bool => p.temp <= 0.0 && penalties_off(p)
 
 //! Whether a round's accept walk goes through the caller's sampler: one is pointed at, the row
 //! sampler is installed, and the sampler is not a bare argmax (a penalized greedy sampler picks a
@@ -3177,53 +3167,6 @@ def kv_pool_bytes(pool : KVPool) : int64 {
     return total
 }
 
-//! Sampling parameters. Defaults are greedy (temp = 0, all cutoffs/penalties off) — bit-identical
-//! to argmax. Cutoff order: top-k on logits, then top-p and min-p on the softmaxed probabilities.
-//! The sampler is dasllama_sampling's; the struct lives here so a Session can point at its caller's.
-struct SamplingParams {
-    temp : float = 0.0             // <= 0 => greedy argmax; otherwise softmax temperature
-    top_k : int64 = 0l             // <= 0 or >= vocab => no top-k cutoff
-    top_p : float = 1.0            // nucleus: keep the smallest prob mass >= top_p (>= 1 = off)
-    min_p : float = 0.0            // drop tokens with prob < min_p * max prob (<= 0 = off)
-    penalty : float = 1.0          // multiplicative repetition penalty over recent tokens (1 = none; <= 0 treated as none)
-    presence_penalty : float = 0.0   // subtracted from the logit of every distinct token in the window
-    frequency_penalty : float = 0.0  // subtracted per occurrence in the window (OpenAI semantics)
-    penalty_last_n : int64 = 64l   // penalty window (most recent N generated tokens)
-}
-
-//! The token admission a constrained stream carries: `admits` asks whether a token may come next, `commit`
-//! advances past the token the sampler emitted; null = unconstrained. A dead end (nothing admitted) returns -1
-//! from the sampler with `Session.constrain_dead` set; the mechanism is `ARCHITECTURE_ENGINE.md`'s sampler charter.
-class TokenConstraint {
-    def abstract admits(tok : int64) : bool
-    def abstract commit(tok : int64) : void
-    def admit_all(var ok : array<bool>) : void {
-        //! `ok[tok]` = `admits(tok)` for the whole row, in one call: a constraint that can answer for every
-        //! token at once overrides it
-        for (flag, tok in ok, count()) {
-            flag = admits(int64(tok))
-        }
-    }
-}
-
-//! The owner of a constraint: a request, then the stream that admits it. Freed with its holder, so no
-//! holder's finalizer needs `unsafe` for the pointer; a `Session` only borrows the pointer.
-struct TokenConstraintBox {
-    @do_not_delete constraint : TokenConstraint?
-}
-
-def finalize(var b : TokenConstraintBox) {
-    unsafe {
-        delete b.constraint
-    }
-}
-
-//! One survivor of the sampler's top-k selection: the token and its logit, then its probability.
-struct SampleCand {
-    id : int64
-    v : float
-}
-
 //! A Session's identity for its device-resident deltanet state; the finalizer drops the GPU tier's
 //! copies that state owns before its addresses can be reused.
 struct DnOwner {
@@ -3270,24 +3213,18 @@ struct DnSnapshot {
 }
 
 //! Per-step scratch buffers and the KV cache (allocated once, reused every token).
-struct Session {
+struct Session : SamplerState {
     // Stable identity for device-side mirrors (Metal decode KV mirror keys on it): monotonic per
     // context, assigned once in make_run_state. Address keying is unsound — schedulers churn
     // same-geometry sessions (ABA) and Stream erase memmoves Sessions. 0 = never assigned.
     uid : uint64
-    owner : SessionOwner      //! `uid` again: its finalizer, first of the fields, releases what the drivers key on it
+    owner : SessionOwner      //! `uid` again: its finalizer releases what the drivers key on it
     n_past : int64            // absolute position of the next token to eval (0 at session start); advanced by eval()
     // batched-prefill mask override: 0 = causal; > 0 = queries at [attn_uniform_lo, attn_uniform_end)
     // attend [the sliding-window floor, attn_uniform_end) — the non-causal image span (gemma vision);
     // queries outside stay causal. forward_prefill_embd sets/clears; prefill_attention + GPU guards read.
     attn_uniform_end : int64
     attn_uniform_lo : int64   // meaningful only while attn_uniform_end > 0
-    rng : int4                // sampling RNG state (seeded in make_run_state; reseed via set_seed)
-    recent : array<int64>     // recently generated tokens, for the repetition penalty
-    sample_scratch : array<float>  // vocab-sized scratch for the reference sampler (top-k off)
-    @scratch @exact_size cand : array<SampleCand>   //! the top-k sampler's candidate list, a reused buffer: the k largest logits (ties at the k-th kept), ascending by id after selection
-    @scratch @exact_size cand_full : array<SampleCand>   //! a constrained draw's copy of the candidates' logits: the draw runs unconstrained first, and a refused pick refilters from this copy
-    @scratch @exact_size admitted : array<bool>   //! a constrained pick's whole-row answer: the tokens the constraint admits
     sampled : bool            //! the last sample_'s pick can differ from the raw argmax (a temperature, a penalty at temp 0, or a constraint - not a bare argmax): the Metal driver's greedy chain stands down
     @do_not_delete spec_params : SamplingParams?   //! the caller's sampler, set before a speculative round for its accept walk to draw with; null or a bare argmax (temp <= 0, penalties off) keeps the argmax-match walk
     mtp_pre_drawn : bool           //! the accept walk drew this session's next token already: the next sample_ returns mtp_pre_tok and clears this
@@ -3303,8 +3240,6 @@ struct Session {
     mtp_depth_cap : int64          //! the deepest round this session's caller can take the drafts of (0 = the round's depth): a stream whose emitted tokens may queue a forced close takes depth 1
     pick_ready : bool              //! the driver landed the pick: the next sample_ returns pick_tok and clears this
     pick_tok : int64
-    @do_not_delete constrain : TokenConstraint?   //! the stream's token admission (null = none); the stream owns it
-    constrain_dead : bool     //! the last sample_ found no token the constraint admits and returned -1
     // last-generation timing, filled by the streaming generate() and read by stats()
     stat_n_prefill : int64    // prompt tokens prefilled
     stat_prefill_us : int64   // wall time to prefill the prompt (microseconds)
@@ -3323,7 +3258,6 @@ struct Session {
                               // the per-token forward() path threads over heads past the decode threshold
     @scratch att_b : array<float>      // batched prefill attention scores, one (start_pos+npos)-wide row PER HEAD
                               // so the head loop threads with no shared scratch (sized in forward_prefill)
-    logits : array<float>     // output logits (vocab_size)
     xq : array<int8>          // activation quantized to Q8 (sized max(dim, hidden_dim)) for the Q8·Q8 kernel
     xs : array<float>         // per-block activation scales (sized max(dim, hidden_dim) / 32)
     // q8_0-K decode query, quantized ONCE per token after RoPE (empty unless kv_dtype_k == q8_0;
