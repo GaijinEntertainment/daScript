@@ -3,6 +3,7 @@ options gen2
 require dastest/testing_boost public
 require tools/common
 require daslib/fio
+require daslib/clargs
 require strings
 
 // Unit tests for the MCP cross-tree guard (tools/common.das): a file whose absolute path is
@@ -80,5 +81,29 @@ def test_crosstree_guard(t : T?) {
         t |> success(find(guarded, ",]") < 0, "no trailing comma before the array close")
         var err : string
         t |> success(read_json(guarded, err) != null, "result still parses as JSON")
+    }
+}
+
+def private registered_tools(t : T?; flags : array<string>) : array<string> {
+    let root = get_das_root()
+    var args <- [get_host_binary(), "-dasroot", root, "-no-module-cache"]
+    args |> push_from(flags)
+    args |> push("{root}/utils/mcp/tests/_fixture_registry.das")
+    var output : string
+    let code = run_and_capture(args, output, 240.0)
+    t |> equal(code, 0, output)
+    return <- [for (line in split(output, "\n")); strip(line); where starts_with(line, "tool:")]
+}
+
+[test(description = "Without dasHV the server registers every tool but the live_* ones", timeout = 1200)]
+def test_registry_without_dashv(t : T?) {
+    let without_hv <- registered_tools(t, ["--disable-module", "dasHV"])
+    t |> success(!empty(without_hv))
+    t |> equal(find(join(without_hv, " "), "tool:live_"), -1)
+    if (has_module("dashv")) {
+        let with_hv <- registered_tools(t, array<string>())
+        let others <- [for (tool in with_hv); tool; where !starts_with(tool, "tool:live_")]
+        t |> success(length(others) < length(with_hv), "a build with dasHV has the live_* tools")
+        t |> equal(join(without_hv, " "), join(others, " "))
     }
 }
