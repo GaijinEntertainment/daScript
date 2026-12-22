@@ -177,8 +177,8 @@ family's file.**
 **Tool wire text (the text of a model's tool/function call, built or parsed) is produced only
 in `dasllama/dasllama_tools.das`.**
 
-**Engine, HTTP, or response-writing logic never lands in `dasllama/dasllama_scheduler.das`** -
-the forward loops and the model state stay in the other `dasllama/` files; HTTP, and the code
+**Engine, HTTP, or response-writing logic never lands in `modules/dasLLAMA_LLM/dasllama_llm/dasllama_scheduler.das`
+(repo root)** - the forward loops and the model state stay in `dasllama/`; HTTP, and the code
 that turns a step's output into the wire text a client reads, in `utils/dasllama-server` (repo
 root).
 

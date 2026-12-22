@@ -2452,14 +2452,12 @@ tools), and the
 Qwen3.5/3.6 `xml_function` codec - a replayed call's block, a reply's parse (content before the first block,
 an unterminated block, a nameless block, a malformed opener, a key written twice), and the values typed by the
 declared parameters (`tool_param_types`: a declared string stays text, a declared number or boolean goes bare).
-`test_scheduler.das` - model-free suite, `-jit` only; its model-free cells `test_take_within_stops` and `test_checkpoint_stops_plan`
-(a window's cut at the stop past a region's rows; the stops a region of fewer rows keeps, in the order given) and
-`test_scheduler_regions_refusal` (a scheduler over a model that holds no host weight plane refused at creation, by name,
-where its streams outnumber the device regions; one stream, or a model holding its planes, served), then the continuous-batching scheduler (dasllama_scheduler) against
-`generate()` references: the model-free cells here; the model cells, `_scheduler_cells.das`'s, and the Metal n-gram
+`test_scheduler.das` - model-free suite, `-jit` only: a scheduler over a loaded `Model` (the scheduler's own model-free tests are
+`modules/dasLLAMA_LLM/tests/`'s). `test_scheduler_regions_refusal` (a scheduler over a model that holds no host weight plane refused at creation, by name,
+where its streams outnumber the device regions; one stream, or a model holding its planes, served), and the device fit, the
+chunk defaults and the engine's cache drop. The scheduler against `generate()` references, `_scheduler_cells.das`'s cells, and the Metal n-gram
 capture cell run on their models' blocks (that entry below). Model-free: the idle chunk
-on a GPU is the wider of the 2048 floor and the driver's prompt window (`idle_chunk_default`), the CPU's one window, and
-`stop_scan`'s hold and release. `hc_capture_stops_cell` (`test_gpu_resident_hc.das`, on the Flash-Next block's Metal form,
+on a GPU is the wider of the 2048 floor and the driver's prompt window (`idle_chunk_default`), the CPU's one window. `hc_capture_stops_cell` (`test_gpu_resident_hc.das`, on the Flash-Next block's Metal form,
 `metal_form(image = true, ctx = HC_METAL_CTX, mtp_head = FN_HEAD)`; family `qwen4exp`, arm `fam-qwen4exp`, large tier, a
 das_metal build): on the served Qwen3.8-Flash-Next UD-IQ4_XS image with its split head (speculation off, the Metal prefill
 and decode overrides selected) `hc_capture_stops_legs` runs

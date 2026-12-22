@@ -28,8 +28,8 @@ list(TRANSFORM _lint_roots PREPEND "${PROJECT_SOURCE_DIR}/" OUTPUT_VARIABLE _lin
 list(TRANSFORM _lint_globs APPEND "/*.das")
 file(GLOB_RECURSE _lint_files RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS ${_lint_globs})
 list(FILTER _lint_files EXCLUDE REGEX "(^|/)(\\.[^/]*|node_modules|_[^/]*)(/|$)")
-# modules/dasLLAMA lints in check_lint_dasllama - one process over the module instead of its engine graph compiled per chunk
-list(FILTER _lint_files EXCLUDE REGEX "^modules/dasLLAMA/")
+# modules/dasLLAMA and modules/dasLLAMA_LLM lint in check_lint_dasllama - one process over both instead of its engine graph compiled per chunk
+list(FILTER _lint_files EXCLUDE REGEX "^modules/dasLLAMA(_LLM)?/")
 list(LENGTH _lint_files _lint_count)
 math(EXPR _lint_size "(${_lint_count} + 127) / 128")
 set(_lint_daslib_files ${_lint_files})
@@ -70,11 +70,11 @@ add_custom_target(lint_doc_numbers
 )
 list(APPEND _lint_targets lint_doc_numbers)
 add_custom_target(check_lint_tree DEPENDS ${_lint_targets})
-file(GLOB_RECURSE _lint_dasllama_files CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/*.das)
+file(GLOB_RECURSE _lint_dasllama_files CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/*.das ${PROJECT_SOURCE_DIR}/modules/dasLLAMA_LLM/*.das)
 add_das_target(check_lint_dasllama
-    COMMAND $<TARGET_FILE:daslang> ./utils/lint/main.das -- modules/dasLLAMA -q --silent
+    COMMAND $<TARGET_FILE:daslang> ./utils/lint/main.das -- modules/dasLLAMA modules/dasLLAMA_LLM -q --silent
     DEPENDS daslang ${_lint_run_inputs} ${_lint_dasllama_files} WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-    COMMENT "Linting modules/dasLLAMA in one process, its engine graph compiled once")
+    COMMENT "Linting modules/dasLLAMA and modules/dasLLAMA_LLM in one process, its engine graph compiled once")
 
 set(_dupe_paths -p daslib -p utils -p src)
 file(GLOB _dupe_entries LIST_DIRECTORIES true RELATIVE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/modules/*/*)

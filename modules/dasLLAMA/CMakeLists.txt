@@ -148,12 +148,6 @@ if(NOT DAS_TOOLS_DISABLED)
     das_lane_dastest_target(run_tests_dasllama_box_ident COMMENT "Testing the dasLLAMA box probes"
         FILES modules/dasLLAMA/tests/test_box_ident.das)
 
-    # the scheduler and the whole server over the fake model: no model file, so nothing in them skips
-    das_lane_dastest_target(run_tests_dasllama_fake COMMENT "Testing the dasLLAMA scheduler and server over the fake model"
-        JIT_FILES
-            modules/dasLLAMA/tests/test_scheduler.das
-            utils/dasllama-server/test_fake_server.das)
-
     das_lane_dastest_target(run_tests_dasllama_facade_lint COMMENT "Testing the dasllama facade lint"
         JIT_FILES
             modules/dasLLAMA/tests/failed_dasllama_lint_require.das

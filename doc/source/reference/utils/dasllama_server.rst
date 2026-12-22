@@ -517,7 +517,7 @@ Embeddings) never becomes the default, whether ``--model`` or ``default = true``
 names it: the boot logs a warning and the first chat entry is the default; with
 no chat entry the server serves ``/v1/embeddings`` alone.
 
-Chat and completion requests batch continuously (``dasllama/dasllama_scheduler.das``):
+Chat and completion requests batch continuously (``modules/dasLLAMA_LLM/dasllama_llm/dasllama_scheduler.das``):
 up to ``--streams`` generations run concurrently through one ``eval_batch``
 decode step per tick. A prompt prefills ahead of decode, in
 ``--chunk-idle``-token slices: while a request is on its prompt the running

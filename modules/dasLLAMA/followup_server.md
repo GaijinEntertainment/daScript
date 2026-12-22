@@ -17,7 +17,7 @@ check holds every `CONFIG_KEYS` entry to `config.json`'s sources.
 
 ## One turn-close switch means two things
 
-**Code:** `turn_close` (`dasllama/dasllama_env.das`, `dasllama/dasllama_scheduler.das`), `DASLLAMA_TURN_CLOSE`.
+**Code:** `turn_close` (`dasllama/dasllama_env.das`, `modules/dasLLAMA_LLM/dasllama_llm/dasllama_scheduler.das`), `DASLLAMA_TURN_CLOSE`.
 **Problem:** The switch both runs the closing tokens in line and decides whether a finished turn is kept, so off on a
 paged slot drops the turn (slot save and the next turn's attach fail), while a device-home slot ignores it.
 **Done when:** The knob is gone: a finished turn is kept on every slot kind, and the closing tokens run in line only

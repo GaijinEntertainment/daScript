@@ -5,7 +5,7 @@ options _dasllama_internal = true
 
 require dastest/testing_boost public
 require openai_server
-require ../../modules/dasLLAMA/tests/_fake_llm.das
+require ../../modules/dasLLAMA_LLM/tests/_fake_llm.das
 require _server_rig
 require dasllama/dasllama
 require dashv/dashv_boost

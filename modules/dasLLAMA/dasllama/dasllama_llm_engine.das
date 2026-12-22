@@ -4,7 +4,7 @@ options _dasllama_internal = true
 module dasllama_llm_engine shared public
 
 require dasllama/dasllama_lint public
-require dasllama/dasllama_llm public   // what a scheduler asks and the engine answers
+require dasllama_llm/dasllama_llm public   // what a scheduler asks and the engine answers
 require dasllama/dasllama
 require dasllama/dasllama_env   // g_env_gpu.gpu_prof: the reap's time line
 require math

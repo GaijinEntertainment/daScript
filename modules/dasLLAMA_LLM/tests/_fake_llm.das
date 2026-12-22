@@ -2,7 +2,7 @@ options gen2
 options _dasllama_internal = true
 module _fake_llm shared public
 
-require dasllama/dasllama_llm public
+require dasllama_llm/dasllama_llm public
 require dasllama/dasllama   // Model: the words the prompt renderers read
 require dasllama/dasllama_tokenizer
 require daslib/fio

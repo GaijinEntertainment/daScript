@@ -47,7 +47,7 @@ to the CPU loop or splits its command buffers per layer, and when the call carri
 around the span.
 
 **A diff that adds or changes a session kind or an admission mode of the in-process scheduler
-(`dasllama/dasllama_scheduler.das`) that a stream carrying decoded media can reach either serves
+(`modules/dasLLAMA_LLM/dasllama_llm/dasllama_scheduler.das`) that a stream carrying decoded media can reach either serves
 that stream on it or refuses it at admission - a path that admits such a stream and then
 panics, or drops its rows, is a defect.**
 

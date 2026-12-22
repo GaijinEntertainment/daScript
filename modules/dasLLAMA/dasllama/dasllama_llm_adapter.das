@@ -4,7 +4,7 @@ options _dasllama_internal = true
 module dasllama_llm_adapter shared public
 
 require dasllama/dasllama_lint public
-require dasllama/dasllama_scheduler public
+require dasllama_llm/dasllama_scheduler public
 require dasllama/dasllama_llm_engine public
 require dasllama/dasllama
 require daslib/dynamic_cast_rtti
