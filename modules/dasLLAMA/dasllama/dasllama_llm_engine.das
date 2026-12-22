@@ -4,6 +4,7 @@ options _dasllama_internal = true
 module dasllama_llm_engine shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_llm public   // what a scheduler asks and the engine answers
 require dasllama/dasllama
 require dasllama/dasllama_env   // g_env_gpu.gpu_prof: the reap's time line
 require math
@@ -16,8 +17,6 @@ struct ParkedKv {
     tails : array<int64>    //! the positions whose states the region alone holds (the conversation's own stops, the finished turn - all its rows on a dense model): the host pool takes them before the region is lost (`flush_parked`)
 }
 
-//! The continuous-batching scheduler: active streams, the admission queue, the shared eval_batch
-//! workspace, knobs, and counters. One per served model; drive it with scheduler_step.
 //! a context a scheduler stated to the GPU driver (`gpu_kv_fixed_room`): its deletion withdraws it, so the rooms the
 //! driver holds are the live schedulers'
 struct KvFixedRoom {
@@ -32,11 +31,14 @@ def finalize(var room : KvFixedRoom) {
     room.sessions = 0l
 }
 
+let METAL_IDLE_CHUNK_TOKENS = 4096l   //! the Metal home's chunk, a stream decoding or none: one whole window a call - a 512-row window costs half as much again a row, and a wider one no less
+
 //! One stream's half on the engine's side, at the same index as the scheduler's `Stream`
 struct EngineRow {
     id : int64
     session : Session
     prompt : array<int64>
+    spans : array<MediaSpan>
     n_prefilled : int64     //! prompt positions whose K/V stands: attached or evaled
     no_cache : bool         //! nothing attached at the start, nothing kept at the end
     pool_stops : array<tuple<at : int64; opening : bool>>   //! a device-home stream's checkpoint stops its region kept, in order, copied into the host pool at the park
@@ -70,6 +72,12 @@ struct LlmEngine {
     pool_host : Session                     //! device mode's carrier between the regions and the prefix cache: a paged session of `pool` whose pages hold the rows a device-home stream's opening brings down or a pooled opening takes up, released after each move (`pool_carrier`)
     pool_host_made : bool
     donate_toks : array<int64>              // reap-time scratch: tail eval + the insert token list
+    // a prefill call's scratch; the sessions are borrowed off `rows`
+    @do_not_delete seg_rows : array<Session?>   //!< the tick's prefill segments' sessions, borrowed like batch_rows
+    seg_toks : array<array<int64>>              //!< segment i's tokens
+    chunk : array<int64>                    // the current prefill chunk
+    chunk_tail : array<int64>               // a media body's text past its span
+    @exact_size body : array<float>         // a media body's rows
     last_toks : array<int64>                //! the token list the last finished stream's rows hold: the context `context_save` writes
 }
 
@@ -189,6 +197,257 @@ def device_session_in_spare(m : Model; var eng : LlmEngine) : Session {
     }
     delete kept
     return <- s
+}
+
+//! the engine's window sizes and checkpoint room as the scheduler reads them
+def engine_info(m : Model; eng : LlmEngine) : LlmInfo {
+    let window = m.metal_blob ? METAL_IDLE_CHUNK_TOKENS : gpu_device_prefill_window()
+    return LlmInfo(ctx = m.config.seq_len, max_streams = eng.max_streams, dim = m.config.dim,
+        prefill_rows = eng.device_kv ? window : 0l,
+        prefill_cap = eng.device_kv ? prefill_window_cap(m) : 0l,
+        prefill_ride = eng.device_kv && !m.metal_blob ? gpu_device_prefill_ride() : 0l,
+        prefill_whole = eng.device_kv && !gpu_device_prefill_continues(m),
+        prefill_joint = !eng.device_kv || (gpu_device_prefill_segments(m) && gpu_device_prefill_continues(m)),
+        keep_gap = eng.device_kv ? 0l : eng.pool.page_rows,
+        keep_inside = eng.device_kv && m.metal_blob ? 0l : gpu_device_kv_checkpoint_rows(),
+        shares_filed = !eng.device_kv)
+}
+
+//! the row of stream `id`, -1 where none is
+def row_of(eng : LlmEngine; id : int64) : int {
+    for (row, i in eng.rows, count()) {
+        return i if (row.id == id)
+    }
+    return -1
+}
+
+//! whether a prefix hit of `matched` positions ends inside a span
+def private cuts_a_span(spans : array<MediaSpan>; matched : int64) : bool {
+    for (sp in spans) {
+        return true if (matched > sp.at && matched < sp.at + sp.n)
+    }
+    return false
+}
+
+//! The spans a prefix hit of `matched` positions covers stand as attached: their rows are never evaled, and a grid
+//! span's rope advance is restored on the session, which ropes the positions after it by that delta.
+def private adopt_spans(var row : EngineRow; matched : int64) {
+    for (sp in row.spans) {
+        continue if (sp.at + sp.n > matched)
+        if (sp.grid.x > 0) {
+            row.session.rope_pos_delta += int64(max(sp.grid.x, sp.grid.y)) - sp.n
+        }
+    }
+}
+
+//! the row's first span whose K/V does not stand, -1 where every span's does
+def private span_ahead(row : EngineRow) : int {
+    for (sp, i in row.spans, count()) {
+        return i if (sp.at + sp.n > row.n_prefilled)
+    }
+    return -1
+}
+
+//! A session for `ask`'s stream, the last of `rows` whatever the answer, standing past the longest opening of its prompt the
+//! engine holds. A media span is attached whole or evaled whole: a hit that ends inside one is no hit.
+def row_begin(m : Model; var eng : LlmEngine; var ask : StreamAsk) : BeginAnswer {
+    var row <- EngineRow(id = ask.id, prompt <- ask.prompt, spans <- ask.spans, no_cache = ask.no_cache)
+    var out = BeginAnswer()
+    if (eng.device_kv) {
+        let t_attach = prof_ticks()
+        row.session <- device_session_in_spare(m, eng)
+        out.cached = row.no_cache ? device_begin_uncached(m, eng, row) : device_begin(m, eng, row)
+        prof_add("sched_device_attach", t_attach)
+        out.keeps = row.no_cache || empty(row.session.dn_state_prefix) ? 0l : device_checkpoint_rows(eng)
+    } elif (eng.paged) {
+        row.session <- create_session(m, eng.pool)
+        if (!row.no_cache) {
+            out.cached = prefix_attach(eng.prefix, eng.pool, row.session, row.prompt)
+            if (cuts_a_span(row.spans, out.cached)) {
+                release_kv_pages(row.session)
+                delete row.session
+                row.session <- create_session(m, eng.pool)
+                out.cached = 0l
+            }
+            out.keeps = eng.prefix.max_states > 0l && !empty(row.session.dn_state_prefix) ? HOST_CHECKPOINTS : 0l
+            out.fork = prefix_checkpoint_at(eng.prefix, eng.pool, row.session, row.prompt, out.cached)
+        }
+        let how = row.no_cache ? "none asked for" : out.cached > 0l ? "HIT" : "MISS"
+        to_log(LOG_INFO, "[stream {row.id}] prefix cache {how}: {out.cached}/{length(row.prompt)} tok attached, no prefill for them\n")
+    } else {
+        row.session <- create_session(m, eng.kv_dtype)
+    }
+    adopt_spans(row, out.cached)
+    row.n_prefilled = out.cached
+    if (ask.seed != 0) {
+        set_seed(row.session, ask.seed)
+    }
+    row.session.constrain = ask.constraint   // the sampler's view; a constrained stream never joins a speculative round or asks the device for its pick
+    var lost = false
+    var non_causal = false
+    for (sp in row.spans) {
+        if (sp.at + sp.n > row.n_prefilled) {
+            lost ||= empty(sp.rows)
+            non_causal ||= sp.non_causal
+        }
+    }
+    if (lost) {   // the request counted on the cache for a span the cache no longer holds
+        out.state = BeginState.need_media
+    } else {
+        out.why = eval_unserved_why(m, row.session, long_length(row.prompt) - row.n_prefilled, non_causal)
+        out.state = empty(out.why) ? BeginState.ok : BeginState.refused
+    }
+    eng.rows |> emplace(row)
+    return out
+}
+
+let private HOST_CHECKPOINTS = 4l   //! the checkpoints a host-cached prompt leaves: its opening's head, the system opening, its own opening, its end
+
+//! a stream that asks for no cache takes a region a parked claim may hold: that claim's tails go to the pool first
+def private device_begin_uncached(m : Model; var eng : LlmEngine; row : EngineRow) : int64 {
+    if (device_pool_on(m, eng, row.session)) {
+        flush_victims(m, eng)
+    }
+    to_log(LOG_INFO, "[stream {row.id}] device prefix: none asked for, full {length(row.prompt)}-tok prefill\n")
+    return 0l
+}
+
+def private device_begin(m : Model; var eng : LlmEngine; var row : EngineRow) : int64 {
+    let hit = device_attach(m, eng, row.session, row.prompt)
+    let cut = cuts_a_span(row.spans, hit.n)
+    if (cut) {   //! the session starts at its region's first row
+        row.session.n_past = 0l
+    }
+    let n = cut ? 0l : hit.n
+    to_log(LOG_INFO, "[stream {row.id}] device prefix: {n}/{length(row.prompt)} tok {hit.pooled ? "taken up from the host pool" : hit.copied ? "copied off another stream's region" : "already on the device"}\n")
+    return n
+}
+
+//! One prefill call: each ask's rows stand after it, its checkpoints left. Several streams share a window of text; a stream
+//! with a media span ahead goes alone, and so does every stream where the device takes one a window.
+def row_prefill(m : Model; var eng : LlmEngine; asks : array<PrefillAsk>) {
+    return if (empty(asks))
+    if (length(asks) == 1) {
+        let at = row_of(eng, asks[0].id)
+        let si = span_ahead(eng.rows[at])
+        if (si >= 0 || (eng.device_kv && !gpu_device_prefill_segments(m))) {
+            prefill_alone(m, eng, at, si, asks[0])
+            return
+        }
+    }
+    eng.seg_rows |> clear()
+    eng.seg_rows |> reserve(length(asks))
+    eng.seg_toks |> resize(length(asks))
+    for (ask, toks in asks, eng.seg_toks) {
+        var row & = unsafe(eng.rows[row_of(eng, ask.id)])
+        window_stops(row, ask)
+        row_tokens(row, row.n_prefilled, ask.rows, toks)
+        eng.seg_rows |> push(unsafe(addr(row.session)))
+    }
+    eval_segments(m, eng.seg_rows, eng.seg_toks)
+    eng.seg_rows |> clear()
+    for (ask in asks) {
+        rows_stand(m, eng, row_of(eng, ask.id), ask)
+    }
+}
+
+//! `n` tokens of the row's prompt from `lo`, into `out`
+def private row_tokens(row : EngineRow; lo, n : int64; var out : array<int64>) {
+    out |> resize(n)
+    for (k in range64(n)) {
+        out[k] = row.prompt[lo + k]
+    }
+}
+
+//! Stream `at`'s rows in a call of their own: text, a media span bare, or a span with the text around it as one body - the mask
+//! of a non-causal span is a call's, so a span is never split
+def private prefill_alone(m : Model; var eng : LlmEngine; at, si : int; ask : PrefillAsk) {
+    var row & = unsafe(eng.rows[at])
+    let lo = row.n_prefilled
+    if (si < 0 || lo + ask.rows <= row.spans[si].at) {
+        window_stops(row, ask)
+        row_tokens(row, lo, ask.rows, eng.chunk)
+        eval(m, row.session, eng.chunk)
+        rows_stand(m, eng, at, ask)
+        return
+    }
+    let sn = row.spans[si].n
+    let head = row.spans[si].at - lo
+    if (head == 0l && ask.rows == sn) {
+        if (row.spans[si].grid.x > 0) {   // qwen mrope: grid angles + the session-tracked position delta
+            eval_embd_span_mrope(m, row.session, row.spans[si].rows, sn, 0l, sn, row.spans[si].grid)
+        } else {
+            eval_embd(m, row.session, row.spans[si].rows, sn, row.spans[si].non_causal)
+        }
+    } else {
+        row_tokens(row, lo, head, eng.chunk)
+        row_tokens(row, lo + head + sn, ask.rows - head - sn, eng.chunk_tail)
+        media_body_rows(m, row.session, eng.chunk, row.spans[si].rows, sn, long_length(row.spans[si].rows) / sn, eng.chunk_tail, eng.body)
+        let masked = row.spans[si].non_causal || row.spans[si].grid.x > 0
+        eval_embd_body(m, row.session, eng.body, ask.rows, masked ? head : 0l, masked ? head + sn : 0l, row.spans[si].grid)
+    }
+    row.n_prefilled += ask.rows
+}
+
+//! the ask's checkpoints strictly inside its rows, for the eval to capture on its way
+[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefix-recurrent-checkpoints")]
+def private window_stops(var row : EngineRow; ask : PrefillAsk) {
+    row.session.dn_stops |> clear()
+    for (keep in ask.keep_at) {
+        if (keep.at > row.n_prefilled && keep.at < row.n_prefilled + ask.rows) {
+            row.session.dn_stops |> push(keep.at)
+        }
+    }
+    sort(row.session.dn_stops)
+}
+
+//! the ask's rows stand: the checkpoints the eval captured inside them are filed, then the one at their end
+[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefix-recurrent-checkpoints")]
+def private rows_stand(m : Model; var eng : LlmEngine; at : int; ask : PrefillAsk) {
+    var row & = unsafe(eng.rows[at])
+    row.n_prefilled += ask.rows
+    for (k in range64(long_length(row.session.dn_captures))) {
+        let pos = row.session.dn_captures[k].pos
+        file_checkpoint(m, eng, row, pos, k, kept_opening(ask, pos))
+    }
+    row.session.dn_captures |> resize(0)
+    row.session.dn_stops |> clear()
+    for (keep in ask.keep_at) {
+        if (keep.at == row.n_prefilled) {
+            file_checkpoint(m, eng, row, keep.at, -1l, keep.opening)
+        }
+    }
+}
+
+//! whether the ask's checkpoint at `at` is an opening other requests share
+def private kept_opening(ask : PrefillAsk; at : int64) : bool {
+    for (keep in ask.keep_at) {
+        return keep.opening if (keep.at == at)
+    }
+    return false
+}
+
+//! The row's checkpoint at row `at` is filed: a device-home stream notes a stop its region kept for the park's host
+//! pool copy, a host-cached one inserts the state into the prefix pool - capture `cap` of the window's `dn_captures`,
+//! or the session's own state at the window's end when `cap` is -1.
+[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefix-recurrent-checkpoints")]
+def private file_checkpoint(m : Model; var eng : LlmEngine; var row : EngineRow; at, cap : int64; opening : bool) {
+    let site = cap >= 0l ? "inside the window" : "at the window's end"
+    if (eng.device_kv) {
+        let kept = cap >= 0l || gpu_device_kv_checkpoint(row.session)
+        if (kept && device_pool_on(m, eng, row.session)) {   //! the host pool's copy waits for the park: nothing crosses the bus before the first token
+            row.pool_stops |> push((at = at, opening = opening))
+        }
+        to_log(LOG_INFO, "[stream {row.id}] device checkpoint at {at} tok {site}: {kept ? "the region keeps the recurrent state here" : "not kept"}\n")
+        return
+    }
+    if (cap >= 0l) {
+        prefix_insert_snapshot(eng.prefix, eng.pool, row.session, row.prompt, row.session.dn_captures[cap], opening, at)
+    } else {
+        moe_gpu_hydrate_session(m, row.session)   //! the pages the checkpoint holds come down from a GPU driver's copy first
+        prefix_insert(eng.prefix, eng.pool, row.session, row.prompt, "", opening)
+    }
+    to_log(LOG_INFO, "[stream {row.id}] prefix checkpoint at {at} tok {site}: {opening ? "the next prompt on this opening" : "this conversation's next turn"} attaches here ({length(eng.prefix.states)} checkpoints, {eng.prefix.state_bytes / 1048576l} MB)\n")
 }
 
 //! Row `at` is over: its rows are kept for later prompts or given up, its session is released and the rows after it move down

@@ -42,14 +42,22 @@ enum BeginState {
 struct BeginAnswer {
     state : BeginState
     cached : int64  //! prompt tokens already in place
+    keeps : int64   //! the checkpoints this stream may leave; 0 = its rows are taken up at any length, or nothing of it is kept
+    fork : int64    //! where an earlier checkpoint's tokens part from this prompt, a gap or more past `cached`; 0 = nowhere
     why : string
+}
+
+//! A prompt length to leave a checkpoint at
+struct KeepAt {
+    at : int64
+    opening : bool   //! other requests open with these tokens; false = this conversation's next turn alone does
 }
 
 //! One stream's part of a prefill call. The server cuts the prompts; the model runs exactly these rows
 struct PrefillAsk {
     id : int64
-    rows : int64    //! the stream's next prompt tokens; a call's rows together never pass LlmInfo.prefill_rows
-    keep_at : array<int64>  //! prompt lengths within these rows to leave a checkpoint at; a family that can resume anywhere ignores them
+    rows : int64    //! the stream's next prompt tokens; a media span is inside them whole, or not at all
+    keep_at : array<KeepAt>  //! the checkpoints to leave within these rows, their end included; a family that can resume anywhere ignores them
 }
 
 struct DecodeAsk {
@@ -69,7 +77,14 @@ struct LlmInfo {
     home : string               //! cpu, cuda, metal, vulkan; a family may add its own word: "cuda hybrid"
     ctx : int64
     max_streams : int64
-    prefill_rows : int64        //! the most prompt rows one prefill call takes, all its streams together: its best size
+    prefill_rows : int64        //! the fewest rows worth a prefill call, all its streams together; 0 = any
+    prefill_cap : int64         //! the most rows a call takes in one piece; 0 = no bound
+    prefill_ride : int64        //! rows past a full call that ride it for less than a call of their own
+    prefill_whole : bool        //! a prompt goes in one call, whatever its length
+    prefill_joint : bool        //! a call takes several streams
+    keep_gap : int64            //! the fewest rows between two checkpoints worth keeping
+    keep_inside : int64         //! the checkpoints one call takes strictly inside a stream's rows; the rest end a call
+    shares_filed : bool         //! an opening reaches other streams once its checkpoint is filed: a request that shares one waits for it
     dim : int64                 //! an embedding's width
     media_width : int64         //! floats per image row
     audio_width : int64

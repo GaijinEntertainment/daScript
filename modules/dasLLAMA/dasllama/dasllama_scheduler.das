@@ -103,7 +103,7 @@ struct Stream {
     stop_hold : string = ""                 //! generated text not yet emitted: it could still begin a stop string
     nothink : NothinkStopGuard = NothinkStopGuard()
     n_prefilled : int64                     // prompt positions whose K/V stands: attached or evaled
-    spans : array<MediaSpan>                // the prompt's media spans, in prompt order (see PendingReq)
+    spans : array<MediaSpan>                //! where the prompt's media spans sit, in prompt order; their rows are the engine's
     n_media : int64                         // media positions in the prompt, every span's
     max_new : int64
     n_gen : int64                           // tokens emitted so far
@@ -127,12 +127,7 @@ struct Stream {
     constraint : TokenConstraintBox         //! owned here (freed with the stream); the session carries the pointer and never frees it
     n_cached : int64                        // prefix-cache hit length (set at admit; 0 in flat mode)
     no_cache : bool                         //! the request's own (`PendingReq.no_cache`): nothing attached at admit, nothing donated or parked at the reap
-    ckpt_at : int64                         //! the prompt position the prefill stops at to leave a recurrent checkpoint (0 = none)
-    ckpt_sys_at : int64                     //! an earlier stop for the checkpoint at the shared system opening (0 = none; always under `ckpt_at`)
-    ckpt_head_at : int64                    //! an earlier stop still, at the opening's shared head - the system text ahead of the tool block, or the tool block ahead of the text (0 = none; always under `ckpt_sys_at`)
-    ckpt_at_tail : bool                     //! `ckpt_at` is the request's own stable opening and no shared stop: its checkpoint is a tail, which only this conversation's next turn extends
-    ckpt_end_at : int64                     //! the last stop - the last message's close when the request names it, else one token short of the prompt - so the same prompt asked again and the conversation's next turn attach there (0 = none; a page or more past `ckpt_at`)
-    ckpt_shared_to : int64                  //! a device-home stream's deepest stop other requests share (the opening's head, the system opening): the host pool keeps a stop at or under it as an opening, past it as this conversation's tail
+    stops : array<KeepAt>                   //! the prompt lengths the prefill leaves a checkpoint at, ascending (`plan_stops`)
     t_admit : int64                         // ref_time_ticks at admit
     t_first : int64                         // ref_time_ticks at the first sampled token (0 until then)
     ttft_us : int64
@@ -168,26 +163,10 @@ def private any_stream_in(sch : Scheduler; state : StreamState) : bool {
     return false
 }
 
-//! the least a device-home stream of `m` prefills a call: the Metal home's chunk, else the armed driver's prompt window
-def private device_chunk_floor(m : Model) : int64 => m.metal_blob ? METAL_IDLE_CHUNK_TOKENS : gpu_device_prefill_window()
-
-//! on a host-cached stream `chunk_tokens` while a stream decodes between two calls (`prefill_decode_steps` above 0) and at least `idle_chunk_tokens` where none does; on a device-home stream at least the device's window, and the whole head at once for a model whose device prefill cannot continue past zero (a recurrent hyper-connection model)
-def private prefill_chunk(m : Model; sch : Scheduler; head_end : int64) : int64 {
-    let stalls = !prefills_first(sch) && any_stream_in(sch, StreamState.decoding)
-    let chunk = stalls ? sch.chunk_tokens : max(sch.chunk_tokens, sch.idle_chunk_tokens)
-    if (!sch.eng.device_kv) {
-        return chunk
-    }
-    let cap = prefill_window_cap(m)   //! the device's window bound: a longer call goes in pieces of it anyway
-    let wide = max(chunk, device_chunk_floor(m))
-    return gpu_device_prefill_continues(m) ? (cap > 0l ? min(wide, cap) : wide) : head_end   // a chunk under the device's window is one submit per chunk for no bounded-stall gain
-}
-
 let DEFAULT_CHUNK_TOKENS = 512l   //! one prefill window: a window's cost is mostly fixed, so a smaller chunk runs a prompt at a fraction of the window's rate
 let CPU_CHUNK_TOKENS = 64l        //! the CPU's chunk while a stream decodes: a CPU chunk's time is its token count, so the stall follows it down - under 32 tokens a batch leaves the batched kernels
 let GPU_IDLE_CHUNK_TOKENS = 2048l   //! the idle chunk's floor on a GPU: the Metal home's is `METAL_IDLE_CHUNK_TOKENS`; on Vulkan the chunk follows the driver's prompt window (`idle_chunk_default`), since a window streams the routed layers' expert stacks through the device once and a chunk under it streams them again per chunk
 let GPU_CHUNK_TOKENS = 4096l   //! a discrete GPU's chunk while a stream decodes: the resident driver's wide prompt window - a window that streams the routed layers' expert stacks through the device pays that sweep whole, a chunk under it once a chunk
-let METAL_IDLE_CHUNK_TOKENS = 4096l   //! the Metal home's chunk, a stream decoding or none: one whole window a call - a 512-row window costs half as much again a row, and a wider one no less
 
 //! The chunk while a stream decodes on a backend: the wide window where a GPU prefills, `CPU_CHUNK_TOKENS` on the CPU.
 def chunk_default(on_gpu : bool; on_metal : bool = false) : int64
@@ -203,6 +182,8 @@ def chunk_defaults(m : Model) : tuple<chunk : int64; idle : int64> {
     return (chunk = chunk_default(on_gpu, m.metal_blob), idle = idle_chunk_default(on_gpu, m.metal_blob ? METAL_IDLE_CHUNK_TOKENS : gpu_device_prefill_window()))
 }
 
+//! The continuous-batching scheduler: active streams, the admission queue, knobs, and counters. One per served model; drive
+//! it with scheduler_step.
 struct Scheduler {
     eng : LlmEngine <- LlmEngine()     //! the sessions, one row a stream at the stream's own index, and the prompt cache
     streams : array<Stream>                 // admission order (the FCFS prefill scan is first-to-last)
@@ -222,12 +203,6 @@ struct Scheduler {
     batch_toks : array<int64>
     batch_idx : array<int64>                // batch row -> streams index
     mtp_acc : array<int64>                  // the joint speculative tick's answer per batch row: the accepted draft, or -1
-    @do_not_delete seg_rows : array<Session?>   //!< the tick's prefill segments' sessions, borrowed like batch_rows
-    seg_toks : array<array<int64>>              //!< segment i's tokens
-    seg_stream_idx : array<int64>               //!< segment i -> streams index
-    chunk : array<int64>                    // the current prefill chunk
-    chunk_tail : array<int64>               // a media body's text past its span
-    @exact_size body : array<float>         // a media body's rows
     // counters (/v1/stats and scheduler_bench read these)
     n_admitted : int64
     mrope_streams : int64                   // admitted streams whose media rode the mrope grid walk
@@ -455,20 +430,68 @@ def submit(model : Model; var sch : Scheduler; var req : PendingReq) : bool {
     return true
 }
 
-//! the stream's checkpoint stops in row order, 0 for one not planned: the opening's head, the system opening, the request's own, the turn's end
-def private ckpt_stops(st : Stream) => fixed_array(st.ckpt_head_at, st.ckpt_sys_at, st.ckpt_at, st.ckpt_end_at)
-
-def private at_checkpoint(st : Stream) : bool => find_index(ckpt_stops(st), st.n_prefilled) >= 0
-
-//! a stop at row `at` this conversation's next turn attaches at, not an opening other requests share
-def private checkpoint_is_tail(st : Stream; at : int64) : bool => (st.ckpt_at_tail && at == st.ckpt_at) || at == st.ckpt_end_at
-
-//! a checkpoint stop inside the rows [lo, hi]: the span's one-call prefill cannot take them, since the stop needs the eval to end there
-def private checkpoint_within(st : Stream; lo, hi : int64) : bool {
-    for (at in ckpt_stops(st)) {
-        if (at > lo && at <= hi) {
-            return true
+//! The checkpoints a prompt's prefill leaves, `begun.keeps` of them at most. Where a checkpoint costs whole pages
+//! (`gap` rows) each stands a gap or more past the one before.
+def private plan_stops(var st : Stream; req : PendingReq; begun : BeginAnswer; gap : int64) {
+    return if (begun.keeps <= 0l)
+    let n = long_length(st.prompt)
+    if (gap > 0l) {
+        paged_stops(st, req, begun, gap)
+        return
+    }
+    let shared_to = max(req.system_head_at, req.system_at)
+    for (at in checkpoint_stops_plan(device_checkpoint_marks(req), begun.cached, n, begun.keeps)) {
+        if (at > 0l) {
+            st.stops |> push(KeepAt(at = at, opening = at <= shared_to))
         }
+    }
+}
+
+//! The request's own stable opening, else where the prompt parts from an earlier checkpoint's; the shared system opening ahead of
+//! it, or in its place where the two sit under a gap apart, since the opening serves every request on it; the opening's shared
+//! head ahead of that; and the prompt's end - the last message's close when the request names it, since a client replays the
+//! turn without its generation prompt, else one token short of the prompt so a token is left to eval.
+def private paged_stops(var st : Stream; req : PendingReq; begun : BeginAnswer; gap : int64) {
+    let n = long_length(st.prompt)
+    let from = begun.cached + gap
+    var own = req.stable_at >= from && req.stable_at < n ? req.stable_at : begun.fork
+    var sys = 0l
+    if (own > 0l && req.system_at >= from) {
+        if (req.system_at + gap <= own) {
+            sys = req.system_at
+        } elif (req.system_at <= own) {
+            own = req.system_at
+        }
+    }
+    let above = sys > 0l ? sys : own
+    if (above > 0l && req.system_head_at >= from && req.system_head_at + gap <= above) {
+        st.stops |> push(KeepAt(at = req.system_head_at, opening = true))
+    }
+    if (sys > 0l) {
+        st.stops |> push(KeepAt(at = sys, opening = true))
+    }
+    if (own > 0l) {   // the stable opening of this conversation alone is a tail: only its next turn extends it
+        st.stops |> push(KeepAt(at = own, opening = own != req.stable_at || own == req.system_at || own == req.system_head_at))
+    }
+    let end_at = req.messages_end_at > 0l && req.messages_end_at < n ? req.messages_end_at : n - 1l
+    if (end_at >= max(own, begun.cached) + gap) {
+        st.stops |> push(KeepAt(at = end_at))
+    }
+}
+
+//! the stream's checkpoint rows as `take_within_stops` reads them, 0 past the last
+def private stop_rows(st : Stream) : int64[4] {
+    var out : int64[4]
+    for (keep, k in st.stops, range(4)) {
+        out[k] = keep.at
+    }
+    return out
+}
+
+//! a checkpoint inside the rows (lo, hi]: a media span's one call cannot leave it
+def private checkpoint_within(st : Stream; lo, hi : int64) : bool {
+    for (keep in st.stops) {
+        return true if (keep.at > lo && keep.at <= hi)
     }
     return false
 }
@@ -645,14 +668,6 @@ def private step_refused(m : Model; var st : Stream; var row : EngineRow; var ev
     return false if (empty(unserved))
     finish_unserved(st, row, unserved, events)
     return true
-}
-
-//! a span of the stream's prompt still to eval is non-causal
-def private prompt_has_non_causal_span(st : Stream) : bool {
-    for (sp in st.spans) {
-        return true if (!sp.done && sp.non_causal)
-    }
-    return false
 }
 
 // Sample the next token from row.session's fresh logits and run the emit protocol — stop-id check,
@@ -977,7 +992,7 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
         sch.recent_done |> erase(0)
     }
     reap_finished(m, sch)
-    while (!empty(sch.queue) && long_length(sch.streams) < sch.max_streams && !any_prefilling_before_a_shared_checkpoint(sch)) {
+    while (!empty(sch.queue) && long_length(sch.streams) < sch.max_streams && !any_prefilling_before_a_shared_checkpoint(m, sch)) {
         var st <- Stream(id = sch.queue[0].id,
                          params = sch.queue[0].params, prompt <- sch.queue[0].prompt,
                          close_toks <- sch.queue[0].close_toks, stop_ids <- sch.queue[0].stop_ids,
@@ -988,106 +1003,33 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
                          think_repeat_stop = sch.queue[0].think_repeat_stop,
                          call_open_tok = sch.queue[0].call_open_tok, call_close_tok = sch.queue[0].call_close_tok,
                          no_cache = sch.queue[0].no_cache)
-        var row <- EngineRow(id = st.id, prompt := st.prompt, no_cache = st.no_cache)
         st.think_state = st.think_marks.opened ? 1 : 0
-        if (sch.eng.device_kv && st.no_cache) {
-            row.session <- device_session_in_spare(m, sch.eng)
-            if (device_pool_on(m, sch.eng, row.session)) {   // the fresh session takes a region a parked claim may hold: that claim's tails go to the pool first
-                flush_victims(m, sch.eng)
-            }
-            to_log(LOG_INFO, "[stream {st.id}] device prefix: none asked for, full {length(st.prompt)}-tok prefill, no stops\n")
-        } elif (sch.eng.device_kv) {
-            let t_attach = prof_ticks()
-            row.session <- device_session_in_spare(m, sch.eng)
-            let hit = device_attach(m, sch.eng, row.session, st.prompt)
-            prof_add("sched_device_attach", t_attach)
-            var matched = hit.n
-            if (cuts_a_span(st.spans, matched)) {   //! a span evals whole: a hit that ends inside one is no hit, and the session starts at its region's first row
-                matched = 0l
-                row.session.n_past = 0l
-            }
-            adopt_spans(st, row, matched)
-            device_checkpoints_plan(st, row, sch.queue[0], matched, device_checkpoint_rows(sch.eng))
-            st.n_prefilled = matched
-            row.n_prefilled = matched
-            st.n_cached = matched
-            sch.cached_tokens += matched
-            to_log(LOG_INFO, "[stream {st.id}] device prefix: {matched}/{length(st.prompt)} tok {hit.pooled ? "taken up from the host pool" : hit.copied ? "copied off another stream's region" : "already on the device"} (stops at {st.ckpt_head_at}, {st.ckpt_sys_at}, {st.ckpt_at}, {st.ckpt_end_at}; pool {length(sch.eng.prefix.states)} checkpoints, {sch.eng.prefix.state_bytes / 1048576l} MB)\n")
-        } elif (sch.eng.paged && st.no_cache) {
-            row.session <- create_session(m, sch.eng.pool)
-            to_log(LOG_INFO, "[stream {st.id}] prefix cache: none asked for, full {length(st.prompt)}-tok prefill, no checkpoints\n")
-        } elif (sch.eng.paged) {
-            row.session <- create_session(m, sch.eng.pool)
-            var matched = prefix_attach(sch.eng.prefix, sch.eng.pool, row.session, st.prompt)
-            if (cuts_a_span(st.spans, matched)) {   // a span evals whole: a hit that ends inside one is no hit
-                release_kv_pages(row.session)
-                delete row.session
-                row.session <- create_session(m, sch.eng.pool)
-                matched = 0l
-            }
-            adopt_spans(st, row, matched)
-            st.n_prefilled = matched
-            row.n_prefilled = matched
-            st.n_cached = matched
-            sch.cached_tokens += matched
-            st.ckpt_at = prefix_checkpoint_at(sch.eng.prefix, sch.eng.pool, row.session, st.prompt, matched, sch.queue[0].stable_at)
-            //! the shared system opening gets its own stop when it sits a page or more past the hit and under the request's
-            //! own stop - a request's own stop under a page past the opening yields to it instead, since the opening serves
-            //! every request on it - and the opening's shared head one more, a page or more under the opening's
-            let pr = sch.eng.pool.page_rows
-            let sys_at = sch.queue[0].system_at
-            if (st.ckpt_at > 0l && sys_at >= matched + pr) {
-                if (sys_at + pr <= st.ckpt_at) {
-                    st.ckpt_sys_at = sys_at
-                } elif (sys_at <= st.ckpt_at) {
-                    st.ckpt_at = sys_at
-                }
-            }
-            let head_at = sch.queue[0].system_head_at
-            let above = st.ckpt_sys_at > 0l ? st.ckpt_sys_at : st.ckpt_at
-            if (above > 0l && head_at >= matched + pr && head_at + pr <= above) {
-                st.ckpt_head_at = head_at
-            }
-            st.ckpt_at_tail = st.ckpt_at > 0l && st.ckpt_at == sch.queue[0].stable_at && st.ckpt_at != sys_at && st.ckpt_at != head_at
-            //! the prompt's own end: the last message's close when the request names it - a generation prompt a client replays
-            //! otherwise, the think block a thinking-off turn opens, ends the match a few tokens short of a stop past it, and a
-            //! checkpoint needs its every token - else one token short of the prompt so a token is left to eval; a page or more
-            //! past the last stop, else that stop stands for it
-            let msg_end = sch.queue[0].messages_end_at
-            let end_at = msg_end > 0l && msg_end < long_length(st.prompt) ? msg_end : long_length(st.prompt) - 1l
-            if (sch.eng.prefix.max_states > 0l && !empty(row.session.dn_state_prefix) && end_at >= max(st.ckpt_at, matched) + pr) {
-                st.ckpt_end_at = end_at
-            }
-            if (matched > 0l) {
-                to_log(LOG_INFO, "[stream {st.id}] prefix cache HIT: {matched}/{length(st.prompt)} tok attached, no prefill for them (checkpoints planned at {st.ckpt_head_at}, {st.ckpt_sys_at}, {st.ckpt_at}, {st.ckpt_end_at}; stable {sch.queue[0].stable_at}, system {sys_at}, head {head_at})\n")
-            } else {
-                to_log(LOG_INFO, "[stream {st.id}] prefix cache MISS: full {length(st.prompt)}-tok prefill (checkpoints planned at {st.ckpt_head_at}, {st.ckpt_sys_at}, {st.ckpt_at}, {st.ckpt_end_at}; stable {sch.queue[0].stable_at}, system {sys_at}, head {head_at})\n")
-            }
-        } else {
-            row.session <- create_session(m, sch.eng.kv_dtype)
-        }
-        if (sch.queue[0].seed != 0) {
-            set_seed(row.session, sch.queue[0].seed)
-        }
-        row.session.constrain = st.constraint.constraint   // the sampler's view; a constrained stream never joins a speculative round or asks the device for its pick
-        var lost = false
         for (sp in st.spans) {
             st.n_media += sp.n
-            lost ||= !sp.done && empty(sp.rows)
             if (sp.grid.x > 0) {
                 sch.mrope_streams ++
             }
         }
+        var ask <- StreamAsk(id = st.id, prompt := st.prompt, seed = sch.queue[0].seed, no_cache = st.no_cache,
+                             spans <- st.spans, constraint = st.constraint.constraint)
+        st.spans |> reserve(length(ask.spans))
+        for (sp in ask.spans) {
+            st.spans |> emplace(MediaSpan(at = sp.at, n = sp.n, non_causal = sp.non_causal, grid = sp.grid))
+        }
+        let begun = row_begin(m, sch.eng, ask)
+        delete ask
+        st.n_prefilled = begun.cached
+        st.n_cached = begun.cached
+        sch.cached_tokens += begun.cached
+        plan_stops(st, sch.queue[0], begun, engine_info(m, sch.eng).keep_gap)
         let wait_ms = sch.queue[0].t_submit != 0l ? int64(get_time_usec(sch.queue[0].t_submit)) / 1000l : 0l
         let media_note = st.n_media > 0l ? " ({st.n_media} media rows in {length(st.spans)} span(s))" : ""
-        to_log(LOG_INFO, "[stream {st.id}] start: prompt={length(st.prompt)} pos{media_note} (cached={st.n_cached}), queue_wait={wait_ms}ms, active={length(sch.streams) + 1}/{sch.max_streams}\n")
-        if (lost) {   // the request counted on the cache for a span the cache no longer holds: the caller encodes it and asks again
-            finish_stream(st, row, "media_lost", events)
-        } else {
-            let unserved = eval_unserved_why(m, row.session, long_length(st.prompt) - st.n_prefilled, prompt_has_non_causal_span(st))
-            if (!empty(unserved)) {
-                finish_unserved(st, row, unserved, events)
-            }
+        to_log(LOG_INFO, "[stream {st.id}] start: prompt={length(st.prompt)} pos{media_note} (cached={st.n_cached}, checkpoints at {[for (k in st.stops); k.at]}), queue_wait={wait_ms}ms, active={length(sch.streams) + 1}/{sch.max_streams}\n")
+        let at = length(sch.eng.rows) - 1
+        if (begun.state == BeginState.need_media) {   // the caller encodes the span and asks again
+            finish_stream(st, sch.eng.rows[at], "media_lost", events)
+        } elif (begun.state != BeginState.ok) {
+            finish_unserved(st, sch.eng.rows[at], begun.why, events)
         }
         for (tk in st.prompt) {   // poll-surface preview: whole pieces up to the head cap
             continue if (is_media_position(tk))
@@ -1097,7 +1039,6 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
         }
         st.prompt_head = utf8_trim_partial_end(st.prompt_head)   // byte-fallback pieces can end mid-codepoint
         st.gen_tail_bytes |> reserve(512)   // one allocation per stream; the compaction keeps it
-        sch.eng.rows |> emplace(row)
         sch.streams |> emplace(st)
         delete sch.queue[0]   // erase is a raw memmove — finalize what the move-out left behind
         sch.queue |> erase(0)
@@ -1248,20 +1189,26 @@ def private start_held_streams(m : Model; var sch : Scheduler; var events : arra
     return started
 }
 
-//! a prefilling stream with a SHARED checkpoint stop still ahead - the opening's head, the system opening, a stable opening
-//! that is no tail: a request admitted now would prefill the opening that stop is about to leave for it, so admission
-//! waits; a stream past its shared stops, with only its own conversation's stops ahead, or with none, holds nothing back
-def private any_prefilling_before_a_shared_checkpoint(sch : Scheduler) : bool {
-    return false if (sch.eng.device_kv)   //! a live device-home stream's checkpoint is its own region's: no request adopts it before the stream parks
+//! a prefilling stream with a SHARED checkpoint still ahead, on an engine whose openings reach other streams once filed: a
+//! request admitted now would prefill the opening that stop is about to leave for it, so admission waits
+def private any_prefilling_before_a_shared_checkpoint(m : Model; sch : Scheduler) : bool {
+    return false if (!engine_info(m, sch.eng).shares_filed)
     for (st in sch.streams) {
         continue if (st.state != StreamState.prefilling)
-        return true if (st.ckpt_head_at > st.n_prefilled || st.ckpt_sys_at > st.n_prefilled || (!st.ckpt_at_tail && st.ckpt_at > st.n_prefilled))
+        for (keep in st.stops) {
+            return true if (keep.opening && keep.at > st.n_prefilled)
+        }
     }
     return false
 }
 
-//! whether a media span's K/V is still to stand for the stream: its body, and the text around it, eval as one call of their own
-def private stream_has_span_ahead(st : Stream) : bool => next_span(st.spans) >= 0
+//! the stream's first media span whose K/V is still to stand, -1 where every span's does
+def private span_ahead(st : Stream) : int {
+    for (sp, i in st.spans, count()) {
+        return i if (sp.at + sp.n > st.n_prefilled)
+    }
+    return -1
+}
 
 //! The rows a stream's next window takes of the `left` it still owes, a window holding `quantum` at most: all of them where
 //! they fit, else the odd part first - every window after it is a whole one, and the short one, which costs the most a row,
@@ -1271,10 +1218,6 @@ def window_take(left, quantum : int64) : int64 {
     let odd = left % quantum
     return odd != 0l ? odd : quantum
 }
-
-//! ... within `budget` rows of the tick's window, and cut at the stream's checkpoint stops
-def private chunk_take(st : Stream; row : EngineRow; quantum, budget, prompt_end : int64) : int64
-    => take_within_rows(st, row, min(budget, window_take(prompt_end - st.n_prefilled, quantum)))
 
 //! `take` rows of a window from row `lo`, cut where it would hold more of `stops` strictly inside it than `rows`: the window
 //! ends at the stop past that count
@@ -1287,118 +1230,88 @@ def take_within_stops(stops : int64[4]; lo, take, rows : int64) : int64 {
     return cut
 }
 
-//! `take` rows of a recurrent stream's next window, cut where it would hold more checkpoint stops than a region keeps rows: the
-//! window ends at the stop past that count, which the window's end files. A region a home keeps for itself (`kv_pinned`)
-//! takes no stop inside a window: its window ends at the first one
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefix-recurrent-checkpoints")]
-def private take_within_rows(st : Stream; row : EngineRow; take : int64) : int64 {
-    return take if (empty(row.session.dn_state_prefix))
-    return take_within_stops(ckpt_stops(st), st.n_prefilled, take, row.session.kv_pinned ? 0l : gpu_device_kv_checkpoint_rows())
+//! The rows of one prefill call: `chunk_tokens` of a host-cached stream while another decodes between two calls
+//! (`prefill_decode_steps` above 0) and at least `idle_chunk_tokens` where none does, widened to the engine's own window; the
+//! whole `left` where the engine takes a prompt in one call
+def private prefill_quantum(sch : Scheduler; info : LlmInfo; left : int64) : int64 {
+    return left if (info.prefill_whole)
+    let stalls = !prefills_first(sch) && any_stream_in(sch, StreamState.decoding)
+    let wide = max(stalls ? sch.chunk_tokens : max(sch.chunk_tokens, sch.idle_chunk_tokens), info.prefill_rows)
+    return info.prefill_cap > 0l ? min(wide, info.prefill_cap) : wide
 }
 
+//! `rows` of the stream's prompt as an ask, cut where they hold more checkpoints than a call takes inside
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefix-recurrent-checkpoints")]
-def private window_stops(st : Stream; var row : EngineRow; take : int64) {
-    row.session.dn_stops |> clear()
+def private text_ask(st : Stream; info : LlmInfo; rows : int64) : PrefillAsk {
+    let take = take_within_stops(stop_rows(st), st.n_prefilled, rows, info.keep_inside)
+    return <- PrefillAsk(id = st.id, rows = take,
+        keep_at <- [for (keep in st.stops); keep; where keep.at > st.n_prefilled && keep.at <= st.n_prefilled + take])
+}
+
+//! The rows of a call that takes span `si` and the text around it, up to a chunk of text: a prefill call's cost is mostly fixed, so
+//! the text either side of a span rides the span's call. The span alone where nothing rides; 0 where text goes first.
+def private media_rows(sch : Scheduler; info : LlmInfo; st : Stream; si : int) : int64 {
     let lo = st.n_prefilled
-    let hi = lo + take
-    for (at in ckpt_stops(st)) {
-        if (at > lo && at < hi && find_index(row.session.dn_stops, at) < 0) {
-            row.session.dn_stops |> push(at)
-        }
-    }
-    sort(row.session.dn_stops)
+    let at = st.spans[si].at
+    let sn = st.spans[si].n
+    let head = at - lo
+    let room = prefill_quantum(sch, info, head)
+    let stop = si + 1 < length(st.spans) ? st.spans[si + 1].at : long_length(st.prompt)
+    let hi = min(stop, at + sn + room - head)
+    let bare = head == 0l ? sn : 0l
+    return head > room || checkpoint_within(st, lo, hi) ? bare : hi - lo
 }
 
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefix-recurrent-checkpoints")]
-def private file_captures(m : Model; var sch : Scheduler; i : int64) {
-    for (k in range64(long_length(sch.eng.rows[i].session.dn_captures))) {
-        file_checkpoint(m, sch, i, sch.eng.rows[i].session.dn_captures[k].pos, k)
+//! one stream's next call of its own
+def private lone_ask(sch : Scheduler; info : LlmInfo; st : Stream) : PrefillAsk {
+    let si = span_ahead(st)
+    let media = si >= 0 ? media_rows(sch, info, st, si) : 0l
+    return <- PrefillAsk(id = st.id, rows = media) if (media > 0l)
+    let left = (si >= 0 ? st.spans[si].at : long_length(st.prompt)) - st.n_prefilled   //! never past the next media span's start
+    let quantum = prefill_quantum(sch, info, left)
+    let odd = quantum > 0l ? left % quantum : 0l
+    if (left > quantum && odd != 0l && odd <= info.prefill_ride && quantum >= info.prefill_rows) {   //! a short part that can ride a window goes last, in one call with the window before it
+        return <- text_ask(st, info, left > quantum + odd ? quantum : left)
     }
-    sch.eng.rows[i].session.dn_captures |> resize(0)
-    sch.eng.rows[i].session.dn_stops |> clear()
+    return <- text_ask(st, info, window_take(left, quantum))
 }
 
-//! Stream `i`'s checkpoint at row `at` is filed: a device-home stream notes a stop its region kept for the park's host
-//! pool copy, a host-cached one inserts the state into the prefix pool - capture `cap` of the window's `dn_captures`,
-//! or the session's own state at the window's end when `cap` is -1.
-[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefix-recurrent-checkpoints")]
-def private file_checkpoint(m : Model; var sch : Scheduler; i, at, cap : int64) {
-    var st & = unsafe(sch.streams[i])
-    var row & = unsafe(sch.eng.rows[i])
-    let site = cap >= 0l ? "inside the window" : "at the window's end"
-    if (sch.eng.device_kv) {
-        let kept = cap >= 0l || gpu_device_kv_checkpoint(row.session)
-        if (kept && device_pool_on(m, sch.eng, row.session)) {   //! the host pool's copy waits for the park: nothing crosses the bus before the first token
-            row.pool_stops |> push((at = at, opening = at <= st.ckpt_shared_to))
-        }
-        to_log(LOG_INFO, "[stream {st.id}] device checkpoint at {at} tok {site}: {kept ? "the region keeps the recurrent state here" : "not kept"}\n")
-        return
-    }
-    let tail = checkpoint_is_tail(st, at)
-    if (cap >= 0l) {
-        prefix_insert_snapshot(sch.eng.prefix, sch.eng.pool, row.session, st.prompt, row.session.dn_captures[cap], !tail, at)
-    } else {
-        moe_gpu_hydrate_session(m, row.session)   //! the pages the checkpoint holds come down from a GPU driver's copy first
-        prefix_insert(sch.eng.prefix, sch.eng.pool, row.session, st.prompt, "", !tail)
-    }
-    to_log(LOG_INFO, "[stream {st.id}] prefix checkpoint at {at} tok {site}: {tail ? "this conversation's next turn" : "the next prompt on this opening"} attaches here ({length(sch.eng.prefix.states)} checkpoints, {sch.eng.prefix.state_bytes / 1048576l} MB)\n")
-}
-
-//! false when no stream is on its prompt: no call ran
+//! One prefill call over the streams still on their prompts, first come first served; false when none is
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#scheduler-step")]
 def private prefill_tick(m : Model; var sch : Scheduler; var events : array<SchedEvent>) : bool {
     let first = next_prefilling(sch)
     return false if (first < 0l)
-    if (stream_has_span_ahead(sch.streams[first]) || (sch.eng.device_kv && !gpu_device_prefill_segments(m))) {
-        prefill_one_chunk(m, sch, events, first)
-        return true
-    }
-    let quantum = prefill_chunk(m, sch, 0l)
-    var budget = quantum
-    sch.seg_rows |> clear()
-    sch.seg_toks |> resize(0)
-    sch.seg_stream_idx |> clear()
-    for (i in range64(long_length(sch.streams))) {
-        break if (budget <= 0l)
-        var st & = unsafe(sch.streams[i])
-        var row & = unsafe(sch.eng.rows[i])
-        continue if (st.state != StreamState.prefilling || stream_has_span_ahead(st))
-        let take = chunk_take(st, row, quantum, budget, long_length(st.prompt))
-        continue if (take <= 0l)
-        window_stops(st, row, take)
-        let k = long_length(sch.seg_stream_idx)
-        sch.seg_toks |> resize(k + 1l)
-        sch.seg_toks[k] |> resize(take)
-        for (j in range64(take)) {
-            sch.seg_toks[k][j] = st.prompt[st.n_prefilled + j]
+    let info = engine_info(m, sch.eng)
+    var asks : array<PrefillAsk>
+    var who : array<int64>
+    if (span_ahead(sch.streams[first]) >= 0 || !info.prefill_joint) {
+        asks |> emplace(lone_ask(sch, info, sch.streams[first]))
+        who |> push(first)
+    } else {
+        let quantum = prefill_quantum(sch, info, 0l)
+        var budget = quantum
+        asks |> reserve(length(sch.streams))
+        who |> reserve(length(sch.streams))
+        for (st, i in sch.streams, range64(long_length(sch.streams))) {
+            break if (budget <= 0l)
+            continue if (st.state != StreamState.prefilling || span_ahead(st) >= 0)
+            let rows = min(budget, window_take(long_length(st.prompt) - st.n_prefilled, quantum))
+            continue if (rows <= 0l)
+            asks |> emplace(text_ask(st, info, rows))
+            who |> push(i)
+            budget -= asks[length(asks) - 1].rows
         }
-        sch.seg_rows |> push(unsafe(addr(row.session)))
-        sch.seg_stream_idx |> push(i)
-        budget -= take
     }
-    let nseg = long_length(sch.seg_stream_idx)   //! at least the first stream's: it has no span ahead and rows left
-    eval_segments(m, sch.seg_rows, sch.seg_toks)
+    row_prefill(m, sch.eng, asks)
     sch.prefill_evals ++
-    for (k in range64(nseg)) {
-        note_prefilled(m, sch, events, sch.seg_stream_idx[k], long_length(sch.seg_toks[k]))
+    for (ask, i in asks, who) {
+        sch.streams[i].n_prefilled += ask.rows
+        sch.prefill_tokens += ask.rows
+        hold_or_begin_decoding(m, sch, events, i)
     }
-    sch.seg_rows |> clear()
+    delete asks
+    delete who
     return true
-}
-
-//! `take` rows of stream `i`'s prompt stand after an eval: the counts move, a checkpoint the rows end at is inserted,
-//! and a wholly prefilled stream is held or turns to decoding
-def private note_prefilled(m : Model; var sch : Scheduler; var events : array<SchedEvent>; i, take : int64) {
-    sch.streams[i].n_prefilled += take
-    sch.eng.rows[i].n_prefilled += take
-    sch.prefill_tokens += take
-    if (!empty(sch.eng.rows[i].session.dn_captures)) {
-        file_captures(m, sch, i)
-    }
-    if (at_checkpoint(sch.streams[i])) {
-        file_checkpoint(m, sch, i, sch.streams[i].n_prefilled, -1l)
-    }
-    hold_or_begin_decoding(m, sch, events, i)
 }
 
 //! a stream whose prompt is wholly prefilled: held for the tick that starts it under prefill first, else decoding from here
@@ -1421,116 +1334,6 @@ def private begin_decoding(m : Model; var sch : Scheduler; var events : array<Sc
     sch.streams[i].state = StreamState.decoding   //! before sampling: sample_advance may finish it
     if (sample_advance(m, sch.streams[i], sch.eng.rows[i], events)) {
         sch.gen_tokens ++
-    }
-}
-
-//! ONE prefill chunk of stream `i`, a bounded prefill quantum
-def private prefill_one_chunk(m : Model; var sch : Scheduler; var events : array<SchedEvent>; i : int64) {
-    {
-        let np = long_length(sch.streams[i].prompt)
-        // a media span takes the whole quantum: its rows eval as ONE body, because the mask (gemma vision's
-        // non-causal span) is per-call and a chunk boundary would split it. Text chunks normally up to the next span.
-        let si = next_span(sch.streams[i].spans)
-        if (si >= 0 && prefill_media_body(m, sch, sch.streams[i], sch.eng.rows[i], si)) {
-            pass
-        } elif (si >= 0 && sch.streams[i].n_prefilled >= sch.streams[i].spans[si].at) {
-            let sn = sch.streams[i].spans[si].n
-            if (sch.streams[i].spans[si].grid.x > 0) {   // qwen mrope: grid angles + the session-tracked position delta
-                eval_embd_span_mrope(m, sch.eng.rows[i].session, sch.streams[i].spans[si].rows, sn, 0l, sn,
-                                     sch.streams[i].spans[si].grid)
-            } else {
-                eval_embd(m, sch.eng.rows[i].session, sch.streams[i].spans[si].rows, sn, sch.streams[i].spans[si].non_causal)
-            }
-            sch.streams[i].spans[si].done = true
-            sch.streams[i].n_prefilled += sn
-            sch.eng.rows[i].n_prefilled += sn
-            sch.prefill_tokens += sn
-            sch.prefill_evals ++
-        } else {
-            let head_end = si >= 0 ? sch.streams[i].spans[si].at : np   //! never past the next media span's start: a stop inside or past a span waits for the span's own eval
-            var quantum = prefill_chunk(m, sch, head_end)
-            var whole = false
-            if (sch.eng.device_kv && !m.metal_blob && quantum >= gpu_device_prefill_window()) {   // the armed driver's window chain: a short part that can ride a window's layers goes last, in one call with the window before it: whole windows until then
-                let left = head_end - sch.streams[i].n_prefilled
-                let odd = left % quantum
-                if (left > quantum && odd != 0l && odd <= gpu_device_prefill_ride()) {
-                    whole = left > quantum + odd
-                    quantum = whole ? quantum : left
-                }
-            }
-            let take = whole ? take_within_rows(sch.streams[i], sch.eng.rows[i], quantum) : chunk_take(sch.streams[i], sch.eng.rows[i], quantum, quantum, head_end)
-            window_stops(sch.streams[i], sch.eng.rows[i], take)
-            sch.chunk |> resize(take)
-            for (k in range64(take)) {
-                sch.chunk[k] = sch.streams[i].prompt[sch.streams[i].n_prefilled + k]
-            }
-            eval(m, sch.eng.rows[i].session, sch.chunk)
-            sch.prefill_evals ++
-            note_prefilled(m, sch, events, i, take)
-            return
-        }
-        hold_or_begin_decoding(m, sch, events, i)
-    }
-}
-
-//! One eval for span `si` and the text around it, up to a chunk of text: a prefill call's cost is mostly fixed, so
-//! the text either side of a span rides the span's call. False where the body is not one eval - a recurrent
-//! checkpoint ends a chunk, the span stands bare.
-def private prefill_media_body(m : Model; var sch : Scheduler; var st : Stream; var row : EngineRow; si : int) : bool {
-    let lo = st.n_prefilled
-    let at = st.spans[si].at
-    let sn = st.spans[si].n
-    let head = at - lo
-    let room = prefill_chunk(m, sch, at)
-    return false if (head > room)
-    let stop = si + 1 < length(st.spans) ? st.spans[si + 1].at : long_length(st.prompt)
-    let hi = min(stop, at + sn + room - head)
-    return false if (hi - lo == sn || checkpoint_within(st, lo, hi))
-    sch.chunk |> resize(head)
-    for (k in range64(head)) {
-        sch.chunk[k] = st.prompt[lo + k]
-    }
-    let ntail = hi - at - sn
-    sch.chunk_tail |> resize(ntail)
-    for (k in range64(ntail)) {
-        sch.chunk_tail[k] = st.prompt[at + sn + k]
-    }
-    media_body_rows(m, row.session, sch.chunk, st.spans[si].rows, sn, long_length(st.spans[si].rows) / sn, sch.chunk_tail, sch.body)
-    let masked = st.spans[si].non_causal || st.spans[si].grid.x > 0
-    eval_embd_body(m, row.session, sch.body, hi - lo, masked ? head : 0l, masked ? head + sn : 0l, st.spans[si].grid)
-    st.spans[si].done = true
-    st.n_prefilled = hi
-    row.n_prefilled = hi
-    sch.prefill_tokens += hi - lo
-    sch.prefill_evals ++
-    return true
-}
-
-//! the first span whose K/V does not stand yet; -1 when every span's does
-def private next_span(spans : array<MediaSpan>) : int {
-    for (sp, i in spans, count()) {
-        return i if (!sp.done)
-    }
-    return -1
-}
-
-//! whether a prefix hit of `matched` positions ends inside a span
-def private cuts_a_span(spans : array<MediaSpan>; matched : int64) : bool {
-    for (sp in spans) {
-        return true if (matched > sp.at && matched < sp.at + sp.n)
-    }
-    return false
-}
-
-//! The spans a prefix hit of `matched` positions covers stand as attached: their rows are never evaled, and a grid
-//! span's rope advance is restored on the session, which ropes the positions after it by that delta.
-def private adopt_spans(var st : Stream; var row : EngineRow; matched : int64) {
-    for (sp in st.spans) {
-        continue if (sp.at + sp.n > matched)
-        sp.done = true
-        if (sp.grid.x > 0) {
-            row.session.rope_pos_delta += int64(max(sp.grid.x, sp.grid.y)) - sp.n
-        }
     }
 }
 
@@ -1560,17 +1363,4 @@ def checkpoint_stops_plan(marks : int64[4]; matched, n, rows : int64) : int64[4]
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#device-home-checkpoints")]
 def device_checkpoint_marks(req : PendingReq) : int64[4]
     => fixed_array(req.system_at, req.messages_end_at, req.stable_at, req.system_head_at)
-
-//! a device-home recurrent stream's checkpoint stops: the request's openings, its last message's start and end, each past the
-//! adopted rows and short of the prompt's end, in order - its region keeps the state at each for a later request that shares it
-[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#device-home-checkpoints")]
-def private device_checkpoints_plan(var st : Stream; row : EngineRow; req : PendingReq; matched, rows : int64) {
-    return if (empty(row.session.dn_state_prefix))
-    let fields = checkpoint_stops_plan(device_checkpoint_marks(req), matched, long_length(st.prompt), rows)
-    st.ckpt_head_at = fields[0]
-    st.ckpt_sys_at = fields[1]
-    st.ckpt_at = fields[2]
-    st.ckpt_end_at = fields[3]
-    st.ckpt_shared_to = max(req.system_head_at, req.system_at)
-}
 
