@@ -1511,7 +1511,7 @@ def private opened(sch : Scheduler; recurrent : bool; nsys : int64; events : arr
     return !empty(sch.streams) && sch.streams[0].n_prefilled >= nsys
 }
 
-//! A Metal scheduler whose streams' regions pass the device's working set is refused at its creation, the bytes named
+//! A Metal scheduler whose streams' regions pass the device's largest buffer is refused at its creation, the bytes named
 //! (`ARCHITECTURE_GPU_METAL_KV_REGION.md#kv-prefix-copy`); a scheduler that fits is made (the control).
 def private device_fit_refusal(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -1519,7 +1519,7 @@ def private device_fit_refusal(t : T?; tr : Model) {   // nolint:LINT012,LINT019
             var over <- create_scheduler(tr, 1000000l, 4l, 64l, 0l, 0l, KVDtype.f16, false, 64l, DEFAULT_PREFIX_STATES, 0l, false)
             delete over
         }
-        t |> success(find(refused, "1000000 stream(s) of") >= 0 && find(refused, "past the device's working set") >= 0, "a million streams are refused at creation by their bytes: '{refused}'")
+        t |> success(find(refused, "1000000 stream(s) of") >= 0 && find(refused, "past the device's largest buffer") >= 0, "a million streams are refused at creation by their bytes: '{refused}'")
         let asked0 = metal_kv_sessions_asked()
         gpu_kv_fixed_room(1000000l, 64l)   // another scheduler's million streams, stated
         let beside = panic_text() $ {
@@ -2058,7 +2058,7 @@ def metal_llama_1b_cells(t : T?; var tr : Model) {
         "llama", tr, METAL_ROW_CTX, @@device_copy_live)
     metal_cell(t, "with no host pool, a region whose rows stand in another region is the one a fresh conversation takes, so the least recently used conversation's rows outlive it (Llama-3.2-1B Q8)",
         "llama", tr, METAL_ROW_CTX, @@device_spare_evicts)
-    metal_cell(t, "a Metal scheduler whose streams' regions pass the device's working set is refused at creation, the bytes named (Llama-3.2-1B Q8)",
+    metal_cell(t, "a Metal scheduler whose streams' regions pass the device's largest buffer is refused at creation, the bytes named (Llama-3.2-1B Q8)",
         "llama", tr, METAL_ROW_CTX, @@device_fit_refusal)
     unsafe {
         t |> run("two Metal schedulers' streams add up to the K/V regions asked, each stream steps in a region of its own, and each delete withdraws its streams (Llama-3.2-1B Q8)") @capture(& tr)(t : T ?) {
