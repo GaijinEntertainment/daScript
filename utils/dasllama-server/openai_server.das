@@ -246,6 +246,7 @@ struct ModelSlot {
     name : string
     path : string                   // the source GGUF — the bake button + /v1/images key off it
     model : Model = Model()
+    served : LlmModel?              //! what the slot's scheduler runs on in place of `model`, which is then its words alone; the scheduler takes it over
     sched : Scheduler = Scheduler()
     opts : SlotOpts = SlotOpts()
     backend_effective : string = "cpu"   // arm outcome: cpu | gpu:resident
@@ -452,9 +453,10 @@ var private g_started_at = 0l   // ref_time_ticks at init_server; /v1/stats deri
 //! Append a loaded model as a serving slot (call once per model, before ``run_server``). ``name``
 //! is the id ``/v1/models`` reports and requests route on via their ``"model"`` field. The first
 //! slot added is the default until ``set_default_model`` says otherwise.
-def add_model(var m : Model; name : string; opts : SlotOpts = SlotOpts(); path : string = "") {
+def add_model(var m : Model; name : string; opts : SlotOpts = SlotOpts(); path : string = ""; var served : LlmModel? = null) {
     var slot <- ModelSlot(name = name, path = path, is_default = empty(g_slots))
     slot.model <- m
+    slot.served = served
     slot.opts = opts
     slot.gpu_ask_streams = g_gpu_ask_streams
     slot.gpu_ask_ctx = g_gpu_ask_ctx
@@ -484,7 +486,7 @@ def add_model(var m : Model; name : string; opts : SlotOpts = SlotOpts(); path :
 //! Move a loaded model into the server as the ONLY slot (call once, before run_server). ``name``
 //! is the id reported by ``/v1/models`` and echoed back in responses. Single-model compatibility
 //! wrapper over ``add_model``; multi-model hosts call ``add_model`` per entry instead.
-def set_model(var m : Model; name : string) {
+def set_model(var m : Model; name : string; var served : LlmModel? = null) {
     unsafe {
         delete g_slots
     }
@@ -494,7 +496,7 @@ def set_model(var m : Model; name : string) {
     g_cur = 0
     g_gpu_owner = -1
     g_marks_slot = -1
-    add_model(m, name)
+    add_model(m, name, [served = served])
 }
 
 //! Record the GPU tier want slot `name` re-arms with when the tier switches to it (main.das
@@ -8006,6 +8008,12 @@ def slot_kv_dtype(opts : SlotOpts) : KVDtype => opts.kv_dtype_set ? opts.kv_dtyp
 def sched_default_kv_dtype() : KVDtype => g_sched_defaults.kv_dtype
 
 def private init_one_scheduler(var s : ModelSlot) {
+    if (s.served != null) {
+        s.sched <- create_scheduler(s.served, sched_queue_depth(s.served->info().max_streams, g_sched_defaults.max_queue), g_sched_defaults.chunk_tokens,
+                                    g_sched_defaults.idle_chunk_tokens, g_slot.turn_close, g_slot.mtp_calls_only, int64(g_slot.prefill_decode_steps))
+        s.served = null
+        return
+    }
     let s_streams = s.opts.streams >= 0l ? s.opts.streams : g_sched_defaults.max_streams
     let s_chunk = s.opts.chunk >= 0l ? s.opts.chunk : g_sched_defaults.chunk_tokens
     let s_idle = s.opts.chunk_idle != -2l ? s.opts.chunk_idle : g_sched_defaults.idle_chunk_tokens
