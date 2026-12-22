@@ -4232,7 +4232,7 @@ def discrete_gemma_rounds(t : Model; var sessions : array<Session?>; toks : arra
         var s & = unsafe(*st.g.sessions[gi])
         invoke(draft, st.g.aux[gi], s.mtp_vbatch[0], st.g.pos[gi], st.g.nr[gi] - 1l, s.mtp_h, s.mtp_vbatch)
     }
-    st.stats.draft_us += int64(get_time_usec(td))
+    st.stats.draft_us += get_time_nsec(td) / 1000l
     prof_add("mtp.draft", ts_draft)
     let tv = ref_time_ticks()
     let ts_verify = prof_ticks()
@@ -4275,7 +4275,7 @@ def discrete_gemma_rounds(t : Model; var sessions : array<Session?>; toks : arra
         }
         ng = 0l
     }
-    st.stats.verify_us += int64(get_time_usec(tv))
+    st.stats.verify_us += get_time_nsec(tv) / 1000l
     prof_add("mtp.walk", ts_walk)
     let tc = ref_time_ticks()
     for (i in st.cold) {   // after the verify: a plain step's binding takes no region the round's streams held
@@ -4283,7 +4283,7 @@ def discrete_gemma_rounds(t : Model; var sessions : array<Session?>; toks : arra
         forward(t, s, toks[i], s.n_past)
         s.n_past++
     }
-    st.stats.cold_us += int64(get_time_usec(tc))
+    st.stats.cold_us += get_time_nsec(tc) / 1000l
     st.g.sessions |> clear()   // borrowed handles: cleared, never deleted
     return ng
 }
@@ -5255,8 +5255,8 @@ def private rdec_hot_place(t : Model; l : int64; var H : HotLayer; e, slot : int
     rdec_hot_gather(t, l, 2, e, g_hot_wq2, g_hot_ws2)
     let t1 = ref_time_ticks()
     rdec_hot_upload(l, int64(slot), g_hot_wq1, g_hot_ws1, g_hot_wq3, g_hot_ws3, g_hot_wq2, g_hot_ws2)
-    g_rdec_hot_gather_us += int64(get_time_usec(t0)) - int64(get_time_usec(t1))
-    g_rdec_hot_upload_us += int64(get_time_usec(t1))
+    g_rdec_hot_gather_us += get_time_nsec(t0) / 1000l - get_time_nsec(t1) / 1000l
+    g_rdec_hot_upload_us += get_time_nsec(t1) / 1000l
     rdec_hot_seat(H, e, slot, false)
 }
 
@@ -7238,8 +7238,8 @@ def private rdec_stream_meet(t : Model; var s : Session; l, nrows, nreg : int64;
     g_pf_meets.host_us += g_moe_meet_host_us
     g_pf_meets.dev_experts += g
     g_pf_meets.dev_rows += g_moe_meet_last_gpu_rows
-    g_pf_meets.meet_us += int64(get_time_usec(t0))
-    g_pf_meets.join_us += int64(get_time_usec(t1))
+    g_pf_meets.meet_us += get_time_nsec(t0) / 1000l
+    g_pf_meets.join_us += get_time_nsec(t1) / 1000l
     if (moe_prefill_meet_settle(s, nrows * k)) {
         moe_routed_rows_reduce(s, nrows, k, dim, true)
     }
@@ -7322,7 +7322,7 @@ def private vulkan_resident_prefill(t : Model; var s : Session; npos, start_pos 
     let call_t0 = ref_time_ticks()
     let done = vulkan_resident_prefill_go(t, s, npos, start_pos)
     if (g_env_gpu.gpu_prof) {
-        rdec_pf_meets_say(npos, int64(get_time_usec(call_t0)))
+        rdec_pf_meets_say(npos, get_time_nsec(call_t0) / 1000l)
     }
     if (tracing) {
         rdec_pf_trace_end(npos)
@@ -8751,7 +8751,7 @@ def gpu_device_kv_export_(t : Model; claim : int64; var host : Session; lo, hi :
     host.n_past = hi
     g_rdec_pool_moves.exports ++
     g_rdec_pool_moves.rows_down += max(hi - lo, 0l)
-    g_rdec_pool_moves.down_us += int64(get_time_usec(t0))
+    g_rdec_pool_moves.down_us += get_time_nsec(t0) / 1000l
     return true
 }
 
@@ -8792,7 +8792,7 @@ def gpu_device_kv_parked_snapshot_(claim, at : int64; like : Session; var into :
     var snap <- rdec_peek_snapshot(like, slot, into)
     if (snap.pos == 0l) {
         snap.pos = at
-        g_rdec_pool_moves.state_us += int64(get_time_usec(t0))
+        g_rdec_pool_moves.state_us += get_time_nsec(t0) / 1000l
     }
     return <- snap
 }
@@ -8999,7 +8999,7 @@ def gpu_device_kv_snapshot_(var s : Session; at : int64; var into : DnSnapshot) 
     if (s.mtp_h_pos1 == at && at > 0l) {
         snap.mtp_h := s.mtp_h
     }
-    g_rdec_pool_moves.state_us += int64(get_time_usec(t0))
+    g_rdec_pool_moves.state_us += get_time_nsec(t0) / 1000l
     return <- snap
 }
 
@@ -9026,7 +9026,7 @@ def gpu_device_kv_import_(t : Model; var s : Session; var host : Session; npos :
     s.n_past = npos
     g_rdec_pool_moves.imports ++
     g_rdec_pool_moves.rows_up += npos
-    g_rdec_pool_moves.up_us += int64(get_time_usec(t0))
+    g_rdec_pool_moves.up_us += get_time_nsec(t0) / 1000l
     return true
 }
 

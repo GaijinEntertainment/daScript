@@ -145,12 +145,12 @@ def serve_turn(var asr : AsrModel; var tr : Translator; var tts : TtsModel; voic
     var t0 = ref_time_ticks()
     var inscope s <- create_session(asr, "ru")
     let ru = strip(transcribe(asr, s, a.pcm))
-    var heard = Answer(kind = AnswerKind.heard, turn = a.turn, text = ru, us = int64(get_time_usec(t0)))
+    var heard = Answer(kind = AnswerKind.heard, turn = a.turn, text = ru, us = get_time_nsec(t0) / 1000l)
     answer |> push_archive(heard)
     return if (empty(ru))
     t0 = ref_time_ticks()
     let en = strip(translate(tr, ru))
-    var translated = Answer(kind = AnswerKind.translated, turn = a.turn, text = en, us = int64(get_time_usec(t0)))
+    var translated = Answer(kind = AnswerKind.translated, turn = a.turn, text = en, us = get_time_nsec(t0) / 1000l)
     answer |> push_archive(translated)
     return if (empty(en))
     t0 = ref_time_ticks()
@@ -162,7 +162,7 @@ def serve_turn(var asr : AsrModel; var tr : Translator; var tts : TtsModel; voic
         rate = said.sample_rate
         pcm |> push_from(said.pcm)
     }
-    var inscope clip = Answer(kind = AnswerKind.clip, turn = a.turn, pcm <- pcm, rate = rate, us = int64(get_time_usec(t0)))
+    var inscope clip = Answer(kind = AnswerKind.clip, turn = a.turn, pcm <- pcm, rate = rate, us = get_time_nsec(t0) / 1000l)
     answer |> push_archive(clip)
 }
 

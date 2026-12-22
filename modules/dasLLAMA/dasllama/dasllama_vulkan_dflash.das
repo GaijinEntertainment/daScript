@@ -805,7 +805,7 @@ def private df_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos, rows,
         host_buf_read(g.land, unsafe(addr<void?>(hsel[0])), nd * dr.rank * 4l, nd * vocab * 4l)
     }
     g.passes++
-    g.pass_us += int64(get_time_usec(t0))
+    g.pass_us += get_time_nsec(t0) / 1000l
     return true
 }
 
@@ -853,7 +853,7 @@ def private df_commit(dr : DflashDrafter; uid : uint64; caps : array<float>; row
         c0 += n
     }
     g.commits++
-    g.commit_us += int64(get_time_usec(t0))
+    g.commit_us += get_time_nsec(t0) / 1000l
     return true
 }
 
@@ -944,7 +944,7 @@ def private df_select_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos
         vk_rdec_verify_dev_ids()
         g.dr = unsafe(addr(dr))
         g_df_held = DflashHeldPass(nd = nd, tok = tok, walked = on_device)
-        g.pass_us += int64(get_time_usec(t0))
+        g.pass_us += get_time_nsec(t0) / 1000l
         return DflashSelect.held
     }
     submit_wait(g.cmd)
@@ -955,7 +955,7 @@ def private df_select_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos
     } elif (on_device) {
         dflash_land_conf(g.land.mapped, nd, qs)
     }
-    g.pass_us += int64(get_time_usec(t0))
+    g.pass_us += get_time_nsec(t0) / 1000l
     return DflashSelect.landed
 }
 

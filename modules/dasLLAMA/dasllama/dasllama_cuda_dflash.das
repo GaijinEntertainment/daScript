@@ -620,7 +620,7 @@ def private df_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos, rows,
         }
     }
     g.passes++
-    g.pass_us += int64(get_time_usec(t0))
+    g.pass_us += get_time_nsec(t0) / 1000l
     return true
 }
 
@@ -664,7 +664,7 @@ def private df_commit(dr : DflashDrafter; uid : uint64; caps : array<float>; row
         return false if (c0 < rows && !cud_sync())   // the mapped block is the next chunk's too; the last chunk runs unwaited, the stream ordering the next pass behind it
     }
     g.commits++
-    g.commit_us += int64(get_time_usec(t0))
+    g.commit_us += get_time_nsec(t0) / 1000l
     return true
 }
 
@@ -767,7 +767,7 @@ def private df_select_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos
         cud_rdec_verify_dev_ids(on_device ? g.wids + 4ul : g.cid, nd)
         g.dr = unsafe(addr(dr))
         g_df_held = DflashHeldPass(nd = nd, tok = tok, walked = on_device)
-        g.pass_us += int64(get_time_usec(t0))
+        g.pass_us += get_time_nsec(t0) / 1000l
         return DflashSelect.held
     }
     return DflashSelect.failed if (!cud_sync())
@@ -778,7 +778,7 @@ def private df_select_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos
     } elif (on_device) {
         dflash_land_conf(g.land.host, nd, qs)
     }
-    g.pass_us += int64(get_time_usec(t0))
+    g.pass_us += get_time_nsec(t0) / 1000l
     return DflashSelect.landed
 }
 

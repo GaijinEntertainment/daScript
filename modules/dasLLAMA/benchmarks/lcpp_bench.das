@@ -1032,7 +1032,7 @@ def private tok_enc_row(tk : Tokenizer; corpus, text : string; reps : int; fmt :
     let bytes = double(length(text))
     let t0 = ref_time_ticks()
     var ids0 <- encode(tk, text, false)
-    let single_us = int64(get_time_usec(t0))
+    let single_us = get_time_nsec(t0) / 1000l
     let ntok = long_length(ids0)
     delete ids0
     var mbs : array<double>
@@ -1048,7 +1048,7 @@ def private tok_enc_row(tk : Tokenizer; corpus, text : string; reps : int; fmt :
                 var inscope ids <- encode(tk, text, false)
                 delete ids   // freeing the result is part of the caller-visible cost
             }
-            let us = max(int64(get_time_usec(tr)), 1l)
+            let us = max(get_time_nsec(tr) / 1000l, 1l)
             mbs |> push(bytes * double(iters) / double(us))
         }
     }
@@ -1066,7 +1066,7 @@ def private tok_dec_row(tk : Tokenizer; corpus, text : string; reps : int; fmt :
     let np = long_length(ids)
     let t0 = ref_time_ticks()
     let dec0 = decode(tk, ids)
-    let single_us = int64(get_time_usec(t0))
+    let single_us = get_time_nsec(t0) / 1000l
     let out_bytes = length(dec0)
     var mbs : array<double>
     mbs |> reserve(reps)
@@ -1081,7 +1081,7 @@ def private tok_dec_row(tk : Tokenizer; corpus, text : string; reps : int; fmt :
             for (_it in range(iters)) {
                 sink += length(decode(tk, ids))
             }
-            let us = max(int64(get_time_usec(tr)), 1l)
+            let us = max(get_time_nsec(tr) / 1000l, 1l)
             // consumes the sink (no dead-call elision) AND pins decode determinism per window
             if (sink != iters * out_bytes) {
                 panic("lcpp_bench --tok: decode length varied across identical inputs")
@@ -1097,7 +1097,7 @@ def private tok_dec_row(tk : Tokenizer; corpus, text : string; reps : int; fmt :
     for (id in ids) {
         psink += length(piece(tk, id))
     }
-    let pus = max(int64(get_time_usec(tp)), 1l)
+    let pus = max(get_time_nsec(tp) / 1000l, 1l)
     say(fmt, "tok piece {corpus}: {double(np) * 1000.0lf / double(pus):.0f} Ktok/s ({np} tok, {psink} B out)\n")
     delete ids
 }
@@ -1140,11 +1140,11 @@ def private tok_ref_row(ref_bin, gguf, corpus, text : string; reps : int; fmt : 
     for (_r in range(reps)) {
         let t0 = ref_time_ticks()
         run_capture("\"{ref_bin}\" -m \"{gguf}\" -f \"{big_path}\" --ids > {devnull} 2>&1", false)
-        let us = int64(get_time_usec(t0))
+        let us = get_time_nsec(t0) / 1000l
         big_us = big_us < 0l ? us : min(big_us, us)
         let t1 = ref_time_ticks()
         run_capture("\"{ref_bin}\" -m \"{gguf}\" -f \"{base_path}\" --ids > {devnull} 2>&1", false)
-        let bus = int64(get_time_usec(t1))
+        let bus = get_time_nsec(t1) / 1000l
         base_us = base_us < 0l ? bus : min(base_us, bus)
     }
     remove(big_path)

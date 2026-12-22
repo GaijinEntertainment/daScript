@@ -101,7 +101,7 @@ def prefill(prompt : string) : int {
     }
     let started = ref_time_ticks()
     eval(g_lib.text.model, g_lib.text.session, tokens)
-    g_lib.text.prefill_us = int64(get_time_usec(started))
+    g_lib.text.prefill_us = get_time_nsec(started) / 1000l
     g_lib.text.prefill_tokens = long_length(tokens)
     g_lib.text.gen_us = 0l
     g_lib.text.gen_tokens = 0l
@@ -122,7 +122,7 @@ def next_piece() : string {
     var one : array<int64>
     one |> push(id)
     eval(g_lib.text.model, g_lib.text.session, one)
-    g_lib.text.gen_us += int64(get_time_usec(started))
+    g_lib.text.gen_us += get_time_nsec(started) / 1000l
     g_lib.text.gen_tokens ++
     return piece(g_lib.text.model, id)
 }
@@ -180,7 +180,7 @@ def asr_transcribe(pcm : float const?; count : int; rate : int) : string {
     g_lib.asr.audio_seconds = double(length(utterance)) / double(AUDIO_SAMPLE_RATE)
     let started = ref_time_ticks()
     let text = strip(transcribe(g_lib.asr.model, g_lib.asr.session, utterance))
-    g_lib.asr.us = int64(get_time_usec(started))
+    g_lib.asr.us = get_time_nsec(started) / 1000l
     return text
 }
 
@@ -364,7 +364,7 @@ def tts_speak(text : string) : int {
     }
     let started = ref_time_ticks()
     var audio <- synthesize(g_lib.tts.model, text, g_lib.tts.voice, g_lib.tts.rate)
-    g_lib.tts.us = int64(get_time_usec(started))
+    g_lib.tts.us = get_time_nsec(started) / 1000l
     if (empty(audio.pcm)) {
         refuse("{text} synthesized to no audio")
         return 0

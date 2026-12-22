@@ -167,7 +167,7 @@ def private walk_traced(m : Model; var s : Session; prompt : array<int64>; steps
         break if (long_length(w.ids) >= steps)
         tok = argmax_row(s.logits)
     }
-    w.gen_us = int64(get_time_usec(t_gen))
+    w.gen_us = get_time_nsec(t_gen) / 1000l
     return <- w
 }
 

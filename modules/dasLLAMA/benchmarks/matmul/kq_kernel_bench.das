@@ -274,7 +274,7 @@ def team_gemv(fn : GemvFn; var yp : float?; kqp, ksp : uint8 const?; xqp : int8 
         let l0 = ref_time_ticks()
         invoke(fn, yp, kqp, ksp, xqp, xsp, xbsp, n, int64(rb), int64(re))
         unsafe {
-            laneP[slot] += int64(get_time_usec(l0))
+            laneP[slot] += get_time_nsec(l0) / 1000l
         }
     }
 }
@@ -291,7 +291,7 @@ def team_rm_tile(fn : RmTileFn; var yp : float?; qp, sp : uint8 const?; xqp : in
                 invoke(fn, yp + t0 * d + r0 * TILE_TOKENS, qp + r0 * qrow, sp + r0 * srow, xqp + t0 * n, xsp + t0 * nsc, xbsp + t0 * (n / 16l), n, rows)
                 t0 += TILE_TOKENS
             }
-            laneP[slot] += int64(get_time_usec(l0))
+            laneP[slot] += get_time_nsec(l0) / 1000l
         }
     }
 }
@@ -302,7 +302,7 @@ def team_gemv(fn : auto(FT); var yp : float?; wp : auto(WP); sp : auto(SP); xqp 
         let l0 = ref_time_ticks()
         invoke(fn, yp, wp, sp, xqp, xsp, n, int64(rb), int64(re))
         unsafe {
-            laneP[slot] += int64(get_time_usec(l0))
+            laneP[slot] += get_time_nsec(l0) / 1000l
         }
     }
 }
@@ -406,7 +406,7 @@ def time_rows(var stats : array<RowStat>; rounds, burn : int; blk, before, after
             invoke(before, row)
             let t0 = ref_time_ticks()
             invoke(blk, row)
-            stats[row].us |> push(int64(get_time_usec(t0)))
+            stats[row].us |> push(get_time_nsec(t0) / 1000l)
             invoke(after, row)
         }
     }

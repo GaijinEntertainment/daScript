@@ -1215,7 +1215,7 @@ def private x16_race(emits : array<bool>; call : block<(vi : int) : void>) : arr
             for (_r in range(reps[vi])) {
                 invoke(call, vi)
             }
-            break if (int64(get_time_usec(t0)) >= X16_WINDOW_US)
+            break if (get_time_nsec(t0) / 1000l >= X16_WINDOW_US)
             reps[vi] *= 2
         }
     }

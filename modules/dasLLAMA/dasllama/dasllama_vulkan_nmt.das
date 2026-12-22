@@ -532,7 +532,7 @@ def private vulkan_nmt_translate(m : NmtModel; var st : NmtState; src : array<in
     vt_chain_one_shot("bergamot encode", m.n_enc, s) $(raw : VkCommandBuffer; var h : VkHaz) {
         nv_encode(raw, h, m, s, npos)
     }
-    us_chains += int64(get_time_usec(t0))
+    us_chains += get_time_nsec(t0) / 1000l
     var steps = 0l
     var cbs = 1l
     let words = unsafe(reinterpret<uint const?>(r.hout.mapped))
@@ -547,7 +547,7 @@ def private vulkan_nmt_translate(m : NmtModel; var st : NmtState; src : array<in
             cmd_copy_range(raw, r.st_nv, 0l, r.hout.buf, 0l, int64(NMT_ST_WORDS) * 4l)
             cmd_copy_range(raw, r.toks_nv, 0l, r.hout.buf, int64(NMT_ST_WORDS) * 4l, cap * 4l)
         }
-        us_chains += int64(get_time_usec(t0))
+        us_chains += get_time_nsec(t0) / 1000l
         cbs++
         steps += n
         break if (unsafe(words[NMT_ST_DONE]) != 0u)
@@ -566,7 +566,7 @@ def private vulkan_nmt_translate(m : NmtModel; var st : NmtState; src : array<in
     g_nv_tokens += nt
     g_nv_sched |> nmt_schedule_learn(nt, s)
     g_nv_us_gpu += us_chains
-    g_nv_us_encode += int64(get_time_usec(te0)) - us_chains
+    g_nv_us_encode += get_time_nsec(te0) / 1000l - us_chains
     return true
 }
 

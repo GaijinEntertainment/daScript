@@ -4821,7 +4821,7 @@ def cud_rdec_verify_dev_ids(ids : uint64; n : int64) {
 def cud_rdec_verify(x, cossin, hemb, hcos, h0, side : array<float>; ids : array<int64>; pos, n : int64; pick_only : bool; var logits : array<float>; var picks : array<int64>; var hid : array<float>; experts : RdecHostExpertsRowsFn) : bool {
     let vt0 = ref_time_ticks()   // clock: control - the verify's wall for the stats seat, never a decision
     crd_state_settle()
-    g_crd_verify_settle_us += int64(get_time_usec(vt0))
+    g_crd_verify_settle_us += get_time_nsec(vt0) / 1000l
     return false if (n < 2l || n > cud_rdec_verify_rows())
     var r & = unsafe(*g_crd)
     let dim = r.dim
@@ -4873,7 +4873,7 @@ def cud_rdec_verify(x, cossin, hemb, hcos, h0, side : array<float>; ids : array<
             crd_hot_zero(r, l); invoke(experts, l, reinterpret<float const?>(r.hx_host), reinterpret<float const?>(r.hlog_host), reinterpret<float?>(r.hacc_host), 0l, n)
         }
     }
-    g_crd_verify_cmd_us += int64(get_time_usec(lt0))
+    g_crd_verify_cmd_us += get_time_nsec(lt0) / 1000l
     crd_count_gathers(r, gathered, n, true, !plain)
     crd_stall_check(r)
     unsafe {
@@ -4902,7 +4902,7 @@ def cud_rdec_verify(x, cossin, hemb, hcos, h0, side : array<float>; ids : array<
     }
     crd_served(r, n)
     r.verifies++
-    g_crd_verify_us += int64(get_time_usec(vt0))
+    g_crd_verify_us += get_time_nsec(vt0) / 1000l
     g_crd_verify_logits += pick_only ? 0l : 1l
     return true
 }
@@ -5419,7 +5419,7 @@ def cud_rdec_token(x : array<float>; cossin : array<float>; ple_row : array<floa
     let t0 = ref_time_ticks()   // clock: control - the first token's wall against the paging bound decides a warning, never a reported figure
     crd_step(r, x, 0l, cossin, 0l, pos, cnt, token, !pick_only)
     if (first) {
-        rdec_paging_check(r.weight_bytes, int64(get_time_usec(t0)))
+        rdec_paging_check(r.weight_bytes, get_time_nsec(t0) / 1000l)
     }
     if (pick_only) {
         return crd_landed_pick(r)
@@ -8223,7 +8223,7 @@ def private crd_prefill_layers_first(var r : CudRdec; cos_batch : array<float>; 
             let t_cos = ref_time_ticks()
             cud_up_on(true)   // the rope rows cross staged: a copy of them would wait on the link behind the next layer's whole stack
             cud_up(r.pf_cos, unsafe(addr<void?>(cos_batch[w0 * r.cos_elems])), wlen * r.cos_elems * 4l)
-            us_cos += int64(get_time_usec(t_cos))
+            us_cos += get_time_nsec(t_cos) / 1000l
             if (r.hybrid && lo == 0l) {   // a fresh sequence's recurrent state zeroed once, before its first layer runs
                 crd_dn_zero_fresh(r, g_crd_wsegs)
             }
@@ -8231,10 +8231,10 @@ def private crd_prefill_layers_first(var r : CudRdec; cos_batch : array<float>; 
             crd_x_norm(r, s, r.pf_x, pc, wlen, crd_head_feeds(r, r.layers[lo]))
             g_crd_ride = g_crd_lf_preset && w + 1l == nwin
             cud_up_on(crd_window_swept(r, wlen))
-            us_head += int64(get_time_usec(t_step))
+            us_head += get_time_nsec(t_step) / 1000l
             let t_layers = ref_time_ticks()
             let hrows = crd_window_layers(r, lo, hi, w0, wlen, segs, g_crd_wsegs, false, false, experts)
-            us_layers += int64(get_time_usec(t_layers))
+            us_layers += get_time_nsec(t_layers) / 1000l
             let t_tail = ref_time_ticks()
             cud_up_on(false)
             if (ends_stack) {
@@ -8246,7 +8246,7 @@ def private crd_prefill_layers_first(var r : CudRdec; cos_batch : array<float>; 
             if (!cud_sync()) {
                 panic("dasLLAMA cuda resident: the window chain failed on the device: {cuda_last_error()}")
             }
-            us_tail += int64(get_time_usec(t_tail))
+            us_tail += get_time_nsec(t_tail) / 1000l
             if (ends_stack) {
                 r.windows++
                 crd_served(r, wlen)
@@ -8336,7 +8336,7 @@ def private crd_prefill_hc_layers_first(var r : CudRdec; cos_batch : array<float
             cud_up_on(crd_window_swept(r, wlen))
             let t_layers = ref_time_ticks()
             crd_window_hc_layers(r, s, lo, hi, wlen, g_crd_wsegs, experts)
-            us_layers += int64(get_time_usec(t_layers))
+            us_layers += get_time_nsec(t_layers) / 1000l
             let t_tail = ref_time_ticks()
             cud_up_on(false)
             if (ends_stack) {
@@ -8345,7 +8345,7 @@ def private crd_prefill_hc_layers_first(var r : CudRdec; cos_batch : array<float
             if (!cud_sync()) {
                 panic("dasLLAMA cuda resident: the window chain failed on the device: {cuda_last_error()}")
             }
-            us_tail += int64(get_time_usec(t_tail))
+            us_tail += get_time_nsec(t_tail) / 1000l
             if (ends_stack) {
                 r.windows++
                 crd_served(r, wlen)

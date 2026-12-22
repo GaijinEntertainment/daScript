@@ -17627,7 +17627,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         if (gpu_logits || hidden_only) {   //! a hidden-only window's reader takes x_b alone: no final step runs after it
             prefill_override_logits_done()
         }
-        readback_us += int64(get_time_usec(ts_rb))
+        readback_us += get_time_nsec(ts_rb) / 1000l
         g_prefills++
         g_pf_seg_windows += nseg > 1l ? 1l : 0l
     } else {
@@ -17905,7 +17905,7 @@ var private g_pf_mark_n = 0
 //! a host-side time mark of the window: the span since the mark before it is `tag`'s
 def private pf_mark(t0 : int64; tag : string; arg : int = -1) {
     if (g_pf_mark_n < PF_MARKS) {
-        g_pf_mark_us[g_pf_mark_n] = int64(get_time_usec(t0))
+        g_pf_mark_us[g_pf_mark_n] = get_time_nsec(t0) / 1000l
         g_pf_mark_tag[g_pf_mark_n] = tag
         g_pf_mark_arg[g_pf_mark_n] = arg
         g_pf_mark_n++

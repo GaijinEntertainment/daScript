@@ -2501,7 +2501,7 @@ def asr_prof_on() : bool => g_asr_prof_on
 //! Accumulate ``get_time_usec(t0)`` under ``name`` (no-op unless set_asr_prof(true), and on an empty name).
 def asr_prof_add(name : string; t0 : int64) {
     if (g_asr_prof_on) {
-        asr_prof_accumulate(name, int64(get_time_usec(t0)))
+        asr_prof_accumulate(name, get_time_nsec(t0) / 1000l)
     }
 }
 

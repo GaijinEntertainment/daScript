@@ -701,7 +701,7 @@ def private stream_landed(d : FetchDone const#) {
     }
     g_ring_pending[(d.stack % STREAM_PLANE_KINDS) * int(g_ring_slots) + d.slot] = false
     g_fetch_pending--
-    g_fetch_busy_us += int64(get_time_usec(d.t0)) - int64(get_time_usec(d.t1))
+    g_fetch_busy_us += get_time_nsec(d.t0) / 1000l - get_time_nsec(d.t1) / 1000l
     g_fetch_first = g_fetch_first == 0l ? d.t0 : min(g_fetch_first, d.t0)
     g_fetch_last = max(g_fetch_last, d.t1)
 }
@@ -755,7 +755,7 @@ def stream_request(woff : int64; fmt : int; e : int64) : bool {
             if (!stream_read_span(g_ring_reader, rq.qoff, rq.dq, rq.qlen) || !stream_read_span(g_ring_reader, rq.soff, rq.ds, rq.slen)) {
                 panic("dasLLAMA expert cache: expert {e} of the stack at {woff}: the read of {rq.qlen} + {rq.slen} bytes at {rq.qoff} / {rq.soff} off '{g_cache_path}' came up short - the lane is corrupt, delete it to re-mint")
             }
-            g_ring_fetch_us += int64(get_time_usec(t0))
+            g_ring_fetch_us += get_time_nsec(t0) / 1000l
         }
         return true
     }
@@ -782,7 +782,7 @@ def stream_fetch(woff : int64; fmt : int; e : int64) : bool {
         }
         stream_drain(true)
     }
-    g_ring_fetch_us += int64(get_time_usec(t0))
+    g_ring_fetch_us += get_time_nsec(t0) / 1000l
     return true
 }
 
@@ -799,8 +799,8 @@ def stream_ring_release {
         }
     }
     if (g_env_gpu.gpu_prof) {
-        let tail_us = int64(get_time_usec(t0))
-        let wall_us = g_fetch_first == 0l ? 0l : int64(get_time_usec(g_fetch_first)) - int64(get_time_usec(g_fetch_last))
+        let tail_us = get_time_nsec(t0) / 1000l
+        let wall_us = g_fetch_first == 0l ? 0l : get_time_nsec(g_fetch_first) / 1000l - get_time_nsec(g_fetch_last) / 1000l
         to_log(LOG_INFO, "expert_cache: {g_ring_fetches - g_cache_win_fetches} fetches this window, {g_ring_fetch_us - g_cache_win_us} us waited on them, {tail_us} us for the tail at the release; the readers {g_fetch_busy_us} us busy over a {wall_us} us wall\n")
         g_cache_win_fetches = g_ring_fetches
         g_cache_win_us = g_ring_fetch_us

@@ -57,9 +57,9 @@ def test_get_time_usec_agrees_with_ref_delta(t : T?) {
     //! so a small drift is normal).
     let t0 = ref_time_ticks()
     sleep(50u)
-    let usec_via_helper = int64(get_time_usec(t0))
+    let usec_via_helper = get_time_usec(t0)
     let usec_via_delta = get_time_nsec(t0) / 1_000l
-    let drift_us = int(abs(usec_via_delta - usec_via_helper))
+    let drift_us = int(abs(usec_via_delta - int64(usec_via_helper)))
     t |> success(drift_us <= 5_000,
         "get_time_usec={usec_via_helper} vs delta/1000={usec_via_delta} drift={drift_us}us")
 }

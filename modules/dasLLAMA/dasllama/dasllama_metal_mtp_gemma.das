@@ -525,7 +525,7 @@ def private gemma_plain_step(t : Model; var s : Session; tok, pos : int64) {
     let tc = ref_time_ticks()
     forward(t, s, tok, pos)
     s.n_past = pos + 1l
-    g_gemma_stats.cold_us += int64(get_time_usec(tc))
+    g_gemma_stats.cold_us += get_time_nsec(tc) / 1000l
 }
 
 //! a stream that cannot speculate this round: no Metal blob or device, no carried hidden at its position, a round past the
@@ -571,7 +571,7 @@ def private gemma_mtp_spec_rounds(t : Model; var sessions : array<Session?>; tok
         }
         mtp_round_rows(g_gw, g_gw_toks)   //! the host chains' drafts
     }
-    g_gemma_stats.draft_us += int64(get_time_usec(td))
+    g_gemma_stats.draft_us += get_time_nsec(td) / 1000l
     prof_add("mtp.draft", ts_draft)
     let tv = ref_time_ticks()
     let ts_verify = prof_ticks()
@@ -615,7 +615,7 @@ def private gemma_mtp_spec_rounds(t : Model; var sessions : array<Session?>; tok
     if (ng > 1l) {
         g_gemma_stats.joint++
     }
-    g_gemma_stats.verify_us += int64(get_time_usec(tv))
+    g_gemma_stats.verify_us += get_time_nsec(tv) / 1000l
     prof_add("mtp.walk", ts_walk)
     g_gw.sessions |> clear()   // borrowed handles
     return ng

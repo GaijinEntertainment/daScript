@@ -8357,7 +8357,7 @@ def forward_profile_reset() {
 [cold_path]   // only reached once profiling is armed; the accumulate IS the cost of measuring
 def private prof_add_armed(name : string; t0 : int64) {
     let cur = g_forward_prof_acc?[name] ?? 0l
-    g_forward_prof_acc[name] = cur + int64(get_time_usec(t0))
+    g_forward_prof_acc[name] = cur + get_time_nsec(t0) / 1000l
     let dc = get_disp_count()
     let ch = get_disp_chunks()
     let il = get_disp_inline()

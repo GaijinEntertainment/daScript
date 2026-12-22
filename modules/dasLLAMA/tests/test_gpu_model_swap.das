@@ -213,7 +213,7 @@ def private slot_swap_cycle(path : string; seq_cap : int64 = 0l) : SwapResult {
             set_gpu_tier_want_(want)
             moe_gpu_tier_arm_()
             gpu_slot_rearm(want, tr)   //! the switch-in path: a lane re-slices, a live load streams its gguf again
-            r.rearm_us = int64(get_time_usec(t0))
+            r.rearm_us = get_time_nsec(t0) / 1000l
             r.rearm_on = moe_gpu_resident_active()
             var sb = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
             var b <- run_ids(tr, sb, plen, 32l)

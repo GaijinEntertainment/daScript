@@ -271,7 +271,7 @@ def private run_text(cfg : EvalArgs; marked_by : string; mark : block<(p : RuStr
         all_ms |> push(double(get_time_usec(t0)) / 1000.0lf)
         marks += count(marked, "+")
     }
-    rate_report(cfg, marked_by, length(lines), int64(get_time_usec(t_all)), marks, all_ms)
+    rate_report(cfg, marked_by, length(lines), get_time_nsec(t_all) / 1000l, marks, all_ms)
     delete p
     return 0
 }
@@ -368,7 +368,7 @@ def private clock_add(var clk : StageClock; name : string; us : int64) {
 def private timed(var clk : StageClock; name : string; blk : block<() : void>) {
     let t0 = ref_time_ticks()
     invoke(blk)
-    clock_add(clk, name, int64(get_time_usec(t0)))
+    clock_add(clk, name, get_time_nsec(t0) / 1000l)
 }
 
 //! the report's line for each stage `bert_layer_rows` names
@@ -382,7 +382,7 @@ let private LAYER_STAGE_LINES <- {
 def private staged_layer(var clk : StageClock; lw : RuStressLayer; m : RuStressModel; var h : array<float>; t : int64; var sc : TtsBertScratch) {
     var mark = ref_time_ticks()
     bert_layer_rows(lw, m.heads, m.eps, m.gelu_form, h, t, sc) $(name) {
-        clock_add(clk, LAYER_STAGE_LINES?[name] ?? name, int64(get_time_usec(mark)))
+        clock_add(clk, LAYER_STAGE_LINES?[name] ?? name, get_time_nsec(mark) / 1000l)
         mark = ref_time_ticks()
     }
 }

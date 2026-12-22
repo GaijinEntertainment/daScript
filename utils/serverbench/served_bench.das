@@ -705,7 +705,7 @@ def transcribe(speech : Speech; clip : string) : Heard {
     let unseen = unseen_clip(clip)
     let t0 = ref_time_ticks()
     let res = openai_audio::transcribe(client_of(speech.url), speech.model, empty(unseen) ? clip : unseen)
-    heard.wall_us = int64(get_time_usec(t0))
+    heard.wall_us = get_time_nsec(t0) / 1000l
     if (!empty(unseen)) {
         remove(unseen)
     }
@@ -820,7 +820,7 @@ def see(plan : Plan; system, question, payload : string; is_audio : bool = false
     let eyeball = max_tokens > 1   //! the request whose reply is read asks a thinking model for the answer, not its thought
     var res <- (is_audio ? chat_audio(client_of(plan.url), plan.model, question, payload, max_tokens, system, true, eyeball)
         : chat_vision(client_of(plan.url), plan.model, question, payload, max_tokens, system, true, eyeball))
-    seen.wall_us = int64(get_time_usec(t0))
+    seen.wall_us = get_time_nsec(t0) / 1000l
     seen.prompt_tokens = int64(res.response.usage.prompt_tokens)
     seen.text = empty(res.response.choices) ? "" : res.response.choices[0].message.content
     if (!res.ok) {
@@ -914,7 +914,7 @@ def say(speech : Speech; voice, text : string) : Said {
     var said = Said()
     let t0 = ref_time_ticks()
     var res <- openai_audio::speech(client_of(speech.url), SpeechRequest(model = speech.model, input = text, voice = voice, response_format = "wav"))
-    said.wall_us = int64(get_time_usec(t0))
+    said.wall_us = get_time_nsec(t0) / 1000l
     if (!res.ok) {
         said.why = "HTTP {res.error.status}"
     } else {

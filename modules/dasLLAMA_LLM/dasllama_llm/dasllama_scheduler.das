@@ -555,9 +555,9 @@ def private finish_stream(var st : Stream; finish : string; var events : array<S
     }
     st.state = StreamState.done
     st.finish = finish
-    let gen_us = st.t_first != 0l ? int64(get_time_usec(st.t_first)) : 0l
+    let gen_us = st.t_first != 0l ? get_time_nsec(st.t_first) / 1000l : 0l
     let rate = gen_us > 0l ? 1000000.0 * float(st.n_gen) / float(gen_us) : 0.0
-    to_log(LOG_INFO, "[stream {st.id}] finish: reason={finish}, gen={st.n_gen} tok in {gen_us / 1000l}ms ({rate} tok/s), total {int64(get_time_usec(st.t_admit)) / 1000l}ms\n")
+    to_log(LOG_INFO, "[stream {st.id}] finish: reason={finish}, gen={st.n_gen} tok in {gen_us / 1000l}ms ({rate} tok/s), total {get_time_nsec(st.t_admit) / 1000000l}ms\n")
     events |> push(SchedEvent(stream = st.id, kind = SchedEventKind.finished, finish = finish,
                               n_prompt = long_length(st.prompt), n_gen = st.n_gen,
                               n_cached = st.n_cached, ttft_us = st.ttft_us,
@@ -622,7 +622,7 @@ def private advance_with(sch : Scheduler; var st : Stream; tok : int64; var even
     }
     if (st.t_first == 0l) {
         st.t_first = ref_time_ticks()
-        st.ttft_us = int64(get_time_usec(st.t_admit))
+        st.ttft_us = get_time_nsec(st.t_admit) / 1000l
         to_log(LOG_INFO, "[stream {st.id}] first token after {st.ttft_us / 1000l}ms\n")
     }
     for (sid in st.stop_ids) {
@@ -973,7 +973,7 @@ def scheduler_step(var sch : Scheduler; var events : array<SchedEvent>) : bool {
         st.n_cached = begun.cached
         sch.cached_tokens += begun.cached
         plan_stops(st, sch.queue[0], begun, sch.model->info().keep_gap)
-        let wait_ms = sch.queue[0].t_submit != 0l ? int64(get_time_usec(sch.queue[0].t_submit)) / 1000l : 0l
+        let wait_ms = sch.queue[0].t_submit != 0l ? get_time_nsec(sch.queue[0].t_submit) / 1000000l : 0l
         let media_note = st.n_media > 0l ? " ({st.n_media} media rows in {length(st.spans)} span(s))" : ""
         to_log(LOG_INFO, "[stream {st.id}] start: prompt={length(st.prompt)} pos{media_note} (cached={st.n_cached}, checkpoints at {[for (k in st.stops); k.at]}), queue_wait={wait_ms}ms, active={length(sch.streams) + 1}/{sch.max_streams}\n")
         if (begun.state == BeginState.need_media) {   // the caller encodes the span and asks again
@@ -1192,7 +1192,7 @@ def private hold_or_begin_decoding(var sch : Scheduler; var events : array<Sched
 //! stream `i` turns to decoding and samples its first token from its last window's logits
 def private begin_decoding(var sch : Scheduler; var events : array<SchedEvent>; i : int64) {
     let np = long_length(sch.streams[i].prompt)
-    let pf_ms = int64(get_time_usec(sch.streams[i].t_admit)) / 1000l
+    let pf_ms = get_time_nsec(sch.streams[i].t_admit) / 1000000l
     let pf_tok = np - sch.streams[i].n_cached
     let pf_rate = pf_ms > 0l ? 1000.0 * float(pf_tok) / float(pf_ms) : 0.0
     to_log(LOG_INFO, "[stream {sch.streams[i].id}] prefill done: {pf_tok} tok in {pf_ms}ms ({pf_rate} tok/s)\n")

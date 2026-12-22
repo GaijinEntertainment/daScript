@@ -190,7 +190,7 @@ def start_speech_thread(var ask, answer : Stream?; var now : SeqBox?; var done :
                 } elif (a.kind == 1) {
                     let t0 = ref_time_ticks()
                     tts_register_voice(m, VOICE_NAME, a.pcm, a.rate)
-                    var cloned = Answer(kind = 1, text = fmt(":.1f", float(length(a.pcm)) / float(a.rate)), gen = a.gen, rate = a.rate, us_total = int64(get_time_usec(t0)))
+                    var cloned = Answer(kind = 1, text = fmt(":.1f", float(length(a.pcm)) / float(a.rate)), gen = a.gen, rate = a.rate, us_total = get_time_nsec(t0) / 1000l)
                     answer |> push_archive(cloned)
                 } elif (a.kind == 2) {
                     var inscope chunks <- tts_chunks(m, a.text)
