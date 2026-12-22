@@ -1,1 +1,1 @@
-Extracts and returns the directory component of a file path, equivalent to POSIX dirname.
+Extracts and returns the directory component of a file path, equivalent to POSIX dirname. A path directly under ``/`` gives ``/``, and on Windows a path directly under a drive root gives the root with its separator: ``D:\`` for ``D:\a``.

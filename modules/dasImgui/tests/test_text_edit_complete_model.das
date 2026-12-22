@@ -424,6 +424,22 @@ def test_cpp_check_argv_selects_language(t : T?) {
         "and neither is a name that does not run")
 }
 
+[test(description = "the clang search looks beside every ancestor of the das root and stops before the filesystem root")]
+def test_cpp_compiler_candidates(t : T?) {
+    let drive = get_platform_name() == "windows" ? "D:" : ""
+    let candidates <- text_edit_cpp_compiler_candidates("{drive}/a/b/das")
+    let expected = [
+        "{drive}/a/b/libclang/bin/clang.exe", "{drive}/a/b/libclang/bin/clang",
+        "{drive}/a/libclang/bin/clang.exe", "{drive}/a/libclang/bin/clang"
+    ]
+    t |> equal(length(candidates), length(expected))
+    for (got, want in candidates, expected) {
+        t |> equal(got, want)
+    }
+    t |> success(empty(text_edit_cpp_compiler_candidates("{drive}/das")),
+        "a das root under the filesystem root has nowhere to look")
+}
+
 [test(description = "with clang present a broken C++ buffer reports failed with a pathless finding on the bad line, and a clean buffer reports ok and clears the findings", timeout = 1200)]
 def test_cpp_provider_reports_diagnostics(t : T?) {
     let compiler = text_edit_cpp_compiler_discover()

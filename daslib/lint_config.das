@@ -389,7 +389,9 @@ def private folder_configs_of(file : string) : array<string> {
     var configs : array<string>
     var dir = config_dir_of(file)
     while (true) {
-        configs |> push(dir == "." ? ".lint_config" : "{dir}/.lint_config")
+        configs |> push(dir == "."
+            ? ".lint_config"
+            : to_generic_path(path_join(dir, ".lint_config")))
         var st : FStat
         break if (stat(path_join(dir, ".git"), st))
         let up = dir_name(dir)
