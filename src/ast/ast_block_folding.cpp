@@ -2,6 +2,7 @@
 
 #include "daScript/ast/ast.h"
 #include "daScript/ast/ast_visitor.h"
+#include "ast_folding.h"
 #include "ast_effects.h"
 
 namespace das {
