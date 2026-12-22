@@ -27,9 +27,109 @@ require tools/detect_duplicates public
 require tools/export_corpus public
 require tools/judge_duplicates public
 require tools/find_dupe public
-require tools/live public
+require ?dashv tools/live public
 require tools/arch_of public
 require tools/arch_sites public
+
+def private build_live_tools(var reg : array<ToolDef>) { // nolint:STYLE038 — flat table
+    static_if (typeinfo builtin_module_exists(dashv)) {
+        reg |> emplace(ToolDef(
+            tool <- make_tool(
+                "live_status",
+                "Get status of a running daslang-live instance (fps, uptime, paused, dt, has_error). Returns 503 JSON with compilation error if the script failed to compile.",
+                { "port" => PropertySchema(_type = "string", description = "Live API port (default: 9090)") },
+                []),
+            arg_names <- ["port"],
+            main_thread = true,
+            handler = @@(arg1, arg2, arg3, arg4, arg5, arg6, project, project_root : string; load_modules : array<string>) => do_live_status(arg1)))
+        reg |> emplace(ToolDef(
+            tool <- make_tool(
+                "live_error",
+                "Get the last compilation error from a running daslang-live instance. Returns null if no error.",
+                { "port" => PropertySchema(_type = "string", description = "Live API port (default: 9090)") },
+                []),
+            arg_names <- ["port"],
+            main_thread = true,
+            handler = @@(arg1, arg2, arg3, arg4, arg5, arg6, project, project_root : string; load_modules : array<string>) => do_live_error(arg1)))
+        reg |> emplace(ToolDef(
+            tool <- make_tool(
+                "live_reload",
+                "Trigger a reload of the running daslang-live script. Works even when there is a compilation error.",
+                {
+                    "full" => PropertySchema(_type = "string", description = "If 'true', force full recompile instead of incremental reload"),
+                    "port" => PropertySchema(_type = "string", description = "Live API port (default: 9090)")
+                },
+                []),
+            arg_names <- ["full", "port"],
+            main_thread = true,
+            handler = @@(arg1, arg2, arg3, arg4, arg5, arg6, project, project_root : string; load_modules : array<string>) => do_live_reload(arg1, arg2)))
+        reg |> emplace(ToolDef(
+            tool <- make_tool(
+                "live_pause",
+                "Pause or unpause the running daslang-live script. Returns 503 if there is a compilation error.",
+                {
+                    "paused" => PropertySchema(_type = "string", description = "'true' to pause, 'false' to unpause"),
+                    "port" => PropertySchema(_type = "string", description = "Live API port (default: 9090)")
+                },
+                ["paused"]),
+            required <- ["paused"],
+            arg_names <- ["paused", "port"],
+            main_thread = true,
+            handler = @@(arg1, arg2, arg3, arg4, arg5, arg6, project, project_root : string; load_modules : array<string>) => do_live_pause(arg1, arg2)))
+        reg |> emplace(ToolDef(
+            tool <- make_tool(
+                "live_command",
+                "Dispatch a [live_command] to the running daslang-live instance. Use name='help' to list all available commands. Returns 503 if there is a compilation error.",
+                {
+                    "name" => PropertySchema(_type = "string", description = "Command name (e.g. 'help', 'screenshot', 'cmd_spawn_ball')"),
+                    "args" => PropertySchema(_type = "string", description = "Command arguments as JSON object string (e.g. '\{\"x\":1\}')"),
+                    "port" => PropertySchema(_type = "string", description = "Live API port (default: 9090)")
+                },
+                ["name"]),
+            required <- ["name"],
+            arg_names <- ["name", "args", "port"],
+            main_thread = true,
+            handler = @@(arg1, arg2, arg3, arg4, arg5, arg6, project, project_root : string; load_modules : array<string>) => do_live_command(arg1, arg2, arg3)))
+        reg |> emplace(ToolDef(
+            tool <- make_tool(
+                "live_commands",
+                "Dispatch a batch of [live_command]s in one round-trip. Continue-on-error semantics — each command runs independently, response is a JSON array preserving input order with malformed entries surfacing \{\"error\":...\} in their slot. Useful for state-update bursts (e.g. dasimgui).",
+                {
+                    "commands" => PropertySchema(_type = "string", description = "JSON array of \{name,args\} objects, e.g. '[\{\"name\":\"a\",\"args\":\{...\}\},\{\"name\":\"b\"\}]'"),
+                    "port" => PropertySchema(_type = "string", description = "Live API port (default: 9090)")
+                },
+                ["commands"]),
+            required <- ["commands"],
+            arg_names <- ["commands", "port"],
+            main_thread = true,
+            handler = @@(arg1, arg2, arg3, arg4, arg5, arg6, project, project_root : string; load_modules : array<string>) => do_live_commands(arg1, arg2)))
+        reg |> emplace(ToolDef(
+            tool <- make_tool(
+                "live_shutdown",
+                "Gracefully shut down the running daslang-live instance.",
+                { "port" => PropertySchema(_type = "string", description = "Live API port (default: 9090)") },
+                []),
+            arg_names <- ["port"],
+            main_thread = true,
+            handler = @@(arg1, arg2, arg3, arg4, arg5, arg6, project, project_root : string; load_modules : array<string>) => do_live_shutdown(arg1)))
+        reg |> emplace(ToolDef(
+            tool <- make_tool(
+                "live_launch",
+                "Launch a daslang-live instance with a script file. If an instance is already running, returns its status instead of starting a new one. Polls for up to 10 seconds to confirm startup.",
+                {
+                    "file" => PropertySchema(_type = "string", description = "Path to the .das script file to run"),
+                    "project" => PROJECT_PROP,
+                    "project_root" => PROJECT_ROOT_PROP,
+                    "load_modules" => LOAD_MODULES_PROP,
+                    "port" => PropertySchema(_type = "string", description = "Live API port to check (default: 9090)")
+                },
+                ["file"]),
+            required <- ["file"],
+            arg_names <- ["file", "port"],
+            main_thread = true,
+            handler = @@(arg1, arg2, arg3, arg4, arg5, arg6, project, project_root : string; load_modules : array<string>) => do_live_launch(arg1, project, project_root, arg2, load_modules)))
+    }
+}
 
 def build_das_tools(var reg : array<ToolDef>) { // nolint:STYLE038 — flat tool-registration table, one emplace per tool
     reg |> emplace(ToolDef(
@@ -434,99 +534,5 @@ def build_das_tools(var reg : array<ToolDef>) { // nolint:STYLE038 — flat tool
         required <- ["doc"],
         arg_names <- ["doc"],
         handler = @@(arg1, arg2, arg3, arg4, arg5, arg6, project, project_root : string; load_modules : array<string>) => do_arch_sites(arg1)))
-    reg |> emplace(ToolDef(
-        tool <- make_tool(
-            "live_status",
-            "Get status of a running daslang-live instance (fps, uptime, paused, dt, has_error). Returns 503 JSON with compilation error if the script failed to compile.",
-            { "port" => PropertySchema(_type = "string", description = "Live API port (default: 9090)") },
-            []),
-        arg_names <- ["port"],
-        main_thread = true,
-        handler = @@(arg1, arg2, arg3, arg4, arg5, arg6, project, project_root : string; load_modules : array<string>) => do_live_status(arg1)))
-    reg |> emplace(ToolDef(
-        tool <- make_tool(
-            "live_error",
-            "Get the last compilation error from a running daslang-live instance. Returns null if no error.",
-            { "port" => PropertySchema(_type = "string", description = "Live API port (default: 9090)") },
-            []),
-        arg_names <- ["port"],
-        main_thread = true,
-        handler = @@(arg1, arg2, arg3, arg4, arg5, arg6, project, project_root : string; load_modules : array<string>) => do_live_error(arg1)))
-    reg |> emplace(ToolDef(
-        tool <- make_tool(
-            "live_reload",
-            "Trigger a reload of the running daslang-live script. Works even when there is a compilation error.",
-            {
-                "full" => PropertySchema(_type = "string", description = "If 'true', force full recompile instead of incremental reload"),
-                "port" => PropertySchema(_type = "string", description = "Live API port (default: 9090)")
-            },
-            []),
-        arg_names <- ["full", "port"],
-        main_thread = true,
-        handler = @@(arg1, arg2, arg3, arg4, arg5, arg6, project, project_root : string; load_modules : array<string>) => do_live_reload(arg1, arg2)))
-    reg |> emplace(ToolDef(
-        tool <- make_tool(
-            "live_pause",
-            "Pause or unpause the running daslang-live script. Returns 503 if there is a compilation error.",
-            {
-                "paused" => PropertySchema(_type = "string", description = "'true' to pause, 'false' to unpause"),
-                "port" => PropertySchema(_type = "string", description = "Live API port (default: 9090)")
-            },
-            ["paused"]),
-        required <- ["paused"],
-        arg_names <- ["paused", "port"],
-        main_thread = true,
-        handler = @@(arg1, arg2, arg3, arg4, arg5, arg6, project, project_root : string; load_modules : array<string>) => do_live_pause(arg1, arg2)))
-    reg |> emplace(ToolDef(
-        tool <- make_tool(
-            "live_command",
-            "Dispatch a [live_command] to the running daslang-live instance. Use name='help' to list all available commands. Returns 503 if there is a compilation error.",
-            {
-                "name" => PropertySchema(_type = "string", description = "Command name (e.g. 'help', 'screenshot', 'cmd_spawn_ball')"),
-                "args" => PropertySchema(_type = "string", description = "Command arguments as JSON object string (e.g. '\{\"x\":1\}')"),
-                "port" => PropertySchema(_type = "string", description = "Live API port (default: 9090)")
-            },
-            ["name"]),
-        required <- ["name"],
-        arg_names <- ["name", "args", "port"],
-        main_thread = true,
-        handler = @@(arg1, arg2, arg3, arg4, arg5, arg6, project, project_root : string; load_modules : array<string>) => do_live_command(arg1, arg2, arg3)))
-    reg |> emplace(ToolDef(
-        tool <- make_tool(
-            "live_commands",
-            "Dispatch a batch of [live_command]s in one round-trip. Continue-on-error semantics — each command runs independently, response is a JSON array preserving input order with malformed entries surfacing \{\"error\":...\} in their slot. Useful for state-update bursts (e.g. dasimgui).",
-            {
-                "commands" => PropertySchema(_type = "string", description = "JSON array of \{name,args\} objects, e.g. '[\{\"name\":\"a\",\"args\":\{...\}\},\{\"name\":\"b\"\}]'"),
-                "port" => PropertySchema(_type = "string", description = "Live API port (default: 9090)")
-            },
-            ["commands"]),
-        required <- ["commands"],
-        arg_names <- ["commands", "port"],
-        main_thread = true,
-        handler = @@(arg1, arg2, arg3, arg4, arg5, arg6, project, project_root : string; load_modules : array<string>) => do_live_commands(arg1, arg2)))
-    reg |> emplace(ToolDef(
-        tool <- make_tool(
-            "live_shutdown",
-            "Gracefully shut down the running daslang-live instance.",
-            { "port" => PropertySchema(_type = "string", description = "Live API port (default: 9090)") },
-            []),
-        arg_names <- ["port"],
-        main_thread = true,
-        handler = @@(arg1, arg2, arg3, arg4, arg5, arg6, project, project_root : string; load_modules : array<string>) => do_live_shutdown(arg1)))
-    reg |> emplace(ToolDef(
-        tool <- make_tool(
-            "live_launch",
-            "Launch a daslang-live instance with a script file. If an instance is already running, returns its status instead of starting a new one. Polls for up to 10 seconds to confirm startup.",
-            {
-                "file" => PropertySchema(_type = "string", description = "Path to the .das script file to run"),
-                "project" => PROJECT_PROP,
-                "project_root" => PROJECT_ROOT_PROP,
-                "load_modules" => LOAD_MODULES_PROP,
-                "port" => PropertySchema(_type = "string", description = "Live API port to check (default: 9090)")
-            },
-            ["file"]),
-        required <- ["file"],
-        arg_names <- ["file", "port"],
-        main_thread = true,
-        handler = @@(arg1, arg2, arg3, arg4, arg5, arg6, project, project_root : string; load_modules : array<string>) => do_live_launch(arg1, project, project_root, arg2, load_modules)))
+    build_live_tools(reg)
 }

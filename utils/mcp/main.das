@@ -1,7 +1,8 @@
 // MCP server for daslang — stdio transport (full tool set)
 //
 // Reads JSON-RPC from stdin, writes responses to stdout (newline-delimited).
-// No dasHV dependency — Claude Code manages the process lifecycle.
+// Claude Code manages the process lifecycle.
+// The live_* tools need dasHV; a build without it lacks them.
 //
 // Run:   daslang.exe utils/mcp/main.das
 // Config in .mcp.json:

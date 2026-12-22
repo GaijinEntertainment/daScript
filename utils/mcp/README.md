@@ -116,7 +116,7 @@ Tools are namespaced by server, so the cpp server's tools appear as `mcp__daslan
 
 ### Live-Reload Control
 
-These tools interact with a running `daslang-live.exe` instance via its REST API (default port 9090). All accept an optional `port` parameter.
+These tools interact with a running `daslang-live.exe` instance via its REST API (default port 9090). All accept an optional `port` parameter. They need the dasHV module: a build without it (`DAS_HV_DISABLED=ON`) serves every other tool and does not list these.
 
 | Tool | Description |
 |---|---|
