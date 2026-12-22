@@ -206,6 +206,7 @@ namespace das
         PtrRange            currentRange;
         LOG                 tp;
         int32_t             gcAlways = TypeInfo::flag_stringHeapGC | TypeInfo::flag_heapGC;
+        das_safe_set<loop_point> reported;
         void prepare ( const string & walk_from ) {
             DAS_ASSERT(keys.size()==0);
             DAS_ASSERT(ptrRangeStack.size()==0);
@@ -472,9 +473,9 @@ namespace das
             keys.pop_back();
             history.pop_back();
         }
-        virtual bool canVisitStructure ( char * /*ps*/, StructInfo * info ) override {
+        virtual bool canVisitStructure ( char * ps, StructInfo * info ) override {
             if ( !((info->flags | gcAlways) & gcStructFlags) ) return false;
-            return true;
+            return reported.emplace(ps, info->hash).second;
         }
         virtual bool canVisitHandle ( char * /*ps*/, TypeInfo * info ) override {
             if ( !((info->flags | gcAlways) & gcFlags) ) return false;
