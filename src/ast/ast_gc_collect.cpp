@@ -1,5 +1,6 @@
 #include "daScript/misc/platform.h"
 #include "daScript/ast/ast.h"
+#include "ast_gc_collect.h"
 #include "daScript/ast/ast_expressions.h"
 #include "daScript/ast/ast_visitor.h"
 
