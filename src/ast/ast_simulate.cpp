@@ -3,6 +3,7 @@
 #include "daScript/ast/ast.h"
 #include "ast_match.h"
 #include "ast_effects.h"
+#include "ast_parse.h"
 #include "daScript/ast/ast_expressions.h"
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/ast/ast_simulate.h"

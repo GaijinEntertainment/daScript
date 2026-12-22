@@ -2,6 +2,25 @@
 
 namespace das {
 
+    void callCompilationCallback(const string & moduleName, const string & fileName, const string & status);
+
+    struct CompilationCallbackGuard {
+        CompilationCallbackGuard(const string & _moduleName, const string & _fileName, const string & _prefix = "compilation")
+        : moduleName(_moduleName), fileName(_fileName), prefix(_prefix) {
+            callCompilationCallback(moduleName, fileName, prefix + " start");
+        }
+        CompilationCallbackGuard(const CompilationCallbackGuard &) = delete;
+        CompilationCallbackGuard & operator = (const CompilationCallbackGuard &) = delete;
+        CompilationCallbackGuard(CompilationCallbackGuard &&) = delete;
+        CompilationCallbackGuard & operator = (CompilationCallbackGuard &&) = delete;
+        ~CompilationCallbackGuard() {
+            callCompilationCallback(moduleName, fileName, prefix + " end");
+        }
+        string moduleName;
+        string fileName;
+        string prefix;
+    };
+
     vector<RequireRecord> getAllRequire ( FileInfo * fi, string & modName, vector<FileInfo *> & chain, const FileAccessPtr & access,
         bool * visibleEverywhere = nullptr );
     ProgramPtr parseDaScriptEx ( const string & fileName, const string & moduleName, const FileAccessPtr & access,
