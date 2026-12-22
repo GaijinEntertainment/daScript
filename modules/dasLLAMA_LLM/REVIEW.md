@@ -5,10 +5,27 @@
 **A family folder never requires another family's folder, and code two families run never takes a model, a session or a
 config: it takes buffers, shapes, formats and tokens.** A driver repeated in two families is not a finding.
 
+**A kernel or a helper a second family needs moves to `modules/dasLLAMA`, with a test that loads no model; one fused for a
+single family stays in that family's folder.** Nothing in `modules/dasLLAMA` requires a family folder.
+
 **A family allocates everything a served model needs at load, and nothing grows while it serves.**
 
 **A family that cannot serve a model on the asked device refuses at load with the reason: it never falls back to another
 device or driver, and never refuses a stream mid-reply for a limit it knew at load.**
+
+**A diff computes every token count, position, row, element or byte count, offset, address, allocation size and elapsed
+time in 64 bits, from the first operand.** A product cast to 64 bits after it was taken in 32 is a finding. A 32-bit value
+is allowed where the format or the hardware fixes its range - a token's byte, a threadgroup's size, a binding slot, an
+index a kernel counts from a base it took in 64 bits - and never where a model file, a context length or a stream count
+sets it.
+
+**A diff that meets a 32-bit limit in something it calls widens the thing called, in the same change: it never splits a
+buffer, chunks a loop, caps a context or refuses a model to stay under 2^31 or 2^32.** The function or kernel is widened
+where it is defined, whichever module that is, and never copied to be widened. Only a limit the device or its driver sets,
+named in the code that meets it, is worked around.
+
+**The interface and the memory plan declare no 32-bit integer.** `REVIEW.das` checks it; a new exception there is a name
+whose value is no size, count or position.
 
 **A kernel's test loads no model file.**
 

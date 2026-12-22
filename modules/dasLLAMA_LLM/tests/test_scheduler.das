@@ -8,6 +8,7 @@ require dasllama_llm/dasllama_scheduler
 require dasllama/dasllama   // ThinkBudgetMarks, media_position_id
 require strings
 require daslib/strings_boost   // split: a reasoning span fed a word at a time
+require daslib/fio   // sleep
 require _fake_llm
 require math
 
@@ -580,5 +581,25 @@ def test_scheduler_fake_keeps_no_heap(t : T?) {
         }
     }
     t |> equal(heap_bytes_allocated(), stood)
+    delete sch
+}
+
+[test(description = "A request an hour old reports an hour to its first token: microseconds in 32 bits wrap past 35 minutes")]
+def test_scheduler_fake_long_wait(t : T?) {
+    let t0 = ref_time_ticks()
+    sleep(20u)
+    let ticks_ns = double(ref_time_ticks() - t0) / double(get_time_nsec(t0))
+    var sch <- fake_scheduler(false, 1l)
+    var req = PendingReq(id = 1l, prompt <- [1l, 2l, 3l], max_new = 2l)
+    submit(sch, req)
+    var inscope got <- drain(sch) $(var live : Scheduler; var _events : array<SchedEvent>; tick : int) {
+        if (tick == 0) {
+            t |> equal(length(live.streams), 1, "admitted, its first token still to come")
+            live.streams[0].t_admit -= int64(ticks_ns * 3.6e12lf)
+        }
+    }
+    got |> get(1l) $(r) {
+        t |> success(r.ttft_us > 3_500_000_000l && r.ttft_us < 3_700_000_000l, "{r.ttft_us} us, 3.6 billion expected")
+    }
     delete sch
 }
