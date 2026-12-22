@@ -146,6 +146,18 @@ namespace das {
                 save(pa->size);
             }
         }
+        virtual void beforeVariant ( char * ps, TypeInfo * ti ) override {
+            int32_t & active = *(int32_t *)ps;
+            int32_t index = active;
+            serialize(index);
+            if ( !reading ) return;
+            if ( uint32_t(index) >= ti->argCount ) {
+                error("binary data has an invalid variant index");
+                return;
+            }
+            if ( index != active ) memset(ps, 0, ti->size);
+            active = index;
+        }
         virtual void beforeTable ( Table *, TypeInfo * ) override {
             error("binary serialization of tables is not supported");
         }

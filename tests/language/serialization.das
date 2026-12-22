@@ -346,3 +346,50 @@ def test_byte_save_failure_cleanup(t : T?) {
     t |> equal(invoked, false)
     t |> equal(after, before, "failed serialization must release its temporary byte buffer")
 }
+
+def binary_loads(src; var dst) : bool {
+    var loaded = true
+    binary_save(src) $(data) {
+        try { binary_load(dst, data) } recover { loaded = false }
+    }
+    return loaded
+}
+
+variant BinaryChoice {
+    number : int
+    values : array<int>
+}
+
+variant BinaryWideChoice {
+    raw : tuple<int64; int64; int64; int64; int64>
+    values : array<int>
+}
+
+[test(description = "a binary-loaded variant takes the saved active member over whatever the destination had, a load into the same member reuses its storage, and an index past the last member is refused")]
+def test_binary_variant_active_member(t : T?) {
+    let choice <- BinaryChoice(values <- [3, 4])
+    var loaded = BinaryChoice(number = 77)
+    t |> success(binary_loads(choice, loaded), "array member over an int member")
+    t |> success(loaded is values && (loaded as values)[1] == 4)
+    t |> success(binary_loads(BinaryChoice(number = 5), loaded), "int member over an array member")
+    t |> success(loaded is number && (loaded as number) == 5)
+    var wide = BinaryWideChoice(raw = (77l, 5l, 100l, -1l, 0l))
+    t |> success(binary_loads(BinaryWideChoice(values <- [6, 7]), wide),
+        "array member over raw bytes")
+    t |> success(wide is values && (wide as values)[1] == 7)
+    let before = heap_bytes_allocated()
+    for (_repeat in range(8)) {
+        binary_loads(choice, loaded)
+    }
+    let same_member = BinaryChoice(number = 5)
+    t |> success(loaded is values)
+    t |> success(heap_bytes_allocated() <= before + 64ul,
+        "a load into the same member allocates once at most")
+    binary_save(same_member) $(data) {
+        var damaged <- clone(data)
+        damaged[length(damaged) - 8] = 2u8
+        var refused = false
+        try { binary_load(loaded, damaged) } recover { refused = true }
+        t |> success(refused, "variant index past the last member")
+    }
+}
