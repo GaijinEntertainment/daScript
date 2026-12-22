@@ -11,6 +11,50 @@ require daslib/strings_boost
 // global → the allocation escapes to the heap (escape analysis won't stack-allocate it)
 var g_sink : array<int>
 
+[test(description = "first-field aliases do not hide child objects in a heap report", timeout = 1200)]
+def test_heap_report_first_field_alias(t : T?) {
+    if (get_running_platform_name() == "emscripten") {
+        t |> skip("no child process on the web")
+        return
+    }
+    let fixture = path_join(get_das_root(), "tests/gc/_fixture_heap_report_field_alias.das")
+    var output : string
+    let argv <- [get_das_exe(), "-dasroot", get_das_root(), "-no-module-cache", fixture]
+    let rc = run_and_capture(argv, output)
+    t |> equal(rc, 0, "the report script runs: {output}")
+    var foundScalarAlias = false
+    var foundStructAlias = false
+    for (line in split(output, "\n")) {
+        if (contains(line, "HEAP ")) {
+            foundScalarAlias ||= contains(line, "b_node.child : STRUCTURE ::ReportChild")
+            foundStructAlias ||= contains(line, "d_node.child : STRUCTURE ::ReportChild")
+        }
+    }
+    t |> success(foundScalarAlias, "the scalar field alias leaves its parent visible: {output}")
+    t |> success(foundStructAlias, "the struct field alias leaves its parent visible: {output}")
+}
+
+[test(description = "heap reports visit shared nodes and lambda captures once per report", timeout = 1200)]
+def test_heap_report_shared_objects(t : T?) {
+    if (get_running_platform_name() == "emscripten") {
+        t |> skip("no child process on the web")
+        return
+    }
+    let fixture = path_join(get_das_root(), "tests/gc/_fixture_heap_report_walk.das")
+    var output : string
+    let argv <- [get_das_exe(), "-dasroot", get_das_root(), "-no-module-cache", fixture]
+    let rc = run_and_capture(argv, output)
+    t |> equal(rc, 0, "the report script runs: {output}")
+    var nodes = 0
+    var captures = 0
+    for (line in split(output, "\n")) {
+        nodes += contains(line, "STRUCTURE ::ReportNode") ? 1 : 0
+        captures += contains(line, "STRUCTURE ::_lambda_") ? 1 : 0
+    }
+    t |> equal(nodes, 16, "six DAG nodes and two ring nodes in each of two reports")
+    t |> equal(captures, 2, "the shared capture appears once in each report")
+}
+
 [test(description = "heap_total_allocated stays at or above the live bytes on both heaps, is non-zero, and does not shrink across a large allocation")]
 def test_heap_total_allocated(t : T?) {
     t |> run("total reserved >= live bytes (both heaps)") @(t : T?) {
