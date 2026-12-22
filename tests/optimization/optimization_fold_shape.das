@@ -550,3 +550,89 @@ def test_fold_loop_budget(t : T?) {
         }
     }
 }
+
+let K_OTHER : int = 11
+
+[export]
+def target_ternary_let(c : bool) : int {
+    let x = c ? K_PICKED : K_OTHER
+    return x
+}
+
+[export]
+def target_ternary_nested(c, d : bool) : int {
+    let x = c ? K_PICKED : (d ? K_OTHER : K_PICKED)
+    return x
+}
+
+[export]
+def target_ternary_mixed(c : bool; n : int) : int {
+    var q = n
+    q++
+    let x = c ? K_PICKED : q
+    q++
+    return x + q
+}
+
+[export]
+def target_ternary_copy(var p : int?; c : bool) {
+    *p = c ? K_PICKED : K_OTHER
+}
+
+[test(description = "a const global read as an arm of a ternary folds to its value when the ternary initializes a local or, with const globals in every arm, is the right of a copy")]
+def test_const_global_ternary_arms_fold(t : T?) {
+    ast_gc_guard() {
+        let targets = fixed_array(
+            "target_ternary_let",
+            "target_ternary_nested",
+            "target_ternary_mixed",
+            "target_ternary_copy"
+        )
+        for (nm in targets) {
+            t |> run(nm) @(t : T?) {
+                let b = body_of(t, nm)
+                t |> success(!has(b, "K_PICKED") && !has(b, "K_OTHER"),
+                    "no arm reads a const global: {b}")
+            }
+        }
+    }
+    for (c in [true, false]) {
+        let picked = c ? 7 : 11
+        var a = 0
+        target_ternary_copy(unsafe(addr(a)), c)
+        t |> equal(a, picked)
+        t |> equal(target_ternary_let(c), picked)
+        t |> equal(target_ternary_nested(c, true), picked)
+    }
+    t |> equal(target_ternary_nested(false, false), 7)
+    t |> equal(target_ternary_mixed(true, 4), 13)
+    t |> equal(target_ternary_mixed(false, 4), 11)
+}
+
+[export]
+def target_ternary_reference(c : bool) : bool {
+    unsafe {
+        let x & = c ? K_PICKED : K_OTHER
+        return addr(x) == (c ? addr(K_PICKED) : addr(K_OTHER))
+    }
+}
+
+[export]
+def target_ternary_move(c : bool; var a, b : int?&) : int? {
+    var x <- c ? a : b
+    return x
+}
+
+[test(description = "a ternary bound to a reference local or moved into a local selects storage: the reference has the picked global's address, and the move clears the picked source alone")]
+def test_ternary_selects_storage(t : T?) {
+    for (c in [true, false]) {
+        t |> success(target_ternary_reference(c), "the reference is the picked global")
+        var v = 1
+        var w = 2
+        var a = unsafe(addr(v))
+        var b = unsafe(addr(w))
+        t |> equal(*target_ternary_move(c, a, b), c ? 1 : 2)
+        t |> equal(a == null, c)
+        t |> equal(b == null, !c)
+    }
+}
