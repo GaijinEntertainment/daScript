@@ -117,13 +117,18 @@ def public arch_cites_source(name : string) : bool =>
     name |> ends_with(".das") || is_cpp_source(name)
 
 
+//! `name` inside `folder`; a root such as `/` or `D:/` already ends in its separator
+def public in_folder(folder, name : string) : string =>
+    folder |> ends_with("/") ? "{folder}{name}" : "{folder}/{name}"
+
+
 //! the project root `folder` sits in: the nearest ancestor holding a `src`, `include` or
 //! `modules` folder; "" when no ancestor does
 def public arch_project_root(folder : string) : string {
     var dir = normalize(folder) |> replace("\\", "/")
     while (!empty(dir) && dir != ".") {
         for (home in ["src", "include", "modules"]) {
-            let st = stat("{dir}/{home}")
+            let st = stat(in_folder(dir, home))
             return dir if (st.is_valid && st.is_dir)
         }
         let up = dir_name(dir)
@@ -140,14 +145,16 @@ def public arch_project_root(folder : string) : string {
 def public cpp_citer_roots(root : string) : array<string> {
     var out : array<string>
     for (home in ["src", "include"]) {
-        let st = stat("{root}/{home}")
+        let folder = in_folder(root, home)
+        let st = stat(folder)
         if (st.is_valid && st.is_dir) {
-            out |> push("{root}/{home}")
+            out |> push(folder)
         }
     }
-    fio::dir("{root}/modules") $(name) {
+    let modules = in_folder(root, "modules")
+    fio::dir(modules) $(name) {
         return if (name |> starts_with(".") || name |> starts_with("_"))
-        let src = "{root}/modules/{name}/src"
+        let src = "{modules}/{name}/src"
         let st = stat(src)
         if (st.is_valid && st.is_dir) {
             out |> push(src)

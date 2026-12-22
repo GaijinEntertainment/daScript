@@ -253,7 +253,7 @@ def scan_das_files(path : string; var files : array<string>; var cache : table<s
     return if (!st.is_dir)
     fio::dir(path) $(name) {
         return if (name == "." || name == ".." || name |> starts_with("_") || is_skip_dir(name))
-        let full = "{path}/{name}"
+        let full = in_folder(path, name)
         let fst = stat(full)
         return if (!fst.is_valid)
         if (fst.is_dir) {
@@ -302,7 +302,7 @@ def scan_docs_folders(path : string; want_rule_docs, want_doc_lines : bool;
     }
     fio::dir(path) $(name) {
         return if (name == "." || name == ".." || name |> starts_with("_") || is_skip_dir(name))
-        let full = "{path}/{name}"
+        let full = in_folder(path, name)
         let fst = stat(full)
         if (fst.is_valid && fst.is_dir && !is_skip_tree(full)) {
             scan_docs_folders(full, want_rule_docs, want_doc_lines, folders, line_folders, seen)
@@ -336,7 +336,7 @@ def collect_folder_mds(folder : string; rule_docs : bool; var out : array<string
     fio::dir(folder) $(name) {
         return if (name == "." || name == ".." || !(name |> ends_with(".md"))
                    || is_rule_doc_name(name) != rule_docs)
-        let full = "{folder}/{name}"
+        let full = in_folder(folder, name)
         let fst = stat(full)
         if (fst.is_valid && fst.is_reg) {
             out |> push(full)
@@ -398,7 +398,7 @@ def line_cites_by_position(line : string) : bool {
 //! the scan root that holds `folder` (the folder itself, or an ancestor), else the working directory
 def owning_root(folder : string; roots : array<string>) : string {
     for (root in roots) {
-        return root if (folder == root || folder |> starts_with("{root}/"))
+        return root if (folder == root || folder |> starts_with(in_folder(root, "")))
     }
     return "."
 }
@@ -443,7 +443,7 @@ def collect_basenames(path : string; var out : table<string; void?>) {
     return if (!st.is_valid || !st.is_dir)
     fio::dir(path) $(name) {
         return if (name == "." || name == ".." || (is_skip_dir(name) && name != ".github"))
-        let full = "{path}/{name}"
+        let full = in_folder(path, name)
         let fst = stat(full)
         return if (!fst.is_valid)
         if (fst.is_dir) {
@@ -489,7 +489,7 @@ def collect_def_names(path : string; var out : table<string; void?>) {
     return if (!st.is_dir)
     fio::dir(path) $(name) {
         return if (name == "." || name == ".." || is_skip_dir(name))
-        let full = "{path}/{name}"
+        let full = in_folder(path, name)
         return if (is_skip_tree(full))
         collect_def_names(full, out)
     }
@@ -834,7 +834,7 @@ def private scan_arch_folder(path : string; var mds, dases : array<string>; var 
     seen |> insert(path, null)
     fio::dir(path) $(name) {
         return if (name == "." || name == ".." || name |> starts_with("_") || is_skip_dir(name))
-        let full = "{path}/{name}"
+        let full = in_folder(path, name)
         let fst = stat(full)
         return if (!fst.is_valid)
         if (fst.is_dir) {
@@ -869,8 +869,9 @@ def private ancestor_docs(roots : array<string>; seen : table<string; void?>) : 
             visited |> insert(dir)
             if (!key_exists(seen, dir)) {
                 fio::dir(dir) $(name) {
-                    if (name |> ends_with(".md") && stat("{dir}/{name}").is_reg) {
-                        docs |> push("{dir}/{name}")
+                    let full = in_folder(dir, name)
+                    if (name |> ends_with(".md") && stat(full).is_reg) {
+                        docs |> push(full)
                     }
                 }
             }
@@ -891,7 +892,7 @@ def private scan_cpp_citers(path : string; var out : array<string>;
     seen |> insert(path, null)
     fio::dir(path) $(name) {
         return if (name == "." || name == ".." || name |> starts_with("_") || is_skip_dir(name))
-        let full = "{path}/{name}"
+        let full = in_folder(path, name)
         let fst = stat(full)
         return if (!fst.is_valid)
         if (fst.is_dir) {

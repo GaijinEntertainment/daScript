@@ -2,6 +2,7 @@ options gen2
 
 require dastest/testing_boost public
 require ../text_lines.das
+require ../arch_citations.das
 require ../parallel_workers.das
 require ../cmake_cache.das
 require ../verified_download.das
@@ -307,4 +308,23 @@ def test_ast_verify_empty_detail(t : T?) {
     t |> success(find(left_out, "dasllama") >= 0, "... and the kinds it drops")
     t |> success(find(left_out, "no .das files changed") < 0,
         "control: a filtered set never reads as an unchanged tree")
+}
+
+[test(description = "cpp_citer_roots names src, include and each module's src with one separator, under a root written with or without its own")]
+def test_cpp_citer_roots(t : T?) {
+    t |> equal(in_folder("D:/", "src"), "D:/src")
+    t |> equal(in_folder("/", "src"), "/src")
+    t |> equal(in_folder("a/b", "src"), "a/b/src")
+    var terr = ""
+    let made = create_temp_directory("das_citers_", terr)
+    t |> success(!empty(made), "temp dir created: {terr}")
+    return if (empty(made))
+    let root = to_generic_path(made)
+    for (folder in ["src", "include", "modules/one/src", "modules/two"]) {
+        t |> success(mkdir_rec(path_join(root, folder)), folder)
+    }
+    let expected = ["{root}/src", "{root}/include", "{root}/modules/one/src"]
+    t |> equal(cpp_citer_roots(root), expected)
+    t |> equal(cpp_citer_roots("{root}/"), expected)
+    t |> success(rmdir_rec(made))
 }
