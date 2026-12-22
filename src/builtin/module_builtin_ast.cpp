@@ -410,26 +410,10 @@ namespace das {
         return jitDriverModule(prog.get(), context, lineInfo);
     }
 
-    // FoldingVisitor takes its program from preVisitProgram, which never runs on a visitor
-    // built to answer one question.
-    class DemandConstExpr : public FoldingVisitor {
-    public:
-        DemandConstExpr ( const ProgramPtr & prog ) : FoldingVisitor(prog) {
-            program = prog.get();
-            demandFoldConstInit = true;
-            recordConstAccess = false;
-        }
-        using FoldingVisitor::foldConstInit;
-    };
-
-    // The answer is the caller's own node: the fold can answer with one out of the tree
-    // it was handed.
     ExpressionPtr ast_get_const_expr ( ProgramPtr prog, ExpressionPtr expr, Context * context, LineInfoArg * lineInfo ) {
         if ( !prog ) context->throw_error_at(lineInfo,"program can't be null (expecting compiling_program())");
         if ( !expr ) context->throw_error_at(lineInfo,"expression can't be null");
-        DemandConstExpr folder(prog);
-        auto cexpr = folder.foldConstInit(expr);
-        return cexpr ? cexpr->clone() : nullptr;
+        return demandConstExpr(prog, expr);
     }
 
     int32_t get_variant_field_offset ( TypeDecl * td, int32_t index, Context * context, LineInfoArg * at ) {
