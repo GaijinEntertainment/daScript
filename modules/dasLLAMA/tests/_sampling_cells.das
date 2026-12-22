@@ -9,7 +9,7 @@ require dastest/testing_boost public
 require dasllama/dasllama   // the public facade: generate, create_session, encode, piece
 require dasllama/dasllama_common
 require dasllama/dasllama_sampling
-require dasllama/dasllama_scheduler
+require dasllama/dasllama_llm_adapter
 require daslib/jobque_boost
 require daslib/strings_boost
 require _model_tier   // ids_equal

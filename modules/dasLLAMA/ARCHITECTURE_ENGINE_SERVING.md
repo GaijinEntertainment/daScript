@@ -5,8 +5,8 @@ anchor.
 
 ### Serving {#scheduler-step}
 
-- **`dasllama_scheduler.das`** - the continuous-batching scheduler, the serving layer over the
-  facade (its one engine require is `dasllama/dasllama`). One synchronous thread: each
+- **`dasllama_scheduler.das`** - the continuous-batching scheduler over an `LlmModel` (`dasllama_llm.das`), real or fake;
+  `dasllama_llm_adapter.das` makes one of a `Model`, its sessions and prompt cache in `dasllama_llm_engine.das`. One synchronous thread: each
   `scheduler_step` reaps the streams that finished on an earlier tick (`reap_finished` - the
   finished turn's close tokens eval, its snapshot and its donation run only once the caller has
   drained the finished event, so they never sit between a reply's last token and its finish on the

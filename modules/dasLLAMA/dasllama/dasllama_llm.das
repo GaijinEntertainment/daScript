@@ -89,30 +89,47 @@ struct LlmInfo {
     keep_inside : int64         //! the checkpoints one call takes strictly inside a stream's rows; the rest end a call
     shares_filed : bool         //! an opening reaches other streams once its checkpoint is filed: a request that shares one waits for it
     dim : int64                 //! an embedding's width
-    media_width : int64         //! floats per image row
+    media_width : int64         //! floats per image row, and per audio row; 0 = it takes none
     audio_width : int64
     can_embed : bool
+    speculates : bool           //! a decode call may answer a stream several tokens
+    keeps_unclosed : bool       //! a finished turn is worth keeping with its close not fed
+    chunk : int64               //! the prefill call that suits it while a stream decodes, and while none does; 0 = no word
+    chunk_idle : int64
 }
 
 struct LlmStats {
     weights_bytes : int64
     kv_bytes : int64
-    drafted : int64
-    accepted : int64
     note : string
 }
 
+//! How a stream ends
+struct StreamEnd {
+    keep : bool                 //! what the stream fed stays for later prompts
+    feed : array<int64>         //! tokens still to feed ahead of the keep: the pending one, the turn's close
+    head : string               //! the prompt's first words, for a listing of the cache
+}
+
+//! The model's words, on the CPU
+class LlmText {
+    def abstract const piece(tok : int64) : string
+}
+
 class LlmModel {
-    // the four that do the work. Each takes many streams at once; which streams, and when, is the server's decision
+    // the four that do the work, and a stream is the model's from a `begin` that answers ok to its `end`: any other answer leaves
+    // nothing behind, and `wait` leaves the ask as it came. Each takes many streams at once; which streams, and when, is the server's decision
     def abstract begin(var ask : StreamAsk) : BeginAnswer
     def abstract prefill(asks : array<PrefillAsk>) : void
     def abstract decode(asks : array<DecodeAsk>; var out : array<DecodeAnswer>) : void
-    //! the stream's first `rows` fed tokens stay for later prompts, `close` fed after them; rows = 0 keeps nothing
-    def abstract end(id : int64; rows : int64; close : array<int64>) : void
+    def abstract end(id : int64; how : StreamEnd) : void
+    //! every stream is over and nothing of one is kept: the model can step no more
+    def abstract drop_all : void
     // questions
-    def abstract info : LlmInfo
-    def abstract stats : LlmStats
-    def abstract cached_len(prompt : array<int64>) : int64
+    def abstract const info : LlmInfo
+    def abstract const text : LlmText const?
+    def abstract const stats : LlmStats
+    def abstract const cached_len(prompt : array<int64>) : int64
     // the rest may be left out by a family
     def cache_clear : void {
         pass

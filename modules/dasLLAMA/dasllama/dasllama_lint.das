@@ -18,7 +18,7 @@ require strings
 require daslib/fio
 
 let private ALLOWED_DASLLAMA : table<string> <- {
-    "dasllama", "dasllama_core", "dasllama_host", "dasllama_llm", "dasllama_llm_engine", "dasllama_scheduler", "dasllama_exchange", "dasllama_exchange_schema", "dasllama_bench", "dasllama_lint", "box_ident"
+    "dasllama", "dasllama_core", "dasllama_host", "dasllama_llm", "dasllama_llm_engine", "dasllama_llm_adapter", "dasllama_scheduler", "dasllama_exchange", "dasllama_exchange_schema", "dasllama_bench", "dasllama_lint", "box_ident"
 }
 
 [lint_macro]
@@ -48,7 +48,7 @@ class DasllamaLintMacro : AstPassMacro {
             let inside_tree = find(to_lower(to_generic_path(string(rmod.fileName))), "modules/dasllama/") >= 0
             if (!inside_tree) return
             prog |> macro_error(at,
-                "DASLLAMA001: require of dasLLAMA internal '{mname}' - the public surface is require dasllama/dasllama or dasllama/dasllama_core (+ dasllama/dasllama_scheduler for serving, dasllama/dasllama_exchange for the sidecar exchange, dasllama/dasllama_bench for the benchmark rows, performance/box_ident.das by path for the box probes). A symbol the facade lacks means the facade is missing it: add it to dasllama_core.das. Engine/test escape: options _dasllama_internal = true.")
+                "DASLLAMA001: require of dasLLAMA internal '{mname}' - the public surface is require dasllama/dasllama or dasllama/dasllama_core (+ dasllama/dasllama_llm_adapter for serving, dasllama/dasllama_exchange for the sidecar exchange, dasllama/dasllama_bench for the benchmark rows, performance/box_ident.das by path for the box probes). A symbol the facade lacks means the facade is missing it: add it to dasllama_core.das. Engine/test escape: options _dasllama_internal = true.")
         }
         return true
     }

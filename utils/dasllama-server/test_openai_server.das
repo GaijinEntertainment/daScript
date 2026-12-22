@@ -21,7 +21,7 @@ require serving_knobs                                   // vulkan_serving_want: 
 require dasllama/dasllama_common                        // kq_plane_pair, KqFmt: the planes a slot holds
 require dasllama/dasllama_gpu_resident                  // moe_gpu_resident_serves: what the card serves
 require daslib/enum_trait                               // for (f in type<KqFmt>): every format's plane pair
-require dasllama/dasllama_scheduler                     // PendingReq, submit: a request queued on a slot's scheduler
+require dasllama/dasllama_llm_adapter                     // PendingReq, submit: a request queued on a slot's scheduler
 
 // End-to-end conformance for the OpenAI-compatible server: spin it up on its own thread (a separate
 // context — so the model loads INSIDE that thread, since g_model is a per-context module global),

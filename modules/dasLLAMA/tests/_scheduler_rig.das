@@ -6,7 +6,7 @@ options _dasllama_internal = true
 module _scheduler_rig shared public
 
 require dasllama/dasllama_lint public
-require dasllama/dasllama_scheduler public
+require dasllama/dasllama_llm_adapter public
 require dasllama/dasllama public
 require dasllama/dasllama_common   // embed_text_rows: a media request's rows
 

@@ -774,7 +774,7 @@ def private sched_run(t : T?; trg : Model; prompts : array<array<int64>>; budget
     run.drafted = sch.mtp_drafted
     run.accepted = sch.mtp_accepted
     run.ticks = sch.decode_steps
-    run.joined_max = sch.mtp_joined_max
+    run.joined_max = sch.eng.joined_max
     delete sch
     delete ev
     return <- run

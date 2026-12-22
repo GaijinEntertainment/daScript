@@ -5,7 +5,7 @@ options fast_math = true   // ggml-parity FP laxity (non-bit-exact); inference t
 module openai_server
 
 require dasllama/dasllama       // the public facade — the main dasLLAMA surface this tool touches
-require dasllama/dasllama_scheduler   // continuous-batching scheduler (layer 3 over the facade)
+require dasllama/dasllama_llm_adapter   // continuous-batching scheduler (layer 3 over the facade)
 require dasllama/dasllama_bench       // exec_tier_word: the word /v1/stats answers as `exec`
 require constraints                   // response_format / tool_choice grammars - the sampler's token admission
 require user_state                    // write_config - the /config save

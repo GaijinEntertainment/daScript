@@ -4,7 +4,7 @@ options persistent_heap   // each test frees its model/scheduler before the next
 options _dasllama_internal = true
 
 require dastest/testing_boost public
-require dasllama/dasllama_scheduler   // the scheduler under test
+require dasllama/dasllama_llm_adapter   // the scheduler under test
 require dasllama/dasllama   // Model, gpu_device_sessions: the regions refusal's planes-trimmed shell
 require strings
 require daslib/strings_boost   // split: a reasoning span fed a word at a time
@@ -194,15 +194,15 @@ def test_scheduler_regions_refusal(t : T?) {
 
 [test(description = "`cache_drop` forgets a finished turn parked in a device region and the context `context_save` would write, not the host pages alone, and says what it let go of")]
 def test_scheduler_cache_drop(t : T?) {
-    var sch <- Scheduler()
-    sch.eng.parked |> emplace(ParkedKv(claim = 0l, tokens <- [1l, 2l, 3l]))
-    sch.eng.last_toks <- [1l, 2l, 3l]
-    let gone = cache_drop(sch)
+    var eng <- LlmEngine()
+    eng.parked |> emplace(ParkedKv(claim = 0l, tokens <- [1l, 2l, 3l]))
+    eng.last_toks <- [1l, 2l, 3l]
+    let gone = cache_drop(eng)
     t |> equal(gone.parked, 1l)
     t |> equal(gone.context, 3l)
-    t |> equal(length(sch.eng.parked), 0, "no parked turn is left to match the next prompt")
-    t |> equal(length(sch.eng.last_toks), 0)
-    delete sch
+    t |> equal(length(eng.parked), 0, "no parked turn is left to match the next prompt")
+    t |> equal(length(eng.last_toks), 0)
+    delete eng
 }
 
 // ===== reasoning that loops: the paragraph reader, then the span read as it is written =====
@@ -319,7 +319,7 @@ def run(var m : LlmModel?; prompts : array<array<int64>>; n_gen : int64; var see
         for (id in live) {
             let n = long_length(got[id])
             let feed = n > 0l ? got[id][n - 1l] : -1l
-            asks |> push(DecodeAsk(id = id, feed = feed, max_tokens = n <= FORCE_AT ? FORCE_AT - n + 1l : 8l))
+            asks |> push(DecodeAsk(id = id, feed = feed, max_tokens = n <= FORCE_AT ? FORCE_AT - n + 1l : n_gen - n))
         }
         var inscope ans : array<DecodeAnswer>
         m->decode(asks, ans)
@@ -331,8 +331,8 @@ def run(var m : LlmModel?; prompts : array<array<int64>>; n_gen : int64; var see
                 }
             }
             if (long_length(got[a.id]) >= n_gen) {   // the last token is not fed: the close carries it
-                var inscope close <- [got[a.id][n_gen - 1l]]
-                m->end(a.id, long_length(prompts[a.id]) + n_gen - 1l, close)
+                var inscope how <- StreamEnd(keep = true, feed <- [got[a.id][n_gen - 1l]])
+                m->end(a.id, how)
                 live |> erase(find_index(live, a.id))
             }
         }
@@ -404,5 +404,232 @@ def test_refused(t : T?) {
     t |> equal(length(m.streams), 0)
     unsafe {
         delete m
+    }
+}
+
+// ===== the scheduler over the fake model =====
+
+struct Reply {
+    toks : array<int64>
+    text : string
+    finish : string
+    why : string
+    cached : int64
+}
+
+//! ticks until nothing is left, `on_tick` between them; each stream's reply by its id
+def private drain(var sch : Scheduler; on_tick : block<(var sch : Scheduler; var events : array<SchedEvent>; tick : int) : void>) : table<int64; Reply> {
+    var got : table<int64; Reply>
+    var inscope events : array<SchedEvent>
+    var tick = 0
+    var busy = true
+    while (busy) {
+        busy = scheduler_step(sch, events)
+        invoke(on_tick, sch, events, tick)
+        for (ev in events) {
+            var r & = unsafe(got[ev.stream])
+            if (ev.kind == SchedEventKind.finished) {
+                r.finish = ev.finish
+                r.why = ev.text
+                r.cached = ev.n_cached
+            } else {
+                r.toks |> push(ev.token)
+                r.text += ev.text
+            }
+        }
+        events |> clear()
+        tick++
+        if (tick > 5000) {
+            panic("the scheduler is still busy after {tick} ticks")
+        }
+    }
+    return <- got
+}
+
+def private drain(var sch : Scheduler) : table<int64; Reply>
+    => <- drain(sch, $ [unused_argument(live, events, tick)] (var live : Scheduler; var events : array<SchedEvent>; tick : int) {
+        pass
+    })
+
+//! `n` tokens the fake says after `prompt`, `forced` standing in for its own from reply position `at`
+def private lone(prompt : array<int64>; n : int64; at : int64 = 0l; forced : array<int64> = array<int64>()) : array<int64> {
+    var fed := prompt
+    var out : array<int64>
+    out |> reserve(n)
+    fed |> reserve(long_length(fed) + n)
+    for (i in range64(n)) {
+        let tok = i >= at && i < at + long_length(forced) ? forced[i - at] : fake_next(fed)
+        out |> push(tok)
+        fed |> push(tok)
+    }
+    return <- out
+}
+
+def private same(a, b : array<int64>) : bool {
+    return false if (length(a) != length(b))
+    for (x, y in a, b) {
+        return false if (x != y)
+    }
+    return true
+}
+
+def private fake_scheduler(recurrent : bool; depth : int64; seats : int64 = 4l; decode_steps : int64 = 0l) : Scheduler
+    => <- create_scheduler(new FakeModel(depth = depth, recurrent = recurrent, seats = seats), 32l, [prefill_decode_steps = decode_steps])
+
+[test(description = "Over a model that hashes every token it is fed, each of ten streams gets the reply it gets alone - prefill first or shared with decoding, drafted or not, resumed anywhere or at a checkpoint, seats short of the streams asked")]
+def test_scheduler_fake_lone_answers(t : T?) {
+    var inscope prompts : array<array<int64>>
+    prompts |> reserve(10)
+    for (i in range(10)) {
+        prompts |> emplace <| [for (k in range(7 + i * 9)); int64(k < int(SHARED) ? k : k * 31 + i)]
+    }
+    for (recurrent in [false, true]) {
+        for (depth in [1l, 4l]) {
+            for (steps in [0l, 2l]) {
+                for (seats in [2l, 4l]) {
+                    let tag = "recurrent {recurrent}, depth {depth}, {steps} decode steps between, {seats} seats"
+                    var sch <- fake_scheduler(recurrent, depth, seats, steps)
+                    for (round in range(2)) {
+                        for (p, i in prompts, count()) {
+                            var req = PendingReq(id = int64(i), prompt := p, max_new = int64(1 + i * 2), system_at = SHARED, close_toks <- [1l])
+                            t |> success(submit(sch, req), "{tag}: queued")
+                        }
+                        var inscope got <- drain(sch)
+                        for (p, i in prompts, count()) {
+                            var inscope want <- lone(p, int64(1 + i * 2))
+                            got |> get(int64(i)) $(r) {
+                                t |> success(same(r.toks, want), "{tag}, round {round}: stream {i} says {r.toks}, alone {want}")
+                                t |> equal(r.finish, "length")
+                                t |> success(round == 0 || r.cached == (recurrent ? SHARED : long_length(p) - 1l), "{tag}: stream {i} resumed at {r.cached}")
+                            }
+                        }
+                    }
+                    t |> equal(sch.n_finished, 20l)
+                    t |> equal(sch.peak_active, seats, "{tag}: every seat was used")
+                    t |> success(depth == 1l || sch.gen_tokens > sch.sum_batch, "{tag}: a drafted step gave several tokens")
+                    delete sch
+                }
+            }
+        }
+    }
+}
+
+[test(description = "A next turn over the fake resumes where the last one ended: after its close where the reply ran to its length, and after the stop where a drafted stop token was fed already")]
+def test_scheduler_fake_next_turn(t : T?) {
+    for (recurrent in [false, true]) {
+        for (depth in [1l, 4l]) {
+            for (stop_at in [-1l, 6l, 8l]) {   // of a drafted reply the seventh token is fed when it is said, the ninth is not
+                var sch <- fake_scheduler(recurrent, depth)
+                let stopped = stop_at >= 0l
+                let n_said = stopped ? stop_at + 1l : 9l
+                var inscope prompt <- [for (k in range(20)); int64(k)]
+                var inscope says <- lone(prompt, n_said)
+                var first = PendingReq(id = 1l, prompt := prompt, max_new = stopped ? 40l : 9l, close_toks <- [stopped ? says[stop_at] : 2000l, 2001l])
+                if (stopped) {
+                    first.stop_ids <- [says[stop_at]]
+                }
+                submit(sch, first)
+                var inscope one <- drain(sch)
+                one |> get(1l) $(r) {
+                    t |> equal(r.finish, stopped ? "stop" : "length")
+                    t |> equal(length(r.toks), stopped ? int(stop_at) : 9, "a stop token is not said")
+                }
+                var inscope whole := prompt
+                whole |> push_from(says)
+                if (!stopped) {
+                    whole |> push(2000l)
+                }
+                whole |> push(2001l)
+                let ended = long_length(whole)
+                whole |> push(3000l)
+                var inscope want <- lone(whole, 5l)
+                var next = PendingReq(id = 2l, prompt := whole, max_new = 5l)
+                t |> equal(sch.mtp_stop_rows, stop_at == 6l && depth > 1l ? 1l : 0l, "the seventh token was a draft its round fed")
+                submit(sch, next)
+                var inscope two <- drain(sch)
+                two |> get(2l) $(r) {
+                    t |> success(same(r.toks, want), "recurrent {recurrent}, depth {depth}, stop at {stop_at}: the next turn's reply is its lone one")
+                    t |> equal(r.cached, ended, "recurrent {recurrent}, depth {depth}, stop at {stop_at}: every token of the finished turn stood")
+                }
+                delete sch
+            }
+        }
+    }
+}
+
+[test(description = "A reasoning budget spent over the fake forces the span's close at the budget's token, drafted or not, and the reply goes on from the forced tokens")]
+def test_scheduler_fake_think_budget(t : T?) {
+    for (depth in [1l, 4l]) {
+        for (budget in [3l, 4l]) {
+            var sch <- fake_scheduler(false, depth)
+            var inscope prompt <- [for (k in range(12)); int64(k)]
+            var inscope close <- [7001l, 7002l]
+            var req = PendingReq(id = 1l, prompt := prompt, max_new = 12l, think_budget = budget,
+                                 think_marks = ThinkBudgetMarks(open <- [7000l], close <- [7001l, 7002l], close_tok = 7002l, opened = true))
+            submit(sch, req)
+            var inscope got <- drain(sch)
+            var inscope want <- lone(prompt, 12l, budget, close)
+            got |> get(1l) $(r) {
+                t |> success(same(r.toks, want), "depth {depth}, budget {budget}: {r.toks} for {want}")
+            }
+            delete sch
+        }
+    }
+}
+
+[test(description = "Streams the fake turns away end with their reason and are never ended on it: no room with nothing running, media the cache does not hold; one evicted while it runs or waits leaves the others' replies alone")]
+def test_scheduler_fake_turned_away(t : T?) {
+    t |> run("a model with no room, and nothing running to make some") @(t : T?) {
+        var sch <- fake_scheduler(false, 1l, 0l)
+        var req = PendingReq(id = 1l, prompt <- [1l, 2l, 3l])
+        submit(sch, req)
+        var inscope got <- drain(sch)
+        got |> get(1l) $(r) {
+            t |> equal(r.finish, "unserved")
+            t |> success(!empty(r.why), "with a reason: {r.why}")
+        }
+        delete sch
+    }
+    t |> run("a media span goes in whole; one with no rows is asked for again") @(t : T?) {
+        var sch <- fake_scheduler(false, 1l)
+        var prompt <- [for (k in range(60)); int64(k)]
+        for (r in range64(20l)) {
+            prompt[10l + r] = media_position_id(77ul, r)
+        }
+        for (id, rows in [1l, 2l, 3l], [0, 160, 0]) {
+            var req = PendingReq(id = id, prompt := prompt, max_new = 4l)
+            req.spans |> emplace(MediaSpan(at = 10l, n = 20l, rows <- [for (x in range(rows)); float(x)]))
+            submit(sch, req)
+            var inscope got <- drain(sch)
+            var inscope want <- lone(prompt, 4l)
+            got |> get(id) $(r) {
+                t |> equal(r.finish, id == 1l ? "media_lost" : "length", "request {id}")
+                t |> success(id == 1l || same(r.toks, want), "request {id} says its lone reply")
+            }
+        }
+        delete sch
+        delete prompt
+    }
+    t |> run("evicted running, evicted waiting") @(t : T?) {
+        var sch <- fake_scheduler(false, 1l, 2l)
+        for (id in range64(1l, 5l)) {
+            var req = PendingReq(id = id, prompt <- [for (k in range64(9l)); k * id], max_new = 8l)
+            submit(sch, req)
+        }
+        var inscope got <- drain(sch) $(var live : Scheduler; var events : array<SchedEvent>; tick : int) {
+            if (tick == 3) {
+                t |> success(evict(live, 1l, events) && evict(live, 4l, events), "both are known")
+            }
+        }
+        for (id in range64(1l, 5l)) {
+            var inscope prompt <- [for (k in range64(9l)); k * id]
+            var inscope want <- lone(prompt, 8l)
+            got |> get(id) $(r) {
+                t |> equal(r.finish, id == 1l || id == 4l ? "evicted" : "length", "stream {id}")
+                t |> success(id == 1l || id == 4l || same(r.toks, want), "stream {id} says its lone reply")
+            }
+        }
+        t |> equal(sch.n_evicted, 2l)
+        delete sch
     }
 }

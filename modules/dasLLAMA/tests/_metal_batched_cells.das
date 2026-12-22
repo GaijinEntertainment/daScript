@@ -14,7 +14,7 @@ require dasllama/dasllama_env   // nolint:STYLE030,LINT019 - set_pf_window_rows_
 require dasllama/dasllama_lever   // nolint:STYLE030,LINT019 - with_put_back, inside the das_metal halves
 require dasllama/dasllama_batch   // nolint:STYLE030,LINT019 - batch_step_census, inside the das_metal halves
 require dasllama/dasllama_bench   // nolint:STYLE030,LINT019 - bench_tg_batched_rep, inside the das_metal halves
-require dasllama/dasllama_scheduler   // nolint:STYLE030,LINT019 - the scheduler the joint cell drives, inside the das_metal halves
+require dasllama/dasllama_llm_adapter   // nolint:STYLE030,LINT019 - the scheduler the joint cell drives, inside the das_metal halves
 require dasllama/dasllama_gpu_tier   // nolint:STYLE030,LINT019 - gpu_kv_regions_ask, inside the das_metal halves
 require _scheduler_rig   // nolint:STYLE030,LINT019 - toks_of, inside the das_metal halves
 require _compares   // nolint:STYLE030,LINT019 - logits_maxdiff, inside the das_metal halves
@@ -464,7 +464,7 @@ def private batched_row_mtp_joint_invariance(t : T?; tr : Model) {   // nolint:L
         drain(tr, sch, events)
         let census1 = batch_step_census()
         set_mtp_spec(prev_spec)
-        t |> equal(sch.mtp_joined_max, 0l, "every tick steps its streams through their own rounds (the widest tick carried {sch.mtp_joined_max})")
+        t |> equal(sch.eng.joined_max, 0l, "every tick steps its streams through their own rounds (the widest tick carried {sch.eng.joined_max})")
         for (pi in range64(3l)) {
             var got <- toks_of(events, 10l + pi)
             log_gen_texts(tr, "joint stream {pi} (solo, joint)", refs[pi], got)
@@ -513,7 +513,7 @@ def private batched_row_mtp_joint_staggered(t : T?; tr : Model) {   // nolint:LI
         }
         drain(tr, sch, events)
         set_mtp_spec(prev_spec)
-        t |> equal(sch.mtp_joined_max, 0l, "every tick steps its streams through their own rounds (the widest tick carried {sch.mtp_joined_max})")
+        t |> equal(sch.eng.joined_max, 0l, "every tick steps its streams through their own rounds (the widest tick carried {sch.eng.joined_max})")
         for (pi in range64(3l)) {
             var got <- toks_of(events, 10l + pi)
             log_gen_texts(tr, "staggered stream {pi} (solo, joint)", refs[pi], got)

@@ -4,9 +4,8 @@ options _dasllama_internal = true
 module dasllama_scheduler shared public
 
 require dasllama/dasllama_lint public
-require dasllama/dasllama_llm_engine public   // the sessions and the prompt cache behind the streams
-require dasllama/dasllama_llm public   // MediaSpan: the prompt spans a request carries
-require dasllama/dasllama   // the public facade — the scheduler reaches no engine internals
+require dasllama/dasllama_llm public   // the served model, all the scheduler knows of it
+require dasllama/dasllama   // SamplingParams, the stop guards, the media position ids
 require dasllama/dasllama_env   // g_env_engine.turn_close: the finished turn's close; g_env_gpu.gpu_prof: the reap's time line
 require math
 require strings             // tail bookkeeping for the poll surface (length / slice / peek_data)
@@ -99,6 +98,7 @@ struct Stream {
     spans : array<MediaSpan>                //! where the prompt's media spans sit, in prompt order; their rows are the engine's
     n_media : int64                         // media positions in the prompt, every span's
     max_new : int64
+    begun : bool                            //! the model took the stream, and is told when it ends
     n_gen : int64                           // tokens emitted so far
     n_drafted : int64                       //! tokens its speculative rounds drafted, and those they accepted
     n_accepted : int64
@@ -158,28 +158,11 @@ def private any_stream_in(sch : Scheduler; state : StreamState) : bool {
 }
 
 let DEFAULT_CHUNK_TOKENS = 512l   //! one prefill window: a window's cost is mostly fixed, so a smaller chunk runs a prompt at a fraction of the window's rate
-let CPU_CHUNK_TOKENS = 64l        //! the CPU's chunk while a stream decodes: a CPU chunk's time is its token count, so the stall follows it down - under 32 tokens a batch leaves the batched kernels
-let GPU_IDLE_CHUNK_TOKENS = 2048l   //! the idle chunk's floor on a GPU: the Metal home's is `METAL_IDLE_CHUNK_TOKENS`; on Vulkan the chunk follows the driver's prompt window (`idle_chunk_default`), since a window streams the routed layers' expert stacks through the device once and a chunk under it streams them again per chunk
-let GPU_CHUNK_TOKENS = 4096l   //! a discrete GPU's chunk while a stream decodes: the resident driver's wide prompt window - a window that streams the routed layers' expert stacks through the device pays that sweep whole, a chunk under it once a chunk
-
-//! The chunk while a stream decodes on a backend: the wide window where a GPU prefills, `CPU_CHUNK_TOKENS` on the CPU.
-def chunk_default(on_gpu : bool; on_metal : bool = false) : int64
-    => on_metal ? METAL_IDLE_CHUNK_TOKENS : (on_gpu ? GPU_CHUNK_TOKENS : CPU_CHUNK_TOKENS)
-
-//! The idle chunk where the device prefills `window` positions a call: the wider of the floor and the window
-def idle_chunk_default(on_gpu : bool; window : int64) : int64
-    => on_gpu ? max(GPU_IDLE_CHUNK_TOKENS, window) : DEFAULT_CHUNK_TOKENS
-
-//! The prefill quantum's two sizes on the backend `m` is served by: `chunk` while a stream decodes, `idle` while none does.
-def chunk_defaults(m : Model) : tuple<chunk : int64; idle : int64> {
-    let on_gpu = m.metal_blob || gpu_tier_status().supported
-    return (chunk = chunk_default(on_gpu, m.metal_blob), idle = idle_chunk_default(on_gpu, m.metal_blob ? METAL_IDLE_CHUNK_TOKENS : gpu_device_prefill_window()))
-}
 
 //! The continuous-batching scheduler: active streams, the admission queue, knobs, and counters. One per served model; drive
 //! it with scheduler_step.
 struct Scheduler {
-    eng : LlmEngine <- LlmEngine()     //! the sessions, one row a stream at the stream's own index, and the prompt cache
+    model : LlmModel?                       //! owned: the streams, and what they leave behind for later prompts, are its
     streams : array<Stream>                 // admission order (the FCFS prefill scan is first-to-last)
     queue : array<PendingReq>
     max_streams : int64 = 4l
@@ -211,21 +194,7 @@ struct Scheduler {
     last_ttft_us : int64                    // most recently reaped stream's ttft
     mtp_drafted : int64                     // self-spec telemetry across streams (drafts attempted / accepted)
     mtp_accepted : int64
-    mtp_joined_max : int64                  // the most streams one joint verify carried in a tick (0 = every tick stepped its streams alone)
     mtp_stop_rows : int64                   //! streams a round finished on an accepted draft among their stop ids (the stop's row stands in the session)
-}
-
-//! why `streams` streams cannot each hold one of the `regions` device regions the armed driver keeps, "" where they can;
-//! `remedy` ends the sentence - the one text dasllama-server's slot refusal and `create_scheduler` give
-def streams_regions_why(streams, regions : int64; remedy : string) : string
-    => regions >= streams ? "" : "its {streams} streams cannot each hold a device region ({regions} regions): {remedy}"
-
-//! why a scheduler of `streams` streams over `model` is not served, "" where it is: a model with no weight plane on the host
-//! serves a stream from a device region alone, so past one stream each needs a region of its own
-def scheduler_regions_why(model : Model; streams : int64) : string {
-    return "" if (streams <= 1l || !model.planes_trimmed)
-    return streams_regions_why(streams, gpu_device_sessions(),
-        "load it with a region a stream (set_gpu_resident_regions before the load) and admit device-home sessions (set_device_kv), or ask fewer streams")
 }
 
 let TURN_CLOSE_BY_KIND = -1   //! a scheduler's turn close left to the stream's kind; 0 names it off, 1 on
@@ -243,49 +212,28 @@ def private scheduler_env_announce {
     }
 }
 
-//! Create a scheduler over `model`: `max_streams` concurrent sessions, `max_queue` waiting
-//! requests, `chunk_tokens` the prefill quantum while a stream decodes and `idle_chunk_tokens` its
-//! floor while none does (0 = `chunk_tokens` always); a `chunk_tokens` under 1 or a negative
-//! `idle_chunk_tokens` takes the backend's default (`chunk_defaults`). `page_rows` > 0 switches to PAGED serving — KV
-//! pages allocate on demand (memory tracks actual context, not seq_len × streams) and a prefix
-//! cache reuses completed streams' pages across requests (`prefix_groups` caps its retention;
-//! 0 = unbounded; a recurrent model keeps `prefix_states` checkpoints instead, 0 = none, within
-//! `prefix_state_bytes`, 0 = the count alone); 0 keeps today's flat preallocated sessions. Free with
-//! `unsafe(delete sch)` — live sessions, the pool, and the workspace go with it. On a model that holds no weight plane on
-//! the host, more streams than the armed driver's device regions is refused here by name (`scheduler_regions_why`): such a
-//! stream has no region and no CPU rail to fall to. `regions_checked` false leaves that to a caller that refuses the shape
-//! itself (dasllama-server's slot refusal). A scheduler over a Metal-image model starts in device mode (`set_device_kv`):
-//! its streams' K/V lives only in their device regions, and `set_device_kv(sch, false)` is the mode-off control. In device
-//! mode a prefill call takes at least the Metal home's 4096-token chunk, within the device's window bound: a smaller
-//! `chunk_tokens` asked there does not shorten a decoding stream's stall; the mode-off control keeps it
-def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 = 32l;
-                     chunk_tokens : int64 = 0l; page_rows : int64 = 0l;
-                     prefix_groups : int64 = 0l; kv_dtype : KVDtype = KVDtype.automatic;
-                     mtp : bool = false; idle_chunk_tokens : int64 = -1l;
-                     prefix_states : int64 = DEFAULT_PREFIX_STATES; prefix_state_bytes : int64 = 0l;
-                     regions_checked : bool = true; kv_fixed : bool = false;
-                     turn_close : int = TURN_CLOSE_BY_KIND; mtp_calls_only : bool = false;
-                     prefill_decode_steps : int64 = 0l) : Scheduler {
-    if (regions_checked) {
-        let why = scheduler_regions_why(model, max(1l, max_streams))
-        if (!empty(why)) {
-            panic("dasllama_scheduler: a {model.arch} model that holds no weight plane on the host - {why}")
-        }
+def finalize(var sch : Scheduler) {
+    delete sch.streams
+    delete sch.queue
+    delete sch.recent_done
+    unsafe {
+        delete sch.model
     }
-    if (mtp) {
-        mtp_head_left_refusal(model)
-    }
-    let dflt = chunk_defaults(model)
-    var eng <- create_llm_engine(model, max(1l, max_streams), page_rows, prefix_groups, kv_dtype, mtp && mtp_capable_(model),
-                                 prefix_states, prefix_state_bytes, kv_fixed)
-    var sch <- Scheduler(eng <- eng, max_streams = max(1l, max_streams),
-                         max_queue = max(1l, max_queue), chunk_tokens = chunk_tokens > 0l ? chunk_tokens : dflt.chunk,
-                         idle_chunk_tokens = idle_chunk_tokens >= 0l ? idle_chunk_tokens : dflt.idle,
-                         mtp = mtp && mtp_capable_(model))
-    sch.turn_close = turn_close
-    sch.mtp_calls_only = mtp_calls_only
-    sch.prefill_decode_steps = max(prefill_decode_steps, 0l)
-    return <- sch
+}
+
+//! A scheduler over `model`, which it owns from here on: `max_queue` waiting requests, `chunk_tokens` the prefill quantum while a
+//! stream decodes and `idle_chunk_tokens` its floor while none does (0 = `chunk_tokens` always); a `chunk_tokens` under 1 or a
+//! negative `idle_chunk_tokens` takes the model's word (`LlmInfo.chunk`)
+def create_scheduler(var model : LlmModel?; max_queue : int64 = 32l; chunk_tokens : int64 = 0l; idle_chunk_tokens : int64 = -1l;
+                     turn_close : int = TURN_CLOSE_BY_KIND; mtp_calls_only : bool = false; prefill_decode_steps : int64 = 0l) : Scheduler {
+    let info = model->info()
+    let chunk = info.chunk > 0l ? info.chunk : DEFAULT_CHUNK_TOKENS
+    let idle = info.chunk_idle > 0l ? info.chunk_idle : DEFAULT_CHUNK_TOKENS
+    return <- Scheduler(model = model, max_streams = max(1l, info.max_streams), max_queue = max(1l, max_queue),
+                        chunk_tokens = chunk_tokens > 0l ? chunk_tokens : chunk,
+                        idle_chunk_tokens = idle_chunk_tokens >= 0l ? idle_chunk_tokens : idle,
+                        mtp = info.speculates, turn_close = turn_close, mtp_calls_only = mtp_calls_only,
+                        prefill_decode_steps = max(prefill_decode_steps, 0l))
 }
 
 //! Active stream count (prefilling + decoding).
@@ -316,17 +264,10 @@ def splice_to_span(var req : PendingReq) {
     req.media_grid = int2(0)
 }
 
-//! a media request under device mode: the Metal home's window serves a span, the whole-model driver's device-home session none
-def private device_media_check(model : Model; sch : Scheduler; id : int64) {
-    if (sch.eng.device_kv && !model.metal_blob) {
-        panic("dasllama_scheduler: a media request in device mode (stream {id}) - the whole-model driver's device-home session serves no media span; the wiring keeps `set_device_kv` off for a model that takes media")
-    }
-}
-
 //! a request's inline spans: in prompt order, over position ids, each with rows of the model's width or none
-def private check_spans(model : Model; sch : Scheduler; req : PendingReq) {
+def private check_spans(sch : Scheduler; req : PendingReq) {
     return if (empty(req.spans))
-    device_media_check(model, sch, req.id)
+    let info = sch.model->info()
     var floor = 0l
     for (sp in req.spans) {
         if (sp.n <= 0l || sp.at < floor || sp.at + sp.n > long_length(req.prompt)) {
@@ -335,7 +276,11 @@ def private check_spans(model : Model; sch : Scheduler; req : PendingReq) {
         if (!is_media_position(req.prompt[sp.at]) || !is_media_position(req.prompt[sp.at + sp.n - 1l])) {
             panic("dasllama_scheduler: media span [{sp.at}, {sp.at + sp.n}) does not stand on position ids (stream {req.id})")
         }
-        let need = sp.n * model.config.dim * (1l + (sp.non_causal ? model.config.n_deepstack : 0l))
+        let width = sp.non_causal ? info.media_width : info.audio_width
+        if (width == 0l) {
+            panic("dasllama_scheduler: a media request (stream {req.id}) the way {info.family} is served takes no media span")
+        }
+        let need = sp.n * width
         if (!empty(sp.rows) && long_length(sp.rows) != need) {
             panic("dasllama_scheduler: a {sp.n}-row media span needs {need} floats, got {length(sp.rows)} (stream {req.id})")
         }
@@ -346,7 +291,7 @@ def private check_spans(model : Model; sch : Scheduler; req : PendingReq) {
 //! Queue a request; false = queue full (the wiring answers 503). Preconditions PANIC — the wiring
 //! must reject them first (its 400s): a non-empty prompt that fits the model context with room to
 //! generate, and max_new >= 1.
-def submit(model : Model; var sch : Scheduler; var req : PendingReq) : bool {
+def submit(var sch : Scheduler; var req : PendingReq) : bool {
     let np = long_length(req.prompt)
     if (np <= 0l) {
         panic("dasllama_scheduler: empty prompt (stream {req.id}) - the wiring must reject it first")
@@ -355,18 +300,15 @@ def submit(model : Model; var sch : Scheduler; var req : PendingReq) : bool {
         panic("dasllama_scheduler: negative n_media {req.n_media} (stream {req.id})")
     }
     if (req.n_media > 0l) {
-        device_media_check(model, sch, req.id)
-    }
-    if (req.n_media > 0l) {
         if (req.media_at < 0l || req.media_at > np) {
             panic("dasllama_scheduler: media splice at {req.media_at} outside the {np}-token prompt (stream {req.id})")
         }
         // image rows on a deepstack decoder must arrive (1+n)·dim-wide (what the tower's
         // encode_image emits) — a narrow feed would silently skip the per-layer slice adds
-        let media_ds = req.media_non_causal ? model.config.n_deepstack : 0l
-        let media_need = req.n_media * model.config.dim * (1l + media_ds)
-        if (long_length(req.media_embd) != media_need) {
-            panic("dasllama_scheduler: {req.n_media} media rows need {media_need} floats ({media_ds} deepstack slices at dim {model.config.dim}), got {length(req.media_embd)} (stream {req.id})")
+        let info = sch.model->info()
+        let media_need = req.n_media * (req.media_non_causal ? info.media_width : info.audio_width)
+        if (media_need > 0l && long_length(req.media_embd) != media_need) {
+            panic("dasllama_scheduler: {req.n_media} media rows need {media_need} floats, got {length(req.media_embd)} (stream {req.id})")
         }
         if (min(req.media_grid.x, req.media_grid.y) < 0 || ((req.media_grid.x > 0) != (req.media_grid.y > 0))) {
             panic("dasllama_scheduler: media_grid {req.media_grid} is neither (0,0) nor a positive grid (stream {req.id})")
@@ -388,9 +330,10 @@ def submit(model : Model; var sch : Scheduler; var req : PendingReq) : bool {
         }
         splice_to_span(req)
     }
-    check_spans(model, sch, req)
-    if (long_length(req.prompt) + 1l > model.config.seq_len) {
-        panic("dasllama_scheduler: {length(req.prompt)}-position prompt does not fit seq_len {model.config.seq_len} (stream {req.id}) - the wiring must reject it first")
+    check_spans(sch, req)
+    let ctx = sch.model->info().ctx
+    if (long_length(req.prompt) + 1l > ctx) {
+        panic("dasllama_scheduler: {length(req.prompt)}-position prompt does not fit seq_len {ctx} (stream {req.id}) - the wiring must reject it first")
     }
     if (req.max_new < 1l) {
         panic("dasllama_scheduler: max_new {req.max_new} < 1 (stream {req.id}) - the wiring must clamp it first")
@@ -672,7 +615,7 @@ def utf8_trim_partial_end(s : string) : string {
     return cut == n ? s : slice(s, 0, cut)
 }
 
-def private advance_with(m : Model; var st : Stream; tok : int64; var events : array<SchedEvent>) : bool {
+def private advance_with(sch : Scheduler; var st : Stream; tok : int64; var events : array<SchedEvent>) : bool {
     if (tok < 0l) {   //! the constraint admits no token: the reply ends where the grammar left it
         finish_stream(st, "constraint", events)
         return false
@@ -688,7 +631,7 @@ def private advance_with(m : Model; var st : Stream; tok : int64; var events : a
             return false
         }
     }
-    let ptxt = piece(m, tok)
+    let ptxt = sch.model->text()->piece(tok)
     if (nothink_stop_here(st.nothink, tok, ptxt)) {
         finish_stream(st, "stop", events)
         return false
@@ -794,13 +737,13 @@ def private think_budget_forced_log(st : Stream; left : int64; looped : bool) {
 //! The step's sampled token, or the next forced one in its place where the budget queued a close; `tok` is -1 where the constraint
 //! admits none
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#think-budget")]
-def private sample_advance(m : Model; var st : Stream; sampled : int64; var events : array<SchedEvent>) : bool {
+def private sample_advance(sch : Scheduler; var st : Stream; sampled : int64; var events : array<SchedEvent>) : bool {
     if (empty(st.forced)) {
-        return advance_with(m, st, sampled, events)
+        return advance_with(sch, st, sampled, events)
     }
     let tok = st.forced[0]
     st.forced |> erase(0)
-    let alive = advance_with(m, st, tok, events)
+    let alive = advance_with(sch, st, tok, events)
     if (empty(st.forced) && !empty(st.think_marks.reopen)) {
         //! the forced close is out: from here a re-opened span ends the turn, as a marker after content does in instruct mode
         st.nothink.ids := st.think_marks.reopen
@@ -810,7 +753,7 @@ def private sample_advance(m : Model; var st : Stream; sampled : int64; var even
 }
 
 //! The stream takes a decode call's answer: each accepted draft, evaled already, then the token sampled after them
-def private take_answer(m : Model; var sch : Scheduler; var st : Stream; ans : DecodeAnswer; var events : array<SchedEvent>) {
+def private take_answer(var sch : Scheduler; var st : Stream; ans : DecodeAnswer; var events : array<SchedEvent>) {
     if (!empty(ans.why)) {
         finish_unserved(st, ans.why, events)
         return
@@ -820,7 +763,7 @@ def private take_answer(m : Model; var sch : Scheduler; var st : Stream; ans : D
     sch.mtp_drafted += ans.drafted
     sch.mtp_accepted += ans.accepted
     for (k in range(length(ans.toks) - 1)) {
-        if (advance_with(m, st, ans.toks[k], events)) {
+        if (advance_with(sch, st, ans.toks[k], events)) {
             sch.gen_tokens ++
         }
         if (st.state == StreamState.done) {
@@ -832,21 +775,24 @@ def private take_answer(m : Model; var sch : Scheduler; var st : Stream; ans : D
             return
         }
     }
-    if (sample_advance(m, st, empty(ans.toks) ? -1l : ans.toks[length(ans.toks) - 1], events)) {
+    if (sample_advance(sch, st, empty(ans.toks) ? -1l : ans.toks[length(ans.toks) - 1], events)) {
         sch.gen_tokens ++
     }
 }
 
 //! One decode call over the streams `who`, and what each makes of its answer
-def private decode_streams(m : Model; var sch : Scheduler; who : array<int64>; asks : array<DecodeAsk>; var events : array<SchedEvent>) {
+def private decode_streams(var sch : Scheduler; who : array<int64>; asks : array<DecodeAsk>; var events : array<SchedEvent>) {
     return if (empty(asks))
     var out : array<DecodeAnswer>
-    let ran = row_decode(m, sch.eng, asks, out)
-    sch.decode_steps += ran.steps
-    sch.sum_batch += ran.rows
-    sch.mtp_joined_max = max(sch.mtp_joined_max, ran.joined)
+    sch.model->decode(asks, out)
+    var stepped = 0l
+    for (ask, ans in asks, out) {
+        stepped += ask.feed >= 0l && empty(ans.why) ? 1l : 0l
+    }
+    sch.decode_steps += stepped > 0l ? 1l : 0l
+    sch.sum_batch += stepped
     for (i, ans in who, out) {
-        take_answer(m, sch, sch.streams[i], ans, events)
+        take_answer(sch, sch.streams[i], ans, events)
     }
     delete out
 }
@@ -861,7 +807,9 @@ def refuse_all(var sch : Scheduler; why : string; var events : array<SchedEvent>
         sch.n_finished ++
     }
     delete sch.streams
-    rows_drop(sch.eng)
+    if (sch.model != null) {
+        sch.model->drop_all()
+    }
     events |> reserve(length(events) + length(sch.queue))
     for (q in sch.queue) {
         events |> push(SchedEvent(stream = q.id, kind = SchedEventKind.finished, finish = "unserved", text = why,
@@ -898,9 +846,10 @@ def evict(var sch : Scheduler; id : int64; var events : array<SchedEvent>) : boo
 //! What a finished stream leaves for later prompts. A "length" finish leaves the last emitted token pending (sampled, never fed
 //! back); a "stop" finish already evaled every emitted token, so only the close tokens are pending, less a stop token a
 //! speculative round's verify evaled itself. An evicted stream keeps only what ran.
-def private stream_end_how(sch : Scheduler; st : Stream) : RowEnd {
-    let closes = turn_closes(sch.turn_close, sch.eng.device_kv, g_env_engine.turn_close)
-    var how <- RowEnd(keep = !st.no_cache && (sch.eng.device_kv || (closes && st.finish != "media_lost")), head = st.prompt_head)
+def private stream_end_how(sch : Scheduler; st : Stream) : StreamEnd {
+    let unclosed = sch.model->info().keeps_unclosed
+    let closes = turn_closes(sch.turn_close, unclosed, g_env_engine.turn_close)
+    var how <- StreamEnd(keep = !st.no_cache && (unclosed || (closes && st.finish != "media_lost")), head = st.prompt_head)
     let stop_closes = st.stop_row_tok >= 0l && !empty(st.close_toks) && st.close_toks[0] == st.stop_row_tok
     let close_from = st.stop_row_tok < 0l ? 0l : (stop_closes ? 1l : long_length(st.close_toks))
     if (closes && st.finish != "evicted") {
@@ -915,7 +864,7 @@ def private stream_end_how(sch : Scheduler; st : Stream) : RowEnd {
     return <- how
 }
 
-def private reap_finished(m : Model; var sch : Scheduler) {
+def private reap_finished(var sch : Scheduler) {
     var i = 0
     while (i < length(sch.streams)) {
         if (sch.streams[i].state == StreamState.done) {
@@ -931,9 +880,11 @@ def private reap_finished(m : Model; var sch : Scheduler) {
                 n_gen = sch.streams[i].n_gen, ttft_us = sch.streams[i].ttft_us,
                 prompt_head = sch.streams[i].prompt_head, gen_tail = string(sch.streams[i].gen_tail_bytes),
                 done_at = ref_time_ticks()))
-            var how <- stream_end_how(sch, sch.streams[i])
-            row_end(m, sch.eng, i, how)
-            delete how
+            if (sch.streams[i].begun) {
+                var how <- stream_end_how(sch, sch.streams[i])
+                sch.model->end(sch.streams[i].id, how)
+                delete how
+            }
             delete sch.streams[i]   // erase is a raw memmove — finalize the entry first
             sch.streams |> erase(i)
             sch.n_finished ++
@@ -944,23 +895,12 @@ def private reap_finished(m : Model; var sch : Scheduler) {
 }
 
 //! why a context file can neither be written nor read while the scheduler has work; "" with none
-def private busy_why(sch : Scheduler) : string
+def busy_why(sch : Scheduler) : string
     => empty(sch.streams) && empty(sch.queue) ? "" : "a request is in flight ({length(sch.streams)} active, {length(sch.queue)} queued)"
-
-def context_save(m : Model; var sch : Scheduler; path : string) : ContextFile
-    => <- context_save(m, sch.eng, path, busy_why(sch))
-
-def context_restore(m : Model; var sch : Scheduler; path : string) : ContextFile
-    => <- context_restore(m, sch.eng, path, busy_why(sch))
-
-def cache_drop(var sch : Scheduler) : CacheDropped => cache_drop(sch.eng)
-
-//! `set_device_kv` of the scheduler's engine
-def set_device_kv(var sch : Scheduler; on : bool) : bool => set_device_kv(sch.eng, on)
 
 //! One scheduler tick: events append to `events` (the caller drains it); true while any stream or queued request remains
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#scheduler-step")]
-def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent>) : bool {  // nolint:STYLE037,STYLE038 - linger/reap/admit/decode/prefill, one linear pass
+def scheduler_step(var sch : Scheduler; var events : array<SchedEvent>) : bool {  // nolint:STYLE037,STYLE038 - linger/reap/admit/decode/prefill, one linear pass
     let ts_head = prof_ticks()
     // drop finished-stream linger entries past their poll window (bounded backstop at 32).
     // get_time_nsec, NOT get_time_usec: the usec helper returns int and wraps at ~35.8 min,
@@ -970,13 +910,29 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
         delete sch.recent_done[0]
         sch.recent_done |> erase(0)
     }
-    reap_finished(m, sch)
-    while (!empty(sch.queue) && long_length(sch.streams) < sch.max_streams && !any_prefilling_before_a_shared_checkpoint(m, sch)) {
+    reap_finished(sch)
+    while (!empty(sch.queue) && long_length(sch.streams) < sch.max_streams && !any_prefilling_before_a_shared_checkpoint(sch)) {
+        var ask <- StreamAsk(id = sch.queue[0].id, prompt := sch.queue[0].prompt, seed = sch.queue[0].seed, no_cache = sch.queue[0].no_cache,
+                             spans <- sch.queue[0].spans, sampler = sch.queue[0].params, stop_ids := sch.queue[0].stop_ids,
+                             constraint = sch.queue[0].constraint.constraint)
+        var spans : array<MediaSpan>
+        spans |> reserve(length(ask.spans))
+        for (sp in ask.spans) {
+            spans |> emplace(MediaSpan(at = sp.at, n = sp.n, non_causal = sp.non_causal, grid = sp.grid))
+        }
+        let begun = sch.model->begin(ask)
+        if (begun.state == BeginState.wait && !empty(sch.streams)) {   // a stream that ends makes the room: the request keeps its place
+            sch.queue[0].spans <- ask.spans
+            delete ask
+            delete spans
+            break
+        }
+        delete ask
         var st <- Stream(id = sch.queue[0].id,
                          params = sch.queue[0].params, prompt <- sch.queue[0].prompt,
                          close_toks <- sch.queue[0].close_toks, stop_ids <- sch.queue[0].stop_ids,
                          stop_strs <- sch.queue[0].stop_strs, nothink <- sch.queue[0].nothink,
-                         spans <- sch.queue[0].spans, constraint <- sch.queue[0].constraint,
+                         spans <- spans, begun = begun.state == BeginState.ok, constraint <- sch.queue[0].constraint,
                          max_new = sch.queue[0].max_new, t_admit = ref_time_ticks(),
                          think_budget = sch.queue[0].think_budget, think_marks <- sch.queue[0].think_marks,
                          think_repeat_stop = sch.queue[0].think_repeat_stop,
@@ -989,29 +945,21 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
                 sch.mrope_streams ++
             }
         }
-        var ask <- StreamAsk(id = st.id, prompt := st.prompt, seed = sch.queue[0].seed, no_cache = st.no_cache,
-                             spans <- st.spans, sampler = st.params, stop_ids := st.stop_ids, constraint = st.constraint.constraint)
-        st.spans |> reserve(length(ask.spans))
-        for (sp in ask.spans) {
-            st.spans |> emplace(MediaSpan(at = sp.at, n = sp.n, non_causal = sp.non_causal, grid = sp.grid))
-        }
-        let begun = row_begin(m, sch.eng, ask)
-        delete ask
         st.n_prefilled = begun.cached
         st.n_cached = begun.cached
         sch.cached_tokens += begun.cached
-        plan_stops(st, sch.queue[0], begun, engine_info(m, sch.eng).keep_gap)
+        plan_stops(st, sch.queue[0], begun, sch.model->info().keep_gap)
         let wait_ms = sch.queue[0].t_submit != 0l ? int64(get_time_usec(sch.queue[0].t_submit)) / 1000l : 0l
         let media_note = st.n_media > 0l ? " ({st.n_media} media rows in {length(st.spans)} span(s))" : ""
         to_log(LOG_INFO, "[stream {st.id}] start: prompt={length(st.prompt)} pos{media_note} (cached={st.n_cached}, checkpoints at {[for (k in st.stops); k.at]}), queue_wait={wait_ms}ms, active={length(sch.streams) + 1}/{sch.max_streams}\n")
         if (begun.state == BeginState.need_media) {   // the caller encodes the span and asks again
             finish_stream(st, "media_lost", events)
         } elif (begun.state != BeginState.ok) {
-            finish_unserved(st, begun.why, events)
+            finish_unserved(st, begun.state == BeginState.wait ? "the model has no room for it with nothing else running" : begun.why, events)
         }
         for (tk in st.prompt) {   // poll-surface preview: whole pieces up to the head cap
             continue if (is_media_position(tk))
-            let p = piece(m, tk)
+            let p = sch.model->text()->piece(tk)
             break if (length(st.prompt_head) + length(p) > 160)
             st.prompt_head += p
         }
@@ -1024,17 +972,17 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
     }
     sch.peak_active = max(sch.peak_active, long_length(sch.streams))
     if (prefills_first(sch)) {
-        return true if (prefill_tick(m, sch, events) || start_held_streams(m, sch, events))
+        return true if (prefill_tick(sch, events) || start_held_streams(sch, events))
     }
     if (sch.chunk_owed) {
         sch.chunk_owed = false
         sch.steps_since_prefill = 0l
-        prefill_tick(m, sch, events)
+        prefill_tick(sch, events)
         return !empty(sch.streams) || !empty(sch.queue)
     }
     prof_add("sched_head", ts_head)
     let n_events0 = length(events)
-    let ctx = engine_info(m, sch.eng).ctx
+    let ctx = sch.model->info().ctx
     var asks : array<DecodeAsk>
     var who : array<int64>
     asks |> reserve(length(sch.streams))
@@ -1044,7 +992,7 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
         asks |> push(DecodeAsk(id = st.id, feed = st.cur_tok, max_tokens = step_tokens(sch, st)))
         who |> push(i)
     }
-    decode_streams(m, sch, who, asks, events)
+    decode_streams(sch, who, asks, events)
     delete asks
     delete who
     // a decode step that emitted events ends the tick here, so the caller drains them first; the prefill call is owed once
@@ -1057,7 +1005,7 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
             return true
         }
         sch.steps_since_prefill = 0l
-        prefill_tick(m, sch, events)
+        prefill_tick(sch, events)
     }
     return !empty(sch.streams) || !empty(sch.queue)
 }
@@ -1071,12 +1019,12 @@ def private next_prefilling(sch : Scheduler) : int64 {
 }
 
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefill-first")]
-def private start_held_streams(m : Model; var sch : Scheduler; var events : array<SchedEvent>) : bool {
+def private start_held_streams(var sch : Scheduler; var events : array<SchedEvent>) : bool {
     var started = false
     for (i in range64(long_length(sch.streams))) {
         if (sch.streams[i].start_held) {
             sch.streams[i].start_held = false
-            begin_decoding(m, sch, events, i)
+            begin_decoding(sch, events, i)
             started = true
         }
     }
@@ -1085,8 +1033,8 @@ def private start_held_streams(m : Model; var sch : Scheduler; var events : arra
 
 //! a prefilling stream with a SHARED checkpoint still ahead, on an engine whose openings reach other streams once filed: a
 //! request admitted now would prefill the opening that stop is about to leave for it, so admission waits
-def private any_prefilling_before_a_shared_checkpoint(m : Model; sch : Scheduler) : bool {
-    return false if (!engine_info(m, sch.eng).shares_filed)
+def private any_prefilling_before_a_shared_checkpoint(sch : Scheduler) : bool {
+    return false if (!sch.model->info().shares_filed)
     for (st in sch.streams) {
         continue if (st.state != StreamState.prefilling)
         for (keep in st.stops) {
@@ -1172,10 +1120,10 @@ def private lone_ask(sch : Scheduler; info : LlmInfo; st : Stream) : PrefillAsk 
 
 //! One prefill call over the streams still on their prompts, first come first served; false when none is
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#scheduler-step")]
-def private prefill_tick(m : Model; var sch : Scheduler; var events : array<SchedEvent>) : bool {
+def private prefill_tick(var sch : Scheduler; var events : array<SchedEvent>) : bool {
     let first = next_prefilling(sch)
     return false if (first < 0l)
-    let info = engine_info(m, sch.eng)
+    let info = sch.model->info()
     var asks : array<PrefillAsk>
     var who : array<int64>
     if (span_ahead(sch.streams[first]) >= 0 || !info.prefill_joint) {
@@ -1196,12 +1144,12 @@ def private prefill_tick(m : Model; var sch : Scheduler; var events : array<Sche
             budget -= asks[length(asks) - 1].rows
         }
     }
-    row_prefill(m, sch.eng, asks)
+    sch.model->prefill(asks)
     sch.prefill_evals ++
     for (ask, i in asks, who) {
         sch.streams[i].n_prefilled += ask.rows
         sch.prefill_tokens += ask.rows
-        hold_or_begin_decoding(m, sch, events, i)
+        hold_or_begin_decoding(sch, events, i)
     }
     delete asks
     delete who
@@ -1209,17 +1157,17 @@ def private prefill_tick(m : Model; var sch : Scheduler; var events : array<Sche
 }
 
 //! a stream whose prompt is wholly prefilled: held for the tick that starts it under prefill first, else decoding from here
-def private hold_or_begin_decoding(m : Model; var sch : Scheduler; var events : array<SchedEvent>; i : int64) {
+def private hold_or_begin_decoding(var sch : Scheduler; var events : array<SchedEvent>; i : int64) {
     return if (sch.streams[i].n_prefilled < long_length(sch.streams[i].prompt))
     if (prefills_first(sch)) {
         sch.streams[i].start_held = true
         return
     }
-    begin_decoding(m, sch, events, i)
+    begin_decoding(sch, events, i)
 }
 
 //! stream `i` turns to decoding and samples its first token from its last window's logits
-def private begin_decoding(m : Model; var sch : Scheduler; var events : array<SchedEvent>; i : int64) {
+def private begin_decoding(var sch : Scheduler; var events : array<SchedEvent>; i : int64) {
     let np = long_length(sch.streams[i].prompt)
     let pf_ms = int64(get_time_usec(sch.streams[i].t_admit)) / 1000l
     let pf_tok = np - sch.streams[i].n_cached
@@ -1228,7 +1176,7 @@ def private begin_decoding(m : Model; var sch : Scheduler; var events : array<Sc
     sch.streams[i].state = StreamState.decoding   //! before sampling: sample_advance may finish it
     let who <- [i]
     let asks <- [DecodeAsk(id = sch.streams[i].id)]
-    decode_streams(m, sch, who, asks, events)
+    decode_streams(sch, who, asks, events)
 }
 
 //! the stops a region of `rows` checkpoint rows keeps out of a request's markers `marks`, given in the order later requests take

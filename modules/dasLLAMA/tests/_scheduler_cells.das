@@ -6,7 +6,7 @@ module _scheduler_cells shared public
 //! the continuous-batching scheduler's model cells, on a model its caller loaded; no entry loads one
 
 require dastest/testing_boost public
-require dasllama/dasllama_scheduler   // the scheduler under test
+require dasllama/dasllama_llm_adapter   // the scheduler under test
 require _scheduler_rig   // make_req, drain, toks_of, finished_of
 require dasllama/dasllama_batch   // batch_step_census: how the speculative ticks were served
 require dasllama/dasllama                               // facade: load/encode/generate references + engine knobs

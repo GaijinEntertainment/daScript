@@ -11,7 +11,7 @@ dasLLAMA-13 — Serving Many Conversations
 
 Every tutorial so far drove one conversation at a time. A server holds many —
 and dasLLAMA's serving layer is the same facade plus one module,
-``dasllama/dasllama_scheduler``: the continuous-batching scheduler behind
+``dasllama/dasllama_llm_adapter``: the continuous-batching scheduler behind
 ``dasllama-server``. This capstone shows the raw mechanism once, then drives
 the real thing.
 
