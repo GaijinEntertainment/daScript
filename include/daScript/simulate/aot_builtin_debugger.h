@@ -30,7 +30,6 @@ namespace das {
 
     DAS_API void instrument_context ( Context & ctx, bool isInstrumenting, const TBlock<bool,LineInfo> & blk, Context * context, LineInfoArg * line );
     DAS_API void instrument_context_allocations ( Context & ctx, bool isInstrumenting );
-    DAS_API void instrument_context_node ( Context & ctx, bool isInstrumenting, const TBlock<bool,LineInfo> & blk );
     DAS_API void instrument_function ( Context & ctx, Func fn, bool isInstrumenting, uint64_t userData, Context * context, LineInfoArg * arg );
     DAS_API void instrument_all_functions ( Context & ctx );
     DAS_API void instrument_all_functions_thread_local ( Context & ctx );

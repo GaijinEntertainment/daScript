@@ -229,19 +229,12 @@ namespace das {
 
     // Any-path runtime wrappers (user-defined types, opaque byte buffer).
     // All defined in module_builtin_runtime_sort.cpp; thin wrappers around
-    // das_partial_sort_r / das_nth_element_r / das_make_heap_r / das_push_heap_r /
-    // das_pop_heap_r from src/builtin/das_qsort_r.h.
+    // das_partial_sort_r / das_nth_element_r from src/builtin/das_qsort_r.h.
 
     DAS_API void builtin_partial_sort_any_cblock ( void * anyData, int32_t elementSize, int32_t length, int32_t n, const Block & cmp, Context * context, LineInfoArg * lineinfo );
     DAS_API void builtin_partial_sort_any_ref_cblock ( void * anyData, int32_t elementSize, int32_t length, int32_t n, const Block & cmp, Context * context, LineInfoArg * lineinfo );
     DAS_API void builtin_nth_element_any_cblock ( void * anyData, int32_t elementSize, int32_t length, int32_t n, const Block & cmp, Context * context, LineInfoArg * lineinfo );
     DAS_API void builtin_nth_element_any_ref_cblock ( void * anyData, int32_t elementSize, int32_t length, int32_t n, const Block & cmp, Context * context, LineInfoArg * lineinfo );
-    DAS_API void builtin_make_heap_any_cblock ( void * anyData, int32_t elementSize, int32_t length, const Block & cmp, Context * context, LineInfoArg * lineinfo );
-    DAS_API void builtin_make_heap_any_ref_cblock ( void * anyData, int32_t elementSize, int32_t length, const Block & cmp, Context * context, LineInfoArg * lineinfo );
-    DAS_API void builtin_push_heap_any_cblock ( void * anyData, int32_t elementSize, int32_t length, const Block & cmp, Context * context, LineInfoArg * lineinfo );
-    DAS_API void builtin_push_heap_any_ref_cblock ( void * anyData, int32_t elementSize, int32_t length, const Block & cmp, Context * context, LineInfoArg * lineinfo );
-    DAS_API void builtin_pop_heap_any_cblock ( void * anyData, int32_t elementSize, int32_t length, const Block & cmp, Context * context, LineInfoArg * lineinfo );
-    DAS_API void builtin_pop_heap_any_ref_cblock ( void * anyData, int32_t elementSize, int32_t length, const Block & cmp, Context * context, LineInfoArg * lineinfo );
 
     __forceinline int32_t variant_index(const Variant & v) { return v.index; }
     __forceinline void set_variant_index(Variant & v, int32_t index) { v.index = index; }
