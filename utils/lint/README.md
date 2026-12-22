@@ -23,14 +23,16 @@ between compiles.
 Clean results are cached in `.cache/daslang/lint_cache/` (`--cache-dir` moves it, `--no-cache` skips
 it). A file has one entry per flag and rule-filter set, named by their hash and replaced by a rename,
 so the folder never outgrows the tree and a lint running beside this one never reads half a file.
-The entry opens with the `DAS_LINT_CONFIG_PATH` in force,
+The entry opens with the version of the lint that wrote it and the `DAS_LINT_CONFIG_PATH` in force,
 then lists the content hash of every module source the file's compile read and of every
 `.lint_config` that can steer it. A run that finds all of it unchanged prints `CACHED` for the file
 and does not compile it. A file with findings, or one that fails to compile, is never recorded. The
 folder is versioned by the semantic hash of the runner's `[lint_tool_entry]` `main`, every function
 it reaches included: the `lint_tool_hash` simulate macro (`daslib/lint_config.das`) compares it with
 `lint_hash.txt` while the runner compiles and empties the folder when it differs, so a changed rule
-re-lints everything while a comment or an unreached helper re-lints nothing. A standalone `-exe`
+re-lints everything while a comment or an unreached helper re-lints nothing. The macro also hands
+the hash to the runner (`lint_tool_version`), whose entries record it: an entry another version wrote
+is never a hit, whatever `lint_hash.txt` says. A standalone `-exe`
 build of the runner never compiles, so it versions the folder by the exe file itself (its size and
 modification time): a rebuilt exe starts a fresh cache. The cache does not track
 `include`d files, macro-pinned environment and command-line inputs, or the C++ build: a change to

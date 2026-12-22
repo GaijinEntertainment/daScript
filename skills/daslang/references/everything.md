@@ -6934,6 +6934,7 @@ The lint_config module loads `{get_das_root()}/.lint_config` (a TOML file with a
 
 ### Result cache
 
+- `create_lint_cache_file`
 - `is_lint_cache_entry`
 - `publish_lint_cache_file`
 - `reset_lint_cache_in`

@@ -44,6 +44,7 @@ require daslib/fio
 require daslib/json
 require daslib/toml
 require daslib/ast_boost
+require debugapi   // get_context_global_variable
 require daslib/strings_boost
 require daslib/cmp
 
@@ -490,10 +491,32 @@ def public is_lint_cache_entry(name : string) : bool {
 //! a lint running beside this one reads the old text or the new one,
 //! never a half-written file. False leaves the old file in place
 def public publish_lint_cache_file(path, text : string) : bool {
-    let tmp = "{path}.{ref_time_ticks()}.tmp"
-    return true if (fwrite(tmp, text) && rename(tmp, path))
-    remove(tmp)
+    for (attempt in range(16)) {
+        let tmp = "{path}.{ref_time_ticks()}.{attempt}.tmp"
+        if (create_lint_cache_file(tmp, text)) {
+            return true if (rename(tmp, path))
+            remove(tmp)
+            return false
+        }
+    }
     return false
+}
+
+//! Writes ``text`` to a file that is not there yet. False when
+//! ``path`` exists, another writer's file left as it is, or when the
+//! text did not reach the file, which is then removed
+def public create_lint_cache_file(path, text : string) : bool {
+    var created = false
+    var written = false
+    fopen(path, "wbx") $(f) {
+        if (f != null) {
+            created = true
+            fwrite(f, text)
+            written = try_fflush(f)
+        }
+    }
+    remove(path) if (created && !written)
+    return written
 }
 
 //! Empties the cache under ``cache_dir`` when its ``lint_hash.txt``
@@ -522,25 +545,60 @@ def private reset_lint_cache(tool_hash : string) {
     reset_lint_cache_in(dir, tool_hash)
 }
 
-//! The cache version of a standalone ``-exe`` lint runner: the exe
-//! file's size and modification time, since the ``lint_tool_hash``
-//! macro never runs there; a rebuilt exe is a new version
+//! The cache version of a standalone ``-exe`` lint runner, where the
+//! ``lint_tool_hash`` macro never runs: the exe file's size and
+//! modification time. Empty when unreadable: that run caches nothing
 def public standalone_lint_version() : string {
-    let exe = get_command_line_arguments()[0]
-    let st = stat(exe)
-    return st.is_valid ? "exe {st.size} {int64(st.mtime)}" : "exe"
+    let st = stat(get_executable_path())
+    return st.is_valid ? "exe {st.size} {int64(st.mtime)}" : ""
+}
+
+let private VERSION_GLOBAL = "lint_tool_version"
+
+//! The index in ``ctx`` of the program's own ``lint_tool_version``.
+//! -1 when its module has no ``var`` of type ``uint64`` by that name,
+//! or when the context does not hold exactly one global so named
+def private version_global_index(prog : Program?; var ctx : Context?) : int {
+    let own = find_variable(prog.getThisModule, VERSION_GLOBAL)
+    if (own == null || own._type.baseType != Type.tUInt64 || own._type.flags.constant) return -1
+    var index = -1
+    for (i in range(get_total_variables(*ctx))) {
+        continue if (get_variable_info(*ctx, i).name != VERSION_GLOBAL)
+        if (index >= 0) return -1
+        index = i
+    }
+    return index
 }
 
 [simulate_macro(name="lint_tool_hash")]
 class private LintToolHash : AstSimulateMacro {
-    //! Empties the lint result cache when the ``[lint_tool_entry]`` function's semantic hash differs from the one ``lint_hash.txt`` recorded; a program without one is left alone
+    //! Versions the result cache by ``[lint_tool_entry]``'s semantic
+    //! hash: another ``lint_hash.txt`` empties it, and the program's
+    //! ``lint_tool_version`` global gets the hash for its entries
     def override simulate(prog : Program?; var ctx : Context?) : bool {
         return true if (is_in_completion() || is_compiling_macros() || is_folding() || prog.policies.jit_enabled)
+        var ok = true
         for_each_function(prog.getThisModule, "main") $(fn) {
             for (ann in fn.annotations) {
                 continue if (ann.annotation.name != "lint_tool_entry")
-                reset_lint_cache("{get_function_aot_hash(prog, fn)}")
+                ok = version_program(prog, ctx, fn) && ok
             }
+        }
+        return ok
+    }
+
+    def private version_program(prog : Program?; var ctx : Context?; fn : FunctionPtr) : bool {
+        let index = version_global_index(prog, ctx)
+        if (index < 0) {
+            macro_error(compiling_program(), fn.at,
+                "[lint_tool_entry] needs one global `var {VERSION_GLOBAL} : uint64`, "
+                + "declared beside this function and read by the program")
+            return false
+        }
+        let version = get_function_aot_hash(prog, fn)
+        reset_lint_cache("{version}")
+        unsafe {
+            *reinterpret<uint64?>(get_context_global_variable(ctx, index)) = version
         }
         return true
     }

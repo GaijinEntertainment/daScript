@@ -8,6 +8,7 @@ require strings
 require daslib/fio
 require daslib/lint_config
 require daslib/style_lint
+require daslib/command_line   // get_das_exe
 
 //! A tree of three files: `a.das` requires the module `b.das`, `c.das` carries a LINT003 finding
 def private build_cache_tree(name : string) : string {
@@ -116,6 +117,105 @@ def test_lint_cache_file_replaced_whole(t : T?) {
             t |> success(!ends_with(name, ".tmp"), "{name} is left behind")
         }
     }
+}
+
+[test(description = "an entry another lint version wrote is never a hit, even under the current stamp", timeout = 1200)]
+def test_lint_cache_entry_names_its_version(t : T?) {
+    t |> run("an entry of another version is linted again and replaced") @(t : T?) {
+        let root = build_cache_tree("entry_version")
+        let cache = path_join(root, "cache")
+        run_lint(root, [], [])
+        let version = fread(path_join(cache, "lint_hash.txt"))
+        var entries : array<string>
+        dir(cache) $(name) {
+            entries |> push(name) if (is_lint_cache_entry(name))
+        }
+        t |> equal(length(entries), 2, "one entry per clean file")
+        for (name in entries) {
+            let text = fread(path_join(cache, name))
+            t |> success(starts_with(text, "version {version} "), "it names its writer\n{text}")
+            plant(cache, name, replace(text, "version {version} ", "version older "))
+        }
+        let out = run_lint(root, [], [])
+        t |> equal(status_of(out, root, "a.das"), "PASS",
+            "another version's entry is not read\n{out}")
+        let again = run_lint(root, [], [])
+        t |> equal(status_of(again, root, "a.das"), "CACHED", "its own entry is\n{again}")
+    }
+}
+
+[test(description = "a cache temporary is created only where no file stands, so two writers never share one")]
+def test_lint_cache_temporary_is_exclusive(t : T?) {
+    t |> run("the second writer of one name is refused and the first text stays") @(t : T?) {
+        let path = path_join(test_temp_dir(), "exclusive.tmp")
+        t |> success(create_lint_cache_file(path, "first"), "a free name is taken")
+        t |> success(!create_lint_cache_file(path, "second"), "a taken name is refused")
+        t |> equal(fread(path), "first", "and its text is left alone")
+    }
+}
+
+//! a program whose `main` is a lint entry, `globals` above it
+def private lint_entry_program(globals : string) : string {
+    return ("options gen2\nrequire daslib/lint_config\n\n{globals}\n\n"
+        + "[export, lint_tool_entry]\ndef main() \{\n"
+        + "    print(\"value \{lint_tool_version\}\\n\")\n\}\n")
+}
+
+[test(description = "[lint_tool_entry] writes only its own module's uint64 var, else refuses", timeout = 1200)]
+def test_lint_tool_entry_checks_its_global(t : T?) {
+    let root = path_join(test_temp_dir(), "entry_global")
+    mkdir_rec(root)
+    plant(root, "shown.das",
+        "options gen2\nmodule shown public\nvar public lint_tool_version = 7ul\n")
+    plant(root, "hidden.das",
+        "options gen2\nmodule hidden public\nvar private lint_tool_version = 7ul\n"
+        + "[export]\ndef public bump() : uint64 \{\n    return ++lint_tool_version\n\}\n")
+    let refused = [
+        "var lint_tool_version = 1.0lf",
+        "let lint_tool_version = 1ul",
+        "require shown",
+        "require hidden\nvar lint_tool_version = 0ul"
+    ]
+    for (globals, i in refused, count()) {
+        t |> run("refused: {globals}") @(t : T?) {
+            let script = "refused_{i}.das"
+            plant(root, script, lint_entry_program(globals))
+            var out : string
+            let rc = run_and_capture([get_das_exe(), "-dasroot", get_das_root(),
+                path_join(root, script), "--", "--no-cache"], out)
+            t |> success(rc != 0, "the program does not run\n{out}")
+            let told = find(out, "[lint_tool_entry] needs one global") >= 0
+            t |> success(told, "and is told why\n{out}")
+        }
+    }
+    t |> run("a uint64 var receives the version") @(t : T?) {
+        plant(root, "taken.das", lint_entry_program("var lint_tool_version = 0ul"))
+        var out : string
+        let rc = run_and_capture([get_das_exe(), "-dasroot", get_das_root(),
+            path_join(root, "taken.das"), "--", "--no-cache"], out)
+        t |> equal(rc, 0, out)
+        t |> success(find(out, "value 0x") >= 0 && find(out, "value 0x0\n") < 0, out)
+    }
+}
+
+[test(description = "a standalone lint started by bare name versions by its exe file", timeout = 1200)]
+def test_standalone_lint_from_path(t : T?) {
+    let exe = lint_exe()
+    if (empty(exe)) {
+        t |> skip("no fresh bin/das-lint.exe here - build check_standalone_exes")
+        return
+    }
+    let root = build_cache_tree("bare_name")
+    let windows = get_platform_name() == "windows"
+    let path = get_env_variable("PATH")
+    set_env_variable("PATH", "{dir_name(exe)}{windows ? ";" : ":"}{path}")
+    var out : string
+    let rc = run_and_capture([base_name(exe), root, "--cache-dir", path_join(root, "cache")], out)
+    set_env_variable("PATH", path)
+    t |> success(rc != -1, "the bare name starts")
+    let stamp = fread(path_join(path_join(root, "cache"), "lint_hash.txt"))
+    let st = stat(exe)
+    t |> equal(stamp, "exe {st.size} {int64(st.mtime)}", "the stamp names the file\n{out}")
 }
 
 //! A tree of five files over one shared module: `a.das` and `c.das`
