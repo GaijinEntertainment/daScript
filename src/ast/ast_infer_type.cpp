@@ -2623,6 +2623,17 @@ namespace das {
                 ctype->ref = false;
                 ctype->explicitConst = false;
                 return new ExprConstString(expr->at, ctype->describe(TypeDecl::DescribeExtra::no, TypeDecl::DescribeContracts::no, TypeDecl::DescribeModule::yes));
+            } else if (expr->trait == "semantic_hash") {
+                bool inferred = false;
+                expr->typeexpr->ref = false;
+                auto hash = expr->typeexpr->getDataSemanticHash(inferred);
+                if (!inferred) {
+                    error("typeinfo(semantic_hash " + describeType(expr->typeexpr) + ") is not fully inferred yet", "", "",
+                          expr->at, CompilationError::not_resolved_yet_typeinfo);
+                    return Visitor::visit(expr);
+                }
+                reportAstChanged();
+                return new ExprConstUInt64(expr->at, hash);
             } else if (expr->trait == "fulltypename") {
                 reportAstChanged();
                 return new ExprConstString(expr->at, expr->typeexpr->describe(TypeDecl::DescribeExtra::no, TypeDecl::DescribeContracts::yes));

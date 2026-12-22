@@ -135,6 +135,8 @@
 - **A finished module is never written by a later compile** (#4427, #4434) - the overload cache lives on the program and is cleared after a mid-inference collect, an `[extern]` proxy goes into the module that declares it, and visitor reads stop storing into shared AST
 - **A module of `[extern]` functions is served from the module cache** - the reader registers each function's proxy again from its `[extern]` annotation, where such a module was compiled from source on every start; the LLVM JIT's three binding modules took 22 ms of each warm `-jit` start
 - **ABI: `FunctionAnnotation` gains the virtuals `registeredFunction` and `replayRegistration`** - `DAS_ABI_VERSION` is 22; a shared module built against earlier headers is rebuilt.
+- **ABI: `HashBuilder` gains `dataOnly` and `inferred`** - `DAS_ABI_VERSION` is 23; a shared module built against earlier headers is rebuilt.
+- **`binary_save` / `fsave` data from earlier builds is refused** - the data now starts with one `typeinfo semantic_hash` of the type in place of a hash at every level, so arrays, fixed arrays, matrices, tuples and variants round-trip, a structure whose fields changed no longer loads as garbage, and a variant keeps its active member. `binary_save` of a lambda that is not null panics.
 - **`[extern(..., lib=name)]` names an `@extern_library` global** (#4577) - one `let @extern_library llvm = "LLVM.dll"` replaces the path repeated on every generated `[extern]`, and `DAS_EXTERN_LIB_<ALIAS>` overrides it when the library loads
 
 #### JIT, AOT, and dasLLVM

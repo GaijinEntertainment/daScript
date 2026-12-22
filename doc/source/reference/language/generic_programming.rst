@@ -59,6 +59,7 @@ All ``typeinfo`` traits can operate on either an expression or a ``type<T>`` arg
 * ``typeinfo typename(expr)`` — human-readable type name
 * ``typeinfo fulltypename(expr)`` — full type name with contracts (``const``, ``&``, etc.)
 * ``typeinfo stripped_typename(expr)`` — type name without ``const``/``temp``/``ref`` decorators
+* ``typeinfo semantic_hash(expr)`` — ``uint64`` hash of the data the type holds: type names, field names and types, enumeration values, nested types; ``const``, ``temp``, alias names and an outer ``ref`` do not change it
 * ``typeinfo undecorated_typename(expr)`` — type name without module prefix
 * ``typeinfo modulename(expr)`` — module name of the type
 * ``typeinfo struct_name(expr)`` — structure name (for struct/class types)

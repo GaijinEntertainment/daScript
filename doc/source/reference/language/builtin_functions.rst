@@ -568,11 +568,14 @@ Serialization
 .. das:function:: binary_save(obj; blk : block<(data : array<uint8>#)>)
 
     Serializes a reference-type object to a binary representation and invokes ``blk``
-    with the resulting byte array.
+    with the resulting byte array. The bytes start with ``typeinfo semantic_hash(obj)``.
+    Panics when ``obj`` holds a table, a pointer, a block, an iterator or a lambda that is not null.
 
 .. das:function:: binary_load(var obj; data : array<uint8>)
 
-    Deserializes a reference-type object from binary data.
+    Deserializes a reference-type object from binary data. Panics with "binary data type mismatch"
+    when the data was saved from a type with a different ``typeinfo semantic_hash``, such as a
+    structure that was renamed or whose fields have changed since.
 
 ---------------------
 Smart Pointer

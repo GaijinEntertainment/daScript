@@ -3,7 +3,7 @@
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
 doc: `ARCHITECTURE.md`.
 
-**Subfolders of this folder carry their own `REVIEW.md` checklists.**
+**A file whose subfolder carries its own `REVIEW.md` answers to that checklist too.**
 
 **C++ a diff adds or changes here that compiles on Windows never passes a `char *` path that is not
 a string literal to a C runtime, C++ library (`std::ofstream`, `std::filesystem::path`) or OS call

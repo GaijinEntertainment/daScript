@@ -148,3 +148,12 @@ correctness required it, and the alternative that was rejected.
   folder produced into one fixed value and AOT disagreed with the interpreter and the JIT.
   Rejected alternative: `das_reinterpret<T>::pass` of the literal, a pointer pun that returns a
   reference to a temporary.
+
+- **The type hash and the variant index in `binary_save` / `binary_load`** (`BinDataSerialize` in
+  `src/simulate/bin_serializer.cpp`) - one 8-byte write, or read and compare, per call, and per
+  variant value one 4-byte write, or read with a range check and a `memset` when the active member
+  changes. The hash per structure, array, fixed array, handled value and enumeration value is gone.
+  Correctness required both: the per-level hashes refused valid data and accepted changed
+  structures, and without the index data loaded into whichever member the destination had active.
+  Rejected alternative: keeping the per-level hashes beside the one at the start, which checks the
+  same facts again for every element.

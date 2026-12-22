@@ -39,8 +39,8 @@ bytes as a wrong registration with no diagnostic.
 
 **A diff that gives `read_manifest` a new kind of row - one it pushes into `rows` - gives the
 replay loop in `init_dyn_modules` (`dyn_modules.cpp`) a branch for it in the same change.** The
-loop dispatches on `row.dynamic` and then on whether the row carries a das-visible name, so a
-kind it does not know replays as a native path or waits under a name nothing requires.
+loop tests each kind it knows in turn, so a kind it does not know replays as a native path or
+waits under a name nothing requires.
 
 **A diff that makes a compile entry point in `ast_parse.cpp` rebind a `daScriptEnvironment`
 field has that entry point hold a `CompileEnvScope` for the whole compile and puts that field in
@@ -58,8 +58,9 @@ bump an older cache decodes the changed header as the old one with no diagnostic
 
 **Removing the `setDeferredModuleLoader` call from `require_dynamic_modules`
 (`dyn_modules.cpp`), or moving it below the first `init_modules_for_folder` call, is a
-defect.** That call compiles the descriptors, and a descriptor can require a module an earlier
-replay deferred, which fails with no loader installed.
+defect.** `init_modules_for_folder` compiles each `.das_module` file that has no valid
+manifest, and that file can require a module whose loading was put off until something requires
+it, which fails with no loader installed.
 
 **A diff that changes the name `Function::getMangledName` (`ast.cpp`) returns for a function
 that compiles before the diff - in its own body, or in `TypeDecl::getMangledName`
