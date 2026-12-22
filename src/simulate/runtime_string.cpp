@@ -580,7 +580,7 @@ namespace das
     }
 
     string to_cpp_double ( double val ) {
-        if ( disnan(val) ) {
+        if ( !disfinite(val) ) {
             char buf[64];
             auto result = fmt::format_to(buf, FMT_STRING("wide_bits<double>(UINT64_C(0x{:016x}))"), wide_bits<uint64_t>(val));
             *result = 0;
@@ -590,7 +590,6 @@ namespace das
         else if ( val==-DBL_MIN ) return "(-DBL_MIN)";
         else if ( val==DBL_MAX ) return "DBL_MAX";
         else if ( val==-DBL_MAX ) return "(-DBL_MAX)";
-        else if ( !disfinite(val) ) return val > 0 ? "((double)INFINITY)" : "((double)(-INFINITY))";
         else {
             char buf[256];
             auto result = fmt::format_to(buf, FMT_STRING("{:.17e}"), val);
@@ -619,7 +618,7 @@ namespace das
     }
 
     string to_cpp_float ( float val ) {
-        if ( fisnan(val) ) {
+        if ( !fisfinite(val) ) {
             char buf[64];
             auto result = fmt::format_to(buf, FMT_STRING("wide_bits<float>(0x{:08x}u)"), wide_bits<uint32_t>(val));
             *result = 0;
@@ -629,7 +628,6 @@ namespace das
         else if ( val==-FLT_MIN ) return "(-FLT_MIN)";
         else if ( val==FLT_MAX ) return "FLT_MAX";
         else if ( val==-FLT_MAX ) return "(-FLT_MAX)";
-        else if ( !fisfinite(val) ) return val > 0 ? "INFINITY" : "(-INFINITY)";
         else {
             char buf[256];
             // {:e} defaults to %e semantics (6 digits after decimal = 7 sig figs

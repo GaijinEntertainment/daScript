@@ -1322,7 +1322,7 @@ list(SORT DAS_LIB_SRC)
 add_subdirectory(nano)
 
 include_directories(include)
-include_directories(3rdparty/fmt/include)
+include_directories(SYSTEM 3rdparty/fmt/include)
 
 MACRO(SETUP_LIBDASCRIPT library shared_lib full_setup sources exports_def)
     IF(${shared_lib})
@@ -1337,9 +1337,9 @@ MACRO(SETUP_LIBDASCRIPT library shared_lib full_setup sources exports_def)
     target_include_directories(${library} PRIVATE
             ${DAS_SMMALLOC_DIR}
             ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/uriparser/include
-            ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/fast_float/include
             ${CMAKE_CURRENT_SOURCE_DIR}/include
     )
+    target_include_directories(${library} SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/fast_float/include)
     IF(${full_setup})
         IF(${shared_lib})
             target_link_libraries(${library} libUriParserDyn)

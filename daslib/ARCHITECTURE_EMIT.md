@@ -79,11 +79,11 @@ Companion to `ARCHITECTURE.md` in this folder.
   `aotSuffixNameEx(info.name, "_S", ...)` in `describeCppStructInfoFields`, whose namespace comes
   from `aotModuleNameFromString`. The pair moves together; one site changed alone writes
   `offsetof`s that name a struct declared under a different name.
-- **The emitter targets the MSVC/GCC/Clang intersection; the redundant-looking spellings
-  are the portable ones** - `INT64_C`, the explicit `0x8000000000000000` enum arm,
-  the named infinities and `wide_bits` NaN of `to_cpp_float` / `to_cpp_double` (a `NAN` macro
-  drops a NaN's sign), elaborated `struct X`, double parens around `das_iterator` sources
-  (most vexing parse), non-const value loop variables (`first()`/`next()` write into it).
+- **The emitter targets the MSVC/GCC/Clang intersection; the redundant-looking spellings are the
+  portable ones** - `INT64_C`, the explicit `0x8000000000000000` enum arm, the `wide_bits`
+  infinities and NaN of `to_cpp_float` / `to_cpp_double` (a `NAN` macro drops the sign; clang warns
+  on `INFINITY` under finite math), elaborated `struct X`, double parens around `das_iterator`
+  sources (most vexing parse), non-const value loop variables (`first()`/`next()` write into it).
 - **Sequenced binary operands**: any op2 whose operands are not both side-effect-free is
   emitted as `das_ordered2([&](auto && __lr_left, auto && __lr_right) { return op; },
   [&]() { return L; }, [&]() { return R; })`. The function lives in
