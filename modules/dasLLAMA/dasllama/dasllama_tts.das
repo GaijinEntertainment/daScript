@@ -739,7 +739,7 @@ def private synthesize_chunk(var m : TtsModel; norm : string; vname, lang : stri
     let sp = is_kitten ? speed * (m.model.kitten.speed_priors?[vname] ?? 1.0) : speed
     var inscope style : array<float>
     styletts2_style(m.model, vname, row, style)
-    out.timings.front_end_us = int64(get_time_usec(clock))
+    out.timings.front_end_us = get_time_nsec(clock) / 1000l
     styletts2_synthesize(m.model, ids, style, sp, m.scratch.noise, NOISE_SEED + uint64(chunk_index), null, out.timings, m.scratch)
     out.pcm := m.scratch.wave
     if (is_kitten) {

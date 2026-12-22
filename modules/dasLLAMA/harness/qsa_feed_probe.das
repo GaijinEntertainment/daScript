@@ -351,7 +351,7 @@ def feed_steps(cfg : Args; tr : Model; var s : Session; ids : array<int64>; np, 
         let t0 = ref_time_ticks()
         eval_(tr, s, one)
         if (st >= STEPS_WARM) {
-            step_usec += int64(get_time_usec(t0))
+            step_usec += get_time_nsec(t0) / 1000l
         }
         put_row(rows, np + st, s.logits, vocab)
     }

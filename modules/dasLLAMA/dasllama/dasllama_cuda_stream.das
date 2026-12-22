@@ -1778,7 +1778,7 @@ def cud_ring_ahead_more {
         R.ahead_b_width = w
     }
     R.ahead_b_took = took
-    R.ahead_b_issue_us = int64(get_time_usec(t_issue))
+    R.ahead_b_issue_us = get_time_nsec(t_issue) / 1000l
 }
 
 let private CXF_LAND_MS = 0.17   //! an expert's landing on the link, about: the step the measured slack is counted in

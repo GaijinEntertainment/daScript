@@ -792,7 +792,7 @@ def public cubin_prewarm(texts : array<CudaPrewarmText>; cache_dir : string; nvr
             }
         }
     }
-    report.wall_ms = int64(get_time_usec(t0)) / 1000l
+    report.wall_ms = get_time_nsec(t0) / 1000000l
     return <- report
 }
 

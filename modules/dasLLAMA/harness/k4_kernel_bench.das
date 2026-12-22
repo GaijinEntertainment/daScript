@@ -74,7 +74,7 @@ def main {   // nolint:STYLE038 — flat microbench driver: synthetic planes, th
         for (_r in range(ROUNDS)) {
             let t0 = ref_time_ticks()
             k4q8_gemv_gen(yp, kqp, ksp, xqp, xsp, xbsp, int64(N), 0l, int64(D))
-            let us = int64(get_time_usec(t0))
+            let us = get_time_nsec(t0) / 1000l
             best_us = min(best_us, us)
         }
         let gemv_gflops = 2.0 * float(N) * float(D) / (float(best_us) * 1000.0)
@@ -94,7 +94,7 @@ def main {   // nolint:STYLE038 — flat microbench driver: synthetic planes, th
                     t0k += 4l
                 }
             }
-            let us = int64(get_time_usec(t0))
+            let us = get_time_nsec(t0) / 1000l
             best_tile_us = min(best_tile_us, us)
         }
         let tile_gflops = 2.0 * float(N) * float(D) * float(NTOK) / (float(best_tile_us) * 1000.0)

@@ -1281,7 +1281,7 @@ def residency_flush {
         metal_residency_set_commit(g_rset)
         metal_residency_set_request(g_rset)
         g_rset_dirty = false
-        residency_commit_said(g_rset_pending, int64(get_time_usec(t0)))
+        residency_commit_said(g_rset_pending, get_time_nsec(t0) / 1000l)
         g_rset_pending = 0
     }
     if (g_env_metal.heartbeat_s > 0) {
@@ -2005,8 +2005,7 @@ def public get_metal_dn_snaps_ : int => g_metal_dn_snaps_probe
 
 //! `DeviceHomeSeat.snaps`: the checkpoint rows a recurrent `t`'s slices keep by the discrete homes' rule -
 //! `DASLLAMA_GPU_DN_SNAPS`'s count, else the most of `RDEC_DN_SNAPS` down to one whose `sessions` slices of `kdt` K/V fit the
-//! device's working set beside the weights and its largest buffer, the arena; one where none does, the scheduler's fit then
-//! refusing by name
+//! device's working set beside the weights and its largest buffer; one where none does, and the scheduler's fit refuses by name
 [cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#device-home-checkpoints")]
 def private metal_dn_snaps_pick(t : Model; kdt : KVDtype; sessions : int64) : int {
     return RDEC_DN_SNAPS if (t.config.recr_mask == 0ul)
@@ -4498,7 +4497,7 @@ def finish_pending_step {
         }
     }
     g_prev_gpu_end = ge_last
-    g_us_bwait += int64(get_time_usec(ts_wait))
+    g_us_bwait += get_time_nsec(ts_wait) / 1000l
     if (empty(err)) {
         let ts_rb = ref_time_ticks()
         unsafe {
@@ -4519,7 +4518,7 @@ def finish_pending_step {
             }
         }
         mark_rows_committed(L)   // never regress the optimistic commit-time mark
-        g_us_breadback += int64(get_time_usec(ts_rb))
+        g_us_breadback += get_time_nsec(ts_rb) / 1000l
         for (u, p in L.dn_uids, L.dn_pos) {   // the GPU state now holds each recurrent row's update
             dn_slot_advance(u, p)
         }

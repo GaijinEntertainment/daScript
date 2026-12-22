@@ -2178,7 +2178,7 @@ def styletts2_decode(d : St2Decoder; text_c : int64; source : SineSourceCfg; asr
         styletts2_draw_noise(source, seed, noise)
         if (invoke(g_st2_drv.decode, d, text_c, source, asr, frames, f0, nrg, f2, s_ref, noise, seed, sc.wave, sc)) {
             st2_seat_served(ST2_SEAT_DECODE)
-            tm.decoder_us = int64(get_time_usec(clock))
+            tm.decoder_us = get_time_nsec(clock) / 1000l
             tm.source_us = 0l
             tm.generator_us = 0l
             tm.samples = long_length(sc.wave)
@@ -2222,7 +2222,7 @@ def styletts2_decode(d : St2Decoder; text_c : int64; source : SineSourceCfg; asr
     if (tr != null) {
         trace_rows(tr.gen_in, in_a ? a : b, t, cw)
     }
-    tm.decoder_us = int64(get_time_usec(clock))
+    tm.decoder_us = get_time_nsec(clock) / 1000l
     clock = ref_time_ticks()
     styletts2_draw_noise(source, seed, noise)
     var har & = unsafe(sc.dec_har)
@@ -2234,7 +2234,7 @@ def styletts2_decode(d : St2Decoder; text_c : int64; source : SineSourceCfg; asr
     let har_frames = styletts2_har_spectrum(d, har, n, tr, har_spec, sc)
     var spec_tm & = unsafe(sc.dec_spec_tm)
     transpose_ct(har_spec, d.noise_convs[0].cin, har_frames, spec_tm)
-    tm.source_us = int64(get_time_usec(clock))
+    tm.source_us = get_time_nsec(clock) / 1000l
     clock = ref_time_ticks()
     var samples = 0l
     if (in_a) {
@@ -2242,7 +2242,7 @@ def styletts2_decode(d : St2Decoder; text_c : int64; source : SineSourceCfg; asr
     } else {
         samples = styletts2_generator_rows(d, b, cw, t, s_ref, spec_tm, har_frames, tr, sc.wave, sc)
     }
-    tm.generator_us = int64(get_time_usec(clock))
+    tm.generator_us = get_time_nsec(clock) / 1000l
     tm.samples = samples
     return samples
 }
@@ -2289,13 +2289,13 @@ def private st2_duration_pass(m : StyleTts2Model; ids : array<int>; style : arra
         s_pro[i] = style[hs + i]
     }
     styletts2_albert(m.albert, tok, sc.bert, sc)
-    tm.bert_us = int64(get_time_usec(clock))
+    tm.bert_us = get_time_nsec(clock) / 1000l
     clock = ref_time_ticks()
     styletts2_text_encoder(m.text_encoder, tok, sc.t_en, sc)
     if (tr != null) {
         trace_take(tr.text_enc, sc.t_en)
     }
-    tm.text_enc_us = int64(get_time_usec(clock))
+    tm.text_enc_us = get_time_nsec(clock) / 1000l
     clock = ref_time_ticks()
     styletts2_duration_encoder(m.predictor, sc.bert, t, s_pro, sc.d, sc)
     if (tr != null) {
@@ -2306,7 +2306,7 @@ def private st2_duration_pass(m : StyleTts2Model; ids : array<int>; style : arra
         trace_take(tr.dur_raw, sc.raw)
         tr.frames = frames
     }
-    tm.duration_us = int64(get_time_usec(clock))
+    tm.duration_us = get_time_nsec(clock) / 1000l
     return frames
 }
 
@@ -2352,16 +2352,16 @@ def styletts2_synthesize(m : StyleTts2Model; ids : array<int>; style : array<flo
     let dc = m.predictor.bert_encoder.nout + hs
     align_expand_rows(sc.d, t, dc, sc.dur, sc.en)
     align_expand_channels(sc.t_en, m.text_encoder.c, t, sc.dur, sc.asr)
-    tm.duration_us += int64(get_time_usec(clock))
+    tm.duration_us += get_time_nsec(clock) / 1000l
     clock = ref_time_ticks()
     let f2 = styletts2_prosody(m.predictor, sc.en, dc, frames, sc.s_pro, sc.f0, sc.nrg, sc)
     if (tr != null) {
         trace_take(tr.f0, sc.f0)
         trace_take(tr.n, sc.nrg)
     }
-    tm.prosody_us = int64(get_time_usec(clock))
+    tm.prosody_us = get_time_nsec(clock) / 1000l
     let samples = styletts2_decode(m.decoder, m.text_encoder.c, m.source, sc.asr, frames, sc.f0,
                                    sc.nrg, f2, sc.s_ref, noise, seed, tr, tm, sc)
-    tm.total_us = tm.front_end_us + int64(get_time_usec(start))
+    tm.total_us = tm.front_end_us + get_time_nsec(start) / 1000l
     return samples
 }

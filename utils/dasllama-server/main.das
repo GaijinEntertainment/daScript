@@ -1246,7 +1246,7 @@ def maybe_collect_gc() {
         unsafe(heap_collect(true, true))
         to_log(
             LOG_INFO,
-            "dasllama-server: GC end reason={requested ? "forced_endpoint" : "DASLLAMA_GC_STRESS"} elapsed_ms={int64(get_time_usec(gc_started)) / 1000l} das_heap={heap_bytes_allocated()}/{heap_total_allocated()} string_heap={string_heap_bytes_allocated()}/{string_heap_total_allocated()}\n")
+            "dasllama-server: GC end reason={requested ? "forced_endpoint" : "DASLLAMA_GC_STRESS"} elapsed_ms={get_time_nsec(gc_started) / 1000000l} das_heap={heap_bytes_allocated()}/{heap_total_allocated()} string_heap={string_heap_bytes_allocated()}/{string_heap_total_allocated()}\n")
         return
     }
     let string_used = string_heap_bytes_allocated()
@@ -1260,7 +1260,7 @@ def maybe_collect_gc() {
         unsafe(heap_collect(true, true))
         to_log(
             LOG_INFO,
-            "dasllama-server: GC end reason=string_fragmentation elapsed_ms={int64(get_time_usec(gc_started)) / 1000l} das_heap={heap_bytes_allocated()}/{heap_total_allocated()} string_heap={string_heap_bytes_allocated()}/{string_heap_total_allocated()}\n")
+            "dasllama-server: GC end reason=string_fragmentation elapsed_ms={get_time_nsec(gc_started) / 1000000l} das_heap={heap_bytes_allocated()}/{heap_total_allocated()} string_heap={string_heap_bytes_allocated()}/{string_heap_total_allocated()}\n")
         return
     }
     let heap_used = heap_bytes_allocated()
@@ -1274,7 +1274,7 @@ def maybe_collect_gc() {
         unsafe(heap_collect(true, true))
         to_log(
             LOG_INFO,
-            "dasllama-server: GC end reason=heap_fragmentation elapsed_ms={int64(get_time_usec(gc_started)) / 1000l} das_heap={heap_bytes_allocated()}/{heap_total_allocated()} string_heap={string_heap_bytes_allocated()}/{string_heap_total_allocated()}\n")
+            "dasllama-server: GC end reason=heap_fragmentation elapsed_ms={get_time_nsec(gc_started) / 1000000l} das_heap={heap_bytes_allocated()}/{heap_total_allocated()} string_heap={string_heap_bytes_allocated()}/{string_heap_total_allocated()}\n")
     }
 }
 

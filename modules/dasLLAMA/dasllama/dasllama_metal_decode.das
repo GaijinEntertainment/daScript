@@ -4495,14 +4495,14 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
     g_v_dev_accept = false
     let late = g_v_dev_late && dev_rows != null
     g_v_dev_late = false
-    g_v_split = MetalVerifySplit(rows = n, to_seat_us = dev_rows != null ? int64(get_time_usec(g_v_dev_rows_t0)) : 0l)
+    g_v_split = MetalVerifySplit(rows = n, to_seat_us = dev_rows != null ? get_time_nsec(g_v_dev_rows_t0) / 1000l : 0l)
     let head = !mtp_block_attached(t)   //! the NextN head's rows serve the head's next draft alone: a block drafter's round runs none
     let fold_serves = dn_fold_serves(c, n)
     mtp_verify_unpark(!(dn_fold_adoptable(s.uid, pos) && fold_serves))   //! a fold this verify takes at its head stays owed
     msel_install()
     finish_pending_step()
     discard_batch_pre()   // the round advances the rows a pre-encoded batch step was built for
-    g_v_split.retire_us = int64(get_time_usec(ts_seat))
+    g_v_split.retire_us = get_time_nsec(ts_seat) / 1000l
     if (n < 2l || n > MTP_MAX_ROWS || !key_exists(g_kv_regions, s.uid)) {
         chain_draft_drop()
         dn_fold_settle()
@@ -4537,7 +4537,7 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
         let group_tape = verify_dn_tape(c, r, n, 1l, fold)
         let ts_dn = ref_time_ticks()
         let dm = dn_slot_prepare(t, s, pos)
-        g_v_split.dn_us = int64(get_time_usec(ts_dn))
+        g_v_split.dn_us = get_time_nsec(ts_dn) / 1000l
         refused = !dm.ok
         if (!refused) {
             verify_dn_group(0l, n, dm, group_tape)
@@ -4575,7 +4575,7 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
         }
     }
     prof_add("mtp.verify.poke", ts_prep)
-    g_v_split.prep_us = int64(get_time_usec(ts_seat))
+    g_v_split.prep_us = get_time_nsec(ts_seat) / 1000l
     let ts_enc = prof_ticks()
     let ts_enc_us = ref_time_ticks()
     let ple_tail = ple_tail_armed(s, r)
@@ -4589,7 +4589,7 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
         chain_draft_late_commit(t, s, r, n, pos)
     }
     prof_add("mtp.verify.enc", ts_enc)
-    g_v_split.enc_us = int64(get_time_usec(ts_enc_us))
+    g_v_split.enc_us = get_time_nsec(ts_enc_us) / 1000l
     let ts_wait_us = ref_time_ticks()
     let finished = finish_verify_step(r)
     if (finished) {
@@ -4597,7 +4597,7 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
         verify_group_land(t, s, r, g_v_groups[0], !pick_only && !dev_accept)
         prof_add("mtp.verify.land", ts_land)
     }
-    g_v_split.wait_us = int64(get_time_usec(ts_wait_us))
+    g_v_split.wait_us = get_time_nsec(ts_wait_us) / 1000l
     g_v_split.kernel_start = metal_command_buffer_kernel_start_time(r.cb)
     g_v_split.kernel_end = metal_command_buffer_kernel_end_time(r.cb)
     g_v_split.gpu_start = metal_command_buffer_gpu_start_time(r.cb)
@@ -4617,7 +4617,7 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
     let ts_land_us = ref_time_ticks()
     chain_draft_land(s)
     metal_verify_land(t, s, r, n, pos, pick_only, dev_accept, ple_tail)
-    g_v_split.land_us = int64(get_time_usec(ts_land_us))
+    g_v_split.land_us = get_time_nsec(ts_land_us) / 1000l
     return true
 }
 
@@ -5139,7 +5139,7 @@ def private encode_step(t : Model; var r : StepRes; commit_now : bool; var prev_
         metal_commit(cb)
         r.committed = true
         if (g_step_trace_cap > 0l) {   // an unarmed trace leaves g_step_trace_t0 at 0 — the stamp would read the epoch
-            r.t_commit = int64(get_time_usec(g_step_trace_t0))
+            r.t_commit = get_time_nsec(g_step_trace_t0) / 1000l
         }
     }
     r.cb = cb
@@ -5153,7 +5153,7 @@ def private finish_step(t : Model; var s : Session; r : StepRes) : bool {
     g_msel_landed = ok ? r.sel_rows : 0l
     g_msel_landed_slot = r.sel_slot
     g_gpu_ms += (metal_command_buffer_gpu_end_time(r.cb) - metal_command_buffer_gpu_start_time(r.cb)) * 1000.0lf
-    let wait_us = int64(get_time_usec(ts_wait))
+    let wait_us = get_time_nsec(ts_wait) / 1000l
     g_us_wait += wait_us
     if (ok) {
         let ts_rb = ref_time_ticks()
@@ -5189,11 +5189,11 @@ def private finish_step(t : Model; var s : Session; r : StepRes) : bool {
         if (r.dn) {   //! the region the step wrote holds pos's update: it is live, the region at pos + 1
             dn_slot_land(s.uid, r.dn_wr, r.pos + 1l)
         }
-        g_us_readback += int64(get_time_usec(ts_rb))
+        g_us_readback += get_time_nsec(ts_rb) / 1000l
         g_decodes++
         if (long_length(g_step_trace) < g_step_trace_cap) {
             g_step_trace |> push(MetalDecodeStepTrace(pos = r.pos, mode = r.trace_mode,
-                commit_us = r.t_commit, finish_us = int64(get_time_usec(g_step_trace_t0)),
+                commit_us = r.t_commit, finish_us = get_time_nsec(g_step_trace_t0) / 1000l,
                 wait_us = wait_us,
                 ks = metal_command_buffer_kernel_start_time(r.cb),
                 ke = metal_command_buffer_kernel_end_time(r.cb),
@@ -5555,7 +5555,7 @@ def private pre_encode_next(t : Model; s : Session; npos : int64; var prev_blog 
         encode_step(t, r, false)
     }
     g_pre = r
-    g_us_encode += int64(get_time_usec(ts_enc))
+    g_us_encode += get_time_nsec(ts_enc) / 1000l
 }
 
 var private g_picks_landed = 0l
@@ -5598,10 +5598,10 @@ def private metal_decode_slow(t : Model; var s : Session; token, pos : int64) : 
     }
     poke_step(s, r, token)
     pick_arm(s, r)
-    g_us_setup += int64(get_time_usec(ts_all))
+    g_us_setup += get_time_nsec(ts_all) / 1000l
     let ts_enc = ref_time_ticks()
     encode_step(t, r, true)
-    g_us_encode += int64(get_time_usec(ts_enc))
+    g_us_encode += get_time_nsec(ts_enc) / 1000l
     pre_encode_next(t, s, pos + 1l, r.blog, r.dn ? r.dn_wr : -1l, r.sel_rows == 1l ? r.sel_slot : -1l)
     let ok = finish_step(t, s, r)
     release_step(r)
@@ -5654,10 +5654,10 @@ def metal_decode_forward(t : Model; var s : Session; token, pos : int64) : bool 
         r.committed = true
         g_pre_poked++
         if (g_step_trace_cap > 0l) {   // same unarmed-trace guard as encode_step's commit
-            r.t_commit = int64(get_time_usec(g_step_trace_t0))
+            r.t_commit = get_time_nsec(g_step_trace_t0) / 1000l
         }
     }
-    g_us_setup += int64(get_time_usec(ts_all))
+    g_us_setup += get_time_nsec(ts_all) / 1000l
     pre_encode_next(t, s, pos + 1l, r.blog, r.dn ? r.dn_wr : -1l, r.sel_rows == 1l ? r.sel_slot : -1l)
     let ok = finish_step(t, s, r)
     if (ok && r.spec) {
@@ -6379,7 +6379,7 @@ def private batch_take_pre(t : Model; ws : BatchWorkspace; var sessions : array<
     }
     mark_rows_committed(P)
     g_batch_pre_taken++
-    g_us_bsetup += int64(get_time_usec(ts_all))
+    g_us_bsetup += get_time_nsec(ts_all) / 1000l
     return batch_step_land(t, ws, sessions, nrows, P)
 }
 
@@ -6707,7 +6707,7 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
         }
         batch_step_poke(L, ws)
     }
-    g_us_bsetup += int64(get_time_usec(ts_all))
+    g_us_bsetup += get_time_nsec(ts_all) / 1000l
     let ts_enc = ref_time_ticks()
     let ncb = min(g_bncb, c.n_layers)
     let lay_per_cb = (c.n_layers + ncb - 1l) / ncb
@@ -6871,7 +6871,7 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
     }
     cbs |> push(cb)   // nolint:PERF026 — see the cbs declaration
     hz_arm(false)   // disarm the oracle with the encoder — a leaked arm would eat the next CAPTURE's stage
-    g_us_bencode += int64(get_time_usec(ts_enc))
+    g_us_bencode += get_time_nsec(ts_enc) / 1000l
     // the landing stash (the slot was emptied by its last finish or discard)
     L.cbs <- cbs   // emptied by release_landing's clear(); capacity deliberately retained
     // every run below APPENDS: the same-slab argmax and the embed-scale uniform were pushed during the encode

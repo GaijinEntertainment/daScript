@@ -596,16 +596,16 @@ def row_end(m : Model; var eng : LlmEngine; at : int; how : StreamEnd) {
         if (how.keep) {
             donate_stream(m, eng, eng.rows[at], how)
         }
-        close_us = int64(get_time_usec(t_reap))
+        close_us = get_time_nsec(t_reap) / 1000l
         release_kv_pages(eng.rows[at].session)
     }
-    let pages_us = int64(get_time_usec(t_reap))
+    let pages_us = get_time_nsec(t_reap) / 1000l
     if (eng.device_kv && long_length(eng.spare_buffers) < eng.max_streams) {
         var kept <- session_strip_buffers(eng.rows[at].session)
         eng.spare_buffers |> emplace(kept)
     }
     row_drop(eng, at)
-    reap_said(id, close_us, pages_us - close_us, int64(get_time_usec(t_reap)) - pages_us)
+    reap_said(id, close_us, pages_us - close_us, get_time_nsec(t_reap) / 1000l - pages_us)
 }
 
 //! Row `at` released with nothing kept: `erase` is a raw memmove, so the session goes first
@@ -643,10 +643,10 @@ def private close_turn(m : Model; var eng : LlmEngine; var st : EngineRow; how :
 def private donate_stream(m : Model; var eng : LlmEngine; var st : EngineRow; how : StreamEnd) {
     let t_close = ref_time_ticks()
     close_turn(m, eng, st, how)
-    let window_us = int64(get_time_usec(t_close))
+    let window_us = get_time_nsec(t_close) / 1000l
     moe_gpu_hydrate_session(m, st.session)   //! rows a GPU driver stepped live on its copy alone until they come down into the pages
     let why = prefix_insert(eng.prefix, eng.pool, st.session, eng.donate_toks, how.head)
-    let close_us = int64(get_time_usec(t_close))
+    let close_us = get_time_nsec(t_close) / 1000l
     eng.last_toks := eng.donate_toks
     eng.last_toks |> resize(min(long_length(eng.last_toks), st.session.n_past))
     if (!empty(st.session.dn_state_prefix)) {

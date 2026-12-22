@@ -141,7 +141,7 @@ def private landed(out : string; ok : bool; ts : int64; hint : string = "") : in
         to_log(LOG_ERROR, "dasllama-convert: '{out}' did not land — see the log above{hint}\n")
         return 1
     }
-    to_log(LOG_INFO, "dasllama-convert: wrote {int64(st.size) >> 20l} MB in {int64(get_time_usec(ts)) / 1000l} ms total\n")
+    to_log(LOG_INFO, "dasllama-convert: wrote {int64(st.size) >> 20l} MB in {get_time_nsec(ts) / 1000000l} ms total\n")
     return 0
 }
 
@@ -626,7 +626,7 @@ def main() : int {
     if (rc == 0) {
         var st : FStat
         let bytes = stat(out, st) ? int64(st.size) : 0l
-        let total_ms = int64(get_time_usec(ts)) / 1000l
+        let total_ms = get_time_nsec(ts) / 1000000l
         to_log(LOG_INFO, "dasllama-convert: wrote {bytes >> 20l} MB (streamed) in {total_ms} ms total\n")
         dlim_gc_stale(cfg.model, tag, qs)   // the fresh bake proves ITS LANE's siblings dead
     }

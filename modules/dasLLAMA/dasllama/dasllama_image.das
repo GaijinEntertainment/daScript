@@ -1391,7 +1391,7 @@ def private write_section(var w : ImgWriter; var sections : array<ImgSection>; n
     }
     lane_stage_since("{PLANES_STAGE}/3 planes held in memory", ts, int64(nbytes))
     if (nbytes >= rate_from) {
-        let ms = int64(get_time_usec(ts)) / 1000l
+        let ms = get_time_nsec(ts) / 1000000l
         let mb = int64(nbytes) >> 20l
         to_log(LOG_INFO, "dasLLAMA image:   plane {name} {mb} MB {how}in {ms} ms = {ms > 0l ? mb * 1000l / ms : 0l} MB/s\n")
     }
@@ -1494,7 +1494,7 @@ def private build_image(var t; dst, beside : string; in_mem : bool; extra : uint
             }
         }
         lane_stage_since(PLANES_STAGE, ts_planes, int64(w.cur))
-        let planes_ms = int64(get_time_usec(ts_planes)) / 1000l
+        let planes_ms = get_time_nsec(ts_planes) / 1000000l
         let planes_mb = int64(w.cur) >> 20l
         to_log(LOG_INFO, "dasLLAMA image: planes write {planes_ms}ms ({planes_mb} MB at {planes_ms > 0l ? planes_mb * 1000l / planes_ms : 0l} MB/s)\n")
         if (w.dwrite_h != null) {
@@ -1659,7 +1659,7 @@ def private write_chunk(base : void?; bytes : uint64; path : string) : bool {
     let ok = w_close(w)
     if (ok) {
         let mb = int64(bytes) >> 20l
-        let ms = int64(get_time_usec(ts)) / 1000l
+        let ms = get_time_nsec(ts) / 1000000l
         to_log(LOG_INFO, "dasLLAMA image: chunk written in {ms} ms ({mb} MB at {ms > 0l ? mb * 1000l / ms : 0l} MB/s)\n")
     }
     return promote_tmp(tmp_path, path, ok, bytes)
@@ -1985,7 +1985,7 @@ def private vk_mint_walk(m : GGUFMeta; bytes : array<uint8> | #; var t : Model; 
         return
     }
     if (took) {
-        let ms = int64(get_time_usec(ts)) / 1000l
+        let ms = get_time_nsec(ts) / 1000000l
         let mb = int64(w.cur - at) >> 20l
         to_log(LOG_INFO, "dasLLAMA image:   plane vkblob {mb} MB minted off the gguf in {ms} ms ({length(t.vkplan)} entries)\n")
         sections |> push(ImgSection(name = "vkblob", off = at, bytes = w.cur - at))

@@ -5379,7 +5379,7 @@ def private rd_token_close(ts0 : int64; guard : bool) {
         rd_logits_guard(unsafe(reinterpret<float const?>(g_rd.logits_host.mapped)), g_rd.vocab)
     }
     if (g_rd.tokens_served == 8l) {
-        rd_warmup_check(int64(get_time_usec(ts0)))
+        rd_warmup_check(get_time_nsec(ts0) / 1000l)
     }
     if (g_rd.hybrid) {
         rd_dn_advance_parity(g_rd.region)
@@ -5402,7 +5402,7 @@ def private rd_run_host_segments(var cmds : array<VkCommandBuffer>; seg0 : int64
         submit_wait(cmd)
         let th = ref_time_ticks()
         invoke(host, g_rd.seg_layer[seg])
-        host_us += int64(get_time_usec(th))
+        host_us += get_time_nsec(th) / 1000l
     }
     return host_us
 }
@@ -5681,7 +5681,7 @@ def vk_rdec_verify_groups(x, cossin, hemb, hcos, h0, side : array<float>; region
     }
     g_rd.roll_region = -1l
     g_rd_grp_n = 0l
-    g_rd_vj_us += int64(get_time_usec(tv0))
+    g_rd_vj_us += get_time_nsec(tv0) / 1000l
     g_rd_vj_rows += total
     g_rd_vj_n++
     if (g_rd_vj_n % 64l == 0l) {

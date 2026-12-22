@@ -166,7 +166,7 @@ def run_round(m : Model; var sch : Scheduler; id_base : int64; tag : string;
         }
         events |> clear()
     }
-    let wall = int64(get_time_usec(t0))
+    let wall = get_time_nsec(t0) / 1000l
     print("[{tag}] wall {wall / 1000l}ms\n\n")
     delete events
     return wall
@@ -180,7 +180,7 @@ def sequential_round(m : Model) : int64 {
         add_user(chat, QUESTIONS[i])
         respond(m, chat, SamplingParams()) $(_piece) => true
     }
-    let wall = int64(get_time_usec(t0))
+    let wall = get_time_nsec(t0) / 1000l
     print("[sequential] wall {wall / 1000l}ms\n\n")
     return wall
 }

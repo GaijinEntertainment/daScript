@@ -750,7 +750,7 @@ def generate_(t : Model; var s : Session; prompt : array<int64>; params : Sampli
     s.recent |> clear()
     let t_pre = ref_time_ticks()
     eval_(t, s, prompt)
-    s.stat_prefill_us = int64(get_time_usec(t_pre))
+    s.stat_prefill_us = get_time_nsec(t_pre) / 1000l
     s.stat_n_prefill = long_length(prompt)
     var one : array<int64>
     one |> resize(1)
@@ -760,7 +760,7 @@ def generate_(t : Model; var s : Session; prompt : array<int64>; params : Sampli
     for (_step in range64(max_tokens)) {
         let tok = sample_(s, params)
         if (!got_first) {   // time-to-first-token spans the prefill + the first forward
-            s.stat_ttft_us = int64(get_time_usec(t_pre))
+            s.stat_ttft_us = get_time_nsec(t_pre) / 1000l
             got_first = true
         }
         if (tok < 0l || !invoke(blk, tok, piece_(t, tok))) {   // a constraint's dead end, or the caller's stop
@@ -771,7 +771,7 @@ def generate_(t : Model; var s : Session; prompt : array<int64>; params : Sampli
         one[0] = tok
         eval_(t, s, one)
     }
-    s.stat_gen_us = int64(get_time_usec(t_gen))
+    s.stat_gen_us = get_time_nsec(t_gen) / 1000l
     s.stat_n_gen = nout
     return nout
 }
@@ -785,7 +785,7 @@ def generate_embd_(t : Model; var s : Session; embd : array<float>; npos : int64
     s.recent |> clear()
     let t_pre = ref_time_ticks()
     eval_embd_body_(t, s, embd, npos, span_lo, span_hi, grid)
-    s.stat_prefill_us = int64(get_time_usec(t_pre))
+    s.stat_prefill_us = get_time_nsec(t_pre) / 1000l
     s.stat_n_prefill = npos
     var one : array<int64>
     one |> resize(1)
@@ -795,7 +795,7 @@ def generate_embd_(t : Model; var s : Session; embd : array<float>; npos : int64
     for (_step in range64(max_tokens)) {
         let tok = sample_(s, params)
         if (!got_first) {   // time-to-first-token spans the prefill + the first forward
-            s.stat_ttft_us = int64(get_time_usec(t_pre))
+            s.stat_ttft_us = get_time_nsec(t_pre) / 1000l
             got_first = true
         }
         if (tok < 0l || !invoke(blk, tok, piece_(t, tok))) {   // a constraint's dead end, or the caller's stop
@@ -806,7 +806,7 @@ def generate_embd_(t : Model; var s : Session; embd : array<float>; npos : int64
         one[0] = tok
         eval_(t, s, one)
     }
-    s.stat_gen_us = int64(get_time_usec(t_gen))
+    s.stat_gen_us = get_time_nsec(t_gen) / 1000l
     s.stat_n_gen = nout
     return nout
 }
@@ -826,7 +826,7 @@ def private drafted_stream_(t : Model; var s : Session; params : SamplingParams;
     set_mtp_spec(true)
     let t_pre = ref_time_ticks()
     s.stat_n_prefill = invoke(prefill)
-    s.stat_prefill_us = int64(get_time_usec(t_pre))
+    s.stat_prefill_us = get_time_nsec(t_pre) / 1000l
     s.spec_params = unsafe(addr(sp))
     if (!empty(stops)) {
         s.spec_stops = unsafe(addr(stops))
@@ -837,7 +837,7 @@ def private drafted_stream_(t : Model; var s : Session; params : SamplingParams;
     var ended = max_tokens <= 0l
     let t_gen = ref_time_ticks()
     var tok = ended ? -1l : sample_(s, sp)
-    s.stat_ttft_us = int64(get_time_usec(t_pre))   //! time-to-first-token spans the prefill and the first draw
+    s.stat_ttft_us = get_time_nsec(t_pre) / 1000l   //! time-to-first-token spans the prefill and the first draw
     while (!ended && tok >= 0l && invoke(blk, tok, piece_(t, tok))) {
         nout++
         s.recent |> push(tok)
@@ -867,7 +867,7 @@ def private drafted_stream_(t : Model; var s : Session; params : SamplingParams;
     s.spec_params = null
     s.spec_stops = null
     set_mtp_spec(spec0)
-    s.stat_gen_us = int64(get_time_usec(t_gen))
+    s.stat_gen_us = get_time_nsec(t_gen) / 1000l
     s.stat_n_gen = nout
     return nout
 }

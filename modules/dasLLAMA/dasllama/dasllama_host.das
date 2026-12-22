@@ -189,7 +189,7 @@ def close_utterance(end : int64) : string {
     g_lib.asr.audio_seconds = double(length(utterance)) / double(AUDIO_SAMPLE_RATE)
     let started = ref_time_ticks()
     let text = strip(transcribe(g_lib.asr.model, g_lib.asr.session, utterance))
-    g_lib.asr.us = int64(get_time_usec(started))
+    g_lib.asr.us = get_time_nsec(started) / 1000l
     return text
 }
 

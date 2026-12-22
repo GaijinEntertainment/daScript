@@ -1380,7 +1380,7 @@ def private rare_batch_core(p : RarePlane; var yp : float?; woff : int64; xq : i
             rare_rows_core(p, yp + t * d, woff, xq + t * n, xs + t * xs_row, xbs != null ? xbs + t * (n / 16l) : null, n, 0l, d)
             t++
         }
-        ln.hist[RARE_HIST_N * 2l + 1l] += int64(get_time_usec(t_dev))
+        ln.hist[RARE_HIST_N * 2l + 1l] += get_time_nsec(t_dev) / 1000l
     }
 }
 
@@ -1722,7 +1722,7 @@ def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
     if (done && k > 0l) {
         g_rail_calls++
         g_rail_experts += k
-        g_rail_us += int64(get_time_usec(t0))
+        g_rail_us += get_time_nsec(t0) / 1000l
     }
     return done
 }
@@ -2427,12 +2427,12 @@ def private rare_lane(var ra : RareRun; slot, jb, je : int) {   // nolint:STYLE0
             }
             let hb = rare_hist_bin(ntok) * 2l
             ln.hist[hb]++
-            ln.hist[hb + 1l] += int64(get_time_usec(t_run))
+            ln.hist[hb + 1l] += get_time_nsec(t_run) / 1000l
             ln.hist[RARE_HIST_N * 2l] += ntok
         }
     }
     unsafe {
-        lanes[slot].hist[RARE_HIST_N * 2l + 2l] = int64(get_time_usec(ra.t0))
+        lanes[slot].hist[RARE_HIST_N * 2l + 2l] = get_time_nsec(ra.t0) / 1000l
     }
 }
 

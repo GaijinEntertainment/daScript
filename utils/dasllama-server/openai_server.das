@@ -603,7 +603,7 @@ def private bind_gpu_slot(si : int) {
     g_slots[si].gpu_regions = gpu_device_sessions()
     g_slots[si].experts_host = gpu_resident_experts_host()
     g_gpu_owner = si
-    let us = int64(get_time_usec(t0))
+    let us = get_time_nsec(t0) / 1000l
     g_slots[si].sw_count ++
     g_slots[si].sw_us += us
     to_log(LOG_INFO, "dasllama-server: GPU tier -> {g_slots[si].name} ({prev_note}{us / 1000l}ms, {g_slots[si].backend_effective})\n")
@@ -1162,7 +1162,7 @@ def private bake_worker(daslang_bin, gguf_path, flavor, cfg_path : string; var e
             at++
         }
     }
-    let elapsed = int64(get_time_usec(t0)) / 1000000l
+    let elapsed = get_time_nsec(t0) / 1000000000l
     bake_emit(events, 1, "\{\"ok\":true,\"flavor\":{json_str(flavor)},\"elapsed_s\":{elapsed},\"ts\":{created_ts()}}")
 }
 
@@ -2789,7 +2789,7 @@ def private handle_model_load(req : FrontReq; var resp : Reply) : http_status { 
         install_slot_marks(mi_new)
     }
     g_slots[mi_new].last_used = ref_time_ticks()
-    let load_ms = int64(get_time_usec(t0)) / 1000l
+    let load_ms = get_time_nsec(t0) / 1000000l
     to_log(LOG_INFO, "dasllama-server: runtime load: {id} in {load_ms}ms ({g_slots[mi_new].backend_effective})\n")
     return resp |> JSON(
         "\{\"ok\":true,\"model\":{json_str(id)},\"backend_effective\":{json_str(g_slots[mi_new].backend_effective)},\"load_ms\":{load_ms},\"ctx\":{g_slots[mi_new].model.config.seq_len},\"tower_note\":{json_str(tower_note)}}",
@@ -2916,7 +2916,7 @@ def private handle_activate(req : FrontReq; var resp : Reply) : http_status {
     }
     let t0 = ref_time_ticks()
     activate_slot(mi)
-    let sw_ms = int64(get_time_usec(t0)) / 1000l
+    let sw_ms = get_time_nsec(t0) / 1000000l
     return resp |> JSON(
         "\{\"ok\":true,\"model\":{json_str(g_slots[mi].name)},\"backend_effective\":{json_str(g_slots[mi].backend_effective)},\"switch_ms\":{sw_ms}}",
         http_status.OK)
@@ -3295,7 +3295,7 @@ var private g_req_us : int64[3]   //!< usec from then: at the handler's entry, a
 [cold_path]
 def private req_path_said(rid : int64) {
     return if (g_req_arrived == 0l)
-    let now = int64(get_time_usec(g_req_arrived))
+    let now = get_time_nsec(g_req_arrived) / 1000l
     let ms = fixed_array(double(g_req_us[0]), double(g_req_us[1] - g_req_us[0]), double(g_req_us[2] - g_req_us[1]), double(now - g_req_us[2]))
     to_log(LOG_INFO, "[req {rid}] path: {fmt(":.1f", double(now) / 1000.0lf)} ms from the wire to the queue - waited for the engine {fmt(":.1f", ms[0] / 1000.0lf)}, JSON {fmt(":.1f", ms[1] / 1000.0lf)}, render and tokenize {fmt(":.1f", ms[2] / 1000.0lf)}, submit {fmt(":.1f", ms[3] / 1000.0lf)}\n")
     g_req_arrived = 0l
@@ -3306,10 +3306,10 @@ def private handle_chat(srv : FrontLink; req : FrontReq; writer : WriterRef) {
         return
     }
     g_req_arrived = req.arrived
-    g_req_us[0] = g_req_arrived != 0l ? int64(get_time_usec(g_req_arrived)) : 0l
+    g_req_us[0] = g_req_arrived != 0l ? get_time_nsec(g_req_arrived) / 1000l : 0l
     var perr = ""
     var js = read_json(req.body, perr)
-    g_req_us[1] = g_req_arrived != 0l ? int64(get_time_usec(g_req_arrived)) : 0l
+    g_req_us[1] = g_req_arrived != 0l ? get_time_nsec(g_req_arrived) / 1000l : 0l
     if (js == null) {
         bad_request(srv, writer, "invalid JSON: {perr}")
         return
@@ -3720,7 +3720,7 @@ def private handle_chat_tail(srv : FrontLink; writer : WriterRef; js : JsonValue
         }
         to_log(LOG_INFO, "/v1/chat/completions: {spec.kind} constraint armed\n")
     }
-    g_req_us[2] = g_req_arrived != 0l ? int64(get_time_usec(g_req_arrived)) : 0l
+    g_req_us[2] = g_req_arrived != 0l ? get_time_nsec(g_req_arrived) / 1000l : 0l
     var spans <- media_spans(prompt, refs)
     register_request(srv, writer, prompt, stop_ids, close, stop_strs, spans, params, max_new,
                      streaming, true, "chatcmpl",
@@ -3880,7 +3880,7 @@ def set_stream_keepalive_ms(ms : int64) {
 def private flush_stream_keepalives(srv : FrontLink) {
     for (id in keys(g_wires)) {
         var w = unsafe(g_wires?[id])
-        if (w != null && w.streaming && int64(get_time_usec(w.last_keepalive_ticks)) >= g_stream_keepalive_us) {
+        if (w != null && w.streaming && get_time_nsec(w.last_keepalive_ticks) / 1000l >= g_stream_keepalive_us) {
             g_cur = w.slot
             if (w.is_chat) {
                 send_chat_chunk(srv, w.writer, w.id, w.created, "", "", "")
@@ -6787,7 +6787,7 @@ def private media_encode_one(job : MediaJob; var embs : table<string; VisionEmbe
                 out.n_media = encode_audio(audio_embs[job.name], audio_states[job.name], samples, out.rows)
                 out.ok = true
                 out.audio_cs = int(long_length(samples) * 100l / 16000l)
-                out.enc_ms = int64(get_time_usec(t0)) / 1000l
+                out.enc_ms = get_time_nsec(t0) / 1000000l
             }
         } else {
             var inscope img <- decode_image_bytes(job.file_bytes, out.why)
@@ -6798,7 +6798,7 @@ def private media_encode_one(job : MediaJob; var embs : table<string; VisionEmbe
                 out.width = img.width
                 out.height = img.height
                 out.grid = vision_mrope_grid(embs[job.name], states[job.name])
-                out.enc_ms = int64(get_time_usec(t0)) / 1000l
+                out.enc_ms = get_time_nsec(t0) / 1000000l
             }
         }
     }
@@ -7237,7 +7237,7 @@ def private front_apply(srv : WebSocketServer; o : FrontOut) {
 def private front_serve_stale(srv : WebSocketServer) {
     var served : array<int64>
     for (wid, wait in keys(g_fstatus), values(g_fstatus)) {
-        let waited = int64(get_time_usec(wait.since))
+        let waited = get_time_nsec(wait.since) / 1000l
         continue if (waited < FRONT_STATUS_WAIT_US || !key_exists(g_fwires, wid) || !key_exists(g_fcache, wait.path))
         var writer = g_fwires?[wid] ?? null
         set_header(srv, writer, "X-Dasllama-Stale-Ms", "{waited / 1000l}")
@@ -7301,7 +7301,7 @@ def private front_main(port : int; host : string; var to_engine : Channel?&; var
         if (!empty(g_fstatus)) {
             front_serve_stale(server.server)
         }
-        if (int64(get_time_usec(last_reap)) >= FRONT_REAP_EVERY_US) {
+        if (get_time_nsec(last_reap) / 1000l >= FRONT_REAP_EVERY_US) {
             front_reap(server.server)
             last_reap = ref_time_ticks()
         }
@@ -7693,7 +7693,7 @@ def private speech_main(var boot : Channel?&; var inbox : Channel?&; var to_engi
         reap_speech_wires(g_link)
         let sig = speech_signature()
         let busy = g_asr_active + g_asr_pending + g_tts_pending + g_tr_pending > 0
-        if (sig != sent_sig || (busy && int64(get_time_usec(sent_at)) >= SPEECH_SNAPSHOT_EVERY_US)) {
+        if (sig != sent_sig || (busy && get_time_nsec(sent_at) / 1000l >= SPEECH_SNAPSHOT_EVERY_US)) {
             var snap <- speech_snapshot(false)
             to_engine |> push_clone(snap)
             delete snap
@@ -8311,7 +8311,7 @@ def private slot_waits_for_card(i : int) : bool {
     if (g_slots[i].card_wait_since == 0l) {
         g_slots[i].card_wait_since = ref_time_ticks()
         to_log(LOG_INFO, "dasllama-server: {g_slots[i].name} waits for the card {g_slots[g_gpu_owner].name} holds; its streams resume on the card at the re-arm\n")
-    } elif (int64(get_time_usec(g_slots[i].card_wait_since)) > SLOT_CARD_WAIT_US) {
+    } elif (get_time_nsec(g_slots[i].card_wait_since) / 1000l > SLOT_CARD_WAIT_US) {
         g_slots[i].card_wait_since = 0l
         refuse_slot(i, "{g_slots[i].name} waited {SLOT_CARD_WAIT_US / 1_000_000l} s for the card, which {g_slots[g_gpu_owner].name} holds and has not released")
     }
@@ -8378,7 +8378,7 @@ def private prof_window_report() {
     if (!g_tickprof) {
         return
     }
-    let win_us = int64(get_time_usec(g_prof_win))
+    let win_us = get_time_nsec(g_prof_win) / 1000l
     if (win_us < 5_000_000l) {
         return
     }
@@ -8402,7 +8402,7 @@ def private tick_intake() : TickParts {
     var parts : TickParts
     let t_pump = ref_time_ticks()
     drain_front(0)   // the requests the front queued: parse + render + submit here
-    parts.pump_us = int64(get_time_usec(t_pump))
+    parts.pump_us = get_time_nsec(t_pump) / 1000l
     let t_drain = ref_time_ticks()
     drain_speech_snapshots()
     drain_asr_events(g_link)
@@ -8411,10 +8411,10 @@ def private tick_intake() : TickParts {
     drain_embedding_events(g_link)
     drain_bake_events()
     catalog_download_tick()
-    parts.drain_us = int64(get_time_usec(t_drain))
+    parts.drain_us = get_time_nsec(t_drain) / 1000l
     let t_reap = ref_time_ticks()
     reap_disconnected(g_link)
-    parts.reap_us = int64(get_time_usec(t_reap))
+    parts.reap_us = get_time_nsec(t_reap) / 1000l
     return parts
 }
 
@@ -8426,7 +8426,7 @@ def private tick_step(si : int; t_bind : int64) : TickStep {
     install_slot_marks(si)
     maybe_bind_gpu(si)
     sync_slot_device_kv(g_slots[si], si == g_gpu_owner)
-    var ran = TickStep(bind_us = int64(get_time_usec(t_bind)))
+    var ran = TickStep(bind_us = get_time_nsec(t_bind) / 1000l)
     let steps0 = g_slots[si].sched.decode_steps
     let prompt0 = g_slots[si].sched.prefill_tokens
     let admitted0 = g_slots[si].sched.n_admitted
@@ -8434,7 +8434,7 @@ def private tick_step(si : int; t_bind : int64) : TickStep {
     with_cpu_home(slot_on_cpu_home(g_slots[si])) {
         ran.busy = scheduler_step(g_slots[si].model, g_slots[si].sched, g_events)
     }
-    ran.step_us = int64(get_time_usec(t_step))
+    ran.step_us = get_time_nsec(t_step) / 1000l
     ran.plain = (g_slots[si].sched.decode_steps == steps0 + 1l && g_slots[si].sched.prefill_tokens == prompt0
         && g_slots[si].sched.n_admitted == admitted0)
     if (ran.step_us > 3_000_000l) {
@@ -8472,7 +8472,7 @@ def update_server() : bool {
     if (!g_server_started || !g_front_up) {
         return false
     }
-    let caller_us = g_tickprof && g_prof_tick_end != 0l ? int64(get_time_usec(g_prof_tick_end)) : 0l
+    let caller_us = g_tickprof && g_prof_tick_end != 0l ? get_time_nsec(g_prof_tick_end) / 1000l : 0l
     var parts = tick_intake()
     parts.caller_us = caller_us
     let t_bind = ref_time_ticks()
@@ -8484,7 +8484,7 @@ def update_server() : bool {
     let t_flush = ref_time_ticks()
     flush_tick(g_link, si)
     flush_stream_keepalives(g_link)
-    parts.flush_us = int64(get_time_usec(t_flush))
+    parts.flush_us = get_time_nsec(t_flush) / 1000l
     if (g_tickprof) {
         prof_tick_note(parts, ran)
     }

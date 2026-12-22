@@ -2291,7 +2291,7 @@ def pocket_synthesize(m : PocketModel; ids : array<int64>; var vs : PocketVoiceS
     let clock = ref_time_ticks()
     caches_ready(vs, n_txt)
     prompt_rows(m, ids, vs, sc)
-    tm.prompt_us = int64(get_time_usec(clock))
+    tm.prompt_us = get_time_nsec(clock) / 1000l
     let max_frames = pocket_max_frames(n_txt)
     unsafe {
         scratch_resize(sc.latents, max_frames * ld)
@@ -2320,7 +2320,7 @@ def pocket_synthesize(m : PocketModel; ids : array<int64>; var vs : PocketVoiceS
             served = true
             frames = r.frames
             eos_at = r.eos_at
-            backbone_us = int64(get_time_usec(tb))
+            backbone_us = get_time_nsec(tb) / 1000l
             tts_seat_served(g_pk_seats, PK_SEAT_FRAMES)
         }
     }
@@ -2328,7 +2328,7 @@ def pocket_synthesize(m : PocketModel; ids : array<int64>; var vs : PocketVoiceS
     while (!served && frames < max_frames) {
         let tb = ref_time_ticks()
         let eos = frame_step(m, vs, vs.len + n_txt + frames, sc)
-        backbone_us += int64(get_time_usec(tb))
+        backbone_us += get_time_nsec(tb) / 1000l
         for (j in range64(cd)) {
             sc.conds[frames * cd + j] = sc.cond[j]
         }
@@ -2344,7 +2344,7 @@ def pocket_synthesize(m : PocketModel; ids : array<int64>; var vs : PocketVoiceS
             sc.latents[frames * ld + j] = sc.x1[j] * m.emb_std.a[j] + m.emb_mean.a[j]
             sc.x_in[j] = force ? forced[frames * ld + j] : sc.x1[j]
         }
-        head_us += int64(get_time_usec(th))
+        head_us += get_time_nsec(th) / 1000l
         frames++
     }
     sc.generation_complete = eos_at >= 0l
@@ -2356,9 +2356,9 @@ def pocket_synthesize(m : PocketModel; ids : array<int64>; var vs : PocketVoiceS
     let tc = ref_time_ticks()
     pocket_decode_latents(m, sc.latents, frames, sc, sc.wave)
     fade_in(sc.wave, m.fade_in_samples)
-    tm.codec_us = int64(get_time_usec(tc))
+    tm.codec_us = get_time_nsec(tc) / 1000l
     tm.samples = long_length(sc.wave)
-    tm.total_us = int64(get_time_usec(clock))
+    tm.total_us = get_time_nsec(clock) / 1000l
     return frames
 }
 

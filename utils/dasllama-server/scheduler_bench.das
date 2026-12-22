@@ -95,7 +95,7 @@ def private drive(m : Model; var sch : Scheduler; nreq, p_tokens, max_new, salt0
     var running = true
     while (running) {   // the LAST step's events (the final finished) must still process
         running = scheduler_step(m, sch, events)
-        let now = int64(get_time_usec(t0))
+        let now = get_time_nsec(t0) / 1000l
         for (e in events) {
             if (e.kind == SchedEventKind.piece) {
                 if (first_us < 0l) {
@@ -145,7 +145,7 @@ def private interference_run(m : Model; var sch : Scheduler; long_p, salt : int6
     var running = true
     while (running && !b_first_piece) {
         running = scheduler_step(m, sch, events)
-        let now = int64(get_time_usec(t0))
+        let now = get_time_nsec(t0) / 1000l
         for (e in events) {
             if (e.kind != SchedEventKind.piece) {
                 continue

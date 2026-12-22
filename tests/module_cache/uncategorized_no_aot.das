@@ -125,7 +125,7 @@ def test_rtti_serializer_round_trip(t : T?) {
                         t |> failure("deserialize_program: {err}")
                     }
                 }
-                let readUsec = int64(get_time_usec(t0))
+                let readUsec = get_time_nsec(t0) / 1000l
                 let finalizeUsec = ast_serializer_finalize_usec(deser)
                 let setupUsec = ast_serializer_setup_usec(deser)
                 delete_ast_serializer(deser)

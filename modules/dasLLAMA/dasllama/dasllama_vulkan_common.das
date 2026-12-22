@@ -1698,7 +1698,7 @@ def upload_region_at(dst : uint64; dst_off : int64; src : uint8 const?; total : 
             off += chunk
         }
     }
-    g_vk_upload_us += int64(get_time_usec(t0))
+    g_vk_upload_us += get_time_nsec(t0) / 1000l
     g_vk_upload_bytes += total
 }
 

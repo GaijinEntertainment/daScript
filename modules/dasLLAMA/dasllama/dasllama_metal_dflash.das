@@ -1386,7 +1386,7 @@ def private df_rounds_seat(t : Model; ng : int64; var acc : array<int64>) : int6
     }
     let tv = ref_time_ticks()
     let joint = even && metal_mtp_verify_groups(t, g_df_gw.sessions, g_df_gw.pos, g_df_gw.nr[0])
-    g_df_split.verify_us += int64(get_time_usec(tv))
+    g_df_split.verify_us += get_time_nsec(tv) / 1000l
     for (gi in range64(ng)) {
         var s & = unsafe(*g_df_gw.sessions[gi])
         let pos = g_df_gw.pos[gi]
@@ -1400,13 +1400,13 @@ def private df_rounds_seat(t : Model; ng : int64; var acc : array<int64>) : int6
         if (a < kd) {
             let tr = ref_time_ticks()
             let rolled = joint ? metal_mtp_rollback_group(t, s, pos, a) : mtp_block_rollback_alone(t, s, pos, a)
-            g_df_split.rollback_us += int64(get_time_usec(tr))
+            g_df_split.rollback_us += get_time_nsec(tr) / 1000l
             verify(rolled, "dasLLAMA metal dflash: a joint round's reject found no parked verify to roll back - engine bug")
         }
         mtp_round_commit(s, pos, kd, a)
         let tc = ref_time_ticks()
         mtp_block_commit(t, s, pos, a + 1l)
-        g_df_split.commit_us += int64(get_time_usec(tc))
+        g_df_split.commit_us += get_time_nsec(tc) / 1000l
         acc[g_df_gw.idx[gi]] = a
     }
     if (joint) {
@@ -1424,7 +1424,7 @@ def private df_rounds_seat(t : Model; ng : int64; var acc : array<int64>) : int6
 def private df_rounds(t : Model; var sessions : array<Session?>; toks : array<int64>; k : int64; var acc : array<int64>) : int64 {
     let t0 = ref_time_ticks()
     let joined = df_rounds_run(t, sessions, toks, k, acc)
-    g_df_split.round_us += int64(get_time_usec(t0))
+    g_df_split.round_us += get_time_nsec(t0) / 1000l
     g_df_split.rounds++
     return joined
 }
@@ -1466,7 +1466,7 @@ def private df_rounds_run(t : Model; var sessions : array<Session?>; toks : arra
         df_tick_drafts(t, ng)
         g_df_joint_held += g_df.held - held0
     }
-    g_df_split.draft_us += int64(get_time_usec(td))
+    g_df_split.draft_us += get_time_nsec(td) / 1000l
     return c.recr_mask != 0ul ? df_rounds_seat(t, ng, acc) : df_rounds_rail(t, ng, acc)
 }
 
@@ -1525,7 +1525,7 @@ def private df_rounds_rail(t : Model; ng : int64; var acc : array<int64>) : int6
     mtp_round_rows(g_df_gw, g_df_gw_toks)
     let vok = verify_batch_groups(t, g_df_ws, g_df_gw.sessions, g_df_gw_toks, g_df_gw.pos, g_df_gw.nr)
     finish_pending_step()
-    g_df_split.verify_us += int64(get_time_usec(tv))
+    g_df_split.verify_us += get_time_nsec(tv) / 1000l
     var row = 0l
     for (gi in range64(ng)) {
         var s & = unsafe(*g_df_gw.sessions[gi])
@@ -1537,7 +1537,7 @@ def private df_rounds_rail(t : Model; ng : int64; var acc : array<int64>) : int6
         let a = mtp_round_accept(t.config, s, pos, g_df_gw.nr[gi] - 1l, row)
         let tc = ref_time_ticks()
         mtp_block_commit(t, s, pos, a + 1l)
-        g_df_split.commit_us += int64(get_time_usec(tc))
+        g_df_split.commit_us += get_time_nsec(tc) / 1000l
         acc[g_df_gw.idx[gi]] = a
         row += g_df_gw.nr[gi]
     }
@@ -2152,7 +2152,7 @@ def private df_submit_cb(blk : block<(enc : MetalComputeEncoder?) : void>) : Met
     invoke(blk, enc)
     hz_arm(false)
     metal_end_encoding(enc)
-    g_df.us_encode += int64(get_time_usec(ts))
+    g_df.us_encode += get_time_nsec(ts) / 1000l
     metal_release(enc)
     metal_commit(cb)
     return cb
@@ -2200,7 +2200,7 @@ def private df_select(t : Model; dr : DflashDrafter; uid : uint64; tok, pos, row
         }
         g_df_held_soft = soft
         metal_verify_rows_on_device(g.bids, df_accepts(), late, g.blive)
-        g_df_held_submit_us = int64(get_time_usec(ts))
+        g_df_held_submit_us = get_time_nsec(ts) / 1000l
         g_df_last = last
         return DflashSelect.held
     }
@@ -2370,7 +2370,7 @@ def private df_next_prepare(t : Model; var s : Session; pos, n : int64) : bool {
         same = dry.sum == real.sum && dry.bytes == real.bytes
     }
     pf_split_k_turn_set(turn_after)
-    g.us_encode += int64(get_time_usec(ts))
+    g.us_encode += get_time_nsec(ts) / 1000l
     if (!same) {
         metal_release(cb)
         g.next_declined++
