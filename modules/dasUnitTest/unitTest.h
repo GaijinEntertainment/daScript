@@ -232,6 +232,7 @@ DAS_MOD_API das::byte2 testSmallLaneSwap ( das::byte2 v );
 DAS_MOD_API das::ubyte16 testSmallLaneReverse ( das::ubyte16 v );
 DAS_MOD_API das::float16_t testHalfNegate ( das::float16_t h );
 DAS_MOD_API int64_t testFourPointers ( void * a, void * b, void * c, void * d );
+DAS_MOD_API int32_t any_extern_first_int ( vec4f arg );
 DAS_MOD_API vec4f new_and_init ( das::Context & context, das::SimNode_CallBase * call, vec4f * );
 
 struct CppS1 {

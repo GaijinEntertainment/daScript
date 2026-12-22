@@ -256,9 +256,9 @@ namespace das {
         void serialize ( AstSerializer & ser );
         void gc_collect ( gc_root * target, gc_root * from = nullptr );
         string typeMacroName() const;
-        uint64_t getOwnSemanticHash() const;
+        uint64_t getOwnSemanticHash(bool rtti = false) const;
         uint64_t getMangledNameHash() const;
-        uint64_t getOwnSemanticHash(HashBuilder & hb, das_set<Structure *> & dep, das_set<Annotation *> & adep) const;
+        uint64_t getOwnSemanticHash(HashBuilder & hb, das_set<Structure *> & dep, das_set<Annotation *> & adep, bool rtti = false) const;
         // src/ast/ARCHITECTURE_SEMANTIC_HASH.md#data-semantic-hash
         uint64_t getDataSemanticHash ( bool & inferred ) const;
         uint64_t getSemanticHash() const;
