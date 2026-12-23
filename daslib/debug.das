@@ -23,7 +23,6 @@ require daslib/rtti
 require daslib/debugger
 require daslib/fio
 require daslib/network
-require uriparser
 
 require daslib/json
 require daslib/json_boost
@@ -89,48 +88,7 @@ def private get_int_arg(args : array<string>; name : string; def_val : int) : in
     return idx >= 0 && idx + 1 < length(args) ? int(args[idx + 1]) : def_val
 }
 
-def private ends_with_separator(str : string) : bool {
-    for (c in "\\/") {
-        if (ends_with(str, to_char(c))) return true
-    }
-    return false
-}
-
-def private starts_with_separator(str : string) : bool {
-    for (c in "\\/") {
-        if (starts_with(str, to_char(c))) return true
-    }
-    return false
-}
-
-def private trim_path(path : string) : string {
-    if (path == ".") return ""
-    if (path |> starts_with("./") || path |> starts_with(".\\")) return path |> slice(2)
-    return path
-}
-
-def private join_path(a, path_b : string) : string {
-    let b = trim_path(path_b)
-    if (empty(a)) return fix_path(b)
-    if (empty(b)) return fix_path(a)
-    let res = build_string() $(builder) {
-        builder |> write(a)
-        let ends = ends_with_separator(a)
-        let starts = starts_with_separator(b)
-        if (ends && starts) {
-            builder |> write(slice(b, 1))
-        } elif (!ends && !starts) {
-            builder |> write("/")
-            builder |> write(b)
-        } else {
-            builder |> write(b)
-        }
-    }
-    return fix_path(res)
-}
-
-def private fix_path(path : string) : string =>
-    path |> trim_path() |> file_name_to_uri() |> normalize_uri() |> uri_to_file_name()
+def private join_path(a, b : string) : string => normalize(empty(a) ? b : empty(b) ? a : "{a}/{b}")
 
 def private resolve_path(path : string; paths : array<string>) : string {
     if (path |> empty()) return path
@@ -138,7 +96,7 @@ def private resolve_path(path : string; paths : array<string>) : string {
         let newPath = it |> join_path(path)
         if (stat(newPath).is_valid) return newPath
     }
-    return fix_path(path)
+    return normalize(path)
 }
 
 def private resolve_path(path : string; paths : array<string>; aliases : table<string; string>) : string {
