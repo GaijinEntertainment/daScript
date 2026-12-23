@@ -143,7 +143,8 @@ def suite_files(name : string) : array<string> {   // nolint:STYLE038 - a flat s
                     "modules/dasLLAMA/tests/test_vulkan_kernels_attn.das",
                     "modules/dasLLAMA/tests/test_vulkan_kernels_gemm.das",
                     "modules/dasLLAMA/tests/test_vulkan_moe_cm2.das",
-                    "modules/dasLLAMA/tests/test_cuda_kernels.das" ]
+                    "modules/dasLLAMA/tests/test_cuda_kernels.das",
+                    "modules/dasLLAMA/tests/test_metal_mul.das", "modules/dasLLAMA/tests/test_weight_image.das" ]
     } elif (name == "image") {
         return <- [ "modules/dasLLAMA/tests/test_model_image.das" ]
     } elif (name == "image-vulkan") {
@@ -389,7 +390,7 @@ def area_tests(area : string) : array<string> {
                     "test_plane.das", "test_ple_check.das", "test_prefill.das", "test_prefill_cpu_kernels.das",
                     "test_q8q8_family.das", "test_qwen4exp.das",
                     "test_repack.das", "test_rope.das", "test_rope_apply.das",
-                    "test_sampling.das", "test_cuda_kernels.das",
+                    "test_sampling.das", "test_cuda_kernels.das", "test_metal_mul.das", "test_weight_image.das",
                     "test_scheduler.das", "test_think_split.das", "test_tokenizer.das",
                     "test_tool_formats.das", "test_tts_textnorm.das", "test_vulkan_host_twin.das", "test_vulkan_kernels.das", "test_vulkan_kernels_attn.das", "test_vulkan_kernels_gemm.das", "test_vulkan_kv_codec_kernels.das",
                     "test_vulkan_mint.das", "test_cuda_mint.das", "test_vulkan_moe_cm2.das", "test_vulkan_tier.das", "test_vulkan_shared_device.das",
