@@ -354,7 +354,7 @@ def argv_line(args : array<string>) : string {
 // pipe to EOF (the fio fallback for non-regular files), so the whole stream arrives.
 def run_capture(cmd : string; first_line : bool) : string {
     var out = ""
-    unsafe(popen(cmd) $(f) {
+    unsafe(popen(shell_command(cmd)) $(f) {
         if (f != null) {   // popen can hand a null handle on spawn failure (bad binary path)
             out = fread(f)
         }
