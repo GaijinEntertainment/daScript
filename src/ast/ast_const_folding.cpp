@@ -768,20 +768,11 @@ namespace das {
                         auto baseType = swz->value->type->getVectorBaseType();
                         vec4f data = static_cast<ExprConst *>(cswz)->value;
                         vec4f resData = v_zero();
-                        if ( baseType != Type::tInt64 && baseType != Type::tUInt64 ) {
-                            int32_t *res = (int32_t *)&resData;
-                            int32_t *src = (int32_t *)&data;
-                            int outI = 0;
-                            for ( auto f : fields ) {
-                                res[outI++] = src[f];
-                            }
-                        } else {
-                            int64_t *res = (int64_t *)&resData;
-                            int64_t *src = (int64_t *)&data;
-                            int outI = 0;
-                            for ( auto f : fields ) {
-                                res[outI++] = src[f];
-                            }
+                        size_t lane = baseType != Type::tInt64 && baseType != Type::tUInt64 ? 4 : 8;
+                        size_t outI = 0;
+                        for ( auto f : fields ) {
+                            // not perf critical: runs only when the compiler folds a constant
+                            memcpy((char *)&resData + lane * outI++, (const char *)&data + lane * f, lane);
                         }
                         auto vecType = swz->type->getVectorType(baseType, int(fields.size()));
                         auto constValue = program->makeConst(expr->at, new TypeDecl(vecType, expr->at), resData);
