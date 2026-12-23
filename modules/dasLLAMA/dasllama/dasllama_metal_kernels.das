@@ -23169,19 +23169,19 @@ class template MetalDnScanT {
                 var acc = 0.0
                 for [unroll_full] (c in range(4)) {
                     ls[pb * 4 + c] *= dec
-                    acc += float(unsafe(kp[pb * 4 + c])) * ls[pb * 4 + c]   // nolint:PERF020 — the half stamp's row widens here; on the f32 stamp the cast is the identity
+                    acc += float(unsafe(kp[pb * 4 + c])) * ls[pb * 4 + c]
                 }
                 part[pb] = acc
             }
             var sk = ((part[0] + part[1]) + (part[2] + part[3])) + ((part[4] + part[5]) + (part[6] + part[7]))
             sk += simd_shuffle_xor(sk, 1u)
             sk += simd_shuffle_xor(sk, 2u)
-            let d = (float(cv[cb + voff]) - sk) * beta   // nolint:PERF020 — same widening
+            let d = (float(cv[cb + voff]) - sk) * beta
             for [unroll_full] (pb in range(8)) {
                 var acc = 0.0
                 for [unroll_full] (c in range(4)) {
-                    ls[pb * 4 + c] = mad(float(unsafe(kp[pb * 4 + c])), d, ls[pb * 4 + c])   // nolint:PERF020 — same widening
-                    acc += float(unsafe(qp[pb * 4 + c])) * ls[pb * 4 + c]   // nolint:PERF020 — same widening
+                    ls[pb * 4 + c] = mad(float(unsafe(kp[pb * 4 + c])), d, ls[pb * 4 + c])
+                    acc += float(unsafe(qp[pb * 4 + c])) * ls[pb * 4 + c]
                 }
                 part[pb] = acc
             }
@@ -23843,9 +23843,13 @@ def dn_grp_clear {
 //! a group's words: its rows, its state and history bases relative to the 64-bit bases of words 8 to 11 (state elements,
 //! history floats: the arena outgrows a 32-bit element index), its captures
 [arch(at="../ARCHITECTURE_GPU_MTP.md#dn-group-stages")]
-def dn_grp_words(row0, npos : int64; soff, salt, coff, calt : uint64; ncap : int64 = 0l; capw : int64 = 0l) : uint[12] {
-    let s0 = soff / dn_step_state_elem()
-    let s1 = salt / dn_step_state_elem()
+def dn_grp_words(row0, npos : int64; soff, salt, coff, calt : uint64; ncap : int64 = 0l; capw : int64 = 0l) : uint[12] =>
+    dn_group_words(dn_step_state_elem(), row0, npos, soff, salt, coff, calt, ncap, capw)
+
+//! ... for states of `elem` bytes a value
+def dn_group_words(elem : uint64; row0, npos : int64; soff, salt, coff, calt : uint64; ncap : int64 = 0l; capw : int64 = 0l) : uint[12] {
+    let s0 = soff / elem
+    let s1 = salt / elem
     let c0 = coff / 4ul
     let c1 = calt / 4ul
     let sbase = min(s0, s1)   // nolint:LINT021 - split into its low and high words below
@@ -23856,9 +23860,7 @@ def dn_grp_words(row0, npos : int64; soff, salt, coff, calt : uint64; ncap : int
 
 def dn_grp_push(row0, npos : int64; soff, salt, coff, calt : uint64; ncap : int64 = 0l; capw : int64 = 0l) {
     let w = dn_grp_words(row0, npos, soff, salt, coff, calt, ncap, capw)
-    for (x in w) {
-        g_dn_grp_w |> push(x)
-    }
+    g_dn_grp_w |> push_from(w)
 }
 
 let DN_GRP_WORDS = 12l
