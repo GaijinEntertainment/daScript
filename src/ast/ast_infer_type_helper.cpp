@@ -1062,6 +1062,9 @@ namespace das {
                   at, CompilationError::unsafe_function_call);
         }
     }
+    static bool isStructurePointer(const TypeDecl *type) {
+        return type->isPointer() && type->firstType && type->firstType->isStructure();
+    }
     TypeDeclPtr InferTypes::castStruct(const LineInfo &at, const TypeDeclPtr &subexprType, const TypeDeclPtr &castType, bool upcast) const {
         auto seT = subexprType;
         auto cT = castType;
@@ -1083,8 +1086,8 @@ namespace das {
                 error("invalid cast, expecting structure", "", "",
                       at, CompilationError::invalid_cast_structure);
             }
-        } else if (seT->isPointer() && seT->firstType && seT->firstType->isStructure()) {
-            if (cT->isPointer() && cT->firstType->isStructure()) {
+        } else if (isStructurePointer(seT)) {
+            if (isStructurePointer(cT)) {
                 bool compatibleCast;
                 if (upcast) {
                     compatibleCast = seT->firstType->structType->isCompatibleCast(*cT->firstType->structType);
@@ -1120,7 +1123,7 @@ namespace das {
             return nullptr;
         }
         if (!cresT->isSameType(*resT, RefMatters::yes, ConstMatters::no, TemporaryMatters::no)) {
-            if (resT->isStructure() || (resT->isPointer() && resT->firstType && resT->firstType->isStructure())) {
+            if (resT->isStructure() || isStructurePointer(resT)) {
                 auto tryRes = castStruct(at, resT, cresT, upcast);
                 if (tryRes) {
                     funT->firstType = tryRes;
@@ -1133,7 +1136,7 @@ namespace das {
             auto seT = seTF->argTypes[i];
             auto cT = cTF->argTypes[i];
             if (!cT->isSameType(*seT, RefMatters::yes, ConstMatters::no, TemporaryMatters::no)) {
-                if (seT->isStructure() || (seT->isPointer() && seT->firstType->isStructure())) {
+                if (seT->isStructure() || isStructurePointer(seT)) {
                     auto tryArg = castStruct(at, seT, cT, upcast);
                     if (tryArg) {
                         funT->argTypes[i] = tryArg;
