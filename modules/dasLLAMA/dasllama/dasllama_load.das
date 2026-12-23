@@ -3597,7 +3597,7 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
                 panic("dasLLAMA: per_layer_token_embd.weight (the PLE n-gram hash table) is missing")
             }
             let hd = t.config.ple_head_dim
-            if (length(m.tensors[ti].dims) != 2 || m.tensors[ti].dims[0] != hd) {
+            if (!gguf_is_matrix(m.tensors[ti].dims, hd)) {
                 panic("dasLLAMA: per_layer_token_embd.weight is not [{hd} x rows]")
             }
             t.ngram_type = m.tensors[ti].ggml_type

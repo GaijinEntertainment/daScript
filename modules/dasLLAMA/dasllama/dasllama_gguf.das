@@ -481,10 +481,6 @@ def parse_gguf_meta(bytes : array<uint8> | #) : GGUFMeta {
             ti.dims |> push(dv)
             ti.n_elem *= dv
         }
-        // a writer may pad a shape with unit axes (llama-quantize writes four of them): the shape is the one without
-        while (length(ti.dims) > 1 && ti.dims[length(ti.dims) - 1] == 1l) {
-            ti.dims |> pop()
-        }
         ti.ggml_type = rd_i32(bytes, off)
         off += 4l
         ti.offset = rd_i64(bytes, off)
@@ -1375,6 +1371,16 @@ def gguf_find_tensor(m : GGUFMeta; name : string) : int {
         }
     }
     return -1
+}
+
+//! True for a matrix of `width` columns, whichever tool wrote the file: llama-quantize pads every shape with unit axes to
+//! four. The parsed shape keeps them - in a conv of one output channel the trailing 1 is the channel count.
+def gguf_is_matrix(dims : array<int64>; width : int64) : bool {
+    return false if (length(dims) < 2 || dims[0] != width)
+    for (axis in range(2, length(dims))) {
+        return false if (dims[axis] != 1l)
+    }
+    return true
 }
 
 // Job count for a parallel transcode/dequant over `blocks` blocks of `disk_sb` bytes: ~1MB of
