@@ -83,7 +83,7 @@ def private place(var all : array<MadeTensor>) : int64 {
 }
 
 //! the file these tensors make, `cut` bytes short, opened
-def private opened(t : T?; path : string; all : array<MadeTensor>; cut : int64 = 0l; drafts : int64 = 0l) : Qwen35File {
+def private opened(t : T?; path : string; all : array<MadeTensor>; cut : int64 = 0l; drafts : int64 = 0l; rope : int64 = 8l) : Qwen35File {
     var inscope b : array<uint8>
     put(b, 0x46554747ul, 4)
     put(b, 3ul, 4)
@@ -94,7 +94,7 @@ def private opened(t : T?; path : string; all : array<MadeTensor>; cut : int64 =
     put(b, "qwen35")
     for (key, v in ["block_count", "embedding_length", "feed_forward_length", "attention.head_count", "attention.head_count_kv", "attention.key_length",
             "context_length", "rope.dimension_count", "ssm.conv_kernel", "ssm.state_size", "ssm.group_count", "ssm.time_step_rank", "ssm.inner_size",
-            "nextn_predict_layers"], [2l + drafts, DIM, DIM, 1l, 1l, DIM, 64l, 8l, TAPS, STATE, HEADS, HEADS, HEADS * STATE, drafts]) {
+            "nextn_predict_layers"], [2l + drafts, DIM, DIM, 1l, 1l, DIM, 64l, rope, TAPS, STATE, HEADS, HEADS, HEADS * STATE, drafts]) {
         put(b, "qwen35.{key}")
         put(b, 4ul, 4)
         put(b, uint64(v), 4)
@@ -147,6 +147,7 @@ def test_qwen35_file_reads(t : T?) {
         var inscope drafting <- opened(t, path, more, 0l, 1l)
         t |> equal(drafting.why, "")
         t |> success(drafting.shape.drafts && length(drafting.layers) == 2)
+        unmap(drafting.weights)     // Windows does not rewrite a file that is mapped
         var inscope plain <- opened(t, path, more)
         t |> success(find(plain.why, "does not run: blk.2.nextn") >= 0, "the same tensor in a file that says nothing of drafting")
     }
@@ -158,16 +159,24 @@ def test_qwen35_file_refused(t : T?) {
         var inscope all <- made_tensors()
         var inscope cut <- opened(t, path, all, 1l)
         t |> success(find(cut.why, "blk.1.ffn_down.weight runs past") >= 0, cut.why)
+        unmap(cut.weights)
         var inscope apart := all
         apart[0].off = apart[3].off
         var inscope gates <- opened(t, path, apart)
         t |> success(find(gates.why, "do not lie side by side") >= 0, gates.why)
+        unmap(gates.weights)
         var inscope mixed <- made_tensors(GGML_TYPE_BF16)
         var inscope bf16 <- opened(t, path, mixed)
         t |> success(find(bf16.why, "blk.0.ssm_alpha.weight is stored as") >= 0, bf16.why)
+        unmap(bf16.weights)
         var inscope less := all
         less |> pop()
         var inscope short <- opened(t, path, less)
         t |> equal(short.why, "the file has no blk.1.ffn_down.weight")
+        unmap(short.weights)
+        for (rope in [DIM + 2l, 7l]) {
+            var inscope wide <- opened(t, path, all, 0l, 0l, rope)
+            t |> success(find(wide.why, "a rope over {rope} of a head's {DIM}") >= 0, wide.why)
+        }
     }
 }
