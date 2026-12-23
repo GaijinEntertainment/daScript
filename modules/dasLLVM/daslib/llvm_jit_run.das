@@ -43,7 +43,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0x54ee2fe959f15156ul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0x6cf5fec7bd91e845ul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -827,6 +827,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
     if (main_ok) {
         for (p in g_split_parts) {
             stamp_module_target(p.mod, p.tm)
+            mark_size_build(p.mod, uint(size_level))
             if (sanitize.address) {
                 mark_sanitize_address(p.mod)
             }

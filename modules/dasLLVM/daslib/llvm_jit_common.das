@@ -657,6 +657,30 @@ def public stamp_module_target(mod : LLVMOpaqueModule?; tm : LLVMTargetMachineRe
     LLVMDisposeTargetData(dl)
 }
 
+//! whether `fn` carries LLVM's own attribute `name`
+def public has_enum_attr(fn : LLVMOpaqueValue?; name : string) : bool =>
+    LLVMGetEnumAttributeAtIndex(fn, 0xFFFFFFFFu, LLVMGetEnumAttributeKindForName(name)) != null
+
+//! level 1 asks for small code with `optsize`, level 2 adds
+//! `minsize`; an `optnone` function takes neither, since the verifier
+//! rejects the pair
+def public mark_size_build(mod : LLVMOpaqueModule?; size_level : uint) {
+    return if (size_level == 0u)
+    let ctx = LLVMGetModuleContext(mod)
+    let optsize = LLVMGetEnumAttribute(ctx, "optsize")
+    let minsize = LLVMGetEnumAttribute(ctx, "minsize")
+    var fn = LLVMGetFirstFunction(mod)
+    while (fn != null) {
+        if (!has_enum_attr(fn, "optnone")) {
+            LLVMAddAttributeToFunction(fn, optsize)
+            if (size_level > 1u) {
+                LLVMAddAttributeToFunction(fn, minsize)
+            }
+        }
+        fn = LLVMGetNextFunction(fn)
+    }
+}
+
 //! asan instruments only the functions that carry `sanitize_address`
 def public mark_sanitize_address(mod : LLVMOpaqueModule?) {
     let attr = LLVMCreateEnumAttribute(LLVMGetModuleContext(mod), LLVMGetEnumAttributeKindForName("sanitize_address"), 0ul)

@@ -156,7 +156,31 @@ def test_solid_array_base_is_hidden_from_codegen(t : T?) {
 let INNER_MARKER = "123456789"
 let LEAF_MARKER = "987654321"
 
-//! a child of `fixture` under `flags`, with its IR dump read
+//! what a child printed, and its IR dump
+struct private FixtureRun {
+    rc : int
+    out : string
+    ir : array<string>
+}
+
+//! runs `fixture` under the uncached JIT, or builds an exe of it and
+//! deletes that, with `flags` after the separator
+def private fixture_run(fixture : string; exe : bool; flags : string) : FixtureRun {
+    let stem = path_join(OUTPUT_DIR, "{fixture}_{ref_time_ticks()}")
+    let exe_mode = "-dasroot \"{get_das_root()}\" -exe -output \"{stem}.exe\""
+    var lines : array<string>
+    let rc = spawn_in_temp("\"{get_host_binary()}\" {exe ? exe_mode : NO_DLL_CACHE_JIT} "
+        + "\"{FIXTURE_DIR}/{fixture}\" -- --jit-dump=\"{stem}.ll\" {flags}", lines)
+    var ir <- split(fread("{stem}.ll"), "\n")
+    var terr : string
+    remove("{stem}.ll", terr)
+    if (exe) {
+        remove("{stem}.exe", terr)
+    }
+    return <- FixtureRun(rc = rc, out = join(lines, "\n"), ir <- ir)
+}
+
+//! what a panic wrapper child printed, and its marker line counts
 struct private PanicWrapperRun {
     rc : int
     out : string
@@ -165,16 +189,10 @@ struct private PanicWrapperRun {
 }
 
 def private panic_wrapper_child(fixture, flags : string) : PanicWrapperRun {
-    mkdir_rec(OUTPUT_DIR)
-    let dump = path_join(OUTPUT_DIR, "panic_wrapper_{ref_time_ticks()}.ll")
-    var lines : array<string>
-    let rc = spawn_in_temp("\"{get_host_binary()}\" {NO_DLL_CACHE_JIT} "
-        + "\"{FIXTURE_DIR}/{fixture}\" -- --jit-dump=\"{dump}\" {flags}", lines)
-    let ir <- split(fread(dump), "\n")
-    var terr : string
-    remove(dump, terr)
-    return PanicWrapperRun(rc = rc, out = join(lines, "\n"),
-        inner_lines = count_with(ir, INNER_MARKER), leaf_lines = count_with(ir, LEAF_MARKER))
+    let run <- fixture_run(fixture, false, flags)
+    return PanicWrapperRun(rc = run.rc, out = run.out,
+        inner_lines = count_with(run.ir, INNER_MARKER),
+        leaf_lines = count_with(run.ir, LEAF_MARKER))
 }
 
 [test(description = "a function only JIT code calls gets a panic wrapper, so LLVM deletes its branch no caller reaches; one an interpreted function uses, or another module takes by @@, keeps its real wrapper; a panic wrapper forced on a function reports an outside call, and the flag announces itself", timeout = 1200)]
@@ -218,6 +236,33 @@ def test_panic_wrapper_leaves_llvm_the_real_callers(t : T?) {
         t |> success(find(run.out, "--jit-wrappers takes wrapper, panic or auto, not 'never'") >= 0,
             "the flag's error names the value, got:\n{run.out}")
         t |> equal(run.leaf_lines, 0, "the JIT run's own state still gives leaf its panic wrapper")
+    }
+}
+
+[test(description = "a size build at level 1 marks its functions optsize and at level 2 minsize too, under the JIT, in an exe of one unit and in a split one; an optnone function takes neither, and the program runs", timeout = 1200)]
+def test_size_build_marks_its_functions(t : T?) {
+    if (!llvm_jit_enabled()) {
+        t |> skip("the child runs under -jit, which this build does not carry")
+        return
+    }
+    let split_exe = "--jit-split-modules=1 --jit-obj-cache=0"
+    for (exe, build in [false, true, true], ["", "", split_exe]) {
+        for (level in range(1, 3)) {
+            let flags = "--jit-size-level={level} {build}"
+            let run <- fixture_run("_fixture_size_build.das", exe, flags)
+            t |> equal(run.rc, 0, "exe {exe} {flags}: the child succeeds, got:\n{run.out}")
+            if (!exe) {
+                t |> success(find(run.out, "SIZE_BUILD 4950 7") >= 0, "{flags}: got:\n{run.out}")
+            }
+            let marked = count_with(run.ir, "attributes #", " optsize ")
+            t |> success(marked > 0, "exe {exe} {flags}: functions ask for small code")
+            let smallest = count_with(run.ir, "attributes #", " minsize ")
+            t |> equal(smallest > 0, level == 2, "exe {exe} {flags}: level 2 asks for the smallest")
+            let plain = count_with(run.ir, "attributes #", " optnone ")
+            t |> success(plain > 0, "exe {exe} {flags}: the optnone function is in the dump")
+            t |> equal(count_with(run.ir, " optnone ", " optsize "), 0,
+                "exe {exe} {flags}: it takes no size mark")
+        }
     }
 }
 

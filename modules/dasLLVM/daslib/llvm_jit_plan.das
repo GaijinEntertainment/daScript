@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x10ful
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x110ul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -1777,6 +1777,10 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
     plan.in_memory = !(plan.use_dll || plan.gen_exe || plan.compile_only || plan.emit_aot_object)
     plan.opt_level = cli_opts.opt_level |> unwrap_or(prog.policies.jit_opt_level)
     plan.size_level = cli_opts.size_level |> unwrap_or(prog.policies.jit_size_level)
+    if (announce && plan.size_level != 0) {
+        to_log(LOG_INFO, "LLVM JIT: --jit-size-level={plan.size_level} runs the O2 passes for "
+            + "size, --jit-opt-level={plan.opt_level} does not choose them\n")
+    }
     // This policy must be set before compilation so stack-frame sizes include the prologue.
     plan.emit_prologue = prog.policies.emit_prologue
     // strict: a standalone exe with a no_jit function fails the build
