@@ -28,7 +28,10 @@ body of the block are spliced into the caller, and LLVM compiles the compare int
   compiled to run in this process. An AOT build has the first clear and keeps the runtime's
   sort, where the compare is a C++ lambda the compiler inlines. An object the LLVM backend
   emits (`jit_emit_object`) is linked by semantic hash to a program that is compiled with no
-  JIT, so its functions keep the AST that program has.
+  JIT, so its functions keep the AST that program has. A program compiled under
+  `policies.aot` in a binary with AOT code (`has_aot_stubs`) links by the same hash and keeps
+  the runtime's sort too, in the functions the JIT compiles as well: the rewrite runs before
+  the link, so it cannot know which functions will have no AOT code.
 - The program is not a macro module (`Program::needMacroModule`). Macro code runs in the
   interpreter, and there the das sort is slower than the runtime's.
 

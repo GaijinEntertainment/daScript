@@ -508,7 +508,7 @@ namespace das
         if ( !block->inFunction || block->inFunction->requestNoJit ) return false;
         auto program = daScriptEnvironment::getBound()->g_Program;
         if ( !program || program->needMacroModule ) return false;
-        return program->policies.jit_enabled && !program->policies.jit_emit_object;
+        return program->jitWithoutAot();
     }
 
     struct BuiltinSortFunctionAnnotation : FunctionAnnotation {

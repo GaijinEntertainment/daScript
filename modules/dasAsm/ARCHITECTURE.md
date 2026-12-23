@@ -102,6 +102,12 @@ owns has none. Neither this JIT nor the loader of a blob takes such a context. A
 taken only when the policies ask: the JIT's own under `jit_self`, any other under
 `jit_macro_modules`.
 
+A program compiled under `policies.aot` in a binary with AOT code (`links_aot`) is not owned:
+simulate builds every body, because a function finds its AOT code by the hash of its nodes, and
+links it. The JIT compiles in its `simulate` step after that, and takes only the functions that
+got no AOT code. The set depends on the AOT code of the binary, so no blob is
+saved or loaded for such a program.
+
 ## Where a wide vector lives {#wide-values}
 
 A wide vector of 32 bytes is a value in a ymm register when the code is built for the

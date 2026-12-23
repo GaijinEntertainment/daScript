@@ -86,9 +86,12 @@ def jit_wanted(prog : Program?) : bool {
     return !is_compiling_macros() || wants_macro_context(prog)
 }
 
+[arch(at = "../ARCHITECTURE.md#jit-wanted")]
+def links_aot(prog : Program?) : bool => prog.policies.aot && has_aot_stubs()
+
 [arch(at = "../ARCHITECTURE.md#blob-key")]
 def can_cache_blob(prog : Program?) : bool =>
-    prog.policies.jit_dll_mode && !(prog.getDebugger || prog.getProfiler)
+    prog.policies.jit_dll_mode && !(prog.getDebugger || prog.getProfiler) && !links_aot(prog)
 
 //! the key of the blob of `prog`'s context, 0 when it has none
 [arch(at = "../ARCHITECTURE.md#blob-key")]

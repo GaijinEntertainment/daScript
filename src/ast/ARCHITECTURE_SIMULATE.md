@@ -21,8 +21,9 @@ simulate built for it, a function the owner compiled has none, and what stands i
 holds the address of its native code. `Program::hashFunctions` records 0 for every function of
 such a context, and `function_hash` and `get_function_aot_hash` answer 0.
 
-The macros are not asked while folding, and not for the program a compile under `policies.aot`
-ends with, which is not a module: its nodes are relocated once it links to C++ code.
+The macros are not asked while folding. A program compiled under `policies.aot` links to AOT
+code when no macro owns it: its nodes are relocated once it linked, and a macro that compiles
+the rest of it does so in `simulate`, after the relocation.
 
 A macro is never asked about the macro context of its own module. The init script of that
 context makes the macro, and the init script runs after the context's bodies. Its `simulate`
@@ -30,9 +31,9 @@ callback, at the end of the same simulate, is where it sees that context.
 
 The x86-64 JIT of dasAsm compiles a program in `simulateFunctions`. Under `jit_self` it compiles
 its own macro context in `simulate`, and under `jit_macro_modules` the macro contexts made after
-its own in `simulateFunctions`. Its `simulate` compiles that one context and no other, so a
-context another macro owns, and a program no macro was asked about, stay as they are. It leaves
-a program the LLVM driver compiles to that JIT, even one that requires its module too.
+its own in `simulateFunctions`. Its `simulate` compiles that one context and the functions
+an AOT program has no AOT code for; a context another macro owns stays as it is. It leaves a
+program the LLVM driver compiles to that JIT, even one that requires its module too.
 
 A macro module read from the module cache is simulated against the modules its record reaches,
 and an extra module of the compile is not one of them. `finalizeModule`

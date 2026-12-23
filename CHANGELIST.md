@@ -34,6 +34,7 @@
 - **The x86-64 JIT of dasAsm compiles in `simulateFunctions`** - a function it compiles never gets an interpreter body, and `[init]` functions run native.
 - **`CodeOfPolicies::jit_self` / `jit_macro_modules`, `-jit-self` / `-jit-macro-modules`** - the x86-64 JIT of dasAsm compiles its own macro context, and the macro contexts made after it; both off by default.
 - **ABI: `CodeOfPolicies` gains `jit_self` and `jit_macro_modules`** - `DAS_ABI_VERSION` is 14.
+- **Under `policies.aot` and `jit_enabled` a program links to the AOT code of its binary first**, and the x86-64 JIT of dasAsm compiles only the functions that have none, as the LLVM JIT does.
 - **ABI: `AstSerializer` gains `parsedForm`, a reader constructor and `beginRecord`** - `DAS_ABI_VERSION` is 18; a shared module built against earlier headers is rebuilt.
 - **`quote( )` and `typeinfo ast_typedecl` compile to a call that reads their serialized node** - `link_ast_constants` and `get_quote_key` are removed, `Context` loses its table of AST constants; `DAS_ABI_VERSION` is 19.
 - **The x86-64 JIT of dasAsm saves its native code and loads it on the next run** - one file per context under `.cache/daslang/_anon_jit_x64`, keyed by the module cache's records; a context whose file loads is never simulated. `-jit-no-cache` turns it off. `program_record_key` and `program_file_info` (`rtti`) are the two builtins the load reads.

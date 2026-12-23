@@ -4,6 +4,7 @@
 #include "daScript/ast/ast_expressions.h"
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/ast/ast_handle.h"
+#include "daScript/simulate/aot_builtin.h"
 
 namespace das {
 
@@ -773,6 +774,11 @@ namespace das {
 
     bool Program::getProfiler() const {
         return policies.profiler || options.getBoolOption("profiler",false);
+    }
+
+    bool Program::jitWithoutAot() const {
+        if ( !policies.jit_enabled || policies.jit_emit_object ) return false;
+        return !policies.aot || !das_has_aot_stubs();
     }
 
 }

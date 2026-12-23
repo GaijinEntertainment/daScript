@@ -1762,6 +1762,7 @@ namespace das
         bool getOptimize() const;
         bool getDebugger() const;
         bool getProfiler() const;
+        bool jitWithoutAot() const;
         Module *getThisModule() const { return thisModule.get(); }
         void makeMacroModule( TextWriter & logs );
         vector<ReaderMacro*> getReaderMacro ( const string & markup ) const;
