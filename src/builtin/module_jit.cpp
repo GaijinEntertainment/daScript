@@ -52,6 +52,18 @@
 #endif
 
 namespace das {
+    extern "C" {
+        void * das_get_jit_simnode_interop ();
+        void * das_get_jit_free_simnode_interop ();
+        void * das_get_jit_init_extern_function ();
+        void * das_get_jit_bind_late_extern ();
+        void * das_get_jit_new ( TypeAnnotation * annotation );
+        void * das_get_jit_delete ( TypeAnnotation * annotation );
+        void * das_get_jit_clone ( TypeAnnotation * annotation );
+        void * das_get_jit_each ( TypeAnnotation * annotation );
+        void * das_get_jit_at ( TypeAnnotation * annotation, int32_t indexType );
+    }
+
     // L<length><enum name><value>E is a template argument literal, not an internal name
     static bool isEnumLiteral ( const char * c ) {
         char * nameAt = nullptr;
