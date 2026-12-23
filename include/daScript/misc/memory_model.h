@@ -364,6 +364,11 @@ namespace das {
         __forceinline void mark_comment ( void *, const char * ) {}
         __forceinline const char * get_comment ( void * ) const { return nullptr; }
 #endif
+    private:
+        __forceinline void countAllocated ( uint64_t size ) {
+            totalAllocated += size;
+            maxAllocated = das::max(maxAllocated, totalAllocated);
+        }
     };
 
     struct HeapChunk {
