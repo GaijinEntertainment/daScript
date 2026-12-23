@@ -115,6 +115,27 @@ def public for_each_instruction(fn : LLVMOpaqueValue?; blk : block<(var inst : L
 
 let public STAMPED_KERNEL_ATTR = "das-stamped-kernel"
 
+//! on the implementation of every das function
+let public JIT_IMPL_ATTR = "das-impl"
+
+//! whether LLVM sees every use of `fn` in this module
+def public is_local_linkage(fn : LLVMOpaqueValue?) : bool {
+    let linkage = LLVMGetLinkage(fn)
+    return (linkage == LLVMLinkage.LLVMInternalLinkage
+        || linkage == LLVMLinkage.LLVMPrivateLinkage)
+}
+
+//! runs `passes` over `mod`: the error, empty on success
+def public run_passes_error(mod : LLVMOpaqueModule?; passes : string; tm : LLVMTargetMachineRef;
+                            pbo : LLVMOpaquePassBuilderOptions?) : string {
+    let err = LLVMRunPasses(mod, passes, tm, pbo)
+    return "" if (err == null)
+    let msg = LLVMGetErrorMessage(err)
+    let text = "pass run failed: {msg}"
+    LLVMDisposeErrorMessage(msg)
+    return text
+}
+
 [arch(at = "../ARCHITECTURE_STAMPED_KERNELS.md#stamped-kernel-calls")]
 def public stamped_kernel_calls(mod : LLVMOpaqueModule?) : array<string> {
     var counts : table<string; int>

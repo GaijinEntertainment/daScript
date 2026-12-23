@@ -43,7 +43,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0xd838b51bd55cd166ul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0x370779edacb6d985ul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -335,11 +335,9 @@ def private verify_module_or_panic(funcs : array<FunctionPtr>) {
 // the IR dump debug rail: globaldce (drop unused declarations) then print
 def private dump_module_ir(dump_to : string; mod : LLVMOpaqueModule?) {
     var pmo = LLVMCreatePassBuilderOptions()
-    let dce_err = LLVMRunPasses(mod, "globaldce", null, pmo)
-    if (dce_err != null) {
-        let dce_msg = LLVMGetErrorMessage(dce_err)
-        to_log(LOG_WARNING, "LLVM globaldce failed: {dce_msg}\n")
-        LLVMDisposeErrorMessage(dce_msg)
+    let dce_error = run_passes_error(mod, "globaldce", null, pmo)
+    if (!empty(dce_error)) {
+        to_log(LOG_WARNING, "LLVM globaldce {dce_error}\n")
     }
     LLVMDisposePassBuilderOptions(pmo)
     let module_str = LLVMPrintModuleToString(mod)
@@ -563,13 +561,8 @@ def private run_split_emit_job(job : SplitEmitJob implicit) : SplitEmitResult {
     let pbo = unsafe(reinterpret<LLVMOpaquePassBuilderOptions?>(job.pbo))
     let t0 = ref_time_ticks()
     if (!empty(job.pipeline)) {
-        let err = LLVMRunPasses(mod, job.pipeline, tm, pbo)
-        if (err != null) {
-            let msg = LLVMGetErrorMessage(err)
-            res.error = "pass run failed: {msg}"
-            LLVMDisposeErrorMessage(msg)
-            return <- res
-        }
+        res.error = run_passes_error(mod, job.pipeline, tm, pbo)
+        return <- res if (!empty(res.error))
     }
     fill_zeroed_vectors_from_half_loads(job.target, mod)
     var verify_msg : string

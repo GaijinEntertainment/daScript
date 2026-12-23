@@ -853,6 +853,7 @@ class public LlvmJitVisitor : AstVisitor {
         let partition_local = g_partition_local |> key_exists(intptr(fun))
         build_llvm_function_pair(fnmna, isCMRES(fun), fun.arguments, fun.result, null,
             fun.annotations, g_jit_split_active && !partition_local, partition_local)
+        LLVMAddTargetDependentFunctionAttr(ffunc, JIT_IMPL_ATTR, "")
         if (is_never_fast_math(fun.annotations)) {
             LLVMAddTargetDependentFunctionAttr(ffunc, JIT_NEVER_FAST_MATH_ATTR, "")
         }
@@ -8800,11 +8801,8 @@ def private is_solid_block_load(v : LLVMOpaqueValue?) : bool {
 //! every use of local `fn` is a direct call with a block at `index`
 def private callers_pass_block(fn : LLVMOpaqueValue?; index : uint;
                                blocks : table<LLVMOpaqueValue?>) : bool {
-    let linkage = LLVMGetLinkage(fn)
-    let is_local = (linkage == LLVMLinkage.LLVMInternalLinkage
-        || linkage == LLVMLinkage.LLVMPrivateLinkage)
     var use = LLVMGetFirstUse(fn)
-    return false if (!is_local || use == null)
+    return false if (!is_local_linkage(fn) || use == null)
     while (use != null) {
         let call = LLVMGetUser(use)
         let direct = LLVMIsACallInst(call) != null && LLVMGetCalledValue(call) == fn
@@ -8937,7 +8935,58 @@ def public optimize_llvm_module(target : JitTarget; opt_level : uint; size_level
     }
 }
 
+//! the linkage an externalized implementation goes back to
+struct private ExternalizedImpl {
+    fn : LLVMOpaqueValue?
+    linkage : LLVMLinkage
+}
+
+//! the passes that read every caller of a private function, and the
+//! cleanup they need first
+let private CALLER_FACT_PASSES = ("inferattrs,"
+    + "function(lower-expect,simplifycfg,sroa<modify-cfg>,early-cse),"
+    + "ipsccp,globalopt,deadargelim")
+
 [macro_function]
+def private run_module_passes(passes : string; tm : LLVMTargetMachineRef;
+                              pbopts : LLVMOpaquePassBuilderOptions?) {
+    let error = run_passes_error(g_mod, passes, tm, pbopts)
+    if (!empty(error)) {
+        panic("LLVM {error}")
+    }
+}
+
+//! an implementation LLVM inlines or not by its cost
+def private is_cost_inlined_impl(fn : LLVMOpaqueValue?) : bool => (
+    fn_string_attr(fn, JIT_IMPL_ATTR) != null
+    && !has_enum_attr(fn, "alwaysinline") && !has_enum_attr(fn, "noinline"))
+
+[macro_function, arch(at="../ARCHITECTURE_JIT_ENTRY.md#one-caller-inlining")]
+def private externalize_one_use_impls() : array<ExternalizedImpl> {
+    var impls : array<ExternalizedImpl>
+    var fn = LLVMGetFirstFunction(g_mod)
+    while (fn != null) {
+        let use = LLVMGetFirstUse(fn)
+        let one_use = use != null && LLVMGetNextUse(use) == null
+        if (one_use && is_local_linkage(fn) && is_cost_inlined_impl(fn)) {
+            impls |> push(ExternalizedImpl(fn = fn, linkage = LLVMGetLinkage(fn)))
+            LLVMSetLinkage(fn, LLVMLinkage.LLVMExternalLinkage)
+            LLVMSetVisibility(fn, LLVMVisibility.LLVMHiddenVisibility)
+        }
+        fn = LLVMGetNextFunction(fn)
+    }
+    return <- impls
+}
+
+[macro_function]
+def private restore_impl_linkage(impls : array<ExternalizedImpl>) {
+    for (impl in impls) {
+        LLVMSetVisibility(impl.fn, LLVMVisibility.LLVMDefaultVisibility)
+        LLVMSetLinkage(impl.fn, impl.linkage)
+    }
+}
+
+[macro_function, arch(at="../ARCHITECTURE_JIT_ENTRY.md#one-caller-inlining")]
 def public run_pass_pipeline(target : JitTarget; opt_level : uint; size_level : uint;
                              inline_threshold : uint; use_host_cpu, in_memory : bool;
                              sanitize : JitSanitize) {
@@ -8957,14 +9006,14 @@ def public run_pass_pipeline(target : JitTarget; opt_level : uint; size_level : 
         if (sanitize.address) {
             mark_sanitize_address(g_mod)
         }
-        let err = LLVMRunPasses(g_mod, pipeline, targetMachine, pbopts)
-        if (err != null) {
-            let msg = LLVMGetErrorMessage(err)
-            // String interpolation copies bytes into a fresh daslang-heap string,
-            // so panic_text outlives the LLVM-owned msg buffer.
-            let panic_text = "LLVM pass run failed: {msg}"
-            LLVMDisposeErrorMessage(msg)
-            panic(panic_text)
+        if (opt_level > 0u && size_level == 0u) {
+            run_module_passes(CALLER_FACT_PASSES, targetMachine, pbopts)
+            let impls <- externalize_one_use_impls()
+            run_module_passes(pipeline, targetMachine, pbopts)
+            restore_impl_linkage(impls)
+            run_module_passes("globaldce", targetMachine, pbopts)
+        } else {
+            run_module_passes(pipeline, targetMachine, pbopts)
         }
         let kernel_error = stamped_kernel_call_error(g_mod)
         if (!empty(kernel_error)) {
