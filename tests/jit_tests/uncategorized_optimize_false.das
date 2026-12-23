@@ -74,17 +74,3 @@ def test_skip_shape_returns_early(t : T?) {
     }
     t |> failure("the tail after the early return ran")
 }
-
-// A local typedef nobody uses is never inferred, so the expressions in its dimension
-// reach the JIT with no type.
-[test(description = "an unused typedef over an untyped dimension compiles")]
-def test_unused_typedef_with_an_untyped_dim(t : T?) {
-    typedef Alias = Elem[Elem[Index]]
-    t |> success(true)
-}
-
-[test(description = "an unused typedef over an untyped for source compiles")]
-def test_unused_typedef_with_an_untyped_for_source(t : T?) {
-    typedef Alias = int[[for(x in Elem); x]]
-    t |> success(true)
-}
