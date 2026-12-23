@@ -441,6 +441,7 @@ namespace das
         shared_ptr<NodeAllocator>   newCode;
         Context * context = nullptr;
         int totalNodes = 0;
+        SimNodeRelocator () { readsNames = false; }
         virtual SimNode * visit ( SimNode * node ) override {
             totalNodes ++;
             return node->copyNode(*context, newCode.get());

@@ -275,6 +275,7 @@ namespace das
         virtual void sub ( SimNode ** nodes, uint32_t count, const char * );
         virtual SimNode * sub ( SimNode * node, const char * /* opN */ = "subexpr" ) { return node->visit(*this); }
         virtual SimNode * visit ( SimNode * node ) { return node; }
+        bool readsNames = true;
     };
 
     void printSimNode ( TextWriter & ss, Context * context, SimNode * node, bool debugHash=false );
