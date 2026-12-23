@@ -7,6 +7,7 @@ module _metal_mul_cells shared public
 require dastest/testing_boost public
 require _metal4_probe
 require _compares   // nan_wide_diff
+require _mul_planes
 require dasllama/dasllama_metal_mul
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_convert
@@ -22,85 +23,21 @@ require math
 struct Plane {
     d : int64
     n : int64
-    blocks : array<uint8>       //! q8: 34 bytes a 32-block, the scale's half then the codes; a k plane's quants
+    blocks : array<uint8>       //! q8: the file's own blocks; a k plane's quants
     scales : array<uint8>       //! a k plane's, in their Metal form
     w : array<float>            //! the same weights as floats
 }
 
-def private mix(i : uint) : uint {
-    var h = i * 2654435761u
-    h = (h ^ (h >> 15u)) * 2246822519u
-    return h ^ (h >> 13u)
-}
-
-def make_q8_plane(d, n : int64; salt : uint) : Plane {
-    var p = Plane(d = d, n = n)
-    let nb = d * n / 32l
-    p.blocks |> resize(nb * 34l)
-    p.w |> resize(d * n)
-    for (b in range64(nb)) {
-        let half = f32_to_f16(0.002 + 0.004 * float(mix(uint(b) + salt) & 255u) / 255.0)
-        p.blocks[b * 34l] = uint8(half & 255u)
-        p.blocks[b * 34l + 1l] = uint8(half >> 8u)
-        let s = f16_to_f32(half)
-        for (i in range64(32l)) {
-            let q = int(mix(uint(b * 32l + i) ^ salt) % 255u) - 127
-            p.blocks[b * 34l + 2l + i] = uint8(q & 255)
-            p.w[b * 32l + i] = float(q) * s
-        }
-    }
-    return <- p
-}
-
-def private put_half(var to : array<uint8>; at : int64; v : float) {
-    let half = f32_to_f16(v)
-    to[at] = uint8(half & 255u)
-    to[at + 1l] = uint8(half >> 8u)
-}
-
-//! where a disk block keeps the halves that scale it, one group of them a scale unit; the other bits may be anything
-struct private DiskScales {
-    at : array<int64>           //! the plain ones
-    mins : array<int64>         //! ... and those a value starts from, seven times the size
-}
-
-def private disk_scales(f : KqFmt) : DiskScales {
-    let last = kq_disk_bytes(f, kq_group_elems(f)) - 2l
-    if (f == KqFmt.k4 || f == KqFmt.k5) return <- DiskScales(at <- [0l], mins <- [2l])
-    if (f == KqFmt.k2) return <- DiskScales(at <- [80l], mins <- [82l])
-    if (f == KqFmt.k6 || f == KqFmt.k3 || f == KqFmt.tq2 || f == KqFmt.tq1) return <- DiskScales(at <- [last])
-    if (f == KqFmt.q51) return <- DiskScales(at <- [0l], mins <- [2l])
-    if (f == KqFmt.q40 || f == KqFmt.iq4nl) return <- DiskScales(at <- [for (b in range64(8l)); b * 18l])
-    return <- f == KqFmt.iq1m ? DiskScales() : DiskScales(at <- [0l])
-}
-
-//! random GGUF blocks, baked for the GPU and read as floats by the loader's own reader
+//! random GGUF blocks, baked for the GPU where it does not read them as they lie
 def make_k_plane(f : KqFmt; d, n : int64; salt : uint) : Plane {
+    var file <- random_blocks(f, d, n, salt)
     var p = Plane(d = d, n = n)
-    var inscope disk <- [for (i in range64(kq_disk_bytes(f, d * n))); uint8(mix(uint(i) * 5u + salt) & 255u)]
-    let group = kq_disk_bytes(f, kq_group_elems(f))
-    let where_ <- disk_scales(f)
-    for (b in range64(d * n / kq_group_elems(f))) {
-        let v = 0.0002 + 0.0004 * float(mix(uint(b) + salt) & 255u) / 255.0
-        for (at in where_.at) {
-            put_half(disk, b * group + at, v)
-        }
-        for (at in where_.mins) {
-            put_half(disk, b * group + at, v * 7.0)
-        }
-        if (f == KqFmt.iq1m) {                  // its half is cut in four, a piece on top of each scale word
-            let bits = f32_to_f16(v)
-            for (k in range64(4l)) {
-                let at = b * group + 49l + k * 2l
-                disk[at] = uint8((uint(disk[at]) & 15u) | (((bits >> uint(k * 4l)) & 15u) << 4u))
-            }
-        }
+    p.w <- file.w
+    if (metal_reads_disk(f)) {
+        p.blocks <- file.disk
+    } else {
+        bake_metal_plane(f, unsafe(addr<uint8 const?>(file.disk[0])), d * n, p.blocks, p.scales)
     }
-    var inscope m = GGUFMeta()
-    m.tensors |> emplace(GGUFTensorInfo(name = "w", ggml_type = kq_ggml_type(f), n_elem = d * n))
-    p.w |> resize(d * n)
-    gguf_read_tensor_f32(m, disk, "w", p.w, 0l, d * n)
-    bake_metal_plane(f, unsafe(addr<uint8 const?>(disk[0])), d * n, p.blocks, p.scales)
     return <- p
 }
 
@@ -128,11 +65,8 @@ def private make_mlx_plane(f : KqFmt; d, n : int64; salt : uint) : Plane {
 
 def make_plane(f : KqFmt; d, n : int64; salt : uint) : Plane {
     return <- make_mlx_plane(f, d, n, salt) if (kq_mlx_affine(f))
-    return <- f == KqFmt.q8 ? make_q8_plane(d, n, salt) : make_k_plane(f, d, n, salt)
+    return <- make_k_plane(f, d, n, salt)
 }
-
-def make_rows(rows, n : int64; salt : uint) : array<float> =>
-    <- [for (i in range64(rows * n)); f16_to_f32(f32_to_f16(float(mix(uint(i) * 3u + salt) & 1023u) / 512.0 - 1.0))]
 
 def span_of(k : MetalKit; bytes : uint64) : MetalSpan => MetalSpan(buf = metal_new_buffer(k.dev, bytes))
 
@@ -142,23 +76,6 @@ def private fill(s : MetalSpan; src : array<auto(TT)>) {
     unsafe {
         memcpy(metal_buffer_contents(s.buf), addr(src[0]), uint64(long_length(src)) * uint64(typeinfo sizeof(src[0])))
     }
-}
-
-//! the largest difference of any row from the CPU's, over the size of that sum's terms
-def private worst(p : Plane; x : array<float>; rows, stride : int64; y : float?) : float {
-    var far = 0.0
-    for (r in range64(rows)) {
-        for (i in range64(p.d)) {
-            var sum, size = 0.0
-            for (j in range64(p.n)) {
-                let v = p.w[i * p.n + j] * x[r * p.n + j]
-                sum += v
-                size += v * v
-            }
-            far = max(far, nan_wide_diff(unsafe(y[r * stride + i]), sum) / (sqrt(size) + 1.0e-6))
-        }
-    }
-    return far
 }
 
 def private in_pass(k : MetalKit; blk : block<(enc : MetalComputeEncoder?) : void>) {
@@ -197,8 +114,8 @@ def run_cell(t : T?; k : MetalKit; f : KqFmt; rows : int64; d, n : int64; decode
         fence(enc)
         encode_muls(enc, k, plans, sites, n, mx, scratch)
     }
-    let e0 = worst(p0, x, rows, stride, floats(ys[0]))
-    let e1 = worst(p1, x, rows, stride, floats(ys[1]))
+    let e0 = worst(p0.w, d, n, x, rows, stride, floats(ys[0]))
+    let e1 = worst(p1.w, d, n, x, rows, stride, floats(ys[1]))
     t |> success(e0 < 5.0e-3 && e1 < 5.0e-3, "{say}: off by {e0} and {e1}")
     for (s in spans) {
         metal_release(s.buf)
@@ -388,7 +305,7 @@ def private run_fused(t : T?; k : MetalKit; f : KqFmt) {
         fused_add(enc, k, spans[0], spans[2], n, mul_site(plane_of(f, a), d, spans[2], d))
         fused_gate(enc, k, spans[0], spans[1], spans[5], n, 1.0e-5, plane_of(f, a), plane_of(f, b), d, spans[6])
     }
-    t |> success(worst(a.p, normed, 1l, d, floats(spans[3])) < 5.0e-3 && worst(b.p, normed, 1l, d, floats(spans[4])) < 5.0e-3, "{f}: norm and multiply")
+    t |> success(worst(a.p.w, d, n, normed, 1l, d, floats(spans[3])) < 5.0e-3 && worst(b.p.w, d, n, normed, 1l, d, floats(spans[4])) < 5.0e-3, "{f}: norm and multiply")
     var far, gap = 0.0
     for (i in range64(d)) {
         var plain, gate, up = 0.0
