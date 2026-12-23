@@ -830,6 +830,16 @@ def classify_global_access(fn : Function?; mod : Module?; tracked : table<string
 def classify_field_access(fn : Function?; mod : Module?; st : StructurePtr; tracked : table<string>) : AccessResult =>
     <- classify_access(fn, mod, st, tracked, true)
 
+def for_each_own_method(st : StructurePtr; mod : Module?; blk : block<(var fn : Function?) : void>) {
+    for (fld in st.fields) {
+        mod |> for_each_function("{st.name}`{fld.name}") $(var fn) {
+            if (!empty(fn.arguments) && fn.arguments[0]._type.structType == st) {
+                invoke(blk, fn)
+            }
+        }
+    }
+}
+
 //! the lensed class `st`'s kernel method - a method of `mod` annotated `kernel_ann` - the body the classifier walks: `want` names
 //! the method of a multi-kernel class, a trailing '*' making it a prefix; "" counts every kernel method in `nmatch` and answers the first
 def find_kernel_fn(st : StructurePtr; mod : Module?; kernel_ann, want : string; var nmatch : int&) : Function? {
@@ -837,19 +847,17 @@ def find_kernel_fn(st : StructurePtr; mod : Module?; kernel_ann, want : string; 
     let byPrefix = want |> ends_with("*")
     let stem = byPrefix ? chop(want, 0, length(want) - 1) : want
     let wanted = empty(want) ? "" : "{st.name}`{stem}"
-    mod |> for_each_function("") $(fn) {
-        if (!empty(fn.arguments) && fn.arguments[0]._type.structType == st) {
-            for (ann in fn.annotations) {
-                if (ann.annotation.name == kernel_ann) {
-                    if (empty(wanted)) {
-                        nmatch++
-                        if (kfn == null) {
-                            kfn = fn
-                        }
-                    } elif (byPrefix ? ("{fn.name}" |> starts_with(wanted)) : fn.name == wanted) {
-                        nmatch++
+    for_each_own_method(st, mod) $(fn) {
+        for (ann in fn.annotations) {
+            if (ann.annotation.name == kernel_ann) {
+                if (empty(wanted)) {
+                    nmatch++
+                    if (kfn == null) {
                         kfn = fn
                     }
+                } elif (byPrefix ? ("{fn.name}" |> starts_with(wanted)) : fn.name == wanted) {
+                    nmatch++
+                    kfn = fn
                 }
             }
         }
