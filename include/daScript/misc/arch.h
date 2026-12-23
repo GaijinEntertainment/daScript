@@ -7,3 +7,9 @@
 #elif defined(__i386__) || defined(__i386) || defined(_M_IX86)
     #define DAS_ARCH_X86 1
 #endif
+
+#if defined(_WIN32) && defined(DAS_ARCH_X64) && !defined(_GAMING_XBOX) && !defined(_DURANGO)
+    #define DAS_WIN64 1
+#else
+    #define DAS_WIN64 0
+#endif
