@@ -18,6 +18,7 @@ namespace das {
             string      name;
             string      typeName;
             uint32_t            hash;
+            uint32_t            source;
             mutable uint32_t    candidates;
         };
         struct NodeEntry {
@@ -70,7 +71,7 @@ namespace das {
                 if ( nm.hash==hash && nm.name==name && nm.typeName==typeName ) return nameSlots[slot] - 1;
             }
             uint32_t id = uint32_t(names.size());
-            names.push_back({string(name, nameLength), string(typeName, typeLength), hash, ~0u});
+            names.push_back({string(name, nameLength), string(typeName, typeLength), hash, fusionSourceId(name), ~0u});
             nameSlots[slot] = id + 1;
             if ( names.size() * 2 > nameSlots.size() ) {
                 nameSlots.assign(nameSlots.size() * 2, 0);
@@ -141,6 +142,10 @@ namespace das {
             NameCollector collector(*this, node);
             node->visit(collector);
         }
+        uint32_t sourceOf ( SimNode * node ) const {
+            auto nm = find(node);
+            return nm ? nm->source : 0;
+        }
         bool find ( SimNode * node, const char * & name, const char * & typeName ) const {
             auto nm = find(node);
             if ( !nm ) return false;
@@ -157,6 +162,10 @@ namespace das {
         }
 #endif
     };
+
+    uint32_t FusionPoint::sourceOf ( const SimNodeInfoLookup & info, SimNode * node ) {
+        return info.sourceOf(node);
+    }
 
     bool FusionPoint::is ( const SimNodeInfoLookup & info, SimNode * node, const char * name ) {
         const char * nodeName, * nodeType;
