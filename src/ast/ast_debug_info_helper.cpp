@@ -324,6 +324,35 @@ namespace das {
         return makeFunctionDebugInfo(fakeFunc, unique);
     }
 
+    template <typename VarT>
+    static VarInfo * makeVarInfo ( DebugInfoHelper & helper, const string & mangledName, const VarT & var, uint32_t offset ) {
+        auto & cached = helper.vmn2v[mangledName];
+        if ( cached ) return cached;
+        auto & debugInfo = helper.debugInfo;
+        VarInfo * vi = debugInfo->makeNode<VarInfo>();
+        cached = vi;
+        helper.makeTypeInfo(vi, var.type);
+        vi->name = debugInfo->allocateCachedName(var.name);
+        vi->offset = offset;
+        vi->annotation_arguments = helper.makeAnnotationArguments(var.annotation, vi->annotation_argument_count);
+        if ( var.init && var.init->constexpression ) {
+            if ( var.init->rtti_isStringConstant() ) {
+                auto sval = static_cast<ExprConstString*>(var.init);
+                vi->sValue = debugInfo->allocateCachedName(sval->text);
+            } else if ( var.init->rtti_isConstant() ) {
+                auto cval = static_cast<ExprConst*>(var.init);
+                vi->value = cval->value;
+            } else {
+                vi->value = v_zero();
+            }
+            vi->flags |= TypeInfo::flag_hasInitValue;
+        } else {
+            vi->value = v_zero();
+        }
+        vi->hash = hash_blockz64((uint8_t *)mangledName.c_str());
+        return vi;
+    }
+
     StructInfo * DebugInfoHelper::makeStructureDebugInfo ( const Structure & st ) {
         DAS_VERIFYF(!st.isTemplate,"cannot make debug info for template structure %s", st.name.c_str());
         string mangledName = st.getMangledName();
@@ -342,9 +371,10 @@ namespace das {
         sti->count = (uint32_t) st.fields.size();
         sti->size = st.getSizeOf();
         sti->fields = (VarInfo **) debugInfo->allocate( sizeof(VarInfo *) * sti->count );
+        string fieldPrefix = mangledName + " field ";
         for ( uint32_t i=0, is=sti->count; i!=is; ++i ) {
             auto & var = st.fields[i];
-            VarInfo * vi = makeVariableDebugInfo(st, var);
+            VarInfo * vi = makeVarInfo(*this, fieldPrefix + var.name, var, var.offset);
             if (var.privateField) {
                 vi->flags |= TypeInfo::flag_private;
             }
@@ -504,35 +534,6 @@ namespace das {
         info->hash = hash_blockz64((uint8_t *)mangledName.c_str());
         debugInfo->lookup[info->hash] = info;
         return info;
-    }
-
-    template <typename VarT>
-    static VarInfo * makeVarInfo ( DebugInfoHelper & helper, const string & mangledName, const VarT & var, uint32_t offset ) {
-        auto & cached = helper.vmn2v[mangledName];
-        if ( cached ) return cached;
-        auto & debugInfo = helper.debugInfo;
-        VarInfo * vi = debugInfo->makeNode<VarInfo>();
-        cached = vi;
-        helper.makeTypeInfo(vi, var.type);
-        vi->name = debugInfo->allocateCachedName(var.name);
-        vi->offset = offset;
-        vi->annotation_arguments = helper.makeAnnotationArguments(var.annotation, vi->annotation_argument_count);
-        if ( var.init && var.init->constexpression ) {
-            if ( var.init->rtti_isStringConstant() ) {
-                auto sval = static_cast<ExprConstString*>(var.init);
-                vi->sValue = debugInfo->allocateCachedName(sval->text);
-            } else if ( var.init->rtti_isConstant() ) {
-                auto cval = static_cast<ExprConst*>(var.init);
-                vi->value = cval->value;
-            } else {
-                vi->value = v_zero();
-            }
-            vi->flags |= TypeInfo::flag_hasInitValue;
-        } else {
-            vi->value = v_zero();
-        }
-        vi->hash = hash_blockz64((uint8_t *)mangledName.c_str());
-        return vi;
     }
 
     VarInfo * DebugInfoHelper::makeVariableDebugInfo ( const Structure & st, const Structure::FieldDeclaration & var ) {
