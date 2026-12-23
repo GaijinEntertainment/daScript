@@ -420,11 +420,15 @@ SET(DAS_UTILS_TO_TEST
     watchdog/tests
 )
 
+set(_utils_tests_grammar "")
+if(NOT DAS_TREE_SITTER_DISABLED)
+    set(_utils_tests_grammar tree_sitter_daslang)
+endif()
 FOREACH(_das ${DAS_UTILS_TO_TEST})
     LIST(APPEND _run_utils_tests
         COMMAND ${CMAKE_COMMAND} -E echo "Running tests ${_das}"
         COMMAND daslang ${PROJECT_SOURCE_DIR}/dastest/dastest.das -- --color --failures-only --test ${PROJECT_SOURCE_DIR}/utils/${_das}
-        DEPENDS tree_sitter_daslang
+        DEPENDS ${_utils_tests_grammar}
     )
 ENDFOREACH()
 
@@ -448,7 +452,7 @@ add_das_target(run_utils_tests
 # what the suites run against. preflight builds this target and runs the suites itself, beside
 # its other lanes, from the list below: a line is `test <path>` or `compile <path>`
 add_custom_target(run_utils_tests_products)
-add_dependencies(run_utils_tests_products daslang tree_sitter_daslang das_shipped_exes)
+add_dependencies(run_utils_tests_products daslang ${_utils_tests_grammar} das_shipped_exes)
 add_dependencies(run_utils_tests run_utils_tests_products)
 set(_utils_tests_list "")
 foreach(_das ${DAS_UTILS_TO_TEST})
