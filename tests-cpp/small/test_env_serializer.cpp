@@ -194,6 +194,20 @@ TEST_CASE("env serializer: a changed builtin module is not served from the cache
 #endif
 
 #ifndef ENV_SER_SKIP_DEBUGGER_TEST
+TEST_CASE("module reset: the debugger installs again after a reset") {
+    for ( int install = 0; install != 2; ++install ) {
+        CAPTURE(install);
+        {
+            TextWriter logs;
+            ModuleGroup libGroup;
+            auto program = compileFixture("/tests-cpp/small/test_env_serializer_debug.das", logs, libGroup);
+            CHECK(program != nullptr);
+            CHECK_FALSE((program && program->failed()));
+        }
+        Module::Reset(true);
+    }
+}
+
 // MUST BE THE LAST TEST CASE IN THIS FILE: compiling the debugger promotes
 // daslib/debug into the environment, and from then on every compile in this
 // process runs with module-cache serialization force-disabled (that's the semantic —

@@ -61,6 +61,7 @@ namespace das {
     DAS_API void installDebugAgent ( DebugAgentPtr newAgent, const char * category, LineInfoArg * at, Context * context );
     DAS_API void installThreadLocalDebugAgent ( DebugAgentPtr newAgent, LineInfoArg * at, Context * context );
     DAS_API void shutdownDebugAgent();
+    DAS_API void shutdownDebuggers();
     DAS_API void shutdownThreadLocalDebugAgent();
     DAS_API void deleteDebugAgent ( const char * category, LineInfoArg * at, Context * context );
     DAS_API void forkDebugAgentContext ( Func exFn, Context * context, LineInfoArg * lineinfo );

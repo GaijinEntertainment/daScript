@@ -1579,7 +1579,6 @@ namespace das {
     uint64_t debuggerThreadStarted ( Context & context );
     bool debuggerThreadWait ( uint64_t generation );
     void debuggerThreadFinished ( uint64_t generation );
-    void shutdownDebuggers ( );
 
     void new_debugger_thread ( const Block & lambda, Context * context, LineInfoArg * lineinfo ) {
         shared_ptr<Context> forkContext;

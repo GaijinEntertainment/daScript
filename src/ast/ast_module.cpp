@@ -355,7 +355,10 @@ namespace das {
     }
 
     void Module::Reset(bool debAg) {
-        if ( debAg ) shutdownDebugAgent();
+        if ( debAg ) {
+            shutdownDebuggers();
+            shutdownDebugAgent();
+        }
         auto m = daScriptEnvironment::getBound()->modules;
         while ( m ) {
             auto pM = m;
