@@ -31,7 +31,6 @@ let private IMAGE = ImageKind(family = "qwen35", version = 1ul)     //!< the ver
 let private WINDOW = 2048l              //! the rows of one prefill pass
 let private SEGMENTS = 8l               //! the streams of one
 let private LAYERS_A_COMMIT = 4l        //! the GPU starts on a pass's first layers while the rest is encoded
-let private MAX_DIM = 4096l             //! the widest row the norm kernels' threadgroups hold
 let private TILE_KEYS = 16l             //! the fewest keys the tiled attention walks: a shorter stream's rows go one by one, as a decode step's do
 let private HEAD = 256l                 //! the one width of an attention head this family has
 let private HALVES = HEAD / 128l        //! the attention's partial sums are kept in heads of 128
@@ -154,6 +153,12 @@ struct private LayerPlans {
     gate_up : array<MulPlan>
     down : array<MulPlan>
 }
+
+//! the threads that norm a step's row of `n` values
+def private norm_threads(n : int64) : int64 => n > ADD_RMS_MAX_DIM ? 1024l : 256l
+
+//! the widest row the fused kernels read
+def private widest(s : Qwen35Shape) : int64 => max(s.dim, max(q_dim(s), value_dim(s)))
 
 //! the width of a layer's output weights' rows
 def private out_width(s : Qwen35Shape; deltanet : bool) : int64 => deltanet ? value_dim(s) : q_dim(s)
@@ -455,7 +460,7 @@ class Qwen35Metal : LlmModel {
     def add_norm(x, add, norm, y : MetalSpan; rows : int64) {
         use_kernel(enc, k, "metal_add_rms")
         bind(enc, 0, (x, add, norm, y, GkAddRmsArgs(dim = uint(shape.dim), add_on = 1u, eps = shape.eps, ascale = 1.0)))
-        go(enc, 256l, rows, 1l)
+        go(enc, norm_threads(shape.dim), rows, 1l)
     }
 
     //! a pass's plans, one set a kind of layer
@@ -753,11 +758,11 @@ class Qwen35Metal : LlmModel {
         metal_dispatch_threadgroups(enc, uint3(uint(sp.tiles), uint(shape.heads), uint(sp.nsplit)), uint3(128u, 1u, 1u))
     }
 
-    def add_norm_half(x, add, norm : MetalSpan; to : MulX; rows : int64) {
+    def add_norm_half(x, add, norm : MetalSpan; to : MulX; rows : int64; threads : int64 = 256l) {
         use_kernel(enc, k, "metal_add_rms_hx")
         bind(enc, 0, (x, add, norm, to.f32))
         bind(enc, 12, (to.half, GkAddRmsArgs(dim = uint(shape.dim), add_on = 1u, eps = shape.eps, ascale = 1.0)))
-        go(enc, 256l, rows, 1l)
+        go(enc, threads, rows, 1l)
         fence(enc)
     }
 
@@ -983,7 +988,7 @@ class Qwen35Metal : LlmModel {
             bind_norm(d.x, norm, d.normed.f32)
             bind(enc, 5, (d.normed.half, d.normed.grouped, d.normed.sums))
         }
-        go(enc, 256l, rows, 1l)
+        go(enc, norm_threads(shape.dim), rows, 1l)
         fence(enc)
     }
 
@@ -1091,7 +1096,7 @@ class Qwen35Metal : LlmModel {
     //! x takes `d.out`, and its norm under `norm` goes to `d.normed` in the forms `rows` rows are multiplied in
     def step_add_norm(norm : MetalSpan; rows : int64) {
         if (rows <= 2l && halves) {
-            add_norm_half(d.x, d.out, norm, d.normed, rows)
+            add_norm_half(d.x, d.out, norm, d.normed, rows, norm_threads(shape.dim))
             return
         }
         if (rows <= 2l) {
@@ -1102,7 +1107,7 @@ class Qwen35Metal : LlmModel {
             bind(enc, 12, d.normed.half)
             bind(enc, 14, (d.normed.grouped, d.normed.sums,
                 GkAddRmsArgs(dim = uint(shape.dim), add_on = 1u, eps = shape.eps, ascale = 1.0)))
-            go(enc, 256l, rows, 1l)
+            go(enc, norm_threads(shape.dim), rows, 1l)
         }
         fence(enc)
     }
@@ -1226,7 +1231,6 @@ def private refuse_file(f : Qwen35File) : string {
     let s & = unsafe(f.shape)
     if (!box_has_matrix_unit()) return "this GPU has no matrix unit"
     if (s.head != HEAD) return "a head of {s.head} values: {HEAD} is served"
-    if (s.dim > MAX_DIM || q_dim(s) > MAX_DIM) return "rows of {max(s.dim, q_dim(s))} values: up to {MAX_DIM} are served"
     if (s.heads % s.kv_heads != 0l) return "{s.heads} heads over {s.kv_heads}"
     if (s.state != 128l) return "deltanet states {s.state} wide: 128 is served"
     if (s.taps < 2l || s.taps > 8l || s.value_heads % s.key_heads != 0l) return "deltanets of {s.taps} taps and {s.value_heads} heads over {s.key_heads}"
@@ -1270,6 +1274,7 @@ def private lay_weights(var m : Qwen35Metal) : string {
     m.halves = any(formats) $(f) => mul_has(f).two_half
     m.fused = all(formats) $(f) => metal_fuses(f)
     m.fused &&= all(m.kinds) $(y) => y.gate == y.up
+    m.fused &&= widest(m.shape) <= KQ_FAT_MAX_N
     return ""
 }
 
@@ -1332,6 +1337,9 @@ def private slow_paths(m : Qwen35Metal) : array<string> {
     var out <- missing_lines(formats_of(m.file.weights), gaps)
     if (any(m.kinds) $(y) => y.gate != y.up) {
         out |> push("a layer's gate and up weights are of two formats: one stream's step runs the separate kernels")
+    }
+    if (widest(m.shape) > KQ_FAT_MAX_N) {
+        out |> push("rows of {widest(m.shape)} values, past the fused kernels' {KQ_FAT_MAX_N}: one stream's step runs the separate kernels")
     }
     return <- out
 }
