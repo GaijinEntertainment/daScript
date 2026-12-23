@@ -161,6 +161,12 @@ def private worst(p : Plane; x : array<float>; rows, stride : int64; y : float?)
     return far
 }
 
+def private in_pass(k : MetalKit; blk : block<(enc : MetalComputeEncoder?) : void>) {
+    var inscope gpu = MetalPass()
+    invoke(blk, open_pass(gpu, k))
+    await_pass(gpu)
+}
+
 def run_cell(t : T?; k : MetalKit; f : KqFmt; rows : int64; d, n : int64; decode, x_free : bool; box : BoxPicks; want : array<MulForm>) {
     let a = mul_ask(f, d, n, rows, decode, x_free)
     let plans <- [for (_ in range(2)); pick_mul(a, box)]
@@ -186,20 +192,14 @@ def run_cell(t : T?; k : MetalKit; f : KqFmt; rows : int64; d, n : int64; decode
         fill(ss[1], p1.scales)
     }
     let sites <- [for (w, s, y in ws, ss, ys); mul_site(metal_plane(f, w, s, d * n), d, y, stride)]
-    var cb = metal_new_command_buffer(k.queue)
-    var enc = metal_new_compute_encoder_concurrent(cb)
-    encode_convert(enc, k, plans[0], decode ? 8l : pad, n, mx)
-    fence(enc)
-    encode_muls(enc, k, plans, sites, n, mx, scratch)
-    metal_end_encoding(enc)
-    metal_commit(cb)
-    metal_wait_until_completed(cb)
-    t |> success(!metal_command_buffer_failed(cb), "{say}: {metal_command_buffer_error(cb)}")
+    in_pass(k) $(enc) {
+        encode_convert(enc, k, plans[0], decode ? 8l : pad, n, mx)
+        fence(enc)
+        encode_muls(enc, k, plans, sites, n, mx, scratch)
+    }
     let e0 = worst(p0, x, rows, stride, floats(ys[0]))
     let e1 = worst(p1, x, rows, stride, floats(ys[1]))
     t |> success(e0 < 5.0e-3 && e1 < 5.0e-3, "{say}: off by {e0} and {e1}")
-    metal_release(enc)
-    metal_release(cb)
     for (s in spans) {
         metal_release(s.buf)
     }
@@ -220,6 +220,35 @@ def private with_kit(t : T?; f : KqFmt; blk : block<(k : MetalKit) : void>) {
     kit_add_format(k, f)
     t |> equal(k.err, "")
     invoke(blk, k)
+}
+
+//! rows copied by a pass that is sent, not waited for, are there for the pass sent behind it; a wait takes both out
+def run_passes(t : T?) {
+    with_kit(t, KqFmt.q8) $(k) {
+        let n = 1000l
+        var x <- make_rows(1l, n + 1l, 5u)
+        let spans <- [for (_ in range(3)); span_of(k, uint64(n + 1l) * 4ul)]
+        fill(spans[0], x)
+        fill(spans[2], [for (_ in range64(n + 1l)); -7.0])
+        var inscope gpu = MetalPass()
+        copy_row(open_pass(gpu, k), k, spans[0], spans[1], n + 1l)
+        send_pass(gpu)
+        copy_row(open_pass(gpu, k), k, spans[1] + 4ul, spans[2], n)
+        send_pass(gpu)
+        t |> equal(length(gpu.sent), 2)
+        land(gpu.sent)
+        t |> equal(length(gpu.sent), 0)
+        for (i in range64(n)) {
+            if (unsafe(floats(spans[2])[i]) != x[i + 1l]) {
+                t |> failure("float {i} of the copied row")
+                break
+            }
+        }
+        t |> equal(unsafe(floats(spans[2])[n]), -7.0, "past the row")
+        for (s in spans) {
+            metal_release(s.buf)
+        }
+    }
 }
 
 //! every q8 form the picker names, two planes side by side over one x, against the CPU's sums
@@ -287,18 +316,6 @@ def run_every_format(t : T?) {
     }
 }
 
-def private in_pass(t : T?; k : MetalKit; say : string; blk : block<(enc : MetalComputeEncoder?) : void>) {
-    var cb = metal_new_command_buffer(k.queue)
-    var enc = metal_new_compute_encoder_concurrent(cb)
-    invoke(blk, enc)
-    metal_end_encoding(enc)
-    metal_commit(cb)
-    metal_wait_until_completed(cb)
-    t |> success(!metal_command_buffer_failed(cb), "{say}: {metal_command_buffer_error(cb)}")
-    metal_release(enc)
-    metal_release(cb)
-}
-
 struct private Loaded {
     p : Plane
     w : MetalSpan
@@ -331,7 +348,7 @@ def private run_table_rows(t : T?; k : MetalKit; f : KqFmt) {
     let tok = span_of(k, 64ul)
     let x = span_of(k, uint64(n * 4l) * 4ul)
     fill(tok, ids)
-    in_pass(t, k, "{f} table") $(enc) {
+    in_pass(k) $(enc) {
         encode_table_rows(enc, k, plane_of(f, l), tok, x, n, 4l)
     }
     var far = 0.0
@@ -365,7 +382,7 @@ def private run_fused(t : T?; k : MetalKit; f : KqFmt) {
     fill(spans[0], x)
     fill(spans[1], norm)
     fill(spans[2], base)
-    in_pass(t, k, "{f} fused") $(enc) {
+    in_pass(k) $(enc) {
         let sites <- [mul_site(plane_of(f, a), d, spans[3], d), mul_site(plane_of(f, b), d, spans[4], d)]
         fused_norm(enc, k, spans[0], spans[1], n, 1.0e-5, sites)
         fused_add(enc, k, spans[0], spans[2], n, mul_site(plane_of(f, a), d, spans[2], d))

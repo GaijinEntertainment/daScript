@@ -9,6 +9,7 @@ require dasllama/dasllama_lint public
 require metal/das_metal_boost public
 require dasllama/dasllama_common   // the box profile's metal_* rows
 require dasllama/dasllama_convert   // kq_transcode_units
+require dasllama/dasllama_env   // g_env_metal: how long idle weights stay wired
 require dasllama/dasllama_gguf   // kq_disk_bytes
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_layout   // a scale plane's Metal form
@@ -32,7 +33,9 @@ require dasllama/dasllama_par
 //!     bake_metal_plane(f, disk, weights, quants, scales)          // into the image, unless metal_reads_disk(f)
 //!     let w = metal_plane(f, quants_at, scales_at, weights)
 //!     let plan <- pick_mul(mul_ask(f, d, n, rows), box_picks())   // plan.missing: say it, missing_words has the words
+//!     var enc = open_pass(gpu, k)                                 // one MetalPass a driver
 //!     encode_muls(enc, k, plans, sites, n, x, scratch)            // scratch: mul_scratch(plan) bytes a site
+//!     await_pass(gpu)                                             // or send_pass, and land(gpu.sent) later
 //!
 //! A new format is a `kq_desc` row, a new kernel a class with its `KernelRole`'s name.
 
@@ -142,6 +145,72 @@ def fence(enc : MetalComputeEncoder?) {
     metal_memory_barrier(enc)
 }
 
+//! The command buffer being encoded and the ones sent before it. A driver keeps one, and takes `sent` away where a pass is waited
+//! for later
+struct MetalPass {
+    @do_not_delete cb : MetalCommandBuffer?
+    @do_not_delete enc : MetalComputeEncoder?
+    @do_not_delete sent : array<MetalCommandBuffer?>
+    @do_not_delete wired : MetalResidencySet?   //! what every pass keeps in memory a while longer; null = nothing
+}
+
+def finalize(var p : MetalPass) {
+    land(p.sent)
+    if (p.wired != null) {
+        metal_release(p.wired)
+        p.wired = null
+    }
+}
+
+//! the encoder of the next buffer, until `send_pass`
+def open_pass(var p : MetalPass; k : MetalKit) : MetalComputeEncoder? {
+    p.cb = metal_new_command_buffer(k.queue)
+    p.enc = metal_new_compute_encoder_concurrent(p.cb)
+    if (p.wired != null && g_env_metal.heartbeat_s > 0) {
+        metal_residency_set_heartbeat(p.wired, g_env_metal.heartbeat_s)
+    }
+    return p.enc
+}
+
+//! the GPU has it, and nobody waits yet
+def send_pass(var p : MetalPass) {
+    metal_end_encoding(p.enc)
+    metal_release(p.enc)
+    metal_commit(p.cb)
+    p.sent |> push(p.cb)
+    p.cb = null
+    p.enc = null
+}
+
+def await_pass(var p : MetalPass) {
+    send_pass(p)
+    land(p.sent)
+}
+
+//! waits these buffers out; none is no wait
+def land(var cbs : array<MetalCommandBuffer?>) {
+    return if (empty(cbs))
+    metal_wait_until_completed(cbs[length(cbs) - 1])
+    var err = ""
+    for (c in cbs) {
+        if (metal_command_buffer_failed(c) && empty(err)) {
+            err = metal_command_buffer_error(c)
+        }
+        metal_release(c)
+    }
+    cbs |> clear()
+    if (!empty(err)) {
+        panic("dasLLAMA metal: the GPU failed a pass: {err}")
+    }
+}
+
+//! `n` floats
+def copy_row(enc : MetalComputeEncoder?; k : MetalKit; from, to : MetalSpan; n : int64) {
+    use_kernel(enc, k, "metal_copy_row")
+    bind(enc, 0, (from, to, uint(n)))
+    go(enc, 256l, n, 256l)
+}
+
 def box_picks : BoxPicks =>
     BoxPicks(split_q8 = metal_split_k_tgs(), split_kq = metal_split_k_tgs_kq(), split_unpack = metal_split_k_tgs_hmm(),
         q8_narrow_rows = metal_q8_n32_rows(), tall_floor = metal_tall_floor(), unpack_min_grid = metal_devw_min_tgs(),
@@ -158,6 +227,7 @@ def private kit_add_common(var k : MetalKit) {
     race_stems(kit_add, k, metal_half_rows_msl)
     race_stems(kit_add, k, MetalRows8Prep_metal_rows8_prep_msl)
     race_stems(kit_add, k, metal_sk_reduce_msl)
+    race_stems(kit_add, k, metal_copy_row_msl)
 }
 
 //! every kernel there is over planes of format `f`

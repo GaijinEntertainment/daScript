@@ -7,7 +7,6 @@ module llama_metal shared public
 require dasllama/dasllama_lint public
 require dasllama/dasllama_chat_template
 require dasllama/dasllama_common   // the box profile
-require dasllama/dasllama_env   // g_env_metal: how long idle weights stay wired
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_kv_dtype
 require dasllama/dasllama_metal_common   // the route rows
@@ -17,9 +16,9 @@ require dasllama/dasllama_metal_weight_image
 require dasllama/dasllama_sampler
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_mem_plan
+require dasllama_llm/dasllama_slots
 require llama/llama_file
 require daslib/linq
-require daslib/random
 require math
 
 //! Llama on a Metal box with a matrix unit. The weights are the mapped pages of the file, or of the image baked from it; the streams' K/V rows and every
@@ -32,39 +31,7 @@ let private SEGMENTS = 8l               //! the streams of one
 let private LAYERS_A_COMMIT = 4l        //! the GPU starts on a pass's first layers while the rest is encoded
 let private MAX_DIM = 4096l             //! the widest row the norm kernels' threadgroups hold
 let private TILE_KEYS = 16l             //! the fewest keys the tiled attention walks: a shorter stream's rows go one by one, as a decode step's do
-let private LEAST_OPENING = 16l         //! the fewest rows worth taking over from another stream
-let private WORTH_WAITING = 256l        //! ... and worth waiting for while that stream is still on its prompt
-let private TURN_SLACK = 8l             //! the last tokens of a prompt its next turn may write otherwise: the reply's opener
-
-//! a stream's slot. Its rows outlive the stream, for the prompts that open with the same tokens
-struct private Stream {
-    id : int64 = -1l                    //! -1 = the slot is free
-    ask : StreamAsk = StreamAsk()
-    fed : int64                         //! rows in place
-    rows : array<int64>                 //! the token of each, the free slot's too
-    asked : int64                       //! the length of the last prompt
-    head : string                       //! its first words
-    used : int64                        //! when its last stream began or ended, counted in both; 0 = nothing is kept
-    born : int64                        //! ref_time_ticks of the end that kept the rows
-    hits : int64
-    last_hit : int64
-    s : SamplerState = SamplerState()
-}
-
-//! rows of slot `slot` a prompt opens with
-struct private Opening {
-    slot : int64 = -1l
-    rows : int64
-}
-
-def private same_opening(a, b : array<int64>) : int64 {
-    var n = 0l
-    for (x, y in a, b) {
-        break if (x != y)
-        n++
-    }
-    return n
-}
+let private OPENER = 8l                //! the last tokens of a prompt its next turn may write otherwise: the reply's opener
 
 //! one stream's rows in a prefill pass
 struct private Segment {
@@ -265,11 +232,10 @@ class LlamaMetal : LlmModel {
     k : MetalKit
     plan : MemPlan
     said : LlamaText?
-    streams : array<Stream>
+    book : SlotBook
     weights : MetalWeights
     @do_not_delete arena : MetalBuffer?         //! a stream's K plane, then its V plane, stream after stream
     @do_not_delete scratch : MetalBuffer?
-    @do_not_delete wired : MetalResidencySet?
     layers : array<LayerSpans>
     kinds : array<LayerFormats>
     halves : bool                               //! two rows are multiplied as halves, where their format has the kernel
@@ -287,210 +253,56 @@ class LlamaMetal : LlmModel {
     cosines : array<float>                      //! the rope's rows, a position each
     sines : array<float>
     segs : array<Segment>
-    clock : int64                               //! begins and ends so far
-    @do_not_delete cb : MetalCommandBuffer?     //! the pass being encoded
-    @do_not_delete enc : MetalComputeEncoder?
-    @do_not_delete sent : array<MetalCommandBuffer?>
+    gpu : MetalPass
+    @do_not_delete enc : MetalComputeEncoder?   //! the open pass's
 
     def override const info : LlmInfo =>
         LlmInfo(family = "llama", home = "metal", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, keeps_unclosed = true,
             dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW)
     def override const text : LlmText const? => said
     def override const stats : LlmStats => LlmStats(kv_bytes = int64(plan.streams_bytes), on_card = true, kept = "f16 rows, every stream's context set aside")
-    def override const cached_len(prompt : array<int64>) : int64 => best_opening(prompt).rows
-    def override const cache_list : array<CachedPrompt> =>
-        <- [for (st in streams); CachedPrompt(tokens = long_length(st.rows), hits = st.hits, born_at = st.born, last_hit_at = st.last_hit, preview = st.head);
-            where st.id < 0l && !empty(st.rows)]
-    def override cache_clear : CacheDropped {
-        var gone = CacheDropped()
-        for (st in streams) {
-            if (st.id < 0l && !empty(st.rows)) {
-                gone.parked++
-                forget(st)
-            }
-        }
-        return gone
-    }
+    def override const cached_len(prompt : array<int64>) : int64 => best_opening(book, prompt).rows
+    def override const cache_list : array<CachedPrompt> => <- kept_prompts(book)
+    def override cache_clear : CacheDropped => drop_kept(book)
 
     // ===== streams =====
 
-    def const slot_of(id : int64) : int64 {
-        for (st, i in streams, count()) {
-            return int64(i) if (st.id == id)
-        }
-        return -1l
-    }
-
-    def const held(id : int64) : int64 {
-        let at = slot_of(id)
-        if (at < 0l) {
-            panic("llama: stream {id} was never begun")
-        }
-        return at
-    }
-
     def override begin(var ask : StreamAsk) : BeginAnswer {
-        let n = long_length(ask.prompt)
-        return BeginAnswer(state = BeginState.refused, why = "a {n}-token prompt does not fit a context of {plan.ctx}") if (n >= plan.ctx)
-        return BeginAnswer(state = BeginState.refused, why = "an empty prompt") if (n == 0l)
         return BeginAnswer(state = BeginState.refused, why = "this model takes no image or audio") if (!empty(ask.spans))
-        let from = ask.no_cache ? Opening() : best_opening(ask.prompt)
-        return BeginAnswer(state = BeginState.wait) if (!ask.no_cache && opening_on_its_way(ask.prompt, from.rows))
-        let at = slot_for(from)
-        return BeginAnswer(state = BeginState.wait) if (at < 0l)
-        if (from.rows > 0l) {
-            streams[from.slot].hits++
-            streams[from.slot].last_hit = ref_time_ticks()
-            if (at != from.slot) {
-                copy_opening(from, at)
-            }
+        let s = begin_stream(book, ask)
+        if (s.answer.state == BeginState.ok) {
+            take_opening(s)
         }
-        var st & = unsafe(streams[at])
-        st.rows |> resize(from.rows)
-        for (row, tok in st.rows, ask.prompt) {
-            row = tok
-        }
-        st.id = ask.id
-        st.fed = from.rows
-        st.asked = n
-        st.used = ++clock
-        st.s.rng = random_seed(ask.seed != 0 ? ask.seed : 1234)
-        st.s.recent |> clear()
-        st.s.constrain = ask.constraint
-        st.s.constrain_dead = false
-        st.ask <- ask
-        return BeginAnswer(state = BeginState.ok, cached = from.rows)
-    }
-
-    //! the most rows any slot has of this prompt, a free slot's ahead of a stream's; the last token is always left to feed
-    def const best_opening(prompt : array<int64>) : Opening {
-        var best = Opening()
-        for (st, i in streams, count()) {
-            continue if (st.id >= 0l && st.ask.no_cache)
-            let n = min(same_opening(st.rows, prompt), long_length(prompt) - 1l)
-            if (n >= LEAST_OPENING && (n > best.rows || (n == best.rows && st.id < 0l))) {
-                best = Opening(slot = int64(i), rows = n)
-            }
-        }
-        return best
-    }
-
-    //! a stream still on its prompt is about to have rows this one opens with too, many more than the `have` there are now
-    def const opening_on_its_way(prompt : array<int64>; have : int64) : bool {
-        for (st in streams) {
-            continue if (st.id < 0l || st.ask.no_cache || st.fed >= long_length(st.ask.prompt))
-            let n = min(same_opening(st.ask.prompt, prompt), long_length(prompt) - 1l)
-            return true if (st.fed < n && n >= have + WORTH_WAITING)
-        }
-        return false
-    }
-
-    //! The free slot a stream takes, -1 = none. The next turn of a slot's own conversation - it opens with that slot's whole
-    //! prompt - goes on in place; any other prompt takes the slot unused the longest, and copies its opening there
-    def const slot_for(from : Opening) : int64 {
-        if (from.rows > 0l && streams[from.slot].id < 0l && from.rows + TURN_SLACK >= streams[from.slot].asked) return from.slot
-        var at = -1l
-        for (st, i in streams, count()) {
-            if (st.id < 0l && (at < 0l || st.used < streams[at].used)) {
-                at = int64(i)
-            }
-        }
-        return at
+        return s.answer
     }
 
     //! sent, not waited for: what reads the rows is sent behind it
-    def copy_opening(from : Opening; to : int64) {
-        open_pass()
+    def take_opening(s : Start) {
+        return if (s.from.rows == 0l || s.from.slot == s.slot)
+        enc = open_pass(gpu, k)
         let whole = MetalSpan(buf = arena)
         for (l in range64(shape.layers)) {
             for (plane in [0ul, plane_bytes()]) {
-                copy_row(whole + (k_at(from.slot, l) + plane), whole + (k_at(to, l) + plane), from.rows * kv_dim(shape) / 2l)
+                copy_row(enc, k, whole + (k_at(s.from.slot, l) + plane), whole + (k_at(s.slot, l) + plane), s.from.rows * kv_dim(shape) / 2l)
             }
         }
-        send_pass()
+        send_pass(gpu)
     }
 
     def override end(id : int64; how : StreamEnd) : void {
-        let at = held(id)
-        var st & = unsafe(streams[at])
-        if (how.keep) {
-            st.used = ++clock
-            st.born = ref_time_ticks()
-            st.hits = 0l
-            st.last_hit = 0l
-            st.head = clone_string(how.head)
-        } else {
-            forget(st)
-        }
-        free_slot(at)
-    }
-
-    def forget(var st : Stream) {
-        st.rows |> clear()
-        st.used = 0l
-        st.asked = 0l
+        end_stream(book, id, how)
     }
 
     def override drop_all : void {
         drop_ahead()
-        for (i in range64(plan.streams)) {
-            forget(streams[i])
-            free_slot(i)
-        }
-    }
-
-    def free_slot(at : int64) {
-        var st & = unsafe(streams[at])
-        st.id = -1l
-        st.s.constrain = null
-        delete st.ask
+        end_all(book)
     }
 
     // ===== a pass =====
 
-    def open_pass {
-        cb = metal_new_command_buffer(k.queue)
-        enc = metal_new_compute_encoder_concurrent(cb)
-        if (wired != null && g_env_metal.heartbeat_s > 0) {
-            metal_residency_set_heartbeat(wired, g_env_metal.heartbeat_s)
-        }
-    }
-
-    def send_pass {
-        metal_end_encoding(enc)
-        metal_release(enc)
-        metal_commit(cb)
-        sent |> push(cb)
-        cb = null
-        enc = null
-    }
-
-    def await_pass {
-        send_pass()
-        land(sent)
-    }
-
-    //! waits the buffers of one pass out
-    def land(var cbs : array<MetalCommandBuffer?>) {
-        metal_wait_until_completed(cbs[length(cbs) - 1])
-        var err = ""
-        for (c in cbs) {
-            if (metal_command_buffer_failed(c) && empty(err)) {
-                err = metal_command_buffer_error(c)
-            }
-            metal_release(c)
-        }
-        cbs |> clear()
-        if (!empty(err)) {
-            panic("llama: the GPU failed a pass: {err}")
-        }
-    }
-
     //! the step sent ahead is over and nobody takes its answer: what it wrote lies past every slot's rows
     def drop_ahead {
-        if (!empty(ahead.cbs)) {
-            land(ahead.cbs)
-        }
+        land(ahead.cbs)
     }
 
     //! stream `slot`'s K plane of layer `l`; its V plane is `plane_bytes` past it
@@ -533,16 +345,14 @@ class LlamaMetal : LlmModel {
         segs |> clear()
         var used = 0l
         for (a in asks) {
-            let slot = held(a.id)
+            let slot = held(book, a.id)
+            var st & = unsafe(book.slots[slot])
             var left = a.rows
             while (left > 0l) {
-                let st & = unsafe(streams[slot])
                 let n = min(left, WINDOW - used)
-                segs |> push(Segment(slot = slot, row0 = used, rows = n, start = st.fed, route = long_length(segs) * TILE_KEYS, ends = st.fed + n == long_length(st.ask.prompt)))
-                for (i in range64(st.fed, st.fed + n)) {
-                    streams[slot].rows |> push(st.ask.prompt[i])
-                }
-                streams[slot].fed += n
+                let start = long_length(st.rows)
+                feed_prompt(st, n, a.keep_at)
+                segs |> push(Segment(slot = slot, row0 = used, rows = n, start = start, route = long_length(segs) * TILE_KEYS, ends = start + n == long_length(st.ask.prompt)))
                 left -= n
                 used += n
                 if (used == WINDOW || long_length(segs) == SEGMENTS) {
@@ -561,7 +371,7 @@ class LlamaMetal : LlmModel {
         let mp = (rows + 31l) / 32l * 32l
         var toks = unsafe(reinterpret<uint?>(host_at(w.tok)))
         for (g in segs) {
-            let prompt & = unsafe(streams[g.slot].ask.prompt)
+            let prompt & = unsafe(book.slots[g.slot].ask.prompt)
             for (i in range64(g.rows)) {
                 unsafe(toks[g.row0 + i]) = uint(prompt[g.start + i])
             }
@@ -576,7 +386,7 @@ class LlamaMetal : LlmModel {
             unsafe(toks[i]) = 0u
         }
         var inscope plans <- pass_plans(rows, false, false)
-        open_pass()
+        enc = open_pass(gpu, k)
         encode_embed(w.tok, w.x, mp)
         use_kernel(enc, k, "MetalRmsNormHX_metal_rmsnorm")
         bind_norm(w.x, layers[0].attn_norm, w.normed.f32)
@@ -588,17 +398,17 @@ class LlamaMetal : LlmModel {
             window_attend(l, segs)
             window_rest(l, mp, plans[layers[l].kind])
             if (l % LAYERS_A_COMMIT == LAYERS_A_COMMIT - 1l) {
-                send_pass()
-                open_pass()
+                send_pass(gpu)
+                enc = open_pass(gpu, k)
             }
         }
         window_qkv(shape.layers - 1l, mp, rows, plans[layers[shape.layers - 1l].kind])
         window_last()
-        await_pass()
+        await_pass(gpu)
         var row = 0l
         for (g in segs) {
             if (g.ends) {
-                keep_logits(streams[g.slot], row++)
+                keep_logits(book.slots[g.slot], row++)
             }
         }
     }
@@ -744,8 +554,8 @@ class LlamaMetal : LlmModel {
         let l = shape.layers - 1l
         window_attend(l, lasts)
         for (g, i in lasts, count()) {
-            copy_row(w.att.f32 + uint64(g.row0 * q_dim(shape)) * 4ul, d.att.f32 + uint64(int64(i) * q_dim(shape)) * 4ul, q_dim(shape))
-            copy_row(w.x + uint64(g.row0 * shape.dim) * 4ul, d.x + uint64(int64(i) * shape.dim) * 4ul, shape.dim)
+            copy_row(enc, k, w.att.f32 + uint64(g.row0 * q_dim(shape)) * 4ul, d.att.f32 + uint64(int64(i) * q_dim(shape)) * 4ul, q_dim(shape))
+            copy_row(enc, k, w.x + uint64(g.row0 * shape.dim) * 4ul, d.x + uint64(int64(i) * shape.dim) * 4ul, shape.dim)
         }
         fence(enc)
         let rows = long_length(lasts)
@@ -758,12 +568,6 @@ class LlamaMetal : LlmModel {
         step_head(rows)
     }
 
-    def copy_row(from, to : MetalSpan; n : int64) {
-        use_kernel(enc, k, "metal_copy_row")
-        bind(enc, 0, (from, to, uint(n)))
-        go(enc, 256l, n, 256l)
-    }
-
     // ===== decode =====
 
     def override decode(asks : array<DecodeAsk>; var out : array<DecodeAnswer>) : void {
@@ -771,10 +575,10 @@ class LlamaMetal : LlmModel {
         out <- [for (a in asks); DecodeAnswer(id = a.id)]
         var inscope fed : array<int64>      // the asks of the step being gathered
         for (a, i in asks, count()) {
-            var st & = unsafe(streams[held(a.id)])
+            var st & = unsafe(book.slots[held(book, a.id)])
             if (a.feed < 0l) {
                 answer(st, out[i])
-            } elif (st.fed >= plan.ctx) {
+            } elif (long_length(st.rows) >= plan.ctx) {
                 out[i].why = "the context of {plan.ctx} tokens is full"
             } else {
                 st.s.recent |> push(a.feed)
@@ -790,21 +594,14 @@ class LlamaMetal : LlmModel {
         }
     }
 
-    def answer(var st : Stream; var ans : DecodeAnswer) {
-        let tok = sample_next(st.s, st.ask.sampler)
-        if (tok >= 0l) {
-            ans.toks |> push(tok)
-        }
-    }
-
-    def keep_logits(var st : Stream; row : int64) {
+    def keep_logits(var st : Slot; row : int64) {
         unsafe {
             memcpy(addr(st.s.logits[0]), host_at(d.logits) + row * shape.vocab, shape.vocab * 4l)
         }
     }
 
     def step(asks : array<DecodeAsk>; fed : array<int64>; whole : bool; var out : array<DecodeAnswer>) {
-        var inscope slots <- [for (i in fed); held(asks[i].id)]
+        var inscope slots <- [for (i in fed); held(book, asks[i].id)]
         var inscope now <- take_step(asks, fed, slots)
         if (whole && can_go_ahead(slots)) {
             ahead <- send_step(slots, 1l - now.desk, desks[now.desk].pick, 1l)
@@ -812,9 +609,8 @@ class LlamaMetal : LlmModel {
         land(now.cbs)
         let picks = unsafe(reinterpret<uint?>(host_at(desks[now.desk].pick)))
         for (i, slot, r in fed, slots, count()) {
-            var st & = unsafe(streams[slot])
-            st.fed++
-            st.rows |> push(asks[i].feed)
+            var st & = unsafe(book.slots[slot])
+            feed_token(st, asks[i].feed)
             if (picks_alone(st)) {
                 out[i].toks |> push(int64(unsafe(picks[r])))
             } else {
@@ -843,7 +639,7 @@ class LlamaMetal : LlmModel {
         return false if (empty(ahead.cbs) || long_length(slots) != long_length(ahead.slots))
         let picks = unsafe(reinterpret<uint?>(host_at(desks[1l - ahead.desk].pick)))
         for (i, slot, was, at, r in fed, slots, ahead.slots, ahead.at, count()) {
-            return false if (slot != was || streams[slot].fed != at || asks[i].feed != int64(unsafe(picks[r])))
+            return false if (slot != was || long_length(book.slots[slot].rows) != at || asks[i].feed != int64(unsafe(picks[r])))
         }
         return true
     }
@@ -851,8 +647,8 @@ class LlamaMetal : LlmModel {
     //! the next step needs nothing from the host: the GPU picks every token, and every stream has a row left
     def can_go_ahead(slots : array<int64>) : bool {
         for (slot in slots) {
-            let st & = unsafe(streams[slot])
-            return false if (!picks_alone(st) || st.fed + 1l >= plan.ctx)
+            let st & = unsafe(book.slots[slot])
+            return false if (!picks_alone(st) || long_length(st.rows) + 1l >= plan.ctx)
         }
         return true
     }
@@ -867,15 +663,15 @@ class LlamaMetal : LlmModel {
         f.at |> reserve(rows)
         seat = desks[desk]
         for (slot, r in slots, count()) {
-            let st & = unsafe(streams[slot])
-            let at = st.fed + past
+            let st & = unsafe(book.slots[slot])
+            let at = long_length(st.rows) + past
             f.at |> push(at)
             rope_into(seat.cosines, seat.sines, int64(r), at, 1l)
             route_into(seat.route, int64(r), slot, at + 1l)
             keys = max(keys, at + 1l)
             greedy ||= picks_alone(st)
         }
-        open_pass()
+        enc = open_pass(gpu, k)
         encode_embed(toks, d.x, rows)
         if (rows == 1l && fused) {
             for (l in range64(shape.layers)) {
@@ -896,18 +692,15 @@ class LlamaMetal : LlmModel {
         if (greedy) {
             step_pick(rows)
         }
-        send_pass()
-        f.cbs <- sent
+        send_pass(gpu)
+        f.cbs <- gpu.sent
         return <- f
     }
 
-    //! the GPU's own argmax is the stream's token
-    def picks_alone(st : Stream) : bool => st.s.constrain == null && sampler_is_argmax(st.ask.sampler)
-
     def step_cut(l : int64) {
         if (l == 0l) {   // the GPU starts on the first layer while the rest is encoded
-            send_pass()
-            open_pass()
+            send_pass(gpu)
+            enc = open_pass(gpu, k)
         }
     }
 
@@ -1078,13 +871,8 @@ class LlamaMetal : LlmModel {
 
     def finalize {
         drop_ahead()
-        if (!empty(sent)) {
-            land(sent)
-        }
+        delete gpu
         delete weights
-        if (wired != null) {
-            metal_release(wired)
-        }
         if (arena != null) {
             metal_release(arena)
         }
@@ -1093,13 +881,12 @@ class LlamaMetal : LlmModel {
         }
         delete k
         delete file
-        delete streams
+        delete book
         delete layers
         delete kinds
         delete cosines
         delete sines
         delete segs
-        sent |> clear()
         unsafe {
             delete said
         }
@@ -1131,7 +918,6 @@ def private add_kernels(var k : MetalKit; f : LlamaFile) {
     race_stems(kit_add, k, metal_sq_attn_comb_d_xt_msl)
     race_stems(kit_add, k, metal_argmax_slices_msl)
     race_stems(kit_add, k, metal_argmax_merge_msl)
-    race_stems(kit_add, k, metal_copy_row_msl)
 }
 
 //! what keeps this driver from serving a file it can read
@@ -1255,17 +1041,11 @@ def load_llama_metal(path : string; how : LlmSettings; var why : string&) : Llam
     for (what in slow_paths(*m)) {
         log_slow_path("llama on metal", what)
     }
-    m.wired = wire_buffers(m.k.dev, m.weights, m.arena, m.scratch)
+    m.gpu.wired = wire_buffers(m.k.dev, m.weights, m.arena, m.scratch)
     rope_rows(m.file, m.plan.ctx, m.cosines, m.sines)
     m.said = new LlamaText()
     m.said.said = unsafe(addr(m.file.words))
-    m.streams |> resize(m.plan.streams)
-    for (st in m.streams) {
-        st.id = -1l
-        st.rows |> reserve(m.plan.ctx)
-        st.s.logits |> resize(m.shape.vocab)
-        st.s.sample_scratch |> resize(m.shape.vocab)
-    }
+    m.book <- make_slots(m.plan, m.shape.vocab, true, OPENER)
     return m
 }
 

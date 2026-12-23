@@ -56,6 +56,15 @@ def test_pick_refuses(t : T?) {
     }
 }
 
+[test(description = "A pass sent and not waited for is done ahead of the one sent behind it, and a copied row is the row alone")]
+def test_passes(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        run_passes(t)
+    } else {
+        t->skip("a build with no Metal")
+    }
+}
+
 [test(description = "Every q8 form the picker names gives the CPU's sums, two planes side by side over one x")]
 def test_q8_forms(t : T?) {
     static_if (typeinfo builtin_module_exists(das_metal)) {

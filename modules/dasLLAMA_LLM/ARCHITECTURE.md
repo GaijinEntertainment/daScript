@@ -11,12 +11,15 @@ below know no family; they stand beside the families, not in the platform, while
 - **`dasllama_llm/dasllama_scheduler.das`** - continuous batching over an `LlmModel`, on one synchronous thread, with no HTTP.
 - **`dasllama_llm/dasllama_mem_plan.das`** - context length, streams, checkpoints and extra cache against the memory there is:
   a whole plan or a refusal, from numbers alone. It allocates nothing and knows no device.
+- **`dasllama_llm/dasllama_slots.das`** - which stream sits in which slot, the tokens of the rows a finished one left there,
+  what a prompt starts from and which checkpoint makes room. Tokens and counts alone: a driver asks it and does the copies
+  itself. A prompt that goes on with a slot's own conversation keeps the slot; one that only shares its opening gets a copy.
 - **`llama/llama_file.das`** - a Llama file mapped and read: shape, weight planes, rope factors, words. No device. The mapping,
   the tensor checks and the image a family is served from on Metal are the platform's: `dasllama_weight_file`,
   `dasllama_metal_memory`, `dasllama_metal_weight_image`, each told of planes and never of a layer or a stream.
 - **`llama/llama_metal.das`** - Llama on Metal: weights read where they are mapped, one K and V buffer for every stream,
   prefill windows over several streams, one batched decode step. A greedy step is sent before the one ahead of it is waited
-  for. A finished stream's rows stay in its slot, and a prompt starts from the longest opening any slot shares with it.
+  for. A prompt starts from any row of the slot that shares the longest opening with it.
 - **`qwen35/qwen35_file.das`** - a Qwen3.5 file mapped and read; which layers are deltanets, and a deltanet's decay and write
   gates as one plane of 64 rows, the least the kernels multiply. No device. A drafting head is left out.
 - **`qwen35/qwen35_metal.das`** - Qwen3.5 on Metal, driven as Llama is. A slot is its K and V planes, two states and its

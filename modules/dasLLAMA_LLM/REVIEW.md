@@ -30,7 +30,7 @@ buffer, chunks a loop, caps a context or refuses a model to stay under 2^31 or 2
 where it is defined, whichever module that is, and never copied to be widened. Only a limit the device or its driver sets,
 named in the code that meets it, is worked around.
 
-**The interface and the memory plan declare no 32-bit integer.** `REVIEW.das` checks it; a new exception there is a name
+**The interface, the memory plan and the slot book declare no 32-bit integer.** `REVIEW.das` checks it; a new exception there is a name
 whose value is no size, count or position.
 
 **A kernel's test loads no model file.**

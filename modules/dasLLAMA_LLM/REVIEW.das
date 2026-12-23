@@ -11,7 +11,7 @@ require daslib/strings_boost
 
 let FAMILIES = ["llama", "qwen35"]
 //! what every family and the server take their sizes from: a 32-bit field here narrows all of them
-let WIDE_FILES = ["dasllama_llm.das", "dasllama_mem_plan.das"]
+let WIDE_FILES = ["dasllama_llm.das", "dasllama_mem_plan.das", "dasllama_slots.das"]
 //! declarations that hold no size, count or position
 let NARROW_ALLOWED = ["seed : int = 0"]
 

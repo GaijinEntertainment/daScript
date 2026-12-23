@@ -19,12 +19,13 @@ IF(NOT DAS_LLAMA_LLM_INCLUDED)
 ENDIF()
 
 if(NOT DAS_TOOLS_DISABLED)
-    das_lane_dastest_target(run_tests_dasllama_llm COMMENT "Testing the LLM scheduler, the model files, a baked image and dasllama-server over the fake model"
+    das_lane_dastest_target(run_tests_dasllama_llm COMMENT "Testing the LLM scheduler, the slot book, the model files, a baked image and dasllama-server over the fake model"
         JIT_FILES
             modules/dasLLAMA/tests/test_weight_image.das
             modules/dasLLAMA_LLM/tests/test_llama_file.das
             modules/dasLLAMA_LLM/tests/test_mem_plan.das
             modules/dasLLAMA_LLM/tests/test_qwen35_file.das
             modules/dasLLAMA_LLM/tests/test_scheduler.das
+            modules/dasLLAMA_LLM/tests/test_slots.das
             utils/dasllama-server/test_fake_server.das)
 endif()
