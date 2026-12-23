@@ -2061,6 +2061,10 @@ namespace das {
         }
         if ( !hasModule && !modFile.empty() ) {
             vector<FileInfo *> chain;
+            if ( auto existing = Module::requireEx(modName, true); existing && !existing->promoted ) {
+                missing.push_back({modName, 0, chain, MissingHint::DuplicateBuiltinModule, modFile});
+                return false;
+            }
             TextWriter tw;
             // vector<ModuleInfo> new_reqs;
             const auto prev_mod = libGroup.getModules();
@@ -2240,9 +2244,9 @@ namespace das {
         bool first = true;
         auto anchorFirst = [&] ( const vector<FileInfo *> & chain, int32_t line, const string & name ) {
             if ( !first ) return;
-            first = false;
             auto fi = find_if(chain.rbegin(), chain.rend(), [] ( FileInfo * f ) { return f != nullptr; });
             if ( fi == chain.rend() ) return;
+            first = false;
             at.fileInfo = *fi;
             at.line = at.last_line = line;
             at.column = 8;
@@ -2272,6 +2276,10 @@ namespace das {
                 }
                 case MissingHint::DuplicateModule: {
                     err << "several modules with the same name '" << mis.name << "'\nnamely '" << mis.hintName << "' and '" << mis.hintName2 << "'\n";
+                    break;
+                }
+                case MissingHint::DuplicateBuiltinModule: {
+                    err << "several modules with the same name '" << mis.name << "'\nnamely '" << mis.hintName << "' and the builtin module '" << mis.name << "'\n";
                     break;
                 }
                 default: {

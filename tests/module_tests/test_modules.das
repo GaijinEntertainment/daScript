@@ -307,6 +307,33 @@ def extra_module_diagnostic(base : string; extras : array<string>) : string {
 def reports_readably(text, must_contain : string) : bool =>
     !empty(text) && find(text, must_contain) >= 0 && find(text, "internal error") < 0
 
+[test(description = "an extra module named math reports its file and the conflicting builtin")]
+def test_extra_module_builtin_clash(t : T?) {
+    let base = "{get_das_root()}/tests/module_tests/_modules/extra_errors"
+    let text = extra_module_diagnostic(base, ["math"])
+    t |> success(reports_readably(text, "several modules with the same name 'math'"), text)
+    t |> success(find(text, "namely '{base}/math.das' and the builtin module 'math'") >= 0, text)
+}
+
+[test(description = "an extra module with a registered builtin name reports the conflict even when its file is absent")]
+def test_extra_module_registered_builtin_clash(t : T?) {
+    let base = "{get_das_root()}/tests/module_tests/_modules/extra_errors"
+    let text = extra_module_diagnostic(base, ["uriparser"])
+    t |> success(reports_readably(text, "several modules with the same name 'uriparser'"), text)
+    t |> success(find(text,
+        "namely '{base}/uriparser.das' and the builtin module 'uriparser'") >= 0, text)
+    t |> success(find(text, "file not found") < 0, text)
+}
+
+[test(description = "a builtin clash without a source location leaves the next require error anchored")]
+def test_extra_module_builtin_clash_anchor(t : T?) {
+    let base = "{get_das_root()}/tests/module_tests/_modules/extra_errors"
+    let text = extra_module_diagnostic(base, ["math", "req_missing"])
+    t |> success(reports_readably(text, "and the builtin module 'math'"), text)
+    t |> success(find(text, "missing prerequisite 'no_such_module'; file not found") >= 0, text)
+    t |> success(find(text, "req_missing.das:5:") >= 0, text)
+}
+
 [test(description = "an extra module with a missing require reports it readably")]
 def test_extra_module_missing(t : T?) {
     let base = "{get_das_root()}/tests/module_tests/_modules/extra_errors"
