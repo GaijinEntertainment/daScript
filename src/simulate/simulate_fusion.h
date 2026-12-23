@@ -232,5 +232,3 @@ namespace das {
     extern const FusionTable TABLE; \
     const FusionTable TABLE = makeFusionTable(TABLE##_index, ENTRIES);
 }
-
-extern DAS_CC_API void register_fusion ();

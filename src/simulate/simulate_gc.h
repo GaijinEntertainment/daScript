@@ -16,7 +16,7 @@ namespace das
         }
     };
 
-    struct DAS_API BaseGcDataWalker : DataWalker {
+    struct BaseGcDataWalker : DataWalker {
 
         int32_t            gcFlags = TypeInfo::flag_stringHeapGC | TypeInfo::flag_heapGC;
         int32_t            gcStructFlags = StructInfo::flag_stringHeapGC | StructInfo::flag_heapGC;

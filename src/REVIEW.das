@@ -32,6 +32,11 @@ let private FINDING = ("reads its path in the ANSI codepage on Windows - use the
     + "include/daScript/misc/sysos.h; a file whose narrow calls compile only off Windows gets a "
     + "NARROW_PATH_FILES row naming those platforms")
 
+let private EXPORT_MACROS <- ["DAS_API", "DAS_CC_API", "DAS_MOD_API"]
+
+let private EXPORT_FINDING = ("in a header under src/ - a private header exports nothing; drop the "
+    + "macro, or declare the function in include/daScript when another library calls it")
+
 //! a member call (`.remove(`, `->rename(`) or a member initializer
 //! (`: rename(r)`, `, rename(r)`) is not the C call; `::stat(` is
 def private is_member_or_initializer(line : string; call_at : int) : bool {
@@ -129,6 +134,23 @@ def private check_narrow_path_calls {
     }
 }
 
+def private is_cpp_header(path : string) : bool =>
+    ends_with(path, ".h") || ends_with(path, ".hpp") || ends_with(path, ".inc")
+
+def private check_private_headers_export_nothing {
+    for (f in tracked_files(["src"], "export macro in a private header")) {
+        continue if (!is_cpp_header(f))
+        let text = strip_line_comments(fread(f))
+        for (line, line_no in split(text, "\n"), count(1)) {
+            for (macro_name in EXPORT_MACROS) {
+                if (word_index(line, macro_name) >= 0) {
+                    gate_finding(f, line_no, "`{macro_name}` {EXPORT_FINDING}")
+                }
+            }
+        }
+    }
+}
+
 [export]
 def main {
     if (!fexist("REVIEW_COMMON.md") || !fexist("CMakeLists.txt")) {
@@ -136,5 +158,6 @@ def main {
         return 2
     }
     check_narrow_path_calls()
+    check_private_headers_export_nothing()
     return gate_verdict("src")
 }
