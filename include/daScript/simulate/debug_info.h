@@ -146,6 +146,7 @@ namespace das
         WrongModuleName,
         FileNotFound,
         DuplicateModule,
+        DuplicateBuiltinModule,
     };
 
     struct MissingRecord : BaseRequireRecord {
