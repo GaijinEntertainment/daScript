@@ -3777,6 +3777,10 @@ namespace das {
                 error("index type must be 'int', 'int64', 'uint', or 'uint64' and not '" + describeType(ixT) + "'", "", "",
                       expr->index->at, CompilationError::invalid_index_type);
                 return Visitor::visit(expr);
+            } else if (seT->firstType && !seT->firstType->isFullyInferred()) {
+                error("type is not fully inferred; " + describeType(seT->firstType), "", "",
+                      expr->at, CompilationError::not_resolved_yet_type);
+                return Visitor::visit(expr);
             } else if (!seT->firstType || seT->firstType->getSizeOf() == 0) {
                 error("can't index 'void' pointer", "", "",
                       expr->index->at, CompilationError::cant_index_pointer);
