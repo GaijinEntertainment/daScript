@@ -323,6 +323,8 @@ namespace das {
 
     template <typename TT>
     static bool allDistinctFieldTypes ( const Structure * st, TT && pred ) {
+        StructureWalkGuard guard(st);
+        if ( !guard.entered ) return true;
         const Structure * seen[8];
         int numSeen = 0;
         for ( const auto & fd : st->fields ) {
@@ -336,26 +338,18 @@ namespace das {
     }
 
     bool Structure::canCopy(bool tempMatters) const {
-        StructureWalkGuard guard(this);
-        if ( !guard.entered ) return true;
         return allDistinctFieldTypes(this, [&]( const TypeDecl * type ) { return type->canCopy(tempMatters); });
     }
 
     bool Structure::canMove() const {
-        StructureWalkGuard guard(this);
-        if ( !guard.entered ) return true;
         return allDistinctFieldTypes(this, [&]( const TypeDecl * type ) { return type->canMove(); });
     }
 
     bool Structure::canCloneFromConst() const {
-        StructureWalkGuard guard(this);
-        if ( !guard.entered ) return true;
         return allDistinctFieldTypes(this, [&]( const TypeDecl * type ) { return type->canCloneFromConst(); });
     }
 
     bool Structure::canClone() const {
-        StructureWalkGuard guard(this);
-        if ( !guard.entered ) return true;
         return allDistinctFieldTypes(this, [&]( const TypeDecl * type ) { return type->canClone(); });
     }
 
@@ -471,8 +465,6 @@ namespace das {
     }
 
     int Structure::getAlignOf() const {
-        StructureWalkGuard guard(this);
-        if ( !guard.entered ) return 1;
         int align = 1;
         allDistinctFieldTypes(this, [&]( const TypeDecl * type ) {
             align = das::max ( type->getAlignOf(), align );
@@ -482,8 +474,6 @@ namespace das {
     }
 
     int Structure::getAlignOfFailed(bool & failed) const {
-        StructureWalkGuard guard(this);
-        if ( !guard.entered ) return 1;
         int align = 1;
         allDistinctFieldTypes(this, [&]( const TypeDecl * type ) {
             align = das::max ( type->getAlignOfFailed(failed), align );
