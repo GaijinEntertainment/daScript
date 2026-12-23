@@ -311,7 +311,7 @@ def private check_family_seams(carrier, kind_enum : string; exempt : table<strin
 // ARCHITECTURE_GPU.md#gpu-backends's role table carries — a new role file adds its role to BOTH.
 var private GPU_ROLES_METAL <- {
     "kernels", "common", "decode", "prefill", "gemm", "shapes", "tower", "asr_dec", "nmt", "lens", "mtp_gemma", "dflash",
-    "rail", "dispatch", "classes_tts", "classes_tower", "tts", "sites"
+    "rail", "dispatch", "classes_tts", "classes_tower", "tts", "sites", "kernel_table", "formats", "pick", "mul"
 }
 
 var private GPU_ROLES_VULKAN <- {
@@ -2848,9 +2848,10 @@ def private check_unicode_tables_stamp {
 // One device and queue per GPU family, from its _common file's init. The exceptions the rule
 // names: dasllama_metal_gemm.das owns its device (ARCHITECTURE_GPU.md#gpu-backends), and the three
 // tuner race entries - the tensor crowns, the decode crowns, the split-K knees - build theirs because the
-// tuner and a fat exe's first start race them before any driver inits.
+// tuner and a fat exe's first start race them before any driver inits. `make_kit` is a dasLLAMA_LLM driver's own device,
+// queue and pipelines: it shares none with this module's drivers.
 let private DEVICE_CREATION_FILES <- {"dasllama_metal_common.das", "dasllama_vulkan_common.das", "dasllama_cuda_common.das", "dasllama_metal_gemm.das"}
-let private DEVICE_CREATION_FUNCTIONS <- {"metal_tensor_race", "metal_tensor_race_decode", "metal_split_knee_race"}
+let private DEVICE_CREATION_FUNCTIONS <- {"metal_tensor_race", "metal_tensor_race_decode", "metal_split_knee_race", "make_kit"}
 let private DEVICE_CREATION_CALLS <- ["metal_create_system_default_device(", "metal_new_command_queue(", "create_device_storage_8_16_int_dot",
     "cuda_create_context(", "cuda_stream_create("]
 

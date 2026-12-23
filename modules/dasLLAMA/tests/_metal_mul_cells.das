@@ -1,0 +1,406 @@
+options gen2
+options _dasllama_internal = true
+options _metal_manual_dispatch = true
+
+module _metal_mul_cells shared public
+
+require dastest/testing_boost public
+require _metal4_probe
+require _compares   // nan_wide_diff
+require dasllama/dasllama_metal_mul
+require dasllama/dasllama_kqformat
+require dasllama/dasllama_convert
+require dasllama/dasllama_gguf
+require daslib/f16_cvt
+require daslib/math_bits
+require daslib/strings_boost
+require strings
+require math
+
+// `encode_muls` over random planes against the same sum on the CPU: no model, one shape a form.
+
+struct Plane {
+    d : int64
+    n : int64
+    blocks : array<uint8>       //! q8: 34 bytes a 32-block, the scale's half then the codes; a k plane's quants
+    scales : array<uint8>       //! a k plane's, in their Metal form
+    w : array<float>            //! the same weights as floats
+}
+
+def private mix(i : uint) : uint {
+    var h = i * 2654435761u
+    h = (h ^ (h >> 15u)) * 2246822519u
+    return h ^ (h >> 13u)
+}
+
+def make_q8_plane(d, n : int64; salt : uint) : Plane {
+    var p = Plane(d = d, n = n)
+    let nb = d * n / 32l
+    p.blocks |> resize(nb * 34l)
+    p.w |> resize(d * n)
+    for (b in range64(nb)) {
+        let half = f32_to_f16(0.002 + 0.004 * float(mix(uint(b) + salt) & 255u) / 255.0)
+        p.blocks[b * 34l] = uint8(half & 255u)
+        p.blocks[b * 34l + 1l] = uint8(half >> 8u)
+        let s = f16_to_f32(half)
+        for (i in range64(32l)) {
+            let q = int(mix(uint(b * 32l + i) ^ salt) % 255u) - 127
+            p.blocks[b * 34l + 2l + i] = uint8(q & 255)
+            p.w[b * 32l + i] = float(q) * s
+        }
+    }
+    return <- p
+}
+
+def private put_half(var to : array<uint8>; at : int64; v : float) {
+    let half = f32_to_f16(v)
+    to[at] = uint8(half & 255u)
+    to[at + 1l] = uint8(half >> 8u)
+}
+
+//! where a disk block keeps the halves that scale it, one group of them a scale unit; the other bits may be anything
+struct private DiskScales {
+    at : array<int64>           //! the plain ones
+    mins : array<int64>         //! ... and those a value starts from, seven times the size
+}
+
+def private disk_scales(f : KqFmt) : DiskScales {
+    let last = kq_disk_bytes(f, kq_group_elems(f)) - 2l
+    if (f == KqFmt.k4 || f == KqFmt.k5) return <- DiskScales(at <- [0l], mins <- [2l])
+    if (f == KqFmt.k2) return <- DiskScales(at <- [80l], mins <- [82l])
+    if (f == KqFmt.k6 || f == KqFmt.k3 || f == KqFmt.tq2 || f == KqFmt.tq1) return <- DiskScales(at <- [last])
+    if (f == KqFmt.q51) return <- DiskScales(at <- [0l], mins <- [2l])
+    if (f == KqFmt.q40 || f == KqFmt.iq4nl) return <- DiskScales(at <- [for (b in range64(8l)); b * 18l])
+    return <- f == KqFmt.iq1m ? DiskScales() : DiskScales(at <- [0l])
+}
+
+//! random GGUF blocks, baked for the GPU and read as floats by the loader's own reader
+def make_k_plane(f : KqFmt; d, n : int64; salt : uint) : Plane {
+    var p = Plane(d = d, n = n)
+    var inscope disk <- [for (i in range64(kq_disk_bytes(f, d * n))); uint8(mix(uint(i) * 5u + salt) & 255u)]
+    let group = kq_disk_bytes(f, kq_group_elems(f))
+    let where_ <- disk_scales(f)
+    for (b in range64(d * n / kq_group_elems(f))) {
+        let v = 0.0002 + 0.0004 * float(mix(uint(b) + salt) & 255u) / 255.0
+        for (at in where_.at) {
+            put_half(disk, b * group + at, v)
+        }
+        for (at in where_.mins) {
+            put_half(disk, b * group + at, v * 7.0)
+        }
+        if (f == KqFmt.iq1m) {                  // its half is cut in four, a piece on top of each scale word
+            let bits = f32_to_f16(v)
+            for (k in range64(4l)) {
+                let at = b * group + 49l + k * 2l
+                disk[at] = uint8((uint(disk[at]) & 15u) | (((bits >> uint(k * 4l)) & 15u) << 4u))
+            }
+        }
+    }
+    var inscope m = GGUFMeta()
+    m.tensors |> emplace(GGUFTensorInfo(name = "w", ggml_type = kq_ggml_type(f), n_elem = d * n))
+    p.w |> resize(d * n)
+    gguf_read_tensor_f32(m, disk, "w", p.w, 0l, d * n)
+    bake_metal_plane(f, unsafe(addr<uint8 const?>(disk[0])), d * n, p.blocks, p.scales)
+    return <- p
+}
+
+//! an MLX file's codes and its (scale, bias) pairs, already in the plane's form, and the same weights as floats
+def private make_mlx_plane(f : KqFmt; d, n : int64; salt : uint) : Plane {
+    var p = Plane(d = d, n = n)
+    let bytes = metal_plane_bytes(f, d * n)
+    p.blocks <- [for (i in range64(bytes.quants)); uint8(mix(uint(i) * 5u + salt) & 255u)]
+    p.scales |> resize(bytes.scales)
+    let brain = f == KqFmt.mlx4b || f == KqFmt.mlx6b || f == KqFmt.mlx8b
+    for (g in range64(bytes.scales / 4l)) {
+        let v = 0.0002 + 0.0004 * float(mix(uint(g) + salt) & 255u) / 255.0
+        for (half, at in [v, v * -7.0], [0l, 2l]) {
+            let bits = brain ? float_bits_to_uint(half) >> 16u : f32_to_f16(half)
+            p.scales[g * 4l + at] = uint8(bits & 255u)
+            p.scales[g * 4l + at + 1l] = uint8(bits >> 8u)
+        }
+    }
+    p.w |> resize(d * n)
+    for (b in range64(d * n / KQ_B32_ELEMS)) {
+        dequant_b32_plane_block(f, p.blocks, p.scales, b, p.w, b * KQ_B32_ELEMS)
+    }
+    return <- p
+}
+
+def make_plane(f : KqFmt; d, n : int64; salt : uint) : Plane {
+    return <- make_mlx_plane(f, d, n, salt) if (kq_mlx_affine(f))
+    return <- f == KqFmt.q8 ? make_q8_plane(d, n, salt) : make_k_plane(f, d, n, salt)
+}
+
+def make_rows(rows, n : int64; salt : uint) : array<float> =>
+    <- [for (i in range64(rows * n)); f16_to_f32(f32_to_f16(float(mix(uint(i) * 3u + salt) & 1023u) / 512.0 - 1.0))]
+
+def span_of(k : MetalKit; bytes : uint64) : MetalSpan => MetalSpan(buf = metal_new_buffer(k.dev, bytes))
+
+def floats(s : MetalSpan) : float? => unsafe(reinterpret<float?>(metal_buffer_contents(s.buf)))
+
+def private fill(s : MetalSpan; src : array<auto(TT)>) {
+    unsafe {
+        memcpy(metal_buffer_contents(s.buf), addr(src[0]), uint64(long_length(src)) * uint64(typeinfo sizeof(src[0])))
+    }
+}
+
+//! the largest difference of any row from the CPU's, over the size of that sum's terms
+def private worst(p : Plane; x : array<float>; rows, stride : int64; y : float?) : float {
+    var far = 0.0
+    for (r in range64(rows)) {
+        for (i in range64(p.d)) {
+            var sum, size = 0.0
+            for (j in range64(p.n)) {
+                let v = p.w[i * p.n + j] * x[r * p.n + j]
+                sum += v
+                size += v * v
+            }
+            far = max(far, nan_wide_diff(unsafe(y[r * stride + i]), sum) / (sqrt(size) + 1.0e-6))
+        }
+    }
+    return far
+}
+
+def run_cell(t : T?; k : MetalKit; f : KqFmt; rows : int64; d, n : int64; decode, x_free : bool; box : BoxPicks; want : array<MulForm>) {
+    let a = mul_ask(f, d, n, rows, decode, x_free)
+    let plans <- [for (_ in range(2)); pick_mul(a, box)]
+    let say = "{f}: {rows} rows of {n} by {d}{decode ? ", decode" : ""}{x_free ? "" : ", x held as f32"}"
+    t |> equal(join([for (q in plans[0].parts); "{q.form}"], " "), join([for (w in want); "{w}"], " "), say)
+    let pad = (rows + 127l) / 128l * 128l
+    var p0 <- make_plane(f, d, n, 7u)
+    var p1 <- make_plane(f, d, n, 99u)
+    var x <- make_rows(rows, n, 5u)
+    x |> resize(pad * n)
+    var spans <- [for (b in [uint64(pad * n) * 4ul, uint64(pad * n) * 2ul, uint64(8l * n) * 2ul, uint64(n) * 4ul]); span_of(k, b)]
+    let mx = MulX(f32 = spans[0], half = spans[1], grouped = spans[2], sums = spans[3])
+    fill(mx.f32, x)
+    let stride = decode ? d * 2l : d
+    var ys <- [for (_ in range(2)); span_of(k, uint64(pad * stride) * 4ul + 256ul)]
+    var ws <- [for (_ in range(2)); span_of(k, uint64(long_length(p0.blocks)) + 64ul)]
+    let scratch = span_of(k, mul_scratch(plans[0]) * 2ul + 256ul)
+    fill(ws[0], p0.blocks)
+    fill(ws[1], p1.blocks)
+    var ss <- [for (_ in range(2)); span_of(k, uint64(long_length(p0.scales)) + 64ul)]
+    if (f != KqFmt.q8) {
+        fill(ss[0], p0.scales)
+        fill(ss[1], p1.scales)
+    }
+    let sites <- [for (w, s, y in ws, ss, ys); mul_site(metal_plane(f, w, s, d * n), d, y, stride)]
+    var cb = metal_new_command_buffer(k.queue)
+    var enc = metal_new_compute_encoder_concurrent(cb)
+    encode_convert(enc, k, plans[0], decode ? 8l : pad, n, mx)
+    fence(enc)
+    encode_muls(enc, k, plans, sites, n, mx, scratch)
+    metal_end_encoding(enc)
+    metal_commit(cb)
+    metal_wait_until_completed(cb)
+    t |> success(!metal_command_buffer_failed(cb), "{say}: {metal_command_buffer_error(cb)}")
+    let e0 = worst(p0, x, rows, stride, floats(ys[0]))
+    let e1 = worst(p1, x, rows, stride, floats(ys[1]))
+    t |> success(e0 < 5.0e-3 && e1 < 5.0e-3, "{say}: off by {e0} and {e1}")
+    metal_release(enc)
+    metal_release(cb)
+    for (s in spans) {
+        metal_release(s.buf)
+    }
+    for (y, w, s in ys, ws, ss) {
+        metal_release(s.buf)
+        metal_release(y.buf)
+        metal_release(w.buf)
+    }
+    metal_release(scratch.buf)
+}
+
+def private with_kit(t : T?; f : KqFmt; blk : block<(k : MetalKit) : void>) {
+    var inscope k <- make_kit()
+    if (k.dev == null || !metal4_tensor_available(k.dev)) {
+        t->skip("no device that compiles the matrix unit's kernels")
+        return
+    }
+    kit_add_format(k, f)
+    t |> equal(k.err, "")
+    invoke(blk, k)
+}
+
+//! every q8 form the picker names, two planes side by side over one x, against the CPU's sums
+def run_q8_forms(t : T?) {
+    with_kit(t, KqFmt.q8) $(k) {
+        let f = KqFmt.q8
+        let box = BoxPicks()
+        run_cell(t, k, f, 1l, 512l, 1024l, true, true, box, [MulForm.gemv])
+        run_cell(t, k, f, 2l, 512l, 1024l, true, true, box, [MulForm.rows2])
+        run_cell(t, k, f, 3l, 512l, 1024l, true, true, box, [MulForm.rows8])
+        run_cell(t, k, f, 8l, 576l, 768l, true, false, box, [MulForm.rows8])
+        for (free in [true, false]) {
+            run_cell(t, k, f, 5l, 512l, 2048l, false, free, box, [MulForm.split16])
+            run_cell(t, k, f, 40l, 512l, 1024l, false, free, box, [MulForm.split])
+            run_cell(t, k, f, 90l, 4096l, 256l, false, free, box, [MulForm.tile])
+        }
+        run_cell(t, k, f, 150l, 4096l, 256l, false, false, box, [MulForm.tile128, MulForm.tile])
+        run_cell(t, k, f, 300l, 2048l, 256l, false, true, box, [MulForm.tile128, MulForm.tile])
+        run_cell(t, k, f, 2080l, 256l, 1024l, false, true, box, [MulForm.unpack128, MulForm.unpack_split])
+        let grid = BoxPicks(split_unpack = 0l)
+        run_cell(t, k, f, 2080l, 256l, 512l, false, true, grid, [MulForm.unpack128, MulForm.unpack])
+    }
+}
+
+//! every form the picker names for any other format, its slower ways where a kernel is missing
+def run_forms(t : T?; f : KqFmt) {
+    with_kit(t, f) $(k) {
+        let has = mul_has(f)
+        let box = BoxPicks()
+        let few = has.matrix8 ? MulForm.rows8 : MulForm.walk
+        run_cell(t, k, f, 1l, 64l, 1024l, true, true, box, [MulForm.gemv])
+        run_cell(t, k, f, 1l, 256l, 4096l, true, true, box, [MulForm.gemv])
+        run_cell(t, k, f, 1l, 2048l, 256l, true, true, box, [MulForm.gemv])
+        for (free in [true, false]) {
+            run_cell(t, k, f, 2l, 512l, 1024l, true, free, box, [MulForm.rows2])
+            run_cell(t, k, f, 2l, 2048l, 256l, true, free, box, [MulForm.rows2])
+            run_cell(t, k, f, 3l, 512l, 1024l, true, free, box, [few])
+            run_cell(t, k, f, 4l, 2048l, 256l, true, free, box, [few])
+            run_cell(t, k, f, 7l, 2048l, 256l, true, free, box, [has.matrix8 ? few : MulForm.tile8])
+            run_cell(t, k, f, 8l, 576l, 768l, true, free, box, [has.matrix8 ? few : MulForm.split8])
+            run_cell(t, k, f, 8l, 512l, 2048l, true, free, box, [has.matrix8 ? few : MulForm.split8])
+            run_cell(t, k, f, 5l, 512l, 2048l, false, free, box, [MulForm.split16])
+            run_cell(t, k, f, 40l, 512l, 1024l, false, free, box, [MulForm.split])
+        }
+        let whole = BoxPicks(split_kq = 0l, tall_floor = 1l)
+        run_cell(t, k, f, 416l, 512l, 512l, false, true, whole, has.unpack ? [MulForm.unpack128, MulForm.unpack_split] : [MulForm.tile])
+        let grid = BoxPicks(split_unpack = 0l, split_kq = 0l, tall_floor = 1l)
+        run_cell(t, k, f, 90l, 512l, 256l, false, true, grid, [MulForm.tile])
+        run_cell(t, k, f, 90l, 512l, 256l, false, false, grid, [MulForm.tile])
+        run_cell(t, k, f, 416l, 512l, 256l, false, true, grid, has.unpack ? [MulForm.unpack128, MulForm.unpack] : [MulForm.tile])
+        run_table_rows(t, k, f)
+        if (metal_fuses(f)) {
+            run_fused(t, k, f)
+        }
+    }
+}
+
+def run_every_format(t : T?) {
+    for (f in metal_formats()) {
+        if (f != KqFmt.q8) {
+            t |> run("{f}") @(t : T?) {
+                run_forms(t, f)
+            }
+        }
+    }
+}
+
+def private in_pass(t : T?; k : MetalKit; say : string; blk : block<(enc : MetalComputeEncoder?) : void>) {
+    var cb = metal_new_command_buffer(k.queue)
+    var enc = metal_new_compute_encoder_concurrent(cb)
+    invoke(blk, enc)
+    metal_end_encoding(enc)
+    metal_commit(cb)
+    metal_wait_until_completed(cb)
+    t |> success(!metal_command_buffer_failed(cb), "{say}: {metal_command_buffer_error(cb)}")
+    metal_release(enc)
+    metal_release(cb)
+}
+
+struct private Loaded {
+    p : Plane
+    w : MetalSpan
+    s : MetalSpan
+}
+
+def private load_plane(k : MetalKit; f : KqFmt; d, n : int64; salt : uint) : Loaded {
+    var l = Loaded(p <- make_plane(f, d, n, salt))
+    l.w = span_of(k, uint64(long_length(l.p.blocks)) + 64ul)
+    l.s = span_of(k, uint64(long_length(l.p.scales)) + 64ul)
+    fill(l.w, l.p.blocks)
+    if (!empty(l.p.scales)) {
+        fill(l.s, l.p.scales)
+    }
+    return <- l
+}
+
+def private plane_of(f : KqFmt; l : Loaded) : MetalPlane => metal_plane(f, l.w, l.s, l.p.d * l.p.n)
+
+def private drop(l : Loaded) {
+    metal_release(l.w.buf)
+    metal_release(l.s.buf)
+}
+
+//! rows of a token table against the same rows read as floats
+def private run_table_rows(t : T?; k : MetalKit; f : KqFmt) {
+    let n = 512l
+    let l <- load_plane(k, f, 64l, n, 3u)
+    let ids = [5u, 63u, 0u, 5u]
+    let tok = span_of(k, 64ul)
+    let x = span_of(k, uint64(n * 4l) * 4ul)
+    fill(tok, ids)
+    in_pass(t, k, "{f} table") $(enc) {
+        encode_table_rows(enc, k, plane_of(f, l), tok, x, n, 4l)
+    }
+    var far = 0.0
+    for (id, r in ids, count()) {
+        for (i in range64(n)) {
+            far = max(far, nan_wide_diff(unsafe(floats(x)[int64(r) * n + i]), l.p.w[int64(id) * n + i]))
+        }
+    }
+    t |> success(far < 1.0e-4, "{f}: token table rows off by {far}")
+    metal_release(tok.buf)
+    metal_release(x.buf)
+    drop(l)
+}
+
+//! the three fused steps of one row, against their parts on the CPU
+def private run_fused(t : T?; k : MetalKit; f : KqFmt) {
+    let n = 1024l
+    let d = 512l
+    let a <- load_plane(k, f, d, n, 7u)
+    let b <- load_plane(k, f, d, n, 99u)
+    var x <- make_rows(1l, n, 5u)
+    var norm <- make_rows(1l, n, 11u)
+    var base <- make_rows(1l, d, 17u)
+    var sq = 0.0
+    for (v in x) {
+        sq += v * v
+    }
+    let inv = 1.0 / sqrt(sq / float(n) + 1.0e-5)
+    let normed <- [for (v, w in x, norm); v * inv * w]
+    var spans <- [for (_ in range(7)); span_of(k, uint64(n) * 4ul)]
+    fill(spans[0], x)
+    fill(spans[1], norm)
+    fill(spans[2], base)
+    in_pass(t, k, "{f} fused") $(enc) {
+        let sites <- [mul_site(plane_of(f, a), d, spans[3], d), mul_site(plane_of(f, b), d, spans[4], d)]
+        fused_norm(enc, k, spans[0], spans[1], n, 1.0e-5, sites)
+        fused_add(enc, k, spans[0], spans[2], n, mul_site(plane_of(f, a), d, spans[2], d))
+        fused_gate(enc, k, spans[0], spans[1], spans[5], n, 1.0e-5, plane_of(f, a), plane_of(f, b), d, spans[6])
+    }
+    t |> success(worst(a.p, normed, 1l, d, floats(spans[3])) < 5.0e-3 && worst(b.p, normed, 1l, d, floats(spans[4])) < 5.0e-3, "{f}: norm and multiply")
+    var far, gap = 0.0
+    for (i in range64(d)) {
+        var plain, gate, up = 0.0
+        for (j in range64(n)) {
+            plain += a.p.w[i * n + j] * x[j]
+            gate += a.p.w[i * n + j] * normed[j]
+            up += b.p.w[i * n + j] * normed[j]
+        }
+        far = max(far, nan_wide_diff(unsafe(floats(spans[2])[i]), base[i] + plain) / (abs(plain) + 1.0))
+        let want = gate / (1.0 + exp(-gate)) * up
+        gap = max(gap, nan_wide_diff(unsafe(floats(spans[6])[i]), want) / (abs(gate * up) + abs(gate) + abs(up) + 1.0))
+    }
+    t |> success(far < 5.0e-3, "{f}: multiply and add, off by {far}")
+    t |> success(gap < 5.0e-3, "{f}: norm, gate and up, off by {gap}")
+    for (s in spans) {
+        metal_release(s.buf)
+    }
+    drop(a)
+    drop(b)
+}
+
+def private formats_where(blk : block<(f : KqFmt) : bool>) : string => join([for (f in metal_formats()); "{f}"; where invoke(blk, f)], " ")
+
+//! the roles some format has no kernel for: a class renamed away from its role's name shows here, not as a slow model
+def check_table(t : T?) {
+    t |> equal(length(metal_formats()), KQ_FMT_COUNT - 1)                       // all but mx4
+    t |> equal(formats_where() $(f) => !mul_has(f).unpack || !mul_has(f).tiles8, "")
+    t |> equal(formats_where() $(f) => !mul_has(f).matrix8,
+        "k5 q40 q51 k3 iq3s iq3xxs iq4nl k2 iq2s iq2xs iq2xxs iq4nl32 iq3s4 q4032 q5032 nv4 q20 q10 iq1s iq1m tq2 tq1")
+    t |> equal(formats_where() $(f) => !metal_fuses(f), "q51 iq3s iq3xxs iq2s iq2xs iq2xxs iq4nl32 q4032 q5032 mlx6b q20 q10 iq1s iq1m tq2 tq1")
+    t |> equal(formats_where() $(f) => !mul_has(f).two_half, "q8 q51 iq4nl32 iq3s4 q4032 q5032 mlx4 mlx8 mlx4b mlx8b mlx6b q20 q10")
+}

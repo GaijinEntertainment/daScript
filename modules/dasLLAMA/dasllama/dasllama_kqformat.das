@@ -818,6 +818,9 @@ def kq_fmt_where(var out : KqFmt&; blk : block<(f : KqFmt) : bool>) : bool {
     return false
 }
 
+//! The format a stored weight of ggml type `gt` is served as, the first there is; false for a type no format converts from.
+def kq_fmt_of_disk(gt : int; var out : KqFmt&) : bool => kq_fmt_where(out) <| $(f : KqFmt) => kq_ggml_type(f) == gt
+
 //! The format a kernel/IR id names; false for an id no format carries.
 def kq_fmt_of_id(id : int; var out : KqFmt&) : bool => id >= 0 && kq_fmt_where(out) <| $(f : KqFmt) => kq_desc(f).schema_id == id
 

@@ -1,0 +1,572 @@
+options gen2
+options _comment_hygiene = true
+options _dasllama_internal = true
+options _metal_manual_dispatch = true   // binds a kernel by its table row: a driver of its own holds no `g_pso_*` slot
+
+module dasllama_metal_mul shared public
+
+require dasllama/dasllama_lint public
+require metal/das_metal_boost public
+require dasllama/dasllama_common   // the box profile's metal_* rows
+require dasllama/dasllama_convert   // kq_transcode_units
+require dasllama/dasllama_gguf   // kq_disk_bytes
+require dasllama/dasllama_kqformat
+require dasllama/dasllama_layout   // a scale plane's Metal form
+require dasllama/dasllama_math   // reserve_resize
+require dasllama/dasllama_metal_common   // pso_from_source
+require dasllama/dasllama_metal_kernels public
+require dasllama/dasllama_metal_prefill public
+require dasllama/dasllama_metal_lens public   // race_stems
+require dasllama/dasllama_metal_formats public
+require dasllama/dasllama_metal_pick public
+require daslib/enum_trait
+require dasllama/dasllama_mint_only public
+require dasllama/dasllama_par
+
+//! A Metal driver's own kernels, and the multiply every driver runs through them. Nothing here is shared between two drivers: a
+//! `MetalKit` is the caller's, and so is every buffer. No call below asks a driver to know a format:
+//!
+//!     var k <- make_kit()
+//!     kit_add_format(k, f)                                        // at load, for each format of the file
+//!     bake_metal_plane(f, disk, weights, quants, scales)          // into the image, unless metal_reads_disk(f)
+//!     let w = metal_plane(f, quants_at, scales_at, weights)
+//!     let plan <- pick_mul(mul_ask(f, d, n, rows), box_picks())   // plan.missing: say it, missing_words has the words
+//!     encode_muls(enc, k, plans, sites, n, x, scratch)            // scratch: mul_scratch(plan) bytes a site
+//!
+//! A new format is a `kq_desc` row, a new kernel a class with its `KernelRole`'s name.
+
+struct MetalKernel {
+    @do_not_delete pso : MetalComputePipeline?
+    tgmem : uint64
+}
+
+//! a device, its queue and the pipelines a driver compiled at its load
+struct MetalKit {
+    @do_not_delete dev : MetalDevice?
+    @do_not_delete queue : MetalCommandQueue?
+    kernels : table<string; MetalKernel>
+    err : string                //!< the first kernel that did not compile, with the compiler's words
+}
+
+def make_kit : MetalKit {
+    var k = MetalKit(dev = metal_create_system_default_device())
+    if (k.dev == null) {
+        k.err = "this machine has no Metal device"
+    } else {
+        k.queue = metal_new_command_queue(k.dev)
+    }
+    return <- k
+}
+
+def finalize(var k : MetalKit) {
+    for (p in values(k.kernels)) {
+        metal_release(p.pso)
+    }
+    if (k.queue != null) {
+        metal_release(k.queue)
+    }
+    if (k.dev != null) {
+        metal_release(k.dev)
+    }
+    delete k.kernels
+}
+
+//! compile one kernel; spelled `race_stems(kit_add, k, <Class>_<kernel>_msl)`
+def kit_add(var k : MetalKit; source, entry : string; fastmath : bool; tgmem : uint64) {
+    return if (!empty(k.err) || key_exists(k.kernels, entry))
+    var err = ""
+    var pso = pso_from_source(k.dev, source, entry, fastmath, err)
+    if (pso == null) {
+        k.err = "{entry}: {err}"
+        return
+    }
+    k.kernels[entry] = MetalKernel(pso = pso, tgmem = tgmem)
+}
+
+//! bytes of a buffer from an offset
+struct MetalSpan {
+    @do_not_delete buf : MetalBuffer?
+    off : uint64
+}
+
+//! a handle, never memory das reads or writes: a const span's names the same buffer
+def operator +(s : MetalSpan; bytes : uint64) : MetalSpan =>
+    MetalSpan(buf = unsafe(reinterpret<MetalBuffer?>(s.buf)), off = s.off + bytes)
+
+//! the kernel of the next dispatch; `tgmem` stands in for its own threadgroup bytes
+def use_kernel(enc : MetalComputeEncoder?; k : MetalKit; entry : string; tgmem : uint64 = 0ul) {
+    let ker = k.kernels?[entry] ?? MetalKernel()
+    if (ker.pso == null) {
+        panic("dasLLAMA metal: kernel {entry} was not compiled at load")
+    }
+    metal_set_pipeline(enc, ker.pso)
+    let bytes = tgmem != 0ul ? tgmem : ker.tgmem
+    if (bytes != 0ul) {
+        metal_set_threadgroup_memory_length(enc, bytes, 0)
+    }
+}
+
+def bind(enc : MetalComputeEncoder?; slot : int; s : MetalSpan) {
+    metal_set_buffer(enc, s.buf, s.off, slot)
+}
+
+//! a uniform: a scalar or an args struct
+def bind_value(enc : MetalComputeEncoder?; slot : int; v : auto(TT)) {
+    var held = v
+    metal_set_bytes(enc, unsafe(addr(held)), uint64(typeinfo sizeof(held)), slot)
+}
+
+def private groups_of(n, per : int64) : uint => uint((n + per - 1l) / per)
+
+//! `threads` a group over `items` in groups of `per`, by `rows` and `planes`
+def go(enc : MetalComputeEncoder?; threads, items, per : int64; rows : int64 = 1l; planes : int64 = 1l) {
+    metal_dispatch_threadgroups(enc, uint3(groups_of(items, per), uint(rows), uint(planes)), uint3(uint(threads), 1u, 1u))
+}
+
+//! what is encoded so far is written before what follows reads it
+def fence(enc : MetalComputeEncoder?) {
+    metal_memory_barrier(enc)
+}
+
+def box_picks : BoxPicks =>
+    BoxPicks(split_q8 = metal_split_k_tgs(), split_kq = metal_split_k_tgs_kq(), split_unpack = metal_split_k_tgs_hmm(),
+        q8_narrow_rows = metal_q8_n32_rows(), tall_floor = metal_tall_floor(), unpack_min_grid = metal_devw_min_tgs(),
+        half_min_rows = metal_cvt_min_rows())
+
+//! the box's own race crowned the q8 matrix-unit tiles: every form here but `gemv` and `rows2` runs on that unit
+def box_has_matrix_unit : bool => metal_tensor_crowned("mulmm_q8")
+
+//! the kernels every format's multiplies share
+def private kit_add_common(var k : MetalKit) {
+    race_stems(kit_add, k, MetalHalfMulMmTH_metal_half_mulmm_th_msl)
+    race_stems(kit_add, k, MetalHalfMulMmTH128_metal_half_mulmm_th_msl)
+    race_stems(kit_add, k, MetalHalfMulMmTHSk_metal_half_mulmm_th_msl)
+    race_stems(kit_add, k, metal_half_rows_msl)
+    race_stems(kit_add, k, MetalRows8Prep_metal_rows8_prep_msl)
+    race_stems(kit_add, k, metal_sk_reduce_msl)
+}
+
+//! every kernel there is over planes of format `f`
+def kit_add_format(var k : MetalKit; f : KqFmt) {
+    if (!metal_serves(f) && empty(k.err)) {
+        k.err = "no kernels multiply {f} planes"
+    }
+    kit_add_common(k)
+    for (r in type<KernelRole>) {
+        let c = kernel_cell(f, r)
+        if (!empty(c.source)) {
+            kit_add(k, c.source, c.entry, c.fastmath, c.tgmem)
+        }
+    }
+}
+
+//! the kernel of the next dispatch, by its place in the format table
+def use_cell(enc : MetalComputeEncoder?; k : MetalKit; f : KqFmt; r : KernelRole) : KernelCell {
+    let c = kernel_cell(f, r)
+    if (empty(c.source)) {
+        panic("dasLLAMA metal: {f} has no {r} kernel")
+    }
+    use_kernel(enc, k, c.entry)
+    return c
+}
+
+//! A weight plane as the kernels bind it: its quants, its scales, and where the scales keep the superblocks' halves behind their
+//! strips, those (`tail` = `strips` elsewhere). q8 is the GGUF's own blocks, all three spans the same bytes
+struct MetalPlane {
+    fmt : KqFmt
+    w : MetalSpan
+    strips : MetalSpan
+    tail : MetalSpan
+}
+
+//! a plane of `weights` values: its blocks or quants at `w`, its scales at `scales`
+def metal_plane(f : KqFmt; w, scales : MetalSpan; weights : int64) : MetalPlane {
+    if (f == KqFmt.q8) {
+        return MetalPlane(fmt = f, w = w + 0ul, strips = w + 0ul, tail = w + 0ul)
+    }
+    let tail_at = kq_sb(f) && kq_scale_d_tail(f) != 0l ? uint64(weights / KQ_SB_ELEMS * METAL_KQ_SCALE_ROW) : 0ul
+    return MetalPlane(fmt = f, w = w + 0ul, strips = scales + 0ul, tail = scales + tail_at)
+}
+
+//! the kernels bind the format's GGUF blocks as they lie: a plane of it is served from the mapped file, and `bake_metal_plane` has none
+def metal_reads_disk(f : KqFmt) : bool => f == KqFmt.q8
+
+//! the bytes of a baked plane of `weights` values: its quants, and its scales in their Metal form
+def metal_plane_bytes(f : KqFmt; weights : int64) : tuple<quants : int64; scales : int64> =>
+    (quants = weights / kq_unit(f) * kq_qsb(f), scales = metal_kq_scale_form_bytes(f, kq_sbytes(f, weights / kq_unit(f))))
+
+//! a GGUF tensor's blocks at `disk` into the plane the kernels bind, on the job threads where there are any
+[mint_only(root = true, description = "this bakes a GGUF tensor's blocks into a Metal weight plane")]
+def bake_metal_plane(f : KqFmt; disk : uint8 const?; weights : int64; var quants, scales : array<uint8>) {
+    let units = weights / kq_group_elems(f)
+    let bytes = metal_plane_bytes(f, weights)
+    let from = kq_disk_bytes(f, kq_group_elems(f))
+    let q = kq_qsb(f) * kq_sgroup(f)
+    let s = kq_sbytes(f, kq_sgroup(f))
+    let moves = metal_kq_scale_form_of(f) != KqScaleForm.kept
+    quants |> reserve_resize(bytes.quants)
+    scales |> reserve_resize(bytes.scales)
+    var inscope rows : array<uint8>
+    rows |> resize(moves ? units * s : 0l)
+    unsafe {
+        var qp = addr(quants[0])
+        var sp = moves ? addr(rows[0]) : addr(scales[0])
+        let piece = 1024l
+        let pieces = int((units + piece - 1l) / piece)
+        maybe_parallel_for(0, pieces, is_job_que_available() ? min(pieces, 64) : 1) $(p0, p1) {
+            unsafe {
+                kq_transcode_units(f, disk, qp, sp, int64(p0) * piece, min(int64(p1) * piece, units), from, q, s)
+            }
+        }
+        if (moves) {
+            metal_kq_scale_land(f, addr<uint8 const?>(rows[0]), units, 0l, scales)
+        }
+    }
+}
+
+//! the rows of x, in the forms the dispatch ahead wrote; a plan reads the one it named
+struct MulX {
+    f32 : MetalSpan
+    half : MetalSpan
+    grouped : MetalSpan         //!< `XForm.grouped8`: the table, and its sums
+    sums : MetalSpan
+}
+
+//! one weight plane of a multiply and where its rows land
+struct MulSite {
+    w : MetalPlane              //!< `d` rows
+    d : int64
+    y : MetalSpan
+    stride : int64              //!< floats from one output row to the next; a prefill window's is `d`
+}
+
+def mul_site(p : MetalPlane; d : int64; y : MetalSpan; stride : int64) : MulSite =>
+    MulSite(w = MetalPlane(fmt = p.fmt, w = p.w + 0ul, strips = p.strips + 0ul, tail = p.tail + 0ul), d = d, y = y + 0ul, stride = stride)
+
+//! the plane's spans from slot 0 on; the next free slot
+def bind_plane(enc : MetalComputeEncoder?; p : MetalPlane) : int {
+    if (p.fmt == KqFmt.q8) {
+        bind(enc, 0, p.w)
+        bind(enc, 1, p.w)
+        return 2
+    }
+    bind(enc, 0, p.tail)
+    bind(enc, 1, p.strips)
+    bind(enc, 2, p.w)
+    return 3
+}
+
+//! ... in the order the kernels of one to eight rows take it: a 32-block format's quants lead
+def private bind_walk(enc : MetalComputeEncoder?; p : MetalPlane) : int {
+    return bind_plane(enc, p) if (!kq_dense_b32(p.fmt))
+    bind(enc, 0, p.w)
+    bind(enc, 1, p.strips)
+    return 2
+}
+
+def private window_role(form : MulForm; half : bool) : KernelRole {
+    if (form == MulForm.tile128) return half ? KernelRole.tile128_half : KernelRole.tile128
+    if (form == MulForm.tile8) return KernelRole.tile8
+    if (form == MulForm.split8) return KernelRole.split8
+    if (form == MulForm.split) return half ? KernelRole.split_half : KernelRole.split
+    if (form == MulForm.split16) return half ? KernelRole.split16_half : KernelRole.split16
+    return half ? KernelRole.tile_half : KernelRole.tile
+}
+
+def private unpacked_kernel(form : MulForm) : string {
+    if (form == MulForm.unpack128) return "MetalHalfMulMmTH128_metal_half_mulmm_th"
+    return form == MulForm.unpack_split ? "MetalHalfMulMmTHSk_metal_half_mulmm_th" : "MetalHalfMulMmTH_metal_half_mulmm_th"
+}
+
+def private encode_window(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; q : MulPart; s : MulSite; n : int64; x : MulX;
+                          unpacked, out : MetalSpan) {
+    let half = p.x == XForm.half
+    var slot = 1
+    if (int(q.form) >= int(MulForm.unpack)) {
+        use_kernel(enc, k, unpacked_kernel(q.form))
+        bind(enc, 0, unpacked)
+    } else {
+        use_cell(enc, k, s.w.fmt, window_role(q.form, half))
+        slot = bind_plane(enc, s.w)
+    }
+    bind(enc, slot++, (half ? x.half : x.f32) + uint64(q.row0 * n) * (half ? 2ul : 4ul))
+    bind(enc, slot++, out)
+    bind_value(enc, slot++, uint(n))
+    bind_value(enc, slot, uint(q.ways > 1l ? s.d : s.stride))
+    let tile = q.form == MulForm.tile128 || q.form == MulForm.unpack128 ? 128l : q.form == MulForm.split16 ? 16l : q.rows == ROWS_A_PASS ? ROWS_A_PASS : 32l
+    let cols = s.w.fmt == KqFmt.q8 && (q.form == MulForm.split || q.form == MulForm.split16) ? 32l : 64l
+    go(enc, 128l, q.rows, tile, s.d / cols, q.ways)
+}
+
+//! which of a format's kernels multiplies one row, by the shape
+def private row_role(f : KqFmt; d, n : int64) : KernelRole {
+    if (kq_dense_b32(f)) {
+        return b32_wide_fits(d) ? KernelRole.row_wide : b32_narrow(d, n, 1l) ? KernelRole.row_split : KernelRole.row
+    }
+    if (has_kernel(f, KernelRole.row_short) && (n < 3072l || d <= 1024l)) return KernelRole.row_short
+    if (has_kernel(f, KernelRole.row_slab) && metal_tensor_crowned("kq_gemv_{f}_f4")) return KernelRole.row_slab
+    return KernelRole.row
+}
+
+def private encode_row(enc : MetalComputeEncoder?; k : MetalKit; s : MulSite; n : int64; x : MulX) {
+    let c = use_cell(enc, k, s.w.fmt, row_role(s.w.fmt, s.d, n))
+    let slot = bind_walk(enc, s.w)
+    bind(enc, slot, x.f32)
+    bind(enc, slot + 1, s.y)
+    bind_value(enc, slot + 2, uint(n))
+    bind_value(enc, slot + 3, uint(s.d))
+    go(enc, c.threads, s.d, c.per)
+}
+
+def private walk_role(f : KqFmt; d, n, rows : int64; half : bool) : KernelRole {
+    let split = kq_dense_b32(f) && b32_narrow(d, n, rows)
+    if (rows == 2l) return split ? KernelRole.two_split : half ? KernelRole.two_half : KernelRole.two
+    if (rows <= 4l) return split ? KernelRole.four_split : half ? KernelRole.four_half : KernelRole.four
+    return split ? KernelRole.eight_split : half ? KernelRole.eight_half : KernelRole.eight
+}
+
+//! two to eight rows in one walk of the weights
+def private encode_walk(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; q : MulPart; s : MulSite; n : int64; x : MulX) {
+    let half = p.x == XForm.half
+    let f = s.w.fmt
+    let c = use_cell(enc, k, f, walk_role(f, s.d, n, q.rows, half))
+    let slot = bind_walk(enc, s.w)
+    bind(enc, slot, half ? x.half : x.f32)
+    bind(enc, slot + 1, s.y)
+    if (f == KqFmt.q8) {
+        bind_value(enc, slot + 2, Q8MvArgs(ndim = uint(n), ddim = uint(s.d), nrows = uint(q.rows), xs4 = uint(n / 4l), ys = uint(s.stride)))
+    } else {
+        let args = KqMvArgs(ndim = uint(n), ddim = uint(s.d), ys = uint(s.stride), nr = uint(q.rows))
+        if (kq_dense_b32(f)) {
+            bind_value(enc, slot + 2, uint(n))
+            bind_value(enc, slot + 3, uint(s.d))
+            bind_value(enc, slot + 4, args)
+        } else {
+            bind_value(enc, slot + 2, args)
+        }
+    }
+    go(enc, c.threads, s.d, c.per)
+}
+
+def private encode_eight(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; s : MulSite; n : int64; x : MulX) {
+    use_cell(enc, k, s.w.fmt, KernelRole.matrix8)
+    if (p.x == XForm.half) {
+        bind(enc, 0, s.w.tail)
+        bind(enc, 1, s.w.strips)
+        bind(enc, 2, x.half)
+        bind(enc, 4, s.w.w)
+    } else {
+        bind(enc, 0, s.w.strips)
+        bind(enc, 1, s.w.w)
+        bind(enc, 2, x.grouped)
+        bind(enc, 4, x.sums)
+    }
+    bind(enc, 3, s.y)
+    bind_value(enc, 5, uint(n))
+    bind_value(enc, 6, uint(s.stride))
+    bind_value(enc, 19, 1u)
+    go(enc, 256l, s.d, 16l)
+}
+
+//! x's f32 rows into the form the plan reads
+def encode_convert(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; rows, n : int64; x : MulX) {
+    if (p.x == XForm.half) {
+        use_kernel(enc, k, "metal_half_rows")
+        bind(enc, 0, x.f32)
+        bind(enc, 1, x.half)
+        bind_value(enc, 2, gk_f16_rows_args(uint(rows * n)))
+        go(enc, 64l, rows * n / 4l, 64l)
+    } elif (p.x == XForm.grouped8) {
+        use_kernel(enc, k, "MetalRows8Prep_metal_rows8_prep")
+        bind(enc, 0, x.f32)
+        bind(enc, 1, x.grouped)
+        bind(enc, 2, x.sums)
+        bind_value(enc, 3, uint(n))
+        bind_value(enc, 4, uint(ROWS_A_PASS))
+        go(enc, 256l, n / 32l * ROWS_A_PASS, 256l)
+    }
+}
+
+def private encode_unpack(enc : MetalComputeEncoder?; k : MetalKit; s : MulSite; n : int64; into : MetalSpan) {
+    if (!has_kernel(s.w.fmt, KernelRole.unpack)) {
+        let c = use_cell(enc, k, s.w.fmt, KernelRole.unpack_tiles)
+        let at = bind_plane(enc, s.w)
+        bind(enc, at, into)                     // the slots of a multiply's x and y, which it does not touch
+        bind(enc, at + 1, into)
+        bind_value(enc, at + 2, uint(n))
+        bind_value(enc, at + 3, uint(s.d))
+        bind(enc, at + 4, into)
+        go(enc, c.threads, n, 64l, s.d / 64l)
+        return
+    }
+    use_cell(enc, k, s.w.fmt, KernelRole.unpack)
+    let slot = bind_plane(enc, s.w)
+    bind(enc, slot, into)
+    let blocks = s.d * n / 32l
+    bind_value(enc, slot + 1, CvtArgs(total = uint(blocks)))
+    go(enc, 256l, blocks, 256l)
+}
+
+def private encode_reduce(enc : MetalComputeEncoder?; k : MetalKit; q : MulPart; s : MulSite; part, y : MetalSpan) {
+    let quads = q.rows * s.d / 4l
+    use_kernel(enc, k, "metal_sk_reduce")
+    bind(enc, 0, part)
+    bind(enc, 1, y)
+    bind_value(enc, 2, SkReduceArgs(total = uint(quads), ksplit = uint(q.ways), cols4 = s.stride > s.d ? uint(s.d / 4l) : 0u, ld4 = uint(s.stride / 4l)))
+    go(enc, 64l, quads, 64l)
+}
+
+//! where site `i`'s unpacked weights start in the group's scratch; its partial sums follow them
+def private scratch_at(plans : array<MulPlan>; i : int) : uint64 {
+    var at = 0ul
+    for (j in range(i)) {
+        at += mul_scratch(plans[j])
+    }
+    return at
+}
+
+def private part_out(p : MulPlan; q : MulPart; at : int; s : MulSite; scratch : MetalSpan) : MetalSpan {
+    return s.y + uint64(q.row0 * s.d) * 4ul if (q.ways == 1l)
+    var off = p.unpacked + 255ul & ~255ul
+    for (j in range(at)) {
+        let o & = unsafe(p.parts[j])
+        off += o.ways > 1l ? uint64(o.ways * o.rows) * uint64(s.d) * 4ul : 0ul
+    }
+    return scratch + off
+}
+
+//! Several planes over one x, side by side: `plans[i]` is `pick_mul`'s answer for `sites[i]` and its format. It fences
+//! between its own steps; the caller fences ahead of it and after it. `scratch` holds the sum of the plans' `mul_scratch`
+def encode_muls(enc : MetalComputeEncoder?; k : MetalKit; plans : array<MulPlan>; sites : array<MulSite>; n : int64; x : MulX;
+                scratch : MetalSpan) {
+    var unpacks, reduces = false
+    for (p, s, i in plans, sites, count()) {
+        if (p.unpacked != 0ul) {
+            encode_unpack(enc, k, s, n, scratch + scratch_at(plans, i))
+            unpacks = true
+        }
+        reduces ||= p.partial != 0ul
+    }
+    if (unpacks) {
+        fence(enc)
+    }
+    for (p, s, i in plans, sites, count()) {
+        let mine = scratch + scratch_at(plans, i)
+        for (q, j in p.parts, count()) {
+            if (q.form == MulForm.gemv) {
+                encode_row(enc, k, s, n, x)
+            } elif (q.form == MulForm.rows2 || q.form == MulForm.walk) {
+                encode_walk(enc, k, p, q, s, n, x)
+            } elif (q.form == MulForm.rows8) {
+                encode_eight(enc, k, p, s, n, x)
+            } else {
+                encode_window(enc, k, p, q, s, n, x, mine, part_out(p, q, j, s, mine))
+            }
+        }
+    }
+    return if (!reduces)
+    fence(enc)
+    for (p, s, i in plans, sites, count()) {
+        let mine = scratch + scratch_at(plans, i)
+        for (q, j in p.parts, count()) {
+            if (q.ways > 1l) {
+                encode_reduce(enc, k, q, s, part_out(p, q, j, s, mine), s.y + uint64(q.row0 * s.d) * 4ul)
+            }
+        }
+    }
+}
+
+//! `rows` rows of a token table by the ids at `tok`, as floats into `x`, each value times `scale`
+def encode_table_rows(enc : MetalComputeEncoder?; k : MetalKit; p : MetalPlane; tok, x : MetalSpan; dim, rows : int64; scale : float = 1.0) {
+    let c = use_cell(enc, k, p.fmt, KernelRole.embed)
+    var slot = 2
+    if (kq_dense_b32(p.fmt)) {
+        bind(enc, 0, p.strips)
+        bind(enc, 1, p.w)
+    } else {
+        slot = bind_plane(enc, p)
+    }
+    bind(enc, slot, tok)
+    bind(enc, slot + 1, x)
+    if (p.fmt == KqFmt.q8) {
+        bind_value(enc, slot + 2, uint(dim))
+        bind_value(enc, slot + 3, scale)
+    } elif (kq_dense_b32(p.fmt)) {
+        bind_value(enc, slot + 2, EmbedB32Args(dim = uint(dim), escale = scale))
+    } else {
+        bind_value(enc, slot + 2, EmbedKqArgs(dim = uint(dim), nsb = uint(dim / KQ_SB_ELEMS), escale = scale))
+    }
+    go(enc, c.threads, p.fmt == KqFmt.q8 ? dim : dim / 16l, 64l, rows)
+}
+
+// ===== one row, fused: `metal_fuses` says which formats have these =====
+
+let private NO_PLANE = 0xFFFFFFFFu
+
+//! a fused kernel, its row stash cut to `n` values
+def private use_fused(enc : MetalComputeEncoder?; k : MetalKit; f : KqFmt; r : KernelRole; n : int64) {
+    let c = use_cell(enc, k, f, r)
+    use_kernel(enc, k, c.entry, c.tgmem - uint64(KQ_FAT_MAX_N) * 4ul + uint64(n) * 4ul)
+}
+
+//! plane `i` of a fused multiply; where its scales' halves are, counted from its strips
+def private bind_fused(enc : MetalComputeEncoder?; i : int; p : MetalPlane) : uint {
+    bind(enc, i * 3, p.strips)
+    if (kq_sb(p.fmt)) {
+        bind(enc, i * 3 + 1, p.strips)
+        bind(enc, i * 3 + 2, p.w)
+    } else {
+        bind(enc, i * 3 + 1, p.w)
+    }
+    return uint((p.tail.off - p.strips.off) / 2ul)
+}
+
+//! one row `x` normed under `norm` and multiplied by up to three planes of one format
+def fused_norm(enc : MetalComputeEncoder?; k : MetalKit; x, norm : MetalSpan; n : int64; eps : float; sites : array<MulSite>) {
+    use_fused(enc, k, sites[0].w.fmt, KernelRole.fused_norm, n)
+    var starts, rows, tails : uint[3]
+    var groups = 0l
+    for (i in range(3)) {
+        let here = i < length(sites)
+        let s & = unsafe(sites[here ? i : 0])
+        tails[i] = bind_fused(enc, i, s.w)
+        bind(enc, 10 + i, s.y)
+        starts[i] = here ? uint(groups) : NO_PLANE
+        rows[i] = here ? uint(s.d) : 0u
+        groups += here ? (s.d + 15l) / 16l : 0l
+    }
+    bind(enc, 9, x)
+    bind(enc, 13, norm)
+    bind_value(enc, 16, KqFatArgs(n = uint(n), eps = eps, rows0 = rows[0], rows1 = rows[1], rows2 = rows[2], tg1 = starts[1], tg2 = starts[2],
+        dd0 = tails[0], dd1 = tails[1], dd2 = tails[2]))
+    go(enc, 256l, groups, 1l)
+}
+
+//! one row `x` multiplied by `s`, the row at `to` added
+def fused_add(enc : MetalComputeEncoder?; k : MetalKit; x, to : MetalSpan; n : int64; s : MulSite) {
+    use_fused(enc, k, s.w.fmt, KernelRole.fused_add, n)
+    var tail = 0u
+    for (i in range(3)) {
+        tail = bind_fused(enc, i, s.w)
+        bind(enc, 10 + i, s.y)
+    }
+    bind(enc, 9, x)
+    bind(enc, 14, to)
+    bind_value(enc, 16, KqFatArgs(n = uint(n), rows0 = uint(s.d), tg1 = NO_PLANE, tg2 = NO_PLANE, dd0 = tail))
+    go(enc, 256l, s.d, 16l)
+}
+
+//! one row `x` normed under `norm` (and kept at `normed`), then SiLU of its product by `gate` times its product by `up`, `d`
+//! values at `y`; the two planes are of one format
+def fused_gate(enc : MetalComputeEncoder?; k : MetalKit; x, norm, normed : MetalSpan; n : int64; eps : float; gate, up : MetalPlane; d : int64; y : MetalSpan) {
+    use_fused(enc, k, gate.fmt, KernelRole.fused_gate, n)
+    let gate_tail = bind_fused(enc, 0, gate)
+    let up_tail = bind_fused(enc, 1, up)
+    bind_fused(enc, 2, up)
+    bind(enc, 9, x)
+    bind(enc, 10, y)
+    bind(enc, 13, norm)
+    bind(enc, 15, normed)
+    bind_value(enc, 16, KqFatArgs(n = uint(n), eps = eps, rows0 = uint(d), rows1 = uint(d), tg1 = NO_PLANE, tg2 = NO_PLANE, dd0 = gate_tail, dd1 = up_tail))
+    go(enc, 256l, d, 16l)
+}
