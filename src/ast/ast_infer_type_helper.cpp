@@ -692,43 +692,16 @@ namespace das {
             return resT;
         }
         // now, if pass type don't match at all, we use decl as passType
-        auto passT = decl->baseType == passType->baseType ? passType : decl;
-        // if they don't match, it will not infer no matter what, so we early out
+        auto passT = isSameShape(*decl, *passType) ? passType : decl;
         auto resT = new TypeDecl(*decl);
-        if (decl->baseType == Type::tPointer) {
-            if (decl->firstType && passT->firstType) {
-                resT->firstType = inferPartialAliases(decl->firstType, passT->firstType, fptr, aliases);
-            }
-        } else if (decl->baseType == Type::tIterator) {
-            if (decl->firstType) {
-                resT->firstType = inferPartialAliases(decl->firstType, passT->firstType, fptr, aliases);
-            }
-        } else if (decl->baseType == Type::tArray || decl->baseType == Type::tFixedArray) {
-            if (decl->firstType && passT->firstType) {
-                resT->firstType = inferPartialAliases(decl->firstType, passT->firstType, fptr, aliases);
-            }
-        } else if (decl->baseType == Type::tTable) {
+        if (decl->firstType) {
             resT->firstType = inferPartialAliases(decl->firstType, passT->firstType, fptr, aliases);
+        }
+        if (decl->secondType) {
             resT->secondType = inferPartialAliases(decl->secondType, passT->secondType, fptr, aliases);
-        } else if (decl->baseType == Type::tFunction || decl->baseType == Type::tLambda || decl->baseType == Type::tBlock) {
-            if (decl->argTypes.size() == passT->argTypes.size()) {
-                for (size_t iA = 0, iAs = decl->argTypes.size(); iA != iAs; ++iA) {
-                    auto &declAT = decl->argTypes[iA];
-                    auto &passAT = passT->argTypes[iA];
-                    resT->argTypes[iA] = inferPartialAliases(declAT, passAT, fptr, aliases);
-                }
-                if (decl->firstType) {
-                    resT->firstType = inferPartialAliases(decl->firstType, passT->firstType, fptr, aliases);
-                }
-            }
-        } else if (decl->baseType == Type::tVariant || decl->baseType == Type::tTuple) {
-            if (decl->argTypes.size() == passT->argTypes.size()) {
-                for (size_t iA = 0, iAs = decl->argTypes.size(); iA != iAs; ++iA) {
-                    auto &declAT = decl->argTypes[iA];
-                    auto &passAT = passT->argTypes[iA];
-                    resT->argTypes[iA] = inferPartialAliases(declAT, passAT, fptr, aliases);
-                }
-            }
+        }
+        for (size_t iA = 0, iAs = decl->argTypes.size(); iA != iAs; ++iA) {
+            resT->argTypes[iA] = inferPartialAliases(decl->argTypes[iA], passT->argTypes[iA], fptr, aliases);
         }
         return resT;
     }

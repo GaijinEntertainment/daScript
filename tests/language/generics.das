@@ -503,3 +503,15 @@ def test_nested_option(t : T?) {
     t |> success(!nested_option(ints))
     t |> success(nested_option(names))
 }
+
+def pointer_or_int(x : auto(TT); y : TT? | int) => y == null
+
+def pair_or_triple(x : auto(TT); y : tuple<TT; TT> | tuple<int; int; int>) =>
+    typeinfo sizeof(y) / typeinfo sizeof(x)
+
+[test(description = "an option that uses another argument's type matches null and a tuple of another size")]
+def test_option_with_bound_alias(t : T?) {
+    t |> success(pointer_or_int("", null))
+    t |> equal(pair_or_triple(1, (1, 2)), 2)
+    t |> equal(pair_or_triple(1, (1, 2, 3)), 3)
+}
