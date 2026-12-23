@@ -6119,8 +6119,8 @@ def private lay_records(var prog : JitProgram) : int {
         prog.a |> bind(r.target)
         let at = length(prog.a.code)
         prog.a.code |> push_from(r.bytes)
-        let more = length(r.label_addresses)
-        prog.a.label_addresses |> reserve(length(prog.a.label_addresses) + more)
+        let addresses = length(prog.a.label_addresses) + length(r.label_addresses)
+        prog.a.label_addresses |> ensure_capacity(addresses)
         for (ref in r.label_addresses) {
             prog.a.label_addresses |> push((at = at + ref.at, target = ref.target))
         }
