@@ -1,4 +1,5 @@
 options gen2
+options no_global_variables = false
 options indenting = 4
 
 module jit_x64_externs shared public

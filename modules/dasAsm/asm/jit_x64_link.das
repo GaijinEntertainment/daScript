@@ -1,5 +1,7 @@
 options gen2
 options indenting = 4
+options very_safe_context = false
+options stack = 65536
 
 module jit_x64_link shared private
 

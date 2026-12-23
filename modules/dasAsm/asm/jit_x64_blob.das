@@ -1,5 +1,6 @@
 options gen2
 options indenting = 4
+options stack = 65536
 
 module jit_x64_blob shared public
 
