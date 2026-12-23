@@ -1256,23 +1256,21 @@ def test_quant_into(t : T?) {
     }
 }
 
-[test(description = "A tensor whose shape its writer padded with unit axes parses to the shape without them, its element count unchanged, and a one-element tensor keeps its one axis")]
-def test_gguf_unit_axes_trimmed(t : T?) {
+[test(description = "A tensor parses to the axes its file names, a trailing unit axis among them, and `gguf_is_matrix` takes a matrix written with four axes and refuses a wrong width, a vector and a real third axis")]
+def test_gguf_unit_axes(t : T?) {
     var bytes : array<uint8>
     gguf_header(bytes, 3ul, 0ul)
     gguf_tensor_info(bytes, "table", [4ul, 3ul, 1ul, 1ul], GGML_TYPE_F32, 0ul)
-    gguf_tensor_info(bytes, "norm", [5ul, 1ul, 1ul, 1ul], GGML_TYPE_F32, 64ul)
-    gguf_tensor_info(bytes, "scale", [1ul, 1ul], GGML_TYPE_F32, 96ul)
+    gguf_tensor_info(bytes, "conv", [3ul, 5ul, 1ul], GGML_TYPE_F32, 64ul)
+    gguf_tensor_info(bytes, "norm", [4ul], GGML_TYPE_F32, 128ul)
     gguf_pad_data(bytes)
     var inscope m <- parse_gguf_meta(bytes)
     t |> equal(length(m.tensors), 3)
     return if (length(m.tensors) != 3)
-    t |> equal(length(m.tensors[0].dims), 2, "a matrix written with four axes has two")
-    t |> equal(m.tensors[0].dims[0], 4l)
-    t |> equal(m.tensors[0].dims[1], 3l)
-    t |> equal(m.tensors[0].n_elem, 12l)
-    t |> equal(length(m.tensors[1].dims), 1, "a vector written with four axes has one")
-    t |> equal(m.tensors[1].n_elem, 5l)
-    t |> equal(length(m.tensors[2].dims), 1, "a one-element tensor keeps one axis")
-    t |> equal(m.tensors[2].dims[0], 1l)
+    t |> success(gguf_is_matrix(m.tensors[0].dims, 4l), "a matrix padded to four axes is a matrix")
+    t |> success(!gguf_is_matrix(m.tensors[0].dims, 3l), "a width off the first axis is refused")
+    t |> equal(length(m.tensors[1].dims), 3, "a conv of one output channel keeps its channel axis")
+    t |> equal(m.tensors[1].dims[2], 1l)
+    t |> success(!gguf_is_matrix(m.tensors[2].dims, 4l), "a vector is no matrix")
+    t |> success(!gguf_is_matrix([4l, 3l, 2l], 4l), "a third axis past one is refused")
 }
