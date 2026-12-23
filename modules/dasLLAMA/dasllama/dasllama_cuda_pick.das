@@ -1,0 +1,197 @@
+options gen2
+options _comment_hygiene = true
+options _dasllama_internal = true
+
+module dasllama_cuda_pick shared public
+
+require dasllama/dasllama_lint public
+require dasllama/dasllama_gpu_knee   // the split rules the box's races price
+require dasllama/dasllama_kqformat
+
+//! Which kernel multiplies a weight plane by some rows on an NVIDIA card: y = W * x. Arithmetic alone - no device, no model. The
+//! answer also says which forms of x's rows it reads, and the launch ahead writes those.
+
+//! the forms of x's rows, a buffer each
+bitfield CudForms {
+    floats
+    q8              //!< Q8_0 rows: a scale every 32 values
+    q8_sums         //!< ... and each 32's sum
+    q8_lanes        //!< ... and the same rows in the order `CudForm.cores16` reads
+    q8k             //!< Q8_K rows: a scale every 256 values
+    q8k_lanes       //!< ... in that order
+    half
+    fp4             //!< four-bit floats, a scale every 16 values and one a row
+}
+
+enum CudForm {
+    none            //!< nothing serves the ask
+    gemv            //!< one row
+    walk8           //!< a decode step's rows, one walk of the weights for every eight
+    cores16         //!< ... on the tensor cores, a walk for every 16
+    cores32         //!< ... for every 32
+    bytes           //!< a prefill window on the int8 tensor cores
+    bytes_split     //!< ... the sum cut into `ways`, a reduce after them
+    fp4             //!< a prefill window on the FP4 tensor cores
+    tiles           //!< a prefill window with the weights as half floats, the sum cut into `ways`, a reduce after them past one way
+}
+
+//! what the card is, and what its races measured
+struct CudPicks {
+    cores : int64                   //!< its SMs; 0 = not known, and nothing splits
+    fp4 : bool                      //!< its tensor cores multiply FP4
+    split_tiles : int64 = 64l       //!< cud_split_k_tgs
+    split_bytes : int64              //!< cud_mmq_split_tgs
+    use_bytes : int64 = 1l          //!< DASLLAMA_CUDA_MMQ: 0 no int8 or FP4 window, 1 the formats it won for on every card measured, 2 all
+    cores_rows : int64 = 5l         //!< the fewest rows of a step the tensor cores take
+    cores_narrow : bool = true      //!< ... from q8 rows of 256 values, not 1024
+    cores32 : bool = true           //!< ... 32 a walk past 16
+}
+
+//! the kernels some formats have
+bitfield CudHas {
+    cores           //!< `CudForm.cores16` and `cores32`
+    bytes           //!< `CudForm.bytes`
+    bytes_sums      //!< ... which reads the sums too
+    bytes_unsure    //!< ... and lost to the tiles on a card
+    fp4             //!< `CudForm.fp4`
+}
+
+struct CudAsk {
+    fmt : KqFmt
+    has : CudHas                    //!< `cud_ask` fills it from the kernels there are
+    d : int64                       //!< values out per row
+    n : int64                       //!< values in per row
+    rows : int64
+    step : bool                     //!< a decode step's rows, a stream each; false = a prefill window's
+}
+
+struct CudPlan {
+    fmt : KqFmt
+    form : CudForm
+    x : CudForms                    //!< what it reads
+    rows : int64                    //!< a window's, padded to the tile: x and y have room for them
+    tile : int64                    //!< the rows of one
+    groups : int64                  //!< a window's workgroups
+    ways : int64 = 1l
+    share : int64                   //!< the values of a row one way sums
+    partial : uint64                //!< bytes of the partial sums
+    missing : CudHas                //!< the kernels this plan would have named, and there is none: it is a slower way
+}
+
+let WINDOW_PAD = 128l               //!< a window's rows are padded to whole ones of these at the most
+let private BYTES_SPAN = 256l        //!< the values a tensor core tile takes a step: a way sums whole ones
+let private STEP_MOST = 64l         //!< the most rows of a step
+
+def private padded(rows, tile : int64) : int64 => (rows + tile - 1l) / tile * tile
+
+def private split_into(var p : CudPlan; ways, share, d : int64) {
+    p.ways = ways
+    p.share = ways > 1l ? share : 0l
+    p.partial = ways > 1l ? uint64(ways * p.rows) * uint64(d) * 4ul : 0ul
+}
+
+def private pick_step(a : CudAsk; box : CudPicks; var p : CudPlan) {
+    let sb = kq_sb(a.fmt)
+    p.x.q8 = !sb
+    p.x.q8k = sb
+    p.form = a.rows == 1l ? CudForm.gemv : CudForm.walk8
+    let floor = sb ? 2048l : box.cores_narrow ? 256l : 1024l
+    return if (a.rows < box.cores_rows || a.n < floor)
+    if (!a.has.cores) {
+        p.missing.cores = true
+        return
+    }
+    p.x.q8_lanes = !sb
+    p.x.q8k_lanes = sb
+    p.form = a.rows > 16l && box.cores32 ? CudForm.cores32 : CudForm.cores16
+}
+
+def private pick_bytes(a : CudAsk; box : CudPicks; var p : CudPlan) {
+    p.form = CudForm.bytes
+    p.x.q8 = true
+    p.x.q8_sums = a.has.bytes_sums
+    return if (a.fmt != KqFmt.q8)
+    var ways = split_k_count(p.groups, a.n, SplitKnee(tgs = box.split_bytes, min_k = BYTES_SPAN, align = BYTES_SPAN, exact = false))
+    while (ways > 1l && a.n % (ways * BYTES_SPAN) != 0l) {
+        ways /= 2l
+    }
+    if (ways > 1l) {
+        p.form = CudForm.bytes_split
+        split_into(p, ways, a.n / ways, a.d)
+        p.groups *= ways
+    }
+}
+
+//! how many ways fill the card's workgroup slots, two an SM, with a grid this small
+def private ways_wanted(tiles, slots : int64) : int64 => tiles * 2l <= slots ? slots / tiles : 1l
+
+def private pick_tiles(a : CudAsk; box : CudPicks; var p : CudPlan) {
+    let slots = 2l * box.cores
+    p.form = CudForm.tiles
+    p.x.half = true
+    p.rows = padded(a.rows, 32l)
+    p.tile = cm2_wave_col(a.d, p.rows, box.cores, slots)
+    var ways, share = 1l
+    if (a.rows < 32l) {
+        let s = short_split_pick(a.d, a.rows, a.n, 0l, LONG_MAX, box.split_tiles)
+        ways = s.nsplit
+        share = s.ksplit
+    } elif (box.cores > 0l) {
+        var want = ways_wanted(cm2_tiles_at(a.d, p.rows, p.tile), slots)
+        if (p.tile != 32l) {
+            for (tile in [256l, 128l]) {
+                want = ways_wanted(cm2_tiles_at(a.d, p.rows, tile), slots)
+                if (want > 1l) {
+                    p.tile = tile
+                    break
+                }
+            }
+        }
+        ways = cm2_split_fit(a.n, want)
+        share = cm2_chunk(a.n, ways)
+    }
+    split_into(p, ways, share, a.d)
+    p.groups = cm2_tiles_at(a.d, p.rows, p.tile) * ways
+}
+
+def private pick_window(a : CudAsk; box : CudPicks; var p : CudPlan) {
+    let dense = a.rows > 32l && a.d % 128l == 0l && a.n % (a.has.bytes_sums ? 512l : 256l) == 0l
+    if (dense && (a.has.fp4 || a.has.bytes)) {
+        p.rows = padded(a.rows, WINDOW_PAD)
+        p.tile = 128l
+        p.groups = a.d / 128l * (p.rows / 128l)
+        if (a.has.fp4 && box.fp4 && box.use_bytes != 0l) {
+            p.form = CudForm.fp4
+            p.x.fp4 = true
+            return
+        }
+        if (a.has.bytes && box.use_bytes >= (a.has.bytes_unsure ? 2l : 1l)) {
+            pick_bytes(a, box, p)
+            return
+        }
+    }
+    p.missing.fp4 = dense && a.has.fp4 && !box.fp4
+    p.missing.bytes = dense && !a.has.fp4 && !a.has.bytes
+    pick_tiles(a, box, p)
+}
+
+//! the plan of one multiply; `CudForm.none` = nothing serves it
+def pick_cud_mul(a : CudAsk; box : CudPicks) : CudPlan {
+    var p = CudPlan(fmt = a.fmt, rows = a.rows)
+    return p if (a.rows < 1l || a.d < 1l || a.n < 1l || a.n % (a.step ? kq_group_elems(a.fmt) : 256l) != 0l || a.fmt == KqFmt.mx4 || kq_mlx_affine(a.fmt))
+    if (!a.step) {
+        pick_window(a, box, p)
+    } elif (a.rows <= STEP_MOST) {
+        pick_step(a, box, p)
+    }
+    return p
+}
+
+//! what a missing kernel costs, in words
+def cud_missing_words(m : CudHas) : array<string> {
+    var out : array<string>
+    out |> push("no tensor core kernel for 5 streams and more: every 8 of them read all the weights again") if (m.cores)
+    out |> push("no int8 kernel for a prompt: its weights are unpacked to half floats") if (m.bytes)
+    out |> push("this card's tensor cores do not multiply FP4: a prompt's weights are unpacked to half floats") if (m.fp4)
+    return <- out
+}
