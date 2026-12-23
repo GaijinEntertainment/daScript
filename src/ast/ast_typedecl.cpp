@@ -1174,98 +1174,43 @@ namespace das
         return nullptr;
     }
 
+    static const TypeDecl * peelFixedArray ( const TypeDecl * td ) {
+        while ( td && td->baseType==Type::tFixedArray ) td = td->firstType;
+        return td;
+    }
+
+    static bool isStructTupleOrVariant ( Type t ) {
+        return t==Type::tStructure || t==Type::tTuple || t==Type::tVariant;
+    }
+
+    static bool ownsData ( Type t ) {
+        return isStructTupleOrVariant(t) || t==Type::tArray || t==Type::tTable || t==Type::tLambda || t==Type::tIterator;
+    }
+
     bool TypeDecl::canDelete() const {
-        if ( baseType==Type::tFixedArray ) {
-            // fixed-array dims are transparent to classification, same as the old dim vector
-            return firstType ? firstType->canDelete() : false;
-        } else if ( baseType==Type::tHandle ) {
-            return annotation->canDelete();
-        } else if ( baseType==Type::tPointer ) {
-            // peel fixed-array levels — delete of `new Foo[4]` classifies by the element
-            auto pointee = firstType;
-            while ( pointee && pointee->baseType==Type::tFixedArray ) {
-                pointee = pointee->firstType;
-            }
-            if ( !pointee ) {
-                return false;
-            } else if (pointee->baseType==Type::tHandle ) {
-                return pointee->annotation->canDeletePtr();
-            } else if ( pointee->baseType==Type::tStructure ) {
-                return true;
-            } else if ( pointee->baseType==Type::tTuple ) {
-                return true;
-            } else if ( pointee->baseType==Type::tVariant ) {
-                return true;
-            } else {
-                return false;
-            }
-        } else if ( baseType==Type::tArray || baseType==Type::tTable ) {
-            return true;
-        } else if ( baseType==Type::tString ) {
-            return false;
-        } else if ( baseType==Type::tStructure ) {
-            return true;
-        } else if ( baseType==Type::tLambda ) {
-            return true;
-        } else if ( baseType==Type::tIterator ) {
-            return true;
-        } else if ( baseType==Type::tTuple || baseType==Type::tVariant ) {
-            return true;
-        } else {
-            return false;
-        }
+        auto td = peelFixedArray(this);
+        if ( !td ) return false;
+        if ( td->baseType==Type::tHandle ) return td->annotation->canDelete();
+        if ( td->baseType==Type::tPointer ) return td->firstType && td->firstType->canDeletePtr();
+        return ownsData(td->baseType);
     }
 
     bool TypeDecl::canDeletePtr() const {
-        if ( baseType==Type::tFixedArray ) {
-            return firstType ? firstType->canDeletePtr() : false;
-        } else if ( baseType==Type::tHandle ) {
-            return annotation->canDeletePtr();
-        } else if ( baseType==Type::tStructure ) {
-            return true;
-        } else if ( baseType==Type::tTuple || baseType==Type::tVariant ) {
-            return true;
-        } else {
-            return false;
-        }
+        auto td = peelFixedArray(this);
+        if ( !td ) return false;
+        return td->baseType==Type::tHandle ? td->annotation->canDeletePtr() : isStructTupleOrVariant(td->baseType);
     }
 
     bool TypeDecl::canNew() const {
-        if ( baseType==Type::tFixedArray ) {
-            return firstType ? firstType->canNew() : false;
-        } else if ( baseType==Type::tHandle ) {
-            return annotation->canNew();
-        } else if ( baseType==Type::tStructure ) {
-            return true;
-        } else if ( baseType==Type::tTuple || baseType==Type::tVariant ) {
-            return true;
-        } else {
-            return false;
-        }
+        auto td = peelFixedArray(this);
+        if ( !td ) return false;
+        return td->baseType==Type::tHandle ? td->annotation->canNew() : isStructTupleOrVariant(td->baseType);
     }
 
     bool TypeDecl::needDelete() const {
-        if ( baseType==Type::tFixedArray ) {
-            return firstType ? firstType->needDelete() : false;
-        } else if ( baseType==Type::tHandle ) {
-            return annotation->needDelete();
-        } else if ( baseType==Type::tPointer ) {
-            return canDelete();
-        } else if ( baseType==Type::tArray || baseType==Type::tTable ) {
-            return true;
-        } else if ( baseType==Type::tString ) {
-            return false;
-        } else if ( baseType==Type::tStructure ) {
-            return true;
-        } else if ( baseType==Type::tLambda ) {
-            return true;
-        } else if ( baseType==Type::tIterator ) {
-            return true;
-        } else if ( baseType==Type::tTuple || baseType==Type::tVariant ) {
-            return true;
-        } else {
-            return false;
-        }
+        auto td = peelFixedArray(this);
+        if ( !td ) return false;
+        return td->baseType==Type::tHandle ? td->annotation->needDelete() : td->canDelete();
     }
 
     bool TypeDecl::canAot() const {
@@ -1289,167 +1234,100 @@ namespace das
         return true;
     }
 
-    bool TypeDecl::canMove() const {
-        if (baseType == Type::tFixedArray || baseType == Type::tDistinct) {
-            return firstType ? firstType->canMove() : true;
-        } else if (baseType == Type::tHandle) {
-            return annotation->canMove();
-        } else if (baseType == Type::tBlock) {
-            return false;
-        } else if (baseType == Type::tStructure && structType) {
-            return !structType->circular ? structType->canMove() : false;
-        } else if (baseType == Type::tTuple || baseType == Type::tVariant || baseType == Type::option ) {
-            for (const auto & arg : argTypes) {
-                if (!arg->canMove()) return false;
+    template <typename Pred>
+    static bool everyInlinePart ( const TypeDecl & td, Pred && pred ) {
+        switch ( td.baseType ) {
+        case Type::tFixedArray:
+        case Type::tDistinct:
+            return !td.firstType || pred(*td.firstType);
+        case Type::tStructure:
+            return !td.structType || (!td.structType->circular && pred(*td.structType));
+        case Type::tTuple:
+        case Type::tVariant:
+        case Type::option:
+            for ( const auto & arg : td.argTypes ) {
+                if ( !pred(*arg) ) return false;
             }
             return true;
-        } else {
+        default:
             return true;
         }
+    }
+
+    bool TypeDecl::canMove() const {
+        if ( baseType==Type::tHandle ) return annotation->canMove();
+        if ( baseType==Type::tBlock ) return false;
+        return everyInlinePart(*this, [](const auto & part) { return part.canMove(); });
     }
 
     bool TypeDecl::canCloneFromConst() const {
-        if (baseType == Type::tFixedArray || baseType == Type::tDistinct) {
-            return firstType ? firstType->canCloneFromConst() : true;
-        } else if (baseType == Type::tHandle) {
-            return annotation->canClone();
-        } else if (baseType == Type::tStructure && structType) {
-            return !structType->circular ? structType->canCloneFromConst() : false;
-        } else if (baseType == Type::tTuple || baseType == Type::tVariant  || baseType == Type::option) {
-            for (const auto & arg : argTypes) {
-                if (!arg->canCloneFromConst()) return false;
-            }
-            return true;
-        } else if ( baseType == Type::tPointer ) {
-            if ( smartPtr || smartPtrNative ) return true;                // TODO: fix this
-            if ( !firstType ) return true;              // void pointer can always be cloned
-            if ( firstType->isVoid() ) return true;     // void pointer can always be cloned
-            if ( firstType->constant ) return true;     // can clone to const pointer, i.e. Foo const?
-            return false;
-        } else if (baseType == Type::tBlock) {
-            return true;
-        } else if (baseType == Type::tIterator) {
-            return true;
-        } else if ( baseType == Type::tLambda ) {
-            return true;
-        } else {
-            return true;
+        if ( baseType==Type::tHandle ) return annotation->canClone();
+        if ( baseType==Type::tPointer ) {
+            return smartPtr || smartPtrNative || !firstType || firstType->isVoid() || firstType->constant;
         }
+        return everyInlinePart(*this, [](const auto & part) { return part.canCloneFromConst(); });
     }
 
     bool TypeDecl::canClone() const {
-        if (baseType == Type::tFixedArray || baseType == Type::tDistinct) {
-            return firstType ? firstType->canClone() : true;
-        } else if (baseType == Type::tHandle) {
-            return annotation->canClone();
-        } else if (baseType == Type::tStructure && structType) {
-            return !structType->circular ? structType->canClone() : false;
-        } else if (baseType == Type::tTuple || baseType == Type::tVariant  || baseType == Type::option) {
-            for (const auto & arg : argTypes) {
-                if (!arg->canClone()) return false;
-            }
-            return true;
-        } else if (baseType == Type::tBlock) {
-            return false;
-        } else if (baseType == Type::tIterator) {
-            return false;
-        } else if (baseType == Type::tPointer) {
-            return true;
-        } else if ( baseType == Type::tLambda ) {
-            return false;
-        } else {
-            return true;
-        }
+        if ( baseType==Type::tHandle ) return annotation->canClone();
+        if ( baseType==Type::tBlock || baseType==Type::tIterator || baseType==Type::tLambda ) return false;
+        return everyInlinePart(*this, [](const auto & part) { return part.canClone(); });
     }
 
     bool TypeDecl::canCopy(bool tempMatters) const {
-        if ( baseType == Type::tFixedArray || baseType == Type::tDistinct ) {
-            return firstType ? firstType->canCopy(tempMatters) : true;
-        } else if ( baseType == Type::tHandle ) {
-            return annotation->canCopy();
-        } else if (baseType == Type::tArray || baseType == Type::tTable || baseType == Type::tBlock || baseType == Type::tIterator) {
-            return false;
-        } else if (baseType == Type::tStructure && structType) {
-            return !structType->circular ? structType->canCopy(tempMatters) : false;
-        } else if (baseType == Type::tTuple || baseType == Type::tVariant || baseType == Type::option) {
-            for (const auto & arg : argTypes) {
-                if (!arg->canCopy(tempMatters)) return false;
-            }
-            return true;
-        } else if (baseType == Type::tPointer) {
-            return !smartPtr;
-        } else if ( baseType == Type::tLambda ) {
-            return true;
-        } else if ( baseType == Type::tString ) {
-            return tempMatters ? false : true;
-        } else {
-            return true;
+        switch ( baseType ) {
+        case Type::tHandle:     return annotation->canCopy();
+        case Type::tPointer:    return !smartPtr;
+        case Type::tString:     return !tempMatters;
+        case Type::tArray:
+        case Type::tTable:
+        case Type::tBlock:
+        case Type::tIterator:   return false;
+        default:
+            return everyInlinePart(*this, [&](const auto & part) { return part.canCopy(tempMatters); });
         }
     }
 
-        bool TypeDecl::isNoHeapType() const {
-            if ( baseType==Type::tFixedArray || baseType==Type::tDistinct )
-                return firstType ? firstType->isNoHeapType() : true;
-            if ( baseType==Type::tArray || baseType==Type::tTable
-                    || baseType==Type::tBlock || baseType==Type::tLambda )
-                return false;
-            if ( baseType==Type::tStructure && structType )
-                return !structType->circular ? structType->isNoHeapType() : false;
-            if ( baseType==Type::tHandle )
-                return annotation->isPod();
-            if ( baseType==Type::tTuple || baseType==Type::tVariant || baseType == Type::option ) {
-                for ( auto & arg : argTypes ) {
-                    if ( !arg->isNoHeapType() ) {
-                        return false;
-                    }
-                }
-            }
-            if ( baseType==Type::tPointer ) return false;   // pointer can point to heap
-            return true;
+    bool TypeDecl::isNoHeapType() const {
+        switch ( baseType ) {
+        case Type::tHandle:     return annotation->isPod();
+        case Type::tArray:
+        case Type::tTable:
+        case Type::tBlock:
+        case Type::tLambda:
+        case Type::tPointer:    return false;
+        default:
+            return everyInlinePart(*this, [](const auto & part) { return part.isNoHeapType(); });
         }
+    }
 
     bool TypeDecl::isPod() const {
-        if ( baseType==Type::tFixedArray || baseType==Type::tDistinct )
-            return firstType ? firstType->isPod() : true;
-        if ( baseType==Type::tArray || baseType==Type::tTable || baseType==Type::tString
-                || baseType==Type::tBlock || baseType==Type::tLambda )
-            return false;
-        if ( baseType==Type::tStructure && structType )
-            return !structType->circular ? structType->isPod() : false;
-        if ( baseType==Type::tHandle )
-            return annotation->isPod();
-        if ( baseType==Type::tPointer )
-            return !smartPtr;
-        if ( baseType==Type::tTuple || baseType==Type::tVariant || baseType == Type::option ) {
-            for ( auto & arg : argTypes ) {
-                if ( !arg->isPod() ) {
-                    return false;
-                }
-            }
+        switch ( baseType ) {
+        case Type::tHandle:     return annotation->isPod();
+        case Type::tPointer:    return !smartPtr;
+        case Type::tArray:
+        case Type::tTable:
+        case Type::tString:
+        case Type::tBlock:
+        case Type::tLambda:     return false;
+        default:
+            return everyInlinePart(*this, [](const auto & part) { return part.isPod(); });
         }
-        return true;
     }
 
     bool TypeDecl::isRawPod() const {
-        if ( baseType==Type::tFixedArray || baseType==Type::tDistinct )
-            return firstType ? firstType->isRawPod() : true;
-        if ( baseType==Type::tArray || baseType==Type::tTable || baseType==Type::tString
-            || baseType==Type::tBlock || baseType==Type::tLambda || baseType==Type::tFunction )
-            return false;
-        if ( baseType==Type::tStructure && structType )
-            return !structType->circular ? structType->isRawPod() : false;
-        if ( baseType==Type::tHandle )
-            return annotation->isRawPod();
-        if ( baseType==Type::tPointer )
-            return false;
-        if ( baseType==Type::tTuple || baseType==Type::tVariant || baseType == Type::option ) {
-            for ( auto & arg : argTypes ) {
-                if ( !arg->isRawPod() ) {
-                    return false;
-                }
-            }
+        switch ( baseType ) {
+        case Type::tHandle:     return annotation->isRawPod();
+        case Type::tPointer:
+        case Type::tArray:
+        case Type::tTable:
+        case Type::tString:
+        case Type::tBlock:
+        case Type::tLambda:
+        case Type::tFunction:   return false;
+        default:
+            return everyInlinePart(*this, [](const auto & part) { return part.isRawPod(); });
         }
-        return true;
     }
 
     bool TypeDecl::hasStringData() const {
@@ -1830,15 +1708,7 @@ namespace das
     }
 
     bool isSameExactNullType ( const TypeDeclPtr & a, const TypeDeclPtr & b ) {
-        if ( a && b ) {
-            return a->isSameExactType(*b);
-        } else if ( a && !b ) {
-            return false;
-        } else if ( !a && b ) {
-            return false;
-        } else {
-            return true;
-        }
+        return a && b ? a->isSameExactType(*b) : a==b;
     }
 
     bool TypeDecl::isSameExactType ( const TypeDecl & decl ) const {
@@ -2514,64 +2384,40 @@ namespace das
         }
     }
 
+    template <typename Pred>
+    static bool anyPartType ( const TypeDecl & td, Pred && pred ) {
+        switch ( td.baseType ) {
+        case Type::tPointer:
+        case Type::tIterator:
+        case Type::tArray:
+        case Type::tFixedArray:
+        case Type::tTable:
+        case Type::tBlock:
+        case Type::tFunction:
+        case Type::tLambda:
+        case Type::tTuple:
+        case Type::tVariant:
+        case Type::option:
+            break;
+        default:
+            return false;
+        }
+        if ( td.firstType && pred(*td.firstType) ) return true;
+        if ( td.secondType && pred(*td.secondType) ) return true;
+        for ( const auto & arg : td.argTypes ) {
+            if ( pred(*arg) ) return true;
+        }
+        return false;
+    }
+
     void TypeDecl::collectAliasList(vector<string> & aliases) const {
         // auto is auto.... or auto....?
-        if ( baseType==Type::alias ) {
-            aliases.push_back(alias);
-        } else  if ( baseType==Type::tPointer ) {
-            if ( firstType )
-                firstType->collectAliasList(aliases);
-        } else  if ( baseType==Type::tIterator ) {
-            if ( firstType )
-                firstType->collectAliasList(aliases);
-        } else if ( baseType==Type::tArray || baseType==Type::tFixedArray ) {
-            if ( firstType )
-                firstType->collectAliasList(aliases);
-        } else if ( baseType==Type::tTable ) {
-            if ( firstType )
-                firstType->collectAliasList(aliases);
-            if ( secondType )
-                secondType->collectAliasList(aliases);
-        } else if ( baseType==Type::tBlock || baseType==Type::tFunction ||
-                   baseType==Type::tLambda || baseType==Type::tTuple ||
-                   baseType==Type::tVariant  || baseType == Type::option ) {
-            if ( firstType )
-                firstType->collectAliasList(aliases);
-            for ( auto & arg : argTypes )
-                arg->collectAliasList(aliases);
-        }
+        if ( baseType==Type::alias ) aliases.push_back(alias);
+        anyPartType(*this, [&](const TypeDecl & part) { part.collectAliasList(aliases); return false; });
     }
 
     bool TypeDecl::isAotAlias () const {
-        if ( aotAlias ) {
-            return true;
-        } else  if ( baseType==Type::tPointer ) {
-            if ( firstType )
-                return firstType->isAotAlias();
-        } else  if ( baseType==Type::tIterator ) {
-            if ( firstType )
-                return firstType->isAotAlias();
-        } else if ( baseType==Type::tArray || baseType==Type::tFixedArray ) {
-            if ( firstType )
-                return firstType->isAotAlias();
-        } else if ( baseType==Type::tTable ) {
-            bool any = false;
-            if ( firstType )
-                any |= firstType->isAotAlias();
-            if ( secondType )
-                any |= secondType->isAotAlias();
-            return any;
-        } else if ( baseType==Type::tBlock || baseType==Type::tFunction ||
-                   baseType==Type::tLambda || baseType==Type::tTuple ||
-                   baseType==Type::tVariant || baseType == Type::option ) {
-            bool any = false;
-            if ( firstType )
-                any |= firstType->isAotAlias();
-            for ( auto & arg : argTypes )
-                any |= arg->isAotAlias();
-            return any;
-        }
-        return false;
+        return aotAlias || anyPartType(*this, [](const TypeDecl & part) { return part.isAotAlias(); });
     }
 
     bool TypeDecl::isAlias() const {
@@ -2581,83 +2427,16 @@ namespace das
     bool TypeDecl::isAliasOrA2A(bool a2a) const {
         a2a |= autoToAlias;
         // auto is auto.... or auto....?
-        if ( baseType==Type::typeDecl ) {
-            return true;
-        } else if ( baseType==Type::typeMacro ) {
-            return true;
-        } else if ( baseType==Type::autoinfer && a2a ) {
-            return true;
-        } else if ( baseType==Type::alias ) {
-            return true;
-        } else  if ( baseType==Type::tPointer ) {
-            if ( firstType )
-                return firstType->isAliasOrA2A(a2a);
-        } else  if ( baseType==Type::tIterator ) {
-            if ( firstType )
-                return firstType->isAliasOrA2A(a2a);
-        } else if ( baseType==Type::tArray || baseType==Type::tFixedArray ) {
-            if ( firstType )
-                return firstType->isAliasOrA2A(a2a);
-        } else if ( baseType==Type::tTable ) {
-            bool any = false;
-            if ( firstType )
-                any |= firstType->isAliasOrA2A(a2a);
-            if ( secondType )
-                any |= secondType->isAliasOrA2A(a2a);
-            return any;
-        } else if ( baseType==Type::tBlock || baseType==Type::tFunction ||
-                   baseType==Type::tLambda || baseType==Type::tTuple ||
-                   baseType==Type::tVariant || baseType==Type::option ) {
-            bool any = false;
-            if ( firstType )
-                any |= firstType->isAliasOrA2A(a2a);
-            for ( auto & arg : argTypes )
-                any |= arg->isAliasOrA2A(a2a);
-            return any;
-        }
-        return false;
+        if ( baseType==Type::typeDecl || baseType==Type::typeMacro || baseType==Type::alias ) return true;
+        if ( baseType==Type::autoinfer && a2a ) return true;
+        return anyPartType(*this, [&](const TypeDecl & part) { return part.isAliasOrA2A(a2a); });
     }
 
     bool TypeDecl::isAliasOrExpr() const {
         // auto is auto.... or auto....?
-        if ( baseType==Type::typeMacro ) {
-            return true;
-        } else if ( baseType==Type::typeDecl ) {
-            return true;
-        } else if ( baseType==Type::alias ) {
-            return true;
-        } else  if ( baseType==Type::tPointer ) {
-            if ( firstType )
-                return firstType->isAliasOrExpr();
-        } else  if ( baseType==Type::tIterator ) {
-            if ( firstType )
-                return firstType->isAliasOrExpr();
-        } else if ( baseType==Type::tArray ) {
-            if ( firstType )
-                return firstType->isAliasOrExpr();
-        } else if ( baseType==Type::tFixedArray ) {
-            if ( fixedDim==TypeDecl::dimConst )
-                return true;
-            if ( firstType )
-                return firstType->isAliasOrExpr();
-        } else if ( baseType==Type::tTable ) {
-            bool any = false;
-            if ( firstType )
-                any |= firstType->isAliasOrExpr();
-            if ( secondType )
-                any |= secondType->isAliasOrExpr();
-            return any;
-        } else if ( baseType==Type::tBlock || baseType==Type::tFunction ||
-                   baseType==Type::tLambda || baseType==Type::tTuple ||
-                   baseType==Type::tVariant|| baseType==Type::option ) {
-            bool any = false;
-            if ( firstType )
-                any |= firstType->isAliasOrExpr();
-            for ( auto & arg : argTypes )
-                any |= arg->isAliasOrExpr();
-            return any;
-        }
-        return false;
+        if ( baseType==Type::typeDecl || baseType==Type::typeMacro || baseType==Type::alias ) return true;
+        if ( baseType==Type::tFixedArray && fixedDim==TypeDecl::dimConst ) return true;
+        return anyPartType(*this, [](const TypeDecl & part) { return part.isAliasOrExpr(); });
     }
 
     bool TypeDecl::isAutoArrayResolved() const {
@@ -2712,45 +2491,12 @@ namespace das
 
     bool TypeDecl::isAutoWithoutOptions(bool & hasOptions) const {
         // auto is auto.... or auto....?
-        if ( baseType==Type::typeMacro ) {
-            return true;
-        } else if ( baseType==Type::typeDecl ) {
-            return true;
-        } else if ( baseType==Type::autoinfer ) {
-            return true;
-        } else if ( baseType==Type::tPointer ) {
-            if ( firstType )
-                return firstType->isAutoWithoutOptions(hasOptions);
-        } else if ( baseType==Type::tIterator ) {
-            if ( firstType )
-                return firstType->isAutoWithoutOptions(hasOptions);
-        } else if ( baseType==Type::tArray ) {
-            if ( firstType )
-                return firstType->isAutoWithoutOptions(hasOptions);
-        } else if ( baseType==Type::tFixedArray ) {
-            if ( fixedDim==TypeDecl::dimAuto )
-                return true;
-            if ( firstType )
-                return firstType->isAutoWithoutOptions(hasOptions);
-        } else if ( baseType==Type::tTable ) {
-            bool any = false;
-            if ( firstType )
-                any |= firstType->isAutoWithoutOptions(hasOptions);
-            if ( secondType )
-                any |= secondType->isAutoWithoutOptions(hasOptions);
-            return any;
-        } else if ( baseType==Type::tBlock || baseType==Type::tFunction ||
-                   baseType==Type::tLambda || baseType==Type::tTuple ||
-                   baseType==Type::tVariant || baseType==Type::option ) {
-            if ( baseType==Type::option ) hasOptions = true;
-            bool any = false;
-            if ( firstType )
-                any |= firstType->isAutoWithoutOptions(hasOptions);
-            for ( auto & arg : argTypes )
-                any |= arg->isAutoWithoutOptions(hasOptions);
-            return any;
-        }
-        return false;
+        if ( baseType==Type::typeDecl || baseType==Type::typeMacro || baseType==Type::autoinfer ) return true;
+        if ( baseType==Type::tFixedArray && fixedDim==TypeDecl::dimAuto ) return true;
+        if ( baseType==Type::option ) hasOptions = true;
+        bool any = false;
+        anyPartType(*this, [&](const TypeDecl & part) { any |= part.isAutoWithoutOptions(hasOptions); return false; });
+        return any;
     }
 
 
