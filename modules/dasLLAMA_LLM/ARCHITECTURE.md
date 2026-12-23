@@ -11,6 +11,12 @@ below know no family; they stand beside the families, not in the platform, while
 - **`dasllama_llm/dasllama_scheduler.das`** - continuous batching over an `LlmModel`, on one synchronous thread, with no HTTP.
 - **`dasllama_llm/dasllama_mem_plan.das`** - context length, streams, checkpoints and extra cache against the memory there is:
   a whole plan or a refusal, from numbers alone. It allocates nothing and knows no device.
+- **`llama/llama_file.das`** - a Llama file mapped and read: shape, weight planes, rope factors, words. No device.
+- **`llama/llama_metal_image.das`** - the image a Llama is served from on Metal: every tensor of the GGUF, its weight planes
+  as the kernels bind them. The layout comes from the GGUF alone, so bake and load share it. A Q8_0 file needs none.
+- **`llama/llama_metal.das`** - Llama on Metal: weights read where they are mapped, one K and V buffer for every stream,
+  prefill windows over several streams, one batched decode step. A greedy step is sent before the one ahead of it is waited
+  for. A finished stream's rows stay in its slot, and a prompt starts from the longest opening any slot shares with it.
 - **`tests/_fake_llm.das`** - an `LlmModel` whose every token hashes all the tokens its stream was fed, so a lost, repeated or
   crossed token changes the reply. The scheduler's tests and the server's `test_fake_server.das` run on it.
 

@@ -981,6 +981,54 @@ def test_recurrent_state_config_key(t : T?) {
     remove(path)
 }
 
+[test(description = "A setting no family takes is refused by name, off the entry or the flat key; the spellings of the default are none")]
+def test_family_setting_refusal(t : T?) {
+    let m = ModelEntry(path = "m.gguf")
+    let env = RopeScalingOverride()
+    t |> equal(family_setting_refusal(m, ServerArgs(), env), "", "nothing set")
+    t |> equal(family_setting_refusal(ModelEntry(path = "m.gguf", quant = "q8", kv_dtype = "auto", mtp = 0), ServerArgs(), env), "", "the defaults spelled out")
+    t |> equal(family_setting_refusal(ModelEntry(path = "m.gguf", kv_dtype = "auto"), ServerArgs(kv_dtype = "q8_0"), env), "", "the entry's own wins over the flat key")
+    for (ent, word in [ModelEntry(quant = "fp32"), ModelEntry(kv_dtype = "q8_0"), ModelEntry(mtp = 1), ModelEntry(rope_scaling = "yarn"),
+                       ModelEntry(rope_scale = 2.0), ModelEntry(yarn_orig_ctx = 8192)],
+                      ["quant = fp32", "kv_dtype = q8_0", "mtp", "rope_scaling", "rope_scale", "yarn_orig_ctx"]) {
+        t |> success(find(family_setting_refusal(ent, ServerArgs(), env), word) >= 0, "an entry's {word}")
+    }
+    for (cfg, word in [ServerArgs(quant = "fp32"), ServerArgs(kv_dtype = "f16"), ServerArgs(rope_scaling = "linear")], ["quant = fp32", "kv_dtype = f16", "rope_scaling"]) {
+        t |> success(find(family_setting_refusal(m, cfg, env), word) >= 0, "the flat {word}")
+    }
+    set_cli_source("mtp", true)
+    t |> success(find(family_setting_refusal(m, ServerArgs(mtp = true), env), "mtp") >= 0, "--mtp")
+    t |> equal(family_setting_refusal(m, ServerArgs(mtp = false), env), "", "mtp turned off is none")
+    set_cli_source("mtp", false)
+    t |> success(find(family_setting_refusal(m, ServerArgs(), RopeScalingOverride(kind = "yarn")), "rope_scaling") >= 0, "the environment's")
+}
+
+[test(description = "`family` is a config key and a [[models]] key: both read off the TOML and show on the GET /config surface, and a name this build has no family for is refused by name")]
+def test_family_config_key(t : T?) {
+    let path = path_join(test_temp_dir(), "family_key.toml")
+    t |> success(fwrite(path, "family = \"llama\"\n[[models]]\npath = \"a.gguf\"\nfamily = \"nobody\"\n"), "wrote the config")
+    var cfg = ServerArgs(config = path)
+    t |> success(apply_config(cfg), "the config reads")
+    t |> equal(cfg.family, "llama", "the default model's family is the config's")
+    var err = ""
+    var js = read_json(build_config_surface(cfg, ""), err)
+    t |> equal(js?["config"]?["family"] ?? "", "llama", "the family is on the surface")
+    t |> equal(js?["sources"]?["family"] ?? "", "toml", "its source is the config")
+    unsafe {
+        delete js
+    }
+    t |> success(find(boot_spellings_refusal(ServerArgs()), "a.gguf") >= 0, "the entry's unknown family fails the boot naming the entry")
+    t |> equal(server_unknown_argument(["-m", "x.gguf", "--family", "llama"]), "", "the flag is the server's own")
+    t |> equal(family_refusal(""), "", "no family passes the boot's check")
+    t |> success(find(family_refusal("nobody"), "nobody") >= 0, "an unknown one is refused by name")
+    t |> success(fwrite(path, "[[models]]\npath = \"a.gguf\"\n"), "wrote the control roster")
+    var bare = ServerArgs(config = path)
+    t |> success(apply_config(bare), "the control reads")
+    t |> equal(boot_spellings_refusal(bare), "", "control: an entry that names no family is no refusal")
+    set_cli_source("family", false)   // the sources are a process's own: the next config is another life's
+    remove(path)
+}
+
 [test(description = "an unknown --qsa-indexer fails the boot naming the flag, the word and the two seats, flag or config key, and `off` and `on` pass in any case")]
 def test_qsa_indexer_spelling_refused(t : T?) {
     t |> run("the boot refuses it, a known seat parses") @(t : T?) {
