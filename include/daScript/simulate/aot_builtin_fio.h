@@ -81,7 +81,7 @@ namespace das {
     // No filesystem: keep FStat a complete type so fio_core registers the same
     // API. Queries are never populated (builtin_stat/fstat are stubs).
     struct FStat {
-        bool     is_valid = false;
+        bool     is_valid;
         uint32_t mode_bits() const { return 0; }
         uint64_t size() const   { return 0; }
         Time     atime() const  { return Time{}; }
