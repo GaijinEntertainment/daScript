@@ -502,7 +502,7 @@ endforeach()
 
 set(DAS_AOT_DASBIND_DEPENDS "")
 if(TARGET dasbind_probe)
-    set(DAS_AOT_DASBIND_DEPENDS $<TARGET_FILE:dasbind_probe>)
+    set(DAS_AOT_DASBIND_DEPENDS dasbind_probe)
 endif()
 
 # one row per irregular suite:  name | flavor(reg/mod/lib) | guard(- none) | EXTRA_DEPENDS vars(- none) | accumulate(1/0)
