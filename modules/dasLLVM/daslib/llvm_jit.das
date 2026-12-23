@@ -7614,85 +7614,39 @@ class public LlvmJitVisitor : AstVisitor {
         return LLVMBuildShuffleVector(g_builder, types, wide, wide, mask, "lattice_narrow")
     }
 
-    def cast_from_vec4f_workhorse(etype : TypeDeclPtr; expr : ExpressionPtr; v4f : LLVMOpaqueValue?) {
+    def is_128bit_vector(t : TypeDeclPtr) =>
+        t.vectorDim == 4 || t.baseType == Type.tRange64 || t.baseType == Type.tURange64
+
+    def cast_from_vec4f_workhorse(etype : TypeDeclPtr; v4f : LLVMOpaqueValue?) : LLVMOpaqueValue? {
         let bt = etype.baseType
-        if (bt == Type.tInt || bt == Type.tUInt || bt == Type.tBitfield || bt == Type.tEnumeration) {
-            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            return LLVMBuildBitCast(g_builder, tbit, types.t_int32, "vec4f_to_int")
-        } elif (bt == Type.tInt64 || bt == Type.tUInt64 || bt == Type.tEnumeration64 || bt == Type.tBitfield64) {
-            var tvec = LLVMBuildBitCast(g_builder, v4f, LLVMVectorType(types.t_int64, 2u), "")
-            let tbit = LLVMBuildExtractElement(g_builder, tvec, types.ConstI32(0), "")
-            return tbit
-        } elif (bt == Type.tInt8 || bt == Type.tUInt8 || bt == Type.tEnumeration8 || bt == Type.tBitfield8) {
-            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            var tres = LLVMBuildBitCast(g_builder, tbit, types.t_int32, "vec4f_to_int")
-            return LLVMBuildTruncOrBitCast(g_builder, tres, types.t_int8, "int_to_int8")
-        } elif (bt == Type.tInt16 || bt == Type.tUInt16 || bt == Type.tEnumeration16 || bt == Type.tBitfield16) {
-            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            var tres = LLVMBuildBitCast(g_builder, tbit, types.t_int32, "vec4f_to_int")
-            return LLVMBuildTruncOrBitCast(g_builder, tres, types.t_int16, "int_to_int16")
-        } elif (bt == Type.tFloat) {
-            return LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "vec4f_to_float")
-        } elif (bt == Type.tDouble) {
-            var tvec = LLVMBuildBitCast(g_builder, v4f, LLVMVectorType(types.t_double, 2u), "")
-            return LLVMBuildExtractElement(g_builder, tvec, types.ConstI32(0), "vec4f_to_double")
-        } elif (bt == Type.tFloat2) {
-            var vec = LLVMGetUndef(types.LLVMFloat2Type())
-            var x = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            var y = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(1), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, x, types.ConstI32(0), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, y, types.ConstI32(1), "vec4f_to_float2")
-            return vec
-        } elif (bt == Type.tFloat3) {
-            var vec = LLVMGetUndef(types.LLVMFloat3Type())
-            var x = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            var y = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(1), "")
-            var z = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(2), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, x, types.ConstI32(0), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, y, types.ConstI32(1), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, z, types.ConstI32(2), "vec4f_to_float3")
-            return vec
-        } elif (bt == Type.tFloat4 || bt == Type.anyArgument) {
+        if (bt == Type.anyArgument) {
             return v4f
-        } elif (bt == Type.tInt2 || bt == Type.tUInt2 || bt == Type.tRange || bt == Type.tURange) {
-            var vec = LLVMGetUndef(types.LLVMFloat2Type())
-            var x = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            var y = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(1), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, x, types.ConstI32(0), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, y, types.ConstI32(1), "")
-            return LLVMBuildBitCast(g_builder, vec, types.LLVMInt2Type(), "vec4f_to_int2")
-        } elif (bt == Type.tInt3 || bt == Type.tUInt3) {
-            var vec = LLVMGetUndef(types.LLVMFloat3Type())
-            var x = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            var y = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(1), "")
-            var z = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(2), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, x, types.ConstI32(0), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, y, types.ConstI32(1), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, z, types.ConstI32(2), "vec4f_to_float3")
-            return LLVMBuildBitCast(g_builder, vec, types.LLVMInt3Type(), "vec4f_to_int2")
-        } elif (bt == Type.tInt4 || bt == Type.tUInt4) {
-            return LLVMBuildBitCast(g_builder, v4f, types.LLVMInt4Type(), "vec4f_to_int4")
-        } elif (bt == Type.tBool) {
-            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            var tres = LLVMBuildBitCast(g_builder, tbit, types.t_int32, "")
-            return LLVMBuildTruncOrBitCast(g_builder, tres, types.t_int1, "vec4f_to_bool")
-        } elif (bt == Type.tString || bt == Type.tPointer) {
-            var ptr_type = bt == Type.tString ? types.get_type_string() : type_to_llvm_type(etype)
-            return cast_from_vec4f_ptr(v4f, ptr_type)
-        } elif (bt == Type.tRange64 || bt == Type.tURange64) {
-            return LLVMBuildBitCast(g_builder, v4f, types.LLVMRange64Type(), "vec4f_to_range64")
-        } elif (bt == Type.tFloat16) {
-            // scalar convention: bits ride widened in lane 0, like int16 (cast<float16_t>)
-            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            var tres = LLVMBuildBitCast(g_builder, tbit, types.t_int32, "vec4f_to_int")
-            var hbits = LLVMBuildTruncOrBitCast(g_builder, tres, types.t_int16, "int_to_half_bits")
-            return LLVMBuildBitCast(g_builder, hbits, types.t_half, "vec4f_to_half")
-        } elif (is_lattice_small_type(bt)) {
+        } elif (etype.isVectorType && is_lattice_small_type(bt)) {
             return vec4f_to_lattice_vec(etype, v4f)
-        } else {
-            failed_E(expr, "unsupported cast_from_vec4f cast {describe(etype)} workhorse")
         }
-        return null
+        let ty = type_to_llvm_type(etype)
+        if (bt == Type.tString || bt == Type.tPointer) {
+            return cast_from_vec4f_ptr(v4f, ty)
+        } elif (etype.isVectorType) {
+            var lanes = v4f
+            if (!is_128bit_vector(etype)) {
+                lanes = LLVMGetUndef(LLVMVectorType(types.t_float, uint(etype.vectorDim)))
+                for (i in range(etype.vectorDim)) {
+                    let lane = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(i), "")
+                    lanes = LLVMBuildInsertElement(g_builder, lanes, lane, types.ConstI32(i), "")
+                }
+            }
+            return LLVMBuildBitCast(g_builder, lanes, ty, "vec4f_to_vector")
+        } elif (etype.sizeOf == 8) {
+            let pair = LLVMBuildBitCast(g_builder, v4f, LLVMVectorType(ty, 2u), "")
+            return LLVMBuildExtractElement(g_builder, pair, types.ConstI32(0), "vec4f_to_64bit")
+        }
+        let lane = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
+        return lane if (bt == Type.tFloat)
+        let bits = LLVMBuildBitCast(g_builder, lane, types.t_int32, "vec4f_to_int")
+        let small = bt == Type.tFloat16 ? types.t_int16 : ty
+        let narrow = LLVMBuildTruncOrBitCast(g_builder, bits, small, "")
+        return LLVMBuildBitCast(g_builder, narrow, ty, "")
     }
 
     def cast_from_vec4f(expr : ExpressionPtr; etype : TypeDeclPtr; v4f : LLVMOpaqueValue?) {
@@ -7707,7 +7661,7 @@ class public LlvmJitVisitor : AstVisitor {
             var ptr_type = LLVMPointerType(type_to_llvm_type(etype), 0u)
             tres = cast_from_vec4f_ptr(v4f, ptr_type)
         } elif (etype.isWorkhorseType) {
-            tres = cast_from_vec4f_workhorse(etype, expr, v4f)
+            tres = cast_from_vec4f_workhorse(etype, v4f)
         } elif (etype.isHandle) {
             var tp = get_underlying_value_type(etype)
             if (tp == null) {
@@ -7715,7 +7669,7 @@ class public LlvmJitVisitor : AstVisitor {
             } elif (!tp.isWorkhorseType && tp.baseType != Type.anyArgument) {
                 failed("internal error. expecting workhorse type from `get_underlying_value_type` for {describe(etype)} {describe(expr.at)}")
             }
-            tres = cast_from_vec4f_workhorse(tp, expr, v4f)
+            tres = cast_from_vec4f_workhorse(tp, v4f)
         } elif (etype.isPointer) {
             var ptr_type = type_to_llvm_type(etype)
             tres = cast_from_vec4f_ptr(v4f, ptr_type)
@@ -7766,58 +7720,34 @@ class public LlvmJitVisitor : AstVisitor {
             tres = cast_ptr_to_vec4f(wide_spill(etype, tsrc, "wide_any"))
         } elif (etype.isWorkhorseType) {
             let bt = etype.baseType
-            if (bt == Type.tInt || bt == Type.tUInt || bt == Type.tBitfield || bt == Type.tEnumeration) {
-                var tbit = LLVMBuildBitCast(g_builder, tsrc, types.t_float, "tbit")
-                tres = LLVMBuildInsertElement(g_builder, vres, tbit, types.ConstI32(0),
-                    "return_result")
-            } elif (bt == Type.tBool || bt == Type.tInt8 || bt == Type.tInt16 ||
-                                        bt == Type.tUInt8 || bt == Type.tUInt16 ||
-                                        bt == Type.tEnumeration8 || bt == Type.tEnumeration16 ||
-                                        bt == Type.tBitfield8 || bt == Type.tBitfield16) {
-                var tibit = LLVMBuildZExtOrBitCast(g_builder, tsrc, types.t_int32, "int_bit")
-                var tbit = LLVMBuildBitCast(g_builder, tibit, types.t_float, "tbit")
-                tres = LLVMBuildInsertElement(g_builder, vres, tbit, types.ConstI32(0),
-                    "return_result")
-            } elif (bt == Type.tInt64 || bt == Type.tUInt64 || bt == Type.tEnumeration64 || bt == Type.tBitfield64) {
-                var vvec = LLVMGetUndef(LLVMVectorType(types.t_int64, 2u))
-                var vsrc = LLVMBuildInsertElement(g_builder, vvec, tsrc, types.ConstI32(0),
-                    "int64_vec")
-                tres = LLVMBuildBitCast(g_builder, vsrc, types.LLVMFloat4Type(), "return_result")
-            } elif (bt == Type.tFloat) {
-                tres = LLVMBuildInsertElement(g_builder, vres, tsrc, types.ConstI32(0),
-                    "return_result")
-            } elif (bt == Type.tDouble) {
-                var vvec = LLVMGetUndef(LLVMVectorType(types.t_double, 2u))
-                var vsrc = LLVMBuildInsertElement(g_builder, vvec, tsrc, types.ConstI32(0),
-                    "double_vec")
-                tres = LLVMBuildBitCast(g_builder, vsrc, types.LLVMFloat4Type(), "return_result")
-            } elif (bt == Type.tInt2 || bt == Type.tUInt2 || bt == Type.tRange || bt == Type.tURange) {
-                var tbit = LLVMBuildShuffleVector(g_builder, types, tsrc, tsrc, [ 0, 1, -1, -1], "int2_vec")
-                tres = LLVMBuildBitCast(g_builder, tbit, types.LLVMFloat4Type(), "return_result")
-            } elif (bt == Type.tInt3 || bt == Type.tUInt3) {
-                var tbit = LLVMBuildShuffleVector(g_builder, types, tsrc, tsrc, [ 0, 1, 2, -1], "int3_vec")
-                tres = LLVMBuildBitCast(g_builder, tbit, types.LLVMFloat4Type(), "return_result")
-            } elif (bt == Type.tInt4 || bt == Type.tUInt4 || bt == Type.tRange64 || bt == Type.tURange64) {
-                tres = LLVMBuildBitCast(g_builder, tsrc, types.LLVMFloat4Type(), "return_result")
-            } elif (bt == Type.tFloat2) {
-                tres = LLVMBuildShuffleVector(g_builder, types, tsrc, tsrc, [ 0, 1, -1, -1], "return_result")
-            } elif (bt == Type.tFloat3) {
-                tres = LLVMBuildShuffleVector(g_builder, types, tsrc, tsrc, [ 0, 1, 2, -1], "return_result")
-            } elif (bt == Type.tFloat4) {
-                tres = tsrc
-            } elif (bt == Type.tFloat16) {
-                // scalar convention: bits ride widened in lane 0, like int16 (cast<float16_t>)
-                var hbits = LLVMBuildBitCast(g_builder, tsrc, types.t_int16, "half_bits")
-                var tibit = LLVMBuildZExt(g_builder, hbits, types.t_int32, "int_bit")
-                var tbit = LLVMBuildBitCast(g_builder, tibit, types.t_float, "tbit")
-                tres = LLVMBuildInsertElement(g_builder, vres, tbit, types.ConstI32(0),
-                    "return_result")
-            } elif (is_lattice_small_type(bt)) {
+            if (etype.isVectorType && is_lattice_small_type(bt)) {
                 tres = lattice_vec_to_vec4f(etype, tsrc)
             } elif (bt == Type.tString || bt == Type.tPointer) {
                 tres = cast_ptr_to_vec4f(tsrc)
+            } elif (etype.isVectorType) {
+                var lanes = tsrc
+                if (!is_128bit_vector(etype)) {
+                    let third = etype.vectorDim == 3 ? 2 : -1
+                    lanes = LLVMBuildShuffleVector(g_builder, types, tsrc, tsrc,
+                        [ 0, 1, third, -1], "vector_lanes")
+                }
+                tres = LLVMBuildBitCast(g_builder, lanes, types.LLVMFloat4Type(), "return_result")
+            } elif (etype.sizeOf == 8) {
+                let empty_pair = LLVMGetUndef(LLVMVectorType(type_to_llvm_type(etype), 2u))
+                let pair = LLVMBuildInsertElement(g_builder, empty_pair, tsrc, types.ConstI32(0),
+                    "low_64bit")
+                tres = LLVMBuildBitCast(g_builder, pair, types.LLVMFloat4Type(), "return_result")
             } else {
-                failed("unsupported workhorse cast_to_vec4f cast {describe(etype)} aka {etype.baseType}")
+                var lane = tsrc
+                if (bt == Type.tFloat16) {
+                    lane = LLVMBuildBitCast(g_builder, lane, types.t_int16, "half_bits")
+                }
+                if (bt != Type.tFloat) {
+                    lane = LLVMBuildZExtOrBitCast(g_builder, lane, types.t_int32, "int_bit")
+                    lane = LLVMBuildBitCast(g_builder, lane, types.t_float, "tbit")
+                }
+                tres = LLVMBuildInsertElement(g_builder, vres, lane, types.ConstI32(0),
+                    "return_result")
             }
         } elif (etype.baseType == Type.anyArgument) {
             tres = tsrc
