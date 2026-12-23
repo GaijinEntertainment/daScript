@@ -6564,11 +6564,13 @@ namespace das {
             return Visitor::visit(expr);
         }
         if (!expr->func && !expr->arguments.empty()) {
-            if (auto aliasT = findAlias(expr->name)) {
+            vector<const Module *> homes;
+            if (auto aliasT = findAlias(expr->name, nullptr, &homes)) {
                 if (aliasT->isVariant()) {
                     if (expr->arguments.size() == 1 && expr->arguments[0]->rtti_isVar()
                             && static_cast<ExprVar *>(expr->arguments[0])->variantCase) {
                         auto caseName = static_cast<ExprVar *>(expr->arguments[0])->name;
+                        program->recordTypeNames(homes);
                         reportAstChanged();
                         auto mkv = new ExprMakeVariant(expr->at);
                         mkv->makeType = new TypeDecl(*aliasT);
@@ -6666,8 +6668,10 @@ namespace das {
             return ecast;
         }
         if (!expr->func) {
-            if (auto aliasT = findAlias(expr->name)) {
+            vector<const Module *> homes;
+            if (auto aliasT = findAlias(expr->name, nullptr, &homes)) {
                 if (aliasT->isTuple()) {
+                    program->recordTypeNames(homes);
                     reportAstChanged();
                     if (expr->arguments.size()) {
                         auto mkt = new ExprMakeTuple(expr->at);
@@ -6700,6 +6704,7 @@ namespace das {
                               expr->at, CompilationError::mismatching_distinct_type);
                         return Visitor::visit(expr);
                     }
+                    program->recordTypeNames(homes);
                     reportAstChanged();
                     auto ecast = new ExprCast(expr->at, expr->arguments[0]->clone(), new TypeDecl(*aliasT));
                     if ( !ecast->castType->at.fileInfo ) ecast->castType->at = expr->at;
@@ -6709,6 +6714,7 @@ namespace das {
                     return ecast;
                 } else if (expr->arguments.empty()) {
                     // this is Blah() - so we promote to default<Blah>
+                    program->recordTypeNames(homes);
                     reportAstChanged();
                     auto mks = new ExprMakeStruct(expr->at);
                     mks->makeType = new TypeDecl(*aliasT);
@@ -6721,6 +6727,7 @@ namespace das {
                     auto structName = thisModule->isVisibleDirectly(aliasT->structType->module)
                         ? aliasT->structType->getMangledName() : aliasT->structType->name;
                     if (structName != expr->name) {
+                        program->recordTypeNames(homes);
                         reportAstChanged();
                         auto newCall = expr->clone();
                         static_cast<ExprCall *>(newCall)->name = structName;

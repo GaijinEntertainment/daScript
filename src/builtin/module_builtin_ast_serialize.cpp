@@ -4089,19 +4089,19 @@ namespace das {
 
         ser << program->allRequireDecl;
         // src/ast/ARCHITECTURE.md#program-scoped-symbol-state
-        uint32_t typedefModules = uint32_t(program->usedTypedefModules.size());
-        ser << typedefModules;
+        uint32_t typeNameModuleCount = uint32_t(program->usedTypeNameModules.size());
+        ser << typeNameModuleCount;
         if ( ser.writing ) {
             vector<Module *> mods;
-            mods.reserve(typedefModules);
-            for ( auto mod : program->usedTypedefModules ) mods.push_back(const_cast<Module *>(mod));
+            mods.reserve(typeNameModuleCount);
+            for ( auto mod : program->usedTypeNameModules ) mods.push_back(const_cast<Module *>(mod));
             sort(mods.begin(), mods.end(), [] ( Module * a, Module * b ) { return a->nameHash < b->nameHash; });
             for ( auto & mod : mods ) ser << mod;
         } else {
-            for ( uint32_t i = 0; i != typedefModules; ++i ) {
+            for ( uint32_t i = 0; i != typeNameModuleCount; ++i ) {
                 Module * mod = nullptr;
                 ser << mod;
-                if ( mod ) program->usedTypedefModules.insert(mod);
+                if ( mod ) program->usedTypeNameModules.insert(mod);
             }
         }
         endCoder();

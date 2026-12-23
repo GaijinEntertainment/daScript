@@ -231,8 +231,8 @@ namespace das {
     DAS_CC_API bool ast_is_variable_used_sp ( smart_ptr_raw<Program> program, const Variable * var, Context * context, LineInfoArg * at );
     DAS_CC_API int32_t ast_function_index_sp ( smart_ptr_raw<Program> program, const Function * fn, Context * context, LineInfoArg * at );
     DAS_CC_API int32_t ast_variable_index_sp ( smart_ptr_raw<Program> program, const Variable * var, Context * context, LineInfoArg * at );
-    DAS_CC_API bool ast_is_typedef_used ( const Program * program, const Module * mod, Context * context, LineInfoArg * at );
-    DAS_CC_API bool ast_is_typedef_used_sp ( smart_ptr_raw<Program> program, const Module * mod, Context * context, LineInfoArg * at );
+    DAS_CC_API bool ast_is_type_name_used ( const Program * program, const Module * mod, Context * context, LineInfoArg * at );
+    DAS_CC_API bool ast_is_type_name_used_sp ( smart_ptr_raw<Program> program, const Module * mod, Context * context, LineInfoArg * at );
     DAS_CC_API uint64_t ast_function_hash ( const Program * program, const Function * fn, Context * context, LineInfoArg * at );
     DAS_CC_API uint64_t ast_function_aot_hash ( Program * program, const Function * fn, Context * context, LineInfoArg * at );
     DAS_CC_API char * ast_aot_hash_comment ( const Program * program, const Function * fn, Context * context, LineInfoArg * at );

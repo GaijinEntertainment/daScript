@@ -4427,7 +4427,7 @@ The AST module provides access to the abstract syntax tree representation of das
 - `function_index` - The slot `function` holds in `program`'s context: `-1` when the program never allocated it, `-2` when the allocation found it unused, its function-table index otherwise.
 - `get_jit_driver` - Returns the module name of the JIT driver that compiles `program`, such as `just_in_time` for the LLVM JIT, and an empty string where no driver compiles it: `jit_enabled` off, or the `jit_driver` policy empty.
 - `is_jit_selected` - True when `program`'s JIT selected `function` - the DLL the program runs holds it, so a call to it from jitted code goes into the DLL rather than through an interpreter slot.
-- `is_typedef_used` - True when `program`'s own module named a typedef that `module` declares.
+- `is_type_name_used` - True when `program`'s own module wrote as a type a name that `module` declares - a structure, an enumeration, a handled or distinct type, or a typedef.
 - `is_used` - True when `program`'s symbol-use pass reached `function`.
 - `jit_driver` - Returns the module name of the JIT driver that compiles the program this call is in, such as `just_in_time` for the LLVM JIT and `just_in_time_x64_asm` for the x86-64 JIT of dasAsm, and an empty string where no driver compiles the program.
 - `set_jit_selected` - Marks `function` as selected by `program`'s JIT (`selected` true) or drops it from the selection (false).

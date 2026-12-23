@@ -197,17 +197,22 @@ nested compile can run. The JIT's selection - which functions of a program a DLL
 flag of the same record, read through `is_jit_selected` and written through
 `set_jit_selected` / `clear_jit_selection`; `Function::requestJit` is the `[jit]` annotation
 only, an author's request the selection reads and never writes. A fourth table,
-`usedTypedefModules`, holds every other module one of whose typedefs the program's own module
-named: `Program::makeTypeDeclaration` is the one place a type name becomes an alias's type, and
-a constructor call through the alias keeps nothing of the module the alias came from, so that
-is where the alias's module is recorded, and `is_typedef_used` reads it; the module-cache record
-carries the table, since a served program never runs that lookup. The module recorded is the
+`usedTypeNameModules`, holds every other module one of whose types - a structure, an enumeration, a
+handled or distinct type, a typedef - the program's own module wrote as a type. The typed tree can lose the
+name: a `typeinfo` folds to a constant, a `static_if` branch that is not taken is dropped, and a
+constructor call through an alias keeps nothing of the module the alias came from. So
+`Program::makeTypeDeclaration`, through which the parser resolves a name written as a type, records the module.
+Inference asks through `lookupTypeDeclaration`, which records nothing: a call's name may be a function's
+that a type of another module shares. It records (`recordTypeNames`) once it rewrites the call into a
+constructor of the type. `is_type_name_used` reads the table; an enumeration or bitfield named only in front of a value (`E.one`) and a parent
+class resolve elsewhere and record nothing; the module-cache record
+carries the table, since a served program never runs that lookup. For an alias the module recorded is the
 one the lookup found the alias in, never the alias type's own module pointer, which a typedef
 restored from the cache does not carry, and two modules declaring the same alias of one type
-are both recorded. A name looked up from
-another module's scope - inside `with (module X)`, written or wrapped around an inlined body -
-records nothing, and neither does an alias of a structure, enumeration or handled type the same
-lookup already found under that name, which resolves as the type itself.
+are both recorded. A name inference looks up from
+another module's scope - a constructor call inside `with (module X)`, written or wrapped around an
+inlined body - records nothing. An alias of a structure, enumeration or handled type the same lookup already found
+under that name resolves as the type itself, and the type's module is the one recorded.
 A function's semantic hash is
 in the record too: simulate hashes the nodes the program built for it (`setHash`), so the hash
 says how this program calls what the body calls, and das code reads it through

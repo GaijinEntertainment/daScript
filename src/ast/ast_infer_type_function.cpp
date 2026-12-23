@@ -2205,9 +2205,11 @@ namespace das {
                     reportExcess(expr, types, "too many matching functions or generics ", functions, generics);
                 }
             } else {
-                TypeDeclPtr aliasT = canBeAliasName(expr->name) ? findAlias(expr->name) : nullptr;
+                vector<const Module *> homes;
+                TypeDeclPtr aliasT = canBeAliasName(expr->name) ? findAlias(expr->name, nullptr, &homes) : nullptr;
                 if (aliasT) {
                     if (aliasT->isCtorType()) {
+                        program->recordTypeNames(homes);
                         expr->name = das_to_string(aliasT->baseType);
                         if (aliasT->baseType == Type::tBitfield || aliasT->baseType == Type::tBitfield8 ||
                             aliasT->baseType == Type::tBitfield16 || aliasT->baseType == Type::tBitfield64) {
@@ -2216,6 +2218,7 @@ namespace das {
                         reportAstChanged();
                     } else if (aliasT->isStructure()) {
                         if (expr->arguments.size() == 0) {
+                            program->recordTypeNames(homes);
                             if (thisModule->isVisibleDirectly(aliasT->structType->module)) {
                                 expr->name = aliasT->structType->getMangledName();
                             }

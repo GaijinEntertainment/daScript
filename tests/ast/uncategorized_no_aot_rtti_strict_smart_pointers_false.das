@@ -103,29 +103,107 @@ def private program_module(prog : smart_ptr<Program>; name : string) : Module? {
     return found
 }
 
-[test(description = "is_typedef_used answers for the module of a typedef the program named")]
-def test_typedef_used(t : T?) {
+//! each way a call names a type of another module and builds it
+let private CONSTRUCTED = fixed_array(
+    (decl = "struct Home \{\n    x : int\n\}", call = "Home()"),
+    (decl = "typedef Home = _tn_under::Under", call = "Home()"),
+    (decl = "typedef Home = _tn_under::Under", call = "Home(5)"),
+    (decl = "typedef Home = int", call = "Home(3.0)"),
+    (decl = "typedef Home = int?", call = "Home()"),
+    (decl = "bitfield Home \{\n    a\n    b\n\}", call = "Home(1u)"),
+    (decl = "typedef Home = tuple<int; int>", call = "Home(1, 2)"),
+    (decl = "typedef Home = tuple<int; int>", call = "Home()"),
+    (decl = "variant Home \{\n    none\n    some : int\n\}", call = "Home(none)"),
+    (decl = "typedef distinct Home = int", call = "Home(3)")
+)
+
+let private OWN_FUNCTION = "def Home(x : int) : int \{\n    return x + 1\n\}\n"
+
+let private UNDER_SOURCE = ("options gen2\nmodule _tn_under public\nstruct Under \{\n    x : int\n"
+    + "    def Under(v : int = 0) \{\n        x = v\n    \}\n\}\n")
+
+//! whether a program whose main holds `body` marks the module
+//! that declares `decl`; every source is read from memory
+def private home_marked(t : T?; decl, body : string; own : string = "") : bool {
+    let dir = "{get_das_root()}/tests/ast"
+    var marked = false
+    var inscope access <- make_file_access("")
+    set_file_source(access, "{dir}/_tn_under.das", UNDER_SOURCE)
+    set_file_source(access, "{dir}/_tn_home.das",
+        "options gen2\nmodule _tn_home public\nrequire _tn_under\n{decl}\n")
+    set_file_source(access, "{dir}/_tn_main.das",
+        "options gen2\nrequire _tn_home\nrequire _tn_under\n{own}"
+        + "[export]\ndef main \{\n    {body}\n    print(\"\{made\}\\n\")\n\}\n")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            compile_file("{dir}/_tn_main.das", access, unsafe(addr(mg)), cop) $(ok, program, why) {
+                t |> success(ok, "{decl} with {body} compiles: {why}")
+                return if (!ok)
+                let home = program_module(program, "_tn_home")
+                marked = home != null && is_type_name_used(program, home)
+            }
+        }
+    }
+    return marked
+}
+
+[test(description = "is_type_name_used is true for another module whose type the program wrote or built by a call, inside typeinfo too, and false for its own module, for a function that shares a type's name and for a name looked up in another scope")]
+def test_type_name_used(t : T?) {
     t |> run("a named typedef marks the module that declares it, and only that one") @(t : T?) {
         compile_fixture(t, $(prog) {
             let facade = program_module(prog, "_fixture_typedef_used_facade")
             let target = program_module(prog, "_fixture_typedef_used_target")
             t |> success(facade != null && target != null, "the fixture's modules are found")
             return if (facade == null || target == null)
-            t |> success(is_typedef_used(prog, facade), "the typedef's module is marked")
+            t |> success(is_type_name_used(prog, facade), "the typedef's module is marked")
             let inferred = program_module(prog, "_fixture_typedef_used_inferred")
-            t |> success(inferred != null && is_typedef_used(prog, inferred),
+            t |> success(inferred != null && is_type_name_used(prog, inferred),
                 "so is the module of a typedef inference rebuilt")
-            t |> success(!is_typedef_used(prog, target), "the aliased struct's module is not")
-            t |> success(!is_typedef_used(prog, get_this_module(prog)),
+            t |> success(!is_type_name_used(prog, target), "the aliased struct's module is not")
+            t |> success(!is_type_name_used(prog, get_this_module(prog)),
                 "a typedef of the program's own module marks nothing")
         }, "{get_das_root()}/tests/ast/_fixture_typedef_used.das")
+    }
+    t |> run("a type named only inside typeinfo marks its module") @(t : T?) {
+        compile_fixture(t, $(prog) {
+            for (name in ["_fixture_typedef_used_target", "_fixture_type_name_used_enum",
+                          "_fixture_type_name_used_distinct", "jobque"]) {
+                let mod = program_module(prog, name)
+                t |> success(mod != null && is_type_name_used(prog, mod), "{name} is marked")
+            }
+            let unnamed = program_module(prog, "_fixture_typedef_used_inferred")
+            t |> success(unnamed != null && !is_type_name_used(prog, unnamed),
+                "a module no type is named from is not")
+        }, "{get_das_root()}/tests/ast/_fixture_type_name_used.das")
+    }
+    t |> run("an enumeration named only in front of a value marks nothing") @(t : T?) {
+        compile_fixture(t, $(prog) {
+            let mod = program_module(prog, "_fixture_type_name_used_enum")
+            t |> success(mod != null && !is_type_name_used(prog, mod),
+                "the value is read off the typed tree instead")
+        }, "{get_das_root()}/tests/ast/_fixture_type_name_used_value.das")
+    }
+    t |> run("a call that constructs a type marks the type's module") @(t : T?) {
+        for (form in CONSTRUCTED) {
+            t |> equal(home_marked(t, form.decl, "let made = {form.call}"), true,
+                "{form.decl} as {form.call}")
+        }
+    }
+    t |> run("a call to a function that shares its name with a type marks nothing") @(t : T?) {
+        let calls_own = "var v = 3\n    let made = Home(v)"
+        for (form in CONSTRUCTED) {
+            t |> equal(home_marked(t, form.decl, calls_own, OWN_FUNCTION), false,
+                "{form.decl} beside a function")
+        }
+        t |> equal(home_marked(t, "enum Home \{\n    one\n\}", calls_own, OWN_FUNCTION), false,
+            "an enumeration beside a function")
     }
     t |> run("a typedef named inside another module's scope marks nothing") @(t : T?) {
         compile_fixture(t, $(prog) {
             let facade = program_module(prog, "_fixture_typedef_used_facade")
             t |> success(facade != null, "the facade is found")
             return if (facade == null)
-            t |> success(!is_typedef_used(prog, facade),
+            t |> success(!is_type_name_used(prog, facade),
                 "the lookup ran from the scope module, not the program's")
         }, "{get_das_root()}/tests/ast/_fixture_typedef_used_in_scope.das")
     }
@@ -133,16 +211,16 @@ def test_typedef_used(t : T?) {
         let strings_module = find_module("strings")
         var no_program : Program?
         var no_module : Module?
-        t |> success(!is_typedef_used(no_program, no_module),
+        t |> success(!is_type_name_used(no_program, no_module),
             "a null module is not a question about the program")
         var why = ""
         try {
-            let answered = is_typedef_used(no_program, strings_module)
+            let answered = is_type_name_used(no_program, strings_module)
             why = "answered {answered}"
         } recover {
             why = this_context().last_exception
         }
-        t |> success(find(why, "is_typedef_used: null program") >= 0,
+        t |> success(find(why, "is_type_name_used: null program") >= 0,
             "the null program is the error: {why}")
     }
 }

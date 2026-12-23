@@ -37,7 +37,9 @@ require daslib/ast
 require daslib/rtti
 require daslib/ast_boost
 require daslib/templates_boost
-require daslib/archive // nolint:STYLE030 - keeps `archive` in the program so LiveVarsPass can find it and add_module_require it into the target module; the Archive/MemSerializer uses live in qmacro bodies
+// `archive` stays in the program: LiveVarsPass finds it there and
+// add_module_require puts it into the target module
+require daslib/archive
 
 [lint_macro]
 class LiveVarsLint : AstPassMacro {
