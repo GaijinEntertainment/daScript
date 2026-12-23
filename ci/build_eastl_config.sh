@@ -50,7 +50,7 @@ case $VARIANT in
   # no_libc shadows <csignal>, which the PS SDK does not ship (it has <signal.h>
   # only), so an unguarded include fails here rather than in the console lane.
   no_fileio) TARGET=libDaScript
-             EXTRA_FLAGS="-D_TARGET_PC=0 -DDAS_TARGET_PS=1 -I$DAS_ROOT/cmake/das_config_eastl/no_libc $EXTRA_FLAGS" ;;
+             EXTRA_FLAGS="-DDAS_DEBUGGER=0 -D_TARGET_PC=0 -DDAS_TARGET_PS=1 -I$DAS_ROOT/cmake/das_config_eastl/no_libc $EXTRA_FLAGS" ;;
   *)         echo "unknown variant: $VARIANT (expected pc or no_fileio)" >&2 ; exit 2 ;;
 esac
 

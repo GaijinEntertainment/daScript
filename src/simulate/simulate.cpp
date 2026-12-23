@@ -397,10 +397,14 @@ namespace das
         static __forceinline void final ( SimNode_Block * block, Context & context ) { block->evalFinal(context); }
     };
 
+#if DAS_DEBUGGER
+
     struct BlockDebugHooks {
         static __forceinline void step ( Context & context, SimNode * node ) { DAS_SINGLE_STEP(context,node->debugInfo,false); }
         static __forceinline void final ( SimNode_Block * block, Context & context ) { block->evalFinalSingleStep(context); }
     };
+
+#endif
 
     template <typename Hooks>
     static __forceinline void evalLabeledBlock ( SimNode_Block * block, Context & context ) {
