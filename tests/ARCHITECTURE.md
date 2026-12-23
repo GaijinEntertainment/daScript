@@ -129,6 +129,9 @@ CI's extended job runs the suite under `daslang` and under `daslang_static` at t
 one checkout, so two runs of the same test file can overlap. A test writes only under
 `test_temp_dir()` (`dastest/testing_boost`, repo root), a directory private to its run and
 removed when the run ends, or under its own `create_temp_directory` (`daslib/fio`, repo root).
+Some tests that put paths of their own directory on a child's command line give the directory a
+name with a space: a path such a command leaves unquoted then fails on every box, not only where
+the system temp path has a space.
 
 `REVIEW.das` finds a write call in a test file - fio's file and directory calls, a writing
 `fopen`, `stbi_write_*`, an image `save` - whose path is built from `get_das_root()` directly,

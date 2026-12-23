@@ -1,6 +1,6 @@
 options gen2
 options indenting = 4
-options no_aot = true
+options no_aot = true   // asserts only what a child wrote; AOT would test nothing
 
 require dastest/testing_boost public
 require daslib/defer
@@ -17,17 +17,17 @@ def private das_exe() : string {
     return empty(args) ? "" : args[0]
 }
 
-//! the environment form is the one a build edge uses, because it reaches the processes the edge
-//! spawns. It rides a command prefix so this process never arms its own recorder
-def private env_prefix(name : string; value : string) : string =>
-    get_platform_name() == "windows" ? "set \"{name}={value}\"&& " : "{name}=\"{value}\" "
+//! `env` arms the child alone: this process never arms its own
+//! recorder
+def private run(args, env : array<string>; var output : string&) : int {
+    var argv <- [das_exe()]
+    argv |> push_from(args)
+    return run_and_capture(argv, "", env, output, 300.0)
+}
 
-def private run(cmd : string; var output : string&) : int {
-    return unsafe(popen_timeout(cmd, 300.0, $(f) {
-        if (f != null) {
-            output = fread(f)
-        }
-    }))
+def private run(args : array<string>; var output : string&) : int {
+    let noenv : array<string>
+    return run(args, noenv, output)
 }
 
 //! the recorder writes `/`, because a backslash is an escape in a Make depfile - and a windows
@@ -36,7 +36,7 @@ def private slashes(path : string) : string => path |> replace("\\", "/")
 
 def private tree(t : T?; prefix : string) : string {
     var error : string
-    let tmp = create_temp_directory(prefix, error)
+    let tmp = create_temp_directory("{prefix} ", error)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {error}")
     }
@@ -80,7 +80,7 @@ def private target_of(depfile : string) : string {
     let text = fread(depfile)
     let from = length(text) > 1 && text |> slice(1, 2) == ":" ? 2 : 0
     let colon = find(text, ":", from)
-    return colon < 0 ? "" : slice(text, 0, colon)
+    return colon < 0 ? "" : slice(text, 0, colon) |> replace("\\ ", " ")
 }
 
 [test(description = "-MD -MF writes a depfile listing the root, every required module and builtin.das", timeout = 1200)]
@@ -96,7 +96,7 @@ def test_md_names_every_source_the_compile_read(t : T?) {
     fwrite(leaf, "options gen2\nmodule dep_leaf\ndef public leaf() : int \{\n    return 1\n\}\n")
     fwrite(root, "options gen2\nrequire dep_leaf\n[export]\ndef main \{\n    print(\"leaf \{leaf()\}\")\n\}\n")
     var out : string
-    let rc = run("{das_exe()} -MD -MF {depfile} -compile-only {root}", out)
+    let rc = run(["-MD", "-MF", depfile, "-compile-only", root], out)
     t |> equal(rc, 0, "the compile succeeds:\n{out}")
     t |> success(lists(depfile, root), "the root is an input:\n{fread(depfile)}")
     t |> success(lists(depfile, leaf), "a required module is an input")
@@ -114,10 +114,10 @@ def test_target_defaults_to_the_path_without_its_d(t : T?) {
     fwrite(root, "options gen2\n[export]\ndef main \{\n\}\n")
     let stamp = path_join(tmp, "check.stamp")
     var out : string
-    run("{das_exe()} -MD -MF {stamp}.d -compile-only {root}", out)
+    run(["-MD", "-MF", "{stamp}.d", "-compile-only", root], out)
     t |> equal(target_of("{stamp}.d"), slashes(stamp), "the rule names the stamp, the way -MD names its object")
     let named = path_join(tmp, "named.d")
-    run("{das_exe()} -MD -MF {named} -MT build/some.stamp -compile-only {root}", out)
+    run(["-MD", "-MF", named, "-MT", "build/some.stamp", "-compile-only", root], out)
     t |> equal(target_of(named), "build/some.stamp", "-MT overrides it")
 }
 
@@ -138,10 +138,10 @@ def test_a_vanished_file_is_not_an_input(t : T?) {
     fwrite(first, "options gen2\nrequire dep_gone_leaf\n[export]\ndef main \{\n    print(\"leaf \{leaf()\}\")\n\}\n")
     fwrite(second, "options gen2\n[export]\ndef main \{\n\}\n")
     var out : string
-    run("{das_exe()} -MD -MF {depfile} -MT build/one.stamp -compile-only {first}", out)
+    run(["-MD", "-MF", depfile, "-MT", "build/one.stamp", "-compile-only", first], out)
     t |> success(lists(depfile, leaf), "the module it required is an input while it exists:\n{fread(depfile)}")
     remove(leaf)
-    run("{das_exe()} -MD -MF {depfile} -MT build/one.stamp -compile-only {second}", out)
+    run(["-MD", "-MF", depfile, "-MT", "build/one.stamp", "-compile-only", second], out)
     t |> success(!lists(depfile, leaf), "the merge drops a path that no longer exists")
     t |> success(lists(depfile, second), "and keeps what this run read")
 }
@@ -162,7 +162,7 @@ def test_a_runtime_read_is_not_an_input(t : T?) {
     fwrite(data, "read me at runtime\n")
     fwrite(root, "options gen2\nrequire daslib/fio\n[export]\ndef main \{\n    let text = fread(\"{slashes(data)}\")\n    print(\"read \{length(text)\}\")\n\}\n")
     var out : string
-    let rc = run("{das_exe()} -MD -MF {depfile} {root}", out)
+    let rc = run(["-no-module-cache", "-MD", "-MF", depfile, root], out)
     t |> equal(rc, 0, "the run succeeds:\n{out}")
     t |> success(lists(depfile, root), "the compiled source is an input:\n{fread(depfile)}")
     t |> success(lists(depfile, "{get_das_root()}/daslib/fio.das"), "so is the module it requires")
@@ -180,7 +180,7 @@ def test_the_environment_arms_a_spawned_process(t : T?) {
     let depfile = path_join(tmp, "out.d")
     fwrite(root, "options gen2\n[export]\ndef main \{\n\}\n")
     var out : string
-    let rc = run("{env_prefix("DAS_DEPFILE", depfile)}{das_exe()} -compile-only {root}", out)
+    let rc = run(["-compile-only", root], ["DAS_DEPFILE={depfile}"], out)
     t |> equal(rc, 0, "the compile succeeds:\n{out}")
     t |> success(lists(depfile, root), "DAS_DEPFILE alone arms the run - no flag reaches a process a build edge spawns:\n{fread(depfile)}")
 }
@@ -200,7 +200,8 @@ def test_excluded_directories_stay_out(t : T?) {
     fwrite(hidden, "options gen2\nmodule hidden\n")
     fwrite(root, "options gen2\nrequire hidden\n[export]\ndef main \{\n\}\n")
     var out : string
-    run("{env_prefix("DAS_DEPFILE_EXCLUDE", generated)}{das_exe()} -MD -MF {depfile} -compile-only {root}", out)
+    run(["-MD", "-MF", depfile, "-compile-only", root], ["DAS_DEPFILE_EXCLUDE={generated}"],
+        out)
     t |> success(lists(depfile, root), "the root is still an input:\n{fread(depfile)}")
     t |> success(!lists(depfile, hidden), "a build directory named in DAS_DEPFILE_EXCLUDE contributes nothing")
 }
@@ -218,8 +219,8 @@ def test_two_runs_merge_into_one_rule(t : T?) {
     fwrite(first, "options gen2\n[export]\ndef main \{\n\}\n")
     fwrite(second, "options gen2\n[export]\ndef main \{\n\}\n")
     var out : string
-    run("{das_exe()} -MD -MF {depfile} -MT build/one.stamp -compile-only {first}", out)
-    run("{das_exe()} -MD -MF {depfile} -MT build/one.stamp -compile-only {second}", out)
+    run(["-MD", "-MF", depfile, "-MT", "build/one.stamp", "-compile-only", first], out)
+    run(["-MD", "-MF", depfile, "-MT", "build/one.stamp", "-compile-only", second], out)
     let text = fread(depfile)
     t |> equal(count_substrings(text, "build/one.stamp:"), 1, "one rule, never two - several rules naming one target is ninja's deprecated depfilemulti:\n{text}")
     t |> success(lists(depfile, first) && lists(depfile, second), "and it holds what both runs read")
@@ -240,8 +241,8 @@ def test_a_target_with_a_drive_letter_merges(t : T?) {
     fwrite(first, "options gen2\n[export]\ndef main \{\n\}\n")
     fwrite(second, "options gen2\n[export]\ndef main \{\n\}\n")
     var out : string
-    run("{das_exe()} -MD -MF {depfile} -MT C:/build/one.stamp -compile-only {first}", out)
-    run("{das_exe()} -MD -MF {depfile} -MT C:/build/one.stamp -compile-only {second}", out)
+    run(["-MD", "-MF", depfile, "-MT", "C:/build/one.stamp", "-compile-only", first], out)
+    run(["-MD", "-MF", depfile, "-MT", "C:/build/one.stamp", "-compile-only", second], out)
     let text = fread(depfile)
     t |> equal(target_of(depfile), "C:/build/one.stamp", "the rule still names the drive-lettered target:\n{text}")
     t |> success(lists(depfile, first) && lists(depfile, second), "and the merge kept what both runs read")

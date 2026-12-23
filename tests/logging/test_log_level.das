@@ -1,6 +1,6 @@
 options gen2
 options indenting = 4
-options no_aot = true
+options no_aot = true   // asserts only what a child printed; AOT would test nothing
 
 require dastest/testing_boost public
 require daslib/defer
@@ -14,7 +14,7 @@ def private das_exe() : string {
 
 def private emitter(t : T?) : string {
     var error : string
-    let tmp = create_temp_directory("das_log_level", error)
+    let tmp = create_temp_directory("das log level ", error)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {error}")
         return ""
@@ -24,19 +24,12 @@ def private emitter(t : T?) : string {
     return path
 }
 
+//! an empty `level` is the default floor: it clears the caller's own
+//! (preflight runs its gates at info)
 def private run_at(level, script : string) : string {
     var out : string
-    var prefix = ""
-    if (!empty(level)) {
-        prefix = get_platform_name() == "windows" ? "set \"DAS_LOG_LEVEL={level}\"&& " : "DAS_LOG_LEVEL=\"{level}\" "
-    } else {   //! the default floor is the child's own: a caller's floor (preflight runs its gates at info) must not reach it
-        prefix = get_platform_name() == "windows" ? "set \"DAS_LOG_LEVEL=\"&& " : "env -u DAS_LOG_LEVEL "
-    }
-    unsafe(popen_timeout("{prefix}{das_exe()} {script}", 120.0) $(f) {
-        if (f != null) {
-            out = fread(f)
-        }
-    })
+    run_and_capture([das_exe(), "-no-module-cache", script], "", ["DAS_LOG_LEVEL={level}"], out,
+        120.0)
     return out
 }
 
@@ -45,8 +38,7 @@ def test_debug_is_dropped_by_default(t : T?) {
     let script = emitter(t)
     if (empty(script)) return
     defer() {
-        var e : string
-        remove(script, e)
+        rmdir_rec(dir_name(script))
     }
     let out = run_at("", script)
     t |> success(find(out, "P") >= 0, "print always survives - a script's output is not a log record:\n{out}")
@@ -61,8 +53,7 @@ def test_the_floor_moves_both_ways(t : T?) {
     let script = emitter(t)
     if (empty(script)) return
     defer() {
-        var e : string
-        remove(script, e)
+        rmdir_rec(dir_name(script))
     }
     let low = run_at("debug", script)
     t |> success(find(low, "D") >= 0, "DAS_LOG_LEVEL=debug lets the debug record through:\n{low}")
@@ -77,8 +68,7 @@ def test_the_level_name_is_case_insensitive(t : T?) {
     let script = emitter(t)
     if (empty(script)) return
     defer() {
-        var e : string
-        remove(script, e)
+        rmdir_rec(dir_name(script))
     }
     let high = run_at("ERROR", script)
     t |> success(find(high, "W") < 0, "DAS_LOG_LEVEL=ERROR reads as error, not as a level of 0:\n{high}")

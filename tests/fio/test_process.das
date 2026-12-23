@@ -299,10 +299,12 @@ def spawn_window_child(root : string; kind : int; long_child : bool) {
     let noenv : array<string>
     let argv <- [das_exe(), "-dasroot", resolved_das_root(), "-no-module-cache", fixture, "--",
         ready, release]
-    var quoted := argv
-    let exe = path_join(getcwd(), quoted[0])
-    quoted[0] = "\"{get_platform_name() == "windows" ? replace(exe, "/", "\\") : exe}\""
-    let line = join(quoted, " ")
+    let windows = get_platform_name() == "windows"
+    let exe = path_join(getcwd(), argv[0])
+    var quoted <- [for (arg in argv); "\"{arg}\""]
+    quoted[0] = "\"{windows ? replace(exe, "/", "\\") : exe}\""
+    let command = join(quoted, " ")
+    let line = windows ? "\"{command}\"" : command    // cmd.exe drops the outer quotes
     if (kind == 0) {
         unsafe(popen_argv(argv, root, noenv, 120.0, $(f) {
             while (f != null && !feof(f)) {
@@ -339,7 +341,7 @@ def spawn_window_child(root : string; kind : int; long_child : bool) {
 
 //! one round: both children through one spawn kind, from two threads
 def spawn_window_round(t : T?; kind : int) {
-    let root = make_temp_root(t, "das_spawn_window_")
+    let root = make_temp_root(t, "das spawn window ")
     return if (empty(root))
     t |> success(fwrite(path_join(root, "go"), "go"), "the short child's release")
     with_stream() $(var roots : Stream?) {
