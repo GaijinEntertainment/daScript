@@ -211,7 +211,6 @@ For path/filename ops use `fio` helpers (`base_name`/`dir_name`/`path_join`/...)
 - `utils/find-dupe/` - Claude-based judge for detect-dupe reports (needs `ANTHROPIC_API_KEY`; also the `judge_duplicates`/`find_dupe` MCP tools)
 - `utils/daspkg/`, `utils/dascov/` - package manager; code coverage
 - `utils/aot/` - AOT generation driver (`bin/daslang -tool aot -aot <in.das> <out.cpp>`; `-ctx` emits a standalone context dir - the integration tutorial scaffolds invoke it)
-- `utils/fix-lint-errors/` - auto-fixer for mechanical lint findings (`--dry-run` to preview)
 - `utils/benchctl/` - benchmark result database + statistical comparison (needs the sqlite module)
 - `utils/dasllama-server/` - OpenAI-compatible dasLLAMA inference server (JIT-only; `deploy-jit.ps1` builds a standalone bundle), and `cli.das` - dasllama-cli, the shell front end on the same facade: `bin/daslang -jit utils/dasllama-server/cli.das -- complete | chat | transcribe | speak | talk | embed | tokenize | bench | server-bench ...`
 - `utils/dasllama-convert/` - offline GGUF -> `.dlim` model prep

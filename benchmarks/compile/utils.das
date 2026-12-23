@@ -54,11 +54,6 @@ def compile_detect_dupe(b : B?) {
 }
 
 [benchmark]
-def compile_fix_lint_errors(b : B?) {
-    compile_tool(b, "fix-lint-errors/main.das")
-}
-
-[benchmark]
 def compile_gen1_to_gen2(b : B?) {
     compile_tool(b, "gen1-to-gen2/main.das")
 }
