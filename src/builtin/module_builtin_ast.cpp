@@ -1638,17 +1638,19 @@ namespace das {
 
     FileInfo * rtti_builtin_program_file_info ( const Program * program, const char * name ) {
         if ( !program || !name ) return nullptr;
+        FileInfo * found = nullptr;
+        program->library.foreach([&]( Module * pm ) {
+            if ( auto own = pm->getFileInfo() ) if ( own->name == name ) found = own;
+            for ( auto & fi : pm->cachedFileInfos ) {
+                if ( fi && fi->name == name ) found = fi.get();
+            }
+            return found == nullptr;
+        }, "*");
+        if ( found ) return found;
         if ( program->access ) {
             if ( auto fi = program->access->getFileInfo(name) ) return fi;
         }
-        FileInfo * found = nullptr;
         program->library.foreach([&]( Module * pm ) {
-            for ( auto & fi : pm->cachedFileInfos ) {
-                if ( fi && fi->name == name ) {
-                    found = fi.get();
-                    return false;
-                }
-            }
             pm->functions.foreach([&]( auto fn ) {
                 if ( !found && fn->at.fileInfo && fn->at.fileInfo->name == name ) found = fn->at.fileInfo;
             });
