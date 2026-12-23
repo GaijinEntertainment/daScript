@@ -260,7 +260,7 @@ empty. A load or a serve that panics on the worker comes back as an error answer
 line shows; every turn still in flight ends as empty, the listen button closes, and a smoke run ends
 on it and exits non-zero. The worker's lane pin (`--q8`) is its own context's, set there before the load; un-pinned,
 the hosted Q4_K file serves as its own planes on every build, the browser's portable backend
-included (`../../modules/dasLLAMA/ARCHITECTURE_MEDIA_ASR.md#gigaam-planes`). While a clip plays, and while clips wait to play, the
+included. While a clip plays, and while clips wait to play, the
 microphone's frames are drained and dropped - the page would otherwise hear its own reply - and
 the take starts over once the last clip ends. Clips play one at a time in turn order, each with its
 own status box (`#parrot-panels`'s rule); the output waveform is the session's spoken audio with a tick at
