@@ -1652,12 +1652,15 @@ namespace das {
               expr->at, CompilationError::not_resolved_yet_argument_type);
             return Visitor::visit(expr);
         }
-        if (!expr->arguments[0]->type->isSimpleType(Type::tBool))
+        if (!expr->arguments[0]->type->isSimpleType(Type::tBool)) {
             error("static assert condition must be boolean", "", "",
                   expr->at, CompilationError::invalid_static_assert_condition_type);
+            return Visitor::visit(expr);
+        }
         if (expr->arguments.size() == 2 && !expr->arguments[1]->rtti_isStringConstant()) {
             error("static assert comment must be string constant", "", "",
                   expr->at, CompilationError::invalid_static_assert_comment_type);
+            return Visitor::visit(expr);
         }
 
         // check if we can give more info this early (buy only if we are already reporting errors)
