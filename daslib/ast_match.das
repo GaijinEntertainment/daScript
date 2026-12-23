@@ -630,24 +630,11 @@ def private generate_type_match(pat_type : TypeDecl?; td_var : string; expr_var 
     var bt_cond = qmacro(int($i(td_var).baseType) != $v(bt_int))
     body |> push <| qm_type_guard(at, expr_var, bt_cond)
 
-    if (pat_type.flags.constant) {
-        var c = qmacro(!$i(td_var).flags.constant)
-        body |> push <| qm_type_guard(at, expr_var, c)
-    }
-    if (pat_type.flags.ref) {
-        var c = qmacro(!$i(td_var).flags.ref)
-        body |> push <| qm_type_guard(at, expr_var, c)
-    }
-    if (pat_type.flags.temporary) {
-        var c = qmacro(!$i(td_var).flags.temporary)
-        body |> push <| qm_type_guard(at, expr_var, c)
-    }
-    if (pat_type.flags.smartPtr) {
-        var c = qmacro(!$i(td_var).flags.smartPtr)
-        body |> push <| qm_type_guard(at, expr_var, c)
-    }
-    if (pat_type.flags.isExplicit) {
-        var c = qmacro(!$i(td_var).flags.isExplicit)
+    let checked = (TypeDeclFlags.constant | TypeDeclFlags.ref | TypeDeclFlags.temporary
+        | TypeDeclFlags.smartPtr | TypeDeclFlags.isExplicit)
+    let required = uint(pat_type.flags & checked)
+    if (required != 0u) {
+        var c = qmacro((uint($i(td_var).flags) & $v(required)) != $v(required))
         body |> push <| qm_type_guard(at, expr_var, c)
     }
 
@@ -929,13 +916,6 @@ def private generate_const_constructor_match(call : ExprCall?; folded_rtti : str
 }
 
 [macro_function]
-def private cm_helper(val : auto; cast_var, actual_var : string; var body : array<Expression?>&; at : LineInfo) {
-    //! Generate: if (cast_var.value != val) { return fail }
-    var cond = qmacro($i(cast_var).value != $v(val))     // nolint:STYLE018,LINT019 - template compares any const; bool instantiations spell != true
-    qm_const_value_guard(at, cast_var, actual_var, cond, body)
-}
-
-[macro_function]
 def private generate_const_match(pattern : Expression?; rtti : string; actual_var : string; var body : array<Expression?>&; var index : int&; at : LineInfo) {
     //! Generate matching code for ExprConst* nodes — RTTI guard + value comparison.
     body |> push <| qm_rtti_guard(at, actual_var, rtti)
@@ -943,34 +923,16 @@ def private generate_const_match(pattern : Expression?; rtti : string; actual_va
     var as_val = make_var_ref(at, actual_var)
     var as_cast = new ExprAsVariant(at = at, value = as_val, name := rtti)
     body |> push <| qmacro_expr(${ var $i(cast_var) = $e(as_cast); })
-    if (rtti == "ExprConstInt") { cm_helper((pattern as ExprConstInt).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstFloat") { cm_helper((pattern as ExprConstFloat).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstBool") { cm_helper((pattern as ExprConstBool).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstString") { cm_helper(string((pattern as ExprConstString).value), cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstInt64") { cm_helper((pattern as ExprConstInt64).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstUInt") { cm_helper((pattern as ExprConstUInt).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstDouble") { cm_helper((pattern as ExprConstDouble).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstUInt64") { cm_helper((pattern as ExprConstUInt64).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstInt8") { cm_helper((pattern as ExprConstInt8).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstUInt8") { cm_helper((pattern as ExprConstUInt8).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstInt16") { cm_helper((pattern as ExprConstInt16).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstUInt16") { cm_helper((pattern as ExprConstUInt16).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstEnumeration") { cm_helper(string((pattern as ExprConstEnumeration).value), cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstBitfield") { cm_helper((pattern as ExprConstBitfield).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstPtr") { pass; }
-    elif (rtti == "ExprConstRange") { cm_helper((pattern as ExprConstRange).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstURange") { cm_helper((pattern as ExprConstURange).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstRange64") { cm_helper((pattern as ExprConstRange64).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstURange64") { cm_helper((pattern as ExprConstURange64).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstInt2") { cm_helper((pattern as ExprConstInt2).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstInt3") { cm_helper((pattern as ExprConstInt3).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstInt4") { cm_helper((pattern as ExprConstInt4).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstUInt2") { cm_helper((pattern as ExprConstUInt2).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstUInt3") { cm_helper((pattern as ExprConstUInt3).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstUInt4") { cm_helper((pattern as ExprConstUInt4).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstFloat2") { cm_helper((pattern as ExprConstFloat2).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstFloat3") { cm_helper((pattern as ExprConstFloat3).value, cast_var, actual_var, body, at); }
-    elif (rtti == "ExprConstFloat4") { cm_helper((pattern as ExprConstFloat4).value, cast_var, actual_var, body, at); }
+    if (rtti == "ExprConstPtr") return
+    var cond : Expression?
+    if (pattern is ExprConstEnumeration) {
+        cond = qmacro($i(cast_var).value != $v(string((pattern as ExprConstEnumeration).value)))
+    } elif (pattern is ExprConstBitfield) {
+        cond = qmacro($i(cast_var).value != $v((pattern as ExprConstBitfield).value))
+    } else {
+        cond = qmacro($i(cast_var).value != $e(pattern)) // nolint:STYLE018,LINT019 - bool literal
+    }
+    qm_const_value_guard(at, cast_var, actual_var, cond, body)
 }
 
 [macro_function]
