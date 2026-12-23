@@ -491,3 +491,15 @@ def pick_three() {
 def pick_second_pass_typedecl(_a : typedecl(second_pass_pick_sample()); _b : auto) : int => 1
 
 def pick_second_pass_typedecl(_a : auto; _b : auto) : int => 2
+
+def nested_option(x : array<int | auto> | table<int; auto>) => typeinfo is_table(x)
+
+[test(description = "an option type inside another option type matches the argument")]
+def test_nested_option(t : T?) {
+    let floats <- [1.0]
+    let ints <- [1]
+    let names <- { 1 => "one" }
+    t |> success(!nested_option(floats))
+    t |> success(!nested_option(ints))
+    t |> success(nested_option(names))
+}
