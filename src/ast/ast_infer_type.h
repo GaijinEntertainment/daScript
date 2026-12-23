@@ -979,7 +979,7 @@ namespace das {
         virtual void preVisit(ExprIfThenElse *expr) override;
         virtual ExpressionPtr visit(ExprIfThenElse *expr) override;
         // ExprAssume
-        virtual void preVisit(ExprAssume *expr) override;
+        bool canDeclareAssume(ExprAssume *expr);
 
         virtual ExpressionPtr visit(ExprAssume *expr) override;
         // ExprWith
