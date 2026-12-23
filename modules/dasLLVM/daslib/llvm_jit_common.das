@@ -1374,7 +1374,7 @@ def public link_from_objects(objs : array<string>; out_path : string; kind : Jit
         }
     }
     let rsp = split_link_rsp_path(out_path)
-    let rsp_content = join([for (i in range(1, length(objs))); "\"{objs[i]}\""], "\n")
+    let rsp_content = join([for (i in range(1, length(objs))); split_link_rsp_entry(objs[i])], "\n")
     var rsp_ok = false
     fopen(rsp, "wb") $(f) {
         if (f != null) {
@@ -1399,6 +1399,13 @@ def public link_from_objects(objs : array<string>; out_path : string; kind : Jit
 
 //! the split link's response file: it shares the artifact's prefix, so the DLL GC tracks it and an exe build removes it with its objects
 def public split_link_rsp_path(out_path : string) : string => "{out_path}.objs.rsp"
+
+//! an object's line in the response file: a mingw host links through
+//! clang, which reads a backslash there as an escape
+def private split_link_rsp_entry(obj : string) : string {
+    let path = empty(host_jit_triple()) ? obj : replace(obj, "\\", "/")
+    return "\"{path}\""
+}
 
 //! a partition's bitcode sits beside its object under the LTO arms; the object's path is the bitcode's without this suffix
 def public split_part_bitcode_path(obj : string) : string => "{obj}{SPLIT_BITCODE_SUFFIX}"
