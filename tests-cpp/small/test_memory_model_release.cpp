@@ -7,7 +7,7 @@
 
 using namespace das;
 
-// src/misc/ARCHITECTURE.md#empty-deck-release
+// src/misc/ARCHITECTURE_HEAP.md#empty-deck-release
 #if !DAS_ASAN
 namespace {
     std::vector<char*> fillDecks ( MemoryModel & mm, uint64_t slotSize, uint32_t minDecks ) {

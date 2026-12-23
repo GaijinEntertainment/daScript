@@ -1352,8 +1352,8 @@ def maybe_collect_gc() {
     let forced = requested || env_gc_stress()
     return if (is_live_mode() && !forced)
     let now = int64(get_clock())
-    // a heap-statistics read walks every deck of both heaps, hundreds of microseconds a tick: past the interval, one read a second
     let rested = g_last_gc_at == 0l || now - g_last_gc_at >= GC_MIN_INTERVAL_SECONDS
+    // past the interval, one heap check a second is enough
     return if (!forced && (!rested || now == g_last_heap_stats_read_at))
     g_last_heap_stats_read_at = now
     if (forced) {

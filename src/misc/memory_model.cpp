@@ -125,6 +125,7 @@ namespace das {
             if ( !ptr ) return nullptr;
             countAllocated(size);
             bigStuff[ptr] = size;
+            bigStuffBytes += size;
 #if DAS_TRACK_ALLOCATIONS
             if ( trackAllocations ) {
                 INSCRIBE_INSANE_POINTER(ptr, this);
@@ -175,6 +176,7 @@ namespace das {
             FREE_INSANE_POINTER(itb->first);
             das_aligned_free16(itb->first);
 #endif
+            bigStuffBytes -= itb->second;
             bigStuff.erase(itb);
             totalAllocated -= size;
 #if DAS_TRACK_ALLOCATIONS
@@ -229,6 +231,7 @@ namespace das {
 #endif
         }
         bigStuff.clear();
+        bigStuffBytes = 0;
         totalAllocated = 0;
 #if DAS_TRACK_ALLOCATIONS
         if ( trackAllocations ) {
@@ -260,17 +263,15 @@ namespace das {
 #endif
     }
 
+    // src/misc/ARCHITECTURE_HEAP.md#heap-totals
     uint64_t MemoryModel::totalAlignedMemoryAllocated() const {
-        uint64_t mem = shoe.totalBytesAllocated();
-        for (const auto & it : bigStuff) {
-            mem += it.second;
-        }
-        return mem;
+        return shoe.totalBytesAllocated() + bigStuffBytes;
     }
 
-    // src/misc/ARCHITECTURE.md#empty-deck-release
+    // src/misc/ARCHITECTURE_HEAP.md#empty-deck-release
     void MemoryModel::sweep() {
         totalAllocated = 0;
+        bigStuffBytes = 0;
         // When trackAllocations is on, maxShoeAllocation==0, so no shoe chunks exist
         // and this loop is naturally a no-op (chunks[si] is always nullptr).
         for ( uint32_t si=0; si!=DAS_MAX_SHOE_CUNKS; ++si ) {   // we re-track all small allocations
@@ -301,7 +302,7 @@ namespace das {
         for ( auto it = bigStuff.begin(); it!=bigStuff.end() ; ) {
             if ( it->second & DAS_PAGE_GC_MASK ) {
                 it->second &= ~DAS_PAGE_GC_MASK;
-                totalAllocated += it->second;
+                bigStuffBytes += it->second;
                 ++ it;
             } else {
 #if DAS_SANITIZER
@@ -314,6 +315,7 @@ namespace das {
                 it = bigStuff.erase(it);
             }
         }
+        totalAllocated += bigStuffBytes;
     }
 
     char * LinearChunkAllocator::reallocate ( char * ptr, uint64_t size, uint64_t nsize ) {
