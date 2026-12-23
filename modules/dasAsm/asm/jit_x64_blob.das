@@ -93,8 +93,9 @@ def can_cache_blob(prog : Program?) : bool =>
 //! the key of the blob of `prog`'s context, 0 when it has none
 [arch(at = "../ARCHITECTURE.md#blob-key")]
 def blob_key(prog : Program?) : uint64 {
+    return 0ul if (!can_cache_blob(prog))
     let record_key = program_record_key(prog)
-    return 0ul if (record_key == 0ul || !can_cache_blob(prog))
+    return 0ul if (record_key == 0ul)
     let cli <- parse_args(type<JitX64CliOptions>, get_program_args())
     var switches = "format {BLOB_FORMAT} features {uint(host_features())}"
     if (cli |> is_ok()) {
