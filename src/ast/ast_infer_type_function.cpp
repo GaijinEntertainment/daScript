@@ -345,10 +345,10 @@ namespace das {
                     }
                     TypeDecl::updateAliasMap(argType, passType, aliases, options);
                 }
-                if (!anyFailed) {
-                    break;
-                }
                 if (totalAliases == aliases.size()) {
+                    if (!anyFailed) {
+                        break;
+                    }
                     program->updateAliasMapCallback = nullptr;
                     return false;
                 }
@@ -464,10 +464,10 @@ namespace das {
                     }
                     TypeDecl::updateAliasMap(argType, passType, aliases, options);
                 }
-                if (!anyFailed) {
-                    break;
-                }
                 if (totalAliases == aliases.size()) {
+                    if (!anyFailed) {
+                        break;
+                    }
                     program->updateAliasMapCallback = nullptr;
                     return false;
                 }
