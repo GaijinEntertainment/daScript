@@ -301,22 +301,18 @@ namespace das {
         if (!field->classMethod) {
             return "member '" + name + "' is not a method in '" + st->name + "'\n";
         }
-        auto addr = field->init;
-        if (addr->rtti_isCast()) {
-            addr = static_cast<ExprCast*>(addr)->subexpr;
+        if (!field->init) {
+            return "abstract method '" + name + "' can't be called with named arguments\n";
         }
-        if (!addr->rtti_isAddr()) {
+        auto methodFunc = findMethodFunction(st, name);
+        if (!methodFunc) {
             return "function is not inferred yet\n";
-        }
-        auto pAddr = static_cast<ExprAddr*>(addr);
-        if (!pAddr->func) {
-            return "expecting @@ in class member initialization\n";
         }
         vector<TypeDeclPtr> nna = nonNamedArguments;
         if (!methodCall) {
             nna.insert(nna.begin(), new TypeDecl(st));
         }
-        return describeMismatchingFunction(pAddr->func, nna, arguments, false, false);
+        return describeMismatchingFunction(methodFunc, nna, arguments, false, false);
     }
     static void writeCandidatesHeader(TextWriter &ss, const MatchingFunctions &candidateFunctions, int nExtra, const string &moreError) {
         if (!moreError.empty()) {
