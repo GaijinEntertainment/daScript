@@ -84,18 +84,4 @@ namespace das {
     void * das_get_jit_iterator_next ();
     void * das_get_jit_initialize_fileinfo ();
     void * das_get_jit_free_fileinfo ();
-
-    // llvm_exe.das declares these into the emitted module by name (LLVMAddFunctionWithType),
-    // so a standalone exe links them undecorated - C linkage, not C++ mangling.
-    extern "C" {
-        DAS_API void * das_get_jit_simnode_interop ();
-        DAS_API void * das_get_jit_free_simnode_interop ();
-        DAS_API void * das_get_jit_init_extern_function ();
-        DAS_API void * das_get_jit_bind_late_extern ();
-        DAS_API void * das_get_jit_new ( TypeAnnotation * annotation );
-        DAS_API void * das_get_jit_delete ( TypeAnnotation * annotation );
-        DAS_API void * das_get_jit_clone ( TypeAnnotation * annotation );
-        DAS_API void * das_get_jit_each ( TypeAnnotation * annotation );
-        DAS_API void * das_get_jit_at ( TypeAnnotation * annotation, int32_t indexType );
-    }
 }
