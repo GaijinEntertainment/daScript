@@ -64,16 +64,7 @@ def run_cmd(cmd : string; var output : string&) : int {
     if (empty(tmp_out)) {
         tmp_out = "{get_das_root()}/_daspkg_cmd_output_{run_cmd_counter}.txt"
     }
-    // Windows _popen invokes cmd.exe /c <our-cmd>. When <our-cmd> starts with a
-    // quoted exe path AND contains `>`, cmd.exe's old-behavior rule strips the
-    // first AND last `"`, mangling the inner quoting. Wrapping the whole thing
-    // in an extra outer pair of `"` gives cmd.exe sacrificial quotes to strip,
-    // leaving the inner command intact. POSIX shells don't have this quirk and
-    // would treat the outer `"` literally — only do this on Windows.
-    var full_cmd = "{cmd} > \"{tmp_out}\" 2>&1"
-    if (get_platform_name() == "windows") {
-        full_cmd = "\"{full_cmd}\""
-    }
+    let full_cmd = shell_command("{cmd} > \"{tmp_out}\" 2>&1")
     var pipe_output : string
     let exit_code = unsafe(popen(full_cmd) $(f) {
         if (f != null) {

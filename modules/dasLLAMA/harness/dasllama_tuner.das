@@ -129,13 +129,9 @@ def private run_half(name : string; paranoid : bool) : bool {
     let pfx = regime_env_prefix()
     let user_args = paranoid ? " -- --tune-paranoid" : ""
     let cmd = "{pfx}\"{get_das_exe()}\" -jit \"{path_join(get_this_module_dir(), name)}\" -dasroot \"{get_das_root()}\"{user_args} 2>&1"
-    // cmd.exe strips the first and last quote of a line that starts with a quote — wrap in a
-    // sacrificial outer pair on windows UNLESS the env prefix already leads (the daspkg popen trap)
-    let full = get_platform_name() == "windows" && empty(pfx) ? "\"{cmd}\"" : cmd
     print("dasllama_tuner: {cmd}\n")
-    var rc : int
     var noiseRefused = false
-    rc = unsafe(popen_timeout(full, 3600.0) $(f) {
+    let rc = unsafe(popen_timeout(shell_command(cmd), 3600.0) $(f) {
         if (f == null) {
             return
         }

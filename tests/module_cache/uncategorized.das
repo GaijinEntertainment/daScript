@@ -150,7 +150,7 @@ def test_compile_file_module_cache(t : T?) {
     let leafFile = path_join(tmp, "mc_cf_leaf.das")
     fwrite(leafFile, "options gen2\nmodule mc_cf_leaf\ndef leaf() : int \{\n    return 2\n\}\n")
     fwrite(rootFile, "options gen2\nrequire mc_cf_leaf\n[export]\ndef main \{\n    print(\"\{leaf()\}\\n\")\n\}\n")
-    let enter = enter_dir(tmp)
+    let enter = "{shell_cd(tmp)} &&"
     let host = "{enter} {get_full_file_name(das_exe())} -dasroot {root}"
     let script = "{root}/tests/module_cache/_fixtures/mc_cf_drv.das -- \"{rootFile}\""
     let drv = "{host} {script}"
@@ -233,7 +233,7 @@ def test_hidden_require_not_served(t : T?) {
         t |> run(name) @(t : T?) {
             let rootFile = path_join(tmp, "mc_hr_{name}.das")
             fwrite(rootFile, "options gen2\n{req}\n[export]\ndef main \{\n\}\n")
-            let drv = ("{enter_dir(tmp)} {get_full_file_name(das_exe())} -dasroot {root} "
+            let drv = ("{shell_cd(tmp)} && {get_full_file_name(das_exe())} -dasroot {root} "
                 + "{fixtures}/mc_hidden_require_drv.das -- \"{rootFile}\" {project}")
             var out : string
             let ok = run_child_reported(t, name, drv, out, "MC_HR_ALLOW COMPILED")
@@ -265,7 +265,7 @@ def test_typedef_use_survives_the_cache(t : T?) {
         copied = fwrite(path_join(tmp, "{name}.das"), fread(fixture(name))) && copied
     }
     t |> success(copied, "the fixtures are copied")
-    let enter = enter_dir(tmp)
+    let enter = "{shell_cd(tmp)} &&"
     let host = "{enter} {get_full_file_name(das_exe())} -dasroot {root}"
     let drv = "{host} {fixture("mc_typedef_used_drv")} -- \"{rootFile}\" mc_tu_facade"
     let marker = "MC_TYPEDEF_USED mc_tu_facade=true"
@@ -373,8 +373,7 @@ def test_shared_typename_cache(t : T?) {
     let host = get_executable_path()
     let exe = (uses_aot
         ? path_join(dir_name(host), win ? "daslang.exe" : "daslang") : host)
-    let enter = win ? "cd /d" : "cd"
-    let cmd = ("{enter} \"{tmp}\" && \"{exe}\" -dasroot \"{root}\""
+    let cmd = ("{shell_cd(tmp)} && \"{exe}\" -dasroot \"{root}\""
         + " -module-cache \"{cache}\" \"{fixture}\"")
     let type_name = "tuple<a:float;b:float;c:float>"
     let marker = "SHARED_TYPENAME={type_name}\n"
@@ -443,7 +442,7 @@ def test_type_backref_stays_in_module_record(t : T?) {
     let root = get_das_root()
     let fixtures = "{root}/tests/module_cache/_fixtures"
     let second = "{fixtures}/mc_backref_second.das"
-    let enter = enter_dir(tmp)
+    let enter = "{shell_cd(tmp)} &&"
     let cmd = "{enter} {get_full_file_name(das_exe())} -dasroot {root} -log-compile-time {fixtures}/mc_backref_first.das {second}"
     var cold : string
     let coldOk = run_child_reported(t, "cold", cmd, cold, "MC_BACKREF_SECOND ( 1)")
@@ -479,7 +478,7 @@ def test_require_name_from_throwaway_record(t : T?) {
     let first = "{fixtures}/mc_throwaway_first.das"
     let second = "{fixtures}/mc_throwaway_second.das"
     let exe = get_full_file_name(das_exe())
-    let cmd = "{enter_dir(tmp)} {exe} -dasroot {root} -log-compile-time {first} {second}"
+    let cmd = "{shell_cd(tmp)} && {exe} -dasroot {root} -log-compile-time {first} {second}"
     let marker = "MC_THROWAWAY_SECOND 3"
     var cold : string
     let coldOk = run_child_reported(t, "cold", cmd, cold, marker)
@@ -518,6 +517,9 @@ def test_child_command(t : T?) {
     t |> success(blanks.direct, "a quoted folder and a quoted value need no shell")
     t |> equal(blanks.cwd, "/tmp/a b", "a quoted folder keeps its blank")
     t |> equal(blanks.env[0], "A=x y", "and so does a quoted value")
+    var inscope inside <- child_command("{shell_cd("/tmp/a b")} && /usr/bin/daslang f.das")
+    t |> success(inside.direct, "a shell_cd prefix needs no shell")
+    t |> equal(inside.cwd, "/tmp/a b", "and names the folder")
     var inscope expanded <- child_command("set \"PATH=x;%PATH%\"&& C:/x/daslang.exe f.das")
     t |> success(!expanded.direct, "a variable to expand needs the shell")
     var inscope bare <- child_command("daslang.exe f.das")

@@ -202,11 +202,6 @@ def run_child_reported(t : T?; phase : string; argv : array<string>; var out : s
     return report_child(t, phase, rc, out, marker)
 }
 
-//! the command prefix that runs a child inside `folder`, so the
-//! default cache it keys lands there
-def enter_dir(folder : string) : string =>
-    get_platform_name() == "windows" ? "cd /d \"{folder}\" &&" : "cd \"{folder}\" &&"
-
 //! the command prefix that sets one `NAME=value` for the child
 def env_prefix(assignment : string) : string {
     return "set \"{assignment}\"&&" if (get_platform_name() == "windows")

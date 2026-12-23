@@ -1420,7 +1420,7 @@ def try_build_package(pkg_dir, name : string; is_global : bool = false) : int {
             } elif (info.is_custom && !empty(info.command)) {
                 log("Building '{name}' (custom)...\n")
                 var output : string
-                let exit_code = run_cmd("cd \"{pkg_dir}\" && {info.command}", output)
+                let exit_code = run_cmd("{shell_cd(pkg_dir)} && {info.command}", output)
                 if (exit_code != 0) {
                     to_log(LOG_ERROR, "Error: custom build failed for '{name}':\n{output}\n")
                     rc = 1
@@ -3270,9 +3270,8 @@ def private ensure_external_wasm_archives(pkg_dir, wasm_lib_dir : string; var bu
     }
     return if (all_staged || empty(info.wasm_build_command))
     log("release wasm: building wasm archives for external module at {pkg_dir}...\n")
-    let cd = get_platform_name() == "windows" ? "cd /d" : "cd"
     var bld_out : string
-    let bld_rc = run_cmd("{cd} \"{pkg_dir}\" && {info.wasm_build_command}", bld_out)
+    let bld_rc = run_cmd("{shell_cd(pkg_dir)} && {info.wasm_build_command}", bld_out)
     if (bld_rc != 0) {
         to_log(LOG_ERROR, "release wasm: wasm build failed for external module at {pkg_dir} (rc={bld_rc}):\n{bld_out}\n")
         return

@@ -16,8 +16,9 @@ let SHARED_FIXTURE = "{get_das_root()}/tests-cpp/big/standalone_ctx/standalone_i
 def private build_lib(bin, source, stem, flags, jit_flags : string;
                       var lines : array<string>) : int {
     mkdir_rec(OUTPUT_DIR)
-    return spawn("cd \"{get_das_root()}\" && \"{bin}\" -lib \"{source}\" -output \"{OUTPUT_DIR}/{stem}\" {flags}" +
-        " -- {jit_flags} --jit-lib-bindings \"{OUTPUT_DIR}/_{stem}_c.das\"", lines)
+    return spawn_child("{shell_cd(get_das_root())} && \"{bin}\" -lib \"{source}\"" +
+        " -output \"{OUTPUT_DIR}/{stem}\" {flags}" +
+        " -- {jit_flags} --jit-lib-bindings \"{OUTPUT_DIR}/_{stem}_c.das\"", lines, 600.0)
 }
 
 
@@ -34,7 +35,8 @@ def private run_host(bin, host : string; var lines : array<string>) : int {
         lines |> push("cannot stage {host}: {copy_error}")
         return -1
     }
-    return spawn("cd \"{get_das_root()}\" && \"{bin}\" \"{OUTPUT_DIR}/{host}\"", lines)
+    return spawn_child("{shell_cd(get_das_root())} && \"{bin}\" \"{OUTPUT_DIR}/{host}\"",
+        lines, 600.0)
 }
 
 

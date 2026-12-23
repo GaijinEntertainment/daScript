@@ -242,10 +242,7 @@ def private filter_compiler_noise(output, src_base : string) : string {
 // is moot), but some producers emit relative include/source paths that only
 // resolve from there.
 def private run_syntax_check(work_dir, cmd : string; var output : string&) : int {
-    // `cd /d` (Windows) handles a different drive and accepts the DB's
-    // generic-path `directory` as-is; `cd` is the POSIX form.
-    let cd = get_platform_name() == "windows" ? "cd /d" : "cd"
-    let full = empty(work_dir) ? "{cmd} 2>&1" : "{cd} \"{work_dir}\" && {cmd} 2>&1"
+    let full = empty(work_dir) ? "{cmd} 2>&1" : "{shell_cd(work_dir)} && {cmd} 2>&1"
     var captured : string
     let rc = unsafe(popen_timeout(full, 180.0, $(f) {
         if (f == null) return

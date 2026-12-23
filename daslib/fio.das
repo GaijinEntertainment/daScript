@@ -717,6 +717,24 @@ def run_and_capture(args : array<string>; var output : string&; timeout_sec : fl
     return run_and_capture(args, "", noenv, output, timeout_sec)
 }
 
+def shell_cd(dir : string) : string {
+    //! The shell command that makes `dir` the working directory, to put
+    //! ahead of ``&&`` in a ``popen`` line; on Windows it changes the
+    //! drive too. The shell expands nothing in `dir`.
+    if (get_running_platform_name() == "windows") {
+        // cmd.exe expands `%NAME%` inside quotes, so each `%` goes outside
+        return "cd /d \"{replace(dir, "%", "\"^%\"")}\""
+    }
+    return "cd '{replace(dir, "'", "'\\''")}'"
+}
+
+def shell_command(line : string) : string {
+    //! `line` in the form ``popen`` and ``popen_timeout`` run as written.
+    //! On Windows cmd.exe can drop the first and the last quote of a
+    //! line, so there the line gets an outer pair for it to drop.
+    return get_running_platform_name() == "windows" ? "\"{line}\"" : line
+}
+
 def executable_on_path(name : string) : bool {
     //! True when the shell finds ``name`` as a command - ``where`` on Windows, ``command -v`` elsewhere - so a program on PATH answers, and so does a shell builtin; the exit code decides.
     //! ``name`` travels as an argument, never as shell text, so no character in it runs anything.

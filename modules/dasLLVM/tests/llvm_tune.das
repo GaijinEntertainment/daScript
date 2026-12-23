@@ -169,7 +169,7 @@ def test_llvm_tune_stamped_kernel_call(t : T?) {
     var lines : array<string>
     let child = ("{tune_env_prefix("", "", "")}\"{das_exe()}\"" +
         " -no-module-cache -jit -jit-no-cache \"{cold}\"")
-    let rc = spawn_child(get_platform_name() == "windows" ? "\"{child}\"" : child, lines)
+    let rc = spawn_child(child, lines)
     t |> equal(rc, 0, "the cold stamp compiles: {join(lines, "\n")}")
     t |> success(lines |> has("CALL 1"), "and runs the template, k = 1: {join(lines, "\n")}")
     rmdir_rec(work)
@@ -889,7 +889,7 @@ def test_llvm_tune_carry_into_per_annotation(t : T?) {
     var lines : array<string>
     let client = "{get_this_module_dir()}/_llvm_tune_carry_client.das"
     let child = "\"{args[0]}\" -no-module-cache \"{client}\""
-    let rc = spawn_child(get_platform_name() == "windows" ? "\"{child}\"" : child, lines)
+    let rc = spawn_child(child, lines)
     t |> equal(rc, 0, "the carry client compiles and runs\n{join(lines, "\n")}")
     t |> success(lines |> has("CARRY never_fast_math 1 hint 1 never_inline true"),
         "one never_fast_math, one hint, never-inline set, after two passes\n{join(lines, "\n")}")

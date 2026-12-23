@@ -362,9 +362,9 @@ def private is_wasm_object(path : string) : bool {
 def private build_cross_lib(stem, triple : string; var lines : array<string>) : int {
     mkdir_rec(OUTPUT_DIR)
     let bin = get_host_binary()
-    return spawn("cd \"{get_das_root()}\" && \"{bin}\" -lib \"{FIXTURE_DIR}/_jit_lib_probe.das\" " +
-        "-output \"{stem}\" -- --jit-target={triple} --jit-static " +
-        "--jit-lib-bindings \"{stem}_c.das\"", lines)
+    return spawn_child("{shell_cd(get_das_root())} && \"{bin}\" -lib " +
+        "\"{FIXTURE_DIR}/_jit_lib_probe.das\" -output \"{stem}\" -- --jit-target={triple} " +
+        "--jit-static --jit-lib-bindings \"{stem}_c.das\"", lines, 600.0)
 }
 
 

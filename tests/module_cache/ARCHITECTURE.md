@@ -181,10 +181,9 @@ this document states what the folder is and why its tests take the shape they do
   (`run_child_reported`): the order a call's arguments are evaluated in is not defined
   (LINT030), and a `run_child(cmd, out)` nested beside `out` in one argument list reads that
   output before the child wrote it on some tiers and after on others. It also holds what a test
-  builds a tree of its own from: the command prefix that runs a child inside a folder
-  (`enter_dir`), the tree's top-level daslib copied under a das root (`copy_tree_daslib`), and
-  one of the tree's module folders copied under a root's modules (`copy_module`), both over
-  `copy_files`.
+  builds a tree of its own from: the tree's top-level daslib copied under a das root
+  (`copy_tree_daslib`), and one of the tree's module folders copied under a root's modules
+  (`copy_module`), both over `copy_files`.
 
 ## Why every case is a spawned process {#process-startup}
 
@@ -218,7 +217,7 @@ hunt.
 ## How a test starts its child {#child-start}
 
 `run_child` (`_mc_common.das`) starts a child without a shell when `child_command`
-can read the whole command: the `trace_prefix` and `enter_dir` prefixes and
+can read the whole command: a `shell_cd` prefix (`daslib/fio`), the `env_prefix` ones and
 `NAME=value` assignments, then a program named by a path, then plain or quoted
 words. A trailing ` 2>&1` is dropped first: a direct spawn joins stderr to stdout
 by itself. That command becomes a program, its arguments, a working folder and an

@@ -72,7 +72,7 @@ def child_cmd_root_leaving(root : string; envs : array<tuple<name : string; valu
     return shell_line(envs, "{exe}{host_flags} -dasroot \"{get_das_root()}\" \"{root}\"{tail}")
 }
 
-//! the shell line that runs `core` - a command opening with a quoted program - under `envs`, stderr folded into stdout
+//! the shell line that runs `core` under `envs`, stderr folded into stdout
 def private shell_line(envs : array<tuple<name : string; value : string>>; core : string) : string {
     let win = get_platform_name() == "windows"
     let prefix = build_string() $(w) {
@@ -80,10 +80,7 @@ def private shell_line(envs : array<tuple<name : string; value : string>>; core 
             w |> write(win ? "set \"{e.name}={e.value}\"&& " : "{e.name}={e.value} ")
         }
     }
-    let line = "{prefix}{core} 2>&1"
-    // cmd.exe strips the first and last quote of a command line that opens with one, which breaks every quoted path after
-    // the exe's; an env prefix opens the line with `set`, and a line with none is wrapped in one more pair cmd strips instead
-    return (win && empty(envs)) ? "\"{line}\"" : line
+    return shell_command("{prefix}{core} 2>&1")
 }
 
 // ===== the test child: one program, a verb a contract =====
