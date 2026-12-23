@@ -122,6 +122,14 @@ namespace das {
         return h <= HASH_KILLED64 ? UINT64_C(1099511628211) : h;
     }
 
+    constexpr uint64_t simNameHash ( const char * name, const char * typeName ) {
+        return wyhash_const(typeName, wyhash_const(name, DAS_WYHASH_SEED));
+    }
+
+    inline uint64_t simNameHash ( const char * name, const string & typeName ) {
+        return wyhash(typeName.c_str(), typeName.size(), wyhash(name, strlen(name), DAS_WYHASH_SEED));
+    }
+
     inline uint64_t _builtin_hash_int8 ( int8_t value ) { return HashBuilder().update(value).getHash(); }
     inline uint64_t _builtin_hash_uint8 ( uint8_t value ) { return HashBuilder().update(value).getHash(); }
     inline uint64_t _builtin_hash_int16 ( int16_t value ) { return HashBuilder().update(value).getHash(); }
