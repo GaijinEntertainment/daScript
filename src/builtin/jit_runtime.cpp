@@ -33,13 +33,7 @@
 #include <cstdlib>
 #include <cstring>
 
-#if defined(_WIN32) && defined(_M_X64) && !defined(_GAMING_XBOX) && !defined(_DURANGO)
-    #define DAS_JIT_WIN64 1
-#else
-    #define DAS_JIT_WIN64 0
-#endif
-
-#if DAS_JIT_WIN64
+#if DAS_WIN64
     #ifndef WIN32_LEAN_AND_MEAN
         #define WIN32_LEAN_AND_MEAN
     #endif
@@ -233,7 +227,7 @@ namespace das {
     }
 
     void * das_alloc_jit_code ( uint64_t size ) {
-    #if DAS_JIT_WIN64
+    #if DAS_WIN64
         return VirtualAlloc(nullptr, size_t(size), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     #elif defined(__linux__) || defined(__APPLE__)
         void * code = mmap(nullptr, size_t(size), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -244,7 +238,7 @@ namespace das {
     }
 
     bool das_protect_jit_code ( void * code, uint64_t size ) {
-    #if DAS_JIT_WIN64
+    #if DAS_WIN64
         DWORD was = 0;
         if ( !VirtualProtect(code, size_t(size), PAGE_EXECUTE_READ, &was) ) return false;
         return FlushInstructionCache(GetCurrentProcess(), code, size_t(size)) != 0;
@@ -256,7 +250,7 @@ namespace das {
     }
 
     void das_free_jit_code ( void * code, uint64_t size ) {
-    #if DAS_JIT_WIN64
+    #if DAS_WIN64
         VirtualFree(code, 0, MEM_RELEASE);
     #elif defined(__linux__) || defined(__APPLE__)
         munmap(code, size_t(size));
@@ -264,7 +258,7 @@ namespace das {
     }
 
     bool das_add_jit_unwind ( void * code, void * table, uint32_t count ) {
-    #if DAS_JIT_WIN64
+    #if DAS_WIN64
         return RtlAddFunctionTable((RUNTIME_FUNCTION *)table, count, DWORD64(code)) != 0;
     #else
         (void)code; (void)table; (void)count;
@@ -273,7 +267,7 @@ namespace das {
     }
 
     void das_remove_jit_unwind ( void * table ) {
-    #if DAS_JIT_WIN64
+    #if DAS_WIN64
         RtlDeleteFunctionTable((RUNTIME_FUNCTION *)table);
     #else
         (void)table;
@@ -1128,7 +1122,7 @@ extern "C" {
     void *das_get_jit_initialize_fileinfo () { return (void*)&jit_initialize_fileinfo; }
     void *das_get_jit_free_fileinfo () { return (void*)&jit_free_fileinfo; }
 
-#if DAS_JIT_WIN64
+#if DAS_WIN64
     struct JitSehMemory {
         uint8_t * base = nullptr;
         size_t used = 0;
