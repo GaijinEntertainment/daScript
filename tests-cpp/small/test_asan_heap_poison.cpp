@@ -34,9 +34,7 @@ TEST_CASE("asan: an object the sweep finds dead is freed through asan") {
     char * dead = mm.allocate(16);
     REQUIRE(live != nullptr);
     REQUIRE(dead != nullptr);
-    auto it = mm.bigStuff.find(live);
-    REQUIRE(it != mm.bigStuff.end());
-    it->second |= DAS_PAGE_GC_MASK;
+    REQUIRE(mm.mark(live, 16));
     mm.sweep();
     CHECK_FALSE(poisoned(live));
     CHECK(poisoned(dead));

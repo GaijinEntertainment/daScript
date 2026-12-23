@@ -21,7 +21,7 @@ namespace {
     }
     void collectKeeping ( MemoryModel & mm, const std::vector<char*> & survivors, uint64_t slotSize ) {
         mm.shoe.beforeGC();
-        for ( auto p : survivors ) mm.shoe.mark(p, uint32_t(slotSize));
+        for ( auto p : survivors ) mm.mark(p, slotSize);
         mm.sweep();
     }
 }
