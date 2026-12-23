@@ -120,7 +120,7 @@ class CudaDispatch : AstStructureAnnotation {
             var bufs_t = make_fixed_array_type(length(scan.blist), new TypeDecl(at = at, baseType = Type.tUInt64))
             bufs_t.flags.constant = true
             fn.arguments |> emplace_new <| new Variable(at = at, name := "bufs", _type = bufs_t)
-            scan.args_t.flags.ref = true
+            scan.args_t.flags.constant = true
             fn.arguments |> emplace_new <| new Variable(at = at, name := "pc", _type = scan.args_t)
             return false if (!lens_params(fn, at, args, scan, CUDA_WORDS, errors))
             fn.body = make_expression_block(body)

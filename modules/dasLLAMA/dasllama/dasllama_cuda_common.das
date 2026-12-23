@@ -482,7 +482,7 @@ def cud_time_key(name : string) : string
     => empty(g_cud_time_site) ? name : "{g_cud_time_site} | {name}"
 
 //! one launch of the class's kernel `ord`: `bufs` the device addresses in binding order, `pc` the args struct, `groups` blocks
-def cud_launch(c : CudClass; ord : int; stream : void?; bufs : uint64 const[]; var pc : auto(PT)&; groups : uint) {
+def cud_launch(c : CudClass; ord : int; stream : void?; bufs : uint64 const[]; pc : auto(PT); groups : uint) {
     if (!cud_fn_made(c, ord)) {
         panic("dasLLAMA cuda tier: kernel slot {ord} launched before its ensure")
     }
@@ -604,7 +604,7 @@ def rail_dev(rl : CutRail; role : TowerBuf) : uint64 => rl.bufs[int(role)].dev +
 
 //! kernel `ord` of the class launched over the rail's planes at `roles`: what the [cuda_dispatch] rail overload `enc_<name>(rl, roles, pc, ...)` calls
 [arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#tower-rail")]
-def cud_rail_launch(c : CudClass; ord : int; rl : CutRail; roles : auto(R); var pc : auto(PT)&; groups : uint) {
+def cud_rail_launch(c : CudClass; ord : int; rl : CutRail; roles : auto(R); pc : auto(PT); groups : uint) {
     var bufs : uint64[typeinfo dim(roles)]
     for (i in range(typeinfo dim(roles))) {
         bufs[i] = rail_dev(rl, roles[i])
