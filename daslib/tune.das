@@ -2095,21 +2095,6 @@ def private stamp_grid(var func : FunctionPtr; genKey : string; perms : array<Tu
 //! ones the JIT reads off a function to emit its code
 let private CLONE_CARRIED_ANNOTATIONS = fixed_array<string>("never_fast_math", "hint")
 
-//! whether `candidate` is a clone `tune_apply` made of `func`:
-//! `<name>__<suffix>` of a perm row, or `<name>__fat_<class>`
-def private is_own_clone(func : FunctionPtr; candidate : FunctionPtr) : bool {
-    return false if (!candidate.flags.generated)
-    let name = "{candidate.name}"
-    return true if (name |> starts_with("{func.name}__fat_"))
-    for (ann in func.annotations) {
-        continue if (ann.annotation.name != "tune_perm")
-        if (name == "{func.name}__{build_perm_row(ann.arguments).suffix}") {
-            return true
-        }
-    }
-    return false
-}
-
 def public annotation_count(fn : FunctionPtr; name : string) : int {
     var n = 0
     for (ann in fn.annotations) {
@@ -2141,8 +2126,18 @@ def public tune_carry_annotations(func : FunctionPtr) {
     //! `[tune]`'s patch: copies CLONE_CARRIED_ANNOTATIONS onto `func`'s
     //! own clones (made before its declared list attached); companions
     //! keep their own list
-    for_each_function(compiling_module(), "") $(clone) {
-        if (is_own_clone(func, clone)) {
+    for (ann in func.annotations) {
+        continue if (ann.annotation.name != "tune_perm")
+        carry_into_named(func, "{func.name}__{build_perm_row(ann.arguments).suffix}")
+    }
+    for (klass in each_enum(CpuClass.none)) {
+        carry_into_named(func, "{func.name}__fat_{class_ident(klass)}")
+    }
+}
+
+def private carry_into_named(func : FunctionPtr; name : string) {
+    for_each_function(compiling_module(), name) $(clone) {
+        if (clone.flags.generated) {
             tune_carry_into(clone, func)
         }
     }
