@@ -84,15 +84,7 @@ namespace das
         DAS_ASSERT(copyInfo.dimSize);
         copyInfo.size = ti->dim[0] ? copyInfo.size / ti->dim[0] : copyInfo.size;
         copyInfo.dimSize --;
-        vector<uint32_t> udim;
-        if ( copyInfo.dimSize ) {
-            for ( uint32_t i=0, is=copyInfo.dimSize; i!=is; ++i) {
-                udim.push_back(ti->dim[i+1]);
-            }
-            copyInfo.dim = udim.data();
-        } else {
-            copyInfo.dim = nullptr;
-        }
+        copyInfo.dim = copyInfo.dimSize ? ti->dim + 1 : nullptr;
         uint32_t stride = copyInfo.size;
         uint32_t count = ti->dim[0];
         walk_array(pa, stride, count, &copyInfo);
