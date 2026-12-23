@@ -17,7 +17,7 @@ namespace das {
         struct Name {
             string      name;
             string      typeName;
-            uint32_t            hash;
+            uint64_t            hash;
             uint32_t            source;
             mutable uint32_t    candidates;
         };
@@ -26,19 +26,13 @@ namespace das {
             uint32_t    nameId;
             uint32_t    root;
         };
-        struct RecentName {
-            const char *    name;
-            uint32_t        nameId;
-            uint32_t        typeLength;
-        };
-        struct LastFind {
-            SimNode *       node;
-            uint32_t        nameId;
-        };
         struct NameCollector : SimVisitor {
             NameCollector ( SimNodeInfoLookup & ni, SimNode * node ) : info(ni), thisNode(node) {}
             virtual void op ( const char * name, uint32_t, const string & typeName ) override {
-                info.add(thisNode, name, typeName);
+                info.add(thisNode, simNameHash(name, typeName), name, typeName.c_str());
+            }
+            virtual void opHashed ( const char * name, uint32_t, const char * typeName, uint64_t nameHash ) override {
+                info.add(thisNode, nameHash, name, typeName);
             }
             virtual void sub ( SimNode **, uint32_t, const char * ) override {}
             virtual SimNode * sub ( SimNode * node, const char * ) override { return node; }
@@ -46,7 +40,6 @@ namespace das {
             SimNode * thisNode;
         };
         static constexpr size_t         minSlots = 1024;
-        static constexpr uint32_t       noName = ~0u;
         vector<Name>                    names;
         vector<uint32_t>                nameSlots = vector<uint32_t>(64, 0);
         vector<NodeEntry>               slots;
@@ -54,24 +47,14 @@ namespace das {
         uint32_t                        used = 0;
         uint32_t                        root = 0;
         vector<const FusionEntry *>     candidateList = vector<const FusionEntry *>(1, nullptr);
-        // caches below only make lookups faster
-        mutable LastFind                lastFind[2] = {};
-        RecentName                      recent[256] = {};
-        uint32_t intern ( const char * name, const char * typeName, size_t typeLength ) {
-            uint32_t hash = 2166136261u;
-            const char * ch = name;
-            for ( ; *ch; ++ch ) hash = (hash ^ uint8_t(*ch)) * 16777619u;
-            size_t nameLength = size_t(ch - name);
-            hash = (hash ^ uint8_t('<')) * 16777619u;
-            for ( size_t i=0; i!=typeLength; ++i ) hash = (hash ^ uint8_t(typeName[i])) * 16777619u;
+        uint32_t intern ( uint64_t hash, const char * name, const char * typeName ) {
             size_t mask = nameSlots.size() - 1;
             size_t slot = hash & mask;
             for ( ; nameSlots[slot]; slot = (slot + 1) & mask ) {
-                const auto & nm = names[nameSlots[slot] - 1];
-                if ( nm.hash==hash && nm.name==name && nm.typeName==typeName ) return nameSlots[slot] - 1;
+                if ( names[nameSlots[slot] - 1].hash==hash ) return nameSlots[slot] - 1;
             }
             uint32_t id = uint32_t(names.size());
-            names.push_back({string(name, nameLength), string(typeName, typeLength), hash, fusionSourceId(name), ~0u});
+            names.push_back({name, typeName, hash, fusionSourceId(name), ~0u});
             nameSlots[slot] = id + 1;
             if ( names.size() * 2 > nameSlots.size() ) {
                 nameSlots.assign(nameSlots.size() * 2, 0);
@@ -83,15 +66,6 @@ namespace das {
                 }
             }
             return id;
-        }
-        uint32_t internRecent ( const char * name, const char * typeName, size_t typeLength ) {
-            auto & rn = recent[((uintptr_t(name) >> 3) ^ (typeLength * 37) ^ (typeLength ? uint8_t(typeName[0]) : 0)) & 255];
-            if ( rn.name==name && rn.typeLength==typeLength ) {
-                const auto & nm = names[rn.nameId];
-                if ( nm.name==name && memcmp(nm.typeName.c_str(), typeName, typeLength)==0 ) return rn.nameId;
-            }
-            rn = { name, intern(name, typeName, typeLength), uint32_t(typeLength) };
-            return rn.nameId;
         }
         size_t slotOf ( SimNode * node ) const {
             size_t slot = (uint64_t(intptr_t(node)) * 0x9E3779B97F4A7C15ull) >> shift;
@@ -107,18 +81,8 @@ namespace das {
             }
         }
         const Name * find ( SimNode * node ) const {
-            uint32_t nameId = noName;
-            if ( lastFind[0].node==node ) {
-                nameId = lastFind[0].nameId;
-            } else if ( lastFind[1].node==node ) {
-                nameId = lastFind[1].nameId;
-            } else {
-                const auto & ne = slots[slotOf(node)];
-                if ( ne.root==root ) nameId = ne.nameId;
-                lastFind[1] = lastFind[0];
-                lastFind[0] = { node, nameId };
-            }
-            return nameId!=noName ? &names[nameId] : nullptr;
+            const auto & ne = slots[slotOf(node)];
+            return ne.root==root ? &names[ne.nameId] : nullptr;
         }
 #if DAS_FUSION
         ___noinline void addCandidates ( const Name & nm );
@@ -127,12 +91,10 @@ namespace das {
         void startRoot () {
             root ++;
             used = 0;
-            lastFind[0] = lastFind[1] = {};
             if ( slots.empty() ) resize(minSlots);
         }
-        void add ( SimNode * node, const char * name, const string & typeName ) {
-            uint32_t nameId = internRecent(name, typeName.c_str(), typeName.size());
-            if ( lastFind[0].node==node || lastFind[1].node==node ) lastFind[0] = lastFind[1] = {};
+        void add ( SimNode * node, uint64_t hash, const char * name, const char * typeName ) {
+            uint32_t nameId = intern(hash, name, typeName);
             auto & ne = slots[slotOf(node)];
             bool isNew = ne.root!=root;
             ne = { node, nameId, root };
@@ -431,12 +393,13 @@ namespace das {
 
     void SimNodeInfoLookup::addCandidates ( const Name & nm ) {
         nm.candidates = uint32_t(candidateList.size());
-        uint32_t tables = g_fusionTablesByBit[fusionFilterBit(nm.hash)];
+        uint32_t hash = uint32_t(nm.hash);
+        uint32_t tables = g_fusionTablesByBit[fusionFilterBit(hash)];
         while ( tables ) {
             auto table = g_fusionTables[das_ctz(tables)];
             tables &= tables - 1;
-            for ( uint32_t slot = nm.hash & table->mask; table->slots[slot].entry; slot = (slot + 1) & table->mask ) {
-                if ( table->slots[slot].hash != nm.hash ) continue;
+            for ( uint32_t slot = hash & table->mask; table->slots[slot].entry; slot = (slot + 1) & table->mask ) {
+                if ( table->slots[slot].hash != hash ) continue;
                 const FusionEntry & fe = table->entries[table->slots[slot].entry - 1];
                 if ( nm.name==fe.name && nm.typeName==fe.typeName ) candidateList.push_back(&fe);
             }
@@ -453,7 +416,10 @@ namespace das {
             thisNode = node;
         }
         virtual void op ( const char * name, uint32_t, const string & typeName ) override {
-            info.add(thisNode, name, typeName);
+            info.add(thisNode, simNameHash(name, typeName), name, typeName.c_str());
+        }
+        virtual void opHashed ( const char * name, uint32_t, const char * typeName, uint64_t nameHash ) override {
+            info.add(thisNode, nameHash, name, typeName);
         }
         virtual SimNode * visit ( SimNode * node ) override {
 #if DAS_FUSION

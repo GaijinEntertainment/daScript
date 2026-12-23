@@ -3,8 +3,15 @@
 #define V_BEGIN()           vis.preVisit(this);
 #define V_BEGIN_CR()        vis.preVisit(this); vis.cr();
 #define V_END()             return vis.visit(this);
-#define V_OP(x)             if ( vis.readsNames ) vis.op(#x);
-#define V_OP_TT(x)          if ( vis.readsNames ) vis.op(#x, sizeof(TT), typeName<TT>::name());
+#define V_OP(x)             if ( vis.readsNames ) { vis.opHashed(#x, 0, "", std::integral_constant<uint64_t,simNameHash(#x, "")>::value); }
+#define V_OP_TT(x) \
+    if ( vis.readsNames ) { \
+        if constexpr ( std::is_same<decltype(typeName<TT>::name()),string>::value ) { \
+            vis.op(#x, sizeof(TT), typeName<TT>::name()); \
+        } else { \
+            vis.opHashed(#x, sizeof(TT), typeName<TT>::name(), std::integral_constant<uint64_t,simNameHash(#x, typeName<TT>::name())>::value); \
+        } \
+    }
 #define V_SP(x)             vis.sp(x);
 #define V_SP_EX(x)          vis.sp(x,#x);
 #define V_ARG(x)            vis.arg(x,#x);

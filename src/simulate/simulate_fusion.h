@@ -184,14 +184,6 @@ namespace das {
         return (hash >> 16) & 1023;
     }
 
-    constexpr uint32_t fusionHash ( const char * name, const char * typeName ) {
-        uint32_t hash = 2166136261u;
-        for ( ; *name; ++name ) hash = (hash ^ uint8_t(*name)) * 16777619u;
-        hash = (hash ^ uint8_t('<')) * 16777619u;
-        for ( ; *typeName; ++typeName ) hash = (hash ^ uint8_t(*typeName)) * 16777619u;
-        return hash;
-    }
-
     constexpr uint32_t fusionIndexSize ( size_t count ) {
         uint32_t size = 1;
         while ( size < count * 4 ) size <<= 1;
@@ -209,7 +201,7 @@ namespace das {
     constexpr FusionIndex<N> makeFusionIndex ( const FusionEntry (&entries)[N] ) {
         FusionIndex<N> index;
         for ( size_t i = 0; i != N; ++i ) {
-            uint32_t hash = fusionHash(entries[i].name, entries[i].typeName);
+            uint32_t hash = uint32_t(simNameHash(entries[i].name, entries[i].typeName));
             uint32_t slot = hash & (index.size - 1);
             while ( index.slots[slot].entry ) slot = (slot + 1) & (index.size - 1);
             index.slots[slot] = { hash, uint32_t(i + 1) };
