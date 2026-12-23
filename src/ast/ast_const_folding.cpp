@@ -740,8 +740,8 @@ namespace das {
         }
         if ( expr->rtti_isOp3() ) {
             auto op3 = static_cast<ExprOp3 *>(expr);
-            if ( !op3->subexpr->type || !op3->left->type || !op3->right->type ) foldPending = true;
-            if ( op3->subexpr->type && op3->left->type && op3->right->type ) {
+            if ( !op3->type ) foldPending = true;
+            if ( op3->type ) {
                 auto ccc = foldConstInit(op3->subexpr);
                 auto lcc = ccc ? foldConstInit(op3->left) : nullptr;
                 auto rcc = lcc ? foldConstInit(op3->right) : nullptr;
