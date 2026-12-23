@@ -139,6 +139,8 @@ def private read_shape(m : GGUFMeta; bytes : array<uint8> | #; var why : string&
         why = "{drafts} of the file's {s.layers + drafts} layers are for drafting"
     } elif (value_dim(s) != gguf_int(m, bytes, "qwen35.ssm.inner_size")) {
         why = "{s.value_heads} value heads of {s.state} do not make the file's inner size"
+    } elif (s.rope > s.head || s.rope % 2l != 0l) {
+        why = "a rope over {s.rope} of a head's {s.head} values"
     } elif (gguf_str_or(m, bytes, "qwen35.rope.scaling.type", "none") != "none") {
         why = "{gguf_str_or(m, bytes, "qwen35.rope.scaling.type", "none")} rope scaling is not served"
     }
