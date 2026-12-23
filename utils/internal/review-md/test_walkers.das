@@ -1131,7 +1131,7 @@ def test_server_gate_fixtures(t : T?) {
     t |> success(rmdir_rec_result(fixture) is value, "fixture removed")
 }
 
-[test(description = "all.das turns red on an orphan or a red gate, and main.das blocks its listing on a red gate unless --list-only, never bypassing a changed orphan gate", timeout = 1200)]
+[test(description = "all.das turns red on an orphan or a red gate, and main.das blocks its listing on a red gate unless --list-only, never bypassing a changed orphan gate or a changed file with no checklist above it", timeout = 1200)]
 def test_all_and_main_walker_wiring(t : T?) {
     let tree = getcwd()
     let all_das = path_join(tree, "utils/internal/review-md/all.das")
@@ -1176,6 +1176,10 @@ def test_all_and_main_walker_wiring(t : T?) {
     t |> equal(0, clean.rc, "green gate lets the listing through")
     t |> success(find(clean.out, "a/REVIEW.md") >= 0, "checklist listed after green gate")
 
+    let unbound = spawn_at(fixture, [main_das, "--", "c/x.das", "--list-only"])
+    t |> equal(1, unbound.rc, "a changed file no checklist binds fails the walk: {unbound.out}")
+    t |> success(find(unbound.out, "no REVIEW.md above any of the 1 changed") >= 0, "said so")
+
     // a changed orphan REVIEW.das is a structural defect — red even under --list-only
     let orphan_hit = spawn_at(fixture, [main_das, "--", "b/REVIEW.das"])
     t |> equal(1, orphan_hit.rc, "changed orphan gate fails the walk")
@@ -1183,6 +1187,30 @@ def test_all_and_main_walker_wiring(t : T?) {
     let orphan_list = spawn_at(fixture, [main_das, "--", "b/REVIEW.das", "--list-only"])
     t |> equal(1, orphan_list.rc, "--list-only does not bypass the orphan check")
 
+    t |> success(rmdir_rec_result(fixture) is value, "fixture removed")
+}
+
+[test(description = "main.das and all.das fail outside a repository and where git names a root they cannot open, and name that root", timeout = 1200)]
+def test_walkers_need_an_openable_root(t : T?) {
+    let tree = getcwd()
+    let fixture = repo_fixture(t, "utils/internal/review-md/all.das", "review_root_gone")
+    return if (empty(fixture))
+    let walks <- [["{tree}/utils/internal/review-md/main.das", "--", "a/x.das"],
+        ["{tree}/utils/internal/review-md/all.das"]]
+    for (walk in walks) {
+        let outside = spawn_at(fixture, walk)
+        t |> equal(1, outside.rc, "outside a repository: {outside.out}")
+        t |> success(find(outside.out, "review-md: not inside a git repository") >= 0, outside.out)
+    }
+    let gone = to_generic_path(path_join(fixture, "gone"))
+    t |> equal(0, run_in(fixture, ["git", "init", "-q"]).rc, "fixture is a repository")
+    t |> equal(0, run_in(fixture, ["git", "config", "core.worktree", gone]).rc, "its root is gone")
+    for (walk in walks) {
+        let blind = spawn_at(fixture, walk)
+        t |> equal(1, blind.rc, "a root that does not open: {blind.out}")
+        t |> success(find(blind.out, "review-md: git names ") >= 0
+            && find(blind.out, "/gone as the repository root") >= 0, "it is named: {blind.out}")
+    }
     t |> success(rmdir_rec_result(fixture) is value, "fixture removed")
 }
 

@@ -1,11 +1,10 @@
 options gen2
 
-require strings
-require daslib/strings_boost
 require daslib/fio
 require daslib/clargs
 require scan
 require gate
+require ../../common/repo_root.das
 
 // Runs every REVIEW.das in the tree, committed or newly written — the CI counterpart of the
 // per-diff walk in main.das. Exit 0 = all green; 1 = a red gate or a REVIEW.das without its
@@ -31,12 +30,8 @@ def main() : int {
         print_help(get_command_info(type<Config>), "review-md all")
         return 0
     }
-    let root_r = run_argv(["git", "rev-parse", "--show-toplevel"])
-    let root = strip(replace(root_r.out, "\r", ""))
-    if (root_r.rc != 0 || empty(root)) {
-        to_log(LOG_ERROR, "review-md: not inside a git repository\n")
-        return 1
-    }
+    let root = repo_root("review-md")
+    return 1 if (empty(root))
     // --others --exclude-standard: a not-yet-committed gate in the working tree runs too
     let ls_r = run_argv(["git", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "*REVIEW.das"])
     if (ls_r.rc != 0) {
