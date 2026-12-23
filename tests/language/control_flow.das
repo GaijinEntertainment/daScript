@@ -2184,3 +2184,48 @@ def test_long_elif_chain_parses(t : T?) {
         }
     }
 }
+
+struct WithLink {
+    value : int
+    with_link : WithLink?
+}
+
+struct WithHolder {
+    with_link : WithLink
+}
+
+var with_link : WithLink?
+var with_holder : WithHolder
+
+def with_first(a, _b : WithLink?) => a
+
+[test(description = "the object of a with block keeps its own globals when the opened structure has a field of the same name")]
+def test_with_object_global_and_field_share_name(t : T?) {
+    var last = WithLink(value = 2)
+    var first = WithLink(value = 1, with_link = unsafe(addr(last)))
+    with_link = unsafe(addr(first))
+    with_holder.with_link.value = 3
+    with (with_link) {
+        t |> equal(with_link.value, 2)
+    }
+    with (with_first(with_link, with_link)) {
+        t |> equal(with_link.value, 2)
+    }
+    with (with_link) {
+        with (with_holder) {
+            t |> equal(value, 1)
+        }
+    }
+    with_link = null
+}
+
+[test(description = "a name in nested with blocks binds to the innermost object, also while its type is not known yet")]
+def test_nested_with_binds_innermost(t : T?) {
+    var last = WithLink(value = 2)
+    var first = WithLink(value = 1, with_link = unsafe(addr(last)))
+    with (first) {
+        with (with_link) {
+            t |> equal(value, 2)
+        }
+    }
+}

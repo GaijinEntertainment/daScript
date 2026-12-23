@@ -4872,9 +4872,14 @@ namespace das {
             }
         }
         // with
-        if (auto eW = hasMatchingWith(expr->name)) {
+        bool pendingWith = false;
+        if (auto eW = hasMatchingWith(expr->name, &pendingWith)) {
             reportAstChanged();
-            return new ExprField(expr->at, forceAt(eW->with->clone(), expr->at), expr->name);
+            return new ExprField(expr->at, forceAt(cloneWithObject(eW), expr->at), expr->name);
+        }
+        if (pendingWith) {
+            reportPendingType(expr->name, expr->at);
+            return Visitor::visit(expr);
         }
         // with prop
         if (!expr->underClone) {

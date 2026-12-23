@@ -676,7 +676,7 @@ namespace das {
 
         bool verifyFinalizeFunc(const MatchingFunctions &fnList, const LineInfo &at) const;
 
-        ExprWith *hasMatchingWith(const string &fieldName) const;
+        ExprWith *hasMatchingWith(const string &fieldName, bool *pending = nullptr) const;
 
         // src/ast/ARCHITECTURE_STATIC_MEMBERS.md#static-member-dot
         Structure *findQualifiedClass(Expression *receiver) const;
@@ -691,6 +691,7 @@ namespace das {
         const Expression *pendingMethodCallee = nullptr;
 
         void bindNames(Expression *expr) const;
+        ExpressionPtr cloneWithObject(ExprWith *expr) const;
         ExpressionPtr promoteToProperty(ExprVar *expr, ExpressionPtr right);
         struct PropertyProbe {
             string  fnName;
