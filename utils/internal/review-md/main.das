@@ -1,11 +1,10 @@
 options gen2
 
-require strings
-require daslib/strings_boost
 require daslib/fio
 require daslib/clargs
 require scan
 require gate
+require ../../common/repo_root.das
 
 // Lists every REVIEW.md whose folder the changed set touches
 // (skills/internal/make_pr.md, the REVIEW audit row).
@@ -43,12 +42,8 @@ def main() : int {
         print_help(get_command_info(type<Config>), "review-md")
         return 0
     }
-    let root_r = run_argv(["git", "rev-parse", "--show-toplevel"])
-    let root = strip(replace(root_r.out, "\r", ""))
-    if (root_r.rc != 0 || empty(root)) {
-        to_log(LOG_ERROR, "review-md: not inside a git repository\n")
-        return 1
-    }
+    let root = repo_root("review-md")
+    return 1 if (empty(root))
     var git_out = ""
     if (empty(cfg.files)) {
         let diff_r = run_argv(["git", "-C", root, "diff", "--name-only", cfg.base])
@@ -70,6 +65,11 @@ def main() : int {
         for (o in orphans) {
             print("{orphan_finding(o)}\n")
         }
+        return 1
+    }
+    if (empty(found) && !empty(changed)) {
+        to_log(LOG_ERROR, "review-md: no REVIEW.md above any of the {length(changed)} changed "
+            + "file(s) under {root}, where the root's own binds every file\n")
         return 1
     }
     if (!cfg.list_only) {

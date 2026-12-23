@@ -6,6 +6,7 @@ require daslib/fio
 require strings
 require daslib/strings_boost
 require line_length
+require ../../common/repo_root.das
 
 [CommandLineArgs]
 struct Config {
@@ -41,9 +42,10 @@ def main : int {
         return 1
     }
     let cfg <- r |> move_unwrap
-    let root = git(["rev-parse", "--show-toplevel"])
+    let top = repo_root("line-length")
+    return 1 if (empty(top))
     let merge_base = git(["merge-base", diff_base(cfg.base, cfg.base_ref), "HEAD"])
-    return 1 if (!root.ok || !merge_base.ok)
+    return 1 if (!merge_base.ok)
     let diff = git([
         "diff", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=AMR", strip(merge_base.out),
         "--", "*.das"
@@ -57,7 +59,6 @@ def main : int {
         "--", "*.das"
     ])
     return 1 if (!diff.ok || !untracked.ok || !removed.ok)
-    let top = strip(root.out)
     var total = 0
     var changed <- added_lines(diff.out)
     let moved <- removed_lines(removed.out)

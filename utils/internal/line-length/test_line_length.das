@@ -209,6 +209,25 @@ def test_untracked_files_are_checked(t : T?) {
     t |> success(find(run.out, "skip.das") < 0, "an ignored file is not read: {run.out}")
 }
 
+[test(description = "the tool fails and names the root where git names one it cannot open", timeout = 1200)]
+def test_root_must_open(t : T?) {
+    let made = create_temp_directory_result("line_length_gone")
+    if (!(made is value)) {
+        t |> skip("no temp dir: {unsafe(made.error)}")
+        return
+    }
+    let repo = unsafe(made.value)
+    let gone = to_generic_path(path_join(repo, "gone"))
+    t |> equal(run_in(repo, ["git", "init", "-q"]).rc, 0, "fixture is a repository")
+    t |> equal(run_in(repo, ["git", "config", "core.worktree", gone]).rc, 0, "its root is gone")
+    let main_das = get_full_file_name("utils/internal/line-length/main.das")
+    let run = run_in(repo, [get_das_exe(), main_das, "--", "--base", "HEAD"])
+    t |> equal(run.rc, 1, "a root that does not open fails the check: {run.out}")
+    t |> success(find(run.out, "line-length: git names ") >= 0
+        && find(run.out, "/gone as the repository root") >= 0, "it is named: {run.out}")
+    t |> success(rmdir_rec_result(repo) is value, "fixture removed")
+}
+
 [test(description = "the --base value reaches git merge-base as given, never prefixed with origin/", timeout = 1200)]
 def test_base_option_reaches_git(t : T?) {
     let cmd = "{get_das_exe()} utils/internal/line-length/main.das -- --base no-such-ref-xyz 2>&1"
