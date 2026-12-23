@@ -2155,6 +2155,7 @@ namespace das
     vector<SimNode *> SimulateVisitor::sv_collectExpressions ( const vector<ExpressionPtr> & lis,
                                                                das_map<int32_t,uint32_t> * ofsmap ) {
         vector<SimNode *> simlist;
+        simlist.reserve(lis.size());
         for ( auto & node : lis ) {
             if ( node->rtti_isLet()) {
                 auto pLet = static_cast<ExprLet*>(node);
@@ -3531,8 +3532,8 @@ namespace das
         let->total = (uint32_t) expr->variables.size();
         let->list = (SimNode **) context.code->allocate(let->total * sizeof(SimNode*));
         auto simList = sv_simulateLetInits(expr);
-        letInitVec[expr] = simList;
         copy(simList.data(), simList.data() + simList.size(), let->list);
+        letInitVec[expr] = das::move(simList);
         setE(expr, let);
     }
 
