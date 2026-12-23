@@ -10,7 +10,7 @@ require dasllama/dasllama_core     // the engine: the DlimConfiguration contract
 //
 //   node dlim_config.js > wasm64.json
 
-[export, arch(at = "../../ARCHITECTURE.md#dlim-config-probe")]
+[export, arch(at = "../../ARCHITECTURE_WASM.md#dlim-config-probe")]
 def main() {
     print("{dlim_config_json(dlim_config_current())}\n")
 }
