@@ -58,6 +58,33 @@ def private walked_by_collector(var candidates : array<Function?>) : bool {
     return true
 }
 
+def private foreign_globals(prog : Program?) : table<uint64> {
+    var queue : array<Function?>
+    prog |> for_each_module() $(mod) {
+        mod |> for_each_function("") $(fun) {
+            if (fun.moreFlags.pinvoke && !fun.flags.builtIn && is_used(prog, fun)) {
+                queue |> push(fun)
+            }
+        }
+    }
+    var seen, res : table<uint64>
+    while (!empty(queue)) {
+        var fun = back(queue)
+        queue |> pop()
+        continue if (seen |> key_exists(intptr(fun)))
+        seen |> insert(intptr(fun))
+        get_use_global_variables(fun) $(_) {
+            res |> insert(intptr(fun))
+        }
+        get_use_functions(fun) $(callee) {
+            if (!callee.flags.builtIn) {
+                queue |> push(callee)
+            }
+        }
+    }
+    return <- res
+}
+
 //! the whole number the command line gave, `from_cli`, or when it
 //! gave none the one the program's option `name` holds; 0 for neither
 def private asked(prog : Program?; from_cli : int; name : string) : int =>
@@ -114,7 +141,7 @@ def private jit_program(prog : Program?; var ctx : Context; before_bodies : bool
     jit_globals(jit, ctx)
     var compiled = 0
     var kept : array<string>
-    var candidates, wanted : array<Function?>
+    var candidates : array<Function?>
     var source = ""
     prog |> for_each_module() $(mod) {
         if (mod.name == prog.thisModuleName) {
@@ -126,12 +153,16 @@ def private jit_program(prog : Program?; var ctx : Context; before_bodies : bool
                 || fun.moreFlags.pinvoke)
             let known = get_function_by_mangled_name_hash(hash(get_mangled_name(fun)), ctx)
             return if (unsafe(reinterpret<void?>(known)) == null)
-            wanted |> push(fun)
             candidates |> push(fun)
         }
     }
-    return false if (walked_by_collector(wanted))
+    return false if (walked_by_collector(candidates))
+    let foreign <- foreign_globals(prog)
     for (fun in candidates) {
+        if (foreign |> key_exists(intptr(fun))) {
+            kept |> push("{fun.name}: it uses a global and another program can enter it")
+            continue
+        }
         let why = jit_function(jit, fun)
         if (empty(why)) {
             compiled ++
