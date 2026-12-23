@@ -54,27 +54,25 @@ def private spirv_own_wg_x(kfn : Function?) : int {
 [arch(at="../ARCHITECTURE_GPU_VULKAN.md#vk-readonly-lens")]
 def private family_write_mask(st : StructurePtr; mod : Module?; bufs : array<LensBuf>; tracked : table<string>) : uint {
     var wmask = 0u
-    mod |> for_each_function("") $(fn) {
-        if (!empty(fn.arguments) && fn.arguments[0]._type.structType == st) {
-            var is_kernel = false
-            for (ann in fn.annotations) {
-                if (ann.annotation.name == "spirv_kernel") {
-                    is_kernel = true
-                    break
+    for_each_own_method(st, mod) $(fn) {
+        var is_kernel = false
+        for (ann in fn.annotations) {
+            if (ann.annotation.name == "spirv_kernel") {
+                is_kernel = true
+                break
+            }
+        }
+        if (is_kernel) {
+            var res <- classify_field_access(fn, mod, st, tracked)
+            if (!empty(res.err)) {
+                wmask = ~0u
+            }
+            for (bf in bufs) {
+                if (key_exists(res.writes, bf.name)) {
+                    wmask |= 1u << uint(bf.binding)
                 }
             }
-            if (is_kernel) {
-                var res <- classify_field_access(fn, mod, st, tracked)
-                if (!empty(res.err)) {
-                    wmask = ~0u
-                }
-                for (bf in bufs) {
-                    if (key_exists(res.writes, bf.name)) {
-                        wmask |= 1u << uint(bf.binding)
-                    }
-                }
-                delete res
-            }
+            delete res
         }
     }
     return wmask
