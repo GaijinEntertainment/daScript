@@ -207,7 +207,7 @@ def bake_metal_plane(f : KqFmt; disk : uint8 const?; weights : int64; var quants
     quants |> reserve_resize(bytes.quants)
     scales |> reserve_resize(bytes.scales)
     var inscope rows : array<uint8>
-    rows |> resize(moves ? units * s : 0l)
+    rows |> reserve_resize(moves ? units * s : 0l)
     unsafe {
         var qp = addr(quants[0])
         var sp = moves ? addr(rows[0]) : addr(scales[0])
