@@ -1,0 +1,115 @@
+options gen2
+options _comment_hygiene = true
+options _dasllama_internal = true
+options _metal_manual_dispatch = true   // a driver's own buffers: no `g_pso_*` slot here
+
+module dasllama_metal_memory shared public
+
+require dasllama/dasllama_lint public
+require dasllama/dasllama_metal_mul public
+require dasllama/dasllama_weight_file public
+require daslib/linq   // nolint:STYLE030 - any, a generic the rule does not count
+require math
+
+//! A Metal driver's memory: a mapped file as weight planes, one buffer handed out in lines, what stays wired. Every buffer is
+//! the caller's:
+//!
+//!     why = map_weights(w, dev, file)                 // then norm_at(w, i), plane_at(w, i): places in file.planes
+//!     var count = MetalBump()                         // lay the spans out with no buffer: count.top is the bytes it takes
+//!     var b = MetalBump(buf = metal_new_buffer(dev, count.top))       // and once more, the same calls, for the spans
+//!     wired = wire_buffers(dev, w, arena, scratch)
+
+//! hands out 256-byte lines of one buffer; with no buffer it only counts
+struct MetalBump {
+    @do_not_delete buf : MetalBuffer?
+    at : uint64
+    top : uint64
+}
+
+def take(var b : MetalBump; bytes : uint64) : MetalSpan {
+    var s = MetalSpan(buf = b.buf, off = b.at)
+    b.at += bytes + 255ul & ~255ul
+    b.top = max(b.top, b.at)
+    return s
+}
+
+def take_floats(var b : MetalBump; rows, n : int64) : MetalSpan => take(b, uint64(rows) * uint64(n) * 4ul)
+
+//! rows a multiply reads, in the forms its plan may name; `grouped`: a decode step's too
+def take_rows(var b : MetalBump; rows, n : int64; grouped : bool) : MulX {
+    var f32 = take_floats(b, rows, n)
+    var half = take(b, uint64(rows) * uint64(n) * 2ul)
+    return MulX(f32 = f32, half = half) if (!grouped)
+    var tab = take(b, uint64(rows) * uint64(n) * 2ul)
+    return MulX(f32 = f32, half = half, grouped = tab, sums = take_floats(b, 1l, n))
+}
+
+//! a span's bytes on the CPU side of the one memory
+def host_at(s : MetalSpan) : float? {
+    unsafe {
+        return reinterpret<float?>(reinterpret<uint8?>(metal_buffer_contents(s.buf)) + int64(s.off))
+    }
+}
+
+//! the formats a file's weights are stored in
+def formats_of(f : WeightFile) : array<KqFmt> => <- [for (x in metal_formats()); x; where any(f.planes) $(p) => !p.norm && p.fmt == x]
+
+//! "" = there are kernels for every format of the file
+def refuse_formats(f : WeightFile) : string {
+    for (p in f.planes) {
+        return "no Metal kernels multiply {format_name(p.fmt)} weights" if (!p.norm && !metal_serves(p.fmt))
+    }
+    return ""
+}
+
+//! a file's planes as the kernels bind them, over its mapped pages: the file outlives them
+struct MetalWeights {
+    @do_not_delete bufs : array<MetalBuffer?>
+    planes : array<MetalPlane>      //!< `WeightFile.planes`, each; a norm's is its `w` alone
+}
+
+def finalize(var w : MetalWeights) {
+    for (b in w.bufs) {
+        metal_release(b)
+    }
+    w.bufs |> clear()
+    delete w.planes
+}
+
+let private PAGE = 16384ul
+
+//! "" = every plane of `f` is one of `w`
+def map_weights(var w : MetalWeights; dev : MetalDevice?; f : WeightFile) : string {
+    w.bufs |> reserve(length(f.shards))
+    for (s in f.shards) {
+        let bytes = (s.bytes + PAGE - 1ul) / PAGE * PAGE
+        return "a weight file of {int64(s.bytes)} bytes is past this GPU's largest buffer" if (bytes > metal_max_buffer_length(dev))
+        var pages = unsafe(reinterpret<void?>(s.base))
+        var buf = unsafe(metal_new_buffer_no_copy_untracked(dev, pages, bytes))
+        return "the GPU cannot map the weight file" if (buf == null)
+        w.bufs |> push(buf)
+    }
+    w.planes |> reserve(length(f.planes))
+    for (p in f.planes) {
+        var at = MetalSpan(buf = w.bufs[p.shard], off = p.off)
+        w.planes |> push(p.norm ? MetalPlane(w = at) : metal_plane(p.fmt, at, MetalSpan(buf = w.bufs[p.shard], off = p.scales), p.values))
+    }
+    return ""
+}
+
+def norm_at(var w : MetalWeights; i : int) : MetalSpan => w.planes[i].w
+def plane_at(var w : MetalWeights; i : int) : MetalPlane => w.planes[i]
+
+//! the weights and a driver's two buffers held in memory while the set stands; null = this OS has no such thing
+def wire_buffers(dev : MetalDevice?; var w : MetalWeights; var arena, scratch : MetalBuffer?) : MetalResidencySet? {
+    var wired = metal_new_residency_set(dev)
+    return null if (wired == null)
+    for (b in w.bufs) {
+        metal_residency_set_add_buffer(wired, b)
+    }
+    metal_residency_set_add_buffer(wired, arena)
+    metal_residency_set_add_buffer(wired, scratch)
+    metal_residency_set_commit(wired)
+    metal_residency_set_request(wired)
+    return wired
+}

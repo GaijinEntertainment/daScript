@@ -425,6 +425,42 @@ def private scratch_at(plans : array<MulPlan>; i : int) : uint64 {
     return at
 }
 
+//! the scratch bytes one `encode_muls` over these plans takes
+def muls_scratch(plans : array<MulPlan>) : uint64 => scratch_at(plans, length(plans))
+
+//! there is a kernel for each
+def muls_served(plans : array<MulPlan>) : bool {
+    for (p in plans) {
+        return false if (empty(p.parts))
+    }
+    return true
+}
+
+//! what the plans miss, by format
+def note_missing(var gaps : table<KqFmt; MulHas>; plans : array<MulPlan>) {
+    for (p in plans) {
+        if (uint(p.missing) != 0u) {
+            gaps[p.fmt] = (gaps?[p.fmt] ?? MulHas()) | p.missing
+        }
+    }
+}
+
+//! what a model of these formats goes the slow way for, a line each: a kernel one of them has none of
+def missing_lines(formats : array<KqFmt>; gaps : table<KqFmt; MulHas>) : array<string> {
+    var out : array<string>
+    out |> reserve(length(formats) * 3)
+    for (f in formats) {
+        let name = format_name(f)
+        for (why in missing_words(gaps?[f] ?? MulHas())) {
+            out |> push("{name}: {why}")
+        }
+        if (!metal_fuses(f)) {
+            out |> push("{name}: no fused kernels for one stream's step: every layer of it runs the separate ones")
+        }
+    }
+    return <- out
+}
+
 def private part_out(p : MulPlan; q : MulPart; at : int; s : MulSite; scratch : MetalSpan) : MetalSpan {
     return s.y + uint64(q.row0 * s.d) * 4ul if (q.ways == 1l)
     var off = p.unpacked + 255ul & ~255ul

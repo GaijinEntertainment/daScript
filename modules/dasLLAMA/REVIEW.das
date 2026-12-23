@@ -311,7 +311,7 @@ def private check_family_seams(carrier, kind_enum : string; exempt : table<strin
 // ARCHITECTURE_GPU.md#gpu-backends's role table carries — a new role file adds its role to BOTH.
 var private GPU_ROLES_METAL <- {
     "kernels", "common", "decode", "prefill", "gemm", "shapes", "tower", "asr_dec", "nmt", "lens", "mtp_gemma", "dflash",
-    "rail", "dispatch", "classes_tts", "classes_tower", "tts", "sites", "kernel_table", "formats", "pick", "mul"
+    "rail", "dispatch", "classes_tts", "classes_tower", "tts", "sites", "kernel_table", "formats", "pick", "mul", "memory", "weight_image"
 }
 
 var private GPU_ROLES_VULKAN <- {
@@ -1477,8 +1477,9 @@ def private check_gpu_home_seat_registrants {
 // image_chunk_alloc hands back an image-page-aligned offset INTO a das-heap array<uint8> - so
 // munmap on a chunk SUCCEEDS and punches a hole in the process heap, which kills an unrelated
 // malloc long afterwards with nothing to point at the caller. Only image_backing_release tells
-// the two apart. fmap_close is therefore legal in exactly two places: inside that release, and
-// inside a function that opened the mapping it closes.
+// the two apart. fmap_close is therefore legal in exactly three places: inside that release,
+// inside a function that opened the mapping it closes, and in the file whose WeightFile holds
+// nothing but mappings.
 def private report_stray_closes(path, fn : string; opened : bool; closes : array<int>) {
     return if (fn == "image_backing_release" || opened)
     for (ln in closes) {
@@ -1495,6 +1496,7 @@ def private check_image_backing_release {
         collect_das_files(folder, files)
     }
     for (p in files) {
+        continue if (p == "modules/dasLLAMA/dasllama/dasllama_weight_file.das")
         var fn = ""
         var opened = false
         var inscope closes : array<int>
