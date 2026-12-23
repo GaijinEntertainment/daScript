@@ -66,20 +66,7 @@ namespace das {
         return true;
     }
 
-    bool PersistentHeapAllocator::mark ( char * ptr, uint64_t len ) {
-        auto size = (len + 15) & ~15; // model.alignMask
-        if ( size <= model.maxShoeAllocation ) {
-            return model.shoe.mark(ptr,uint32_t(size));
-        } else {
-            auto it = model.bigStuff.find(ptr);
-            if ( it != model.bigStuff.end() ) {
-                bool marked = it->second & DAS_PAGE_GC_MASK;
-                it->second |= DAS_PAGE_GC_MASK;
-                return !marked;
-            }
-        }
-        return false;
-    }
+    bool PersistentHeapAllocator::mark ( char * ptr, uint64_t len ) { return model.mark(ptr,len); }
 
     void PersistentHeapAllocator::report() {
 #if DAS_HEAP_REPORT
@@ -414,20 +401,7 @@ namespace das {
     void PersistentStringAllocator::setGrowFunction ( CustomGrowFunction && fun ) { model.customGrow = fun; }
 
 
-    bool PersistentStringAllocator::mark ( char * ptr, uint64_t len ) {
-        auto size = (len + 15) & ~15; // model.alignMask
-        if (size <= model.maxShoeAllocation) {
-            return model.shoe.mark(ptr,uint32_t(len));
-        } else {
-            auto it = model.bigStuff.find(ptr);
-            if ( it != model.bigStuff.end() ) {
-                bool marked = it->second & DAS_PAGE_GC_MASK;
-                it->second |= DAS_PAGE_GC_MASK;
-                return !marked;
-            }
-        }
-        return false;
-    }
+    bool PersistentStringAllocator::mark ( char * ptr, uint64_t len ) { return model.mark(ptr,len); }
 
     bool PersistentStringAllocator::mark() {
         model.shoe.beforeGC();

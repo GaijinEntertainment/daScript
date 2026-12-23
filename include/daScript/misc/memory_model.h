@@ -324,6 +324,16 @@ namespace das {
                 return shoe.isAllocatedPtr(ptr,uint32_t(size));
             return (bigStuff.find(ptr)!=bigStuff.end());
         }
+        bool mark ( char * ptr, uint64_t size ) {
+            size = (size + 15) & ~uint64_t(15);
+            if ( size<=maxShoeAllocation )
+                return shoe.mark(ptr,uint32_t(size));
+            auto it = bigStuff.find(ptr);
+            if ( it==bigStuff.end() ) return false;
+            bool marked = (it->second & DAS_PAGE_GC_MASK)!=0;
+            it->second |= DAS_PAGE_GC_MASK;
+            return !marked;
+        }
         uint64_t bytesAllocated() const { return totalAllocated; }
         uint64_t maxBytesAllocated() const { return maxAllocated; }
         uint64_t totalAlignedMemoryAllocated() const;
