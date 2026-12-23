@@ -228,6 +228,7 @@ namespace das {
 #endif
         }
         bigStuff.clear();
+        totalAllocated = 0;
 #if DAS_TRACK_ALLOCATIONS
         if ( trackAllocations ) {
             bigStuffId.clear();
