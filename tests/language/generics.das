@@ -515,3 +515,13 @@ def test_option_with_bound_alias(t : T?) {
     t |> equal(pair_or_triple(1, (1, 2)), 2)
     t |> equal(pair_or_triple(1, (1, 2, 3)), 3)
 }
+
+def bound_later(x : tuple<TT; auto(TT)>) => typeinfo sizeof(type<TT>)
+
+def bound_by_next_argument(x : array<TT>; y : auto(TT)) => typeinfo sizeof(type<TT>)
+
+[test(description = "an alias read before the auto that binds it takes the type of that auto")]
+def test_alias_read_before_its_binding(t : T?) {
+    t |> equal(bound_later((1l, 2l)), 8)
+    t |> equal(bound_by_next_argument([1l], 2l), 8)
+}
