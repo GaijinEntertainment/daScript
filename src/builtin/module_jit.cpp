@@ -583,12 +583,6 @@ namespace das {
     bool link_wasm ( const char *, const char *, const char *, const char *, bool, Context * ) { return true; }
 #endif
 
-    struct JitState {
-        void *shared_lib = nullptr;
-        void *llvm_ee = nullptr;
-        void *llvm_context = nullptr;
-    };
-
     void jit_get_jit_state(const TBlock<void,const void*, const void*, const void*> &block, Context * context, LineInfoArg * at) {
         JitState none;
         auto held = static_cast<const JitState *>(context->code->jitState.get());
@@ -617,21 +611,33 @@ namespace das {
     }
 
     static void jit_release_state ( JitState * state ) {
+        for ( auto table : state->unwinds ) das_remove_jit_unwind(table);
+        for ( auto & image : state->images ) das_free_jit_code(image.code, image.size);
         if ( state->shared_lib ) {
             closeLibrary(state->shared_lib);
-        } else {
+        } else if ( state->llvm_ee || state->llvm_context ) {
             jit_free_engine(state->llvm_ee, state->llvm_context);
         }
         delete state;
+    }
+
+    static shared_ptr<void> jit_make_state ( void * shared_lib, void * llvm_ee, void * llvm_context ) {
+        return shared_ptr<void>(new JitState{shared_lib, llvm_ee, llvm_context, {}, {}}, [](void * p) {
+            jit_release_state(static_cast<JitState *>(p));
+        });
     }
 
     void jit_set_jit_state(Context & context, void *shared_lib, void *llvm_ee, void *llvm_context) {
         auto & held = context.code->jitState;
         held.reset();
         if ( !shared_lib && !llvm_ee && !llvm_context ) return;
-        held = shared_ptr<void>(new JitState{shared_lib, llvm_ee, llvm_context}, [](void * p) {
-            jit_release_state(static_cast<JitState *>(p));
-        });
+        held = jit_make_state(shared_lib, llvm_ee, llvm_context);
+    }
+
+    JitState & jit_state_of ( Context & context ) {
+        auto & held = context.code->jitState;
+        if ( !held ) held = jit_make_state(nullptr, nullptr, nullptr);
+        return *static_cast<JitState *>(held.get());
     }
 
     void jit_release_jit_state ( Context * context ) {
@@ -662,19 +668,13 @@ namespace das {
                     ->args({"code","arguments","cmres","context"})->unsafeOperation = true;
             addExternInline<DAS_BIND_FUN(das_alloc_jit_code)>(*this, lib, "alloc_jit_code",
                 SideEffects::worstDefault, "das_alloc_jit_code")
-                    ->args({"size"});
+                    ->args({"size","context"});
             addExternInline<DAS_BIND_FUN(das_protect_jit_code)>(*this, lib, "protect_jit_code",
                 SideEffects::worstDefault, "das_protect_jit_code")
                     ->args({"code","size"})->unsafeOperation = true;
-            addExternInline<DAS_BIND_FUN(das_free_jit_code)>(*this, lib, "free_jit_code",
-                SideEffects::worstDefault, "das_free_jit_code")
-                    ->args({"code","size"})->unsafeOperation = true;
             addExternInline<DAS_BIND_FUN(das_add_jit_unwind)>(*this, lib, "add_jit_unwind",
                 SideEffects::worstDefault, "das_add_jit_unwind")
-                    ->args({"code","table","count"})->unsafeOperation = true;
-            addExternInline<DAS_BIND_FUN(das_remove_jit_unwind)>(*this, lib, "remove_jit_unwind",
-                SideEffects::worstDefault, "das_remove_jit_unwind")
-                    ->args({"table"})->unsafeOperation = true;
+                    ->args({"code","table","count","context"})->unsafeOperation = true;
             addExternInline<DAS_BIND_FUN(das_instrument_jit)>(*this, lib, "instrument_jit",
                 SideEffects::worstDefault, "das_instrument_jit")
                     ->args({"code","function","at", "context"})->unsafeOperation = true;

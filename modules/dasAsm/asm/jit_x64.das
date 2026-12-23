@@ -6043,9 +6043,6 @@ def private jit_attempt(var prog : JitProgram; var fun : Function?; call_free : 
     return failed
 }
 
-//! under Windows, lays down what the system walks the code's frames
-//! by: a record a stretch of code, then the table of the stretches.
-//! The answer is where the table is and how many records it has
 def private lay_unwind(var prog : JitProgram) : tuple<at : int; records : int> {
     var table_at = 0
     var records = 0
@@ -6074,6 +6071,12 @@ def private lay_unwind(var prog : JitProgram) : tuple<at : int; records : int> {
                 records ++
             }
         }
+    } else {
+        prog |> note(MapKind.wide, "unwind")
+        prog.a |> align(8, false)
+        table_at = length(prog.a.code)
+        records = length(prog.unwind_ranges)
+        prog.a.code |> push_from(eh_frame(prog.unwind_frames, prog.unwind_ranges, table_at))
     }
     return (at = table_at, records = records)
 }
@@ -6191,9 +6194,9 @@ def jit_install(var prog : JitProgram; var ctx : Context) : NativeCode {
     prog.unwind_at = frames.at
     prog.unwind_records = frames.records
     let code_size = lay_records(prog)
-    var code = make_native(prog.a, code_size)
-    if (frames.records != 0 && !add_unwind(code, frames.at, frames.records)) {
-        panic("jit_x64: Windows did not take the table of the code's frames")
+    let code = make_native(prog.a, ctx, code_size)
+    if (frames.records != 0 && !add_unwind(code, frames.at, frames.records, ctx)) {
+        panic("jit_x64: the system did not take the table of the code's frames")
     }
     for (fun in prog.compiled) {
         let at = label_offset(prog.a, entry_of(prog, intptr(fun)))

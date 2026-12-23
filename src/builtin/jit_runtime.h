@@ -13,6 +13,16 @@ namespace das {
     struct LineInfoArg;
     struct TypeAnnotation;
 
+    struct JitState {
+        void * shared_lib = nullptr;
+        void * llvm_ee = nullptr;
+        void * llvm_context = nullptr;
+        struct Image { void * code; uint64_t size; };
+        vector<Image> images;
+        vector<void *> unwinds;
+    };
+    JitState & jit_state_of ( Context & context );
+
     // The JIT runtime entry points live in jit_runtime.cpp; these hand their addresses to the
     // emitter, and module_jit.cpp binds them. They run in the compiling process only, so they
     // are not in aot_builtin_jit.h, which Module_Jit::aotRequire injects into generated AOT C++.

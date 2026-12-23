@@ -44,13 +44,12 @@ def test_native_add(t : T?) {
     a |> alu(Alu.add, Reg.eax, mem(ARGUMENTS, 16))
     a |> movd(Reg.xmm0, Reg.eax)
     a |> ret()
-    var code = make_native(a)
+    let code = make_native(a, this_context())
     unsafe(instrument_jit(code.code, @@native_add, get_line_info(), this_context()))
     t |> equal(native_add(g_x, g_y), 42)
     t |> equal(native_add(-7, g_y), -5)
     unsafe(remove_jit(@@native_add))
     t |> equal(native_add(g_x, g_y), 0)
-    release(code)
 }
 
 [test(description = "a loop built of labels, a backward jump and a forward conditional jump sums the integers below n")]
@@ -74,12 +73,11 @@ def test_native_loop(t : T?) {
     a |> bind(done)
     a |> movd(Reg.xmm0, Reg.eax)
     a |> ret()
-    var code = make_native(a)
+    let code = make_native(a, this_context())
     unsafe(instrument_jit(code.code, @@native_sum_below, get_line_info(), this_context()))
     t |> equal(native_sum_below(g_x), 780)
     t |> equal(native_sum_below(0), 0)
     unsafe(remove_jit(@@native_sum_below))
-    release(code)
 }
 
 [test(description = "an assembled scalar SSE function returns the sum of its two float arguments")]
@@ -92,11 +90,10 @@ def test_native_fadd(t : T?) {
     a |> sse(Sse.movss, Reg.xmm0, mem(ARGUMENTS))
     a |> sse(Sse.addss, Reg.xmm0, mem(ARGUMENTS, 16))
     a |> ret()
-    var code = make_native(a)
+    let code = make_native(a, this_context())
     unsafe(instrument_jit(code.code, @@native_fadd, get_line_info(), this_context()))
     t |> equal(native_fadd(g_fx, g_fy), 3.75)
     unsafe(remove_jit(@@native_fadd))
-    release(code)
 }
 
 [test(description = "code reads and writes the data area after its pages by labels: a store and an add of an immediate, an operand off a label, a word holding a label's address, a call through memory - and the data stays writable")]
@@ -135,12 +132,11 @@ def test_native_data_area(t : T?) {
     a |> dq_address(cell)
     a |> bind(helper_address)
     a |> dq_address(helper)
-    var code = make_native(a, text)
+    let code = make_native(a, this_context(), text)
     unsafe(instrument_jit(code.code, @@native_data, get_line_info(), this_context()))
     t |> equal(native_data(1, 0), 1 + 1007 + 100 + 100 + 20000)
     t |> equal(native_data(2, 0), 2 + 1007 + 100 + 100 + 20000, "the store runs again")
     unsafe(remove_jit(@@native_data))
-    release(code)
 }
 
 [test(description = "jumps take the short form back to a bound label in reach and rel32 everywhere else, and lea of a label is rip-relative")]
@@ -220,12 +216,11 @@ def test_x87_and_cmpps(t : T?) {
 
 [test(description = "a request for no executable memory answers null, and code with nothing in it is refused")]
 def test_no_executable_memory(t : T?) {
-    t |> success(alloc_jit_code(0ul) == null)
+    t |> success(alloc_jit_code(0ul, this_context()) == null)
     var a : Asm
     var refused = false
     try {
-        var code = make_native(a)
-        release(code)
+        make_native(a, this_context())
     } recover {
         refused = true
     }
