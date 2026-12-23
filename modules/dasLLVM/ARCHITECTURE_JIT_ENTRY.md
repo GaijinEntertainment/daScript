@@ -164,6 +164,36 @@ or an exe of one unit a wrapper is private and only a registration refers to one
 others in either state. A split exe keeps the wrapper of every function that is not partition-local
 (`#partition-local`), and there the state decides its body.
 
+## An implementation with one caller is inlined by its cost {#one-caller-inlining}
+
+LLVM takes 15000 off the inline cost of a private function that has one use: inlining it lets LLVM
+delete the function, so the code gets smaller. In a build of one unit an implementation is private,
+and one call is often its only use: a panic wrapper does not call it, and an exe or a library drops
+the wrapper. With the bonus, a slow path of any size that a hot loop calls from one place lands
+inside the loop and takes its registers and its instruction cache.
+
+`run_pass_pipeline` (`daslib/llvm_jit.das`) keeps the bonus out and the callers' facts in. It
+first runs the passes that read every caller of a private function (`CALLER_FACT_PASSES`: constants
+and ranges of arguments, dead arguments, the calling convention).
+`externalize_one_use_impls` then makes external and hidden each implementation that has one use,
+except an `alwaysinline` or `noinline` one, which LLVM does not inline by cost. The default pipeline
+inlines such a function only under the inline threshold (`LLVM_INLINE_THRESHOLD`). After the
+pipeline the linkage goes back, and `globaldce` deletes what was inlined.
+
+The uses are counted once, before the default pipeline. A function that drops to one use inside it
+still gets the bonus, and so does the body of a block literal, which carries no `JIT_IMPL_ATTR`. A fact about
+the caller that only the default pipeline uncovers does not reach an externalized function.
+
+LLVM turns a pointer argument into the values read through it only in a private function, so an
+externalized function keeps its pointer arguments, as every implementation does under split modules.
+That pass does not run early: ahead of the inliner it would also move the reads of small helpers
+into their callers, where they lose their alias scope.
+
+A size build (`--jit-size-level`) externalizes nothing, since the bonus makes its code smaller. A
+build with `--jit-opt-level=0` inlines `alwaysinline` functions alone, whatever they cost. An `-exe` with
+`--jit-lto` is not covered: the implementations in its partitions are external already, and the
+linker makes them private and inlines by LLVM's own rule.
+
 ## An always-inline function only its own partition calls leaves no copy {#partition-local}
 
 Every call of an `[hint(alwaysinline)]` function has its body already, so the function's own pair

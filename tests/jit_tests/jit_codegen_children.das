@@ -266,6 +266,40 @@ def test_size_build_marks_its_functions(t : T?) {
     }
 }
 
+//! the constant only the `mode == 126` branch of `rare` adds
+let RARE_MARKER = "192837465"
+
+//! the IR lines of a build of the one-caller fixture under `flags`
+def private one_caller_ir(t : T?; exe : bool; flags : string) : array<string> {
+    var run <- fixture_run("_fixture_one_caller.das", exe, flags)
+    t |> equal(run.rc, 0, "exe {exe} {flags}: the child succeeds, got:\n{run.out}")
+    t |> success(count_with(run.ir, "define ") > 0, "exe {exe} {flags}: the dump holds the program")
+    return <- run.ir
+}
+
+[test(description = "a function over the inline threshold that a loop calls from one place stays a private function in a one-unit JIT build and in an exe with either kind of wrapper, internal with debug info, and a size build inlines it; the branch its caller never takes is gone, a function called from two places and a noinline one still get the struct they read by value, and a small function with one caller leaves no body", timeout = 1200)]
+def test_one_caller_is_inlined_by_cost(t : T?) {
+    if (!llvm_jit_enabled()) {
+        t |> skip("the child runs under -jit, which this build does not carry")
+        return
+    }
+    for (exe, flags in [false, true, true], ["", "", "--jit-wrappers=wrapper"]) {
+        var inscope ir <- one_caller_ir(t, exe, flags)
+        let what = "exe {exe} {flags}"
+        t |> equal(count_with(ir, "define private", "`rare "), 1, "{what}: rare has its body")
+        t |> equal(count_with(ir, RARE_MARKER), 0, "{what}: LLVM sees rare's one caller")
+        for (name in ["`twice ", "`kept "]) {
+            t |> equal(count_with(ir, name, "%step.0"), 1, "{what}: {name} takes a value")
+        }
+        t |> equal(count_with(ir, "define ", "`spin Ci implementation"), 0,
+            "{what}: spin is inlined and deleted")
+    }
+    let debug <- one_caller_ir(t, false, "--jit-debug")
+    t |> equal(count_with(debug, "define internal", "`rare "), 1, "rare is internal again")
+    let sized <- one_caller_ir(t, false, "--jit-size-level=1")
+    t |> equal(count_with(sized, "define private", "`rare "), 0, "a size build inlines rare")
+}
+
 [test(description = "under solid_context a function that only reads the block gets it as an argument, and the array it indexes through that argument is hidden too", timeout = 1200)]
 def test_solid_array_base_is_hidden_behind_a_promoted_argument(t : T?) {
     if (!llvm_jit_enabled()) {
