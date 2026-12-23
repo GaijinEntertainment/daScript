@@ -217,6 +217,7 @@ namespace das
         virtual void sub ( SimNode ** nodes, uint32_t count, const char * );
         virtual SimNode * sub ( SimNode * node, const char * /* opN */ = "subexpr" ) { return node->visit(*this); }
         virtual SimNode * visit ( SimNode * node ) { return node; }
+        bool readsNames = true;
     };
 
     DAS_API uint64_t getSemanticHash ( SimNode * node, Context * context );
