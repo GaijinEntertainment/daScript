@@ -290,7 +290,7 @@ namespace das
         } else if ( decl->baseType==Type::option ) {
             auto it = options.find(decl);
             DAS_VERIFYF(it!=options.end(),"internal error, option not found for the optional type");
-            return updateAliasMap(decl->argTypes[it->second], pass, aliases, options);
+            return updateAliasMap(it->second, pass, aliases, options);
         } else if ( decl->baseType==Type::autoinfer ) {
             if ( !decl->alias.empty() && aliases.find(decl->alias)==aliases.end() ) {
                 auto TT = new TypeDecl(*pass);
@@ -349,7 +349,7 @@ namespace das
                 TT->implicit = TT->implicit || autoT->implicit;
                 // now we infer type
                 if ( auto resT = inferGenericType(TT,initT,topLevel,passType,options) ) {
-                    if ( options!=nullptr ) (*options)[autoT] = int(i);
+                    if ( options!=nullptr ) (*options)[autoT] = TT;
                     return resT;
                 }
             }

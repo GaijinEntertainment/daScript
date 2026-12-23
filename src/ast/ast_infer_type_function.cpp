@@ -2088,8 +2088,7 @@ namespace das {
                             if (argType->baseType == Type::option) {
                                 auto it = options.find(argType);
                                 if (it != options.end()) {
-                                    auto optionType = argType->argTypes[it->second];
-                                    defaultRef[ai] = optionType->ref || argType->ref;
+                                    defaultRef[ai] = it->second->ref;
                                 }
                             } else {
                                 defaultRef[ai] = argType->ref;

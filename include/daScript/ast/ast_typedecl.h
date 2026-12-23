@@ -29,7 +29,7 @@ namespace das {
     typedef Expression * ExpressionPtr;
 
     typedef das_map<string,TypeDeclPtr> AliasMap;
-    typedef das_map<TypeDecl *,int> OptionsMap;
+    typedef das_map<TypeDecl *,TypeDeclPtr> OptionsMap;
     typedef vector<pair<string,string>> AliasDefs;
 
     class Visitor;
