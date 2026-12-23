@@ -52,7 +52,9 @@ def private greedy(var m : LlmModel?; prompts : array<array<int64>>; steps, wind
     return <- out
 }
 
-def private with_qwen35(t : T?; blk : block<(var m : LlmModel?) : void>) {
+let private EIGHT = LlmSettings(home = "metal", ctx = 4096l, streams = 8l)
+
+def private with_qwen35(t : T?; how : LlmSettings; blk : block<(var m : LlmModel?) : void>) {
     var family = find_llm_family("qwen35")
     let paths <- [for (f in FILES); path_join(MODELS, f); where family != null && stat(path_join(MODELS, f)).is_valid]
     if (length(paths) < length(FILES)) {
@@ -61,7 +63,6 @@ def private with_qwen35(t : T?; blk : block<(var m : LlmModel?) : void>) {
     }
     with_job_que() {
         setup_dasllama_jobque()
-        let how = LlmSettings(home = "metal", ctx = 4096l, streams = 8l)
         for (path in paths) {
             if (!family->image_ready(path, how)) {
                 t |> equal(family->bake(path, how), "", "{base_name(path)} is baked")
@@ -81,7 +82,7 @@ def private with_qwen35(t : T?; blk : block<(var m : LlmModel?) : void>) {
 
 [test(description = "eight streams decoded together say what each says alone, whatever the prefill window, and the primes go on", timeout = 120)]
 def test_qwen35_streams_and_windows(t : T?) {
-    with_qwen35(t) $(var m) {
+    with_qwen35(t, EIGHT) $(var m) {
         let words & = unsafe(*(m->text()->words()))
         var inscope prompts <- [for (p in PROMPTS); encode(words, p)]
         var inscope together <- greedy(m, prompts, 24l, 2048l)
@@ -114,7 +115,7 @@ def private open_stream(var m : LlmModel?; id : int64; prompt : array<int64>) : 
 
 [test(description = "a step sent ahead that nobody takes leaves no trace: a stream fed another token than its pick, one that loses its neighbour and one that joins say what they say alone", timeout = 120)]
 def test_qwen35_dropped_step(t : T?) {
-    with_qwen35(t) $(var m) {
+    with_qwen35(t, EIGHT) $(var m) {
         let words & = unsafe(*(m->text()->words()))
         var inscope first <- encode(words, PROMPTS[1])
         var inscope second <- encode(words, PROMPTS[5])
@@ -218,7 +219,7 @@ def private feed(var m : LlmModel?; id, from : int64; prompt, marks : array<int6
 
 [test(description = "a prompt starts from a state another stream has or left - its end or a checkpoint, never between - and says what it says without it", timeout = 120)]
 def test_qwen35_reuse(t : T?) {
-    with_qwen35(t) $(var m) {
+    with_qwen35(t, EIGHT) $(var m) {
         let words & = unsafe(*(m->text()->words()))
         var inscope opening : array<int64>
         while (long_length(opening) < 300l) {
@@ -286,7 +287,7 @@ def test_qwen35_reuse(t : T?) {
 
 [test(description = "a slot out of room for checkpoints lets a conversation's own go ahead of a shared opening's", timeout = 60)]
 def test_qwen35_checkpoints_make_room(t : T?) {
-    with_qwen35(t) $(var m) {
+    with_qwen35(t, EIGHT) $(var m) {
         var inscope prompt <- [for (i in range64(200l)); 1000l + i * 7l]
         let room = opens(m, 1l, prompt).keeps
         t |> success(room >= 2l && room < 9l, "{room} checkpoints a stream")
@@ -298,6 +299,51 @@ def test_qwen35_checkpoints_make_room(t : T?) {
             t |> equal(m->cached_len(cut) == at, stands, "the checkpoint after {at} rows")
         }
         m->drop_all()
+    }
+}
+
+[test(description = "a conversation that lost the one slot there is comes back from the extra cache and says what it says fresh, as does another on its opening", timeout = 120)]
+def test_qwen35_extra_cache(t : T?) {
+    with_qwen35(t, LlmSettings(home = "metal", ctx = 1024l, streams = 1l, extra_tokens = 2048l, checkpoints = 2l, extra_checkpoints = 4l)) $(var m) {
+        let words & = unsafe(*(m->text()->words()))
+        var inscope opening : array<int64>
+        while (long_length(opening) < 300l) {
+            opening |> push_from(encode(words, PROMPTS[long_length(opening) % 8l]))
+        }
+        let common = long_length(opening)
+        var inscope first := opening
+        first |> push_from(encode(words, PROMPTS[1]))
+        var inscope other := opening
+        other |> push_from(encode(words, PROMPTS[5]))
+        var inscope apart <- encode(words, PROMPTS[3])
+        var inscope first_says <- fresh(m, first, 12l)
+        var inscope other_says <- fresh(m, other, 12l)
+        var inscope apart_says <- fresh(m, apart, 12l)
+        var inscope turn := first
+        turn |> push_from(first_says, encode(words, PROMPTS[7], false))
+        var inscope turn_says <- fresh(m, turn, 12l)
+        m->cache_clear()
+        var inscope marks <- [common]
+        opens(m, 1l, first)
+        feed(m, 1l, 0l, first, marks)
+        t |> equal(go_on(m, 1l, -1l, 12), first_says)
+        m->end(1l, StreamEnd(keep = true, head = "first"))
+        t |> equal(m->stats().cache_pages, 0l, "nothing is filed while the slot has it")
+        t |> equal(opens(m, 2l, apart).cached, 0l)
+        t |> equal(reply(m, 2l, long_length(apart), 12), apart_says, "in the slot of the one that is filed")
+        m->end(2l, StreamEnd())
+        t |> equal(m->stats().cache_pages, 2l)
+        t |> equal(m->cached_len(other), common, "the state after the shared opening")
+        let cached = opens(m, 3l, other).cached
+        t |> success(cached >= common, "{cached} of {common} shared")
+        t |> equal(reply(m, 3l, long_length(other) - cached, 12), other_says, "another on the filed opening")
+        m->end(3l, StreamEnd(keep = true, head = "other"))
+        let back = opens(m, 4l, turn)
+        t |> equal(back.cached, long_length(first) + 11l, "the prompt and all of the reply that was fed")
+        t |> equal(reply(m, 4l, long_length(turn) - back.cached, 12), turn_says, "the next turn")
+        m->end(4l, StreamEnd(keep = true, head = "turn"))
+        t |> success(m->cache_clear().pages >= 2l)
+        t |> equal(m->cached_len(turn), 0l)
     }
 }
 

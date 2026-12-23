@@ -996,6 +996,12 @@ def test_family_setting_refusal(t : T?) {
     for (cfg, word in [ServerArgs(quant = "fp32"), ServerArgs(kv_dtype = "f16"), ServerArgs(rope_scaling = "linear")], ["quant = fp32", "kv_dtype = f16", "rope_scaling"]) {
         t |> success(find(family_setting_refusal(m, cfg, env), word) >= 0, "the flat {word}")
     }
+    for (ent, word in [ModelEntry(page_rows = 64), ModelEntry(prefix = 0)], ["page_rows", "prefix"]) {
+        t |> success(find(family_setting_refusal(ent, ServerArgs(), env), "{word} is set") >= 0, "an entry's {word}: the engine's cache")
+    }
+    set_cli_source("prefix_states", true)
+    t |> success(find(family_setting_refusal(m, ServerArgs(prefix_states = 8), env), "prefix_states is set") >= 0, "the flat prefix_states")
+    set_cli_source("prefix_states", false)
     set_cli_source("mtp", true)
     t |> success(find(family_setting_refusal(m, ServerArgs(mtp = true), env), "mtp") >= 0, "--mtp")
     t |> equal(family_setting_refusal(m, ServerArgs(mtp = false), env), "", "mtp turned off is none")
@@ -1027,6 +1033,25 @@ def test_family_config_key(t : T?) {
     t |> equal(boot_spellings_refusal(bare), "", "control: an entry that names no family is no refusal")
     set_cli_source("family", false)   // the sources are a process's own: the next config is another life's
     remove(path)
+}
+
+[test(description = "An extra cache setting nothing would read is refused naming the model or the key: an entry the engine or an embedder serves, a flat key with no family anywhere")]
+def test_extra_cache_refusal(t : T?) {
+    let engine = ModelEntry(path = "old.gguf")
+    let family = ModelEntry(path = "new.gguf", family = "llama", extra_cache = 4096)
+    let mine = ModelEntry(path = "mine.gguf", extra_cache = 4096)
+    let states = ModelEntry(path = "states.gguf", checkpoints = 0)
+    let flag = ServerArgs(family = "llama")
+    t |> equal(extra_cache_refusal([engine, family], [false, false], 0, ServerArgs()), "", "an entry's own family takes it")
+    t |> equal(extra_cache_refusal([mine, engine], [false, false], 0, flag), "", "the flat family serves the default model")
+    t |> success(find(extra_cache_refusal([engine, mine], [false, false], 0, flag), "mine.gguf") >= 0, "and no other: the engine serves the second")
+    t |> success(find(extra_cache_refusal([states], [false], 0, ServerArgs()), "states.gguf") >= 0, "no family, and 0 is a setting too")
+    t |> success(find(extra_cache_refusal([family], [true], -1, flag), "new.gguf") >= 0, "an embedder")
+    set_cli_source("extra_cache", true)
+    t |> success(find(extra_cache_refusal([engine], [false], 0, ServerArgs(extra_cache = 4096)), "extra_cache is set") >= 0, "a flat key no model takes")
+    t |> equal(extra_cache_refusal([engine, family], [false, false], 0, ServerArgs(extra_cache = 4096)), "", "one that some model takes")
+    t |> equal(extra_cache_refusal(array<ModelEntry>(), array<bool>(), -1, ServerArgs(extra_cache = 4096)), "", "a server of speech alone")
+    set_cli_source("extra_cache", false)
 }
 
 [test(description = "The save endpoint takes every config key the server reads: the control page sends back the ones it has no field for")]

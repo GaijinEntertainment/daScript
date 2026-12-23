@@ -14,6 +14,10 @@ below know no family; they stand beside the families, not in the platform, while
 - **`dasllama_llm/dasllama_slots.das`** - which stream sits in which slot, the tokens of the rows a finished one left there,
   what a prompt starts from and which checkpoint makes room. Tokens and counts alone: a driver asks it and does the copies
   itself. A prompt that goes on with a slot's own conversation keeps the slot; one that only shares its opening gets a copy.
+- **`dasllama_llm/dasllama_extra_cache.das`** - the conversations that lost their slot, under the slot book: rows set aside at
+  load in pages of 256, places for states, shared first pages, what goes when room is short. A slot is copied there when
+  another prompt takes it, not before, and a prompt starts from it only where it has more rows than any slot. Tokens and counts
+  alone; a driver lays it out as one more slot, of the cache's own length.
 - **`llama/llama_file.das`** - a Llama file mapped and read: shape, weight planes, rope factors, words. No device. The mapping,
   the tensor checks and the image a family is served from on Metal are the platform's: `dasllama_weight_file`,
   `dasllama_metal_memory`, `dasllama_metal_weight_image`, each told of planes and never of a layer or a stream.

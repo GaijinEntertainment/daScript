@@ -171,6 +171,9 @@ struct LlmSettings {
     mode : string               //! the family's own word for a way to serve: "" or "hybrid"
     ctx : int64
     streams : int64
+    checkpoints : int64 = -1l       //! a stream's; -1 = the plan's pick
+    extra_tokens : int64            //! room for conversations that lost their slot; 0 = none
+    extra_checkpoints : int64 = -1l //! the states there; -1 = the plan's pick
     drafter : string            //! a drafter file ("" = none)
 }
 

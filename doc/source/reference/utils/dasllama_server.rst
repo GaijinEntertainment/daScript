@@ -326,6 +326,18 @@ no default stands in for it. An argument no flag claims - a flag and its value p
      - The checkpoints' byte budget in MB, snapshots and held pages (auto: a quarter of
        the box's RAM - in a container, of its memory limit where that is lower; config
        key ``prefix_state_mb``)
+   * - ``--extra-cache``
+     -
+     - ``0``
+     - Tokens of room a ``--family`` model sets aside at its load, on the GPU, for conversations that lost their stream's place to another prompt (config key ``extra_cache``): one goes there when its place is taken, and comes back with its next turn. Conversations that open alike share that room. A size that does not fit beside the model and its streams fails the start with the numbers
+   * - ``--extra-checkpoints``
+     -
+     - *auto*
+     - The saved states the extra cache of a recurrent ``--family`` model has places for (auto: one per 16384 tokens of it; config key ``extra_checkpoints``): its rows are of use up to a state alone, so many short conversations want more
+   * - ``--checkpoints``
+     -
+     - *auto*
+     - The states each stream of a recurrent ``--family`` model may leave on its way through a prompt (auto: 4, fewer where the context would come out short; config key ``checkpoints``). A model that can start from any token refuses this and ``--extra-checkpoints``
    * - ``--flat``
      -
      - ---
@@ -499,7 +511,7 @@ CPU home on every box, a Metal box's included, for the slot and its vision and a
 arms and block drafter, and for an embedding entry; ``gpu`` on a start that serves on the
 CPU home - ``gpu = off``, or a box with no GPU - fails the start (exit 2) naming the entry), and
 per-entry ``ctx``, ``quant``, ``kv_dtype``, ``streams``, ``chunk``, ``chunk_idle``,
-``page_rows``, ``prefix``, ``mtp``, ``rope_scaling``, ``rope_scale``, ``yarn_orig_ctx``, ``image_mmproj``, ``audio_mmproj`` and ``drafter`` override per model:
+``page_rows``, ``prefix``, ``extra_cache``, ``extra_checkpoints``, ``checkpoints``, ``mtp``, ``rope_scaling``, ``rope_scale``, ``yarn_orig_ctx``, ``image_mmproj``, ``audio_mmproj`` and ``drafter`` override per model:
 
 .. code-block:: toml
 

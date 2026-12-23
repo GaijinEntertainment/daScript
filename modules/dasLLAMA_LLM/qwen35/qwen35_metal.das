@@ -304,7 +304,7 @@ class Qwen35Metal : LlmModel {
     plan : MemPlan
     sizes : SlotSizes
     said : Qwen35Text?
-    book : SlotBook
+    book : SlotBook = SlotBook()
     live : array<int64>                         //! which of a slot's two states stands after its last row: a step reads one and writes the other
     weights : MetalWeights
     @do_not_delete arena : MetalBuffer?         //! the slots, `sizes.slot` bytes each
@@ -333,7 +333,8 @@ class Qwen35Metal : LlmModel {
         LlmInfo(family = "qwen35", home = "metal", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, keeps_unclosed = true, shares_filed = true,
             dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW)
     def override const text : LlmText const? => said
-    def override const stats : LlmStats => LlmStats(kv_bytes = int64(plan.streams_bytes), on_card = true, kept = "f16 rows and states, every stream's context and {plan.checkpoints} checkpoints set aside")
+    def override const stats : LlmStats => LlmStats(kv_bytes = int64(plan.streams_bytes + plan.extra_bytes), cache_pages = held_pages(book.extra), on_card = true,
+        kept = "f16 rows and states, every stream's context and {plan.checkpoints} checkpoints, and {plan.extra_tokens} tokens and {plan.extra_checkpoints} states of extra cache set aside")
     def override const cached_len(prompt : array<int64>) : int64 => best_opening(book, prompt).rows
     def override const cache_list : array<CachedPrompt> => <- kept_prompts(book)
     def override cache_clear : CacheDropped => drop_kept(book)
@@ -342,16 +343,19 @@ class Qwen35Metal : LlmModel {
 
     def override begin(var ask : StreamAsk) : BeginAnswer {
         return BeginAnswer(state = BeginState.refused, why = "this model takes no image or audio") if (!empty(ask.spans))
-        let s = begin_stream(book, ask)
+        var inscope s <- begin_stream(book, ask)
         if (s.answer.state == BeginState.ok) {
             take_opening(s)
         }
         return s.answer
     }
 
-    //! the slot's rows and the state after them; an empty opening starts from nothing. The copies are sent, not waited for: what
-    //! reads them is sent behind them
+    //! What the slot had goes to the extra cache, then the opening's rows and the state after them into the slot; an empty opening
+    //! starts from nothing. The copies are sent, not waited for: what reads them is sent behind them
     def take_opening(s : Start) {
+        if (!empty(s.away.rows) || !empty(s.away.states)) {
+            put_away_slot(s)
+        }
         if (s.from.rows == 0l) {
             land(gpu.sent)
             unsafe {
@@ -362,21 +366,44 @@ class Qwen35Metal : LlmModel {
         let in_place = s.slot == s.from.slot
         return if (in_place && s.from.save < 0l)
         let whole = MetalSpan(buf = arena)
-        let stands = whole + state_at(s.from.slot, s.from.save < 0l ? live[s.from.slot] : 2l + s.from.save)
+        let stands = whole + (s.from.slot < 0l ? state_at(-1l, s.from.save) : state_of(s.from.slot, s.from.save))
         enc = open_pass(gpu, k)
-        if (!in_place) {
-            for (l in range64(layers_of(file, false))) {
-                for (plane in [0ul, sizes.plane]) {
-                    copy_row(enc, k, whole + (k_at(s.from.slot, l) + plane), whole + (k_at(s.slot, l) + plane), s.from.rows * kv_dim(shape) / 2l)
-                }
-            }
+        for (r in s.back) {
+            copy_rows(-1l, r.cache_row, s.slot, r.slot_row, r.rows)
+        }
+        if (s.from.slot >= 0l && !in_place) {
+            copy_rows(s.from.slot, 0l, s.slot, 0l, s.from.rows)
         }
         if (s.save >= 0l) {
-            copy_row(enc, k, stands, whole + state_at(s.slot, 2l + s.save), int64(sizes.state / 4ul))
+            copy_row(enc, k, stands, whole + state_of(s.slot, s.save), int64(sizes.state / 4ul))
         }
-        copy_row(enc, k, stands, whole + state_at(s.slot, live[s.slot]), int64(sizes.state / 4ul))
+        copy_row(enc, k, stands, whole + state_of(s.slot, -1l), int64(sizes.state / 4ul))
         send_pass(gpu)
     }
+
+    def put_away_slot(s : Start) {
+        let whole = MetalSpan(buf = arena)
+        enc = open_pass(gpu, k)
+        for (r in s.away.rows) {
+            copy_rows(s.slot, r.slot_row, -1l, r.cache_row, r.rows)
+        }
+        for (m in s.away.states) {
+            copy_row(enc, k, whole + state_of(s.slot, m.save), whole + state_at(-1l, m.place), int64(sizes.state / 4ul))
+        }
+        send_pass(gpu)
+    }
+
+    //! `rows` rows of every attention layer from one slot to another; slot -1 is the extra cache, laid out as a slot of its own context
+    def copy_rows(from, from_row, to, to_row, rows : int64) {
+        let whole = MetalSpan(buf = arena)
+        for (nth in range64(2l * layers_of(file, false))) {
+            copy_row(enc, k, whole + row_at(from, nth, from_row), whole + row_at(to, nth, to_row), rows * kv_dim(shape) / 2l)
+        }
+    }
+
+    //! row `row` of a slot's plane `nth`: the attention layers' keys, then their values
+    def const row_at(slot, nth, row : int64) : uint64 =>
+        (slot < 0l ? plan.streams_bytes : k_at(slot, 0l)) + uint64(nth * (slot < 0l ? plan.extra_tokens : plan.ctx) + row) * uint64(kv_dim(shape)) * 2ul
 
     def override end(id : int64; how : StreamEnd) : void {
         end_stream(book, id, how)
@@ -397,8 +424,12 @@ class Qwen35Metal : LlmModel {
     //! slot `slot`'s K plane of attention layer `nth`; its V plane is `sizes.plane` past it
     def const k_at(slot, nth : int64) : uint64 => uint64(slot) * sizes.slot + uint64(nth) * uint64(plan.ctx) * uint64(kv_dim(shape)) * 2ul
 
-    //! state `i` of slot `slot`: the two a step goes between, then the checkpoints
-    def const state_at(slot, i : int64) : uint64 => uint64(slot) * sizes.slot + 2ul * sizes.plane + uint64(i) * sizes.state
+    //! state `i` of slot `slot`: the two a step goes between, then the checkpoints. Slot -1 is the extra cache: its places alone
+    def const state_at(slot, i : int64) : uint64 =>
+        (slot < 0l ? row_at(-1l, 2l * layers_of(file, false), 0l) : uint64(slot) * sizes.slot + 2ul * sizes.plane) + uint64(i) * sizes.state
+
+    //! a slot's checkpoint, or the state after its last row (-1)
+    def const state_of(slot, save : int64) : uint64 => state_at(slot, save < 0l ? live[slot] : 2l + save)
 
     //! rows `row0 ..` of a pass are slot `slot`'s, which start from its state `was` and leave state `to`
     def group_into(into : MetalSpan; group, row0, rows, slot, was, to : int64) {
@@ -1272,13 +1303,14 @@ def private settle(var m : Qwen35Metal; how : LlmSettings) : string {
     m.plan = plan_memory(
         MemCosts(max_ctx = m.shape.max_ctx, token = 2ul * one.plane, stream = 2ul * one.state, checkpoint = one.state, gpu_fixed = fixed,
             host_fixed = uint64(m.shape.max_ctx * m.shape.rope) * 4ul),
-        MemAsk(ctx = how.ctx > 0l ? how.ctx : AUTO, streams = how.streams > 0l ? how.streams : AUTO),
+        MemAsk(ctx = how.ctx > 0l ? how.ctx : AUTO, streams = how.streams > 0l ? how.streams : AUTO, checkpoints = how.checkpoints,
+            extra_tokens = how.extra_tokens, extra_checkpoints = how.extra_checkpoints),
         MemBox(gpu = min(room, metal_max_buffer_length(m.k.dev) + fixed), host = room, one_memory = true))
     if (!empty(m.plan.why)) return m.plan.why
     m.sizes = slot_sizes(m.file, m.plan.ctx, m.plan.checkpoints)
-    m.arena = metal_new_buffer(m.k.dev, m.plan.streams_bytes)
+    m.arena = metal_new_buffer(m.k.dev, m.plan.streams_bytes + m.plan.extra_bytes)
     m.scratch = metal_new_buffer(m.k.dev, count.top)
-    if (m.arena == null || m.scratch == null) return "the GPU refused {m.plan.streams_bytes + count.top} bytes for the streams"
+    if (m.arena == null || m.scratch == null) return "the GPU refused {m.plan.streams_bytes + m.plan.extra_bytes + count.top} bytes for the streams and the extra cache"
     var b = MetalBump(buf = m.scratch)
     lay_scratch(m, b, m.plan.ctx, muls)
     return ""

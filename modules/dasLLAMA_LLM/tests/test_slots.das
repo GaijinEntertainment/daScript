@@ -26,7 +26,7 @@ def private joined(a, b : array<int64>) : array<int64> {
 def private opens(var b : SlotBook; id : int64; prompt : array<int64>; no_cache : bool = false) : Start {
     var ask = StreamAsk(id = id, no_cache = no_cache)
     ask.prompt := prompt
-    return begin_stream(b, ask)
+    return <- begin_stream(b, ask)
 }
 
 //! the rest of stream `id`'s prompt in one call, a checkpoint at each of `marks`, then `reply` fed
@@ -45,10 +45,10 @@ def private runs(var b : SlotBook; id : int64; reply : array<int64>; marks : arr
 
 //! a whole turn, kept
 def private turn(var b : SlotBook; id : int64; prompt, reply : array<int64>; marks : array<KeepAt> = array<KeepAt>()) : Start {
-    let s = opens(b, id, prompt)
+    var s <- opens(b, id, prompt)
     runs(b, id, reply, marks)
     end_stream(b, id, StreamEnd(keep = true, head = "{id}"))
-    return s
+    return <- s
 }
 
 def private starts(t : T?; o : Opening; slot, rows, save : int64) {

@@ -6,16 +6,17 @@ module dasllama_slots shared public
 require dasllama/dasllama_lint public
 require dasllama/dasllama_sampler
 require dasllama_llm/dasllama_llm
+require dasllama_llm/dasllama_extra_cache public
 require dasllama_llm/dasllama_mem_plan
 require daslib/random
 require math
 
 //! Which stream sits where, and what of the last one is still there. A driver sets a slot aside for every stream at load; a slot's
-//! rows outlive its stream, for the prompts that open with the same tokens. The book holds tokens and counts alone and copies
-//! nothing: the rows and states are the driver's.
+//! rows outlive its stream, for the prompts that open with the same tokens, and go to the extra cache, where there is one, once
+//! another prompt takes the slot. The book holds tokens and counts alone and copies nothing: the rows and states are the driver's.
 //!
 //!     var b <- make_slots(plan, vocab, any_row, opener)
-//!     let s = begin_stream(b, ask)            // s.answer is the server's; ok = the driver puts rows and state where `s` says
+//!     var s <- begin_stream(b, ask)           // s.answer is the server's; ok = the driver puts rows and state where `s` says
 //!     let save = feed_prompt(st, n, keep_at)  // the prompt's next rows; the checkpoint to leave after them, -1 = none
 //!     feed_token(st, tok)                     // a decode step's row
 //!     end_stream(b, id, how)
@@ -46,21 +47,25 @@ struct SlotBook {
     any_row : bool                      //! a stream may start after any row; false = where a state stands alone: the last row, or a checkpoint
     opener : int64                      //! the last tokens of a prompt its next turn may write otherwise: the reply's opener
     clock : int64                       //! begins and ends so far
+    extra : ExtraCache = ExtraCache()   //! no pages = there is none
 }
 
-//! rows of slot `slot` a prompt opens with
+//! rows of slot `slot`, or of the extra cache, a prompt opens with
 struct Opening {
     slot : int64 = -1l
+    page : int64 = -1l                  //! the cache's page of the last of them; -1 = they are a slot's
     rows : int64                        //! 0 = none
-    save : int64 = -1l                  //! the checkpoint that stands after them; -1 = the slot's own last row does
+    save : int64 = -1l                  //! the slot's checkpoint, or the cache's state, that stands after them; -1 = the slot's own last row does
 }
 
-//! where a stream begins
+//! Where a stream begins, and the copies to make for it, in this order: `away` out of the slot, then the opening into it
 struct Start {
     answer : BeginAnswer = BeginAnswer()    //! the server's; anything but ok took no slot
     slot : int64 = -1l
     from : Opening = Opening()          //! what it starts from; `from.slot == slot`: the rows are in place
     save : int64 = -1l                  //! the checkpoint of `slot` the copied opening's state is filed as, -1 = none
+    away : PutAway = PutAway()          //! what the slot had, for the extra cache
+    back : array<RowRun>                //! the rows of an opening the extra cache has
 }
 
 let private LEAST_OPENING = 16l         //! the fewest rows worth taking over from another stream
@@ -68,6 +73,7 @@ let private WORTH_WAITING = 256l        //! ... and worth waiting for while that
 
 def make_slots(plan : MemPlan; vocab : int64; any_row : bool; opener : int64) : SlotBook {
     var b = SlotBook(ctx = plan.ctx, any_row = any_row, opener = opener)
+    b.extra <- make_extra_cache(plan, any_row)
     b.slots |> resize(plan.streams)
     for (st in b.slots) {
         st.id = -1l
@@ -90,22 +96,30 @@ def held(b : SlotBook; id : int64) : int64 {
 //! the slot a stream takes and where it starts from; the ask is the slot's from an ok on, and stays the caller's before it
 def begin_stream(var b : SlotBook; var ask : StreamAsk) : Start {
     let n = long_length(ask.prompt)
-    if (n >= b.ctx) return refused("a {n}-token prompt does not fit a context of {b.ctx}")
-    if (n == 0l) return refused("an empty prompt")
+    if (n >= b.ctx) return <- refused("a {n}-token prompt does not fit a context of {b.ctx}")
+    if (n == 0l) return <- refused("an empty prompt")
     let from = ask.no_cache ? Opening() : best_opening(b, ask.prompt)
-    if (!ask.no_cache && b.any_row && opening_on_its_way(b, ask.prompt, from.rows)) return Start(answer = BeginAnswer(state = BeginState.wait))
-    let at = slot_for(b, from)
-    if (at < 0l) return Start(answer = BeginAnswer(state = BeginState.wait))
-    if (from.rows > 0l) {
+    if (!ask.no_cache && b.any_row && opening_on_its_way(b, ask.prompt, from.rows)) return <- Start(answer = BeginAnswer(state = BeginState.wait))
+    let goes_on = from.slot >= 0l && own_next_turn(b.slots[from.slot], from, b.opener)
+    let at = goes_on ? from.slot : unused_longest(b)
+    if (at < 0l) return <- Start(answer = BeginAnswer(state = BeginState.wait))
+    var start = Start(slot = at, from = from)
+    let now = ++b.clock
+    if (from.slot >= 0l) {
         b.slots[from.slot].hits++
         b.slots[from.slot].last_hit = ref_time_ticks()
+    } elif (from.rows > 0l) {
+        start.back <- take_cached(b.extra, CacheHit(page = from.page, rows = from.rows, state = from.save), now)
     }
     var st & = unsafe(b.slots[at])
+    if (!goes_on && long_length(st.rows) >= LEAST_OPENING) {
+        var inscope states <- states_of(st)
+        start.away <- put_away(b.extra, st.rows, states, st.head, now)
+    }
     drop_saves(st, at == from.slot ? from.rows : 0l)
-    var save = -1l
     if (from.rows > 0l && at != from.slot && !empty(st.saves)) {
-        save = 0l
-        st.saves[0] = Checkpoint(at = from.rows, opening = true)
+        start.save = 0l
+        st.saves[0] = Checkpoint(at = from.rows, opening = from.slot >= 0l || b.extra.states[from.save].opening)
     }
     st.rows |> resize(from.rows)
     for (row, tok in st.rows, ask.prompt) {
@@ -113,17 +127,25 @@ def begin_stream(var b : SlotBook; var ask : StreamAsk) : Start {
     }
     st.id = ask.id
     st.asked = n
-    st.used = ++b.clock
+    st.used = now
     st.s.rng = random_seed(ask.seed != 0 ? ask.seed : 1234)
     st.s.recent |> clear()
     st.s.constrain = ask.constraint
     st.s.constrain_dead = false
     st.ask <- ask
-    return Start(answer = BeginAnswer(state = BeginState.ok, cached = from.rows, keeps = st.ask.no_cache ? 0l : long_length(st.saves)),
-        slot = at, from = from, save = save)
+    start.answer = BeginAnswer(state = BeginState.ok, cached = from.rows, keeps = st.ask.no_cache ? 0l : long_length(st.saves))
+    return <- start
 }
 
-def private refused(why : string) : Start => Start(answer = BeginAnswer(state = BeginState.refused, why = why))
+def private refused(why : string) : Start => <- Start(answer = BeginAnswer(state = BeginState.refused, why = why))
+
+//! the states a slot has, the most wanted first: the last row's, shared openings', the conversation's own from its end back
+def private states_of(st : Slot) : array<SlotState> {
+    var states <- [for (c, i in st.saves, count()); SlotState(save = int64(i), at = c.at, opening = c.opening); where c.at > 0l]
+    sort(states) $(a, b) => a.opening != b.opening ? a.opening : a.at > b.at
+    states |> push(SlotState(at = long_length(st.rows)), 0)
+    return <- states
+}
 
 def private same_opening(a, b : array<int64>) : int64 {
     var n = 0l
@@ -134,8 +156,9 @@ def private same_opening(a, b : array<int64>) : int64 {
     return n
 }
 
-//! The most rows of this prompt a stream may start after in any slot; the last token is always left to feed. Of equal ones, the
-//! slot the prompt goes on in: any other would be copied, and the copy costs some conversation its rows
+//! The most rows of this prompt a stream may start after in any slot, or in the extra cache where it has more; the last token is
+//! always left to feed. Of equal ones, the slot the prompt goes on in: any other would be copied, and the copy costs some
+//! conversation its rows
 def best_opening(b : SlotBook; prompt : array<int64>) : Opening {
     var best = Opening()
     for (st, i in b.slots, count()) {
@@ -151,7 +174,8 @@ def best_opening(b : SlotBook; prompt : array<int64>) : Opening {
             }
         }
     }
-    return best
+    let hit = find_cached(b.extra, prompt, long_length(prompt) - 1l)
+    return hit.rows < LEAST_OPENING || hit.rows <= best.rows ? best : Opening(page = hit.page, rows = hit.rows, save = hit.state)
 }
 
 //! of two openings of one length, the better to start from: the prompt's own conversation, a free slot, a running stream
@@ -170,10 +194,8 @@ def private opening_on_its_way(b : SlotBook; prompt : array<int64>; have : int64
     return false
 }
 
-//! The free slot a stream takes, -1 = none. The next turn of a slot's own conversation - it opens with that slot's whole
-//! prompt - goes on in place; any other prompt takes the slot unused the longest, and copies its opening there
-def private slot_for(b : SlotBook; from : Opening) : int64 {
-    return from.slot if (from.rows > 0l && own_next_turn(b.slots[from.slot], from, b.opener))
+//! the free slot unused the longest, -1 = none is free
+def private unused_longest(b : SlotBook) : int64 {
     var at = -1l
     for (st, i in b.slots, count()) {
         if (st.id < 0l && (at < 0l || st.used < b.slots[at].used)) {
@@ -183,7 +205,8 @@ def private slot_for(b : SlotBook; from : Opening) : int64 {
     return at
 }
 
-//! an opening other requests share is no turn of this conversation's, however short the message that followed it
+//! The next turn of a free slot's conversation opens with that slot's whole prompt, and goes on in place. An opening other
+//! requests share is no turn of this conversation's, however short the message that followed it
 def private own_next_turn(st : Slot; from : Opening; opener : int64) : bool =>
     st.id < 0l && from.rows + opener >= st.asked && (from.save < 0l || !st.saves[from.save].opening)
 
@@ -279,13 +302,16 @@ def private forget(var st : Slot) {
 
 def private keeps_rows(st : Slot) : bool => st.id < 0l && !empty(st.rows)
 
-//! what the free slots still have
-def kept_prompts(b : SlotBook) : array<CachedPrompt> =>
-    <- [for (st in b.slots); CachedPrompt(tokens = long_length(st.rows), hits = st.hits, born_at = st.born, last_hit_at = st.last_hit, preview = st.head);
+//! what the free slots still have, then what the extra cache has
+def kept_prompts(b : SlotBook) : array<CachedPrompt> {
+    var kept <- [for (st in b.slots); CachedPrompt(tokens = long_length(st.rows), hits = st.hits, born_at = st.born, last_hit_at = st.last_hit, preview = st.head);
         where keeps_rows(st)]
+    kept |> push_from(cached_prompts(b.extra))
+    return <- kept
+}
 
 def drop_kept(var b : SlotBook) : CacheDropped {
-    var gone = CacheDropped()
+    var gone = drop_cached(b.extra)
     for (st in b.slots) {
         if (keeps_rows(st)) {
             gone.parked++
