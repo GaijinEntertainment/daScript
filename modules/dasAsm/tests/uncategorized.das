@@ -10,6 +10,7 @@ require daslib/module_path
 require daslib/fio
 require daslib/strings_boost
 require strings
+require _agent_store
 
 //! the row of the tune-cut client's function `name` a compile under
 //! the JIT driver `driver` stamps, empty when it stamps none
@@ -103,4 +104,29 @@ def test_tune_native_target_under_the_cut(t : T?) {
         t |> equal(uint(jit_cpu_class_row(klass).features & ~ASM_JIT_FEATURES), 0u,
                    "the class {words[3]} asks for nothing this JIT has no encoding for")
     }
+}
+
+[test(description = "a function that invoke_in_context runs in the context of another program reads and writes the globals of that context, which lie at other offsets there")]
+def test_globals_of_another_program(t : T?) {
+    start_store()
+    store_second(5)
+    t |> equal(store_state(), 100)
+    var inscope access <- make_file_access("")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.threadlock_context = true
+            cop.jit_enabled = true
+            cop.jit_dll_mode = false
+            cop.jit_driver := "{get_das_root()}/modules/dasAsm/asm/just_in_time_x64_asm.das"
+            let client = "{get_this_module_dir()}/_agent_client.das"
+            compile_file(client, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                t |> success(ok, "{issues}")
+                return if (!ok)
+                simulate(program) $(simulated; _context; errors) {
+                    t |> success(simulated, "{errors}")
+                }
+            }
+        }
+    }
+    t |> equal(store_state(), 2103, "the client's two calls reach the store's own arrays")
 }
