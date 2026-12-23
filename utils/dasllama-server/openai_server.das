@@ -4667,6 +4667,7 @@ let private CONFIG_KEY_KINDS <- {
     "tts" => "s", "tts_lane" => "s", "tts_voices_dir" => "s", "translate" => "s",
     "ctx" => "i", "max_tokens" => "i", "stream_interval" => "i", "streams" => "i", "threads" => "i", "team_dispatch" => "s",
     "affinity" => "i", "chunk" => "i", "chunk_idle" => "i", "prefill_decode_steps" => "i", "page_rows" => "i", "prefix" => "i", "prefix_states" => "i", "prefix_state_mb" => "i", "flat" => "b",
+    "prewarm" => "b", "turn_close" => "b", "kv_fixed" => "b",
     "mtp" => "b", "mtp_calls_only" => "b", "mtp_accept" => "s", "draft_confidence" => "f", "mtp_depth" => "i", "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i", "ngram_table" => "s", "token_table" => "s", "qsa_indexer" => "s", "recurrent_state" => "s",
     "models_dir" => "s", "image_mmproj" => "s", "audio_mmproj" => "s", "drafter" => "s", "family" => "s", "models" => "a",
     "exchange_url" => "s", "exchange_accept" => "s", "exchange_submit" => "s", "host" => "s"
@@ -4678,6 +4679,9 @@ let private MODEL_KEY_KINDS <- {
     "mtp" => "b", "default" => "b", "image_mmproj" => "s", "audio_mmproj" => "s", "drafter" => "s", "family" => "s",
     "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i"
 }
+
+//! POST /config takes the key. Non-private: test_server_flags.das holds it to CONFIG_KEYS.
+def config_key_savable(key : string) : bool => key_exists(CONFIG_KEY_KINDS, key)
 
 //! A posted value coerced to its schema kind - a fresh node, or null when the kind does not fit:
 //! "s"tring, "i"nteger (a whole float too), "f"loat (an integer too), "b"ool
