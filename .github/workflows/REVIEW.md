@@ -3,6 +3,9 @@
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture doc:
 `skills/internal/preflight.md` (repo root).
 
+**A diff that adds or changes a command in `pages.yml` that copies a file or folder under `web/`
+(repo root) into a site that workflow deploys applies `web/REVIEW.md` (repo root) too.**
+
 A per-PR lane is a workflow job that runs, directly or through a workflow that calls it, on every
 pull request, or on every push to a branch other than `master`, that its path filter matches. A job
 the author opts into, with a label or a tag in the PR body, is not one.
