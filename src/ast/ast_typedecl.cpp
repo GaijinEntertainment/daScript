@@ -3245,6 +3245,12 @@ namespace das
                     if ( !fd.type->isFullyInferred(dep) ) return false;
                 }
             }
+        } else if ( baseType==Type::tFixedArray ) {
+            return !firstType || firstType->isFullyInferred(dep);
+        } else if ( baseType==Type::tTuple || baseType==Type::tVariant ) {
+            for ( auto & argT : argTypes ) {
+                if ( !argT->isFullyInferred(dep) ) return false;
+            }
         }
         return true;
     }
