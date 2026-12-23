@@ -5316,27 +5316,26 @@ namespace das {
         }
         return Visitor::visit(expr);
     }
-    void InferTypes::preVisit(ExprAssume *expr) {
-        Visitor::preVisit(expr);
+    bool InferTypes::canDeclareAssume(ExprAssume *expr) {
         const auto &name = expr->alias;
         // assume
         if (expr->subexpr) {
             if (auto aa = assume.findFirst(name)) {
                 error("can't assume " + name + ", alias already taken by another assume expression at " + aa->expr->at.describe(), "", "",
                       expr->at, CompilationError::already_declared_assume_alias);
-                return;
+                return false;
             }
             // local variable
             if (auto lv = local.findFirst(name)) {
                 error("can't assume " + name + ", alias already taken by local variable at " + lv->at.describe(), "", "",
                       expr->at, CompilationError::already_declared_assume_alias);
-                return;
+                return false;
             }
             // with
             if (auto mW = hasMatchingWith(name)) {
                 error("can't assume " + name + ", alias already taken by `with` at " + mW->at.describe(), "", "",
                       expr->at, CompilationError::already_declared_assume_alias);
-                return;
+                return false;
             }
             // block arguments
             for (const auto &block : blocks) {
@@ -5344,7 +5343,7 @@ namespace das {
                     if (arg->name == name || arg->aka == name) {
                         error("can't assume " + name + ", alias already taken by block argument at " + arg->at.describe(), "", "",
                               expr->at, CompilationError::already_declared_assume_alias);
-                        return;
+                        return false;
                     }
                 }
             }
@@ -5354,7 +5353,7 @@ namespace das {
                     if (arg->name == name || arg->aka == name) {
                         error("can't assume " + name + ", alias already taken by block argument at " + arg->at.describe(), "", "",
                               expr->at, CompilationError::already_declared_assume_alias);
-                        return;
+                        return false;
                     }
                 }
             }
@@ -5368,7 +5367,7 @@ namespace das {
                     error("can't assume " + name + ", alias already taken by multiple global variables", "", "",
                           expr->at, CompilationError::already_declared_assume_alias);
                 }
-                return;
+                return false;
             }
         } else {
             auto clashAlias = findAlias(name);
@@ -5391,15 +5390,16 @@ namespace das {
                     }
                     error("can't assume " + name + ", type or alias name is already used", extra, "",
                           expr->at, CompilationError::already_declared_assume_alias);
-                    return;
+                    return false;
                 }
             }
             if (!expr->assumeType) {
                 error("assume without subexpression must have type", "", "",
                       expr->at, CompilationError::missing_assume_type);
-                return;
+                return false;
             }
         }
+        return true;
     }
     struct CollectAssumeVars : Visitor {
         das_hash_set<string> vars;
@@ -5418,6 +5418,7 @@ namespace das {
                 reportAstChanged();
             }
         }
+        if (!canDeclareAssume(expr)) return expr;
         if (expr->subexpr) {
             // collect variables referenced in subexpr
             CollectAssumeVars collector;
@@ -5473,16 +5474,9 @@ namespace das {
             }
             assume.push_back(AssumeEntry{expr, move(collector.vars)});
         } else {
-            // Skip recording when preVisit silently deduped a same-type
-            // re-assume — keeps assumeType free of self-shadowing duplicates
-            // that would otherwise add findAlias lookup cost and confuse
-            // diagnostics.
             auto existing = findAlias(expr->alias);
-            if (existing && expr->assumeType && expr->assumeType->isSameType(*existing,
+            if (!existing || !expr->assumeType || !expr->assumeType->isSameType(*existing,
                     RefMatters::no, ConstMatters::no, TemporaryMatters::no)) {
-                // already bound to the same type — preVisit let it through,
-                // and we leave assumeType untouched so the original wins.
-            } else {
                 assumeType.emplace_back(expr);
             }
         }
