@@ -1,7 +1,9 @@
 //! STYLE030 is reported for: non-public 'require X' that is entirely
 //! unused - no symbol from X (or anything it re-exports) is
 //! referenced - and stays silent on a module whose typedef is the
-//! only thing the file names from it, and on a module whose function,
+//! only thing the file names from it, on a module whose type is named
+//! only inside typeinfo or in a compiled-out static_if branch, and on
+//! a module whose function,
 //! generic, global, enumeration, bitfield or typedef is named only in
 //! a generic body nothing instantiates.
 options gen2
@@ -41,6 +43,10 @@ require _style030_body_global   // named only in an uninstanced generic body —
 require _style030_body_enum     // named only in an uninstanced generic body — must NOT fire
 require _style030_body_bitfield // named only in an uninstanced generic body — must NOT fire
 require _style030_body_tuple    // named only in an uninstanced generic body — must NOT fire
+require _style030_typeinfo_struct // its struct is named only inside typeinfo — must NOT fire
+require _style030_typeinfo_enum // its enumeration is named only inside typeinfo — must NOT fire
+require jobque                  // its handled type is named only inside typeinfo — must NOT fire
+require _style030_dead_branch   // its struct is named only in a branch not taken — must NOT fire
 
 [export]
 def use_them() : int {
@@ -48,6 +54,17 @@ def use_them() : int {
     declared.x = style029_direct_value()
     let made = Style030CtorAlias()
     return declared.x + made.x
+}
+
+[export]
+def names_the_tree_loses() : int {
+    static_if (typeinfo builtin_module_exists(no_such_module)) {
+        var gone : Style030DeadBranch
+        return gone.x
+    }
+    return (typeinfo sizeof(type<Style030TypeinfoStruct>)
+        + typeinfo sizeof(type<Style030TypeinfoEnum>)
+        + typeinfo sizeof(type<JobStatus>))
 }
 
 def body_names(x) {

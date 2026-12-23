@@ -410,7 +410,7 @@ namespace das {
         void ctxLeave () { if ( coder ) ctxLeaveImpl(); }
 
         static constexpr uint32_t getVersion () {
-            return 347;
+            return 348;
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;

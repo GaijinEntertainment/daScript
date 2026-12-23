@@ -472,7 +472,7 @@ namespace das {
 
         // find type alias name, and resolve it to type
         // within current context
-        TypeDeclPtr findAlias(const string &name, bool *constUnderDim = nullptr) const;
+        TypeDeclPtr findAlias(const string &name, bool *constUnderDim = nullptr, vector<const Module *> *homes = nullptr) const;
         TypeDecl * findGlobalAlias(const string &name) const;
 
         // run every visible module's variant macros through visitFn (visitIs/visitAs/visitSafeAs)

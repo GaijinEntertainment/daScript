@@ -246,13 +246,28 @@ namespace das {
         library.addModule(thisModule.get());
     }
 
-    TypeDecl * Program::makeTypeDeclaration(const LineInfo &at, const string &name, Module * perspective) {
+    void Program::recordTypeNames ( const vector<const Module *> & homes ) {
+        for ( auto home : homes ) usedTypeNameModules.insert(home);
+    }
+
+    // src/ast/ARCHITECTURE.md#program-scoped-symbol-state
+    TypeDecl * Program::makeTypeDeclaration ( const LineInfo & at, const string & name ) {
+        vector<const Module *> homes;
+        auto type = lookupTypeDeclaration(at, name, nullptr, homes);
+        recordTypeNames(homes);
+        return type;
+    }
+
+    TypeDecl * Program::lookupTypeDeclaration ( const LineInfo & at, const string & name, Module * perspective, vector<const Module *> & homes ) {
         das::vector<das::StructurePtr> structs;
         das::vector<das::AnnotationPtr> handles;
         das::vector<das::EnumerationPtr> enums;
         das::vector<das::TypeDeclPtr> aliases;
         das::vector<Module *> aliasHomes;
         if ( !perspective ) perspective = thisModule.get();
+        auto addHome = [&]( const Module * home ) {
+            if ( perspective==thisModule.get() && home && home!=perspective ) homes.push_back(home);
+        };
         library.findWithCallback(name, perspective, [&](Module * pm, uint64_t nameHash, Module * inWhichModule) {
             library.findStructure(structs, pm, nameHash, inWhichModule);
             library.findAnnotation(handles, pm, nameHash, inWhichModule);
@@ -295,6 +310,7 @@ namespace das {
             if ( structs.size()==1 ) {
                 auto pTD = new TypeDecl(structs.back());
                 pTD->at = at;
+                addHome(structs.back()->module);
                 return pTD;
             } else {
                 string candidates = describeCandidates(structs);
@@ -313,6 +329,7 @@ namespace das {
                     }
                     auto pTD = new TypeDecl(Type::tDistinct, at);
                     pTD->annotation = dann;
+                    addHome(dann->module);
                     if ( dann->underlyingType ) {
                         pTD->firstType = new TypeDecl(*dann->underlyingType);
                     }
@@ -322,6 +339,7 @@ namespace das {
                     auto pTD = new TypeDecl(Type::tHandle, at);
                     pTD->annotation = static_cast<TypeAnnotation *>(handles.back());
                     pTD->at = at;
+                    addHome(handles.back()->module);
                     return pTD;
                 } else {
                     error("not a handled type annotation "+name,"","",
@@ -339,6 +357,7 @@ namespace das {
                 auto pTD = new TypeDecl(enums.back());
                 pTD->enumType = enums.back();
                 pTD->at = at;
+                addHome(enums.back()->module);
                 return pTD;
             } else {
                 string candidates = describeCandidates(enums);
@@ -350,12 +369,7 @@ namespace das {
             if ( aliases.size()==1 ) {
                 auto pTD = new TypeDecl(*aliases.back());
                 pTD->at = at;
-                // src/ast/ARCHITECTURE.md#program-scoped-symbol-state
-                if ( perspective==thisModule.get() ) {
-                    for ( auto home : aliasHomes ) {
-                        if ( home!=perspective ) usedTypedefModules.insert(home);
-                    }
-                }
+                for ( auto home : aliasHomes ) addHome(home);
                 return pTD;
             } else {
                 string candidates = describeCandidates(aliases);

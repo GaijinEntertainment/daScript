@@ -1743,7 +1743,9 @@ namespace das
         static ExpressionPtr makeConst ( const LineInfo & at, const TypeDeclPtr & type, vec4f value );
         ExprLooksLikeCall * makeCall ( const LineInfo & at, const string & name );
         ExprLooksLikeCall * makeCall ( const LineInfo & at, const LineInfo & atEnd, const string & name );
-        TypeDecl * makeTypeDeclaration ( const LineInfo & at, const string & name, Module * perspective = nullptr );    // perspective defaults to thisModule
+        TypeDecl * makeTypeDeclaration ( const LineInfo & at, const string & name );
+        TypeDecl * lookupTypeDeclaration ( const LineInfo & at, const string & name, Module * perspective, vector<const Module *> & homes );    // null perspective is thisModule
+        void recordTypeNames ( const vector<const Module *> & homes );
         StructurePtr visitStructure(Visitor & vis, Structure *);
         EnumerationPtr visitEnumeration(Visitor & vis, Enumeration *);
         VariablePtr visitGlobalVariable(Visitor & vis, const VariablePtr & var);
@@ -1844,8 +1846,8 @@ namespace das
         das_map<CompilationError,int>   expectErrors;
         AnnotationArgumentList      options;
         CodeOfPolicies              policies;
-        das_hash_set<const Module *>    usedTypedefModules;     // src/ast/ARCHITECTURE.md#program-scoped-symbol-state
-        __forceinline bool isTypedefUsed ( const Module * mod ) const { return usedTypedefModules.find(mod) != usedTypedefModules.end(); }
+        das_hash_set<const Module *>    usedTypeNameModules;     // src/ast/ARCHITECTURE.md#program-scoped-symbol-state
+        __forceinline bool isTypeNameUsed ( const Module * mod ) const { return usedTypeNameModules.find(mod) != usedTypeNameModules.end(); }
         das_hash_set<string>        inScopePodLogged;
         vector<tuple<Module *,string,string,bool,LineInfo>> allRequireDecl;
         // compile-time inputs: (path, byte size, content hash, is source).

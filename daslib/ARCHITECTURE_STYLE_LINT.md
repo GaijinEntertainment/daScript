@@ -90,3 +90,12 @@ Companion to `ARCHITECTURE.md` in this folder. The rest of the lint family - per
   judged**, so `st030_report_requires` records verdicts in one walk and reports them in a
   later one. Reporting inside the deciding walk would fire on a member judged ahead of the
   used member that keeps the line.
+
+### A type name the tree no longer holds {#style-lint-type-names}
+
+`st029_check_requires` starts from the program's own record of the modules whose types its source
+wrote, read through `is_type_name_used`, and adds what the walk of the typed tree finds. The walk
+alone misses a name inside a folded `typeinfo` or a `static_if` branch that is not taken. The
+record is made by `Program::makeTypeDeclaration` (`src/ast/ast_program.cpp` (repo root)), and by
+inference where it turns a call into a type's constructor; a kind
+of type they stop recording turns the require that kind needs into a STYLE029 or STYLE030 finding.

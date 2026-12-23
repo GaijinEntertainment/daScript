@@ -5,7 +5,7 @@ require daslib/rtti
 require daslib/ast
 
 //! compiles the file named after `--` under the module cache and
-//! prints whether it names a typedef of the module named next;
+//! prints whether it names a type of the module named next;
 //! the compile-time log shows which modules the cache served
 [export]
 def main {
@@ -30,7 +30,7 @@ def main {
                 }
                 var used = false
                 program_for_each_module(program) $(mod) {
-                    used ||= mod.name == asked && is_typedef_used(program, mod)
+                    used ||= mod.name == asked && is_type_name_used(program, mod)
                 }
                 print("MC_TYPEDEF_USED {asked}={used}\n")
             }

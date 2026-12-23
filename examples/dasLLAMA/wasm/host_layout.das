@@ -1,7 +1,7 @@
 options gen2
 
-require jobque   // nolint:STYLE030 - JobStatus, Channel and LockBox appear only inside typeinfo
-require daslib/rtti   // nolint:STYLE030 - Context appears only inside typeinfo
+require jobque
+require daslib/rtti
 require daslib/fio
 require daslib/clargs
 

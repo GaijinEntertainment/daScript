@@ -361,8 +361,9 @@ namespace das {
         if (!typeNamedInLibrary(name)) {
             return nullptr;
         }
-        TypeDeclPtr mtd = program->makeTypeDeclaration(LineInfo(), name,
-            moduleScope.empty() ? nullptr : moduleScope.back());
+        vector<const Module *> homes;
+        TypeDeclPtr mtd = program->lookupTypeDeclaration(LineInfo(), name,
+            moduleScope.empty() ? nullptr : moduleScope.back(), homes);
         return (!mtd || mtd->isAlias()) ? nullptr : mtd;
     }
     static void collectAliasNames(const TypeDecl * type, vector<uint64_t> & names) {
@@ -407,7 +408,7 @@ namespace das {
         }
         return nullptr;
     }
-    TypeDeclPtr InferTypes::findAlias(const string &name, bool *constUnderDim) const {
+    TypeDeclPtr InferTypes::findAlias(const string &name, bool *constUnderDim, vector<const Module *> *homes) const {
         if (func) {
             for (auto &ast : assumeType) {
                 if (ast->alias == name) {
@@ -438,8 +439,9 @@ namespace das {
         if (!typeNamedInLibrary(name)) {
             return nullptr;
         }
-        TypeDeclPtr mtd = program->makeTypeDeclaration(LineInfo(), name,
-            moduleScope.empty() ? nullptr : moduleScope.back());
+        vector<const Module *> unasked;
+        TypeDeclPtr mtd = program->lookupTypeDeclaration(LineInfo(), name,
+            moduleScope.empty() ? nullptr : moduleScope.back(), homes ? *homes : unasked);
         return (!mtd || mtd->isAlias()) ? nullptr : mtd;
     }
 

@@ -15,7 +15,7 @@ require strings
 require daslib/strings_boost   // split / strip — the grid & params micro-format tokenizers
 require daslib/cmp
 require daslib/ast_cursor   // name_column - the whole-identifier read of a params= name in the grid/tg/requires/@span specs
-require das_metal   // nolint:STYLE030 — MetalBuffer/MetalComputeEncoder are referenced only inside qmacro_type(type<...>), which STYLE030 can't see; the require is load-bearing for macro-time type resolution
+require das_metal
 require dasllama_kernel_access   // the shared body-walk classifier (field mode) — @role's read/write axis is DERIVED
 
 // The dasLLAMA Metal kernel-dispatch lens. [metal_dispatch] reads a [metal_kernel] class's

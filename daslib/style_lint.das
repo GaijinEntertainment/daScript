@@ -38,7 +38,9 @@ module style_lint shared private
 //!   STYLE029 — non-public 'require X' used only for ONE module X re-exports — require it directly and drop X (skipped when ≥2 re-exports are used: aggregation facade; when X provides macros or [init]; or when X is a member of a 'require [group]', whose members are one unit)
 //!   STYLE030 — non-public 'require X' that is entirely unused:
 //!     no symbol from X (or anything it re-exports) is referenced;
-//!     drop it. Skipped when X provides any macro or an [init],
+//!     drop it. A name written as a type counts, also in typeinfo
+//!     or a compiled-out static_if.
+//!     Skipped when X provides any macro or an [init],
 //!     [finalize], [before_reload], [after_reload] or [live_command]
 //!     function, or only re-exports builtins used through it, or X
 //!     or its public re-export closure exports a symbol matching a
@@ -4509,11 +4511,12 @@ class StyleLintVisitor : AstVisitor {
         return false
     }
 
+    [arch(at="ARCHITECTURE_STYLE_LINT.md#style-lint-type-names")]
     def st029_check_requires(prog : ProgramPtr) : void {
         if (!analyze_requires || this_module == null) return
         let this_name = "{this_module.name}"
         program_for_each_module(prog) $(mod) {
-            if (is_typedef_used(prog, mod)) st029_note_module(mod)
+            if (is_type_name_used(prog, mod)) st029_note_module(mod)
         }
         var module_files : table<string>
         let primary = string(this_module.fileName)
