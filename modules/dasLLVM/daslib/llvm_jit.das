@@ -8741,9 +8741,8 @@ def public reset_codegen_accumulators() {
 
 // The one pipeline-string truth for both the in-place optimize below and the split parallel emit.
 def public opt_pipeline_string(opt_level : uint; size_level : uint; sanitize : JitSanitize) : string {
-    let opt = (size_level >= 2u ? "default<Oz>"
-             : (size_level == 1u ? "default<Os>"
-                                 : "default<O{opt_level:d}>"))
+    //! a size build is `O2` over functions `mark_size_build` marked
+    let opt = "default<O{size_level > 0u ? 2u : opt_level:d}>"
     //! the sanitizer instruments the optimized IR, where clang runs it too; undefined adds the IR-level
     //! bounds check, which reads object sizes off allocas, globals and the allocsize heap helpers
     return "{opt}{sanitize.address ? ",asan" : ""}{sanitize.undefined ? ",function(bounds-checking<rt-abort>)" : ""}"
@@ -8954,6 +8953,7 @@ def public run_pass_pipeline(target : JitTarget; opt_level : uint; size_level : 
     with_default_target_machine(target, opt_level,
                                 use_host_cpu, in_memory) $(targetMachine : LLVMTargetMachineRef) {
         stamp_module_target(g_mod, targetMachine)
+        mark_size_build(g_mod, size_level)
         if (sanitize.address) {
             mark_sanitize_address(g_mod)
         }
