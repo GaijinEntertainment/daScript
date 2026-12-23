@@ -298,8 +298,9 @@ def private jit_setup_cop(var cop : CodeOfPolicies; input : string; tool : JitTo
         } else {
             cop.jit_dll_mode = true
         }
+        let object_name = "{tool.aot_object_prefix}_{replace(input, "/", "_")}"
         var out_path = ((tool.aot_object && !empty(tool.aot_object_prefix))
-            ? "{dir_name(input)}/_llvm_aot_generated/{tool.aot_object_prefix}_{replace(input, "/", "_")}"
+            ? to_generic_path(path_join(dir_name(input), "_llvm_aot_generated/{object_name}"))
             : tool.output)
         if (!empty(tool.lib_output_dir)) {
             let stem = (base_name(input) |> split("."))[0]

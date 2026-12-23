@@ -292,18 +292,19 @@ def save_processed(asset : ProcessedAsset; path : string; shared_directory : str
     if (!processed_valid(asset)){return false}
     if (ends_with(path, ".das_glb")){return save_binary_file(path, asset)}
     if (!ends_with(path, ".das_gltf")){return false}
-    let dir = dir_name(path)
+    let parent = dir_name(path)
+    let dir = empty(parent) ? "." : parent
     var manifest = ProcessedManifest(version = DAS_GLTF_VERSION, key = asset.key, geometry = "{asset.key}.das_mesh")
     var geometry <- clone(asset); delete geometry.images
-    var ok = save_binary_file("{dir}/{manifest.geometry}", geometry); delete geometry
+    var ok = save_binary_file(path_join(dir, manifest.geometry), geometry); delete geometry
     manifest.textures |> reserve(length(asset.images))
     for (image in asset.images){
         let storage = empty(shared_directory) ? dir : shared_directory
-        let destination = "{storage}/textures/{image.key}.das_tex"
+        let destination = path_join(storage, "textures/{image.key}.das_tex")
+        if (!save_binary_file(destination, image)){ok = false; break}
         var error : string; let file = relative(destination, dir, error)
         if (!empty(error) || empty(file)){ok = false; break}
         manifest.textures |> push(file)
-        if (!save_binary_file(destination, image)){ok = false}
     }
     if (ok){ok = fwrite(path, sprint_json(manifest, false))}
     delete manifest; return ok
@@ -317,10 +318,10 @@ def load_processed(path : string) : ProcessedAsset {
         var m : ProcessedManifest
         if (sscan_json(fread(path), m) && m.version == DAS_GLTF_VERSION){
             let dir = dir_name(path)
-            fopen("{dir}/{m.geometry}", "rb") $(f){if (f != null){ok = fload(f, out)}}
+            fopen(path_join(dir, m.geometry), "rb") $(f){if (f != null){ok = fload(f, out)}}
             if (ok && out.key == m.key){out.images |> reserve(length(out.images) + length(m.textures)); for (file in m.textures){
                 var image : BlockTexture; var loaded = false
-                fopen("{dir}/{file}", "rb") $(f){if (f != null){loaded = fload(f, image)}}
+                fopen(path_join(dir, file), "rb") $(f){if (f != null){loaded = fload(f, image)}}
                 if (!loaded){ok = false}; out.images |> emplace(image)
             }}else{ok = false}
         }

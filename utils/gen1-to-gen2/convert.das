@@ -282,7 +282,7 @@ def public compiles_as_gen2(near : string; text : string; var issues_out : strin
     //! It goes through a file beside the original rather than through `compile`, because the
     //! text-only entry gets no module group and would report daslib's own generics as missing.
     //! The scratch file is removed either way.
-    let probe = "{dir_name(near)}/.gen2_verify_{base_name(near)}"
+    let probe = to_generic_path(path_join(dir_name(near), ".gen2_verify_{base_name(near)}"))
     if (!fwrite(probe, text)) {
         issues_out = "could not write {probe}"
         return false

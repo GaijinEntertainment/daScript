@@ -109,3 +109,24 @@ def test_crlf_input(t : T?) {
         }
     }
 }
+
+
+[test(description = "the gen2 check of a file named without a folder finds the modules beside it and leaves nothing behind")]
+def test_gen2_check_of_a_bare_name(t : T?) {
+    var terr = ""
+    let root = create_temp_directory("das_gen2_bare_", terr)
+    t |> success(!empty(root), "temp dir created: {terr}")
+    return if (empty(root))
+    let module_text = "options gen2\nmodule beside\ndef public one : int => 1\n"
+    t |> success(fwrite(path_join(root, "beside.das"), module_text))
+    let text = ("options gen2\nrequire beside\n[export]\n" +
+        "def main() \{\n    print(\"\{one()\}\")\n\}\n")
+    let saved_cwd = getcwd()
+    t |> success(chdir(root), "enter the folder")
+    var issues = ""
+    let ok = compiles_as_gen2("main.das", text, issues)
+    t |> success(chdir(saved_cwd), "leave the folder")
+    t |> success(ok, issues)
+    t |> success(!fexist(path_join(root, ".gen2_verify_main.das")), "the scratch file is gone")
+    t |> success(rmdir_rec(root))
+}

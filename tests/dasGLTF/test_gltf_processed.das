@@ -172,3 +172,40 @@ def required_unlit_material_loads_and_survives_processing(t : T?) {
     }
     delete scene
 }
+
+[test(description = "a manifest saved and loaded by its bare name keeps its geometry and textures beside it")]
+def test_bare_manifest_name(t : T?) {
+    let made = create_temp_directory_result("gltf_bare_name")
+    if (!(made is value)) {
+        t |> failure("create the asset directory")
+        return
+    }
+    let work_dir = unsafe(made.value)
+    var raw <- load_gltf("{get_das_root()}/tests/dasGLTF/models/Box.glb")
+    var pixels <- [for (i in range(64)); uint8(i * 4)]
+    raw.images |> emplace(GltfImage(width = 4, height = 4, pixels <- pixels))
+    raw.textures |> push(GltfTexture(image = 0))
+    var cooked <- process_gltf(raw, "bare", ProcessingProfile(texture_cache = ""))
+    t |> equal(length(cooked.images), 1, "the asset carries a texture")
+    let saved_cwd = getcwd()
+    t |> success(chdir(work_dir), "enter the asset directory")
+    let saved = save_processed(cooked, "bare.das_gltf")
+    var restored = false
+    try {
+        var loaded <- load_processed("bare.das_gltf")
+        restored = hash(loaded) == hash(cooked)
+        delete loaded
+    } recover {
+        restored = false
+    }
+    t |> success(chdir(saved_cwd), "leave the asset directory")
+    t |> success(saved, "save by bare name")
+    t |> success(restored, "the same asset loads by bare name")
+    t |> success(fexist(path_join(work_dir, "{cooked.key}.das_mesh")),
+        "geometry beside the manifest")
+    t |> success(fexist(path_join(work_dir, "textures")), "textures beside the manifest")
+    delete raw
+    delete cooked
+    let removed = rmdir_rec_result(work_dir)
+    t |> success(removed is value && unsafe(removed.value), "remove the asset directory")
+}
