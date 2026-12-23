@@ -65,7 +65,8 @@ static inline constexpr void _wymum_const(uint64_t *A, uint64_t *B){
   *A=(uint64_t)r; *B=(uint64_t)(r>>64);
   #endif
 #else
-  uint64_t ha=*A>>32, hb=*B>>32, la=(uint32_t)*A, lb=(uint32_t)*B, hi=0, lo=0;
+  uint64_t a=*A, b=*B;
+  uint64_t ha=a>>32, hb=b>>32, la=(uint32_t)a, lb=(uint32_t)b, hi=0, lo=0;
   uint64_t rh=ha*hb, rm0=ha*lb, rm1=hb*la, rl=la*lb, t=rl+(rm0<<32), c=t<rl;
   lo=t+(rm1<<32); c+=lo<t; hi=rh+(rm0>>32)+(rm1>>32)+c;
   #if(WYHASH_CONDOM>1)
