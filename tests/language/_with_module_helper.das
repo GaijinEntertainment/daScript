@@ -29,3 +29,18 @@ enum private SecretEnum {
 typedef private SecretAlias = int
 
 typedef private SecretOption = Option<int>
+
+var public default_source = 11
+
+[sideeffects]
+def public default_from_call() : int => default_source + 2
+
+def public default_target(x : int) : int => x + 14
+
+def public default_reads_global(value : int = default_source) : int => value
+
+def public default_calls_function(value : int = default_from_call()) : int => value
+
+def public default_address(f : function<(x : int) : int> = @@default_target) : int => invoke(f, 0)
+
+def public default_of_generic(key; value : int = default_source) : int => value

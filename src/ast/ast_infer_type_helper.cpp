@@ -788,6 +788,34 @@ namespace das {
         }
         return nullptr;
     }
+    void InferTypes::bindNames(Expression *expr) const {
+        struct BindNames : Visitor {
+            const Module *thisModule;
+            BindNames(const Module *m) : thisModule(m) {}
+            string bound(const Module *owner, const string &target) const {
+                return (owner == thisModule ? "__" : owner->name) + "::" + target;
+            }
+            virtual void preVisit(ExprVar *var) override {
+                Visitor::preVisit(var);
+                if (var->variable && var->isGlobalVariable()) {
+                    var->name = bound(var->variable->module, var->variable->name);
+                }
+            }
+            virtual void preVisit(ExprCall *call) override {
+                Visitor::preVisit(call);
+                if (call->func && !call->func->fromGeneric) {
+                    call->name = bound(call->func->module, call->func->name);
+                }
+            }
+            virtual void preVisit(ExprAddr *addr) override {
+                Visitor::preVisit(addr);
+                if (addr->func && !addr->func->fromGeneric) {
+                    addr->target = bound(addr->func->module, addr->func->name);
+                }
+            }
+        } bind(thisModule);
+        expr->visit(bind);
+    }
     ExpressionPtr InferTypes::promoteToProperty(ExprVar *expr, ExpressionPtr right) {
         if (with.empty())
             return nullptr;
