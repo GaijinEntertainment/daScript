@@ -3920,8 +3920,8 @@ namespace das
         template <size_t N>
         __forceinline MangledNameOut & operator << ( const char (&v)[N] ) { put(v, N - 1); return *this; }
         MangledNameOut & operator << ( const string & v ) { put(v.data(), v.size()); return *this; }
-        MangledNameOut & operator << ( int32_t v ) { auto t = std::to_string(v); put(t.data(), t.size()); return *this; }
-        MangledNameOut & operator << ( uint64_t v ) { auto t = std::to_string(v); put(t.data(), t.size()); return *this; }
+        MangledNameOut & operator << ( int32_t v ) { auto t = to_string(v); put(t.data(), t.size()); return *this; }
+        MangledNameOut & operator << ( uint64_t v ) { auto t = to_string(v); put(t.data(), t.size()); return *this; }
     };
     }
 
