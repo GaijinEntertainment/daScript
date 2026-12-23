@@ -208,7 +208,7 @@ namespace das {
                 if ( chunks[i] ) chunks[i]->beforeGC();
             }
         }
-        // src/misc/ARCHITECTURE.md#empty-deck-release
+        // src/misc/ARCHITECTURE_HEAP.md#empty-deck-release
         void dropEmptyDecks ( DeckRelease release ) {
             for ( int i=0; i!=DAS_MAX_SHOE_CUNKS; ++i ) {
                 Deck ** link = &chunks[i];
@@ -346,6 +346,7 @@ namespace das {
         uint64_t                alignMask;
         uint64_t                totalAllocated;
         uint64_t                maxAllocated;
+        uint64_t                bigStuffBytes = 0;
         uint64_t                initialSize = 0;
         uint32_t                maxShoeAllocation = DAS_MAX_SHOE_ALLOCATION;
         bool                    trackAllocations = false;
