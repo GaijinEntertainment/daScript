@@ -1,0 +1,144 @@
+options gen2
+options persistent_heap
+options stack = 524288
+options _dasllama_internal = true
+
+require dastest/testing_boost public
+require dasllama/dasllama
+require dasllama/dasllama_cuda_pick
+require dasllama/dasllama_kqformat
+require ?cuda _cuda_mul_cells
+require daslib/cmp
+require strings
+require ?cuda dasllama/dasllama_cuda_mul
+require ?cuda dasllama/dasllama_gemm_schema   // dev_rows_bytes
+
+// What the CUDA multiply picker answers on any box; `_cuda_mul_cells.das` runs each form it names on a card.
+
+let private CARDS <- [CudPicks(), CudPicks(cores = 36l, fp4 = true, split_bytes = 32l), CudPicks(cores = 170l, fp4 = true, split_bytes = 256l), CudPicks(cores = 60l, use_bytes = 0l)]
+let private KERNELS <- [CudHas(), CudHas.bytes | CudHas.cores, CudHas.bytes | CudHas.bytes_sums, CudHas.bytes | CudHas.bytes_unsure, CudHas.fp4]
+
+[test(description = "Every window gets a plan whose tiles cover its rows and whose shares cover a row of x")]
+def test_window_plans(t : T?) {
+    for (box in CARDS) {
+        for (has in KERNELS) {
+            for (f in [KqFmt.q8, KqFmt.k4]) {
+                for (d in [16l, 512l, 1024l, 17408l]) {
+                    for (n in [256l, 1024l, 3584l, 5120l]) {
+                        for (rows in range64(1l, 300l)) {
+                            let p = pick_cud_mul(CudAsk(fmt = f, has = has, d = d, n = n, rows = rows), box)
+                            let grid = (d + 127l) / 128l * ((p.rows + p.tile - 1l) / p.tile) * p.ways
+                            let whole = p.ways == 1l || (p.share * p.ways >= n && p.share * (p.ways - 1l) < n && p.share % 256l == 0l)
+                            let room = p.ways == 1l ? 0ul : uint64(p.ways * p.rows * d) * 4ul
+                            if (p.rows < rows || p.rows > (rows + 127l) / 128l * 128l || p.groups != grid || !whole || p.partial != room || uint(p.x) == 0u) {
+                                t |> failure("{f} {has}, {rows} rows of {n} by {d} on {box}: {p}")
+                                return
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+[test(description = "A step's rows go to the tensor cores from five up, where the format and the width have a kernel")]
+def test_step_plans(t : T?) {
+    let ask = CudAsk(fmt = KqFmt.k4, has = CudHas.cores, d = 512l, n = 2048l, step = true)
+    let forms <- [for (rows in [1l, 4l, 5l, 16l, 17l, 64l, 65l]); pick_cud_mul(CudAsk(fmt = ask.fmt, has = ask.has, d = ask.d, n = ask.n, step = true, rows = rows), CudPicks()).form]
+    t |> equal(forms, [CudForm.gemv, CudForm.walk8, CudForm.cores16, CudForm.cores16, CudForm.cores32, CudForm.cores32, CudForm.none])
+    let narrow = pick_cud_mul(CudAsk(fmt = KqFmt.k4, has = CudHas.cores, d = 512l, n = 1024l, step = true, rows = 8l), CudPicks())
+    t |> equal(narrow.form, CudForm.walk8)
+    t |> equal(narrow.missing, CudHas())
+    let bare = pick_cud_mul(CudAsk(fmt = KqFmt.k2, d = 512l, n = 2048l, step = true, rows = 8l), CudPicks())
+    t |> equal(bare.form, CudForm.walk8)
+    t |> equal(bare.missing, CudHas.cores)
+}
+
+[test(description = "A window without its tensor core kernel says which one is missing, and one with it says nothing")]
+def test_missing_words(t : T?) {
+    let four = CudAsk(fmt = KqFmt.nv4, has = CudHas.fp4, d = 512l, n = 1024l, rows = 200l)
+    t |> equal(pick_cud_mul(four, CudPicks(fp4 = true)).form, CudForm.fp4)
+    t |> equal(pick_cud_mul(four, CudPicks(fp4 = true)).missing, CudHas())
+    t |> equal(pick_cud_mul(four, CudPicks()).form, CudForm.tiles)
+    t |> equal(pick_cud_mul(four, CudPicks()).missing, CudHas.fp4)
+    let off = pick_cud_mul(four, CudPicks(fp4 = true, use_bytes = 0l))
+    t |> equal(off.form, CudForm.tiles, "DASLLAMA_CUDA_MMQ=0 turns the FP4 window off")
+    t |> equal(off.missing, CudHas(), "a kernel turned off is not a missing one")
+    let bare = CudAsk(fmt = KqFmt.k6, d = 512l, n = 1024l, rows = 200l)
+    t |> equal(pick_cud_mul(bare, CudPicks()).missing, CudHas.bytes)
+    t |> equal(pick_cud_mul(CudAsk(fmt = KqFmt.k6, d = 512l, n = 1024l, rows = 20l), CudPicks()).missing, CudHas())
+    t |> equal(length(cud_missing_words(CudHas.fp4 | CudHas.bytes | CudHas.cores)), 3)
+    t |> equal(length(cud_missing_words(CudHas())), 0)
+}
+
+[test(description = "A shape or a format no kernel serves gets no plan: a driver refuses it at load")]
+def test_no_plan(t : T?) {
+    for (a in [CudAsk(fmt = KqFmt.q8, d = 512l, n = 300l, rows = 1l, step = true), CudAsk(fmt = KqFmt.q8, d = 512l, n = 288l, rows = 1l),
+               CudAsk(fmt = KqFmt.k4, d = 512l, n = 288l, rows = 1l, step = true), CudAsk(fmt = KqFmt.q8, d = 512l, n = 512l),
+               CudAsk(fmt = KqFmt.mx4, d = 512l, n = 512l, rows = 1l), CudAsk(fmt = KqFmt.mlx4, d = 512l, n = 512l, rows = 1l)]) {
+        t |> equal(pick_cud_mul(a, CudPicks()).form, CudForm.none, "{a}")
+    }
+}
+
+[test(description = "A row wider than the norm kernels keep in shared memory is refused, with its width")]
+def test_wide_norm(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        t |> equal(refuse_norm(5120l), "")
+        t |> equal(refuse_norm(8192l), "")
+        t |> success(refuse_norm(8193l) |> find("8193") >= 0)
+    } else {
+        t->skip("a build with no CUDA")
+    }
+}
+
+[test(description = "Planes of one format lie side by side in their block, each on a 16-byte line, and none over another")]
+def test_plane_places(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        var sizes : array<tuple<fmt : KqFmt; d : int64; n : int64>>
+        for (d in [3l, 100l, 64l]) {
+            sizes |> push_from([for (f in cud_formats()); (fmt = f, d = d, n = 512l)])
+        }
+        let lay <- lay_cud_planes(sizes)
+        var spans : array<tuple<at : uint64; bytes : uint64>>
+        spans |> reserve(length(lay.planes) * 2)
+        for (p in lay.planes) {
+            let bytes = dev_rows_bytes(p.fmt, p.n, p.d)
+            spans |> push((at = p.quants, bytes = uint64(bytes.q)))
+            spans |> push((at = p.scales, bytes = uint64(bytes.s)))
+        }
+        sort(spans) <| cmp_by(_.at)
+        var end = 0ul
+        for (s in spans) {
+            t |> success(s.at % 16ul == 0ul && s.at >= end, "{int64(s.bytes)} bytes at {int64(s.at)}, the ones ahead end at {int64(end)}")
+            end = s.at + s.bytes
+        }
+        t |> success(lay.bytes >= end)
+        let q <- [for (p in lay.planes); int64(p.quants); where p.fmt == KqFmt.q8]
+        t |> equal(q, [0l, 4096l, 57344l])                      // 48 blocks, then 1600: whole 128s of 32 bytes each
+    } else {
+        t->skip("a build with no CUDA")
+    }
+}
+
+[test(description = "Every format's planes multiply a step's rows and a window's on a card, each way the picker names, to the CPU's sums", timeout = 240)]
+def test_cud_formats(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        if (cud_init()) {
+            run_cud_formats(t)
+            return
+        }
+    }
+    t->skip("no CUDA card")
+}
+
+[test(description = "A feed-forward block of the shared launches keeps to the CPU's floats, over the formats that read x in different forms", timeout = 240)]
+def test_cud_blocks(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        if (cud_init()) {
+            run_cud_blocks(t)
+            return
+        }
+    }
+    t->skip("no CUDA card")
+}

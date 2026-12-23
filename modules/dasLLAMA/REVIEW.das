@@ -322,7 +322,7 @@ var private GPU_ROLES_VULKAN <- {
 var private GPU_ROLES_CUDA <- {
     "classes", "classes_front", "classes_blocks", "classes_asr", "common", "dispatch", "decode", "stream", "rail",
     "tower", "tower_seat", "tower_audio", "tower_whisper", "tower_fc", "tower_zap", "tower_g4a", "asr_dec", "asr_dec_fc", "mtp_gemma",
-    "classes_rows", "classes_dflash", "dflash", "classes_tts", "tts", "nmt"
+    "classes_rows", "classes_dflash", "dflash", "classes_tts", "tts", "nmt", "pick", "mul"
 }
 
 // the fastmath default, mechanically: a [metal_kernel] or [cuda_kernel] declaring fastmath=false reds unless
