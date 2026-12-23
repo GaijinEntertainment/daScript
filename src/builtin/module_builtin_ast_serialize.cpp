@@ -4487,7 +4487,8 @@ namespace das {
     AstSerializerState * ast_create_deserializer ( const TArray<uint8_t> & data ) {
         auto state = new AstSerializerState();
         state->storage = make_unique<SerializationStorageVector>();
-        state->storage->buffer.assign(data.data, data.data + data.size);
+        auto bytes = (const uint8_t *) data.data;
+        state->storage->buffer.assign(bytes, bytes + data.size);
         state->serializer = make_unique<AstSerializer>(state->storage.get(), false);
         return state;
     }
