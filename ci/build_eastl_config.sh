@@ -6,7 +6,7 @@
 #   ci/build_eastl_config.sh [pc|no_fileio]
 #
 #   DAGOR_ROOT   existing DagorEngine checkout; without it a sparse one is made
-#                into .dagor_headers (only the four dirs the config needs)
+#                into .dagor_headers (only the dirs the config needs)
 #   BUILD_DIR    build dir (default build_eastl_<variant>)
 #   EXTRA_FLAGS  extra compiler flags
 #
@@ -60,7 +60,7 @@ if [ -z "${DAGOR_ROOT:-}" ]; then
     git clone --depth 1 --filter=blob:none --sparse \
       https://github.com/GaijinEntertainment/DagorEngine.git "$DAGOR_ROOT"
     git -C "$DAGOR_ROOT" sparse-checkout set \
-      prog/1stPartyLibs/dag prog/3rdPartyLibs/eastl prog/3rdPartyLibs/ska_hash_map prog/dagorInclude/util
+      prog/1stPartyLibs/dag prog/3rdPartyLibs/eastl prog/3rdPartyLibs/ska_hash_map prog/dagorInclude/util prog/3rdPartyLibs/fmt
   fi
 fi
 
@@ -92,7 +92,7 @@ CC=$CC CXX=$CXX cmake -S "$DAS_ROOT" -B "$BUILD_DIR" -G Ninja \
   -DDAS_AOT_EXAMPLES_DISABLED=ON \
   -DDAS_STRICT_ALIASING=ON \
   -DDAS_CONFIG_INCLUDE_DIR="$DAS_ROOT/cmake/das_config_eastl" \
-  -DCMAKE_CXX_FLAGS="-isystem $EASTL_INC -isystem $STAGE $EXTRA_FLAGS" \
+  -DCMAKE_CXX_FLAGS="-I$DAGOR_ROOT/prog/3rdPartyLibs/fmt/include -isystem $EASTL_INC -isystem $STAGE $EXTRA_FLAGS" \
   -DCMAKE_CXX_STANDARD_LIBRARIES="$EASTL_LIB"
 
 # The pc variant builds daslang_static, not daslang: dagor links daScript as a

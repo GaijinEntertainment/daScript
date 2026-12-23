@@ -489,7 +489,7 @@ namespace das
     template <typename TT>
     fast_float::from_chars_result real_from_chars ( const char * b, const char * e, TT & value ) {
         auto res = fast_float::from_chars(b, e, value);
-#if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
+#if (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__) || defined(_M_FP_FAST)
         const bool negative = b!=e && *b=='-';
         const char * name = b + negative;
         if ( res.ec==std::errc() && is_alpha(*name) ) {
