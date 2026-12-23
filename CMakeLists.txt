@@ -2555,6 +2555,8 @@ install(DIRECTORY ${PROJECT_SOURCE_DIR}/examples/
     # they must never ride into a release bundle
     PATTERN "*.sf2" EXCLUDE
 )
+set_property(GLOBAL APPEND PROPERTY DAS_ARCH_EXTRACT_SPECS
+    "examples/dasLLAMA|examples/dasLLAMA|${DAS_INSTALL_EXAMPLESDIR}/dasLLAMA")
 
 # The SDK's copy of the standalone examples' build: same four targets, driven by
 # find_package(DAS) instead of in-tree targets.
