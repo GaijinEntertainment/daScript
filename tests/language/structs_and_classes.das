@@ -2190,3 +2190,34 @@ def test_persistent_new_with_an_initializer(t : T?) {
     persistent_box_seed = 7
     t |> equal(new_and_delete_a_persistent_box(), 1019)
 }
+
+struct LateDefault {
+    a : int
+}
+
+def late_default_make() => new LateDefault()
+
+def LateDefault(x : int = late_default_pick(late_default_pick(7))) : LateDefault {
+    var made : LateDefault
+    made.a = x
+    return made
+}
+
+def late_default_pick(x : auto) => x
+
+class LateDefaultBase {
+    def static kind_of(n : int) => "base"
+}
+
+class LateDefaultDerived : LateDefaultBase {
+    def call_kind_of() => kind_of(5)
+    def static kind_of(n : int; tag : int = late_default_pick(late_default_pick(1))) => "derived"
+}
+
+[test(description = "a constructor or a static method whose default argument resolves on a later pass is still the one called")]
+def test_default_argument_resolved_late(t : T?) {
+    t |> equal(late_default_make().a, 7)
+    t |> equal(LateDefault().a, 7)
+    var derived = new LateDefaultDerived()
+    t |> equal(derived->call_kind_of(), "derived")
+}

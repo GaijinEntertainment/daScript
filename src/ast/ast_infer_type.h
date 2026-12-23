@@ -320,7 +320,6 @@ namespace das {
         vector<size_t> assumeStack;
         vector<size_t> assumeTypeStack;
         vector<bool> inFinally;
-        vector<Function *> inInfer;
         ExprReturn * oneReturn;
         int32_t returnCount = 0;
         bool canFoldResult = true;
@@ -377,6 +376,7 @@ namespace das {
         int32_t consumeDepth = 0;
         bool   fatalAliasLoop = false;
         bool   inArgumentInit = false;
+        bool   argumentInitHadType = false;
         int32_t callDepth = 0;
         int32_t inferDepth = 0;
         mutable uint32_t pendingCandidateCount = 0;
@@ -431,6 +431,7 @@ namespace das {
     public:
         vector<FunctionPtr> extraFunctions;
         das_hash_map<Function *, vector<Function *>> resultWaiters;
+        das_hash_set<Function *> awaitedDefaults;
         vector<Function *> resolvedResults;
         bool generatorFinalizerStale = false;
         das_hash_set<const Function *> visitedFunctions;
@@ -579,6 +580,8 @@ namespace das {
         bool findPipedNamedLanding(Function *pFn, const vector<TypeDeclPtr> &nonNamedTypes, const vector<MakeFieldDeclPtr> &arguments, bool inferAuto, int &blockParam, int &padCount) const;
         void findMatchingPipedNamedFunctionsAndGenerics(MatchingFunctions &resultFunctions, MatchingFunctions &resultGenerics, const string &name, const vector<TypeDeclPtr> &nonNamedTypes, const vector<MakeFieldDeclPtr> &arguments, bool visCheck, das_hash_map<Function *, pair<int, int>> &landing) const;
         ExpressionPtr tryPipedNamedCallPadding(ExprNamedCall *expr, const vector<TypeDeclPtr> &nonNamedTypes, MatchingFunctions &ambiguousFunctions);
+        ExpressionPtr expandDefaultArgument(Function *fn, size_t index, const LineInfo &at);
+        bool expandDefaultArguments(Function *fn, size_t from, size_t to, const LineInfo &at, vector<ExpressionPtr> &arguments);
         vector<ExpressionPtr> demotePipedNamedCallArguments(ExprNamedCall *expr, const FunctionPtr &pFn, int blockParam);
         ExpressionPtr demoteNamedArgValue(MakeFieldDecl *arg) const;
 
@@ -1034,7 +1037,7 @@ namespace das {
         virtual ExpressionPtr visitLooksLikeCallArg(ExprLooksLikeCall *call, Expression *arg, bool last) override;
         // ExprNamedCall
         virtual bool canVisitNamedCall(ExprNamedCall *call) override;
-        vector<ExpressionPtr> demoteCallArguments(ExprNamedCall *expr, const FunctionPtr &pFn);
+        bool demoteCallArguments(ExprNamedCall *expr, const FunctionPtr &pFn, vector<ExpressionPtr> &newCallArguments);
         ExpressionPtr demoteCall(ExprNamedCall *expr, const FunctionPtr &pFn);
         virtual void preVisit(ExprNamedCall *call) override;
         virtual MakeFieldDeclPtr visitNamedCallArg(ExprNamedCall *call, MakeFieldDecl *arg, bool last) override;
