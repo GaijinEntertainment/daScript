@@ -719,9 +719,12 @@ namespace das {
         }
         return scope + "::" + owner->name + "`" + methodName;
     }
+    static bool isPendingWith(const ExprWith *expr) {
+        return expr->with && (!expr->with->type || expr->with->type->isAliasOrExpr());
+    }
     bool InferTypes::nameMayBindLater(const string &name) const {
         for (auto eW : with) {
-            if (eW->with && (!eW->with->type || eW->with->type->isAliasOrExpr())) return true;
+            if (isPendingWith(eW)) return true;
         }
         for (auto &scope : loop) {
             if (!scope->rtti_isFor()) continue;
@@ -765,10 +768,14 @@ namespace das {
         }
         return classes.size() == 1 ? classes.back() : nullptr;
     }
-    ExprWith *InferTypes::hasMatchingWith(const string &fieldName) const {
+    ExprWith *InferTypes::hasMatchingWith(const string &fieldName, bool *pending) const {
         for (auto it = with.rbegin(), its = with.rend(); it != its; ++it) {
             auto eW = *it;
             if (!eW->with) continue;    // module flavor opens no field scope
+            if (isPendingWith(eW)) {
+                if (pending) *pending = true;
+                return nullptr;
+            }
             if (auto eWT = eW->with->type) {
                 StructurePtr pSt = nullptr;
                 if (eWT->isStructure()) {
@@ -816,8 +823,13 @@ namespace das {
         } bind(thisModule);
         expr->visit(bind);
     }
+    ExpressionPtr InferTypes::cloneWithObject(ExprWith *expr) const {
+        auto object = expr->with->clone();
+        bindNames(object);
+        return object;
+    }
     ExpressionPtr InferTypes::promoteToProperty(ExprVar *expr, ExpressionPtr right) {
-        if (with.empty())
+        if (with.empty() || expr->name.find("::") != string::npos)
             return nullptr;
         PropertyProbe probe;
         probe.fnName = right ? ".`" + expr->name + "`clone" : ".`" + expr->name;
@@ -829,6 +841,7 @@ namespace das {
         for (auto it = with.rbegin(), its = with.rend(); it != its; ++it) {
             auto eW = *it;
             if (!eW->with) continue;    // module flavor opens no field scope
+            if (isPendingWith(eW)) return nullptr;
             if (auto eWT = eW->with->type) {
                 StructurePtr pSt = nullptr;
                 if (eWT->isStructure()) {
@@ -837,7 +850,7 @@ namespace das {
                     pSt = eWT->firstType->structType;
                 }
                 if (pSt) {
-                    auto withValue = eW->with->clone();
+                    auto withValue = cloneWithObject(eW);
                     if (eWT->isPointer()) {
                         if (auto opE = tryPropertyThroughDeref(probe, expr->at, withValue, right))
                             return opE;
