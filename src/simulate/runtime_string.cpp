@@ -11,34 +11,6 @@
 #include "misc/include_fmt.h"
 #include "daScript/misc/float2string.h"
 
-#if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
-
-namespace das {
-    struct NonFinite {
-        bool nan;
-        bool negative;
-    };
-}
-
-template <> struct fmt::formatter<das::NonFinite> {
-    detail::dynamic_format_specs<> specs;
-    template <typename ParseContext>
-    FMT_CONSTEXPR auto parse ( ParseContext & ctx ) -> const char * {
-        return parse_format_specs(ctx.begin(), ctx.end(), specs, ctx, detail::type::double_type);
-    }
-    template <typename FormatContext>
-    auto format ( das::NonFinite value, FormatContext & ctx ) const -> decltype(ctx.out()) {
-        auto resolved = specs;
-        detail::handle_dynamic_spec<detail::width_checker>(resolved.width, resolved.width_ref, ctx);
-        detail::handle_dynamic_spec<detail::precision_checker>(resolved.precision, resolved.precision_ref, ctx);
-        auto real = detail::parse_float_type_spec(resolved);
-        real.sign = value.negative ? sign::minus : resolved.sign==sign::minus ? sign::none : resolved.sign;
-        return detail::write_nonfinite(ctx.out(), value.nan, resolved, real);
-    }
-};
-
-#endif
-
 namespace das
 {
 
@@ -108,17 +80,59 @@ namespace das
         return fmt::format_to_n(buf, size, fmt::runtime(ffmt), value);
     }
 
-#if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
+#if (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__) || defined(_M_FP_FAST)
+
+    static bool isAlign ( char ch ) { return ch=='<' || ch=='>' || ch=='^'; }
+
+    static size_t utf8Length ( char ch ) {
+        auto byte = uint8_t(ch);
+        return byte<0xC0 ? 1 : byte<0xE0 ? 2 : byte<0xF0 ? 3 : 4;
+    }
+
+    static fmt::format_to_n_result<char *> format_nonfinite ( char * buf, size_t size, const char * ffmt, bool nan, bool negative ) {
+        format_value<double>(buf, size, ffmt, 0.0);
+        const char * colon = strchr(ffmt, ':');
+        const char * spec = colon ? colon + 1 : "}";
+        const char * end = spec + strcspn(spec, "}");
+        char layout[80] = "{:";
+        char * to = layout + 2;
+        size_t fill = min(utf8Length(*spec), size_t(end - spec));
+        bool aligned = true;
+        if ( isAlign(spec[fill]) ) {
+            if ( *spec!='0' ) to = copy(spec, spec + fill, to);
+            *to++ = spec[fill];
+            spec += fill + 1;
+        } else if ( isAlign(*spec) ) {
+            *to++ = *spec++;
+        } else {
+            aligned = false;
+        }
+        char text[5];
+        char * name = text;
+        if ( negative ) *name++ = '-';
+        else if ( *spec=='+' || *spec==' ' ) *name++ = *spec;
+        if ( *spec=='+' || *spec=='-' || *spec==' ' ) ++spec;
+        if ( *spec=='#' ) ++spec;
+        if ( *spec=='0' ) {
+            if ( !aligned ) *to++ = '>';
+            ++spec;
+        }
+        while ( *spec>='0' && *spec<='9' ) *to++ = *spec++;
+        *to++ = '}'; *to = 0;
+        bool upper = end>spec && strchr("AEFG", end[-1]);
+        strcpy(name, nan ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf"));
+        return fmt::format_to_n(buf, size, fmt::runtime(layout), (const char *) text);
+    }
 
     __forceinline fmt::format_to_n_result<char *> format_value ( char * buf, size_t size, const char * ffmt, float value ) {
         volatile float laundered = value;
-        if ( !fisfinite(value) ) return format_value(buf, size, ffmt, NonFinite{ fisnan(value), wide_bits<int32_t,float>(laundered)<0 });
+        if ( !fisfinite(value) ) return format_nonfinite(buf, size, ffmt, fisnan(value), wide_bits<int32_t,float>(laundered)<0);
         return format_value<float>(buf, size, ffmt, value);
     }
 
     __forceinline fmt::format_to_n_result<char *> format_value ( char * buf, size_t size, const char * ffmt, double value ) {
         volatile double laundered = value;
-        if ( !disfinite(value) ) return format_value(buf, size, ffmt, NonFinite{ disnan(value), wide_bits<int64_t,double>(laundered)<0 });
+        if ( !disfinite(value) ) return format_nonfinite(buf, size, ffmt, disnan(value), wide_bits<int64_t,double>(laundered)<0);
         return format_value<double>(buf, size, ffmt, value);
     }
 
