@@ -2235,8 +2235,9 @@ namespace das {
             const vector<RequireRecord> & notAllowed,
             const vector<NamelessMismatch> & namelessMismatches,
             ModuleGroup & libGroup,
-            CodeOfPolicies policies ) {
+            CodeOfPolicies policies, const FileAccessPtr & access ) {
         auto program = make_smart<Program>();
+        program->access = access;
         program->policies = policies;
         program->thisModuleGroup = &libGroup;
         TextWriter err;
@@ -2495,15 +2496,9 @@ namespace das {
         }
         allGood = addExtraModules(walk, access, libGroup, policies);
         if ( !allGood ) {
-            return reportPrerequisitesErrors(fileName, walk.missing, walk.circular, walk.notAllowed, walk.namelessMismatches, libGroup, policies);
+            return reportPrerequisitesErrors(fileName, walk.missing, walk.circular, walk.notAllowed, walk.namelessMismatches, libGroup, policies, access);
         }
         return nullptr;
-    }
-
-    static ProgramPtr programWithErrors ( const vector<Error> & errors ) {
-        auto res = make_smart<Program>();
-        for ( auto & err : errors ) res->error(err.what, err.extra, err.fixme, err.at, err.cerr);
-        return res;
     }
 
     static ProgramPtr checkModuleNamesUnique ( const vector<ModuleInfo> & req, TextWriter & logs ) {
@@ -2529,13 +2524,12 @@ namespace das {
         }
         if ( !getPrerequisits(fileName, access, modName, walk.req, walk.missing, walk.circular, walk.notAllowed, chain,
                 walk.dependencies, walk.namelessReq, walk.namelessMismatches, libGroup, nullptr, 1, !policies.ignore_shared_modules) ) {
-            return reportPrerequisitesErrors(fileName, walk.missing, walk.circular, walk.notAllowed, walk.namelessMismatches, libGroup, policies);
+            return reportPrerequisitesErrors(fileName, walk.missing, walk.circular, walk.notAllowed, walk.namelessMismatches, libGroup, policies, access);
         }
         if ( auto failed = checkModuleNamesUnique(walk.req, logs) ) {
             return failed;
         }
-        auto errors = compileModules(walk.req, access, logs, libGroup, policies, false);
-        if ( !errors.empty() ) return programWithErrors(errors);
+        if ( auto failed = compileModules(walk.req, access, logs, libGroup, policies, false) ) return failed;
         return parseDaScriptNoInfer(fileName, modName, access, logs, libGroup, policies.export_all, false, policies);
     }
 
@@ -2591,8 +2585,7 @@ namespace das {
         if ( auto failed = checkModuleNamesUnique(walk.req, logs) ) {
             return failed;
         }
-        auto errors = compileModules(walk.req, access, logs, libGroup, policies, true);
-        return errors.empty() ? nullptr : programWithErrors(errors);
+        return compileModules(walk.req, access, logs, libGroup, policies, true);
     }
 
     static const char * refuseBuiltModuleName ( const string & name, ModuleGroup & libGroup ) {
@@ -2684,8 +2677,7 @@ namespace das {
             // src/ast/ARCHITECTURE_SHARED.md#shared-promotion
             bool promoteShared = !policies.no_optimizations || policies.promote_shared_unoptimized;
             bool logDag = hasOption(prereqOptions, PrereqOptions::log_compile_dag);
-            auto errors = compileModules(walk.req, access, logs, libGroup, policies, promoteShared, logDag, stream);
-            if ( !errors.empty() ) return programWithErrors(errors);
+            if ( auto failed = compileModules(walk.req, access, logs, libGroup, policies, promoteShared, logDag, stream) ) return failed;
             if ( stream.read && !policies.serialize_main_module ) stream.read->seenNewModule = true;
             auto res = parseDaScriptEx(fileName, modName, access, logs, libGroup, exportAll, false, policies, true, stream);
             compile_gc_collect.prog = res.get();
@@ -2719,7 +2711,7 @@ namespace das {
             }
             return res;
         } else {
-            auto res = reportPrerequisitesErrors(fileName, walk.missing, walk.circular, walk.notAllowed, walk.namelessMismatches, libGroup, policies);
+            auto res = reportPrerequisitesErrors(fileName, walk.missing, walk.circular, walk.notAllowed, walk.namelessMismatches, libGroup, policies, access);
             if ( hasOption(prereqOptions, PrereqOptions::log_require) ) {
                 logRequireDependencyGraph(fileName, access, modName, libGroup, logs);
             }

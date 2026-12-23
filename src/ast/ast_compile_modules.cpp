@@ -491,6 +491,7 @@ namespace das {
                 if ( result.root ) {
                     while ( auto gcNode = result.root->gc_first ) gcNode->gc_assign(&target);
                 }
+                result.program->thisModuleGroup = &libGroup;
                 if ( !compiled.empty() ) compiled[node] = result.program;
                 if ( !registerCompiledModule(result.program, mod, access, libGroup, policies, promoteShared) ) failed = result.program;
             }
@@ -508,12 +509,12 @@ namespace das {
 
     }
 
-    vector<Error> compileModules ( const vector<ModuleInfo> & modules, const FileAccessPtr & access, TextWriter & logs,
+    ProgramPtr compileModules ( const vector<ModuleInfo> & modules, const FileAccessPtr & access, TextWriter & logs,
             ModuleGroup & libGroup, CodeOfPolicies & policies, bool promoteShared, bool logDag, const ModuleCacheStream & stream ) {
         vector<uint64_t> usec(modules.size(), 0);
         // src/ast/ARCHITECTURE_COMPILE_MODULES.md#cache-prefix
         auto prefix = compileModulesInOrder(modules, 0, access, logs, libGroup, policies, promoteShared, stream, true, usec);
-        if ( prefix.failed ) return prefix.failed->errors;
+        if ( prefix.failed ) return prefix.failed;
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
         int32_t threads = 1;
 #else
@@ -537,8 +538,8 @@ namespace das {
             failed = compileModulesInOrder(modules, prefix.next, access, logs, libGroup, policies, promoteShared, stream, false,
                 usec).failed;
         }
-        if ( failed ) return failed->errors;
+        if ( failed ) return failed;
         if ( logDag ) dag.log(modules, usec, libGroup, logs);
-        return {};
+        return nullptr;
     }
 }
