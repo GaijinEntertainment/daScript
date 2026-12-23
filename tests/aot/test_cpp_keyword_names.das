@@ -214,7 +214,7 @@ def test_runtime_named_types(t : T?) {
     }
     t |> run("struct FILE beside a file handle") @(t : T?) {
         var opened = false
-        fopen("{get_das_root()}/README.md", "rb") $(f) {
+        fopen("{get_das_root()}/daslib/fio.das", "rb") $(f) {
             opened = f != null && !empty(fread(f))
         }
         t |> success(opened)
