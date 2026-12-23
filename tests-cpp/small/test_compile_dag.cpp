@@ -79,6 +79,27 @@ TEST_CASE("compile DAG: a module that installs a comment reader without !inscope
     CHECK_MESSAGE(errors.find("!inscope") != string::npos, errors);
 }
 
+TEST_CASE("compile DAG: the program of a module that fails in a job belongs to the caller's module group") {
+    auto fAccess = make_smart<FsFileAccess>();
+    auto dir = getDasRoot() + "/tests-cpp/small/";
+    auto addFile = [&]( const string & name, const string & text ) {
+        fAccess->setFileInfo(dir + name + ".das", make_unique<TextFileInfo>(text.c_str(), uint32_t(text.size()), false));
+    };
+    string good = "options gen2\nmodule test_compile_dag_good public\ndef good() : int => 1\n";
+    string bad = "options gen2\nmodule test_compile_dag_bad public\ndef bad() : int => \"text\"\n";
+    string root = "options gen2\nrequire test_compile_dag_good\nrequire test_compile_dag_bad\n";
+    addFile("test_compile_dag_good", good);
+    addFile("test_compile_dag_bad", bad);
+    addFile("test_compile_dag_failed_root", root);
+    TextWriter logs;
+    ModuleGroup libGroup;
+    CodeOfPolicies policies;
+    policies.compile_threads = 4;
+    auto program = compileDaScript(dir + "test_compile_dag_failed_root.das", fAccess, logs, libGroup, policies);
+    REQUIRE(program->failed());
+    CHECK_EQ(program->thisModuleGroup, &libGroup);
+}
+
 TEST_CASE("compile DAG: a compile that starts with a comment reader loaded runs its jobs, and the reader reads what one thread reads") {
     auto readWith = []( int32_t threads ) {
         auto fAccess = make_smart<FsFileAccess>();
