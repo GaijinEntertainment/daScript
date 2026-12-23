@@ -1572,8 +1572,7 @@ namespace das {
                 return 0;
         }
         // at this point base type is not auto for both, so lets compare the subtypes
-        // if either does not match the base type, we arrive here through wrong option
-        if (t1->baseType != passType->baseType || t2->baseType != passType->baseType) {
+        if (!isSameShape(*t1, *passType) || !isSameShape(*t2, *passType)) {
             return 0;
         }
         //    DAS_ASSERT(t1->baseType==passType->baseType && "how did it match otherwise?");

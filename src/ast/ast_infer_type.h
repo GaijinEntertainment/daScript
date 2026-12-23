@@ -283,6 +283,11 @@ namespace das {
 
     // type inference
 
+    inline bool isSameShape(const TypeDecl &a, const TypeDecl &b) {
+        return a.baseType == b.baseType && a.argTypes.size() == b.argTypes.size()
+            && !a.firstType == !b.firstType && !a.secondType == !b.secondType;
+    }
+
     class InferTypes : public FoldingVisitor {
     public:
         InferTypes(const ProgramPtr &prog, TextWriter *logs_);
