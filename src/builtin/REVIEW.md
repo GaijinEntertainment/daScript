@@ -86,7 +86,7 @@ conditional's `#if DAS_NO_FILEIO` branch, in the same change, as a stub that eit
 the answer the function gives when its operation fails or, if the function takes a
 `Context *`, calls `throw_error_at` on that context.** The no-file-io build compiles only the
 `#if` branches into a static library, so a missing stub passes CI's compile and fails only
-when a console build, or the link check in `ci/build_eastl_config.sh no_fileio`, links a
+when a console build, or the virtual host of `ci/build_eastl_config.sh no_fileio`, links a
 caller.
 
 **A diff that changes a C++ type das binds through an annotation with `addField` in this folder

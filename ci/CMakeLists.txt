@@ -58,6 +58,16 @@ if(TARGET daslang_static)
     )
 endif()
 
+add_executable(virtual_host EXCLUDE_FROM_ALL virtual_host/main.cpp)
+target_link_libraries(virtual_host PRIVATE libDaScript ${SRC_LIBRARIES})
+SETUP_CPP11(virtual_host)
+add_das_target(run_virtual_host
+    COMMAND $<TARGET_FILE:virtual_host> ${PROJECT_SOURCE_DIR}
+    DEPENDS virtual_host
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+    COMMENT "Running scripts in a host whose files are virtual"
+)
+
 function(das_lane_group name comment)
     set(_deps)
     set(_skipped)
