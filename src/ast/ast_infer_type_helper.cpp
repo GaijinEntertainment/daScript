@@ -668,6 +668,7 @@ namespace das {
                 resT->explicitConst = (resT->explicitConst || decl->explicitConst);
                 resT->aotAlias = false;
                 // resT->alias.clear(); // this may speed things up, but it breaks typemacro-based aliases
+                if (resT->baseType == Type::autoinfer) resT->alias.clear();
                 if ( decl->removeDim && resT->baseType==Type::tFixedArray && resT->firstType ) {
                     // TT -[] unwraps one fixed-array level; qualifiers ride to the new head
                     auto peeled = new TypeDecl(*resT->firstType);
