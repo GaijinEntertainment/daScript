@@ -52,7 +52,9 @@ def private greedy(var m : LlmModel?; prompts : array<array<int64>>; steps, wind
     return <- out
 }
 
-def private with_llama(t : T?; blk : block<(var m : LlmModel?) : void>) {
+let private EIGHT = LlmSettings(home = "metal", ctx = 4096l, streams = 8l)
+
+def private with_llama(t : T?; how : LlmSettings; blk : block<(var m : LlmModel?) : void>) {
     var family = find_llm_family("llama")
     let paths <- [for (f in FILES); path_join(MODELS, f); where family != null && stat(path_join(MODELS, f)).is_valid]
     if (length(paths) < length(FILES)) {
@@ -61,7 +63,6 @@ def private with_llama(t : T?; blk : block<(var m : LlmModel?) : void>) {
     }
     with_job_que() {
         setup_dasllama_jobque()
-        let how = LlmSettings(home = "metal", ctx = 4096l, streams = 8l)
         for (path in paths) {
             if (!family->image_ready(path, how)) {
                 t |> equal(family->bake(path, how), "", "{base_name(path)} is baked")
@@ -81,7 +82,7 @@ def private with_llama(t : T?; blk : block<(var m : LlmModel?) : void>) {
 
 [test(description = "eight streams decoded together say what each says alone, whatever the prefill window, and the first names Paris", timeout = 120)]
 def test_llama_streams_and_windows(t : T?) {
-    with_llama(t) $(var m) {
+    with_llama(t, EIGHT) $(var m) {
         let words & = unsafe(*(m->text()->words()))
         var inscope prompts <- [for (p in PROMPTS); encode(words, p)]
         var inscope together <- greedy(m, prompts, 24l, 2048l)
@@ -114,7 +115,7 @@ def private open_stream(var m : LlmModel?; id : int64; prompt : array<int64>) : 
 
 [test(description = "a step sent ahead that nobody takes leaves no trace: a stream fed another token than its pick, one that loses its neighbour and one that joins say what they say alone", timeout = 120)]
 def test_llama_dropped_step(t : T?) {
-    with_llama(t) $(var m) {
+    with_llama(t, EIGHT) $(var m) {
         let words & = unsafe(*(m->text()->words()))
         var inscope first <- encode(words, PROMPTS[1])
         var inscope second <- encode(words, PROMPTS[5])
@@ -206,7 +207,7 @@ def private reply(var m : LlmModel?; id, rows : int64; n : int) : array<int64> {
 
 [test(description = "a prompt starts from the rows another stream has or left, and says what it says without them", timeout = 120)]
 def test_llama_reuse(t : T?) {
-    with_llama(t) $(var m) {
+    with_llama(t, EIGHT) $(var m) {
         let words & = unsafe(*(m->text()->words()))
         var inscope opening : array<int64>
         while (long_length(opening) < 300l) {
@@ -264,6 +265,49 @@ def test_llama_reuse(t : T?) {
         t |> equal(left, ["1", "2", "3", "4", "5", "6", "7", "8"])
         m->drop_all()
         t |> equal(length(m->cache_list()), 0)
+    }
+}
+
+[test(description = "a conversation that lost the one slot there is comes back from the extra cache and says what it says fresh, as does another on its opening", timeout = 120)]
+def test_llama_extra_cache(t : T?) {
+    with_llama(t, LlmSettings(home = "metal", ctx = 1024l, streams = 1l, extra_tokens = 2048l)) $(var m) {
+        let words & = unsafe(*(m->text()->words()))
+        var inscope opening : array<int64>
+        while (long_length(opening) < 300l) {
+            opening |> push_from(encode(words, PROMPTS[long_length(opening) % 8l]))
+        }
+        let common = long_length(opening)
+        var inscope first := opening
+        first |> push_from(encode(words, PROMPTS[1]))
+        var inscope other := opening
+        other |> push_from(encode(words, PROMPTS[5]))
+        var inscope apart <- encode(words, PROMPTS[3])
+        var inscope first_says <- fresh(m, first, 12l)
+        var inscope other_says <- fresh(m, other, 12l)
+        var inscope apart_says <- fresh(m, apart, 12l)
+        var inscope turn := first
+        turn |> push_from(first_says, encode(words, PROMPTS[7], false))
+        var inscope turn_says <- fresh(m, turn, 12l)
+        m->cache_clear()
+        opens(m, 1l, first)
+        t |> equal(reply(m, 1l, long_length(first), 12), first_says)
+        m->end(1l, StreamEnd(keep = true, head = "first"))
+        t |> equal(m->stats().cache_pages, 0l, "nothing is filed while the slot has it")
+        t |> equal(opens(m, 2l, apart).cached, 0l)
+        t |> equal(reply(m, 2l, long_length(apart), 12), apart_says, "in the slot of the one that is filed")
+        m->end(2l, StreamEnd())
+        t |> equal(m->stats().cache_pages, 2l)
+        t |> success(m->cached_len(other) >= common, "the shared opening")
+        let cached = opens(m, 3l, other).cached
+        t |> success(cached >= common, "{cached} of {common} shared")
+        t |> equal(reply(m, 3l, long_length(other) - cached, 12), other_says, "another on the filed opening")
+        m->end(3l, StreamEnd(keep = true, head = "other"))
+        let back = opens(m, 4l, turn)
+        t |> equal(back.cached, long_length(first) + 11l, "the prompt and all of the reply that was fed")
+        t |> equal(reply(m, 4l, long_length(turn) - back.cached, 12), turn_says, "the next turn")
+        m->end(4l, StreamEnd(keep = true, head = "turn"))
+        t |> success(m->cache_clear().pages >= 2l)
+        t |> equal(m->cached_len(turn), 0l)
     }
 }
 

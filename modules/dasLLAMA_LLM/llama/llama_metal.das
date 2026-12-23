@@ -232,7 +232,7 @@ class LlamaMetal : LlmModel {
     k : MetalKit
     plan : MemPlan
     said : LlamaText?
-    book : SlotBook
+    book : SlotBook = SlotBook()
     weights : MetalWeights
     @do_not_delete arena : MetalBuffer?         //! a stream's K plane, then its V plane, stream after stream
     @do_not_delete scratch : MetalBuffer?
@@ -260,7 +260,8 @@ class LlamaMetal : LlmModel {
         LlmInfo(family = "llama", home = "metal", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, keeps_unclosed = true,
             dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW)
     def override const text : LlmText const? => said
-    def override const stats : LlmStats => LlmStats(kv_bytes = int64(plan.streams_bytes), on_card = true, kept = "f16 rows, every stream's context set aside")
+    def override const stats : LlmStats => LlmStats(kv_bytes = int64(plan.streams_bytes + plan.extra_bytes), cache_pages = held_pages(book.extra), on_card = true,
+        kept = "f16 rows, every stream's context and {plan.extra_tokens} tokens of extra cache set aside")
     def override const cached_len(prompt : array<int64>) : int64 => best_opening(book, prompt).rows
     def override const cache_list : array<CachedPrompt> => <- kept_prompts(book)
     def override cache_clear : CacheDropped => drop_kept(book)
@@ -269,25 +270,43 @@ class LlamaMetal : LlmModel {
 
     def override begin(var ask : StreamAsk) : BeginAnswer {
         return BeginAnswer(state = BeginState.refused, why = "this model takes no image or audio") if (!empty(ask.spans))
-        let s = begin_stream(book, ask)
+        var inscope s <- begin_stream(book, ask)
         if (s.answer.state == BeginState.ok) {
             take_opening(s)
         }
         return s.answer
     }
 
-    //! sent, not waited for: what reads the rows is sent behind it
+    //! what the slot had goes to the extra cache, then the opening into the slot. Sent, not waited for: what reads the rows is
+    //! sent behind it
     def take_opening(s : Start) {
-        return if (s.from.rows == 0l || s.from.slot == s.slot)
+        let copied = s.from.slot >= 0l && s.from.slot != s.slot
+        return if (empty(s.away.rows) && empty(s.back) && !copied)
         enc = open_pass(gpu, k)
-        let whole = MetalSpan(buf = arena)
-        for (l in range64(shape.layers)) {
-            for (plane in [0ul, plane_bytes()]) {
-                copy_row(enc, k, whole + (k_at(s.from.slot, l) + plane), whole + (k_at(s.slot, l) + plane), s.from.rows * kv_dim(shape) / 2l)
-            }
+        for (r in s.away.rows) {
+            copy_rows(s.slot, r.slot_row, -1l, r.cache_row, r.rows)
+        }
+        fence(enc)
+        for (r in s.back) {
+            copy_rows(-1l, r.cache_row, s.slot, r.slot_row, r.rows)
+        }
+        if (copied) {
+            copy_rows(s.from.slot, 0l, s.slot, 0l, s.from.rows)
         }
         send_pass(gpu)
     }
+
+    //! `rows` rows of every layer from one slot to another; slot -1 is the extra cache, laid out as a slot of its own context
+    def copy_rows(from, from_row, to, to_row, rows : int64) {
+        let whole = MetalSpan(buf = arena)
+        for (nth in range64(2l * shape.layers)) {
+            copy_row(enc, k, whole + row_at(from, nth, from_row), whole + row_at(to, nth, to_row), rows * kv_dim(shape) / 2l)
+        }
+    }
+
+    //! row `row` of a slot's plane `nth`: the layers' keys, then their values
+    def const row_at(slot, nth, row : int64) : uint64 =>
+        (slot < 0l ? plan.streams_bytes : k_at(slot, 0l)) + uint64(nth * (slot < 0l ? plan.extra_tokens : plan.ctx) + row) * uint64(kv_dim(shape)) * 2ul
 
     def override end(id : int64; how : StreamEnd) : void {
         end_stream(book, id, how)
@@ -981,12 +1000,13 @@ def private settle(var m : LlamaMetal; how : LlmSettings) : string {
     let fixed = file_bytes(m.file.weights) + count.top
     m.plan = plan_memory(
         MemCosts(max_ctx = m.shape.max_ctx, token = row, gpu_fixed = fixed, host_fixed = uint64(m.shape.max_ctx * m.shape.head) * 4ul),
-        MemAsk(ctx = how.ctx > 0l ? how.ctx : AUTO, streams = how.streams > 0l ? how.streams : AUTO),
+        MemAsk(ctx = how.ctx > 0l ? how.ctx : AUTO, streams = how.streams > 0l ? how.streams : AUTO, checkpoints = how.checkpoints,
+            extra_tokens = how.extra_tokens, extra_checkpoints = how.extra_checkpoints),
         MemBox(gpu = min(room, metal_max_buffer_length(m.k.dev) + fixed), host = room, one_memory = true))
     if (!empty(m.plan.why)) return m.plan.why
-    m.arena = metal_new_buffer(m.k.dev, m.plan.streams_bytes)
+    m.arena = metal_new_buffer(m.k.dev, m.plan.streams_bytes + m.plan.extra_bytes)
     m.scratch = metal_new_buffer(m.k.dev, count.top)
-    if (m.arena == null || m.scratch == null) return "the GPU refused {m.plan.streams_bytes + count.top} bytes for the streams"
+    if (m.arena == null || m.scratch == null) return "the GPU refused {m.plan.streams_bytes + m.plan.extra_bytes + count.top} bytes for the streams and the extra cache"
     var b = MetalBump(buf = m.scratch)
     lay_scratch(m, b, m.plan.ctx, muls)
     return ""

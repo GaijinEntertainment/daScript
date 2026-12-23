@@ -14,6 +14,7 @@ let AUTO_GOOD_CTX = 32768l          //! auto gives checkpoints up, down to one, 
 let AUTO_MIN_CTX = 4096l            //! auto refuses under this (or under the model's own limit, where that is smaller)
 let AUTO_CTX_STEP = 1024l
 let EXTRA_TOKENS_A_CHECKPOINT = 16384l
+let EXTRA_PAGE = 256l               //! the extra cache holds whole pages of so many tokens
 
 enum ExtraPlace {
     gpu
@@ -78,6 +79,7 @@ def private bad_ask(c : MemCosts; a : MemAsk; box : MemBox) : string {
     if (a.streams != AUTO && a.streams < 1l) return "{a.streams} streams is not a count"
     if (a.checkpoints < AUTO || a.extra_checkpoints < AUTO || a.extra_tokens < 0l) return "a cache size is negative"
     if (c.checkpoint == 0ul && (a.checkpoints > 0l || a.extra_checkpoints > 0l)) return "checkpoints asked of a model that restarts from any token"
+    if (a.extra_tokens > 0l && a.extra_tokens < EXTRA_PAGE) return "an extra cache of {a.extra_tokens} tokens holds nothing: its pages are {EXTRA_PAGE} tokens each"
     if (a.extra_tokens == 0l && a.extra_checkpoints > 0l) return "extra cache checkpoints asked with no extra cache tokens"
     if (a.extra_place == ExtraPlace.host && box.one_memory) return "host extra cache asked where the GPU and the host share one memory"
     if (c.checkpoint != 0ul && a.extra_tokens > 0l && a.extra_checkpoints == 0l) return "extra cache tokens asked with no checkpoint: this model restarts only from one"

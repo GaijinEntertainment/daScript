@@ -169,6 +169,17 @@ struct ServerArgs {
     @clarg_doc = "The checkpoints' byte budget in MB, snapshots and held pages (default 0 = a quarter of the box's RAM - in a container, of its memory limit where that is lower)"
     prefix_state_mb : int
 
+    @clarg_name = "extra-cache"
+    @clarg_doc = "Tokens of room a --family model sets aside at its load for conversations that lost their stream's place to another prompt (config key extra_cache; default 0 = none): one goes there when its place is taken, and comes back with its next turn. On the GPU. A size that does not fit beside the model and its streams fails the start with the numbers"
+    extra_cache : int
+
+    @clarg_name = "extra-checkpoints"
+    @clarg_doc = "The saved states the extra cache of a recurrent --family model has places for (config key extra_checkpoints; default -1 = one per 16384 tokens of it): its rows are of use up to a state alone"
+    extra_checkpoints : int = -1
+
+    @clarg_doc = "The states each stream of a recurrent --family model may leave on its way through a prompt, set aside at the load (default -1 = 4, fewer where the context would come out short). A model that can start from any token refuses it, as it does --extra-checkpoints"
+    checkpoints : int = -1
+
     @clarg_doc = "Flat preallocated KV sessions — disables paged serving and the prefix cache"
     flat : bool
 
@@ -256,6 +267,9 @@ struct ModelEntry {
     chunk_idle : int = -1
     page_rows : int = -1    // 0 = flat is meaningful, -1 = inherit
     prefix : int = -2       // -1 = unbounded is meaningful, -2 = inherit
+    extra_cache : int = -1        // tokens; -1 = inherit
+    extra_checkpoints : int = -1  // -1 = inherit
+    checkpoints : int = -1        // -1 = inherit
     mtp : int = -1          // -1 inherit | 0 off | 1 on
     rope_scaling : string = ""   // "" inherits the flat key; yarn | linear | none
     rope_scale : float = 0.0     // 0 inherits
@@ -359,7 +373,10 @@ var private g_cfg_authoritative = false
 let CONFIG_KEYS = fixed_array("model", "port", "host", "quant", "kv_dtype", "metal", "gpu",
     "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "audio_mmproj", "drafter", "family", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
     "translate", "ctx", "max_tokens", "stream_interval", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "prefill_decode_steps", "page_rows",
-    "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "ngram_table", "token_table", "qsa_indexer", "recurrent_state", "models_dir", "models")
+    "prefix", "prefix_states", "prefix_state_mb", "extra_cache", "extra_checkpoints", "checkpoints", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "ngram_table", "token_table", "qsa_indexer", "recurrent_state", "models_dir", "models")
+
+//! the prompt cache a family's model sets aside at its load
+let EXTRA_CACHE_KEYS = ["extra_cache", "extra_checkpoints", "checkpoints"]
 
 //! a policy that is on unless the command line or the config file set it: `value` where either named `key`, else on
 def private default_on(key : string; value : bool) : bool => cfg_sourced(key) ? value : true
@@ -636,6 +653,11 @@ def mark_cli_sources(cfg : ServerArgs) {   // nolint:STYLE037,STYLE038 — one f
     if (cfg.prefix_state_mb > 0) {
         g_cfg_sources["prefix_state_mb"] = "cli"
     }
+    for (flag, key in ["--extra-cache", "--extra-checkpoints", "--checkpoints"], EXTRA_CACHE_KEYS) {
+        if (cli_has_flag(flag)) {
+            g_cfg_sources[key] = "cli"
+        }
+    }
     if (cli_has_flag("--flat")) {
         g_cfg_sources["flat"] = "cli"
     }
@@ -721,6 +743,9 @@ def private apply_session_keys(root : JsonValue?; var cfg : ServerArgs; auth : b
     cfg_from_toml(root, "prefix", cfg.prefix, auth)
     cfg_from_toml(root, "prefix_states", cfg.prefix_states, auth)
     cfg_from_toml(root, "prefix_state_mb", cfg.prefix_state_mb, auth)
+    cfg_from_toml(root, "extra_cache", cfg.extra_cache, auth)
+    cfg_from_toml(root, "extra_checkpoints", cfg.extra_checkpoints, auth)
+    cfg_from_toml(root, "checkpoints", cfg.checkpoints, auth)
     cfg_from_toml(root, "flat", cfg.flat, auth)
     cfg_from_toml(root, "prewarm", cfg.prewarm, auth)
     cfg_from_toml(root, "turn_close", cfg.turn_close, auth)
@@ -899,6 +924,7 @@ def private apply_models_roster(root : JsonValue?) {
             streams = int(e?["streams"] ?? -1l), chunk = int(e?["chunk"] ?? -1l),
             chunk_idle = int(e?["chunk_idle"] ?? -1l),
             page_rows = int(e?["page_rows"] ?? -1l), prefix = int(e?["prefix"] ?? -2l),
+            extra_cache = int(e?["extra_cache"] ?? -1l), extra_checkpoints = int(e?["extra_checkpoints"] ?? -1l), checkpoints = int(e?["checkpoints"] ?? -1l),
             mtp = has_mtp ? ((e?["mtp"] ?? false) ? 1 : 0) : -1,
             rope_scaling = e?["rope_scaling"] ?? "", rope_scale = float(e?["rope_scale"] ?? 0.0lf),
             yarn_orig_ctx = int(e?["yarn_orig_ctx"] ?? 0l),
@@ -945,6 +971,12 @@ def family_setting_refusal(ent : ModelEntry; cfg : ServerArgs; env_rope : RopeSc
     return "quant = {quant}: {own}" if (pick_quant(quant) == QuantMode.fp32)
     return "kv_dtype = {kv}: {own}" if (pick_kv_dtype(kv) != KVDtype.automatic)
     return "mtp is on: no family speculates yet" if ((ent.mtp >= 0 ? ent.mtp : mtp_setting(cfg_sourced("mtp"), cfg.mtp)) == 1)
+    let cached = "a family's prompt cache is extra_cache, extra_checkpoints and checkpoints"
+    return "page_rows is set: {cached}" if (ent.page_rows >= 0 || cfg_sourced("page_rows"))
+    return "prefix is set: {cached}" if (ent.prefix != -2 || cfg_sourced("prefix"))
+    return "prefix_states is set: {cached}" if (cfg_sourced("prefix_states"))
+    return "prefix_state_mb is set: {cached}" if (cfg_sourced("prefix_state_mb"))
+    return "flat is on: {cached}" if (cfg.flat)
     let roped = (!empty(ent.rope_scaling) || !empty(cfg.rope_scaling) || !empty(env_rope.kind) || ent.rope_scale > 0.0 || cfg.rope_scale > 0.0
         || env_rope.scale > 0.0 || ent.yarn_orig_ctx > 0 || cfg.yarn_orig_ctx > 0 || env_rope.orig_ctx > 0l)
     return roped ? "rope_scaling, rope_scale or yarn_orig_ctx is set: a family runs the rope its file names" : ""
@@ -1037,6 +1069,28 @@ def config_mtp_resolved(cfg : ServerArgs; gpu : string) : bool {
     return mtp_default_resolved(streams, gpu, cfg.metal, catalog_mtp_platforms(cfg.model))
 }
 
+//! The family a roster entry's slot is served by at boot, "" for the engine of dasLLAMA: its own, else `flag_family` (`--family`)
+//! where the entry is the default model
+def private boot_slot_family(ent : ModelEntry; is_default : bool; flag_family : string) : string => !empty(ent.family) || !is_default ? ent.family : flag_family
+
+//! An extra cache setting nothing would read, "" with none: an entry's own where no family serves that entry, the flat key's
+//! where none serves any. Non-private: test_server_flags.das gates it.
+def extra_cache_refusal(models : array<ModelEntry>; embedder : array<bool>; def_idx : int; cfg : ServerArgs) : string {
+    let own = "extra_cache, extra_checkpoints and checkpoints are a --family model's; the engine's cache is set by prefix and prefix_states"
+    var families = 0
+    for (ent, embeds, i in models, embedder, count()) {
+        if (!embeds && !empty(boot_slot_family(ent, i == def_idx, cfg.family))) {
+            families++
+        } elif (max(ent.extra_cache, max(ent.extra_checkpoints, ent.checkpoints)) >= 0) {
+            return "[[models]] '{base_name(ent.path)}': {own}"
+        }
+    }
+    for (key in EXTRA_CACHE_KEYS) {
+        return "{key} is set: {own}" if (!empty(models) && families == 0 && cfg_sourced(key))
+    }
+    return ""
+}
+
 //! The block drafter a roster entry's slot speculates through at boot: its own, else `flag_drafter` (`--drafter`) where the
 //! entry is the default model; with none named, the one its model's folder ships (`pack_block_drafter`); `none` names no
 //! drafter. Non-private: test_server_flags.das gates it.
@@ -1092,6 +1146,7 @@ def private roster_entry_json(ent : ModelEntry) : JsonValue? {
         "streams" => JV(int64(ent.streams)), "chunk" => JV(int64(ent.chunk)),
         "chunk_idle" => JV(int64(ent.chunk_idle)),
         "page_rows" => JV(int64(ent.page_rows)), "prefix" => JV(int64(ent.prefix)),
+        "extra_cache" => JV(int64(ent.extra_cache)), "extra_checkpoints" => JV(int64(ent.extra_checkpoints)), "checkpoints" => JV(int64(ent.checkpoints)),
         "image_mmproj" => JV(ent.image_mmproj),
         "audio_mmproj" => JV(ent.audio_mmproj),
         "drafter" => JV(ent.drafter), "family" => JV(ent.family),
@@ -1160,6 +1215,9 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {   // n
         prefix = cfg.prefix,
         prefix_states = cfg_sourced("prefix_states") && cfg.prefix_states >= 0 ? cfg.prefix_states : int(PREFIX_STATES_AUTO),
         prefix_state_mb = cfg.prefix_state_mb,   // 0 = a quarter of the box's RAM, resolved at init
+        extra_cache = max(cfg.extra_cache, 0),
+        extra_checkpoints = max(cfg.extra_checkpoints, -1),
+        checkpoints = max(cfg.checkpoints, -1),
         flat = cfg.flat,
         prewarm = default_on("prewarm", cfg.prewarm),
         turn_close = cfg_sourced("turn_close") ? cfg.turn_close : !gpu_is_discrete(gpu),   // unnamed: the slot kind's own, on for a paged slot
@@ -1471,6 +1529,10 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
         //! an entry whose GGUF names its pooling is an embedding model: its own worker serves it, never an engine slot
         let embedder <- [for (ent in g_models); embedding_gguf(ent.path)]
         let def_idx = boot_default_index(g_models, embedder)
+        let ignored = extra_cache_refusal(g_models, embedder, def_idx, g_cfg)
+        if (!empty(ignored)) {
+            panic("dasllama-server: {ignored}")
+        }
         //! every non-cpu slot loads on the discrete home, the card's holder dropping its device state first; the start
         //! leaves the card to one slot (init_server)
         var slot_want = GpuTierWant()
@@ -1514,10 +1576,13 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
                 continue
             }
             let slot_drafter = boot_slot_drafter(ent, i == def_idx, g_cfg.drafter)
-            let family = !empty(ent.family) || i != def_idx ? ent.family : g_cfg.family
+            let family = boot_slot_family(ent, i == def_idx, g_cfg.family)
             if (!empty(family)) {
                 let home = ent.backend == "cpu" ? "cpu" : family_home(gpu)
-                let how = LlmSettings(home = home, ctx = ectx > 0l ? ectx : AUTO, streams = ent.streams > 0 ? int64(ent.streams) : streams, drafter = slot_drafter)
+                var how = LlmSettings(home = home, ctx = ectx > 0l ? ectx : AUTO, streams = ent.streams > 0 ? int64(ent.streams) : streams, drafter = slot_drafter)
+                how.extra_tokens = int64(ent.extra_cache >= 0 ? ent.extra_cache : max(g_cfg.extra_cache, 0))
+                how.extra_checkpoints = int64(ent.extra_checkpoints >= 0 ? ent.extra_checkpoints : g_cfg.extra_checkpoints)
+                how.checkpoints = int64(ent.checkpoints >= 0 ? ent.checkpoints : g_cfg.checkpoints)
                 add_family_model(find_llm_family(family), ent, how, family_setting_refusal(ent, g_cfg, env_rope))
                 continue
             }

@@ -245,6 +245,9 @@ Flags:
 | `--prefix` | - | *auto* | Prefix-cache retention cap in pages (auto: one full context per stream; `-1` = unbounded) |
 | `--prefix-states` | - | *auto* | Recurrent models (the Qwen3.5/3.6/3.8 hybrids) cache whole checkpoints instead of pages: the most a slot keeps (`0` = none; `-1`, or unset, = the byte budget's count; config key `prefix_states`). Unset, the count is the byte budget over the model's recurrent state, 256 at least and 1024 at most: the budget binds under the cap, the cap once the budget would hold more (a flat count under the budget evicts a conversation's message-end stops while bytes sit free). Every request leaves one at its opening's shared head (the system text or the tool block, whichever its template writes first), one at its opening with the tools, one where its last message starts, one where it ends (ahead of the generation prompt), one at its finished turn; a conversation's own stops are dropped before shared openings |
 | `--prefix-state-mb` | - | *auto* | The checkpoints' byte budget in MB, snapshots and held pages (auto: a quarter of the box's RAM - in a container, of its memory limit where that is lower; config key `prefix_state_mb`). A 35B hybrid's checkpoint is about 160 MB. The server log's checkpoint line carries the standing count and MB |
+| `--extra-cache` | - | `0` | Tokens of room a `--family` model sets aside at its load, on the GPU, for conversations that lost their stream's place to another prompt (config key `extra_cache`): one goes there when its place is taken, and comes back with its next turn. Conversations that open alike share that room. A size that does not fit beside the model and its streams fails the start with the numbers |
+| `--extra-checkpoints` | - | *auto* | The saved states the extra cache of a recurrent `--family` model has places for (auto: one per 16384 tokens of it; config key `extra_checkpoints`): its rows are of use up to a state alone, so many short conversations want more |
+| `--checkpoints` | - | *auto* | The states each stream of a recurrent `--family` model may leave on its way through a prompt (auto: 4, fewer where the context would come out short; config key `checkpoints`). A model that can start from any token refuses this and `--extra-checkpoints` |
 | `--flat` | - | - | Flat preallocated KV sessions - disables paged serving and the prefix cache |
 | `--prewarm` | - | *on* | A Metal-served model runs one full prefill window, a short window and one step on a scratch session at its load, so the first request pays no first-use cost; `--prewarm=false` loads without it (config key `prewarm`) |
 | `--turn-close` | - | *slot* | A slot closes a finished turn - evals its closing tokens in line after the last token, ahead of the next request. Default by the slot's kind: on for a paged slot (the CPU, Metal), where the close files the turn's end in the prefix cache so the conversation's next turn attaches there, and `--turn-close=false` files nothing at a turn's end; off for a slot whose streams live on a GPU device home (Vulkan, CUDA), which parks its rows as the reply left them - there the close costs a run ahead of every back-to-back request and the next turn attaches no further for it (config key `turn_close`) |
@@ -394,7 +397,8 @@ never evict the GPU owner, so gpu<->cpu alternation is free). Blank keys inherit
 a Metal box's included, for the slot and its vision and audio arms and block drafter, and for an embedding
 entry; `gpu` on a start that serves on the CPU home - `gpu = off`, or a box with no GPU - fails the start (exit 2)
 naming the entry), and per-entry `ctx`, `quant`,
-`kv_dtype`, `streams`, `chunk`, `chunk_idle`, `page_rows`, `prefix`, `mtp`, `rope_scaling`, `rope_scale`,
+`kv_dtype`, `streams`, `chunk`, `chunk_idle`, `page_rows`, `prefix`, `extra_cache`,
+`extra_checkpoints`, `checkpoints`, `mtp`, `rope_scaling`, `rope_scale`,
 `yarn_orig_ctx` override per model:
 
 ```toml
