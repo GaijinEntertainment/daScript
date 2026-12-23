@@ -8,6 +8,7 @@ require daslib/ast_boost
 require daslib/strings_boost
 require daslib/fio
 require daslib/rtti
+require daslib/debugger
 require strings
 require dastest/testing_boost public
 
@@ -625,4 +626,34 @@ def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subc
     }
 
     rmdir(out_dir)
+}
+
+[test(description = "under aot and jit_enabled the JIT compiles what has no AOT code")]
+def test_jit_under_aot(t : T?) {
+    let platform = get_platform_name()
+    if (!is_aot_function(@@capitalize) || get_architecture_name() != "x86_64"
+        || !(platform == "linux" || platform == "windows")) {
+        t |> skip("needs C++ AOT code and the x86-64 JIT")
+        return
+    }
+    let input = path_join(get_das_root(), "tests/aot/_aot_jit_fixture.das")
+    var inscope access <- make_file_access("")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.threadlock_context = true
+            cop.aot = true
+            cop.jit_enabled = true
+            cop.jit_dll_mode = false
+            cop.jit_driver := "{get_das_root()}/modules/dasAsm/asm/just_in_time_x64_asm.das"
+            compile_file(input, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                t |> success(ok, "{issues}")
+                return if (!ok)
+                simulate(program) $(simulated; ctx; errors) {
+                    t |> success(simulated, "{errors}")
+                    return if (!simulated)
+                    unsafe(invoke_in_context(ctx, "run_both"))
+                }
+            }
+        }
+    }
 }

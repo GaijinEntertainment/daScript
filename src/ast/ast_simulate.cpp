@@ -4060,9 +4060,8 @@ namespace das
 #if DAS_FUSION
         if ( !folding && !owned ) {     // note: only run fusion when not folding
             // jit_emit_object must fuse exactly as the aot run that binds its object, or error[50101]
-            bool fusion = options.getBoolOption("fusion", policies.fusion);
-            if ( isCompilingMacros ) fusion = options.getBoolOption("fusion", false);
-            else if ( policies.jit_enabled && !policies.jit_emit_object ) fusion = false;
+            bool fusion = options.getBoolOption("fusion", policies.fusion && !isCompilingMacros);
+            if ( !isCompilingMacros && jitWithoutAot() ) fusion = false;
             if ( g_fusionContextFn ) g_fusionContextFn(context, logs, fusion);
         }
 #else

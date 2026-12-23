@@ -23,15 +23,15 @@ class JitX64 : AstSimulateMacro {
     //! runs before the bodies are simulated: a function that gets
     //! native code here is never simulated
     def override simulateFunctions(prog : Program?; var ctx : Context?) : bool =>
-        jit_wanted(prog) && jit_program(prog, *ctx, true)
+        jit_wanted(prog) && !links_aot(prog) && jit_program(prog, *ctx, true)
 
-    //! compiles the macro context of this module and no other: its
-    //! macro is made after its bodies, so the step above never sees
-    //! it
+    //! compiles the macro context of this module, whose macro is made
+    //! after its bodies, so the step above never sees it, and the
+    //! functions of a program that linked to AOT code and have none
     def override simulate(prog : Program?; var ctx : Context?) : bool {
         let own = is_compiling_macros_in_module("jit_x64_link")
         let loaded_from_blob = is_jit_function(@@jit_program)
-        return true if (!own || !jit_wanted(prog) || loaded_from_blob)
+        return true if (!jit_wanted(prog) || (own ? loaded_from_blob : !links_aot(prog)))
         jit_program(prog, *ctx, false)
         return true
     }
@@ -154,7 +154,7 @@ def private jit_program(prog : Program?; var ctx : Context; before_bodies : bool
                        || !(everything || fun.moreFlags.requestJit) || fun.moreFlags.macroFunction
                 || fun.moreFlags.pinvoke)
             let known = get_function_by_mangled_name_hash(hash(get_mangled_name(fun)), ctx)
-            return if (unsafe(reinterpret<void?>(known)) == null)
+            return if (unsafe(reinterpret<void?>(known)) == null || is_aot_function(known))
             candidates |> push(fun)
         }
     }
