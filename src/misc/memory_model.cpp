@@ -120,10 +120,10 @@ namespace das {
     char * MemoryModel::allocate ( uint64_t size ) {
         if ( !size ) return nullptr;
         size = (size + alignMask) & ~alignMask;
-        totalAllocated += size;
-        maxAllocated = das::max(maxAllocated, totalAllocated);
         if ( size > maxShoeAllocation ) {
             char * ptr = (char *) das_aligned_alloc16(size);
+            if ( !ptr ) return nullptr;
+            countAllocated(size);
             bigStuff[ptr] = size;
 #if DAS_TRACK_ALLOCATIONS
             if ( trackAllocations ) {
@@ -134,6 +134,7 @@ namespace das {
 #endif
             return ptr;
         } else {
+            countAllocated(size);
             if ( char * res = shoe.allocate(uint32_t(size)) ) {
                 return res;
             }
