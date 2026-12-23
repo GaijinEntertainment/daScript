@@ -5814,7 +5814,7 @@ def private dn_fused_gate(t : T?; var dev, queue; nkh, nvh, npos : int; zsig, mi
             nvh = uint(nvh), nkh = uint(nkh), di = uint(di), eps = EPS, qscale = 0.5, bstr = uint(nvh), mid = mid ? 1u : 0u,
             split = split ? 1u : 0u, zsig = zsig ? 1u : 0u)
         var gka = GkDnGateArgs(nvh = uint(nvh), di = uint(di), ds = uint(ds), eps = EPS)
-        var inscope grp0 <- [0u, uint(npos), 0u, 0u, 0u, 0u, 0u, 0u]
+        var inscope grp0 <- [0u, uint(npos), 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u]
         let bgrp = mc |> in_plain(grp0)
         let bx = mc |> in_(fx.xr)
         let bhist = mc |> in_(fx.hist)
@@ -5947,8 +5947,8 @@ def private dn_state_half_gate(t : T?; var dev, queue; nkh, nvh, npos : int; zsi
             split = split ? 1u : 0u, zsig = zsig ? 1u : 0u)
         //! the group's state at `DN_STATE_LEAD` elements in both element types; the scans' capture after the group's first row,
         //! its state four floats into the arena
-        var inscope grp0 <- [0u, uint(npos), uint(DN_STATE_LEAD), uint(DN_STATE_LEAD), 0u, 0u, 0u, 0u]
-        var inscope grpc <- [0u, uint(npos), uint(DN_STATE_LEAD), uint(DN_STATE_LEAD), 0u, 0u, 1u, 8u, 1u, 4u, 0u]
+        var inscope grp0 <- [0u, uint(npos), uint(DN_STATE_LEAD), uint(DN_STATE_LEAD), 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u]
+        var inscope grpc <- [0u, uint(npos), uint(DN_STATE_LEAD), uint(DN_STATE_LEAD), 0u, 0u, 1u, 12u, 0u, 0u, 0u, 0u, 1u, 4u, 0u]
         let bgrp = mc |> in_plain(grp0)
         let bgrpc = mc |> in_plain(grpc)
         let bx = mc |> in_(fx.xr)
@@ -6132,11 +6132,11 @@ def private dn_fold_gate(t : T?; var dev, queue; nkh, nvh, n, keep, n2 : int; zs
         var inscope pool0 <- [for (k in range(2 * (sf + hf))); k < sf ? fx.st0[k] : (k >= 2 * sf && k < 2 * sf + hf ? fx.hist[k - 2 * sf] : NAN_SENTINEL)]
         var ka = DnArgs(cd = uint(cd), dconv = uint(dconv), kd = uint(kd), ds = uint(ds), nvh = uint(nvh), nkh = uint(nkh), di = uint(di),
             eps = EPS, qscale = 0.5, bstr = uint(nvh), zsig = zsig ? 1u : 0u)
-        var inscope gk <- [0u, uint(keep), 0u, 0u, 0u, 0u, 0u, 0u]
-        var inscope g2 <- [0u, uint(n2), 0u, 0u, 0u, 0u, 0u, 0u]
-        var inscope gp1 <- [0u, uint(n), 0u, uint(sf), uint(ha), uint(ha + hf), 0u, 0u]
-        var inscope gp2 <- [0u, uint(n2), 0u, uint(sf), uint(ha), uint(ha + hf), 0u, 0u]
-        var inscope gp0 <- [0u, 0u, 0u, uint(sf), uint(ha), uint(ha + hf), 0u, 0u]
+        var inscope gk <- [0u, uint(keep), 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u]
+        var inscope g2 <- [0u, uint(n2), 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u]
+        var inscope gp1 <- [0u, uint(n), 0u, uint(sf), uint(ha), uint(ha + hf), 0u, 0u, 0u, 0u, 0u, 0u]
+        var inscope gp2 <- [0u, uint(n2), 0u, uint(sf), uint(ha), uint(ha + hf), 0u, 0u, 0u, 0u, 0u, 0u]
+        var inscope gp0 <- [0u, 0u, 0u, uint(sf), uint(ha), uint(ha + hf), 0u, 0u, 0u, 0u, 0u, 0u]
         var inscope owed0 <- [0u, 0u, uint(n), 0u]
         var inscope owed <- [uint(keep), 0u, uint(n), 0u]
         let bgk = mc |> in_plain(gk)
@@ -6173,7 +6173,7 @@ def private dn_fold_gate(t : T?; var dev, queue; nkh, nvh, n, keep, n2 : int; zs
         let bst_all = half ? mc |> in_plain(fx.st0h) : mc |> io_(fx.st0)
         let bhist_all = mc |> io_(fx.hist)
         let bo_all = mc |> out_(n * di)
-        var inscope gn <- [0u, uint(n), 0u, 0u, 0u, 0u, 0u, 0u]
+        var inscope gn <- [0u, uint(n), 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u]
         let bgn = mc |> in_plain(gn)
         let ran = mc |> cell_record(t, "{tag} reference: the kept rows") $(enc : MetalComputeEncoder?) {
             stamp_run(srows, prows) {
@@ -6653,8 +6653,8 @@ def private dn_scan_half_gate(t : T?; var dev, queue; nkh, nvh, npos : int) {
         var inscope cvh <- [for (v in cv); float16(v)]
         var ka = DnArgs(cd = uint(cd), dconv = 4u, npos = uint(npos), kd = uint(kd), ds = uint(ds),
             nvh = uint(nvh), nkh = uint(nkh), di = uint(di), eps = EPS, qscale = 1.0, bstr = uint(nvh))
-        var inscope grp0 <- [0u, uint(npos), 0u, 0u, 0u, 0u, 0u, 0u]
-        var inscope grp1 <- [1u, uint(npos), 0u, 0u, 0u, 0u, 0u, 0u]
+        var inscope grp0 <- [0u, uint(npos), 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u]
+        var inscope grp1 <- [1u, uint(npos), 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u]
         let bgrp = mc |> in_plain(grp0)
         let bgrp1 = mc |> in_plain(grp1)
         let bcv = mc |> in_plain(cvh)
@@ -6852,9 +6852,9 @@ def private dn_groups_gate(t : T?; var dev, queue) {
         let ha = ssz
         let sb = ssz + hsz
         let hb = 2 * ssz + hsz
-        //! group B carries one capture (its record at word 16): after row 2, its state at arena word 0 and its taps rows at ssz
-        var inscope grp <- [0u, 2u, uint(sa), uint(sa), uint(ha), uint(ha), 0u, 0u,
-                            2u, 3u, uint(sb), uint(sb), uint(hb), uint(hb), 1u, 16u,
+        //! group B carries one capture (its record at word 24): after row 2, its state at arena word 0 and its taps rows at ssz
+        var inscope grp <- [0u, 2u, uint(sa), uint(sa), uint(ha), uint(ha), 0u, 0u, 0u, 0u, 0u, 0u,
+                            2u, 3u, uint(sb), uint(sb), uint(hb), uint(hb), 1u, 24u, 0u, 0u, 0u, 0u,
                             2u, 0u, uint(ssz)]
         var ka = DnArgs(cd = uint(cd), dconv = uint(dconv), npos = uint(rows), kd = uint(kd), ds = uint(ds), nvh = uint(nvh),
             nkh = uint(nkh), di = uint(di), eps = EPS, qscale = qscale, bstr = uint(2 * nvh), goff = uint(nvh))
@@ -7064,7 +7064,7 @@ def private dn_chain_gate(t : T?; var dev, queue; nkh, nvh, dconv, npos : int; c
         var ka = DnArgs(cd = uint(cd), dconv = uint(dconv), npos = uint(npos), kd = uint(kd),
             ds = uint(ds), nvh = uint(nvh), nkh = uint(nkh), di = uint(di), eps = EPS,
             qscale = qscale, mid = npos >= 2 ? 1u : 0u, bstr = uint(nvh))
-        var inscope grp0 <- [0u, uint(npos), 0u, 0u, 0u, 0u, 0u, 0u]
+        var inscope grp0 <- [0u, uint(npos), 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u]
         let bgrp = mc |> in_plain(grp0)
         var kn = dn_conv_args(ka)
         mc |> cell_record(t, "dn conv npos={npos} dconv={dconv} pb={conv_pb}") $(enc : MetalComputeEncoder?) {
@@ -7253,6 +7253,22 @@ def private dn_deint_sigmul_gate(t : T?; var dev, queue; nh, hs, npos : int) {
         var inscope sgot <- ew2_gate(t, dev, queue, "sigmul", stamp_of(@@enc_sigmul), xv, gwant, swant, false) $(enc : MetalComputeEncoder?; bx, by, btot, bone : MetalBuffer?; n : int64) {   // the gate rows the deint compare held exact
             enc_sigmul(enc, bx, 0ul, by, 0ul, btot, n)
         }
+        // ... and the stamp that writes its rows as halves too
+        let shx = stamp_of(@@enc_sigmul_hx)
+        var pso_hx = mc |> keep_stamp(shx, err)
+        return if (!pso_ok(t, "sigmul hx", pso_hx, err))
+        let bx = mc |> io_(xv)
+        let bg = mc |> in_(gwant)
+        let btot = mc |> in_plain([uint(npos * qd)])
+        let bh = mc |> out_words(npos * qd, float16(-1000.0))
+        let hran = mc |> cell_record(t, "sigmul hx") $(enc : MetalComputeEncoder?) {
+            stamp_run(shx, pso_hx) {
+                invoke(shx.enc, enc, mc.buf[bx], 0ul, mc.buf[bg], 0ul, mc.buf[btot], mc.buf[bh], int64(npos * qd))
+            }
+        }
+        return if (!hran)
+        check_buf_exact(t, "{tag} hx rows", mc.buf[bx], sgot)
+        check_hx_narrow(t, "{tag} hx halves", mc.buf[bh], mc.buf[bx], npos * qd, npos * qd)
     }
 }
 

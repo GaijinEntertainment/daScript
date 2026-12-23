@@ -334,7 +334,6 @@ enc_q3a_logmel_t
 enc_q3a_pow
 enc_rms
 enc_rms_b
-enc_sigmul_hx
 f16_f32_gemm_cls
 f16_tts_pkst_add_cls
 f16_tts_pkst_add_scale_cls
