@@ -23,7 +23,7 @@ DAS_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BUILD_DIR=${BUILD_DIR:-$DAS_ROOT/build_eastl_$VARIANT}
 # _TARGET_PC is per-variant, set below.
 GCC_FLAGS=${GCC_FLAGS:--O3 -std=c++20 -m64 -msse4 -mno-recip -minline-all-stringops -pipe \
- -ffast-math -ffinite-math-only -fno-exceptions -fno-rtti -fno-omit-frame-pointer -fconserve-space \
+ -ffast-math -ffinite-math-only -fexceptions -DDAS_ENABLE_EXCEPTIONS -fno-rtti -fno-omit-frame-pointer -fconserve-space \
  -fdata-sections -ffunction-sections -fstack-protector -fvisibility-inlines-hidden \
  -DDAGOR_DBGLEVEL=1 -DDAS_ENABLE_KEEPALIVE=0 -DFMT_UNICODE=0 \
  -D_TARGET_64BIT -D_TARGET_ARCH_X86_64 -D_TARGET_SIMD_SSE=4 -D_TARGET_STATIC_LIB \
@@ -45,11 +45,11 @@ CC=${CC:-gcc}
 CXX=${CXX:-g++}
 
 case $VARIANT in
-  pc)        TARGET=daslang_static
+  pc)        TARGETS="daslang_static run_virtual_host"
              EXTRA_FLAGS="-D_TARGET_PC=3 -D_TARGET_PC_LINUX=3 $EXTRA_FLAGS" ;;
   # no_libc shadows <csignal>, which the PS SDK does not ship (it has <signal.h>
   # only), so an unguarded include fails here rather than in the console lane.
-  no_fileio) TARGET=libDaScript
+  no_fileio) TARGETS=run_virtual_host
              EXTRA_FLAGS="-DDAS_DEBUGGER=0 -D_TARGET_PC=0 -DDAS_TARGET_PS=1 -I$DAS_ROOT/cmake/das_config_eastl/no_libc $EXTRA_FLAGS" ;;
   *)         echo "unknown variant: $VARIANT (expected pc or no_fileio)" >&2 ; exit 2 ;;
 esac
@@ -99,27 +99,4 @@ CC=$CC CXX=$CXX cmake -S "$DAS_ROOT" -B "$BUILD_DIR" -G Ninja \
 # static lib, and the shared-module build breaks ska's empty_default_table()
 # sentinel (a hidden-visibility function-local static gets one copy per module,
 # so a table allocated in one and freed in another frees static data).
-cmake --build "$BUILD_DIR" --target "$TARGET" --parallel
-
-# The no_fileio variant is a static library nothing links, so a file-io function that lost its
-# DAS_NO_FILEIO stub (src/builtin/REVIEW.md) would pass the build; a console host linking the
-# library is the first to see the unresolved symbol. Link one here, through the entry points a
-# host reaches first: the das root and the file access.
-if [ "$VARIANT" = no_fileio ]; then
-  LINK_CHECK=$BUILD_DIR/no_fileio_link_check
-  cat > "$LINK_CHECK.cpp" <<'EOF'
-#include "daScript/misc/platform.h"
-#include "daScript/misc/sysos.h"
-#include "daScript/simulate/fs_file_info.h"
-int main () {
-    das::getDasRoot();
-    das::FsFileAccess access;
-    access.getFileInfo("x.das");
-    return 0;
-}
-EOF
-  LIBS="$DAS_ROOT/lib/liblibDaScript.a $DAS_ROOT/lib/liblibDaScript_runtime.a $DAS_ROOT/lib/liblibUriParser.a"
-  $CXX $EXTRA_FLAGS -isystem "$EASTL_INC" -isystem "$STAGE" -I"$DAS_ROOT/cmake/das_config_eastl" \
-    -I"$DAS_ROOT/include" -I"$BUILD_DIR/include" -I"$DAS_ROOT/3rdparty/fmt/include" \
-    "$LINK_CHECK.cpp" $LIBS "$EASTL_LIB" -lpthread -ldl -o "$LINK_CHECK"
-fi
+cmake --build "$BUILD_DIR" --target $TARGETS --parallel
