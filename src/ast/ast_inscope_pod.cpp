@@ -54,8 +54,9 @@ namespace das {
         const uint64_t maxStackLiteralBytes = 1024;
         auto mka = heapArrayLiteral(source);
         if ( !mka || literalElementsOwnHeap(mka) ) return nullptr;
-        auto bytes = uint64_t(mka->values.size()) * mka->recordType->getSizeOf64();
-        return bytes <= maxStackLiteralBytes ? mka : nullptr;
+        bool failed = false;
+        auto bytes = uint64_t(mka->values.size()) * mka->recordType->getSizeOf64(failed);
+        return !failed && bytes <= maxStackLiteralBytes ? mka : nullptr;
     }
 
     static bool canHoldArray ( const TypeDeclPtr & type ) {
