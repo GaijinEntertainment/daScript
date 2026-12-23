@@ -173,8 +173,7 @@ namespace das {
         LineInfo            lineBase;
         SerializeCoder *    coder = nullptr;
         SerializeCoder *    coderStore = nullptr;
-        size_t              coderSlot = 0;
-        size_t              coderEnd = 0;
+        vector<uint8_t>     coderRecord;
         uint64_t            coderLimit = 0;
         vector<uint32_t>    stringMtf;
         vector<uint32_t>    typeMtf;

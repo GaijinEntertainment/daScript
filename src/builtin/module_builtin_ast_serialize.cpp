@@ -3780,20 +3780,25 @@ namespace das {
         dropCoder();
         uint32_t lengths[2] = { 0, 0 };
         if ( writing ) {
-            coderSlot = buffer->writingSize();
-            write(lengths, sizeof(lengths));
             coder = openCoder(*this);
             coder->beginWrite();
             return;
         }
         read(lengths, sizeof(lengths));
-        auto & data = buffer->buffer;
-        size_t at = buffer->bufferPos;
-        SERIALIZER_VERIFYF(uint64_t(lengths[0]) + uint64_t(lengths[1]) <= uint64_t(data.size() - at), "corrupt stream: coded record past the buffer");
-        coderEnd = at + size_t(lengths[0]) + size_t(lengths[1]);
-        coderLimit = (uint64_t(lengths[0]) + uint64_t(lengths[1]) + 16) * 64;
+        uint64_t total = uint64_t(lengths[0]) + uint64_t(lengths[1]);
+        uint64_t remaining = buffer->readRemaining();
+        SERIALIZER_VERIFYF(total <= remaining && total <= uint64_t(size_t(-1) >> 1), "corrupt stream: coded record past the buffer");
+        coderLimit = (total + 16) * 64;
+        uint64_t step = remaining == ~0ull ? uint64_t(1) << 16 : total;
+        coderRecord.clear();
+        while ( coderRecord.size() != total ) {
+            size_t have = coderRecord.size();
+            size_t part = size_t(min(total - have, max(step, uint64_t(have))));
+            coderRecord.resize(have + part);
+            SERIALIZER_VERIFYF(buffer->read(coderRecord.data() + have, part), "corrupt stream: coded record past the end");
+        }
         coder = openCoder(*this);
-        coder->beginRead(data.data() + at, lengths[0], data.data() + at + lengths[0], lengths[1]);
+        coder->beginRead(coderRecord.data(), lengths[0], coderRecord.data() + lengths[0], lengths[1]);
     }
 
     void AstSerializer::endCoder () {
@@ -3802,13 +3807,12 @@ namespace das {
             coder->endWrite(symbols, raw);
             dropCoder();
             uint32_t lengths[2] = { uint32_t(symbols.size()), uint32_t(raw.size()) };
-            buffer->patch(coderSlot, lengths, sizeof(lengths));
+            write(lengths, sizeof(lengths));
             if ( !symbols.empty() ) write(symbols.data(), symbols.size());
             if ( !raw.empty() ) write(raw.data(), raw.size());
         } else {
             SERIALIZER_VERIFYF(!coder->error(), "%s", coder->error());
             dropCoder();
-            buffer->bufferPos = coderEnd;
         }
     }
 
