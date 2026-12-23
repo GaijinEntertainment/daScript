@@ -6647,7 +6647,7 @@ namespace das {
             expr->func = inferFunctionCall(expr, InferCallError::functionOrGeneric, expr->genericFunction ? expr->func : nullptr, true, true, &substT);
             if (expr->func && expr->func->fromGeneric) {
                 expr->genericFunction = true;
-                if (!resolvedBefore && isConsumeArgumentFunc(expr->func))
+                if (func && !resolvedBefore && isConsumeArgumentFunc(expr->func))
                     func->notInferred();
             }
         } else {

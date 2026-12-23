@@ -221,3 +221,10 @@ def test_needs_nontrivial_init(t : T?) {
         t |> success(!typeinfo is_safe_to_delete(type<lambda<(arg : int) : void>>), "lambda")
     }
 }
+
+var g_consumed <- consume_argument([1, 2])
+
+[test(description = "a global initialized by consume_argument keeps the moved array")]
+def test_global_consume_argument(t : T?) {
+    t |> equal(length(g_consumed), 2)
+}
