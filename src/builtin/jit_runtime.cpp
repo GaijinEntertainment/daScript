@@ -51,6 +51,15 @@
 #include <sys/mman.h>
 #endif
 
+#if DAS_LINUX64
+extern "C" {
+    void __register_frame ( void * );
+    void __deregister_frame ( void * );
+    __attribute__((weak)) void __unw_add_dynamic_eh_frame_section ( uintptr_t );
+    __attribute__((weak)) void __unw_remove_dynamic_eh_frame_section ( uintptr_t );
+}
+#endif
+
 namespace das {
     // forward declarations from module_builtin_fio.cpp
     void * register_dynamic_module(const char *, const char *, int, Context *, LineInfoArg *);
@@ -226,15 +235,16 @@ namespace das {
         return res;
     }
 
-    void * das_alloc_jit_code ( uint64_t size ) {
+    void * das_alloc_jit_code ( uint64_t size, Context & context ) {
+        void * code = nullptr;
     #if DAS_WIN64
-        return VirtualAlloc(nullptr, size_t(size), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        code = VirtualAlloc(nullptr, size_t(size), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     #elif defined(__linux__) || defined(__APPLE__)
-        void * code = mmap(nullptr, size_t(size), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        return code == MAP_FAILED ? nullptr : code;
-    #else
-        return nullptr;
+        code = mmap(nullptr, size_t(size), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if ( code == MAP_FAILED ) code = nullptr;
     #endif
+        if ( code ) jit_state_of(context).images.push_back({code, size});
+        return code;
     }
 
     bool das_protect_jit_code ( void * code, uint64_t size ) {
@@ -257,18 +267,32 @@ namespace das {
     #endif
     }
 
-    bool das_add_jit_unwind ( void * code, void * table, uint32_t count ) {
+    bool das_add_jit_unwind ( void * code, void * table, uint32_t count, Context & context ) {
     #if DAS_WIN64
-        return RtlAddFunctionTable((RUNTIME_FUNCTION *)table, count, DWORD64(code)) != 0;
+        if ( !RtlAddFunctionTable((RUNTIME_FUNCTION *)table, count, DWORD64(code)) ) return false;
+    #elif DAS_LINUX64
+        (void)code; (void)count;
+        if ( __unw_add_dynamic_eh_frame_section ) {
+            __unw_add_dynamic_eh_frame_section(uintptr_t(table));
+        } else {
+            __register_frame(table);
+        }
     #else
-        (void)code; (void)table; (void)count;
-        return true;
+        (void)code; (void)count;
     #endif
+        jit_state_of(context).unwinds.push_back(table);
+        return true;
     }
 
     void das_remove_jit_unwind ( void * table ) {
     #if DAS_WIN64
         RtlDeleteFunctionTable((RUNTIME_FUNCTION *)table);
+    #elif DAS_LINUX64
+        if ( __unw_remove_dynamic_eh_frame_section ) {
+            __unw_remove_dynamic_eh_frame_section(uintptr_t(table));
+        } else {
+            __deregister_frame(table);
+        }
     #else
         (void)table;
     #endif
@@ -1165,7 +1189,7 @@ extern "C" {
             auto table = (RUNTIME_FUNCTION *)t.at;
             DWORD count = 0;
             while ( (count + 1) * sizeof(RUNTIME_FUNCTION) <= t.size && table[count].EndAddress != 0 ) count++;
-            if ( count && das_add_jit_unwind(mm->base, table, count) ) mm->tables.push_back(table);
+            if ( count && RtlAddFunctionTable(table, count, DWORD64(mm->base)) ) mm->tables.push_back(table);
         }
         mm->pdata.clear();
         return ok ? 0 : 1;

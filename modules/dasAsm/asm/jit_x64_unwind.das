@@ -3,12 +3,6 @@ options indenting = 4
 
 module jit_x64_unwind shared public
 
-//! what Windows needs to walk the stack through native code: for
-//! every stretch of code, how the frame it runs in was laid down. A
-//! function and each block body compiled inside it have frames of
-//! their own, so a function with a block in it is three stretches:
-//! its start, the block, and the rest
-
 //! how one frame is laid down by its first instructions: the
 //! registers pushed, then one `sub rsp`
 struct UnwindFrame {
@@ -82,5 +76,95 @@ def unwind_info(frame : UnwindFrame; entry : bool) : array<uint8> {
     while ((length(res) & 3) != 0) {
         res |> push(0u8)
     }
+    return <- res
+}
+
+let private DWARF_REG = fixed_array(0u, 2u, 1u, 3u, 7u, 6u, 4u, 5u,
+                                    8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u)
+
+let private CFA_ADVANCE_LOC4 = 0x04u
+let private CFA_DEF_CFA = 0x0cu
+let private CFA_DEF_CFA_OFFSET = 0x0eu
+let private CFA_OFFSET = 0x80u
+let private CFA_RETURN_ADDRESS = 16u
+let private EH_PE_PCREL_SDATA4 = 0x1bu
+
+def private put(var res : array<uint8>; bytes : uint[]) {
+    res |> ensure_capacity(length(res) + length(bytes))
+    for (b in bytes) {
+        res |> push(uint8(b))
+    }
+}
+
+def private put_word(var res : array<uint8>; v : uint) {
+    res |> ensure_capacity(length(res) + 4)
+    for (i in range(4)) {
+        res |> push(uint8((v >> uint(8 * i)) & 0xffu))
+    }
+}
+
+def private put_uleb(var res : array<uint8>; value : uint) {
+    var v = value
+    while (v >= 0x80u) {
+        res |> push(uint8((v & 0x7fu) | 0x80u))
+        v >>= 7u
+    }
+    res |> push(uint8(v))
+}
+
+def private end_entry(var res : array<uint8>; at : int) {
+    while (((length(res) - at) & 7) != 0) {
+        res |> push(0u8)
+    }
+    let size = uint(length(res) - at - 4)
+    for (i in range(4)) {
+        res[at + i] = uint8((size >> uint(8 * i)) & 0xffu)
+    }
+}
+
+def private put_frame(var res : array<uint8>; frame : UnwindFrame; entry : bool) {
+    var at = 0
+    var pushed = 8u
+    for (i in range(frame.pushes)) {
+        if (entry) {
+            res |> put(fixed_array(CFA_ADVANCE_LOC4))
+            res |> put_word(uint(frame.push_at[i] - at))
+            at = frame.push_at[i]
+        }
+        pushed += 8u
+        res |> put(fixed_array(CFA_DEF_CFA_OFFSET))
+        res |> put_uleb(pushed)
+        res |> put(fixed_array(CFA_OFFSET | DWARF_REG[frame.push_reg[i]]))
+        res |> put_uleb(pushed / 8u)
+    }
+    if (frame.alloc != 0) {
+        if (entry) {
+            res |> put(fixed_array(CFA_ADVANCE_LOC4))
+            res |> put_word(uint(frame.alloc_at - at))
+        }
+        res |> put(fixed_array(CFA_DEF_CFA_OFFSET))
+        res |> put_uleb(pushed + uint(frame.alloc))
+    }
+}
+
+def eh_frame(frames : array<UnwindFrame>; ranges : array<UnwindRange>; at : int) : array<uint8> {
+    var res : array<uint8>
+    res |> reserve(32 + 64 * length(ranges))
+    res |> put(fixed_array(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u))
+    res |> put(fixed_array(0x7au, 0x52u, 0u, 1u, 0x78u, CFA_RETURN_ADDRESS, 1u, EH_PE_PCREL_SDATA4))
+    res |> put(fixed_array(CFA_DEF_CFA, 7u, 8u, CFA_OFFSET | CFA_RETURN_ADDRESS, 1u))
+    res |> end_entry(0)
+    for (r in ranges) {
+        continue if (r.end <= r.begin)
+        let begin = length(res)
+        res |> put_word(0u)
+        res |> put_word(uint(begin + 4))
+        res |> put_word(uint(r.begin - (at + begin + 8)))
+        res |> put_word(uint(r.end - r.begin))
+        res |> push(0u8)
+        res |> put_frame(frames[r.frame], r.entry)
+        res |> end_entry(begin)
+    }
+    res |> put_word(0u)
     return <- res
 }

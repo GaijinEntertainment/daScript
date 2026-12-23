@@ -1588,11 +1588,10 @@ def test_fib_recursive(t : T?) {
     }
     let want = fibR(g_n)
     t |> equal(want, 196418)
-    var code = jit_these(t, ["fibR"])
+    jit_these(t, ["fibR"])
     t |> success(has_jit_fastpath(@@fibR), "fibR runs native code")
     t |> equal(fibR(g_n), want)
     unsafe(remove_jit(@@fibR))
-    release(code)
 }
 
 [test(description = "a for loop over a range with locals, a compound assignment and a copy compiles to the interpreter's answer")]
@@ -1603,13 +1602,12 @@ def test_fib_loop(t : T?) {
     }
     let want = fibI(g_loop)
     t |> equal(want, 1781508648)
-    var code = jit_these(t, ["fibI"])
+    jit_these(t, ["fibI"])
     t |> success(has_jit_fastpath(@@fibI), "fibI runs native code")
     t |> equal(fibI(g_loop), want)
     t |> equal(fibI(g_zero), 0)
     t |> equal(fibI(-g_seven), 0)
     unsafe(remove_jit(@@fibI))
-    release(code)
 }
 
 [test(description = "a jitted function calls another jitted function, takes its bool result, and returns from inside a loop")]
@@ -1620,14 +1618,13 @@ def test_primes(t : T?) {
     }
     let want = primes(g_primes)
     t |> equal(want, 303)
-    var code = jit_these(t, ["primes", "isprime"])
+    jit_these(t, ["primes", "isprime"])
     t |> success(has_jit_fastpath(@@primes) && has_jit_fastpath(@@isprime),
                  "primes and isprime run native code")
     t |> equal(primes(g_primes), want)
     t |> success(isprime(g_seven) && !isprime(g_seven + 2))
     unsafe(remove_jit(@@primes))
     unsafe(remove_jit(@@isprime))
-    release(code)
 }
 
 [test(description = "break, continue and a postfix increment whose value is used behave as in the interpreter")]
@@ -1640,11 +1637,10 @@ def test_loop_exits(t : T?) {
     let some = odd_below(g_seven * 3, g_seven)
     t |> equal(all, 10009)
     t |> equal(some, 3002)
-    var code = jit_these(t, ["odd_below"])
+    jit_these(t, ["odd_below"])
     t |> equal(odd_below(g_seven * 3, -1), all)
     t |> equal(odd_below(g_seven * 3, g_seven), some)
     unsafe(remove_jit(@@odd_below))
-    release(code)
 }
 
 [test(description = "multiply, divide and int_rem of signed 64-bit and unsigned 32-bit values, and the unary operators, match the interpreter")]
@@ -1656,7 +1652,7 @@ def test_arithmetic(t : T?) {
     let want64 = mix64(g_a64, g_b64)
     let wantu = mixu(g_au, g_bu)
     let wantn = negate(g_seven)
-    var code = jit_these(t, ["mix64", "mixu", "negate", "flip"])
+    jit_these(t, ["mix64", "mixu", "negate", "flip"])
     t |> equal(mix64(g_a64, g_b64), want64)
     t |> equal(mixu(g_au, g_bu), wantu)
     t |> equal(negate(g_seven), wantn)
@@ -1666,7 +1662,6 @@ def test_arithmetic(t : T?) {
     unsafe(remove_jit(@@mixu))
     unsafe(remove_jit(@@negate))
     unsafe(remove_jit(@@flip))
-    release(code)
 }
 
 [test(description = "a jitted int_rem by zero raises the interpreter's panic instead of a hardware fault")]
@@ -1675,7 +1670,7 @@ def test_division_check(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["int_rem"])
+    jit_these(t, ["int_rem"])
     t |> equal(int_rem(g_seven, 4), 3)
     var caught = false
     var got = 0
@@ -1687,7 +1682,6 @@ def test_division_check(t : T?) {
     t |> success(caught, "the zero divisor reached the check")
     t |> equal(got, 0)
     unsafe(remove_jit(@@int_rem))
-    release(code)
 }
 
 [test(description = "float and double arithmetic, casts, sqrt and a while loop match the interpreter bit for bit")]
@@ -1700,7 +1694,7 @@ def test_float(t : T?) {
     let want_swap = fmix(g_fb, g_fa, g_dc)
     let want_sum = fsum(g_seven * 100)
     let want_calls = fcalls(g_fa, g_fb)
-    var code = jit_these(t, ["fmix", "fsum", "fhalf", "fcalls"])
+    jit_these(t, ["fmix", "fsum", "fhalf", "fcalls"])
     t |> success(has_jit_fastpath(@@fmix) && has_jit_fastpath(@@fsum) && has_jit_fastpath(@@fcalls),
                  "the float kernels run native code")
     t |> equal(fmix(g_fa, g_fb, g_dc), want_mix)
@@ -1711,7 +1705,6 @@ def test_float(t : T?) {
     unsafe(remove_jit(@@fsum))
     unsafe(remove_jit(@@fhalf))
     unsafe(remove_jit(@@fcalls))
-    release(code)
 }
 
 [test(description = "&& and || short-circuit under a branch and as values, and float comparisons treat a NaN as unordered")]
@@ -1731,7 +1724,7 @@ def test_logic(t : T?) {
             }
         }
     }
-    var code = jit_these(t, ["classify"])
+    jit_these(t, ["classify"])
     t |> success(has_jit_fastpath(@@classify), "classify runs native code")
     var at = 0
     var distinct : table<int>
@@ -1746,7 +1739,6 @@ def test_logic(t : T?) {
     }
     t |> success(length(distinct) >= 5, "the cases cover different outcomes")
     unsafe(remove_jit(@@classify))
-    release(code)
 }
 
 [test(description = "the mandelbrot kernel with float2 locals, arguments, components and length matches the interpreter")]
@@ -1758,7 +1750,7 @@ def test_mandelbrot(t : T?) {
     let want = mandel(g_side)
     let want_mix = v2mix(g_va, g_vb)
     t |> equal(want, 107701)
-    var code = jit_these(t, ["mandel", "mandel_level", "v2mix"])
+    jit_these(t, ["mandel", "mandel_level", "v2mix"])
     t |> success(has_jit_fastpath(@@mandel) && has_jit_fastpath(@@mandel_level)
                  && has_jit_fastpath(@@v2mix), "the float2 kernels run native code")
     t |> equal(mandel(g_side), want)
@@ -1766,7 +1758,6 @@ def test_mandelbrot(t : T?) {
     unsafe(remove_jit(@@mandel))
     unsafe(remove_jit(@@mandel_level))
     unsafe(remove_jit(@@v2mix))
-    release(code)
 }
 
 [test(description = "builtins with no instruction form are called at their C address, with float, double, integer and float2 arguments and results")]
@@ -1778,7 +1769,7 @@ def test_c_calls(t : T?) {
     let want_exp = exp_loop(g_seven * 1000)
     let want = c_calls(g_fa, g_fb, g_dc, g_au, g_va)
     let want_swap = c_calls(g_fb, g_fa, g_dc, g_bu, g_vb)
-    var code = jit_these(t, ["exp_loop", "c_calls"])
+    jit_these(t, ["exp_loop", "c_calls"])
     t |> success(has_jit_fastpath(@@exp_loop) && has_jit_fastpath(@@c_calls),
                  "the kernels run native code")
     t |> equal(exp_loop(g_seven * 1000), want_exp)
@@ -1786,7 +1777,6 @@ def test_c_calls(t : T?) {
     t |> equal(c_calls(g_fb, g_fa, g_dc, g_bu, g_vb), want_swap)
     unsafe(remove_jit(@@exp_loop))
     unsafe(remove_jit(@@c_calls))
-    release(code)
 }
 
 [test(description = "float3 arithmetic, a vector with a float, components, float3 arguments and results match the interpreter under both ways of loading a float3")]
@@ -1803,7 +1793,7 @@ def test_float3(t : T?) {
         //! `sim` reads its float3 values through memory, where the load the
         //! option picks is still emitted; the locals of the others live in
         //! registers
-        var code = jit_these(t, ["v3mix", "v3pass", "v3calls", "sim"], wide_load, 1)
+        let code = jit_these(t, ["v3mix", "v3pass", "v3calls", "sim"], wide_load, 1)
         sizes |> push(code.code_size)
         t |> success(has_jit_fastpath(@@v3mix) && has_jit_fastpath(@@v3calls),
                      "the float3 kernels run native code")
@@ -1813,7 +1803,6 @@ def test_float3(t : T?) {
         unsafe(remove_jit(@@v3pass))
         unsafe(remove_jit(@@v3calls))
         unsafe(remove_jit(@@sim))
-        release(code)
     }
     t |> success(sizes[0] > sizes[1],
                  "the 8 + 4 load is the longer code, so the option changed what was emitted")
@@ -1829,7 +1818,7 @@ def test_nbodies(t : T?) {
     let want = nb_run(g_seven * 10)
     let want_bodies = g_bodies
     g_bodies = saved
-    var code = jit_these(t, ["nb_offset_momentum", "nb_advance", "nb_energy", "nb_scale"])
+    jit_these(t, ["nb_offset_momentum", "nb_advance", "nb_energy", "nb_scale"])
     t |> success(has_jit_fastpath(@@nb_advance) && has_jit_fastpath(@@nb_energy)
                  && has_jit_fastpath(@@nb_scale) && has_jit_fastpath(@@nb_offset_momentum),
         "the n-body kernels run native code")
@@ -1844,7 +1833,6 @@ def test_nbodies(t : T?) {
     unsafe(remove_jit(@@nb_advance))
     unsafe(remove_jit(@@nb_energy))
     unsafe(remove_jit(@@nb_scale))
-    release(code)
 }
 
 [test(description = "an index past the end of a fixed array, or a negative one, raises the interpreter's panic")]
@@ -1853,7 +1841,7 @@ def test_index_check(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["pick"])
+    jit_these(t, ["pick"])
     t |> equal(pick(g_ints, 2), 70)
     t |> equal(g_ints[1], 21)
     for (bad in fixed_array(g_seven, -1, 4)) {
@@ -1867,7 +1855,6 @@ def test_index_check(t : T?) {
     }
     t |> equal(pick(g_ints, 3), 80)
     unsafe(remove_jit(@@pick))
-    release(code)
 }
 
 [test(description = "hint(vec3_ldu) on a function gives it the 16-byte float3 load the program option gives every function")]
@@ -1877,8 +1864,8 @@ def test_vec3_ldu_hint(t : T?) {
         return
     }
     let want = v3mix(g_v3a, g_v3b, g_fa)
-    var plain = jit_these(t, ["v3mix", "sim"], false, 1)
-    var hinted = jit_these(t, ["v3mix_ldu", "sim_ldu"], false, 1)
+    let plain = jit_these(t, ["v3mix", "sim"], false, 1)
+    let hinted = jit_these(t, ["v3mix_ldu", "sim_ldu"], false, 1)
     t |> equal(v3mix(g_v3a, g_v3b, g_fa), want)
     t |> equal(v3mix_ldu(g_v3a, g_v3b, g_fa), want)
     t |> success(hinted.code_size < plain.code_size, "the hinted function is the shorter code")
@@ -1886,8 +1873,6 @@ def test_vec3_ldu_hint(t : T?) {
     unsafe(remove_jit(@@sim))
     unsafe(remove_jit(@@sim_ldu))
     unsafe(remove_jit(@@v3mix_ldu))
-    release(plain)
-    release(hinted)
 }
 
 [test(description = "a jitted function reads and writes global variables and passes a global array to another jitted function")]
@@ -1905,7 +1890,7 @@ def test_globals(t : T?) {
     g_bodies = saved
     g_count = 3
     g_total = 1.5
-    var code = jit_these(t,
+    jit_these(t,
                          ["bump", "nb_steps", "nb_offset_momentum", "nb_advance", "nb_energy",
                           "nb_scale"])
     t |> success(has_jit_fastpath(@@bump) && has_jit_fastpath(@@nb_steps),
@@ -1924,7 +1909,6 @@ def test_globals(t : T?) {
     unsafe(remove_jit(@@nb_scale))
     unsafe(remove_jit(@@bump))
     unsafe(remove_jit(@@nb_steps))
-    release(code)
 }
 
 [test(description = "the particles kernel over a dynamic array of structs matches the interpreter, with and without the 16-byte float3 load")]
@@ -1936,7 +1920,7 @@ def test_particles(t : T?) {
     var want <- make_particles(g_seven * 100)
     var got <- make_particles(g_seven * 100)
     sim_many(want, g_seven)
-    var code = jit_these(t, ["sim", "sim_ldu", "sim_many"])
+    jit_these(t, ["sim", "sim_ldu", "sim_many"])
     t |> success(has_jit_fastpath(@@sim) && has_jit_fastpath(@@sim_ldu)
                  && has_jit_fastpath(@@sim_many), "the kernels run native code")
     sim_many(got, g_seven)
@@ -1951,7 +1935,6 @@ def test_particles(t : T?) {
     unsafe(remove_jit(@@sim))
     unsafe(remove_jit(@@sim_ldu))
     unsafe(remove_jit(@@sim_many))
-    release(code)
 }
 
 [test(description = "a dynamic array is indexed with a check against its size, its length is read, and a return from inside a loop over it leaves it unlocked")]
@@ -1964,7 +1947,7 @@ def test_dynamic_array(t : T?) {
     var b <- [1, 2, 3, 4, 5]
     let want_sum = running_sum(a, 5)
     let want_at = find_first(a, 10)
-    var code = jit_these(t, ["running_sum", "find_first"])
+    jit_these(t, ["running_sum", "find_first"])
     t |> equal(running_sum(b, 5), want_sum)
     t |> equal(want_sum, 20)
     t |> equal(b[4], 15)
@@ -1982,7 +1965,6 @@ def test_dynamic_array(t : T?) {
     t |> success(caught, "an index at the size reached the check")
     unsafe(remove_jit(@@running_sum))
     unsafe(remove_jit(@@find_first))
-    release(code)
 }
 
 [test(description = "the eight queens search recurses over a local fixed array, counts in a global and finds the 92 solutions")]
@@ -1992,7 +1974,7 @@ def test_queen(t : T?) {
         return
     }
     t |> equal(queens(), 92)
-    var code = jit_these(t, ["isplaceok", "addqueen", "queens"])
+    jit_these(t, ["isplaceok", "addqueen", "queens"])
     t |> success(has_jit_fastpath(@@isplaceok) && has_jit_fastpath(@@addqueen)
                  && has_jit_fastpath(@@queens), "the kernels run native code")
     g_solutions = -1
@@ -2001,7 +1983,6 @@ def test_queen(t : T?) {
     unsafe(remove_jit(@@isplaceok))
     unsafe(remove_jit(@@addqueen))
     unsafe(remove_jit(@@queens))
-    release(code)
 }
 
 [test(description = "the sha256 block function with rotates, shifts, a raw pointer and a global table of constants gives the interpreter's hash")]
@@ -2013,7 +1994,7 @@ def test_sha256(t : T?) {
     var msg <- [for (i in range(g_seven * 16)); 0x2e2e2e2eu + uint(i) * 2654435761u]
     let want = sha_blocks(msg)
     let want_shifts = shifts(-g_seven * 1000, g_au, 3, g_b64)
-    var code = jit_these(t, ["digest_block", "shifts"])
+    jit_these(t, ["digest_block", "shifts"])
     t |> success(has_jit_fastpath(@@digest_block) && has_jit_fastpath(@@shifts),
                  "the kernels run native code")
     let got = sha_blocks(msg)
@@ -2024,7 +2005,6 @@ def test_sha256(t : T?) {
     t |> equal(shifts(-g_seven * 1000, g_au, 3, g_b64), want_shifts)
     unsafe(remove_jit(@@digest_block))
     unsafe(remove_jit(@@shifts))
-    release(code)
 }
 
 [test(description = "an index through a null raw pointer raises the interpreter's panic")]
@@ -2033,7 +2013,7 @@ def test_null_pointer(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["peek_at"])
+    jit_these(t, ["peek_at"])
     t |> equal(peek_at(unsafe(addr(g_ints[0])), 2), g_ints[2] + g_ints[0])
     var caught = false
     try {
@@ -2043,7 +2023,6 @@ def test_null_pointer(t : T?) {
     }
     t |> success(caught, "the null pointer reached the check")
     unsafe(remove_jit(@@peek_at))
-    release(code)
 }
 
 [test(description = "the treap kernel walks struct pointers, allocates nodes with new, and deletes them through a call into the interpreter")]
@@ -2072,7 +2051,7 @@ def test_tree(t : T?) {
                   "first_x"]) {
         t |> equal(reasons?[name] ?? "missing", "", name)
     }
-    var code = jit_install(prog, this_context())
+    jit_install(prog, this_context())
     t |> success(has_jit_fastpath(@@tree_run) && has_jit_fastpath(@@tree_has)
                  && has_jit_fastpath(@@tree_split), "the kernels run native code")
     t |> success(has_jit_fastpath(@@tree_insert) && has_jit_fastpath(@@tree_erase),
@@ -2097,7 +2076,6 @@ def test_tree(t : T?) {
     unsafe(remove_jit(@@tree_erase))
     unsafe(remove_jit(@@tree_run))
     unsafe(remove_jit(@@first_x))
-    release(code)
 }
 
 [test(description = "a struct literal builds in place, and a function that does not compile is rolled back and reached through the interpreter; the calls it made to a function compiled later are forgotten, and the calls made before it and after it still land")]
@@ -2126,7 +2104,7 @@ def test_struct_literal_and_fallback(t : T?) {
     this_module() |> for_each_function("calls_interpreted") $(fun) {
         t |> equal(jit_function(prog, fun), "", "calls_interpreted")
     }
-    var code = jit_install(prog, this_context())
+    let code = jit_install(prog, this_context())
     t |> success(has_jit_fastpath(@@calls_interpreted) && !has_jit_fastpath(@@uses_a_string),
                  "the caller is native and its callee is not")
     t |> equal(make_particle(g_v3a, g_v3b, g_fa), want)
@@ -2134,7 +2112,6 @@ def test_struct_literal_and_fallback(t : T?) {
     t |> equal(want_calls, 1027)
     unsafe(remove_jit(@@make_particle))
     unsafe(remove_jit(@@calls_interpreted))
-    release(code)
     var late = JitProgram()
     jit_globals(late, this_context())
     jit_into(t, late, ["calls_early_first"])
@@ -2142,7 +2119,7 @@ def test_struct_literal_and_fallback(t : T?) {
         t |> success(!empty(jit_function(late, fun)), "a string builder does not compile")
     }
     jit_into(t, late, ["calls_early_after", "called_early"])
-    var late_code = jit_install(late, this_context())
+    jit_install(late, this_context())
     t |> success(has_jit_fastpath(@@calls_early_first) && has_jit_fastpath(@@calls_early_after)
         && has_jit_fastpath(@@called_early), "the three that compile run native code")
     t |> equal(calls_early_first(g_seven), 27)
@@ -2151,7 +2128,6 @@ def test_struct_literal_and_fallback(t : T?) {
     unsafe(remove_jit(@@calls_early_first))
     unsafe(remove_jit(@@calls_early_after))
     unsafe(remove_jit(@@called_early))
-    release(late_code)
 }
 
 [test(description = "the dictionary kernel counts strings in a table through the runtime's table index, and an int-keyed table reads and writes in place")]
@@ -2165,7 +2141,7 @@ def test_dict(t : T?) {
     var want_hist, got_hist : table<int; int>
     let want = dict(want_tab, words)
     let want_total = histogram(want_hist, g_seven * 10)
-    var code = jit_these(t, ["dict", "histogram"])
+    jit_these(t, ["dict", "histogram"])
     t |> success(has_jit_fastpath(@@dict) && has_jit_fastpath(@@histogram),
                  "the kernels run native code")
     t |> equal(dict(got_tab, words), want)
@@ -2181,7 +2157,6 @@ def test_dict(t : T?) {
     }
     unsafe(remove_jit(@@dict))
     unsafe(remove_jit(@@histogram))
-    release(code)
 }
 
 [test(description = "a block literal compiles to native code that reaches its function's locals and arguments; the runtime's sort and both jitted and interpreted callers invoke it")]
@@ -2196,7 +2171,7 @@ def test_blocks(t : T?) {
     let want_apply = use_apply(g_seven)
     t |> equal(want_apply, 8505)
     for (names in [["sort_down", "use_apply", "apply_to"], ["use_apply"], ["apply_to"]]) {
-        var code = jit_these(t, names)
+        jit_these(t, names)
         t |> equal(use_apply(g_seven), want_apply, "with {names} native")
         if (length(names) == 3) {
             sort_down(got)
@@ -2214,7 +2189,6 @@ def test_blocks(t : T?) {
         if (names |> has_value("apply_to")) {
             unsafe(remove_jit(@@apply_to))
         }
-        release(code)
     }
 }
 
@@ -2226,13 +2200,12 @@ def test_wide_ranges(t : T?) {
     }
     let want = wide_ranges(int64(g_seven) * 10l, g_bu)
     let want_empty = wide_ranges(-int64(g_seven), uint(g_zero))
-    var code = jit_these(t, ["wide_ranges"])
+    jit_these(t, ["wide_ranges"])
     t |> equal(wide_ranges(int64(g_seven) * 10l, g_bu), want)
     t |> equal(wide_ranges(-int64(g_seven), uint(g_zero)), want_empty)
     t |> equal(want_empty, 14305l,
                "empty ranges ran no iterations, and the range past 2^31 ran five")
     unsafe(remove_jit(@@wide_ranges))
-    release(code)
 }
 
 [test(description = "a string that dies in the call consuming it is built in the context's buffer, and the count of its characters matches the interpreter")]
@@ -2243,12 +2216,11 @@ def test_temp_string(t : T?) {
     }
     let nums <- [for (i in range(g_seven * 20)); float(i) * 1.25 - 3.5]
     let want = digits(nums)
-    var code = jit_these(t, ["digits"])
+    jit_these(t, ["digits"])
     t |> success(has_jit_fastpath(@@digits), "digits runs native code")
     t |> equal(digits(nums), want)
     t |> success(want > length(nums), "every number printed at least two characters")
     unsafe(remove_jit(@@digits))
-    release(code)
 }
 
 [test(description = "the compound assignments of integers multiply, divide, take the remainder, shift and rotate in place as the interpreter does")]
@@ -2259,11 +2231,10 @@ def test_assign_ops(t : T?) {
     }
     let want = assign_ops(-g_seven * 1000, g_au, g_a64)
     let want_other = assign_ops(g_seven * 12345, g_bu, g_b64)
-    var code = jit_these(t, ["assign_ops"])
+    jit_these(t, ["assign_ops"])
     t |> equal(assign_ops(-g_seven * 1000, g_au, g_a64), want)
     t |> equal(assign_ops(g_seven * 12345, g_bu, g_b64), want_other)
     unsafe(remove_jit(@@assign_ops))
-    release(code)
 }
 
 [test(description = "string constants are returned and stored, assert and verify raise on a false condition, and memzero and a non-plain struct local work in place")]
@@ -2272,7 +2243,7 @@ def test_strings_asserts_memzero(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["pick_name", "checked_half", "reset_named"])
+    jit_these(t, ["pick_name", "checked_half", "reset_named"])
     t |> success(has_jit_fastpath(@@pick_name) && has_jit_fastpath(@@checked_half)
                  && has_jit_fastpath(@@reset_named), "the functions run native code")
     t |> equal(pick_name(g_seven), "positive")
@@ -2296,7 +2267,6 @@ def test_strings_asserts_memzero(t : T?) {
     unsafe(remove_jit(@@pick_name))
     unsafe(remove_jit(@@checked_half))
     unsafe(remove_jit(@@reset_named))
-    release(code)
 }
 
 [test(description = "a struct is returned by value from native and interpreted callees, built in place or copied, and a move leaves its source zeroed")]
@@ -2309,7 +2279,7 @@ def test_by_value_results(t : T?) {
     for (
          names in [["make_body", "heavier", "build_bodies", "swap_ints", "collect"],
                    ["build_bodies"], ["make_body", "heavier"]]) {
-        var code = jit_these(t, names)
+        jit_these(t, names)
         t |> equal(build_bodies(g_fa), want, "with {names} native")
         let b = make_body(g_fa, g_v3a)
         t |> equal(b.mass, g_fa)
@@ -2338,7 +2308,6 @@ def test_by_value_results(t : T?) {
                 unsafe(remove_jit(@@swap_ints))
             }
         }
-        release(code)
     }
 }
 
@@ -2358,7 +2327,7 @@ def test_map(t : T?) {
     prog.dump = true
     jit_globals(prog, this_context())
     jit_into(t, prog, ["fibR", "use_apply", "pick_name", "checked_half"])
-    var code = jit_install(prog, this_context())
+    let code = jit_install(prog, this_context())
     var map <- jit_map(prog, code, "tests/test_jit_x64.das")
     t |> equal(map.rows[0].offset, 0)
     t |> success(map.rows[0].kind == MapKind.func && map.rows[0].name |> ends_with("fibR"),
@@ -2405,7 +2374,6 @@ def test_map(t : T?) {
         remove_jit(@@pick_name)
         remove_jit(@@checked_half)
     }
-    release(code)
 }
 
 [test(description = "variant literals, `is` and `as` compile to the interpreter's answers, and `as` on another case raises the interpreter's panic")]
@@ -2418,7 +2386,7 @@ def test_variants(t : T?) {
     for (
          names in [["shape_area", "make_shape", "shapes_total", "wrong_case"], ["shape_area"],
                    ["make_shape"], ["shapes_total"]]) {
-        var code = jit_these(t, names)
+        jit_these(t, names)
         t |> equal(shapes_total(g_seven * 3), want, "with {names} native")
         t |> equal(shape_area(make_shape(3, g_fa)), 3., "the named case holds its string")
         var caught = false
@@ -2439,7 +2407,6 @@ def test_variants(t : T?) {
                 unsafe(remove_jit(@@wrong_case))
             }
         }
-        release(code)
     }
 }
 
@@ -2449,14 +2416,13 @@ def test_or_spilled(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["or_not"])
+    jit_these(t, ["or_not"])
     for (a in [false, true]) {
         for (b in [false, true]) {
             t |> equal(or_not(a, b, 3, g_seven), a || !b ? 3 : g_seven, "{a} || !{b}")
         }
     }
     unsafe(remove_jit(@@or_not))
-    release(code)
 }
 
 [test(description = "under daslang -jit a string builder and a builtin that reads its arguments' types are native code and print what the interpreter prints")]
@@ -2483,7 +2449,7 @@ def test_narrow_and_casts(t : T?) {
     let want_casts = casts(-1234567, 4000000000u, -9876543210l, 18000000000000000000ul, 123.75,
                            200.5lf, 15000000000000000000.lf, 12000000000000000000.)
     let want_lanes = lanes_from(g_seven, g_fa)
-    var code = jit_these(t,
+    jit_these(t,
                          ["narrow_sum", "narrow_store", "casts", "tint_weight", "lanes_from",
                           "knob_level"])
     t |> equal(narrow_sum(bytes, shorts), 67128l)
@@ -2509,7 +2475,6 @@ def test_narrow_and_casts(t : T?) {
         remove_jit(@@lanes_from)
         remove_jit(@@knob_level)
     }
-    release(code)
 }
 
 [test(description = "strings compare and join in the runtime with a null string as the empty one, and a for over several sources ends with the shortest")]
@@ -2520,7 +2485,7 @@ def test_strings_and_sources(t : T?) {
     }
     var numbers <- [1, 2, 3, 4, 5]
     let weights = fixed_array(10, 20, 30, 40)
-    var code = jit_these(t, ["joined", "pairs_sum"])
+    jit_these(t, ["joined", "pairs_sum"])
     t |> equal(joined("ab", "z", 3), "abz---")
     t |> equal(joined("x", "y", 2), "xyyy")
     t |> equal(joined("", "", 0), "empty")
@@ -2537,7 +2502,6 @@ def test_strings_and_sources(t : T?) {
         remove_jit(@@joined)
         remove_jit(@@pairs_sum)
     }
-    release(code)
 }
 
 [test(description = "a function address, invoke of a function and of a lambda, a tuple field and delete of a pointer and of a lambda compile to the interpreter's answers")]
@@ -2546,7 +2510,7 @@ def test_functions_and_lambdas(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t,
+    jit_these(t,
                          ["twice", "call_through", "pick_and_call", "drop_pair", "Counter`gain",
                           "Counter`gain_twice"])
     let bias = g_seven
@@ -2579,7 +2543,6 @@ def test_functions_and_lambdas(t : T?) {
         remove_jit(@@Counter`gain)
         remove_jit(@@Counter`gain_twice)
     }
-    release(code)
 }
 
 [test(description = "key_exists, a set insert, erase, ?[], ??, ?as and reinterpret compile to the interpreter's answers, and a copy of a struct holding a string copies its bytes")]
@@ -2588,7 +2551,7 @@ def test_tables_and_nulls(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["table_ops", "or_default", "shape_radius", "bits_of_float"])
+    jit_these(t, ["table_ops", "or_default", "shape_radius", "bits_of_float"])
     var tab <- { "one" => 1, "two" => 2 }
     var seen : table<int>
     t |> equal(table_ops(tab, seen, "two", g_seven), 10702011)
@@ -2617,7 +2580,6 @@ def test_tables_and_nulls(t : T?) {
         remove_jit(@@shape_radius)
         remove_jit(@@bits_of_float)
     }
-    release(code)
 }
 
 [test(description = "tuple and fixed array literals, new of a struct with a literal and of a class with a constructor, and a C function's result built in memory compile to the interpreter's answers")]
@@ -2627,7 +2589,7 @@ def test_literals_and_new(t : T?) {
         return
     }
     let want_line = here_line()
-    var code = jit_these(t,
+    jit_these(t,
                          ["Meter`span", "meter_span", "literals", "here_line", "big_move",
                           "make_wide", "reassign"])
     t |> equal(meter_span(30), 70)
@@ -2654,7 +2616,6 @@ def test_literals_and_new(t : T?) {
         remove_jit(@@make_wide)
         remove_jit(@@reassign)
     }
-    release(code)
 }
 
 [test(description = "a for over a string, an iterator and counted sources together steps each source in its turn and ends with the shortest, a return from inside the loop included")]
@@ -2667,7 +2628,7 @@ def test_iterators(t : T?) {
     let want = walk_sources("abcde", numbers, g_seven)
     let want_short = walk_sources("ab", numbers, 2)
     let want_none = walk_sources("", numbers, 0)
-    var code = jit_these(t, ["walk_sources"])
+    jit_these(t, ["walk_sources"])
     t |> equal(walk_sources("abcde", numbers, g_seven), want)
     t |> equal(want, 1442)
     t |> equal(walk_sources("ab", numbers, 2), want_short)
@@ -2675,7 +2636,6 @@ def test_iterators(t : T?) {
     t |> equal(walk_sources("abcde", numbers, 1000), -1,
                "a return from inside a loop over two iterators")
     unsafe(remove_jit(@@walk_sources))
-    release(code)
 }
 
 [test(description = "a block inside a block reads the outer block's argument, and a finally section runs on every way out of a function with its result kept")]
@@ -2687,7 +2647,7 @@ def test_blocks_and_finally(t : T?) {
     for (
          names in [["apply_to", "nested_blocks", "with_finally", "body_with_finally"],
                    ["nested_blocks", "with_finally", "body_with_finally"]]) {
-        var code = jit_these(t, names)
+        jit_these(t, names)
         t |> equal(nested_blocks(3, 0.5), 31.5, "with {names} native")
         g_final = 0
         t |> equal(with_finally(g_seven), 14)
@@ -2708,7 +2668,6 @@ def test_blocks_and_finally(t : T?) {
                 unsafe(remove_jit(@@body_with_finally))
             }
         }
-        release(code)
     }
 }
 
@@ -2718,7 +2677,7 @@ def test_tail(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t,
+    jit_these(t,
                          ["Gauge`Gauge", "gauge_marks", "last_mark", "tagged_or", "tagged_pick",
                           "shape_fields", "guarded_rem", "mark_fn_or_none", "mark_fn_passed"])
     t |> equal(gauge_marks(g_seven), 309)
@@ -2749,7 +2708,6 @@ def test_tail(t : T?) {
         remove_jit(@@mark_fn_or_none)
         remove_jit(@@mark_fn_passed)
     }
-    release(code)
 }
 
 [test(description = "vectors of integers: constructors, lane-wise operators, shifts, swizzles in and out of order, equality and conversion to and from floats compile to the interpreter's answers")]
@@ -2764,7 +2722,7 @@ def test_int_vectors(t : T?) {
     let seed_after = g_seed
     g_seed = int4(1, 2, 3, 4)
     let want_same = ivec_mix(int4(9, 9, 9, 9), int4(9, 9, 9, 9), 2, uint3(1u, 2u, 3u))
-    var code = jit_these(t, ["lcg_step", "ivec_mix", "lanes_shifted"])
+    jit_these(t, ["lcg_step", "ivec_mix", "lanes_shifted"])
     g_seed = int4(1, 2, 3, 4)
     t |> equal(
                ivec_mix(int4(1, -2, 3, 40000), int4(5, 6, -7, 8), g_seven,
@@ -2785,7 +2743,6 @@ def test_int_vectors(t : T?) {
         remove_jit(@@ivec_mix)
         remove_jit(@@lanes_shifted)
     }
-    release(code)
 }
 
 [test(description = "the left side of an operator is read before a call on the right side runs, so a call that writes the variable does not change what was read")]
@@ -2794,7 +2751,7 @@ def test_left_read_first(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["bump_counter", "bump_named", "reads_before_call"])
+    jit_these(t, ["bump_counter", "bump_named", "reads_before_call"])
     g_counter = 10
     g_ratio = 1.5
     var named = new Named(count = 1)
@@ -2807,7 +2764,6 @@ def test_left_read_first(t : T?) {
         remove_jit(@@bump_named)
         remove_jit(@@reads_before_call)
     }
-    release(code)
 }
 
 //! how many xmm registers the frames of `prog` save, each checked to
@@ -3039,7 +2995,7 @@ def test_call_result_read_in_place(t : T?) {
     t |> equal(result_moves_of(t, "read_and_compare_global"), 0, "a compare with memory reads rax")
     t |> equal(result_moves_of(t, "read_and_spill"), 1,
                "a result saved for the next call leaves rax; the next one is moved")
-    var code = jit_these(t, ["read_leaf", "read_and_return", "read_and_store", "read_and_compare",
+    jit_these(t, ["read_leaf", "read_and_return", "read_and_store", "read_and_compare",
                              "read_and_keep", "read_after_a_fork", "read_into_local",
                              "read_into_set_local", "read_into_slot", "read_and_compare_global",
                              "read_none", "read_and_spill"])
@@ -3071,7 +3027,6 @@ def test_call_result_read_in_place(t : T?) {
         remove_jit(@@read_and_keep)
         remove_jit(@@read_after_a_fork)
     }
-    release(code)
 }
 
 var g_asked_a = 1000l
@@ -3123,7 +3078,7 @@ def test_argument_made_in_its_register(t : T?) {
     t |> equal(argument_moves_of(t, "asked_sums"), 0, "two sums")
     t |> equal(argument_moves_of(t, "asked_chains"), 0, "two sums of three")
     t |> equal(argument_moves_of(t, "asked_casts"), 0, "two sums, each cast to another pointer")
-    var code = jit_these(t, ["asked_leaf", "asked_sums", "asked_chains", "asked_two_bytes",
+    let code = jit_these(t, ["asked_leaf", "asked_sums", "asked_chains", "asked_two_bytes",
                              "asked_casts", "asked_four", "asked_past_the_pool"])
     g_asked_ints = unsafe(addr<int?>(g_asked_bytes[0]))
     t |> equal(asked_sums(), 11063l)
@@ -3139,7 +3094,6 @@ def test_argument_made_in_its_register(t : T?) {
         remove_jit(@@asked_four)
         remove_jit(@@asked_past_the_pool)
     }
-    release(code)
 }
 
 //! how many loads of 16 unaligned bytes the code `name` compiles to
@@ -3177,7 +3131,7 @@ def test_times_a_constant(t : T?) {
     var rows <- [for (i in range(9)); Wide24(a = int64(i) * 1000l, b = i, c = 0.5, d = -i)]
     let want_strides = strides_summed(rows, cells, 5)
     t |> equal(want_strides, 41187l)
-    var code = jit_these(t, ["times_constants", "strides_summed"])
+    jit_these(t, ["times_constants", "strides_summed"])
     t |> equal(times_constants(g_seven, int64(g_seven) * 3000000007l, uint(g_seven)),
                21002186196489822l, "the products of seven")
     for (n, want in ns, wants) {
@@ -3189,7 +3143,6 @@ def test_times_a_constant(t : T?) {
         remove_jit(@@times_constants)
         remove_jit(@@strides_summed)
     }
-    release(code)
 }
 
 [test(description = "a variable that holds an address lives in a register: the element a loop over a dynamic or a fixed array is at, with a call in the loop and without, a reference local, and a parameter passed by its address, each read through that register and written through it, a float behind a reference among them; a struct copied onto itself through its parameter is not copied")]
@@ -3219,7 +3172,7 @@ def test_addresses_in_registers(t : T?) {
                          "{name} reads an address from a register")
         }
     }
-    var code = jit_install(prog, this_context())
+    jit_install(prog, this_context())
     var second <- [Weighed(a = 1, b = 0.5), Weighed(a = 4, b = 2.), Weighed(a = -3, b = 1.25)]
     t |> equal(pairs_weighed(second, 7), want)
     t |> success(second[0].a == first[0].a && second[0].b == first[0].b
@@ -3240,7 +3193,6 @@ def test_addresses_in_registers(t : T?) {
         remove_jit(@@pair_twice)
         remove_jit(@@spent)
     }
-    release(code)
 }
 
 [test(description = "every function starts at a multiple of the program's function alignment, whatever the length of the one before it; at 1 the second one starts where the first ends")]
@@ -3287,7 +3239,7 @@ def test_return_of_a_fork(t : T?) {
     jit_globals(prog, this_context())
     jit_into(t, prog, names)
     t |> equal(prog.forked_returns, 7, "each of the seven returns of a fork left by its one branch")
-    var code = jit_install(prog, this_context())
+    let code = jit_install(prog, this_context())
     for (want, i in wants, count()) {
         t |> equal(forks_total(1 + i / 4, i % 4, (1 + i / 4) * 9 + i % 4), want, "case {i}")
     }
@@ -3317,7 +3269,6 @@ def test_return_of_a_fork(t : T?) {
         remove_jit(@@forks_total)
         remove_jit(@@spent)
     }
-    release(code)
 }
 
 //! the forks of `test_return_of_a_fork`, each against the value it
@@ -3370,7 +3321,7 @@ def test_array_lock_in_place(t : T?) {
     let floats <- [1.5, 2.5, 4.]
     let want_sum = sums_array(floats, 2.)
     t |> equal(want_sum, 21.25)
-    var code = jit_these(t, ["pushes_while_locked", "sums_array"])
+    jit_these(t, ["pushes_while_locked", "sums_array"])
     var second <- [3, 4, 5]
     t |> equal(pushes_while_locked(second), want)
     t |> equal(sums_array(floats, 2.), want_sum)
@@ -3378,7 +3329,6 @@ def test_array_lock_in_place(t : T?) {
         remove_jit(@@pushes_while_locked)
         remove_jit(@@sums_array)
     }
-    release(code)
     var prog = JitProgram()
     prog.win64 = true
     jit_globals(prog, this_context())
@@ -3398,7 +3348,7 @@ def test_array_lock_refused(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["lock_seen"])
+    jit_these(t, ["lock_seen"])
     var a <- [1, 2, 3]
     var words = lock_words(a)
     var seen = lock_seen(a, false)
@@ -3442,7 +3392,6 @@ def test_array_lock_refused(t : T?) {
         words[2] &= ~2u
         remove_jit(@@lock_seen)
     }
-    release(code)
 }
 
 [test(description = "the copy of a struct holds no 16-byte load over a 12-byte vector field, at the top of the struct or in a struct nested in it, and still takes whole 16-byte vectors 16 bytes at a time; each copy leaves the fields of its source, and one of 256 bytes or more stops at the end of the value")]
@@ -3456,7 +3405,7 @@ def test_struct_copy_by_pieces(t : T?) {
                "two 16-byte loads in the copy of two float4")
     t |> equal(wide_loads_of(t, "copies_nested"), 1, "one 16-byte load ahead of a nested Body")
     let from = Body(x = g_v3a, pad = 7., v = g_v3b, mass = 3.5)
-    var code = jit_these(t, ["copies_body", "copies_two_vectors", "copies_nested", "copies_wide3"])
+    jit_these(t, ["copies_body", "copies_two_vectors", "copies_nested", "copies_wide3"])
     var into = Body()
     copies_body(into, from)
     t |> success(into.x == from.x && into.pad == from.pad && into.v == from.v
@@ -3484,7 +3433,6 @@ def test_struct_copy_by_pieces(t : T?) {
         remove_jit(@@copies_nested)
         remove_jit(@@copies_wide3)
     }
-    release(code)
 }
 
 [test(description = "the record Windows walks a frame by names the prologue's steps last first, and for code past a block inside the function names them all at offset 0")]
@@ -3534,7 +3482,7 @@ def test_division_edges(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["div_edges", "div_overflow"])
+    jit_these(t, ["div_edges", "div_overflow"])
     t |> equal(div_edges(INT_MIN, -1, LONG_MIN, -1l), 0l)
     t |> equal(div_edges(-7, 3, -9l, 4l), -1000002l)
     t |> equal(div_overflow(-8, -1, 12l, -1l), -4l)
@@ -3554,7 +3502,6 @@ def test_division_edges(t : T?) {
         remove_jit(@@div_edges)
         remove_jit(@@div_overflow)
     }
-    release(code)
 }
 
 struct OrderTriple {
@@ -3589,7 +3536,7 @@ def test_copy_order(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["copy_order"])
+    jit_these(t, ["copy_order"])
     var ints <- [10, 20]
     var triples <- [OrderTriple(c = 1), OrderTriple(c = 7), OrderTriple(c = 9)]
     var flags <- [false, false]
@@ -3603,7 +3550,6 @@ def test_copy_order(t : T?) {
     unsafe {
         remove_jit(@@copy_order)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -3624,7 +3570,7 @@ def test_empty_iterators(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["empty_pairs"])
+    jit_these(t, ["empty_pairs"])
     var nothing : table<uint64; int>
     var some <- { 3ul => 4 }
     t |> equal(empty_pairs(nothing, some), 0)
@@ -3636,7 +3582,6 @@ def test_empty_iterators(t : T?) {
     unsafe {
         remove_jit(@@empty_pairs)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -3697,7 +3642,7 @@ def test_wide_vectors(t : T?) {
     let halves = wide_halves(v, w)
     let through = wide_through(a, 2.0, b)
     let ordered = wide_left_first(a)
-    var code = jit_these(t,
+    jit_these(t,
                          ["wide_mix", "wide_ints", "wide_halves", "wide_through",
                           "wide_left_first"])
     t |> success(wide_left_first(a) == ordered,
@@ -3728,7 +3673,6 @@ def test_wide_vectors(t : T?) {
         remove_jit(@@wide_through)
         remove_jit(@@wide_left_first)
     }
-    release(code)
 }
 
 var g_trace = 0
@@ -3811,7 +3755,7 @@ def test_ways_out_and_ranges(t : T?) {
     }
     let ranges = range_values(range(3, 9), 5l)
     let rems = float_rem(7.5, 2.0, -7.25lf, 2.0lf) + float_rem(-1.0e30, 3.0, 5.0lf, -0.75lf)
-    var code = jit_these(t, ["finally_ways", "jump_table", "range_values", "float_rem"])
+    jit_these(t, ["finally_ways", "jump_table", "range_values", "float_rem"])
     var got : array<int>
     got |> reserve(64)
     for (way in range(3)) {
@@ -3842,7 +3786,6 @@ def test_ways_out_and_ranges(t : T?) {
         remove_jit(@@range_values)
         remove_jit(@@float_rem)
     }
-    release(code)
 }
 
 struct Meters {
@@ -3867,12 +3810,11 @@ def test_user_operators(t : T?) {
     }
     let want = user_operators(7.5, 3, Meters(value = 2.0))
     t |> equal(want, 703.0 + 0.5 + 4.5)
-    var code = jit_these(t, ["user_operators"])
+    jit_these(t, ["user_operators"])
     t |> equal(user_operators(7.5, 3, Meters(value = 2.0)), want)
     unsafe {
         remove_jit(@@user_operators)
     }
-    release(code)
 }
 
 struct SafeLink {
@@ -3908,7 +3850,7 @@ def test_safe_reads(t : T?) {
     for (i in range(-1, 6)) {
         want |> push(safe_reads(i % 2 == 0 ? head : (i == 1 ? tail : null), arr, dim, tab, i))
     }
-    var code = jit_these(t, ["safe_reads"])
+    jit_these(t, ["safe_reads"])
     for (i, w in range(-1, 6), want) {
         t |> equal(safe_reads(i % 2 == 0 ? head : (i == 1 ? tail : null), arr, dim, tab, i), w,
                    "index {i}")
@@ -3918,7 +3860,6 @@ def test_safe_reads(t : T?) {
         delete head
         delete tail
     }
-    release(code)
 }
 
 var g_ticks = 0
@@ -3991,7 +3932,7 @@ def test_found_in_lambda_bodies(t : T?) {
     let sums = sources_then_variables(d)
     let lanes = lane_of_a_value(7l)
     t |> equal(moved, 11102)
-    var code = jit_these(t,
+    jit_these(t,
                          ["lazy_assign", "picked_move", "bytes_past_zero", "sources_then_variables",
                           "lane_of_a_value"])
     t |> equal(lazy_assign(true, true) + lazy_assign(true, false) * 100 + lazy_assign(false,
@@ -4007,7 +3948,6 @@ def test_found_in_lambda_bodies(t : T?) {
         remove_jit(@@sources_then_variables)
         remove_jit(@@lane_of_a_value)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -4027,7 +3967,7 @@ def test_bound_type_hooks(t : T?) {
     var m : float4x4
     identity(m)
     let want = matrix_ops(m, 2)
-    var code = jit_these(t, ["matrix_ops"])
+    jit_these(t, ["matrix_ops"])
     t |> equal(matrix_ops(m, 2), want)
     var caught = 0
     try {
@@ -4039,7 +3979,6 @@ def test_bound_type_hooks(t : T?) {
     unsafe {
         remove_jit(@@matrix_ops)
     }
-    release(code)
 }
 
 struct ClonedInto {
@@ -4079,14 +4018,13 @@ def test_literal_shapes(t : T?) {
     let src <- [5, 6, 7]
     let want = literal_shapes(src)
     t |> equal(want, 14 + 30 + 300 + (4 + 5 + 1) * 1000)
-    var code = jit_these(t, ["literal_shapes", "drop_bound"])
+    jit_these(t, ["literal_shapes", "drop_bound"])
     t |> equal(literal_shapes(src), want)
     t |> success(drop_bound(), "the deleted smart pointer is left null")
     unsafe {
         remove_jit(@@literal_shapes)
         remove_jit(@@drop_bound)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -4107,13 +4045,12 @@ def test_moved_vector(t : T?) {
     let want = moved_vector(a, arr, 1)
     t |> equal(want, 321.0)
     a = float3(1.0, 2.0, 3.0)
-    var code = jit_these(t, ["moved_vector"])
+    jit_these(t, ["moved_vector"])
     t |> equal(moved_vector(a, arr, 0), want)
     t |> equal(a, float3(0.0), "the moved vector's place is zeroed")
     unsafe {
         remove_jit(@@moved_vector)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -4138,12 +4075,11 @@ def test_half_and_small_lanes(t : T?) {
         return
     }
     let want = half_things(1.5, 2.25, 7) + half_things(-3.0, 0.1, -2) * 3.0
-    var code = jit_these(t, ["half_things"])
+    jit_these(t, ["half_things"])
     t |> equal(half_things(1.5, 2.25, 7) + half_things(-3.0, 0.1, -2) * 3.0, want)
     unsafe {
         remove_jit(@@half_things)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -4198,7 +4134,7 @@ def test_block_result_in_memory(t : T?) {
     for (
          names in [["blocks_build_results", "run_body_block", "run_pair_block"],
                    ["blocks_build_results"]]) {
-        var code = jit_these(t, names)
+        jit_these(t, names)
         t |> success(has_jit_fastpath(@@blocks_build_results),
                      "the function that makes the blocks runs native code")
         t |> equal(blocks_build_results(g_seven, g_fa), want, "with {names} native")
@@ -4209,7 +4145,6 @@ def test_block_result_in_memory(t : T?) {
                 remove_jit(@@run_pair_block)
             }
         }
-        release(code)
     }
 }
 
@@ -4233,7 +4168,7 @@ def test_wide_table_keys(t : T?) {
     var want_tab, got_tab : table<vfloat8; int>
     let want = wide_keys(want_tab, a, b, g_seven)
     t |> equal(want, 10000000 + 8 * 1000 + 14)
-    var code = jit_these(t, ["wide_keys"])
+    jit_these(t, ["wide_keys"])
     t |> equal(wide_keys(got_tab, a, b, g_seven), want)
     t |> equal(length(got_tab), 2, "two keys, each inserted once")
     t |> equal(got_tab?[a] ?? -1, 8)
@@ -4243,7 +4178,6 @@ def test_wide_table_keys(t : T?) {
     unsafe {
         remove_jit(@@wide_keys)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -4261,13 +4195,12 @@ def test_bound_value_zero(t : T?) {
     }
     let want = zero_clock(int64(g_seven))
     t |> equal(want, 7000007l)
-    var code = jit_these(t, ["zero_clock"])
+    jit_these(t, ["zero_clock"])
     t |> equal(zero_clock(int64(g_seven)), want)
     t |> equal(zero_clock(0l), 0l)
     unsafe {
         remove_jit(@@zero_clock)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -4317,7 +4250,7 @@ def test_unsigned_vector_conversions(t : T?) {
     t |> equal(want_f[2], 4294967040.0)
     t |> equal(want_u[0], 3000000000u)
     t |> equal(want_u[3], 4000000000u)
-    var code = jit_these(t, ["unsigned_lanes"])
+    jit_these(t, ["unsigned_lanes"])
     unsigned_lanes(u2, u3, u4, f2, f3, f4, got_f, got_u)
     for (g, w, at in got_f, want_f, count()) {
         t |> equal(g, w, "float lane {at}")
@@ -4328,7 +4261,6 @@ def test_unsigned_vector_conversions(t : T?) {
     unsafe {
         remove_jit(@@unsigned_lanes)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -4364,7 +4296,7 @@ def test_half_operators(t : T?) {
     let want = half_more(1.5, 2.25)
     let want_down = half_more(2.25, 1.5)
     let want_same = half_more(-3.0, -3.0)
-    var code = jit_these(t, ["half_more"])
+    jit_these(t, ["half_more"])
     t |> equal(half_more(1.5, 2.25), want)
     t |> equal(half_more(2.25, 1.5), want_down)
     t |> equal(half_more(-3.0, -3.0), want_same)
@@ -4372,7 +4304,6 @@ def test_half_operators(t : T?) {
     unsafe {
         remove_jit(@@half_more)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -4403,13 +4334,12 @@ def test_constant_kinds(t : T?) {
     }
     let want = constant_kinds(g_seven)
     let want_one = constant_kinds(1)
-    var code = jit_these(t, ["constant_kinds"])
+    jit_these(t, ["constant_kinds"])
     t |> equal(constant_kinds(g_seven), want)
     t |> equal(constant_kinds(1), want_one)
     unsafe {
         remove_jit(@@constant_kinds)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -4443,7 +4373,7 @@ def test_table_find(t : T?) {
     let want = table_find(tab, 1)
     let want_edge = table_find(tab, 7)
     t |> equal(want, 9.0)
-    var code = jit_these(t, ["table_find"])
+    jit_these(t, ["table_find"])
     t |> success(has_jit_fastpath(@@table_find), "table_find runs native code")
     t |> equal(table_find(tab, 1), want)
     t |> equal(table_find(tab, 7), want_edge)
@@ -4451,7 +4381,6 @@ def test_table_find(t : T?) {
     unsafe {
         remove_jit(@@table_find)
     }
-    release(code)
 }
 
 [test(description = "under daslang -jit typeinfo of a type's description and debug of a value, which is the value, are native code and answer what the interpreter answers")]
@@ -4513,7 +4442,7 @@ def test_goto_by_name(t : T?) {
     this_module() |> for_each_function("goto_out_of_finally") $(fun) {
         t |> equal(jit_function(prog, fun), "", "goto_out_of_finally")
     }
-    var code = jit_install(prog, this_context())
+    jit_install(prog, this_context())
     t |> success(has_jit_fastpath(@@goto_named) && has_jit_fastpath(@@goto_out_of_finally),
                  "both run native code")
     for (k in range(5)) {
@@ -4527,7 +4456,6 @@ def test_goto_by_name(t : T?) {
         remove_jit(@@goto_named)
         remove_jit(@@goto_out_of_finally)
     }
-    release(code)
 }
 
 [persistent]
@@ -4575,7 +4503,7 @@ def test_persistent_delete(t : T?) {
     }
     let want = persistent_round(g_seven)
     t |> equal(want, 1019)
-    var code = jit_these(t, ["persistent_round", "persistent_literal", "drop_kept"])
+    jit_these(t, ["persistent_round", "persistent_literal", "drop_kept"])
     t |> success(has_jit_fastpath(@@persistent_round) && has_jit_fastpath(@@drop_kept),
                  "the kernels run native code")
     for (_i in range(100)) {
@@ -4591,7 +4519,6 @@ def test_persistent_delete(t : T?) {
         remove_jit(@@persistent_literal)
         remove_jit(@@drop_kept)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -4614,14 +4541,13 @@ def test_wide_constructors(t : T?) {
     }
     var want <- [for (k in range(8)); wide_constructors(g_fa, g_seven, k)]
     t |> equal(want[2], (3.25 + 2.0) * 10.0 + 900.0 + 10000.0)
-    var code = jit_these(t, ["wide_constructors"])
+    jit_these(t, ["wide_constructors"])
     for (k, w in range(8), want) {
         t |> equal(wide_constructors(g_fa, g_seven, k), w, "lane {k}")
     }
     unsafe {
         remove_jit(@@wide_constructors)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -4661,13 +4587,12 @@ def test_range_kinds(t : T?) {
     let want_none = range_kinds(0ul, 0.5, 0.25lf)
     t |> equal(want, (10.0lf + 20.0lf) + (300.0lf + 6000.0lf) * 2.0lf + sqrt(20.25lf + 0.5lf),
                "ends are cut to whole numbers")
-    var code = jit_these(t, ["range_kinds"])
+    jit_these(t, ["range_kinds"])
     t |> equal(range_kinds(5ul, 3.75, 4.5lf), want)
     t |> equal(range_kinds(0ul, 0.5, 0.25lf), want_none)
     unsafe {
         remove_jit(@@range_kinds)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -4696,7 +4621,7 @@ def test_invoke_by_value(t : T?) {
         return Body(mass = float(x) * 3.0, x = float3(1.0, 2.0, 3.0))
     }, @@body_of, lam, 3)
     t |> equal(want, 9.0 + 40.0 + 1200.0 + 1.0 + 2000.0 + 70000.0)
-    var code = jit_these(t, ["invoke_by_value", "body_of"])
+    jit_these(t, ["invoke_by_value", "body_of"])
     t |> success(has_jit_fastpath(@@invoke_by_value), "invoke_by_value runs native code")
     let got = invoke_by_value($(x : int) : Body {
         return Body(mass = float(x) * 3.0, x = float3(1.0, 2.0, 3.0))
@@ -4707,7 +4632,6 @@ def test_invoke_by_value(t : T?) {
         remove_jit(@@body_of)
         delete lam
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -4734,7 +4658,7 @@ def test_array_lock(t : T?) {
         interpreted = true
     }
     t |> success(interpreted, "the interpreter raises the panic")
-    var code = jit_these(t, ["grow_while_walking"])
+    jit_these(t, ["grow_while_walking"])
     t |> success(has_jit_fastpath(@@grow_while_walking), "grow_while_walking runs native code")
     var native = false
     var b <- [1, 2, 3]
@@ -4749,7 +4673,6 @@ def test_array_lock(t : T?) {
     unsafe {
         remove_jit(@@grow_while_walking)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -4805,7 +4728,7 @@ def test_machine_stack_limit(t : T?) {
     prog.stack_size = 65536u
     jit_globals(prog, this_context())
     jit_into(t, prog, ["deep_sum", "deep_by_address", "deep_under_recover"])
-    var code = jit_install(prog, this_context())
+    let code = jit_install(prog, this_context())
     g_deep_by_address = @@deep_by_address
     //! a call by name from this test would reach the code the test itself
     //! was compiled with: the new code is entered by address
@@ -4845,7 +4768,6 @@ def test_machine_stack_limit(t : T?) {
         remove_jit(@@deep_by_address)
         remove_jit(@@deep_under_recover)
     }
-    release(code)
 }
 
 [test(description = "a native call past the program's cap on nested calls raises the interpreter's stack overflow panic, and a call within the cap runs; a call of native code by its address does not count against the cap, and nests deeper than the interpreter's own stack lets a call through it go")]
@@ -4861,7 +4783,7 @@ def test_call_depth_cap(t : T?) {
     prog.framed_cap = 50u
     jit_globals(prog, this_context())
     jit_into(t, prog, ["deep_sum", "deep_by_address"])
-    var code = jit_install(prog, this_context())
+    let code = jit_install(prog, this_context())
     t |> success(has_jit_fastpath(@@deep_sum), "deep_sum runs native code")
     let through = @@deep_sum
     t |> equal(invoke(through, 20), 210, "within the cap")
@@ -4890,7 +4812,6 @@ def test_call_depth_cap(t : T?) {
         remove_jit(@@deep_sum)
         remove_jit(@@deep_by_address)
     }
-    release(code)
 }
 
 [test(description = "write_dump writes the code as loaded and its map: the bytes read back, and the map file parses to the same rows")]
@@ -4903,7 +4824,7 @@ def test_write_dump(t : T?) {
     prog.dump = true
     jit_globals(prog, this_context())
     jit_into(t, prog, ["fibR", "use_apply"])
-    var code = jit_install(prog, this_context())
+    let code = jit_install(prog, this_context())
     var map <- jit_map(prog, code, "tests/test_jit_x64.das")
     var error = ""
     let dir = create_temp_directory("jit_x64_dump", error)
@@ -4938,7 +4859,6 @@ def test_write_dump(t : T?) {
         remove_jit(@@fibR)
         remove_jit(@@use_apply)
     }
-    release(code)
 }
 
 [test(description = "dump_prefix puts the dump of a program under the folder it is given, and under .cache/daslang/jit_x64 of the das root when the folder is empty")]
@@ -5068,7 +4988,7 @@ def test_register_homes(t : T?) {
     let early_seen = g_homes_seen
     homes_final(false)
     let late_seen = g_homes_seen
-    var code = jit_these(t, ["homes_arith", "homes_wide", "homes_scopes", "homes_call",
+    jit_these(t, ["homes_arith", "homes_wide", "homes_scopes", "homes_call",
                              "homes_bodies", "homes_final"])
     t |> equal(homes_arith(41, 6, 9l), arith)
     t |> equal(homes_wide(123456789012l, 4000000000u), wide)
@@ -5086,7 +5006,6 @@ def test_register_homes(t : T?) {
         remove_jit(@@homes_bodies)
         remove_jit(@@homes_final)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -5138,7 +5057,7 @@ def test_pool_runs_out(t : T?) {
     }
     let elements = seven_elements(1)
     let pointed = constant_pointer(5)
-    var code = jit_these(t, ["fork_chain", "fork_chain_float", "seven_refs", "seven_elements",
+    jit_these(t, ["fork_chain", "fork_chain_float", "seven_refs", "seven_elements",
                              "constant_pointer"])
     for (n in range(9)) {
         t |> equal(fork_chain(n), forks[n])
@@ -5153,7 +5072,6 @@ def test_pool_runs_out(t : T?) {
         remove_jit(@@seven_elements)
         remove_jit(@@constant_pointer)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -5191,12 +5109,11 @@ def test_pointer_arithmetic(t : T?) {
         return
     }
     let expected = pointer_walk(2, 3l)
-    var code = jit_these(t, ["pointer_walk"])
+    jit_these(t, ["pointer_walk"])
     t |> equal(pointer_walk(2, 3l), expected)
     unsafe {
         remove_jit(@@pointer_walk)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -5311,7 +5228,7 @@ def test_loop_counters(t : T?) {
     let constants = rounds_of_constants()
     let skipped = rounds_with_continue(9)
     let counted = counter_in_register(4, 10000000000l)
-    var code = jit_these(t, ["rounds_of", "rounds_of_unsigned", "rounds_of_wide",
+    jit_these(t, ["rounds_of", "rounds_of_unsigned", "rounds_of_wide",
                              "rounds_until_break", "rounds_with_continue", "counter_in_register",
                              "rounds_of_constants"])
     t |> equal(rounds_of(-3, 4) * 100 + rounds_of(5, 5) * 10 + rounds_of(9, 2), plain)
@@ -5330,7 +5247,6 @@ def test_loop_counters(t : T?) {
         remove_jit(@@rounds_of_constants)
         remove_jit(@@counter_in_register)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -5467,7 +5383,7 @@ def test_native_calls(t : T?) {
         if (!alone) {
             names |> push_from(callees)
         }
-        var code = jit_these(t, names)
+        jit_these(t, names)
         t |> equal(natives_total(g_seven), want, "with {names} native")
         t |> equal(seven_computed(g_seven), 875, "seven parameters, the last through the array")
         t |> equal(traded(g_seven, g_seven * 3), 4432, "two parameters in each other's place")
@@ -5492,7 +5408,6 @@ def test_native_calls(t : T?) {
                 remove_jit(@@flag_of)
             }
         }
-        release(code)
     }
 }
 
@@ -5511,7 +5426,7 @@ def test_remainder_by_variable(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["remainders"])
+    jit_these(t, ["remainders"])
     t |> equal(remainders(7, 3, 7u, 3u), 1000012l)
     t |> equal(remainders(-7, 3, 4000000000u, 3000000007u), 7998999940l)
     t |> equal(remainders(7, -3, 0xffffffffu, 0x80000001u), 17180869172l)
@@ -5521,7 +5436,6 @@ def test_remainder_by_variable(t : T?) {
     t |> equal(remainders(INT_MAX, INT_MIN, 0xfffffffeu, 0xffffffffu), 2147526596672940l)
     t |> equal(remainders(INT_MIN, INT_MAX, 0x80000000u, 0x7fffffffu), -999996l)
     unsafe(remove_jit(@@remainders))
-    release(code)
 }
 
 [export, sideeffects]
@@ -5539,11 +5453,10 @@ def test_check_is_not_a_call(t : T?) {
         t |> equal(jit_function(prog, fun), "", "checked_cell")
     }
     t |> equal(prog.replanned, 0, "the function was planned once")
-    var code = jit_install(prog, this_context())
+    jit_install(prog, this_context())
     let cells = fixed_array(3, 5, 7, 11)
     t |> equal(checked_cell(cells, 2), 9)
     unsafe(remove_jit(@@checked_cell))
-    release(code)
 }
 
 [export, sideeffects]
@@ -5573,10 +5486,9 @@ def test_register_kept_past_goto(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["read_after_goto"])
+    jit_these(t, ["read_after_goto"])
     t |> equal(read_after_goto(g_seven), 791961)
     unsafe(remove_jit(@@read_after_goto))
-    release(code)
 }
 
 struct Span {
@@ -5602,10 +5514,9 @@ def test_pointer_home_is_kept(t : T?) {
     }
     var inscope span = Span(within = range(3, 7))
     span.cells <- [1, 10, 200, 3000, 40000]
-    var code = jit_these(t, ["sum_span"])
+    jit_these(t, ["sum_span"])
     t |> equal(sum_span(unsafe(addr(span)), 1), 43210)
     unsafe(remove_jit(@@sum_span))
-    release(code)
 }
 
 [export, sideeffects]
@@ -5618,12 +5529,11 @@ def test_bit_scans(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["bit_scans"])
+    jit_these(t, ["bit_scans"])
     t |> equal(bit_scans(1u, 1ul), 0x3c159dcul)
     t |> equal(bit_scans(0x80000000u, 0x8000000000000000ul), 0x99d0ful)
     t |> equal(bit_scans(0x00f0u, 0x0000ff0000000000ul), 0xfa47e4ul)
     unsafe(remove_jit(@@bit_scans))
-    release(code)
 }
 
 [export, sideeffects]
@@ -5647,12 +5557,11 @@ def test_bound_objects(t : T?) {
     ast_gc_guard() {
         let want = bound_objects(7)
         t |> equal(want, 707085)
-        var code = jit_these(t, ["bound_objects"])
+        jit_these(t, ["bound_objects"])
         t |> success(has_jit_fastpath(@@bound_objects), "bound_objects runs native code")
         t |> equal(bound_objects(7), want)
         t |> equal(bound_objects(31), 3131325)
         unsafe(remove_jit(@@bound_objects))
-        release(code)
     }
 }
 
@@ -5682,7 +5591,7 @@ def test_small_lanes(t : T?) {
     let b = byte4(5, 6, 7, 8)
     let want = small_lanes(a, b, 3)
     t |> equal(want, 97856770)
-    var code = jit_these(t, ["small_lanes", "lane_past_the_end"])
+    jit_these(t, ["small_lanes", "lane_past_the_end"])
     t |> equal(small_lanes(a, b, 3), want)
     t |> equal(small_lanes(a, b, 1), 97656770)
     var caught = false
@@ -5694,7 +5603,6 @@ def test_small_lanes(t : T?) {
     t |> success(caught, "the index past the last lane panics")
     unsafe(remove_jit(@@small_lanes))
     unsafe(remove_jit(@@lane_past_the_end))
-    release(code)
 }
 
 [export, sideeffects]
@@ -5736,11 +5644,10 @@ def test_table_keys_of_any_type(t : T?) {
     }
     let want = odd_keys(20)
     t |> equal(want, 11001919)
-    var code = jit_these(t, ["odd_keys"])
+    jit_these(t, ["odd_keys"])
     t |> success(has_jit_fastpath(@@odd_keys), "odd_keys runs native code")
     t |> equal(odd_keys(20), want)
     unsafe(remove_jit(@@odd_keys))
-    release(code)
 }
 
 [export, sideeffects]
@@ -5756,13 +5663,12 @@ def test_assign_through_null_coalescing(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["assign_through_or"])
+    jit_these(t, ["assign_through_or"])
     var x = 3
     t |> equal(assign_through_or(unsafe(addr(x))), 1)
     t |> equal(x, 7)
     t |> equal(assign_through_or(null), 7)
     unsafe(remove_jit(@@assign_through_or))
-    release(code)
 }
 
 [export, sideeffects]
@@ -5781,11 +5687,10 @@ def test_interval(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["interval_ends"])
+    jit_these(t, ["interval_ends"])
     t |> success(has_jit_fastpath(@@interval_ends), "interval_ends runs native code")
     t |> equal(interval_ends(3, 7), 703018)
     unsafe(remove_jit(@@interval_ends))
-    release(code)
 }
 
 typedef distinct Miles = float
@@ -5805,11 +5710,10 @@ def test_distinct_values(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["miles_sum"])
+    jit_these(t, ["miles_sum"])
     t |> success(has_jit_fastpath(@@miles_sum), "miles_sum runs native code")
     t |> equal(miles_sum(1.5, 2.25), 6.)
     unsafe(remove_jit(@@miles_sum))
-    release(code)
 }
 
 [export, sideeffects]
@@ -5855,7 +5759,7 @@ def test_exits_out_of_try_arms(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["arm_exits", "arm_exit_by_value"])
+    jit_these(t, ["arm_exits", "arm_exit_by_value"])
     t |> success(has_jit_fastpath(@@arm_exits), "arm_exits runs native code")
     t |> equal(arm_exits(5), 1143)
     t |> equal(arm_exits(20), 176)
@@ -5869,7 +5773,6 @@ def test_exits_out_of_try_arms(t : T?) {
     t |> equal(neither.a * 100 + neither.b, -101)
     unsafe(remove_jit(@@arm_exits))
     unsafe(remove_jit(@@arm_exit_by_value))
-    release(code)
 }
 
 struct LitPoint {
@@ -5908,11 +5811,10 @@ def test_literals_of_several_records(t : T?) {
     }
     let want = several_records(4)
     t |> equal(want, 771484)
-    var code = jit_these(t, ["several_records"])
+    jit_these(t, ["several_records"])
     t |> success(has_jit_fastpath(@@several_records), "several_records runs native code")
     t |> equal(several_records(4), want)
     unsafe(remove_jit(@@several_records))
-    release(code)
 }
 
 bitfield Flags8 : uint8 {
@@ -5935,12 +5837,11 @@ def test_bitfield8_operators(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["flags8"])
+    jit_these(t, ["flags8"])
     t |> success(has_jit_fastpath(@@flags8), "flags8 runs native code")
     t |> equal(flags8(Flags8.first | Flags8.second), 4)
     t |> equal(flags8(Flags8.second), 5)
     unsafe(remove_jit(@@flags8))
-    release(code)
 }
 
 [export, sideeffects, never_inline]
@@ -5971,14 +5872,13 @@ def test_plan_counts_calls(t : T?) {
     jit_globals(prog, this_context())
     jit_into(t, prog, ["spans_calls", "one_more"])
     t |> equal(prog.replanned, 0, "each function was planned once")
-    var code = jit_install(prog, this_context())
+    jit_install(prog, this_context())
     t |> equal(spans_calls(tab, 4), want)
     t |> equal(spans_calls(tab, 5), 58)
     unsafe {
         remove_jit(@@spans_calls)
         remove_jit(@@one_more)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -6014,7 +5914,7 @@ def test_nested_and_dropped_arm_exits(t : T?) {
     }
     let dropped = return_then_panic(5)
     t |> equal(dropped, -7)
-    var code = jit_these(t, ["nested_arm_return", "return_then_panic"])
+    jit_these(t, ["nested_arm_return", "return_then_panic"])
     t |> equal(nested_arm_return(4), 12)
     t |> equal(nested_arm_return(0), -1)
     t |> equal(return_then_panic(5), dropped)
@@ -6024,7 +5924,6 @@ def test_nested_and_dropped_arm_exits(t : T?) {
         remove_jit(@@nested_arm_return)
         remove_jit(@@return_then_panic)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -6037,12 +5936,11 @@ def test_table_find_through_a_pointer(t : T?) {
         return
     }
     var inscope tab <- { 1.5 => 7, 2.5 => 9 }
-    var code = jit_these(t, ["find_through"])
+    jit_these(t, ["find_through"])
     t |> equal(find_through(unsafe(addr(tab)), 1.5), 7)
     t |> equal(find_through(unsafe(addr(tab)), 3.5), -1)
     t |> equal(find_through(null, 1.5), -1)
     unsafe(remove_jit(@@find_through))
-    release(code)
 }
 
 [export, sideeffects, never_inline]
@@ -6076,7 +5974,7 @@ def test_swizzle_of_a_value_and_new_variant(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["four_shorts", "swizzle_of_a_value", "new_choice"])
+    jit_these(t, ["four_shorts", "swizzle_of_a_value", "new_choice"])
     t |> equal(swizzle_of_a_value(ushort4(1u, 2u, 3u, 4u)), 21234)
     t |> equal(new_choice(5), 107)
     unsafe {
@@ -6084,7 +5982,6 @@ def test_swizzle_of_a_value_and_new_variant(t : T?) {
         remove_jit(@@swizzle_of_a_value)
         remove_jit(@@new_choice)
     }
-    release(code)
 }
 
 [export, sideeffects, never_inline]
@@ -6107,7 +6004,7 @@ def test_native_call_with_a_result_in_memory(t : T?) {
         if (!alone) {
             names |> push("point_of")
         }
-        var code = jit_these(t, names)
+        jit_these(t, names)
         t |> equal(uses_point(3), 63, "with {names} native")
         unsafe {
             remove_jit(@@uses_point)
@@ -6115,7 +6012,6 @@ def test_native_call_with_a_result_in_memory(t : T?) {
                 remove_jit(@@point_of)
             }
         }
-        release(code)
     }
 }
 
@@ -6138,16 +6034,13 @@ def test_label_alignment(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = NativeCode()
-    let plain = aligned_size(t, "loops_by_goto", 1, code)
+    let plain = aligned_size(t, "loops_by_goto", 1)
     t |> equal(loops_by_goto(10), 45)
     unsafe(remove_jit(@@loops_by_goto))
-    release(code)
-    let wide = aligned_size(t, "loops_by_goto", 4096, code)
+    let wide = aligned_size(t, "loops_by_goto", 4096)
     t |> equal(loops_by_goto(10), 45)
     t |> success(plain < 4096 && wide > 4096, "the label moved: {plain} and {wide} bytes")
     unsafe(remove_jit(@@loops_by_goto))
-    release(code)
 }
 
 [export, sideeffects]
@@ -6168,14 +6061,13 @@ def test_picks_constant(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["picks"])
+    jit_these(t, ["picks"])
     t |> equal(picks(3, 2, 1., 2.), 4294974921l)
     t |> equal(picks(2, 3, 2., 1.), 4294974923l)
     t |> equal(picks(-4, -4, 1.5, 1.5), 6650l)
     t |> equal(picks(5, 5, g_nan, 1.), 7640l)
     t |> equal(picks(0, 9, 1., g_nan), 4294975033l)
     unsafe(remove_jit(@@picks))
-    release(code)
 }
 
 [export, sideeffects]
@@ -6211,7 +6103,7 @@ def test_lane_sums_at_either_level(t : T?) {
     let summed = lane_sums(a, c, e)
     t |> equal(summed, 54.)
     for (level in [2, 4]) {
-        var code = jit_these(t, ["dots", "lengths", "lane_sums"], false, 0, level)
+        jit_these(t, ["dots", "lengths", "lane_sums"], false, 0, level)
         t |> equal(dots(a, b, c, d, e, g), dotted, "dots at level {level}")
         t |> equal(lengths(float3(2., 3., 6.), float4(1., 2., 2., 4.), e), squared,
                    "lengths at level {level}")
@@ -6221,7 +6113,6 @@ def test_lane_sums_at_either_level(t : T?) {
             remove_jit(@@lengths)
             remove_jit(@@lane_sums)
         }
-        release(code)
     }
 }
 
@@ -6235,7 +6126,7 @@ def test_vector_dots(t : T?) {
     //! this is, and the compiled code gives the same bits
     let three = dot_of_three(float3(4096., 1., 2.), float3(4096., 1., 1.))
     t |> equal(three, DAS_VECMATH_SSE >= 4 ? 16777220. : 16777218.)
-    var code = jit_these(t, ["dots", "lengths", "dot_of_three"])
+    let code = jit_these(t, ["dots", "lengths", "dot_of_three"])
     t |> equal(dots(float3(1., 2., 3.), float3(4., 5., 6.), float4(1., 2., 3., 4.),
                     float4(5., 6., 7., 8.), float2(3., 4.), float2(5., 6.)), 328.)
     t |> equal(lengths(float3(2., 3., 6.), float4(1., 2., 2., 4.), float2(3., 4.)), 495.)
@@ -6247,7 +6138,6 @@ def test_vector_dots(t : T?) {
         remove_jit(@@lengths)
         remove_jit(@@dot_of_three)
     }
-    release(code)
 }
 
 [export, sideeffects]
@@ -6285,11 +6175,10 @@ def test_float_registers(t : T?) {
         t |> equal(jit_function(prog, fun), "", "float_registers")
     }
     t |> equal(prog.replanned, 0, "the function was planned once")
-    var code = jit_install(prog, this_context())
+    jit_install(prog, this_context())
     t |> equal(float_registers(9, 0.75, 2.5lf), 3711.77978515625lf)
     t |> equal(float_registers(0, 1., 1.lf), 353.lf)
     unsafe(remove_jit(@@float_registers))
-    release(code)
 }
 
 [export, sideeffects]
@@ -6323,13 +6212,13 @@ def loops_hinted(n : int) : int {
 //! the bytes one function compiles to in a program of its own with
 //! the heads of its loops at multiples of `align`; the function is
 //! left installed
-def private aligned_size(t : T?; name : string; align : int; var code : NativeCode&) : int {
+def private aligned_size(t : T?; name : string; align : int) : int {
     var prog = JitProgram()
     prog.align = align
     jit_globals(prog, this_context())
     jit_into(t, prog, [name])
     let size = length(prog.a.code)
-    code = jit_install(prog, this_context())
+    jit_install(prog, this_context())
     return size
 }
 
@@ -6340,22 +6229,18 @@ def test_loop_alignment(t : T?) {
         return
     }
     let want = loops_plain(g_seven * 3)
-    var code = NativeCode()
-    let plain = aligned_size(t, "loops_plain", 1, code)
+    let plain = aligned_size(t, "loops_plain", 1)
     t |> equal(loops_plain(g_seven * 3), want)
     t |> success(plain < 4096, "left where they fall, the loops take {plain} bytes")
     unsafe(remove_jit(@@loops_plain))
-    release(code)
-    let wide = aligned_size(t, "loops_plain", 4096, code)
+    let wide = aligned_size(t, "loops_plain", 4096)
     t |> equal(loops_plain(g_seven * 3), want)
     t |> success(wide > 4096, "a program-wide 4096 moved a loop head: {wide} bytes")
     unsafe(remove_jit(@@loops_plain))
-    release(code)
-    let hinted = aligned_size(t, "loops_hinted", 1, code)
+    let hinted = aligned_size(t, "loops_hinted", 1)
     t |> equal(loops_hinted(g_seven * 3), want)
     t |> success(hinted > 4096, "the hint moved its loop head: {hinted} bytes")
     unsafe(remove_jit(@@loops_hinted))
-    release(code)
 }
 
 [export, sideeffects]
@@ -6378,7 +6263,7 @@ def test_panic_past_float_registers(t : T?) {
         t |> equal(jit_function(prog, fun), "", "float_then_cell")
     }
     t |> equal(prog.replanned, 0, "its floats stayed in registers: the function was planned once")
-    var code = jit_install(prog, this_context())
+    jit_install(prog, this_context())
     let cells = fixed_array(3, 5, 7, 11)
     t |> equal(float_then_cell(cells, 2, 1.5), 10.)
     var caught = false
@@ -6390,7 +6275,6 @@ def test_panic_past_float_registers(t : T?) {
     t |> success(caught, "the index check raised its panic and the panic was caught outside")
     t |> equal(float_then_cell(cells, 3, 0.25), 11.5, "and the function runs again after it")
     unsafe(remove_jit(@@float_then_cell))
-    release(code)
 }
 
 [export, sideeffects]
@@ -6421,7 +6305,7 @@ def test_vector_reductions(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["reduces", "hadd_of_four", "hadd_of_three", "crossed", "distances"])
+    jit_these(t, ["reduces", "hadd_of_four", "hadd_of_three", "crossed", "distances"])
     t |> equal(reduces(float2(3., -1.), float3(2., 7., -5.), float4(1., 9., -3., 4.)), 3262.)
     //! 2^24 + 1 - 2^24 + 1: paired x + y and z + w the two ones are lost
     //! to rounding apart and the answer is 1; paired x + z and y + w it
@@ -6447,7 +6331,6 @@ def test_vector_reductions(t : T?) {
         remove_jit(@@crossed)
         remove_jit(@@distances)
     }
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -6474,12 +6357,11 @@ def test_refused_function_leaves_no_bytes(t : T?) {
         size_after = length(prog.a.code)
     }
     t |> equal(size_after, size_before, "the refused function left no bytes in the blob")
-    var code = jit_install(prog, this_context())
+    let code = jit_install(prog, this_context())
     t |> success(has_jit_fastpath(@@called_early) && !has_jit_fastpath(@@builds_a_string),
                  "the neighbour is native and the refused function is not")
     t |> equal(builds_a_string(g_seven), 8)
     unsafe(remove_jit(@@called_early))
-    release(code)
 }
 
 //! a late extern: its library loads at the first call, so it has no
@@ -6505,12 +6387,11 @@ def test_late_extern(t : T?) {
     }
     let want = late_extern_calls(5l)
     t |> equal(want, 663056.5lf)
-    var code = jit_these(t, ["late_extern_calls"])
+    jit_these(t, ["late_extern_calls"])
     t |> success(has_jit_fastpath(@@late_extern_calls), "late_extern_calls runs native code")
     t |> equal(late_extern_calls(5l), want)
     t |> equal(late_extern_calls(5l), want)
     unsafe(remove_jit(@@late_extern_calls))
-    release(code)
 }
 
 //! a late extern whose function the library does not have
@@ -6526,7 +6407,7 @@ def test_late_extern_missing(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    var code = jit_these(t, ["late_extern_missing"])
+    jit_these(t, ["late_extern_missing"])
     t |> success(has_jit_fastpath(@@late_extern_missing), "late_extern_missing runs native code")
     var message = ""
     try {
@@ -6537,7 +6418,6 @@ def test_late_extern_missing(t : T?) {
     t |> success(find(message, "dasbind_probe_no_such_function") >= 0,
                  "the panic names the function: {message}")
     unsafe(remove_jit(@@late_extern_missing))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -6563,13 +6443,12 @@ def test_late_extern_rolled_back(t : T?) {
     t |> equal(length(prog.extern_slots), 0, "the refusal took its late slot back")
     t |> equal(length(prog.records), 0, "and every record of the data area it made")
     jit_into(t, prog, ["late_extern_calls"])
-    var code = jit_install(prog, this_context())
+    jit_install(prog, this_context())
     t |> success(has_jit_fastpath(@@late_extern_calls) && !has_jit_fastpath(@@late_then_refused),
                  "the neighbour is native and the refused function is not")
     t |> equal(late_extern_calls(5l), want)
     t |> equal(late_then_refused(g_seven), 1 + 4323)
     unsafe(remove_jit(@@late_extern_calls))
-    release(code)
 }
 
 [test(description = "every address native code reads through a slot sits in the data area on the pages after the code, and none of them appears in the code itself")]
@@ -6588,7 +6467,7 @@ def test_code_holds_no_address(t : T?) {
         slots |> push(slot)
     }
     t |> success(length(addresses) > 2, "the functions read addresses of the runtime")
-    var code = jit_install(prog, this_context())
+    let code = jit_install(prog, this_context())
     t |> success(code.code_size > 0 && code.code_size < code.size, "the data area follows the code")
     for (slot in slots) {
         t |> success(label_offset(prog.a, slot) >= data_start(code.code_size),
@@ -6610,7 +6489,6 @@ def test_code_holds_no_address(t : T?) {
         remove_jit(@@table_find)
         remove_jit(@@late_extern_calls)
     }
-    release(code)
 }
 
 //! under the debugger the call of `mark_twice` lays its thunk, then
@@ -6640,12 +6518,11 @@ def test_debug_labels_rolled_back(t : T?) {
     t |> equal(prog.step_entry.id, -1, "the refusal took the step routine's label back")
     t |> equal(length(prog.debug_thunks), 0, "the refusal took the thunk's label back")
     jit_into(t, prog, ["debug_neighbour"])
-    var code = jit_install(prog, this_context())
+    jit_install(prog, this_context())
     t |> success(is_jit_function(@@debug_neighbour) && !has_jit_fastpath(@@debug_neighbour),
                  "the neighbour is native and a call from C++ goes through its node")
     t |> equal(debug_neighbour(g_seven), 15)
     unsafe(remove_jit(@@debug_neighbour))
-    release(code)
 }
 
 struct NewBox {
@@ -6684,11 +6561,10 @@ def test_new_shapes(t : T?) {
         return
     }
     let want = new_shapes(g_seven)
-    var code = jit_these(t, ["new_shapes"])
+    jit_these(t, ["new_shapes"])
     t |> success(has_jit_fastpath(@@new_shapes), "new_shapes runs native code")
     t |> equal(new_shapes(g_seven), want)
     unsafe(remove_jit(@@new_shapes))
-    release(code)
 }
 
 [export, sideeffects]
@@ -6736,7 +6612,7 @@ def test_goto_through_two_finally_sections(t : T?) {
     g_final = 0
     let want <- [for (k in range(6)); goto_through_two(k)]
     let finals = g_final
-    var code = jit_these(t, ["goto_through_two"])
+    jit_these(t, ["goto_through_two"])
     t |> success(has_jit_fastpath(@@goto_through_two), "goto_through_two runs native code")
     g_final = 0
     for (k in range(6)) {
@@ -6744,7 +6620,6 @@ def test_goto_through_two_finally_sections(t : T?) {
     }
     t |> equal(g_final, finals, "both finally sections ran on every way out")
     unsafe(remove_jit(@@goto_through_two))
-    release(code)
 }
 
 [export, sideeffects]
@@ -6760,11 +6635,10 @@ def test_bound_literal(t : T?) {
         return
     }
     let want = bound_literal(g_seven)
-    var code = jit_these(t, ["bound_literal"])
+    jit_these(t, ["bound_literal"])
     t |> success(has_jit_fastpath(@@bound_literal), "bound_literal runs native code")
     t |> equal(bound_literal(g_seven), want)
     unsafe(remove_jit(@@bound_literal))
-    release(code)
 }
 
 [extern(cdecl, late, name="dasbind_probe_stack_narrow", library="dasbind_probe")]
@@ -6783,11 +6657,10 @@ def test_floats_on_the_stack(t : T?) {
         return
     }
     let want = floats_on_the_stack(g_seven)
-    var code = jit_these(t, ["floats_on_the_stack"])
+    jit_these(t, ["floats_on_the_stack"])
     t |> success(has_jit_fastpath(@@floats_on_the_stack), "floats_on_the_stack runs native code")
     t |> equal(floats_on_the_stack(g_seven), want)
     unsafe(remove_jit(@@floats_on_the_stack))
-    release(code)
 }
 
 [extern(cdecl, late, name="dasbind_probe_stack13", library="dasbind_probe")]
@@ -6806,9 +6679,8 @@ def test_odd_stack_arguments(t : T?) {
         return
     }
     let want = odd_stack_arguments(float(g_seven))
-    var code = jit_these(t, ["odd_stack_arguments"])
+    jit_these(t, ["odd_stack_arguments"])
     t |> success(has_jit_fastpath(@@odd_stack_arguments), "odd_stack_arguments runs native code")
     t |> equal(odd_stack_arguments(float(g_seven)), want)
     unsafe(remove_jit(@@odd_stack_arguments))
-    release(code)
 }

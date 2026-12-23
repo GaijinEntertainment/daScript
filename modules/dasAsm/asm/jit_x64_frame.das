@@ -1286,7 +1286,6 @@ def open_small_frame(var prog : JitProgram; room : int; keep : array<Reg>) {
     if (room != 0) {
         prog.a |> alu(Alu.sub, Reg.rsp, room)
     }
-    return if (!prog.win64)
     prog.unwind_ranges |> push(UnwindRange(begin = begin, frame = length(prog.unwind_frames),
                                            entry = true))
     var frame = UnwindFrame(begin = begin, alloc_at = length(prog.a.code) - begin, alloc = room)
@@ -1306,7 +1305,6 @@ def close_small_frame(var prog : JitProgram; room : int; keep : array<Reg>) {
         prog.a |> pop(keep[length(keep) - 1 - i])
     }
     prog.a |> ret()
-    return if (!prog.win64)
     prog.unwind_ranges[length(prog.unwind_ranges) - 1].end = length(prog.a.code)
 }
 
@@ -3311,11 +3309,7 @@ class JitFrame : AstConstVisitor {
         return l
     }
 
-    //! the frames open right now, innermost last, and for each where its
-    //! stack probe would go `unwind_stack` and `probes` are only kept
-    //! under Windows
     def begin_frame() {
-        return if (!prog.win64)
         let now = length(prog.a.code)
         if (!empty(prog.unwind_ranges) && !empty(unwind_stack)) {
             prog.unwind_ranges[length(prog.unwind_ranges) - 1].end = now
@@ -3330,20 +3324,16 @@ class JitFrame : AstConstVisitor {
     //! a push of the prologue, which the frame's record names
     def pushed(r : Reg) {
         prog.a |> push(r)
-        return if (!prog.win64)
         var frame & = unsafe(prog.unwind_frames[unwind_stack[length(unwind_stack) - 1]])
         frame.push_at[frame.pushes] = length(prog.a.code) - frame.begin
         frame.push_reg[frame.pushes] = index_of(r)
         frame.pushes ++
     }
 
-    //! right after `sub rsp`: the prologue ends here. Five bytes that do
-    //! nothing follow it; a frame that turns out to span a page of stack
-    //! or more gets a jump there, to code that touches every page in turn
     def frame_taken() {
-        return if (!prog.win64)
         var frame & = unsafe(prog.unwind_frames[unwind_stack[length(unwind_stack) - 1]])
         frame.alloc_at = length(prog.a.code) - frame.begin
+        return if (!prog.win64)
         probes |> push(length(prog.a.code))
         for (b in fixed_array(0x0f, 0x1f, 0x44, 0x00, 0x00)) {
             prog.a |> db(b)
@@ -3377,7 +3367,6 @@ class JitFrame : AstConstVisitor {
     //! the frame's code ends here and its size is known; the code that
     //! follows runs in the frame around it
     def end_frame(taken : int) {
-        return if (!prog.win64)
         let now = length(prog.a.code)
         prog.unwind_frames[unwind_stack[length(unwind_stack) - 1]].alloc = taken
         prog.unwind_ranges[length(prog.unwind_ranges) - 1].end = now

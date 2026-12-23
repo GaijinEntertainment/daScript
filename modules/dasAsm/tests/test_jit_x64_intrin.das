@@ -67,10 +67,9 @@ def test_math_abs_sign(t : T?) {
     let ns <- math_ints()
     let want = math_abs_sign(fs, ds, ns)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        var code = jit_in_place(t, ["math_abs_sign"], ["abs", "sign"], 0, features)
+        jit_in_place(t, ["math_abs_sign"], ["abs", "sign"], 0, features)
         t |> equal(math_abs_sign(fs, ds, ns), want)
         unsafe(remove_jit(@@math_abs_sign))
-        release(code)
     }
 }
 
@@ -124,10 +123,9 @@ def test_math_bounds(t : T?) {
     let ds <- math_doubles()
     let ns <- math_ints()
     let want = math_bounds(fs, ds, ns)
-    var code = jit_in_place(t, ["math_bounds"], ["min", "max", "clamp", "saturate"])
+    jit_in_place(t, ["math_bounds"], ["min", "max", "clamp", "saturate"])
     t |> equal(math_bounds(fs, ds, ns), want)
     unsafe(remove_jit(@@math_bounds))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -179,10 +177,9 @@ def test_math_mad_lerp(t : T?) {
     let ns <- math_ints()
     let want = math_mad_lerp(ns)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        var code = jit_in_place(t, ["math_mad_lerp"], ["mad", "lerp"], 0, features)
+        jit_in_place(t, ["math_mad_lerp"], ["mad", "lerp"], 0, features)
         t |> equal(math_mad_lerp(ns), want)
         unsafe(remove_jit(@@math_mad_lerp))
-        release(code)
     }
 }
 
@@ -219,12 +216,11 @@ def test_mad_is_fused(t : T?) {
         var inscope called <- called_by(prog)
         t |> success(!key_exists(called, "mad"), "mad is no call of the runtime")
         t |> equal(prog.replanned, 0, "the function was planned once")
-        var code = jit_install(prog, this_context())
+        jit_install(prog, this_context())
         t |> equal(fused_sums(a, a, -1.0, d, d, -1.0lf), features.fma ? fused : separate,
                    features.fma ? "built for FMA the sum is rounded once"
             : "built without FMA the product is rounded first")
         unsafe(remove_jit(@@fused_sums))
-        release(code)
     }
 }
 
@@ -253,10 +249,9 @@ def test_math_curves(t : T?) {
     }
     let fs <- math_floats()
     let want = math_curves(fs)
-    var code = jit_in_place(t, ["math_curves"], ["step", "smoothstep", "radians", "degrees"])
+    jit_in_place(t, ["math_curves"], ["step", "smoothstep", "radians", "degrees"])
     t |> equal(math_curves(fs), want)
     unsafe(remove_jit(@@math_curves))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -284,11 +279,10 @@ def test_math_reciprocals(t : T?) {
     let fs <- math_floats()
     let ds <- math_doubles()
     let want = math_reciprocals(fs, ds)
-    var code = jit_in_place(t, ["math_reciprocals"],
+    jit_in_place(t, ["math_reciprocals"],
                             ["rcp", "rcp_est", "rsqrt", "rsqrt_est", "sqrt"])
     t |> equal(math_reciprocals(fs, ds), want)
     unsafe(remove_jit(@@math_reciprocals))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -320,12 +314,11 @@ def test_math_rounding(t : T?) {
     let fs <- math_floats()
     let ds <- math_doubles()
     let want = math_rounding(fs, ds)
-    var code = jit_in_place(t, ["math_rounding"],
+    jit_in_place(t, ["math_rounding"],
                             ["floor", "ceil", "round", "fract", "floori", "ceili", "roundi",
                              "trunci"])
     t |> equal(math_rounding(fs, ds), want)
     unsafe(remove_jit(@@math_rounding))
-    release(code)
 }
 
 //! `x` with its zeros of either sign taken as one
@@ -357,10 +350,9 @@ def test_math_rounding_sse4(t : T?) {
     let fs <- [0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 2.5, -2.5, 0.49999997, 1.75, -3.25, 1e-20,
                16777217.0, 1e9, -1e9]
     let want = math_whole(fs)
-    var code = jit_these(t, ["math_whole"], false, 0, 4)
+    jit_these(t, ["math_whole"], false, 0, 4)
     t |> equal(math_whole(fs), want)
     unsafe(remove_jit(@@math_whole))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -386,10 +378,9 @@ def test_math_normals(t : T?) {
     }
     let fs <- math_floats()
     let want = math_normals(fs)
-    var code = jit_in_place(t, ["math_normals"], ["normalize", "fast_normalize", "inv_distance_sq"])
+    jit_in_place(t, ["math_normals"], ["normalize", "fast_normalize", "inv_distance_sq"])
     t |> equal(math_normals(fs), want)
     unsafe(remove_jit(@@math_normals))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -418,10 +409,9 @@ def test_math_normals_sse4(t : T?) {
     let ts <- [float3(0.5, 0.5, 0.2), float3(0.5, 0.2, 0.7), float3(0.5, 0.3, 0.7),
                float3(0.5, 0.7, 0.2)]
     let want = normals_sse4(vs, ts)
-    var code = jit_in_place(t, ["normals_sse4"], ["normalize", "fast_normalize"], 4)
+    jit_in_place(t, ["normals_sse4"], ["normalize", "fast_normalize"], 4)
     t |> equal(normals_sse4(vs, ts), want)
     unsafe(remove_jit(@@normals_sse4))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -444,10 +434,9 @@ def test_math_powers(t : T?) {
     }
     let fs <- math_floats()
     let want = math_powers(fs)
-    var code = jit_in_place(t, ["math_powers"], ["pow_est"])
+    jit_in_place(t, ["math_powers"], ["pow_est"])
     t |> equal(math_powers(fs), want)
     unsafe(remove_jit(@@math_powers))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -473,10 +462,9 @@ def test_math_exponents(t : T?) {
     }
     let fs <- math_floats()
     let want = math_exponents(fs)
-    var code = jit_in_place(t, ["math_exponents"], ["exp", "exp2", "log", "log2", "pow"])
+    jit_in_place(t, ["math_exponents"], ["exp", "exp2", "log", "log2", "pow"])
     t |> equal(math_exponents(fs), want)
     unsafe(remove_jit(@@math_exponents))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -502,10 +490,9 @@ def test_math_waves(t : T?) {
     let want = math_waves(fs)
     //! a runtime built with FMA is matched only by code built for FMA
     let in_place = !DAS_VECMATH_FMA || host_features().fma
-    var code = jit_in_place(t, ["math_waves"], in_place ? ["sin", "cos", "tan"] : array<string>())
+    let code = jit_in_place(t, ["math_waves"], in_place ? ["sin", "cos", "tan"] : array<string>())
     t |> equal(math_waves(fs), want)
     unsafe(remove_jit(@@math_waves))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -539,7 +526,7 @@ def test_math_waves_for_a_fused_runtime(t : T?) {
                        "{name} is a call of the runtime only in code built without FMA")
         }
         t |> equal(prog.replanned, 0, "the function was planned once")
-        var code = jit_install(prog, this_context())
+        jit_install(prog, this_context())
         var inscope got <- waves_near(xs)
         var worst = 0.0
         for (g, w in got, want) {
@@ -550,7 +537,6 @@ def test_math_waves_for_a_fused_runtime(t : T?) {
         t |> success(features.fma ? worst < 1e-6 : worst == 0.0,
                      "the worst lane is {worst} off the runtime's")
         unsafe(remove_jit(@@waves_near))
-        release(code)
     }
 }
 
@@ -568,7 +554,7 @@ def test_math_hyperbolic_tangent(t : T?) {
     xs |> push_from([0.0, 1e-7, 0.2499, 0.25, 0.2501, 30.0, -30.0, 3.4e38])
     xs |> push(unsafe(reinterpret<float>(0x7fc00000)))
     let want <- hyperbolic_tangents(xs)
-    var code = jit_in_place(t, ["hyperbolic_tangents"], ["tanh"])
+    jit_in_place(t, ["hyperbolic_tangents"], ["tanh"])
     let got <- hyperbolic_tangents(xs)
     var worst = 0.0
     var nans = 0
@@ -584,7 +570,6 @@ def test_math_hyperbolic_tangent(t : T?) {
     t |> success(worst < 1e-6, "the worst lane is {worst} off the interpreter's")
     t |> equal(nans, 0, "a NaN lane stays a NaN")
     unsafe(remove_jit(@@hyperbolic_tangents))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -612,10 +597,9 @@ def test_byte_pair_verbs(t : T?) {
         //! `fold` is a function of two types here, and stays a call
         t |> equal(length(prog.called), 2, "the code calls neither verb")
         t |> equal(prog.replanned, 0, "the function was planned once")
-        var code = jit_install(prog, this_context())
+        jit_install(prog, this_context())
         t |> equal(byte_pair_verbs(u, s, w), want)
         unsafe(remove_jit(@@byte_pair_verbs))
-        release(code)
     }
 }
 
@@ -671,7 +655,7 @@ def test_byte_dot_verbs(t : T?) {
             : "built without AVX2 the five 32-byte bodies are called")
         t |> equal(prog.replanned, 0,
                    "each function was planned once, one_dot too, whose only call is the body's")
-        var code = jit_install(prog, this_context())
+        jit_install(prog, this_context())
         t |> success(has_jit_fastpath(@@byte_dot_verbs), "the function is native")
         var inscope sums <- [for (i in range(8)); float(i) * 1.5]
         var inscope bytes <- [for (_ in range(32)); int8(0)]
@@ -681,7 +665,6 @@ def test_byte_dot_verbs(t : T?) {
             remove_jit(@@byte_dot_verbs)
             remove_jit(@@one_dot)
         }
-        release(code)
     }
 }
 
@@ -859,7 +842,7 @@ def test_lane_compares(t : T?) {
                                               patterned(byte32(), 10), patterned(byte32(), 11),
                                               patterned(ubyte64(), 12), patterned(ubyte64(), 13))
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        var code = jit_in_place(t, ["compares_32", "compares_small", "compares_wide",
+        jit_in_place(t, ["compares_32", "compares_small", "compares_wide",
                                     "compares_wide_small"],
                                 ["cmp_eq", "cmp_ne", "cmp_lt", "cmp_le", "cmp_gt", "cmp_ge"], 0,
                                 features)
@@ -887,7 +870,6 @@ def test_lane_compares(t : T?) {
             remove_jit(@@compares_wide)
             remove_jit(@@compares_wide_small)
         }
-        release(code)
     }
 }
 
@@ -919,7 +901,7 @@ def test_lane_select(t : T?) {
                    patterned(vint8(), 14), patterned(vfloat8(), 15), patterned(vfloat8(), 16),
                    patterned(short32(), 17), patterned(half32(), 18), patterned(half32(), 19))
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        var code = jit_in_place(t, ["selects"], ["select"], 0, features)
+        jit_in_place(t, ["selects"], ["select"], 0, features)
         t |> equal(selects(patterned(int3(), 2), patterned(float3(), 3), patterned(float3(), 4),
                            patterned(short8(), 5), patterned(half8(), 6), patterned(half8(), 7),
                            patterned(byte4(), 8), patterned(byte4(), 9), patterned(byte4(), 10),
@@ -928,7 +910,6 @@ def test_lane_select(t : T?) {
                            patterned(short32(), 17), patterned(half32(), 18), patterned(half32(), 19)),
                    want)
         unsafe(remove_jit(@@selects))
-        release(code)
     }
 }
 
@@ -958,14 +939,13 @@ def test_unsigned_lanes(t : T?) {
                         patterned(ushort32(), 10), patterned(ushort32(), 11),
                         patterned(ushort2(), 12), patterned(ushort2(), 13))
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        var code = jit_in_place(t, ["averages"], ["avg", "sub_sat"], 0, features)
+        jit_in_place(t, ["averages"], ["avg", "sub_sat"], 0, features)
         t |> equal(averages(patterned(ubyte4(), 2), patterned(ubyte4(), 3), patterned(ushort8(), 4),
                             patterned(ushort8(), 5), patterned(ubyte3(), 6), patterned(ubyte3(), 7),
                             patterned(ubyte64(), 8), patterned(ubyte64(), 9),
                             patterned(ushort32(), 10), patterned(ushort32(), 11),
                             patterned(ushort2(), 12), patterned(ushort2(), 13)), want)
         unsafe(remove_jit(@@averages))
-        release(code)
     }
 }
 
@@ -1003,14 +983,13 @@ def test_integer_dots(t : T?) {
                     patterned(ubyte64(), 11), patterned(byte64(), 12), patterned(short32(), 13),
                     patterned(short32(), 14))
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        var code = jit_in_place(t, ["lattice_dots"], ["idot4", "idot", "idot2"], 0, features)
+        jit_in_place(t, ["lattice_dots"], ["idot4", "idot", "idot2"], 0, features)
         t |> equal(lattice_dots(patterned(int4(), 2), patterned(byte16(), 3), patterned(byte16(), 4),
                         patterned(ubyte16(), 5), patterned(short8(), 6), patterned(short8(), 7),
                         patterned(vint8(), 8), patterned(byte32(), 9), patterned(byte32(), 10),
                         patterned(ubyte64(), 11), patterned(byte64(), 12), patterned(short32(), 13),
                         patterned(short32(), 14)), want)
         unsafe(remove_jit(@@lattice_dots))
-        release(code)
     }
 }
 
@@ -1034,12 +1013,11 @@ def test_byte_shuffle(t : T?) {
     let want = shuffles(patterned(byte16(), 2), patterned(ubyte16(), 3), patterned(byte32(), 4),
                         patterned(ubyte32(), 5), patterned(byte64(), 6), patterned(ubyte64(), 7))
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        var code = jit_in_place(t, ["shuffles"], ["shuffle"], 0, features)
+        jit_in_place(t, ["shuffles"], ["shuffle"], 0, features)
         t |> equal(shuffles(patterned(byte16(), 2), patterned(ubyte16(), 3), patterned(byte32(), 4),
                             patterned(ubyte32(), 5), patterned(byte64(), 6), patterned(ubyte64(), 7)),
                    want)
         unsafe(remove_jit(@@shuffles))
-        release(code)
     }
 }
 
@@ -1062,11 +1040,10 @@ def test_byte_interleaves(t : T?) {
     }
     let want = interleaves(patterned(byte16(), 2), patterned(byte16(), 3), patterned(ubyte16(), 4),
                            patterned(ubyte16(), 5))
-    var code = jit_in_place(t, ["interleaves"], ["zip_low", "zip_high", "unzip_even", "unzip_odd"])
+    jit_in_place(t, ["interleaves"], ["zip_low", "zip_high", "unzip_even", "unzip_odd"])
     t |> equal(interleaves(patterned(byte16(), 2), patterned(byte16(), 3), patterned(ubyte16(), 4),
                            patterned(ubyte16(), 5)), want)
     unsafe(remove_jit(@@interleaves))
-    release(code)
 }
 
 struct WidePair {
@@ -1093,11 +1070,10 @@ def test_lane_operands_behind_pointers(t : T?) {
     let arr <- [patterned(vfloat8(), 4), patterned(vfloat8(), 5)]
     let want = compares_behind_pointers(p, arr)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        var code = jit_in_place(t, ["compares_behind_pointers"],
+        jit_in_place(t, ["compares_behind_pointers"],
                                 ["cmp_lt", "cmp_gt", "cmp_le", "select"], 0, features)
         t |> equal(compares_behind_pointers(p, arr), want)
         unsafe(remove_jit(@@compares_behind_pointers))
-        release(code)
     }
 }
 
@@ -1122,13 +1098,12 @@ def test_lane_results_behind_pointers(t : T?) {
     var want_h : WideMask
     let want = masks_behind_pointers(want_h, a, b)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        var code = jit_in_place(t, ["masks_behind_pointers"], ["cmp_ge", "cmp_lt"], 0, features)
+        jit_in_place(t, ["masks_behind_pointers"], ["cmp_ge", "cmp_lt"], 0, features)
         var got_h : WideMask
         let got = masks_behind_pointers(got_h, a, b)
         t |> equal(got, want)
         t |> equal(got_h.m, want_h.m)
         unsafe(remove_jit(@@masks_behind_pointers))
-        release(code)
     }
 }
 
@@ -1182,8 +1157,8 @@ def test_memory_copies(t : T?) {
     var got := want
     copies_of_constant_sizes(want, s)
     copies_of_other_sizes(want, s, 21)
-    var code = jit_in_place(t, ["copies_of_constant_sizes"], ["memcpy", "memmove"])
-    var other = jit_these(t, ["copies_of_other_sizes"])
+    jit_in_place(t, ["copies_of_constant_sizes"], ["memcpy", "memmove"])
+    jit_these(t, ["copies_of_other_sizes"])
     copies_of_constant_sizes(got, s)
     copies_of_other_sizes(got, s, 21)
     for (w, g, i in want, got, count()) {
@@ -1193,8 +1168,6 @@ def test_memory_copies(t : T?) {
         remove_jit(@@copies_of_constant_sizes)
         remove_jit(@@copies_of_other_sizes)
     }
-    release(code)
-    release(other)
 }
 
 [export, sideeffects, no_jit]
@@ -1240,9 +1213,9 @@ def test_memory_fills(t : T?) {
         var inscope got := want
         fills_of_each_width(want, n)
         fills_of_bytes_by_count(want, n)
-        var code = jit_in_place(t, ["fills_of_each_width"],
+        jit_in_place(t, ["fills_of_each_width"],
                                 ["memset8", "memset16", "memset32", "memset64", "memset128"])
-        var other = jit_these(t, ["fills_of_bytes_by_count"])
+        jit_these(t, ["fills_of_bytes_by_count"])
         fills_of_each_width(got, n)
         fills_of_bytes_by_count(got, n)
         for (w, g, i in want, got, count()) {
@@ -1252,8 +1225,6 @@ def test_memory_fills(t : T?) {
             remove_jit(@@fills_of_each_width)
             remove_jit(@@fills_of_bytes_by_count)
         }
-        release(code)
-        release(other)
     }
 }
 
@@ -1286,14 +1257,13 @@ def test_lengths_and_emptiness(t : T?) {
         var inscope tab <- {for (i in range(n % 5)); i => i}
         want |> push(lengths_of(text, a, tab))
     }
-    var code = jit_in_place(t, ["lengths_of"], ["length", "empty"])
+    jit_in_place(t, ["lengths_of"], ["length", "empty"])
     for (text, n, w in texts, count(), want) {
         var inscope a <- [for (i in range(n % 5)); i]
         var inscope tab <- {for (i in range(n % 5)); i => i}
         t |> equal(lengths_of(text, a, tab), w, "length {n}")
     }
     unsafe(remove_jit(@@lengths_of))
-    release(code)
 }
 
 variant Case {
@@ -1324,14 +1294,13 @@ def test_variant_cases_and_hints(t : T?) {
     let want_a = variant_cases(a, 2, nothing)
     let want_b = variant_cases(b, 1, unsafe(addr(a)))
     t |> equal(want_a, 120)
-    var code = jit_in_place(t, ["variant_cases"],
+    jit_in_place(t, ["variant_cases"],
                             ["variant_index", "set_variant_index", "prefetch", "is_standalone_exe"])
     var c = Case(pair = float2(1., 2.))
     var e = Case(text = "x")
     t |> equal(variant_cases(c, 2, nothing), want_a)
     t |> equal(variant_cases(e, 1, unsafe(addr(c))), want_b)
     unsafe(remove_jit(@@variant_cases))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -1352,12 +1321,11 @@ def test_bit_counts_and_wide_products(t : T?) {
     let ys = fixed_array(0ul, 0xfffffffffffffffful, 0x8000000000000000ul, 0x0123456789abcdeful,
                          1ul)
     let want <- [for (x, y in xs, ys); counts_and_products(x, y, y, ~y + 3ul)]
-    var code = jit_in_place(t, ["counts_and_products"], ["popcnt", "mul128"])
+    jit_in_place(t, ["counts_and_products"], ["popcnt", "mul128"])
     for (x, y, w in xs, ys, want) {
         t |> equal(counts_and_products(x, y, y, ~y + 3ul), w, "{x} {y}")
     }
     unsafe(remove_jit(@@counts_and_products))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -1387,7 +1355,7 @@ def test_hashes(t : T?) {
                                   uint64(v), float(v) * 0.25, double(v) * 0.125lf,
                                   unsafe(reinterpret<void?>(v))))
     }
-    var code = jit_in_place(t, ["hashes_of"], ["hash"])
+    jit_in_place(t, ["hashes_of"], ["hash"])
     for (s, k, w in args, count(), rows) {
         let v = int64(k) * 320255973501901l - 3l
         var inscope g <- hashes_of(s, int8(v), uint8(v), int16(v), uint16(v), int(v), uint(v), v,
@@ -1398,7 +1366,6 @@ def test_hashes(t : T?) {
         }
     }
     unsafe(remove_jit(@@hashes_of))
-    release(code)
 }
 
 bitfield Marks : uint8 {
@@ -1456,12 +1423,11 @@ def test_small_equalities_in_place(t : T?) {
         t |> success(!key_exists(called, "+") && !key_exists(called, "~"),
                      "unary plus and the complement are no calls")
         t |> equal(prog.replanned, 0, "the function was planned once")
-        var code = jit_install(prog, this_context())
+        jit_install(prog, this_context())
         for (i in range(30)) {
             t |> equal(small_equalities(i / 5, floats[i % 5], floats[i / 5 % 5], marks), want[i])
         }
         unsafe(remove_jit(@@small_equalities))
-        release(code)
     }
 }
 
@@ -1553,7 +1519,7 @@ def test_half_floats_in_place(t : T?) {
                          "built without F16C {name} is a call of the runtime")
         }
         t |> equal(prog.replanned, 0, "each function was planned once")
-        var code = jit_install(prog, this_context())
+        jit_install(prog, this_context())
         t |> success(has_jit_fastpath(@@half_lattice), "the function is native")
         t |> equal(half_lattice(fs), want)
         t |> equal(half_compares(fs), want_compares)
@@ -1561,7 +1527,6 @@ def test_half_floats_in_place(t : T?) {
         unsafe(remove_jit(@@half_lattice))
         unsafe(remove_jit(@@half_compares))
         unsafe(remove_jit(@@halves_converted))
-        release(code)
     }
 }
 
@@ -1610,11 +1575,10 @@ def test_half_bits_in_place(t : T?) {
         t |> equal(length(prog.called), features.f16c ? 0 : 2,
                    features.f16c ? "built for F16C the code calls nothing"
             : "built without F16C the two bodies are called")
-        var code = jit_install(prog, this_context())
+        jit_install(prog, this_context())
         t |> success(has_jit_fastpath(@@half_round_trips), "the function is native")
         t |> equal(half_round_trips(1u, 70000u), want)
         unsafe(remove_jit(@@half_round_trips))
-        release(code)
     }
 }
 
@@ -1648,9 +1612,8 @@ def test_asm_features_are_told(t : T?) {
     var prog <- compiled(t, ["asm_features_asked"])
     t |> equal(length(prog.called), 0, "the code calls no daslang function")
     t |> equal(prog.replanned, 0, "the function was planned once")
-    var code = jit_install(prog, this_context())
+    jit_install(prog, this_context())
     t |> equal(asm_features_asked(), uint(ASM_JIT_FEATURES))
     t |> equal(asm_features_interpreted(), 0u)
     unsafe(remove_jit(@@asm_features_asked))
-    release(code)
 }

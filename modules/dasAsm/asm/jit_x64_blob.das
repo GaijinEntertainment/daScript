@@ -197,8 +197,8 @@ def load_blob(prog : Program?; var ctx : Context) : bool {
         a.labels |> push(target)
         a.label_addresses |> push((at = at, target = Label(id = i)))
     }
-    var code = make_native(a, blob.code_size)
-    if (blob.unwind_records != 0 && !add_unwind(code, blob.unwind_at, blob.unwind_records)) {
+    let code = make_native(a, ctx, blob.code_size)
+    if (blob.unwind_records != 0 && !add_unwind(code, blob.unwind_at, blob.unwind_records, ctx)) {
         panic("jit_x64: Windows did not take the table of the code's frames")
     }
     for (mnh, at, file, line, column in blob.entry_mnh, blob.entry_at, blob.entry_file,

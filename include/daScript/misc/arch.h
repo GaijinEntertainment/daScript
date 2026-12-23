@@ -13,3 +13,9 @@
 #else
     #define DAS_WIN64 0
 #endif
+
+#if defined(__linux__) && defined(DAS_ARCH_X64)
+    #define DAS_LINUX64 1
+#else
+    #define DAS_LINUX64 0
+#endif

@@ -27,7 +27,8 @@ This document follows `ARCHITECTURE_COMMON.md` (repo root). Planned work is in `
 - `asm/jit_x64_externs.das` - what each address the code reads stands for.
 - `asm/jit_x64_blob.das` - the saved blob of a JIT run, its key and its load.
 - `asm/jit_x64_link.das` - the simulate macro that compiles a program.
-- `asm/jit_x64_map.das`, `asm/jit_x64_unwind.das` - the dump map and the Windows frame table.
+- `asm/jit_x64_map.das`, `asm/jit_x64_unwind.das` - the dump map and the frame tables a C++
+  exception walks (`UNWIND_INFO` under Windows, `.eh_frame` under Linux).
 
 ## The data area {#data-area}
 

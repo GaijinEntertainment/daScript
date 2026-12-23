@@ -7,6 +7,7 @@ require daslib/cpu_class public
 require daslib/jit_cli
 require daslib/jit_env
 require daslib/math_boost
+require daslib/rtti
 require jit
 
 //! a register: class in bits 5..7 (0 gp8, 1 gp16, 2 gp32, 3 gp64, 4
@@ -222,9 +223,6 @@ struct NativeCode {
     code : void?
     size : int
     code_size : int
-    //! under Windows, the table inside the code that tells the system how
-    //! to walk its frames
-    unwind : void?
 }
 
 //! the general register of `bits` (8, 16, 32 or 64) and index 0..15
@@ -1092,7 +1090,7 @@ def data_bytes(n : NativeCode) : int => n.code_size < n.size ? n.size - data_sta
 
 //! makes the first `code_size` bytes (0: all) executable; from the
 //! next page the data stays writable
-def make_native(a : Asm; code_size : int = 0) : NativeCode {
+def make_native(a : Asm; var ctx : Context; code_size : int = 0) : NativeCode {
     for (state in a.labels) {
         if (state < -1) {
             panic("asm_x64: a jump names a label that was never bound")
@@ -1102,7 +1100,7 @@ def make_native(a : Asm; code_size : int = 0) : NativeCode {
     if (size == 0) {
         panic("asm_x64: no code to make native")
     }
-    var code = alloc_jit_code(uint64(size))
+    var code = alloc_jit_code(uint64(size), ctx)
     if (code == null) {
         panic("asm_x64: no executable memory on this platform")
     }
@@ -1117,31 +1115,15 @@ def make_native(a : Asm; code_size : int = 0) : NativeCode {
             *word = intptr(code) + uint64(label_offset(a, w.target))
         }
         if (!protect_jit_code(code, uint64(text < size ? data_start(text) : size))) {
-            free_jit_code(code, uint64(size))
             panic("asm_x64: can not make the code executable")
         }
     }
     return NativeCode(code = code, size = size, code_size = text)
 }
 
-//! tells Windows where the code's frame table is: `count` records at
-//! `offset`. Elsewhere it does nothing
-def add_unwind(var n : NativeCode; offset : int; count : int) : bool {
+def add_unwind(n : NativeCode; offset : int; count : int; var ctx : Context) : bool {
     unsafe {
-        n.unwind = reinterpret<void?>(intptr(n.code) + uint64(offset))
-        return add_jit_unwind(n.code, n.unwind, uint(count))
-    }
-}
-
-def release(var n : NativeCode) {
-    if (n.unwind != null) {
-        unsafe(remove_jit_unwind(n.unwind))
-        n.unwind = null
-    }
-    if (n.code != null) {
-        unsafe(free_jit_code(n.code, uint64(n.size)))
-        n.code = null
-        n.size = 0
-        n.code_size = 0
+        let frames = reinterpret<void?>(intptr(n.code) + uint64(offset))
+        return add_jit_unwind(n.code, frames, uint(count), ctx)
     }
 }

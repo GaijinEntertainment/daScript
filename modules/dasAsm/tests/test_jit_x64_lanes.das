@@ -23,10 +23,9 @@ def test_half_lanes_of_halves(t : T?) {
     let one = float16(1.5)
     let want = halves_of(nan, one)
     t |> equal(want & 0xffffu, 0x7e01u, "the interpreter sets the NaN's lowest bit")
-    var code = jit_these(t, ["halves_of"])
+    jit_these(t, ["halves_of"])
     t |> equal(halves_of(nan, one), want)
     unsafe(remove_jit(@@halves_of))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -54,11 +53,10 @@ def test_wide_small_lanes(t : T?) {
         return
     }
     let want = mixes_wide_lanes(g_seven, 5)
-    var code = jit_these(t, ["mixes_wide_lanes"])
+    jit_these(t, ["mixes_wide_lanes"])
     t |> success(has_jit_fastpath(@@mixes_wide_lanes), "the function is native")
     t |> equal(mixes_wide_lanes(g_seven, 5), want)
     unsafe(remove_jit(@@mixes_wide_lanes))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -76,10 +74,9 @@ def test_negated_wide_small_lanes(t : T?) {
     let s = patterned(short16(), 3)
     let u = patterned(ubyte32(), 4)
     let want = negated_wide_lanes(b, s, u)
-    var code = jit_these(t, ["negated_wide_lanes"])
+    jit_these(t, ["negated_wide_lanes"])
     t |> equal(negated_wide_lanes(b, s, u), want)
     unsafe(remove_jit(@@negated_wide_lanes))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -100,10 +97,9 @@ def test_wrapping_wide_small_lanes(t : T?) {
     let s = patterned(short16(), 7)
     let r = patterned(short16(), 8)
     let want = wrapping_wide_lanes(b, c, s, r, g_seven * 17)
-    var code = jit_these(t, ["wrapping_wide_lanes"])
+    jit_these(t, ["wrapping_wide_lanes"])
     t |> equal(wrapping_wide_lanes(b, c, s, r, g_seven * 17), want)
     unsafe(remove_jit(@@wrapping_wide_lanes))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -156,7 +152,7 @@ def test_lane_conversions(t : T?) {
     let want_narrowed = lanes_narrowed(v, w)
     let want_widened = lanes_widened(bytes, ubytes)
     let want_joined = lanes_joined(float2(1.5, -2.25), float2(8.0, 0.125), int3(4, -9, 12), 77)
-    var code = jit_these(t, ["lanes_from_doubles", "lanes_narrowed", "lanes_widened",
+    jit_these(t, ["lanes_from_doubles", "lanes_narrowed", "lanes_widened",
                              "lanes_joined"])
     t |> equal(lanes_from_doubles(2.75lf, 1e9lf), want_doubles)
     t |> equal(lanes_narrowed(v, w), want_narrowed)
@@ -169,7 +165,6 @@ def test_lane_conversions(t : T?) {
         remove_jit(@@lanes_widened)
         remove_jit(@@lanes_joined)
     }
-    release(code)
 }
 
 //! leaves bytes of all ones on the machine stack where the next
@@ -204,14 +199,13 @@ def test_zero_and_joined_halves(t : T?) {
         b[i] = float16(float(i) * -0.75)
     }
     let want = zero_and_joined(a, b, 11)
-    var code = jit_these(t, ["zero_and_joined", "dirty_stack"])
+    jit_these(t, ["zero_and_joined", "dirty_stack"])
     t |> equal(dirty_stack(11), -12)
     t |> equal(zero_and_joined(a, b, 11), want)
     unsafe {
         remove_jit(@@zero_and_joined)
         remove_jit(@@dirty_stack)
     }
-    release(code)
 }
 
 struct WideHolder {
@@ -235,7 +229,7 @@ def test_vectors_built_behind_pointers(t : T?) {
     let f = float4(1.5, -2.25, 8.0, 0.125)
     var want_h : WideHolder
     let want_r = built_behind_pointers(want_h, 77, f)
-    var code = jit_these(t, ["built_behind_pointers"])
+    jit_these(t, ["built_behind_pointers"])
     var got_h : WideHolder
     let got_r = built_behind_pointers(got_h, 77, f)
     let basis = 14695981039346656037ul
@@ -243,7 +237,6 @@ def test_vectors_built_behind_pointers(t : T?) {
     t |> equal(fold(basis, got_h.w), fold(basis, want_h.w))
     t |> equal(fold(basis, got_h.v), fold(basis, want_h.v))
     unsafe(remove_jit(@@built_behind_pointers))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -257,10 +250,9 @@ def test_wide_floats_from_ints(t : T?) {
         return
     }
     let want = floats_from_ints(-37)
-    var code = jit_these(t, ["floats_from_ints"])
+    jit_these(t, ["floats_from_ints"])
     t |> equal(floats_from_ints(-37), want)
     unsafe(remove_jit(@@floats_from_ints))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -274,10 +266,9 @@ def test_unsigned_lanes_from_floats(t : T?) {
         return
     }
     let want = uints_from_floats(3.5e9, 1.75e9, 4.1e9lf, 2.5e9lf)
-    var code = jit_these(t, ["uints_from_floats"])
+    jit_these(t, ["uints_from_floats"])
     t |> equal(uints_from_floats(3.5e9, 1.75e9, 4.1e9lf, 2.5e9lf), want)
     unsafe(remove_jit(@@uints_from_floats))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -298,11 +289,10 @@ def test_lanes_shifted_by_lanes(t : T?) {
     let u = uint3(0x80000001u, 7u, 0xffffffffu)
     let cu = int3(31, 32, 4)
     let want = shifted_lanes(v, c, u, cu)
-    var code = jit_these(t, ["shifted_lanes"])
+    jit_these(t, ["shifted_lanes"])
     t |> success(has_jit_fastpath(@@shifted_lanes), "the function is native")
     t |> equal(shifted_lanes(v, c, u, cu), want)
     unsafe(remove_jit(@@shifted_lanes))
-    release(code)
 }
 
 [sideeffects]
@@ -338,14 +328,13 @@ def test_lane_reads_fill_the_pool(t : T?) {
         return
     }
     let want = lanes_in_one_sum(g_seven)
-    var code = jit_these(t, ["lane_madd", "lanes_in_one_sum"])
+    jit_these(t, ["lane_madd", "lanes_in_one_sum"])
     t |> success(has_jit_fastpath(@@lanes_in_one_sum), "lanes_in_one_sum runs native code")
     t |> equal(lanes_in_one_sum(g_seven), want)
     unsafe {
         remove_jit(@@lane_madd)
         remove_jit(@@lanes_in_one_sum)
     }
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -369,11 +358,10 @@ def test_lanes_of_their_own_type(t : T?) {
     let u = uint16(g_seven * 9000)
     let h = float16(float(g_seven) * 0.375)
     let want = lanes_of_their_own_type(a, b, s, u, h)
-    var code = jit_in_place(t, ["lanes_of_their_own_type"], ["half16", "half32"])
+    jit_in_place(t, ["lanes_of_their_own_type"], ["half16", "half32"])
     t |> success(has_jit_fastpath(@@lanes_of_their_own_type), "the function is native")
     t |> equal(lanes_of_their_own_type(a, b, s, u, h), want)
     unsafe(remove_jit(@@lanes_of_their_own_type))
-    release(code)
 }
 
 [export, sideeffects, no_jit]
@@ -438,11 +426,10 @@ def test_wide_vectors_step_by_features(t : T?) {
     for (n in fixed_array(p, 3)) {
         let want = wide_arithmetic(x, y, p, q, n)
         for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-            var code = jit_these_for(t, ["wide_arithmetic"], features)
+            jit_these_for(t, ["wide_arithmetic"], features)
             t |> success(has_jit_fastpath(@@wide_arithmetic), "the function is native")
             t |> equal(wide_arithmetic(x, y, p, q, n), want)
             unsafe(remove_jit(@@wide_arithmetic))
-            release(code)
         }
     }
 }
@@ -513,7 +500,7 @@ def test_wide_vectors_in_registers(t : T?) {
     t |> equal(wide_in_registers(x, y, p, g_seven), 31, "the interpreter's answer")
     let want = wide_across_calls(x, y, p)
     for (features in fixed_array(CpuFeatures.sse4_2, avx_alone_or_less(), host_features())) {
-        var code = jit_these_for(t, ["wide_in_registers", "wide_across_calls"], features)
+        jit_these_for(t, ["wide_in_registers", "wide_across_calls"], features)
         t |> success(has_jit_fastpath(@@wide_in_registers), "wide_in_registers is native")
         t |> success(has_jit_fastpath(@@wide_across_calls), "wide_across_calls is native")
         t |> equal(wide_in_registers(x, y, p, g_seven), 31)
@@ -522,7 +509,6 @@ def test_wide_vectors_in_registers(t : T?) {
             remove_jit(@@wide_in_registers)
             remove_jit(@@wide_across_calls)
         }
-        release(code)
     }
 }
 
@@ -543,7 +529,7 @@ def test_wide_vectors_under_debugger(t : T?) {
     let want = wide_across_calls(x, y, p)
     for (features in fixed_array(CpuFeatures.sse4_2, avx_alone_or_less(), host_features())) {
         var prog <- compiled(t, ["wide_in_registers", "wide_across_calls"], features, false, true)
-        var code = jit_install(prog, this_context())
+        jit_install(prog, this_context())
         t |> success(is_jit_function(@@wide_in_registers)
                      && !has_jit_fastpath(@@wide_in_registers),
                      "wide_in_registers is native and runs in an interpreter frame")
@@ -556,7 +542,6 @@ def test_wide_vectors_under_debugger(t : T?) {
             remove_jit(@@wide_in_registers)
             remove_jit(@@wide_across_calls)
         }
-        release(code)
     }
 }
 
@@ -612,11 +597,10 @@ def test_three_operand_operators(t : T?) {
     let x = float(g_seven) * 0.75
     let y = float(g_seven) * -1.5
     for (features in fixed_array(CpuFeatures.sse4_2, avx_alone_or_less(), host_features())) {
-        var code = jit_these_for(t, ["three_operands"], features)
+        jit_these_for(t, ["three_operands"], features)
         t |> success(has_jit_fastpath(@@three_operands), "the function is native")
         t |> equal(three_operands(x, y, g_seven * 1003, g_seven - 90), 31)
         unsafe(remove_jit(@@three_operands))
-        release(code)
     }
 }
 
@@ -659,7 +643,7 @@ def test_wide_conditional_in_registers(t : T?) {
     let x = float(g_seven) * 0.75
     let y = float(g_seven) * -1.5
     for (features in fixed_array(CpuFeatures.sse4_2, avx_alone_or_less(), host_features())) {
-        var code = jit_these_for(t, ["wide_pick", "wide_forks", "wide_pick_called"], features)
+        jit_these_for(t, ["wide_pick", "wide_forks", "wide_pick_called"], features)
         t |> success(has_jit_fastpath(@@wide_forks) && has_jit_fastpath(@@wide_pick_called),
                      "the functions are native")
         for (n in fixed_array(2, 4, 7, 200)) {
@@ -671,7 +655,6 @@ def test_wide_conditional_in_registers(t : T?) {
             remove_jit(@@wide_forks)
             remove_jit(@@wide_pick_called)
         }
-        release(code)
     }
 }
 
@@ -750,7 +733,7 @@ def test_registers_end_at_a_call(t : T?) {
     let names = ["adds_scaled", "forwards_wide", "passes_last_use", "passes_in_a_loop",
                  "reads_beside_the_call", "passes_twice", "last_uses"]
     for (features in fixed_array(CpuFeatures.sse4_2, avx_alone_or_less(), host_features())) {
-        var code = jit_these_for(t, names, features)
+        jit_these_for(t, names, features)
         t |> success(has_jit_fastpath(@@last_uses), "the function is native")
         t |> equal(last_uses(x, y), 63)
         unsafe {
@@ -762,7 +745,6 @@ def test_registers_end_at_a_call(t : T?) {
             remove_jit(@@passes_twice)
             remove_jit(@@last_uses)
         }
-        release(code)
     }
 }
 
@@ -867,7 +849,7 @@ def test_vector_parameters(t : T?) {
                 jit_into(t, prog, callees)
             }
             jit_into(t, prog, ["calls_with_vectors"])
-            var code = jit_install(prog, this_context())
+            jit_install(prog, this_context())
             t |> success(has_jit_fastpath(@@calls_with_vectors), "the caller is native")
             t |> equal(calls_with_vectors(x, g_seven), want,
                        thunked ? "through the thunk" : "to compiled code")
@@ -881,7 +863,6 @@ def test_vector_parameters(t : T?) {
                     remove_jit(@@floats_past_registers)
                 }
             }
-            release(code)
         }
     }
 }
@@ -939,11 +920,10 @@ def test_unaligned_load_and_store(t : T?) {
     for (features in fixed_array(CpuFeatures.sse4_2, avx_alone_or_less(), host_features())) {
         var prog <- compiled(t, ["unaligned_moves"], features)
         t |> equal(length(prog.called), 0, "the code calls no daslang function")
-        var code = jit_install(prog, this_context())
+        jit_install(prog, this_context())
         t |> success(has_jit_fastpath(@@unaligned_moves), "the function is native")
         t |> equal(unaligned_moves_over(), want)
         unsafe(remove_jit(@@unaligned_moves))
-        release(code)
     }
 }
 
@@ -1059,7 +1039,7 @@ def test_laned_operators_in_place(t : T?) {
         let want_wide = wide_lane_operators(x, g_seven * 1009, c)
         for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
             var inscope names = ["small_lane_operators", "wide_lane_operators"]
-            var code = jit_in_place(t, names, operators, 0, features)
+            jit_in_place(t, names, operators, 0, features)
             t |> success(has_jit_fastpath(@@small_lane_operators), "the function is native")
             t |> equal(small_lane_operators(g_seven, c), want_small)
             t |> equal(wide_lane_operators(x, g_seven * 1009, c), want_wide)
@@ -1067,7 +1047,6 @@ def test_laned_operators_in_place(t : T?) {
                 remove_jit(@@small_lane_operators)
                 remove_jit(@@wide_lane_operators)
             }
-            release(code)
         }
     }
 }
