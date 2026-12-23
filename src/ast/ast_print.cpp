@@ -11,7 +11,6 @@ namespace das {
     struct PrintLevels {
         bool    top = false;
         bool    arg = false;
-        bool    bottom = false;
     };
     typedef das_hash_map<const Expression *, PrintLevels> PrintLevelMap;
 
@@ -63,11 +62,6 @@ namespace das {
         virtual void preVisit ( const ExprClone * expr ) override {
             ConstVisitor::preVisit(expr);
             if ( topOrArg(expr) ) levels[expr->right].arg = true;
-        }
-    // ExprVar
-        virtual void preVisit ( const ExprVar * expr ) override {
-            ConstVisitor::preVisit(expr);
-            levels[expr].bottom = true;
         }
     // ExprTypeInfo
         virtual void preVisit ( const ExprTypeInfo * expr ) override {
@@ -123,7 +117,7 @@ namespace das {
         }
         bool noBracket ( const Expression * expr ) const {
             auto lv = level(expr);
-            return lv.top || lv.bottom || lv.arg;
+            return lv.top || lv.arg || expr->rtti_isVar();
         }
     // can we see inside quote
         virtual bool canVisitQuoteSubexpression ( const ExprQuote * ) override { return true; }
@@ -1190,13 +1184,13 @@ namespace das {
             if ( that->op!="+++" && that->op!="---" ) {
                 ss << that->op;
             }
-            if ( !noBracket(that) && !level(that->subexpr).bottom ) ss << "(";
+            if ( !noBracket(that) && !that->subexpr->rtti_isVar() ) ss << "(";
         }
         virtual void visit ( const ExprOp1 * that ) override {
             if ( that->op=="+++" || that->op=="---" ) {
                 ss << that->op[0] << that->op[1];
             }
-            if ( !noBracket(that) && !level(that->subexpr).bottom ) ss << ")";
+            if ( !noBracket(that) && !that->subexpr->rtti_isVar() ) ss << ")";
             return ConstVisitor::visit(that);
         }
     // op2
@@ -1517,6 +1511,14 @@ namespace das {
 
     StringWriter& operator<< (StringWriter& stream, const Expression & expr) {
         return print(stream,expr);
+    }
+
+    string Expression::describe() const {
+        SetPrinterFlags flags;
+        visit(flags);
+        Printer log(flags.levels);
+        visit(log);
+        return log.str();
     }
 
     StringWriter& operator<< (StringWriter& stream, const Function & func) {
