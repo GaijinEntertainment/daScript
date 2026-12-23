@@ -599,3 +599,40 @@ def test_address_cycle_with_inferred_results(t : T?) {
     t |> equal(addr_auto_g(1), 3)
     t |> equal(addr_auto_self(1), 4)
 }
+
+let LOCAL_TYPEDEF_SIZE = 3
+
+[test(description = "a local typedef with a constant expression as its dimension constructs a value")]
+def test_local_typedef_dimension(t : T?) {
+    typedef Sized = int[LOCAL_TYPEDEF_SIZE]
+    typedef Summed = int[1 + 1]
+    let made = Sized()
+    let summed = Summed()
+    t |> equal(length(made), 3)
+    t |> equal(length(summed), 2)
+    let declared : Sized
+    t |> equal(length(declared), 3)
+}
+
+[test(description = "a local typedef with a constant expression as its dimension may be declared twice")]
+def test_local_typedef_dimension_twice(t : T?) {
+    typedef Twice = int[LOCAL_TYPEDEF_SIZE]
+    typedef Twice = int[LOCAL_TYPEDEF_SIZE]
+    let twice : Twice
+    t |> equal(length(twice), 3)
+}
+
+[test(description = "a local typedef that names another local typedef constructs a value")]
+def test_local_typedef_of_a_typedef(t : T?) {
+    typedef Number = int
+    typedef Sized = int[LOCAL_TYPEDEF_SIZE]
+    typedef Pair = tuple<int; Number>
+    typedef Nested = tuple<Pair; Sized>
+    typedef Either = variant<number : Number; pair : Pair>
+    let nested = Nested(Pair(1, 2), fixed_array(3, 4, 5))
+    t |> equal(nested._0._1, 2)
+    t |> equal(nested._1[2], 5)
+    let either = Either(pair = Pair(6, 7))
+    t |> success(either is pair)
+    t |> equal((either as pair)._1, 7)
+}

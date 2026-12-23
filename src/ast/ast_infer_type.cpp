@@ -5402,6 +5402,15 @@ namespace das {
         }
     };
     ExpressionPtr InferTypes::visit(ExprAssume *expr) {
+        if (auto &type = expr->assumeType) {
+            if (type->isExprType()) {
+                preVisit(type);
+                type = visit(type->visit(*this));
+            } else if (auto aT = type->isAlias() ? inferAlias(type) : nullptr) {
+                type = aT;
+                reportAstChanged();
+            }
+        }
         if (expr->subexpr) {
             // collect variables referenced in subexpr
             CollectAssumeVars collector;

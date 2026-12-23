@@ -412,7 +412,7 @@ namespace das {
         if (func) {
             for (auto &ast : assumeType) {
                 if (ast->alias == name) {
-                    return ast->assumeType;
+                    return ast->assumeType->isExprType() ? nullptr : ast->assumeType;
                 }
             }
             if (auto vT = local.findAliasLast(name, [&](Variable *var) { return var->type->findAlias(name, false, constUnderDim); })) {
@@ -442,7 +442,7 @@ namespace das {
         vector<const Module *> unasked;
         TypeDeclPtr mtd = program->lookupTypeDeclaration(LineInfo(), name,
             moduleScope.empty() ? nullptr : moduleScope.back(), homes ? *homes : unasked);
-        return (!mtd || mtd->isAlias()) ? nullptr : mtd;
+        return (!mtd || mtd->isAlias() || mtd->isExprType()) ? nullptr : mtd;
     }
 
     bool InferTypes::isLoop(vector<string> & visited, const TypeDeclPtr &decl) const {
