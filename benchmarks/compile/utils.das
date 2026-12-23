@@ -14,7 +14,7 @@ def private compile_tool(b : B?; entry : string) {
     var first_error = ""
     b |> run(entry) {
         first_error = ""
-        rc = unsafe(popen_timeout(cmd, 600.0) $(f) {
+        rc = unsafe(popen_timeout(shell_command(cmd), 600.0) $(f) {
             if (f != null) {
                 while (!feof(f)) {
                     let ln = fgets(f)

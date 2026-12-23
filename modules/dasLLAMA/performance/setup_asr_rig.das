@@ -344,10 +344,7 @@ def private quantize_sibling(quant, dir, src, dst : string; args : string = "q8_
     let dst_path = "{dir}{dst}"
     return true if (!stat(src_path).is_valid || stat(dst_path).is_valid)
     to_log(LOG_INFO, "setup_asr_rig: quantizing {src} -> {dst} ({args})\n")
-    // `call ` so the line never STARTS with a quote — cmd.exe strips a leading one
-    // and mangles the rest (the daspkg release_tuner_cmd rule, hit live on zen2)
-    let lead = is_windows_box() ? "call " : ""
-    run_capture("{lead}\"{quant}\" \"{src_path}\" \"{dst_path}\" {args}", false)
+    run_capture("\"{quant}\" \"{src_path}\" \"{dst_path}\" {args}", false)
     if (!stat(dst_path).is_valid) {
         to_log(LOG_WARNING, "setup_asr_rig: sibling {dst} ({args}) did not materialize - the {base_name(quant)} run failed\n")
         return false
