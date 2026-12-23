@@ -26,6 +26,8 @@ namespace das {
     struct AotListBase;
     struct AotLibrary : unordered_map<uint64_t,AotFactory> {
         das_hash_map<uint64_t,AotFactory> byName;
+        das_hash_set<uint64_t> stubBodies;
+        bool hasUnfilteredStubs = false;
         AotListBase * registered = nullptr;
     };
 
@@ -41,6 +43,7 @@ namespace das {
     };
 
     DAS_API void aotLibraryEmplace ( AotLibrary & lib, uint64_t hash, const AotFactory & factory );
+    DAS_API void aotLibraryEmplace ( AotLibrary & lib, uint64_t hash, uint64_t bodyHash, const AotFactory & factory );
     DAS_API void aotLibraryEmplaceByName ( AotLibrary & lib, uint64_t mangledNameHash, const AotFactory & factory );
 
     DAS_API AotLibrary & getGlobalAotLibrary();

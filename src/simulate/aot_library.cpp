@@ -28,6 +28,12 @@ namespace das {
     }
 
     void aotLibraryEmplace ( AotLibrary & lib, uint64_t hash, const AotFactory & factory ) {
+        lib.hasUnfilteredStubs = true;
+        lib.emplace(hash, factory);
+    }
+
+    void aotLibraryEmplace ( AotLibrary & lib, uint64_t hash, uint64_t bodyHash, const AotFactory & factory ) {
+        lib.stubBodies.insert(bodyHash);
         lib.emplace(hash, factory);
     }
 

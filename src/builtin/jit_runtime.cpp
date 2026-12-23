@@ -143,6 +143,7 @@ namespace das {
 
     static void registerLlvmAotFunctions ( AotLibrary & lib ) {
         for ( auto & [hash, factory] : llvmAotEntries() ) {
+            lib.hasUnfilteredStubs = true;
             auto [it, inserted] = lib.emplace(hash, factory);
             if ( !inserted && it->second.declineReason && !factory.declineReason ) {
                 it->second = factory;

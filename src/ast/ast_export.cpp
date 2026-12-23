@@ -613,14 +613,14 @@ namespace das {
         return functionAotHash(program, fun, {});
     }
 
-    void cacheFunctionAotHashes ( Program * program, const vector<Function *> & funcs, const Context & context ) {
+    void cacheFunctionAotHashes ( Program * program, const vector<Function *> & funcs, const vector<bool> & wanted, const Context & context ) {
         vector<uint32_t> order(funcs.size());
         for ( uint32_t i = 0; i != order.size(); ++i ) order[i] = i;
         sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b){ return strcmp(context.getFunction(a)->mangledName, context.getFunction(b)->mangledName) < 0; });
         vector<uint32_t> rank(funcs.size());
         for ( uint32_t i = 0; i != order.size(); ++i ) rank[order[i]] = i;
-        for ( auto fn : funcs ) {
-            if ( !fn->noAot ) functionAotHash(program, fn, rank);
+        for ( size_t i = 0; i != funcs.size(); ++i ) {
+            if ( wanted[i] ) functionAotHash(program, funcs[i], rank);
         }
     }
 
