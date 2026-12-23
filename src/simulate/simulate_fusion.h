@@ -69,9 +69,37 @@ namespace das {
 
     class SimNodeInfoLookup;
 
+    constexpr bool sameFusionName ( const char * a, const char * b ) {
+        while ( *a && *a==*b ) { a++; b++; }
+        return *a==*b;
+    }
+
+    constexpr const char * fusionSourceNames[] = {
+        "ConstValue", "GetArgument", "GetArgumentR2V", "GetArgumentRef", "GetArgumentRefOff", "GetArgumentRefOffR2V",
+        "GetCMResOfs", "GetGlobal", "GetGlobalMnh", "GetGlobalMnhR2V", "GetGlobalR2V", "GetLocal", "GetLocalR2V",
+        "GetLocalRefOff", "GetLocalRefOffR2V", "GetThisBlockArgument", "GetThisBlockArgumentR2V"
+    };
+
+    constexpr uint32_t fusionSourceId ( const char * name ) {
+        uint32_t id = 1;
+        for ( auto source : fusionSourceNames ) {
+            if ( sameFusionName(name, source) ) return id;
+            id++;
+        }
+        return 0;
+    }
+
+    template <uint32_t id>
+    struct FusionSourceId {
+        static_assert(id!=0, "the name is not in fusionSourceNames");
+        static constexpr uint32_t value = id;
+    };
+#define FUSION_SOURCE_ID(NAME) (FusionSourceId<fusionSourceId(NAME)>::value)
+
     struct FusionPoint {
         virtual SimNode * fuse ( const SimNodeInfoLookup &, SimNode * node, Context * ) const { return node; }
         static bool is ( const SimNodeInfoLookup & info, SimNode * node, const char * name );
+        static uint32_t sourceOf ( const SimNodeInfoLookup & info, SimNode * node );
         static bool is2 ( const SimNodeInfoLookup & info, SimNode * lnode, SimNode * rnode, const char * lname, const char * rname );
         static bool is ( const SimNodeInfoLookup & info, SimNode * node, const char * name, const char * typeName );
         static bool isFusedOp2 ( const SimNodeInfoLookup & info, SimNode * node, const char * op, const char * typeName );

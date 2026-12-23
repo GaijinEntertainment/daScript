@@ -1,16 +1,16 @@
 #define MATCH_OP2(OPNAME,LNODENAME,RNODENAME,COMPUTEL,COMPUTER) \
-    else if ( is2(info,node_l,node_r,LNODENAME,RNODENAME) ) { \
+    else if ( source_l==FUSION_SOURCE_ID(LNODENAME) && source_r==FUSION_SOURCE_ID(RNODENAME) ) { \
         return ccode.makeNode<SimNode_##OPNAME##_##COMPUTEL##_##COMPUTER>(); \
     }
 
 #define MATCH_OP2_ANYR(OPNAME,LNODENAME,COMPUTEL) \
-    else if ( is(info,node_l,LNODENAME) ) { \
+    else if ( source_l==FUSION_SOURCE_ID(LNODENAME) ) { \
         anyRight = true; \
         return ccode.makeNode<SimNode_##OPNAME##_##COMPUTEL##_Any>(); \
     }
 
 #define MATCH_OP2_ANYL(OPNAME,RNODENAME,COMPUTER) \
-    else if ( is(info,node_r,RNODENAME) ) { \
+    else if ( source_r==FUSION_SOURCE_ID(RNODENAME) ) { \
         anyLeft = true; \
         return ccode.makeNode<SimNode_##OPNAME##_Any_##COMPUTER>(); \
     }
@@ -54,7 +54,9 @@
         IMPLEMENT_OP2_NODE_ANYL(INLINE,OPNAME,TYPE,CTYPE,LocalRefOff); \
         virtual SimNode * match(const SimNodeInfoLookup & info, SimNode *, SimNode * node_l, SimNode * node_r, Context * context, bool & anyLeft, bool & anyRight) const override { \
             auto & ccode = *(context->code); \
-            /* match op2 */ if ( !node_l || !node_r ) { return nullptr; } \
+            if ( !node_l || !node_r ) return nullptr; \
+            const uint32_t source_l = sourceOf(info,node_l), source_r = sourceOf(info,node_r); \
+            /* match op2 */ if ( !(source_l | source_r) ) { return nullptr; } \
             MATCH_OP2(OPNAME,"GetGlobalR2V","GetLocalR2V",Global,Local) \
             MATCH_OP2(OPNAME,"GetThisBlockArgumentR2V","GetThisBlockArgument",ThisBlockArgumentRef,ThisBlockArgument) \
             MATCH_OP2(OPNAME,"GetThisBlockArgument","GetThisBlockArgument",ThisBlockArgument,ThisBlockArgument) \
@@ -123,7 +125,9 @@
         IMPLEMENT_OP2_NODE_ANYL(INLINE,OPNAME,TYPE,CTYPE,LocalRefOff); \
         virtual SimNode * match(const SimNodeInfoLookup & info, SimNode *, SimNode * node_l, SimNode * node_r, Context * context, bool & anyLeft, bool & anyRight) const override { \
             auto & ccode = *(context->code); \
-            /* match op2 */ if ( !node_l || !node_r ) { return nullptr; } \
+            if ( !node_l || !node_r ) return nullptr; \
+            const uint32_t source_l = sourceOf(info,node_l), source_r = sourceOf(info,node_r); \
+            /* match op2 */ if ( !(source_l | source_r) ) { return nullptr; } \
             MATCH_OP2_ANYR(OPNAME,"GetArgument",Argument) \
             MATCH_OP2_ANYL(OPNAME,"GetArgument",Argument) \
             MATCH_OP2_ANYR(OPNAME,"GetArgumentRefOffR2V",ArgumentRefOff) \

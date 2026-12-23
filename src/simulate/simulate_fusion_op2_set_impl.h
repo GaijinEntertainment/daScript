@@ -1,10 +1,10 @@
 #define MATCH_OP2_SET(OPNAME,LNODENAME,RNODENAME,COMPUTEL,COMPUTER) \
-    else if ( is2(info,node_l,node_r,LNODENAME,RNODENAME) ) { \
+    else if ( source_l==FUSION_SOURCE_ID(LNODENAME) && source_r==FUSION_SOURCE_ID(RNODENAME) ) { \
         return ccode.makeNode<SimNode_##OPNAME##_##COMPUTEL##_##COMPUTER>(); \
     }
 
 #define MATCH_OP2_SET_ANY(OPNAME,LNODENAME,COMPUTEL) \
-    else if ( is(info, node_l,LNODENAME) ) { \
+    else if ( source_l==FUSION_SOURCE_ID(LNODENAME) ) { \
         anyRight = true; \
         return ccode.makeNode<SimNode_##OPNAME##_##COMPUTEL##_Any>(); \
     }
@@ -62,7 +62,9 @@
         IMPLEMENT_OP2_SET_NODES_MNH(INLINE,OPNAME,TYPE,CTYPE) \
         virtual SimNode * match(const SimNodeInfoLookup & info, SimNode *, SimNode * node_l, SimNode * node_r, Context * context, bool & anyLeft, bool & anyRight) const override { \
             auto & ccode = *(context->code); \
-            /* match op2 */ if ( !node_l || !node_r ) { return nullptr; } \
+            if ( !node_l || !node_r ) return nullptr; \
+            const uint32_t source_l = sourceOf(info,node_l), source_r = sourceOf(info,node_r); \
+            /* match op2 */ if ( !(source_l | source_r) ) { return nullptr; } \
             MATCH_OP2_SET(OPNAME,"GetCMResOfs","ConstValue",CMResOfs,Const) \
             MATCH_OP2_SET(OPNAME,"GetGlobal","GetLocalR2V",Global,Local) \
             MATCH_OP2_SET(OPNAME,"GetLocal","ConstValue",Local,Const) \
@@ -113,7 +115,9 @@
         IMPLEMENT_OP2_SET_NODES_MNH(INLINE,OPNAME,TYPE,CTYPE) \
         virtual SimNode * match(const SimNodeInfoLookup & info, SimNode *, SimNode * node_l, SimNode * node_r, Context * context, bool & anyLeft, bool & anyRight) const override { \
             auto & ccode = *(context->code); \
-            /* match op2 */ if ( !node_l || !node_r ) { return nullptr; } \
+            if ( !node_l || !node_r ) return nullptr; \
+            const uint32_t source_l = sourceOf(info,node_l), source_r = sourceOf(info,node_r); \
+            /* match op2 */ if ( !(source_l | source_r) ) { return nullptr; } \
             MATCH_OP2_SET_ANY(OPNAME,"GetGlobal",Global) \
             MATCH_OP2_SET_ANY(OPNAME,"GetLocal",Local) \
             MATCH_OP2_SET_ANY(OPNAME,"GetCMResOfs",CMResOfs) \
