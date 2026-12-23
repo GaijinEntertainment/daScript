@@ -290,6 +290,13 @@ def private text_part(m : ModelText) : ModelText const& {
     }
 }
 
+//! the family that serves the slot, null where the engine of dasLLAMA does: its `ModelSlot.model` is then an empty shell
+def private slot_family(s : ModelSlot) : LlmModel? {
+    let served = s.served != null ? s.served : s.sched.model
+    let of_family = served != null && served->text()->words() != null
+    return of_family ? unsafe(reinterpret<LlmModel?>(served)) : null
+}
+
 //! the words a slot's prompts render and its replies are read off: the served model's own, else the slot's `Model`
 def private slot_text(s : ModelSlot) : ModelText const& {
     let served = s.served != null ? s.served : s.sched.model
@@ -656,6 +663,7 @@ def slot_device_kv_why(s : ModelSlot) : string {
 }
 
 def private sync_slot_device_kv(var s : ModelSlot; holds_gpu : bool) {
+    return if (slot_family(s) != null)   // a family's streams live where its load put them
     let want = (holds_gpu || slot_flavor(s) == "metal") && slot_wants_device_kv(s)   // a slot the tier is not armed for keeps host-cached sessions until it holds the card again; a Metal slot always holds its device
     let was = stats(s.sched).on_card
     if (set_device_kv(s.sched, want) != was) {
@@ -666,6 +674,11 @@ def private sync_slot_device_kv(var s : ModelSlot; holds_gpu : bool) {
 }
 
 def slot_served(s : ModelSlot; device_kv, holds_gpu : bool) : string {
+    let family = slot_family(s)
+    if (family != null) {
+        let info = family->info()
+        return "the {info.family} family on {info.home}: the whole model and every stream's cache"
+    }
     if (slot_flavor(s) == "metal") {
         return "GPU (Metal): the whole model and every stream's cache, in the memory the CPU and the GPU share"
     }
@@ -2490,6 +2503,9 @@ def private handle_embeddings(js : JsonValue?; var resp : Reply) : http_status {
     if (mi < 0) {
         return resp_error(resp, http_status.NOT_FOUND, "model '{want_model}' not found — GET /v1/models lists the served ids{empty(g_slots) ? " (setup mode: no model loaded yet — download one from /catalog)" : ""}")
     }
+    if (slot_family(g_slots[mi]) != null) {
+        return resp_error(resp, http_status.BAD_REQUEST, "model '{g_slots[mi].name}' makes no embeddings")
+    }
     g_cur = mi
     install_slot_marks(mi)   // this handler evals IN-handler — the embed forward needs ITS marks
     var inscope ask <- embeddings_ask(js, cur_model().config.dim)
@@ -3801,7 +3817,7 @@ def private handle_chat_tail(srv : FrontLink; writer : WriterRef; js : JsonValue
     var constraint : TokenConstraint?
     if (constrained) {
         var gerr = ""
-        constraint = constraint_of(spec, cur_model(), g_cur, grammar_ends, gerr)
+        constraint = constraint_of(spec, slot_text(g_slots[g_cur]), g_cur, grammar_ends, gerr)
         if (!empty(gerr)) {
             bad_request(srv, writer, "the request's grammar does not build: {gerr}")
             return
@@ -4652,14 +4668,14 @@ let private CONFIG_KEY_KINDS <- {
     "ctx" => "i", "max_tokens" => "i", "stream_interval" => "i", "streams" => "i", "threads" => "i", "team_dispatch" => "s",
     "affinity" => "i", "chunk" => "i", "chunk_idle" => "i", "prefill_decode_steps" => "i", "page_rows" => "i", "prefix" => "i", "prefix_states" => "i", "prefix_state_mb" => "i", "flat" => "b",
     "mtp" => "b", "mtp_calls_only" => "b", "mtp_accept" => "s", "draft_confidence" => "f", "mtp_depth" => "i", "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i", "ngram_table" => "s", "token_table" => "s", "qsa_indexer" => "s", "recurrent_state" => "s",
-    "models_dir" => "s", "image_mmproj" => "s", "audio_mmproj" => "s", "drafter" => "s", "models" => "a",
+    "models_dir" => "s", "image_mmproj" => "s", "audio_mmproj" => "s", "drafter" => "s", "family" => "s", "models" => "a",
     "exchange_url" => "s", "exchange_accept" => "s", "exchange_submit" => "s", "host" => "s"
 }
 
 let private MODEL_KEY_KINDS <- {
     "name" => "s", "path" => "s", "backend" => "s", "ctx" => "i", "quant" => "s",
     "kv_dtype" => "s", "streams" => "i", "chunk" => "i", "chunk_idle" => "i", "page_rows" => "i", "prefix" => "i",
-    "mtp" => "b", "default" => "b", "image_mmproj" => "s", "audio_mmproj" => "s", "drafter" => "s",
+    "mtp" => "b", "default" => "b", "image_mmproj" => "s", "audio_mmproj" => "s", "drafter" => "s", "family" => "s",
     "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i"
 }
 

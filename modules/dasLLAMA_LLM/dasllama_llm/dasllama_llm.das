@@ -183,3 +183,26 @@ class LlmFamily {
     def abstract bake(path : string; how : LlmSettings) : string         //! "" = done, else why not
     def abstract load(path : string; how : LlmSettings; var why : string&) : LlmModel?   //! serves a ready image, never bakes
 }
+
+var private g_families : table<string; LlmFamily?>
+
+//! a family's module calls it at init, with the one instance there is
+def register_llm_family(var family : LlmFamily?) {
+    g_families |> insert(family->name(), family)
+}
+
+//! the family of that name, null where this build has none
+def find_llm_family(name : string) : LlmFamily? => g_families?[name] ?? null
+
+//! every family this build has, by name
+def llm_family_names : array<string> {
+    var names <- [for (n in keys(g_families)); n]
+    sort(names)
+    return <- names
+}
+
+//! A model may be slow, never quietly: a driver says at load what it goes the slow way for. `who` is the family and its home,
+//! `what` names the kernel that is missing
+def log_slow_path(who, what : string) {
+    to_log(LOG_WARNING, "SLOW PATH: {who}: {what}\n")
+}

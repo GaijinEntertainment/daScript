@@ -1,0 +1,281 @@
+options gen2
+options stack = 1048576
+
+require dastest/testing_boost public
+require dasllama/dasllama
+require dasllama_llm/dasllama_llm
+require ?das_metal llama/llama_metal
+require daslib/fio
+require strings
+require daslib/jobque_boost
+require math
+
+// Llama 3.2 1B on Metal, driven the way the scheduler drives it. Runs when this family's folder changes; a box without the
+// file or without Metal skips it.
+
+let private MODELS = empty(get_env_variable("DASLLAMA_MODELS_DIR")) ? "/Users/borisbatkin/Work/llama.cpp/models" : get_env_variable("DASLLAMA_MODELS_DIR")
+let private FILES = ["Llama-3.2-1B-Instruct-Q8_0.gguf", "Llama-3.2-1B-Instruct-Q4_K_M.gguf"]
+let private PROMPTS = ["The capital of France is", "Once upon a time, in a small village by the sea, there lived", "def fibonacci(n):\n",
+    "The three laws of robotics are:", "Water boils at", "In 1969, the first man", "List of prime numbers: 2, 3, 5,",
+    "My favourite recipe for bread starts with"]
+
+def private greedy(var m : LlmModel?; prompts : array<array<int64>>; steps, window : int64) : array<array<int64>> {
+    var out : array<array<int64>>
+    out |> resize(length(prompts))
+    for (p, id in prompts, count()) {
+        var ask = StreamAsk(id = int64(id))
+        ask.prompt := p
+        m->begin(ask)
+    }
+    var at = 0l
+    var more = true
+    while (more) {
+        var inscope asks <- [for (p, id in prompts, count()); PrefillAsk(id = int64(id), rows = min(long_length(p) - at, window)); where at < long_length(p)]
+        more = !empty(asks)
+        if (more) {
+            m->prefill(asks)
+        }
+        at += window
+    }
+    var inscope asks <- [for (id in range64(long_length(prompts))); DecodeAsk(id = id)]
+    var inscope answers : array<DecodeAnswer>
+    for (_ in range64(steps)) {
+        m->decode(asks, answers)
+        for (a, k, o in answers, asks, out) {
+            o |> push(a.toks[0])
+            k.feed = a.toks[0]
+        }
+    }
+    for (id in range64(long_length(prompts))) {
+        m->end(id, StreamEnd())
+    }
+    return <- out
+}
+
+def private with_llama(t : T?; blk : block<(var m : LlmModel?) : void>) {
+    var family = find_llm_family("llama")
+    let paths <- [for (f in FILES); path_join(MODELS, f); where family != null && stat(path_join(MODELS, f)).is_valid]
+    if (length(paths) < length(FILES)) {
+        t |> skip("needs Metal and {FILES} in {MODELS}")
+        return
+    }
+    with_job_que() {
+        setup_dasllama_jobque()
+        let how = LlmSettings(home = "metal", ctx = 4096l, streams = 8l)
+        for (path in paths) {
+            if (!family->image_ready(path, how)) {
+                t |> equal(family->bake(path, how), "", "{base_name(path)} is baked")
+            }
+            var why = ""
+            var m = family->load(path, how, why)
+            t |> equal(why, "", "the family serves {base_name(path)}")
+            if (m != null) {
+                invoke(blk, m)
+                unsafe {
+                    delete m
+                }
+            }
+        }
+    }
+}
+
+[test(description = "eight streams decoded together say what each says alone, whatever the prefill window, and the first names Paris", timeout = 120)]
+def test_llama_streams_and_windows(t : T?) {
+    with_llama(t) $(var m) {
+        let words & = unsafe(*(m->text()->words()))
+        var inscope prompts <- [for (p in PROMPTS); encode(words, p)]
+        var inscope together <- greedy(m, prompts, 24l, 2048l)
+        t |> success(find(decode(words, together[0]), "Paris") >= 0, "'{decode(words, together[0])}'")
+        for (p, i in prompts, count()) {
+            var inscope one : array<array<int64>>
+            one |> push_clone(p)
+            var inscope alone <- greedy(m, one, 24l, 2048l)
+            t |> equal(alone[0], together[i], "stream {i} alone and together")
+        }
+        for (window in [1l, 3l, 16l]) {
+            var inscope cut <- greedy(m, prompts, 24l, window)
+            t |> equal(cut[0], together[0], "windows of {window} rows")
+        }
+    }
+}
+
+//! opens stream `id` on `prompt` and answers its first token
+def private open_stream(var m : LlmModel?; id : int64; prompt : array<int64>) : int64 {
+    var ask = StreamAsk(id = id)
+    ask.prompt := prompt
+    m->begin(ask)
+    var inscope rows <- [PrefillAsk(id = id, rows = long_length(prompt))]
+    m->prefill(rows)
+    var inscope asks <- [DecodeAsk(id = id)]
+    var inscope answers : array<DecodeAnswer>
+    m->decode(asks, answers)
+    return answers[0].toks[0]
+}
+
+[test(description = "a step sent ahead that nobody takes leaves no trace: a stream fed another token than its pick, one that loses its neighbour and one that joins say what they say alone", timeout = 120)]
+def test_llama_dropped_step(t : T?) {
+    with_llama(t) $(var m) {
+        let words & = unsafe(*(m->text()->words()))
+        var inscope first <- encode(words, PROMPTS[1])
+        var inscope second <- encode(words, PROMPTS[5])
+        let odd = encode(words, " dragon", false)[0]
+        // alone, the odd token part of the prompt
+        var inscope asks <- [DecodeAsk(id = 0l, feed = open_stream(m, 0l, first))]
+        var inscope answers : array<DecodeAnswer>
+        var inscope longer := first
+        for (_ in range(3)) {
+            longer |> push(asks[0].feed)
+            m->decode(asks, answers)
+            asks[0].feed = answers[0].toks[0]
+        }
+        t |> success(asks[0].feed != odd, "control: the odd token is not the pick")
+        longer |> push(odd)
+        m->end(0l, StreamEnd())
+        var inscope alone : array<array<int64>>
+        alone |> push_clone(longer)
+        alone |> push_clone(second)
+        var inscope want <- greedy(m, alone, 12l, 2048l)
+        // the same, the odd token fed over the pick, a neighbour coming and going on the way
+        var inscope both <- [DecodeAsk(id = 0l, feed = open_stream(m, 0l, first))]
+        for (_ in range(3)) {
+            m->decode(both, answers)
+            both[0].feed = answers[0].toks[0]
+        }
+        both[0].feed = odd
+        var inscope said, joined : array<int64>
+        for (step in range(12)) {
+            if (step == 4) {
+                both |> emplace(DecodeAsk(id = 1l, feed = open_stream(m, 1l, second)))
+                joined |> push(both[1].feed)
+            }
+            if (step == 8) {
+                m->end(1l, StreamEnd())
+                both |> resize(1)
+            }
+            m->decode(both, answers)
+            said |> push(answers[0].toks[0])
+            for (b, a in both, answers) {
+                b.feed = a.toks[0]
+            }
+            if (length(both) > 1) {
+                joined |> push(both[1].feed)
+            }
+        }
+        m->end(0l, StreamEnd())
+        t |> equal(said, want[0], "the stream that was there all along")
+        for (i in range(length(joined))) {
+            t |> equal(joined[i], want[1][i], "the one that joined, token {i}")
+        }
+    }
+}
+
+//! the next `n` tokens of stream `id`, `feed` first
+def private go_on(var m : LlmModel?; id, feed : int64; n : int) : array<int64> {
+    var inscope asks <- [DecodeAsk(id = id, feed = feed)]
+    var inscope answers : array<DecodeAnswer>
+    return <- [for (_ in range(n)); next_of(m, asks, answers)]
+}
+
+def private next_of(var m : LlmModel?; var asks : array<DecodeAsk>; var answers : array<DecodeAnswer>) : int64 {
+    m->decode(asks, answers)
+    asks[0].feed = answers[0].toks[0]
+    return asks[0].feed
+}
+
+//! what the prompt is answered with nothing kept to start from
+def private fresh(var m : LlmModel?; prompt : array<int64>; n : int64) : array<int64> {
+    m->cache_clear()
+    var inscope one : array<array<int64>>
+    one |> push_clone(prompt)
+    var inscope said <- greedy(m, one, n, 2048l)
+    return <- clone_to_move(said[0])
+}
+
+def private opens(var m : LlmModel?; id : int64; prompt : array<int64>; no_cache : bool = false) : BeginAnswer {
+    var ask = StreamAsk(id = id, no_cache = no_cache)
+    ask.prompt := prompt
+    return m->begin(ask)
+}
+
+//! prefills the rest of stream `id`'s prompt and answers with `n` tokens
+def private reply(var m : LlmModel?; id, rows : int64; n : int) : array<int64> {
+    var inscope asks <- [PrefillAsk(id = id, rows = rows)]
+    m->prefill(asks)
+    return <- go_on(m, id, -1l, n)
+}
+
+[test(description = "a prompt starts from the rows another stream has or left, and says what it says without them", timeout = 120)]
+def test_llama_reuse(t : T?) {
+    with_llama(t) $(var m) {
+        let words & = unsafe(*(m->text()->words()))
+        var inscope opening : array<int64>
+        while (long_length(opening) < 300l) {
+            opening |> push_from(encode(words, PROMPTS[long_length(opening) % 8l]))
+        }
+        var inscope first := opening
+        first |> push_from(encode(words, PROMPTS[1]))
+        var inscope other := opening
+        other |> push_from(encode(words, PROMPTS[5]))
+        let n = long_length(first)
+        var inscope first_says <- fresh(m, first, 12l)
+        var inscope other_says <- fresh(m, other, 12l)
+        var inscope turn := first
+        turn |> push_from(first_says, encode(words, PROMPTS[7], false))
+        var inscope turn_says <- fresh(m, turn, 12l)
+        m->cache_clear()
+        // a request that shares an opening another is prefilling waits, then copies it off the running stream
+        t |> equal(opens(m, 1l, first).cached, 0l)
+        t |> equal(opens(m, 2l, other).state, BeginState.wait, "the opening is on its way")
+        t |> equal(opens(m, 3l, other, true).state, BeginState.ok, "a request with no cache does not wait")
+        m->end(3l, StreamEnd())
+        var inscope said <- reply(m, 1l, n, 6)
+        let joined = opens(m, 2l, other)
+        t |> success(joined.cached >= long_length(opening) && joined.cached < long_length(other), "{joined.cached} of {long_length(opening)} shared")
+        var inscope other_said <- reply(m, 2l, long_length(other) - joined.cached, 12)
+        t |> equal(other_said, other_says, "over a copied opening")
+        said |> push_from(go_on(m, 1l, said[5], 6))
+        t |> equal(said, first_says, "the stream it was copied off")
+        // the next turn of a finished stream goes on in its slot
+        m->end(1l, StreamEnd(keep = true, head = "first"))
+        m->end(2l, StreamEnd())
+        t |> equal([for (c in m->cache_list()); c.preview], ["first"])
+        t |> equal(m->cached_len(turn), n + 11l, "the prompt and all of the reply that was fed")
+        let next = opens(m, 4l, turn)
+        t |> equal(next.cached, n + 11l)
+        t |> equal(length(m->cache_list()), 0, "in place")
+        var inscope turn_said <- reply(m, 4l, long_length(turn) - next.cached, 12)
+        t |> equal(turn_said, turn_says, "the next turn")
+        // nothing of a stream that asked for it, or of a cleared cache
+        m->end(4l, StreamEnd(keep = true))
+        t |> equal(opens(m, 5l, turn, true).cached, 0l)
+        m->end(5l, StreamEnd())
+        t |> equal(m->cache_clear().parked, 1l)
+        t |> equal(m->cached_len(turn), 0l)
+        // more finished streams than slots: the oldest makes room
+        for (i in range64(9l)) {
+            var inscope mine <- [for (k in range64(40l)); 1000l + i * 100l + k]
+            opens(m, 10l + i, mine)
+            var inscope asks <- [PrefillAsk(id = 10l + i, rows = 40l)]
+            m->prefill(asks)
+            m->end(10l + i, StreamEnd(keep = true, head = "{i}"))
+        }
+        var inscope left <- [for (c in m->cache_list()); c.preview]
+        sort(left)
+        t |> equal(left, ["1", "2", "3", "4", "5", "6", "7", "8"])
+        m->drop_all()
+        t |> equal(length(m->cache_list()), 0)
+    }
+}
+
+[test(description = "the family refuses, with a reason, a home, a mode, a drafter and a file it does not serve")]
+def test_llama_refusals(t : T?) {
+    var family = find_llm_family("llama")
+    if (family == null) {
+        t |> skip("needs Metal")
+        return
+    }
+    t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "cpu")), "cpu") >= 0, "a home")
+    t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "metal", mode = "hybrid")), "hybrid") >= 0, "a mode")
+    t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "metal", drafter = "d.gguf")), "drafter") >= 0, "a drafter")
+    t |> success(find(family->refuses("no_such.gguf", LlmSettings(home = "metal")), "no_such.gguf") >= 0, "a file")
+}

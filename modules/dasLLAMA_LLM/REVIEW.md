@@ -8,6 +8,12 @@ config: it takes buffers, shapes, formats and tokens.** A driver repeated in two
 **A kernel or a helper a second family needs moves to `modules/dasLLAMA`, with a test that loads no model; one fused for a
 single family stays in that family's folder.** Nothing in `modules/dasLLAMA` requires a family folder.
 
+**A family folder names no weight format: it asks the format tables of `modules/dasLLAMA` which planes a file has, how one is
+baked and which kernel multiplies it.** `REVIEW.das` checks it.
+
+**Where a kernel is missing for a format, a family that serves the model a slower way says so at load, a `log_slow_path` line
+for every missing kernel its plans would have used.** A slower way with no line is a finding; a slow one with its line is not.
+
 **A family allocates everything a served model needs at load, and nothing grows while it serves.**
 
 **A family that cannot serve a model on the asked device refuses at load with the reason: it never falls back to another

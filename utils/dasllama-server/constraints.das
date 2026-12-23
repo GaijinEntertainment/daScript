@@ -31,12 +31,12 @@ var private g_grammar_cache : table<string; Grammar>
 let GRAMMAR_CACHE_MAX = 64
 
 //! Build the piece table of `slot`'s model if it is not built yet.
-def token_pieces(m : Model; slot : int) {
+def token_pieces(m : ModelText; slot : int) {
     if (slot >= length(g_token_pieces)) {
         g_token_pieces |> resize(slot + 1)
     }
     if (empty(g_token_pieces[slot])) {
-        let vocab = int(m.config.vocab_size)
+        let vocab = int(vocab_len(m))
         g_token_pieces[slot] |> resize(vocab)
         for (id in range(vocab)) {
             g_token_pieces[slot][id] = piece(m, int64(id))   // the stream's own text for the token
@@ -146,7 +146,7 @@ class GrammarConstraint : TokenConstraint {
 }
 
 //! A grammar constraint for `slot`'s model, its piece table built first (outside the sampler's hot path).
-def grammar_constraint(m : Model; slot : int; var g : Grammar; var ends : table<int64>) : TokenConstraint? {
+def grammar_constraint(m : ModelText; slot : int; var g : Grammar; var ends : table<int64>) : TokenConstraint? {
     token_pieces(m, slot)
     var c = new GrammarConstraint(slot = slot)
     c.g <- g
@@ -368,7 +368,7 @@ def read_constraint_spec(js : JsonValue?; tools : array<string>; call_open, call
 }
 
 //! The constraint a spec compiles to for `slot`'s model, or null (and `err`) when its grammar does not build.
-def constraint_of(spec : ConstraintSpec; m : Model; slot : int; stop_ids : array<int64>; var err : string&) : TokenConstraint? {
+def constraint_of(spec : ConstraintSpec; m : ModelText; slot : int; stop_ids : array<int64>; var err : string&) : TokenConstraint? {
     if (empty(spec.gbnf)) {
         return null
     }

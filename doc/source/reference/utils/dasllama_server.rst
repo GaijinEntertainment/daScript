@@ -357,6 +357,10 @@ no default stands in for it. An argument no flag claims - a flag and its value p
      -
      - ---
      - DFlash / DFlash2 block drafter for the default model --- its GGUF, or its checkpoint folder, ``config.json`` beside ``model.safetensors`` (``drafter = "<path>"`` on a ``[[models]]`` entry names that model's). Unset, a model loaded from a checkpoint folder takes the ``dflash2`` folder inside it; ``none`` turns that off. The model speculates through it --- the drafter proposes a block of tokens, the model's own verify accepts a run of them, so the reply is the model's own --- at any stream count on the Metal home; a tick of more streams than a joint round pays for decodes as one plain batched step. One block drafter serves a process: the first slot that names one keeps it. A file that is not there is dropped at boot and a drafter the model refuses leaves the slot decoding plain, each logged; a model loaded at run time (``/v1/models/load``) takes none. The drafter is its own ask: it attaches whatever ``mtp`` on the slot or ``--mtp`` says, and a slot that names one loads with no NextN head
+   * - ``--family``
+     -
+     - ---
+     - The ``dasLLAMA_LLM`` family that serves the default model (``family = "<name>"`` on a ``[[models]]`` entry names that entry's; config key ``family``): ``llama`` - on Metal, from a quantized file of any format (all but Q8_0 is baked into ``<name>.llama-metal.dlim`` beside it on the first start). Unset, the dasLLAMA engine serves it. A model or a setting the family refuses fails the start with the reason.
    * - ``--mtp``
      -
      - *off*

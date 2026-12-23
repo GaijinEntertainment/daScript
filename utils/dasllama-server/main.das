@@ -29,6 +29,8 @@ require model_catalog           // catalog_models_dir — the models-dir resolut
 require user_state              // discover_config + config_save_path + open_logs — what the server writes lives under ~/.dasllama
 require dasllama/dasllama       // load_model / QuantMode / load_asr_model
 require dasllama/dasllama_llm_adapter
+require dasllama_llm/dasllama_mem_plan   // AUTO
+require ?das_metal llama/llama_metal   // nolint:STYLE030,LINT019 - the family registers at init
 require daslib/enum_trait   // to_enum: --mtp-accept by the MtpAccept member's name
 require daslib/tune             // [tune_policy] + log_tune_status (the injected guard resolves here)
 require ?llvm dasllama/dasllama_exchange   // nolint:STYLE030,LINT019 — OPTIONAL: the sidecar exchange (boot resolver + submit check), built only with dasLLVM
@@ -114,6 +116,9 @@ struct ServerArgs {
 
     @clarg_doc = "DFlash / DFlash2 block drafter for the default model - its GGUF, or its checkpoint folder (config.json beside model.safetensors): the model speculates through it (the drafter proposes a block of tokens, the model's own verify accepts a run of them) at any stream count, on the Metal home. The drafter is its own ask: it attaches whatever --mtp says, and a model that names one loads with no NextN head, since nothing drafts through the head beside a drafter. Unset, a model loaded from a checkpoint folder takes the `dflash2` folder inside it; `none` turns that off. A [[models]] entry names its own with `drafter`. One block drafter serves a process."
     drafter : string
+
+    @clarg_doc = "The dasLLAMA_LLM family that serves the default model (config key family; family = on a [[models]] entry names that entry's): llama, on Metal, from a quantized file of any format (all but Q8_0 is baked into an image beside it on the first start). Unset: the engine of dasLLAMA. A model or a setting the family refuses fails the start"
+    family : string
 
     @clarg_doc = "Long-lived asynchronous ASR worker threads (default 1; 2 permits two parallel transcriptions; with several ASR models, the first one's)"
     asr_workers : int
@@ -257,6 +262,7 @@ struct ModelEntry {
     image_mmproj : string   // vision mmproj (gemma4uv); empty = this model takes text only
     audio_mmproj : string   // audio mmproj; empty = the image mmproj's audio tower, where it carries one
     drafter : string        // DFlash block drafter GGUF or folder; empty = the model folder's own, `none` = none
+    family : string         // the dasLLAMA_LLM family that serves it; empty = the engine of dasLLAMA
     is_default : bool = false
 }
 
@@ -350,7 +356,7 @@ var private g_cfg_sources : table<string; string>
 var private g_cfg_authoritative = false
 
 let CONFIG_KEYS = fixed_array("model", "port", "host", "quant", "kv_dtype", "metal", "gpu",
-    "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "audio_mmproj", "drafter", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
+    "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "audio_mmproj", "drafter", "family", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
     "translate", "ctx", "max_tokens", "stream_interval", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "prefill_decode_steps", "page_rows",
     "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "ngram_table", "token_table", "qsa_indexer", "recurrent_state", "models_dir", "models")
 
@@ -581,6 +587,9 @@ def mark_cli_sources(cfg : ServerArgs) {   // nolint:STYLE037,STYLE038 — one f
     if (!empty(cfg.drafter)) {
         g_cfg_sources["drafter"] = "cli"
     }
+    if (!empty(cfg.family)) {
+        g_cfg_sources["family"] = "cli"
+    }
     if (cfg.asr_workers > 0) {
         g_cfg_sources["asr_workers"] = "cli"
     }
@@ -770,6 +779,7 @@ def apply_config(var cfg : ServerArgs) : bool {
     cfg_from_toml(root, "image_mmproj", cfg.image_mmproj, auth)
     cfg_from_toml(root, "audio_mmproj", cfg.audio_mmproj, auth)
     cfg_from_toml(root, "drafter", cfg.drafter, auth)
+    cfg_from_toml(root, "family", cfg.family, auth)
     cfg_from_toml(root, "asr_workers", cfg.asr_workers, auth)
     apply_session_keys(root, cfg, auth)
     cfg_from_toml(root, "models_dir", cfg.models_dir, auth)
@@ -894,6 +904,7 @@ def private apply_models_roster(root : JsonValue?) {
             image_mmproj = e?["image_mmproj"] ?? "",
             audio_mmproj = e?["audio_mmproj"] ?? "",
             drafter = e?["drafter"] ?? "",
+            family = e?["family"] ?? "",
             is_default = e?["default"] ?? false)
         if (ent.is_default && have_default) {
             to_log(LOG_WARNING, "dasllama-server: more than one [[models]] entry marked default = true — keeping the first\n")
@@ -915,6 +926,50 @@ def private apply_models_roster(root : JsonValue?) {
     g_cfg_sources["models"] = "toml"
 }
 
+//! "" for no family or one this build has. Non-private: test_server_flags.das gates it.
+def family_refusal(name : string) : string =>
+    empty(name) || find_llm_family(name) != null ? "" : "unknown family '{name}' (this build has: {join(llm_family_names(), " | ")})"
+
+def private family_home(gpu : string) : string {
+    return "cpu" if (takes_cpu_home(gpu))
+    return gpu_is_discrete(gpu) ? gpu : "metal"
+}
+
+//! The setting `ent` is served under that no family takes, "" with none: the entry's own over the flat key, as the engine of
+//! dasLLAMA reads them; `env_rope` is what the environment sets. Non-private: test_server_flags.das gates it.
+def family_setting_refusal(ent : ModelEntry; cfg : ServerArgs; env_rope : RopeScalingOverride) : string {
+    let quant = !empty(ent.quant) ? ent.quant : cfg.quant
+    let kv = !empty(ent.kv_dtype) ? ent.kv_dtype : cfg.kv_dtype
+    let own = "a family picks its own; leave it out, or name it on the [[models]] entries it is for"
+    return "quant = {quant}: {own}" if (pick_quant(quant) == QuantMode.fp32)
+    return "kv_dtype = {kv}: {own}" if (pick_kv_dtype(kv) != KVDtype.automatic)
+    return "mtp is on: no family speculates yet" if ((ent.mtp >= 0 ? ent.mtp : mtp_setting(cfg_sourced("mtp"), cfg.mtp)) == 1)
+    let roped = (!empty(ent.rope_scaling) || !empty(cfg.rope_scaling) || !empty(env_rope.kind) || ent.rope_scale > 0.0 || cfg.rope_scale > 0.0
+        || env_rope.scale > 0.0 || ent.yarn_orig_ctx > 0 || cfg.yarn_orig_ctx > 0 || env_rope.orig_ctx > 0l)
+    return roped ? "rope_scaling, rope_scale or yarn_orig_ctx is set: a family runs the rope its file names" : ""
+}
+
+//! Loads `ent` through its family and adds the slot it serves on; a refusal fails the start with the family's reason
+def private add_family_model(var family : LlmFamily?; ent : ModelEntry; how : LlmSettings; unserved : string) {
+    print("loading {ent.path} on the {family->name()} family ...\n")
+    var why = !empty(unserved) ? unserved : family->refuses(ent.path, how)
+    if (empty(why) && !family->image_ready(ent.path, how)) {
+        print("baking {family->image_name(ent.path, how)} ...\n")
+        why = family->bake(ent.path, how)
+    }
+    var served = empty(why) ? family->load(ent.path, how, why) : null
+    if (served == null) {
+        panic("dasllama-server: {ent.path}: {why}")
+    }
+    let info = served->info()
+    var shell = Model()   // no words in it: the server renders with the served model's own
+    shell.config.seq_len = info.ctx
+    to_log(LOG_INFO, "dasllama-server: {ent.name} on the {info.family} family, {info.home}: {info.max_streams} streams of {info.ctx} tokens\n")
+    var opts = boot_slot_opts(ent)
+    opts.drafter = how.drafter
+    add_model(shell, ent.name, opts, ent.path, served)
+}
+
 //! The boot's refusal of a spelling it does not know, before any model opens: the five serving flags (or their config
 //! keys), the recurrent state's precision and the QSA indexer's seat, then each [[models]] entry's quant, kv_dtype and backend, then each TTS entry's lane; "" when all are known.
 def boot_spellings_refusal(cfg : ServerArgs) : string {
@@ -924,12 +979,16 @@ def boot_spellings_refusal(cfg : ServerArgs) : string {
     return state if (!empty(state))
     let seat = qsa_indexer_refusal(cfg.qsa_indexer)
     return seat if (!empty(seat))
+    let family = family_refusal(cfg.family)
+    return family if (!empty(family))
     for (ent in g_models) {
         let entry = serving_spellings_refusal(ent.quant, ent.kv_dtype, "", "", "")
         return "[[models]] '{base_name(ent.path)}': {entry}" if (!empty(entry))
         if (ent.backend != "auto" && ent.backend != "cpu" && ent.backend != "gpu") {
             return "[[models]] '{base_name(ent.path)}': unknown backend '{ent.backend}' (valid: auto | cpu | gpu)"
         }
+        let named = family_refusal(ent.family)
+        return "[[models]] '{base_name(ent.path)}': {named}" if (!empty(named))
     }
     for (m in g_tts_models) {
         let lane = tts_lane_refusal(m.lane)
@@ -1034,7 +1093,7 @@ def private roster_entry_json(ent : ModelEntry) : JsonValue? {
         "page_rows" => JV(int64(ent.page_rows)), "prefix" => JV(int64(ent.prefix)),
         "image_mmproj" => JV(ent.image_mmproj),
         "audio_mmproj" => JV(ent.audio_mmproj),
-        "drafter" => JV(ent.drafter),
+        "drafter" => JV(ent.drafter), "family" => JV(ent.family),
         "default" => JV(ent.is_default)
     }
     if (ent.mtp >= 0) {
@@ -1084,6 +1143,7 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {   // n
         image_mmproj = cfg.image_mmproj,
         audio_mmproj = cfg.audio_mmproj,
         drafter = cfg.drafter,
+        family = cfg.family,
         asr_workers = cfg.asr_workers > 0 ? cfg.asr_workers : 1,
         ctx = cfg.ctx,
         max_tokens = cfg.max_tokens > 0 ? cfg.max_tokens : 16384,
@@ -1453,6 +1513,13 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
                 continue
             }
             let slot_drafter = boot_slot_drafter(ent, i == def_idx, g_cfg.drafter)
+            let family = !empty(ent.family) || i != def_idx ? ent.family : g_cfg.family
+            if (!empty(family)) {
+                let home = ent.backend == "cpu" ? "cpu" : family_home(gpu)
+                let how = LlmSettings(home = home, ctx = ectx > 0l ? ectx : AUTO, streams = ent.streams > 0 ? int64(ent.streams) : streams, drafter = slot_drafter)
+                add_family_model(find_llm_family(family), ent, how, family_setting_refusal(ent, g_cfg, env_rope))
+                continue
+            }
             let slot_mtp = ent.mtp >= 0 ? ent.mtp : mtp_setting(cfg_sourced("mtp"), g_cfg.mtp)
             if (gpu_is_discrete(gpu)) {
                 if (ent.backend != "cpu") {
