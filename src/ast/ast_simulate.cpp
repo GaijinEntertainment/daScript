@@ -4374,7 +4374,12 @@ namespace das
             });
         }
         hashFunctions(context, fnn, false);
-        cacheFunctionAotHashes(this, fnn, context);
+        bool hashAll = logIt || policies.fail_on_no_aot || aotLib.hasUnfilteredStubs;
+        vector<bool> wanted(fnn.size());
+        for ( size_t fni=0; fni!=fnn.size(); ++fni ) {
+            wanted[fni] = !fnn[fni]->noAot && (hashAll || aotLib.stubBodies.find(hashOf(fnn[fni])) != aotLib.stubBodies.end());
+        }
+        cacheFunctionAotHashes(this, fnn, wanted, context);
         vector<pair<int,uint64_t>> misses;
         vector<pair<int,const char *>> declined;
         das_hash_map<Module *,int> linkedPerModule;
@@ -4382,8 +4387,8 @@ namespace das
         for ( int fni=0, fnis=context.totalFunctions; fni!=fnis; ++fni ) {
             if ( !fnn[fni]->noAot ) {
                 SimFunction & fn = context.functions[fni];
-                uint64_t semHash = getFunctionAotHash(this, fnn[fni]);
-                auto it = aotLib.find(semHash);
+                uint64_t semHash = wanted[fni] ? getFunctionAotHash(this, fnn[fni]) : 0;
+                auto it = wanted[fni] ? aotLib.find(semHash) : aotLib.end();
                 if ( it != aotLib.end() && it->second.declineReason ) {
                     if ( logIt ) logs << "DECLINED " << fn.mangledName << " AOT=0x" << HEX << semHash << DEC << ": " << it->second.declineReason << "\n";
                     declined.emplace_back(fni, it->second.declineReason);
@@ -4404,7 +4409,7 @@ namespace das
             auto fnModule = fnn[fni]->module;
             if ( fnn[fni]->requestNoJit && llvmModules.count(fnModule) ) continue;
             TextWriter tp;
-            tp << "semantic hash is " << HEX << miss.second << DEC << "\n";
+            if ( miss.second ) tp << "semantic hash is " << HEX << miss.second << DEC << "\n";
             if ( linkedPerModule.find(fnModule) == linkedPerModule.end() ) {
                 tp << "no AOT stub links for any function of module '" << fnModule->name << "': its file is not in the AOT build, or its artifact predates every function in it\n";
                 tp << "list it in tests/aot/CMakeLists.txt (a tests/daslib file goes in AOT_DASLIB_FILES, one file per line; other test folders glob)\n";

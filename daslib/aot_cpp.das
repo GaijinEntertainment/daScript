@@ -4561,8 +4561,8 @@ def registerAotCpp(var logs : StringBuilderWriter?; program : ProgramPtr; var co
 
     if (!fnn.empty()) {
         write(*logs, "\n#ifdef _MSC_VER\n#pragma optimize(\"\", off)\n#endif\n");
-        write(*logs, "struct AotFunction \{ uint64_t hash; uint64_t mnh; bool is_cmres; ")
-        write(*logs, "void * fn; vec4f (*wrappedFn)(Context*); \};\n");
+        write(*logs, "struct AotFunction \{ uint64_t hash; uint64_t mnh; uint64_t body; ")
+        write(*logs, "bool is_cmres; void * fn; vec4f (*wrappedFn)(Context*); \};\n");
         write(*logs, "static AotFunction functions[] = \{\n");
         for (fn in fnn) {
             let is_cmres = returnsByAddress(fn) ? "true" : "false";
@@ -4573,7 +4573,9 @@ def registerAotCpp(var logs : StringBuilderWriter?; program : ProgramPtr; var co
             let aot_hash = get_function_aot_hash(program, fn)
             let wrap = "&__wrap_{fn_name}"
             let mnh = hash(get_mangled_name(fn))
-            write(*logs, "    \{ {aot_hash}, {mnh}ul, {is_cmres}, (void*)&{fn_name}, {wrap} \},\n");
+            let body = function_hash(program, fn)
+            write(*logs, "    \{ {aot_hash}, {mnh}ul, {body}ul, {is_cmres}, ")
+            write(*logs, "(void*)&{fn_name}, {wrap} \},\n");
         }
         write(*logs, "};\n");
         write(*logs, "#ifdef _MSC_VER\n#pragma optimize(\"\", on)\n#endif\n");
@@ -4584,8 +4586,10 @@ def registerAotCpp(var logs : StringBuilderWriter?; program : ProgramPtr; var co
         write(*logs, "\nstatic void registerAotFunctions ( AotLibrary & aotLib ) \{\n")
     }
     if (!fnn.empty()) {
-        write(*logs, "    for (const auto &[hash, mnh, cmres, fn1, fn2] : functions) \{\n")
-        write(*logs, "        aotLibraryEmplace(aotLib, hash, AotFactory(cmres, fn1, fn2));\n")
+        write(*logs, "    for (const auto &[hash, mnh, body, cmres, fn1, fn2] : functions) ")
+        write(*logs, "\{\n")
+        write(*logs, "        aotLibraryEmplace(aotLib, hash, body, ")
+        write(*logs, "AotFactory(cmres, fn1, fn2));\n")
         if (program.policies.aot_macros) {
             write(*logs, "        aotLibraryEmplaceByName(aotLib, mnh, ")
             write(*logs, "AotFactory(cmres, fn1, fn2));\n")
