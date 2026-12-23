@@ -9,7 +9,7 @@ require daslib/strings_boost
 // root). Run from the repo root: bin/daslang modules/dasLLAMA_LLM/REVIEW.das - exit 0 clean,
 // 1 with findings.
 
-let FAMILIES = ["llama"]
+let FAMILIES = ["llama", "qwen35"]
 //! what every family and the server take their sizes from: a 32-bit field here narrows all of them
 let WIDE_FILES = ["dasllama_llm.das", "dasllama_mem_plan.das"]
 //! declarations that hold no size, count or position
@@ -44,7 +44,8 @@ def private check_names_no_format(dir : string) {
 [export]
 def main : int {
     gate_reset()
-    gate_descriptor_census("modules/dasLLAMA_LLM/.das_module", ["modules/dasLLAMA_LLM/dasllama_llm", "modules/dasLLAMA_LLM/llama"], { "llama" })
+    gate_descriptor_census("modules/dasLLAMA_LLM/.das_module", ["modules/dasLLAMA_LLM/dasllama_llm", "modules/dasLLAMA_LLM/llama", "modules/dasLLAMA_LLM/qwen35"],
+        { "llama", "qwen35" })
     for (f in WIDE_FILES) {
         check_wide("modules/dasLLAMA_LLM/dasllama_llm/{f}")
     }

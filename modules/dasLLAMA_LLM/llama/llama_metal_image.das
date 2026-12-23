@@ -142,7 +142,7 @@ def bake_image(f : LlamaFile; source : string) : string {
     }
     if (done && rename(part, path)) return ""
     remove(part)
-    return "cannot write {lay.bytes >> 20ul} MB to {path}"
+    return "cannot write {int64(lay.bytes >> 20ul)} MB to {path}"
 }
 
 //! `f`'s planes where its image has them, the GGUF let go

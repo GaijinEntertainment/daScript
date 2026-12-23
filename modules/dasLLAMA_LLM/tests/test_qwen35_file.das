@@ -1,0 +1,173 @@
+options gen2
+options _dasllama_internal = true
+
+require dastest/testing_boost public
+require dasllama/dasllama_gguf
+require qwen35/qwen35_file
+require daslib/fio
+require strings
+require math
+
+let private DIM = 32l
+let private HEADS = 16l             // of a deltanet, values and keys alike; an attention layer has one
+let private STATE = 32l
+let private TAPS = 4l
+
+struct private MadeTensor {
+    name : string
+    dims : array<int64>
+    kind : int
+    off : int64
+}
+
+def private put(var b : array<uint8>; v : uint64; n : int) {
+    b |> reserve(length(b) + n)
+    for (i in range(n)) {
+        b |> push(uint8(uint(v >> uint64(8 * i)) & 255u))
+    }
+}
+
+def private put(var b : array<uint8>; s : string) {
+    put(b, uint64(long_length(s)), 8)
+    b |> reserve(length(b) + length(s))
+    for (c in s) {
+        b |> push(uint8(c))
+    }
+}
+
+//! a deltanet and an attention layer of zero weights, the deltanet's two gates side by side in `gates` format, `last` the later one
+def private made_tensors(gates : int = GGML_TYPE_Q8_0; last : string = "ssm_beta") : array<MadeTensor> {
+    var all : array<MadeTensor>
+    all |> reserve(32)
+    let wide = HEADS * STATE
+    let first = last == "ssm_beta" ? "ssm_alpha" : "ssm_beta"
+    let q8 = GGML_TYPE_Q8_0
+    let f32 = GGML_TYPE_F32
+    for (name, n, d, kind in ["blk.0.{first}.weight", "blk.0.{last}.weight", "blk.0.attn_qkv.weight", "blk.0.attn_gate.weight", "blk.0.ssm_out.weight",
+            "blk.0.ssm_conv1d.weight", "blk.0.ssm_norm.weight", "blk.0.ssm_a", "blk.0.ssm_dt.bias",
+            "blk.1.attn_q.weight", "blk.1.attn_k.weight", "blk.1.attn_v.weight", "blk.1.attn_output.weight", "blk.1.attn_q_norm.weight", "blk.1.attn_k_norm.weight",
+            "token_embd.weight", "output_norm.weight"],
+            [DIM, DIM, DIM, DIM, wide, TAPS, STATE, HEADS, HEADS, DIM, DIM, DIM, DIM, DIM, DIM, DIM, DIM],
+            [HEADS, HEADS, 3l * wide, wide, DIM, 3l * wide, 1l, 1l, 1l, 2l * DIM, DIM, DIM, DIM, 1l, 1l, DIM, 1l],
+            [gates, gates, q8, q8, q8, f32, f32, f32, f32, q8, q8, q8, q8, f32, f32, q8, f32]) {
+        all |> emplace(MadeTensor(name = name, dims <- d == 1l ? [n] : [n, d], kind = kind))
+    }
+    for (l in range(2)) {
+        for (name in ["attn_norm", "post_attention_norm"]) {
+            all |> emplace(MadeTensor(name = "blk.{l}.{name}.weight", dims <- [DIM], kind = f32))
+        }
+        for (name in ["ffn_gate", "ffn_up", "ffn_down"]) {
+            all |> emplace(MadeTensor(name = "blk.{l}.{name}.weight", dims <- [DIM, DIM], kind = q8))
+        }
+    }
+    place(all)
+    return <- all
+}
+
+def private bytes_of(x : MadeTensor) : int64 {
+    var n = 1l
+    for (d in x.dims) {
+        n *= d
+    }
+    return ggml_type_bytes(x.kind, n)
+}
+
+//! each tensor behind the one before it; what they come to
+def private place(var all : array<MadeTensor>) : int64 {
+    var at = 0l
+    for (x in all) {
+        x.off = at
+        at += (bytes_of(x) + 31l) / 32l * 32l
+    }
+    return at
+}
+
+//! the file these tensors make, `cut` bytes short, opened
+def private opened(t : T?; path : string; all : array<MadeTensor>; cut : int64 = 0l; drafts : int64 = 0l) : Qwen35File {
+    var inscope b : array<uint8>
+    put(b, 0x46554747ul, 4)
+    put(b, 3ul, 4)
+    put(b, uint64(long_length(all)), 8)
+    put(b, 15ul, 8)
+    put(b, "general.architecture")
+    put(b, 8ul, 4)
+    put(b, "qwen35")
+    for (key, v in ["block_count", "embedding_length", "feed_forward_length", "attention.head_count", "attention.head_count_kv", "attention.key_length",
+            "context_length", "rope.dimension_count", "ssm.conv_kernel", "ssm.state_size", "ssm.group_count", "ssm.time_step_rank", "ssm.inner_size",
+            "nextn_predict_layers"], [2l + drafts, DIM, DIM, 1l, 1l, DIM, 64l, 8l, TAPS, STATE, HEADS, HEADS, HEADS * STATE, drafts]) {
+        put(b, "qwen35.{key}")
+        put(b, 4ul, 4)
+        put(b, uint64(v), 4)
+    }
+    var end = 0l
+    for (x in all) {
+        put(b, x.name)
+        put(b, uint64(long_length(x.dims)), 4)
+        for (d in x.dims) {
+            put(b, uint64(d), 8)
+        }
+        put(b, uint64(x.kind), 4)
+        put(b, uint64(x.off), 8)
+        end = max(end, x.off + bytes_of(x))
+    }
+    b |> reserve(long_length(b) + end + 64l)
+    b |> resize((long_length(b) + 31l) / 32l * 32l + end - cut)
+    fopen(path, "wb") $(f) {
+        t |> equal(long_fwrite(f, b), long_length(b), "wrote the file")
+    }
+    return <- open_qwen35(path, false)
+}
+
+def private in_a_folder(t : T?; body : block<(path : string) : void>) {
+    var err = ""
+    let dir_ = create_temp_directory("qwen35_file", err)
+    t |> equal(err, "")
+    body |> invoke(path_join(dir_, "made_qwen35.gguf"))
+    rmdir_rec(dir_)
+}
+
+[test(description = "a Qwen3.5 file reads as its deltanets and its attentions, the two small gates as one plane whichever comes first, a drafting block left out")]
+def test_qwen35_file_reads(t : T?) {
+    in_a_folder(t) $(path) {
+        for (last, kind in ["ssm_beta", "ssm_alpha", "ssm_beta"], [GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, GGML_TYPE_F32]) {
+            var inscope all <- made_tensors(kind, last)
+            var inscope f <- opened(t, path, all)
+            t |> equal(f.why, "")
+            t |> equal([for (y in f.layers); y.deltanet], [true, false])
+            t |> equal([for (y in f.layers); y.nth], [0l, 0l])
+            let gates = f.planes[f.layers[0].v]
+            t |> equal(f.layers[0].decay_first, last == "ssm_beta")
+            t |> equal(gates.values, 64l * DIM, "both gates, and rows nobody reads up to the kernels' 64")
+            t |> equal(gates.norm, kind == GGML_TYPE_F32)
+            t |> equal(f.head, f.embed, "one table for the words in and out")
+        }
+        var inscope more <- made_tensors()
+        more |> emplace(MadeTensor(name = "blk.2.nextn.eh_proj.weight", dims <- [DIM, DIM], kind = GGML_TYPE_Q8_0))
+        place(more)
+        var inscope drafting <- opened(t, path, more, 0l, 1l)
+        t |> equal(drafting.why, "")
+        t |> success(drafting.shape.drafts && length(drafting.layers) == 2)
+        var inscope plain <- opened(t, path, more)
+        t |> success(find(plain.why, "does not run: blk.2.nextn") >= 0, "the same tensor in a file that says nothing of drafting")
+    }
+}
+
+[test(description = "a Qwen3.5 file this family cannot run is refused by the tensor's name: cut short, gates apart or in a format of their own, a tensor missing")]
+def test_qwen35_file_refused(t : T?) {
+    in_a_folder(t) $(path) {
+        var inscope all <- made_tensors()
+        var inscope cut <- opened(t, path, all, 1l)
+        t |> success(find(cut.why, "blk.1.ffn_down.weight runs past") >= 0, cut.why)
+        var inscope apart := all
+        apart[0].off = apart[3].off
+        var inscope gates <- opened(t, path, apart)
+        t |> success(find(gates.why, "do not lie side by side") >= 0, gates.why)
+        var inscope mixed <- made_tensors(GGML_TYPE_BF16)
+        var inscope bf16 <- opened(t, path, mixed)
+        t |> success(find(bf16.why, "blk.0.ssm_alpha.weight is stored as") >= 0, bf16.why)
+        var inscope less := all
+        less |> pop()
+        var inscope short <- opened(t, path, less)
+        t |> equal(short.why, "the file has no blk.1.ffn_down.weight")
+    }
+}

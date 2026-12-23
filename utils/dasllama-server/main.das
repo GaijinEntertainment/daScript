@@ -31,6 +31,7 @@ require dasllama/dasllama       // load_model / QuantMode / load_asr_model
 require dasllama/dasllama_llm_adapter
 require dasllama_llm/dasllama_mem_plan   // AUTO
 require ?das_metal llama/llama_metal   // nolint:STYLE030,LINT019 - the family registers at init
+require ?das_metal qwen35/qwen35_metal   // nolint:STYLE030,LINT019 - the family registers at init
 require daslib/enum_trait   // to_enum: --mtp-accept by the MtpAccept member's name
 require daslib/tune             // [tune_policy] + log_tune_status (the injected guard resolves here)
 require ?llvm dasllama/dasllama_exchange   // nolint:STYLE030,LINT019 — OPTIONAL: the sidecar exchange (boot resolver + submit check), built only with dasLLVM
@@ -117,7 +118,7 @@ struct ServerArgs {
     @clarg_doc = "DFlash / DFlash2 block drafter for the default model - its GGUF, or its checkpoint folder (config.json beside model.safetensors): the model speculates through it (the drafter proposes a block of tokens, the model's own verify accepts a run of them) at any stream count, on the Metal home. The drafter is its own ask: it attaches whatever --mtp says, and a model that names one loads with no NextN head, since nothing drafts through the head beside a drafter. Unset, a model loaded from a checkpoint folder takes the `dflash2` folder inside it; `none` turns that off. A [[models]] entry names its own with `drafter`. One block drafter serves a process."
     drafter : string
 
-    @clarg_doc = "The dasLLAMA_LLM family that serves the default model (config key family; family = on a [[models]] entry names that entry's): llama, on Metal, from a quantized file of any format (all but Q8_0 is baked into an image beside it on the first start). Unset: the engine of dasLLAMA. A model or a setting the family refuses fails the start"
+    @clarg_doc = "The dasLLAMA_LLM family that serves the default model (config key family; family = on a [[models]] entry names that entry's): llama or qwen35 (dense Qwen3.5, text alone), on Metal, from a quantized file of any format (all but Q8_0 is baked into an image beside it on the first start). Unset: the engine of dasLLAMA. A model or a setting the family refuses fails the start"
     family : string
 
     @clarg_doc = "Long-lived asynchronous ASR worker threads (default 1; 2 permits two parallel transcriptions; with several ASR models, the first one's)"

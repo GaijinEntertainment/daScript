@@ -360,7 +360,7 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--family``
      -
      - ---
-     - The ``dasLLAMA_LLM`` family that serves the default model (``family = "<name>"`` on a ``[[models]]`` entry names that entry's; config key ``family``): ``llama`` - on Metal, from a quantized file of any format (all but Q8_0 is baked into ``<name>.llama-metal.dlim`` beside it on the first start). Unset, the dasLLAMA engine serves it. A model or a setting the family refuses fails the start with the reason.
+     - The ``dasLLAMA_LLM`` family that serves the default model (``family = "<name>"`` on a ``[[models]]`` entry names that entry's; config key ``family``): ``llama`` or ``qwen35`` (the dense Qwen3.5, text alone, without its drafting head) - on Metal, from a quantized file of any format (all but Q8_0 is baked into ``<name>.<family>-metal.dlim`` beside it on the first start). Unset, the dasLLAMA engine serves it. A model or a setting the family refuses fails the start with the reason.
    * - ``--mtp``
      -
      - *off*
