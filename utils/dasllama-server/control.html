@@ -2335,6 +2335,7 @@ function rosterFromSurface(surface) {
         drafter: e.drafter || "",
         def: !!e.default,
         adv: false,
+        src: e,
     }));
     if (roster.length && !roster.some(r => r.def)) roster[0].def = true;
 }
@@ -2515,6 +2516,10 @@ function gatherModels() {
         if (r.audio_mmproj) e.audio_mmproj = r.audio_mmproj;
         if (r.drafter) e.drafter = r.drafter;
         if (r.def) e.default = true;
+        // what the entry sets and the row has no cell for ("" and a negative number inherit)
+        for (const [k, v] of Object.entries(r.src || {})) {
+            if (!(k in r) && k !== "default" && v !== "" && !(v < 0)) e[k] = v;
+        }
         return e;
     });
 }
@@ -2573,6 +2578,11 @@ function gatherConfig() {
         else if (f.t === "int" || f.t === "isel") out[f.k] = Math.trunc(Number(el.value) || 0);
         else if (f.t === "float") out[f.k] = Number(el.value) || 0;
         else out[f.k] = el.value;
+    }
+    // POST /config replaces the whole file: what the file sets and the form has no field for rides along as it stands
+    const { config = {}, sources = {} } = cfgSurface || {};
+    for (const [k, source] of Object.entries(sources)) {
+        if (source === "toml" && k !== "model" && k !== "models" && !FIELDS.some(f => f.k === k)) out[k] = config[k];
     }
     out.models = gatherModels();
     speechRoster(out, "asr", (cfgSurface || {}).asr_models, { mmproj: "mmproj", workers: "asr_workers" });

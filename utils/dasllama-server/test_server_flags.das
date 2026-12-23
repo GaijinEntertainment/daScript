@@ -1029,6 +1029,12 @@ def test_family_config_key(t : T?) {
     remove(path)
 }
 
+[test(description = "The save endpoint takes every config key the server reads: the control page sends back the ones it has no field for")]
+def test_config_keys_are_savable(t : T?) {
+    t |> equal([for (k in CONFIG_KEYS); k; where !config_key_savable(k)], array<string>())
+    t |> equal(config_key_savable("no_such_key"), false)
+}
+
 [test(description = "an unknown --qsa-indexer fails the boot naming the flag, the word and the two seats, flag or config key, and `off` and `on` pass in any case")]
 def test_qsa_indexer_spelling_refused(t : T?) {
     t |> run("the boot refuses it, a known seat parses") @(t : T?) {
