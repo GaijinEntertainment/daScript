@@ -62,7 +62,7 @@ def quiet(out : string) : bool => find(out, "deser:") < 0 && find(out, "ser:") <
 def test_fallback_verdict_names_the_cutoff(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
-    let tmp = create_temp_directory("das_mc_verdict", terr)
+    let tmp = create_temp_directory("das mc verdict ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -71,13 +71,13 @@ def test_fallback_verdict_names_the_cutoff(t : T?) {
     fwrite(path_join(tmp, "mc_leaf_a.das"), "options gen2\nmodule mc_leaf_a\ndef leaf_a() : int \{\n    return 1\n\}\n")
     fwrite(leafB, "options gen2\nmodule mc_leaf_b\ndef leaf_b() : int \{\n    return 2\n\}\n")
     fwrite(path_join(tmp, "mc_root.das"), "options gen2\nrequire mc_leaf_a\nrequire mc_leaf_b\n[export]\ndef main \{\n    print(\"MARK_verdict \{leaf_a() + leaf_b()\}\\n\")\n\}\n")
-    let cmd = "{das_exe()} -dasroot {get_das_root()} -module-cache {path_join(tmp, "explicit.dascache")} {path_join(tmp, "mc_root.das")}"
+    let argv <- host_argv(tmp, "mc_root.das")
     var cold : string
-    t |> success(run_child_reported(t, "verdict cold", cmd, cold, "ser: wrote"),
+    t |> success(run_child_reported(t, "verdict cold", argv, cold, "ser: wrote"),
         "the cold run writes the explicit cache")
     fwrite(leafB, "options gen2\nmodule mc_leaf_b\ndef leaf_b() : int \{\n    return 20\n\}\n")
     var warm : string
-    t |> success(run_child_reported(t, "verdict warm", cmd, warm, "MARK_verdict 21"),
+    t |> success(run_child_reported(t, "verdict warm", argv, warm, "MARK_verdict 21"),
         "the edited leaf is recompiled")
     //! two served: daslib/builtin's record and mc_leaf_a's, then the cutoff at mc_leaf_b
     t |> success(find(warm, "deser: FALLBACK - 2 module(s) served from cache") >= 0, "the verdict counts the modules served before the cutoff:\n{warm}")
@@ -92,31 +92,29 @@ def test_fallback_verdict_names_the_cutoff(t : T?) {
 def test_policy_change_refuses_the_cache(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
-    let tmp = create_temp_directory("das_mc_policy", terr)
+    let tmp = create_temp_directory("das mc policy ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
     }
     fwrite(path_join(tmp, "mc_pol_leaf.das"), "options gen2\nmodule mc_pol_leaf\ndef leaf() : int \{\n    return 3\n\}\n")
     fwrite(path_join(tmp, "mc_pol_root.das"), "options gen2\nrequire mc_pol_leaf\n[export]\ndef main \{\n    print(\"MARK_policy \{leaf()\}\\n\")\n\}\n")
-    let base = "{das_exe()} -dasroot {get_das_root()}"
-    let tail = "-module-cache {path_join(tmp, "explicit.dascache")} {path_join(tmp, "mc_pol_root.das")}"
+    let argv <- host_argv(tmp, "mc_pol_root.das")
+    let noLintArgv <- host_argv(tmp, "mc_pol_root.das", "-no-lint")
     var cold : string
-    t |> success(run_child_reported(t, "policy cold", "{base} {tail}", cold, "ser: wrote"),
+    t |> success(run_child_reported(t, "policy cold", argv, cold, "ser: wrote"),
         "the cold run writes the explicit cache")
     var same : string
-    t |> success(run_child_reported(t, "policy same", "{base} {tail}", same, "deser: clean"),
+    t |> success(run_child_reported(t, "policy same", argv, same, "deser: clean"),
         "the same policies serve every module")
     var changed : string
-    t |> success(run_child_reported(t, "policy changed", "{base} -no-lint {tail}", changed,
-            "MARK_policy 3"),
+    t |> success(run_child_reported(t, "policy changed", noLintArgv, changed, "MARK_policy 3"),
         "a -no-lint run over the plain run's cache still executes")
     t |> success(find(changed, "compile policies changed at") >= 0 && find(changed, "mc_pol_leaf.das") >= 0, "the leaf's record names the policy change:\n{changed}")
     t |> success(find(changed, "deser: partial") >= 0, "the mismatch reparses in place rather than cutting the stream:\n{changed}")
     t |> success(find(changed, "ser: wrote") >= 0, "the cache is rewritten under the new policies")
     var rewritten : string
-    t |> success(run_child_reported(t, "policy rewritten", "{base} -no-lint {tail}", rewritten,
-            "deser: clean"),
+    t |> success(run_child_reported(t, "policy rewritten", noLintArgv, rewritten, "deser: clean"),
         "the rewritten cache serves the -no-lint compile")
     var err : string
     rmdir_rec(tmp, err)
@@ -128,7 +126,7 @@ def test_policy_change_refuses_the_cache(t : T?) {
 def test_source_stamp_is_content(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
-    let tmp = create_temp_directory("das_mc_stamp", terr)
+    let tmp = create_temp_directory("das mc stamp ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -137,18 +135,18 @@ def test_source_stamp_is_content(t : T?) {
     let leafSrc = "options gen2\nmodule mc_stamp_leaf\ndef leaf() : int \{\n    return 2\n\}\n"
     fwrite(leaf, leafSrc)
     fwrite(path_join(tmp, "mc_stamp_root.das"), "options gen2\nrequire mc_stamp_leaf\n[export]\ndef main \{\n    print(\"MARK_stamp \{leaf()\}\\n\")\n\}\n")
-    let cmd = "{das_exe()} -dasroot {get_das_root()} -module-cache {path_join(tmp, "explicit.dascache")} {path_join(tmp, "mc_stamp_root.das")}"
+    let argv <- host_argv(tmp, "mc_stamp_root.das")
     var cold : string
-    t |> success(run_child_reported(t, "stamp cold", cmd, cold, "ser: wrote"),
+    t |> success(run_child_reported(t, "stamp cold", argv, cold, "ser: wrote"),
         "the cold run writes the explicit cache")
     sleep(1100u)    //! past the mtime's one-second grain, so the rewrite below moves the mtime
     fwrite(leaf, leafSrc)
     var touched : string
-    let touched_ok = run_child_reported(t, "stamp touched", cmd, touched, "deser: clean")
+    let touched_ok = run_child_reported(t, "stamp touched", argv, touched, "deser: clean")
     t |> success(touched_ok, "a rewrite that leaves the bytes alone still serves every module:\n{touched}")
     fwrite(leaf, "options gen2\nmodule mc_stamp_leaf\ndef leaf() : int \{\n    return 3\n\}\n")
     var edited : string
-    t |> success(run_child_reported(t, "stamp edited", cmd, edited, "MARK_stamp 3"),
+    t |> success(run_child_reported(t, "stamp edited", argv, edited, "MARK_stamp 3"),
         "a same-size edit is recompiled")
     //! daslib/builtin's record serves first, so the cutoff verdict takes its served-count form
     t |> success(find(edited, "deser: FALLBACK - 1 module(s) served from cache") >= 0 && find(edited, "mc_stamp_leaf.das") >= 0 && find(edited, "(file changed)") >= 0, "the same-size edit is a cutoff at the leaf:\n{edited}")
@@ -163,19 +161,19 @@ def test_source_stamp_is_content(t : T?) {
 def test_source_derived_syntax_policy_serves(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
-    let tmp = create_temp_directory("das_mc_gen2", terr)
+    let tmp = create_temp_directory("das mc gen2 ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
     }
     fwrite(path_join(tmp, "mc_gen2_leaf.das"), "options gen2\nmodule mc_gen2_leaf\ndef leaf() : int \{\n    return 5\n\}\n")
     fwrite(path_join(tmp, "mc_gen2_root.das"), "options gen2\nrequire mc_gen2_leaf\n[export]\ndef main \{\n    print(\"MARK_gen2 \{leaf()\}\\n\")\n\}\n")
-    let cmd = "{das_exe()} -dasroot {get_das_root()} -v1syntax -module-cache {path_join(tmp, "explicit.dascache")} {path_join(tmp, "mc_gen2_root.das")}"
+    let argv <- host_argv(tmp, "mc_gen2_root.das", "-v1syntax")
     var cold : string
-    t |> success(run_child_reported(t, "gen2 cold", cmd, cold, "MARK_gen2 5"),
+    t |> success(run_child_reported(t, "gen2 cold", argv, cold, "MARK_gen2 5"),
         "a -v1syntax host compiles a module that opts into gen2")
     var warm : string
-    let warm_ok = run_child_reported(t, "gen2 warm", cmd, warm, "deser: clean")
+    let warm_ok = run_child_reported(t, "gen2 warm", argv, warm, "deser: clean")
     t |> success(warm_ok, "the warm run serves the gen2 module - no policy mismatch on a source-derived flag:\n{warm}")
     var err : string
     rmdir_rec(tmp, err)
@@ -193,7 +191,7 @@ def has_artifact(folder, prefix : string) : bool {
 def test_output_folder_keys_no_record(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
-    let tmp = create_temp_directory("das_mc_output", terr)
+    let tmp = create_temp_directory("das mc output ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -207,7 +205,7 @@ def test_output_folder_keys_no_record(t : T?) {
     let exe = get_full_file_name(das_exe())
     let base = "{enter_dir(tmp)} {exe} -dasroot {get_das_root()} -jit -log-compile-time"
     var first : string
-    let firstRc = run_child("{base} -output {path_join(tmp, "out_a")} {root}", first)
+    let firstRc = run_child("{base} -output \"{path_join(tmp, "out_a")}\" \"{root}\"", first)
     if (find(first, "error[20605]") >= 0) {
         t |> skip("this build has no JIT driver to run -jit with")
     } else {
@@ -215,7 +213,7 @@ def test_output_folder_keys_no_record(t : T?) {
             "the run under the first -output folder executes")
         t |> equal(records_in(cacheDir, "mc_out_root"), 1, "the first run writes one record")
         var second : string
-        let secondRun = "{base} -output {path_join(tmp, "out_b")} {root}"
+        let secondRun = "{base} -output \"{path_join(tmp, "out_b")}\" \"{root}\""
         t |> success(run_child_reported(t, "second folder", secondRun, second, "MARK_output 7"),
             "the run under a second -output folder executes")
         t |> success(served(second, "mc_out_leaf", leaf) && served(second, "", root),
@@ -233,7 +231,7 @@ def test_output_folder_keys_no_record(t : T?) {
 def test_cache_dir_variable_moves_the_cache(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
-    let tmp = create_temp_directory("das_mc_dir", terr)
+    let tmp = create_temp_directory("das mc dir ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -249,7 +247,8 @@ def test_cache_dir_variable_moves_the_cache(t : T?) {
     fwrite(root, ("options gen2\nrequire mc_dir_leaf\n[export]\n"
         + "def main \{\n    print(\"MARK_dir \{leaf()\}\\n\")\n\}\n"))
     let env = env_prefix("DAS_MODULE_CACHE_DIR={cacheDir}")
-    let run = "{get_full_file_name(das_exe())} -dasroot {get_das_root()} -log-compile-time {root}"
+    let exe = get_full_file_name(das_exe())
+    let run = "{exe} -dasroot {get_das_root()} -log-compile-time \"{root}\""
     var out : string
     let runInA = "{enter_dir(inA)} {env} {run}"
     t |> success(run_child_reported(t, "dir a", runInA, out, "MARK_dir 9"),
@@ -301,7 +300,7 @@ def count_lines_with(text, needle : string) : int {
 [test(description = "A deserialized module still reads as AOT-capable, so the AOT generator emits non-empty stubs", timeout = 1200)]
 def test_aot_generation_reads_cached_modules(t : T?) {
     var terr : string
-    let tmp = create_temp_directory("das_mc_aot", terr)
+    let tmp = create_temp_directory("das mc aot ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -309,16 +308,17 @@ def test_aot_generation_reads_cached_modules(t : T?) {
     let root = get_das_root()
     let fixture = path_join(tmp, "mc_aot_fixture.das")
     fwrite(fixture, "options gen2\nrequire daslib/strings_boost\n[export]\ndef main \{\n    print(join([\"a\", \"b\"], \",\"))\n\}\n")
-    let gen = "{das_exe()} -dasroot {root} {path_join(root, "utils/aot/main.das")} -- -aot {fixture}"
+    let host = "{enter_dir(tmp)} {get_full_file_name(das_exe())} -dasroot {root}"
+    let gen = "{host} {path_join(root, "utils/aot/main.das")} -- -aot \"{fixture}\""
     var cold : string
-    let cold_rc = run_child("{gen} {path_join(tmp, "cold.cpp")}", cold)
+    let cold_rc = run_child("{gen} \"{path_join(tmp, "cold.cpp")}\"", cold)
     t |> equal(cold_rc, 0, "the cold generator run exits clean:\n{cold}")
     let coldCpp = fread(path_join(tmp, "cold.cpp"))
     let coldHashes = count_lines_with(coldCpp, "hash=")
     t |> success(coldHashes > 0, "the cold run emits functions")
     t |> success(find(coldCpp, "AOT disabled due to this module") < 0, "no module reads as AOT-disabled on the cold run")
     var warm : string
-    let warm_rc = run_child("{gen} {path_join(tmp, "warm.cpp")}", warm)
+    let warm_rc = run_child("{gen} \"{path_join(tmp, "warm.cpp")}\"", warm)
     t |> equal(warm_rc, 0, "the warm generator run exits clean:\n{warm}")
     let warmCpp = fread(path_join(tmp, "warm.cpp"))
     t |> success(find(warmCpp, "AOT disabled due to this module") < 0, "no module reads as AOT-disabled when the generator's modules came from the cache")
@@ -352,7 +352,7 @@ def scramble_header(path : string) {
 def test_source_lines_survive_the_cache(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
-    let tmp = create_temp_directory("das_mc_src", terr)
+    let tmp = create_temp_directory("das mc src ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -360,8 +360,8 @@ def test_source_lines_survive_the_cache(t : T?) {
     fwrite(path_join(tmp, "mc_marked.das"), "options gen2\nmodule mc_marked\ndef marked(x) \{\n    var v = x   // nolint:LINT003 - the marker is what this generic lives on, instantiated in the root\n    return v\n\}\n")
     let root = path_join(tmp, "mc_src_root.das")
     fwrite(root, "options gen2\nrequire daslib/lint\nrequire mc_marked\n[export]\ndef main \{\n    print(\"MARK_src \{marked(7)\}\\n\")\n\}\n")
-    remove_cache_files("mc_src_root")
-    let cmd = "{das_exe()} -dasroot {get_das_root()} {root}"
+    let exe = get_full_file_name(das_exe())
+    let cmd = "{enter_dir(tmp)} {exe} -dasroot {get_das_root()} \"{root}\""
     var cold : string
     t |> success(run_child_reported(t, "marked cold", cmd, cold, "MARK_src 7"),
         "the cold run compiles past the marked variable")
@@ -371,7 +371,6 @@ def test_source_lines_survive_the_cache(t : T?) {
     t |> success(run_child_reported(t, "marked warm", cmd, warm, "MARK_src2 7"),
         "the warm run still sees the nolint marker on the served module")
     t |> success(find(warm, "LINT003") < 0, "no LINT003 leaks through a served module:\n{warm}")
-    remove_cache_files("mc_src_root")
     var err : string
     rmdir_rec(tmp, err)
 }
@@ -398,7 +397,7 @@ def check_damaged_cache(t : T?; base, a, sa : string) {
 def test_default_module_cache(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
-    let tmp = create_temp_directory("das_mc_default", terr)
+    let tmp = create_temp_directory("das mc default ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -413,9 +412,9 @@ def test_default_module_cache(t : T?) {
         fwrite(path_join(tmp, "{stem}.das"), "options gen2\n[export]\ndef main \{\n    print(\"MARK_{stem}\\n\")\n\}\n")
     }
     let base = "{das_exe()} -dasroot {root}"
-    let a = path_join(tmp, "{sa}.das")
-    let b = path_join(tmp, "{sb}.das")
-    let c = path_join(tmp, "{sc}.das")
+    let a = "\"{tmp}/{sa}.das\""
+    let b = "\"{tmp}/{sb}.das\""
+    let c = "\"{tmp}/{sc}.das\""
     var cold : string
     let coldRc = run_child("{base} {a}", cold)
     t |> success(report_child(t, "default cold", coldRc, cold, "MARK_{sa}"), "a plain run executes")
@@ -429,7 +428,7 @@ def test_default_module_cache(t : T?) {
     check_damaged_cache(t, base, a, sa)
     check_off_modes(t, base, b, c, sb, sc)
     var loud : string
-    let loudRc = run_child("{base} -module-cache {path_join(tmp, "explicit.bin")} {a}", loud)
+    let loudRc = run_child("{base} -module-cache \"{path_join(tmp, "explicit.bin")}\" {a}", loud)
     t |> success(report_child(t, "explicit", loudRc, loud, "ser: wrote"), "an explicit -module-cache keeps the loud verdict")
     let win = get_platform_name() == "windows"
     var envRun : string
@@ -446,14 +445,14 @@ def test_default_module_cache(t : T?) {
     t |> equal(cache_files(sa), 3, "script arguments after -- do not key a cache file")
     let ignored = path_join(tmp, "ignored.bin")
     var both : string
-    let bothRc = run_child("{base} -module-cache {ignored} -no-module-cache {b}", both)
+    let bothRc = run_child("{base} -module-cache \"{ignored}\" -no-module-cache {b}", both)
     t |> success(report_child(t, "explicit+off", bothRc, both, "MARK_{sb}"), "-module-cache with -no-module-cache still executes")
     t |> success(quiet(both), "-no-module-cache wins over -module-cache - no verdict line:\n{both}")
     var ignoredStat : FStat
     t |> success(!stat(ignored, ignoredStat), "-no-module-cache wins over -module-cache - the explicit file is not written")
     var serOff : string
-    let serOffRc = run_child("{base} -no-module-cache -ser {path_join(tmp, "explicit.ser")} {c}",
-        serOff)
+    let serFile = path_join(tmp, "explicit.ser")
+    let serOffRc = run_child("{base} -no-module-cache -ser \"{serFile}\" {c}", serOff)
     t |> success(serOffRc != 0, "-no-module-cache beside -ser is rejected, not silently honoured either way")
     t |> success(find(serOff, "do not combine") >= 0, "the rejection names the conflict:\n{serOff}")
     let binDir = dir_name(das_exe())
@@ -481,7 +480,7 @@ def explicit_inside_is_never_pruned(t : T?; base, cacheDir, tmp : string) {
     t |> success(copied, "a third default-named record puts the directory over the limit: {err}")
     let inside = path_join(cacheDir, "ev_explicit.dascache")
     sleep(1100u)
-    let insideRun = "{base} -module-cache {inside} {path_join(tmp, "ev_c.das")}"
+    let insideRun = "{base} -module-cache \"{inside}\" \"{path_join(tmp, "ev_c.das")}\""
     t |> success(run_child_reported(t, "explicit inside", insideRun, out, "ser: wrote"),
         "an explicit cache writes into the default directory")
     let kept = (records_in(cacheDir, "ev_b") + records_in(cacheDir, "ev_d")
@@ -491,7 +490,7 @@ def explicit_inside_is_never_pruned(t : T?; base, cacheDir, tmp : string) {
     for (stem in ["ev_a", "ev_c"]) {
         sleep(1100u)
         let script = path_join(tmp, "{stem}.das")
-        t |> success(run_child_reported(t, "evict {stem} again", "{base} {script}", out,
+        t |> success(run_child_reported(t, "evict {stem} again", "{base} \"{script}\"", out,
                 "MARK_{stem}"),
             "a default write after the explicit one")
     }
@@ -519,7 +518,7 @@ def write_ballast_roots(tmp : string; stems : array<string>) {
 def test_default_cache_evicts_to_the_limit(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
-    let tmp = create_temp_directory("das_mc_evict", terr)
+    let tmp = create_temp_directory("das mc evict ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -530,28 +529,28 @@ def test_default_cache_evicts_to_the_limit(t : T?) {
     let cacheDir = path_join(tmp, ".cache/daslang/module_cache")
     write_ballast_roots(tmp, ["ev_a", "ev_b", "ev_c", "ev_d"])
     var out : string
-    t |> success(run_child_reported(t, "evict a", "{base} {path_join(tmp, "ev_a.das")}", out,
+    t |> success(run_child_reported(t, "evict a", "{base} \"{path_join(tmp, "ev_a.das")}\"", out,
             "MARK_ev_a"),
         "the first root writes its record")
     let one = record_size_in(cacheDir, "ev_a")
     t |> success(one > 0ul && 2ul * one <= 1048576ul && 3ul * one > 1048576ul, "a record ({one} bytes) sizes so that two fit the 1 MB limit and three do not - retune the fixture's ballast requires if daslib or the stream format moved")
     sleep(1100u)    //! past the mtime's one-second grain, so the records order by age
-    t |> success(run_child_reported(t, "evict b", "{base} {path_join(tmp, "ev_b.das")}", out,
+    t |> success(run_child_reported(t, "evict b", "{base} \"{path_join(tmp, "ev_b.das")}\"", out,
             "MARK_ev_b"),
         "the second root writes its record")
     sleep(1100u)
-    t |> success(run_child_reported(t, "evict c", "{base} {path_join(tmp, "ev_c.das")}", out,
+    t |> success(run_child_reported(t, "evict c", "{base} \"{path_join(tmp, "ev_c.das")}\"", out,
             "MARK_ev_c"),
         "the third root writes its record")
     t |> equal(records_in(cacheDir, "ev_a"), 0, "the oldest record went when the third pushed the directory past the limit")
     t |> equal(records_in(cacheDir, "ev_b"), 1, "the middle record stays")
     t |> equal(records_in(cacheDir, "ev_c"), 1, "the record just written stays")
     sleep(1100u)
-    t |> success(run_child_reported(t, "evict b warm", "{base} {path_join(tmp, "ev_b.das")}", out,
-            "MARK_ev_b"),
+    t |> success(run_child_reported(t, "evict b warm", "{base} \"{path_join(tmp, "ev_b.das")}\"",
+            out, "MARK_ev_b"),
         "a warm run reads the second record")
     sleep(1100u)
-    t |> success(run_child_reported(t, "evict d", "{base} {path_join(tmp, "ev_d.das")}", out,
+    t |> success(run_child_reported(t, "evict d", "{base} \"{path_join(tmp, "ev_d.das")}\"", out,
             "MARK_ev_d"),
         "a fourth root writes its record")
     t |> equal(records_in(cacheDir, "ev_b"), 1, "the record the warm run read counted as fresh and survived")
@@ -562,7 +561,7 @@ def test_default_cache_evicts_to_the_limit(t : T?) {
         let cachePath = path_join(explicitDir, "{stem}.dascache")
         let script = path_join(tmp, "{stem}.das")
         t |> success(run_child_reported(t, "explicit {stem}",
-                "{base} -module-cache {cachePath} {script}", out, "ser: wrote"),
+                "{base} -module-cache \"{cachePath}\" \"{script}\"", out, "ser: wrote"),
             "an explicit cache writes under the limit too")
     }
     var explicitFiles = 0
@@ -581,7 +580,7 @@ def test_default_cache_evicts_to_the_limit(t : T?) {
 def test_named_folder_evicts_to_the_limit(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
-    let tmp = create_temp_directory("das_mc_evict_named", terr)
+    let tmp = create_temp_directory("das mc evict named ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -596,7 +595,8 @@ def test_named_folder_evicts_to_the_limit(t : T?) {
     for (stem in ["ev_a", "ev_b", "ev_c"]) {
         sleep(1100u)
         let script = path_join(tmp, "{stem}.das")
-        t |> success(run_child_reported(t, "named {stem}", "{base} {script}", out, "MARK_{stem}"),
+        t |> success(run_child_reported(t, "named {stem}", "{base} \"{script}\"", out,
+                "MARK_{stem}"),
             "a root writes its record under the named folder")
     }
     t |> equal(records_in(namedDir, "ev_a"), 0,
@@ -663,7 +663,7 @@ def check_loaded_module_keys(t : T?; enter, exe, root, script, cacheDir : string
         return
     }
     let host = "{enter} {exe}"
-    let args = "-ignore-manifest -dasroot {root} {script}"
+    let args = "-ignore-manifest -dasroot \"{root}\" \"{script}\""
     var traced : string
     let tracedRan = run_child_reported(t, "traced load",
         "{enter} {trace_prefix()}{exe} {args}", traced, "MARK_key_bin")
@@ -676,13 +676,13 @@ def check_loaded_module_keys(t : T?; enter, exe, root, script, cacheDir : string
     set_mtime_year(t, artifact, 2030)
     total++
     expect_key_records(t, registered, total, "a registered module with another mtime keys its own")
-    let replayed = ChildRun(cmd = "{host} -dasroot {root} {script}", cacheDir = cacheDir)
+    let replayed = ChildRun(cmd = "{host} -dasroot \"{root}\" \"{script}\"", cacheDir = cacheDir)
     total++
     expect_key_records(t, replayed, total, "the run that writes the manifest keys a record")
     expect_key_records(t, replayed, total, "a module the replay deferred keys the same record")
     var replay : string
     let replayRan = run_child_reported(t, "traced replay",
-        "{enter} {trace_prefix()}{exe} -dasroot {root} {script}", replay, "MARK_key_bin")
+        "{enter} {trace_prefix()}{exe} -dasroot \"{root}\" \"{script}\"", replay, "MARK_key_bin")
     let deferred = replayRan && find(replay, ", deferred 1)") >= 0
     t |> success(deferred, "the replay defers the pugixml module:\n{replay}")
     total++
@@ -695,7 +695,7 @@ def check_loaded_module_keys(t : T?; enter, exe, root, script, cacheDir : string
 def test_default_cache_keys_on_shared_modules(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
-    let tmp = create_temp_directory("das_mc_binaries", terr)
+    let tmp = create_temp_directory("das mc binaries ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -710,7 +710,8 @@ def test_default_cache_keys_on_shared_modules(t : T?) {
     let cacheDir = path_join(tmp, ".cache/daslang/module_cache")
     let enter = enter_dir(tmp)
     let exe = get_full_file_name(das_exe())
-    let pending = ChildRun(cmd = "{enter} {exe} -dasroot {root} {script}", cacheDir = cacheDir)
+    let pending = ChildRun(cmd = "{enter} {exe} -dasroot \"{root}\" \"{script}\"",
+        cacheDir = cacheDir)
     let pendingArtifact = path_join(modDir, "key_probe{shared_module_extension()}")
     check_pending_module_keys(t, pending, pendingArtifact)
     remove(pendingArtifact)
@@ -729,7 +730,7 @@ def test_default_cache_keys_on_static_host(t : T?) {
         return
     }
     var terr : string
-    let tmp = create_temp_directory("das_mc_static_host", terr)
+    let tmp = create_temp_directory("das mc static host ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -739,7 +740,7 @@ def test_default_cache_keys_on_static_host(t : T?) {
     t |> success(copied, "copied the host: {terr}")
     let script = path_join(tmp, "key_bin.das")
     fwrite(script, "options gen2\n[export]\ndef main \{\n    print(\"MARK_key_bin\\n\")\n\}\n")
-    let child = ChildRun(cmd = "{enter_dir(tmp)} {exe} -dasroot {get_das_root()} {script}",
+    let child = ChildRun(cmd = "{enter_dir(tmp)} \"{exe}\" -dasroot {get_das_root()} \"{script}\"",
         cacheDir = path_join(tmp, ".cache/daslang/module_cache"))
     expect_key_records(t, child, 1, "the first run writes one record")
     expect_key_records(t, child, 1, "an unchanged host keys the same record")

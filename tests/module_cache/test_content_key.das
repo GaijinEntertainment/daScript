@@ -66,12 +66,6 @@ def apply_edit(t : T?; path : string) {
 }
 
 
-def host_argv(dir, script : string) : array<string> {
-    return <- [das_exe(), "-dasroot", get_das_root(), "-module-cache",
-        path_join(dir, "mc.bin"), path_join(dir, script)]
-}
-
-
 def run_child(t : T?; phase : string; argv : array<string>;
               markers : array<string>) {
     var out : string

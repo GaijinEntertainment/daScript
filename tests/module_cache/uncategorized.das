@@ -11,7 +11,7 @@ require daslib/ast
 [test(description = "A module with a 64-bit annotation argument writes its record on the cold run and serves clean from the cache on the warm run", timeout = 1200)]
 def annotation64_cache_roundtrip(t : T?) {
     var error : string
-    let tmp = create_temp_directory("das_annotation64", error)
+    let tmp = create_temp_directory("das annotation64 ", error)
     if (empty(tmp)) { t |> failure(error); return }
     let root = get_das_root()
     let args <- [das_exe(), "-dasroot", root, "-module-cache", "{tmp}/wide.bin", "{root}/tests/module_cache/_fixtures/mc_annotation64.das"]
@@ -65,7 +65,7 @@ def private cache_names(path : string; needle : string) : bool {
 [test(description = "A builtin module's embedded source compiles with the stream hidden, so its hash is the same cold and warm and the program serves clean", timeout = 1200)]
 def test_builtin_embedded_not_cached(t : T?) {
     var terr : string
-    let tmp = create_temp_directory("das_mc_embedded", terr)
+    let tmp = create_temp_directory("das mc embedded ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -120,7 +120,7 @@ def output_keys_no_record(t : T?; drv, host, script, tmp : string) {
     t |> success(elsewhereOk,
         "a compile whose policies differ only in jit_output_path serves the record:\n{elsewhere}")
     t |> equal(records_in(cacheDir, "mc_cf_root"), 1, "jit_output_path keys no second record")
-    let hostOutputRun = "{host} -output {tmp} {script}"
+    let hostOutputRun = "{host} -output \"{tmp}\" {script}"
     var hostOutput : string
     var hostOutputOk = run_child_reported(t, "host output", hostOutputRun, hostOutput,
         "MC_CF_COMPILED")
@@ -140,7 +140,7 @@ def output_keys_no_record(t : T?; drv, host, script, tmp : string) {
 def test_compile_file_module_cache(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
-    let tmp = create_temp_directory("das_mc_cf", terr)
+    let tmp = create_temp_directory("das mc cf ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -151,7 +151,9 @@ def test_compile_file_module_cache(t : T?) {
     fwrite(leafFile, "options gen2\nmodule mc_cf_leaf\ndef leaf() : int \{\n    return 2\n\}\n")
     fwrite(rootFile, "options gen2\nrequire mc_cf_leaf\n[export]\ndef main \{\n    print(\"\{leaf()\}\\n\")\n\}\n")
     let enter = enter_dir(tmp)
-    let drv = "{enter} {get_full_file_name(das_exe())} -dasroot {root} {root}/tests/module_cache/_fixtures/mc_cf_drv.das -- {rootFile}"
+    let host = "{enter} {get_full_file_name(das_exe())} -dasroot {root}"
+    let script = "{root}/tests/module_cache/_fixtures/mc_cf_drv.das -- \"{rootFile}\""
+    let drv = "{host} {script}"
     let cacheDir = path_join(tmp, ".cache/daslang/module_cache")
     var cold : string
     var coldOk = run_child_reported(t, "cold", "{drv} cache", cold, "MC_CF_COMPILED")
@@ -163,8 +165,7 @@ def test_compile_file_module_cache(t : T?) {
     var warmOk = run_child_reported(t, "warm", "{drv} cache", warm, "MC_CF_COMPILED")
     warmOk = warmOk && served(warm, "mc_cf_leaf", leafFile) && served(warm, "", rootFile)
     t |> success(warmOk, "the warm compile serves the leaf and the root from the cache:\n{warm}")
-    output_keys_no_record(t, drv, "{enter} {get_full_file_name(das_exe())} -dasroot {root}",
-        "{root}/tests/module_cache/_fixtures/mc_cf_drv.das -- {rootFile} cache", tmp)
+    output_keys_no_record(t, drv, host, "{script} cache", tmp)
     fwrite(rootFile, "options gen2\nrequire mc_cf_leaf\n[export]\ndef main \{\n    print(\"\{leaf() + 1\}\\n\")\n\}\n")
     var edited : string
     var editedOk = run_child_reported(t, "edited", "{drv} cache", edited, "MC_CF_COMPILED")
@@ -180,11 +181,13 @@ def test_compile_file_module_cache(t : T?) {
     nooptOk = nooptOk && !served(noopt, "mc_cf_leaf", leafFile) && !served(noopt, "", rootFile)
     t |> success(nooptOk, "other policies compile cold into a record of their own:\n{noopt}")
     t |> equal(records_in(cacheDir, "mc_cf_root"), 2, "the policies hash keys a second record")
-    let hostArgs = "{enter} {get_full_file_name(das_exe())} -dasroot {root} -log-compile-time {root}/tests/module_cache/_fixtures/mc_cf_drv.das -- {rootFile} cache"
-    var host : string
-    var hostOk = run_child_reported(t, "host", hostArgs, host, "MC_CF_COMPILED")
-    hostOk = hostOk && !served(host, "mc_cf_leaf", leafFile) && !served(host, "", rootFile)
-    t |> success(hostOk, "other host arguments compile cold into a record of their own:\n{host}")
+    var flagged : string
+    var flaggedOk = run_child_reported(t, "host", "{host} -log-compile-time {script} cache",
+        flagged, "MC_CF_COMPILED")
+    flaggedOk = (flaggedOk && !served(flagged, "mc_cf_leaf", leafFile)
+        && !served(flagged, "", rootFile))
+    t |> success(flaggedOk,
+        "other host arguments compile cold into a record of their own:\n{flagged}")
     t |> equal(records_in(cacheDir, "mc_cf_root"), 3, "the host arguments key a third record")
     //! a --jit-target after the separator is a compile input the key folds too - and folded as
     //! text, not as the NUL-separated occurrence list, or every field after it would leave the key
@@ -213,7 +216,7 @@ def test_compile_file_module_cache(t : T?) {
 def test_hidden_require_not_served(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
-    let tmp = create_temp_directory("das_mc_hr", terr)
+    let tmp = create_temp_directory("das mc hr ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -231,7 +234,7 @@ def test_hidden_require_not_served(t : T?) {
             let rootFile = path_join(tmp, "mc_hr_{name}.das")
             fwrite(rootFile, "options gen2\n{req}\n[export]\ndef main \{\n\}\n")
             let drv = ("{enter_dir(tmp)} {get_full_file_name(das_exe())} -dasroot {root} "
-                + "{fixtures}/mc_hidden_require_drv.das -- {rootFile} {project}")
+                + "{fixtures}/mc_hidden_require_drv.das -- \"{rootFile}\" {project}")
             var out : string
             let ok = run_child_reported(t, name, drv, out, "MC_HR_ALLOW COMPILED")
             t |> success(ok && !served(out, "", rootFile),
@@ -250,7 +253,7 @@ def test_hidden_require_not_served(t : T?) {
 def test_typedef_use_survives_the_cache(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
-    let tmp = create_temp_directory("das_mc_tu", terr)
+    let tmp = create_temp_directory("das mc tu ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -264,7 +267,7 @@ def test_typedef_use_survives_the_cache(t : T?) {
     t |> success(copied, "the fixtures are copied")
     let enter = enter_dir(tmp)
     let host = "{enter} {get_full_file_name(das_exe())} -dasroot {root}"
-    let drv = "{host} {fixture("mc_typedef_used_drv")} -- {rootFile} mc_tu_facade"
+    let drv = "{host} {fixture("mc_typedef_used_drv")} -- \"{rootFile}\" mc_tu_facade"
     let marker = "MC_TYPEDEF_USED mc_tu_facade=true"
     var cold : string
     var coldOk = run_child_reported(t, "cold", drv, cold, marker)
@@ -293,7 +296,7 @@ def test_typedef_use_survives_the_cache(t : T?) {
 [test(description = "A generic instance restored from the cache keeps its origin generic, so the warm run compiles as the cold one does", timeout = 1200)]
 def test_generic_instance_origin(t : T?) {
     var terr : string
-    let tmp = create_temp_directory("das_mc_origin", terr)
+    let tmp = create_temp_directory("das mc origin ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -432,7 +435,7 @@ def served_main(out, file : string) : bool {
 def test_type_backref_stays_in_module_record(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
-    let tmp = create_temp_directory("das_mc_backref", terr)
+    let tmp = create_temp_directory("das mc backref ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -466,7 +469,7 @@ def test_type_backref_stays_in_module_record(t : T?) {
 def test_require_name_from_throwaway_record(t : T?) {
     if (aot_host_skips(t)) return
     var terr : string
-    let tmp = create_temp_directory("das_mc_throwaway", terr)
+    let tmp = create_temp_directory("das mc throwaway ", terr)
     if (empty(tmp)) {
         t |> failure("create_temp_directory: {terr}")
         return
@@ -511,6 +514,10 @@ def test_child_command(t : T?) {
     t |> equal(posix.cwd, "/tmp/x", "cd without /d names the folder")
     t |> equal(length(posix.env), 2, "each leading assignment is an environment entry")
     t |> equal(posix.args[0], "/usr/bin/daslang", "the program follows the assignments")
+    var inscope blanks <- child_command("cd \"/tmp/a b\" && A=\"x y\" /usr/bin/daslang f.das")
+    t |> success(blanks.direct, "a quoted folder and a quoted value need no shell")
+    t |> equal(blanks.cwd, "/tmp/a b", "a quoted folder keeps its blank")
+    t |> equal(blanks.env[0], "A=x y", "and so does a quoted value")
     var inscope expanded <- child_command("set \"PATH=x;%PATH%\"&& C:/x/daslang.exe f.das")
     t |> success(!expanded.direct, "a variable to expand needs the shell")
     var inscope bare <- child_command("daslang.exe f.das")

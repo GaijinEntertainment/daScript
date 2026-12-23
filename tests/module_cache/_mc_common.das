@@ -168,6 +168,17 @@ def run_child(cmd : string; var output : string&) : int {
 def run_argv(args : array<string>; var output : string&) : int =>
     run_and_capture(args, "", [UNSHARED_CACHE_ENV], output, 300.0)
 
+//! the arguments that run `script` of `dir` over an explicit cache
+//! in `dir`
+def host_argv(dir, script : string; hostFlag : string = "") : array<string> {
+    var argv <- [das_exe(), "-dasroot", get_das_root()]
+    if (!empty(hostFlag)) {
+        argv |> push(hostFlag)
+    }
+    argv |> push_from(["-module-cache", path_join(dir, "mc.bin"), path_join(dir, script)])
+    return <- argv
+}
+
 def report_child(t : T?; phase : string; rc : int; out : string; marker : string) : bool {
     let ok = rc == 0 && find(out, marker) >= 0
     if (!ok) {
@@ -185,14 +196,23 @@ def run_child_reported(t : T?; phase : string; cmd : string; var out : string&; 
     return report_child(t, phase, rc, out, marker)
 }
 
+def run_child_reported(t : T?; phase : string; argv : array<string>; var out : string&;
+                       marker : string) : bool {
+    let rc = run_argv(argv, out)
+    return report_child(t, phase, rc, out, marker)
+}
+
 //! the command prefix that runs a child inside `folder`, so the
 //! default cache it keys lands there
 def enter_dir(folder : string) : string =>
-    get_platform_name() == "windows" ? "cd /d {folder} &&" : "cd {folder} &&"
+    get_platform_name() == "windows" ? "cd /d \"{folder}\" &&" : "cd \"{folder}\" &&"
 
 //! the command prefix that sets one `NAME=value` for the child
-def env_prefix(assignment : string) : string =>
-    get_platform_name() == "windows" ? "set \"{assignment}\"&&" : assignment
+def env_prefix(assignment : string) : string {
+    return "set \"{assignment}\"&&" if (get_platform_name() == "windows")
+    let valueAt = find(assignment, "=") + 1
+    return "{slice(assignment, 0, valueAt)}\"{slice(assignment, valueAt)}\""
+}
 
 def record_paths_in(dir, stem : string) : array<string> {
     //! `<dir>/<stem>-<hash>.dascache`: the records one root keys

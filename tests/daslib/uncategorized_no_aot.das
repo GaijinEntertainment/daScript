@@ -1,5 +1,5 @@
 options gen2
-options no_aot
+options no_aot   // cpp_gen has no AOT; the other tests judge a compile or a child
 
 require dastest/testing_boost public
 require daslib/fio
@@ -231,18 +231,15 @@ def test_recursion_through_a_shared_callee_is_still_reported(t : T?) {
 //! build_const end-to-end: the fixture child inherits this process's
 //! env; set-but-empty counts as unset, so cleanup sets "".
 
-def private run_fixture(t : T?; tmp_dir, tag, extra_args : string;
+def private run_fixture(t : T?; tmp_dir, tag : string; flags : array<string>;
                         expect_ok : bool = true) : string {
     let fixture = path_join(get_das_root(), "tests/daslib/_fixture_build_const.das")
     let out_path = path_join(tmp_dir, "{tag}.txt")
-    // exe and fixture unquoted: a leading quote breaks Windows _popen
-    let cmd = "{get_das_exe()} -dasroot {get_das_root()} {fixture} -- {extra_args} --out {out_path} 2>&1"
+    var argv <- [get_das_exe(), "-dasroot", get_das_root(), "-module-cache",
+        path_join(tmp_dir, "bct.dascache"), fixture, "--"]
+    argv |> push_from(flags, ["--out", out_path])
     var child_output : string
-    let rc = unsafe(popen(cmd) $(f) {
-        if (f != null) {
-            child_output = fread(f)
-        }
-    })
+    let rc = run_and_capture(argv, child_output)
     feint("{child_output}")
     if (expect_ok) {
         t |> equal(0, rc)
@@ -268,7 +265,7 @@ def private clear_bct_env() {
 [test(description = "build constants read argv and env carriers with the documented precedence, spellings and compile errors", timeout = 1200)]
 def test_build_const(t : T?) {
     var tmp_err : string
-    let tmp_dir = create_temp_directory("bct", tmp_err)
+    let tmp_dir = create_temp_directory("das bct ", tmp_err)
     if (!empty(tmp_err)) {
         t |> failure("cannot create temp directory: {tmp_err}")
         return
@@ -276,24 +273,25 @@ def test_build_const(t : T?) {
     clear_bct_env()
 
     t |> run("defaults with no carriers") @(t : T?) {
-        let got = run_fixture(t, tmp_dir, "defaults", "")
+        let got = run_fixture(t, tmp_dir, "defaults", array<string>())
         t |> equal("PROF=false;NAME=fallback;LEVEL=7;HAS=false;AVAL=adef;AINT=1;EFLAG=false;EVAL=edef;EINT=2;GATE=off", got)
     }
 
     t |> run("argv carriers, both spellings") @(t : T?) {
-        let got = run_fixture(t, tmp_dir, "argv", "--bct-prof --bct-name cli --bct-level=3 --bct-has --bct-aval=av --bct-aint 5")
+        let got = run_fixture(t, tmp_dir, "argv", ["--bct-prof", "--bct-name", "cli",
+            "--bct-level=3", "--bct-has", "--bct-aval=av", "--bct-aint", "5"])
         t |> equal("PROF=true;NAME=cli;LEVEL=3;HAS=true;AVAL=av;AINT=5;EFLAG=false;EVAL=edef;EINT=2;GATE=on", got)
     }
 
     t |> run("flag accepts the =value spelling with the shared bool rule") @(t : T?) {
-        let got_on = run_fixture(t, tmp_dir, "flageq_on", "--bct-prof=1")
+        let got_on = run_fixture(t, tmp_dir, "flageq_on", ["--bct-prof=1"])
         t |> equal("PROF=true;NAME=fallback;LEVEL=7;HAS=false;AVAL=adef;AINT=1;EFLAG=false;EVAL=edef;EINT=2;GATE=on", got_on)
-        let got_off = run_fixture(t, tmp_dir, "flageq_off", "--bct-prof=0")
+        let got_off = run_fixture(t, tmp_dir, "flageq_off", ["--bct-prof=0"])
         t |> equal("PROF=false;NAME=fallback;LEVEL=7;HAS=false;AVAL=adef;AINT=1;EFLAG=false;EVAL=edef;EINT=2;GATE=off", got_off)
     }
 
     t |> run("last occurrence wins") @(t : T?) {
-        let got = run_fixture(t, tmp_dir, "lastwins", "--bct-name first --bct-name=second")
+        let got = run_fixture(t, tmp_dir, "lastwins", ["--bct-name", "first", "--bct-name=second"])
         t |> equal("PROF=false;NAME=second;LEVEL=7;HAS=false;AVAL=adef;AINT=1;EFLAG=false;EVAL=edef;EINT=2;GATE=off", got)
     }
 
@@ -304,7 +302,7 @@ def test_build_const(t : T?) {
         set_env_variable("BCT_EFLAG", "1")
         set_env_variable("BCT_EVAL", "ev")
         set_env_variable("BCT_EINT", "4")
-        let got = run_fixture(t, tmp_dir, "env", "")
+        let got = run_fixture(t, tmp_dir, "env", array<string>())
         t |> equal("PROF=true;NAME=envn;LEVEL=9;HAS=false;AVAL=adef;AINT=1;EFLAG=true;EVAL=ev;EINT=4;GATE=on", got)
         clear_bct_env()
     }
@@ -313,7 +311,8 @@ def test_build_const(t : T?) {
         set_env_variable("BCT_PROF", "0")
         set_env_variable("BCT_NAME", "envn")
         set_env_variable("BCT_LEVEL", "9")
-        let got = run_fixture(t, tmp_dir, "precedence", "--bct-prof --bct-name cli --bct-level 3")
+        let got = run_fixture(t, tmp_dir, "precedence", ["--bct-prof", "--bct-name", "cli",
+            "--bct-level", "3"])
         t |> equal("PROF=true;NAME=cli;LEVEL=3;HAS=false;AVAL=adef;AINT=1;EFLAG=false;EVAL=edef;EINT=2;GATE=on", got)
         clear_bct_env()
     }
@@ -321,27 +320,21 @@ def test_build_const(t : T?) {
     t |> run("env false spellings") @(t : T?) {
         set_env_variable("BCT_PROF", "off")
         set_env_variable("BCT_EFLAG", "No")
-        let got = run_fixture(t, tmp_dir, "envfalse", "")
+        let got = run_fixture(t, tmp_dir, "envfalse", array<string>())
         t |> equal("PROF=false;NAME=fallback;LEVEL=7;HAS=false;AVAL=adef;AINT=1;EFLAG=false;EVAL=edef;EINT=2;GATE=off", got)
         clear_bct_env()
     }
 
     t |> run("set-but-empty env counts as unset") @(t : T?) {
         clear_bct_env()
-        let got = run_fixture(t, tmp_dir, "emptyenv", "")
+        let got = run_fixture(t, tmp_dir, "emptyenv", array<string>())
         t |> equal("PROF=false;NAME=fallback;LEVEL=7;HAS=false;AVAL=adef;AINT=1;EFLAG=false;EVAL=edef;EINT=2;GATE=off", got)
     }
 
     t |> run("garbage int is a compile error") @(t : T?) {
-        let got = run_fixture(t, tmp_dir, "garbage", "--bct-aint xyz", false)
+        let got = run_fixture(t, tmp_dir, "garbage", ["--bct-aint", "xyz"], false)
         t |> equal("", got)
     }
 
-    // cleanup: out files + the temp dir itself
-    for (
-         tag in ["defaults", "argv", "lastwins", "env", "precedence", "envfalse", "emptyenv",
-                 "garbage"]) {
-        remove(path_join(tmp_dir, "{tag}.txt"))
-    }
-    rmdir(tmp_dir)
+    rmdir_rec(tmp_dir)
 }
