@@ -210,11 +210,10 @@ def test_hook_at_field_decimal(t : T?) {
     t |> run("the hook's at field names the call site's line in decimal") @(t : T?) {
         let p = temp_log_path()
         var out : string
-        var cmd = "\"{das_exe()}\" -dasroot \"{get_das_root()}\" \"{get_das_root()}/tests/daslib/_logger_hook_child.das\" -- \"{p}\" 2>&1"
-        if (get_platform_name() == "windows") {
-            cmd = "\"{cmd}\""   // cmd.exe strips the first and last quote of a line that opens with one
-        }
-        let rc = run_child(cmd, out)
+        let root = get_das_root()
+        let probe = path_join(root, "tests/daslib/_logger_hook_child.das")
+        let cmd = "\"{das_exe()}\" -dasroot \"{root}\" -no-module-cache \"{probe}\" -- \"{p}\" 2>&1"
+        let rc = run_child(shell_command(cmd), out)
         t |> equal(rc, 0, "the probe process exits clean: {out}")
         t |> success(find(out, "[info] hook at-field probe") < 0, "without the echo the console sees no record: {out}")
         let lines = read_lines(p)
@@ -238,16 +237,15 @@ def test_hook_at_field_decimal(t : T?) {
     t |> run("the stderr echo prints the record as one plain line on stderr alone, beside the file's JSON") @(t : T?) {
         let p = temp_log_path()
         let windows = get_platform_name() == "windows"
-        let child = "\"{das_exe()}\" -dasroot \"{get_das_root()}\" \"{get_das_root()}/tests/daslib/_logger_hook_child.das\" -- echo \"{p}\""
+        let root = get_das_root()
+        let probe = path_join(root, "tests/daslib/_logger_hook_child.das")
+        let child = ("\"{das_exe()}\" -dasroot \"{root}\" -no-module-cache \"{probe}\""
+            + " -- echo \"{p}\"")
         // stderr alone: stdout to the null device after the merge
-        var err_cmd = "{child} 2>&1 >{windows ? "NUL" : "/dev/null"}"
-        var out_cmd = "{child} 2>{windows ? "NUL" : "/dev/null"}"
-        if (windows) {
-            err_cmd = "\"{err_cmd}\""
-            out_cmd = "\"{out_cmd}\""
-        }
+        let err_cmd = "{child} 2>&1 >{windows ? "NUL" : "/dev/null"}"
+        let out_cmd = "{child} 2>{windows ? "NUL" : "/dev/null"}"
         var err_only : string
-        let rc = run_child(err_cmd, err_only)
+        let rc = run_child(shell_command(err_cmd), err_only)
         t |> equal(rc, 0, "the probe process exits clean: {err_only}")
         t |> success(find(err_only, "[info] hook at-field probe") >= 0, "the echo line reached stderr: {err_only}")
         t |> success(find(err_only, "\"level\":\"info\"") < 0, "the console line is plain text, not the file's JSON record")
@@ -259,7 +257,8 @@ def test_hook_at_field_decimal(t : T?) {
         }
         t |> success(in_file, "the file still receives the record")
         var out_only : string
-        t |> equal(run_child(out_cmd, out_only), 0, "the probe process exits clean: {out_only}")
+        let out_rc = run_child(shell_command(out_cmd), out_only)
+        t |> equal(out_rc, 0, "the probe process exits clean: {out_only}")
         t |> success(find(out_only, "hook at-field probe") < 0, "stdout carries no echo: {out_only}")
         remove(p)
     }

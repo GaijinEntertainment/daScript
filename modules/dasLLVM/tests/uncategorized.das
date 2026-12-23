@@ -64,11 +64,9 @@ def test_cache_corruption_selfheal(t : T?) {
     t |> success(copy_fixture(fixtures, tmp, "_llvm_split_modules_client.das"), "stage client fixture")
     t |> success(copy_fixture(fixtures, tmp, "_llvm_split_modules_mod_a.das"), "stage mod_a fixture")
     t |> success(copy_fixture(fixtures, tmp, "_llvm_split_modules_mod_b.das"), "stage mod_b fixture")
-    // child CWD = tmp: a popen command that STARTS with a quoted
-    // path trips cmd.exe's outer-quote stripping; the cd prefix
-    // sidesteps it
-    let cd_prefix = get_platform_name() == "windows" ? "cd /d \"{tmp |> replace("/", "\\")}\" && " : "cd \"{tmp}\" && "
-    let base = "{cd_prefix}\"{bin}\" -dasroot \"{get_das_root()}\" -module-cache \"{tmp}/mc.bin\" -compile-only \"{tmp}/_llvm_split_modules_client.das\""
+    let host = "{shell_cd(tmp)} && \"{bin}\" -dasroot \"{get_das_root()}\""
+    let client = "{tmp}/_llvm_split_modules_client.das"
+    let base = "{host} -module-cache \"{tmp}/mc.bin\" -compile-only \"{client}\""
     // round 1: cold - builds the cache
     expect_round(t, "heal round 1 cold", base, ["ser: wrote"])
     // round 2: damage the first record's payload - the run must resume past it (reparse in

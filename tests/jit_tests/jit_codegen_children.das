@@ -72,7 +72,8 @@ def test_break_inside_a_try_arm_leaves_the_loop_under_jit(t : T?) {
     let root = get_das_root()
     for (round in range(2)) {
         var inscope lines : array<string>
-        let rc = spawn("{cd_to(cwd)} && \"{bin}\" -dasroot \"{root}\" -jit \"{fixture}\"", lines)
+        let rc = spawn_child("{shell_cd(cwd)} && \"{bin}\" -dasroot \"{root}\" "
+            + "-jit \"{fixture}\"", lines, 600.0)
         let out = join(lines, "\n")
         t |> equal(0, rc, "round {round}: the child runs under -jit, got:\n{out}")
         t |> success(lines |> has("BREAK_IN_TRY 2"),
@@ -132,8 +133,8 @@ def private hidden_bases(t : T?; fixture : string) : tuple<one : int; split : in
         + "-- --jit-dump=\"{cwd}/one.ll\"", out)
     t |> equal(rc_one, 0, "the one-module child runs, got:\n{join(out, "\n")}")
     var split_out : array<string>
-    let rc_split = spawn("{cd_to(cwd)} && \"{bin}\" -dasroot \"{root}\" -no-module-cache "
-        + "-jit \"{fixture}\" -- --jit-dump=split.ll", split_out)
+    let rc_split = spawn_child("{shell_cd(cwd)} && \"{bin}\" -dasroot \"{root}\" -no-module-cache "
+        + "-jit \"{fixture}\" -- --jit-dump=split.ll", split_out, 600.0)
     t |> equal(rc_split, 0, "the split child runs, got:\n{join(split_out, "\n")}")
     let res = (one = launder_calls("{cwd}/one.ll"), split = launder_calls("{cwd}/split.ll"))
     rmdir_rec_result(cwd)

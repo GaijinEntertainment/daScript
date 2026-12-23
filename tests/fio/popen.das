@@ -399,3 +399,43 @@ def test_executable_on_path(t : T?) {
         t |> success(!executable_on_path("no_such_program_9f2c_anywhere"), "an unknown name does not")
     }
 }
+
+def run_line(t : T?; what, line, marker : string) {
+    for (timed in [false, true]) {
+        var output : string
+        let read_all = $(f : FILE const?) {
+            if (f != null) {
+                output = fread(f)
+            }
+        }
+        let rc = (timed ? unsafe(popen_timeout(line, 120.0, read_all))
+            : unsafe(popen(line, read_all)))
+        t |> equal(rc, 0, "{what} runs, timed={timed}: {output}")
+        t |> success(find(output, marker) >= 0,
+            "{what} prints '{marker}', timed={timed}: {output}")
+    }
+}
+
+[test(description = "shell_command runs a quoted program, blanks ahead of it or not, and shell_cd enters a folder whose name holds shell syntax", timeout = 1200)]
+def test_shell_command_and_shell_cd(t : T?) {
+    var err : string
+    let tmp = create_temp_directory("das shell line ", err)
+    if (empty(tmp)) {
+        t |> failure("create_temp_directory: {err}")
+        return
+    }
+    let odd = "a $HOME `b` it's %OS% c"
+    t |> success(mkdir(path_join(tmp, odd)), "the oddly named folder is made")
+    let script = path_join(tmp, "say cwd.das")
+    fwrite(script, ("options gen2\nrequire daslib/fio\n[export]\ndef main() \{\n"
+        + "    print(\"CWD=\{base_name(getcwd())\}\\n\")\n\}\n"))
+    let exe = get_full_file_name(das_exe())
+    let run = "\"{exe}\" -dasroot \"{get_das_root()}\" -no-module-cache \"{script}\" 2>&1"
+    t |> run_line("a line that opens with a quote", shell_command(run), "CWD=")
+    t |> run_line("a blank ahead of the quote", shell_command(" {run}"), "CWD=")
+    t |> run_line("a tab ahead of the quote", shell_command("\t{run}"), "CWD=")
+    t |> run_line("a line with no quote", shell_command("echo plain words"), "plain words")
+    let enter = shell_cd(path_join(tmp, odd))
+    t |> run_line("a line behind shell_cd", shell_command("{enter} && {run}"), "CWD={odd}\n")
+    rmdir_rec(tmp, err)
+}

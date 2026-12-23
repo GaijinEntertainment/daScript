@@ -197,7 +197,7 @@ def build_outline_cmd(file, glob_filter, das_root : string) : string {
         target = das_root
     }
     let sg = get_ast_grep_cmd()
-    let cd_root = "cd \"{das_root}\" && "
+    let cd_root = "{shell_cd(das_root)} && "
     let head = "{cd_root}{sg} scan{ast_grep_opts()} -r \"{rules_path}\""
     var cmd = head + " --json \"{target}\""
     if (!empty(glob_filter) && !empty(file)) {

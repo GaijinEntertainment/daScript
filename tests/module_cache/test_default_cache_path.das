@@ -203,7 +203,7 @@ def test_output_folder_keys_no_record(t : T?) {
     fwrite(root, ("options gen2\nrequire mc_out_leaf\n[export]\n"
         + "def main \{\n    print(\"MARK_output \{leaf()\}\\n\")\n\}\n"))
     let exe = get_full_file_name(das_exe())
-    let base = "{enter_dir(tmp)} {exe} -dasroot {get_das_root()} -jit -log-compile-time"
+    let base = "{shell_cd(tmp)} && {exe} -dasroot {get_das_root()} -jit -log-compile-time"
     var first : string
     let firstRc = run_child("{base} -output \"{path_join(tmp, "out_a")}\" \"{root}\"", first)
     if (find(first, "error[20605]") >= 0) {
@@ -250,21 +250,21 @@ def test_cache_dir_variable_moves_the_cache(t : T?) {
     let exe = get_full_file_name(das_exe())
     let run = "{exe} -dasroot {get_das_root()} -log-compile-time \"{root}\""
     var out : string
-    let runInA = "{enter_dir(inA)} {env} {run}"
+    let runInA = "{shell_cd(inA)} && {env} {run}"
     t |> success(run_child_reported(t, "dir a", runInA, out, "MARK_dir 9"),
         "the child inside the first folder executes")
     t |> equal(records_in(cacheDir, "mc_dir_root"), 1, "the record goes under the named folder")
     t |> equal(records_in(path_join(inA, CACHE_DIR), "mc_dir_root"), 0,
         "and none under the child's own folder")
     var second : string
-    let runInB = "{enter_dir(inB)} {env} {run}"
+    let runInB = "{shell_cd(inB)} && {env} {run}"
     t |> success(run_child_reported(t, "dir b", runInB, second, "MARK_dir 9"),
         "the child inside the second folder executes")
     t |> success(served(second, "mc_dir_leaf", leaf) && served(second, "", root),
         "the second folder's child is served the record:\n{second}")
     t |> equal(records_in(cacheDir, "mc_dir_root"), 1,
         "the second folder keys no second record")
-    t |> success(run_child_reported(t, "dir unset", "{enter_dir(inB)} {run}", out, "MARK_dir 9"),
+    t |> success(run_child_reported(t, "dir unset", "{shell_cd(inB)} && {run}", out, "MARK_dir 9"),
         "the child without the variable executes")
     let movedName = base_name(record_path_in(cacheDir, "mc_dir_root"))
     let ownName = base_name(record_path_in(path_join(inB, CACHE_DIR), "mc_dir_root"))
@@ -308,7 +308,7 @@ def test_aot_generation_reads_cached_modules(t : T?) {
     let root = get_das_root()
     let fixture = path_join(tmp, "mc_aot_fixture.das")
     fwrite(fixture, "options gen2\nrequire daslib/strings_boost\n[export]\ndef main \{\n    print(join([\"a\", \"b\"], \",\"))\n\}\n")
-    let host = "{enter_dir(tmp)} {get_full_file_name(das_exe())} -dasroot {root}"
+    let host = "{shell_cd(tmp)} && {get_full_file_name(das_exe())} -dasroot {root}"
     let gen = "{host} {path_join(root, "utils/aot/main.das")} -- -aot \"{fixture}\""
     var cold : string
     let cold_rc = run_child("{gen} \"{path_join(tmp, "cold.cpp")}\"", cold)
@@ -361,7 +361,7 @@ def test_source_lines_survive_the_cache(t : T?) {
     let root = path_join(tmp, "mc_src_root.das")
     fwrite(root, "options gen2\nrequire daslib/lint\nrequire mc_marked\n[export]\ndef main \{\n    print(\"MARK_src \{marked(7)\}\\n\")\n\}\n")
     let exe = get_full_file_name(das_exe())
-    let cmd = "{enter_dir(tmp)} {exe} -dasroot {get_das_root()} \"{root}\""
+    let cmd = "{shell_cd(tmp)} && {exe} -dasroot {get_das_root()} \"{root}\""
     var cold : string
     t |> success(run_child_reported(t, "marked cold", cmd, cold, "MARK_src 7"),
         "the cold run compiles past the marked variable")
@@ -524,7 +524,7 @@ def test_default_cache_evicts_to_the_limit(t : T?) {
         return
     }
     //! the children run inside the temp directory, so the default cache they prune is their own
-    let enter = "{enter_dir(tmp)} {env_prefix("DAS_MODULE_CACHE_LIMIT=1")}"
+    let enter = "{shell_cd(tmp)} && {env_prefix("DAS_MODULE_CACHE_LIMIT=1")}"
     let base = "{enter} {get_full_file_name(das_exe())} -dasroot {get_das_root()}"
     let cacheDir = path_join(tmp, ".cache/daslang/module_cache")
     write_ballast_roots(tmp, ["ev_a", "ev_b", "ev_c", "ev_d"])
@@ -590,7 +590,7 @@ def test_named_folder_evicts_to_the_limit(t : T?) {
     let limit = env_prefix("DAS_MODULE_CACHE_LIMIT=1")
     let named = env_prefix("DAS_MODULE_CACHE_DIR={namedDir}")
     let exe = get_full_file_name(das_exe())
-    let base = "{enter_dir(tmp)} {limit} {named} {exe} -dasroot {get_das_root()}"
+    let base = "{shell_cd(tmp)} && {limit} {named} {exe} -dasroot {get_das_root()}"
     var out : string
     for (stem in ["ev_a", "ev_b", "ev_c"]) {
         sleep(1100u)
@@ -708,7 +708,7 @@ def test_default_cache_keys_on_shared_modules(t : T?) {
     let script = path_join(tmp, "key_bin.das")
     fwrite(script, "options gen2\n[export]\ndef main \{\n    print(\"MARK_key_bin\\n\")\n\}\n")
     let cacheDir = path_join(tmp, ".cache/daslang/module_cache")
-    let enter = enter_dir(tmp)
+    let enter = "{shell_cd(tmp)} &&"
     let exe = get_full_file_name(das_exe())
     let pending = ChildRun(cmd = "{enter} {exe} -dasroot \"{root}\" \"{script}\"",
         cacheDir = cacheDir)
@@ -740,7 +740,8 @@ def test_default_cache_keys_on_static_host(t : T?) {
     t |> success(copied, "copied the host: {terr}")
     let script = path_join(tmp, "key_bin.das")
     fwrite(script, "options gen2\n[export]\ndef main \{\n    print(\"MARK_key_bin\\n\")\n\}\n")
-    let child = ChildRun(cmd = "{enter_dir(tmp)} \"{exe}\" -dasroot {get_das_root()} \"{script}\"",
+    let run = "\"{exe}\" -dasroot {get_das_root()} \"{script}\""
+    let child = ChildRun(cmd = "{shell_cd(tmp)} && {run}",
         cacheDir = path_join(tmp, ".cache/daslang/module_cache"))
     expect_key_records(t, child, 1, "the first run writes one record")
     expect_key_records(t, child, 1, "an unchanged host keys the same record")

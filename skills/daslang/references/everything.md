@@ -999,6 +999,8 @@ The FIO module implements file input/output and filesystem operations. It provid
 - `run_and_capture` - Run an external command from `cwd` ("" inherits) with `env` `KEY=VALUE` overrides, capturing its stdout+stderr through `popen_argv`.
 - `sanitize_command_line` - Escapes and sanitizes a command-line argument string to prevent shell injection.
 - `set_env_variable` - Sets an environment variable in the current process (the `setenv`/`_putenv` family).
+- `shell_cd` - The shell command that makes `dir` the working directory, to put ahead of `&&` in a `popen` line; on Windows it changes the drive too.
+- `shell_command` - `line` in the form `popen` and `popen_timeout` run as written.
 - `sleep` - Suspends execution of the current thread for the specified number of milliseconds.
 - `spawn_argv` - Launches a detached subprocess directly from an argument array without invoking a shell.
 - `spawn_process` - Spawns `argv` as a long-lived child and returns its handle.

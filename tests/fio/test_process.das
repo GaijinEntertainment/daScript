@@ -303,8 +303,7 @@ def spawn_window_child(root : string; kind : int; long_child : bool) {
     let exe = path_join(getcwd(), argv[0])
     var quoted <- [for (arg in argv); "\"{arg}\""]
     quoted[0] = "\"{windows ? replace(exe, "/", "\\") : exe}\""
-    let command = join(quoted, " ")
-    let line = windows ? "\"{command}\"" : command    // cmd.exe drops the outer quotes
+    let line = shell_command(join(quoted, " "))
     if (kind == 0) {
         unsafe(popen_argv(argv, root, noenv, 120.0, $(f) {
             while (f != null && !feof(f)) {

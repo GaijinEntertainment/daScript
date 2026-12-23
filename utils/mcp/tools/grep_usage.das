@@ -111,7 +111,7 @@ def do_grep_usage(symbol, directory, context_lines_str, glob_filter : string) : 
     let search_dir = resolve_path(directory)
     // build ast-grep command
     let sg = get_ast_grep_cmd()
-    let cd_root = "cd \"{das_root}\" && "
+    let cd_root = "{shell_cd(das_root)} && "
     let head = "{cd_root}{sg} run{ast_grep_opts()} -p \"{symbol}\" -l daslang"
     var cmd = head + " --json \"{search_dir}\""
     if (!empty(glob_filter)) {

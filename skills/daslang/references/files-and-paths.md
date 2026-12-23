@@ -68,6 +68,10 @@ fopen(path, "rb") $(f) {
   spawn failed, `popen_timed_out` when the timeout passed; on POSIX a child killed by signal N
   reads 128 + N, as the shell's `$?` does (SIGSEGV is 139) - the same code `popen_argv`,
   `process_poll` and `process_wait` return.
+- A line that needs the shell - a pipe, a redirection - goes to `popen` / `popen_timeout` as
+  `shell_command(line)`: on Windows cmd.exe drops the first and last quote of a line that opens
+  with one, and `shell_command` adds the pair it drops. `shell_cd(dir)` is the `cd` to put ahead of
+  `&&`. Every path in the line is quoted.
 - A long-lived child - a supervisor's, a server's - is a `with_process` block over
   `spawn_process` / `close_process`. `with_process` is safe; every `process_*` call is `unsafe`:
 
