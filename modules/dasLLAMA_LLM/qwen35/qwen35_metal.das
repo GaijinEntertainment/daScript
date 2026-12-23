@@ -651,11 +651,7 @@ class Qwen35Metal : LlmModel {
 
     def add_norm(x, add, norm, y : MetalSpan; rows : int64) {
         use_kernel(enc, k, "metal_add_rms")
-        bind(enc, 0, x)
-        bind(enc, 1, add)
-        bind(enc, 2, norm)
-        bind(enc, 3, y)
-        bind_value(enc, 4, GkAddRmsArgs(dim = uint(shape.dim), add_on = 1u, eps = shape.eps, ascale = 1.0))
+        bind(enc, 0, (x, add, norm, y, GkAddRmsArgs(dim = uint(shape.dim), add_on = 1u, eps = shape.eps, ascale = 1.0)))
         go(enc, 256l, rows, 1l)
     }
 
@@ -765,11 +761,7 @@ class Qwen35Metal : LlmModel {
     }
 
     def bind_norm(x, norm, y : MetalSpan) {
-        bind(enc, 0, x)
-        bind(enc, 1, norm)
-        bind(enc, 2, y)
-        bind_value(enc, 3, uint(shape.dim))
-        bind_value(enc, 4, shape.eps)
+        bind(enc, 0, (x, norm, y, uint(shape.dim), shape.eps))
     }
 
     //! layer `l`'s Q, K and V rows, Q normed and roped into halves, K into its streams' planes beside V
@@ -783,36 +775,23 @@ class Qwen35Metal : LlmModel {
         for (g in segs) {
             let at = MetalSpan(buf = arena, off = k_at(g.slot, y.nth))
             use_kernel(enc, k, "MetalPfKvStoreF16_metal_pf_kv_store")
-            bind(enc, 0, w.k)
-            bind(enc, 1, w.v)
-            bind(enc, 2, w.cosines)
-            bind(enc, 3, w.sines)
-            bind(enc, 4, y.head_norms + uint64(y.k_norm) * 4ul)
-            bind_value(enc, 5, PfKvStoreArgs(hs = uint(HEAD), kvd = uint(kvd), half = uint(shape.rope / 2l), neox = 1u, norm = 1u, eps = shape.eps,
-                row0 = uint(g.row0), pos0 = uint(g.start)))
-            bind(enc, 6, at)
-            bind(enc, 7, at + sizes.plane)
+            bind(enc, 0, (w.k, w.v, w.cosines, w.sines, y.head_norms + uint64(y.k_norm) * 4ul,
+                PfKvStoreArgs(hs = uint(HEAD), kvd = uint(kvd), half = uint(shape.rope / 2l), neox = 1u, norm = 1u, eps = shape.eps, row0 = uint(g.row0), pos0 = uint(g.start)),
+                at, at + sizes.plane))
             go(enc, HEAD, 2l * shape.kv_heads, 1l, g.rows)
         }
         use_kernel(enc, k, "metal_dn_deint")
-        bind(enc, 0, w.packed)
-        bind(enc, 1, w.q)
-        bind(enc, 2, w.q_gate)
-        bind_value(enc, 3, DnDeintArgs(hs = uint(HEAD), qd = uint(qd), qs = uint(qd)))
+        bind(enc, 0, (w.packed, w.q, w.q_gate, DnDeintArgs(hs = uint(HEAD), qd = uint(qd), qs = uint(qd))))
         go(enc, 256l, qd, 256l, mp)
         fence(enc)
         use_kernel(enc, k, "metal_pf_qkn_rope_hx")
         for (i in range(4)) {
             bind(enc, i, w.q)
         }
-        bind(enc, 4, w.cosines)
-        bind(enc, 5, y.head_norms + uint64(y.q_norm) * 4ul)
-        bind(enc, 6, w.sines)
-        bind(enc, 7, w.cosines)
-        bind(enc, 9, w.q_half)
-        bind(enc, 10, w.q)
-        bind_value(enc, 11, GkQknRopeArgs(hs = uint(HEAD), half = uint(shape.rope / 2l), neox = 1u, nh = uint(shape.heads), eps = shape.eps, win = 1u,
-            qrow = uint(qd), cosrow = uint(shape.rope / 2l), nreal = uint(rows), hscale = 1.0 / sqrt(float(HEAD))))
+        bind(enc, 4, (w.cosines, y.head_norms + uint64(y.q_norm) * 4ul, w.sines, w.cosines))
+        bind(enc, 9, (w.q_half, w.q,
+            GkQknRopeArgs(hs = uint(HEAD), half = uint(shape.rope / 2l), neox = 1u, nh = uint(shape.heads), eps = shape.eps, win = 1u,
+            qrow = uint(qd), cosrow = uint(shape.rope / 2l), nreal = uint(rows), hscale = 1.0 / sqrt(float(HEAD)))))
         go(enc, HEAD / 2l, shape.heads, 1l, mp)
         fence(enc)
     }
@@ -820,9 +799,7 @@ class Qwen35Metal : LlmModel {
     //! the attention's rows under their gates, as halves beside
     def window_gate(mp : int64) {
         use_kernel(enc, k, "MetalSigmulHX_metal_ew2")
-        bind(enc, 0, w.att.f32)
-        bind(enc, 1, w.q_gate)
-        bind_value(enc, 2, uint(mp * q_dim(shape)))
+        bind(enc, 0, (w.att.f32, w.q_gate, uint(mp * q_dim(shape))))
         bind(enc, 4, w.att.half)
         go(enc, 64l, mp * q_dim(shape), 64l)
         fence(enc)
@@ -852,16 +829,12 @@ class Qwen35Metal : LlmModel {
     //! `rows` rows by `d` rows of F32 weights
     def multiply_f32(weights : MetalSpan; d : int64; x, y : MetalSpan; rows : int64; decode : bool) {
         use_kernel(enc, k, decode ? "metal_moe_router" : "metal_f32_exact_mulmm")
-        bind(enc, 0, weights)
-        bind(enc, 1, x)
-        bind(enc, 2, y)
+        bind(enc, 0, (weights, x, y))
         if (decode) {
-            bind(enc, 4, x)
-            bind_value(enc, 5, moe_router_args(d, shape.dim, rows))
+            bind(enc, 4, (x, moe_router_args(d, shape.dim, rows)))
             go(enc, 256l, d, 1l, rows)
         } else {
-            bind_value(enc, 3, uint(shape.dim))
-            bind_value(enc, 4, uint(d))
+            bind(enc, 3, (uint(shape.dim), uint(d)))
             go(enc, 128l, rows, 32l, d / 64l)
         }
     }
@@ -870,12 +843,7 @@ class Qwen35Metal : LlmModel {
     def deltanet_history(l : int64; ka : DnArgs; qkv, at : MetalSpan; groups : int64) {
         let whole = MetalSpan(buf = arena)
         use_kernel(enc, k, "metal_dn_conv_hist")
-        bind(enc, 0, qkv)
-        bind(enc, 1, whole)
-        bind(enc, 2, whole)
-        bind(enc, 3, at)
-        bind_value(enc, 4, ka)
-        bind(enc, 5, whole)
+        bind(enc, 0, (qkv, whole, whole, at, ka, whole))
         go(enc, 256l, conv_dim(shape), 256l, groups)
     }
 
@@ -891,49 +859,24 @@ class Qwen35Metal : LlmModel {
         }
         deltanet_multiply(l, mp, plans, w.normed, w.qkv, w.z, w.gates, false)
         use_kernel(enc, k, "MetalDnConvHX_metal_dn_conv")
-        bind(enc, 0, w.qkv)
-        bind(enc, 1, whole)
-        bind(enc, 2, y.conv)
-        bind(enc, 3, w.conv.f32)
-        bind(enc, 4, w.groups)
-        bind_value(enc, 5, ka)
-        bind(enc, 6, w.conv.half)
+        bind(enc, 0, (w.qkv, whole, y.conv, w.conv.f32, w.groups, ka, w.conv.half))
         go(enc, 256l, conv_dim(shape), 256l, longest, groups)
         use_kernel(enc, k, "metal_dn_prep")
-        bind(enc, 0, w.gates + y.write_at)
-        bind(enc, 1, w.gates + y.decay_at)
-        bind(enc, 2, y.decay)
-        bind(enc, 3, y.decay_bias)
-        bind_value(enc, 4, ka)
+        bind(enc, 0, (w.gates + y.write_at, w.gates + y.decay_at, y.decay, y.decay_bias, ka))
         go(enc, 64l, rows * shape.value_heads, 64l)
         fence(enc)
         deltanet_history(l, ka, w.qkv, w.groups, groups)
         use_kernel(enc, k, "MetalDnL2NormHX_metal_dn_l2norm")
-        bind(enc, 0, w.conv.f32)
-        bind_value(enc, 1, ka)
-        bind(enc, 2, w.conv.half)
+        bind(enc, 0, (w.conv.f32, ka, w.conv.half))
         go(enc, 256l, 2l * shape.key_heads, 8l, rows)
         fence(enc)
         use_kernel(enc, k, "MetalDnScanHSt16_metal_dn_scan")
-        bind(enc, 0, w.conv.half)
-        bind(enc, 1, whole)
-        bind(enc, 2, w.gates + y.write_at)
-        bind(enc, 3, w.gates + y.decay_at)
-        bind(enc, 4, y.decay)
-        bind(enc, 5, y.decay_bias)
-        bind(enc, 6, w.att.f32)
-        bind(enc, 7, whole)
-        bind(enc, 8, w.groups)
-        bind_value(enc, 9, ka)
-        bind(enc, 10, whole)
+        bind(enc, 0, (w.conv.half, whole, w.gates + y.write_at, w.gates + y.decay_at, y.decay, y.decay_bias, w.att.f32, whole, w.groups, ka,
+            whole))
         go(enc, 64l, shape.state, 16l, shape.value_heads, groups)
         fence(enc)
         use_kernel(enc, k, "MetalDnGateHX_metal_dn_gate")
-        bind(enc, 0, w.z)
-        bind(enc, 1, w.att.f32)
-        bind(enc, 2, y.out_norm)
-        bind(enc, 3, w.att.half)
-        bind_value(enc, 4, GkDnGateArgs(nvh = ka.nvh, di = ka.di, ds = ka.ds, eps = shape.eps))
+        bind(enc, 0, (w.z, w.att.f32, y.out_norm, w.att.half, GkDnGateArgs(nvh = ka.nvh, di = ka.di, ds = ka.ds, eps = shape.eps)))
         go(enc, 256l, shape.value_heads, 8l, rows)
         fence(enc)
     }
@@ -980,10 +923,8 @@ class Qwen35Metal : LlmModel {
     }
 
     def bind_merge(part, out, route : MetalSpan; pieces : int64) {
-        bind(enc, 0, part)
-        bind(enc, 1, out)
-        bind(enc, 2, route)
-        bind_value(enc, 3, SqAttnCombDArgs(nchmax = uint(pieces), nheads = uint(shape.heads * HALVES), hs = uint(HEAD / HALVES), hdiv = uint(HALVES)))
+        bind(enc, 0, (part, out, route,
+            SqAttnCombDArgs(nchmax = uint(pieces), nheads = uint(shape.heads * HALVES), hs = uint(HEAD / HALVES), hdiv = uint(HALVES))))
         bind(enc, 20, w.cosines)
     }
 
@@ -993,14 +934,10 @@ class Qwen35Metal : LlmModel {
         let whole = MetalSpan(buf = arena)
         let kvd = uint(kv_dim(shape))
         use_kernel(enc, k, "MetalSqAttnDWF16_metal_sq_attn_d")
-        bind(enc, 0, whole)
-        bind(enc, 1, whole)
-        bind(enc, 2, q)
-        bind(enc, 3, part)
-        bind(enc, 4, route)
-        bind_value(enc, 5, SqAttnDArgs(lay = uint(layers[l].nth) * kvd, kstride = kvd, nheads = uint(shape.heads), kv_mul = uint(shape.heads / shape.kv_heads),
-            hs = uint(HEAD), scale = 1.0 / sqrt(float(HEAD)), qstride = uint(stride), nsgs = uint(slices),
-            qhs = packed ? uint(2l * HEAD) : 0u, gated = packed ? 1u : 0u))
+        bind(enc, 0, (whole, whole, q, part, route,
+            SqAttnDArgs(lay = uint(layers[l].nth) * kvd, kstride = kvd, nheads = uint(shape.heads), kv_mul = uint(shape.heads / shape.kv_heads),
+            hs = uint(HEAD), scale = 1.0 / sqrt(float(HEAD)), qstride = uint(stride), nsgs = uint(slices), qhs = packed ? uint(2l * HEAD) : 0u,
+            gated = packed ? 1u : 0u)))
         go(enc, 64l, shape.heads, 1l, slices, rows)
     }
 
@@ -1016,22 +953,16 @@ class Qwen35Metal : LlmModel {
             npos = nk, np32 = (nk + 31u) / 32u * 32u, scale = 1.0 / sqrt(float(shape.head)), qoff = uint(g.start), qrows = uint(g.rows))
         let at = MetalSpan(buf = arena, off = k_at(g.slot, layers[l].nth))
         use_kernel(enc, k, "metal_attn_flash_split256")
-        bind(enc, 0, w.q_half + uint64(g.row0 * qd) * 2ul)
-        bind(enc, 1, at)
-        bind(enc, 2, at + sizes.plane)
-        bind(enc, 3, sp.nsplit == 1l ? w.att.f32 + uint64(g.row0 * qd) * 4ul : part)
-        bind_value(enc, 4, attn_flash_split_args(ka, uint(sp.split_keys), uint(sp.nsplit)))
+        bind(enc, 0, (w.q_half + uint64(g.row0 * qd) * 2ul, at, at + sizes.plane,
+            sp.nsplit == 1l ? w.att.f32 + uint64(g.row0 * qd) * 4ul : part,
+            attn_flash_split_args(ka, uint(sp.split_keys), uint(sp.nsplit))))
         metal_dispatch_threadgroups(enc, uint3(uint(sp.tiles), uint(shape.heads), uint(sp.nsplit)), uint3(128u, 1u, 1u))
     }
 
     def add_norm_half(x, add, norm : MetalSpan; to : MulX; rows : int64) {
         use_kernel(enc, k, "metal_add_rms_hx")
-        bind(enc, 0, x)
-        bind(enc, 1, add)
-        bind(enc, 2, norm)
-        bind(enc, 3, to.f32)
-        bind(enc, 12, to.half)
-        bind_value(enc, 13, GkAddRmsArgs(dim = uint(shape.dim), add_on = 1u, eps = shape.eps, ascale = 1.0))
+        bind(enc, 0, (x, add, norm, to.f32))
+        bind(enc, 12, (to.half, GkAddRmsArgs(dim = uint(shape.dim), add_on = 1u, eps = shape.eps, ascale = 1.0)))
         go(enc, 256l, rows, 1l)
         fence(enc)
     }
@@ -1050,9 +981,7 @@ class Qwen35Metal : LlmModel {
             mul_site(y.up, shape.ffn, w.up, shape.ffn)]
         multiply(plans.gate_up, gate_sites, shape.dim, w.normed)
         use_kernel(enc, k, "MetalSwigluHX_metal_ew2")
-        bind(enc, 0, w.gate.f32)
-        bind(enc, 1, w.up)
-        bind_value(enc, 2, uint(mp * shape.ffn))
+        bind(enc, 0, (w.gate.f32, w.up, uint(mp * shape.ffn)))
         bind(enc, 4, w.gate.half)
         go(enc, 64l, mp * shape.ffn, 64l)
         fence(enc)
@@ -1075,9 +1004,7 @@ class Qwen35Metal : LlmModel {
         fence(enc)
         let rows = long_length(lasts)
         use_kernel(enc, k, "MetalSigmul_metal_ew2")
-        bind(enc, 0, d.att.f32)
-        bind(enc, 1, d.z)
-        bind_value(enc, 2, uint(rows * q_dim(shape)))
+        bind(enc, 0, (d.att.f32, d.z, uint(rows * q_dim(shape))))
         go(enc, 64l, rows * q_dim(shape), 64l)
         fence(enc)
         if (rows == 1l && fused) {
@@ -1091,9 +1018,7 @@ class Qwen35Metal : LlmModel {
 
     def copy_row(from, to : MetalSpan; n : int64) {
         use_kernel(enc, k, "metal_copy_row")
-        bind(enc, 0, from)
-        bind(enc, 1, to)
-        bind_value(enc, 2, uint(n))
+        bind(enc, 0, (from, to, uint(n)))
         go(enc, 256l, n, 256l)
     }
 
@@ -1279,9 +1204,7 @@ class Qwen35Metal : LlmModel {
         } else {
             use_kernel(enc, k, "MetalRmsNormHXT_metal_rmsnorm")
             bind_norm(d.x, norm, d.normed.f32)
-            bind(enc, 5, d.normed.half)
-            bind(enc, 6, d.normed.grouped)
-            bind(enc, 7, d.normed.sums)
+            bind(enc, 5, (d.normed.half, d.normed.grouped, d.normed.sums))
         }
         go(enc, 256l, rows, 1l)
         fence(enc)
@@ -1311,21 +1234,8 @@ class Qwen35Metal : LlmModel {
         let ka = deltanet_args(l, rows, true)
         let whole = MetalSpan(buf = arena)
         use_kernel(enc, k, "MetalDnStepFusedSt16_metal_dn_step_fused")
-        bind(enc, 0, d.qkv)
-        bind(enc, 1, whole)
-        bind(enc, 2, y.conv)
-        bind(enc, 3, whole)
-        bind(enc, 4, d.gates + y.write_at)
-        bind(enc, 5, d.gates + y.decay_at)
-        bind(enc, 6, y.decay)
-        bind(enc, 7, y.decay_bias)
-        bind(enc, 8, d.att.f32)
-        bind(enc, 9, whole)
-        bind(enc, 10, seat.groups)
-        bind_value(enc, 11, ka)
-        bind(enc, 12, whole)
-        bind(enc, 13, d.z)
-        bind(enc, 14, y.out_norm)
+        bind(enc, 0, (d.qkv, whole, y.conv, whole, d.gates + y.write_at, d.gates + y.decay_at, y.decay, y.decay_bias, d.att.f32, whole,
+            seat.groups, ka, whole, d.z, y.out_norm))
         go(enc, 4l * shape.state, shape.value_heads, 1l, rows)
         deltanet_history(l, ka, d.qkv, seat.groups, rows)
         fence(enc)
@@ -1361,19 +1271,11 @@ class Qwen35Metal : LlmModel {
         let row = qd + 2l * kvd
         let whole = MetalSpan(buf = arena)
         use_kernel(enc, k, "metal_qkn_rope_b16")
-        bind(enc, 0, d.qkv)
-        bind(enc, 1, d.qkv)
-        bind(enc, 2, whole)
-        bind(enc, 3, whole)
-        bind(enc, 4, seat.cosines)
-        bind(enc, 5, y.head_norms)
-        bind(enc, 6, seat.sines)
-        bind(enc, 7, seat.cosines)
-        bind(enc, 8, seat.route)
-        bind(enc, 10, d.qkv)
-        bind_value(enc, 11, GkQknRopeArgs(qd = uint(qd), kvd = uint(kvd), hs = uint(HEAD), half = uint(shape.rope / 2l), neox = 1u, nh = uint(shape.heads),
+        bind(enc, 0, (d.qkv, d.qkv, whole, whole, seat.cosines, y.head_norms, seat.sines, seat.cosines, seat.route))
+        bind(enc, 10, (d.qkv,
+            GkQknRopeArgs(qd = uint(qd), kvd = uint(kvd), hs = uint(HEAD), half = uint(shape.rope / 2l), neox = 1u, nh = uint(shape.heads),
             layerbase = uint(y.nth * kvd), qwoff = y.q_norm, kwoff = y.k_norm, eps = shape.eps, qstride = uint(2l * HEAD), kvrow = uint(row),
-            qrow = uint(row), cosrow = uint(shape.rope / 2l)))
+            qrow = uint(row), cosrow = uint(shape.rope / 2l))))
         go(enc, HEAD / 2l, shape.heads + 2l * shape.kv_heads, 1l, rows)
         fence(enc)
         let slices = attn_d_groups(keys)
@@ -1383,8 +1285,7 @@ class Qwen35Metal : LlmModel {
         use_kernel(enc, k, grouped ? "metal_sq_attn_comb_d_xt" : "metal_sq_attn_comb_d")
         bind_merge(d.parts, d.att.f32, seat.route, slices)
         if (grouped) {
-            bind(enc, 14, d.att.grouped)
-            bind(enc, 15, d.att.sums)
+            bind(enc, 14, (d.att.grouped, d.att.sums))
         }
         go(enc, 128l, shape.heads * HALVES, 1l, rows)
         fence(enc)
@@ -1392,10 +1293,7 @@ class Qwen35Metal : LlmModel {
 
     def add_into_x(rows : int64) {
         use_kernel(enc, k, "MetalAdd_metal_ew2")
-        bind(enc, 0, d.x)
-        bind(enc, 1, d.out)
-        bind_value(enc, 2, uint(rows * shape.dim))
-        bind_value(enc, 3, 1.0)
+        bind(enc, 0, (d.x, d.out, uint(rows * shape.dim), 1.0))
         go(enc, 64l, rows * shape.dim, 64l)
         fence(enc)
     }
@@ -1423,14 +1321,10 @@ class Qwen35Metal : LlmModel {
             add_norm(d.x, d.out, norm, d.normed.f32, rows)
         } else {
             use_kernel(enc, k, "metal_add_rms_hxt")
-            bind(enc, 0, d.x)
-            bind(enc, 1, d.out)
-            bind(enc, 2, norm)
-            bind(enc, 3, d.normed.f32)
+            bind(enc, 0, (d.x, d.out, norm, d.normed.f32))
             bind(enc, 12, d.normed.half)
-            bind(enc, 14, d.normed.grouped)
-            bind(enc, 15, d.normed.sums)
-            bind_value(enc, 16, GkAddRmsArgs(dim = uint(shape.dim), add_on = 1u, eps = shape.eps, ascale = 1.0))
+            bind(enc, 14, (d.normed.grouped, d.normed.sums,
+                GkAddRmsArgs(dim = uint(shape.dim), add_on = 1u, eps = shape.eps, ascale = 1.0)))
             go(enc, 256l, rows, 1l)
         }
         fence(enc)
@@ -1449,16 +1343,12 @@ class Qwen35Metal : LlmModel {
             mul_site(y.up, shape.ffn, d.up, shape.ffn)]
         multiply(plans.gate_up, gate_sites, shape.dim, d.normed)
         use_kernel(enc, k, rows > 2l ? "MetalSwigluHXT_metal_ew2" : halves ? "MetalSwigluHX_metal_ew2" : "MetalSwiglu_metal_ew2")
-        bind(enc, 0, d.gate.f32)
-        bind(enc, 1, d.up)
-        bind_value(enc, 2, uint(rows * shape.ffn))
+        bind(enc, 0, (d.gate.f32, d.up, uint(rows * shape.ffn)))
         if (rows > 2l || halves) {
             bind(enc, 4, d.gate.half)
         }
         if (rows > 2l) {
-            bind_value(enc, 8, uint(shape.ffn))
-            bind(enc, 9, d.gate.grouped)
-            bind(enc, 10, d.gate.sums)
+            bind(enc, 8, (uint(shape.ffn), d.gate.grouped, d.gate.sums))
         }
         go(enc, 64l, rows * shape.ffn, 64l)
         fence(enc)
@@ -1480,16 +1370,11 @@ class Qwen35Metal : LlmModel {
 
     def step_pick(rows : int64) {
         use_kernel(enc, k, "metal_argmax_slices")
-        bind(enc, 0, d.logits)
-        bind(enc, 1, d.slice_max)
-        bind(enc, 2, d.slice_id)
-        bind_value(enc, 3, uint(shape.vocab))
+        bind(enc, 0, (d.logits, d.slice_max, d.slice_id, uint(shape.vocab)))
         go(enc, 1024l, ARGMAX_SLICES, 1l, rows)
         fence(enc)
         use_kernel(enc, k, "metal_argmax_merge")
-        bind(enc, 0, d.slice_max)
-        bind(enc, 1, d.slice_id)
-        bind(enc, 2, seat.pick)
+        bind(enc, 0, (d.slice_max, d.slice_id, seat.pick))
         go(enc, 64l, rows, 1l)
         fence(enc)
     }
