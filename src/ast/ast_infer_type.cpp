@@ -940,9 +940,13 @@ namespace das {
     void InferTypes::preVisitArgumentInit(Function *f, const VariablePtr &arg, Expression *that) {
         Visitor::preVisitArgumentInit(f, arg, that);
         inArgumentInit = true;
+        argumentInitHadType = that->type != nullptr;
     }
     ExpressionPtr InferTypes::visitArgumentInit(Function *f, const VariablePtr &arg, Expression *that) {
         inArgumentInit = false;
+        if (!argumentInitHadType && arg->init->type && awaitedDefaults.find(f) != awaitedDefaults.end()) {
+            reportAstChanged();
+        }
         if (arg->type->isAuto() && arg->init->type) {
             auto varT = TypeDecl::inferGenericType(arg->type, arg->init->type, false, false, nullptr);
             if (!varT) {
@@ -2126,11 +2130,11 @@ namespace das {
                                                             if (!fnAddr->func->arguments[ai]->init) break;
                                                         }
                                                         if (kParam > pParam) {
-                                                            for (int ai = kParam - 1; ai >= pParam; --ai) {
-                                                                expr->arguments.insert(expr->arguments.begin() + fromFnArgSize,
-                                                                    fnAddr->func->arguments[ai]->init->clone());
+                                                            vector<ExpressionPtr> defaults;
+                                                            if (expandDefaultArguments(fnAddr->func, pParam, kParam, expr->at, defaults)) {
+                                                                expr->arguments.insert(expr->arguments.begin() + fromFnArgSize, defaults.begin(), defaults.end());
+                                                                reportAstChanged();
                                                             }
-                                                            reportAstChanged();
                                                             return Visitor::visit(expr);
                                                         }
                                                     }
@@ -2142,10 +2146,9 @@ namespace das {
                                                         }
                                                     }
                                                     if (allHaveInit) {
-                                                        for (int ai = fromFnArgSize; ai < fnArgSize; ++ai) {
-                                                            expr->arguments.emplace_back(fnAddr->func->arguments[ai]->init->clone());
+                                                        if (expandDefaultArguments(fnAddr->func, fromFnArgSize, fnArgSize, expr->at, expr->arguments)) {
+                                                            reportAstChanged();
                                                         }
-                                                        reportAstChanged();
                                                         return Visitor::visit(expr);
                                                     }
                                                 }
@@ -3668,7 +3671,7 @@ namespace das {
             TypeDecl * ptrType = expr->type;
             while (ptrType->baseType == Type::tFixedArray && ptrType->firstType) ptrType = ptrType->firstType;
             if (expr->func) {
-                if (!ptrType->firstType->isSameType(*resultType, RefMatters::yes, ConstMatters::yes, TemporaryMatters::yes)) {
+                if (resultType && !ptrType->firstType->isSameType(*resultType, RefMatters::yes, ConstMatters::yes, TemporaryMatters::yes)) {
                     error("initializer returns '" + describeType(resultType) + "' vs '" + describeType(ptrType->firstType) + "'", "", "",
                           expr->at, CompilationError::invalid_new_initializer_result_type);
                 }
@@ -6362,7 +6365,6 @@ namespace das {
             reportExcess(expr, nonNamedTypes, "too many matching functions or generics: ", functions, generics);
         } else if (functions.size() == 0) {
             if (generics.size() == 1) {
-                reportAstChanged();
                 return demoteCall(expr, generics.back());
             } else {
                 // piped block on a named call: retry with pad-aware matching so the block can land on a
@@ -6415,10 +6417,13 @@ namespace das {
                             nonNamedArgumentTypes.push_back(expr->nonNamedArguments[i]->type);
                         }
                         if (hasMatchingMemberCall(callStruct, expr->name, *expr->arguments, nonNamedArgumentTypes, true)) {
+                            auto methodFunc = findMethodFunction(callStruct, expr->name);
+                            vector<ExpressionPtr> newArguments;
+                            if (!demoteCallArguments(expr, methodFunc, newArguments)) {
+                                return Visitor::visit(expr);
+                            }
                             reportAstChanged();
                             auto pInvoke = makeInvokeMethod(expr->at, callStruct, vSelf, expr->name);
-                            auto methodFunc = findMethodFunction(callStruct, expr->name);
-                            auto newArguments = demoteCallArguments(expr, methodFunc);
                             for (size_t i = 1, n = newArguments.size(); i != n; ++i) {
                                 pInvoke->arguments.push_back(newArguments[i]);
                             }
@@ -6445,12 +6450,16 @@ namespace das {
                         nonNamedArgumentTypes.push_back(arg->type);
                     }
                     if (hasMatchingMemberCall(selfStruct, expr->name, *expr->arguments, nonNamedArgumentTypes, false)) {
-                        reportAstChanged();
                         auto self = new ExprVar(expr->at, "self");
-                        auto pInvoke = makeInvokeMethod(expr->at, selfStruct, self, expr->name);
                         auto methodFunc = findMethodFunction(selfStruct, expr->name);
                         expr->nonNamedArguments.insert(expr->nonNamedArguments.begin(), self);
-                        auto newArguments = demoteCallArguments(expr, methodFunc);
+                        vector<ExpressionPtr> newArguments;
+                        if (!demoteCallArguments(expr, methodFunc, newArguments)) {
+                            expr->nonNamedArguments.erase(expr->nonNamedArguments.begin());
+                            return Visitor::visit(expr);
+                        }
+                        reportAstChanged();
+                        auto pInvoke = makeInvokeMethod(expr->at, selfStruct, self, expr->name);
                         for (size_t i = 1, n = newArguments.size(); i != n; ++i) {
                             pInvoke->arguments.push_back(newArguments[i]);
                         }
@@ -6492,7 +6501,6 @@ namespace das {
                 error("recursive call to " + func->name + " in argument initializer is not allowed", "", "",expr->at, CompilationError::recursion_function_argument);
                 return Visitor::visit(expr);
             }
-            reportAstChanged();
             return demoteCall(expr, fun);
         }
         return Visitor::visit(expr);
@@ -6664,7 +6672,7 @@ namespace das {
             expr->func = inferFunctionCall(expr, InferCallError::functionOrGeneric, expr->genericFunction ? expr->func : nullptr, true, true, &substT);
             if (expr->func && expr->func->fromGeneric)
                 expr->genericFunction = true;
-            if (b4 != expr->func) reportAstChanged();
+            if (b4 != expr->func && expr->type) reportAstChanged();
         }
         if (substT) {
             if (expr->arguments.size() != 1) {
@@ -6678,6 +6686,9 @@ namespace das {
             ecast->alwaysSafe = true;
             reportAstChanged();
             return ecast;
+        }
+        if (expr->func && !expr->type) {
+            return Visitor::visit(expr);
         }
         if (!expr->func) {
             vector<const Module *> homes;

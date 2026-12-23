@@ -563,6 +563,34 @@ namespace das {
                 }
                 return true; }, moduleName);
     }
+    ExpressionPtr InferTypes::expandDefaultArgument(Function *fn, size_t index, const LineInfo &at) {
+        auto value = fn->arguments[index]->init->clone();
+        stampMissingAt(value, at);
+        if (!value->type) {
+            if (!fn->builtIn && !fn->isGeneric()) {
+                awaitedDefaults.insert(fn);
+                error("default value of argument '" + fn->arguments[index]->name + "' of '" + fn->name + "' is not resolved yet", "", "",
+                      at, CompilationError::not_resolved_yet_argument_type);
+                return nullptr;
+            }
+            value = value->visit(*this);
+            if (!value->type) reportAstChanged();
+        }
+        if (value->type && value->type->baseType == Type::fakeLineInfo) {
+            value->at = at;
+        }
+        return value;
+    }
+    bool InferTypes::expandDefaultArguments(Function *fn, size_t from, size_t to, const LineInfo &at, vector<ExpressionPtr> &arguments) {
+        vector<ExpressionPtr> values;
+        for (size_t index = from; index < to; ++index) {
+            auto value = expandDefaultArgument(fn, index, at);
+            if (!value) return false;
+            values.push_back(value);
+        }
+        arguments.insert(arguments.end(), values.begin(), values.end());
+        return true;
+    }
     bool InferTypes::tryPipedCallPadding(ExprLooksLikeCall *expr, vector<TypeDeclPtr> &types, MatchingFunctions &functions, MatchingFunctions &generics, bool visCheck) {
         das_hash_map<Function *, pair<int, int>> landing;
         MatchingFunctions pipedFns, pipedGens;
@@ -584,23 +612,13 @@ namespace das {
         int k = landing[winner].first;
         // resolve all padded defaults first - bail without mutating the call if one is not ready yet
         vector<ExpressionPtr> padded;
-        for (int ai = p; ai != k; ++ai) {
-            auto newArg = winner->arguments[ai]->init->clone();
-            stampMissingAt(newArg, expr->at);
-            if (!newArg->type) {
-                // recursive resolve - same as the append-default path below
-                inInfer.push_back(winner);
-                newArg = newArg->visit(*this);
-                inInfer.pop_back();
-            }
-            if (!newArg->type) {
-                if (func) func->notInferred();
-                return false;
-            }
-            if (newArg->type->baseType == Type::fakeLineInfo) {
-                newArg->at = expr->at;
-            }
-            padded.push_back(newArg);
+        if (!expandDefaultArguments(winner, p, k, expr->at, padded)) {
+            return false;
+        }
+        if (any_of(padded.begin(), padded.end(), [](auto value) { return !value->type; })) {
+            expr->arguments.insert(expr->arguments.begin() + p, padded.begin(), padded.end());
+            reportAstChanged();
+            return false;
         }
         for (int ai = p; ai != k; ++ai) {
             const auto & argType = winner->arguments[ai]->type;
@@ -848,21 +866,10 @@ namespace das {
             if (result[s]) {
                 continue;
             }
-            auto def = pFn->arguments[s]->init->clone();
-            stampMissingAt(def, expr->at);
-            if (!def->type) { // resolve a not-yet-inferred default, same as tryPipedCallPadding
-                inInfer.push_back(pFn);
-                def = def->visit(*this);
-                inInfer.pop_back();
-            }
-            if (!def->type) {
-                if (func) func->notInferred();
+            result[s] = expandDefaultArgument(pFn, s, expr->at);
+            if (!result[s]) {
                 return {}; // not ready - signal the caller to retry next pass
             }
-            if (def->type->baseType == Type::fakeLineInfo) {
-                def->at = expr->at;
-            }
-            result[s] = def;
         }
         return result;
     }
@@ -1295,8 +1302,13 @@ namespace das {
     bool InferTypes::verifyFinalizeFunc(const MatchingFunctions &fnList, const LineInfo &at) const {
         return verifyAnyFunc(fnList, at);
     }
-    vector<ExpressionPtr> InferTypes::demoteCallArguments(ExprNamedCall *expr, const FunctionPtr &pFn) {
-        vector<ExpressionPtr> newCallArguments;
+    bool InferTypes::demoteCallArguments(ExprNamedCall *expr, const FunctionPtr &pFn, vector<ExpressionPtr> &newCallArguments) {
+        auto pushDefault = [&](size_t index) -> bool {
+            DAS_ASSERTF(pFn->arguments[index]->init, "somehow matched function, which does not match. can only skip defaults");
+            auto value = expandDefaultArgument(pFn, index, expr->at);
+            if (value) newCallArguments.push_back(value);
+            return value != nullptr;
+        };
         size_t fnArgIndex = 0;
         for (size_t ai = 0, ais = expr->arguments->size(); ai != ais; ++ai) {
             auto &arg = (*expr->arguments)[ai];
@@ -1309,10 +1321,8 @@ namespace das {
 
                 if (fnArgIndex < expr->nonNamedArguments.size()) {
                     newCallArguments.push_back(expr->nonNamedArguments[fnArgIndex]->clone());
-                } else {
-                    DAS_ASSERTF(fnArg->init, "somehow matched function, which does not match. can only skip defaults");
-                    newCallArguments.push_back(fnArg->init->clone());
-                    stampMissingAt(newCallArguments.back(), expr->at);
+                } else if (!pushDefault(fnArgIndex)) {
+                    return false;
                 }
                 fnArgIndex++;
             }
@@ -1320,18 +1330,19 @@ namespace das {
             newCallArguments.push_back(demoteNamedArgValue(arg));
             fnArgIndex++;
         }
-        while (fnArgIndex < pFn->arguments.size()) {
-            auto &fnArg = pFn->arguments[fnArgIndex];
-            DAS_ASSERTF(fnArg->init, "somehow matched function, which does not match. tail has to be defaults");
-            newCallArguments.push_back(fnArg->init->clone());
-            stampMissingAt(newCallArguments.back(), expr->at);
-            fnArgIndex++;
+        for (; fnArgIndex < pFn->arguments.size(); fnArgIndex++) {
+            if (!pushDefault(fnArgIndex)) {
+                return false;
+            }
         }
-        return newCallArguments;
+        return true;
     }
     ExpressionPtr InferTypes::demoteCall(ExprNamedCall *expr, const FunctionPtr &pFn) {
         auto newCall = new ExprCall(expr->at, pFn->name);
-        newCall->arguments = demoteCallArguments(expr, pFn);
+        if (!demoteCallArguments(expr, pFn, newCall->arguments)) {
+            return expr;
+        }
+        reportAstChanged();
         return newCall;
     }
     bool InferTypes::isConsumeArgumentFunc(Function *fn) {
@@ -1971,10 +1982,6 @@ namespace das {
                     return nullptr;
                 }
             }
-            if ( find(inInfer.begin(), inInfer.end(), funcC) != inInfer.end() ) {
-                error("recursive call in function is not allowed", "", "", expr->at, CompilationError::recursion_function);
-                return nullptr;
-            }
             if (funcC->firstArgReturnType) {
                 TypeDecl::clone(expr->type, expr->arguments[0]->type);
                 expr->type->ref = false;
@@ -1993,19 +2000,9 @@ namespace das {
                 }
             }
             // append default arguments
-            for (size_t iT = expr->arguments.size(), iTs = funcC->arguments.size(); iT != iTs; ++iT) {
-                auto newArg = funcC->arguments[iT]->init->clone();
-                stampMissingAt(newArg, expr->at);
-                if (!newArg->type) {
-                    // recursive resolve???
-                    inInfer.push_back(funcC);
-                    newArg = newArg->visit(*this);
-                    inInfer.pop_back();
-                }
-                if (newArg->type && newArg->type->baseType == Type::fakeLineInfo) {
-                    newArg->at = expr->at;
-                }
-                expr->arguments.push_back(newArg);
+            if (!expandDefaultArguments(funcC, expr->arguments.size(), funcC->arguments.size(), expr->at, expr->arguments)) {
+                expr->type = nullptr;
+                return funcC;
             }
             // dereference what needs dereferences
             for (size_t iA = 0, iAs = expr->arguments.size(); iA != iAs; ++iA)
