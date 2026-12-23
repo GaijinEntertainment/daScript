@@ -11,12 +11,13 @@ require dasllama/dasllama_env   // g_env_metal: how long idle weights stay wired
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_kv_dtype
 require dasllama/dasllama_metal_common   // the route rows
+require dasllama/dasllama_metal_memory
 require dasllama/dasllama_metal_mul
+require dasllama/dasllama_metal_weight_image
 require dasllama/dasllama_sampler
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_mem_plan
 require llama/llama_file
-require llama/llama_metal_image
 require daslib/linq
 require daslib/random
 require math
@@ -25,6 +26,7 @@ require math
 //! scratch byte are allocated at load. A prompt goes in windows, several streams side by side; a decode call steps up to
 //! `ROWS_A_PASS` streams through the layers together.
 
+let private IMAGE = ImageKind(family = "llama", version = 1ul)     //!< the version goes up with the order the file's planes are taken in
 let private WINDOW = 2048l              //! the rows of one prefill pass
 let private SEGMENTS = 8l               //! the streams of one
 let private LAYERS_A_COMMIT = 4l        //! the GPU starts on a pass's first layers while the rest is encoded
@@ -150,30 +152,6 @@ struct private Flight {
     @do_not_delete cbs : array<MetalCommandBuffer?>
 }
 
-//! hands out 256-byte lines of one buffer; with no buffer it only counts
-struct private Bump {
-    @do_not_delete buf : MetalBuffer?
-    at : uint64
-    top : uint64
-}
-
-def private take(var b : Bump; bytes : uint64) : MetalSpan {
-    var s = MetalSpan(buf = b.buf, off = b.at)
-    b.at += bytes + 255ul & ~255ul
-    b.top = max(b.top, b.at)
-    return s
-}
-
-def private take_floats(var b : Bump; rows, n : int64) : MetalSpan => take(b, uint64(rows) * uint64(n) * 4ul)
-
-def private take_rows(var b : Bump; rows, n : int64; grouped : bool) : MulX {
-    var f32 = take_floats(b, rows, n)
-    var half = take(b, uint64(rows) * uint64(n) * 2ul)
-    return MulX(f32 = f32, half = half) if (!grouped)
-    var tab = take(b, uint64(rows) * uint64(n) * 2ul)
-    return MulX(f32 = f32, half = half, grouped = tab, sums = take_floats(b, 1l, n))
-}
-
 //! the plans of one layer's multiplies over a pass's rows
 struct private LayerPlans {
     qkv : array<MulPlan>
@@ -195,21 +173,6 @@ def private layer_plans(s : LlamaShape; f : LayerFormats; rows : int64; decode, 
         down <- [invoke(pick, f.down, s.dim, s.ffn, true)])
 }
 
-def private group_scratch(plans : array<MulPlan>) : uint64 {
-    var n = 0ul
-    for (p in plans) {
-        n += mul_scratch(p)
-    }
-    return n
-}
-
-def private group_served(plans : array<MulPlan>) : bool {
-    for (p in plans) {
-        return false if (empty(p.parts))
-    }
-    return true
-}
-
 //! the most scratch any pass's multiplies take, and whether every pass has a kernel for each
 def private mul_scratch_most(s : LlamaShape; kinds : array<LayerFormats>; head : KqFmt; box : BoxPicks; var why : string&) : uint64 {
     var most = 0ul
@@ -217,11 +180,11 @@ def private mul_scratch_most(s : LlamaShape; kinds : array<LayerFormats>; head :
         for (decode in [false, true]) {
             for (rows in range64(1l, (decode ? ROWS_A_PASS : WINDOW) + 1l)) {
                 var inscope p <- layer_plans(s, f, rows, decode, decode, box)
-                if (!group_served(p.qkv) || !group_served(p.out) || !group_served(p.gate_up) || !group_served(p.down)) {
+                if (!muls_served(p.qkv) || !muls_served(p.out) || !muls_served(p.gate_up) || !muls_served(p.down)) {
                     why = "no kernel multiplies this model's widths: {s.dim}, {s.ffn}, {q_dim(s)}, {kv_dim(s)}"
                     return 0ul
                 }
-                most = max(most, max(max(group_scratch(p.qkv), group_scratch(p.out)), max(group_scratch(p.gate_up), group_scratch(p.down))))
+                most = max(most, max(max(muls_scratch(p.qkv), muls_scratch(p.out)), max(muls_scratch(p.gate_up), muls_scratch(p.down))))
             }
         }
     }
@@ -235,7 +198,7 @@ def private mul_scratch_most(s : LlamaShape; kinds : array<LayerFormats>; head :
     return most
 }
 
-def private lay_window(var b : Bump; s : LlamaShape; ctx : int64) : WindowSpans {
+def private lay_window(var b : MetalBump; s : LlamaShape; ctx : int64) : WindowSpans {
     var w : WindowSpans   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
     w.tok = take(b, uint64(WINDOW) * 4ul)
     w.cosines = take_floats(b, WINDOW, s.head / 2l)
@@ -261,7 +224,7 @@ def private lay_window(var b : Bump; s : LlamaShape; ctx : int64) : WindowSpans 
     return w
 }
 
-def private lay_step(var b : Bump; s : LlamaShape) : StepSpans {
+def private lay_step(var b : MetalBump; s : LlamaShape) : StepSpans {
     let n = ROWS_A_PASS
     var w : StepSpans   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
     w.x = take_floats(b, n, s.dim)
@@ -278,7 +241,7 @@ def private lay_step(var b : Bump; s : LlamaShape) : StepSpans {
     return w
 }
 
-def private lay_desk(var b : Bump; s : LlamaShape) : Desk {
+def private lay_desk(var b : MetalBump; s : LlamaShape) : Desk {
     let n = ROWS_A_PASS
     var w : Desk   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
     w.tok = take(b, uint64(n) * 4ul)
@@ -303,7 +266,7 @@ class LlamaMetal : LlmModel {
     plan : MemPlan
     said : LlamaText?
     streams : array<Stream>
-    @do_not_delete weights : array<MetalBuffer?>
+    weights : MetalWeights
     @do_not_delete arena : MetalBuffer?         //! a stream's K plane, then its V plane, stream after stream
     @do_not_delete scratch : MetalBuffer?
     @do_not_delete wired : MetalResidencySet?
@@ -1175,10 +1138,7 @@ class LlamaMetal : LlmModel {
         if (!empty(sent)) {
             land(sent)
         }
-        for (b in weights) {
-            metal_release(b)
-        }
-        weights |> clear()
+        delete weights
         if (wired != null) {
             metal_release(wired)
         }
@@ -1203,17 +1163,8 @@ class LlamaMetal : LlmModel {
     }
 }
 
-//! a span's bytes on the CPU side of the one memory
-def private host_at(s : MetalSpan) : float? {
-    unsafe {
-        return reinterpret<float?>(reinterpret<uint8?>(metal_buffer_contents(s.buf)) + int64(s.off))
-    }
-}
-
-def private formats_of(f : LlamaFile) : array<KqFmt> => <- [for (x in metal_formats()); x; where any(f.planes) $(p) => !p.norm && p.fmt == x]
-
 def private add_kernels(var k : MetalKit; f : LlamaFile) {
-    for (x in formats_of(f)) {
+    for (x in formats_of(f.weights)) {
         kit_add_format(k, x)
     }
     race_stems(kit_add, k, MetalRmsNormHX_metal_rmsnorm_msl)
@@ -1249,35 +1200,23 @@ def private refuse_file(f : LlamaFile) : string {
     if (s.head != 64l && s.head != 128l) return "a head of {s.head} values: 64 and 128 are served"
     if (s.dim > MAX_DIM || q_dim(s) > MAX_DIM) return "rows of {max(s.dim, q_dim(s))} values: up to {MAX_DIM} are served"
     if (s.heads % s.kv_heads != 0l) return "{s.heads} heads over {s.kv_heads}"
-    for (p in f.planes) {
-        if (!p.norm && !metal_serves(p.fmt)) return "no Metal kernels multiply {format_name(p.fmt)} weights"
-    }
-    return ""
+    return refuse_formats(f.weights)
 }
 
-let private PAGE = 16384ul
-
-def private map_weights(var m : LlamaMetal) : string {
-    m.weights |> reserve(length(m.file.shards))
-    for (s in m.file.shards) {
-        let bytes = (s.bytes + PAGE - 1ul) / PAGE * PAGE
-        if (bytes > metal_max_buffer_length(m.k.dev)) return "a weight file of {s.bytes} bytes is past this GPU's largest buffer"
-        var pages = unsafe(reinterpret<void?>(s.base))
-        var buf = unsafe(metal_new_buffer_no_copy_untracked(m.k.dev, pages, bytes))
-        if (buf == null) return "the GPU cannot map the weight file"
-        m.weights |> push(buf)
-    }
-    m.table_in = plane_at(m, m.file.embed)
-    m.table_out = plane_at(m, m.file.head)
-    m.out_norm = norm_at(m, m.file.out_norm)
+def private lay_weights(var m : LlamaMetal) : string {
+    let why = map_weights(m.weights, m.k.dev, m.file.weights)
+    return why if (!empty(why))
+    m.table_in = plane_at(m.weights, m.file.embed)
+    m.table_out = plane_at(m.weights, m.file.head)
+    m.out_norm = norm_at(m.weights, m.file.out_norm)
     m.layers |> reserve(length(m.file.layers))
     for (l in m.file.layers) {
-        var y = LayerSpans(attn_norm = norm_at(m, l.attn_norm), ffn_norm = norm_at(m, l.ffn_norm), q = plane_at(m, l.q), k = plane_at(m, l.k),
-            v = plane_at(m, l.v), o = plane_at(m, l.o), gate = plane_at(m, l.gate), up = plane_at(m, l.up), down = plane_at(m, l.down))
+        var y = LayerSpans(attn_norm = norm_at(m.weights, l.attn_norm), ffn_norm = norm_at(m.weights, l.ffn_norm), q = plane_at(m.weights, l.q), k = plane_at(m.weights, l.k),
+            v = plane_at(m.weights, l.v), o = plane_at(m.weights, l.o), gate = plane_at(m.weights, l.gate), up = plane_at(m.weights, l.up), down = plane_at(m.weights, l.down))
         y.kind = kind_of(m, y)
         m.layers |> push(y)
     }
-    let formats <- formats_of(m.file)
+    let formats <- formats_of(m.file.weights)
     m.halves = any(formats) $(f) => mul_has(f).two_half
     m.fused = all(formats) $(f) => metal_fuses(f)
     m.fused &&= all(m.kinds) $(y) => y.gate == y.up
@@ -1292,19 +1231,8 @@ def private kind_of(var m : LlamaMetal; y : LayerSpans) : int {
     return length(m.kinds) - 1
 }
 
-def private norm_at(var m : LlamaMetal; i : int) : MetalSpan {
-    let p = m.file.planes[i]
-    return MetalSpan(buf = m.weights[p.shard], off = p.off)
-}
-
-def private plane_at(var m : LlamaMetal; i : int) : MetalPlane {
-    let p = m.file.planes[i]
-    var w = norm_at(m, i)
-    return metal_plane(p.fmt, w, MetalSpan(buf = m.weights[p.shard], off = p.scales), p.values)
-}
-
 //! the scratch's bytes, or the spans themselves once `b` has a buffer
-def private lay_scratch(var m : LlamaMetal; var b : Bump; ctx : int64; muls : uint64) {
+def private lay_scratch(var m : LlamaMetal; var b : MetalBump; ctx : int64; muls : uint64) {
     m.w = lay_window(b, m.shape, ctx)
     m.d = lay_step(b, m.shape)
     for (desk in m.desks) {
@@ -1317,11 +1245,11 @@ def private settle(var m : LlamaMetal; how : LlmSettings) : string {
     var why = ""
     let muls = mul_scratch_most(m.shape, m.kinds, m.table_out.fmt, m.box, why)
     if (!empty(why)) return why
-    var count = Bump()
+    var count = MetalBump()
     lay_scratch(m, count, m.shape.max_ctx, muls)
     let room = metal_device_recommended_max_working_set_size(m.k.dev)
     let row = uint64(m.shape.layers) * uint64(kv_dim(m.shape)) * 4ul
-    let fixed = file_bytes(m.file) + count.top
+    let fixed = file_bytes(m.file.weights) + count.top
     m.plan = plan_memory(
         MemCosts(max_ctx = m.shape.max_ctx, token = row, gpu_fixed = fixed, host_fixed = uint64(m.shape.max_ctx * m.shape.head) * 4ul),
         MemAsk(ctx = how.ctx > 0l ? how.ctx : AUTO, streams = how.streams > 0l ? how.streams : AUTO),
@@ -1330,35 +1258,13 @@ def private settle(var m : LlamaMetal; how : LlmSettings) : string {
     m.arena = metal_new_buffer(m.k.dev, m.plan.streams_bytes)
     m.scratch = metal_new_buffer(m.k.dev, count.top)
     if (m.arena == null || m.scratch == null) return "the GPU refused {m.plan.streams_bytes + count.top} bytes for the streams"
-    var b = Bump(buf = m.scratch)
+    var b = MetalBump(buf = m.scratch)
     lay_scratch(m, b, m.plan.ctx, muls)
     return ""
 }
 
-def private wire(var m : LlamaMetal) {
-    m.wired = metal_new_residency_set(m.k.dev)
-    return if (m.wired == null)
-    for (b in m.weights) {
-        metal_residency_set_add_buffer(m.wired, b)
-    }
-    metal_residency_set_add_buffer(m.wired, m.arena)
-    metal_residency_set_add_buffer(m.wired, m.scratch)
-    metal_residency_set_commit(m.wired)
-    metal_residency_set_request(m.wired)
-}
-
-//! the file at `path` served from this box's GPU; null = `why` says what keeps it from it
-def private note_missing(var gaps : table<KqFmt; MulHas>; plans : array<MulPlan>) {
-    for (p in plans) {
-        if (uint(p.missing) != 0u) {
-            gaps[p.fmt] = (gaps?[p.fmt] ?? MulHas()) | p.missing
-        }
-    }
-}
-
 //! what this model goes the slow way for, a line each: a kernel its weights' format has none of
 def private slow_paths(m : LlamaMetal) : array<string> {
-    var out : array<string>
     var inscope gaps : table<KqFmt; MulHas>
     for (f in m.kinds) {
         for (decode in [false, true]) {
@@ -1370,30 +1276,21 @@ def private slow_paths(m : LlamaMetal) : array<string> {
             }
         }
     }
-    let formats <- formats_of(m.file)
-    out |> reserve(length(formats) * 3 + 1)
-    for (f in formats) {
-        let name = format_name(f)
-        for (why in missing_words(gaps?[f] ?? MulHas())) {
-            out |> push("{name}: {why}")
-        }
-        if (!metal_fuses(f)) {
-            out |> push("{name}: no fused kernels for one stream's step: every layer of it runs the separate ones")
-        }
-    }
+    var out <- missing_lines(formats_of(m.file.weights), gaps)
     if (any(m.kinds) $(y) => y.gate != y.up) {
         out |> push("a layer's gate and up weights are of two formats: one stream's step runs the separate kernels")
     }
     return <- out
 }
 
+//! the file at `path` served from this box's GPU; null = `why` says what keeps it from it
 def load_llama_metal(path : string; how : LlmSettings; var why : string&) : LlamaMetal? {
     var file <- open_llama(path)
     why = refuse_file(file)
     var m = new LlamaMetal(shape = file.shape, box = box_picks())
     m.file <- file
-    if (empty(why) && needs_image(m.file)) {
-        why = serve_image(m.file, path)
+    if (empty(why) && needs_image(m.file.weights)) {
+        why = serve_image(m.file.weights, path, IMAGE)
     }
     if (empty(why)) {
         m.k <- make_kit()
@@ -1401,7 +1298,7 @@ def load_llama_metal(path : string; how : LlmSettings; var why : string&) : Llam
         why = m.k.err
     }
     if (empty(why)) {
-        why = map_weights(*m)
+        why = lay_weights(*m)
     }
     if (empty(why)) {
         why = settle(*m, how)
@@ -1415,7 +1312,7 @@ def load_llama_metal(path : string; how : LlmSettings; var why : string&) : Llam
     for (what in slow_paths(*m)) {
         log_slow_path("llama on metal", what)
     }
-    wire(*m)
+    m.wired = wire_buffers(m.k.dev, m.weights, m.arena, m.scratch)
     rope_rows(m.file, m.plan.ctx, m.cosines, m.sines)
     m.said = new LlamaText()
     m.said.said = unsafe(addr(m.file.words))
@@ -1442,19 +1339,19 @@ class LlamaFamily : LlmFamily {
     //! "" for a file of Q8_0 alone, which is read where it is mapped
     def override image_name(path : string; how : LlmSettings) : string {
         var inscope file <- open_llama(path, false)
-        return empty(file.why) && needs_image(file) ? llama_image_path(path) : ""
+        return empty(file.why) && needs_image(file.weights) ? image_path(path, IMAGE) : ""
     }
 
     def override image_ready(path : string; how : LlmSettings) : bool {
         var inscope file <- open_llama(path, false)
-        return empty(file.why) && (!needs_image(file) || image_stands(file, path))
+        return empty(file.why) && (!needs_image(file.weights) || image_stands(file.weights, path, IMAGE))
     }
 
     def override bake(path : string; how : LlmSettings) : string {
         var inscope file <- open_llama(path, false)
         let why = refuse_file(file)
         return why if (!empty(why))
-        return needs_image(file) ? bake_image(file, path) : ""
+        return needs_image(file.weights) ? bake_image(file.weights, path, IMAGE) : ""
     }
 
     def override load(path : string; how : LlmSettings; var why : string&) : LlmModel? {

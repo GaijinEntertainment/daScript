@@ -136,7 +136,8 @@ def suite_files(name : string) : array<string> {   // nolint:STYLE038 - a flat s
                     "modules/dasLLAMA/tests/test_metal_gemv_kernels.das",
                     "modules/dasLLAMA/tests/test_metal_misc_kernels.das",
                     "modules/dasLLAMA/tests/test_metal_tts_kernels.das",
-                    "modules/dasLLAMA/tests/test_metal_gemm_kernels.das", "modules/dasLLAMA/tests/test_metal_mul.das" ]
+                    "modules/dasLLAMA/tests/test_metal_gemm_kernels.das", "modules/dasLLAMA/tests/test_metal_mul.das",
+                    "modules/dasLLAMA/tests/test_weight_image.das" ]
     } elif (name == "gpu-kernels") {
         return <- [ "modules/dasLLAMA/tests/test_vulkan_kernels.das",
                     "modules/dasLLAMA/tests/test_vulkan_kernels_attn.das",
@@ -328,6 +329,7 @@ def suite_files(name : string) : array<string> {   // nolint:STYLE038 - a flat s
                     "modules/dasLLAMA/tests/test_metal_misc_kernels.das",
                     "modules/dasLLAMA/tests/test_metal_tts_kernels.das",
                     "modules/dasLLAMA/tests/test_metal_gemm_kernels.das", "modules/dasLLAMA/tests/test_metal_mul.das",
+                    "modules/dasLLAMA/tests/test_weight_image.das",
                     "modules/dasLLAMA/tests/test_model_image.das" ]
     }
     var none : array<string>
@@ -467,6 +469,7 @@ let MODULE_AREAS <- {
     "dasllama_arch_qwen2moe" => "llm", "dasllama_arch_qwen3" => "llm,vision,audio", "dasllama_arch_qwen35" => "llm,vision", "dasllama_arch_qwen4exp" => "llm,vision",
     "dasllama_arch_qwen3moe" => "llm,vision,audio", "dasllama_attn_prefill" => "llm", "dasllama_batch" => "llm",
     "dasllama_bpe" => "llm", "dasllama_safetensors" => "llm", "dasllama_gpu_resident" => "llm,audio,vision", "dasllama_gpu_tier" => "llm",
+    "dasllama_weight_file" => "llm", "dasllama_metal_memory" => "llm", "dasllama_metal_weight_image" => "llm",
     "dasllama_metal_mul" => "llm", "dasllama_metal_pick" => "llm", "dasllama_metal_formats" => "llm", "dasllama_metal_kernel_table" => "llm",
     "dasllama_kv_dtype" => "llm", "dasllama_metal_decode" => "llm", "dasllama_metal_mtp_gemma" => "llm",
     "dasllama_dflash" => "llm", "dasllama_metal_dflash" => "llm", "dasllama_vulkan_dflash" => "llm", "dasllama_cuda_dflash" => "llm",
@@ -555,6 +558,8 @@ let MODULE_WITNESSES <- {
     "dasllama_llm_adapter" => "test_scheduler.das,test_gpu_resident_llama.das,test_gpu_resident_hybrid.das,test_gpu_resident_hc.das,test_gpu_resident_qwen2.das",
     "dasllama_sampler" => "test_sampling.das,test_mtp_sampled_walk.das,test_mtp_accept_walks.das,test_scheduler.das,test_dflash_drafter.das,test_gpu_resident_gemma4_e2b.das,test_gpu_resident_llama.das,test_gpu_resident_gemma2_3.das",
     "dasllama_sampling" => "test_sampling.das,test_mtp_sampled_walk.das,test_mtp_accept_walks.das,test_scheduler.das,test_dflash_drafter.das,test_gpu_resident_gemma4_e2b.das,test_gpu_resident_llama.das,test_gpu_resident_gemma2_3.das",
+    "dasllama_weight_file" => "test_weight_image.das", "dasllama_metal_weight_image" => "test_weight_image.das",
+    "dasllama_metal_memory" => "test_weight_image.das",
     "dasllama_metal_mul" => "test_metal_mul.das", "dasllama_metal_pick" => "test_metal_mul.das",
     "dasllama_metal_formats" => "test_metal_mul.das", "dasllama_metal_kernel_table" => "test_metal_mul.das",
     "dasllama_batch" => "test_batch_decode.das,test_matmul_batch.das,test_gpu_resident_llama.das",

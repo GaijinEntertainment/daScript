@@ -10,13 +10,13 @@ def initialize(project_path : string) {
         register_native_path("dasllama_llm", "{path}", "{project_path}/dasllama_llm/{path}.das")
     }
     let llama_paths = [
-        "llama_file", "llama_metal", "llama_metal_image"
+        "llama_file", "llama_metal"
     ]
     for (path in llama_paths) {
         register_native_path("llama", "{path}", "{project_path}/llama/{path}.das")
     }
     let qwen35_paths = [
-        "qwen35_file", "qwen35_metal", "qwen35_metal_image"
+        "qwen35_file", "qwen35_metal"
     ]
     for (path in qwen35_paths) {
         register_native_path("qwen35", "{path}", "{project_path}/qwen35/{path}.das")

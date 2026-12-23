@@ -135,7 +135,7 @@ def test_qwen35_file_reads(t : T?) {
             t |> equal(f.why, "")
             t |> equal([for (y in f.layers); y.deltanet], [true, false])
             t |> equal([for (y in f.layers); y.nth], [0l, 0l])
-            let gates = f.planes[f.layers[0].v]
+            let gates = f.weights.planes[f.layers[0].v]
             t |> equal(f.layers[0].decay_first, last == "ssm_beta")
             t |> equal(gates.values, 64l * DIM, "both gates, and rows nobody reads up to the kernels' 64")
             t |> equal(gates.norm, kind == GGML_TYPE_F32)
