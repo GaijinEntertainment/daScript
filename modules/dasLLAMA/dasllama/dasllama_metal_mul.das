@@ -19,6 +19,7 @@ require dasllama/dasllama_metal_prefill public
 require dasllama/dasllama_metal_lens public   // race_stems
 require dasllama/dasllama_metal_formats public
 require dasllama/dasllama_metal_pick public
+require daslib/apply
 require daslib/enum_trait
 require dasllama/dasllama_mint_only public
 require dasllama/dasllama_par
@@ -114,6 +115,19 @@ def bind(enc : MetalComputeEncoder?; slot : int; s : MetalSpan) {
 def bind_value(enc : MetalComputeEncoder?; slot : int; v : auto(TT)) {
     var held = v
     metal_set_bytes(enc, unsafe(addr(held)), uint64(typeinfo sizeof(held)), slot)
+}
+
+//! a tuple's spans and uniforms into the slots from `slot` on
+def bind(enc : MetalComputeEncoder?; slot : int; all : auto(TT)) {
+    static_assert(typeinfo is_tuple(all), "bind takes a span or a tuple; a uniform alone goes by bind_value")
+    var at = slot
+    apply(all) $(_name, one) {
+        static_if (typeinfo stripped_typename(one) == typeinfo stripped_typename(type<MetalSpan>)) {
+            bind(enc, at++, one)
+        } else {
+            bind_value(enc, at++, one)
+        }
+    }
 }
 
 def private groups_of(n, per : int64) : uint => uint((n + per - 1l) / per)
@@ -246,21 +260,17 @@ def mul_site(p : MetalPlane; d : int64; y : MetalSpan; stride : int64) : MulSite
 //! the plane's spans from slot 0 on; the next free slot
 def bind_plane(enc : MetalComputeEncoder?; p : MetalPlane) : int {
     if (p.fmt == KqFmt.q8) {
-        bind(enc, 0, p.w)
-        bind(enc, 1, p.w)
+        bind(enc, 0, (p.w, p.w))
         return 2
     }
-    bind(enc, 0, p.tail)
-    bind(enc, 1, p.strips)
-    bind(enc, 2, p.w)
+    bind(enc, 0, (p.tail, p.strips, p.w))
     return 3
 }
 
 //! ... in the order the kernels of one to eight rows take it: a 32-block format's quants lead
 def private bind_walk(enc : MetalComputeEncoder?; p : MetalPlane) : int {
     return bind_plane(enc, p) if (!kq_dense_b32(p.fmt))
-    bind(enc, 0, p.w)
-    bind(enc, 1, p.strips)
+    bind(enc, 0, (p.w, p.strips))
     return 2
 }
 
@@ -311,10 +321,7 @@ def private row_role(f : KqFmt; d, n : int64) : KernelRole {
 def private encode_row(enc : MetalComputeEncoder?; k : MetalKit; s : MulSite; n : int64; x : MulX) {
     let c = use_cell(enc, k, s.w.fmt, row_role(s.w.fmt, s.d, n))
     let slot = bind_walk(enc, s.w)
-    bind(enc, slot, x.f32)
-    bind(enc, slot + 1, s.y)
-    bind_value(enc, slot + 2, uint(n))
-    bind_value(enc, slot + 3, uint(s.d))
+    bind(enc, slot, (x.f32, s.y, uint(n), uint(s.d)))
     go(enc, c.threads, s.d, c.per)
 }
 
@@ -331,16 +338,13 @@ def private encode_walk(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; q
     let f = s.w.fmt
     let c = use_cell(enc, k, f, walk_role(f, s.d, n, q.rows, half))
     let slot = bind_walk(enc, s.w)
-    bind(enc, slot, half ? x.half : x.f32)
-    bind(enc, slot + 1, s.y)
+    bind(enc, slot, (half ? x.half : x.f32, s.y))
     if (f == KqFmt.q8) {
         bind_value(enc, slot + 2, Q8MvArgs(ndim = uint(n), ddim = uint(s.d), nrows = uint(q.rows), xs4 = uint(n / 4l), ys = uint(s.stride)))
     } else {
         let args = KqMvArgs(ndim = uint(n), ddim = uint(s.d), ys = uint(s.stride), nr = uint(q.rows))
         if (kq_dense_b32(f)) {
-            bind_value(enc, slot + 2, uint(n))
-            bind_value(enc, slot + 3, uint(s.d))
-            bind_value(enc, slot + 4, args)
+            bind(enc, slot + 2, (uint(n), uint(s.d), args))
         } else {
             bind_value(enc, slot + 2, args)
         }
@@ -351,19 +355,14 @@ def private encode_walk(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; q
 def private encode_eight(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; s : MulSite; n : int64; x : MulX) {
     use_cell(enc, k, s.w.fmt, KernelRole.matrix8)
     if (p.x == XForm.half) {
-        bind(enc, 0, s.w.tail)
-        bind(enc, 1, s.w.strips)
-        bind(enc, 2, x.half)
+        bind(enc, 0, (s.w.tail, s.w.strips, x.half))
         bind(enc, 4, s.w.w)
     } else {
-        bind(enc, 0, s.w.strips)
-        bind(enc, 1, s.w.w)
-        bind(enc, 2, x.grouped)
+        bind(enc, 0, (s.w.strips, s.w.w, x.grouped))
         bind(enc, 4, x.sums)
     }
     bind(enc, 3, s.y)
-    bind_value(enc, 5, uint(n))
-    bind_value(enc, 6, uint(s.stride))
+    bind(enc, 5, (uint(n), uint(s.stride)))
     bind_value(enc, 19, 1u)
     go(enc, 256l, s.d, 16l)
 }
@@ -372,17 +371,11 @@ def private encode_eight(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; 
 def encode_convert(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; rows, n : int64; x : MulX) {
     if (p.x == XForm.half) {
         use_kernel(enc, k, "metal_half_rows")
-        bind(enc, 0, x.f32)
-        bind(enc, 1, x.half)
-        bind_value(enc, 2, gk_f16_rows_args(uint(rows * n)))
+        bind(enc, 0, (x.f32, x.half, gk_f16_rows_args(uint(rows * n))))
         go(enc, 64l, rows * n / 4l, 64l)
     } elif (p.x == XForm.grouped8) {
         use_kernel(enc, k, "MetalRows8Prep_metal_rows8_prep")
-        bind(enc, 0, x.f32)
-        bind(enc, 1, x.grouped)
-        bind(enc, 2, x.sums)
-        bind_value(enc, 3, uint(n))
-        bind_value(enc, 4, uint(ROWS_A_PASS))
+        bind(enc, 0, (x.f32, x.grouped, x.sums, uint(n), uint(ROWS_A_PASS)))
         go(enc, 256l, n / 32l * ROWS_A_PASS, 256l)
     }
 }
@@ -392,10 +385,7 @@ def private encode_unpack(enc : MetalComputeEncoder?; k : MetalKit; s : MulSite;
         let c = use_cell(enc, k, s.w.fmt, KernelRole.unpack_tiles)
         let at = bind_plane(enc, s.w)
         bind(enc, at, into)                     // the slots of a multiply's x and y, which it does not touch
-        bind(enc, at + 1, into)
-        bind_value(enc, at + 2, uint(n))
-        bind_value(enc, at + 3, uint(s.d))
-        bind(enc, at + 4, into)
+        bind(enc, at + 1, (into, uint(n), uint(s.d), into))
         go(enc, c.threads, n, 64l, s.d / 64l)
         return
     }
@@ -410,9 +400,8 @@ def private encode_unpack(enc : MetalComputeEncoder?; k : MetalKit; s : MulSite;
 def private encode_reduce(enc : MetalComputeEncoder?; k : MetalKit; q : MulPart; s : MulSite; part, y : MetalSpan) {
     let quads = q.rows * s.d / 4l
     use_kernel(enc, k, "metal_sk_reduce")
-    bind(enc, 0, part)
-    bind(enc, 1, y)
-    bind_value(enc, 2, SkReduceArgs(total = uint(quads), ksplit = uint(q.ways), cols4 = s.stride > s.d ? uint(s.d / 4l) : 0u, ld4 = uint(s.stride / 4l)))
+    bind(enc, 0, (part, y,
+        SkReduceArgs(total = uint(quads), ksplit = uint(q.ways), cols4 = s.stride > s.d ? uint(s.d / 4l) : 0u, ld4 = uint(s.stride / 4l))))
     go(enc, 64l, quads, 64l)
 }
 
@@ -517,16 +506,13 @@ def encode_table_rows(enc : MetalComputeEncoder?; k : MetalKit; p : MetalPlane; 
     let c = use_cell(enc, k, p.fmt, KernelRole.embed)
     var slot = 2
     if (kq_dense_b32(p.fmt)) {
-        bind(enc, 0, p.strips)
-        bind(enc, 1, p.w)
+        bind(enc, 0, (p.strips, p.w))
     } else {
         slot = bind_plane(enc, p)
     }
-    bind(enc, slot, tok)
-    bind(enc, slot + 1, x)
+    bind(enc, slot, (tok, x))
     if (p.fmt == KqFmt.q8) {
-        bind_value(enc, slot + 2, uint(dim))
-        bind_value(enc, slot + 3, scale)
+        bind(enc, slot + 2, (uint(dim), scale))
     } elif (kq_dense_b32(p.fmt)) {
         bind_value(enc, slot + 2, EmbedB32Args(dim = uint(dim), escale = scale))
     } else {
@@ -599,10 +585,9 @@ def fused_gate(enc : MetalComputeEncoder?; k : MetalKit; x, norm, normed : Metal
     let gate_tail = bind_fused(enc, 0, gate)
     let up_tail = bind_fused(enc, 1, up)
     bind_fused(enc, 2, up)
-    bind(enc, 9, x)
-    bind(enc, 10, y)
+    bind(enc, 9, (x, y))
     bind(enc, 13, norm)
-    bind(enc, 15, normed)
-    bind_value(enc, 16, KqFatArgs(n = uint(n), eps = eps, rows0 = uint(d), rows1 = uint(d), tg1 = NO_PLANE, tg2 = NO_PLANE, dd0 = gate_tail, dd1 = up_tail))
+    bind(enc, 15, (normed,
+        KqFatArgs(n = uint(n), eps = eps, rows0 = uint(d), rows1 = uint(d), tg1 = NO_PLANE, tg2 = NO_PLANE, dd0 = gate_tail, dd1 = up_tail)))
     go(enc, 256l, d, 16l)
 }
