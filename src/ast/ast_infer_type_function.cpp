@@ -563,6 +563,20 @@ namespace das {
                 }
                 return true; }, moduleName);
     }
+    ExpressionPtr InferTypes::inferInScopeOf(Function *fn, ExpressionPtr value) {
+        auto outer = make_tuple(func, das::move(local), das::move(blocks), das::move(with), das::move(assume), das::move(assumeType));
+        func = nullptr;
+        local = {};
+        blocks.clear();
+        with.clear();
+        assume = {};
+        assumeType.clear();
+        moduleScope.push_back(fn->module);
+        value = value->visit(*this);
+        moduleScope.pop_back();
+        tie(func, local, blocks, with, assume, assumeType) = das::move(outer);
+        return value;
+    }
     ExpressionPtr InferTypes::expandDefaultArgument(Function *fn, size_t index, const LineInfo &at) {
         auto value = fn->arguments[index]->init->clone();
         stampMissingAt(value, at);
@@ -573,9 +587,10 @@ namespace das {
                       at, CompilationError::not_resolved_yet_argument_type);
                 return nullptr;
             }
-            value = value->visit(*this);
+            value = inferInScopeOf(fn, value);
             if (!value->type) reportAstChanged();
         }
+        bindNames(value);
         if (value->type && value->type->baseType == Type::fakeLineInfo) {
             value->at = at;
         }

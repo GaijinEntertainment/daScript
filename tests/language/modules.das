@@ -265,3 +265,28 @@ def test_alias_of_struct_with_a_twin_name(t : T?) {
     let seven = SharedAl(7)
     t |> equal(seven.v, 7)
 }
+
+struct DefaultSources {
+    default_source : int = 21
+}
+
+def default_from_call() : int => 23
+
+def default_target(x : int) : int => x + 24
+
+[test(description = "a default argument reads names where it is declared, not at the call")]
+def test_default_argument_keeps_its_own_names(t : T?) {
+    let sources = DefaultSources()
+    with (sources) {
+        t |> equal(default_reads_global(), 11)
+        t |> equal(default_of_generic([key = 1]), 11)
+    }
+    let default_source = 31
+    t |> equal(default_reads_global(), 11)
+    t |> equal(default_of_generic(1), 11)
+    t |> equal(default_of_generic([key = 1]), 11)
+    t |> equal(default_calls_function(), 13)
+    t |> equal(default_address(), 14)
+    t |> equal(default_source, 31)
+    t |> equal(__::default_from_call() + __::default_target(0), 47)
+}

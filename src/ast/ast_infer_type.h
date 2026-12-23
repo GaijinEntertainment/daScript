@@ -580,6 +580,7 @@ namespace das {
         bool findPipedNamedLanding(Function *pFn, const vector<TypeDeclPtr> &nonNamedTypes, const vector<MakeFieldDeclPtr> &arguments, bool inferAuto, int &blockParam, int &padCount) const;
         void findMatchingPipedNamedFunctionsAndGenerics(MatchingFunctions &resultFunctions, MatchingFunctions &resultGenerics, const string &name, const vector<TypeDeclPtr> &nonNamedTypes, const vector<MakeFieldDeclPtr> &arguments, bool visCheck, das_hash_map<Function *, pair<int, int>> &landing) const;
         ExpressionPtr tryPipedNamedCallPadding(ExprNamedCall *expr, const vector<TypeDeclPtr> &nonNamedTypes, MatchingFunctions &ambiguousFunctions);
+        ExpressionPtr inferInScopeOf(Function *fn, ExpressionPtr value);
         ExpressionPtr expandDefaultArgument(Function *fn, size_t index, const LineInfo &at);
         bool expandDefaultArguments(Function *fn, size_t from, size_t to, const LineInfo &at, vector<ExpressionPtr> &arguments);
         vector<ExpressionPtr> demotePipedNamedCallArguments(ExprNamedCall *expr, const FunctionPtr &pFn, int blockParam);
@@ -689,6 +690,7 @@ namespace das {
         const Expression *pendingDotQualifier = nullptr;
         const Expression *pendingMethodCallee = nullptr;
 
+        void bindNames(Expression *expr) const;
         ExpressionPtr promoteToProperty(ExprVar *expr, ExpressionPtr right);
         struct PropertyProbe {
             string  fnName;
