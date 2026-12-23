@@ -21,7 +21,6 @@ built-in leak-detection mechanism.
    utils/ast_verify.rst
    utils/das_fmt.rst
    utils/gen1_to_gen2.rst
-   utils/fix_lint_errors.rst
    utils/daspkg.rst
    utils/benchctl.rst
    utils/aot.rst

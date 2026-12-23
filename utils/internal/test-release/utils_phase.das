@@ -62,8 +62,6 @@ def public utils_checks() : array<ToolCheck> {
         ToolCheck(name = "benchctl.exe/query", argv <- ["@EXE:benchctl@", "--", "query", "--db", "@OUT@/bench.db"], want <- ["no results"]),
         ToolCheck(name = "aot/emit", argv <- ["@DASLANG@", "utils/aot/main.das", "--", "-aot", "examples/hello_world.das", "@OUT@/hello.cpp"],
             want <- ["Aot to "]),
-        ToolCheck(name = "fix-lint-errors/help", argv <- ["@DASLANG@", "utils/fix-lint-errors/main.das", "--", "-?"],
-            want <- ["Auto-fixer for mechanical lint rules"]),
         // --- agent-facing tooling ---------------------------------------------------------
         ToolCheck(name = "lsp/validate", argv <- ["@DASLANG@", "utils/lsp/subtools/validate.das", "--", "utils/mcp/tests/_fixture_error.das"],
             want <- ["\"ok\":false", "\"code\":\"30343\""]),

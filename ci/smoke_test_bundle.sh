@@ -84,7 +84,6 @@ COMPILE_TESTS=(
     "daspkg|utils/daspkg/main.das"
     "daspkg-index-compile|utils/daspkg/index_compile.das"
     "detect-dupe|utils/detect-dupe/main.das"
-    "fix-lint-errors|utils/fix-lint-errors/main.das"
     "gen1-to-gen2|utils/gen1-to-gen2/main.das"
     "jobque-timeline|utils/jobque-timeline/main.das"
     "lint|utils/lint/main.das"
