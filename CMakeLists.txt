@@ -2167,8 +2167,8 @@ install(DIRECTORY ${PROJECT_SOURCE_DIR}/nano/
         # REVIEW.md and ARCHITECTURE.md review and describe changes to this repo's
         # copy of nano; an SDK carries the library, not the process of changing it.
         # (REVIEW.das is not matched by any pattern above, so it never ships either.)
-        REGEX "/REVIEW\\.md$" EXCLUDE
-        REGEX "/ARCHITECTURE\\.md$" EXCLUDE
+        REGEX "/REVIEW[A-Za-z_]*\\.md$" EXCLUDE
+        REGEX "/ARCHITECTURE[A-Za-z_]*\\.md$" EXCLUDE
 )
 # The shared runtime sources nano compiles. They live under src/, which the SDK
 # otherwise does not carry; nano/CMakeLists.txt names them one by one, and
@@ -2548,9 +2548,9 @@ install(DIRECTORY ${PROJECT_SOURCE_DIR}/examples/
     PATTERN "*.shared_module" EXCLUDE
     # rule documents are repo-internal and never install; the terminal manifest
     # check below fatals on any that slip through
-    PATTERN "REVIEW.md" EXCLUDE
+    PATTERN "REVIEW*.md" EXCLUDE
     PATTERN "REVIEW.das" EXCLUDE
-    PATTERN "ARCHITECTURE.md" EXCLUDE
+    PATTERN "ARCHITECTURE*.md" EXCLUDE
     # soundfonts are fetched locally and carry unclear redistribution terms —
     # they must never ride into a release bundle
     PATTERN "*.sf2" EXCLUDE

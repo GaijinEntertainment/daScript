@@ -37,6 +37,8 @@ checklist is `REVIEW.md` beside this file. The engine these programs drive is do
 - `wasm/dlim_config/` - a wasm-only program: prints the running build's DlimConfiguration JSON.
   `wasm/mint_models.py` - the deploy's staging step for a browser example's model set.
   `wasm/run_node.js` - runs the wasm64 engine host under node.
+  `wasm/host_layout.das` - writes the C++ that checks the AOT generator's type sizes against
+  wasm64. `ARCHITECTURE_WASM.md` covers this program and `dlim_config/`.
 - `library/` - the engine behind a C ABI, for a host that is not daslang: `dasllama_lib.das` is
   the library (flat `[export_c]` entry points over the facade, four surfaces - text completion,
   speech to text, translation and speech synthesis; their state is the engine's `dasllama/dasllama_host`), and `main.c`,
@@ -165,12 +167,6 @@ set is read (the three pages share one store, so each sweeps only the keys under
 models path); a browser without the store fetches every time. The configuration the mint bakes against comes from the wasm build
 itself: `wasm/dlim_config/` is cross-compiled and run under node in the deploy, because an image
 is keyed by the build's identity and a set minted for a previous build is declined by the next.
-
-### The wasm64 build's configuration probe {#dlim-config-probe}
-
-`wasm/dlim_config/main.das` prints `dlim_config_json(dlim_config_current())` and nothing else.
-Its `.das_package` disables the GPU tiers exactly as the browser examples' do, so the
-configuration it prints is the one their programs run with.
 
 ### Parrot's take {#the-take}
 
