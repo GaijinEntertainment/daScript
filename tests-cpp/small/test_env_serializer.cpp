@@ -208,12 +208,14 @@ TEST_CASE("module reset: the debugger installs again after a reset") {
     }
 }
 
-// MUST BE THE LAST TEST CASE IN THIS FILE: compiling the debugger promotes
-// daslib/debug into the environment, and from then on every compile in this
-// process runs with module-cache serialization force-disabled (that's the semantic —
-// the debugger installs into the environment). Any case after this one would
-// see its stream dropped.
+namespace {
+struct RemovePromotedDebugger {
+    ~RemovePromotedDebugger () { Module::Reset(true); }
+};
+}
+
 TEST_CASE("env serializer: debugger requirement disables read AND write") {
+    RemovePromotedDebugger removeOnExit;
     SerializationStorageVector writeStorage;
     SerializationStorageVector readStorage;
     // both installed, debugger listed in req (cold environment): the filename match
