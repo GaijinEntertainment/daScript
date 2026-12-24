@@ -67,6 +67,15 @@ def test_mem_plan_auto(t : T?) {
     t |> equal(tight.checkpoints, 2l, "a typed context stays, auto gives up checkpoints")
 }
 
+[test(description = "Auto keeps a tenth of the card free, and none where the home kept its own share already: a model that nearly fills the card is served")]
+def test_mem_plan_spared(t : T?) {
+    let ask = MemAsk(streams = 1l, checkpoints = 0l)
+    refuses(t, plan_memory(RECR, ask, MemBox(gpu = 17ul * GB, host = 64ul * GB)), "a tenth kept free")
+    let p = plan_memory(RECR, ask, MemBox(gpu = 17ul * GB, host = 64ul * GB, spared = true))
+    t |> equal(p.why, "")
+    t |> success(p.gpu_bytes > 16ul * GB && p.gpu_bytes <= 17ul * GB, "within the card")
+}
+
 [test(description = "A plan whose counts each fit and whose product is past 64 bits is refused as too big, with a typed context and with auto")]
 def test_mem_plan_product_past_64_bits(t : T?) {
     let wide = MemCosts(max_ctx = 268435456l, token = 65536ul)
