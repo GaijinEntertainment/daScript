@@ -191,8 +191,8 @@ the function as an annotation of its own; `nodiscard` and `deprecated` are repor
 and lint, which run before any rewrite (`ARCHITECTURE.md#lint-before-rewrites`); `no_lint`,
 `arch` and `marker` are read by lint, by tools and by the coverage macro, which instruments
 during inference. `sideeffects` is not on the list: it says a call must stay, and a spliced
-body is ordinary code the optimizer may remove. The second list is `jit` and `hint`. They are
-left out because they mark the hot functions for a back
+body is ordinary code the optimizer may remove. The second list is `jit`, `hint` and
+`unsafe_deref`. They are left out because they mark the hot functions for a back
 end and no macro reads the body they sit on: a gate that took them would keep the rewrites out
 of exactly the code they are for. The heuristic splice tier of the inliner has its own list
 (`macroAnnotation`), the first list alone, for the callee and for the caller: a splice brings reference locals into the caller, and

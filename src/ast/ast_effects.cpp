@@ -62,7 +62,7 @@ namespace das {
             if ( !ann->annotation ) continue;
             auto & name = ann->annotation->name;
             if ( leavesShapeAlone(name) ) continue;
-            if ( alsoHotMarks && (name=="jit" || name=="hint") ) continue;
+            if ( alsoHotMarks && (name=="jit" || name=="hint" || name=="unsafe_deref") ) continue;
             return &*ann->annotation;
         }
         return nullptr;

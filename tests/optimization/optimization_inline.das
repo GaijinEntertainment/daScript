@@ -1538,6 +1538,15 @@ def target_unroll_in_hint_function() : int {
     return s
 }
 
+[export, unsafe_deref]
+def target_unroll_in_unsafe_deref_function() : int {
+    var s = g_unroll
+    for (i in range(4)) {
+        s += i
+    }
+    return s
+}
+
 [export, nodiscard]
 def target_unroll_in_nodiscard_function() : int {
     var s = g_unroll
@@ -1683,7 +1692,7 @@ def target_trailing_return_keep_unsafe(x : int) : int {
 
 def has_loop(body : string) : bool => has(body, "for (") || has(body, "for [")
 
-[test(description = "a for loop over a constant range, an array literal of constants or a fixed array becomes one copy of its body a pass while passes times body statements fits loop_unroll_cost; a loop of one pass or under [unroll] always does, a loop of no passes goes away, and a function that carries [hint] or [jit] unrolls like a plain one")]
+[test(description = "a for loop over a constant range, an array literal of constants or a fixed array becomes one copy of its body a pass while passes times body statements fits loop_unroll_cost; a loop of one pass or under [unroll] always does, a loop of no passes goes away, and a function that carries [hint], [jit], [unsafe_deref] or [nodiscard] unrolls like a plain one")]
 def test_loop_unroll_fired(t : T?) {
     ast_gc_guard() {
         t |> run("four passes of one statement over a constant range") @(t : T?) {
@@ -1730,8 +1739,9 @@ def test_loop_unroll_fired(t : T?) {
                 t |> equal(count_of(b, "s +="), 4, "{name}, one copy a pass: {b}")
             }
         }
-        t |> run("a [hint], [jit] or [nodiscard] function unrolls like a plain one") @(t : T?) {
+        t |> run("a hot-marked or a [nodiscard] function unrolls like a plain one") @(t : T?) {
             for (name in ["target_unroll_in_hint_function", "target_unroll_in_jit_function",
+                    "target_unroll_in_unsafe_deref_function",
                     "target_unroll_in_nodiscard_function"]) {
                 let b = body_of(t, name)
                 t |> success(!has_loop(b), "{name} unrolled: {b}")
