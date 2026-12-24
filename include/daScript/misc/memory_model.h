@@ -46,6 +46,7 @@ namespace das {
         ~Deck ( ) {
             das_aligned_free16(data);
             das_aligned_free16(bits);
+            das_aligned_free16(gc_bits);
             if ( next ) delete next;
         }
         bool isBacked() const { return data && bits; }
@@ -55,17 +56,16 @@ namespace das {
             allocated = 0;
             if ( next ) next->reset();
         }
-        void beforeGC() {
+        bool beforeGC() {
             auto total_bytes = total / 32 * 4;
-            if ( total_bytes ) {
+            if ( total_bytes && !gc_bits ) {
                 gc_bits = (uint32_t*) allocateHeapMemory(total_bytes);
-                memset ( gc_bits, 0, total_bytes);
-            } else {
-                gc_bits = nullptr;
+                if ( !gc_bits ) return false;
             }
+            if ( total_bytes ) memset ( gc_bits, 0, total_bytes);
             look = 0;
             gc_allocated = 0;
-            if ( next ) next->beforeGC();
+            return !next || next->beforeGC();
         }
         void afterGC() {
             auto total_bytes = total / 32 * 4;
@@ -210,10 +210,11 @@ namespace das {
             }
             return false;
         }
-        void beforeGC() {
+        bool beforeGC() {
             for ( int i=0; i!=DAS_MAX_SHOE_CUNKS; ++i ) {
-                if ( chunks[i] ) chunks[i]->beforeGC();
+                if ( chunks[i] && !chunks[i]->beforeGC() ) return false;
             }
+            return true;
         }
         // src/misc/ARCHITECTURE_HEAP.md#empty-deck-release
         void dropEmptyDecks ( DeckRelease release ) {

@@ -62,8 +62,7 @@ namespace das {
     PersistentHeapAllocator::PersistentHeapAllocator() {}
 
     bool PersistentHeapAllocator::mark() {
-        model.shoe.beforeGC();
-        return true;
+        return model.shoe.beforeGC();
     }
 
     bool PersistentHeapAllocator::mark ( char * ptr, uint64_t len ) { return model.mark(ptr,len); }
@@ -404,8 +403,7 @@ namespace das {
     bool PersistentStringAllocator::mark ( char * ptr, uint64_t len ) { return model.mark(ptr,len); }
 
     bool PersistentStringAllocator::mark() {
-        model.shoe.beforeGC();
-        return true;
+        return model.shoe.beforeGC();
     }
 
     void PersistentStringAllocator::sweep() {
