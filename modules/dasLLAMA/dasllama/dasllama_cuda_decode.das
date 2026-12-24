@@ -1025,7 +1025,7 @@ def cud_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidd
     r.attn = cud_dev_zeroed(qd * 4l * nb)
     r.attn_nsplit = crd_attn_nsplit(n_heads, kv_dim, head_size, dt)
     r.unsplit_on = r.attn_nsplit > 1l
-    r.attn_cnt_off = n_heads * max(r.attn_nsplit, CRD_TILE_SPLIT_MAX) * (head_size + 2l) * nb   // the pieces of every row; a counter a (row, kv head, slab) group past them
+    r.attn_cnt_off = n_heads * max(r.attn_nsplit, FA_DEC_SPLIT_MAX) * (head_size + 2l) * nb   // the pieces of every row; a counter a (row, kv head, slab) group past them
     r.attn_part = cud_dev_zeroed((r.attn_cnt_off + n_heads * nb) * 4l)
     r.ar_cnt = cud_dev_zeroed(16l)
     r.aq = cud_dev_zeroed(qd * nb)
@@ -1925,7 +1925,7 @@ def private crd_knobs_say(r : CudRdec) {
         tile += served ? 1l : 0l
         far += served && flat ? 1l : 0l
     }
-    cuda_attn_knobs_say(g_env_vulkan, tile, far, wide, CRD_TILE_SPLIT_MAX)
+    cuda_attn_knobs_say(g_env_vulkan, tile, far, wide, FA_DEC_SPLIT_MAX)
     cuda_moe_fp4_rows_say(g_env_vulkan, fp4)
     cuda_moe_gu_say(g_env_vulkan, gu)
     crd_env_knobs_say()
@@ -3263,7 +3263,6 @@ def private crd_token_kv(r : CudRdec; var s : void?; l : int64; L : CudLayer; km
     }
 }
 
-let private CRD_TILE_SPLIT_MAX = 128l     //! the tile form's key pieces a (K/V head, q tile), at most: the partials plane sizes to it
 let private CRD_TILE_ROWS_SPLIT = 64l     //! ... and the most a same-slab verify's rows take
 let private CRD_TILE_FLAT_ROWS = 4l       //! the fewest rows the tile form takes on a flat layer: under them the row form's own pieces are as fast
 let private CRD_TILE_WINDOW_ROWS = 6l     //! ... and on a windowed layer, whose few keys the row form walks in one launch where the tile form adds its combine
@@ -3303,10 +3302,10 @@ def private crd_tile_enc(var s : void?; hs : int64; bufs : uint64[5]; var pc : F
 def private crd_tile_pieces(far : CrdFar; sms, groups, window : int64) : int64 {
     return fa_dec_pieces(2l * sms, groups, CRD_TILE_ROWS_SPLIT, window) if (far == CrdFar.row)
     let knob = g_env_vulkan.cuda_attn_tile_pieces
-    return fa_dec_window_pieces(min(knob, CRD_TILE_SPLIT_MAX), window) if (knob > 0l)
-    return fa_dec_pieces(2l * sms, groups, CRD_TILE_SPLIT_MAX, window) if (far == CrdFar.deep)
-    return fa_dec_pieces(sms, groups, CRD_TILE_SPLIT_MAX, window) if (far == CrdFar.full)
-    return fa_dec_pieces(sms / 2l, groups, CRD_TILE_SPLIT_MAX, window)
+    return fa_dec_window_pieces(min(knob, FA_DEC_SPLIT_MAX), window) if (knob > 0l)
+    return fa_dec_pieces(2l * sms, groups, FA_DEC_SPLIT_MAX, window) if (far == CrdFar.deep)
+    return fa_dec_pieces(sms, groups, FA_DEC_SPLIT_MAX, window) if (far == CrdFar.full)
+    return fa_dec_pieces(sms / 2l, groups, FA_DEC_SPLIT_MAX, window)
 }
 
 [arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
@@ -4179,12 +4178,6 @@ def private crd_graph_key(cmd : CrdCmd; seg, nrows, region : int64; logits_on, g
 }
 
 let CUDA_ATTN_TILE_FAR_UNPINNED = -1l   //! `set_cuda_attn_tile_far_pin` with it: the environment's value
-let private CRD_FAR_KEYS = 2048l        //! the far count the driver picks: the row's keys from which the tile form leads on an RTX 5060 Ti (36 SMs)
-let private CRD_FAR_KEYS_WIDE = 128l    //! ... and on a device of `CRD_FAR_WIDE_SMS` SMs or more (an RTX PRO 6000 Blackwell, 188)
-let private CRD_FAR_WIDE_SMS = 64
-let private CRD_FAR_FULL_KEYS = 32l     //! the keys an SM (a K/V head's rows counted each) from which the far row's pieces fill every SM
-let private CRD_FAR_DEEP_KEYS = 384l    //! ... and from which a second piece an SM pays under a head of 256 or wider
-let private CRD_FAR_DEEP_KEYS_NARROW = 64l   //! ... and under a narrower head, whose blocks an SM runs two of from the first
 
 var private g_cuda_attn_tile_far_pin = CUDA_ATTN_TILE_FAR_UNPINNED   //! a test's pin over DASLLAMA_CUDA_ATTN_TILE_FAR
 
@@ -4201,14 +4194,14 @@ def public cuda_attn_tile_far_pin() : int64 => g_cuda_attn_tile_far_pin
 [arch(at="../ARCHITECTURE_GPU_VULKAN_ATTN.md#decode-far-row")]
 def private crd_far_row(r : CudRdec; cmd : CrdCmd; nrows, cnt : int64) : CrdFar {
     let knob = g_cuda_attn_tile_far_pin != CUDA_ATTN_TILE_FAR_UNPINNED ? g_cuda_attn_tile_far_pin : g_env_vulkan.cuda_attn_tile_far
-    let far_keys = knob >= 0l ? knob : (g_cud.sm_count >= CRD_FAR_WIDE_SMS ? CRD_FAR_KEYS_WIDE : CRD_FAR_KEYS)
+    let far_keys = knob >= 0l ? knob : (g_cud.sm_count >= FA_FAR_WIDE_SMS ? FA_FAR_KEYS_WIDE : FA_FAR_KEYS)
     return CrdFar.row if (cmd != CrdCmd.token || nrows != 1l || far_keys <= 0l || cnt < far_keys)
     let l = crd_far_layer(r)
     return CrdFar.row if (l < 0l)
     let L & = unsafe(r.layers[l])
     let sm_keys = cnt * (L.kvd / L.hs) / max(int64(g_cud.sm_count), 1l)
-    return CrdFar.deep if (sm_keys >= (L.hs >= 256l ? CRD_FAR_DEEP_KEYS : CRD_FAR_DEEP_KEYS_NARROW))
-    return sm_keys >= CRD_FAR_FULL_KEYS ? CrdFar.full : CrdFar.half
+    return CrdFar.deep if (sm_keys >= (L.hs >= 256l ? FA_FAR_DEEP_KEYS : FA_FAR_DEEP_KEYS_NARROW))
+    return sm_keys >= FA_FAR_FULL_KEYS ? CrdFar.full : CrdFar.half
 }
 
 //! the model's first flat layer the decode tile's stamps serve for one row; -1 with none, where the far row's graph would be the

@@ -4862,6 +4862,22 @@ def fa_dec_window_pieces(pieces, window : int64) : int64 {
 def fa_dec_pieces(budget, groups, cap : int64; window : int64 = 0l) : int64
     => fa_dec_window_pieces(clamp(budget / max(groups, 1l), 1l, cap), window)
 
+let FA_DEC_SPLIT_MAX = 128l       //! the tile form's key pieces a (K/V head, q tile), at most: a CUDA driver's partials plane sizes to it
+let FA_FAR_KEYS = 2048l        //! the keys of a one-row step from which the tile form leads on an RTX 5060 Ti (36 SMs)
+let FA_FAR_KEYS_WIDE = 128l    //! ... and on a device of `FA_FAR_WIDE_SMS` SMs or more (an RTX PRO 6000 Blackwell, 188)
+let FA_FAR_WIDE_SMS = 64
+let FA_FAR_FULL_KEYS = 32l     //! the keys an SM (a K/V head's rows counted each) from which the far row's pieces fill every SM
+let FA_FAR_DEEP_KEYS = 384l    //! ... and from which a second piece an SM pays under a head of 256 or wider
+let FA_FAR_DEEP_KEYS_NARROW = 64l   //! ... and under a narrower head, whose blocks an SM runs two of from the first
+
+//! the key pieces of a CUDA step of one row that takes the decode tile over `keys` keys of flat layers; 0 = the row form leads there
+def fa_dec_far_pieces(keys, kv_heads, kv_mul, hs, sms : int64) : int64 {
+    return 0l if (keys < (sms >= int64(FA_FAR_WIDE_SMS) ? FA_FAR_KEYS_WIDE : FA_FAR_KEYS))
+    let sm_keys = keys * kv_heads / max(sms, 1l)
+    let deep = hs >= 256l ? FA_FAR_DEEP_KEYS : FA_FAR_DEEP_KEYS_NARROW
+    return fa_dec_pieces(sm_keys >= deep ? 2l * sms : sm_keys >= FA_FAR_FULL_KEYS ? sms : sms / 2l, fa_dec_groups(kv_heads, 1l, kv_mul), FA_DEC_SPLIT_MAX)
+}
+
 //! an indexer layer's window attention that gathers: a workgroup a (row, K/V head), its tile's rows the K/V head's query
 //! heads (they share the row's picks), its keys the cells of the row's listed blocks (`QsaListT`) - eight blocks a step,
 //! staged from the K mirror, then the V mirror, into the workgroup's memory for the fragments to load. A row's cost is its
