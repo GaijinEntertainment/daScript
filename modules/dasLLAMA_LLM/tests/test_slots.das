@@ -200,3 +200,21 @@ def test_slots_make_room(t : T?) {
     sort(left)
     t |> equal(left, [20l, 80l, 100l])
 }
+
+[test(description = "A long prompt cancelled half way and asked again goes on in place, and the other conversation stays whole")]
+def test_slots_cancelled_prompt(t : T?) {
+    for (any_row in [true, false]) {
+        var inscope b <- any_row ? dense(2l) : stateful(2l, 2l)
+        var inscope mine <- toks(1l, 300l)
+        turn(b, 1l, mine, toks(3l, 10l))
+        var inscope long <- toks(2l, 800l)
+        let first = opens(b, 2l, long)
+        feed_prompt(b.slots[first.slot], 500l, array<KeepAt>())
+        end_stream(b, 2l, StreamEnd(keep = true, head = "cancelled"))
+        let again = opens(b, 3l, long)
+        t |> equal([again.answer.cached, again.slot], [500l, first.slot], "any row {any_row}")
+        mine |> push_from(toks(3l, 10l))
+        mine |> push(5l)
+        t |> equal(best_opening(b, mine).rows, 310l, "any row {any_row}: the other one")
+    }
+}
