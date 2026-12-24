@@ -825,6 +825,7 @@ class public AotDebugInfoHelper {
     private info2Name  = new DebugVarCache()
     private info2TypeName = new DebugVarCache()
     private annInfoNames : table<string; string>
+    emit_defaults : bool
     helper : DebugInfoHelper? = new DebugInfoHelper(uninitialized)
     cross_platform : bool = false
     def operator delete {
@@ -1001,7 +1002,20 @@ class public AotDebugInfoHelper {
             let fldAnnRef = fld.annotation_argument_count > 0u ? ", {structInfoName(info)}_field_{fi}_ann, {int(fld.annotation_argument_count)}u" : ""
             let fldInfo = describeCppVarInfo(structInfoCppName(info), fld, suffix)
             let fldName = "{structInfoName(info)}_field_{fi}"
-            write(*writer, "VarInfo {fldName} =  \{ {fldInfo}{fldAnnRef} \};\n");
+            let init = "\{ {fldInfo}{fldAnnRef} \}"
+            if (emit_defaults && (fld.flags.hasInitValue || fld.flags.defaultStruct)) {
+                write(*writer, "VarInfo {fldName} = []() \{ VarInfo v = {init}; ")
+                if (fld.basicType == Type.tString) {
+                    write(*writer, "v.sValue = (char *) \"{c_literal(fld.sValue)}\"; ")
+                } else {
+                    let b = *unsafe(addr<uint4 const?>(fld.value))
+                    write(*writer, "const uint32_t bits[] = \{ {b.x:d}u, {b.y:d}u, ")
+                    write(*writer, "{b.z:d}u, {b.w:d}u \}; memcpy(&v.value, bits, sizeof(bits)); ")
+                }
+                write(*writer, "return v; \}();\n")
+            } else {
+                write(*writer, "VarInfo {fldName} =  {init};\n")
+            }
         }
         let fields = (each(range(info.count))
             ._select("&{structInfoName(info)}_field_{_}")
@@ -1152,7 +1166,7 @@ class public AotDebugInfoHelper {
                 write(writer, "nullptr");
             }
             write_sep();
-            write(writer, "{unsafe(reinterpret<int>(info.flags))}")
+            write(writer, "{int(emitted_type_flags(info.flags, emit_defaults)):d}")
             write_sep();
 
             var info_size = "{info.size:d}"
@@ -4359,6 +4373,7 @@ def private aotEmitStruct(ps : Structure?;
 
 def public dumpDependencies(program : ProgramPtr; var aotVisitor : CppAot?; prune_to_used : bool = false) {
     //! Writes forward declarations and dependent type/function definitions for AOT output.
+    aotVisitor.helper.emit_defaults = explicit_rtti(program.get_ptr())
     buildStructEnumCollisions(program);
     var utm = new UseTypeMarker(program := program);
     make_visitor(*utm) $(adapter) {

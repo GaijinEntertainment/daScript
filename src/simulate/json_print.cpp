@@ -6,26 +6,106 @@
 
 namespace das {
 
+    static bool hasCustomDefaults ( const StructInfo * st ) {
+        return (st->flags & (StructInfo::flag_class | StructInfo::flag_preserveFields)) != 0;
+    }
+
+    static bool usesStructDefaults ( const VarInfo & field ) {
+        return field.type == Type::tStructure && !field.dimSize && field.structType
+            && !hasCustomDefaults(field.structType)
+            && ((field.flags & TypeInfo::flag_defaultStruct)
+                || ((field.flags & TypeInfo::flag_defaultZero) && !field.structType->init_mnh));
+    }
+
+    static bool overridden ( const VarInfo * parent, uint32_t index ) {
+        if ( !parent || index >= sizeof(parent->value) * 8 ) return false;
+        return (((const uint8_t *)&parent->value)[index / 8] & (1u << (index % 8))) != 0;
+    }
+
+    // src/simulate/ARCHITECTURE.md#json-default-omission
+    static bool matchesDefault ( const char * data, const VarInfo & field ) {
+        for ( uint32_t i = 0; i < field.annotation_argument_count; ++i ) {
+            const auto & arg = field.annotation_arguments[i];
+            if ( arg.type == Type::tBool && arg.bValue && strcmp(arg.name, "always") == 0 ) return false;
+        }
+        if ( field.dimSize || (field.flags & TypeInfo::flag_refValue) ) return false;
+        if ( usesStructDefaults(field) ) {
+            auto st = field.structType;
+            for ( uint32_t i = 0; i != st->count; ++i ) {
+                auto member = st->fields[i];
+                if ( overridden(&field, i) || !matchesDefault(data + member->offset, *member) ) return false;
+            }
+            return true;
+        }
+        const bool zero = (field.flags & TypeInfo::flag_defaultZero) != 0;
+        if ( !zero && !(field.flags & TypeInfo::flag_hasInitValue) ) return false;
+        switch ( field.type ) {
+            case Type::tArray: return zero && ((const Array *)data)->size == 0;
+            case Type::tTable: return zero && ((const Table *)data)->size == 0;
+            case Type::tString: {
+                auto value = *(char * const *)data;
+                auto initial = zero ? nullptr : field.sValue;
+                return strcmp(value ? value : "", initial ? initial : "") == 0;
+            }
+            case Type::tBool:
+            case Type::tInt8: case Type::tUInt8: case Type::tInt16: case Type::tUInt16:
+            case Type::tInt: case Type::tUInt: case Type::tInt64: case Type::tUInt64:
+            case Type::tBitfield: case Type::tBitfield8: case Type::tBitfield16: case Type::tBitfield64:
+            case Type::tEnumeration: case Type::tEnumeration8: case Type::tEnumeration16: case Type::tEnumeration64:
+            case Type::tFloat: case Type::tDouble:
+            case Type::tInt2: case Type::tInt3: case Type::tInt4:
+            case Type::tUInt2: case Type::tUInt3: case Type::tUInt4:
+            case Type::tFloat2: case Type::tFloat3: case Type::tFloat4:
+            case Type::tRange: case Type::tURange: case Type::tRange64: case Type::tURange64:
+                return field.size && field.size <= sizeof(field.value)
+                    && memcmp(data, &field.value, field.size) == 0;
+            default: return false;
+        }
+    }
+
     struct JsonWriter : DataWalker {
-        JsonWriter () { ss << FIXEDFP; }
+        explicit JsonWriter ( JsonPrintFlags flags )
+            : omitDefaults((uint32_t(flags) & uint32_t(JsonPrintFlags::omit_defaults)) != 0) { ss << FIXEDFP; }
+        const bool omitDefaults;
+        bool skipNext = false;
+        bool preserve = false;
+        using DataWalker::walk;
+        // src/simulate/ARCHITECTURE.md#json-default-omission
+        void walk ( char * data, TypeInfo * type ) override {
+            if ( skipNext ) {
+                skipNext = false;
+                return;
+            }
+            const bool outer = preserve;
+            if ( omitDefaults && (type->dimSize || type->type == Type::tTuple || type->type == Type::tVariant
+                    || (type->type == Type::tStructure && type->structType && hasCustomDefaults(type->structType))) )
+                preserve = true;
+            DataWalker::walk(data, type);
+            preserve = outer;
+        }
         TextWriter ss;
         bool enumAsInt = false;
         bool unescape = false;
         bool embed = false;
         bool optional = false; // if true, we do not write zero values, only non-zero ones
         bool inTableKey = false; // vec/range emit as array form here to fit inside the outer "..." quote
-        vector<bool> ignoreNextFields;
-        vector<bool> anyStructFields;
+        struct Frame {
+            const VarInfo * parent;
+            uint32_t index;
+            bool any;
+            bool preserveMembers;
+        };
+        vector<Frame> frames;
+        const VarInfo * nested = nullptr;
     // data structures
         virtual void beforeStructure ( char *, StructInfo * ) override {
             ss << "{";
-            anyStructFields.push_back(false);
+            frames.push_back({nested, 0, false, preserve});
+            nested = nullptr;
         }
         virtual void afterStructure ( char *, StructInfo * ) override {
             ss << "}";
-            if (!anyStructFields.empty()) {
-                anyStructFields.pop_back();
-            }
+            frames.pop_back();
         }
         virtual void beforeStructureField ( char * /*ps*/, StructInfo *si, char * pf, VarInfo * vi, bool ) override {
             enumAsInt = false;
@@ -59,7 +139,17 @@ namespace das {
                     ignoreNextField = true;
                 }
             }
-            if ( optional && !ignoreNextField ) {
+            auto & frame = frames.back();
+            const uint32_t index = frame.index++;
+            if ( omitDefaults && !preserve && !ignoreNextField ) {
+                const bool keep = overridden(frame.parent, index);
+                ignoreNextField = !keep && matchesDefault(pf, *vi);
+                if ( !ignoreNextField && vi->type == Type::tStructure ) {
+                    if ( !keep && usesStructDefaults(*vi) ) nested = vi;
+                    else preserve = true;
+                }
+            }
+            if ( !omitDefaults && optional && !ignoreNextField ) {
                 if ( vi->type==Type::tInt || vi->type==Type::tUInt ) {
                     auto val = *((uint32_t *)pf);
                     ignoreNextField = val == 0;
@@ -96,26 +186,18 @@ namespace das {
                 }
             }
             if ( !ignoreNextField ) {
-                if ( anyStructFields.back() ) ss << ",";
+                if ( frame.any ) ss << ",";
                 ss << "\"" << name << "\":";
-                anyStructFields.back() = true;
+                frame.any = true;
             }
-            ignoreNextFields.push_back(ignoreNextField);
-        }
-        virtual bool canVisitArray ( Array * /*ar*/, TypeInfo * ) override {
-            return ignoreNextFields.empty() || !ignoreNextFields.back();
-        }
-        virtual bool canVisitTable ( char * /*ps*/, TypeInfo * ) override {
-            return ignoreNextFields.empty() || !ignoreNextFields.back();
+            skipNext = ignoreNextField;
         }
         virtual void afterStructureField ( char *, StructInfo *, char *, VarInfo *, bool ) override {
             enumAsInt = false;
             unescape = false;
             embed = false;
             optional = false;
-            if ( !ignoreNextFields.empty() ) {
-                ignoreNextFields.pop_back();
-            }
+            preserve = frames.back().preserveMembers;
         }
         virtual void beforeTuple ( char *, TypeInfo * ) override {
             ss << "{";
@@ -171,39 +253,30 @@ namespace das {
         }
     // types
         virtual void Null ( TypeInfo * ) override {
-            if ( !ignoreNextFields.empty() && ignoreNextFields.back() ) return;
             ss << "null";
         }
         virtual void Bool ( bool & value ) override {
-            if ( !ignoreNextFields.empty() && ignoreNextFields.back() ) return;
             ss << (value ? "true" : "false");
         }
         virtual void Int8 ( int8_t & value ) override {
-            if ( !ignoreNextFields.empty() && ignoreNextFields.back() ) return;
             ss << int32_t(value);
         }
         virtual void UInt8 ( uint8_t & value ) override {
-            if ( !ignoreNextFields.empty() && ignoreNextFields.back() ) return;
             ss << int32_t(value);
         }
         virtual void Int16 ( int16_t & value ) override {
-            if ( !ignoreNextFields.empty() && ignoreNextFields.back() ) return;
             ss << int32_t(value);
         }
         virtual void UInt16 ( uint16_t & value ) override {
-            if ( !ignoreNextFields.empty() && ignoreNextFields.back() ) return;
             ss << int32_t(value);
         }
         virtual void Int64 ( int64_t & value ) override {
-            if ( !ignoreNextFields.empty() && ignoreNextFields.back() ) return;
             ss << value;
         }
         virtual void UInt64 ( uint64_t & value ) override {
-            if ( !ignoreNextFields.empty() && ignoreNextFields.back() ) return;
             ss << int64_t(value);
         }
         virtual void String ( char * & value ) override {
-            if ( !ignoreNextFields.empty() && ignoreNextFields.back() ) return;
             if ( unescape ) {
                 ss << "\"" << value << "\"";
             } else if ( embed ) {
@@ -229,19 +302,15 @@ namespace das {
             ss << (inTableKey ? "]" : "}");
         }
         virtual void Double ( double & value ) override {
-            if ( !ignoreNextFields.empty() && ignoreNextFields.back() ) return;
             printReal(value);
         }
         virtual void Float ( float & value ) override {
-            if ( !ignoreNextFields.empty() && ignoreNextFields.back() ) return;
             printReal(value);
         }
         virtual void Int ( int32_t & value ) override {
-            if ( !ignoreNextFields.empty() && ignoreNextFields.back() ) return;
             ss << value;
         }
         virtual void UInt ( uint32_t & value ) override {
-            if ( !ignoreNextFields.empty() && ignoreNextFields.back() ) return;
             ss << int64_t(value);
         }
         virtual void Bitfield ( uint32_t & value, TypeInfo * ) override {
@@ -410,7 +479,6 @@ namespace das {
             ss << "[" << int64_t(value.x) << "," << int64_t(value.y) << "]";
         }
         virtual void VoidPtr ( void * & ) override {
-            if ( !ignoreNextFields.empty() && ignoreNextFields.back() ) return;
             ss << "null";
         }
         void Enum ( int64_t value, EnumInfo * info ) {
@@ -466,11 +534,9 @@ namespace das {
         // the __lambda/__finalize fields inside a lambda's capture struct and any function-typed
         // field, which otherwise left a dangling `:` and produced invalid JSON.
         virtual void WalkFunction ( Func * ) override {
-            if ( !ignoreNextFields.empty() && ignoreNextFields.back() ) return;
             ss << "null";
         }
         virtual void WalkBlock ( Block * ) override {
-            if ( !ignoreNextFields.empty() && ignoreNextFields.back() ) return;
             ss << "null";
         }
 
@@ -536,23 +602,28 @@ namespace das {
         }
         return result;
     }
-    string debug_json_value ( void * pX, TypeInfo * info, bool humanReadable ) {
-        JsonWriter walker;
-        walker.walk((char*)pX,info);
-        if ( humanReadable ) {
+    template <typename T>
+    static string writeJson ( T value, TypeInfo * info, JsonPrintFlags flags ) {
+        JsonWriter walker(flags);
+        walker.walk(value, info);
+        if ( uint32_t(flags) & uint32_t(JsonPrintFlags::human_readable) )
             return human_readable_json(walker.ss.str());
-        } else {
-            return walker.ss.str();
-        }
+        return walker.ss.str();
+    }
+
+    string debug_json_value ( void * pX, TypeInfo * info, JsonPrintFlags flags ) {
+        return writeJson((char *)pX, info, flags);
+    }
+
+    string debug_json_value ( vec4f value, TypeInfo * info, JsonPrintFlags flags ) {
+        return writeJson(value, info, flags);
+    }
+
+    string debug_json_value ( void * pX, TypeInfo * info, bool humanReadable ) {
+        return debug_json_value(pX, info, humanReadable ? JsonPrintFlags::human_readable : JsonPrintFlags::none);
     }
 
     string debug_json_value ( vec4f value, TypeInfo * info, bool humanReadable ) {
-        JsonWriter walker;
-         walker.walk(value,info);
-        if ( humanReadable ) {
-            return human_readable_json(walker.ss.str());
-        } else {
-            return walker.ss.str();
-        }
+        return debug_json_value(value, info, humanReadable ? JsonPrintFlags::human_readable : JsonPrintFlags::none);
     }
 }

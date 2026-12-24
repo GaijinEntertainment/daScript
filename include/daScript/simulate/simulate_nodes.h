@@ -2396,6 +2396,7 @@ SIM_NODE_AT_WIDE(Float, float)
 
     // "TypeInfo"
     struct SimNode_TypeInfo : SimNode {
+        virtual uint32_t rtti_node_flags() const override { return rtti_TypeInfo; }
         DAS_PTR_NODE
         SimNode_TypeInfo ( const LineInfo & at, TypeInfo * ti )
             : SimNode(at), typeInfo(ti) {}

@@ -292,9 +292,10 @@ def test_slot_names_key(t : T?) {
     }
 }
 
-def private salt(layouts : uint64; code_form : JitCodeForm = JitCodeForm.dll) : uint64 =>
+def private salt(layouts : uint64; code_form : JitCodeForm = JitCodeForm.dll;
+                 rtti_defaults : bool = false) : uint64 =>
     jit_env_salt(3, 0, false, false, "", CpuClass.none, true, true, JitSanitize(), layouts,
-        code_form)
+        code_form, rtti_defaults)
 
 [test(description = "the wrapper state is the one --jit-wrappers names, else wrapper for an AOT build, panic for an exe or a library and automatic for a JIT run, and each state keys its own DLL")]
 def test_wrapper_state_follows_the_flag_then_the_mode(t : T?) {
@@ -635,6 +636,9 @@ def test_salt_folds_layouts(t : T?) {
                                         true, true, JitSanitize()),
                 salt(handled_layout_hash(get_ptr(program))))
         }
+    }
+    t |> run("emitting reflected field defaults changes the cache key") @(t : T?) {
+        t |> success(salt(layouts, JitCodeForm.dll, true) != salt(layouts))
     }
     t |> run("other layouts are another salt") @(t : T?) {
         t |> success(salt(layouts + 1ul) != salt(layouts))

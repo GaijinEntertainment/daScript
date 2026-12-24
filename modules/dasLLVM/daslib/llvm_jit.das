@@ -5895,6 +5895,9 @@ class public LlvmJitVisitor : AstVisitor {
 
     def create_type_info_global(ti : TypeInfo?) : LLVMValueRef {
         return LLVMConstPointerNull(types.LLVMVoidPtrType()) if (ti == null)
+        if (empty(type_graph.records)) {
+            type_graph.emit_defaults = explicit_rtti(prog)
+        }
         return record_global(type_info_record(type_graph, ti))
     }
 
@@ -5915,13 +5918,31 @@ class public LlvmJitVisitor : AstVisitor {
         return ptr
     }
 
+    [arch(at="../ARCHITECTURE.md#field-defaults")]
     def record_value(v : TypeInfoValue) : LLVMValueRef {
         return record_global(v.record) if (v.kind == TypeInfoValueKind.record)
         return get_string_constant_ptr(g_builder, v.text) if (v.kind == TypeInfoValueKind.text)
         return types.ConstU32(uint(v.bits)) if (v.kind == TypeInfoValueKind.word32)
         return LLVMConstInt(types.t_int64, v.bits, 0) if (v.kind == TypeInfoValueKind.word64)
-        let zero = types.ConstReal(0.0lf)
-        return LLVMBuildFloat4_xyzw(g_builder, types, zero, zero, zero, zero, "float4")
+        if (!empty(v.text)) {
+            let ptr = get_string_constant_ptr(g_builder, v.text)
+            if (LLVMPointerSize(LLVMGetModuleDataLayout(g_mod)) == 4u) {
+                let address = LLVMConstPtrToInt(ptr, types.t_int32)
+                let zero = types.ConstU32(0u)
+                var words = [address, zero, zero, zero]
+                let bits = LLVMConstVector(array_data_ptr(words), 4u)
+                return LLVMConstBitCast(bits, types.LLVMFloat4Type())
+            }
+            let address = LLVMConstPtrToInt(ptr, types.t_int64)
+            var words = [address, types.ConstI64(0ul)]
+            let bits = LLVMConstVector(array_data_ptr(words), 2u)
+            return LLVMConstBitCast(bits, types.LLVMFloat4Type())
+        }
+        if (v.record < 0) return LLVMConstNull(types.LLVMFloat4Type())
+        let raw = type_graph.constants[v.record]
+        var lanes = [types.ConstU32(raw.x), types.ConstU32(raw.y),
+                     types.ConstU32(raw.z), types.ConstU32(raw.w)]
+        return LLVMConstBitCast(LLVMConstVector(array_data_ptr(lanes), 4u), types.LLVMFloat4Type())
     }
 
     def record_type(kind : TypeInfoRecordKind; count : int) : LLVMTypeRef {

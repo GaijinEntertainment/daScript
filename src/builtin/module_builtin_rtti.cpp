@@ -2,6 +2,7 @@
 #include "daScript/misc/platform.h"
 
 #include "module_builtin_rtti.h"
+#include "module_builtin.h"
 
 #include "daScript/simulate/simulate_nodes.h"
 #include "daScript/ast/ast_interop.h"
@@ -817,7 +818,7 @@ namespace das {
     TypeDeclPtr makeStructInfoFlags() {
         auto ft = new TypeDecl(Type::tBitfield, cppBindingLineInfo());
         ft->alias = "StructInfoFlags";
-        ft->argNames = { "_class", "_lambda", "heapGC", "stringHeapGC" };
+        ft->argNames = { "_class", "_lambda", "heapGC", "stringHeapGC", "preserveFields" };
         return ft;
     }
 
@@ -852,7 +853,7 @@ namespace das {
         ft->alias = "TypeInfoFlags";
         ft->argNames = { "ref", "refType", "canCopy", "isPod", "isRawPod", "isConst", "isTemp", "isImplicit",
             "refValue", "hasInitValue", "isSmartPtr", "isSmartPtrNative", "isHandled",
-            "heapGC", "stringHeapGC", "isPrivate", "classMethod" };
+            "heapGC", "stringHeapGC", "isPrivate", "classMethod", "wideValue", "defaultZero", "defaultStruct" };
         return ft;
     }
 
@@ -1609,6 +1610,11 @@ namespace das {
         return context->allocateMaybeTempString(ssw.str(), at);
     }
 
+    char * builtin_json_sprint_flags_at ( const void * addr, const TypeInfo & typeInfo, Bitfield flags, Context * context, LineInfoArg * at ) {
+        auto s = debug_json_value((void *)addr, (TypeInfo *)&typeInfo, JsonPrintFlags(flags.value));
+        return context->allocateMaybeTempString(s, at);
+    }
+
     char * builtin_json_sprint_at ( const void * addr, const TypeInfo & typeInfo, bool humanReadable, Context * context, LineInfoArg * at ) {
         auto s = debug_json_value((void *)addr, (TypeInfo *)&typeInfo, humanReadable);
         return context->allocateMaybeTempString(s, at);
@@ -2127,6 +2133,10 @@ namespace das {
             addExtern<DAS_BIND_FUN(builtin_json_sprint_at)>(*this, lib, "sprint_json_at",
                 SideEffects::modifyExternal, "builtin_json_sprint_at")
                     ->args({"addr","type","humanReadable","context","at"})->setTempStringResult();
+            addExtern<DAS_BIND_FUN(builtin_json_sprint_flags_at)>(*this, lib, "sprint_json_at",
+                SideEffects::modifyExternal, "builtin_json_sprint_flags_at", [](Function * fn) {
+                    fn->arguments[2]->type = makeJsonPrintFlags();
+                })->args({"addr","type","flags","context","at"})->setTempStringResult();
             addExtern<DAS_BIND_FUN(builtin_json_sscan_at)>(*this, lib, "sscan_json_at",
                 SideEffects::modifyArgumentAndExternal|SideEffects::invoke, "builtin_json_sscan_at")
                     ->args({"json","addr","type","context","at"});

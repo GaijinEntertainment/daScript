@@ -487,7 +487,7 @@ def document_module_rtti(_root : string) {
     var mod = [get_module("rtti_core"), find_module("rtti")]
     var groups <- array<DocGroup>(
         group_by_regex("Initialization and finalization", mod, %regex~(using|LineInfo|CodeOfPolicies|RttiValue_nothing)$%%),
-        group_by_regex("Type access", mod, %regex~(get_dim|builtin_is_same_type|is_compatible_cast|get_das_type_name|is_same_type|each_dim|arg_types|arg_names|get_type_size|get_type_align)$%%),
+        group_by_regex("Type access", mod, %regex~(get_dim|builtin_is_same_type|is_compatible_cast|get_das_type_name|is_same_type|each_dim|arg_types|arg_names|get_type_size|get_type_align|emitted_type_flags)$%%),
         group_by_regex("Rtti context access", mod, %regex~(get_total_functions|get_total_variables|get_function_info|get_variable_info|get_variable_value|get_function_by_mnh|get_line_info|this_context|context_for_each_function|context_for_each_variable|for_each_init_function|class_info|type_info)$%%),
         group_by_regex("Program access", mod, %regex~(program_for_each_module|program_for_each_registered_module|get_this_module|get_module|has_module|module_group_for_each_member)$%%),
         group_by_regex("Module access", mod, %regex~(module_for_each_structure|module_for_each_enumeration|module_for_each_function|module_for_each_generic|module_for_each_global|module_for_each_annotation|module_for_each_dependency)$%%),
@@ -552,7 +552,7 @@ def document_module_ast_boost(_root : string) {
         group_by_regex("Containers", mod, %regex~(emplace_new)%%),
         group_by_regex("Textual descriptions of the objects", mod, %regex~(describe.*|debug_expression|unqualified_name)%%),
         group_by_regex("Collect carriers", mod, %regex~(collect_carrier_violation)$%%),
-        group_by_regex("Queries", mod, %regex~(is.*|find.*|get.*|peel_distinct|root_generic|table_key_storage_base_type|need_rtti|no_bracket)%%),
+        group_by_regex("Queries", mod, %regex~(is.*|find.*|get.*|peel_distinct|root_generic|table_key_storage_base_type|need_rtti|explicit_rtti|no_bracket)%%),
         group_by_regex("Annotations", mod, %regex~(append.*|add.*)%%),
         group_by_regex("Expression generation", mod, %regex~(override_method|panic_expr_as|make_static_assert_false|convert_to_expression)%%),
         group_by_regex("Visitors", mod, %regex~(visit.*|new_bracket_levels|delete_bracket_levels)%%),

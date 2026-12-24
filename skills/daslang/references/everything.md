@@ -166,6 +166,8 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 - `vint4` - `vint4` is another name for `int4`: a builtin type alias, so code written over a lane count names the 4-, 8- and 16-lane types alike.
 - `vuint4` - `vuint4` is another name for `uint4`: a builtin type alias, so code written over a lane count names the 4-, 8- and 16-lane types alike.
 - `print_flags` - This bitfield specifies how exactly values are to be printed
+- `json_print_flags` - Controls JSON formatting and default omission.
+- `JsonPrintFlags` - Controls JSON formatting and default omission.
 
 ### Constants
 
@@ -490,7 +492,7 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 - `print` - Outputs `text` to the current context's log, typically printing to standard output.
 - `shared_module_extension` - Returns the file extension used for shared (dynamic) modules on the current platform.
 - `sprint` - Converts `value` to its string representation using the specified `flags` to control formatting, and returns the result as a string.
-- `sprint_json` - Serializes `value` directly to a JSON string, bypassing intermediate representation for speed; set `humanReadable` to true for indented output.
+- `sprint_json` - Serializes a value as JSON.
 - `sscan_json` - Parses a JSON string directly into `value` using RTTI type information — no intermediate `JsonValue?` representation.
 - `stackwalk` - Prints the current call stack to the log; set `args` to include function arguments and `vars` to include local variable values in the output.
 - `terminate` - Immediately terminates execution of the current daslang context.
@@ -3643,7 +3645,7 @@ The RTTI module exposes runtime type information and program introspection facil
 
 - `ProgramFlags` - Flags which represent state of the `Program` object, both during and after compilation.
 - `context_category_flags` - Flags which specify type of the `Context`.
-- `TypeInfoFlags` - Flags which specify properties of the `TypeInfo` object (any rtti type).
+- `TypeInfoFlags` - Flags describing a reflected type or field.
 - `StructInfoFlags` - Flags which represent properties of the `StructInfo` object (rtti object which represents structure type).
 - `ModuleFlags` - Flags which represent the module's state.
 - `AnnotationDeclarationFlags` - Flags which represent properties of the `AnnotationDeclaration` object.
@@ -3772,6 +3774,7 @@ The RTTI module exposes runtime type information and program introspection facil
 - `arg_types` - Iterates through the argument types of an RTTI type, yielding each element as a `TypeInfo` pointer — used for inspecting function or call-site parameter types.
 - `builtin_is_same_type` - Returns `true` if two `TypeInfo` pointers describe the same type, with flags controlling whether ref, const, temp, and other qualifiers are included in the comparison.
 - `each_dim` - Iterates through the dimension sizes of a fixed-size array `TypeInfo`, yielding each `int` dimension value (e.g., `int[3][4]` yields 3 then 4).
+- `emitted_type_flags` - Clears default-value flags when the target omits their payloads.
 - `get_das_type_name` - Returns the canonical `string` name of the given `Type` enumeration value (e.g., `tInt` → `"int"`).
 - `get_dim` - Returns the dimension size (`int`) at the specified index for a fixed-size array type described by `TypeInfo`.
 - `get_type_align` - Returns the memory alignment (`int`, in bytes) of the type described by the given `TypeInfo`.
@@ -3846,7 +3849,7 @@ The RTTI module exposes runtime type information and program introspection facil
 - `describe` - Returns a human-readable `string` description of an RTTI object (`TypeInfo`, `VarInfo`, `FuncInfo`, etc.), useful for logging and debug output.
 - `get_mangled_name` - Returns the full mangled name `string` for the given `FuncInfo`, encoding its module, name, and argument types.
 - `sprint_data` - Returns a `string` representation of a value given its data pointer and `TypeInfo`, similar to `debug` or `print` but capturing output as a string.
-- `sprint_json_at` - Returns the JSON representation of a value given its raw `addr` and the `TypeInfo` of its type.
+- `sprint_json_at` - Serializes the value at `addr` using its `TypeInfo`.
 - `sscan_json_at` - Parses a JSON `string` and writes the result into the memory at `addr` using the supplied `TypeInfo`.
 
 ### Function and mangled name hash
@@ -5236,6 +5239,7 @@ The AST_BOOST module provides high-level utilities for working with the AST. It 
 
 ### Queries
 
+- `explicit_rtti` - Returns the script RTTI setting, falling back to the host policy when absent.
 - `find_annotation` - Looks up an `Annotation` by name within the specified module during compilation and returns a pointer to it, or `null` if not found.
 - `find_arg` - Searches an `AnnotationArgumentList` for an argument by name and returns its `RttiValue`; returns `nothing` if the argument is not present.
 - `find_argument_index` - Searches the `argNames` of a `TypeDeclPtr` (tuple or variant) for the given name and returns its zero-based index, or `-1` if not found.

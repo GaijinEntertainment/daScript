@@ -1678,6 +1678,17 @@ namespace das
         return cast<char *>::from(sres);
     }
 
+    template <>
+    struct typeFactory<JsonPrintFlags> {
+        static TypeDeclPtr make(const ModuleLibrary &) { return makeJsonPrintFlags(); }
+    };
+
+    vec4f builtin_json_sprint_flags ( Context & context, SimNode_CallBase * call, vec4f * args ) {
+        auto flags = JsonPrintFlags(cast<uint32_t>::to(args[1]));
+        auto text = debug_json_value(args[0], call->types[0], flags);
+        return cast<char *>::from(context.allocateMaybeTempString(text, &call->debugInfo));
+    }
+
     vec4f builtin_json_sprint ( Context & context, SimNode_CallBase * call, vec4f * args ) {
         auto typeInfo = call->types[0];
         auto res = args[0];
@@ -2279,6 +2290,7 @@ namespace das
     void Module_BuiltIn::addRuntime(ModuleLibrary & lib) {
         // printer flags
         addAlias(makePrintFlags());
+        addAlias(makeJsonPrintFlags());
         // unescape macro
         addReaderMacro(new UnescapedStringMacro());
         // function annotations
@@ -2472,6 +2484,9 @@ namespace das
         addInterop<builtin_json_sprint,char *,vec4f,bool>(*this, lib, "sprint_json",
             SideEffects::modifyExternal, "builtin_json_sprint")->takesWideAny()
                 ->args({"value","humanReadable"})->setTempStringResult();
+        addInterop<builtin_json_sprint_flags,char *,vec4f,JsonPrintFlags>(*this, lib, "sprint_json",
+            SideEffects::modifyExternal, "builtin_json_sprint_flags")->takesWideAny()
+                ->args({"value","flags"})->setTempStringResult();
         addInterop<builtin_json_sscan,bool,char *,vec4f &>(*this, lib, "sscan_json",
             SideEffects::modifyArgumentAndExternal|SideEffects::invoke, "builtin_json_sscan")
                 ->args({"json","value"});

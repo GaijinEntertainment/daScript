@@ -3,6 +3,13 @@
 #include "daScript/ast/ast.h"
 
 namespace das {
+    inline TypeDeclPtr makeJsonPrintFlags() {
+        auto ft = new TypeDecl(Type::tBitfield, cppBindingLineInfo());
+        ft->alias = "json_print_flags";
+        ft->argNames = { "human_readable", "omit_defaults" };
+        return ft;
+    }
+
     class Module_BuiltIn : public Module {
     public:
         Module_BuiltIn();

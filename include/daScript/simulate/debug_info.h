@@ -293,6 +293,8 @@ namespace das
             flag_classMethod = 1<<16,   // struct field is a class method (set on the field VarInfo)
             // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-any
             flag_wideValue = 1<<17,
+            flag_defaultZero = 1<<18,
+            flag_defaultStruct = 1<<19,
         };
         union {
             StructInfo *                structType;
@@ -443,6 +445,7 @@ namespace das
         ,   flag_lambda =       (1<<1)
         ,   flag_heapGC =       (1<<2)
         ,   flag_stringHeapGC = (1<<3)
+        ,   flag_preserveFields = (1<<4)
         };
         const char* name;
         const char* module_name;
@@ -581,6 +584,12 @@ namespace das
     DAS_API bool isCompatibleCast ( const StructInfo * THIS, const StructInfo * castS );
     DAS_API bool isValidArgumentType ( TypeInfo * argType, TypeInfo * passType );
     DAS_API bool isMatchingArgumentType ( TypeInfo * argType, TypeInfo * passType);
+
+    enum class JsonPrintFlags : uint32_t {
+        none = 0,
+        human_readable = 1u << 0,
+        omit_defaults = 1u << 1
+    };
 
     enum class PrintFlags : uint32_t {
         none =                  0

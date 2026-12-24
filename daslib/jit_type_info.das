@@ -32,7 +32,7 @@ enum TypeInfoValueKind {
     text        //! the address of the bytes of `text`
     word32      //! `bits` in 32 bits
     word64      //! `bits` in 64 bits
-    vector      //! 16 zero bytes on a 16-byte boundary: a `VarInfo`'s value
+    vector      //! VarInfo constant index, string relocation, or zero.
 }
 
 struct TypeInfoValue {
@@ -52,6 +52,8 @@ struct TypeInfoRecord {
 
 //! the records of every description a JIT asked for, each read once
 struct TypeInfoGraph {
+    emit_defaults : bool
+    constants : array<uint4>
     records : array<TypeInfoRecord>
     by_address : table<uint64; int>
     by_annotation : table<string; int>
@@ -154,7 +156,7 @@ def private put_type_info_fields(var g : TypeInfoGraph; var values : array<TypeI
     values |> push(record_at(list_record(g, TypeInfoRecordKind.dims, int(ti.dimSize), dims)))
     values |> push(word64_of(ti.hash))
     values |> push(word32_of(uint(bt)))
-    values |> push(word32_of(uint(ti.flags)))
+    values |> push(word32_of(uint(emitted_type_flags(ti.flags, g.emit_defaults))))
     values |> push(word32_of(ti.size))
     values |> push(word32_of(ti.argCount))
     values |> push(word32_of(ti.dimSize))
@@ -187,7 +189,19 @@ def private field_record(var g : TypeInfoGraph; vi : VarInfo const?) : int {
     g.records[index].name = vi.name
     var values : array<TypeInfoValue>
     put_type_info_fields(g, values, unsafe(reinterpret<TypeInfo const?>(vi)))
-    values |> push(TypeInfoValue(kind = TypeInfoValueKind.vector))
+    var init = TypeInfoValue(kind = TypeInfoValueKind.vector)
+    if (g.emit_defaults && (vi.flags.hasInitValue || vi.flags.defaultStruct)) {
+        if (vi.basicType == Type.tString) {
+            init.text = vi.sValue
+        } else {
+            let lanes = *unsafe(addr<uint4 const?>(vi.value))
+            if (lanes != uint4(0)) {
+                init.record = length(g.constants)
+                g.constants |> push(lanes)
+            }
+        }
+    }
+    values |> push(init)
     values |> push(text(vi.name))
     values |> push(record_at(arguments_record(g, *vi, int(vi.annotation_argument_count))))
     values |> push(word32_of(vi.annotation_argument_count))

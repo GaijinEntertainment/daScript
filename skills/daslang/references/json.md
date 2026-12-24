@@ -28,15 +28,23 @@ Round-trips structs, classes (deref the pointer: `sprint_json(*ptr, false)`), ar
 tuples, variants (key = the active field name), enums, bitfields, vector types, pointers, and all
 primitives. **Unknown keys are silently ignored** - validate required fields yourself.
 
+Pass `JsonPrintFlags.omit_defaults` in place of the boolean to omit fields equal
+to known defaults. Combine it with `JsonPrintFlags.human_readable` for indentation.
+The same flags work with `sprint_json_at` from `daslib/rtti`. Use `options rtti` to
+retain compiled defaults. Without it, compiled writers may keep additional keys.
+Read into a fresh instance because absent fields keep their destination values.
+A field with an unknown default stays explicit.
+
 | Annotation | Effect |
 |---|---|
-| `@optional` | Omit the field on output when it equals the default/empty value |
+| `@always` | Keep the key and its enclosing object even with `omit_defaults`. Missing input keys remain valid. Incompatible with `@optional`. |
+| `@optional` | Omit zero, false or empty values in ordinary output. With `omit_defaults`, a reset that differs from the declared default stays explicit. |
 | `@embed` | Emit a `string` field as raw JSON - caller must supply valid JSON |
 | `@unescape` | Emit the string unescaped |
 | `@enum_as_int` | Serialize an enum as its integer value, not its name |
 | `@rename = "json_key"` | Map to another JSON key; fixes daslang-keyword collisions: field `_type` plus `@rename = "type"` |
 
-`JV` / `from_JV` read the same annotations.
+`@always` applies to the direct JSON writer.
 
 **Values `sscan_json` creates get their field initializers.** A new array element, table value,
 pointee or variant alternative runs its struct's initializer before the scan, so a key the JSON
