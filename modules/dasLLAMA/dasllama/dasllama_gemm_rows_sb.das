@@ -16,18 +16,18 @@ require daslib/x64_avx
 require math
 
 //! whether `fmt`'s superblock is eight nibble blocks through a table, a scale a block
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private sb_block_scaled(fmt : auto(F)) : bool => fmt == KqFmt.q40 || fmt == KqFmt.iq4nl
 
 //! whether `fmt`'s weights are a nibble through a sixteen-entry table
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private sb_table_fmt(fmt : auto(F)) : bool => (fmt == KqFmt.q40 || fmt == KqFmt.iq4nl || fmt == KqFmt.iq4xs || fmt == KqFmt.iq3s4
     || fmt == KqFmt.nv4)
 
 //! NVFP4's scales off their UE4M3 bytes `v`, a byte a lane, each at half its value: seven magnitude bits, the
 //! exponent's zero a subnormal, 0x7F the nan code that reads as zero. The vector is the caller's width, so a kernel
 //! narrower than 512 bits decodes a superblock's sixteen in two halves and holds no 512-bit register.
-[hint(alwaysinline), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-perm-width")]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-perm-width")]
 def sb_ue4m3_halves(v : auto(VI); _f : type<auto(VF)>) : VF {
     unsafe {
         let mag = v & VI(127)
@@ -38,23 +38,23 @@ def sb_ue4m3_halves(v : auto(VI); _f : type<auto(VF)>) : VF {
 }
 
 //! whether `fmt`'s weights come eight at a time off a codebook grid, a sign bit a weight
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private sb_grid_fmt(fmt : auto(F)) : bool => (fmt == KqFmt.iq3s || fmt == KqFmt.iq3xxs || fmt == KqFmt.iq2s
     || fmt == KqFmt.iq2xs || fmt == KqFmt.iq2xxs)
 
 //! whether `fmt` takes a minimum off the activation sums
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private sb_min_term(fmt : auto(F)) : bool => (fmt == KqFmt.k2 || fmt == KqFmt.tq2 || fmt == KqFmt.tq1 || fmt == KqFmt.k4
     || fmt == KqFmt.k5)
 
 //! whether `fmt` is a 1-bit grid format: an octet of 2-bit codes a grid entry, a delta of an eighth
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private sb_iq1_fmt(fmt : auto(F)) : bool => fmt == KqFmt.iq1s || fmt == KqFmt.iq1m
 
 //! Q5_K's fifth bits of a block as 0x10 where set, off the block's fifth-bit word `word`: byte i of the block's 32
 //! reads bit i % 4 of word byte i % 16 / 4, and its high sixteen read four bits up. `VU` is the whole block or, from
 //! byte `at`, a half.
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private sb_k5_fifth_bits(word : uint; at : int64; _u : type<auto(VU)>) : VU {
     let picks = ubyte16(0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3)
     let low = ubyte16(1, 2, 4, 8, 1, 2, 4, 8, 1, 2, 4, 8, 1, 2, 4, 8)
@@ -71,7 +71,7 @@ def private sb_k5_fifth_bits(word : uint; at : int64; _u : type<auto(VU)>) : VU 
 }
 
 //! what a code of `fmt` stands above its level: the fold takes it off as sub-scale times activation sum
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private sb_code_offset(fmt : auto(F)) : int => fmt == KqFmt.k6 ? 32 : (fmt == KqFmt.k3 ? 4 : (sb_iq1_fmt(fmt) ? IQ1_EIGHTHS_BIAS : 0))
 
 //! the f16 at byte `off` of a scale row
@@ -196,7 +196,7 @@ struct SbTables {
 let shared SB_LANE_WORD_PICKS <- [for (i in range(128)); uint8(2 * (2 * (i / 32) + (i % 32) / 16) + i % 2)]
 
 //! the tables `fmt` reads, taken once a kernel call: a shared global's address costs a lookup
-[unsafe_deref, hint(alwaysinline), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-shared-tables")]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-shared-tables")]
 def sb_tables(fmt : auto(F)) : SbTables {
     var tables : SbTables
     unsafe {
@@ -266,7 +266,7 @@ def private sb_tq1_bytes(q : auto(QT) const?; jj, h : int) : ubyte16 {
 }
 
 //! the power of three that brings those bytes' trit to the top
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private sb_tq1_powers(jj, h : auto(HT)) : ubyte16 {
     if (jj < 5) {
         return ubyte16(tq1_pow3(jj))
@@ -279,7 +279,7 @@ def private sb_tq1_powers(jj, h : auto(HT)) : ubyte16 {
 //! a trit a byte, 0..2: the byte times its power of three wraps to eight bits, and three times that over 256 is the
 //! trit - at 128 bits the high bytes of the product widened and tripled, wider two rounding averages of the
 //! product less one
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private sb_trits(bytes, powers : auto(VU)) : VU {
     static_if (typeinfo sizeof(type<VU>) == 16) {
         let tripled = ushort16(bytes * powers) * ushort16(3)
@@ -333,7 +333,7 @@ def sb_iq1_strip_scales(q, s : uint8 const?; h : int; fmt : auto(F)) : ushort8 {
 }
 
 //! where a 16-bit lane of sixteen bytes reads 16-bit lane `w`
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private sb_lane_word_picks(w : auto(HT)) : ubyte16 {
     let a = 2 * w
     return ubyte16(a, a + 1, a, a + 1, a, a + 1, a, a + 1, a, a + 1, a, a + 1, a, a + 1, a, a + 1)
@@ -341,7 +341,7 @@ def private sb_lane_word_picks(w : auto(HT)) : ubyte16 {
 
 //! where a 32-bit lane of sixteen bytes reads 16-bit lane `w` widened by its high byte: a sub-scale fits a byte,
 //! so that byte is its sign
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private sb_lane_dword_picks(w : auto(HT)) : ubyte16 {
     let a = 2 * w
     return ubyte16(a, a + 1, a + 1, a + 1, a, a + 1, a + 1, a + 1, a, a + 1, a + 1, a + 1, a, a + 1, a + 1, a + 1)
@@ -521,7 +521,7 @@ def private sb_weights(q : uint8 const?; tables : SbTables; octets : ushort16[2]
 //! the dot of a vector of weights and activations under an integer sub-scale a sixteen: `s0` and `s1` the first
 //! block's, `s2` and `s3` the second's where the vector holds two. The byte-pair form scales its 16-bit pair sums in
 //! the word-pair multiply-add; the others scale the dot's lanes.
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private sb_scaled_dot(w, x : auto(VB); s0, s1, s2, s3 : int; signed_w : bool; _u : type<auto(VU)>; _i : type<auto(VI)>; maddubs_form : bool) : VI {
     static_if (typeinfo sizeof(type<VB>) == 32) {
         if (maddubs_form) {
@@ -598,7 +598,7 @@ def private sb_block_scales(s : uint8 const?; fmt : auto(F)) : vint8 {
 
 //! four bytes of `bytes`, `step` apart from byte `from`, each widened to a 32-bit lane by a shuffle off the zero byte at
 //! `zero`: the 128-bit kernel's sub-scales. Widened as a conversion, the compiler splats and widens a scale every sixteen.
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private sb_dword_quad(bytes : byte16; from, step, zero : auto(HT)) : int4 {
     let b = from + step
     let c = from + 2 * step
@@ -626,7 +626,7 @@ def private sb_scale(s : uint8 const?; fmt : auto(F)) : float {
 }
 
 //! `v` with `x` taken off its first lane
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private sb_less_first(v : auto(VF); x : float) : VF {
     var first : VF
     first[0] = x
@@ -634,11 +634,11 @@ def private sb_less_first(v : auto(VF); x : float) : VF {
 }
 
 //! where a 16-bit lane of sixteen bytes reads byte `j` under a zero byte, at byte 8
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private sb_word_picks(j : auto(HT)) : ubyte16 => ubyte16(j, 8, j, 8, j, 8, j, 8, j, 8, j, 8, j, 8, j, 8)
 
 //! where a 32-bit lane of sixteen bytes reads byte `j` under three zero bytes
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private sb_dword_picks(j : auto(HT)) : ubyte16 => ubyte16(j, 8, 8, 8, j, 8, 8, 8, j, 8, 8, 8, j, 8, 8, 8)
 
 //! a Q4_K or Q5_K superblock on the 256-bit vector, two blocks a step: the pair's low sixteens in one vector and high in

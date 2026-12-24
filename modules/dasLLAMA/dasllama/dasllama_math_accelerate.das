@@ -80,6 +80,7 @@ var private @scratch g_hx_scratch : array<uint16>   // grow-only f16-activation 
 
 // Sampled content fingerprint: the plane cache is keyed by pointer, and mmap addresses recycle
 // across model loads — 16 spread samples + size catch address reuse with different weights.
+[unsafe_deref]
 def private plane_fp(wp : uint16 const?; total : int64) : uint64 {
     var h = 0xcbf29ce484222325ul
     for (i in range(16)) {
@@ -91,7 +92,7 @@ def private plane_fp(wp : uint16 const?; total : int64) : uint64 {
 // bf16 -> f16 converted copy of the weight plane, converted once and cached. Exact for every
 // bf16 value inside f16 normal range (7 mantissa bits into 10); out-of-range clamps to +-65504
 // like the f16 KV codec, so inf can never enter the GEMM.
-[cold_path]   // first touch of a plane: convert + insert, once per (plane, content)
+[unsafe_deref, cold_path]   // first touch of a plane: convert + insert, once per (plane, content)
 def private f16_plane_mint(key : uint64; wp : uint16 const?; total : int64; fpv : uint64) : uint16 const? {
     var pl = BnnsF16Plane(total = total, fp = fpv)
     pl.data |> reserve(total)   // exact final size: a bare resize past max_unreserved_size panics

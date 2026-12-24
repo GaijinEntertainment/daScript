@@ -21,7 +21,7 @@ require math
 // wins the auto-select where its ISA kernels are available. dasllama_math owns the registry + the public
 // matmul wrappers; this module supplies the portable kernels and registers them.
 
-[hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs)]
 def template dot_q8q8_template(wq : int8 const ?; ws : float const ?; xq : int8 const ?; xs : float const ?; n : int64) : float {
     var acc = 0.0
     let nb = n / 32l
@@ -41,10 +41,10 @@ def template dot_q8q8_template(wq : int8 const ?; ws : float const ?; xq : int8 
 //! JIT lowers to ARM SDOT (vdotq_s32: 16 int8 MACs/instr, exact int32 accumulate) under the
 //! fallback vec16. The two block scales multiply in once per 32-wide block. ~3.8x the
 //! dequant-in-dot dot_q8 on the kernel bench. n must be a multiple of 32.
-[hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs), tuned(fallback = "vec16")]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs), tuned(fallback = "vec16")]
 def dot_q8q8(wq : int8 const?; ws : float const?; xq : int8 const?; xs : float const?; n : int64) : float {}
 
-[hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs)]
 def template dot_q8q8_f16s_template(wq : int8 const ?; ws : uint16 const ?; xq : int8 const ?; xs : float const ?; n : int64) : float {
     var acc = 0.0
     let nb = n / 32l
@@ -62,7 +62,7 @@ def template dot_q8q8_f16s_template(wq : int8 const ?; ws : uint16 const ?; xq :
 //! The wscale_f16 twin of dot_q8q8: the per-block WEIGHT scale is a raw binary16 halfword,
 //! widened in-loop (vcvtph2ps/fcvtl under the JIT — the f16-KV codec lesson). Bit-identical to
 //! dot_q8q8 over the f32 plane those halfwords widen to. n must be a multiple of 32.
-[hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs), tuned(fallback = "vec16")]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs), tuned(fallback = "vec16")]
 def dot_q8q8_f16s(wq : int8 const?; ws : uint16 const?; xq : int8 const?; xs : float const?; n : int64) : float {}
 
 //! a Q8 block's weight scale off either scale plane: the f32 plane as is, the wscale_f16 halfword plane widened
@@ -78,7 +78,7 @@ def wscale(ws : uint16 const?; bi : int64) : float {
     }
 }
 
-[hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs)]
 def template dot_q8q8_idot4x4_template(wq : int8 const ?; ws : float const ?; xq : int8 const ?; xs : float const ?; n : int64) : float {
     let nb = n / 32l
     var f0 = 0.0
@@ -119,13 +119,13 @@ def template dot_q8q8_idot4x4_template(wq : int8 const ?; ws : float const ?; xq
 //! The 4-accumulator idot4 GEMV dot (4 blocks/iter, 2 idot4/block, per-block hsum into 4 rotating
 //! float accs): plain-das byte16 loads + the idot4 builtin — one SDOT per call on arm64 JIT, ~1.35x the
 //! autovectorized dot_q8q8. noinline: inlined into its kernel stamps' batch row loop it runs 9% slower on the M5.
-[hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs, noinline), from_template(src = "dot_q8q8_idot4x4_template")]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs, noinline), from_template(src = "dot_q8q8_idot4x4_template")]
 def dot_q8q8_idot4x4(wq : int8 const?; ws : float const?; xq : int8 const?; xs : float const?; n : int64) : float {}
 
-[hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs, noinline), from_template(src = "dot_q8q8_idot4x4_template")]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs, noinline), from_template(src = "dot_q8q8_idot4x4_template")]
 def dot_q8q8_idot4x4_f16s(wq : int8 const?; ws : uint16 const?; xq : int8 const?; xs : float const?; n : int64) : float {}
 
-[hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs)]
 def template dot_q8q8_idot4_ps_template(wq : int8 const ?; ws : float const ?; xq : int8 const ?; xs : float const ?; n : int64) : float {
     let nb = n / 32l
     var f0 = float4(0.0, 0.0, 0.0, 0.0)
@@ -162,10 +162,10 @@ def template dot_q8q8_idot4_ps_template(wq : int8 const ?; ws : float const ?; x
 //! The vector-epilogue idot4 dot: per 32-block one idot4 pair, then float4 accumulate under the block's
 //! scale - no horizontal sum until the row ends, two rotating float4 accumulators. The wasm SIMD128 form
 //! (dot_q8q8_idot4x4's per-block hsum is four lane extracts there).
-[hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs), from_template(src = "dot_q8q8_idot4_ps_template")]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs), from_template(src = "dot_q8q8_idot4_ps_template")]
 def dot_q8q8_idot4_ps(wq : int8 const?; ws : float const?; xq : int8 const?; xs : float const?; n : int64) : float {}
 
-[hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs), from_template(src = "dot_q8q8_idot4_ps_template")]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = xq, noalias = ws, noalias = xs), from_template(src = "dot_q8q8_idot4_ps_template")]
 def dot_q8q8_idot4_ps_f16s(wq : int8 const?; ws : uint16 const?; xq : int8 const?; xs : float const?; n : int64) : float {}
 
 //! a def, not a module global: team lanes run no global initializers, and the fold below is a
@@ -215,6 +215,7 @@ def template q8q8_batch_kernel_template(var yp : float ?; wp : int8 const ?; sp 
 
 // Row-range core (mm_rows slot): rows [rb,re) of one region, no dispatch — the fused decode
 // chains thread it from their own stage lambdas.
+[unsafe_deref]
 def template q8q8_rows_kernel_template(var yp : float ?; wp : int8 const ?; sp : float const ?; xqp : int8 const ?; xsp : float const ?; n, rb, re : int64) : void {
     let nb = n / 32l
     unsafe {
@@ -251,6 +252,7 @@ def template q8q8_group3_kernel_template(var y0p : float ?; var y1p : float ?; v
 
 // region-list (groupN) kernel - the MoE decode dispatch fuse: one parallel_for over nregions*d
 // rows fans out all routed experts in one fork/join, bit-exact vs the single-region kernel.
+[unsafe_deref]
 def template q8q8_groupn_kernel_template(var yp : float ?; wp : int8 const ?; sp : float const ?; offs : int64 const ?; nregions : int64; xqp : int8 const ?; xsp : float const ?; bp : float const ?; boffs : int64 const ?; n, d : int64) : void {
     let nb = n / 32l
     var myp = yp
@@ -272,29 +274,29 @@ def template q8q8_groupn_kernel_template(var yp : float ?; wp : int8 const ?; sp
     }
 }
 
-[from_template(src = "q8q8_kernel_template", Q8DOT = "dot_q8q8_p", Q8SPLIT = "q8_split_portable")]
+[unsafe_deref, from_template(src = "q8q8_kernel_template", Q8DOT = "dot_q8q8_p", Q8SPLIT = "q8_split_portable")]
 def private q8q8_kernel(var yp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?; xsp : float const?; n, d : int64) {}
 
-[from_template(src = "q8q8_batch_kernel_template", Q8DOT = "dot_q8q8_p")]
+[unsafe_deref, from_template(src = "q8q8_batch_kernel_template", Q8DOT = "dot_q8q8_p")]
 def private q8q8_batch_kernel(var yp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?; xsp : float const?; n, d, ntok : int64) {}
 
-[from_template(src = "q8q8_rows_kernel_template", Q8DOT = "dot_q8q8_p")]
+[unsafe_deref, from_template(src = "q8q8_rows_kernel_template", Q8DOT = "dot_q8q8_p")]
 def q8q8_rows_kernel(var yp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?; xsp : float const?; n, rb, re : int64) {}
 
-[from_template(src = "q8q8_group3_kernel_template", Q8DOT = "dot_q8q8_p", Q8SPLIT = "q8_split_portable")]
+[unsafe_deref, from_template(src = "q8q8_group3_kernel_template", Q8DOT = "dot_q8q8_p", Q8SPLIT = "q8_split_portable")]
 def private q8q8_group3_kernel(var y0p : float?; var y1p : float?; var y2p : float?; wp : int8 const?; sp : float const?;
                                woff0, woff1, woff2 : int64; xqp : int8 const?; xsp : float const?; n, d0, d1, d2 : int64) {}
 
-[from_template(src = "q8q8_groupn_kernel_template", Q8DOT = "dot_q8q8_p", Q8SPLIT = "q8_split_portable"), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#kernel-visibility-lifted-workers")]
+[unsafe_deref, from_template(src = "q8q8_groupn_kernel_template", Q8DOT = "dot_q8q8_p", Q8SPLIT = "q8_split_portable"), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#kernel-visibility-lifted-workers")]
 def q8q8_groupn_kernel(var yp : float?; wp : int8 const?; sp : float const?; offs : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; bp : float const?; boffs : int64 const?; n, d : int64) {}
 
-[from_template(src = "q8q8_kernel_template", Q8DOT = "dot_q8q8_f16s_p", Q8SPLIT = "q8_split_portable")]
+[unsafe_deref, from_template(src = "q8q8_kernel_template", Q8DOT = "dot_q8q8_f16s_p", Q8SPLIT = "q8_split_portable")]
 def private q8q8_kernel_s16(var yp : float?; wp : int8 const?; sp : uint16 const?; xqp : int8 const?; xsp : float const?; n, d : int64) {}
 
-[from_template(src = "q8q8_batch_kernel_template", Q8DOT = "dot_q8q8_f16s_p")]
+[unsafe_deref, from_template(src = "q8q8_batch_kernel_template", Q8DOT = "dot_q8q8_f16s_p")]
 def private q8q8_batch_kernel_s16(var yp : float?; wp : int8 const?; sp : uint16 const?; xqp : int8 const?; xsp : float const?; n, d, ntok : int64) {}
 
-[from_template(src = "q8q8_rows_kernel_template", Q8DOT = "dot_q8q8_f16s_p")]
+[unsafe_deref, from_template(src = "q8q8_rows_kernel_template", Q8DOT = "dot_q8q8_f16s_p")]
 def q8q8_rows_kernel_s16(var yp : float?; wp : int8 const?; sp : uint16 const?; xqp : int8 const?; xsp : float const?; n, rb, re : int64) {}
 
 //! a generated tier's take on the portable q8 batch GEMM, one a scale plane: true where it served the call, false to leave it to the portable kernel
@@ -321,43 +323,43 @@ def private q8q8_batch_served_s16(var yp : float?; wp : int8 const?; sp : uint16
     q8q8_batch_kernel_s16(yp, wp, sp, xqp, xsp, n, d, ntok)
 }
 
-[from_template(src = "q8q8_group3_kernel_template", Q8DOT = "dot_q8q8_f16s_p", Q8SPLIT = "q8_split_portable")]
+[unsafe_deref, from_template(src = "q8q8_group3_kernel_template", Q8DOT = "dot_q8q8_f16s_p", Q8SPLIT = "q8_split_portable")]
 def private q8q8_group3_kernel_s16(var y0p : float?; var y1p : float?; var y2p : float?; wp : int8 const?; sp : uint16 const?;
                                    woff0, woff1, woff2 : int64; xqp : int8 const?; xsp : float const?; n, d0, d1, d2 : int64) {}
 
-[from_template(src = "q8q8_groupn_kernel_template", Q8DOT = "dot_q8q8_f16s_p", Q8SPLIT = "q8_split_portable")]
+[unsafe_deref, from_template(src = "q8q8_groupn_kernel_template", Q8DOT = "dot_q8q8_f16s_p", Q8SPLIT = "q8_split_portable")]
 def q8q8_groupn_kernel_s16(var yp : float?; wp : int8 const?; sp : uint16 const?; offs : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; bp : float const?; boffs : int64 const?; n, d : int64) {}
 
-[from_template(src = "q8q8_kernel_template", Q8DOT = "dot_q8q8_idot4x4", Q8SPLIT = "q8_split_idot4x4")]
+[unsafe_deref, from_template(src = "q8q8_kernel_template", Q8DOT = "dot_q8q8_idot4x4", Q8SPLIT = "q8_split_idot4x4")]
 def q8q8_kernel_idot4x4(var yp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?; xsp : float const?; n, d : int64) {}
 
-[from_template(src = "q8q8_batch_kernel_template", Q8DOT = "dot_q8q8_idot4x4")]
+[unsafe_deref, from_template(src = "q8q8_batch_kernel_template", Q8DOT = "dot_q8q8_idot4x4")]
 def q8q8_batch_kernel_idot4x4(var yp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?; xsp : float const?; n, d, ntok : int64) {}
 
-[from_template(src = "q8q8_rows_kernel_template", Q8DOT = "dot_q8q8_idot4x4")]
+[unsafe_deref, from_template(src = "q8q8_rows_kernel_template", Q8DOT = "dot_q8q8_idot4x4")]
 def q8q8_rows_kernel_idot4x4(var yp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?; xsp : float const?; n, rb, re : int64) {}
 
-[from_template(src = "q8q8_group3_kernel_template", Q8DOT = "dot_q8q8_idot4x4", Q8SPLIT = "q8_split_idot4x4")]
+[unsafe_deref, from_template(src = "q8q8_group3_kernel_template", Q8DOT = "dot_q8q8_idot4x4", Q8SPLIT = "q8_split_idot4x4")]
 def q8q8_group3_kernel_idot4x4(var y0p : float?; var y1p : float?; var y2p : float?; wp : int8 const?; sp : float const?;
                                woff0, woff1, woff2 : int64; xqp : int8 const?; xsp : float const?; n, d0, d1, d2 : int64) {}
 
-[from_template(src = "q8q8_groupn_kernel_template", Q8DOT = "dot_q8q8_idot4x4", Q8SPLIT = "q8_split_idot4x4")]
+[unsafe_deref, from_template(src = "q8q8_groupn_kernel_template", Q8DOT = "dot_q8q8_idot4x4", Q8SPLIT = "q8_split_idot4x4")]
 def q8q8_groupn_kernel_idot4x4(var yp : float?; wp : int8 const?; sp : float const?; offs : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; bp : float const?; boffs : int64 const?; n, d : int64) {}
 
-[from_template(src = "q8q8_kernel_template", Q8DOT = "dot_q8q8_idot4x4_f16s", Q8SPLIT = "q8_split_idot4x4")]
+[unsafe_deref, from_template(src = "q8q8_kernel_template", Q8DOT = "dot_q8q8_idot4x4_f16s", Q8SPLIT = "q8_split_idot4x4")]
 def q8q8_kernel_idot4x4_s16(var yp : float?; wp : int8 const?; sp : uint16 const?; xqp : int8 const?; xsp : float const?; n, d : int64) {}
 
-[from_template(src = "q8q8_batch_kernel_template", Q8DOT = "dot_q8q8_idot4x4_f16s")]
+[unsafe_deref, from_template(src = "q8q8_batch_kernel_template", Q8DOT = "dot_q8q8_idot4x4_f16s")]
 def q8q8_batch_kernel_idot4x4_s16(var yp : float?; wp : int8 const?; sp : uint16 const?; xqp : int8 const?; xsp : float const?; n, d, ntok : int64) {}
 
-[from_template(src = "q8q8_rows_kernel_template", Q8DOT = "dot_q8q8_idot4x4_f16s")]
+[unsafe_deref, from_template(src = "q8q8_rows_kernel_template", Q8DOT = "dot_q8q8_idot4x4_f16s")]
 def q8q8_rows_kernel_idot4x4_s16(var yp : float?; wp : int8 const?; sp : uint16 const?; xqp : int8 const?; xsp : float const?; n, rb, re : int64) {}
 
-[from_template(src = "q8q8_group3_kernel_template", Q8DOT = "dot_q8q8_idot4x4_f16s", Q8SPLIT = "q8_split_idot4x4")]
+[unsafe_deref, from_template(src = "q8q8_group3_kernel_template", Q8DOT = "dot_q8q8_idot4x4_f16s", Q8SPLIT = "q8_split_idot4x4")]
 def q8q8_group3_kernel_idot4x4_s16(var y0p : float?; var y1p : float?; var y2p : float?; wp : int8 const?; sp : uint16 const?;
                                    woff0, woff1, woff2 : int64; xqp : int8 const?; xsp : float const?; n, d0, d1, d2 : int64) {}
 
-[from_template(src = "q8q8_groupn_kernel_template", Q8DOT = "dot_q8q8_idot4x4_f16s", Q8SPLIT = "q8_split_idot4x4")]
+[unsafe_deref, from_template(src = "q8q8_groupn_kernel_template", Q8DOT = "dot_q8q8_idot4x4_f16s", Q8SPLIT = "q8_split_idot4x4")]
 def q8q8_groupn_kernel_idot4x4_s16(var yp : float?; wp : int8 const?; sp : uint16 const?; offs : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; bp : float const?; boffs : int64 const?; n, d : int64) {}
 
 // ===== Native K-quant (Q4_K/Q5_K/Q6_K) dots + rows kernels =====
@@ -368,7 +370,7 @@ def q8q8_groupn_kernel_idot4x4_s16(var yp : float?; wp : int8 const?; sp : uint1
 // (n/256 per token); integer sub-scale / bsums-x-mins sums fold to ONE float per superblock.
 // Int sums are exact, so this is bit-exact vs the grp walk regardless of sub-block order.
 [arch(at = "../ARCHITECTURE_CPU_KERNELS.md#cpu-tier-target-select"),
- hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
+ unsafe_deref, hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_k4) : float {
     var acc = 0.0
     let nibble_mask = byte16(15)
@@ -404,7 +406,7 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
 
 // kq v2: same Q8_K-form contract and integer folds as the k4 dot_kq (k5 shares the Q4_K scale-block
 // form) — only the quant reconstruction differs (nibble | high-bit << 4).
-[hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_k5) : float {
     var acc = 0.0
     unsafe {
@@ -446,7 +448,7 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
 // kq v2: Q8_K-form activations; k6's per-16 SIGNED sub-scales fold as two superblock-wide int
 // accumulators — isum = Σ sc·dot, bsum = Σ sc·Σa16 (the -32 offset term) — combined exactly in
 // int32 (|isum| < 2^28, |32·bsum| < 2^28), then ONE d·d8 float fold per superblock.
-[hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_k6) : float {
     var acc = 0.0
     unsafe {
@@ -491,7 +493,7 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
 // q40 (native Q4_0): w = d·(q − 8) with a PER-32 f16 d, so the fold is per BLOCK — facc
 // accumulates float(ilo+ihi−8·Σa32)·d over the superblock's 8 blocks, closed by ONE ·d8.
 // This per-block/per-superblock fma order is the contract every q40 kernel must reproduce.
-[hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_q40) : float {
     var acc = 0.0
     unsafe {
@@ -530,7 +532,7 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
 [unused_argument(xbsp)]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_iq3s4) : float => dot_kq_lut(kqrow, ksrow, xqp, xsp, n, iq3s4_lut())
 
-[hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp), unused_argument(xbsp), arch(at="../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-planes")]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp), unused_argument(xbsp), arch(at="../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-planes")]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_nv4) : float {
     let lut = mx4_lut()
     var acc = 0.0
@@ -558,6 +560,7 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
 }
 
 //! The LUT-plane row dot the iq4xs and iq3s4 forms share (the disk-order planes, `lut` the format's codebook).
+[unsafe_deref]
 def private dot_kq_lut(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; n : int64; lut : int8[16]) : float {
     var acc = 0.0
     unsafe {
@@ -586,7 +589,7 @@ def private dot_kq_lut(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 co
 //! Q3_K row dot off the DISK-ORDER planes: block b = 4h + j takes the 2-bit lane of qs byte
 //! h*32 + l at shift 2j plus hmask bit b of byte l (q in 0..7); k6's fold with the -4 offset:
 //! isum = sum sc16 * dot, bsum = sum sc16 * sum a16, then (isum - 4 * bsum) * d * xs per superblock.
-[hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_k3) : float {
     var acc = 0.0
     unsafe {
@@ -626,7 +629,7 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
 //! IQ3_S row dot off the DISK-ORDER planes: per 32-block, grid entry qs[b*8 + 2l + half] |
 //! (qh[b] bit << 8) yields four magnitudes, the block's sign bytes flip them, sub-scale
 //! (1 + 2s) folds per block; signed weights, so no activation block-sum term.
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_iq3s) : float {
     var acc = 0.0
     let grid = iq3s_grid()
@@ -657,7 +660,7 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
 //! IQ2_S row dot off the DISK-ORDER planes: per 32-block, grid entry idx | qh<<8 bits yields
 //! EIGHT magnitudes (two uint words), the block's sign bytes flip them, per-16 strips (1 + 2s)
 //! fold on the eighth-ed d; signed weights, so no activation block-sum term.
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_iq2s) : float {
     var acc = 0.0
     let grid = iq2s_grid2()
@@ -688,7 +691,7 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
 //! IQ2_XS row dot off the DISK-ORDER planes: each u16 qs word's low 9 bits pick a u64 grid
 //! entry (EIGHT magnitudes, two uint words), its high 7 bits pick the ksigns sign byte; per-16
 //! strips (1 + 2s) fold on the eighth-ed d; signed weights, so no activation block-sum term.
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_iq2xs) : float {
     var acc = 0.0
     let grid = iq2xs_grid2()
@@ -720,7 +723,7 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
 //! IQ2_XXS row dot off the DISK-ORDER planes: per block the aux32[0] bytes pick u64 grid
 //! entries (two words each), the aux32[1]'s 7-bit ksigns indices flip signs, its top nibble
 //! is the per-32 strip (1 + 2s) on the eighth-ed d - decoded to the strip byte at transcode.
-[unused_argument(xbsp)]
+[unsafe_deref, unused_argument(xbsp)]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_iq2xxs) : float {
     var acc = 0.0
     let grid = iq2xxs_grid2()
@@ -751,7 +754,7 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
 }
 
 //! IQ1_S row dot off the DISK-ORDER planes: each octet in eighths (`grid1_octet_dot`), one fold a superblock under d x xs / 8
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_iq1s) : float {
     var acc = 0.0
     let grid = iq1s_grid()
@@ -779,7 +782,7 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
 }
 
 //! IQ1_M row dot off the DISK-ORDER planes: each octet in eighths (`grid1_octet_dot`) under its half-block scale, one fold a superblock
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_iq1m) : float {
     var acc = 0.0
     let grid = iq1s_grid()
@@ -806,6 +809,7 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
 }
 
 //! One iq1s superblock off its planes (`kq` its 48 quant bytes, `ks` its f16 d) into dst[0 .. 256): w = dl x (grid value + delta)
+[unsafe_deref]
 def dequant_grid1_sb(kq, ks : uint8 const?; var dst : float?; _f : KqTag_iq1s) {
     let grid = iq1s_grid()
     unsafe {
@@ -823,6 +827,7 @@ def dequant_grid1_sb(kq, ks : uint8 const?; var dst : float?; _f : KqTag_iq1s) {
 }
 
 //! One iq1m superblock off its planes (`kq` its 48 quant bytes, `ks` its four scale words) into dst[0 .. 256): w = dl x (grid value + delta)
+[unsafe_deref]
 def dequant_grid1_sb(kq, ks : uint8 const?; var dst : float?; _f : KqTag_iq1m) {
     let grid = iq1s_grid()
     unsafe {
@@ -879,7 +884,7 @@ def kq_rows_kernel(f : auto(TT); fmt : KqFmt; var yp : float?; kqp : uint8 const
     kq_rows_batch_kernel(f, fmt, yp, kqp, ksp, xqp, xsp, xbsp, n, 0l, 1l, rb, re)
 }
 
-[unused_argument(xbsp)]
+[unsafe_deref, unused_argument(xbsp)]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_iq3xxs) : float {
     var acc = 0.0
     let grid = iq3xxs_grid()
@@ -908,7 +913,7 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
     return acc
 }
 
-[unused_argument(xbsp)]
+[unsafe_deref, unused_argument(xbsp)]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_iq4nl) : float {
     var acc = 0.0
     let lut = iq4nl_lut()
@@ -1001,7 +1006,7 @@ def k2l_fold(acc : float; isum, bsum : int; dd, dm, d8 : float; _f : KqTag_k2) :
 def k2l_fold(acc : float; isum, bsum : int; dd, _dm, d8 : float; _f : KqTag_tq2 | KqTag_tq1) : float => acc + float(isum - bsum) * (dd * d8)
 
 [arch(at = "../ARCHITECTURE_ENGINE_FORMATS_TQ2.md#tq1-trit-columns"),
- hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
+ unsafe_deref, hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def tq1_grp_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64) : float {
     var acc = 0.0
     let nbs = KQ_SB_ELEMS / 16l
@@ -1044,7 +1049,7 @@ def tq1_dequant_sb(kq : auto(QT); qb, r, mr : int64; d : float; var dst : auto(D
 }
 
 [arch(at = "../ARCHITECTURE_ENGINE_FORMATS_TQ2.md#tq2-k2-lattice"),
- hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
+ unsafe_deref, hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def k2l_dot(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, ssb : int64; tag : auto(TT)) : float {
     var acc = 0.0
     unsafe {
@@ -1076,6 +1081,7 @@ def k2l_dot(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp :
 
 //! The disk-order kq rows kernel: rows [rb, re) against every one of `ntok` Q8_K activation rows, the weight
 //! row walked once a token while it is hot - the loop order the q8 batch kernel takes; token t's outputs land at `yp[t * d]`.
+[unsafe_deref]
 def kq_rows_batch_kernel(f : auto(TT); fmt : KqFmt; var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, ntok, rb, re : int64) {
     let nsb = n / KQ_SB_ELEMS
     let nh = n / Q8K_SUM_ELEMS
@@ -1114,6 +1120,7 @@ def private kq_gemm_kernel(fmt : int; var yp : float?; kqp : uint8 const?; ksp :
 }
 
 //! q40 grp row dequant: the k4 nibble tiling with a per-block f16 d plane — w = d·(q − 8).
+[unsafe_deref]
 def private dequant_q40_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, nsb : int64; var dst : float?) {
     unsafe {
         for (sbi in range64(nsb)) {
@@ -1136,6 +1143,7 @@ def private dequant_q40_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, n
 
 //! iq4xs / iq3s4 grp row dequant: the k4 tiling + the k4 scale-row interleave (d, signed int8 sc, no
 //! min) — w = (d·sc)·lut[q] over the format's codebook.
+[unsafe_deref]
 def private dequant_lut_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, nsb : int64; var dst : float?; lut : int8[16]) {
     unsafe {
         for (sbi in range64(nsb)) {
@@ -1158,6 +1166,7 @@ def private dequant_lut_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, n
     }
 }
 
+[unsafe_deref]
 def private dequant_nv4_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, nsb : int64; var dst : float?) {
     let lut = mx4_lut()
     unsafe {
@@ -1182,7 +1191,7 @@ def private dequant_nv4_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, n
 }
 
 //! w = (d * sc16) * (q - 4)
-[arch(at = "../ARCHITECTURE_CPU_KERNELS.md#kq-subblock-planes")]
+[unsafe_deref, arch(at = "../ARCHITECTURE_CPU_KERNELS.md#kq-subblock-planes")]
 def private dequant_k3_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, nsb : int64; var dst : float?) {
     unsafe {
         for (sbi in range64(nsb)) {
@@ -1207,6 +1216,7 @@ def private dequant_k3_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, ns
 
 //! iq3s grp row dequant: 26 uniform 4-byte columns per superblock row ([qs][qh][signs] in
 //! place), the k4-shaped scale interleave — w = (d * (1 + 2s)) * grid_byte * sign.
+[unsafe_deref]
 def private dequant_iq3s_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, nsb : int64; var dst : float?) {
     let grid = iq3s_grid()
     unsafe {
@@ -1234,6 +1244,7 @@ def private dequant_iq3s_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, 
 
 //! iq3xxs grp row dequant: 24 uniform 4-byte columns per superblock row ([qs][aux] in place),
 //! the iq3s scale interleave — w = (d_halved * (2ls + 1)) * halved_grid_byte * sign.
+[unsafe_deref]
 def private dequant_iq3xxs_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, nsb : int64; var dst : float?) {
     let grid = iq3xxs_grid()
     let signs = ksigns_iq2xs()
@@ -1263,6 +1274,7 @@ def private dequant_iq3xxs_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr
 }
 
 //! iq4nl grp row dequant: q40's tiling and scale interleave, the codebook in place of (q - 8).
+[unsafe_deref]
 def private dequant_iq4nl_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, nsb : int64; var dst : float?) {
     let lut = iq4nl_lut()
     unsafe {
@@ -1286,6 +1298,7 @@ def private dequant_iq4nl_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr,
 
 //! The 2-bit lattice's grp row dequant (k2, tq2): the 2-bit lanes stay in place as 16 four-byte columns x mr; k2's scale
 //! row = [16 sc/min bytes interleaved x mr][mr x f16 d][mr x f16 dmin], tq2's [mr x f16 d]. w = (d*sc)*q - (dmin*mn).
+[unsafe_deref]
 def private dequant_k2l_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, nsb, ssb : int64; var dst : float?; tag : auto(TT)) {
     unsafe {
         for (sbi in range64(nsb)) {
@@ -1321,6 +1334,7 @@ def private dequant_tq1_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, n
 
 //! iq2s grp row dequant: 18 uniform 4-byte columns per superblock row ([idx][signs][qh] in
 //! place), the k4-shaped scale interleave with 16 strips - w = (d8 * (1 + 2s)) * grid * sign.
+[unsafe_deref]
 def private dequant_iq2s_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, nsb : int64; var dst : float?) {
     let grid = iq2s_grid2()
     unsafe {
@@ -1348,6 +1362,7 @@ def private dequant_iq2s_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, 
 
 //! iq2xs grp row dequant: 16 uniform 4-byte columns per superblock row (the u16 qs words in
 //! place), the k4-shaped scale interleave with 16 strips - w = (d8 * (1 + 2s)) * grid * sign.
+[unsafe_deref]
 def private dequant_iq2xs_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, nsb : int64; var dst : float?) {
     let grid = iq2xs_grid2()
     let ksgn = ksigns_iq2xs()
@@ -1375,6 +1390,7 @@ def private dequant_iq2xs_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr,
 //! iq2xxs grp row dequant: 16 uniform 4-byte columns per superblock row - column 2b carries
 //! block b's four grid bytes, column 2b+1 its aux32 (signs + the per-32 scale nibble, whose
 //! strip byte the scale row already carries).
+[unsafe_deref]
 def private dequant_iq2xxs_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr, nsb : int64; var dst : float?) {
     let grid = iq2xxs_grid2()
     let ksgn = ksigns_iq2xs()
@@ -1403,7 +1419,7 @@ def private dequant_iq2xxs_row_grp(kqg : uint8 const?; ksg : uint8 const?; r, mr
 //! Dequant one row off the grp<mr>-REPACKED K-quant planes (repack_k4/k5/k6_grp layout).
 //! kqg/ksg = row's GROUP plane base (group g = row/mr); r = row % mr.
 //! embed_row's kq_repacked path — per-token, so scalar is fine.
-[arch(at = "../ARCHITECTURE_CPU_KERNELS.md#kq-subblock-planes")]
+[unsafe_deref, arch(at = "../ARCHITECTURE_CPU_KERNELS.md#kq-subblock-planes")]
 def dequant_kq_row_grp(fmt : int64; kqg : uint8 const?; ksg : uint8 const?; r, mr, n : int64; var dst : float?) {   // nolint:STYLE037,STYLE038 — the flat per-format dispatch (one arm per kq format) is the honest shape
     let nsb = n / 256l
     let qsb = kq_qsb(int(fmt))
@@ -1591,7 +1607,7 @@ def matmul_kq_groupn(fmt : int; var y : array<float> | #; kq : array<uint8> | #;
 //! MXFP4·Q8 dot, scalar reference form: each nibble
 //! pairs low nibble w/ xq[j], high w/ xq[j+16] via doubled-e2m1 `lut`; flush order matches NEON dot_mx4q8 (agrees to reassociation).
 //! Not `private`: the mx4 unit-test reference, callable from lifted worker lambdas.
-[hint(unsafe_range_check, noalias = lut, noalias = wn, noalias = we, noalias = xq, noalias = xs)]
+[unsafe_deref, hint(unsafe_range_check, noalias = lut, noalias = wn, noalias = we, noalias = xq, noalias = xs)]
 def dot_mx4q8_scalar(lut : int8 const?; wn : uint8 const?; we : uint8 const?; xq : int8 const?; xs : float const?; n : int64) : float {
     let nb = n / 32l
     var f = 0.0
@@ -1611,7 +1627,7 @@ def dot_mx4q8_scalar(lut : int8 const?; wn : uint8 const?; we : uint8 const?; xq
     return f
 }
 
-[hint(unsafe_range_check, noalias = lut, noalias = wn, noalias = we, noalias = xq, noalias = xs)]
+[unsafe_deref, hint(unsafe_range_check, noalias = lut, noalias = wn, noalias = we, noalias = xq, noalias = xs)]
 def template dot_mx4q8_template(lut : int8 const ?; wn : uint8 const ?; we : uint8 const ?; xq : int8 const ?; xs : float const ?; n : int64) : float {
     let nb = n / 32l
     var f = 0.0
@@ -1632,7 +1648,7 @@ def template dot_mx4q8_template(lut : int8 const ?; wn : uint8 const ?; we : uin
 //! MXFP4·Q8 dot in plain das: one nibble load, two shuffle LUT
 //! lookups (low via the &15 mask, high via the per-byte >> 4), each idot4'd against the Q8
 //! activation (one TBL + one SDOT each on arm64 JIT).
-[hint(unsafe_range_check, noalias = lut, noalias = wn, noalias = we, noalias = xq, noalias = xs), tuned(fallback = "u2")]
+[unsafe_deref, hint(unsafe_range_check, noalias = lut, noalias = wn, noalias = we, noalias = xq, noalias = xs), tuned(fallback = "u2")]
 def dot_mx4q8(lut : int8 const?; wn : uint8 const?; we : uint8 const?; xq : int8 const?; xs : float const?; n : int64) : float {}
 
 def template mx4q8_kernel_template(var yp : float ?; wn : uint8 const ?; we : uint8 const ?; xqp : int8 const ?; xsp : float const ?; n, d : int64) : void {
@@ -1652,14 +1668,15 @@ def template mx4q8_kernel_template(var yp : float ?; wn : uint8 const ?; we : ui
     }
 }
 
-[from_template(src = "mx4q8_kernel_template", MX4DOT = "dot_mx4q8_scalar", Q8SPLIT = "q8_split_portable")]
+[unsafe_deref, from_template(src = "mx4q8_kernel_template", MX4DOT = "dot_mx4q8_scalar", Q8SPLIT = "q8_split_portable")]
 def mx4q8_kernel(var yp : float?; wn : uint8 const?; we : uint8 const?; xqp : int8 const?; xsp : float const?; n, d : int64) {}
 
-[from_template(src = "mx4q8_kernel_template", MX4DOT = "dot_mx4q8", Q8SPLIT = "q8_split_idot4x4")]
+[unsafe_deref, from_template(src = "mx4q8_kernel_template", MX4DOT = "dot_mx4q8", Q8SPLIT = "q8_split_idot4x4")]
 def mx4q8_kernel_idot4x4(var yp : float?; wn : uint8 const?; we : uint8 const?; xqp : int8 const?; xsp : float const?; n, d : int64) {}
 
 //! The idot4 mx4 row-range core (mx4_rows slot): rows [rb, re) over dot_mx4q8, no dispatch - the
 //! fused MoE expert chain threads it.
+[unsafe_deref]
 def mx4q8_rows_kernel_idot4x4(var yp : float?; wn : uint8 const?; we : uint8 const?; xqp : int8 const?; xsp : float const?; n, rb, re : int64) {
     let nb = n / 32l
     var lut : int8[16]
@@ -1698,6 +1715,7 @@ def mx4q8_batch_kernel(var yp : float?; wn : uint8 const?; we : uint8 const?; xq
 
 // Portable mx4 batch groupN: per (region, row) scalar dots over each region's token-row range —
 // the probe/A-B reference twin of mx4q8_batch_kernel (NOT flagged; see that kernel's note).
+[unsafe_deref]
 def mx4q8_batch_groupn_kernel(var yp : float?; wn : uint8 const?; we : uint8 const?; offs : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; bp : float const?; boffs : int64 const?; n, d : int64) {
     let nb = n / 32l
     var myp = yp
@@ -1729,6 +1747,7 @@ def mx4q8_batch_groupn_kernel(var yp : float?; wn : uint8 const?; we : uint8 con
     }
 }
 
+[unsafe_deref]
 def template mx4q8_groupn_kernel_template(var yp : float ?; wn : uint8 const ?; we : uint8 const ?; offs : int64 const ?; nregions : int64; xqp : int8 const ?; xsp : float const ?; bp : float const ?; boffs : int64 const ?; n, d : int64) : void {
     let nb = n / 32l
     var myp = yp
@@ -1756,10 +1775,10 @@ def template mx4q8_groupn_kernel_template(var yp : float ?; wn : uint8 const ?; 
     }
 }
 
-[from_template(src = "mx4q8_groupn_kernel_template", MX4DOT = "dot_mx4q8_scalar", Q8SPLIT = "q8_split_portable")]
+[unsafe_deref, from_template(src = "mx4q8_groupn_kernel_template", MX4DOT = "dot_mx4q8_scalar", Q8SPLIT = "q8_split_portable")]
 def mx4q8_groupn_kernel(var yp : float?; wn : uint8 const?; we : uint8 const?; offs : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; bp : float const?; boffs : int64 const?; n, d : int64) {}
 
-[from_template(src = "mx4q8_groupn_kernel_template", MX4DOT = "dot_mx4q8", Q8SPLIT = "q8_split_idot4x4")]
+[unsafe_deref, from_template(src = "mx4q8_groupn_kernel_template", MX4DOT = "dot_mx4q8", Q8SPLIT = "q8_split_idot4x4")]
 def mx4q8_groupn_kernel_idot4x4(var yp : float?; wn : uint8 const?; we : uint8 const?; offs : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; bp : float const?; boffs : int64 const?; n, d : int64) {}
 
 // ===== the per-32 rail: scalar leaves, shapes over the tag =====
@@ -1775,7 +1794,7 @@ def dot_q4032q8_scalar(wq : uint8 const?; ws : uint8 const?; xq : int8 const?; x
                        n : int64) : float => dot_nl32q8_scalar(wq, ws, xq, xs, n, q40_lut())
 
 //! a per-32 codebook plane's scalar dot under the 16-entry `lut`
-[hint(unsafe_range_check, noalias = wq, noalias = ws, noalias = xq, noalias = xs)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = ws, noalias = xq, noalias = xs)]
 def private dot_nl32q8_scalar(wq : uint8 const?; ws : uint8 const?; xq : int8 const?;
                               xs : float const?; n : int64; lut : int8[16]) : float {
     let nb = n / KQ_B32_ELEMS
@@ -1840,7 +1859,7 @@ def b5_qh(hp : uint8 const?) : uint {
 }
 
 //! a 5-bit per-32 plane's scalar dot under its level and fold
-[hint(unsafe_range_check, noalias = wq, noalias = ws, noalias = xq, noalias = xs)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = ws, noalias = xq, noalias = xs)]
 def private dot_b5q8_scalar(wq : uint8 const?; ws : uint8 const?; xq : int8 const?;
                             xs : float const?; n : int64; f : auto(TT)) : float {
     let nb = n / KQ_B32_ELEMS
@@ -1879,7 +1898,7 @@ def expand_q4032_row(wq : uint8 const?; var qe : int8?; nb : int64) {
 }
 
 //! one per-32 codebook plane row through the table `lut` to int8
-[hint(unsafe_range_check, noalias = wq, noalias = qe)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = qe)]
 def private expand_nl32_row(wq : uint8 const?; var qe : int8?; nb : int64; lut : int8[16]) {
     unsafe {
         for (bi in range64(nb)) {
@@ -1913,7 +1932,7 @@ def private b5_spread(h : uint8) : uint64 {
 }
 
 //! one 5-bit per-32 plane row to int8 bytes under the format's level
-[hint(unsafe_range_check, noalias = wq, noalias = qe)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = qe)]
 def private expand_b5_row(wq : uint8 const?; var qe : int8?; nb : int64; f : auto(TT)) {
     unsafe {
         var qp64 = reinterpret<uint64?>(qe)
@@ -1932,7 +1951,7 @@ def private expand_b5_row(wq : uint8 const?; var qe : int8?; nb : int64; f : aut
     }
 }
 
-[hint(unsafe_range_check, noalias = qe, noalias = ws, noalias = xq, noalias = xs)]
+[unsafe_deref, hint(unsafe_range_check, noalias = qe, noalias = ws, noalias = xq, noalias = xs)]
 def template dot_iq4nl32e_template(qe : int8 const ?; ws : uint8 const ?; xq : int8 const ?;
                                    xs : float const ?; n : int64) : float {
     let nb = n / 32l
@@ -1951,12 +1970,12 @@ def template dot_iq4nl32e_template(qe : int8 const ?; ws : uint8 const ?; xq : i
 
 //! The iq4nl32 MAC over an expanded row — the fast kernels' core,
 //! bit-identical to dot_iq4nl32q8_scalar (same per-block fold order).
-[hint(unsafe_range_check, noalias = qe, noalias = ws, noalias = xq, noalias = xs),
+[unsafe_deref, hint(unsafe_range_check, noalias = qe, noalias = ws, noalias = xq, noalias = xs),
  tuned(fallback = "vec16")]
 def dot_iq4nl32e(qe : int8 const?; ws : uint8 const?; xq : int8 const?; xs : float const?;
                  n : int64) : float {}
 
-[hint(unsafe_range_check, noalias = qe, noalias = ws, noalias = xq, noalias = xs)]
+[unsafe_deref, hint(unsafe_range_check, noalias = qe, noalias = ws, noalias = xq, noalias = xs)]
 def template dot_q51e_template(qe : int8 const ?; ws : uint8 const ?; xq : int8 const ?;
                                xs : float const ?; n : int64) : float {
     let nb = n / 32l
@@ -1979,7 +1998,7 @@ def template dot_q51e_template(qe : int8 const ?; ws : uint8 const ?; xq : int8 
 
 //! The q51 MAC over an expanded row — the fast kernels' core,
 //! bit-identical to dot_q51q8_scalar; vectorizes like dot_q8q8.
-[hint(unsafe_range_check, noalias = qe, noalias = ws, noalias = xq, noalias = xs),
+[unsafe_deref, hint(unsafe_range_check, noalias = qe, noalias = ws, noalias = xq, noalias = xs),
  tuned(fallback = "vec16")]
 def dot_q51e(qe : int8 const?; ws : uint8 const?; xq : int8 const?; xs : float const?;
              n : int64) : float {}
@@ -1996,6 +2015,7 @@ def expand_q4032_grp_row(gq : uint8 const?; r, mr : int64; var qe : int8?; nb : 
 }
 
 //! one grp<mr> row of a per-32 codebook plane through the table `lut`
+[unsafe_deref]
 def private expand_nl32_grp_row(gq : uint8 const?; r, mr : int64; var qe : int8?; nb : int64;
                                 lut : int8[16]) {
     unsafe {
@@ -2023,6 +2043,7 @@ def expand_q5032_grp_row(gq : uint8 const?; r, mr : int64; var qe : int8?; nb : 
 }
 
 //! one grp<mr> row of a 5-bit per-32 plane under the format's level
+[unsafe_deref]
 def private expand_b5_grp_row(gq : uint8 const?; r, mr : int64; var qe : int8?; nb : int64;
                               f : auto(TT)) {
     unsafe {
@@ -2043,6 +2064,7 @@ def private expand_b5_grp_row(gq : uint8 const?; r, mr : int64; var qe : int8?; 
 
 //! One row's f16 d bytes gathered contiguous off the grp<mr> scale
 //! plane (dot_iq4nl32e reads a packed 2B-per-block row).
+[unsafe_deref]
 def gather_iq4nl32_grp_scales(gs : uint8 const?; r, mr : int64; var ss : uint8?; nb : int64) {
     unsafe {
         for (bi in range64(nb)) {
@@ -2055,6 +2077,7 @@ def gather_iq4nl32_grp_scales(gs : uint8 const?; r, mr : int64; var ss : uint8?;
 
 //! One row's scale bytes gathered contiguous off the grp<mr> scale
 //! plane (dot_q51e reads a packed 4B-per-block row).
+[unsafe_deref]
 def gather_q51_grp_scales(gs : uint8 const?; r, mr : int64; var ss : uint8?; nb : int64) {
     unsafe {
         for (bi in range64(nb)) {
@@ -2113,7 +2136,7 @@ def mlx_fold(ps : uint8 const?; isum, asum, level_bias : int; f : auto(TT)) : fl
 
 //! Affine·Q8 dot, scalar reference - THE affine float-order contract: per 32-block isum = Σ q·a (q unsigned), asum = Σ a,
 //! f += (scale·isum + bias·asum)·xs[b], the pair the block's 64-group's
-[hint(unsafe_range_check, noalias = wq, noalias = ws, noalias = xq, noalias = xs)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = ws, noalias = xq, noalias = xs)]
 def dot_mlxq8_scalar(wq : uint8 const?; ws : uint8 const?; xq : int8 const?; xs : float const?; n : int64; f : auto(TT)) : float {
     let nb = n / KQ_B32_ELEMS
     let qb = b32_qb(f)
@@ -2136,7 +2159,7 @@ def dot_mlxq8_scalar(wq : uint8 const?; ws : uint8 const?; xq : int8 const?; xs 
 }
 
 //! one affine row's codes to int8 levels in `qe` (the code, or the 8-bit code - 128) - the row the MAC runs over, exact
-[hint(unsafe_range_check, noalias = wq, noalias = qe)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = qe)]
 def expand_mlx_row(wq : uint8 const?; var qe : int8?; nb : int64; f : auto(TT)) {
     let qb = b32_qb(f)
     let lb = mlx_level_bias(f)
@@ -2151,6 +2174,7 @@ def expand_mlx_row(wq : uint8 const?; var qe : int8?; nb : int64; f : auto(TT)) 
 }
 
 //! expand_mlx_row's grp<mr> twin: row r of an mr-row group, the code words at j·4·mr + r·4
+[unsafe_deref]
 def expand_mlx_grp_row(gq : uint8 const?; r, mr : int64; var qe : int8?; nb : int64; f : auto(TT)) {
     let qb = b32_qb(f)
     let lb = mlx_level_bias(f)
@@ -2170,7 +2194,7 @@ def expand_mlx_grp_row(gq : uint8 const?; r, mr : int64; var qe : int8?; nb : in
 
 //! the affine MAC over an expanded row: per block the exact level sums, the group pair's fold - bit-identical to
 //! dot_mlxq8_scalar (the same integer terms, the same float order)
-[hint(unsafe_range_check, noalias = qe, noalias = ws, noalias = xq, noalias = xs)]
+[unsafe_deref, hint(unsafe_range_check, noalias = qe, noalias = ws, noalias = xq, noalias = xs)]
 def dot_mlxe(qe : int8 const?; ws : uint8 const?; xq : int8 const?; xs : float const?; n : int64; f : auto(TT)) : float {
     let nb = n / KQ_B32_ELEMS
     let lb = mlx_level_bias(f)
@@ -2192,7 +2216,7 @@ def dot_mlxe(qe : int8 const?; ws : uint8 const?; xq : int8 const?; xs : float c
 }
 
 //! a low-bit member's scalar Q8 dot - THE float-order contract of q20 and q10: per 32-block exact isum = Σ level·a, f += d·isum·xs[b]
-[hint(unsafe_range_check, noalias = wq, noalias = ws, noalias = xq, noalias = xs)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = ws, noalias = xq, noalias = xs)]
 def dot_lowbit_q8_scalar(wq : uint8 const?; ws : uint8 const?; xq : int8 const?; xs : float const?; n : int64; f : auto(TT)) : float {
     let nb = n / KQ_B32_ELEMS
     let qb = b32_qb(f)
@@ -2223,7 +2247,7 @@ def dot_q20q8_scalar(wq : uint8 const?; ws : uint8 const?; xq : int8 const?; xs 
 def dot_q10q8_scalar(wq : uint8 const?; ws : uint8 const?; xq : int8 const?; xs : float const?; n : int64) : float => dot_lowbit_q8_scalar(wq, ws, xq, xs, n, KqTag_q10())
 
 //! Expand one low-bit row's codes to their int8 levels in `qe` (n bytes) - the row the fast kernels MAC over, exact
-[hint(unsafe_range_check, noalias = wq, noalias = qe)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wq, noalias = qe)]
 def expand_lowbit_row(wq : uint8 const?; var qe : int8?; nb : int64; f : auto(TT)) {
     let c = lowbit_codes_a_byte(f)
     unsafe {
@@ -2350,6 +2374,7 @@ def private b32_dot_e(qe : int8 const?; ws : uint8 const?; xq : int8 const?; xs 
 
 //! the scale row `b32_dot_e` reads, a unit a 32-block: the plane's row itself where a unit serves one block, else each unit
 //! spread over its group's blocks in the worker's scratch `scp`
+[unsafe_deref]
 def private b32_block_scales(srow : uint8 const?; var scp : uint8?; nb : int64; f : auto(TT)) : uint8 const? {
     let sg = b32_sgroup(f)
     return srow if (sg == 1l)
@@ -2420,6 +2445,7 @@ def private b32_batch_kernel(var yp : float?; wq : uint8 const?; ws : uint8 cons
 
 // Portable per-32 groupN (the groupn default, MoE decode): (woff,
 // xoff) element pairs, expand-then-MAC a (region, row); no bias form.
+[unsafe_deref]
 def private b32_groupn_kernel(var yp : float?; wq : uint8 const?; ws : uint8 const?;
                               offs : int64 const?; nregions : int64; xqp : int8 const?;
                               xsp : float const?; n, d : int64; f : auto(TT)) {
@@ -2458,6 +2484,7 @@ def private b32_groupn_kernel(var yp : float?; wq : uint8 const?; ws : uint8 con
 
 // Portable per-32 batch groupN (MoE prefill): (woff, row0, cnt)
 // triples; each (region, row) expands once, then cnt token MACs.
+[unsafe_deref]
 def private b32_batch_groupn_kernel(var yp : float?; wq : uint8 const?; ws : uint8 const?;
                                     offs : int64 const?; nregions : int64; xqp : int8 const?;
                                     xsp : float const?; n, d : int64; f : auto(TT)) {

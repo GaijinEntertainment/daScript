@@ -104,7 +104,7 @@ def iq2xsq8_layout_gen() : int => q8q8_repack_type(GEMM_REFERENCE_MR()).interlea
 
 def iq2xxsq8_layout_gen() : int => q8q8_repack_type(GEMM_REFERENCE_MR()).interleave
 
-[hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq3sq8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     kq_gemv_ref(yp, kqp, ksp, xqp, xsp, xbsp, n, rb, re, int64(iq3sq8_layout_gen()), IQ3S_QSB, IQ3S_SSB, KqTag_iq3s())
 }
@@ -126,7 +126,7 @@ def iq3sq8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp
     kq_tile_ref(33, int64(iq3sq8_layout_gen()), yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
 }
 
-[hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq3xxsq8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     kq_gemv_ref(yp, kqp, ksp, xqp, xsp, xbsp, n, rb, re, int64(iq3xxsq8_layout_gen()), IQ3XXS_QSB, IQ3XXS_SSB, KqTag_iq3xxs())
 }
@@ -149,7 +149,7 @@ def iq3xxsq8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; x
     kq_tile_ref(34, int64(iq3xxsq8_layout_gen()), yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
 }
 
-[hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq2sq8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     kq_gemv_ref(yp, kqp, ksp, xqp, xsp, xbsp, n, rb, re, int64(iq2sq8_layout_gen()), IQ2S_QSB, IQ2S_SSB, KqTag_iq2s())
 }
@@ -171,7 +171,7 @@ def iq2sq8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp
     kq_tile_ref(23, int64(iq2sq8_layout_gen()), yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
 }
 
-[hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq2xsq8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     kq_gemv_ref(yp, kqp, ksp, xqp, xsp, xbsp, n, rb, re, int64(iq2xsq8_layout_gen()), IQ2XS_QSB, IQ2XS_SSB, KqTag_iq2xs())
 }
@@ -193,7 +193,7 @@ def iq2xsq8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xq
     kq_tile_ref(24, int64(iq2xsq8_layout_gen()), yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
 }
 
-[hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq2xxsq8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     kq_gemv_ref(yp, kqp, ksp, xqp, xsp, xbsp, n, rb, re, int64(iq2xxsq8_layout_gen()), IQ2XXS_QSB, IQ2XXS_SSB, KqTag_iq2xxs())
 }
@@ -228,7 +228,7 @@ def iq1sq8_panel_gen(kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n, ngr : i
 }
 
 //! the iq1s tile panel decode, a group of `mr` rows (`tsb_unpack_bits`); its table indices stay scalars
-[hint(no_auto_vectors, unsafe_range_check, noalias = kqg, noalias = ksg, noalias = dst)]
+[unsafe_deref, hint(no_auto_vectors, unsafe_range_check, noalias = kqg, noalias = ksg, noalias = dst)]
 def iq1sq8_unpack_gen(kqg : uint8 const?; ksg : uint8 const?; var dst : uint8?; mr, nsb : int64) : void {
     unpack_grid1_panel(kqg, ksg, dst, mr, nsb, IQ1S_QSB, IQ1S_SSB, KqTag_iq1s())
 }
@@ -237,7 +237,7 @@ def iq1sq8_tile4_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xq
     kq_tile_ref(13, int64(iq1sq8_layout_gen()), yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
 }
 
-[hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq1sq8_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     kq_gemv_ref(yp, qp, sp, xqp, xsp, xbsp, n, rb, re, int64(iq1sq8_layout_gen()), IQ1S_QSB, IQ1S_SSB, KqTag_iq1s())
 }
@@ -272,7 +272,7 @@ def iq1mq8_panel_gen(kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n, ngr : i
 }
 
 //! the iq1m tile panel decode, a group of `mr` rows (`tsb_unpack_bits`); its table indices stay scalars
-[hint(no_auto_vectors, unsafe_range_check, noalias = kqg, noalias = ksg, noalias = dst)]
+[unsafe_deref, hint(no_auto_vectors, unsafe_range_check, noalias = kqg, noalias = ksg, noalias = dst)]
 def iq1mq8_unpack_gen(kqg : uint8 const?; ksg : uint8 const?; var dst : uint8?; mr, nsb : int64) : void {
     unpack_grid1_panel(kqg, ksg, dst, mr, nsb, IQ1M_QSB, IQ1M_SSB, KqTag_iq1m())
 }
@@ -281,7 +281,7 @@ def iq1mq8_tile4_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xq
     kq_tile_ref(16, int64(iq1mq8_layout_gen()), yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
 }
 
-[hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq1mq8_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     kq_gemv_ref(yp, qp, sp, xqp, xsp, xbsp, n, rb, re, int64(iq1mq8_layout_gen()), IQ1M_QSB, IQ1M_SSB, KqTag_iq1m())
 }

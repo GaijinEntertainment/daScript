@@ -50,6 +50,7 @@ def q51_grp_row_dot(qg : uint8 const?; sg : uint8 const?; r, mr : int64; xqp : i
 //! one row's dot off a 5-bit per-32 format's grp<mr> planes (q51's
 //! interleave: nibble dwords, qh at 16·mr) under its level and fold;
 //! `xbsp` read only where the fold takes the sums (`b32g_bsum`)
+[unsafe_deref]
 def private b5_grp_row_dot(qg : uint8 const?; sg : uint8 const?; r, mr : int64; xqp : int8 const?;
                            xsp : float const?; xbsp : int const?; n : int64; f : auto(TT)) : float {
     let nb = n / KQ_B32_ELEMS
@@ -77,7 +78,7 @@ def private b5_grp_row_dot(qg : uint8 const?; sg : uint8 const?; r, mr : int64; 
 //! The q51 GEMV kernel: rows [rb, re) of one plane-region pair off the grp<mr> q51 planes.
 //! xbsp = per-32 activation quant sums (the min-term's asum — the drivers precompute them).
 //! Companion of the q51 tile family below (same perm stamps both, the kq pattern).
-[hint(unsafe_range_check, noalias = qgp, noalias = sgp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = qgp, noalias = sgp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q51q8_gemv_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     let mr = int64(q51q8_layout_gen())
     let nb = n / 32l
@@ -92,7 +93,7 @@ def q51q8_gemv_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; xqp 
 //! The q51 TILE kernel (the family anchor): 4 tokens x mr rows per call off the group's packed
 //! grp<mr> plane pair — the kq tile contract with the 32-weight block unit (Q8_0-form
 //! activations: per-32 xs and per-32 asum planes). Bit-exact vs 4 per-token GEMVs.
-[tune_perm(mr = 8, requires = "neon"),
+[unsafe_deref, tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_companion(fn = "q51q8_gemv_gen", src = "b32g_gemv_template", bind = "fmt=q51"),
@@ -132,6 +133,7 @@ def iq4nl32_grp_row_dot(qg : uint8 const?; sg : uint8 const?; r, mr : int64; xqp
 def q4032_grp_row_dot(qg : uint8 const?; sg : uint8 const?; r, mr : int64; xqp : int8 const?; xsp : float const?; n : int64) : float => nl32_grp_row_dot(qg, sg, r, mr, xqp, xsp, n, q40_lut())
 
 //! one row's dot off the grp<mr> planes of a per-32 codebook format (16 nibble bytes, one f16 d a block) under `lut`
+[unsafe_deref]
 def private nl32_grp_row_dot(qg : uint8 const?; sg : uint8 const?; r, mr : int64; xqp : int8 const?; xsp : float const?; n : int64; lut : int8[16]) : float {
     let nb = n / 32l
     var f = 0.0
@@ -153,7 +155,7 @@ def private nl32_grp_row_dot(qg : uint8 const?; sg : uint8 const?; r, mr : int64
 
 //! The iq4nl32 GEMV kernel: rows [rb, re) of one plane-region pair off the grp<mr> planes; `xbsp` rides the
 //! shared per-32 GEMV contract and is unread (the codebook is signed, so no activation sum enters).
-[hint(unsafe_range_check, noalias = qgp, noalias = sgp, noalias = xqp, noalias = xsp, noalias = xbsp), unused_argument(xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = qgp, noalias = sgp, noalias = xqp, noalias = xsp, noalias = xbsp), unused_argument(xbsp)]
 def iq4nl32q8_gemv_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     let mr = int64(iq4nl32q8_layout_gen())
     let nb = n / 32l
@@ -167,7 +169,7 @@ def iq4nl32q8_gemv_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; 
 
 //! The iq4nl32 TILE kernel (the family anchor): 4 tokens x mr rows per call off the group's packed
 //! grp<mr> plane pair — q51's contract over the codebook planes. Bit-exact vs 4 per-token GEMVs.
-[tune_perm(mr = 8, requires = "neon"),
+[unsafe_deref, tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_companion(fn = "iq4nl32q8_gemv_gen", src = "b32g_gemv_template", bind = "fmt=iq4nl32"),
@@ -198,7 +200,7 @@ def repack_q4032_bake(var qp : uint8?; var sp : uint8?; sqp, ssp : uint8 const?;
 }
 
 //! The q4032 GEMV kernel: iq4nl32's contract over the linear code; `xbsp` unread
-[hint(unsafe_range_check, noalias = qgp, noalias = sgp, noalias = xqp, noalias = xsp, noalias = xbsp), unused_argument(xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = qgp, noalias = sgp, noalias = xqp, noalias = xsp, noalias = xbsp), unused_argument(xbsp)]
 def q4032q8_gemv_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     let mr = int64(q4032q8_layout_gen())
     let nb = n / 32l
@@ -212,7 +214,7 @@ def q4032q8_gemv_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; xq
 
 //! The q4032 TILE kernel (the family anchor): iq4nl32's permutations and fallback, 4 tokens x mr rows a call off the
 //! group's packed grp<mr> plane pair. Bit-exact vs 4 per-token GEMVs.
-[tune_perm(mr = 8, requires = "neon"),
+[unsafe_deref, tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
@@ -252,7 +254,7 @@ def q5032_grp_row_dot(qg : uint8 const?; sg : uint8 const?; r, mr : int64; xqp :
 
 //! The q5032 GEMV kernel: rows [rb, re) of one plane-region pair off the grp<mr> planes; `xbsp` rides the shared per-32 GEMV
 //! contract and is unread (the q - 16 level is signed, so no activation sum enters).
-[hint(unsafe_range_check, noalias = qgp, noalias = sgp, noalias = xqp, noalias = xsp, noalias = xbsp), unused_argument(xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = qgp, noalias = sgp, noalias = xqp, noalias = xsp, noalias = xbsp), unused_argument(xbsp)]
 def q5032q8_gemv_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     let mr = int64(q5032q8_layout_gen())
     let nb = n / 32l
@@ -266,7 +268,7 @@ def q5032q8_gemv_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; xq
 
 //! The q5032 TILE kernel (the family anchor): q51's permutations and fallback, 4 tokens x mr rows a call off the group's
 //! packed grp<mr> plane pair. Bit-exact vs 4 per-token GEMVs.
-[tune_perm(mr = 8, requires = "neon"),
+[unsafe_deref, tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
@@ -347,6 +349,7 @@ def private lowbit_levels8(wq : uint8 const?; i : int64; _f : KqTag_q20) : uint6
 }
 
 //! word `w`'s bytes at elements [e, e + 8) of row `r` of a grp<mr> q8 plane, `kgroup` bytes a row a column
+[unsafe_deref]
 def private put_grp_levels8(var dst : uint8?; w : uint64; e, r, mr, kgroup : int64) {
     unsafe {
         if (kgroup == 8l) {
@@ -371,7 +374,7 @@ def private b32g_panel_bytes(_n, _mr : int64; _f : KqTag_q51 | KqTag_iq4nl32 | K
 //! the planes a walk group's tile reads: a low-bit group (`mr` disk-order rows at `qg` / `sg`) decoded into panel `scp` as
 //! the stamped q8 repack lays a group out - int8 levels `kgroup` bytes a row a column under the stamp's bias (128: the byte's
 //! top bit), a block's binary16 scale bits a row after them; a packed group's own planes
-[hint(unsafe_range_check, noalias = qg, noalias = sg, noalias = scp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = qg, noalias = sg, noalias = scp)]
 def private b32g_panel(qg, sg : uint8 const?; var scp : uint8?; n, mr : int64; f : KqTag_q20 | KqTag_q10) : tuple<q : uint8 const?; s : uint8 const?> {
     let nb = n / KQ_B32_ELEMS
     let qrow = nb * b32_qb(f)
@@ -422,6 +425,7 @@ def private b32g_gemv(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp
 def private b32g_scalar(wq : uint8 const?; ws : uint8 const?; xq : int8 const?; xs : float const?; n : int64; f : KqTag_q20 | KqTag_q10) : float => dot_lowbit_q8_scalar(wq, ws, xq, xs, n, f)
 
 //! the per-32 activation sums of token rows [row0, row0 + cnt) into `bsp` (row-major, nb a row) - the q51 fold's asum plane
+[unsafe_deref]
 def private b32g_fill_bsums(var bsp : int?; xqp : int8 const?; n, nb, row0, cnt : int64) {
     unsafe {
         for (tk in range64(row0, row0 + cnt)) {
@@ -439,6 +443,7 @@ def private b32g_fill_bsums(var bsp : int?; xqp : int8 const?; n, nb, row0, cnt 
 // groupn slot (arm64-gen / x64-gen): region-contiguous rows-core spans off the grp<mr> planes;
 // per-region per-32 activation sums precomputed once where the fold reads them, row tails
 // (d % mr) disk-order via the portable scalar dot
+[unsafe_deref]
 def private b32g_groupn(var yp : float?; wq : uint8 const?; ws : uint8 const?; offs : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; n, d : int64; f : auto(TT)) {
     let nb = n / 32l
     let qb = b32_qb(f)
@@ -655,6 +660,7 @@ def private b32g_batch(var yp : float?; wq : uint8 const?; ws : uint8 const?; xq
     delete bs
 }
 
+[unsafe_deref]
 def private b32g_expert_batch_core(var yp : float?; wq : uint8 const?; ws : uint8 const?; xqp : int8 const?; xsp : float const?; n, d, ntok, tb : int64; var bsums : int?; f : auto(TT)) {
     let nb = n / 32l
     let qb = b32_qb(f)
@@ -703,6 +709,7 @@ def b32_expert_batch_core(f : KqFmt; var yp : float?; wq : uint8 const?; ws : ui
 // batch_groupn slot: fused MoE prefill form — ONE dispatch runs every touched expert's
 // batched GEMM through the SAME cell walk, bit-exact vs a per-region loop of the batch slot.
 // Regions partition the token-row image, so the asum plane fills once per row.
+[unsafe_deref]
 def private b32g_batch_groupn(var yp : float?; wq : uint8 const?; ws : uint8 const?; offs : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; n, d : int64; f : auto(TT)) {
     let nb = n / 32l
     let qb = b32_qb(f)

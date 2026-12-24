@@ -134,7 +134,7 @@ def tq2q8_layout_gen() : int => q8q8_repack_type(GEMM_REFERENCE_MR()).interleave
 
 def tq1q8_layout_gen() : int => q8q8_repack_type(GEMM_REFERENCE_MR()).interleave
 
-[hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q40q8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     kq_gemv_ref(yp, kqp, ksp, xqp, xsp, xbsp, n, rb, re, int64(q40q8_layout_gen()), Q40_QSB, Q40_SSB, KqTag_q40())
 }
@@ -156,7 +156,7 @@ def q40q8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp 
     kq_tile_ref(40, int64(q40q8_layout_gen()), yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
 }
 
-[hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def nv4q8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     kq_gemv_ref(yp, kqp, ksp, xqp, xsp, xbsp, n, rb, re, int64(nv4q8_layout_gen()), NV4_QSB, NV4_SSB, KqTag_nv4())
 }
@@ -178,7 +178,7 @@ def nv4q8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp 
     kq_tile_ref(49, int64(nv4q8_layout_gen()), yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
 }
 
-[hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq4xsq8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     kq_gemv_ref(yp, kqp, ksp, xqp, xsp, xbsp, n, rb, re, int64(iq4xsq8_layout_gen()), IQ4XS_QSB, IQ4XS_SSB, KqTag_iq4xs())
 }
@@ -200,7 +200,7 @@ def iq4xsq8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xq
     kq_tile_ref(44, int64(iq4xsq8_layout_gen()), yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
 }
 
-[hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq3s4q8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     kq_gemv_ref(yp, kqp, ksp, xqp, xsp, xbsp, n, rb, re, int64(iq3s4q8_layout_gen()), IQ4XS_QSB, IQ4XS_SSB, KqTag_iq3s4())
 }
@@ -223,7 +223,7 @@ def iq3s4q8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xq
     kq_tile_ref(35, int64(iq3s4q8_layout_gen()), yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
 }
 
-[hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq4nlq8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     kq_gemv_ref(yp, kqp, ksp, xqp, xsp, xbsp, n, rb, re, int64(iq4nlq8_layout_gen()), Q40_QSB, Q40_SSB, KqTag_iq4nl())
 }
@@ -245,7 +245,7 @@ def iq4nlq8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xq
     kq_tile_ref(45, int64(iq4nlq8_layout_gen()), yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
 }
 
-[hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def tq2q8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     kq_gemv_ref(yp, kqp, ksp, xqp, xsp, xbsp, n, rb, re, int64(tq2q8_layout_gen()), TQ2_QSB, TQ2_SSB, KqTag_tq2())
 }
@@ -266,7 +266,7 @@ def tq2q8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp 
     kq_tile_ref(22, int64(tq2q8_layout_gen()), yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
 }
 
-[hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def tq1q8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     kq_gemv_ref(yp, kqp, ksp, xqp, xsp, xbsp, n, rb, re, int64(tq1q8_layout_gen()), TQ1_QSB, TQ1_SSB, KqTag_tq1())
 }

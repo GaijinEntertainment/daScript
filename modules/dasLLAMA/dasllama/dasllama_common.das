@@ -5200,6 +5200,7 @@ def kv_load_row(src0 : uint8 const?; dt : KVDtype; kv_dim, row, sub, n : int64; 
 // One decode attention head over one layer's cache slab — the attention_std_decode/chain-decode
 // stage-1 worker body, generic over the cache element type. kcp/vcp are LAYER-BASE typed pointers;
 // arow is this head's score row (window-relative). Cache rows found through `runs` (kv_runs contract).
+[unsafe_deref]
 def private attn_head_decode(var arow : float?; var xbp : float?; qp : float const?;
                              qq : int8 const?; qsp : float const?;
                              kcp, vcp : auto const?; runs : KVRun const?;
@@ -5240,6 +5241,7 @@ def private attn_head_decode(var arow : float?; var xbp : float?; qp : float con
 // Flash-decode sliced K pass (chain stage 1, nsl > 1): the slice's K rows stream once, dotted
 // against every q-head of the GQA group. Codec-generic + run-walking like attn_head_decode; the
 // slice sub-window [kstart+j0, kstart+j1) intersects each run.
+[unsafe_deref]
 def private kv_slice_scores(var attp : float?; qp : float const?; qq : int8 const?; qsp : float const?;
                             kcp : auto const?; runs : KVRun const?;
                             nrun, kstart, j0, j1, kdim, khoff, head_size, qh0, kv_mul, seq_len : int64;
@@ -5261,6 +5263,7 @@ def private kv_slice_scores(var attp : float?; qp : float const?; qq : int8 cons
 }
 
 // Flash-decode sliced V pass: each V row read once, weighted into every group head's partial.
+[unsafe_deref]
 def private kv_slice_av(var flop : float?; attp : float const?; vcp : auto const?; runs : KVRun const?;
                         nrun, kstart, j0, j1, vdim, vhoff, head_size, qh0, kv_mul, seq_len, nsl, sl : int64) {
     unsafe {
@@ -6425,6 +6428,7 @@ def has_dual_rope(c : Config) : bool => (c.sliding_window > 0l
 // Q8_0 row dequant from disk-order rows: dst[i] = q[i] * scale[i/32] — the same
 // arithmetic gguf_read_tensor_f32 used to fill fblob, so the values are bit-identical to the
 // fp32 table this replaces.
+[unsafe_deref]
 def dequant_q8_row(t : Model; off, n : int64; var dst : float?) {
     if (t.metal_blob) {
         dequant_q8_blocks(unsafe(addr<uint8 const?>(t.mblob[(off / Q8_BLOCK_ELEMS) * Q8_BLOCK_BYTES])), n / Q8_BLOCK_ELEMS, dst)

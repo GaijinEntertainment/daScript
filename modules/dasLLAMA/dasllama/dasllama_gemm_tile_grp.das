@@ -14,7 +14,7 @@ require daslib/f16_cvt
 require math
 
 //! the bytes a row keeps a block of 32 weights in: Q8's bytes, a nibble plane, or a nibble plane and a fifth-bit word
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private grp_block_bytes(fmt : auto(F)) : int {
     if (fmt == KqFmt.q8) return int(Q8_QPB)
     if (fmt == KqFmt.q5032) return int(Q5032_QB)
@@ -27,11 +27,11 @@ def private grp_block_bytes(fmt : auto(F)) : int {
 
 //! the scale plane's elements a row keeps a block: Q8's float or half, MXFP4's exponent byte, the two bytes of an
 //! f16, or Q5_1's four of a scale and a minimum
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private grp_scale_elems(fmt : auto(F)) : int => fmt == KqFmt.q51 ? 4 : (fmt == KqFmt.q8 || fmt == KqFmt.mx4 ? 1 : 2)
 
 //! sixteen unsigned bytes in every 128-bit lane
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def grp_lanes16(v : ubyte16; _u : type<auto(VU)>) : VU {
     static_if (typeinfo sizeof(type<VU>) == 16) {
         return v
@@ -102,7 +102,7 @@ def grp_scales(sg : auto(ST) const?; row : int64; fmt : auto(F); second : bool; 
 
 //! the fifth bits of dword group `j` as bytes, all ones where set: `qh` keeps a row's 32-bit word in the row's
 //! dword, and byte i of the row's four reads bit 4 j + i of it - sixteen bits up for the block's high half
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private grp_fifth_bits(qh : auto(VU); j, half : int; _b : type<auto(VB)>) : VU {
     let b = half * 2 + j / 2
     let picks = ubyte16(b, b, b, b, 4 + b, 4 + b, 4 + b, 4 + b, 8 + b, 8 + b, 8 + b, 8 + b, 12 + b, 12 + b, 12 + b, 12 + b)
@@ -115,7 +115,7 @@ def private grp_fifth_bits(qh : auto(VU); j, half : int; _b : type<auto(VB)>) : 
 //! a five-bit weight off a nibble and its fifth bit `set`: Q5_1's code (the nibble, plus 16 where set); Q5_0's level,
 //! 16 below - the nibble where set, less 16 where clear, so the bit is the sign and no later test finds it. The 128-bit
 //! vector takes the 16 off as an add of the mask's complement; the wider ones select, the faster there.
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private grp_five_bit(nibble, set : auto(VU); fmt : auto(F); _b : type<auto(VB)>) : VB {
     if (fmt == KqFmt.q5032) {
         static_if (typeinfo sizeof(type<VB>) == 16) {
@@ -128,7 +128,7 @@ def private grp_five_bit(nibble, set : auto(VU); fmt : auto(F); _b : type<auto(V
 }
 
 //! minus 128 times the sum of a block's 32 activations: what a dot over weights kept 128 high starts from
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private grp_bias_start(xlo, xhi : auto(XT)) : int {
     let s = idot4(vint8(0), ubyte32(128), unsafe(reinterpret<byte32>(vint8(xlo, xhi))))
     return -(s[0] + s[1] + s[2] + s[3] + s[4] + s[5] + s[6] + s[7])
@@ -136,7 +136,7 @@ def private grp_bias_start(xlo, xhi : auto(XT)) : int {
 
 //! `acc` plus the dot of a weight vector and an activation dword in every lane. A plane kept 128 high (`high`) is
 //! unsigned as it lies; otherwise the weights are signed or, where `signed_w` is false, unsigned codes
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private grp_dot(acc : auto(VI); w, x : auto(VB); _u : type<auto(VU)>; high, signed_w, maddubs_form : bool) : VI {
     static_if (typeinfo sizeof(type<VB>) != 16) {
         if (high) return idot4(acc, unsafe(reinterpret<VU>(w)), x)

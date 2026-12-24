@@ -171,6 +171,7 @@ def private rnnt_reset(net : RnntNet; var s : RnntState) {
 }
 
 //! One block of the joint's logits from its columns `wt`: y = b + W . relu(enc + pred) over the block's `live` logits, zeros past them.
+[unsafe_deref]
 def private rnnt_joint_block(var yp : float?; bp : float const?; wt : uint16 const?; ep, pp : float const?; jd, live : int64; rows_f32 : bool) {
     unsafe {
         copy_floats(yp, bp, live)
@@ -190,6 +191,7 @@ def private rnnt_joint_block(var yp : float?; bp : float const?; wt : uint16 con
 }
 
 //! Gate math of elements [j0, j1) over the summed gate dots `gp` (packed i, f, o, g, `pd` a gate) plus their bias: c and h advance in place, h lands in `xp`; `j0` sits on a float4 group, a `j1` of `pd` takes the scalar tail.
+[unsafe_deref]
 def private rnnt_lstm_gates(gp, bp : float const?; var cp, hsp, xp : float?; pd, j0, j1 : int64) {
     // float4 gates: sigmoid(a) = 1/(1+exp4(-a)), tanh(a) = 1 - 2/(1+exp4(2a)) (the geglu4 identity)
     unsafe {
@@ -383,6 +385,7 @@ def private rnnt_trace_step(s : RnntState; t : int64; n_tok_logits, n_dur, best,
 }
 
 //! The row's token argmax and the maximum over the whole row, durations included.
+[unsafe_deref]
 def private rnnt_row_max(lp : float const?; n_tok_logits : int; n_logits : int64) : tuple<best : int; mx : float> {
     var best = 0
     var mx = unsafe(lp[0])

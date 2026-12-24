@@ -16,11 +16,11 @@ require daslib/aarch64_neon
 require math
 
 //! whether `fmt`'s weights are a nibble through a sixteen-entry table
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private rm_lut_fmt(fmt : auto(F)) : bool => fmt == KqFmt.q4032 || fmt == KqFmt.iq4nl32 || fmt == KqFmt.mx4
 
 //! whether `fmt`'s weights are five-bit codes: a nibble and a bit of the block's fifth-bit word
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def rm_q5_fmt(fmt : auto(F)) : bool => fmt == KqFmt.q5032 || fmt == KqFmt.q51
 
 //! the scale at byte `off` of a row's scale plane: an f16; MXFP4's E8M0 exponent as the halved power of two; or the
@@ -52,7 +52,7 @@ def private rm_scale_pair(srow : uint8 const?; off : int64; fmt : auto(F)) : flo
 }
 
 //! sixteen bytes in every 128-bit lane
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def rm_lanes16(v : byte16; _b : type<auto(VB)>) : VB {
     static_if (typeinfo sizeof(type<VB>) == 16) {
         return v
@@ -65,7 +65,7 @@ def rm_lanes16(v : byte16; _b : type<auto(VB)>) : VB {
 
 //! the sixteen levels of a nibble-codebook format, the table a kernel shuffles its nibbles through: Q4_0's q - 8,
 //! IQ4_NL's codebook (IQ4_XS's too), MXFP4's and NVFP4's doubled e2m1 values, the odd values of IQ3_S's served form
-[hint(alwaysinline), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-nibble-levels")]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-nibble-levels")]
 def rm_levels16(fmt : auto(F)) : byte16 {
     return byte16(-8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7) if (fmt == KqFmt.q40 || fmt == KqFmt.q4032)
     if (fmt == KqFmt.iq4nl || fmt == KqFmt.iq4xs || fmt == KqFmt.iq4nl32) {
@@ -77,14 +77,14 @@ def rm_levels16(fmt : auto(F)) : byte16 {
 }
 
 //! the weight bytes the dot reads off codes `c`: the format's table entry a nibble, or the codes themselves
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def rm_weights(c : auto(VU); fmt : auto(F); _b : type<auto(VB)>) : VB {
     return shuffle(rm_lanes16(rm_levels16(fmt), type<VB>), c) if (rm_lut_fmt(fmt))
     return VB(c)
 }
 
 //! the word bytes half `h` of a block's bits reads: byte i takes its bit, 16h + i, from word byte 2h + i / 8
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def rm_bit_picks(h : auto(HT)) : ubyte16 {
     let a = 2 * h
     return ubyte16(a, a, a, a, a, a, a, a, a + 1, a + 1, a + 1, a + 1, a + 1, a + 1, a + 1, a + 1)
@@ -92,24 +92,24 @@ def rm_bit_picks(h : auto(HT)) : ubyte16 {
 
 //! a block's bits as bytes, all ones where set: `words` holds the block's 32-bit word at the head of each 128-bit
 //! lane, and byte i reads bit i % 8 of the word byte `picks` names for it
-[hint(alwaysinline), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#q10-sign-tests")]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#q10-sign-tests")]
 def rm_bit_mask(words : auto(VB); picks : auto(VU)) : VU {
     let bit = VU(rm_lanes16(byte16(1, 2, 4, 8, 16, 32, 64, -128, 1, 2, 4, 8, 16, 32, 64, -128), type<VB>))
     return cmp_eq(VU(shuffle(words, picks)) & bit, bit)
 }
 
 //! a five-bit format's fifth bits as 0x10 where set
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private rm_fifth_bits(words : auto(VB); picks : auto(VU)) : VU => select(rm_bit_mask(words, picks), VU(16), VU(0))
 
 //! whether `fmt` on this vector is Q2_0 with its codes by a shift a dword, transposed in each sixteen - the 256-bit
 //! vector's
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private rm_q20_shifted(fmt : auto(F); _b : type<auto(VB)>) : bool => fmt == KqFmt.q20 && typeinfo sizeof(type<VB>) == 32
 
 //! Q2_0's sixteen levels a 128-bit lane off `words`, a block half's 32-bit word in each of the lane's four dwords:
 //! dword t shifted down 2t bits leaves code 4s + t in its byte s, and a level is its code less one
-[hint(alwaysinline), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#q20-code-spreads")]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#q20-code-spreads")]
 def private rm_q20_shift_levels(words : auto(VB)) : VB {
     unsafe {
         static_if (typeinfo sizeof(type<VB>) == 16) {
@@ -125,7 +125,7 @@ def private rm_q20_shift_levels(words : auto(VB)) : VB {
 }
 
 //! where the multishift reads half `h` of a Q2_0 block's codes: byte i takes the two bits from bit 2 (16h + i)
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private rm_q20_bit_starts(h : auto(HT)) : ubyte16 {
     let a = 32 * h
     return ubyte16(a, a + 2, a + 4, a + 6, a + 8, a + 10, a + 12, a + 14, a + 16, a + 18, a + 20, a + 22, a + 24, a + 26, a + 28, a + 30)
@@ -142,13 +142,13 @@ def private rm_quad_pair(q : auto(QT) const?) : uint4 {
 }
 
 //! the order Q2_0's shifted codes take a sixteen's activations in: byte 4t + s reads element 4s + t
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private rm_q20_order(x : auto(VB); _u : type<auto(VU)>) : VB =>
     shuffle(x, VU(rm_lanes16(byte16(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15), type<VB>)))
 
 //! sixteen 6-bit codes off `triples`, each of whose dwords holds three bytes of codes in its low 24 bits: code r of
 //! a dword is its bits 6r .. 6r + 5
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private rm_sextets(triples : auto(VB)) : VB {
     unsafe {
         static_if (typeinfo sizeof(type<VB>) == 16) {
@@ -162,7 +162,7 @@ def private rm_sextets(triples : auto(VB)) : VB {
 }
 
 //! the bytes of sixteen that hold four 6-bit code triples from byte `from`, a triple a dword
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private rm_triple_picks(from : auto(HT)) : ubyte16 {
     let a = from
     return ubyte16(a, a + 1, a + 2, a + 2, a + 3, a + 4, a + 5, a + 5, a + 6, a + 7, a + 8, a + 8, a + 9, a + 10, a + 11, a + 11)
@@ -347,7 +347,7 @@ def private rm_rows_scales(s0 : uint8 const?; srow, off : int64; fmt : auto(F); 
 //! `acc` plus the dot of weight bytes `w` and activation bytes `x`, summed in fours: the 128-bit vector's signed dot
 //! as it is; on the wider ones unsigned weights against signed activations (`signed_w` weights as |w| against x
 //! under w's sign) by the one dot or, where `maddubs_form` says, the byte-pair and word-pair multiply-adds
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def rm_dot(acc : auto(VI); w, x : auto(VB); _u : type<auto(VU)>; signed_w, maddubs_form : bool) : VI {
     static_if (typeinfo sizeof(type<VB>) == 16) {
         return idot4(acc, w, x)
@@ -379,7 +379,7 @@ struct RmDot {
     q20_order : bool    //! the activations in the order of Q2_0's shifted codes
 }
 
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private rm_dot_of(fmt : auto(F); _b : type<auto(VB)>) : RmDot {
     let shifted = rm_q20_shifted(fmt, type<VB>)
     let narrow = typeinfo sizeof(type<VB>) == 16
@@ -388,7 +388,7 @@ def private rm_dot_of(fmt : auto(F); _b : type<auto(VB)>) : RmDot {
 }
 
 //! the dot of a block's weights and a token's activations: one vector each, or two (`two`) for the block's halves
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private rm_block_dot(wlo, whi, xlo, xhi : auto(VB); two, signed_w, masked : bool; _u : type<auto(VU)>; _i : type<auto(VI)>; maddubs_form : bool) : VI {
     if (masked) {
         let lo = rm_dot(VI(0), VB(1), select(wlo, xlo, -xlo), type<VU>, false, maddubs_form)
@@ -399,13 +399,13 @@ def private rm_block_dot(wlo, whi, xlo, xhi : auto(VB); two, signed_w, masked : 
 }
 
 //! whether `fmt` keeps a second scale two bytes after a block's first: Q5_1's minimum, an affine member's bias
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private rm_two_scales(fmt : auto(F)) : bool => fmt == KqFmt.q51 || kq_mlx_affine(fmt)
 
 //! `f` plus one token's share of a block: dot `isum` under scale `dv`, `xsum` the block's activation sum. Five-bit
 //! codes are levels plus 16: Q5_0 takes 16 sums off the dot, Q5_1 folds the sum under its minimum `mv`; an affine
 //! member folds it under its bias `mv`, its 8-bit levels first given back their 128; Q2_0's unshifted codes are levels plus one.
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private rm_fold(f : auto(VF); isum, xsum : auto(VI); dv, mv : VF; fmt : auto(F)) : VF {
     if (fmt == KqFmt.q5032) {
         return mad(VF(isum - (xsum << 4)), dv, f)

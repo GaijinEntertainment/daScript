@@ -11,6 +11,7 @@ require dasllama/dasllama_par
 require dasllama/dasllama_convert   // quantize_q8_0_into — the prefill activation quant
 require math
 
+[unsafe_deref]
 def private attn_head_flash(qp : float const?; kcp, vcp : auto const?; var xbp : float?; // nolint:STYLE037,STYLE038 — online-softmax tiling: the KV-format arms and the running max/sum state are one register-coupled loop nest
                             var qpk, kpk, vpk, kqp, vkqp, tmpp : float?; runs : KVRun const?;
                             nrun, npos, start_pos, uniform_lo, uniform_end, head_size, qd, kdim, khoff, vdim, vhoff, qoff : int64;
@@ -142,7 +143,7 @@ def private attn_head_flash(qp : float const?; kcp, vcp : auto const?; var xbp :
 }
 
 //! attp_h is this head's private score row: maxctx wide, window-relative.
-[arch(at = "../ARCHITECTURE_CPU_KERNELS.md#prefill-decode-same-score-dot")]
+[unsafe_deref, arch(at = "../ARCHITECTURE_CPU_KERNELS.md#prefill-decode-same-score-dot")]
 def private attn_head_classic(var attp_h : float?; var xbp : float?; qp : float const?;
                               qq : int8 const?; qsp : float const?;
                               kcp, vcp : auto const?; runs : KVRun const?;

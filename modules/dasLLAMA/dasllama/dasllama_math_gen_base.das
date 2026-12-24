@@ -133,7 +133,7 @@ def matmul_f16_batch(var yp : float?; wp : uint16 const?; xp : float const?; n, 
 
 //! rows [r0, r1) by every token in token blocks of `x_block_tok`, one lane: per block, each four-row group widened into
 //! `pan` once, then the f32 tile over whole four-token tiles and the f32 `dot` over the tails
-[hint(noalias = yp, noalias = wp, noalias = xp, noalias = pan)]
+[unsafe_deref, hint(noalias = yp, noalias = wp, noalias = xp, noalias = pan)]
 def private f16_tile_block(var yp : float?; wp : uint16 const?; xp : float const?; n, d, r0, r1, ntok, x_block_tok : int64; var pan : float?) {
     var tbeg = 0l
     while (tbeg < ntok) {

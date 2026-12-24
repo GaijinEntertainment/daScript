@@ -48,9 +48,11 @@ The helpers a template calls are generics, so each stamped function instantiates
 module, with its perm's numbers folded in - the split-module JIT inlines within one partition only
 (`ARCHITECTURE_CPU_KERNELS.md#jit-partition-inlining`). Each carries `hint(alwaysinline)`: the JIT fails the
 compile of a stamped kernel that still makes a call, so a helper that did not inline is an error, not a slow
-kernel. In a fat build each class clone's always-inline helpers compile again for that clone's class. A
-helper that reads memory carries `[unsafe_deref]` and `hint(unsafe_range_check)` as well: its pointers and
-offsets come from planes the loader sized, and a null or bounds check would sit inside the dot's loop.
+kernel. In a fat build each class clone's always-inline helpers compile again for that clone's class. Every
+helper carries `[unsafe_deref]` and `hint(unsafe_range_check)` as well. One that reads memory has its pointers
+and offsets from planes the loader sized, and a null or bounds check would sit inside the dot's loop; one that
+reads none carries them because the compiler's own inliner splices a helper only into a caller with the same
+two marks: a splice across a difference would add checks to the body or drop them. dasAsm has no other inliner.
 
 ### A per-format ladder's last arm fails an unnamed format's stamp {#template-format-ladder}
 

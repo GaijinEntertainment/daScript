@@ -157,6 +157,7 @@ def build_fft_plan(n : int64) : FftPlan {
 //! In-place radix-2 complex FFT over n interleaved (re, im) pairs at ``reim`` — pointer
 //! core so parallel workers can run it on stack buffers. ``rev``/``tw`` from an FftPlan
 //! of the same n.
+[unsafe_deref]
 def fft_pow2_run(n : int64; rev : int const?; tw : float const?; var reim : float?) {
     unsafe {
         for (i in range64(n)) {   // bit-reversal permutation (swap once per pair)

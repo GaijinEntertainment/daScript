@@ -223,6 +223,7 @@ def gelu_erf(var x : array<float> | #; size : int64) {
 //! The fp16-LUT gelu flavor: tanh approximation evaluated through an
 //! fp16 lookup table — input and output both round-trip through binary16, with ±10 clamps
 //! applied BEFORE the conversion. Bit-exact vs the reference CPU path. In place over ``size``.
+[unsafe_deref]
 def gelu_tanh_lut(var x : float?; size : int64) {
     unsafe {
         for (i in range64(size)) {
@@ -316,6 +317,7 @@ def swiglu_swapped_rows(var o : array<float>; x : array<float>; half, rows : int
 
 //! LayerNorm row: o = (x − mean)/√(var + eps)·w + b, mean/var double-accumulated over the
 //! row (the decoder only has RMS so this is new). Population var.
+[unsafe_deref]
 def layernorm(var o : float?; x, w, b : float const?; size : int64; eps : float) {
     unsafe {
         var mean = 0.0lf
@@ -379,6 +381,7 @@ def add_bias_rows(var y : array<float>; blob : PlaneF; b_off, d, npos : int64) {
 }
 
 //! The pointer core: the bias row at `bp` onto `npos` rows of y from row `r0` on.
+[unsafe_deref]
 def add_bias_rows_at(var y : array<float>; bp : float const?; d, npos : int64; r0 : int64 = 0l) {
     if (npos <= 0l || d <= 0l) return
     let d4 = d - d % 4l
@@ -1308,6 +1311,7 @@ def col_mean_rows(@scratch var out : array<float>; x : array<float>; xs : RowSpa
     col_mean_rows_at(out, x, xs, e, tt, plane_at(w, w_off))
 }
 
+[unsafe_deref]
 def private col_mean_rows_at(@scratch var out : array<float>; x : array<float>; xs : RowSpan; e, tt : int64; wp : float const?) {
     ensure_length(out, e)
     if (e <= 0l) return
@@ -1396,6 +1400,7 @@ let SWISH_L = ShiftedSwish(a = 0.639521598815918, b = -2.087040662765503, c = -0
 
 //! The shifted Swish `s` over the first `size` elements of `x`, in place: the silu as ``silu4``'s float4 `exp4` form, a
 //! scalar ``silu_f32`` tail - ~2 ulp of the silu, not bit-exact against the scalar form.
+[unsafe_deref]
 def shifted_swish4(var x : float?; size : int64; s : ShiftedSwish) {
     let one = float4(1.0)
     let (a4, b4, c4, d4) = (float4(s.a), float4(s.b), float4(s.c), float4(s.d))
@@ -1487,6 +1492,7 @@ def conv_s2_out(l : int64) : int64 => conv_k3_out(l, 2l, 1l, 1l)
 //! The 3x3 im2col of conv `k`: input rows [ih][iw][cin] (cin fastest) to output rows [oh*ow][cin*9] with column
 //! (ic*3 + kh)*3 + kw, zero in the pads (`conv_k3_out_h` / `conv_k3_out_w` size them); the output rows split across lanes -
 //! pure copies, the same bytes under any split.
+[unsafe_deref]
 def im2col_k3(var colp : float?; xp : float const?; iw, ih, cin : int64; k : K3Conv) {
     let ow = conv_k3_out_w(k, iw)
     let oh = conv_k3_out_h(k, ih)

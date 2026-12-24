@@ -91,7 +91,7 @@ def q8q8_family_live() : bool => false
 //! The GEMV companion (nr=1 sub-family, slice D): a rows-range core over rows [rb, re) of one
 //! region, no internal dispatch, rb/re multiples of the stamped mr. Reference body = the hand
 //! laneq rows walk over grp4, declining in lockstep with the tile and layout.
-[hint(unsafe_range_check, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp)]
 def q8q8_gemv_gen(var yp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?; xsp : float const?; n, rb, re : int64) : void {
     q8q8_gemv_ref(yp, wp, sp, xqp, xsp, n, rb, re)
 }
@@ -101,7 +101,7 @@ def private q8q8_dot4(wg : int8 const?; sg : float const?; xq : int8 const?; xs 
 def private q8q8_dot4(wg : int8 const?; sg : uint16 const?; xq : int8 const?; xs : float const?; n : int64) : float4 => dot_q8q8_laneq4_f16s(wg, sg, xq, xs, n)
 
 //! The q8 GEMV reference body over either scale plane: the hand laneq rows walk over grp4
-[hint(unsafe_range_check)]
+[unsafe_deref, hint(unsafe_range_check)]
 def private q8q8_gemv_ref(var yp : float?; wp : int8 const?; sp : auto(ST) const?; xqp : int8 const?; xsp : float const?; n, rb, re : int64) {
     let nb = n / 32l
     unsafe {
@@ -118,7 +118,7 @@ def private q8q8_gemv_ref(var yp : float?; wp : int8 const?; sp : auto(ST) const
 //! The mx4 GEMV companion (slice E): the MXFP4·Q8 twin of q8q8_gemv_gen, rows [rb, re) of one
 //! region off the grp<mr>-interleaved nibble/exponent planes (repack_mx4_grp — SAME mr as Q8).
 //! Reference body = the hand laneq mx4 rows walk over grp4, declining in lockstep.
-[hint(unsafe_range_check, noalias = wn, noalias = we, noalias = xqp, noalias = xsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wn, noalias = we, noalias = xqp, noalias = xsp)]
 def mx4q8_gemv_gen(var yp : float?; wn : uint8 const?; we : uint8 const?; xqp : int8 const?; xsp : float const?; n, rb, re : int64) : void {
     let nrow = n / 2l
     let nbb = n / 32l
@@ -139,7 +139,7 @@ def mx4q8_gemv_gen(var yp : float?; wn : uint8 const?; we : uint8 const?; xqp : 
 //! The mx4 TILE companion (mx4 batch family): 4 tokens x mr rows per call off the grp<mr>-
 //! interleaved nibble/exponent planes — mx4q8_gemv_gen's batch twin, dequanting each weight
 //! block-group once and reusing it across the 4 activation rows. Ignores xbsp (mx4 never biased).
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = wn, noalias = we, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = wn, noalias = we, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def mx4q8_tile_gen(var yp : float?; wn : uint8 const?; we : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     let nb = n / 32l
     var lut : int8[16]
@@ -160,7 +160,7 @@ def mx4q8_tile_gen(var yp : float?; wn : uint8 const?; we : uint8 const?; xqp : 
 //! The f16-scale GEMV companion (wscale_f16 rail): q8q8_gemv_gen's twin over the raw binary16
 //! group-scale plane. Same rows-range contract; the stamped body differs only in the scale
 //! fold's widen (fcvtl/vcvtph2ps). Not `private`: it IS the mm_rows_s16 slot.
-[hint(unsafe_range_check, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp)]
 def q8q8_gemv_s16_gen(var yp : float?; wp : int8 const?; sp : uint16 const?; xqp : int8 const?; xsp : float const?; n, rb, re : int64) : void {
     q8q8_gemv_ref(yp, wp, sp, xqp, xsp, n, rb, re)
 }
@@ -168,18 +168,19 @@ def q8q8_gemv_s16_gen(var yp : float?; wp : int8 const?; sp : uint16 const?; xqp
 //! The f16-scale tile companion: q8q8_tile_gen's twin over the binary16 group-scale plane — same
 //! 4-token contract, same stamped perm (bias128/amx included), only the scale-fold load
 //! differs. Not `private`: called from inside the lifted parallel_for worker lambdas.
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q8q8_tile_s16_gen(var yp : float?; wg : int8 const?; sg : uint16 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     q8q8_tile_ref(yp, wg, sg, xqp, xsp, n, d, g, t0)
 }
 
 //! q8q8_tile4_gen's twin over the binary16 scale plane: the same stamped perm, only the scale-fold load differs
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q8q8_tile4_s16_gen(var yp : float?; wg : int8 const?; sg : uint16 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     q8q8_tile_ref(yp, wg, sg, xqp, xsp, n, d, g, t0)
 }
 
 //! The q8 tile reference body over either scale plane: 4 single-token laneq4 dots
+[unsafe_deref]
 def private q8q8_tile_ref(var yp : float?; wg : int8 const?; sg : auto(ST) const?; xqp : int8 const?; xsp : float const?; n, d, g, t0 : int64) {
     let nb = n / 32l
     unsafe {
@@ -196,7 +197,7 @@ def private q8q8_tile_ref(var yp : float?; wg : int8 const?; sg : auto(ST) const
 
 //! the stamped perm's 4-token vector tile over the int8 plane, never the bf16 panel; under a vector stamp it is the tile itself.
 //! `xbsp` is the bias sums: null on an unbiased stamp, the biased lattice's accumulator init otherwise
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q8q8_tile4_gen(var yp : float?; wg : int8 const?; sg : float const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     q8q8_tile_ref(yp, wg, sg, xqp, xsp, n, d, g, t0)
 }
@@ -259,6 +260,7 @@ def repack_mx4_bake(var np : uint8?; var ep : uint8?; snp, sep : uint8 const?; n
 //! Generic grp<mr> single-token dot for mr != 4 slots and tails: scalar, correct anywhere, same
 //! per-block fold order as the tile. wbias un-biases bias128 planes byte-wise (identity at
 //! wbias=0); kgroup selects the plane's k-byte grouping (4 = dword, 8 = the row-pair form no stamp lays).
+[unsafe_deref]
 def q8q8_token_grp_generic(var yp : float?; wg : int8 const?; sg : float const?; xq : int8 const?; xs : float const?; n, d, col, trow, mr : int64; wbias : int64 = 0l; kgroup : int64 = 4l) {
     let nb = n / 32l
     let wb0 = int(wbias)
@@ -324,10 +326,10 @@ def template q8q8_batch_cell_template(var myp : float ?; wp : int8 const ?; sp :
     }
 }
 
-[from_template(src = "q8q8_batch_cell_template", Q8TILE = "q8q8_tile_gen", Q8TILE4 = "q8q8_tile4_gen", Q8GEMV = "q8q8_gemv_gen")]
+[unsafe_deref, from_template(src = "q8q8_batch_cell_template", Q8TILE = "q8q8_tile_gen", Q8TILE4 = "q8q8_tile4_gen", Q8GEMV = "q8q8_gemv_gen")]
 def private q8q8_batch_cell_gen(var myp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, nb, mr, TB : int64; ub, ue : int; tb0, te : int64; below_amx_step : bool) {}
 
-[from_template(src = "q8q8_batch_cell_template", Q8TILE = "q8q8_tile_s16_gen", Q8TILE4 = "q8q8_tile4_s16_gen", Q8GEMV = "q8q8_gemv_s16_gen")]
+[unsafe_deref, from_template(src = "q8q8_batch_cell_template", Q8TILE = "q8q8_tile_s16_gen", Q8TILE4 = "q8q8_tile4_s16_gen", Q8GEMV = "q8q8_gemv_s16_gen")]
 def private q8q8_batch_cell_s16_gen(var myp : float?; wp : int8 const?; sp : uint16 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, nb, mr, TB : int64; ub, ue : int; tb0, te : int64; below_amx_step : bool) {}
 
 def template q8q8_batch_cell_bf16_template(var myp : float ?; wp : int8 const ?; sp : float const ?; xqp : int8 const ?; xsp : float const ?; xbsp : int const ?; xbp : uint8 const ?; n, d, nb, mr, TB : int64; ub, ue : int; tb0, tend, ngr : int64; var pp : uint16 ?) : void {
@@ -346,10 +348,10 @@ def template q8q8_batch_cell_bf16_template(var myp : float ?; wp : int8 const ?;
     }
 }
 
-[from_template(src = "q8q8_batch_cell_bf16_template", Q8PANEL = "q8q8_panel_gen", Q8TILE = "q8q8_tile_gen", Q8TILE4 = "q8q8_tile4_gen", Q8GEMV = "q8q8_gemv_gen")]
+[unsafe_deref, from_template(src = "q8q8_batch_cell_bf16_template", Q8PANEL = "q8q8_panel_gen", Q8TILE = "q8q8_tile_gen", Q8TILE4 = "q8q8_tile4_gen", Q8GEMV = "q8q8_gemv_gen")]
 def private q8q8_batch_cell_bf16(var myp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; xbp : uint8 const?; n, d, nb, mr, TB : int64; ub, ue : int; tb0, tend, ngr : int64; var pp : uint16?) {}
 
-[from_template(src = "q8q8_batch_cell_bf16_template", Q8PANEL = "q8q8_panel_s16_gen", Q8TILE = "q8q8_tile_s16_gen", Q8TILE4 = "q8q8_tile4_s16_gen", Q8GEMV = "q8q8_gemv_s16_gen")]
+[unsafe_deref, from_template(src = "q8q8_batch_cell_bf16_template", Q8PANEL = "q8q8_panel_s16_gen", Q8TILE = "q8q8_tile_s16_gen", Q8TILE4 = "q8q8_tile4_s16_gen", Q8GEMV = "q8q8_gemv_s16_gen")]
 def private q8q8_batch_cell_bf16_s16(var myp : float?; wp : int8 const?; sp : uint16 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; xbp : uint8 const?; n, d, nb, mr, TB : int64; ub, ue : int; tb0, tend, ngr : int64; var pp : uint16?) {}
 
 // One (unit range x token range) cell of the amx-shaped walk (slice K I2 — the ts!=4 twin of
@@ -379,10 +381,10 @@ def template q8q8_batch_amx_cell_template(var myp : float ?; wp : int8 const ?; 
     }
 }
 
-[from_template(src = "q8q8_batch_amx_cell_template", Q8TILE = "q8q8_tile_gen")]
+[unsafe_deref, from_template(src = "q8q8_batch_amx_cell_template", Q8TILE = "q8q8_tile_gen")]
 def private q8q8_batch_amx_cell_gen(var myp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, nb, mr, TBa, ts, gs : int64; ub, ue : int; tb0, te : int64) {}
 
-[from_template(src = "q8q8_batch_amx_cell_template", Q8TILE = "q8q8_tile_s16_gen")]
+[unsafe_deref, from_template(src = "q8q8_batch_amx_cell_template", Q8TILE = "q8q8_tile_s16_gen")]
 def private q8q8_batch_amx_cell_s16_gen(var myp : float?; wp : int8 const?; sp : uint16 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, nb, mr, TBa, ts, gs : int64; ub, ue : int; tb0, te : int64) {}
 
 // The interleaved batch GEMM. Token-blocked: TB tokens outer, groups inner, so the TB×n
@@ -482,11 +484,11 @@ def template q8q8_batch_kernel_gen_template(var yp : float ?; wp : int8 const ?;
     }
 }
 
-[hot_path, from_template(src = "q8q8_batch_kernel_gen_template", Q8CELLBF16 = "q8q8_batch_cell_bf16", Q8AMXCELL = "q8q8_batch_amx_cell_gen", Q8CELL = "q8q8_batch_cell_gen", Q8GEMV = "q8q8_gemv_gen", Q8DOT = "dot_q8q8_idot4x4")]
+[unsafe_deref, hot_path, from_template(src = "q8q8_batch_kernel_gen_template", Q8CELLBF16 = "q8q8_batch_cell_bf16", Q8AMXCELL = "q8q8_batch_amx_cell_gen", Q8CELL = "q8q8_batch_cell_gen", Q8GEMV = "q8q8_gemv_gen", Q8DOT = "dot_q8q8_idot4x4")]
 def q8q8_batch_kernel_neon_laneq_gen(var yp : float?; wp : int8 const?; sp : float const?;
                                      xqp : int8 const?; xsp : float const?; n, d, ntok : int64) {}
 
-[hot_path, from_template(src = "q8q8_batch_kernel_gen_template", Q8CELLBF16 = "q8q8_batch_cell_bf16_s16", Q8AMXCELL = "q8q8_batch_amx_cell_s16_gen", Q8CELL = "q8q8_batch_cell_s16_gen", Q8GEMV = "q8q8_gemv_s16_gen", Q8DOT = "dot_q8q8_f16s")]
+[unsafe_deref, hot_path, from_template(src = "q8q8_batch_kernel_gen_template", Q8CELLBF16 = "q8q8_batch_cell_bf16_s16", Q8AMXCELL = "q8q8_batch_amx_cell_s16_gen", Q8CELL = "q8q8_batch_cell_s16_gen", Q8GEMV = "q8q8_gemv_s16_gen", Q8DOT = "dot_q8q8_f16s")]
 def q8q8_batch_kernel_s16_gen(var yp : float?; wp : int8 const?; sp : uint16 const?;
                               xqp : int8 const?; xsp : float const?; n, d, ntok : int64) {}
 
@@ -557,6 +559,7 @@ def template q8q8_group3_gen_template(var y0p : float ?; var y1p : float ?; var 
 // groupn: the hand laneq fused walk over the (region x group) space; each worker chunk runs
 // region-contiguous rows-core spans + the bias post-add over the same span (an extra y pass,
 // trivial next to the dots)
+[unsafe_deref]
 def template q8q8_groupn_gen_template(var yp : float ?; wp : int8 const ?; sp : float const ?; offs : int64 const ?; nregions : int64; xqp : int8 const ?; xsp : float const ?; bp : float const ?; boffs : int64 const ?; n, d : int64) : void {
     let nb = n / 32l
     let mr = int64(q8q8_layout_gen())
@@ -596,30 +599,30 @@ def template q8q8_groupn_gen_template(var yp : float ?; wp : int8 const ?; sp : 
     }
 }
 
-[from_template(src = "q8q8_kernel_gen_template", Q8GEMV = "q8q8_gemv_gen", Q8DOT = "dot_q8q8_idot4x4")]
+[unsafe_deref, from_template(src = "q8q8_kernel_gen_template", Q8GEMV = "q8q8_gemv_gen", Q8DOT = "dot_q8q8_idot4x4")]
 def q8q8_kernel_gen(var yp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?;
                     xsp : float const?; n, d : int64) {}
 
-[from_template(src = "q8q8_group3_gen_template", Q8GEMV = "q8q8_gemv_gen", Q8DOT = "dot_q8q8_idot4x4")]
+[unsafe_deref, from_template(src = "q8q8_group3_gen_template", Q8GEMV = "q8q8_gemv_gen", Q8DOT = "dot_q8q8_idot4x4")]
 def q8q8_group3_gen(var y0p : float?; var y1p : float?; var y2p : float?; wp : int8 const?;
                     sp : float const?;
                     woff0, woff1, woff2 : int64; xqp : int8 const?; xsp : float const?; n, d0, d1, d2 : int64) {}
 
-[from_template(src = "q8q8_groupn_gen_template", Q8GEMV = "q8q8_gemv_gen", Q8DOT = "dot_q8q8_idot4x4")]
+[unsafe_deref, from_template(src = "q8q8_groupn_gen_template", Q8GEMV = "q8q8_gemv_gen", Q8DOT = "dot_q8q8_idot4x4")]
 def q8q8_groupn_gen(var yp : float?; wp : int8 const?; sp : float const?; offs : int64 const?;
                     nregions : int64; xqp : int8 const?; xsp : float const?; bp : float const?;
                     boffs : int64 const?; n, d : int64) {}
 
-[from_template(src = "q8q8_kernel_gen_template", Q8GEMV = "q8q8_gemv_s16_gen", Q8DOT = "dot_q8q8_f16s")]
+[unsafe_deref, from_template(src = "q8q8_kernel_gen_template", Q8GEMV = "q8q8_gemv_s16_gen", Q8DOT = "dot_q8q8_f16s")]
 def q8q8_kernel_s16_gen(var yp : float?; wp : int8 const?; sp : uint16 const?; xqp : int8 const?;
                         xsp : float const?; n, d : int64) {}
 
-[from_template(src = "q8q8_group3_gen_template", Q8GEMV = "q8q8_gemv_s16_gen", Q8DOT = "dot_q8q8_f16s")]
+[unsafe_deref, from_template(src = "q8q8_group3_gen_template", Q8GEMV = "q8q8_gemv_s16_gen", Q8DOT = "dot_q8q8_f16s")]
 def q8q8_group3_s16_gen(var y0p : float?; var y1p : float?; var y2p : float?; wp : int8 const?;
                         sp : uint16 const?;
                         woff0, woff1, woff2 : int64; xqp : int8 const?; xsp : float const?; n, d0, d1, d2 : int64) {}
 
-[from_template(src = "q8q8_groupn_gen_template", Q8GEMV = "q8q8_gemv_s16_gen", Q8DOT = "dot_q8q8_f16s")]
+[unsafe_deref, from_template(src = "q8q8_groupn_gen_template", Q8GEMV = "q8q8_gemv_s16_gen", Q8DOT = "dot_q8q8_f16s")]
 def q8q8_groupn_s16_gen(var yp : float?; wp : int8 const?; sp : uint16 const?;
                         offs : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?;
                         bp : float const?; boffs : int64 const?; n, d : int64) {}
@@ -649,6 +652,7 @@ def mx4q8_kernel_gen(var yp : float?; wn : uint8 const?; we : uint8 const?; xqp 
 
 // groupn_mx4: the mx4 twin of q8q8_groupn_gen — region-contiguous rows-core spans + bias
 // post-add, row tails row-major per region
+[unsafe_deref]
 def mx4q8_groupn_gen(var yp : float?; wn : uint8 const?; we : uint8 const?; offs : int64 const?;
                      nregions : int64; xqp : int8 const?; xsp : float const?; bp : float const?;
                      boffs : int64 const?; n, d : int64) {
@@ -751,6 +755,7 @@ def mx4q8_batch_kernel_gen(var yp : float?; wn : uint8 const?; we : uint8 const?
 // mx4_batch_groupn slot: the fused MoE prefill form — ONE dispatch
 // runs every touched expert's batched GEMM through the SAME batch cell walk; bias post-adds over
 // the span by the worker that owns it (bit-identical to add-at-store).
+[unsafe_deref]
 def mx4q8_batch_groupn_gen(var yp : float?; wn : uint8 const?; we : uint8 const?;
                            offs : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?;
                            bp : float const?; boffs : int64 const?; n, d : int64) {

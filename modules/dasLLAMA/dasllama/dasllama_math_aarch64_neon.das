@@ -24,7 +24,7 @@ require daslib/jobque_boost public  // kernels expand parallel_for; consumers ne
 //! Interleaved MXFP4·Q8 dot over one 4-row group vs one token: 4 nibble loads feed 8 TBL + 8 indexed
 //! SDOT (via sdot4_laneq_w); accumulator lane L is output row L, flushed via e8m0_half scales ×
 //! token block scale, no horizontal reduce. Not `private`: called from lifted worker lambdas.
-[hint(unsafe_range_check, noalias = lut, noalias = wg, noalias = eg, noalias = xq, noalias = xs)]
+[unsafe_deref, hint(unsafe_range_check, noalias = lut, noalias = wg, noalias = eg, noalias = xq, noalias = xs)]
 def dot_mx4q8_laneq4(lut : int8 const?; wg : uint8 const?; eg : uint8 const?; xq : int8 const?; xs : float const?; n : int64) : float4 {
     let nb = n / 32l
     var f = float4(0.0, 0.0, 0.0, 0.0)
@@ -69,7 +69,7 @@ def wscale4_f16(sg : uint16 const?; bi : int64) : float4 {
     }
 }
 
-[hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xq, noalias = xs)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xq, noalias = xs)]
 def template dot_q8q8_laneq4_template(wg : int8 const ?; sg : float const ?; xq : int8 const ?; xs : float const ?; n : int64) : float4 {
     let nb = n / 32l
     var f = float4(0.0, 0.0, 0.0, 0.0)
@@ -97,13 +97,13 @@ def template dot_q8q8_laneq4_template(wg : int8 const ?; sg : float const ?; xq 
 //! Lane-indexed SDOT over one 4-row interleaved group vs one token: 8 sdot4_laneq per 32-block,
 //! accumulator lane L is output row L, flushed to a float4 via block scales × token scale — no
 //! horizontal reduce.
-[hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xq, noalias = xs), from_template(src = "dot_q8q8_laneq4_template", WSCALE4 = "wscale4_f32")]
+[unsafe_deref, hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xq, noalias = xs), from_template(src = "dot_q8q8_laneq4_template", WSCALE4 = "wscale4_f32")]
 def dot_q8q8_laneq4(wg : int8 const?; sg : float const?; xq : int8 const?; xs : float const?; n : int64) : float4 {}
 
-[hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xq, noalias = xs), from_template(src = "dot_q8q8_laneq4_template", WSCALE4 = "wscale4_f16")]
+[unsafe_deref, hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xq, noalias = xs), from_template(src = "dot_q8q8_laneq4_template", WSCALE4 = "wscale4_f16")]
 def dot_q8q8_laneq4_f16s(wg : int8 const?; sg : uint16 const?; xq : int8 const?; xs : float const?; n : int64) : float4 {}
 
-[hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xqp, noalias = xsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xqp, noalias = xsp)]
 def template dot_q8q8_laneq4x4_template(var yp : float ?; wg : int8 const ?; sg : float const ?; xqp : int8 const ?; xsp : float const ?; n, d, g, t0 : int64) : void {
     let nb = n / 32l
     var f0 = float4(0.0, 0.0, 0.0, 0.0)
@@ -169,7 +169,7 @@ def template dot_q8q8_laneq4x4_template(var yp : float ?; wg : int8 const ?; sg 
 //! 4-row × 4-token tile: shared weight v16i8 per chunk-lane
 //! feeds all 4 tokens (LLVM CSEs to one load, 4x fewer than 4× laneq4); 4 independent accumulators
 //! give SDOT the ILP a single chain can't. Not `private`, t0 % 4 == 0 and ntok-t0 >= 4 assumed.
-[hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xqp, noalias = xsp), tuned(fallback = "u2")]
+[unsafe_deref, hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xqp, noalias = xsp), tuned(fallback = "u2")]
 def dot_q8q8_laneq4x4(var yp : float?; wg : int8 const?; sg : float const?; xqp : int8 const?; xsp : float const?; n, d, g, t0 : int64) {}
 
 [init, arch(at = "../ARCHITECTURE_CPU_KERNELS.md#cpu-tier-target-select")]

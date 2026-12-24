@@ -1017,7 +1017,7 @@ def iq3s4_index(v : int) : int => (v + 15) / 2
 
 //! The 6-bit sub-scale/min pair j of a 12-byte packed Q4_K/Q5_K scale block at sp - the one
 //! decode the dots, repacks, dequants and the Q5_K encoder share.
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def k4_sc_mn(sp : uint8 const?; j : auto(TJ)) : int2 {
     unsafe {
         if (j < 4l) {

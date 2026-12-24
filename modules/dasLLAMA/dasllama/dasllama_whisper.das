@@ -1623,6 +1623,7 @@ def private whisper_filter_logits(w : WhisperModel; var logits : array<float>; n
 // f4 sum of exp(x[i] − m): exp4 fast-path with a −80 clamp so banned NEG_INF_LOGIT entries
 // stay in range (each contributes e⁻⁸⁰ ≈ 1.8e-35 instead of scalar-exp's exact 0 — nothing
 // at fp32 next to the ≥ 1 max-entry term). Two lane accumulators (exp4 ~7x, see dasllama_math).
+[unsafe_deref]
 def private exp_sum4(p : float const?; n : int64; m : float) : float {
     unsafe {
         let pf4 = reinterpret<float4 const?>(p)

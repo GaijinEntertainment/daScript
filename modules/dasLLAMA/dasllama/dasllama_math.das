@@ -46,7 +46,7 @@ def guard_interp_inference(what : string) {
 //! Dot product of two n-length float buffers, auto-vectorized (width-8, no bounds checks,
 //! non-aliasing). `dot_template` is the single source (hot loop `[tune=1]`); the emitted `dot`
 //! reconstitutes it via `[tuned]` — default `vec8_u2` is the original hints, bit-identical.
-[hint(unsafe_range_check, noalias = a, noalias = b)]
+[unsafe_deref, hint(unsafe_range_check, noalias = a, noalias = b)]
 def template dot_template(a, b : float const ?; n : int64) : float {
     var acc = 0.0
     for [tune = 1] (j in range64(n)) {
@@ -55,7 +55,7 @@ def template dot_template(a, b : float const ?; n : int64) : float {
     return acc
 }
 
-[hint(unsafe_range_check, noalias = a, noalias = b), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = a, noalias = b), tuned]
 def dot(a, b : float const?; n : int64) : float {}
 
 // The elementwise kernels below share dot's tuning rig: each `<name>_template` holds the `[tune=1]`
@@ -65,7 +65,7 @@ def dot(a, b : float const?; n : int64) : float {}
 //! AXPY: d[j] += scale * s[j] over n elements, auto-vectorized. Used single-threaded AND as the
 //! V-accumulate in threaded prefill attention — `d`/`s` never overlap, so noalias holds inside
 //! fork workers too (a captured `var d : float?` stays a writable pointer — capture freezes the binding, not the pointee).
-[hint(unsafe_range_check, noalias = d, noalias = s)]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s)]
 def template axpy_template(var d : float ?; s : float const ?; scale : float; n : int64) : void {
     for [tune = 1] (j in range64(n)) {
         unsafe {
@@ -73,12 +73,12 @@ def template axpy_template(var d : float ?; s : float const ?; scale : float; n 
         }
     }
 }
-[hint(unsafe_range_check, noalias = d, noalias = s), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s), tuned]
 def axpy(var d : float?; s : float const?; scale : float; n : int64) {}
 
 //! Dot of an f32 row against a bfloat16 (bf16-in-uint16) row: the widen is the exact high-half
 //! shift, bit-identical to pre-expanding the weight to fp32 at half the bandwidth.
-[hint(unsafe_range_check, noalias = a, noalias = b), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#jit-partition-inlining")]
+[unsafe_deref, hint(unsafe_range_check, noalias = a, noalias = b), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#jit-partition-inlining")]
 def template dot_bf16_template(a : float const ?; b : uint16 const ?; n : int64) : float {
     var acc = 0.0
     for [tune = 1] (j in range64(n)) {
@@ -87,7 +87,7 @@ def template dot_bf16_template(a : float const ?; b : uint16 const ?; n : int64)
     return acc
 }
 
-[hint(unsafe_range_check, noalias = a, noalias = b), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = a, noalias = b), tuned]
 def dot_bf16(a : float const?; b : uint16 const?; n : int64) : float {}
 
 // The KV-cache codec families (f16/q8_0/tq4 store/read/dot/axpy + the tq4 FWHT rotation) live in
@@ -95,7 +95,7 @@ def dot_bf16(a : float const?; b : uint16 const?; n : int64) : float {}
 
 //! d[j] += s[j], width-8 vectorized (the residual-stream update). The plain `for k; a[k]+=b[k]`
 //! over bounds-checked arrays does NOT vectorize under the JIT — this pointer form is ~5x faster.
-[hint(unsafe_range_check, noalias = d, noalias = s)]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s)]
 def template add_inplace_template(var d : float ?; s : float const ?; n : int64) : void {
     for [tune = 1] (j in range64(n)) {
         unsafe {
@@ -103,13 +103,13 @@ def template add_inplace_template(var d : float ?; s : float const ?; n : int64)
         }
     }
 }
-[hint(unsafe_range_check, noalias = d, noalias = s), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s), tuned]
 def add_inplace(var d : float?; s : float const?; n : int64) {}
 
 //! d[j] = (d[j] + s[j]) * scale in ONE pass — the residual add fused with the per-layer output
 //! scale (gemma4 layer_out_scale, the PLE 1/sqrt(2) fold). Bit-identical to add_inplace followed
 //! by scale_inplace (same two fp ops per element, same order) at one RMW walk instead of two.
-[hint(unsafe_range_check, noalias = d, noalias = s)]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s)]
 def template add_scale_inplace_template(var d : float ?; s : float const ?; scale : float; n : int64) : void {
     for [tune = 1] (j in range64(n)) {
         unsafe {
@@ -117,11 +117,11 @@ def template add_scale_inplace_template(var d : float ?; s : float const ?; scal
         }
     }
 }
-[hint(unsafe_range_check, noalias = d, noalias = s), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s), tuned]
 def add_scale_inplace(var d : float?; s : float const?; scale : float; n : int64) {}
 
 //! d[j] *= s[j], width-8 vectorized — the SwiGLU/GeGLU gate multiply (act(W1·x) * (W3·x)).
-[hint(unsafe_range_check, noalias = d, noalias = s)]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s)]
 def template mul_inplace_template(var d : float ?; s : float const ?; n : int64) : void {
     for [tune = 1] (j in range64(n)) {
         unsafe {
@@ -129,25 +129,25 @@ def template mul_inplace_template(var d : float ?; s : float const ?; n : int64)
         }
     }
 }
-[hint(unsafe_range_check, noalias = d, noalias = s), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s), tuned]
 def mul_inplace(var d : float?; s : float const?; n : int64) {}
 
 //! d[j] *= scale (broadcast scalar), width-8 vectorized. Flash attention
 //! multiplies the whole Q×KV score tile by 1/sqrt(head_size) in one sweep, replacing the old scalar
 //! per-element multiply buried in the mask branch.
-[hint(unsafe_range_check, noalias = d)]
+[unsafe_deref, hint(unsafe_range_check, noalias = d)]
 def template scale_inplace_template(var d : float ?; scale : float; n : int64) : void {
     for [tune = 1] (j in range64(n)) {
         unsafe(d[j]) *= scale
     }
 }
-[hint(unsafe_range_check, noalias = d), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = d), tuned]
 def scale_inplace(var d : float?; scale : float; n : int64) {}
 
 //! d[j] = s[j], width-8 vectorized contiguous copy (the KV-cache store). Same reason as add_inplace:
 //! a bounds-checked array copy does NOT vectorize under the JIT; this pointer form does. d (cache) and
 //! s (the k_b/v_b scratch) are always distinct arrays, so noalias is correct and free.
-[hint(unsafe_range_check, noalias = d, noalias = s)]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s)]
 def template copy_floats_template(var d : float ?; s : float const ?; n : int64) : void {
     for [tune = 1] (j in range64(n)) {
         unsafe {
@@ -155,7 +155,7 @@ def template copy_floats_template(var d : float ?; s : float const ?; n : int64)
         }
     }
 }
-[hint(unsafe_range_check, noalias = d, noalias = s), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s), tuned]
 def copy_floats(var d : float?; s : float const?; n : int64) {}
 
 //! Exact capacity, then size: the buffer sized once and never regrown.
@@ -718,6 +718,7 @@ def matmul(var y : array<float>; w : array<float>; woff : int64; x : array<float
 
 //! y[i] = W[i] . x for the rows [rb, re) of `wp` [d][n], on the calling lane: `matmul`'s chunk body, and the whole
 //! matvec where a dispatch costs more than it splits (the VAD's few-hundred-row chunks).
+[unsafe_deref]
 def matvec_rows(var yp : float?; wp, xp : float const?; n, rb, re : int64) {
     unsafe {
         for (i in range64(rb, re)) {
@@ -759,7 +760,7 @@ def matmul_batch(var y : array<float>; w : array<float> | #; x : array<float>; n
 //! Four weight rows by four tokens, each output a dot over n in its own accumulator; `yp` at
 //! y[t0 * d + i0] (token-major), `wp` at row i0, `xp` at token t0. Public: the tuner's
 //! [dasllama_grid] scan reads it.
-[hint(unsafe_range_check, noalias = yp, noalias = wp, noalias = xp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = yp, noalias = wp, noalias = xp)]
 def template f32_batch_tile_template(var yp : float ?; wp, xp : float const ?; n, d : int64) : void {
     var a00 = 0.0; var a01 = 0.0; var a02 = 0.0; var a03 = 0.0
     var a10 = 0.0; var a11 = 0.0; var a12 = 0.0; var a13 = 0.0
@@ -787,12 +788,12 @@ def template f32_batch_tile_template(var yp : float ?; wp, xp : float const ?; n
         yp[3l * d] = a03; yp[3l * d + 1l] = a13; yp[3l * d + 2l] = a23; yp[3l * d + 3l] = a33
     }
 }
-[hint(unsafe_range_check, noalias = yp, noalias = wp, noalias = xp), tuned(fallback = "vec8")]
+[unsafe_deref, hint(unsafe_range_check, noalias = yp, noalias = wp, noalias = xp), tuned(fallback = "vec8")]
 def f32_batch_tile(var yp : float?; wp, xp : float const?; n, d : int64) {}
 
 //! The f32 tile over a bf16 weight plane: the same sixteen accumulators, each weight widened by the
 //! exact high-half shift as it is read, so a bf16 plane pays half the weight bytes for the same products.
-[hint(unsafe_range_check, noalias = yp, noalias = wp, noalias = xp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = yp, noalias = wp, noalias = xp)]
 def template bf16_batch_tile_template(var yp : float ?; wp : uint16 const ?; xp : float const ?; n, d : int64) : void {
     var a00 = 0.0; var a01 = 0.0; var a02 = 0.0; var a03 = 0.0
     var a10 = 0.0; var a11 = 0.0; var a12 = 0.0; var a13 = 0.0
@@ -820,7 +821,7 @@ def template bf16_batch_tile_template(var yp : float ?; wp : uint16 const ?; xp 
         yp[3l * d] = a03; yp[3l * d + 1l] = a13; yp[3l * d + 2l] = a23; yp[3l * d + 3l] = a33
     }
 }
-[hint(unsafe_range_check, noalias = yp, noalias = wp, noalias = xp), tuned(fallback = "vec8")]
+[unsafe_deref, hint(unsafe_range_check, noalias = yp, noalias = wp, noalias = xp), tuned(fallback = "vec8")]
 def bf16_batch_tile(var yp : float?; wp : uint16 const?; xp : float const?; n, d : int64) {}
 
 //! the walk's tile and tail dot by weight lattice: the f32 plane's and the bf16 plane's
@@ -864,7 +865,7 @@ def batch_tile_block(var yp : float?; wp : auto const?; xp : float const?; n, d,
 
 //! Rows [r0, r1) by tokens [t0, t1), each output its own `dot`: the tile walk's tails and the row nest
 //! share it, and the outputs are independent, so the loop order moves no bit.
-[hint(noalias = yp, noalias = wp, noalias = xp), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#kernel-visibility-lifted-workers")]
+[unsafe_deref, hint(noalias = yp, noalias = wp, noalias = xp), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#kernel-visibility-lifted-workers")]
 def batch_dot_rows(var yp : float?; wp : auto const?; xp : float const?; n, d, r0, r1, t0, t1 : int64) {
     unsafe {
         for (i in range64(r0, r1)) {
@@ -1106,7 +1107,7 @@ def private matmul_bf16_batch_at(var y : array<float>; wp : uint16 const?; x : a
 // and P·V fast; single-thread, pointer-based (fork-callable). Tolerance-equal to scalar (FMA reorders low bits).
 
 // Scalar C += A·B over rows [i0,i1) × cols [j0,j1) — the L-shaped remainder the 4×16 tile leaves.
-[hint(noalias = cp, noalias = ap, noalias = bp)]
+[unsafe_deref, hint(noalias = cp, noalias = ap, noalias = bp)]
 def private gemm_f32_region(var cp : float?; ap, bp : float const?; i0, i1, j0, j1, K, N : int64) {
     unsafe {
         for (i in range64(i0, i1)) {
@@ -1125,7 +1126,7 @@ def private gemm_f32_region(var cp : float?; ap, bp : float const?; i0, i1, j0, 
 // 4-row × 16-col tile: 16 float4 accumulators, broadcast-A FMA, no horizontal reduce. C += (cols
 // [j0,j0+16) of rows [i0,i0+4)). N is the row stride of C/B; K the row stride / inner dim of A/B.
 // Template public (not private): the tuner harness's cross-module [dasllama_grid] scan must see it.
-[hint(noalias = cp, noalias = ap, noalias = bp)]
+[unsafe_deref, hint(noalias = cp, noalias = ap, noalias = bp)]
 def template gemm_f32_uk_4x16_template(var cp : float ?; ap, bp : float const ?; i0, j0, K, N : int64) : void {
     unsafe {
         let o0 = (i0 + 0l) * N + j0; let o1 = (i0 + 1l) * N + j0
@@ -1162,14 +1163,14 @@ def template gemm_f32_uk_4x16_template(var cp : float ?; ap, bp : float const ?;
     }
 }
 
-[hint(noalias = cp, noalias = ap, noalias = bp), tuned(fallback = "u2")]
+[unsafe_deref, hint(noalias = cp, noalias = ap, noalias = bp), tuned(fallback = "u2")]
 def private gemm_f32_uk_4x16(var cp : float?; ap, bp : float const?; i0, j0, K, N : int64) {}
 
 //! the family's reference values: no stamped tile, so the hand-written tile serves; a full tile is sixteen columns
 def gemm_f32_mr_gen() : int => 0
 def gemm_f32_cols_gen() : int => 16
 
-[never_fast_math, hint(unsafe_range_check, noalias = cp, noalias = ap, noalias = bp)]
+[unsafe_deref, never_fast_math, hint(unsafe_range_check, noalias = cp, noalias = ap, noalias = bp)]
 def gemm_f32_row_gen(var cp : float?; ap, bp : float const?; i0, j0, nc, kn, cs, astride, bs : int64) : void {
     //! one row of the reference: C[i0][j0 .. j0 + nc) += A[i0] x B over `kn` k positions, the planes' row strides `cs`,
     //! `astride` and `bs`. Fast math never reaches the family: a regrouped sum would land a tile shape's own bits
@@ -1238,7 +1239,7 @@ let private GEMM_F32_STRIP = 2048l   //! the floats of B one column block's k bl
 //! One row past the walk's row blocks, C[i0][0 .. nc) += A[i0] x B over `kn` k positions with the k positions outermost: B is
 //! read along its rows, as it is stored, where the stamped row walks it down a column a block - a call of fewer rows than a
 //! row block (a decode step) is all such rows. Every output is the same sum in k order from C's own value
-[never_fast_math, hint(unsafe_range_check, noalias = cp, noalias = ap, noalias = bp)]
+[unsafe_deref, never_fast_math, hint(unsafe_range_check, noalias = cp, noalias = ap, noalias = bp)]
 def private gemm_f32_row_k(var cp : float?; ap, bp : float const?; i0, nc, kn, cs, astride, bs : int64) {
     unsafe {
         for (kk in range64(kn)) {
@@ -1370,6 +1371,7 @@ def gemm_f32_jo(var cp : float?; ap, bp : float const?; M, K, N : int64) {
 //! Q8_0 dequant-in-dot: `wq` int8 quants + fp32 scale `ws` per 32-block, `x` fp32. float4
 //! accumulator carried across blocks (scale applied per block as broadcast fma), single
 //! horizontal reduce at the end — won the kernel bench (see matmul_variants). n % 32 == 0.
+[unsafe_deref]
 def dot_q8(wq : int8 const?; ws : float const?; x : float const?; n : int64) : float {
     let nb = n / 32l
     var acc = float4(0.0, 0.0, 0.0, 0.0)
@@ -2791,7 +2793,7 @@ def matmul_mx4q8_groupn(var y : array<float>; wn : array<uint8> | #; we : array<
 
 // noalias only on `weight` — `o` and `x` alias in-place for the Gemma2 post-norms (rms_at(buf,…,buf)),
 // so a vectorize perm pays a runtime alias check and falls back to scalar exactly when they alias.
-[hint(noalias = weight)]
+[unsafe_deref, hint(noalias = weight)]
 def template rmsnorm_template(var o : float ?; x : float const ?; weight : float const ?; size : int64; eps : float = 1.0e-5) : void {
     unsafe {
         var ss = 0.0
@@ -2810,7 +2812,7 @@ def template rmsnorm_template(var o : float ?; x : float const ?; weight : float
 //! RMSNorm: o[i] = weight[i] * x[i] / sqrt(mean(x^2) + eps). eps defaults to 1e-5 (Llama-2/3);
 //! Qwen2/Gemma2 pass 1e-6. `o`/`x` may alias (in-place post-norms) — the sum over x completes
 //! before any write to o. Tuned fallback "plain" is byte-identical; a vectorized perm reorders low bits.
-[hint(noalias = weight), tuned(fallback = "plain")]
+[unsafe_deref, hint(noalias = weight), tuned(fallback = "plain")]
 def rmsnorm(var o : float?; x : float const?; weight : float const?; size : int64; eps : float = 1.0e-5) {}
 def rmsnorm(var o : array<float> | #; x : array<float> | #; weight : array<float> | #; size : int64; eps : float = 1.0e-5) {
     // reinterpret strips the temporary (#) qualifier — rms_at passes array_view (#) slices. Output `o`
@@ -2824,6 +2826,7 @@ def rmsnorm(var o : array<float> | #; x : array<float> | #; weight : array<float
 //! Horizontal max of the first `n` floats, hand-vectorized (two float4 accumulators; ~9x over scalar).
 //! Reassociated by hand for bit-exactness — LLVM won't auto-vectorize a max-reduction without
 //! nnan/nsz fast-math. Safe for n < 8; returns -FLT_MAX for n <= 0.
+[unsafe_deref]
 def hmax(x : float const?; n : int64) : float {
     if (n <= 0l) return -FLT_MAX
     unsafe {
@@ -2874,6 +2877,7 @@ def hlse(x : array<float> | #; mx : float) : double {
     return sum
 }
 
+[unsafe_deref]
 def template softmax_template(var x : float ?; size : int64) : void {
     if (size <= 0) return   // seeds the reduction with x[0]; size<=0 must be a no-op (same contract as the array overload)
     unsafe {
@@ -2908,13 +2912,14 @@ def template softmax_template(var x : float ?; size : int64) : void {
 //! Pointer core — the threaded prefill attention runs in fork contexts and can only touch raw
 //! addresses; the array overload forwards here, so both are bit-identical. Output `x` is a `var
 //! float?` written in place (a hoisted/captured fork pointer binds directly — no const-strip).
-[tuned]
+[unsafe_deref, tuned]
 def softmax(var x : float?; size : int64) {}
 def softmax(var x : array<float> | #; size : int64) {
     if (size <= 0) return   // empty array: addr(x[0]) would index out of range; old loop form no-op'd
     softmax(unsafe(addr(x[0])), size)
 }
 
+[unsafe_deref]
 def template softmax_sink_template(var x : float ?; size : int64; sink : float) : void {
     if (size <= 0) return
     unsafe {
@@ -2950,7 +2955,7 @@ def template softmax_sink_template(var x : float ?; size : int64; sink : float) 
 //! Softmax with an attention-sink logit (gpt-oss): `sink` joins the max and denominator as one
 //! extra virtual score with NO value contribution — x sums to sum/(sum+e^(sink-max)) < 1 by design.
 //! Shares softmax's loop shape, so the tuner mirrors softmax's winning perm onto its profile key.
-[tuned]
+[unsafe_deref, tuned]
 def softmax_sink(var x : float?; size : int64; sink : float) {}
 def softmax_sink(var x : array<float> | #; size : int64; sink : float) {
     if (size <= 0) return
@@ -2977,7 +2982,7 @@ def exp4(x : float4) : float4 {
 //! gelu_erf(x) = 0.5 x (1 + erf(x / sqrt 2)) in place on the float lattice: erfc(|x| / sqrt 2) as the NR
 //! rational fit (fractional error under 1.2e-7) over exp4's polynomial a lane, the sign picking 0.5 x erfc
 //! or 0.5 x (2 - erfc) so both tails keep relative accuracy; all arithmetic, so the loop vectorizes.
-[hint(unsafe_range_check, noalias = x)]
+[unsafe_deref, hint(unsafe_range_check, noalias = x)]
 def template gelu_erf_template(var x : float ?; n : int64) : void {
     for [tune = 1] (i in range64(n)) {
         unsafe {
@@ -2999,7 +3004,7 @@ def template gelu_erf_template(var x : float ?; n : int64) : void {
     }
 }
 
-[hint(unsafe_range_check, noalias = x), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = x), tuned]
 def gelu_erf(var x : float?; n : int64) {}
 
 //! Index of the max element, first-index-wins on ties — the greedy-decode argmax. Chunked team
@@ -3007,6 +3012,7 @@ def gelu_erf(var x : float?; n : int64) {}
 //! in index order with strict >, so the result is bit-identical to the serial loop for ANY split.
 let ARGMAX_MAX_CHUNKS = 64   // partials cap: enough for any current box's lanes*2
 
+[unsafe_deref]
 def public parallel_argmax(x : float const?; n : int64) : int64 {
     if (n <= 1l) {
         return 0l
@@ -3068,6 +3074,7 @@ def public parallel_argmax(x : array<float> | #; n : int64) : int64 {
 
 //! SiLU (a.k.a. swish) activation: silu(x) = x * sigmoid(x) = x / (1 + exp(-x)), in place.
 //! The nonlinearity in the SwiGLU FFN gate; smooth, ~identity for large x, dips slightly negative near zero.
+[unsafe_deref]
 def silu(var x : float?; size : int64) {
     unsafe {
         for (i in range64(size)) {
@@ -3082,7 +3089,7 @@ def silu(var x : array<float> | #; size : int64) {
 
 //! Row-wise L2 normalization in place: scale = 1 / max(sqrt(Σx²), eps), the
 //! square-sum accumulated in double. Used on the deltanet q/k heads.
-[hint(noalias = v)]
+[unsafe_deref, hint(noalias = v)]
 def l2_norm_rows(var v : float?; rows, row_size : int64; eps : float) {
     unsafe {
         for (r in range64(rows)) {
@@ -3103,6 +3110,7 @@ def l2_norm_rows(var v : float?; rows, row_size : int64; eps : float) {
 //! GELU, tanh approximation (HF's gelu_pytorch_tanh): the GeGLU gate nonlinearity (Gemma2).
 //! gelu(x) = 0.5x(1 + tanh(sqrt(2/pi)(x + 0.044715 x^3))), computed directly rather than via
 //! a reference fp16 LUT approximation — near-ties against the LUT are expected, not bugs.
+[unsafe_deref]
 def gelu(var x : float?; size : int64) {
     let k = 0.7978845608028654  // sqrt(2/pi)
     unsafe {
@@ -3119,6 +3127,7 @@ def gelu(var x : array<float> | #; size : int64) {
 
 //! Fused SwiGLU gate: g[i] = silu(g[i]) * u[i] in place (g = W1·x gate, u = W3·x up). One pass
 //! instead of silu-then-mul avoids round-tripping the intermediate through memory; bit-exact vs the split path.
+[unsafe_deref]
 def swiglu(var g : float?; u : float const?; size : int64) {
     unsafe {
         for (i in range64(size)) {
@@ -3134,6 +3143,7 @@ def swiglu(var g : array<float> | #; u : array<float> | #; size : int64) {
 
 //! Fused GeGLU gate (Gemma2): g[i] = gelu(g[i]) * u[i] in place, tanh-approx gelu. Same fusion
 //! rationale and bit-exactness as swiglu.
+[unsafe_deref]
 def geglu(var g : float?; u : float const?; size : int64) {
     let k = 0.7978845608028654  // sqrt(2/pi)
     unsafe {
@@ -3155,6 +3165,7 @@ let SWIGLU_OAI_LIMIT = 7.0
 //! Fused clamped SwiGLU (gpt-oss): x = min(g, 7), y = clamp(u, -7, 7),
 //! g = (x · sigmoid(1.702·x)) · (y + 1). The clamps and the +1 on the up branch are part of the
 //! trained activation, not an optimization. Same fusion contract as swiglu.
+[unsafe_deref]
 def swiglu_oai(var g : float?; u : float const?; size : int64) {
     unsafe {
         for (i in range64(size)) {
@@ -3177,6 +3188,7 @@ let EXP4_HI = float4(80.0, 80.0, 80.0, 80.0)
 //! Vectorized fused SwiGLU gate (default): g[i] = silu(g[i]) * u[i], float4 with exp4. sigmoid =
 //! 1/(1+exp4(-v)); ~4.5x the scalar swiglu (which pays a libm expf per element). ~2 ulp, NOT bit-exact
 //! (that's the scalar swiglu, kept as the opt-in reference). Tail (<4 elems) runs the scalar form.
+[unsafe_deref]
 def swiglu4(var g : float?; u : float const?; size : int64) {
     let one = float4(1.0, 1.0, 1.0, 1.0)
     unsafe {
@@ -3208,6 +3220,7 @@ def gelu_tanh4(v : float4) : float4 {
 //! Vectorized fused GeGLU gate (default, Gemma2): g[i] = gelu(g[i]) * u[i], float4 with exp4 via the
 //! identity tanh(a) = 1 - 2/(1+exp(2a)); ~4.8x the scalar geglu (which pays a libm tanhf per element —
 //! the slowest transcendental, no vector path). ~2 ulp, NOT bit-exact. Tail runs the scalar form.
+[unsafe_deref]
 def geglu4(var g : float?; u : float const?; size : int64) {
     unsafe {
         var g4 = reinterpret<float4?>(g)
@@ -3244,6 +3257,7 @@ def gelu4(var x : array<float> | #; size : int64) {
 //! Vectorized fused clamped SwiGLU (gpt-oss), float4 with exp4. A very negative gate makes -alpha·x
 //! large-positive; the EXP4_HI clamp keeps exp4 finite (exp4(80)≈5.5e34), driving sigmoid to ~0.
 //! ~2 ulp, NOT bit-exact (scalar swiglu_oai is the opt-in reference); scalar tail for <4 elems.
+[unsafe_deref]
 def swiglu_oai4(var g : float?; u : float const?; size : int64) {
     let one = float4(1.0, 1.0, 1.0, 1.0)
     let lim = float4(SWIGLU_OAI_LIMIT)
@@ -3269,6 +3283,7 @@ def swiglu_oai4(var g : float?; u : float const?; size : int64) {
 //! Vectorized SiLU: x[i] = x[i] · σ(x[i]) in place, float4 with exp4; ~4x the scalar silu
 //! (which pays a libm expf per element). ~2 ulp, NOT bit-exact — scalar silu stays the
 //! reference the chat-model oracles pin; ungated conformer FFNs (parakeet) call this form.
+[unsafe_deref]
 def silu4(var x : float?; size : int64) {
     let one = float4(1.0, 1.0, 1.0, 1.0)
     unsafe {
@@ -3308,6 +3323,7 @@ def silu4_batch(var x : array<float> | #; d, npos : int64) {
 
 //! Sigmoid gate: x[i] *= σ(g[i]) over the first `size` elements — the gated-attention out-gate
 //! shape (qwen35). Scalar reference form; the exp4 twin below is the production path.
+[unsafe_deref]
 def sigmoid_gate(var x : float?; g : float const?; size : int64) {
     unsafe {
         for (i in range64(size)) {
@@ -3317,6 +3333,7 @@ def sigmoid_gate(var x : float?; g : float const?; size : int64) {
 }
 
 //! Vectorized sigmoid gate: float4 with exp4, scalar tail. ~2 ulp, NOT bit-exact vs the scalar form.
+[unsafe_deref]
 def sigmoid_gate4(var x : float?; g : float const?; size : int64) {
     let one = float4(1.0, 1.0, 1.0, 1.0)
     unsafe {
@@ -3335,6 +3352,7 @@ def sigmoid_gate4(var x : float?; g : float const?; size : int64) {
 
 //! Fused SiLU gate into a destination: o[i] = a[i] · silu(z[i]), float4 with exp4, scalar tail.
 //! ~2 ulp, NOT bit-exact. The deltanet chunked z-gated out-norm shape (o must not alias a/z).
+[unsafe_deref]
 def silu_mul4(var o : float?; a, z : float const?; size : int64) {
     let one = float4(1.0, 1.0, 1.0, 1.0)
     unsafe {
@@ -3356,6 +3374,7 @@ def silu_mul4(var o : float?; a, z : float const?; size : int64) {
 
 //! Logit soft-capping (Gemma2): x = cap*tanh(x/cap), bounding values to (-cap, cap). Applied to
 //! attention scores (cap 50, after the 1/sqrt(head_size) scale) and final classifier logits (cap 30).
+[unsafe_deref]
 def softcap(var x : float?; size : int64; cap : float) {
     let inv = 1.0 / cap
     unsafe {
@@ -3371,6 +3390,7 @@ def softcap(var x : array<float> | #; size : int64; cap : float) {
 //! Vectorized logit soft-capping: x = cap*tanh(x/cap), float4 via the tanh(a)=1-2/(1+exp(2a)) identity.
 //! ~2 ulp, NOT bit-exact vs scalar softcap. A 256k-vocab scalar-tanh pass cost 2-4ms/token; this
 //! is the production path (scalar tail for the remainder).
+[unsafe_deref]
 def softcap4(var x : float?; size : int64; cap : float) {
     let one = float4(1.0, 1.0, 1.0, 1.0)
     let two = float4(2.0, 2.0, 2.0, 2.0)
@@ -3415,7 +3435,7 @@ def rope(var vec : array<float> | #; pos, head_size, n : int64) {
 //! RoPE with explicit base frequency θ and optional per-pair frequency factors (GGUF `rope_freqs`,
 //! Llama-3.1 NTK-by-parts). Empty factors => plain RoPE at θ; (θ=10000, empty) matches rope() bit-for-bit.
 //! fscale is linear position scaling (angle = pos*fscale*freq); `has_ff` gates the `ff` pointer (pass null when false).
-[hint(noalias = v, noalias = ff)]
+[unsafe_deref, hint(noalias = v, noalias = ff)]
 def rope_scaled(var v : float?; pos, head_size, n : int64; theta, fscale : float; has_ff : bool; ff : float const?; mscale : float = 1.0) {
     unsafe {
         let posf = float(pos) * fscale
@@ -3448,7 +3468,7 @@ def rope_scaled(var vec : array<float> | #; pos, head_size, n : int64; theta, fs
 
 //! NEOX-style RoPE (Qwen2/Phi3/Gemma2): rotated pair is offset by head_size/2 (vec[base+j] with
 //! vec[base+j+half]) instead of the adjacent (2j, 2j+1) pair NORM rope uses; same per-pair frequencies.
-[hint(noalias = v, noalias = ff)]
+[unsafe_deref, hint(noalias = v, noalias = ff)]
 def rope_scaled_neox(var v : float?; pos, head_size, n : int64; theta, fscale : float; has_ff : bool; ff : float const?; mscale : float = 1.0) {
     unsafe {
         let half = head_size / 2l
@@ -3483,7 +3503,7 @@ def rope_scaled_neox(var vec : array<float> | #; pos, head_size, n : int64; thet
 //! Table-driven RoPE (NORM, adjacent pairs); bit-identical to rope_scaled (cos/sin hoisted into a
 //! precomputed table since angle pos*freq is identical across heads/layers).
 //! Looped per head, not flat p%half — dropping the per-pair modulo is ~2.3x; NEON vectorize doesn't help (bandwidth-bound).
-[hint(noalias = v, noalias = cosrow, noalias = sinrow)]
+[unsafe_deref, hint(noalias = v, noalias = cosrow, noalias = sinrow)]
 def rope_scaled_tab(var v : float?; head_size, n : int64; cosrow : float const?; sinrow : float const?) {
     unsafe {
         let half = head_size / 2l
@@ -3502,7 +3522,7 @@ def rope_scaled_tab(var v : float?; head_size, n : int64; cosrow : float const?;
     }
 }
 
-[hint(noalias = v, noalias = cosrow, noalias = sinrow)]
+[unsafe_deref, hint(noalias = v, noalias = cosrow, noalias = sinrow)]
 def template rope_scaled_neox_tab_template(var v : float ?; head_size, n : int64; cosrow : float const ?; sinrow : float const ?) : void {
     unsafe {
         let half = head_size / 2l
@@ -3523,13 +3543,13 @@ def template rope_scaled_neox_tab_template(var v : float ?; head_size, n : int64
 //! Table-driven NEOX RoPE; bit-identical to rope_scaled_neox (mscale baked into cosrow/sinrow).
 //! Contiguous v0/v1 split layout vectorizes width-8 (~5-10% over scalar, bit-exact — no fma contract);
 //! the NORM leaf's interleaved stride-2 layout can't do that.
-[hint(noalias = v, noalias = cosrow, noalias = sinrow), tuned]
+[unsafe_deref, hint(noalias = v, noalias = cosrow, noalias = sinrow), tuned]
 def rope_scaled_neox_tab(var v : float?; head_size, n : int64; cosrow : float const?; sinrow : float const?) {}
 
 //! NEOX RoPE over only the FIRST `rot` dims of each head (partial rotary — qwen35: 64 of 256).
 //! Pairs are (base+j, base+j+rot/2), frequencies run over `rot`; heads stride by full head_size,
 //! dims >= rot pass through untouched (text-only M-RoPE degenerates to this).
-[hint(noalias = v, noalias = ff)]
+[unsafe_deref, hint(noalias = v, noalias = ff)]
 def rope_scaled_neox_part(var v : float?; pos, head_size, rot, n : int64; theta, fscale : float; has_ff : bool; ff : float const?; mscale : float = 1.0) {
     unsafe {
         let half = rot / 2l
@@ -3555,7 +3575,7 @@ def rope_scaled_neox_part(var v : float?; pos, head_size, rot, n : int64; theta,
 
 //! Table form of rope_scaled_neox_part: cosrow/sinrow are one position's rot/2-wide row of a
 //! table built by build_rope_table with head_size = rot. Bit-identical to the direct form.
-[hint(noalias = v, noalias = cosrow, noalias = sinrow)]
+[unsafe_deref, hint(noalias = v, noalias = cosrow, noalias = sinrow)]
 def rope_scaled_neox_tab_part(var v : float?; head_size, rot, n : int64; cosrow : float const?; sinrow : float const?) {
     unsafe {
         let half = rot / 2l

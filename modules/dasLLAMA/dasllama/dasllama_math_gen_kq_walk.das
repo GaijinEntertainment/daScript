@@ -860,7 +860,7 @@ def kq_expert_batch_core(fmt : int; var yp : float?; kqp : uint8 const?; ksp : u
 // kq_batch_groupn slot: fused MoE prefill form — ONE dispatch runs every touched expert's
 // batched GEMM through the SAME batch cell walk the per-expert tile uses, so it is bit-exact
 // vs a per-region loop of kq_batch_kernel_gen.
-[hot_path]
+[unsafe_deref, hot_path]
 def kq_batch_groupn_gen(   // nolint:STYLE037 - one walk over regions x groups
                         fmt : int; var yp : float?; kqp : uint8 const?; ksp : uint8 const?;
                         offs : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?;
@@ -914,6 +914,7 @@ def kq_batch_groupn_gen(   // nolint:STYLE037 - one walk over regions x groups
 // kq_groupn slot: region-list kq GEMV, the kq twin of q8q8_groupn_gen — region-contiguous group
 // spans through the format's rows core, row tails disk-order per region. Not `private`: the
 // groupn bit-exactness gate in test_kquant drives it directly.
+[unsafe_deref]
 def kq_groupn_gen(fmt : int; var yp : float?; kqp : uint8 const?; ksp : uint8 const?; offs : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d : int64) {   // nolint:STYLE037 - the stamp's ladder, one arm per KqFmt member
     let qsb = kq_qsb(fmt)
     let ssb = kq_ssb(fmt)

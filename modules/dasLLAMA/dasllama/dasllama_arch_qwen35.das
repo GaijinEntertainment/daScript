@@ -64,6 +64,7 @@ def register_arch_qwen35() {
 // Causal depthwise conv1d, one token step: per channel, dot the (taps = d_conv-1)-deep history
 // plus the current input against that channel's taps (oldest tap first), then shift the history.
 // Float accumulation in fixed tap order - the order keeps it bit-exact against the reference.
+[unsafe_deref]
 def private dn_conv_step(var outp : float?; var st : float?; inp : float const?; w : float const?; channels, taps : int64) {
     unsafe {
         for (ch in range64(channels)) {
@@ -87,6 +88,7 @@ def private dn_conv_step(var outp : float?; var st : float?; inp : float const?;
 // One delta-rule step for one v-head, autoregressive form: S decays by
 // exp(g); sk = kᵀS; d = (v - sk)·β; S += k⊗d; o = qᵀS (q pre-scaled by 1/sqrt(d_state)).
 // Row-by-row accumulation over k - the fixed order keeps it bit-exact against the reference.
+[unsafe_deref]
 def dn_delta_head(var st : float?; q, k, v : float const?; var o : float?; var skd : float?; g, beta : float; ds : int64) {
     unsafe {
         let decay = exp(g)
@@ -598,6 +600,7 @@ def private dn_conv_batch(t : Model; var s : Session; l : int64; npos : int64) {
 
 //! the conv history (channel-major) after the window's first `r` input rows into `dst`: the taps rows before row `r`, `hist0`
 //! under the ones before the window; `dst` may be `hist0` itself, since ascending `k` reads a tap at or past the one it writes
+[unsafe_deref]
 def private dn_conv_hist_at(var dst : float?; inp0, hist0 : float const?; r, cd, taps : int64) {
     for (k in range64(taps)) {
         let sp = r - taps + k
@@ -618,6 +621,7 @@ def private dn_conv_hist_at(var dst : float?; inp0, hist0 : float const?; r, cd,
 // One v-head's chunked delta rule over the whole prefill window (NOT bit-identical to the
 // recurrent form — chunk FP reassociation).
 // Solves (I + A) d = V_beta - (K_beta ⊙ e^{gcum}) S per chunk; state S advances once per chunk.
+[unsafe_deref]
 def private dn_chunked_head(conv : float const?; qoff, koff, voff, cd : int64; // nolint:STYLE037,STYLE038 — the chunked DeltaNet head is one barrier-coupled recurrence; splitting it would spill the chunk state
                             bp, gp : float const?; bg_stride : int64;
                             zp : float const?; var op : float?; o_stride : int64;

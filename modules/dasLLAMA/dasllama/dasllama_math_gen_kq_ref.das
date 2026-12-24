@@ -18,7 +18,7 @@ require dasllama/dasllama_math_gen_base
 //! One row's dot off the grp<mr> K-quant planes, scalar — the kq stubs' reference body (runs
 //! where no perm stamps) and the tests' repack oracle; bit-exact vs the portable disk
 //! dots. Activations are Q8_K-form: xsp per-superblock scale, xbsp per-16 quant sums.
-[arch(at = "../ARCHITECTURE_CPU_KERNELS.md#kq-subblock-planes")]
+[unsafe_deref, arch(at = "../ARCHITECTURE_CPU_KERNELS.md#kq-subblock-planes")]
 def kq_grp_row_dot(fmt : int64; kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64) : float {
     var acc = 0.0
     let nsb = n / 256l
@@ -110,6 +110,7 @@ def private kq_ref_row_dot(fmt : int; kqg : uint8 const?; ksg : uint8 const?; r,
     return kq_grp_row_dot_b(int64(fmt), kqg, ksg, r, mr, xq, xs, xbs, n)
 }
 
+[unsafe_deref]
 def kq_tile_ref(fmt : int; mr : int64; var yp : float?; kqg : uint8 const?; ksg : uint8 const?;
                 xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) {
     unsafe {
@@ -124,6 +125,7 @@ def kq_tile_ref(fmt : int; mr : int64; var yp : float?; kqg : uint8 const?; ksg 
 //! One row's dot off the grp<mr> q40 planes, scalar — the q40 stubs' reference body and the
 //! tests' repack oracle (kq_grp_row_dot's q40 sibling; quant plane IS the k4 tiling, only the
 //! scale plane differs). Same float fold order as the q40 dot_kq.
+[unsafe_deref]
 def q40_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64) : float {
     var acc = 0.0
     let nsb = n / 256l
@@ -154,7 +156,7 @@ def q40_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp :
 }
 
 //! the nv4 stubs' reference body and the tests' repack oracle, in the nv4 dot_kq's float fold order
-[unused_argument(xbsp)]
+[unsafe_deref, unused_argument(xbsp)]
 def nv4_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64) : float {
     let lut = mx4_lut()
     var acc = 0.0
@@ -196,6 +198,7 @@ def iq3s4_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp
 
 //! The LUT-plane grp row dot iq4xs and iq3s4 share: per 32-block idot = sum lut[q] * x (exact int), folded
 //! as sum sc_blk * idot_blk over the superblock, then * (d * xs); no bsum term.
+[unsafe_deref]
 def private lut_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp : int8 const?; xsp : float const?; n : int64; lut : int8[16]) : float {
     var acc = 0.0
     let nsb = n / 256l
@@ -227,6 +230,7 @@ def private lut_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int6
 //! One row's dot off the grp<mr> k3 planes, scalar — the k3 stubs' reference body and the repack
 //! oracle: k6's fold (per-16 signed sub-scales, the -4 offset through the activation sums) over
 //! the 2-bit lane + hmask compose. Same float fold order as the k3 dot_kq.
+[unsafe_deref]
 def k3_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64) : float {
     var acc = 0.0
     let nsb = n / 256l
@@ -267,7 +271,7 @@ def k3_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp : 
 //! One row's dot off the grp<mr> iq3s planes, scalar — the iq3s stubs' reference body and the
 //! repack oracle: the 26-column layout's per-block grid gather + sign flip, sub-scale (1 + 2s)
 //! per block, no activation-sum term. Same integer regroup and float fold as the iq3s dot_kq.
-[unused_argument(xbsp)]
+[unsafe_deref, unused_argument(xbsp)]
 def iq3s_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64) : float {
     var acc = 0.0
     let nsb = n / 256l
@@ -340,7 +344,7 @@ def private grid1_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : in
 
 //! The superblock GEMV reference body: rows [rb, re) of one plane-region pair off the format's grp<mr> planes (`qsb` / `ssb`
 //! bytes a superblock), each row the format's grp row dot.
-[hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def kq_gemv_ref(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?;
                 xsp : float const?; xbsp : int const?; n, rb, re, mr, qsb, ssb : int64; f : auto(TT)) {
     let nsb = n / 256l
@@ -355,7 +359,7 @@ def kq_gemv_ref(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : i
 //! One row's dot off the grp<mr> iq3xxs planes, scalar — the iq3xxs stubs' reference body and
 //! the tile oracle. d_halved x (2ls + 1) per block, signs off the aux 7-bit ksigns indices,
 //! no activation-sum term. Same integer regroup and float fold as the iq3xxs dot_kq.
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq3xxs_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64) : float {
     var acc = 0.0
     let nsb = n / 256l
@@ -392,7 +396,7 @@ def iq3xxs_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xq
 
 //! One row's dot off the grp<mr> iq4nl planes, scalar - q40's walk with the codebook and no
 //! bsum term (the LUT values carry no offset). The iq4nl stubs' reference body and tile oracle.
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq4nl_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64) : float {
     var acc = 0.0
     let nsb = n / 256l
@@ -432,6 +436,7 @@ def tq2_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp :
     k2l_grp_row_dot(kqg, ksg, r, mr, xqp, xsp, xbsp, n, TQ2_SSB, KqTag_tq2())
 
 //! The 2-bit lattice's grp<mr> row dot k2 and tq2 share, over the member's `k2l_grp_*` reads and `k2l_fold`.
+[unsafe_deref]
 def private k2l_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, ssb : int64; tag : auto(TT)) : float {
     var acc = 0.0
     let nsb = n / 256l
@@ -465,7 +470,7 @@ def private k2l_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int6
 //! One row's dot off the grp<mr> iq2s planes, scalar - the iq2s stubs' reference body and the
 //! repack oracle: the 18-column layout's per-block grid gather + sign flip, per-16 strips
 //! (1 + 2s) on the eighth-ed d, no activation-sum term. Same fold order as the iq2s dot_kq.
-[unused_argument(xbsp)]
+[unsafe_deref, unused_argument(xbsp)]
 def iq2s_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64) : float {
     var acc = 0.0
     let nsb = n / 256l
@@ -499,7 +504,7 @@ def iq2s_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp 
 //! One row's dot off the grp<mr> iq2xs planes, scalar - the iq2xs stubs' reference body and
 //! the repack oracle: per u16 qs word the 9-bit grid gather + ksigns sign flip, per-16 strips
 //! (1 + 2s) on the eighth-ed d, no activation-sum term. Same fold order as the iq2xs dot_kq.
-[unused_argument(xbsp)]
+[unsafe_deref, unused_argument(xbsp)]
 def iq2xs_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64) : float {
     var acc = 0.0
     let nsb = n / 256l
@@ -532,7 +537,7 @@ def iq2xs_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp
 //! One row's dot off the grp<mr> iq2xxs planes, scalar - the iq2xxs stubs' reference body and
 //! the repack oracle: column 2b carries block b's grid bytes, column 2b+1 its aux32 (ksigns +
 //! per-32 scale, mirrored into the strip row). Same fold order as the iq2xxs dot_kq.
-[unused_argument(xbsp)]
+[unsafe_deref, unused_argument(xbsp)]
 def iq2xxs_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64) : float {
     var acc = 0.0
     let nsb = n / 256l
@@ -567,6 +572,7 @@ def iq2xxs_grp_row_dot(kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xq
 //! kq_grp_row_dot's twin over a BYTE-EXPANDED panel (unpack_kq_panel_grp's output) - bit-exact
 //! against the packed-plane dot. fmt picks the scale form only: 5 = u8 sc/mn + d/dmin, 6 = signed
 //! per-16 sub-scales + d, 33/34 = per-32 (1 + 2s) + d, 23 = per-16 UNSIGNED strips + d/8; no bsum for 33/34/23.
+[unsafe_deref]
 def kq_grp_row_dot_b(fmt : int64; kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64) : float {
     var acc = 0.0
     let nsb = n / 256l

@@ -1286,6 +1286,7 @@ def private rows_width_check(c : int64; what : string) {
 }
 
 //! Rows [r0, r1) of y at row stride `width` start as the bias - its first `nbias` columns, zero past them - for a GEMM to accumulate onto.
+[unsafe_deref]
 def private rows_bias_init(var yp : float?; r0, r1, width, nbias : int64; bp : float const?) {
     for (r in range64(r0, r1)) {
         var yrow = unsafe(yp + r * width)

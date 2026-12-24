@@ -37,7 +37,7 @@ def mlx8bq8_rm_witness_gen() : bool => false
 def mlx6bq8_rm_witness_gen() : bool => false
 
 //! the four-token tile of the row-major q8 kernel (the q8q8_rm_gemv_gen family's companion): token t's row at yp + t * d
-[hint(unsafe_range_check, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp)]
 def q8q8_rm_tile4_gen(var yp : float?; wp : int8 const?; sp : uint16 const?; xqp : int8 const?; xsp : float const?; n, d : int64) : void {
     let nb = n / 32l
     for (t in range64(4l)) {
@@ -49,7 +49,7 @@ def q8q8_rm_tile4_gen(var yp : float?; wp : int8 const?; sp : uint16 const?; xqp
     }
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
+[unsafe_deref, tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, requires = "neon"),
@@ -69,7 +69,7 @@ def q8q8_rm_gemv_gen(var yp : float?; wp : int8 const?; sp : uint16 const?; xqp 
 }
 
 //! the row-major per-32 and MXFP4 kernels over the DEVICE planes (the disk order): the 9-argument kq rows contract, the sums plane unread
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq4nl32q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d : int64) : void {
     let nb = n / 32l
     for (t in range64(4l)) {
@@ -81,7 +81,7 @@ def iq4nl32q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?
     }
 }
 
-[tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
+[unsafe_deref, tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
@@ -100,7 +100,7 @@ def iq4nl32q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?;
     }
 }
 
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q4032q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d : int64) : void {
     let nb = n / 32l
     for (t in range64(4l)) {
@@ -112,7 +112,7 @@ def q4032q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; 
     }
 }
 
-[tune_perm(mr = 4, requires = "neon"),
+[unsafe_deref, tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
@@ -131,7 +131,7 @@ def q4032q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; x
     }
 }
 
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q51q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d : int64) : void {
     let nb = n / 32l
     for (t in range64(4l)) {
@@ -143,7 +143,7 @@ def q51q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xq
     }
 }
 
-[tune_perm(mr = 4, requires = "neon"),
+[unsafe_deref, tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
  tune_companion(fn = "q51q8_rm_tile4_gen", src = "b32_rm_tile4_template", bind = "fmt=q51"),
@@ -160,7 +160,7 @@ def q51q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp
     }
 }
 
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q5032q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d : int64) : void {
     let nb = n / 32l
     for (t in range64(4l)) {
@@ -172,7 +172,7 @@ def q5032q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; 
     }
 }
 
-[tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
+[unsafe_deref, tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(mr = 4, requires = "neon"),
  tune_perm(mr = 4, accs = 1, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
@@ -192,7 +192,7 @@ def q5032q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; x
     }
 }
 
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def mx4q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d : int64) : void {
     let nb = n / 32l
     var lut = mx4_lut()
@@ -205,7 +205,7 @@ def mx4q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xq
     }
 }
 
-[tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
+[unsafe_deref, tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
@@ -226,7 +226,7 @@ def mx4q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp
 
 //! the affine row-major families' reference rows over the disk-order planes (the device layout: no repack interleaves an
 //! affine plane): rows [rb, re) against activation row `xqp`, a row's `dot_mlxq8_scalar`
-[hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp)]
 def private mlx_rm_rows_ref(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; n, rb, re : int64; f : auto(TT)) {
     let nb = n / 32l
     for (r in range64(rb, re)) {
@@ -246,7 +246,7 @@ def private mlx_rm_tile4_ref(var yp : float?; qp : uint8 const?; sp : uint8 cons
     }
 }
 
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def mlx4q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d : int64) : void {
     mlx_rm_tile4_ref(yp, qp, sp, xqp, xsp, n, d, KqTag_mlx4())
 }
@@ -264,7 +264,7 @@ def mlx4q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xq
     mlx_rm_rows_ref(yp, qp, sp, xqp, xsp, n, rb, re, KqTag_mlx4())
 }
 
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def mlx8q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d : int64) : void {
     mlx_rm_tile4_ref(yp, qp, sp, xqp, xsp, n, d, KqTag_mlx8())
 }
@@ -283,7 +283,7 @@ def mlx8q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xq
     mlx_rm_rows_ref(yp, qp, sp, xqp, xsp, n, rb, re, KqTag_mlx8())
 }
 
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def mlx4bq8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d : int64) : void {
     mlx_rm_tile4_ref(yp, qp, sp, xqp, xsp, n, d, KqTag_mlx4b())
 }
@@ -302,7 +302,7 @@ def mlx4bq8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; x
     mlx_rm_rows_ref(yp, qp, sp, xqp, xsp, n, rb, re, KqTag_mlx4b())
 }
 
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def mlx8bq8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d : int64) : void {
     mlx_rm_tile4_ref(yp, qp, sp, xqp, xsp, n, d, KqTag_mlx8b())
 }
@@ -321,7 +321,7 @@ def mlx8bq8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; x
     mlx_rm_rows_ref(yp, qp, sp, xqp, xsp, n, rb, re, KqTag_mlx8b())
 }
 
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def mlx6bq8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d : int64) : void {
     mlx_rm_tile4_ref(yp, qp, sp, xqp, xsp, n, d, KqTag_mlx6b())
 }
@@ -342,7 +342,7 @@ def mlx6bq8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; x
 
 //! a low-bit row-major family's reference rows over the disk-order planes (no repack interleaves a group's shared d): rows
 //! [rb, re) against activation row `xqp`, a row's `dot_lowbit_q8_scalar`
-[hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp)]
 def private lowbit_rm_rows_ref(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; n, rb, re : int64; f : auto(TT)) {
     let nb = n / KQ_B32_ELEMS
     let srow = b32_sbytes(nb, f)
@@ -354,7 +354,7 @@ def private lowbit_rm_rows_ref(var yp : float?; qp : uint8 const?; sp : uint8 co
 }
 
 //! ... and its four-token tile: every row against each of four activation rows
-[hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp)]
 def private lowbit_rm_tile4_ref(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; n, d : int64; f : auto(TT)) {
     let nb = n / KQ_B32_ELEMS
     for (t in range64(4l)) {
@@ -364,7 +364,7 @@ def private lowbit_rm_tile4_ref(var yp : float?; qp : uint8 const?; sp : uint8 c
     }
 }
 
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q20q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d : int64) : void {
     lowbit_rm_tile4_ref(yp, qp, sp, xqp, xsp, n, d, KqTag_q20())
 }
@@ -383,7 +383,7 @@ def q20q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp
     lowbit_rm_rows_ref(yp, qp, sp, xqp, xsp, n, rb, re, KqTag_q20())
 }
 
-[unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[unsafe_deref, unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q10q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d : int64) : void {
     lowbit_rm_tile4_ref(yp, qp, sp, xqp, xsp, n, d, KqTag_q10())
 }

@@ -814,7 +814,7 @@ def ffn_dense_prefill(t : Model; var s : Session; l : int64; npos : int64) {
 // Raw byte move as int64 lanes — the Q8 gather's copy. Integer loads/stores are bit-exact by
 // construction with no FP semantics (a float-lane copy of quant bytes could in principle quiet
 // sNaN bit patterns on some targets). n8 = byte count / 8.
-[hint(unsafe_range_check, noalias = d, noalias = s)]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s)]
 def private copy_int64s(var d : int64?; s : int64 const?; n8 : int64) {
     unsafe {
         for (j in range64(n8)) {
@@ -2609,6 +2609,7 @@ def moe_prefill_expert_chain(t : Model; var s : Session; l, e : int64; moe_kform
 }
 
 //! slot order, decode's accumulation order; a zero-weight slot (a split's device share) is skipped: its parked row is stale
+[unsafe_deref]
 def private moe_reduce_row(var arow : float?; ep : float const?; wp : float const?; k, dim : int64) {
     unsafe {
         for (i in range64(dim)) {

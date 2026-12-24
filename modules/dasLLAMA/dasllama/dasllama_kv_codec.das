@@ -29,7 +29,7 @@ require dasllama/dasllama_tune_scope  // nolint:STYLE030 — the dasllama [tune_
 // f16_to_f32 lowers to vcvtph2ps/fcvtl inside the vectorized loop under the JIT.
 
 //! Dot of an f32 query row against an f16 (binary16-in-uint16) cache row.
-[hint(unsafe_range_check, noalias = a, noalias = b)]
+[unsafe_deref, hint(unsafe_range_check, noalias = a, noalias = b)]
 def template dot_f16_template(a : float const ?; b : uint16 const ?; n : int64) : float {
     var acc = 0.0
     for [tune = 1] (j in range64(n)) {
@@ -38,11 +38,11 @@ def template dot_f16_template(a : float const ?; b : uint16 const ?; n : int64) 
     return acc
 }
 
-[hint(unsafe_range_check, noalias = a, noalias = b), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = a, noalias = b), tuned]
 def dot_f16(a : float const?; b : uint16 const?; n : int64) : float {}
 
 //! AXPY from an f16 cache row: d[j] += scale * f16(s[j]) — the V-accumulate under the f16 codec.
-[hint(unsafe_range_check, noalias = d, noalias = s)]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s)]
 def template axpy_f16_template(var d : float ?; s : uint16 const ?; scale : float; n : int64) : void {
     for [tune = 1] (j in range64(n)) {
         unsafe {
@@ -50,7 +50,7 @@ def template axpy_f16_template(var d : float ?; s : uint16 const ?; scale : floa
         }
     }
 }
-[hint(unsafe_range_check, noalias = d, noalias = s), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s), tuned]
 def axpy_f16(var d : float?; s : uint16 const?; scale : float; n : int64) {}
 
 // ===== q8_0 codec: 32 int8 quants sharing one f16 scale =====
@@ -59,7 +59,7 @@ def axpy_f16(var d : float?; s : uint16 const?; scale : float; n : int64) {}
 
 //! Dot of an f32 query row against a q8_0 cache row: the block scale factors out —
 //! d * Σ a[j]·q[j] per 32-block (the prefill read; decode uses the int8×int8 twin below).
-[hint(unsafe_range_check, noalias = a, noalias = b)]
+[unsafe_deref, hint(unsafe_range_check, noalias = a, noalias = b)]
 def template dot_q8kv_template(a : float const ?; b : uint8 const ?; n : int64) : float {
     var acc = 0.0
     unsafe {
@@ -77,13 +77,13 @@ def template dot_q8kv_template(a : float const ?; b : uint8 const ?; n : int64) 
     }
     return acc
 }
-[hint(unsafe_range_check, noalias = a, noalias = b), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = a, noalias = b), tuned]
 def dot_q8kv(a : float const?; b : uint8 const?; n : int64) : float {}
 
 //! THE q8_0 decode hot path: a Q8-quantized query (int8 quants + f32 scales per 32) against a
 //! q8_0 cache row. Inner loop is pure int8·int8 multiply-accumulate — the same SDOT/VNNI shape
 //! as dot_q8q8 — with both block scales multiplying in once per 32-block.
-[hint(unsafe_range_check, noalias = q, noalias = qs, noalias = b)]
+[unsafe_deref, hint(unsafe_range_check, noalias = q, noalias = qs, noalias = b)]
 def template dot_q8q8kv_template(q : int8 const ?; qs : float const ?; b : uint8 const ?; n : int64) : float {
     var acc = 0.0
     unsafe {
@@ -101,12 +101,12 @@ def template dot_q8q8kv_template(q : int8 const ?; qs : float const ?; b : uint8
     }
     return acc
 }
-[hint(unsafe_range_check, noalias = q, noalias = qs, noalias = b), tuned(fallback = "vec16")]
+[unsafe_deref, hint(unsafe_range_check, noalias = q, noalias = qs, noalias = b), tuned(fallback = "vec16")]
 def dot_q8q8kv(q : int8 const?; qs : float const?; b : uint8 const?; n : int64) : float {}
 
 //! AXPY from a q8_0 cache row: d[j] += scale * (q[j] * d_block) — the V-accumulate under the
 //! q8_0 codec; scale * d_block hoists per 32-block.
-[hint(unsafe_range_check, noalias = d, noalias = s)]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s)]
 def template axpy_q8kv_template(var d : float ?; s : uint8 const ?; scale : float; n : int64) : void {
     unsafe {
         let s16 = reinterpret<uint16 const?>(s)
@@ -121,11 +121,11 @@ def template axpy_q8kv_template(var d : float ?; s : uint8 const ?; scale : floa
         }
     }
 }
-[hint(unsafe_range_check, noalias = d, noalias = s), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s), tuned]
 def axpy_q8kv(var d : float?; s : uint8 const?; scale : float; n : int64) {}
 
 //! q8_0 -> f32 row convert (the flash pack's bulk dequant): d[j] = q[j] * d_block.
-[hint(unsafe_range_check, noalias = d, noalias = s)]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s)]
 def template cvt_q8kv_to_f32_template(var d : float ?; s : uint8 const ?; n : int64) : void {
     unsafe {
         let s16 = reinterpret<uint16 const?>(s)
@@ -140,13 +140,13 @@ def template cvt_q8kv_to_f32_template(var d : float ?; s : uint8 const ?; n : in
         }
     }
 }
-[hint(unsafe_range_check, noalias = d, noalias = s), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s), tuned]
 def cvt_q8kv_to_f32(var d : float?; s : uint8 const?; n : int64) {}
 
 //! Quantize n f32s (whole 32-blocks) into q8_0 blocks at dst — the codec store, exact q8_0
 //! quantizer semantics: per block d = amax/127 as f16, quants round with UN-rounded f32
 //! 1/d — idempotent (re-quantizing a dequantized row is byte-identical, max element hits ±127).
-[hint(unsafe_range_check, noalias = dst, noalias = src)]
+[unsafe_deref, hint(unsafe_range_check, noalias = dst, noalias = src)]
 def template quantize_q8kv_row_template(var dst : uint8 ?; src : float const ?; n : int64) : void {
     unsafe {
         let p4 = reinterpret<float4 const?>(src)
@@ -173,7 +173,7 @@ def template quantize_q8kv_row_template(var dst : uint8 ?; src : float const ?; 
         }
     }
 }
-[hint(unsafe_range_check, noalias = dst, noalias = src), tuned(fallback = "plain")]
+[unsafe_deref, hint(unsafe_range_check, noalias = dst, noalias = src), tuned(fallback = "plain")]
 def quantize_q8kv_row(var dst : uint8?; src : float const?; n : int64) {}
 
 // ===== tq4 codec: TurboQuant-style rotated 4-bit cache =====
@@ -182,6 +182,7 @@ def quantize_q8kv_row(var dst : uint8?; src : float const?; n : int64) {}
 
 //! In-place per-head rotation: v *= signs, then the orthonormal FWHT (n a power of two).
 //! ⟨Hx, Hy⟩ = ⟨x, y⟩, so scores/AV run entirely in the rotated basis.
+[unsafe_deref]
 def fwht_signs_row(var v : float?; signs : float const?; n : int64) {
     unsafe {
         for (i in range64(n)) {
@@ -192,6 +193,7 @@ def fwht_signs_row(var v : float?; signs : float const?; n : int64) {
 }
 
 //! Inverse of fwht_signs_row: FWHT first (self-inverse), then the signs.
+[unsafe_deref]
 def fwht_unsign_row(var v : float?; signs : float const?; n : int64) {
     unsafe {
         fwht_core(v, n)
@@ -201,6 +203,7 @@ def fwht_unsign_row(var v : float?; signs : float const?; n : int64) {
     }
 }
 
+[unsafe_deref]
 def private fwht_core(var v : float?; n : int64) {
     unsafe {
         var h = 1l
@@ -239,7 +242,7 @@ def tq4_fill_signs(var dst : array<float>; n : int64) {
 //! THE tq4 decode hot path: a Q8-quantized (rotated) query against a tq4 cache row — int8×int4
 //! multiply-accumulate per 32-block, both block scales in once. The nibble unpack is two MACs
 //! per cache byte.
-[hint(unsafe_range_check, noalias = q, noalias = qs, noalias = b)]
+[unsafe_deref, hint(unsafe_range_check, noalias = q, noalias = qs, noalias = b)]
 def template dot_q8tq4kv_template(q : int8 const ?; qs : float const ?; b : uint8 const ?; n : int64) : float {
     var acc = 0.0
     unsafe {
@@ -258,12 +261,12 @@ def template dot_q8tq4kv_template(q : int8 const ?; qs : float const ?; b : uint
     }
     return acc
 }
-[hint(unsafe_range_check, noalias = q, noalias = qs, noalias = b), tuned(fallback = "vec16")]
+[unsafe_deref, hint(unsafe_range_check, noalias = q, noalias = qs, noalias = b), tuned(fallback = "vec16")]
 def dot_q8tq4kv(q : int8 const?; qs : float const?; b : uint8 const?; n : int64) : float {}
 
 //! AXPY from a tq4 cache row: d[j] += scale * ((nib - 8) * d_block) — the V-accumulate under
 //! the tq4 codec (in the rotated basis; the driver un-rotates the head's output once).
-[hint(unsafe_range_check, noalias = d, noalias = s)]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s)]
 def template axpy_tq4kv_template(var d : float ?; s : uint8 const ?; scale : float; n : int64) : void {
     unsafe {
         let s16 = reinterpret<uint16 const?>(s)
@@ -279,11 +282,11 @@ def template axpy_tq4kv_template(var d : float ?; s : uint8 const ?; scale : flo
         }
     }
 }
-[hint(unsafe_range_check, noalias = d, noalias = s), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s), tuned]
 def axpy_tq4kv(var d : float?; s : uint8 const?; scale : float; n : int64) {}
 
 //! tq4 -> f32 row convert (the flash pack's bulk dequant): d[j] = (nib - 8) * d_block.
-[hint(unsafe_range_check, noalias = d, noalias = s)]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s)]
 def template cvt_tq4kv_to_f32_template(var d : float ?; s : uint8 const ?; n : int64) : void {
     unsafe {
         let s16 = reinterpret<uint16 const?>(s)
@@ -299,13 +302,13 @@ def template cvt_tq4kv_to_f32_template(var d : float ?; s : uint8 const ?; n : i
         }
     }
 }
-[hint(unsafe_range_check, noalias = d, noalias = s), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s), tuned]
 def cvt_tq4kv_to_f32(var d : float?; s : uint8 const?; n : int64) {}
 
 //! Quantize n (rotated) f32s into tq4 blocks at dst — the codec store, q4_0 quantizer
 //! semantics: d = signed-max / -8 stored as f16, quants truncate x*id + 8.5 (never negative:
 //! |x*id| <= 8 by construction), capped at 15.
-[hint(unsafe_range_check, noalias = dst, noalias = src)]
+[unsafe_deref, hint(unsafe_range_check, noalias = dst, noalias = src)]
 def template quantize_tq4kv_row_template(var dst : uint8 ?; src : float const ?; n : int64) : void {
     unsafe {
         var d16 = reinterpret<uint16?>(dst)
@@ -332,13 +335,13 @@ def template quantize_tq4kv_row_template(var dst : uint8 ?; src : float const ?;
         }
     }
 }
-[hint(unsafe_range_check, noalias = dst, noalias = src), tuned(fallback = "plain")]
+[unsafe_deref, hint(unsafe_range_check, noalias = dst, noalias = src), tuned(fallback = "plain")]
 def quantize_tq4kv_row(var dst : uint8?; src : float const?; n : int64) {}
 
 // ===== nvfp4 codec: FP4 e2m1 quants under one E4M3 scale a 16-element sub-block =====
 
 //! Quantize n f32s (whole 64-element groups) into nvfp4 groups at dst - the codec store.
-[hint(unsafe_range_check, noalias = dst, noalias = src), arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-bytes")]
+[unsafe_deref, hint(unsafe_range_check, noalias = dst, noalias = src), arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-bytes")]
 def quantize_nvfp4kv_row(var dst : uint8?; src : float const?; n : int64) {
     unsafe {
         for (sb in range64(n / 16l)) {
@@ -362,7 +365,7 @@ def quantize_nvfp4kv_row(var dst : uint8?; src : float const?; n : int64) {
 }
 
 //! nvfp4 -> f32 row convert: d[j] = e2m1(nibble) * scale, exact in f32 and in f16.
-[hint(unsafe_range_check, noalias = d, noalias = s)]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s)]
 def cvt_nvfp4kv_to_f32(var d : float?; s : uint8 const?; n : int64) {
     let lut = mx4_lut()
     unsafe {
@@ -381,7 +384,7 @@ def cvt_nvfp4kv_to_f32(var d : float?; s : uint8 const?; n : int64) {
 }
 
 //! Dot of an f32 query row against an nvfp4 cache row: the sub-block scale factors out of its 16 products.
-[hint(unsafe_range_check, noalias = a, noalias = b)]
+[unsafe_deref, hint(unsafe_range_check, noalias = a, noalias = b)]
 def dot_nvfp4kv(a : float const?; b : uint8 const?; n : int64) : float {
     let lut = mx4_lut()
     var acc = 0.0
@@ -403,7 +406,7 @@ def dot_nvfp4kv(a : float const?; b : uint8 const?; n : int64) : float {
 }
 
 //! AXPY from an nvfp4 cache row: d[j] += scale * e2m1(nibble) * sub-block scale - the V-accumulate under the nvfp4 codec.
-[hint(unsafe_range_check, noalias = d, noalias = s)]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s)]
 def axpy_nvfp4kv(var d : float?; s : uint8 const?; scale : float; n : int64) {
     let lut = mx4_lut()
     unsafe {

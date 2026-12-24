@@ -59,6 +59,7 @@ def ggml_bin_read_f32(b : array<uint8> | #; ttype : int; off, n : int64; var dst
 
 //! `nb` interleaved Q8_0 blocks at `bp` (an f16 scale, then the int8 quants) into `dst[0 ..nb * Q8_BLOCK_ELEMS)`: an element is
 //! its quant times its block's scale
+[unsafe_deref]
 def dequant_q8_blocks(bp : uint8 const?; nb : int64; var dst : float?) {
     unsafe {
         for (b in range64(nb)) {
@@ -75,6 +76,7 @@ def dequant_q8_blocks(bp : uint8 const?; nb : int64; var dst : float?) {
 
 //! the dot of `nb` interleaved Q8_0 blocks at `bp` with the floats at `xp`: per block the quant-times-x sum, then times its
 //! scale
+[unsafe_deref]
 def dot_q8_blocks(bp : uint8 const?; nb : int64; xp : float const?) : float {
     var acc = 0.0
     unsafe {
@@ -201,6 +203,7 @@ def private rd_i8_p(p : uint8 const?; o : int64) : int {
     }
 }
 
+[unsafe_deref]
 def dequant_q4k_superblock_p(sp : uint8 const?; bo : int64; var dp : float?; doff : int64) {
     unsafe {
         let d = f16_to_f32(u16_le(sp, bo))
@@ -226,6 +229,7 @@ def dequant_q4k_superblock_p(sp : uint8 const?; bo : int64; var dp : float?; dof
     }
 }
 
+[unsafe_deref]
 def dequant_q5k_superblock_p(sp : uint8 const?; bo : int64; var dp : float?; doff : int64) {
     unsafe {
         let d = f16_to_f32(u16_le(sp, bo))
@@ -255,6 +259,7 @@ def dequant_q5k_superblock_p(sp : uint8 const?; bo : int64; var dp : float?; dof
     }
 }
 
+[unsafe_deref]
 def dequant_q6k_superblock_p(sp : uint8 const?; bo : int64; var dp : float?; doff : int64) {
     unsafe {
         let d = f16_to_f32(u16_le(sp, bo + 208l))
@@ -286,6 +291,7 @@ def dequant_q6k_superblock_p(sp : uint8 const?; bo : int64; var dp : float?; dof
 //! a span under 64 bytes copies inline as uint64 moves; 64 and up go through memcpy - measured:
 //! an inlined 192-byte copy runs 30% slower than the libc call, a 32-byte memcpy call 30% slower
 //! than the inline moves (uint8 source and destination regions never overlap)
+[unsafe_deref]
 def private bcopy(var d : uint8?; s : uint8 const?; n : int64) {
     unsafe {
         var d8 = reinterpret<uint64?>(d)
@@ -299,6 +305,7 @@ def private bcopy(var d : uint8?; s : uint8 const?; n : int64) {
     }
 }
 
+[unsafe_deref]
 def private zero_bytes(var d : uint8?; n : int64) {
     for (i in range64(n)) {
         unsafe(d[i]) = 0u8
@@ -326,6 +333,7 @@ def private d8_header(var ks : uint8?; src : uint8 const?) {
 }
 
 // n packed 4-bit strips (low nibble = even strip) decoded to (1 + 2s)
+[unsafe_deref]
 def private nib_strips(var dst : uint8?; src : uint8 const?; n : int64) {
     unsafe {
         for (g in range64(n)) {
@@ -459,6 +467,7 @@ def private nearest_int(fval : float) : int {
 // Weighted joint scale/min fit for one 32-weight sub-block of an `nmax`-level format (Q5_K: 31, base 30.5, 16 steps; Q4_K: 15,
 // base 14, 21 steps): sweeps `nsteps` iscale values from `base` / range in steps of 0.1 / range around the naive max/min fit and
 // keeps the weighted-least-squares (scale, min) with the lowest weighted square error. Returns (scale, -min).
+[unsafe_deref]
 def private kq_fit_sub(x : float const?; wt : float const?; var lout : int?; fit : KqFit) : float2 {
     let nmax = fit.nmax
     let base = fit.base
@@ -536,6 +545,7 @@ def private kq_fit_sub(x : float const?; wt : float const?; var lout : int?; fit
 
 // Encode one 256-weight superblock into the k4 (`nmax` 15) or k5 (`nmax` 31) planes - the exact inverse of
 // dequant_k4_plane_superblock / dequant_k5_plane_superblock; the k5 form is bit-exact with the Q5_K reference encoder.
+[unsafe_deref]
 def private quantize_k45_superblock_p(x : float const?; var kq : uint8?; kqo : int64; var ks : uint8?; kso : int64; fit : KqFit; high_bits : bool) {
     let nmax = fit.nmax
     unsafe {
@@ -606,6 +616,7 @@ def private quantize_k45_superblock_p(x : float const?; var kq : uint8?; kqo : i
 
 // the 256 quants of a k4 / k5 superblock into its quant plane: sub-blocks 2js and 2js + 1 share 32 nibble bytes, and k5's
 // fifth bits ride the 32 qh bytes after them, bit 2js / 2js + 1
+[unsafe_deref]
 def private kq45_pack(lq : int const?; var kq : uint8?; kqo : int64; high_bits : bool) {
     unsafe {
         for (l in range64(high_bits ? 32l : 0l)) {
@@ -635,6 +646,7 @@ def private kq45_pack(lq : int const?; var kq : uint8?; kqo : int64; high_bits :
 
 // Scale-only fit for one 16-weight sub-block of Q6_K (levels -32..31, weights x^2): the naive fit at the largest
 // magnitude, then 18 iscale values around it, keeping the least-squares scale with the largest explained energy.
+[unsafe_deref]
 def private k6_fit_sub(x : float const?; var lout : int?) : float {
     unsafe {
         var vmax = 0.0
@@ -676,6 +688,7 @@ def private k6_fit_sub(x : float const?; var lout : int?) : float {
 
 // Encode one 256-weight superblock into the k6 planes - the exact inverse of dequant_k6_plane_superblock: sixteen
 // signed 8-bit sub-block scales under one f16 step, the 6-bit quants re-derived against the rounded scales.
+[unsafe_deref]
 def private quantize_k6_superblock_p(x : float const?; var kq : uint8?; kqo : int64; var ks : uint8?; kso : int64) {
     unsafe {
         var lq : int[256]
@@ -980,6 +993,7 @@ def dequant_k6_plane_superblock_at(kq : array<uint8> | #; kqo : int64; ks : arra
 
 //! Transcode one Q4_0 superblock (8 x 18-byte disk blocks at `src`) into the q40 planes: per
 //! block the f16 d halfword to ks[2*blk), the 16 nibble bytes verbatim to kq (exact).
+[unsafe_deref]
 def kq_transcode_p(src : uint8 const?; var kq : uint8?; var ks : uint8?; _f : KqTag_q40) {
     unsafe {
         for (blk in range64(8l)) {
@@ -1014,6 +1028,7 @@ def dequant_q40_plane_superblock(kq : array<uint8> | #; kqo : int64; ks : array<
 //! Transcode one IQ4_XS superblock (136 bytes at `src`: f16 d, u16 scales_h, 4 scales_l bytes,
 //! 128 nibble bytes) into the iq4xs planes: nibbles verbatim (the disk k/k+16 pairing IS the
 //! q40 tiling), the scale row DECODED — f16 d, 2 pad, 8 x int8 (ls - 32), 8 pad (exact).
+[unsafe_deref]
 def kq_transcode_p(src : uint8 const?; var kq : uint8?; var ks : uint8?; _f : KqTag_iq4xs) {
     unsafe {
         d_header(ks, src)
@@ -1031,6 +1046,7 @@ def kq_transcode_p(src : uint8 const?; var kq : uint8?; var ks : uint8?; _f : Kq
 //! Transcode one IQ3_S superblock (110 bytes at `src`) into the iq3s4 planes: every weight is a signed
 //! odd 1..15 times d * (1 + 2s), so grid entry, qh ninth bit and sign fold into ONE iq3s4_lut index
 //! laid in the k4 nibble tiling (byte j of block b: element j low, j + 16 high); the scale row is iq3s's.
+[unsafe_deref]
 def kq_transcode_p(src : uint8 const?; var kq : uint8?; var ks : uint8?; _f : KqTag_iq3s4) {
     unsafe {
         d_header(ks, src)
@@ -1190,6 +1206,7 @@ def q3k_scale6(bytes : array<uint8> | #; so, i : int64) : int {
 //! Transcode one Q3_K superblock (110 bytes at `src`: 32 hmask, 64 qs, 12 packed 6-bit scales,
 //! f16 d) into the k3 planes: [qs 64][hmask 32] verbatim to kq[0..96), the 16 sub-scales
 //! DECODED to int8 (scale - 32) + the f16 d to ks[0..18) — the k6 row shape (exact).
+[unsafe_deref]
 def kq_transcode_p(src : uint8 const?; var kq : uint8?; var ks : uint8?; _f : KqTag_k3) {
     unsafe {
         memcpy(kq, src + 32l, 64l)
@@ -1242,7 +1259,7 @@ def dequant_iq4nl_plane_superblock(kq : array<uint8> | #; kqo : int64; ks : arra
     }
 }
 
-[arch(at="../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-planes")]
+[unsafe_deref, arch(at="../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-planes")]
 def kq_transcode_p(src : uint8 const?; var kq : uint8?; var ks : uint8?; _f : KqTag_nv4) {
     unsafe {
         for (g in range64(8l)) {
@@ -1296,7 +1313,7 @@ def nvfp4_blocks_f32(src : uint8 const?; var dst : float?; nb : int64) {
 }
 
 //! `FP4_SB_CODES` code bytes and `FP4_SB_SCALES` block scales in, `NV4_DISK_SB` disk bytes out: one superblock
-[arch(at="../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-codes-apart")]
+[unsafe_deref, arch(at="../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-codes-apart")]
 def fp4_disk_superblock(codes, scales : uint8 const?; var disk : uint8?) {
     let half = NV4_SUB_ELEMS / FP4_BYTE_CODES
     unsafe {
@@ -1319,6 +1336,7 @@ def fp4_disk_superblock(codes, scales : uint8 const?; var disk : uint8?) {
 //! Transcode one IQ3_XXS superblock (98 bytes at `src`) into the iq3xxs planes: qs+aux copy
 //! verbatim, the iq3s-shaped scale row carries d HALVED (f16_half_bits) and strips (2*ls + 1) -
 //! with the halved grid this absorbs upstream's 0.25 exactly.
+[unsafe_deref]
 def kq_transcode_p(src : uint8 const?; var kq : uint8?; var ks : uint8?; _f : KqTag_iq3xxs) {
     unsafe {
         memcpy(kq, src + 2l, 96l)
@@ -1470,6 +1488,7 @@ def dequant_iq2xs_plane_superblock_at(kq : array<uint8> | #; kqo : int64; ks : a
 //! Transcode one IQ2_XXS superblock (66 bytes at `src`: f16 d, 8 x [4 grid bytes][aux32]) into
 //! the iq2xxs planes: the 64B qs region verbatim to kq[0..64), d EIGHTH-ed (d8_header) + the 8
 //! per-32 strips (1 + 2s) to ks[0..20).
+[unsafe_deref]
 def kq_transcode_p(src : uint8 const?; var kq : uint8?; var ks : uint8?; _f : KqTag_iq2xxs) {
     unsafe {
         memcpy(kq, src + 2l, 64l)
@@ -1748,6 +1767,7 @@ def guard_dst(name : string; what : string; off, need, have : int64) {
 // convert and gguf's bulk f16 dequant (load), and the Accelerate batch prep (per prefill chunk).
 
 //! bf16 halfwords widened to f32 - each the top halfword of its float, so the shift is exact
+[unsafe_deref]
 def widen_bf16(var dst : float?; src : uint16 const?; n : int64) {
     unsafe {
         for (i in range64(n)) {
@@ -1758,7 +1778,7 @@ def widen_bf16(var dst : float?; src : uint16 const?; n : int64) {
 
 //! f32 -> f16 row convert. Clamps to ±65504 so inf can NEVER enter a cache/plane —
 //! O(kv_dim) per token at the KV store seam, free next to the reads.
-[hint(unsafe_range_check, noalias = d, noalias = s)]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s)]
 def template cvt_f32_to_f16_template(var d : uint16 ?; s : float const ?; n : int64) : void {
     for [tune = 1] (j in range64(n)) {
         unsafe {
@@ -1766,11 +1786,11 @@ def template cvt_f32_to_f16_template(var d : uint16 ?; s : float const ?; n : in
         }
     }
 }
-[hint(unsafe_range_check, noalias = d, noalias = s), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s), tuned]
 def cvt_f32_to_f16(var d : uint16?; s : float const?; n : int64) {}
 
 //! f16 -> f32 row convert (bulk dequant into f32 scratch).
-[hint(unsafe_range_check, noalias = d, noalias = s)]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s)]
 def template cvt_f16_to_f32_template(var d : float ?; s : uint16 const ?; n : int64) : void {
     for [tune = 1] (j in range64(n)) {
         unsafe {
@@ -1778,7 +1798,7 @@ def template cvt_f16_to_f32_template(var d : float ?; s : uint16 const ?; n : in
         }
     }
 }
-[hint(unsafe_range_check, noalias = d, noalias = s), tuned]
+[unsafe_deref, hint(unsafe_range_check, noalias = d, noalias = s), tuned]
 def cvt_f16_to_f32(var d : float?; s : uint16 const?; n : int64) {}
 
 // ===== fp32 -> Q8_0 / Q8_K / Q4_0 quantizers (split-plane weight layout) + quality stats =====
@@ -1860,6 +1880,7 @@ def private kq_disk_nib_put(var rowq : uint8?; k : int64; v : uint; k6 : bool) {
 
 //! superblock unit `dq` / scale row `dsc` of a device-layout row written back as the format's disk-order plane superblock at
 //! `pq` / `ps` - the inverse of the device gather's disk arm, every byte the plane decoder reads
+[unsafe_deref]
 def private kq_dev_unit_to_plane(f : KqFmt; dq, dsc : uint8 const?; var pq, ps : uint8?) {   // nolint:STYLE037 - one arm per device form
     let qsb = kq_qsb(f)
     let ssb = kq_ssb(f)
@@ -1942,6 +1963,7 @@ def private kq_dev_unit_to_plane(f : KqFmt; dq, dsc : uint8 const?; var pq, ps :
 
 //! row `r` of `n` weights of a token table in a discrete home's device layout (`dev_rows_bytes`: q8's row-major quants and an
 //! f16 scale a block, a superblock format's device units and scale rows, a per-32 format's disk-order planes) as f32 at `dst`
+[unsafe_deref]
 def kq_dev_row_f32(f : KqFmt; wq, ws : array<uint8>; n, r : int64; var dst : float?) {
     if (f == KqFmt.q8) {
         let nb = n / Q8_BLOCK_ELEMS
@@ -1986,6 +2008,7 @@ def q8_plane_scale(s : uint16 const?; i : int64) : float => f16_to_f32(uint(unsa
 
 //! row r of the Q8_0 plane pair `q` / `s` (f32 or f16 scales) as `lay` repacked them, dequantized to f32 at dst; a pointer
 //! core, a row range a job lane
+[unsafe_deref]
 def q8_plane_row_f32(q : int8 const?; s : auto(ST); nin, nout : int64; lay : Q8RepackLayout; r : int64; var dst : float?) {
     let nb = nin / QK8
     let mr = lay.mr
@@ -2014,6 +2037,7 @@ def q8_plane_row_f32(q : int8 const?; s : auto(ST); nin, nout : int64; lay : Q8R
 }
 
 //! row `r` of a disk-order Q8_0 matrix `cols` wide with halfword scales (a GPU staging's form) read back as floats at `dst`
+[unsafe_deref]
 def q8_half_row_f32(qp : int8 const?; hp : uint16 const?; cols, r : int64; var dst : float?) {
     let nb = cols / Q8_BLOCK_ELEMS
     unsafe {
@@ -2050,7 +2074,7 @@ def quantize_q8_0_into(src : array<float> | #; n : int64; var qdst : array<int8>
     }
 }
 
-[hint(noalias = src, noalias = qdst, noalias = sdst)]
+[unsafe_deref, hint(noalias = src, noalias = qdst, noalias = sdst)]
 def template quantize_q8_0_into_ptr_template(src : float const ?; n : int64; var qdst : int8 ?; var sdst : float ?; qoff, soff : int64) : void {
     let nblocks = n / QK8
     unsafe {
@@ -2082,7 +2106,7 @@ def template quantize_q8_0_into_ptr_template(src : float const ?; n : int64; var
 //! Pointer core of quantize_q8_0_into — the batched prefill requant threads over positions in fork
 //! contexts, which can only touch raw addresses; destinations are `var int8?`/`var float?`, written
 //! directly. Bit-identical to the array overload. fallback "plain" ships unhinted; a box profile can vectorize.
-[hint(noalias = src, noalias = qdst, noalias = sdst), tuned(fallback = "plain")]
+[unsafe_deref, hint(noalias = src, noalias = qdst, noalias = sdst), tuned(fallback = "plain")]
 def quantize_q8_0_into_ptr(src : float const?; n : int64; var qdst : int8?; var sdst : float?; qoff, soff : int64) {}
 
 //! quantize_q8_0_into + per-16 block sums: bdst[boff + i/16] = sum of the 16 int8 quants — the
@@ -2093,7 +2117,7 @@ def quantize_q8_0_bs_into(src : array<float> | #; n : int64; var qdst : array<in
     quantize_q8_0_bs_into_ptr(unsafe(addr(src[0])), n, unsafe(addr(qdst[0])), unsafe(addr(sdst[0])), unsafe(addr(bdst[0])), qoff, soff, boff)
 }
 
-[hint(noalias = src, noalias = qdst, noalias = sdst, noalias = bdst)]
+[unsafe_deref, hint(noalias = src, noalias = qdst, noalias = sdst, noalias = bdst)]
 def template quantize_q8_0_bs_into_ptr_template(src : float const ?; n : int64; var qdst : int8 ?; var sdst : float ?; var bdst : int ?; qoff, soff, boff : int64) : void {
     let nblocks = n / QK8
     unsafe {
@@ -2131,7 +2155,7 @@ def template quantize_q8_0_bs_into_ptr_template(src : float const ?; n : int64; 
 }
 
 //! Pointer core of quantize_q8_0_bs_into (see there); fork-context callers thread raw addresses.
-[hint(noalias = src, noalias = qdst, noalias = sdst, noalias = bdst), tuned(fallback = "plain")]
+[unsafe_deref, hint(noalias = src, noalias = qdst, noalias = sdst, noalias = bdst), tuned(fallback = "plain")]
 def quantize_q8_0_bs_into_ptr(src : float const?; n : int64; var qdst : int8?; var sdst : float?; var bdst : int?; qoff, soff, boff : int64) {}
 
 //! Q8_K-form activation quantization (kq v2 — the K-quant dot contract): ONE scale per
@@ -2143,7 +2167,7 @@ def quantize_q8_k_into(src : array<float> | #; n : int64; var qdst : array<int8>
 }
 
 //! Pointer core of quantize_q8_k_into (see there); fork-context callers thread raw addresses.
-[hint(noalias = src, noalias = qdst, noalias = sdst, noalias = bdst)]
+[unsafe_deref, hint(noalias = src, noalias = qdst, noalias = sdst, noalias = bdst)]
 def quantize_q8_k_into_ptr(src : float const?; n : int64; var qdst : int8?; var sdst : float?; var bdst : int?; qoff, soff, boff : int64) {
     let nsb = n / 256l
     unsafe {
@@ -2277,6 +2301,7 @@ def requant_rows_q8k_bs(x : array<float>; n, npos : int64; var xqb : array<int8>
 
 //! Saturating f32 -> f16 range convert: out-of-range clamps to +-65504, so inf can never enter
 //! a downstream GEMM — the f16-plane bake's spelling (`cvt_f32_to_f16` is the raw fast convert).
+[unsafe_deref]
 def cvt_f32_to_f16_sat(var d : uint16?; s : float const?; n : int64) {
     unsafe {
         for (i in range64(n)) {

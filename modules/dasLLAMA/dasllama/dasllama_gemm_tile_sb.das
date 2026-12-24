@@ -18,31 +18,31 @@ require daslib/x64_avx
 require math
 
 //! whether `fmt` scales each sixteen of a block on its own
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private tsb_per16(fmt : auto(F)) : bool => (fmt == KqFmt.k6 || fmt == KqFmt.k3 || fmt == KqFmt.k2 || fmt == KqFmt.tq2
     || fmt == KqFmt.tq1)
 
 //! whether `fmt` keeps its weights off a codebook grid: the tile reads them as the signed bytes its wrapper unpacks
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def tsb_grid_fmt(fmt : auto(F)) : bool => (fmt == KqFmt.iq3s || fmt == KqFmt.iq3xxs || fmt == KqFmt.iq2s || fmt == KqFmt.iq2xs
     || fmt == KqFmt.iq2xxs || fmt == KqFmt.iq1s || fmt == KqFmt.iq1m)
 
 //! whether `fmt`'s weights are signed: a nibble through a sixteen-entry table, or a grid format's bytes
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def tsb_signed_fmt(fmt : auto(F)) : bool => (fmt == KqFmt.iq4xs || fmt == KqFmt.iq4nl || fmt == KqFmt.iq3s4 || fmt == KqFmt.nv4
     || tsb_grid_fmt(fmt))
 
 //! whether a signed format scales each sixteen of a block on its own, by an unsigned byte
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private tsb_strip_fmt(fmt : auto(F)) : bool => fmt == KqFmt.iq2s || fmt == KqFmt.iq2xs || fmt == KqFmt.iq1s || fmt == KqFmt.iq1m
 
 //! whether the tile of `fmt` reads a byte a weight, the panel its wrapper unpacks: Q5_K, Q6_K and the grid formats
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def tsb_tile_panel(fmt : auto(F)) : bool => fmt == KqFmt.k5 || fmt == KqFmt.k6 || tsb_grid_fmt(fmt)
 
 //! the bytes a row keeps a superblock's quants in. `panel` is the byte a weight the tile's wrapper unpacks Q5_K,
 //! Q6_K and the grid formats into.
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def tsb_quant_bytes(fmt : auto(F); panel : bool) : int {
     if (panel) return 256
     if (fmt == KqFmt.k4) return int(K4_QSB)
@@ -59,7 +59,7 @@ def tsb_quant_bytes(fmt : auto(F); panel : bool) : int {
 }
 
 //! the bytes a row keeps a superblock's scales in; the 1-bit formats' are the IQ2_XS rows their unpack decodes to
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def tsb_scale_bytes(fmt : auto(F)) : int {
     if (fmt == KqFmt.k6) return int(K6_SSB)
     if (fmt == KqFmt.k3) return int(K3_SSB)
@@ -122,7 +122,7 @@ def tsb_halves(p : auto(PT) const?; _f : type<auto(VF)>) : VF {
 
 //! where a 128-bit lane reads the bytes of its four rows, a byte over each row's four lanes, off row bytes repeated
 //! in every lane: lane `lane` keeps rows 4 lane .. 4 lane + 3
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private tsb_row_picks(lane : auto(LT)) : ubyte16 {
     let a = 4 * lane
     return ubyte16(a, a, a, a, a + 1, a + 1, a + 1, a + 1, a + 2, a + 2, a + 2, a + 2, a + 3, a + 3, a + 3, a + 3)
@@ -163,7 +163,7 @@ def private tsb_k5_bits(p : auto(PT) const?; half : int; _b : type<auto(VB)>; _u
 
 //! every byte times nine: the bytes shifted three as 16-bit lanes with what crossed a byte masked off, plus the
 //! byte - a shift and an add, where a byte multiply is neither
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private tsb_times9(q : auto(VU)) : VU {
     static_if (typeinfo sizeof(type<VU>) == 64) {
         return (unsafe(reinterpret<VU>(unsafe(reinterpret<ushort32>(q)) << 3)) & VU(248)) + q
@@ -177,7 +177,7 @@ def private tsb_times9(q : auto(VU)) : VU {
 //! trit `n` of every byte, 0..2: the byte times three to the `n` wraps to eight bits, and three times that over 256 is
 //! the trit. At 128 bits a byte multiply and a halving add of the product and its half; wider, with no byte multiply,
 //! shifts and adds and two rounding averages of the product less one.
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private tsb_trits(bytes : auto(VU); n : int) : VU {
     static_if (typeinfo sizeof(type<VU>) == 16) {
         var scaled = bytes
@@ -203,7 +203,7 @@ def private tsb_trits(bytes : auto(VU); n : int) : VU {
 }
 
 //! the two-bit field at bit `shift` of every byte
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private tsb_crumbs(v : auto(VU); shift : int) : VU => (shift == 0 ? v : (v >> shift)) & VU(3)
 
 //! the codes of dword group `j` of block `blk`, its low sixteen or its high (`half`), off a row group's quant plane
@@ -261,7 +261,7 @@ def tsb_sub_scale(sb : auto(ST) const?; blk, qd, mr, half : int; minimum : bool;
 }
 
 //! a sub-scale a row as the row's two 16-bit lanes, for the word-pair multiply-add
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private tsb_word_pairs(s : auto(VI)) : short16 => unsafe(reinterpret<short16>((s & VI(65535)) | (s << 16)))
 
 //! block `blk`'s dots on the 256-bit byte-pair multiply-add. The pair sums ride 16-bit chains, a sixteen a chain -
@@ -470,7 +470,7 @@ def tsb_row_words(p : auto(PT) const?; _i : type<auto(VI)>) : VI {
 
 //! a nibble's weight off the format's sixteen-entry table: IQ4_NL's and IQ4_XS's codebook, the odd values of IQ3_S's
 //! served form, or NVFP4's doubled levels
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def tsb_table(c : auto(VU); fmt : auto(F); _b : type<auto(VB)>) : VB => shuffle(rm_lanes16(rm_levels16(fmt), type<VB>), c)
 
 //! block `blk`'s dots of row vector `qd` under its sub-scales: an unsigned byte a sixteen where the format scales
@@ -728,7 +728,7 @@ def tsb_gemv(var yp : float?; wp : auto(WT) const?; sp : auto(ST) const?; xqp : 
 }
 
 //! the bytes a row keeps a superblock of a grid format's quants in: the file's own record
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def tsb_grid_record(fmt : auto(F)) : int {
     if (fmt == KqFmt.iq3s) return int(IQ3S_QSB)
     if (fmt == KqFmt.iq3xxs) return int(IQ3XXS_QSB)
@@ -797,7 +797,7 @@ def tsb_grid_gemv(var yp : float?; wp : auto(WT) const?; sp : auto(ST) const?; x
 
 //! where dword group `group` of block `blk`, 0 .. 7, sits in a superblock's byte panel of `mr` rows: the blocks' low
 //! sixteens, then their high ones
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def tsb_panel_group(blk, group : int; mr : auto(MT)) : int => ((group / 4) * 128 + (blk * 4 + group % 4) * 4) * int(mr)
 
 //! a grid superblock of `mr` rows at `wb` as magnitudes in the byte panel `bytes`, a row at a time: a scalar loop the
@@ -886,7 +886,7 @@ def tsb_grid_sign_bytes(wb : auto(WT) const?; ksigns : uint8 const?; blk, qd, mr
 
 //! all ones over each byte of dword group `group` of a block, 0 .. 7, whose weight is negative: its bit of the row's
 //! sign byte is set - the byte of grid group `group / 2`, the low four bits for the group's first dword
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def tsb_grid_negative(signs : auto(VU); group : int; _b : type<auto(VB)>) : VU {
     let l = group / 2
     let first = 1 << (4 * (group % 2))
@@ -898,7 +898,7 @@ def tsb_grid_negative(signs : auto(VU); group : int; _b : type<auto(VB)>) : VU {
 }
 
 //! dword group `group` of a block under its signs
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def tsb_grid_signed(magnitudes, signs : auto(VU); group : int; _b : type<auto(VB)>) : VU {
     let negative = tsb_grid_negative(signs, group, type<VB>)
     return (magnitudes ^ negative) - negative
@@ -1214,7 +1214,7 @@ def private tsb_lookup(plane : auto(TT) const?; entries : int; at, bit8, bit9 : 
 
 //! a byte mask of one bit of each row's high byte for block `blk`: the row's lane `i` of four tests bit
 //! `bit + step * i` of byte `blk % 4` of the row's dword of `high`
-[hint(alwaysinline)]
+[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
 def private tsb_high_bits(high : auto(HT); blk, bit, step : int) : ubyte64 {
     let b = blk % 4
     let own = grp_lanes16(ubyte16(b, b, b, b, 4 + b, 4 + b, 4 + b, 4 + b, 8 + b, 8 + b, 8 + b, 8 + b, 12 + b, 12 + b, 12 + b, 12 + b), type<ubyte64>)

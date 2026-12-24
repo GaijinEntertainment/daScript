@@ -87,7 +87,7 @@ def private repack_from(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?;
 
 //! The quant-plane interleave of a unit made of `colw`-byte columns: column c of unit u in row r
 //! lands at [g][u][c][r][colw] - the form the column kernels read, mr rows' columns adjacent.
-[arch(at = "../ARCHITECTURE_CPU_KERNELS.md#grp-repack-interleaves")]
+[unsafe_deref, arch(at = "../ARCHITECTURE_CPU_KERNELS.md#grp-repack-interleaves")]
 def private repack_columns(var dst : uint8?; src : uint8 const?; nunits, ubytes, colw, d, mr : int64; xb : uint = 0u) {
     let row = nunits * ubytes
     let cols = ubytes / colw
@@ -126,6 +126,7 @@ def private repack_columns(var dst : uint8?; src : uint8 const?; nunits, ubytes,
 
 //! The scale-plane interleave, field-major: each field of the unit's disk-order row lands as
 //! [g][u][field][i][r][width], the fields in destination order with their source offsets.
+[unsafe_deref]
 def private repack_fields(var dst : uint8?; src : uint8 const?; nunits, ssb, d, mr : int64; fields : array<RepackField>) {
     let srow = nunits * ssb
     unsafe {
@@ -324,6 +325,7 @@ def unpack_grid1_panel(kqg, ksg : uint8 const?; var dst : uint8?; mr, nsb, qsb, 
 }
 
 //! the k4/k5 scale row: d and dmin verbatim, then the 12 packed 6-bit sc/mn bytes DECODED into the two 8-strip fields
+[unsafe_deref]
 def private repack_k45_scales(var ks : uint8?; tsp : uint8 const?; nsb, d, mr : int64) {
     repack_fields(ks, tsp, nsb, K4_SSB, d, mr, [RepackField(src = 0l, width = 2l, count = 1l), RepackField(src = 2l, width = 2l, count = 1l)])
     let srow = nsb * K4_SSB
@@ -346,6 +348,7 @@ def private repack_k45_scales(var ks : uint8?; tsp : uint8 const?; nsb, d, mr : 
 
 // the k4/k5 nibble re-pairing: the disk k/k+32 pairs become the kernels' k/k+16 pairs, four-byte
 // columns of (blk, j); k5 also packs the two high bits per column into its qh plane
+[unsafe_deref]
 def private repack_k45_quants(var kq : uint8?; tqp : uint8 const?; nsb, d, mr : int64; qsb : int64) {
     let qrow = nsb * qsb
     unsafe {
@@ -409,6 +412,7 @@ def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr
 }
 
 //! a hand loop takes its operands as arguments: a block body reloads its captures through the frame after every byte store, measurable on a plane-sized loop
+[unsafe_deref]
 def private repack_k6_quants(var kq : uint8?; tqp : uint8 const?; nsb, d, mr : int64) {
     let qrow = nsb * K6_QSB
     unsafe {
@@ -483,6 +487,7 @@ def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr
     }
 }
 
+[unsafe_deref]
 def private repack_k3_quants(var kq : uint8?; tqp : uint8 const?; nsb, d, mr : int64) {
     let qrow = nsb * K3_QSB
     unsafe {
@@ -563,7 +568,7 @@ def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr
 //! Unpack ONE group's packed grp<mr> k5/k6 quant panel into the BYTE-EXPANDED tile form (wlo/whi
 //! kqBytes stamps load verbatim). SWAR over uint64 lanes: k5 deposit uses an add-carry test
 //! ((x+0x7F)&0x80) to fold the high bit; k6 tops sit at a uniform shift per block.
-[hint(unsafe_range_check, noalias = kqg, noalias = dst)]
+[unsafe_deref, hint(unsafe_range_check, noalias = kqg, noalias = dst)]
 //! iq3s panel unpack: the grid gather + sign apply, packed grp planes -> the byte-expanded
 //! signed panel. One grid word = 4 elements = ONE i32 store; the sign nibble expands through
 //! the mask table and negates byte-wise (magnitudes are odd 1..15 - no cross-byte carry).
@@ -600,6 +605,7 @@ def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr
 
 //! iq3xxs panel unpack: the halved-grid gather + ksigns sign apply, packed grp planes -> the
 //! byte-expanded signed panel (the iq3s panel form — the shared fmt-33/34 tile reads it).
+[unsafe_deref]
 def unpack_iq3xxs_panel_grp(kqg : uint8 const?; var dst : uint8?; mr, nsb : int64) {
     let grid = iq3xxs_grid()
     let ksg = ksigns_iq2xs()
@@ -632,6 +638,7 @@ def unpack_iq3xxs_panel_grp(kqg : uint8 const?; var dst : uint8?; mr, nsb : int6
 //! iq2s panel unpack: the 10-bit qs|qh gather off the u64 grid (TWO words per index - eight
 //! magnitudes {8, 25, 43}) + the block's own sign bytes, packed grp planes -> the shared
 //! byte-expanded signed panel (the fmt-33/34 panel form; d is pre-eighth-ed at transcode).
+[unsafe_deref]
 def unpack_iq2s_panel_grp(kqg : uint8 const?; var dst : uint8?; mr, nsb : int64) {
     let grid = iq2s_grid2()
     let smask = sign_masks_iq()
@@ -658,6 +665,7 @@ def unpack_iq2s_panel_grp(kqg : uint8 const?; var dst : uint8?; mr, nsb : int64)
 
 //! iq2xs panel unpack: the u16 qs word's 9-bit index doubles into the u64 grid's word pair,
 //! its high 7 bits pick the KSIGNS sign byte - packed grp planes -> the shared signed panel.
+[unsafe_deref]
 def unpack_iq2xs_panel_grp(kqg : uint8 const?; var dst : uint8?; mr, nsb : int64) {
     let grid = iq2xs_grid2()
     let ksgn = ksigns_iq2xs()
@@ -684,6 +692,7 @@ def unpack_iq2xs_panel_grp(kqg : uint8 const?; var dst : uint8?; mr, nsb : int64
 //! iq2xxs panel unpack: block b's grid BYTES (column 2b) each double into the u64 grid's word
 //! pair, its aux32 (column 2b+1) picks the KSIGNS sign bytes - packed grp planes -> the
 //! shared signed panel (the per-32 scale rides the strip row).
+[unsafe_deref]
 def unpack_iq2xxs_panel_grp(kqg : uint8 const?; var dst : uint8?; mr, nsb : int64) {
     let grid = iq2xxs_grid2()
     let ksgn = ksigns_iq2xs()
@@ -811,6 +820,7 @@ def private rows_store(var d : float?; s : float const?; n : int64) {
 }
 
 //! `ih`/`hh` ([4 pd][pd], i f g o under `torch_gates`) at `wl` in element form as i f o g, ih, hh; biases summed at `bl` (`b2` null: one)
+[unsafe_deref]
 def repack_lstm_gates(var wl : auto(WT)?; var bl : float?; ih, hh, b, b2 : float const?; pd : int64; torch_gates : bool) {
     let gate_src = torch_gates ? int4(0, 1, 3, 2) : int4(0, 1, 2, 3)
     unsafe {
@@ -831,6 +841,7 @@ def repack_lstm_gates(var wl : auto(WT)?; var bl : float?; ih, hh, b, b2 : float
 }
 
 //! `wp` [n_logits][jd] at `tp` in element form as [block][jd][blk], a block's columns back to back, zero past the last logit; `cp` scratch
+[unsafe_deref]
 def repack_joint_cols(var tp : auto(WT)?; var cp : float?; wp : float const?; jd, n_logits, blk : int64) {
     let nblk = (n_logits + blk - 1l) / blk
     unsafe {

@@ -155,6 +155,7 @@ def private k45_quant(qb : uint8 const?; j, l : int64; _f : KqTag_k5) : int {
 
 //! the reference of the two families over a Q4_K scale block (`k4x16_rows_gen`, `k5x16_rows_gen`), `f` the format's
 //! tag and `qsb` its quant bytes a superblock: `dot_kq`'s arithmetic over the widened image
+[unsafe_deref]
 def private k45x16_rows_ref(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; x16 : int16 const?; xsp : float const?; xb16 : int16 const?;
                             n, d, ntok, rb, re, qsb : int64; f : auto(TT)) {
     let nsb = n / KQ_SB_ELEMS
@@ -212,7 +213,7 @@ def k5x16_rows_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; x16 
     k45x16_rows_ref(yp, kqp, ksp, x16, xsp, xb16, n, d, ntok, rb, re, K5_QSB, KqTag_k5())
 }
 
-[tune_perm(nt = 4, requires = "simd128|f16c,simd128|!avx2"), tune_perm(nt = 2, requires = "simd128|f16c,simd128|!avx2"),
+[unsafe_deref, tune_perm(nt = 4, requires = "simd128|f16c,simd128|!avx2"), tune_perm(nt = 2, requires = "simd128|f16c,simd128|!avx2"),
  tune_companion(fn = "k6x16_witness_gen", src = "rm_witness_template"),
  tune(src = "k6x16_rows_template", fallback = "nt4"),
  hint(unsafe_range_check, noalias = yp, noalias = kqp, noalias = ksp, noalias = x16, noalias = xsp), unused_argument(_xb16, _scratch)]
@@ -260,6 +261,7 @@ var private @scratch @exact_size g_x16_x : array<int16>
 var private @scratch @exact_size g_x16_xb : array<int16>
 
 //! `count` activation quants widened to int16 in the calling context's scratch, element for element
+[unsafe_deref]
 def private x16_image(xqp : int8 const?; count : int64) : int16 const? {
     g_x16_x |> overwrite_resize(count)
     unsafe {
@@ -274,7 +276,7 @@ def private x16_image(xqp : int8 const?; count : int64) : int16 const? {
 typedef Kqx16RowsFn = function<(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; x16 : int16 const?; xsp : float const?; xb16 : int16 const?; var scratch : uint8?; n, d, ntok, rb, re : int64) : void>
 
 //! `rows`: `kqx16_batch` passes the stamped row, a tuner each seat
-[hot_path, arch(at = "../ARCHITECTURE_CPU_KERNELS.md#x16-rows")]
+[unsafe_deref, hot_path, arch(at = "../ARCHITECTURE_CPU_KERNELS.md#x16-rows")]
 def kqx16_batch_with(rows : Kqx16RowsFn; var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, ntok : int64) {
     let nb = n / Q8_BLOCK_ELEMS
     let x16 = x16_image(xqp, ntok * n)
@@ -336,6 +338,7 @@ def kqx16_batch(fmt : KqFmt; var yp : float?; kqp : uint8 const?; ksp : uint8 co
 
 //! the q8 rows reference over a 16-bit activation image: a 32-block's products summed into four lanes by weight
 //! pair - lane l takes pairs l, l + 4, l + 8 and l + 12 - each lane scaled into its float lane, the four summed in order
+[unsafe_deref]
 def private q8x16_rows_ref(var yp : float?; wp : int8 const?; sp : auto(ST); x16 : int16 const?; xsp : float const?; n, d, ntok, rb, re : int64) {
     let nb = n / Q8_BLOCK_ELEMS
     unsafe {
@@ -363,7 +366,7 @@ def private q8x16_rows_ref(var yp : float?; wp : int8 const?; sp : auto(ST); x16
 }
 
 //! the f16-scale twin of `q8x16_rows_gen`, its companion: the same row over a `uint16` scale plane
-[hint(unsafe_range_check, noalias = yp, noalias = wp, noalias = sp, noalias = x16, noalias = xsp)]
+[unsafe_deref, hint(unsafe_range_check, noalias = yp, noalias = wp, noalias = sp, noalias = x16, noalias = xsp)]
 def q8x16_rows_s16_gen(var yp : float?; wp : int8 const?; sp : uint16 const?; x16 : int16 const?; xsp : float const?; n, d, ntok, rb, re : int64) : void {
     q8x16_rows_ref(yp, wp, sp, x16, xsp, n, d, ntok, rb, re)
 }
