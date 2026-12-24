@@ -253,7 +253,8 @@ def test_lr1_long_production(t : T?) {
     t |> equal(gotos_b, shifts_b, "... and goes to b's state from the same state")
 }
 
-// e ::= e OP t | t, or e ::= e OP e | t when ambiguous, over `n` operator bytes from 'A' ; t ::= 'x' | '(' e ')'
+// e ::= e OP t | t, or e ::= e OP e | t when ambiguous, over `n`
+// operator bytes from 'A' ; t ::= 'x' | '(' e ')'
 def private operators(n : int; ambiguous : bool) : GrammarBuilder {
     var gb : GrammarBuilder
     let e = rule_id(gb, "e")
@@ -275,10 +276,14 @@ def test_lr1_build_heap_per_cell(t : T?) {
     let allocated = int64(heap_allocation_stats().x - h0)
     t |> equal(g.err, "")
     t |> equal(g.conflicts, 0)
-    t |> success(lr_matches(g, "x") && lr_matches(g, "(xAx)Fx") && !lr_matches(g, "xA"), "the grammar reads sums")
+    t |> success(lr_matches(g, "x") && lr_matches(g, "(xAx)Fx") && !lr_matches(g, "xA"),
+                 "the grammar reads sums")
     let cells = int64(length(g.action) + length(g.goto_nt))
     let per_cell = is_jit_function(@@build_grammar) ? 1024l : 16384l
-    t |> success(allocated < cells * per_cell, "the build allocated {allocated} bytes for {cells} table cells, {per_cell} allowed per cell")
+    t |> success(
+        allocated < cells * per_cell,
+        "the build allocated {allocated} bytes for {cells} table cells, {per_cell} allowed per cell"
+    )
 }
 
 [test(description = "A build frees what its closures allocate: 32 ambiguous operators, whose conflicting states take a closure per lookahead, leave under 1024 bytes of heap per table cell once the build returns")]
@@ -290,9 +295,11 @@ def test_lr1_build_frees_its_closures(t : T?) {
     let left = int64(h1.x - h0.x) - int64(h1.y - h0.y)
     t |> equal(g.err, "")
     t |> success(g.conflicts > 0, "the operators conflict")
-    t |> success(lr_matches(g, "xAxBx") && !lr_matches(g, "xAB"), "... and the grammar still reads sums")
+    t |> success(lr_matches(g, "xAxBx") && !lr_matches(g, "xAB"),
+                 "... and the grammar still reads sums")
     let cells = int64(length(g.action) + length(g.goto_nt))
-    t |> success(left < cells * 1024l, "the build left {left} bytes on the heap for {cells} table cells")
+    t |> success(left < cells * 1024l,
+                 "the build left {left} bytes on the heap for {cells} table cells")
 }
 
 def private cell_actions(g : Grammar; cell : int) : array<int> {
@@ -305,8 +312,9 @@ def private cell_actions(g : Grammar; cell : int) : array<int> {
 
 [test(description = "In a state whose cells each take two reduce actions, the build keeps the action order of one closure per lookahead: which reduce stays in `action`, which goes to `alt`, and which conflict is named first")]
 def test_lr1_conflict_order(t : T?) {
-    // s ::= a 'l' | a 'm' ; a ::= 'x' b ; b ::= e | d 'l' | f 'm' ; e, d, f ::= empty - after 'x' the item
-    // b ::= . e carries both lookaheads, d and f one each
+    // s ::= a 'l' | a 'm' ; a ::= 'x' b ; b ::= e | d 'l' | f 'm' ;
+    // e, d, f ::= empty - after 'x' the item b ::= . e carries both
+    // lookaheads, d and f one each
     var gb : GrammarBuilder
     let s = rule_id(gb, "s")
     let a = rule_id(gb, "a")
@@ -327,15 +335,19 @@ def test_lr1_conflict_order(t : T?) {
     let g <- build_grammar(gb, s)
     t |> equal(g.err, "")
     t |> equal(g.conflicts, 2)
-    // production 0 is the start, so e, d and f are productions 7, 8 and 9, reduced as -8, -9 and -10
+    // production 0 is the start, so e, d and f are productions 7, 8 and
+    // 9, reduced as -8, -9 and -10
     let width = g.nclasses + 1
     let after_x = g.action[g.byte_class['x']] - 1
-    t |> equal(cell_actions(g, after_x * width + g.byte_class['l']), [-9, -8], "on l: reduce d, then e")
-    t |> equal(cell_actions(g, after_x * width + g.byte_class['m']), [-8, -10], "on m: reduce e, then f")
+    t |> equal(cell_actions(g, after_x * width + g.byte_class['l']), [-9, -8],
+               "on l: reduce d, then e")
+    t |> equal(cell_actions(g, after_x * width + g.byte_class['m']), [-8, -10],
+               "on m: reduce e, then f")
     t |> equal(g.first_conflict, "reduce/reduce conflict in state 3 on class 2: f ::=")
 }
 
-// s ::= a b 'b'*tail ; a ::= i j for each i of `firsts` bytes and j of `seconds` ; b ::= i ; bytes from 'a'
+// s ::= a b 'b'*tail ; a ::= i j for each i of `firsts` bytes and j
+// of `seconds` ; b ::= i ; bytes from 'a'
 def private long_tail(firsts, seconds, tail : int) : GrammarBuilder {
     var gb : GrammarBuilder
     let s = rule_id(gb, "s")
@@ -379,14 +391,17 @@ def test_lr1_closure_of_one_item(t : T?) {
     t |> equal(shifts, 4 + 4 * 3 + 4 + 5, "the start, a's second byte, b's byte and the tail")
     t |> equal(accepts, [eof], "the whole input is accepted at its end")
     t |> equal(reduces[0], [eof], "s reduces at the end of input")
-    t |> equal(length(reduces[1]), 4 * 3 * 4, "each production of a reduces on the four bytes that start b")
+    t |> equal(length(reduces[1]), 4 * 3 * 4,
+               "each production of a reduces on the four bytes that start b")
     t |> success(!(reduces[1] |> has_value(eof)), "... and not at the end of input")
-    t |> equal(reduces[2], [on_b, on_b, on_b, on_b], "each production of b reduces on the tail's first byte")
+    t |> equal(reduces[2], [on_b, on_b, on_b, on_b],
+               "each production of b reduces on the tail's first byte")
 }
 
 [test(description = "A closure that expands gets every item of its own after a much larger one and after one like itself: in each state of a tail that repeats an optional rule, the rule's byte shifts and its empty production reduces on the byte that follows, and nowhere else")]
 def test_lr1_closures_after_a_large_one(t : T?) {
-    // root ::= s (c 'z')*6 ; c ::= 'y' | ; the start closure is over 50 pairs, a tail closure three
+    // root ::= s (c 'z')*6 ; c ::= 'y' | ; the start closure is over 50
+    // pairs, a tail closure three
     var gb <- long_tail(4, 3, 0)
     let root = rule_id(gb, "root")
     let c = rule_id(gb, "c")
@@ -401,7 +416,8 @@ def test_lr1_closures_after_a_large_one(t : T?) {
     let g <- build_grammar(gb, root)
     t |> equal(g.err, "")
     t |> equal(g.conflicts, 0)
-    // production 0 is the start, so the empty one, added last, is production length(gb.prods)
+    // production 0 is the start, so the empty one, added last, is
+    // production length(gb.prods)
     let reduce_empty = -length(gb.prods) - 1
     let width = g.nclasses + 1
     let nrules = length(g.rule_names)
@@ -410,16 +426,19 @@ def test_lr1_closures_after_a_large_one(t : T?) {
     var tail_states = 0
     for (si in range(g.nstates)) {
         let before_c = g.goto_nt[si * nrules + c] >= 0
-        t |> equal(g.action[si * width + on_z] == reduce_empty, before_c, "state {si}: c may be empty before z")
+        t |> equal(g.action[si * width + on_z] == reduce_empty, before_c,
+                   "state {si}: c may be empty before z")
         if (before_c) {
             tail_states++
-            var inscope acts <- [for (cell in range(si * width, (si + 1) * width)); cell - si * width; where g.action[cell] != 0]
+            var inscope acts <- [for (cell in range(si * width, (si + 1) * width));
+                                 cell - si * width; where g.action[cell] != 0]
             t |> equal(length(acts), 2, "state {si}: y and z and nothing else")
             t |> success(g.action[si * width + on_y] > 0, "state {si}: y shifts")
         }
     }
     t |> equal(tail_states, 6)
-    t |> success(lr_matches(g, "acbzyzzyzzz") && !lr_matches(g, "acbzyzzyzz") && !lr_matches(g, "acbzyyzzzz"))
+    t |> success(lr_matches(g, "acbzyzzyzzz") && !lr_matches(g, "acbzyzzyzz")
+                 && !lr_matches(g, "acbzyyzzzz"))
 }
 
 // list ::= list item | item ; item ::= u | v ; u ::= 'x' ; v ::= 'x'
