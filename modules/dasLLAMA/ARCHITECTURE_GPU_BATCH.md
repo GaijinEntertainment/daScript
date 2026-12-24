@@ -70,7 +70,8 @@ falling with context.
 
 **A step takes a full-context layer's attention as matrix tiles once its deepest row reaches 8192 keys**
 (`MetalSqAttnTileF16`, `MetalSqAttnTilePkF16`; `attn_tile_keys` is the step's gate, `attn_tile_layer_ok` the layer's,
-`ATTN_TILE_FAR` the key count and `set_metal_attn_tile_far` its setter). The fused form spends a simdgroup on one row,
+`ATTN_TILE_FAR` the key count and `set_metal_attn_tile_far` its setter; `attn_tile_far_pieces` answers both gates and the
+piece count at once, for a family's driver). The fused form spends a simdgroup on one row,
 one q head and one slice group, a lane on one quad of the head, so each q head of a K/V head reads that head's keys again and a row costs a whole pass of
 arithmetic over the context: a verify of eight rows pays eight passes, and a drafter's lead over plain decode shrinks as
 the context grows until it is gone. The tile form's threadgroup is one row, one piece of its keys and eight q heads that

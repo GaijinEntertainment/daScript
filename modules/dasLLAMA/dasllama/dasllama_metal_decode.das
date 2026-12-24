@@ -7127,7 +7127,6 @@ def public set_metal_attn_d(on : bool) {
 
 def public get_metal_attn_d() : bool => g_env_attn_d
 
-let ATTN_TILE_FAR = 8192l   //! the keys from which a full-context layer's attention takes the tile form
 var private g_attn_tile_far = ATTN_TILE_FAR   //! ... as set (`set_metal_attn_tile_far`); under 0, never
 
 //! Test and race lever: the deepest row's count from which the single row, the verify's rows and the batch step take the tile

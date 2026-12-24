@@ -2239,6 +2239,11 @@ def test_metal_attn_tile_gates(t : T?) {
             t |> success(!attn_tile_step_ok(1l, 1l, 4l, 8192l, 8192l, true), "the packed stamp refuses four queries a K/V head")
             t |> success(attn_tile_step_ok(1l, 1l, 6l, 8192l, 8192l, true), "the packed stamp takes six queries a K/V head")
             t |> success(attn_tile_step_ok(2l, 1l, 4l, 8192l, 8192l, true), "the packed stamp takes two rows of four")
+            t |> equal(attn_tile_far_pieces(1l, 1l, 64l, 8l, 128l, 8191l), 0l, "a family's step under the far count keeps the fused form")
+            t |> success(attn_tile_far_pieces(1l, 1l, 64l, 8l, 128l, 8192l) > 0l, "... and takes the plain stamp from it on")
+            t |> equal(attn_tile_far_pieces(1l, 1l, 32l, 8l, 64l, 9000l), 0l, "a head of 64 has no tile")
+            t |> equal(attn_tile_far_pieces(1l, 1l, 24l, 4l, 256l, 9000l), 0l, "six queries a K/V head are not the plain stamp's")
+            t |> success(attn_tile_far_pieces(1l, 1l, 24l, 4l, 256l, 9000l, true) > 0l, "... but the packed one's")
             t |> success(!attn_tile_step_ok(2l, 1l, 4l, 8191l, 8192l, true), "the packed stamp keeps the far count")
         }
         t |> run("the model gate: an f16 region, no sinks, no cap, a gated q on the packed stamp read in place") <| @(t : T?) {

@@ -4151,6 +4151,18 @@ def attn_tile_model_ok(f16, sinks, softcap, gated, gate_direct, pack : bool) : b
 def attn_tile_step_ok(nrows, streams, kv_mul, keys, far : int64; pack : bool) : bool
     => far >= 0l && keys >= far && (!pack || (streams == 1l && nrows * kv_mul >= SQ_TILE_PACK_QUERIES))
 
+let ATTN_TILE_FAR = 8192l   //! the keys from which a full-context layer's attention takes the tile form
+
+//! the key pieces of a step that takes a tile stamp over an f16 region, its deepest row at `keys` keys, `pack` the packed
+//! stamp's; 0 = the fused form leads there, or the stamp has no tile for the heads
+[arch(at="../ARCHITECTURE_GPU_BATCH.md#metal-attn-tile")]
+def attn_tile_far_pieces(nrows, streams, n_heads, kv_heads, head_size, keys : int64; pack : bool = false) : int64 {
+    let kv_mul = n_heads / kv_heads
+    return 0l if (!attn_tile_layer_ok(head_size, kv_mul, 0u, 0u, pack) || !attn_tile_step_ok(nrows, streams, kv_mul, keys, ATTN_TILE_FAR, pack))
+    return (pack ? attn_step_pieces(keys, metal_attn_tilepk_tgs(), kv_heads * attn_tile_pack_chunks(nrows, kv_mul))
+        : attn_step_pieces(keys, metal_attn_tile_tgs(), n_heads / 8l * nrows))
+}
+
 //! The tile form of a full-context layer's fused attention over an f16 region: a threadgroup eight queries of one K/V head
 //! over a key piece, 64 keys a step, a piece's record the fused form's (`MetalSqAttnCombDT` joins them). The eight are a row's
 //! chunk of the head's q heads; under `PACK`, eight (row, q head) queries of ONE stream in `sq`, each masked at its row's count
