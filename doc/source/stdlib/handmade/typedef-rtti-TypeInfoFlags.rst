@@ -1,19 +1,22 @@
-Flags which specify properties of the `TypeInfo` object (any rtti type).
-indicates that the type is a reference value.
-indicates that the type is a reference type.
-indicates that the type can be copied.
-indicates that the type is a plain old data type.
-indicates that the type is a raw plain old data type (without pointers or strings).
-indicates that the type is a const type.
-indicates that the type is a temporary type.
-indicates that the type is an implicit type.
-indicates that the type is a reference value.
-indicates that the type has an initial value.
-indicates that the type is a smart pointer.
-indicates that the type is a smart pointer native (smart_ptr_raw)
-indicates that the type is a handled type (annotation)
-indicates that the type needs marking by the garbage collector.
-indicates that the type needs marking of strings by the garbage collector.
-indicates that the type needs lock checking.
-indicates that the type is private.
-indicates that the struct field is a class method.
+Flags describing a reflected type or field.
+Available on the flags member of ``TypeInfo``.
+The type is a reference.
+The type is passed by reference.
+The type can be copied.
+The type is plain old data.
+The type is plain old data without pointers or strings.
+The type is constant.
+The type is temporary.
+The type is implicit.
+The value is a reference.
+The field carries a constant initializer value.
+The type is a smart pointer.
+The type is a native smart pointer.
+The type is handled by an annotation.
+The garbage collector needs to trace this type.
+The garbage collector needs to trace strings in this type.
+The field is private.
+The field is a class method.
+The value spans multiple argument slots.
+The field defaults to zero without an initializer.
+The field carries a nested structure initializer mask.

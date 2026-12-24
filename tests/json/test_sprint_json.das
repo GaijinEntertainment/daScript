@@ -300,6 +300,178 @@ def test_sprint_pretty(t : T?) {
     }
 }
 
+enum JsonPriority {
+    low
+    high
+}
+
+struct JsonChild {
+    level : int = -1
+    enabled : bool = true
+}
+
+struct JsonTree {
+    branches : array<JsonBranch>
+    level : int
+}
+
+struct JsonBranch {
+    tree : JsonTree = JsonTree(level = 12)
+}
+
+[test(description = "nested overrides work while a recursive type is being reflected")]
+def test_json_recursive_defaults(t : T?) {
+    let ti = typeinfo rtti_typeinfo(type<JsonTree>)
+    t |> equal(ti.structType.count, 2u)
+    var inscope branch = JsonBranch()
+    branch.tree.level = 0
+    let text = sprint_json(branch, JsonPrintFlags.omit_defaults)
+    var inscope restored = JsonBranch()
+    t |> success(sscan_json(text, restored))
+    t |> equal(restored.tree.level, 0)
+}
+
+struct JsonFactory {
+    level : int
+}
+
+def JsonFactory() : JsonFactory {
+    var result : JsonFactory
+    result.level = 17
+    return result
+}
+
+[test(description = "custom array element initializers cannot replace explicit zeroes")]
+def test_json_custom_initializer(t : T?) {
+    var inscope rows = [JsonFactory()]
+    rows[0].level = 0
+    var inscope restored : array<JsonFactory>
+    let text = sprint_json(rows, JsonPrintFlags.omit_defaults)
+    t |> success(sscan_json(text, restored))
+    t |> equal(restored[0].level, 0)
+}
+
+struct JsonDefaults {
+    @optional enabled : bool = true
+    @rename = "id" identifier : int = -7
+    tag : string = "copper"
+    priority : JsonPriority = JsonPriority.high
+    scale : float3 = float3(1, 2, 3)
+    weight : double = 1.25lf
+    count : uint64 = 12345678901ul
+    child : JsonChild = JsonChild()
+    zero : int
+    names : array<string>
+    scores : table<string; int>
+}
+
+[test(description = "JSON print flags omit declared defaults without losing explicit overrides")]
+def test_json_print_flags(t : T?) {
+    var inscope value = JsonDefaults()
+    let flags = JsonPrintFlags.omit_defaults
+    t |> equal(sprint_json(value, flags), "\{\}")
+    t |> equal(sprint_json(value, JsonPrintFlags.human_readable), sprint_json(value, true))
+    value.enabled = false
+    value.identifier = 0
+    value.tag = ""
+    value.scale.y = 0.
+    value.names |> push("copper")
+    value.scores["first"] = 0
+    let text = sprint_json(value, flags)
+    t |> success(find(text, "\"enabled\":false") >= 0)
+    t |> success(find(text, "\"id\":0") >= 0)
+    t |> success(find(text, "\"priority\"") < 0)
+    t |> success(find(sprint_json(value, false), "\"enabled\":false") < 0,
+        "the boolean overload still applies @optional")
+    let pretty = flags | JsonPrintFlags.human_readable
+    let via_address = sprint_json_at(unsafe(addr(value)), typeinfo rtti_typeinfo(value), pretty)
+    t |> equal(via_address, sprint_json(value, pretty))
+    t |> success(find(via_address, "\n") >= 0)
+    var inscope loaded = JsonDefaults()
+    t |> success(sscan_json(text, loaded))
+    t |> success(!loaded.enabled && loaded.identifier == 0 && loaded.tag == "")
+    t |> equal(loaded.scale, float3(1, 0, 3))
+    t |> success(loaded.child.enabled && loaded.child.level == -1)
+    t |> equal(sprint_json(loaded, false), sprint_json(value, false))
+}
+
+struct JsonOverride {
+    nested : JsonChild = JsonChild(level = -2)
+    values : array<int> = [1, 2]
+}
+
+[test(description = "JSON omission preserves nested field overrides, explicitly cleared collections and array positions")]
+def test_json_override_roundtrip(t : T?) {
+    var inscope value = JsonOverride()
+    value.nested.level = -1
+    clear(value.values)
+    let text = sprint_json(value, JsonPrintFlags.omit_defaults)
+    t |> equal(text, "\{\"nested\":\{\"level\":-1\},\"values\":[]\}")
+    var inscope restored = JsonOverride()
+    t |> success(sscan_json(text, restored))
+    t |> equal(restored.nested.level, -1)
+    t |> success(empty(restored.values))
+    var inscope rows = [JsonChild(), JsonChild(level = 0), JsonChild()]
+    let data = sprint_json(rows, JsonPrintFlags.omit_defaults)
+    var inscope decoded : array<JsonChild>
+    t |> success(sscan_json(data, decoded))
+    t |> equal(sprint_json(decoded, false), sprint_json(rows, false))
+    t |> equal(data, "[\{\},\{\"level\":0\},\{\}]")
+}
+
+variant JsonChoice {
+    child : JsonChild
+    code : int
+}
+
+class JsonConstructor {
+    level : int = 1
+    def JsonConstructor() {
+        level = 2
+    }
+}
+
+[test(description = "in-place tuple scans and class constructors retain explicit resets")]
+def test_json_preserve_in_place(t : T?) {
+    let source = (JsonChild(), 1)
+    var target = (JsonChild(level = -2), 2)
+    t |> success(sscan_json(sprint_json(source, JsonPrintFlags.omit_defaults), target))
+    t |> equal(target._0.level, -1)
+    let pair = fixed_array(JsonChild(), JsonChild(level = 0))
+    var copy = fixed_array(JsonChild(level = -2), JsonChild())
+    t |> success(sscan_json(sprint_json(pair, JsonPrintFlags.omit_defaults), copy))
+    t |> equal(copy[0].level, -1)
+    t |> equal(copy[1].level, 0)
+    let choice = JsonChoice(child = JsonChild())
+    var result = JsonChoice(child = JsonChild(level = -2))
+    t |> success(sscan_json(sprint_json(choice, JsonPrintFlags.omit_defaults), result))
+    t |> equal((result as child).level, -1)
+    unsafe {
+        var inscope a = new JsonConstructor()
+        var inscope b = new JsonConstructor()
+        a.level = 1
+        t |> success(sscan_json(sprint_json(*a, JsonPrintFlags.omit_defaults), *b))
+        t |> equal(b.level, 1)
+    }
+}
+
+var private json_default_calls = 0
+
+def private next_json_default() : int => ++json_default_calls
+
+struct JsonComputedDefault {
+    token : int = next_json_default()
+}
+
+[test(description = "printing never evaluates computed initializers or guesses their values")]
+def test_json_computed_default(t : T?) {
+    var value = JsonComputedDefault()
+    value.token = 0
+    let before = json_default_calls
+    t |> equal(sprint_json(value, JsonPrintFlags.omit_defaults), "\{\"token\":0\}")
+    t |> equal(json_default_calls, before)
+}
+
 // ============================================================
 //  @optional annotation
 // ============================================================
@@ -785,4 +957,73 @@ def test_enum_flags_serialize(tt : T?) {
         t |> equal(parsed?["opened"] ?? false, true)
         t |> equal(parsed?["flags"] ?? 0, 3)
     }
+}
+
+struct AlwaysChild {
+    @always @rename = "id" identifier : int
+    @always entries : array<int>
+    hidden_default : bool
+}
+
+struct AlwaysParent {
+    child : AlwaysChild
+    @always active : bool = true
+    @always tag : string
+    @always = false ordinary : int
+}
+
+[test(description = "@always preserves default fields and their enclosing object without requiring keys on read")]
+def test_json_always(t : T?) {
+    var inscope value = AlwaysParent()
+    let flags = JsonPrintFlags.omit_defaults
+    let expected = "\{\"child\":\{\"id\":0,\"entries\":[]\},\"active\":true,\"tag\":\"\"\}"
+    t |> equal(sprint_json(value, flags), expected)
+    t |> equal(sprint_json_at(unsafe(addr(value)), typeinfo rtti_typeinfo(value), flags), expected)
+    t |> success(sscan_json("\{\}", value))
+    t |> success(value.active)
+    value.active = false
+    value.child.entries |> push(2)
+    var inscope restored = AlwaysParent()
+    t |> success(sscan_json(sprint_json(value, flags), restored))
+    t |> success(!restored.active)
+    t |> equal(sprint_json(restored, false), sprint_json(value, false))
+}
+
+[no_default_initializer]
+struct JsonNoInitializer {
+    level : int = 5
+}
+
+struct JsonUninitializedChild {
+    @safe_when_uninitialized child : JsonNoInitializer
+}
+
+struct JsonAddressOnly {
+    level : int = 5
+}
+
+[test(description = "missing initializers cannot turn a saved nonzero field into zero")]
+def test_json_missing_initializer(t : T?) {
+    let flags = JsonPrintFlags.omit_defaults
+    var inscope rows = [JsonNoInitializer(level = 5), JsonNoInitializer(level = 7)]
+    var inscope loaded : array<JsonNoInitializer>
+    t |> success(sscan_json(sprint_json(rows, flags), loaded))
+    t |> equal(loaded[0].level, 5)
+    t |> equal(loaded[1].level, 7)
+    var parent = JsonUninitializedChild()
+    parent.child.level = 5
+    var restored = JsonUninitializedChild()
+    t |> success(sscan_json(sprint_json(parent, flags), restored))
+    t |> equal(restored.child.level, 5)
+}
+
+[test(description = "an address-only scan and save preserve the supplied field value")]
+def test_json_address_only(t : T?) {
+    var inscope rows : array<JsonAddressOnly>
+    let ti = typeinfo rtti_typeinfo(rows)
+    t |> success(sscan_json_at("[\{\"level\":5\}]", unsafe(addr(rows)), ti))
+    let text = sprint_json_at(unsafe(addr(rows)), ti, JsonPrintFlags.omit_defaults)
+    var inscope restored : array<JsonAddressOnly>
+    t |> success(sscan_json_at(text, unsafe(addr(restored)), ti))
+    t |> equal(restored[0].level, 5)
 }

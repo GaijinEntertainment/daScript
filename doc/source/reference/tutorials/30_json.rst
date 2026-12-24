@@ -241,13 +241,46 @@ and ``-Infinity``. These spellings are Python-compatible extensions to
 JSON; strict JSON does not allow them, and ``read_json`` rejects them.
 Use finite values when exchanging data with a strict JSON reader.
 
+Omitting default fields
+=======================
+
+Enable ``options rtti`` in the program to retain field defaults in LLVM and
+generated C++ code. Both ``sprint_json`` and ``sprint_json_at`` accept
+``JsonPrintFlags`` in place of the formatting boolean. Existing boolean calls
+keep their behavior.
+
+::
+
+  struct Settings {
+      volume : int = 8
+      enabled : bool = true
+  }
+  let settings = Settings(enabled = false)
+  let flags = JsonPrintFlags.omit_defaults
+  let text = sprint_json(settings, flags)
+  // {"enabled":false}
+  let pretty = sprint_json(settings, flags | JsonPrintFlags.human_readable)
+
+Read the result into a fresh ``Settings()`` with ``sscan_json``. Missing fields
+retain their destination values. A changed default in a later program can
+therefore change the meaning of an older document.
+
+The writer compares known scalar, enum, bitfield, string and vector defaults.
+Changed vectors retain all components. Empty arrays and tables without an
+initializer can be omitted. Array elements keep their positions. Explicit
+overrides inside a nested initializer are written, even when they equal the
+nested type's own defaults. The writer keeps fields with unknown or computed
+defaults and never calls user initializers. In this mode the declared default
+takes precedence over ``@optional``, so explicit zeros and false values survive.
+
 Field annotations
 =================
 
 Struct field annotations control how ``sprint_json`` and ``sscan_json`` handle fields.
 These require ``options rtti`` to be enabled.
 
-- ``@optional`` — skip the field if it has a default or empty value
+- ``@always`` — always write this field, even with ``omit_defaults``. The enclosing object stays present. Reading a missing field remains valid. Combining ``@always`` and ``@optional`` is a compile-time error.
+- ``@optional`` — skip the field if it is zero, false or empty in the ordinary writer
 - ``@embed`` — embed a string field as raw JSON (no extra quotes)
 - ``@unescape`` — don't escape special characters in the string
 - ``@enum_as_int`` — serialize an enum as its integer value, not a string

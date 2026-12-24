@@ -1243,8 +1243,7 @@ class JitVisitor : JitVec {
     //! reports it
     def keeps_ast() : bool {
         return true if (prog.program == null || is_compiling_macros())
-        let policy = prog.program.policies.rtti
-        return (prog.program._options |> find_arg("rtti")) ?as tBool ?? policy
+        return explicit_rtti(prog.program)
     }
 
     //! the identity of the builtin `func`; a function no name finds again
@@ -5641,6 +5640,7 @@ def private pass_arguments(var f : JitVisitor; args; first : int = 0;
 //! reads or writes a global needs it before it compiles
 def jit_globals(var prog : JitProgram; var ctx : Context) {
     prog.ctx = unsafe(addr(ctx))
+    prog.type_graph.emit_defaults = explicit_rtti(prog.program)
     prog.a.vex = prog.features.avx
     for (i in range(get_total_variables(ctx))) {
         let slot = GlobalSlot(offset = int(get_global_variable_offset(unsafe(addr(ctx)), i)),

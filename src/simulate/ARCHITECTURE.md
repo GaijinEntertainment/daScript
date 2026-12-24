@@ -119,3 +119,17 @@ a two-lane vector, 12 for a three-lane one, 16 for a four-lane one. A 16-byte re
 three-lane vector reads past it. It is also the slower read when the vector was stored just
 before: the store wrote 12 bytes, so the wider read cannot be forwarded from it and waits for
 the store to reach the cache, which costs more than the two instructions the exact read adds.
+
+## JSON default omission {#json-default-omission}
+
+Field metadata distinguishes implicit zero initialization from a computed
+default. For a nested structure built by its generated initializer, the
+compiler uses the existing 16-byte `VarInfo::value` slot as a mask in field
+order. The writer keeps the marked members, including overrides, and keeps
+the entire field if an override falls outside the mask.
+
+The writer compares the stored bytes of numeric fields, including the sign of
+zero. A nested `@always` member keeps its enclosing structures in the output.
+The writer preserves members in fixed arrays, tuples, variants, classes and
+structures with user-defined initializers. A read can reuse storage or run
+a constructor whose values differ from the declared field defaults.

@@ -10,6 +10,8 @@ options no_aliasing = false
 // transformations.
 module builtin shared public !inscope
 
+typedef JsonPrintFlags = json_print_flags
+
 let {
     print_flags_debugger = (
             print_flags.escapeString

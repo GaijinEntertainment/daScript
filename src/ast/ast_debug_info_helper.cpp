@@ -324,6 +324,30 @@ namespace das {
         return makeFunctionDebugInfo(fakeFunc, unique);
     }
 
+    // src/simulate/ARCHITECTURE.md#json-default-omission
+    static bool describeStructDefault ( VarInfo * vi, const Structure & st, const Expression * init ) {
+        if ( init->rtti_isCall() ) {
+            auto call = static_cast<const ExprCall *>(init);
+            return call->func && call->func->generated && call->arguments.empty()
+                && call->func->result->structType && call->func->name == call->func->result->structType->name;
+        }
+        if ( !init->rtti_isMakeStruct() ) return false;
+        auto mk = static_cast<const ExprMakeStruct *>(init);
+        if ( mk->block || mk->structs.size() > 1 || !mk->usedInitializer ) return false;
+        if ( mk->constructor && (!mk->constructor->generated || !mk->constructor->arguments.empty()) ) return false;
+        if ( mk->structs.empty() ) return true;
+        uint8_t mask[sizeof(vi->value)] = {};
+        for ( auto & member : *mk->structs[0] ) {
+            uint32_t index = 0;
+            while ( index < st.fields.size() && member->name != st.fields[index].name ) ++index;
+            if ( index == st.fields.size() || index >= sizeof(mask) * 8 ) return false;
+            mask[index / 8] |= uint8_t(1u << (index % 8));
+        }
+        memcpy(&vi->value, mask, sizeof(mask));
+        return true;
+    }
+
+    // src/simulate/ARCHITECTURE.md#json-default-omission
     template <typename VarT>
     static VarInfo * makeVarInfo ( DebugInfoHelper & helper, const string & mangledName, const VarT & var, uint32_t offset ) {
         auto & cached = helper.vmn2v[mangledName];
@@ -335,6 +359,7 @@ namespace das {
         vi->name = debugInfo->allocateCachedName(var.name);
         vi->offset = offset;
         vi->annotation_arguments = helper.makeAnnotationArguments(var.annotation, vi->annotation_argument_count);
+        vi->value = v_zero();
         if ( var.init && var.init->constexpression ) {
             if ( var.init->rtti_isStringConstant() ) {
                 auto sval = static_cast<ExprConstString*>(var.init);
@@ -342,12 +367,16 @@ namespace das {
             } else if ( var.init->rtti_isConstant() ) {
                 auto cval = static_cast<ExprConst*>(var.init);
                 vi->value = cval->value;
-            } else {
-                vi->value = v_zero();
             }
-            vi->flags |= TypeInfo::flag_hasInitValue;
-        } else {
-            vi->value = v_zero();
+            if ( var.init->rtti_isConstant() || var.init->rtti_isStringConstant() )
+                vi->flags |= TypeInfo::flag_hasInitValue;
+        }
+        if constexpr ( std::is_same_v<VarT, Structure::FieldDeclaration> ) {
+            if ( !var.init ) {
+                vi->flags |= TypeInfo::flag_defaultZero;
+            } else if ( vi->type == Type::tStructure && !vi->dimSize && describeStructDefault(vi, *var.type->structType, var.init) ) {
+                vi->flags |= TypeInfo::flag_defaultStruct;
+            }
         }
         vi->hash = hash_blockz64((uint8_t *)mangledName.c_str());
         return vi;
@@ -405,8 +434,10 @@ namespace das {
             sti->module_name = debugInfo->allocateCachedName(st.module->name);
             if ( auto init = st.findInitializer() ) {
                 sti->init_mnh = init->getMangledNameHash();
+                if ( !init->generated ) sti->flags |= StructInfo::flag_preserveFields;
             }
         }
+        if ( !sti->init_mnh && st.hasAnyInitializers() ) sti->flags |= StructInfo::flag_preserveFields;
         sti->annotations = makeAnnotationList(st.annotations, sti->annotation_count);
         sti->hash = hash_blockz64((uint8_t *)mangledName.c_str());
         return sti;

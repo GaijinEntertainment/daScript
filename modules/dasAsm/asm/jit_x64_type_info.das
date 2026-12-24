@@ -50,9 +50,14 @@ def private put_value(var prog : JitProgram; var r : DataRecord; v : TypeInfoVal
         r |> put(uint(v.bits))
     } elif (v.kind == TypeInfoValueKind.word64) {
         r |> put(v.bits)
+    } elif (!empty(v.text)) {
+        r |> align(16)
+        r |> put_address(text_of(prog, v.text))
+        r |> put(0ul)
+    } elif (v.record >= 0) {
+        r |> put(prog.type_graph.constants[v.record])
     } else {
-        let no_initial_value = float4(0.0)
-        r |> put(no_initial_value)
+        r |> put(uint4(0))
     }
 }
 

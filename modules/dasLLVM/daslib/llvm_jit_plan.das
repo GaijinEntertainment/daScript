@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x113ul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x114ul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -746,7 +746,7 @@ def public jit_program_salt(prog : Program?; opt_level : int; size_level : int;
                             sanitize : JitSanitize;
                             code_form : JitCodeForm = JitCodeForm.dll) : uint64 =>
     jit_env_salt(opt_level, size_level, emit_prologue, debug_info, target_triple, baseline, split,
-        use_host_cpu, sanitize, handled_layout_hash(prog), code_form)
+        use_host_cpu, sanitize, handled_layout_hash(prog), code_form, explicit_rtti(prog))
 
 [arch(at = "../ARCHITECTURE_CODEGEN_IDENTITY.md#split-obj-cache-exe")]
 enum public JitCodeForm {
@@ -760,13 +760,26 @@ def private fold_code_form(h : uint64; code_form : JitCodeForm) : uint64 {
     return (h ^ hash("code_form {code_form}")) * JIT_FNV_PRIME
 }
 
+def private fold_host_cpu(seed : uint64; use_host_cpu : bool) : uint64 {
+    // Host code can use features outside the CpuFeatures set.
+    return seed if (!use_host_cpu)
+    let cpu = LLVMGetHostCPUName()
+    let features = LLVMGetHostCPUFeatures()
+    let h = (seed ^ hash(cpu)) * JIT_FNV_PRIME
+    let result = (h ^ hash(features)) * JIT_FNV_PRIME
+    LLVMDisposeMessage(cpu)
+    LLVMDisposeMessage(features)
+    return result
+}
+
 // The environment/config salt shared by the whole-DLL key AND the per-partition obj cache key.
 // ONE helper on purpose: a salt component folded into the DLL key but not the partition key
 // would let a config change reuse stale cached partition objects.
 def public jit_env_salt(opt_level : int; size_level : int; emit_prologue : bool; debug_info : bool;
                         target_triple : string; baseline : CpuClass; split : bool;
                         use_host_cpu : bool; sanitize : JitSanitize;
-                        layouts : uint64; code_form : JitCodeForm = JitCodeForm.dll) : uint64 {
+                        layouts : uint64; code_form : JitCodeForm = JitCodeForm.dll;
+                        rtti_defaults : bool = false) : uint64 {
     var h = LLVM_JIT_CODEGEN_VERSION
     // host/binary identity: object format follows the triple (COFF vs ELF on one checkout), and the emitting binary bakes its Context offsets into every global access - neither is in any AST hash
     if (empty(target_triple)) {
@@ -784,17 +797,8 @@ def public jit_env_salt(opt_level : int; size_level : int; emit_prologue : bool;
     h = (h ^ uint64(ARRAY_LOCK_EXEMPT_FLAGS)) * JIT_FNV_PRIME
     h = (h ^ uint64(ast_serializer_version())) * JIT_FNV_PRIME
     h = (h ^ layouts) * JIT_FNV_PRIME
-    // full host-CPU identity when the TargetMachine bakes it - the
-    // CpuFeatures set covers only the bits it names; a wider box's
-    // object is an illegal instruction on a narrower one
-    if (use_host_cpu) {
-        let host_cpu = LLVMGetHostCPUName()
-        let host_features = LLVMGetHostCPUFeatures()
-        h = (h ^ hash(host_cpu)) * JIT_FNV_PRIME
-        h = (h ^ hash(host_features)) * JIT_FNV_PRIME
-        LLVMDisposeMessage(host_cpu)
-        LLVMDisposeMessage(host_features)
-    }
+    h = (h ^ (rtti_defaults ? 1ul : 0ul)) * JIT_FNV_PRIME
+    h = fold_host_cpu(h, use_host_cpu)
     // DAS_JIT_PROBE_LTO artifacts (bitcode + lld-LTO link) must never serve a normal run
     if (g_env_jit.jit_probe_lto) {
         h = (h ^ hash("lto_probe")) * JIT_FNV_PRIME

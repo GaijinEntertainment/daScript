@@ -278,6 +278,15 @@ implementations describe the same option. `daspkg.das:WASM_HOST_GPU_MODULES`, th
 
 ## jit_type_info {#jit-type-info}
 
+- **Field defaults reuse the existing VarInfo union.** With RTTI enabled, LLVM
+  emits constant bits or a target string address. For a generated nested struct
+  initializer, `defaultStruct` identifies a mask of explicitly assigned members.
+  The writer preserves these members, or the whole field when an override index
+  exceeds the 128-bit mask.
+  `field_record` encodes a string, constant index or zero in a vector record
+  for LLVM's `record_value`. AOT's `describeCppStructInfoFields` writes the
+  union for `matchesDefault`. Absent payloads have their flags cleared.
+
 - **The graph's records hold their values in the field order of the runtime's structures in
   `include/daScript/simulate/debug_info.h` (repo root)** - `TypeInfo`, `VarInfo`, `StructInfo`,
   `EnumInfo`, `EnumValueInfo`, `AnnotationInfo`, `AnnotationArgumentInfo`. Each JIT lays a record

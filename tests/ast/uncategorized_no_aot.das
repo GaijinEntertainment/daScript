@@ -496,3 +496,62 @@ def test_infer_history_cleared_on_removal(t : T?) {
     t |> equal(1, instances)
     t |> equal(0, history)
 }
+
+def private reflected_hashes(t : T?; volume : int; tag : string;
+                             policy = "options rtti"; attr = ""; member = "x") : array<uint64> {
+    var inscope access <- make_file_access("")
+    let path = "{get_das_root()}/tests/ast/_reflected_defaults.das"
+    let source = ("options gen2\n{policy}\nrequire daslib/rtti\n"
+        + "struct Child \{\n    x : int = 1\n    y : int = 1\n\}\n"
+        + "struct Settings \{\n    child : Child = Child({member} = 1)\n"
+        + "    {attr} volume : int = {volume}\n    tag : string = \"{tag}\"\n\}\n"
+        + "[export]\ndef save(s : array<Settings>) : string"
+        + " => sprint_json(s, JsonPrintFlags.omit_defaults)\n"
+        + "[export]\ndef indirect(s : array<Settings>) : string => save(s)\n"
+        + "[export]\ndef info() => typeinfo rtti_typeinfo(type<Settings>)\n"
+        + "[export]\ndef unrelated() : int => 42\n")
+    set_file_source(access, path, source)
+    var result : array<uint64>
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.keep_symbol_tables = true
+            compile_file(path, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                t |> success(ok, "{issues}")
+                return if (!ok)
+                simulate(program) $(ready; _ctx; errors) {
+                    t |> success(ready, "{errors}")
+                    return if (!ready)
+                    let mod = get_this_module(program)
+                    for (name in fixed_array("save", "indirect", "info", "unrelated")) {
+                        let fn = find_unique_function(mod, name)
+                        result |> push(get_function_aot_hash(program, fn))
+                    }
+                }
+            }
+        }
+    }
+    return <- result
+}
+
+[test(description = "AOT keys cover reflected defaults in calls and type info")]
+def test_reflected_default_hashes(t : T?) {
+    var inscope original <- reflected_hashes(t, 5, "first")
+    var inscope same <- reflected_hashes(t, 5, "first")
+    var inscope number <- reflected_hashes(t, 6, "first")
+    var inscope text <- reflected_hashes(t, 5, "other")
+    var inscope other_policy <- reflected_hashes(t, 5, "first", "")
+    var inscope required <- reflected_hashes(t, 5, "first", "options rtti", "@always")
+    var inscope mask <- reflected_hashes(t, 5, "first", "options rtti", "", "y")
+    let total = (length(original) + length(same) + length(number) + length(text)
+        + length(other_policy) + length(required) + length(mask))
+    t |> equal(total, 28)
+    return if (total != 28)
+    for (i in range(4)) {
+        t |> equal(original[i], same[i])
+        t |> equal(original[i], other_policy[i])
+        t |> equal(original[i] != required[i], i < 3)
+        t |> equal(original[i] != mask[i], i < 3)
+        t |> equal(original[i] != number[i], i < 3)
+        t |> equal(original[i] != text[i], i < 3)
+    }
+}

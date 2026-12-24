@@ -2,6 +2,7 @@
 
 #include "daScript/ast/ast.h"
 #include "daScript/simulate/hash.h"
+#include "daScript/simulate/simulate_nodes.h"
 
 #include <cinttypes>
 
@@ -38,6 +39,53 @@ namespace das {
         }
         __forceinline uint64_t getHash() const  {
             return (offset_basis <= 1) ? fnv_prime : offset_basis;
+        }
+        das_set<const StructInfo *> reflected;
+        void reflectedDefaults ( const TypeInfo * ti ) {
+            if ( !ti ) return;
+            if ( ti->type == Type::tStructure && ti->structType ) {
+                auto st = ti->structType;
+                if ( !reflected.insert(st).second ) return;
+                // Shared AOT modules and their callers can have different RTTI policies.
+                // Key the declaration independently of which payloads the caller emits.
+                write(&st->hash, sizeof(st->hash));
+                for ( uint32_t i = 0; i < st->count; ++i ) {
+                    auto field = st->fields[i];
+                    uint32_t flags = field->flags & (TypeInfo::flag_defaultZero
+                        | TypeInfo::flag_hasInitValue | TypeInfo::flag_defaultStruct);
+                    write(&flags, sizeof(flags));
+                    if ( flags & (TypeInfo::flag_hasInitValue | TypeInfo::flag_defaultStruct) ) {
+                        if ( field->type == Type::tString ) {
+                            auto value = field->sValue ? field->sValue : "";
+                            write(value, uint32_t(strlen(value)) + 1);
+                        } else {
+                            write(&field->value, sizeof(field->value));
+                        }
+                    }
+                    for ( uint32_t a = 0; a < field->annotation_argument_count; ++a ) {
+                        auto & arg = field->annotation_arguments[a];
+                        if ( arg.type == Type::tBool && arg.bValue && strcmp(arg.name, "always") == 0 )
+                            write("always");
+                    }
+                    reflectedDefaults(field);
+                }
+            }
+            reflectedDefaults(ti->firstType);
+            reflectedDefaults(ti->secondType);
+            if ( ti->argTypes ) {
+                for ( uint32_t i = 0; i < ti->argCount; ++i ) reflectedDefaults(ti->argTypes[i]);
+            }
+        }
+        virtual void preVisit ( SimNode * node ) override {
+            auto flags = node->rtti_node_flags();
+            if ( flags & SimNode::rtti_CallBase ) {
+                auto call = static_cast<SimNode_CallBase *>(node);
+                if ( call->types ) {
+                    for ( int i = 0; i < call->nArguments; ++i ) reflectedDefaults(call->types[i]);
+                }
+            } else if ( flags & SimNode::rtti_TypeInfo ) {
+                reflectedDefaults(static_cast<SimNode_TypeInfo *>(node)->typeInfo);
+            }
         }
         // semantic walker
         virtual void op ( const char * name, uint32_t sz, const string & TT ) override {

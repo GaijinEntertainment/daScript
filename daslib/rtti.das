@@ -10,6 +10,16 @@ require strings
 
 typedef FileAccessPtr = smart_ptr<FileAccess>
 
+def emitted_type_flags(source : TypeInfoFlags; emit_defaults : bool) : TypeInfoFlags {
+    //! Clears default-value flags when the target omits their payloads.
+    var flags = source
+    if (!emit_defaults) {
+        flags.hasInitValue = false
+        flags.defaultStruct = false
+    }
+    return flags
+}
+
 
 //! Deprecated: resolves each AnnotationInfo back to the live Annotation object and
 //! reconstructs an AST-shaped argument list per invoke. Use `each_annotation` instead.

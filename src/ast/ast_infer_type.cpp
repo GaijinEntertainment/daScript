@@ -426,6 +426,15 @@ namespace das {
         return false;
     }
     void InferTypes::visitStructureField(Structure *st, Structure::FieldDeclaration &decl, bool) {
+        bool always = false, optional = false;
+        for (const auto & arg : decl.annotation) {
+            if (arg.type != Type::tBool || !arg.bValue) continue;
+            if (arg.name == "always") always = true;
+            if (arg.name == "optional") optional = true;
+        }
+        if (always && optional) {
+            error("field '" + decl.name + "' cannot be both @always and @optional", "", "", decl.at, CompilationError::invalid_annotation);
+        }
         if (decl.init)
             st->hasInitFields = true;
         if (decl.type && decl.type->isExprType()) {

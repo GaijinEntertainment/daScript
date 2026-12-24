@@ -139,6 +139,7 @@ namespace das
             rtti_KeepAlive          = 1u<<6,
             rtti_CallBase           = 1u<<7,
             rtti_ErrorMessage       = 1u<<8,
+            rtti_TypeInfo           = 1u<<9,
         };
         virtual uint32_t rtti_node_flags() const { return 0; }
         bool rtti_node_isSourceBase() const { return rtti_node_flags() & rtti_SourceBase; }

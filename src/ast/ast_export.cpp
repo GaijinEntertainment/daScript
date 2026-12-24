@@ -289,6 +289,13 @@ namespace das {
                 markInitializers(argT, seen);
             }
         }
+        virtual void preVisit ( ExprTypeInfo * expr ) override {
+            Visitor::preVisit(expr);
+            if ( expr->trait == "rtti_typeinfo" ) {
+                das_set<Structure *> seen;
+                markInitializers(expr->typeexpr, seen);
+            }
+        }
         // function call
         virtual void preVisit(ExprCall * call) override {
             Visitor::preVisit(call);

@@ -288,3 +288,9 @@ the interpreter raises.
 
 Moved to `ARCHITECTURE_SOLID_CONTEXT.md#solid-array-base` (what `hide_solid_array_bases` hides, and
 from which values it finds a solid block).
+
+## Reflected field defaults {#field-defaults}
+
+LLVM writes a field's constant bits into the existing 16-byte `VarInfo`
+union. String constants use a target-width pointer relocation followed
+by zero padding. The cache key includes the RTTI option.
