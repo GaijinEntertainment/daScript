@@ -182,9 +182,10 @@ def test_split_files(t : T?) {
     let dir_ = test_temp_dir()
     let first = path_join(dir_, "made-00001-of-00002.gguf")
     put_gguf(first, 0ul, 0l, GGML_TYPE_Q8_0, "w", "n", 1.5)
+    let second = path_join(dir_, "made-00002-of-00002.gguf")
     var inscope part = WeightFile()
-    t |> success(find(read_gguf(part, first) $(var _r, _head) {}, "not all of them are beside it") >= 0)
-    put_gguf(path_join(dir_, "made-00002-of-00002.gguf"), 0ul, 0l, GGML_TYPE_Q8_0, "w2", "n2", 2.5)
+    t |> equal(read_gguf(part, first) $(var _r, _head) {}, "made-00001-of-00002.gguf is one part of several, and {second} is missing")
+    put_gguf(second, 0ul, 0l, GGML_TYPE_Q8_0, "w2", "n2", 2.5)
     put_gguf(path_join(dir_, "mtp-made.gguf"), 0ul, 0l, GGML_TYPE_Q8_0, "blk.9.w", "blk.9.n")
     var inscope f = WeightFile()
     let why = read_gguf(f, first) $(var r, _head) {

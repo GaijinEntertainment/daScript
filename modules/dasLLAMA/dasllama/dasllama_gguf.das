@@ -1005,49 +1005,51 @@ def gguf_file_arch(path : string) : string => gguf_file_str(path, "general.archi
 //! target's K/V, never a shard of the trunk - the shard walk leaves it to the drafter loader.
 def gguf_is_assistant(path : string) : bool => gguf_file_arch(path) |> ends_with("-assistant")
 
-//! The GGUF split-name expansion: "<prefix>-NNNNN-of-NNNNN.gguf" yields every sibling shard, any other path itself;
-//! a missing sibling panics, or yields [] with `missing_ok`. No split head rides the list (`gguf_shard_paths` adds it).
-def gguf_split_paths(path : string; missing_ok : bool) : array<string> {
-    var res : array<string>
+//! the files a split model is in, there or not, for the path of any of them; empty = `path` is no part of one
+def private gguf_split_parts(path : string) : array<string> {
     let name = base_name(path)
     let stem_part = trim_suffix(name, ".gguf")
     let sl = length(stem_part)
     // tail shape: "-NNNNN-of-NNNNN" = 15 chars, with at least 1 prefix char before it
-    if (name == stem_part || sl < 16) {
-        res |> push(path)
-        return <- res
-    }
+    if (name == stem_part || sl < 16) return <- array<string>()
     let tail = slice(stem_part, sl - 15)
-    if (slice(tail, 0, 1) != "-" || slice(tail, 6, 10) != "-of-") {
-        res |> push(path)
-        return <- res
-    }
+    if (slice(tail, 0, 1) != "-" || slice(tail, 6, 10) != "-of-") return <- array<string>()
     let ridx = try_to_int(slice(tail, 1, 6))
     let rcnt = try_to_int(slice(tail, 10, 15))
-    if (is_err(ridx) || is_err(rcnt)) {
-        res |> push(path)
-        return <- res
-    }
+    if (is_err(ridx) || is_err(rcnt)) return <- array<string>()
     let cnt = unwrap(rcnt)
-    if (unwrap(ridx) < 1 || cnt < 1 || unwrap(ridx) > cnt) {
-        res |> push(path)
-        return <- res
-    }
+    if (unwrap(ridx) < 1 || cnt < 1 || unwrap(ridx) > cnt) return <- array<string>()
     let prefix = slice(stem_part, 0, sl - 15)
     let dir = dir_name(path)
     let cnt5 = pad_left("{cnt}", 5, '0')
-    res |> reserve(cnt)
+    var parts : array<string>
+    parts |> reserve(cnt)
     for (i in range(1, cnt + 1)) {
         let i5 = pad_left("{i}", 5, '0')
-        let shard = path_join(dir, "{prefix}-{i5}-of-{cnt5}.gguf")
-        if (!fexist(shard)) {
-            if (missing_ok) {
-                res |> clear()
-                return <- res
-            }
-            panic("gguf: split model '{name}' is missing shard '{shard}'")
-        }
-        res |> push(shard)
+        parts |> push(path_join(dir, "{prefix}-{i5}-of-{cnt5}.gguf"))
+    }
+    return <- parts
+}
+
+//! the first part of a split model that is not there, for the path of any of its parts; "" = none is missing
+def gguf_missing_part(path : string) : string {
+    for (part in gguf_split_parts(path)) {
+        return part if (!fexist(part))
+    }
+    return ""
+}
+
+//! The GGUF split-name expansion: "<prefix>-NNNNN-of-NNNNN.gguf" yields every sibling shard, any other path itself;
+//! a missing sibling panics, or yields [] with `missing_ok`. No split head rides the list (`gguf_shard_paths` adds it).
+def gguf_split_paths(path : string; missing_ok : bool) : array<string> {
+    let missing = gguf_missing_part(path)
+    if (!empty(missing)) {
+        if (missing_ok) return <- array<string>()
+        panic("gguf: split model '{base_name(path)}' is missing shard '{missing}'")
+    }
+    var res <- gguf_split_parts(path)
+    if (empty(res)) {
+        res |> push(path)
     }
     return <- res
 }
