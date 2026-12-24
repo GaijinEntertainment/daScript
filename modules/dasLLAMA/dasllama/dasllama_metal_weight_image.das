@@ -21,7 +21,7 @@ let private VERSION = 1ul
 
 def needs_image(f : WeightFile) : bool {
     for (p in f.planes) {
-        return true if (is_baked(p))
+        return true if (is_baked(p) || p.floats >= 0)
     }
     return false
 }
@@ -58,19 +58,17 @@ def image_stands(f : WeightFile; source : string; kind : ImageKind) : bool {
 //! writes the image of `f`, opened from `source`, beside it; "" = it stands, else why not
 def bake_image(f : WeightFile; source : string; kind : ImageKind) : string {
     var inscope lay <- lay_image(f)
-    var inscope quants, scales : array<uint8>
+    var inscope quants, scales, room : array<uint8>
     return write_image(lay, source, kind) $(var w) {
         for (p, to in f.planes, lay.planes) {
             break if (w.failed)
-            unsafe {
-                let from = reinterpret<uint8 const?>(f.shards[p.shard].base) + int64(p.off)
-                if (is_baked(p)) {
-                    bake_metal_plane(p.fmt, from, p.values, quants, scales)
-                    put_at(w, to.off, quants)
-                    put_at(w, to.scales, scales)
-                } else {
-                    put_at(w, to.off, temp_array(from, int64(stored_bytes(p)), type<uint8>))
-                }
+            let from = plane_blocks(f, p, room)
+            if (is_baked(p)) {
+                bake_metal_plane(p.fmt, from, p.values, quants, scales)
+                put_at(w, to.off, quants)
+                put_at(w, to.scales, scales)
+            } else {
+                put_at(w, to.off, unsafe(temp_array(from, int64(stored_bytes(p)), type<uint8>)))
             }
         }
     }

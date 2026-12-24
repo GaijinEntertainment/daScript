@@ -5,8 +5,12 @@ options _dasllama_internal = true
 module dasllama_weight_image shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_convert   // floats to Q8_0
+require dasllama/dasllama_gguf
 require dasllama/dasllama_image   // image_source_stamp
+require dasllama/dasllama_math   // reserve_resize
 require dasllama/dasllama_weight_file public
+require daslib/f16_cvt
 require daslib/fio
 require daslib/strings_boost
 require math
@@ -80,10 +84,56 @@ def put_at(var w : ImageWriter; at : uint64; bytes : array<uint8> | #) {
     w.top = max(w.top, w.at)
 }
 
+let private FLOATS_AT_ONCE = 4194304l       //!< values, a whole number of Q8_0's blocks
+
+//! the blocks of weight plane `p` in its format: where the file has them, or, of a plane it has in floats, Q8_0's, made into `room`
+def plane_blocks(f : WeightFile; p : FilePlane; var room : array<uint8>) : uint8 const? {
+    var from : uint8 const?
+    unsafe {
+        from = reinterpret<uint8 const?>(f.shards[p.shard].base) + int64(p.off)
+    }
+    return from if (p.floats < 0)
+    room |> reserve_resize(kq_disk_bytes(KqFmt.q8, p.values))
+    var inscope wide, scales : array<float>
+    var inscope quants : array<int8>
+    let most = min(p.values, FLOATS_AT_ONCE)
+    wide |> resize(most)
+    quants |> resize(most)
+    scales |> resize(most / 32l)
+    for (piece in range64((p.values + FLOATS_AT_ONCE - 1l) / FLOATS_AT_ONCE)) {
+        let at = piece * FLOATS_AT_ONCE
+        let n = min(p.values - at, FLOATS_AT_ONCE)
+        unsafe {
+            let here = from + ggml_type_bytes(p.floats, at)
+            if (p.floats == GGML_TYPE_BF16) {
+                widen_bf16(addr(wide[0]), reinterpret<uint16 const?>(here), n)
+            } elif (p.floats == GGML_TYPE_F16) {
+                cvt_f16_to_f32(addr(wide[0]), reinterpret<uint16 const?>(here), n)
+            } else {
+                memcpy(addr(wide[0]), here, n * 4l)
+            }
+            quantize_q8_0_into(wide, n, quants, scales, 0l, 0l)
+            for (b in range64(n / 32l)) {
+                var to = addr(room[(at / 32l + b) * 34l])
+                *reinterpret<uint16?>(to) = uint16(f32_to_f16(scales[b]))
+                memcpy(to + 2, addr(quants[b * 32l]), 32)
+            }
+        }
+    }
+    return unsafe(addr<uint8 const?>(room[0]))
+}
+
 //! writes the image of `lay` beside `source`, its planes by `planes`; "" = it stands, else why not
 def write_image(lay : ImageLayout; source : string; kind : ImageKind; planes : block<(var w : ImageWriter) : void>) : string {
     let path = image_path(source, kind)
     let part = "{path}.part"
+    var floats = 0
+    for (p in lay.planes) {
+        floats += p.floats >= 0 ? 1 : 0
+    }
+    if (floats > 0) {
+        to_log(LOG_WARNING, "{base_name(source)}: {floats} of its weight tensors are floats, and are served as Q8_0\n")
+    }
     var done = false
     fopen(part, "wb") $(file) {
         if (file != null) {

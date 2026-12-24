@@ -6,7 +6,11 @@ require dastest/testing_boost public
 require dasllama/dasllama
 require dasllama/dasllama_gguf
 require dasllama/dasllama_weight_file
+require dasllama/dasllama_weight_image
+require daslib/f16_cvt
 require daslib/fio
+require daslib/math_bits
+require math
 require strings
 require ?das_metal _weight_image_cells
 require ?cuda _cuda_image_cells
@@ -35,6 +39,46 @@ def test_buffer_lines(t : T?) {
         buffer_lines(t)
     } else {
         t->skip("a build with no Metal")
+    }
+}
+
+[test(description = "weights a file has in floats go into an image as Q8_0 blocks, the same from each kind of float, every value within half a step")]
+def test_float_planes(t : T?) {
+    let n = 4096l
+    var inscope want <- [for (i in range64(n)); float((i * 37l) % 255l - 127l) * (i % 64l < 32l ? 0.5 : 0.125)]     // whole in every kind
+    var inscope first : array<uint8>
+    for (kind in [GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16]) {
+        var inscope file : array<uint8>
+        file |> reserve(n * 4l)
+        for (v in want) {
+            let bits = kind == GGML_TYPE_F16 ? f32_to_f16(v) : kind == GGML_TYPE_BF16 ? float_bits_to_uint(v) >> 16u : float_bits_to_uint(v)
+            for (b in range(kind == GGML_TYPE_F32 ? 4 : 2)) {
+                file |> push(uint8((bits >> uint(8 * b)) & 255u))
+            }
+        }
+        var f = WeightFile()
+        f.shards |> push(MappedShard(base = unsafe(addr<void?>(file[0])), bytes = uint64(long_length(file))))
+        f.planes |> push(FilePlane(fmt = KqFmt.q8, floats = kind, values = n, n = 64l))
+        var inscope room, blocks : array<uint8>
+        let at = plane_blocks(f, f.planes[0], room)
+        blocks |> resize(n / 32l * 34l)
+        unsafe {
+            memcpy(addr(blocks[0]), at, long_length(blocks))
+        }
+        var off = 0
+        for (v, i in want, count()) {
+            let b = i / 32 * 34
+            let step = f16_to_f32(uint(blocks[b]) | (uint(blocks[b + 1]) << 8u))
+            let q = int(blocks[b + 2 + i % 32])
+            off += abs(float(q > 127 ? q - 256 : q) * step - v) <= step * 0.51 ? 0 : 1
+        }
+        t |> equal(off, 0, "{ggml_type_name(kind)}: values out by more than half a step")
+        if (empty(first)) {
+            first := blocks
+        }
+        t |> equal(blocks, first, "the blocks of the same floats")
+        f.shards |> clear()     // not mapped: nothing to close
+        delete f
     }
 }
 
@@ -79,6 +123,12 @@ def test_planes_taken(t : T?) {
             t |> equal(f.planes[1].off - f.planes[0].off, 96ul)
         }
     }
+    put_gguf(path, 0ul, 0l)
+    var inscope short = WeightFile()
+    let why = read_gguf(short, path) $(var r, _head) {
+        plane(short, r, "n", 1l, 4l)
+    }
+    t |> success(find(why, "n is floats in rows of 4") >= 0, why)
     var inscope none = WeightFile()
     t |> success(find(read_gguf(none, path_join(dir_, "nowhere.gguf")) $(var _r, _head) {}, "cannot map") >= 0)
     rmdir_rec(dir_)

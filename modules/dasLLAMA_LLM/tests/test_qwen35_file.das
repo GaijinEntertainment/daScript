@@ -5,6 +5,7 @@ require dastest/testing_boost public
 require dasllama/dasllama_gguf
 require qwen35/qwen35_file
 require daslib/fio
+require daslib/math_bits
 require strings
 require math
 
@@ -18,6 +19,7 @@ struct private MadeTensor {
     dims : array<int64>
     kind : int
     off : int64
+    value : float               //!< the first of it; all else is zeros
 }
 
 def private put(var b : array<uint8>; v : uint64; n : int) {
@@ -111,7 +113,13 @@ def private opened(t : T?; path : string; all : array<MadeTensor>; cut : int64 =
         end = max(end, x.off + bytes_of(x))
     }
     b |> reserve(long_length(b) + end + 64l)
-    b |> resize((long_length(b) + 31l) / 32l * 32l + end - cut)
+    let data = (long_length(b) + 31l) / 32l * 32l
+    b |> resize(data + end - cut)
+    for (x in all) {
+        for (i in range64(x.value != 0.0 ? 4l : 0l)) {
+            b[data + x.off + i] = uint8((float_bits_to_uint(x.value) >> uint(8l * i)) & 255u)
+        }
+    }
     fopen(path, "wb") $(f) {
         t |> equal(long_fwrite(f, b), long_length(b), "wrote the file")
     }
@@ -153,7 +161,7 @@ def test_qwen35_file_reads(t : T?) {
     }
 }
 
-[test(description = "a Qwen3.5 file this family cannot run is refused by the tensor's name: cut short, gates apart or in a format of their own, a tensor missing")]
+[test(description = "a Qwen3.5 file this family cannot run is refused by the tensor's name: cut short, gates apart, a number of the layers' own not in F32, a tensor missing")]
 def test_qwen35_file_refused(t : T?) {
     in_a_folder(t) $(path) {
         var inscope all <- made_tensors()
@@ -165,9 +173,12 @@ def test_qwen35_file_refused(t : T?) {
         var inscope gates <- opened(t, path, apart)
         t |> success(find(gates.why, "do not lie side by side") >= 0, gates.why)
         unmap(gates.weights)
-        var inscope mixed <- made_tensors(GGML_TYPE_BF16)
-        var inscope bf16 <- opened(t, path, mixed)
-        t |> success(find(bf16.why, "blk.0.ssm_alpha.weight is stored as") >= 0, bf16.why)
+        var inscope halves := all
+        for (x in halves) {
+            x.kind = x.name == "blk.0.ssm_a" ? GGML_TYPE_BF16 : x.kind
+        }
+        var inscope bf16 <- opened(t, path, halves)
+        t |> success(find(bf16.why, "blk.0.ssm_a is stored as") >= 0, bf16.why)
         unmap(bf16.weights)
         var inscope less := all
         less |> pop()
@@ -177,6 +188,34 @@ def test_qwen35_file_refused(t : T?) {
         for (rope in [DIM + 2l, 7l]) {
             var inscope wide <- opened(t, path, all, 0l, 0l, rope)
             t |> success(find(wide.why, "a rope over {rope} of a head's {DIM}") >= 0, wide.why)
+        }
+    }
+}
+
+[test(description = "a weight's own scale is read with it, the activations' beside it left alone; a scale on a format that has no place for one is refused, and weights in floats are read as such")]
+def test_qwen35_file_scales(t : T?) {
+    in_a_folder(t) $(path) {
+        for (kind in [GGML_TYPE_NVFP4, GGML_TYPE_Q8_0]) {
+            var inscope all <- made_tensors(GGML_TYPE_BF16)
+            for (x in all) {
+                x.kind = x.name == "blk.1.ffn_up.weight" ? kind : x.kind
+            }
+            all |> emplace(MadeTensor(name = "blk.1.ffn_up.scale", dims <- [1l], kind = GGML_TYPE_F32, value = 0.25))
+            all |> emplace(MadeTensor(name = "blk.1.ffn_up.input_scale", dims <- [1l], kind = GGML_TYPE_F32, value = 3.0))
+            place(all)
+            var inscope f <- opened(t, path, all)
+            if (kind == GGML_TYPE_NVFP4) {
+                t |> equal(f.why, "")
+                t |> equal(f.weights.planes[f.layers[1].up].scale, 0.25)
+                t |> equal(f.weights.planes[f.layers[1].gate].scale, 1.0)
+                let gates = f.weights.planes[f.layers[0].v]
+                t |> equal(gates.floats, GGML_TYPE_BF16)
+                t |> equal(gates.fmt, KqFmt.q8)
+                t |> equal(f.weights.planes[f.layers[0].q].floats, -1)
+            } else {
+                t |> success(find(f.why, "blk.1.ffn_up.weight has a scale of its own") >= 0, f.why)
+            }
+            unmap(f.weights)
         }
     }
 }
