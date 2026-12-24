@@ -364,6 +364,41 @@ def q8q8_groupn_kernel_idot4x4_s16(var yp : float?; wp : int8 const?; sp : uint1
 // Plane layouts per 256-weight superblock: k4 128B nibbles+32B f16(s,o); k5 adds 32B qh; k6
 // [128B ql][64B qh]+[16 sub-scales][f16 d]. Dot: s*(Σq·a) − o*(Σa); disk-order — backend-independent.
 
+//! `k4_sc_mn` of all eight sub-blocks at once: sub-block j's scale and min are byte j of the two words.
+[hint(alwaysinline, unsafe_range_check)]
+def k4_sc_mn_words(sp : uint8 const?) : tuple<sc : uint64; mn : uint64> {
+    unsafe {
+        let w0 = vload(sp, type<uint>)
+        let w1 = vload(sp + 4l, type<uint>)
+        let w2 = vload(sp + 8l, type<uint>)
+        let sc_hi = (w2 & 0x0F0F0F0Fu) | ((w0 >> 2u) & 0x30303030u)
+        let mn_hi = ((w2 >> 4u) & 0x0F0F0F0Fu) | ((w1 >> 2u) & 0x30303030u)
+        return (sc = uint64(w0 & 0x3F3F3F3Fu) | (uint64(sc_hi) << 32ul), mn = uint64(w1 & 0x3F3F3F3Fu) | (uint64(mn_hi) << 32ul))
+    }
+}
+
+//! the mins term of a k4 or k5 superblock: for each sub-block j, byte j of `mn` times the sum of its 32 activations (two
+//! entries of `xbsp`), all added up
+[hint(alwaysinline, unsafe_range_check)]
+def private k4_mins_dot(mn : uint64; xbsp : int const?) : int {
+    var bsum = 0
+    unsafe {
+        for (j in range64(8l)) {
+            bsum += int((mn >> (uint64(j) * 8ul)) & 0x3Ful) * (xbsp[2l * j] + xbsp[2l * j + 1l])
+        }
+    }
+    return bsum
+}
+
+[arch(at = "../ARCHITECTURE_CPU_KERNELS.md#cpu-tier-target-select"), hint(alwaysinline, unsafe_range_check)]
+def private idot_nibbles(q : ubyte16; x : byte16) : int {
+    static_if (get_target_architecture_name() == "x86_64") {
+        return idot(q, x)
+    } else {
+        return idot(byte16(q), x)
+    }
+}
+
 // kq v2 (all three formats): Q8_K-form activations — xsp is the PER-SUPERBLOCK scale plane
 // (n/256 per token); integer sub-scale / bsums-x-mins sums fold to ONE float per superblock.
 // Int sums are exact, so this is bit-exact vs the grp walk regardless of sub-block order.
@@ -371,29 +406,25 @@ def q8q8_groupn_kernel_idot4x4_s16(var yp : float?; wp : int8 const?; sp : uint1
  hint(unsafe_range_check, noalias = kqrow, noalias = ksrow, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_k4) : float {
     var acc = 0.0
-    let nibble_mask = byte16(15)
+    let nibble_mask = ubyte16(15)
     unsafe {
         for (sb in range64(n / 256l)) {
-            let kqo = sb * 128l
-            let kso = sb * 20l
+            let kso = sb * K4_SSB
             let dd = f16_to_f32(uint(ksrow[kso]) | (uint(ksrow[kso + 1l]) << 8u))
             let dm = f16_to_f32(uint(ksrow[kso + 2l]) | (uint(ksrow[kso + 3l]) << 8u))
+            let words = k4_sc_mn_words(ksrow + kso + K45_HEAD_BYTES)
+            let qv = reinterpret<ubyte16 const?>(kqrow + sb * K4_QSB)
+            let av = reinterpret<byte16 const?>(xqp + sb * KQ_SB_ELEMS)
             var isum = 0
-            var bsum = 0
             for (js in range64(4l)) {   // 32 quant bytes: low nibbles = sub-block 2js, high = 2js+1
-                let b0 = sb * 8l + 2l * js   // activation 32-block of the low-nibble sub-block
-                let qv = reinterpret<byte16 const?>(kqrow + kqo + 32l * js)
-                let av = reinterpret<byte16 const?>(xqp + b0 * 32l)
-                let q0 = qv[0]
-                let q1 = qv[1]
-                let ilo = idot(q0 & nibble_mask, av[0]) + idot(q1 & nibble_mask, av[1])
-                let ihi = idot((q0 >> 4) & nibble_mask, av[2]) + idot((q1 >> 4) & nibble_mask, av[3])
-                let s0 = k4_sc_mn(ksrow + kso + 4l, 2l * js)
-                let s1 = k4_sc_mn(ksrow + kso + 4l, 2l * js + 1l)
-                isum += s0.x * ilo + s1.x * ihi
-                bsum += s0.y * (xbsp[b0 * 2l] + xbsp[b0 * 2l + 1l])
-                bsum += s1.y * (xbsp[b0 * 2l + 2l] + xbsp[b0 * 2l + 3l])
+                let q0 = qv[2l * js]
+                let q1 = qv[2l * js + 1l]
+                let ilo = idot_nibbles(q0 & nibble_mask, av[4l * js]) + idot_nibbles(q1 & nibble_mask, av[4l * js + 1l])
+                let ihi = idot_nibbles(q0 >> 4, av[4l * js + 2l]) + idot_nibbles(q1 >> 4, av[4l * js + 3l])
+                let scs = uint(words.sc >> (uint64(js) * 16ul))
+                isum += int(scs & 0x3Fu) * ilo + int((scs >> 8u) & 0x3Fu) * ihi
             }
+            let bsum = k4_mins_dot(words.mn, xbsp + sb * 16l)
             let d8 = xsp[sb]
             acc += float(isum) * (dd * d8)
             acc -= float(bsum) * (dm * d8)
@@ -409,13 +440,13 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
     var acc = 0.0
     unsafe {
         for (sb in range64(n / 256l)) {
-            let kqo = sb * 160l
-            let kso = sb * 20l
+            let kqo = sb * K5_QSB
+            let kso = sb * K5_SSB
             let dd = f16_to_f32(uint(ksrow[kso]) | (uint(ksrow[kso + 1l]) << 8u))
             let dm = f16_to_f32(uint(ksrow[kso + 2l]) | (uint(ksrow[kso + 3l]) << 8u))
-            let qhb = kqo + 128l   // 32 high-bit bytes; chunk js owns bits 2js (low nibbles) / 2js+1
+            let qhb = kqo + K4_QSB   // 32 high-bit bytes; chunk js owns bits 2js (low nibbles) / 2js+1
+            let words = k4_sc_mn_words(ksrow + kso + K45_HEAD_BYTES)
             var isum = 0
-            var bsum = 0
             for (js in range64(4l)) {
                 let qb = kqo + 32l * js
                 let b0 = sb * 8l + 2l * js
@@ -429,12 +460,10 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
                     ilo += ((q & 15) | ((h & 1) << 4)) * int(xqp[ab + l])
                     ihi += ((q >> 4) | ((h & 2) << 3)) * int(xqp[ab + 32l + l])
                 }
-                let s0 = k4_sc_mn(ksrow + kso + 4l, 2l * js)
-                let s1 = k4_sc_mn(ksrow + kso + 4l, 2l * js + 1l)
-                isum += s0.x * ilo + s1.x * ihi
-                bsum += s0.y * (xbsp[b0 * 2l] + xbsp[b0 * 2l + 1l])
-                bsum += s1.y * (xbsp[b0 * 2l + 2l] + xbsp[b0 * 2l + 3l])
+                let scs = uint(words.sc >> (uint64(js) * 16ul))
+                isum += int(scs & 0x3Fu) * ilo + int((scs >> 8u) & 0x3Fu) * ihi
             }
+            let bsum = k4_mins_dot(words.mn, xbsp + sb * 16l)
             let d8 = xsp[sb]
             acc += float(isum) * (dd * d8)
             acc -= float(bsum) * (dm * d8)

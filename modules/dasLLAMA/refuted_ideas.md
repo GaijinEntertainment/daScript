@@ -102,6 +102,15 @@ VPSUBUSB), where the multiply-high (VPMULHUW) works in 16-bit lanes and the tabl
 **Where it lost:** CPU, the `x86-avx2` and `x86-vnni512` classes - each profile picks the rounding-average perm; the
 margin is not kept.
 
+## Four-lane sums in the disk-order Q4_K dot
+
+**Code:** the `KqTag_k4` arm of `dot_kq` (`dasllama/dasllama_math_default.das`).
+**Idea:** keep each sub-block's dot in four int lanes with `idot4`, multiply the lanes by the scale, and add the four
+lanes together once per superblock. The shipped dot calls `idot`, which returns one sum, for each 16-byte vector.
+**Lost because:** on x86-64 the 16-byte `idot4` is generic IR that LLVM turns into widening multiplies and shuffles,
+where `idot` is one VPDPBUSD and a lane sum. dasAsm, which has the instruction for both, gains from it.
+**Where it lost:** CPU, Zen 4, Q4_K, the LLVM JIT - the row takes 2.9 times as long.
+
 # Vulkan
 
 ## Reading a shared routed expert once for all rows

@@ -6,7 +6,7 @@ module dasllama_repack shared public
 
 require dasllama/dasllama_kqformat   // iq3s_grid - the panel unpack gathers through the codebook
 require dasllama/dasllama_lint public
-require dasllama/dasllama_math_default  // k4_sc_mn — the kq 6-bit sc/mn decoder (stays there: hot in the kq dots, auto-inline is same-module-only)
+require dasllama/dasllama_math_default  // k4_sc_mn — the kq 6-bit sc/mn decoder
 require dasllama/dasllama_math          // transpose_ct
 require dasllama/dasllama_convert       // cvt_f32_to_f16_sat - the transducer's halves
 
