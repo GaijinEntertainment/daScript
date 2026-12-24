@@ -633,7 +633,9 @@ def shutdown() {
 [export]
 def main() {
     init()
-    eval_main_loop() @() {
+    // the collect-carrier proof cannot see the native code that calls
+    // this lambda; main and the lambda hold no collectable local
+    eval_main_loop() @ [unsafe_heap_collect] () {
         update()
         maybe_collect_gc()
         return !exit_requested()
