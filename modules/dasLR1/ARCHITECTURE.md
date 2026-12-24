@@ -159,7 +159,7 @@ commit 98c4764b6):
 
 - `tests/_gbnf_corpus.json` - every `test_grammar` and `test_schema` call of
   `tests/test-grammar-integration.cpp`: the grammar or schema text, the strings it accepts, the strings
-  it refuses. The two grammar cases naming token references are left out, since the acceptor sees bytes.
+  it refuses. The two grammar cases naming token references are left out, since a GBNF grammar is a grammar over bytes.
 - `tests/_schema_corpus.json` - every `test({...})` case of `tests/test-json-schema-to-grammar.cpp`: its
   verdict, the schema, the grammar text the reference emits, compared line by line with the indentation
   stripped.
