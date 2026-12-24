@@ -56,6 +56,10 @@ def test_shard_split_expansion(t : T?) {
     var missing <- gguf_shard_paths(paths[0], [missing_ok = true])
     t |> equal(length(missing), 0, "missing sibling with missing_ok yields empty")
     delete missing
+    panics_saying(t, "{names[2]}'", "the file that is not there is named") {
+        var none <- gguf_shard_paths(paths[0])
+        delete none
+    }
     remove(paths[0])
     remove(paths[1])
 }
