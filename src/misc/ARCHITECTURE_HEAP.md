@@ -53,3 +53,6 @@ exists and the pass finds nothing.
 memory from the system. A size that does not fit `size_t` is a null there, so on a 32-bit build a
 request past 4 GB is refused and never served by a shorter block. `Context::throw_out_of_memory`
 turns the null into an error the program can catch; an Emscripten build ends the process there.
+
+A reallocation the system refuses returns null and leaves the old block with its contents, in both
+heaps.

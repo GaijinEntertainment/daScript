@@ -332,6 +332,7 @@ namespace das {
             return ptr;
         }
         char * nptr = allocate(nsize);
+        if ( !nptr ) return nullptr;
         memcpy ( nptr, ptr, das::min(size,nsize) );
         free(ptr, size);
         return nptr;
