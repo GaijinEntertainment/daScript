@@ -14,7 +14,8 @@ require math
 // The LALR(1) engine on grammars assembled by hand: acceptance, the
 // viable-prefix refusal, the next-byte set, probing whole strings,
 // epsilon and left-recursive rules, the verdicts on a conflicting and
-// an ill-formed grammar, and grammars over declared terminals.
+// an ill-formed grammar, grammars over declared terminals, and the
+// items of the states.
 
 def private digits() : ByteSet {
     var bs : ByteSet
@@ -1121,4 +1122,148 @@ def test_lr1_err_rule(t : T?) {
     let g <- gbnf_grammar("root ::= <think>", err)
     t |> success(!empty(g.err), "a token reference is refused")
     t |> equal(g.err_rule, "")
+}
+
+// a ::= X Y ; s ::= a | X opt Z ; opt ::= "" - productions 1 to 4,
+// `a` before the start rule's own
+def private x_two_ways() : Grammar {
+    var gb : GrammarBuilder
+    let s = rule_id(gb, "s")
+    let a = rule_id(gb, "a")
+    let opt = rule_id(gb, "opt")
+    let x = term_id(gb, "X")
+    let y = term_id(gb, "Y")
+    let z = term_id(gb, "Z")
+    add_production(gb, a, [sym_term(x), sym_term(y)])
+    add_production(gb, s, [sym_rule(a)])
+    add_production(gb, s, [sym_term(x), sym_rule(opt), sym_term(z)])
+    var none : array<GrammarSym>
+    add_production(gb, opt, none)
+    return <- build_grammar(gb, s)
+}
+
+def private item_texts(g : Grammar; s : int) : array<string> =>
+    <- [for (it in lr_state_items(g, s)); describe_item(g, it)]
+
+[test(description = "Every state hands out its kernel items in the builder's order, the start item and the completed ones among them; the empty production a state reduces by is not in its kernel; a number that is no state, and any number on a refused grammar, has no items")]
+def test_lr1_state_items(t : T?) {
+    let g <- x_two_ways()
+    t |> equal(g.err, "")
+    t |> equal(g.nstates, 7)
+    t |> equal(lr_state_items(g, 0), [int2(0, 0)], "the start item")
+    t |> equal(lr_state_items(g, 2), [int2(2, 1)], "a completed item")
+    t |> equal(lr_state_items(g, 3), [int2(3, 1), int2(1, 1)],
+               "after X: closure order, not production order")
+    t |> equal(lr_state_items(g, 6), [int2(3, 3)], "the last state")
+    t |> equal(g.action[3 * (g.nclasses + 1) + 2], -(1 + 4),
+               "state 3 reduces by the empty production on Z")
+    t |> equal(g.kernel_at, [0, 1, 2, 3, 5, 6, 7, 8])
+    for (s in [-1, g.nstates, g.nstates + 1]) {
+        t |> success(empty(lr_state_items(g, s)), "{s} is no state")
+    }
+    var gb : GrammarBuilder
+    let loop = rule_id(gb, "loop")
+    add_production(gb, loop, [sym_rule(loop), sym_byte('x')])
+    let unproductive <- build_grammar(gb, loop)
+    var err = ""
+    let unread <- gbnf_grammar("root ::= <think>", err)
+    t |> success(!empty(unproductive.err) && !empty(unread.err), "both are refused")
+    for (s in [-1, 0, 1]) {
+        t |> success(empty(lr_state_items(unproductive, s)) && empty(lr_state_items(unread, s)),
+                     "state {s} of a refused grammar")
+    }
+}
+
+[test(description = "An item is written with the dot before its next symbol or at the end, terminals by name or by byte class, for items in no kernel too; a production or a dot the grammar does not have is the empty text")]
+def test_lr1_describe_item(t : T?) {
+    let g <- x_two_ways()
+    t |> equal(describe_item(g, int2(0, 0)), "<start> ::= . s")
+    t |> equal(item_texts(g, 3),
+               ["s ::= [terminal X] . opt [terminal Z]", "a ::= [terminal X] . [terminal Y]"])
+    t |> equal(describe_item(g, int2(3, 3)), "s ::= [terminal X] opt [terminal Z] .")
+    t |> equal(describe_item(g, int2(3, 0)), "s ::= . [terminal X] opt [terminal Z]",
+               "in no kernel")
+    t |> equal(describe_item(g, int2(4, 0)), "opt ::= .", "an empty production")
+    for (bad in [int2(-1, 0), int2(5, 0), int2(3, -1), int2(3, 4), int2(4, 1)]) {
+        t |> equal(describe_item(g, bad), "", "no item {bad}")
+    }
+    // root ::= [ab] 'a'
+    var gb : GrammarBuilder
+    let root = rule_id(gb, "root")
+    var ab : ByteSet
+    ab['a'] = true
+    ab['b'] = true
+    add_production(gb, root, [sym_bytes(ab), sym_byte('a')])
+    let bytes <- build_grammar(gb, root)
+    t |> equal(item_texts(bytes, 2), ["root ::= <set2> . [class 1]"])
+    t |> equal(item_texts(bytes, 4), ["<set2> ::= [class 2] ."])
+}
+
+[test(description = "The top states of the live stacks, one a stack: moved by an admitted token, the same after a refused one, two on a fork, the same state twice where two readings share it, and after a refused string the states before the whole string")]
+def test_lr1_top_states(t : T?) {
+    t |> run("one stack, a token admitted and a token refused") @(t : T?) {
+        let g <- token_sums(0)
+        let id = 0
+        let plus = 1
+        var st <- lr_start(g)
+        t |> success(!lr_step_term(g, st, plus))
+        t |> equal(lr_top_states(st), [0])
+        t |> success(lr_step_term(g, st, id))
+        t |> equal(lr_top_states(st), [2])
+        t |> success(lr_step_term(g, st, plus))
+        t |> equal(lr_top_states(st), [3], "the last state pushed, not the first")
+        t |> success(!lr_step_term(g, st, plus))
+        t |> equal(lr_top_states(st), [3], "a refused token leaves it")
+        t |> equal(item_texts(g, 3), ["sum ::= sum [terminal PLUS] . [terminal ID]"],
+                   "what was being read")
+    }
+    t |> run("a fork on two states") @(t : T?) {
+        // root ::= u 'y' 'p' | v 'y' 'q' ; u ::= 'x' ; v ::= 'x'
+        var gb : GrammarBuilder
+        let root = rule_id(gb, "root")
+        let u = rule_id(gb, "u")
+        let v = rule_id(gb, "v")
+        add_production(gb, root, [sym_rule(u), sym_byte('y'), sym_byte('p')])
+        add_production(gb, root, [sym_rule(v), sym_byte('y'), sym_byte('q')])
+        add_production(gb, u, [sym_byte('x')])
+        add_production(gb, v, [sym_byte('x')])
+        let g <- build_grammar(gb, root)
+        var st <- lr_start(g)
+        t |> success(lr_step(g, st, uint8('x')))
+        t |> equal(lr_top_states(st), [4])
+        t |> success(lr_step(g, st, uint8('y')))
+        t |> equal(lr_top_states(st), [6, 5],
+            "pins the acceptor's walk order, not the reader: the reading forked last stands first")
+        t |> success(!lr_step(g, st, uint8('x')))
+        t |> equal(lr_top_states(st), [6, 5], "both refused the byte")
+        t |> success(lr_step(g, st, uint8('p')))
+        t |> equal(lr_top_states(st), [7], "one reading is left")
+    }
+    t |> run("two stacks on one state") @(t : T?) {
+        // e ::= e PLUS e | ID
+        var gb : GrammarBuilder
+        let e = rule_id(gb, "e")
+        let id = term_id(gb, "ID")
+        let plus = term_id(gb, "PLUS")
+        add_production(gb, e, [sym_rule(e), sym_term(plus), sym_rule(e)])
+        add_production(gb, e, [sym_term(id)])
+        let g <- build_grammar(gb, e)
+        var st <- lr_start(g)
+        for (token in [id, plus, id, plus]) {
+            t |> success(lr_step_term(g, st, token))
+        }
+        t |> equal(lr_top_states(st), [3, 3])
+    }
+    t |> run("a refused string, short and long, against its bytes one by one") @(t : T?) {
+        let g <- arith()
+        var st <- lr_start(g)
+        t |> success(lr_step_bytes(g, st, "1+"))
+        t |> equal(lr_top_states(st), [4])
+        for (text in ["2x", repeat("2", 100) + "x"]) {
+            t |> success(!lr_step_bytes(g, st, text))
+            t |> equal(lr_top_states(st), [4], "the state before the string")
+        }
+        t |> success(lr_step(g, st, uint8('2')) && !lr_step(g, st, uint8('x')))
+        t |> equal(lr_top_states(st), [3], "the state x was refused in")
+    }
 }

@@ -24,6 +24,10 @@ refuse the byte and leave the set as it was (`ARCHITECTURE.md#stack-set`).
 comparison loosened past whitespace - is a defect** - that test is what holds `json_schema_to_gbnf` to the
 reference converter's text (`ARCHITECTURE.md#ported-converter`).
 
+**A diff that weakens `test_lr1_state_items` in `tests/test_lr1.das` - an expected item list or the
+`kernel_at` row dropped, or items compared without their order - is a defect** - that test is what holds
+`Grammar.kernel_items` to each state's `LrState.kernel`, item for item (`ARCHITECTURE.md#state-kernels`).
+
 **A diff that removes or narrows a refusal in `json_schema_to_gbnf` adds a case to
 `tests/test_json_schema.das` with the text it now emits, in the same change.**
 

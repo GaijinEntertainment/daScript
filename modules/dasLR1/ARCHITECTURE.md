@@ -8,10 +8,12 @@ under `modules/`.
 
 ## File charters
 
-- `lr1/lr1.das` - the grammar data (`GrammarBuilder`, `Grammar`), the LALR(1) table builder and the
-  acceptor: the state (`LrStack`, `lr_start`), the calls that move it (`lr_step`, `lr_step_term`,
-  `lr_step_bytes`, `lr_matches`), the questions that do not (`lr_accepts`, `lr_accepts_bytes`, `lr_at_end`,
-  `lr_next_bytes`) and the probe they are all made of (`LrFrontier`, `LrOverlays`, `lr_probe_start`,
+- `lr1/lr1.das` - the grammar data (`GrammarBuilder`, `Grammar`), the LALR(1) table builder, the readers of
+  a state's items (`lr_state_items`, `describe_item`) and the
+  acceptor: the state (`LrStack`, `lr_start`) and the top of each of its stacks (`lr_top_states`), the calls
+  that move it (`lr_step`, `lr_step_term`, `lr_step_bytes`, `lr_matches`), the questions that do not
+  (`lr_accepts`, `lr_accepts_bytes`, `lr_at_end`, `lr_next_bytes`) and the probe the calls and the questions
+  are made of (`LrFrontier`, `LrOverlays`, `lr_probe_start`,
   `lr_probe_step`, `lr_probe_step_term`, `lr_probe_at_end`, `lr_probe_rewind`). Knows nothing of grammar text or schemas.
 - `lr1/trie.das` - byte strings by id as a trie (`LrTrie`, `lr_trie`) and the one walk that asks the
   acceptor which of them may come next (`lr_admitted`). Knows nothing of tokens: a caller with a
@@ -82,6 +84,37 @@ chain ends there - the stack it would reach again is already walked. Such a cycl
 conflicting cell, where going round once more and leaving the cycle are both actions, so the stacks a
 fork has walked are the only memory a step needs. Counting reduces would not do for either: a right-recursive rule unwinds one reduce per byte it read when the input ends, thousands
 of them in one legitimate chain.
+
+## Every state's kernel items {#state-kernels}
+
+A state is a set of items, productions with a dot at the place reached, so its items say what the grammar is
+reading there. `Grammar` keeps the kernel of every state as the builder made it, flat: `kernel_at` holds
+`nstates + 1` offsets into `kernel_items`, and an item is (production, dot). `lr_state_items` hands out
+one state's, `describe_item` writes one in the words of `first_conflict`, with ` . ` at the dot. The two
+arrays take `4 * (nstates + 1) + 8 * items` bytes for as long as the grammar lives, and no step reads them.
+
+Only the kernel is kept: the items whose dot has moved, and the start item. The rest of a state, the
+dot-0 items of the rules that may come next, follows from the kernel and the productions, and a
+reader that wants it closes the kernel itself. An empty production is such an item, so the kernel does not
+name it even where the state reduces by it: a conflict between two reductions, one of them empty, shows
+one of the two.
+
+A kernel's items stand in the order of the closure of the lowest-numbered state that moves to it. That is
+the builder's order and not the order of production numbers; a reader that takes the first item that
+fits depends on it.
+
+`lr_top_states` joins this to a refusal. After a refused `lr_step` or `lr_step_term` the live stacks are
+as they were, so their tops are the states the byte or the terminal was refused in, one entry a stack,
+two stacks on one state giving it twice. The answer has limits:
+
+- After a refused `lr_step_bytes`, or after a question (`lr_accepts_bytes`, `lr_admitted`), the tops are the
+  states before the whole string. A caller that wants the place inside it feeds byte by byte.
+- A top is the state before any reduce, so its item may be the one just finished (`term ::= [class 2] .`) and
+  not the construct around it.
+- A byte or a terminal refused at `LR_MAX_STACKS`, or on a rule that derives the empty string through itself, is refused by
+  the acceptor's limit, and no kernel explains it.
+- In a byte grammar an item names classes and `<setN>` rules, not bytes: `byte_class` says which bytes a class
+  holds, and the productions of a `<setN>` rule list its classes.
 
 ## The viable-prefix property {#viable-prefix}
 
