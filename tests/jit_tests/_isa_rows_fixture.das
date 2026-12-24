@@ -2,6 +2,7 @@ options gen2
 
 require daslib/x64_amx
 require daslib/aarch64_neon
+require _taint_bytes
 
 // test_isa_row_lowering compiles this for an x86-amx class on a Linux
 // triple, for an aarch64 class and for an x86 class with and without
@@ -14,14 +15,6 @@ def taint_u16(n : int) : ubyte16 {
     var b : ubyte16
     for (i in range(16)) {
         b[i] = uint8((i * 37 + n) & 255)
-    }
-    return b
-}
-
-def taint_s16(n : int) : byte16 {
-    var b : byte16
-    for (i in range(16)) {
-        b[i] = int8(((i * 11 + n) & 255) - 128)
     }
     return b
 }

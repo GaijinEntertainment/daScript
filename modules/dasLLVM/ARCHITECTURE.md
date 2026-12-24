@@ -164,7 +164,7 @@ the log2 estimate and the hyperbolics' divergence.
 
 ## The idot family's target lowerings
 
-Moved to `ARCHITECTURE_TARGET_FEATURES.md#idot-lowerings` (the three lowerings, and why the relaxed-SIMD
+Moved to `ARCHITECTURE_TARGET_FEATURES.md#idot-lowerings` (the lowerings, and why the relaxed-SIMD
 dot is not one of them), which is where the target's feature string it reads already lives.
 
 ## The standalone exe

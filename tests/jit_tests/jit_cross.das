@@ -207,12 +207,15 @@ def test_wasm_lowerings(t : T?) {
 // x64_avx verbs on an x86_64 cross target lower to the instruction
 // each row names (ARCHITECTURE_TARGET_FEATURES.md#isa-verb-rows)
 // given the gate: x86-amx all, x86-avx2 avx2 only; aarch64 none.
+// The 16-byte idot rides along (#idot-lowerings): the instruction
+// where the class has it at 128 bits, else the generic products.
 
 let X64_VERBS_FIXTURE = "{get_das_root()}/tests/jit_tests/_x64_verbs_fixture.das"
 
 let X64_AVX2_ROWS = fixed_array("llvm.x86.avx2.pmadd.ub.sw", "llvm.x86.avx2.psign.b")
 let X64_WIDE_ROWS = fixed_array("llvm.x86.avx512.vpdpbusd.256",
     "llvm.x86.avx512.pmultishift.qb.512", "llvm.x86.avx512.vpermi2var.qi.512", "to bfloat")
+let X64_IDOT_ROW = "call <4 x i32> @llvm.x86.avx512.vpdpbusd.128"
 
 //! the IR lines of a compile of the x64 verb fixture with `jit_args`
 //! after the separator
@@ -223,7 +226,7 @@ def private x64_verbs_dump(bin, dump, jit_args : string) : array<string> {
     return <- split(fread(dump), "\n")
 }
 
-[test(description = "on an x86_64 cross target the x86-amx class lowers maddubs to pmaddubsw, sign_apply to psignb, a wide unsigned idot4 to vpdpbusd, multishift and permute2 to the VBMI pair and to_bf16 to a bfloat narrowing; the x86-avx2 class keeps only the avx2 rows; the x86-vnni512 class lowers the VBMI rows and no bfloat narrowing; an aarch64 compile emits no x86 intrinsic", timeout = 1200)]
+[test(description = "on an x86_64 cross target the x86-amx class lowers maddubs to pmaddubsw, sign_apply to psignb, a wide unsigned idot4 to vpdpbusd, multishift and permute2 to the VBMI pair and to_bf16 to a bfloat narrowing; the x86-vnni256 class lowers the 16-byte idot of either signedness to vpdpbusd; the x86-avx2 class keeps only the avx2 rows and the generic idot; the x86-vnni512 class lowers the VBMI rows and no bfloat narrowing; an aarch64 compile emits no x86 intrinsic", timeout = 1200)]
 def test_x64_verb_lowering(t : T?) {
     if (!llvm_jit_enabled()) {
         t |> skip("the IR dump comes from the LLVM JIT, which this run does not drive")
@@ -243,6 +246,12 @@ def test_x64_verb_lowering(t : T?) {
             t |> success(count_with(ln, row) >= 1, "{row} is in the dump ({length(ln)} lines)")
         }
     }
+    t |> run("the x86-vnni256 class lowers both 16-byte idots to vpdpbusd") @(t : T?) {
+        let ln <- x64_verbs_dump(bin, "{dump}.v256", "{triple} --jit-target-arch=x86-vnni256")
+        t |> equal(count_with(ln, X64_IDOT_ROW), 3,
+            "one for the unsigned first operand, two for the signed one ({length(ln)} lines)")
+        t |> equal(count_with(ln, "idot_prod"), 0, "no generic products remain")
+    }
     t |> run("the x86-avx2 class lowers the avx2 rows and none above them") @(t : T?) {
         let ln <- x64_verbs_dump(bin, "{dump}.avx2", "{triple} --jit-target-arch=x86-avx2")
         for (row in X64_AVX2_ROWS) {
@@ -251,6 +260,8 @@ def test_x64_verb_lowering(t : T?) {
         for (row in X64_WIDE_ROWS) {
             t |> equal(count_with(ln, row), 0, "{row} needs a gate the class lacks")
         }
+        t |> equal(count_with(ln, X64_IDOT_ROW), 0, "no vpdpbusd without the vnni gate")
+        t |> success(count_with(ln, "idot_prod") >= 2, "both idots keep the generic products")
     }
     t |> run("the x86-vnni512 class, with no bf16 unit, keeps to_bf16 a loop") @(t : T?) {
         let ln <- x64_verbs_dump(bin, "{dump}.v512", "{triple} --jit-target-arch=x86-vnni512")
@@ -267,6 +278,7 @@ def test_x64_verb_lowering(t : T?) {
     remove("{dump}.amx", terr)
     remove("{dump}.avx2", terr)
     remove("{dump}.v512", terr)
+    remove("{dump}.v256", terr)
     remove("{dump}.arm", terr)
 }
 

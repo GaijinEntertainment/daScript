@@ -31,6 +31,36 @@ def private idot_extreme_ss() : int => idot(splat_b16(-128), splat_b16(127))
 def private idot4_extreme_us() : int4 => idot4(splat_ub16(255u), splat_b16(-128))
 def private idot_extreme_us() : int => idot(splat_ub16(255u), splat_b16(-128))
 
+//! sixteen bytes known only at run time, every signed value among
+//! them over the salts
+def private salted_b16(salt : int) : byte16 {
+    var v : byte16
+    for (i in range(16)) {
+        v[i] = int8(((i * 37 + salt) & 255) - 128)
+    }
+    return v
+}
+
+//! the first pair of salts whose `idot` is not the scalar sum of
+//! products, for a signed or an unsigned first operand; -1, -1 when
+//! none
+def private idot_first_mismatch() : int2 {
+    for (salt in range(256)) {
+        let a = salted_b16(salt)
+        let ua = ubyte16(a)
+        for (salt_b in range(256)) {
+            let b = salted_b16(salt_b)
+            var ss, us : int
+            for (i in range(16)) {
+                ss += int(a[i]) * int(b[i])
+                us += int(ua[i]) * int(b[i])
+            }
+            return int2(salt, salt_b) if (idot(a, b) != ss || idot(ua, b) != us)
+        }
+    }
+    return int2(-1)
+}
+
 def private mk_lut() : byte16 => byte16(10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, -10, -20, -30, -40)
 
 def private shuffle_masked() : byte16 {
@@ -45,7 +75,7 @@ def private llvm_jit_drives() : bool => jit_enabled() && jit_driver() == "just_i
 def private shuffle_identity() : byte16 =>
     shuffle(mk_lut(), ubyte16(0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u))
 
-[test(description = "idot4, idot and the byte table shuffle give the hand-computed results with exact lanes on every tier")]
+[test(description = "idot4, idot and the byte table shuffle give the hand-computed results with exact lanes on every tier, and idot of a signed and of an unsigned first operand is the scalar sum of products over every pair of byte values")]
 def test_lattice_idot(t : T?) {
     t |> run("idot4 signed x signed") @(t : T?) {
         t |> success(idot4_ss_pure() == int4(-36, 56, -308, 120), "pure form")
@@ -61,6 +91,9 @@ def test_lattice_idot(t : T?) {
         t |> equal(idot_ss(), -168)
         let m = idot4_us_pure()
         t |> equal(idot_us(), m.x + m.y + m.z + m.w)
+    }
+    t |> run("idot over run-time bytes is the scalar sum of products") @(t : T?) {
+        t |> equal(idot_first_mismatch(), int2(-1), "the salts of the first operands that differ")
     }
     t |> run("idot extremes do not overflow lanes") @(t : T?) {
         // most negative product set: (-128 * 127) * 16 = -260096 — far inside int32, must be exact

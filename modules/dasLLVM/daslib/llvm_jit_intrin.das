@@ -1858,6 +1858,32 @@ def private idot_wasm_simd128(var ctx : JitCtx; acc, a, b : LLVMOpaqueValue?;
     return s
 }
 
+//! one VPDPBUSD: unsigned `a` by signed `b` a byte, four products
+//! added into each of `acc`'s `lanes` int32s
+[arch(at = "../ARCHITECTURE_TARGET_FEATURES.md#idot-lowerings")]
+def private ir_dpbusd(lanes : int; acc, a, b : Ir) : Ir =>
+    intrinsic("llvm.x86.avx512.vpdpbusd.{lanes * 32}", null, [acc, a, b])
+
+[arch(at = "../ARCHITECTURE_TARGET_FEATURES.md#idot-lowerings")]
+def private idot_vnni(ctx : JitCtx; a, b : LLVMOpaqueValue?; a_unsigned : bool) : LLVMOpaqueValue? {
+    var v4i32 = ctx.types.LLVMInt4Type()
+    var res : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        var zero = ir(LLVMConstNull(v4i32))
+        var ia = ir(a)
+        var ib = ir(b)
+        var sums : Ir
+        if (a_unsigned) {
+            sums = ir_dpbusd(4, zero, ia, ib)
+        } else {
+            var bias = ir(build_const_int_splat(ctx.types.t_int8, 16, -128))
+            sums = ir_dpbusd(4, zero, ia + bias, ib) - ir_dpbusd(4, zero, bias, ib)
+        }
+        res = intrinsic("llvm.vector.reduce.add", v4i32, [sums]).v
+    }
+    return res
+}
+
 [arch(at = "../ARCHITECTURE_TARGET_FEATURES.md#idot-lowerings")]
 def intrinsic_lattice_idot(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     let aUnsigned = expr.arguments[0]._type.vectorBaseType == Type.tUInt8
@@ -1890,6 +1916,8 @@ def intrinsic_lattice_idot(var ctx : JitCtx; expr : ExprCallFunc?; arguments : a
             }
         }
     }
+    let vnni = x64_tiers(ctx.target.features).vnni256
+    return idot_vnni(ctx, arguments[0], arguments[1], aUnsigned) if (vnni)
     var prod = idot_products(ctx, expr, arguments[0], arguments[1], 0)
     let v16i32 = LLVMVectorType(ctx.types.t_int32, 16u)
     let id = intrinsic_id("llvm.vector.reduce.add")
@@ -2173,8 +2201,7 @@ def private wide_idot4(ctx : JitCtx; expr : ExprCallFunc?;
         var a = ir(arguments[first])
         var b = ir(arguments[first + 1])
         if (vnni) {
-            res = intrinsic(lanes == 8 ? "llvm.x86.avx512.vpdpbusd.256"
-                : "llvm.x86.avx512.vpdpbusd.512", null, [acc, a, b]).v
+            res = ir_dpbusd(lanes, acc, a, b).v
         } else {
             let wide = LLVMVectorType(ctx.types.t_int32, uint(lanes * 4))
             var prod = (a_unsigned ? zext(a, wide) : sext(a, wide)) * sext(b, wide)
