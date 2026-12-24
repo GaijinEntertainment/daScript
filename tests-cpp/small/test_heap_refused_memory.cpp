@@ -130,4 +130,12 @@ TEST_CASE("the persistent heaps hand a refused mark bitmap on to the collector")
     checkMarkHandsTheRefusalOn(strings, strings.*memberOf(StringHeapModel()));
 }
 
+TEST_CASE("MemoryModel serves a small block larger than its initial size") {
+    MemoryModel mm;
+    mm.setInitialSize(100);
+    CHECK(mm.allocate(192) != nullptr);
+    CHECK(mm.allocate(256) != nullptr);
+    CHECK(mm.bytesAllocated() == 448);
+}
+
 #endif

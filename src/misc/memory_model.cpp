@@ -113,7 +113,7 @@ namespace das {
             }
             // Entry count for the first chunk of this size-class. 64-bit throughout
             // (Deck::total and totalBytes are 64-bit), so no UINT32 clamp is needed.
-            return initialSize / ((uint64_t(si)+1)<<4);
+            return das::max(initialSize / ((uint64_t(si)+1)<<4), uint64_t(1));
         }
     }
 

@@ -63,3 +63,6 @@ block it was made for is a null, and nothing is counted.
 A collection needs a mark bitmap for every deck. When the system refuses one, `beforeGC` returns
 false, the heap's `mark()` hands that on, and `Context::collectHeap` returns before it marks or
 sweeps anything. The bitmaps taken before the refusal stay on their decks for the next collection.
+
+The first deck of a size class holds at least 32 slots, so an initial size smaller than one block is
+not a refusal.
