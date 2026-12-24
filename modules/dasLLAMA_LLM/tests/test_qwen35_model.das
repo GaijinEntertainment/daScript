@@ -1,23 +1,26 @@
 options gen2
 options stack = 1048576
+options _dasllama_internal = true
 
 require dastest/testing_boost public
 require dasllama/dasllama
 require dasllama_llm/dasllama_llm
-require ?das_metal qwen35/qwen35_metal
+require qwen35/qwen35
+require ?cuda dasllama/dasllama_cuda_common
 require daslib/fio
 require strings
 require daslib/jobque_boost
 require math
 
-// Qwen3.5 0.8B on Metal, driven the way the scheduler drives it. Runs when this family's folder changes; a box without the
-// file or without Metal skips it.
+// Qwen3.5 0.8B on this box's GPU, driven the way the scheduler drives it. Runs when this family's folder changes; a box without
+// the files or without a GPU the family serves skips it.
 
 let private MODELS = empty(get_env_variable("DASLLAMA_MODELS_DIR")) ? "/Users/borisbatkin/Work/llama.cpp/models" : get_env_variable("DASLLAMA_MODELS_DIR")
 let private FILES = ["Qwen3.5-0.8B-Q8_0.gguf", "Qwen3.5-0.8B-Q4_K_M.gguf"]
-let private PROMPTS = ["The capital of France is", "Once upon a time, in a small village by the sea, there lived", "def fibonacci(n):\n",
-    "The three laws of robotics are:", "Water boils at", "In 1969, the first man", "List of prime numbers: 2, 3, 5,",
-    "The three primary colours are"]
+// each goes on in one way alone, both files sure of every token of it: no kernel's rounding changes what is said
+let private PROMPTS = ["1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,", "a b c d e f g a b c d e f g a b c d e f g a b c",
+    "Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday, Monday, Tuesday, Wednesday,", "one two three one two three one two three one two",
+    "10 20 30 40 50 60 70 80 90 100 110 120", "100, 99, 98, 97, 96, 95, 94, 93,", "List of prime numbers: 2, 3, 5,", "A1 B2 C3 D4 E5 F6 G7 H8"]
 
 def private greedy(var m : LlmModel?; prompts : array<array<int64>>; steps, window : int64) : array<array<int64>> {
     var out : array<array<int64>>
@@ -52,13 +55,25 @@ def private greedy(var m : LlmModel?; prompts : array<array<int64>>; steps, wind
     return <- out
 }
 
-let private EIGHT = LlmSettings(home = "metal", ctx = 4096l, streams = 8l)
+let private HOME = home_here()
+
+def private home_here : string {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        return "metal"
+    } static_elif (typeinfo builtin_module_exists(cuda)) {
+        return cud_init() ? "cuda" : ""
+    } else {
+        return ""
+    }
+}
+
+let private EIGHT = LlmSettings(home = HOME, ctx = 4096l, streams = 8l)
 
 def private with_qwen35(t : T?; how : LlmSettings; blk : block<(var m : LlmModel?) : void>) {
     var family = find_llm_family("qwen35")
-    let paths <- [for (f in FILES); path_join(MODELS, f); where family != null && stat(path_join(MODELS, f)).is_valid]
+    let paths <- [for (f in FILES); path_join(MODELS, f); where !empty(HOME) && stat(path_join(MODELS, f)).is_valid]
     if (length(paths) < length(FILES)) {
-        t |> skip("needs Metal and {FILES} in {MODELS}")
+        t |> skip("needs Metal or CUDA, and {FILES} in {MODELS}")
         return
     }
     with_job_que() {
@@ -97,6 +112,18 @@ def test_qwen35_streams_and_windows(t : T?) {
             var inscope cut <- greedy(m, prompts, 24l, window)
             t |> equal(cut[0], together[0], "windows of {window} rows")
         }
+    }
+}
+
+[test(description = "one stream goes on right past two thousand tokens of context, where its step walks the keys another way", timeout = 120)]
+def test_qwen35_long_context(t : T?) {
+    with_qwen35(t, EIGHT) $(var m) {
+        let words & = unsafe(*(m->text()->words()))
+        let round = encode(words, " a b c d e f g", false)
+        var inscope one : array<array<int64>>
+        one |> emplace([for (i in range64(2400l)); round[i % long_length(round)]])
+        var inscope said <- greedy(m, one, 21l, 2048l)
+        t |> equal(said[0], [for (i in range64(2400l, 2421l)); round[i % long_length(round)]], "'{decode(words, said[0])}'")
     }
 }
 
@@ -304,7 +331,7 @@ def test_qwen35_checkpoints_make_room(t : T?) {
 
 [test(description = "a conversation that lost the one slot there is comes back from the extra cache and says what it says fresh, as does another on its opening", timeout = 120)]
 def test_qwen35_extra_cache(t : T?) {
-    with_qwen35(t, LlmSettings(home = "metal", ctx = 1024l, streams = 1l, extra_tokens = 2048l, checkpoints = 2l, extra_checkpoints = 4l)) $(var m) {
+    with_qwen35(t, LlmSettings(home = HOME, ctx = 1024l, streams = 1l, extra_tokens = 2048l, checkpoints = 2l, extra_checkpoints = 4l)) $(var m) {
         let words & = unsafe(*(m->text()->words()))
         var inscope opening : array<int64>
         while (long_length(opening) < 300l) {
@@ -350,12 +377,12 @@ def test_qwen35_extra_cache(t : T?) {
 [test(description = "the family refuses, with a reason, a home, a mode, a drafter and a file it does not serve")]
 def test_qwen35_refusals(t : T?) {
     var family = find_llm_family("qwen35")
-    if (family == null) {
-        t |> skip("needs Metal")
+    if (empty(HOME)) {
+        t |> skip("needs Metal or CUDA")
         return
     }
     t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "cpu")), "cpu") >= 0, "a home")
-    t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "metal", mode = "hybrid")), "hybrid") >= 0, "a mode")
-    t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "metal", drafter = "d.gguf")), "drafter") >= 0, "a drafter")
-    t |> success(find(family->refuses("no_such.gguf", LlmSettings(home = "metal")), "no_such.gguf") >= 0, "a file")
+    t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = HOME, mode = "hybrid")), "hybrid") >= 0, "a mode")
+    t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = HOME, drafter = "d.gguf")), "drafter") >= 0, "a drafter")
+    t |> success(find(family->refuses("no_such.gguf", LlmSettings(home = HOME)), "no_such.gguf") >= 0, "a file")
 }

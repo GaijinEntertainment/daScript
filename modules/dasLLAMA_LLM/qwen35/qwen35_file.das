@@ -48,12 +48,14 @@ def gate_rows(s : Qwen35Shape) : int64 => (2l * s.value_heads + 63l) / 64l * 64l
 struct Qwen35Layer {
     deltanet : bool
     decay_first : bool          //! of the two gates' weights in `v`
+    later_scale : float = 1.0   //! the later gate's own factor: `v` has the first one's
+    later : int                 //! the later gate, once `split_gates` made it a plane
     nth : int64                 //! its place among the layers of its sort
     attn_norm : int
     ffn_norm : int
     q : int                     //! a head's query, then its output gate; a deltanet's queries, keys and values
     k : int                     //! a deltanet's output gate
-    v : int                     //! a deltanet's decay and write gates
+    v : int                     //! a deltanet's decay and write gates, in the order the file has them
     o : int
     q_norm : int                //! an attention layer's alone
     k_norm : int
@@ -78,30 +80,48 @@ struct Qwen35File {
 }
 
 //! the weights of a deltanet's decay and write gates as one plane of `gate_rows`: every converter writes the two side by side
-def private gates_plane(var f : Qwen35File; var r : PlaneReader; layer : string; var decay_first : bool&) : int {
+def private read_gates(var f : Qwen35File; var r : PlaneReader; layer : string; var y : Qwen35Layer) {
     let s = f.shape
     let decay = gguf_find_tensor(r.meta, "{layer}ssm_alpha.weight")
     let write = gguf_find_tensor(r.meta, "{layer}ssm_beta.weight")
     let norm = decay >= 0 && r.meta.tensors[decay].ggml_type == GGML_TYPE_F32
     let at = plane(f.weights, r, "{layer}ssm_alpha.weight", s.value_heads, s.dim, norm)
     let to = plane(f.weights, r, "{layer}ssm_beta.weight", s.value_heads, s.dim, norm)
-    return 0 if (!empty(r.why))
+    return if (!empty(r.why))
     let a = f.weights.planes[at]
     let b = f.weights.planes[to]
     let one = uint64(ggml_type_bytes(r.meta.tensors[decay].ggml_type, a.values))
-    decay_first = a.off < b.off
+    y.v = at
+    y.decay_first = a.off < b.off
+    y.later_scale = y.decay_first ? b.scale : a.scale
     if (a.shard != b.shard || r.meta.tensors[decay].ggml_type != r.meta.tensors[write].ggml_type || a.off + one != b.off && b.off + one != a.off) {
         r.why = "{layer}ssm_alpha.weight and {layer}ssm_beta.weight do not lie side by side in one format"
-        return 0
+        return
     }
     f.weights.planes |> pop()
     var both & = unsafe(f.weights.planes[at])
     both.off = min(a.off, b.off)
+    both.scale = y.decay_first ? a.scale : b.scale
     both.values = gate_rows(s) * s.dim
     if (both.off + uint64(ggml_type_bytes(r.meta.tensors[decay].ggml_type, both.values)) > f.weights.shards[both.shard].bytes) {
         r.why = "the file ends too soon after {layer}ssm_beta.weight"
     }
-    return at
+}
+
+//! for a home that bakes the two gates apart: quantized ones become a plane each, F32 ones stay the one run their kernels read
+def split_gates(var f : Qwen35File) {
+    let values = f.shape.value_heads * f.shape.dim
+    for (y in f.layers) {
+        continue if (!y.deltanet)
+        var first & = unsafe(f.weights.planes[y.v])
+        first.values = first.norm ? 2l * values : values
+        continue if (first.norm)
+        var later = first
+        later.off += disk_bytes(first, values)
+        later.scale = y.later_scale
+        y.later = length(f.weights.planes)
+        f.weights.planes |> push(later)
+    }
 }
 
 def private read_shape(m : GGUFMeta; bytes : array<uint8> | #; var why : string&) : Qwen35Shape {
@@ -159,7 +179,7 @@ def private read_layer(var f : Qwen35File; var r : PlaneReader; l : int64) : Qwe
     if (y.deltanet) {
         y.q = plane(f.weights, r, "{b}attn_qkv.weight", conv_dim(s), s.dim)
         y.k = plane(f.weights, r, "{b}attn_gate.weight", value_dim(s), s.dim)
-        y.v = gates_plane(f, r, b, y.decay_first)
+        read_gates(f, r, b, y)
         y.o = plane(f.weights, r, "{b}ssm_out.weight", s.dim, value_dim(s))
         y.conv = plane(f.weights, r, "{b}ssm_conv1d.weight", conv_dim(s), s.taps, true)
         y.out_norm = plane(f.weights, r, "{b}ssm_norm.weight", 1l, s.state, true)
