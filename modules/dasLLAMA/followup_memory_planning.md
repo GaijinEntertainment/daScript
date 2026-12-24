@@ -16,7 +16,7 @@ storage range, a kernel class - happen only inside a live `vk_rdec_prepare`, so 
 
 ## The resident plan's desktop reserve is a fixed guess
 
-**Code:** `RDEC_OS_RESERVE`, `RDEC_OS_RESERVE_COUNTED` (`dasllama/dasllama_gpu_resident.das`).
+**Code:** `RDEC_OS_RESERVE`, `RDEC_OS_RESERVE_COUNTED` (`dasllama/dasllama_gpu_tier.das`).
 **Problem:** The plan leaves a fixed reserve for the OS, and on a card that drives a live desktop the driver pages and
 decode collapses well inside that margin.
 **Done when:** The reserve is measured on a box with a live desktop over several slacks, and the constant or a rule is
