@@ -61,7 +61,7 @@ anchor.
   leaves and the GPU fused rope-store kernels are shape-specialized deliberately, and
   single-sourcing them is generator-rail work, never a hand-merge. Float multiply order in the
   builders is contractual (parity-pinned).
-- **`dasllama_gguf.das`** - the GGUF container: KV/tensor descriptors, the byte-level reader, the mapping, the record writers and rewritten head a file written from another takes, and the load's
+- **`dasllama_gguf.das`** - the GGUF container: KV/tensor descriptors, the byte-level reader, the parts of a split model, the mapping, the record writers and rewritten head a file written from another takes, and the load's
   NextN head ask. Codecs live in `dasllama_convert`; this file finds bytes, it does not decode them.
 - **`dasllama_safetensors.das`** - the safetensors snapshot source: a checkpoint folder's header parse, and the GGUF meta it synthesizes for each family it maps - llama, qwen35, qwen35moe and qwen4exp in the MLX and the transformers layouts, the DFlash2 drafter's folder - with their tokenizer KVs (`ARCHITECTURE_ENGINE_FORMATS_MLX.md`).
 - **`dasllama_layout.das`** - disk-format -> compute-layout transforms at LOAD scope: the blob
