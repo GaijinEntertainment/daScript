@@ -197,7 +197,10 @@ Safety
 ^^^^^^^^^^^^^^^^^^^^^
 
 ``[unsafe_deref]``
-    Marks a function as allowing unsafe dereferences inside its body:
+    A dereference in the function's body skips its null check. A null pointer is then
+    undefined behavior, not a panic. The body of an ``[inline]`` function called here loses its
+    null checks too. ``hint(unsafe_range_check)`` does the same and drops the bounds checks as
+    well:
 
     .. code-block:: das
 
@@ -483,8 +486,10 @@ Markers and Hints
     ``hint(<flag> = false)`` leaves it off:
 
     - ``unsafe_range_check`` - every index expression (``a[i]``) in the function skips its
-      bounds check (interpreter and JIT). An out-of-range index then reads or writes past the
-      container.
+      bounds check (interpreter and JIT), and every dereference skips its null check, as under
+      ``[unsafe_deref]``. An out-of-range index then reads or writes past the container, and a
+      null pointer is undefined behavior. The body of an ``[inline]`` function called here
+      loses the same checks, since it becomes part of this function.
     - ``unsafe_division_check`` - every integer ``/`` and ``%`` in the function skips its
       division-by-zero and ``INT_MIN / -1`` guards (JIT). Those inputs are then undefined
       behavior in the emitted code - never a daslang panic: x86 traps the process, ARM's

@@ -387,10 +387,10 @@ namespace das
     };
 
 
-    // dummy annotation for optimization hints on functions or blocks
     struct HintFunctionAnnotation : FunctionAnnotation {
         HintFunctionAnnotation() : FunctionAnnotation("hint") { }
-        virtual bool apply(const FunctionPtr &, ModuleGroup &, AnnotationArgumentList &, string &) override {
+        virtual bool apply(const FunctionPtr & func, ModuleGroup &, AnnotationArgumentList & args, string &) override {
+            if ( args.getBoolOption("unsafe_range_check", false) ) func->unsafeDeref = true;
             return true;
         };
         virtual bool apply(ExprBlock *, ModuleGroup &, AnnotationArgumentList &, string & ) override {

@@ -71,7 +71,8 @@ operation and call families have a list of their own; none of them takes a globa
 
 ## A field read without a null check is an offset source {#unchecked-field-source}
 
-A field read through a pointer that needs no null check - the function carries `unsafe_deref` -
+A field read through a pointer that needs no null check - the function carries `unsafe_deref`
+or `hint(unsafe_range_check)` -
 and whose pointer sits in an argument or in a local is not a field node over a variable node.
 `ast_simulate.cpp` makes it the node of the offset source: `GetArgumentRefOff` and
 `GetLocalRefOff`, or their `R2V` forms when the value is read. That source is "the slot holds a

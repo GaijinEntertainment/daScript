@@ -1407,8 +1407,8 @@ class JitFrame : AstConstVisitor {
     //! compared with the array's size
     unchecked_index : bool
     vec3_ldu : bool         //! the program's setting, or the function's own hint(vec3_ldu)
-    //! the function carries [unsafe_deref]: a pointer is not compared
-    //! with null before it is used
+    //! the function carries [unsafe_deref] or hint(unsafe_range_check):
+    //! a pointer is not compared with null before it is used
     unchecked_deref : bool
     locals : int
     extra : int             //! bytes of the frame handed out by frame_bytes
@@ -3383,10 +3383,8 @@ class JitFrame : AstConstVisitor {
     def open(fun : Function?) { // nolint:STYLE037 one arm per part of the prologue
         vec3_ldu = prog.vec3_ldu
         lay_arguments(arg_slots, fun.arguments)
+        unchecked_deref = fun.flags.unsafeDeref
         for (ann in fun.annotations) {
-            if (ann.annotation.name == "unsafe_deref") {
-                unchecked_deref = true
-            }
             if (ann.annotation.name == "hint") {
                 for (arg in ann.arguments) {
                     if (arg.name == "unsafe_range_check") {

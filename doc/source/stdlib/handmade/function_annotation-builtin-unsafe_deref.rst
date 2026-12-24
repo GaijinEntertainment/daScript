@@ -1,1 +1,1 @@
-Optimization annotation that removes null-pointer checks, bounds checks on array and string indexing, and similar safety validations.
+Removes the null checks of the dereferences in the function; ``hint(unsafe_range_check)`` removes those and the bounds checks.

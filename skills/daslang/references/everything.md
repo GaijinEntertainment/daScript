@@ -236,7 +236,7 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 - `hint` - Provides optimization hints to the compiler for the annotated function via annotation arguments.
 - `_macro` - Marks a function to be executed during the macro compilation pass, similar to `[init]` but running at macro time.
 - `unsafe_when_not_clone_array` - Marks a function as unsafe to call outside of an array `clone` operation, restricting its usage context.
-- `unsafe_deref` - Optimization annotation that removes null-pointer checks, bounds checks on array and string indexing, and similar safety validations.
+- `unsafe_deref` - Removes the null checks of the dereferences in the function; `hint(unsafe_range_check)` removes those and the bounds checks.
 - `never_fast_math` - Keeps the function's floating-point arithmetic, and that of the block literals written in its body, exact under options fast_math: the LLVM tiers (JIT, LLVM-AOT, -exe) emit it without the reassoc, nsz and contract flags every other function gets.
 - `expect_any_vector` - Contract annotation restricting a function argument to accept only `das::vector` template types.
 - `builtin_array_sort` - Internal function annotation that provides the sorting implementation used by the built-in `sort` function.

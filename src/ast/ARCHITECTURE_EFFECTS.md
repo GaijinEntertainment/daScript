@@ -75,6 +75,19 @@ a null pointer is undefined behavior, not a raise); `ExprAsVariant`, `ExprAssert
 an evaluation asks, and only through `droppable`, which wants `noSideEffects` and no `mayRaise` together. CSE does not: it reuses the first
 evaluation, which still raises.
 
+## An unchecked caller covers what is spliced into it {#unchecked-splices}
+
+`hint(unsafe_range_check)` gives up a function's bounds and null checks, `[unsafe_deref]` its null
+checks, and both speak for the function as it is after inlining: the body of an `[inline]` callee
+runs in the caller with the caller's checks. The inliner copies a node with the flags its own
+function gave it, so `markUncheckedAccess` (`ast_bound_check_elision.cpp`) runs after the inliner
+and sets `noBoundCheck` and `unsafeDeref` on the nodes of such a function. The backends differ in
+what they read - the interpreter and AOT the node, the LLVM JIT the function or the node, dasAsm
+the function - and for a null check the pass makes the two say the same.
+
+The null marks reach into the function's block literals, which run on its frame, as inference
+does for the nodes the author wrote there; the bounds marks stop at a block literal.
+
 ## Loops that may not end {#loops-that-may-not-end}
 
 A loop that never ends runs forever, whether or not its body has a side effect: the interpreter

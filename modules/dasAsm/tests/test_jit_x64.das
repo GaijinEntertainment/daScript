@@ -862,6 +862,12 @@ def tree_run(var tree : Node?&; count : int) : int {
 [export, sideeffects]
 def first_x(p : Node?) : int => p.x
 
+[export, sideeffects, hint(unsafe_range_check)]
+def hinted_first_x(p : Node?) : int => p.x
+
+[export, sideeffects, hint(unsafe_range_check = false)]
+def hint_off_first_x(p : Node?) : int => p.x
+
 [export, sideeffects, hint(unsafe_range_check = false)]
 def hint_off_pick(arr : int[4]; i : int) : int => arr[i]
 
@@ -2044,6 +2050,26 @@ def test_range_hint_off(t : T?) {
     }
     t |> success(caught, "the bad index reached its check")
     unsafe(remove_jit(@@hint_off_pick))
+}
+
+[test(description = "hint(unsafe_range_check) leaves a field read with no null check, and = false keeps it")]
+def test_range_hint(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let checked <- compiled(t, ["first_x"])
+    let hinted <- compiled(t, ["hinted_first_x"])
+    t |> success(length(hinted.a.code) < length(checked.a.code), "the hinted read is shorter")
+    jit_these(t, ["hint_off_first_x"])
+    var caught = false
+    try {
+        hint_off_first_x(null)
+    } recover {
+        caught = true
+    }
+    t |> success(caught, "the null pointer reached its check")
+    unsafe(remove_jit(@@hint_off_first_x))
 }
 
 [test(description = "the treap kernel walks struct pointers, allocates nodes with new, and deletes them through a call into the interpreter")]
