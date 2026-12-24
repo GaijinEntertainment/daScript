@@ -862,6 +862,9 @@ def tree_run(var tree : Node?&; count : int) : int {
 [export, sideeffects]
 def first_x(p : Node?) : int => p.x
 
+[export, sideeffects, hint(unsafe_range_check = false)]
+def hint_off_pick(arr : int[4]; i : int) : int => arr[i]
+
 [export, sideeffects]
 def make_particle(a, b : float3; s : float) : float {
     let p = Particle(position = a * s, velocity = b)
@@ -2023,6 +2026,24 @@ def test_null_pointer(t : T?) {
     }
     t |> success(caught, "the null pointer reached the check")
     unsafe(remove_jit(@@peek_at))
+}
+
+[test(description = "hint(unsafe_range_check = false) keeps the bounds check of an element read")]
+def test_range_hint_off(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    jit_these(t, ["hint_off_pick"])
+    t |> equal(hint_off_pick(g_ints, 1), g_ints[1])
+    var caught = false
+    try {
+        hint_off_pick(g_ints, g_seven)
+    } recover {
+        caught = true
+    }
+    t |> success(caught, "the bad index reached its check")
+    unsafe(remove_jit(@@hint_off_pick))
 }
 
 [test(description = "the treap kernel walks struct pointers, allocates nodes with new, and deletes them through a call into the interpreter")]

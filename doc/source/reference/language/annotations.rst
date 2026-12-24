@@ -479,7 +479,8 @@ Markers and Hints
 
 ``[hint]``
     Carries key-value arguments for optimization hints. The compiler and the backends read
-    the keys they know and ignore the rest:
+    the keys they know and ignore the rest. A flag is on when it is named, and
+    ``hint(<flag> = false)`` leaves it off:
 
     - ``unsafe_range_check`` - every index expression (``a[i]``) in the function skips its
       bounds check (interpreter and JIT). An out-of-range index then reads or writes past the

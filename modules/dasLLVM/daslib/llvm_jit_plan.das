@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x114ul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x115ul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -208,12 +208,15 @@ var public g_jit_max_stack_size = 0u
 let public JIT_STRICT_ALIASING_ATTR = "das-strict-aliasing"
 let public JIT_NO_STRICT_ALIASING_ATTR = "das-no-strict-aliasing"
 
-//! true when `annotations` carries `[hint(<flag>)]`
+//! `[hint(<flag>)]` is on; `[hint(<flag> = false)]` is off
+def public is_hint_on(arg : AnnotationArgument) : bool => arg.basicType == Type.tBool && arg.bValue
+
+//! true when `annotations` turns `[hint(<flag>)]` on
 def public has_hint_flag(annotations : AnnotationList; flag : string) : bool {
     for (ann in annotations) {
         if (ann.annotation.name == "hint") {
             for (arg in ann.arguments) {
-                if (arg.name == flag) return true
+                if (arg.name == flag && is_hint_on(arg)) return true
             }
         }
     }

@@ -786,6 +786,9 @@ def set_mod_unchecked(a : int, b : int) {
     return r
 }
 
+[hint(unsafe_division_check = false)]
+def div_hint_off(a : int, b : int) => a / b
+
 [hint(unsafe_division_check)]
 def count_divisors(n : int) {
     var count = 0
@@ -797,7 +800,7 @@ def count_divisors(n : int) {
     return count
 }
 
-[test(description = "a function hinted unsafe_division_check divides correctly on plain values and leaves un-hinted functions beside it panicking on INT_MIN / -1")]
+[test(description = "a function hinted unsafe_division_check divides correctly on plain values and leaves an un-hinted function, or one hinted = false, panicking on INT_MIN / -1")]
 def test_unsafe_division_check(t : T?) {
     t |> run("plain values under the hint") @@(t : T?) {
         t |> equal(div_unchecked(-14, 7), -2, "-14 / 7")
@@ -815,6 +818,18 @@ def test_unsafe_division_check(t : T?) {
             panicked = true
         }
         t |> success(panicked, "an un-hinted INT_MIN / -1 beside hinted functions still panics")
+    }
+    t |> run("the hint written = false") @@(t : T?) {
+        t |> equal(div_hint_off(-14, 7), -2, "-14 / 7")
+        for (a, b in fixed_array(INT_MIN, 1), fixed_array(-1, 0)) {
+            var panicked = false
+            try {
+                feint("{div_hint_off(a, b)}")
+            } recover {
+                panicked = true
+            }
+            t |> success(panicked, "{a} / {b} panics")
+        }
     }
 }
 

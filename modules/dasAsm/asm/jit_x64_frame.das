@@ -3390,7 +3390,7 @@ class JitFrame : AstConstVisitor {
             if (ann.annotation.name == "hint") {
                 for (arg in ann.arguments) {
                     if (arg.name == "unsafe_range_check") {
-                        unchecked_index = true
+                        unchecked_index ||= arg.basicType == Type.tBool && arg.bValue
                     } elif (arg.name == "vec3_ldu") {
                         vec3_ldu = arg.bValue
                     }
