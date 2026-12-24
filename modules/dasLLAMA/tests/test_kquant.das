@@ -1260,11 +1260,22 @@ def private plane_dequant(kf : KqFmt; kq, ks : array<uint8>; rows, n : int64) : 
     return <- w
 }
 
-//! the integer-domain dot over LCG-distinct superblocks (no offset bug cancels) against the fp64 dot over the plane dequant
+//! the integer-domain dot over LCG-distinct superblocks (no offset bug cancels) against the fp64 dot over the plane dequant. The
+//! last superblock's scale row is zero, and so are bytes 4 .. 15 of superblock 1's, so a dot that does not step its scale row fails
 def private kq_dot_gate(t : T?; fmt : int; n : int64 = 512l) {
     let kf = kq_fmt_of_id(fmt, "kq_dot_gate")
     var inscope kq, ks : array<uint8>
     synth_kq_region(fmt, kq, ks, 1l, n, 0x12345u, 0u)
+    let ssb = kq_ssb(fmt)
+    let nsb = n / 256l
+    for (i in range64(ssb)) {
+        ks[(nsb - 1l) * ssb + i] = 0u8
+    }
+    if (nsb > 2l && ssb >= 16l) {
+        for (i in range64(4l, 16l)) {
+            ks[ssb + i] = 0u8
+        }
+    }
     var inscope w <- plane_dequant(kf, kq, ks, 1l, n)   // the reference weights
     var inscope x <- build_q8k_acts(1l, n, Wave(a = 1.7, fa = 0.23, b = 0.3, fb = 0.071))   // kq v2: Q8_K-form activations, all formats
     // fp64 elementwise reference over the SAME quantized activation (Q8_K form: per-256 scale)
@@ -1280,7 +1291,7 @@ def private kq_dot_gate(t : T?; fmt : int; n : int64 = 512l) {
     t |> success(abs(got - float(ref)) / denom < 1.0e-4, "kernel dot must match the fp64 plane-dequant reference")
 }
 
-[test(description = "For every superblock format at n = 512, 1024 and 3072, the integer-domain `dot_kq` over LCG-distinct superblocks lands within 1e-4 relative of an fp64 dot over the plane dequant and Q8_K activation")]
+[test(description = "For every superblock format at n = 512, 1024 and 3072, the integer-domain `dot_kq` over LCG-distinct superblocks lands within 1e-4 relative of an fp64 dot over the plane dequant and the Q8_K activation; the last superblock's scale row is zero, and from n = 1024 up a format with 16 or more scale bytes also has bytes 4 .. 15 of superblock 1's row zero")]
 def test_kq_dots(t : T?) {
     // beside 512, the 122B-class widths: 3072 (qwen35moe-122B gate/up/cls) and 1024 (its k5 down_exps)
     for (fmt in KQ_IDS) {
