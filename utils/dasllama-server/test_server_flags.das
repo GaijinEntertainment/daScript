@@ -17,6 +17,7 @@ require daslib/json_boost                               // the translate cell re
 require math
 require _server_rig
 require dasllama/dasllama_gpu_resident
+require dasllama_llm/dasllama_mem_plan                  // AUTO
 require dasllama/dasllama_llm_adapter
 require dasllama/dasllama_tokenizer   // TokKind: the marks cell's model is a vocabulary alone
 require dasllama/dasllama_image   // load_model_uncached: the product's load with no image
@@ -999,14 +1000,43 @@ def test_family_setting_refusal(t : T?) {
     for (ent, word in [ModelEntry(page_rows = 64), ModelEntry(prefix = 0)], ["page_rows", "prefix"]) {
         t |> success(find(family_setting_refusal(ent, ServerArgs(), env), "{word} is set") >= 0, "an entry's {word}: the engine's cache")
     }
-    set_cli_source("prefix_states", true)
-    t |> success(find(family_setting_refusal(m, ServerArgs(prefix_states = 8), env), "prefix_states is set") >= 0, "the flat prefix_states")
-    set_cli_source("prefix_states", false)
+    for (key in ["prefix_states", "prefix_state_mb", "page_rows", "prefix"]) {
+        set_cli_source(key, true)
+        t |> success(find(family_setting_refusal(m, ServerArgs(), env), "{key} is set") >= 0, "the flat {key}")
+        set_cli_source(key, false)
+    }
+    t |> success(find(family_setting_refusal(m, ServerArgs(flat = true), env), "flat is on") >= 0, "the flat flat")
+    for (cfg in [ServerArgs(rope_scale = 2.0), ServerArgs(yarn_orig_ctx = 8192)]) {
+        t |> success(find(family_setting_refusal(m, cfg, env), "rope_scale") >= 0, "the flat rope scale {cfg.rope_scale}, original context {cfg.yarn_orig_ctx}")
+    }
     set_cli_source("mtp", true)
     t |> success(find(family_setting_refusal(m, ServerArgs(mtp = true), env), "mtp") >= 0, "--mtp")
     t |> equal(family_setting_refusal(m, ServerArgs(mtp = false), env), "", "mtp turned off is none")
     set_cli_source("mtp", false)
-    t |> success(find(family_setting_refusal(m, ServerArgs(), RopeScalingOverride(kind = "yarn")), "rope_scaling") >= 0, "the environment's")
+    for (roped in [RopeScalingOverride(kind = "yarn"), RopeScalingOverride(scale = 2.0), RopeScalingOverride(orig_ctx = 8192l)]) {
+        t |> success(find(family_setting_refusal(m, ServerArgs(), roped), "rope_scaling") >= 0, "the environment's {roped.kind} {roped.scale} {roped.orig_ctx}")
+    }
+}
+
+[test(description = "What a family is asked for: the entry's own streams, cache and checkpoints over the flat ones, and a context nobody typed is its choice")]
+def test_family_settings(t : T?) {
+    let flat = ServerArgs(extra_cache = 9000, extra_checkpoints = 12, checkpoints = 3)
+    let a = family_settings(ModelEntry(path = "m.gguf"), flat, "cuda", 0l, 4l, "d.gguf")
+    t |> equal([a.ctx, a.streams, a.extra_tokens, a.extra_checkpoints, a.checkpoints], [AUTO, 4l, 9000l, 12l, 3l], "the flat keys")
+    t |> equal([a.home, a.drafter], ["cuda", "d.gguf"])
+    let own = ModelEntry(path = "m.gguf", streams = 2, extra_cache = 0, extra_checkpoints = 0, checkpoints = 1)
+    let b = family_settings(own, flat, "metal", 8192l, 4l, "")
+    t |> equal([b.ctx, b.streams, b.extra_tokens, b.extra_checkpoints, b.checkpoints], [8192l, 2l, 0l, 0l, 1l], "the entry's own, a zero among them")
+}
+
+[test(description = "A [[models]] entry's chunk and chunk_idle are its scheduler's, each by itself, and one it does not name is the server's")]
+def test_slot_chunks(t : T?) {
+    let flat = slot_chunks(SlotOpts())
+    for (ent, want in [ModelEntry(chunk = 24, chunk_idle = 48), ModelEntry(chunk = 24), ModelEntry(chunk_idle = 48)], [(24l, 48l), (24l, flat.idle), (flat.chunk, 48l)]) {
+        let got = slot_chunks(boot_slot_opts(ent))
+        t |> equal([got.chunk, got.idle], [want._0, want._1], "chunk {ent.chunk}, chunk_idle {ent.chunk_idle}")
+    }
+    t |> success(flat.chunk != 24l && flat.idle != 48l, "the control: the server's own are others")
 }
 
 [test(description = "`family` is a config key and a [[models]] key: both read off the TOML and show on the GET /config surface, and a name this build has no family for is refused by name")]

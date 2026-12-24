@@ -9,6 +9,7 @@ require ../../modules/dasLLAMA_LLM/tests/_fake_llm.das
 require _server_rig
 require dasllama/dasllama
 require dashv/dashv_boost
+require openai/openai_common   // post_json
 require daslib/jobque_boost
 require daslib/json_boost
 require daslib/strings_boost
@@ -21,15 +22,16 @@ require daslib/fio
 
 let TEST_PORT = 18250
 
-def private with_fake_server(port : int; recurrent : bool; depth : int64; ctx : int64; blk : block<(base_url : string) : void>) : bool {
+def private with_fake_server(port : int; recurrent : bool; depth : int64; ctx : int64; holds_all : bool; blk : block<(base_url : string) : void>) : bool {
     var ready = false
     with_job_status(1) $(finished) {
         new_thread() @() {
             var shell = Model()   // no words in it: the server renders with the served model's own
             shell.config.seq_len = ctx
             shell.config.dim = 8l
-            set_model(shell, "fake", new FakeModel(recurrent = recurrent, depth = depth, from = FAKE_WORDS, ctx = ctx, pause_ms = 2u))
+            set_model(shell, "fake", new FakeModel(recurrent = recurrent, depth = depth, from = FAKE_WORDS, ctx = ctx, pause_ms = 2u, holds_all = holds_all), SlotOpts(chunk = 24l))
             set_default_max_tokens(4l)
+            set_slot_save_path(".")     // with no folder the slot routes answer 501 and never ask the model; the fake writes nothing
             run_server(port)
             finished |> notify_and_release
         }
@@ -214,6 +216,7 @@ def private fake_together(t : T?; base_url : string) {
             var err = ""
             var js = read_json(string(resp.body), err)
             t |> equal(js?["peak_active"] ?? 0l, 4l, "the control: every stream ran beside the others")
+            t |> equal(js?["chunk_tokens"] ?? 0l, 24l, "the model's own chunk, not the server's")
             unsafe {
                 delete js
             }
@@ -265,10 +268,35 @@ def private fake_one_by_one(t : T?; base_url : string; words : ModelText) {
     }
 }
 
-[test(description = "The whole server over the fake model, no model file: chats, twelve clients at once, streaming, stop strings, a refused prompt and a dropped cache each give the reply a client computes for its own prompt, and the text routes its tokens, on a model that resumes anywhere and on one that drafts and resumes at checkpoints", timeout = 300, standalone = "a CI target runs it under the JIT, where the folder's other server tests need a model file")]
+//! routes a family's model has no answer for say so, and the next chat is served
+def private fake_other_routes(t : T?; base_url : string) {
+    for (route, body, word in ["/v1/embeddings", "/slots/0?action=save"], ["\{\"input\":\"hello\"}", "\{\"filename\":\"kept\"}"], ["makes no embeddings", "context file"]) {
+        let got = openai_client(base_url) |> post_json(route, body)
+        t |> equal(got.status, 400, "{route}: {got.body}")
+        t |> success(find(got.body, word) >= 0, "{route}: {got.body}")
+    }
+    t |> equal(ask(base_url, "/v1/completions", "\{\"prompt\":\"Go on.\",\"max_tokens\":2}").status, 200)
+}
+
+[test(description = "A reply the model could not give ends with its reason: status 503 on a plain request, an error event and the closing mark on a streamed one")]
+def test_fake_server_unserved(t : T?) {
+    let ready = with_fake_server(TEST_PORT + 2, false, 1l, 4096l, true) $(base_url) {
+        let open = "\{\"prompt\":\"Say something.\",\"max_tokens\":4"
+        let client = openai_client(base_url)
+        let plain = client |> post_json("/v1/completions", "{open}}")
+        t |> equal(plain.status, 503, plain.body)
+        t |> success(find(plain.body, "the model says it holds") >= 0, plain.body)
+        let streamed = client |> post_json("/v1/completions", "{open},\"stream\":true}")
+        var inscope lines <- sse_datas(streamed.body)
+        t |> success(length(lines) == 2 && find(lines[0], "the model says it holds") >= 0 && lines[1] == "[DONE]", streamed.body)
+    }
+    t |> success(ready, "the server came up")
+}
+
+[test(description = "The whole server over the fake model, no model file: chats, twelve clients at once, streaming, stop strings, a refused prompt and a dropped cache each give the reply a client computes for its own prompt, the text routes its tokens, and the routes a family has no answer for a refusal, on a model that resumes anywhere and on one that drafts and resumes at checkpoints", timeout = 300, standalone = "a CI target runs it under the JIT, where the folder's other server tests need a model file")]
 def test_fake_server(t : T?) {
     for (hard in [false, true]) {
-        let ready = with_fake_server(TEST_PORT + (hard ? 1 : 0), hard, hard ? 4l : 1l, 4096l) $(base_url) {
+        let ready = with_fake_server(TEST_PORT + (hard ? 1 : 0), hard, hard ? 4l : 1l, 4096l, false) $(base_url) {
             var words <- fake_words()
             fake_chat(t, base_url, words, hard ? "drafted, at checkpoints" : "plain")
             t |> run("twelve clients{hard ? ", drafted and at checkpoints" : ""}") @(t : T?) {
@@ -278,6 +306,7 @@ def test_fake_server(t : T?) {
             fake_tokenize(t, base_url, words)
             fake_template(t, base_url, words)
             fake_text_refusals(t, base_url)
+            fake_other_routes(t, base_url)
             delete words
         }
         t |> success(ready, "the server came up")
