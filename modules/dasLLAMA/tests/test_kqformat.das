@@ -19,6 +19,8 @@ require dasllama/dasllama_load   // conv_row_name - the load report row a conver
 require dasllama/dasllama_layout   // metal_kq_scale_form - the scale plane's device form and its size
 require strings
 require dasllama/dasllama_gemm_schema   // the int-id delegation under test
+require dasllama/dasllama_gpu_math   // ue4m3_half_f32 - the word the nv4 dot's scale decode answers to
+require daslib/math_bits
 require ?vulkan dasllama/dasllama_vulkan_common   // DAT_KEY_FMTS, the decode block's layer-key radix
 require daslib/enum_trait   // the radix guard walks the whole KqFmt enum
 require daslib/rtti   // this_context().last_exception: a refusal read as text
@@ -1023,5 +1025,52 @@ def test_k4_sc_mn_words(t : T?) {
         for (one, zero in ones, zeros) {
             t |> success(one == 255 && zero == 255, "the blocks take each bit both ways")
         }
+    }
+}
+
+//! every UE4M3 code under each of a superblock's sixteen sub-blocks through the disk-order nv4 dot. That sub-block alone has
+//! nonzero weights (6.0, 12 in the doubled lattice) and x is all 127, so the dot is ue4m3_half_f32(code) x 12 x 16 x 127 exactly;
+//! the other scales hold the next code. Answers the (sub-block, code) pairs off the word of the code `shift` past: how many, the first
+def private nv4_dot_ue4m3_code_misses(shift : int) : tuple<count : int; first : int2> {
+    let n = 256l
+    var xq : int8[256]
+    for (v in xq) {
+        v = int8(127)
+    }
+    var xs = fixed_array(1.0)
+    var xbs : int[16]
+    var miss = (count = 0, first = int2(-1))
+    for (sub in range(16)) {
+        var kq : uint8[128]
+        for (i in range(16)) {
+            kq[sub / 2 * 16 + i] = uint8(sub % 2 == 0 ? 0x07 : 0x70)
+        }
+        for (r in range(128)) {
+            var ks : uint8[16]
+            for (s, at in ks, count()) {
+                s = uint8(at == sub ? r : (r + 1) & 127)
+            }
+            var got : float
+            unsafe {
+                got = dot_kq(addr(kq[0]), addr(ks[0]), addr(xq[0]), addr(xs[0]), addr(xbs[0]), n, KqTag_nv4())
+            }
+            let want = ue4m3_half_f32(uint((r + shift) & 127)) * (12.0 * 16.0 * 127.0)
+            if (float_bits_to_uint(got) != float_bits_to_uint(want)) {
+                miss.first = miss.count == 0 ? int2(sub, r) : miss.first
+                miss.count++
+            }
+        }
+    }
+    return miss
+}
+
+[test(description = "The disk-order nv4 row dot decodes each of the 128 UE4M3 scale codes, subnormals and the NaN code included, to `ue4m3_half_f32`'s exact float word under each of a superblock's sixteen sub-blocks; held to the next code's word every pair misses but the NaN code's, whose next reads the same zero")]
+def test_nv4_dot_ue4m3_codes(t : T?) {
+    t |> run("dot_kq on nv4: every UE4M3 scale code under every sub-block decodes to ue4m3_half_f32's word") @(t : T?) {
+        let miss = nv4_dot_ue4m3_code_misses(0)
+        t |> equal(miss.count, 0, "16 sub-blocks x 128 codes off the word; the first (sub-block, code) is {miss.first}")
+    }
+    t |> run("the compare reds on the word of the next code") @(t : T?) {
+        t |> equal(nv4_dot_ue4m3_code_misses(1).count, 16 * 127, "every code but the NaN code, which reads code 0's zero")
     }
 }

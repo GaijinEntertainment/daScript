@@ -20,6 +20,9 @@ half (`ue4m3_half_f32`), the halving compensating the doubling. The GGUF reader 
 The disk-order dot (`dot_kq`) takes two exact int dots a 32-block, one over the low 16 and one over the
 high 16. It folds each by its own sub-block scale into one float a superblock, then multiplies by the
 Q8_K scale: q40's per-block fold order over two scales. The codes are signed, so no bsum term enters.
+It decodes a superblock's sixteen scale bytes as two eight-lane vectors with `sb_ue4m3_halves`, as the stamped
+kernels do. It does not call `ue4m3_half_f32`, which sits in the shaders' helper module: the split-module JIT
+cannot inline a call into another module (`ARCHITECTURE_CPU_KERNELS.md#jit-partition-inlining`).
 
 The grp<mr> repack keeps q40's plane shapes: the k4 nibble tiling as a column gather, and the scale row
 interleaved per block as [blk 0..7][mr x (low, high) UE4M3 byte pair], the pair sitting where q40 carries

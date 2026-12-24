@@ -9,7 +9,8 @@ require dasllama/dasllama_math       // KernelBackend + register_kernel_backend 
 require dasllama/dasllama_tune       // [tuned]: reconstitute dot_q8q8 from its template with per-box loop hints
 require dasllama/dasllama_tune_scope  // nolint:STYLE030 — the dasllama [tune_scope] must be on the AST before this module's [tuned] kernels pick their perms
 require dasllama/dasllama_gemm_schema  // kq_qsb/kq_ssb — the fmt-id kq plane strides
-require dasllama/dasllama_gpu_math    // ue4m3_half_f32 - the nv4 sub-block scale's one decode
+require dasllama/dasllama_gemm_rows_sb  // sb_ue4m3_halves - an nv4 superblock's scales decoded as vectors
+require dasllama/dasllama_gpu_math    // ue4m3_half_f32 - one nv4 sub-block scale's scalar decode
 require daslib/f16_cvt               // wscale_f16 - the binary16 weight-scale plane widens in-loop
 require daslib/jobque_boost public   // parallel_for / notify_and_release (the kernels expand parallel_for)
 require dasllama/dasllama_par        // maybe_parallel_for
@@ -566,21 +567,20 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
     let lut = mx4_lut()
     var acc = 0.0
     unsafe {
+        let lutv = addr<byte16 const?>(lut[0])[0]
         for (sb in range64(n / 256l)) {
-            let kqo = sb * 128l
-            let kso = sb * 16l
+            let qv = reinterpret<ubyte16 const?>(kqrow + sb * NV4_QSB)
+            let av = reinterpret<byte16 const?>(xqp + sb * KQ_SB_ELEMS)
+            let sb_ks = ksrow + sb * NV4_SSB
+            var sc : float[16]
+            vstore(addr(sc[0]), sb_ue4m3_halves(reinterpret<vint8>(vuint8(vload(sb_ks, type<ubyte8>))), type<vfloat8>))
+            vstore(addr(sc[8]), sb_ue4m3_halves(reinterpret<vint8>(vuint8(vload(sb_ks + 8l, type<ubyte8>))), type<vfloat8>))
             var facc = 0.0
             for (blk in range64(8l)) {
-                let qb = kqo + 16l * blk
-                let ab = (sb * 8l + blk) * 32l
-                var ilo = 0
-                var ihi = 0
-                for (l in range64(16l)) {
-                    let q = int(kqrow[qb + l])
-                    ilo += int(lut[q & 15]) * int(xqp[ab + l])
-                    ihi += int(lut[q >> 4]) * int(xqp[ab + 16l + l])
-                }
-                facc += float(ilo) * ue4m3_half_f32(uint(ksrow[kso + 2l * blk])) + float(ihi) * ue4m3_half_f32(uint(ksrow[kso + 2l * blk + 1l]))
+                let nib = qv[blk]
+                let ilo = idot(shuffle(lutv, nib), av[2l * blk])
+                let ihi = idot(shuffle(lutv, nib >> 4), av[2l * blk + 1l])
+                facc += float(ilo) * sc[2l * blk] + float(ihi) * sc[2l * blk + 1l]
             }
             acc += facc * xsp[sb]
         }

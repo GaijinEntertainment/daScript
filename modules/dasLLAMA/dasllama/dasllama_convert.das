@@ -13,7 +13,7 @@ require dasllama/dasllama_math       // get_dispatch_lanes — the requant wrapp
 require dasllama/dasllama_math_default   // dequant_kq_row_grp - the repacked plane's group gather behind kq_plane_row_f32
 require dasllama/dasllama_kqformat public   // KqFmt + the plane stride truth (K4_QSB et al.) — re-exported down the gguf chain
 require dasllama/dasllama_gemm_schema   // Q8_BLOCK_ELEMS / Q8_BLOCK_BYTES: the interleaved Q8_0 block walk
-require dasllama/dasllama_gpu_math   // ue4m3_half_f32 - the nv4 sub-block scale's one decode, shared with the kernel homes
+require dasllama/dasllama_gpu_math   // ue4m3_half_f32 - one nv4 sub-block scale's scalar decode, shared with the grp row dequant
 require dasllama/dasllama_tune       // [tuned]: the f16 row converts carry per-box loop hints
 require daslib/array_boost  // nolint:STYLE030 — temp_array is a [template] the rule misses
 require dasllama/dasllama_tune_scope  // nolint:STYLE030 — the dasllama [tune_scope] must be on the AST before this module's [tuned] kernels pick their perms
