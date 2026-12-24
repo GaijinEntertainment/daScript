@@ -1073,6 +1073,36 @@ def test_lr1_too_large_grammar_is_refused(t : T?) {
     }
 }
 
+[test(description = "A table larger than the default max_unreserved_size builds and reads its sentence: 4201 states by as many action columns, and over bytes by as many rules")]
+def test_lr1_tables_past_the_unreserved_size(t : T?) {
+    let n = 4201
+    for (over_terms in [true, false]) {
+        var gb : GrammarBuilder
+        let s = rule_id(gb, "s")
+        for (i in range(n - 1)) {
+            if (over_terms) {
+                term_id(gb, "t{i}")
+            } else {
+                rule_id(gb, "r{i}")
+            }
+        }
+        var rhs <- [for (_i in range(n - 2)); over_terms ? sym_term(0) : sym_byte('x')]
+        add_production(gb, s, rhs)
+        var inscope g <- build_grammar(gb, s)
+        t |> equal(g.err, "")
+        t |> equal(g.nstates, n)
+        let cells = over_terms ? long_length(g.action) : long_length(g.goto_nt)
+        t |> success(cells * 4l > 67108864l, "{cells} cells take more than 64 MB")
+        var st <- lr_start(g)
+        var fed = 0
+        while (over_terms ? lr_step_term(g, st, 0) : lr_step(g, st, uint8('x'))) {
+            fed++
+        }
+        t |> equal(fed, n - 2)
+        t |> success(lr_at_end(g, st), "the sentence is complete")
+    }
+}
+
 [test(description = "`err_rule` names the reachable rule that derives no terminal string, over declared terminals and over bytes, and is empty when a grammar text is refused for another reason")]
 def test_lr1_err_rule(t : T?) {
     for (over_terms in [true, false]) {
