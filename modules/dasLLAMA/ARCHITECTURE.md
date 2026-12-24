@@ -54,7 +54,7 @@ any sibling companion that sends a reader to it.
 - `ARCHITECTURE_ENGINE_FORMATS_MLX.md` - a safetensors snapshot directory as a synthesized GGUF meta (`#mlx-snapshot-source`), the routed (`#mlx-moe-snapshot`) and qwen4_exp (`#mlx-qwen4exp-snapshot`) snapshot families, the affine members' planes (`#mlx-affine-planes`) and their Metal forms (`#mlx-metal-forms`).
 - `ARCHITECTURE_ENGINE_FORMATS_TERMS.md` - the weight-format terms: a site, a lever and a converted
   copy (`ARCHITECTURE_ENGINE_FORMATS_TERMS.md#kq-format-terms`), the served form (`#served-form`), a member set's width (`#kq-member-set`).
-- `ARCHITECTURE_GPU.md` - the GPU backend role table (`ARCHITECTURE_GPU.md#gpu-backends`).
+- `ARCHITECTURE_GPU.md` - the GPU backend role table (`ARCHITECTURE_GPU.md#gpu-backends`): the `dasllama_<metal|vulkan|cuda|gpu>_*` files.
 - `ARCHITECTURE_GPU_METAL_LIFECYCLE.md` - the Metal family's shared device and queue, its PSO sets, device memory, race
   code and decline reasons (`ARCHITECTURE_GPU_METAL_LIFECYCLE.md#metal-family-lifecycle`).
 - `ARCHITECTURE_GPU_ASYMMETRIES.md` - the closed list of the allowed asymmetries between the

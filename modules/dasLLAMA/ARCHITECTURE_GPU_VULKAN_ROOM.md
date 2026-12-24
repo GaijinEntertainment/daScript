@@ -5,8 +5,8 @@ what the residency plan of `ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan` 
 shares itself with a desktop: the room the OS reports and the headroom where none does, the two guards
 that stand whatever the plan decided, and the two allocation shapes the Windows memory manager pages out
 from under a running model - the priority tag and the mapped memory type - both opt-ins, the
-per-call buffers the mapped type never serves, and the carve-out of an AMD integrated device that the
-weight slabs keep out of (`#vk-carve-out`). A rate in this document is a `benchmarks/lcpp_bench.das` reading
+per-call buffers the mapped type never serves, the carve-out of an AMD integrated device that the
+weight slabs keep out of (`#vk-carve-out`), and whose each allocation is (`#vk-owners`). A rate in this document is a `benchmarks/lcpp_bench.das` reading
 (`-jit`, `DASLLAMA_IMAGE=0`, `DASLLAMA_GPU=1`, 16 threads) on the zen2 box's RTX 5060 Ti
 16 GB, driver 616.56, where its sentence names no other box; the carve-out's readings are a Radeon 780M's.
 
@@ -151,3 +151,17 @@ device whose kernel driver reports a carve-out of 512 MB or less - `mem_info_vra
 the card's sysfs folder, matched by PCI vendor and device id - the case that is measured; no other
 vendor, no discrete card and no box without the counter (another OS, another driver) is touched.
 `DASLLAMA_VK_CARVE_OUT_WEIGHTS` pins the answer on any integrated device.
+
+### Every allocation has an owner, and a drop takes one owner's {#vk-owners}
+
+A buffer, its bytes, a descriptor set with its region bits and its place in the set cache, the pools the sets come from
+and the grid formats' codebook buffer belong to one model: the tier's own, or a `dasLLAMA_LLM` family's. An owner's
+records are a `VkOwned`. The allocation calls take no owner: they write the records in `g_gpu` (and
+`g_vkd_set_cache`, `g_set_bits`), and `vk_as` puts an owner's records there for the length of a block, the ones that
+stood there set aside. Outside every block they are the tier's own.
+
+So `vk_drop_model_state` frees the tier's own model while a family's streams go on, its recorded commands bound to sets
+no pool reset touched, and `vk_drop_owner` takes a family's model away - buffers, sets and pools - with nothing left
+behind for the next load to add to. A family's kit (`VulKit.own`) makes the owner and drops it. The commands a
+family records are its own to free (`alloc_transient_cmd`); the staging buffer, the fence, the queues and the
+pipelines are the context's and serve every owner. The context's shutdown frees what each owner still has.

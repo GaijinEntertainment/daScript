@@ -142,6 +142,24 @@ class VkDispatch : AstStructureAnnotation {
     fam_count : table<string; int>   // "{module}`{family}" -> next ordinal
     seen_ord : table<string; int>    // "{module}`{name}" -> assigned ordinal
 
+    //! seat_<family>(at): the family's set over a seat a binding, each its buffer's stretch from any aligned byte
+    def seats_surface(at : LineInfo; scan : LensScan; gname : string; nb : int; var errors : das_string) : bool {
+        var ws = new ExprCall(at = at, name := "vkd_seat_set")
+        ws.arguments |> emplace_new <| mk_gvar(at, gname)
+        ws.arguments |> emplace_new <| new ExprConstString(at = at, value := scan.family)
+        ws.arguments |> emplace_new <| mk_gvar(at, "at")
+        var body <- array<ExpressionPtr>(new ExprReturn(at = at, subexpr = ws))
+        var at_t = make_fixed_array_type(nb, mk_alias_t(at, "RailBuf", false))
+        at_t.flags.constant = true
+        let ok = add_generated(at, "seat_{scan.family}", mk_alias_t(at, "VkDescriptorSet", false), body) $(var fn : Function?) {
+            fn.arguments |> emplace_new <| new Variable(at = at, name := "at", _type = at_t)
+        }
+        if (!ok) {
+            errors := "[vk_dispatch] {scan.base}: failed to add seat_{scan.family}"
+        }
+        return ok
+    }
+
     def override apply(var st : StructurePtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool {   // nolint:STYLE038 — flat emit table
         let at = st.at
         var scan <- lens_scan(st, args, VK_WORDS, fam_count, seen_ord, errors)
@@ -231,6 +249,8 @@ class VkDispatch : AstStructureAnnotation {
                 return false
             }
         }
+
+        return false if (scan.ord == 0 && !seats_surface(at, scan, gname, nb, errors))
 
         // enc_<base>(raw, h, set_, pc, params...) — push + hazard dispatch
         {

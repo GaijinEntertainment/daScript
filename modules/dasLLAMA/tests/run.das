@@ -143,7 +143,7 @@ def suite_files(name : string) : array<string> {   // nolint:STYLE038 - a flat s
                     "modules/dasLLAMA/tests/test_vulkan_kernels_attn.das",
                     "modules/dasLLAMA/tests/test_vulkan_kernels_gemm.das",
                     "modules/dasLLAMA/tests/test_vulkan_moe_cm2.das",
-                    "modules/dasLLAMA/tests/test_cuda_kernels.das", "modules/dasLLAMA/tests/test_cuda_mul.das",
+                    "modules/dasLLAMA/tests/test_cuda_kernels.das", "modules/dasLLAMA/tests/test_cuda_mul.das", "modules/dasLLAMA/tests/test_vulkan_mul.das",
                     "modules/dasLLAMA/tests/test_metal_mul.das", "modules/dasLLAMA/tests/test_weight_image.das" ]
     } elif (name == "image") {
         return <- [ "modules/dasLLAMA/tests/test_model_image.das" ]
@@ -390,7 +390,7 @@ def area_tests(area : string) : array<string> {
                     "test_plane.das", "test_ple_check.das", "test_prefill.das", "test_prefill_cpu_kernels.das",
                     "test_q8q8_family.das", "test_qwen4exp.das",
                     "test_repack.das", "test_rope.das", "test_rope_apply.das",
-                    "test_sampling.das", "test_cuda_kernels.das", "test_cuda_mul.das", "test_metal_mul.das", "test_weight_image.das",
+                    "test_sampling.das", "test_cuda_kernels.das", "test_cuda_mul.das", "test_vulkan_mul.das", "test_metal_mul.das", "test_weight_image.das",
                     "test_scheduler.das", "test_think_split.das", "test_tokenizer.das",
                     "test_tool_formats.das", "test_tts_textnorm.das", "test_vulkan_host_twin.das", "test_vulkan_kernels.das", "test_vulkan_kernels_attn.das", "test_vulkan_kernels_gemm.das", "test_vulkan_kv_codec_kernels.das",
                     "test_vulkan_mint.das", "test_cuda_mint.das", "test_vulkan_moe_cm2.das", "test_vulkan_tier.das", "test_vulkan_shared_device.das",
@@ -433,7 +433,7 @@ let MODULE_AREAS <- {
     "dasllama_cuda_tower_seat" => "audio,vision,tts",   // every CUDA tower seat's plumbing: the knob, the counters, the resident
     "dasllama_cuda_tower_audio" => "audio",   // the audio seats under the CUDA ask, a family's row the home it serves on
     "dasllama_tower_flavor" => "audio,vision",   // the families' flavor records and registrants
-    "dasllama_gpu_rail" => "audio,vision,tts",   // the tower rail's roles and the rail modules: every chain body both discrete homes serve dispatches through them
+    "dasllama_gpu_rail" => "audio,vision,tts,llm",   // the tower rail's roles and the rail modules: every chain body both discrete homes serve dispatches through them, and the Vulkan multiply
     "dasllama_vulkan_rail" => "audio,vision,tts", "dasllama_cuda_rail" => "audio,vision,tts", "dasllama_tower_rail" => "audio,vision,tts",
     "dasllama_tower_chains" => "audio,vision,tts",
     "dasllama_tower_chains_g4a" => "audio", "dasllama_cuda_tower_g4a" => "audio",   // the spectral fronts', gemma4a's, qwen3a's front and the VAD's chains, and their CUDA seats
@@ -471,7 +471,7 @@ let MODULE_AREAS <- {
     "dasllama_arch_qwen3moe" => "llm,vision,audio", "dasllama_attn_prefill" => "llm", "dasllama_batch" => "llm",
     "dasllama_bpe" => "llm", "dasllama_safetensors" => "llm", "dasllama_gpu_resident" => "llm,audio,vision", "dasllama_gpu_tier" => "llm",
     "dasllama_weight_file" => "llm", "dasllama_metal_memory" => "llm", "dasllama_metal_weight_image" => "llm",
-    "dasllama_weight_image" => "llm", "dasllama_cuda_weight_image" => "llm", "dasllama_cuda_mul" => "llm", "dasllama_cuda_pick" => "llm", "dasllama_gpu_planes" => "llm",
+    "dasllama_weight_image" => "llm", "dasllama_cuda_weight_image" => "llm", "dasllama_cuda_mul" => "llm", "dasllama_cuda_pick" => "llm", "dasllama_gpu_planes" => "llm", "dasllama_vulkan_mul" => "llm", "dasllama_vulkan_weight_image" => "llm",
     "dasllama_metal_mul" => "llm", "dasllama_metal_pick" => "llm", "dasllama_metal_formats" => "llm", "dasllama_metal_kernel_table" => "llm",
     "dasllama_kv_dtype" => "llm", "dasllama_metal_decode" => "llm", "dasllama_metal_mtp_gemma" => "llm",
     "dasllama_dflash" => "llm", "dasllama_metal_dflash" => "llm", "dasllama_vulkan_dflash" => "llm", "dasllama_cuda_dflash" => "llm",
@@ -563,7 +563,10 @@ let MODULE_WITNESSES <- {
     "dasllama_weight_file" => "test_weight_image.das", "dasllama_metal_weight_image" => "test_weight_image.das",
     "dasllama_metal_memory" => "test_weight_image.das", "dasllama_weight_image" => "test_weight_image.das",
     "dasllama_cuda_weight_image" => "test_weight_image.das",
-    "dasllama_cuda_mul" => "test_cuda_mul.das", "dasllama_cuda_pick" => "test_cuda_mul.das", "dasllama_gpu_planes" => "test_cuda_mul.das",
+    "dasllama_cuda_mul" => "test_cuda_mul.das", "dasllama_cuda_pick" => "test_cuda_mul.das",
+    "dasllama_gpu_rail" => "test_vulkan_mul.das",
+    "dasllama_gpu_planes" => "test_cuda_mul.das,test_vulkan_mul.das,test_weight_image.das",
+    "dasllama_vulkan_mul" => "test_vulkan_mul.das,test_weight_image.das", "dasllama_vulkan_weight_image" => "test_weight_image.das",
     "dasllama_metal_mul" => "test_metal_mul.das", "dasllama_metal_pick" => "test_metal_mul.das",
     "dasllama_metal_formats" => "test_metal_mul.das", "dasllama_metal_kernel_table" => "test_metal_mul.das",
     "dasllama_batch" => "test_batch_decode.das,test_matmul_batch.das,test_gpu_resident_llama.das",

@@ -101,10 +101,10 @@ fat start and the mint run it under the CUDA ask (`dasllama_cuda_knee_race`), th
 `cud_split_k_tgs`. The cells are `test_cud_q8_cm2s_split`, `test_cud_cm2s_short_split_family` (every per-format tile row's s
 column split at 31 rows) and `test_cud_short_window_pick` in `tests/test_cuda_kernels.das`.
 
-**The f16 feed admits q8 and every kq superblock format** (`kq_sb`) - the set the cm2 decode
+**The f16 feed admits q8, every kq superblock format (`kq_sb`) and the per-32 ones (`kq_block32`)** - the set the cm2 decode
 callbacks cover (`ARCHITECTURE_GPU_SHARED_GEMM.md#cm2-decode-16bit-lanes`) - and each (format, tile) pair has ONE stamped class, reached through
-one dispatcher per stage (`cm2_cls_ensure`, `cm2_cls_set`, `cm2_cls_enc`), all three keyed on the
-same `(fmt, ml)` pair, so the pipeline a role ensures, the set it binds and the kernel it encodes
+one dispatcher per stage (`cm2_cls_ensure`, `cm2_cls_seat`, `cm2_cls_enc`), all three keyed on the
+same `(fmt, tc)` pair, so the pipeline a role ensures, the set it binds and the kernel it encodes
 are one class; the per-format arm of `harness/vk_gemm_probe.das` drives the same ladders, so a
 probe row times the class the driver serves. The decode GEMV keeps its quant chains, whatever the feed format.
 

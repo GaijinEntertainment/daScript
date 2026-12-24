@@ -316,7 +316,8 @@ var private GPU_ROLES_METAL <- {
 
 var private GPU_ROLES_VULKAN <- {
     "tts",
-    "classes", "classes_dflash", "common", "decode", "prefill", "seams", "dispatch", "tower", "asr_dec", "nmt", "mtp_gemma", "dflash", "rail"
+    "classes", "classes_dflash", "common", "decode", "prefill", "seams", "dispatch", "tower", "asr_dec", "nmt", "mtp_gemma", "dflash", "rail",
+    "mul", "weight_image"
 }
 
 var private GPU_ROLES_CUDA <- {
@@ -1975,10 +1976,10 @@ def private kqformat_cm2e_aliases : array<string> => let_words(KQ_FORMAT, "KQ_CM
 //! template behind the skip, and the format panics at its first dispatch of the tile
 def private check_cm2_live_ladder(trio : LadderTrio; templates : array<string>) {
     var inscope ladders <- function_bodies(VK_CLASSES) $(header) {
-        return header |> starts_with("def cm2_cls_ensure") || header |> starts_with("def cm2_cls_set") || header |> starts_with("def cm2_cls_enc")
+        return header |> starts_with("def cm2_cls_ensure") || header |> starts_with("def cm2_cls_seat") || header |> starts_with("def cm2_cls_enc")
     }
     if (length(ladders) != 3) {
-        gate_finding(VK_CLASSES, "found {length(ladders)} of the three `cm2_cls_ensure` / `cm2_cls_set` / `cm2_cls_enc` ladders - keep the spelling or move this check with it")
+        gate_finding(VK_CLASSES, "found {length(ladders)} of the three `cm2_cls_ensure` / `cm2_cls_seat` / `cm2_cls_enc` ladders - keep the spelling or move this check with it")
         return
     }
     for (f in ladders) {

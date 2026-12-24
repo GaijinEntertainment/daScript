@@ -32,7 +32,7 @@ require dasllama/dasllama_env   // set_pf_window_rows_pin: the file's 512-row wi
 require dasllama/dasllama_gpu_resident   // moe_gpu_resident_active: did the whole-model driver take the hybrid
 require dasllama/dasllama_kv_dtype   // KVDtype: the codec forms' mirror asks
 require ?vulkan dasllama/dasllama_vulkan_common   // the resolved coopmat mode and the kernel census, DN_WINDOW, where the module exists
-require ?vulkan dasllama/dasllama_vulkan_prefill   // pf_f16_feed: the feed admission the driver acts on
+require ?vulkan dasllama/dasllama_vulkan_classes   // pf_f16_feed: the feed admission the driver acts on
 require ?vulkan dasllama/dasllama_vulkan_decode   // vk_rdec_head_embed_gathered: the head's rows gathered off their ids
 require ?cuda dasllama/dasllama_cuda_decode   // CUDA_MMQ_WINNERS / CUDA_MMQ_OFF: the NVFP4 cells' named routes
 require ?cuda _cuda_feed   // fp4_rung_why, cuda_mmq_name: the CUDA home's FP4 cells

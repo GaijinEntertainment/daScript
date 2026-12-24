@@ -43,15 +43,6 @@ let private PF_ROLES = 20l   // quant_xb q k v rope attn quant_at wo addr_ffn qu
 
 var private @scratch g_pf_ids_stage : array<uint>
 
-//! whether the prefill's f16 feed admits a plane of format `f` on the armed coopmat mode - the tests read the same answer the driver acts on
-[arch(at="../ARCHITECTURE_RUNTIME.md#activation-scale-lattice")]
-def public pf_f16_feed(f : int) : bool {
-    if (g_gpu.coopmat_mode == COOPMAT_CM2) {
-        return f == int(KqFmt.q8) || kq_block32(f) || kq_sb(f)
-    }
-    return g_gpu.coopmat_mode == COOPMAT_MM && (kq_sb(f) || f == int(KqFmt.q8) || kq_block32(f)) && khr_kq_tile_on()
-}
-
 [arch(at="../ARCHITECTURE_RUNTIME.md#activation-scale-lattice")]
 def private pf_qkv6(l : int64) : bool => qkv6_of(g_rd.layers[l])
 [arch(at="../ARCHITECTURE_RUNTIME.md#activation-scale-lattice")]
@@ -1611,7 +1602,7 @@ def private pf_setup {
         g_rd.pf_hf = make_device_buf(np * hid * 2l)
     }
     if (any_f16_feed) {
-        var skb = 262_144l * int64(g_gpu.sm_count)
+        var skb = cm2_split_bytes()
         let fsk = cm2_splitk_env()
         if (fsk > 1l) {
             to_log(LOG_INFO, "dasLLAMA vulkan tier: DASLLAMA_CM2_SPLITK={fsk} forces the k chunks of every coopmat GEMM the split admits (the cm2 tiles and the KHR arm alike)\n")
