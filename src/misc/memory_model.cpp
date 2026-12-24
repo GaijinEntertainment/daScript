@@ -121,7 +121,7 @@ namespace das {
         if ( !size ) return nullptr;
         size = (size + alignMask) & ~alignMask;
         if ( size > maxShoeAllocation ) {
-            char * ptr = (char *) das_aligned_alloc16(size);
+            char * ptr = allocateHeapMemory(size);
             if ( !ptr ) return nullptr;
             countAllocated(size);
             bigStuff[ptr] = size;
@@ -354,19 +354,8 @@ namespace das {
     char * LinearChunkAllocator::allocateSlow ( uint64_t s ) {
         if ( !s ) return nullptr;
         s = (s + alignMask) & ~alignMask;
-#if SIZE_MAX < UINT64_MAX
-        // 32-bit: no size_t allocation can back a >SIZE_MAX request. Fail it as OOM here and cap
-        // chunk sizes below — otherwise HeapChunk's das_aligned_alloc16(size_t) truncates the malloc
-        // while HeapChunk::size records the full uint64, handing out unbacked memory. The cap is
-        // 16-aligned so HeapChunk's own round-up can't push it past SIZE_MAX.
-        const uint64_t chunkCap = uint64_t(SIZE_MAX) & ~uint64_t(15);
-        if ( s > chunkCap ) return nullptr;
-        auto capChunk = [&]( uint64_t sz ) { return das::min(chunkCap, sz); };
-#else
-        auto capChunk = []( uint64_t sz ) { return sz; };
-#endif
         if ( !chunk && !initialSize ) initialSize = default_initial_size;
-        auto nc = new HeapChunk ( capChunk(das::max(chunk ? grow(chunk->size) : initialSize, s)), chunk);
+        auto nc = new HeapChunk ( das::max(chunk ? grow(chunk->size) : initialSize, s), chunk);
         if ( !nc->data ) {
             nc->next = nullptr; // detach — ~HeapChunk would otherwise free the whole live chain
             delete nc;
