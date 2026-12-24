@@ -567,7 +567,7 @@ let MODULE_WITNESSES <- {
     "dasllama_gpu_rail" => "test_vulkan_mul.das",
     "dasllama_gpu_planes" => "test_cuda_mul.das,test_vulkan_mul.das,test_weight_image.das",
     "dasllama_vulkan_mul" => "test_vulkan_mul.das,test_weight_image.das", "dasllama_vulkan_weight_image" => "test_weight_image.das",
-    "dasllama_metal_mul" => "test_metal_mul.das", "dasllama_metal_pick" => "test_metal_mul.das",
+    "dasllama_metal_mul" => "test_metal_mul.das", "dasllama_metal_pick" => "test_metal_mul.das,test_weight_image.das",
     "dasllama_metal_formats" => "test_metal_mul.das", "dasllama_metal_kernel_table" => "test_metal_mul.das",
     "dasllama_batch" => "test_batch_decode.das,test_matmul_batch.das,test_gpu_resident_llama.das",
     "dasllama_kv_codec" => KV_CODEC_WITNESSES, "dasllama_kv_dtype" => KV_CODEC_WITNESSES,

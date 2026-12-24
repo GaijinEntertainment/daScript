@@ -11,8 +11,9 @@ require dasllama/dasllama_metal_mul
 require dasllama/dasllama_weight_file
 require dasllama/dasllama_metal_weight_image
 require daslib/fio
+require strings
 
-// The image k-quant weights are served from, over a made-up file of four planes: no model, no GPU work.
+// The image k-quant weights are served from, over a made-up file in two parts: no model, no GPU work.
 
 let private WEIGHTS = 65536l
 let private KIND = ImageKind(family = "made", home = "metal", version = 1ul)
@@ -25,19 +26,24 @@ def private put_file(path : string; bytes : array<uint8>) {
 
 def private random_bytes(n : int64; salt : uint) : array<uint8> => <- [for (i in range64(n)); uint8(((uint(i) + salt) * 2654435761u) >> 23u & 255u)]
 
-//! a norm row, then a plane of each format, mapped from `path`
-def private open_planes(path : string) : WeightFile {
+//! a norm row and a plane of each format mapped from `path`, a norm row and a plane in floats from `more`
+def private open_planes(path : string; more : string) : WeightFile {
     var f = WeightFile()
-    var bytes = 0ul
-    var base = unsafe(fmap_open(path, unsafe(addr(bytes))))
-    f.shards |> push(MappedShard(base = base, bytes = bytes))
-    f.planes |> reserve(4)
+    f.shards |> reserve(2)
+    for (p in [path, more]) {
+        var bytes = 0ul
+        var base = unsafe(fmap_open(p, unsafe(addr(bytes))))
+        f.shards |> push(MappedShard(base = base, bytes = bytes))
+    }
+    f.planes |> reserve(6)
     f.planes |> push(FilePlane(norm = true, values = 100l, n = 100l, off = 32ul))
     var at = 432ul
     for (fmt in [KqFmt.k4, KqFmt.q8, KqFmt.k6]) {
         f.planes |> push(FilePlane(fmt = fmt, values = WEIGHTS, n = 1024l, off = at))
         at += uint64(kq_disk_bytes(fmt, WEIGHTS))
     }
+    f.planes |> push_from([FilePlane(norm = true, values = 100l, n = 100l, shard = 1, off = 64ul),
+        FilePlane(fmt = KqFmt.q8, floats = GGML_TYPE_BF16, values = WEIGHTS, n = 1024l, shard = 1, off = 512ul)])
     return <- f
 }
 
@@ -53,9 +59,7 @@ def private same_bytes(t : T?; f : WeightFile; at : uint64; want : array<uint8>;
 }
 
 //! the planes over the mapped image, each where the file has it
-def private planes_on_device(t : T?; f : WeightFile) {
-    var inscope k <- make_kit()
-    return if (!empty(k.err))
+def private planes_on_device(t : T?; k : MetalKit; f : WeightFile) {
     var inscope w = MetalWeights()
     t |> equal(map_weights(w, k.dev, f), "")
     for (p, i in f.planes, count()) {
@@ -66,7 +70,31 @@ def private planes_on_device(t : T?; f : WeightFile) {
         }
     }
     t |> equal(formats_of(f), [KqFmt.q8, KqFmt.k4, KqFmt.k6])
-    t |> equal(refuse_formats(f), "")
+    t |> equal(refuse_planes(f), "")
+}
+
+//! a file in two parts, each plane bound in the buffer of its own; planes and a part this GPU cannot take
+def private parts_on_device(t : T?; k : MetalKit; f : WeightFile) {
+    var inscope w = MetalWeights()
+    t |> equal(map_weights(w, k.dev, f), "")
+    for (p, i in f.planes, count()) {
+        t |> success((p.norm ? norm_at(w, i).buf : plane_at(w, i).strips.buf) == w.bufs[p.shard], "plane {i} in part {p.shard}")
+    }
+    var inscope vast = WeightFile()
+    vast.shards |> push(MappedShard(base = null, bytes = 1ul << 60ul))
+    var inscope none = MetalWeights()
+    t |> success(find(map_weights(none, k.dev, vast), "largest buffer") >= 0)
+    vast.shards |> clear()     // not mapped: nothing to close
+}
+
+def private planes_refused(t : T?) {
+    for (p, want in [FilePlane(fmt = KqFmt.mx4, values = WEIGHTS, n = 1024l), FilePlane(fmt = KqFmt.nv4, values = WEIGHTS, n = 1024l, scale = 2.0),
+            FilePlane(values = 576l * 64l, n = 576l), FilePlane(values = 256l * 32l, n = 256l)],
+            ["no Metal kernels multiply", "scales of their own", "multiplies 64 rows of 576", "multiplies 32 rows of 256"]) {
+        var inscope f = WeightFile()
+        f.planes |> push(p)
+        t |> success(find(refuse_planes(f), want) >= 0, "'{refuse_planes(f)}'")
+    }
 }
 
 def buffer_lines(t : T?) {
@@ -81,6 +109,29 @@ def buffer_lines(t : T?) {
     t |> equal(count.top, 6400ul, "the most it ever held")
 }
 
+//! what is under an image's name and is no image of the file: one of the file that was there before, one cut short, any other file
+def private other_images(t : T?; source, more : string; var disk : array<uint8>) {
+    let image = image_path(source, KIND)
+    disk[1000] = uint8(uint(disk[1000]) ^ 1u)
+    put_file(source, disk)
+    var inscope other <- open_planes(source, more)
+    t |> success(!image_stands(other, source, KIND), "an image of the file that was there before")
+    t |> equal(bake_image(other, source, KIND), "")
+    t |> success(image_stands(other, source, KIND), "baked over")
+    var inscope whole : array<uint8>
+    fopen(image, "rb") $(file) {
+        whole |> resize(int64(stat(image).size))
+        fread(file, whole)
+    }
+    whole |> resize(long_length(whole) - 16384l)
+    put_file(image, whole)
+    t |> success(!image_stands(other, source, KIND), "a copy of it that was cut short")
+    var inscope cut <- random_bytes(5000l, 3u)
+    put_file(image, cut)
+    t |> success(!image_stands(other, source, KIND), "a file that is no image")
+    t |> success(!empty(bake_image(other, path_join(path_join(dir_name(source), "nowhere"), "x.gguf"), KIND)), "a folder that is not there")
+}
+
 def image_round(t : T?) {
     var err = ""
     let dir_ = create_temp_directory("weight_image", err)
@@ -89,7 +140,19 @@ def image_round(t : T?) {
     let image = path_join(dir_, "made.up.made-metal.dlim")
     var inscope disk <- random_bytes(432l + kq_disk_bytes(KqFmt.k4, WEIGHTS) + kq_disk_bytes(KqFmt.q8, WEIGHTS) + kq_disk_bytes(KqFmt.k6, WEIGHTS), 1u)
     put_file(source, disk)
-    var inscope f <- open_planes(source)
+    let more = path_join(dir_, "more.gguf")
+    var inscope halves <- random_bytes(512l + WEIGHTS * 2l, 9u)
+    for (i in range64(WEIGHTS)) {
+        halves[513l + i * 2l] = uint8((uint(halves[513l + i * 2l]) & 129u) | 62u)     // finite, and near 1
+    }
+    put_file(more, halves)
+    planes_refused(t)
+    var inscope f <- open_planes(source, more)
+    var inscope k <- make_kit()
+    let device = empty(k.err)
+    if (device) {
+        parts_on_device(t, k, f)
+    }
     t |> equal(image_path(source, KIND), image)
     t |> success(needs_image(f))
     t |> success(!image_stands(f, source, KIND), "nothing baked yet")
@@ -97,11 +160,24 @@ def image_round(t : T?) {
     t |> equal(bake_image(f, source, KIND), "")
     t |> success(image_stands(f, source, KIND))
     t |> success(!image_stands(f, source, ImageKind(family = "made", home = "metal", version = 2ul)), "planes taken in another order")
+    var inscope later <- lay_image(f)
+    later.version++
+    t |> success(!layout_stands(later, source, KIND), "planes laid out as a later build has them")
     var inscope old := f.planes
+    var inscope room, blocks : array<uint8>
+    let made = plane_blocks(f, f.planes[5], room)
+    blocks |> resize(kq_disk_bytes(KqFmt.q8, WEIGHTS))
+    unsafe {
+        memcpy(addr(blocks[0]), made, long_length(blocks))
+    }
     t |> equal(serve_image(f, source, KIND), "")
     for (p, was in f.planes, old) {
         t |> equal(p.off % 256ul, 0ul)
-        if (p.norm || p.fmt == KqFmt.q8) {
+        if (was.floats >= 0) {
+            same_bytes(t, f, p.off, blocks, 0l, long_length(blocks), "floats as Q8_0")
+        } elif (was.shard == 1) {
+            same_bytes(t, f, p.off, halves, int64(was.off), p.values * 4l, "a norm of the second part")
+        } elif (p.norm || p.fmt == KqFmt.q8) {
             same_bytes(t, f, p.off, disk, int64(was.off), p.norm ? p.values * 4l : kq_disk_bytes(p.fmt, p.values), "a plane kept as it was")
         } else {
             var inscope quants, scales : array<uint8>
@@ -110,17 +186,12 @@ def image_round(t : T?) {
             same_bytes(t, f, p.scales, scales, 0l, long_length(scales), "{p.fmt} scales")
         }
     }
-    planes_on_device(t, f)
-    // another file under the same name
-    disk[1000] = uint8(uint(disk[1000]) ^ 1u)
-    put_file(source, disk)
-    var inscope other <- open_planes(source)
-    t |> success(!image_stands(other, source, KIND), "an image of the file that was there before")
-    t |> equal(bake_image(other, source, KIND), "")
-    t |> success(image_stands(other, source, KIND), "baked over")
-    var inscope cut <- random_bytes(5000l, 3u)
-    put_file(image, cut)
-    t |> success(!image_stands(other, source, KIND), "a file that is no image")
-    t |> success(!empty(bake_image(other, path_join(path_join(dir_, "nowhere"), "x.gguf"), KIND)), "a folder that is not there")
+    if (device) {
+        planes_on_device(t, k, f)
+    }
+    other_images(t, source, more, disk)
     rmdir_rec(dir_)
+    if (!device) {
+        t |> skip("the file's half held; {k.err}")
+    }
 }

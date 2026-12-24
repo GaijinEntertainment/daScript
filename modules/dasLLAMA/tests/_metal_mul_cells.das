@@ -8,6 +8,7 @@ require dastest/testing_boost public
 require _metal4_probe
 require _compares   // nan_wide_diff
 require _mul_planes
+require dasllama/dasllama_common   // set_metal_tensor_crowns
 require dasllama/dasllama_metal_mul
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_convert
@@ -119,6 +120,7 @@ def run_cell(t : T?; k : MetalKit; f : KqFmt; rows : int64; d, n : int64; decode
     let e0 = worst(p0.w, d, n, x, rows, stride, floats(ys[0]))
     let e1 = worst(p1.w, d, n, x, rows, stride, floats(ys[1]))
     t |> success(e0 < 5.0e-3 && e1 < 5.0e-3, "{say}: off by {e0} and {e1}")
+    t |> success(worst(p1.w, d, n, x, 1l, stride, floats(ys[0])) > 5.0e-3, "{say}: the control, the other plane's sums")
     for (s in spans) {
         metal_release(s.buf)
     }
@@ -206,6 +208,12 @@ def run_forms(t : T?; f : KqFmt) {
         run_cell(t, k, f, 1l, 64l, 1024l, true, true, box, [MulForm.gemv])
         run_cell(t, k, f, 1l, 256l, 4096l, true, true, box, [MulForm.gemv])
         run_cell(t, k, f, 1l, 2048l, 256l, true, true, box, [MulForm.gemv])
+        let crowns = get_metal_tensor_crowns()
+        for (raced in ["mulmm_q8", "mulmm_q8,kq_gemv_{f}_f4"]) {     // a wide row's kernel is the box's race to pick
+            set_metal_tensor_crowns(raced)
+            run_cell(t, k, f, 1l, 2048l, 4096l, true, true, box, [MulForm.gemv])
+        }
+        set_metal_tensor_crowns(crowns)
         for (free in [true, false]) {
             run_cell(t, k, f, 2l, 512l, 1024l, true, free, box, [MulForm.rows2])
             run_cell(t, k, f, 2l, 2048l, 256l, true, free, box, [MulForm.rows2])
