@@ -11,6 +11,16 @@ var g_bitfield : bitfield = 0xFF
 var g_int64 : int64 = 1
 var g_uint64 : uint64 = 0xFFFFFFFF
 
+struct ShiftMask {
+    mask : uint
+}
+
+let {
+    NAMED_COUNT = 5
+    TOP_BIT_COUNT = 31
+    SHIFT_MASK = (1u << 0u) | (1u << NAMED_COUNT)
+}
+
 struct Foo {
     a : float = 7
     b : uint8 = 255
@@ -113,6 +123,24 @@ def test_op2_compare(t : T?) {
     t |> equal(a < 11, true, "compare with int literal")
     t |> equal(a > 5, true, "compare with int literal (gt)")
     t |> equal(a == 10, true, "equality with int literal")
+}
+
+[test(description = "a literal shifted or rotated by a constant count keeps its own type, and the count takes it; a runtime count compiles with a cast")]
+def test_shift_keeps_the_value_type(t : T?) {
+    t |> equal(typeinfo stripped_typename(1u << NAMED_COUNT), "uint", "<< by a named int")
+    t |> equal(typeinfo stripped_typename(1u >> NAMED_COUNT), "uint", ">> by a named int")
+    t |> equal(typeinfo stripped_typename(1u <<< NAMED_COUNT), "uint", "<<< by a named int")
+    t |> equal(typeinfo stripped_typename(1u >>> NAMED_COUNT), "uint", ">>> by a named int")
+    t |> equal(typeinfo stripped_typename(1u << 5), "uint", "<< by a literal int")
+    t |> equal(typeinfo stripped_typename(1 << 5u), "int", "<< by a literal uint")
+    let q = ShiftMask(mask = SHIFT_MASK)
+    t |> equal(q.mask, 0x21u, "a named mask initializes a uint field")
+    t |> equal((1u << TOP_BIT_COUNT) > 0u, true, "the top bit is not a sign")
+    t |> equal((1u << TOP_BIT_COUNT) >> 4u, 0x08000000u, "the top bit shifts without sign fill")
+    t |> equal(0xF0000000u >> NAMED_COUNT, 0x07800000u, "a value past the int range shifts")
+    for (n, want in range(3), [1u, 2u, 4u]) {
+        t |> equal(1u << uint(n), want, "a cast makes a runtime count fit")
+    }
 }
 
 [test(description = "an int literal returned from a function is promoted to the declared return type")]

@@ -371,6 +371,9 @@ namespace das {
     bool InferTypes::isLogicOperator(const string &op) {
         return (op == "==") || (op == "!=") || (op == ">=") || (op == "<=") || (op == ">") || (op == "<");
     }
+    bool InferTypes::isShiftOperator(const string &op) {
+        return (op == "<<") || (op == ">>") || (op == "<<<") || (op == ">>>");
+    }
     bool InferTypes::isCommutativeOperator(const string &op) {
         return (op == "*") || (op == "+") || isLogicOperator(op);
     }
@@ -618,6 +621,7 @@ namespace das {
                 expr->type = new TypeDecl(); // suppress downstream mismatching_numeric_type
                 return Visitor::visit(expr);
             }
+            if (isShiftOperator(expr->op)) continue;
             if (auto promoted = promoteOp2Operand(expr->left, expr->right->type, rangeError, foldedToo)) {
                 reportAstChanged();
                 expr->left = promoted;

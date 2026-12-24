@@ -642,6 +642,35 @@ namespace das {
             error("too many matching functions or generics: " + expr->name, "", "", expr->at, cerror);
         }
     }
+    static bool definesShift(const TypeDecl &type) {
+        switch (type.baseType) {
+        case Type::tInt:
+        case Type::tUInt:
+        case Type::tInt64:
+        case Type::tUInt64:
+            return true;
+        default:
+            return false;
+        }
+    }
+    static string op2CastHint(const Expression &left, const string &op, const Expression &right,
+                              bool isShift, bool isAssignment) {
+        const bool castRight = !isShift || definesShift(*left.type);
+        const bool castLeft = !isAssignment &&
+                              (!isShift || (!castRight && definesShift(*right.type)));
+        if (!castRight && !castLeft) return "";
+        TextWriter tw;
+        tw << (castRight && castLeft ? "try one of the following\n" : "try the following\n");
+        if (castRight) {
+            const string castTo = das_to_string(left.type->baseType);
+            tw << "\t" << left << " " << op << " " << castTo << "(" << right << ")\n";
+        }
+        if (castLeft) {
+            const string castTo = das_to_string(right.type->baseType);
+            tw << "\t" << castTo << "(" << left << ") " << op << " " << right << "\n";
+        }
+        return tw.str();
+    }
     bool InferTypes::reportOp2Errors(ExprLooksLikeCall *expr) {
         auto expr_left = expr->arguments[0];
         auto expr_right = expr->arguments[1];
@@ -658,11 +687,10 @@ namespace das {
                     return true;
                 } else {
                     if (verbose) {
-                        TextWriter tw;
-                        tw << "\t" << *expr_left << " " << expr_op << " " << das_to_string(expr_left->type->baseType) << "(" << *expr_right << ")\n";
+                        const bool isShift = isShiftOperator(expr_op.substr(0, expr_op.size() - 1));
                         error("numeric operator '" + expr_op + "' type mismatch. both sides have to be of the same type; " +
                               das_to_string(expr_left->type->baseType) + " " + expr_op + " " + das_to_string(expr_right->type->baseType) + " is not defined",
-                          "", "try the following\n" + tw.str(),
+                          "", op2CastHint(*expr_left, expr_op, *expr_right, isShift, true),
                           expr->at, CompilationError::mismatching_numeric_type);
                         return true;
                     } else {
@@ -674,12 +702,10 @@ namespace das {
             } else {
                 if (verbose) {
                     if (expr_left->type->baseType != expr_right->type->baseType) {
-                        TextWriter tw;
-                        tw << "\t" << *expr_left << " " << expr_op << " " << das_to_string(expr_left->type->baseType) << "(" << *expr_right << ")\n";
-                        tw << "\t" << das_to_string(expr_right->type->baseType) << "(" << *expr_left << ") " << expr_op << " " << *expr_right << "\n";
+                        const bool isShift = isShiftOperator(expr_op);
                         error("numeric operator '" + expr_op + "' type mismatch. both sides have to be of the same type. " +
                               das_to_string(expr_left->type->baseType) + " " + expr_op + " " + das_to_string(expr_right->type->baseType) + " is not defined",
-                          "", "try one of the following\n" + tw.str(),
+                          "", op2CastHint(*expr_left, expr_op, *expr_right, isShift, false),
                           expr->at, CompilationError::mismatching_numeric_type);
                         return true;
                     } else if (expr_left->type->isNumericStorage()) {

@@ -345,6 +345,17 @@ In a binary operator and a compound assignment, a literal adapts first. In
 ``31 - clz(0xFF)`` the literal ``31`` becomes ``uint``, and the result is ``uint``, the same
 as ``31 - clz(bits)``.
 
+A shift or a rotate (``<<``, ``>>``, ``<<<``, ``>>>``) adapts only its right side, the count. The
+result has the type of the value on the left:
+
+.. code-block:: das
+
+    let LAYER = 5
+    let mask = 1u << LAYER                   // uint << uint
+
+When the value is a scalar, a runtime count of another type is an error, whether the value is a
+literal, a named constant or a variable: with ``var n = 5``, write ``1u << uint(n)``.
+
 When neither operand is a literal, an ``int`` or ``uint`` constant the compiler can evaluate
 takes the type of the other operand. Such a constant is a cast of a literal, a ``typeinfo``
 result, a builtin called on constants, or a named constant - a ``let`` whose initializer is
