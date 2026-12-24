@@ -8,6 +8,7 @@ require dasllama/dasllama_common   // the box profile
 require dasllama/dasllama_gpu_kernels_common
 require dasllama/dasllama_gpu_kernels_discrete
 require dasllama/dasllama_gpu_math
+require dasllama/dasllama_gpu_tier   // the layout of a landing
 require dasllama/dasllama_gpu_rail   // RailBuf
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_sampler
@@ -87,6 +88,8 @@ struct private StepSpans {
     slice_max : RailBuf
     slice_id : RailBuf
     pick : RailBuf
+    top_asks : RailBuf                  //! what each row asks of the kernel that picks its largest logits
+    top : RailBuf[4]                    //! ... and those logits, the planes of a landing
 }
 
 //! the kernel that takes a state over a window's rows
@@ -132,9 +135,10 @@ class Qwen35Vulkan : LlmModel {
     khr : bool                          //! a prompt's attention is on the KHR matrix cores, not on the vendor's own
     scan : Scan
     far_ok : bool                       //! there is a kernel for one row over many keys
+    top_ok : bool                       //! ... and one that picks a row's largest logits out
 
     def override const info : LlmInfo =>
-        LlmInfo(family = "qwen35", home = "vulkan", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, keeps_unclosed = true, shares_filed = true,
+        LlmInfo(family = "qwen35", home = "vulkan", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, picks_top = top_ok, keeps_unclosed = true, shares_filed = true,
             dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW)
     def override const text : LlmText const? => said
     def override const stats : LlmStats => LlmStats(kv_bytes = int64(plan.streams_bytes + plan.extra_bytes), cache_pages = held_pages(book.extra), on_card = true,
@@ -531,7 +535,7 @@ class Qwen35Vulkan : LlmModel {
             let run = step_rows(ends)
             convert_rows(s, d.att, mul_forms(layers[l].out, run), qd, run)
             rest(l, d, run, out_norm, mul_forms(table_out, run), d.normed)
-            step_head(run, true, false)
+            step_head(run, Draws.row)
         }
     }
 
@@ -566,34 +570,64 @@ class Qwen35Vulkan : LlmModel {
 
     def step(asks : array<DecodeAsk>; fed : array<int64>; var out : array<DecodeAnswer>) {
         var keys = 0l
-        var greedy = false
-        var sampled = false
+        var draws : Draws
         for (i, r in fed, count()) {
             let slot = held(book, asks[i].id)
-            let st & = unsafe(book.slots[slot])
+            var st & = unsafe(book.slots[slot])
             let at = long_length(st.rows)
             row_in(int64(r), slot, at, asks[i].feed)
             keys = max(keys, at + 1l)
-            greedy ||= picks_alone(st)
-            sampled ||= !picks_alone(st)
+            let from = draws_from(st, top_ok)
+            if (from.top) {
+                ask_top(st, top_asks(), int64(r))
+            }
+            draws |= from
         }
-        var raw = step_cmd(step_rows(long_length(fed)), sampled, greedy, key_pieces(long_length(fed), keys))
+        var raw = step_cmd(step_rows(long_length(fed)), draws, key_pieces(long_length(fed), keys))
         submit_nowait(raw)
         await_card()
         var picks : uint[int(STEP_ROWS)]
         host_buf_read(desk_out, unsafe(addr<void?>(picks[0])), STEP_ROWS * 4l)
+        let top = top_landing(long_length(fed))
         for (i, r in fed, count()) {
             let slot = held(book, asks[i].id)
             var st & = unsafe(book.slots[slot])
             image[slot] ^= 1l
             feed_token(st, asks[i].feed)
-            if (picks_alone(st)) {
+            let from = draws_from(st, top_ok)
+            if (from.best) {
                 out[i].toks |> push(int64(picks[r]))
-            } else {
+            } elif (!from.top || !answer_top(st, top, int64(r), out[i])) {
+                if (!draws.row) {
+                    late_row(int64(r))
+                }
                 keep_logits(st, int64(r))
                 answer(st, out[i])
             }
         }
+    }
+
+    def top_asks : void? {
+        unsafe {
+            return reinterpret<void?>(reinterpret<uint?>(desk_in.mapped) + top_asks_word(shape))
+        }
+    }
+
+    //! the largest logits of the last step's `rows` rows
+    def const top_landing(rows : int64) : SelLanding {
+        unsafe {
+            return sel_landing_at(reinterpret<uint8?>(desk_out.mapped) + top_byte(shape, SEL_PLANE_HDR), STEP_ROWS, rows)
+        }
+    }
+
+    //! row `r` of the last step's logits to the host after all
+    def late_row(r : int64) {
+        vk_as(k.own) $ {
+            open_cmd()
+            carry(rows_at(e.logits, r, 1l, shape.vocab * 4l), RailBuf(dev = desk_out.buf, off = (STEP_ROWS + r * shape.vocab) * 4l), shape.vocab * 4l)
+            send_cmd(true)
+        }
+        await_card()
     }
 
     //! how a step of `rows` rows walks its keys, the longest row's `keys` of them
@@ -621,14 +655,14 @@ class Qwen35Vulkan : LlmModel {
     }
 
     //! the command of a step like it, recorded the first time
-    def step_cmd(run : MulRun; logits, greedy : bool; pieces : KeyPieces) : VkCommandBuffer {
-        let key = step_key(run, logits, greedy, pieces)
+    def step_cmd(run : MulRun; draws : Draws; pieces : KeyPieces) : VkCommandBuffer {
+        let key = step_key(run, draws, pieces)
         if (!key_exists(steps, key)) {
             s.raw = alloc_transient_cmd()
             s.h = cmd_open(s.raw, false)
             cmd_full_barrier(s.raw)
             vk_as(k.own) $ {
-                step_launches(run, logits, greedy, pieces)
+                step_launches(run, draws, pieces)
             }
             cmd_close(s.raw)
             panic("qwen35 on vulkan: the card has no kernel for {gone_kernels()}") if (!rehearsing && !empty(s.gone))
@@ -637,7 +671,7 @@ class Qwen35Vulkan : LlmModel {
         return steps[key]
     }
 
-    def step_launches(run : MulRun; logits, greedy : bool; pieces : KeyPieces) {
+    def step_launches(run : MulRun; draws : Draws; pieces : KeyPieces) {
         carry(desk(0l, run.rows * TOK_META_BYTES), e.tok, run.rows * TOK_META_BYTES)
         carry(desk(STEP_ROWS * TOK_META_BYTES, run.rows * 4l), d.ids, run.rows * 4l)
         carry(desk(STEP_ROWS * (TOK_WORDS + 1l) * 4l, run.rows * shape.rope * 4l), d.cossin, run.rows * shape.rope * 4l)
@@ -655,7 +689,7 @@ class Qwen35Vulkan : LlmModel {
                 rest(l, d, run, out_norm, mul_forms(table_out, run), d.normed)
             }
         }
-        step_head(run, logits, greedy)
+        step_head(run, draws)
     }
 
     //! a row of each stream through deltanet `l`, its state stepped where it lies, the gated row into `d.att_delta`
@@ -721,10 +755,10 @@ class Qwen35Vulkan : LlmModel {
         }
     }
 
-    //! the logits of the rows in `d.normed`, to the host where they are asked for, and each row's best token
-    def step_head(run : MulRun; logits, greedy : bool) {
+    //! the logits of the rows in `d.normed`, and to the host what the rows' tokens are drawn from
+    def step_head(run : MulRun; draws : Draws) {
         run_mul(s, k, table_out, run, d.normed, [VulY(at = e.logits, stride = shape.vocab)], muls)
-        if (greedy) {
+        if (draws.best) {
             var pc = ArgmaxArgs(vocab = uint(shape.vocab))
             var part_at = seat_cls_argmax_part(fixed_array(e.logits, e.slice_max, e.slice_id))
             enc_cls_argmax_part(s.raw, s.h, part_at, pc, run.rows * int64(CLS_ARGMAX_CHUNKS))
@@ -732,7 +766,16 @@ class Qwen35Vulkan : LlmModel {
             enc_cls_argmax_fin(s.raw, s.h, fin_at, pc, run.rows)
             carry(e.pick, RailBuf(dev = desk_out.buf), run.rows * 4l)
         }
-        if (logits) {
+        if (draws.top) {
+            carry(desk(top_asks_word(shape) * 4l, run.rows * SEL_WORDS * 4l), e.top_asks, run.rows * SEL_WORDS * 4l)
+            var at = seat_cls_select(fixed_array(e.logits, e.top_asks, e.top[0], e.top[1], e.top[2], e.top[3]))
+            var pc = GkClsSelArgs(vocab = uint(shape.vocab))
+            enc_cls_select(s.raw, s.h, at, pc, run.rows)
+            for (from, i in e.top, range64(SEL_PLANES)) {
+                carry(from, RailBuf(dev = desk_out.buf, off = top_byte(shape, i)), cls_sel_plane_bytes(i, run.rows))
+            }
+        }
+        if (draws.row) {
             carry(e.logits, RailBuf(dev = desk_out.buf, off = STEP_ROWS * 4l), run.rows * shape.vocab * 4l)
         }
     }
@@ -834,6 +877,10 @@ def private lay_step(var b : VulBump; s : Qwen35Shape) : StepSpans {
     e.slice_max = take_floats(b, STEP_ROWS, int64(CLS_ARGMAX_CHUNKS))
     e.slice_id = take_floats(b, STEP_ROWS, int64(CLS_ARGMAX_CHUNKS))
     e.pick = take_floats(b, STEP_ROWS, 1l)
+    e.top_asks = take_floats(b, STEP_ROWS, SEL_WORDS)
+    for (to, i in e.top, range64(SEL_PLANES)) {
+        to = take(b, cls_sel_plane_bytes(i, STEP_ROWS))
+    }
     return e
 }
 
@@ -919,6 +966,7 @@ def private missing_kernels(var m : Qwen35Vulkan) : string {
     m.khr = !cm2_fa_on()
     m.scan = (vk_dn_chunk_wanted() && ensure_dn_scan_chunk_st16_cls()) ? Scan.chunks : (khr_kq_tile_on() && ensure_dn_scan32_st16_cls()) ? Scan.lanes : Scan.rows
     m.far_ok = khr_kq_tile_on() && ensure_fa_khr_dec_h256_cls()
+    m.top_ok = g_gpu.max_wg_invocations >= int64(CLS_SELECT_WG) && ensure_cls_select()
     for (what, there in ["a prompt's attention", "the rope", "a step's attention", "a deltanet's convolution", "its window", "its gate", "its tail", "its step", "its float gates", "the best token"],
         [m.khr ? khr_kq_tile_on() && fa_stamp_pair_ensure(true, HEAD, true, false, false, true) : fa_stamp_pair_ensure(false, HEAD, true, false, false, true) && fa_stamp_wide_ensure(true, true),
             ensure_qkn_rope_f16_cls(), da_slab_is_g2(kv_mul) ? ensure_da_attn_f16_g2_cls() : ensure_da_attn_f16_cls(), ensure_dn_conv_cls(), m.scan != Scan.rows || ensure_dn_scan_st16_cls(),
@@ -944,8 +992,11 @@ def private rehearse(var m : Qwen35Vulkan) : string {
     m.segs |> clear()
     for (rows in range64(1l, min(m.plan.streams, STEP_ROWS) + 1l)) {
         for (keys in [1l, RD_UNSPLIT_POS + 1l, RD_WIDE_POS + 1l]) {
-            for (logits, greedy in [false, true, true], [true, false, true]) {
-                m->step_cmd(step_rows(rows), logits, greedy, m->key_pieces(rows, keys)) if (keys <= m.plan.ctx && (rows > 1l || logits != greedy))
+            continue if (keys > m.plan.ctx)
+            for (draws in [Draws.best, Draws.top, Draws.row, Draws.best | Draws.top, Draws.best | Draws.row, Draws.top | Draws.row, Draws.best | Draws.top | Draws.row]) {
+                if ((m.top_ok || !draws.top) && (rows > 1l || popcnt(uint(draws)) == 1u)) {
+                    m->step_cmd(step_rows(rows), draws, m->key_pieces(rows, keys))
+                }
             }
         }
     }
@@ -1006,8 +1057,8 @@ def private settle(var m : Qwen35Vulkan; how : LlmSettings) : string {
     why = take_streams(m)
     if (!empty(why)) return why
     m.scratch = make_device_buf(counted.bytes, [soft = true])
-    m.desk_in = make_host_buf(WINDOW * (1l + m.shape.rope) * 4l, false, [soft = true])
-    m.desk_out = make_host_buf(STEP_ROWS * (1l + m.shape.vocab) * 4l, false, [cached = true, soft = true])
+    m.desk_in = make_host_buf(desk_in_bytes(m.shape), false, [soft = true])
+    m.desk_out = make_host_buf(desk_out_bytes(m.shape), false, [cached = true, soft = true])
     if (m.scratch == 0ul || m.desk_in.buf == 0ul || m.desk_out.buf == 0ul) return "the card refused the {counted.bytes >> 20l} MB of a pass's scratch"
     var b = VulBump(dev = m.scratch)
     lay_scratch(m, b)
@@ -1028,6 +1079,9 @@ def private slow_paths(m : Qwen35Vulkan) : array<string> {
     }
     if (!m.far_ok) {
         gaps |> push("no kernel for one stream's step over many keys: the one for few keys walks them")
+    }
+    if (!m.top_ok) {
+        gaps |> push("no kernel for a sampled row's largest logits: the host reads whole rows")
     }
     if (m.shape.drafts) {
         gaps |> push("the file's drafting head is left out: a stream gets one token a step")

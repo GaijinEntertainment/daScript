@@ -4,6 +4,7 @@ options _dasllama_internal = true
 module dasllama_slots shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_gpu_tier   // SelLanding
 require dasllama/dasllama_sampler
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_extra_cache public
@@ -13,7 +14,7 @@ require math
 
 //! Which stream sits where, and what of the last one is still there. A driver sets a slot aside for every stream at load; a slot's
 //! rows outlive its stream, for the prompts that open with the same tokens, and go to the extra cache, where there is one, once
-//! another prompt takes the slot. The book holds tokens and counts alone and copies nothing: the rows and states are the driver's.
+//! another prompt takes the slot. The book holds tokens, counts and samplers and copies nothing: the rows and states are the driver's.
 //!
 //!     var b <- make_slots(plan, vocab, any_row, opener)
 //!     var s <- begin_stream(b, ask)           // s.answer is the server's; ok = the driver puts rows and state where `s` says
@@ -82,6 +83,8 @@ def make_slots(plan : MemPlan; vocab : int64; any_row : bool; opener : int64) : 
         st.s.logits |> resize(vocab)
         st.s.sample_scratch |> resize(vocab)
         st.s.recent |> reserve(plan.ctx)
+        st.s.sel_ask_ids |> reserve(SEL_RECENT)
+        st.s.cand |> reserve(NUCLEUS_SELECT_CAP)
     }
     return <- b
 }
@@ -254,8 +257,47 @@ def feed_token(var st : Slot; tok : int64) {
     st.rows |> push(tok)
 }
 
-//! a bare argmax is the stream's token: a device may pick it by itself
-def picks_alone(st : Slot) : bool => st.s.constrain == null && sampler_is_argmax(st.ask.sampler)
+def is_argmax(st : Slot) : bool => st.s.constrain == null && sampler_is_argmax(st.ask.sampler)
+
+//! what a row's token is drawn from; a step carries every one its rows need
+bitfield Draws {
+    best            //! its best token: a device finds it by itself
+    top             //! its largest logits: a device picks them out
+    row             //! every logit
+}
+
+//! what the stream's next token is drawn from; `top_ok` = the device has the kernel that picks a row's largest logits out
+def draws_from(st : Slot; top_ok : bool) : Draws {
+    return Draws.best if (is_argmax(st))
+    let how & = unsafe(st.ask.sampler)
+    return top_ok && sel_confined(how, long_length(st.s.logits)) && sel_serves(st.s, how, 0l) ? Draws.top : Draws.row
+}
+
+//! the device can find by itself the stream's next token, drawn `from`: its best one, or the host's own draw from its largest logits
+def found_alone(st : Slot; from : Draws) : bool => from.best || (from.top && sel_draw_serves(st.ask.sampler, long_length(st.s.logits)))
+
+//! the random state of the stream's draw `past` tokens after its next
+def rng_after(st : Slot; past : int64) : int4 {
+    var rng = st.s.rng
+    for (_ in range64(past)) {
+        random_int(rng)
+    }
+    return rng
+}
+
+let private NO_IDS : array<int64>
+
+//! what the stream asks of the kernel that picks the largest logits of its row, row `r` of the asks at `asks`
+def ask_top(var st : Slot; var asks : void?; r : int64) {
+    sel_ask_row(st.s, st.ask.sampler, NO_IDS, 0l, asks, r)
+}
+
+//! the token the largest logits of row `r` give, the same the whole row does; false where they do not settle it: the row has to land
+def answer_top(var st : Slot; top : SelLanding; r : int64; var ans : DecodeAnswer) : bool {
+    return false if (!landed_row(st.s, st.ask.sampler, top, r, long_length(st.s.logits)))
+    ans.toks |> push(draw_candidates(st.s))
+    return true
+}
 
 //! the token the slot's logits give, none where the constraint admits none
 def answer(var st : Slot; var ans : DecodeAnswer) {

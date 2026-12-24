@@ -12,8 +12,9 @@ below know no family; they stand beside the families, not in the platform, while
 - **`dasllama_llm/dasllama_mem_plan.das`** - context length, streams, checkpoints and extra cache against the memory there is:
   a whole plan or a refusal, from numbers alone. It allocates nothing and knows no device.
 - **`dasllama_llm/dasllama_slots.das`** - which stream sits in which slot, the tokens of the rows a finished one left there,
-  what a prompt starts from and which checkpoint makes room. Tokens and counts alone: a driver asks it and does the copies
-  itself. A prompt that goes on with a slot's own conversation keeps the slot; one that only shares its opening gets a copy.
+  what a prompt starts from, which checkpoint makes room, and what a stream's next token is drawn from: its best logit, its
+  largest or every one. It touches no row: a driver asks it and does the copies itself. A prompt that goes on with a slot's own
+  conversation keeps the slot; one that only shares its opening gets a copy.
 - **`dasllama_llm/dasllama_extra_cache.das`** - the conversations that lost their slot, under the slot book: rows set aside at
   load in pages of 256, places for states, shared first pages, what goes when room is short. A slot is copied there when
   another prompt takes it, not before, and a prompt starts from it only where it has more rows than any slot. Tokens and counts
@@ -23,8 +24,9 @@ below know no family; they stand beside the families, not in the platform, while
   `dasllama_metal_memory`, `dasllama_metal_weight_image`, `dasllama_cuda_weight_image`,
   `dasllama_vulkan_weight_image`, each told of planes and never of a layer or a stream.
 - **`llama/llama_metal.das`** - Llama on Metal: weights read where they are mapped, one K and V buffer for every stream,
-  prefill windows over several streams, one batched decode step. A greedy step is sent before the one ahead of it is waited
-  for. A prompt starts from any row of the slot that shares the longest opening with it.
+  prefill windows over several streams, one batched decode step. A step whose tokens the GPU finds by itself - the best one, or
+  the host's own draw from the largest logits - is sent before the one ahead of it is waited for. A prompt starts from any row
+  of the slot that shares the longest opening with it.
 - **`qwen35/qwen35_file.das`** - a Qwen3.5 file mapped and read; which layers are deltanets, and a deltanet's decay and write
   gates as one plane of 64 rows, the least the kernels multiply. No device. A drafting head is left out.
 - **`qwen35/qwen35_metal.das`** - Qwen3.5 on Metal, driven as Llama is. A slot is its K and V planes, two states and its

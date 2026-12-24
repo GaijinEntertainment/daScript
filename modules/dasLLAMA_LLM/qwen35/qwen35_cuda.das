@@ -11,6 +11,7 @@ require dasllama/dasllama_cuda_mul
 require dasllama/dasllama_cuda_weight_image
 require dasllama/dasllama_gpu_knee   // the attention's raced split
 require dasllama/dasllama_gpu_math
+require dasllama/dasllama_gpu_tier   // the layout of a landing
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_sampler
 require dasllama_llm/dasllama_llm
@@ -104,7 +105,7 @@ class Qwen35Cuda : LlmModel {
     warm : bool                         //! a step has run launch by launch, so a captured one loads nothing
 
     def override const info : LlmInfo =>
-        LlmInfo(family = "qwen35", home = "cuda", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, keeps_unclosed = true, shares_filed = true,
+        LlmInfo(family = "qwen35", home = "cuda", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, picks_top = true, keeps_unclosed = true, shares_filed = true,
             dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW)
     def override const text : LlmText const? => said
     def override const stats : LlmStats => LlmStats(kv_bytes = int64(plan.streams_bytes + plan.extra_bytes), cache_pages = held_pages(book.extra), on_card = true,
@@ -374,7 +375,7 @@ class Qwen35Cuda : LlmModel {
             let run = step_rows(ends)
             convert_rows(s, d.att, mul_forms(k, layers[l].out, run), qd, run)
             rest(l, d, run, out_norm, mul_forms(k, table_out, run))
-            step_head(run, true, false)
+            step_head(run, Draws.row)
         }
         await_card()
         var row = 0l
@@ -421,32 +422,58 @@ class Qwen35Cuda : LlmModel {
 
     def step(asks : array<DecodeAsk>; fed : array<int64>; var out : array<DecodeAnswer>) {
         var keys = 0l
-        var greedy = false
-        var sampled = false
+        var draws : Draws
         for (i, r in fed, count()) {
             let slot = held(book, asks[i].id)
-            let st & = unsafe(book.slots[slot])
+            var st & = unsafe(book.slots[slot])
             let at = long_length(st.rows)
             row_in(int64(r), slot, at, asks[i].feed)
             keys = max(keys, at + 1l)
-            greedy ||= picks_alone(st)
-            sampled ||= !picks_alone(st)
+            let from = draws_from(st, true)
+            if (from.top) {
+                ask_top(st, top_asks(), int64(r))
+            }
+            draws |= from
         }
-        launch_step(step_rows(long_length(fed)), sampled, greedy, key_pieces(long_length(fed), keys))
+        launch_step(step_rows(long_length(fed)), draws, key_pieces(long_length(fed), keys))
         await_card()
+        let top = top_landing(long_length(fed))
         let picks = unsafe(reinterpret<uint const?>(desk_out.host))
         for (i, r in fed, count()) {
             let slot = held(book, asks[i].id)
             var st & = unsafe(book.slots[slot])
             image[slot] ^= 1l
             feed_token(st, asks[i].feed)
-            if (picks_alone(st)) {
+            let from = draws_from(st, true)
+            if (from.best) {
                 out[i].toks |> push(int64(unsafe(picks[r])))
-            } else {
+            } elif (!from.top || !answer_top(st, top, int64(r), out[i])) {
+                if (!draws.row) {
+                    late_row(int64(r))
+                }
                 keep_logits(st, int64(r))
                 answer(st, out[i])
             }
         }
+    }
+
+    def top_asks : void? {
+        unsafe {
+            return reinterpret<void?>(reinterpret<uint?>(desk_in.host) + top_asks_word(shape))
+        }
+    }
+
+    //! the largest logits of the last step's `rows` rows
+    def const top_landing(rows : int64) : SelLanding {
+        unsafe {
+            return sel_landing_at(reinterpret<uint8?>(desk_out.host) + top_byte(shape, SEL_PLANE_HDR), STEP_ROWS, rows)
+        }
+    }
+
+    //! row `r` of the last step's logits to the host after all
+    def late_row(r : int64) {
+        cud_words(s, e.logits + uint64(r * shape.vocab) * 4ul, desk_out.dev + uint64(STEP_ROWS + r * shape.vocab) * 4ul, shape.vocab)
+        await_card()
     }
 
     //! how a step of `rows` rows walks its keys, the longest row's `keys` of them
@@ -468,22 +495,22 @@ class Qwen35Cuda : LlmModel {
     }
 
     //! the step's launches, as the graph captured of a step like it; the first of all runs as it is, which loads every kernel
-    def launch_step(run : MulRun; logits, greedy : bool; pieces : KeyPieces) {
+    def launch_step(run : MulRun; draws : Draws; pieces : KeyPieces) {
         if (!warm || cud_launch_timing_on()) {
-            step_launches(run, logits, greedy, pieces)
+            step_launches(run, draws, pieces)
             warm = true
             return
         }
-        let key = step_key(run, logits, greedy, pieces)
+        let key = step_key(run, draws, pieces)
         if (!key_exists(graphs, key)) {
             graphs[key] = cuda_graph_capture(s) {
-                step_launches(run, logits, greedy, pieces)
+                step_launches(run, draws, pieces)
             }
         }
         sent(cuda_graph_launch(graphs[key], s))
     }
 
-    def step_launches(run : MulRun; logits, greedy : bool; pieces : KeyPieces) {
+    def step_launches(run : MulRun; draws : Draws; pieces : KeyPieces) {
         cud_words(s, desk_in.dev, e.tok, run.rows * TOK_WORDS)
         cud_words(s, desk_in.dev + uint64(STEP_ROWS * (TOK_WORDS + 1l)) * 4ul, d.cossin, run.rows * shape.rope)
         table_rows(s, table_in, desk_in.dev + uint64(STEP_ROWS * TOK_WORDS) * 4ul, d.x, run.rows)
@@ -500,7 +527,7 @@ class Qwen35Cuda : LlmModel {
                 rest(l, d, run, out_norm, mul_forms(k, table_out, run))
             }
         }
-        step_head(run, logits, greedy)
+        step_head(run, draws)
     }
 
     //! a row of each stream through deltanet `l`, its state stepped where it lies, the gated row into `d.att`
@@ -562,16 +589,20 @@ class Qwen35Cuda : LlmModel {
         }
     }
 
-    //! the logits of the rows in `d.normed`, to the host where they are asked for, and each row's best token
-    def step_head(run : MulRun; logits, greedy : bool) {
+    //! the logits of the rows in `d.normed`, and to the host what the rows' tokens are drawn from
+    def step_head(run : MulRun; draws : Draws) {
         run_mul(s, k, table_out, run, d.normed, [CudY(at = e.logits, stride = shape.vocab)], muls)
-        if (greedy) {
+        if (draws.best) {
             let pc = ArgmaxArgs(vocab = uint(shape.vocab))
             enc_cls_argmax_part(s, fixed_array(e.logits, e.slice_max, e.slice_id), pc, run.rows * int64(CLS_ARGMAX_CHUNKS))
             enc_cls_argmax_fin(s, fixed_array(e.slice_max, e.slice_id, e.pick), pc, run.rows)
             cud_words(s, e.pick, desk_out.dev, run.rows)
         }
-        if (logits) {
+        if (draws.top) {
+            enc_cls_select(s, fixed_array(e.logits, desk_in.dev + uint64(top_asks_word(shape)) * 4ul, desk_out.dev + uint64(top_byte(shape, SEL_PLANE_HDR)), desk_out.dev + uint64(top_byte(shape, SEL_PLANE_IDS)),
+                desk_out.dev + uint64(top_byte(shape, SEL_PLANE_VALS)), desk_out.dev + uint64(top_byte(shape, SEL_PLANE_REC))), GkClsSelArgs(vocab = uint(shape.vocab)), run.rows)
+        }
+        if (draws.row) {
             cud_words(s, e.logits, desk_out.dev + uint64(STEP_ROWS) * 4ul, run.rows * shape.vocab)
         }
     }
@@ -776,8 +807,8 @@ def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     m.states = cuda_mem_alloc(uint64(places) * state_bytes(s, m.file))
     m.floats = cuda_mem_alloc(uint64(m.history_at) * 4ul + uint64(places) * history_bytes(s, m.file))
     var oom = false
-    m.desk_in = cud_mapped_make(oom, WINDOW * (1l + s.rope) * 4l)
-    m.desk_out = cud_mapped_make(oom, STEP_ROWS * (1l + s.vocab) * 4l)
+    m.desk_in = cud_mapped_make(oom, desk_in_bytes(s))
+    m.desk_out = cud_mapped_make(oom, desk_out_bytes(s))
     if (oom || m.scratch == 0ul || m.rows_at == 0ul || m.states == 0ul || m.floats == 0ul) {
         return "the card refused the {int64(m.plan.gpu_bytes >> 20ul)} MB of the plan: {cuda_last_error()}"
     }

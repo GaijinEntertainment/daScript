@@ -8,8 +8,10 @@ require dasllama/dasllama_gpu_kernels_common   // GkQknRopeArgs
 require dasllama/dasllama_gpu_kernels_discrete   // TOK_META_BYTES
 require dasllama/dasllama_gpu_math   // DN_MAX_DCONV
 require dasllama/dasllama_gpu_planes
+require dasllama/dasllama_gpu_tier   // the layout of a landing
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_mem_plan
+require dasllama_llm/dasllama_slots   // Draws
 require qwen35/qwen35_file
 require daslib/linq
 require daslib/math_boost   // round_up
@@ -42,10 +44,19 @@ struct KeyPieces {
 }
 
 //! what tells one shape of step from another: a step of a shape is recorded once
-def step_key(run : MulRun; logits, greedy : bool; pieces : KeyPieces) : int64 =>
-    ((run.rows * 1024l + pieces.count) * 2l + (pieces.tile ? 1l : 0l)) * 4l + (logits ? 2l : 0l) + (greedy ? 1l : 0l)
+def step_key(run : MulRun; draws : Draws; pieces : KeyPieces) : int64 =>
+    ((run.rows * 1024l + pieces.count) * 2l + (pieces.tile ? 1l : 0l)) * 8l + int64(uint(draws))
 
 let TOK_WORDS = TOK_META_BYTES / 4l     //!< the words that place a step's row
+
+//! What the host hands a step: a row's place, its token, its rope, then what a row drawn from its largest logits asks for; in words.
+//! A window's rows are handed over in the same memory
+def top_asks_word(s : Qwen35Shape) : int64 => STEP_ROWS * (TOK_WORDS + 1l + s.rope)
+def desk_in_bytes(s : Qwen35Shape) : int64 => max(WINDOW * (1l + s.rope), top_asks_word(s) + STEP_ROWS * SEL_WORDS) * 4l
+
+//! ... and what a step hands back: each row's best token, its logits, then its largest ones (`SelLanding`, four planes); in bytes
+def top_byte(s : Qwen35Shape; plane : int64) : int64 => STEP_ROWS * (1l + s.vocab) * 4l + cls_sel_plane_off(plane, STEP_ROWS)
+def desk_out_bytes(s : Qwen35Shape) : int64 => top_byte(s, SEL_PLANES)
 
 //! the floats of an attention's partial sums, a step's rows in up to `DA_NSPLIT_MAX` pieces each, or one row in up to `tile_pieces`
 def part_floats(s : Qwen35Shape; tile_pieces : int64) : int64 => s.heads * max(DA_NSPLIT_MAX * STEP_ROWS, tile_pieces) * (HEAD + 2l)
