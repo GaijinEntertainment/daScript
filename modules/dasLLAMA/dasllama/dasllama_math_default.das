@@ -558,6 +558,7 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
 }
 
 //! The LUT-plane row dot the iq4xs and iq3s4 forms share (the disk-order planes, `lut` the format's codebook).
+[hint(unsafe_range_check)]
 def private dot_kq_lut(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; n : int64; lut : int8[16]) : float {
     var acc = 0.0
     unsafe {
@@ -720,7 +721,7 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
 //! IQ2_XXS row dot off the DISK-ORDER planes: per block the aux32[0] bytes pick u64 grid
 //! entries (two words each), the aux32[1]'s 7-bit ksigns indices flip signs, its top nibble
 //! is the per-32 strip (1 + 2s) on the eighth-ed d - decoded to the strip byte at transcode.
-[unused_argument(xbsp)]
+[unused_argument(xbsp), hint(unsafe_range_check)]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_iq2xxs) : float {
     var acc = 0.0
     let grid = iq2xxs_grid2()
@@ -879,7 +880,7 @@ def kq_rows_kernel(f : auto(TT); fmt : KqFmt; var yp : float?; kqp : uint8 const
     kq_rows_batch_kernel(f, fmt, yp, kqp, ksp, xqp, xsp, xbsp, n, 0l, 1l, rb, re)
 }
 
-[unused_argument(xbsp)]
+[unused_argument(xbsp), hint(unsafe_range_check)]
 def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; _f : KqTag_iq3xxs) : float {
     var acc = 0.0
     let grid = iq3xxs_grid()

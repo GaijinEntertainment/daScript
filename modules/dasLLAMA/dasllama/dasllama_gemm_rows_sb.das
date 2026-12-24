@@ -196,7 +196,7 @@ struct SbTables {
 let shared SB_LANE_WORD_PICKS <- [for (i in range(128)); uint8(2 * (2 * (i / 32) + (i % 32) / 16) + i % 2)]
 
 //! the tables `fmt` reads, taken once a kernel call: a shared global's address costs a lookup
-[unsafe_deref, hint(alwaysinline), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-shared-tables")]
+[hint(alwaysinline, unsafe_range_check), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-shared-tables")]
 def sb_tables(fmt : auto(F)) : SbTables {
     var tables : SbTables
     unsafe {
