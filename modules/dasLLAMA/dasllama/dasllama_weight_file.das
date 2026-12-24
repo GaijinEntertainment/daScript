@@ -9,6 +9,7 @@ require dasllama/dasllama_gguf
 require dasllama/dasllama_kqformat public
 require daslib/array_boost   // nolint:STYLE030 - temp_array, a generic the rule does not count
 require daslib/fio
+require daslib/strings_boost
 
 //! A GGUF mapped, its tensors taken by name and shape: what a model family's file reader is made of. No device, no model:
 //!
@@ -26,6 +27,8 @@ struct FilePlane {
     shard : int
     off : uint64
     scales : uint64             //!< an image alone keeps them apart
+    floats : int = -1           //!< the ggml type of weights the file has in floats: an image has them as Q8_0, the file itself is not served; -1 = in `fmt`
+    scale : float = 1.0         //!< the tensor's own factor over all of its values; a home that has no place for one refuses the file
 }
 
 struct MappedShard {
@@ -81,6 +84,25 @@ def private lies_in_shard(f : WeightFile; m : GGUFMeta; t : GGUFTensorInfo) : bo
     return t.offset >= 0l && off >= 0l && off <= all && ggml_type_bytes(t.ggml_type, values) <= all - off
 }
 
+//! the factor tensor `name` has beside it, 1 = it has none; the activations' own calibration there is nobody's to read
+def private own_scale(f : WeightFile; var r : PlaneReader; name : string) : float {
+    let beside = gguf_scale_name(name)
+    r.taken |> insert("{trim_suffix(name, ".weight")}.input_scale")
+    let i = gguf_find_tensor(r.meta, beside)
+    return 1.0 if (i < 0)
+    r.taken |> insert(beside)
+    let t & = unsafe(r.meta.tensors[i])
+    if (t.ggml_type != GGML_TYPE_F32 || t.n_elem != 1l || !lies_in_shard(f, r.meta, t)) {
+        refuse(r, "{beside} is not one F32 value")
+        return 1.0
+    }
+    var v = 0.0
+    unsafe {
+        memcpy(addr(v), reinterpret<uint8 const?>(f.shards[t.shard].base) + r.meta.shard_data_off[t.shard] + t.offset, 4)
+    }
+    return v
+}
+
 //! tensor `name`, `d` rows of `n` values, as the next of `f.planes`; its place there
 def plane(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64; norm : bool = false) : int {
     let i = gguf_find_tensor(r.meta, name)
@@ -90,17 +112,28 @@ def plane(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64; 
     }
     r.taken |> insert(name)
     let t & = unsafe(r.meta.tensors[i])
-    var fmt : KqFmt
+    var fmt = KqFmt.q8
+    let floats = !norm && ggml_float_type(t.ggml_type)
     if (t.n_elem != d * n || t.dims[0] != n) {
         refuse(r, "{name} is not {n} by {d}")
-    } elif (norm ? t.ggml_type != GGML_TYPE_F32 : !kq_fmt_of_disk(t.ggml_type, fmt)) {
+    } elif (norm ? t.ggml_type != GGML_TYPE_F32 : !floats && !kq_fmt_of_disk(t.ggml_type, fmt)) {
         refuse(r, "{name} is stored as {ggml_type_name(t.ggml_type)}, and this family reads {norm ? "F32" : "quantized weights"} there")
+    } elif (floats && n % 32l != 0l) {
+        refuse(r, "{name} is floats in rows of {n}, and Q8_0, which they are served as, takes a multiple of 32")
     } elif (!lies_in_shard(f, r.meta, t)) {
         refuse(r, "the file is cut short: {name} runs past its end")
     }
-    f.planes |> push(FilePlane(norm = norm, fmt = fmt, values = d * n, n = n, shard = t.shard, off = uint64(r.meta.shard_data_off[t.shard] + t.offset)))
+    f.planes |> push(FilePlane(norm = norm, fmt = fmt, values = d * n, n = n, shard = t.shard, off = uint64(r.meta.shard_data_off[t.shard] + t.offset),
+        floats = floats ? t.ggml_type : -1, scale = norm ? 1.0 : own_scale(f, r, name)))
+    if (!norm && f.planes[length(f.planes) - 1].scale != 1.0 && fmt != KqFmt.nv4) {
+        refuse(r, "{name} has a scale of its own, and only NVFP4 weights are multiplied by one")
+    }
     return length(f.planes) - 1
 }
+
+//! the bytes `values` of plane `p` take in the file
+def disk_bytes(p : FilePlane; values : int64) : uint64 =>
+    uint64(p.norm ? values * 4l : p.floats >= 0 ? ggml_type_bytes(p.floats, values) : kq_disk_bytes(p.fmt, values))
 
 //! refuses a file with a tensor no `plane` took and `leave` does not name
 def refuse_leftovers(var r : PlaneReader; leave : block<(name : string) : bool>) {

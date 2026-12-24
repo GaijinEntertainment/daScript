@@ -51,19 +51,17 @@ def cud_image_stands(f : WeightFile; source : string; kind : ImageKind) : bool {
 //! writes the image of `f`, opened from `source`, beside it; "" = it stands, else why not. It needs no card
 def bake_cud_image(f : WeightFile; source : string; kind : ImageKind) : string {
     var inscope lay <- lay_cud_image(f)
-    var inscope quants, scales : array<uint8>
+    var inscope quants, scales, room : array<uint8>
     return write_image(lay, source, kind) $(var w) {
         for (p, to in f.planes, lay.planes) {
             break if (w.failed)
-            unsafe {
-                let from = reinterpret<uint8 const?>(f.shards[p.shard].base) + int64(p.off)
-                if (p.norm) {
-                    put_at(w, to.off, temp_array(from, p.values * 4l, type<uint8>))
-                } else {
-                    bake_cud_plane(p.fmt, from, p.values / p.n, p.n, quants, scales)
-                    put_at(w, to.off, quants)
-                    put_at(w, to.scales, scales)
-                }
+            let from = plane_blocks(f, p, room)
+            if (p.norm) {
+                put_at(w, to.off, unsafe(temp_array(from, p.values * 4l, type<uint8>)))
+            } else {
+                bake_cud_plane(p.fmt, from, p.values / p.n, p.n, quants, scales, p.scale)
+                put_at(w, to.off, quants)
+                put_at(w, to.scales, scales)
             }
         }
     }

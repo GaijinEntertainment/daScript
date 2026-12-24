@@ -11,19 +11,20 @@ require dasllama/dasllama_gguf   // kq_disk_bytes
 require dasllama/dasllama_kqformat
 require daslib/fio
 
-// The image a file is served from on CUDA, over a made-up file: a norm row between weight planes of three formats, two of one.
+// The image a file is served from on CUDA, over a made-up file: a norm row between weight planes of four formats, two of one, one
+// with a scale of its own.
 
 let private KIND = ImageKind(family = "made", home = "cuda", version = 1ul)
 let private N = 1024l
-let private FORMATS <- [KqFmt.k4, KqFmt.q8, KqFmt.k4, KqFmt.iq3s]
-let private ROWS <- [64l, 32l, 16l, 48l]
+let private FORMATS <- [KqFmt.k4, KqFmt.q8, KqFmt.k4, KqFmt.iq3s, KqFmt.nv4]
+let private ROWS <- [64l, 32l, 16l, 48l, 32l]
 let private NORM_AFTER = 1
 
 def private put_made(path : string; var f : WeightFile) {
     var inscope bytes : array<uint8>
     for (fmt, d, i in FORMATS, ROWS, count()) {
         var inscope one <- random_blocks(fmt, d, N, uint(i) + 7u)
-        f.planes |> push(FilePlane(fmt = fmt, values = d * N, n = N, off = uint64(long_length(bytes))))
+        f.planes |> push(FilePlane(fmt = fmt, values = d * N, n = N, off = uint64(long_length(bytes)), scale = fmt == KqFmt.nv4 ? 0.25 : 1.0))
         bytes |> push_from(one.disk)
         if (i == NORM_AFTER) {
             f.planes |> push(FilePlane(norm = true, values = 100l, n = 100l, off = uint64(long_length(bytes))))
@@ -72,7 +73,7 @@ def cuda_image_round(t : T?) {
         if (p.norm) {
             quants := disk
         } else {
-            bake_cud_plane(p.fmt, unsafe(addr<uint8 const?>(disk[0])), p.values / p.n, p.n, quants, scales)
+            bake_cud_plane(p.fmt, unsafe(addr<uint8 const?>(disk[0])), p.values / p.n, p.n, quants, scales, p.scale)
         }
         want |> emplace(quants)
         want |> emplace(scales)

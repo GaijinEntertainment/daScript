@@ -8,7 +8,7 @@ module dasllama_metal_memory shared public
 require dasllama/dasllama_lint public
 require dasllama/dasllama_metal_mul public
 require dasllama/dasllama_weight_file public
-require daslib/linq   // nolint:STYLE030 - any, a generic the rule does not count
+require daslib/linq
 require math
 
 //! A Metal driver's memory: a mapped file as weight planes, one buffer handed out in lines, what stays wired. Every buffer is
@@ -58,6 +58,7 @@ def formats_of(f : WeightFile) : array<KqFmt> => <- [for (x in metal_formats());
 def refuse_formats(f : WeightFile) : string {
     for (p in f.planes) {
         return "no Metal kernels multiply {format_name(p.fmt)} weights" if (!p.norm && !metal_serves(p.fmt))
+        return "the weights have scales of their own beside them, which this home's planes have no place for" if (p.scale != 1.0)
     }
     return ""
 }
@@ -97,8 +98,8 @@ def map_weights(var w : MetalWeights; dev : MetalDevice?; f : WeightFile) : stri
     return ""
 }
 
-def norm_at(var w : MetalWeights; i : int) : MetalSpan => w.planes[i].w
-def plane_at(var w : MetalWeights; i : int) : MetalPlane => w.planes[i]
+def norm_at(var w : MetalWeights; i : int) : MetalSpan => w.planes[i].w     // nolint:LINT014 - a const one's buffer is const, and a span's is not
+def plane_at(var w : MetalWeights; i : int) : MetalPlane => w.planes[i]     // nolint:LINT014 - a const one's buffer is const, and a plane's is not
 
 //! the weights and a driver's two buffers held in memory while the set stands; null = this OS has no such thing
 def wire_buffers(dev : MetalDevice?; var w : MetalWeights; var arena, scratch : MetalBuffer?) : MetalResidencySet? {
