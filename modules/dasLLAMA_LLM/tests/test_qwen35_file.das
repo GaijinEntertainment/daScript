@@ -4,6 +4,7 @@ options _dasllama_internal = true
 require dastest/testing_boost public
 require dasllama/dasllama_gguf
 require qwen35/qwen35_file
+require qwen35/qwen35_card
 require daslib/fio
 require daslib/math_bits
 require strings
@@ -11,7 +12,7 @@ require math
 
 let private DIM = 32l
 let private HEADS = 16l             // of a deltanet, values and keys alike; an attention layer has one
-let private STATE = 32l
+let private MADE_STATE = 32l
 let private TAPS = 4l
 
 struct private MadeTensor {
@@ -20,6 +21,11 @@ struct private MadeTensor {
     kind : int
     off : int64
     value : float               //!< the first of it; all else is zeros
+}
+
+//! the numbers of a file's shape that a card has no kernel for; 0 leaves one as it is
+struct private Wrong {
+    head, heads, kv_heads, state, taps, key_heads, value_heads : int64
 }
 
 def private put(var b : array<uint8>; v : uint64; n : int) {
@@ -41,7 +47,7 @@ def private put(var b : array<uint8>; s : string) {
 def private made_tensors(gates : int = GGML_TYPE_Q8_0; last : string = "ssm_beta") : array<MadeTensor> {
     var all : array<MadeTensor>
     all |> reserve(32)
-    let wide = HEADS * STATE
+    let wide = HEADS * MADE_STATE
     let first = last == "ssm_beta" ? "ssm_alpha" : "ssm_beta"
     let q8 = GGML_TYPE_Q8_0
     let f32 = GGML_TYPE_F32
@@ -49,7 +55,7 @@ def private made_tensors(gates : int = GGML_TYPE_Q8_0; last : string = "ssm_beta
             "blk.0.ssm_conv1d.weight", "blk.0.ssm_norm.weight", "blk.0.ssm_a", "blk.0.ssm_dt.bias",
             "blk.1.attn_q.weight", "blk.1.attn_k.weight", "blk.1.attn_v.weight", "blk.1.attn_output.weight", "blk.1.attn_q_norm.weight", "blk.1.attn_k_norm.weight",
             "token_embd.weight", "output_norm.weight"],
-            [DIM, DIM, DIM, DIM, wide, TAPS, STATE, HEADS, HEADS, DIM, DIM, DIM, DIM, DIM, DIM, DIM, DIM],
+            [DIM, DIM, DIM, DIM, wide, TAPS, MADE_STATE, HEADS, HEADS, DIM, DIM, DIM, DIM, DIM, DIM, DIM, DIM],
             [HEADS, HEADS, 3l * wide, wide, DIM, 3l * wide, 1l, 1l, 1l, 2l * DIM, DIM, DIM, DIM, 1l, 1l, DIM, 1l],
             [gates, gates, q8, q8, q8, f32, f32, f32, f32, q8, q8, q8, q8, f32, f32, q8, f32]) {
         all |> emplace(MadeTensor(name = name, dims <- d == 1l ? [n] : [n, d], kind = kind))
@@ -96,7 +102,7 @@ def private opened(t : T?; path : string; all : array<MadeTensor>; cut : int64 =
     put(b, "qwen35")
     for (key, v in ["block_count", "embedding_length", "feed_forward_length", "attention.head_count", "attention.head_count_kv", "attention.key_length",
             "context_length", "rope.dimension_count", "ssm.conv_kernel", "ssm.state_size", "ssm.group_count", "ssm.time_step_rank", "ssm.inner_size",
-            "nextn_predict_layers"], [2l + drafts, DIM, DIM, 1l, 1l, DIM, 64l, rope, TAPS, STATE, HEADS, HEADS, HEADS * STATE, drafts]) {
+            "nextn_predict_layers"], [2l + drafts, DIM, DIM, 1l, 1l, DIM, 64l, rope, TAPS, MADE_STATE, HEADS, HEADS, HEADS * MADE_STATE, drafts]) {
         put(b, "qwen35.{key}")
         put(b, 4ul, 4)
         put(b, uint64(v), 4)
@@ -251,5 +257,62 @@ def test_qwen35_file_split_gates(t : T?) {
             }
             unmap(f.weights)
         }
+    }
+}
+
+[test(description = "a file the reader takes and a card's kernels do not is refused for what the kernels lack: a head, a state, taps, value heads, the last layer, a growing state, two files, a format")]
+def test_qwen35_card_refuses(t : T?) {
+    in_a_folder(t) $(path) {
+        var inscope all <- made_tensors()
+        var inscope f <- opened(t, path, all)
+        f.shape.head = 256l
+        f.shape.state = 128l
+        t |> equal(refuse_qwen35_card(f, "home"), "", "the control: as it stands it is served")
+        let s = f.shape
+        for (say, wrong in ["a head of 128 values", "3 heads over 2", "deltanet states 64 wide", "deltanets of 1 taps", "16 heads over 5", "128 heads over 16"],
+                [Wrong(head = 128l), Wrong(heads = 3l, kv_heads = 2l), Wrong(state = 64l), Wrong(taps = 1l), Wrong(key_heads = 5l), Wrong(value_heads = 128l)]) {
+            f.shape.head = wrong.head > 0l ? wrong.head : s.head
+            f.shape.heads = wrong.heads > 0l ? wrong.heads : s.heads
+            f.shape.kv_heads = wrong.kv_heads > 0l ? wrong.kv_heads : s.kv_heads
+            f.shape.state = wrong.state > 0l ? wrong.state : s.state
+            f.shape.taps = wrong.taps > 0l ? wrong.taps : s.taps
+            f.shape.key_heads = wrong.key_heads > 0l ? wrong.key_heads : s.key_heads
+            f.shape.value_heads = wrong.value_heads > 0l ? wrong.value_heads : s.value_heads
+            t |> success(find(refuse_qwen35_card(f, "home"), say) >= 0, "{say}: '{refuse_qwen35_card(f, "home")}'")
+            f.shape = s
+        }
+        f.layers[1].deltanet = true
+        t |> success(find(refuse_qwen35_card(f, "home"), "a last layer") >= 0)
+        f.layers[1].deltanet = false
+        f.weights.planes[f.layers[1].k_norm].shard++
+        t |> success(find(refuse_qwen35_card(f, "home"), "in two files") >= 0)
+        f.weights.planes[f.layers[1].k_norm].shard--
+        f.weights.planes[f.layers[1].up].fmt = KqFmt.mx4
+        t |> success(find(refuse_qwen35_card(f, "home"), "no home kernels") >= 0)
+        unmap(f.weights)
+        for (x in all) {
+            x.value = x.name == "blk.0.ssm_a" ? 0.5 : x.value
+        }
+        var inscope grows <- opened(t, path, all)
+        grows.shape.head = 256l
+        grows.shape.state = 128l
+        t |> success(find(refuse_qwen35_card(grows, "home"), "a deltanet whose state grows") >= 0)
+        unmap(grows.weights)
+    }
+}
+
+[test(description = "a file whose every layer is an attention is refused by name: the drivers lay out the deltanets' states")]
+def test_qwen35_file_attentions_alone(t : T?) {
+    in_a_folder(t) $(path) {
+        var inscope all <- [for (x in made_tensors()); clone_to_move(x); where !(x.name |> starts_with("blk.0."))]
+        var inscope first <- [for (x in all); clone_to_move(x); where x.name |> starts_with("blk.1.")]
+        for (x in first) {
+            x.name = "blk.0.{x.name |> slice(6)}"
+        }
+        all |> emplace_from(first)
+        place(all)
+        var inscope f <- opened(t, path, all)
+        t |> success(find(f.why, "no deltanet") >= 0, "'{f.why}'")
+        unmap(f.weights)
     }
 }

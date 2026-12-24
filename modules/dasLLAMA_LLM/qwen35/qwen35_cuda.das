@@ -16,8 +16,8 @@ require dasllama/dasllama_sampler
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_mem_plan
 require dasllama_llm/dasllama_slots
+require qwen35/qwen35_card
 require qwen35/qwen35_file
-require daslib/linq
 require math
 
 //! Qwen3.5 on an NVIDIA card. Every weight, every stream's K/V rows, deltanet states and checkpoints, and every scratch byte is on
@@ -26,23 +26,7 @@ require math
 //! stepped where it lies, so a stream has one, and starts only where a state was left: after its last row, or at a checkpoint.
 
 let private IMAGE = ImageKind(family = "qwen35", home = "cuda", version = 1ul)  //!< the version goes up with the order the planes are taken in
-let private WINDOW = 1024l              //! the rows of one prefill pass
-let private SEGMENTS = 8l               //! the streams of one
-let private STEP_ROWS = 16l             //! ... and of one decode pass
-let private HEAD = 256l                 //! the one width of an attention head this family has
-let private STATE = 128l                //! ... and of a deltanet's
-let private OPENER = 16l                //! the last tokens of a prompt its next turn may write otherwise: the reply's opener
 let private WHOLE_KEYS = 512l           //! a step over fewer keys than these walks them in one piece a head
-
-//! one stream's rows in a prefill pass
-struct private Segment {
-    slot : int64
-    row0 : int64
-    rows : int64
-    start : int64                       //! the position of its first row
-    ends : bool                         //! its last row ends the prompt: that row's logits are the answer
-    save : int64 = -1l                  //! the checkpoint to leave after its last row
-}
 
 struct private LayerMuls {
     deltanet : bool
@@ -59,10 +43,7 @@ struct private LayerMuls {
     q_norm : uint
     k_norm : uint
     decay_first : bool                  //! of the two gates in the file
-    taps_at : uint                      //! a deltanet's own numbers, floats into `floats`
-    out_norm_at : uint
-    decay_at : uint
-    bias_at : uint
+    own : DeltaNumbers                  //! floats into `floats`
 }
 
 //! the scratch of a pass, of a window's rows or of a step's
@@ -91,24 +72,13 @@ struct private StepSpans {
     pick : uint64
 }
 
-//! the pieces a head's keys are walked in, each by a workgroup of its own
-struct private KeyPieces {
-    count : int64
-    tile : bool                         //! by the prompt's kernel, on one row over many keys
-}
-
-class Qwen35CudaText : LlmText {
-    @do_not_delete said : ModelText const?      //! the file's
-    def override const words : ModelText const? => said
-}
-
 class Qwen35Cuda : LlmModel {
     file : Qwen35File = Qwen35File()
     shape : Qwen35Shape
     k : CudKit = CudKit()
     @do_not_delete s : void?
     plan : MemPlan
-    said : Qwen35CudaText?
+    said : Qwen35Text?
     book : SlotBook = SlotBook()
     layers : array<LayerMuls>
     table_in : DevPlane
@@ -162,7 +132,7 @@ class Qwen35Cuda : LlmModel {
             copy_rows(o.slot, r.slot_row, -1l, r.cache_row, r.rows)
         }
         for (m in o.away.states) {
-            copy_state(place_of(o.slot, m.save), place_of(-1l, m.place))
+            copy_state(state_place(plan, o.slot, m.save), state_place(plan, -1l, m.place))
         }
         if (o.from.rows == 0l) {
             sent(cuda_memset_d8(states + uint64(o.slot) * state_bytes(shape, file), 0u8, state_bytes(shape, file), s))
@@ -171,7 +141,7 @@ class Qwen35Cuda : LlmModel {
         }
         let in_place = o.slot == o.from.slot
         return if (in_place && o.from.save < 0l)
-        let stands = place_of(o.from.slot, o.from.save)
+        let stands = state_place(plan, o.from.slot, o.from.save)
         for (r in o.back) {
             copy_rows(-1l, r.cache_row, o.slot, r.slot_row, r.rows)
         }
@@ -179,15 +149,9 @@ class Qwen35Cuda : LlmModel {
             copy_rows(o.from.slot, 0l, o.slot, 0l, o.from.rows)
         }
         if (o.save >= 0l) {
-            copy_state(stands, place_of(o.slot, o.save))
+            copy_state(stands, state_place(plan, o.slot, o.save))
         }
         copy_state(stands, o.slot)
-    }
-
-    //! the place of a slot's checkpoint, or of its own state (-1); slot -1 is the extra cache: its states alone
-    def const place_of(slot, save : int64) : int64 {
-        return plan.streams * (1l + plan.checkpoints) + save if (slot < 0l)
-        return save < 0l ? slot : plan.streams + slot * plan.checkpoints + save
     }
 
     def copy_state(from, to : int64) {
@@ -213,10 +177,6 @@ class Qwen35Cuda : LlmModel {
     def const slot_bytes : uint64 => 2ul * uint64(layers_of(file, false)) * uint64(plan.ctx) * row_bytes(shape)
 
     def const history(place : int64) : uint64 => floats + uint64(history_at) * 4ul + uint64(place) * history_bytes(shape, file)
-
-    //! floats into `floats`: image `which` of the rows deltanet `nth` keeps for its next convolution
-    def const history_of(place, nth, which : int64) : uint =>
-        uint(history_at + ((place * layers_of(file, true) + nth) * 2l + which) * conv_dim(shape) * (shape.taps - 1l))
 
     def override end(id : int64; how : StreamEnd) : void {
         end_stream(book, id, how)
@@ -247,13 +207,6 @@ class Qwen35Cuda : LlmModel {
         let hidden = mul_forms(k, y.down, run)
         run_gated(s, k, y.gated, ACT_SILU, run, p.normed, p.gate, p.up, hidden, p.hidden, muls)
         run_mul_onto(s, k, y.down, run, p.hidden, p.y, p.x, norm, shape.eps, forms, p.normed, muls)
-    }
-
-    def const rope_args(l, kvrow, qrow : int64) : GkQknRopeArgs {
-        let y & = unsafe(layers[l])
-        return GkQknRopeArgs(qd = uint(2l * q_dim(shape)), kvd = uint(kv_dim(shape)), hs = uint(HEAD), half = uint(shape.rope / 2l), neox = 1u, nh = uint(shape.heads),
-            qwoff = y.q_norm, kwoff = y.k_norm, eps = shape.eps, qstride = uint(2l * HEAD), rowwg = uint(shape.heads + shape.kv_heads), kvrow = uint(kvrow),
-            qrow = uint(qrow), cosrow = uint(shape.rope))
     }
 
     //! a deltanet's decay and write gates off its normed rows, into `floats`
@@ -340,7 +293,7 @@ class Qwen35Cuda : LlmModel {
         for (g in segs) {
             image[g.slot] ^= 1l
             if (g.save >= 0l) {
-                copy_state(g.slot, place_of(g.slot, g.save))
+                copy_state(g.slot, state_place(plan, g.slot, g.save))
             }
         }
         window_last(last)
@@ -353,7 +306,7 @@ class Qwen35Cuda : LlmModel {
         let values = w.keys + uint64(padded_rows(WINDOW) * kvd) * 4ul
         run_mul(s, k, y.ins, run, w.normed, [CudY(at = w.rows_in, stride = 2l * q_dim(shape)), CudY(at = w.keys, stride = kvd), CudY(at = values, stride = kvd)], muls)
         for (g in segs) {
-            var pc = rope_args(l, kvd, 2l * q_dim(shape))
+            var pc = rope_args(shape, y.q_norm, y.k_norm, kvd, 2l * q_dim(shape))
             pc.win = 1u
             pc.pos0 = uint(g.start)
             pc.row0 = uint(g.row0)
@@ -384,23 +337,23 @@ class Qwen35Cuda : LlmModel {
         run_mul(s, k, y.ins, run, w.normed, [CudY(at = w.rows_in, stride = cd), CudY(at = z, stride = di)], muls)
         gates(l, w, run)
         for (g in segs) {
-            let from = history_of(g.slot, y.nth, image[g.slot])
+            let from = history_float(shape, file, g.slot, y.nth, image[g.slot])
             enc_dn_conv_cls(s, fixed_array(w.rows_in, w.conv, floats),
-                GkDnConvArgs(npos = uint(g.rows), cd = uint(cd), kd = kd, ds = uint(STATE), dconv = uint(shape.taps), hist_mode = 1u, taps_off = y.taps_at, hist_off = from,
+                GkDnConvArgs(npos = uint(g.rows), cd = uint(cd), kd = kd, ds = uint(STATE), dconv = uint(shape.taps), hist_mode = 1u, taps_off = y.own.taps, hist_off = from,
                 eps = shape.eps, qscale = 1.0 / sqrt(float(STATE)), row0 = uint(g.row0)), dn_conv_wgs(cd, g.rows))
             enc_dn_tail_cls(s, fixed_array(w.rows_in, floats),
-                DnTailArgs(cd = uint(cd), taps = uint(taps), row0 = uint(g.row0 + max(g.rows - taps, 0l)), hist_off = history_of(g.slot, y.nth, 1l - image[g.slot]),
+                DnTailArgs(cd = uint(cd), taps = uint(taps), row0 = uint(g.row0 + max(g.rows - taps, 0l)), hist_off = history_float(shape, file, g.slot, y.nth, 1l - image[g.slot]),
                 old_rows = uint(max(taps - g.rows, 0l)), old_off = from), (cd * taps + 255l) / 256l)
         }
         for (g in segs) {
             let pc = DnScanArgs(npos = uint(g.rows), cd = uint(cd), kd = kd, nvh = uint(shape.value_heads), nkh = uint(shape.key_heads), ds = uint(STATE), beta_off = WRITE_AT,
-                g_off = DECAY_AT, a_off = y.decay_at, dt_off = y.bias_at, di = uint(di), row0 = uint(g.row0))
+                g_off = DECAY_AT, a_off = y.own.decay, dt_off = y.own.bias, di = uint(di), row0 = uint(g.row0))
             let planes = fixed_array(w.conv, state_at(g.slot, y.nth), floats, w.att.floats, w.conv, w.conv, w.chunks)
             enc_dn_chunk_intra_cls(s, planes, pc, (g.rows + int64(DN_CHUNK_C) - 1l) / int64(DN_CHUNK_C) * shape.value_heads)
             enc_dn_scan_chunk_pre_st16_cls(s, planes, pc, dn_scan_chunk_wgs(shape.value_heads, STATE, DNC_V))
         }
         enc_dn_scan_p3_cls(s, fixed_array(z, w.att.floats, floats),
-            GkDnGateArgs(nvh = uint(shape.value_heads), di = uint(di), ds = uint(STATE), wnorm_off = y.out_norm_at, eps = shape.eps), run.rows)
+            GkDnGateArgs(nvh = uint(shape.value_heads), di = uint(di), ds = uint(STATE), wnorm_off = y.own.out_norm, eps = shape.eps), run.rows)
         convert_rows(s, w.att, mul_forms(k, y.out, run), di, run)
     }
 
@@ -521,7 +474,7 @@ class Qwen35Cuda : LlmModel {
             warm = true
             return
         }
-        let key = ((run.rows * 1024l + pieces.count) * 2l + (pieces.tile ? 1l : 0l)) * 4l + (logits ? 2l : 0l) + (greedy ? 1l : 0l)
+        let key = step_key(run, logits, greedy, pieces)
         if (!key_exists(graphs, key)) {
             graphs[key] = cuda_graph_capture(s) {
                 step_launches(run, logits, greedy, pieces)
@@ -561,7 +514,7 @@ class Qwen35Cuda : LlmModel {
         let whole = forms == CudForms.q8           // the step writes these rows itself
         enc_dn_step_st16_cls(s, fixed_array(d.rows_in, state_at(0l, y.nth), floats, whole ? d.att.q8_scales : d.att.floats, whole ? d.att.q8 : d.att.floats, e.tok, d.att.floats),
             DnStepArgs(cd = uint(cd), kd = uint(shape.key_heads * STATE), nkh = uint(shape.key_heads), ds = uint(STATE), dconv = uint(shape.taps), beta_off = WRITE_AT, g_off = DECAY_AT,
-            taps_off = y.taps_at, wnorm_off = y.out_norm_at, a_off = y.decay_at, dt_off = y.bias_at, hist_off = history_of(0l, y.nth, 0l), eps = shape.eps,
+            taps_off = y.own.taps, wnorm_off = y.own.out_norm, a_off = y.own.decay, dt_off = y.own.bias, hist_off = history_float(shape, file, 0l, y.nth, 0l), eps = shape.eps,
             qscale = 1.0 / sqrt(float(STATE)), out_f32 = whole ? 0u : 1u, beta_row_stride = uint(shape.value_heads)), shape.value_heads * run.rows)
         if (!whole) {
             convert_rows(s, d.att, forms, di, run)
@@ -579,14 +532,14 @@ class Qwen35Cuda : LlmModel {
         let values = row_at(0l, layers_of(file, false) + y.nth, 0l)
         run_mul(s, k, y.ins, run, d.normed, [CudY(at = d.rows_in, stride = row), CudY(at = d.rows_in + uint64(2l * qd) * 4ul, stride = row),
             CudY(at = d.rows_in + uint64(2l * qd + kvd) * 4ul, stride = row)], muls)
-        enc_qkn_rope_f16_cls(s, fixed_array(d.rows_in, d.rows_in, keys, values, d.cossin, y.head_norms, e.tok, floats, d.rows_in), rope_args(l, row, row),
+        enc_qkn_rope_f16_cls(s, fixed_array(d.rows_in, d.rows_in, keys, values, d.cossin, y.head_norms, e.tok, floats, d.rows_in), rope_args(shape, y.q_norm, y.k_norm, row, row),
             (shape.heads + shape.kv_heads) * run.rows)
         let forms = mul_forms(k, y.out, run)
         let q8k = forms == CudForms.q8k
         let whole = q8k || forms == CudForms.q8    // the attention writes these rows itself
         var groups = da_attn_row_wgs(shape.heads, kv_mul, pieces.count)
         var pc = DaAttnArgs(kvd = uint(kvd), hs = uint(HEAD), kv_mul = uint(kv_mul), scale = 1.0 / sqrt(float(HEAD)), qstride = uint(2l * HEAD), gated = 1u, nsplit = uint(pieces.count),
-            rqk = !whole ? DA_RQ_NONE : q8k ? DA_RQ_Q8K : DA_RQ_Q8, rowwg = uint(groups), qrow = uint(row), cntoff = uint(part_floats(shape)))
+            rqk = !whole ? DA_RQ_NONE : q8k ? DA_RQ_Q8K : DA_RQ_Q8, rowwg = uint(groups), qrow = uint(row), cntoff = uint(part_floats(shape, FA_DEC_SPLIT_MAX)))
         let planes = fixed_array(d.rows_in, keys, values, d.att.floats, e.tok, e.parts, !whole ? d.att.floats : q8k ? d.att.q8k : d.att.q8,
             !whole ? d.att.floats : q8k ? d.att.q8k_scales : d.att.q8_scales)
         if (pieces.tile) {              // the tile leaves each piece's sums: the row form then only adds them up
@@ -661,56 +614,16 @@ class Qwen35Cuda : LlmModel {
     }
 }
 
-let private TOK_WORDS = TOK_META_BYTES / 4l
-let private MOST_VALUE_HEADS = 64l
-let private DECAY_AT = 0u                                                       //! floats into `floats`: a pass's decay gates, a row of them a row
-let private WRITE_AT = uint((WINDOW + WINDOW_PAD) * MOST_VALUE_HEADS)           //! ... and its write gates
-let private NUMBERS_AT = 2l * (WINDOW + WINDOW_PAD) * MOST_VALUE_HEADS          //! ... and the layers' own numbers
-
-def private layers_of(f : Qwen35File; deltanet : bool) : int64 {
-    var n = 0l
-    for (y in f.layers) {
-        n += y.deltanet == deltanet ? 1l : 0l
-    }
-    return n
-}
-
-def private row_bytes(s : Qwen35Shape) : uint64 => uint64(kv_dim(s)) * 2ul
-
-//! a deltanet's state in halves
-def private layer_state_bytes(s : Qwen35Shape) : uint64 => uint64(value_dim(s)) * uint64(STATE) * 2ul
-
-//! ... every deltanet's of one place, and their two images of the rows a convolution reaches back to
-def private state_bytes(s : Qwen35Shape; f : Qwen35File) : uint64 => uint64(layers_of(f, true)) * layer_state_bytes(s)
-def private history_bytes(s : Qwen35Shape; f : Qwen35File) : uint64 => uint64(layers_of(f, true)) * 2ul * uint64(conv_dim(s) * (s.taps - 1l)) * 4ul
-
 //! the pieces a head's keys are walked in, past `WHOLE_KEYS` of them
 def private attention_pieces(s : Qwen35Shape) : int64 {
     let groups = da_attn_row_wgs(s.heads, s.heads / s.kv_heads, 1l)
     return cud_attn_wave() > 0l ? attn_wave_nsplit(cud_attn_wave(), groups, DA_NSPLIT_MAX) : da_nsplit(s.heads, int64(g_cud.sm_count))
 }
 
-def private part_floats(s : Qwen35Shape) : int64 => s.heads * max(DA_NSPLIT_MAX * STEP_ROWS, FA_DEC_SPLIT_MAX) * (HEAD + 2l)
-
 //! what keeps this driver from serving a file it can read; no card is asked
 def refuse_qwen35_cuda(f : Qwen35File) : string {
-    if (!empty(f.why)) return f.why
-    let s & = unsafe(f.shape)
-    if (s.head != HEAD) return "a head of {s.head} values: {HEAD} is served"
-    if (s.heads % s.kv_heads != 0l) return "{s.heads} heads over {s.kv_heads}"
-    if (s.state != STATE) return "deltanet states {s.state} wide: {STATE} is served"
-    if (s.taps < 2l || s.taps > DN_MAX_DCONV || s.value_heads % s.key_heads != 0l || s.value_heads > MOST_VALUE_HEADS) return "deltanets of {s.taps} taps and {s.value_heads} heads over {s.key_heads}"
-    if (f.layers[s.layers - 1l].deltanet) return "a last layer that is a deltanet"
-    let norm = refuse_norm(s.dim)
-    if (!empty(norm)) return norm
-    for (y in f.layers) {
-        if (y.deltanet && any(f32_values(f.weights, y.decay)) $(a) => a > 0.0) return "a deltanet whose state grows: it is kept in half floats"
-        if (!y.deltanet && f.weights.planes[y.q_norm].shard != f.weights.planes[y.k_norm].shard) return "a layer's two head norms in two files"
-    }
-    for (p in f.weights.planes) {
-        if (!p.norm && !dev_serves(p.fmt)) return "no CUDA kernels multiply {p.fmt} weights"
-    }
-    return ""
+    let why = refuse_qwen35_card(f, "CUDA")
+    return empty(why) ? refuse_norm(f.shape.dim) : why
 }
 
 //! `rows` rows' scratch of a pass, a step's or a window's
@@ -759,7 +672,7 @@ def private forms_most(m : Qwen35Cuda; l : int64; most : MulRun) : CudForms {
 def private lay_step(var b : CudBump; s : Qwen35Shape) : StepSpans {
     var e : StepSpans   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
     e.tok = take(b, uint64(STEP_ROWS * TOK_META_BYTES))
-    e.parts = take_floats(b, 1l, part_floats(s) + STEP_ROWS * s.heads)
+    e.parts = take_floats(b, 1l, part_floats(s, FA_DEC_SPLIT_MAX) + STEP_ROWS * s.heads)
     e.logits = take_floats(b, STEP_ROWS, s.vocab)
     e.slice_max = take_floats(b, STEP_ROWS, int64(CLS_ARGMAX_CHUNKS))
     e.slice_id = take_floats(b, STEP_ROWS, int64(CLS_ARGMAX_CHUNKS))
@@ -799,7 +712,6 @@ def private lay_layers(var m : Qwen35Cuda) {
     m.table_in = m->plane(f.embed)
     m.table_out <- cud_mul(m.k, [m->plane(f.head)])
     m.out_norm = m->norm(f.out_norm)
-    let own = conv_dim(s) * s.taps + STATE + 2l * s.value_heads         // a deltanet's numbers
     m.layers |> reserve(length(f.layers))
     for (y in f.layers) {
         var l = LayerMuls(deltanet = y.deltanet, nth = y.nth, attn_norm = m->norm(y.attn_norm), ffn_norm = m->norm(y.ffn_norm), decay_first = y.decay_first)
@@ -813,10 +725,7 @@ def private lay_layers(var m : Qwen35Cuda) {
             } else {
                 l.gates <- cud_mul(m.k, [m->plane(y.decay_first ? y.v : y.later), m->plane(y.decay_first ? y.later : y.v)])
             }
-            l.taps_at = uint(NUMBERS_AT + y.nth * own)
-            l.out_norm_at = l.taps_at + uint(conv_dim(s) * s.taps)
-            l.decay_at = l.out_norm_at + uint(STATE)
-            l.bias_at = l.decay_at + uint(s.value_heads)
+            l.own = delta_numbers(s, y.nth)
         } else {
             l.ins <- cud_mul(m.k, [m->plane(y.q), m->plane(y.k), m->plane(y.v)])
             let q = m->norm(y.q_norm)
@@ -827,7 +736,7 @@ def private lay_layers(var m : Qwen35Cuda) {
         }
         m.layers |> emplace(l)
     }
-    m.history_at = (NUMBERS_AT + layers_of(f, true) * own + 63l) / 64l * 64l
+    m.history_at = history_start(s, f)
 }
 
 //! the deltanets' own numbers to where their kernels read them
@@ -835,30 +744,11 @@ def private put_numbers(m : Qwen35Cuda) : bool {
     var ok = true
     for (y, l in m.file.layers, m.layers) {
         continue if (!y.deltanet)
-        for (plane, to in [y.conv, y.out_norm, y.decay, y.decay_bias], [l.taps_at, l.out_norm_at, l.decay_at, l.bias_at]) {
+        for (plane, to in [y.conv, y.out_norm, y.decay, y.decay_bias], [l.own.taps, l.own.out_norm, l.own.decay, l.own.bias]) {
             ok &&= cuda_memcpy_dtod(m.floats + uint64(to) * 4ul, m->norm(plane), uint64(m.file.weights.planes[plane].values) * 4ul, m.s)
         }
     }
     return ok
-}
-
-//! the plan, by what the card had free ahead of the weights
-def private plan_card(var m : Qwen35Cuda; how : LlmSettings; free, scratch : uint64) : string {
-    let s & = unsafe(m.shape)
-    let place = state_bytes(s, m.file) + history_bytes(s, m.file)
-    m.plan = plan_memory(
-        MemCosts(max_ctx = s.max_ctx, token = 2ul * uint64(layers_of(m.file, false)) * row_bytes(s), stream = place, checkpoint = place,
-            gpu_fixed = dev_image_bytes(m.file.weights) + scratch + uint64(m.history_at) * 4ul),
-        MemAsk(ctx = how.ctx > 0l ? how.ctx : AUTO, streams = how.streams > 0l ? how.streams : AUTO, checkpoints = how.checkpoints,
-            extra_tokens = how.extra_tokens, extra_checkpoints = how.extra_checkpoints),
-        MemBox(gpu = free, host = free, spared = true))
-    if (!empty(m.plan.why)) return m.plan.why
-    // a step's kernel counts the streams' states, and the rows ahead of them, in 32 bits
-    let streams = uint64(m.plan.streams)
-    if (max(streams * state_bytes(s, m.file) / 2ul, uint64(m.history_at) + streams * history_bytes(s, m.file) / 4ul) >> 32ul != 0ul) {
-        return "the states of {m.plan.streams} streams are more than a step's kernel reaches"
-    }
-    return ""
 }
 
 //! everything there is to allocate, and the weights onto the card
@@ -877,9 +767,9 @@ def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     if (!empty(why)) return why
     var counted = CudBump()
     lay_scratch(m, counted)
-    why = plan_card(m, how, free, counted.bytes)
-    if (!empty(why)) return why
-    let places = m.plan.streams * (1l + m.plan.checkpoints) + m.plan.extra_checkpoints
+    m.plan = plan_card(m.file, how, free, dev_image_bytes(m.file.weights) + counted.bytes + uint64(m.history_at) * 4ul)
+    if (!empty(m.plan.why)) return m.plan.why
+    let places = state_places(m.plan)
     m.image |> resize(places)
     m.scratch = cuda_mem_alloc(counted.bytes)
     m.rows_at = cuda_mem_alloc(uint64(m.plan.streams * m.plan.ctx + m.plan.extra_tokens) * 2ul * uint64(layers_of(m.file, false)) * row_bytes(s))
@@ -897,16 +787,8 @@ def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     if (!empty(why)) return why
     to_log(LOG_INFO, "qwen35 on cuda: {int64(m.plan.gpu_bytes >> 20ul)} MB of the {int64(free >> 20ul)} MB there are: weights {int64(dev_image_bytes(m.file.weights) >> 20ul)}, scratch {int64(counted.bytes >> 20ul)}, streams {int64(m.plan.streams_bytes >> 20ul)}, extra cache {int64(m.plan.extra_bytes >> 20ul)}, {m.plan.checkpoints} checkpoints a stream\n")
     let landed = (land_cud_image(m.file.weights, m.weights, m.s) && put_numbers(m)
-        && cuda_memset_d8(m.e.parts, 0u8, uint64(part_floats(s) + STEP_ROWS * s.heads) * 4ul, m.s) && cud_sync())
+        && cuda_memset_d8(m.e.parts, 0u8, uint64(part_floats(s, FA_DEC_SPLIT_MAX) + STEP_ROWS * s.heads) * 4ul, m.s) && cud_sync())
     return landed ? "" : "the weights did not reach the card: {cuda_last_error()}"
-}
-
-def private open_split(path : string; words : bool) : Qwen35File {
-    var f <- open_qwen35(path, words)
-    if (empty(f.why)) {
-        split_gates(f)
-    }
-    return <- f
 }
 
 def private slow_paths(m : Qwen35Cuda) : array<string> {
@@ -915,22 +797,6 @@ def private slow_paths(m : Qwen35Cuda) : array<string> {
         note_missing(gaps, m.k, what, min(m.plan.streams, STEP_ROWS))
     }
     return <- missing_lines(gaps)
-}
-
-//! the rope's rows: a position's cosines, then its sines
-def private rope_table(f : Qwen35File; ctx : int64) : array<float> {
-    var inscope cosines, sines : array<float>
-    rope_rows(f, ctx, cosines, sines)
-    let half = f.shape.rope / 2l
-    var out : array<float>
-    out |> resize(ctx * f.shape.rope)
-    for (p in range64(ctx)) {
-        for (i in range64(half)) {
-            out[p * f.shape.rope + i] = cosines[p * half + i]
-            out[p * f.shape.rope + half + i] = sines[p * half + i]
-        }
-    }
-    return <- out
 }
 
 // ===== the family's calls =====
@@ -988,7 +854,7 @@ def load_qwen35_cuda(path : string; how : LlmSettings; var why : string&) : Qwen
         log_slow_path("qwen35 on cuda", "no kernel for one stream's step over many keys: the one for few keys walks them")
     }
     m.cossin <- rope_table(m.file, m.plan.ctx)
-    m.said = new Qwen35CudaText()
+    m.said = new Qwen35Text()
     m.said.said = unsafe(addr(m.file.words))
     m.book <- make_slots(m.plan, m.shape.vocab, false, OPENER)
     return m

@@ -3,7 +3,8 @@
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture doc: `ARCHITECTURE.md`.
 
 **A family folder never requires another family's folder, and code two families run never takes a model, a session or a
-config: it takes buffers, shapes, formats and tokens.** A driver repeated in two families is not a finding.
+config: it takes buffers, shapes, formats and tokens.** A driver repeated in two families, or in one family for two devices, is
+not a finding.
 
 **A kernel or a helper a second family needs moves to `modules/dasLLAMA`, with a test that loads no model; one fused for a
 single family stays in that family's folder.** Nothing in `modules/dasLLAMA` requires a family folder.

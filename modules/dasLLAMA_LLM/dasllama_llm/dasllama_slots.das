@@ -81,6 +81,7 @@ def make_slots(plan : MemPlan; vocab : int64; any_row : bool; opener : int64) : 
         st.saves |> resize(plan.checkpoints)
         st.s.logits |> resize(vocab)
         st.s.sample_scratch |> resize(vocab)
+        st.s.recent |> reserve(plan.ctx)
     }
     return <- b
 }

@@ -9,6 +9,7 @@ require dasllama/dasllama_gguf
 require dasllama/dasllama_rope
 require dasllama/dasllama_tokenizer
 require dasllama/dasllama_weight_file public
+require dasllama_llm/dasllama_llm
 require daslib/strings_boost
 require math
 
@@ -208,6 +209,9 @@ def private read_planes(var f : Qwen35File; var r : PlaneReader) {
     for (l in range64(s.layers)) {
         f.layers |> push(read_layer(f, r, l))
     }
+    if (empty(r.why) && layers_of(f, true) == 0l) {
+        r.why = "the file has no deltanet layer"
+    }
     let drafting = "blk.{s.layers}."
     refuse_leftovers(r) $(name) => s.drafts && name |> starts_with(drafting)
 }
@@ -235,4 +239,18 @@ def rope_rows(f : Qwen35File; ctx : int64; var cosines, sines : array<float>) {
     let at <- [for (p in range64(ctx)); p]
     var inscope plain : array<float>
     build_rope_tabs_rows(cosines, sines, f.shape.theta, 1.0, 1.0, plain, false, at, ctx, f.shape.rope)
+}
+
+def layers_of(f : Qwen35File; deltanet : bool) : int64 {
+    var n = 0l
+    for (y in f.layers) {
+        n += y.deltanet == deltanet ? 1l : 0l
+    }
+    return n
+}
+
+//! the file's words, as the server asks a model for them
+class Qwen35Text : LlmText {
+    @do_not_delete said : ModelText const?      //!< the file's
+    def override const words : ModelText const? => said
 }
