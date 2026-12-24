@@ -60,7 +60,8 @@ struct Grammar {
     conflicts : int
     first_conflict : string
     err : string                //!< "" when the build succeeded, else why not (a reachable rule
-                                //!< that derives no terminal string, an undeclared symbol)
+                                //!< that derives no terminal string, an undeclared symbol, tables
+                                //!< past the size limit)
     err_rule : string           //!< the rule that derives no terminal string when `err` is about
                                 //!< one, else ""
 }
@@ -618,6 +619,25 @@ def private reduce_by_lookahead(b : Builder; var g : Grammar; si : int; var seen
     }
 }
 
+//! the most cells a table may have: `length` and an index of an array
+//! are `int`
+let private MAX_TABLE_CELLS = 2147483647l
+
+def table_size_fault(nstates, terminal_columns, nrules : int) : string {
+    //! Why the tables of `nstates` states cannot be built, or "": the
+    //! action table has `terminal_columns` columns, the end of input
+    //! included, the goto table `nrules`, and neither may have more than
+    //! 2147483647 cells. This is the size check `build_grammar` uses.
+    for (table_name, columns in fixed_array("action", "goto"),
+                                fixed_array(terminal_columns, nrules)) {
+        if (int64(nstates) * int64(columns) > MAX_TABLE_CELLS) {
+            return ("the {table_name} table is too large: {nstates} states by {columns} columns, "
+                    + "at most {MAX_TABLE_CELLS} cells")
+        }
+    }
+    return ""
+}
+
 def private build_tables(var b : Builder; var g : Grammar) {
     let width = b.nclasses + 1
     var inscope written : array<int>
@@ -745,8 +765,10 @@ def private number_terminals(gb : GrammarBuilder; var g : Grammar) {
 //! productions, LALR(1) tables. The result's `err` is non-empty for a
 //! grammar with a reachable rule that derives no terminal string, and
 //! for one over declared terminals that uses an undeclared symbol or
-//! a byte set; such a grammar accepts nothing. A table conflict is
-//! not an error: the acceptor forks its stack there.
+//! a byte set, and for one whose tables would pass
+//! `table_size_fault`'s limit; such a grammar accepts nothing. A
+//! table conflict is not an error: the acceptor forks its stack
+//! there.
 def build_grammar(var gb : GrammarBuilder; root : int) : Grammar {
     var g : Grammar
     g.rule_names := gb.rule_names
@@ -819,8 +841,11 @@ def build_grammar(var gb : GrammarBuilder; root : int) : Grammar {
     }
     compute_first(b)
     build_lr0(b)
-    compute_lookaheads(b)
-    build_tables(b, g)
+    g.err = table_size_fault(length(b.states), b.nclasses + 1, b.nrules)
+    if (empty(g.err)) {
+        compute_lookaheads(b)
+        build_tables(b, g)
+    }
     g.prods <- b.prods
     return <- g
 }

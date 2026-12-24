@@ -1033,6 +1033,46 @@ def test_lr1_declared_terminals_refusals(t : T?) {
                  "a refused grammar reads nothing")
 }
 
+[test(description = "The size of both tables is counted in 64 bits: up to 2147483647 cells there is no fault, and past it the text names the table, its states and its columns, also where a 32-bit product wraps to zero, to a negative or to a small positive number")]
+def test_lr1_table_size_limit(t : T?) {
+    let limit = 2147483647
+    for (size in [int2(1, limit), int2(limit, 1), int2(46340, 46341), int2(65536, 32767)]) {
+        t |> equal(table_size_fault(size.x, size.y, 1), "", "action {size}")
+        t |> equal(table_size_fault(size.x, 1, size.y), "", "goto {size}")
+    }
+    for (size in [int2(65536, 32768), int2(46341, 46341), int2(65536, 65536), int2(65537, 65537),
+                  int2(limit, limit)]) {
+        let rest = "table is too large: {size.x} states by {size.y} columns, at most {limit} cells"
+        t |> equal(table_size_fault(size.x, size.y, 1), "the action {rest}")
+        t |> equal(table_size_fault(size.x, 1, size.y), "the goto {rest}")
+    }
+}
+
+[test(description = "A grammar whose table would pass the size limit is refused by name before the table is allocated and reads nothing: 46341 states by as many declared terminals, and over bytes by as many rules")]
+def test_lr1_too_large_grammar_is_refused(t : T?) {
+    let n = 46341
+    for (over_terms in [true, false]) {
+        var gb : GrammarBuilder
+        let s = rule_id(gb, "s")
+        for (i in range(n - 1)) {
+            if (over_terms) {
+                term_id(gb, "t{i}")
+            } else {
+                rule_id(gb, "r{i}")
+            }
+        }
+        var rhs <- [for (_i in range(n - 2)); over_terms ? sym_term(0) : sym_byte('x')]
+        add_production(gb, s, rhs)
+        let g <- build_grammar(gb, s)
+        let columns = over_terms ? n : n + 1
+        t |> equal(g.err, table_size_fault(n, over_terms ? columns : 1, over_terms ? 1 : columns))
+        t |> success(!empty(g.err) && empty(g.action) && empty(g.goto_nt), "refused, no table made")
+        var st <- lr_start(g)
+        t |> success(!lr_step_term(g, st, 0) && !lr_step(g, st, uint8('x')) && !lr_at_end(g, st),
+                     "a refused grammar reads nothing")
+    }
+}
+
 [test(description = "`err_rule` names the reachable rule that derives no terminal string, over declared terminals and over bytes, and is empty when a grammar text is refused for another reason")]
 def test_lr1_err_rule(t : T?) {
     for (over_terms in [true, false]) {
