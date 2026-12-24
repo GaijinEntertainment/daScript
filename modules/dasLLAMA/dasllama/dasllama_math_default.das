@@ -661,24 +661,28 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
     var acc = 0.0
     let grid = iq3s_grid()
     unsafe {
+        var sb_kq = kqrow
+        var sb_ks = ksrow
+        var sb_xq = xqp
         for (sb in range64(n / 256l)) {
-            let kqo = sb * 104l
-            let kso = sb * 20l
-            let d = f16_to_f32(uint(ksrow[kso]) | (uint(ksrow[kso + 1l]) << 8u))
+            let d = f16_to_f32(uint(sb_ks[0]) | (uint(sb_ks[1l]) << 8u))
             var isum = 0
             for (blk in range64(8l)) {
-                let qh = int(kqrow[kqo + 64l + blk])
-                let ab = (sb * 8l + blk) * 32l
+                let qh = int(sb_kq[IQ3S_QH_OFF + blk])
+                let ab = blk * 32l
                 var ib = 0
                 for (l in range64(4l)) {
-                    let sgn = int(kqrow[kqo + 72l + blk * 4l + l])
-                    let g1 = grid[int(kqrow[kqo + blk * 8l + 2l * l]) | ((qh << int(8l - 2l * l)) & 256)]
-                    let g2 = grid[int(kqrow[kqo + blk * 8l + 2l * l + 1l]) | ((qh << int(7l - 2l * l)) & 256)]
-                    ib += grid_octet_dot(g1, g2, sgn, xqp, ab + l * 8l)
+                    let sgn = int(sb_kq[IQ3S_SIGNS_OFF + blk * 4l + l])
+                    let g1 = grid[int(sb_kq[blk * 8l + 2l * l]) | ((qh << int(8l - 2l * l)) & 256)]
+                    let g2 = grid[int(sb_kq[blk * 8l + 2l * l + 1l]) | ((qh << int(7l - 2l * l)) & 256)]
+                    ib += grid_octet_dot(g1, g2, sgn, sb_xq, ab + l * 8l)
                 }
-                isum += int(int8(ksrow[kso + 4l + blk])) * ib
+                isum += int(int8(sb_ks[4l + blk])) * ib
             }
             acc += float(isum) * (d * xsp[sb])
+            sb_kq += IQ3S_QSB
+            sb_ks += IQ3S_SSB
+            sb_xq += KQ_SB_ELEMS
         }
     }
     return acc
@@ -692,24 +696,28 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
     var acc = 0.0
     let grid = iq2s_grid2()
     unsafe {
+        var sb_kq = kqrow
+        var sb_ks = ksrow
+        var sb_xq = xqp
         for (sb in range64(n / 256l)) {
-            let kqo = sb * 72l
-            let kso = sb * 20l
-            let d8 = f16_to_f32(uint(ksrow[kso]) | (uint(ksrow[kso + 1l]) << 8u))
+            let d8 = f16_to_f32(uint(sb_ks[0]) | (uint(sb_ks[1l]) << 8u))
             var isum = 0
             for (b in range64(8l)) {
-                let qh = int(kqrow[kqo + 64l + b])
-                let ab = (sb * 8l + b) * 32l
+                let qh = int(sb_kq[IQ2S_QH_OFF + b])
+                let ab = b * 32l
                 for (l in range64(4l)) {
-                    let sgn = int(kqrow[kqo + 32l + b * 4l + l])
-                    let idx = int(kqrow[kqo + b * 4l + l]) | ((qh << int(8l - 2l * l)) & 0x300)
+                    let sgn = int(sb_kq[IQ2S_SIGNS_OFF + b * 4l + l])
+                    let idx = int(sb_kq[b * 4l + l]) | ((qh << int(8l - 2l * l)) & 0x300)
                     let g1 = grid[idx * 2]
                     let g2 = grid[idx * 2 + 1]
-                    let ig = grid_octet_dot(g1, g2, sgn, xqp, ab + l * 8l)
-                    isum += int(ksrow[kso + 4l + 2l * b + l / 2l]) * ig
+                    let ig = grid_octet_dot(g1, g2, sgn, sb_xq, ab + l * 8l)
+                    isum += int(sb_ks[4l + 2l * b + l / 2l]) * ig
                 }
             }
             acc += float(isum) * (d8 * xsp[sb])
+            sb_kq += IQ2S_QSB
+            sb_ks += IQ2S_SSB
+            sb_xq += KQ_SB_ELEMS
         }
     }
     return acc
@@ -724,24 +732,28 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
     let grid = iq2xs_grid2()
     let ksg = ksigns_iq2xs()
     unsafe {
+        var sb_kq = kqrow
+        var sb_ks = ksrow
+        var sb_xq = xqp
         for (sb in range64(n / 256l)) {
-            let kqo = sb * 64l
-            let kso = sb * 20l
-            let d8 = f16_to_f32(uint(ksrow[kso]) | (uint(ksrow[kso + 1l]) << 8u))
+            let d8 = f16_to_f32(uint(sb_ks[0]) | (uint(sb_ks[1l]) << 8u))
             var isum = 0
             for (b in range64(8l)) {
-                let ab = (sb * 8l + b) * 32l
+                let ab = b * 32l
                 for (l in range64(4l)) {
-                    let w16 = uint(kqrow[kqo + (b * 4l + l) * 2l]) | (uint(kqrow[kqo + (b * 4l + l) * 2l + 1l]) << 8u)
+                    let w16 = uint(sb_kq[(b * 4l + l) * 2l]) | (uint(sb_kq[(b * 4l + l) * 2l + 1l]) << 8u)
                     let sgn = int(ksg[int(w16 >> 9u)])
                     let idx = int(w16 & 511u)
                     let g1 = grid[idx * 2]
                     let g2 = grid[idx * 2 + 1]
-                    let ig = grid_octet_dot(g1, g2, sgn, xqp, ab + l * 8l)
-                    isum += int(ksrow[kso + 4l + 2l * b + l / 2l]) * ig
+                    let ig = grid_octet_dot(g1, g2, sgn, sb_xq, ab + l * 8l)
+                    isum += int(sb_ks[4l + 2l * b + l / 2l]) * ig
                 }
             }
             acc += float(isum) * (d8 * xsp[sb])
+            sb_kq += IQ2XS_QSB
+            sb_ks += IQ2XS_SSB
+            sb_xq += KQ_SB_ELEMS
         }
     }
     return acc
@@ -756,25 +768,29 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
     let grid = iq2xxs_grid2()
     let signs = ksigns_iq2xs()
     unsafe {
+        var sb_kq = kqrow
+        var sb_ks = ksrow
+        var sb_xq = xqp
         for (sb in range64(n / 256l)) {
-            let kqo = sb * 64l
-            let kso = sb * 20l
-            let d8 = f16_to_f32(uint(ksrow[kso]) | (uint(ksrow[kso + 1l]) << 8u))
+            let d8 = f16_to_f32(uint(sb_ks[0]) | (uint(sb_ks[1l]) << 8u))
             var isum = 0
             for (blk in range64(8l)) {
-                let aux = uint(kqrow[kqo + blk * 8l + 4l]) | (uint(kqrow[kqo + blk * 8l + 5l]) << 8u) | (uint(kqrow[kqo + blk * 8l + 6l]) << 16u) | (uint(kqrow[kqo + blk * 8l + 7l]) << 24u)
-                let ab = (sb * 8l + blk) * 32l
+                let aux = uint(sb_kq[blk * 8l + 4l]) | (uint(sb_kq[blk * 8l + 5l]) << 8u) | (uint(sb_kq[blk * 8l + 6l]) << 16u) | (uint(sb_kq[blk * 8l + 7l]) << 24u)
+                let ab = blk * 32l
                 var ib = 0
                 for (l in range64(4l)) {
                     let sgn = int(signs[int((aux >> uint(7l * l)) & 127u)])
-                    let idx = int(kqrow[kqo + blk * 8l + l])
+                    let idx = int(sb_kq[blk * 8l + l])
                     let g1 = grid[idx * 2]
                     let g2 = grid[idx * 2 + 1]
-                    ib += grid_octet_dot(g1, g2, sgn, xqp, ab + l * 8l)
+                    ib += grid_octet_dot(g1, g2, sgn, sb_xq, ab + l * 8l)
                 }
-                isum += int(ksrow[kso + 4l + blk]) * ib
+                isum += int(sb_ks[4l + blk]) * ib
             }
             acc += float(isum) * (d8 * xsp[sb])
+            sb_kq += IQ2XXS_QSB
+            sb_ks += IQ2XXS_SSB
+            sb_xq += KQ_SB_ELEMS
         }
     }
     return acc
@@ -915,24 +931,29 @@ def dot_kq(kqrow : uint8 const?; ksrow : uint8 const?; xqp : int8 const?; xsp : 
     let grid = iq3xxs_grid()
     let signs = ksigns_iq2xs()
     unsafe {
+        var sb_kq = kqrow
+        var sb_ks = ksrow
+        var sb_xq = xqp
         for (sb in range64(n / 256l)) {
-            let kqo = sb * 96l
-            let kso = sb * 20l
-            let d = f16_to_f32(uint(ksrow[kso]) | (uint(ksrow[kso + 1l]) << 8u))
+            let d = f16_to_f32(uint(sb_ks[0]) | (uint(sb_ks[1l]) << 8u))
             var isum = 0
             for (blk in range64(8l)) {
-                let aux = uint(kqrow[kqo + 64l + blk * 4l]) | (uint(kqrow[kqo + 64l + blk * 4l + 1l]) << 8u) | (uint(kqrow[kqo + 64l + blk * 4l + 2l]) << 16u) | (uint(kqrow[kqo + 64l + blk * 4l + 3l]) << 24u)
-                let ab = (sb * 8l + blk) * 32l
+                let auxb = sb_kq + IQ3XXS_AUX_OFF + blk * 4l
+                let aux = uint(auxb[0]) | (uint(auxb[1]) << 8u) | (uint(auxb[2]) << 16u) | (uint(auxb[3]) << 24u)
+                let ab = blk * 32l
                 var ib = 0
                 for (l in range64(4l)) {
                     let sgn = int(signs[int((aux >> uint(7l * l)) & 127u)])
-                    let g1 = grid[int(kqrow[kqo + blk * 8l + 2l * l])]
-                    let g2 = grid[int(kqrow[kqo + blk * 8l + 2l * l + 1l])]
-                    ib += grid_octet_dot(g1, g2, sgn, xqp, ab + l * 8l)
+                    let g1 = grid[int(sb_kq[blk * 8l + 2l * l])]
+                    let g2 = grid[int(sb_kq[blk * 8l + 2l * l + 1l])]
+                    ib += grid_octet_dot(g1, g2, sgn, sb_xq, ab + l * 8l)
                 }
-                isum += int(int8(ksrow[kso + 4l + blk])) * ib
+                isum += int(int8(sb_ks[4l + blk])) * ib
             }
             acc += float(isum) * (d * xsp[sb])
+            sb_kq += IQ3XXS_QSB
+            sb_ks += IQ3XXS_SSB
+            sb_xq += KQ_SB_ELEMS
         }
     }
     return acc
