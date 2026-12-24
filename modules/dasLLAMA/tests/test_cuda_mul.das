@@ -87,6 +87,27 @@ def test_no_plan(t : T?) {
     }
 }
 
+[test(description = "A file's weights are refused, with no card asked, exactly where a step or a prompt has no plan, by every format and rows of 32 values to 1024")]
+def test_refused_with_no_card(t : T?) {
+    var served = 0
+    for (f in dev_formats()) {
+        for (n in range64(1l, 33l)) {
+            let step = pick_cud_mul(CudAsk(fmt = f, d = 512l, n = 32l * n, rows = 1l, step = true), CudPicks()).form
+            let window = pick_cud_mul(CudAsk(fmt = f, d = 512l, n = 32l * n, rows = 200l), CudPicks()).form
+            let planned = step != CudForm.none && window != CudForm.none
+            var inscope file = WeightFile(planes <- [FilePlane(norm = true, values = 33l, n = 33l), FilePlane(fmt = f, values = 512l * 32l * n, n = 32l * n)])
+            let why = refuse_dev_planes(file, "CUDA", CUD_ROW_UNIT)
+            t |> equal(empty(why), planned, "{f}, rows of {32l * n}: '{why}'")
+            served += planned ? 1 : 0
+        }
+    }
+    t |> equal(served, 4 * length(dev_formats()), "whole 256s")
+    var inscope loose = WeightFile(planes <- [FilePlane(fmt = KqFmt.q8, values = 288l, n = 288l)])
+    t |> equal(refuse_dev_planes(loose, "Vulkan"), "", "a home with no unit of its own takes whole blocks")
+    loose.planes[0].fmt = KqFmt.q40
+    t |> equal(refuse_dev_planes(loose, "Vulkan"), "no Vulkan kernel multiplies rows of 288 values by q40 weights: they go by whole 256s")
+}
+
 [test(description = "A row wider than the norm kernels keep in shared memory is refused, with its width")]
 def test_wide_norm(t : T?) {
     static_if (typeinfo builtin_module_exists(cuda)) {

@@ -79,6 +79,7 @@ struct CudPlan {
     missing : CudHas                //!< the kernels this plan would have named, and there is none: it is a slower way
 }
 
+let CUD_ROW_UNIT = 256l             //!< a prompt's kernels take rows of whole ones of these values, whatever the format
 let private BYTES_SPAN = 256l        //!< the values a tensor core tile takes a step: a way sums whole ones
 let private STEP_MOST = 64l         //!< the most rows of a step
 
@@ -178,7 +179,7 @@ def private pick_window(a : CudAsk; box : CudPicks; var p : CudPlan) {
 //! the plan of one multiply; `CudForm.none` = nothing serves it
 def pick_cud_mul(a : CudAsk; box : CudPicks) : CudPlan {
     var p = CudPlan(fmt = a.fmt, rows = a.rows)
-    return p if (a.rows < 1l || a.d < 1l || a.n < 1l || a.n % (a.step ? kq_group_elems(a.fmt) : 256l) != 0l || !dev_serves(a.fmt))
+    return p if (a.rows < 1l || a.d < 1l || a.n < 1l || a.n % (a.step ? kq_group_elems(a.fmt) : CUD_ROW_UNIT) != 0l || !dev_serves(a.fmt))
     if (!a.step) {
         pick_window(a, box, p)
     } elif (a.rows <= STEP_MOST) {

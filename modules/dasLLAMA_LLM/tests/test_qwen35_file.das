@@ -5,6 +5,7 @@ require dastest/testing_boost public
 require dasllama/dasllama_gguf
 require qwen35/qwen35_file
 require qwen35/qwen35_card
+require ?cuda qwen35/qwen35_cuda
 require ?das_metal qwen35/qwen35_metal
 require daslib/fio
 require strings
@@ -316,6 +317,20 @@ def test_qwen35_file_attentions_alone(t : T?) {
 [test(description = "a file the reader takes and a card's kernels do not is refused for what the kernels lack: a head, a state, taps, value heads, the last layer, a growing state, two files, a format")]
 def test_qwen35_card_refuses(t : T?) {
     refused_by(t, false, @(f : Qwen35File) => refuse_qwen35_card(f, "home"))
+}
+
+[test(description = "a file with rows no CUDA kernel multiplies is refused before its image is baked, and Vulkan's kernels take the same rows")]
+def test_qwen35_card_rows(t : T?) {
+    in_a_folder(t) $(path) {
+        var inscope f <- opened(t, path, made_tensors())
+        f.shape.head = 256l
+        f.shape.state = 128l
+        t |> equal(refuse_qwen35_card(f, "Vulkan"), "")
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            t |> equal(refuse_qwen35_cuda(f), "no CUDA kernel multiplies rows of 32 values by q8 weights: they go by whole 256s")
+        }
+        unmap(f.weights)
+    }
 }
 
 [test(description = "the Metal driver refuses such a file for the same but for the value heads, which it takes any number of, and one whose gate has a scale of its own")]
