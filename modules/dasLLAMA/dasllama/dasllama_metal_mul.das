@@ -214,7 +214,8 @@ def copy_row(enc : MetalComputeEncoder?; k : MetalKit; from, to : MetalSpan; n :
 def box_picks : BoxPicks =>
     BoxPicks(split_q8 = metal_split_k_tgs(), split_kq = metal_split_k_tgs_kq(), split_unpack = metal_split_k_tgs_hmm(),
         q8_narrow_rows = metal_q8_n32_rows(), tall_floor = metal_tall_floor(), unpack_min_grid = metal_devw_min_tgs(),
-        half_min_rows = metal_cvt_min_rows())
+        half_min_rows = metal_cvt_min_rows(), tall = metal_tensor_crowned("hmm_tall"),
+        unpack_bytes = uint64(metal_devw_small_panel_mb()) * 1048576ul)
 
 //! the box's own race crowned the q8 matrix-unit tiles: every form here but `gemv` and `rows2` runs on that unit
 def box_has_matrix_unit : bool => metal_tensor_crowned("mulmm_q8")
@@ -388,10 +389,10 @@ def private row_role(f : KqFmt; d, n : int64) : KernelRole {
     return KernelRole.row
 }
 
-def private encode_row(enc : MetalComputeEncoder?; k : MetalKit; s : MulSite; n : int64; x : MulX) {
+def private encode_row(enc : MetalComputeEncoder?; k : MetalKit; q : MulPart; s : MulSite; n : int64; x : MulX) {
     let c = use_cell(enc, k, s.w.fmt, row_role(s.w.fmt, s.d, n))
     let slot = bind_walk(enc, s.w)
-    bind(enc, slot, (x.f32, s.y, uint(n), uint(s.d)))
+    bind(enc, slot, (x.f32 + uint64(q.row0 * n) * 4ul, s.y + uint64(q.row0 * s.stride) * 4ul, uint(n), uint(s.d)))
     go(enc, c.threads, s.d, c.per)
 }
 
@@ -404,11 +405,11 @@ def private walk_role(f : KqFmt; d, n, rows : int64; half : bool) : KernelRole {
 
 //! two to eight rows in one walk of the weights
 def private encode_walk(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; q : MulPart; s : MulSite; n : int64; x : MulX) {
-    let half = p.x == XForm.half
+    let half = p.x == XForm.half && q.row0 == 0l
     let f = s.w.fmt
     let c = use_cell(enc, k, f, walk_role(f, s.d, n, q.rows, half))
     let slot = bind_walk(enc, s.w)
-    bind(enc, slot, (half ? x.half : x.f32, s.y))
+    bind(enc, slot, (half ? x.half : x.f32 + uint64(q.row0 * n) * 4ul, s.y + uint64(q.row0 * s.stride) * 4ul))
     if (f == KqFmt.q8) {
         bind_value(enc, slot + 2, Q8MvArgs(ndim = uint(n), ddim = uint(s.d), nrows = uint(q.rows), xs4 = uint(n / 4l), ys = uint(s.stride)))
     } else {
@@ -475,17 +476,26 @@ def private encode_reduce(enc : MetalComputeEncoder?; k : MetalKit; q : MulPart;
     go(enc, 64l, quads, 64l)
 }
 
-//! where site `i`'s unpacked weights start in the group's scratch; its partial sums follow them
+//! where site `i`'s unpacked weights start in the group's scratch; its partial sums follow them. The plans that cut their weights
+//! share the room past every other's
 def private scratch_at(plans : array<MulPlan>; i : int) : uint64 {
     var at = 0ul
     for (j in range(i)) {
-        at += mul_scratch(plans[j])
+        at += plans[j].slices == 1l ? mul_scratch(plans[j]) : 0ul
     }
     return at
 }
 
+def private slices_scratch(plans : array<MulPlan>) : uint64 {
+    var most = 0ul
+    for (p in plans) {
+        most = max(most, p.slices > 1l ? mul_scratch(p) : 0ul)
+    }
+    return most
+}
+
 //! the scratch bytes one `encode_muls` over these plans takes
-def muls_scratch(plans : array<MulPlan>) : uint64 => scratch_at(plans, length(plans))
+def muls_scratch(plans : array<MulPlan>) : uint64 => scratch_at(plans, length(plans)) + slices_scratch(plans)
 
 //! there is a kernel for each
 def muls_served(plans : array<MulPlan>) : bool {
@@ -521,7 +531,7 @@ def missing_lines(formats : array<KqFmt>; gaps : table<KqFmt; MulHas>) : array<s
 }
 
 def private part_out(p : MulPlan; q : MulPart; at : int; s : MulSite; scratch : MetalSpan) : MetalSpan {
-    return s.y + uint64(q.row0 * s.d) * 4ul if (q.ways == 1l)
+    return s.y + uint64(q.row0 * s.stride) * 4ul if (q.ways == 1l)
     var off = p.unpacked + 255ul & ~255ul
     for (j in range(at)) {
         let o & = unsafe(p.parts[j])
@@ -530,12 +540,89 @@ def private part_out(p : MulPlan; q : MulPart; at : int; s : MulSite; scratch : 
     return scratch + off
 }
 
+def private encode_parts(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; s : MulSite; n : int64; x : MulX; scratch : MetalSpan) {
+    for (q, j in p.parts, count()) {
+        if (q.form == MulForm.gemv) {
+            encode_row(enc, k, q, s, n, x)
+        } elif (q.form == MulForm.rows2 || q.form == MulForm.walk) {
+            encode_walk(enc, k, p, q, s, n, x)
+        } elif (q.form == MulForm.rows8) {
+            encode_eight(enc, k, p, s, n, x)
+        } else {
+            encode_window(enc, k, p, q, s, n, x, scratch, part_out(p, q, j, s, scratch))
+        }
+    }
+}
+
+def private encode_reduces(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; s : MulSite; scratch : MetalSpan) {
+    for (q, j in p.parts, count()) {
+        if (q.ways > 1l) {
+            encode_reduce(enc, k, q, s, part_out(p, q, j, s, scratch), s.y + uint64(q.row0 * s.stride) * 4ul)
+        }
+    }
+}
+
+//! the plane from its row `row` of `n` weights on; whole superblocks lie ahead of it
+def private plane_from(p : MetalPlane; row, n : int64) : MetalPlane {
+    let f = p.fmt
+    if (metal_reads_disk(f)) {
+        let at = uint64(kq_disk_bytes(f, row * n))
+        return MetalPlane(fmt = f, w = p.w + at, strips = p.strips + at, tail = p.tail + at)
+    }
+    let units = row * n / kq_unit(f)
+    let strips = kq_dense_b32(f) ? kq_sbytes(f, units) : units * metal_kq_scale_row(f)
+    let halves = kq_dense_b32(f) ? 0l : units * kq_scale_d_tail(f)
+    return MetalPlane(fmt = f, w = p.w + uint64(units * kq_qsb(f)), strips = p.strips + uint64(strips),
+        tail = p.tail + uint64(halves != 0l ? halves : strips))
+}
+
+struct private Slice {
+    plan : int
+    s : MulSite
+}
+
+//! The plans that cut their weights, slice after slice through two buffers: while one multiplies, the next is unpacked beside it
+//! and the partial sums of the one before are added up
+def private encode_slices(enc : MetalComputeEncoder?; k : MetalKit; plans : array<MulPlan>; sites : array<MulSite>; n : int64; x : MulX;
+                          scratch : MetalSpan) {
+    var turns : array<Slice>
+    turns |> reserve(long_length(plans) * MOST_SLICES)
+    for (p, s, i in plans, sites, count()) {
+        if (p.slices > 1l) {
+            let d = s.d / p.slices
+            for (c in range64(p.slices)) {
+                turns |> push(Slice(plan = i, s = MulSite(w = plane_from(s.w, c * d, n), d = d, y = s.y + uint64(c * d) * 4ul, stride = s.stride)))
+            }
+        }
+    }
+    let room = slices_scratch(plans) / 2ul
+    let last = length(turns)
+    for (step in range(last + 2)) {
+        if (step > 0) {
+            fence(enc)
+        }
+        if (step >= 1 && step <= last) {
+            encode_parts(enc, k, plans[turns[step - 1].plan], turns[step - 1].s, n, x, scratch + uint64((step - 1) % 2) * room)
+        }
+        if (step < last) {
+            encode_unpack(enc, k, turns[step].s, n, scratch + uint64(step % 2) * room)
+        }
+        if (step >= 2) {
+            encode_reduces(enc, k, plans[turns[step - 2].plan], turns[step - 2].s, scratch + uint64(step % 2) * room)
+        }
+    }
+}
+
 //! Several planes over one x, side by side: `plans[i]` is `pick_mul`'s answer for `sites[i]` and its format. It fences
-//! between its own steps; the caller fences ahead of it and after it. `scratch` holds the sum of the plans' `mul_scratch`
+//! between its own steps; the caller fences ahead of it and after it. `scratch` holds `muls_scratch(plans)` bytes
 def encode_muls(enc : MetalComputeEncoder?; k : MetalKit; plans : array<MulPlan>; sites : array<MulSite>; n : int64; x : MulX;
                 scratch : MetalSpan) {
-    var unpacks, reduces = false
+    var unpacks, reduces, cuts = false
     for (p, s, i in plans, sites, count()) {
+        if (p.slices > 1l) {
+            cuts = true
+            continue
+        }
         if (p.unpacked != 0ul) {
             encode_unpack(enc, k, s, n, scratch + scratch_at(plans, i))
             unpacks = true
@@ -546,28 +633,20 @@ def encode_muls(enc : MetalComputeEncoder?; k : MetalKit; plans : array<MulPlan>
         fence(enc)
     }
     for (p, s, i in plans, sites, count()) {
-        let mine = scratch + scratch_at(plans, i)
-        for (q, j in p.parts, count()) {
-            if (q.form == MulForm.gemv) {
-                encode_row(enc, k, s, n, x)
-            } elif (q.form == MulForm.rows2 || q.form == MulForm.walk) {
-                encode_walk(enc, k, p, q, s, n, x)
-            } elif (q.form == MulForm.rows8) {
-                encode_eight(enc, k, p, s, n, x)
-            } else {
-                encode_window(enc, k, p, q, s, n, x, mine, part_out(p, q, j, s, mine))
+        if (p.slices == 1l) {
+            encode_parts(enc, k, p, s, n, x, scratch + scratch_at(plans, i))
+        }
+    }
+    if (reduces) {
+        fence(enc)
+        for (p, s, i in plans, sites, count()) {
+            if (p.slices == 1l) {
+                encode_reduces(enc, k, p, s, scratch + scratch_at(plans, i))
             }
         }
     }
-    return if (!reduces)
-    fence(enc)
-    for (p, s, i in plans, sites, count()) {
-        let mine = scratch + scratch_at(plans, i)
-        for (q, j in p.parts, count()) {
-            if (q.ways > 1l) {
-                encode_reduce(enc, k, q, s, part_out(p, q, j, s, mine), s.y + uint64(q.row0 * s.d) * 4ul)
-            }
-        }
+    if (cuts) {
+        encode_slices(enc, k, plans, sites, n, x, scratch + scratch_at(plans, length(plans)))
     }
 }
 

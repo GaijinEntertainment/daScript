@@ -10,7 +10,7 @@ require dasllama/dasllama_kqformat
 //! Which kernel form multiplies a weight plane by some rows on a Metal box with a matrix unit: y = W * x. Arithmetic alone - no
 //! device, no model. A driver asks before it encodes, since the answer says which form of x the dispatch ahead has to write.
 
-//! what the multiply reads x as
+//! what the multiply reads x as; the f32 rows are there beside any other form of a window
 enum XForm {
     f32
     half        //!< f16 rows
@@ -20,7 +20,7 @@ enum XForm {
 enum MulForm {
     none        //!< nothing serves the ask
     gemv        //!< one row
-    rows2       //!< two rows, one walk of the weights
+    rows2       //!< two rows, one walk of the weights; past a window's tiles it reads x's f32 rows, as `gemv` does anywhere
     rows8       //!< three to eight rows on the matrix unit
     walk        //!< three to eight rows, one walk of the weights
     tile8       //!< eight-row tiles
@@ -36,7 +36,7 @@ enum MulForm {
 
 //! what this box measured (the tune profile's `metal_*` rows)
 struct BoxPicks {
-    tall : bool = true
+    tall : bool = true              //!< the box's race crowned the 128-row tiles
     split_q8 : int64 = 256l         //!< metal_split_k_tgs
     split_kq : int64 = 2048l        //!< metal_split_k_tgs_kq
     split_unpack : int64 = 64l      //!< metal_split_k_tgs_hmm
@@ -44,7 +44,8 @@ struct BoxPicks {
     tall_floor : int64 = 64l        //!< metal_tall_floor
     unpack_min_grid : int64 = 64l   //!< metal_devw_min_tgs
     half_min_rows : int64 = 256l    //!< metal_cvt_min_rows
-    unpack_bytes : uint64 = 33554432ul
+    unpack_bytes : uint64 = 33554432ul      //!< metal_devw_small_panel_mb: the most one unpacked piece of the weights takes
+    tall_kq_bytes : uint64 = 100663296ul    //!< a k plane whose f16 form takes this many goes in 128-row tiles as it lies
 }
 
 //! the special forms some formats have a kernel for
@@ -79,13 +80,15 @@ struct MulPlan {
     x : XForm
     convert : bool              //!< x is f32 and takes a dispatch of its own into `x` first
     parts : array<MulPart>      //!< in order, they cover every row; none = not served
-    unpacked : uint64           //!< bytes of the weights unpacked ahead of the parts
-    partial : uint64            //!< bytes of the partial sums
+    slices : int64 = 1l         //!< past one, the weights' rows are cut into as many equal slices, and each goes through every part
+    unpacked : uint64           //!< bytes of the weights unpacked ahead of the parts, one slice's
+    partial : uint64            //!< bytes of the partial sums, one slice's
     missing : MulHas            //!< the kernels this plan would have named, and the format has none of: the parts are a slower way
 }
 
 let TILES8_MIN_ROWS = 5l        //!< fewer rows are one walk's: it reads the weights once for four
 let ROWS_A_PASS = 8l            //!< the most streams one decode pass multiplies
+let MOST_SLICES = 32l            //!< the most pieces a plane is unpacked in
 
 def private split_on(tiles, tgs : int64) : bool => tiles * 2l <= tgs
 
@@ -97,9 +100,25 @@ def private split_ways(tiles, n, tgs, min_k : int64) : int64 {
     return w
 }
 
-def private unpack_serves(a : MulAsk; mp : int64; box : BoxPicks) : bool =>
-    (mp >= (a.fmt == KqFmt.q8 ? 2048l : 384l) && uint64(a.d) * uint64(a.n) * 2ul <= box.unpack_bytes
-        && mp / 32l * (a.d / 64l) >= box.unpack_min_grid)
+//! how many slices the weights are unpacked in; 0 = the window is short for it, or the weights do not cut into pieces that fit
+[arch(at="../ARCHITECTURE_GPU_PREFILL_GEMM.md#devw-panel-knees")]
+def private unpack_slices(a : MulAsk; mp : int64; box : BoxPicks) : int64 {
+    let q8 = a.fmt == KqFmt.q8
+    return 0l if (mp < (q8 ? 2048l : 384l))
+    let bytes = uint64(a.d) * uint64(a.n) * 2ul
+    let whole_fits = bytes <= box.unpack_bytes + (mp >= 2048l ? box.unpack_bytes / 2ul : 0ul)
+    var slices = bytes <= box.unpack_bytes || (q8 && whole_fits) ? 1l : 0l
+    for (c in range64(2l, MOST_SLICES + 1l)) {
+        break if (slices != 0l)
+        if (a.d % (c * 64l) == 0l && bytes / uint64(c) <= box.unpack_bytes) {
+            slices = c
+        }
+    }
+    if (slices == 0l && whole_fits) {
+        slices = 1l
+    }
+    return slices > 0l && mp / 32l * (a.d / slices / 64l) >= box.unpack_min_grid ? slices : 0l
+}
 
 def private put(var p : MulPlan; form : MulForm; row0, rows, d : int64; ways : int64 = 1l) {
     p.parts |> push(MulPart(form = form, row0 = row0, rows = rows, ways = ways))
@@ -108,35 +127,55 @@ def private put(var p : MulPlan; form : MulForm; row0, rows, d : int64; ways : i
     }
 }
 
-def private pick_unpacked(a : MulAsk; mp, tall_rows : int64; box : BoxPicks; var p : MulPlan) {
-    p.unpacked = uint64(a.d) * uint64(a.n) * 2ul
+//! the 128-row tiles of a big plane go ahead of its unpacking
+[arch(at="../ARCHITECTURE_GPU_PREFILL_GEMM.md#prefill-gemm-ladder")]
+def private tall_first(f : KqFmt) : bool => f == KqFmt.k4 || f == KqFmt.k5 || f == KqFmt.k6
+
+def private tall_rows_of(mp, d : int64; box : BoxPicks) : int64 =>
+    box.tall && mp >= 128l && mp / 128l * (d / 64l) >= box.tall_floor ? mp / 128l * 128l : 0l
+
+def private pick_unpacked(a : MulAsk; mp, slices : int64; box : BoxPicks; var p : MulPlan) {
+    let d = a.d / slices
+    let tall_rows = tall_rows_of(mp, d, box)
+    p.slices = slices
+    p.unpacked = uint64(d) * uint64(a.n) * 2ul
     if (tall_rows > 0l) {
-        put(p, MulForm.unpack128, 0l, tall_rows, a.d)
+        put(p, MulForm.unpack128, 0l, tall_rows, d)
     }
     return if (mp == tall_rows)
-    let grid = (mp - tall_rows) / 32l * (a.d / 64l)
+    let grid = (mp - tall_rows) / 32l * (d / 64l)
     if (split_on(grid, box.split_unpack)) {
-        put(p, MulForm.unpack_split, tall_rows, mp - tall_rows, a.d, split_ways(grid, a.n, box.split_unpack, 256l))
+        put(p, MulForm.unpack_split, tall_rows, mp - tall_rows, d, split_ways(grid, a.n, box.split_unpack, 256l))
     } else {
-        put(p, MulForm.unpack, tall_rows, mp - tall_rows, a.d)
+        put(p, MulForm.unpack, tall_rows, mp - tall_rows, d)
     }
 }
 
-def private pick_window(a : MulAsk; half : bool; box : BoxPicks; var p : MulPlan) {
+//! the rows past whole tiles that go by themselves, where a tile of padding would cost more; 0 = they fill up a tile
+[arch(at="../ARCHITECTURE_GPU_PREFILL_GEMM.md#gemv-tail-peel")]
+def private left_over(a : MulAsk; box : BoxPicks) : int64 {
+    let rest = a.rows % 32l
+    let grid = (a.rows + 31l) / 32l * (a.d / 64l)
+    let most = split_on(grid, a.fmt == KqFmt.q8 ? box.split_q8 : box.split_kq) ? 1l : 2l
+    return a.rows > 32l && rest <= most ? rest : 0l
+}
+
+def private pick_tiles(a : MulAsk; rows : int64; half : bool; box : BoxPicks; var p : MulPlan) {
     let q8 = a.fmt == KqFmt.q8
-    let mp = (a.rows + 31l) / 32l * 32l
+    let mp = (rows + 31l) / 32l * 32l
     let grid = mp / 32l * (a.d / 64l)
-    let tall = box.tall && mp >= 128l && mp / 128l * (a.d / 64l) >= box.tall_floor
-    let tall_rows = tall ? mp / 128l * 128l : 0l
-    let kq_split = !q8 && split_on(grid, box.split_kq)
-    if (half && !kq_split && unpack_serves(a, mp, box)) {
+    let tall_kq = !q8 && half && box.tall && mp >= 128l && uint64(a.d) * uint64(a.n) * 2ul >= box.tall_kq_bytes
+    let tall_rows = q8 ? tall_rows_of(mp, a.d, box) : tall_kq ? mp / 128l * 128l : 0l
+    let kq_split = !q8 && !tall_kq && split_on(grid, box.split_kq)
+    let slices = half && !kq_split && !(tall_kq && tall_first(a.fmt)) ? unpack_slices(a, mp, box) : 0l
+    if (slices > 0l) {
         if (a.has.unpack) {
-            pick_unpacked(a, mp, tall_rows, box, p)
+            pick_unpacked(a, mp, slices, box, p)
             return
         }
         p.missing.unpack = true
     }
-    if (q8 && tall_rows > 0l) {
+    if (tall_rows > 0l) {
         put(p, MulForm.tile128, 0l, tall_rows, a.d)
         if (mp > tall_rows) {
             put(p, MulForm.tile, tall_rows, mp - tall_rows, a.d)
@@ -147,11 +186,19 @@ def private pick_window(a : MulAsk; half : bool; box : BoxPicks; var p : MulPlan
     if (kq_split || q8_split || (q8 && mp <= box.q8_narrow_rows)) {
         let ways = (kq_split ? split_ways(grid, a.n, box.split_kq, 256l)
             : (q8_split ? split_ways(grid * 2l, a.n, box.split_q8, 128l) : 1l))
-        let short = a.rows <= 16l
+        let short = rows <= 16l
         put(p, short ? MulForm.split16 : MulForm.split, 0l, short ? 16l : mp, a.d, ways)
         return
     }
     put(p, MulForm.tile, 0l, mp, a.d)
+}
+
+def private pick_window(a : MulAsk; half : bool; box : BoxPicks; var p : MulPlan) {
+    let rest = left_over(a, box)
+    pick_tiles(a, a.rows - rest, half, box, p)
+    if (rest > 0l) {
+        put(p, rest == 1l ? MulForm.gemv : MulForm.rows2, a.rows - rest, rest, a.d)
+    }
 }
 
 //! the plan of one multiply; no part = nothing serves it
@@ -187,5 +234,5 @@ def pick_mul(a : MulAsk; box : BoxPicks) : MulPlan {
     return <- p
 }
 
-//! the scratch one multiply takes, each piece on a 256-byte line
-def mul_scratch(p : MulPlan) : uint64 => (p.unpacked + 255ul & ~255ul) + (p.partial + 255ul & ~255ul)
+//! the scratch one multiply takes, each piece on a 256-byte line; slices take turns in two of them
+def mul_scratch(p : MulPlan) : uint64 => ((p.unpacked + 255ul & ~255ul) + (p.partial + 255ul & ~255ul)) * (p.slices > 1l ? 2ul : 1ul)

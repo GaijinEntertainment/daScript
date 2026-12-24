@@ -84,11 +84,13 @@ def private in_pass(k : MetalKit; blk : block<(enc : MetalComputeEncoder?) : voi
     await_pass(gpu)
 }
 
-def run_cell(t : T?; k : MetalKit; f : KqFmt; rows : int64; d, n : int64; decode, x_free : bool; box : BoxPicks; want : array<MulForm>) {
+def run_cell(t : T?; k : MetalKit; f : KqFmt; rows : int64; d, n : int64; decode, x_free : bool; box : BoxPicks; want : array<MulForm>;
+             slices : int64 = 1l) {
     let a = mul_ask(f, d, n, rows, decode, x_free)
     let plans <- [for (_ in range(2)); pick_mul(a, box)]
     let say = "{f}: {rows} rows of {n} by {d}{decode ? ", decode" : ""}{x_free ? "" : ", x held as f32"}"
     t |> equal(join([for (q in plans[0].parts); "{q.form}"], " "), join([for (w in want); "{w}"], " "), say)
+    t |> equal(plans[0].slices, slices, say)
     let pad = (rows + 127l) / 128l * 128l
     var p0 <- make_plane(f, d, n, 7u)
     var p1 <- make_plane(f, d, n, 99u)
@@ -100,7 +102,7 @@ def run_cell(t : T?; k : MetalKit; f : KqFmt; rows : int64; d, n : int64; decode
     let stride = decode ? d * 2l : d
     var ys <- [for (_ in range(2)); span_of(k, uint64(pad * stride) * 4ul + 256ul)]
     var ws <- [for (_ in range(2)); span_of(k, uint64(long_length(p0.blocks)) + 64ul)]
-    let scratch = span_of(k, mul_scratch(plans[0]) * 2ul + 256ul)
+    let scratch = span_of(k, muls_scratch(plans) + 256ul)
     fill(ws[0], p0.blocks)
     fill(ws[1], p1.blocks)
     var ss <- [for (_ in range(2)); span_of(k, uint64(long_length(p0.scales)) + 64ul)]
@@ -187,6 +189,11 @@ def run_q8_forms(t : T?) {
         run_cell(t, k, f, 2080l, 256l, 1024l, false, true, box, [MulForm.unpack128, MulForm.unpack_split])
         let grid = BoxPicks(split_unpack = 0l)
         run_cell(t, k, f, 2080l, 256l, 512l, false, true, grid, [MulForm.unpack128, MulForm.unpack])
+        run_cell(t, k, f, 33l, 512l, 1024l, false, true, box, [MulForm.split, MulForm.gemv])
+        run_cell(t, k, f, 98l, 4096l, 256l, false, true, box, [MulForm.tile, MulForm.rows2])
+        let cut = BoxPicks(unpack_bytes = 100000ul, unpack_min_grid = 1l, tall_floor = 1l)
+        run_cell(t, k, f, 2049l, 256l, 512l, false, true, cut, [MulForm.unpack128, MulForm.gemv], 4l)
+        run_cell(t, k, f, 2080l, 256l, 512l, false, true, cut, [MulForm.unpack128, MulForm.unpack_split], 4l)
     }
 }
 
@@ -216,6 +223,18 @@ def run_forms(t : T?; f : KqFmt) {
         run_cell(t, k, f, 90l, 512l, 256l, false, true, grid, [MulForm.tile])
         run_cell(t, k, f, 90l, 512l, 256l, false, false, grid, [MulForm.tile])
         run_cell(t, k, f, 416l, 512l, 256l, false, true, grid, has.unpack ? [MulForm.unpack128, MulForm.unpack] : [MulForm.tile])
+        if (has.unpack) {
+            let cut = BoxPicks(split_kq = 0l, tall_floor = 1l, unpack_bytes = 200000ul, unpack_min_grid = 1l)
+            run_cell(t, k, f, 416l, 576l, 512l, false, true, cut, [MulForm.unpack128, MulForm.unpack_split], 3l)
+            let plain = BoxPicks(split_kq = 0l, split_unpack = 0l, tall_floor = 1l, unpack_bytes = 200000ul, unpack_min_grid = 1l)
+            run_cell(t, k, f, 416l, 512l, 512l, false, true, plain, [MulForm.unpack128, MulForm.unpack], 4l)
+        }
+        let deep = BoxPicks(tall_kq_bytes = 1ul)
+        run_cell(t, k, f, 150l, 512l, 512l, false, true, deep, [MulForm.tile128, MulForm.tile])
+        for (free in [true, false]) {
+            run_cell(t, k, f, 65l, 512l, 1024l, false, free, box, [MulForm.split, MulForm.gemv])
+            run_cell(t, k, f, 66l, 512l, 256l, false, free, grid, [MulForm.tile, MulForm.rows2])
+        }
         run_table_rows(t, k, f)
         if (metal_fuses(f)) {
             run_fused(t, k, f)

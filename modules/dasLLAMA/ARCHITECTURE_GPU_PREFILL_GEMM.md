@@ -170,6 +170,11 @@ sites:
 (`metal_cvt_min_rows`, `metal_tall_floor`, `metal_devw_small_panel_mb`, `metal_split_k_tgs`); the routed block's gathered-route knee
 (`metal_moe_gemv_max`, `ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-gemv-route`) is read per window; the other knees are fixed.
 
+**The families' multiply takes the same knees** (`pick_mul`, `encode_muls`) and fences by hand: a slice multiplies while the
+next one unpacks into the other buffer, and the multiply is encoded first. Its few deep threadgroups then hold the cores from
+the start and the unpack fills in behind them; the other order leaves them to finish alone, 159 ms against 128 for a
+1000-row window over eight layers of a 27B IQ3_S (M5 Max).
+
 ### The k6 dequant's one spelling {#k6-dequant-sign}
 
 The k6 dequant writes its value as `dsc * (q - 32)` at every site - the runtime kernel and its double-buffered twin. The
