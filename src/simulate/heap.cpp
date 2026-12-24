@@ -131,24 +131,10 @@ namespace das {
     }
 
     char * PersistentHeapAllocator::impl_allocate ( uint64_t size ) {
-        if ( limit==0 || model.bytesAllocated()+size<=limit ) {
-            totalAllocations ++;
-            totalBytesAllocated += size;
-            return model.allocate(size);
-        } else {
-            return nullptr;
-        }
+        return allocateFrom(model, size);
     }
     char * PersistentHeapAllocator::impl_reallocate ( char * ptr, uint64_t oldSize, uint64_t newSize ) {
-        if ( limit==0 || model.bytesAllocated()+newSize-oldSize<=limit ) {
-            totalAllocations ++;
-            if (ptr) ++totalReallocations;
-            if (newSize >= oldSize) totalBytesAllocated += newSize - oldSize;
-            else totalBytesDeleted += oldSize - newSize;
-            return model.reallocate(ptr,oldSize,newSize);
-        } else {
-            return nullptr;
-        }
+        return reallocateFrom(model, ptr, oldSize, newSize);
     }
     int PersistentHeapAllocator::depth() const { return model.depth(); }
     uint64_t PersistentHeapAllocator::bytesAllocated() const { return model.bytesAllocated(); }
@@ -193,25 +179,18 @@ namespace das {
     }
 
     char * LinearHeapAllocator::impl_reallocate ( char * ptr, uint64_t oldSize, uint64_t newSize ) {
-        if ( limit==0 || model.bytesAllocated()+newSize-oldSize<=limit ) {
-            totalAllocations ++;
-            if (ptr) ++totalReallocations;
-            if (newSize >= oldSize) totalBytesAllocated += newSize - oldSize;
-            else totalBytesDeleted += oldSize - newSize;
 #if DAS_ASAN
-            char * nptr = allocateWithGap(newSize);
-            if ( ptr && nptr ) {
-                memcpy(nptr, ptr, das::min(oldSize, newSize));
-                model.free(ptr, oldSize + DAS_ASAN_REDZONE);
-                DAS_ASAN_POISON(ptr, oldSize);
-            }
-            return nptr;
-#else
-            return model.reallocate(ptr,oldSize,newSize);
-#endif
-        } else {
-            return nullptr;
+        if ( isOverLimit(model, newSize-oldSize) ) return nullptr;
+        char * nptr = allocateWithGap(newSize);
+        if ( ptr && nptr ) {
+            memcpy(nptr, ptr, das::min(oldSize, newSize));
+            model.free(ptr, oldSize + DAS_ASAN_REDZONE);
+            DAS_ASAN_POISON(ptr, oldSize);
         }
+        return countServed(nptr, newSize, ptr, oldSize);
+#else
+        return reallocateFrom(model, ptr, oldSize, newSize);
+#endif
     }
 
     int LinearHeapAllocator::depth() const { return model.depth(); }
@@ -365,28 +344,14 @@ namespace das {
 #endif
 
     char * PersistentStringAllocator::impl_allocate ( uint64_t size ) {
-        if ( limit==0 || model.bytesAllocated()+size<=limit ) {
-            totalAllocations ++;
-            totalBytesAllocated += size;
-            return model.allocate(size);
-        } else {
-            return nullptr;
-        }
+        return allocateFrom(model, size);
     }
     void PersistentStringAllocator::impl_free ( char * ptr, uint64_t size ) {
         if (ptr) { ++totalFrees; totalBytesDeleted += size; }
         model.free(ptr,size);
     }
     char * PersistentStringAllocator::impl_reallocate ( char * ptr, uint64_t oldSize, uint64_t newSize ) {
-        if ( limit==0 || model.bytesAllocated()+newSize-oldSize<=limit ) {
-            totalAllocations ++;
-            if (ptr) ++totalReallocations;
-            if (newSize >= oldSize) totalBytesAllocated += newSize - oldSize;
-            else totalBytesDeleted += oldSize - newSize;
-            return model.reallocate(ptr,oldSize,newSize);
-        } else {
-            return nullptr;
-        }
+        return reallocateFrom(model, ptr, oldSize, newSize);
     }
     int PersistentStringAllocator::depth() const { return model.depth(); }
     uint64_t PersistentStringAllocator::bytesAllocated() const { return model.bytesAllocated(); }
@@ -461,13 +426,7 @@ namespace das {
     LinearStringAllocator::LinearStringAllocator() { model.alignMask = 3; }
 
     char * LinearStringAllocator::impl_allocate ( uint64_t size ) {
-        if ( limit==0 || model.bytesAllocated()+size<=limit ) {
-            totalAllocations ++;
-            totalBytesAllocated += size;
-            return model.allocate(size);
-        } else {
-            return nullptr;
-        }
+        return allocateFrom(model, size);
     }
     void LinearStringAllocator::impl_free ( char * ptr, uint64_t size ) {
         if (ptr) { ++totalFrees; totalBytesDeleted += size; }
@@ -475,15 +434,7 @@ namespace das {
     }
 
     char * LinearStringAllocator::impl_reallocate ( char * ptr, uint64_t oldSize, uint64_t newSize ) {
-        if ( limit==0 || model.bytesAllocated()+newSize-oldSize<=limit ) {
-            totalAllocations ++;
-            if (ptr) ++totalReallocations;
-            if (newSize >= oldSize) totalBytesAllocated += newSize - oldSize;
-            else totalBytesDeleted += oldSize - newSize;
-            return model.reallocate(ptr,oldSize,newSize);
-        } else {
-            return nullptr;
-        }
+        return reallocateFrom(model, ptr, oldSize, newSize);
     }
 
     int LinearStringAllocator::depth() const { return model.depth(); }

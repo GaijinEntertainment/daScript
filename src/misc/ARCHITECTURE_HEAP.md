@@ -66,3 +66,8 @@ sweeps anything. The bitmaps taken before the refusal stay on their decks for th
 
 The first deck of a size class holds at least 32 slots, so an initial size smaller than one block is
 not a refusal.
+
+The allocation statistics count a request after it is served: every allocation path of the four
+heaps ends in `countServed` in `AnyHeapAllocator`, which leaves a null out. `isOverLimit` reads the
+limit before the used bytes: the linear heap adds those up over its chunks, and a heap without a
+limit does not pay for that walk.

@@ -163,3 +163,10 @@ correctness required it, and the alternative that was rejected.
   256 bytes, before the used total is raised. Correctness requires it because a deck the system
   refuses has no block to hand out, and the used total would keep the bytes. Rejected alternative:
   raising the total first and taking it back on a null, the same test with a second write.
+
+- **The null test of a served block** (`countServed` in `heap.h`, reached from `Context::allocate`
+  and `Context::reallocate`) - one branch on every heap allocation, before the statistics that were
+  written ahead of the call; a reallocation returns here for it instead of jumping into the model.
+  Correctness requires it because a program can catch a refused request, whose bytes then stayed in
+  the statistics. Rejected alternatives: counting first and taking it back on a null, and a common
+  path without a call in front of an out-of-line slow one; neither measured faster.

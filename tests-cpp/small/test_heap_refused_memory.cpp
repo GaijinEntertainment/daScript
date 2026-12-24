@@ -27,6 +27,43 @@ namespace {
     template struct ExposeMember<ObjectHeapModel, &PersistentHeapAllocator::model>;
     template struct ExposeMember<StringHeapModel, &PersistentStringAllocator::model>;
 
+    struct CountingModel {
+        mutable int asked = 0;
+        char block[64] = {};
+        uint64_t bytesAllocated () const { ++asked; return 0; }
+        char * allocate ( uint64_t ) { return block; }
+        char * reallocate ( char *, uint64_t, uint64_t ) { return block; }
+    };
+    struct AllocateFrom {
+        typedef char * (AnyHeapAllocator::* type) ( CountingModel &, uint64_t );
+        friend type memberOf ( AllocateFrom );
+    };
+    struct ReallocateFrom {
+        typedef char * (AnyHeapAllocator::* type) ( CountingModel &, char *, uint64_t, uint64_t );
+        friend type memberOf ( ReallocateFrom );
+    };
+    template struct ExposeMember<AllocateFrom, &AnyHeapAllocator::allocateFrom<CountingModel>>;
+    template struct ExposeMember<ReallocateFrom, &AnyHeapAllocator::reallocateFrom<CountingModel>>;
+
+    void checkRefusedIsNotCounted ( AnyHeapAllocator & heap ) {
+        char * block = heap.impl_allocate(1024);
+        REQUIRE(block != nullptr);
+        REQUIRE(heap.impl_allocate(1024) != nullptr);
+        CHECK(heap.impl_allocate(REFUSED_BYTES) == nullptr);
+        CHECK(heap.impl_reallocate(block, 1024, REFUSED_BYTES) == nullptr);
+        CHECK(heap.getTotalAllocations() == 2);
+        CHECK(heap.getTotalReallocations() == 0);
+        CHECK(heap.getTotalBytesAllocated() == 2048);
+        block = heap.impl_reallocate(block, 1024, 4096);
+        REQUIRE(block != nullptr);
+        CHECK(heap.getTotalAllocations() == 3);
+        CHECK(heap.getTotalReallocations() == 1);
+        CHECK(heap.getTotalBytesAllocated() == 5120);
+        REQUIRE(heap.impl_reallocate(block, 4096, 2048) != nullptr);
+        CHECK(heap.getTotalBytesAllocated() == 5120);
+        CHECK(heap.getTotalBytesDeleted() == 2048);
+    }
+
     void checkMarkHandsTheRefusalOn ( AnyHeapAllocator & heap, MemoryModel & model ) {
         REQUIRE(heap.impl_allocate(32) != nullptr);
         Deck * deck = model.shoe.chunks[(32 >> 4) - 1];
@@ -138,4 +175,44 @@ TEST_CASE("MemoryModel serves a small block larger than its initial size") {
     CHECK(mm.bytesAllocated() == 448);
 }
 
+// src/misc/ARCHITECTURE_HEAP.md#refused-memory
+TEST_CASE("heap statistics leave a refused request out") {
+    PersistentHeapAllocator persistentHeap;
+    LinearHeapAllocator linearHeap;
+    PersistentStringAllocator persistentStrings;
+    LinearStringAllocator linearStrings;
+    checkRefusedIsNotCounted(persistentHeap);
+    checkRefusedIsNotCounted(linearHeap);
+    checkRefusedIsNotCounted(persistentStrings);
+    checkRefusedIsNotCounted(linearStrings);
+}
+
+TEST_CASE("a heap without a limit does not ask for its used bytes") {
+    PersistentHeapAllocator heap;
+    CountingModel model;
+    const auto allocateFrom = memberOf(AllocateFrom());
+    const auto reallocateFrom = memberOf(ReallocateFrom());
+    CHECK((heap.*allocateFrom)(model, 32) == model.block);
+    CHECK((heap.*reallocateFrom)(model, model.block, 32, 64) == model.block);
+    CHECK(model.asked == 0);
+    heap.setLimit(4096);
+    CHECK((heap.*allocateFrom)(model, 32) == model.block);
+    CHECK((heap.*reallocateFrom)(model, model.block, 32, 64) == model.block);
+    CHECK(model.asked == 2);
+}
+
 #endif
+
+TEST_CASE("a heap limit refuses what goes over it and serves what fits") {
+    PersistentHeapAllocator persistentHeap;
+    LinearHeapAllocator linearHeap;
+    for ( AnyHeapAllocator * heap : { (AnyHeapAllocator *) &persistentHeap, (AnyHeapAllocator *) &linearHeap } ) {
+        char * block = heap->impl_allocate(1024);
+        REQUIRE(block != nullptr);
+        heap->setLimit(heap->bytesAllocated() + 3072);
+        CHECK(heap->impl_allocate(3088) == nullptr);
+        CHECK(heap->impl_reallocate(block, 1024, 1024 + 3088) == nullptr);
+        CHECK(heap->impl_allocate(3072) != nullptr);
+        CHECK(heap->getTotalAllocations() == 2);
+    }
+}

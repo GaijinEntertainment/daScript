@@ -66,6 +66,11 @@ TEST_CASE("asan: the linear heap poisons its chunk, and a gap follows every allo
     CHECK(poisoned(a + 20));
     CHECK(b >= a + 32 + DAS_ASAN_REDZONE);
     CHECK(poisoned(b + 20));
+    CHECK(heap.getTotalAllocations() == 2);
+    CHECK(heap.getTotalBytesAllocated() == 40);
+    REQUIRE(heap.impl_reallocate(b, 20, 40) != nullptr);
+    CHECK(heap.getTotalReallocations() == 1);
+    CHECK(heap.getTotalBytesAllocated() == 60);
     heap.reset();
     CHECK(poisoned(a));
 }
