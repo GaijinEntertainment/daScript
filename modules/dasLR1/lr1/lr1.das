@@ -643,7 +643,10 @@ def private build_tables(var b : Builder; var g : Grammar) {
     var inscope written : array<int>
     var inscope seen : table<int64>
     g.nstates = length(b.states)
+    // a resize with no reserve before it panics past max_unreserved_size
+    g.action |> reserve(g.nstates * width)
     g.action |> resize(g.nstates * width)
+    g.goto_nt |> reserve(g.nstates * b.nrules)
     g.goto_nt |> resize(g.nstates * b.nrules)
     for (i in range(length(g.goto_nt))) {
         g.goto_nt[i] = -1
