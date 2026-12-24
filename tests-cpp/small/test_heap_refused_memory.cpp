@@ -2,6 +2,7 @@
 
 #include "daScript/daScript.h"
 #include "daScript/misc/memory_model.h"
+#include "daScript/simulate/aot_builtin.h"
 
 #include <cstdint>
 #include <cstring>
@@ -98,7 +99,18 @@ namespace {
     }
 }
 
+TEST_CASE("the malloc binding serves a size that fits size_t") {
+    void * block = builtin_das_aligned_alloc16(64);
+    REQUIRE(block != nullptr);
+    memset(block, 0, 64);
+    das_aligned_free16(block);
+}
+
 #if SIZE_MAX < UINT64_MAX
+TEST_CASE("the malloc binding refuses a size that does not fit size_t") {
+    CHECK(builtin_das_aligned_alloc16((uint64_t(1) << 32) + 1024) == nullptr);
+}
+
 TEST_CASE("MemoryModel refuses a big block that does not fit size_t") {
     MemoryModel mm;
     CHECK(mm.allocate((uint64_t(1) << 32) + 1024) == nullptr);
