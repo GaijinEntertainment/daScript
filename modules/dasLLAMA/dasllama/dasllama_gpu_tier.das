@@ -909,6 +909,32 @@ def public rdec_pf_rows_widest : int64 => g_rdec_pf_rows_widest
 
 def public rdec_home_counted : bool => g_rdec_home_counted
 
+let private RDEC_VRAM_HEADROOM = 2_147_483_648l    //! auto-arm slack past the tier's desktop reserve: weights and K/V to the cap's brim ran 12x slower on a live desktop
+let private RDEC_VRAM_HEADROOM_PCT = 27l
+let private RDEC_OS_RESERVE = 1_073_741_824l
+let private RDEC_OS_RESERVE_COUNTED = 536_870_912l   //! the reserve on a home that answers its own scratch (`rdec_home_counted`): what is left to cover is the other processes' growth and the driver's own, not planes the plan missed
+
+//! The auto arm's headroom where no OS answers: the WDDM share on Windows (the demotion collapse
+//! the constant's comment measures), the fixed floor elsewhere - a Linux driver refuses an
+//! allocation past the card out loud instead of demoting it.
+def public plan_headroom(budget_bytes : int64; wddm : bool) : int64 => wddm ? max(RDEC_VRAM_HEADROOM, budget_bytes * RDEC_VRAM_HEADROOM_PCT / 100l) : RDEC_VRAM_HEADROOM
+
+//! The room a plan may fill: the tier's cap less its headroom, capped by the OS's room when the OS
+//! answers - its per-process budget less what the other processes hold on the adapter and the reserve.
+//! A pinned cap takes no headroom and reads no room.
+[arch(at="../ARCHITECTURE_GPU_VULKAN_ROOM.md#vk-plan-room")]
+def public plan_room(budget_bytes : int64; pinned : bool; os : tuple<budget : int64; usage : int64; adapter_dedicated : int64; adapter_shared : int64>; carve : int64 = 0l) : tuple<headroom : int64; usable : int64; others : int64> {
+    let answered = !pinned && os.budget > 0l
+    let headroom = (pinned || answered) ? 0l : plan_headroom(budget_bytes, get_platform_name() == "windows")
+    var usable = budget_bytes - headroom
+    var others = 0l
+    if (answered) {
+        others = max(os.adapter_dedicated - os.usage, 0l)
+        usable = min(usable, os.budget - others - (rdec_home_counted() ? RDEC_OS_RESERVE_COUNTED : RDEC_OS_RESERVE) - carve)
+    }
+    return (headroom = headroom, usable = usable, others = others)
+}
+
 def public rdec_home_scratch(ask : RdecHomeScratchAsk) : int64 => invoke(g_rdec_home_scratch, ask)
 
 def public rdec_hot_chain_on : bool => g_rdec_hot_chain_on

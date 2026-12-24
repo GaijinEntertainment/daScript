@@ -784,12 +784,6 @@ struct ResidentPlan {
     reason : string       //!< "" when it fits; otherwise why, with a remedy where one exists
 }
 
-let private RDEC_VRAM_HEADROOM = 2_147_483_648l    // auto-arm slack past the tier's desktop reserve:
-                                                   // filling weights + KV to the cap brim measured a
-                                                   // 12x WDDM-demotion collapse on a live desktop
-let private RDEC_VRAM_HEADROOM_PCT = 27l
-let private RDEC_OS_RESERVE = 1_073_741_824l
-let private RDEC_OS_RESERVE_COUNTED = 536_870_912l   //! the reserve on a home that answers its own scratch (`rdec_home_counted`): what is left to cover is the other processes' growth and the driver's own, not planes the plan missed
 let private RDEC_MISC_BYTES = 67_108_864l          // decode smalls + batch act planes + metas
 let RDEC_HOT_CHAIN_BYTES = 335_544_320l    //! the batch arm's cm2 chain the hot expert pool's windows ride: its activation, hidden, output and combine planes
 
@@ -1259,27 +1253,6 @@ def private rdec_rollback_bytes(t : Model) : int64 {
     return 0l if (c.recr_mask == 0ul || rows <= 0l || !rdec_rollback_installed())
     let dng = rdec_dn_geom(t)
     return rows * recurrent_layer_count(c) * (dng.nvh * dng.ds * dng.ds + 2l * dng.cd * (dng.dconv - 1l)) * 4l
-}
-
-//! The auto arm's headroom where no OS answers: the WDDM share on Windows (the demotion collapse
-//! the constant's comment measures), the fixed floor elsewhere - a Linux driver refuses an
-//! allocation past the card out loud instead of demoting it.
-def plan_headroom(budget_bytes : int64; wddm : bool) : int64 => wddm ? max(RDEC_VRAM_HEADROOM, budget_bytes * RDEC_VRAM_HEADROOM_PCT / 100l) : RDEC_VRAM_HEADROOM
-
-//! The room a plan may fill: the tier's cap less its headroom, capped by the OS's room when the OS
-//! answers - its per-process budget less what the other processes hold on the adapter and the reserve.
-//! A pinned cap takes no headroom and reads no room.
-[arch(at="../ARCHITECTURE_GPU_VULKAN_ROOM.md#vk-plan-room")]
-def plan_room(budget_bytes : int64; pinned : bool; os : tuple<budget : int64; usage : int64; adapter_dedicated : int64; adapter_shared : int64>; carve : int64 = 0l) : tuple<headroom : int64; usable : int64; others : int64> {
-    let answered = !pinned && os.budget > 0l
-    let headroom = (pinned || answered) ? 0l : plan_headroom(budget_bytes, get_platform_name() == "windows")
-    var usable = budget_bytes - headroom
-    var others = 0l
-    if (answered) {
-        others = max(os.adapter_dedicated - os.usage, 0l)
-        usable = min(usable, os.budget - others - (rdec_home_counted() ? RDEC_OS_RESERVE_COUNTED : RDEC_OS_RESERVE) - carve)
-    }
-    return (headroom = headroom, usable = usable, others = others)
 }
 
 def private fill_plan_room(var p : ResidentPlan; streams : bool = true) {
