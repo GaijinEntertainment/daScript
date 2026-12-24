@@ -177,3 +177,10 @@ correctness required it, and the alternative that was rejected.
   Correctness requires it because a program can catch a refused request, whose bytes then stayed in
   the statistics. Rejected alternatives: counting first and taking it back on a null, and a common
   path without a call in front of an out-of-line slow one; neither measured faster.
+
+- **The size test of a memory request** (`allocateHeapMemory` in
+  `include/daScript/misc/memory_model.h`, reached from the das `malloc`, and from
+  `MemoryModel::allocate` for a block over 256 bytes) - one compare and one branch on a 32-bit
+  build; a 64-bit build folds them away. Correctness requires it because a bare cast to `size_t` cuts
+  a 64-bit size, and the program gets a shorter block than it asked for. Rejected alternative: a
+  test in `malloc` alone, a second copy of the one the heap needs.

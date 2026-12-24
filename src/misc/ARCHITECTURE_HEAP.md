@@ -49,10 +49,11 @@ exists and the pass finds nothing.
 
 ## Memory the system refuses is a null, never a bad pointer {#refused-memory}
 
-`allocateHeapMemory` is the one way the decks, the big blocks and the linear heap's chunks take
-memory from the system. A size that does not fit `size_t` is a null there, so on a 32-bit build a
-request past 4 GB is refused and never served by a shorter block. `Context::throw_out_of_memory`
-turns the null into an error the program can catch; an Emscripten build ends the process there.
+`allocateHeapMemory` is the one way the decks, the big blocks, the linear heap's chunks and the das
+`malloc` take memory from the system. A size that does not fit `size_t` is a null there, so on a
+32-bit build a request past 4 GB is refused and never served by a shorter block. For a heap,
+`Context::throw_out_of_memory` turns the null into an error the program can catch, and an Emscripten
+build ends the process there; the das `malloc` returns the null to the program.
 
 A reallocation the system refuses returns null and leaves the old block with its contents, in both
 heaps.

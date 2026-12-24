@@ -1627,7 +1627,7 @@ namespace das
     __forceinline void i_das_ptr_set_sub_uint64 ( void * & ptr, uint64_t value, int32_t stride ) { ptr = (char*) ptr - value * stride; }
 
     void* builtin_das_aligned_alloc16(uint64_t size) {
-        return das_aligned_alloc16((size_t)size);
+        return allocateHeapMemory(size);
     }
 
     Module_BuiltIn::~Module_BuiltIn() {
