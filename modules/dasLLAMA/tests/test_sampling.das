@@ -3,6 +3,7 @@ options persistent_heap   // + explicit deletes below: each test frees its model
 options stack = 524288   // every dasLLAMA program root takes this budget (options stack does not unify up from libs)
 options _dasllama_internal = true
 
+require daslib/cmp
 require dastest/testing_boost public
 require dasllama/dasllama   // nolint:STYLE030,LINT019 - the public facade — public-path tests exercise the API through it (engine + arch registrations + chat)
 require dasllama/dasllama_common
@@ -360,3 +361,39 @@ def test_fast_path_ties(t : T?) {
     }
 }
 
+def private kept_in(row : array<float>) : int {
+    var n = 0
+    for (p in row) {
+        n++ if (p > 0.0)
+    }
+    return n
+}
+
+[test(description = "On flat rows of 248320 logits a nucleus over the whole row keeps the tokens a double-precision softmax puts inside it, give or take one")]
+def test_nucleus_on_flat_rows(t : T?) {
+    let vocab = 248320l
+    for (trial in range(4)) {
+        var rng = random_seed(700 + trial)
+        var inscope row <- [for (_ in range64(vocab)); 14.0 - 14.0 * sqrt(random_float(rng)) - 0.001 * random_float(rng)]
+        var inscope order := row
+        sort(order) <| cmp_by(-_)
+        var total = 0.0lf
+        for (v in order) {
+            total += exp(double(v) - double(order[0]))
+        }
+        var want = 0
+        var mass = 0.0lf
+        for (v in order) {
+            break if (mass >= 0.8lf * total)
+            mass += exp(double(v) - double(order[0]))
+            want++
+        }
+        var s = mk_sampler(int(vocab))
+        set_logits(s, row)
+        set_seed(s, 1)
+        sample(s, SamplingParams(temp = 1.0, top_p = 0.8))
+        let got = kept_in(s.logits)
+        t |> success(abs(got - want) <= 1, "trial {trial}: {got} tokens kept, {want} inside the nucleus")
+        delete s
+    }
+}

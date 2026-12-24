@@ -287,6 +287,27 @@ def draw_candidates(var s : SamplerState) : int64 {
     return s.cand[at].id
 }
 
+//! the probability the nucleus of `s.cand` (sorted largest first) is cut at: its mass reaches `target` there; below zero = it never
+//! does. For probabilities of a whole vocabulary, which add up in double
+def cand_nucleus_cut(s : SamplerState; target : double) : float {
+    var mass = 0.0lf
+    for (c in s.cand) {
+        mass += double(c.v)
+        return c.v if (mass >= target)
+    }
+    return -1.0
+}
+
+//! ... and for a top-k's own, in single precision: a device that draws from one (`sel_draw_serves`) adds them up the same way
+def private cand_nucleus_cut(s : SamplerState; target : float) : float {
+    var mass = 0.0
+    for (c in s.cand) {
+        mass += c.v
+        return c.v if (mass >= target)
+    }
+    return -1.0
+}
+
 //! the cuts over `s.cand` with no draw: temperature, softmax, the nucleus and min-p (logits in `v` on entry, probabilities on
 //! exit, a cut token at 0)
 def cut_candidates(var s : SamplerState; params : SamplingParams) {
@@ -306,17 +327,8 @@ def cut_candidates(var s : SamplerState; params : SamplingParams) {
         c.v *= inv_sum
     }
     if (params.top_p < 1.0) {
-        // the survivors sorted by probability, largest first: the smallest prefix whose mass reaches top_p sets the cut
         sort(s.cand) $(x, y : SampleCand) : bool { return cand_precedes(x, y) }
-        let target = max(params.top_p, 0.0)
-        var mass = 0.0
-        var cut = 0.0
-        for (c in s.cand) {
-            cut = c.v
-            mass += cut
-            break if (mass >= target)
-        }
-        cut_cands_under(s, cut)
+        cut_cands_under(s, cand_nucleus_cut(s, max(params.top_p, 0.0)))
         sort(s.cand) <| cmp_by(_.id)
     }
     if (params.min_p > 0.0) {
@@ -346,23 +358,37 @@ def sample_logits_row_reference(var s : SamplerState; params : SamplingParams; v
 def draw_row_reference(var s : SamplerState; row : array<float>; off, vocab : int64) : int64
     => cdf_draw(s, vocab) $(i : int64) : float { return row[off + i] }
 
-//! the nucleus's boundary probability: the smallest descending prefix whose mass reaches `target`, read off the row's largest
-//! `k` probabilities (ties kept, sorted; `k` doubling from NUCLEUS_SELECT_K while the prefix falls short, the whole row past
-//! NUCLEUS_SELECT_CAP) - every probability outside the set sits under the k-th, so the prefix found is the sorted row's own
-def private nucleus_cut(var s : SamplerState; row : array<float>; off, vocab : int64; target : float) : float {
+//! [[cand_nucleus_cut]] of a whole row, read off its largest `k` probabilities (ties kept, sorted; `k` doubling from
+//! NUCLEUS_SELECT_K while their mass falls short, the whole row past NUCLEUS_SELECT_CAP): every probability outside the set
+//! sits under the k-th, so the cut found is the sorted row's own
+def private nucleus_cut(var s : SamplerState; row : array<float>; off, vocab : int64; target : double) : float {
     var k = min(NUCLEUS_SELECT_K, vocab)
     while (true) {
         select_top_k(s, row, off, vocab, k)
         sort(s.cand) $(x, y : SampleCand) : bool { return cand_precedes(x, y) }
-        var mass = 0.0
-        for (c in s.cand) {
-            mass += c.v
-            return c.v if (mass >= target)
-        }
-        return s.cand[length(s.cand) - 1].v if (k >= vocab)
+        let cut = cand_nucleus_cut(s, target)
+        return cut if (cut >= 0.0 || k >= vocab)
         k = min(k * 2l, k >= NUCLEUS_SELECT_CAP ? vocab : NUCLEUS_SELECT_CAP)
     }
     return 0.0
+}
+
+//! what the row's probabilities add up to: one, but for what the softmax's single-precision sum loses over a whole vocabulary
+def private row_mass(row : array<float>; off, vocab : int64) : double {
+    var mass = 0.0lf
+    unsafe {
+        let p = addr<float const?>(row[off])
+        var i = 0l
+        while (i + 4l <= vocab) {
+            mass += double(p[i] + p[i + 1l] + p[i + 2l] + p[i + 3l])
+            i += 4l
+        }
+        while (i < vocab) {
+            mass += double(p[i])
+            i++
+        }
+    }
+    return mass
 }
 
 //! the vocab-wide cuts with no draw (a temperature above zero): the row's logits become its probabilities, a cut token at 0
@@ -396,7 +422,7 @@ def cut_row_reference(var s : SamplerState; params : SamplingParams; var row : a
     }
     softmax(unsafe(addr(row[off])), vocab)
     if (params.top_p < 1.0) {
-        let cut = nucleus_cut(s, row, off, vocab, max(params.top_p, 0.0))
+        let cut = nucleus_cut(s, row, off, vocab, double(max(params.top_p, 0.0)) * row_mass(row, off, vocab))
         for (i in range64(vocab)) {
             if (row[off + i] < cut) {
                 row[off + i] = 0.0
