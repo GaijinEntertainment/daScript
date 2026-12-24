@@ -57,10 +57,14 @@ def test_buffer_lines(t : T?) {
 
 [test(description = "weights a file has in floats go into an image as Q8_0 blocks, the same from each kind of float, every value within half a step")]
 def test_float_planes(t : T?) {
-    let n = 4096l
+    float_plane(t, 4096l, [GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16])
+    float_plane(t, FLOATS_AT_ONCE + 64l, [GGML_TYPE_BF16])
+}
+
+def private float_plane(t : T?; n : int64; kinds : array<int>) {
     var inscope want <- [for (i in range64(n)); float((i * 37l) % 255l - 127l) * (i % 64l < 32l ? 0.5 : 0.125)]     // whole in every kind
     var inscope first : array<uint8>
-    for (kind in [GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16]) {
+    for (kind in kinds) {
         var inscope file : array<uint8>
         file |> reserve(n * 4l)
         for (v in want) {
@@ -78,14 +82,17 @@ def test_float_planes(t : T?) {
         unsafe {
             memcpy(addr(blocks[0]), at, long_length(blocks))
         }
-        var off = 0
+        var off, off_beside = 0
         for (v, i in want, count()) {
             let b = i / 32 * 34
             let step = f16_to_f32(uint(blocks[b]) | (uint(blocks[b + 1]) << 8u))
             let q = int(blocks[b + 2 + i % 32])
-            off += abs(float(q > 127 ? q - 256 : q) * step - v) <= step * 0.51 ? 0 : 1
+            let got = float(q > 127 ? q - 256 : q) * step
+            off += abs(got - v) <= step * 0.51 ? 0 : 1
+            off_beside += abs(got - want[i ^ 1]) <= step * 0.51 ? 0 : 1
         }
         t |> equal(off, 0, "{ggml_type_name(kind)}: values out by more than half a step")
+        t |> success(int64(off_beside) > n / 2l, "the control: {off_beside} of {n} are out against the value beside")
         if (empty(first)) {
             first := blocks
         }
@@ -95,23 +102,29 @@ def test_float_planes(t : T?) {
     }
 }
 
-//! two tensors in a file: a Q8_0 of 2 rows of 32 at `off`, 4 floats after it
-def private put_gguf(path : string; off : uint64; cut : int64) {
+let private GGML_I32 = 26           //!< a kind no family has weights in
+
+//! two tensors in a file: `w`, 2 rows of 32 at `off`, and `n`, 4 floats of `value` after it
+def private put_gguf(path : string; off : uint64; cut : int64; kind : int = GGML_TYPE_Q8_0; w : string = "w"; n : string = "n"; value : float = 0.0) {
     var inscope b : array<uint8>
     var inscope wide <- [32ul, 2ul]
     var inscope norm <- [4ul]
     gguf_header(b, 2ul, 1ul)
     gguf_kv_str(b, "general.architecture", "made")
-    gguf_tensor_info(b, "w", wide, GGML_TYPE_Q8_0, off)
-    gguf_tensor_info(b, "n", norm, GGML_TYPE_F32, 96ul)
+    gguf_tensor_info(b, w, wide, kind, off)
+    gguf_tensor_info(b, n, norm, GGML_TYPE_F32, 96ul)
     gguf_pad_data(b)
-    b |> resize(long_length(b) + 112l - cut)
+    b |> resize(long_length(b) + 96l)
+    for (_ in range(4)) {
+        gguf_put_le(b, uint64(float_bits_to_uint(value)), 4)
+    }
+    b |> resize(long_length(b) - cut)
     fopen(path, "wb") $(f) {
         fwrite(f, b)
     }
 }
 
-[test(description = "a tensor is taken by name, shape, kind and place in the file, and the first refusal names it; one that nobody took is refused too")]
+[test(description = "a tensor is taken by name, shape, kind and place in the file, and the first refusal names it; one that nobody took, and a file that is no GGUF, are refused too")]
 def test_planes_taken(t : T?) {
     var err = ""
     let dir_ = create_temp_directory("weight_file", err)
@@ -144,5 +157,55 @@ def test_planes_taken(t : T?) {
     t |> success(find(why, "n is floats in rows of 4") >= 0, why)
     var inscope none = WeightFile()
     t |> success(find(read_gguf(none, path_join(dir_, "nowhere.gguf")) $(var _r, _head) {}, "cannot map") >= 0)
+    for (kind, d, n, want in [GGML_TYPE_Q8_0, GGML_I32], [32l, 2l], [2l, 32l], ["w is not 2 by 32", "w is stored as"]) {
+        unmap(short)
+        put_gguf(path, 0ul, 0l, kind)
+        let refused = read_gguf(short, path) $(var r, _head) {
+            plane(short, r, "w", d, n)
+        }
+        t |> success(find(refused, want) >= 0, "'{refused}', '{want}' expected")
+    }
+    unmap(short)
+    for (name, words in ["text.gguf", "stub.gguf"], ["this is a page of text, long enough to have a header's length", "GGUF"]) {
+        fopen(path_join(dir_, name), "wb") $(f) {
+            fprint(f, words)
+        }
+        var inscope text = WeightFile()
+        t |> equal(read_gguf(text, path_join(dir_, name)) $(var _r, _head) {}, "{name} is not a GGUF file")
+        unmap(text)
+    }
     rmdir_rec(dir_)
+}
+
+[test(description = "a model in two files is read from both, one with a part missing is refused, and a drafting head that lies beside a model is none of its parts")]
+def test_split_files(t : T?) {
+    let dir_ = test_temp_dir()
+    let first = path_join(dir_, "made-00001-of-00002.gguf")
+    put_gguf(first, 0ul, 0l, GGML_TYPE_Q8_0, "w", "n", 1.5)
+    var inscope part = WeightFile()
+    t |> success(find(read_gguf(part, first) $(var _r, _head) {}, "not all of them are beside it") >= 0)
+    put_gguf(path_join(dir_, "made-00002-of-00002.gguf"), 0ul, 0l, GGML_TYPE_Q8_0, "w2", "n2", 2.5)
+    put_gguf(path_join(dir_, "mtp-made.gguf"), 0ul, 0l, GGML_TYPE_Q8_0, "blk.9.w", "blk.9.n")
+    var inscope f = WeightFile()
+    let why = read_gguf(f, first) $(var r, _head) {
+        for (w, n in ["w", "w2"], ["n", "n2"]) {
+            plane(f, r, w, 2l, 32l)
+            plane(f, r, n, 1l, 4l, true)
+        }
+        refuse_leftovers(r) $(_name) => false
+    }
+    t |> equal(why, "")
+    t |> equal([for (p in f.planes); p.shard], [0, 0, 1, 1])
+    t |> equal([f32_values(f, 1)[0], f32_values(f, 3)[3]], [1.5, 2.5], "each from its own file")
+    unmap(f)
+    let whole = path_join(dir_, "made.gguf")
+    put_gguf(whole, 0ul, 0l)
+    var inscope alone = WeightFile()
+    let said = read_gguf(alone, whole) $(var r, _head) {
+        plane(alone, r, "w", 2l, 32l)
+        plane(alone, r, "n", 1l, 4l, true)
+        refuse_leftovers(r) $(_name) => false
+    }
+    t |> equal(said, "", "the head beside it is not looked at")
+    unmap(alone)
 }

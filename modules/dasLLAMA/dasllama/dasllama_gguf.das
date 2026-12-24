@@ -425,6 +425,9 @@ let GGUF_FIXED_HEADER_BYTES = 24l   // magic, version, tensor count, kv count: w
 def gguf_magic_ok(bytes : array<uint8> | #) : bool =>
     long_length(bytes) >= 4l && int(bytes[0]) == 'G' && int(bytes[1]) == 'G' && int(bytes[2]) == 'U' && int(bytes[3]) == 'F'
 
+//! the bytes start with a GGUF's whole fixed header
+def gguf_has_header(bytes : array<uint8> | #) : bool => long_length(bytes) >= GGUF_FIXED_HEADER_BYTES && gguf_magic_ok(bytes)
+
 //! Parse the GGUF header, KV metadata, and tensor-info table out of `bytes`.
 def parse_gguf_meta(bytes : array<uint8> | #) : GGUFMeta {
     var m : GGUFMeta
@@ -962,7 +965,7 @@ def gguf_header_read(path : string; blk : block<(m : GGUFMeta; bytes : array<uin
     fopen(path, "rb") $(f) {
         return if (f == null)
         fmap(f) $(var bytes : array<uint8>#) {
-            return if (long_length(bytes) < GGUF_FIXED_HEADER_BYTES || !gguf_magic_ok(bytes))
+            return if (!gguf_has_header(bytes))
             try {
                 var inscope m <- parse_gguf_meta(bytes)
                 invoke(blk, m, bytes)
