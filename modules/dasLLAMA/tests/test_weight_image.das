@@ -17,9 +17,9 @@ require ?cuda _cuda_image_cells
 require ?vulkan _vulkan_image_cells
 
 // The images a file's weights are served from, and the planes they are baked of: no model. A home's cells skip on a build without the
-// home; on a box without its card the file's half of the CUDA and Vulkan cells runs, and then says it skipped the landing.
+// home; on a box without its device the file's half of a home's cells runs, and then says it skipped the landing.
 
-[test(description = "a baked image holds every plane where its layout says, and one of another file, or no image at all, is not served")]
+[test(description = "a baked image holds every plane where its layout says, and one of another file, of a later layout, cut short, or no image at all, is not served; a plane or a part no Metal kernel or buffer takes is refused")]
 def test_weight_image(t : T?) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         image_round(t)

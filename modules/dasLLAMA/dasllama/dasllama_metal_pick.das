@@ -201,10 +201,13 @@ def private pick_window(a : MulAsk; half : bool; box : BoxPicks; var p : MulPlan
     }
 }
 
+//! some kernel multiplies `d` rows of `n` weights: whole 64s of rows, whole 256s in a row
+def metal_takes(d, n : int64) : bool => d > 0l && d % 64l == 0l && n > 0l && n % 256l == 0l
+
 //! the plan of one multiply; no part = nothing serves it
 def pick_mul(a : MulAsk; box : BoxPicks) : MulPlan {
     var p = MulPlan(fmt = a.fmt)
-    return <- p if (a.rows < 1l || a.d % 64l != 0l || a.n % 256l != 0l)
+    return <- p if (a.rows < 1l || !metal_takes(a.d, a.n))
     if (a.rows == 1l) {
         put(p, MulForm.gemv, 0l, 1l, a.d)
     } elif (a.decode) {

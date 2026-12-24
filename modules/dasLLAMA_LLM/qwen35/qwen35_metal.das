@@ -1251,7 +1251,7 @@ def private refuse_file(f : Qwen35File) : string {
         if (y.later_scale != 1.0) return "a deltanet's gate has a scale of its own beside it, which this home's planes have no place for"
         if (!y.deltanet && f.weights.planes[y.q_norm].shard != f.weights.planes[y.k_norm].shard) return "a layer's two head norms in two files"
     }
-    return refuse_formats(f.weights)
+    return refuse_planes(f.weights)
 }
 
 def private lay_weights(var m : Qwen35Metal) : string {

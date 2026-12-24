@@ -970,7 +970,7 @@ def private refuse_file(f : LlamaFile) : string {
     if (!box_has_matrix_unit()) return "this GPU has no matrix unit"
     if (s.head != 64l && s.head != 128l) return "a head of {s.head} values: 64 and 128 are served"
     if (s.heads % s.kv_heads != 0l) return "{s.heads} heads over {s.kv_heads}"
-    return refuse_formats(f.weights)
+    return refuse_planes(f.weights)
 }
 
 def private lay_weights(var m : LlamaMetal) : string {

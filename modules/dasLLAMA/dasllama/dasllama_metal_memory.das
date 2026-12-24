@@ -54,11 +54,12 @@ def host_at(s : MetalSpan) : float? {
 //! the formats a file's weights are stored in
 def formats_of(f : WeightFile) : array<KqFmt> => <- [for (x in metal_formats()); x; where any(f.planes) $(p) => !p.norm && p.fmt == x]
 
-//! "" = there are kernels for every format of the file
-def refuse_formats(f : WeightFile) : string {
+//! "" = there are kernels for every plane of the file: its format, its size, and no scale beside it
+def refuse_planes(f : WeightFile) : string {
     for (p in f.planes) {
         return "no Metal kernels multiply {format_name(p.fmt)} weights" if (!p.norm && !metal_serves(p.fmt))
         return "the weights have scales of their own beside them, which this home's planes have no place for" if (p.scale != 1.0)
+        return "no Metal kernel multiplies {p.values / p.n} rows of {p.n} weights" if (!p.norm && !metal_takes(p.values / p.n, p.n))
     }
     return ""
 }
