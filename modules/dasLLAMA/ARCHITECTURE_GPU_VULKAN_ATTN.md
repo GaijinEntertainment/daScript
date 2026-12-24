@@ -71,8 +71,9 @@ on a flat layer from the far count (`crd_far_row`), and there the heads of 128 a
 sink stamp. The far count is the device's - 128 keys from 64 SMs up, 2048 under, unless `DASLLAMA_CUDA_ATTN_TILE_FAR`
 or a test's `set_cuda_attn_tile_far_pin` names one - and the pieces are a tier of the keys an SM serves (`CrdFar`,
 `crd_tile_pieces`): a block every second SM under 32 keys an SM, a block an SM from there, two from 384 (64 under a
-head narrower than 256), 128 pieces at most. The tier is a field of the command's graph key (`crd_graph_key`), so the
-greedy chain launches the step's own graph on either side of a tier's edge; the witness is `cud_rdec_far_tokens`.
+head narrower than 256), 128 pieces at most; `fa_dec_far_pieces` gives a model family's driver the same count. The
+tier is a field of the command's graph key (`crd_graph_key`), so the greedy chain launches the step's own graph on
+either side of a tier's edge; the witness is `cud_rdec_far_tokens`.
 
 On the Vulkan home the tile form has the 512 and 256 stamps alone, wants KHR cooperative matrices and serves no sink
 model (`rd_attn_tile_stamps`). A verify takes it past the unsplit position at any row count - the home has no floor
