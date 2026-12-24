@@ -1,5 +1,13 @@
 options gen2
 require daslib/json
+struct RowDefaults {
+    enabled : bool = true
+    offset : int = -1
+}
+struct JsonRow {
+    settings : RowDefaults = RowDefaults(offset = -7)
+    scale : float3 = float3(1)
+}
 var cleanup_count = 0
 def cleanup_flow(mode : int) : int {
     for (i in range(4)){
@@ -20,6 +28,10 @@ def nested_cleanup() : int {
 }
 [export]
 def main(){
+    var inscope rows : table<string; JsonRow>
+    verify(sscan_json("\{\"first\":\{\},\"second\":\{\"settings\":\{\"enabled\":false\}\}\}", rows))
+    verify(rows["first"].scale == float3(1) && rows["first"].settings.enabled)
+    verify(rows["second"].settings.offset == -7 && !rows["second"].settings.enabled)
     for (input in ["null", "true", "17", "2.5", "\"text\"", "[1,2,3]", "\{\"a\":1\}"]){
         var error : string
         var value <- read_json(input, error)

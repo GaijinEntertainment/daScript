@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x112ul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x113ul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -88,11 +88,14 @@ def public jit_wrappers_of(flag_value : string; mode_choice : JitWrappers;
 let private FUNCTION_FLAG_ADDR = 1u << 9u
 
 [arch(at = "../ARCHITECTURE_JIT_ENTRY.md#panic-wrappers")]
+def public is_struct_initializer(fun : FunctionPtr) : bool =>
+    (empty(fun.arguments) && fun.result != null
+    && fun.result.baseType == Type.tStructure && fun.result.structType != null
+    && fun.name == fun.result.structType.name)
+
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#panic-wrappers")]
 def public has_outside_mark(fun : FunctionPtr) : bool {
-    let initializer = (empty(fun.arguments) && fun.result != null
-        && fun.result.baseType == Type.tStructure && fun.result.structType != null
-        && fun.name == fun.result.structType.name)
-    return (initializer || fun.flags.exports || fun.flags.init || fun.flags.shutdown
+    return (is_struct_initializer(fun) || fun.flags.exports || fun.flags.init || fun.flags.shutdown
         || fun.flags.macroInit || (uint(fun.flags) & FUNCTION_FLAG_ADDR) != 0u
         || fun.flags._lambda || fun.flags._generator || fun.moreFlags.addressTaken
         || fun.moreFlags.pinvoke || fun.moreFlags.macroFunction

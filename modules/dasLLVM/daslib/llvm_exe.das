@@ -264,6 +264,7 @@ class public CollectExternVisitor : AstVisitor {
         LLVMBuildCall2(builder, mark_type, mark, fixed_array(standalone_ctx, index), "")
     }
 
+    [arch(at="../ARCHITECTURE_EXE.md#struct-initializer-lookup")]
     def register_function(fn : Function?) : LLVMOpaqueValue? {
         // AOT-into-host: a Func VALUE is the host's SimFunction*, looked up by mnh against the ctor's Context* (works for builtins too).
         if (jit_mod == LlvmJitMode.LLVM_AOT) {
@@ -680,9 +681,11 @@ def collect_external_functions(standalone_context : LLVMOpaqueValue?; ctx : LLVM
                 }
             }
         }
-        // Register [pinvoke]/[export] functions with the exe's context so they're findable by name at runtime.
         for (fn in funcs) {
-            if (!fn.flags.builtIn && (fn.moreFlags.pinvoke || fn.flags.exports)) {
+            if (!fn.flags.builtIn && (fn.moreFlags.pinvoke || fn.flags.exports
+                    || is_struct_initializer(fn))) {
+                let index = function_index(prog, fn)
+                if (extern_resolver.registered_index |> key_exists(index)) continue
                 extern_resolver.uid.reset(fn)
                 extern_resolver.register_function(fn)
                 extern_resolver.uid.reset(null)
