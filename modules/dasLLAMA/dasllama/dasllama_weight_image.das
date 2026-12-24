@@ -18,13 +18,14 @@ require strings
 
 //! The image a file's weights are served from: every plane of a `WeightFile` as one home's kernels read it. A home lays the planes
 //! out as a function of the file's planes alone, so an image holds a head and bytes, and no directory. The homes' own halves are
-//! `dasllama_metal_weight_image` and `dasllama_cuda_weight_image`
+//! `dasllama_metal_weight_image`, and `dasllama_gpu_planes` for the cards with memory of their own
 
 //! whose image it is: `version` is bumped with any change to the order a family takes its planes in
 struct ImageKind {
     family : string
     home : string
     version : uint64
+    slab : uint64 = ~0ul                //!< the most bytes of one buffer of a card's: planes are laid out for buffers of it
 }
 
 struct ImageLayout {
@@ -87,6 +88,7 @@ def put_at(var w : ImageWriter; at : uint64; bytes : array<uint8> | #) {
 let private FLOATS_AT_ONCE = 4194304l       //!< values, a whole number of Q8_0's blocks
 
 //! the blocks of weight plane `p` in its format: where the file has them, or, of a plane it has in floats, Q8_0's, made into `room`
+[mint_only(description = "this converts a plane a file has in floats into Q8_0 blocks")]
 def plane_blocks(f : WeightFile; p : FilePlane; var room : array<uint8>) : uint8 const? {
     var from : uint8 const?
     unsafe {

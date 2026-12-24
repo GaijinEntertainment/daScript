@@ -281,7 +281,7 @@ def metal_plane_bytes(f : KqFmt; weights : int64) : tuple<quants : int64; scales
     (quants = weights / kq_unit(f) * kq_qsb(f), scales = metal_kq_scale_form_bytes(f, kq_sbytes(f, weights / kq_unit(f))))
 
 //! a GGUF tensor's blocks at `disk` into the plane the kernels bind, on the job threads where there are any
-[mint_only(root = true, description = "this bakes a GGUF tensor's blocks into a Metal weight plane")]
+[mint_only(description = "this converts a GGUF tensor's blocks into a Metal weight plane")]
 def bake_metal_plane(f : KqFmt; disk : uint8 const?; weights : int64; var quants, scales : array<uint8>) {
     let units = weights / kq_group_elems(f)
     let bytes = metal_plane_bytes(f, weights)

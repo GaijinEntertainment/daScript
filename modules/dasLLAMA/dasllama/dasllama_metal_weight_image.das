@@ -56,6 +56,7 @@ def image_stands(f : WeightFile; source : string; kind : ImageKind) : bool {
 }
 
 //! writes the image of `f`, opened from `source`, beside it; "" = it stands, else why not
+[mint_only(root = true, description = "this bakes a file's Metal image")]
 def bake_image(f : WeightFile; source : string; kind : ImageKind) : string {
     var inscope lay <- lay_image(f)
     var inscope quants, scales, room : array<uint8>
