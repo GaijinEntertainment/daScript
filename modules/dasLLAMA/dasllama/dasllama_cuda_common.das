@@ -287,6 +287,12 @@ struct CudMapped {
     dev : uint64
 }
 
+let CUD_VRAM_HEADROOM = 512l << 20l   //! the bytes a budget leaves the driver, the kernels' modules and the display
+
+//! the free bytes of the card a plan may fill, the other processes' growth left out too: a card filled past it is not refused on
+//! Windows, which moves planes to system memory without a word
+def cud_plan_room : uint64 => uint64(max(int64(cuda_device_free_memory()) - 2l * CUD_VRAM_HEADROOM, 0l))
+
 //! `bytes` of device memory, zeroed (0 and `oom` where the card has no room)
 def cud_dev_zero(var oom : bool&; bytes : int64) : uint64 {
     let d = cuda_mem_alloc(uint64(max(bytes, 16l)))
