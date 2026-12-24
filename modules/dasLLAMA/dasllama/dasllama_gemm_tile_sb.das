@@ -80,7 +80,7 @@ def tsb_scale_bytes(fmt : auto(F)) : int {
 }
 
 //! a byte a row at `p`, widened to the row's 32-bit lane
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def tsb_row_ints(p : auto(PT) const?; _i : type<auto(VI)>) : VI {
     unsafe {
         static_if (typeinfo sizeof(type<VI>) == 64) {
@@ -97,7 +97,7 @@ def tsb_row_ints(p : auto(PT) const?; _i : type<auto(VI)>) : VI {
 //! a signed byte a row at `p`, widened to the row's 32-bit lane; at 128 bits as a signed vector - taken unsigned with its
 //! sign put back, the compiler spreads the bytes through a table and shifts each lane twice. Q6_K keeps the unsigned form:
 //! under it, not this one, the compiler folds a block's two scale products into the sums and keeps the unpack masks.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def tsb_row_signed(p : auto(PT) const?; _i : type<auto(VI)>) : VI {
     unsafe {
         static_if (typeinfo sizeof(type<VI>) == 16) {
@@ -109,7 +109,7 @@ def tsb_row_signed(p : auto(PT) const?; _i : type<auto(VI)>) : VI {
 }
 
 //! an f16 a row at `p`, widened
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def tsb_halves(p : auto(PT) const?; _f : type<auto(VF)>) : VF {
     var v : VF
     unsafe {
@@ -130,7 +130,7 @@ def private tsb_row_picks(lane : auto(LT)) : ubyte16 {
 
 //! a byte a row at `p`, in each of the row's four byte lanes: the bytes are repeated in every 128-bit lane, then one
 //! shuffle spreads them
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private tsb_row_bytes(p : auto(PT) const?; _b : type<auto(VB)>; _u : type<auto(VU)>) : VU {
     unsafe {
         static_if (typeinfo sizeof(type<VB>) == 64) {
@@ -148,7 +148,7 @@ def private tsb_row_bytes(p : auto(PT) const?; _b : type<auto(VB)>; _u : type<au
 //! Q5_K's fifth bits of a dword group as 0x10 where set: a row keeps a byte a group at `p`, its low four bits the
 //! low sixteen's weights and its high four the high sixteen's. At 128 bits a byte multiply brings each lane's bit
 //! to the fifth place; wider, where there is none, a compare does.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private tsb_k5_bits(p : auto(PT) const?; half : int; _b : type<auto(VB)>; _u : type<auto(VU)>) : VU {
     static_if (typeinfo sizeof(type<VU>) == 16) {
         let bytes = tsb_row_bytes(p, type<VB>, type<VU>)
@@ -209,7 +209,7 @@ def private tsb_crumbs(v : auto(VU); shift : int) : VU => (shift == 0 ? v : (v >
 //! the codes of dword group `j` of block `blk`, its low sixteen or its high (`half`), off a row group's quant plane
 //! at `wb`: a vector is a dword a row. Q4_K and Q4_0 keep nibble pairs; Q5_K adds a fifth bit and Q6_K two bits off
 //! planes of their own; Q3_K keeps two bits and a third; Q2_K and TQ2_0 two bits; TQ1_0 a trit of a byte.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def tsb_codes(wb : auto(WT) const?; blk, j, qd, mr, half : int; fmt : auto(F); panel : bool;
               _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>) : VU {
     let vb = typeinfo sizeof(type<VU>)
@@ -242,7 +242,7 @@ def tsb_codes(wb : auto(WT) const?; blk, j, qd, mr, half : int; fmt : auto(F); p
 //! block `blk`'s sub-scale of row vector `qd`, a row a 32-bit lane, off a superblock's scale rows at `sb`: the low
 //! sixteen's or the high's (`half`), or where `minimum` that sixteen's minimum. Q6_K and Q3_K keep a signed byte a
 //! sixteen; Q2_K a nibble pair a sixteen; Q4_K and Q5_K a byte a block of each; TQ2_0 and TQ1_0 the constant one.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def tsb_sub_scale(sb : auto(ST) const?; blk, qd, mr, half : int; minimum : bool; fmt : auto(F); _i : type<auto(VI)>) : VI {
     let rows = typeinfo sizeof(type<VI>) / 4
     unsafe {
@@ -267,7 +267,7 @@ def private tsb_word_pairs(s : auto(VI)) : short16 => unsafe(reinterpret<short16
 //! block `blk`'s dots on the 256-bit byte-pair multiply-add. The pair sums ride 16-bit chains, a sixteen a chain -
 //! Q6_K's cut in two, the most its codes leave room for - and the word-pair multiply-add widens and scales them in
 //! one step into `dot_sum`. Q4_0 has no sub-scale: its block's dot goes to `plain`.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = wb, noalias = sb, noalias = x)]
+[hint(alwaysinline, unsafe_range_check, noalias = wb, noalias = sb, noalias = x)]
 def private tsb_pair_dots(var dot_sum : auto(VI)[]; var plain : VI[]; wb : auto(WT) const?; sb : auto(ST) const?; x : int8 const?;
                           n, sbi : int64; blk, nt, mr : int; fmt : auto(F); panel : bool) {
     let rq = mr / 8
@@ -305,7 +305,7 @@ def private tsb_pair_dots(var dot_sum : auto(VI)[]; var plain : VI[]; wb : auto(
 //! block `blk`'s dots by the one dot: the low sixteen's into `low` and the high sixteen's into `high`, a vector a
 //! token and row vector. At 128 bits a block under one scale keeps both in `low`: there a group of eight rows is
 //! two vectors a token, and two sums each leave the registers short.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = wb, noalias = x)]
+[hint(alwaysinline, unsafe_range_check, noalias = wb, noalias = x)]
 def private tsb_plain_dots(var low : auto(VI)[]; var high : VI[]; wb : auto(WT) const?; x : int8 const?; n, sbi : int64; blk, nt, mr : int;
                            fmt : auto(F); panel : bool; _b : type<auto(VB)>; _u : type<auto(VU)>) {
     let rq = mr * 4 / typeinfo sizeof(type<VB>)
@@ -340,7 +340,7 @@ def private tsb_plain_dots(var low : auto(VI)[]; var high : VI[]; wb : auto(WT) 
 //! one quant column of a TQ1_0 superblock against `nt` tokens: trit `k` of its bytes is weight dword `first + k step`,
 //! `trits` of them. The dots alternate two sums a token; on the byte-pair multiply-add a column's pair sums ride one
 //! 16-bit chain a token - five trits leave it room - and widen once.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = wb, noalias = x)]
+[hint(alwaysinline, unsafe_range_check, noalias = wb, noalias = x)]
 def private tsb_tq1_column(var even : auto(VI)[]; var odd : VI[]; wb : auto(WT) const?; x : int8 const?; n, sbi : int64;
                            column, first, step, trits, nt, mr : int; _b : type<auto(VB)>; _u : type<auto(VU)>; maddubs_form : bool) {
     let vb = typeinfo sizeof(type<VU>)
@@ -383,7 +383,7 @@ def private tsb_tq1_column(var even : auto(VI)[]; var odd : VI[]; wb : auto(WT) 
 //! a TQ1_0 superblock against `nt` tokens into `dot_sum`, a quant column at a time (five trits a byte over twelve
 //! columns, four over the thirteenth), so a column loads once and meets every token. Walked block by block, the
 //! compiler orders the superblock a token at a time and keeps every weight vector on the stack.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = wb, noalias = x)]
+[hint(alwaysinline, unsafe_range_check, noalias = wb, noalias = x)]
 def private tsb_tq1_dots(var dot_sum : auto(VI)[]; wb : auto(WT) const?; x : int8 const?; n, sbi : int64; nt, mr : int;
                          _b : type<auto(VB)>; _u : type<auto(VU)>; maddubs_form : bool) {
     var even, odd : VI[8]
@@ -402,7 +402,7 @@ def private tsb_tq1_dots(var dot_sum : auto(VI)[]; wb : auto(WT) const?; x : int
 //! block `blk` against `nt` tokens: dots under the sub-scales into `dot_sum`, the minimum or code offset off the sixteens'
 //! sums into `min_sum`, or Q4_0's level under its block scale into `block_sum`. Q2_K widens its nibble pair once: a nibble at
 //! a time widens twice. At 128 bits a one-scale block takes its sixteens' sum from `pairs`: added here, it crosses from a general register.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = wb, noalias = sb, noalias = x, noalias = xbs, noalias = pairs)]
+[hint(alwaysinline, unsafe_range_check, noalias = wb, noalias = sb, noalias = x, noalias = xbs, noalias = pairs)]
 def private tsb_block_dots(var dot_sum : auto(VI)[]; var min_sum : VI[]; var block_sum : auto(VF)[]; wb : auto(WT) const?; sb : auto(ST) const?; x : int8 const?; xbs : int const?;
                            pairs : int const?; n, sbi : int64; blk, nt, mr : int; fmt : auto(F); panel : bool; _b : type<auto(VB)>; _u : type<auto(VU)>; maddubs_form : bool) {
     let rows = typeinfo sizeof(type<VI>) / 4
@@ -457,7 +457,7 @@ def private tsb_block_dots(var dot_sum : auto(VI)[]; var min_sum : VI[]; var blo
 }
 
 //! a 16-bit word a row at `p`, widened to the row's 32-bit lane
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def tsb_row_words(p : auto(PT) const?; _i : type<auto(VI)>) : VI {
     var v : VI
     unsafe {
@@ -475,7 +475,7 @@ def tsb_table(c : auto(VU); fmt : auto(F); _b : type<auto(VB)>) : VB => shuffle(
 
 //! block `blk`'s dots of row vector `qd` under its sub-scales: an unsigned byte a sixteen where the format scales
 //! each sixteen on its own, else a signed byte a block. `sb` is the superblock's scale rows.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private tsb_block_sum(sb : auto(ST) const?; blk, qd, mr : int; low, high : auto(VI); fmt : auto(F)) : VI {
     let rows = typeinfo sizeof(type<VI>) / 4
     unsafe {
@@ -490,7 +490,7 @@ def private tsb_block_sum(sb : auto(ST) const?; blk, qd, mr : int; low, high : a
 //! block `blk` of a signed format's superblock against `nt` tokens: IQ4_NL folds into `f`, NVFP4 each sixteen under its own
 //! scale into `strip_sum`, the rest under a sub-scale into `dot_sum`. One sum a token and row vector, but two for the 256-bit
 //! one dot over one row vector: four chains of eight lag two dots a cycle (the byte-pair form's one-cycle add needs no split).
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = wb, noalias = sb, noalias = x, noalias = xs)]
+[hint(alwaysinline, unsafe_range_check, noalias = wb, noalias = sb, noalias = x, noalias = xs)]
 def private tsb_signed_dots(var f : auto(VF)[]; var dot_sum : auto(VI)[]; var strip_sum : VF[]; wb : auto(WT) const?; sb : auto(ST) const?;
                             x : int8 const?; xs : float const?; n, nsb, sbi : int64; blk, nt, mr : int; fmt : auto(F); panel : bool;
                             _b : type<auto(VB)>; _u : type<auto(VU)>; maddubs_form : bool) {
@@ -552,7 +552,7 @@ def private tsb_signed_dots(var f : auto(VF)[]; var dot_sum : auto(VI)[]; var st
 //! superblock `sbi` of a signed format's row group against `nt` tokens, folded into `f`: the blocks, then the
 //! superblock's fold under its scale and the token's - a 1-bit format's scale an eighth of its f16. At 128 bits
 //! the blocks run unrolled against several tokens and stay a loop against one; wider, the other way round.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = wg, noalias = sg, noalias = x, noalias = xs)]
+[hint(alwaysinline, unsafe_range_check, noalias = wg, noalias = sg, noalias = x, noalias = xs)]
 def private tsb_signed_block(var f : auto(VF)[]; wg : auto(WT) const?; sg : auto(ST) const?; x : int8 const?; xs : float const?;
                              n, nsb, sbi : int64; nt, mr : int; fmt : auto(F); panel : bool;
                              _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; maddubs_form : bool) {
@@ -593,7 +593,7 @@ def private tsb_signed_block(var f : auto(VF)[]; wg : auto(WT) const?; sg : auto
 //! superblock `sbi` of a row group against `nt` tokens into `f` (a vector a token and row vector): a code vector unpacked
 //! once meets every token; the dots sum as integers under the sub-scales, the code offset and minimum come off via `xbs`,
 //! and the superblock folds once under its scale and the token's - Q4_0 a block at a time under the block's.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = wg, noalias = sg, noalias = x, noalias = xs, noalias = xbs), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#tsb-block-unroll")]
+[hint(alwaysinline, unsafe_range_check, noalias = wg, noalias = sg, noalias = x, noalias = xs, noalias = xbs), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#tsb-block-unroll")]
 def private tsb_block(var f : auto(VF)[]; wg : auto(WT) const?; sg : auto(ST) const?; x : int8 const?; xs : float const?; xbs : int const?;
                       n, nsb, sbi : int64; nt, mr : int; fmt : auto(F); panel : bool;
                       _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; maddubs_form : bool) {
@@ -666,7 +666,7 @@ def private tsb_block(var f : auto(VF)[]; wg : auto(WT) const?; sg : auto(ST) co
 }
 
 //! one row group against `nt` tokens over all of K, then the tokens' outputs stored `ystride` floats apart
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wg, noalias = sg, noalias = x, noalias = xs, noalias = xbs)]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wg, noalias = sg, noalias = x, noalias = xs, noalias = xbs)]
 def private tsb_slice(var yp : float?; wg : auto(WT) const?; sg : auto(ST) const?; x : int8 const?; xs : float const?; xbs : int const?;
                       n, nsb, ystride : int64; nt, mr, ahead : int; fmt : auto(F); panel : bool;
                       _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; _f : type<auto(VF)>; maddubs_form : bool) {
@@ -695,7 +695,7 @@ def private tsb_slice(var yp : float?; wg : auto(WT) const?; sg : auto(ST) const
 
 //! Y[four tokens from `t0`][the `mr` rows of group `g`] over a group's superblock planes, `nrsplit` tokens a walk
 //! over K. The activations are a scale a superblock and a sum a sixteen.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wg, noalias = sg, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wg, noalias = sg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def tsb_tile(var yp : float?; wg : auto(WT) const?; sg : auto(ST) const?; xqp : int8 const?; xsp : float const?; xbsp : int const?;
              n, d, g, t0 : int64; fmt : auto(F); panel : bool;
              _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; _f : type<auto(VF)>;
@@ -711,7 +711,7 @@ def tsb_tile(var yp : float?; wg : auto(WT) const?; sg : auto(ST) const?; xqp : 
 }
 
 //! rows [rb, re) of a plane of row groups against one token; both bounds are multiples of `mr`
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def tsb_gemv(var yp : float?; wp : auto(WT) const?; sp : auto(ST) const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64;
              fmt : auto(F); _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; _f : type<auto(VF)>;
              mr : int; maddubs_form : bool) : void {
@@ -740,7 +740,7 @@ def tsb_grid_record(fmt : auto(F)) : int {
 
 //! block `jj`'s sub-scale of one row over the lanes of a dot of `VB` from weight `at`: a signed byte a block, or
 //! - IQ2_S and IQ2_XS - an unsigned byte a sixteen. `sb` is the row's byte of the superblock's scale rows.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private tsb_grid_scales(sb : auto(ST) const?; jj, mr : int; at : int64; fmt : auto(F); _i : type<auto(VI)>) : VI {
     unsafe {
         if (!tsb_strip_fmt(fmt)) return VI(int(int8(sb[(4 + jj) * mr])))
@@ -755,7 +755,7 @@ def private tsb_grid_scales(sb : auto(ST) const?; jj, mr : int; at : int64; fmt 
 //! rows [rb, re) of a grid format's grouped planes against one token, a row at a time: a block's 32 signed weights off
 //! the grid as the row-major kernel decodes them, dotted under the block's sub-scale, folded once a superblock. A plane's
 //! `mr` rows share nothing here, so the same code serves every `mr`.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#grid-decode-forms")]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#grid-decode-forms")]
 def tsb_grid_gemv(var yp : float?; wp : auto(WT) const?; sp : auto(ST) const?; xqp : int8 const?; xsp : float const?; n, rb, re : int64;
                   fmt : auto(F); _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; mr : int; maddubs_form : bool) : void {
     let nsb = n / 256l
@@ -803,7 +803,7 @@ def tsb_panel_group(blk, group : int; mr : auto(MT)) : int => ((group / 4) * 128
 //! a grid superblock of `mr` rows at `wb` as magnitudes in the byte panel `bytes`, a row at a time: a scalar loop the
 //! compiler turns into gathers where the target has them. `whole` reads IQ3_XXS's eight index bytes as two words (half the
 //! loads), and runs IQ2_S four rows a step on typed loads and stores, which keep panel, planes and grid apart: through `vload`/`vstore` they alias as one.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = bytes, noalias = wb, noalias = grid)]
+[hint(alwaysinline, unsafe_range_check, noalias = bytes, noalias = wb, noalias = grid)]
 def tsb_grid_magnitudes(var bytes : uint8?; wb : auto(WT) const?; grid : uint const?; mr : int; fmt : auto(F); whole : bool) {
     unsafe {
         if (whole && fmt == KqFmt.iq2s) {
@@ -852,7 +852,7 @@ def tsb_grid_magnitudes(var bytes : uint8?; wb : auto(WT) const?; grid : uint co
 //! block `blk`'s sign bytes of row vector `qd`, a dword a row: byte l signs the row's eight weights of grid group l. IQ3_S
 //! and IQ2_S keep the bytes; the rest a 7-bit code whose eighth bit is its parity (four in a word, or atop IQ2_XS's words).
 //! At 128 bits a vector is four rows, and a row's `ksigns` bytes are four loads where the parity is a dozen vector steps.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def tsb_grid_sign_bytes(wb : auto(WT) const?; ksigns : uint8 const?; blk, qd, mr : int; fmt : auto(F); _u : type<auto(VU)>; _w : type<auto(VW)>) : VU {
     let at = qd * typeinfo sizeof(type<VU>)
     unsafe {
@@ -905,7 +905,7 @@ def tsb_grid_signed(magnitudes, signs : auto(VU); group : int; _b : type<auto(VB
 }
 
 //! rows [rb, re) of a grid format's grouped planes against one token, a row group at a time; both bounds are multiples of `mr`
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#grid-decode-forms")]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#grid-decode-forms")]
 def tsb_grid_panel_gemv(var yp : float?; wp : auto(WT) const?; sp : auto(ST) const?; xqp : int8 const?; xsp : float const?; n, rb, re : int64;
                         fmt : auto(F); _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; _w : type<auto(VW)>; _f : type<auto(VF)>;
                         mr : int; maddubs_form : bool) : void {
@@ -983,7 +983,7 @@ let shared TSB_SIGN_ROWS = tsb_sign_rows()
 //! the eight magnitudes of grid group `l` (0 .. 3) of a row's block as one word: an IQ2 entry in one load, an IQ3 format's
 //! two words joined - not the rows kernel's IQ3 path, where joined words cross from a general register. `whole` reads
 //! IQ2_XXS's four index bytes as one word: at 128 bits, read a byte at a time, they round-trip through a vector.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private tsb_grid_eight(record : auto(WT) const?; grid : uint const?; blk, l, stride : int; fmt : auto(F); whole : bool) : uint64 {
     unsafe {
         if (fmt == KqFmt.iq3s || fmt == KqFmt.iq3xxs) {
@@ -1003,7 +1003,7 @@ def private tsb_grid_eight(record : auto(WT) const?; grid : uint const?; blk, l,
 //! block `blk` against one token, rows side by side: a vector is eight rows' grid entries (four at 256 bits, two at 128)
 //! against the same activations, the signs on the activations - at 128 bits a sign-code format multiplies in the code's
 //! +1/-1 row instead. Rows join in pairs, fours, eights: built a scalar a lane, a vector costs three whole-width permutes.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = wb, noalias = grid, noalias = x)]
+[hint(alwaysinline, unsafe_range_check, noalias = wb, noalias = grid, noalias = x)]
 def private tsb_grid_rows_dots(var low : auto(VI)[]; var high : VI[]; wb : auto(WT) const?; grid : uint const?; ksigns : uint8 const?; sign_rows : uint64 const?; x : int8 const?; sbi : int64;
                                blk, mr : int; fmt : auto(F); _b : type<auto(VB)>; _u : type<auto(VU)>; _w : type<auto(VW)>; maddubs_form : bool) {
     let vb = typeinfo sizeof(type<VU>)
@@ -1095,7 +1095,7 @@ def private tsb_grid_rows_dots(var low : auto(VI)[]; var high : VI[]; wb : auto(
 }
 
 //! rows [rb, re) of a grid format's grouped planes against one token, the rows side by side.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#grid-decode-forms")]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#grid-decode-forms")]
 def tsb_grid_rows_gemv(var yp : float?; wp : auto(WT) const?; sp : auto(ST) const?; xqp : int8 const?; xsp : float const?; n, rb, re : int64;
                        fmt : auto(F); _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; _w : type<auto(VW)>; _f : type<auto(VF)>;
                        mr : int; maddubs_form : bool) : void {
@@ -1189,7 +1189,7 @@ let shared TSB_PLANES_IQ2XXS = tsb_symbol_planes(KqFmt.iq2xxs)
 
 //! 64 bytes of a symbol plane through 64 indices of up to ten bits: `at` carries the low eight, `bit8` and `bit9` are byte
 //! masks of the two above. A two-table permute covers 128 entries; the index's top bit and the masks pick among them.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private tsb_lookup(plane : auto(TT) const?; entries : int; at, bit8, bit9 : ubyte64) : ubyte64 {
     unsafe {
         var level : ubyte64[8]
@@ -1227,7 +1227,7 @@ def private tsb_high_bits(high : auto(HT); blk, bit, step : int) : ubyte64 {
 }
 
 //! sixteen rows' sign bytes off their 7-bit codes, a code a byte: the code's own seven bits under its parity
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private tsb_code_signs(codes : auto(CT)) : ubyte64 {
     unsafe {
         let bytes = addr(KSIGNS_IQ2XS[0])
@@ -1238,7 +1238,7 @@ def private tsb_code_signs(codes : auto(CT)) : ubyte64 {
 //! block `blk` of sixteen rows of a grid format against one token, on the 512-bit byte permutes; a row's two lanes of
 //! each dot add into its lane of `low` - or, for IQ2_S and IQ2_XS, whose sixteens scale apart, the block's high sixteen
 //! into `high`
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = wb, noalias = x)]
+[hint(alwaysinline, unsafe_range_check, noalias = wb, noalias = x)]
 def private tsb_lattice_dots(var low : vint16&; var high : vint16&; wb : auto(WT) const?; x : int8 const?; blk : int; fmt : auto(F)) {
     let iq3 = fmt == KqFmt.iq3s || fmt == KqFmt.iq3xxs
     let entries = (fmt == KqFmt.iq3xxs || fmt == KqFmt.iq2xxs) ? 256 : (fmt == KqFmt.iq2s ? 1024 : 512)
@@ -1342,7 +1342,7 @@ def private tsb_lattice_dots(var low : vint16&; var high : vint16&; wb : auto(WT
 
 //! rows [rb, re) of a grid format's grouped planes of sixteen rows against one token, on the 512-bit byte permutes;
 //! both bounds are multiples of sixteen
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#vbmi-lattice")]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#vbmi-lattice")]
 def tsb_lattice_gemv(var yp : float?; wp : auto(WT) const?; sp : auto(ST) const?; xqp : int8 const?; xsp : float const?; n, rb, re : int64; fmt : auto(F)) : void {
     let nsb = n / 256l
     let record = tsb_grid_record(fmt)
@@ -1374,7 +1374,7 @@ def tsb_lattice_gemv(var yp : float?; wp : auto(WT) const?; sp : auto(ST) const?
 
 //! a row's f16 scale bits of a 1-bit superblock: IQ1_S's as stored, IQ1_M's a nibble atop each of its four scale
 //! words
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private tsb_bits_scale(s : auto(ST) const?; fmt : auto(F)) : uint64 {
     unsafe {
         if (fmt == KqFmt.iq1s) return uint64(vload(s, type<uint16>))
@@ -1386,7 +1386,7 @@ def private tsb_bits_scale(s : auto(ST) const?; fmt : auto(F)) : uint64 {
 //! where a row's grid entry `l` of block `jj` sits in the eighths grid: a byte and three or four bits of the
 //! block's high word `high`, and the delta's sign as the bit that picks the grid's half - IQ1_M's the entry's own
 //! fourth bit, IQ1_S's the block's, the top of its high word.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private tsb_bits_entry(q : auto(QT) const?; high : uint; jj, l : int; fmt : auto(F)) : uint {
     unsafe {
         let low = uint(q[4 * jj + l])
@@ -1396,7 +1396,7 @@ def private tsb_bits_entry(q : auto(QT) const?; high : uint; jj, l : int; fmt : 
 }
 
 //! four rows' sixteen weights each as four stores of the rows' dwords side by side, `stride` bytes apart
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private tsb_bits_store(var at : auto(PT)?; stride : int64; rows : uint4[4]) {
     unsafe {
         let low01 = uint4(rows[0].x, rows[1].x, rows[0].y, rows[1].y)
@@ -1412,7 +1412,7 @@ def private tsb_bits_store(var at : auto(PT)?; stride : int64; rows : uint4[4]) 
 
 //! IQ1_M's sixteen strip scales 2 s + 1 of four rows into the scale row at `at`, a strip's four bytes `mr` apart:
 //! the rows' scale words go side by side a word index first, so a three-bit field of all of them is one shift
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private tsb_bits_strips(var at : auto(PT)?; mr : int64; s : uint8 const? [4]) {
     unsafe {
         let pairs = ubyte16(0, 1, 8, 9, 4, 5, 12, 13, 2, 3, 10, 11, 6, 7, 14, 15)
@@ -1435,7 +1435,7 @@ def private tsb_bits_strips(var at : auto(PT)?; mr : int64; s : uint8 const? [4]
 //! a group of `mr` rows of a 1-bit format, off its rows' own planes `kqg` and `ksg`, into the panel the tile reads at
 //! `dst`, then the group's scale rows. Four rows a step, so a store is the four rows' dwords together: `mr` is a multiple
 //! of four. A row's sixteen weights are two eighths-grid entries loaded straight into one vector, the delta in them.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = kqg, noalias = ksg, noalias = dst), arch(at = "../ARCHITECTURE_ENGINE_FORMATS_IQ1.md#iq1-grp-cpu")]
+[hint(alwaysinline, unsafe_range_check, noalias = kqg, noalias = ksg, noalias = dst), arch(at = "../ARCHITECTURE_ENGINE_FORMATS_IQ1.md#iq1-grp-cpu")]
 def tsb_unpack_bits(kqg, ksg : uint8 const?; var dst : uint8?; mr, nsb : int64; fmt : auto(F)) : void {
     var sbytes = IQ1M_SSB
     if (fmt == KqFmt.iq1s) {

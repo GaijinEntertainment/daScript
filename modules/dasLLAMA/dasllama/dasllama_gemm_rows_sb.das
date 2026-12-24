@@ -75,7 +75,7 @@ def private sb_k5_fifth_bits(word : uint; at : int64; _u : type<auto(VU)>) : VU 
 def private sb_code_offset(fmt : auto(F)) : int => fmt == KqFmt.k6 ? 32 : (fmt == KqFmt.k3 ? 4 : (sb_iq1_fmt(fmt) ? IQ1_EIGHTHS_BIAS : 0))
 
 //! the f16 at byte `off` of a scale row
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private sb_f16(s : auto(ST) const?; off : int64) : float {
     unsafe {
         return f16_to_f32(uint(vload(s + off, type<uint16>)))
@@ -84,7 +84,7 @@ def private sb_f16(s : auto(ST) const?; off : int64) : float {
 
 //! a block's 32 sign bits in every 32-bit lane, off its four 7-bit sign codes: a code's sign byte is read straight
 //! into its byte of the vector, so the four never meet in a general register
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private sb_sign_codes(c0, c1, c2, c3 : int; signs : auto(ST) const?) : byte16 {
     unsafe {
         let bytes = ubyte16(int(signs[c0]), int(signs[c1]), int(signs[c2]), int(signs[c3]), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
@@ -94,11 +94,11 @@ def private sb_sign_codes(c0, c1, c2, c3 : int; signs : auto(ST) const?) : byte1
 
 //! where byte `pos` of a row's record sits when the record's four-byte columns are `stride` bytes apart: four in a
 //! plane of whole rows, four times the group's rows in a plane that keeps a group's rows side by side
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private sb_at(q : auto(QT) const?; pos, stride : int) : QT const? => unsafe(q + int64((pos / 4) * stride + pos % 4))
 
 //! the eight bytes at `pos` of a row's record, a multiple of eight, as one word: two columns of the record
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private sb_word64(q : auto(QT) const?; pos, stride : int) : uint64 {
     unsafe {
         if (stride == 4) return vload(q + int64(pos), type<uint64>)
@@ -108,7 +108,7 @@ def private sb_word64(q : auto(QT) const?; pos, stride : int) : uint64 {
 
 //! the 32 sign bits of grid block `jj` of superblock `q` in every 32-bit lane: stored, or looked up in `signs` off
 //! 7-bit codes - four in a word, or one atop each of IQ2_XS's four 16-bit words
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def sb_grid_signs(q, signs : uint8 const?; jj, stride : int; fmt : auto(F)) : byte16 {
     unsafe {
         if (fmt == KqFmt.iq3s) {
@@ -127,7 +127,7 @@ def sb_grid_signs(q, signs : uint8 const?; jj, stride : int; fmt : auto(F)) : by
 
 //! the 7-bit sign code of grid group `l` of block `jj`, for the formats that keep one: four in a word, or one atop
 //! each of IQ2_XS's four 16-bit words
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def sb_sign_code(q : auto(QT) const?; jj, l, stride : int; fmt : auto(F)) : int {
     unsafe {
         if (fmt == KqFmt.iq2xs) return int((sb_word64(q, 8 * jj, stride) >> uint64(16 * l + 9)) & 127ul)
@@ -137,7 +137,7 @@ def sb_sign_code(q : auto(QT) const?; jj, l, stride : int; fmt : auto(F)) : int 
 }
 
 //! grid word `l` of block `jj`: four magnitudes. IQ3_S's index is a byte and a ninth bit off the block's high byte.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def sb_grid_word(q : uint8 const?; grid : uint const?; jj, l, stride : int; fmt : auto(F)) : uint {
     unsafe {
         let low = int(sb_at(q, 8 * jj + l, stride)[0])
@@ -148,7 +148,7 @@ def sb_grid_word(q : uint8 const?; grid : uint const?; jj, l, stride : int; fmt 
 //! where grid entry `l` of block `jj` (eight magnitudes) sits in the grid. IQ2_S: a byte and two bits off the block's
 //! high byte, its four bytes read as one word - a byte at a time, the compiler round-trips them through a vector;
 //! IQ2_XS: the low nine bits of a 16-bit word, the block's four read as one to stay in a register; IQ2_XXS: a byte.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def sb_grid_entry(q : uint8 const?; jj, l, stride : int; fmt : auto(F)) : int {
     unsafe {
         if (fmt == KqFmt.iq2s) {
@@ -162,7 +162,7 @@ def sb_grid_entry(q : uint8 const?; jj, l, stride : int; fmt : auto(F)) : int {
 }
 
 //! grid entry `l` of block `jj` as two words
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def sb_grid_pair(q : uint8 const?; grid : uint const?; jj, l, stride : int; fmt : auto(F)) : uint2 {
     unsafe {
         let at = sb_grid_entry(q, jj, l, stride, fmt)
@@ -171,7 +171,7 @@ def sb_grid_pair(q : uint8 const?; grid : uint const?; jj, l, stride : int; fmt 
 }
 
 //! sixteen magnitudes of grid block `jj` from its weight `at`, 0 or 16
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private sb_grid_half(q : uint8 const?; grid : uint const?; jj, stride : int; at : int64; fmt : auto(F)) : uint4 {
     let h = int(at) / 16
     if (fmt == KqFmt.iq3s || fmt == KqFmt.iq3xxs) {
@@ -226,7 +226,7 @@ def sb_tables(fmt : auto(F)) : SbTables {
 //! grid block `jj` of superblock `q` from byte `at` (four-byte columns `stride` apart) as signed weights: grid
 //! magnitudes negated where the sign bit is set. `signs_by_code` reads each eight weights' sign byte off its 7-bit code
 //! into their lanes, for a 128-bit block of a code-keeping format; without it the four sign bytes are one word shuffled.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def sb_grid_weights(q : uint8 const?; tables : SbTables; jj, stride : int; at : int64; fmt : auto(F); _b : type<auto(VB)>; signs_by_code : bool) : VB {
     unsafe {
         static_if (typeinfo sizeof(type<VB>) == 16) {
@@ -253,7 +253,7 @@ def sb_grid_weights(q : uint8 const?; tables : SbTables; jj, stride : int; at : 
 //! sixteen source bytes of TQ1_0 block `jj`, half `h`: blocks 0..4 read the superblock's first 32 bytes, five trits a
 //! byte and trit `jj` this block's; blocks 5..7 the next sixteen, a trit a half; and the last half the four bytes
 //! after those, four trits a byte, a trit a dword
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private sb_tq1_bytes(q : auto(QT) const?; jj, h : int) : ubyte16 {
     unsafe {
         if (jj < 5) {
@@ -295,7 +295,7 @@ def private sb_trits(bytes, powers : auto(VU)) : VU {
 //! the table index of each of sixteen octets of a 1-bit superblock's half `h`: the octet's byte under its block's bits.
 //! IQ1_S: three bits an octet off the block's word, the table's delta-free half, the block's delta added after - folded
 //! in, the lookups would span both halves, twice the table in cache. IQ1_M: a nibble an octet, its top bit the delta.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def sb_iq1_indices(q : uint8 const?; h : int; fmt : auto(F)) : ushort16 {
     unsafe {
         let low = ushort16(vload(q + int64(16 * h), type<ubyte16>))
@@ -317,7 +317,7 @@ def sb_iq1_indices(q : uint8 const?; h : int; fmt : auto(F)) : ushort16 {
 
 //! the eight sub-scales, 2 s + 1, of half `h` of a 1-bit superblock's sixteen sixteens, a 16-bit lane each. IQ1_S
 //! keeps three bits a block atop the block's word, both its sixteens'; IQ1_M three bits a sixteen, four a scale word.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def sb_iq1_strip_scales(q, s : uint8 const?; h : int; fmt : auto(F)) : ushort8 {
     unsafe {
         if (fmt == KqFmt.iq1s) {
@@ -349,7 +349,7 @@ def private sb_lane_dword_picks(w : auto(HT)) : ubyte16 {
 
 //! the 256-bit dot of a block under its two sixteens' sub-scales, 16-bit lanes `at` and `at + 1` of `scales` -
 //! eight sub-scales in each 128-bit lane - picked by one byte shuffle, the byte-pair form's by the mask at `picks`
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private sb_lane_scaled_dot(w, x : byte32; scales : byte32; picks : uint8 const?; at : auto(HT); signed_w, maddubs_form : bool) : vint8 {
     unsafe {
         if (maddubs_form) {
@@ -369,7 +369,7 @@ def private sb_lane_scaled_dot(w, x : byte32; scales : byte32; picks : uint8 con
 //! the grid index of each of sixteen entries of half `h` of an IQ2_S superblock, four a block: an entry's byte under
 //! its two bits of the block's high byte. All sixteen are worked as one vector here, a superblock's in two steps:
 //! left to the compiler, each block's four are a vector of their own, widened, shifted and narrowed a block.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private sb_iq2s_indices(q : uint8 const?; h : auto(HT)) : ushort16 {
     unsafe {
         let low = ushort16(vload(q + int64(16 * h), type<ubyte16>))
@@ -385,7 +385,7 @@ def private sb_iq2s_indices(q : uint8 const?; h : auto(HT)) : ushort16 {
 //! the table index of entry `l` of block `jj` of the superblock at `q`, through general registers: what
 //! `sb_iq1_indices` and `sb_iq2s_indices` work as vectors. The 128-bit kernel's: there a lane taken out of a
 //! vector costs more than the index does.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private sb_table_entry(q : uint8 const?; jj, l : int; fmt : auto(F)) : int {
     unsafe {
         let low = int(q[4 * jj + l])
@@ -398,7 +398,7 @@ def private sb_table_entry(q : uint8 const?; jj, l : int; fmt : auto(F)) : int {
 
 //! sixteen weights of block `jj` of the superblock at `q` from entry `l`, two table entries joined: the 128-bit
 //! kernel's, an entry one eight-byte load into its half of the vector
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private sb_entry_pair(q : uint8 const?; grid : auto(GT) const?; jj, l : int; fmt : auto(F)) : byte16 {
     unsafe {
         let wide = reinterpret<uint64 const?>(grid)
@@ -408,7 +408,7 @@ def private sb_entry_pair(q : uint8 const?; grid : auto(GT) const?; jj, l : int;
 
 //! the eight weights of entry `l` of block `jj`, as two words off the shared table `grid`: the entry's index is a
 //! lane of `octets`, sixteen a half superblock
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private sb_iq1_octet(grid : auto(GT) const?; octets : ushort16[2]; jj, l : int) : uint2 {
     unsafe {
         let at = int(octets[jj / 4][4 * (jj % 4) + l])
@@ -418,7 +418,7 @@ def private sb_iq1_octet(grid : auto(GT) const?; octets : ushort16[2]; jj, l : i
 
 //! IQ2_S's block `jj` of superblock `q` from weight `at` as signed weights: the magnitudes off the grid at the
 //! indices `octets`, negated where the block's sign bit is set
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private sb_indexed_weights(q : uint8 const?; tables : SbTables; octets : ushort16[2]; jj : int; at : int64; fmt : auto(F); _b : type<auto(VB)>) : VB {
     unsafe {
         let signs = sb_grid_signs(q, tables.signs, jj, 4, fmt)
@@ -441,7 +441,7 @@ def private sb_indexed_weights(q : uint8 const?; tables : SbTables; octets : ush
 //! 1-bit block `jj` from byte `at` as unsigned weights in eighths, 8 x code + 1 + delta. IQ1_M's delta is the table's;
 //! IQ1_S's the block's, 2 where its word's top bit is clear, one byte from a general register: off a vector it costs a
 //! shuffle a block. `by_entry` takes the 256-bit indices in general registers: on the byte-pair perm's targets a lane out of a vector costs more.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check), arch(at = "../ARCHITECTURE_ENGINE_FORMATS_IQ1.md#iq1-delta-fold")]
+[hint(alwaysinline, unsafe_range_check), arch(at = "../ARCHITECTURE_ENGINE_FORMATS_IQ1.md#iq1-delta-fold")]
 def sb_iq1_weights(q : uint8 const?; grid : uint const?; octets : ushort16[2]; jj : int; at : int64; fmt : auto(F); _b : type<auto(VB)>; by_entry : bool) : VB {
     unsafe {
         var plus = 0
@@ -466,7 +466,7 @@ def sb_iq1_weights(q : uint8 const?; grid : uint const?; octets : ushort16[2]; j
 //! block `jj` of superblock `q` from byte `at` of its 16 or 32 (`VB` a half or a whole block) as the dot's weights: low
 //! nibbles weights 0..15, high 16..31 (NVFP4's low 0..7 and 16..23, high 8..15 and 24..31), through the table where one
 //! exists; a 2-bit field one of four in a byte of 32; Q6_K's, Q3_K's and Q5_K's high bits deposited from their planes.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private sb_weights(q : uint8 const?; tables : SbTables; octets : ushort16[2]; jj : int; at : int64; fmt : auto(F); _b : type<auto(VB)>; _u : type<auto(VU)>; by_entry, signs_by_code : bool) : VB {
     unsafe {
         if (fmt == KqFmt.iq2s) {
@@ -544,7 +544,7 @@ def private sb_scaled_dot(w, x : auto(VB); s0, s1, s2, s3 : int; signed_w : bool
 //! the two sub-scales and two minimums of block `jj` of scale row `s`, a pair a sixteen; a format with one scale a
 //! block gives it to both sixteens. IQ3_S, its served form, IQ3_XXS, IQ2_XXS and the 1-bit formats keep a field `s`
 //! for 2 s + 1, IQ4_XS one 32 above its scale; TQ2_0 and TQ1_0 take the one constant pair.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private sb_sub_scales(q, s : uint8 const?; jj : int; fmt : auto(F)) : int4 {
     unsafe {
         if (fmt == KqFmt.iq1s) {
@@ -580,7 +580,7 @@ def private sb_sub_scales(q, s : uint8 const?; jj : int; fmt : auto(F)) : int4 {
 //! IQ4_XS's eight block sub-scales of scale row `s`, a 32-bit lane each, for the 128-bit tile: off scalar six-bit fields
 //! the compiler defers every block's scale multiply past all four tokens' dots and spills the sums. One token's kernel
 //! keeps the scalars (`sb_sub_scales`): it has the registers, and the fields cost less there.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private sb_block_scales(s : uint8 const?; fmt : auto(F)) : vint8 {
     unsafe {
         let bytes = reinterpret<byte16>(uint4(vload(s + 4l, type<uint>), 0u, 0u, 0u))
@@ -609,7 +609,7 @@ def private sb_dword_quad(bytes : byte16; from, step, zero : auto(HT)) : int4 {
 //! the scale of a superblock whose dots sum as integers: an f16, at the head of the scale row or after Q6_K's and
 //! Q3_K's sixteen sub-scales. A 1-bit format's is an eighth of its f16, which IQ1_M keeps a nibble atop each of its
 //! four scale words.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private sb_scale(s : uint8 const?; fmt : auto(F)) : float {
     unsafe {
         if (fmt == KqFmt.k6 || fmt == KqFmt.k3) {
@@ -644,7 +644,7 @@ def private sb_dword_picks(j : auto(HT)) : ubyte16 => ubyte16(j, 8, 8, 8, j, 8, 
 //! a Q4_K or Q5_K superblock on the 256-bit vector, two blocks a step: the pair's low sixteens in one vector and high in
 //! another off one 32-byte nibble load; the minimums against each block's two sixteens' sums, a minimum over two
 //! neighbour lanes and half a superblock's sums a vector, so no load is wider than the kernel's 256 bits
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = q, noalias = s, noalias = xq, noalias = xsp, noalias = xbsp)]
+[hint(alwaysinline, unsafe_range_check, noalias = q, noalias = s, noalias = xq, noalias = xsp, noalias = xbsp)]
 def private sb_pair_fold(var f : vfloat8[]; set : int; q, s : uint8 const?; xq : int8 const?; xsp : float const?; xbsp : int const?;
                          n, nb, sb : int64; nt : int; fmt : auto(F); maddubs_form : bool) {
     unsafe {
@@ -697,7 +697,7 @@ def private sb_pair_fold(var f : vfloat8[]; set : int; q, s : uint8 const?; xq :
 
 //! superblock `sb` of a row (quants at `q`, its scale row at `s`) against `nt` activation rows, folded into
 //! accumulator set `set`; `xbsp` is the activations' sums a sixteen, which carry the code offset and minimum terms.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = q, noalias = s, noalias = xq, noalias = xsp, noalias = xbsp), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#sb-sub-scale-forms")]
+[hint(alwaysinline, unsafe_range_check, noalias = q, noalias = s, noalias = xq, noalias = xsp, noalias = xbsp), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#sb-sub-scale-forms")]
 def private sb_fold(var f : auto(VF)[]; set : int; q, s : uint8 const?; tables : SbTables; xq : int8 const?; xsp : float const?; xbsp : int const?;
                     n, nb, sb : int64; nt : int; fmt : auto(F);
                     _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; maddubs_form : bool) {
@@ -893,7 +893,7 @@ def private sb_fold(var f : auto(VF)[]; set : int; q, s : uint8 const?; tables :
 
 //! one row: a superblock a step on `nacc` accumulator sets abreast, the superblocks past the last whole group on the
 //! first set, then the sets added and the lanes summed in order
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = y, noalias = qrow, noalias = srow, noalias = xq, noalias = xsp, noalias = xbsp)]
+[hint(alwaysinline, unsafe_range_check, noalias = y, noalias = qrow, noalias = srow, noalias = xq, noalias = xsp, noalias = xbsp)]
 def private sb_row(var y : float?; qrow, srow : uint8 const?; tables : SbTables; xq : int8 const?; xsp : float const?; xbsp : int const?;
                    n, nb, qsb, ssb, tstride : int64; fmt : auto(F);
                    _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; _f : type<auto(VF)>;
@@ -922,7 +922,7 @@ def private sb_row(var y : float?; qrow, srow : uint8 const?; tables : SbTables;
 //! rows [rb, re) of a row-major plane of `fmt` (256 weights a superblock: quants at `qp`, scale rows at `sp`) against
 //! `nt` activation rows, their scales a superblock at `xsp` and their sums a sixteen at `xbsp`; token t's row r lands
 //! at `yp[t * tstride + r]`. A generic over its vector types: a copy a stamp.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = qp, noalias = sp, noalias = xq, noalias = xsp, noalias = xbsp), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#row-major-walk")]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = qp, noalias = sp, noalias = xq, noalias = xsp, noalias = xbsp), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#row-major-walk")]
 def sb_rows(var yp : float?; qp, sp : uint8 const?; xq : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re, tstride : int64; fmt : auto(F);
             _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; _f : type<auto(VF)>;
             maddubs_form : bool; nt, accs : int) : void {

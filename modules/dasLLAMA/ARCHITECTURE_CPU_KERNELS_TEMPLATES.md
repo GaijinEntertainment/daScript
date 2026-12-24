@@ -49,8 +49,8 @@ module, with its perm's numbers folded in - the split-module JIT inlines within 
 (`ARCHITECTURE_CPU_KERNELS.md#jit-partition-inlining`). Each carries `hint(alwaysinline)`: the JIT fails the
 compile of a stamped kernel that still makes a call, so a helper that did not inline is an error, not a slow
 kernel. In a fat build each class clone's always-inline helpers compile again for that clone's class. A
-helper that reads memory carries `[unsafe_deref]` and `hint(unsafe_range_check)` as well: its pointers and
-offsets come from planes the loader sized, and a null or bounds check would sit inside the dot's loop.
+helper that reads memory carries `hint(unsafe_range_check)` as well, which drops its bounds and its null
+checks: its pointers and offsets come from planes the loader sized, and a check would sit inside the dot's loop.
 
 ### A per-format ladder's last arm fails an unnamed format's stamp {#template-format-ladder}
 
