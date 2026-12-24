@@ -111,6 +111,16 @@ lanes together once per superblock. The shipped dot calls `idot`, which returns 
 where `idot` is one VPDPBUSD and a lane sum. dasAsm, which has the instruction for both, gains from it.
 **Where it lost:** CPU, Zen 4, Q4_K, the LLVM JIT - the row takes 2.9 times as long.
 
+## Other ways to bring the NVFP4 scale decode into the disk-order dot
+
+**Code:** the `KqTag_nv4` arm of `dot_kq` (`dasllama/dasllama_math_default.das`), `ue4m3_half_f32`
+(`dasllama/dasllama_gpu_math.das`).
+**Idea:** keep one scalar decode per sub-block and remove the call into another module: put `[inline]` on
+`ue4m3_half_f32`, or on it and `ue4m3_mag_half`, or make both generics.
+**Lost because:** each superblock still needs sixteen scalar decodes, where `sb_ue4m3_halves` decodes them as two vectors.
+`[inline]` also splices into every shader that calls the function.
+**Where it lost:** CPU, Zen 4, NVFP4, the LLVM JIT - the row takes 1.6 to 1.9 times as long.
+
 # Vulkan
 
 ## Reading a shared routed expert once for all rows
