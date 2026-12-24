@@ -253,6 +253,88 @@ def test_lr1_long_production(t : T?) {
     t |> equal(gotos_b, shifts_b, "... and goes to b's state from the same state")
 }
 
+// e ::= e OP t | t, or e ::= e OP e | t when ambiguous, over `n` operator bytes from 'A' ; t ::= 'x' | '(' e ')'
+def private operators(n : int; ambiguous : bool) : GrammarBuilder {
+    var gb : GrammarBuilder
+    let e = rule_id(gb, "e")
+    let term = rule_id(gb, "t")
+    for (i in range(n)) {
+        add_production(gb, e, [sym_rule(e), sym_byte('A' + i), sym_rule(ambiguous ? e : term)])
+    }
+    add_production(gb, e, [sym_rule(term)])
+    add_production(gb, term, [sym_byte('x')])
+    add_production(gb, term, [sym_byte('('), sym_rule(e), sym_byte(')')])
+    return <- gb
+}
+
+[test(description = "A grammar whose items carry dozens of lookaheads builds in a small heap: 32 left-associative operators allocate under 16384 bytes per table cell, or under 1024 when the JIT compiles build_grammar; a closure per item and lookahead takes over twice that")]
+def test_lr1_build_heap_per_cell(t : T?) {
+    var gb <- operators(32, false)
+    let h0 = heap_allocation_stats().x
+    var g <- build_grammar(gb, 0)
+    let allocated = int64(heap_allocation_stats().x - h0)
+    t |> equal(g.err, "")
+    t |> equal(g.conflicts, 0)
+    t |> success(lr_matches(g, "x") && lr_matches(g, "(xAx)Fx") && !lr_matches(g, "xA"), "the grammar reads sums")
+    let cells = int64(length(g.action) + length(g.goto_nt))
+    let per_cell = is_jit_function(@@build_grammar) ? 1024l : 16384l
+    t |> success(allocated < cells * per_cell, "the build allocated {allocated} bytes for {cells} table cells, {per_cell} allowed per cell")
+}
+
+[test(description = "A build frees what its closures allocate: 32 ambiguous operators, whose conflicting states take a closure per lookahead, leave under 1024 bytes of heap per table cell once the build returns")]
+def test_lr1_build_frees_its_closures(t : T?) {
+    var gb <- operators(32, true)
+    let h0 = heap_allocation_stats()
+    var g <- build_grammar(gb, 0)
+    let h1 = heap_allocation_stats()
+    let left = int64(h1.x - h0.x) - int64(h1.y - h0.y)
+    t |> equal(g.err, "")
+    t |> success(g.conflicts > 0, "the operators conflict")
+    t |> success(lr_matches(g, "xAxBx") && !lr_matches(g, "xAB"), "... and the grammar still reads sums")
+    let cells = int64(length(g.action) + length(g.goto_nt))
+    t |> success(left < cells * 1024l, "the build left {left} bytes on the heap for {cells} table cells")
+}
+
+def private cell_actions(g : Grammar; cell : int) : array<int> {
+    var acts <- [g.action[cell]]
+    g.alt |> get(cell) $(extra) {
+        acts |> push_from(extra)
+    }
+    return <- acts
+}
+
+[test(description = "In a state whose cells each take two reduce actions, the build keeps the action order of one closure per lookahead: which reduce stays in `action`, which goes to `alt`, and which conflict is named first")]
+def test_lr1_conflict_order(t : T?) {
+    // s ::= a 'l' | a 'm' ; a ::= 'x' b ; b ::= e | d 'l' | f 'm' ; e, d, f ::= empty - after 'x' the item
+    // b ::= . e carries both lookaheads, d and f one each
+    var gb : GrammarBuilder
+    let s = rule_id(gb, "s")
+    let a = rule_id(gb, "a")
+    let b = rule_id(gb, "b")
+    let e = rule_id(gb, "e")
+    let d = rule_id(gb, "d")
+    let f = rule_id(gb, "f")
+    add_production(gb, s, [sym_rule(a), sym_byte('l')])
+    add_production(gb, s, [sym_rule(a), sym_byte('m')])
+    add_production(gb, a, [sym_byte('x'), sym_rule(b)])
+    add_production(gb, b, [sym_rule(e)])
+    add_production(gb, b, [sym_rule(d), sym_byte('l')])
+    add_production(gb, b, [sym_rule(f), sym_byte('m')])
+    for (r in [e, d, f]) {
+        var empty : array<GrammarSym>
+        add_production(gb, r, empty)
+    }
+    let g <- build_grammar(gb, s)
+    t |> equal(g.err, "")
+    t |> equal(g.conflicts, 2)
+    // production 0 is the start, so e, d and f are productions 7, 8 and 9, reduced as -8, -9 and -10
+    let width = g.nclasses + 1
+    let after_x = g.action[g.byte_class['x']] - 1
+    t |> equal(cell_actions(g, after_x * width + g.byte_class['l']), [-9, -8], "on l: reduce d, then e")
+    t |> equal(cell_actions(g, after_x * width + g.byte_class['m']), [-8, -10], "on m: reduce e, then f")
+    t |> equal(g.first_conflict, "reduce/reduce conflict in state 3 on class 2: f ::=")
+}
+
 // list ::= list item | item ; item ::= u | v ; u ::= 'x' ; v ::= 'x'
 // ; root ::= list '!' every x is read two ways and both readings
 // reduce to the same item, so two stacks open and merge per byte
