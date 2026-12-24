@@ -1,11 +1,16 @@
 options gen2
 options _dasllama_internal = true
 
+require daslib/cmp
 require dastest/testing_boost public
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_mem_plan
 require dasllama_llm/dasllama_slots
+require dasllama/dasllama_gpu_tier
 require dasllama/dasllama_sampler
+require daslib/math_bits
+require daslib/random
+require math
 require strings
 
 // The slot book over made-up tokens: who sits where, what a prompt starts from, what makes room. No model and no device.
@@ -276,7 +281,7 @@ def test_slots_sampler(t : T?) {
 }
 
 [test(description = "A device may pick a stream's token by itself only where it is a bare argmax")]
-def test_slots_picks_alone(t : T?) {
+def test_slots_is_argmax(t : T?) {
     var inscope b <- dense(1l)
     var inscope one = TokenConstraintBox(constraint = new Admits(only = 1l))
     let samplers = [SamplingParams(), SamplingParams(), SamplingParams(temp = 0.5), SamplingParams(penalty = 1.1)]
@@ -284,7 +289,128 @@ def test_slots_picks_alone(t : T?) {
         var ask = StreamAsk(id = 1l, sampler = sampler, constraint = i == 1 ? one.constraint : null)
         ask.prompt <- toks(1l, 20l)
         begin_stream(b, ask)
-        t |> equal(picks_alone(b.slots[0]), i == 0, "temperature {sampler.temp}, penalty {sampler.penalty}, a grammar {i == 1}")
+        t |> equal(is_argmax(b.slots[0]), i == 0, "temperature {sampler.temp}, penalty {sampler.penalty}, a grammar {i == 1}")
         end_stream(b, 1l, StreamEnd())
+    }
+}
+
+let private VOCAB = 64l
+
+//! what a device leaves of `row` for the ask at `asks`: its `most` largest logits, its largest, its sum at the temperature, the asked ids'.
+//! No two logits tie here, and the slots never run out
+def private picked_out(row : array<float>; asks : array<uint>; most : int64) : array<uint> {
+    var out : array<uint>
+    out |> resize(cls_sel_plane_off(SEL_PLANES, 1l) / 4l)
+    let ids = cls_sel_plane_off(SEL_PLANE_IDS, 1l) / 4l
+    let vals = cls_sel_plane_off(SEL_PLANE_VALS, 1l) / 4l
+    let rec = cls_sel_plane_off(SEL_PLANE_REC, 1l) / 4l
+    var inscope order <- [for (i in range64(VOCAB)); i]
+    sort(order) <| cmp_by(-row[_])
+    var sum = 0.0
+    for (v in row) {
+        sum += exp((v - row[order[0]]) / uint_bits_to_float(asks[SEL_ASK_TEMP]))
+    }
+    out[SEL_HDR_COUNT] = uint(most)
+    out[SEL_HDR_MAX] = float_bits_to_uint(row[order[0]])
+    out[SEL_HDR_DEN] = float_bits_to_uint(sum)
+    for (j in range64(most)) {
+        out[ids + j] = uint(order[j])
+        out[vals + j] = float_bits_to_uint(row[order[j]])
+    }
+    for (j in range64(int64(asks[SEL_ASK_COUNT]))) {
+        out[rec + j] = float_bits_to_uint(row[asks[SEL_ASK_IDS + j]])
+    }
+    return <- out
+}
+
+[test(description = "A stream's token is drawn from as little as its sampler allows, and one drawn from a row's largest logits is the one the whole row gives, or none where those do not settle it")]
+def test_slots_draws(t : T?) {
+    let cut = SamplingParams(temp = 0.8, top_k = 5l, top_p = 0.9)
+    let nucleus = SamplingParams(temp = 0.7, top_p = 0.6)
+    let floor = SamplingParams(temp = 0.7, min_p = 0.2, penalty = 1.2, presence_penalty = 0.3, frequency_penalty = 0.1)
+    let both = SamplingParams(temp = 0.7, top_p = 0.9, min_p = 0.2)
+    let uncut = SamplingParams(temp = 0.7)
+    var b <- make_slots(MemPlan(ctx = CTX, streams = 1l), VOCAB, true, OPENER)
+    opens(b, 1l, toks(1l, 20l))
+    var st & = unsafe(b.slots[0])
+    for (how, from, what in [SamplingParams(), cut, nucleus, floor, uncut, SamplingParams(temp = 0.7, top_k = 2000l), SamplingParams(presence_penalty = 0.1),
+            SamplingParams(temp = 0.7, top_k = 5l, penalty = 0.9), SamplingParams(temp = 0.7, top_k = 5l, presence_penalty = 0.1, penalty_last_n = 200l)],
+            [Draws.best, Draws.top, Draws.top, Draws.top, Draws.row, Draws.row, Draws.row, Draws.row, Draws.row],
+            ["the best", "a top-k", "a nucleus", "a min-p under penalties", "no cut", "a top-k past what lands", "the best under a penalty", "a penalty that raises", "a window past the ask's"]) {
+        st.ask.sampler = how
+        t |> equal(draws_from(st, true), from, what)
+        t |> equal(draws_from(st, false), from.best ? from : Draws.row, "{what}, no kernel for it")
+    }
+    var inscope one = TokenConstraintBox(constraint = new Admits(only = 1l))
+    st.ask.sampler = cut
+    st.s.constrain = one.constraint
+    t |> equal(draws_from(st, true), Draws.row, "a top-k under a grammar")
+    st.s.constrain = null
+    t |> success(sel_confined(SamplingParams(temp = 0.7, top_k = SEL_K), 128000l) && !sel_confined(SamplingParams(temp = 0.7, top_k = SEL_K + 1l), 128000l), "a top-k as wide as what lands, and one wider")
+    var asks : array<uint>
+    asks |> resize(SEL_WORDS)
+    st.ask.sampler = SamplingParams(temp = 0.7, top_k = 5l, penalty = 1.2, penalty_last_n = 4l)
+    st.s.recent <- toks(1l, 10l)
+    ask_top(st, unsafe(addr<void?>(asks[0])), 0l)
+    t |> equal(asks[SEL_ASK_COUNT], 4u, "of ten recent tokens the ask lists the penalty's window")
+    var rng = random_seed(11)
+    var settled = 0
+    for (trial in range(300)) {
+        let how = [cut, nucleus, floor, both][trial % 4]
+        let most = trial % 8 < 4 ? VOCAB : 12l
+        var inscope row <- [for (_ in range64(VOCAB)); 9.0 * random_float(rng)]
+        st.ask.sampler = how
+        st.s.recent <- [for (_ in range(10)); int64(random_float(rng) * 60.0)]
+        st.s.rng = random_seed(trial)
+        ask_top(st, unsafe(addr<void?>(asks[0])), 0l)
+        var inscope planes <- picked_out(row, asks, most)
+        let top = sel_landing_at(unsafe(addr<void?>(planes[0])), 1l, 1l)
+        var few, whole : DecodeAnswer
+        let told = answer_top(st, top, 0l, few)
+        t |> equal(length(few.toks), told ? 1 : 0)
+        st.s.rng = random_seed(trial)
+        st.s.logits := row
+        answer(st, whole)
+        if (told) {
+            settled++
+            t |> equal(few.toks[0], whole.toks[0], "trial {trial}, {most} of {VOCAB} logits")
+        } else {
+            t |> success(most < VOCAB, "trial {trial}: every logit landed and nothing was drawn")
+        }
+    }
+    t |> success(settled > 200 && settled < 300, "{settled} of 300 drawn from the largest logits, the control: the rest were not settled")
+}
+
+[test(description = "a penalty that takes nearly all of a row's softmax sum has the host read the whole row: what is left of the device's sum is rounding, zero or not", timeout = 30)]
+def test_slots_penalty_takes_the_sum(t : T?) {
+    var b <- make_slots(MemPlan(ctx = CTX, streams = 1l), VOCAB, true, OPENER)
+    opens(b, 1l, toks(1l, 20l))
+    var st & = unsafe(b.slots[0])
+    st.s.recent <- [0l]
+    var asks : array<uint>
+    asks |> resize(SEL_WORDS)
+    // token 0 falls by 30 of the softmax's units; the rest stand `under` below it, a step apart
+    for (under, serves, what in [20.0, 15.0, 2.0], [false, false, true], ["nothing left", "rounding left", "enough left"]) {
+        var inscope row <- [for (i in range64(VOCAB)); i == 0l ? 2.0 : 2.0 - 0.1 * (under + 0.05 * float(i))]
+        for (how in [SamplingParams(temp = 0.1, min_p = 0.2, presence_penalty = 2.0, frequency_penalty = 1.0),
+                SamplingParams(temp = 0.1, top_p = 0.5, presence_penalty = 2.0, frequency_penalty = 1.0)]) {
+            for (nth in range(20)) {
+                let seed = nth * 70001      // small ones all draw from the first candidate
+                st.ask.sampler = how
+                st.s.rng = random_seed(seed)
+                ask_top(st, unsafe(addr<void?>(asks[0])), 0l)
+                var inscope planes <- picked_out(row, asks, VOCAB)
+                let top = sel_landing_at(unsafe(addr<void?>(planes[0])), 1l, 1l)
+                var few, whole : DecodeAnswer
+                let told = answer_top(st, top, 0l, few)
+                t |> equal(told, serves, what)
+                st.s.rng = random_seed(seed)
+                st.s.logits := row
+                answer(st, whole)
+                if (told) {
+                    t |> equal(few.toks[0], whole.toks[0], "{what}, seed {seed}")
+                }
+            }
+        }
     }
 }

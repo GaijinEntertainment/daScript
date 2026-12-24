@@ -87,6 +87,7 @@ struct LlmInfo {
     prefill_joint : bool        //! a call takes several streams
     keep_gap : int64            //! the fewest rows between two checkpoints worth keeping
     keep_inside : int64         //! the checkpoints one call takes strictly inside a stream's rows; the rest end a call
+    picks_top : bool            //! a device picks a sampled row's largest logits out; false = the host reads every row whole
     shares_filed : bool         //! an opening reaches other streams once its checkpoint is filed: a request that shares one waits for it
     dim : int64                 //! an embedding's width
     media_width : int64         //! floats per image row, and per audio row; 0 = it takes none
@@ -102,6 +103,7 @@ struct LlmStats {
     kv_bytes : int64            //! host memory the streams' rows and the cache take
     cache_pages : int64         //! pages the prompt cache holds of it
     on_card : bool              //! the streams' rows live on the card alone
+    steps_ahead : int64         //! decode steps a device had before they were asked for
     kept : string               //! how the rows are kept, a few words for the log
 }
 

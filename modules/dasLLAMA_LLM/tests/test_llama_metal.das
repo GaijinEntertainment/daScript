@@ -1,8 +1,10 @@
 options gen2
 options stack = 1048576
+options _dasllama_internal = true
 
 require dastest/testing_boost public
 require dasllama/dasllama
+require dasllama/dasllama_sampler   // sel_served
 require dasllama_llm/dasllama_llm
 require ?das_metal llama/llama_metal
 require daslib/fio
@@ -107,6 +109,39 @@ def test_llama_streams_and_windows(t : T?) {
         var inscope mixed <- replies(m, prompts, 24l, 2048l, [SamplingParams(), SamplingParams(presence_penalty = 1.0e-6)])
         for (said, want, i in mixed, together, count()) {
             t |> equal(said, want, "stream {i}, every other one picked by the host")
+        }
+    }
+}
+
+[test(description = "streams that sample say the same whether the device picks a row's largest logits out or the host reads them all: alone, among greedy streams and unlimited ones, under penalties, and where the largest do not settle it", timeout = 120)]
+def test_llama_sampled(t : T?) {
+    with_llama(t, EIGHT) $(var m) {
+        let words & = unsafe(*(m->text()->words()))
+        var inscope prompts <- [for (p, i in PROMPTS, count()); encode(words, p); where i < 4]
+        let best = SamplingParams()
+        let chat = SamplingParams(temp = 0.7, top_k = 20l, top_p = 0.95, min_p = 0.3)
+        let nucleus = SamplingParams(temp = 1.0, top_p = 0.8)
+        let kept_down = SamplingParams(temp = 0.9, min_p = 0.05, penalty = 1.1, presence_penalty = 0.2)
+        let every = SamplingParams(temp = 1.0)
+        let flat = SamplingParams(temp = 50.0, top_p = 0.999)        // its nucleus is wider than what is picked out
+        let steps = 11l     // of a reply's 12 tokens the first is drawn from the prompt's logits
+        for (how, top_streams, gpu_steps, what in [[chat], [chat, nucleus, kept_down, chat], [best, chat], [every, chat, best, nucleus], [flat, best]], [4l, 4l, 2l, 2l, 0l], [steps, 0l, steps, 0l, 0l],
+                ["chats", "samplers of three kinds", "every other one greedy", "greedy ones and one with no cut", "a flat row"]) {
+            set_select_landing(false)
+            let served_before = sel_served()
+            var inscope want <- replies(m, prompts, 12l, 2048l, how)
+            t |> equal(sel_served(), served_before, "{what}: the control reads whole rows")
+            set_select_landing(true)
+            let ahead_before = m->stats().steps_ahead
+            var inscope said <- replies(m, prompts, 12l, 2048l, how)
+            // now and then a nucleus is wider than what was picked out: that row lands whole
+            let served = sel_served() - served_before
+            t |> success(served <= top_streams * steps && served >= top_streams * 9l, "{what}: {served} tokens of {top_streams * steps} drawn from the largest logits")
+            let ahead = m->stats().steps_ahead - ahead_before
+            t |> success(gpu_steps > 0l ? ahead >= gpu_steps - 2l : ahead == 0l, "{what}: {ahead} steps went ahead")
+            for (x, y, i in said, want, count()) {
+                t |> equal(x, y, "{what}, stream {i}")
+            }
         }
     }
 }

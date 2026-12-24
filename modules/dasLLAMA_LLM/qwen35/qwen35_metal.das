@@ -7,6 +7,8 @@ module qwen35_metal shared public
 require dasllama/dasllama_lint public
 require dasllama/dasllama_chat_template
 require dasllama/dasllama_common   // the box profile
+require dasllama/dasllama_gpu_kernels_common   // GkClsSelArgs
+require dasllama/dasllama_gpu_tier   // the layout of a landing
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_kv_dtype
 require dasllama/dasllama_metal_common   // the route rows
@@ -123,7 +125,6 @@ struct private StepSpans {
     gate : MulX
     up : MetalSpan
     out : MetalSpan
-    logits : MetalSpan
     slice_max : MetalSpan
     slice_id : MetalSpan
 }
@@ -135,7 +136,11 @@ struct private Desk {
     sines : MetalSpan
     route : MetalSpan
     groups : MetalSpan
-    pick : MetalSpan
+    top_asks : MetalSpan                //! what each row asks of the kernel that picks its largest logits
+    rng : MetalSpan                     //! the random state each of them is drawn with
+    logits : MetalSpan
+    top : MetalSpan                     //! the largest of them, the packed planes of a landing
+    pick : MetalSpan                    //! the tokens the GPU found
 }
 
 //! a decode step the GPU has
@@ -257,7 +262,6 @@ def private lay_step(var b : MetalBump; s : Qwen35Shape) : StepSpans {
     w.gate = take_rows(b, n, s.ffn, true)
     w.up = take_floats(b, n, s.ffn)
     w.out = take_floats(b, n, s.dim)
-    w.logits = take_floats(b, n, s.vocab)
     w.slice_max = take_floats(b, n, ARGMAX_SLICES)
     w.slice_id = take_floats(b, n, ARGMAX_SLICES)
     return w
@@ -271,6 +275,10 @@ def private lay_desk(var b : MetalBump; s : Qwen35Shape) : Desk {
     w.sines = take_floats(b, n, s.rope / 2l)
     w.route = take(b, uint64(n) * ROUTE_ROW_BYTES)
     w.groups = take(b, uint64(n) * GROUP_BYTES)
+    w.top_asks = take_floats(b, n, SEL_WORDS)
+    w.rng = take_floats(b, n, 4l)
+    w.logits = take_floats(b, n, s.vocab)
+    w.top = take(b, uint64(cls_sel_plane_off(SEL_PLANES, n)))
     w.pick = take_floats(b, n, 1l)
     return w
 }
@@ -319,6 +327,7 @@ class Qwen35Metal : LlmModel {
     desks : Desk[2]
     seat : Desk                                 //! the desk of the step being encoded
     ahead : Flight                              //! the step sent before anyone asked for it; no buffers = none
+    steps_ahead : int64                         //! the steps sent ahead that were then asked for
     muls : MetalSpan                            //! the multiplies' own scratch
     box : BoxPicks = BoxPicks()
     cosines : array<float>                      //! the rope's rows, a position each
@@ -328,10 +337,10 @@ class Qwen35Metal : LlmModel {
     @do_not_delete enc : MetalComputeEncoder?   //! the open pass's
 
     def override const info : LlmInfo =>
-        LlmInfo(family = "qwen35", home = "metal", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, keeps_unclosed = true, shares_filed = true,
+        LlmInfo(family = "qwen35", home = "metal", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, picks_top = true, keeps_unclosed = true, shares_filed = true,
             dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW)
     def override const text : LlmText const? => said
-    def override const stats : LlmStats => LlmStats(kv_bytes = int64(plan.streams_bytes + plan.extra_bytes), cache_pages = held_pages(book.extra), on_card = true,
+    def override const stats : LlmStats => LlmStats(kv_bytes = int64(plan.streams_bytes + plan.extra_bytes), cache_pages = held_pages(book.extra), on_card = true, steps_ahead = steps_ahead,
         kept = "f16 rows and states, every stream's context and {plan.checkpoints} checkpoints, and {plan.extra_tokens} tokens and {plan.extra_checkpoints} states of extra cache set aside")
     def override const cached_len(prompt : array<int64>) : int64 => best_opening(book, prompt).rows
     def override const cache_list : array<CachedPrompt> => <- kept_prompts(book)
@@ -469,6 +478,7 @@ class Qwen35Metal : LlmModel {
 
     def override prefill(asks : array<PrefillAsk>) : void {
         drop_ahead()
+        seat = desks[0]
         segs |> clear()
         var used = 0l
         for (a in asks) {
@@ -542,7 +552,7 @@ class Qwen35Metal : LlmModel {
         var row = 0l
         for (g in segs) {
             if (g.ends) {
-                keep_logits(book.slots[g.slot], row++)
+                keep_logits(book.slots[g.slot], seat.logits, row++)
             }
         }
     }
@@ -834,9 +844,9 @@ class Qwen35Metal : LlmModel {
         }
     }
 
-    def keep_logits(var st : Slot; row : int64) {
+    def keep_logits(var st : Slot; from : MetalSpan; row : int64) {
         unsafe {
-            memcpy(addr(st.s.logits[0]), host_at(d.logits) + row * shape.vocab, shape.vocab * 4l)
+            memcpy(addr(st.s.logits[0]), host_at(from) + row * shape.vocab, shape.vocab * 4l)
         }
     }
 
@@ -848,14 +858,16 @@ class Qwen35Metal : LlmModel {
         }
         land(now.cbs)
         let picks = unsafe(reinterpret<uint?>(host_at(desks[now.desk].pick)))
+        let top = sel_landing_at(host_at(desks[now.desk].top), ROWS_A_PASS, long_length(fed))
         for (i, slot, r in fed, slots, count()) {
             var st & = unsafe(book.slots[slot])
             live[slot] ^= 1l
             feed_token(st, asks[i].feed)
-            if (picks_alone(st)) {
+            let from = draws_from(st, true)
+            if (from.best) {
                 out[i].toks |> push(int64(unsafe(picks[r])))
-            } else {
-                keep_logits(st, int64(r))
+            } elif (!from.top || !answer_top(st, top, int64(r), out[i])) {
+                keep_logits(st, desks[now.desk].logits, int64(r))
                 answer(st, out[i])
             }
         }
@@ -863,7 +875,10 @@ class Qwen35Metal : LlmModel {
 
     //! the step of these asks: the one sent ahead where it is that one, else sent now
     def take_step(asks : array<DecodeAsk>; fed, slots : array<int64>) : Flight {
-        if (foreseen(asks, fed, slots)) return <- ahead
+        if (foreseen(asks, fed, slots)) {
+            steps_ahead++
+            return <- ahead
+        }
         drop_ahead()
         seat = desks[0]
         unsafe {
@@ -885,11 +900,11 @@ class Qwen35Metal : LlmModel {
         return true
     }
 
-    //! the next step needs nothing from the host: the GPU picks every token, and every stream has a row left
+    //! the next step needs nothing from the host: the GPU finds every token, and every stream has a row left
     def can_go_ahead(slots : array<int64>) : bool {
         for (slot in slots) {
             let st & = unsafe(book.slots[slot])
-            return false if (!picks_alone(st) || long_length(st.rows) + 1l >= plan.ctx)
+            return false if (!found_alone(st, draws_from(st, true)) || long_length(st.rows) + 1l >= plan.ctx)
         }
         return true
     }
@@ -898,20 +913,29 @@ class Qwen35Metal : LlmModel {
     def send_step(slots : array<int64>; desk : int64; toks : MetalSpan; past : int64) : Flight {
         let rows = long_length(slots)
         var keys = 0l
-        var greedy = false
+        var draws : Draws
+        var alone = true
         var f = Flight(desk = desk)
         f.slots := slots
         f.at |> reserve(rows)
         seat = desks[desk]
         for (slot, r in slots, count()) {
-            let st & = unsafe(book.slots[slot])
+            var st & = unsafe(book.slots[slot])
             let at = long_length(st.rows) + past
             f.at |> push(at)
             rope_into(seat.cosines, seat.sines, int64(r), at, 1l)
             route_into(seat.route, int64(r), slot, at + 1l)
             group_into(seat.groups, int64(r), int64(r), 1l, slot, live[slot] ^ past, live[slot] ^ past ^ 1l)
             keys = max(keys, at + 1l)
-            greedy ||= picks_alone(st)
+            let from = draws_from(st, true)
+            if (from.top) {
+                ask_top(st, unsafe(reinterpret<void?>(host_at(seat.top_asks))), int64(r))
+                unsafe {
+                    reinterpret<int4?>(host_at(seat.rng))[r] = rng_after(st, past)
+                }
+            }
+            draws |= from
+            alone &&= found_alone(st, from)
         }
         enc = open_pass(gpu, k)
         encode_embed(toks, d.x, rows)
@@ -939,8 +963,14 @@ class Qwen35Metal : LlmModel {
             }
         }
         step_head(rows)
-        if (greedy) {
+        if (draws.best) {
             step_pick(rows)
+        }
+        if (draws.top) {
+            step_top(rows)
+        }
+        if (draws.top && alone) {
+            step_draw(slots)
         }
         send_pass(gpu)
         f.cbs <- gpu.sent
@@ -1151,7 +1181,7 @@ class Qwen35Metal : LlmModel {
 
     //! the rows' logits; they come normed from their last layer, a fused row aside
     def step_head(rows : int64) {
-        var inscope site <- [mul_site(table_out, shape.vocab, d.logits, shape.vocab)]
+        var inscope site <- [mul_site(table_out, shape.vocab, seat.logits, shape.vocab)]
         if (rows == 1l && fused) {
             fat_norm(d.x, out_norm, shape.dim, site)
         } else {
@@ -1162,12 +1192,39 @@ class Qwen35Metal : LlmModel {
 
     def step_pick(rows : int64) {
         use_kernel(enc, k, "metal_argmax_slices")
-        bind(enc, 0, (d.logits, d.slice_max, d.slice_id, uint(shape.vocab)))
+        bind(enc, 0, (seat.logits, d.slice_max, d.slice_id, uint(shape.vocab)))
         go(enc, 1024l, ARGMAX_SLICES, 1l, rows)
         fence(enc)
         use_kernel(enc, k, "metal_argmax_merge")
         bind(enc, 0, (d.slice_max, d.slice_id, seat.pick))
         go(enc, 64l, rows, 1l)
+        fence(enc)
+    }
+
+    //! the largest logits of each row, for the host to draw from
+    //! a plane (`SEL_PLANE_*`) of what the kernel that picks the largest logits leaves
+    def const top_plane(k : int64) : MetalSpan => seat.top + uint64(cls_sel_plane_off(k, ROWS_A_PASS))
+
+    def step_top(rows : int64) {
+        use_kernel(enc, k, "metal_cls_select")
+        bind(enc, 0, (seat.logits, seat.top_asks, top_plane(SEL_PLANE_HDR), top_plane(SEL_PLANE_IDS),
+            top_plane(SEL_PLANE_VALS), top_plane(SEL_PLANE_REC), GkClsSelArgs(vocab = uint(shape.vocab))))
+        go(enc, 1024l, rows, 1l)
+        fence(enc)
+    }
+
+    //! the draw the host is about to make from them, so that the next step can go ahead of it
+    def step_draw(slots : array<int64>) {
+        use_kernel(enc, k, "metal_sel_draw")
+        for (slot, r in slots, count()) {
+            let how & = unsafe(book.slots[slot].ask.sampler)
+            if (!sampler_is_argmax(how)) {
+                bind(enc, 0, (top_plane(SEL_PLANE_HDR), top_plane(SEL_PLANE_IDS),
+                    top_plane(SEL_PLANE_VALS), seat.rng + uint64(r) * 16ul, seat.pick + uint64(r) * 4ul,
+                    MetalSelDrawArgs(row = uint(r), top_k = uint(how.top_k), temp = how.temp, top_p = how.top_p, min_p = how.min_p)))
+                go(enc, 1024l, 1l, 1l)
+            }
+        }
         fence(enc)
     }
 
@@ -1217,6 +1274,8 @@ def private add_kernels(var k : MetalKit; f : Qwen35File) {
     race_stems(kit_add, k, metal_sq_attn_comb_d_xt_msl)
     race_stems(kit_add, k, metal_argmax_slices_msl)
     race_stems(kit_add, k, metal_argmax_merge_msl)
+    race_stems(kit_add, k, metal_cls_select_msl)
+    race_stems(kit_add, k, metal_sel_draw_msl)
     race_stems(kit_add, k, metal_attn_flash_split256_msl)
     race_stems(kit_add, k, metal_qkn_rope_b16_msl)
     race_stems(kit_add, k, MetalSqAttnDWF16_metal_sq_attn_d_msl)
