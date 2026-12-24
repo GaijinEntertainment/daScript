@@ -156,9 +156,17 @@ def f32_values(f : WeightFile; plane : int) : array<float> {
     return <- out
 }
 
-//! the file at `path`, every shard of it, mapped into `f` and handed to `body`; "" = `body` refused nothing
+def private starts_as_gguf(base : void?; bytes : uint64) : bool {
+    unsafe {
+        return gguf_has_header(temp_array(reinterpret<uint8?>(base), int64(bytes), type<uint8>))
+    }
+}
+
+//! the file at `path`, every shard of it, mapped into `f` and handed to `body`; "" = `body` refused nothing. A drafting head or a
+//! table that lies beside it in a file of its own is not a shard of it
 def read_gguf(var f : WeightFile; path : string; body : block<(var r : PlaneReader; head : array<uint8>) : void>) : string {
-    let paths <- gguf_shard_paths(path)
+    let paths <- gguf_split_paths(path, true)
+    if (empty(paths)) return "{base_name(path)} is one part of several, and not all of them are beside it"
     var inscope bases : array<void?>
     var inscope sizes : array<int64>
     f.shards |> reserve(length(paths))
@@ -169,6 +177,7 @@ def read_gguf(var f : WeightFile; path : string; body : block<(var r : PlaneRead
         var base = unsafe(fmap_open(p, unsafe(addr(bytes))))
         return "cannot map {p}" if (base == null)
         f.shards |> push(MappedShard(base = base, bytes = bytes))
+        return "{base_name(p)} is not a GGUF file" if (!starts_as_gguf(base, bytes))
         bases |> push(base)
         sizes |> push(int64(bytes))
     }

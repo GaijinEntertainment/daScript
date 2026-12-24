@@ -85,7 +85,7 @@ def put_at(var w : ImageWriter; at : uint64; bytes : array<uint8> | #) {
     w.top = max(w.top, w.at)
 }
 
-let private FLOATS_AT_ONCE = 4194304l       //!< values, a whole number of Q8_0's blocks
+let FLOATS_AT_ONCE = 4194304l       //!< values, a whole number of Q8_0's blocks
 
 //! the blocks of weight plane `p` in its format: where the file has them, or, of a plane it has in floats, Q8_0's, made into `room`
 [mint_only(description = "this converts a plane a file has in floats into Q8_0 blocks")]
