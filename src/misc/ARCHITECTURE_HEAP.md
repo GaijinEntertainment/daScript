@@ -59,3 +59,7 @@ heaps.
 
 A deck whose slots or bitmap the system refuses is deleted before it joins its chain. The small
 block it was made for is a null, and nothing is counted.
+
+A collection needs a mark bitmap for every deck. When the system refuses one, `beforeGC` returns
+false, the heap's `mark()` hands that on, and `Context::collectHeap` returns before it marks or
+sweeps anything. The bitmaps taken before the refusal stay on their decks for the next collection.

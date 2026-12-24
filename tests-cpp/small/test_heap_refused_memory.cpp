@@ -11,6 +11,33 @@ using namespace das;
 #if !DAS_ASAN && !defined(DAGOR_TSAN_ENABLED)
 namespace {
     const uint64_t REFUSED_BYTES = uint64_t(1) << 62;
+
+    template <typename Tag, typename Tag::type member>
+    struct ExposeMember {
+        friend typename Tag::type memberOf ( Tag ) { return member; }
+    };
+    struct ObjectHeapModel {
+        typedef MemoryModel PersistentHeapAllocator::* type;
+        friend type memberOf ( ObjectHeapModel );
+    };
+    struct StringHeapModel {
+        typedef MemoryModel PersistentStringAllocator::* type;
+        friend type memberOf ( StringHeapModel );
+    };
+    template struct ExposeMember<ObjectHeapModel, &PersistentHeapAllocator::model>;
+    template struct ExposeMember<StringHeapModel, &PersistentStringAllocator::model>;
+
+    void checkMarkHandsTheRefusalOn ( AnyHeapAllocator & heap, MemoryModel & model ) {
+        REQUIRE(heap.impl_allocate(32) != nullptr);
+        Deck * deck = model.shoe.chunks[(32 >> 4) - 1];
+        const uint64_t entries = deck->total;
+        deck->total = REFUSED_BYTES;
+        CHECK_FALSE(heap.mark());
+        deck->total = entries;
+        CHECK(heap.mark());
+        heap.sweep();
+        CHECK(heap.bytesAllocated() == 0);
+    }
 }
 
 #if SIZE_MAX < UINT64_MAX
@@ -67,6 +94,40 @@ TEST_CASE("MemoryModel keeps the decks it has when a growth is refused") {
     CHECK(served == 4096 / 32);
     CHECK(mm.bytesAllocated() == 4096);
     CHECK(mm.shoe.totalChunks() == 1);
+}
+
+TEST_CASE("MemoryModel refuses a collection without a mark bitmap and runs the next one") {
+    MemoryModel mm;
+    mm.setInitialSize(4096);
+    char * live = mm.allocate(32);
+    char * dead = mm.allocate(32);
+    REQUIRE(live != nullptr);
+    REQUIRE(dead != nullptr);
+    while ( mm.shoe.totalChunks() == 1 ) REQUIRE(mm.allocate(32) != nullptr);
+    Deck * newest = mm.shoe.chunks[(32 >> 4) - 1];
+    Deck * oldest = newest->next;
+    const uint64_t entries = oldest->total;
+    oldest->total = REFUSED_BYTES;
+    CHECK_FALSE(mm.shoe.beforeGC());
+    oldest->total = entries;
+    CHECK(mm.isAllocatedPtr(live, 32));
+    CHECK(mm.isAllocatedPtr(dead, 32));
+    uint32_t * kept = newest->gc_bits;
+    REQUIRE(kept != nullptr);
+    REQUIRE(mm.shoe.beforeGC());
+    CHECK(newest->gc_bits == kept);
+    CHECK(mm.mark(live, 32));
+    mm.sweep();
+    CHECK(mm.isAllocatedPtr(live, 32));
+    CHECK_FALSE(mm.isAllocatedPtr(dead, 32));
+    CHECK(mm.bytesAllocated() == 32);
+}
+
+TEST_CASE("the persistent heaps hand a refused mark bitmap on to the collector") {
+    PersistentHeapAllocator objects;
+    PersistentStringAllocator strings;
+    checkMarkHandsTheRefusalOn(objects, objects.*memberOf(ObjectHeapModel()));
+    checkMarkHandsTheRefusalOn(strings, strings.*memberOf(StringHeapModel()));
 }
 
 #endif
