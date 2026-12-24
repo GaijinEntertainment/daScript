@@ -51,6 +51,12 @@ symbols checked before anything is numbered, and `Grammar.err` names the first t
 the byte set beside the terminals. A grammar over bytes skips that check. `Grammar.err_rule` is the rule
 `err` is about when that rule derives no terminal string, and is empty otherwise.
 
+A cell of either table is found by an `int` index, and a small grammar text can ask for more cells than that:
+one production of 65534 symbols makes 65536 states, and 65535 declared terminals make as many action
+columns, 65536 rules as many goto columns. `table_size_fault` counts the cells of both tables in 64 bits as
+soon as the states are known, and `build_grammar` refuses the grammar with its text in `Grammar.err` before
+it allocates either.
+
 ## Conflicts kept as a set of stacks {#stack-set}
 
 The tables are LALR(1): LR(0) kernels with lookaheads propagated the dragon-book way. A cell that ends
