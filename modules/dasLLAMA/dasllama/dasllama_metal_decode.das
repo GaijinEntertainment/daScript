@@ -5471,14 +5471,10 @@ def private discard_pre_encoded_steps {
     chain_draft_drop()
 }
 
-//! whether a sampled session's next step can chain on the device's draw: the step in flight lands its selection at `prev_sel`,
-//! the sampler is the landing's candidate path (a temperature, a top-k within the landing's survivors, no penalty, no constraint)
+//! whether a sampled session's next step can chain on the device's draw; `prev_sel` = the landing row of the step in flight, below zero = none
 [arch(at="../ARCHITECTURE_GPU_MTP_DECODE_PICK.md#sampled-chain")]
-def private sampled_chain_ok(t : Model; s : Session; prev_sel : int64) : bool {
-    return false if (g_pso_sel_draw == null || prev_sel < 0l || s.spec_params == null || s.constrain != null || s.pick_asked || !get_select_landing())
-    let p = deref(s.spec_params)
-    return p.temp > 0.0 && penalties_off(p) && p.top_k > 0l && p.top_k <= SEL_K && p.top_k < t.config.vocab_size
-}
+def private sampled_chain_ok(t : Model; s : Session; prev_sel : int64) : bool =>
+    g_pso_sel_draw != null && prev_sel >= 0l && sel_wanted(s) && sel_draw_serves(deref(s.spec_params), t.config.vocab_size)
 
 // Pre-encode the PREDICTED next step (same session, pos + 1) while the current step runs on the
 // GPU. When speculation gates pass, the cb commits AND chains itself (argmax + embed gather, no

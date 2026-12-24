@@ -1201,9 +1201,9 @@ def private sel_step_landed(t : T?; s : Session; step : int; sp : SamplingParams
     landed |> push(hden)
     at_temp |> push(den_temp)
     at_one |> push(den_one)
-    let nrec = length(g_sel_ask_ids)
+    let nrec = length(s.sel_ask_ids)
     var rec_off = 0
-    for (id, j in g_sel_ask_ids, count()) {
+    for (id, j in s.sel_ask_ids, count()) {
         if (unsafe(g_sel_landing.rec[row * g_sel_landing.recent_cap + int64(j)]) != s.logits[id]) {
             rec_off++
         }

@@ -2024,6 +2024,40 @@ let SEL_HDR_COUNT = 0l            //! the survivors the row landed
 let SEL_HDR_OVERFLOW = 1l         //! 1 where the row's ties overflowed its slots
 let SEL_HDR_MAX = 2l              //! the row's max, as float bits
 let SEL_HDR_DEN = 3l              //! the row's softmax denominator at its temperature, as float bits
+let SEL_PLANE_HDR = 0l            //! a landing's planes: the header words
+let SEL_PLANE_IDS = 1l            //! the survivors' ids
+let SEL_PLANE_VALS = 2l           //! their logits
+let SEL_PLANE_REC = 3l            //! the recent-window ids' logits
+let SEL_PLANES = 4l
+
+//! bytes of a landing's plane `k` (`SEL_PLANE_*`) over `nb` rows
+def cls_sel_plane_bytes(k, nb : int64) : int64 {
+    if (k == SEL_PLANE_HDR) return SEL_HDR * 4l * nb
+    if (k == SEL_PLANE_REC) return SEL_RECENT * 4l * nb
+    return SEL_CAP * 4l * nb
+}
+
+//! where plane `k` starts when the planes of `nb` rows are packed one after another; `SEL_PLANES` = their whole size
+def cls_sel_plane_off(k, nb : int64) : int64 {
+    var off = 0l
+    for (j in range64(k)) {
+        off += cls_sel_plane_bytes(j, nb)
+    }
+    return off
+}
+
+//! the landing of `rows` rows in the packed planes of `nb` rows at `base`
+def sel_landing_at(base : void?; nb, rows : int64) : SelLanding {
+    var l = SelLanding(rows = rows, cap = SEL_CAP, recent_cap = SEL_RECENT)
+    unsafe {
+        let at = reinterpret<uint8 const?>(base)
+        l.hdr = reinterpret<uint const?>(at + cls_sel_plane_off(SEL_PLANE_HDR, nb))
+        l.ids = reinterpret<uint const?>(at + cls_sel_plane_off(SEL_PLANE_IDS, nb))
+        l.vals = reinterpret<float const?>(at + cls_sel_plane_off(SEL_PLANE_VALS, nb))
+        l.rec = reinterpret<float const?>(at + cls_sel_plane_off(SEL_PLANE_REC, nb))
+    }
+    return l
+}
 
 //! the selection ask for the driver's next command of `nrows` rows, `words` SEL_WORDS a row; false where the device has no selection
 typedef RdecSelAskFn = function<(nrows : int64; words : array<uint>) : bool>

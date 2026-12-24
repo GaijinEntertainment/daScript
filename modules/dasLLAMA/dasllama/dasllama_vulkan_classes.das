@@ -477,22 +477,6 @@ def cls_sel_layout_agrees : bool {
     return sizes && ask && hdr
 }
 
-//! the selection's landing planes a row: the header words, the survivor ids, their logits, the recent-window logits - bytes of
-//! plane `k` over `nb` rows, and plane `k`'s offset in the packed host landing (`k` = 4 the landing's whole size)
-def cls_sel_plane_bytes(k, nb : int64) : int64 {
-    if (k == 0l) return SEL_HDR * 4l * nb
-    if (k == 3l) return SEL_RECENT * 4l * nb
-    return SEL_CAP * 4l * nb
-}
-
-def cls_sel_plane_off(k, nb : int64) : int64 {
-    var off = 0l
-    for (j in range64(k)) {
-        off += cls_sel_plane_bytes(j, nb)
-    }
-    return off
-}
-
 //! the classifier tail's selection on the template both homes stamp (`GkClsSelect`), a workgroup of 1024 threads a row
 [vk_dispatch(name = "cls_select", grid = "rows", params = "rows : int64")]
 class ClsSelect : GkClsSelect {

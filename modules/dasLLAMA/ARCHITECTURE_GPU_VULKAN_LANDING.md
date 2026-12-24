@@ -118,7 +118,7 @@ never leaves the device. A guard step drops the ask, since the over-commit check
 common glue hands the engine pointers into that landing (`sel_after` -> `g_sel_landing`, the session's
 row in `Session.sel_row1`), and every sampler entry - the row draw, the typical and rejection
 judges, the rejection drafter, the chain cut's probability - serves off it where the stream's cuts
-confine the draw's support to the survivors (`landed_row_`: a top-k within the cap whose k-th
+confine the draw's support to the survivors (`landed_row`: a top-k within the cap whose k-th
 penalized logit stays at or above the landing's floor, or a nucleus reached inside the landing
 and a min-p whose floor sits above the lowest survivor's probability), the committed token the
 row path's token for token since the survivors hold the row's whole post-cut support and the
