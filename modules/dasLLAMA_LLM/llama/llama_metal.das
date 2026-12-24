@@ -26,7 +26,7 @@ require math
 //! `ROWS_A_PASS` streams through the layers together.
 
 let private IMAGE = ImageKind(family = "llama", home = "metal", version = 1ul)     //!< the version goes up with the order the file's planes are taken in
-let private WINDOW = 2048l              //! the rows of one prefill pass
+let private WINDOW = 4096l              //! the rows of one prefill pass
 let private SEGMENTS = 8l               //! the streams of one
 let private LAYERS_A_COMMIT = 4l        //! the GPU starts on a pass's first layers while the rest is encoded
 let private TILE_KEYS = 16l             //! the fewest keys the tiled attention walks: a shorter stream's rows go one by one, as a decode step's do
@@ -202,7 +202,8 @@ def private lay_step(var b : MetalBump; s : LlamaShape) : StepSpans {
     w.x = take_floats(b, n, s.dim)
     w.normed = take_rows(b, n, s.dim, true)
     w.qkv = take_floats(b, n, q_dim(s) + 2l * kv_dim(s))
-    w.parts = take_floats(b, 1l, attn_d_part_floats(n, s.heads, s.head, attn_d_groups(1l << 40l)))
+    let tiled = attn_tile_layer_ok(s.head, s.heads / s.kv_heads, 0u, 0u) ? attn_tile_pieces(1l << 30l) : 0l
+    w.parts = take_floats(b, 1l, attn_d_part_floats(n, s.heads, s.head, max(attn_d_groups(1l << 40l), tiled)))
     w.att = take_rows(b, n, q_dim(s), true)
     w.gate = take_rows(b, n, s.ffn, true)
     w.up = take_floats(b, n, s.ffn)
@@ -776,6 +777,17 @@ class LlamaMetal : LlmModel {
         step_attend(l, rows, keys)
     }
 
+    //! the step's rows over many keys, eight of a K/V head's queries a tile, into partial sums of `pieces` a head
+    def far_attention(l, stride, rows, keys, pieces : int64) {
+        let whole = MetalSpan(buf = arena)
+        let kvd = uint(kv_dim(shape))
+        use_kernel(enc, k, "metal_sq_attn_tile")
+        bind(enc, 0, (whole, whole, d.qkv, d.parts, seat.route,
+            SqAttnTileArgs(lay = uint(l) * kvd, kstride = kvd, nheads = uint(shape.heads), kv_mul = uint(shape.heads / shape.kv_heads), hs = uint(shape.head),
+            scale = 1.0 / sqrt(float(shape.head)), qstride = uint(stride), keys = uint(keys), rows = uint(rows), np = uint(pieces))))
+        go(enc, 128l, pieces, 1l, shape.heads / 8l, rows)
+    }
+
     //! the step's Q, K and V rows roped, the K and V rows into their streams' planes, and Q's attention over all of them
     def step_attend(l, rows, keys : int64) {
         let qd = q_dim(shape)
@@ -791,12 +803,17 @@ class LlamaMetal : LlmModel {
             gk_rope_kv_args(qd, kvd, hs, qd / 2l, (qd + kvd) / 2l, false, false, hs, 0l, 0l, rows, row, row, hs / 2l, l * kvd, 0l, 0ul)))
         go(enc, 64l, (qd + kvd) / 2l, 64l, rows)
         fence(enc)
-        let slices = attn_d_groups(keys)
-        routed_attention(l, d.qkv, row, d.parts, seat.route, rows, slices)
+        let tiled = attn_tile_far_pieces(rows, rows, shape.heads, shape.kv_heads, hs, keys)
+        let pieces = tiled > 0l ? tiled : attn_d_groups(keys)
+        if (tiled > 0l) {
+            far_attention(l, row, rows, keys, pieces)
+        } else {
+            routed_attention(l, d.qkv, row, d.parts, seat.route, rows, pieces)
+        }
         fence(enc)
         let grouped = rows > 2l
         use_kernel(enc, k, grouped ? "metal_sq_attn_comb_d_xt" : "metal_sq_attn_comb_d")
-        bind_merge(d.parts, d.att.f32, seat.route, slices)
+        bind_merge(d.parts, d.att.f32, seat.route, pieces)
         if (grouped) {
             bind(enc, 14, (d.att.grouped, d.att.sums))
         }
@@ -938,6 +955,7 @@ def private add_kernels(var k : MetalKit; f : LlamaFile) {
     race_stems(kit_add, k, MetalSwigluHXT_metal_ew2_msl)
     race_stems(kit_add, k, MetalRopeStoreBF16_metal_rope_store_b_msl)
     race_stems(kit_add, k, MetalSqAttnDF16_metal_sq_attn_d_msl)
+    race_stems(kit_add, k, metal_sq_attn_tile_msl)
     race_stems(kit_add, k, metal_sq_attn_comb_d_msl)
     race_stems(kit_add, k, metal_sq_attn_comb_d_xt_msl)
     race_stems(kit_add, k, metal_argmax_slices_msl)

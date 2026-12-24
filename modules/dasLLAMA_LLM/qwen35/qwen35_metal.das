@@ -28,7 +28,7 @@ require math
 //! stands after its last row alone, so a prompt takes up another's rows only where a state was left: there, or at a checkpoint.
 
 let private IMAGE = ImageKind(family = "qwen35", home = "metal", version = 1ul)     //!< the version goes up with the order the file's planes are taken in
-let private WINDOW = 2048l              //! the rows of one prefill pass
+let private WINDOW = 4096l              //! the rows of one prefill pass
 let private SEGMENTS = 8l               //! the streams of one
 let private LAYERS_A_COMMIT = 4l        //! the GPU starts on a pass's first layers while the rest is encoded
 let private TILE_KEYS = 16l             //! the fewest keys the tiled attention walks: a shorter stream's rows go one by one, as a decode step's do
@@ -252,7 +252,7 @@ def private lay_step(var b : MetalBump; s : Qwen35Shape) : StepSpans {
     w.qkv = take_floats(b, n, max(2l * (q_dim(s) + kv_dim(s)), conv_dim(s)))
     w.z = take_floats(b, n, wide)
     w.gates = take_floats(b, n, gate_rows(s))
-    w.parts = take_floats(b, 1l, attn_d_part_floats(n, s.heads, s.head, attn_d_groups(1l << 40l)))
+    w.parts = take_floats(b, 1l, max(attn_d_part_floats(n, s.heads, s.head, attn_d_groups(1l << 40l)), attn_d_part_floats(1l, s.heads, s.head, attn_tile_pieces(1l << 30l))))
     w.att = take_rows(b, n, wide, true)
     w.gate = take_rows(b, n, s.ffn, true)
     w.up = take_floats(b, n, s.ffn)
@@ -1045,6 +1045,18 @@ class Qwen35Metal : LlmModel {
         step_attend(l, rows, keys)
     }
 
+    //! one stream's row over many keys, eight of a K/V head's queries a tile, into partial sums of `pieces` a head
+    def far_attention(l, stride, keys, pieces : int64) {
+        let whole = MetalSpan(buf = arena)
+        let kvd = uint(kv_dim(shape))
+        let kv_mul = shape.heads / shape.kv_heads
+        use_kernel(enc, k, "metal_sq_attn_tile_pk")
+        bind(enc, 0, (whole, whole, d.qkv, d.parts, seat.route,
+            SqAttnTileArgs(lay = uint(layers[l].nth) * kvd, kstride = kvd, nheads = uint(shape.heads), kv_mul = uint(kv_mul), hs = uint(HEAD),
+            scale = 1.0 / sqrt(float(HEAD)), qstride = uint(stride), keys = uint(keys), rows = 1u, qhs = uint(2l * HEAD), gated = 1u, np = uint(pieces))))
+        go(enc, 128l, pieces, 1l, shape.kv_heads * attn_tile_pack_chunks(1l, kv_mul))
+    }
+
     //! the step's Q, K and V rows normed and roped, the K and V rows into their streams' planes, and Q's attention over all of them
     def step_attend(l, rows, keys : int64) {
         let y & = unsafe(layers[l])
@@ -1060,12 +1072,17 @@ class Qwen35Metal : LlmModel {
             qrow = uint(row), cosrow = uint(shape.rope / 2l))))
         go(enc, HEAD / 2l, shape.heads + 2l * shape.kv_heads, 1l, rows)
         fence(enc)
-        let slices = attn_d_groups(keys)
-        routed_attention(l, d.qkv, row, d.parts, seat.route, rows, slices, true)
+        let tiled = attn_tile_far_pieces(rows, rows, shape.heads, shape.kv_heads, HEAD, keys, true)
+        let pieces = tiled > 0l ? tiled : attn_d_groups(keys)
+        if (tiled > 0l) {
+            far_attention(l, row, keys, pieces)
+        } else {
+            routed_attention(l, d.qkv, row, d.parts, seat.route, rows, pieces, true)
+        }
         fence(enc)
         let grouped = rows > 2l
         use_kernel(enc, k, grouped ? "metal_sq_attn_comb_d_xt" : "metal_sq_attn_comb_d")
-        bind_merge(d.parts, d.att.f32, seat.route, slices)
+        bind_merge(d.parts, d.att.f32, seat.route, pieces)
         if (grouped) {
             bind(enc, 14, (d.att.grouped, d.att.sums))
         }
@@ -1210,6 +1227,7 @@ def private add_kernels(var k : MetalKit; f : Qwen35File) {
     race_stems(kit_add, k, metal_attn_flash_split256_msl)
     race_stems(kit_add, k, metal_qkn_rope_b16_msl)
     race_stems(kit_add, k, MetalSqAttnDWF16_metal_sq_attn_d_msl)
+    race_stems(kit_add, k, metal_sq_attn_tile_pk_msl)
     race_stems(kit_add, k, metal_dn_deint_msl)
     race_stems(kit_add, k, MetalSigmul_metal_ew2_msl)
     race_stems(kit_add, k, MetalSigmulHX_metal_ew2_msl)
