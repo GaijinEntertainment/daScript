@@ -117,6 +117,20 @@ namespace das {
         }
     }
 
+    char * MemoryModel::allocateInNewDeck ( uint32_t size ) {
+        size = (size + 15) & ~15;
+        DAS_ASSERT(size && size<=DAS_MAX_SHOE_ALLOCATION);
+        uint32_t si = (size >> 4) - 1;
+        auto deck = new Deck(grow(si), size, nullptr);
+        if ( !deck->isBacked() ) {
+            delete deck;
+            return nullptr;
+        }
+        deck->next = shoe.chunks[si];
+        shoe.chunks[si] = deck;
+        return deck->allocate();
+    }
+
     char * MemoryModel::allocate ( uint64_t size ) {
         if ( !size ) return nullptr;
         size = (size + alignMask) & ~alignMask;
@@ -135,16 +149,10 @@ namespace das {
 #endif
             return ptr;
         } else {
-            countAllocated(size);
-            if ( char * res = shoe.allocate(uint32_t(size)) ) {
-                return res;
-            }
-            size = (size + 15) & ~15;
-            DAS_ASSERT(size && size<=DAS_MAX_SHOE_ALLOCATION);
-            uint32_t si = uint32_t((size >> 4) - 1);
-            uint64_t total = grow(si);
-            shoe.chunks[si] = new Deck(total, uint32_t(size), shoe.chunks[si]);
-            return shoe.chunks[si]->allocate();
+            char * ptr = shoe.allocate(uint32_t(size));
+            if ( !ptr ) ptr = allocateInNewDeck(uint32_t(size));
+            if ( ptr ) countAllocated(size);
+            return ptr;
         }
     }
 

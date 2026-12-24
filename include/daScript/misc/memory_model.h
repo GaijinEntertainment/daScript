@@ -40,7 +40,7 @@ namespace das {
             data = allocateHeapMemory(totalBytes);
             bits = (uint32_t*) allocateHeapMemory(total / 32 * 4);
             gc_bits = nullptr;
-            reset();    // this reset before next
+            if ( bits ) memset ( bits, 0, total / 32 * 4 );
             next = n;
         }
         ~Deck ( ) {
@@ -48,6 +48,7 @@ namespace das {
             das_aligned_free16(bits);
             if ( next ) delete next;
         }
+        bool isBacked() const { return data && bits; }
         void reset() {
             memset ( bits, 0, total / 32 * 4);
             look = 0;
@@ -382,6 +383,7 @@ namespace das {
         __forceinline const char * get_comment ( void * ) const { return nullptr; }
 #endif
     private:
+        char * allocateInNewDeck ( uint32_t size );
         __forceinline void countAllocated ( uint64_t size ) {
             totalAllocated += size;
             maxAllocated = das::max(maxAllocated, totalAllocated);

@@ -40,4 +40,33 @@ TEST_CASE("LinearChunkAllocator keeps the old block when a reallocation is refus
     CHECK(heap.bytesAllocated() == 128);
 }
 
+TEST_CASE("a deck with a bitmap and no memory for its slots is not backed") {
+    Deck deck(uint64_t(1) << 20, uint32_t(1) << 31, nullptr);
+    CHECK(deck.data == nullptr);
+    CHECK(deck.bits != nullptr);
+    CHECK_FALSE(deck.isBacked());
+}
+
+TEST_CASE("MemoryModel hands out no small block when its first deck is refused") {
+    MemoryModel mm;
+    mm.setInitialSize(REFUSED_BYTES);
+    CHECK(mm.allocate(32) == nullptr);
+    CHECK(mm.bytesAllocated() == 0);
+    CHECK(mm.totalAlignedMemoryAllocated() == 0);
+    mm.setInitialSize(4096);
+    CHECK(mm.allocate(32) != nullptr);
+    CHECK(mm.bytesAllocated() == 32);
+}
+
+TEST_CASE("MemoryModel keeps the decks it has when a growth is refused") {
+    MemoryModel mm;
+    mm.setInitialSize(4096);
+    mm.customGrow = []( uint64_t ) { return REFUSED_BYTES / 32; };
+    uint64_t served = 0;
+    while ( mm.allocate(32) ) ++served;
+    CHECK(served == 4096 / 32);
+    CHECK(mm.bytesAllocated() == 4096);
+    CHECK(mm.shoe.totalChunks() == 1);
+}
+
 #endif
