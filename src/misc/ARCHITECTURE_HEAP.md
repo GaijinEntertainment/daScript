@@ -56,3 +56,6 @@ turns the null into an error the program can catch; an Emscripten build ends the
 
 A reallocation the system refuses returns null and leaves the old block with its contents, in both
 heaps.
+
+A deck whose slots or bitmap the system refuses is deleted before it joins its chain. The small
+block it was made for is a null, and nothing is counted.

@@ -157,3 +157,9 @@ correctness required it, and the alternative that was rejected.
   structures, and without the index data loaded into whichever member the destination had active.
   Rejected alternative: keeping the per-level hashes beside the one at the start, which checks the
   same facts again for every element.
+
+- **The null test of a small block** (`MemoryModel::allocate` in `src/misc/memory_model.cpp`,
+  reached from `Context::allocate` on a persistent heap) - one branch on every allocation of up to
+  256 bytes, before the used total is raised. Correctness requires it because a deck the system
+  refuses has no block to hand out, and the used total would keep the bytes. Rejected alternative:
+  raising the total first and taking it back on a null, the same test with a second write.
