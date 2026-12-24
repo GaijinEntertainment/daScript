@@ -1307,15 +1307,17 @@ def parse_args() {
     }
 }
 
-// eval_main_loop drives the block once per frame: a blocking while-loop
-// natively, emscripten_set_main_loop (rAF) on the web -- one main for both.
-// live_end_frame only swaps buffers, so the loop body owns the GC boundary.
-[export, unsafe_heap_collect]   //! native code drives the loop's block, hiding its collect from the collect-carrier proof; main keeps no collectable local across it
+// eval_main_loop runs the lambda once per frame: a blocking loop
+// natively, emscripten_set_main_loop (rAF) on the web. live_end_frame
+// only swaps buffers, so the loop body owns the GC boundary.
+[export]
 def main() {
     parse_args()
     init()
     var frame_count = 0
-    eval_main_loop() @capture(<- frame_count) () {
+    // the collect-carrier proof cannot see the native code that calls
+    // this lambda; main and the lambda hold no collectable local
+    eval_main_loop() @ [unsafe_heap_collect] capture(<- frame_count) () {
         update()
         maybe_collect_gc()
         frame_count++

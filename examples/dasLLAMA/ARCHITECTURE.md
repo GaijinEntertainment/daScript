@@ -87,12 +87,13 @@ worth a rule rather than an app bug. A page the browser restores from its back-f
 frozen mid-frame and out of step, and the first sound is whatever the output ring held; the
 shell reloads such a page (`pageshow` with `persisted`), so it starts from the gate again.
 
-The loop's block calls `harness_maybe_collect_gc` once per frame, and native code - not a
-daslang frame - drives the block. The collect-carrier proof, which a standalone or wasm build
-runs, cannot see that caller, so each browser example's `main` carries `[unsafe_heap_collect]`.
+The loop's lambda calls `harness_maybe_collect_gc` once per frame, and native code - not a
+daslang frame - calls the lambda. The collect-carrier proof, which a `-jit`, `-exe` or wasm build
+runs, cannot see that caller, so each browser example's loop lambda carries `[unsafe_heap_collect]`.
 The claim holds because `main` keeps no collectable local across the loop: the program's state
 lives in globals that `init()` sets up, and the only local `main` declares, the read-out flag, is
-declared after the loop.
+declared after the loop. The annotation also turns the proof off for the lambda's own body, which
+declares no local.
 
 ### The speech thread and its stream {#speech-thread-stream}
 
