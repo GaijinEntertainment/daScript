@@ -393,9 +393,9 @@ def private kernel_item_index(st : LrState; it : Item) : int {
 }
 
 // LR(1) closure of one item with lookahead `la`: (item, lookahead) pairs
-def private closure1(b : Builder; it0 : Item; la0 : int) : array<tuple<it : Item; la : int>> {
+def private closure1(b : Builder; it0 : Item; la0 : int; var seen : table<int64>) : array<tuple<it : Item; la : int>> {
     var items : array<tuple<it : Item; la : int>>
-    var seen : table<int64>
+    seen |> clear()
     items |> push((it = it0, la = la0))
     seen |> insert(item_la_key(b, it0, la0))
     var i = 0
@@ -424,11 +424,12 @@ let private HASH_LA = -2   //!< the propagation marker lookahead (the dragon boo
 
 def private compute_lookaheads(var b : Builder) {
     var props : array<Prop>
+    var inscope seen : table<int64>
     let eof = b.nclasses
     b.states[0].la[0] |> insert(eof)
     for (si in range(length(b.states))) {
         for (ki in range(length(b.states[si].kernel))) {
-            var inscope cl <- closure1(b, b.states[si].kernel[ki], HASH_LA)
+            var inscope cl <- closure1(b, b.states[si].kernel[ki], HASH_LA, seen)
             for (c in cl) {
                 let p & = unsafe(b.prods[c.it.prod])
                 continue if (c.it.dot >= length(p.rhs))
@@ -475,8 +476,110 @@ def private describe_prod(b : Builder; g : Grammar; p : int) : string {
     }
 }
 
+def private add_reduce_action(b : Builder; var g : Grammar; si, prod, la : int) {
+    let cell = si * (b.nclasses + 1) + la
+    let want = prod == 0 ? ACCEPT : -(1 + prod)
+    let have = g.action[cell]
+    if (have != 0 && have != want) {
+        var dup = false
+        if (g.alt |> key_exists(cell)) {
+            for (a in g.alt[cell]) {
+                dup ||= a == want
+            }
+        }
+        return if (dup)
+        if (g.conflicts == 0) {
+            let kind = have > 0 && have != ACCEPT ? "shift/reduce" : "reduce/reduce"
+            let on = la == b.nclasses ? "end of input" : "class {la}"
+            g.first_conflict = "{kind} conflict in state {si} on {on}: {describe_prod(b, g, prod)}"
+        }
+        g.conflicts++
+        g.alt[cell] |> push(want)
+        return
+    }
+    g.action[cell] = want
+}
+
+// a kernel item with more than MARKER_AFTER lookaheads takes one marker closure in place of a closure per lookahead
+let private MARKER_AFTER = 1
+
+def private has_marker_item(b : Builder; si : int) : bool {
+    for (la in b.states[si].la) {
+        return true if (length(la) > MARKER_AFTER)
+    }
+    return false
+}
+
+// writes the reduce actions of state `si` into cells that hold no action yet: a kernel item with at most
+// MARKER_AFTER lookaheads takes the closure of each, a larger one the marker closure. On a cell that would hold
+// two actions it clears what it wrote and answers false
+def private reduce_once(b : Builder; var g : Grammar; si : int; var written : array<int>; var seen : table<int64>) : bool {
+    written |> clear()
+    let width = b.nclasses + 1
+    for (ki in range(length(b.states[si].kernel))) {
+        let n = length(b.states[si].la[ki])
+        if (n <= MARKER_AFTER) {
+            for (la0 in keys(b.states[si].la[ki])) {
+                var inscope one <- closure1(b, b.states[si].kernel[ki], la0, seen)
+                for (c in one) {
+                    let p & = unsafe(b.prods[c.it.prod])
+                    continue if (c.it.dot < length(p.rhs))
+                    let want = c.it.prod == 0 ? ACCEPT : -(1 + c.it.prod)
+                    return false if (!write_once(g, written, si * width + c.la, want))
+                }
+            }
+            continue
+        }
+        var inscope cl <- closure1(b, b.states[si].kernel[ki], HASH_LA, seen)
+        for (c in cl) {
+            let p & = unsafe(b.prods[c.it.prod])
+            continue if (c.it.dot < length(p.rhs))
+            let want = c.it.prod == 0 ? ACCEPT : -(1 + c.it.prod)
+            if (c.la != HASH_LA) {
+                return false if (!write_once(g, written, si * width + c.la, want))
+                continue
+            }
+            for (la in keys(b.states[si].la[ki])) {
+                return false if (!write_once(g, written, si * width + la, want))
+            }
+        }
+    }
+    return true
+}
+
+def private write_once(var g : Grammar; var written : array<int>; cell, want : int) : bool {
+    let have = g.action[cell]
+    if (have == 0) {
+        g.action[cell] = want
+        written |> push(cell)
+        return true
+    }
+    return true if (have == want)
+    for (w in written) {
+        g.action[w] = 0
+    }
+    return false
+}
+
+// a state with a cell of two actions takes one closure per (kernel item, lookahead): that order decides which
+// action stays in `action`, the order of `alt` and `first_conflict`
+def private reduce_by_lookahead(b : Builder; var g : Grammar; si : int; var seen : table<int64>) {
+    for (ki in range(length(b.states[si].kernel))) {
+        for (la0 in keys(b.states[si].la[ki])) {
+            var inscope cl <- closure1(b, b.states[si].kernel[ki], la0, seen)
+            for (c in cl) {
+                let p & = unsafe(b.prods[c.it.prod])
+                continue if (c.it.dot < length(p.rhs))
+                add_reduce_action(b, g, si, c.it.prod, c.la)
+            }
+        }
+    }
+}
+
 def private build_tables(var b : Builder; var g : Grammar) {
     let width = b.nclasses + 1
+    var inscope written : array<int>
+    var inscope seen : table<int64>
     g.nstates = length(b.states)
     g.action |> resize(g.nstates * width)
     g.goto_nt |> resize(g.nstates * b.nrules)
@@ -492,35 +595,8 @@ def private build_tables(var b : Builder; var g : Grammar) {
             }
         }
         // reductions: every completed item of the LR(1) closure of the kernel with its lookaheads
-        for (ki in range(length(b.states[si].kernel))) {
-            for (la0 in keys(b.states[si].la[ki])) {
-                var inscope cl <- closure1(b, b.states[si].kernel[ki], la0)
-                for (c in cl) {
-                    let p & = unsafe(b.prods[c.it.prod])
-                    continue if (c.it.dot < length(p.rhs))
-                    let cell = si * width + c.la
-                    let want = c.it.prod == 0 ? ACCEPT : -(1 + c.it.prod)
-                    let have = g.action[cell]
-                    if (have != 0 && have != want) {
-                        var dup = false
-                        if (g.alt |> key_exists(cell)) {
-                            for (a in g.alt[cell]) {
-                                dup ||= a == want
-                            }
-                        }
-                        continue if (dup)
-                        if (g.conflicts == 0) {
-                            let kind = have > 0 && have != ACCEPT ? "shift/reduce" : "reduce/reduce"
-                            let on = c.la == b.nclasses ? "end of input" : "class {c.la}"
-                            g.first_conflict = "{kind} conflict in state {si} on {on}: {describe_prod(b, g, c.it.prod)}"
-                        }
-                        g.conflicts++
-                        g.alt[cell] |> push(want)
-                        continue
-                    }
-                    g.action[cell] = want
-                }
-            }
+        if (!has_marker_item(b, si) || !reduce_once(b, g, si, written, seen)) {
+            reduce_by_lookahead(b, g, si, seen)
         }
     }
 }
