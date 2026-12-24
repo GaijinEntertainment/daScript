@@ -55,6 +55,18 @@ def dev_serves(f : KqFmt) : bool => f != KqFmt.mx4 && !kq_mlx_affine(f)
 
 def dev_formats : array<KqFmt> => <- [for (slot in range(KQ_FMT_COUNT)); kq_fmt_of_slot(slot); where dev_serves(kq_fmt_of_slot(slot))]
 
+//! "" = the kernels of `home` multiply every weight of the file: its format, and rows of whole groups of its blocks, or of whole
+//! `unit`s of values where that is more. No card is asked, so a file is refused before its image is baked
+def refuse_dev_planes(f : WeightFile; home : string; unit : int64 = 1l) : string {
+    for (p in f.planes) {
+        continue if (p.norm)
+        if (!dev_serves(p.fmt)) return "no {home} kernels multiply {p.fmt} weights"
+        let whole = max(unit, kq_group_elems(p.fmt))
+        if (p.n % whole != 0l) return "no {home} kernel multiplies rows of {p.n} values by {p.fmt} weights: they go by whole {whole}s"
+    }
+    return ""
+}
+
 typedef PlaneSize = tuple<fmt : KqFmt; d : int64; n : int64>
 
 def private slab_blocks(s : PlaneSize) : int64 => round_up(kq_blocks_for(s.n, s.d, s.fmt), LINE_BLOCKS)

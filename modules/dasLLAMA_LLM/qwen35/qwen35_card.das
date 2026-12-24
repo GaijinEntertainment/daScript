@@ -102,7 +102,7 @@ def rope_args(s : Qwen35Shape; q_norm, k_norm : uint; kvrow, qrow : int64) : GkQ
         eps = s.eps, qstride = uint(2l * HEAD), rowwg = uint(s.heads + s.kv_heads), kvrow = uint(kvrow), qrow = uint(qrow), cosrow = uint(s.rope))
 
 //! what keeps a card's driver from serving a file it can read
-def refuse_qwen35_card(f : Qwen35File; home : string) : string {
+def refuse_qwen35_card(f : Qwen35File; home : string; unit : int64 = 1l) : string {
     if (!empty(f.why)) return f.why
     let s & = unsafe(f.shape)
     if (s.head != HEAD) return "a head of {s.head} values: {HEAD} is served"
@@ -114,10 +114,7 @@ def refuse_qwen35_card(f : Qwen35File; home : string) : string {
         if (y.deltanet && any(f32_values(f.weights, y.decay)) $(a) => a > 0.0) return "a deltanet whose state grows: it is kept in half floats"
         if (!y.deltanet && f.weights.planes[y.q_norm].shard != f.weights.planes[y.k_norm].shard) return "a layer's two head norms in two files"
     }
-    for (p in f.weights.planes) {
-        if (!p.norm && !dev_serves(p.fmt)) return "no {home} kernels multiply {p.fmt} weights"
-    }
-    return ""
+    return refuse_dev_planes(f.weights, home, unit)
 }
 
 //! the plan of a card with `free` bytes ahead of the weights, `fixed` of them the weights, the scratch and the numbers

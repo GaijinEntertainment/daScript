@@ -622,7 +622,7 @@ def private attention_pieces(s : Qwen35Shape) : int64 {
 
 //! what keeps this driver from serving a file it can read; no card is asked
 def refuse_qwen35_cuda(f : Qwen35File) : string {
-    let why = refuse_qwen35_card(f, "CUDA")
+    let why = refuse_qwen35_card(f, "CUDA", CUD_ROW_UNIT)
     return empty(why) ? refuse_norm(f.shape.dim) : why
 }
 
