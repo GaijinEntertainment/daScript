@@ -6,6 +6,7 @@ require dasllama/dasllama_lint public
 require dasllama_llm/dasllama_llm
 require ?das_metal qwen35/qwen35_metal
 require ?cuda qwen35/qwen35_cuda
+require ?vulkan qwen35/qwen35_vulkan
 
 //! The Qwen3.5 family as the server sees it: each call goes to the driver of the home the settings name
 
@@ -21,6 +22,9 @@ class Qwen35Family : LlmFamily {
         static_if (typeinfo builtin_module_exists(cuda)) {
             return refuses_qwen35_cuda(path) if (how.home == "cuda")
         }
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            return refuses_qwen35_vulkan(path) if (how.home == "vulkan")
+        }
         return why
     }
 
@@ -31,6 +35,9 @@ class Qwen35Family : LlmFamily {
         static_if (typeinfo builtin_module_exists(cuda)) {
             return qwen35_cuda_image(path) if (how.home == "cuda")
         }
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            return qwen35_vulkan_image(path) if (how.home == "vulkan")
+        }
         return ""
     }
 
@@ -40,6 +47,9 @@ class Qwen35Family : LlmFamily {
         }
         static_if (typeinfo builtin_module_exists(cuda)) {
             return qwen35_cuda_image_ready(path) if (how.home == "cuda")
+        }
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            return qwen35_vulkan_image_ready(path) if (how.home == "vulkan")
         }
         return false
     }
@@ -53,6 +63,9 @@ class Qwen35Family : LlmFamily {
         static_if (typeinfo builtin_module_exists(cuda)) {
             return bake_qwen35_cuda(path) if (how.home == "cuda")
         }
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            return bake_qwen35_vulkan(path) if (how.home == "vulkan")
+        }
         return why
     }
 
@@ -65,6 +78,9 @@ class Qwen35Family : LlmFamily {
         static_if (typeinfo builtin_module_exists(cuda)) {
             return load_qwen35_cuda(path, how, why) if (how.home == "cuda")
         }
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            return load_qwen35_vulkan(path, how, why) if (how.home == "vulkan")
+        }
         return null
     }
 }
@@ -76,6 +92,9 @@ def private homes : array<string> {
     }
     static_if (typeinfo builtin_module_exists(cuda)) {
         all |> push("cuda")
+    }
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        all |> push("vulkan")
     }
     return <- all
 }

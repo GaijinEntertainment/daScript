@@ -36,6 +36,11 @@ below know no family; they stand beside the families, not in the platform, while
   prompt's attention kernel. The last layer of a window runs on the rows that end a prompt alone.
 - **`qwen35/qwen35_card.das`** - what the drivers for a card with memory of its own hold alike: the sizes of a pass, what a
   stream keeps and where a deltanet's numbers lie, the plan, and what a file must be. No device and no launch.
+- **`qwen35/qwen35_vulkan.das`** - Qwen3.5 on a Vulkan card, laid out as on CUDA. A window is recorded as it comes and sent
+  in a few commands, so the card starts on the first layers while the host records the rest; on a card that shares the host's
+  memory a full window's command is one layer, short enough for its watchdog. A decode step is recorded once for each shape
+  of step and sent again. A layer's keys, and its values, are a buffer of their own, so a buffer the card's kernels cannot
+  reach whole refuses the plan.
 - **`qwen35/qwen35.das`** - the family the server finds by name: each call goes to the driver of the home the settings name.
 - **`tests/_fake_llm.das`** - an `LlmModel` whose every token hashes all the tokens its stream was fed, so a lost, repeated or
   crossed token changes the reply. The scheduler's tests and the server's `test_fake_server.das` run on it.
