@@ -7,13 +7,16 @@ require dasllama/dasllama
 require dasllama_llm/dasllama_llm
 require qwen35/qwen35
 require ?cuda dasllama/dasllama_cuda_common
+require ?vulkan dasllama/dasllama_vulkan_common
+require ?vulkan qwen35/qwen35_vulkan
+require ?vulkan vulkan
 require daslib/fio
 require strings
 require daslib/jobque_boost
 require math
 
-// Qwen3.5 0.8B on this box's GPU, driven the way the scheduler drives it. Runs when this family's folder changes; a box without
-// the files or without a GPU the family serves skips it.
+// Qwen3.5 0.8B on this box's GPU, driven the way the scheduler drives it, on each of its homes this box has. Runs when this family's
+// folder changes; a box without the files or without a GPU the family serves skips it.
 
 let private MODELS = empty(get_env_variable("DASLLAMA_MODELS_DIR")) ? "/Users/borisbatkin/Work/llama.cpp/models" : get_env_variable("DASLLAMA_MODELS_DIR")
 let private FILES = ["Qwen3.5-0.8B-Q8_0.gguf", "Qwen3.5-0.8B-Q4_K_M.gguf"]
@@ -21,12 +24,29 @@ let private FILES = ["Qwen3.5-0.8B-Q8_0.gguf", "Qwen3.5-0.8B-Q4_K_M.gguf"]
 let private PROMPTS = ["1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,", "a b c d e f g a b c d e f g a b c d e f g a b c",
     "Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday, Monday, Tuesday, Wednesday,", "one two three one two three one two three one two",
     "10 20 30 40 50 60 70 80 90 100 110 120", "100, 99, 98, 97, 96, 95, 94, 93,", "List of prime numbers: 2, 3, 5,", "A1 B2 C3 D4 E5 F6 G7 H8"]
+// what goes on from this shows a lost opening, which the prompts above do not: they go on from their own last words
+let private TALE = "Mira kept seven goats on a hill above the harbour, and each goat wore a bell of a different metal. The smith Oren had cast them in the winter the lake froze, trading them for cheese and for one old map. On the map a road ran out past the last pier and simply stopped, with a small red cross where the sea began. Nobody in the village would say what the cross meant, though the ferryman Tobias turned pale when he saw it. "
+let private ENDINGS = ["One evening Mira", "The smith Oren told her that", "Tobias finally said: \""]
 
-def private greedy(var m : LlmModel?; prompts : array<array<int64>>; steps, window : int64) : array<array<int64>> {
+def private greedy(var m : LlmModel?; prompts : array<array<int64>>; steps, window : int64) : array<array<int64>> =>
+    <- replies(m, prompts, steps, window, [SamplingParams()])
+
+//! what the server has the shared engine do between two models of its own: all it has on the card goes
+def private drop_shared_model(home : string) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        if (home == "vulkan") {
+            vk_drop_model_state()
+        }
+    }
+    moe_gpu_drop_model()
+}
+
+//! each prompt's reply, stream `i` sampled by `how[i % length(how)]`; ahead of step `drop_at` the shared engine drops its model
+def private replies(var m : LlmModel?; prompts : array<array<int64>>; steps, window : int64; how : array<SamplingParams>; drop_at : int64 = -1l) : array<array<int64>> {
     var out : array<array<int64>>
     out |> resize(length(prompts))
     for (p, id in prompts, count()) {
-        var ask = StreamAsk(id = int64(id))
+        var ask = StreamAsk(id = int64(id), sampler = how[id % length(how)])
         ask.prompt := p
         m->begin(ask)
     }
@@ -42,7 +62,10 @@ def private greedy(var m : LlmModel?; prompts : array<array<int64>>; steps, wind
     }
     var inscope asks <- [for (id in range64(long_length(prompts))); DecodeAsk(id = id)]
     var inscope answers : array<DecodeAnswer>
-    for (_ in range64(steps)) {
+    for (step in range64(steps)) {
+        if (step == drop_at) {
+            drop_shared_model(m->info().home)
+        }
         m->decode(asks, answers)
         for (a, k, o in answers, asks, out) {
             o |> push(a.toks[0])
@@ -55,40 +78,54 @@ def private greedy(var m : LlmModel?; prompts : array<array<int64>>; steps, wind
     return <- out
 }
 
-let private HOME = home_here()
+let private EIGHT = LlmSettings(ctx = 4096l, streams = 8l)
 
-def private home_here : string {
+//! the homes of this build that have a card here
+def private homes_here : array<string> {
+    var all : array<string>
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        return "metal"
-    } static_elif (typeinfo builtin_module_exists(cuda)) {
-        return cud_init() ? "cuda" : ""
-    } else {
-        return ""
+        all |> push("metal")
     }
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        if (cud_init()) {
+            all |> push("cuda")
+        }
+    }
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        if (vk_moe_init()) {
+            all |> push("vulkan")
+        }
+    }
+    return <- all
 }
 
-let private EIGHT = LlmSettings(home = HOME, ctx = 4096l, streams = 8l)
-
-def private with_qwen35(t : T?; how : LlmSettings; blk : block<(var m : LlmModel?) : void>) {
+def private with_qwen35(t : T?; asked : LlmSettings; blk : block<(var m : LlmModel?) : void>) {
     var family = find_llm_family("qwen35")
-    let paths <- [for (f in FILES); path_join(MODELS, f); where !empty(HOME) && stat(path_join(MODELS, f)).is_valid]
-    if (length(paths) < length(FILES)) {
-        t |> skip("needs Metal or CUDA, and {FILES} in {MODELS}")
+    let paths <- [for (f in FILES); path_join(MODELS, f); where stat(path_join(MODELS, f)).is_valid]
+    let homes <- length(paths) < length(FILES) ? array<string>() : homes_here()
+    if (empty(homes)) {
+        t |> skip("needs a GPU the family serves, and {FILES} in {MODELS}")
         return
     }
     with_job_que() {
         setup_dasllama_jobque()
-        for (path in paths) {
-            if (!family->image_ready(path, how)) {
-                t |> equal(family->bake(path, how), "", "{base_name(path)} is baked")
-            }
-            var why = ""
-            var m = family->load(path, how, why)
-            t |> equal(why, "", "the family serves {base_name(path)}")
-            if (m != null) {
-                invoke(blk, m)
-                unsafe {
-                    delete m
+        for (home in homes) {
+            var how := asked
+            how.home = home
+            for (path in paths) {
+                let what = "{base_name(path)} on {home}"
+                if (!family->image_ready(path, how)) {
+                    t |> equal(family->bake(path, how), "", "{what} is baked")
+                }
+                var why = ""
+                var m = family->load(path, how, why)
+                t |> equal(why, "", "{what} is served")
+                if (m != null) {
+                    to_log(LOG_INFO, "{what}\n")
+                    invoke(blk, m)
+                    unsafe {
+                        delete m
+                    }
                 }
             }
         }
@@ -110,12 +147,36 @@ def test_qwen35_streams_and_windows(t : T?) {
         }
         for (window in [1l, 3l, 16l]) {
             var inscope cut <- greedy(m, prompts, 24l, window)
-            t |> equal(cut[0], together[0], "windows of {window} rows")
+            for (said, want, i in cut, together, count()) {
+                t |> equal(said, want, "windows of {window} rows, stream {i}")
+            }
+        }
+        // a penalty too small to change a word has the host pick from the logits: every stream's, then every other's
+        let by_host = SamplingParams(presence_penalty = 1.0e-6)
+        var inscope sampled <- replies(m, prompts, 24l, 2048l, [by_host])
+        var inscope mixed <- replies(m, prompts, 24l, 2048l, [SamplingParams(), by_host])
+        for (every, other, want, i in sampled, mixed, together, count()) {
+            t |> equal(every, want, "stream {i}, all picked by the host")
+            t |> equal(other, want, "stream {i}, every other one picked by the host")
         }
     }
 }
 
-[test(description = "one stream goes on right past two thousand tokens of context, where its step walks the keys another way", timeout = 120)]
+[test(description = "twenty streams at once, more than a step's kernels or a window's take, say what each says among eight", timeout = 120)]
+def test_qwen35_twenty_streams(t : T?) {
+    with_qwen35(t, LlmSettings(ctx = 512l, streams = 20l, checkpoints = 1l)) $(var m) {
+        let words & = unsafe(*(m->text()->words()))
+        var inscope eight <- [for (p in PROMPTS); encode(words, p)]
+        var inscope twenty <- [for (i in range(20)); clone_to_move(eight[(i * 3) % 8])]
+        var inscope want <- greedy(m, eight, 24l, 2048l)
+        var inscope said <- greedy(m, twenty, 24l, 2048l)
+        for (x, i in said, count()) {
+            t |> equal(x, want[(i * 3) % 8], "stream {i} of twenty")
+        }
+    }
+}
+
+[test(description = "one stream goes on right past two and three thousand tokens of context, and four past seven hundred, where a step walks the keys other ways", timeout = 120)]
 def test_qwen35_long_context(t : T?) {
     with_qwen35(t, EIGHT) $(var m) {
         let words & = unsafe(*(m->text()->words()))
@@ -124,8 +185,20 @@ def test_qwen35_long_context(t : T?) {
         one |> emplace([for (i in range64(2400l)); round[i % long_length(round)]])
         var inscope said <- greedy(m, one, 21l, 2048l)
         t |> equal(said[0], [for (i in range64(2400l, 2421l)); round[i % long_length(round)]], "'{decode(words, said[0])}'")
+        var inscope tale <- encode(words, TALE, false)
+        for (n, streams in [3200l, 700l], [1l, 4l]) {
+            var inscope far <- [for (s in range64(streams)); told(tale, 0l, n + s * 9l)]
+            var inscope on <- greedy(m, far, 40l, 2048l)
+            for (x, s in on, count()) {
+                t |> equal(x, told(tale, n + int64(s) * 9l, 40l), "{streams} streams past {n} tokens, stream {s}")
+            }
+        }
     }
 }
+
+//! `n` tokens of the tale told over and over, from its token `from` on
+def private told(tale : array<int64>; from, n : int64) : array<int64> =>
+    <- [for (i in range64(from, from + n)); tale[i % long_length(tale)]]
 
 //! opens stream `id` on `prompt` and answers its first token
 def private open_stream(var m : LlmModel?; id : int64; prompt : array<int64>) : int64 {
@@ -312,6 +385,77 @@ def test_qwen35_reuse(t : T?) {
     }
 }
 
+//! what `prompt` is answered with nothing kept to start from, its windows cut at `marks`: rounding is as in a run that starts at one
+def private cut_fresh(var m : LlmModel?; prompt, marks : array<int64>; n : int) : array<int64> {
+    m->cache_clear()
+    opens(m, 90l, prompt)
+    feed(m, 90l, 0l, prompt, marks)
+    var inscope said <- go_on(m, 90l, -1l, n)
+    m->end(90l, StreamEnd())
+    m->cache_clear()
+    return <- said
+}
+
+[test(description = "free text goes on the same from a running stream's checkpoint, from the one its copy keeps after that stream is gone, and from its own slot's", timeout = 120)]
+def test_qwen35_copied_opening(t : T?) {
+    with_qwen35(t, EIGHT) $(var m) {
+        let words & = unsafe(*(m->text()->words()))
+        var inscope opening <- encode(words, TALE)
+        let common = long_length(opening)
+        var inscope marks <- [common]
+        var inscope prompts, want : array<array<int64>>
+        for (e in ENDINGS) {
+            var inscope p := opening
+            p |> push_from(encode(words, e, false))
+            want |> emplace(cut_fresh(m, p, marks, 40))
+            prompts |> emplace(p)
+        }
+        opens(m, 1l, prompts[0])
+        feed(m, 1l, 0l, prompts[0], marks)
+        t |> equal(opens(m, 2l, prompts[1]).cached, common)
+        t |> equal(reply(m, 2l, long_length(prompts[1]) - common, 40), want[1], "off a running stream's checkpoint")
+        t |> equal(go_on(m, 1l, -1l, 40), want[0], "the stream it was copied off")
+        m->end(1l, StreamEnd())
+        t |> equal(opens(m, 3l, prompts[2]).cached, common)
+        t |> equal(reply(m, 3l, long_length(prompts[2]) - common, 40), want[2], "off the copy's own checkpoint")
+        m->drop_all()
+        // a next turn that writes the prompt's end another way goes on in the slot it has, from the checkpoint ahead of the change
+        let changed = long_length(prompts[0]) - 2l
+        marks |> push(changed)
+        var inscope edited <- [for (x, i in prompts[0], count()); x; where int64(i) < changed]
+        edited |> push_from(encode(words, ENDINGS[2], false))
+        var inscope edited_says <- cut_fresh(m, edited, marks, 40)
+        opens(m, 4l, prompts[0])
+        feed(m, 4l, 0l, prompts[0], marks)
+        go_on(m, 4l, -1l, 40)
+        m->end(4l, StreamEnd(keep = true, head = "evening"))
+        t |> equal(opens(m, 5l, edited).cached, changed)
+        t |> equal(length(m->cache_list()), 0, "in place")
+        t |> equal(reply(m, 5l, long_length(edited) - changed, 40), edited_says, "from its own slot's checkpoint")
+        m->drop_all()
+    }
+}
+
+[test(description = "each of a hundred and more checkpoints, more than one buffer holds, is the state of its own row", timeout = 120)]
+def test_qwen35_many_checkpoints(t : T?) {
+    with_qwen35(t, LlmSettings(ctx = 4096l, streams = 2l, checkpoints = 125l)) $(var m) {
+        let words & = unsafe(*(m->text()->words()))
+        var inscope prompt <- told(encode(words, TALE), 0l, 2200l)
+        var inscope marks <- [for (i in range64(125l)); 20l + i * 16l]
+        for (k in [3l, 111l, 112l, 124l]) {
+            var inscope cut <- [for (x, i in prompt, count()); x; where int64(i) < marks[k]]
+            cut |> push_from(encode(words, ENDINGS[0], false))
+            var inscope ahead <- [for (x in marks); x; where x <= marks[k]]
+            var inscope want <- cut_fresh(m, cut, ahead, 24)
+            opens(m, 1l, prompt)
+            feed(m, 1l, 0l, prompt, marks)
+            t |> equal(opens(m, 2l, cut).cached, marks[k], "checkpoint {k}")
+            t |> equal(reply(m, 2l, long_length(cut) - marks[k], 24), want, "from checkpoint {k}")
+            m->drop_all()
+        }
+    }
+}
+
 [test(description = "a slot out of room for checkpoints lets a conversation's own go ahead of a shared opening's", timeout = 60)]
 def test_qwen35_checkpoints_make_room(t : T?) {
     with_qwen35(t, EIGHT) $(var m) {
@@ -331,7 +475,7 @@ def test_qwen35_checkpoints_make_room(t : T?) {
 
 [test(description = "a conversation that lost the one slot there is comes back from the extra cache and says what it says fresh, as does another on its opening", timeout = 120)]
 def test_qwen35_extra_cache(t : T?) {
-    with_qwen35(t, LlmSettings(home = HOME, ctx = 1024l, streams = 1l, extra_tokens = 2048l, checkpoints = 2l, extra_checkpoints = 4l)) $(var m) {
+    with_qwen35(t, LlmSettings(ctx = 1024l, streams = 1l, extra_tokens = 2048l, checkpoints = 2l, extra_checkpoints = 4l)) $(var m) {
         let words & = unsafe(*(m->text()->words()))
         var inscope opening : array<int64>
         while (long_length(opening) < 300l) {
@@ -371,18 +515,115 @@ def test_qwen35_extra_cache(t : T?) {
         m->end(4l, StreamEnd(keep = true, head = "turn"))
         t |> success(m->cache_clear().pages >= 2l)
         t |> equal(m->cached_len(turn), 0l)
+        // free text: what a lost row or state changes
+        var inscope tale <- told(encode(words, TALE, false), 0l, 320l)
+        marks[0] = 320l
+        var inscope evening := tale
+        evening |> push_from(encode(words, ENDINGS[0], false))
+        var inscope smith := tale
+        smith |> push_from(encode(words, ENDINGS[1], false))
+        var inscope smith_says <- cut_fresh(m, smith, marks, 40)
+        opens(m, 5l, evening)
+        feed(m, 5l, 0l, evening, marks)
+        m->end(5l, StreamEnd(keep = true, head = "evening"))
+        opens(m, 6l, apart)
+        reply(m, 6l, long_length(apart), 12)
+        m->end(6l, StreamEnd())
+        t |> equal(opens(m, 7l, smith).cached, 320l, "off the extra cache")
+        t |> equal(reply(m, 7l, long_length(smith) - 320l, 40), smith_says, "a tale on the filed opening")
+        m->drop_all()
     }
 }
 
 [test(description = "the family refuses, with a reason, a home, a mode, a drafter and a file it does not serve")]
 def test_qwen35_refusals(t : T?) {
     var family = find_llm_family("qwen35")
-    if (empty(HOME)) {
-        t |> skip("needs Metal or CUDA")
+    let homes <- homes_here()
+    if (empty(homes)) {
+        t |> skip("needs a GPU the family serves")
         return
     }
     t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "cpu")), "cpu") >= 0, "a home")
-    t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = HOME, mode = "hybrid")), "hybrid") >= 0, "a mode")
-    t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = HOME, drafter = "d.gguf")), "drafter") >= 0, "a drafter")
-    t |> success(find(family->refuses("no_such.gguf", LlmSettings(home = HOME)), "no_such.gguf") >= 0, "a file")
+    for (home in homes) {
+        t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, mode = "hybrid")), "hybrid") >= 0, "{home}: a mode")
+        t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, drafter = "d.gguf")), "drafter") >= 0, "{home}: a drafter")
+        t |> success(find(family->refuses("no_such.gguf", LlmSettings(home = home)), "no_such.gguf") >= 0, "{home}: a file")
+    }
+}
+
+[test(description = "a chat goes on as it was when the shared engine beside it drops its own model", timeout = 120)]
+def test_qwen35_beside_a_drop(t : T?) {
+    with_qwen35(t, EIGHT) $(var m) {
+        let words & = unsafe(*(m->text()->words()))
+        var inscope prompts <- [for (p in PROMPTS); encode(words, p)]
+        var inscope want <- greedy(m, prompts, 24l, 2048l)
+        var inscope said <- replies(m, prompts, 24l, 2048l, [SamplingParams()], 8l)
+        var inscope after <- greedy(m, prompts, 24l, 2048l)
+        for (x, y, z, i in said, after, want, count()) {
+            t |> equal(x, z, "stream {i}, the drop in its middle")
+            t |> equal(y, z, "stream {i} begun after it")
+        }
+    }
+}
+
+//! `blk` with a file baked for a Vulkan card, where the box has both
+def private with_vulkan(t : T?; blk : block<(path : string) : void>) {
+    let path = path_join(MODELS, FILES[0])
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        if (stat(path).is_valid && vk_moe_init()) {
+            with_job_que() {
+                setup_dasllama_jobque()
+                if (!qwen35_vulkan_image_ready(path)) {
+                    t |> equal(bake_qwen35_vulkan(path), "", "{path} is baked")
+                }
+                invoke(blk, path)
+            }
+            return
+        }
+    }
+    t |> skip("needs a Vulkan card and {path}")
+}
+
+[test(description = "a deleted model leaves nothing on the card, however often it is loaded", timeout = 120)]
+def test_qwen35_vulkan_reloads(t : T?) {
+    with_vulkan(t) $(path) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            let pools = length(g_gpu.desc_pools)
+            let bytes = vk_shared_device_bytes(0l)
+            for (i in range(4)) {
+                var why = ""
+                var m = load_qwen35_vulkan(path, EIGHT, why)
+                t |> equal(why, "", "load {i}")
+                unsafe {
+                    delete m
+                }
+                t |> equal(length(g_gpu.desc_pools), pools, "pools of descriptor sets after load {i}")
+                t |> equal(vk_shared_device_bytes(0l), bytes, "bytes on the card after load {i}")
+            }
+        }
+    }
+}
+
+[test(description = "streams begun and ended with no prompt read take no more commands than the streams there are", timeout = 120)]
+def test_qwen35_vulkan_cancelled(t : T?) {
+    with_vulkan(t) $(path) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            var why = ""
+            var m = load_qwen35_vulkan(path, EIGHT, why)
+            t |> equal(why, "")
+            return if (m == null)
+            var inscope prompt <- encode(*(m->text()->words()), PROMPTS[0])
+            let commands = length(m.idle) + length(m.spent)
+            for (i in range64(50l)) {
+                var ask = StreamAsk(id = i)
+                ask.prompt := prompt
+                t |> success(m->begin(ask).state == BeginState.ok, "stream {i} begins")
+                m->end(i, StreamEnd())
+            }
+            t |> equal(length(m.idle) + length(m.spent), commands, "commands after fifty cancelled streams")
+            unsafe {
+                delete m
+            }
+        }
+    }
 }
