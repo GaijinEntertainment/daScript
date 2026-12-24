@@ -1945,6 +1945,28 @@ def test_unchecked_field_operand(t : T?) {
     t |> equal(unchecked_sum_local(p), 65)
 }
 
+[never_inline, hint(unsafe_range_check = false)]
+def hint_off_element(a : int[4]; i : int) : int => a[i]
+
+def private raises(blk : block) : bool {
+    var raised = false
+    try {
+        invoke(blk)
+    } recover {
+        raised = true
+    }
+    return raised
+}
+
+[test(description = "hint(unsafe_range_check = false) keeps the bounds check of an element read")]
+def test_range_hint_off(t : T?) {
+    let four = fixed_array(1, 2, 3, 4)
+    t |> equal(hint_off_element(four, 3), 4)
+    var reached = 0
+    t |> success(raises() { reached += hint_off_element(four, 3 + four[1]); },
+        "= false: a bad index panics")
+}
+
 struct AddressPair {
     x : uint64
     y : uint64

@@ -575,10 +575,13 @@ class public LlvmJitVisitor : AstVisitor {
         for (ann in annotations) {
             if (ann.annotation.name == "hint") {
                 for (arg in ann.arguments) {
+                    if (arg.name == "vec3_ldu") {
+                        LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS = arg.bValue
+                    }
+                    continue if (!is_hint_on(arg))
                     if (arg.name == "alwaysinline") {
                         alwaysInline = true
-                    }
-                    if (arg.name == "noinline") {
+                    } elif (arg.name == "noinline") {
                         noInline = true
                     } elif (arg.name == "optnone") {
                         optNone = true
@@ -604,8 +607,6 @@ class public LlvmJitVisitor : AstVisitor {
                         option_no_alias = true
                     } elif (arg.name == "unsafe_capture") {
                         option_no_capture = true
-                    } elif (arg.name == "vec3_ldu") {
-                        LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS = arg.bValue
                     }
                 }
             }
