@@ -31,7 +31,7 @@ struct Slot {
     id : int64 = -1l                    //! the stream's; -1 = the slot is free
     ask : StreamAsk = StreamAsk()
     rows : array<int64>                 //! the token of each row in place, the free slot's too
-    asked : int64                       //! the length of the last prompt
+    asked : int64                       //! the length of the last prompt; of one cut short, the rows that were read
     head : string                       //! its first words
     saves : array<Checkpoint>
     used : int64                        //! when its last stream began or ended, counted in both; 0 = nothing is kept
@@ -269,6 +269,7 @@ def answer(var st : Slot; var ans : DecodeAnswer) {
 def end_stream(var b : SlotBook; id : int64; how : StreamEnd) {
     var st & = unsafe(b.slots[held(b, id)])
     if (how.keep) {
+        st.asked = min(st.asked, long_length(st.rows))      // a prompt cut short counts as the part that was read: sent again, it goes on in place
         st.used = ++b.clock
         st.born = ref_time_ticks()
         st.hits = 0l
