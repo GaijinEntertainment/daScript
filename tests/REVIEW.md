@@ -115,7 +115,7 @@ run_tests_aot` build, either configured with `DAS_LLVM_DISABLED=OFF`, or a link 
 (`ARCHITECTURE.md#test-aot`).** `test_aot` compiles what an `AOT_*_FILES` variable of
 `aot/CMakeLists.txt` holds after its filters and, for a `DAS_AOT_SUITES` folder with no such
 variable, its top-level files, none of them marked `options no_aot` or named `failed_*`, `cant_*` or
-`invalid_*`. Per-PR CI does not build it.
+`invalid_*`. In CI, only `nightly.yml` builds it.
 
 **A diff that adds or changes a run file (a `.das` under `tests/` (repo root), other than
 `REVIEW.das`, with no `_`-prefixed name on its path) not named `failed_*`, `cant_*` or `invalid_*`

@@ -182,10 +182,13 @@ its own folder under `test_temp_dir()`.
 or `invalid_*`, that an `AOT_*_FILES` variable of `aot/CMakeLists.txt` holds after its filters; a folder `tests/<name>/` that `DAS_AOT_SUITES` lists
 is globbed for its top-level `*.das` files, only where no variable already covers it, and a
 subfolder's files are compiled only when a variable lists them. It runs every file it compiles unless
-`.das_test` skips the file's folder under `--use-aot`. Per-PR CI builds only the subset binary
+`.das_test` skips the file's folder under `--use-aot`, or the build has a sanitizer and
+`_DAS_AOT_SWEEP_EXCLUDE` (`CMakeLists.txt`, beside this file) lists the folder. Per-PR CI builds only the subset binary
 (`test_aot_subset`: `tests/language` and `tests/optimization`, plus `tests/math` in a fast-math
-build, against the few `daslib` modules those tests require); the full `test_aot` runs nightly and
-under `preflight --full`.
+build, against the few `daslib` modules those tests require); the full `test_aot` runs in the
+nightly and under `preflight --full`. A pull request arms the nightly when it changes a file under
+`include/` or `src/` (repo root), carries the `run-nightly` or `nightly-failure` label, closes an
+issue so labelled, or says `#nightly` in its body.
 
 The `DAS_AOT_EXT` macro (`CMakeLists.txt`, repo root) drops every compile-fail fixture - a name
 starting `failed_`, `cant_` or `invalid_` - from the files it is given, so no fixture is compiled
@@ -195,7 +198,8 @@ So a file stays out of the compile through `options no_aot` in the file, a name 
 `failed_`, `cant_` or `invalid_`, a filter on an `AOT_*_FILES` variable, its place in a subfolder
 of a `DAS_AOT_SUITES` folder, or a `tests/<name>/` folder that neither `DAS_AOT_SUITES` nor any
 variable covers. A file is compiled
-and not run through a `--use-aot` skip of its folder in `.das_test`.
+and not run through a `--use-aot` skip of its folder in `.das_test`, or, in a sanitizer build,
+through `_DAS_AOT_SWEEP_EXCLUDE`.
 
 ## What the web lane can read {#web-lane}
 

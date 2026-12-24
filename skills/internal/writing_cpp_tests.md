@@ -141,7 +141,7 @@ VSCode integration: install `matepek.vscode-catch2-test-adapter`, point at `buil
 
 ## Sanitizers
 
-Build with `-DDAS_USE_SANITIZER=address` (or `undefined`/`ubsan`, `thread`/`tsan`) in the `cmake` step. CI runs Linux **Release** x86-64 sanitizer lanes - ASAN, TSAN and UBSAN - on every PR, each running the full suite (dastest + test_aot + ctest). Release keeps walltime in budget; Debug + ASAN was prohibitive. If your test fails under a sanitizer, fix the sanitizer error - don't disable.
+Build with `-DDAS_USE_SANITIZER=address` (or `undefined`/`ubsan`, `thread`/`tsan`) in the `cmake` step. CI runs Linux **Release** x86-64 sanitizer lanes - ASAN, TSAN and UBSAN - in the nightly, which a PR that changes a file under `include/` or `src/` also runs; each lane runs dastest over `tests/`, both ctest groups, and `test_aot` over `tests/` without the folders that test the compiler and the tools (`_DAS_AOT_SWEEP_EXCLUDE` in `tests/CMakeLists.txt`). Release keeps walltime in budget; Debug + ASAN was prohibitive. If your test fails under a sanitizer, fix the sanitizer error - don't disable.
 
 ## Common gotchas
 

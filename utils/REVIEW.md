@@ -21,16 +21,14 @@ the assertions of its own kind.
 **A changed file that belongs to a tool, wherever the tool sits, is reviewed with that tool's
 own `REVIEW.md`, where one exists, as well as with this checklist.**
 
-**A diff that adds a `[test]` covering a change to a tool puts it under the tool's directory, in the
-tool's existing category file for the topic or in that directory's `uncategorized.das`, never in a
-new file; a test that calls a `common/` module directly goes under `common/`, even when it also runs
-a tool, one that tests a `common/` change by running a tool that requires it goes under that tool,
-and a test covering two tools goes under either one.** The shape rules - three or more tests per
-category file, one `uncategorized.das` per directory, a description on every test, `timeout = 1200`
-on a test that file names - are `tests/REVIEW.md` (repo root) and `tests/ARCHITECTURE.md`;
-`REVIEW.das` (beside this file) applies them to every suite under this folder in tests-only mode,
-where a `.das` with neither `[test]` nor `expect` is a tool's source or a fixture its suite feeds
-it.
+**A diff that adds a `[test]` covering a change to a tool puts it under the tool's directory; a test
+that calls a `common/` module directly goes under `common/`, even when it also runs a tool, one that
+tests a `common/` change by running a tool that requires it goes under that tool, and a test covering
+two tools goes under either one.** Which file of that directory takes the test, what the file is
+called, and each test's description and timeout answer to `tests/REVIEW.md` (repo root);
+`REVIEW.das` (beside this file) runs that checklist's file-shape checks on every suite under this
+folder in tests-only mode, where a `.das` with neither `[test]` nor `expect` is a tool's source or a
+fixture its suite feeds it.
 
 **A diff that changes how a tool builds a `.dlim` from a `.gguf` model file, how one loads it,
 or what identifies one - the fields that decide whether two `.dlim`s are the same image -

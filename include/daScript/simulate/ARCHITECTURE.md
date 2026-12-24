@@ -3,9 +3,11 @@
 ## The hot-path model {#hot-path-model}
 
 The interpreter's throughput is a handful of functions: the `SimNode::eval*` methods
-(`simulate_nodes.h`, `runtime_*.h`, the extern-call nodes in `interop.h`), their AOT twins
-in `aot.h`, and the dispatchers
-`Context::callOrFastcall` / `callWithCopyOnReturn` / `invoke` / `invokeEx` (`simulate.h`).
+(`simulate_nodes.h`, `runtime_*.h`, the extern-call nodes in `interop.h`), the helpers those methods
+call on every evaluation, such as `Context::allocate`, the functions and templates under this folder
+that AOT-generated code calls each time it evaluates the expression the call was generated for, and
+the dispatchers `Context::callOrFastcall` / `callWithCopyOnReturn` / `invoke` / `invokeEx`
+(`simulate.h`).
 Work added there runs once per evaluated node, so a single load, branch, or counter taxes
 every program on every step. Amortized container work - growth in `src/simulate/runtime_array.cpp`
 (repo root) / `runtime_table.h`, reached from eval nodes but running once per capacity change - is outside
