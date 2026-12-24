@@ -558,7 +558,7 @@ let MODULE_WITNESSES <- {
     "dasllama_metal_mtp_gemma" => METAL_WITNESSES,
     "dasllama_llm_engine" => "test_scheduler.das,test_gpu_resident_llama.das,test_gpu_resident_hybrid.das,test_gpu_resident_hc.das,test_gpu_resident_qwen2.das",
     "dasllama_llm_adapter" => "test_scheduler.das,test_gpu_resident_llama.das,test_gpu_resident_hybrid.das,test_gpu_resident_hc.das,test_gpu_resident_qwen2.das",
-    "dasllama_sampler" => "test_sampling.das,test_mtp_sampled_walk.das,test_mtp_accept_walks.das,test_scheduler.das,test_dflash_drafter.das,test_gpu_resident_gemma4_e2b.das,test_gpu_resident_llama.das,test_gpu_resident_gemma2_3.das",
+    "dasllama_sampler" => "test_sampling.das,test_vulkan_kernels.das,test_mtp_sampled_walk.das,test_gpu_resident_hybrid.das,test_gpu_resident_hc_micro.das,test_mtp_accept_walks.das,test_scheduler.das,test_dflash_drafter.das,test_gpu_resident_gemma4_e2b.das,test_gpu_resident_llama.das,test_gpu_resident_gemma2_3.das",
     "dasllama_sampling" => "test_sampling.das,test_mtp_sampled_walk.das,test_mtp_accept_walks.das,test_scheduler.das,test_dflash_drafter.das,test_gpu_resident_gemma4_e2b.das,test_gpu_resident_llama.das,test_gpu_resident_gemma2_3.das",
     "dasllama_weight_file" => "test_weight_image.das", "dasllama_metal_weight_image" => "test_weight_image.das",
     "dasllama_metal_memory" => "test_weight_image.das", "dasllama_weight_image" => "test_weight_image.das",

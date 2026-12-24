@@ -975,15 +975,6 @@ def mtp_draft_sample(var s : Session; var logits : array<float>; vocab, qi : int
 
 //! the selection a device driver landed for the last step ([[SelLanding]]): rows = 0 where the step landed its rows instead
 var g_sel_landing : SelLanding
-var private g_sel_on = true
-
-//! Whether a sampled stream's device step asks for the selection in place of its rows ([[sel_wanted]]); on by default
-def set_select_landing(on : bool) {
-    g_sel_on = on
-    to_log(LOG_INFO, "dasLLAMA: set_select_landing({on}) - a sampled stream's device step {on ? "asks for the selection in place of its rows where the sampler can read it (a greedy stream, a constrained one and a wide penalty window land the rows regardless)" : "lands its rows"}\n")
-}
-
-def get_select_landing() : bool => g_sel_on
 
 //! the selection landed row `row` of `s`'s step (landing row `s.sel_row1 - 1 + row`)
 def sel_landed(s : Session; row : int64) : bool => g_sel_landing.rows > 0l && s.sel_row1 > 0l && s.sel_row1 - 1l + row < g_sel_landing.rows
@@ -1001,57 +992,25 @@ def sel_reset(var s : Session) {
 let SEL_ASK_EXTRA = MTP_MAX_ROWS
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_LANDING.md#logits-selection-landing")]
-def sel_wanted(s : Session) : bool {
-    return false if (!g_sel_on || s.spec_params == null || s.constrain != null || s.pick_asked)
-    let p = deref(s.spec_params)
-    return false if (p.temp <= 0.0)   //! a penalized argmax reads the penalized row whole
-    if (!penalties_off(p)) {
-        //! a penalty that raises a logit (a repetition penalty under one, a negative presence or frequency penalty) can lift an
-        //! unlanded token past the survivors: the rows land
-        return false if ((p.penalty > 0.0 && p.penalty < 1.0) || p.presence_penalty < 0.0 || p.frequency_penalty < 0.0
-                || p.penalty_last_n + SEL_ASK_EXTRA > SEL_RECENT)
-    }
-    return true
-}
+def sel_wanted(s : Session) : bool =>
+    s.spec_params != null && !s.pick_asked && sel_serves(s, deref(s.spec_params), SEL_ASK_EXTRA)
 
 //! the selection ask of `s`'s verify lists the round's drafts (a penalty window over them): the host reads the drafted ids before
 //! the verify is encoded
 def sel_ask_reads_drafts(s : Session) : bool => sel_wanted(s) && !penalties_off(deref(s.spec_params))
 
-//! the ids the last ask listed, in the order their logits land in the recent-window plane ([[sel_ask_words]])
-var @scratch g_sel_ask_ids : array<int64>
-
-//! the ask words for `nrows` rows of `s`'s step: the temperature and, under a penalty, the recent window's unique ids with `extra[0 .. nextra)`, the same list every row; `words` grown to fit
-def sel_ask_words(s : Session; nrows : int64; extra : array<int64>; nextra : int64; @scratch var words : array<uint>) {
-    let p = deref(s.spec_params)
+//! the ask words for `nrows` rows of `s`'s step ([[sel_ask_row]]), the same list every row; `words` grown to fit
+def sel_ask_words(var s : Session; nrows : int64; extra : array<int64>; nextra : int64; @scratch var words : array<uint>) {
     words |> grow_resize(SEL_WORDS * nrows)
-    g_sel_ask_ids |> clear()
-    if (!penalties_off(p)) {
-        let n = long_length(s.recent)
-        let start = max(0l, n - p.penalty_last_n)
-        for (k in range64(start, n)) {
-            let id = s.recent[k]
-            g_sel_ask_ids |> push(id) if (find_index(g_sel_ask_ids, id) < 0)
-        }
-        for (k in range64(nextra)) {
-            g_sel_ask_ids |> push(extra[k]) if (find_index(g_sel_ask_ids, extra[k]) < 0)
-        }
-    }
-    verify(long_length(g_sel_ask_ids) <= SEL_RECENT, "dasLLAMA: the selection ask lists more recent ids than a row holds - sel_wanted gates the window; engine bug")
-    for (r in range64(nrows)) {
-        let base = r * SEL_WORDS
-        words[base] = float_bits_to_uint(p.temp)
-        words[base + 1l] = uint(length(g_sel_ask_ids))
-        words[base + 2l] = 0u
-        words[base + 3l] = 0u
-        for (id, j in g_sel_ask_ids, count()) {
-            words[base + 4l + int64(j)] = uint(id)
+    unsafe {
+        sel_ask_row(s, deref(s.spec_params), extra, nextra, addr<void?>(words[0]), 0l)
+        for (r in range64(1l, nrows)) {
+            memcpy(addr(words[r * SEL_WORDS]), addr(words[0]), SEL_WORDS * 4l)
         }
     }
 }
 
 var private g_sel_fallbacks = 0l
-var private g_sel_served = 0l
 var private g_sel_selections = 0l
 var private @scratch g_sel_words : array<uint>
 var private g_sel_no_extra : array<int64>
@@ -1070,7 +1029,7 @@ def private sel_decode_override_step(t : Model; var s : Session; token, pos : in
 }
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_LANDING.md#logits-selection-landing")]
-def sel_before(s : Session; nrows : int64; extra : array<int64>; nextra : int64) {
+def sel_before(var s : Session; nrows : int64; extra : array<int64>; nextra : int64) {
     return if (!sel_wanted(s))
     sel_ask_words(s, nrows, extra, nextra, g_sel_words)
     rdec_sel_ask(nrows, g_sel_words)
@@ -1093,13 +1052,6 @@ def sel_after(var s : Session; what : string; row : int64) {
 
 //! How many landed selections a sampler could not serve from and took the rows late in this process ([[sel_land_rows]])
 def sel_fallbacks() : int64 => g_sel_fallbacks
-
-//! How many rows a sampler drew or judged off a landed selection in this process (a cell's served witness)
-def sel_served() : int64 => g_sel_served
-
-def sel_served_note() {
-    g_sel_served++
-}
 
 //! the late landing of `nrows` rows from landing row `row0` into `dst`, the landing cleared: the step's remaining rows take the row path
 def sel_land_rows(row0, nrows : int64; var dst : array<float>) {

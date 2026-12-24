@@ -4225,21 +4225,8 @@ def vk_rdec_sel_ask(nrows : int64; words : array<uint>) : bool {
 
 //! The last command's selection landing: pointers into the packed host landing, rows = 0 where the command landed its rows or picks
 def vk_rdec_sel_landing() : SelLanding {
-    var l : SelLanding
     g_rd_sel_ask = false   //! an ask the seat declined before any submit dies here, never on a later command
-    return l if (g_rd == null || g_rd_sel_landed == 0l)
-    let nb = g_rd.nb
-    unsafe {
-        let base = reinterpret<uint8?>(g_rd.sel_host.mapped)
-        l.rows = g_rd_sel_landed
-        l.cap = SEL_CAP
-        l.recent_cap = SEL_RECENT
-        l.hdr = reinterpret<uint const?>(base + cls_sel_plane_off(0l, nb))
-        l.ids = reinterpret<uint const?>(base + cls_sel_plane_off(1l, nb))
-        l.vals = reinterpret<float const?>(base + cls_sel_plane_off(2l, nb))
-        l.rec = reinterpret<float const?>(base + cls_sel_plane_off(3l, nb))
-    }
-    return l
+    return g_rd == null || g_rd_sel_landed == 0l ? SelLanding() : sel_landing_at(g_rd.sel_host.mapped, g_rd.nb, g_rd_sel_landed)
 }
 
 //! The late landing of rows `row0 .. row0 + nrows` of the last command's logits plane into `dst`, intact until the next command

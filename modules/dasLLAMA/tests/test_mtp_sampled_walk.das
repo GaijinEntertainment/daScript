@@ -40,9 +40,9 @@ def private test_sel_land_rows(row0, nrows : int64; var dst : array<float>) {
     }
 }
 
-//! the landing the selection kernel would leave for `nrows` rows of `rows` at `temp`, the recent ids `g_sel_ask_ids` lists, packed
+//! the landing the selection kernel would leave for `nrows` rows of `rows` at `temp` under an ask that lists `asked`, packed
 //! off the selection's oracle as the device packs it
-def private build_landing(rows : array<float>; nrows : int64; temp : float) {
+def private build_landing(rows : array<float>; nrows : int64; temp : float; asked : array<int64>) {
     g_full_rows := rows
     g_hdr |> resize(SEL_HDR * nrows)
     g_ids |> resize(CAP * nrows)
@@ -52,7 +52,7 @@ def private build_landing(rows : array<float>; nrows : int64; temp : float) {
     var recent : array<array<int64>>
     recent |> reserve(nrows)
     for (_r in range64(nrows)) {
-        recent |> push_clone(g_sel_ask_ids)
+        recent |> push_clone(asked)
     }
     var oracle <- select_rows_oracle(rows, temps, recent, VOCAB, nrows, SEL_K, CAP)
     for (r in range64(nrows)) {
@@ -118,7 +118,7 @@ def private twin(rows : array<float>; nrows : int64; var sp : SamplingParams; se
 def private land_for(var a : Session; rows : array<float>; nrows : int64; sp : SamplingParams) {
     var words : array<uint>
     sel_ask_words(a, nrows, a.mtp_vbatch, DRAFTS + 1l, words)
-    build_landing(rows, nrows, sp.temp)
+    build_landing(rows, nrows, sp.temp, a.sel_ask_ids)
     g_sel_landing = rdec_sel_landing()
     a.sel_row1 = 1l
     delete words
@@ -378,7 +378,7 @@ def private cell_walks(t0 : T?) {
                         delete head
                         delete head2
                     }
-                    build_landing(rows, DRAFTS + 1l, sp.temp)
+                    build_landing(rows, DRAFTS + 1l, sp.temp, a.sel_ask_ids)
                     a.sel_row1 = 1l
                 }
                 let l0 = g_lands

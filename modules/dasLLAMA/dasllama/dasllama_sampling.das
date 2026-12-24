@@ -9,10 +9,7 @@ require dasllama/dasllama_common
 require dasllama/dasllama_blocks   // eval_embd_: the embedding-input forward the generator drives
 require dasllama/dasllama_math   // softmax/softcap on the logits row
 require daslib/random
-require daslib/sort_boost   // the top-k selection heap
-require daslib/math_bits
 require math
-require daslib/cmp
 
 // Token sampling and the generation drivers on top of forward()/eval_batch. The engine reaches
 // this file through one registry only - the accept walk's row sampler installed at [init]; the
@@ -51,7 +48,7 @@ def sample_(var s : Session; params : SamplingParams) : int64 {
 //! SAMPLE_TOPK_FAST_CAP runs every cut and the draw over its k survivors alone.
 def sample_logits_row(var s : Session; params : SamplingParams; var row : array<float>; off, vocab : int64) : int64 {
     if (sel_landed(s, off / vocab)) {
-        return draw_candidates(s) if (landed_row_(s, params, sel_row_of(s, off / vocab), vocab))
+        return draw_candidates(s) if (landed_row(s, params, g_sel_landing, sel_row_of(s, off / vocab), vocab))
         sel_fallback_(s, row, vocab)
     }
     return sample_row(s, params, row, off, vocab)
@@ -62,111 +59,6 @@ def sample_logits_row(var s : Session; params : SamplingParams; var row : array<
 def private sel_fallback_(s : Session; var rows : array<float>; vocab : int64) {
     let row0 = sel_row_of(s, 0l)
     sel_land_rows(row0, min(long_length(rows) / vocab, g_sel_landing.rows - row0), rows)
-}
-
-//! the landing's row `r` into `s.cand`, id ascending, the recent window's penalties applied to the survivors it holds - the row's
-//! floor (its smallest landed logit, which every unlanded logit sits under), max and denominator at the temperature out, the
-//! denominator corrected for every penalized id; false where the row overflowed its slots or a penalized id has no landed logit
-def private landed_cands_(var s : Session; params : SamplingParams; r : int64; var floor, mx, den : float&) : bool {
-    unsafe {
-        return false if (g_sel_landing.hdr[r * SEL_HDR + SEL_HDR_OVERFLOW] != 0u)
-        let n = int64(g_sel_landing.hdr[r * SEL_HDR + SEL_HDR_COUNT])
-        mx = uint_bits_to_float(g_sel_landing.hdr[r * SEL_HDR + SEL_HDR_MAX])
-        den = uint_bits_to_float(g_sel_landing.hdr[r * SEL_HDR + SEL_HDR_DEN])
-        s.cand |> clear()
-        s.cand |> reserve(n)
-        floor = 3.0e38
-        for (j in range64(n)) {
-            let v = g_sel_landing.vals[r * g_sel_landing.cap + j]
-            floor = min(floor, v)
-            s.cand |> push(SampleCand(id = int64(g_sel_landing.ids[r * g_sel_landing.cap + j]), v = v))
-        }
-    }
-    sort(s.cand) <| cmp_by(_.id)
-    return true if (penalties_off(params))
-    let inv = 1.0 / params.temp
-    var every_landed = true
-    each_penalized(s, params) $(id : int64; cnt : int) {
-        return if (!every_landed)
-        let at = find_index(g_sel_ask_ids, id)
-        if (at < 0) {
-            every_landed = false
-            return
-        }
-        let raw = unsafe(g_sel_landing.rec[r * g_sel_landing.recent_cap + int64(at)])
-        let v = penalized(params, raw, cnt)
-        let ci = cand_index(s, id)
-        if (ci < 0 && v > floor) {   // a penalty lifted an unlanded token past the landing's floor: it could be drawn, and only the row holds it
-            every_landed = false
-            return
-        }
-        den += exp(max((v - mx) * inv, -80.0)) - exp(max((raw - mx) * inv, -80.0))
-        if (ci >= 0) {
-            s.cand[ci].v = v
-        }
-    }
-    return every_landed
-}
-
-//! the candidate-list path over the landing: `s.cand` narrowed to the top-k largest penalized logits (ties kept), then the
-//! candidate cuts; false where the k-th fell under the landing's floor - an unlanded logit could outrank it
-def private landed_topk_(var s : Session; params : SamplingParams; floor : float) : bool {
-    let kth = cand_kth(s, int(params.top_k))
-    return false if (kth < floor)
-    keep_cands_from(s, kth)
-    cut_candidates(s, params)
-    return true
-}
-
-//! the vocab-wide path over the landing: the survivors' probabilities under the row's denominator, then the nucleus and min-p cuts,
-//! every unlanded token known cut since its probability sits under the floor's; false where a cut's boundary reaches under the
-//! floor's probability, the nucleus is not reached inside the landing, a top-k past the cap is armed, or no cut at all is
-def private landed_cut_(var s : Session; params : SamplingParams; floor, mx, den : float) : bool {
-    return false if (params.top_k > 0l || (params.top_p >= 1.0 && params.min_p <= 0.0))
-    let inv = 1.0 / params.temp
-    let inv_den = 1.0 / den
-    for (c in s.cand) {
-        c.v = exp(max((c.v - mx) * inv, -80.0)) * inv_den
-    }
-    let pbase = exp(max((floor - mx) * inv, -80.0)) * inv_den
-    if (params.top_p < 1.0) {
-        sort(s.cand) $(x, y : SampleCand) : bool { return cand_precedes(x, y) }
-        let target = max(params.top_p, 0.0)
-        var mass = 0.0
-        var cut = -1.0
-        for (c in s.cand) {
-            return false if (c.v < pbase)
-            mass += c.v
-            if (mass >= target) {
-                cut = c.v
-                break
-            }
-        }
-        return false if (cut < 0.0)
-        cut_cands_under(s, cut)
-        sort(s.cand) <| cmp_by(_.id)
-    }
-    if (params.min_p > 0.0) {
-        let thr = cand_min_p_thr(s, params.min_p)
-        return false if (params.top_p >= 1.0 && thr < pbase)
-        cut_cands_under(s, thr)
-    }
-    return true
-}
-
-//! `s.cand` out with post-cut probabilities in `v`, id ascending; false where the rows must land
-[arch(at="../ARCHITECTURE_GPU_VULKAN_LANDING.md#logits-selection-landing")]
-def private landed_row_(var s : Session; params : SamplingParams; r, vocab : int64) : bool {
-    var floor = 0.0
-    var mx = 0.0
-    var den = 0.0
-    return false if (!landed_cands_(s, params, r, floor, mx, den))
-    let fast = params.top_k > 0l && params.top_k < vocab && params.top_k <= SAMPLE_TOPK_FAST_CAP
-    let served = fast ? landed_topk_(s, params, floor) : landed_cut_(s, params, floor, mx, den)
-    if (served) {
-        sel_served_note()
-    }
-    return served
 }
 
 //! the accept walk's judge seam ([[MtpJudgeFn]]): the last row (`draft` under 0), a constrained stream, a greedy sampler and the exact
@@ -180,11 +72,11 @@ def private mtp_judge(var s : Session; var rows : array<float>; off, vocab, draf
     }
     let rejection = accept == MtpAccept.rejection
     if (sel_landed(s, off / vocab)) {
-        return judge_cands_(s, qi, draft, rejection) if (landed_row_(s, params, sel_row_of(s, off / vocab), vocab))
+        return judge_cands_(s, qi, draft, rejection) if (landed_row(s, params, g_sel_landing, sel_row_of(s, off / vocab), vocab))
         sel_fallback_(s, rows, vocab)
     }
     apply_penalties(s, params, rows, off)
-    if (params.top_k > 0l && params.top_k < vocab && params.top_k <= SAMPLE_TOPK_FAST_CAP) {
+    if (topk_listed(params, vocab)) {
         select_top_k(s, rows, off, vocab, params.top_k)
         cut_candidates(s, params)
         return judge_cands_(s, qi, draft, rejection)
@@ -315,9 +207,9 @@ def private mtp_draft_draw(var s : Session; var logits : array<float>; vocab, qi
         record_q_(s, qi)
         return d
     }
-    let fast = params.top_k > 0l && params.top_k < vocab && params.top_k <= SAMPLE_TOPK_FAST_CAP
+    let fast = topk_listed(params, vocab)
     if (sel_landed(s, 0l)) {
-        if (landed_row_(s, params, sel_row_of(s, 0l), vocab)) {
+        if (landed_row(s, params, g_sel_landing, sel_row_of(s, 0l), vocab)) {
             if (!fast) {
                 q_cands_cap_(s)
             }

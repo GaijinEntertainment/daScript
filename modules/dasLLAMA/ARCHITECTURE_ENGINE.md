@@ -150,7 +150,7 @@ the module declares every such buffer `@exact_size` and sizes it through a reser
   model's own or an attached drafter, so a head-less target speculates once attached and never before.
 - **`dasllama_sampler.das`** - a stream's sampler with no engine under it: `SamplingParams`, the abstract `TokenConstraint`, and
   `SamplerState` - the standing logits, the draw's seed, the recent tokens and the scratch. `sample_next` picks the next token
-  from them. A `Session` is a `SamplerState`.
+  from them; `landed_row` takes the candidates from the largest logits a device picked out instead. A `Session` is a `SamplerState`.
 - **`dasllama_sampling.das`** - a `Session`'s sampling and the generation drivers, over `dasllama_sampler`'s pick. A top-k within `SAMPLE_TOPK_FAST_CAP` is a candidate-list
   sampler - one pass over the row selects the k largest logits into a heap (ties at the k-th all
   survive), and the temperature, softmax, nucleus and min-p cuts and the one draw run over those
