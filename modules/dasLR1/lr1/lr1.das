@@ -392,8 +392,10 @@ def private kernel_item_index(st : LrState; it : Item) : int {
     return -1
 }
 
-// LR(1) closure of one item with lookahead `la`: (item, lookahead) pairs. `seen` is empty on entry and on return
-def private closure1(b : Builder; it0 : Item; la0 : int; var seen : table<int64>) : array<tuple<it : Item; la : int>> {
+// LR(1) closure of one item with lookahead `la`: (item, lookahead)
+// pairs. `seen` is empty on entry and on return
+def private closure1(b : Builder; it0 : Item; la0 : int;
+                     var seen : table<int64>) : array<tuple<it : Item; la : int>> {
     var items : array<tuple<it : Item; la : int>>
     items |> push((it = it0, la = la0))
     let p0 & = unsafe(b.prods[it0.prod])
@@ -418,7 +420,8 @@ def private closure1(b : Builder; it0 : Item; la0 : int; var seen : table<int64>
         }
         i++
     }
-    // not clear: it zeroes every slot of the table, which stays the size of the largest closure
+    // not clear: it zeroes every slot of the table, which stays the size
+    // of the largest closure
     for (c in items) {
         seen |> erase(item_la_key(b, c.it, c.la))
     }
@@ -505,7 +508,8 @@ def private add_reduce_action(b : Builder; var g : Grammar; si, prod, la : int) 
     g.action[cell] = want
 }
 
-// a kernel item with more than MARKER_AFTER lookaheads takes one marker closure in place of a closure per lookahead
+// a kernel item with more than MARKER_AFTER lookaheads takes one
+// marker closure in place of a closure per lookahead
 let private MARKER_AFTER = 1
 
 def private has_marker_item(b : Builder; si : int) : bool {
@@ -515,10 +519,13 @@ def private has_marker_item(b : Builder; si : int) : bool {
     return false
 }
 
-// writes the reduce actions of state `si` into cells that hold no action yet: a kernel item with at most
-// MARKER_AFTER lookaheads takes the closure of each, a larger one the marker closure. On a cell that would hold
-// two actions it clears what it wrote and answers false
-def private reduce_once(b : Builder; var g : Grammar; si : int; var written : array<int>; var seen : table<int64>) : bool {
+// writes the reduce actions of state `si` into cells that hold no
+// action yet: a kernel item with at most MARKER_AFTER lookaheads
+// takes the closure of each, a larger one the marker closure. On a
+// cell that would hold two actions it clears what it wrote and
+// answers false
+def private reduce_once(b : Builder; var g : Grammar; si : int; var written : array<int>;
+                        var seen : table<int64>) : bool {
     written |> clear()
     let width = b.nclasses + 1
     for (ki in range(length(b.states[si].kernel))) {
@@ -566,8 +573,9 @@ def private write_once(var g : Grammar; var written : array<int>; cell, want : i
     return false
 }
 
-// a state with a cell of two actions takes one closure per (kernel item, lookahead): that order decides which
-// action stays in `action`, the order of `alt` and `first_conflict`
+// a state with a cell of two actions takes one closure per (kernel
+// item, lookahead): that order decides which action stays in
+// `action`, the order of `alt` and `first_conflict`
 def private reduce_by_lookahead(b : Builder; var g : Grammar; si : int; var seen : table<int64>) {
     for (ki in range(length(b.states[si].kernel))) {
         for (la0 in keys(b.states[si].la[ki])) {
