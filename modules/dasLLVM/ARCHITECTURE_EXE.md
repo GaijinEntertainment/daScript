@@ -15,6 +15,14 @@ identity. Native module priorities remain 0. `web/test/fileinfo_constructor.cjs`
 (repo root) exercises optimized threaded wasm64 startup and exception recovery
 with a long source filename.
 
+## Struct initializer lookup {#struct-initializer-lookup}
+
+The JSON scanner initializes newly allocated array elements and table values through
+the mangled name hash in `StructInfo.init_mnh`. The compiler retains the reachable
+initializers. The standalone executable registers their callable wrappers before it
+seals the function lookup, including initializers whose address no expression takes.
+The wrapper plan and registration pass share `is_struct_initializer`.
+
 ## The require-resolver rows
 
 `inject_main` decides the exe's link - the runtime-only library, or the whole compiler library

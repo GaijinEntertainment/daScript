@@ -19,6 +19,7 @@ require _llvm_cache_common
 let private NAME_LOOKUP_ROOT = "modules/dasLLVM/tests/_name_lookup_root.das"
 
 def private expect_name_lookup_lines(t : T?; out : string; what : string) {
+    t |> success(find(out, "ROWS -7 true -7 false") >= 0, "{what}: row defaults: {tail(out)}")
     t |> success(find(out, "HAS_FOO true") >= 0, "{what}: has_function finds an overloaded name: {tail(out)}")
     t |> success(find(out, "HAS_BUMP true") >= 0, "{what}: has_function finds a unique name: {tail(out)}")
     t |> success(find(out, "HAS_NOPE false") >= 0, "{what}: has_function misses an unknown name: {tail(out)}")
