@@ -243,7 +243,7 @@ knobs, file formats, defaults, what the installed SDK lets a program `require`) 
 rig and tool surface: any output another tool parses. A console-only diagnostic is not user-facing.
 
 **A diff that falsifies a statement of what the tree holds or does now in checked-in text under this
-folder - docs, `//!` docstrings, `//` comments, or string data, any language - or in a document
+folder - docs, `//!` docstrings, `//` comments, or string data, any language - or in such text in a file
 outside this folder whose own checklist routed this diff here, updates that text in the same change**;
 no lint reads text no `[arch]` cites. A record naming its run by a date or a commit is no such statement.
 

@@ -38,7 +38,7 @@ initializer and the global constructors have run makes it a `thread_local`, a fi
 `daScriptEnvironment`, a lock, an atomic, or an object read and written only under one named lock
 (`ARCHITECTURE.md#static-storage-homes`).**
 
-**A diff that adds or changes code that reads or writes an existing object with static storage
+**A diff that adds or changes a statement that reads or writes an existing object with static storage
 duration, one that code writes after its own initializer and the global constructors have run, moves
 the object into one of those homes when it has none, in the same change.**
 

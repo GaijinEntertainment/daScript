@@ -68,6 +68,7 @@ The hot path, in the rules below, is a `SimNode::eval*` method, a helper such a 
 every evaluation, the dispatchers `Context::callOrFastcall` / `callWithCopyOnReturn` / `invoke` /
 `invokeEx` (`simulate.h`), or a function or template under this folder that AOT-generated code calls
 each time it evaluates the expression the call was generated for (`ARCHITECTURE.md#hot-path-model`).
+Work that runs once per capacity change of a container is not on it.
 
 **A diff that makes a hot-path body that already answered correctly cost more per evaluated
 expression in the shipped build is a defect.**

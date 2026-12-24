@@ -23,7 +23,7 @@ of `utils/lint/REVIEW.das` (repo root) applies `utils/lint/REVIEW.md` (repo root
 `tests/aot/CMakeLists.txt` (repo root) picks up, and that is not marked `options no_aot`, states in
 the PR body that the full `test_aot` lane (`preflight --full`, or a manual dispatch of
 `.github/workflows/nightly.yml` (repo root) on the branch) ran green on the diff's head commit.**
-Per-PR CI compiles only the language subset.
+In CI, only `nightly.yml` builds the full `test_aot`.
 
 **A diff that changes the body of `perf_warning` (`perf_lint.das`), `style_warning`
 (`style_lint.das`), or `lint_error` (`lint.das`) runs the suppression check before the body records
