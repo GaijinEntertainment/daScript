@@ -7,6 +7,7 @@ require dastest/testing_boost public
 require dasllama/dasllama
 require dasllama/dasllama_metal_pick
 require dasllama/dasllama_kqformat
+require daslib/strings_boost
 require ?das_metal _metal_mul_cells
 
 // The multiply picker's answers cover every row once, whatever the shape; `_metal_mul_cells.das` runs each form it names.
@@ -46,6 +47,38 @@ def test_pick_covers(t : T?) {
         let p <- covers(t, MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 2048l, rows = r, decode = true), BoxPicks())
         t |> equal(p.parts[0].form, r == 1l ? MulForm.gemv : r == 2l ? MulForm.rows2 : MulForm.rows8)
     }
+}
+
+def private forms(p : MulPlan) : string => join([for (q in p.parts); "{q.form} {q.rows}"], ", ")
+
+[test(description = "A window over a big k plane: slices that fit the unpack room, 128-row tiles first for k4 to k6, a left-over row by itself")]
+def test_pick_big_planes(t : T?) {
+    let box = BoxPicks()
+    for (f in [KqFmt.iq3s, KqFmt.k4]) {
+        for (dn in [(17408l, 5120l), (5120l, 17408l), (12288l, 5120l), (5120l, 6144l), (28672l, 8192l)]) {
+            for (r in range64(1l, 4097l)) {
+                let p <- covers(t, MulAsk(fmt = f, has = MulHas.unpack, d = dn._0, n = dn._1, rows = r), box)
+                if (p.unpacked > box.unpack_bytes || dn._0 % (p.slices * 64l) != 0l) {
+                    t |> failure("{f}, {r} rows: {p.slices} slices of {p.unpacked} bytes")
+                }
+            }
+        }
+    }
+    let gate = MulAsk(fmt = KqFmt.iq3s, has = MulHas.unpack, d = 17408l, n = 5120l, rows = 1024l)
+    let cut <- pick_mul(gate, box)
+    t |> equal(cut.slices, 8l)
+    t |> equal(forms(cut), "unpack128 1024")
+    t |> equal(mul_scratch(cut), 2ul * 17408ul / 8ul * 5120ul * 2ul)
+    var ask = gate
+    ask.fmt = KqFmt.k4
+    t |> equal(forms(pick_mul(ask, box)), "tile128 1024")
+    ask.rows = 321l
+    t |> equal(forms(pick_mul(ask, box)), "tile128 256, tile 64, gemv 1")
+    ask.fmt = KqFmt.iq3s
+    t |> equal(forms(pick_mul(ask, box)), "tile128 256, tile 64, gemv 1")
+    var short_box = box
+    short_box.tall = false
+    t |> equal(forms(pick_mul(ask, short_box)), "tile 320, gemv 1")
 }
 
 [test(description = "A shape no kernel serves gets no part: a driver refuses it at load")]
