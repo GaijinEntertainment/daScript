@@ -70,7 +70,7 @@ working-tree copy.
 | `nightly_imgui.yml` | `workflow_call` from `nightly.yml` + `workflow_dispatch` | dasImgui playwright suite on ubuntu + macos - section below |
 | `extended_checks.yml` (per-PR) | every PR, a push to `master`, `workflow_dispatch` | linux x86_64, ALL release modules ON: one job, `pr`, on the self-hosted label `dasci` (`ci/ci_matrix.py extended` - section `Self-hosted runners`), or two, `core` and `modules`, when the run goes to hosted runners (`ci/ci_matrix.py extended_hosted`); plus small ubuntu jobs with no build (`commit_messages` and the others) - sections below |
 | `extended_checks.yml` (nightly) | `workflow_call` from `nightly.yml` | one job on linux (role `all`) and two on windows (`all_core`, `all_modules`), the windows jobs leaving out the platform-independent checks; between them every step runs, including the ones too slow for a PR: tutorial dry-runs, the run form of examples, coverage, the nano cross-compile, the AST verify tree sweep, doc-verify. Lane `extended_seed` is one linux job that only compiles (section `Self-hosted runners`) |
-| `wasm_build.yml` | every PR | emscripten build of `web/` on 3 OSes, the vecmath backend battery and `tests/language` under node, + `wasm_cross` |
+| `wasm_build.yml` | every PR | emscripten build of `web/` on 3 OSes, the vecmath backend battery and `tests/language` under node, + `wasm_cross`: the four games and storyteller built for wasm64 the deploy's way |
 | `build_eastl.yml` | every PR | EASTL shadow-config build + no-fileio build (linux clang) |
 | `doc.yml` | `pull_request` and a `master` push, each touching `doc/**`, `daslib/**`, `skills/daslang/references/everything.md`, `src/builtin/**`, `modules/dasLLAMA/dasllama/**`, `modules/dasCrypto/**`, `modules/dasHV/**`, `modules/dasImgui/**`, `modules/dasVulkan/**`, `modules/dasAudio/audio/**`, `modules/dasAudio/strudel/**`, `modules/dasGLTF/gltf/**`, `modules/dasOPENAI/openai/**`, `modules/dasPEG/peg/**`, `modules/dasPUGIXML/pugixml/**`, `modules/dasSpirv/spirv/**`, or `modules/dasStbImage/stbimage/**`; `release: prereleased` of a daslang tag (a `dasllama-*` tag runs nothing) | the doc gates |
 | `playground-e2e.yml` | `pull_request` and a non-`master` branch push, each touching `site/**`, `web/examples/ui/**`, `utils/internal/bench-stand/site/**`, or the workflow file itself; `workflow_dispatch` | `playwright`: the `site/tests/playground` suite except the specs tagged `@wasm` (`nightly_playground.yml` runs those), against a staged `_site` - section below |
@@ -509,7 +509,7 @@ Windows the same flag runs one process and changes nothing.
 
 ## wasm_build.yml
 
-`wasm_build`: emsdk build of `web/` (emsdk `latest`), then under the emsdk node
+`wasm_build`: emsdk build of `web/` (at the emsdk version the workflow pins), then under the emsdk node
 (`"$EMSDK_NODE"`, the system node may be older) two things - the `tests/language` suite
 through `web/test/dastest_wasm.js`, and the vecmath backend battery, which runs the same C++
 rows twice: `test_vecmath_native` on the wasm SIMD128 backend and `test_vecmath_scalar` on the
@@ -522,11 +522,21 @@ per-lane fallback it is checked against. Build both in `web/cmake_temp`
 "$EMSDK_NODE" --experimental-wasm-exnref output/tests/test_vecmath_scalar.js
 ```
 
-`wasm_cross`: cross-compiles utility mains to wasm32 via dasLLVM and runs them under
-wasmtime, emscripten **pinned to 5.0.3** (newer clang crashes on
-`utils/gen1-to-gen2/ds_parser.cpp` diagnostics). Mirror, either lane = that job's own emsdk
-commands verbatim, its version included (on Windows `EMSDK_PYTHON` must point at a python
->= 3.10, the emsdk-bundled one is older); for most changes let CI carry the lane.
+Mirror = that job's own emsdk commands verbatim, its version included (on Windows
+`EMSDK_PYTHON` must point at a python >= 3.10, the emsdk-bundled one is older); for most
+changes let CI carry the lane.
+
+`wasm_cross`: builds the cross-compile host with `web/build_wasm_host.sh`, then the
+`check_site_wasm` target - the site deploy's own script (`web/build_site_wasm.cmake`) in its
+gate mode - builds the four deployed games and storyteller for wasm64 and fails when one does
+not build. The deploy does not run on a pull request, so this job is where one learns that it
+breaks one of these five; the playground and the site's other wasm programs are built by the
+deploy alone. The job builds the programs and runs none.
+
+| CI step | Local mirror |
+|---|---|
+| Build the wasm cross-compile host | `HOST_CC=/usr/bin/clang HOST_CXX=/usr/bin/clang++ sh web/build_wasm_host.sh build`, before emsdk is activated and in a worktree of its own - it needs clang with libc++ and overwrites the tree's `bin/daslang` |
+| Build the site's wasm games and storyteller | with emsdk 5.0.7 active, `cmake --build build --target check_site_wasm`; one program alone is `bin/daslang utils/daspkg/main.das -- release wasm --root examples/games/<game> --out <dir>` once `build --wasm` has built the archives |
 
 ## build_eastl.yml
 

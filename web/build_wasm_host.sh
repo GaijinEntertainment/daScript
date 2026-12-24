@@ -12,8 +12,8 @@
 # pointer width (wasm64 => 64-bit host).
 #
 # Authority for these flags is .github/workflows/pages.yml, step
-# "Build: Daslang host (+ glfw/opengl shared modules)". Keep the two in
-# lockstep: if that step changes, change this script in the same commit.
+# "Configure the host", which also turns dasCrypto on for the docs build. Keep
+# the two in lockstep: if that step changes, change this script in the same commit.
 #
 # web/CMakeLists.txt only WARNS when the host compiler is not clang ("degraded
 # but builds"). This script refuses instead -- a silent degradation here is the
@@ -77,8 +77,8 @@ echo "build_wasm_host: $($HOST_CXX --version | head -1)"
 echo "build_wasm_host: libc++ OK; configuring $BUILD_DIR"
 
 # --- Configure ----------------------------------------------------------------
-# Verbatim from pages.yml's host step. NB: a `#` comment inside the `\`-continued
-# cmake call terminates it (exit 127) -- keep comments outside the call.
+# A `#` comment inside the `\`-continued cmake call terminates it (exit 127) --
+# keep comments outside the call.
 cmake --no-warn-unused-cli -B"./$BUILD_DIR" \
   -DCMAKE_BUILD_TYPE:STRING=Release \
   -DCMAKE_C_COMPILER="$HOST_CC" -DCMAKE_CXX_COMPILER="$HOST_CXX" \

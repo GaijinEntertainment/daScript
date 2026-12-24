@@ -197,45 +197,37 @@ jobs:
   ###########################################################
   wasm_cross:
   ###########################################################
-    # Cross-compile utility mains to wasm32 via dasLLVM and execute under
-    # wasmtime. Smoke-tests the runtime-linked cross-compile pipeline
-    # end-to-end (see modules/dasLLVM/README.md "Cross-compilation").
+    # The site deploy (pages.yml) builds these programs only after the merge, so this
+    # job is where a pull request fails on breaking one.
     needs: pre_job
     if: needs.pre_job.outputs.should_skip != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
     - name: "SCM Checkout"
       uses: actions/checkout@v4
 
     - uses: lukka/get-cmake@latest
 
+    - name: "Install OpenGL + libc++ dev libraries"
+      run: sudo bash ci/apt_install.sh libgl1-mesa-dev libglu1-mesa-dev xorg-dev libc++-dev libc++abi-dev ccache
+
     - name: Setup Emscripten
       uses: emscripten-core/setup-emsdk@v11
       with:
-        # 5.0.7 ships clang commit 7b58716d that crashes in
-        # TextDiagnostic::emitSnippetAndCaret on utils/gen1-to-gen2/ds_parser.cpp
-        # (std::length_error during diagnostic snippet rendering). 5.0.3 works.
-        version: '5.0.3'
+        # the deploy's pin (pages.yml)
+        version: '5.0.7'
 
-    - name: Setup Wasmtime
-      uses: bytecodealliance/actions/wasmtime/setup@v1
+    - uses: ./.github/actions/sccache-slot
       with:
-        version: "44.0.1"
+        mode: restore
+        key: sccache-pages-linux-Release
+        sccache-size: 1500M
+        ccache-size: 1500M
 
-    - name: "Install: graphics dev libs"
-      run: |
-        set -eux
-        # OpenGL + GLFW headers needed by dasGlfw (enabled by default in host
-        # cmake). Same set as extended_checks.yml.
-        sudo bash ci/apt_install.sh --no-install-recommends \
-          mesa-common-dev libglu1-mesa-dev libgl1-mesa-dev libglfw3-dev \
-          libx11-dev libxrandr-dev libxcursor-dev libxinerama-dev libxi-dev
+    - name: "Build the wasm cross-compile host"
+      # setup-emsdk puts its own clang first on PATH, so the host compiler is absolute
+      run: HOST_CC=/usr/bin/clang HOST_CXX=/usr/bin/clang++ sh web/build_wasm_host.sh build
 
-    - name: "Build + run cross-compiled wasm examples"
-      run: |
-        set -eux
-        cd web
-        mkdir -p cmake_temp && cd cmake_temp
-        emcmake cmake -DCMAKE_BUILD_TYPE=Release -DDAS_FLEX_BISON_DISABLED=ON -G Ninja ..
-        ninja run_wasm_examples
+    - name: "Build the site's wasm games and storyteller"
+      run: cmake --build ./build --target check_site_wasm

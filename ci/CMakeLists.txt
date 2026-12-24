@@ -19,7 +19,7 @@ das_lane_python(check_rpm_spec "Testing the rpm spec render" "ci/test_rpm_build.
 das_lane_python(check_deb_control "Testing the deb control render" "ci/test_deb_build.py")
 das_lane_python(check_manifest_render "Testing the Homebrew and scoop manifest render" "ci/test_render_manifests.py")
 das_lane_python(check_runner_info "Testing the runner info cache-size lines" "ci/test_runner_info.py")
-das_lane_python(check_cmake_helpers "Testing the test-list helpers of cmake/das_lane.cmake" "ci/test_cmake_helpers.py")
+das_lane_python(check_cmake_helpers "Testing the CMake helper scripts" "ci/test_cmake_helpers.py")
 das_lane_python(check_local_slot "Testing the self-hosted runner local cache slot" "ci/test_local_slot.py")
 das_lane_python(check_ninja_log_report "Testing the ninja log report" "ci/test_ninja_log_report.py")
 das_lane_python(check_tree_sitter_parse_sources "Testing the tree-sitter source parse selection"

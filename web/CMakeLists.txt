@@ -414,12 +414,6 @@ if(DAS_WASM_MEMORY64)
     endforeach()
 endif()
 
-# run_wasm_examples + stage_site_playground_wasm are defined UNCONDITIONALLY so a
-# non-memory64 web build (the wasm_cross CI lane invokes `ninja run_wasm_examples`)
-# doesn't hit "unknown target". When DAS_WASM_MEMORY64 is OFF the foreach above
-# registered nothing — `_wasm_run_cmds` is empty and all_wasm has no deps — so both
-# targets are no-ops (wasm32 cross-compile is unsupported; the real wasm64 compute
-# smoke runs in the memory64 build, driven by pages.yml / daspkg release wasm).
 if(DAS_WASMTIME)
     add_custom_target(run_wasm_examples
         ${_wasm_run_cmds}
