@@ -47,8 +47,9 @@ pass the seed lands.
 
 ## An int constant in a numeric operator (`ast_infer_type_op.cpp`) {#op2-int-promotion}
 
-A binary operator or a compound assignment whose sides differ in numeric type gets two
-promotion passes before the operator lookup, right operand first in each.
+A binary operator or a compound assignment whose sides differ in numeric type gets two promotion
+passes before the operator lookup, right operand first in each. A shift or a rotate promotes only
+the right operand, its count: `1u << N` is `uint`, and a runtime `int` count misses the lookup.
 
 The first pass moves only a literal: an `ExprConst` the parser marked `isConstLiteral`, or one
 infer-time folding built from such operands (`-1`, `(1 + 1)`). That keeps the type of a computed
@@ -71,9 +72,8 @@ lint, the LSP, MCP). The pass evaluates such an operand on a detached copy throu
 other side's type. The operand itself stays in the tree for the lint rules, and the program
 compiles under both profiles.
 
-That evaluation changes nothing in the tree, so it runs under `quietFolding`: a fold reported
-from it would mark the pass as changed, and a pair it cannot promote - a value out of the
-target's range - would restart inference on every pass.
+That evaluation changes nothing in the tree, so it runs under `quietFolding`: a reported fold would
+mark the pass as changed, and a pair whose value is out of range would restart inference each pass.
 
 ## `++` and `--` on a property (`ast_infer_type_op.cpp`) {#property-inc-dec}
 

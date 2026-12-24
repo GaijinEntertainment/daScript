@@ -92,6 +92,30 @@ def test_named_constant_range_error_is_at_the_use(t : T?) {
         "at the use: {issues}")
 }
 
+[test(description = "a mismatched shift suggests a cast of the count, a cast of the value when the value's type has no shift, and nothing when no cast helps; + suggests either cast")]
+def test_shift_mismatch_hint_is_a_cast_that_compiles(t : T?) {
+    let issues = compile_issues(
+        "{get_das_root()}/tests/typer_errors/_shift_type_mismatch.das").issues
+    t |> success(find(issues, "try the following\n\tu << uint(n)") >= 0,
+        "<< suggests a cast of the count: {issues}")
+    t |> success(find(issues, "int(u) << n") < 0, "<< suggests no cast of the value: {issues}")
+    t |> success(find(issues, "u >>> uint(n)") >= 0, ">>> suggests a cast of the count: {issues}")
+    t |> success(find(issues, "int(u) >>> n") < 0, ">>> suggests no cast of the value: {issues}")
+    t |> success(find(issues, "try one of the following\n\tu + uint(n)") >= 0,
+        "+ suggests a cast of the right side: {issues}")
+    t |> success(find(issues, "int(u) + n") >= 0, "+ suggests a cast of the left side: {issues}")
+    t |> success(find(issues, "u <<= uint(n)") >= 0, "<<= suggests a cast of the count: {issues}")
+    t |> success(find(issues, "try the following\n\tint(b) << n") >= 0,
+        "a uint8 value is cast to the count's type: {issues}")
+    t |> success(find(issues, "try the following\n\tint(f) >> n") >= 0,
+        "a float value is cast to the count's type: {issues}")
+    let broken = ["b << uint8(n)", "f >> float(n)", "b >>> uint8(f)", "float(b) >>> f",
+        "b <<= uint8(n)"]
+    for (hint in broken) {
+        t |> success(find(issues, hint) < 0, "{hint} does not compile: {issues}")
+    }
+}
+
 [test(description = "an [arch] annotation with a missing, empty, anchorless, doc-less, misnamed, non-string or doubled argument is reported with its own message")]
 def test_arch_citation_shape_errors(t : T?) {
     t |> run("[arch] with no citation") @(t : T?) {

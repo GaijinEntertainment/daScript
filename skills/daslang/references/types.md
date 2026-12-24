@@ -53,6 +53,8 @@ values, `=`, `:=`, compound assignment, either side of a binary operator, `retur
 arguments, parameter defaults, and `<-` do **not** promote - write `foo(1.0)`, never `foo(1)`.
 In a binary operator a literal adapts first - `-1`, `~1`, `(1 + 1)` count, since they are built
 from literals - so in `31 - clz(0xFF)` the `31` becomes uint and the result is uint.
+In a shift or rotate only the count adapts: with `let N = 5`, `1u << N` is uint. A scalar shifted
+by a runtime count of another type is an error - write `1u << uint(n)`.
 When neither side is a literal and no operator accepts the two types as written, an int or uint
 constant the compiler can evaluate - `int(2)`, a `typeinfo` result, a builtin called on
 constants - takes the other operand's type: `f *= int(2)`, `long_length(a) * typeinfo sizeof(T)`.

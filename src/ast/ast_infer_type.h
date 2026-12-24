@@ -921,6 +921,7 @@ namespace das {
 
         bool isLogicOperator(const string &op);
 
+        bool isShiftOperator(const string &op);
         bool isCommutativeOperator(const string &op);
 
         string flipCommutativeOperatorSide(const string &op);
