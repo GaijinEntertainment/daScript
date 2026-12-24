@@ -11,9 +11,11 @@ require ?cuda _cuda_mul_cells
 require daslib/cmp
 require strings
 require ?cuda dasllama/dasllama_cuda_mul
-require ?cuda dasllama/dasllama_gemm_schema   // dev_rows_bytes
+require dasllama/dasllama_gemm_schema   // dev_rows_bytes
+require dasllama/dasllama_gpu_planes
 
-// What the CUDA multiply picker answers on any box; `_cuda_mul_cells.das` runs each form it names on a card.
+// What the CUDA multiply picker answers on any box; `_cuda_mul_cells.das` runs each form it names on a card, and skips on a box with
+// none. The refusal by a row's width skips on a build with no CUDA.
 
 let private CARDS <- [CudPicks(), CudPicks(cores = 36l, fp4 = true, split_bytes = 32l), CudPicks(cores = 170l, fp4 = true, split_bytes = 256l), CudPicks(cores = 60l, use_bytes = 0l)]
 let private KERNELS <- [CudHas(), CudHas.bytes | CudHas.cores, CudHas.bytes | CudHas.bytes_sums, CudHas.bytes | CudHas.bytes_unsure, CudHas.fp4]
@@ -92,20 +94,24 @@ def test_wide_norm(t : T?) {
     }
 }
 
-[test(description = "Planes of one format lie side by side in their block, each on a 16-byte line, and none over another")]
+[test(description = "Planes of one format lie side by side, each on a 16-byte line and none over another, and a slab is cut only between planes")]
 def test_plane_places(t : T?) {
-    static_if (typeinfo builtin_module_exists(cuda)) {
-        var sizes : array<tuple<fmt : KqFmt; d : int64; n : int64>>
-        for (d in [3l, 100l, 64l]) {
-            sizes |> push_from([for (f in cud_formats()); (fmt = f, d = d, n = 512l)])
-        }
-        let lay <- lay_cud_planes(sizes)
-        var spans : array<tuple<at : uint64; bytes : uint64>>
+    var sizes : array<tuple<fmt : KqFmt; d : int64; n : int64>>
+    for (d in [3l, 100l, 64l]) {
+        sizes |> push_from([for (f in dev_formats()); (fmt = f, d = d, n = 512l)])
+    }
+    for (most in [~0ul, 65536ul, 1ul]) {
+        let lay <- lay_dev_planes(sizes, most)
+        var inscope spans : array<tuple<at : uint64; bytes : uint64>>
         spans |> reserve(length(lay.planes) * 2)
         for (p in lay.planes) {
             let bytes = dev_rows_bytes(p.fmt, p.n, p.d)
             spans |> push((at = p.quants, bytes = uint64(bytes.q)))
             spans |> push((at = p.scales, bytes = uint64(bytes.s)))
+            let start = lay.slabs[p.slab]
+            let end = start + slab_bytes(lay, p.slab)
+            t |> success(start % 256ul == 0ul && p.quants >= start && p.quants + uint64(bytes.q) <= end && p.scales >= start && p.scales + uint64(bytes.s) <= end,
+                "slabs of {int64(most)}: a plane of {p.fmt} is all in slab {p.slab}")
         }
         sort(spans) <| cmp_by(_.at)
         var end = 0ul
@@ -114,10 +120,13 @@ def test_plane_places(t : T?) {
             end = s.at + s.bytes
         }
         t |> success(lay.bytes >= end)
-        let q <- [for (p in lay.planes); int64(p.quants); where p.fmt == KqFmt.q8]
+        t |> equal(length(lay.slabs) == 1, most == ~0ul)
+        if (most == 1ul) {
+            t |> equal(length(lay.slabs), length(sizes), "a plane too big for a slab has one of its own")
+        }
+        continue if (most != ~0ul)
+        var inscope q <- [for (p in lay.planes); int64(p.quants); where p.fmt == KqFmt.q8]
         t |> equal(q, [0l, 4096l, 57344l])                      // 48 blocks, then 1600: whole 128s of 32 bytes each
-    } else {
-        t->skip("a build with no CUDA")
     }
 }
 

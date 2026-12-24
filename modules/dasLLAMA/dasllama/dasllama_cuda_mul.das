@@ -5,21 +5,16 @@ options _dasllama_internal = true
 module dasllama_cuda_mul shared public
 
 require dasllama/dasllama_lint public
-require dasllama/dasllama_convert   // kq_transcode_units
 require dasllama/dasllama_cuda_classes public
 require dasllama/dasllama_cuda_classes_rows public
 require dasllama/dasllama_cuda_common public
 require dasllama/dasllama_cuda_pick public
+require dasllama/dasllama_gpu_planes public
 require dasllama/dasllama_env   // g_env_vulkan: the card's knobs
 require dasllama/dasllama_gemm_schema   // the device blocks of a format
-require dasllama/dasllama_gguf   // kq_disk_bytes
 require dasllama/dasllama_gpu_knee
 require dasllama/dasllama_kqformat
-require dasllama/dasllama_layout   // kq_gather_rows_dev
-require dasllama/dasllama_math   // reserve_resize
-require dasllama/dasllama_mint_only public
-require dasllama/dasllama_par
-require daslib/math_bits
+require dasllama/dasllama_gpu_tier   // RDEC_AR_MAX_DIM
 require math
 
 //! A CUDA driver's weights on the card, and the multiply every driver runs over them. A `CudKit` is the caller's, for the one stream
@@ -27,8 +22,8 @@ require math
 //! know a format:
 //!
 //!     var k <- make_cud_kit(2048l)                                // the card, its kernels, the rows of a prefill window
-//!     let lay <- lay_cud_planes(sizes)                            // where each plane goes in one block of lay.bytes
-//!     bake_cud_plane(f, disk, d, n, quants, scales)               // a GGUF tensor as the card reads it
+//!     let lay <- lay_dev_planes(sizes, ~0ul)                      // where each plane goes in one block of lay.bytes
+//!     bake_dev_plane(f, disk, d, n, quants, scales)               // a GGUF tensor as the card reads it
 //!     put_cud_plane(k, w, quants, scales)
 //!     let m = cud_mul(k, n, [(w = q, d = 1024l), (w = v, d = 256l)])          // planes that multiply one x, at load
 //!     land_cud_kit(k)                                             // after the last of them
@@ -40,119 +35,16 @@ require math
 //!
 //! A new format is a `kq_desc` row and its kernels in the ladders of `dasllama_cuda_classes`.
 
-//! the rows of one pass: a decode step's, a stream each, or a prefill window's
-struct CudRun {
-    rows : int64
-    step : bool
-}
-
-def step_rows(rows : int64) : CudRun => CudRun(rows = rows, step = true)
-def window_rows(rows : int64) : CudRun => CudRun(rows = rows)
-
-//! the rows a window's buffers have room for
-def padded_rows(rows : int64) : int64 => (rows + WINDOW_PAD - 1l) / WINDOW_PAD * WINDOW_PAD
-
-//! a weight plane on the card, `d` rows of `n` values
-struct CudPlane {
-    fmt : KqFmt
-    d : int64
-    n : int64
-    quants : uint64
-    scales : uint64
-}
-
-let private LINE = 256ul
-let private LINE_BLOCKS = 128l          //!< a plane starts on a whole one of these, so both its addresses are on the kernels' widest load
-
-def private lined(bytes : uint64) : uint64 => bytes + LINE - 1ul & ~(LINE - 1ul)
-
-//! where planes go in one block of card memory, their addresses from its start
-struct CudLayout {
-    planes : array<CudPlane>
-    bytes : uint64
-}
-
-//! places for planes of `sizes`, those of one format side by side: a step multiplies neighbours in one launch
-def lay_cud_planes(sizes : array<tuple<fmt : KqFmt; d : int64; n : int64>>) : CudLayout {
-    var lay = CudLayout()
-    lay.planes |> resize(length(sizes))
-    for (f in cud_formats()) {
-        let b = dev_block_bytes(f)
-        var blocks = 0l
-        for (s, p in sizes, lay.planes) {
-            continue if (s.fmt != f)
-            p = CudPlane(fmt = f, d = s.d, n = s.n, quants = lay.bytes + uint64(blocks * b.qsb), scales = uint64(dev_scale_off(b, blocks)))
-            blocks += (kq_blocks_for(s.n, s.d, f) + LINE_BLOCKS - 1l) / LINE_BLOCKS * LINE_BLOCKS
-        }
-        let scales_at = lay.bytes + lined(uint64(blocks * b.qsb))
-        for (p in lay.planes) {
-            p.scales += p.fmt == f && p.n != 0l ? scales_at : 0ul
-        }
-        lay.bytes = scales_at + lined(uint64(dev_scale_bytes(b, blocks)))
-    }
-    return <- lay
-}
-
 //! the plane, `base` bytes further
-def at_base(p : CudPlane; base : uint64) : CudPlane {
+def at_base(p : DevPlane; base : uint64) : DevPlane {
     var q = p
     q.quants += base
     q.scales += base
     return q
 }
 
-//! the formats the card's kernels multiply
-def cud_formats : array<KqFmt> => <- [for (slot in range(KQ_FMT_COUNT)); kq_fmt_of_slot(slot); where cud_serves(kq_fmt_of_slot(slot))]
-
-def cud_serves(f : KqFmt) : bool => f != KqFmt.mx4 && !kq_mlx_affine(f)
-
-//! a GGUF tensor's blocks at `disk`, `d` rows of `n` values, as the card reads them, on the job threads where there are any. `scale`
-//! is the file's own factor for the whole tensor: an NVFP4 plane alone has a place for one
-[mint_only(root = true, description = "this bakes a GGUF tensor's blocks into a CUDA weight plane")]
-def bake_cud_plane(f : KqFmt; disk : uint8 const?; d, n : int64; var quants, scales : array<uint8>; scale : float = 1.0) {
-    if (scale != 1.0 && f != KqFmt.nv4) {
-        panic("dasLLAMA cuda: a {f} plane has no place for a tensor's own scale")
-    }
-    let bytes = dev_rows_bytes(f, n, d)
-    let b = dev_block_bytes(f)
-    let sb = kq_sb(f)                   // a superblock's rows are laid out once more, in the card's order
-    let units = d * n / kq_group_elems(f)
-    let from = kq_disk_bytes(f, kq_group_elems(f))
-    let q = b.sgroup * (sb ? kq_qsb(f) : b.qsb)
-    let s = sb ? kq_sbytes(f, b.sgroup) : b.ssb
-    quants |> reserve_resize(bytes.q)
-    scales |> reserve_resize(bytes.s)
-    var inscope file_quants, file_scales : array<uint8>
-    file_quants |> reserve_resize(sb ? units * q : 0l)
-    file_scales |> reserve_resize(sb ? units * s : 0l)
-    unsafe {
-        var qp = sb ? addr(file_quants[0]) : addr(quants[0])
-        var sp = sb ? addr(file_scales[0]) : addr(scales[0])
-        let piece = 1024l
-        let pieces = int((units + piece - 1l) / piece)
-        maybe_parallel_for(0, pieces, is_job_que_available() ? min(pieces, 64) : 1) $(p0, p1) {
-            unsafe {
-                let u0 = int64(p0) * piece
-                let u1 = min(int64(p1) * piece, units)
-                if (f == KqFmt.q8) {
-                    for (u in range64(u0, u1)) {
-                        memcpy(sp + u * s, disk + u * from, s)
-                        memcpy(qp + u * q, disk + u * from + s, q)
-                    }
-                } else {
-                    kq_transcode_units(f, disk, qp, sp, u0, u1, from, q, s)
-                }
-            }
-        }
-        if (sb) {
-            let factor <- [float_bits_to_uint(scale)]
-            kq_gather_rows_dev(f, addr<uint8 const?>(file_quants[0]), addr<uint8 const?>(file_scales[0]), n, d, d, quants, scales, 0l, 0l, factor)
-        }
-    }
-}
-
 //! a baked plane's bytes onto the card
-def put_cud_plane(k : CudKit; w : CudPlane; quants, scales : uint8 const?) : bool {
+def put_cud_plane(k : CudKit; w : DevPlane; quants, scales : uint8 const?) : bool {
     let bytes = dev_rows_bytes(w.fmt, w.n, w.d)
     unsafe {
         return (cuda_memcpy_htod(w.quants, reinterpret<void?>(quants), uint64(bytes.q), k.stream)
@@ -224,66 +116,25 @@ def land_cud_kit(var k : CudKit) : string {
 //! each `piece` of its output rows; 0 pieces = a launch each
 struct CudMul {
     n : int64
-    planes : array<CudPlane>
+    planes : array<DevPlane>
     pieces : int64
     piece : int64
     first : int
     pairs : int64
 }
 
-let private PIECES_MOST = 16l
-
-def private common_rows(planes : array<CudPlane>) : int64 {
-    var a = planes[0].d
-    for (p in planes) {
-        var b = p.d
-        while (b != 0l) {
-            let rest = a % b
-            a = b
-            b = rest
-        }
-    }
-    return a
-}
-
-//! the blocks from `from` to `to`, one block of card memory holding both; -1 = no launch reaches one from the other
-def private blocks_between(from, to : CudPlane) : int64 {
-    return -1l if (to.fmt != from.fmt || to.quants < from.quants || to.scales < from.scales)
-    let b = dev_block_bytes(from.fmt)
-    let blocks = int64(to.quants - from.quants) / b.qsb
-    return (blocks * b.qsb == int64(to.quants - from.quants) && blocks % b.sgroup == 0l && blocks < 1l << 32l
-        && uint64(dev_scale_off(b, blocks)) == to.scales - from.scales) ? blocks : -1l
-}
-
 def private join_planes(var k : CudKit; var m : CudMul) {
-    return if (length(m.planes) < 2)
-    let piece = common_rows(m.planes)
-    var rows = 0l
-    var first = 0
-    for (p, i in m.planes, count()) {
-        rows += p.d
-        first = p.quants < m.planes[first].quants ? i : first
-    }
-    return if (rows / piece > PIECES_MOST)
-    var pairs : array<uint>
-    pairs |> reserve(rows / piece * 2l + 2l)
-    for (p in m.planes) {
-        let at = blocks_between(m.planes[first], p)
-        return if (at < 0l)
-        for (i in range64(p.d / piece)) {
-            pairs |> push(uint(at + kq_blocks_for(m.n, i * piece, p.fmt)))
-            pairs |> push(0u)
-        }
-    }
-    pairs |> resize((long_length(pairs) + 3l) / 4l * 4l)
-    m.pieces = rows / piece
-    m.piece = piece
-    m.first = first
+    var inscope j <- join_dev_planes(m.planes)
+    return if (empty(j.pairs))
+    m.pieces = long_length(j.pairs) / 2l
+    m.piece = j.piece
+    m.first = j.first
     m.pairs = long_length(k.words)
-    k.words |> push_from(pairs)
+    j.pairs |> resize((long_length(j.pairs) + 3l) / 4l * 4l)
+    k.words |> push_from(j.pairs)
 }
 
-def cud_ask(f : KqFmt; d, n : int64; run : CudRun) : CudAsk {
+def cud_ask(f : KqFmt; d, n : int64; run : MulRun) : CudAsk {
     var has : CudHas
     has.cores = cud_rows_mma_stamped(int(f))
     has.fp4 = f == KqFmt.nv4
@@ -293,21 +144,10 @@ def cud_ask(f : KqFmt; d, n : int64; run : CudRun) : CudAsk {
     return CudAsk(fmt = f, has = has, d = d, n = n, rows = run.rows, step = run.step)
 }
 
-def plan_of(k : CudKit; p : CudPlane; run : CudRun) : CudPlan => pick_cud_mul(cud_ask(p.fmt, p.d, p.n, run), k.box)
-
-//! the runs of up to `most.rows` whose plans differ: every step, and a window at each whole tile and under one
-def private each_run(most : CudRun; blk : block<(run : CudRun) : void>) {
-    let grain = most.step ? 1l : 32l
-    for (i in range64(1l, (most.rows + grain - 1l) / grain + 1l)) {
-        invoke(blk, CudRun(rows = i * grain, step = most.step))
-        if (!most.step && i == 1l) {
-            invoke(blk, window_rows(1l))
-        }
-    }
-}
+def plan_of(k : CudKit; p : DevPlane; run : MulRun) : CudPlan => pick_cud_mul(cud_ask(p.fmt, p.d, p.n, run), k.box)
 
 //! made at load, before `land_cud_kit`
-def cud_mul(var k : CudKit; planes : array<CudPlane>) : CudMul {
+def cud_mul(var k : CudKit; planes : array<DevPlane>) : CudMul {
     var m = CudMul(n = planes[0].n, planes := planes)
     join_planes(k, m)
     each_run(window_rows(k.window)) $(run) {
@@ -319,7 +159,7 @@ def cud_mul(var k : CudKit; planes : array<CudPlane>) : CudMul {
 }
 
 //! the forms of x the planes read
-def mul_forms(k : CudKit; m : CudMul; run : CudRun) : CudForms {
+def mul_forms(k : CudKit; m : CudMul; run : MulRun) : CudForms {
     var forms : CudForms
     for (p in m.planes) {
         forms |= plan_of(k, p, run).x
@@ -328,7 +168,7 @@ def mul_forms(k : CudKit; m : CudMul; run : CudRun) : CudForms {
 }
 
 //! the forms of x any pass of up to `most.rows` reads
-def mul_forms_most(k : CudKit; m : CudMul; most : CudRun) : CudForms {
+def mul_forms_most(k : CudKit; m : CudMul; most : MulRun) : CudForms {
     var forms : CudForms
     each_run(most) $(run) {
         forms |= mul_forms(k, m, run)
@@ -350,7 +190,7 @@ def mul_scratch(k : CudKit; m : CudMul) : uint64 {
 //! "" = there is a kernel for every plane, a step of up to `step` rows and any window
 def refuse_mul(k : CudKit; m : CudMul; step : int64) : string {
     for (p in m.planes) {
-        if (!cud_serves(p.fmt)) return "no CUDA kernels multiply {p.fmt} weights"
+        if (!dev_serves(p.fmt)) return "no CUDA kernels multiply {p.fmt} weights"
         if (plan_of(k, p, step_rows(step)).form == CudForm.none) return "no CUDA kernel multiplies {step} rows of {p.n} values"
         if (plan_of(k, p, window_rows(k.window)).form == CudForm.none) return "no CUDA kernel multiplies a prompt's rows of {p.n} values"
     }
@@ -373,7 +213,7 @@ def note_missing(var gaps : table<KqFmt; CudHas>; k : CudKit; m : CudMul; step :
 //! what a model goes the slow way for, a line each
 def missing_lines(gaps : table<KqFmt; CudHas>) : array<string> {
     var out : array<string>
-    for (f in cud_formats()) {
+    for (f in dev_formats()) {
         out |> push_from([for (why in cud_missing_words(gaps?[f] ?? CudHas())); "{f}: {why}"])
     }
     return <- out
@@ -403,7 +243,7 @@ struct CudBump {
 
 def take(var b : CudBump; bytes : uint64) : uint64 {
     let at = b.base + b.bytes
-    b.bytes += lined(bytes)
+    b.bytes += image_line(bytes)
     return at
 }
 
@@ -453,7 +293,7 @@ def take_x(var b : CudBump; rows, n : int64; forms : CudForms) : CudX {
 }
 
 //! x's floats into its other `forms`
-def convert_rows(var s : void?; x : CudX; forms : CudForms; n : int64; run : CudRun) {
+def convert_rows(var s : void?; x : CudX; forms : CudForms; n : int64; run : MulRun) {
     let values = run.rows * n
     if (forms.half) {
         enc_tower_clamp_cvt_cls(s, fixed_array(x.floats, x.half), gk_f16_rows_args(uint(values)), rq_wgs(false, values))
@@ -506,7 +346,7 @@ def private norm_one_row(var s : void?; x, more, norm : uint64; pc : GkAddRmsArg
 
 //! The rows at `x` take those at `more` onto them (0 = nothing), and their root-mean-square norm under the weights at `norm` goes
 //! `to` each of `forms`
-def norm_rows(var s : void?; x, more, norm : uint64; n : int64; run : CudRun; eps : float; forms : CudForms; to : CudX) {
+def norm_rows(var s : void?; x, more, norm : uint64; n : int64; run : MulRun; eps : float; forms : CudForms; to : CudX) {
     panic("dasLLAMA cuda: {refuse_norm(n)}") if (n > RDEC_AR_MAX_DIM)
     var pc = GkAddRmsArgs(dim = uint(n), add_on = more != 0ul ? 1u : 0u, eps = eps, ascale = 1.0)
     var from = more != 0ul ? more : x
@@ -538,7 +378,7 @@ def norm_rows(var s : void?; x, more, norm : uint64; n : int64; run : CudRun; ep
 }
 
 //! act(gate) * up, `n` values a row, `to` each of `forms`; `act` an `ACT_*` code
-def gate_rows(var s : void?; gate, up : uint64; act : uint; n : int64; run : CudRun; forms : CudForms; to : CudX) {
+def gate_rows(var s : void?; gate, up : uint64; act : uint; n : int64; run : MulRun; forms : CudForms; to : CudX) {
     verify(!forms.floats, "gate_rows: no kernel stores a gated row as floats")
     let values = run.rows * n
     if (forms.half) {
@@ -575,7 +415,7 @@ struct CudY {
     stride : int64                  //!< floats from one row to the next; a window's is the plane's `d`
 }
 
-def private step_launch(var s : void?; form : CudForm; w : CudPlane; pairs, pieces, piece : int64; k : CudKit; run : CudRun; x : CudX; y : CudY) {
+def private step_launch(var s : void?; form : CudForm; w : DevPlane; pairs, pieces, piece : int64; k : CudKit; run : MulRun; x : CudX; y : CudY) {
     let sb = kq_sb(w.fmt)
     let quants = sb ? x.q8k : x.q8
     let scales = sb ? x.q8k_scales : x.q8_scales
@@ -593,7 +433,7 @@ def private reduce_ways(var s : void?; p : CudPlan; d : int64; scratch, y : uint
     enc_splitk_reduce_cls(s, fixed_array(scratch, y), SkRedArgs(nelem = uint(p.rows * d), k = uint(p.ways)), splitk_reduce_wgs(p.rows * d))
 }
 
-def private window_launch(var s : void?; k : CudKit; p : CudPlan; w : CudPlane; x : CudX; y, scratch : uint64) {
+def private window_launch(var s : void?; k : CudKit; p : CudPlan; w : DevPlane; x : CudX; y, scratch : uint64) {
     let f = int(w.fmt)
     if (p.form == CudForm.tiles) {
         let record = tile_record(p.rows)
@@ -627,7 +467,7 @@ def private side_by_side(m : CudMul; ys : array<CudY>) : bool {
 
 //! Every plane of `m` times the rows of `x`, `ys[i]` the output of plane i. A window writes whole tiles: `y` has room for
 //! `padded_rows`. `scratch` holds `mul_scratch(k, m)` bytes, and is free after the call for the next
-def run_mul(var s : void?; k : CudKit; m : CudMul; run : CudRun; x : CudX; ys : array<CudY>; scratch : uint64) {
+def run_mul(var s : void?; k : CudKit; m : CudMul; run : MulRun; x : CudX; ys : array<CudY>; scratch : uint64) {
     if (run.step && m.pieces != 0l && side_by_side(m, ys)) {
         let w & = unsafe(m.planes[m.first])
         step_launch(s, plan_of(k, w, run).form, w, m.pairs, m.pieces, m.piece, k, run, x, ys[0])
@@ -648,7 +488,7 @@ def run_mul(var s : void?; k : CudKit; m : CudMul; run : CudRun; x : CudX; ys : 
 
 //! `gated`'s two planes, the gate's and the up's, times the rows of `x`, and act(gate) * up `to` each of `forms`: one launch where
 //! there is a kernel for it, else the products land at `gate` and `up`, a row's side by side in a step's one row
-def run_gated(var s : void?; k : CudKit; gated : CudMul; act : uint; run : CudRun; x : CudX; gate, up : uint64; forms : CudForms; to : CudX; scratch : uint64) {
+def run_gated(var s : void?; k : CudKit; gated : CudMul; act : uint; run : MulRun; x : CudX; gate, up : uint64; forms : CudForms; to : CudX; scratch : uint64) {
     let g & = unsafe(gated.planes[0])
     let u & = unsafe(gated.planes[1])
     let form = plan_of(k, g, run).form
@@ -663,7 +503,7 @@ def run_gated(var s : void?; k : CudKit; gated : CudMul; act : uint; run : CudRu
 
 //! The rows of `v` times `m`'s one plane, onto the rows at `x`, then `x` normed under `norm` `to` each of `forms`; the product is
 //! left at `y`
-def run_mul_onto(var s : void?; k : CudKit; m : CudMul; run : CudRun; v : CudX; y, x, norm : uint64; eps : float; forms : CudForms; to : CudX; scratch : uint64) {
+def run_mul_onto(var s : void?; k : CudKit; m : CudMul; run : MulRun; v : CudX; y, x, norm : uint64; eps : float; forms : CudForms; to : CudX; scratch : uint64) {
     let w & = unsafe(m.planes[0])
     if (run.step && run.rows == 1l && w.fmt == KqFmt.q8 && forms == CudForms.q8) {
         panic("dasLLAMA cuda: a kit's residual step runs on the kit's own stream: its workgroups count themselves in one place") if (s != k.stream)
@@ -676,6 +516,6 @@ def run_mul_onto(var s : void?; k : CudKit; m : CudMul; run : CudRun; v : CudX; 
 }
 
 //! `rows` rows of the token table `w` by the ids at `tok`, as floats at `x`, each value times `scale`
-def table_rows(var s : void?; w : CudPlane; tok, x : uint64; rows : int64; scale : float = 1.0) {
+def table_rows(var s : void?; w : DevPlane; tok, x : uint64; rows : int64; scale : float = 1.0) {
     cud_emb_enc(int(w.fmt), s, w.quants, w.scales, tok, x, x, rows, w.n, 0l, scale)
 }

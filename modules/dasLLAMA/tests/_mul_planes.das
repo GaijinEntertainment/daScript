@@ -7,6 +7,7 @@ module _mul_planes shared public
 
 require _compares   // nan_wide_diff
 require dasllama/dasllama_gguf
+require dasllama/dasllama_gpu_planes public
 require dasllama/dasllama_kqformat
 require daslib/f16_cvt
 require math
@@ -101,4 +102,103 @@ def worst(w : array<float>; d, n : int64; x : array<float>; rows, stride : int64
         }
     }
     return far
+}
+
+//! `rows` rows of x times `d` rows of `n` weights
+def mul_floats(w : array<float>; d, n : int64; x : array<float>; rows : int64) : array<float> {
+    var y : array<float>
+    y |> resize(rows * d)
+    for (r in range64(rows)) {
+        for (i in range64(d)) {
+            var sum = 0.0
+            for (j in range64(n)) {
+                sum += w[i * n + j] * x[r * n + j]
+            }
+            y[r * d + i] = sum
+        }
+    }
+    return <- y
+}
+
+//! rows of x over their root mean square, times `norm`
+def normed(x, norm : array<float>; n, rows : int64; eps : float) : array<float> {
+    var y : array<float>
+    y |> resize(rows * n)
+    for (r in range64(rows)) {
+        var sq = 0.0
+        for (i in range64(n)) {
+            sq += x[r * n + i] * x[r * n + i]
+        }
+        let inv = 1.0 / sqrt(sq / float(n) + eps)
+        for (i in range64(n)) {
+            y[r * n + i] = x[r * n + i] * inv * norm[i]
+        }
+    }
+    return <- y
+}
+
+//! the size of the difference over the size of what it should be
+def off_by(got, want : array<float>) : float {
+    var diff, size = 0.0
+    for (g, w in got, want) {
+        diff += (g - w) * (g - w)
+        size += w * w
+    }
+    return sqrt(diff / size)
+}
+
+//! What two turns of a feed-forward block come to on the CPU: `x` takes `more`, then the first turn's product; `y` is the second's.
+//! A turn norms x under `norm`, multiplies it by `into`'s gate and up, and by `back` what silu(gate) * up is
+def ffn_twice(into : array<FileBlocks>; back : FileBlocks; var x : array<float>; more, norm : array<float>; dim, hidden, rows : int64; eps : float; var y : array<float>) {
+    for (v, m in x, more) {
+        v += m
+    }
+    for (turn in range(2)) {
+        var inscope rows_in <- normed(x, norm, dim, rows, eps)
+        var inscope gate <- mul_floats(into[0].w, hidden, dim, rows_in, rows)
+        var inscope up <- mul_floats(into[1].w, hidden, dim, rows_in, rows)
+        for (a, u in gate, up) {
+            a = a / (1.0 + exp(-a)) * u
+        }
+        delete y
+        y <- mul_floats(back.w, dim, hidden, gate, rows)
+        if (turn == 0) {
+            for (v, m in x, y) {
+                v += m
+            }
+        }
+    }
+}
+
+//! `random_blocks` baked as a discrete card reads them: the tensor's scale is 0.75 where the format has a place for one, and in the floats
+struct BakedPlane {
+    file : FileBlocks
+    @exact_size quants : array<uint8>
+    @exact_size scales : array<uint8>
+}
+
+def baked_plane(p : DevPlane; salt : uint) : BakedPlane {
+    var b = BakedPlane(file <- random_blocks(p.fmt, p.d, p.n, salt))
+    let scale = p.fmt == KqFmt.nv4 ? 0.75 : 1.0
+    for (v in b.file.w) {
+        v *= scale
+    }
+    bake_dev_plane(p.fmt, unsafe(addr<uint8 const?>(b.file.disk[0])), p.d, p.n, b.quants, b.scales, scale)
+    return <- b
+}
+
+let TABLE_IDS = fixed_array(5u, 63u, 0u, 5u)        //!< the token rows a table's cell asks for
+let TABLE_SCALE = 2.0
+
+//! how far the rows a card read off a table are from the file's at `TABLE_IDS`, over the largest of them; `shift` = the ids are off by so many
+def table_miss(got, w : array<float>; n : int64; shift : int64 = 0l) : float {
+    var far, top = 0.0
+    for (id, r in TABLE_IDS, count()) {
+        for (i in range64(n)) {
+            let want = w[(int64(id) + shift) * n + i] * TABLE_SCALE
+            far = max(far, nan_wide_diff(got[int64(r) * n + i], want))
+            top = max(top, abs(want))
+        }
+    }
+    return far / top
 }

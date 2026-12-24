@@ -6,6 +6,7 @@ module dasllama_cuda_pick shared public
 
 require dasllama/dasllama_lint public
 require dasllama/dasllama_gpu_knee   // the split rules the box's races price
+require dasllama/dasllama_gpu_planes   // WINDOW_PAD
 require dasllama/dasllama_kqformat
 
 //! Which kernel multiplies a weight plane by some rows on an NVIDIA card: y = W * x. Arithmetic alone - no device, no model. The
@@ -78,7 +79,6 @@ struct CudPlan {
     missing : CudHas                //!< the kernels this plan would have named, and there is none: it is a slower way
 }
 
-let WINDOW_PAD = 128l               //!< a window's rows are padded to whole ones of these at the most
 let private BYTES_SPAN = 256l        //!< the values a tensor core tile takes a step: a way sums whole ones
 let private STEP_MOST = 64l         //!< the most rows of a step
 
@@ -178,7 +178,7 @@ def private pick_window(a : CudAsk; box : CudPicks; var p : CudPlan) {
 //! the plan of one multiply; `CudForm.none` = nothing serves it
 def pick_cud_mul(a : CudAsk; box : CudPicks) : CudPlan {
     var p = CudPlan(fmt = a.fmt, rows = a.rows)
-    return p if (a.rows < 1l || a.d < 1l || a.n < 1l || a.n % (a.step ? kq_group_elems(a.fmt) : 256l) != 0l || a.fmt == KqFmt.mx4 || kq_mlx_affine(a.fmt))
+    return p if (a.rows < 1l || a.d < 1l || a.n < 1l || a.n % (a.step ? kq_group_elems(a.fmt) : 256l) != 0l || !dev_serves(a.fmt))
     if (!a.step) {
         pick_window(a, box, p)
     } elif (a.rows <= STEP_MOST) {

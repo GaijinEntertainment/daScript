@@ -111,7 +111,7 @@ class Qwen35Cuda : LlmModel {
     said : Qwen35CudaText?
     book : SlotBook = SlotBook()
     layers : array<LayerMuls>
-    table_in : CudPlane
+    table_in : DevPlane
     table_out : CudMul = CudMul()
     out_norm : uint64
     weights : uint64
@@ -207,7 +207,7 @@ class Qwen35Cuda : LlmModel {
     def const row_at(slot, nth, row : int64) : uint64 =>
         rows_at + (slot < 0l ? uint64(plan.streams) * slot_bytes() : uint64(slot) * slot_bytes()) + uint64(nth * (slot < 0l ? plan.extra_tokens : plan.ctx) + row) * row_bytes(shape)
 
-    def const plane(i : int) : CudPlane => cud_plane_at(file.weights, weights, i)
+    def const plane(i : int) : DevPlane => cud_plane_at(file.weights, weights, i)
     def const norm(i : int) : uint64 => cud_norm_at(file.weights, weights, i)
 
     def const slot_bytes : uint64 => 2ul * uint64(layers_of(file, false)) * uint64(plan.ctx) * row_bytes(shape)
@@ -229,7 +229,7 @@ class Qwen35Cuda : LlmModel {
     // ===== a layer =====
 
     //! the forms of its normed rows layer `l` reads
-    def const forms_in(l : int64; run : CudRun) : CudForms {
+    def const forms_in(l : int64; run : MulRun) : CudForms {
         let y & = unsafe(layers[l])
         var forms = mul_forms(k, y.ins, run)
         if (y.f32_gates != 0ul) {
@@ -241,7 +241,7 @@ class Qwen35Cuda : LlmModel {
     }
 
     //! the rows of `p.att` through layer `l`'s output weights and its feed-forward, each onto x; x's norm under `norm` lands in `forms`
-    def rest(l : int64; p : PassSpans; run : CudRun; norm : uint64; forms : CudForms) {
+    def rest(l : int64; p : PassSpans; run : MulRun; norm : uint64; forms : CudForms) {
         let y & = unsafe(layers[l])
         run_mul_onto(s, k, y.out, run, p.att, p.y, p.x, y.ffn_norm, shape.eps, mul_forms(k, y.gated, run), p.normed, muls)
         let hidden = mul_forms(k, y.down, run)
@@ -257,7 +257,7 @@ class Qwen35Cuda : LlmModel {
     }
 
     //! a deltanet's decay and write gates off its normed rows, into `floats`
-    def gates(l : int64; p : PassSpans; run : CudRun) {
+    def gates(l : int64; p : PassSpans; run : MulRun) {
         let y & = unsafe(layers[l])
         let nvh = uint(shape.value_heads)
         let first = y.decay_first ? DECAY_AT : WRITE_AT
@@ -347,7 +347,7 @@ class Qwen35Cuda : LlmModel {
     }
 
     //! layer `l`'s Q, K and V rows normed and roped, K and V into their streams' planes
-    def window_qkv(l : int64; run : CudRun) {
+    def window_qkv(l : int64; run : MulRun) {
         let y & = unsafe(layers[l])
         let kvd = kv_dim(shape)
         let values = w.keys + uint64(padded_rows(WINDOW) * kvd) * 4ul
@@ -374,7 +374,7 @@ class Qwen35Cuda : LlmModel {
     }
 
     //! deltanet `l` over a window: each segment's rows take its stream's state on from row to row, the gated rows go to `w.att`
-    def window_deltanet(l : int64; run : CudRun) {
+    def window_deltanet(l : int64; run : MulRun) {
         let y & = unsafe(layers[l])
         let cd = conv_dim(shape)
         let di = value_dim(shape)
@@ -515,7 +515,7 @@ class Qwen35Cuda : LlmModel {
     }
 
     //! the step's launches, as the graph captured of a step like it; the first of all runs as it is, which loads every kernel
-    def launch_step(run : CudRun; logits, greedy : bool; pieces : KeyPieces) {
+    def launch_step(run : MulRun; logits, greedy : bool; pieces : KeyPieces) {
         if (!warm || cud_launch_timing_on()) {
             step_launches(run, logits, greedy, pieces)
             warm = true
@@ -530,7 +530,7 @@ class Qwen35Cuda : LlmModel {
         sent(cuda_graph_launch(graphs[key], s))
     }
 
-    def step_launches(run : CudRun; logits, greedy : bool; pieces : KeyPieces) {
+    def step_launches(run : MulRun; logits, greedy : bool; pieces : KeyPieces) {
         cud_words(s, desk_in.dev, e.tok, run.rows * TOK_WORDS)
         cud_words(s, desk_in.dev + uint64(STEP_ROWS * (TOK_WORDS + 1l)) * 4ul, d.cossin, run.rows * shape.rope)
         table_rows(s, table_in, desk_in.dev + uint64(STEP_ROWS * TOK_WORDS) * 4ul, d.x, run.rows)
@@ -551,7 +551,7 @@ class Qwen35Cuda : LlmModel {
     }
 
     //! a row of each stream through deltanet `l`, its state stepped where it lies, the gated row into `d.att`
-    def step_deltanet(l : int64; run : CudRun) {
+    def step_deltanet(l : int64; run : MulRun) {
         let y & = unsafe(layers[l])
         let cd = conv_dim(shape)
         let di = value_dim(shape)
@@ -569,7 +569,7 @@ class Qwen35Cuda : LlmModel {
     }
 
     //! a row of each stream through attention `l`: its K and V rows into the stream's planes, its Q over all the keys there, in `pieces`
-    def step_attention(l : int64; run : CudRun; pieces : KeyPieces) {
+    def step_attention(l : int64; run : MulRun; pieces : KeyPieces) {
         let y & = unsafe(layers[l])
         let qd = q_dim(shape)
         let kvd = kv_dim(shape)
@@ -610,7 +610,7 @@ class Qwen35Cuda : LlmModel {
     }
 
     //! the logits of the rows in `d.normed`, to the host where they are asked for, and each row's best token
-    def step_head(run : CudRun; logits, greedy : bool) {
+    def step_head(run : MulRun; logits, greedy : bool) {
         run_mul(s, k, table_out, run, d.normed, [CudY(at = e.logits, stride = shape.vocab)], muls)
         if (greedy) {
             let pc = ArgmaxArgs(vocab = uint(shape.vocab))
@@ -708,13 +708,13 @@ def refuse_qwen35_cuda(f : Qwen35File) : string {
         if (!y.deltanet && f.weights.planes[y.q_norm].shard != f.weights.planes[y.k_norm].shard) return "a layer's two head norms in two files"
     }
     for (p in f.weights.planes) {
-        if (!p.norm && !cud_serves(p.fmt)) return "no CUDA kernels multiply {p.fmt} weights"
+        if (!p.norm && !dev_serves(p.fmt)) return "no CUDA kernels multiply {p.fmt} weights"
     }
     return ""
 }
 
 //! `rows` rows' scratch of a pass, a step's or a window's
-def private lay_pass(var b : CudBump; m : Qwen35Cuda; most : CudRun) : PassSpans {
+def private lay_pass(var b : CudBump; m : Qwen35Cuda; most : MulRun) : PassSpans {
     let s = m.shape
     let n = most.step ? most.rows : padded_rows(most.rows)
     var norms, outs, downs : CudForms
@@ -745,7 +745,7 @@ def private lay_pass(var b : CudBump; m : Qwen35Cuda; most : CudRun) : PassSpans
     return p
 }
 
-def private forms_most(m : Qwen35Cuda; l : int64; most : CudRun) : CudForms {
+def private forms_most(m : Qwen35Cuda; l : int64; most : MulRun) : CudForms {
     let y & = unsafe(m.layers[l])
     var forms = mul_forms_most(m.k, y.ins, most)
     if (y.f32_gates != 0ul) {
@@ -848,7 +848,7 @@ def private plan_card(var m : Qwen35Cuda; how : LlmSettings; free, scratch : uin
     let place = state_bytes(s, m.file) + history_bytes(s, m.file)
     m.plan = plan_memory(
         MemCosts(max_ctx = s.max_ctx, token = 2ul * uint64(layers_of(m.file, false)) * row_bytes(s), stream = place, checkpoint = place,
-            gpu_fixed = cud_image_bytes(m.file.weights) + scratch + uint64(m.history_at) * 4ul),
+            gpu_fixed = dev_image_bytes(m.file.weights) + scratch + uint64(m.history_at) * 4ul),
         MemAsk(ctx = how.ctx > 0l ? how.ctx : AUTO, streams = how.streams > 0l ? how.streams : AUTO, checkpoints = how.checkpoints,
             extra_tokens = how.extra_tokens, extra_checkpoints = how.extra_checkpoints),
         MemBox(gpu = free, host = free, spared = true))
@@ -865,10 +865,10 @@ def private plan_card(var m : Qwen35Cuda; how : LlmSettings; free, scratch : uin
 def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     let s & = unsafe(m.shape)
     let free = cud_plan_room()
-    if (cud_image_bytes(m.file.weights) < free) {
-        m.weights = cuda_mem_alloc(cud_image_bytes(m.file.weights))
+    if (dev_image_bytes(m.file.weights) < free) {
+        m.weights = cuda_mem_alloc(dev_image_bytes(m.file.weights))
     }
-    if (m.weights == 0ul) return "the weights take {int64(cud_image_bytes(m.file.weights) >> 20ul)} MB, and the card has {int64(free >> 20ul)} MB to give"
+    if (m.weights == 0ul) return "the weights take {int64(dev_image_bytes(m.file.weights) >> 20ul)} MB, and the card has {int64(free >> 20ul)} MB to give"
     lay_layers(m)
     var why = ""
     each_mul(m) $(what) {
@@ -895,7 +895,7 @@ def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     lay_scratch(m, b)
     why = land_cud_kit(m.k)
     if (!empty(why)) return why
-    to_log(LOG_INFO, "qwen35 on cuda: {int64(m.plan.gpu_bytes >> 20ul)} MB of the {int64(free >> 20ul)} MB there are: weights {int64(cud_image_bytes(m.file.weights) >> 20ul)}, scratch {int64(counted.bytes >> 20ul)}, streams {int64(m.plan.streams_bytes >> 20ul)}, extra cache {int64(m.plan.extra_bytes >> 20ul)}, {m.plan.checkpoints} checkpoints a stream\n")
+    to_log(LOG_INFO, "qwen35 on cuda: {int64(m.plan.gpu_bytes >> 20ul)} MB of the {int64(free >> 20ul)} MB there are: weights {int64(dev_image_bytes(m.file.weights) >> 20ul)}, scratch {int64(counted.bytes >> 20ul)}, streams {int64(m.plan.streams_bytes >> 20ul)}, extra cache {int64(m.plan.extra_bytes >> 20ul)}, {m.plan.checkpoints} checkpoints a stream\n")
     let landed = (land_cud_image(m.file.weights, m.weights, m.s) && put_numbers(m)
         && cuda_memset_d8(m.e.parts, 0u8, uint64(part_floats(s) + STEP_ROWS * s.heads) * 4ul, m.s) && cud_sync())
     return landed ? "" : "the weights did not reach the card: {cuda_last_error()}"
@@ -944,13 +944,13 @@ def qwen35_cuda_image(path : string) : string => image_path(path, IMAGE)
 
 def qwen35_cuda_image_ready(path : string) : bool {
     var inscope file <- open_split(path, false)
-    return empty(file.why) && cud_image_stands(file.weights, path, IMAGE)
+    return empty(file.why) && dev_image_stands(file.weights, path, IMAGE)
 }
 
 def bake_qwen35_cuda(path : string) : string {
     var inscope file <- open_split(path, false)
     let why = refuse_qwen35_cuda(file)
-    return empty(why) ? bake_cud_image(file.weights, path, IMAGE) : why
+    return empty(why) ? bake_dev_image(file.weights, path, IMAGE) : why
 }
 
 //! the file at `path` served from this box's card; null = `why` says what keeps it from it
@@ -958,7 +958,7 @@ def load_qwen35_cuda(path : string; how : LlmSettings; var why : string&) : Qwen
     var file <- open_split(path, true)
     why = refuse_qwen35_cuda(file)
     if (empty(why)) {
-        why = serve_cud_image(file.weights, path, IMAGE)
+        why = serve_dev_image(file.weights, path, IMAGE)
     }
     var m = new Qwen35Cuda(shape = file.shape)
     m.file <- file
