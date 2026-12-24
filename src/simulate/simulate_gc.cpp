@@ -954,11 +954,7 @@ namespace das
         }
         collect |= (hUsed > gcHeapBaseline && hUsed - gcHeapBaseline >= gcHeapBudget)
             || (collectStrings && sUsed > gcStringBaseline && sUsed - gcStringBaseline >= gcStringBudget);
-        if (collect) {
-            collectHeap(at, true, false);
-            return true;
-        }
-        return false;
+        return collect && tryCollectHeap(at, true, false);
     }
 
     static bool frameHoldsCollectable ( FuncInfo * info ) {
@@ -969,12 +965,16 @@ namespace das
     }
 
     void Context::collectHeap ( LineInfo * at, bool sheap, bool validate ) {
+        tryCollectHeap(at, sheap, validate);
+    }
+
+    bool Context::tryCollectHeap ( LineInfo * at, bool sheap, bool validate ) {
         // refuse unattributable frames BEFORE marking - the error path must leave both
         // heaps unmarked. the check is owner-tagged positions (LINEINFO_FRAME_POS_TAG):
         // a frameless carrier between two frames leaves its own position in the handoff,
         // and the owner mismatch is exactly what this catches - the invoke edge the static
         // fastcall denial can't see. gated on persistent+gc so a direct C++ collectHeap on
-        // a non-GC context keeps its old silent no-op (the mark() bail-outs below)
+        // a non-persistent context keeps its silent no-op (the mark() bail-outs below)
         // incomplete: it sees only frames on the daslang stack, so of compiled code only the top-level
         // entry frame - a compiled-to-compiled call pushes nothing here (proof: collect_carrier_violation)
         if ( persistent && gcEnabled ) {
@@ -1011,8 +1011,8 @@ namespace das
         // mode, so unbounded stringHeap growth during the run is acceptable.
         if ( stringHeap->isTrackingAllocations() ) sheap = false;
         int64_t gcT0 = gcLogTime ? ref_time_ticks() : 0;   // mark phase = beforeGC + walk
-        if ( sheap && !stringHeap->mark() ) return;
-        if ( !heap->mark() ) return;
+        if ( sheap && !stringHeap->mark() ) return false;
+        if ( !heap->mark() ) return false;
         // now
         GcMarkAnyHeap walker;
         walker.markStringHeap = sheap;
@@ -1131,5 +1131,6 @@ namespace das
             auto etext = allocateString(tw.str(),at);
             throw_error_at(at, "%s", etext);
         }
+        return true;
     }
 }

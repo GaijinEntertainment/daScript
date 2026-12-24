@@ -61,8 +61,9 @@ A deck whose slots or bitmap the system refuses is deleted before it joins its c
 block it was made for is a null, and nothing is counted.
 
 A collection needs a mark bitmap for every deck. When the system refuses one, `beforeGC` returns
-false, the heap's `mark()` hands that on, and `Context::collectHeap` returns before it marks or
-sweeps anything. The bitmaps taken before the refusal stay on their decks for the next collection.
+false, the heap's `mark()` hands that on, and `Context::tryCollectHeap` returns false before it
+marks or sweeps anything; `heap_collect_if_needed` then answers false, and `Context::collectHeap`
+drops the answer. The bitmaps taken before the refusal stay on their decks for the next collection.
 
 The first deck of a size class holds at least 32 slots, so an initial size smaller than one block is
 not a refusal.
