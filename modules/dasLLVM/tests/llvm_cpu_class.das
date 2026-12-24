@@ -93,6 +93,12 @@ def private probe_target(t : T?; baseline, forced, expr : string; prelude : stri
     return ""
 }
 
+//! the string expression a child prints the target `call` answers
+//! with: its class and its features
+def private target_text(call : string) : string =>
+    ("cpu_class_name({call}.klass) + \"|\" + " +
+        "cpu_features_text({call}.features, \";\")")
+
 def private probe_class(t : T?; forced : string) : string =>
     probe_target(t, "", forced, "cpu_class_name(tune_process_target().klass)")
 
@@ -104,14 +110,11 @@ def test_mint_target_follows_the_pin(t : T?) {
         return
     }
     let pin = x86 ? "x86-avx2" : "arm-neon"
-    let mint = ("cpu_class_name(tune_mint_target().klass) + \"|\" + " +
-        "cpu_features_text(tune_mint_target().features, \";\")")
+    let mint = target_text("tune_mint_target()")
     t |> equal(probe_target(t, pin, "", mint),
         "{pin}|{cpu_features_text(jit_cpu_class_row(cpu_class_of(pin)).features, ";")}",
         "under the pin a mint stamps the class and the class's features")
-    let box = ("cpu_class_name(tune_native_target().klass) + \"|\" + " +
-        "cpu_features_text(tune_native_target().features, \";\")")
-    let native = probe_target(t, "", "", box)
+    let native = probe_target(t, "", "", target_text("tune_native_target()"))
     t |> equal(probe_target(t, "", "", mint), native, "with no pin a mint stamps this box")
     let feats = cpu_features_text(jit_cpu_class_row(cpu_class_of(pin)).features, ";")
     let save = ("set_tune_manifest_in_memory(); tune_manifest_set(\"probe\", \"reference\"); " +
@@ -123,6 +126,13 @@ def test_mint_target_follows_the_pin(t : T?) {
         t |> equal(probe_target(t, "", "", "stamped", save), "false",
             "control: with no pin the stamp is the box's, not the class's")
     }
+}
+
+[test(description = "a running program with no class named and no feature forced answers this box's class and features as its process target", timeout = 1200)]
+def test_process_target_answers_at_run_time(t : T?) {
+    t |> equal(probe_target(t, "", "", target_text("tune_process_target()")),
+        probe_target(t, "", "", target_text("tune_native_target()")),
+        "the process target is the box")
 }
 
 [test(description = "an arm64 box reporting i8mm and SVE resolves to the arm-sve class", timeout = 1200)]
