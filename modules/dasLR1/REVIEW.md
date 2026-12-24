@@ -39,7 +39,7 @@ same name whole is a defect.**
 corpora, the sample grammars and the ported converter.
 
 **A diff that makes `gbnf_grammar` accept a token reference - `<[id]>`, `<name>`, `!<...>` - is a defect** -
-the acceptor sees bytes; map a token to its bytes at the caller instead.
+a GBNF grammar is a grammar over bytes; map a token to its bytes at the caller instead.
 
 **A diff that adds a construct `gbnf_grammar` reads, a schema keyword `json_schema_to_gbnf` handles, or a
 public `lr_*` function ships, in the same change, a case under `tests/` with inputs the engine admits and
