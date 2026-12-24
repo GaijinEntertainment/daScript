@@ -23,6 +23,12 @@ namespace das {
 
     struct LineInfo;
 
+    // src/misc/ARCHITECTURE_HEAP.md#refused-memory
+    __forceinline char * allocateHeapMemory ( uint64_t size ) {
+        if ( uint64_t(size_t(size)) != size ) return nullptr;
+        return (char *) das_aligned_alloc16(size_t(size));
+    }
+
     struct Deck {
         // ne (entry count) and the byte totals are 64-bit: with geometric chunk
         // growth a single size-class chunk can exceed 4 GB, and `total * size` must
@@ -31,8 +37,8 @@ namespace das {
             total = (ne+31) & ~uint64_t(31);
             size = es;
             totalBytes = total * size;
-            data = (char*) das_aligned_alloc16(totalBytes);
-            bits = (uint32_t*) das_aligned_alloc16(total / 32 * 4);
+            data = allocateHeapMemory(totalBytes);
+            bits = (uint32_t*) allocateHeapMemory(total / 32 * 4);
             gc_bits = nullptr;
             reset();    // this reset before next
             next = n;
@@ -51,7 +57,7 @@ namespace das {
         void beforeGC() {
             auto total_bytes = total / 32 * 4;
             if ( total_bytes ) {
-                gc_bits = (uint32_t*) das_aligned_alloc16(total_bytes);
+                gc_bits = (uint32_t*) allocateHeapMemory(total_bytes);
                 memset ( gc_bits, 0, total_bytes);
             } else {
                 gc_bits = nullptr;
@@ -387,7 +393,7 @@ namespace das {
         // >4GB KV caches) — the uint32 chunk was the last 4GB wall after Deck/Array/MemoryModel.
         __forceinline HeapChunk ( uint64_t s, HeapChunk * n ) {
             s = (s + 15) & ~uint64_t(15);
-            data = (char *) das_aligned_alloc16(s);
+            data = allocateHeapMemory(s);
             size = s;
             offset = 0;
             next = n;

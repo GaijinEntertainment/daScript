@@ -46,3 +46,10 @@ memory back. A deck with one live object stays whole: the heap does not move obj
 used deck is reclaimed only by its last object dying. `Shoe::lastChunk` is cleared on every pass,
 because it may have named a deck that is gone. Under ASan `maxShoeAllocation` is 0, so no deck
 exists and the pass finds nothing.
+
+## Memory the system refuses is a null, never a bad pointer {#refused-memory}
+
+`allocateHeapMemory` is the one way the decks, the big blocks and the linear heap's chunks take
+memory from the system. A size that does not fit `size_t` is a null there, so on a 32-bit build a
+request past 4 GB is refused and never served by a shorter block. `Context::throw_out_of_memory`
+turns the null into an error the program can catch; an Emscripten build ends the process there.
