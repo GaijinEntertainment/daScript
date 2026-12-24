@@ -384,6 +384,44 @@ def test_lr1_closure_of_one_item(t : T?) {
     t |> equal(reduces[2], [on_b, on_b, on_b, on_b], "each production of b reduces on the tail's first byte")
 }
 
+[test(description = "A closure that expands gets every item of its own after a much larger one and after one like itself: in each state of a tail that repeats an optional rule, the rule's byte shifts and its empty production reduces on the byte that follows, and nowhere else")]
+def test_lr1_closures_after_a_large_one(t : T?) {
+    // root ::= s (c 'z')*6 ; c ::= 'y' | ; the start closure is over 50 pairs, a tail closure three
+    var gb <- long_tail(4, 3, 0)
+    let root = rule_id(gb, "root")
+    let c = rule_id(gb, "c")
+    var rhs <- [sym_rule(0)]
+    for (_ in range(6)) {
+        rhs |> push_from([sym_rule(c), sym_byte('z')])
+    }
+    add_production(gb, root, rhs)
+    add_production(gb, c, [sym_byte('y')])
+    var empty_rhs : array<GrammarSym>
+    add_production(gb, c, empty_rhs)
+    let g <- build_grammar(gb, root)
+    t |> equal(g.err, "")
+    t |> equal(g.conflicts, 0)
+    // production 0 is the start, so the empty one, added last, is production length(gb.prods)
+    let reduce_empty = -length(gb.prods) - 1
+    let width = g.nclasses + 1
+    let nrules = length(g.rule_names)
+    let on_y = g.byte_class['y']
+    let on_z = g.byte_class['z']
+    var tail_states = 0
+    for (si in range(g.nstates)) {
+        let before_c = g.goto_nt[si * nrules + c] >= 0
+        t |> equal(g.action[si * width + on_z] == reduce_empty, before_c, "state {si}: c may be empty before z")
+        if (before_c) {
+            tail_states++
+            var inscope acts <- [for (cell in range(si * width, (si + 1) * width)); cell - si * width; where g.action[cell] != 0]
+            t |> equal(length(acts), 2, "state {si}: y and z and nothing else")
+            t |> success(g.action[si * width + on_y] > 0, "state {si}: y shifts")
+        }
+    }
+    t |> equal(tail_states, 6)
+    t |> success(lr_matches(g, "acbzyzzyzzz") && !lr_matches(g, "acbzyzzyzz") && !lr_matches(g, "acbzyyzzzz"))
+}
+
 // list ::= list item | item ; item ::= u | v ; u ::= 'x' ; v ::= 'x'
 // ; root ::= list '!' every x is read two ways and both readings
 // reduce to the same item, so two stacks open and merge per byte

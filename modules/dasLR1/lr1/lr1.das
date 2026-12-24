@@ -392,14 +392,12 @@ def private kernel_item_index(st : LrState; it : Item) : int {
     return -1
 }
 
-// LR(1) closure of one item with lookahead `la`: (item, lookahead) pairs
+// LR(1) closure of one item with lookahead `la`: (item, lookahead) pairs. `seen` is empty on entry and on return
 def private closure1(b : Builder; it0 : Item; la0 : int; var seen : table<int64>) : array<tuple<it : Item; la : int>> {
     var items : array<tuple<it : Item; la : int>>
     items |> push((it = it0, la = la0))
     let p0 & = unsafe(b.prods[it0.prod])
-    // nothing to expand, so skip the clear: it zeroes every slot an earlier large closure left in `seen`
     return <- items if (it0.dot >= length(p0.rhs) || !sym_is_rule(p0.rhs[it0.dot]))
-    seen |> clear()
     seen |> insert(item_la_key(b, it0, la0))
     var i = 0
     while (i < length(items)) {
@@ -419,6 +417,10 @@ def private closure1(b : Builder; it0 : Item; la0 : int; var seen : table<int64>
             }
         }
         i++
+    }
+    // not clear: it zeroes every slot of the table, which stays the size of the largest closure
+    for (c in items) {
+        seen |> erase(item_la_key(b, c.it, c.la))
     }
     return <- items
 }
