@@ -31,7 +31,7 @@ require dasllama/dasllama       // load_model / QuantMode / load_asr_model
 require dasllama/dasllama_llm_adapter
 require dasllama_llm/dasllama_mem_plan   // AUTO
 require ?das_metal llama/llama_metal   // nolint:STYLE030,LINT019 - the family registers at init
-require ?das_metal qwen35/qwen35_metal   // nolint:STYLE030,LINT019 - the family registers at init
+require qwen35/qwen35   // nolint:STYLE030,LINT019 - the family registers at init
 require daslib/enum_trait   // to_enum: --mtp-accept by the MtpAccept member's name
 require daslib/tune             // [tune_policy] + log_tune_status (the injected guard resolves here)
 require ?llvm dasllama/dasllama_exchange   // nolint:STYLE030,LINT019 — OPTIONAL: the sidecar exchange (boot resolver + submit check), built only with dasLLVM

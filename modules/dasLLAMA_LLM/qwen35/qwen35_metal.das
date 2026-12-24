@@ -1237,6 +1237,7 @@ def private refuse_file(f : Qwen35File) : string {
     if (f.layers[s.layers - 1l].deltanet) return "a last layer that is a deltanet"
     for (y in f.layers) {
         if (y.deltanet && any(f32_values(f.weights, y.decay)) $(a) => a > 0.0) return "a deltanet whose state grows: it is kept in half floats"
+        if (y.later_scale != 1.0) return "a deltanet's gate has a scale of its own beside it, which this home's planes have no place for"
         if (!y.deltanet && f.weights.planes[y.q_norm].shard != f.weights.planes[y.k_norm].shard) return "a layer's two head norms in two files"
     }
     return refuse_formats(f.weights)
@@ -1385,48 +1386,25 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
     return m
 }
 
-class Qwen35Family : LlmFamily {
-    def override name : string => "qwen35"
-
-    def override refuses(path : string; how : LlmSettings) : string {
-        let why = refuse_settings(how)
-        return why if (!empty(why))
-        var inscope file <- open_qwen35(path, false)
-        return refuse_file(file)
-    }
-
-    //! "" for a file of Q8_0 alone, which is read where it is mapped
-    def override image_name(path : string; how : LlmSettings) : string {
-        var inscope file <- open_qwen35(path, false)
-        return empty(file.why) && needs_image(file.weights) ? image_path(path, IMAGE) : ""
-    }
-
-    def override image_ready(path : string; how : LlmSettings) : bool {
-        var inscope file <- open_qwen35(path, false)
-        return empty(file.why) && (!needs_image(file.weights) || image_stands(file.weights, path, IMAGE))
-    }
-
-    def override bake(path : string; how : LlmSettings) : string {
-        var inscope file <- open_qwen35(path, false)
-        let why = refuse_file(file)
-        return why if (!empty(why))
-        return needs_image(file.weights) ? bake_image(file.weights, path, IMAGE) : ""
-    }
-
-    def override load(path : string; how : LlmSettings; var why : string&) : LlmModel? {
-        why = refuse_settings(how)
-        return null if (!empty(why))
-        return load_qwen35_metal(path, how, why)
-    }
+def refuses_qwen35_metal(path : string) : string {
+    var inscope file <- open_qwen35(path, false)
+    return refuse_file(file)
 }
 
-def private refuse_settings(how : LlmSettings) : string {
-    return "the qwen35 family is served on metal, not on {how.home}" if (how.home != "metal")
-    return "the qwen35 family has no mode '{how.mode}'" if (!empty(how.mode))
-    return empty(how.drafter) ? "" : "the qwen35 family takes no drafter"
+//! "" for a file of Q8_0 alone, which is read where it is mapped
+def qwen35_metal_image(path : string) : string {
+    var inscope file <- open_qwen35(path, false)
+    return empty(file.why) && needs_image(file.weights) ? image_path(path, IMAGE) : ""
 }
 
-[init]
-def private register_qwen35 {
-    register_llm_family(new Qwen35Family())
+def qwen35_metal_image_ready(path : string) : bool {
+    var inscope file <- open_qwen35(path, false)
+    return empty(file.why) && (!needs_image(file.weights) || image_stands(file.weights, path, IMAGE))
+}
+
+def bake_qwen35_metal(path : string) : string {
+    var inscope file <- open_qwen35(path, false)
+    let why = refuse_file(file)
+    return why if (!empty(why))
+    return needs_image(file.weights) ? bake_image(file.weights, path, IMAGE) : ""
 }

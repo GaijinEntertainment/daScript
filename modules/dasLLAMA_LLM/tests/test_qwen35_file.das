@@ -219,3 +219,37 @@ def test_qwen35_file_scales(t : T?) {
         }
     }
 }
+
+[test(description = "for a home that bakes the gates apart quantized ones are a plane each, each with its own scale, whichever the file has first, and F32 ones stay one run")]
+def test_qwen35_file_split_gates(t : T?) {
+    in_a_folder(t) $(path) {
+        for (last, kind in ["ssm_beta", "ssm_alpha", "ssm_beta"], [GGML_TYPE_NVFP4, GGML_TYPE_NVFP4, GGML_TYPE_F32]) {
+            var inscope all <- made_tensors(kind, last)
+            let scaled = kind == GGML_TYPE_NVFP4
+            if (scaled) {
+                all |> emplace(MadeTensor(name = "blk.0.ssm_alpha.scale", dims <- [1l], kind = GGML_TYPE_F32, value = 0.5))
+                all |> emplace(MadeTensor(name = "blk.0.ssm_beta.scale", dims <- [1l], kind = GGML_TYPE_F32, value = 0.25))
+                place(all)
+            }
+            var inscope f <- opened(t, path, all)
+            t |> equal(f.why, "")
+            let planes = length(f.weights.planes)
+            split_gates(f)
+            let y = f.layers[0]
+            let first = f.weights.planes[y.v]
+            if (scaled) {
+                t |> equal(length(f.weights.planes), planes + 1)
+                let later = f.weights.planes[y.later]
+                t |> equal(first.values, HEADS * DIM)
+                t |> equal(later.values, HEADS * DIM)
+                t |> equal(later.off - first.off, uint64(all[1].off - all[0].off), "where the file has it")
+                t |> equal(first.scale, last == "ssm_beta" ? 0.5 : 0.25)
+                t |> equal(later.scale, last == "ssm_beta" ? 0.25 : 0.5)
+            } else {
+                t |> equal(length(f.weights.planes), planes)
+                t |> equal(first.values, 2l * HEADS * DIM, "both gates")
+            }
+            unmap(f.weights)
+        }
+    }
+}

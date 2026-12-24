@@ -1,0 +1,93 @@
+options gen2
+
+module qwen35 shared public
+
+require dasllama/dasllama_lint public
+require dasllama_llm/dasllama_llm
+require ?das_metal qwen35/qwen35_metal
+require ?cuda qwen35/qwen35_cuda
+
+//! The Qwen3.5 family as the server sees it: each call goes to the driver of the home the settings name
+
+class Qwen35Family : LlmFamily {
+    def override name : string => "qwen35"
+
+    def override refuses(path : string; how : LlmSettings) : string {
+        let why = refuse_settings(how)
+        return why if (!empty(why))
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return refuses_qwen35_metal(path) if (how.home == "metal")
+        }
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            return refuses_qwen35_cuda(path) if (how.home == "cuda")
+        }
+        return why
+    }
+
+    def override image_name(path : string; how : LlmSettings) : string {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return qwen35_metal_image(path) if (how.home == "metal")
+        }
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            return qwen35_cuda_image(path) if (how.home == "cuda")
+        }
+        return ""
+    }
+
+    def override image_ready(path : string; how : LlmSettings) : bool {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return qwen35_metal_image_ready(path) if (how.home == "metal")
+        }
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            return qwen35_cuda_image_ready(path) if (how.home == "cuda")
+        }
+        return false
+    }
+
+    def override bake(path : string; how : LlmSettings) : string {
+        let why = refuse_settings(how)
+        return why if (!empty(why))
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return bake_qwen35_metal(path) if (how.home == "metal")
+        }
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            return bake_qwen35_cuda(path) if (how.home == "cuda")
+        }
+        return why
+    }
+
+    def override load(path : string; how : LlmSettings; var why : string&) : LlmModel? {
+        why = refuse_settings(how)
+        return null if (!empty(why))
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return load_qwen35_metal(path, how, why) if (how.home == "metal")
+        }
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            return load_qwen35_cuda(path, how, why) if (how.home == "cuda")
+        }
+        return null
+    }
+}
+
+def private homes : array<string> {
+    var all : array<string>
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        all |> push("metal")
+    }
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        all |> push("cuda")
+    }
+    return <- all
+}
+
+def private refuse_settings(how : LlmSettings) : string {
+    var inscope served <- homes()
+    return "this build's qwen35 family is served on {served}, not on '{how.home}'" if (!has_value(served, how.home))
+    return "the qwen35 family has no mode '{how.mode}'" if (!empty(how.mode))
+    return empty(how.drafter) ? "" : "the qwen35 family takes no drafter"
+}
+
+[init]
+def private register_qwen35 {
+    register_llm_family(new Qwen35Family())
+}
