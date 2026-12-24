@@ -68,13 +68,21 @@ decline the missing line causes is what the test asserts.
 
 ## The idot family's target lowerings {#idot-lowerings}
 
-The exact integer dots on the 8-bit lattice have three lowerings, picked by target: one
+The exact integer dots on the 8-bit lattice have four lowerings, picked by target: one
 `@llvm.aarch64.neon.sdot` where the target has DotProd (`JitTarget.features.dotprod` - the host rail's
 `+dotprod` append, or the force env on the generic rail), the SIMD128 form on a wasm target
-(`idot_wasm_simd128`), generic widen-multiply IR everywhere else. The native arms exist because
-neither backend produces them from the generic form: AArch64 expands it to zip/uzp/smull instead
-of folding to SDOT, and the wasm backend runs it a fifth as fast. The wasm form is the ISA's two
-halves of an int8 dot, `i16x8.extmul_{low,high}_i8x16_s` (what LLVM makes of `mul(sext, sext)`) and
+(`idot_wasm_simd128`), VPDPBUSD for the 16-byte scalar `idot` where an x86-64 target has it at that
+width (`idot_vnni`, on `vnni256`), generic widen-multiply IR everywhere else. The aarch64 and wasm
+arms exist because neither backend produces them from the generic form: AArch64 expands it to
+zip/uzp/smull instead of folding to SDOT, and the wasm backend runs it a fifth as fast. The x86-64
+backend does fold the generic scalar `idot` to VPDPBUSD, but only while the products of one call
+stay together: where several calls share a basic block the SLP vectorizer first merges them into
+wide multiplies, and no VPDPBUSD is left. A call to the instruction stays whole. VPDPBUSD
+multiplies unsigned bytes by signed ones. For a signed first operand the lowering adds 128 to
+each of its bytes and then subtracts `128 * b` from the sums. That subtraction costs a second
+VPDPBUSD; an unsigned first operand needs only one.
+
+The wasm form is the ISA's two halves of an int8 dot, `i16x8.extmul_{low,high}_i8x16_s` (what LLVM makes of `mul(sext, sext)`) and
 `i32x4.extadd_pairwise_i16x8_s`; the pairwise sums land as byte pairs, and one even/odd shuffle-add
 folds them into the quad lanes the generic form defines - exact for every int8 lane. The scalar
 `idot` sums every lane, so its wasm form adds the two pair-sum vectors as they are and carries no
