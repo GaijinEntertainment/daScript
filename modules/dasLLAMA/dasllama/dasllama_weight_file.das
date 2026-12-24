@@ -166,7 +166,7 @@ def private starts_as_gguf(base : void?; bytes : uint64) : bool {
 //! table that lies beside it in a file of its own is not a shard of it
 def read_gguf(var f : WeightFile; path : string; body : block<(var r : PlaneReader; head : array<uint8>) : void>) : string {
     let paths <- gguf_split_paths(path, true)
-    if (empty(paths)) return "{base_name(path)} is one part of several, and not all of them are beside it"
+    if (empty(paths)) return "{base_name(path)} is one part of several, and {gguf_missing_part(path)} is missing"
     var inscope bases : array<void?>
     var inscope sizes : array<int64>
     f.shards |> reserve(length(paths))
