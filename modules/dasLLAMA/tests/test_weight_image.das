@@ -9,6 +9,7 @@ require dasllama/dasllama_weight_file
 require daslib/fio
 require strings
 require ?das_metal _weight_image_cells
+require ?cuda _cuda_image_cells
 
 [test(description = "a baked image holds every plane where its layout says, and one of another file, or no image at all, is not served")]
 def test_weight_image(t : T?) {
@@ -16,6 +17,15 @@ def test_weight_image(t : T?) {
         image_round(t)
     } else {
         t->skip("a build with no Metal")
+    }
+}
+
+[test(description = "a baked CUDA image holds every plane as the card reads it where its layout says, and the card holds the same once it is landed")]
+def test_cuda_image(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        cuda_image_round(t)
+    } else {
+        t->skip("a build with no CUDA")
     }
 }
 

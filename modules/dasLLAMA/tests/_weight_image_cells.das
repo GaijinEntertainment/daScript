@@ -15,7 +15,7 @@ require daslib/fio
 // The image k-quant weights are served from, over a made-up file of four planes: no model, no GPU work.
 
 let private WEIGHTS = 65536l
-let private KIND = ImageKind(family = "made", version = 1ul)
+let private KIND = ImageKind(family = "made", home = "metal", version = 1ul)
 
 def private put_file(path : string; bytes : array<uint8>) {
     fopen(path, "wb") $(f) {
@@ -32,10 +32,10 @@ def private open_planes(path : string) : WeightFile {
     var base = unsafe(fmap_open(path, unsafe(addr(bytes))))
     f.shards |> push(MappedShard(base = base, bytes = bytes))
     f.planes |> reserve(4)
-    f.planes |> push(FilePlane(norm = true, values = 100l, off = 32ul))
+    f.planes |> push(FilePlane(norm = true, values = 100l, n = 100l, off = 32ul))
     var at = 432ul
     for (fmt in [KqFmt.k4, KqFmt.q8, KqFmt.k6]) {
-        f.planes |> push(FilePlane(fmt = fmt, values = WEIGHTS, off = at))
+        f.planes |> push(FilePlane(fmt = fmt, values = WEIGHTS, n = 1024l, off = at))
         at += uint64(kq_disk_bytes(fmt, WEIGHTS))
     }
     return <- f
@@ -96,7 +96,7 @@ def image_round(t : T?) {
     t |> success(!empty(serve_image(f, source, KIND)), "and nothing served from it")
     t |> equal(bake_image(f, source, KIND), "")
     t |> success(image_stands(f, source, KIND))
-    t |> success(!image_stands(f, source, ImageKind(family = "made", version = 2ul)), "planes taken in another order")
+    t |> success(!image_stands(f, source, ImageKind(family = "made", home = "metal", version = 2ul)), "planes taken in another order")
     var inscope old := f.planes
     t |> equal(serve_image(f, source, KIND), "")
     for (p, was in f.planes, old) {
