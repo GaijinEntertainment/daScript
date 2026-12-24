@@ -80,8 +80,9 @@ emcmake cmake -S web -B web/cmake_temp -G Ninja -DCMAKE_BUILD_TYPE=Release && cm
 cmake -B build -DDAS_LLVM_DISABLED=OFF -DDAS_BUILD_WASM=ON && cmake --build build --target all_wasm
 ```
 
-Outputs land in `web/output/samples/examples/`. CI builds these in the
-`wasm_cross` job (see `.github/workflows/wasm_build.yml`).
+Outputs land in `web/output/samples/examples/`. CI does not build these; its `wasm_cross` job
+(see `.github/workflows/wasm_build.yml`) builds the site's games and storyteller through
+`daspkg release wasm`.
 
 ## Troubleshooting
 

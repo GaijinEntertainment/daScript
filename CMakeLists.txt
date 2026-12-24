@@ -2843,6 +2843,13 @@ if(NOT DAS_TOOLS_DISABLED)
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         COMMENT "Building the site's wasm playground and examples"
         USES_TERMINAL)
+    add_custom_target(check_site_wasm
+        COMMAND ${CMAKE_COMMAND} -DDASLANG=$<TARGET_FILE:daslang> -DROOT=${PROJECT_SOURCE_DIR} -DGATE=ON
+                -P ${PROJECT_SOURCE_DIR}/web/build_site_wasm.cmake
+        DEPENDS daslang
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        COMMENT "Gating the site's wasm games and storyteller"
+        USES_TERMINAL)
 endif()
 
 get_property(_das_shared_modules GLOBAL PROPERTY DAS_SHARED_MODULE_TARGETS)
@@ -2880,7 +2887,7 @@ if(TARGET daslang)
     endif()
 endif()
 foreach(_t check_lint_tree check_lint_dasllama check_vulkan run_tests_vulkan run_tests_imgui_integration
-        build_site_wasm check_playground_samples run_imgui2rst run_vulkan2rst)
+        build_site_wasm check_site_wasm check_playground_samples run_imgui2rst run_vulkan2rst)
     if(TARGET ${_t} AND _das_shared_modules)
         add_dependencies(${_t} ${_das_shared_modules})
     endif()
