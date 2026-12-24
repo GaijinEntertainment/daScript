@@ -369,6 +369,112 @@ def target_hint_caller(a : int) : int => small_mul(a, 3)
 [export, jit]
 def target_jit_caller(a : int) : int => small_mul(a, 3)
 
+[unsafe_deref, hint(unsafe_range_check)]
+def pair_read(p : int const?; i : int) : int => unsafe(p[i]) * 3
+
+[unsafe_deref, hint(unsafe_range_check)]
+def pair_read_generic(p : auto(TT) const?; i : int) : TT => unsafe(p[i]) * TT(5)
+
+[unsafe_deref, hint(unsafe_range_check, alwaysinline)]
+def pair_sum_always(p : int const?; n : int) : int {
+    var s = 0
+    for (i in range(n)) {
+        s += unsafe(p[i])
+    }
+    return s
+}
+
+[unsafe_deref, hint(unsafe_range_check)]
+def pair_sum_plain(p : int const?; n : int) : int {
+    var s = 0
+    for (i in range(n)) {
+        s += unsafe(p[i])
+    }
+    return s
+}
+
+[unsafe_deref]
+def pair_checks_range(p : int const?; i : int) : int => unsafe(p[i]) * 7
+
+[unsafe_deref, hint(unsafe_range_check, hot)]
+def pair_other_hint(p : int const?; i : int) : int => unsafe(p[i]) * 11
+
+[unsafe_deref, hint(unsafe_range_check, alwaysinline)]
+def pair_countdown(p : int const?; i : int) : int =>
+    i == 0 ? unsafe(p[0]) : pair_countdown(p, i - 1)
+
+[unsafe_deref, hint(unsafe_range_check, noalias = p)]
+def pair_noalias(p : int const?; i : int) : int => unsafe(p[i]) * 17
+
+[hint(unsafe_range_check)]
+def pair_unmarked(p : int const?; i : int) : int => unsafe(p[i]) * 19
+
+[jit, unsafe_deref, hint(unsafe_range_check)]
+def pair_jit(p : int const?; i : int) : int => unsafe(p[i]) * 23
+
+[sideeffects, unsafe_deref, hint(unsafe_range_check)]
+def pair_sideeffects(p : int const?; i : int) : int => unsafe(p[i]) * 29
+
+[unsafe_deref, hint(unsafe_range_check)]
+def pair_countdown_generic(p : auto(TT) const?; i : int) : TT =>
+    i == 0 ? unsafe(p[0]) : pair_countdown_generic(p, i - 1)
+
+[export, unsafe_deref, hint(unsafe_range_check, noalias = p)]
+def target_pair_splices(p : int const?; n : int) : int {
+    let a = pair_read(p, 1)
+    let b = pair_read_generic(p, 2)
+    let c = pair_sum_always(p, n)
+    let d = pair_noalias(p, 0)
+    return a + b + c + d
+}
+
+[export, unsafe_deref, hint(unsafe_range_check)]
+def target_pair_keeps(p : int const?; n : int) : int {
+    let a = small_mul(n, 3)
+    let b = pair_checks_range(p, 1)
+    let c = pair_other_hint(p, 1)
+    let d = pair_sum_plain(p, n)
+    let e = pair_countdown(p, n)
+    let f = pair_unmarked(p, 0)
+    let g = pair_jit(p, 0)
+    let h = pair_sideeffects(p, 0)
+    let i = pair_countdown_generic(p, n)
+    let j = pair_read_elsewhere(p, 0)
+    return a + b + c + d + e + f + g + h + i + j
+}
+
+[export, unsafe_deref]
+def target_pair_range_checked_caller(p : int const?) : int => pair_read(p, 1) + 1
+
+[export, sideeffects, unsafe_deref, hint(unsafe_range_check)]
+def target_pair_owned_caller(p : int const?) : int => pair_read(p, 1) + 2
+
+[export, unsafe_deref, hint(unsafe_range_check)]
+def target_pair_heavy_caller(p : int const?; n : int) : int {
+    var buf : int[1200]
+    buf[n] = pair_read(p, 1)
+    return buf[n] + buf[n + 1]
+}
+
+[unsafe_deref]
+def pair_divide(a, b : int) : int => a / b
+
+[export, unsafe_deref, hint(unsafe_division_check)]
+def target_pair_unchecked_division(a, b : int) : int => pair_divide(a, b) + 1
+
+[export, unsafe_deref, hint(vec3_ldu)]
+def target_pair_wide_vec3_load(a, b : int) : int => pair_divide(a, b) + 2
+
+[export]
+def target_pair_foreign_instance(p : int const?) : int => gpair_scale(p, 4)
+
+[export]
+def target_unmarked_caller_keeps(p : int const?; n : int) : int {
+    let a = pair_read(p, 1)
+    let b = pair_sum_always(p, n)
+    return a + b
+}
+
 def deferred_inc(a : int) : int {
     // top-level defer = function-level finally: the splicer pops the trailing return
     // out of the top block, which would reorder against the finalList
@@ -1168,6 +1274,59 @@ def test_hint_and_jit_callers_keep_heuristic_sites(t : T?) {
     }
     t |> equal(target_hint_caller(5), 15)
     t |> equal(target_jit_caller(5), 15)
+}
+
+[test(description = "a call from an [unsafe_deref] function to an [unsafe_deref] helper splices, a generic helper included, and hint(alwaysinline) on the helper lifts the budget; the call stays when either side lacks the mark or carries an annotation a macro owns, when the two differ on unsafe_range_check, when the caller carries unsafe_division_check or vec3_ldu or over 4096 bytes of locals, and when the helper carries [jit] or another hint, a loop without alwaysinline, or recursion, or sits in another module; a caller that is an instance of another module's generic takes the splice")]
+def test_unsafe_deref_pair_splices(t : T?) {
+    ast_gc_guard() {
+        t |> run("both sides carry the mark") @(t : T?) {
+            let b = body_of(t, "target_pair_splices")
+            for (name in ["pair_read(", "pair_read_generic", "pair_sum_always(", "pair_noalias("]) {
+                t |> success(!has(b, name), "{name} spliced: {b}")
+            }
+        }
+        t |> run("a pair the rule does not cover") @(t : T?) {
+            let b = body_of(t, "target_pair_keeps")
+            let calls = ["small_mul(", "pair_checks_range(", "pair_other_hint(", "pair_sum_plain(",
+                "pair_countdown(", "pair_unmarked(", "pair_jit(", "pair_sideeffects(",
+                "pair_countdown_generic", "pair_read_elsewhere("]
+            for (name in calls) {
+                t |> success(has(b, name), "{name} stays a call: {b}")
+            }
+            for (name in ["target_pair_range_checked_caller", "target_pair_owned_caller",
+                    "target_pair_heavy_caller"]) {
+                let caller = body_of(t, name)
+                t |> success(has(caller, "pair_read("), "{name} keeps its call: {caller}")
+            }
+        }
+        t |> run("a caller that is an instance of another module's generic") @(t : T?) {
+            let b = instance_body_of(t, "gpair_scale")
+            t |> success(!has(b, "gpair_step"), "gpair_step spliced: {b}")
+        }
+        t |> run("a caller whose hint drops a check of the helper or widens its loads") @(t : T?) {
+            for (name in ["target_pair_unchecked_division", "target_pair_wide_vec3_load"]) {
+                let b = body_of(t, name)
+                t |> success(has(b, "pair_divide("), "{name} keeps the call: {b}")
+            }
+        }
+        t |> run("a caller without the mark") @(t : T?) {
+            let b = body_of(t, "target_unmarked_caller_keeps")
+            for (name in ["pair_read(", "pair_sum_always("]) {
+                t |> success(has(b, name), "{name} stays a call: {b}")
+            }
+        }
+    }
+    let cells = fixed_array(2, 3, 5, 7)
+    let p = unsafe(addr(cells[0]))
+    t |> equal(target_pair_unchecked_division(12, 4), 4)
+    t |> equal(target_pair_wide_vec3_load(12, 4), 5)
+    t |> equal(target_pair_foreign_instance(p), 24)
+    t |> equal(target_pair_splices(p, 4), 3 * 3 + 5 * 5 + 17 + 2 * 17)
+    t |> equal(target_pair_keeps(p, 3), 9 + 21 + 33 + 10 + 2 + 2 * (19 + 23 + 29 + 1 + 13))
+    t |> equal(target_pair_range_checked_caller(p), 10)
+    t |> equal(target_pair_owned_caller(p), 11)
+    t |> equal(target_pair_heavy_caller(p, 5), 9)
+    t |> equal(target_unmarked_caller_keeps(p, 4), 9 + 17)
 }
 
 [test(description = "a callee or a caller whose only annotations are [nodiscard], [no_lint], [marker], [tag_function] or [arch] splices like a plain one, and a [sideeffects] callee stays a call")]

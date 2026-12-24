@@ -197,6 +197,7 @@ end and no macro reads the body they sit on: a gate that took them would keep th
 of exactly the code they are for. The heuristic splice tier of the inliner has its own list
 (`macroAnnotation`), the first list alone, for the callee and for the caller: a splice brings reference locals into the caller, and
 a shader backend that lowers a `[hint]` helper it reaches through a call does not accept them.
+The exception is a helper and a caller that both carry `[unsafe_deref]` (`#unsafe-deref-pair`).
 A macro may read any other annotated body after the optimizer ran: a shader backend lowers an entry point,
 `[flatten]` matches the `let`s of the twin it generated. Forwarding a local and unrolling a loop
 (`ARCHITECTURE_INLINE.md#loop-unroll`) keep the values and change the statements, which is what
@@ -207,3 +208,32 @@ calls, a method beside the annotated one - carries no mark. A file of such funct
 by option: the GPU kernel sources of dasLLAMA set `options loop_unroll_cost = 0` and
 `options disable_forward`, and the shader emitter fixtures under `tests` set the first. They
 keep the sink on: it shaped those kernels before either rewrite existed.
+
+## A helper and a caller that both carry `[unsafe_deref]` {#unsafe-deref-pair}
+
+The heuristic tier leaves an annotated function alone, on either side of the call, and does not
+take an instance of a generic. Both rules stop a kernel's calls to its helpers: the kernel and
+the helpers carry `[unsafe_deref]` and a `hint`, and the helpers are generic over the vector they
+work on. Left as calls, a helper of one instruction costs a frame and its spills on every element
+in a back end that does not inline for itself.
+
+`splicesAsUnsafeDerefPair` takes such a call when both functions carry `[unsafe_deref]`. The mark
+is a property of the function a node sits in: a body spliced into a function without it would
+gain null checks, and an unmarked body spliced into a marked function would lose them.
+`hint(unsafe_range_check)` works the same way on bounds, so the two functions agree on it as
+well. `hint(unsafe_division_check)` and `hint(vec3_ldu)` are per function too, and a caller with
+either keeps its calls: a helper's division would lose its zero check, or its `float3` read would
+load sixteen bytes. The other hints a helper may carry are `noalias`, which speaks to LLVM about a
+parameter the splice removes, and `alwaysinline`, which asks for the splice and lifts the budget
+(`ARCHITECTURE_INLINE.md#over-budget-log`). Any other hint, `[jit]`, or an annotation of a macro
+(`hasMacroOwnedShape`) keeps the call. No shader backend compiles a function that carries
+`[unsafe_deref]`, so the reason the tier leaves `[hint]` functions alone (`#macro-owned-shape`)
+does not apply here.
+
+An instance of another module's generic takes the splice as a caller, where the heuristic tier
+leaves one alone: a kernel is often such an instance, and its helpers are instances in the same
+module.
+
+Whether a call splices depends on its caller, so every walk of the splice graph - the order of
+the pass, the search for a cycle, the collection of sites - sets `AutoInlineCfg::caller` to the
+function whose body it reads.

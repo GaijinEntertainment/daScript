@@ -721,6 +721,21 @@ namespace das {
             return annotation!=nullptr;
         }
 
+        // src/ast/ARCHITECTURE_EFFECTS.md#unsafe-deref-pair
+        bool splicesAsUnsafeDerefPair ( const Function * caller, const Function * callee ) {
+            if ( !caller || !caller->unsafeDeref || !callee->unsafeDeref ) return false;
+            if ( hasMacroOwnedShape(caller) || hasMacroOwnedShape(callee) ) return false;
+            for ( auto & ann : callee->annotations ) {
+                if ( ann->annotation->name=="jit" ) return false;
+                if ( ann->annotation->name!="hint" ) continue;
+                for ( auto & arg : ann->arguments ) {
+                    if ( arg.name!="alwaysinline" && arg.name!="unsafe_range_check" && arg.name!="noalias" ) return false;
+                }
+            }
+            if ( hasHint(caller, "unsafe_division_check") || hasHint(caller, "vec3_ldu") ) return false;
+            return hasHint(caller, "unsafe_range_check")==hasHint(callee, "unsafe_range_check");
+        }
+
         // ----- auto-inline budget (heuristic plain-call candidacy) -----
 
         struct BodyCost {
@@ -754,6 +769,8 @@ namespace das {
         struct AutoInlineCfg {
             bool blockLiterals = false;     // block-literal call sites + invoke-block sites
             bool functions = false;         // heuristic tier over plain calls (auto_inline_functions)
+            bool unsafeDerefPairs = false;
+            const Function * caller = nullptr;
             int  budget = 64;               // heuristic node budget (auto_inline_cost)
             int  unrollBudget = 0;
             Module * thisModule = nullptr;  // heuristic tier is same-module-only
@@ -802,13 +819,21 @@ namespace das {
             if ( !fn->body || fn->isTemplate ) return false;
             if ( fn->neverInline ) return false;
             if ( fn->generated ) return false;
-            if ( !cfg.functions || fn->fromGeneric ) return false;
             if ( fn->module != cfg.thisModule ) return false;   // cross-module is [inline]'s contract, not a heuristic's call
-            return true;
+            if ( cfg.unsafeDerefPairs && splicesAsUnsafeDerefPair(cfg.caller, fn) ) return true;
+            return cfg.functions && !fn->fromGeneric;
+        }
+
+        AutoInlineCfg withCaller ( const AutoInlineCfg & cfg, const Function * caller ) {
+            AutoInlineCfg res = cfg;
+            res.caller = caller;
+            return res;
         }
 
         bool autoEligibleFn ( Function * fn, const AutoInlineCfg & cfg ) {
-            return autoCandidateFn(fn, cfg) && fitsAutoInlineBudget(fn, cfg);
+            if ( !autoCandidateFn(fn, cfg) ) return false;
+            if ( cfg.unsafeDerefPairs && hasHint(fn, "alwaysinline") && splicesAsUnsafeDerefPair(cfg.caller, fn) ) return true;
+            return fitsAutoInlineBudget(fn, cfg);
         }
 
         bool fitsBlockLiteralBudget ( Function * fn, const AutoInlineCfg & cfg ) {
@@ -2055,9 +2080,10 @@ namespace das {
             return true;
         }
 
-        bool spliceGraphReaches ( Function * target, Function * cur, const AutoInlineCfg & cfg,
+        bool spliceGraphReaches ( Function * target, Function * cur, const AutoInlineCfg & moduleCfg,
                 das_hash_set<Function *> & visited, vector<Function *> & path, das_hash_set<Function *> & onCycle ) {
             if ( !cur->body ) return false;
+            const AutoInlineCfg cfg = withCaller(moduleCfg, cur);
             bool found = false;
             lookupExpressions(cur->body, [&](const Expression * expr) {
                 if ( found ) return;
@@ -2181,13 +2207,18 @@ namespace das {
                 return ok;
             }
 
-            bool autoCalleeOk ( Function * fn, string & why ) {
+            bool autoCalleeOk ( const Function * caller, Function * fn, string & why ) {
+                const bool derefPair = moduleAutoCfg.unsafeDerefPairs && splicesAsUnsafeDerefPair(caller, fn);
+                if ( fn->unsafeDeref && !derefPair ) {
+                    why = "[unsafe_deref] function called from a caller whose marks do not match";
+                    return false;
+                }
                 auto it = autoOkCache.find(fn);
                 if ( it != autoOkCache.end() ) { why = it->second.second; return it->second.first; }
                 bool ok = true;
                 if ( !canFunctionInline(fn, why) ) {
                     ok = false;
-                } else if ( fn->unsafeOperation || fn->unsafeDeref ) {  // changes call-site semantics; plain hasUnsafe is fine (generated wrapper)
+                } else if ( fn->unsafeOperation ) {  // changes call-site semantics; plain hasUnsafe is fine (generated wrapper)
                     ok = false;
                     why = "unsafe operation";
                 } else if ( hasTempArgumentMismatch(fn->body) ) {
@@ -2196,7 +2227,7 @@ namespace das {
                 } else if ( bindsLocalRef(fn->body) ) {     // a chained splice can re-bind it to a non-addressable initializer (31019)
                     ok = false;
                     why = "body binds a local reference";
-                } else if ( isAnnotated(fn, why) ) {
+                } else if ( !derefPair && isAnnotated(fn, why) ) {
                     ok = false;
                 } else {
                     string genericAlias;    // type<TT> naming the generic's own alias
@@ -2319,7 +2350,7 @@ namespace das {
             bool callerTooHeavy ( Function * caller );
             bool resolveSubject ( const PlannedSite & site, CallerSpliceState & state, SpliceSubject & subj );
             int liveAnchorIndex ( const PlannedSite & site, const string & subjName, CallerSpliceState & state );
-            bool canInlineSubjectAtSite ( const PlannedSite & site, const SpliceSubject & subj, SpliceInputs & in );
+            bool canInlineSubjectAtSite ( const Function * caller, const PlannedSite & site, const SpliceSubject & subj, SpliceInputs & in );
             // how every argument reaches the spliced body
 
             struct ArgPlan {
@@ -2346,7 +2377,7 @@ namespace das {
 
         // src/ast/ARCHITECTURE_EFFECTS.md#macro-owned-shape
         AutoInlineCfg InlinePatch::callerAutoCfg ( Function * caller ) {
-            AutoInlineCfg callerCfg = moduleAutoCfg;
+            AutoInlineCfg callerCfg = withCaller(moduleAutoCfg, caller);
             if ( !callerCfg.functions && !callerCfg.unrollBudget ) return callerCfg;
             string why;
             bool foreignInstance = caller->fromGeneric && originOf(caller)->module
@@ -2414,15 +2445,17 @@ namespace das {
         void InlinePatch::processFunction ( Function * caller ) {
             if ( moduleNeverInlines(caller) ) return;   // the instance body is that module's code: leave it alone
             AutoInlineCfg callerCfg = callerAutoCfg(caller);
-            if ( logOpt && callerCfg.functions && callerTooHeavy(caller) ) callerCfg.functions = false;
+            auto keepCalls = [&]() { callerCfg.functions = callerCfg.unsafeDerefPairs = false; };
+            const bool splicesPlainCalls = callerCfg.functions || callerCfg.unsafeDerefPairs;
+            if ( logOpt && splicesPlainCalls && callerTooHeavy(caller) ) keepCalls();
             InlineCollect collect(callerCfg, logOpt ? logs : nullptr);
             caller->body->visit(collect);
-            if ( !logOpt && callerCfg.functions ) {
+            if ( !logOpt && splicesPlainCalls ) {
                 bool anyAuto = any_of(collect.sites.begin(), collect.sites.end(), [](const PlannedSite & site) {
                     return site.kind==SiteKind::AutoCall;
                 });
                 if ( anyAuto && callerTooHeavy(caller) ) {
-                    callerCfg.functions = false;
+                    keepCalls();
                     collect.sites.clear();
                     collect.loops.clear();
                     caller->body->visit(collect);
@@ -2540,7 +2573,7 @@ namespace das {
         }
 
         // false = this site does not splice: declined, failed (reported), or a defensive skip
-        bool InlinePatch::canInlineSubjectAtSite ( const PlannedSite & site, const SpliceSubject & subj, SpliceInputs & in ) {
+        bool InlinePatch::canInlineSubjectAtSite ( const Function * caller, const PlannedSite & site, const SpliceSubject & subj, SpliceInputs & in ) {
             auto callLike = site.callLike;
             if ( site.kind==SiteKind::InvokeBlock ) {
                 string why;
@@ -2561,7 +2594,7 @@ namespace das {
                     if ( !calleeShapeOk(calleeFn) ) return false;   // lint reports at the declaration
                 } else {
                     string why;
-                    if ( !autoCalleeOk(calleeFn, why) ) { decline(site, subj.name + ": " + why, callLike->at); return false; }
+                    if ( !autoCalleeOk(caller, calleeFn, why) ) { decline(site, subj.name + ": " + why, callLike->at); return false; }
                 }
                 if ( callLike->rtti_isCall() ) {
                     auto call = static_cast<ExprCall *>(callLike);
@@ -3321,7 +3354,7 @@ namespace das {
             int anchorIndex = liveAnchorIndex(site, subj.name, state);
             if ( anchorIndex < 0 ) return;
             SpliceInputs in;
-            if ( !canInlineSubjectAtSite(site, subj, in) ) return;
+            if ( !canInlineSubjectAtSite(caller, site, subj, in) ) return;
             // a cross-module callee body carries _inl locals minted by its own module's
             // counter - start above them, or the rename map captures this site's names
             if ( calleeFn && calleeFn->module && calleeFn->module->inlineTempIndex > inlineId ) {
@@ -3363,11 +3396,12 @@ namespace das {
 
         // DFS postorder over the splice graph inside this module, [inline] functions
         // first: a chain f -> g -> h splices already-inlined bodies in a single round
-        void orderInlineFunctions ( Module * thisMod, Function * fn, const AutoInlineCfg & cfg,
+        void orderInlineFunctions ( Module * thisMod, Function * fn, const AutoInlineCfg & moduleCfg,
                 vector<Function *> & order, das_hash_set<Function *> & seen ) {
             if ( !fn->body || fn->isTemplate || fn->stub ) return;
             if ( fn->module != thisMod ) return;
             if ( !seen.insert(fn).second ) return;
+            const AutoInlineCfg cfg = withCaller(moduleCfg, fn);
             lookupExpressions(fn->body, [&](const Expression * expr) {
                 Function * callee = callLikeFunc(expr);
                 if ( !callee ) return;
@@ -3634,6 +3668,7 @@ namespace das {
         AutoInlineCfg autoCfg;
         autoCfg.blockLiterals = autoEnabled;
         autoCfg.functions = autoFns;
+        autoCfg.unsafeDerefPairs = autoFns;
         autoCfg.budget = options.getIntOption("auto_inline_cost", policies.auto_inline_cost);
         autoCfg.unrollBudget = autoEnabled ? options.getIntOption("loop_unroll_cost", policies.loop_unroll_cost) : 0;
         autoCfg.thisModule = thisModule.get();

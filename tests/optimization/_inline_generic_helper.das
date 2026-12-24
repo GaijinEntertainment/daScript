@@ -42,6 +42,16 @@ def with_auto_inline_visibility_private_mid(
     }
 }
 
+[unsafe_deref, hint(unsafe_range_check)]
+def public pair_read_elsewhere(p : int const?; i : int) : int => unsafe(p[i]) * 13
+
+[unsafe_deref]
+def gpair_step(p : auto(TT) const?; x : TT) : TT => *p + x
+
+[unsafe_deref]
+def public gpair_scale(p : auto(TT) const?; k : TT) : TT =>
+    tiny_scale_helper(gpair_step(p, TT(1))) * k
+
 def public gloop_sum(a : auto(TT)) : TT {
     var s = a
     for (i in range(4)) {

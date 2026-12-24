@@ -77,4 +77,11 @@ namespace das {
         if ( fn->generated && !fn->lambda && !fn->localFunction ) return true;
         return annotationOutside(fn, true)!=nullptr;
     }
+
+    bool hasHint ( const Function * fn, const char * name ) {
+        for ( auto & ann : fn->annotations ) {
+            if ( ann->annotation->name=="hint" && ann->arguments.getBoolOption(name, false) ) return true;
+        }
+        return false;
+    }
 }

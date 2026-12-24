@@ -378,7 +378,7 @@ Optimization and AOT
     (silent declines, never errors): calls passing a block literal argument splice
     automatically, and so do plain calls and operator sites of small SAME-MODULE
     non-generic callees - loop-free bodies within the ``auto_inline_cost`` node budget
-    (default 32), or private functions referenced exactly once, whose body moves rather
+    (default 64), or private functions referenced exactly once, whose body moves rather
     than duplicates. The heuristic tier never crosses modules: a transplanted body is
     not context-free by language design (``_::`` dispatch and generic-operator
     resolution consult the calling module), so cross-module inlining stays the
@@ -391,9 +391,19 @@ Optimization and AOT
     because an annotation may change what a call means or read the body. Eight
     annotations do neither and are ignored here: ``[export]``, ``[unused_argument]``,
     ``[nodiscard]``, ``[deprecated]``, ``[no_lint]``, ``[arch]``, ``[marker]`` and
-    ``[tag_function]``. ``options log_optimization`` prints a line for each call the
-    heuristic passed on, and one line for each function it found over the budget:
-    ``AUTO-INLINE OVER BUDGET name at file:line:column: 47 nodes, budget 32 (auto_inline_cost)``.
+    ``[tag_function]``.
+
+    A call from one ``[unsafe_deref]`` function to another in the same module is the
+    exception. It splices, a generic callee included, when both functions carry
+    ``hint(unsafe_range_check)`` or neither does, and ``hint(alwaysinline)`` on the
+    callee lifts the budget. The call stays when the callee carries ``[jit]`` or a hint
+    other than those two and ``noalias``, when the caller carries
+    ``hint(unsafe_division_check)`` or ``hint(vec3_ldu)``, and when either function
+    carries any other annotation outside the eight above.
+
+    ``options log_optimization`` prints a line for each call the heuristic passed on,
+    and one line for each function it found over the budget:
+    ``AUTO-INLINE OVER BUDGET name at file:line:column: 70 nodes, budget 64 (auto_inline_cost)``.
 
 ``[never_inline]``
     Keeps the function out of best-effort (automatic) inlining - block-literal call-site
@@ -489,7 +499,8 @@ Markers and Hints
       behavior in the emitted code - never a daslang panic: x86 traps the process, ARM's
       ``sdiv`` yields 0 with no trap.
 
-    The JIT also reads ``alwaysinline``, ``noinline``, ``optnone``, ``hot``, ``cold`` and the
+    The JIT also reads ``alwaysinline`` (the inliner does too, between two ``[unsafe_deref]``
+    functions), ``noinline``, ``optnone``, ``hot``, ``cold`` and the
     other LLVM attribute keys spelled in ``modules/dasLLVM/daslib/llvm_jit.das``.
 
 ``[marker]``

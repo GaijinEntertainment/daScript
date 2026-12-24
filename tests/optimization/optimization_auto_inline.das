@@ -802,3 +802,44 @@ def test_while_condition_splice_keeps_body_scope(t : T?) {
     let scope = indent_of(body, "\} finally \{")
     t |> success(head >= 0 && scope > head, "the finally sits inside the loop body: {body}")
 }
+
+def private pair_source(tier : bool; locals : int) : string {
+    return ("options gen2\noptions auto_inline_functions = {tier}\n" +
+        "[unsafe_deref]\ndef helper(p : int const?) : int => *p * 3\n" +
+        "[export, unsafe_deref]\ndef caller(p : int const?) : int \{\n" +
+        "    var buf : int[{locals}]\n    buf[0] = helper(p)\n    return buf[0]\n\}\n")
+}
+
+def private pair_loop_source(hint : string) : string {
+    return ("options gen2\noptions auto_inline_functions = true\n" +
+        "[unsafe_deref{hint}]\ndef helper(p : int const?; n : int) : int \{\n" +
+        "    var s = 0\n    for (i in range(n)) \{\n        s += *p + i\n    \}\n" +
+        "    return s\n\}\n" +
+        "[export, unsafe_deref]\ndef caller(p : int const?; n : int) : int => helper(p, n)\n")
+}
+
+[test(description = "a call between two [unsafe_deref] functions stays a call under auto_inline_functions = false, and in a caller with over 4096 bytes of locals while log_optimization writes the pass's log; that log names a helper over the budget, and does not when hint(alwaysinline) lifts it")]
+def test_unsafe_deref_pair_gates(t : T?) {
+    t |> run("the plain-call tier turned off takes pairs with it") @(t : T?) {
+        for (on in [true, false]) {
+            let b = compiled_body_of(t, "pair_tier_{on}", pair_source(on, 1), "caller")
+            t |> equal(find(b, "helper(") >= 0, !on, "auto_inline_functions = {on}: {b}")
+        }
+    }
+    t |> run("a caller over the frame limit keeps its calls while the pass logs") @(t : T?) {
+        for (heavy in [false, true]) {
+            let src = pair_source(true, heavy ? 1200 : 1)
+            let name = "pair_frame_{heavy}"
+            t |> equal(optimizer_log_lines(t, name, src, "AUTO-INLINE helper"),
+                heavy ? 0 : 1, "over the limit: {heavy}")
+        }
+    }
+    t |> run("the log names a helper over the budget until alwaysinline lifts it") @(t : T?) {
+        for (hint, lines in ["", ", hint(alwaysinline)"], [1, 0]) {
+            let src = pair_loop_source(hint)
+            let over = "AUTO-INLINE OVER BUDGET helper"
+            let got = optimizer_log_lines(t, "pair_budget_{lines}", src, over)
+            t |> equal(got, lines, "the helper's marks: [unsafe_deref{hint}]")
+        }
+    }
+}
