@@ -6,7 +6,11 @@ require dastest/testing_boost public
 require dasllama/dasllama
 require dasllama_llm/dasllama_llm
 require qwen35/qwen35
+require qwen35/qwen35_file
 require ?cuda dasllama/dasllama_cuda_common
+require ?cuda qwen35/qwen35_cuda
+require ?cuda qwen35/qwen35_card
+require dasllama/dasllama_gpu_kernels_discrete
 require ?vulkan dasllama/dasllama_vulkan_common
 require ?vulkan qwen35/qwen35_vulkan
 require ?vulkan vulkan
@@ -586,8 +590,8 @@ def private with_vulkan(t : T?; blk : block<(path : string) : void>) {
 
 [test(description = "a deleted model leaves nothing on the card, however often it is loaded", timeout = 120)]
 def test_qwen35_vulkan_reloads(t : T?) {
-    with_vulkan(t) $(path) {
-        static_if (typeinfo builtin_module_exists(vulkan)) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        with_vulkan(t) $(path) {
             let pools = length(g_gpu.desc_pools)
             let bytes = vk_shared_device_bytes(0l)
             for (i in range(4)) {
@@ -601,13 +605,15 @@ def test_qwen35_vulkan_reloads(t : T?) {
                 t |> equal(vk_shared_device_bytes(0l), bytes, "bytes on the card after load {i}")
             }
         }
+    } else {
+        t |> skip("built without Vulkan")
     }
 }
 
 [test(description = "streams begun and ended with no prompt read take no more commands than the streams there are", timeout = 120)]
 def test_qwen35_vulkan_cancelled(t : T?) {
-    with_vulkan(t) $(path) {
-        static_if (typeinfo builtin_module_exists(vulkan)) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        with_vulkan(t) $(path) {
             var why = ""
             var m = load_qwen35_vulkan(path, EIGHT, why)
             t |> equal(why, "")
@@ -625,5 +631,38 @@ def test_qwen35_vulkan_cancelled(t : T?) {
                 delete m
             }
         }
+    } else {
+        t |> skip("built without Vulkan")
+    }
+}
+
+[test(description = "a CUDA step gives its kernel the whole address of a stream's rows, counted in two-byte units, where that takes more than 32 bits; no card is asked")]
+def test_qwen35_far_rows(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        var m = new Qwen35Cuda()
+        m.shape = Qwen35Shape(heads = 32l, kv_heads = 8l, head = HEAD, rope = 64l)
+        m.file.layers |> resize(8)
+        m.plan.ctx = 262144l
+        m.plan.streams = 10l
+        m.image |> resize(10)
+        m.cossin |> resize(64)
+        var inscope desk : array<uint>
+        desk |> resize(STEP_ROWS * (TOK_WORDS + 1l + 64l))
+        m.desk_in.host = unsafe(addr<void?>(desk[0]))
+        for (slot in [0l, 9l]) {
+            m->row_in(0l, slot, 0l, 7l)
+            var row : TokMeta
+            unsafe {
+                memcpy(addr(row), addr(desk[0]), typeinfo sizeof(row))
+            }
+            t |> equal(((uint64(row.mirhi) << 32ul) | uint64(row.mirbase)) * 2ul, m->row_at(slot, 0l, 0l), "slot {slot}")
+        }
+        t |> success(m->row_at(9l, 0l, 0l) > (1ul << 33ul), "the control: the last slot starts past 2^32 two-byte units")
+        m.desk_in.host = null       // the array's memory, not the card's to free
+        unsafe {
+            delete m
+        }
+    } else {
+        t |> skip("a build with no CUDA")
     }
 }

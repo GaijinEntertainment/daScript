@@ -962,15 +962,19 @@ def private add_kernels(var k : MetalKit; f : LlamaFile) {
     race_stems(kit_add, k, metal_argmax_merge_msl)
 }
 
-//! what keeps this driver from serving a file it can read
-def private refuse_file(f : LlamaFile) : string {
-    if (!empty(f.why)) return f.why
-    apply_box_profile_runtime()
+//! what this driver's kernels lack for a file it can read, whatever the GPU
+def refuse_llama_metal(f : LlamaFile) : string {
     let s & = unsafe(f.shape)
-    if (!box_has_matrix_unit()) return "this GPU has no matrix unit"
     if (s.head != 64l && s.head != 128l) return "a head of {s.head} values: 64 and 128 are served"
     if (s.heads % s.kv_heads != 0l) return "{s.heads} heads over {s.kv_heads}"
     return refuse_planes(f.weights)
+}
+
+//! what keeps this driver from serving a file on this box
+def private refuse_file(f : LlamaFile) : string {
+    if (!empty(f.why)) return f.why
+    apply_box_profile_runtime()
+    return box_has_matrix_unit() ? refuse_llama_metal(f) : "this GPU has no matrix unit"
 }
 
 def private lay_weights(var m : LlamaMetal) : string {

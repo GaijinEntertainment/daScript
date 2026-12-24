@@ -19,11 +19,15 @@ let private PROMPTS = ["The capital of France is", "Once upon a time, in a small
     "The three laws of robotics are:", "Water boils at", "In 1969, the first man", "List of prime numbers: 2, 3, 5,",
     "My favourite recipe for bread starts with"]
 
-def private greedy(var m : LlmModel?; prompts : array<array<int64>>; steps, window : int64) : array<array<int64>> {
+def private greedy(var m : LlmModel?; prompts : array<array<int64>>; steps, window : int64) : array<array<int64>> =>
+    <- replies(m, prompts, steps, window, [SamplingParams()])
+
+//! each prompt's reply, stream `i` sampled by `how[i % length(how)]`
+def private replies(var m : LlmModel?; prompts : array<array<int64>>; steps, window : int64; how : array<SamplingParams>) : array<array<int64>> {
     var out : array<array<int64>>
     out |> resize(length(prompts))
     for (p, id in prompts, count()) {
-        var ask = StreamAsk(id = int64(id))
+        var ask = StreamAsk(id = int64(id), sampler = how[id % length(how)])
         ask.prompt := p
         m->begin(ask)
     }
@@ -80,7 +84,7 @@ def private with_llama(t : T?; how : LlmSettings; blk : block<(var m : LlmModel?
     }
 }
 
-[test(description = "eight streams decoded together say what each says alone, whatever the prefill window, and the first names Paris", timeout = 120)]
+[test(description = "eight streams decoded together say what each says alone, whatever the prefill window and whoever picks the tokens, the GPU or the host, and the first names Paris", timeout = 120)]
 def test_llama_streams_and_windows(t : T?) {
     with_llama(t, EIGHT) $(var m) {
         let words & = unsafe(*(m->text()->words()))
@@ -95,10 +99,49 @@ def test_llama_streams_and_windows(t : T?) {
         }
         for (window in [1l, 3l, 16l]) {
             var inscope cut <- greedy(m, prompts, 24l, window)
-            t |> equal(cut[0], together[0], "windows of {window} rows")
+            for (said, want, i in cut, together, count()) {
+                t |> equal(said, want, "windows of {window} rows, stream {i}")
+            }
+        }
+        // every other stream has a penalty too small to change a word: the host picks its tokens from the logits, the GPU picks the rest
+        var inscope mixed <- replies(m, prompts, 24l, 2048l, [SamplingParams(), SamplingParams(presence_penalty = 1.0e-6)])
+        for (said, want, i in mixed, together, count()) {
+            t |> equal(said, want, "stream {i}, every other one picked by the host")
         }
     }
 }
+
+[test(description = "twenty streams at once, more than a step's kernels or a window's take, say what each says among eight", timeout = 120)]
+def test_llama_twenty_streams(t : T?) {
+    with_llama(t, LlmSettings(home = "metal", ctx = 512l, streams = 20l)) $(var m) {
+        let words & = unsafe(*(m->text()->words()))
+        var inscope eight <- [for (p in PROMPTS); encode(words, p)]
+        var inscope twenty <- [for (i in range(20)); clone_to_move(eight[(i * 3) % 8])]
+        var inscope want <- greedy(m, eight, 24l, 2048l)
+        var inscope said <- greedy(m, twenty, 24l, 2048l)
+        for (x, i in said, count()) {
+            t |> equal(x, want[(i * 3) % 8], "stream {i} of twenty")
+        }
+    }
+}
+
+[test(description = "a tale told over and over goes on right past nine thousand tokens of context, and so do four of a thousand prefilled in one call", timeout = 120)]
+def test_llama_long_context(t : T?) {
+    with_llama(t, LlmSettings(home = "metal", ctx = 10240l, streams = 4l)) $(var m) {
+        let words & = unsafe(*(m->text()->words()))
+        var inscope tale <- encode(words, " Mira kept seven goats on a hill above the harbour, and each goat wore a bell of a different metal. The smith Oren had cast them in the winter the lake froze, trading them for cheese and for one old map.", false)
+        for (n, streams in [9000l, 1000l], [1l, 4l]) {
+            var inscope far <- [for (s in range64(streams)); told(tale, n, s * 9l)]       // each 9 tokens further on: streams with one opening would wait for the first
+            var inscope on <- greedy(m, far, 40l, 4096l)
+            for (x, s in on, count()) {
+                t |> equal(x, told(tale, 40l, n + int64(s) * 9l), "{streams} streams past {n} tokens, stream {s}")
+            }
+        }
+    }
+}
+
+//! `n` tokens of the tale told over and over, from its token `from` on
+def private told(tale : array<int64>; n, from : int64) : array<int64> => <- [for (i in range64(from, from + n)); tale[i % long_length(tale)]]
 
 //! opens stream `id` on `prompt` and answers its first token
 def private open_stream(var m : LlmModel?; id : int64; prompt : array<int64>) : int64 {

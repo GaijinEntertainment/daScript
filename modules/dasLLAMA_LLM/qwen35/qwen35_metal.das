@@ -1235,12 +1235,9 @@ def private add_kernels(var k : MetalKit; f : Qwen35File) {
     race_stems(kit_add, k, metal_moe_router_msl)
 }
 
-//! what keeps this driver from serving a file it can read
-def private refuse_file(f : Qwen35File) : string {
-    if (!empty(f.why)) return f.why
-    apply_box_profile_runtime()
+//! what this driver's kernels lack for a file it can read, whatever the GPU
+def refuse_qwen35_metal(f : Qwen35File) : string {
     let s & = unsafe(f.shape)
-    if (!box_has_matrix_unit()) return "this GPU has no matrix unit"
     if (s.head != HEAD) return "a head of {s.head} values: {HEAD} is served"
     if (s.heads % s.kv_heads != 0l) return "{s.heads} heads over {s.kv_heads}"
     if (s.state != 128l) return "deltanet states {s.state} wide: 128 is served"
@@ -1252,6 +1249,13 @@ def private refuse_file(f : Qwen35File) : string {
         if (!y.deltanet && f.weights.planes[y.q_norm].shard != f.weights.planes[y.k_norm].shard) return "a layer's two head norms in two files"
     }
     return refuse_planes(f.weights)
+}
+
+//! what keeps this driver from serving a file on this box
+def private refuse_file(f : Qwen35File) : string {
+    if (!empty(f.why)) return f.why
+    apply_box_profile_runtime()
+    return box_has_matrix_unit() ? refuse_qwen35_metal(f) : "this GPU has no matrix unit"
 }
 
 def private lay_weights(var m : Qwen35Metal) : string {
