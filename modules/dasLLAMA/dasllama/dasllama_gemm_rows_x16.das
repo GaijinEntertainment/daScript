@@ -11,7 +11,7 @@ require dasllama/dasllama_gemm_schema
 require daslib/f16_cvt
 
 //! block `i`'s scale off a float plane, or off a plane of halves, widened
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private x16_scale(p : auto(ST) const?; i : int64) : float {
     unsafe {
         static_if (typeinfo sizeof(type<ST>) == 2) {
@@ -24,7 +24,7 @@ def private x16_scale(p : auto(ST) const?; i : int64) : float {
 
 //! `ntk` tokens from token `t0` of row `row` of a Q8_0 plane: each 32-block's four pair-sum lanes scaled into the
 //! token's four float lanes, the lanes summed in order at the row's end
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wrow, noalias = srow, noalias = x16, noalias = xsp)]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wrow, noalias = srow, noalias = x16, noalias = xsp)]
 def private q8x16_tokens(var yp : float?; wrow : int8 const?; srow : auto(ST) const?; x16 : int16 const?; xsp : float const?;
                          n, d, nb, row, t0 : int64; ntk : int) {
     unsafe {
@@ -53,7 +53,7 @@ def private q8x16_tokens(var yp : float?; wrow : int8 const?; srow : auto(ST) co
 
 //! rows [rb, re) of a Q8_0 plane against `ntok` tokens of a 16-bit activation image, `nt` tokens abreast and the
 //! rest one at a time; the scale plane is floats or halves. A generic, so each stamped function holds its own copy.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wp, noalias = sp, noalias = x16, noalias = xsp)]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wp, noalias = sp, noalias = x16, noalias = xsp)]
 def q8x16_rows(var yp : float?; wp : int8 const?; sp : auto(ST) const?; x16 : int16 const?; xsp : float const?;
                n, d, ntok, rb, re : int64; nt : int) : void {
     let nb = n / Q8_BLOCK_ELEMS
@@ -80,7 +80,7 @@ def q8x16_rows(var yp : float?; wp : int8 const?; sp : auto(ST) const?; x16 : in
 //! a Q4_K / Q5_K superblock's row weights as scaled int16 at `wdst` - quant q of 32-element sub-block j stored as
 //! q * scale j, weight order - and its eight mins as int16 at `mdst`. `sp` is the scale block's twelve packed bytes,
 //! six bits a scale and a min; `high_bit` is Q5_K, whose quant takes bit j of the element's byte past the nibbles.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = qp, noalias = sp, noalias = wdst, noalias = mdst)]
+[hint(alwaysinline, unsafe_range_check, noalias = qp, noalias = sp, noalias = wdst, noalias = mdst)]
 def private k45x16_weights(qp : auto(QT) const?; sp : uint8 const?; var wdst, mdst : int16?; high_bit : bool) {
     unsafe {
         var sc : short8[8]
@@ -112,7 +112,7 @@ def private k45x16_weights(qp : auto(QT) const?; sp : uint8 const?; var wdst, md
 
 //! a Q6_K superblock's row weights as scaled int16 at `wdst`: quant q of 16-element sub-block j stored as
 //! (q - 32) * scale j, weight order; `sp` is its sixteen signed scales
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = qp, noalias = sp, noalias = wdst)]
+[hint(alwaysinline, unsafe_range_check, noalias = qp, noalias = sp, noalias = wdst)]
 def private k6x16_weights(qp : auto(QT) const?; sp : uint8 const?; var wdst : int16?) {
     unsafe {
         for (half in range(2)) {
@@ -134,7 +134,7 @@ def private k6x16_weights(qp : auto(QT) const?; sp : uint8 const?; var wdst : in
 
 //! `ntk` tokens from token `t0` of row `row`: each superblock's dots against the scaled row, then the float fold in
 //! `dot_kq`'s order; `mins` adds the Q4_K scale block's second term, the mins against the 32-element sums
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = x16, noalias = xsp, noalias = xb16, noalias = wrow, noalias = mrow, noalias = frow)]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = x16, noalias = xsp, noalias = xb16, noalias = wrow, noalias = mrow, noalias = frow)]
 def private kqx16_tokens(var yp : float?; x16 : auto(XT) const?; xsp : float const?; xb16 : int16 const?; wrow, mrow : int16 const?; frow : float const?;
                          n, d, nsb, nb, row, t0 : int64; ntk : int; mins : bool) {
     unsafe {
@@ -170,7 +170,7 @@ def private kqx16_tokens(var yp : float?; x16 : auto(XT) const?; xsp : float con
 //! rows [rb, re) of a disk-order K-quant plane (`bits` 4, 5 or 6) against `ntok` tokens of a 16-bit activation image,
 //! `nt` abreast and the rest one at a time. A row's weights build once into `scratch`: the scaled int16 weights, then
 //! eight int16 mins a superblock, then two float scales a superblock. A generic over its quant plane: a copy a stamp.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = kqp, noalias = ksp, noalias = x16, noalias = xsp, noalias = xb16, noalias = scratch)]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = kqp, noalias = ksp, noalias = x16, noalias = xsp, noalias = xb16, noalias = scratch)]
 def kqx16_rows(var yp : float?; kqp : auto(QT) const?; ksp : uint8 const?; x16 : int16 const?; xsp : float const?; xb16 : int16 const?; var scratch : uint8?;
                n, d, ntok, rb, re : int64; nt, bits : int) : void {
     let k6 = bits == 6

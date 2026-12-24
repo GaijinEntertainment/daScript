@@ -25,7 +25,7 @@ def rm_q5_fmt(fmt : auto(F)) : bool => fmt == KqFmt.q5032 || fmt == KqFmt.q51
 
 //! the scale at byte `off` of a row's scale plane: an f16; MXFP4's E8M0 exponent as the halved power of two; or the
 //! bf16 an MLX member whose name ends in b keeps
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private rm_scale_at(srow : uint8 const?; off : int64; fmt : auto(F)) : float {
     unsafe {
         if (fmt == KqFmt.mx4) {
@@ -41,7 +41,7 @@ def private rm_scale_at(srow : uint8 const?; off : int64; fmt : auto(F)) : float
 //! an affine block pair's scale and bias at byte `off` of a row's scale plane: two f16 off one load, widened as one
 //! vector - a scalar f16 load merges into whatever register is at hand, a row's sum among them, and the next
 //! block's scale then waits on it - or two bf16
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private rm_scale_pair(srow : uint8 const?; off : int64; fmt : auto(F)) : float2 {
     unsafe {
         if (kq_mlx_bf16(fmt)) {
@@ -132,7 +132,7 @@ def private rm_q20_bit_starts(h : auto(HT)) : ubyte16 {
 }
 
 //! the eight bytes at `q` in both quadwords of a 128-bit lane
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private rm_quad_pair(q : auto(QT) const?) : uint4 {
     unsafe {
         let lo = vload(q, type<uint>)
@@ -171,7 +171,7 @@ def private rm_triple_picks(from : auto(HT)) : ubyte16 {
 //! half `h` of the affine block at `q` as weight bytes: 8-bit codes as levels (the code less 128); 4-bit codes two a
 //! byte, low and high nibbles interleaved; 6-bit codes four a three-byte triple, read so no byte lies past the block -
 //! a code is one byte's end shifted down under the next byte's start shifted up, each byte by its own count
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private rm_affine_half(q : uint8 const?; h : int; fmt : auto(F)) : byte16 {
     unsafe {
         if (fmt == KqFmt.mlx8 || fmt == KqFmt.mlx8b) {
@@ -195,7 +195,7 @@ def private rm_affine_half(q : uint8 const?; h : int; fmt : auto(F)) : byte16 {
 //! half `h` of the block at `q` as the weight bytes of a 128-bit dot: Q8_0's bytes; a nibble block's low nibbles are
 //! weights 0..15 and the high ones 16..31, a five-bit format adding its fifth bits from the word after them; Q2_0's
 //! levels in weight order; Q1_0's bits as +1 where set and -1 where clear, so the token's dot needs no select
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private rm_half_weights(q : uint8 const?; h : int; fmt : auto(F)) : byte16 {
     unsafe {
         return vload(q + int64(16 * h), type<byte16>) if (fmt == KqFmt.q8)
@@ -219,7 +219,7 @@ def private rm_half_weights(q : uint8 const?; h : int; fmt : auto(F)) : byte16 {
 
 //! the 32 codes of the Q8_0, nibble or affine block at `q` in weight order; a 4-bit affine block's are its low
 //! nibbles and its high ones interleaved
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private rm_block_codes(q : uint8 const?; fmt : auto(F)) : ubyte32 {
     unsafe {
         return ubyte32(vload(q, type<byte32>)) if (fmt == KqFmt.q8)
@@ -244,7 +244,7 @@ def private rm_block_codes(q : uint8 const?; fmt : auto(F)) : ubyte32 {
 }
 
 //! the block at `q` as the weight bytes of a 256-bit dot
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private rm_block_weights(q : uint8 const?; fmt : auto(F)) : byte32 {
     unsafe {
         if (fmt == KqFmt.q20) {
@@ -258,7 +258,7 @@ def private rm_block_weights(q : uint8 const?; fmt : auto(F)) : byte32 {
 
 //! the block at `q` and, where `two`, the next one `qsb` bytes on as the weight bytes of a 512-bit dot; a lone block
 //! meets zero activations in the upper half
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private rm_block_pair_weights(q : uint8 const?; qsb : int64; two : bool; fmt : auto(F)) : byte64 {
     unsafe {
         if (fmt == KqFmt.q20) {
@@ -279,7 +279,7 @@ def private rm_block_pair_weights(q : uint8 const?; qsb : int64; two : bool; fmt
 }
 
 //! sixteen bytes at `off` of each of the vector's rows from `q0`, `qrow` bytes a row: a 128-bit lane a row
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private rm_rows16(q0 : uint8 const?; qrow, off : int64; _b : type<auto(VB)>) : VB {
     unsafe {
         let lo = byte32(vload(q0 + off, type<byte16>), vload(q0 + qrow + off, type<byte16>))
@@ -292,7 +292,7 @@ def private rm_rows16(q0 : uint8 const?; qrow, off : int64; _b : type<auto(VB)>)
 }
 
 //! the word at `off` of each of the vector's rows from `q0` in every dword of that row's 128-bit lane
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private rm_rows_words(q0 : uint8 const?; qrow, off : int64; _b : type<auto(VB)>) : VB {
     unsafe {
         let lo = vuint8(uint4(vload(q0 + off, type<uint>)), uint4(vload(q0 + qrow + off, type<uint>)))
@@ -306,7 +306,7 @@ def private rm_rows_words(q0 : uint8 const?; qrow, off : int64; _b : type<auto(V
 
 //! half `h` of the block at byte `off` of each of the vector's rows from `q0`, `qrow` bytes a row, as weight bytes: a
 //! 128-bit lane a row
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private rm_rows_weights(q0 : uint8 const?; qrow, off : int64; h : int; fmt : auto(F); _b : type<auto(VB)>; _u : type<auto(VU)>) : VB {
     unsafe {
         return rm_rows16(q0, qrow, off + int64(16 * h), type<VB>) if (fmt == KqFmt.q8)
@@ -332,7 +332,7 @@ def private rm_rows_weights(q0 : uint8 const?; qrow, off : int64; h : int; fmt :
 }
 
 //! the scale at byte `off` of each of the vector's rows from `s0`, `srow` bytes a row, over that row's four float lanes
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private rm_rows_scales(s0 : uint8 const?; srow, off : int64; fmt : auto(F); _f : type<auto(VF)>) : VF {
     unsafe {
         let lo = vfloat8(float4(rm_scale_at(s0, off, fmt)), float4(rm_scale_at(s0 + srow, off, fmt)))
@@ -421,7 +421,7 @@ def private rm_fold(f : auto(VF); isum, xsum : auto(VI); dv, mv : VF; fmt : auto
 
 //! block `bi` of the rows a vector holds side by side, from the row at `q0` / `s0`: each row's two halves against the
 //! token's, folded under the row's scale times the token's into accumulator set `set`
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = q0, noalias = s0, noalias = xq, noalias = xsp)]
+[hint(alwaysinline, unsafe_range_check, noalias = q0, noalias = s0, noalias = xq, noalias = xsp)]
 def private rm_rows_block(var f : auto(VF)[]; set : int; q0, s0 : uint8 const?; xq : int8 const?; xsp : float const?;
                           n, nb, qrow, srow, qsb, ssb, sgroup, bi : int64; nt : int; fmt : auto(F);
                           _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; maddubs_form : bool) {
@@ -453,7 +453,7 @@ def private rm_rows_block(var f : auto(VF)[]; set : int; q0, s0 : uint8 const?; 
 
 //! `nblk` blocks of one row from block `bi` - a whole vector of them, or one block with the rest of the vector
 //! zero - against the token's, folded under each block's scale times the token's into accumulator set `set`
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = qrow, noalias = srow, noalias = xq, noalias = xsp)]
+[hint(alwaysinline, unsafe_range_check, noalias = qrow, noalias = srow, noalias = xq, noalias = xsp)]
 def private rm_block(var f : auto(VF)[]; set : int; qrow, srow : uint8 const?; xq : int8 const?; xsp : float const?;
                      n, nb, qsb, ssb, sgroup, bi : int64; nblk, nt : int; fmt : auto(F);
                      _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; maddubs_form : bool) {
@@ -518,7 +518,7 @@ def private rm_block(var f : auto(VF)[]; set : int; qrow, srow : uint8 const?; x
 }
 
 //! token `t`'s row sum out of `nt` tokens' accumulators: its `nacc` sets added, then the lanes summed in order
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def rm_row_sum(f : auto(VF)[]; t, nt, nacc : int) : float {
     var sum = f[t]
     for [unroll_full] (u in range(1, nacc)) {
@@ -534,7 +534,7 @@ def rm_row_sum(f : auto(VF)[]; t, nt, nacc : int) : float {
 //! one row on its own: a vector of its blocks at a time on `nacc` accumulator sets abreast, the blocks past the last
 //! whole group one set at a time, the odd block of a two-block vector alone with the rest zero, then the sets added
 //! and the lanes summed in order
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = y, noalias = qrow, noalias = srow, noalias = xq, noalias = xsp)]
+[hint(alwaysinline, unsafe_range_check, noalias = y, noalias = qrow, noalias = srow, noalias = xq, noalias = xsp)]
 def private rm_row(var y : float?; qrow, srow : uint8 const?; xq : int8 const?; xsp : float const?; n, nb, qsb, ssb, sgroup, tstride : int64; fmt : auto(F);
                    _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; _f : type<auto(VF)>;
                    maddubs_form : bool; nt, nacc : int) {
@@ -565,7 +565,7 @@ def private rm_row(var y : float?; qrow, srow : uint8 const?; xq : int8 const?; 
 
 //! rows [rb, re) of a row-major plane of `fmt` (32 weights a block: quants at `qp`, scales at `sp`) against `nt`
 //! activation rows; token t's row r lands at `yp[t * tstride + r]`.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = qp, noalias = sp, noalias = xq, noalias = xsp), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#row-major-walk"), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-kernel-body")]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = qp, noalias = sp, noalias = xq, noalias = xsp), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#row-major-walk"), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-kernel-body")]
 def rm_rows(var yp : float?; qp, sp : uint8 const?; xq : int8 const?; xsp : float const?; n, rb, re, tstride : int64; fmt : auto(F);
             _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; _f : type<auto(VF)>;
             maddubs_form : bool; nt, accs : int) : void {
@@ -668,7 +668,7 @@ let RM_PLANE_CAP = 16384l
 //! the activation row at `xq` as `np` byte planes, a span of 16 x `np` elements at a time: plane k of a span is its
 //! bytes `np` j + k, so byte j of the span's quant bytes meets its element k in plane k; log2(`np`) even/odd byte
 //! splits of neighbouring vectors build them. Beside them go the span's four sums, one a quarter span.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = planes, noalias = sums, noalias = xq)]
+[hint(alwaysinline, unsafe_range_check, noalias = planes, noalias = sums, noalias = xq)]
 def private rm_planes_of(var planes : int8?; var sums : int?; xq : auto(XT) const?; n : int64; np : int) {
     let half = np / 2
     unsafe {
@@ -701,7 +701,7 @@ def private rm_planes_of(var planes : int8?; var sums : int?; xq : auto(XT) cons
 //! `f` plus span `bi` of the row at `q` / `s` against the activation planes. Q2_0: code k of each byte against plane
 //! k, the fold the dot less the span's sums (a level is its code less one). Q1_0: bit k of each sign byte a mask over
 //! plane k, so a lane of the dot is minus the set bits' sum, and the fold takes twice it less the span's sums.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = q, noalias = s, noalias = planes, noalias = sums, noalias = xsp)]
+[hint(alwaysinline, unsafe_range_check, noalias = q, noalias = s, noalias = planes, noalias = sums, noalias = xsp)]
 def private rm_plane_span(f : float4; q, s : uint8 const?; planes : int8 const?; sums : int const?; xsp : float const?; bi : int64; fmt : auto(F)) : float4 {
     unsafe {
         let w = vload(q + bi * 16l, type<ubyte16>)
@@ -726,7 +726,7 @@ def private rm_plane_span(f : float4; q, s : uint8 const?; planes : int8 const?;
 //! rows [rb, re) of a Q2_0 or Q1_0 row-major plane against one activation row, spans on `accs` accumulators abreast
 //! (0 picks four). `PT` and `ST` hold the planes and the spans' sums: a local is zeroed where it is declared, so the
 //! caller picks the smallest that holds the row.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = qp, noalias = sp, noalias = xq, noalias = xsp), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#plane-gemv")]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = qp, noalias = sp, noalias = xq, noalias = xsp), arch(at = "../ARCHITECTURE_CPU_KERNELS.md#plane-gemv")]
 def rm_plane_rows(var yp : float?; qp, sp : uint8 const?; xq : int8 const?; xsp : float const?; n, rb, re : int64; fmt : auto(F); accs : int;
                   _p : type<auto(PT)>; _s : type<auto(ST)>) : void {
     let np = fmt == KqFmt.q10 ? 8 : 4

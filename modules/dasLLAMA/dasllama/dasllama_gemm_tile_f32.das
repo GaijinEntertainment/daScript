@@ -9,7 +9,7 @@ require dasllama/dasllama_lint public
 require math
 
 //! one k position of a column block: every row's `a` broadcast against the block's B vectors
-[never_fast_math, unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = ap, noalias = bp)]
+[never_fast_math, hint(alwaysinline, unsafe_range_check, noalias = ap, noalias = bp)]
 def private f32_k_step(var acc : auto(VT)[]; ap, bp : float const?; i0, j, k, astride, bs : int64; mr, ncv : int) {
     let lanes = typeinfo sizeof(type<VT>) / typeinfo sizeof(type<float>)
     unsafe {
@@ -28,7 +28,7 @@ def private f32_k_step(var acc : auto(VT)[]; ap, bp : float const?; i0, j, k, as
 
 //! rows [i0, i0 + mr) by `ncv` vectors of type `VT`, block after block from column `jfrom` while a whole block fits
 //! before `jend`: C's elements loaded, every k added in k order, stored. Returns the column it stopped at.
-[never_fast_math, unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = cp, noalias = ap, noalias = bp)]
+[never_fast_math, hint(alwaysinline, unsafe_range_check, noalias = cp, noalias = ap, noalias = bp)]
 def private f32_walk(var cp : float?; ap, bp : float const?; i0, jfrom, jend, kn, cs, astride, bs : int64;
                      _t : type<auto(VT)>; mr, ncv, kstep : int) : int64 {
     let lanes = typeinfo sizeof(type<VT>) / typeinfo sizeof(type<float>)
@@ -64,7 +64,7 @@ def private f32_walk(var cp : float?; ap, bp : float const?; i0, jfrom, jend, kn
 
 //! C[mr rows from i0][nc columns from j0] += A x B over `kn` k, the planes' row strides `cs`, `astride` and `bs`.
 //! The scalar tail steps two columns before one: two keep twice the sums in flight where one column's are a chain.
-[never_fast_math, unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = cp, noalias = ap, noalias = bp), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-kernel-body")]
+[never_fast_math, hint(alwaysinline, unsafe_range_check, noalias = cp, noalias = ap, noalias = bp), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-kernel-body")]
 def f32_tile(var cp : float?; ap, bp : float const?; i0, j0, nc, kn, cs, astride, bs : int64;
              _t : type<auto(VT)>; mr, nv, kstep : int) : void {
     let jend = j0 + nc

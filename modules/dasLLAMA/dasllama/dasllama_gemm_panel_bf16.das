@@ -15,7 +15,7 @@ require math
 
 //! what each of a group's sixteen rows scales a sixteen of block `blk` by, as a float - or, where `minimum`, what
 //! the row takes off every weight of that sixteen. `sb` is a superblock's scale rows.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private pnl_scale(sb : auto(ST) const?; blk, half : int; minimum : bool; fmt : auto(F)) : vfloat16 {
     unsafe {
         if (fmt == KqFmt.q40 || fmt == KqFmt.iq4nl) return tsb_halves(sb + int64(blk * 32), type<vfloat16>)
@@ -43,7 +43,7 @@ def private pnl_scale(sb : auto(ST) const?; blk, half : int; minimum : bool; fmt
 //! the codes of dword group `j` of block `blk`, its low sixteen or its high (`half`), a dword a row: a grid
 //! format's magnitudes out of `bytes` under the block's `signs`, a table format's nibbles through its table, any
 //! other format's codes off its packed plane at `wb`
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private pnl_codes(wb : auto(WT) const?; bytes : uint8 const?; signs : ubyte64; blk, j, half : int; fmt : auto(F)) : ubyte64 {
     unsafe {
         if (tsb_grid_fmt(fmt)) {
@@ -60,7 +60,7 @@ def private pnl_codes(wb : auto(WT) const?; bytes : uint8 const?; signs : ubyte6
 //! a dword group's four weights of sixteen rows, as bf16, to the two pair-rows at `pairs` (a pair of adjacent weights
 //! of every row, the rows in order). Eight rows' dwords narrow to the pair's sixteen bytes and widen a lane each:
 //! picked a byte at a time, the compiler picks each plane a code was assembled from on its own.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private pnl_store(var pairs : uint16?; codes : auto(VU); scale, minimum : vfloat16; offset : int; signed_codes, has_minimum : bool) {
     unsafe {
         let rows = reinterpret<vuint16>(codes)
@@ -93,7 +93,7 @@ def private pnl_store(var pairs : uint16?; codes : auto(VU); scale, minimum : vf
 //! `ngr` row groups of sixteen, `nsb` superblocks each, dequantized to the bf16 panel the matrix-unit tile reads: a
 //! group after a group, each K step of 32 as sixteen pair-rows. `kqg` is the groups' packed quant planes and `ksg`
 //! their scale planes.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = dst, noalias = kqg, noalias = ksg)]
+[hint(alwaysinline, unsafe_range_check, noalias = dst, noalias = kqg, noalias = ksg)]
 def amx_kq_panel(kqg : auto(WT) const?; ksg : auto(ST) const?; nsb, ngr : int64; var dst : uint16?; fmt : auto(F)) : void {
     let offset = fmt == KqFmt.k6 ? 32 : (fmt == KqFmt.q40 ? 8 : (fmt == KqFmt.k3 ? 4 : 0))
     let has_minimum = fmt == KqFmt.k4 || fmt == KqFmt.k5 || fmt == KqFmt.k2
@@ -134,7 +134,7 @@ def amx_kq_panel(kqg : auto(WT) const?; ksg : auto(ST) const?; nsb, ngr : int64;
 
 //! `ngr` row groups of sixteen of Q8's grouped plane, `nb` blocks of 32 each, to the bf16 panel: a signed byte a
 //! weight under its row's scale of the block - a float, or a half - off `sg`
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = dst, noalias = wg, noalias = sg)]
+[hint(alwaysinline, unsafe_range_check, noalias = dst, noalias = wg, noalias = sg)]
 def amx_q8_panel(wg : auto(WT) const?; sg : auto(ST) const?; nb, ngr : int64; var dst : uint16?) : void {
     unsafe {
         for (bi in range64(ngr * nb)) {

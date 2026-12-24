@@ -24,7 +24,7 @@ let shared AMX_TILE_SHAPES = amx_tile_shapes()
 
 //! Y[32 tokens from `t0`][the 32 rows of groups `g` and `g + 1`]: `panel` is the two groups' bf16 panels, a group
 //! after a group, and `xa` the bf16 activations, a token a row of `n`.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = panel, noalias = xa), arch(at = "../ARCHITECTURE_CPU_KERNELS_TILES.md#amx-bf16-tile")]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = panel, noalias = xa), arch(at = "../ARCHITECTURE_CPU_KERNELS_TILES.md#amx-bf16-tile")]
 def amx_bf16_tile(var yp : float?; panel : auto(PT) const?; xa : auto(XT) const?; n, d, g, t0 : int64) : void {
     let token_bytes = n * 2l
     unsafe {
@@ -56,7 +56,7 @@ def amx_bf16_tile(var yp : float?; panel : auto(PT) const?; xa : auto(XT) const?
 
 //! the same product a float at a time, for a perm without the matrix unit: group `g`'s sixteen rows by four tokens
 //! from `t0`, every bf16 widened to the float it stands for. `panel` is one group's.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = panel, noalias = xa)]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = panel, noalias = xa)]
 def bf16_plain_tile(var yp : float?; panel : auto(PT) const?; xa : auto(XT) const?; n, d, g, t0 : int64) : void {
     unsafe {
         let weights = reinterpret<uint16 const?>(panel)

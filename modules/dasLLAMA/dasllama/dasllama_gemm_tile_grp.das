@@ -44,7 +44,7 @@ def grp_lanes16(v : ubyte16; _u : type<auto(VU)>) : VU {
 
 //! Q5_1's scales of a vector's rows at `p`, or where `second` their minimums: a row keeps the two as a pair of
 //! halves, so the pairs are read as one vector and its even or odd halves widened
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private grp_pair_halves(p : auto(PT) const?; second : bool; _f : type<auto(VF)>) : VF {
     var v : VF
     let at = second ? 1 : 0
@@ -72,7 +72,7 @@ def private grp_pair_halves(p : auto(PT) const?; second : bool; _f : type<auto(V
 //! the scales of a vector's rows from row `row` of a group's block-ordered scale plane: Q8's floats as they lie or
 //! its halves widened, MXFP4's E8M0 exponent as the halved power of two, an f16 a row, or - Q5_1 - an f16 scale and,
 //! where `second`, its f16 minimum
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def grp_scales(sg : auto(ST) const?; row : int64; fmt : auto(F); second : bool; _f : type<auto(VF)>) : VF {
     unsafe {
         static_if (typeinfo sizeof(type<ST>) == 4) {
@@ -147,7 +147,7 @@ def private grp_dot(acc : auto(VI); w, x : auto(VB); _u : type<auto(VU)>; high, 
 //! activation dword `l` of the sixteen bytes at `p` in every lane. At 128 bits a swizzle of the loaded `sixteen` (a lane
 //! read out by number turns back into a broadcast load); wider, a broadcast straight from memory: held in registers, a
 //! block's eight sixteens are half of what an AVX2 target has.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def grp_x_dword(sixteen : int4; p : int8 const?; l : int; _b : type<auto(VB)>; _i : type<auto(VI)>) : VB {
     unsafe {
         static_if (typeinfo sizeof(type<VB>) == 16) {
@@ -174,7 +174,7 @@ struct GrpWalk {
 //! a block's weights off a row group's plane at `wb`, a vector a dword group of k and row vector. Q8's plane keeps
 //! the block as eight dword groups, each `mr` rows of four bytes. A nibble plane keeps four groups of nibble pairs,
 //! the low nibbles k 0..15 and the high k 16..31: a table entry each, or with the row's fifth bit a five-bit weight.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check)]
+[hint(alwaysinline, unsafe_range_check)]
 def private grp_weights(var w : auto(VB)[]; wb : auto(WT) const?; mr, ahead : int; fmt : auto(F); _u : type<auto(VU)>) {
     let vbytes = typeinfo sizeof(type<VB>)
     let rq = mr * 4 / vbytes
@@ -216,7 +216,7 @@ def private grp_weights(var w : auto(VB)[]; wb : auto(WT) const?; mr, ahead : in
 //! block `bi` of a row group against `nt` tokens, a weight dword a row against a token's activation dword whole, folded
 //! into `f` under the rows' scales times the token's block scale (Q5_1 adds its minimum times the `xbs` sum before the token's scale). `bias`
 //! 128 is Q8's plane kept 128 high: the unsigned dot, started from the activation sum - off `xbs`, or here (`own_start`).
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = wg, noalias = sg, noalias = x, noalias = xs, noalias = xbs)]
+[hint(alwaysinline, unsafe_range_check, noalias = wg, noalias = sg, noalias = x, noalias = xs, noalias = xbs)]
 def private grp_block(var f : auto(VF)[]; wg : auto(WT) const?; sg : auto(ST) const?; x : int8 const?; xs : float const?; xbs : int const?;
                       n, nb, bi : int64; nt : int; own_start : bool; walk : GrpWalk; fmt : auto(F);
                       _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>) {
@@ -278,7 +278,7 @@ def private grp_block(var f : auto(VF)[]; wg : auto(WT) const?; sg : auto(ST) co
 //! one row group against `nt` tokens over all of K, `kstep` blocks a step, then the tokens' outputs stored `ystride`
 //! floats apart. A step of the 512-bit vector, and of the 128-bit one against several tokens, is left as written:
 //! unrolled further, its blocks no longer fit the registers.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wg, noalias = sg, noalias = x, noalias = xs, noalias = xbs)]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wg, noalias = sg, noalias = x, noalias = xs, noalias = xbs)]
 def private grp_slice(var yp : float?; wg : auto(WT) const?; sg : auto(ST) const?; x : int8 const?; xs : float const?; xbs : int const?;
                       n, nb, ystride : int64; nt : int; own_start : bool; walk : GrpWalk; fmt : auto(F);
                       _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; _f : type<auto(VF)>) {
@@ -316,7 +316,7 @@ def private grp_slice(var yp : float?; wg : auto(WT) const?; sg : auto(ST) const
 //! Y[four tokens from `t0`][the `mr` rows of group `g`] over a group's interleaved plane `wg` and scale plane `sg`,
 //! `nrsplit` tokens a walk over K. `xbsp` is the tokens' block sums: the start of a plane kept 128 high, or the
 //! sums Q5_1's minimum multiplies.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wg, noalias = sg, noalias = xqp, noalias = xsp, noalias = xbsp), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-walk-shape")]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wg, noalias = sg, noalias = xqp, noalias = xsp, noalias = xbsp), arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-walk-shape")]
 def grp_tile(var yp : float?; wg : auto(WT) const?; sg : auto(ST) const?; xqp : int8 const?; xsp : float const?; xbsp : int const?;
              n, d, g, t0 : int64; fmt : auto(F); _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; _f : type<auto(VF)>;
              walk : GrpWalk) : void {
@@ -334,7 +334,7 @@ def grp_tile(var yp : float?; wg : auto(WT) const?; sg : auto(ST) const?; xqp : 
 
 //! rows [rb, re) of a plane of row groups against one token, `kstep` blocks a step; both bounds are multiples of
 //! `mr`. `xbsp` is the token's block sums where the format reads them; a plane kept 128 high works its own.
-[unsafe_deref, hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+[hint(alwaysinline, unsafe_range_check, noalias = yp, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def grp_gemv(var yp : float?; wp : auto(WT) const?; sp : auto(ST) const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64;
              fmt : auto(F); _b : type<auto(VB)>; _u : type<auto(VU)>; _i : type<auto(VI)>; _f : type<auto(VF)>;
              walk : GrpWalk) : void {
