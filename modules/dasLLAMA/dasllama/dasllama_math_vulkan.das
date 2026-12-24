@@ -145,51 +145,9 @@ def private vk_unmap_notify(base : void?; bytes : uint64) {
     }
 }
 
-var private g_vk_probed = false
-var private g_vk_available = false
-var private g_vk_why = ""   // why the device probe said no — discarded before, which made it silent
 var private g_vk_arm_said = -1   // last logged arm outcome; -1 = nothing said yet
 
-def private vulkan_backend_available : bool {
-    if (g_vk_probed) {
-        return g_vk_available
-    }
-    g_vk_probed = true
-    if (vk_shared_device() != 0ul) {   //! another context made the process's device: no probe instance, no table reload
-        g_vk_available = true
-        return true
-    }
-    g_vk_why = vulkan_host_decline()
-    return false if (!empty(g_vk_why))
-    vk_arm_moltenvk_env()   // must precede the FIRST volkInitialize — MVK config latches at ICD load
-    // raw calls, not boost creators — those panic on failure instead of reporting absence
-    if (volkInitialize() != 0) {
-        g_vk_why = "no vulkan loader (volkInitialize failed)"
-        return false
-    }
-    var ci = VkInstanceCreateInfo()
-    // portability drivers (MoltenVK) reject a bare vkCreateInstance — same opt-in as boost's create_instance
-    var exts : array<string>
-    if (instance_extension_available("VK_KHR_portability_enumeration")) {
-        exts |> push("VK_KHR_portability_enumeration")
-        ci.flags.enumerate_portability_khr = true
-        ci.enabledExtensionCount = 1u
-        ci.ppEnabledExtensionNames = unsafe(addr<void?>(exts[0]))
-    }
-    var inst : VkInstance
-    let cr = vkCreateInstance(ci, null, inst)
-    if (cr != VkResult.SUCCESS) {
-        g_vk_why = "vkCreateInstance refused ({cr})"
-        return false
-    }
-    volkLoadInstance(inst)
-    var count = 0u
-    vkEnumeratePhysicalDevices(inst, count, null)
-    vkDestroyInstance(inst, null)
-    g_vk_available = count > 0u
-    g_vk_why = g_vk_available ? "" : "vulkan loader present but 0 physical devices"
-    return g_vk_available
-}
+def private vulkan_backend_available : bool => empty(vulkan_absent())
 
 [unused_argument(yp, wp, sp, xqp, xsp, n, d)]
 def private vulkan_no_gemv(var yp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?; xsp : float const?; n, d : int64) {
@@ -258,8 +216,8 @@ def vulkan_moe_gpu_arm : bool {
         return false
     }
     if (!vulkan_backend_available()) {
-        arm_say(g_vk_arm_said, 2, "GPU tier NOT armed - {g_vk_why}")
-        moe_gpu_arm_declined(g_vk_why)
+        arm_say(g_vk_arm_said, 2, "GPU tier NOT armed - {vulkan_absent()}")
+        moe_gpu_arm_declined(vulkan_absent())
         return false
     }
     if (!moe_gpu_tier_installed()) {

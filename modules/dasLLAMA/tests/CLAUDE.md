@@ -1336,7 +1336,7 @@ omission a compile refusal (`test_lens_tgmem_gate` above).
 
 ## The per-PR runs - model-free whole, the stocked files by reach
 
-The split between the `model-free`, `gpu-kernels` and `stocked` suites: the five Vulkan and CUDA device
+The split between the `model-free`, `gpu-kernels` and `stocked` suites: the seven Vulkan and CUDA device
 kernel files are `gpu-kernels` (no model; a device's first compile of a kernel is the driver's time, so
 they run with no test wall), and of the rest a file that reaches a machine-local
 fixture root (`models_dir()`, `model_available()`, `llama2c_dir()`, `whisper_dir()`, the ASR corpus's `corpus_dir()` /

@@ -233,7 +233,7 @@ until its re-arm, and a later re-arm passes `resident_upload`'s no-active-overri
 the same set, which is why a model's device state never survives into the next. A reader of the installed
 state runs under its model's marks: `dasllama-server` installs a slot's marks before it makes that slot's
 scheduler, where a block drafter's attach asks the installed model's driver whether its pass runs on the device.
-`vk_drop_model_state`'s sweep frees every `make_device_buf` result and clears `RDec` (the resident decode driver's
+`vk_drop_model_state`'s sweep frees every buffer of the tier's own model (`ARCHITECTURE_GPU_VULKAN_ROOM.md#vk-owners`) and clears `RDec` (the resident decode driver's
 state); it does not reach a driver's own handle to such a buffer, a `*_ready` latch or a profiler accumulator - a
 driver clears those in a listener it registers through `register_vk_drop_hook` - and pipelines survive the drop. The upload
 rail enforces it from its own side: a load that finds marks still installed - a model deleted
@@ -263,7 +263,7 @@ releases its reference; the last context out destroys the device and the instanc
 availability and caps probes read the shared physical device where one exists, so a worker makes no probe instance.
 
 The card's room is one budget: every device-local buffer is counted against its context and the process
-(`vk_shared_device_bytes`) until it is released or a model drop sweeps it, and the resident plan's cap gives up what every other context holds (`vk_others_dev_bytes` in
+(`vk_shared_device_bytes`) until it is released or a model drop sweeps it, and the resident plan's cap gives up what every other context and every other owner of this one holds (`vk_others_dev_bytes` in
 `carved_budget`), so a model loaded after another plans against what the first left. The server's embedding worker is such a
 context beside the chat slot's: it arms under the slot's want (`add_embedding_model`'s `gpu_want`; zero lets the env decide),
 asks one K/V region of `emb_scratch_tokens` - the scratch region every request's texts share

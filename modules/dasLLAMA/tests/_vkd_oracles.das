@@ -23,6 +23,7 @@ require dasllama/dasllama_gpu_tier
 require dasllama/dasllama_vulkan_common   // upload_region_at: the sentinel fills
 require dasllama/dasllama_gpu_rail   // rail_seat, TOWER_BUFS: `cell_launch`'s seats
 require dastest/testing_boost   // T?: `cell_launch`'s cell
+require _vulkan_readback public   // vk_up
 require _compares   // NAN_SENTINEL_BITS
 require _attn_oracle public
 require _kernel_oracles public   // act_mul_ref: the gated activation the Metal cells read too
@@ -377,13 +378,6 @@ def cell_launch(var cp : CellPlanes; t : T?; tag : string; blk : block<(var rl :
 //! this home's bar of `bars`
 [unused_argument(cp)]
 def home_bar(cp : CellPlanes; bars : HomeBars) : Bar => bars.vulkan
-
-//! the Vulkan device up, else the cell skipped
-def vk_up(t : T?) : bool {
-    return true if (vk_moe_init())
-    t |> skip("no Vulkan device")
-    return false
-}
 
 //! `built`, asserted: the stamps a cell dispatches compiled on the device
 def stamps_built(t : T?; built : bool; what : string) : bool {

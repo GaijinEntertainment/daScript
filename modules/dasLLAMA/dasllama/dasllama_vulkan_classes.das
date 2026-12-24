@@ -16,6 +16,7 @@ require dasllama/dasllama_vulkan_dispatch
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_kv_dtype   // KVDtype: the K/V mirror codec the stamp picks key on
 require dasllama/dasllama_gpu_math
+require dasllama/dasllama_gpu_rail   // RailBuf
 require dasllama/dasllama_gemm_schema   // dev_rows_bytes: the knee race's q8 planes
 require dasllama/dasllama_gpu_knee   // the short window's knee race: the rung loop, the pricing and the knob it sets
 require dasllama/dasllama_gpu_tier   // sel_lane_val and the SEL_* landing layout the classifier tail's kernels share with the host
@@ -774,12 +775,33 @@ def cm2_cls_ensure(fmt : int; tc : int64) : bool {   // nolint:STYLE037 — kq_t
     return r
 }
 
+//! whether the prefill's f16 feed admits a plane of format `f` on the armed coopmat mode - the tests read the same answer the driver acts on
+[arch(at="../ARCHITECTURE_RUNTIME.md#activation-scale-lattice")]
+def pf_f16_feed(f : int) : bool {
+    if (g_gpu.coopmat_mode == COOPMAT_CM2) {
+        return f == int(KqFmt.q8) || kq_block32(f) || kq_sb(f)
+    }
+    return g_gpu.coopmat_mode == COOPMAT_MM && (kq_sb(f) || f == int(KqFmt.q8) || kq_block32(f)) && khr_kq_tile_on()
+}
+
+//! a seat a binding, each from its buffer's start
+def private whole_seats(bufs : uint64 const[]; sizes : int64 const[]; gbits : uint const[]) {
+    var at : RailBuf[typeinfo dim(bufs)]
+    for (r, b, n, g in at, bufs, sizes, gbits) {
+        r = RailBuf(dev = b, bytes = n, bit = g)
+    }
+    return at
+}
+
+def cm2_cls_set(fmt : int; tc : int64; bufs : uint64 const[5]; sizes : int64 const[5]; gbits : uint const[5]) : VkDescriptorSet =>
+    cm2_cls_seat(fmt, tc, whole_seats(bufs, sizes, gbits))
+
 [arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-tile-pick-and-default")]
-def cm2_cls_set(fmt : int; tc : int64; bufs : uint64 const[5]; sizes : int64 const[5]; gbits : uint const[5]) : VkDescriptorSet {   // nolint:STYLE037 — kq_tile_stamp's generated arms, one a (format, tile) stamp
+def cm2_cls_seat(fmt : int; tc : int64; at : RailBuf const[5]) : VkDescriptorSet {   // nolint:STYLE037 — kq_tile_stamp's generated arms, one a (format, tile) stamp
     let tail = cm2_tile_tail(fmt, tc)
     var r : VkDescriptorSet
     kq_tile_stamp(fmt, CM2_TILE_NONE, "batch", tail, CM2_TILE_TAILS) <| $() {
-        r = tile_set(bufs, sizes, gbits)
+        r = tile_seat(at)
     }
     return r
 }
@@ -4118,6 +4140,9 @@ def fa_stamp_wide(khr : bool; hs : int64; sink : bool; pc : FaArgs) : bool
 
 def fa_stamp_set(khr : bool; bufs : uint64 const[4]; sizes : int64 const[4]; gbits : uint const[4]) : VkDescriptorSet
     => khr ? set_fa_khr_cls(bufs, sizes, gbits) : set_fa_cm2_cls(bufs, sizes, gbits)
+
+//! ... over a seat a binding
+def fa_stamp_seat(khr : bool; at : RailBuf const[4]) : VkDescriptorSet => khr ? seat_fa_khr_cls(at) : seat_fa_cm2_cls(at)
 
 //! the sink stamps' set: the four planes and the sink plane
 def fa_stamp_sink_set(khr : bool; bufs : uint64 const[5]; sizes : int64 const[5]; gbits : uint const[5]) : VkDescriptorSet
@@ -10941,6 +10966,9 @@ def q8_gemv_gu_n_ensure(nb : int64 = 8l) : bool {
 }
 
 //! the gate-up N stamps share one layout, so the narrowest stamp's set binds them all
+def q8_gemv_gu_n_seat(at : RailBuf const[8]) : VkDescriptorSet => seat_q8_gemv_gu_n2_cls(at)
+
+//! ... from the starts of `bufs`
 def q8_gemv_gu_n_set(bufs : uint64 const[8]; sizes : int64 const[8]; gbits : uint const[8]) : VkDescriptorSet
     => set_q8_gemv_gu_n2_cls(bufs, sizes, gbits)
 
@@ -11528,19 +11556,21 @@ def q8_batch_cls_ensure(v : int) : bool {
     panic("dasLLAMA vulkan tier: no q8 batch class for variant {v}")
 }
 
-def q8_batch_cls_set(v : int; bufs : uint64 const[6]; sizes : int64 const[6]; gbits : uint const[6]) : VkDescriptorSet {
+def q8_batch_cls_set(v : int; bufs : uint64 const[6]; sizes : int64 const[6]; gbits : uint const[6]) : VkDescriptorSet => q8_batch_cls_seat(v, whole_seats(bufs, sizes, gbits))
+
+def q8_batch_cls_seat(v : int; at : RailBuf const[6]) : VkDescriptorSet {
     if (v == 1) {
-        return set_q8_batch_cmf16_cls(bufs, sizes, gbits)
+        return seat_q8_batch_cmf16_cls(at)
     } elif (v == 2) {
-        return set_q8_batch_cmi8_cls(bufs, sizes, gbits)
+        return seat_q8_batch_cmi8_cls(at)
     } elif (v == 3) {
-        return set_q8_batch_mm_m_cls(bufs, sizes, gbits)
+        return seat_q8_batch_mm_m_cls(at)
     } elif (v == 4) {
-        return set_q8_batch_mm_a_cls(bufs, sizes, gbits)
+        return seat_q8_batch_mm_a_cls(at)
     } elif (v == 5) {
-        return set_q8_batch_mm_cls(bufs, sizes, gbits)
+        return seat_q8_batch_mm_cls(at)
     } elif (v == 0) {
-        return set_q8_batch_cls(bufs, sizes, gbits)
+        return seat_q8_batch_cls(at)
     }
     panic("dasLLAMA vulkan tier: no q8 batch class for variant {v}")
 }
@@ -11579,17 +11609,20 @@ def kq_batch_cls_ensure(fmt : int; q40cm : bool) : bool {   // nolint:STYLE037 �
     return r
 }
 
-def kq_batch_cls_set_for(fmt : int; q40cm : bool; bufs : uint64 const[6]; sizes : int64 const[6]; gbits : uint const[6]) : VkDescriptorSet {
+def kq_batch_cls_set_for(fmt : int; q40cm : bool; bufs : uint64 const[6]; sizes : int64 const[6]; gbits : uint const[6]) : VkDescriptorSet
+    => kq_batch_cls_seat_for(fmt, q40cm, whole_seats(bufs, sizes, gbits))
+
+def kq_batch_cls_seat_for(fmt : int; q40cm : bool; at : RailBuf const[6]) : VkDescriptorSet {
     if (q40cm) {
-        return set_kq_batch_q40_cmf16_cls(bufs, sizes, gbits)
+        return seat_kq_batch_q40_cmf16_cls(at)
     }
     if (blk32_rail(fmt)) {
-        return set_blk32_batch_cls(bufs, sizes, gbits)
+        return seat_blk32_batch_cls(at)
     }
     if (!kq_sb(fmt)) {
         panic("dasLLAMA vulkan tier: no kq batch class for format {fmt}")
     }
-    return set_kq_batch_cls(bufs, sizes, gbits)
+    return seat_kq_batch_cls(at)
 }
 
 def kq_batch_cls_enc_for(fmt : int; q40cm : bool; raw : VkCommandBuffer; var h : VkHaz; var set_ : VkDescriptorSet; var pc : BatchArgs; wgs : int64) {   // nolint:STYLE037 — kq_tile_stamp's generated arms, one a format's stamp
@@ -11635,30 +11668,20 @@ def gemv_shell_enc(fmt, shell : int; raw : VkCommandBuffer; var h : VkHaz; var s
 
 def gemv_cls_ensure(fmt : int) : bool => gemv_shell_ensure(fmt, GEMV_SHELL_PLAIN)
 
-def gemv_cls_set(fmt : int; bufs : uint64 const[6]; sizes : int64 const[6]; gbits : uint const[6]) : VkDescriptorSet {
-    if (fmt == int(KqFmt.q8)) {
-        return set_q8_gemv_cls(bufs, sizes, gbits)
-    } elif (fmt == int(KqFmt.q51)) {
-        return set_q51_gemv_cls(bufs, sizes, gbits)
-    } elif (fmt == int(KqFmt.mx4)) {
-        return set_mx4_gemv_cls(bufs, sizes, gbits)
-    } elif (fmt == int(KqFmt.iq4nl32)) {
-        return set_iq4nl32_gemv_cls(bufs, sizes, gbits)
-    } elif (fmt == int(KqFmt.q4032)) {
-        return set_q4032_gemv_cls(bufs, sizes, gbits)
-    } elif (fmt == int(KqFmt.q5032)) {
-        return set_q5032_gemv_cls(bufs, sizes, gbits)
-    } elif (fmt == int(KqFmt.q20)) {
-        return set_q20_gemv_cls(bufs, sizes, gbits)
-    } elif (fmt == int(KqFmt.q10)) {
-        return set_q10_gemv_cls(bufs, sizes, gbits)
-    } elif (kq_sb(fmt)) {
+
+def gemv_cls_set(fmt : int; bufs : uint64 const[6]; sizes : int64 const[6]; gbits : uint const[6]) : VkDescriptorSet => gemv_cls_seat(fmt, whole_seats(bufs, sizes, gbits))
+
+def gemv_cls_seat(fmt : int; at : RailBuf const[6]) : VkDescriptorSet {
+    if (fmt == int(KqFmt.q8)) return seat_q8_gemv_cls(at)
+    if (kq_sb(fmt)) {
         // the family shares one layout — one set serves every kq format
-        return set_kq_gemv_cls(fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5], kq_grid_dev()),
-            fixed_array(sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], sizes[5], KQ_GRID_BYTES),
-            fixed_array(gbits[0], gbits[1], gbits[2], gbits[3], gbits[4], gbits[5], 0u))
+        return seat_kq_gemv_cls(fixed_array(at[0], at[1], at[2], at[3], at[4], at[5], RailBuf(dev = kq_grid_dev(), bytes = KQ_GRID_BYTES)))
     }
-    panic("dasLLAMA vulkan tier: no GEMV class for format {fmt}")
+    var r : VkDescriptorSet
+    kq_tile_stamp(fmt, GEMV_N_B32, "gemv") <| $() {
+        r = tile_seat_cls(at)
+    }
+    return r
 }
 
 //! a decode GEMV set over a plane pair `p` (an arena's `arena_planes`, a stack's or a driver's own weights): the quant and
@@ -11764,12 +11787,9 @@ def gemv_cls_ensure_n(fmt : int; nb : int64 = 8l) : bool {   // nolint:STYLE037 
 }
 
 //! the q8 stamps share one layout of their own, so the narrowest stamp's set - the one every row count builds - binds them all; a kq leaf shares the family's
-def gemv_cls_set_n(fmt : int; bufs : uint64 const[6]; sizes : int64 const[6]; gbits : uint const[6]) : VkDescriptorSet {
-    if (fmt == int(KqFmt.q8)) {
-        return set_q8_gemv_n2_cls(bufs, sizes, gbits)
-    }
-    return gemv_cls_set(fmt, bufs, sizes, gbits)
-}
+def gemv_cls_set_n(fmt : int; bufs : uint64 const[6]; sizes : int64 const[6]; gbits : uint const[6]) : VkDescriptorSet => gemv_cls_seat_n(fmt, whole_seats(bufs, sizes, gbits))
+
+def gemv_cls_seat_n(fmt : int; at : RailBuf const[6]) : VkDescriptorSet => fmt == int(KqFmt.q8) ? seat_q8_gemv_n2_cls(at) : gemv_cls_seat(fmt, at)
 
 let Q8_N_ROT_OWN_UNDER = 2048u   //! under this row width the q8 rotated twin runs at the device's own subgroup width
 
@@ -13167,19 +13187,16 @@ def emb_cls_ensure(fmt : int) : bool {   // nolint:STYLE037 — kq_tile_stamp's 
 //! `xh` an `EMB_ID_HOST` row copies, and the rows out `y`; one layout serves every superblock leaf, q8 its own
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-token-gather")]
 def emb_cls_set(fmt : int; p : tuple<wq : uint64; ws : uint64; wqb : int64; wsb : int64>; ids : uint64; ids_bytes : int64; ids_bit : uint;
-                xh : uint64; xh_bytes : int64; y : uint64; y_bytes : int64; ybit : uint) : VkDescriptorSet {
-    if (fmt == int(KqFmt.q8)) {
-        return set_emb_gather_cls(fixed_array(p.wq, p.ws, ids, y, xh), fixed_array(p.wqb, p.wsb, ids_bytes, y_bytes, xh_bytes),
-            fixed_array(0u, 0u, ids_bit, ybit, 0u))
-    }
-    if (kq_block32(fmt)) {
-        return set_b32_emb_cls(fixed_array(p.wq, p.ws, ids, ids, xh, y), fixed_array(p.wqb, p.wsb, ids_bytes, ids_bytes, xh_bytes, y_bytes),
-            fixed_array(0u, 0u, ids_bit, ids_bit, 0u, ybit))
-    }
-    return set_kq_emb_cls(fixed_array(p.wq, p.ws, ids, ids, xh, y, kq_grid_dev()), fixed_array(p.wqb, p.wsb, ids_bytes, ids_bytes, xh_bytes, y_bytes, KQ_GRID_BYTES),
-        fixed_array(0u, 0u, ids_bit, ids_bit, 0u, ybit, 0u))
-}
+                xh : uint64; xh_bytes : int64; y : uint64; y_bytes : int64; ybit : uint) : VkDescriptorSet
+    => emb_cls_seat(fmt, RailBuf(dev = p.wq, bytes = p.wqb), RailBuf(dev = p.ws, bytes = p.wsb), RailBuf(dev = ids, bytes = ids_bytes, bit = ids_bit),
+        RailBuf(dev = xh, bytes = xh_bytes), RailBuf(dev = y, bytes = y_bytes, bit = ybit))
 
+[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-token-gather")]
+def emb_cls_seat(fmt : int; wq, ws, ids, xh, y : RailBuf) : VkDescriptorSet {
+    return seat_emb_gather_cls(fixed_array(wq, ws, ids, y, xh)) if (fmt == int(KqFmt.q8))
+    return seat_b32_emb_cls(fixed_array(wq, ws, ids, ids, xh, y)) if (kq_block32(fmt))
+    return seat_kq_emb_cls(fixed_array(wq, ws, ids, ids, xh, y, RailBuf(dev = kq_grid_dev(), bytes = KQ_GRID_BYTES)))
+}
 
 //! `npos` rows of `dim` gathered off the table at slab-local block `wblk0` (q8: 32-element blocks, a superblock format: superblocks)
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-token-gather")]

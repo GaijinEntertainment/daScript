@@ -14,6 +14,10 @@ require math
 require strings
 require ?das_metal _weight_image_cells
 require ?cuda _cuda_image_cells
+require ?vulkan _vulkan_image_cells
+
+// The images a file's weights are served from, and the planes they are baked of: no model. A home's cells skip on a build without the
+// home; on a box without its card the file's half of the CUDA and Vulkan cells runs, and then says it skipped the landing.
 
 [test(description = "a baked image holds every plane where its layout says, and one of another file, or no image at all, is not served")]
 def test_weight_image(t : T?) {
@@ -30,6 +34,15 @@ def test_cuda_image(t : T?) {
         cuda_image_round(t)
     } else {
         t->skip("a build with no CUDA")
+    }
+}
+
+[test(description = "a baked Vulkan image holds every plane as the card reads it where its layout says, and the card holds the same once it is landed")]
+def test_vulkan_image(t : T?) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        vulkan_image_round(t)
+    } else {
+        t->skip("a build with no Vulkan")
     }
 }
 

@@ -143,7 +143,9 @@ def private row_stash_class(header, cap : string) : string =>
 def private vk_live_ladder(skip : string) : string {
     var s = "let private CM2_TILE_TAILS = \"khr_cls cm2e_cls cm2l_cls cm2m_cls cm2s_cls\"\nlet private CM2_TILE_NONE = \"{skip}\"\n\n"
     s += "def cm2_cls_ensure(fmt : int; tc : int64) : bool \{\n    var r = false\n    kq_tile_stamp(fmt, CM2_TILE_NONE, \"batch\", 0, CM2_TILE_TAILS) <| $() \{\n        r = tile_ensure()\n    \}\n    return r\n\}\n\n"
-    s += "def cm2_cls_set(fmt : int; tc : int64) : int \{\n    var r = 0\n    kq_tile_stamp(fmt, CM2_TILE_NONE, \"batch\", 0, CM2_TILE_TAILS) <| $() \{\n        r = tile_set()\n    \}\n    return r\n\}\n\n"
+    s += ("def cm2_cls_seat(fmt : int; tc : int64) : int \{\n    var r = 0\n" +
+        "    kq_tile_stamp(fmt, CM2_TILE_NONE, \"batch\", 0, CM2_TILE_TAILS) <| $() \{\n" +
+        "        r = tile_seat()\n    \}\n    return r\n\}\n\n")
     s += "def cm2_cls_enc(fmt : int; tc : int64) \{\n    kq_tile_stamp(fmt, CM2_TILE_NONE, \"batch\", 0, CM2_TILE_TAILS) <| $() \{\n        tile_enc()\n    \}\n\}\n\n"
     return s
 }

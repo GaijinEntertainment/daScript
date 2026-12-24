@@ -205,6 +205,9 @@ def private cm2_reduce_units(nsplit, cnt, d : int64) : int64 => (9l + ((nsplit +
 [arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-tile-pick-and-default")]
 def cm2_tiles(d, cnt : int64) : int64 => cm2_tiles_at(d, cnt, cm2_tile_cols(d, cnt))
 
+//! the partial sums a multiply cut along x may take on this device, in bytes: a tile's on every core
+def cm2_split_bytes : int64 => 262_144l * int64(g_gpu.sm_count)
+
 //! one dense GEMM's column and split-k, picked together: (tc, chunks, 256-aligned chunk), chunks 1 and chunk 0 = whole. `sib_tiles` = the workgroups of the roles this one co-runs beside; `scratch_bytes` bounds the partial planes
 [arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-tile-pick-and-default")]
 def cm2_gemm_pick(d, cnt, n : int64; sib_tiles : int64 = 0l; scratch_bytes : int64 = 9_223_372_036_854_775_807l) : tuple<tc : int64; nsplit : int64; ksplit : int64> {
@@ -420,7 +423,7 @@ struct GpuState {
     weight_budget : int64    // resident-weight cap — queried heap budget minus reserve, or VRAM_BUDGET
     os_budget_known : bool   // the OS video memory manager answered at init (Windows): the resident plan sizes against the room it reports
     os_shared_base : int64   // the adapter's shared usage at init - the desktop's own, before any buffer of ours
-    host_bytes : int64       // every live host-visible buffer of ours (make_host_buf's tally) - shared usage past base + this is demotion
+    host_bytes : int64       // every live host-visible buffer of the owner in turn (make_host_buf's tally) - shared usage past base + this is demotion
     dry : bool               // OFFLINE BAKE: accept/refuse arithmetic runs, every device call is gated off
     holds_device : bool      //! this context holds a reference on the process's device (`vk_shared_device_acquire`)
     owner_ctx : uint64       //! the context that made this state - the only one whose teardown releases it
@@ -932,7 +935,7 @@ def private vk_forget_dev_bytes {
     g_gpu.dev_bytes_of |> clear()
 }
 
-//! What every other context sharing the process's device holds on it - the room the resident plan's cap gives up
+//! What every other context sharing the process's device, and every other owner of this one, holds on it - the room the resident plan's cap gives up
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-shared-device")]
 def vk_others_dev_bytes : int64 => g_gpu == null || g_gpu.dry ? 0l : max(vk_shared_device_bytes(0l) - g_gpu.own_dev_bytes, 0l)
 
@@ -1272,10 +1275,10 @@ def public vk_ext_roster(phys : VkPhysicalDevice) : array<VkExtEntry> {
             knob = "DASLLAMA_VK_REBAR", off = !g_env_vulkan.vk_rebar,
             rides = "uploads write straight into VRAM; without it every upload stages through host memory"),
         VkExtEntry(name = "maxStorageBufferRange", present = props.limits.maxStorageBufferRange > 0u,
-            rides = "one side of a whole-model driver's K/V mirror slab - a contiguous run of attention layers - binds as one range ({int(props.limits.maxStorageBufferRange >> 20u)} MiB here): every stream's region shares it, so the region count divides each stream's context, and the widest layer's rows bound it; a layer past it declines the driver, and the load fails; a hyper-connection model's mixer inject rows, norm rows and window panels bind as one range each, and past it the driver declines and the load fails, and a routed layer's hot expert pool binds each plane as one range and keeps its experts on the host past it; the tower driver (the vision and audio towers, the audio fronts and the VAD) binds a tower's gathered weights, its largest scratch buffer, canary's rel table and the VAD's slab as one range each, and declines `shape` past it; the transducer seat (`register_rnnt_gpu`'s Vulkan decode) binds its weight planes and per-clip planes as one range each, and declines `shape` past it; the TTS seats bind each weight slab and each scratch slot as one range and decline a slot past it (the Pocket codec's column slots at a long chunk)"),
+            rides = "one side of a whole-model driver's K/V mirror slab - a contiguous run of attention layers - binds as one range ({int(props.limits.maxStorageBufferRange >> 20u)} MiB here): every stream's region shares it, so the region count divides each stream's context, and the widest layer's rows bound it; a layer past it declines the driver, and the load fails; a hyper-connection model's mixer inject rows, norm rows and window panels bind as one range each, and past it the driver declines and the load fails, and a routed layer's hot expert pool binds each plane as one range and keeps its experts on the host past it; the tower driver (the vision and audio towers, the audio fronts and the VAD) binds a tower's gathered weights, its largest scratch buffer, canary's rel table and the VAD's slab as one range each, and declines `shape` past it; the transducer seat (`register_rnnt_gpu`'s Vulkan decode) binds its weight planes and per-clip planes as one range each, and declines `shape` past it; the TTS seats bind each weight slab and each scratch slot as one range and decline a slot past it (the Pocket codec's column slots at a long chunk); a model family's driver over `dasllama_vulkan_mul` refuses at load a weight plane, a layer's keys or the streams' states past it"),
         VkExtEntry(name = "minStorageBufferOffsetAlignment dividing {RAIL_META_ALIGN} B",
             present = props.limits.minStorageBufferOffsetAlignment > 0ul && RAIL_META_ALIGN % int64(props.limits.minStorageBufferOffsetAlignment) == 0l,
-            rides = "the whisper decoder's GEMV records, each bound as a view of the schedule plane at a {RAIL_META_ALIGN}-byte multiple ({int64(props.limits.minStorageBufferOffsetAlignment)} B here); without it the decoder declines `align`: a CPU image decodes on the CPU chain, a Vulkan image refuses by name"),
+            rides = "the whisper decoder's GEMV records, each bound as a view of the schedule plane at a {RAIL_META_ALIGN}-byte multiple ({int64(props.limits.minStorageBufferOffsetAlignment)} B here); without it the decoder declines `align`: a CPU image decodes on the CPU chain, a Vulkan image refuses by name; `dasllama_vulkan_mul` serves no card without it"),
         VkExtEntry(name = "maxComputeSharedMemorySize of {int(ROW_SLAB_SMALL_WG_BYTES)} B or more", present = props.limits.maxComputeSharedMemorySize >= ROW_SLAB_SMALL_WG_BYTES,
             knob = "DASLLAMA_VK_WG_CAP", off = props.limits.maxComputeSharedMemorySize >= ROW_SLAB_SMALL_WG_BYTES && vk_wg_cap(props.limits.maxComputeSharedMemorySize, g_env_vulkan.vk_wg_cap) < ROW_SLAB_SMALL_WG_BYTES,
             rides = "the row slabs of the add+rms family and the prefill-attention prep ({int(props.limits.maxComputeSharedMemorySize)} B here): their 8192-float stamps at {int(ROW_SLAB_WG_BYTES)} B or more, their {RDEC_AR_SMALL_DIM}-float twins under it; without either the whole-model driver's arm refuses the device and the load fails"),
@@ -1404,6 +1407,45 @@ def public vulkan_host_decline : string {
         return "Vulkan on macOS is not a serving home (MoltenVK) - DASLLAMA_VK_MAC=1 probes it anyway"
     }
     return ""
+}
+
+var private g_vk_probed = false
+var private g_vk_why = ""
+
+//! why this process has no Vulkan device to serve on, "" where it has one; probed once a context. `vk_moe_init` panics on a box
+//! with a loader and no driver, so a caller no arm stands behind asks here first
+def public vulkan_absent : string {
+    if (!g_vk_probed) {
+        g_vk_probed = true
+        g_vk_why = probe_vulkan()
+    }
+    return g_vk_why
+}
+
+def private probe_vulkan : string {
+    if (vk_shared_device() != 0ul) return ""   //! another context made the process's device: no probe instance, no table reload
+    let host_why = vulkan_host_decline()
+    return host_why if (!empty(host_why))
+    vk_arm_moltenvk_env()   // must precede the FIRST volkInitialize — MVK config latches at ICD load
+    // raw calls, not boost creators — those panic on failure instead of reporting absence
+    if (volkInitialize() != 0) return "no vulkan loader (volkInitialize failed)"
+    var ci = VkInstanceCreateInfo()
+    // portability drivers (MoltenVK) reject a bare vkCreateInstance — same opt-in as boost's create_instance
+    var exts : array<string>
+    if (instance_extension_available("VK_KHR_portability_enumeration")) {
+        exts |> push("VK_KHR_portability_enumeration")
+        ci.flags.enumerate_portability_khr = true
+        ci.enabledExtensionCount = 1u
+        ci.ppEnabledExtensionNames = unsafe(addr<void?>(exts[0]))
+    }
+    var inst : VkInstance
+    let cr = vkCreateInstance(ci, null, inst)
+    if (cr != VkResult.SUCCESS) return "vkCreateInstance refused ({cr})"
+    volkLoadInstance(inst)
+    var count = 0u
+    vkEnumeratePhysicalDevices(inst, count, null)
+    vkDestroyInstance(inst, null)
+    return count > 0u ? "" : "vulkan loader present but 0 physical devices"
 }
 
 [cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-class-pipeline-build"), arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
@@ -1607,7 +1649,6 @@ def vk_context_release {
     if (g_gpu.xfer_fam >= 0) {
         vk_check(vk_queue_wait_idle_locked(g_gpu.xfer_queue), null)
     }
-    vkd_set_cache_clear()
     for (cp in g_vkd_classes) {
         var c & = unsafe(*cp)
         for (p in c.pipes) {
@@ -1620,17 +1661,14 @@ def vk_context_release {
     }
     g_vkd_classes |> clear()
     delete g_pfq_pool
-    delete g_gpu.desc_pools
+    for (o in g_vk_owners) {
+        vk_turn(o)
+        vk_free_owned()
+    }
+    vk_turn(null)
+    vk_free_owned()
     let dev = dev_raw()
     unsafe {
-        for (b, m in keys(g_gpu.dev_mem), values(g_gpu.dev_mem)) {
-            vkDestroyBuffer(dev, reinterpret<VkBuffer>(b), null)
-            vkFreeMemory(dev, reinterpret<VkDeviceMemory>(m), null)
-        }
-        for (b, m in keys(g_gpu.host_mem), values(g_gpu.host_mem)) {
-            vkDestroyBuffer(dev, reinterpret<VkBuffer>(b), null)
-            vkFreeMemory(dev, reinterpret<VkDeviceMemory>(m), null)
-        }
         if (g_gpu.staging.buf != 0ul) {
             vkDestroyBuffer(dev, reinterpret<VkBuffer>(g_gpu.staging.buf), null)
             vkFreeMemory(dev, reinterpret<VkDeviceMemory>(g_gpu.staging.mem), null)
@@ -1645,12 +1683,8 @@ def vk_context_release {
             vkDestroySemaphore(dev, g_gpu.cmp_sem, null)
         }
     }
-    g_gpu.dev_mem |> clear()
-    g_gpu.host_mem |> clear()
-    g_gpu.dev_mapped |> clear()
     delete g_gpu.pool
     delete g_gpu.xfer_pool
-    vk_forget_dev_bytes()
     g_gpu.instance._needs_delete = false   //! the holder destroys the process's device and instance, never a context
     g_gpu.device._needs_delete = false
     g_gpu.holds_device = false
@@ -2130,6 +2164,97 @@ def private destroy_owned_bufs(var mem : table<uint64; uint64>) {
     mem |> clear()
 }
 
+//! What one model has on the card: its buffers with their memory and their bytes, its descriptor sets and the pools they come from.
+//! The records of the owner in turn stand in `g_gpu`, where every allocation leaves them: the tier's own model, or a family's inside `vk_as`
+[arch(at="../ARCHITECTURE_GPU_VULKAN_ROOM.md#vk-owners")]
+struct VkOwned {
+    desc_pools : array<DescriptorPool>
+    desc_pool_at : int
+    sets : table<uint64; VkdSetEntry>
+    set_bits : table<uint64; SetBits>
+    dev_mem : table<uint64; uint64>
+    dev_mapped : table<uint64; uint64>
+    dev_bytes_of : table<uint64; int64>
+    own_dev_bytes : int64
+    host_mem : table<uint64; uint64>
+    host_bytes : int64
+    kq_grid_dev : uint64
+}
+
+var private g_vk_owners : array<VkOwned?>   //! the families' models that have something on the card
+var private g_vk_turn : VkOwned?            //! whose records stand in `g_gpu`; null = the tier's own model's
+
+def private vk_swap_owned(var o : VkOwned) {
+    swap(g_gpu.desc_pools, o.desc_pools)
+    swap(g_gpu.desc_pool_at, o.desc_pool_at)
+    swap(g_vkd_set_cache, o.sets)
+    swap(g_set_bits, o.set_bits)
+    swap(g_gpu.dev_mem, o.dev_mem)
+    swap(g_gpu.dev_mapped, o.dev_mapped)
+    swap(g_gpu.dev_bytes_of, o.dev_bytes_of)
+    swap(g_gpu.own_dev_bytes, o.own_dev_bytes)
+    swap(g_gpu.host_mem, o.host_mem)
+    swap(g_gpu.host_bytes, o.host_bytes)
+    swap(g_gpu.kq_grid_dev, o.kq_grid_dev)
+}
+
+def private vk_turn(var o : VkOwned?) {
+    return if (o == g_vk_turn)
+    if (g_vk_turn != null) {
+        vk_swap_owned(*g_vk_turn)   // the tier's own are back
+    }
+    if (o != null) {
+        vk_swap_owned(*o)
+    }
+    g_vk_turn = o
+}
+
+//! everything the owner in turn has on the card destroyed; the card is done with it
+def private vk_free_owned {
+    vkd_set_cache_clear()
+    g_set_bits |> clear()
+    delete g_gpu.desc_pools
+    g_gpu.desc_pool_at = 0
+    destroy_owned_bufs(g_gpu.dev_mem)
+    vk_forget_dev_bytes()
+    g_gpu.dev_mapped |> clear()
+    g_gpu.kq_grid_dev = 0ul
+    destroy_owned_bufs(g_gpu.host_mem)
+    g_gpu.host_bytes = 0l
+}
+
+//! an owner with nothing yet, for a model that is not the tier's own; the device is up
+def vk_new_owner : VkOwned? {
+    var o = new VkOwned()
+    g_vk_owners |> push(o)
+    return o
+}
+
+//! `blk` with `o` in turn: the buffers and the sets it makes are `o`'s, and a drop of the tier's own model leaves them alone
+[arch(at="../ARCHITECTURE_GPU_VULKAN_ROOM.md#vk-owners")]
+def vk_as(var o : VkOwned?; blk : block<void>) {
+    var was = g_vk_turn
+    vk_turn(o)
+    invoke(blk)
+    vk_turn(was)
+}
+
+//! all `o` has on the card destroyed once the card is done with it, and `o` with it
+def vk_drop_owner(var o : VkOwned?&) {
+    let at = find_index(g_vk_owners, o)
+    if (at >= 0) {
+        vk_check(vk_queue_wait_idle_locked(g_gpu.queue), null)
+        vk_turn(o)
+        vk_free_owned()
+        vk_turn(null)
+        g_vk_owners |> erase(at)
+        unsafe {
+            delete o
+        }
+    }
+    o = null
+}
+
 //! MoeGpuDropModelFn: destroy every model-owned device object — stacks, arenas, the resident
 //! driver, all lazy dispatch state, their descriptor sets and command buffers. Device-lifetime
 //! state (instance/device/pipelines/staging/fence/profiler) survives and rebuilds lazily.
@@ -2138,6 +2263,7 @@ def vk_drop_model_state {
     if (g_gpu == null) {
         return
     }
+    vk_turn(null)
     for (fn in g_vk_drop_hooks) {
         invoke(fn)
     }
@@ -3744,7 +3870,7 @@ struct private VkdSetEntry {
     offs : array<int64>   //! each binding's byte offset in its buffer; empty: every binding at its buffer's start
 }
 
-var private @scratch g_vkd_set_cache : table<uint64; VkdSetEntry>   //! the binding tuple's hash -> the set written for it
+var private @pool g_vkd_set_cache : table<uint64; VkdSetEntry>   //! the binding tuple's hash -> the set written for it
 var private g_vkd_no_offs : array<int64>   //! the offsets of a set whose every binding starts at its buffer's start
 
 def private vkd_set_entry_matches(e : VkdSetEntry; layout : uint64; bufs : uint64 const[]; sizes : int64 const[]; gbits : uint const[]; offs : array<int64>) : bool {
@@ -4206,30 +4332,35 @@ var private @scratch g_vkd_rail_offs : array<int64>   //! a dispatch's binding o
 [arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#rail-primitives")]
 def vk_rail_view_aligned : bool => g_gpu.storage_align > 0l && RAIL_META_ALIGN % g_gpu.storage_align == 0l
 
+//! the class's cached set over `at`, a seat a binding: what the [vk_dispatch] overload `seat_<family>(at)` calls
+[arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#tower-rail")]
+def vkd_seat_set(c : VkdClass; family : string; at : RailBuf const[]) : VkDescriptorSet {
+    var bufs : uint64[typeinfo dim(at)]
+    var sizes : int64[typeinfo dim(at)]
+    var gbits : uint[typeinfo dim(at)]
+    var has_offset = false
+    for (b, n, g, r in bufs, sizes, gbits, at) {
+        b = r.dev
+        n = r.bytes
+        g = r.bit
+        has_offset ||= r.off != 0l
+    }
+    return vkd_cached_set(c, family, bufs, sizes, gbits) if (!has_offset)
+    g_vkd_rail_offs |> resize(typeinfo dim(at))
+    for (o, r in g_vkd_rail_offs, at) {
+        o = r.off
+    }
+    return vkd_cached_set_at(c, family, bufs, sizes, gbits, g_vkd_rail_offs)
+}
+
 //! the class's cached set over the rail's planes at `roles` and its dispatch: what the [vk_dispatch] rail overload `enc_<name>(rl, roles, pc, ...)` calls
 [arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#tower-rail")]
 def vkd_rail_dispatch(var rl : VtRail; c : VkdClass; family : string; ord : int; roles : auto(R); groups : uint) {
-    var bufs : uint64[typeinfo dim(roles)]
-    var sizes : int64[typeinfo dim(roles)]
-    var gbits : uint[typeinfo dim(roles)]
-    var has_offset = false
-    for (i in range(typeinfo dim(roles))) {
-        let ri = int(roles[i])
-        bufs[i] = rl.bufs[ri].dev
-        sizes[i] = rl.bufs[ri].bytes
-        gbits[i] = rl.bufs[ri].bit
-        has_offset = has_offset || rl.bufs[ri].off != 0l
+    var at : RailBuf[typeinfo dim(roles)]
+    for (r, role in at, roles) {
+        r = rl.bufs[int(role)]
     }
-    if (has_offset) {
-        g_vkd_rail_offs |> resize(typeinfo dim(roles))
-        for (i in range(typeinfo dim(roles))) {
-            g_vkd_rail_offs[i] = rl.bufs[int(roles[i])].off
-        }
-        var set_off = vkd_cached_set_at(c, family, bufs, sizes, gbits, g_vkd_rail_offs)
-        vkd_dispatch(rl.raw, rl.h, c, set_off, ord, groups)
-        return
-    }
-    var set_ = vkd_cached_set(c, family, bufs, sizes, gbits)
+    var set_ = vkd_seat_set(c, family, at)
     vkd_dispatch(rl.raw, rl.h, c, set_, ord, groups)
 }
 
