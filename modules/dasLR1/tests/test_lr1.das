@@ -335,6 +335,55 @@ def test_lr1_conflict_order(t : T?) {
     t |> equal(g.first_conflict, "reduce/reduce conflict in state 3 on class 2: f ::=")
 }
 
+// s ::= a b 'b'*tail ; a ::= i j for each i of `firsts` bytes and j of `seconds` ; b ::= i ; bytes from 'a'
+def private long_tail(firsts, seconds, tail : int) : GrammarBuilder {
+    var gb : GrammarBuilder
+    let s = rule_id(gb, "s")
+    let a = rule_id(gb, "a")
+    let b = rule_id(gb, "b")
+    var rhs <- [sym_rule(a), sym_rule(b)]
+    rhs |> push_from([for (_ in range(tail)); sym_byte('b')])
+    add_production(gb, s, rhs)
+    for (i in range(firsts)) {
+        for (j in range(seconds)) {
+            add_production(gb, a, [sym_byte('a' + i), sym_byte('a' + j)])
+        }
+        add_production(gb, b, [sym_byte('a' + i)])
+    }
+    return <- gb
+}
+
+[test(description = "An item with its dot at the end or before a terminal is its own closure: after a large start closure, each state of a long terminal tail holds its one shift, and each completed item reduces on its own lookaheads and no other")]
+def test_lr1_closure_of_one_item(t : T?) {
+    var gb <- long_tail(4, 3, 5)
+    let g <- build_grammar(gb, 0)
+    t |> equal(g.err, "")
+    t |> equal(g.conflicts, 0)
+    t |> equal(g.nstates, 29)
+    let width = g.nclasses + 1
+    let eof = g.nclasses
+    var shifts = 0
+    var accepts : array<int>
+    var reduces : array<array<int>>   // per rule: the classes its productions reduce on
+    reduces |> resize(length(g.rule_names))
+    for (act, cell in g.action, count()) {
+        if (act == ACCEPT) {
+            accepts |> push(cell % width)
+        } elif (act > 0) {
+            shifts++
+        } elif (act < 0) {
+            reduces[g.prods[-1 - act].lhs] |> push(cell % width)
+        }
+    }
+    let on_b = g.byte_class['b']
+    t |> equal(shifts, 4 + 4 * 3 + 4 + 5, "the start, a's second byte, b's byte and the tail")
+    t |> equal(accepts, [eof], "the whole input is accepted at its end")
+    t |> equal(reduces[0], [eof], "s reduces at the end of input")
+    t |> equal(length(reduces[1]), 4 * 3 * 4, "each production of a reduces on the four bytes that start b")
+    t |> success(!(reduces[1] |> has_value(eof)), "... and not at the end of input")
+    t |> equal(reduces[2], [on_b, on_b, on_b, on_b], "each production of b reduces on the tail's first byte")
+}
+
 // list ::= list item | item ; item ::= u | v ; u ::= 'x' ; v ::= 'x'
 // ; root ::= list '!' every x is read two ways and both readings
 // reduce to the same item, so two stacks open and merge per byte
