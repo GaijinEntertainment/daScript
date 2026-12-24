@@ -206,6 +206,31 @@ namespace das {
         char * impl_allocateIterator ( uint64_t size, const char * name="", const LineInfo * info=nullptr );
         void   impl_freeIterator ( char * ptr );
     protected:
+        template <typename Model>
+        __forceinline bool isOverLimit ( const Model & from, uint64_t growth ) const {
+            return limit && from.bytesAllocated()+growth>limit;
+        }
+        // src/misc/ARCHITECTURE_HEAP.md#refused-memory
+        __forceinline char * countServed ( char * newPtr, uint64_t newSize, char * oldPtr = nullptr, uint64_t oldSize = 0 ) {
+            if ( newPtr ) {
+                totalAllocations ++;
+                if ( oldPtr ) totalReallocations ++;
+                if ( newSize >= oldSize ) totalBytesAllocated += newSize - oldSize;
+                else totalBytesDeleted += oldSize - newSize;
+            }
+            return newPtr;
+        }
+        template <typename Model>
+        __forceinline char * allocateFrom ( Model & from, uint64_t size ) {
+            if ( isOverLimit(from, size) ) return nullptr;
+            return countServed(from.allocate(size), size);
+        }
+        template <typename Model>
+        __forceinline char * reallocateFrom ( Model & from, char * ptr, uint64_t oldSize, uint64_t newSize ) {
+            if ( isOverLimit(from, newSize-oldSize) ) return nullptr;
+            return countServed(from.reallocate(ptr,oldSize,newSize), newSize, ptr, oldSize);
+        }
+    protected:
         uint64_t limit = 0;
         uint64_t totalAllocations = 0;
         uint64_t totalBytesAllocated = 0;
@@ -329,17 +354,12 @@ namespace das {
     public:
         LinearHeapAllocator() {}
         virtual char * impl_allocate ( uint64_t size ) override {
-            if ( limit==0 || model.bytesAllocated()+size<=limit ) {
-                totalAllocations ++;
-                totalBytesAllocated += size;
 #if DAS_ASAN
-                return allocateWithGap(size);
+            if ( isOverLimit(model, size) ) return nullptr;
+            return countServed(allocateWithGap(size), size);
 #else
-                return model.allocate(size);
+            return allocateFrom(model, size);
 #endif
-            } else {
-                return nullptr;
-            }
         }
         virtual void impl_free ( char * ptr, uint64_t size ) override;
         virtual char * impl_reallocate ( char * ptr, uint64_t oldSize, uint64_t newSize ) override;
