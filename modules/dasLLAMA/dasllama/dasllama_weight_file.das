@@ -22,6 +22,7 @@ struct FilePlane {
     norm : bool                 //!< f32 values; false = weights of format `fmt`
     fmt : KqFmt
     values : int64
+    n : int64                   //!< ... of a row
     shard : int
     off : uint64
     scales : uint64             //!< an image alone keeps them apart
@@ -97,7 +98,7 @@ def plane(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64; 
     } elif (!lies_in_shard(f, r.meta, t)) {
         refuse(r, "the file is cut short: {name} runs past its end")
     }
-    f.planes |> push(FilePlane(norm = norm, fmt = fmt, values = d * n, shard = t.shard, off = uint64(r.meta.shard_data_off[t.shard] + t.offset)))
+    f.planes |> push(FilePlane(norm = norm, fmt = fmt, values = d * n, n = n, shard = t.shard, off = uint64(r.meta.shard_data_off[t.shard] + t.offset)))
     return length(f.planes) - 1
 }
 

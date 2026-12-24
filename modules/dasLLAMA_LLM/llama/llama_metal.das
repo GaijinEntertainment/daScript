@@ -25,7 +25,7 @@ require math
 //! scratch byte are allocated at load. A prompt goes in windows, several streams side by side; a decode call steps up to
 //! `ROWS_A_PASS` streams through the layers together.
 
-let private IMAGE = ImageKind(family = "llama", version = 1ul)     //!< the version goes up with the order the file's planes are taken in
+let private IMAGE = ImageKind(family = "llama", home = "metal", version = 1ul)     //!< the version goes up with the order the file's planes are taken in
 let private WINDOW = 2048l              //! the rows of one prefill pass
 let private SEGMENTS = 8l               //! the streams of one
 let private LAYERS_A_COMMIT = 4l        //! the GPU starts on a pass's first layers while the rest is encoded
