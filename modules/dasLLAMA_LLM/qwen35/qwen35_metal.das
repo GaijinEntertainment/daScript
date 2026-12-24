@@ -284,8 +284,6 @@ struct private SlotSizes {
     slot : uint64
 }
 
-def private layers_of(f : Qwen35File; deltanet : bool) : int64 => long_length([for (y in f.layers); y.nth; where y.deltanet == deltanet])
-
 def private slot_sizes(f : Qwen35File; ctx, checkpoints : int64) : SlotSizes {
     let s = f.shape
     let deltanets = uint64(layers_of(f, true))
@@ -296,11 +294,6 @@ def private slot_sizes(f : Qwen35File; ctx, checkpoints : int64) : SlotSizes {
 }
 
 let private ARGMAX_SLICES = 64l
-
-class Qwen35Text : LlmText {
-    @do_not_delete said : ModelText const?      //! the file's
-    def override const words : ModelText const? => said
-}
 
 class Qwen35Metal : LlmModel {
     file : Qwen35File = Qwen35File()

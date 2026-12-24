@@ -20,8 +20,8 @@ below know no family; they stand beside the families, not in the platform, while
   alone; a driver lays it out as one more slot, of the cache's own length.
 - **`llama/llama_file.das`** - a Llama file mapped and read: shape, weight planes, rope factors, words. No device. The mapping,
   the tensor checks and the image a family is served from are the platform's: `dasllama_weight_file`,
-  `dasllama_metal_memory`, `dasllama_metal_weight_image`, `dasllama_cuda_weight_image`, each told of planes and never of a
-  layer or a stream.
+  `dasllama_metal_memory`, `dasllama_metal_weight_image`, `dasllama_cuda_weight_image`,
+  `dasllama_vulkan_weight_image`, each told of planes and never of a layer or a stream.
 - **`llama/llama_metal.das`** - Llama on Metal: weights read where they are mapped, one K and V buffer for every stream,
   prefill windows over several streams, one batched decode step. A greedy step is sent before the one ahead of it is waited
   for. A prompt starts from any row of the slot that shares the longest opening with it.
@@ -34,6 +34,8 @@ below know no family; they stand beside the families, not in the platform, while
   served without one. A slot has one state, stepped where it lies, and two images of the rows its convolutions reach back to.
   A decode step is one captured graph, waited for before the next is sent; one stream's step over many keys walks them with the
   prompt's attention kernel. The last layer of a window runs on the rows that end a prompt alone.
+- **`qwen35/qwen35_card.das`** - what the drivers for a card with memory of its own hold alike: the sizes of a pass, what a
+  stream keeps and where a deltanet's numbers lie, the plan, and what a file must be. No device and no launch.
 - **`qwen35/qwen35.das`** - the family the server finds by name: each call goes to the driver of the home the settings name.
 - **`tests/_fake_llm.das`** - an `LlmModel` whose every token hashes all the tokens its stream was fed, so a lost, repeated or
   crossed token changes the reply. The scheduler's tests and the server's `test_fake_server.das` run on it.
