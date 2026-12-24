@@ -78,11 +78,11 @@ def private client_says(t : T?; manifest : string) : array<string> {
         }
     }
     var words <- split(said, " ")
-    t |> equal(length(words), 5, "the client said {said}")
+    t |> equal(length(words), 7, "the client said {said}")
     return <- words
 }
 
-[test(description = "a program the dasAsm JIT compiled names its target by the box cut to the features that JIT encodes: tune_native_target answers those features and a class that asks for no more, and the program prints the answer of the row it was stamped with and of a gen= family's reference body; with a manifest named, where no tune policy and no status init run, the target is cut the same way", timeout = 1200)]
+[test(description = "a program the dasAsm JIT compiled names its target by the box cut to the features that JIT encodes: tune_native_target answers those features and a class that asks for no more, and the program prints the answer of the row it was stamped with and of a gen= family's reference body; with a manifest named, where no tune policy and no status init run, the target is cut the same way, and tune_process_target asked by the running program answers the same target", timeout = 1200)]
 def test_tune_native_target_under_the_cut(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -93,7 +93,7 @@ def test_tune_native_target_under_the_cut(t : T?) {
     let cut = "{uint(tune_native_target().features & ASM_JIT_FEATURES)}"
     for (manifest in ["", "{get_this_module_dir()}/_no_such_manifest.json"]) {
         var inscope words <- client_says(t, manifest)
-        continue if (length(words) != 5)
+        continue if (length(words) != 7)
         if (empty(manifest)) {
             t |> equal(words[1], "{3 + (row == "k2" ? 2 : 0)}", "the answer of the row {row}")
             t |> equal(words[4], "3", "the gen= family answers with its reference body")
@@ -103,6 +103,8 @@ def test_tune_native_target_under_the_cut(t : T?) {
         t |> success(klass != CpuClass.none, "the class {words[3]} is a class")
         t |> equal(uint(jit_cpu_class_row(klass).features & ~ASM_JIT_FEATURES), 0u,
                    "the class {words[3]} asks for nothing this JIT has no encoding for")
+        t |> equal("{words[5]} {words[6]}", "{words[2]} {words[3]}",
+                   "the process target asked at run time is cut as the box's is")
     }
 }
 

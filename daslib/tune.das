@@ -125,10 +125,12 @@ def tune_native_target() : TuneTarget {
 let private LLVM_JIT_DRIVER = "just_in_time"
 let private ASM_JIT_DRIVER = "just_in_time_x64_asm"
 
-//! True when the dasAsm JIT compiles this program: it compiles a
-//! `src=` template's stamp for `ASM_JIT_FEATURES`, as it compiles any
-//! function; a `gen=` generator emits LLVM IR and does not run there
-def tune_asm_jit() : bool => get_jit_driver(compiling_program()) == ASM_JIT_DRIVER
+//! True when the dasAsm JIT compiles this program, or compiled the
+//! running code that asks: a `src=` stamp is for `ASM_JIT_FEATURES`
+//! there, and a `gen=` generator, which emits LLVM IR, does not run
+def tune_asm_jit() : bool =>
+    (is_compiling() ? get_jit_driver(compiling_program()) == ASM_JIT_DRIVER
+        : jit_asm_features() != 0u)
 
 [arch(at = "ARCHITECTURE_CPU_CLASSES.md#cross-class")]
 def tune_build_target(cli : JitCliOptions; triple : string) : TuneTarget {

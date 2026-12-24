@@ -69,7 +69,9 @@ compiles as `x86-avx2`. A `src=` template stamps there as under the LLVM JIT; a 
 keeps its reference body, because its generator emits LLVM IR. `tune_native_target` asks
 `jit_asm_features` (`daslib/builtin.das`), which the dasAsm JIT compiles to those features and
 every other tier answers with 0, and applies the cut, so the running program measures, adopts a
-profile and names its files for the class its kernels were stamped for. The cut belongs to the
+profile and names its files for the class its kernels were stamped for. `tune_asm_jit` asks the
+compiling program's driver at compile time and `jit_asm_features` in a running program, so
+`tune_process_target` answers at run time too, with the same cut. The cut belongs to the
 code that asks, not to the process: a program another tier runs in the same process is not cut.
 
 `cpu_class_arch` names the generic class of each member of `CpuClass` by listing the wasm and

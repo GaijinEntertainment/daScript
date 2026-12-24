@@ -24,5 +24,7 @@ def main {
     let target = tune_native_target()
     let answer = cut_add(n >= 0 ? 1 : 2, 2)
     let plain = cut_gen(n >= 0 ? 1 : 2, 2)
-    print("CUT {answer} {uint(target.features)} {cpu_class_name(target.klass)} {plain}\n")
+    let build = tune_process_target()
+    print("CUT {answer} {uint(target.features)} {cpu_class_name(target.klass)} {plain} "
+        + "{uint(build.features)} {cpu_class_name(build.klass)}\n")
 }
