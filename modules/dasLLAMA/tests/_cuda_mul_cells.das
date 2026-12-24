@@ -173,8 +173,9 @@ def private send(graph : bool; blk : block) : bool {
     return done
 }
 
-//! a feed-forward block the way a driver launches it, a step's as a graph: `f` its gate and up and `g` its way back, against the CPU
-def private block_cell(t : T?; f, g : KqFmt; run : MulRun) {
+//! the two feed-forwards of `ffn_twice` the way a driver launches them, a step's as a graph, against the CPU: `f` is the gate and up, `g` the
+//! way back; the norms also write the row in `norm_forms`, for readers other than these multiplies
+def private block_cell(t : T?; f, g : KqFmt; run : MulRun; norm_forms : CudForms = CudForms()) {
     let dim = 512l
     let hidden = 1024l
     let eps = 1.0e-5
@@ -185,7 +186,8 @@ def private block_cell(t : T?; f, g : KqFmt; run : MulRun) {
     let m_out <- cud_mul(k, back.planes)
     t |> equal(land_cud_kit(k), "")
     let rows = run.step ? run.rows : padded_rows(run.rows)
-    let read_in = mul_forms(k, m_in, run)
+    var read_in = mul_forms(k, m_in, run)
+    read_in |= norm_forms
     let read_out = mul_forms(k, m_out, run)
     let scratch_bytes = max(mul_scratch(k, m_in), mul_scratch(k, m_out))
     let bytes = uint64(rows * (dim + hidden)) * 4ul * 8ul + scratch_bytes + 65536ul
@@ -225,6 +227,14 @@ def private block_cell(t : T?; f, g : KqFmt; run : MulRun) {
     let ey = off_by(got_y, want_y)
     t |> success(ex < (four_bits ? 0.15 : 0.04), "{say}: the stream off by {ex}")
     t |> success(ey < (four_bits ? 0.4 : 0.08), "{say}: the product off by {ey}")
+    t |> success(off_by(got_x, want_y) > 0.5 && off_by(got_y, x0) > 0.5, "{say}: the control, each against the other")
+    if (norm_forms.floats || norm_forms.half) {
+        let values = int(run.rows * dim)
+        var inscope got_v <- norm_forms.floats ? buf_download(v.floats, values, type<float>) : halves_widened(buf_download(v.half, values, type<uint16>))
+        let ev = off_by(got_v, normed(got_x, w0, dim, run.rows, eps))
+        t |> success(ev < 2.0e-3, "{say}: the row normed for the gates off by {ev}")
+        t |> success(off_by(got_v, got_x) > 0.1, "{say}: ... and far from the row as it was")
+    }
 }
 
 def run_cud_blocks(t : T?) {
@@ -234,5 +244,19 @@ def run_cud_blocks(t : T?) {
                 block_cell(t, f, g, run)
             }
         }
+        block_cell(t, f, KqFmt.q8, step_rows(1l), CudForms.floats)      // a deltanet's gates in floats read the same row
+        block_cell(t, f, KqFmt.q8, window_rows(40l), CudForms.half)
     }
+}
+
+def run_cud_refusals(t : T?) {
+    var inscope k <- make_cud_kit(WINDOW)
+    var inscope w <- weights_of(t, k, KqFmt.q8, [(d = 128l, n = 512l)])
+    var inscope m <- cud_mul(k, w.planes)
+    t |> equal(refuse_mul(k, m, STEP), "")
+    m.planes[0].n = 288l
+    m.planes[0].fmt = KqFmt.k4
+    t |> success(refuse_mul(k, m, 1l) |> find("1 rows of 288") >= 0, "a row of 288 is no whole superblocks")
+    m.planes[0].fmt = KqFmt.mx4
+    t |> success(refuse_mul(k, m, 1l) |> find("mx4") >= 0)
 }

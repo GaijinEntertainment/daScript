@@ -1,9 +1,11 @@
 options gen2
+options _dasllama_internal = true
 
 require dastest/testing_boost public
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_mem_plan
 require dasllama_llm/dasllama_slots
+require dasllama/dasllama_sampler
 require strings
 
 // The slot book over made-up tokens: who sits where, what a prompt starts from, what makes room. No model and no device.
@@ -75,7 +77,7 @@ def test_slots_begin(t : T?) {
     t |> equal(length(kept_prompts(b)), 0)
 }
 
-[test(description = "Where any row will do, a prompt starts from the longest opening there is: the next turn in place, another conversation in a slot of its own")]
+[test(description = "Where any row will do, a prompt starts from the longest opening there is: the next turn in place, another conversation in a slot of its own; a request with no cache lends nothing")]
 def test_slots_any_row(t : T?) {
     var inscope b <- dense(3l)
     var inscope system <- toks(1l, 300l)
@@ -106,6 +108,12 @@ def test_slots_any_row(t : T?) {
     // a prompt that is all there still has its last token to feed
     t |> equal(best_opening(b, system).rows, 299l)
     t |> equal(best_opening(b, toks(1l, 16l)).rows, 0l, "15 rows are not worth it")
+    // rows of a request that takes no part in the cache are not lent, while it runs either
+    let apart = opens(b, 8l, toks(9l, 60l), true)
+    t |> equal(apart.answer.state, BeginState.ok)
+    runs(b, 8l, said)
+    t |> equal(best_opening(b, toks(9l, 60l)).rows, 0l, "a request with no cache lends nothing")
+    end_stream(b, 8l, StreamEnd())
     // the least lately used makes room
     turn(b, 5l, toks(6l, 20l), said)
     turn(b, 6l, toks(7l, 20l), said)
@@ -216,5 +224,67 @@ def test_slots_cancelled_prompt(t : T?) {
         mine |> push_from(toks(3l, 10l))
         mine |> push(5l)
         t |> equal(best_opening(b, mine).rows, 310l, "any row {any_row}: the other one")
+    }
+}
+
+class private Admits : TokenConstraint {
+    only : int64            //! -1 = nothing
+    def override admits(tok : int64) : bool => tok == only
+    def override commit(tok : int64) : void {
+        pass
+    }
+}
+
+//! the tokens a stream of its own gets off the same four logits, one after another
+def private picks(var b : SlotBook; id, n : int64; sampler : SamplingParams; seed : int = 0; var constraint : TokenConstraint? = null) : array<int64> {
+    var ask = StreamAsk(id = id, sampler = sampler, seed = seed, constraint = constraint)
+    ask.prompt <- toks(id, 20l)
+    begin_stream(b, ask)
+    var st & = unsafe(b.slots[held(b, id)])
+    feed_prompt(st, 20l, array<KeepAt>())
+    var ans = DecodeAnswer(id = id)
+    for (_ in range64(n)) {
+        st.s.logits := [0.0, 1.0, 1.5, 0.9]
+        let had = long_length(ans.toks)
+        answer(st, ans)
+        if (long_length(ans.toks) > had) {       // the scheduler feeds it back, and the family writes it down
+            st.s.recent |> push(ans.toks[had])
+        }
+    }
+    end_stream(b, id, StreamEnd(keep = true))
+    return <- ans.toks
+}
+
+[test(description = "A slot's sampler starts anew with every stream: no token of the conversation before is penalised, no grammar stays, and a seed gives one reply")]
+def test_slots_sampler(t : T?) {
+    var inscope b <- dense(1l)
+    let greedy = SamplingParams()
+    let once = SamplingParams(penalty = 2.0)
+    t |> equal(picks(b, 1l, 2l, once), [2l, 1l], "a token said is penalised")
+    t |> equal(picks(b, 2l, 1l, once), [2l], "... in its own stream alone")
+    var inscope one = TokenConstraintBox(constraint = new Admits(only = 1l))
+    var inscope none = TokenConstraintBox(constraint = new Admits(only = -1l))
+    t |> equal(picks(b, 3l, 1l, greedy, 0, one.constraint), [1l], "the one token the grammar takes")
+    t |> equal(long_length(picks(b, 4l, 1l, greedy, 0, none.constraint)), 0l, "a grammar that takes none")
+    t |> equal(picks(b, 5l, 1l, greedy), [2l], "a stream with no grammar")
+    let warm = SamplingParams(temp = 1.0)
+    var inscope said <- picks(b, 6l, 24l, warm, 7)
+    t |> equal(picks(b, 7l, 24l, warm, 7), said, "the same seed again")
+    var inscope other <- picks(b, 8l, 24l, warm, 8)
+    t |> success(!empty([for (x, y in said, other); x; where x != y]), "another seed")
+    t |> success(said |> find_index(1l) >= 0, "drawn, not the largest each time")
+}
+
+[test(description = "A device may pick a stream's token by itself only where it is a bare argmax")]
+def test_slots_picks_alone(t : T?) {
+    var inscope b <- dense(1l)
+    var inscope one = TokenConstraintBox(constraint = new Admits(only = 1l))
+    let samplers = [SamplingParams(), SamplingParams(), SamplingParams(temp = 0.5), SamplingParams(penalty = 1.1)]
+    for (sampler, i in samplers, count()) {
+        var ask = StreamAsk(id = 1l, sampler = sampler, constraint = i == 1 ? one.constraint : null)
+        ask.prompt <- toks(1l, 20l)
+        begin_stream(b, ask)
+        t |> equal(picks_alone(b.slots[0]), i == 0, "temperature {sampler.temp}, penalty {sampler.penalty}, a grammar {i == 1}")
+        end_stream(b, 1l, StreamEnd())
     }
 }

@@ -18,7 +18,7 @@ def refuses(t : T?; p : MemPlan; word : string) {
     t |> success(find(p.why, word) >= 0, "refused with '{word}', got '{p.why}'")
 }
 
-[test(description = "A typed plan is served as typed: every stream has its full context, and an extra cache on the host takes nothing on the card")]
+[test(description = "A typed plan is served as typed: every stream has its full context, and an extra cache on the host takes nothing on the card; where the two share one memory, what the host holds is not there for the GPU")]
 def test_mem_plan_typed(t : T?) {
     let p = plan_memory(LLAMA, MemAsk(ctx = 100000l, streams = 4l), mac(32))
     t |> equal(p.why, "")
@@ -29,6 +29,11 @@ def test_mem_plan_typed(t : T?) {
     t |> equal(e.extra_bytes, 900000ul * 65536ul + 20ul * 160ul * MB)
     t |> equal(e.host_bytes, e.extra_bytes, "a host cache takes nothing on the card")
     t |> equal(e.gpu_bytes, 16ul * GB + e.streams_bytes)
+    // where the two share one memory, what the host holds is not there for the GPU
+    var held = LLAMA
+    held.host_fixed = 2ul * GB
+    refuses(t, plan_memory(held, MemAsk(ctx = 32768l, streams = 5l), mac(8)), "needs")
+    t |> equal(plan_memory(held, MemAsk(ctx = 32768l, streams = 5l), card(8, 8)).why, "")
 }
 
 [test(description = "Each refusal names its reason: a value out of range, a cache that could not be used, memory short on the card or the host, a count whose bytes would wrap")]
@@ -57,7 +62,7 @@ def test_mem_plan_refusals(t : T?) {
     }
 }
 
-[test(description = "Auto takes the model's whole context where it fits, and gives up checkpoints ahead of a typed context")]
+[test(description = "Auto takes the model's whole context where it fits, and gives up checkpoints ahead of a typed context or a good one, unless they are typed")]
 def test_mem_plan_auto(t : T?) {
     let roomy = plan_memory(RECR, MemAsk(), mac(128))
     t |> equal(roomy.ctx, 262144l, "all of the model's context where it fits")
@@ -65,6 +70,12 @@ def test_mem_plan_auto(t : T?) {
     let tight = plan_memory(RECR, MemAsk(ctx = 16384l), card(23, 64))
     t |> equal(tight.why, "")
     t |> equal(tight.checkpoints, 2l, "a typed context stays, auto gives up checkpoints")
+    // 4 streams, 3.3 GB past the model and the states: 4 checkpoints each leave room for 13312 tokens, one each for more than 20000
+    let short = plan_memory(RECR, MemAsk(), MemBox(gpu = 23ul * GB, host = 64ul * GB, spared = true))
+    t |> equal(short.why, "")
+    t |> success(short.checkpoints < 4l && short.ctx > 13312l, "an auto context short of {AUTO_GOOD_CTX} takes the checkpoints' room: {short.ctx} tokens, {short.checkpoints} checkpoints")
+    let kept = plan_memory(RECR, MemAsk(checkpoints = 4l), MemBox(gpu = 23ul * GB, host = 64ul * GB, spared = true))
+    t |> success(kept.checkpoints == 4l && kept.ctx < short.ctx, "typed checkpoints stay: {kept.ctx} tokens")
 }
 
 [test(description = "Auto keeps a tenth of the card free, and none where the home kept its own share already: a model that nearly fills the card is served")]

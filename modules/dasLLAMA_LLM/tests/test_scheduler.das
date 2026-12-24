@@ -9,7 +9,9 @@ require dasllama/dasllama   // ThinkBudgetMarks, media_position_id
 require strings
 require daslib/strings_boost   // split: a reasoning span fed a word at a time
 require daslib/fio   // sleep
+require _book_llm
 require _fake_llm
+require daslib/random
 require math
 
 // ===== stop strings: the hold-back scan on its own, then the stream it ends =====
@@ -602,4 +604,122 @@ def test_scheduler_fake_long_wait(t : T?) {
         t |> success(r.ttft_us > 3_500_000_000l && r.ttft_us < 3_700_000_000l, "{r.ttft_us} us, 3.6 billion expected")
     }
     delete sch
+}
+
+// ===== the scheduler over the slot book, set up the way a served family sets it up =====
+
+def private book_model(any_row : bool; streams, extra : int64) : BookModel? {
+    let own = any_row ? 0l : 3l
+    return new BookModel(MemPlan(ctx = 1500l, streams = streams, checkpoints = own, extra_tokens = extra, extra_checkpoints = extra > 0l ? own * 2l : 0l), any_row, 64l)
+}
+
+[test(description = "Of requests on one system prompt sent together, one reads it and the others start behind it, from the rows there are or from the checkpoint it leaves")]
+def test_scheduler_book_shared_opening(t : T?) {
+    for (any_row in [true, false]) {
+        var m = book_model(any_row, 3l, 0l)
+        var sch <- create_scheduler(m, 64l)
+        for (id in range64(1l, 4l)) {
+            var req = PendingReq(id = id, max_new = 4l, system_at = 300l, messages_end_at = 340l)
+            req.prompt <- [for (i in range64(350l)); i < 300l ? 1000l + i : id * 10000l + i]
+            submit(sch, req)
+        }
+        var inscope got <- drain(sch)
+        var inscope behind <- [for (id in range64(1l, 4l)); got?[id]?.cached ?? -1l]
+        if (any_row) {      // no wait is worth the last 256 rows of the opening
+            t |> success(behind[0] == 0l && behind[1] >= 300l - 256l && behind[2] >= 300l - 256l, "any row: started behind {behind}")
+        } else {
+            t |> equal(behind, [0l, 300l, 300l], "from the checkpoint")
+        }
+        t |> equal(m.broken, "")
+        delete sch
+    }
+}
+
+struct private Talk {
+    prompt : array<int64>
+    said : array<int64>
+    budget : int64
+    of : int                //! where its conversation is kept, past the last = a new one
+    system_at : int64       //! where the request says its system prompt ends; of a later turn, any of the three lengths
+}
+
+//! a turn of a made-up conversation: a new one on one of three system prompts, one more turn, or the last prompt again
+def private next_turn(var seed : int4&; talks : array<array<int64>>; id : int64) : Talk {
+    let of = random_int(seed) % 7
+    var talk = Talk(of = of, budget = 1l + int64(random_int(seed) % 30))
+    let system = 100l + int64(random_int(seed) % 3) * 180l
+    talk.system_at = system
+    var more = 1l + int64(random_int(seed) % 160)
+    if (of < length(talks) && random_int(seed) % 5 != 0) {
+        talk.prompt := talks[of]
+        more = random_int(seed) % 5 == 0 ? 0l : 1l + more % 60l
+    } else {
+        talk.prompt <- [for (i in range64(system)); system * 1000l + i]
+    }
+    talk.prompt |> push_from([for (i in range64(more)); 1000000l + id * 200l + i])
+    if (long_length(talk.prompt) >= 1500l) {
+        talk.prompt |> resize(1300l)
+    }
+    return <- talk
+}
+
+[test(description = "Conversations that come, go on, repeat themselves and are cancelled at any tick get the reply each would get alone, with and without an extra cache")]
+def test_scheduler_book_any_order(t : T?) {
+    for (any_row, extra in [true, true, false, false], [0l, 4096l, 0l, 4096l]) {
+        let say = "any row {any_row}, extra cache {extra}"
+        var m = book_model(any_row, 3l, extra)
+        var sch <- create_scheduler(m, 64l)
+        var seed = random_seed(77)
+        var inscope talks : array<array<int64>>
+        var inscope asked : table<int64; Talk>
+        var id, cancelled = 0l
+        var inscope wrong : array<int64>
+        for (_ in range(300)) {
+            let burst = 1l + int64(random_int(seed) % 5)
+            for (_i in range64(burst)) {
+                id++
+                var talk <- next_turn(seed, talks, id)
+                var req = PendingReq(id = id, max_new = talk.budget, system_at = talk.system_at, messages_end_at = max(long_length(talk.prompt) - 5l, 1l), no_cache = random_int(seed) % 11 == 0)
+                req.prompt := talk.prompt
+                asked[id] <- talk
+                submit(sch, req)
+            }
+            var inscope events : array<SchedEvent>
+            var ticks = 0
+            var busy = true
+            while (busy && ticks < 5000) {
+                busy = scheduler_step(sch, events)
+                if (random_int(seed) % 12 == 0 && evict(sch, id - int64(random_int(seed)) % burst, events)) {
+                    cancelled++
+                    busy = true
+                }
+                ticks++
+            }
+            t |> success(!busy, "{say}: a burst comes to its end")
+            for (e in events) {
+                asked |> get(e.stream) $(var talk) {
+                    if (e.kind == SchedEventKind.piece) {
+                        talk.said |> push(e.token)
+                    } else {
+                        let whole = e.finish == "evicted" ? e.n_gen : min(talk.budget, 1500l - long_length(talk.prompt) + 1l)
+                        var inscope alone <- said_alone(talk.prompt, long_length(talk.said))
+                        if (e.finish == "unserved" || e.n_gen != whole || !same(talk.said, alone)) {
+                            wrong |> push(e.stream)
+                        }
+                        talk.prompt |> push_from(talk.said)
+                        if (talk.of < length(talks)) {
+                            talks[talk.of] := talk.prompt
+                        } else {
+                            talks |> push_clone(talk.prompt)
+                        }
+                    }
+                }
+            }
+        }
+        t |> success(empty(wrong), "{say}: of {id} requests these got a wrong reply: {wrong}")
+        t |> equal(m.broken, "", say)
+        t |> success(cancelled > 10l && sch.cached_tokens > sch.prefill_tokens / 2l, "{say}: {cancelled} cancelled, {sch.cached_tokens} tokens cached, {sch.prefill_tokens} read")
+        t |> success((m.from_extra > 0l) == (extra > 0l), "{say}: {m.from_extra} streams started from the extra cache")
+        delete sch
+    }
 }

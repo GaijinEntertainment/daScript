@@ -26,13 +26,19 @@ def private mk_sampler(n : int) : Session {
     return <- s
 }
 
+class private RefuseOne : TokenConstraint {
+    tok : int64
+    def override admits(t : int64) : bool => t != tok
+    def override commit(_t : int64) : void {}
+}
+
 def private set_logits(var s : Session; vals : array<float>) {
     for (i in range(length(vals))) {
         s.logits[i] = vals[i]
     }
 }
 
-[test(description = "On hand-set logits `sample` is argmax by default, top_p and min_p cut the expected tokens, presence and frequency penalties move the argmax, repeat penalty is once per token and off at or below 0, and seeds reproduce")]
+[test(description = "On hand-set logits `sample` is argmax by default, top_p and min_p cut the expected tokens, presence and frequency penalties move the argmax and forget a token past their window, a nucleus is cut over what a constraint admits, repeat penalty is once per token and off at or below 0, and seeds reproduce")]
 def test_sampler_units(t : T?) {   // nolint:STYLE038 — flat unit list, one t |> run cell per sampler knob
     t |> run("defaults are greedy argmax") @(t : T?) {
         var s = mk_sampler(4)
@@ -97,6 +103,32 @@ def test_sampler_units(t : T?) {   // nolint:STYLE038 — flat unit list, one t 
         s.recent |> push(3l)
         set_logits(s, [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.5])
         t |> equal(sample(s, params), 3l)
+        delete s
+    }
+    t |> run("a penalty forgets a token that left its window") @(t : T?) {
+        var s = mk_sampler(128)
+        s.recent <- [for (i in range64(65l)); i == 0l ? 3l : 40l + i]
+        for (window, best in [SamplingParams().penalty_last_n, 65l], [3l, 7l]) {
+            set_logits(s, [for (i in range(128)); i == 3 ? 2.0 : i == 7 ? 1.5 : 0.0])
+            t |> equal(sample(s, SamplingParams(presence_penalty = 1.0, penalty_last_n = window)), best, "the last {window}")
+        }
+        delete s
+    }
+    t |> run("a nucleus and a min-p cut are made over what the constraint admits") @(t : T?) {
+        var s = mk_sampler(8)
+        var inscope refuses = TokenConstraintBox(constraint = new RefuseOne(tok = 5l))
+        s.constrain = refuses.constraint
+        for (_i in range(64)) {     // half the mass is 2's, 0.4 is 3's: a nucleus of 0.55 takes both, and 2 alone once 5 is out
+            set_logits(s, [-20.0, -20.0, log(0.5), log(0.4), -20.0, log(0.1), -20.0, -20.0])
+            t |> equal(sample(s, SamplingParams(temp = 1.0, top_p = 0.55)), 2l)
+        }
+        var threes = 0
+        for (_i in range(2000)) {   // 5 is the largest and its cut takes 3 out; with 5 refused, 3 is one draw in five
+            set_logits(s, [-20.0, -20.0, log(0.4), log(0.1), -20.0, log(0.5), -20.0, -20.0])
+            threes += sample(s, SamplingParams(temp = 1.0, min_p = 0.22)) == 3l ? 1 : 0
+        }
+        t |> success(threes > 330 && threes < 470, "{threes} of 2000 draws, 400 expected")
+        s.constrain = null
         delete s
     }
     t |> run("repeat penalty <= 0 is treated as off, not a divide-by-zero") @(t : T?) {

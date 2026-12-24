@@ -5,6 +5,7 @@ require dastest/testing_boost public
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_mem_plan
 require dasllama_llm/dasllama_slots
+require _book_llm   // after, FRESH: a state is a hash of the tokens fed
 require daslib/random
 
 // The extra cache under the slot book, with a driver whose rows and states are numbers: each stands for all the tokens up to
@@ -38,11 +39,9 @@ def private rig(streams, checkpoints, extra, states : int64) : Rig {
 
 def private dense(streams, extra : int64) : Rig => <- rig(streams, 0l, extra, 0l)
 
-def private after(h, tok : int64) : int64 => (h * 1000003l + tok + 1l) % 1000000007l
-
 //! what stands after the first `n` of the tokens
 def private stands_after(toks : array<int64>; n : int64) : int64 {
-    var h = 7l
+    var h = FRESH
     for (_, tok in range64(n), toks) {
         h = after(h, tok)
     }
@@ -86,7 +85,7 @@ def private take_opening(t : T?; var r : Rig; s : Start; prompt : array<int64>) 
     if (s.save >= 0l) {
         r.saves[s.slot * r.checkpoints + s.save] = state
     }
-    var h = 7l
+    var h = FRESH
     var wrong = -1l
     for (i in range64(s.from.rows)) {
         h = after(h, prompt[i])
@@ -172,6 +171,7 @@ def test_extra_cache_comes_back(t : T?) {
         t |> equal(held_pages(r.b.extra), 3l)
         var inscope after_next <- joined(joined(next, said), toks(4l, 30l))
         t |> equal(best_opening(r.b, after_next).rows, 710l)
+        t |> equal(best_opening(r.b, first).rows, any_row ? 599l : 0l, "the same prompt again: all but its last token, where any row will do")
         let back = turn(t, r, after_next, said)
         t |> equal([back.slot, back.rows], [-1l, 710l], "from the cache")
         t |> equal(long_length(kept_prompts(r.b)), 3l, "a slot and two of the cache")
@@ -212,6 +212,9 @@ def test_extra_cache_shares(t : T?) {
         cut |> push_from(toks(10l, 60l))
         t |> equal(best_opening(r.b, cut).rows, any_row ? 700l : 0l)
         t |> equal(turn(t, r, joined(system, toks(11l, 60l)), said).rows, 1024l)
+        if (!any_row) {
+            t |> equal([for (c in r.b.slots[0].saves); c.opening; where c.at == 1024l], [true], "a shared opening off the cache is still one")
+        }
     }
     var inscope none <- dense(1l, 0l)
     turn(t, none, system, said)

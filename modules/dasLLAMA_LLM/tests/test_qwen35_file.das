@@ -5,8 +5,8 @@ require dastest/testing_boost public
 require dasllama/dasllama_gguf
 require qwen35/qwen35_file
 require qwen35/qwen35_card
+require ?das_metal qwen35/qwen35_metal
 require daslib/fio
-require daslib/math_bits
 require strings
 require math
 
@@ -26,21 +26,6 @@ struct private MadeTensor {
 //! the numbers of a file's shape that a card has no kernel for; 0 leaves one as it is
 struct private Wrong {
     head, heads, kv_heads, state, taps, key_heads, value_heads : int64
-}
-
-def private put(var b : array<uint8>; v : uint64; n : int) {
-    b |> reserve(length(b) + n)
-    for (i in range(n)) {
-        b |> push(uint8(uint(v >> uint64(8 * i)) & 255u))
-    }
-}
-
-def private put(var b : array<uint8>; s : string) {
-    put(b, uint64(long_length(s)), 8)
-    b |> reserve(length(b) + length(s))
-    for (c in s) {
-        b |> push(uint8(c))
-    }
 }
 
 //! a deltanet and an attention layer of zero weights, the deltanet's two gates side by side in `gates` format, `last` the later one
@@ -91,39 +76,31 @@ def private place(var all : array<MadeTensor>) : int64 {
 }
 
 //! the file these tensors make, `cut` bytes short, opened
-def private opened(t : T?; path : string; all : array<MadeTensor>; cut : int64 = 0l; drafts : int64 = 0l; rope : int64 = 8l) : Qwen35File {
+def private opened(t : T?; path : string; all : array<MadeTensor>; cut : int64 = 0l; drafts : int64 = 0l; rope : int64 = 8l; key : string = ""; said : int64 = 0l;
+                   scaling : string = "none") : Qwen35File {
     var inscope b : array<uint8>
-    put(b, 0x46554747ul, 4)
-    put(b, 3ul, 4)
-    put(b, uint64(long_length(all)), 8)
-    put(b, 15ul, 8)
-    put(b, "general.architecture")
-    put(b, 8ul, 4)
-    put(b, "qwen35")
-    for (key, v in ["block_count", "embedding_length", "feed_forward_length", "attention.head_count", "attention.head_count_kv", "attention.key_length",
+    gguf_header(b, uint64(long_length(all)), 16ul)
+    gguf_kv_str(b, "general.architecture", "qwen35")
+    gguf_kv_str(b, "qwen35.rope.scaling.type", scaling)
+    for (name, v in ["block_count", "embedding_length", "feed_forward_length", "attention.head_count", "attention.head_count_kv", "attention.key_length",
             "context_length", "rope.dimension_count", "ssm.conv_kernel", "ssm.state_size", "ssm.group_count", "ssm.time_step_rank", "ssm.inner_size",
             "nextn_predict_layers"], [2l + drafts, DIM, DIM, 1l, 1l, DIM, 64l, rope, TAPS, MADE_STATE, HEADS, HEADS, HEADS * MADE_STATE, drafts]) {
-        put(b, "qwen35.{key}")
-        put(b, 4ul, 4)
-        put(b, uint64(v), 4)
+        gguf_kv_u32(b, "qwen35.{name}", uint64(name == key ? said : v))
     }
     var end = 0l
     for (x in all) {
-        put(b, x.name)
-        put(b, uint64(long_length(x.dims)), 4)
-        for (d in x.dims) {
-            put(b, uint64(d), 8)
-        }
-        put(b, uint64(x.kind), 4)
-        put(b, uint64(x.off), 8)
+        var inscope dims <- [for (d in x.dims); uint64(d)]
+        gguf_tensor_info(b, x.name, dims, x.kind, uint64(x.off))
         end = max(end, x.off + bytes_of(x))
     }
-    b |> reserve(long_length(b) + end + 64l)
-    let data = (long_length(b) + 31l) / 32l * 32l
+    gguf_pad_data(b)
+    let data = long_length(b)
     b |> resize(data + end - cut)
     for (x in all) {
-        for (i in range64(x.value != 0.0 ? 4l : 0l)) {
-            b[data + x.off + i] = uint8((float_bits_to_uint(x.value) >> uint(8l * i)) & 255u)
+        if (x.value != 0.0) {
+            unsafe {
+                memcpy(addr(b[data + x.off]), addr(x.value), 4l)
+            }
         }
     }
     fopen(path, "wb") $(f) {
@@ -167,7 +144,7 @@ def test_qwen35_file_reads(t : T?) {
     }
 }
 
-[test(description = "a Qwen3.5 file this family cannot run is refused by the tensor's name: cut short, gates apart, a number of the layers' own not in F32, a tensor missing")]
+[test(description = "a Qwen3.5 file this family cannot run is refused by the name of the tensor or the key: cut short, gates apart, a number of the layers' own not in F32, a tensor missing, a rope, a scaling, sizes or layers that do not fit")]
 def test_qwen35_file_refused(t : T?) {
     in_a_folder(t) $(path) {
         var inscope all <- made_tensors()
@@ -194,6 +171,13 @@ def test_qwen35_file_refused(t : T?) {
         for (rope in [DIM + 2l, 7l]) {
             var inscope wide <- opened(t, path, all, 0l, 0l, rope)
             t |> success(find(wide.why, "a rope over {rope} of a head's {DIM}") >= 0, wide.why)
+            unmap(wide.weights)
+        }
+        for (key, said, scaling, want in ["", "ssm.inner_size", "nextn_predict_layers", "ssm.conv_kernel"], [0l, 100l, 2l, 0l], ["yarn", "none", "none", "none"],
+                ["yarn rope scaling is not served", "do not make the file's inner size", "2 of the file's 2 layers are for drafting", "qwen35.ssm.conv_kernel is 0"]) {
+            var inscope odd <- opened(t, path, all, 0l, 0l, 8l, key, said, scaling)
+            t |> success(find(odd.why, want) >= 0, "'{odd.why}', '{want}' expected")
+            unmap(odd.weights)
         }
     }
 }
@@ -201,6 +185,12 @@ def test_qwen35_file_refused(t : T?) {
 [test(description = "a weight's own scale is read with it, the activations' beside it left alone; a scale on a format that has no place for one is refused, and weights in floats are read as such")]
 def test_qwen35_file_scales(t : T?) {
     in_a_folder(t) $(path) {
+        var inscope pairs <- made_tensors()
+        pairs |> emplace(MadeTensor(name = "blk.1.ffn_up.scale", dims <- [2l], kind = GGML_TYPE_F32))
+        place(pairs)
+        var inscope paired <- opened(t, path, pairs)
+        t |> equal(paired.why, "blk.1.ffn_up.scale is not one F32 value")
+        unmap(paired.weights)
         for (kind in [GGML_TYPE_NVFP4, GGML_TYPE_Q8_0]) {
             var inscope all <- made_tensors(GGML_TYPE_BF16)
             for (x in all) {
@@ -260,17 +250,19 @@ def test_qwen35_file_split_gates(t : T?) {
     }
 }
 
-[test(description = "a file the reader takes and a card's kernels do not is refused for what the kernels lack: a head, a state, taps, value heads, the last layer, a growing state, two files, a format")]
-def test_qwen35_card_refuses(t : T?) {
+//! what a home's kernels lack, one thing at a time, in the words of `refuses`
+def private refused_by(t : T?; metal : bool; refuses : lambda<(f : Qwen35File) : string>) {
     in_a_folder(t) $(path) {
         var inscope all <- made_tensors()
         var inscope f <- opened(t, path, all)
         f.shape.head = 256l
         f.shape.state = 128l
-        t |> equal(refuse_qwen35_card(f, "home"), "", "the control: as it stands it is served")
+        let fine = invoke(refuses, f)       // Metal has no kernel for the made file's rows of 32: the last thing it asks
+        t |> success(metal ? find(fine, "no Metal kernel multiplies") >= 0 : empty(fine), "the control: '{fine}'")
         let s = f.shape
         for (say, wrong in ["a head of 128 values", "3 heads over 2", "deltanet states 64 wide", "deltanets of 1 taps", "16 heads over 5", "128 heads over 16"],
                 [Wrong(head = 128l), Wrong(heads = 3l, kv_heads = 2l), Wrong(state = 64l), Wrong(taps = 1l), Wrong(key_heads = 5l), Wrong(value_heads = 128l)]) {
+            continue if (metal && wrong.value_heads > 0l)        // its scratch grows with them
             f.shape.head = wrong.head > 0l ? wrong.head : s.head
             f.shape.heads = wrong.heads > 0l ? wrong.heads : s.heads
             f.shape.kv_heads = wrong.kv_heads > 0l ? wrong.kv_heads : s.kv_heads
@@ -278,17 +270,21 @@ def test_qwen35_card_refuses(t : T?) {
             f.shape.taps = wrong.taps > 0l ? wrong.taps : s.taps
             f.shape.key_heads = wrong.key_heads > 0l ? wrong.key_heads : s.key_heads
             f.shape.value_heads = wrong.value_heads > 0l ? wrong.value_heads : s.value_heads
-            t |> success(find(refuse_qwen35_card(f, "home"), say) >= 0, "{say}: '{refuse_qwen35_card(f, "home")}'")
+            t |> success(find(invoke(refuses, f), say) >= 0, "{say}: '{invoke(refuses, f)}'")
             f.shape = s
         }
         f.layers[1].deltanet = true
-        t |> success(find(refuse_qwen35_card(f, "home"), "a last layer") >= 0)
+        t |> success(find(invoke(refuses, f), "a last layer") >= 0)
         f.layers[1].deltanet = false
         f.weights.planes[f.layers[1].k_norm].shard++
-        t |> success(find(refuse_qwen35_card(f, "home"), "in two files") >= 0)
+        t |> success(find(invoke(refuses, f), "in two files") >= 0)
         f.weights.planes[f.layers[1].k_norm].shard--
-        f.weights.planes[f.layers[1].up].fmt = KqFmt.mx4
-        t |> success(find(refuse_qwen35_card(f, "home"), "no home kernels") >= 0)
+        f.layers[0].later_scale = 0.5
+        let scaled = invoke(refuses, f)
+        t |> success(metal ? find(scaled, "gate has a scale of its own") >= 0 : empty(scaled), "a gate's own scale: '{scaled}'")
+        f.layers[0].later_scale = 1.0
+        f.weights.planes[metal ? f.embed : f.layers[1].up].fmt = KqFmt.mx4       // Metal's asking ends at the table, its first plane, for its rows of 32
+        t |> success(find(invoke(refuses, f), metal ? "no Metal kernels multiply" : "no home kernels") >= 0)
         unmap(f.weights)
         for (x in all) {
             x.value = x.name == "blk.0.ssm_a" ? 0.5 : x.value
@@ -296,7 +292,7 @@ def test_qwen35_card_refuses(t : T?) {
         var inscope grows <- opened(t, path, all)
         grows.shape.head = 256l
         grows.shape.state = 128l
-        t |> success(find(refuse_qwen35_card(grows, "home"), "a deltanet whose state grows") >= 0)
+        t |> success(find(invoke(refuses, grows), "a deltanet whose state grows") >= 0)
         unmap(grows.weights)
     }
 }
@@ -314,5 +310,19 @@ def test_qwen35_file_attentions_alone(t : T?) {
         var inscope f <- opened(t, path, all)
         t |> success(find(f.why, "no deltanet") >= 0, "'{f.why}'")
         unmap(f.weights)
+    }
+}
+
+[test(description = "a file the reader takes and a card's kernels do not is refused for what the kernels lack: a head, a state, taps, value heads, the last layer, a growing state, two files, a format")]
+def test_qwen35_card_refuses(t : T?) {
+    refused_by(t, false, @(f : Qwen35File) => refuse_qwen35_card(f, "home"))
+}
+
+[test(description = "the Metal driver refuses such a file for the same but for the value heads, which it takes any number of, and one whose gate has a scale of its own")]
+def test_qwen35_metal_refuses(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        refused_by(t, true, @(f : Qwen35File) => refuse_qwen35_metal(f))
+    } else {
+        t |> skip("a build with no Metal")
     }
 }

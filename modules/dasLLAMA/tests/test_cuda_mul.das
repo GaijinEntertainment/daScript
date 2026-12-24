@@ -70,6 +70,10 @@ def test_missing_words(t : T?) {
     let bare = CudAsk(fmt = KqFmt.k6, d = 512l, n = 1024l, rows = 200l)
     t |> equal(pick_cud_mul(bare, CudPicks()).missing, CudHas.bytes)
     t |> equal(pick_cud_mul(CudAsk(fmt = KqFmt.k6, d = 512l, n = 1024l, rows = 20l), CudPicks()).missing, CudHas())
+    let sums = CudHas.bytes | CudHas.bytes_sums
+    for (n, form in [768l, 1024l], [CudForm.tiles, CudForm.bytes]) {
+        t |> equal(pick_cud_mul(CudAsk(fmt = KqFmt.k4, has = sums, d = 512l, n = n, rows = 200l), CudPicks()).form, form, "sums over 512s of a row of {n}")
+    }
     t |> equal(length(cud_missing_words(CudHas.fp4 | CudHas.bytes | CudHas.cores)), 3)
     t |> equal(length(cud_missing_words(CudHas())), 0)
 }
@@ -146,6 +150,17 @@ def test_cud_blocks(t : T?) {
     static_if (typeinfo builtin_module_exists(cuda)) {
         if (cud_init()) {
             run_cud_blocks(t)
+            return
+        }
+    }
+    t->skip("no CUDA card")
+}
+
+[test(description = "A format or a row no kernel serves is refused by name")]
+def test_cud_refusals(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        if (cud_init()) {
+            run_cud_refusals(t)
             return
         }
     }
