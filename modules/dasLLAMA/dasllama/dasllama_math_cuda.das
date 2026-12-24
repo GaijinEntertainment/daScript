@@ -96,8 +96,6 @@ def private install_cud_stream_seats {
     install_host_twin()
 }
 
-let private CUD_VRAM_HEADROOM = 512l << 20l   //! the bytes the budget leaves the driver, the kernels' modules and the display
-
 //! the plan's room record in the Vulkan home's terms: this process's ceiling (the card less the headroom), what it holds
 //! (the boost's allocation count), what every process holds on the adapter (the card less the driver's free bytes)
 def private cud_os_memory_now : tuple<budget : int64; usage : int64; adapter_dedicated : int64; adapter_shared : int64> {
