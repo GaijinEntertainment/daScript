@@ -1,18 +1,18 @@
 # dasLR1 architecture
 
 This document follows the repository's `ARCHITECTURE_COMMON.md` contract. dasLR1 is a pure daslang
-module: an LALR(1) parser generator over byte terminals built at run time, an incremental acceptor
-over its tables, a reader for GBNF grammar text, and a JSON-schema compiler that emits GBNF. Its one
+module: an LALR(1) parser generator built at run time, over byte terminals or over terminals the grammar
+declares by name, an incremental acceptor over its tables, a reader for GBNF grammar text, and a JSON-schema compiler that emits GBNF. Its one
 consumer in this tree is the token constraint of `utils/dasllama-server`, and it depends on nothing
 under `modules/`.
 
 ## File charters
 
 - `lr1/lr1.das` - the grammar data (`GrammarBuilder`, `Grammar`), the LALR(1) table builder and the
-  acceptor: the state (`LrStack`, `lr_start`), the calls that move it (`lr_step`, `lr_step_bytes`,
-  `lr_matches`), the questions that do not (`lr_accepts`, `lr_accepts_bytes`, `lr_at_end`,
+  acceptor: the state (`LrStack`, `lr_start`), the calls that move it (`lr_step`, `lr_step_term`,
+  `lr_step_bytes`, `lr_matches`), the questions that do not (`lr_accepts`, `lr_accepts_bytes`, `lr_at_end`,
   `lr_next_bytes`) and the probe they are all made of (`LrFrontier`, `LrOverlays`, `lr_probe_start`,
-  `lr_probe_step`, `lr_probe_at_end`, `lr_probe_rewind`). Knows nothing of grammar text or schemas.
+  `lr_probe_step`, `lr_probe_step_term`, `lr_probe_at_end`, `lr_probe_rewind`). Knows nothing of grammar text or schemas.
 - `lr1/trie.das` - byte strings by id as a trie (`LrTrie`, `lr_trie`) and the one walk that asks the
   acceptor which of them may come next (`lr_admitted`). Knows nothing of tokens: a caller with a
   vocabulary hands in each token's bytes.
@@ -26,7 +26,7 @@ under `modules/`.
 
 ## Byte classes as terminals
 
-A terminal is a byte class, not a byte. The builder partitions the 256 byte values into the finest
+In a grammar over bytes a terminal is a byte class, not a byte. The builder partitions the 256 byte values into the finest
 classes the grammar's byte sets agree on, so two bytes no production tells apart share one class and one
 action column. A JSON grammar needs about forty classes where it would need 256 byte columns, and the
 action table (`action[state * (nclasses + 1) + cls]`, the end-of-input column last) stays small enough to
@@ -34,6 +34,22 @@ build per request. `byte_class` maps a byte to its class at step time. An item h
 production's base plus the dot, so no production length bounds the dot; an LR(1) key is that id times
 the lookahead range (the classes, the end of input and the propagation marker) plus the lookahead, 64-bit
 because a large grammar's product passes 32 bits.
+
+## Declared terminals {#declared-terminals}
+
+A grammar whose input is a token stream declares its terminals by name (`term_id`, `sym_term`). A
+terminal's id is its order of declaration and its action column, so there is no partition, no set rule
+and no 256 limit: `nclasses` is the count of declared terminals, `byte_class` is empty, and everything
+past the numbering - lookaheads, conflicts, the stack set, the overlays - is the byte grammar's own code.
+`lr_step_term` and `lr_probe_step_term` answer for one terminal as `lr_step` and `lr_probe_step` do for a
+byte. A grammar has one alphabet. A byte entry point refuses every byte on a grammar over declared
+terminals, a token entry point refuses every token on a byte grammar and every id that is not declared,
+because a column taken from the wrong alphabet, or from past the row, is some other terminal's answer.
+
+Ids come from the caller, so a grammar that declares or uses a terminal has its root, left-hand sides and
+symbols checked before anything is numbered, and `Grammar.err` names the first that is not declared, or
+the byte set beside the terminals. A grammar over bytes skips that check. `Grammar.err_rule` is the rule
+`err` is about when that rule derives no terminal string, and is empty otherwise.
 
 ## Conflicts kept as a set of stacks {#stack-set}
 
@@ -64,7 +80,7 @@ of them in one legitimate chain.
 ## The viable-prefix property {#viable-prefix}
 
 A byte is accepted when some stack can, after its chain of reduces, shift the byte's class, and refused
-the moment no stack can. For that acceptance to mean "some sentence of the grammar extends this prefix"
+the moment no stack can; a declared terminal is held to the same. For that acceptance to mean "some sentence of the grammar extends this prefix"
 every rule the root reaches must derive some terminal string, so `build_grammar` refuses a grammar
 whose reachable rule is unproductive (`Grammar.err` names it) and ignores rules the root cannot reach.
 The property is what makes the acceptor usable as a token mask: a sampler that admits a token only while
@@ -111,8 +127,8 @@ negation, rule names, `( groups )`, `.` (any character, a newline included), the
 {m,n}`, `#` comments, and `|` continuing a rule on the next line. Terminals are code points: a literal
 or a class that reaches past ASCII compiles into the UTF-8 byte sequences of its ranges, so the grammar
 it builds stays a byte grammar and a multi-byte character is accepted one continuation byte at a time.
-Token references (`<[id]>`, `<name>`, `!<...>`) are refused: the acceptor sees bytes, and a caller that
-wants to speak in tokens maps them to bytes itself. Two set rules with the same byte set are one rule.
+Token references (`<[id]>`, `<name>`, `!<...>`) are refused: a GBNF grammar is a grammar over bytes, and
+a caller that wants to speak in tokens there maps them to bytes itself. Two set rules with the same byte set are one rule.
 A repetition `{m,n}` becomes `m` copies and a chain of `n - m` optional rules, one rule a copy, so a
 bound past `GBNF_REPEAT_CAP` (1024) is refused: grammar text reaches the reader from a network request,
 and a bound is the one knob that buys an unbounded build.
