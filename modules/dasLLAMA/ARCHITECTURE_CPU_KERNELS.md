@@ -119,12 +119,16 @@ auto-vectorized template dot is the slow form - the ISA carries no int8 dot for 
 while the `idot4` builtin lowers there to the ISA's own widening multiply-adds - so a wasm target
 takes `dot_q8q8_idot4_ps`. Every other target keeps the template.
 
-The K-quant dot needs no such pick. The k4 arm of `dot_kq` splits a packed byte into its two nibbles on a
-SIGNED `byte16` - `q & 15` and `(q >> 4) & 15`, both non-negative, so both are valid int8 - and
-feeds `idot`, which every target lowers for itself. One body, no target branch, and the lattice op
-carries the per-target knowledge instead of this file. Nothing here competes with the x64 kernel
+The k4 arm of `dot_kq` is one body for every target: it splits a packed byte into its two nibbles, 0..15 and so
+the same number as a signed and as an unsigned byte, and feeds `idot`, which every target lowers for itself. The
+one pick is the signedness, `idot_nibbles`: x86-64's VPDPBUSD takes unsigned bytes first and needs a second dot for
+signed ones, while arm64's SDOT and wasm's `extmul` take signed pairs. Nothing here competes with the x64 kernel
 the tune grid crowns: that one walks the repacked grp planes (`k4q8_gemv_gen`), a different
 layout, and reaches the k4 arm of `dot_kq` only on the disk-order arm.
+
+The k4 arm decodes all of a superblock's scales and mins at once, as words (`k4_sc_mn_words`). When the dot loop
+decodes them one sub-block at a time, LLVM pairs the bytes with SSE4a `insertq`, which costs about 180 cycles on
+Zen 2 while the upper halves of the ymm registers are in use.
 
 ### Where integer SIMD stops at 128 bits the disk-order K-quant and q8 batch GEMMs read a 16-bit activation image {#x16-rows}
 

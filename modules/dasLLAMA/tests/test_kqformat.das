@@ -12,6 +12,7 @@ options persistent_heap   // a dastest root frees what it deletes only on this h
 require dastest/testing_boost public
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_common   // kq_fmt_row_ok - the dense-row demotion
+require dasllama/dasllama_math_default   // k4_sc_mn_words - the k4 dot's whole-superblock decode
 require dasllama/dasllama_blocks   // kq_bytes_per_weight - the split estimate's per-format price
 require dasllama/dasllama_gguf   // ggml_type_bytes - the disk-byte oracle of the descriptor rows; gguf_need_tensor's refusal
 require dasllama/dasllama_load   // conv_row_name - the load report row a converted plane reads under
@@ -996,5 +997,31 @@ def test_metal_tied_classifier_reads(t : T?) {
         t |> equal(emb_kq_plane_off(m), 4096l, "untied, the table keeps a plane of its own")
         m.config.shared_weights = true
         t |> equal(emb_kq_plane_off(m), 64l, "tied, the table is the classifier's plane")
+    }
+}
+
+[test(description = "`k4_sc_mn_words` decodes the scale and the min of all eight sub-blocks as `k4_sc_mn` decodes each, over 256 packed 12-byte blocks that take every bit of every byte both ways")]
+def test_k4_sc_mn_words(t : T?) {
+    t |> run("the two-word decode equals the one-sub-block decode") @(t : T?) {
+        var packed : uint8[12]
+        var ones, zeros : int[12]
+        for (salt in range(256)) {
+            for (b, one, zero, i in packed, ones, zeros, count()) {
+                let v = (salt * 73 + i * 41 + i * salt * 6) & 255
+                b = uint8(v)
+                one |= v
+                zero |= 255 - v
+            }
+            let sp = unsafe(addr<uint8 const?>(packed[0]))
+            let words = k4_sc_mn_words(sp)
+            for (j in range64(8l)) {
+                let sh = uint64(j) * 8ul
+                let got = int2(int((words.sc >> sh) & 0xFFul), int((words.mn >> sh) & 0xFFul))
+                t |> equal(got, k4_sc_mn(sp, j), "block {salt}, sub-block {j}")
+            }
+        }
+        for (one, zero in ones, zeros) {
+            t |> success(one == 255 && zero == 255, "the blocks take each bit both ways")
+        }
     }
 }
