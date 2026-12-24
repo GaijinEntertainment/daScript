@@ -35,6 +35,7 @@ struct MemBox {
     gpu : uint64                    //! what this process may use, not what the card has
     host : uint64
     one_memory : bool               //! a Mac: the GPU's memory is the host's
+    spared : bool                   //! `gpu` is past what the home keeps free: auto keeps no more of it
 }
 
 struct MemAsk {
@@ -135,7 +136,7 @@ def plan_memory(c : MemCosts; a : MemAsk; box : MemBox) : MemPlan {
     if (!empty(bad)) return refused(bad)
     let streams = a.streams == AUTO ? DEFAULT_STREAMS : a.streams
     let auto_ctx = a.ctx == AUTO
-    let gpu = auto_ctx ? box.gpu / 10ul * 9ul : box.gpu        // auto leaves a tenth free; a typed context may use it all
+    let gpu = auto_ctx && !box.spared ? box.gpu / 10ul * 9ul : box.gpu        // auto leaves a tenth free; a typed context may use it all
     let good = min(c.max_ctx, AUTO_GOOD_CTX)
     let auto_ck = a.checkpoints == AUTO && c.checkpoint != 0ul
     var n = auto_ck ? AUTO_CHECKPOINTS : max(a.checkpoints, 0l)
@@ -146,7 +147,7 @@ def plan_memory(c : MemCosts; a : MemAsk; box : MemBox) : MemPlan {
         let why = too_big(p, c, box, gpu)
         if (empty(why) && (!auto_ctx || ctx >= good)) return p
         if (!auto_ck || n <= 1l) {
-            if (auto_ctx && ctx == 0l) return refused("no context fits: the model and {streams} streams leave no room in {mb(gpu)}, a tenth kept free")
+            if (auto_ctx && ctx == 0l) return refused("no context fits: the model and {streams} streams leave no room in {mb(gpu)}{box.spared ? "" : ", a tenth kept free"}")
             if (!empty(why)) return refused(why)
             let least = min(c.max_ctx, AUTO_MIN_CTX)
             if (ctx < least) return refused("only {ctx} tokens of context fit {streams} streams, under the {least} auto accepts")
