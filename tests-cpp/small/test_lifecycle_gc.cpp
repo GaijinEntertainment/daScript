@@ -144,6 +144,36 @@ TEST_CASE("heap-only collection preserves pending string pressure") {
     CHECK_FALSE(f.ctx->collectHeapIfMostlyFree());
 }
 
+TEST_CASE("an explicit collection sweeps the strings only when it is asked to") {
+    Fixture f;
+    REQUIRE(f.load("/tests-cpp/small/test_lifecycle_gc.das"));
+    f.ctx->collectHeap(nullptr, true, false);
+    const uint64_t kept = f.ctx->stringHeap->bytesAllocated();
+    const string text(4096, 'x');
+    REQUIRE(f.ctx->allocateString(text, nullptr) != nullptr);
+    f.ctx->collectHeap(nullptr, false, false);
+    CHECK(f.ctx->stringHeap->bytesAllocated() > kept);
+    f.ctx->collectHeap(nullptr, true, false);
+    CHECK(f.ctx->stringHeap->bytesAllocated() == kept);
+}
+
+#if !DAS_ASAN
+TEST_CASE("an explicit collection reports a dangling pointer only when it validates") {
+    Fixture f;
+    REQUIRE(f.load("/tests-cpp/small/test_lifecycle_gc.das"));
+    auto & keep = *(Array *) f.ctx->getVariable(f.ctx->findVariable("g_keep"));
+    CHECK(f.ctx->runWithCatchAndClear([&](){ f.ctx->collectHeap(nullptr, true, true); }));
+    keep.data = f.ctx->heap->impl_allocate(64);
+    keep.size = keep.capacity = 64 / sizeof(float);
+    REQUIRE(keep.data != nullptr);
+    f.ctx->heap->impl_free(keep.data, 64);
+    CHECK_FALSE(f.ctx->runWithCatchAndClear([&](){ f.ctx->collectHeap(nullptr, true, true); }));
+    keep.data = nullptr;
+    keep.size = keep.capacity = 0;
+    CHECK(f.ctx->runWithCatchAndClear([&](){ f.ctx->collectHeap(nullptr, true, true); }));
+}
+#endif
+
 TEST_CASE("retained diagnostic strings do not repeatedly trigger collection") {
     Fixture f;
     REQUIRE(f.load("/tests-cpp/small/test_lifecycle_gc.das"));

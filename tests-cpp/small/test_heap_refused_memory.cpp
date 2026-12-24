@@ -64,13 +64,34 @@ namespace {
         CHECK(heap.getTotalBytesDeleted() == 2048);
     }
 
+    struct RefusedMarkBitmap {
+        explicit RefusedMarkBitmap ( Deck * d ) : deck(d), entries(d->total) { deck->total = REFUSED_BYTES; }
+        ~RefusedMarkBitmap() { deck->total = entries; }
+        Deck * const deck;
+        const uint64_t entries;
+    };
+
+    void checkRefusedCollection ( Context & ctx, AnyHeapAllocator & heap, MemoryModel & model ) {
+        const uint64_t collections = ctx.gcCollections;
+        REQUIRE(heap.impl_allocate(32) != nullptr);
+        {
+            RefusedMarkBitmap refused(model.shoe.chunks[(32 >> 4) - 1]);
+            CHECK_FALSE(ctx.collectHeapIfMostlyFree());
+        }
+        CHECK(ctx.gcCollections == collections);
+        CHECK(heap.bytesAllocated() == 32);
+        REQUIRE(heap.impl_allocate(32) != nullptr);
+        CHECK(ctx.collectHeapIfMostlyFree());
+        CHECK(ctx.gcCollections == collections + 1);
+        CHECK(heap.bytesAllocated() == 0);
+    }
+
     void checkMarkHandsTheRefusalOn ( AnyHeapAllocator & heap, MemoryModel & model ) {
         REQUIRE(heap.impl_allocate(32) != nullptr);
-        Deck * deck = model.shoe.chunks[(32 >> 4) - 1];
-        const uint64_t entries = deck->total;
-        deck->total = REFUSED_BYTES;
-        CHECK_FALSE(heap.mark());
-        deck->total = entries;
+        {
+            RefusedMarkBitmap refused(model.shoe.chunks[(32 >> 4) - 1]);
+            CHECK_FALSE(heap.mark());
+        }
         CHECK(heap.mark());
         heap.sweep();
         CHECK(heap.bytesAllocated() == 0);
@@ -143,10 +164,10 @@ TEST_CASE("MemoryModel refuses a collection without a mark bitmap and runs the n
     while ( mm.shoe.totalChunks() == 1 ) REQUIRE(mm.allocate(32) != nullptr);
     Deck * newest = mm.shoe.chunks[(32 >> 4) - 1];
     Deck * oldest = newest->next;
-    const uint64_t entries = oldest->total;
-    oldest->total = REFUSED_BYTES;
-    CHECK_FALSE(mm.shoe.beforeGC());
-    oldest->total = entries;
+    {
+        RefusedMarkBitmap refused(oldest);
+        CHECK_FALSE(mm.shoe.beforeGC());
+    }
     CHECK(mm.isAllocatedPtr(live, 32));
     CHECK(mm.isAllocatedPtr(dead, 32));
     uint32_t * kept = newest->gc_bits;
@@ -165,6 +186,21 @@ TEST_CASE("the persistent heaps hand a refused mark bitmap on to the collector")
     PersistentStringAllocator strings;
     checkMarkHandsTheRefusalOn(objects, objects.*memberOf(ObjectHeapModel()));
     checkMarkHandsTheRefusalOn(strings, strings.*memberOf(StringHeapModel()));
+}
+
+TEST_CASE("a conditional collection without memory for a mark bitmap reports that it did not run") {
+    Context ctx(16*1024, true);
+    ctx.gcEnabled = true;
+    ctx.gcHeapBudget = 16;
+    ctx.gcStringBudget = 16;
+    auto objects = make_unique<PersistentHeapAllocator>();
+    auto strings = make_unique<PersistentStringAllocator>();
+    MemoryModel & objectModel = (*objects).*memberOf(ObjectHeapModel());
+    MemoryModel & stringModel = (*strings).*memberOf(StringHeapModel());
+    ctx.heap = das::move(objects);
+    ctx.stringHeap = das::move(strings);
+    checkRefusedCollection(ctx, *ctx.heap, objectModel);
+    checkRefusedCollection(ctx, *ctx.stringHeap, stringModel);
 }
 
 TEST_CASE("MemoryModel serves a small block larger than its initial size") {

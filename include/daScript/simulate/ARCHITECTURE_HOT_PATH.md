@@ -164,6 +164,13 @@ correctness required it, and the alternative that was rejected.
   refuses has no block to hand out, and the used total would keep the bytes. Rejected alternative:
   raising the total first and taking it back on a null, the same test with a second write.
 
+- **The jump to the collection that answers** (`Context::collectHeap` in
+  `src/simulate/simulate_gc.cpp`, reached from the das `heap_collect`) - one jump to
+  `Context::tryCollectHeap`, ahead of a mark of the whole heap. Correctness requires a collection
+  that answers because `heap_collect_if_needed` tells the program whether one ran. Rejected
+  alternative: a `bool` return on `collectHeap` itself, which breaks a module built against the
+  `void` one - a missing symbol on Windows, an undefined answer elsewhere.
+
 - **The null test of a served block** (`countServed` in `heap.h`, reached from `Context::allocate`
   and `Context::reallocate`) - one branch on every heap allocation, before the statistics that were
   written ahead of the call; a reallocation returns here for it instead of jumping into the model.
