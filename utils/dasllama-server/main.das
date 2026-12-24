@@ -982,6 +982,13 @@ def family_setting_refusal(ent : ModelEntry; cfg : ServerArgs; env_rope : RopeSc
     return roped ? "rope_scaling, rope_scale or yarn_orig_ctx is set: a family runs the rope its file names" : ""
 }
 
+//! What `ent` asks of its family: its own keys over the flat ones, `ctx` 0 = the family's choice. Non-private: test_server_flags.das gates it.
+def family_settings(ent : ModelEntry; cfg : ServerArgs; home : string; ctx, streams : int64; drafter : string) : LlmSettings =>
+    LlmSettings(home = home, ctx = ctx > 0l ? ctx : AUTO, streams = ent.streams > 0 ? int64(ent.streams) : streams, drafter = drafter,
+        extra_tokens = int64(ent.extra_cache >= 0 ? ent.extra_cache : max(cfg.extra_cache, 0)),
+        extra_checkpoints = int64(ent.extra_checkpoints >= 0 ? ent.extra_checkpoints : cfg.extra_checkpoints),
+        checkpoints = int64(ent.checkpoints >= 0 ? ent.checkpoints : cfg.checkpoints))
+
 //! Loads `ent` through its family and adds the slot it serves on; a refusal fails the start with the family's reason
 def private add_family_model(var family : LlmFamily?; ent : ModelEntry; how : LlmSettings; unserved : string) {
     print("loading {ent.path} on the {family->name()} family ...\n")
@@ -1579,11 +1586,7 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
             let family = boot_slot_family(ent, i == def_idx, g_cfg.family)
             if (!empty(family)) {
                 let home = ent.backend == "cpu" ? "cpu" : family_home(gpu)
-                var how = LlmSettings(home = home, ctx = ectx > 0l ? ectx : AUTO, streams = ent.streams > 0 ? int64(ent.streams) : streams, drafter = slot_drafter)
-                how.extra_tokens = int64(ent.extra_cache >= 0 ? ent.extra_cache : max(g_cfg.extra_cache, 0))
-                how.extra_checkpoints = int64(ent.extra_checkpoints >= 0 ? ent.extra_checkpoints : g_cfg.extra_checkpoints)
-                how.checkpoints = int64(ent.checkpoints >= 0 ? ent.checkpoints : g_cfg.checkpoints)
-                add_family_model(find_llm_family(family), ent, how, family_setting_refusal(ent, g_cfg, env_rope))
+                add_family_model(find_llm_family(family), ent, family_settings(ent, g_cfg, home, ectx, streams, slot_drafter), family_setting_refusal(ent, g_cfg, env_rope))
                 continue
             }
             let slot_mtp = ent.mtp >= 0 ? ent.mtp : mtp_setting(cfg_sourced("mtp"), g_cfg.mtp)

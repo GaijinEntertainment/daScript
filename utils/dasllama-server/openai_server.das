@@ -518,7 +518,7 @@ def add_model(var m : Model; name : string; opts : SlotOpts = SlotOpts(); path :
 //! Move a loaded model into the server as the ONLY slot (call once, before run_server). ``name``
 //! is the id reported by ``/v1/models`` and echoed back in responses. Single-model compatibility
 //! wrapper over ``add_model``; multi-model hosts call ``add_model`` per entry instead.
-def set_model(var m : Model; name : string; var served : LlmModel? = null) {
+def set_model(var m : Model; name : string; var served : LlmModel? = null; opts : SlotOpts = SlotOpts()) {
     unsafe {
         delete g_slots
     }
@@ -528,7 +528,7 @@ def set_model(var m : Model; name : string; var served : LlmModel? = null) {
     g_cur = 0
     g_gpu_owner = -1
     g_marks_slot = -1
-    add_model(m, name, [served = served])
+    add_model(m, name, [opts = opts, served = served])
 }
 
 //! Record the GPU tier want slot `name` re-arms with when the tier switches to it (main.das
@@ -8123,16 +8123,19 @@ def slot_kv_dtype(opts : SlotOpts) : KVDtype => opts.kv_dtype_set ? opts.kv_dtyp
 //! the server-wide K/V codec a slot that asked for none inherits
 def sched_default_kv_dtype() : KVDtype => g_sched_defaults.kv_dtype
 
+//! a slot's own chunk and idle chunk, else the server's; one that is set nowhere is the backend's to choose
+def slot_chunks(opts : SlotOpts) : tuple<chunk : int64; idle : int64> =>
+    (chunk = opts.chunk >= 0l ? opts.chunk : g_sched_defaults.chunk_tokens, idle = opts.chunk_idle != -2l ? opts.chunk_idle : g_sched_defaults.idle_chunk_tokens)
+
 def private init_one_scheduler(var s : ModelSlot) {
+    let (s_chunk, s_idle) = slot_chunks(s.opts)
     if (s.served != null) {
-        s.sched <- create_scheduler(s.served, sched_queue_depth(s.served->info().max_streams, g_sched_defaults.max_queue), g_sched_defaults.chunk_tokens,
-                                    g_sched_defaults.idle_chunk_tokens, g_slot.turn_close, g_slot.mtp_calls_only, int64(g_slot.prefill_decode_steps))
+        s.sched <- create_scheduler(s.served, sched_queue_depth(s.served->info().max_streams, g_sched_defaults.max_queue), s_chunk, s_idle,
+                                    g_slot.turn_close, g_slot.mtp_calls_only, int64(g_slot.prefill_decode_steps))
         s.served = null
         return
     }
     let s_streams = s.opts.streams >= 0l ? s.opts.streams : g_sched_defaults.max_streams
-    let s_chunk = s.opts.chunk >= 0l ? s.opts.chunk : g_sched_defaults.chunk_tokens
-    let s_idle = s.opts.chunk_idle != -2l ? s.opts.chunk_idle : g_sched_defaults.idle_chunk_tokens
     let s_pages = s.opts.page_rows != -2l ? s.opts.page_rows : g_sched_defaults.page_rows
     var pfx = s.opts.prefix != -2l ? s.opts.prefix : g_sched_defaults.prefix_groups
     if (s_pages > 0l && pfx == 0l) {   // auto: retain up to one full context per stream slot
@@ -8218,12 +8221,11 @@ def slot_chunk_defaults(on_metal : bool; backend_effective : string) : tuple<chu
 //! tier's one process-wide status, which beside another slot's armed model is that model's answer.
 def private slot_default_chunk(var s : ModelSlot) {
     let dflt = slot_chunk_defaults(slot_flavor(s) == "metal", s.backend_effective)
-    let set_chunk = s.opts.chunk >= 0l ? s.opts.chunk : g_sched_defaults.chunk_tokens
-    if (set_chunk <= 0l) {
+    let own = slot_chunks(s.opts)
+    if (own.chunk <= 0l) {
         s.sched.chunk_tokens = dflt.chunk
     }
-    let set_idle = s.opts.chunk_idle != -2l ? s.opts.chunk_idle : g_sched_defaults.idle_chunk_tokens
-    if (set_idle < 0l) {
+    if (own.idle < 0l) {
         s.sched.idle_chunk_tokens = dflt.idle
     }
 }
