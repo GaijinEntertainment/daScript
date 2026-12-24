@@ -86,7 +86,8 @@ next program's fileinfo ctor asserts on names that belonged to the last one.
 
 A function's AOT hash walks what simulation reads, so an input only the backend reads is invisible
 to it: loop-hint annotation arguments, `[llvm_code]` generator arguments, `[hint(...)]` arguments
-(they become LLVM function attributes - `alwaysinline`, `noalias=`, `optnone`) and
+other than `unsafe_range_check` (they become LLVM function attributes - `alwaysinline`,
+`noalias=`, `optnone`) and
 `[never_fast_math]` (`ARCHITECTURE_FAST_MATH.md#never-fast-math`). None of them has a SimNode, so
 changing one alone leaves the AOT hash identical, and the cache would serve the old code back.
 `fold_loop_hints`, `fold_llvm_code_hints` and `fold_function_hints` (`daslib/llvm_jit_plan.das`)

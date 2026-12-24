@@ -1945,6 +1945,24 @@ def test_unchecked_field_operand(t : T?) {
     t |> equal(unchecked_sum_local(p), 65)
 }
 
+[never_inline]
+def checked_deref(p : int?) : int => *p
+
+//! `no_aot`, as every function here that reaches null: in C++
+//! that is undefined, and the sanitizer build stops on it
+[never_inline, no_aot, hint(unsafe_range_check)]
+def hinted_field_is_null(p : FieldHolder?) : bool => unsafe(addr(p.i)) == null
+
+[never_inline, no_aot, hint(unsafe_range_check)]
+def hinted_element_is_null(p : int?) : bool {
+    unsafe {
+        return addr(p[0]) == null
+    }
+}
+
+[never_inline, hint(unsafe_range_check = false)]
+def hint_off_deref(p : int?) : int => *p
+
 [never_inline, hint(unsafe_range_check = false)]
 def hint_off_element(a : int[4]; i : int) : int => a[i]
 
@@ -1965,6 +1983,62 @@ def test_range_hint_off(t : T?) {
     var reached = 0
     t |> success(raises() { reached += hint_off_element(four, 3 + four[1]); },
         "= false: a bad index panics")
+}
+
+[test(description = "hint(unsafe_range_check) drops the null check of a field and of an element behind a pointer; with no hint, and under = false, a null pointer panics")]
+def test_range_hint_null_check(t : T?) {
+    var reached = 0
+    t |> success(raises() { reached += checked_deref(null); },
+        "no hint: null panics")
+    t |> success(!raises() { reached += hinted_field_is_null(null) ? 1 : 0; },
+        "hinted: a field of null is reached")
+    t |> success(!raises() { reached += hinted_element_is_null(null) ? 1 : 0; },
+        "hinted: an element of null is reached")
+    t |> success(raises() { reached += hint_off_deref(null); },
+        "= false: null panics")
+}
+
+[inline]
+def spliced_field_is_null(p : FieldHolder?) : bool => unsafe(addr(p.i)) == null
+
+[inline]
+def spliced_deref_is_null(p : int?) : bool => unsafe(addr(*p)) == null
+
+[never_inline, no_aot, hint(unsafe_range_check)]
+def hinted_splices_field(p : FieldHolder?) : bool => spliced_field_is_null(p)
+
+[never_inline, no_aot, hint(unsafe_range_check)]
+def hinted_splices_deref(p : int?) : bool => spliced_deref_is_null(p)
+
+[never_inline, no_aot, unsafe_deref]
+def unchecked_splices_deref(p : int?) : bool => spliced_deref_is_null(p)
+
+[never_inline, no_aot, hint(unsafe_range_check)]
+def hinted_block_splices_deref(p : int?) : bool {
+    var reached = false
+    invoke() {
+        reached = spliced_deref_is_null(p)
+    }
+    return reached
+}
+
+[never_inline]
+def checked_splices_deref(p : int?) : bool => spliced_deref_is_null(p)
+
+[test(description = "the body of an [inline] callee takes the null checks of its caller: dropped under hint(unsafe_range_check) and [unsafe_deref], in a block of that caller too, and kept in a plain caller")]
+def test_spliced_null_check(t : T?) {
+    var reached = 0
+    t |> success(!raises() { reached += hinted_splices_field(null) ? 1 : 0; },
+        "hinted caller: a field of null is reached")
+    t |> success(!raises() { reached += hinted_splices_deref(null) ? 1 : 0; },
+        "hinted caller: null is dereferenced")
+    t |> success(!raises() { reached += unchecked_splices_deref(null) ? 1 : 0; },
+        "[unsafe_deref] caller: null is dereferenced")
+    t |> success(!raises() { reached += hinted_block_splices_deref(null) ? 1 : 0; },
+        "a block of a hinted caller: null is dereferenced")
+    t |> equal(reached, 4)
+    t |> success(raises() { reached += checked_splices_deref(null) ? 1 : 0; },
+        "plain caller: null panics")
 }
 
 struct AddressPair {

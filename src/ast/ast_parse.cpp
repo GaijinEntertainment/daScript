@@ -1752,7 +1752,7 @@ namespace das {
             bool needCfg = program->options.getBoolOption("bound_check_elision", false)
                         || program->options.getBoolOption("force_partial_escape_free", policies.force_partial_escape_free);
             ProgramCfg pcfg = needCfg ? buildProgramCfg(program.get()) : ProgramCfg();
-            markNoBoundCheck(program.get(), needCfg ? &pcfg : nullptr, logs);
+            markUncheckedAccess(program.get(), needCfg ? &pcfg : nullptr, logs);
             if ( scopeFreeOptimization(program.get(), needCfg ? &pcfg : nullptr, logs) ) {
                 inferTypesDirty(program.get(), logs, true);
                 if ( program->failed() ) {

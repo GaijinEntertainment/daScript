@@ -341,23 +341,38 @@ namespace das {
             }
         };
 
-        // [hint(unsafe_range_check)] override: mark every access in the body (skips nested lambdas - separate scopes)
+        // src/ast/ARCHITECTURE_EFFECTS.md#unchecked-splices
         struct MarkAllScan : Visitor {
             TextWriter * logs = nullptr;
+            bool bounds = false;
+            bool nulls = false;
             const char * fnName = "";
             int lam = 0;
             virtual void preVisit ( ExprMakeBlock * e ) override { Visitor::preVisit(e); lam++; }
             virtual ExpressionPtr visit ( ExprMakeBlock * e ) override { lam--; return Visitor::visit(e); }
             virtual void preVisit ( ExprAt * e ) override {
                 Visitor::preVisit(e);
-                if ( lam || e->noBoundCheck ) return;
+                if ( !bounds || lam || e->noBoundCheck ) return;
                 e->noBoundCheck = true;
                 if ( logs ) *logs << "[bound-check-elision] " << fnName << ": " << e->at.describe()
                                   << " " << e->describe() << " (unsafe_range_check hint)\n";
             }
-            static void mark ( Function * fn, TextWriter * logs ) {
+            virtual void preVisit ( ExprPtr2Ref * e ) override {
+                Visitor::preVisit(e);
+                if ( nulls ) e->unsafeDeref = true;
+            }
+            virtual void preVisit ( ExprField * e ) override {
+                Visitor::preVisit(e);
+                if ( nulls && e->value->type && e->value->type->isPointer() ) e->unsafeDeref = true;
+            }
+            static void mark ( Function * fn, bool bounds, TextWriter * logs ) {
                 if ( !fn->body || !fn->body->rtti_isBlock() ) return;
-                MarkAllScan s; s.logs = logs; s.fnName = fn->name.c_str(); fn->body->visit(s);
+                MarkAllScan s;
+                s.logs = logs;
+                s.bounds = bounds;
+                s.nulls = fn->unsafeDeref;
+                s.fnName = fn->name.c_str();
+                fn->body->visit(s);
             }
         };
     }
@@ -368,13 +383,14 @@ namespace das {
         return false;
     }
 
-    void markNoBoundCheck ( Program * program, const ProgramCfg * pcfg, TextWriter & logs ) {
+    void markUncheckedAccess ( Program * program, const ProgramCfg * pcfg, TextWriter & logs ) {
         if ( !program || !program->thisModule ) return;
         const bool doElide = program->options.getBoolOption("bound_check_elision", false);
         const bool doLog = program->options.getBoolOption("log_bound_check_elision", false);
         program->thisModule->functions.foreach([&](auto & fn){
-            // manual override: [hint(unsafe_range_check)] marks every access in the function (the same hint the JIT honors)
-            if ( hasUnsafeRangeCheckHint(fn) ) { MarkAllScan::mark(fn, doLog ? &logs : nullptr); return; }
+            const bool hinted = hasUnsafeRangeCheckHint(fn);
+            if ( hinted || fn->unsafeDeref ) MarkAllScan::mark(fn, hinted, doLog ? &logs : nullptr);
+            if ( hinted ) return;
             // proven elision over the CFG (opt-in via bound_check_elision)
             if ( doElide && pcfg ) {
                 if ( auto c = pcfg->forFunction(fn) ) {
