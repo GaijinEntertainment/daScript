@@ -5,14 +5,16 @@ options no_unused_function_arguments = false
 
 require dastest/testing_boost public
 require lr1/lr1
+require lr1/gbnf
 require lr1/trie
 require strings
 require daslib/strings_boost
 require math
 
-// The LALR(1) engine on grammars assembled by hand: acceptance, the viable-prefix refusal, the next-byte
-// set, probing whole strings, epsilon and left-recursive rules, and the verdicts on a conflicting and an
-// ill-formed grammar.
+// The LALR(1) engine on grammars assembled by hand: acceptance, the
+// viable-prefix refusal, the next-byte set, probing whole strings,
+// epsilon and left-recursive rules, the verdicts on a conflicting and
+// an ill-formed grammar, and grammars over declared terminals.
 
 def private digits() : ByteSet {
     var bs : ByteSet
@@ -856,4 +858,197 @@ def test_lr1_trie_walk_returns_and_overwrites(t : T?) {
         lr_admitted(g, start, trie, fr, ok)
         t |> success(ok[0] && !ok[1], "at the start the operator is written false: {ok[1]}")
     }
+}
+
+// sum ::= sum PLUS ID | ID over declared terminals, their ids after
+// `spare` unused ones
+def private token_sums(spare : int) : Grammar {
+    var gb : GrammarBuilder
+    for (i in range(spare)) {
+        term_id(gb, "spare{i}")
+    }
+    let id = term_id(gb, "ID")
+    let plus = term_id(gb, "PLUS")
+    let sum = rule_id(gb, "sum")
+    add_production(gb, sum, [sym_rule(sum), sym_term(plus), sym_term(id)])
+    add_production(gb, sum, [sym_term(id)])
+    return <- build_grammar(gb, sum)
+}
+
+[test(description = "A grammar over declared terminals steps and probes tokens by the viable prefix, ids past 255 included; the end-of-input column, an id outside the declared ones and every token on a byte grammar are refused with the state unmoved")]
+def test_lr1_declared_terminals(t : T?) {
+    t |> run("a name is one id, apart from the rule of that name") @(t : T?) {
+        var gb : GrammarBuilder
+        let x = term_id(gb, "x")
+        let y = term_id(gb, "y")
+        t |> equal(term_id(gb, "x"), x, "declared once")
+        t |> equal(y, 1)
+        let r = rule_id(gb, "x")
+        add_production(gb, r, [sym_term(x), sym_term(y)])
+        let g <- build_grammar(gb, r)
+        t |> equal(g.err, "")
+        t |> equal(g.err_rule, "", "a grammar that built names no rule")
+        t |> equal(g.term_names, ["x", "y"])
+        t |> equal(g.nclasses, 2)
+    }
+    t |> run("tokens stepped and probed") @(t : T?) {
+        let g <- token_sums(300)
+        let id = 300
+        let plus = 301
+        var st <- lr_start(g)
+        var fr : LrFrontier
+        t |> success(!lr_step_term(g, st, plus) && !lr_at_end(g, st), "a sum starts with ID")
+        t |> success(lr_step_term(g, st, id) && lr_at_end(g, st), "ID is a sum")
+        let before = canon(st)
+        for (bad in [id, id - 256, 0, -1, -2, 302, 303, 1000000]) {
+            t |> success(!lr_step_term(g, st, bad), "token {bad} is refused")
+            let at = lr_probe_start(st, fr)
+            let after = lr_probe_step_term(g, st, fr, at, bad)
+            t |> success(after.x == after.y, "... and by a probe")
+        }
+        t |> equal(canon(st), before, "a refused token leaves the state")
+        let at_plus = lr_probe_step_term(g, st, fr, lr_probe_start(st, fr), plus)
+        t |> success(at_plus.x != at_plus.y && !lr_probe_at_end(g, st, fr, at_plus),
+                     "PLUS may follow, not end")
+        let at_id = lr_probe_step_term(g, st, fr, at_plus, id)
+        t |> success(lr_probe_at_end(g, st, fr, at_id), "... and ID completes it")
+        t |> equal(canon(st), before, "a probe leaves the state")
+        t |> success(lr_step_term(g, st, plus) && !lr_at_end(g, st) && lr_step_term(g, st, id)
+                     && lr_at_end(g, st))
+    }
+    t |> run("a byte grammar has no tokens") @(t : T?) {
+        let g <- arith()
+        var st <- lr_start(g)
+        var fr : LrFrontier
+        for (cls in range(-1, g.nclasses + 1)) {
+            t |> success(!lr_step_term(g, st, cls), "token {cls} on a byte grammar")
+            let after = lr_probe_step_term(g, st, fr, lr_probe_start(st, fr), cls)
+            t |> success(after.x == after.y, "... and by a probe")
+        }
+    }
+}
+
+[test(description = "A grammar over declared terminals reads no byte: every byte entry point refuses every byte with the state unmoved, and the empty string is answered as on a byte grammar")]
+def test_lr1_declared_terminals_read_no_byte(t : T?) {
+    let g <- token_sums(0)
+    var st <- lr_start(g)
+    var fr : LrFrontier
+    let before = canon(st)
+    let next <- lr_next_bytes(g, st)
+    for (b in range(256)) {
+        t |> success(!lr_step(g, st, uint8(b)) && !lr_accepts(g, st, uint8(b)) && !next[b],
+                     "byte {b}")
+        let after = lr_probe_step(g, st, fr, lr_probe_start(st, fr), uint8(b))
+        t |> success(after.x == after.y, "a probe of byte {b}")
+    }
+    let long_text = repeat("a", 100)
+    for (text in ["a", long_text]) {
+        t |> success(!lr_accepts_bytes(g, st, fr, text), "lr_accepts_bytes")
+        t |> success(!lr_step_bytes(g, st, text), "lr_step_bytes")
+        t |> success(!lr_matches(g, text), "lr_matches")
+    }
+    t |> success(lr_accepts_bytes(g, st, fr, "") && lr_step_bytes(g, st, "") && !lr_matches(g, ""),
+                 "the empty string")
+    let trie <- lr_trie(["a", long_text])
+    var ok <- [true, true]
+    lr_admitted(g, st, trie, fr, ok)
+    t |> success(!ok[0] && !ok[1], "lr_admitted")
+    t |> equal(canon(st), before, "the state is unmoved")
+    t |> success(lr_step_term(g, st, 0) && lr_at_end(g, st), "... and still reads tokens")
+}
+
+[test(description = "A conflict of a grammar over declared terminals is named by the terminal it is on and the terminals of its production, and both readings stay alive")]
+def test_lr1_declared_terminals_conflict(t : T?) {
+    var gb : GrammarBuilder
+    let e = rule_id(gb, "e")
+    let id = term_id(gb, "ID")
+    let plus = term_id(gb, "PLUS")
+    add_production(gb, e, [sym_rule(e), sym_term(plus), sym_rule(e)])
+    add_production(gb, e, [sym_term(id)])
+    let g <- build_grammar(gb, e)
+    t |> equal(g.conflicts, 1)
+    t |> success(starts_with(g.first_conflict, "shift/reduce conflict in state "), g.first_conflict)
+    t |> success(ends_with(g.first_conflict, " on terminal PLUS: e ::= e [terminal PLUS] e"),
+                 g.first_conflict)
+    var st <- lr_start(g)
+    for (token in [id, plus, id, plus, id]) {
+        t |> success(lr_step_term(g, st, token))
+    }
+    t |> success(lr_at_end(g, st))
+}
+
+//! `err` of the grammar with the rule `s`, the terminals `terms`, and
+//! the productions `s ::=` and `lhs ::= rhs`
+def private refusal(terms : array<string>; root, lhs : int; var rhs : array<GrammarSym>) : string {
+    var gb : GrammarBuilder
+    for (name in terms) {
+        term_id(gb, name)
+    }
+    let s = rule_id(gb, "s")
+    var empty_rhs : array<GrammarSym>
+    add_production(gb, s, empty_rhs)
+    add_production(gb, lhs, rhs)
+    let g <- build_grammar(gb, root)
+    return g.err
+}
+
+[test(description = "A grammar over declared terminals is refused by name for a root, a left-hand side, a rule or a terminal that is not declared and for a byte set beside its terminals, the first fault in reading order named")]
+def test_lr1_declared_terminals_refusals(t : T?) {
+    let xy <- ["x", "y"]
+    let none : array<string>
+    t |> equal(refusal(xy, 0, 0, [sym_term(0), sym_term(1), sym_rule(0)]), "",
+               "every symbol declared")
+    for (root in [-2, -1, 1, 100]) {
+        t |> equal(refusal(xy, root, 0, [sym_term(9)]), "root rule {root} is not a declared rule")
+    }
+    for (lhs in [-1, 1, 100]) {
+        t |> equal(refusal(xy, 0, lhs, [sym_term(9)]),
+                   "production 1 has left-hand side {lhs}, not a declared rule")
+    }
+    for (r in [-1, 1, 5]) {
+        t |> equal(refusal(xy, 0, 0, [sym_term(0), sym_rule(r)]),
+                   "production 1 of 's' uses rule {r}, which is not declared")
+    }
+    for (x in [-1, 2, 3, 256]) {
+        t |> equal(refusal(xy, 0, 0, [sym_term(0), sym_term(x)]),
+                   "production 1 of 's' uses terminal {x}, which is not declared")
+    }
+    t |> equal(refusal(none, 0, 0, [sym_term(0)]),
+               "production 1 of 's' uses terminal 0, which is not declared", "none declared")
+    let mixed = "production 1 of 's' uses a byte set in a grammar over declared terminals"
+    t |> equal(refusal(xy, 0, 0, [sym_bytes(digits()), sym_term(0)]), mixed, "in one production")
+    t |> equal(refusal(xy, 0, 0, [sym_byte('x')]), mixed,
+               "terminals declared, every symbol a byte set")
+    var gb : GrammarBuilder
+    let s = rule_id(gb, "s")
+    let a = rule_id(gb, "a")
+    add_production(gb, s, [sym_rule(a), sym_term(term_id(gb, "x"))])
+    add_production(gb, a, [sym_byte('x')])
+    var g <- build_grammar(gb, s)
+    t |> equal(g.err, "production 1 of 'a' uses a byte set in a grammar over declared terminals",
+               "in different rules")
+    t |> equal(g.err_rule, "", "a refused symbol is about no rule")
+    var st <- lr_start(g)
+    t |> success(!lr_step_term(g, st, 0) && !lr_step(g, st, uint8('x')) && !lr_at_end(g, st),
+                 "a refused grammar reads nothing")
+}
+
+[test(description = "`err_rule` names the reachable rule that derives no terminal string, over declared terminals and over bytes, and is empty when a grammar text is refused for another reason")]
+def test_lr1_err_rule(t : T?) {
+    for (over_terms in [true, false]) {
+        var gb : GrammarBuilder
+        let s = rule_id(gb, "s")
+        let loop = rule_id(gb, "loop")
+        let x = over_terms ? sym_term(term_id(gb, "x")) : sym_byte('x')
+        add_production(gb, s, [x, sym_rule(loop)])
+        add_production(gb, s, [x])
+        add_production(gb, loop, [x, sym_rule(loop)])
+        let g <- build_grammar(gb, s)
+        t |> equal(g.err, "rule 'loop' derives no terminal string")
+        t |> equal(g.err_rule, "loop")
+    }
+    var err = ""
+    let g <- gbnf_grammar("root ::= <think>", err)
+    t |> success(!empty(g.err), "a token reference is refused")
+    t |> equal(g.err_rule, "")
 }
