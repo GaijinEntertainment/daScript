@@ -918,6 +918,7 @@ namespace das {
                         << "\tascend stack, line " << expr->at.line << "\n";
                     }
                     applySetRefSp(mkl, false, false, expr->stackTop, 0);
+                    mkl->doesNotNeedInit = false;
                 } else {
                     uint32_t sz = sizeof(void *);
                     expr->stackTop = allocateStack(sz);

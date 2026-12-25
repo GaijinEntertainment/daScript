@@ -2221,3 +2221,47 @@ def test_default_argument_resolved_late(t : T?) {
     var derived = new LateDefaultDerived()
     t |> equal(derived->call_kind_of(), "derived")
 }
+
+struct PartRow {
+    x : int
+    items : array<int>
+    tail : int4
+}
+
+struct PartOuter {
+    row : PartRow
+    y : int
+}
+
+[never_inline]
+def fill_stack_with_ones() : int {
+    var dirty : int[256]
+    for (cell in dirty) {
+        cell = -1
+    }
+    return dirty[100]
+}
+
+[never_inline]
+def new_partial_row() : string {
+    var row = new PartRow(x = 1)
+    row.x ++
+    return "{row.x} {long_length(row.items)} {row.tail == int4(0)}"
+}
+
+[never_inline]
+def new_partial_outer() : string {
+    var outer = new PartOuter(row = PartRow(x = 2))
+    outer.row.x ++
+    return "{outer.row.x} {long_length(outer.row.items)} {outer.row.tail == int4(0)} {outer.y}"
+}
+
+[test(description = "a new that stays on the stack and names some fields zeroes every field it does not name, in the struct and in a nested struct, whatever the stack held before")]
+def test_new_partial_zeroes_the_rest(t : T?) {
+    t |> equal(fill_stack_with_ones(), -1)
+    let row = new_partial_row()
+    t |> equal(row, "2 0 true")
+    t |> equal(fill_stack_with_ones(), -1)
+    let outer = new_partial_outer()
+    t |> equal(outer, "3 0 true 0")
+}
