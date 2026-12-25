@@ -194,8 +194,8 @@ def test_sweep_matches_llvm_mc(t : T?) {
         h = (h ^ hash(text) ^ (hash(code) << 1ul)) * 1099511628211ul
         count ++
     }
-    t |> equal(count, 320995)
-    t |> equal(h, 0x85fcc69298111918ul)
+    t |> equal(count, 331958)
+    t |> equal(h, 0x6612ee904d8949c5ul)
 }
 
 [test(description = "the old floating point stack's remainder loop and the packed comparison assemble to their bytes")]
@@ -243,6 +243,23 @@ def test_legacy_encoding_refuses_vex_forms(t : T?) {
         refused ++
     }
     t |> equal(refused, 2)
+}
+
+[test(description = "vinsertf128 of three registers panics when the one that gives the other half is no ymm register")]
+def test_vinsertf128_takes_a_ymm_source(t : T?) {
+    var a : Asm
+    a.vex = true
+    a |> vinsertf128(Reg.ymm0, Reg.ymm1, Reg.xmm2, 1)
+    let size = length(a.code)
+    t |> success(size > 0, "two ymm registers and an xmm one are encoded")
+    var refused = false
+    try {
+        a |> vinsertf128(Reg.ymm0, Reg.xmm1, Reg.xmm2, 1)
+    } recover {
+        refused = true
+    }
+    t |> success(refused)
+    t |> equal(length(a.code), size)
 }
 
 [test(description = "restore_labels drops every label made since note_labels and gives an earlier one the state it had then: a label jumped to twice since has only its earlier jump left to patch, and one bound since is not bound; a second note_labels forgets what the first one noted")]

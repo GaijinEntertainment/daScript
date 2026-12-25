@@ -79,7 +79,9 @@ enum Sse : uint {
     pmaddwd = 0x0066f5u
     punpcklbw = 0x006660u
     punpckhbw = 0x006668u
+    punpcklqdq = 0x00666cu
     packuswb = 0x006667u
+    packsswb = 0x006663u
     packssdw = 0x00666bu
     cvtps2dq = 0x00665bu
     paddb = 0x0066fcu
@@ -103,7 +105,12 @@ enum Sse38 : uint {
     pabsw = 0x1du
     pabsd = 0x1eu
     pmovsxbw = 0x20u
+    pmovsxbd = 0x21u
+    pmovsxwd = 0x23u
+    packusdw = 0x2bu
     pmovzxbw = 0x30u
+    pmovzxbd = 0x31u
+    pmovzxwd = 0x33u
     pminsd = 0x39u
     pminuw = 0x3au
     pminud = 0x3bu
@@ -366,6 +373,58 @@ def pshufd(var a : Asm; dst, src : Reg; imm : int) {
     db(a, uint(imm))
 }
 
+//! `pshuflw dst, src, imm`: each of the low four 16-bit lanes of dst
+//! picked from the low four of src, two bits of imm a lane; the high
+//! four are src's
+def pshuflw(var a : Asm; dst, src : Reg; imm : int) {
+    vec_pair(a, 0xf2, 1u, 0x70, dst, src)
+    db(a, uint(imm))
+}
+
+//! what `pinsr` and `insertps` of an operand in memory end with: the
+//! address and the constant after it
+def private lane_from(var a : Asm; dst : Reg; src : Mem; imm : int) {
+    modrm_mem(a, xmm_idx(dst), src, 1)
+    db(a, uint(imm))
+}
+
+//! map and opcode of the insert of a whole number of `bits` bits
+def private pinsr_row(bits : int) : tuple<map : uint; opcode : uint> =>
+    bits == 16 ? (map = 1u, opcode = 0xc4u) : (map = 3u, opcode = bits == 8 ? 0x20u : 0x22u)
+
+//! `pinsrb`, `pinsrw`, `pinsrd` or `pinsrq dst, src, lane`: the low
+//! `bits` bits of the general register `src` become that lane of
+//! `dst`, whose other lanes stay
+def pinsr(var a : Asm; dst, src : Reg; bits, lane : int) {
+    let row = pinsr_row(bits)
+    vec_head(a, 0x66, row.map, row.opcode, bits == 64, false, xmm_idx(dst), idx_of(dst), 0u,
+             idx_of(src))
+    modrm_reg(a, idx_of(dst), idx_of(src))
+    db(a, uint(lane))
+}
+
+//! `pinsr` of the `bits` bits at `src`
+def pinsr(var a : Asm; dst : Reg; src : Mem; bits, lane : int) {
+    let row = pinsr_row(bits)
+    vec_head(a, 0x66, row.map, row.opcode, bits == 64, false, xmm_idx(dst), idx_of(dst),
+             ridx(src.index), ridx(src.base))
+    lane_from(a, dst, src, lane)
+}
+
+//! `insertps dst, src, imm`: 32-bit lane `from` of `src` becomes lane
+//! `lane` of `dst`, whose other lanes stay
+def insertps(var a : Asm; dst, src : Reg; lane, from : int) {
+    vec_pair(a, 0x66, 3u, 0x21, dst, src)
+    db(a, uint((from << 6) | (lane << 4)))
+}
+
+//! `insertps` of the 32 bits at `src`
+def insertps(var a : Asm; dst : Reg; src : Mem; lane : int) {
+    vec_head(a, 0x66, 3u, 0x21, false, false, xmm_idx(dst), idx_of(dst), ridx(src.index),
+             ridx(src.base))
+    lane_from(a, dst, src, lane << 4)
+}
+
 //! a shift of every 16-bit or 32-bit lane of dst by a constant: `op`
 //! is the row that shifts by a register
 def pshift(var a : Asm; op : Sse; dst : Reg; imm : int) {
@@ -428,10 +487,16 @@ def movd(var a : Asm; dst, src : Reg) {
 //! the low 16 bytes of the ymm register `dst` for imm 0, the high 16
 //! for imm 1; the other half of `dst` stays
 def vinsertf128(var a : Asm; dst, src : Reg; imm : int) {
-    if (!is_ymm(dst) || !is_xmm(src)) {
+    vinsertf128(a, dst, dst, src, imm)
+}
+
+//! `vinsertf128 dst, first, src, imm`: `dst` takes the ymm register
+//! `first` with the 16 bytes of `src` in place of one half
+def vinsertf128(var a : Asm; dst, first, src : Reg; imm : int) {
+    if (!is_ymm(dst) || !is_ymm(first) || !is_xmm(src)) {
         panic("asm_x64: vinsertf128 puts an xmm register into a ymm one")
     }
-    vec_pair(a, 0x66, 3u, 0x18, dst, src)
+    vec_three(a, 0x66, 3u, 0x18, false, dst, first, src)
     db(a, uint(imm))
 }
 
