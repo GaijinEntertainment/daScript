@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x116ul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x117ul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -814,6 +814,7 @@ def public jit_env_salt(opt_level : int; size_level : int; emit_prologue : bool;
     h = (h ^ (debug_info ? 1ul : 0ul)) * JIT_FNV_PRIME
     h = (h ^ (g_jit_fast_math ? 1ul : 0ul)) * JIT_FNV_PRIME   // fast-math changes codegen → distinct cache
     h = (h ^ (JIT_HOST_FAST_INTEGER_MOD ? 1ul : 0ul)) * JIT_FNV_PRIME
+    h = (h ^ uint64(DAS_VECMATH_SSE)) * JIT_FNV_PRIME
     h = (h ^ (g_jit_strict_aliasing ? 1ul : 0ul)) * JIT_FNV_PRIME
     if (g_jit_max_fast_call_depth != 0u) {
         h = (h ^ uint64(g_jit_max_fast_call_depth)) * JIT_FNV_PRIME

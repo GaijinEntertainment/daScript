@@ -877,3 +877,23 @@ def test_half_load_fills_zeroed_vector_in_every_build(t : T?) {
     var err : string
     rmdir_rec(dir, err)
 }
+
+[test(description = "the four lanes hadd and dot add are paired as the target's vecmath pairs them: a compile for aarch64 adds them with the pairwise add, one for wasm adds x + z and y + w", timeout = 1200)]
+def test_four_lanes_paired_for_another_target(t : T?) {
+    let root = path_join(test_temp_dir(), "lane_sums.das")
+    fopen(root, "wb") $(f) {
+        fprint(f, "options gen2\nrequire math\n")
+        fprint(f, "[export, never_inline]\ndef summed(a : float4) : float => hadd(a)\n")
+        fprint(f, "[export, never_inline]\ndef dotted(a, b : float4) : float => dot(a, b)\n")
+        fprint(f, "[export]\ndef main \{\n    pass\n\}\n")
+    }
+    let pairings = {
+        "aarch64-unknown-linux-gnu" => "float @llvm.aarch64.neon.faddv.f32.v4f32(<4 x float> %",
+        "wasm64-unknown-emscripten" => "<4 x i32> <i32 2, i32 3, i32 poison, i32 poison>"
+    }
+    for (triple, pairing in keys(pairings), values(pairings)) {
+        let out = jit_dump(t, root, ["--jit-target={triple}", "--jit-compile-only"])
+        var inscope sums <- [for (line in split(out, "\n")); line; where find(line, pairing) >= 0]
+        t |> equal(length(sums), 2, "{triple}, of hadd and dot: {tail(out)}")
+    }
+}
