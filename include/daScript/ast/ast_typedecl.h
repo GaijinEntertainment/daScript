@@ -315,7 +315,7 @@ namespace das {
                                                 //  binding (set by typeFactory<EnumStub*[u]>). Used together with
                                                 //  enumStubIsUnsigned to dispatch enum→int casts by underlying signedness.
                 bool    enumStubIsUnsigned : 1; // when enumStubBinding is set: true if the binding expects an
-                                                //  unsigned-underlying enum (uint8/uint16/uint64). Lets `int(uint8Enum)`
+                                                //  unsigned-underlying enum (uint8/uint16/uint/uint64). Lets `int(uint8Enum)`
                                                 //  resolve to enum8u_to_int instead of enum8_to_int so the byte
                                                 //  zero-extends instead of sign-extending.
                 bool    aliasCacheValid : 1;    // findAlias subtree cache validity flag
@@ -354,9 +354,15 @@ namespace das {
         }
     };
 
-    // EnumStub*/EnumStub*u — bindings carry the enumStubBinding marker so overload
-    // resolution can dispatch enum→int casts by underlying signedness. The 32-bit
-    // tEnumeration variant is unaffected by sign-extension and stays generic.
+    template <>
+    struct typeFactory<EnumStub> {
+        static ___noinline TypeDeclPtr make(const ModuleLibrary &) {
+            auto t = new TypeDecl(Type::tEnumeration, cppBindingLineInfo());
+            t->enumStubBinding = true;
+            return t;
+        }
+    };
+
     template <>
     struct typeFactory<EnumStub8> {
         static ___noinline TypeDeclPtr make(const ModuleLibrary &) {
@@ -398,6 +404,16 @@ namespace das {
     struct typeFactory<EnumStub16u> {
         static ___noinline TypeDeclPtr make(const ModuleLibrary &) {
             auto t = new TypeDecl(Type::tEnumeration16, cppBindingLineInfo());
+            t->enumStubBinding = true;
+            t->enumStubIsUnsigned = true;
+            return t;
+        }
+    };
+
+    template <>
+    struct typeFactory<EnumStub32u> {
+        static ___noinline TypeDeclPtr make(const ModuleLibrary &) {
+            auto t = new TypeDecl(Type::tEnumeration, cppBindingLineInfo());
             t->enumStubBinding = true;
             t->enumStubIsUnsigned = true;
             return t;
