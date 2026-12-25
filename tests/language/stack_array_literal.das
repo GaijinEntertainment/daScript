@@ -134,6 +134,30 @@ def test_literal_constant_argument(t : T?) {
     }
 }
 
+def spliced_ends(xs : array<int>; v : int) : int {
+    let filled = make_wide(v).cells[0]
+    return xs[0] * 100 + xs[length(xs) - 1] * 10 + filled
+}
+
+[inline]
+def always_spliced_ends(xs : array<int>; v : int) : int {
+    let filled = make_wide(v).cells[0]
+    return xs[0] * 100 + xs[length(xs) - 1] * 10 + filled
+}
+
+def generic_ends(xs : array<auto(TT)>; v : TT) : TT {
+    let filled = make_wide(v).cells[0]
+    return xs[0] * 100 + xs[length(xs) - 1] * 10 + filled
+}
+
+[test(description = "a literal passed to a function that splices into its caller still holds its elements after the spliced body used the stack for a large temporary")]
+def test_literal_of_a_spliced_call(t : T?) {
+    let one = 1 + g_no_fold
+    t |> equal(spliced_ends([one, 2, 3], 7), 137)
+    t |> equal(always_spliced_ends([one, 2, 3], 7), 137)
+    t |> equal(generic_ends([one, 2, 3], 7), 137)
+}
+
 [test(description = "a literal that binds to a var parameter, whose elements own heap, or whose callee returns an iterator stays a heap array and still reads right")]
 def test_literal_left_on_the_heap(t : T?) {
     g_no_fold = 0

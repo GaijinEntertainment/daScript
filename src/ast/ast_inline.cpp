@@ -821,6 +821,13 @@ namespace das {
             return ok;
         }
 
+        ExprCall * stackArrayHeader ( Expression * init ) {
+            if ( !init->rtti_isCall() ) return nullptr;
+            auto call = static_cast<ExprCall *>(init);
+            return call->func && call->func->isBuiltinGenericInstance("to_array_temp")
+                && call->arguments[0]->rtti_isMakeArray() ? call : nullptr;
+        }
+
         bool autoEligibleCall ( const ExprCall * call, const AutoInlineCfg & cfg ) {
             if ( !call->func || call->func->mustInline || call->func->builtIn ) return false;
             if ( !call->func->body || call->func->isTemplate ) return false;
@@ -2622,16 +2629,26 @@ namespace das {
                     + " can't be a local variable", site.callLike->at);
                 return false;
             }
-            string tname = joinInlineName(INLINE_TEMP_PREFIX + to_string(program->thisModule->inlineTempIndex) + "_arg_", param->name);
-            auto let = makeTemp(tempPolicies, site.callLike->at, tname, init, cnst, ref, viaMove);
-            if ( !let ) {
-                siteFail(site, "can't inline " + subjName + ": argument '" + param->name
-                    + "' would need a clone of " + init->type->describe() + " into its temporary", site.callLike->at);
-                return false;
+            const string prefix = INLINE_TEMP_PREFIX + to_string(program->thisModule->inlineTempIndex);
+            auto bindLocal = [&]( const char * kind, Expression * value, bool isConst, bool isRef, bool byMove ) -> Variable * {
+                auto let = makeTemp(tempPolicies, site.callLike->at, joinInlineName(prefix + kind, param->name), value, isConst, isRef, byMove);
+                if ( !let ) {
+                    siteFail(site, "can't inline " + subjName + ": argument '" + param->name
+                        + "' would need a clone of " + value->type->describe() + " into its temporary", site.callLike->at);
+                    return nullptr;
+                }
+                temps.push_back(let);
+                return let->variables[0];
+            };
+            // src/ast/ARCHITECTURE_LOOP_SOURCE.md#stack-array-argument
+            if ( auto header = stackArrayHeader(init) ) {
+                auto & literal = header->arguments[0];
+                auto items = bindLocal("_items_", literal, true, false, !literal->type->canCopy());
+                if ( !items ) return false;
+                literal = makeLocalRead(site.callLike->at, items);
             }
-            temps.push_back(let);
-            sub.temp = let->variables[0];
-            return true;
+            sub.temp = bindLocal("_arg_", init, cnst, ref, viaMove);
+            return sub.temp != nullptr;
         }
 
         // plans how every argument reaches the spliced body - tier A/B substitution or a
