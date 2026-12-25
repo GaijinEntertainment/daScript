@@ -214,6 +214,20 @@ def test_slots_make_room(t : T?) {
     t |> equal(left, [20l, 80l, 100l])
 }
 
+[test(description = "A driver that keeps checkpoints inside a call's rows is told each one's row and place, after another stream's; one whose place a later one takes is dropped")]
+def test_slots_marks_inside(t : T?) {
+    for (places, want in [3l, 1l], [[int2(7, 0), int2(10, 0), int2(25, 1)], [int2(7, 0)]]) {
+        var b <- stateful(1l, places)
+        opens(b, 0l, toks(1l, 60l))
+        var inscope marks <- [Mark(row = 7l, save = 0l)]
+        var inscope keeps <- [KeepAt(at = 10l), KeepAt(at = 25l), KeepAt(at = 40l), KeepAt(at = 55l)]
+        let save = feed_prompt(b.slots[0], 40l, keeps, marks)
+        t |> equal([for (m in marks); int2(m.row, m.save)], want, "{places} places")
+        t |> equal(save, places - 1l, "the one after the last row")
+        t |> equal(b.slots[0].saves[save].at, 40l)
+    }
+}
+
 [test(description = "A long prompt cancelled half way and asked again goes on in place, and the other conversation stays whole")]
 def test_slots_cancelled_prompt(t : T?) {
     for (any_row in [true, false]) {

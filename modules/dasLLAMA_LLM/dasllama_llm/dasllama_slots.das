@@ -22,6 +22,11 @@ require math
 //!     feed_token(st, tok)                     // a decode step's row
 //!     end_stream(b, id, how)
 
+//! what a model's settings ask of the memory plan
+def mem_ask(how : LlmSettings) : MemAsk =>
+    MemAsk(ctx = how.ctx > 0l ? how.ctx : AUTO, streams = how.streams > 0l ? how.streams : AUTO, checkpoints = how.checkpoints,
+        extra_tokens = how.extra_tokens, extra_checkpoints = how.extra_checkpoints)
+
 //! a state left on the way, in the slot's place of the same number
 struct Checkpoint {
     at : int64                          //! the rows it stands after; 0 = the place is free
@@ -237,8 +242,23 @@ def private place_save(var st : Slot; keep : KeepAt) : int64 {
     return at
 }
 
+//! a checkpoint to leave on the way through the rows just fed
+struct Mark {
+    row : int64                         //! after so many of them
+    save : int64                        //! in the slot's place of this number
+}
+
 //! the next `n` rows of the prompt; the checkpoint to leave after the last of them, -1 = none
 def feed_prompt(var st : Slot; n : int64; keep_at : array<KeepAt>) : int64 {
+    var inscope none : array<Mark>
+    let save = feed_prompt(st, n, keep_at, none)
+    verify(empty(none), "a checkpoint inside the rows of a driver that keeps none there")
+    return save
+}
+
+//! ... for a driver that keeps some inside a call's rows too, `LlmInfo.keep_inside` of them: those are added to `marks`
+def feed_prompt(var st : Slot; n : int64; keep_at : array<KeepAt>; var marks : array<Mark>) : int64 {
+    let others = length(marks)
     let was = long_length(st.rows)
     st.rows |> resize(was + n)
     for (i in range64(was, was + n)) {
@@ -246,8 +266,19 @@ def feed_prompt(var st : Slot; n : int64; keep_at : array<KeepAt>) : int64 {
     }
     var save = -1l
     for (keep in keep_at) {
-        if (keep.at == was + n && !empty(st.saves)) {
-            save = place_save(st, keep)
+        continue if (keep.at <= was || keep.at > was + n || empty(st.saves))
+        let place = place_save(st, keep)
+        for (i in range(others, length(marks))) {
+            if (marks[i].save == place) {       // the later one has its place
+                marks |> erase(i)
+                break
+            }
+        }
+        if (keep.at == was + n) {
+            save = place
+        } else {
+            marks |> push(Mark(row = keep.at - was, save = place))
+            save = save == place ? -1l : save
         }
     }
     return save

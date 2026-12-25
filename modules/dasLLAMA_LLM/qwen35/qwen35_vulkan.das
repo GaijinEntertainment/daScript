@@ -261,19 +261,17 @@ class Qwen35Vulkan : LlmModel {
     def copy_rows(from, from_row, to, to_row, rows : int64) {
         let bytes = int64(row_bytes(shape))
         for (buf in kv) {
-            cmd_copy_range(s.raw, buf, row_of(from, from_row) * bytes, buf, row_of(to, to_row) * bytes, rows * bytes)
+            cmd_copy_range(s.raw, buf, slot_row(plan, from, from_row) * bytes, buf, slot_row(plan, to, to_row) * bytes, rows * bytes)
         }
     }
 
-    //! row `row` of a slot, in every K/V buffer
-    def const row_of(slot, row : int64) : int64 => (slot < 0l ? plan.streams : slot) * plan.ctx + row
 
     //! the streams' rows of attention `nth`: their keys, or their values
     def const keys_of(nth : int64) : RailBuf => RailBuf(dev = kv[nth], bytes = plan.streams * plan.ctx * int64(row_bytes(shape)), bit = ROWS_BIT)
     def const values_of(nth : int64) : RailBuf => keys_of(layers_of(file, false) + nth)
 
     //! where a slot's rows start there, in values
-    def const region(slot : int64) : uint => uint(row_of(slot, 0l) * kv_dim(shape))
+    def const region(slot : int64) : uint => uint(slot_row(plan, slot, 0l) * kv_dim(shape))
 
     //! the streams' states of deltanet `nth`, each `state_bytes` past the one ahead
     def const states_of(nth : int64) : RailBuf {

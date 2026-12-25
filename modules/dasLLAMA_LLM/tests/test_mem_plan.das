@@ -36,6 +36,22 @@ def test_mem_plan_typed(t : T?) {
     t |> equal(plan_memory(held, MemAsk(ctx = 32768l, streams = 5l), card(8, 8)).why, "")
 }
 
+[test(description = "What a token of context costs the host once is counted for the context served, not for the model's longest: a short typed one fits where the longest does not, and auto stops at what fits")]
+def test_mem_plan_host_token(t : T?) {
+    var c = LLAMA
+    c.host_token = 16384ul                          // 2 GB at the model's 131072 tokens, 64 MB at 4096
+    let ask = MemAsk(ctx = 4096l, streams = 1l)     // 1400 MB of model, 128 MB of K/V
+    let p = plan_memory(c, ask, mac(2))
+    t |> equal(p.why, "")
+    t |> equal(p.host_bytes, 64ul * MB)
+    refuses(t, plan_memory(c, MemAsk(ctx = 131072l, streams = 1l), mac(6)), "needs 7544 MB")
+    let longest = plan_memory(c, MemAsk(streams = 1l), mac(4))
+    t |> equal(longest.why, "")
+    t |> equal(longest.host_bytes, uint64(longest.ctx) * 16384ul)
+    let next = longest.gpu_bytes + longest.host_bytes + uint64(AUTO_CTX_STEP) * (32768ul + 16384ul)
+    t |> success(longest.ctx < c.max_ctx && next > 4ul * GB / 10ul * 9ul, "auto takes every step that fits: {longest.ctx} tokens")
+}
+
 [test(description = "Each refusal names its reason: a value out of range, a cache that could not be used, memory short on the card or the host, a count whose bytes would wrap")]
 def test_mem_plan_refusals(t : T?) {
     refuses(t, plan_memory(LLAMA, MemAsk(ctx = 131073l), mac(64)), "past the model's")
@@ -45,9 +61,9 @@ def test_mem_plan_refusals(t : T?) {
     refuses(t, plan_memory(LLAMA, MemAsk(checkpoints = 2l), mac(64)), "restarts from any token")
     refuses(t, plan_memory(RECR, MemAsk(extra_checkpoints = 2l), mac(64)), "no extra cache tokens")
     refuses(t, plan_memory(LLAMA, MemAsk(extra_tokens = EXTRA_PAGE - 1l), mac(64)), "holds nothing")
-    refuses(t, plan_memory(LLAMA, MemAsk(extra_tokens = 1000l, extra_place = ExtraPlace.host), mac(64)), "share one memory")
+    refuses(t, plan_memory(LLAMA, MemAsk(extra_tokens = 1000l, extra_place = ExtraPlace.host), mac(64)), "one memory")
     refuses(t, plan_memory(LLAMA, MemAsk(ctx = 100000l, streams = 4l), mac(8)), "needs 13900 MB, has 8192 MB")
-    refuses(t, plan_memory(LLAMA, MemAsk(ctx = 8192l, extra_tokens = 900000l), mac(16)), "extra cache")
+    refuses(t, plan_memory(LLAMA, MemAsk(ctx = 8192l, extra_tokens = 900000l), mac(16)), "MB of memory holds")
     refuses(t, plan_memory(RECR, MemAsk(ctx = 8192l, streams = 1l, extra_tokens = 500000l, extra_place = ExtraPlace.host), card(24, 32)), "on the host")
     refuses(t, plan_memory(RECR, MemAsk(ctx = 8192l, checkpoints = 20l), card(24, 64)), "needs")
     refuses(t, plan_memory(RECR, MemAsk(), card(18, 64)), "no context fits")

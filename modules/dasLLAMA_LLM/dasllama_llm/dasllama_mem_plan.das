@@ -29,12 +29,13 @@ struct MemCosts {
     checkpoint : uint64             //! one saved recurrent state; 0 = dense, it restarts from any token
     gpu_fixed : uint64              //! weights and scratch on the GPU
     host_fixed : uint64             //! weights the host keeps (a hybrid)
+    host_token : uint64             //! host bytes a token of context takes once, however many the streams: a rope's row
 }
 
 struct MemBox {
     gpu : uint64                    //! what this process may use, not what the card has
     host : uint64
-    one_memory : bool               //! a Mac: the GPU's memory is the host's
+    one_memory : bool               //! a Mac, or the CPU serves: `gpu` is the host's memory too
     spared : bool                   //! `gpu` is past what the home keeps free: auto keeps no more of it
 }
 
@@ -82,13 +83,14 @@ def private bad_ask(c : MemCosts; a : MemAsk; box : MemBox) : string {
     if (c.checkpoint == 0ul && (a.checkpoints > 0l || a.extra_checkpoints > 0l)) return "checkpoints asked of a model that restarts from any token"
     if (a.extra_tokens > 0l && a.extra_tokens < EXTRA_PAGE) return "an extra cache of {a.extra_tokens} tokens holds nothing: its pages are {EXTRA_PAGE} tokens each"
     if (a.extra_tokens == 0l && a.extra_checkpoints > 0l) return "extra cache checkpoints asked with no extra cache tokens"
-    if (a.extra_place == ExtraPlace.host && box.one_memory) return "host extra cache asked where the GPU and the host share one memory"
+    if (a.extra_place == ExtraPlace.host && box.one_memory) return "host extra cache asked where there is one memory for it all"
     if (c.checkpoint != 0ul && a.extra_tokens > 0l && a.extra_checkpoints == 0l) return "extra cache tokens asked with no checkpoint: this model restarts only from one"
     let extra_room = a.extra_place == ExtraPlace.host ? box.host : box.gpu
-    if (past(a.streams, c.token, box.gpu)) return "{a.streams} streams are more than {mb(box.gpu)} of GPU memory holds"
-    if (past(a.checkpoints, c.checkpoint, box.gpu)) return "{a.checkpoints} checkpoints a stream are more than {mb(box.gpu)} of GPU memory holds"
-    if (past(a.extra_tokens, c.token, extra_room)) return "an extra cache of {a.extra_tokens} tokens is more than {mb(extra_room)} of {a.extra_place} memory holds"
-    if (past(a.extra_checkpoints, c.checkpoint, extra_room)) return "{a.extra_checkpoints} extra cache checkpoints are more than {mb(extra_room)} of {a.extra_place} memory holds"
+    let place = box.one_memory ? "" : "{a.extra_place} "
+    if (past(a.streams, c.token, box.gpu)) return "{a.streams} streams are more than {mb(box.gpu)} of memory holds"
+    if (past(a.checkpoints, c.checkpoint, box.gpu)) return "{a.checkpoints} checkpoints a stream are more than {mb(box.gpu)} of memory holds"
+    if (past(a.extra_tokens, c.token, extra_room)) return "an extra cache of {a.extra_tokens} tokens is more than {mb(extra_room)} of {place}memory holds"
+    if (past(a.extra_checkpoints, c.checkpoint, extra_room)) return "{a.extra_checkpoints} extra cache checkpoints are more than {mb(extra_room)} of {place}memory holds"
     return ""
 }
 
@@ -102,7 +104,7 @@ def private fill(c : MemCosts; a : MemAsk; ctx, streams, checkpoints : int64) : 
     p.extra_bytes = plus(times(uint64(p.extra_tokens), c.token), times(uint64(p.extra_checkpoints), c.checkpoint))
     let on_host = a.extra_place == ExtraPlace.host
     p.gpu_bytes = plus(plus(c.gpu_fixed, p.streams_bytes), on_host ? 0ul : p.extra_bytes)
-    p.host_bytes = plus(c.host_fixed, on_host ? p.extra_bytes : 0ul)
+    p.host_bytes = plus(plus(c.host_fixed, times(uint64(ctx), c.host_token)), on_host ? p.extra_bytes : 0ul)
     return p
 }
 

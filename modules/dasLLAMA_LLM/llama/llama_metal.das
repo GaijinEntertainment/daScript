@@ -1085,9 +1085,8 @@ def private settle(var m : LlamaMetal; how : LlmSettings) : string {
     let row = uint64(m.shape.layers) * uint64(kv_dim(m.shape)) * 4ul
     let fixed = file_bytes(m.file.weights) + count.top
     m.plan = plan_memory(
-        MemCosts(max_ctx = m.shape.max_ctx, token = row, gpu_fixed = fixed, host_fixed = uint64(m.shape.max_ctx * m.shape.head) * 4ul),
-        MemAsk(ctx = how.ctx > 0l ? how.ctx : AUTO, streams = how.streams > 0l ? how.streams : AUTO, checkpoints = how.checkpoints,
-            extra_tokens = how.extra_tokens, extra_checkpoints = how.extra_checkpoints),
+        MemCosts(max_ctx = m.shape.max_ctx, token = row, gpu_fixed = fixed, host_token = uint64(m.shape.head) * 4ul),
+        mem_ask(how),
         MemBox(gpu = min(room, metal_max_buffer_length(m.k.dev) + fixed), host = room, one_memory = true))
     if (!empty(m.plan.why)) return m.plan.why
     m.arena = metal_new_buffer(m.k.dev, m.plan.streams_bytes + m.plan.extra_bytes)

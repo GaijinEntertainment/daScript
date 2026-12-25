@@ -1,0 +1,790 @@
+options gen2
+options _dasllama_internal = true
+
+module qwen35_cpu shared public
+
+require dasllama/dasllama_lint public
+require dasllama/dasllama_common   // the box profile, a batch's norm, activation and sum
+require dasllama/dasllama_cpu_attn
+require dasllama/dasllama_cpu_deltanet
+require dasllama/dasllama_cpu_ffn
+require dasllama/dasllama_cpu_mul
+require dasllama/dasllama_cpu_weight_image
+require dasllama/dasllama_kv_dtype
+require dasllama/dasllama_math
+require dasllama/dasllama_par
+require dasllama_llm/dasllama_llm
+require dasllama_llm/dasllama_mem_plan
+require dasllama_llm/dasllama_slots
+require qwen35/qwen35_file
+require daslib/fio
+require daslib/linq
+require jobque
+require math
+
+//! Qwen3.5 on the CPU. A pass takes some rows through every layer: a prompt's window, of several streams side by side, or a decode
+//! step, a row of each stream; the layers are the same code. Every stream's K/V rows, deltanet states and checkpoints, and all a pass
+//! works in, are allocated at load. A state is stepped where it lies, so a stream has one, and starts only where a state was left:
+//! after its last row, or at a checkpoint.
+
+let private IMAGE_VERSION = 1ul         //!< goes up with the order the planes are taken in
+let private WINDOW = 512l               //! the rows of one prefill pass
+let private STREAMS_A_PASS = 16l        //! ... and the most streams in one, of a prompt or of a step
+let private OPENER = 16l                //! the last tokens of a prompt its next turn may write otherwise: the reply's opener
+
+struct private CpuLayer {
+    deltanet : bool
+    nth : int64
+    q : CpuPlane                        //! a deltanet's queries, keys and values
+    k : CpuPlane                        //! ... its output gate
+    v : CpuPlane                        //! ... its write gate
+    decay : CpuPlane                    //! ... its decay gate
+    o : CpuPlane
+    gate : CpuPlane
+    up : CpuPlane
+    down : CpuPlane
+    @do_not_delete attn_norm : float const?
+    @do_not_delete ffn_norm : float const?
+    @do_not_delete q_norm : float const?
+    @do_not_delete k_norm : float const?
+    @do_not_delete f32_write : float const?         //! the two gates where the file has them as floats
+    @do_not_delete f32_decay : float const?
+    @do_not_delete own : DnWeights
+}
+
+//! one stream's rows in a pass
+struct private Segment {
+    slot : int64
+    row0 : int64
+    rows : int64
+    start : int64                       //! the position of its first row
+    ends : bool                         //! its last row's logits are wanted
+    save : int64 = -1l                  //! the checkpoint to leave after its last row
+    marks : range                       //!< the checkpoints left on the way through its rows, in `Scratch.marks`
+}
+
+//! what a pass works in: `WINDOW` rows of each, but for the logits, the head sums, the taps and the chunks
+struct private Scratch {
+    @exact_size pos : array<int64>
+    @exact_size toks : array<int64>
+    @exact_size x : array<float>
+    @exact_size y : array<float>
+    @exact_size normed : array<float>
+    @exact_size qkv : array<float>                  //! an attention's q and its gates, head by head; a deltanet's fused rows
+    @exact_size q : array<float>
+    @exact_size k : array<float>
+    @exact_size v : array<float>
+    @exact_size z : array<float>                    //! the output gate, an attention's or a deltanet's
+    @exact_size att : array<float>
+    @exact_size conv : array<float>
+    @exact_size write : array<float>
+    @exact_size decay : array<float>
+    @exact_size gate_up : array<float>
+    @exact_size logits : array<float>               //! `STREAMS_A_PASS` rows
+    @exact_size taps : array<float>
+    @exact_size chunks : array<float>
+    @exact_size head_sums : array<float>
+    rows_in : CpuRows
+    rows_att : CpuRows
+    rows_delta : CpuRows
+    rows_hidden : CpuRows
+    attn : CpuAttnRoom
+    streams : array<CpuAttnRow>
+    states : array<DnRow>
+    stages : array<int3>
+    marks : array<Mark>
+    mark_rows : array<int64>
+    mark_states : array<uint64>
+}
+
+class Qwen35Cpu : LlmModel {
+    file : Qwen35File = Qwen35File()
+    shape : Qwen35Shape
+    box : CpuBox
+    plan : MemPlan
+    said : Qwen35Text?
+    book : SlotBook = SlotBook()
+    layers : array<CpuLayer>
+    table_in : CpuPlane
+    table_out : CpuPlane
+    @do_not_delete out_norm : float const?
+    attn : CpuAttn
+    dn : DnShape
+    @exact_size kv : array<array<uint8>>            //! each attention's keys, then each one's values: slot after slot, then the extra cache's rows
+    @exact_size states : array<float>   //! a place: every deltanet's state, then the rows its convolution reaches back to
+    cosines : array<float>
+    sines : array<float>
+    segs : array<Segment>
+    s : Scratch = Scratch()
+
+    def override const info : LlmInfo =>
+        LlmInfo(family = "qwen35", home = "cpu", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, keeps_unclosed = true, shares_filed = true,
+            dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW, keep_inside = 4l)
+    def override const text : LlmText const? => said
+    def override const stats : LlmStats => LlmStats(kv_bytes = int64(plan.streams_bytes + plan.extra_bytes), cache_pages = held_pages(book.extra),
+        kept = "{attn.keys} rows and f32 states, every stream's context and {plan.checkpoints} checkpoints, and {plan.extra_tokens} tokens and {plan.extra_checkpoints} states of extra cache set aside")
+    def override const cached_len(prompt : array<int64>) : int64 => best_opening(book, prompt).rows
+    def override const cache_list : array<CachedPrompt> => <- kept_prompts(book)
+    def override cache_clear : CacheDropped => drop_kept(book)
+
+    def override begin(var ask : StreamAsk) : BeginAnswer {
+        return BeginAnswer(state = BeginState.refused, why = "this model takes no image or audio") if (!empty(ask.spans))
+        var inscope start <- begin_stream(book, ask)
+        if (start.answer.state == BeginState.ok) {
+            take_opening(start)
+        }
+        return start.answer
+    }
+
+    //! What the slot had goes to the extra cache, then the opening's rows and the state after them into the slot; an empty opening
+    //! starts from nothing
+    def take_opening(o : Start) {
+        let in_place = o.from.rows != 0l && o.slot == o.from.slot && o.from.save < 0l
+        for (r in o.away.rows) {
+            copy_rows(o.slot, r.slot_row, -1l, r.cache_row, r.rows)
+        }
+        for (m in o.away.states) {
+            copy_state(state_place(plan, o.slot, m.save), state_place(plan, -1l, m.place))
+        }
+        return if (in_place)
+        if (o.from.rows == 0l) {
+            par_zero(state_at(o.slot), place_floats(shape, file) * 4l)
+            return
+        }
+        let stands = state_place(plan, o.from.slot, o.from.save)
+        for (r in o.back) {
+            copy_rows(-1l, r.cache_row, o.slot, r.slot_row, r.rows)
+        }
+        if (o.from.slot >= 0l && o.slot != o.from.slot) {
+            copy_rows(o.from.slot, 0l, o.slot, 0l, o.from.rows)
+        }
+        if (o.save >= 0l) {
+            copy_state(stands, state_place(plan, o.slot, o.save))
+        }
+        copy_state(stands, o.slot)
+    }
+
+    def state_at(place : int64) : float? => unsafe(addr(states[place * place_floats(shape, file)]))
+
+    //! a stream's state of deltanet `nth`, and the rows its convolution reaches back to
+    def state_of(slot, nth : int64) : float? => unsafe(addr(states[slot * place_floats(shape, file) + nth * state_floats(shape)]))
+    def history_of(slot, nth : int64) : float? => unsafe(addr(states[slot * place_floats(shape, file) + layers_of(file, true) * state_floats(shape) + nth * history_floats(shape)]))
+
+    def copy_state(from, to : int64) {
+        return if (from == to)
+        par_memcpy(state_at(to), state_at(from), place_floats(shape, file) * 4l)
+    }
+
+    //! `rows` rows of every attention from one slot to another; slot -1 is the extra cache
+    def copy_rows(from, from_row, to, to_row, rows : int64) {
+        for (buf, i in kv, count()) {
+            let bytes = cpu_kv_bytes(attn, int64(i) < layers_of(file, false) ? attn.keys : attn.values, 1l)
+            unsafe {
+                par_memcpy(addr(buf[slot_row(plan, to, to_row) * bytes]), addr(buf[slot_row(plan, from, from_row) * bytes]), rows * bytes)
+            }
+        }
+    }
+
+    //! a stream's keys of attention `nth`, and its values
+    def keys_of(slot, nth : int64) : uint8? => unsafe(addr(kv[nth][slot_row(plan, slot, 0l) * cpu_kv_bytes(attn, attn.keys, 1l)]))
+    def values_of(slot, nth : int64) : uint8? =>
+        unsafe(addr(kv[layers_of(file, false) + nth][slot_row(plan, slot, 0l) * cpu_kv_bytes(attn, attn.values, 1l)]))
+
+    def override end(id : int64; how : StreamEnd) : void {
+        end_stream(book, id, how)
+    }
+
+    def override drop_all : void {
+        end_all(book)
+    }
+
+    def override prefill(asks : array<PrefillAsk>) : void {
+        segs |> clear()
+        s.marks |> clear()
+        var used = 0l
+        for (a in asks) {
+            let slot = held(book, a.id)
+            var st & = unsafe(book.slots[slot])
+            var left = a.rows
+            while (left > 0l) {
+                let start = long_length(st.rows)
+                let n = min(left, WINDOW - used)
+                let mark0 = length(s.marks)
+                let save = feed_prompt(st, n, a.keep_at, s.marks)
+                segs |> push(Segment(slot = slot, row0 = used, rows = n, start = start, ends = start + n == long_length(st.ask.prompt), save = save, marks = range(mark0, length(s.marks))))
+                for (j in range64(n)) {
+                    s.toks[used + j] = st.ask.prompt[start + j]
+                }
+                left -= n
+                used += n
+                if (used == WINDOW || long_length(segs) == STREAMS_A_PASS) {
+                    run(used)
+                    segs |> clear()
+                    s.marks |> clear()
+                    used = 0l
+                }
+            }
+        }
+        if (used > 0l) {
+            run(used)
+        }
+    }
+
+    def override decode(asks : array<DecodeAsk>; var out : array<DecodeAnswer>) : void {
+        delete out
+        out <- [for (a in asks); DecodeAnswer(id = a.id)]
+        var inscope fed : array<int64>      // the asks of the step being gathered
+        fed |> reserve(STREAMS_A_PASS)
+        for (a, i in asks, count()) {
+            var st & = unsafe(book.slots[held(book, a.id)])
+            if (a.feed < 0l) {
+                answer(st, out[i])
+            } elif (long_length(st.rows) >= plan.ctx) {
+                out[i].why = "the context of {plan.ctx} tokens is full"
+            } else {
+                st.s.recent |> push(a.feed)
+                fed |> push(int64(i))
+                if (long_length(fed) == STREAMS_A_PASS) {
+                    step(asks, fed, out)
+                    fed |> clear()
+                }
+            }
+        }
+        if (!empty(fed)) {
+            step(asks, fed, out)
+        }
+    }
+
+    def step(asks : array<DecodeAsk>; fed : array<int64>; var out : array<DecodeAnswer>) {
+        segs |> clear()
+        for (i, r in fed, count()) {
+            let slot = held(book, asks[i].id)
+            segs |> push(Segment(slot = slot, row0 = int64(r), rows = 1l, start = long_length(book.slots[slot].rows), ends = true))
+            s.toks[r] = asks[i].feed
+        }
+        run(long_length(fed))
+        for (i, g in fed, segs) {
+            var st & = unsafe(book.slots[g.slot])
+            feed_token(st, asks[i].feed)
+            answer(st, out[i])
+        }
+    }
+
+    //! the rows of `segs`, their tokens in `s.toks`, through the model: their K and V rows and states in place, and the logits of the
+    //! rows that end a segment whose end is asked for in its slot
+    def run(rows : int64) {
+        cpu_pass(rows)
+        for (g in segs) {
+            for (j in range64(g.rows)) {
+                s.pos[g.row0 + j] = g.start + j
+            }
+        }
+        unsafe {
+            cpu_plane_rows(table_in, addr<int64 const?>(s.toks[0]), rows, addr(s.x[0]))
+        }
+        var left = rows
+        var ends_alone = false
+        for (l in range64(shape.layers)) {
+            norm(layers[l].attn_norm, left)
+            if (layers[l].deltanet) {
+                run_deltanet(l, left)
+            } else {
+                attention_rows(l, left)
+                if (l + 1l == shape.layers) {
+                    left = keep_ends(true)      // K and V of every row are in place: the rows nobody asks about stop here
+                    ends_alone = true
+                    break if (left == 0l)
+                    attend_ends(l, left)
+                } else {
+                    attend(l, left)
+                }
+                attention_out(l, left)
+            }
+            feed_forward(l, left)
+        }
+        for (g in segs) {
+            if (g.save >= 0l) {
+                copy_state(g.slot, state_place(plan, g.slot, g.save))
+            }
+        }
+        if (!ends_alone) {
+            left = keep_ends(false)
+        }
+        if (left > 0l) {
+            head(left)
+        }
+    }
+
+    def const plane(i : int) : CpuPlane => cpu_plane_at(box, file.weights, i)
+    def const floats(i : int) : float const? => cpu_floats_at(file.weights, i)
+
+    //! x's first `rows` rows under `weight` into `s.normed`, and into the forms the planes of a layer read
+    def norm(weight : float const?; rows : int64) {
+        unsafe {
+            rms_batch(addr(s.normed[0]), addr<float const?>(s.x[0]), weight, shape.dim, rows, shape.eps)
+            feed_rows(s.rows_in, addr<float const?>(s.normed[0]), rows)
+        }
+    }
+
+    //! attention `l` over the rows in `s.normed`: q and k normed and turned to their positions, q's gates, and v; k and v go to their streams' places
+    def attention_rows(l, rows : int64) {
+        let y & = unsafe(layers[l])
+        unsafe {
+            cpu_mul(y.q, s.rows_in, addr(s.qkv[0]))
+            cpu_mul(y.k, s.rows_in, addr(s.k[0]))
+            cpu_mul(y.v, s.rows_in, addr(s.v[0]))
+            var at = HeadRows(gated = addr<float const?>(s.qkv[0]), q = addr(s.q[0]), gates = addr(s.z[0]), k = addr(s.k[0]), pos = addr<int64 const?>(s.pos[0]),
+                cosines = addr<float const?>(cosines[0]), sines = addr<float const?>(sines[0]), q_norm = y.q_norm, k_norm = y.k_norm)
+            head_rows(shape, at, rows)
+            for (g in segs) {
+                put_kv(attn, keys_of(g.slot, y.nth), values_of(g.slot, y.nth), g.start, g.rows, addr<float const?>(s.k[g.row0 * kv_dim(shape)]),
+                    addr<float const?>(s.v[g.row0 * kv_dim(shape)]))
+            }
+        }
+    }
+
+    //! every row over the keys up to its own place, to `s.att`
+    def attend(l, rows : int64) {
+        let nth = layers[l].nth
+        let qd = q_dim(shape)
+        if (rows == long_length(segs)) {
+            attend_ends(l, rows)
+            return
+        }
+        unsafe {
+            for (g in segs) {
+                attend_window(attn, keys_of(g.slot, nth), values_of(g.slot, nth), g.start, g.rows, addr<float const?>(s.q[g.row0 * qd]), s.attn, addr(s.att[g.row0 * qd]))
+            }
+        }
+    }
+
+    //! ... where each of the first `rows` rows is the last its stream has
+    def attend_ends(l, rows : int64) {
+        let nth = layers[l].nth
+        let all = rows == long_length(segs)
+        var n = 0l
+        for (g in segs) {
+            if (all || g.ends) {
+                s.streams[n++] = CpuAttnRow(k = keys_of(g.slot, nth), v = values_of(g.slot, nth), at = g.start + g.rows - 1l)
+            }
+        }
+        unsafe {
+            attend_step(attn, addr<CpuAttnRow const?>(s.streams[0]), n, addr<float const?>(s.q[0]), s.attn, addr(s.att[0]))
+        }
+    }
+
+    def attention_out(l, rows : int64) {
+        unsafe {
+            sigmoid_gate_rows(addr(s.att[0]), addr<float const?>(s.z[0]), rows, q_dim(shape))
+            feed_rows(s.rows_att, addr<float const?>(s.att[0]), rows)
+            cpu_mul(layers[l].o, s.rows_att, addr(s.y[0]))
+            add_batch(addr(s.x[0]), addr<float const?>(s.y[0]), rows * shape.dim)
+        }
+    }
+
+    //! a stream's state of deltanet `nth`, and place `r` of the room a single row works in
+    def one_row(g : Segment; nth, r : int64) : DnRow {
+        unsafe {
+            return DnRow(hist = history_of(g.slot, nth), state = state_of(g.slot, nth), conv = addr(s.conv[r * conv_dim(shape)]), sk = addr(s.head_sums[r * value_dim(shape)]))
+        }
+    }
+
+    //! deltanet `l`: each stream's rows take its state on from row to row
+    def run_deltanet(l, rows : int64) {
+        let y & = unsafe(layers[l])
+        let cd = conv_dim(shape)
+        let di = value_dim(shape)
+        let vh = shape.value_heads
+        unsafe {
+            cpu_mul(y.q, s.rows_in, addr(s.qkv[0]))
+            cpu_mul(y.k, s.rows_in, addr(s.z[0]))
+            if (y.f32_write != null) {
+                float_rows(addr(s.write[0]), y.f32_write, addr<float const?>(s.normed[0]), shape.dim, vh, rows)
+                float_rows(addr(s.decay[0]), y.f32_decay, addr<float const?>(s.normed[0]), shape.dim, vh, rows)
+            } else {
+                cpu_mul(y.v, s.rows_in, addr(s.write[0]))
+                cpu_mul(y.decay, s.rows_in, addr(s.decay[0]))
+            }
+            if (rows == long_length(segs)) {
+                for (g, r in segs, count()) {
+                    s.states[r] = one_row(g, y.nth, int64(r))
+                }
+                dn_step(dn, y.own, addr(s.states[0]), rows, addr<float const?>(s.qkv[0]), addr(s.z[0]), addr(s.write[0]), addr(s.decay[0]), addr(s.att[0]))
+            } else {
+                for (g in segs) {
+                    let r = g.row0
+                    if (g.rows == 1l) {
+                        s.states[0] = one_row(g, y.nth, 0l)
+                        dn_step(dn, y.own, addr(s.states[0]), 1l, addr<float const?>(s.qkv[r * cd]), addr(s.z[r * di]), addr(s.write[r * vh]), addr(s.decay[r * vh]),
+                            addr(s.att[r * di]))
+                        continue
+                    }
+                    let hist = history_of(g.slot, y.nth)
+                    let fused = addr<float const?>(s.qkv[r * cd])
+                    dn_conv_window(dn, y.own, fused, hist, g.rows, addr(s.taps[0]), addr(s.conv[r * cd]), g.rows * cd >= g_act_par_threshold)
+                    s.mark_rows |> clear()
+                    s.mark_states |> clear()
+                    for (i in g.marks) {
+                        let mark = s.marks[i]
+                        let place = state_place(plan, g.slot, mark.save)
+                        dn_conv_hist_at(history_of(place, y.nth), fused, hist, mark.row, cd, dn.back)       // ahead of the stream's own, which goes over `hist`
+                        s.mark_rows |> push(mark.row)
+                        s.mark_states |> push(intptr(state_of(place, y.nth)))
+                    }
+                    let kept = empty(s.mark_rows) ? DnCaptures() : DnCaptures(n = long_length(s.mark_rows), rows = addr<int64 const?>(s.mark_rows[0]),
+                        states = addr<uint64 const?>(s.mark_states[0]))
+                    dn_conv_hist_at(history_of(g.slot, y.nth), fused, hist, g.rows, cd, dn.back)
+                    dn_scan_window(dn, y.own, state_of(g.slot, y.nth), addr<float const?>(s.conv[r * cd]), addr<float const?>(s.z[r * di]), addr<float const?>(s.write[r * vh]),
+                        addr<float const?>(s.decay[r * vh]), g.rows, addr(s.chunks[0]), addr(s.att[r * di]), g_act_vec, kept)
+                }
+            }
+            feed_rows(s.rows_delta, addr<float const?>(s.att[0]), rows)
+            cpu_mul(y.o, s.rows_delta, addr(s.y[0]))
+            add_batch(addr(s.x[0]), addr<float const?>(s.y[0]), rows * shape.dim)
+        }
+    }
+
+    def feed_forward(l, rows : int64) {
+        let y & = unsafe(layers[l])
+        norm(y.ffn_norm, rows)
+        unsafe {
+            if (rows == 1l && one_fork_ffn_ok(y.gate, y.up, y.down)) {
+                var f <- gated_ffn(y.gate, y.up, y.down, FfnAct.silu, addr(s.gate_up[0]), s.rows_hidden)
+                one_fork_ffn_row(f, cpu_acts(s.rows_in, y.gate.fmt), cpu_acts(s.rows_in, y.up.fmt), addr(s.y[0]), addr(s.x[0]), s.stages)
+                return
+            }
+            var up = addr(s.gate_up[rows * shape.ffn])
+            cpu_mul(y.gate, s.rows_in, addr(s.gate_up[0]))
+            cpu_mul(y.up, s.rows_in, up)
+            gate_batch(addr(s.gate_up[0]), up, FfnAct.silu, shape.ffn, rows)
+            feed_rows(s.rows_hidden, addr<float const?>(s.gate_up[0]), rows)
+            cpu_mul(y.down, s.rows_hidden, addr(s.y[0]))
+            add_batch(addr(s.x[0]), addr<float const?>(s.y[0]), rows * shape.dim)
+        }
+    }
+
+    //! the rows whose logits are wanted to the front of x, and with `heads` of the q and gate rows too; how many they are
+    def keep_ends(heads : bool) : int64 {
+        let dim = shape.dim
+        let qd = q_dim(shape)
+        var n = 0l
+        for (g in segs) {
+            continue if (!g.ends)
+            let r = g.row0 + g.rows - 1l
+            if (r != n) {
+                unsafe {
+                    copy_floats(addr(s.x[n * dim]), addr<float const?>(s.x[r * dim]), dim)
+                    if (heads) {
+                        copy_floats(addr(s.q[n * qd]), addr<float const?>(s.q[r * qd]), qd)
+                        copy_floats(addr(s.z[n * qd]), addr<float const?>(s.z[r * qd]), qd)
+                    }
+                }
+            }
+            n++
+        }
+        return n
+    }
+
+    //! the logits of x's first `rows` rows, each into the slot of its stream
+    def head(rows : int64) {
+        norm(out_norm, rows)
+        unsafe {
+            if (rows == 1l) {
+                for (g in segs) {
+                    if (g.ends) {
+                        cpu_mul(table_out, s.rows_in, addr(book.slots[g.slot].s.logits[0]))
+                    }
+                }
+                return
+            }
+            cpu_mul(table_out, s.rows_in, addr(s.logits[0]))
+            var r = 0l
+            for (g in segs) {
+                if (g.ends) {
+                    copy_floats(addr(book.slots[g.slot].s.logits[0]), addr<float const?>(s.logits[r++ * shape.vocab]), shape.vocab)
+                }
+            }
+        }
+    }
+
+    def finalize {
+        delete file
+        delete book
+        delete layers
+        delete kv
+        delete states
+        delete cosines
+        delete sines
+        delete segs
+        delete s
+        unsafe {
+            delete said
+        }
+    }
+}
+
+//! `rows` rows of `x` times a plane of whole floats
+def private float_rows(var y : float?; w, x : float const?; n, d, rows : int64) {
+    if (rows == 1l) {
+        matmul(y, w, x, n, d)
+    } else {
+        matmul_batch(y, w, x, n, d, rows)
+    }
+}
+
+//! where `head_rows` finds a pass's rows
+struct private HeadRows {
+    @do_not_delete gated : float const?
+    @do_not_delete q : float?
+    @do_not_delete gates : float?
+    @do_not_delete k : float?
+    @do_not_delete pos : int64 const?
+    @do_not_delete cosines : float const?
+    @do_not_delete sines : float const?
+    @do_not_delete q_norm : float const?
+    @do_not_delete k_norm : float const?
+}
+
+//! a row of `gated` is each head's q, then its gates: the two apart, q and k normed a head at a time and turned to their row's position
+def private head_rows(shape : Qwen35Shape; var at : HeadRows; rows : int64) {
+    unsafe {
+        let sp = addr(shape)
+        var ap = addr(at)
+        maybe_parallel_for(rows * q_dim(shape) >= g_norm_par_threshold, 0, int(rows), get_dispatch_lanes()) $(r0, r1) {
+            unsafe {
+                let w = sp.head
+                let qd = q_dim(*sp)
+                let kvd = kv_dim(*sp)
+                let half = sp.rope / 2l
+                for (r in range64(int64(r0), int64(r1))) {
+                    let from = ap.gated + r * 2l * qd
+                    var q = ap.q + r * qd
+                    var k = ap.k + r * kvd
+                    for (h in range64(sp.heads)) {
+                        rmsnorm(q + h * w, from + 2l * h * w, ap.q_norm, w, sp.eps)
+                        copy_floats(ap.gates + r * qd + h * w, from + (2l * h + 1l) * w, w)
+                    }
+                    for (h in range64(sp.kv_heads)) {
+                        rmsnorm(k + h * w, k + h * w, ap.k_norm, w, sp.eps)
+                    }
+                    let c = ap.cosines + ap.pos[r] * half
+                    let s = ap.sines + ap.pos[r] * half
+                    rope_scaled_neox_tab_part(q, w, sp.rope, qd, c, s)
+                    rope_scaled_neox_tab_part(k, w, sp.rope, kvd, c, s)
+                }
+            }
+        }
+    }
+}
+
+//! the floats of a stream's state of one deltanet, of the rows its convolution reaches back to, and of a place: every deltanet's of both
+def private place_floats(s : Qwen35Shape; f : Qwen35File) : int64 => layers_of(f, true) * (state_floats(s) + history_floats(s))
+
+def private lay_layers(var m : Qwen35Cpu) {
+    let f & = unsafe(m.file)
+    let gate = m.shape.value_heads * m.shape.dim
+    m.table_in = m->plane(f.embed)
+    m.table_out = m->plane(f.head)
+    m.out_norm = m->floats(f.out_norm)
+    m.layers |> reserve(length(f.layers))
+    for (y in f.layers) {
+        var l = CpuLayer(deltanet = y.deltanet, nth = y.nth, attn_norm = m->floats(y.attn_norm), ffn_norm = m->floats(y.ffn_norm))
+        l.q = m->plane(y.q)
+        l.k = m->plane(y.k)
+        l.o = m->plane(y.o)
+        l.gate = m->plane(y.gate)
+        l.up = m->plane(y.up)
+        l.down = m->plane(y.down)
+        if (!y.deltanet) {
+            l.v = m->plane(y.v)
+            l.q_norm = m->floats(y.q_norm)
+            l.k_norm = m->floats(y.k_norm)
+        } elif (f.weights.planes[y.v].norm) {
+            let both = m->floats(y.v)
+            l.f32_decay = unsafe(both + (y.decay_first ? 0l : gate))
+            l.f32_write = unsafe(both + (y.decay_first ? gate : 0l))
+        } else {
+            l.decay = m->plane(y.decay_first ? y.v : y.later)
+            l.v = m->plane(y.decay_first ? y.later : y.v)
+        }
+        if (y.deltanet) {
+            l.own = DnWeights(conv = m->floats(y.conv), a = m->floats(y.decay), dt = m->floats(y.decay_bias), norm = m->floats(y.out_norm))
+        }
+        m.layers |> push(l)
+    }
+}
+
+def private lay_scratch(var m : Qwen35Cpu) {
+    let c = m.shape
+    var s & = unsafe(m.s)
+    let qd = q_dim(c)
+    let di = value_dim(c)
+    var inscope normed, att, delta, hidden : array<CpuPlane>
+    hidden |> reserve(length(m.layers))
+    normed |> push(m.table_out)
+    for (y in m.layers) {
+        normed |> push_from([y.q, y.k, y.gate, y.up])
+        if (y.f32_write == null) {
+            normed |> push(y.v)
+        }
+        if (y.deltanet && y.f32_write == null) {
+            normed |> push(y.decay)
+        }
+        if (y.deltanet) {
+            delta |> push(y.o)
+        } else {
+            att |> push(y.o)
+        }
+        hidden |> push(y.down)
+    }
+    s.rows_in <- cpu_rows(c.dim, WINDOW, normed)
+    s.rows_att <- cpu_rows(qd, WINDOW, att)
+    s.rows_delta <- cpu_rows(di, WINDOW, delta)
+    s.rows_hidden <- cpu_rows(c.ffn, WINDOW, hidden)
+    s.pos |> reserve_resize(WINDOW)
+    s.toks |> reserve_resize(WINDOW)
+    s.x |> reserve_resize(WINDOW * c.dim)
+    s.y |> reserve_resize(WINDOW * c.dim)
+    s.normed |> reserve_resize(WINDOW * c.dim)
+    s.qkv |> reserve_resize(WINDOW * max(2l * qd, conv_dim(c)))
+    s.q |> reserve_resize(WINDOW * qd)
+    s.k |> reserve_resize(WINDOW * kv_dim(c))
+    s.v |> reserve_resize(WINDOW * kv_dim(c))
+    s.z |> reserve_resize(WINDOW * max(qd, di))
+    s.att |> reserve_resize(WINDOW * max(qd, di))
+    s.conv |> reserve_resize(WINDOW * conv_dim(c))
+    s.write |> reserve_resize(WINDOW * c.value_heads)
+    s.decay |> reserve_resize(WINDOW * c.value_heads)
+    s.gate_up |> reserve_resize(WINDOW * 2l * c.ffn)
+    s.logits |> reserve_resize(STREAMS_A_PASS * c.vocab)
+    s.taps |> reserve_resize(c.taps * conv_dim(c))
+    s.chunks |> reserve_resize(c.value_heads * dn_chunk_room(c.state))
+    s.head_sums |> reserve_resize(STREAMS_A_PASS * di)
+    s.streams |> resize(STREAMS_A_PASS)
+    s.states |> resize(STREAMS_A_PASS)
+    s.stages |> resize(2)
+    m.segs |> reserve(STREAMS_A_PASS)
+}
+
+//! the memory plan, then the layers, the scratch, the K/V rows and the states under it; "" = done, else why the model is refused
+def private settle(var m : Qwen35Cpu; how : LlmSettings) : string {
+    if (!is_job_que_available() && !get_single_thread_()) return "the job threads are not up, and what a pass works in is sized by their number: load the model inside with_dasllama_jobque"
+    let c = m.shape
+    let kv = default_kv_dtype_()
+    m.attn = CpuAttn(heads = c.heads, kv_heads = c.kv_heads, width = c.head, scale = 1.0 / sqrt(float(c.head)), keys = kv, values = kv)
+    m.dn = DnShape(key_heads = c.key_heads, heads = c.value_heads, ds = c.state, back = c.taps - 1l, eps = c.eps)
+    lay_layers(m)
+    lay_scratch(m)
+    let attentions = layers_of(m.file, false)
+    let row = cpu_kv_bytes(m.attn, kv, 1l)
+    let place = uint64(place_floats(c, m.file)) * 4ul
+    let free = available_memory()
+    if (free == 0ul && how.ctx <= 0l) return "this system does not say how much memory is free: name a context length"
+    let room = free == 0ul ? 0xFFFFFFFFFFFFFFFFul : free / 4ul * 3ul          // the rest is the system's, and the programs' beside this one
+    let image = file_bytes(m.file.weights)
+    let once = uint64(int64(get_dispatch_slot_bound()) + c.rope) * 4ul        // a lane's scores, and the rope's row
+    m.plan = plan_memory(
+        MemCosts(max_ctx = c.max_ctx, token = 2ul * uint64(attentions * row), stream = place, checkpoint = place, gpu_fixed = image, host_token = once),
+        mem_ask(how),
+        MemBox(gpu = room, host = room, one_memory = true))
+    if (!empty(m.plan.why)) return m.plan.why
+    let p = m.plan
+    let there = free == 0ul ? "" : " of the {int64(free >> 20ul)} MB free"
+    m.kv |> reserve_resize(2l * attentions)
+    for (plane in m.kv) {
+        plane |> reserve_resize((p.streams * p.ctx + p.extra_tokens) * row)
+    }
+    m.states |> reserve_resize(state_places(p) * place_floats(c, m.file))
+    m.s.attn <- cpu_attn_room(m.attn, STREAMS_A_PASS, p.ctx)
+    rope_rows(m.file, p.ctx, m.cosines, m.sines)
+    to_log(LOG_INFO, "qwen35 on cpu: {int64(p.gpu_bytes + p.host_bytes) >> 20l} MB{there}: weights {int64(image >> 20ul)}, {p.streams} streams of {p.ctx} tokens and {p.checkpoints} checkpoints, extra cache of {p.extra_tokens} tokens and {p.extra_checkpoints} states\n")
+    return ""
+}
+
+def private slow_paths(m : Qwen35Cpu) : array<string> {
+    var gaps : array<string>
+    if (!empty(m.box.slow)) {
+        gaps |> push(m.box.slow)
+    }
+    if (any(m.layers) $(y) => !one_fork_ffn_takes(y.gate, y.up, y.down)) {
+        gaps |> push("no kernels for part of a row of some layers' feed-forward weights: one stream's step takes three rounds of the job threads there, not one")
+    }
+    if (empty(m.box.slow)) {
+        var slow : table<KqFmt>
+        for (y in m.layers) {
+            for (w in [y.q, y.k, y.v, y.decay, y.o, y.gate, y.up, y.down]) {
+                if (w.quants != null && cpu_plane_slow(w)) {
+                    slow |> insert(w.fmt)
+                }
+            }
+        }
+        if (!empty(slow)) {
+            let names <- [for (f in keys(slow)); "{f}"]
+            gaps |> push("this box's fast kernels do not take weights in {names}: the plain ones multiply them")
+        }
+    }
+    if (m.shape.drafts) {
+        gaps |> push("the file's drafting head is left out: a stream gets one token a step")
+    }
+    return <- gaps
+}
+
+//! what keeps this driver from serving a file it can read
+def private refuse_file(f : Qwen35File) : string {
+    if (!empty(f.why)) return f.why
+    let s & = unsafe(f.shape)
+    if (s.heads % s.kv_heads != 0l) return "{s.heads} heads over {s.kv_heads}"
+    if (s.head % 32l != 0l) return "a head of {s.head} values: only multiples of 32 are served"
+    if (s.state % 32l != 0l) return "deltanet states {s.state} wide: only multiples of 32 are served"
+    if (s.taps < 2l || s.value_heads % s.key_heads != 0l) return "deltanets of {s.taps} taps and {s.value_heads} heads over {s.key_heads}"
+    return refuse_cpu_planes(f.weights)
+}
+
+def private image_kind : ImageKind => cpu_image_kind("qwen35", IMAGE_VERSION)
+
+def refuses_qwen35_cpu(path : string) : string {
+    var inscope file <- open_split(path, false)
+    return refuse_file(file)
+}
+
+def qwen35_cpu_image(path : string) : string => image_path(path, image_kind())
+
+def qwen35_cpu_image_ready(path : string) : bool {
+    var inscope file <- open_split(path, false)
+    return empty(file.why) && cpu_image_stands(cpu_box(), file.weights, path, image_kind())
+}
+
+def bake_qwen35_cpu(path : string) : string {
+    var inscope file <- open_split(path, false)
+    let why = refuse_file(file)
+    return empty(why) ? bake_cpu_image(cpu_box(), file.weights, path, image_kind()) : why
+}
+
+//! the file at `path` served from this box's CPU; null = `why` says what keeps it from it
+def load_qwen35_cpu(path : string; how : LlmSettings; var why : string&) : Qwen35Cpu? {
+    var file <- open_split(path, true)
+    why = refuse_file(file)
+    apply_box_profile_runtime()
+    let box = cpu_box()
+    if (empty(why)) {
+        why = serve_cpu_image(box, file.weights, path, image_kind())
+    }
+    var m = new Qwen35Cpu(shape = file.shape, box = box)
+    m.file <- file
+    if (empty(why)) {
+        why = settle(*m, how)
+    }
+    if (!empty(why)) {
+        unsafe {
+            delete m
+        }
+        return null
+    }
+    for (what in slow_paths(*m)) {
+        log_slow_path("qwen35 on cpu", what)
+    }
+    m.said = new Qwen35Text()
+    m.said.said = unsafe(addr(m.file.words))
+    m.book <- make_slots(m.plan, m.shape.vocab, false, OPENER)
+    return m
+}

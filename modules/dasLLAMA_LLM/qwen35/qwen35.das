@@ -4,6 +4,7 @@ module qwen35 shared public
 
 require dasllama/dasllama_lint public
 require dasllama_llm/dasllama_llm
+require qwen35/qwen35_cpu
 require ?das_metal qwen35/qwen35_metal
 require ?cuda qwen35/qwen35_cuda
 require ?vulkan qwen35/qwen35_vulkan
@@ -16,6 +17,7 @@ class Qwen35Family : LlmFamily {
     def override refuses(path : string; how : LlmSettings) : string {
         let why = refuse_settings(how)
         return why if (!empty(why))
+        return refuses_qwen35_cpu(path) if (how.home == "cpu")
         static_if (typeinfo builtin_module_exists(das_metal)) {
             return refuses_qwen35_metal(path) if (how.home == "metal")
         }
@@ -29,6 +31,7 @@ class Qwen35Family : LlmFamily {
     }
 
     def override image_name(path : string; how : LlmSettings) : string {
+        return qwen35_cpu_image(path) if (how.home == "cpu")
         static_if (typeinfo builtin_module_exists(das_metal)) {
             return qwen35_metal_image(path) if (how.home == "metal")
         }
@@ -42,6 +45,7 @@ class Qwen35Family : LlmFamily {
     }
 
     def override image_ready(path : string; how : LlmSettings) : bool {
+        return qwen35_cpu_image_ready(path) if (how.home == "cpu")
         static_if (typeinfo builtin_module_exists(das_metal)) {
             return qwen35_metal_image_ready(path) if (how.home == "metal")
         }
@@ -57,6 +61,7 @@ class Qwen35Family : LlmFamily {
     def override bake(path : string; how : LlmSettings) : string {
         let why = refuse_settings(how)
         return why if (!empty(why))
+        return bake_qwen35_cpu(path) if (how.home == "cpu")
         static_if (typeinfo builtin_module_exists(das_metal)) {
             return bake_qwen35_metal(path) if (how.home == "metal")
         }
@@ -72,6 +77,7 @@ class Qwen35Family : LlmFamily {
     def override load(path : string; how : LlmSettings; var why : string&) : LlmModel? {
         why = refuse_settings(how)
         return null if (!empty(why))
+        return load_qwen35_cpu(path, how, why) if (how.home == "cpu")
         static_if (typeinfo builtin_module_exists(das_metal)) {
             return load_qwen35_metal(path, how, why) if (how.home == "metal")
         }
@@ -87,6 +93,7 @@ class Qwen35Family : LlmFamily {
 
 def private homes : array<string> {
     var all : array<string>
+    all |> push("cpu")
     static_if (typeinfo builtin_module_exists(das_metal)) {
         all |> push("metal")
     }

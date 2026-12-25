@@ -329,7 +329,7 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--extra-cache``
      -
      - ``0``
-     - Tokens of room a ``--family`` model sets aside at its load, on the GPU, for conversations that lost their stream's place to another prompt (config key ``extra_cache``): one goes there when its place is taken, and comes back with its next turn. Conversations that open alike share that room. A size that does not fit beside the model and its streams fails the start with the numbers
+     - Tokens of room a ``--family`` model sets aside at its load, on the GPU or, served from the CPU, in memory, for conversations that lost their stream's place to another prompt (config key ``extra_cache``): one goes there when its place is taken, and comes back with its next turn. Conversations that open alike share that room. A size that does not fit beside the model and its streams fails the start with the numbers
    * - ``--extra-checkpoints``
      -
      - *auto*
@@ -372,7 +372,7 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--family``
      -
      - ---
-     - The ``dasLLAMA_LLM`` family that serves the default model (``family = "<name>"`` on a ``[[models]]`` entry names that entry's; config key ``family``): ``llama`` or ``qwen35`` (the dense Qwen3.5, text alone, without its drafting head) - on Metal, from a quantized file of any format (all but Q8_0 is baked into ``<name>.<family>-metal.dlim`` beside it on the first start). Unset, the dasLLAMA engine serves it. A model or a setting the family refuses fails the start with the reason.
+     - The ``dasLLAMA_LLM`` family that serves the default model (``family = "<name>"`` on a ``[[models]]`` entry names that entry's; config key ``family``): ``llama``, on Metal, or ``qwen35`` (the dense Qwen3.5, text alone, without its drafting head), on Metal, CUDA, Vulkan and the CPU - from a quantized file of any format, baked into a ``.dlim`` beside it on the first start (on Metal, all but Q8_0). Unset, the dasLLAMA engine serves it. A model or a setting the family refuses fails the start with the reason.
    * - ``--mtp``
      -
      - *off*
