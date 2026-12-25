@@ -2171,3 +2171,23 @@ def test_prefetch_is_a_hint(t : T?) {
     t |> equal(buf[999], 2997 + 7, "the buffer is unchanged")
     prefetch(null)
 }
+
+struct HashedBox {
+    value : int
+}
+
+[sideeffects, never_inline]
+def hash_of_writable(var p : HashedBox?) => hash(p)
+
+[sideeffects, never_inline]
+def hash_of_constant(p : HashedBox?) => hash(p)
+
+[test(description = "hash of a pointer the caller may write through is the hash of what it points at, and hash of a constant one is the hash of the address")]
+def test_hash_of_pointers(t : T?) {
+    var box = new HashedBox(value = 5)
+    t |> equal(hash_of_writable(box), hash(5))
+    t |> equal(hash_of_constant(box), hash(intptr(box)))
+    unsafe {
+        delete box
+    }
+}

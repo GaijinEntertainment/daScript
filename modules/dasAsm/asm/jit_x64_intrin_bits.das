@@ -81,11 +81,15 @@ def private hashed_bytes(t : TypeDeclPtr) : int {
 
 //! `hash` of a string or a number, as the runtime computes it: the
 //! string's FNV-1a over pairs of bytes, the number's wyhash of its
-//! bytes. das_string and the hash of any value stay calls
+//! bytes. das_string and the hash of any value stay calls. Told by
+//! the overload's parameter, not the argument: a pointer the caller
+//! may write through goes to the overload that hashes what it points
+//! at
 def hash_of(var f : JitFrame; expr : ExprCall const?) : bool {
     return false if (length(expr.arguments) != 1)
-    let len = hashed_bytes(expr.arguments[0]._type)
-    return false if (len == 0 && expr.arguments[0]._type.baseType != Type.tString)
+    let taken = expr.func.arguments[0]._type
+    let len = hashed_bytes(taken)
+    return false if (len == 0 && taken.baseType != Type.tString)
     let v = f->take(expr.arguments[0])
     if (len == 0) {
         f->load(ADDR, v)
