@@ -14,9 +14,12 @@ index, a dereference and a call that returns a reference are all reported; so is
 index of a temporary. The element is an error at
 `visitMakeArrayIndex`, `visitMakeTupleIndex` and the `visit` of an array or table comprehension,
 each naming `<-`.
-A temporary element is not reported (`isTemporaryElement`): what `isMovableTemporary` accepts -
-a literal, a lambda or block, a `new`, a call or invoke that returns by value - and a `? :`
-whose two arms are both temporary. `<- x` is not reported either: the move is written. In an element list, a
+A temporary element is not reported (`isTemporaryElement`, `ast_effects.cpp`): what
+`isMovableTemporary` accepts - a literal, a lambda or block, a `new`, a call or invoke that
+returns by value - and a `? :` whose two arms are both temporary. The inliner asks the same
+question, looking through casts, before it binds an argument that cannot be copied to a temporary
+by move: any other argument may be storage the caller keeps, and the move would empty it.
+`<- x` is not reported either: the move is written. In an element list, a
 `k => <- v` pair and the element of an array or table comprehension the parser lowers it to a
 call of
 `builtin::consume_argument`, which `isConsumeArgumentCall` names. A `generated` element is

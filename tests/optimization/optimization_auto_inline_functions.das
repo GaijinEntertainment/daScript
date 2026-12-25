@@ -1102,6 +1102,90 @@ def test_auto_inline_writable_ref_args(t : T?) {
     }
 }
 
+def length_plus_first(a : array<int>) : int => length(a) + (!empty(a) ? a[0] : 0)
+
+def length_into(a : array<int>; blk : block<(count : int) : void>) {
+    invoke(blk, length(a))
+}
+
+def target_lookup_or_default() : int4 {
+    var rows : table<string; array<int>>
+    rows["x"] <- [10, 20, 30]
+    let first = length_plus_first(rows?["x"] ?? default<array<int>>)
+    let again = length_plus_first(rows?["x"] ?? default<array<int>>)
+    let missing = length_plus_first(rows?["y"] ?? default<array<int>>)
+    return int4(first, again, missing, length(rows["x"]))
+}
+
+def grow_and_measure_one(first : bool; var a, b : array<int>) : int {
+    a |> push(9)
+    b |> push(9)
+    return length_plus_first(first ? a : b)
+}
+
+def target_pick_array() : int3 {
+    var a <- [1, 2]
+    var b <- [5, 6, 7]
+    let first = grow_and_measure_one(true, a, b)
+    let again = grow_and_measure_one(true, a, b)
+    return int3(first, again, length(a))
+}
+
+def numbers_from(first, count : int) : array<int> => [for (i in range(count)); first + i]
+
+[export]
+def target_pick_fresh(first : bool) : int =>
+    length_plus_first(first ? numbers_from(10, 2) : numbers_from(20, 3))
+
+[never_inline]
+def itself(var a : array<int>&) : array<int>& {
+    unsafe {
+        return a
+    }
+}
+
+def length_plus_first_of_kept_or_new(shape : int; first : bool; var a : array<int>) : int {
+    if (shape == 0) return length_plus_first(first ? a : numbers_from(20, 3))
+    if (shape == 1) return length_plus_first(!first ? numbers_from(20, 3) : a)
+    return length_plus_first(!first ? numbers_from(20, 3) : itself(a))
+}
+
+def target_pick_kept_or_new(shape : int) : int3 {
+    var a <- [1, 2]
+    let first = length_plus_first_of_kept_or_new(shape, true, a)
+    let again = length_plus_first_of_kept_or_new(shape, true, a)
+    return int3(first, again, length(a))
+}
+
+struct WrKeeper {
+    xs : array<int>
+}
+
+struct WrKeeperKid : WrKeeper {
+    extra : int = 0
+}
+
+def make_keeper_kid(count : int) : WrKeeperKid => WrKeeperKid(xs <- numbers_from(5, count))
+
+[export]
+def target_pick_fresh_cast(which : int) : int {
+    return kept_length(which == 0
+        ? cast<WrKeeper>(make_keeper_kid(1))
+        : which == 1 ? cast<WrKeeper>(make_keeper_kid(2)) : cast<WrKeeper>(make_keeper_kid(3)))
+}
+
+def kept_length(k : WrKeeper) : int => length(k.xs) * 10 + length(k.xs)
+
+def target_lookup_under_block() : int2 {
+    var rows : table<string; array<int>>
+    rows["x"] <- [10, 20, 30]
+    var seen = 0
+    length_into(rows?["x"] ?? default<array<int>>) $(count) {
+        seen += count
+    }
+    return int2(seen, length(rows["x"]))
+}
+
 [test(description = "writes through an auto-inlined var parameter reach the caller's variable, and a non-copyable argument is aliased rather than moved out")]
 def test_auto_inline_writable_ref_args_behavior(t : T?) {
     t |> run("writes through the param reach the caller") @(t : T?) {
@@ -1140,6 +1224,34 @@ def test_auto_inline_writable_ref_args_behavior(t : T?) {
         t |> equal(length(o.tbl), 1, "owned table survives the call")
         t |> equal(o.tbl?["k"] ?? 0, 7, "table contents survive the call")
         delete o
+    }
+}
+
+[test(description = "an argument that cannot be copied and may be storage the caller keeps is not moved out by a splice, and a ternary over new values still splices")]
+def test_auto_inline_keeps_caller_storage(t : T?) {
+    t |> run("an array picked by ?? or by a ternary stays with its owner") @(t : T?) {
+        t |> equal(target_lookup_or_default(), int4(13, 13, 0, 3), "two reads, a default")
+        t |> equal(target_pick_array(), int3(4, 5, 4), "two reads, the array")
+        for (shape in range(3)) {
+            t |> equal(target_pick_kept_or_new(shape), int3(3, 3, 2), "a new arm, shape {shape}")
+        }
+        t |> equal(target_lookup_under_block(), int2(3, 3), "a callee that takes a block")
+    }
+    t |> run("a ternary over two new arrays splices") @(t : T?) {
+        ast_gc_guard() {
+            let b = body_of(t, "target_pick_fresh")
+            t |> success(!has(b, "length_plus_first("), "call is gone: {b}")
+        }
+        t |> equal(int2(target_pick_fresh(true), target_pick_fresh(false)), int2(12, 23))
+    }
+    t |> run("a ternary over new values under a cast splices") @(t : T?) {
+        ast_gc_guard() {
+            let b = body_of(t, "target_pick_fresh_cast")
+            t |> success(!has(b, "kept_length("), "call is gone: {b}")
+        }
+        for (which in range(3)) {
+            t |> equal(target_pick_fresh_cast(which), (which + 1) * 11)
+        }
     }
 }
 

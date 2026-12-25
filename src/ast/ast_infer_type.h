@@ -1018,8 +1018,6 @@ namespace das {
         ExpressionPtr promoteStringInitToClone(const VariablePtr &var);
         ExpressionPtr promoteToCloneToMove(const VariablePtr &var);
         bool canRelaxAssign(Expression *init) const;
-        bool isMovableTemporary(Expression *init) const;
-        bool isTemporaryElement(Expression *init) const;
         bool needsExplicitMove(const TypeDeclPtr &elemType, Expression *init);
         bool isUnresolvedCall(Expression *source) const;
         bool isNamedSource(Expression *source) const;

@@ -357,6 +357,9 @@ Optimization and AOT
     Leaf arguments (constants and variables) substitute textually; pure single-use
     arguments substitute in place; everything else binds a temporary at the call site,
     preserving call-order evaluation of side effects.
+    An argument that cannot be copied and may be storage the caller keeps - ``??``, or a
+    ternary with a variable in one arm - is an error, because the temporary would move the
+    caller's value out.
     A block argument is a literal or a variable; a ternary over two blocks is an error,
     because a local of a block type takes a block literal only.
     Bodies may return from several

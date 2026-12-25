@@ -1476,13 +1476,6 @@ namespace das {
             }
         }
 
-        // a cast reinterprets its subexpression's storage without creating any of its own,
-        // so what the argument IS is always the thing under the casts
-        Expression * peelCasts ( Expression * e ) {
-            while ( e && e->rtti_isCast() ) e = static_cast<ExprCast *>(e)->subexpr;
-            return e;
-        }
-
         // shapes that always produce a fresh value, never a view of caller storage. a
         // ref-returning call types ref=true and binds a reference before reaching here; the
         // ternary derives from ExprCallFunc yet SELECTS an arm, so it yields a view
@@ -2751,6 +2744,11 @@ namespace das {
                     } else if ( varParam && !isProvenRvalue(argLeaf) ) {
                         siteFail(site, "can't inline " + subjName + ": argument '" + param->name
                             + "' may alias caller storage the callee writes", callLike->at);
+                        return false;
+                    } else if ( argNonCopyable && arg->type->canMove() && !isTemporaryElement(argLeaf, true) ) {
+                        siteFail(site, "can't inline " + subjName + ": argument '" + param->name
+                            + "' of non-copyable type '" + arg->type->describe()
+                            + "' may be storage the caller keeps, and a temporary would move it out", callLike->at);
                         return false;
                     } else {
                         // rvalue into a ref param: materialize. a block holder must be var -
