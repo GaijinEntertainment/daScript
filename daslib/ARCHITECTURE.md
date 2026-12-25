@@ -8,7 +8,7 @@ Companion documents carry separate concerns.
 - `ARCHITECTURE_CAPI.md` - c_api_header, the C surface both backends emit.
 - `ARCHITECTURE_LINQ.md` - the in-memory linq family (linq, linq_boost, linq_das); `ARCHITECTURE_LINQ_FOLD.md` - the `_fold` splice kernel, `ARCHITECTURE_LINQ_FOLD_SOURCES.md` - its array, decs, json, table and sql adapters; `ARCHITECTURE_SQL_LINQ.md` - sql_linq and sql_migrate.
 - `ARCHITECTURE_CURSOR.md` - ast_cursor, the cursor module the LSP and MCP navigation tools share.
-- `ARCHITECTURE_APPLY.md` - apply, how its macros bind the field and hold their block.
+- `ARCHITECTURE_APPLY.md` - apply, how its macros bind the field and hold their block; `ARCHITECTURE_TEMPLATES.md` - templates, the types a `[template]` clone keeps.
 - `ARCHITECTURE_SYNTAX.md` - the raw assignment spellings, the formatter / printer / builtin sides of the lexer, parser and inference pairs.
 - `ARCHITECTURE_REGEX.md` - regex, the backtracking matcher and its captures.
 - `ARCHITECTURE_CPU_CLASSES.md` - cpu_class and tune under a class; `ARCHITECTURE_TUNE_TEMPLATES.md` - tune's template stamps and its sidecar as a module-cache dependency.

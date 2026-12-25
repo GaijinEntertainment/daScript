@@ -9,6 +9,7 @@ options no_unused_block_arguments = false
 
 require dastest/testing_boost public
 require daslib/rtti
+require daslib/templates
 require strings
 require _helper_double_patch public
 require _field_decl_flags_helper
@@ -378,6 +379,25 @@ def test_each_annotation_instance_patches_once(t : T?) {
         probe_twice()
         t |> equal(double_patch_marks, 2)
     }
+}
+
+def template_is_positive(x : auto) => x > 0
+
+[template(tag), unused_argument(tag)]
+def template_inferred_twice(x : int; tag : auto(TT)) : string {
+    static_if (!typeinfo is_pointer(template_is_positive(x))) {
+        let kept <- [default<TT -const> ]
+        let size <- @() => typeinfo sizeof(tag)
+        return "{typeinfo typename(tag)} {typeinfo typename(kept)} {length(kept)} {invoke(size)}"
+    }
+    return "the static_if branch is not taken"
+}
+
+// The patch of [count_patch] on probe_twice makes the module infer
+// again; by then the locals that kept the type of `tag` are gone.
+[test(description = "a clone made by [template] keeps the type of its erased argument when the module infers again after an annotation's patch")]
+def test_template_clone_inferred_twice(t : T?) {
+    t |> equal(template_inferred_twice(4, type<double>), "double const array<double> const 1 8")
 }
 
 // [check_add_field_flags] asserts the FieldDeclaration bits of `add`
