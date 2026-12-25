@@ -1324,6 +1324,11 @@ namespace das {
         return builtin_popen_impl(cmd, false, blk, context, at);
     }
 
+    static void readAndDiscardRest ( FILE * f ) {
+        char discarded[4096];
+        while ( fread(discarded, 1, sizeof(discarded), f) > 0 ) {}
+    }
+
     int builtin_popen_timeout ( const char * cmd, float timeout_sec, const TBlock<void,const FILE *> & blk, Context * context, LineInfoArg * at ) {
         if ( !cmd ) {
             context->throw_error_at(at, "popen of null");
@@ -1401,6 +1406,7 @@ namespace das {
         vec4f args[1];
         args[0] = cast<FILE *>::from(f);
         context->invoke(blk, args, nullptr, at);
+        readAndDiscardRest(f);
         WaitForSingleObject(hProcess, INFINITE);
         DWORD exitCode = 0;
         GetExitCodeProcess(hProcess, &exitCode);
@@ -1459,6 +1465,7 @@ namespace das {
         vec4f args[1];
         args[0] = cast<FILE *>::from(f);
         context->invoke(blk, args, nullptr, at);
+        readAndDiscardRest(f);
         int status = 0;
         waitpid(pid, &status, 0);
         processDone = true;
@@ -1853,6 +1860,7 @@ namespace das {
         vec4f cargs[1];
         cargs[0] = cast<FILE *>::from(f);
         context->invoke(blk, cargs, nullptr, at);
+        readAndDiscardRest(f);
         WaitForSingleObject(hProcess, INFINITE);
         DWORD exitCode = 0;
         GetExitCodeProcess(hProcess, &exitCode);
@@ -1931,6 +1939,7 @@ namespace das {
         vec4f cargs[1];
         cargs[0] = cast<FILE *>::from(f);
         context->invoke(blk, cargs, nullptr, at);
+        readAndDiscardRest(f);
         int status = 0;
         waitpid(pid, &status, 0);
         processDone = true;
@@ -2041,25 +2050,17 @@ namespace das {
         cargs[0] = cast<FILE *>::from(fStdin);
         cargs[1] = cast<FILE *>::from(fStdout);
         context->invoke(blk, cargs, nullptr, at);
-        // Block done: close stdin (EOF → child). Drain stdout on a thread
-        // while waiting — a child that writes more than the pipe buffer
+        // Block done: close stdin (EOF → child). Drain stdout
+        // before waiting — a child that writes more than the pipe buffer
         // (~4-64KB) after EOF-on-stdin would otherwise block in write() and
         // deadlock our WaitForSingleObject. Discard the drained bytes; the
         // contract is "read what you care about inside the block".
         if ( fStdin ) fclose(fStdin);
-        thread drain;
-        if ( fStdout ) {
-            FILE * f = fStdout;
-            drain = thread([f]() {
-                char buf[4096];
-                while ( fread(buf, 1, sizeof(buf), f) > 0 ) { /* discard */ }
-            });
-        }
+        if ( fStdout ) readAndDiscardRest(fStdout);
         WaitForSingleObject(pi.hProcess, INFINITE);
         DWORD exitCode = 0;
         GetExitCodeProcess(pi.hProcess, &exitCode);
         CloseHandle(pi.hProcess);
-        if ( drain.joinable() ) drain.join();
         if ( fStdout ) fclose(fStdout);
         return (int)exitCode;
 #else
@@ -2125,23 +2126,15 @@ namespace das {
         cargs[0] = cast<FILE *>::from(fStdin);
         cargs[1] = cast<FILE *>::from(fStdout);
         context->invoke(blk, cargs, nullptr, at);
-        // Block done: close stdin (EOF → child). Drain stdout on a thread
-        // while waiting — a child that writes more than the pipe buffer
+        // Block done: close stdin (EOF → child). Drain stdout
+        // before waiting — a child that writes more than the pipe buffer
         // (~64KB on Linux) after EOF-on-stdin would otherwise block in
         // write() and deadlock our waitpid. Discard the drained bytes;
         // the contract is "read what you care about inside the block".
         if ( fStdin ) fclose(fStdin);
-        thread drain;
-        if ( fStdout ) {
-            FILE * f = fStdout;
-            drain = thread([f]() {
-                char buf[4096];
-                while ( fread(buf, 1, sizeof(buf), f) > 0 ) { /* discard */ }
-            });
-        }
+        if ( fStdout ) readAndDiscardRest(fStdout);
         int status = 0;
         waitpid(pid, &status, 0);
-        if ( drain.joinable() ) drain.join();
         if ( fStdout ) fclose(fStdout);
         return childExitCode(status);
 #endif
