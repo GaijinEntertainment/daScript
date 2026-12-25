@@ -411,3 +411,31 @@ def test_folded_apply_field_leaves_no_nop(t : T?) {
     t |> success(output |> contains("only_b_annotated 6"), "the annotated walk printed its value")
     t |> success(!(output |> contains("(NOP")), "no NOP node in the dump, got:\n{output}")
 }
+
+[test(description = "a program with options stack = 0 runs on the default stack", timeout = 1200)]
+def test_zero_stack_option(t : T?) {
+    if (get_running_platform_name() == "emscripten") {
+        t |> skip("no child process on the web")
+        return
+    }
+    let path = path_join(test_temp_dir(), "zero_stack.das")
+    let source = [
+        "options gen2",
+        "options stack = 0",
+        "[export]",
+        "def main \{",
+        "    var values : int[64]",
+        "    for (i in range(64)) \{",
+        "        values[i] = i",
+        "    \}",
+        "    print(\"last \{values[63]\}\\n\")",
+        "\}",
+        ""
+    ] |> join("\n")
+    fwrite(path, source)
+    var output : string
+    let das_exe = get_command_line_arguments()[0]
+    let code = run_and_capture([das_exe, "-dasroot", get_das_root(), path], output)
+    t |> equal(code, 0, output)
+    t |> success(find(output, "last 63") >= 0, output)
+}
