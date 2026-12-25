@@ -973,6 +973,7 @@ namespace das
         vec4f args[1];
         args[0] = cast<Array *>::from(&arr);
         context->invoke(block, args, nullptr, at);
+        context->stringHeap->recognize(cstr);
         return cstr;
     }
 
