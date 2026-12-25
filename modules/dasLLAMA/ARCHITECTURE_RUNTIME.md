@@ -125,8 +125,9 @@ The CPU decode chains (attention, FFN, the soft-capped classifier) run one rows 
 per-32 formats the Q8_0 image - q8 through `mm_q8q8_rows_fn`, a per-32 format through its
 `B32Slots.rows` (`b32_rows_fn`: the member's GEMV over its own plane layout, whole row groups). A
 chain's requant between stages follows the consumer the same way, so its grain is 256 rows only
-under a superblock consumer. `chain_servable` is the gate: what `kq_servable` serves, and a per-32
-format whose backend row has a rows core - the portable tier has none and decodes per-op.
+under a superblock consumer. `chain_servable` is the attention's and the classifier's gate: what `kq_servable`
+serves, and a per-32 format whose backend row has a rows core - the portable tier has none and
+decodes per-op. The FFN's is `one_fork_ffn_ok`, over the three planes.
 
 ### Every program root declares its stack budget and its prefill intent
 

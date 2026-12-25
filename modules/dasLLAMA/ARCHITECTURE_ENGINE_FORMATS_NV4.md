@@ -78,6 +78,7 @@ is a dense plane's. A `.scale` beside a plane served as any member but nv4 refus
 PLE table - also refuses the load by name (`refuse_site_scale`). The CPU epilogues multiply their output rows by
 `site_scale(t, fmt, woff)` - `mm_at_kq_pre`, `mm_b_kq_pre`, the region-list routers (`mm_at_kq_groupn`, `mm_b_kq_groupn`:
 a region is one expert's plane) and the fused decode chains, which scale each 32-row slice ahead of any bias or activation.
+A CPU driver's plane holds its own (`CpuPlane.scale`), and `cpu_mul`, `cpu_plane_row` and `one_fork_ffn_row` multiply it in.
 The device rows carry it: `moe_gpu_gather_stack_kq` writes the slice's f32 bits - a slice is one expert's plane - as the
 scale plane's word of each nv4 superblock (a full word: halves cost tg128 5%).
 `KqBatchNv4` multiplies it into each sub-block scale; the decode leaves (`Nv4GemvT`, the CUDA rows leaf `Nv4RowsMmaT`) leave

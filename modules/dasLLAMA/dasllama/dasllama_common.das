@@ -8564,24 +8564,6 @@ def forward_batch(t : Model; var s : Session; tokens : array<int64>; npos, start
     }
 }
 
-// the size threshold. pre_post_norm/layer_out_scale are handled: the chain defers the residual add
-// and the caller's serial tail runs post-norm and/or the fused add+scale after the rendezvous.
-def fused_ffn_ok(t : Model; l : int64) : bool {
-    let c = t.config
-    let f1 = fmt_at(t.w1_fmt, l)
-    let f2 = fmt_at(t.w2_fmt, l)
-    let f3 = fmt_at(t.w3_fmt, l)
-    let any_sb = kq_sb(f1) || kq_sb(f2) || kq_sb(f3)
-    return (g_fused_decode && t.quant == QuantMode.q8
-        && chain_servable(t, f1) && chain_servable(t, f2) && chain_servable(t, f3)
-        // kq v2 regrain: Q8_K quantizes whole 256-superblocks, so dim/hidden must divide out cleanly
-        && (!any_sb || c.dim % KQ_SB_ELEMS == 0l)
-        && (!kq_sb(f2) || layer_hidden(t, l) % KQ_SB_ELEMS == 0l)
-        && get_jobque_team_mode() && kernel_backend_has_rows()
-        && (!t.wscale_f16 || kernel_backend_has_rows16())
-        && lanes_for_work(c.dim * layer_hidden(t, l), g_gemv_lane_cap) > 1)
-}
-
 //! The hybrid arch's row scratch for npos rows: the deltanet projections (the recurrence itself
 //! reads per-session state) and the gated attention's [q | gate] halves - prefill and batched decode.
 def hybrid_rows_alloc(c : Config; var s : Session; npos : int64) {

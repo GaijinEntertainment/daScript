@@ -5,7 +5,10 @@ options _dasllama_internal = true
 
 require dastest/testing_boost public
 require dasllama/dasllama_core   // with_dasllama_jobque
+require dasllama/dasllama_common   // FfnAct, gate_rows
 require dasllama/dasllama_cpu_deltanet
+require dasllama/dasllama_cpu_ffn
+require dasllama/dasllama_kqformat
 require _cpu_planes
 require math
 
@@ -17,6 +20,78 @@ def private noise(n : int64; salt : uint; size : float = 1.0) : array<float> =>
 def private at(a : array<float>; i : int64 = 0l) : float const? => unsafe(addr<float const?>(a[i]))
 
 def private to(var a : array<float>; i : int64 = 0l) : float? => unsafe(addr(a[i]))
+
+let private DIM = 1024l
+let private HIDDEN = 2048l
+
+let private KINDS_GATE <- [KqFmt.q8, KqFmt.k4, KqFmt.q8, KqFmt.k6, KqFmt.nv4, KqFmt.k5]
+let private KINDS_UP <- [KqFmt.q8, KqFmt.k4, KqFmt.k4, KqFmt.q8, KqFmt.nv4, KqFmt.k6]
+let private KINDS_DOWN <- [KqFmt.q8, KqFmt.k4, KqFmt.k6, KqFmt.q8, KqFmt.nv4, KqFmt.q8]
+
+//! the block over the three planes: in one fork, and as its three multiplies with the activation between them
+def private ffn_twice(t : T?; gate, up, down : CpuPlane; act : FfnAct; vec : bool; what : string) {
+    var x <- cpu_rows(DIM, 1l, [gate, up])
+    var hid <- cpu_rows(HIDDEN, 1l, [down])
+    var inscope row <- noise(DIM, 5u)
+    var inscope mid, want, got, onto : array<float>
+    mid |> resize(2l * HIDDEN)
+    want |> resize(DIM)
+    got |> resize(DIM)
+    feed_rows(x, at(row), 1l)
+    cpu_mul(gate, x, to(mid))
+    cpu_mul(up, x, to(mid, HIDDEN))
+    gate_rows(to(mid), at(mid, HIDDEN), act, vec, HIDDEN, 0, 1)
+    feed_rows(hid, at(mid), 1l)
+    cpu_mul(down, hid, to(want))
+    var room <- cpu_rows(HIDDEN, 1l, [down])
+    var inscope stages : array<int3>
+    stages |> resize(2)
+    for (add in [true, false]) {
+        mid |> nan_fill
+        got |> nan_fill
+        onto := row
+        var f = gated_ffn(gate, up, down, act, to(mid), room)
+        f.vec = vec
+        one_fork_ffn_row(f, cpu_acts(x, gate.fmt), cpu_acts(x, up.fmt), to(got), add ? to(onto) : null, stages)
+        same(t, got, want, what)
+        for (r, w in row, want) {
+            r += add ? w : 0.0
+        }
+        same(t, onto, row, "{what}, added to the row it came from: {add}")
+        row := noise(DIM, 5u)
+    }
+}
+
+[test(description = "a row through the feed-forward block in one fork is, bit for bit, the row through its three multiplies and the activation one after another, for planes of one format and of several and for every activation")]
+def test_cpu_ffn(t : T?) {
+    with_cpu_box() $(box) {
+        if (!empty(box.slow) || get_dispatch_lanes() < 2) {
+            t->skip("one fork takes the generated kernels and two lanes")
+            return
+        }
+        for (fg, fu, fd in KINDS_GATE, KINDS_UP, KINDS_DOWN) {
+            let gate <- cpu_made(box, fg, HIDDEN, DIM, 0.5)
+            let up <- cpu_made(box, fu, HIDDEN, DIM)
+            let down <- cpu_made(box, fd, DIM, HIDDEN, 0.75)
+            t |> success(one_fork_ffn_ok(gate.w, up.w, down.w), "{fg} {fu} {fd} goes in one fork")
+            ffn_twice(t, gate.w, up.w, down.w, FfnAct.silu, true, "{fg}, {fu}, {fd}")
+            continue if (fg != KqFmt.q8 || fd != KqFmt.q8)
+            for (act in [FfnAct.silu, FfnAct.gelu, FfnAct.swiglu_oai]) {
+                for (vec in [true, false]) {
+                    ffn_twice(t, gate.w, up.w, down.w, act, vec, "{act}, by fours: {vec}")
+                }
+            }
+        }
+        let odd <- cpu_made(box, KqFmt.k4, HIDDEN + 64l, DIM)
+        var back <- cpu_made(box, KqFmt.q8, DIM, HIDDEN + 64l)
+        t |> success(one_fork_ffn_ok(odd.w, odd.w, back.w), "parts of 32 rows")
+        set_jobque_team_mode(false)
+        t |> success(one_fork_ffn_takes(odd.w, odd.w, back.w) && !one_fork_ffn_ok(odd.w, odd.w, back.w), "not while the job threads take jobs one by one")
+        set_jobque_team_mode(true)
+        back.w.fmt = KqFmt.k4
+        t |> success(!one_fork_ffn_ok(odd.w, odd.w, back.w), "the down plane reads whole superblocks")
+    }
+}
 
 let private NET = DnShape(key_heads = 2l, heads = 4l, ds = 32l, back = 3l, eps = 1.0e-6)
 
