@@ -1053,13 +1053,16 @@ namespace das {
         return visitFor(vis, totalSources);
     }
 
-    SimNode * SimNode_GetBitField::visit ( SimVisitor & vis ) {
+    template <typename TT>
+    SimNode * SimNode_GetBitField<TT>::visit ( SimVisitor & vis ) {
         V_BEGIN();
-        V_OP(GetBitField);
+        V_OP_TT(GetBitField);
         V_SUB(x);
         V_ARG(mask);
         V_END();
     }
+    template SimNode * SimNode_GetBitField<uint32_t>::visit ( SimVisitor & vis );
+    template SimNode * SimNode_GetBitField<uint64_t>::visit ( SimVisitor & vis );
 
     SimNode * SimNode_DeleteTable::visit ( SimVisitor & vis ) {
         V_BEGIN();

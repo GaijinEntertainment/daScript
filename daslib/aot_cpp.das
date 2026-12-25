@@ -2683,7 +2683,7 @@ class public CppAot : AstVisitor {
 
     def override visitExprField(var field : ExprField?) : ExpressionPtr {
         if (field.value._type.isBitfield) {
-            write(*ss, ",1u << {field.fieldIndex})");
+            write(*ss, ",uint64_t(1) << {field.fieldIndex})");
         } elif (field.value._type.isTuple) {
             write(*ss, ")");
         } elif (field.value._type.isVariant) {
