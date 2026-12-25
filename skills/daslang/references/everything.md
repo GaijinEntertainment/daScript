@@ -976,6 +976,10 @@ The FIO module implements file input/output and filesystem operations. It provid
 - `is_terminal` - Returns true when the standard stream `fd` (0 for input, 1 for output, 2 for error) is attached to a terminal.
 - `terminal_width` - Returns the terminal width in columns, or 0 when nothing reports one — the stream is not a terminal, or the platform query failed.
 
+### Memory queries
+
+- `available_memory` - Returns how many bytes of physical memory a program can take before the system runs short, or 0 when the platform cannot say.
+
 ### OS specific routines
 
 - `close_process` - Frees the handle.

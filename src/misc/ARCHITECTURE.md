@@ -5,6 +5,7 @@
 - `job_que.cpp` - compute lanes, OS placement, dispatch and spin/park scheduling.
 - `job_que_cpu_budget.h` - the cgroup quota read and the CPU budget it folds into, over a root
   a deterministic test supplies.
+- `cgroup_memory.h` - what a cgroup's memory limit leaves, over a root a deterministic test supplies.
 - `job_que_spin.h` - spin deadline construction, renewal and expiration; its clock type is
   supplied by the runtime or a deterministic test.
 - `sysos.cpp` - the per-platform core-count probes `job_que.cpp` calls, the das root
@@ -51,6 +52,13 @@ A container sees every CPU of its host while the quota grants a share of them, a
 to the host spins its workers against the throttle. The quota floors to whole lanes: one lane
 over it throttles every lane of a lockstep `parallel_for` at the end of each period. The physical
 count is capped by the same budget.
+
+## Available memory counts a container's limit {#available-memory}
+
+`getAvailableMemory` on Linux is the least of `MemAvailable` and what each cgroup above the process
+has left: its limit less what it uses, the file pages the kernel can drop not counted as used. A
+container, or a service under a memory limit, sees its host's `MemAvailable`, and a program that
+sized its buffers to that is killed as it touches them.
 
 ## A second core tier is judged by KIND, not by size
 

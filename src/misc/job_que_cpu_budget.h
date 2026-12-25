@@ -41,34 +41,53 @@ inline int min_lanes ( int a, int b ) {
     return a < b ? a : b;
 }
 
+// the process's group in the v1 hierarchy of `controller`, or the v2 one for ""; empty = it names none
+inline std::string self_cgroup_path ( const std::string & selfCgroup, const std::string & controller ) {
+    FILE * f = fopen(selfCgroup.c_str(), "r");
+    if ( !f ) return "";
+    std::string path;
+    char line[4096];
+    while ( path.empty() && fgets(line, sizeof(line), f) ) {
+        std::string s(line);
+        while ( !s.empty() && (s.back() == '\n' || s.back() == '\r') ) s.pop_back();
+        size_t first = s.find(':');
+        size_t second = first == std::string::npos ? first : s.find(':', first + 1);
+        if ( second == std::string::npos ) continue;
+        std::string controllers = "," + s.substr(first + 1, second - first - 1) + ",";
+        bool mine = controller.empty() ? s.compare(0, 3, "0::") == 0 : controllers.find("," + controller + ",") != std::string::npos;
+        if ( mine ) path = s.substr(second + 1);
+    }
+    fclose(f);
+    return path;
+}
+
+// the directory of `group` under the hierarchy's `mount`, then each one above it, `mount` last
+template <typename Visit>
+inline void each_cgroup_dir ( const std::string & mount, std::string group, Visit && visit ) {
+    for ( ;; ) {
+        while ( !group.empty() && group.back() == '/' ) group.pop_back();
+        visit(mount + group);
+        if ( group.empty() ) break;
+        group.resize(group.rfind('/') + 1);
+    }
+}
+
 // src/misc/ARCHITECTURE.md#cpu-budget
 inline int cgroup_cpu_lanes ( const std::string & cgroupRoot, const std::string & selfCgroup ) {
-    std::string v2;
-    if ( FILE * f = fopen(selfCgroup.c_str(), "r") ) {
-        char line[4096];
-        while ( fgets(line, sizeof(line), f) ) {
-            std::string s(line);
-            if ( s.compare(0, 3, "0::") != 0 ) continue;
-            v2 = s.substr(3);
-            while ( !v2.empty() && (v2.back() == '\n' || v2.back() == '\r') ) v2.pop_back();
-            break;
-        }
-        fclose(f);
-    }
     int lanes = 0;
+    std::string v2 = self_cgroup_path(selfCgroup, "");
     if ( !v2.empty() ) {
-        for ( ;; ) {
-            while ( !v2.empty() && v2.back() == '/' ) v2.pop_back();
-            lanes = min_lanes(lanes, cgroup_v2_cpu_max_lanes(cgroupRoot + v2 + "/cpu.max"));
-            if ( v2.empty() ) break;
-            v2.resize(v2.rfind('/') + 1);
-        }
-        if ( lanes ) return lanes;
+        each_cgroup_dir(cgroupRoot, v2, [&]( const std::string & dir ) {
+            lanes = min_lanes(lanes, cgroup_v2_cpu_max_lanes(dir + "/cpu.max"));
+        });
     }
-    for ( const char * dir : { "/cpu", "/cpu,cpuacct" } ) {
-        std::string base = cgroupRoot + dir;
-        lanes = min_lanes(lanes, cgroup_quota_lanes(read_cgroup_ll(base + "/cpu.cfs_quota_us"),
-            read_cgroup_ll(base + "/cpu.cfs_period_us")));
+    if ( lanes ) return lanes;
+    std::string v1 = self_cgroup_path(selfCgroup, "cpu");
+    for ( const char * mount : { "/cpu", "/cpu,cpuacct" } ) {
+        each_cgroup_dir(cgroupRoot + mount, v1, [&]( const std::string & dir ) {
+            lanes = min_lanes(lanes, cgroup_quota_lanes(read_cgroup_ll(dir + "/cpu.cfs_quota_us"),
+                read_cgroup_ll(dir + "/cpu.cfs_period_us")));
+        });
     }
     return lanes;
 }

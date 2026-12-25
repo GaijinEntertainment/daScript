@@ -3,6 +3,10 @@
 #include "daScript/misc/sysos.h"
 #include "daScript/misc/das_root.h"
 
+#if defined(__linux__)
+    #include "cgroup_memory.h"
+#endif
+
 #if !defined(DAS_NO_FILEIO) && !defined(_EMSCRIPTEN_VER) && (defined(__linux__) || defined(__APPLE__) || defined(__HAIKU__))
     #include <filesystem>
     #define DAS_ROOT_STD_FILESYSTEM 1
@@ -318,6 +322,8 @@
     #include <mach-o/dyld.h>
     #include <mach/mach_types.h>
     #include <mach/mach_init.h>
+    #include <mach/mach_host.h>
+    #include <mach/mach_port.h>
     #include <mach/thread_act.h>
     #include <pthread.h>
     #include <limits.h>
@@ -719,6 +725,26 @@ namespace das {
     string getRuntimeLibraryFileName ( void ) {
         static const char insideRuntime = 0;
         return getModuleFileNameOf(&insideRuntime);
+    }
+
+    uint64_t getAvailableMemory ( void ) {
+#if defined(_WIN32) && !defined(_GAMING_XBOX) && !defined(_DURANGO)
+        MEMORYSTATUSEX status;
+        status.dwLength = sizeof(status);
+        return GlobalMemoryStatusEx(&status) ? uint64_t(status.ullAvailPhys) : 0;
+#elif defined(__linux__)
+        long long available = detail::read_keyed_ll("/proc/meminfo", "MemAvailable:") * 1024;
+        return uint64_t(detail::cgroup_available_memory("/sys/fs/cgroup", "/proc/self/cgroup", available));
+#elif defined(__APPLE__)
+        vm_statistics64_data_t stats;
+        mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+        mach_port_t host = mach_host_self();
+        bool known = host_statistics64(host, HOST_VM_INFO64, host_info64_t(&stats), &count)==KERN_SUCCESS;
+        mach_port_deallocate(mach_task_self(), host);
+        return known ? (uint64_t(stats.free_count) + stats.inactive_count) * uint64_t(vm_kernel_page_size) : 0;
+#else
+        return 0;
+#endif
     }
 
     string get_prefix ( const string & req ) {

@@ -27,6 +27,8 @@ namespace das {
     DAS_API string getHostBinaryFileName ( const void * entry );
     DAS_API string getRuntimeLibraryFileName ( void );
     DAS_API string getDasRoot ( void );
+    //! bytes of physical memory a program can take before the system runs short, a container's limit counted; 0 when the platform cannot say
+    DAS_API uint64_t getAvailableMemory ( void );
     //! runs `entry` with the process arguments as UTF-8: on Windows they are taken again from the
     //! wide command line (the narrow argv main receives is the ANSI codepage's rendering)
     DAS_API int runMainWithUtf8Arguments ( int (*entry)(int, char **), int argc, char * argv[] );

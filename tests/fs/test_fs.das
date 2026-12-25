@@ -339,6 +339,12 @@ def test_create_temp_directory(t : T?) {
     }
 }
 
+[test(description = "available_memory names an amount a program could take: past a megabyte, under a petabyte")]
+def test_available_memory(t : T?) {
+    let bytes = available_memory()
+    t |> success(bytes > 1048576ul && bytes < 1ul << 50ul, "{bytes} bytes")
+}
+
 [test(description = "builtin_disk_space reports a positive capacity for the current directory, through the convenience overload too")]
 def test_disk_space(t : T?) {
     t |> run("current directory") @(t : T?) {
