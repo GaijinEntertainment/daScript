@@ -23,6 +23,26 @@ var private g_shared = 100
 [inline]
 def scoped_add(a, b : int) : int => hidden_boost(a) + hidden_boost(b)
 
+struct ScopedCell {
+    v : int
+}
+
+def scoped_adapt(a : auto(TT)) : int {
+    let cell = new ScopedCell(v = 1)
+    return cell.v + _::adapt_value(a)
+}
+
+var g_scoped_base = 1000
+
+[inline]
+def scoped_over_base(v : int) : int => v + g_scoped_base
+
+[never_inline]
+def same_named(v : int) : int => v * 100
+
+[inline]
+def scoped_same_named(v : int) : int => same_named(v)
+
 [inline]
 def scoped_pick(v : int) : int {
     // multi-return shape rides the same wrapped splice (flag tier + scope

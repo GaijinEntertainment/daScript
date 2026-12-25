@@ -1771,12 +1771,7 @@ namespace das {
                         || program->options.getBoolOption("force_partial_escape_free", policies.force_partial_escape_free);
             ProgramCfg pcfg = needCfg ? buildProgramCfg(program.get()) : ProgramCfg();
             markUncheckedAccess(program.get(), needCfg ? &pcfg : nullptr, logs);
-            if ( scopeFreeOptimization(program.get(), needCfg ? &pcfg : nullptr, logs) ) {
-                inferTypesDirty(program.get(), logs, true);
-                if ( program->failed() ) {
-                    program->error("internal compiler error: escape free optimization infer to fail", "", "", LineInfo(), CompilationError::internal_pod_analysis_infer);
-                }
-            }
+            scopeFreeOptimization(program.get(), needCfg ? &pcfg : nullptr, logs);
         }
         gcStageReportDelta(moduleName.c_str(), fileName.c_str(), "infer", logs);
         if ( !program->failed() ) {
@@ -1787,7 +1782,7 @@ namespace das {
                     if ( gvar->init && !gvar->init->type ) hasUninferredInit = true;
                 });
                 if ( hasUninferredInit ) {
-                    inferTypesDirty(program.get(), logs, true);
+                    inferTypesDirty(program.get(), logs, false);
                 }
             }
         }

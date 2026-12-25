@@ -673,6 +673,24 @@ def target_generated_dependency_scope() : string =>
 [export]
 def target_unoptimized_scope() : int => scoped_unoptimized_value()
 
+var private g_adapt_bias = 5
+
+[inline]
+def private adapt_value(v : int) : int => v + g_adapt_bias
+
+[export]
+def target_adapt_in_generic(a : int) : int => scoped_adapt(a)
+
+[never_inline]
+def private same_named(v : int) : int => v + 1
+
+[export]
+def target_same_names(v : int) : int {
+    let cell = new ScopedCell(v = 1)
+    let g_scoped_base = 3
+    return cell.v + scoped_over_base(v) + g_scoped_base + scoped_same_named(v) + __::same_named(v)
+}
+
 [test(description = "an [inline] callee that uses its module's private symbols still splices, under a generated with (module) wrapper, and so does a call inside a user with (module) block")]
 def test_scope_wrapped_inline_fired(t : T?) {
     ast_gc_guard() {
@@ -705,6 +723,12 @@ def test_scope_wrapped_inline_fired(t : T?) {
                 "call is gone: {b}")
         }
     }
+}
+
+[test(description = "in a function that frees a local, a spliced body keeps the function and the global it was written with, whatever has the same name at the call site")]
+def test_spliced_names_keep_their_meaning(t : T?) {
+    t |> equal(target_adapt_in_generic(4), 1 + (4 + 5))
+    t |> equal(target_same_names(4), 1 + (4 + 1000) + 3 + 4 * 100 + (4 + 1))
 }
 
 [test(description = "scope-wrapped splices read and write the callee module's private globals, while argument expressions keep resolving at the caller even against a same-named global")]
