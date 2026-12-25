@@ -160,5 +160,12 @@ def test_lerp_mad_clamp(t : T?) {
     fake_numeric3(clamp)
 }
 
-
-
+[test(description = "clz and ctz of zero give the width of the type")]
+def test_bit_scan_of_zero(t : T?) {
+    var zero32 = 0u // nolint:LINT003
+    var zero64 = 0ul // nolint:LINT003
+    t |> equal(clz(zero32), 32u)
+    t |> equal(ctz(zero32), 32u)
+    t |> equal(clz(zero64), 64ul)
+    t |> equal(ctz(zero64), 64ul)
+}
