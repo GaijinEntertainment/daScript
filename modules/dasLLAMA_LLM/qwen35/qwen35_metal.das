@@ -38,6 +38,7 @@ let private HEAD = 256l                 //! the one width of an attention head t
 let private HALVES = HEAD / 128l        //! the attention's partial sums are kept in heads of 128
 let private ALL_QUERIES_ROWS = 4l       //! from here on a round's attention is faster off one reading of its keys
 let private DRAFTS = 3l                 //! the tokens a round drafts, where the settings do not say
+let private WORTH = 0.15                //! a draft that stands less often than this costs a round more than it gives
 let private OPENER = 16l               //! the last tokens of a prompt its next turn may write otherwise: the reply's opener
 
 //! one stream's rows in a prefill pass
@@ -413,7 +414,8 @@ class Qwen35Metal : LlmModel {
     table_out : MetalPlane
     out_norm : MetalSpan
     drafts : int64                              //! the most tokens a round drafts for a lone stream; 0 = the drafting head is not run
-    reach : int64 = 1l                          //! what the next one drafts: a token more than the last one kept
+    depth : DraftDepth = DraftDepth()           //! ... in the next round
+    likely : int64                              //! the lowest token ids a draft is picked from: `metal_draft_rows`
     head : int64 = -1l                          //! its layer's place in `layers`, past the trunk's
     join : MetalPlane                           //! ... and its own weights: `Qwen35Head`'s
     token_norm : MetalSpan
@@ -939,7 +941,7 @@ class Qwen35Metal : LlmModel {
         if (rows > 1l || !fused) {
             step_norm(out_norm, rows)
         }
-        step_head(rows, out_norm)
+        step_head(rows, out_norm, shape.vocab)
     }
 
     //! The drafting head's K/V rows for a window, each from a token and the trunk's row before it: the first of a segment's from
@@ -1012,7 +1014,7 @@ class Qwen35Metal : LlmModel {
             var inscope plans <- pass_plans(rows, true, false)
             step_rest(l, rows, plans[layers[l].kind])
         }
-        step_head(rows, out_norm)
+        step_head(rows, out_norm, shape.vocab)
     }
 
     // ===== decode =====
@@ -1160,9 +1162,9 @@ class Qwen35Metal : LlmModel {
                 norm_rows(row_of(d.x, int64(r)), out_norm, carry_at(slot, live[slot] ^ past ^ 1l), 1l)
             }
         }
-        step_head(rows, out_norm)
+        step_head(rows, out_norm, shape.vocab)
         if (draws.best) {
-            step_pick(rows)
+            step_pick(rows, shape.vocab)
         }
         if (draws.top) {
             step_top(rows)
@@ -1431,13 +1433,13 @@ class Qwen35Metal : LlmModel {
         step_add_norm(norm_after(l), rows)
     }
 
-    //! the rows' logits; they come normed under `norm` from their last layer, a fused row aside
-    def step_head(rows : int64; norm : MetalSpan) {
-        var inscope site <- [mul_site(table_out, shape.vocab, seat.logits, shape.vocab)]
+    //! the rows' logits, of the `ids` lowest token ids; they come normed under `norm` from their last layer, a fused row aside
+    def step_head(rows : int64; norm : MetalSpan; ids : int64) {
+        var inscope site <- [mul_site(table_out, ids, seat.logits, ids)]
         if (rows == 1l && fused) {
             fat_norm(d.x, norm, shape.dim, site)
         } else {
-            var inscope head_plan <- [pick_mul(mul_ask(table_out.fmt, shape.vocab, shape.dim, rows, true), box)]
+            var inscope head_plan <- [pick_mul(mul_ask(table_out.fmt, ids, shape.dim, rows, true), box)]
             multiply(head_plan, site, shape.dim, d.normed)
         }
     }
@@ -1447,8 +1449,10 @@ class Qwen35Metal : LlmModel {
     //! the tokens to draft behind the one this ask feeds; 0 = it is a plain step's
     def drafts_for(ask : DecodeAsk) : int64 {
         return 0l if (drafts == 0l || ask.feed < 0l)
-        let rows = long_length(book.slots[held(book, ask.id)].rows)
-        return rows == 0l ? 0l : clamp(min(ask.max_tokens, plan.ctx - rows) - 1l, 0l, reach)
+        let st & = unsafe(book.slots[held(book, ask.id)])
+        let rows = long_length(st.rows)
+        return 0l if (rows == 0l || st.s.constrain != null)     // a constraint may take a draft and nothing after it: the draft is fed by then
+        return clamp(min(ask.max_tokens, plan.ctx - rows) - 1l, 0l, depth.next)
     }
 
     def round(ask : DecodeAsk; var ans : DecodeAnswer) {
@@ -1472,7 +1476,7 @@ class Qwen35Metal : LlmModel {
         feed_token(st, ask.feed)
         ans.drafted = n
         ans.accepted = take_round(st, n, from, ans)
-        reach = min(ans.accepted + 1l, drafts)
+        learn(depth, n, ans.accepted, drafts)
         owed = Owed(slot = slot, rows = 1l + ans.accepted, laid = n + 1l, tape = 1l - owed.tape, carry = row_of(d.normed.f32, ans.accepted))
     }
 
@@ -1504,9 +1508,9 @@ class Qwen35Metal : LlmModel {
         lone = true
         trunk(h.tok, rows, at + rows)
         lone = false
-        step_head(rows, out_norm)
+        step_head(rows, out_norm, shape.vocab)
         if (from.best) {
-            step_pick(rows)
+            step_pick(rows, shape.vocab)
         } elif (from.top) {
             for (r in range64(rows)) {
                 ask_top(book.slots[slot], unsafe(reinterpret<void?>(host_at(seat.top_asks))), r)
@@ -1569,8 +1573,8 @@ class Qwen35Metal : LlmModel {
             step_attention(head, 1l, keys, own)
             step_rest(head, 1l, own)
         }
-        step_head(1l, head_norm)
-        step_pick(1l)
+        step_head(1l, head_norm, likely)
+        step_pick(1l, likely)
     }
 
     //! The drafting head's K/V rows of `toks`, `h.befores` being the trunk's rows before each, normed: what its next draft reads
@@ -1622,9 +1626,9 @@ class Qwen35Metal : LlmModel {
         owed = Owed()
     }
 
-    def step_pick(rows : int64) {
+    def step_pick(rows, ids : int64) {
         use_kernel(enc, k, "metal_argmax_slices")
-        bind(enc, 0, (seat.logits, d.slice_max, d.slice_id, uint(shape.vocab)))
+        bind(enc, 0, (seat.logits, d.slice_max, d.slice_id, uint(ids)))
         go(enc, 1024l, ARGMAX_SLICES, 1l, rows)
         fence(enc)
         use_kernel(enc, k, "metal_argmax_merge")
@@ -1881,6 +1885,10 @@ def private each_plans(m : Qwen35Metal; step_rows : int64; blk : block<(plans : 
             if (decode) {
                 var inscope scored <- [pick_mul(mul_ask(m.table_out.fmt, s.vocab, s.dim, rows, true), m.box)]
                 invoke(blk, scored, "the vocabulary")
+                if (rows == 1l && m.drafts > 0l) {
+                    var inscope drafted <- [pick_mul(mul_ask(m.table_out.fmt, m.likely, s.dim, rows, true), m.box)]
+                    invoke(blk, drafted, "the vocabulary of a draft")
+                }
             }
         }
     }
@@ -1927,6 +1935,8 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
     why = refuse_file(file, how)
     var m = new Qwen35Metal(shape = file.shape, box = box_picks())
     m.drafts = file.shape.drafts ? min(how.drafts < 0l ? DRAFTS : how.drafts, ROWS_A_PASS - 1l) : 0l
+    m.depth = DraftDepth(worth = WORTH, next = m.drafts)
+    m.likely = metal_draft_rows(m.shape.vocab)
     m.file <- file
     if (empty(why) && needs_image(m.file.weights)) {
         why = serve_image(m.file.weights, path, image_of(m.file))
