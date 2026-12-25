@@ -1780,12 +1780,13 @@ def private defined_fns(text : string) : array<tuple<call : string; body : strin
 
 def scratch_calls(text, fixture : string; writers : array<string> = array<string>()) : array<string> {
     //! The calls by which a test file's `text` puts a name under its scratch directory:
-    //! `test_temp_dir()`, each function the scratch fixture defines (`fixture`, its text), each of
+    //! `test_temp_dir()`, `create_temp_directory`, each function the scratch fixture defines (`fixture`, its text), each of
     //! `writers` (the reached fixtures' own, `fixture_scratch_writers`), each function of the file
     //! whose own body makes one of those, and a `path_join` onto a local the file binds to one
     //! (`let dir = scratch_path("ud")`). Non-private: test_run_suites.das pins it
     var calls <- [for (f in defined_fns(fixture)); f.call]
     calls |> push("test_temp_dir()")
+    calls |> push("create_temp_directory(")
     calls |> push_from(writers)
     var inscope own : array<string>
     for (f in defined_fns(text)) {
