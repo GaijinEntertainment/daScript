@@ -1365,9 +1365,14 @@ namespace das {
 
         // src/ast/ARCHITECTURE_INLINE.md#inline-unlisted-position
         Expression * unlistedHolderOf ( Expression * stmt, Expression * call ) {
-            bool present = false;
-            lookupExpressions(stmt, [&](const Expression * e) { present |= e==call; });
-            if ( !present ) return nullptr;
+            bool present = false, inNestedBlock = false;
+            lookupExpressions(stmt, [&](const Expression * e) {
+                if ( inNestedBlock ) return;
+                present |= e==call;
+                if ( !e->rtti_isBlock() ) return;
+                lookupExpressions(e, [&](const Expression * nested) { inNestedBlock |= nested==call; });
+            });
+            if ( !present || inNestedBlock ) return nullptr;
             Expression * holder = stmt;
             vector<pair<Expression *,EvalKind>> kids;
             for ( ;; ) {

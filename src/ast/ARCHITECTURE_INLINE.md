@@ -25,7 +25,8 @@ A site whose statement is still in place, but whose call the walk cannot reach, 
 not a statement an earlier splice rewrote. `unlistedHolderOf` finds the call with a full visit
 and returns the node that holds it out of the walk's reach; the site then fails by name - a
 compile error for an `[inline]` callee, a logged decline for a best-effort site. Without it the
-call stays a plain call and nothing is reported.
+call stays a plain call and nothing is reported. A call in a block nested in the statement was moved
+there by an earlier splice, as an `elif` that needs statements is; the next round collects it.
 
 ## A by-value `var` parameter the body only reads {#inline-read-only-var-parameter}
 

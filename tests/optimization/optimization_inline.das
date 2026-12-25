@@ -426,6 +426,17 @@ def test_inline_behavior(t : T?) {  // nolint:STYLE038 - flat list of independen
         }
         t |> equal(hits, 2);
     }
+    t |> run("call in an argument of a statement-needing callee in elif") @(t : T?) {
+        var hits = 0;
+        if (false) {
+            hits += 100;
+        } elif (hits == 0 && madd(1, twice(2), 1) == 5) {
+            hits ++;
+        } elif (madd(1, twice(3), 1) == 7) {
+            hits += 100;
+        }
+        t |> equal(hits, 1);
+    }
     t |> run("statement-needing callee in a for source") @(t : T?) {
         var total = 0;
         for (z in range(0, madd(1, 2, 1))) {
