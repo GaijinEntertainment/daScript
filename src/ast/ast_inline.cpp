@@ -711,6 +711,7 @@ namespace das {
             StmtAnchor  anchor;
             SiteKind    kind = SiteKind::MustCall;
             string      withModule;             // innermost `with (module ...)` at the site
+            bool        slotsHeld = false;
         };
 
         // annotations other than inert markers may carry call-site semantics (verifyCall,
@@ -749,6 +750,25 @@ namespace das {
 
         constexpr int64_t AUTO_INLINE_CALLEE_STACK_BYTES  = 512;
         constexpr int64_t AUTO_INLINE_CALLER_FRAME_BYTES  = 4096;
+        constexpr int64_t AUTO_INLINE_HELD_BYTES          = 64;
+        constexpr int64_t RETURN_FLAG_SLOT_BYTES          = 16;
+
+        int64_t slotBytes ( const TypeDecl * type ) {
+            if ( !type || type->isAutoOrAlias() ) return 0;
+            int64_t size = type->ref ? int64_t(sizeof(void *)) : int64_t(type->getSizeOf64());
+            return (size + 15) & ~int64_t(15);
+        }
+
+        // src/ast/ARCHITECTURE_EFFECTS.md#held-frame-slots
+        int64_t nodeSlotBytes ( const Expression * e, bool splicedOnly = false ) {
+            if ( e->rtti_isMakeBlock() && !splicedOnly ) return int64_t(sizeof(Block) + sizeof(BlockArguments));
+            if ( !e->rtti_isLet() ) return 0;
+            int64_t bytes = 0;
+            for ( auto & v : static_cast<const ExprLet *>(e)->variables ) {
+                if ( !splicedOnly || v->name.compare(0, strlen(INLINE_TEMP_PREFIX), INLINE_TEMP_PREFIX)==0 ) bytes += slotBytes(v->type);
+            }
+            return bytes;
+        }
 
         // best-effort candidacy config; caches live one patch round - splices change bodies
         struct AutoInlineCfg {
@@ -940,8 +960,10 @@ namespace das {
             InlineCollect ( const AutoInlineCfg & cfg, TextWriter * log = nullptr ) : cfg(cfg), logs(log) {}
             vector<PlannedSite> sites;      // in visit order: within a block, increasing index
             vector<PlannedLoop> loops;
+            int64_t heldBytes = 0;
         protected:
             const AutoInlineCfg & cfg;
+            int finallyDepth = 0;
             TextWriter * logs = nullptr;    // log_optimization sink; a degraded [inline] contract must be visible
             vector<StmtAnchor> blockStack;
             vector<string> withModules;     // enclosing module-flavored with scopes
@@ -949,10 +971,16 @@ namespace das {
             virtual void preVisit ( ExprBlock * blk ) override {
                 Visitor::preVisit(blk);
                 blockStack.push_back(StmtAnchor{blk, -1});
+                if ( !blk->finalList.empty() ) finallyDepth ++;
             }
             virtual ExpressionPtr visit ( ExprBlock * blk ) override {
                 blockStack.pop_back();
+                if ( !blk->finalList.empty() ) finallyDepth --;
                 return Visitor::visit(blk);
+            }
+            virtual void preVisitExpression ( Expression * expr ) override {
+                Visitor::preVisitExpression(expr);
+                if ( finallyDepth ) heldBytes += nodeSlotBytes(expr, true);
             }
             virtual void preVisit ( ExprWith * expr ) override {
                 Visitor::preVisit(expr);
@@ -987,6 +1015,7 @@ namespace das {
                 site.callLike = expr;
                 site.kind = kind;
                 if ( !withModules.empty() ) site.withModule = withModules.back();
+                site.slotsHeld = finallyDepth > 0;
                 if ( !blockStack.empty() && blockStack.back().index >= 0
                     && blockStack.back().index < int(blockStack.back().block->list.size()) ) {
                     site.anchor = blockStack.back();
@@ -2311,6 +2340,7 @@ namespace das {
             struct CallerSpliceState {
                 das_hash_map<Variable *, BlockBinding> bindings;    // let-bound block literals invokes may resolve to
                 das_hash_set<string> callerDeclNames;               // caller decl names (can_shadow capture check)
+                int64_t heldBytes = 0;
                 das_hash_map<ExprBlock *, int> indexShift;          // statement index drift per block after splices
                 das_hash_map<ExprBlock *, bool> labeled;
                 bool hasLabel ( ExprBlock * blk ) {
@@ -2357,11 +2387,13 @@ namespace das {
                 vector<ExpressionPtr> & temps, ArgSub & sub );
             void graftExpressionBody ( Function * caller, const PlannedSite & site, const SpliceSubject & subj,
                 const SpliceInputs & in, ArgPlan & plan, CallerSpliceState & state, int anchorIndex );
-            bool tryLowerCallPosition ( const PlannedSite & site, const SpliceSubject & subj,
-                CallerSpliceState & state, int anchorIndex );
+            bool tryLowerCallPosition ( const PlannedSite & site, const SpliceSubject & subj, const SpliceInputs & in,
+                const ArgPlan & plan, CallerSpliceState & state, int anchorIndex );
             void spliceStatements ( Function * caller, const PlannedSite & site, const SpliceSubject & subj,
                 const SpliceInputs & in, ArgPlan & plan, CallerSpliceState & state, int anchorIndex, bool exprBody, bool flatBody );
             bool classifyArguments ( Function * caller, const PlannedSite & site, const SpliceSubject & subj, const SpliceInputs & in, ArgPlan & plan );
+            bool fitsHeldFrame ( const PlannedSite & site, const SpliceSubject & subj, const SpliceInputs & in,
+                const ArgPlan & plan, const CallerSpliceState & state, int64_t & bytes );
             void processSite ( Function * caller, const PlannedSite & site, CallerSpliceState & state );
             void unrollLoop ( const PlannedLoop & site, int unrollBudget );
             void processFunction ( Function * caller );
@@ -2459,6 +2491,7 @@ namespace das {
             changed = false;
             if ( !collect.sites.empty() ) {
                 CallerSpliceState state;
+                state.heldBytes = collect.heldBytes;
                 if ( moduleAutoCfg.blockLiterals ) {
                     BlockBindingScan bscan;
                     caller->body->visit(bscan);
@@ -2931,8 +2964,8 @@ namespace das {
         // true = the site was consumed (lowered, or refused with a report); false = the
         // position is eager - the splice proceeds
         // src/ast/ARCHITECTURE_INLINE.md#inline-conditional-lowering
-        bool InlinePatch::tryLowerCallPosition ( const PlannedSite & site, const SpliceSubject & subj,
-                CallerSpliceState & state, int anchorIndex ) {
+        bool InlinePatch::tryLowerCallPosition ( const PlannedSite & site, const SpliceSubject & subj, const SpliceInputs & in,
+                const ArgPlan & plan, CallerSpliceState & state, int anchorIndex ) {
             auto callLike = site.callLike;
             const string & subjName = subj.name;
             auto & inlineId = program->thisModule->inlineTempIndex;
@@ -3047,6 +3080,9 @@ namespace das {
                     return true;
                 }
                 if ( !rootVar ) {
+                    int64_t loweredBytes = slotBytes(condOp->type);
+                    if ( !fitsHeldFrame(site, subj, in, plan, state, loweredBytes) ) return true;
+                    state.heldBytes += loweredBytes;
                     string tname = INLINE_TEMP_PREFIX + to_string(inlineId) + "_low";
                     inlineId ++;
                     // non-const: a `var p = <temp>` pointer consumer rejects a const reference
@@ -3182,6 +3218,10 @@ namespace das {
                     + in.result->describe() + " requires nontrivial construction", callLike->at);
                 return;
             }
+            int64_t ownBytes = exprBody || flatBody ? 0 : RETURN_FLAG_SLOT_BYTES + slotBytes(in.result);
+            for ( auto pe : prefix ) ownBytes += slotBytes(pe->type);
+            if ( !fitsHeldFrame(site, subj, in, plan, state, ownBytes) ) return;
+            state.heldBytes += ownBytes;
             das_hash_set<string> argFreeNames;
             {
                 // every actual argument, free names included; collected before the prefix hoist rewrites them
@@ -3346,6 +3386,26 @@ namespace das {
             inlineId ++;
         }
 
+        // src/ast/ARCHITECTURE_EFFECTS.md#held-frame-slots
+        bool InlinePatch::fitsHeldFrame ( const PlannedSite & site, const SpliceSubject & subj, const SpliceInputs & in,
+                const ArgPlan & plan, const CallerSpliceState & state, int64_t & bytes ) {
+            bool addsLocals = site.kind==SiteKind::AutoCall || subj.literalInvokes>1;
+            if ( !addsLocals || !site.slotsHeld ) {
+                bytes = 0;
+                return true;
+            }
+            for ( auto & let : plan.temps ) bytes += nodeSlotBytes(let);
+            lookupExpressions(in.body, [&](const Expression * e) { bytes += nodeSlotBytes(e); });
+            for ( size_t ai=0, ais=in.sa.count(); ai!=ais; ++ai ) {
+                if ( in.sa.arg(ai)->rtti_isMakeBlock() ) bytes -= nodeSlotBytes(in.sa.arg(ai));
+            }
+            bytes = das::max(bytes, int64_t(0));
+            if ( !bytes || state.heldBytes + bytes <= AUTO_INLINE_HELD_BYTES ) return true;
+            decline(site, subj.name + ": " + to_string(bytes) + " bytes of locals beside a finally, where splices hold "
+                + to_string(state.heldBytes) + " of " + to_string(AUTO_INLINE_HELD_BYTES), site.callLike->at);
+            return false;
+        }
+
         // every early return is a completed action, a MUST-site error, or a silent
         // best-effort decline
         void InlinePatch::processSite ( Function * caller, const PlannedSite & site, CallerSpliceState & state ) {
@@ -3397,7 +3457,9 @@ namespace das {
                     " and this call needs a local for an argument", callLike->at);
                 return;
             }
-            if ( tryLowerCallPosition(site, subj, state, anchorIndex) ) return;
+            int64_t bodyBytes = 0;
+            if ( !fitsHeldFrame(site, subj, in, plan, state, bodyBytes) ) return;
+            if ( tryLowerCallPosition(site, subj, in, plan, state, anchorIndex) ) return;
             bool flatBody = !exprBody && !storesInPlace && !in.needScope
                 && calleeFn && !calleeFn->hasUnsafe && trailingReturn(in.body);
             spliceStatements(caller, site, subj, in, plan, state, anchorIndex, exprBody, flatBody);

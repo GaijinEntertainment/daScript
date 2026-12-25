@@ -397,6 +397,144 @@ def target_collecting_block_caller() : int {
     return sum
 }
 
+var g_rows_done = 0
+var g_rows_made = 0
+
+struct HeldRow {
+    cells : int[100]
+}
+
+def held_row(v : int) : int {
+    var row : HeldRow
+    row.cells[v & 63] = v
+    return row.cells[v & 63] + 1
+}
+
+def held_square(v : int) : int {
+    let next = v + g_rows_done
+    return next * next
+}
+
+[export]
+def target_rows(v : int) : int {
+    var sum = held_row(v) + held_row(v) + held_row(v) + held_row(v)
+    sum += held_row(v) + held_row(v) + held_row(v) + held_row(v)
+    sum += held_row(v) + held_row(v) + held_row(v) + held_row(v)
+    return sum
+}
+
+[export]
+def target_square_beside_finally(v : int) : int {
+    return held_square(v) + 1
+} finally {
+    g_rows_done++
+}
+
+def with_next(v : int; blk : block<(next : int) : void>) {
+    invoke(blk, v + 1)
+}
+
+def held_strip(v : int) : int {
+    var strip : int[20]
+    strip[v & 15] = v
+    return strip[v & 15] + 1
+}
+
+def held_flag(v : int) : bool {
+    let next = v + g_rows_made
+    return next * next > 50
+}
+
+[never_inline]
+def made_row(v : int) : HeldRow {
+    g_rows_made++
+    var row : HeldRow
+    row.cells[1] = v
+    return row
+}
+
+[never_inline]
+def second_cell(row : HeldRow; square : int) : int => row.cells[1] + square
+
+[export]
+def target_square_after_a_row(v : int) : int {
+    return second_cell(made_row(v), held_square(v))
+} finally {
+    g_rows_done++
+}
+
+[export]
+def target_lookups_beside_finally(tab : table<string; int>; v : int) : int {
+    var sum = 0
+    get(tab, "k{v}") $(cell) { sum += cell; }
+    get(tab, "k{v + 1}") $(cell) { sum += cell; }
+    get(tab, "k{v + 2}") $(cell) { sum += cell; }
+    get(tab, "k{v + 3}") $(cell) { sum += cell; }
+    get(tab, "k{v + 4}") $(cell) { sum += cell; }
+    return sum
+} finally {
+    g_rows_done++
+}
+
+def with_both(v : int; blk : block<(next : int) : void>) {
+    invoke(blk, v)
+    invoke(blk, v + 1)
+}
+
+[export]
+def target_row_block_invoked_twice(v : int) : int {
+    var sum = 0
+    with_both(v) $(next) {
+        var row : HeldRow
+        row.cells[next & 63] = next
+        sum += row.cells[next & 63]
+    }
+    return sum
+} finally {
+    g_rows_done++
+}
+
+[export]
+def target_small_block_invoked_twice(v : int) : int {
+    var sum = 0
+    with_both(v) $(next) { sum += next; }
+    return sum
+} finally {
+    g_rows_done++
+}
+
+[export]
+def target_strip_after_a_block_call(v : int) : int {
+    var sum = 0
+    with_next(v) $(next) { sum += next; }
+    return sum + held_strip(v)
+} finally {
+    g_rows_done++
+}
+
+[export]
+def target_conditions_beside_finally(v : int) : bool {
+    let a = v > 1 && held_flag(v)
+    let b = v > 2 && held_flag(v + 1)
+    let c = v > 3 && held_flag(v + 2)
+    let d = v > 4 && held_flag(v + 3)
+    let e = v > 5 && held_flag(v + 4)
+    let f = v > 6 && held_flag(v + 5)
+    return (a || b) || (c && d) || (e || f)
+} finally {
+    g_rows_done++
+}
+
+[export]
+def target_rows_beside_finally(v : int) : int {
+    var sum = held_row(v) + held_row(v) + held_row(v) + held_row(v)
+    sum += held_row(v) + held_row(v) + held_row(v) + held_row(v)
+    sum += held_row(v) + held_row(v) + held_row(v) + held_row(v)
+    return sum
+} finally {
+    g_rows_done++
+}
+
 def deferred_inc(a : int) : int {
     // top-level defer = function-level finally: the splicer pops the trailing return
     // out of the top block, which would reorder against the finalList
@@ -1353,6 +1491,34 @@ def test_collecting_caller_keeps_calls(t : T?) {
         t |> check_calls("target_collecting_caller", [], ["keep_name("])
         t |> check_calls("target_collecting_block_caller", ["twice("], ["collect_now("])
     }
+}
+
+[test(description = "twelve calls of a function with 400 bytes of locals splice; in a function with a finally, where no local gives its slot to another, they stay calls, a function with one small local splices, it stays a call where the statement first computes a value of 400 bytes, five table lookups that pass a block splice, a call that passes a block earns nothing for the next one, and a condition past the limit is not rewritten")]
+def test_splices_beside_a_finally_fit_the_frame(t : T?) {
+    ast_gc_guard() {
+        t |> splices("target_rows", "held_row")
+        t |> keeps("target_rows_beside_finally", "held_row")
+        t |> splices("target_square_beside_finally", "held_square")
+        t |> keeps("target_square_after_a_row", "held_square")
+        t |> splices("target_lookups_beside_finally", "get")
+        t |> check_calls("target_strip_after_a_block_call", ["with_next("], ["held_strip("])
+        t |> check_calls("target_row_block_invoked_twice", ["with_both("], ["invoke("])
+        t |> splices("target_small_block_invoked_twice", "invoke")
+        let conditions = body_of(t, "target_conditions_beside_finally")
+        t |> success(has(conditions, "&& held_flag("), "a condition past the limit keeps its form")
+    }
+    t |> equal(target_rows(5), 12 * 6)
+    t |> equal(target_square_beside_finally(5), 5 * 5 + 1)
+    t |> equal(target_rows_beside_finally(5), 12 * 6)
+    t |> equal(g_rows_done, 2)
+    t |> equal(target_square_after_a_row(5), 5 + 7 * 7)
+    t |> equal(int2(g_rows_done, g_rows_made), int2(3, 1))
+    t |> equal(target_lookups_beside_finally({"k5" => 1, "k7" => 2, "k9" => 4}, 5), 7)
+    t |> equal(target_strip_after_a_block_call(5), 6 + 6)
+    t |> equal(target_row_block_invoked_twice(5), 5 + 6)
+    t |> equal(target_small_block_invoked_twice(5), 5 + 6)
+    t |> equal(target_conditions_beside_finally(5), true)
+    t |> equal(target_conditions_beside_finally(3), false)
 }
 
 [test(description = "a callee or a caller whose only annotations are [nodiscard], [no_lint], [marker], [tag_function] or [arch] splices like a plain one, and a [sideeffects] callee stays a call")]
