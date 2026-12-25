@@ -88,6 +88,19 @@ the function - and for a null check the pass makes the two say the same.
 The null marks reach into the function's block literals, which run on its frame, as inference
 does for the nodes the author wrote there; the bounds marks stop at a block literal.
 
+## A caller that can collect the heap {#collecting-caller}
+
+A compiled function that can reach a heap collection must hold nothing the collector walks:
+the collector sees the frames of the interpreter, not the native ones. AOT and the JIT prove it
+from the function's named locals (`collect_carrier_violation`, `daslib/ast_boost.das`) and refuse
+the function when the proof fails. A spliced call leaves its arguments in locals of the caller, so
+`g_names |> push("day {n}")` would make a function that passes the proof fail it. The heuristic
+tier therefore leaves the plain calls of such a caller (`needCallerStackFrame`) alone, two kinds
+excepted. A call that passes a block literal still splices: the invoke it removes is an edge the
+proof cannot see through. So does a call with an argument that can itself reach a collection
+(`argumentMayCollect`): in `pick("kept {n}", collect_and_tail())` the first string is an evaluated
+argument while the second runs, which no collector sees, and the splice puts it in a local.
+
 ## Loops that may not end {#loops-that-may-not-end}
 
 A loop that never ends runs forever, whether or not its body has a side effect: the interpreter

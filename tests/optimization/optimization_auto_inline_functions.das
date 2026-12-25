@@ -369,6 +369,34 @@ def target_hint_caller(a : int) : int => small_mul(a, 3)
 [export, jit]
 def target_jit_caller(a : int) : int => small_mul(a, 3)
 
+var g_kept_names : array<string>
+
+def keep_name(name : string) : int {
+    g_kept_names |> push(name)
+    return length(name) + length(name)
+}
+
+[never_inline]
+def collect_now {
+    unsafe(heap_collect(true, false))
+}
+
+[export]
+def target_collecting_caller(day : int) : int {
+    collect_now()
+    return keep_name("day {day}")
+}
+
+[export]
+def target_collecting_block_caller() : int {
+    collect_now()
+    var sum = 0
+    twice() $(i) {
+        sum += i + 1
+    }
+    return sum
+}
+
 def deferred_inc(a : int) : int {
     // top-level defer = function-level finally: the splicer pops the trailing return
     // out of the top block, which would reorder against the finalList
@@ -844,14 +872,22 @@ def private slot_reader : int => g_slot + 1
 
 def private wide_reader : Wide => Wide(a = int(g_scale) + g_wides[1].a)
 
+def private check_calls(t : T?; caller : string; spliced, kept : array<string>) {
+    let b = body_of(t, caller)
+    for (name in spliced) {
+        t |> success(!has(b, name), "{name} spliced into {caller}: {b}")
+    }
+    for (name in kept) {
+        t |> success(has(b, name), "{name} stays a call in {caller}: {b}")
+    }
+}
+
 def private splices(t : T?; target, callee : string) {
-    let body = body_of(t, target)
-    t |> success(!has(body, "{callee}("), "{callee} spliced into {target}: {body}")
+    check_calls(t, target, ["{callee}("], [])
 }
 
 def private keeps(t : T?; target, callee : string) {
-    let body = body_of(t, target)
-    t |> success(has(body, "{callee}("), "{callee} kept in {target}: {body}")
+    check_calls(t, target, [], ["{callee}("])
 }
 
 [export]
@@ -1309,6 +1345,14 @@ def test_hint_and_jit_callers_keep_heuristic_sites(t : T?) {
     }
     t |> equal(target_hint_caller(5), 15)
     t |> equal(target_jit_caller(5), 15)
+}
+
+[test(description = "a function that reaches heap_collect through a call keeps its plain calls and splices one that passes a block")]
+def test_collecting_caller_keeps_calls(t : T?) {
+    ast_gc_guard() {
+        t |> check_calls("target_collecting_caller", [], ["keep_name("])
+        t |> check_calls("target_collecting_block_caller", ["twice("], ["collect_now("])
+    }
 }
 
 [test(description = "a callee or a caller whose only annotations are [nodiscard], [no_lint], [marker], [tag_function] or [arch] splices like a plain one, and a [sideeffects] callee stays a call")]
