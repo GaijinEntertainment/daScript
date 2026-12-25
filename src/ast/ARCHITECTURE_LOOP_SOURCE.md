@@ -91,3 +91,7 @@ call, and the outer call reads it after that call has returned. The stack alloca
 argument slots to whatever is allocated next once the call ends, and here the next allocation is a
 sibling argument of the outer call. So the allocator releases no slot allocated under a
 `to_array_temp` call (`holdsArgumentStorage`); the slots stay taken until the outer call ends.
+
+A splice has no outer call: the header becomes a local that the spliced body reads. So the inliner
+gives the literal a local of its own in front of it (`stackArrayHeader`, `ast_inline.cpp`), and
+the header points into a variable that lives as long as it does.
