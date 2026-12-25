@@ -177,3 +177,13 @@ def test_distances(t : T?) {
     check_distances(t, float3(1., 7., -2.), float3(3., 3., 2.), 6.)
     check_distances(t, float4(1., 7., -2., 0.), float4(3., 3., 3., 6.), 9.)
 }
+
+[test(description = "clz and ctz of zero give the width of the type")]
+def test_bit_scan_of_zero(t : T?) {
+    var zero32 = 0u // nolint:LINT003
+    var zero64 = 0ul // nolint:LINT003
+    t |> equal(clz(zero32), 32u)
+    t |> equal(ctz(zero32), 32u)
+    t |> equal(clz(zero64), 64ul)
+    t |> equal(ctz(zero64), 64ul)
+}
