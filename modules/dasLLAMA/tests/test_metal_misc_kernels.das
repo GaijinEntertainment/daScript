@@ -24,7 +24,7 @@ require dasllama/dasllama_convert    // dequant_b32_plane_block - the per-32 gat
 require ?das_metal dasllama/dasllama_metal_prefill  // metal_moe_kq_twin_pick + its knee knob - the K-quant MoE twins' pick cell
 require dasllama/dasllama_dflash   // DflashDrafter, dflash_top_k_row, dflash_walk: the device selector's host twins
 require _dflash_oracle   // the selector cells' fixture and oracles, the discrete homes' walk cell's own
-require ?das_metal dasllama/dasllama_metal_dflash   // the device selector's top-k and walk stamps
+require ?das_metal dasllama/dasllama_metal_classes_dflash   // the drafter's stamps
 require ?das_metal metal/das_metal_boost  // device/pipeline/buffer plumbing + the leak gate
 require ?das_metal _metal_kernel_common   // the MetalCell record, check_buf, the device shell
 require ?das_metal _rows8_probe   // rows8_probe_ok: the eight-row mixer cell's layout skip
@@ -3772,10 +3772,10 @@ def private df_attn_gate(t : T?; var dev, queue; hs, nheads, grp, rows, w, pos0,
                 if (pieces == 1) {   // one piece: the kernel writes the joined rows itself
                     fa.direct = 1u
                     invoke(kf.enc, enc, pso_t, mc.buf[pq], mc.buf[pkb], mc.buf[pvb], mc.buf[prk], mc.buf[prv], mc.buf[po], fa, 1l,
-                        df_flash_groups(int64(rows), int64(nheads), int64(nheads / grp)))
+                        gk_dflash_attn_tile_wgs(int64(rows), int64(nheads), int64(grp), 1l))
                 } else {
                     invoke(kf.enc, enc, pso_t, mc.buf[pq], mc.buf[pkb], mc.buf[pvb], mc.buf[prk], mc.buf[prv], mc.buf[ptp], fa, int64(pieces),
-                        df_flash_groups(int64(rows), int64(nheads), int64(nheads / grp)))
+                        gk_dflash_attn_tile_wgs(int64(rows), int64(nheads), int64(grp), 1l))
                     var kma = ka   // the merge reads the pieces as its key tiles
                     kma.nctx = uint(pieces * int(GK_DFLASH_ATTN_TILE) - rows)
                     invoke(km.enc, enc, pso_m, mc.buf[ptp], mc.buf[po], kma, int64(nheads * rows))

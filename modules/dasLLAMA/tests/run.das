@@ -484,7 +484,7 @@ let MODULE_AREAS <- {
     "dasllama_metal_mul" => "llm", "dasllama_metal_pick" => "llm", "dasllama_metal_formats" => "llm", "dasllama_metal_kernel_table" => "llm",
     "dasllama_kv_dtype" => "llm", "dasllama_metal_decode" => "llm", "dasllama_metal_mtp_gemma" => "llm",
     "dasllama_dflash" => "llm", "dasllama_metal_dflash" => "llm", "dasllama_vulkan_dflash" => "llm", "dasllama_cuda_dflash" => "llm",
-    "dasllama_vulkan_classes_dflash" => "llm", "dasllama_cuda_classes_dflash" => "llm",
+    "dasllama_metal_classes_dflash" => "llm", "dasllama_vulkan_classes_dflash" => "llm", "dasllama_cuda_classes_dflash" => "llm",
     "dasllama_kv_codec" => "llm,audio",   // its f16 dot and axpy serve the parakeet decode
     "dasllama_metal_prefill" => "llm,tts,audio,vision,translate",   // its rope serves the Pocket codec transformer, its attention pair and FastConformer kernels the audio towers, its half convert the vision tower, its q8 GEMM the Bergamot chain
     "dasllama_moe" => "llm", "dasllama_qsa" => "llm", "dasllama_mtp_gemma" => "llm", "dasllama_vulkan_mtp_gemma" => "llm", "dasllama_cuda_mtp_gemma" => "llm",
@@ -558,7 +558,8 @@ let MODULE_WITNESSES <- {
     "dasllama_moe" => "test_gpu_resident_qwen_moe.das,test_gpu_resident_moe_formats.das,test_gpu_resident_gptoss.das,test_gpu_resident_gemma4_moe.das,test_vulkan_moe_cm2.das,test_vulkan_host_twin.das",
     "dasllama_mtp_gemma" => "test_mtp_gemma_drafter.das,test_gpu_resident_gemma4_e2b.das", "dasllama_vulkan_mtp_gemma" => "test_mtp_gemma_drafter.das",
     "dasllama_cuda_mtp_gemma" => "test_mtp_gemma_drafter.das",
-    "dasllama_dflash" => "test_dflash_drafter.das,test_mtp_accept_walks.das,test_cuda_tower_asr.das,test_vulkan_tower_kernels.das,test_gpu_resident_gemma4_e2b.das,test_gpu_resident_qwen3.das", "dasllama_metal_dflash" => "test_dflash_drafter.das",
+    "dasllama_dflash" => "test_dflash_drafter.das,test_mtp_accept_walks.das,test_cuda_tower_asr.das,test_vulkan_tower_kernels.das,test_gpu_resident_gemma4_e2b.das,test_gpu_resident_qwen3.das", "dasllama_metal_dflash" => "test_dflash_drafter.das,test_gpu_resident_gemma4_e2b.das,test_mtp_gemma_drafter.das",
+    "dasllama_metal_classes_dflash" => "test_dflash_drafter.das,test_gpu_resident_gemma4_e2b.das,test_mtp_gemma_drafter.das",
     "dasllama_vulkan_dflash" => "test_dflash_drafter.das,test_gpu_resident_gemma4_e2b.das,test_gpu_resident_qwen3.das",
     "dasllama_cuda_dflash" => "test_dflash_drafter.das,test_gpu_resident_gemma4_e2b.das,test_gpu_resident_qwen3.das",
     "dasllama_vulkan_classes_dflash" => "test_vulkan_tower_kernels.das,test_dflash_drafter.das,test_gpu_resident_gemma4_e2b.das,test_gpu_resident_qwen3.das",
