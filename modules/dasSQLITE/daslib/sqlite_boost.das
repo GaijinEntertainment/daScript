@@ -42,7 +42,7 @@ def sqlite3_bind_blob(stmt : sqlite3_stmt?; index : int; data) {
 
 def sqlite3_get_autocommit_(db : sqlite3?) : bool {
     //! Returns true if the database connection is in autocommit mode.
-    return sqlite3_get_autocommit(db) != 0
+    return db == null || sqlite3_get_autocommit(db) != 0
 }
 
 def sqlite3_open(filename : string; var db : sqlite3?&) : int {
@@ -244,12 +244,12 @@ def exec(db : SqlRunner; sql : string) : void {
 
 def last_insert_rowid(db : SqlRunner) : int64 {
     //! Returns the rowid of the most recent successful INSERT on this connection.
-    return sqlite3_last_insert_rowid(db.sqlite_handle)
+    return db.sqlite_handle == null ? 0l : sqlite3_last_insert_rowid(db.sqlite_handle)
 }
 
 def changes(db : SqlRunner) : int {
     //! Returns rows affected by the most recent INSERT/UPDATE/DELETE (wraps ``sqlite3_changes``).
-    return sqlite3_changes(db.sqlite_handle)
+    return db.sqlite_handle == null ? 0 : sqlite3_changes(db.sqlite_handle)
 }
 
 // ===== ATTACH DATABASE — tut 36: cross-DB queries on one connection =====
