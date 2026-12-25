@@ -345,3 +345,17 @@ def test_bitfield_64(t : T?) {
         }
     }
 }
+
+enum private HighBit : uint {
+    low = 1u
+    high = 0x80000000u
+}
+
+[test(description = "an enumeration over uint converts to a 64-bit type without a sign extension")]
+def test_uint_enumeration_widens_as_unsigned(t : T?) {
+    var value = HighBit.high // nolint:LINT003
+    t |> equal(int64(value), 2147483648l)
+    t |> equal(uint64(value), 2147483648ul)
+    t |> equal(uint(value), 0x80000000u)
+    t |> success(value == HighBit.high && value != HighBit.low)
+}
