@@ -210,7 +210,7 @@ namespace das {
                 auto var = evar->variable;
                 if ( var->inScope ) {               // if its in scope, we cannot return it as CMRES
                     failedToCMRES = true;
-                } else if ( var->type->ref ) {     // we return local ref variable, so ... game over
+                } else if ( var->type->ref || var->loop_source ) {
                     failedToCMRES = true;
                 } else if ( !cmresVAR ) {
                     cmresVAR = var;

@@ -1511,3 +1511,45 @@ def test_iterator_comprehension_element(t : T?) {
         t |> equal(res.total, 3)
     }
 }
+
+struct LoopRow {
+    id : int
+    name : string
+}
+
+def loop_rows() : iterator<LoopRow> {
+    return <- generator<LoopRow> {
+        for (i in range(3)) {
+            yield LoopRow(id = i + 1, name = "row {i + 1}")
+        }
+        return false
+    }
+}
+
+[never_inline]
+def first_loop_row(var src : iterator<LoopRow>) : LoopRow {
+    for (it in src) {
+        return it
+    }
+    panic("empty")
+}
+
+[never_inline]
+def loop_row_with_id(var src : iterator<LoopRow>; id : int) : LoopRow {
+    for (it in src) {
+        if (it.id == id) {
+            return it
+        }
+    }
+    panic("not found")
+}
+
+[test(description = "returning the struct loop variable of an iterator from inside the loop returns the element, on the first and on a later iteration")]
+def test_return_loop_variable(t : T?) {
+    let first = first_loop_row(loop_rows())
+    t |> equal(first.id, 1)
+    t |> equal(first.name, "row 1")
+    let third = loop_row_with_id(loop_rows(), 3)
+    t |> equal(third.id, 3)
+    t |> equal(third.name, "row 3")
+}

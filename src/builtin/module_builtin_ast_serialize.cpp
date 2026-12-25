@@ -2637,6 +2637,9 @@ namespace das {
         ser << expr->iterators << expr->iteratorsAka << expr->iteratorsAt << expr->iteratorsTupleExpansion << expr->iteratorsTags
             << expr->iteratorVariables << expr->sources << expr->body << expr->visibility
             << expr->allowIteratorOptimization << expr->canShadow << expr->annotations;
+        for ( size_t i = 0; i < expr->iteratorVariables.size() && i < expr->sources.size(); ++i ) {
+            expr->iteratorVariables[i]->loop_source = expr->sources[i];
+        }
     }
 
     void SerializeVisitor::preVisit ( ExprUnsafe * expr ) {
