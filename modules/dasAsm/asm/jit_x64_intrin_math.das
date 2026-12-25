@@ -597,9 +597,8 @@ def root_reciprocal(var f : JitFrame; expr : ExprCall const?) : bool {
 //! the floats of `d` rounded to whole numbers into xmm0, `d` kept:
 //! down for `mode` 1, up for 2, toward zero for 3. An SSE4 build of
 //! the runtime rounds with roundps; an SSE2 one converts to integers
-//! and back and steps by one where that went the wrong way, so a
-//! float out of the range of int comes back as the runtime's -2^31
-def private whole_lanes(var f : JitFrame; d : Reg; mode : int) {
+//! and back and steps by one where that went the wrong way
+def whole_lanes(var f : JitFrame; expr : ExprCall const?; d : Reg; mode : int) {
     assume a = f.prog.a
     if (f.prog.vecmath_sse >= 4) {
         a |> roundps(Reg.xmm0, d, 8 | mode)
@@ -607,16 +606,21 @@ def private whole_lanes(var f : JitFrame; d : Reg; mode : int) {
     }
     a |> sse(Sse.cvttps2dq, Reg.xmm0, d)
     a |> sse(Sse.cvtdq2ps, Reg.xmm0, Reg.xmm0)
-    return if (mode == 3)
-    if (mode == 1) {
-        a |> sse(Sse.movaps, Reg.xmm1, d)
-        a |> cmpps(Reg.xmm1, Reg.xmm0, 1)
-    } else {
-        a |> sse(Sse.movaps, Reg.xmm1, Reg.xmm0)
-        a |> cmpps(Reg.xmm1, d, 1)
+    if (mode != 3) {
+        a |> sse(Sse.movaps, Reg.xmm1, mode == 1 ? d : Reg.xmm0)
+        a |> cmpps(Reg.xmm1, mode == 1 ? Reg.xmm0 : d, 1)
+        one_where(f, Reg.xmm1)
+        a |> sse(mode == 1 ? Sse.subps : Sse.addps, Reg.xmm0, Reg.xmm1)
     }
-    one_where(f, Reg.xmm1)
-    a |> sse(mode == 1 ? Sse.subps : Sse.addps, Reg.xmm0, Reg.xmm1)
+    let fits = own(f, expr)
+    f->spread(fits, f->every(MAGNITUDE))
+    a |> sse(Sse.andps, fits, d)
+    f->spread(Reg.xmm1, f->every(0x4b000000u))
+    a |> cmpps(fits, Reg.xmm1, 1)
+    a |> sse(Sse.andps, Reg.xmm0, fits)
+    a |> sse(Sse.andnps, fits, d)
+    a |> sse(Sse.orps, Reg.xmm0, fits)
+    f->release_reg(fits)
 }
 
 //! the floats of `d` rounded half away from zero into xmm0, as the
@@ -625,7 +629,7 @@ def private whole_lanes(var f : JitFrame; d : Reg; mode : int) {
 //! value's, is at least a half. `d` is spent
 def private round_lanes(var f : JitFrame; expr : ExprCall const?; d : Reg) {
     assume a = f.prog.a
-    whole_lanes(f, d, 3)
+    whole_lanes(f, expr, d, 3)
     let sign = own(f, expr)
     a |> sse(Sse.movaps, sign, d)
     a |> pshift(Sse.psrld, sign, 31)
@@ -685,7 +689,7 @@ def rounding(var f : JitFrame; expr : ExprCall const?) : bool {
     } elif (s == MathShape.f64) {
         a |> roundsd(Reg.xmm0, d, 8 | mode_of(name))
     } else {
-        whole_lanes(f, d, mode_of(name))
+        whole_lanes(f, expr, d, mode_of(name))
     }
     if (name == "fract") {
         a |> sse(arith(Sse.subss, s), d, Reg.xmm0)

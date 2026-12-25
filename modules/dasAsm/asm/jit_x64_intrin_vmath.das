@@ -118,7 +118,6 @@ def sine_cosine(var f : JitFrame; expr : ExprCall const?) : bool {
     let x = own(f, expr, f->take(expr.arguments[0]))
     let q = own(f, expr)
     let h = own(f, expr)
-    let s = own(f, expr)
     a |> sse(Sse.movaps, Reg.xmm0, x)
     by(f, Sse.mulps, Reg.xmm0, 0x3f22f983u)
     a |> sse(Sse.movaps, h, x)
@@ -126,11 +125,9 @@ def sine_cosine(var f : JitFrame; expr : ExprCall const?) : bool {
     by(f, Sse.orps, h, 0x3f000000u)
     a |> sse(Sse.addps, Reg.xmm0, h)
     a |> sse(Sse.cvttps2dq, q, Reg.xmm0)
-    if (f.prog.vecmath_sse >= 4) {
-        a |> roundps(Reg.xmm0, Reg.xmm0, 11)
-    } else {
-        a |> sse(Sse.cvtdq2ps, Reg.xmm0, q)
-    }
+    a |> sse(Sse.movaps, h, Reg.xmm0)
+    whole_lanes(f, expr, h, 3)
+    let s = own(f, expr)
     let fused = f.prog.vecmath_fma
     if (fused) {
         for (part in fixed_array(0x3fc90fdau, 0x33a22169u)) {

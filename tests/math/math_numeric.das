@@ -184,3 +184,19 @@ def test_byte_vector_from_a_float(t : T?) {
     t |> equal(byte3(big, negative, 1.0), byte3(int(big), int(negative), 1))
     t |> equal(ubyte3(big, negative, 1.0), ubyte3(int(big), int(negative), 1))
 }
+
+[test(description = "floor, ceil, trunc and round of a float too large for an int give the float back")]
+def test_rounding_of_a_large_float(t : T?) {
+    for (x in [8388608.0, 3000000000.0, -3000000000.0, 1.0e20, -1.0e20]) {
+        t |> equal(floor(x), x)
+        t |> equal(ceil(x), x)
+        t |> equal(trunc(x), x)
+        t |> equal(round(x), x)
+        t |> equal(floor(float4(x)), float4(x))
+        t |> equal(ceil(float4(x)), float4(x))
+        t |> equal(trunc(float4(x)), float4(x))
+        t |> equal(round(float4(x)), float4(x))
+    }
+    var small = -1.5 // nolint:LINT003
+    t |> equal(int3(floor(small), ceil(small), trunc(small)), int3(-2, -1, -1))
+}
