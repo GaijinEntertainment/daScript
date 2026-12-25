@@ -57,3 +57,15 @@ def test_number_cast_is_interned(t : T?) {
     t |> equal(length(string(g_fresh_fraction)), 7)
     t |> equal(string_heap_bytes_allocated(), after_float, "the same text is interned once")
 }
+
+[test(description = "modify_data changes its own copy, the interned source keeps its text")]
+def test_modify_data_of_an_interned_string(t : T?) {
+    let source = build_string() $(var writer) {
+        writer |> write("hello world")
+    }
+    let modified = modify_data(source) $(var bytes) {
+        bytes[0] = 'J'u8
+    }
+    t |> equal(source, "hello world")
+    t |> equal(modified, "Jello world")
+}
