@@ -160,5 +160,20 @@ def test_lerp_mad_clamp(t : T?) {
     fake_numeric3(clamp)
 }
 
+[sideeffects, never_inline]
+def private all_distances(a, b) =>
+    float4(distance(a, b), distance_sq(a, b), inv_distance(a, b), inv_distance_sq(a, b))
 
+def private check_distances(t : T?; a, b; want : float) {
+    let got = all_distances(a, b)
+    t |> equal(got.xy, float2(want, want * want))
+    t |> success(abs(got.z - 1. / want) < 1e-6, "one over {want} is {got.z}")
+    t |> success(abs(got.w - 1. / (want * want)) < 1e-6, "one over the square of {want} is {got.w}")
+}
 
+[test(description = "distance and distance_sq of two float2, float3 and float4 whose distance is a whole number are that number and its square, and inv_distance and inv_distance_sq are one over them within 1e-6")]
+def test_distances(t : T?) {
+    check_distances(t, float2(1., 7.), float2(4., 3.), 5.)
+    check_distances(t, float3(1., 7., -2.), float3(3., 3., 2.), 6.)
+    check_distances(t, float4(1., 7., -2., 0.), float4(3., 3., 3., 6.), 9.)
+}

@@ -20,6 +20,9 @@ require llvm/daslib/llvm_jit_run
 require _llvm_cache_common
 require _spawn_common
 require _exe_test_common
+require asm/jit_x64
+require ../../dasAsm/tests/_vector_forms.das
+require ../../dasAsm/tests/_vector_values.das
 
 // The module cache's corruption self-heal, end to end and interpreter-only (no jit gate -
 // this runs in every dastest sweep): a damaged record resumes (skip + reparse in place,
@@ -895,5 +898,183 @@ def test_four_lanes_paired_for_another_target(t : T?) {
         let out = jit_dump(t, root, ["--jit-target={triple}", "--jit-compile-only"])
         var inscope sums <- [for (line in split(out, "\n")); line; where find(line, pairing) >= 0]
         t |> equal(length(sums), 2, "{triple}, of hadd and dot: {tail(out)}")
+    }
+}
+
+//! the LLVM math intrinsics x86-64 has no instruction for: each
+//! leaves the code generator as a call into the C library
+let private LIBRARY_MATH = ["sin", "cos", "tan", "exp", "exp2", "log", "log2", "pow", "sinh",
+                            "cosh", "tanh"]
+
+//! true for a line of optimized IR that is a call of a C or C++
+//! function, not of the code of a das one
+def private is_c_call(line : string) : bool {
+    return true if (find(line, " frem ") >= 0)
+    return false if (find(line, " call ") < 0 || find(line, " implementation\"(") >= 0)
+    let intrinsic = find(line, "@llvm.")
+    return true if (intrinsic < 0)
+    for (name in LIBRARY_MATH) {
+        return true if (find(line, "@llvm.{name}.") == intrinsic)
+    }
+    return false
+}
+
+enum private MadeBy {
+    not_in_dump
+    code_in_place
+    c_call
+}
+
+//! how the IR `dump` makes each of the `count` functions `f_0` and
+//! on. The code of a small one is inlined into the wrapper the
+//! interpreter calls, so both count
+def private forms_made(dump : string; count : int) : array<MadeBy> {
+    var res <- [for (_ in range(count)); MadeBy.not_in_dump]
+    var at = -1
+    for (line in split(dump, "\n")) {
+        if (line |> starts_with("define ")) {
+            let name = find(line, "`f_")
+            at = name >= 0 ? to_int(slice(line, name + 3)) : -1
+            if (at >= 0 && res[at] == MadeBy.not_in_dump) {
+                res[at] = MadeBy.code_in_place
+            }
+        } elif (at >= 0 && is_c_call(line)) {
+            res[at] = MadeBy.c_call
+        }
+    }
+    return <- res
+}
+
+[test(description = "every builtin function, every shift and every negation over numbers and vectors that the JIT of dasLLVM makes with a call of a C or C++ function is such a call under the JIT of dasAsm too, and one that either makes in place the other makes in place, both building for AVX2", timeout = 1200)]
+def test_both_jits_call_the_same_builtins(t : T?) {
+    let forms <- builtin_forms()
+    let source = forms_program(forms, false)
+    let root = path_join(test_temp_dir(), "builtin_forms.das")
+    fopen(root, "wb") $(f) {
+        fprint(f, "{source}[export]\ndef main \{\n    pass\n\}\n")
+    }
+    let made <- forms_made(jit_dump(t, root, x86_avx2_compile_only()), length(forms))
+    let features = jit_cpu_class_row(CpuClass.x86_avx2).features | CpuFeatures.avx
+    var calls = 0
+    with_program(t, source) $(program) {
+        simulate(program) $(ok; ctx; errors) {
+            t |> success(ok, "{errors}")
+            for (form, in_llvm, i in forms, made, count()) {
+                var fun = function_named(program, "f_{i}")
+                var prog = JitProgram(dump = true, features = features, win64 = false)
+                jit_globals(prog, *ctx)
+                t |> equal(jit_function(prog, fun), "", form.name)
+                //! the one address the code of such a function loads is of
+                //! a C++ function it calls
+                let in_asm = empty(prog.externs) ? MadeBy.code_in_place : MadeBy.c_call
+                t |> equal(in_asm, in_llvm, "{form.name}: dasAsm, then dasLLVM")
+                calls += in_asm == MadeBy.c_call ? 1 : 0
+            }
+        }
+    }
+    t |> success(calls > 100, "{calls} forms are C++ calls")
+}
+
+//! the lines a child prints that start with `VALUE `, of a run of
+//! `root` with `flags`
+def private values_printed(t : T?; root : string; flags : array<string>) : array<string> {
+    var args <- [das_exe(), "-no-module-cache"]
+    args |> push_from(flags)
+    args |> push(root)
+    var out = ""
+    let rc = run_and_capture(args, out, 600.0)
+    t |> equal(rc, 0, tail(out))
+    return <- [for (line in split(out, "\n")); strip(line); where line |> starts_with("VALUE ")]
+}
+
+//! the builtins that add the lanes of a float vector or products of
+//! them and answer a number
+let private LANE_SUMS = ["hadd", "dot", "length", "length_sq", "inv_length", "distance",
+                         "distance_sq", "inv_distance", "inv_distance_sq"]
+
+//! the constructors of the wide vectors of float, int and uint, the
+//! hashes of a number and the sums of lanes
+def private forms_made_in_place() : array<VectorForm> {
+    return <- [for (form in builtin_forms()); clone_to_move(form);
+               where(form.builtin == "hash" || find_index(LANE_SUMS, form.builtin) >= 0
+                   || (is_constructor(form) && form.builtin |> starts_with("v")))]
+}
+
+[test(description = "every constructor of a wide vector of float, int or uint, the hash of every number and every sum of the lanes of a float vector - hadd, dot and the length and distance families - give the interpreter's bits under the JIT of dasLLVM, for small numbers of both signs, numbers past the range of int and NaNs of half floats, and the hash of every 8-bit one", timeout = 1200)]
+def test_forms_made_in_place_as_the_interpreter(t : T?) {
+    let forms <- forms_made_in_place()
+    let count = length(forms)
+    let root = path_join(test_temp_dir(), "made_forms.das")
+    let values = "_vector_values.das"
+    t |> success(copy_file_result("{get_das_root()}/modules/dasAsm/tests/{values}",
+                                  path_join(test_temp_dir(), values), true) is value,
+                 "the values are beside the program")
+    fopen(root, "wb") $(f) {
+        fprint(f, forms_program(forms, true))
+        fprint(f, "[export]\ndef main \{\n    var got : array<uint64>\n")
+        fprint(f, "    got |> resize({count})\n")
+        fprint(f, "    var bytes = 0ul\n    for (i in range(256)) \{\n")
+        fprint(f, "        bytes = fold(fold(bytes, hash(int8(i))), hash(uint8(i)))\n    \}\n")
+        fprint(f, "    print(\"VALUE \{bytes\}\\n\")\n")
+        fprint(f, "    for (seed in range(SEEDS)) \{\n")
+        fprint(f, "        answers(seed, unsafe(addr(got[0])))\n")
+        fprint(f, "        for (g in got) \{\n            print(\"VALUE \{g\}\\n\")\n")
+        fprint(f, "        \}\n    \}\n\}\n")
+    }
+    let want <- values_printed(t, root, array<string>())
+    let got <- values_printed(t, root, ["-jit", "-jit-no-cache"])
+    t |> equal(length(want), 1 + SEEDS * count, "the interpreter answers for every form and seed")
+    t |> equal(length(got), length(want), "the JIT answers as many times")
+    for (g, w, i in got, want, count()) {
+        t |> equal(g, w, i == 0 ? "the hashes of the 8-bit numbers"
+            : "{forms[(i - 1) % count].name}, seed {(i - 1) / count}")
+    }
+}
+
+//! a program that prints the wide vectors of int and of uint made of
+//! numbers of any size and of a NaN: of a constant, of a variable,
+//! and of a vector of each. Out of range, a uint vector of a float
+//! one has no one answer: it is told only whether the constant's is
+//! the variable's
+def private any_number_program() : string {
+    let numbers = ["-5.0", "3.0e9", "-3.0e9", "5.0e9", "1.0e20", "-2147483648.0", "4294967040.0",
+        "7.75", "unsafe(reinterpret<float>(0x7fc00000))"]
+    return build_string() $(var w) {
+        w |> write("options gen2\noptions no_aot\n")
+        w |> write("[never_inline, sideeffects]\ndef variable(x : float) : float => x\n")
+        w |> write("def show(what : string; v) \{\n    print(\"VALUE \{what\} \{v\}\\n\")\n\}\n")
+        w |> write("[export]\ndef main \{\n")
+        for (x in numbers) {
+            for (n in fixed_array(8, 16)) {
+                for (made in ["vint{n}", "vuint{n}"]) {
+                    let of_floats = "{made}(vfloat{n}"
+                    let same = "{of_floats}({x})) == {of_floats}(variable({x})))"
+                    w |> write("    show(\"{made} {x}\", {made}({x}))\n")
+                    w |> write("    show(\"{made} {x}\", {made}(double({x})))\n")
+                    w |> write("    show(\"{made} {x}\", {made}(variable({x})))\n")
+                    w |> write("    show(\"{made} {x}\", {made}(double(variable({x}))))\n")
+                    w |> write("    show(\"{made} {x}\", {same})\n")
+                    if (starts_with(made, "vint") || x == "-5.0" || x == "3.0e9" || x == "7.75") {
+                        w |> write("    show(\"{made} {x}\", {of_floats}({x})))\n")
+                    }
+                }
+            }
+        }
+        w |> write("\}\n")
+    }
+}
+
+[test(description = "a wide vector of int or of uint made of a float, a double or a vector of floats that no lane holds, or of a NaN, is under the JIT of dasLLVM what the interpreter makes, for a constant and for a variable; a uint vector of a float one, which has its own answer past the range of uint, has the same one for both", timeout = 1200)]
+def test_wide_lanes_of_any_number(t : T?) {
+    let root = path_join(test_temp_dir(), "any_number.das")
+    fopen(root, "wb") $(f) {
+        fprint(f, any_number_program())
+    }
+    let want <- values_printed(t, root, array<string>())
+    let got <- values_printed(t, root, ["-jit", "-jit-no-cache"])
+    t |> success(length(want) > 200, "{length(want)} answers of the interpreter")
+    t |> equal(length(got), length(want), "the JIT answers as many times")
+    for (g, w in got, want) {
+        t |> equal(g, w)
     }
 }
