@@ -168,6 +168,9 @@ The pack instructions clamp, so a lane that keeps its low bits is masked before 
 unsigned lane that saturates is cut to the most the narrow lane holds. A signed one that saturates
 needs neither.
 
+A vector of three small lanes is put together in a register and stored to its slot at once: a read
+of 16 bytes waits for a shorter store under it to leave the store queue.
+
 ## The native entry {#native-entry}
 
 A compiled function has the interpreter's entry, which C++ calls with the context, an argument
