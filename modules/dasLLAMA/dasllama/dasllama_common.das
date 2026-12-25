@@ -20,6 +20,7 @@ require dasllama/dasllama_gpu_math
 require dasllama/dasllama_gemm_schema   // Q8_BLOCK_ELEMS / Q8_BLOCK_BYTES: the Q8_0 blob rows' block strides
 require dasllama/dasllama_gpu_knee   // the Vulkan short window's knee the runtime section applies
 require daslib/jobque_profile  // JOBQUE_PROFILING_ENABLED — the compile-time gate on prof_ticks/prof_add
+require dasllama/dasllama_cpu_deltanet   // DnRow, dn_chunk_room
 require dasllama/dasllama_kv_codec public  // the KV-cache codec families — kv_store_row/kv_load_row/kv_dot/kv_axpy dispatch into them
 require dasllama/dasllama_convert   // cvt_f32_to_f16/cvt_f16_to_f32 — the f16 rows (wscale plane + the f16 KV codec)
 require dasllama/dasllama_math_default  // registers the portable Q8·Q8 backend at [init] (the fallback everywhere)
@@ -585,6 +586,7 @@ struct BatchWorkspace {
     @scratch @do_not_delete lrow : array<float?>   // row i's sessions[i].logits base (the threaded scatter)
     @scratch @exact_size runs_b : array<KVRun>     // per-row physical runs, flattened rows × max-runs (flat rows: 1 each)
     @scratch nrun_b : array<int64>     // per-row run count
+    @scratch dn_rows : array<DnRow>    //! row i's deltanet state and room, in sessions[i]
 }
 
 typedef BatchDecodeOverrideFn = function<(t : Model; var ws : BatchWorkspace; var sessions : array<Session?>; nrows : int64) : bool>
@@ -6260,14 +6262,8 @@ def ple_in_dim(c : Config) : int64 => ple_n_heads(c) * c.ple_head_dim
 //! rows of the PLE conv's history ring: the deepest tap (taps - 1) x dilation back, plus the current row
 def ple_hist_rows(c : Config) : int64 => (c.ple_conv_kernel - 1l) * c.ple_ngram_size + 1l
 
-// Chunk length (CS) for the blocked (chunked) gated-deltanet prefill.
-let DN_CHUNK = 64l
-
-// Per-v-head workspace floats for the chunked deltanet prefill: eight CS x d_state panels
-// (q / kT / k_beta / v_beta / w / v_new / o / kgT), two CS x CS triangles (T, KQ), and three
-// per-chunk scalar rows (g cumsum, e^{gcum}, e^{g_last - gcum}).
-def dn_cws_head_size(c : Config) : int64 => (8l * DN_CHUNK * c.ssm_d_state
-    + 2l * DN_CHUNK * DN_CHUNK + 3l * DN_CHUNK)
+//! a v-head's room in the chunked deltanet prefill
+def dn_cws_head_size(c : Config) : int64 => dn_chunk_room(c.ssm_d_state)
 
 //! a session whose recurrent state lives on the card alone: a device-home session of a discrete home
 def dn_hostless(s : Session) : bool => !empty(s.dn_keys)

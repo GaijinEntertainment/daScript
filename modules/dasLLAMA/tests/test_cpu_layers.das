@@ -1,0 +1,207 @@
+options gen2
+options persistent_heap
+options stack = 524288
+options _dasllama_internal = true
+
+require dastest/testing_boost public
+require dasllama/dasllama_core   // with_dasllama_jobque
+require dasllama/dasllama_cpu_deltanet
+require _cpu_planes
+require math
+
+// The steps of a CPU driver's layers that are more than a multiply, over made-up weights, each against a plain loop. No model.
+
+def private noise(n : int64; salt : uint; size : float = 1.0) : array<float> =>
+    <- [for (i in range64(n)); size * (float(mix(uint(i) * 7u + salt) & 4095u) / 2048.0 - 1.0)]
+
+def private at(a : array<float>; i : int64 = 0l) : float const? => unsafe(addr<float const?>(a[i]))
+
+def private to(var a : array<float>; i : int64 = 0l) : float? => unsafe(addr(a[i]))
+
+let private NET = DnShape(key_heads = 2l, heads = 4l, ds = 32l, back = 3l, eps = 1.0e-6)
+
+//! made-up weights of a layer, and the projections of `n` rows
+struct private Net {
+    conv : array<float>
+    a : array<float>
+    dt : array<float>
+    norm : array<float>
+    qkv : array<float>
+    z : array<float>
+    beta : array<float>
+    g : array<float>
+    n : int64
+}
+
+def private net(n : int64; salt : uint) : Net {
+    let di = NET.heads * NET.ds
+    var m = Net(n = n, conv <- noise(dn_width(NET) * 4l, 1u, 0.5), a <- [for (h in range64(NET.heads)); -0.02 * float(h + 1l)], dt <- noise(NET.heads, 2u),
+        norm <- [for (v in noise(NET.ds, 3u, 0.3)); 1.0 + v], qkv <- noise(n * dn_width(NET), salt), z <- noise(n * di, salt + 1u, 2.0),
+        beta <- noise(n * NET.heads, salt + 2u), g <- noise(n * NET.heads, salt + 3u))
+    return <- m
+}
+
+def private weights(m : Net) : DnWeights => DnWeights(conv = at(m.conv), a = at(m.a), dt = at(m.dt), norm = at(m.norm))
+
+struct private OneStream {
+    hist : array<float>
+    state : array<float>
+    conv : array<float>
+    sk : array<float>
+}
+
+def private stream() : OneStream {
+    var s : OneStream
+    s.hist |> resize(NET.back * dn_width(NET))
+    s.state |> resize(NET.heads * NET.ds * NET.ds)
+    s.conv |> resize(dn_width(NET))
+    s.sk |> resize(NET.heads * NET.ds)
+    return <- s
+}
+
+def private row_of(var s : OneStream) : DnRow => DnRow(hist = to(s.hist), state = to(s.state), conv = to(s.conv), sk = to(s.sk))
+
+def private l2(a : array<float>; from, n : int64) : float {
+    var sum = 0.0
+    for (i in range64(n)) {
+        sum += a[from + i] * a[from + i]
+    }
+    return sqrt(sum)
+}
+
+//! the layer a row, a head and a sum at a time, from the first row: S = e^g S + k (v - k S e^g) beta, o = q S
+def private plain_net(m : Net; sigmoid_z : bool) : array<float> {
+    let ds = NET.ds
+    let kd = NET.key_heads * ds
+    let cd = dn_width(NET)
+    let di = NET.heads * ds
+    var s, c, out : array<float>
+    s |> resize(NET.heads * ds * ds)
+    c |> resize(cd)
+    out |> resize(m.n * di)
+    for (r in range64(m.n)) {
+        for (ch in range64(cd)) {
+            var sum = 0.0
+            for (k in range64(4l)) {
+                sum += r - 3l + k >= 0l ? m.qkv[(r - 3l + k) * cd + ch] * m.conv[ch * 4l + k] : 0.0
+            }
+            c[ch] = sum / (1.0 + exp(-sum))
+        }
+        for (h in range64(NET.heads)) {
+            let q = (h % 2l) * ds
+            let nq = l2(c, q, ds) * sqrt(float(ds))
+            let nk = l2(c, kd + q, ds)
+            let decay = exp(m.a[h] * log(1.0 + exp(m.g[r * NET.heads + h] + m.dt[h])))
+            let beta = 1.0 / (1.0 + exp(-m.beta[r * NET.heads + h]))
+            var inscope o <- [for (_ in range64(ds)); 0.0]
+            for (j in range64(ds)) {
+                var sk = 0.0
+                for (i in range64(ds)) {
+                    sk += c[kd + q + i] / nk * s[(h * ds + i) * ds + j] * decay
+                }
+                let delta = (c[2l * kd + h * ds + j] - sk) * beta
+                for (i in range64(ds)) {
+                    let v = s[(h * ds + i) * ds + j] * decay + c[kd + q + i] / nk * delta
+                    s[(h * ds + i) * ds + j] = v
+                    o[j] += c[q + i] / nq * v
+                }
+            }
+            let rms = sqrt(l2(o, 0l, ds) * l2(o, 0l, ds) / float(ds) + NET.eps)
+            for (j in range64(ds)) {
+                let z = m.z[(r * NET.heads + h) * ds + j]
+                out[(r * NET.heads + h) * ds + j] = o[j] / rms * m.norm[j] * (sigmoid_z ? 1.0 : z) / (1.0 + exp(-z))
+            }
+        }
+    }
+    return <- out
+}
+
+//! rows `r0` to `r1` of the net as a window over the stream; `caps` keeps states on the way
+def private window(d : DnShape; m : Net; var s : OneStream; r0, r1 : int64; var out : array<float>; caps : DnCaptures = DnCaptures()) {
+    let cd = dn_width(NET)
+    let di = NET.heads * NET.ds
+    let n = r1 - r0
+    var inscope conv, taps, room : array<float>
+    conv |> resize(n * cd)
+    taps |> resize(4l * cd)
+    room |> resize(NET.heads * dn_chunk_room(NET.ds))
+    dn_conv_window(d, weights(m), at(m.qkv, r0 * cd), at(s.hist), n, to(taps), to(conv), true)
+    dn_conv_hist_at(to(s.hist), at(m.qkv, r0 * cd), at(s.hist), n, cd, NET.back)
+    dn_scan_window(d, weights(m), to(s.state), at(conv), at(m.z, r0 * di), at(m.beta, r0 * NET.heads), at(m.g, r0 * NET.heads), n, to(room), to(out, r0 * di), true, caps)
+}
+
+[test(description = "a prompt through the deltanet a row at a time, in one window and in three, the last of two rows, gives what a plain loop does, and the same state; a state kept on the way is that of the rows up to there")]
+def test_cpu_deltanet(t : T?) {
+    with_dasllama_jobque() {
+        for (sigmoid_z in [false, true]) {
+            var d = NET
+            d.sigmoid_z = sigmoid_z
+            prompt_through(t, d)
+        }
+    }
+}
+
+def private prompt_through(t : T?; d : DnShape) {
+    let N = 150l
+    let di = NET.heads * NET.ds
+    var m <- net(N, 11u)
+    var inscope want <- plain_net(m, d.sigmoid_z)
+    var steps <- stream()
+    var got : array<float>
+    got |> resize(N * di)
+    var whole_out := got
+    var cut_out := got
+    var whole <- stream()
+    let kept <- stream()
+    let keep_at = fixed_array(90l)
+    unsafe {
+        let where_ = fixed_array(intptr(addr(kept.state[0])))
+        window(d, m, whole, 0l, N, whole_out, DnCaptures(n = 1l, rows = addr(keep_at[0]), states = addr(where_[0])))
+    }
+    var cut <- stream()
+    window(d, m, cut, 0l, 90l, cut_out)
+    near(t, kept.state, cut.state, NET.ds * NET.ds, 1.0e-5, "a head's state after 90 rows")
+    window(d, m, cut, 90l, N - 2l, cut_out)
+    window(d, m, cut, N - 2l, N, cut_out)
+    for (r in range64(N)) {
+        var row = row_of(steps)
+        dn_step(d, weights(m), unsafe(addr(row)), 1l, at(m.qkv, r * dn_width(NET)), to(m.z, r * di), to(m.beta, r * NET.heads), to(m.g, r * NET.heads), to(got, r * di))
+    }
+    near(t, got, want, di, 1.0e-3, "steps")
+    near(t, whole_out, want, di, 1.0e-3, "a window")
+    near(t, cut_out, want, di, 1.0e-3, "three windows")
+    near(t, whole.state, steps.state, NET.ds * NET.ds, 1.0e-4, "a head's state after the window")
+    near(t, cut.state, steps.state, NET.ds * NET.ds, 1.0e-4, "a head's state after the three")
+    same(t, whole.hist, steps.hist, "the last three rows, as the convolution keeps them")
+    same(t, cut.hist, steps.hist, "... and after the window of two")
+}
+
+[test(description = "a step of several streams gives each, bit for bit, what it gets alone, on a state of its own")]
+def test_cpu_deltanet_streams(t : T?) {
+    with_dasllama_jobque() {
+        let di = NET.heads * NET.ds
+        var alone, together : array<OneStream>
+        for (_ in range(3)) {
+            alone |> emplace(stream())
+            together |> emplace(stream())
+        }
+        for (turn in range(5)) {
+            var one <- net(3l, uint(turn) * 31u)
+            var all <- net(3l, uint(turn) * 31u)
+            var inscope a, b : array<float>
+            a |> resize(3l * di)
+            b |> resize(3l * di)
+            var inscope rows <- [for (s in together); row_of(s)]
+            dn_step(NET, weights(all), unsafe(addr(rows[0])), 3l, at(all.qkv), to(all.z), to(all.beta), to(all.g), to(b))
+            for (s, i in alone, range64(3l)) {
+                var row = row_of(s)
+                dn_step(NET, weights(one), unsafe(addr(row)), 1l, at(one.qkv, i * dn_width(NET)), to(one.z, i * di), to(one.beta, i * NET.heads), to(one.g, i * NET.heads), to(a, i * di))
+            }
+            same(t, b, a, "step {turn}")
+        }
+        for (a, b in alone, together) {
+            same(t, b.state, a.state, "a stream's state")
+            same(t, b.hist, a.hist, "a stream's last rows")
+        }
+    }
+}

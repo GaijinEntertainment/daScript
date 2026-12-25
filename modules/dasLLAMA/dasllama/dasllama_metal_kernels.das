@@ -23281,7 +23281,7 @@ class MetalDnPrep {
     }
 }
 
-//! The gated out-norm (dn_token_core's tail) on the template both homes stamp (`GkDnGate`): one simdgroup a (v-head, position),
+//! The gated out-norm (`dn_epilogue`) on the template both homes stamp (`GkDnGate`): one simdgroup a (v-head, position),
 //! eight a threadgroup; the inverse norm `rsqrt`
 [ |> template_struct_instance]
 class template MetalDnGateT : GkDnGate {
