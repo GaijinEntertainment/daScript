@@ -4943,7 +4943,7 @@ let private ALL_PROBE_BAR = 2.0e-2    //! half queries and weights against a dou
 //! stamp, its pieces joined here, against the attention in double over the same halves. The kernel assumes the matrix
 //! unit's lane layout, which is the device's; a box that lays the lanes out otherwise misses the bar and keeps the tile forms.
 [cold_path]
-def private attn_all_probe() : bool {   // nolint:STYLE038 - one reference attention beside the dispatch
+def attn_all_probe(var dev : MetalDevice?; var queue : MetalCommandQueue?; var pso_q, pso_all : MetalComputePipeline?) : bool {   // nolint:STYLE038 - one reference attention beside the dispatch
     let rows = ALL_PROBE_ROWS
     let nk = ALL_PROBE_KEYS + rows - 1
     let pieces = int(sq_tile_pieces(uint(nk)))
@@ -4952,19 +4952,19 @@ def private attn_all_probe() : bool {   // nolint:STYLE038 - one reference atten
     var qh <- probe_halves(rows * 2048, 0x1234567u, 0.0625)
     var qf <- [for (x in qh); float(x)]
     var routes <- [for (r in range(rows)); RouteAt(cap = int64(nk), cnt = int64(ALL_PROBE_KEYS + r))]
-    var bk = metal_buffer_from(g_dev, uint64(nk * 512), unsafe(addr<void?>(kh[0])))
-    var bv = metal_buffer_from(g_dev, uint64(nk * 512), unsafe(addr<void?>(vh[0])))
-    var bq = metal_buffer_from(g_dev, uint64(rows * 2048 * 4), unsafe(addr<void?>(qf[0])))
-    var brt = route_table_buffer(g_dev, routes)
-    var bqt = metal_new_buffer(g_dev, uint64(attn_all_q_halves(int64(rows), 1l, 8l) * 2l))
-    var bpart = metal_new_buffer(g_dev, uint64(rows * 16 * pieces * 132 * 4))
+    var bk = metal_buffer_from(dev, uint64(nk * 512), unsafe(addr<void?>(kh[0])))
+    var bv = metal_buffer_from(dev, uint64(nk * 512), unsafe(addr<void?>(vh[0])))
+    var bq = metal_buffer_from(dev, uint64(rows * 2048 * 4), unsafe(addr<void?>(qf[0])))
+    var brt = route_table_buffer(dev, routes)
+    var bqt = metal_new_buffer(dev, uint64(attn_all_q_halves(int64(rows), 1l, 8l) * 2l))
+    var bpart = metal_new_buffer(dev, uint64(rows * 16 * pieces * 132 * 4))
     var ka = SqAttnTileArgs(lay = 0u, layr = 0ul, kstride = 256u, nheads = 8u, kv_mul = 8u, hs = 256u, scale = 1.0, qstride = 2048u,
         keys = uint(nk), rows = uint(rows), qhs = 0u, gated = 0u, np = uint(pieces))
     var err = ""
     var ms = 0.0lf
-    let ran = with_compute_encoder_timed(g_queue, err, ms) $(enc) {
-        enc_attn_all_q_c(enc, bq, 0ul, bqt, ka, 8l, SQ_ALL_ROWS_TG)
-        enc_attn_all16_c(enc, bk, bv, bq, bpart, brt, 0ul, ka, bqt, int64(pieces), 1l, 1l)
+    let ran = with_compute_encoder_timed(queue, err, ms) $(enc) {
+        enc_attn_all_q_c_pso(enc, pso_q, bq, 0ul, bqt, ka, 8l, SQ_ALL_ROWS_TG)
+        enc_attn_all16_c_pso(enc, pso_all, bk, bv, bq, bpart, brt, 0ul, ka, bqt, int64(pieces), 1l, 1l)
     }
     var worst = 0.0
     if (ran) {
@@ -5024,7 +5024,7 @@ def private attn_all_probe() : bool {   // nolint:STYLE038 - one reference atten
     delete qf
     delete routes
     let good = ran && worst <= ALL_PROBE_BAR
-    to_log(good ? LOG_INFO : LOG_WARNING, "dasLLAMA metal decode: the all-queries attention's probe {good ? "passed" : "FAILED - the tile forms serve"} (worst relative difference {worst}{ran ? "" : ", dispatch: " + err})\n")
+    to_log(good ? LOG_INFO : LOG_WARNING, "dasLLAMA metal: the all-queries attention's probe {good ? "passed" : "FAILED - the tile forms serve"} (worst relative difference {worst}{ran ? "" : ", dispatch: " + err})\n")
     return good
 }
 
@@ -7373,7 +7373,7 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
     var all_ok = true
     g_pso_attn_all_q = compile_stamp(metal_sq_attn_all_q_msl, all_ok)
     g_pso_attn_all16 = compile_stamp(metal_sq_attn_all_msl, all_ok)
-    g_attn_all_ok = all_ok && g_pso_attn_all_q != null && g_pso_attn_all16 != null && attn_all_probe()
+    g_attn_all_ok = all_ok && g_pso_attn_all_q != null && g_pso_attn_all16 != null && attn_all_probe(g_dev, g_queue, g_pso_attn_all_q, g_pso_attn_all16)
     var qsa_ok = true
     g_pso_qsa_proj = compile_stamp(metal_qsa_proj_msl, qsa_ok)
     g_pso_qsa_key = compile_stamp(metal_qsa_key_msl, qsa_ok)
