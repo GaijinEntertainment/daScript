@@ -5282,6 +5282,10 @@ The AST_BOOST module provides high-level utilities for working with the AST. It 
 - `append_unroll` - Adds the plain unroll hint when count is zero or negative, otherwise adds unroll_count with the given count.
 - `append_vectorize` - Marks the loop with the vectorize hint.
 
+### Expression helpers
+
+- `remove_deref` - Removes the dereference around every read of the variable `varname` in the expression.
+
 ### Expression generation
 
 - `convert_to_expression` - Converts a runtime value of any supported type to an equivalent AST `ExpressionPtr` that would produce that value when compiled, using `typeinfo` for reflection.
@@ -8023,7 +8027,6 @@ The TEMPLATES_BOOST module extends template utilities with high-level macros for
 ### Expression helpers
 
 - `expression_at` - Force expression location, then return it.
-- `remove_deref` - Removes dereferences of the variable `varname` from the expression.
 - `visit_expression` - Visits the expression with the given visitor adapter.
 
 ### Expression generation

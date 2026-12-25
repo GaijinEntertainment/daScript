@@ -555,6 +555,7 @@ def document_module_ast_boost(_root : string) {
         group_by_regex("Collect carriers", mod, %regex~(collect_carrier_violation)$%%),
         group_by_regex("Queries", mod, %regex~(is.*|find.*|get.*|peel_distinct|root_generic|table_key_storage_base_type|need_rtti|explicit_rtti|no_bracket)%%),
         group_by_regex("Annotations", mod, %regex~(append.*|add.*)%%),
+        group_by_regex("Expression helpers", mod, %regex~(remove_deref)$%%),
         group_by_regex("Expression generation", mod, %regex~(override_method|panic_expr_as|make_static_assert_false|convert_to_expression)%%),
         group_by_regex("Visitors", mod, %regex~(visit.*|new_bracket_levels|delete_bracket_levels)%%),
         group_by_regex("Type generation", mod, %regex~(function_to_type|make_fixed_array_type)%%),
@@ -888,7 +889,7 @@ def document_module_templates_boost(_root : string) {
     var groups <- array<DocGroup>(
         group_by_regex("Template rules", mod, %regex~(kaboomVarField|replaceVariable|renameVariable|replaceType|replaceAnnotationArgument|replaceBlockArgument|replaceVarTag|replaceArgumentWithList|replaceVariableWithList|renameField|replaceStructWithTypeDecl|replaceTypeWithTypeDecl|renameCall)$%%),
         group_by_regex("Template application", mod, %regex~(apply_template|clone_and_rename_var|bind_block_argument)$%%),
-        group_by_regex("Expression helpers", mod, %regex~(remove_deref|visit_expression|expression_at)$%%),
+        group_by_regex("Expression helpers", mod, %regex~(visit_expression|expression_at)$%%),
         group_by_regex("Expression generation", mod, %regex~(make_expression_block)$%%),
         group_by_regex("Block helpers", mod, %regex~(unquote_block|move_unquote_block|push_block_list)$%%),
         group_by_regex("Global variable helpers", mod, %regex~(add_global_var|add_global_let|add_global_private_var|add_global_private_let)$%%),

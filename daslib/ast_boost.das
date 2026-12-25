@@ -1646,6 +1646,35 @@ def public find_temp_string_site(call : ExprCall?) : tuple<callee : Expression?;
     return (callee = call.arguments[0], keep_busy = keep_busy)
 }
 
+class private RemoveDerefVisitor : AstVisitor {
+    //! Visitor that removes dereferences of a specific variable.
+    vname : string //! Name of the variable to remove dereferences for.
+    def RemoveDerefVisitor(n : string) {
+        //! Creates visitor that removes dereferences of variable `n`.
+        vname = n
+    }
+    def override visitExprRef2Value(var expr : ExprRef2Value?) : Expression? {
+        //! Visits reference-to-value expression and removes dereference if it matches the variable name.
+        if (expr.subexpr.__rtti == "ExprVar"
+                && unsafe(reinterpret<ExprVar?>(expr.subexpr)).name == vname) {
+            return clone_expression(expr.subexpr)
+        }
+        return expr
+    }
+}
+
+def public remove_deref(varname : string; var expr : Expression?) {
+    //! Removes dereferences of the variable `varname` from the expression.
+    //! This is typically used when replacing 'workhorse' variable with constant.
+    var astVisitor = new RemoveDerefVisitor(varname)
+    make_visitor(*astVisitor) $(astVisitorAdapter) {
+        visit(expr, astVisitorAdapter)
+    }
+    unsafe {
+        delete astVisitor
+    }
+}
+
 class ExprBracketLevels : AstVisitor {
     //! Collects the expressions an infix emitter prints without brackets.
     //! Visit a program or a function with it, then ask `no_bracket`.
