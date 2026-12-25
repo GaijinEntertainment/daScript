@@ -680,3 +680,34 @@ def test_delete_nulls_the_lambda(t : T?) {
     t |> success(lam == null, "null in the caller")
     t |> success(delete_lambda_and_ask(lam), "a second delete does nothing")
 }
+
+[never_inline]
+def with_count(blk : block<(x : int) : void>) {
+    invoke(blk, 3)
+}
+
+def comprehension_total() : int {
+    var total = 0
+    with_count() $(x) {
+        var twice <- [for (e in range(x)); e * 2]
+        for (v in twice) {
+            total += v
+        }
+    }
+    return total
+}
+
+def comprehension_default_length() : int {
+    let tab : table<string; int>
+    var size = 0
+    with_count() $(x) {
+        size = tab?["a"] ?? length([for (e in range(x)); e])
+    }
+    return size
+}
+
+[test(description = "a comprehension inside a block reads that block's argument, as an initializer and as the default of a safe table lookup")]
+def test_comprehension_reads_block_argument(t : T?) {
+    t |> equal(comprehension_total(), 6)
+    t |> equal(comprehension_default_length(), 3)
+}
