@@ -101,6 +101,29 @@ proof cannot see through. So does a call with an argument that can itself reach 
 (`argumentMayCollect`): in `pick("kept {n}", collect_and_tail())` the first string is an evaluated
 argument while the second runs, which no collector sees, and the splice puts it in a local.
 
+## A splice beside a `finally` {#held-frame-slots}
+
+The stack allocator gives the slot of a dead local to a later one, so a caller pays for the largest
+of the bodies spliced into it, not for their sum. Under a block with a `finally` it keeps every slot
+apart, because that section may run before a later local is initialized. There each splice adds its
+locals to the frame for good. A `defer` makes such a block, and so does the collect
+`force_inscope_pod` puts at the end of a scope: under that policy a chain of macro functions fills
+most of the 16 KB stack a macro runs on before anything is spliced.
+
+So there the automatic tier takes small bodies only. `InlineCollect` marks a call it finds under a
+`finally` and adds up the slots of the locals earlier splices left there (`nodeSlotBytes`).
+`fitsHeldFrame` adds what this splice would bring - the locals of the body and of its arguments, the
+result, the return flag, the values the statement computes before the call, and the local that takes
+a rewritten `a && f()` - and leaves the call in place when the sum passes `AUTO_INLINE_HELD_BYTES`.
+A body grafted as an expression brings none. An `[inline]` call always splices, and so does the
+only invoke of a block literal, whose locals are in the caller's frame already. A literal invoked
+from several places is copied into each, so there every invoke brings the literal's locals.
+
+A block literal passed to the call lowers what the splice brings, to zero at the least: its own slot
+goes away. So a call like `get(tab, "k{i}") $(v) { ... }` brings nothing and splices whatever the
+frame holds. It has to: a callee that invokes a block may reach another string builder, so a key
+given to the call would be built on the string heap and not in the temporary buffer.
+
 ## Loops that may not end {#loops-that-may-not-end}
 
 A loop that never ends runs forever, whether or not its body has a side effect: the interpreter
