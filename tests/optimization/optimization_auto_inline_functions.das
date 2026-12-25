@@ -75,7 +75,7 @@ def private find_gt_once(src : array<int>; k : int) : int {
 def marked_off(a, b : int) : int => a + b
 
 def big_pure(a : int) : int {
-    // loop-free but far over the default 32-node budget: declines on cost
+    // loop-free but far over the default node budget: declines on cost
     var t = a
     t++
     t *= 3

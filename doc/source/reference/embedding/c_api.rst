@@ -353,7 +353,7 @@ Compilation policies
    * - ``DAS_POLICY_STRING_HEAP_SIZE_HINT``
      - Initial string heap size hint
    * - ``DAS_POLICY_AUTO_INLINE_COST``
-     - Node budget of a callee body the automatic inliner splices (default 32)
+     - Node budget of a callee body the automatic inliner splices (default 64)
    * - ``DAS_POLICY_MAX_UNRESERVED_SIZE``
      - A growing array resize past this byte size with no prior reserve panics
        (default 64 MB)
