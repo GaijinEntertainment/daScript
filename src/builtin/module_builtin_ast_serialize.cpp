@@ -696,9 +696,15 @@ namespace das {
         DAS_SER_PROFILE(*this, "Safebox");
         if ( writing ) {
             uint64_t size = box.unlocked_size(); *this << size;
+            das_hash_map<VT, uint64_t> places;
+            for ( auto & obj : box.each() ) places.emplace(obj, places.size());
+            vector<tuple<uint64_t, uint64_t, VT>> ordered;
             box.foreach_with_hash ([&](VT obj, uint64_t hash) {
-                *this << hash << obj;
+                auto place = places.find(obj);
+                ordered.emplace_back(place == places.end() ? places.size() : place->second, hash, obj);
             });
+            sort(ordered.begin(), ordered.end());
+            for ( auto & [place, hash, obj] : ordered ) *this << hash << obj;
             return *this;
         }
         uint64_t size = 0; *this << size;
