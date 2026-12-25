@@ -40,6 +40,10 @@ VECTORCALL VECMATH_FINLINE vec4i v_lduush(const unsigned short *m);
 //! load 64 bit from unaligned memory into .xy (.zw=0)
 VECTORCALL VECMATH_FINLINE vec4i v_ldui_half(const void *m);
 VECTORCALL VECMATH_FINLINE vec4f v_ldu_half(const void *m);
+//! load 64 bit from unaligned xy into .xy and 64 bit from unaligned zw into .zw
+VECTORCALL VECMATH_FINLINE vec4f v_ldu_halves(const void *xy, const void *zw);
+//! load 64 bit from unaligned memory into .xy and .zw
+VECTORCALL VECMATH_FINLINE vec4f v_ldu_half_xyxy(const void *m);
 
 //! load 8 floats (4 packed float2) from 16-byte aligned memory into SoA x/y;
 //! a single ld2 on NEON (e.g. an array of xy points or complex numbers)
@@ -121,6 +125,8 @@ VECTORCALL VECMATH_FINLINE void v_st(void *m, vec4f v);
 VECTORCALL VECMATH_FINLINE void v_stu(void *m, vec4f v);
 //! store low 64 bits of vector (.xy) to unaligned memory
 VECTORCALL VECMATH_FINLINE void v_stu_half(void *m, vec4f v);
+//! store .xy to unaligned xy and .zw to unaligned zw
+VECTORCALL VECMATH_FINLINE void v_stu_halves(void *xy, void *zw, vec4f v);
 
 //! interleaving stores, the inverse of v_ld_soa2/3/4: write SoA lanes back as packed
 //! float2/float3/float4 elements (single st2/st3/st4 on NEON); 16-byte aligned memory
@@ -232,7 +238,7 @@ VECTORCALL VECMATH_FINLINE vec4f v_cast_vec4f(vec4i a);
 //! convert to integer using round-to-zero mode
 VECTORCALL VECMATH_FINLINE vec4i v_cvti_vec4i(vec4f a);
 VECTORCALL VECMATH_FINLINE vec4i v_cvtu_vec4i(vec4f a);//truncates, like the cast. correct for [0, 1<<32); on negative - implementation defined
-//! truncates. out of range and NaN differ per platform (SSE wraps like the scalar cast, NEON saturates), as they do in C
+//! truncates. out of range and NaN differ per platform (SSE wraps like the scalar cast, NEON and wasm saturate), as they do in C
 VECTORCALL VECMATH_FINLINE vec4i v_cvtu_vec4i_ieee(vec4f a);
 VECTORCALL VECMATH_FINLINE vec4i v_cvt_vec4i(vec4f a){return v_cvti_vec4i(a);}
 //! convert to float
@@ -421,6 +427,11 @@ VECTORCALL VECMATH_FINLINE vec4i v_addi(vec4i a, vec4i b);
 VECTORCALL VECMATH_FINLINE vec4i v_subi(vec4i a, vec4i b);
 //! (a * b), signed integers. result is only correctly defined if both operands and result is within [-1<<31, 1<<31) range
 VECTORCALL VECMATH_FINLINE vec4i v_muli(vec4i a, vec4i b);
+//! low 32 bits of (a * b) in .x and .z only, .y and .w are unspecified. One pmuludq on SSE, for a chain where pmulld is too slow
+VECTORCALL VECMATH_FINLINE vec4i v_muli_xz(vec4i a, vec4i b);
+//! a with the sign of b applied: a if b > 0, -a if b < 0 (-INT_MIN wraps to INT_MIN).
+//! Not specified for b == 0 (psignd gives 0, the other backends a)
+VECTORCALL VECMATH_FINLINE vec4i v_signi_nz(vec4i a, vec4i b);
 
 //! 8x16-bit packed integer addition
 VECTORCALL VECMATH_FINLINE vec4i v_addi16(vec4i a, vec4i b);
@@ -434,6 +445,10 @@ VECTORCALL VECMATH_FINLINE vec4i v_mulhi16(vec4i a, vec4i b);
 VECTORCALL VECMATH_FINLINE vec4i v_madd_i16(vec4i a, vec4i b);
 //! broadcast int16 value to all 8 16-bit lanes within vec4i
 VECTORCALL VECMATH_FINLINE vec4i v_splatsi16(int v);
+//! shift right (signed integer, 16-bit lanes). bits is immediate value
+VECTORCALL VECMATH_FINLINE vec4i v_srai16(vec4i v, int bits);
+//! 8x16-bit a with the sign of b applied: a if b > 0, -a if b < 0 (-(-32768) wraps to -32768). Not specified for b == 0, as v_signi_nz
+VECTORCALL VECMATH_FINLINE vec4i v_signi16_nz(vec4i a, vec4i b);
 
 //! shift left (unsigned integer, 32-bit lanes). bits is immediate value
 VECTORCALL VECMATH_FINLINE vec4i v_slli(vec4i v, int bits);
@@ -798,6 +813,8 @@ VECTORCALL VECMATH_FINLINE bool v_test_xyzw_nan(vec4f a);
 VECTORCALL VECMATH_FINLINE bool v_test_xyz_nan(vec3f a);
 VECTORCALL VECMATH_FINLINE bool v_test_mat43_nan(mat44f m);
 VECTORCALL VECMATH_FINLINE bool v_test_mat44_nan(mat44f m);
+//! true when .xyz of all 4 columns are finite (no NaN, no Inf); .w is ignored
+VECTORCALL VECMATH_FINLINE bool v_test_mat43_finite(mat44f_cref m);
 //! check for finite value all selected components
 VECTORCALL VECMATH_FINLINE bool v_test_xyzw_finite(vec4f a);
 VECTORCALL VECMATH_FINLINE bool v_test_xyz_finite(vec3f a);
@@ -857,6 +874,16 @@ VECTORCALL VECMATH_FINLINE void v_mat44_ident_swapxz(mat44f &dest);
 VECTORCALL VECMATH_FINLINE void v_mat33_ident(mat33f &dest);
 //! identity matrix 4x4 with swapped X and Z columns
 VECTORCALL VECMATH_FINLINE void v_mat33_ident_swapxz(mat33f &dest);
+//! true when .xyz of all 4 columns equal the 4x3 identity exactly (float ==, so -0 passes);
+//! .w of the columns is ignored
+VECTORCALL VECMATH_FINLINE bool v_mat44_is_ident43(mat44f_cref m);
+//! true when .xyz of all 4 columns of a and b are equal (float ==, so -0 == 0 and NaN fails);
+//! .w of the columns is ignored
+VECTORCALL VECMATH_FINLINE bool v_mat44_is_equal43(mat44f_cref a, mat44f_cref b);
+//! true when .xyz of col0..col2 form an exact signed permutation: every element 0 or +-1 and one
+//! +-1 in each row and column (identity, axis-aligned rotations and reflections); NaN and Inf
+//! fail; .w of the columns and col3 are ignored
+VECTORCALL VECMATH_FINLINE bool v_mat44_is_signed_perm33(mat44f_cref m);
 
 //! make perspective matrix 4x4
 VECTORCALL VECMATH_FINLINE void v_mat44_make_persp_reverse(mat44f &dest, float wk, float hk, float zn, float zf);//zn - 1, zf - 0
@@ -986,6 +1013,30 @@ VECTORCALL VECMATH_FINLINE vec4f v_mat33_det(mat33f_cref m);
 VECTORCALL VECMATH_FINLINE vec4f v_mat44_max_scale43_sq(mat44f_cref tm);
 VECTORCALL VECMATH_FINLINE vec4f v_mat44_max_scale43(mat44f_cref tm);
 VECTORCALL VECMATH_FINLINE vec4f v_mat44_max_scale43_x(mat44f_cref tm);
+//! Gram matrix (m^T m) of three columns, held across lanes: diag = the squared column lengths,
+//! off = (c1.c2, c0.c2, c0.c1), each lane the off-diagonal outside its own row, the pairing
+//! v_mat33_gram_bound_x and a symmetric-3x3 determinant's mixed term want; thresholds and
+//! reductions over all three lanes do not care. Sums run (x + z) + y: on SSE4.1 without FMA the
+//! lanes equal v_dot3_x of the column pairs bit for bit. diag.w = 0; off.w is unspecified, so
+//! reduce off with a 3-lane form.
+VECTORCALL VECMATH_FINLINE void v_mat33_gram(vec3f &diag, vec3f &off, vec3f col0, vec3f col1, vec3f col2);
+//! .x = Gershgorin bound on the largest eigenvalue of the Gram matrix above, that is on the
+//! SQUARED spectral norm. Needs off in v_mat33_gram's lane order. Exact for an orthogonal basis,
+//! a few ULP under the true value at worst elsewhere; an overflowed lane reads inf, never NaN.
+VECTORCALL VECMATH_FINLINE vec4f v_mat33_gram_bound_x(vec3f diag, vec3f off);
+//! .x = largest singular value of columns 0..2: the real maximum stretch, shear included, where
+//! v_mat44_max_scale43_x takes the longest column and so under-reads a sheared basis. Needs a
+//! finite basis; under v_is_unsafe_divisor's threshold it falls back to the Frobenius cap 3s, which
+//! is 0 for an all-zero basis. Least accurate where the two largest singular values nearly
+//! coincide: the closed form's acos is steep there and float carries about 1e-4 relative, either
+//! way, so a caller that needs a strict upper bound scales the result up past that.
+VECTORCALL VECMATH_INLINE vec4f v_mat44_spectral_norm43_x(mat44f_cref tm);
+//! .x = an upper bound on the true largest singular value off the Gershgorin row sums of the Gram
+//! matrix, about a third cheaper than the closed form, whose 1e-4 lands either side of it. Never
+//! under the true norm bar a few ULP, exact for an orthonormal basis, measured up to 17% over
+//! elsewhere (the row sums allow sqrt(3), the 3s fallback 3x). For a conservative cull radius;
+//! needs a finite basis like the closed form.
+VECTORCALL VECMATH_FINLINE vec4f v_mat44_spectral_norm43_bound_x(mat44f_cref tm);
 //! .xyz = scales of 3 axes
 VECTORCALL VECMATH_FINLINE vec3f v_mat44_scale43_sq(mat44f_cref tm);
 //! apply scale from .xyz to 3 axes
@@ -1228,8 +1279,6 @@ VECTORCALL VECMATH_FINLINE bool v_test_segment_box_intersection(vec3f start, vec
 // both can be negative
 // ray intersects box if tmax >= max(ray.tmin, tmin) && tmin <= ray.tmax
 VECTORCALL VECMATH_INLINE  vec4f v_ray_box_intersect_dist(vec3f bmin, vec3f bmax, vec3f ray_origin, vec3f ray_dir, vec3f is_empty_box);
-//approximate distance to box intersection (uses v_rcp_est instead of 1/rayDir). A bit faster, v_rcp_est is good to ~22 bits
-VECTORCALL VECMATH_INLINE  vec4f v_ray_box_intersect_dist_est(vec3f bmin, vec3f bmax, vec3f ray_origin, vec3f ray_dir, vec3f is_empty_box);
 
 // return -1 if no intersection found, or box side index in [0; 5]
 // out_at_min and out_at_max in range [0.0; 1.0] set for closest and furthest intersections
@@ -1320,12 +1369,38 @@ VECTORCALL VECMATH_INLINE int v_is_visible_b(vec3f bmin, vec3f bmax, mat44f_cref
 // last parameter is squared radius!
 VECTORCALL VECMATH_INLINE int v_test_triangle_sphere_intersection(vec3f A, vec3f B, vec3f C, vec4f sph_c, vec4f sph_r2_x);
 
+//! returns triangle vs solid finite cylinder intersection, touching included. p0 and p1 are the
+//! axis ends (the cap centers), cyl_r2 the squared radius in every lane. A zero-length axis
+//! returns false
+// Warning - a near-degenerate triangle has no reliable plane, and an edge within ~1e-6 rad of the
+// axis is taken as exactly parallel, so results there can go either way
+VECTORCALL VECMATH_INLINE bool v_test_triangle_cylinder_intersection(vec3f v0, vec3f v1, vec3f v2, vec3f p0, vec3f p1,
+  vec4f cyl_r2);
+
+//! clips the capsule a-b of radius r (in every lane) against the triangle v0 v1 v2 with unit normal
+//! n, the same way as the scalar clipCapsuleTriangle of math/dag_capsuleTriangle.h but with the
+//! three edges in SIMD lanes. When the capsule penetrates deeper than md (in every lane, in/out),
+//! writes the deepest contact (cp1 on the capsule, cp2 on the triangle), the new negative depth
+//! into md and returns true
+VECTORCALL VECMATH_INLINE bool v_clip_capsule_triangle(vec3f a, vec3f b, vec4f r, vec3f v0, vec3f v1, vec3f v2, vec3f n,
+  vec3f &cp1, vec3f &cp2, vec4f &md);
+
+//! returns triangle vs box intersection: separating axis test on the 3 box normals,
+//! the triangle normal and the 9 edge x box axis cross products
+// Warning - a near-degenerate triangle has no reliable plane, so its result can go either way
+VECTORCALL VECMATH_INLINE bool v_test_triangle_box_intersection(vec3f v0, vec3f v1, vec3f v2, bbox3f box);
+
 //! gets perfect triangle bounding sphere center.
 // Warning - can work incorrectly on degenerative triangles (can produce nans)
 VECTORCALL VECMATH_INLINE vec3f v_triangle_bounding_sphere_center(vec3f p1, vec3f p2, vec3f p3);
 
 // check is point p inside triangle with vertices t1,t2,t3 in 2D space
 VECTORCALL VECMATH_INLINE bool v_is_point_in_triangle_2d(vec4f p, vec4f t1, vec4f t2, vec4f t3);
+
+//! returns triangle vs triangle intersection, touching included
+// Warning - a near-degenerate triangle has no reliable plane, so its result can go either way
+VECTORCALL VECMATH_INLINE bool v_test_triangle_triangle_intersection(vec3f v0, vec3f v1, vec3f v2, vec3f u0, vec3f u1,
+  vec3f u2);
 
 //
 // Quaternion math
@@ -1403,29 +1478,29 @@ VECTORCALL VECMATH_FINLINE vec4f v_cos_from_sin(vec4f s);
 VECTORCALL VECMATH_FINLINE vec4f v_sin_from_cos_x(vec4f c);
 VECTORCALL VECMATH_FINLINE vec4f v_cos_from_sin_x(vec4f s);
 
-//! compute sine and cosine for all components: for C={xyzw}  s.C = sin(a.C); c.C = cos(a.C);
+//! compute sine and cosine for all components: for C={xyzw}  s.C = sin(a.C); c.C = cos(a.C); max abs error 1.3e-7 for |a| < 1e4
 VECTORCALL VECMATH_FINLINE void v_sincos(vec4f a, vec4f& s, vec4f& c);
 
-//! compute sine and cosine for .x: s.x = sin(a.x); c.x = cos(a.x);
+//! compute sine and cosine for .x: s.x = sin(a.x); c.x = cos(a.x); max abs error 1.3e-7 for |a| < 1e4
 VECTORCALL VECMATH_FINLINE void v_sincos_x(vec4f a, vec4f& s, vec4f& c);
 
 //! compute sine, cosine, tangent or arc for all components
 VECTORCALL VECMATH_FINLINE vec4f v_sin(vec4f a);
 VECTORCALL VECMATH_FINLINE vec4f v_cos(vec4f a);
 VECTORCALL VECMATH_FINLINE vec4f v_tan(vec4f a);
-VECTORCALL VECMATH_FINLINE vec4f v_asin(vec4f a);
-VECTORCALL VECMATH_FINLINE vec4f v_acos(vec4f a);
+VECTORCALL VECMATH_FINLINE vec4f v_asin(vec4f a); // max 0.7 ulp on [-1;1], NaN outside
+VECTORCALL VECMATH_FINLINE vec4f v_acos(vec4f a); // max 0.79 ulp on [-1;1], NaN outside
 VECTORCALL VECMATH_FINLINE vec4f v_atan(vec4f a);
-VECTORCALL VECMATH_FINLINE vec4f v_atan2(vec4f x, vec4f y); // handles +-(0;0) like libc
+VECTORCALL VECMATH_FINLINE vec4f v_atan2(vec4f y, vec4f x); // normal or zero inputs, +-0 as libc; |error| < 3e-7
 
 //! compute sine, cosine, tangent or arc for .x component
 VECTORCALL VECMATH_FINLINE vec4f v_sin_x(vec4f a);
 VECTORCALL VECMATH_FINLINE vec4f v_cos_x(vec4f a);
 VECTORCALL VECMATH_FINLINE vec4f v_tan_x(vec4f a);
 VECTORCALL VECMATH_FINLINE vec4f v_asin_x(vec4f a);
-VECTORCALL VECMATH_FINLINE vec4f v_acos_x(vec4f a);
+VECTORCALL VECMATH_FINLINE vec4f v_acos_x(vec4f a); // in double, max 0.5 ulp: can differ from v_acos
 VECTORCALL VECMATH_FINLINE vec4f v_atan_x(vec4f a);
-VECTORCALL VECMATH_FINLINE vec4f v_atan2_x(vec4f x, vec4f y);
+VECTORCALL VECMATH_FINLINE vec4f v_atan2_x(vec4f y, vec4f x);
 
 //! safe asin/acos by angle clamping to [-1;1]
 VECTORCALL VECMATH_FINLINE vec4f v_safe_asin(vec4f ang);
@@ -1433,14 +1508,12 @@ VECTORCALL VECMATH_FINLINE vec4f v_safe_acos(vec4f ang);
 VECTORCALL VECMATH_FINLINE vec4f v_safe_asin_x(vec4f ang);
 VECTORCALL VECMATH_FINLINE vec4f v_safe_acos_x(vec4f ang);
 
-// compute approximate atan |error| is < 0.00045
-VECTORCALL VECMATH_FINLINE vec4f v_atan_est(vec4f x);  // any x
+VECTORCALL VECMATH_FINLINE vec4f v_atan_est(vec4f x); // any x; |error| < 7e-6
+VECTORCALL VECMATH_FINLINE vec4f v_asin_est(vec4f a); // max 2.4 ulp on [-1;1], NaN outside
+VECTORCALL VECMATH_FINLINE vec4f v_acos_est(vec4f a); // max 1.3 ulp on [-1;1], NaN outside
 
-// compute approximate atan2 |error| is < 0.0004
-// ~40% faster then v_atan2
-// NOTE: does not handle any of the following inputs:
-// (+0, +0), (+0, -0), (-0, +0), (-0, -0)
-VECTORCALL VECMATH_INLINE  vec4f v_atan2_est(vec4f y, vec4f x);
+// |error| < 7e-6 when max(|x|,|y|) is in [1e-33, 1.7e38] or 0, +-0 as libc
+VECTORCALL VECMATH_FINLINE vec4f v_atan2_est(vec4f y, vec4f x);
 
 //exp,log, pow
 VECTORCALL VECMATH_INLINE  vec4f v_exp2_est(vec4f x);

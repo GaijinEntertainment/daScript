@@ -27,8 +27,8 @@ standalone, dependency-free version of those headers.
 
 - C++11 or later.
 - An x86 target with at least SSE2, an AArch64 (ARMv8) target with NEON, or a
-  WebAssembly target built with `-msimd128` (add `-mrelaxed-simd` for a fused
-  `v_madd`; an engine without the relaxed-SIMD proposal then refuses the module);
+  WebAssembly target built with `-msimd128` (add `-mrelaxed-simd` to let the wasm
+  runtime fuse `v_madd`; a runtime without relaxed SIMD then refuses the module);
   any other target (Cortex-M, RISC-V without V, ...) uses the scalar backend,
   selected automatically or forced with `_TARGET_SIMD_SCALAR=1`.
 - MSVC, Clang, or GCC.
@@ -158,6 +158,8 @@ void updateTurret(Turret &t, vec3f target, float turnFrac)
 - `_est` - fast hardware estimate refined toward useful precision.
 - `_unprecise` - raw hardware estimate; fastest, least precise.
 - `_safe` - tolerates edge inputs such as zero divisors.
+- `_xz` - result defined in `.x` and `.z` only (`v_muli_xz`).
+- `_nz` - result not specified in a lane where the sign operand is zero (`v_signi_nz`).
 - `v_ld` / `v_st` are aligned; `v_ldu` / `v_stu` are unaligned; a trailing `i` is
   the integer variant.
 - `v_cast_*` reinterprets the bits (free); `v_cvt_*` converts the value
@@ -174,6 +176,8 @@ void updateTurret(Turret &t, vec3f target, float turnFrac)
 | `dag_vecMath_neon.h` | NEON (AArch64) implementation |
 | `dag_vecMath_common.h` | Portable implementations built on the core intrinsics |
 | `dag_vecMath_trig.h` | Polynomial sin / cos / tan / atan / asin / acos approximations |
+| `dag_vecMath_acos.h` | asin / acos internals that `dag_vecMath_trig.h` includes |
+| `dag_vecMath_ieee.h` | `vecmath_ieee` add / sub / mul / div / madd / nmsub that fast math does not reassociate |
 
 ## License
 

@@ -18,7 +18,15 @@
   #endif
 #endif
 
+// <immintrin.h> declares every x86 intrinsic down to the AVX512 family; clang parses it in about
+// 90ms per translation unit against 16ms for the <smmintrin.h> an SSE4.1 target needs, MSVC in
+// about a fifth of that. Take it only where the target compiles an intrinsic above SSE4.1; F16C
+// lives in dag_vecMath_fc16.h so a plain SSE4.1 build never pulls the umbrella just for it.
+#if defined(__AVX__) || defined(__AVX2__) || defined(__AVX512F__) || defined(__FMA__) || defined(__F16C__)
 #include <immintrin.h>
+#else
+#include <smmintrin.h>
+#endif
 
 #ifdef _MSC_VER
   #pragma warning(push)
@@ -36,7 +44,9 @@
 VECTORCALL VECMATH_FINLINE vec4f v_zero() { return _mm_setzero_ps(); }
 VECTORCALL VECMATH_FINLINE vec4i v_zeroi() { return _mm_setzero_si128(); }
 VECTORCALL VECMATH_FINLINE vec4f v_set_all_bits() { return v_cast_vec4f(v_set_all_bitsi()); }
-VECTORCALL VECMATH_FINLINE vec4i v_set_all_bitsi() { vec4i u = _mm_undefined_si128(); return v_cmp_eqi(u, u); }
+// comparing zero with itself, not _mm_undefined_si128: same instruction out of both compilers
+// (clang pcmpeqd, MSVC a constant load), and it does not drag in the umbrella intrinsic header
+VECTORCALL VECMATH_FINLINE vec4i v_set_all_bitsi() { vec4i z = v_zeroi(); return v_cmp_eqi(z, z); }
 VECTORCALL VECMATH_FINLINE vec4f v_msbit() { return (const vec4f&)V_CI_SIGN_MASK; }
 VECTORCALL VECMATH_FINLINE vec4f v_splats(float a) {return _mm_set1_ps(a);}//_mm_set_ps1(a) is slower...
 VECTORCALL VECMATH_FINLINE vec4i v_splatsi(int a) {return _mm_set1_epi32(a);}
@@ -207,12 +217,14 @@ VECTORCALL VECMATH_FINLINE vec4i v_lduush(const unsigned short *m)
 
 VECTORCALL VECMATH_FINLINE vec4i v_ldui_half(const void *m) { return _mm_loadl_epi64((__m128i const*)m); }
 VECTORCALL VECMATH_FINLINE vec4f v_ldu_half(const void *m) { return v_cast_vec4f(v_ldui_half(m)); }
+VECTORCALL VECMATH_FINLINE vec4f v_ldu_halves(const void *xy, const void *zw)
+{
+  return _mm_loadh_pi(v_ldu_half(xy), (__m64 const*)zw);
+}
 VECMATH_FINLINE void v_prefetch(const void *m) { _mm_prefetch((const char *)m, _MM_HINT_T0); }
 
 VECTORCALL VECMATH_FINLINE vec4i v_cvt_lo_ush_vec4i(vec4i a) { return _mm_unpacklo_epi16(a, _mm_setzero_si128()); }
 VECTORCALL VECMATH_FINLINE vec4i v_cvt_hi_ush_vec4i(vec4i a) { return _mm_unpackhi_epi16(a, _mm_setzero_si128()); }
-VECTORCALL VECMATH_FINLINE vec4i
-  v_cvt_lo_ssh_vec4i(vec4i a) { vec4i sx = _mm_cmplt_epi16(a, _mm_setzero_si128()); return _mm_unpacklo_epi16(a, sx); }
 VECTORCALL VECMATH_FINLINE vec4i
   v_cvt_hi_ssh_vec4i(vec4i a) { vec4i sx = _mm_cmplt_epi16(a, _mm_setzero_si128()); return _mm_unpackhi_epi16(a, sx); }
 
@@ -255,9 +267,11 @@ VECTORCALL VECMATH_FINLINE vec4f v_make_vec3f(vec4f x, vec4f y, vec4f z)
 #if _TARGET_SIMD_SSE >=3
 VECTORCALL VECMATH_FINLINE vec4f v_perm_xxzz(vec4f b){ return _mm_moveldup_ps(b); }
 VECTORCALL VECMATH_FINLINE vec4f v_perm_xyxy(vec4f b){ return _mm_castpd_ps(_mm_movedup_pd(_mm_castps_pd(b))); }
+VECTORCALL VECMATH_FINLINE vec4f v_ldu_half_xyxy(const void *m) { return _mm_castpd_ps(_mm_loaddup_pd((double const*)m)); }
 #else
 VECTORCALL VECMATH_FINLINE vec4f v_perm_xxzz(vec4f b){ return V_SHUFFLE_FWD(b, 0,0, 2,2); }
 VECTORCALL VECMATH_FINLINE vec4f v_perm_xyxy(vec4f b){ return V_SHUFFLE_FWD(b, 0,1, 0,1); }
+VECTORCALL VECMATH_FINLINE vec4f v_ldu_half_xyxy(const void *m) { return _mm_castpd_ps(_mm_load1_pd((double const*)m)); }
 #endif
 VECTORCALL VECMATH_FINLINE vec4f v_perm_wwyy(vec4f b){ return V_SHUFFLE_FWD(b, 3,3, 1,1); }
 VECTORCALL VECMATH_FINLINE vec4f v_perm_yyww(vec4f b){ return V_SHUFFLE_FWD(b, 1,1, 3,3); }
@@ -288,6 +302,11 @@ VECTORCALL VECMATH_FINLINE void v_sti(void *m, vec4i v) { _mm_store_si128((__m12
 VECTORCALL VECMATH_FINLINE void v_stui(void *m, vec4i v) { _mm_storeu_si128((__m128i*)m, v); }
 VECTORCALL VECMATH_FINLINE void v_stui_half(void *m, vec4i v) { _mm_storel_epi64((__m128i*)m, v); }
 VECTORCALL VECMATH_FINLINE void v_stu_half(void *m, vec4f v) { _mm_storel_epi64((__m128i*)m, _mm_castps_si128(v)); }
+VECTORCALL VECMATH_FINLINE void v_stu_halves(void *xy, void *zw, vec4f v)
+{
+  _mm_storel_pi((__m64*)xy, v);
+  _mm_storeh_pi((__m64*)zw, v);
+}
 VECTORCALL VECMATH_FINLINE void v_stu_p3(float *p3, vec3f v) { _mm_storel_pi((__m64*)p3, v); p3[2] = v_extract_z(v); } //-V1032
 VECTORCALL VECMATH_FINLINE void v_stui_p3(int *p3, vec4i v) { _mm_storel_epi64((__m128i*)p3, v); p3[2] = v_extract_zi(v); } //-V1032
 
@@ -522,7 +541,10 @@ VECTORCALL VECMATH_FINLINE vec4i v_seli(vec4i a, vec4i b, vec4i c)
 {
   return _mm_castps_si128(_mm_blendv_ps(_mm_castsi128_ps(a), _mm_castsi128_ps(b), _mm_castsi128_ps(c)));
 }
+VECTORCALL VECMATH_FINLINE vec4i v_cvt_lo_ssh_vec4i(vec4i a) { return _mm_cvtepi16_epi32(a); }
 #else
+VECTORCALL VECMATH_FINLINE vec4i
+  v_cvt_lo_ssh_vec4i(vec4i a) { vec4i sx = _mm_cmplt_epi16(a, _mm_setzero_si128()); return _mm_unpacklo_epi16(a, sx); }
 VECTORCALL VECMATH_FINLINE vec4i v_cvt_floori(vec4f a) {return sse2_cvt_floori(a);}
 VECTORCALL VECMATH_FINLINE vec4i v_cvt_ceili(vec4f a) {return sse2_cvt_ceili(a);}
 VECTORCALL VECMATH_FINLINE vec4i v_cvt_trunci(vec4f a) { return v_cvti_vec4i(a); }
@@ -589,6 +611,7 @@ VECTORCALL VECMATH_FINLINE vec4i v_muli16(vec4i a, vec4i b) { return _mm_mullo_e
 VECTORCALL VECMATH_FINLINE vec4i v_mulhi16(vec4i a, vec4i b) { return _mm_mulhi_epi16(a, b); }
 VECTORCALL VECMATH_FINLINE vec4i v_madd_i16(vec4i a, vec4i b) { return _mm_madd_epi16(a, b); }
 VECTORCALL VECMATH_FINLINE vec4i v_splatsi16(int v) { return _mm_set1_epi16((int16_t)v); }
+VECTORCALL VECMATH_FINLINE vec4i v_srai16(vec4i v, int bits) { return _mm_srai_epi16(v, bits); }
 VECTORCALL VECMATH_FINLINE vec4i v_interleave_lo_i8(vec4i a, vec4i b) { return _mm_unpacklo_epi8(a, b); }
 VECTORCALL VECMATH_FINLINE vec4i v_interleave_hi_i8(vec4i a, vec4i b) { return _mm_unpackhi_epi8(a, b); }
 VECTORCALL VECMATH_FINLINE vec4i v_interleave_lo_i16(vec4i a, vec4i b) { return _mm_unpacklo_epi16(a, b); }
@@ -695,11 +718,24 @@ VECTORCALL VECMATH_FINLINE vec4i sse4_muli(vec4i a, vec4i b) { return sse2_muli(
 VECTORCALL VECMATH_FINLINE vec4i v_packus(vec4i a, vec4i b) { return sse4_packus(a, b); }
 VECTORCALL VECMATH_FINLINE vec4i v_packus(vec4i a) { return sse4_packus(a); }
 VECTORCALL VECMATH_FINLINE vec4i v_muli(vec4i a, vec4i b) { return sse4_muli(a,b); }
+VECTORCALL VECMATH_FINLINE vec4i v_signi_nz(vec4i a, vec4i b) { return _mm_sign_epi32(a, b); }
+VECTORCALL VECMATH_FINLINE vec4i v_signi16_nz(vec4i a, vec4i b) { return _mm_sign_epi16(a, b); }
 #else
+VECTORCALL VECMATH_FINLINE vec4i v_signi_nz(vec4i a, vec4i b)
+{
+  __m128i m = _mm_srai_epi32(b, 31);
+  return _mm_sub_epi32(_mm_xor_si128(a, m), m);
+}
+VECTORCALL VECMATH_FINLINE vec4i v_signi16_nz(vec4i a, vec4i b)
+{
+  __m128i m = _mm_srai_epi16(b, 15);
+  return _mm_sub_epi16(_mm_xor_si128(a, m), m);
+}
 VECTORCALL VECMATH_FINLINE vec4i v_packus(vec4i a, vec4i b) { return sse2_packus(a, b); }
 VECTORCALL VECMATH_FINLINE vec4i v_packus(vec4i a) { return sse2_packus(a); }
 VECTORCALL VECMATH_FINLINE vec4i v_muli(vec4i a, vec4i b) { return sse2_muli(a,b); }
 #endif
+VECTORCALL VECMATH_FINLINE vec4i v_muli_xz(vec4i a, vec4i b) { return _mm_mul_epu32(a, b); }
 
 VECTORCALL VECMATH_FINLINE vec4i v_packus16(vec4i a, vec4i b) { return _mm_packus_epi16(a,b); }
 VECTORCALL VECMATH_FINLINE vec4i v_packus16(vec4i a) { return _mm_packus_epi16(a,a); }
@@ -1342,38 +1378,12 @@ VECTORCALL VECMATH_FINLINE int v_test_vec_x_ge_0(vec3f v) { return v_test_vec_x_
 VECTORCALL VECMATH_FINLINE int v_test_vec_x_lt_0(vec3f v) { return v_test_vec_x_lt(v, v_zero()); }
 VECTORCALL VECMATH_FINLINE int v_test_vec_x_le_0(vec3f v) { return v_test_vec_x_le(v, v_zero()); }
 
-#if (!defined(_TARGET_HAS_FC16) && (_TARGET_PC_WIN || defined(__F16C__) || defined(__AVX2__))) || _TARGET_HAS_FC16
-
-// on _TARGET_PC_WIN v_fc16_* are optionally possible
-
 #if (defined(__F16C__) || defined(__AVX2__)) && !defined(_TARGET_HAS_FC16)
 #define _TARGET_HAS_FC16 1 // target should use v_fc16* intrinsics instead of emulation
 #endif
 
-VECTORCALL VECMATH_FINLINE vec4f v_fc16_half_to_float_lo(vec4i v)
-{
-  return _mm_cvtph_ps(v);
-}
-
-VECTORCALL VECMATH_FINLINE vec4i v_fc16_float_to_half_rtne_lo(vec4f v)
-{
-  return _mm_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT);
-}
-
-VECTORCALL VECMATH_FINLINE vec4i v_fc16_float_to_half_down_lo(vec4f v)
-{
-  return _mm_cvtps_ph(v, _MM_FROUND_TO_NEG_INF);
-}
-
-VECTORCALL VECMATH_FINLINE vec4i v_fc16_float_to_half_up_lo(vec4f v)
-{
-  return _mm_cvtps_ph(v, _MM_FROUND_TO_POS_INF);
-}
-
-VECTORCALL VECMATH_FINLINE vec4i v_fc16_float_to_half_trunc_lo(vec4f v)
-{
-  return _mm_cvtps_ph(v, _MM_FROUND_TO_ZERO);
-}
+#if _TARGET_HAS_FC16
+#include <vecmath/dag_vecMath_fc16.h>
 #endif
 
 #undef V_SHUFFLE

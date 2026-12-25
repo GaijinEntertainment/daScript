@@ -357,13 +357,13 @@ VECTORCALL VECMATH_FINLINE vec4d vd_insert_y(vec4d a, double y) { return vd_from
 VECTORCALL VECMATH_FINLINE vec4d vd_insert_z(vec4d a, double z) { return vd_from_halves(a.xy, VECMATH_WASM_D(wasm_f64x2_replace_lane(VECMATH_WASM_V(a.zw), 0, z))); }
 VECTORCALL VECMATH_FINLINE vec4d vd_insert_w(vec4d a, double w) { return vd_from_halves(a.xy, VECMATH_WASM_D(wasm_f64x2_replace_lane(VECMATH_WASM_V(a.zw), 1, w))); }
 
-VECTORCALL VECMATH_FINLINE vec4d vd_ld(const double *m)  { return vd_from_halves(VECMATH_WASM_D(wasm_v128_load(m)), VECMATH_WASM_D(wasm_v128_load(m + 2))); }
-VECTORCALL VECMATH_FINLINE vec4d vd_ldu(const double *m) { return vd_ld(m); }
+NO_ASAN_INLINE vec4d vd_ld(const double *m)  { return vd_from_halves(VECMATH_WASM_D(wasm_v128_load(m)), VECMATH_WASM_D(wasm_v128_load(m + 2))); }
+NO_ASAN_INLINE vec4d vd_ldu(const double *m) { return vd_ld(m); }
 VECTORCALL VECMATH_FINLINE void vd_st(double *m, vec4d a)  { wasm_v128_store(m, VECMATH_WASM_V(a.xy)); wasm_v128_store(m + 2, VECMATH_WASM_V(a.zw)); }
 VECTORCALL VECMATH_FINLINE void vd_stu(double *m, vec4d a) { vd_st(m, a); }
 
 // DPoint3 layout: 3 packed doubles. _safe reads exactly 3 (.w = 0); store writes exactly 3.
-VECTORCALL VECMATH_FINLINE vec4d vd_ldu_p3_safe(const double *m)
+NO_ASAN_INLINE vec4d vd_ldu_p3_safe(const double *m)
 {
   return vd_from_halves(VECMATH_WASM_D(wasm_v128_load(m)), VECMATH_WASM_D(wasm_v128_load64_zero(m + 2)));
 }
@@ -446,6 +446,7 @@ VECTORCALL VECMATH_FINLINE vec4d vd_dot3_x(vec4d a, vec4d b) { return vd_hadd3_x
 // r.x = ay*bz - az*by, r.y = az*bx - ax*bz, r.z = ax*by - ay*bx; .w unspecified
 VECTORCALL VECMATH_FINLINE vec4d vd_cross3(vec4d a, vec4d b)
 {
+#pragma clang fp contract(off) // a x a stays exactly zero
   vecmath_f64x2 ayz = __builtin_shufflevector(a.xy, a.zw, 1, 2), azx = __builtin_shufflevector(a.zw, a.xy, 0, 2);
   vecmath_f64x2 bzx = __builtin_shufflevector(b.zw, b.xy, 0, 2), byz = __builtin_shufflevector(b.xy, b.zw, 1, 2);
   vecmath_f64x2 r_lo = ayz * bzx - azx * byz;
@@ -556,7 +557,7 @@ VECMATH_FINLINE vec4d vd_cross3(vec4d a, vec4d b)
 // Same trade-off and the same sanitizer routing as v_ldu_p3 (see dag_vecMath_common.h).
 NO_ASAN_INLINE vec4d vd_ldu_p3(const double *m)
 {
-#if defined(DAGOR_TSAN_ENABLED) || defined(DAGOR_ASAN_ENABLED)
+#if defined(DAGOR_TSAN_ENABLED) || defined(DAGOR_ASAN_ENABLED) || defined(DAGOR_UBSAN_ENABLED)
   return vd_ldu_p3_safe(m);
 #else
   return vd_ldu(m);
