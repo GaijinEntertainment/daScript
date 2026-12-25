@@ -59,6 +59,29 @@ def test_baseline_class_reaches_uncached_jit(t : T?) {
         "the uncached JIT builds for the class, FMA included: {join(out, " | ")}")
 }
 
+[test(description = "under x86-base float4 sin reduces unfused, and the vector math tests hold", timeout = 1200)]
+def test_vector_math_under_x86_base(t : T?) {
+    if (!llvm_jit_enabled() || get_architecture_name() != "x86_64") {
+        t |> skip("the x86-base class needs an x86_64 host under the JIT")
+        return
+    }
+    let bin = get_host_binary()
+    let windows = get_platform_name() == "windows"
+    let baseEnv = windows ? "set DAS_JIT_BASELINE=x86-base&& " : "DAS_JIT_BASELINE=x86-base "
+    var out : array<string>
+    let rc = spawn_in_temp("{baseEnv}\"{bin}\" {NO_DLL_CACHE_JIT} \"{BASELINE_FMA_FIXTURE}\"", out)
+    t |> equal(rc, 0, "the fixture runs under x86-base: {join(out, " | ")}")
+    t |> success(has(out, "unfused"), "the JIT reduces unfused for the class: {join(out, " | ")}")
+    if (HOST_FAST_MATH) {
+        return
+    }
+    var run : array<string>
+    let math_tests = "{get_das_root()}/modules/dasLLVM/tests/llvm_vector_math.das"
+    let rcTests = spawn_in_temp("{baseEnv}\"{bin}\" {NO_DLL_CACHE_JIT} "
+        + "\"{get_das_root()}/dastest/dastest.das\" -- --test \"{math_tests}\"", run)
+    t |> equal(rcTests, 0, "the vector math tests pass under x86-base: {join(run, " | ")}")
+}
+
 [test(description = "a break inside a try arm of a loop whose recover arm can panic leaves the loop under -jit on a cold cache and again on the warm one", timeout = 1200)]
 def test_break_inside_a_try_arm_leaves_the_loop_under_jit(t : T?) {
     if (!llvm_jit_enabled()) {
