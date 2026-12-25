@@ -144,3 +144,23 @@ def test_any_empty_shortcut(t : T?) {
         tt |> equal(_fold(each(empty_arr).any()), false)
     }
 }
+
+[test(description = "a predicate given to count or long_count and a selector given to sum, min, max or average apply inside _fold, alone and after a where or a select")]
+def test_terminator_lambda(t : T?) {
+    t |> run("predicates") @(tt : T?) {
+        let arr <- [1, 2, 3, 4]
+        tt |> equal(_fold(arr._count(_ > 2)), 2)
+        tt |> equal(_fold(arr._long_count(_ > 3)), 1l)
+        tt |> equal(_fold(arr._where(_ > 1)._count(_ < 4)), 2)
+        tt |> equal(_fold(arr._select(_ * 10)._count(_ > 10)), 3)
+        tt |> equal(_fold(each(arr).take(3)._count(_ > 1)), 2)
+    }
+    t |> run("selectors") @(tt : T?) {
+        let arr <- [1, 2, 3, 4]
+        tt |> equal(_fold(arr |> sum($(x : int) => x * 10)), 100)
+        tt |> equal(_fold(arr |> min($(x : int) => -x)), -4)
+        tt |> equal(_fold(arr |> max($(x : int) => -x)), -1)
+        tt |> equal(_fold(arr |> average($(x : int) => x * 10)), 25.0lf)
+        tt |> equal(_fold(arr._where(_ > 2) |> sum($(x : int) => x * 10)), 70)
+    }
+}
