@@ -4921,6 +4921,7 @@ namespace das {
         }
         // global
         auto vars = findMatchingVar(expr->name, false);
+        if (vars.size() != 1) expr->type = nullptr;
         if (vars.size() == 1) {
             auto var = vars.back();
             if (var == globalVar) {
