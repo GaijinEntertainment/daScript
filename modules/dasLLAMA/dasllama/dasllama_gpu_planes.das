@@ -27,7 +27,7 @@ require math
 //!     if (!dev_image_stands(file, path, KIND)) { why = bake_dev_image(file, path, KIND) }     // the server's bake
 //!     why = serve_dev_image(file, path, KIND)                     // at load: the planes are the image's from here on
 //!
-//! `dev_image_bytes(file)` of card memory then hold it, and `dasllama_cuda_weight_image` or `dasllama_vulkan_weight_image` lands it.
+//! `dev_image_bytes(file, KIND.slab)` of card memory then hold it, and `dasllama_cuda_weight_image` or `dasllama_vulkan_weight_image` lands it.
 
 //! a weight plane, `d` rows of `n` values: its bytes from the start of the memory its layout is in
 struct DevPlane {
@@ -249,37 +249,54 @@ def join_dev_planes(planes : array<DevPlane>) : DevJoin {
 
 let private VERSION = 1ul           //!< bumped with any change to where a plane goes, or to a baked plane's bytes
 
-//! the image `f`'s planes are served from: past its head it is the card memory they stand in, byte for byte, its floats after the
-//! last slab
+//! the image `f`'s planes are served from: past its head it is the card memory they stand in, byte for byte, slabs of weights and
+//! then the floats. The planes `f` has `apart` come after all of it, laid out alike: without them the rest stands where it stood
 struct DevImage {
     file : ImageLayout
-    slabs : array<uint64>           //!< where each starts in card memory
-    floats : uint64                 //!< where the floats start
+    slabs : array<uint64>           //!< where each starts in card memory, those of floats among them
     bytes : uint64                  //!< of card memory
 }
 
 def lay_dev_image(f : WeightFile; most : uint64) : DevImage {
-    var inscope at <- lay_dev_planes([for (p in f.planes); (fmt = p.fmt, d = p.values / p.n, n = p.n); where !p.norm], most)
+    let all = long_length(f.planes)
+    let apart = min(f.apart, all)
     // an image laid out for other buffers is not this one, though the bytes may be as many
-    var lay = DevImage(file = ImageLayout(version = VERSION ^ ~most, bytes = image_line(IMAGE_HEAD + at.bytes)), slabs := at.slabs)
-    lay.floats = lay.file.bytes - IMAGE_HEAD
-    lay.file.planes |> reserve(length(f.planes))
+    var lay = DevImage(file = ImageLayout(version = VERSION ^ ~most, bytes = IMAGE_HEAD))
+    lay_part(lay, f, range64(0l, apart), most)
+    lay_part(lay, f, range64(apart, all), most)
+    lay.bytes = lay.file.bytes - IMAGE_HEAD
+    return <- lay
+}
+
+def private lay_part(var lay : DevImage; f : WeightFile; part : range64; most : uint64) {
+    let start = lay.file.bytes
+    var inscope at <- lay_dev_planes([for (i in part); (fmt = f.planes[i].fmt, d = f.planes[i].values / f.planes[i].n, n = f.planes[i].n); where !f.planes[i].norm], most)
+    lay.slabs |> reserve(long_length(lay.slabs) + long_length(at.slabs) + 1l)
+    if (at.bytes > 0ul) {
+        for (slab in at.slabs) {
+            lay.slabs |> push(start - IMAGE_HEAD + slab)
+        }
+    }
+    lay.file.bytes = image_line(start + at.bytes)
+    let floats = lay.file.bytes
     var nth = 0
-    for (p in f.planes) {
-        var to = p
+    lay.file.planes |> reserve(long_length(lay.file.planes) + part.y - part.x)
+    for (i in part) {
+        var to = f.planes[i]
         to.shard = 0
-        if (p.norm) {
+        if (to.norm) {
             to.off = lay.file.bytes
-            lay.file.bytes = image_line(lay.file.bytes + uint64(p.values) * 4ul)
+            lay.file.bytes = image_line(lay.file.bytes + uint64(to.values) * 4ul)
         } else {
-            to.off = IMAGE_HEAD + at.planes[nth].quants
-            to.scales = IMAGE_HEAD + at.planes[nth].scales
+            to.off = start + at.planes[nth].quants
+            to.scales = start + at.planes[nth].scales
             nth++
         }
         lay.file.planes |> push(to)
     }
-    lay.bytes = lay.file.bytes - IMAGE_HEAD
-    return <- lay
+    if (floats < lay.file.bytes) {
+        lay.slabs |> push(floats - IMAGE_HEAD)
+    }
 }
 
 def dev_image_stands(f : WeightFile; source : string; kind : ImageKind) : bool {
@@ -315,5 +332,8 @@ def serve_dev_image(var f : WeightFile; source : string; kind : ImageKind) : str
     return map_image(f, lay.file, source, kind)
 }
 
-//! the bytes a served file takes on the card
-def dev_image_bytes(f : WeightFile) : uint64 => f.shards[0].bytes - IMAGE_HEAD
+//! the bytes a served file's planes take on the card, in slabs of up to `most`: those it has `apart` only while it has them
+def dev_image_bytes(f : WeightFile; most : uint64 = ~0ul) : uint64 {
+    var inscope lay <- lay_dev_image(f, most)
+    return lay.bytes
+}

@@ -1037,7 +1037,7 @@ def private settle(var m : Qwen35Vulkan; how : LlmSettings) : string {
     why = missing_kernels(m)
     if (!empty(why)) return why
     let free = vul_plan_room()
-    let image = dev_image_bytes(m.file.weights)
+    let image = dev_image_bytes(m.file.weights, VUL_SLAB)
     if (image < free) {
         m.weights <- vul_image_room(m.file.weights, IMAGE)
     }

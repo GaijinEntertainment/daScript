@@ -43,6 +43,7 @@ struct MappedShard {
 struct WeightFile {
     shards : array<MappedShard>
     planes : array<FilePlane>
+    apart : int64               //!< the planes from this one on can be left out of a load, and an image for a card with memory of its own has them last; 0 = none
 }
 
 def unmap(var f : WeightFile) {

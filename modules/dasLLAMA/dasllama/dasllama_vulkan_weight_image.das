@@ -12,16 +12,14 @@ require dasllama/dasllama_vulkan_mul   // the weights' buffers
 //! A served file's weights on Vulkan: the image `dasllama_gpu_planes` bakes and maps is the buffers they stand in, one after another.
 //!
 //!     let KIND = ImageKind(family = "qwen35", home = "vulkan", version = 1ul, slab = VUL_SLAB)
-//!     var w <- vul_image_room(file, KIND)                         // no buffers = the card has not dev_image_bytes(file)
+//!     var w <- vul_image_room(file, KIND)                         // no buffers = the card has not dev_image_bytes(file, KIND.slab)
 //!     let q = vul_plane_at(file, w, y.q)                          // for `vul_mul`
 //!     land_vul_image(file, w)
 
-//! room for a served file's planes, a buffer for each slab and one for the floats; no buffers = the card has not that much
+//! room for a served file's planes, a buffer for each slab, of weights or of floats; no buffers = the card has not that much. Planes the
+//! file had `apart` and that were taken off it get none
 def vul_image_room(f : WeightFile; kind : ImageKind) : VulWeights {
     var inscope lay <- lay_dev_image(f, kind.slab)
-    if (lay.floats < lay.bytes) {
-        lay.slabs |> push(lay.floats)
-    }
     return <- vul_weights(lay.slabs, lay.bytes)
 }
 
