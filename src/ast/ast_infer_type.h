@@ -678,6 +678,7 @@ namespace das {
         bool verifyFinalizeFunc(const MatchingFunctions &fnList, const LineInfo &at) const;
 
         ExprWith *hasMatchingWith(const string &fieldName, bool *pending = nullptr) const;
+        TypeDecl *findErasedArgumentType(const string &name) const;
 
         // src/ast/ARCHITECTURE_STATIC_MEMBERS.md#static-member-dot
         Structure *findQualifiedClass(Expression *receiver) const;

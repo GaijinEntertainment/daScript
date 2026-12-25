@@ -1678,6 +1678,23 @@ namespace das {
         return count;
     }
 
+    static bool isTypeCarrier ( const Expression * expr ) {
+        if ( !expr->rtti_isLet() ) return false;
+        const auto & variables = static_cast<const ExprLet *>(expr)->variables;
+        if ( variables.size() != 1 || !variables[0]->generated ) return false;
+        const auto & name = variables[0]->name;
+        return name.compare(0, 7, "`alias`") == 0 || name.compare(0, 8, "`erased`") == 0;
+    }
+
+    // daslib/ARCHITECTURE_TEMPLATES.md#erased-argument
+    static void dropTypeCarriers ( Program * program ) {
+        for ( auto & fn : program->thisModule->functions.each() ) {
+            if ( !fn->fromGeneric || !fn->body || !fn->body->rtti_isBlock() ) continue;
+            auto & list = static_cast<ExprBlock *>(fn->body)->list;
+            list.erase(remove_if(list.begin(), list.end(), isTypeCarrier), list.end());
+        }
+    }
+
     static void inferModule ( const ProgramPtr & program, const string & fileName, const string & moduleName,
             const FileAccessPtr & access, TextWriter & logs, ModuleGroup & libGroup, const CodeOfPolicies & policies,
             ModuleCompileTimes & times ) {
@@ -1710,6 +1727,7 @@ namespace das {
             libGroup.compileTimes.infer += inferLegT;
         }
         if ( !program->failed() ) {
+            dropTypeCarriers(program.get());
             program->buildAccessFlags(logs);    // this is used by the lint pass
             if ( program->patchAnnotations() ) {
                 // A patchAnnotations() pass can both mutate the AST (astChanged) AND record a

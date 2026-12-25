@@ -19,6 +19,7 @@ require daslib/fio
 require math
 require dastest/check_cache
 require dastest/testing_support
+require daslib/templates
 
 // ===== Phase-1 fixture: data[i] = i*i, captured into the `square_spv : array<uint>` global =====
 var @ssbo @binding = 0 data : array<uint>
@@ -1354,6 +1355,50 @@ def userfn_inline {
     fdata[i] = acc[0] + acc[1] + uf_inl_outer(fdata[i])
 }
 
+struct UfTagHalf {}
+struct UfTagTwice {}
+[template(tag), spirv_inline, unused_argument(tag)]
+def private uf_tagged(tag : UfTagHalf; x : float) : float => x * 0.5f
+[template(tag), spirv_inline, unused_argument(tag)]
+def private uf_tagged(tag : UfTagTwice; x : auto(NT)) : NT => x * 2.0f
+
+// The static_if waits for a generic call, so the clone's body still
+// names the tag, or its alias, when [template] makes it.
+def private uf_positive(x : auto) => x > 0.0f
+[template(tag), spirv_inline, unused_argument(tag)]
+def private uf_sized(tag : auto; x : float) : float {
+    static_if (!typeinfo is_pointer(uf_positive(x))) {
+        return x * float(typeinfo sizeof(tag))
+    }
+}
+[template(tag), spirv_inline, unused_argument(tag)]
+def private uf_sized_exact(tag : float3; x : float) : float {
+    static_if (!typeinfo is_pointer(uf_positive(x))) {
+        return x * float(typeinfo sizeof(tag))
+    }
+}
+[template(tag), spirv_inline, unused_argument(tag)]
+def private uf_sized_alias(tag : auto(TT); x : float) : float {
+    static_if (!typeinfo is_pointer(uf_positive(x))) {
+        return x * float(typeinfo sizeof(type<TT>))
+    }
+}
+
+[compute_shader(local_size_x=64, name="userfn_template_spv"), marker(no_coverage)]
+def userfn_template {
+    let i = int(gl_GlobalInvocationID.x)
+    fdata[i] = uf_tagged(type<UfTagHalf>, fdata[i]) + uf_tagged(type<UfTagTwice>, fdata[i])
+}
+
+[compute_shader(local_size_x=64, name="userfn_template_named_spv"), marker(no_coverage)]
+def userfn_template_named {
+    let i = int(gl_GlobalInvocationID.x)
+    let by_generic = uf_sized(type<double>, fdata[i])
+    let by_exact = uf_sized_exact(type<float3>, fdata[i])
+    let by_alias = uf_sized_alias(type<float4>, fdata[i])
+    fdata[i] = by_generic + by_exact + by_alias
+}
+
 struct UfInlArgs {
     n : uint
     gain : float
@@ -1460,6 +1505,10 @@ def public userfn_inline_lazy_words : array<uint> => <- clone_to_move(userfn_inl
 def public userfn_words : array<uint> => clone_to_move(userfn_spv)
 
 def public userfn_inline_words : array<uint> => <- clone_to_move(userfn_inline_spv)
+
+def public userfn_template_words : array<uint> => <- clone_to_move(userfn_template_spv)
+
+def public userfn_template_named_words : array<uint> => <- clone_to_move(userfn_template_named_spv)
 
 def public userfn_ref_words : array<uint> => clone_to_move(userfn_ref_spv)
 

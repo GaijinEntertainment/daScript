@@ -1,4 +1,5 @@
 options gen2
+require daslib/match
 require daslib/templates
 require dastest/testing_boost public
 
@@ -116,16 +117,16 @@ def is_positive(x : auto) => x > 0
 [template(t), unused_argument(t)]
 def template_erased_facts(x : int; t : auto(TT)) : string {
     let made : typedecl(t)
-    let own = "{typeinfo typename(t)} {typeinfo is_const(t)} {typeinfo has_field<data>(t)}"
-    return "{own} {made.data == null} {boo(x, decltype(t))}"
+    let facts = "{typeinfo typename(t)} {typeinfo is_const(t)} {typeinfo has_field<data>(t)}"
+    return "{facts} {made.data == null} {boo(x, decltype(t))}"
 }
 
 [template(t), unused_argument(t)]
 def template_late_erased_facts(x : int; t : auto(TT)) : string {
     static_if (!typeinfo is_pointer(is_positive(x))) {
         let made : typedecl(t)
-        let own = "{typeinfo typename(t)} {typeinfo is_const(t)} {typeinfo has_field<data>(t)}"
-        return "{own} {made.data == null} {boo(x, decltype(t))}"
+        let facts = "{typeinfo typename(t)} {typeinfo is_const(t)} {typeinfo has_field<data>(t)}"
+        return "{facts} {made.data == null} {boo(x, decltype(t))}"
     }
     return "the static_if branch is not taken"
 }
@@ -154,14 +155,100 @@ def template_late_rebound_name(x : int; t : auto(TT)) : string {
             let squares <- [for (t in range(y)); t * t; where t > 1]
             return squares[0] + typeinfo sizeof(t)
         }
+        let as_alias = @@(y : int) : int { assume t = y + 5; return t; }
+        let as_alias_size = @@(y : int) : int { assume t = y + 5; return typeinfo sizeof(t); }
         let own = "{invoke(as_argument, x)} {invoke(as_local, x)} {invoke(as_tuple, x)}"
+        let aliased = "{invoke(as_alias, x)} {invoke(as_alias_size, x)}"
         let loops = "{invoke(as_iterator, x)} {invoke(as_comprehension, x)}"
-        return "{own} {loops} {typeinfo typename(t)}"
+        return "{own} {aliased} {loops} {typeinfo typename(t)}"
     }
     return "the static_if branch is not taken"
 }
 
 [test(description = "a lambda or a local function in a late static_if branch that declares its own variable with the name of an erased argument reads that variable, and only inside its scope")]
 def test_template_rebound_name_in_late_branch(t : T?) {
-    t |> equal(template_late_rebound_name(4, type<double>), "5 6 28 14 12 double const")
+    t |> equal(template_late_rebound_name(4, type<double>), "5 6 28 9 4 14 12 double const")
+}
+
+[template(t), unused_argument(t)]
+def template_late_match(x : int; t : auto(TT)) : string {
+    static_if (!typeinfo is_pointer(is_positive(x))) {
+        let bound = match (x) {
+            1 => "one"
+            t => "other {t}"
+        }
+        let named = match (x) {
+            1 => "one"
+            n => "{n} {typeinfo typename(t)}"
+        }
+        return "{bound}, {named}"
+    }
+    return "the static_if branch is not taken"
+}
+
+[test(description = "a match arm in a late static_if branch binds a name equal to an erased argument's name, and an arm that binds another name still sees the erased argument")]
+def test_template_match_in_late_branch(t : T?) {
+    t |> equal(template_late_match(4, type<double>), "other 4, 4 double const")
+}
+
+[template(t), unused_argument(t)]
+def template_late_repeated_alias(x : auto(TT); t : auto(TT)) : string {
+    static_if (!typeinfo is_pointer(is_positive(x))) {
+        return "{typeinfo typename(type<TT>)} {typeinfo typename(t)}"
+    }
+    return "the static_if branch is not taken"
+}
+
+[test(description = "an erased argument named in a late static_if branch does not take an alias over from a retained argument that binds it first")]
+def test_template_repeated_alias_in_late_branch(t : T?) {
+    t |> equal(template_late_repeated_alias(4, type<double>), "int const double const")
+}
+
+[template(t), unused_argument(t)]
+def template_late_second_name(x : int; t aka tag : auto(TT)) : string {
+    static_if (!typeinfo is_pointer(is_positive(x))) {
+        return "{typeinfo typename(t)} {typeinfo typename(tag)}"
+    }
+    return "the static_if branch is not taken"
+}
+
+[test(description = "both names of an erased argument declared with aka give its type in a late static_if branch")]
+def test_template_aka_name_in_late_branch(t : T?) {
+    t |> equal(template_late_second_name(4, type<double>), "double const double const")
+}
+
+let global_and_argument = 1
+
+[template(global_and_argument), unused_argument(global_and_argument)]
+def template_late_global_name(x : int; global_and_argument : auto(TT)) : string {
+    static_if (!typeinfo is_pointer(is_positive(x))) {
+        return "{typeinfo typename(global_and_argument)}"
+    }
+    return "the static_if branch is not taken"
+}
+
+[test(description = "an erased argument named in a late static_if branch hides a global of the same name")]
+def test_template_erased_argument_hides_global(t : T?) {
+    t |> equal(template_late_global_name(4, type<double>), "double const")
+    t |> equal(global_and_argument, 1)
+}
+
+struct FieldNamedTag {
+    tag : int
+}
+
+[template(tag), unused_argument(tag)]
+def template_late_with_field(x : int; tag : auto(TT)) : string {
+    static_if (!typeinfo is_pointer(is_positive(x))) {
+        let holder = FieldNamedTag(tag = x)
+        with (holder) {
+            return "{typeinfo typename(tag)} {holder.tag}"
+        }
+    }
+    return "the static_if branch is not taken"
+}
+
+[test(description = "an erased argument named in a late static_if branch hides a field of the same name that a with block opens")]
+def test_template_erased_argument_hides_with_field(t : T?) {
+    t |> equal(template_late_with_field(4, type<double>), "double const 4")
 }

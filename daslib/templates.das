@@ -16,7 +16,6 @@ require daslib/ast
 require daslib/rtti
 require strings
 require daslib/ast_boost
-require daslib/strings_boost
 
 [call_macro(name="decltype")]
 class DecltypeMacro : AstCallMacro {
@@ -48,120 +47,52 @@ class DecltypeNoRefMacro : DecltypeMacro {
     override remove_ref = true
 }
 
+def private carry_type(name : string; var carried : TypeDeclPtr; var blk : ExprBlock?) {
+    var carrier = new TypeDecl(at = blk.at, baseType = Type.tFunction,
+        firstType <- new TypeDecl(at = blk.at, baseType = Type.tVoid))
+    carrier.argTypes |> emplace(carried)
+    var vlet = new ExprLet(at = blk.at, atInit = blk.at)
+    vlet.variables |> emplace_new() <| new Variable(at = blk.at,
+        name := name,
+        _type <- carrier,
+        flags = VariableFlags.generated | VariableFlags.can_shadow)
+    blk.list |> emplace(vlet, 0)
+}
+
 def private keep_aliases(t : TypeDeclPtr; var blk : ExprBlock?; var bound : table<string; bool>&;
-                         erased : bool; const_under_dim : bool) {
+                         const_under_dim : bool) {
     if (t == null) return
     if (!empty(t.alias) && t.baseType != Type.alias && t.baseType != Type.autoinfer
             && !key_exists(bound, string(t.alias))) {
         bound |> insert(string(t.alias), true)
-        if (erased) {
-            var tt = clone_type(t)
-            if (const_under_dim) {
-                tt.flags.constant = true
-            }
-            var carrier = new TypeDecl(at = blk.at, baseType = Type.tFunction,
-                firstType <- new TypeDecl(at = blk.at, baseType = Type.tVoid))
-            carrier.argTypes |> emplace(tt)
-            var vlet = new ExprLet(at = blk.at, atInit = blk.at)
-            vlet.variables |> emplace_new() <| new Variable(at = blk.at,
-                name := "`alias`{t.alias}",
-                _type <- carrier,
-                flags = VariableFlags.generated | VariableFlags.can_shadow)
-            blk.list |> emplace(vlet, 0)
+        var tt = clone_type(t)
+        if (const_under_dim) {
+            tt.flags.constant = true
         }
+        carry_type("`alias`{t.alias}", tt, blk)
     }
     let under_dim = t.baseType == Type.tFixedArray && (t.flags.constant || const_under_dim)
-    keep_aliases(t.firstType, blk, bound, erased, under_dim)
-    keep_aliases(t.secondType, blk, bound, erased, false)
+    keep_aliases(t.firstType, blk, bound, under_dim)
+    keep_aliases(t.secondType, blk, bound, false)
     for (at in t.argTypes) {
-        keep_aliases(at, blk, bound, erased, false)
+        keep_aliases(at, blk, bound, false)
     }
 }
 
-def private keep_erased_aliases(src : Function?; erased : table<string; TypeDeclPtr>;
-                                var blk : ExprBlock?) {
+[arch(at="ARCHITECTURE_TEMPLATES.md#erased-argument")]
+def private keep_types(src : Function?; erased : table<string; bool>; var blk : ExprBlock?) {
     var inscope bound : table<string; bool>
     for (farg in src.arguments) {
-        keep_aliases(farg._type, blk, bound, key_exists(erased, string(farg.name)), false)
+        keep_aliases(farg._type, blk, bound, false)
     }
-}
-
-class private ErasedArgumentReplacer : AstVisitor {
-    types : table<string; TypeDeclPtr>
-    rebound : array<string>
-    scope_starts : array<int>
-    def rebind(name : das_string) : void {
-        // a tuple expansion joins its names with a backtick
-        for (part in split(string(name), "`")) {
-            if (key_exists(types, part)) {
-                rebound |> push(part)
-            }
+    for (farg in src.arguments) {
+        continue if (!key_exists(erased, string(farg.name)))
+        for (name in fixed_array(string(farg.name), string(farg._aka))) {
+            continue if (empty(name))
+            // infer makes ref2value(type<T>) a zero: a read would compile
+            remove_deref(name, blk)
+            carry_type("`erased`{name}", clone_type(farg._type), blk)
         }
-    }
-    def rebind_iterators(loop : ExprFor?) : void {
-        for (name in loop.iterators) {
-            rebind(name)
-        }
-    }
-    def open_scope() : void {
-        scope_starts |> push(length(rebound))
-    }
-    def close_scope() : void {
-        rebound |> resize(back(scope_starts))
-        scope_starts |> pop()
-    }
-    def override preVisitExprBlock(blk : ExprBlock?) : void {
-        open_scope()
-    }
-    def override visitExprBlock(var blk : ExprBlock?) : ExpressionPtr {
-        close_scope()
-        return blk
-    }
-    def override preVisitExprBlockArgument(blk : ExprBlock?; var arg : VariablePtr;
-                                           lastArg : bool) : void {
-        rebind(arg.name)
-    }
-    def override visitExprLetVariable(expr : ExprLet?; var arg : VariablePtr;
-                                      lastArg : bool) : VariablePtr {
-        rebind(arg.name)
-        return arg
-    }
-    def override preVisitExprForStack(expr : ExprFor?) : void {
-        open_scope()
-        rebind_iterators(expr)
-    }
-    def override visitExprFor(var expr : ExprFor?) : ExpressionPtr {
-        close_scope()
-        return expr
-    }
-    def override preVisitExprArrayComprehensionSubexpr(expr : ExprArrayComprehension?;
-                                                       subexpr : ExpressionPtr) : void {
-        open_scope()
-        rebind_iterators(expr.exprFor as ExprFor)
-    }
-    def override visitExprArrayComprehension(var expr : ExprArrayComprehension?) : ExpressionPtr {
-        close_scope()
-        return expr
-    }
-    def override visitExprVar(var expr : ExprVar?) : ExpressionPtr {
-        let name = string(expr.name)
-        if (!key_exists(types, name) || has_value(rebound, name)) return expr
-        return new ExprTypeDecl(at = expr.at, typeexpr <- clone_type(unsafe(types[name])))
-    }
-    def override visitExprRef2Value(var expr : ExprRef2Value?) : ExpressionPtr {
-        // infer makes ref2value(type<T>) a zero: a read would compile
-        if (expr.subexpr is ExprTypeDecl) return expr.subexpr
-        return expr
-    }
-}
-
-def private replace_erased_arguments(var fun : Function?; var erased : table<string; TypeDeclPtr>) {
-    var astVisitor = new ErasedArgumentReplacer(types <- erased)
-    make_visitor(*astVisitor) $(adapter) {
-        visit(fun, adapter)
-    }
-    unsafe {
-        delete astVisitor
     }
 }
 
@@ -186,7 +117,7 @@ class TemplateMacro : AstFunctionAnnotation {
         fclone.flags.privateFunction = true
         newcall.func = null
         var inscope hashes : array<uint64>
-        var erased : table<string; TypeDeclPtr>
+        var inscope erased : table<string; bool>
         hashes |> reserve(length(fclone.annotations[taidx].arguments))
         for (t in fclone.annotations[taidx].arguments) {
             let argidx = find_index_if(each(fclone.arguments)) $(farg) {
@@ -209,12 +140,11 @@ class TemplateMacro : AstFunctionAnnotation {
                 let tname = describe_typedecl(argExpr._type, true, true, true)
                 hashes |> push(hash(tname))
             }
-            erased |> insert(string(t.name), clone_type(fclone.arguments[argidx]._type))
+            erased |> insert(string(t.name), true)
             fclone.arguments |> erase(argidx)
             newcall.arguments |> erase(argidx)
         }
-        keep_erased_aliases(ffunc, erased, fclone.body as ExprBlock)
-        replace_erased_arguments(fclone, erased)
+        keep_types(ffunc, erased, fclone.body as ExprBlock)
         fclone.annotations |> erase(taidx)
         let extra = build_string() $(var w) {
             for (h in hashes) {

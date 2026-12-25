@@ -14,6 +14,7 @@ require spirv/spirv_shader
 require spirv/spirv_builtins public
 require spirv/spirv_dis
 require spirv/spirv_grammar
+require daslib/math_bits
 
 def private validate(t : T?; words : array<uint>; lbl : string) {
     let r = validate_spirv(words)
@@ -87,6 +88,40 @@ def test_userfn_inline(t : T?) {
         validate(t, words, "userfn_inline")
         delete words
     }
+}
+
+[test(description = "A helper that [template] takes the tag argument from lowers in a shader, also when it keeps a generic argument: its clone holds no local for a type.")]
+def test_userfn_template(t : T?) {
+    var words <- userfn_template_words()
+    t |> equal(words[1], 0x00010300u, "userfn_template: SPIR-V 1.3")
+    t |> equal(count_op(words, SpvOp.Function), 1, "both helpers are inlined")
+    t |> equal(count_op(words, SpvOp.FMul), 2, "one product per helper")
+    validate(t, words, "userfn_template")
+    delete words
+}
+
+def private has_float_constant(words : array<uint>; value : float) : bool {
+    let bits = float_bits_to_uint(value)
+    var found = false
+    foreach_inst(words) $(opcode : uint; w : array<uint>; opStart : int; opCount : int) {
+        if (opcode == uint(SpvOp.Constant) && opCount >= 3 && w[opStart + 2] == bits) {
+            found = true
+        }
+    }
+    return found
+}
+
+[test(description = "A helper whose clone names the tag that [template] took lowers in a shader, for a generic, an exact and an aliased tag: the local that keeps the type is gone after inference.")]
+def test_userfn_template_named(t : T?) {
+    var words <- userfn_template_named_words()
+    t |> equal(words[1], 0x00010300u, "userfn_template_named: SPIR-V 1.3")
+    t |> equal(count_op(words, SpvOp.Function), 1, "the three helpers are inlined")
+    t |> equal(count_op(words, SpvOp.FMul), 3, "one product per helper")
+    for (size in fixed_array(8.0f, 12.0f, 16.0f)) {
+        t |> success(has_float_constant(words, size), "sizeof the tag is the constant {size}")
+    }
+    validate(t, words, "userfn_template_named")
+    delete words
 }
 
 var @ssbo @binding = 0 unr_data : array<float>

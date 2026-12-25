@@ -4813,6 +4813,12 @@ namespace das {
         TypeDecl::clone(expr->type, type);
         return true;
     }
+    // daslib/ARCHITECTURE_TEMPLATES.md#erased-argument
+    TypeDecl *InferTypes::findErasedArgumentType(const string &name) const {
+        if (!func || !func->fromGeneric) return nullptr;
+        auto carrier = local.findLast("`erased`" + name);
+        return carrier ? carrier->type->argTypes[0] : nullptr;
+    }
     ExpressionPtr InferTypes::visit(ExprVar *expr) {
         const bool isDotQualifier = pendingDotQualifier == expr;
         pendingDotQualifier = nullptr;
@@ -4880,6 +4886,10 @@ namespace das {
                 }
                 argumentIndex++;
             }
+        }
+        if (auto erasedType = findErasedArgumentType(expr->name)) {
+            reportAstChanged();
+            return new ExprTypeDecl(expr->at, new TypeDecl(*erasedType));
         }
         // with
         bool pendingWith = false;
