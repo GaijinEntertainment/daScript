@@ -3668,6 +3668,80 @@ def private dn_tape_gate(t : T?; var dev, queue; ba_rows : bool; cd, nvh, n, ng 
     }
 }
 
+//! the block drafter's two-tap convolution against the reference: `side` its taps, blocks of `blk` rows (0 = one) - a block's
+//! first row has no predecessor, one block over the panel the control - and the taps' base past a foreign layer's at `boff`
+def private df_conv_gate(t : T?; var dev, queue; dim, g, rows, side, blk, boff : int) {
+    let tag = "dflash conv dim={dim} g={g} rows={rows} side={side} blk={blk}"
+    let convk = 2
+    var inscope x <- row_fill(rows * dim, 37, 5, 0.03, -1.4)
+    var inscope dyn <- row_fill(rows * 2 * convk * (dim / g), 13, 9, 0.02, -0.9)
+    var inscope base <- row_fill(boff + 2 * convk * dim, 29, 3, 0.01, -0.5)
+    var pa = GkDflashConvArgs(dim = uint(dim), g = uint(g), side = uint(side), convk = uint(convk), rows = uint(rows), blk = uint(blk),
+        boff = uint(boff))
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let kc = kernel_of(@@enc_dflash_conv)
+        var pso = mc |> keep_stamp(kc, err)
+        return if (!pso_ok(t, tag, pso, err))
+        let px = mc |> in_(x)
+        let py = mc |> out_(rows * dim, 0, 8)
+        let pd = mc |> in_(dyn)
+        let pb = mc |> in_(base)
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            invoke(kc.enc, enc, pso, mc.buf[px], mc.buf[py], mc.buf[pd], mc.buf[pb], pa, int64(rows * dim))
+        }
+        return if (!ran)
+        var inscope got <- df_plane_and_past(mc, "{tag} y", py, rows * dim, NAN_SENTINEL)
+        var inscope want <- df_conv_ref(x, dyn, base, pa)
+        check_rows(t, "{tag} vs the two-tap loop", got.run, want, BAR_APPROX, dim)
+        t |> equal(got.moved, 0, "{tag}: the slots past the rows keep their sentinel")
+        if (blk != 0) {
+            var one = pa
+            one.blk = 0u
+            var inscope y_one <- df_conv_ref(x, dyn, base, one)
+            check_exceeds(t, "{tag} control: one block over the panel reads a predecessor at a block's first row", got.run, y_one, BAR_APPROX)
+        }
+    }
+}
+
+//! the block drafter's head norm and rope against the reference, into a plane of its own off rows a stride past their width or
+//! - `in_place`, the pass's own bind - over the rows it reads; the rows roped one position on the control
+def private df_qkn_gate(t : T?; var dev, queue; hs, nheads, rows, pos0 : int; in_place : bool) {
+    let tag = "dflash qkn hs={hs} heads={nheads} rows={rows} pos={pos0}{in_place ? " in place" : ""}"
+    let ys = nheads * hs
+    let xs = in_place ? ys : ys + 5
+    let xoff = in_place ? 16 : 3
+    let yoff = 16
+    let woff = 7
+    var inscope x <- row_fill(xoff + rows * xs, 41, 7, 0.05, -2.1)
+    var inscope w <- row_fill(woff + hs, 7, 1, 0.01, 0.6)
+    var inscope invf <- [for (i in range(hs / 2)); pow(10000.0, -float(2 * i) / float(hs))]
+    var pa = GkDflashQknArgs(hs = uint(hs), nheads = uint(nheads), xs = uint(xs), ys = uint(ys), pos0 = uint(pos0), xoff = uint(xoff),
+        woff = uint(woff), yoff = uint(yoff), eps = 1.0e-6)
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let kq = kernel_of(@@enc_dflash_qkn)
+        var pso = mc |> keep_stamp(kq, err)
+        return if (!pso_ok(t, tag, pso, err))
+        let px = mc |> in_(x)
+        let pw = mc |> in_(w)
+        let pf = mc |> in_(invf)
+        let py = in_place ? px : (mc |> out_(yoff + rows * ys))
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            invoke(kq.enc, enc, pso, mc.buf[px], mc.buf[pw], mc.buf[pf], mc.buf[py], pa, int64(nheads * rows))
+        }
+        return if (!ran)
+        var inscope whole <- mc |> plane_as(py, type<float>, yoff + rows * ys)
+        var inscope got <- [for (i in range(rows * ys)); whole[yoff + i]]
+        var inscope want <- df_qkn_ref(x, w, invf, pa, rows)
+        check_rows(t, "{tag} vs the in-test form", got, want, BAR_APPROX, ys, hs)
+        var on = pa
+        on.pos0++
+        var inscope next <- df_qkn_ref(x, w, invf, on, rows)
+        check_exceeds(t, "{tag} control: the rows roped one position on land off the stamp's", got, next, BAR_APPROX)
+    }
+}
+
 //! the block drafter's attention on Metal - the scalar tiles (`GkDflashAttnTile`), or with `flash` the matrix kernel
 //! (`MetalDflashFlash`), each joined by `GkDflashAttnMerge` - against the in-test softmax over the halves the ring holds: `rows` rows of
 //! `nheads` query heads `hs` wide over `nheads / grp` key-value heads at `pos0` .., the `nctx` ring positions from `lo` under
@@ -4025,6 +4099,11 @@ def test_metal_misc_kernels(t : T?) {
                 for (leg in df_topk_legs()) {
                     df_topk_gate(t, dev, queue, leg)
                 }
+                df_conv_gate(t, dev, queue, 96, 8, 8, 0, 0, 0)
+                df_conv_gate(t, dev, queue, 96, 8, 8, 1, 4, 395)        // the output side's taps past a foreign layer's, two blocks of four rows
+                df_conv_gate(t, dev, queue, 5120, 16, 8, 1, 0, 20480)   // the 27B drafter's shape: the FFN's base behind the attention's
+                df_qkn_gate(t, dev, queue, 64, 3, 4, 37, false)
+                df_qkn_gate(t, dev, queue, 128, 32, 8, 3000, true)      // the 27B drafter's queries, over the plane they lie in
                 df_attn_gate(t, dev, queue, 128, 12, 3, 8, 2048, 3000, 953, 2047, false)   // the E2B drafter's shape: 24 queries a key-value head in three chunks, nine key tiles, the window masking the later rows' furthest keys
                 df_attn_gate(t, dev, queue, 64, 4, 2, 5, 300, 400, 101, 299, true)       // ten queries a head: a short last chunk, two tiles, the window's edge inside the ring
                 df_attn_gate(t, dev, queue, 128, 12, 3, 8, 2048, 3000, 953, 2047, false, true)   // the matrix kernel at the E2B drafter's shape: eight pieces, a ring that wraps inside the context

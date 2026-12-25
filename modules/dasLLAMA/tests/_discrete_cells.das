@@ -2255,17 +2255,10 @@ def df_conv_case(t : T?; var cp : auto(C)) {
             enc_dflash_conv_cls(rl, seats(fixed_array(xp, yp, dp, bp)), pa, int64((rows * dim + WG - 1) / WG))
         }
         var inscope y_dev <- cp |> plane_run(yp)
-        var inscope y_ref <- plane_of(rows * dim, 0.0)
-        var inscope y_one <- plane_of(rows * dim, 0.0)   // the control: every row but the panel's first takes its predecessor
-        let tap0 = side * convk
-        for (r in range(rows)) {
-            for (c in range(dim)) {
-                let k0 = (base[boff + tap0 * dim + c] + dyn[r * projw + tap0 * ng + c / g]) * x[r * dim + c]
-                let k1 = r > 0 ? (base[boff + (tap0 + 1) * dim + c] + dyn[r * projw + (tap0 + 1) * ng + c / g]) * x[(r - 1) * dim + c] : 0.0
-                y_ref[r * dim + c] = k0 + ((blk == 0 ? r : r % blk) > 0 ? k1 : 0.0)
-                y_one[r * dim + c] = k0 + k1
-            }
-        }
+        var one = pa   // the control: every row but the panel's first takes its predecessor
+        one.blk = 0u
+        var inscope y_ref <- df_conv_ref(x, dyn, base, pa)
+        var inscope y_one <- df_conv_ref(x, dyn, base, one)
         check_rows(t, "{tag} side {side} blk {blk} vs the two-tap loop", y_dev, y_ref, BAR_APPROX, dim)
         slack_kept(t, tag, cp, yp, type<uint>, rows * dim, lanes_past(rows * dim, WG), NAN_SENTINEL_BITS)
         if (blk != 0) {
@@ -2456,35 +2449,10 @@ def df_qkn_case(t : T?; var cp : auto(C)) {
     }
     var inscope y_all <- cp |> plane_run(yp)
     var inscope y_dev <- [for (i in range(rows * ys)); y_all[yoff + i]]
-    var inscope y_ref <- plane_of(rows * ys, 0.0)
-    var inscope y_next <- plane_of(rows * ys, 0.0)
-    let half = hs / 2
-    for (r in range(rows)) {
-        for (h in range(nheads)) {
-            var ss = 0.0lf
-            for (i in range(hs)) {
-                let v = x[xoff + r * xs + h * hs + i]
-                ss += double(v) * double(v)
-            }
-            let inv = 1.0 / sqrt(float(ss / double(hs)) + eps)
-            for (i in range(half)) {
-                let a = x[xoff + r * xs + h * hs + i] * inv * w[woff + i]
-                let b = x[xoff + r * xs + h * hs + half + i] * inv * w[woff + half + i]
-                for (shift in range(2)) {
-                    let ang = float(pos0 + r + shift) * invf[i]
-                    let c = cos(ang)
-                    let sn = sin(ang)
-                    if (shift == 0) {
-                        y_ref[r * ys + h * hs + i] = a * c - b * sn
-                        y_ref[r * ys + h * hs + half + i] = a * sn + b * c
-                    } else {
-                        y_next[r * ys + h * hs + i] = a * c - b * sn
-                        y_next[r * ys + h * hs + half + i] = a * sn + b * c
-                    }
-                }
-            }
-        }
-    }
+    var on = pa   // the control: the rows roped one position on
+    on.pos0++
+    var inscope y_ref <- df_qkn_ref(x, w, invf, pa, rows)
+    var inscope y_next <- df_qkn_ref(x, w, invf, on, rows)
     check_rows(t, "{tag} normed and roped heads vs the in-test form", y_dev, y_ref, NORM_BAR, ys, hs)
     slack_kept(t, tag, cp, yp, type<uint>, 0, yoff, NAN_SENTINEL_BITS)
     check_exceeds(t, "{tag} control: the rows roped one position on land off the stamp's", y_dev, y_next, NORM_BAR)
