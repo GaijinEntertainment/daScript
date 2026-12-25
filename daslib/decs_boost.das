@@ -559,23 +559,16 @@ class FromDecsMacro : AstCallMacro {
             mkTuple.values |> push(new ExprVar(at = arg.at, name := arg.name))
             mkTuple.recordNames[idx] := arg.name
         }
-        var qblock = qmacro(${
-            res |> push($e(mkTuple))
-        })
-        var qba = qblock as ExprMakeBlock
-        var qbb = qba._block as ExprBlock
-        qbb.blockFlags.isClosure = true
-        for (arg, idx in qblk.arguments, count()) {
-            qbb.arguments |> emplace_new <| new Variable(at = arg.at,
-                name := arg.name,
-                _type = clone_type(arg._type),
-                init = clone_expression(arg.init)
-            )
-            qbb.arguments[idx]._type.flags.ref = false
-            qbb.arguments[idx]._type.flags.constant = true
+        var qblock = clone_expression(mblk)
+        var qbb = (qblock as ExprMakeBlock)._block as ExprBlock
+        qbb.list |> clear()
+        qbb.list |> push <| qmacro(res |> push($e(mkTuple)))
+        for (arg in qbb.arguments) {
+            arg._type.flags.ref = false
+            arg._type.flags.constant = true
         }
         var callquery = make_call(expr.at, "query")
-        (callquery as ExprCallMacro).arguments |> push(clone_expression(qblock))
+        (callquery as ExprCallMacro).arguments |> push(qblock)
         return qmacro(
             invoke(${
                 var res : array<$t(tupleType)>

@@ -7,6 +7,7 @@ options no_unused_block_arguments = false
 require daslib/decs_boost
 require dastest/testing_boost public
 require daslib/cmp
+require daslib/linq
 
 // === Query across multiple archetypes ===
 
@@ -287,4 +288,24 @@ def test_qeid_rw(t : T?) {
             t |> equal(c2.num, 1)
         }
     }
+}
+
+[test(description = "from_decs keeps the REQUIRE_NOT of its block")]
+def test_from_decs_keeps_annotations(t : T?) {
+    restart()
+    for (i in range(3)) {
+        create_entity() @(eid, cmp) {
+            cmp |> set("tagged_pos", i * 10)
+            if (i == 1) {
+                cmp |> set("dead", true)
+            }
+        }
+    }
+    commit()
+    var sum = 0
+    for (row in from_decs() $ [REQUIRE_NOT(dead)] (tagged_pos : int) {}) {
+        sum += row.tagged_pos + 1
+    }
+    t |> equal(sum, 22)
+    restart()
 }
