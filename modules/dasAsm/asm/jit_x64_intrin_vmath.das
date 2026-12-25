@@ -341,26 +341,22 @@ def private log2_estimate(var f : JitFrame; x, held : Reg) {
 }
 
 //! the runtime's v_exp2 of xmm0 into `x`: the power held to
-//! [-126.99999, 129], its integer part i rounded to nearest from the
-//! power less nearly a half, 2^i built in the exponent bits, times
-//! its polynomial of the fraction left - or 2^i alone where that
-//! fraction is 0
+//! [-126.99999, 128.5], its integer part i rounded down, 2^i built in
+//! the exponent bits, times its polynomial of the fraction left - or
+//! 2^i alone where that fraction is 0
 def private exp2_of(var f : JitFrame; x, held : Reg) {
     assume a = f.prog.a
-    f->spread(Reg.xmm1, f->every(0x43010000u))
+    f->spread(Reg.xmm1, f->every(0x43008000u))
     a |> sse(Sse.minps, Reg.xmm0, Reg.xmm1)
     f->spread(Reg.xmm1, f->every(0xc2fdffffu))
     a |> sse(Sse.maxps, Reg.xmm0, Reg.xmm1)
-    a |> sse(Sse.movaps, x, Reg.xmm0)
-    f->spread(Reg.xmm1, f->every(0x3effff80u))
-    a |> sse(Sse.subps, x, Reg.xmm1)
-    a |> sse(Sse.cvtps2dq, x, x)
-    a |> sse(Sse.cvtdq2ps, Reg.xmm1, x)
-    a |> sse(Sse.subps, Reg.xmm0, Reg.xmm1)
+    a |> sse(Sse.movaps, held, Reg.xmm0)
+    whole_lanes(f, held, 1)
+    a |> sse(Sse.subps, held, Reg.xmm0)
+    a |> sse(Sse.cvttps2dq, x, Reg.xmm0)
     f->spread(Reg.xmm1, f->every(127u))
     a |> sse(Sse.paddd, x, Reg.xmm1)
     a |> pshift(Sse.pslld, x, 23)
-    a |> sse(Sse.movaps, held, Reg.xmm0)
     polynomial(f, Reg.xmm0, held, [0x3af61905u, 0x3c134806u, 0x3d64aa23u, 0x3e75ead4u, 0x3f31727bu,
                                    0x3f7fffffu])
     a |> sse(Sse.mulps, Reg.xmm0, x)

@@ -490,6 +490,33 @@ def test_vector_exp2(t : T?) {
     report_divergence(t, "exp2(float4)", xs, ys, OP_EXP2, 0.0)
 }
 
+[test(description = "exp2 of 128 and more is inf on both rails, below it is finite, and a NaN lane agrees, at each width")]
+def test_vector_exp2_overflow(t : T?) {
+    g_offset = 0.0
+    let q = 0.0 / g_offset
+    let xs <- [float4(127.99999, 128.0, 128.5, 129.0), float4(1.0e9, q, -127.0, 127.0)]
+    let ys <- ramp(-4.0, 4.0, length(xs))
+    let got <- apply_op(xs, ys, OP_EXP2)
+    let ref <- apply_op_interp(xs, ys, OP_EXP2)
+    for (g, e, x in got, ref, xs) {
+        for (l in range(4)) {
+            t |> success(g[l] == e[l] || (is_nan(g[l]) && is_nan(e[l])),
+                "exp2({x[l]}): JIT {g[l]}, interpreter {e[l]}")
+            let holds = x[l] >= 128.0 ? g[l] > FLT_MAX : (g[l] >= 0.0 && g[l] <= FLT_MAX)
+            t |> success(is_nan(x[l]) || holds, "exp2({x[l]}) = {g[l]}")
+        }
+    }
+    for (dim in [2, 3]) {
+        var inscope narrow <- apply_unary_narrow(xs, OP_EXP2, dim)
+        for (g, e, x in narrow, ref, xs) {
+            for (l in range(dim)) {
+                t |> success(g[l] == e[l] || (is_nan(g[l]) && is_nan(e[l])),
+                    "exp2(float{dim}) of {x[l]}: JIT {g[l]}, interpreter {e[l]}")
+            }
+        }
+    }
+}
+
 [test(description = "float4 exp stays within 8e-6 of libm; off AVX-512 x64 has the interpreter's bits")]
 def test_vector_exp(t : T?) {
     g_offset = 0.0

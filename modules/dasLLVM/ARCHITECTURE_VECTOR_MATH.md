@@ -10,7 +10,7 @@ float VECTOR type are emitted as inline IR by the `build_vector_*` emitters in
 `llvm_jit_intrin.das`. The default lowering is `@llvm.<op>.vNf32`, which scalarizes to N libm
 calls on any target without a vector libm - all of ours. Each emitter replaces that call with
 the SAME polynomial the interpreter and AOT already run (vecmath, `include/vecmath/`), written
-as generic vector IR (`fmuladd`, `trunc`, `roundeven`, `fptosi.sat`, integer masks and selects)
+as generic vector IR (`fmuladd`, `trunc`, `floor`, `fptosi.sat`, integer masks and selects)
 that the backend lowers to one vector instruction apiece - so the three rails agree instead of
 merely being close (`#vector-hyperbolic-divergence` is the one family that cannot). sin and cos mirror `v_sincos`
 (quadrant = round(x*2/pi), the two-constant Cody-Waite reduction where the target fuses and three
