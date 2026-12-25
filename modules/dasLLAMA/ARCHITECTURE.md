@@ -26,7 +26,7 @@ A companion's sections are listed in three places: its line in this document's r
 (under `File charters` or `Mechanisms`), the companion's own opening, and the routing sentence of
 any sibling companion that sends a reader to it.
 
-- `ARCHITECTURE_ENGINE.md` - the engine core and arch-registration charters, the gates that hold the
+- `ARCHITECTURE_ENGINE.md` - the engine core, `dasllama_cpu_*` and arch-registration charters, the gates that hold the
   test folder's documents to its files (`ARCHITECTURE_ENGINE.md#test-folder-gates`), and the Metal kernel
   cells' stamp pickers (`ARCHITECTURE_ENGINE.md#metal-cell-stamp-pickers`).
 - `ARCHITECTURE_ENGINE_SUPPORT.md` - the instrumentation and support charters: the parity caches, the bench rows, the

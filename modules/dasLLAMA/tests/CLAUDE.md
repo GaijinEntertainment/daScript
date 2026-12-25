@@ -5579,6 +5579,13 @@ time, the key-radix and lattice-predicate cells, the load report's row name (`co
 and the `kq_tile_stamp` ladder's refusals on fixture arms (`test_kq_tile_stamp_refuses_an_unarmed_slot`: an armed slot
 and an armed (member, tail) pair run their arm, a slot the skip words drop panics naming the slot, a pair they drop
 panics naming the tail and the member).
+`test_cpu_mul.das` - model-free: a CPU driver's planes (`dasllama_cpu_mul`) over random blocks of every format it takes, on the
+box's kernels and the portable ones: the multiply against a plain sum, the bake on the job threads against the bake on one, a
+token's row read back, rows past the room refused; `test_cpu_image` (`_cpu_image_cells.das`) bakes and serves a made-up file of
+three parts, one plane of it in BF16.
+`test_cpu_layers.das` - model-free: the CPU drivers' layer steps against plain loops: the one-fork feed-forward step bit for bit
+its three multiplies, every activation; the deltanet by steps and by windows; attention over each kept form of keys and values, on
+the job threads and off them. Both files' compares (`_cpu_planes.das`: `same`, `near`) hold their own control.
 `test_kv_codec.das` - stocked suite; the K/V codec's layout invariants and kernel units on synthetic Configs
 (model-free; the nvfp4 codec's are `test_kv_codec_nvfp4.das`'s); `test_kv_stories_cells` - stories15M on one load, its weights quantized: the f16 cache's 24-step greedy
 decode emitting the f32 cache's ids (final logits within 1.0, fused and standard decode under f16 bit for bit), its

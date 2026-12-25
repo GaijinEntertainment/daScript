@@ -172,6 +172,40 @@ def bake_cpu_plane(box : CpuBox; f : KqFmt; disk : uint8 const?; d, n : int64; @
     }
 }
 
+//! a tensor the file has in floats into a Q8_0 plane: `next(at, count)` hands out `count` values from the `at`th; `most`, the largest `count`,
+//! is a multiple of 32
+[mint_only(description = "this quantizes a tensor of floats into a Q8_0 weight plane of this box's CPU kernels")]
+def bake_cpu_floats(box : CpuBox; d, n, most : int64; @exact_size var quants, scales : array<uint8>; next : block<(at, count : int64) : float const?>) {
+    lay_plane(box, KqFmt.q8, d, n, quants, scales) $(var q, s : uint8?) {
+        var inscope @exact_size scales_f32 : array<float>
+        scales_f32 |> reserve_resize(box.halves ? min(d * n, most) / KQ_B32_ELEMS : 0l)
+        for (piece in range64((d * n + most - 1l) / most)) {
+            let at = piece * most
+            let count = min(d * n - at, most)
+            let blk = at / KQ_B32_ELEMS
+            unsafe {
+                var to = reinterpret<int8?>(q) + at
+                if (box.halves) {
+                    requant_rows_ptr(false, invoke(next, at, count), count, to, addr(scales_f32[0]), null, 0, 1)
+                    cvt_f32_to_f16(reinterpret<uint16?>(s) + blk, addr<float const?>(scales_f32[0]), count / KQ_B32_ELEMS)
+                } else {
+                    requant_rows_ptr(false, invoke(next, at, count), count, to, reinterpret<float?>(s) + blk, null, 0, 1)
+                }
+            }
+        }
+    }
+}
+
+//! Every pass over a model begins with it: the slow cores of a box that has two kinds help a prompt's window of `rows` rows, and
+//! sit out a step, where the fast ones would wait for them
+def cpu_pass(rows : int64) {
+    if (rows >= 32l) {
+        dispatch_phase_batch()
+    } else {
+        dispatch_phase_decode()
+    }
+}
+
 //! Rows of x in the forms the planes over them read: 8 bits a value in blocks of 32, or for the superblock formats in blocks of 256
 //! with their sums. The room is made once
 struct CpuRows {

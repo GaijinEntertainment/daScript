@@ -8,6 +8,7 @@ require dasllama/dasllama_core   // with_dasllama_jobque
 require dasllama/dasllama_cpu_mul
 require dasllama/dasllama_kqformat
 require _cpu_planes
+require _cpu_image_cells
 require math
 
 // A CPU driver's planes and multiply over random blocks of every format, on the kernels this box picks and on the plain ones. No model.
@@ -132,6 +133,30 @@ def test_cpu_rows(t : T?) {
         let only <- cpu_rows(N, 1l, [small.w])
         t |> equal([length(only.q8), length(only.k8)], [int(N), 0], "no room for a form no plane reads")
     }
+}
+
+[test(description = "a baked CPU image holds every plane in the order this box's kernels read, whatever part of the file it came from and floats among them; another order is another image, and a plane no CPU kernel multiplies is refused")]
+def test_cpu_image(t : T?) {
+    cpu_image_round(t)
+}
+
+[test(description = "where a box has slow cores a step runs without them and a prompt's window wakes them again")]
+def test_cpu_pass(t : T?) {
+    let was = get_phase_decode_workers()
+    with_dasllama_jobque() {
+        let all = get_dispatch_lanes()
+        if (all < 3 || get_dispatch_worker_limit_() > 0) {
+            t->skip("two lanes, or a limit of the program's own")
+        } else {
+            set_phase_decode_workers(1)
+            cpu_pass(1l)
+            let step = get_dispatch_lanes()
+            cpu_pass(32l)
+            t |> success(step < all, "{step} lanes in a step, of {all}")
+            t |> equal(get_dispatch_lanes(), all, "a window's lanes")
+        }
+    }
+    set_phase_decode_workers(was)
 }
 
 [test(description = "the plain kernels say they are slow and lay planes out another way than the generated ones, and formats with no kernel are not in the list")]
