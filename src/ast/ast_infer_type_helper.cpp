@@ -1096,12 +1096,13 @@ namespace das {
             return true;
         return false;
     }
-    void InferTypes::verifyVoidPointerArgument(Expression *arg, const TypeDeclPtr &paramType, bool builtinCallee, bool insideUnsafe, const LineInfo &at) {
+    void InferTypes::verifyPointerArgument(Expression *arg, const TypeDeclPtr &paramType, bool builtinCallee, bool insideUnsafe, const LineInfo &at) {
         if (!arg->type || !paramType || arg->type->baseType != Type::tPointer || paramType->baseType != Type::tPointer) {
             return;
         }
         bool argVoid = arg->type->isVoidPointer();
-        if (argVoid == paramType->isVoidPointer()) {
+        if (argVoid == paramType->isVoidPointer()
+            && paramType->isSameType(*arg->type, RefMatters::no, ConstMatters::no, TemporaryMatters::no, AllowSubstitute::no, true, true)) {
             return;
         }
         if (argVoid) {
@@ -1112,7 +1113,7 @@ namespace das {
             }
         } else if (paramType->ref && !paramType->constant && !builtinCallee && !insideUnsafe) {
             error("passing " + describeType(arg->type) + " to a parameter of type " + describeType(paramType) + " must be inside the 'unsafe' block",
-                  "the callee can store a pointer of any type into it", "",
+                  "the callee can store a pointer of another type into it", "",
                   at, CompilationError::unsafe_function_call);
         }
     }
