@@ -1,6 +1,7 @@
 options gen2
 
 require daslib/assert_once
+require daslib/static_let
 require dastest/testing_boost public
 
 [test(description = "assert_once fails on the first violation only, so five passes through a false condition recover exactly once")]
@@ -46,4 +47,21 @@ def test_assert_over_temporary(t : T?) {
     assert(length({1 => 10, 2 => 20}) == 2)     // table literal (to_table_move)
     assert(([1, 2, 3] |> length) == 3)          // array literal, pipe form
     t |> success(true, "asserts over temporary-modifying expressions compiled")
+}
+
+def private check_positive(x) {
+    assert_once(x >= default<typedecl(x)>, "negative")
+    static_let() {
+        var calls = 0
+    }
+    calls ++
+    return calls
+}
+
+[test(description = "every instance of a generic function has its own assert_once and static_let state")]
+def test_static_state_of_a_generic(t : T?) {
+    t |> equal(check_positive(1), 1)
+    t |> equal(check_positive(1.0), 1)
+    t |> equal(check_positive(2), 2)
+    t |> equal(check_positive(2.0), 2)
 }

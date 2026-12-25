@@ -56,7 +56,7 @@ class StaticLetMacro : AstFunctionAnnotation {
     //! This macro implements the `static_let` and `static_let_finalize` functions.
     def override transform(var call : ExprCallFunc?; var errors : das_string) : ExpressionPtr {
         var mblk : ExprMakeBlock?
-        var prefix = "`static`at_line_{int(call.at.line)}`"
+        var prefix = "{make_unique_private_name("`static`at_line", call)}`"
         if (length(call.arguments) == 1) {
             if (!(call.arguments[0] is ExprMakeBlock)) {
                 errors := "expecting block as argument"
