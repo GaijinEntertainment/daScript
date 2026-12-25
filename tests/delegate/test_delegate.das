@@ -294,3 +294,30 @@ def test_array_return(t : T?) {
     }
 }
 
+typedef OnFn = delegate(type<function<(fn : int) : void>>)
+typedef OnCb = delegate(type<function<(cb : int) : int>>)
+typedef OnDelegate = delegate(type<function<(delegate_n : int; self : int) : int>>)
+
+var private g_seen = 0
+
+def private remember(x : int) {
+    g_seen = x
+}
+
+def private twice(x : int) : int => x * 2
+
+def private subtract(x, y : int) : int => x - y
+
+[test(description = "a delegate argument may have any name, the names of the generated code included")]
+def test_argument_names(t : T?) {
+    var on_fn = OnFn()
+    on_fn += @@remember
+    on_fn.invoke(5)
+    t |> equal(g_seen, 5)
+    var on_cb = OnCb()
+    on_cb += @@twice
+    t |> equal(on_cb.invoke(5), 10)
+    var on_delegate = OnDelegate()
+    on_delegate += @@subtract
+    t |> equal(on_delegate.invoke(7, 3), 4)
+}
