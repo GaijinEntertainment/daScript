@@ -110,3 +110,58 @@ def test_template_repeated_alias_first_wins(t : T?) {
     t |> equal(template_repeat_erased_last(unsafe(addr(h)), 1, type<float>), "int const? const")
     t |> equal(template_repeat_erased_first(unsafe(addr(h)), type<float>, 1), "float const? const")
 }
+
+def is_positive(x : auto) => x > 0
+
+[template(t), unused_argument(t)]
+def template_erased_facts(x : int; t : auto(TT)) : string {
+    let made : typedecl(t)
+    let own = "{typeinfo typename(t)} {typeinfo is_const(t)} {typeinfo has_field<data>(t)}"
+    return "{own} {made.data == null} {boo(x, decltype(t))}"
+}
+
+[template(t), unused_argument(t)]
+def template_late_erased_facts(x : int; t : auto(TT)) : string {
+    static_if (!typeinfo is_pointer(is_positive(x))) {
+        let made : typedecl(t)
+        let own = "{typeinfo typename(t)} {typeinfo is_const(t)} {typeinfo has_field<data>(t)}"
+        return "{own} {made.data == null} {boo(x, decltype(t))}"
+    }
+    return "the static_if branch is not taken"
+}
+
+[test(description = "an erased argument named in a static_if branch that waits for a generic call's result gives the same type facts as one named in the plain body")]
+def test_template_erased_argument_in_late_branch(t : T?) {
+    let late = template_late_erased_facts(7, type<TemplateHolder>)
+    t |> equal(late, template_erased_facts(7, type<TemplateHolder>))
+    t |> equal(late, "TemplateHolder const true true true 7_TemplateHolder const")
+}
+
+[template(t), unused_argument(t)]
+def template_late_rebound_name(x : int; t : auto(TT)) : string {
+    static_if (!typeinfo is_pointer(is_positive(x))) {
+        let as_argument = @(t : int) : int { return t + 1; }
+        let as_local = @@(y : int) : int { let t = y + 2; return t; }
+        let as_tuple = @(y : int) : int { let (t, q) = (y + 3, y); return t * q; }
+        let as_iterator = @(y : int) : int {
+            var total = 0
+            for (t in range(y)) {
+                total += t
+            }
+            return total + typeinfo sizeof(t)
+        }
+        let as_comprehension = @(y : int) : int {
+            let squares <- [for (t in range(y)); t * t; where t > 1]
+            return squares[0] + typeinfo sizeof(t)
+        }
+        let own = "{invoke(as_argument, x)} {invoke(as_local, x)} {invoke(as_tuple, x)}"
+        let loops = "{invoke(as_iterator, x)} {invoke(as_comprehension, x)}"
+        return "{own} {loops} {typeinfo typename(t)}"
+    }
+    return "the static_if branch is not taken"
+}
+
+[test(description = "a lambda or a local function in a late static_if branch that declares its own variable with the name of an erased argument reads that variable, and only inside its scope")]
+def test_template_rebound_name_in_late_branch(t : T?) {
+    t |> equal(template_late_rebound_name(4, type<double>), "5 6 28 14 12 double const")
+}

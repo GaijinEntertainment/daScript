@@ -8083,7 +8083,7 @@ The TEMPLATES module implements template instantiation utilities for daslang cod
 
 ### Function annotations
 
-- `template` - This macro is used to remove unused (template) arguments from the instantiation of the generic function.
+- `template` - This macro removes the template arguments from the instance of a generic function.
 
 ### Call macros
 
