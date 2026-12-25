@@ -5,7 +5,7 @@ options _dasllama_internal = true
 module dasllama_metal_weight_image shared public
 
 require dasllama/dasllama_lint public
-require dasllama/dasllama_gguf   // kq_disk_bytes
+require dasllama/dasllama_mint_only
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_metal_mul   // bake_metal_plane
 require dasllama/dasllama_weight_image public
@@ -25,8 +25,6 @@ def needs_image(f : WeightFile) : bool {
     }
     return false
 }
-
-def private stored_bytes(p : FilePlane) : uint64 => p.norm ? uint64(p.values) * 4ul : uint64(kq_disk_bytes(p.fmt, p.values))
 
 def private is_baked(p : FilePlane) : bool => !p.norm && !metal_reads_disk(p.fmt)
 

@@ -68,6 +68,7 @@ def refuse_planes(f : WeightFile) : string {
 struct MetalWeights {
     @do_not_delete bufs : array<MetalBuffer?>
     planes : array<MetalPlane>      //!< `WeightFile.planes`, each; a norm's is its `w` alone
+    bytes : uint64                  //!< of the buffers: what the weights keep of the GPU's memory
 }
 
 def finalize(var w : MetalWeights) {
@@ -80,21 +81,46 @@ def finalize(var w : MetalWeights) {
 
 let private PAGE = 16384ul
 
+def private end_of(p : FilePlane) : uint64 =>
+    p.scales > 0ul ? p.scales + uint64(metal_plane_bytes(p.fmt, p.values).scales) : p.off + stored_bytes(p)
+
+//! the pages of each shard its planes lie in, from the first to the last: what a file holds around them nobody reads
+def private pages_of(f : WeightFile) : array<tuple<first : uint64; end : uint64>> {
+    var pages <- [for (s in f.shards); (first = s.bytes - 1ul, end = s.bytes)]
+    var inscope ends <- [for (_ in f.shards); 0ul]
+    for (p in f.planes) {
+        pages[p.shard].first = min(pages[p.shard].first, p.off)
+        ends[p.shard] = max(ends[p.shard], end_of(p))
+    }
+    for (at, end in pages, ends) {
+        at.first = at.first / PAGE * PAGE
+        at.end = ((end > 0ul ? end : at.end) + PAGE - 1ul) / PAGE * PAGE
+    }
+    return <- pages
+}
+
 //! "" = every plane of `f` is one of `w`
 def map_weights(var w : MetalWeights; dev : MetalDevice?; f : WeightFile) : string {
+    let used <- pages_of(f)
     w.bufs |> reserve(length(f.shards))
-    for (s in f.shards) {
-        let bytes = (s.bytes + PAGE - 1ul) / PAGE * PAGE
+    for (s, at in f.shards, used) {
+        let bytes = at.end - at.first
         return "a weight file of {int64(s.bytes)} bytes is past this GPU's largest buffer" if (bytes > metal_max_buffer_length(dev))
-        var pages = unsafe(reinterpret<void?>(s.base))
-        var buf = unsafe(metal_new_buffer_no_copy_untracked(dev, pages, bytes))
+        var buf : MetalBuffer?
+        unsafe {
+            var pages = reinterpret<uint8?>(s.base) + int64(at.first)
+            buf = metal_new_buffer_no_copy_untracked(dev, pages, bytes)
+        }
         return "the GPU cannot map the weight file" if (buf == null)
         w.bufs |> push(buf)
+        w.bytes += bytes
     }
     w.planes |> reserve(length(f.planes))
     for (p in f.planes) {
-        var at = MetalSpan(buf = w.bufs[p.shard], off = p.off)
-        w.planes |> push(p.norm ? MetalPlane(w = at) : metal_plane(p.fmt, at, MetalSpan(buf = w.bufs[p.shard], off = p.scales), p.values))
+        let from = used[p.shard].first
+        var at = MetalSpan(buf = w.bufs[p.shard], off = p.off - from)
+        let scales = MetalSpan(buf = w.bufs[p.shard], off = p.scales > 0ul ? p.scales - from : 0ul)
+        w.planes |> push(p.norm ? MetalPlane(w = at) : metal_plane(p.fmt, at, scales, p.values))
     }
     return ""
 }
