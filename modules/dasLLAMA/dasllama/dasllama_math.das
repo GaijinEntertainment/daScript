@@ -728,10 +728,50 @@ def matvec_rows(var yp : float?; wp, xp : float const?; n, rb, re : int64) {
 
 def private matmul_at(var y : array<float>; wp : float const?; x : array<float>; n, d : int64) {
     unsafe {
-        var yp = addr(y[0])
-        let xp = addr<float const?>(x[0])
+        matmul(addr(y[0]), wp, addr<float const?>(x[0]), n, d)
+    }
+}
+
+//! Borrowed pointers all round
+def matmul(var yp : float?; wp, xp : float const?; n, d : int64) {
+    unsafe {
         maybe_parallel_for(0, int(d), matmul_chunks_gemv(int(d), 1, n * d)) $(rb, re) {
             matvec_rows(yp, wp, xp, n, int64(rb), int64(re))
+        }
+    }
+}
+
+let PAR_COPY_CHUNK = 2_097_152l
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena")]
+def par_memcpy(var dst : void?; src : void?; bytes : int64) {
+    if (bytes < PAR_COPY_CHUNK * 2l || !is_job_que_available()) {
+        unsafe(memcpy(dst, src, bytes))
+        return
+    }
+    let nch = int((bytes + PAR_COPY_CHUNK - 1l) / PAR_COPY_CHUNK)
+    var d8 = unsafe(reinterpret<uint8?>(dst))
+    var s8 = unsafe(reinterpret<uint8?>(src))
+    maybe_parallel_for(0, nch, nch) $(cb, ce) {
+        unsafe {
+            for (c in range(cb, ce)) {
+                let off = int64(c) * PAR_COPY_CHUNK
+                memcpy(reinterpret<void?>(d8 + off), reinterpret<void?>(s8 + off), min(PAR_COPY_CHUNK, bytes - off))
+            }
+        }
+    }
+}
+
+//! `bytes` zeroes at `dst`, the same split
+def par_zero(var dst : void?; bytes : int64) {
+    var d8 = unsafe(reinterpret<uint8?>(dst))
+    let nch = int((bytes + PAR_COPY_CHUNK - 1l) / PAR_COPY_CHUNK)
+    maybe_parallel_for(bytes >= PAR_COPY_CHUNK * 2l, 0, nch, nch) $(cb, ce) {
+        unsafe {
+            for (c in range(cb, ce)) {
+                let off = int64(c) * PAR_COPY_CHUNK
+                memset8(d8 + off, 0u8, int(min(PAR_COPY_CHUNK, bytes - off)))
+            }
         }
     }
 }

@@ -99,6 +99,48 @@ def test_cpu_plane_row(t : T?) {
                 t |> equal(off, 0, "{what}: {f}, row {r}")
                 t |> success(int64(off_beside) > N / 8l, "the control: {f}, {off_beside} of {N} values are not those of the row beside {r}")
             }
+            var inscope toks <- [for (i in range64(300l)); (i * 37l) % D]
+            var inscope many, one : array<float>
+            many |> resize(long_length(toks) * N)
+            one |> resize(N)
+            unsafe {
+                cpu_plane_rows(c.w, addr<int64 const?>(toks[0]), long_length(toks), addr(many[0]))
+                var off = 0
+                for (tok, r in toks, count()) {
+                    cpu_plane_row(c.w, tok, addr(one[0]))
+                    off += memcmp(addr(one[0]), addr(many[int64(r) * N]), N * 4l) == 0 ? 0 : 1
+                }
+                t |> equal(off, 0, "{what}: {f}, rows read side by side")
+            }
+        }
+    }
+}
+
+def private count_of(bytes : array<uint8>) : int64 {
+    var n = 0l
+    for (x in bytes) {
+        n += x != 0u8 ? 1l : 0l
+    }
+    return n
+}
+
+[test(description = "a copy and a fill split over the job threads reach every byte asked for and none past them")]
+def test_wide_copies(t : T?) {
+    with_dasllama_jobque() {
+        for (bytes in [77l, 5l << 20l, (4l << 20l) + 13l]) {
+            var inscope from, to : array<uint8>
+            from |> reserve_resize(bytes + 1l)
+            to |> reserve_resize(bytes + 1l)
+            for (x, i in from, count()) {
+                x = uint8(i % 251 + 1)
+            }
+            unsafe {
+                par_memcpy(addr(to[0]), addr(from[0]), bytes)
+                t |> success(memcmp(addr(to[0]), addr(from[0]), bytes) == 0 && to[bytes] == 0u8, "{bytes} bytes copied")
+                par_zero(addr(from[0]), bytes)
+                let left = count_of(from)
+                t |> success(left == 1l && from[bytes] != 0u8, "{bytes} bytes zeroed, {left} bytes left")
+            }
         }
     }
 }

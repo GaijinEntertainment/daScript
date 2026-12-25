@@ -7,7 +7,7 @@ module dasllama_gpu_stream_cache shared public
 require dasllama/dasllama_lint public
 require dasllama/dasllama_gpu_tier   // MoeGpuStreamExpert / MoeGpuStreamView, stream_page_span, STREAM_PAGE / STREAM_RING_BASE, moe_gpu_stream_source, gpu_said_once
 require dasllama/dasllama_env        // the expert cache's knobs (the readers, the prof line)
-require dasllama/dasllama_math       // the engine's job-queue arm
+require dasllama/dasllama_math       // par_memcpy
 require dasllama/dasllama_par        // maybe_parallel_for: par_memcpy's chunks
 require dasllama/dasllama_boot_restore
 require daslib/fio
@@ -279,27 +279,6 @@ def private stream_read_plane(path : string; off : int64; dst : void?; bytes : i
         }
         if (!stream_read_span(f, off, dst, bytes)) {
             panic("dasLLAMA expert cache: '{path}' came up short reading {bytes} bytes at {off} - the lane is corrupt, delete it to re-mint")
-        }
-    }
-}
-
-let PAR_COPY_CHUNK = 2_097_152l
-
-[arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena")]
-def par_memcpy(var dst : void?; src : void?; bytes : int64) {
-    if (bytes < PAR_COPY_CHUNK * 2l || !is_job_que_available()) {
-        unsafe(memcpy(dst, src, bytes))
-        return
-    }
-    let nch = int((bytes + PAR_COPY_CHUNK - 1l) / PAR_COPY_CHUNK)
-    var d8 = unsafe(reinterpret<uint8?>(dst))
-    var s8 = unsafe(reinterpret<uint8?>(src))
-    maybe_parallel_for(0, nch, nch) $(cb, ce) {
-        unsafe {
-            for (c in range(cb, ce)) {
-                let off = int64(c) * PAR_COPY_CHUNK
-                memcpy(reinterpret<void?>(d8 + off), reinterpret<void?>(s8 + off), min(PAR_COPY_CHUNK, bytes - off))
-            }
         }
     }
 }
