@@ -246,7 +246,7 @@ def test_missing_quote(t : T?) {
     get_parser_with(input) $(_email; errors) {
         if (errors |> empty) {
             t |> failure("Parsing did not fail");
-            return;
+            return ;
         }
     }
 }
