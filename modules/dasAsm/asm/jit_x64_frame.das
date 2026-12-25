@@ -1760,11 +1760,24 @@ class JitFrame : AstConstVisitor {
     }
 
     //! the bytes of a vector of three small lanes at `from`, as the 16
-    //! bytes of a slot with the rest zero
+    //! bytes of a slot with the rest zero, stored at once
     def small3_vector(from : Loc; size : int) : Loc {
-        let s = zeroed_slot()
-        copy_bytes(Loc(kind = LocKind.mem, mem = slot_mem(s)), from, size)
+        var at = from.mem
+        if (from.kind != LocKind.mem) {
+            address(Reg.rax, from)
+            at = mem(Reg.rax)
+        }
+        if (size == 3) {
+            prog.a |> movzx(Reg.ecx, word_ptr(at))
+            prog.a |> movd(Reg.xmm0, Reg.ecx)
+            prog.a |> pinsr(Reg.xmm0, shifted(at, 2), 8, 2)
+        } else {
+            prog.a |> sse(Sse.movss, Reg.xmm0, at)
+            prog.a |> pinsr(Reg.xmm0, shifted(at, 4), 16, 2)
+        }
         release(from)
+        let s = alloc_slot()
+        prog.a |> sse_store(Sse.movups, slot_mem(s), Reg.xmm0)
         return Loc(kind = LocKind.mem, mem = slot_mem(s), bits = 128, fp = true, lanes = 4,
                    slot = s)
     }
