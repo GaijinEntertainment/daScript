@@ -1110,15 +1110,6 @@ def private re_continue(var regex : Regex; var node : ReNode?; str : uint8 const
     return invoke(node2.fun2, regex, node2, str)
 }
 
-def private is_zero_width(op : ReOp) : bool {
-    return (op == ReOp.Eos || op == ReOp.Bos
-        || op == ReOp.WordBoundary || op == ReOp.NonWordBoundary)
-}
-
-[unsafe_deref]
-def private pass_cannot_start(node : ReNode?; at : uint8 const?) : bool =>
-    *at == 0u8 && !is_zero_width(node.subexpr.op)
-
 [inline]
 def private re_run_pass(var regex : Regex; var node : ReNode?; str : uint8 const?; mode : PassMode;
                         target : uint8 const?) : uint8 const? {
@@ -1162,9 +1153,6 @@ def private re_quantifier_committed(var regex : Regex; var node : ReNode?;
     var at = str
     var passes = 0
     while (passes < node.min_rep) {
-        if (pass_cannot_start(node, at)) {
-            return re_retry_choices(regex, node, str, passes > 0, entry)
-        }
         let further = re_probe_pass(regex, node, at)
         if (further == null) return re_retry_choices(regex, node, str, passes > 0, entry)
         at = further
@@ -1283,7 +1271,7 @@ def private re_pass_frame(var regex : Regex; var node : ReNode?; at : uint8 cons
                           passes : int) : PassFrame {
     var frame = PassFrame(at = at, passes = passes)
     let can_repeat = node.max_rep == -1 || passes < node.max_rep
-    if (can_repeat && !(passes < node.min_rep && pass_cannot_start(node, at))) {
+    if (can_repeat) {
         frame.stops <- re_pass_stops(regex, node, at)
     }
     return <- frame
@@ -1542,8 +1530,7 @@ def private re_early_out(var cset : CharSet; node : ReNode?) : bool {
     } elif (node.op == ReOp.Lookahead || node.op == ReOp.NegativeLookahead) {
         return true
     } elif (node.op == ReOp.Repeat) {
-        re_early_out(cset, node.subexpr)
-        return node.min_rep == 0
+        return re_early_out(cset, node.subexpr) || node.min_rep == 0
     } else {
         panic("unsupported operation")
     }
