@@ -228,6 +228,10 @@ def test_inline_contract_errors(t : T?) {
         t |> expect_issue("_inline_mixed_ternary.das",
             "inside a mixed-type ternary")
     }
+    t |> run("[inline] call as the target of a computed goto") @(t : T?) {
+        t |> expect_issue("../language/failed_inline_call_under_computed_goto.das",
+            "is the target of a computed goto")
+    }
     t |> run("cross-module body with user-spelled _:: dispatch") @(t : T?) {
         t |> expect_issue("_inline_scope_dispatch.das",
             "body dispatches '_::help_scale' at the call site's module")
