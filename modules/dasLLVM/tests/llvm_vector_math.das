@@ -419,6 +419,8 @@ def test_vector_cos_matches_libm(t : T?) {
 def test_vector_sin_narrow_widths(t : T?) {
     g_offset = 0.0
     let xs <- build_sincos_samples()
+    t |> success(!jit_enabled() || is_jit_function(@@sin_error_narrow),
+        "the narrow sin worker is jitted")
     report_abs(t, "sin(float2)", sin_error_narrow(xs, 2),
         bound(SINCOS_ABS, UNFUSED_SINCOS_ABS), length(xs) * 2)
     report_abs(t, "sin(float3)", sin_error_narrow(xs, 3),
