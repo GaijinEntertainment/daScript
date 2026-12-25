@@ -5,10 +5,10 @@ on:
     branches: [master]
   workflow_dispatch:
 
-# Only one site deployment at a time
+# One site deployment at a time: the running one finishes, and only the newest push waits
 concurrency:
   group: pages-deploy
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 # `pages: write` and `id-token: write` are gone with actions/deploy-pages: the only
 # deploy target is now the VPS over rsync, which authenticates with an SSH key.
