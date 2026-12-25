@@ -65,7 +65,8 @@ def private is_plain(t : string) : bool => is_vector(t) || key_exists(SCALARS, t
 def private type_name(t : TypeDeclPtr) : string => replace(describe(t), " const", "")
 
 //! a call of every builtin of `$` and `math` whose arguments and
-//! result are numbers and vectors, and every shift of a vector
+//! result are numbers and vectors, every shift of a vector and the
+//! negation of every one
 def builtin_forms() : array<VectorForm> {
     var forms : array<VectorForm>
     program_for_each_registered_module() $(mod) {
@@ -91,6 +92,9 @@ def builtin_forms() : array<VectorForm> {
                 forms |> emplace(VectorForm(name = "{args[0]} {name} {args[1]}",
                                             builtin = name, args := args,
                                             body = "a0 {name} a1"))
+            } elif (name == "-" && length(args) == 1 && is_vector(args[0])) {
+                forms |> emplace(VectorForm(name = "-{args[0]}", builtin = name,
+                                            args := args, body = "-a0"))
             }
         }
     }
@@ -102,6 +106,11 @@ def builtin_forms() : array<VectorForm> {
 def is_constructor(form : VectorForm) : bool => is_vector(replace(form.builtin, "_sat", ""))
 
 def is_shift(form : VectorForm) : bool => form.builtin == "<<" || form.builtin == ">>"
+
+//! true for the negation of a vector but one of half floats: of a
+//! half NaN the interpreter's, made through a float, is another NaN
+def negates_numbers(form : VectorForm) : bool =>
+    form.builtin == "-" && !starts_with(form.args[0], "half")
 
 //! the vector types the arguments of `forms` have, each once
 def private vector_types(forms : array<VectorForm>) : array<string> {
