@@ -4,6 +4,7 @@ module enumerations
 
 require dastest/testing_boost public
 require daslib/enum_trait
+require _private_enum_helper
 
 enum Foo {
     one
@@ -377,4 +378,14 @@ def test_names_of_an_enumeration_with_repeated_values(t : T?) {
     let visited <- [for (value in type<Alias>); int(value)]
     t |> equal(length(visited), 4)
     t |> equal(visited[3], 5)
+}
+
+enum private HiddenMode {
+    slow = 7
+}
+
+[test(description = "a private enumeration of a required module does not hide one of the same name")]
+def test_enumeration_named_like_a_private_one(t : T?) {
+    t |> equal(int(HiddenMode.slow), 7)
+    t |> equal(hidden_total(), 5)
 }
