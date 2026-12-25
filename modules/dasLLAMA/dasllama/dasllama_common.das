@@ -8260,8 +8260,13 @@ def deinterleave_qgate_rows(var s : Session; npos, n_heads, head_size : int64) {
 //! The gated-attention out-gate over npos rows: xb_b *= sigmoid(dn_qgate_b), threaded + exp4 - the serial scalar loop runs npos*qd libm exps, an all-lane hole a layer at prefill widths.
 def sigmoid_gate_rows(var s : Session; npos, qd : int64) {
     unsafe {
-        var xbp = addr(s.xb_b[0])
-        let gbp = addr < float const? >(s.dn_qgate_b[0])
+        sigmoid_gate_rows(addr(s.xb_b[0]), addr<float const?>(s.dn_qgate_b[0]), npos, qd)
+    }
+}
+
+//! ... over a driver's own rows
+def sigmoid_gate_rows(var xbp : float?; gbp : float const?; npos, qd : int64) {
+    unsafe {
         let vec = g_act_vec
         maybe_parallel_for(npos * qd >= g_act_par_threshold, 0, int(npos), get_dispatch_lanes()) $(rb, re) {
             unsafe {

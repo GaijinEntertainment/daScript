@@ -327,3 +327,20 @@ def cpu_plane_row(p : CpuPlane; r : int64; var to : float?) {
         scale_inplace(to, p.scale, p.n)
     }
 }
+
+//! rows `toks` of the table, one after another into `to`
+def cpu_plane_rows(p : CpuPlane; toks : int64 const?; rows : int64; var to : float?) {
+    unsafe {
+        let pp = addr(p)
+        maybe_parallel_for(rows * p.n >= g_norm_par_threshold, 0, int(rows), get_dispatch_lanes()) $(r0, r1) {
+            unsafe {
+                for (r in range64(int64(r0), int64(r1))) {
+                    cpu_plane_row(*pp, toks[r], to + r * pp.n)
+                }
+            }
+        }
+    }
+}
+
+//! only the plain kernels multiply this plane on this box, on one whose other formats have fast ones
+def cpu_plane_slow(p : CpuPlane) : bool => !kq_sb(p.fmt) && p.fmt != KqFmt.q8 && !kernel_backend_has_b32_rows(p.fmt)
