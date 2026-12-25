@@ -56,6 +56,8 @@ void das_accept_cpp_comment ( vector<CommentReader *> & crdi, yyscan_t scanner, 
 
 #define YY_EXTRA_TYPE das::DasParserState *
 
+#define yyguts_t das2_yyguts_t
+
 %}
 
 %option prefix="das2_yy"
