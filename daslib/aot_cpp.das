@@ -210,12 +210,12 @@ enum CpptUseAlias {
     yes
 };
 
-enum CpptSubstitureRef {
+enum public CpptSubstitureRef {
     //! Controls whether references are substituted in C++ type printing.
     no
     yes
 };
-enum CpptSkipConst {
+enum public CpptSkipConst {
     //! Controls whether const qualifiers are skipped in C++ type printing.
     no
     yes

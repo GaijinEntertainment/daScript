@@ -29,7 +29,7 @@ require dasllama/dasllama_transformer   // the qwen3a decoder is a full LLM; umb
 // dispatches — NO family names in the public API. Every verb arm is a one-call forward
 // into the family's own module; family behavior (prompts, decode loops, caps) lives THERE.
 
-enum private AsrKind {
+enum AsrKind {
     whisper
     qwen3a
     parakeet

@@ -4401,18 +4401,15 @@ namespace das {
             auto inWhichModule = getSearchModule(moduleName);
             vector<Enumeration *> possibleEnums;
             vector<TypeDecl *> possibleBitfields;
+            auto nameHash = hash64z(enumName.c_str());
             program->library.foreach ([&](Module *mod) -> bool {
                     if ( inWhichModule->isVisibleDirectly(mod) ) {
-                        if ( auto possibleEnum = mod->findEnum(enumName) ) {
-                            possibleEnums.push_back(possibleEnum);
-                        }
-                        if ( auto possibleBitfield = mod->findAlias(enumName) ) {
-                            if ( possibleBitfield->isBitfield() ) {
-                                possibleBitfields.push_back(possibleBitfield);
-                            }
-                        }
+                        program->library.findEnum(possibleEnums, mod, nameHash, inWhichModule);
+                        program->library.findAlias(possibleBitfields, mod, nameHash, inWhichModule);
                     }
                     return true; }, moduleName);
+            possibleBitfields.erase(remove_if(possibleBitfields.begin(), possibleBitfields.end(),
+                [](TypeDecl *alias) { return !alias->isBitfield(); }), possibleBitfields.end());
             if (possibleBitfields.size() && possibleEnums.size()) {
                 error("ambiguous field lookup, '" + var->name + "' is both an enum and a bitfield", "", "",
                       expr->at, CompilationError::ambiguous_field_lookup);

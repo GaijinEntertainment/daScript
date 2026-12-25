@@ -424,6 +424,7 @@ SET(AOT_LANGUAGE_MODULE_FILES
     tests/language/_lambda_vis_mid.das
     tests/language/_operators_derived.das
     tests/language/_operators_parent.das
+    tests/language/_private_enum_helper.das
     tests/language/_private_property_helper.das
     tests/language/_static_member_helper.das
     tests/language/_static_member_other.das
