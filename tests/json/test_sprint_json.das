@@ -1027,3 +1027,40 @@ def test_json_address_only(t : T?) {
     t |> success(sscan_json_at(text, unsafe(addr(restored)), ti))
     t |> equal(restored[0].level, 5)
 }
+
+struct private EmbeddedText {
+    @embed raw : string
+    id : int
+}
+
+[test(description = "an empty embedded string is written as null, so the text stays valid JSON")]
+def test_empty_embedded_string(t : T?) {
+    let text = sprint_json(EmbeddedText(id = 2), false)
+    var error : string
+    let parsed = read_json(text, error)
+    t |> equal(error, "")
+    t |> success(parsed?["raw"] == null || parsed?["raw"] is _null)
+    t |> equal(parsed?["id"] ?? 0, 2)
+}
+
+struct private EmbeddedTable {
+    @embed raw : table<string; string>
+}
+
+[test(description = "the keys of an embedded table are quoted, only its values are embedded")]
+def test_embedded_table_keys(t : T?) {
+    let text = sprint_json(EmbeddedTable(raw <- { "k" => "[1]" }), false)
+    t |> equal(text, "\{\"raw\":\{\"k\":[1]\}\}")
+}
+
+struct private WideId {
+    id : uint64
+}
+
+[test(description = "a uint64 above the int64 range goes through sprint_json, read_json and from_JV without loss")]
+def test_wide_uint64_through_json_value(t : T?) {
+    let id = 14695981039346656037ul
+    var error : string
+    let parsed = read_json(sprint_json(WideId(id = id), false), error)
+    t |> equal(from_JV(parsed, type<WideId>).id, id)
+}
