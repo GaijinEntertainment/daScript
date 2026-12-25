@@ -2193,6 +2193,7 @@ namespace das {
                             return nullptr;
                         }
                     } else {
+                        instancesNotVisited.insert(clone);
                         // perform generic_apply
                         for (auto &pA : clone->annotations) {
                             if (pA->annotation->rtti_isFunctionAnnotation()) {

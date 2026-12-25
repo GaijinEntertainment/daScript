@@ -865,6 +865,7 @@ namespace das {
     void InferTypes::preVisit(Function *f) {
         Visitor::preVisit(f);
         visitedFunctions.insert(f);
+        instancesNotVisited.erase(f);
         checkEmptyName(f->name, "function declaration", f->at);
         if (!f->result) {
             program->stickyError("malformed AST, function '" + f->name + "' is missing its result type",
@@ -6926,6 +6927,10 @@ namespace das {
         if (expr->func && expr->type) {
             for (const auto &ann : expr->func->annotations) {
                 if (ann->annotation->rtti_isFunctionAnnotation()) {
+                    if (instancesNotVisited.find(expr->func) != instancesNotVisited.end()) {
+                        reportAstChanged();
+                        break;
+                    }
                     auto fnAnn = static_cast<FunctionAnnotation*>(ann->annotation);
                     string err;
                     auto fexpr = fnAnn->transformCall(expr, err);
@@ -7166,6 +7171,7 @@ namespace das {
         bool gcInferLog = program->options.getBoolOption("log_gc_infer_collect", false);
         forgetInferredDeclarations(program);
         bool refreshAllKeys = true;
+        das_hash_set<const Function *> instancesNotVisited;
         uint64_t gcLastCount = gc_root::gc_get_active_root()->gc_count;
         for (pass = 0; pass < maxInferPasses; ++pass) {
             if ( pass > 0 ) {
@@ -7191,7 +7197,9 @@ namespace das {
             context.libraryOverloadIndex = libraryOverloadIndex;
             context.verbose = verbose || logInferPasses;
             context.keepFoldedIfShape = keepFoldedIfShape;
+            swap(context.instancesNotVisited, instancesNotVisited);
             program->visit(context);
+            swap(context.instancesNotVisited, instancesNotVisited);
             for (auto efn : context.extraFunctions) {
                 program->addFunction(efn);
             }

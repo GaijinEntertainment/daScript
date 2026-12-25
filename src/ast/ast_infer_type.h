@@ -433,6 +433,7 @@ namespace das {
         das_hash_map<Function *, vector<Function *>> resultWaiters;
         das_hash_set<Function *> awaitedDefaults;
         vector<Function *> resolvedResults;
+        das_hash_set<const Function *> instancesNotVisited;
         bool generatorFinalizerStale = false;
         das_hash_set<const Function *> visitedFunctions;
         bool genericArgumentsFolded = false;
