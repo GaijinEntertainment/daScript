@@ -454,6 +454,30 @@ let c = "table {{ "k" => 1 }}"
               values: (constant_integer))))))))
 
 ================================================================================
+One-line block body in an interpolation
+================================================================================
+
+def f() {
+    let s = "{ $() { return 1 } }"
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (block_expression
+      (let_expression
+        (variable_declaration
+          (identifier)
+          (string_builder
+            (interpolation
+              (make_block
+                (block_expression
+                  (return_expression
+                    (constant_integer)))))))))))
+
+================================================================================
 Interpolation with a format
 ================================================================================
 
