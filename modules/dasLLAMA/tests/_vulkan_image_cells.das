@@ -27,7 +27,7 @@ def vulkan_image_round(t : T?) {
 //! the card holds at every plane's place what the image holds
 def private planes_on_card(t : T?; f : WeightFile; want : array<array<uint8>>) {
     var inscope w <- vul_image_room(f, KIND)
-    t |> equal(length(w.bufs), 2, "a buffer for the planes and one for the floats")
+    t |> equal(length(w.bufs), long_length(f.planes) > f.apart ? 4 : 2, "a buffer for the planes and one for the floats, and as many for those that can be left out")
     return if (empty(w.bufs))
     land_vul_image(f, w)
     for (p, i in f.planes, count()) {

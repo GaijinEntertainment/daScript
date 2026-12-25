@@ -12,12 +12,13 @@ require dasllama/dasllama_kqformat
 require daslib/fio
 
 // The image a file is served from on a discrete card's home, over a made-up file: a norm row between weight planes of four formats,
-// two of one, one with a scale of its own.
+// two of one, one with a scale of its own, and one after them all; the last three planes can be left out.
 
 let private N = 1024l
 let private FORMATS <- [KqFmt.k4, KqFmt.q8, KqFmt.k4, KqFmt.iq3s, KqFmt.nv4]
 let private ROWS <- [64l, 32l, 16l, 48l, 32l]
 let private NORM_AFTER = 1
+let private APART = 4l          // the last two weight planes and a norm of theirs can be left out of a load
 
 def put_made(path : string; var f : WeightFile) {
     var inscope bytes : array<uint8>
@@ -25,9 +26,9 @@ def put_made(path : string; var f : WeightFile) {
         var inscope one <- random_blocks(fmt, d, N, uint(i) + 7u)
         f.planes |> push(FilePlane(fmt = fmt, values = d * N, n = N, off = uint64(long_length(bytes)), scale = fmt == KqFmt.nv4 ? 0.25 : 1.0))
         bytes |> push_from(one.disk)
-        if (i == NORM_AFTER) {
+        if (i == NORM_AFTER || i == length(FORMATS) - 1) {
             f.planes |> push(FilePlane(norm = true, values = 100l, n = 100l, off = uint64(long_length(bytes))))
-            bytes |> push_from([for (b in range(400)); uint8(mix(uint(b)) & 255u)])
+            bytes |> push_from([for (b in range(400)); uint8(mix(uint(b + i)) & 255u)])
         }
     }
     f.shards |> push(map_made(path, bytes))
@@ -52,7 +53,7 @@ def bytes_at(f : WeightFile; off : uint64; n : int64) : array<uint8> {
 }
 
 //! A made-up file baked and served as `kind`: every plane where the layout says. `on_card` sees the served file and the bytes of each
-//! plane: its quants, then its scales; a norm's floats, then nothing
+//! plane: its quants, then its scales; a norm's floats, then nothing. Then once more with the planes that can be left out taken off it
 def discrete_image_round(t : T?; kind : ImageKind; on_card : block<(f : WeightFile; want : array<array<uint8>>) : void>) {
     var err = ""
     let dir_ = create_temp_directory("{kind.home}_image", err)
@@ -60,6 +61,7 @@ def discrete_image_round(t : T?; kind : ImageKind; on_card : block<(f : WeightFi
     let source = path_join(dir_, "made.gguf")
     var inscope f = WeightFile()
     put_made(source, f)
+    f.apart = APART
     t |> success(!dev_image_stands(f, source, kind), "nothing baked yet")
     t |> success(!empty(serve_dev_image(f, source, kind)), "and nothing served from it")
     var inscope want : array<array<uint8>>
@@ -89,6 +91,18 @@ def discrete_image_round(t : T?; kind : ImageKind; on_card : block<(f : WeightFi
             t |> equal(mismatch_exact(scales, want[i * 2 + 1]), 0, "plane {i}'s scales at {p.scales}")
         }
     }
+    let whole = dev_image_bytes(f, kind.slab)
+    var inscope all := f.planes
+    f.planes |> resize(APART)
+    var inscope lay <- lay_dev_image(f, kind.slab)
+    for (p, to, i in f.planes, lay.file.planes, count()) {
+        t |> equal([p.off, p.scales], [to.off, to.scales], "plane {i} stands where it stood with the others taken off")
+    }
+    let left = dev_image_bytes(f, kind.slab)
+    t |> success(left < whole, "{left} bytes of card memory for the planes left, {whole} for all")
+    f.planes := all
+    invoke(on_card, f, want)
+    f.planes |> resize(APART)
     invoke(on_card, f, want)
     rmdir_rec(dir_)
 }
