@@ -567,6 +567,15 @@ def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subc
             "options rtti keeps the globals' debug info")
     }
 
+    t |> run("cross-platform field offsets name the members of the C++ struct") @(t : T?) {
+        let fixture = "_standalone_cpp_layout_fixture"
+        let source = generate_standalone_files(t, fixture, out_dir, true).source
+        t |> success(find(source, "::HostLayout,Marker)") >= 0,
+            "a field of a cpp_layout struct keeps its name")
+        t |> success(find(source, "::Marker,_f_Marker)") >= 0,
+            "a field named like a type is prefixed in the program's own struct")
+    }
+
     t |> run("the function table has one row per emitted function, numbered from zero") @(t : T?) {
         let source = generate_standalone_source(t, "_standalone_fio_fixture", out_dir)
         let total_pos = find(source, "context.totalFunctions = ")

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "daScript/simulate/runtime_iterator.h"
+#include "daScript/misc/safebox.h"
 
 namespace das {
     DAS_API bool das_is_dll_build();
@@ -56,6 +57,10 @@ namespace das {
     DAS_API const FuncInfo * builtin_get_function_info_by_mnh ( Context & context, Func fun );
     DAS_API Func builtin_SimFunction_by_MNH ( Context & context, uint64_t MNH );
     DAS_API vec4f builtin_breakpoint ( Context & context, SimNode_CallBase * call, vec4f * );
+    DAS_API bool is_safe_hash ( );
+    __forceinline bool smart_ptr_is_valid ( const smart_ptr_raw<void> dest ) {
+        return !dest.get() || ((ptr_ref_count *) dest.get())->is_valid();
+    }
     DAS_API void builtin_stackwalk ( bool args, bool vars, Context * context, LineInfoArg * lineInfo );
     DAS_API char * builtin_get_stackwalk ( bool args, bool vars, bool outOfScope, bool topOnly, Context * context, LineInfoArg * lineInfo );
     DAS_API void builtin_terminate ( Context * context, LineInfoArg * lineInfo );
