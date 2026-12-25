@@ -55,8 +55,7 @@ below know no family; they stand beside the families, not in the platform, while
   A stream decoding alone takes rounds as on Metal, a round one command, behind a copy of the state it starts from: the
   drafts, the pass that scores them, and the head's own rows for them once more, off the model's. Each row of that pass has
   a state of its own, taken over from the row ahead, so the state after the last draft kept is there to go on from. A round
-  drafts on while its last draft stands at least one time in four; a draft is one of the lowest token ids on an AMD card
-  alone.
+  drafts on while its last draft stands at least one time in four.
 - **`qwen35/qwen35_cpu.das`** - Qwen3.5 on the CPU, all of it in host memory. A prompt's window, of several streams side by
   side, and a decode step are one pass: some rows through every layer. A slot has one state, stepped where it lies, and a
   window leaves up to four of a stream's checkpoints on its way. A last layer that is an attention stores every row's K and

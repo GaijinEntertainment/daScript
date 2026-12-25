@@ -134,7 +134,7 @@ class Qwen35Vulkan : LlmModel {
     depth : DraftDepth = DraftDepth()   //! ... in the next round
     attentions : int64                  //! the layers with K/V rows, the head's among them where it drafts
     join : VulMul = VulMul()            //! the head's: a token's row and the model's before it into one
-    likely : VulMul = VulMul()          //! ... the rows of the output table a draft is picked from: the lowest ids alone where the card reads it slowly
+    likely : VulMul = VulMul()          //! ... the rows of the output table a draft is picked from: the lowest ids alone
     head_kv : VulMul = VulMul()         //! ... its layer's keys and values alone
     token_norm : RailBuf
     row_norm : RailBuf
@@ -1400,7 +1400,7 @@ def private lay_layers(var m : Qwen35Vulkan) {
         m.layers |> emplace(lay_layer(m, own.layer))
         m.join <- vul_mul(m.k, w, [m->plane(own.join)])
         var ids = m->plane(f.head)
-        ids.d = vk_draft_rows(m.shape.vocab)
+        ids.d = draft_ids(m.shape)
         m.likely <- vul_mul(m.k, w, [ids])
         m.head_kv <- vul_mul(m.k, w, [m->plane(own.layer.k), m->plane(own.layer.v)])
         m.token_norm = m->norm(own.token_norm)

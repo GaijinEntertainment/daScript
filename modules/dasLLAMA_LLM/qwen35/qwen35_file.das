@@ -306,6 +306,18 @@ def private head_beside(path : string; how : LlmSettings) : string {
     return gguf_file_int(path, "qwen35.nextn_predict_layers", 0l) > 0l ? "" : mtp_head_sidecar(path)
 }
 
+let private DRAFT_IDS = 98304l
+var private g_draft_ids = DRAFT_IDS
+
+//! The token ids a draft is picked from, the lowest: a vocabulary lists its tokens by how common they are, and reading the whole output
+//! table for each draft costs more than the rare ones past these bring
+def draft_ids(s : Qwen35Shape) : int64 => g_draft_ids > 0l ? min(g_draft_ids, s.vocab) : s.vocab
+
+//! a test's own number for the loads to come: 0 = every id, under 0 = the family's
+def set_draft_ids_(ids : int64) {
+    g_draft_ids = ids < 0l ? DRAFT_IDS : ids
+}
+
 //! "" = the file has a drafting head, or none is demanded
 def refuse_headless(f : Qwen35File; how : LlmSettings) : string =>
     how.must_draft && !f.shape.drafts ? "the file has no drafting head, and there is none beside it" : ""
