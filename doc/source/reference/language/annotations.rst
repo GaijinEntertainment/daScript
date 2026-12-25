@@ -387,7 +387,7 @@ Optimization and AOT
     (silent declines, never errors): calls passing a block literal argument splice
     automatically, and so do plain calls and operator sites of small SAME-MODULE
     non-generic callees - loop-free bodies within the ``auto_inline_cost`` node budget
-    (default 32), or private functions referenced exactly once, whose body moves rather
+    (default 64), or private functions referenced exactly once, whose body moves rather
     than duplicates. The heuristic tier never crosses modules: a transplanted body is
     not context-free by language design (``_::`` dispatch and generic-operator
     resolution consult the calling module), so cross-module inlining stays the
@@ -402,7 +402,7 @@ Optimization and AOT
     ``[nodiscard]``, ``[deprecated]``, ``[no_lint]``, ``[arch]``, ``[marker]`` and
     ``[tag_function]``. ``options log_optimization`` prints a line for each call the
     heuristic passed on, and one line for each function it found over the budget:
-    ``AUTO-INLINE OVER BUDGET name at file:line:column: 47 nodes, budget 32 (auto_inline_cost)``.
+    ``AUTO-INLINE OVER BUDGET name at file:line:column: 71 nodes, budget 64 (auto_inline_cost)``.
 
 ``[never_inline]``
     Keeps the function out of best-effort (automatic) inlining - block-literal call-site
