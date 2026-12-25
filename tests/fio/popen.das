@@ -475,3 +475,12 @@ def test_popen_ends_with_its_shell(t : T?) {
     t |> equal(rc, 0)
     t |> success(seconds < RETURN_GUARD_SECONDS, "the call returned after {seconds} s")
 }
+
+[test(description = "a timeout longer than 24 days does not expire at once", timeout = 1200)]
+def test_very_long_timeout(t : T?) {
+    return if (get_platform_name() == "windows")
+    var output : string
+    let code = run_and_capture(["sh", "-c", "sleep 0.3; echo hi"], output, 3000000.0)
+    t |> equal(code, 0)
+    t |> equal(output, "hi\n")
+}
