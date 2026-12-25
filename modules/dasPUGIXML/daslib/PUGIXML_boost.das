@@ -782,6 +782,7 @@ def from_XML(node : xml_node; anything : auto(TT)) {  // nolint:STYLE038 - stati
     } static_elif (typeinfo is_variant(anything)) {
         var ret : TT
         let index = node_attr_int(node, "_variant", 0)
+        return <- ret if (uint(index) >= typeinfo rtti_typeinfo(type<TT>).argCount)
         unsafe(set_variant_index(ret, index))
         apply(ret) $(name : string; var field) {
             let ch = child(node, name)

@@ -2523,7 +2523,7 @@ SIM_NODE_AT_WIDE(Float, float)
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
             auto refV = subexpr->evalPtr(context);
-            memset(refV, 0, size);
+            if ( size ) memset(refV, 0, size);
             return v_zero();
         }
         SimNode * subexpr;

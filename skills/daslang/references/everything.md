@@ -5057,11 +5057,13 @@ The ARCHIVE module implements general-purpose serialization infrastructure. It p
 ### Classes
 
 - `Serializer` - Base class for serializers.
+- `Serializer.remaining` - Returns how many bytes are left to read; the largest int when the stream does not know.
 - `MemSerializer` - This serializer stores data in memory (in the array<uint8>) internal data buffer current reading offset last error code
 - `MemSerializer.write` - Appends bytes at the end of the data.
 - `MemSerializer.read` - Reads bytes from data, advances the reading position.
 - `MemSerializer.error` - Sets the last error code.
 - `MemSerializer.OK` - Implements 'OK' method, which returns true if the serializer is in a valid state.
+- `MemSerializer.remaining` - Returns how many bytes of the data are left to read.
 - `MemSerializer.extractData` - Extract the data from the serializer.
 - `MemSerializer.getCopyOfData` - Returns copy of the data from the serializer.
 - `MemSerializer.getLastError` - Returns last serialization error.
