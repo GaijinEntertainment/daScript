@@ -540,3 +540,24 @@ def test_character_class_of_a_wide_character(t : T?) {
     t |> success(is_alnum('Z') && is_alnum('9') && !is_alnum('_'))
     t |> success(is_hex('f') && is_hex('A') && !is_hex('g'))
 }
+
+[test(description = "resize of a das_string to a negative length panics and keeps the text")]
+def test_das_string_resize_to_a_negative_length(t : T?) {
+    with_das_string() $(var text) {
+        text := "abc"
+        var refused = false
+        try {
+            resize(text, -1)
+        } recover {
+            refused = true
+        }
+        t |> success(refused)
+        t |> equal(string(text), "abc")
+    }
+}
+
+[test(description = "reserve_string_buffer of no characters is an empty string")]
+def test_reserve_string_buffer_of_nothing(t : T?) {
+    t |> equal(reserve_string_buffer("abc", 0), "")
+    t |> equal(reserve_string_buffer("abc", -1), "")
+}

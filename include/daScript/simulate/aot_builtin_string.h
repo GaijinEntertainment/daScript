@@ -87,7 +87,7 @@ namespace das {
     DAS_API void builtin_append_char_to_string(string & str, int32_t Ch);
     DAS_API bool builtin_string_ends_with(const string &str, char * substr, Context * context);
     DAS_API bool builtin_string_starts_with(const string &str, const char * cmp, Context * context);
-    DAS_API void builtin_resize_string(string & str, int32_t newLength);
+    DAS_API void builtin_resize_string(string & str, int32_t newLength, Context * context, LineInfoArg * at);
     DAS_API char * string_repeat ( const char * str, int count, Context * context, LineInfoArg * at );
     DAS_API char * to_string_char(int ch, Context * context, LineInfoArg * at);
     DAS_API StringBuilderWriter & write_string_char(StringBuilderWriter & writer, int32_t ch);

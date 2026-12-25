@@ -838,12 +838,14 @@ namespace das
         return memcmp ( str.data() + sz - slen, substr, slen )==0;
     }
 
-    void builtin_resize_string(string & str, int32_t newLength) {
+    void builtin_resize_string(string & str, int32_t newLength, Context * context, LineInfoArg * at) {
+        if ( newLength<0 ) context->throw_error_at(at, "can't resize string to %i", newLength);
         str.resize(newLength);
     }
 
     // TODO: do we need a corresponding delete?
     char * builtin_reserve_string_buffer ( const char * str, int32_t length, Context * context ) {
+        if ( length<=0 ) return nullptr;
         auto buf = context->allocate(length);
         if ( str ) {
             auto slen = min ( int32_t(strlen(str)), length-1 );
@@ -1280,7 +1282,7 @@ namespace das
             addExternInline<DAS_BIND_FUN(builtin_append_char_to_string)>(*this, lib, "append",
                 SideEffects::modifyArgumentAndExternal, "builtin_append_char_to_string")->args({"str","ch"});
             addExternInline<DAS_BIND_FUN(builtin_resize_string)>(*this, lib, "resize",
-                SideEffects::modifyArgumentAndExternal, "builtin_resize_string")->args({"str","new_length"});
+                SideEffects::modifyArgumentAndExternal, "builtin_resize_string")->args({"str","new_length","context","at"});
             addExternInline<DAS_BIND_FUN(builtin_string_toupper)>(*this, lib, "to_upper",
                 SideEffects::none, "builtin_string_toupper")->args({"str","context","at"})->setTempStringResult();
             addExternInline<DAS_BIND_FUN(builtin_string_tolower)>(*this, lib, "to_lower",
