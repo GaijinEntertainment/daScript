@@ -439,3 +439,39 @@ def test_shell_command_and_shell_cd(t : T?) {
     t |> run_line("a line behind shell_cd", shell_command("{enter} && {run}"), "CWD={odd}\n")
     rmdir_rec(tmp, err)
 }
+
+[test(description = "a child that writes more than the pipe holds still ends when the block reads nothing", timeout = 1200)]
+def test_unread_output_does_not_block_the_child(t : T?) {
+    return if (get_platform_name() == "windows")
+    unsafe {
+        popen("seq 1 100000") $(_file) {
+            pass
+        }
+        let argv = popen_argv(["seq", "1", "100000"], 0.0) $(_file) {
+            pass
+        }
+        t |> success(argv != popen_timed_out)
+        let timed = popen_timeout("seq 1 100000", 60.0) $(_file) {
+            pass
+        }
+        t |> success(timed != popen_timed_out)
+    }
+}
+
+//! the shell ends at once; a process it leaves goes on writing
+def shell_with_a_writer_left() : string {
+    return (get_platform_name() == "windows"
+        ? "start /b cmd /c \"for /l %i in (1,1,3000000) do @echo x\""
+        : "yes &")
+}
+
+[test(description = "a timed popen ends with its shell though a process the shell left goes on writing", timeout = 1200)]
+def test_popen_ends_with_its_shell(t : T?) {
+    let started = ref_time_ticks()
+    let rc = unsafe(popen_timeout(shell_with_a_writer_left(), 60.0) $(_file) {
+        pass
+    })
+    let seconds = float(get_time_usec(started)) / 1000000.0
+    t |> equal(rc, 0)
+    t |> success(seconds < RETURN_GUARD_SECONDS, "the call returned after {seconds} s")
+}
