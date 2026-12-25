@@ -300,7 +300,7 @@ def test_json_error_4(t : T?) {
 
 
 [test(description = "The PEG JSON grammar reports a parse error for an array closed by a brace instead of a bracket.")]
-def test_json_error_5(t: T?) {
+def test_json_error_5(t : T?) {
     let input = %stringify~
 {
   "name": "John",

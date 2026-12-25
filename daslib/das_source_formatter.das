@@ -223,6 +223,69 @@ def push_token(var ctx : FormatterCtx; from_char_idx, to_char_idx, space_count, 
 }
 
 
+def private skip_char_or_escape(var ctx : FormatterCtx) {
+    if (ctx.c == '\\') {
+        ctx |> next_char()
+    }
+    ctx |> next_char()
+}
+
+
+def private skip_quoted(var ctx : FormatterCtx) {
+    let quote = ctx.c
+    ctx |> next_char()
+    while (!ctx.eof && ctx.c != quote) {
+        if (ctx.c == '{' && quote == '"') {
+            ctx |> skip_interpolation()
+        } else {
+            ctx |> skip_char_or_escape()
+        }
+    }
+    if (ctx.c == quote) {
+        ctx |> next_char()
+    }
+}
+
+
+def private starts_char_literal(ctx : FormatterCtx) : bool {
+    return false if (ctx.c != '\'' || ctx.pos + 2 >= length(ctx.data))
+    return int(ctx.data[ctx.pos + 1]) == '\\' || int(ctx.data[ctx.pos + 2]) == '\''
+}
+
+
+def private skip_interpolation(var ctx : FormatterCtx) {
+    var depth = 0
+    while (!ctx.eof) {
+        if (ctx.c == '"' || ctx |> starts_char_literal()) {
+            ctx |> skip_quoted()
+            continue
+        }
+        if (ctx.c == '{') {
+            depth++
+        } elif (ctx.c == '}') {
+            depth--
+        }
+        ctx |> skip_char_or_escape()
+        return if (depth == 0)
+    }
+}
+
+
+def private reader_macro_end(ctx : FormatterCtx) : int {
+    let size = length(ctx.data)
+    var at = ctx.pos + 1
+    while (at < size && (is_alnum(int(ctx.data[at])) || ctx.data[at] == '_'u8
+            || ctx.data[at] == ':'u8)) {
+        at++
+    }
+    return -1 if (at == ctx.pos + 1 || at >= size || ctx.data[at] != '~'u8)
+    for (i in range(at + 1, size - 1)) {
+        return i + 2 if (ctx.data[i] == '%'u8 && ctx.data[i + 1] == '%'u8)
+    }
+    return -1
+}
+
+
 def parse_token(var ctx : FormatterCtx) { // nolint:STYLE037,STYLE038 — flat token-class dispatch; splitting would hide the shape
     ctx |> skip_spaces()
     if (ctx.eof) {
@@ -253,26 +316,19 @@ def parse_token(var ctx : FormatterCtx) { // nolint:STYLE037,STYLE038 — flat t
     if (ctx.c == '"' || ctx.c == int(0x27)) {
         let savedLine = ctx.newLineCounter;
         let savedSpace = ctx.spaceCounter;
-        let openChar = ctx.c;
-        var depth = 0;
-        ctx |> next_char();
-        while (!ctx.eof && (ctx.c != openChar || depth > 0)) {
-            if (ctx.c == '{' && openChar == '"') {
-                depth++;
-            }
-            if (ctx.c == '}' && openChar == '"') {
-                depth--;
-            }
-            if (ctx.c == '\\') {
-                ctx |> next_char();
-            }
-            ctx |> next_char();
-        }
+        ctx |> skip_quoted()
+        ctx |> push_token(from, ctx.pos, savedSpace, savedLine,
+            ctx.srcLine, fromColumn, TokenType.STRING)
+        return
+    }
 
-        if (ctx.c == openChar) {
+    let readerEnd = ctx.c == '%' ? ctx |> reader_macro_end() : -1
+    if (readerEnd > 0) {
+        let savedLine = ctx.newLineCounter
+        let savedSpace = ctx.spaceCounter
+        while (!ctx.eof && ctx.pos < readerEnd) {
             ctx |> next_char()
         }
-
         ctx |> push_token(from, ctx.pos, savedSpace, savedLine, ctx.srcLine, fromColumn, TokenType.STRING)
         return
     }

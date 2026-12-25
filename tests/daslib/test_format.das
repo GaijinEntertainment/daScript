@@ -169,3 +169,18 @@ def test_member_of_a_type_expression_stays_glued(t : T?) {
         t |> equal(format_source_string(other), other, access)
     }
 }
+
+[test(description = "the formatter keeps the text of a string with a string or a character inside its interpolation")]
+def test_nested_strings_in_an_interpolation(t : T?) {
+    for (text in ["\"\{show(\"\}\")\}[a,b  ;c=1]\{show(\"x\")\}\"",
+            "\"\{pad('\}')\}  ;a=1\"", "\"\{\"\{a\}  ;\"\}  ,b\""]) {
+        let source = "options gen2\n\ndef f() \{\n    print({text})\n\}\n"
+        t |> equal(format_source_string(source), source)
+    }
+}
+
+[test(description = "the formatter keeps the body of a reader macro as written")]
+def test_reader_macro_body_is_verbatim(t : T?) {
+    let source = "options gen2\n\ndef f() \{\n    let s = %stringify~a\tb  \n  c   d ;x=1%%\n\}\n"
+    t |> equal(format_source_string(source), source)
+}
