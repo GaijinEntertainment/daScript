@@ -363,6 +363,7 @@ namespace das {
     const FILE * builtin_stderr() GENERATE_IO_STUB_RET
     bool builtin_is_terminal ( int32_t ) GENERATE_IO_STUB_RET
     int32_t builtin_terminal_width () GENERATE_IO_STUB_RET
+    uint64_t builtin_available_memory () GENERATE_IO_STUB_RET
     bool builtin_feof(const FILE*) GENERATE_IO_STUB_RET
     bool builtin_fpoll(const FILE*, int) GENERATE_IO_STUB_RET
     void builtin_funbuffered(const FILE*) GENERATE_IO_STUB
@@ -674,6 +675,10 @@ namespace das {
 #else
         return isatty(fd) != 0;
 #endif
+    }
+
+    uint64_t builtin_available_memory () {
+        return getAvailableMemory();
     }
 
     // Terminal columns, or 0 when unknown (not a terminal, or the query failed). COLUMNS wins
@@ -3633,6 +3638,8 @@ namespace das {
                     ->arg("fd");
             addExtern<DAS_BIND_FUN(builtin_terminal_width)>(*this, lib, "terminal_width",
                 SideEffects::accessExternal, "builtin_terminal_width");
+            addExtern<DAS_BIND_FUN(builtin_available_memory)>(*this, lib, "available_memory",
+                SideEffects::accessExternal, "builtin_available_memory");
             addExtern<DAS_BIND_FUN(builtin_sleep)>(*this, lib, "sleep",
                 SideEffects::modifyExternal, "builtin_sleep")
                     ->arg("msec");

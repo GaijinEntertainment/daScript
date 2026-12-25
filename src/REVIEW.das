@@ -19,6 +19,8 @@ var private NARROW_PATH_FILES <- [
         why = "the UTF-8 file API itself; its narrow calls are its POSIX arm, absent on Windows"),
     NarrowPathFile(file = "src/misc/job_que_cpu_budget.h",
         why = "cgroup files under /sys and /proc, Linux only"),
+    NarrowPathFile(file = "src/misc/cgroup_memory.h",
+        why = "cgroup files under /sys and /proc, Linux only"),
     NarrowPathFile(file = "src/misc/job_que.cpp",
         why = "/sys/devices/system/cpu, Linux only")
 ]
