@@ -2207,7 +2207,9 @@ def emit_loop_or_count_lane(var c : Captures; var ctx : EmitCtx; at : LineInfo) 
     let lane = hasTerminator ? classify_terminator(lastName) : LinqLane.ARRAY
     if (lane == LinqLane.UNKNOWN) return null
     let counting = lane == LinqLane.COUNTER || (lane == LinqLane.ACCUMULATOR && lastName == "long_count")
-    if (top._type == null || top._type.firstType == null) return null
+    if (((counting || lane == LinqLane.ACCUMULATOR) && !is_min_max_family(lastName)
+            && length(c.single["term"].arguments) != 1)
+            || top._type == null || top._type.firstType == null) return null
     var whereCond, postTakeWhereCond, projection : Expression?
     var intermediateBinds, preCondStmts : array<Expression?>
     var seenSelect = false

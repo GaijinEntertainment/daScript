@@ -313,7 +313,8 @@ def emit_loop_or_count_lane_decs(var bridge : DecsBridgeShape?; tupName : string
             loopBody = wrap_with_condition(loopBody, clone_expression(rangeInfo.postTakeWhereCond))
             return emit_counter_lane(adapter, accName, finalBind, names, null, null, null, loopBody, at, termName == "long_count")
         }
-        if (chainInfo.selectCount == 0 || elementType == null) return null
+        if (chainInfo.selectCount == 0 || elementType == null
+                || length(termCall.arguments) != 1) return null
         var noBinds, noPre : array<Expression?>
         return emit_accumulator_lane(termName, adapter, null, null, clone_expression(rangeInfo.postTakeWhereCond),
             noBinds, noPre, elementType, accName, finalBind, names, null, null, null, null, at)
