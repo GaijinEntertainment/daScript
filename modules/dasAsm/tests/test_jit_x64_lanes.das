@@ -1292,12 +1292,13 @@ def private built(seed : int; body : block<(var r : BuiltVectors) : uint64>) : u
     return fold(fold(fold(fold(fold(res, r.f), r.i), r.u), r.d), r.pad)
 }
 
-//! every constructor and swizzle of a vector and every shift of one
+//! every constructor and swizzle of a vector, every shift of one and
+//! the negation of one of numbers
 def private made_forms() : array<VectorForm> {
     let forms <- builtin_forms()
     var res <- swizzle_forms(forms)
     for (form in forms) {
-        if (is_constructor(form) || is_shift(form)) {
+        if (is_constructor(form) || is_shift(form) || negates_numbers(form)) {
             res |> push_clone(form)
         }
     }
@@ -1337,7 +1338,7 @@ def private answers_of(t : T?; program : smart_ptr<Program>; count : int; names 
     return <- res
 }
 
-[test(description = "every constructor of a vector, every shift of one and a few swizzles of every vector type give the interpreter's bits, by a call and in place, for small numbers, NaNs of half floats and, but where a constructor cuts floats one by one, numbers no lane of the result holds, in code built for SSE alone, for AVX with and without AVX2, and for the host")]
+[test(description = "every constructor of a vector, every shift of one, the negation and a few swizzles of every vector type give the interpreter's bits, by a call and in place, for small numbers, NaNs of half floats and, but where a constructor cuts floats one by one, numbers no lane of the result holds, in code built for SSE alone, for AVX with and without AVX2, and for the host")]
 def test_every_form_as_the_interpreter(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -1492,7 +1493,7 @@ def test_forms_made_by_lanes_are_counted(t : T?) {
     }
 }
 
-[test(description = "code built for AVX2 makes no constructor of a vector, no shift of one and none of a few swizzles of every vector type whose lanes sit in one 16 bytes of the source a lane at a time")]
+[test(description = "code built for AVX2 makes no constructor of a vector, no shift of one, no negation and none of a few swizzles of every vector type whose lanes sit in one 16 bytes of the source a lane at a time")]
 def test_no_form_is_made_by_lanes(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")

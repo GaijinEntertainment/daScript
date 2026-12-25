@@ -3537,6 +3537,12 @@ class JitVisitor : JitVec {
         } elif (bits == 0 || ((bits == 8) != (row.what == Do1.invert)
                 && !(bits == 8 && row.what == Do1.complement))) {
             operator_call(expr, expr.func, array<Expression const?>(expr.subexpr))
+        } elif (is_int_vector(expr.subexpr._type)) {
+            if (row.what == Do1.negate || row.what == Do1.complement) {
+                vnegate(expr, false)
+            } else {
+                fail("operator {expr.op} on a vector of integers", expr.at)
+            }
         } elif (is_fp(expr.subexpr._type)) {
             if (row.what == Do1.negate && lanes_of(expr.subexpr._type) == 0) {
                 fnegate(expr, bits)
@@ -3546,12 +3552,6 @@ class JitVisitor : JitVec {
                 fstep(expr, row)
             } else {
                 fail("operator {expr.op} on a float", expr.at)
-            }
-        } elif (is_int_vector(expr.subexpr._type)) {
-            if (row.what == Do1.negate || row.what == Do1.complement) {
-                vnegate(expr, false)
-            } else {
-                fail("operator {expr.op} on a vector of integers", expr.at)
             }
         } elif (row.what == Do1.step) {
             step(expr, row)
