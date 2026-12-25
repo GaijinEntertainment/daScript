@@ -95,7 +95,7 @@ struct template TCuckooHashTable {
 
     [class_method]
     def static grow() {
-        let newSize = length(khv) * 2
+        let newSize = empty(khv) ? 64 : length(khv) * 2
         self |> reserve(newSize)
     }
 
@@ -118,6 +118,7 @@ struct template TCuckooHashTable {
 
     [class_method, hint(unsafe_range_check, noalias=self)]
     def static const key_index(key : KeyType) {
+        return -1 if (data_length == 0)
         let firstHash = $c(hashFunction0Name)(key)
         var index = int(firstHash) & mask
         if (khv[index].hash == firstHash && khv[index].key == key) return index
@@ -288,7 +289,7 @@ struct template TCuckooHashTable {
 
     [explicit_const_class_method, hint(unsafe_range_check, noalias=self)]
     def static operator [] (key : KeyType) : ValueType & {
-        if (data_length > ((mask + 1) >> 1)) {
+        if (data_length >= ((mask + 1) >> 1)) {
             self |> grow()
         }
         let firstHash = $c(hashFunction0Name)(key)
