@@ -531,3 +531,55 @@ def test_child_command(t : T?) {
     var inscope unclosed <- child_command("C:/x/daslang.exe \"a.das")
     t |> success(!unclosed.direct, "an unclosed quote is not ours to guess")
 }
+
+let CACHED_ENUMS = "options gen2
+module _mc_enum_names shared public
+enum public Zero \{ v \}
+enum public Color \{ v \}
+enum public Shape \{ v \}
+enum public Side \{ v \}
+enum public Mode \{ v \}
+enum public Kind \{ v \}
+enum public Level \{ v \}
+enum public State \{ v \}
+enum public Phase \{ v \}
+enum public Axis \{ v \}
+enum public Flag \{ v \}
+enum public Tone \{ v \}
+"
+
+let CACHED_ENUMS_ROOT = "options gen2
+require daslib/rtti
+require _mc_enum_names
+[export]
+def main \{
+    module_for_each_enumeration(get_module(\"_mc_enum_names\")) $(info) \{
+        print(\"\{info.name\} \")
+    \}
+    print(\"done\\n\")
+\}
+"
+
+let CACHED_ENUMS_OUTPUT = "Zero Color Shape Side Mode Kind Level State Phase Axis Flag Tone done"
+
+[test(description = "A module read from the cache lists its enumerations in the order the source declares them", timeout = 1200)]
+def test_cached_module_keeps_declaration_order(t : T?) {
+    if (aot_host_skips(t)) return
+    var error : string
+    let tmp = create_temp_directory("das mc order ", error)
+    if (empty(tmp)) {
+        t |> failure(error)
+        return
+    }
+    fwrite(path_join(tmp, "_mc_enum_names.das"), CACHED_ENUMS)
+    let script = path_join(tmp, "main.das")
+    fwrite(script, CACHED_ENUMS_ROOT)
+    let cache = path_join(tmp, "c.bin")
+    let args <- [das_exe(), "-dasroot", get_das_root(), "-module-cache", cache, script]
+    var cold, warm : string
+    let cold_code = run_and_capture(args, cold)
+    t |> success(report_child(t, "cold", cold_code, cold, CACHED_ENUMS_OUTPUT))
+    let warm_code = run_and_capture(args, warm)
+    t |> success(report_child(t, "warm", warm_code, warm, CACHED_ENUMS_OUTPUT))
+    rmdir_rec(tmp, error)
+}
