@@ -192,7 +192,7 @@ namespace das {
 
         // ---- parse number directly to int64 or double ----
 
-        bool readInt64(int64_t & out) {
+        bool readInt64(int64_t & out, bool isUnsigned = false) {
             skipWS();
             if (cur >= end) return false;
             const char * start = cur;
@@ -208,7 +208,7 @@ namespace das {
                 return true;
             }
             string numStr(start, cur);
-            out = atoll(numStr.c_str());
+            out = isUnsigned && *start != '-' ? int64_t(strtoull(numStr.c_str(), nullptr, 10)) : atoll(numStr.c_str());
             return true;
         }
 
@@ -340,7 +340,7 @@ namespace das {
                 case Type::tInt: case Type::tUInt:
                 case Type::tInt64: case Type::tUInt64: {
                     int64_t v;
-                    if (!readInt64(v)) return false;
+                    if (!readInt64(v, ti->type == Type::tUInt64)) return false;
                     switch (ti->type) {
                         case Type::tInt8:   *(int8_t*)dst = int8_t(v); break;
                         case Type::tUInt8:  *(uint8_t*)dst = uint8_t(v); break;
@@ -461,7 +461,7 @@ namespace das {
                     *(uint16_t*)dst = uint16_t(v); return true;
                 }
                 case Type::tBitfield64: {
-                    int64_t v; if (!readInt64(v)) return false;
+                    int64_t v; if (!readInt64(v, true)) return false;
                     *(uint64_t*)dst = uint64_t(v); return true;
                 }
                 // void pointer — only null (already handled above)
@@ -585,6 +585,22 @@ namespace das {
 
         // ---- scan enumeration ----
 
+        static bool findEnumValue(EnumInfo * info, const string & name, int64_t & value) {
+            for (uint32_t e = 0; e < info->count; e++) {
+                if (info->fields[e]->name && name == info->fields[e]->name) {
+                    value = info->fields[e]->value;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        static int64_t enumKey(EnumInfo * info, const string & key) {
+            int64_t value = 0;
+            if (info && findEnumValue(info, key, value)) return value;
+            return key[0] == '-' ? atoll(key.c_str()) : int64_t(strtoull(key.c_str(), nullptr, 10));
+        }
+
         bool scanEnum(char * dst, TypeInfo * ti) {
             if (!ti->enumType) return skipValue();
             int64_t eVal = 0;
@@ -593,15 +609,10 @@ namespace das {
                 // string enum value — match by name
                 string name;
                 if (!readString(name)) return false;
-                for (uint32_t e = 0; e < ti->enumType->count; e++) {
-                    if (ti->enumType->fields[e]->name && name == ti->enumType->fields[e]->name) {
-                        eVal = ti->enumType->fields[e]->value;
-                        break;
-                    }
-                }
+                findEnumValue(ti->enumType, name, eVal);
             } else {
                 // numeric enum value
-                if (!readInt64(eVal)) return false;
+                if (!readInt64(eVal, (ti->enumType->flags & EnumInfo::flag_unsigned) != 0)) return false;
             }
             switch (ti->type) {
                 case Type::tEnumeration:   *(int32_t*)dst = int32_t(eVal); break;
@@ -817,24 +828,23 @@ namespace das {
                         index = tableReserve<double>(tab, key, valueTypeSize);
                         break;
                     }
-                    // enumeration key types — parse as integer (sprint_json with enumAsInt)
                     case Type::tEnumeration: {
-                        int32_t key = int32_t(atoll(keyStr.c_str()));
+                        int32_t key = int32_t(enumKey(ti->firstType->enumType, keyStr));
                         index = tableReserve<int32_t>(tab, key, valueTypeSize);
                         break;
                     }
                     case Type::tEnumeration8: {
-                        int8_t key = int8_t(atoll(keyStr.c_str()));
+                        int8_t key = int8_t(enumKey(ti->firstType->enumType, keyStr));
                         index = tableReserve<int8_t>(tab, key, valueTypeSize);
                         break;
                     }
                     case Type::tEnumeration16: {
-                        int16_t key = int16_t(atoll(keyStr.c_str()));
+                        int16_t key = int16_t(enumKey(ti->firstType->enumType, keyStr));
                         index = tableReserve<int16_t>(tab, key, valueTypeSize);
                         break;
                     }
                     case Type::tEnumeration64: {
-                        int64_t key = atoll(keyStr.c_str());
+                        int64_t key = enumKey(ti->firstType->enumType, keyStr);
                         index = tableReserve<int64_t>(tab, key, valueTypeSize);
                         break;
                     }
@@ -1012,10 +1022,10 @@ namespace das {
             if (!expect('[')) return false;
             T * vals = (T*)dst;
             int64_t v;
-            if (!readInt64(v)) return false;
+            if (!readInt64(v, is_unsigned<T>::value)) return false;
             vals[0] = T(v);
             if (!expect(',')) return false;
-            if (!readInt64(v)) return false;
+            if (!readInt64(v, is_unsigned<T>::value)) return false;
             vals[1] = T(v);
             return expect(']');
         }

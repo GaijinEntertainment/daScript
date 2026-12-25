@@ -1027,3 +1027,18 @@ def test_json_address_only(t : T?) {
     t |> success(sscan_json_at(text, unsafe(addr(restored)), ti))
     t |> equal(restored[0].level, 5)
 }
+
+struct private EmbeddedText {
+    @embed raw : string
+    id : int
+}
+
+[test(description = "an empty embedded string is written as null, so the text stays valid JSON")]
+def test_empty_embedded_string(t : T?) {
+    let text = sprint_json(EmbeddedText(id = 2), false)
+    var error : string
+    let parsed = read_json(text, error)
+    t |> equal(error, "")
+    t |> success(parsed?["raw"] == null || parsed?["raw"] is _null)
+    t |> equal(parsed?["id"] ?? 0, 2)
+}
