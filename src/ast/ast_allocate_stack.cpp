@@ -103,6 +103,7 @@ namespace das {
     static void applySetRefSp ( ExprMakeLocal * mkl, bool ref, bool cmres, uint32_t sp, uint32_t off ) {
         SetRefSpVisitor vis(ref, cmres, sp, off);
         mkl->dispatch(vis);
+        mkl->doesNotNeedInit = false;
     }
 
     // escape analysis stack-allocates a non-escaping `new` pointee into the frame (allocate_on_stack).
@@ -611,7 +612,6 @@ namespace das {
                     }
                     auto mkl = static_cast<ExprMakeLocal*>(var->init);
                     applySetRefSp(mkl, true, false, refStackTop, 0);
-                    mkl->doesNotNeedInit = false;
                     mkl->doesNotNeedSp = true;
                 } else if ( var->init->rtti_isCall() ) {
                     auto cll = static_cast<ExprCall*>(var->init);
@@ -716,7 +716,6 @@ namespace das {
                         applySetRefSp(mkl, true, true, expr->refStackTop, 0);
                         expr->returnCMRES = true;
                     }
-                    mkl->doesNotNeedInit = false;
                 } else if ( expr->subexpr->rtti_isCall() ) {
                     auto cll = static_cast<ExprCall*>(expr->subexpr);
                     if ( cll->allowCmresSkip() ) {
@@ -992,7 +991,6 @@ namespace das {
                 if ( var->init->rtti_isMakeLocal() ) {
                     auto mkl = static_cast<ExprMakeLocal*>(var->init);
                     applySetRefSp(mkl, false, var->aliasCMRES, var->stackTop, 0);
-                    mkl->doesNotNeedInit = false;
                 } else if ( var->init->rtti_isCall() ) {
                     auto cll = static_cast<ExprCall*>(var->init);
                     if ( (cll->func->copyOnReturn || cll->func->moveOnReturn) && !cll->func->aliasCMRES ) { // note: let never aliases!!!
@@ -1076,6 +1074,7 @@ namespace das {
                         << "\tascend, line " << expr->at.line << "\n";
                     }
                     applySetRefSp(mkl, true, false, expr->stackTop, 0);
+                    mkl->doesNotNeedInit = true;
                 }
             }
             pushSp();
@@ -1101,7 +1100,6 @@ namespace das {
                 }
                 applySetRefSp(expr, false, false, cStackTop, 0);
                 expr->doesNotNeedSp = false;
-                expr->doesNotNeedInit = false;
             }
             pushSp();
         }
@@ -1128,7 +1126,6 @@ namespace das {
                 // go into the heap buffer via cmres (set to arr.data by SimNode_MakeArrayHeap).
                 applySetRefSp(expr, false, expr->makeArrayOnHeap, cStackTop, 0);
                 expr->doesNotNeedSp = false;
-                expr->doesNotNeedInit = false;
             }
             pushSp();
         }
@@ -1153,7 +1150,6 @@ namespace das {
                 }
                 applySetRefSp(expr, false, false, cStackTop, 0);
                 expr->doesNotNeedSp = false;
-                expr->doesNotNeedInit = false;
             }
             pushSp();
         }
@@ -1178,7 +1174,6 @@ namespace das {
                 }
                 applySetRefSp(expr, false, false, cStackTop, 0);
                 expr->doesNotNeedSp = false;
-                expr->doesNotNeedInit = false;
             }
             pushSp();
         }
@@ -1237,7 +1232,6 @@ namespace das {
                             << "\tcopy [[ ]], line " << expr->at.line << "\n";
                     }
                     applySetRefSp(mkl, true, false, expr->stackTop, 0);
-                    mkl->doesNotNeedInit = false;
                 }
             } else if ( expr->right->rtti_isCall() ) {
                 auto cll = static_cast<ExprCall*>(expr->right);

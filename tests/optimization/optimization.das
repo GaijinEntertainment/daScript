@@ -5,6 +5,7 @@ require dastest/testing_boost public
 require daslib/defer
 require daslib/strings_boost
 require _optimized_body_helper
+require ../language/_stack_fill_helper.das
 
 // behavioral coverage for the ConstFolding algebraic identities:
 // every fold must be value-preserving, and purity gates must keep
@@ -715,7 +716,6 @@ struct PartPair {
 }
 
 var g_word = 3l
-var g_fill : function<(var cells : int[256]) : void>
 var g_pair_bit : function<(pair : PartPair) : uint>
 var g_tuple_bit : function<(pair : tuple<PartSeat; int>) : uint>
 var g_array_bit : function<(seats : PartSeat[2]) : uint>
@@ -733,13 +733,6 @@ def part_pair(word : int64) : PartPair => PartPair(seat = part_seat(word), n = 1
 
 [inline]
 def part_tuple(word : int64) : tuple<PartSeat; int> => (part_seat(word), 1)
-
-[never_inline]
-def fill_stack_with_ones : int {
-    var cells : int[256]
-    invoke(g_fill, cells)
-    return cells[100]
-}
 
 [never_inline]
 def spliced_in_struct(word : int64) : uint =>
@@ -781,11 +774,6 @@ def folded_in_array(word : int64) : uint {
 
 [test(description = "a struct literal that skips a field reads zero there when the inliner or a constant ternary puts it inside a struct, tuple or array literal, with the stack filled with ones before")]
 def test_partial_literal_inside_a_literal_is_zeroed(t : T?) {
-    g_fill = @@(var cells : int[256]) {
-        for (cell in cells) {
-            cell = -1
-        }
-    }
     g_pair_bit = @@(pair : PartPair) : uint => pair.seat.bit
     g_tuple_bit = @@(pair : tuple<PartSeat; int>) : uint => pair._0.bit
     g_array_bit = @@(seats : PartSeat[2]) : uint => seats[0].bit | seats[1].bit
