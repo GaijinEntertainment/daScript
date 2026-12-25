@@ -87,6 +87,21 @@ def put_at(var w : ImageWriter; at : uint64; bytes : array<uint8> | #) {
 
 let FLOATS_AT_ONCE = 4194304l       //!< values, a whole number of Q8_0's blocks
 
+//! `n` values from the `at`th of a weight plane the file has in floats, widened into `wide`
+def plane_floats(f : WeightFile; p : FilePlane; at, n : int64; @exact_size var wide : array<float>) {
+    wide |> reserve_resize(n)
+    unsafe {
+        let here = reinterpret<uint8 const?>(f.shards[p.shard].base) + int64(p.off) + ggml_type_bytes(p.floats, at)
+        if (p.floats == GGML_TYPE_BF16) {
+            widen_bf16(addr(wide[0]), reinterpret<uint16 const?>(here), n)
+        } elif (p.floats == GGML_TYPE_F16) {
+            cvt_f16_to_f32(addr(wide[0]), reinterpret<uint16 const?>(here), n)
+        } else {
+            memcpy(addr(wide[0]), here, n * 4l)
+        }
+    }
+}
+
 //! the blocks of weight plane `p` in its format: where the file has them, or, of a plane it has in floats, Q8_0's, made into `room`
 [mint_only(description = "this converts a plane a file has in floats into Q8_0 blocks")]
 def plane_blocks(f : WeightFile; p : FilePlane; var room : array<uint8>) : uint8 const? {
@@ -96,24 +111,17 @@ def plane_blocks(f : WeightFile; p : FilePlane; var room : array<uint8>) : uint8
     }
     return from if (p.floats < 0)
     room |> reserve_resize(kq_disk_bytes(KqFmt.q8, p.values))
-    var inscope wide, scales : array<float>
+    var inscope @exact_size wide : array<float>
+    var inscope scales : array<float>
     var inscope quants : array<int8>
     let most = min(p.values, FLOATS_AT_ONCE)
-    wide |> resize(most)
     quants |> resize(most)
     scales |> resize(most / 32l)
     for (piece in range64((p.values + FLOATS_AT_ONCE - 1l) / FLOATS_AT_ONCE)) {
         let at = piece * FLOATS_AT_ONCE
         let n = min(p.values - at, FLOATS_AT_ONCE)
+        plane_floats(f, p, at, n, wide)
         unsafe {
-            let here = from + ggml_type_bytes(p.floats, at)
-            if (p.floats == GGML_TYPE_BF16) {
-                widen_bf16(addr(wide[0]), reinterpret<uint16 const?>(here), n)
-            } elif (p.floats == GGML_TYPE_F16) {
-                cvt_f16_to_f32(addr(wide[0]), reinterpret<uint16 const?>(here), n)
-            } else {
-                memcpy(addr(wide[0]), here, n * 4l)
-            }
             quantize_q8_0_into(wide, n, quants, scales, 0l, 0l)
             for (b in range64(n / 32l)) {
                 var to = addr(room[(at / 32l + b) * 34l])

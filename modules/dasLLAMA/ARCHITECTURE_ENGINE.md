@@ -96,6 +96,9 @@ the module declares every such buffer `@exact_size` and sizes it through a reser
 - **`dasllama_attn_prefill.das`** - prefill attention, threaded over heads. `prefill_attention`
   is the engine's entry; the classic/flash head kernels and their KV-codec ladders are its
   implementation, and the flash head is `dasllama_cpu_attn`'s too.
+- **`dasllama_cpu_mul.das`, `_ffn`, `_deltanet`, `_attn`, `_weight_image`** - what a CPU driver of `dasLLAMA_LLM`
+  calls: a weight plane in this box's order times some rows, the layers' steps that are more than a multiply, the
+  image of a file's planes. They take buffers, shapes and formats, never a model or a session.
 - **`dasllama_qsa.das`** - the QSA indexer on the host (`#qsa`): `qsa_decode` a decode token's key
   and picks, `qsa_window_keys` / `qsa_window_attend` a window's.
 - **`dasllama_batch.das`** - the batched decode step: one pass of the weights over B sessions,

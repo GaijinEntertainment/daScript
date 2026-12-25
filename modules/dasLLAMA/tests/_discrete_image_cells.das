@@ -19,7 +19,7 @@ let private FORMATS <- [KqFmt.k4, KqFmt.q8, KqFmt.k4, KqFmt.iq3s, KqFmt.nv4]
 let private ROWS <- [64l, 32l, 16l, 48l, 32l]
 let private NORM_AFTER = 1
 
-def private put_made(path : string; var f : WeightFile) {
+def put_made(path : string; var f : WeightFile) {
     var inscope bytes : array<uint8>
     for (fmt, d, i in FORMATS, ROWS, count()) {
         var inscope one <- random_blocks(fmt, d, N, uint(i) + 7u)
@@ -30,15 +30,19 @@ def private put_made(path : string; var f : WeightFile) {
             bytes |> push_from([for (b in range(400)); uint8(mix(uint(b)) & 255u)])
         }
     }
+    f.shards |> push(map_made(path, bytes))
+}
+
+def map_made(path : string; bytes : array<uint8>) : MappedShard {
     fopen(path, "wb") $(file) {
         fwrite(file, bytes)
     }
     var size = 0ul
     var base = unsafe(fmap_open(path, unsafe(addr(size))))
-    f.shards |> push(MappedShard(base = base, bytes = size))
+    return MappedShard(base = base, bytes = size)
 }
 
-def private bytes_at(f : WeightFile; off : uint64; n : int64) : array<uint8> {
+def bytes_at(f : WeightFile; off : uint64; n : int64) : array<uint8> {
     var out : array<uint8>
     out |> resize(n)
     unsafe {
