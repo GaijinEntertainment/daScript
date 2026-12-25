@@ -359,3 +359,22 @@ def test_uint_enumeration_widens_as_unsigned(t : T?) {
     t |> equal(uint(value), 0x80000000u)
     t |> success(value == HighBit.high && value != HighBit.low)
 }
+
+[string_to_enum]
+enum private Alias {
+    zero
+    one = 1
+    uno = 1
+    five = 5
+}
+
+[test(description = "a name of an enumeration that repeats a value or skips one converts to its own value")]
+def test_names_of_an_enumeration_with_repeated_values(t : T?) {
+    t |> success(to_enum(type<Alias>, "uno", Alias.zero) == Alias.one)
+    t |> success(to_enum(type<Alias>, "five", Alias.zero) == Alias.five)
+    t |> success(Alias("uno") == Alias.uno)
+    t |> success(Alias("five") == Alias.five)
+    let visited <- [for (value in type<Alias>); int(value)]
+    t |> equal(length(visited), 4)
+    t |> equal(visited[3], 5)
+}
