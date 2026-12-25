@@ -339,6 +339,18 @@ def apply_to_7(a : block<(x : int) : int>) : int => a(7)
 
 def build_with_7(a : block<(x : int) : array<int>>) : array<int> => <- a(7)
 
+[never_inline]
+def call_with_1_and_2(blk : block<(v : int) : int>) : int => invoke(blk, 1) + invoke(blk, 2)
+
+[test(description = "a ternary over two block literals passes the one its condition picks, and the block reads a local of the caller")]
+def test_ternary_over_block_literals(t : T?) {
+    let step = 10
+    for (first, expected in fixed_array(true, false), fixed_array(23, 7)) {
+        let got = call_with_1_and_2(first ? $(v : int) => v + step : $(v : int) => v + 2)
+        t |> equal(got, expected)
+    }
+}
+
 [test(description = "a call-site block takes an arrow body in value and move form, beside the braced and <| piped forms")]
 def test_call_site_block_arrow_body(t : T?) {
     t |> run("call-site block arrow value form") @(t : T?) {
