@@ -176,3 +176,11 @@ def test_inverse_square_of_a_float2(t : T?) {
     t |> success(abs(inv_length_sq((q * q).xy) * 337.0 - 1.0) < 0.01)
     t |> success(abs(inv_distance_sq((q + q).xy, (q * q).xy) * 73.0 - 1.0) < 0.01)
 }
+
+[test(description = "a byte vector made of a float outside the byte range keeps the low byte, as a scalar cast does")]
+def test_byte_vector_from_a_float(t : T?) {
+    var big = 300.0 // nolint:LINT003
+    var negative = -1.0 // nolint:LINT003
+    t |> equal(byte3(big, negative, 1.0), byte3(int(big), int(negative), 1))
+    t |> equal(ubyte3(big, negative, 1.0), ubyte3(int(big), int(negative), 1))
+}

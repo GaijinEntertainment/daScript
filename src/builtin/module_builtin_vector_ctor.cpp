@@ -273,7 +273,10 @@ addFunction ( (makeBuiltInFn<SimNode_VecCtor<uint32_t,SimPolicy<VTYPE>,4>,const 
 #endif
 
     template <typename ET> struct SVecConv {
-        template <typename AT> static __forceinline ET conv ( AT v ) { return ET(v); }
+        template <typename AT> static __forceinline ET conv ( AT v ) {
+            if constexpr ( is_integral<AT>::value ) return ET(v);
+            else return ET(int32_t(v));
+        }
     };
     template <> struct SVecConv<float16_t> {
         template <typename AT> static __forceinline float16_t conv ( AT v ) { return float16_t(float(v)); }
