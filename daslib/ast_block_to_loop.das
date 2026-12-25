@@ -10,6 +10,7 @@ module ast_block_to_loop shared private
 //! equivalent loop constructs for macro code generation.
 
 require daslib/ast_boost
+require daslib/templates_boost
 
 class B2LVisitor : AstVisitor {
     //! AST visitor that converts block expressions to loop form.
@@ -19,6 +20,7 @@ class B2LVisitor : AstVisitor {
     replaceReturnWithContinue : bool
     requireContinueCond : bool
     loop_depth : array<int>
+    returnsFromLoop : bool
     def B2LVisitor(fOnR, rRetWC, rCC : bool) {
         failOnReturn = fOnR
         replaceReturnWithContinue = rRetWC
@@ -29,7 +31,9 @@ class B2LVisitor : AstVisitor {
         if (inClosure == 0 && inArchetype == 0) {
             if (failOnReturn) {
                 return <- make_static_assert_false("return is not allowed inside this macros's block", expr.at)
-            } elif (replaceReturnWithContinue) {
+            } elif (!replaceReturnWithContinue) {
+                returnsFromLoop ||= loop_depth |> back != 0
+            } else {
                 if (expr.subexpr != null) {
                     return <- new ExprIfThenElse(at = expr.at,
                         cond = clone_expression(expr.subexpr),
@@ -100,11 +104,32 @@ class B2LVisitor : AstVisitor {
 }
 
 [macro_function]
+def private invoke_block_body(var blk : ExprBlock?; stopsOnTrue : bool) {
+    var call = (stopsOnTrue
+        ? qmacro_block() {
+            if (invoke($() : bool { $e(blk); return false; })) {
+                return true
+            }
+        }
+        : qmacro(invoke($ { $e(blk); })))
+    blk.list |> clear()
+    blk.finalList |> clear()
+    blk.list |> push(call)
+}
+
+[macro_function]
 def public convert_block_to_loop(var blk : Expression?; failOnReturn, replaceReturnWithContinue, requireContinueCond : bool) {
     //! Converts closure block to loop.
-    var astVisitor = new B2LVisitor(failOnReturn, replaceReturnWithContinue, requireContinueCond)
+    var astVisitor = new B2LVisitor(failOnReturn, false, requireContinueCond)
     make_visitor(*astVisitor) $(astVisitorAdapter) {
         visit(blk, astVisitorAdapter)
+        if (replaceReturnWithContinue && !astVisitor.returnsFromLoop) {
+            astVisitor.replaceReturnWithContinue = true
+            visit(blk, astVisitorAdapter)
+        }
+    }
+    if (replaceReturnWithContinue && astVisitor.returnsFromLoop) {
+        invoke_block_body(blk as ExprBlock, requireContinueCond)
     }
     unsafe {
         delete astVisitor
