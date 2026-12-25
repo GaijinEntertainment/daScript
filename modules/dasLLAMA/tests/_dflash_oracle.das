@@ -15,11 +15,61 @@ require dasllama/dasllama_dflash public   // DflashDrafter, DflashW: the codeboo
 require dastest/testing_boost public
 require math   // min: a list's live slots
 require _compares   // check_exact: the lists' live slots
+require dasllama/dasllama_gpu_kernels_common   // GkDflashConvArgs, GkDflashQknArgs: the row kernels' shapes
 
 let DF_NONE = 0xFFFFFFFFu   //! the top-k's empty slot
 let DF_OUT_SENTINEL = 0xFFFFFFFEu   //! an id no run writes
 
 def df_hash(i : int) : int => ((i * 1103515245 + 12345) >> 8) & 0x7fffffff
+
+//! the two-tap convolution (`GkDflashConv`) of `x` under `pa`: a row under its own tap, and its predecessor's row under the
+//! second unless it is a block's first
+def df_conv_ref(x, dyn, base : array<float>; pa : GkDflashConvArgs) : array<float> {
+    let dim = int(pa.dim)
+    let g = int(pa.g)
+    let ng = dim / g
+    let projw = 2 * int(pa.convk) * ng
+    let tap0 = int(pa.side * pa.convk)
+    let boff = int(pa.boff)
+    let blk = int(pa.blk)
+    var y <- plane_of(int(pa.rows) * dim, 0.0)
+    for (r in range(int(pa.rows))) {
+        for (c in range(dim)) {
+            var o = (base[boff + tap0 * dim + c] + dyn[r * projw + tap0 * ng + c / g]) * x[r * dim + c]
+            if ((blk == 0 ? r : r % blk) > 0) {
+                o += (base[boff + (tap0 + 1) * dim + c] + dyn[r * projw + (tap0 + 1) * ng + c / g]) * x[(r - 1) * dim + c]
+            }
+            y[r * dim + c] = o
+        }
+    }
+    return <- y
+}
+
+//! the head norm and rope (`GkDflashQkn`) of `rows` rows of `x` under `pa`, the rows `pa.ys` apart from element 0
+def df_qkn_ref(x, w, invf : array<float>; pa : GkDflashQknArgs; rows : int) : array<float> {
+    let hs = int(pa.hs)
+    let half = hs / 2
+    var y <- plane_of(rows * int(pa.ys), 0.0)
+    for (r in range(rows)) {
+        for (h in range(int(pa.nheads))) {
+            let at = int(pa.xoff) + r * int(pa.xs) + h * hs
+            let to = r * int(pa.ys) + h * hs
+            var ss = 0.0lf
+            for (i in range(hs)) {
+                ss += double(x[at + i]) * double(x[at + i])
+            }
+            let inv = 1.0 / sqrt(float(ss / double(hs)) + pa.eps)
+            for (i in range(half)) {
+                let a = x[at + i] * inv * w[int(pa.woff) + i]
+                let b = x[at + half + i] * inv * w[int(pa.woff) + half + i]
+                let ang = float(int(pa.pos0) + r) * invf[i]
+                y[to + i] = a * cos(ang) - b * sin(ang)
+                y[to + half + i] = a * sin(ang) + b * cos(ang)
+            }
+        }
+    }
+    return <- y
+}
 
 //! `rows` logits rows of `vocab`: values on a 0.25 grid, so ties fill the k-th boundary, the ids `top_a` < `top_b` tied at the
 //! row's maximum

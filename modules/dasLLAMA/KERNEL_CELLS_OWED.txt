@@ -273,8 +273,6 @@ xf_claim
 xf_combine
 
 [metal]
-enc_dflash_conv
-enc_dflash_qkn
 enc_g4a_axpy
 enc_g4a_logmel
 enc_g4a_mag
