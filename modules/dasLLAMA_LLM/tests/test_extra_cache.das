@@ -20,7 +20,9 @@ struct private Rig {
     live : array<int64>
     saves : array<int64>                //! `checkpoints` a slot
     checkpoints : int64
+    whole : array<bool>                 //! CTX a slot: a drafting head's row, which is made once the token behind it is fed
     extra_rows : array<int64>
+    extra_whole : array<bool>
     extra_states : array<int64>
     id : int64
     moved : int64                       //! rows copied into the cache so far
@@ -30,9 +32,11 @@ def private rig(streams, checkpoints, extra, states : int64) : Rig {
     var r = Rig(checkpoints = checkpoints)
     r.b <- make_slots(MemPlan(ctx = CTX, streams = streams, checkpoints = checkpoints, extra_tokens = extra, extra_checkpoints = states), 4l, checkpoints == 0l, 8l)
     r.rows |> resize(streams * CTX)
+    r.whole |> resize(streams * CTX)
     r.live |> resize(streams)
     r.saves |> resize(streams * checkpoints)
     r.extra_rows |> resize(extra)
+    r.extra_whole |> resize(extra)
     r.extra_states |> resize(states)
     return <- r
 }
@@ -63,6 +67,7 @@ def private take_opening(t : T?; var r : Rig; s : Start; prompt : array<int64>) 
     for (m in s.away.rows) {
         for (i in range64(m.rows)) {
             r.extra_rows[m.cache_row + i] = r.rows[row0 + m.slot_row + i]
+            r.extra_whole[m.cache_row + i] = r.whole[row0 + m.slot_row + i]
         }
         r.moved += m.rows
     }
@@ -72,11 +77,13 @@ def private take_opening(t : T?; var r : Rig; s : Start; prompt : array<int64>) 
     for (m in s.back) {
         for (i in range64(m.rows)) {
             r.rows[row0 + m.slot_row + i] = r.extra_rows[m.cache_row + i]
+            r.whole[row0 + m.slot_row + i] = r.extra_whole[m.cache_row + i]
         }
     }
     if (s.from.slot >= 0l) {
         for (i in range64(s.from.rows)) {
             r.rows[row0 + i] = r.rows[s.from.slot * CTX + i]
+            r.whole[row0 + i] = r.whole[s.from.slot * CTX + i]
         }
     }
     let state = (s.from.rows == 0l ? 7l : r.b.any_row ? stands_after(prompt, s.from.rows) : s.from.slot < 0l ? r.extra_states[s.from.save]
@@ -86,20 +93,29 @@ def private take_opening(t : T?; var r : Rig; s : Start; prompt : array<int64>) 
         r.saves[s.slot * r.checkpoints + s.save] = state
     }
     var h = FRESH
-    var wrong = -1l
+    var wrong, behind = -1l
     for (i in range64(s.from.rows)) {
         h = after(h, prompt[i])
         if (wrong < 0l && r.rows[row0 + i] != h) {
             wrong = i
         }
+        if (behind < 0l && i < s.from.rows - 1l && !r.whole[row0 + i]) {
+            behind = i
+        }
     }
     t |> equal(wrong, -1l, "the first row that is not the prompt's")
+    t |> equal(behind, -1l, "the first of a drafting head's rows, but for the last, that was filed before it was made")
     t |> equal(state, h, "the state after {s.from.rows} rows")
 }
 
 def private feed(var r : Rig; slot : int64; tok : int64) {
     r.live[slot] = after(r.live[slot], tok)
-    r.rows[slot * CTX + long_length(r.b.slots[slot].rows) - 1l] = r.live[slot]
+    let row = long_length(r.b.slots[slot].rows) - 1l
+    r.rows[slot * CTX + row] = r.live[slot]
+    r.whole[slot * CTX + row] = false
+    if (row > 0l) {
+        r.whole[slot * CTX + row - 1l] = true
+    }
 }
 
 //! a whole turn, kept: what it started from
@@ -189,6 +205,23 @@ def test_extra_cache_comes_back(t : T?) {
         let filed = r.moved
         t |> equal(turn(t, r, all, said).slot, 0l)
         t |> equal([filed - moved, r.moved - filed], [340l, 0l])
+    }
+}
+
+[test(description = "A conversation filed twice, each time longer, comes back with every row a drafting head made since, whether it was first filed up to a page's middle or its end")]
+def test_extra_cache_filed_twice(t : T?) {
+    var inscope said <- toks(9l, 20l)
+    for (rows in [300l, 2l * EXTRA_PAGE]) {
+        var inscope r <- rig(1l, 2l, 4096l, 8l)
+        var inscope all <- joined(toks(1l, rows - 20l), said)
+        turn(t, r, toks(1l, rows - 20l), said)
+        for (i in range64(2l)) {
+            turn(t, r, toks(5l + i, 40l), said)
+            all |> push_from(toks(2l + i, 30l))
+            let from = turn(t, r, all, said)
+            t |> equal([from.slot, from.rows], [-1l, rows + i * 50l], "turn {i} after {rows} rows")
+            all |> push_from(said)
+        }
     }
 }
 

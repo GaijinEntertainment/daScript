@@ -168,7 +168,8 @@ def private add_run(var runs : array<RowRun>; r : RowRun) {
 }
 
 //! Files a slot's rows, and those of its states there is a place for: `states` come the most wanted first. What the clock says
-//! was used `now` makes no room, so a conversation longer than what is left is filed up to there
+//! was used `now` makes no room, so a conversation longer than what is left is filed up to there. The row ahead of the first new one
+//! goes along again: a drafting head makes its row for a token when the next is fed, so the last row filed before was not made yet
 def put_away(var c : ExtraCache; toks : array<int64>; states : array<SlotState>; head : string; now : int64) : PutAway {
     var away = PutAway()
     return <- away if (empty(c.pages))
@@ -189,6 +190,11 @@ def put_away(var c : ExtraCache; toks : array<int64>; states : array<SlotState>;
                 c.toks[p * EXTRA_PAGE + k] = toks[row + k]
             }
             c.pages[p].rows = want
+            if (have > 0l) {
+                add_run(away.rows, RowRun(slot_row = row + have - 1l, cache_row = p * EXTRA_PAGE + have - 1l, rows = 1l))
+            } elif (up >= 0l && empty(away.rows) && c.pages[p].next < 0l) {        // where another page goes on from there the row was made by then
+                add_run(away.rows, RowRun(slot_row = row - 1l, cache_row = (up + 1l) * EXTRA_PAGE - 1l, rows = 1l))
+            }
             add_run(away.rows, RowRun(slot_row = row + have, cache_row = p * EXTRA_PAGE + have, rows = want - have))
         }
         c.pages[p].used = now
