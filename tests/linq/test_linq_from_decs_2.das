@@ -332,6 +332,10 @@ def target_unroll5e_groupby_count_pred_fold() : int {
 }
 
 [export, marker(no_coverage)]
+def target_unroll5e_sum_selector_fold() : int =>
+    _fold(from_decs_template(type<UnrollGroupRow>)._select(_.brand) |> sum($(x : int) => x * 10))
+
+[export, marker(no_coverage)]
 def target_unroll5e_groupby_where_count_fold() : array<tuple<Brand : int; N : int>> {
     return <- _fold(from_decs_template(type<UnrollGroupRow>)
                     ._where(_.flag == 1)
@@ -489,6 +493,13 @@ def test_unroll5e_groupby_count_pred_parity(t : T?) {
     t |> equal(target_unroll5e_groupby_count_pred_fold(), 3,
                "count(predicate) over groups counts buckets satisfying pred")
     // Smoke: change pred to keep only buckets with N >= 3 → only brand 1.
+}
+
+[test(description = "a selector given to sum applies inside _fold over a decs source")]
+def test_unroll5e_sum_selector(t : T?) {
+    fixture_unroll5e()
+    t |> equal(target_unroll5e_sum_selector_fold(),
+               _fold(from_decs_template(type<UnrollGroupRow>)._select(_.brand * 10).sum()))
 }
 
 [test(description = "count with a predicate after group_by falls back to the unfused path instead of being treated as a bare count")]
