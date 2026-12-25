@@ -230,3 +230,29 @@ def test_3d_pcm_stream_consumes_frames(t : T?) {
     }
     sound_set_null_device(false)
 }
+
+[test(description = "a chunk size above the file ends the chunk at the end of the file")]
+def test_wav_chunk_larger_than_the_file(t : T?) {
+    var samples : array<float>
+    var rate, channels : int
+    var unknown : array<uint8>
+    unknown |> push_tag("RIFF....WAVEjunk")
+    unknown |> push_le(-8, 4)
+    unknown |> resize(64)
+    t |> success(!decode_wav(unknown, samples, rate, channels), "no format chunk")
+    var streamed : array<uint8>
+    streamed |> push_tag("RIFF")
+    streamed |> push_le(-1, 4)
+    streamed |> push_tag("WAVEfmt ")
+    streamed |> push_le(16, 4)
+    streamed |> push_le(65537, 4)
+    streamed |> push_le(48000, 4)
+    streamed |> push_le(96000, 4)
+    streamed |> push_le(1048578, 4)
+    streamed |> push_tag("data")
+    streamed |> push_le(-1, 4)
+    streamed |> resize(length(streamed) + 200)
+    t |> success(decode_wav(streamed, samples, rate, channels))
+    t |> equal(length(samples), 100)
+    t |> equal(rate, 48000)
+}
