@@ -164,3 +164,20 @@ def test_terminator_lambda(t : T?) {
         tt |> equal(_fold(arr._where(_ > 2) |> sum($(x : int) => x * 10)), 70)
     }
 }
+
+[test(description = "_fold takes a lambda of several statements")]
+def test_lambda_of_several_statements(t : T?) {
+    let arr <- [1, 2, 3]
+    t |> equal(_fold(arr |> sum($(x : int) {
+        let y = x * 10
+        return y + 1
+    })), 63)
+    t |> equal(_fold(arr |> max($(x : int) {
+        return 100 if (x == 2)
+        return x
+    })), 100)
+    t |> equal(_fold(arr |> select($(x : int) {
+        let y = x * 10
+        return y + 1
+    }) |> sum()), 63)
+}
