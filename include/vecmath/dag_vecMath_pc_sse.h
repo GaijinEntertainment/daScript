@@ -399,7 +399,7 @@ VECTORCALL VECMATH_FINLINE vec4i v_cvti_vec4i(vec4f a) { return _mm_cvttps_epi32
 VECTORCALL VECMATH_FINLINE vec4i v_cvtu_vec4i(vec4f a)
 {
 #if defined(__AVX512F__)//only works on clang/gcc
-  return _mm_cvtps_epu32(a);
+  return _mm_cvttps_epu32(a);
 #elif _TARGET_64BIT //_mm_cvttss_si64 is x64 instruction. cvtt, not cvt: this truncates like the cast it stands for
   return v_make_vec4i(uint32_t(_mm_cvttss_si64(a)),
                       uint32_t(_mm_cvttss_si64(v_splat_y(a))),
@@ -416,7 +416,7 @@ VECTORCALL VECMATH_FINLINE vec4i v_cvtu_vec4i(vec4f a)
 VECTORCALL VECMATH_FINLINE vec4i v_cvtu_vec4i_ieee(vec4f a)
 {
 #if defined(__AVX512F__)//only works on clang/gcc
-  return _mm_cvtps_epu32(a);
+  return _mm_cvttps_epu32(a);
 #else
   return v_make_vec4i(uint32_t(v_extract_x(a)),
                       uint32_t(v_extract_y(a)),
