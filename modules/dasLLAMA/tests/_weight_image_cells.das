@@ -154,6 +154,16 @@ def image_round(t : T?) {
         parts_on_device(t, k, f)
     }
     t |> equal(image_path(source, KIND), image)
+    var beside := KIND
+    beside.beside = path_join(dir_, "mtp-made.gguf")
+    t |> equal(image_path(source, beside), path_join(dir_, "made.up.made-metal-mtp-made.dlim"), "one name a file beside")
+    var inscope head <- random_bytes(3000l, 5u)
+    put_file(beside.beside, head)
+    t |> equal(bake_image(f, source, beside), "")
+    t |> success(image_stands(f, source, beside))
+    head[1000] = uint8(uint(head[1000]) ^ 1u)
+    put_file(beside.beside, head)
+    t |> success(!image_stands(f, source, beside), "another file of that name is beside it now")
     t |> success(needs_image(f))
     t |> success(!image_stands(f, source, KIND), "nothing baked yet")
     t |> success(!empty(serve_image(f, source, KIND)), "and nothing served from it")
