@@ -26,6 +26,10 @@ namespace das {
         return storage.c_str();
     }
 
+    inline size_t fileNameUriBufferSize ( size_t fileNameLength ) {
+        return 8 + 3*fileNameLength + 1;
+    }
+
     class DAS_API Uri {
     public:
         Uri();
