@@ -63,6 +63,39 @@ namespace das {
         }
     }
 
+    static bool isEmptyValue ( const char * data, Type type ) {
+        switch ( type ) {
+            case Type::tInt:
+            case Type::tUInt:       return *(const uint32_t *)data == 0;
+            case Type::tInt8:
+            case Type::tUInt8:      return *(const uint8_t *)data == 0;
+            case Type::tInt16:
+            case Type::tUInt16:     return *(const uint16_t *)data == 0;
+            case Type::tInt64:
+            case Type::tUInt64:     return *(const uint64_t *)data == 0;
+            case Type::tFloat:      return *(const float *)data == 0.f;
+            case Type::tDouble:     return *(const double *)data == 0.0;
+            case Type::tBool:       return !*(const bool *)data;
+            case Type::tPointer:    return *(void * const *)data == nullptr;
+            case Type::tArray:
+            case Type::tTable:      return ((const Array *)data)->size == 0;
+            case Type::tString: {
+                auto st = *(const char * const *)data;
+                return !st || !*st;
+            }
+            default:                return false;
+        }
+    }
+
+    static bool isEmptyField ( const char * data, const VarInfo & field ) {
+        const int size = getTypeSize(const_cast<VarInfo *>(&field));
+        const int stride = getTypeBaseSize(const_cast<VarInfo *>(&field));
+        for ( int ofs = 0; ofs < size; ofs += stride ) {
+            if ( !isEmptyValue(data + ofs, field.type) ) return false;
+        }
+        return true;
+    }
+
     struct JsonWriter : DataWalker {
         explicit JsonWriter ( JsonPrintFlags flags )
             : omitDefaults((uint32_t(flags) & uint32_t(JsonPrintFlags::omit_defaults)) != 0) { ss << FIXEDFP; }
@@ -150,40 +183,7 @@ namespace das {
                 }
             }
             if ( !omitDefaults && optional && !ignoreNextField ) {
-                if ( vi->type==Type::tInt || vi->type==Type::tUInt ) {
-                    auto val = *((uint32_t *)pf);
-                    ignoreNextField = val == 0;
-                } else if ( vi->type==Type::tInt8 || vi->type==Type::tUInt8 ) {
-                    auto val = *((uint8_t *)pf);
-                    ignoreNextField = val == 0;
-                } else if ( vi->type==Type::tInt16 || vi->type==Type::tUInt16 ) {
-                    auto val = *((uint16_t *)pf);
-                    ignoreNextField = val == 0;
-                } else if ( vi->type==Type::tInt64 || vi->type==Type::tUInt64 ) {
-                    auto val = *((uint64_t *)pf);
-                    ignoreNextField = val == 0;
-                } else if ( vi->type==Type::tFloat ) {
-                    auto val = *((float *)pf);
-                    ignoreNextField = val == 0.f;
-                } else if ( vi->type==Type::tDouble ) {
-                    auto val = *((double *)pf);
-                    ignoreNextField = val == 0.0;
-                } else if ( vi->type==Type::tBool ) {
-                    auto val = *((bool *)pf);
-                    ignoreNextField = !val;
-                } else if ( vi->type==Type::tString && vi->dimSize==0 ) {
-                    auto st = *((char **) pf);
-                    ignoreNextField = st==nullptr || strlen(st)==0;
-                } else if ( vi->type==Type::tPointer ) {
-                    auto ptr = *((void **) pf);
-                    ignoreNextField = ptr==nullptr;
-                } else if ( vi->type==Type::tArray && vi->dimSize==0 ) {
-                    auto arr = (Array *) pf;
-                    ignoreNextField = arr->size==0;
-                } else if ( vi->type==Type::tTable && vi->dimSize==0 ) {
-                    auto tab = (Table *) pf;
-                    ignoreNextField = tab->size==0;
-                }
+                ignoreNextField = isEmptyField(pf, *vi);
             }
             if ( !ignoreNextField ) {
                 if ( frame.any ) ss << ",";
@@ -274,13 +274,13 @@ namespace das {
             ss << value;
         }
         virtual void UInt64 ( uint64_t & value ) override {
-            ss << int64_t(value);
+            ss << value;
         }
         virtual void String ( char * & value ) override {
             if ( unescape ) {
                 ss << "\"" << value << "\"";
             } else if ( embed ) {
-                ss << value;
+                ss << (value && *value ? value : "null");
             } else {
                 ss << "\"" << escapeString(value ? value : "",false) << "\"";
             }
@@ -323,7 +323,7 @@ namespace das {
             ss << int32_t(value);
         }
         virtual void Bitfield64 ( uint64_t & value, TypeInfo * ) override {
-            ss << int64_t(value);
+            ss << value;
         }
         virtual void Int2 ( int2 & value ) override {
             if ( inTableKey ) ss << "[" << value.x << "," << value.y << "]";
@@ -476,7 +476,7 @@ namespace das {
             ss << "[" << value.x << "," << value.y << "]";
         }
         virtual void URange64 ( urange64 & value ) override {
-            ss << "[" << int64_t(value.x) << "," << int64_t(value.y) << "]";
+            ss << "[" << value.x << "," << value.y << "]";
         }
         virtual void VoidPtr ( void * & ) override {
             ss << "null";
@@ -488,7 +488,8 @@ namespace das {
                 for ( uint32_t t=0; t!=info->count; ++t ) {
                     if ( info->fields[t]->value==value ) {
                         if ( auto name = info->fields[t]->name ) {
-                            ss << "\"" << name << "\"";
+                            if ( inTableKey ) ss << name;
+                            else ss << "\"" << name << "\"";
                         } else {
                             ss << value;
                         }

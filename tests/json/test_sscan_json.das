@@ -6,6 +6,7 @@ options no_unused_function_arguments = false
 require dastest/testing_boost public
 require daslib/rtti
 require math
+require strings
 
 // ============================================================
 //  shared types
@@ -1119,4 +1120,63 @@ def test_fallback_scan_storage(t : T?) {
         fallback))
     t |> equal(value.value, 9)
     t |> equal(fallback.value, 7)
+}
+
+struct private WideNumbers {
+    u : uint64
+    pair : urange64
+    items : array<uint64>
+}
+
+[test(description = "a uint64 above the int64 range is written and read as itself")]
+def test_uint64_full_range(t : T?) {
+    let top = 18446744073709551615ul
+    let source = WideNumbers(u = top, pair = urange64(1ul, top),
+        items <- [top, 9223372036854775808ul])
+    let text = sprint_json(source, false)
+    t |> success(find(text, "-") < 0, text)
+    var restored : WideNumbers
+    t |> success(sscan_json(text, restored))
+    t |> equal(restored.u, top)
+    t |> equal(restored.pair.y, top)
+    t |> equal(restored.items[0], top)
+    t |> equal(restored.items[1], 9223372036854775808ul)
+}
+
+enum private KeyColor {
+    red
+    green
+}
+
+[test(description = "a table with enumeration keys writes the names once quoted and reads both names and numbers")]
+def test_enumeration_table_keys(t : T?) {
+    let source <- { KeyColor.green => 7 }
+    let text = sprint_json(source, false)
+    t |> equal(text, "\{\"green\":7\}")
+    for (json in [text, "\{\"1\":7\}"]) {
+        var inscope restored : table<KeyColor; int>
+        t |> success(sscan_json(json, restored), json)
+        t |> equal(restored?[KeyColor.green] ?? 0, 7, json)
+        t |> equal(length(restored), 1, json)
+    }
+}
+
+struct private OptionalArrays {
+    @optional positions : int[3]
+    @optional flags : bool[2]
+    @optional names : string[2]
+    id : int
+}
+
+[test(description = "an optional fixed array is left out only when every element is empty")]
+def test_optional_fixed_array(t : T?) {
+    let source = OptionalArrays(positions = fixed_array(0, 5, 6),
+        flags = fixed_array(false, true), id = 1)
+    var restored : OptionalArrays
+    let text = sprint_json(source, false)
+    t |> success(sscan_json(text, restored), text)
+    t |> equal(restored.positions[1], 5)
+    t |> equal(restored.positions[2], 6)
+    t |> success(restored.flags[1])
+    t |> equal(sprint_json(OptionalArrays(id = 1), false), "\{\"id\":1\}")
 }
