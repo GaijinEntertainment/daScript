@@ -268,3 +268,26 @@ def test_a_script_that_requires_a_marked_module_writes_its_record(t : T?) {
     var err : string
     rmdir_rec(tmp, err)
 }
+
+[test(description = "A module that declares a macro and is itself the script compiles without errors from the cache its first run wrote", timeout = 1200)]
+def test_a_macro_module_as_the_script_is_served(t : T?) {
+    var terr : string
+    let tmp = create_temp_directory("das_mc_macro_root", terr)
+    if (empty(tmp)) {
+        t |> failure("create_temp_directory: {terr}")
+        return
+    }
+    let script = path_join(get_das_root(), "tests/module_cache/_fixtures/mc_macro_root.das")
+    let cache = path_join(tmp, "mc.bin")
+    let argv <- [das_exe(), "-dasroot", get_das_root(), "-module-cache", cache,
+                 "-dry-run", script]
+    var cold : string
+    let coldRc = run_argv(argv, cold)
+    let wrote = report_child(t, "cold", coldRc, cold, "ser: wrote")
+    t |> success(wrote, "the cold run writes the cache")
+    var warm : string
+    let warmRc = run_argv(argv, warm)
+    t |> equal(warmRc, 0, "the warm run compiles: {warm}")
+    var err : string
+    rmdir_rec(tmp, err)
+}
