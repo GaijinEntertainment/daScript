@@ -30,6 +30,7 @@ var private g_ir : IrHelper
 
 def ir(v : LLVMOpaqueValue?) : Ir => Ir(v = v)
 def ir(v : uint) : Ir => Ir(v = g_prim_t.ConstU32(v))
+def ir(v : uint64) : Ir => Ir(v = g_prim_t.ConstI64(v))
 def arg(i : int) : Ir => ir(LLVMGetParam(g_ir.fn, uint(i)))
 def text(s : string) : Ir => ir(build_string_constant(s))
 def operator +(a, b : Ir) : Ir => ir(LLVMBuildAdd(g_ir.b, a.v, b.v, ""))
@@ -39,6 +40,7 @@ def operator *(a, b : Ir) : Ir => ir(LLVMBuildMul(g_ir.b, a.v, b.v, ""))
 def operator !(a : Ir) : Ir => ir(LLVMBuildNot(g_ir.b, a.v, ""))
 def operator &(a, b : Ir) : Ir => ir(LLVMBuildAnd(g_ir.b, a.v, b.v, ""))
 def operator |(a, b : Ir) : Ir => ir(LLVMBuildOr(g_ir.b, a.v, b.v, ""))
+def operator ^(a, b : Ir) : Ir => ir(LLVMBuildXor(g_ir.b, a.v, b.v, ""))
 def operator <<(a, b : Ir) : Ir => ir(LLVMBuildShl(g_ir.b, a.v, b.v, ""))
 def operator >>(a, b : Ir) : Ir => ir(LLVMBuildLShr(g_ir.b, a.v, b.v, ""))
 def operator ==(a, b : Ir) : Ir => ir(LLVMBuildICmp(g_ir.b, LLVMIntPredicate.LLVMIntEQ, a.v, b.v, ""))
@@ -54,13 +56,16 @@ def trunc(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildTrunc(g_ir.b, a.v, t,
 def bits_as(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildBitCast(g_ir.b, a.v, t, ""))
 def fptrunc(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildFPTrunc(g_ir.b, a.v, t, ""))
 def fpext(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildFPExt(g_ir.b, a.v, t, ""))
+def ptrtoint(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildPtrToInt(g_ir.b, a.v, t, ""))
 def fadd(a, b : Ir) : Ir => ir(LLVMBuildFAdd(g_ir.b, a.v, b.v, ""))
+def fsub(a, b : Ir) : Ir => ir(LLVMBuildFSub(g_ir.b, a.v, b.v, ""))
 def icmp(a, b : Ir; p : LLVMIntPredicate) : Ir => ir(LLVMBuildICmp(g_ir.b, p, a.v, b.v, ""))
 def fcmp(a, b : Ir; p : LLVMRealPredicate) : Ir => ir(LLVMBuildFCmp(g_ir.b, p, a.v, b.v, ""))
 def element(v, i : Ir) : Ir => ir(LLVMBuildExtractElement(g_ir.b, v.v, i.v, ""))
 def with_element(v, e, i : Ir) : Ir => ir(LLVMBuildInsertElement(g_ir.b, v.v, e.v, i.v, ""))
 def const_int(t : LLVMOpaqueType?; v : int) : Ir => ir(LLVMConstInt(t, uint64(v), 1))
 def const_real(t : LLVMOpaqueType?; v : double) : Ir => ir(LLVMConstReal(t, v))
+def const_null(t : LLVMOpaqueType?) : Ir => ir(LLVMConstNull(t))
 def shuffle(a, b : Ir; mask : array<int>) : Ir => ir(LLVMBuildShuffleVector(g_ir.b, g_prim_t,
     a.v, b.v, mask, ""))
 //! the float of an unsigned 32-bit value
@@ -142,6 +147,13 @@ def intrinsic(name : string; var overload : LLVMOpaqueType?; args : array<Ir>) :
         types |> push(overload)
     }
     return intrinsic(name, types, args)
+}
+
+//! `a` cut toward zero to the integers of `t`, a number past their
+//! range to the nearest one and a NaN to 0
+def to_int_sat(a : Ir; t : LLVMOpaqueType?; signed : bool) : Ir {
+    var types <- [unsafe(reinterpret<LLVMOpaqueType?>(t)), LLVMTypeOf(a.v)]
+    return intrinsic(signed ? "llvm.fptosi.sat" : "llvm.fptoui.sat", types, [a])
 }
 
 def call(t : LLVMOpaqueType?; f : Ir; args : array<Ir>) : Ir {

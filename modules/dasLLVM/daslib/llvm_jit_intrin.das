@@ -41,7 +41,7 @@ let g_intrin_lookup <- {
         "builtin::jit_converts_halves" => @@intrinsic_jit_converts_halves,
         "builtin::vload" => @@intrinsic_vload,
         "builtin::vstore" => @@intrinsic_vstore,
-        "$::hash" => @@intrinsic_builtin_hash_string,
+        "$::hash" => @@intrinsic_builtin_hash,
     // pointer math
         "$::i_das_ptr_set_add" => @@intrinsic_das_ptr_set_add,
         "$::i_das_ptr_add" => @@intrinsic_das_ptr_add,
@@ -215,6 +215,9 @@ let g_intrin_lookup <- {
     "math::length_sq" => @@intrinsic_math_length_sq,
     "math::dot" => @@intrinsic_math_dot,
     "math::cross" => @@intrinsic_math_cross,
+    "math::distance" => @@intrinsic_math_distance,
+    "math::distance_sq" => @@intrinsic_math_distance_sq,
+    "math::inv_distance" => @@intrinsic_math_inv_distance,
     "math::inv_distance_sq" => @@intrinsic_math_inv_distance_sq,
     "math::inv_length" => @@intrinsic_math_inv_length,
     "math::fast_normalize" => @@intrinsic_math_fast_normalize,
@@ -366,8 +369,20 @@ def private get_intrinsic(target : JitTarget; name : string) : IntrinsicFn {
     return fn
 }
 
-//! a wide constructor the JIT builds: every argument is a lane scalar
-def private is_wide_lane_constructor(expr : ExprCallFunc?) : bool {
+//! true for a builtin that answers a wide vector of int, uint or
+//! float lanes
+def private makes_wide_words(expr : ExprCallFunc?) : bool {
+    return false if (expr.func._module.name != "$" || !expr._type.isWideVectorType)
+    let lane = expr._type.vectorBaseType
+    return lane == Type.tInt || lane == Type.tUInt || lane == Type.tFloat
+}
+
+//! a wide constructor its row builds: every argument is a lane
+//! scalar, or the lanes are 32-bit and the one argument is a vector
+//! or a scalar of any type
+def private row_builds_wide(expr : ExprCallFunc?) : bool {
+    return false if (!expr._type.isVectorType)
+    return true if (length(expr.arguments) == 1 && makes_wide_words(expr))
     for (arg in expr.arguments) {
         return false if (arg._type.baseType != expr._type.vectorBaseType)
     }
@@ -425,72 +440,34 @@ let private g_wide_intrin_rows <- {
     "$::ubyte32_sat"
 }
 
-//! how the JIT builds a 32-bit-lane wide vector out of vectors,
-//! where it does
-enum private WideMake {
-    none
-    //! one vector of 8-bit, 16-bit or half lanes: `vint16(s16)`,
-    //! `vfloat16(h16)`
-    widen
-    to_float    //! one vector of int or uint lanes: `vfloat8(i8)`
-    //! halves or quarters of its own lane type, low first:
-    //! `vfloat16(lo8, hi8)`
-    join
-}
-
-def private wide_make_of(expr : ExprCallFunc?) : WideMake {
-    return WideMake.none if (empty(expr.arguments) || !expr._type.isWideVectorType
-        || expr.func._module.name != "$")
-    let rb = expr._type.vectorBaseType
-    return WideMake.none if (rb != Type.tInt && rb != Type.tUInt && rb != Type.tFloat)
+//! true for a constructor of a 32-bit-lane wide vector out of halves
+//! or quarters of its own lane type, low first: `vfloat16(lo8, hi8)`
+def private is_wide_join(expr : ExprCallFunc?) : bool {
+    return false if (length(expr.arguments) < 2 || !makes_wide_words(expr))
     var lanes = 0
-    var same = true
     for (arg in expr.arguments) {
-        return WideMake.none if (!arg._type.isVectorType)
+        return false if (!arg._type.isVectorType
+            || arg._type.vectorBaseType != expr._type.vectorBaseType)
         lanes += arg._type.vectorDim
-        same &&= arg._type.vectorBaseType == rb
     }
-    return WideMake.none if (lanes != expr._type.vectorDim)
-    return same ? WideMake.join : WideMake.none if (length(expr.arguments) > 1)
-    let ab = expr.arguments[0]._type.vectorBaseType
-    if (rb == Type.tFloat) {
-        return (ab == Type.tFloat16 ? WideMake.widen
-            : (ab == Type.tInt || ab == Type.tUInt) ? WideMake.to_float : WideMake.none)
-    }
-    return ((ab == Type.tInt8 || ab == Type.tUInt8 || ab == Type.tInt16 || ab == Type.tUInt16)
-        ? WideMake.widen : WideMake.none)
+    return lanes == expr._type.vectorDim
 }
-
-def private is_wide_from_small(expr : ExprCallFunc?) : bool => wide_make_of(expr) != WideMake.none
 
 [arch(at = "../ARCHITECTURE_WIDE_VECTORS.md#wide-intrinsic-rows")]
-def private intrinsic_wide_from_small(var ctx : JitCtx; expr : ExprCallFunc?;
-                                      arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    let kind = wide_make_of(expr)
-    if (kind == WideMake.join) {
-        var parts := arguments
-        while (length(parts) > 1) {
-            let n = int(LLVMGetVectorSize(LLVMTypeOf(parts[0])))
-            var inscope mask <- [for (i in range(n * 2)); i]
-            let pairs = length(parts) / 2
-            for (i in range(pairs)) {
-                parts[i] = LLVMBuildShuffleVector(ctx.builder, ctx.types, parts[i * 2],
-                    parts[i * 2 + 1], mask, "join")
-            }
-            parts |> resize(pairs)
+def private intrinsic_wide_join(var ctx : JitCtx; _expr : ExprCallFunc?;
+                                arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    var parts := arguments
+    while (length(parts) > 1) {
+        let n = int(LLVMGetVectorSize(LLVMTypeOf(parts[0])))
+        var inscope mask <- [for (i in range(n * 2)); i]
+        let pairs = length(parts) / 2
+        for (i in range(pairs)) {
+            parts[i] = LLVMBuildShuffleVector(ctx.builder, ctx.types, parts[i * 2],
+                parts[i * 2 + 1], mask, "join")
         }
-        return parts[0]
+        parts |> resize(pairs)
     }
-    let ab = expr.arguments[0]._type.vectorBaseType
-    let to = type_to_llvm_type(expr._type)
-    let unsigned = ab == Type.tUInt || ab == Type.tUInt8 || ab == Type.tUInt16
-    if (kind == WideMake.to_float) {
-        return (unsigned ? LLVMBuildUIToFP(ctx.builder, arguments[0], to, "")
-            : LLVMBuildSIToFP(ctx.builder, arguments[0], to, ""))
-    }
-    return build_fp_convert(ctx.target, ctx.builder, arguments[0], to, "") if (ab == Type.tFloat16)
-    return (unsigned ? LLVMBuildZExt(ctx.builder, arguments[0], to, "")
-        : LLVMBuildSExt(ctx.builder, arguments[0], to, ""))
+    return parts[0]
 }
 
 //! the name the table knows a call by: `module::name` of a builtin,
@@ -515,19 +492,21 @@ def private moves_as_one_value(t : TypeDeclPtr) : bool {
 
 [arch(at = "../ARCHITECTURE_WIDE_VECTORS.md#wide-intrinsic-rows")]
 def public has_intrinsic(target : JitTarget; expr : ExprCallFunc?) {
-    return true if (is_wide_from_small(expr))
+    return true if (is_wide_join(expr))
     let call_name = intrinsic_name(expr)
-    if (expr.func.hasWideSignature && !is_wide_lane_constructor(expr)
+    if (expr.func.hasWideSignature && !row_builds_wide(expr)
         && !key_exists(g_wide_intrin_rows, call_name)) return false
     assume argType = expr.arguments[0]._type
 
-    // Name match alone is not enough — argument types narrow it: $::length only handles arrays
-    // (not table<...> or dasvector wrappers), intrinsics never take handle types (int64(clock)),
-    // and $::hash inlines only for string keys (build_string_hash matches the host runtime's
-    // fast/safe round by is_safe_hash()). lookup_intrinsic asserts the residual consistency.
+    // Name match alone is not enough — argument types narrow it:
+    // $::length only handles arrays (not table<...> or dasvector
+    // wrappers), intrinsics never take handle types (int64(clock)),
+    // and $::hash inlines for a string, a number and an address,
+    // never for the overload that takes any value. lookup_intrinsic
+    // asserts the residual consistency.
     if ((call_name == "$::length" && !argType.isGoodArrayType)
         || (call_name == "$::empty" && !(argType.isGoodArrayType || argType.isGoodTableType))
-        || (call_name == "$::hash" && argType.baseType != Type.tString)
+        || (call_name == "$::hash" && !hashes_in_place(expr))
         || (call_name == "builtin::vload" && !moves_as_one_value(expr._type))
         || (call_name == "builtin::vstore" && !moves_as_one_value(expr.arguments[1]._type))
         || (!expr.arguments |> empty() && argType.isHandle)) return false
@@ -539,7 +518,7 @@ def public lookup_intinsic(target : JitTarget; g_ctx : LLVMContextRef;
                            expr : ExprCallFunc?;
                            arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     var result : LLVMOpaqueValue?
-    let fn = (is_wide_from_small(expr) ? @@intrinsic_wide_from_small
+    let fn = (is_wide_join(expr) ? @@intrinsic_wide_join
         : get_intrinsic(target, intrinsic_name(expr)))
     if (fn != null) {
         var jit = JitCtx(ctx = g_ctx, builder = g_builder, types = types, target = target)
@@ -723,9 +702,97 @@ def build_string_hash_safe(var ctx : JitCtx; strPtr : LLVMOpaqueValue?) : LLVMOp
     return LLVMBuildSelect(ctx.builder, clamp, prime, hres, "hash")
 }
 
-def intrinsic_builtin_hash_string(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    if (empty(arguments) || expr.arguments[0]._type.baseType != Type.tString) return null
-    return build_string_hash(ctx, arguments[0])
+let private WY_P0 = 0xa0761d6478bd642ful
+let private WY_P1 = 0xe7037ed1a0b428dbul
+let private WY_SEED = 0x1234567890abcdeful
+
+//! the seed the runtime's hash of a number starts its last round from
+let private WY_LAST_ROUND_SEED = WY_SEED ^ folded_product(WY_SEED ^ WY_P0, WY_P1)
+
+def private folded_product(a, b : uint64) : uint64 {
+    let halves = mul128(a, b)
+    return halves.x ^ halves.y
+}
+
+//! the low and the high half of the 128-bit product of two 64-bit
+//! numbers
+def private wide_product(a, b : Ir) : tuple<Ir; Ir> {
+    let both = zext(a, g_prim_t.t_int128) * zext(b, g_prim_t.t_int128)
+    let high = both >> const_int(g_prim_t.t_int128, 64)
+    return (trunc(both, g_prim_t.t_int64), trunc(high, g_prim_t.t_int64))
+}
+
+//! the runtime's hash of the 64-bit `value` with one multiplication,
+//! `hash_uint64`, which its tables use; never 0 or 1
+def public table_hash(value : Ir) : Ir {
+    let (low, high) = wide_product(value, ir(WY_SEED))
+    return never_0_or_1(low ^ high)
+}
+
+//! a hash as the runtime answers it, which keeps 0 and 1 for itself
+def private never_0_or_1(h : Ir) : Ir => select(below(h, ir(2ul)), ir(JIT_FNV_PRIME), h)
+
+//! the bytes the runtime's `hash` of a value of type `t` reads, none
+//! for a type it does not hash as one number
+def private hashed_bytes(t : Type) : int {
+    return 1 if (t == Type.tInt8 || t == Type.tUInt8)
+    return 2 if (t == Type.tInt16 || t == Type.tUInt16)
+    return 4 if (t == Type.tInt || t == Type.tUInt || t == Type.tFloat)
+    return 8 if (t == Type.tInt64 || t == Type.tUInt64 || t == Type.tDouble || t == Type.tPointer)
+    return 0
+}
+
+//! true for a `hash` of a string, a number or an address. Told by the
+//! overload's parameter, not the argument: a pointer the caller may
+//! write through goes to the overload that hashes what it points at
+def private hashes_in_place(expr : ExprCallFunc?) : bool {
+    let taken = expr.func.arguments[0]._type.baseType
+    return taken == Type.tString || hashed_bytes(taken) != 0
+}
+
+//! the bits of a value of type `t`, zero-extended to 64; an address
+//! of a 32-bit target is a signed number there, as in the runtime
+def public bits64(ctx : JitCtx; value : Ir; t : Type) : Ir {
+    if (t == Type.tPointer) {
+        return (target_wasm(ctx.target)
+            ? sext(ptrtoint(value, ctx.types.t_int32), ctx.types.t_int64)
+            : ptrtoint(value, ctx.types.t_int64))
+    }
+    return bits_as(value, ctx.types.t_int64) if (t == Type.tDouble)
+    return zext64(as_bits(value)) if (t == Type.tFloat)
+    return hashed_bytes(t) == 8 ? value : zext64(value)
+}
+
+//! wyhash of the `len` low bytes of `x`, the rest of it zero, with
+//! the runtime's seed
+def private number_hash(x : Ir; len : int) : Ir {
+    var a = x
+    var b = ir(0ul)
+    if (len == 1) {
+        a = x * ir(0x10101ul)
+    } elif (len == 2) {
+        a = ((x & ir(255ul)) << ir(16ul)) | ((x >> ir(8ul)) * ir(0x101ul))
+    } elif (len == 4) {
+        a = x | (x << ir(32ul))
+        b = a
+    } else {
+        a = (x << ir(32ul)) | (x >> ir(32ul))
+        b = x
+    }
+    let (low, high) = wide_product(a ^ ir(WY_P1), b ^ ir(WY_LAST_ROUND_SEED))
+    let (last_low, last_high) = wide_product(low ^ ir(WY_P0 ^ uint64(len)), high ^ ir(WY_P1))
+    return never_0_or_1(last_low ^ last_high)
+}
+
+def intrinsic_builtin_hash(var ctx : JitCtx; expr : ExprCallFunc?;
+                           arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    let taken = expr.func.arguments[0]._type.baseType
+    return build_string_hash(ctx, arguments[0]) if (taken == Type.tString)
+    var hash : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        hash = number_hash(bits64(ctx, ir(arguments[0]), taken), hashed_bytes(taken)).v
+    }
+    return hash
 }
 
 def intrinsic_builtin_int(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {   // nolint:LINT014 — table-uniform signature required by g_intrin_lookup
@@ -785,11 +852,76 @@ def any2int(var ctx : JitCtx; val : LLVMOpaqueValue?; argType : Type; _outType :
     }
 }
 
+//! the float or double `v` cut toward zero to a 32-bit integer. The
+//! cast of the IR has no answer for a number past the range and makes
+//! garbage of a constant one, so it is the instruction of the target
+def private cut_number(ctx : JitCtx; v : Ir; from : Type; signed : bool) : Ir {
+    return to_int_sat(v, ctx.types.t_int32, signed) if (!target_x64(ctx.target))
+    let single = from == Type.tFloat
+    let name = single ? "llvm.x86.sse.cvttss2si" : "llvm.x86.sse2.cvttsd2si"
+    let zero = const_null(LLVMVectorType(single ? ctx.types.t_float : ctx.types.t_double,
+        single ? 4u : 2u))
+    let low = with_element(zero, v, ir(0u))
+    return (signed ? intrinsic(name, null, [low])
+        : trunc(intrinsic("{name}64", null, [low]), ctx.types.t_int32))
+}
+
+//! `cut_number` to ints of the `n` lanes of `floats` on x86-64, by as
+//! many instructions as the target's width takes
+def private cut_lanes(ctx : JitCtx; floats : Ir; n : int) : Ir {
+    let name = x64_width_name(ctx.target, n * 4, "llvm.x86.sse2.cvttps2dq",
+        "llvm.x86.avx.cvtt.ps2dq.256", "llvm.x86.avx512.mask.cvttps2dq.512")
+    if (empty(name)) {
+        let half = n / 2
+        let low = shuffle(floats, floats, [for (i in range(half)); i])
+        let high = shuffle(floats, floats, [for (i in range(half)); half + i])
+        return shuffle(cut_lanes(ctx, low, half), cut_lanes(ctx, high, half),
+            [for (i in range(n)); i])
+    }
+    return intrinsic(name, null, [floats]) if (n < 16)
+    let zero = const_null(LLVMVectorType(ctx.types.t_int32, uint(n)))
+    return intrinsic(name, null, [floats, zero, const_int(ctx.types.t_int16, -1), ir(4u)])
+}
+
+//! the lanes of a wide vector of type `to` made of `value`, a float
+//! or a double for every lane or a float vector of as many
+[arch(at = "../ARCHITECTURE_WIDE_VECTORS.md#wide-intrinsic-rows")]
+def private build_wide_ints(ctx : JitCtx; from, to : TypeDeclPtr;
+                            value : LLVMOpaqueValue?) : LLVMOpaqueValue? {
+    let signed = to.vectorBaseType == Type.tInt
+    let n = to.vectorDim
+    var ints : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        let v = ir(value)
+        if (!from.isVectorType) {
+            let lane = cut_number(ctx, v, from.baseType, signed)
+            ints = build_broadcast_vector(ctx.builder, to, lane.v)
+        } elif (!target_x64(ctx.target)) {
+            ints = to_int_sat(v, type_to_llvm_type(to), signed).v
+        } elif (signed) {
+            ints = cut_lanes(ctx, v, n).v
+        } else {
+            let limit = const_real(ctx.types.t_float, 2147483648.0lf)
+            let limits = ir(build_broadcast_vector(ctx.builder, from, limit.v))
+            let top = ir(build_broadcast_vector(ctx.builder, to, ctx.types.ConstU32(0x80000000u)))
+            let large = fcmp(v, limits, LLVMRealPredicate.LLVMRealOGE)
+            let taken_off = select(large, limits, const_null(type_to_llvm_type(from)))
+            let put_back = select(large, top, const_null(type_to_llvm_type(to)))
+            ints = (cut_lanes(ctx, fsub(v, taken_off), n) ^ put_back).v
+        }
+    }
+    return ints
+}
+
+[arch(at = "../ARCHITECTURE_WIDE_VECTORS.md#wide-intrinsic-rows")]
 def intrinsic_builtin_int_vec(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume resType = expr._type
     assume argType = expr.arguments[0]._type
     if (empty(arguments)) return build_broadcast_vector(ctx.builder, resType, ctx.types.ConstI32(0))
     let outSigned = resType.vectorBaseType == Type.tInt
+    let given = argType.isVectorType ? argType.vectorBaseType : argType.baseType
+    return build_wide_ints(ctx, argType, resType, arguments[0]) if (resType.isWideVectorType
+        && length(arguments) == 1 && (given == Type.tFloat || given == Type.tDouble))
     // this works around the bug of fp2ui not working correctly for vectors on some values
     let isFloatToUintVec = argType.isVectorType && (argType.vectorBaseType == Type.tFloat) && !outSigned
     if (length(arguments) == 1 && !isFloatToUintVec) {
@@ -840,6 +972,7 @@ def any2float(var ctx : JitCtx; val : LLVMOpaqueValue?; argType : Type; _outType
     panic("unsupported any2float base type {argType}")
 }
 
+[arch(at = "../ARCHITECTURE_WIDE_VECTORS.md#wide-intrinsic-rows")]
 def intrinsic_builtin_float_vec(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume resType = expr._type
     if (empty(arguments)) return build_broadcast_vector(ctx.builder, resType, LLVMConstReal(ctx.types.t_float, 0.0lf))
@@ -2608,13 +2741,25 @@ def intrinsic_math_cross(var ctx : JitCtx; expr : ExprCallFunc?; arguments : arr
     return LLVMBuildShuffleVector(ctx.builder, ctx.types, cross, cross, [ 0, 1, 2], "cross")
 }
 
-def intrinsic_math_inv_distance_sq(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+def intrinsic_math_distance_sq(var ctx : JitCtx; expr : ExprCallFunc?;
+                               arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume opType = expr.arguments[0]._type
     assert(opType.isVectorType)
     let v = build_float_op(ctx, opType, LLVMOpcode.LLVMFSub, arguments[0], arguments[1], "")
-    let distance_sq = build_dot(ctx, opType, v, v, "")
-    return LLVMBuildFDiv(ctx.builder, LLVMConstReal(ctx.types.t_float, 1.0lf), distance_sq, "inv_distance_sq")
+    return build_dot(ctx, opType, v, v, "distance_sq")
 }
+
+def intrinsic_math_distance(var ctx : JitCtx; expr : ExprCallFunc?;
+                            arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? =>
+    build_fsqrt(ctx, intrinsic_math_distance_sq(ctx, expr, arguments), "distance")
+
+def intrinsic_math_inv_distance(var ctx : JitCtx; expr : ExprCallFunc?;
+                                arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? =>
+    build_frcp(ctx, intrinsic_math_distance(ctx, expr, arguments), "inv_distance")
+
+def intrinsic_math_inv_distance_sq(var ctx : JitCtx; expr : ExprCallFunc?;
+                                   arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? =>
+    build_frcp(ctx, intrinsic_math_distance_sq(ctx, expr, arguments), "inv_distance_sq")
 
 def intrinsic_math_inv_length(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume opType = expr.arguments[0]._type
@@ -3619,16 +3764,11 @@ def intrinsic_math_sign(var ctx : JitCtx; expr : ExprCallFunc?; arguments : arra
 }
 
 def intrinsic_mul_128(var ctx : JitCtx; _expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    var a = arguments[0]
-    var b = arguments[1]
-    var A = LLVMBuildZExtOrBitCast(ctx.builder, a, ctx.types.t_int128, "")
-    var B = LLVMBuildZExtOrBitCast(ctx.builder, b, ctx.types.t_int128, "")
-    var ab = LLVMBuildMul(ctx.builder, A, B, "")
-    let lo = LLVMBuildTrunc(ctx.builder, ab, ctx.types.t_int64, "")
-    var hi = LLVMBuildLShr(ctx.builder, ab, LLVMConstInt(ctx.types.t_int128, 64ul, 0), "")
-    hi = LLVMBuildTrunc(ctx.builder, hi, ctx.types.t_int64, "")
-    var value = LLVMGetUndef(ctx.types.LLVMRange64Type())
-    value = LLVMBuildInsertElement(ctx.builder, value, lo, ctx.types.ConstI32(0), "")
-    value = LLVMBuildInsertElement(ctx.builder, value, hi, ctx.types.ConstI32(1), "")
-    return value
+    var halves : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        let (low, high) = wide_product(ir(arguments[0]), ir(arguments[1]))
+        let none = ir(LLVMGetUndef(ctx.types.LLVMRange64Type()))
+        halves = with_element(with_element(none, low, ir(0u)), high, ir(1u)).v
+    }
+    return halves
 }

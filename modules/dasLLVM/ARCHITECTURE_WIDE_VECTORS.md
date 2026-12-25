@@ -129,13 +129,15 @@ been written as another type. A value of any other type keeps the call of the in
 `has_intrinsic` (`daslib/llvm_jit_intrin.das`) lets a call with a wide signature reach the table
 in three shapes:
 
-- A constructor whose arguments are all scalars of the lane type - none, one, or one per lane
-  (`is_wide_lane_constructor`). The emitter builds it itself.
-- A builtin constructor of a 32-bit-lane wide vector whose arguments are vectors with lane counts
-  that sum to the result's (`wide_make_of`, emitted by `intrinsic_wide_from_small`). Several
-  parts of the result's own lane type join, low first, as a tree of shuffles. One vector of 8-bit
-  or 16-bit lanes widens by its sign to int lanes, one half vector widens to float, and one int or
-  uint vector converts to float.
+- A constructor its own row builds (`row_builds_wide`): every argument is a scalar of the
+  lane type - none, one, or one per lane - or the lanes are 32-bit and the one argument is a vector
+  or a scalar of any type. A scalar converts once and fills every lane. A vector converts lane by
+  lane in one instruction or a few: 8-bit and 16-bit lanes widen by their sign, halves widen to
+  float, an int or a uint vector converts to float and a float one to int or uint; one of the
+  result's own type, or of its bits, is the value itself.
+- A builtin constructor of a 32-bit-lane wide vector out of halves or quarters of its own lane
+  type (`is_wide_join`, emitted by `intrinsic_wide_join`): they join, low first, as a tree of
+  shuffles.
 - A name on the allow-list `g_wide_intrin_rows`. Its rows take their widths from the type or
   the LLVM value they are given, never from a fixed 4 lanes: `math::mad` (`fmuladd` on
   every float vector), `math::abs` (`llvm.abs` on 8-bit and 16-bit lanes), the `x64_avx` verbs
@@ -148,10 +150,23 @@ in three shapes:
   halves joins them low first, and one between `byteN` and `ubyteN`, or `shortN` and `ushortN`,
   keeps the lanes' bits.
 
+A float is made an int or a uint lane of a wide vector by the target's own instruction, never by
+the IR's cast (`build_wide_ints`): the cast has no answer for a number past the range, and the
+optimizer folds a constant one to garbage. On x86-64 one number becomes a uint by way of 64 bits,
+so it wraps as the runtime's does; a vector becomes uints with 2^31 taken off a number of 2^31 or
+more and its top bit put back, which wraps a negative one the same way. In a vector, a number below
+-2^31 or of 2^32 and up is 0x80000000 or 0 there; C leaves it undefined, so the runtime's answer is
+its C++ compiler's. Every other target clamps, as its own instruction and the runtime built for it
+do.
+
 The list is opt-in because the table is keyed by name: a builtin with both a 4-lane and a wide
 overload reaches the same row, and a row written for 4 lanes would emit a 4-lane instruction on
 a wide value. A row joins the list once its emitter takes its widths from the value it is given.
 The target lowerings behind these rows are `ARCHITECTURE_TARGET_FEATURES.md`'s.
+
+A builtin over numbers and vectors is a call of a C++ function under the JIT of dasLLVM exactly
+where it is one under the JIT of dasAsm, so a script costs the same calls under either
+(`test_both_jits_call_the_same_builtins`, `tests/uncategorized.das`).
 
 ## A small-lane value crosses a C++ function in a vec4f {#small-lane-externs}
 
@@ -161,7 +176,6 @@ low end. A scalar `float16` converts as the interop slot carries it: its bits, w
 0 (`HalfInSlot`). `ResolvedWrapType` (`jit_abi.h`) names `vec4f` as the wrapper
 form of each, so the wrapper of a bound C++ function takes and returns one in a `vec4f`.
 `extern_fn_type` declares it that way, and the call converts with the pair the interop slot
-uses, `cast_to_vec4f` and `cast_from_vec4f`. The conversions between a wide vector and a
-small-lane one are such calls. `WrapType` itself stays unspecialized for these types, because
-the table key hash reads it. The gate declines no function because a small-lane value crosses
+uses, `cast_to_vec4f` and `cast_from_vec4f`. `WrapType` itself stays unspecialized for these
+types, because the table key hash reads it. The gate declines no function because a small-lane value crosses
 a bound C++ function in it.

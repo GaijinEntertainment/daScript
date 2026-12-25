@@ -3002,30 +3002,15 @@ class public LlvmJitVisitor : AstVisitor {
     // h = lo(key*SEED) ^ hi(key*SEED) over the 128-bit product, clamped h<=1 -> FNV prime so the result
     // never collides with the EMPTY(0)/KILLED(1) control sentinels (the table asserts hash>1).
     def build_workhorse_hash(key : LLVMOpaqueValue?; ttype : Type) : LLVMOpaqueValue? {
-        var u64 : LLVMOpaqueValue?
-        if (ttype == Type.tInt64 || ttype == Type.tUInt64) {
-            u64 = key
-        } elif (ttype == Type.tDouble) {
-            u64 = LLVMBuildBitCast(g_builder, key, types.t_int64, "wh.dbits")
-        } elif (ttype == Type.tFloat) {
-            var fb = LLVMBuildBitCast(g_builder, key, types.t_int32, "wh.fbits")
-            u64 = LLVMBuildZExt(g_builder, fb, types.t_int64, "wh.fu64")
-        } elif (ttype == Type.tInt8 || ttype == Type.tInt16) {
+        let jit = JitCtx(ctx = g_ctx, builder = g_builder, types = types, target = jit_target)
+        var hash : LLVMOpaqueValue?
+        ir_at(g_builder, null, null) {
             // signed sub-32: C++ converts via int (sign-extend) to uint32, then to u64
-            var s32 = LLVMBuildSExt(g_builder, key, types.t_int32, "wh.s32")
-            u64 = LLVMBuildZExt(g_builder, s32, types.t_int64, "wh.su64")
-        } else {  // tInt / tUInt (i32), tBool (i1), tUInt8 / tUInt16: zero-extend
-            u64 = LLVMBuildZExt(g_builder, key, types.t_int64, "wh.zu64")
+            let through_int = ttype == Type.tInt8 || ttype == Type.tInt16
+            let given = through_int ? sext(ir(key), types.t_int32) : ir(key)
+            hash = table_hash(bits64(jit, given, ttype)).v
         }
-        var seed = LLVMConstInt(types.t_int64, 0x1234567890abcdeful, 0)
-        var A = LLVMBuildZExt(g_builder, u64, types.t_int128, "wh.a128")
-        var B = LLVMBuildZExt(g_builder, seed, types.t_int128, "wh.b128")
-        var ab = LLVMBuildMul(g_builder, A, B, "wh.prod")
-        var lo = LLVMBuildTrunc(g_builder, ab, types.t_int64, "wh.lo")
-        var hi = LLVMBuildTrunc(g_builder, LLVMBuildLShr(g_builder, ab, LLVMConstInt(types.t_int128, 64ul, 0), "wh.shr"), types.t_int64, "wh.hi")
-        var h = LLVMBuildXor(g_builder, lo, hi, "wh.h")
-        var killed = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntULE, h, LLVMConstInt(types.t_int64, 1ul, 0), "wh.killed")
-        return LLVMBuildSelect(g_builder, killed, LLVMConstInt(types.t_int64, 1099511628211ul, 0), h, "wh.hash")
+        return hash
     }
 
     // Inline open-addressed find for a non-string (workhorse) key. Mirrors TableHash::find's non-string

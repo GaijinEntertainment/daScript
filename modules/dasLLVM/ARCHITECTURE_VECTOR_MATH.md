@@ -111,10 +111,10 @@ libm calls per vector. `tests/llvm_vector_math.das` asserts the size of that div
 ## A float2 is emitted lane by lane {#float2-lanes}
 
 The arithmetic operators of a `float2` (`+ - * /` and their assigning forms), unary minus,
-`dot`, `length`, `length_sq`, `inv_length`, `inv_distance_sq`, `normalize` and `fast_normalize`
-are emitted as scalar operations on the two lanes: an extract of each lane, the operation, and
-an insert of each result (`LLVMBuildFloat2Op`, `LLVMBuildFloat2Neg`, `LLVMBuildFloat2Dot` in
-`llvm_boost.das`). The value itself stays a `<2 x float>`: arguments, results, loads, stores and
+`dot`, `length`, `length_sq`, `inv_length`, `distance`, `distance_sq`, `inv_distance`,
+`inv_distance_sq`, `normalize` and `fast_normalize` are emitted as scalar operations on the two
+lanes: an extract of each lane, the operation, and an insert of each result (`LLVMBuildFloat2Op`,
+`LLVMBuildFloat2Neg`, `LLVMBuildFloat2Dot` in `llvm_boost.das`). The value itself stays a `<2 x float>`: arguments, results, loads, stores and
 phis keep that type, so no calling convention and no layout depends on this.
 
 LLVM does not take a packed two-lane value apart because code works on its lanes. One packed
