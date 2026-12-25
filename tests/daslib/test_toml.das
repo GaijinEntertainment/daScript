@@ -721,3 +721,16 @@ def test_write_toml_rejects(t : T?) {
         t |> success(empty(write_toml(null, err)), "null root returns empty")
     }
 }
+
+[test(description = "a signed number is read, a number out of range is an error with its place")]
+def test_signed_and_out_of_range_numbers(t : T?) {
+    var err : string
+    t |> equal(read_toml("a = -5", err)?["a"] ?? 0l, -5l)
+    t |> equal(read_toml("a = +5", err)?["a"] ?? 0l, 5l)
+    t |> equal(read_toml("a = +1.5", err)?["a"] ?? 0.0lf, 1.5lf)
+    t |> equal(err, "")
+    for (text in ["a = 9223372036854775808", "a = 1e400"]) {
+        t |> success(read_toml(text, err) == null, text)
+        t |> success(find(err, "1:4") >= 0, err)
+    }
+}
