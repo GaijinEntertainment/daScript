@@ -18,6 +18,7 @@
 #endif
 
 #include <vecmath/dag_vecMath.h>
+#include <vecmath/dag_vecMath_trig.h>
 // compile pin: daScriptC.h shares vec4f_scalar_t/vec4i_scalar_t with dag_vecMathDecl.h
 // under VECMATH_SCALAR_TYPES_DEFINED - this TU pins the vecmath-first include order
 #include <daScript/daScriptC.h>
@@ -546,6 +547,24 @@ int main()
     const float want[12] = {2, 0, 0, 0, 3, 0, 1, 0, 4, 5, 6, 7};
     for (int k = 0; k < 12; k++)
       if (m43[k] != want[k]) { printf("FAIL mat_43cu_from_mat44 [%d]: got %g want %g\n", k, m43[k], want[k]); g_failed++; break; }
+  }
+  for (int n = -126; n <= 127; n++) {
+    const unsigned want = f2u(ldexpf(1.0f, n));
+    const int failed = g_failed;
+    check_lanes("exp2_integer", v_exp2(v_splats(no_fold(float(n)))), want, want, want, want);
+    if (g_failed != failed) { printf("  at %d\n", n); break; }
+  }
+  check_lanes("exp2_overflow", v_exp2(v_make_vec4f(no_fold(128.0f), no_fold(128.75f), no_fold(129.0f), no_fold(1e9f))),
+              0x7F800000u, 0x7F800000u, 0x7F800000u, 0x7F800000u);
+  for (int i = -10000; i <= 10000; i++) {
+    const float x = no_fold(float(i) + 0.37f);
+    const int failed = g_failed;
+    vec4f sn, cs;
+    v_sincos(v_splats(x), sn, cs);
+    const float ws = float(sin(double(x))), wc = float(cos(double(x)));
+    check_near("sin", sn, ws, ws, ws, ws, 3e-7f);
+    check_near("cos", cs, wc, wc, wc, wc, 3e-7f);
+    if (g_failed != failed) { printf("  at %g\n", x); break; }
   }
 #if defined(_TARGET_SIMD_WASM) // NEON narrows a 64-bit convert instead; the wasm arm saturates into 32 bits
   check_lanesi("vd_to_vec4i_sat", vd_cvt_to_vec4i(vd_make_vec4d(no_fold(3e9), no_fold(-3e9), 1.0, -1.0)),

@@ -1017,9 +1017,12 @@ ENDIF()
 SET(VECMATH_SRC
 include/vecmath/dag_vecMath.h
 include/vecmath/dag_vecMathDecl.h
+include/vecmath/dag_vecMath_acos.h
 include/vecmath/dag_vecMath_common.h
 include/vecmath/dag_vecMath_const.h
 include/vecmath/dag_vecMath_double.h
+include/vecmath/dag_vecMath_fc16.h
+include/vecmath/dag_vecMath_ieee.h
 include/vecmath/dag_vecMath_neon.h
 include/vecmath/dag_vecMath_pc_sse.h
 include/vecmath/dag_vecMath_scalar.h

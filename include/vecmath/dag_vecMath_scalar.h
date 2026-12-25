@@ -74,6 +74,14 @@ NO_ASAN_INLINE vec4f v_ldu_x(const float *m) { vec4f r = {*m, 0.f, 0.f, 0.f}; re
 
 VECMATH_FINLINE vec4i v_ldui_half(const void *m) { vec4i r = {0, 0, 0, 0}; memcpy(&r, m, 8); return r; }
 VECMATH_FINLINE vec4f v_ldu_half(const void *m) { return v_cast_vec4f(v_ldui_half(m)); }
+VECMATH_FINLINE vec4f v_ldu_halves(const void *xy, const void *zw)
+{
+  vec4f r;
+  memcpy(&r, xy, 8);
+  memcpy((char *)&r + 8, zw, 8);
+  return r;
+}
+VECMATH_FINLINE vec4f v_ldu_half_xyxy(const void *m) { return v_ldu_halves(m, m); }
 VECMATH_FINLINE void v_prefetch(const void *m) { (void)m; }
 
 VECMATH_FINLINE vec3f v_ldu_p3_safe(const float *m) { vec4f r = {m[0], m[1], m[2], 0.f}; return r; }
@@ -146,6 +154,7 @@ VECMATH_FINLINE void v_sti(void *m, vec4i v) { memcpy(m, &v, 16); }
 VECMATH_FINLINE void v_stui(void *m, vec4i v) { memcpy(m, &v, 16); }
 VECMATH_FINLINE void v_stui_half(void *m, vec4i v) { memcpy(m, &v, 8); }
 VECMATH_FINLINE void v_stu_half(void *m, vec4f v) { memcpy(m, &v, 8); }
+VECMATH_FINLINE void v_stu_halves(void *xy, void *zw, vec4f v) { memcpy(xy, &v, 8); memcpy(zw, (const char *)&v + 8, 8); }
 VECMATH_FINLINE void v_stu_p3(float *p3, vec3f v) { memcpy(p3, &v, 12); }
 VECMATH_FINLINE void v_stui_p3(int *p3, vec4i v) { memcpy(p3, &v, 12); }
 
@@ -396,6 +405,18 @@ VECMATH_FINLINE vec4i v_splatsi16(int v)
   uint16_t x[8]; for (int k = 0; k < 8; k++) x[k] = (uint16_t)v;
   vec4i r; memcpy(&r, x, 16); return r;
 }
+VECMATH_FINLINE vec4i v_srai16(vec4i v, int bits)
+{
+  int16_t x[8]; memcpy(x, &v, 16);
+  for (int k = 0; k < 8; k++) x[k] = (int16_t)(x[k] >> (bits > 15 ? 15 : bits));
+  vec4i r; memcpy(&r, x, 16); return r;
+}
+VECMATH_FINLINE vec4i v_signi16_nz(vec4i a, vec4i b)
+{
+  uint16_t x[8]; int16_t y[8]; memcpy(x, &a, 16); memcpy(y, &b, 16);
+  for (int k = 0; k < 8; k++) x[k] = y[k] < 0 ? (uint16_t)(0u - x[k]) : x[k];
+  vec4i r; memcpy(&r, x, 16); return r;
+}
 
 VECMATH_FINLINE vec4i scalar_interleave8(vec4i a, vec4i b, int base)
 {
@@ -512,6 +533,11 @@ VECMATH_FINLINE vec4i v_packus16(vec4i a) { return v_packus16(a, a); }
 VECMATH_FINLINE vec4i v_muli(vec4i a, vec4i b)
 {
   vec4i r; for (int k = 0; k < 4; k++) r.i[k] = (int32_t)((uint32_t)a.i[k] * (uint32_t)b.i[k]); return r;
+}
+VECMATH_FINLINE vec4i v_muli_xz(vec4i a, vec4i b) { return v_muli(a, b); }
+VECMATH_FINLINE vec4i v_signi_nz(vec4i a, vec4i b)
+{
+  vec4i r; for (int k = 0; k < 4; k++) r.i[k] = b.i[k] < 0 ? (int32_t)(0u - (uint32_t)a.i[k]) : a.i[k]; return r;
 }
 
 VECMATH_FINLINE vec4f v_rcp_unprecise(vec4f a)

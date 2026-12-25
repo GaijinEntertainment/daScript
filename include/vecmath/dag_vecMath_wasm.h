@@ -9,12 +9,12 @@
 // lane permutation is one i8x16.shuffle, so the v_perm_* family is written as plain
 // __builtin_shufflevector. Semantics follow the SSE backend where the ISA allows it at no cost:
 // v_min/v_max are pmin/pmax with swapped operands (a < b ? a : b, the second operand wins on NaN
-// and on signed-zero ties), v_sel/v_seli and the v_check_*/v_signmask family read only the lane
+// and on signed-zero ties), v_sel/v_seli, v_signmask and v_check_xyz*/xyzw* read only the lane
 // sign bit, shift counts past the lane width zero-fill (sign-fill for v_srai). Float->int
 // conversions saturate and map NaN to 0 (i32x4.trunc_sat), the NEON contract - SSE's INT_MIN
 // answer has no single-instruction form here. There are no estimate instructions: the _est and
-// _unprecise reciprocal/rsqrt forms are the exact division. v_madd/v_nmsub fuse under
-// -mrelaxed-simd: the product is not rounded before the add.
+// _unprecise reciprocal/rsqrt forms are the exact division. Under -mrelaxed-simd v_madd/v_nmsub
+// are relaxed_madd/nmadd, which the wasm runtime may run fused or unfused.
 
 #include <wasm_simd128.h>
 #include <stdint.h>
@@ -23,19 +23,14 @@
 #define VECMATH_WASM_F(a) ((vec4f)(a))
 #define VECMATH_WASM_I(a) ((vec4i)(a))
 #define VECMATH_WASM_D(a) ((vecmath_f64x2)(a))
-#if defined(__wasm_relaxed_simd__) && !defined(VECMATH_NO_FMA)
-  #define VECMATH_WASM_FMA 1
-#else
-  #define VECMATH_WASM_FMA 0
-#endif
 
 VECTORCALL VECMATH_FINLINE vec4f v_zero() { return VECMATH_WASM_F(wasm_f32x4_const_splat(0.f)); }
 VECTORCALL VECMATH_FINLINE vec4i v_zeroi() { return VECMATH_WASM_I(wasm_i32x4_const_splat(0)); }
 VECTORCALL VECMATH_FINLINE vec4f v_set_all_bits() { return VECMATH_WASM_F(wasm_i32x4_const_splat(-1)); }
 VECTORCALL VECMATH_FINLINE vec4i v_set_all_bitsi() { return VECMATH_WASM_I(wasm_i32x4_const_splat(-1)); }
 VECTORCALL VECMATH_FINLINE vec4f v_msbit() { return VECMATH_WASM_F(wasm_i32x4_const_splat((int32_t)0x80000000)); }
-VECTORCALL VECMATH_FINLINE vec4f v_ld(const float *m) { return VECMATH_WASM_F(wasm_v128_load(m)); }
-VECTORCALL VECMATH_FINLINE vec4f v_ldu(const float *m) { return VECMATH_WASM_F(wasm_v128_load(m)); }
+NO_ASAN_INLINE vec4f v_ld(const float *m) { return VECMATH_WASM_F(wasm_v128_load(m)); }
+NO_ASAN_INLINE vec4f v_ldu(const float *m) { return VECMATH_WASM_F(wasm_v128_load(m)); }
 VECTORCALL VECMATH_FINLINE void v_ld_soa2(const float *m, vec4f &x, vec4f &y)
 {
   vec4f a = v_ld(m), b = v_ld(m + 4);
@@ -110,13 +105,13 @@ VECTORCALL VECMATH_FINLINE void v_st_soa4(float *m, vec4f x, vec4f y, vec4f z, v
 VECTORCALL VECMATH_FINLINE void v_stu_soa2(float *m, vec4f x, vec4f y) { v_st_soa2(m, x, y); }
 VECTORCALL VECMATH_FINLINE void v_stu_soa3(float *m, vec4f x, vec4f y, vec4f z) { v_st_soa3(m, x, y, z); }
 VECTORCALL VECMATH_FINLINE void v_stu_soa4(float *m, vec4f x, vec4f y, vec4f z, vec4f w) { v_st_soa4(m, x, y, z, w); }
-VECTORCALL VECMATH_FINLINE vec4f v_ldu_x(const float *m) { return VECMATH_WASM_F(wasm_v128_load32_zero(m)); } // load x, zero others
-VECTORCALL VECMATH_FINLINE vec4i v_ldi(const int *m) { return VECMATH_WASM_I(wasm_v128_load(m)); }
-VECTORCALL VECMATH_FINLINE vec4i v_ldui(const int *m) { return VECMATH_WASM_I(wasm_v128_load(m)); }
+NO_ASAN_INLINE vec4f v_ldu_x(const float *m) { return VECMATH_WASM_F(wasm_v128_load32_zero(m)); } // load x, zero others
+NO_ASAN_INLINE vec4i v_ldi(const int *m) { return VECMATH_WASM_I(wasm_v128_load(m)); }
+NO_ASAN_INLINE vec4i v_ldui(const int *m) { return VECMATH_WASM_I(wasm_v128_load(m)); }
 VECTORCALL VECMATH_FINLINE vec4i v_ldush(const signed short *m) { return VECMATH_WASM_I(wasm_i32x4_load16x4(m)); }
 VECTORCALL VECMATH_FINLINE vec4i v_lduush(const unsigned short *m) { return VECMATH_WASM_I(wasm_u32x4_load16x4(m)); }
-VECTORCALL VECMATH_FINLINE vec3f v_ldu_p3_safe(const float *m) { return VECMATH_WASM_F(wasm_v128_load32_lane(m + 2, wasm_v128_load64_zero(m), 2)); }
-VECTORCALL VECMATH_FINLINE vec4i v_ldui_p3_safe(const int *m) { return VECMATH_WASM_I(wasm_v128_load32_lane(m + 2, wasm_v128_load64_zero(m), 2)); }
+NO_ASAN_INLINE vec3f v_ldu_p3_safe(const float *m) { return VECMATH_WASM_F(wasm_v128_load32_lane(m + 2, wasm_v128_load64_zero(m), 2)); }
+NO_ASAN_INLINE vec4i v_ldui_p3_safe(const int *m) { return VECMATH_WASM_I(wasm_v128_load32_lane(m + 2, wasm_v128_load64_zero(m), 2)); }
 VECTORCALL VECMATH_FINLINE vec4f v_splat_x(vec4f a) { return __builtin_shufflevector(a, a, 0, 0, 0, 0); }
 VECTORCALL VECMATH_FINLINE vec4f v_splat_y(vec4f a) { return __builtin_shufflevector(a, a, 1, 1, 1, 1); }
 VECTORCALL VECMATH_FINLINE vec4f v_splat_z(vec4f a) { return __builtin_shufflevector(a, a, 2, 2, 2, 2); }
@@ -142,6 +137,11 @@ VECTORCALL VECMATH_FINLINE void v_sti(void *m, vec4i v)  { wasm_v128_store(m, VE
 VECTORCALL VECMATH_FINLINE void v_stui(void *m, vec4i v) { wasm_v128_store(m, VECMATH_WASM_V(v)); }
 VECTORCALL VECMATH_FINLINE void v_stui_half(void *m, vec4i v) { wasm_v128_store64_lane(m, VECMATH_WASM_V(v), 0); }
 VECTORCALL VECMATH_FINLINE void v_stu_half(void *m, vec4f v) { wasm_v128_store64_lane(m, VECMATH_WASM_V(v), 0); }
+VECTORCALL VECMATH_FINLINE void v_stu_halves(void *xy, void *zw, vec4f v)
+{
+  wasm_v128_store64_lane(xy, VECMATH_WASM_V(v), 0);
+  wasm_v128_store64_lane(zw, VECMATH_WASM_V(v), 1);
+}
 VECTORCALL VECMATH_FINLINE void v_stu_p3(float *p3, vec3f v) { v_stu_half(p3, v); wasm_v128_store32_lane(p3 + 2, VECMATH_WASM_V(v), 2); }
 VECTORCALL VECMATH_FINLINE void v_stui_p3(int *p3, vec4i v) { v_stui_half(p3, v); wasm_v128_store32_lane(p3 + 2, VECMATH_WASM_V(v), 2); }
 
@@ -174,6 +174,17 @@ VECTORCALL VECMATH_FINLINE vec4f v_mul(vec4f a, vec4f b) { return VECMATH_WASM_F
 VECTORCALL VECMATH_FINLINE vec4i v_addi(vec4i a, vec4i b) { return VECMATH_WASM_I(wasm_i32x4_add(VECMATH_WASM_V(a), VECMATH_WASM_V(b))); }
 VECTORCALL VECMATH_FINLINE vec4i v_subi(vec4i a, vec4i b) { return VECMATH_WASM_I(wasm_i32x4_sub(VECMATH_WASM_V(a), VECMATH_WASM_V(b))); }
 VECTORCALL VECMATH_FINLINE vec4i v_muli(vec4i a, vec4i b) { return VECMATH_WASM_I(wasm_i32x4_mul(VECMATH_WASM_V(a), VECMATH_WASM_V(b))); }
+VECTORCALL VECMATH_FINLINE vec4i v_muli_xz(vec4i a, vec4i b) { return v_muli(a, b); }
+VECTORCALL VECMATH_FINLINE vec4i v_signi_nz(vec4i a, vec4i b)
+{
+  v128_t m = wasm_i32x4_shr(VECMATH_WASM_V(b), 31);
+  return VECMATH_WASM_I(wasm_i32x4_sub(wasm_v128_xor(VECMATH_WASM_V(a), m), m));
+}
+VECTORCALL VECMATH_FINLINE vec4i v_signi16_nz(vec4i a, vec4i b)
+{
+  v128_t m = wasm_i16x8_shr(VECMATH_WASM_V(b), 15);
+  return VECMATH_WASM_I(wasm_i16x8_sub(wasm_v128_xor(VECMATH_WASM_V(a), m), m));
+}
 
 // pair ops fold (x,y),(z,w) of a into .xy and of b into .zw, the SSE haddps lane order
 VECTORCALL VECMATH_FINLINE vec4f v_min_pairs(vec4f a, vec4f b) { return v_min(v_perm_xzac(a, b), v_perm_ywbd(a, b)); }
@@ -259,7 +270,7 @@ VECTORCALL VECMATH_FINLINE vec4i sse4_cvt_floori(vec4f a) { return v_cvt_floori(
 VECTORCALL VECMATH_FINLINE vec4i sse4_cvt_ceili(vec4f a)  { return v_cvt_ceili(a); }
 VECTORCALL VECMATH_FINLINE vec4i sse4_cvt_trunci(vec4f a)  { return v_cvt_trunci(a); }
 
-#if VECMATH_WASM_FMA
+#if defined(__wasm_relaxed_simd__) && !defined(VECMATH_NO_FMA)
 VECTORCALL VECMATH_FINLINE vec4f v_madd(vec4f a, vec4f b, vec4f c) { return VECMATH_WASM_F(wasm_f32x4_relaxed_madd(VECMATH_WASM_V(a), VECMATH_WASM_V(b), VECMATH_WASM_V(c))); }
 VECTORCALL VECMATH_FINLINE vec4f v_nmsub(vec4f a, vec4f b, vec4f c) { return VECMATH_WASM_F(wasm_f32x4_relaxed_nmadd(VECMATH_WASM_V(a), VECMATH_WASM_V(b), VECMATH_WASM_V(c))); }
 #else
@@ -287,6 +298,8 @@ VECTORCALL VECMATH_FINLINE vec4i v_mulhi16(vec4i a, vec4i b)
 // i32x4.dot_i16x8 is pmaddwd: pairwise products summed into the 32-bit lane, wrapping
 VECTORCALL VECMATH_FINLINE vec4i v_madd_i16(vec4i a, vec4i b) { return VECMATH_WASM_I(wasm_i32x4_dot_i16x8(VECMATH_WASM_V(a), VECMATH_WASM_V(b))); }
 VECTORCALL VECMATH_FINLINE vec4i v_splatsi16(int v) { return VECMATH_WASM_I(wasm_i16x8_splat((int16_t)v)); }
+VECTORCALL VECMATH_FINLINE vec4i v_srai16(vec4i v, int bits)
+{ return VECMATH_WASM_I(wasm_i16x8_shr(VECMATH_WASM_V(v), (unsigned)bits < 16u ? (uint32_t)bits : 15u)); }
 VECTORCALL VECMATH_FINLINE vec4i v_interleave_lo_i8(vec4i a, vec4i b)
 { return VECMATH_WASM_I(wasm_i8x16_shuffle(VECMATH_WASM_V(a), VECMATH_WASM_V(b), 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23)); }
 VECTORCALL VECMATH_FINLINE vec4i v_interleave_hi_i8(vec4i a, vec4i b)
@@ -447,15 +460,21 @@ VECTORCALL VECMATH_FINLINE vec4f v_dot2_x(vec4f a, vec4f b)
 VECTORCALL VECMATH_FINLINE vec4f v_dot2(vec4f a, vec4f b) { return v_splat_x(v_dot2_x(a, b)); }
 VECTORCALL VECMATH_FINLINE vec4f v_dot3_x(vec4f a, vec4f b) { return v_hadd3_x(v_mul(a, b)); }
 VECTORCALL VECMATH_FINLINE vec4f v_dot3(vec4f a, vec4f b) { return v_splat_x(v_dot3_x(a, b)); }
-VECTORCALL VECMATH_FINLINE vec4f v_dot4_x(vec4f a, vec4f b) { return v_hadd4_x(v_mul(a, b)); }
+VECTORCALL VECMATH_FINLINE vec4f v_dot4_x(vec4f a, vec4f b)
+{
+  vec4f m = v_mul(a, b);
+  vec4f s = v_add(m, v_perm_yxwz(m));
+  return v_add(s, v_rot_2(s));
+}
 VECTORCALL VECMATH_FINLINE vec4f v_dot4(vec4f a, vec4f b) { return v_dot4_x(a, b); }
 
 VECTORCALL VECMATH_FINLINE vec3f v_cross3(vec3f a, vec3f b)
 {
   // (a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+#pragma clang fp contract(off) // a x a stays exactly zero
   vec3f ayzx = v_perm_yzxy(a);
   vec3f byzx = v_perm_yzxy(b);
-  return v_perm_yzxy(v_sub(v_mul(a, byzx), v_mul(ayzx, b)));
+  return v_perm_yzxy(a * byzx - ayzx * b);
 }
 
 // v_length*_sq and v_norm2/3/4 live in dag_vecMath_common.h (portable form).
@@ -577,6 +596,11 @@ VECTORCALL VECMATH_FINLINE int v_test_vec_x_le_0(vec3f v) { return v_extract_x(v
 
 VECTORCALL VECMATH_FINLINE vec4i v_ldui_half(const void *m) { return VECMATH_WASM_I(wasm_v128_load64_zero(m)); }
 VECTORCALL VECMATH_FINLINE vec4f v_ldu_half(const void *m) { return VECMATH_WASM_F(wasm_v128_load64_zero(m)); }
+VECTORCALL VECMATH_FINLINE vec4f v_ldu_halves(const void *xy, const void *zw)
+{
+  return VECMATH_WASM_F(wasm_v128_load64_lane(zw, wasm_v128_load64_zero(xy), 1));
+}
+VECTORCALL VECMATH_FINLINE vec4f v_ldu_half_xyxy(const void *m) { return VECMATH_WASM_F(wasm_v128_load64_splat(m)); }
 VECMATH_FINLINE void v_prefetch(const void *m) { __builtin_prefetch(m); }
 
 VECTORCALL VECMATH_FINLINE vec4i v_cvt_lo_ush_vec4i(vec4i a) { return VECMATH_WASM_I(wasm_u32x4_extend_low_u16x8(VECMATH_WASM_V(a))); }
@@ -607,9 +631,12 @@ VECTORCALL VECMATH_FINLINE vec4i v_slli_n(vec4i v, int bits) { return v_slli(v, 
 VECTORCALL VECMATH_FINLINE vec4i v_srli_n(vec4i v, int bits) { return v_srli(v, bits); }
 VECTORCALL VECMATH_FINLINE vec4i v_srai_n(vec4i v, int bits) { return v_srai(v, bits); }
 // the count rides in the low 64 bits of the vector, the psll/psrl/psra register form
-VECTORCALL VECMATH_FINLINE vec4i v_slli_n(vec4i v, vec4i bits) { return v_slli(v, (int)v_extract_xi64(bits)); }
-VECTORCALL VECMATH_FINLINE vec4i v_srli_n(vec4i v, vec4i bits) { return v_srli(v, (int)v_extract_xi64(bits)); }
-VECTORCALL VECMATH_FINLINE vec4i v_srai_n(vec4i v, vec4i bits) { return v_srai(v, (int)v_extract_xi64(bits)); }
+VECTORCALL VECMATH_FINLINE vec4i v_slli_n(vec4i v, vec4i bits)
+{ uint64_t c = (uint64_t)v_extract_xi64(bits); return v_slli(v, c > 63 ? 64 : (int)c); }
+VECTORCALL VECMATH_FINLINE vec4i v_srli_n(vec4i v, vec4i bits)
+{ uint64_t c = (uint64_t)v_extract_xi64(bits); return v_srli(v, c > 63 ? 64 : (int)c); }
+VECTORCALL VECMATH_FINLINE vec4i v_srai_n(vec4i v, vec4i bits)
+{ uint64_t c = (uint64_t)v_extract_xi64(bits); return v_srai(v, c > 63 ? 64 : (int)c); }
 VECTORCALL VECMATH_FINLINE vec4i v_sll(vec4i v, int bits) { return v_slli(v, bits); }
 VECTORCALL VECMATH_FINLINE vec4i v_srl(vec4i v, int bits) { return v_srli(v, bits); }
 VECTORCALL VECMATH_FINLINE vec4i v_sra(vec4i v, int bits) { return v_srai(v, bits); }
