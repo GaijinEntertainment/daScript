@@ -15,17 +15,22 @@ require daslib/rtti
 
 //! `ctz`, `clz` and `popcnt` of a 32- or 64-bit number: the bit scans
 //! and the count of set bits the runtime's functions are. The scans
-//! leave zero undefined, and so does this
+//! leave zero undefined, so a move puts in the width of the type
 def bit_scan(var f : JitFrame; expr : ExprCall const?) : bool {
     return false if (length(expr.arguments) != 1)
     let bits = scalar_bits(expr.arguments[0]._type)
     return false if (bits != 32 && bits != 64)
     let d = f->own_reg(f->take(expr.arguments[0]))
     let r = gp(bits, index_of(d))
+    let width = gp(bits, index_of(Reg.rcx))
     if (expr.func.name == "ctz") {
         f.prog.a |> bsf(r, r)
+        f.prog.a |> mov(width, bits)
+        f.prog.a |> cmov(Cond.e, r, width)
     } elif (expr.func.name == "clz") {
         f.prog.a |> bsr(r, r)
+        f.prog.a |> mov(width, 2 * bits - 1)
+        f.prog.a |> cmov(Cond.e, r, width)
         f.prog.a |> alu(Alu.xor, r, bits - 1)
     } else {
         f.prog.a |> popcnt(r, r)

@@ -200,3 +200,10 @@ correctness required it, and the alternative that was rejected.
   build; a 64-bit build folds them away. Correctness requires it because a bare cast to `size_t` cuts
   a 64-bit size, and the program gets a shorter block than it asked for. Rejected alternative: a
   test in `malloc` alone, a second copy of the one the heap needs.
+
+- **The zero test of `das_clz` and `das_ctz`** (`misc/platform.h`, reached from `clz` and `ctz` in
+  `aot.h`) - one compare per call. Clang drops it on arm64 and on x86-64 with LZCNT and BMI, and
+  turns it into one move of a constant on a baseline x86-64. Correctness requires it because the
+  builtins and `_BitScanReverse` leave the answer for zero undefined, where the JIT answers the
+  width of the type. Rejected alternative: the test in the four `aot.h` wrappers alone, which leaves
+  the other callers with the undefined answer.
