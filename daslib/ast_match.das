@@ -2043,6 +2043,13 @@ def peel_lambda_single_return(var lam : Expression?) : Expression?  {
     return ret.subexpr
 }
 
+def private with_lambda_result_type(var call : Expression?; lam : Expression?) : Expression? {
+    if (lam._type != null && lam._type.firstType != null) {
+        call._type = clone_type(lam._type.firstType)
+    }
+    return call
+}
+
 [clone(expr)]
 def peel_lambda_rename_var(expr : Expression?; argName : string) : Expression? {
     //! Peel a single-arg, single-return lambda by renaming its bound variable to ``argName`` in the
@@ -2062,7 +2069,7 @@ def peel_lambda_rename_var(expr : Expression?; argName : string) : Expression? {
             }
         }
     }
-    return qmacro(invoke($e(expr), $i(argName)))
+    return with_lambda_result_type(qmacro(invoke($e(expr), $i(argName))), expr)
 }
 
 [clone(expr, replacement)]
@@ -2082,7 +2089,7 @@ def peel_lambda_replace_var(expr : Expression?; var replacement : Expression?) :
             }
         }
     }
-    return qmacro(invoke($e(expr), $e(replacement)))
+    return with_lambda_result_type(qmacro(invoke($e(expr), $e(replacement))), expr)
 }
 
 [clone(expr)]
