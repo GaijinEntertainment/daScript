@@ -115,10 +115,10 @@ struct ServerArgs {
     @clarg_doc = "Audio mmproj (a whisper-class tower: Qwen2-Audio, Qwen2.5-Omni, Ultravox, Voxtral; or gemma4a) for the default model — enables input_audio parts on /v1/chat/completions. An --image-mmproj that carries an audio tower arms it with no second flag"
     audio_mmproj : string
 
-    @clarg_doc = "DFlash / DFlash2 block drafter for the default model - its GGUF, or its checkpoint folder (config.json beside model.safetensors): the model speculates through it (the drafter proposes a block of tokens, the model's own verify accepts a run of them) at any stream count, on the Metal home. The drafter is its own ask: it attaches whatever --mtp says, and a model that names one loads with no NextN head, since nothing drafts through the head beside a drafter. Unset, a model loaded from a checkpoint folder takes the `dflash2` folder inside it; `none` turns that off. A [[models]] entry names its own with `drafter`. One block drafter serves a process."
+    @clarg_doc = "DFlash / DFlash2 block drafter for the default model - its GGUF, or its checkpoint folder (config.json beside model.safetensors): the model speculates through it (the drafter proposes a block of tokens, the model's own verify accepts a run of them) at any stream count, on the Metal home. The drafter is its own ask: it attaches whatever --mtp says, and a model that names one loads with no NextN head, since nothing drafts through the head beside a drafter. Unset, a model loaded from a checkpoint folder takes the `dflash2` folder inside it; `none` turns that off. A [[models]] entry names its own with `drafter`. One block drafter serves a process. A qwen35 --family model on Metal takes an MTP head's GGUF here, in place of the one beside its file; one it cannot run fails the start unless --mtp=false."
     drafter : string
 
-    @clarg_doc = "The dasLLAMA_LLM family that serves the default model (config key family; family = on a [[models]] entry names that entry's): llama, on Metal, or qwen35 (dense Qwen3.5, text alone), on Metal, CUDA, Vulkan and the CPU, from a quantized file of any format, baked into an image beside it on the first start (on Metal, all but Q8_0). Unset: the engine of dasLLAMA. A model or a setting the family refuses fails the start"
+    @clarg_doc = "The dasLLAMA_LLM family that serves the default model (config key family; family = on a [[models]] entry names that entry's): llama, on Metal, or qwen35 (dense Qwen3.5, text alone), on Metal, CUDA, Vulkan and the CPU, from a quantized file of any format, baked into an image beside it on the first start (on Metal, all but Q8_0). On Metal a qwen35 file with an MTP head, its own or mtp-<name>.gguf beside it, drafts for a chat that runs alone unless --mtp=false. Unset: the engine of dasLLAMA. A model or a setting the family refuses fails the start"
     family : string
 
     @clarg_doc = "Long-lived asynchronous ASR worker threads (default 1; 2 permits two parallel transcriptions; with several ASR models, the first one's)"
@@ -194,7 +194,7 @@ struct ServerArgs {
     @clarg_doc = "A Metal-served slot sizes every stream's device K/V once, at the context it serves, when the slot starts (default on). --kv-fixed=false lets a stream's device K/V grow with its conversation, rebuilt each time it is outgrown"
     kv_fixed : bool
 
-    @clarg_doc = "MTP/NextN self-speculative decode. Unset: off, except a slot that runs one stream (--streams 1) on a GPU the model's catalog row lists under serve_mtp (performance/model_specs.das: the platforms, metal or vulkan, where its self-speculation measured a win) - Metal, or the whole model resident on a Vulkan device; off at several streams, on the CPU, on a model the device serves in part, or on a model with no catalog row; a MoE whose routed experts the resident driver sums on the host arms too, and a NextN round on a Vulkan or CUDA home drafts three; a drafting Vulkan slot keeps its streams' caches on the card where the driver runs the draft head, its verify and a rejected round's rollback on the device, and is refused at the load naming it where any of them stays on the host; true/false sets it outright; false (mtp = false on a [[models]] entry) also loads the model with no NextN head, so a head the home cannot serve never fails a slot that does not speculate; it says nothing of a block drafter (--drafter), which attaches under either value. Needs a model with an in-file NextN head (the -MTP- GGUFs), a split NextN head beside the model file or named by its catalog row's serve_drafter (mtp-<file>, else mtp-<stem>-Q8_0.gguf, <stem> the file name before its quant token, an unsloth -UD tag dropped; loaded as the trunk's last shard), or an assistant drafter GGUF beside it (gemma-4: the same mtp-<stem>-Q8_0.gguf names), which the load attaches on Metal or on the Vulkan resident driver and which drafts at the box's runtime.mtp_depth_assistant depth on Metal and three a round on a Vulkan or CUDA home - any other model serves plain with a log line. A sampled or penalized request draws each verify row with its own sampler, keeping its distribution at a lower acceptance rate. A constrained reply (response_format, a forced tool_choice) decodes plain."
+    @clarg_doc = "MTP/NextN self-speculative decode. Unset: off, except a slot that runs one stream (--streams 1) on a GPU the model's catalog row lists under serve_mtp (performance/model_specs.das: the platforms, metal or vulkan, where its self-speculation measured a win) - Metal, or the whole model resident on a Vulkan device; off at several streams, on the CPU, on a model the device serves in part, or on a model with no catalog row; a MoE whose routed experts the resident driver sums on the host arms too, and a NextN round on a Vulkan or CUDA home drafts three; a drafting Vulkan slot keeps its streams' caches on the card where the driver runs the draft head, its verify and a rejected round's rollback on the device, and is refused at the load naming it where any of them stays on the host; true/false sets it outright; false (mtp = false on a [[models]] entry) also loads the model with no NextN head, so a head the home cannot serve never fails a slot that does not speculate; it says nothing of a block drafter (--drafter), which attaches under either value. Needs a model with an in-file NextN head (the -MTP- GGUFs), a split NextN head beside the model file or named by its catalog row's serve_drafter (mtp-<file>, else mtp-<stem>-Q8_0.gguf, <stem> the file name before its quant token, an unsloth -UD tag dropped; loaded as the trunk's last shard), or an assistant drafter GGUF beside it (gemma-4: the same mtp-<stem>-Q8_0.gguf names), which the load attaches on Metal or on the Vulkan resident driver and which drafts at the box's runtime.mtp_depth_assistant depth on Metal and three a round on a Vulkan or CUDA home - any other model serves plain with a log line. A sampled or penalized request draws each verify row with its own sampler, keeping its distribution at a lower acceptance rate. A constrained reply (response_format, a forced tool_choice) decodes plain. A --family model goes by its family where this is unset; true fails its start where the family has nothing to draft with."
     mtp : bool
 
     @clarg_name = "mtp-calls-only"
@@ -202,7 +202,7 @@ struct ServerArgs {
     mtp_calls_only : bool
 
     @clarg_name = "mtp-accept"
-    @clarg_doc = "The sampled speculative round's acceptance, process-wide: rejection (the engine's default: the head samples its draft and records q, the round accepts with min(1, p/q)), typical (the sampler's cuts judge the draft on its own row), exact (a draft accepted where the row's draw equals it); a greedy stream is unchanged. Unset keeps the engine's default."
+    @clarg_doc = "The sampled speculative round's acceptance, process-wide: rejection (the engine's default: the head samples its draft and records q, the round accepts with min(1, p/q)), typical (the sampler's cuts judge the draft on its own row), exact (a draft accepted where the row's draw equals it); a greedy stream is unchanged. Unset keeps the engine's default. A --family model is always exact: with --mtp on the other two fail its start, else a log line says they are not for it."
     mtp_accept : string = ""
 
     @clarg_name = "draft-confidence"
@@ -210,7 +210,7 @@ struct ServerArgs {
     draft_confidence : float = 0.0
 
     @clarg_name = "mtp-depth"
-    @clarg_doc = "Drafts per speculative round, process-wide (the verify runs depth+1 rows); 0 = the round kind's depth: the box profile's runtime.mtp_depth_nextn / mtp_depth_assistant (1 when unminted), or 3 on a Vulkan or CUDA home"
+    @clarg_doc = "Drafts per speculative round, process-wide (the verify runs depth+1 rows); 0 = the round kind's depth: the box profile's runtime.mtp_depth_nextn / mtp_depth_assistant (1 when unminted), or 3 on a Vulkan or CUDA home. The most a --family model's round drafts: 3 at 0, 7 at the most"
     mtp_depth : int = 0
 
     @clarg_doc = "RoPE scaling override for the load: yarn | linear | none (default: the model file's own rope.scaling keys; none drops them, a file's per-pair factor tensors stay). The Qwen families publish the YaRN recipe and enable it as a setting, for long conversations only: --rope-scaling yarn --rope-scale 4; no other vendor validates it, and a non-Qwen file logs a warning. The override is baked into the prepared image under its own lane (model.gguf.metal-yarn4.dlim). Per-model in a [[models]] roster: rope_scaling"
@@ -970,7 +970,7 @@ def family_setting_refusal(ent : ModelEntry; cfg : ServerArgs; env_rope : RopeSc
     let own = "a family picks its own; leave it out, or name it on the [[models]] entries it is for"
     return "quant = {quant}: {own}" if (pick_quant(quant) == QuantMode.fp32)
     return "kv_dtype = {kv}: {own}" if (pick_kv_dtype(kv) != KVDtype.automatic)
-    return "mtp is on: no family speculates yet" if ((ent.mtp >= 0 ? ent.mtp : mtp_setting(cfg_sourced("mtp"), cfg.mtp)) == 1)
+    return "mtp_accept = {cfg.mtp_accept}: a family's draws are the ones it makes with no drafts" if (entry_mtp(ent, cfg) == 1 && !empty(cfg.mtp_accept) && cfg.mtp_accept != "exact")
     let cached = "a family's prompt cache is extra_cache, extra_checkpoints and checkpoints"
     return "page_rows is set: {cached}" if (ent.page_rows >= 0 || cfg_sourced("page_rows"))
     return "prefix is set: {cached}" if (ent.prefix != -2 || cfg_sourced("prefix"))
@@ -982,9 +982,19 @@ def family_setting_refusal(ent : ModelEntry; cfg : ServerArgs; env_rope : RopeSc
     return roped ? "rope_scaling, rope_scale or yarn_orig_ctx is set: a family runs the rope its file names" : ""
 }
 
+//! an entry's `mtp` over the flat one: 0 off, 1 on, -1 = nobody said
+def private entry_mtp(ent : ModelEntry; cfg : ServerArgs) : int => ent.mtp >= 0 ? ent.mtp : mtp_setting(cfg_sourced("mtp"), cfg.mtp)
+
+//! the most tokens a family drafts a step: none with mtp off, `mtp_depth` where that is set, else its own pick
+def private family_drafts(ent : ModelEntry; cfg : ServerArgs) : int64 {
+    return 0l if (entry_mtp(ent, cfg) == 0)
+    return cfg.mtp_depth > 0 ? int64(cfg.mtp_depth) : -1l
+}
+
 //! What `ent` asks of its family: its own keys over the flat ones, `ctx` 0 = the family's choice. Non-private: test_server_flags.das gates it.
 def family_settings(ent : ModelEntry; cfg : ServerArgs; home : string; ctx, streams : int64; drafter : string) : LlmSettings =>
     LlmSettings(home = home, ctx = ctx > 0l ? ctx : AUTO, streams = ent.streams > 0 ? int64(ent.streams) : streams, drafter = drafter,
+        drafts = family_drafts(ent, cfg), must_draft = entry_mtp(ent, cfg) == 1,
         extra_tokens = int64(ent.extra_cache >= 0 ? ent.extra_cache : max(cfg.extra_cache, 0)),
         extra_checkpoints = int64(ent.extra_checkpoints >= 0 ? ent.extra_checkpoints : cfg.extra_checkpoints),
         checkpoints = int64(ent.checkpoints >= 0 ? ent.checkpoints : cfg.checkpoints))
@@ -1008,6 +1018,9 @@ def private add_family_model(var family : LlmFamily?; ent : ModelEntry; how : Ll
         panic("dasllama-server: {ent.path}: {why}")
     }
     let info = served->info()
+    if (info.speculates && !empty(g_cfg.mtp_accept) && g_cfg.mtp_accept != "exact") {
+        to_log(LOG_WARNING, "dasllama-server: {ent.name}: mtp_accept = {g_cfg.mtp_accept} is not for the {info.family} family, whose drafts stand where they are its own draws\n")
+    }
     var shell = Model()   // no words in it: the server renders with the served model's own
     shell.config.seq_len = info.ctx
     to_log(LOG_INFO, "dasllama-server: {ent.name} on the {info.family} family, {info.home}: {info.max_streams} streams of {info.ctx} tokens\n")
@@ -1108,9 +1121,18 @@ def extra_cache_refusal(models : array<ModelEntry>; embedder : array<bool>; def_
 //! entry is the default model; with none named, the one its model's folder ships (`pack_block_drafter`); `none` names no
 //! drafter. Non-private: test_server_flags.das gates it.
 def boot_slot_drafter(ent : ModelEntry; is_default : bool; flag_drafter : string) : string {
-    let named = (!empty(ent.drafter) || !is_default) ? ent.drafter : flag_drafter
+    let named = named_drafter(ent, is_default, flag_drafter)
     return "" if (named == BLOCK_DRAFTER_NONE)
     return !empty(named) ? named : pack_block_drafter(ent.path)
+}
+
+def private named_drafter(ent : ModelEntry; is_default : bool; flag_drafter : string) : string => (!empty(ent.drafter) || !is_default) ? ent.drafter : flag_drafter
+
+//! The drafter file a family is asked to take: a named one alone, since a folder's own block drafter is the engine's.
+//! Non-private: test_server_flags.das gates it.
+def family_drafter(ent : ModelEntry; is_default : bool; flag_drafter : string) : string {
+    let named = named_drafter(ent, is_default, flag_drafter)
+    return named == BLOCK_DRAFTER_NONE ? "" : named
 }
 
 //! A [[models]] entry's slot options at boot: its overrides over the
@@ -1235,7 +1257,7 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {   // n
         prewarm = default_on("prewarm", cfg.prewarm),
         turn_close = cfg_sourced("turn_close") ? cfg.turn_close : !gpu_is_discrete(gpu),   // unnamed: the slot kind's own, on for a paged slot
         kv_fixed = default_on("kv_fixed", cfg.kv_fixed),
-        mtp = config_mtp_resolved(cfg, gpu),
+        mtp = default_family_drafts(config_mtp_resolved(cfg, gpu)),
         mtp_calls_only = cfg.mtp_calls_only,
         mtp_accept = cfg.mtp_accept,
         draft_confidence = double(cfg.draft_confidence),
@@ -1592,10 +1614,10 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
             let family = boot_slot_family(ent, i == def_idx, g_cfg.family)
             if (!empty(family)) {
                 let home = ent.backend == "cpu" ? "cpu" : family_home(gpu)
-                add_family_model(find_llm_family(family), ent, family_settings(ent, g_cfg, home, ectx, streams, slot_drafter), family_setting_refusal(ent, g_cfg, env_rope))
+                add_family_model(find_llm_family(family), ent, family_settings(ent, g_cfg, home, ectx, streams, family_drafter(ent, i == def_idx, g_cfg.drafter)), family_setting_refusal(ent, g_cfg, env_rope))
                 continue
             }
-            let slot_mtp = ent.mtp >= 0 ? ent.mtp : mtp_setting(cfg_sourced("mtp"), g_cfg.mtp)
+            let slot_mtp = entry_mtp(ent, g_cfg)
             if (gpu_is_discrete(gpu)) {
                 if (ent.backend != "cpu") {
                     gpu_slot_load_begin()

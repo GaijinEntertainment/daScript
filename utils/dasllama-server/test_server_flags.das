@@ -431,6 +431,8 @@ def test_drafter_flag_and_key(t : T?) {
         t |> equal(boot_slot_drafter(ModelEntry(path = "m.gguf", drafter = "df.gguf"), true, "cli.gguf"), "df.gguf", "the entry's own wins")
         t |> equal(boot_slot_drafter(ModelEntry(path = "m.gguf"), true, "cli.gguf"), "cli.gguf", "the default model takes the flag's")
         t |> equal(boot_slot_drafter(ModelEntry(path = "m.gguf"), false, "cli.gguf"), "", "another model takes none")
+        t |> equal([for (own, is_default in ["df.gguf", "", "", "none"], [true, true, false, true]); family_drafter(ModelEntry(path = "m.gguf", drafter = own), is_default, "cli.gguf")],
+            ["df.gguf", "cli.gguf", "", ""], "a family is handed the same ones")
     }
     t |> run("a slot's load takes the NextN head unless its mtp ask is off or it names a block drafter") @(t : T?) {
         t |> success(slot_takes_head(-1, "") && slot_takes_head(1, ""), "unset or on, no drafter: the head rides the load")
@@ -445,6 +447,7 @@ def test_drafter_flag_and_key(t : T?) {
         mkdir(own)
         t |> success(fwrite(path_join(pack, "config.json"), "\{\}") && fwrite(path_join(own, "config.json"), "\{\}"), "wrote a model folder holding a drafter folder")
         t |> equal(boot_slot_drafter(ModelEntry(path = pack), true, ""), own, "the folder's own drafter")
+        t |> equal(family_drafter(ModelEntry(path = pack), true, ""), "", "a family is handed none")
         t |> equal(boot_slot_drafter(ModelEntry(path = pack), false, "cli.gguf"), own, "... on a model the flag does not reach too")
         t |> equal(boot_slot_drafter(ModelEntry(path = pack), true, "cli.gguf"), "cli.gguf", "a named drafter wins")
         t |> equal(boot_slot_drafter(ModelEntry(path = pack), true, "none"), "", "`none` on the flag takes none")
@@ -989,9 +992,9 @@ def test_family_setting_refusal(t : T?) {
     t |> equal(family_setting_refusal(m, ServerArgs(), env), "", "nothing set")
     t |> equal(family_setting_refusal(ModelEntry(path = "m.gguf", quant = "q8", kv_dtype = "auto", mtp = 0), ServerArgs(), env), "", "the defaults spelled out")
     t |> equal(family_setting_refusal(ModelEntry(path = "m.gguf", kv_dtype = "auto"), ServerArgs(kv_dtype = "q8_0"), env), "", "the entry's own wins over the flat key")
-    for (ent, word in [ModelEntry(quant = "fp32"), ModelEntry(kv_dtype = "q8_0"), ModelEntry(mtp = 1), ModelEntry(rope_scaling = "yarn"),
+    for (ent, word in [ModelEntry(quant = "fp32"), ModelEntry(kv_dtype = "q8_0"), ModelEntry(rope_scaling = "yarn"),
                        ModelEntry(rope_scale = 2.0), ModelEntry(yarn_orig_ctx = 8192)],
-                      ["quant = fp32", "kv_dtype = q8_0", "mtp", "rope_scaling", "rope_scale", "yarn_orig_ctx"]) {
+                      ["quant = fp32", "kv_dtype = q8_0", "rope_scaling", "rope_scale", "yarn_orig_ctx"]) {
         t |> success(find(family_setting_refusal(ent, ServerArgs(), env), word) >= 0, "an entry's {word}")
     }
     for (cfg, word in [ServerArgs(quant = "fp32"), ServerArgs(kv_dtype = "f16"), ServerArgs(rope_scaling = "linear")], ["quant = fp32", "kv_dtype = f16", "rope_scaling"]) {
@@ -1009,10 +1012,11 @@ def test_family_setting_refusal(t : T?) {
     for (cfg in [ServerArgs(rope_scale = 2.0), ServerArgs(yarn_orig_ctx = 8192)]) {
         t |> success(find(family_setting_refusal(m, cfg, env), "rope_scale") >= 0, "the flat rope scale {cfg.rope_scale}, original context {cfg.yarn_orig_ctx}")
     }
-    set_cli_source("mtp", true)
-    t |> success(find(family_setting_refusal(m, ServerArgs(mtp = true), env), "mtp") >= 0, "--mtp")
-    t |> equal(family_setting_refusal(m, ServerArgs(mtp = false), env), "", "mtp turned off is none")
-    set_cli_source("mtp", false)
+    for (mtp in [-1, 0, 1]) {
+        let why = family_setting_refusal(ModelEntry(path = "m.gguf", mtp = mtp), ServerArgs(mtp_accept = "rejection"), env)
+        t |> equal(find(why, "mtp_accept = rejection") >= 0, mtp == 1, "another model's mtp_accept beside an entry whose mtp is {mtp}: '{why}'")
+    }
+    t |> equal(family_setting_refusal(m, ServerArgs(mtp_accept = "exact"), env), "", "exact is what a family does")
     for (roped in [RopeScalingOverride(kind = "yarn"), RopeScalingOverride(scale = 2.0), RopeScalingOverride(orig_ctx = 8192l)]) {
         t |> success(find(family_setting_refusal(m, ServerArgs(), roped), "rope_scaling") >= 0, "the environment's {roped.kind} {roped.scale} {roped.orig_ctx}")
     }
@@ -1027,6 +1031,13 @@ def test_family_settings(t : T?) {
     let own = ModelEntry(path = "m.gguf", streams = 2, extra_cache = 0, extra_checkpoints = 0, checkpoints = 1)
     let b = family_settings(own, flat, "metal", 8192l, 4l, "")
     t |> equal([b.ctx, b.streams, b.extra_tokens, b.extra_checkpoints, b.checkpoints], [8192l, 2l, 0l, 0l, 1l], "the entry's own, a zero among them")
+    let deep = ServerArgs(mtp_depth = 2)
+    t |> equal([for (mtp in [-1, 0, 1]); family_settings(ModelEntry(path = "m.gguf", mtp = mtp), deep, "metal", 0l, 1l, "").drafts], [2l, 0l, 2l], "drafts: the depth asked for, none with mtp off")
+    t |> equal([for (mtp in [-1, 0, 1]); family_settings(ModelEntry(path = "m.gguf", mtp = mtp), deep, "metal", 0l, 1l, "").must_draft], [false, false, true], "a depth alone asks for no more than there is")
+    t |> equal(family_settings(ModelEntry(path = "m.gguf", mtp = 1), ServerArgs(), "metal", 0l, 1l, "").drafts, -1l, "on with no depth is the family's pick")
+    set_cli_source("mtp", true)
+    t |> equal([for (on in [false, true]); family_settings(ModelEntry(path = "m.gguf"), ServerArgs(mtp = on, mtp_depth = 3), "metal", 0l, 1l, "").drafts], [0l, 3l], "the flat mtp")
+    set_cli_source("mtp", false)
 }
 
 [test(description = "A [[models]] entry's chunk and chunk_idle are its scheduler's, each by itself, and one it does not name is the server's")]
