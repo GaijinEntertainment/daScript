@@ -561,3 +561,27 @@ def test_reserve_string_buffer_of_nothing(t : T?) {
     t |> equal(reserve_string_buffer("abc", 0), "")
     t |> equal(reserve_string_buffer("abc", -1), "")
 }
+
+def private format_panics(text : string) : bool {
+    var panicked = false
+    try {
+        feint(format(text, 5))
+    } recover {
+        panicked = true
+    }
+    return panicked
+}
+
+[test(description = "format reads its one number with the width of its type, and panics on a specification that reads anything else")]
+def test_format_refuses_an_unsafe_specification(t : T?) {
+    for (text in ["%s", "%n", "%d %d", "%*d", "%f", "%"]) {
+        t |> success(format_panics(text), text)
+    }
+    t |> equal(format("%03d%%", 5), "005%")
+    t |> equal(format("%08x", 255u), "000000ff")
+    t |> equal(format("%lld", -1), "-1")
+    t |> equal(format("%d", 8589934592l), "8589934592")
+    t |> equal(format("%hhx", 511), "ff")
+    t |> equal(format("%Lf", 1.5lf), "1.500000")
+    t |> equal(format("%.2f", 1.5), "1.50")
+}

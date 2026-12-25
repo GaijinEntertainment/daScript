@@ -838,6 +838,35 @@ namespace das
         return memcmp ( str.data() + sz - slen, substr, slen )==0;
     }
 
+    string printf_format_of ( const char * fmt, bool isReal, bool isWide, Context * context, LineInfoArg * at ) {
+        const char * conversions = isReal ? "aAeEfFgG" : "diouxXc";
+        string checked;
+        int values = 0;
+        for ( const char * ch = fmt; ch && *ch; ++ch ) {
+            checked += *ch;
+            if ( *ch != '%' ) continue;
+            if ( ch[1] == '%' ) {
+                checked += *++ch;
+                continue;
+            }
+            const char * spec = ch + 1;
+            const char * size = spec + strspn(spec, "-+ #0123456789.");
+            ch = size + strspn(size, "hlLqjzt");
+            if ( !*ch || !strchr(conversions, *ch) || ++values > 1 ) {
+                context->throw_error_at(at, "invalid format string '%s'", fmt);
+            }
+            checked.append(spec, size);
+            const bool narrowed = *size == 'h';
+            if ( !isReal && narrowed ) {
+                checked += size[1] == 'h' ? "hh" : "h";
+            } else if ( !isReal && isWide && *ch != 'c' ) {
+                checked += "ll";
+            }
+            checked += *ch;
+        }
+        return checked;
+    }
+
     void builtin_resize_string(string & str, int32_t newLength, Context * context, LineInfoArg * at) {
         if ( newLength<0 ) context->throw_error_at(at, "can't resize string to %i", newLength);
         str.resize(newLength);
@@ -1164,17 +1193,17 @@ namespace das
                 SideEffects::modifyExternal, "fmt_and_write_d")->args({"writer","format","value","context","lineinfo"});
             // format (deprecated)
             addExtern<DAS_BIND_FUN(format_and_write<int32_t>),SimNode_ExtFuncCallRef> (*this, lib, "format",
-                SideEffects::modifyExternal, "format_and_write<int32_t>")->args({"writer","format","value"})->setDeprecated("use fmt() instead");
+                SideEffects::modifyExternal, "format_and_write<int32_t>")->args({"writer","format","value","context","at"})->setDeprecated("use fmt() instead");
             addExtern<DAS_BIND_FUN(format_and_write<uint32_t>),SimNode_ExtFuncCallRef>(*this, lib, "format",
-                SideEffects::modifyExternal, "format_and_write<uint32_t>")->args({"writer","format","value"})->setDeprecated("use fmt() instead");
+                SideEffects::modifyExternal, "format_and_write<uint32_t>")->args({"writer","format","value","context","at"})->setDeprecated("use fmt() instead");
             addExtern<DAS_BIND_FUN(format_and_write<int64_t>),SimNode_ExtFuncCallRef> (*this, lib, "format",
-                SideEffects::modifyExternal, "format_and_write<int64_t>")->args({"writer","format","value"})->setDeprecated("use fmt() instead");
+                SideEffects::modifyExternal, "format_and_write<int64_t>")->args({"writer","format","value","context","at"})->setDeprecated("use fmt() instead");
             addExtern<DAS_BIND_FUN(format_and_write<uint64_t>),SimNode_ExtFuncCallRef>(*this, lib, "format",
-                SideEffects::modifyExternal, "format_and_write<uint64_t>")->args({"writer","format","value"})->setDeprecated("use fmt() instead");
+                SideEffects::modifyExternal, "format_and_write<uint64_t>")->args({"writer","format","value","context","at"})->setDeprecated("use fmt() instead");
             addExtern<DAS_BIND_FUN(format_and_write<float>),SimNode_ExtFuncCallRef>   (*this, lib, "format",
-                SideEffects::modifyExternal, "format_and_write<float>")->args({"writer","format","value"})->setDeprecated("use fmt() instead");
+                SideEffects::modifyExternal, "format_and_write<float>")->args({"writer","format","value","context","at"})->setDeprecated("use fmt() instead");
             addExtern<DAS_BIND_FUN(format_and_write<double>),SimNode_ExtFuncCallRef>  (*this, lib, "format",
-                SideEffects::modifyExternal, "format_and_write<double>")->args({"writer","format","value"})->setDeprecated("use fmt() instead");
+                SideEffects::modifyExternal, "format_and_write<double>")->args({"writer","format","value","context","at"})->setDeprecated("use fmt() instead");
             addExternInline<DAS_BIND_FUN(builtin_string_from_array)>(*this, lib, "string",
                 SideEffects::none, "builtin_string_from_array")->args({"bytes","context","at"})->setTempStringResult();
             addExtern<DAS_BIND_FUN(builtin_string_to_bytes),SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "to_bytes",
@@ -1410,17 +1439,17 @@ namespace das
                 SideEffects::none, "builtin_view_trim")->args({"bytes","context","at"})->setTempStringResult();
             // format (deprecated)
             addExternInline<DAS_BIND_FUN(format<int32_t>)> (*this, lib, "format",
-                SideEffects::none, "format<int32_t>")->args({"format","value","context","at"})->setDeprecated("use fmt() instead")->setTempStringResult();
+                SideEffects::none, "format<int32_t>")->args({"format","value","context","at"})->setDeprecated("use fmt() instead")->setMayRaise()->setTempStringResult();
             addExternInline<DAS_BIND_FUN(format<uint32_t>)>(*this, lib, "format",
-                SideEffects::none, "format<uint32_t>")->args({"format","value","context","at"})->setDeprecated("use fmt() instead")->setTempStringResult();
+                SideEffects::none, "format<uint32_t>")->args({"format","value","context","at"})->setDeprecated("use fmt() instead")->setMayRaise()->setTempStringResult();
             addExternInline<DAS_BIND_FUN(format<int64_t>)> (*this, lib, "format",
-                SideEffects::none, "format<int64_t>")->args({"format","value","context","at"})->setDeprecated("use fmt() instead")->setTempStringResult();
+                SideEffects::none, "format<int64_t>")->args({"format","value","context","at"})->setDeprecated("use fmt() instead")->setMayRaise()->setTempStringResult();
             addExternInline<DAS_BIND_FUN(format<uint64_t>)>(*this, lib, "format",
-                SideEffects::none, "format<uint64_t>")->args({"format","value","context","at"})->setDeprecated("use fmt() instead")->setTempStringResult();
+                SideEffects::none, "format<uint64_t>")->args({"format","value","context","at"})->setDeprecated("use fmt() instead")->setMayRaise()->setTempStringResult();
             addExternInline<DAS_BIND_FUN(format<float>)>   (*this, lib, "format",
-                SideEffects::none, "format<float>")->args({"format","value","context","at"})->setDeprecated("use fmt() instead")->setTempStringResult();
+                SideEffects::none, "format<float>")->args({"format","value","context","at"})->setDeprecated("use fmt() instead")->setMayRaise()->setTempStringResult();
             addExternInline<DAS_BIND_FUN(format<double>)>  (*this, lib, "format",
-                SideEffects::none, "format<double>")->args({"format","value","context","at"})->setDeprecated("use fmt() instead")->setTempStringResult();
+                SideEffects::none, "format<double>")->args({"format","value","context","at"})->setDeprecated("use fmt() instead")->setMayRaise()->setTempStringResult();
             // queries
             addExternInline<DAS_BIND_FUN(is_alpha)> (*this, lib, "is_alpha",
                 SideEffects::none, "is_alpha")->arg("Character");

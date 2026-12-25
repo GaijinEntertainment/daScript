@@ -132,17 +132,21 @@ namespace das {
     DAS_API StringBuilderWriter & builtin_view_write_string ( StringBuilderWriter & writer, const TArray<uint8_t> & bytes, Context * context, LineInfoArg * at );
     DAS_API StringBuilderWriter & builtin_view_write_string_range ( StringBuilderWriter & writer, const TArray<uint8_t> & bytes, int start, int end, Context * context, LineInfoArg * at );
 
+    DAS_API string printf_format_of ( const char * fmt, bool isReal, bool isWide, Context * context, LineInfoArg * at );
+
     template <typename TT>
     __forceinline char * format ( const char * fmt, TT value, Context * context, LineInfoArg * at ) {
         char buf[256];
-        snprintf(buf, 256, fmt ? fmt : "", value);
+        const string checked = printf_format_of(fmt, is_floating_point<TT>::value, sizeof(TT)==8, context, at);
+        snprintf(buf, 256, checked.c_str(), value);
         return context->allocateMaybeTempString(buf, uint32_t(strlen(buf)), at);
     }
 
     template <typename TT>
-    StringBuilderWriter & format_and_write ( StringBuilderWriter & writer, const char * fmt, TT value  ) {
+    StringBuilderWriter & format_and_write ( StringBuilderWriter & writer, const char * fmt, TT value, Context * context, LineInfoArg * at ) {
         char buf[256];
-        snprintf(buf, 256, fmt ? fmt : "", value);
+        const string checked = printf_format_of(fmt, is_floating_point<TT>::value, sizeof(TT)==8, context, at);
+        snprintf(buf, 256, checked.c_str(), value);
         writer.writeStr(buf, strlen(buf));
         return writer;
     }
