@@ -11,6 +11,7 @@ require dasllama/dasllama_tokenizer
 require dasllama/dasllama_weight_file public
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_mem_plan
+require daslib/fio
 require daslib/strings_boost
 require math
 
@@ -34,7 +35,7 @@ struct Qwen35Shape {
     value_heads : int64
     key_heads : int64           //! the value heads take turns on them
     taps : int64                //! the rows its convolution reads, the present one included
-    drafts : bool               //! the file has a drafting head, which this family leaves out
+    drafts : bool               //! the file has a drafting head
 }
 
 def q_dim(s : Qwen35Shape) : int64 => s.heads * s.head
@@ -70,6 +71,16 @@ struct Qwen35Layer {
     down : int
 }
 
+//! The drafting head: from a token and what the trunk made of the row before it, the row a layer of its own takes on. What
+//! comes out, normed, is the next draft's row before it, and the token table's to score
+struct Qwen35Head {
+    layer : Qwen35Layer = Qwen35Layer()     //! an attention
+    token_norm : int
+    row_norm : int
+    join : int                  //! two rows side by side into one
+    out_norm : int
+}
+
 struct Qwen35File {
     why : string                //! why it is not served; empty = everything below stands
     shape : Qwen35Shape
@@ -78,6 +89,9 @@ struct Qwen35File {
     head : int                  //! the token table itself where the file ties them
     out_norm : int
     layers : array<Qwen35Layer>
+    drafter : Qwen35Head = Qwen35Head()     //! where it was asked for and `shape.drafts`
+    beside : string             //! the file its drafting head lies in, "" = the model's own
+    headless : string           //! why a drafting head there is was left out, "" = it was not
     words : ModelText = ModelText()
 }
 
@@ -149,14 +163,14 @@ def private read_shape(m : GGUFMeta; bytes : array<uint8> | #; var why : string&
         why = "the file has no token table"
         return Qwen35Shape()
     }
-    let drafts = gguf_int_or(m, bytes, "qwen35.nextn_predict_layers", 0l)
+    let drafts = gguf_int_or(m, bytes, "qwen35.nextn_predict_layers", 0l)     // a head in a file of its own is none of these layers
     let s = Qwen35Shape(layers = gguf_int(m, bytes, "qwen35.block_count") - drafts, dim = gguf_int(m, bytes, "qwen35.embedding_length"),
         ffn = gguf_int(m, bytes, "qwen35.feed_forward_length"), heads = gguf_int(m, bytes, "qwen35.attention.head_count"),
         kv_heads = gguf_int(m, bytes, "qwen35.attention.head_count_kv"), head = gguf_int(m, bytes, "qwen35.attention.key_length"),
         vocab = m.tensors[at].dims[1], max_ctx = gguf_int(m, bytes, "qwen35.context_length"), rope = gguf_int(m, bytes, "qwen35.rope.dimension_count"),
         eps = gguf_f32_or(m, bytes, "qwen35.attention.layer_norm_rms_epsilon", 1.0e-6), theta = gguf_f32_or(m, bytes, "qwen35.rope.freq_base", 10000000.0),
         state = gguf_int(m, bytes, "qwen35.ssm.state_size"), value_heads = gguf_int(m, bytes, "qwen35.ssm.time_step_rank"),
-        key_heads = gguf_int(m, bytes, "qwen35.ssm.group_count"), taps = gguf_int(m, bytes, "qwen35.ssm.conv_kernel"), drafts = drafts > 0l)
+        key_heads = gguf_int(m, bytes, "qwen35.ssm.group_count"), taps = gguf_int(m, bytes, "qwen35.ssm.conv_kernel"), drafts = drafts + m.nextn_sidecar > 0l)
     if (drafts < 0l || s.layers < 1l) {
         why = "{drafts} of the file's {s.layers + drafts} layers are for drafting"
     } elif (value_dim(s) != gguf_int(m, bytes, "qwen35.ssm.inner_size")) {
@@ -201,10 +215,32 @@ def private read_layer(var f : Qwen35File; var r : PlaneReader; l : int64) : Qwe
     return y
 }
 
-def private read_planes(var f : Qwen35File; var r : PlaneReader) {
+def private read_head(var f : Qwen35File; var r : PlaneReader) {
     let s = f.shape
+    let b = "blk.{s.layers}."
+    f.drafter.layer = read_layer(f, r, s.layers)
+    f.drafter.token_norm = plane(f.weights, r, "{b}nextn.enorm.weight", 1l, s.dim, true)
+    f.drafter.row_norm = plane(f.weights, r, "{b}nextn.hnorm.weight", 1l, s.dim, true)
+    f.drafter.join = plane(f.weights, r, "{b}nextn.eh_proj.weight", s.dim, 2l * s.dim)
+    f.drafter.out_norm = plane(f.weights, r, "{b}nextn.shared_head_norm.weight", 1l, s.dim, true)
+    if (f.drafter.layer.deltanet) {
+        refuse(r, "the drafting head's layer is a deltanet")
+    }
+}
+
+//! leaves the drafting head out of a file that was read with it
+def drop_head(var f : Qwen35File) {
+    f.weights.planes |> resize(f.drafter.layer.attn_norm)     // the first the head reads, and it reads last
+    f.shape.drafts = false
+}
+
+//! `own` = the model's shards: past them lies the drafting head's file
+def private read_planes(var f : Qwen35File; var r : PlaneReader; head : bool; own : int) {
+    let s = f.shape
+    let words_at = gguf_find_tensor(r.meta, "output.weight")
+    let tied = words_at < 0 || r.meta.tensors[words_at].shard >= own     // the table there is the head's file's copy, not this model's
     f.embed = plane(f.weights, r, "token_embd.weight", s.vocab, s.dim)
-    f.head = gguf_find_tensor(r.meta, "output.weight") < 0 ? f.embed : plane(f.weights, r, "output.weight", s.vocab, s.dim)
+    f.head = tied ? f.embed : plane(f.weights, r, "output.weight", s.vocab, s.dim)
     f.out_norm = plane(f.weights, r, "output_norm.weight", 1l, s.dim, true)
     f.layers |> reserve(s.layers)
     for (l in range64(s.layers)) {
@@ -213,17 +249,24 @@ def private read_planes(var f : Qwen35File; var r : PlaneReader) {
     if (empty(r.why) && layers_of(f, true) == 0l) {
         r.why = "the file has no deltanet layer"
     }
+    if (head && s.drafts) {
+        read_head(f, r)
+    }
     let drafting = "blk.{s.layers}."
-    refuse_leftovers(r) $(name) => s.drafts && name |> starts_with(drafting)
+    refuse_leftovers(r) $(name) => (s.drafts && !head && name |> starts_with(drafting)) || (tied && name == "output.weight")
 }
 
-//! the file mapped and read; `why` names what keeps it from being served. `words` = its tokenizer too
-def open_qwen35(path : string; words : bool = true) : Qwen35File {
-    var f = Qwen35File()
-    f.why = read_gguf(f.weights, path) $(var r, head) {
+//! the file mapped and read; `why` names what keeps it from being served. `words` = its tokenizer too; `drafter` = its drafting head, off
+//! the file `beside` where that names one
+def open_qwen35(path : string; words : bool = true; drafter : bool = false; beside : string = "") : Qwen35File {
+    var f = Qwen35File(beside = clone_string(beside))
+    f.why = read_gguf(f.weights, path, beside) $(var r, head) {
         f.shape = read_shape(r.meta, head, r.why)
+        if (!empty(beside) && r.meta.nextn_sidecar != 1l) {
+            refuse(r, gguf_int_or(r.meta, head, "qwen35.nextn_predict_layers", 0l) > 0l ? "the file has a drafting head of its own" : "{base_name(beside)} has no drafting head")
+        }
         if (empty(r.why)) {
-            read_planes(f, r)
+            read_planes(f, r, drafter, length(f.weights.shards) - (empty(beside) ? 0 : 1))
         }
         if (empty(r.why)) {
             f.words = ModelText(arch = clone_string("qwen35"), chat_template_str = clone_string(gguf_str_or(r.meta, head, "tokenizer.chat_template", "")))

@@ -28,10 +28,17 @@ below know no family; they stand beside the families, not in the platform, while
   the host's own draw from the largest logits - is sent before the one ahead of it is waited for. A prompt starts from any row
   of the slot that shares the longest opening with it.
 - **`qwen35/qwen35_file.das`** - a Qwen3.5 file mapped and read; which layers are deltanets, and a deltanet's decay and write
-  gates as one plane of 64 rows, the least the kernels multiply. No device. A drafting head is left out.
+  gates as one plane of 64 rows, the least the kernels multiply. No device. A drafting head, in the file or in one of its
+  own, is read for a driver that asks for it.
 - **`qwen35/qwen35_metal.das`** - Qwen3.5 on Metal, driven as Llama is. A slot is its K and V planes, two states and its
   checkpoints: a step reads one state and writes the other, so a step sent ahead and dropped leaves the state it started from.
   A state stands after one row alone, so a prompt starts from a slot's last row or a checkpoint, never between them.
+  A stream decoding alone takes rounds where there is a drafting head: the head drafts up to three tokens or as many
+  as the settings say, each off the one before it, one more than the last round kept, and one pass of the model scores them
+  all. A draft stands where the stream's own draw from the row ahead of it is that token, so the reply is the one it gives
+  with no drafts. What the deltanets read
+  in a round waits on a tape, and the rows that were kept are folded into the state ahead of the next pass. Several streams
+  take plain steps, which keep the head's own rows current for the one that is left alone.
 - **`qwen35/qwen35_cuda.das`** - Qwen3.5 on an NVIDIA card. Every weight is on the card, landed from the image; a file is not
   served without one. A slot has one state, stepped where it lies, and two images of the rows its convolutions reach back to.
   A decode step is one captured graph, waited for before the next is sent; one stream's step over many keys walks them with the
@@ -122,5 +129,6 @@ sampler's selection ask as on a plain tick. A stream whose round closes its call
 plain step on the next tick. A stream missing either
 token - a family whose call does not sit between two single tokens, a raw completion - is never
 inside a call and drafts nothing. A plain step of a speculating scheduler lands the trunk's carry
-row for the draft head, so a call's first round starts warm; the head's own K/V rows for the plain
-stretch stay unwritten, and a round reads them as they stand.
+row for the draft head, so a call's first round starts warm. The head's own K/V rows for the plain
+stretch are written by the `qwen35` family; the engine of `modules/dasLLAMA` leaves them unwritten, and
+its round reads them as they stand.

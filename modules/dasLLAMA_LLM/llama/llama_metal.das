@@ -1195,7 +1195,7 @@ class LlamaFamily : LlmFamily {
 def private refuse_settings(how : LlmSettings) : string {
     return "the llama family is served on metal, not on {how.home}" if (how.home != "metal")
     return "the llama family has no mode '{how.mode}'" if (!empty(how.mode))
-    return empty(how.drafter) ? "" : "the llama family takes no drafter"
+    return empty(how.drafter) && !how.must_draft ? "" : "the llama family drafts nothing"
 }
 
 [init]

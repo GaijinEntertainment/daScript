@@ -19,7 +19,7 @@ class Qwen35Family : LlmFamily {
         return why if (!empty(why))
         return refuses_qwen35_cpu(path) if (how.home == "cpu")
         static_if (typeinfo builtin_module_exists(das_metal)) {
-            return refuses_qwen35_metal(path) if (how.home == "metal")
+            return refuses_qwen35_metal(path, how) if (how.home == "metal")
         }
         static_if (typeinfo builtin_module_exists(cuda)) {
             return refuses_qwen35_cuda(path) if (how.home == "cuda")
@@ -33,7 +33,7 @@ class Qwen35Family : LlmFamily {
     def override image_name(path : string; how : LlmSettings) : string {
         return qwen35_cpu_image(path) if (how.home == "cpu")
         static_if (typeinfo builtin_module_exists(das_metal)) {
-            return qwen35_metal_image(path) if (how.home == "metal")
+            return qwen35_metal_image(path, how) if (how.home == "metal")
         }
         static_if (typeinfo builtin_module_exists(cuda)) {
             return qwen35_cuda_image(path) if (how.home == "cuda")
@@ -47,7 +47,7 @@ class Qwen35Family : LlmFamily {
     def override image_ready(path : string; how : LlmSettings) : bool {
         return qwen35_cpu_image_ready(path) if (how.home == "cpu")
         static_if (typeinfo builtin_module_exists(das_metal)) {
-            return qwen35_metal_image_ready(path) if (how.home == "metal")
+            return qwen35_metal_image_ready(path, how) if (how.home == "metal")
         }
         static_if (typeinfo builtin_module_exists(cuda)) {
             return qwen35_cuda_image_ready(path) if (how.home == "cuda")
@@ -63,7 +63,7 @@ class Qwen35Family : LlmFamily {
         return why if (!empty(why))
         return bake_qwen35_cpu(path) if (how.home == "cpu")
         static_if (typeinfo builtin_module_exists(das_metal)) {
-            return bake_qwen35_metal(path) if (how.home == "metal")
+            return bake_qwen35_metal(path, how) if (how.home == "metal")
         }
         static_if (typeinfo builtin_module_exists(cuda)) {
             return bake_qwen35_cuda(path) if (how.home == "cuda")
@@ -110,7 +110,7 @@ def private refuse_settings(how : LlmSettings) : string {
     var inscope served <- homes()
     return "this build's qwen35 family is served on {served}, not on '{how.home}'" if (!has_value(served, how.home))
     return "the qwen35 family has no mode '{how.mode}'" if (!empty(how.mode))
-    return empty(how.drafter) ? "" : "the qwen35 family takes no drafter"
+    return how.home != "metal" && (how.must_draft || !empty(how.drafter)) ? "the qwen35 family drafts on metal alone" : ""
 }
 
 [init]
