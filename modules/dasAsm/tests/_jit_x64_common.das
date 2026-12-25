@@ -8,6 +8,7 @@ require asm/asm_x64
 require asm/jit_x64
 require daslib/ast_boost
 require strings
+require _vector_values public
 
 var g_seven = 7
 
@@ -151,37 +152,6 @@ def jit_in_place(t : T?; names : array<string>; builtins : array<string>;
         t |> success(!key_exists(called, name), "{name} is a call of the runtime")
     }
     return jit_install(prog, this_context())
-}
-
-//! `h` with the bytes of `v` folded in, FNV-1a
-def fold(h : uint64; v : auto(VT)) : uint64 {
-    var c = v
-    var res = h
-    unsafe {
-        let p = addr<uint8?>(c)
-        for (i in range(typeinfo sizeof(c))) {
-            res = (res ^ uint64(p[i])) * 1099511628211ul
-        }
-    }
-    return res
-}
-
-//! the bytes of `v` from a seed; every third run of four bytes is the
-//! same for every seed, so two patterns have equal lanes too
-def private pattern(var v : auto(VT)&; seed : int) {
-    unsafe {
-        var p = addr<uint8?>(v)
-        for (i in range(typeinfo sizeof(v))) {
-            let s = (i / 4) % 3 == 0 ? 1 : seed
-            p[i] = uint8(((i * 37 + s * 101) * (s + 3) + (i >> 2)) & 255)
-        }
-    }
-}
-
-def patterned(v : auto(VT); seed : int) : VT {
-    var res = v
-    pattern(res, seed)
-    return res
 }
 
 //! floats every math test walks: zeros of both signs, ties, values
