@@ -881,17 +881,9 @@ def private qm_const_value_guard(at : LineInfo; cast_var : string; actual_var : 
 [macro_function, unused_argument(at)]
 def private generate_synth_component(comp_rtti : string; synth_var : string; cast_var : string; field_name : string; var body : array<Expression?>&; at : LineInfo) {
     //! Synthesize a ``var synth = new ExprConstXxx(value = cast_var.value.field)`` so that the component can be fed through generate_match for tag handling.
-    if (comp_rtti == "ExprConstInt") {
-        body |> push <| qmacro_expr(${ var $i(synth_var) = new ExprConstInt(value = $i(cast_var).value.$f(field_name), at = $i(cast_var).at); })
-    } elif (comp_rtti == "ExprConstUInt") {
-        body |> push <| qmacro_expr(${ var $i(synth_var) = new ExprConstUInt(value = $i(cast_var).value.$f(field_name), at = $i(cast_var).at); })
-    } elif (comp_rtti == "ExprConstFloat") {
-        body |> push <| qmacro_expr(${ var $i(synth_var) = new ExprConstFloat(value = $i(cast_var).value.$f(field_name), at = $i(cast_var).at); })
-    } elif (comp_rtti == "ExprConstInt64") {
-        body |> push <| qmacro_expr(${ var $i(synth_var) = new ExprConstInt64(value = $i(cast_var).value.$f(field_name), at = $i(cast_var).at); })
-    } elif (comp_rtti == "ExprConstUInt64") {
-        body |> push <| qmacro_expr(${ var $i(synth_var) = new ExprConstUInt64(value = $i(cast_var).value.$f(field_name), at = $i(cast_var).at); })
-    }
+    var typ = new TypeDecl(baseType = Type.alias, alias := comp_rtti, at = at)
+    body |> push <| qmacro_expr(${ var $i(synth_var) : ExpressionPtr = new <$t(typ)>(
+        value = $i(cast_var).value.$f(field_name), at = $i(cast_var).at); })
 }
 
 def private guarded_block(at : LineInfo; cond_var : string; var stmts : array<Expression?>) : ExpressionPtr {

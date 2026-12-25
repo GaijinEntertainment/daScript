@@ -2265,3 +2265,29 @@ def test_new_partial_zeroes_the_rest(t : T?) {
     let outer = new_partial_outer()
     t |> equal(outer, "3 0 true 0")
 }
+
+struct private MoveBase {
+    x : int
+}
+
+struct private MoveDerived : MoveBase {
+    y : int
+}
+
+def private take_pointer(@move_out var from : MoveBase?&) : MoveBase? {
+    var res <- from
+    return res
+}
+
+[test(description = "a @move_out argument and emplace take a pointer to a derived struct and leave null")]
+def test_move_out_of_a_derived_pointer(t : T?) {
+    var derived = new MoveDerived(x = 1, y = 2)
+    let base = take_pointer(derived)
+    t |> success(derived == null)
+    t |> equal(base.x, 1)
+    var other = new MoveDerived(x = 3, y = 4)
+    var list : array<MoveBase?>
+    list |> emplace(other)
+    t |> success(other == null)
+    t |> equal(list[0].x, 3)
+}

@@ -699,8 +699,8 @@ namespace das {
             if (!expr->func->arguments[1]->type->isRef())
                 expr->right = Expression::autoDereference(expr->right);
             if (!expr->func->builtIn) {
-                verifyVoidPointerArgument(expr->left, expr->func->arguments[0]->type, expr->func->builtIn, safeExpression(expr), expr->at);
-                verifyVoidPointerArgument(expr->right, expr->func->arguments[1]->type, expr->func->builtIn, safeExpression(expr), expr->at);
+                verifyPointerArgument(expr->left, expr->func->arguments[0]->type, expr->func->builtIn, safeExpression(expr), expr->at);
+                verifyPointerArgument(expr->right, expr->func->arguments[1]->type, expr->func->builtIn, safeExpression(expr), expr->at);
             }
             // lets try to fold it
             if (expr->func && expr->func->unsafeOperation && !safeExpression(expr)) {

@@ -475,7 +475,7 @@ namespace das {
         void malformedTypeError(const TypeDeclPtr &decl) const;
         void templateStructureError(const TypeDeclPtr &decl) const;
         void verifyType(const TypeDeclPtr &decl, bool allowExplicit = false, bool classMethod = false, bool allowTemplate = false) const;
-        void verifyVoidPointerArgument(Expression *arg, const TypeDeclPtr &paramType, bool builtinCallee, bool insideUnsafe, const LineInfo &at);
+        void verifyPointerArgument(Expression *arg, const TypeDeclPtr &paramType, bool builtinCallee, bool insideUnsafe, const LineInfo &at);
 
         bool jitEnabled() const;
 

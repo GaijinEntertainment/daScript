@@ -377,7 +377,7 @@ def push(var Arr : array<auto(numT)>; varr : numT[] -#) {
 }
 
 [unused_argument(Arr, value)]
-def emplace(var Arr : array<auto(numT)>; var value : numT -#&; at : int | int64) {
+def emplace(var Arr : array<auto(numT)>; @move_out var value : numT -#&; at : int | int64) {
     static_if (typeinfo can_move(value)) {
         static_if (typeinfo is_int(at)) {
             unsafe {
@@ -394,7 +394,7 @@ def emplace(var Arr : array<auto(numT)>; var value : numT -#&; at : int | int64)
 }
 
 [unused_argument(Arr, value)]
-def emplace(var Arr : array<auto(numT)>; var value : numT -#&) {
+def emplace(var Arr : array<auto(numT)>; @move_out var value : numT -#&) {
     static_if (typeinfo can_move(value)) {
         unsafe {
             Arr[__builtin_array_push_back(Arr, typeinfo sizeof(Arr[0]))] <- value
@@ -1100,7 +1100,7 @@ def insert(var Tab : table<auto(keyT); auto(valT)>; at : keyT | #; val : valT ==
 }
 
 [unused_argument(Tab, at, val)]
-def emplace(var Tab : table<auto(keyT); auto(valT)>; at : keyT | #; var val : valT -#&) {
+def emplace(var Tab : table<auto(keyT); auto(valT)>; at : keyT | #; @move_out var val : valT -#&) {
     static_if (typeinfo can_move(val)) {
         static_if (typeinfo is_temp(at) && typeinfo is_string(at)) {
             *unsafe(reinterpret<valT?>(__builtin_table_insert_temp_string(Tab, at,
@@ -1114,7 +1114,8 @@ def emplace(var Tab : table<auto(keyT); auto(valT)>; at : keyT | #; var val : va
 }
 
 [unused_argument(Tab, at, val)]
-def emplace(var Tab : table<auto(keyT); smart_ptr<auto(valT)>>; at : keyT | #; var val : smart_ptr<valT>&) {
+def emplace(var Tab : table<auto(keyT); smart_ptr<auto(valT)>>; at : keyT | #;
+            @move_out var val : smart_ptr<valT>&) {
     static_if (typeinfo can_move(val)) {
         static_if (typeinfo is_temp(at) && typeinfo is_string(at)) {
             unsafe {

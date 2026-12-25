@@ -557,7 +557,7 @@ def with_wait_group(blk : block<(var status : JobStatus?) : void>) {
     }
 }
 
-def done(var status : JobStatus?&) {
+def done(@move_out var status : JobStatus?&) {
     //! Mark one unit of work as done in a wait group.
     //! Alias for ``notify_and_release``. Decrements the notification counter and releases the reference.
     //! Sets the pointer to null, preventing double-release.
