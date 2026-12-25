@@ -415,6 +415,10 @@ def private sweep_sse_rows(var a : Asm; blk : block<(text : string; code : strin
                 a |> cmppd(xmm(di), xmm(si), imm)
                 report(a, "cmppd {xmm(di)}, {xmm(si)}, {imm}", blk)
             }
+            for (imm in fixed_array(0, 0x1b)) {
+                a |> pshuflw(xmm(di), xmm(si), imm)
+                report(a, "pshuflw {xmm(di)}, {xmm(si)}, {imm}", blk)
+            }
             for (imm in fixed_array(0, 1, 2, 3, 8, 9)) {
                 a |> roundps(xmm(di), xmm(si), imm)
                 report(a, "roundps {xmm(di)}, {xmm(si)}, {imm}", blk)
@@ -423,6 +427,44 @@ def private sweep_sse_rows(var a : Asm; blk : block<(text : string; code : strin
             }
         }
     }
+}
+
+//! the inserts of one lane of `width` bits: `pinsr` from a general
+//! register and from memory, and `insertps`
+def private sweep_inserts(var a : Asm; mems : array<Mem>;
+                          blk : block<(text : string; code : string) : void>) {
+    for (di in GP_IDX) {
+        let d = xmm(di)
+        let into = a.vex ? "{d}, {d}" : "{d}"
+        let v = a.vex ? "v" : ""
+        for (bits, letter in fixed_array(8, 16, 32, 64), fixed_array("b", "w", "d", "q")) {
+            let last = 128 / bits - 1
+            for (si in GP_IDX) {
+                a |> pinsr(d, gp(32, si), bits, last)
+                report(a, "{v}pinsr{letter} {into}, {gp(bits == 64 ? 64 : 32, si)}, {last}", blk)
+            }
+            for (m in mems) {
+                a |> pinsr(d, m, bits, last)
+                report(a, "{v}pinsr{letter} {into}, {mem_text(sized(m, bits))}, {last}", blk)
+            }
+        }
+        for (si in GP_IDX) {
+            a |> insertps(d, xmm(si), 3, 2)
+            report(a, "{v}insertps {into}, {xmm(si)}, {(2 << 6) | (3 << 4)}", blk)
+        }
+        for (m in mems) {
+            a |> insertps(d, m, 1)
+            report(a, "{v}insertps {into}, {mem_text(sized(m, 32))}, {1 << 4}", blk)
+        }
+    }
+}
+
+//! how many bits a row that widens lanes reads to fill a register of
+//! `width` bits; 0 for a row that reads a whole register
+def private widened_bits(op : Sse38; width : int) : int {
+    return width / 4 if (op == Sse38.pmovsxbd || op == Sse38.pmovzxbd)
+    return (op == Sse38.pmovsxbw || op == Sse38.pmovzxbw || op == Sse38.pmovsxwd
+        || op == Sse38.pmovzxwd) ? width / 2 : 0
 }
 
 //! the text of `op dst, src` in the VEX encoding: its destination is
@@ -507,10 +549,11 @@ def private sweep_vex_rows(var a : Asm; mems : array<Mem>; // nolint:STYLE037,ST
                     report(a, "vshufps {d}, {d}, {s}, {imm}", blk)
                     a |> pshufd(d, s, imm)
                     report(a, "vpshufd {d}, {s}, {imm}", blk)
+                    a |> pshuflw(d, s, imm)
+                    report(a, "vpshuflw {d}, {s}, {imm}", blk)
                 }
                 for (op in each(Sse38.pshufb)) {
-                    let widens = op == Sse38.pmovsxbw || op == Sse38.pmovzxbw
-                    let from = widens ? xmm(si) : s
+                    let from = widened_bits(op, width) != 0 ? xmm(si) : s
                     a |> sse38(op, d, from)
                     report(a, vex_text("{op}", takes_first(2u, 0x66, uint(op), false), "{d}",
                                        "{from}"), blk)
@@ -553,12 +596,11 @@ def private sweep_vex_rows(var a : Asm; mems : array<Mem>; // nolint:STYLE037,ST
     for (di in FEW_IDX) {
         for (m in mems) {
             for (op in each(Sse38.pshufb)) {
-                let widens = op == Sse38.pmovsxbw || op == Sse38.pmovzxbw
                 for (width in fixed_array(128, 256)) {
                     let d = vec_of(xmm(di), width)
                     a |> sse38(op, d, m)
-                    let half = width == 128 ? "qword" : "xmmword"
-                    let from = widens ? "{half} ptr {mem_text(m)}" : mem_text(m)
+                    let bits = widened_bits(op, width)
+                    let from = bits == 128 ? "xmmword ptr {mem_text(m)}" : mem_text(sized(m, bits))
                     report(a, vex_text("{op}", takes_first(2u, 0x66, uint(op), true), "{d}", from),
                            blk)
                 }
@@ -574,6 +616,8 @@ def private sweep_vex_rows(var a : Asm; mems : array<Mem>; // nolint:STYLE037,ST
             for (imm in fixed_array(0, 1)) {
                 a |> vinsertf128(ymm(yi), xmm(xi), imm)
                 report(a, "vinsertf128 {ymm(yi)}, {ymm(yi)}, {xmm(xi)}, {imm}", blk)
+                a |> vinsertf128(ymm(yi), ymm(xi), xmm(yi), imm)
+                report(a, "vinsertf128 {ymm(yi)}, {ymm(xi)}, {xmm(yi)}, {imm}", blk)
                 a |> vextractf128(xmm(xi), ymm(yi), imm)
                 report(a, "vextractf128 {xmm(xi)}, {ymm(yi)}, {imm}", blk)
             }
@@ -676,6 +720,8 @@ def sweep_x64(blk : block<(text : string; code : string) : void>) {
     sweep_sse(a, mems, blk)
     sweep_count_and_hint(a, mems, blk)
     sweep_sse_rows(a, blk)
+    sweep_inserts(a, few, blk)
     a.vex = true
     sweep_vex_rows(a, few, blk)
+    sweep_inserts(a, few, blk)
 }
