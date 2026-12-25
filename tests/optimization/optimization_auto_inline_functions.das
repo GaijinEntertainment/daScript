@@ -1143,6 +1143,35 @@ def test_auto_inline_writable_ref_args_behavior(t : T?) {
     }
 }
 
+def apply_twice(blk : block<(v : int) : int>) : int => invoke(blk, 1) + invoke(blk, 2)
+
+[export]
+def target_pick_block(first : bool; a, b : block<(v : int) : int>) : int =>
+    apply_twice(first ? a : b)
+
+[export]
+def target_block_variable(n : int) : int {
+    var add_n <- $(v : int) : int => v + n  // nolint:LINT003 -- not const on purpose
+    return apply_twice(add_n)
+}
+
+[test(description = "a splice makes no block local out of anything but a block literal: a block variable is used in place, and a ternary over two blocks keeps the call")]
+def test_auto_inline_block_arguments(t : T?) {
+    ast_gc_guard() {
+        let b = body_of(t, "target_block_variable")
+        t |> success(!has(b, "apply_twice(") && !has(b, "_arg_blk"), "used in place: {b}")
+    }
+    t |> equal(target_block_variable(10), 23)
+    ast_gc_guard() {
+        let b = body_of(t, "target_pick_block")
+        t |> success(has(b, "apply_twice("), "the call stays: {b}")
+    }
+    for (first, expected in fixed_array(true, false), fixed_array(23, 203)) {
+        let got = target_pick_block(first, $(v : int) => v + 10, $(v : int) => v + 100)
+        t |> equal(got, expected)
+    }
+}
+
 var g_loop_seed = 1
 
 [export]
