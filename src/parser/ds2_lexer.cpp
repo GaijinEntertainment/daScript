@@ -3179,14 +3179,10 @@ case 208:
 YY_RULE_SETUP
 #line 714 "ds2_lexer.lpp"
 {
-    if ( yyextra->das_nested_sb ) {
-        yyextra->das_nested_sb --;
-        if ( !yyextra->das_nested_sb ) {
-            BEGIN(strb);
-            return END_STRING_EXPR;
-        } else {
-            return '}';
-        }
+    if ( yyextra->das_nested_sb == 1 ) {
+        yyextra->das_nested_sb = 0;
+        BEGIN(strb);
+        return END_STRING_EXPR;
     } else {
         // Auto-insert a statement terminator before '}', so the last statement in a
         // one-liner block need not end with ';' — e.g. `if (c) { foo() }`. We only fire
@@ -3200,13 +3196,17 @@ YY_RULE_SETUP
              && !yyextra->das_keyword
              && !yyextra->das_nested_parentheses
              && !yyextra->das_nested_square_braces
-             && yyextra->das_nested_curly_braces ) {
+             && (yyextra->das_nested_sb || yyextra->das_nested_curly_braces) ) {
             yyextra->das_emit_semi_before_curly = true;
             unput('}');
             YYCOLUMN(yyextra->das_yycolumn--, "UNPUT } for auto-semicolon");
             return DAS_EMIT_SEMICOLON;
         }
         yyextra->das_emit_semi_before_curly = false;
+        if ( yyextra->das_nested_sb ) {
+            yyextra->das_nested_sb --;
+            return '}';
+        }
         if ( !yyextra->das_nested_curly_braces ) {
             das2_yyfatalerror(yylloc_param,yyscanner,"mismatching curly braces", CompilationError::mismatching_curly_bracers);
             return '}';
