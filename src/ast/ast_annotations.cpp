@@ -93,11 +93,6 @@ namespace das
             skipMakeBlock(op2->left);
             skipMakeBlock(op2->right);
         }
-        virtual void preVisit ( ExprOp3 * op3 ) override {
-            Visitor::preVisit(op3);
-            skipMakeBlock(op3->left);
-            skipMakeBlock(op3->right);
-        }
     };
 
     void Program::finalizeAnnotations() {
