@@ -13,7 +13,8 @@ the SAME polynomial the interpreter and AOT already run (vecmath, `include/vecma
 as generic vector IR (`fmuladd`, `trunc`, `roundeven`, `fptosi.sat`, integer masks and selects)
 that the backend lowers to one vector instruction apiece - so the three rails agree instead of
 merely being close (`#vector-hyperbolic-divergence` is the one family that cannot). sin and cos mirror `v_sincos`
-(quadrant = round(x*2/pi), the two-constant Cody-Waite reduction, a degree-3-in-x^2 pair); tan
+(quadrant = round(x*2/pi), the two-constant Cody-Waite reduction where the target fuses and three
+unfused constants where it does not, a degree-3-in-x^2 pair); tan
 mirrors `v_tan` (4/pi octants, three reduction constants, its own minimax); exp2, log2, log and
 pow mirror `v_exp2`, `v_log2_est_p5`, `v_log` and `v_pow`. The gates: log2 and log take the
 rail on every target (`vmath_vector_float`) - masks and Horner steps with no guard branch; on
@@ -56,11 +57,14 @@ fmul then an fadd - and only the chains vecmath writes as `v_madd` / `v_nmsub` g
 moves the result by several ulp, so emitting `@llvm.fmuladd` for them costs bit-exact agreement
 with the interpreter and AOT: measured over 200k lanes, unfused is identical and fused is up to
 1.9e-6 apart. Where vecmath does fuse, fusion is load-bearing rather than optional - the sincos
-Cody-Waite reduction rounds `x - qf*KC1` into noise at |x| ~ 1e5 without it.
+Cody-Waite reduction rounds `x - qf*KC1` into noise at |x| ~ 1e5 without it, so each side that
+does not fuse reduces with three unfused constants instead, the first two short enough that
+their products with qf are exact for |x| < 1.2e4. Each side takes its own fusion: `v_sincos`
+its build's (`VECMATH_IEEE_FUSED_MADD`), the emitter its target's (aarch64, or x64 with FMA).
 
 A target with no fused multiply-add - wasm, an x64 class without FMA - emits `@llvm.fmuladd` as a
-multiply and an add. There `sin` and `cos` stay within 1e-6 of libm for |x| up to 20, within 3e-5
-for |x| up to 1000 and within 4e-3 at |x| ~ 1e5, the reduction's rounding growing with |x|, and
+multiply and an add. There `sin` and `cos` stay within 1.2e-7 of libm for |x| up to 1e4 and
+within 9.6e-7 up to 1e5, 9.7e-7 from the fused result, and
 `tan`, `exp2` and the hyperbolics hold their aarch64 bounds. An x64 target with FMA fuses, and its
 `sin` and `cos` are within one ulp of libm over |x| up to 1e5.
 
