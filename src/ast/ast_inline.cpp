@@ -1572,10 +1572,11 @@ namespace das {
         // a by-value temp is a local, and a type that cannot be one (31020/30199) would make
         // an illegal local - refusing keeps the call a call, instead of erroring on a generated name
         bool tempTypeIsLocal ( Expression * init, bool ref, bool callerIsGenerator ) {
-            if ( ref || !init->type ) return true;
-            // block locals are legal (initialized with a make-block) - except in a generator,
+            if ( !init->type ) return true;
+            // a block local is legal over a make-block only (30198), and not in a generator,
             // whose top-level locals lift into the capture structure where a block would dangle
-            if ( init->type->isGoodBlockType() ) return !callerIsGenerator;
+            if ( init->type->isGoodBlockType() ) return init->rtti_isMakeBlock() && !callerIsGenerator;
+            if ( ref ) return true;
             if ( !init->type->isLocal() ) return false;
             return init->type->canCopy() || init->type->canMove()
                 || !init->type->hasNonTrivialCtor();
@@ -2707,7 +2708,8 @@ namespace das {
                     return false;
                 }
                 if ( byRefParam ) {
-                    bool sameConstView = !param->type->constant || (argLeaf->type && argLeaf->type->constant);
+                    bool sameConstView = !param->type->constant
+                        || (argLeaf->type && (argLeaf->type->constant || argLeaf->type->isGoodBlockType()));
                     bool globalUnderScope = needScope && leafVar
                         && static_cast<ExprVar *>(argLeaf)->isGlobalVariable();
                     if ( leafVar && sameConstView && !globalUnderScope ) {

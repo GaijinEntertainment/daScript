@@ -240,6 +240,9 @@ def test_inline_contract_errors(t : T?) {
         t |> expect_issue("_inline_alias_hazard.das",
             "may alias caller storage the callee writes")
     }
+    t |> run("a ternary over two blocks as a block argument") @(t : T?) {
+        t |> expect_issue("_inline_block_pick.das", "can't be a local variable")
+    }
 }
 
 // operator declarations dispatch through fixed-operand nodes - shapes no call

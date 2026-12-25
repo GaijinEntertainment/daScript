@@ -356,7 +356,10 @@ Optimization and AOT
 
     Leaf arguments (constants and variables) substitute textually; pure single-use
     arguments substitute in place; everything else binds a temporary at the call site,
-    preserving call-order evaluation of side effects. Bodies may return from several
+    preserving call-order evaluation of side effects.
+    A block argument is a literal or a variable; a ternary over two blocks is an error,
+    because a local of a block type takes a block literal only.
+    Bodies may return from several
     places: every return becomes a store into the call site's result temporary — a
     return after which nothing executes rewrites in place at zero cost, and a return
     under a loop rides a generated boolean flag that breaks out of the spliced loops
