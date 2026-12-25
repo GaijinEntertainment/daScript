@@ -622,6 +622,13 @@ def test_fail_plus_inf_with_bare_tail(t : T?) {
     }
 }
 
+[test(description = "a plus sign is refused on a hex, octal or binary number and on a key")]
+def test_fail_plus_sign_where_toml_has_none(t : T?) {
+    for (text in ["a = +0xff", "a = +0o10", "a = +0b10", "+inf = 1", "+nan = 1"]) {
+        expect_fail(t, text, text)
+    }
+}
+
 [test(description = "`x = 2024-01-15:00` errors with a date-specific message")]
 def test_fail_date_followed_by_colon(t : T?) {
     // F16: `2024-01-15:00` is a malformed datetime (missing the T/space
@@ -719,5 +726,18 @@ def test_write_toml_rejects(t : T?) {
         t |> success(empty(write_toml(not_a_table, err)), "scalar root returns empty")
         t |> success(find(err, "must be a table") >= 0, "root error names the problem")
         t |> success(empty(write_toml(null, err)), "null root returns empty")
+    }
+}
+
+[test(description = "a signed number is read, a number out of range is an error with its place")]
+def test_signed_and_out_of_range_numbers(t : T?) {
+    var err : string
+    t |> equal(read_toml("a = -5", err)?["a"] ?? 0l, -5l)
+    t |> equal(read_toml("a = +5", err)?["a"] ?? 0l, 5l)
+    t |> equal(read_toml("a = +1.5", err)?["a"] ?? 0.0lf, 1.5lf)
+    t |> equal(err, "")
+    for (text in ["a = 9223372036854775808", "a = 1e400"]) {
+        t |> success(read_toml(text, err) == null, text)
+        t |> success(find(err, "1:4") >= 0, err)
     }
 }
