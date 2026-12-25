@@ -1562,3 +1562,9 @@ def test_constant_expression_same_name(t : T?) {
     t |> equal(_constant_expression_first::scale(2, x), 6 + FIRST_OFFSET)
     t |> equal(_constant_expression_second::scale(2, x), 6 + SECOND_OFFSET)
 }
+
+[test(description = "a constant_expression function calls a private function of its own module")]
+def test_constant_expression_private_helper(t : T?) {
+    let x = 3
+    t |> equal(scale_by_helper(2, x), 6 + FIRST_OFFSET)
+}

@@ -87,6 +87,7 @@ class ConstantExpressionMacro : AstFunctionAnnotation {
             }
         }
         func_copy.name := func_name
+        func_copy.fromGeneric = expr.func.fromGeneric != null ? expr.func.fromGeneric : expr.func
         if (expr.func.fromGeneric != null) {
             func_copy.body := null
             func_copy.result := null
