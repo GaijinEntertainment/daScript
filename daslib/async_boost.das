@@ -207,10 +207,19 @@ class CollectAndReplaceIteratorFields : AstVisitor {
     @do_not_delete retType : TypeDecl?
 
     @do_not_delete private blocksStack : array<ExprBlock?>
+    private nestedGenerators : int
 
+    def override preVisitExprMakeGenerator(expr : ExprMakeGenerator?) : void {
+        nestedGenerators ++
+    }
+
+    def override visitExprMakeGenerator(var expr : ExprMakeGenerator?) : ExpressionPtr {
+        nestedGenerators --
+        return <- expr
+    }
 
     def override visitExprYield(var expr : ExprYield?) : ExpressionPtr {
-        if (voidRoutine
+        if (voidRoutine || nestedGenerators != 0
                 || (expr._type != null
                     && expr._type |> is_same_type(retType, RefMatters.no, ConstMatters.no, TemporaryMatters.no))) return <- expr
         if (!retType.argTypes[0].canCopy) {
