@@ -128,10 +128,10 @@ jobs:
           web/output64
           site/playground/samples
           site/playground/tutorials
-        # The workflow file itself is a build input (it carries the configure flags
-        # for web/build64 below), so hash it too — a change to the build steps must
-        # miss a stale cache rather than skip the rebuild and reuse old archives.
-        key: wasm-${{ runner.os }}-${{ hashFiles('.github/workflows/pages.yml', 'CMakeLists.txt', 'web/CMakeLists.txt', 'web/stage_playground_imgui_samples.cmake', 'src/**', 'include/**', 'modules/**', 'daslib/**', 'utils/daslang/**', 'utils/daspkg/**', 'examples/games/**', 'examples/graphics/**', 'examples/pathTracer/**', 'examples/dasLLAMA/**', 'web/examples/ui/samples/**', 'tutorials/**', 'dastest/**') }}
+        # The build steps are inputs too - this file and the two scripts that carry the
+        # configure flags of the host and of web/build64 - so hash them: a change to one
+        # must miss a stale cache rather than skip the rebuild and reuse old archives.
+        key: wasm-${{ runner.os }}-${{ hashFiles('.github/workflows/pages.yml', 'web/build_wasm_host.sh', 'web/build_site_wasm.cmake', 'CMakeLists.txt', 'web/CMakeLists.txt', 'web/stage_playground_imgui_samples.cmake', 'src/**', 'include/**', 'modules/**', 'daslib/**', 'utils/daslang/**', 'utils/daspkg/**', 'examples/games/**', 'examples/graphics/**', 'examples/pathTracer/**', 'examples/dasLLAMA/**', 'web/examples/ui/samples/**', 'tutorials/**', 'dastest/**') }}
 
     # One sccache slot for both builds: the launchers cover the native host, EM_COMPILER_WRAPPER the
     # clang each emcc call runs.
@@ -145,38 +145,9 @@ jobs:
     # Host daslang — one games-capable build (dasLLVM for cross-compile + dasGlfw
     # + dasOpenGL shared modules for the games) that serves BOTH das2rst and the
     # wasm cross-compile.
-    - name: "Configure the host"
-      run: |
-        set -eux
-        mkdir -p build
-        # This is the wasm CROSS-COMPILE host: `daspkg build --wasm` below runs it
-        # to JIT-codegen the .das games/samples to wasm64, baking C++ handled-type
-        # layouts (Context, jobque, std::string-bearing structs) from the HOST's
-        # ABI. The emscripten target is libc++ + C++ exceptions (-fwasm-exceptions
-        # + DAS_ENABLE_EXCEPTIONS, see web/CMakeLists.txt); a default libstdc++ +
-        # setjmp host bakes the WRONG offsets/sizes (std::string 32 vs 24, mutex 80
-        # vs 40, exception state) -> wasm heap corruption. Building the host libc++
-        # + exceptions makes host==target layout (verified: zero handled-type
-        # divergence on every runtime-live type; only the compiler-only Program
-        # residual remains).
-        # /usr/bin/clang (absolute): setup-emsdk prepends its LLVM snapshot to PATH, so a
-        # bare `clang` resolves to emsdk's (flaky on ds_parser.cpp, see version note above).
-        # /usr/bin/clang is the runner-image clang every other Linux clang job uses
-        # (build.yml, extended_checks.yml), paired with the apt libc++ installed above.
-        # NB: a `#` comment inside the `\`-continued cmake call below terminates it (exit 127).
-        cmake --no-warn-unused-cli -B./build \
-          -DCMAKE_BUILD_TYPE:STRING=Release \
-          -DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \
-          -DDAS_CPP_EXCEPTIONS=ON \
-          -DCMAKE_CXX_FLAGS="-stdlib=libc++ -D_LIBCPP_DISABLE_DEPRECATION_WARNINGS" \
-          -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++" \
-          -DCMAKE_SHARED_LINKER_FLAGS="-stdlib=libc++" \
-          -DDAS_HV_DISABLED=OFF \
-          -DDAS_CRYPTO_DISABLED=OFF \
-          -DDAS_PUGIXML_DISABLED=OFF \
-          -DDAS_LLVM_DISABLED=OFF \
-          -DDAS_GLFW_DISABLED=OFF \
-          -G Ninja
+    - name: "Build the wasm cross-compile host"
+      # setup-emsdk puts its own clang first on PATH, so the host compiler is absolute
+      run: HOST_CC=/usr/bin/clang HOST_CXX=/usr/bin/clang++ sh web/build_wasm_host.sh build -DDAS_CRYPTO_DISABLED=OFF
 
     - name: "Run das2rst"
       # DAS_TRACE_MODULE_LOAD prints every shared-module dlopen attempt with
