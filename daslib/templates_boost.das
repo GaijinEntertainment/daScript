@@ -637,35 +637,6 @@ def clone_and_rename_var(src : Expression?; from_name, to_name : string) : Expre
     return res
 }
 
-class private RemoveDerefVisitor : AstVisitor {
-    //! Visitor that removes dereferences of a specific variable.
-    vname : string //! Name of the variable to remove dereferences for.
-    def RemoveDerefVisitor(n : string) {
-        //! Creates visitor that removes dereferences of variable `n`.
-        vname = n
-    }
-    def override visitExprRef2Value(var expr : ExprRef2Value?) : Expression? {
-        //! Visits reference-to-value expression and removes dereference if it matches the variable name.
-        if (expr.subexpr is ExprVar) {
-            let vvar = expr.subexpr as ExprVar
-            if ("{vvar.name}" == vname) return clone_expression(expr.subexpr)
-        }
-        return expr
-    }
-}
-
-def public remove_deref(varname : string; var expr : Expression?) {
-    //! Removes dereferences of the variable `varname` from the expression.
-    //! This is typically used when replacing 'workhorse' variable with constant.
-    var astVisitor = new RemoveDerefVisitor(varname)
-    make_visitor(*astVisitor) $(astVisitorAdapter) {
-        visit_expression(expr, astVisitorAdapter)
-    }
-    unsafe {
-        delete astVisitor
-    }
-}
-
 def public bind_block_argument(blk : ExprBlock?; argname : string; var bound : Expression?; at : LineInfo) : Expression? {
     //! Clones the body of a block literal with its argument `argname` replaced by the expression
     //! `bound`, and returns it as a plain (argument-less) block.
