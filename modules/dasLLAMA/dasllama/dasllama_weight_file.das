@@ -32,6 +32,9 @@ struct FilePlane {
     scale : float = 1.0         //!< the tensor's own factor over all of its values; a home that has no place for one refuses the file
 }
 
+//! the bytes of a plane as a weight file has it
+def stored_bytes(p : FilePlane) : uint64 => p.norm ? uint64(p.values) * 4ul : uint64(kq_disk_bytes(p.fmt, p.values))
+
 struct MappedShard {
     @do_not_delete base : void?
     bytes : uint64

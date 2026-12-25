@@ -58,17 +58,25 @@ def private same_bytes(t : T?; f : WeightFile; at : uint64; want : array<uint8>;
     t |> equal(off, 0l, what)
 }
 
-//! the planes over the mapped image, each where the file has it
+//! the planes over the mapped image, each where the file has it: its buffer starts past the header's page, which nobody reads
 def private planes_on_device(t : T?; k : MetalKit; f : WeightFile) {
     var inscope w = MetalWeights()
     t |> equal(map_weights(w, k.dev, f), "")
+    t |> equal(w.bytes, (f.shards[0].bytes - IMAGE_HEAD + 16383ul) / 16384ul * 16384ul)
     for (p, i in f.planes, count()) {
-        t |> equal(norm_at(w, i).off, p.off)
+        t |> equal(norm_at(w, i).off, p.off - IMAGE_HEAD)
         if (!p.norm) {
             t |> equal(plane_at(w, i).fmt, p.fmt)
-            t |> equal(plane_at(w, i).strips.off, p.fmt == KqFmt.q8 ? p.off : p.scales)
+            t |> equal(plane_at(w, i).strips.off, (p.fmt == KqFmt.q8 ? p.off : p.scales) - IMAGE_HEAD)
         }
     }
+    var inscope one = WeightFile()
+    one.shards |> push(f.shards[0])
+    one.planes |> push(f.planes[0])
+    var inscope alone = MetalWeights()
+    t |> equal(map_weights(alone, k.dev, one), "")
+    t |> equal(alone.bytes, (stored_bytes(one.planes[0]) + 16383ul) / 16384ul * 16384ul, "nothing past the last plane")
+    one.shards |> clear()     // the file closes it
     t |> equal(formats_of(f), [KqFmt.q8, KqFmt.k4, KqFmt.k6])
     t |> equal(refuse_planes(f), "")
 }
@@ -82,6 +90,7 @@ def private parts_on_device(t : T?; k : MetalKit; f : WeightFile) {
     }
     var inscope vast = WeightFile()
     vast.shards |> push(MappedShard(base = null, bytes = 1ul << 60ul))
+    vast.planes |> push(FilePlane(norm = true, values = 1l << 58l))
     var inscope none = MetalWeights()
     t |> success(find(map_weights(none, k.dev, vast), "largest buffer") >= 0)
     vast.shards |> clear()     // not mapped: nothing to close
