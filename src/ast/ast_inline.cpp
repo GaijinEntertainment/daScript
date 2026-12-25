@@ -3658,6 +3658,7 @@ namespace das {
             virtual void preVisitLet ( ExprLet * expr, const VariablePtr & var, bool last ) override {
                 Visitor::preVisitLet(expr, var, last);
                 var->single_return_via_move = false;
+                var->used_in_finally = false;
             }
             virtual ExpressionPtr visit ( ExprLet * expr ) override {
                 setLetEarlyOut(expr, scopes.back()->hasEarlyOut);
@@ -3665,7 +3666,7 @@ namespace das {
             }
             virtual ExpressionPtr visit ( ExprVar * expr ) override {
                 if ( expr->local && expr->variable ) {
-                    expr->variable->used_in_finally = inFinally.empty() ? false : inFinally.back();
+                    expr->variable->used_in_finally |= find(inFinally.begin(), inFinally.end(), true) != inFinally.end();
                 } else if ( expr->block ) {
                     expr->thisBlock = !returnTargets.empty() && expr->pBlock==returnTargets.back();
                 }

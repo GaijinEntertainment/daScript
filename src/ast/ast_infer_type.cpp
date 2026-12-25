@@ -4837,7 +4837,7 @@ namespace das {
             if (cloneResolvedType(expr, var->type)) {
                 expr->type->ref = true;
             }
-            var->used_in_finally = inFinally.empty() ? false : inFinally.back();
+            var->used_in_finally |= find(inFinally.begin(), inFinally.end(), true) != inFinally.end();
             if (consumeDepth) {
                 var->consumed = true;
             }
@@ -5906,6 +5906,7 @@ namespace das {
         Visitor::preVisitLet(expr, var, last);
         checkEmptyName(var->name, "variable declaration", var->at);
         var->single_return_via_move = false;
+        var->used_in_finally = false;
         var->consumed = false;
         if (!var->type) {
             program->stickyError("malformed AST, variable '" + var->name + "' is missing its type",

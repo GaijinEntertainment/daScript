@@ -2267,3 +2267,37 @@ def test_with_evaluates_its_value_once(t : T?) {
     t |> equal(g_with_slots[2].x, 5)
     t |> equal(g_with_slots[2].y, 6)
 }
+
+var private g_finally_runs = 0
+
+def private finally_of_let(early : bool) {
+    if (early) return
+    let locked = true
+    feint("{locked}")
+} finally {
+    if (locked) {
+        g_finally_runs ++
+    }
+}
+
+def private finally_of_var(early : bool) {
+    if (early) return
+    var locked = true
+    defer() {
+        if (locked) {
+            g_finally_runs ++
+        }
+    }
+    feint("{locked}")
+}
+
+[test(description = "a finally section sees zero in a constant local the function left before")]
+def test_finally_reads_an_unreached_constant(t : T?) {
+    g_finally_runs = 0
+    finally_of_let(true)
+    finally_of_var(true)
+    t |> equal(g_finally_runs, 0)
+    finally_of_let(false)
+    finally_of_var(false)
+    t |> equal(g_finally_runs, 2)
+}
