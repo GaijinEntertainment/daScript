@@ -121,7 +121,7 @@ hand-written `require ?guard member` would carry - a module name, or a path when
 checkout guards its row on the C++ module only a build configured with it has, since a member
 requiring a module the build lacks fails every requirer of the group, and a manifest cannot
 record what a build has - its key does not see the build's artifacts. The text collector
-(`getAllRequireReq`) and the parser (`ast_requireModuleGroup`) expand the same list into one
+(`getAllRequire`) and the parser (`ast_requireModuleGroup`) expand the same list into one
 require per member, the group's guard and `public` on each, a member's own guard on that member;
 a member resolves and fails as a require spelled by hand would, and a group nothing registered
 adds nothing. The collector reads `require[group]` with no space as the parser does. The

@@ -4,7 +4,7 @@
 
 #include "daScript/misc/platform.h"
 
-#include "daScript/misc/env_cfg.h"
+#include "env_cfg.h"
 
 #include <stdlib.h>
 
@@ -112,7 +112,7 @@ namespace das {
     const char * get_dasenv_depfile ()                 { return das_getenv("DAS_DEPFILE"); }
     const char * get_dasenv_depfile_target ()          { return das_getenv("DAS_DEPFILE_TARGET"); }
     const char * get_dasenv_depfile_exclude ()         { return das_getenv("DAS_DEPFILE_EXCLUDE"); }
-    const char * get_dasenv_no_hugepage_hint ()        { return das_getenv("DAS_NO_HUGEPAGE_HINT"); }
+    static const char * get_dasenv_no_hugepage_hint () { return das_getenv("DAS_NO_HUGEPAGE_HINT"); }
 
     bool das_env_flag ( const char * value ) {
         return value && value[0] && value[0] != '0';

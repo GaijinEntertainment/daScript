@@ -3,6 +3,8 @@
 #include "daScript/ast/ast.h"
 #include "ast_match.h"
 #include "ast_effects.h"
+#include "ast_export.h"
+#include "ast_parse.h"
 #include "daScript/ast/ast_expressions.h"
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/ast/ast_simulate.h"
@@ -411,13 +413,6 @@ namespace das
         ExprSimMap e2v;
         SimulateVisitor sv(context, e2v);
         return sv.simulateExpression(expr);
-    }
-
-    SimNode * trySimulateExpression ( Context & context, const Expression * expr, uint32_t extraOffset, const TypeDeclPtr & r2vType ) {
-        ExprSimMap e2v;
-        SimulateVisitor sv(context, e2v);
-        sv.simulateExpression(expr);
-        return sv.sv_trySimulate(expr, extraOffset, r2vType);
     }
 
     SimNode * simulateLetInit ( Context & context, const VariablePtr & var, bool local ) {

@@ -2,8 +2,9 @@
 
 #include "daScript/ast/ast.h"
 #include "daScript/ast/ast_visitor.h"
+#include "ast_folding.h"
 #include "daScript/ast/ast_expressions.h"
-#include "daScript/ast/ast_cfg.h"
+#include "ast_cfg.h"
 
 #include "ast_alias.h"
 #include "ast_effects.h"

@@ -1,4 +1,5 @@
 #include "daScript/misc/platform.h"
+#include "ast_optimize.h"
 #include "ast_pass_macros.h"
 
 #include "daScript/ast/ast.h"

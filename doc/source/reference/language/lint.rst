@@ -2644,8 +2644,7 @@ user-written ``{...}`` is detectable as ``blk.at != inner.at``.
     return x if (x > 0)
     return -x
 
-The auto-fixer at ``utils/fix-lint-errors/`` rewrites STYLE005 hits to the
-braceless form. Suppress per-line with ``// nolint:STYLE005``.
+``--fix`` rewrites STYLE005 hits to the braceless form. Suppress per-line with ``// nolint:STYLE005``.
 
 STYLE006 — ``string(__rtti)`` comparison should use ``is``
 ============================================================

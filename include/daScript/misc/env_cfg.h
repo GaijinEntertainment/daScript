@@ -29,17 +29,9 @@ namespace das {
     // a flag's value: on when set to anything but an empty text or one starting with 0
     DAS_API bool das_env_flag ( const char * value );
 
-    // every environment variable daslang core reads, one accessor each.
     // documented at https://daslang.io/doc/reference/environment_variables.html
 
     DAS_API const char * get_dasenv_gc_stage_report ();
-    DAS_API const char * get_dasenv_gc_break_on_id ();
-    DAS_API const char * get_dasenv_jobque_threads ();
-    DAS_API const char * get_dasenv_jobque_affinity ();
-    DAS_API const char * get_dasenv_jobque_limit_order ();
-    DAS_API const char * get_dasenv_jobque_team_rank_gate ();
-    DAS_API const char * get_dasenv_jobque_team_eager_exit ();
-    DAS_API const char * get_dasenv_team_prof ();
     DAS_API const char * get_dasenv_trace_module_load ();
     DAS_API const char * get_dasenv_module_cache_limit ();
     DAS_API const char * get_dasenv_module_cache_dir ();
@@ -47,7 +39,6 @@ namespace das {
     DAS_API const char * get_dasenv_depfile ();
     DAS_API const char * get_dasenv_depfile_target ();
     DAS_API const char * get_dasenv_depfile_exclude ();
-    DAS_API const char * get_dasenv_no_hugepage_hint ();
 
     // ambient variables daslang reads but does not own
     DAS_API const char * get_columns ();

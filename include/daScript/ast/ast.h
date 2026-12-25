@@ -116,8 +116,6 @@ namespace das
 
     typedef vector<AnnotationDeclarationPtr> AnnotationList;
 
-    AnnotationList cloneAnnotationList ( const AnnotationList & list );
-
     class DAS_API Enumeration : public gc_node {
     public:
         struct EnumEntry {
@@ -1037,7 +1035,6 @@ namespace das
     DAS_CC_API uint64_t getFunctionAotHash ( Program * program, const Function * fun );
     void cacheFunctionAotHashes ( Program * program, const vector<Function *> & funcs, const vector<bool> & wanted, const Context & context );
     DAS_CC_API string getAotHashComment ( const Program * program, const Function * fun );
-    uint64_t getVariableListAotHash ( const Program * program, const vector<const Variable *> & globs, uint64_t initHash );
 
     class DAS_API BuiltInFunction : public Function {
     public:
@@ -1864,13 +1861,7 @@ namespace das
         bool                        aliasesChecked = false;
     };
 
-    // the shared capture/validate stat for Program::moduleCacheDependencies: size -1 + hash 0
-    // when the input is absent (file unreadable, variable unset, flag not given), else (byte
-    // size, hash_block64 of the content - the file's bytes, the variable's value, the flag's
-    // occurrences)
-    DAS_API void statAndHashFileDependency ( const string & path, int64_t & size, uint64_t & hash );
     DAS_API void pinModuleCacheDependency ( Program * program, const string & path );
-    DAS_API bool isBuiltinModulePresent ( const string & name );
 
     // access function from class adapter
     DAS_API int adapt_field_offset ( const char * fName, const StructInfo * info );
@@ -1912,15 +1903,6 @@ namespace das
     DAS_CC_API ProgramPtr buildDaScriptProgram ( const FileAccessPtr & access, TextWriter & logs, ModuleGroup & libGroup,
         CodeOfPolicies policies, const callable<void (Program *)> & fill );
 
-    // optimization pass (compiler lib); runs after type inference
-    void optimizeProgram ( Program * program, TextWriter & logs, ModuleGroup & libGroup );
-
-    // [inline] shape contract (ast_inline.cpp); shared between the patch pass (skips
-    // non-conforming callees) and the annotation lint hook (reports them as errors)
-    bool canFunctionInline ( Function * fn, string & err );
-    bool isInlineRecursionFree ( Function * fn, string & err );
-    bool exprReturns ( ExpressionPtr expr );
-
     // compile an embedded builtin module's source into `module` (compiler lib)
     DAS_CC_API bool compileBuiltinModule ( Module * module, const string & name, const unsigned char * const str, unsigned int str_len );
 
@@ -1942,8 +1924,6 @@ namespace das
                           bool allowPromoted,
                           const string & reqNameHint = "",
                           int32_t reqLineHint = 0 );
-
-    void getAllRequireReq ( FileInfo * fi, const FileAccessPtr & access, das::string &modName, vector<RequireRecord> & req, vector<FileInfo *> & chain, das_set<FileInfo *> & collected );
 
 
     // note: this has sifnificant performance implications
@@ -2042,23 +2022,5 @@ namespace das
 
     typedef void (*daScriptCompilationCallback)(const string & moduleName, const string & fileName, const string & status);
 
-    DAS_API void setCompilationCallback(daScriptCompilationCallback callback);
-    DAS_API void callCompilationCallback(const string & moduleName, const string & fileName, const string & status);
-
-    struct CompilationCallbackGuard {
-        CompilationCallbackGuard(const string & _moduleName, const string & _fileName, const string & _prefix = "compilation")
-        : moduleName(_moduleName), fileName(_fileName), prefix(_prefix) {
-            callCompilationCallback(moduleName, fileName, prefix + " start");
-        }
-        CompilationCallbackGuard(const CompilationCallbackGuard &) = delete;
-        CompilationCallbackGuard & operator = (const CompilationCallbackGuard &) = delete;
-        CompilationCallbackGuard(CompilationCallbackGuard &&) = delete;
-        CompilationCallbackGuard & operator = (CompilationCallbackGuard &&) = delete;
-        ~CompilationCallbackGuard() {
-            callCompilationCallback(moduleName, fileName, prefix + " end");
-        }
-        string moduleName;
-        string fileName;
-        string prefix;
-    };
+    DAS_CC_API void setCompilationCallback(daScriptCompilationCallback callback);
 }

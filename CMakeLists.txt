@@ -2022,17 +2022,14 @@ SET(DAS_RELEASE_MISC_INCLUDE
     include/daScript/misc/crash_handler.h
     include/daScript/misc/das_asan.h
     include/daScript/misc/das_common.h
-    include/daScript/misc/dep_recorder.h
     include/daScript/misc/enums.h
     include/daScript/misc/env_cfg.h
-    include/daScript/misc/fpe.h
     include/daScript/misc/free_list.h
     include/daScript/misc/gc_node.h
     include/daScript/misc/hal.h
     include/daScript/misc/hash.h
     include/daScript/misc/instance_debugger.h
     include/daScript/misc/job_que.h
-    include/daScript/misc/lexer_alloc_track.h
     include/daScript/misc/handle_registry.h
     include/daScript/misc/macro.h
     include/daScript/misc/memory_model.h
@@ -2043,7 +2040,6 @@ SET(DAS_RELEASE_MISC_INCLUDE
     include/daScript/misc/runtime_table_utils.h
     include/daScript/misc/safebox.h
     include/daScript/misc/smart_ptr.h
-    include/daScript/misc/float2string.h
     include/daScript/misc/string_writer.h
     include/daScript/misc/sysos.h
     include/daScript/misc/thin_vector.h
@@ -2092,13 +2088,11 @@ SET(DAS_SIMULATE_INCLUDES
     include/daScript/simulate/runtime_matrices.h
     include/daScript/simulate/runtime_profile.h
     include/daScript/simulate/runtime_range.h
-    include/daScript/simulate/runtime_string_delete.h
     include/daScript/simulate/runtime_string.h
     include/daScript/simulate/runtime_table.h
     include/daScript/simulate/runtime_table_nodes.h
     include/daScript/simulate/sim_policy.h
     include/daScript/simulate/simulate.h
-    include/daScript/simulate/simulate_fusion_hooks.h
     include/daScript/simulate/name_lookup.h
     include/daScript/simulate/simulate_nodes.h
     include/daScript/simulate/simulate_visit.h
@@ -2148,9 +2142,8 @@ install(FILES include/dag_noise/dag_uint_noise.h
     DESTINATION include/dag_noise
 )
 
-# Install internal builtin headers (needed by integration tutorials like class adapters).
-file(GLOB DAS_BUILTIN_HEADERS ${PROJECT_SOURCE_DIR}/src/builtin/*.h)
-install(FILES ${DAS_BUILTIN_HEADERS}
+# Class adapters include it (integration tutorial 19).
+install(FILES src/builtin/module_builtin_rtti.h
     DESTINATION include/daScript/builtin
 )
 
@@ -2290,9 +2283,6 @@ install(DIRECTORY ${PROJECT_SOURCE_DIR}/3rdparty/unicode/
 install(FILES ${PROJECT_SOURCE_DIR}/utils/aot/main.das
     ${PROJECT_SOURCE_DIR}/utils/aot/main_llvm_aot.das
     DESTINATION utils/aot)
-
-# Install fix-lint-errors tool (mechanical lint auto-fixer)
-install(FILES ${PROJECT_SOURCE_DIR}/utils/fix-lint-errors/main.das DESTINATION utils/fix-lint-errors)
 
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/utils/gen1-to-gen2/
     DESTINATION utils/gen1-to-gen2

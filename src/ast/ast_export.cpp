@@ -1,5 +1,6 @@
 #include "daScript/misc/platform.h"
 
+#include "ast_export.h"
 #include "daScript/ast/ast.h"
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/simulate/hash.h"

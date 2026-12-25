@@ -84,15 +84,7 @@ namespace das
         DAS_ASSERT(copyInfo.dimSize);
         copyInfo.size = ti->dim[0] ? copyInfo.size / ti->dim[0] : copyInfo.size;
         copyInfo.dimSize --;
-        vector<uint32_t> udim;
-        if ( copyInfo.dimSize ) {
-            for ( uint32_t i=0, is=copyInfo.dimSize; i!=is; ++i) {
-                udim.push_back(ti->dim[i+1]);
-            }
-            copyInfo.dim = udim.data();
-        } else {
-            copyInfo.dim = nullptr;
-        }
+        copyInfo.dim = copyInfo.dimSize ? ti->dim + 1 : nullptr;
         uint32_t stride = copyInfo.size;
         uint32_t count = ti->dim[0];
         walk_array(pa, stride, count, &copyInfo);
@@ -195,7 +187,7 @@ namespace das
         }
     }
 
-    struct HeapReporter final : BaseGcDataWalker {
+    struct HeapReporter final : DataWalker {
         bool reportStringHeap = true;
         bool reportHeap = true;
         bool heapOnly = false;
@@ -205,13 +197,11 @@ namespace das
         vector<PtrRange>    ptrRangeStack;
         PtrRange            currentRange;
         LOG                 tp;
-        int32_t             gcAlways = TypeInfo::flag_stringHeapGC | TypeInfo::flag_heapGC;
         das_safe_set<loop_point> reported;
+        HeapReporter() { collecting = true; }
         void prepare ( const string & walk_from ) {
             DAS_ASSERT(keys.size()==0);
             DAS_ASSERT(ptrRangeStack.size()==0);
-            gcFlags = TypeInfo::flag_stringHeapGC | TypeInfo::flag_heapGC;
-            gcStructFlags = StructInfo::flag_stringHeapGC | StructInfo::flag_heapGC;
             history.clear();
             history.push_back(walk_from);
             currentRange.clear();
@@ -329,12 +319,6 @@ namespace das
         }
         virtual void afterDim ( char *, TypeInfo * ) override {
             popRange();
-        }
-        virtual bool canVisitArrayData ( TypeInfo * ti, uint64_t ) override {
-            return (ti->flags | gcAlways) & gcFlags;
-        }
-        virtual bool canVisitTableData ( TypeInfo * ti ) override {
-            return ((ti->firstType->flags | gcAlways) & gcFlags) || ((ti->secondType->flags | gcAlways) & gcFlags);
         }
         virtual void beforeArray ( Array * PA, TypeInfo * ti ) override {
             auto tsize = ti->firstType->size * PA->capacity;
@@ -474,15 +458,7 @@ namespace das
             history.pop_back();
         }
         virtual bool canVisitStructure ( char * ps, StructInfo * info ) override {
-            if ( !((info->flags | gcAlways) & gcStructFlags) ) return false;
             return reported.emplace(ps, info->hash).second;
-        }
-        virtual bool canVisitHandle ( char * /*ps*/, TypeInfo * info ) override {
-            if ( !((info->flags | gcAlways) & gcFlags) ) return false;
-            return true;
-        }
-        virtual bool canVisitPointer ( TypeInfo * ti ) override {
-            return (ti->flags | gcAlways) & gcFlags;
         }
         virtual void String ( char * & st ) override {
             if ( !reportStringHeap ) return;
@@ -515,77 +491,50 @@ namespace das
             }
             tp << " : ";
         }
-
-        // extended version, with entry callbacks
-        virtual void walk_tuple ( char * ps, TypeInfo * ti ) override {
-            if ( canVisitTuple(ps,ti) ) {
-                beforeTuple(ps, ti);
-                int fieldOffset = 0;
-                for ( uint32_t i=0, is=ti->argCount; i!=is; ++i ) {
-                    bool last = i==(ti->argCount-1);
-                    TypeInfo * vi = ti->argTypes[i];
-                    auto fa = getTypeAlign(vi) - 1;
-                    fieldOffset = (fieldOffset + fa) & ~fa;
-                    char * pf = ps + fieldOffset;
-                    beforeTupleEntry(ps, ti, pf, i, last);
-                    walk(pf, vi);
-                    afterTupleEntry(ps, ti, pf, i, last);
-                    fieldOffset += vi->size;
-                }
-                afterTuple(ps, ti);
-            }
-        }
-
-        virtual void walk_struct ( char * ps, StructInfo * si ) override {
-            if ( ps && (si->flags & StructInfo::flag_class) ) {
-                auto ti = *(TypeInfo **) ps;
-                DAS_ASSERT(ti);
-                si = ti->structType;
-            }
-            if ( canVisitStructure_(ps, si) ) {
-                beforeStructure_(ps, si);
-                for ( uint32_t i=0, is=si->count; i!=is; ++i ) {
-                    bool last = i==(si->count-1);
-                    VarInfo * vi = si->fields[i];
-                    char * pf = ps + vi->offset;
-                    beforeStructureField(ps, si, pf, vi, last);
-                    walk(pf, vi);
-                    afterStructureField(ps, si, pf, vi, last);
-                }
-                afterStructure_(ps, si);
-            }
-        }
-
-        virtual void walk_table ( Table * tab, TypeInfo * info ) override {
-            if ( !canVisitTableData(info) ) return;
-            int keySize = info->firstType->size;
-            int valueSize = info->secondType->size;
-            uint64_t count = 0;
-            for ( uint64_t i=0, is=tab->capacity; i!=is; ++i ) {
-                if ( tableLiveSlot(*tab, i) ) {
-                    bool last = (count == (tab->size-1));
-                    // key
-                    char * key = tab->keys + i*keySize;
-                    beforeTableKey(tab, info, key, info->firstType, count, last);
-                    walk ( key, info->firstType );
-                    afterTableKey(tab, info, key, info->firstType, count, last);
-                    // value
-                    char * value = tab->data + i*valueSize;
-                    beforeTableValue(tab, info, value, info->secondType, count, last);
-                    walk ( value, info->secondType );
-                    afterTableValue(tab, info, value, info->secondType, count, last);
-                    // next
-                    count ++;
-                }
-            }
-        }
-
-        virtual void beforeIterator ( Iterator * iter ) override {
-            char * ptr = ((char *) iter) - 16;
-            uint32_t size = *((uint32_t *)ptr);
-            markRange(PtrRange(ptr, size+16));
-        }
     };
+
+    struct StackFrame {
+        const Prologue *    pp;
+        FuncInfo *          info;
+        char *              sp;
+        uint32_t            framePos;
+    };
+
+    template <typename OnFrame>
+    static __forceinline void forEachStackFrame ( Context * context, const LineInfo * at, OnFrame && onFrame ) {
+        auto & stack = context->stack;
+        char * sp = stack.ap();
+        const LineInfo * handoff = at;
+        while ( sp < stack.top() ) {
+            Prologue * pp = (Prologue *) sp;
+            FuncInfo * info = nullptr;
+            char * SP = sp;
+            if ( pp->info ) {
+                intptr_t iblock = intptr_t(pp->block);
+                if ( iblock & 1 ) {
+                    Block * block = (Block *) (iblock & ~1);
+                    info = block->info;
+                    SP = stack.bottom() + block->stackOffset;
+                } else {
+                    info = pp->info;
+                }
+            }
+            if ( info ) onFrame(StackFrame{pp, info, SP, lineFramePos(handoff, info->spaceId)});
+            handoff = info ? pp->line : nullptr;
+            sp += info ? info->stackSize : pp->stackSize;
+        }
+    }
+
+    template <typename OnLocal>
+    static __forceinline void forEachLiveLocal ( const StackFrame & frame, OnLocal && onLocal ) {
+        if ( !frame.info->locals || !frame.framePos ) return;
+        for ( uint32_t i=0, is=frame.info->localCount; i!=is; ++i ) {
+            auto lv = frame.info->locals[i];
+            if ( !isLiveAt(lv, frame.framePos) ) continue;
+            char * addr = lv->cmres ? (char *)frame.pp->cmres : frame.sp + lv->stackTop;
+            if ( addr ) onLocal(lv, addr);
+        }
+    }
 
     void Context::reportAnyHeap(LineInfo * at, bool sth, bool rgh, bool rghOnly, bool errorsOnly) {
         LOG tp(LogLevel::debug);
@@ -614,76 +563,38 @@ namespace das
             for ( int i=0, is=totalVariables; i!=is; ++i ) {
                 auto & pv = globalVariables[i];
                 if ( !pv.shared ) continue;
-                if ( (pv.debugInfo->flags | walker.gcAlways) & walker.gcFlags ) {
-                    walker.prepare(pv.name);
-                    walker.walk(shared + pv.offset, pv.debugInfo);
-                }
+                walker.prepare(pv.name);
+                walker.walk(shared + pv.offset, pv.debugInfo);
             }
         }
         tp << "GLOBALS:\n";
         for ( int i=0, is=totalVariables; i!=is; ++i ) {
             auto & pv = globalVariables[i];
             if ( pv.shared ) continue;
-            if ( (pv.debugInfo->flags | walker.gcAlways) & walker.gcFlags ) {
-                walker.prepare(pv.name);
-                walker.walk(globals + pv.offset, pv.debugInfo);
-            }
+            walker.prepare(pv.name);
+            walker.walk(globals + pv.offset, pv.debugInfo);
         }
         // mark stack
-        char * sp = stack.ap();
-        const LineInfo * handoff = at;
-        while (  sp < stack.top() ) {
-            Prologue * pp = (Prologue *) sp;
-            Block * block = nullptr;
-            FuncInfo * info = nullptr;
-            char * SP = sp;
-            if ( pp->info ) {
-                intptr_t iblock = intptr_t(pp->block);
-                if ( iblock & 1 ) {
-                    block = (Block *) (iblock & ~1);
-                    info = block->info;
-                    SP = stack.bottom() + block->stackOffset;
-                } else {
-                    info = pp->info;
-                }
-                tp << "FUNCTION " << info->name << "\n";
-            }
-            if ( info ) {
-                if ( info->count ) {
-                    tp << "ARGUMENTS:\n";
-                    vec4f * slot = pp->arguments;
-                    for ( uint32_t i=0, is=info->count; i!=is; ++i ) {
-                        vec4f value = walkArgument(slot, info->fields[i]);
-                        if ( (info->fields[i]->flags | walker.gcAlways) & walker.gcFlags ) {
-                            walker.prepare(info->fields[i]->name);
-                            walker.walk(value, info->fields[i]);
-                        }
-                    }
-                }
-                if ( info->locals ) {
-                    tp << "LOCALS:\n";
-                    uint32_t framePos = lineFramePos(handoff, info->spaceId);
-                    for ( uint32_t i=0, is=info->localCount; i!=is; ++i ) {
-                        auto lv = info->locals[i];
-                        if ( !isLiveAt(lv, framePos) ) continue;
-                        char * addr = nullptr;
-                        if ( lv->cmres ) {
-                            addr = (char *)pp->cmres;
-                        } else {
-                            addr = SP + lv->stackTop;
-                        }
-                        if ( addr ) {
-                            if ( (lv->flags | walker.gcAlways) & walker.gcFlags ) {
-                                walker.prepare(lv->name);
-                                walker.walk(addr, lv);
-                            }
-                        }
-                    }
+        forEachStackFrame(this, at, [&]( const StackFrame & frame ) {
+            FuncInfo * info = frame.info;
+            tp << "FUNCTION " << info->name << "\n";
+            if ( info->count ) {
+                tp << "ARGUMENTS:\n";
+                vec4f * slot = frame.pp->arguments;
+                for ( uint32_t i=0, is=info->count; i!=is; ++i ) {
+                    vec4f value = walkArgument(slot, info->fields[i]);
+                    walker.prepare(info->fields[i]->name);
+                    walker.walk(value, info->fields[i]);
                 }
             }
-            handoff = info ? pp->line : nullptr;
-            sp += info ? info->stackSize : pp->stackSize;
-        }
+            if ( info->locals ) {
+                tp << "LOCALS:\n";
+                forEachLiveLocal(frame, [&]( LocalVariableInfo * lv, char * addr ) {
+                    walker.prepare(lv->name);
+                    walker.walk(addr, lv);
+                });
+            }
+        });
     }
 
     struct GcMarkAnyHeap final : BaseGcDataWalker {
@@ -978,25 +889,15 @@ namespace das
         // incomplete: it sees only frames on the daslang stack, so of compiled code only the top-level
         // entry frame - a compiled-to-compiled call pushes nothing here (proof: collect_carrier_violation)
         if ( persistent && gcEnabled ) {
-            char * scanSp = stack.ap();
-            const LineInfo * scanHandoff = at;
-            while ( scanSp < stack.top() ) {
-                Prologue * pp = (Prologue *) scanSp;
-                FuncInfo * info = nullptr;
-                if ( pp->info ) {
-                    intptr_t iblock = intptr_t(pp->block);
-                    info = ( iblock & 1 ) ? ((Block *)(iblock & ~1))->info : pp->info;
-                }
-                if ( info && info->locals && info->localCount
-                        && !lineFramePos(scanHandoff, info->spaceId) && frameHoldsCollectable(info) ) {
+            forEachStackFrame(this, at, [&]( const StackFrame & frame ) {
+                FuncInfo * info = frame.info;
+                if ( info->locals && info->localCount && !frame.framePos && frameHoldsCollectable(info) ) {
                     throw_error_at(at, "heap collection can't attribute locals of '%s' - "
                         "the frame was entered through a compiled (AOT/JIT) frame, a "
                         "position-less or embedder-crafted line, or a frameless (fastcall) "
                         "carrier", info->name ? info->name : "?");
                 }
-                scanHandoff = info ? pp->line : nullptr;
-                scanSp += info ? info->stackSize : pp->stackSize;
-            }
+            });
         }
         GcGuard guard(this);
         const int64_t collectionStarted = ref_time_ticks();
@@ -1045,52 +946,18 @@ namespace das
             walker.walk(globals + pv.offset, pv.debugInfo);
         }
         // mark stack
-        char * sp = stack.ap();
-        const LineInfo * handoff = at;
-        while (  sp < stack.top() ) {
-            Prologue * pp = (Prologue *) sp;
-            Block * block = nullptr;
-            FuncInfo * info = nullptr;
-            char * SP = sp;
-            if ( pp->info ) {
-                intptr_t iblock = intptr_t(pp->block);
-                if ( iblock & 1 ) {
-                    block = (Block *) (iblock & ~1);
-                    info = block->info;
-                    SP = stack.bottom() + block->stackOffset;
-                } else {
-                    info = pp->info;
-                }
+        forEachStackFrame(this, at, [&]( const StackFrame & frame ) {
+            FuncInfo * info = frame.info;
+            vec4f * slot = frame.pp->arguments;
+            for ( uint32_t i=0, is=info->count; i!=is; ++i ) {
+                walker.prepare();
+                walker.walk(walkArgument(slot, info->fields[i]), info->fields[i]);
             }
-            // dishonest frames (AOT/JIT, position-less or foreign-space entry) were refused
-            // by the pre-scan above
-            if ( info ) {
-                vec4f * slot = pp->arguments;
-                for ( uint32_t i=0, is=info->count; i!=is; ++i ) {
-                    walker.prepare();
-                    walker.walk(walkArgument(slot, info->fields[i]), info->fields[i]);
-                }
-                uint32_t framePos = lineFramePos(handoff, info->spaceId);
-                if ( info->locals && framePos ) {
-                    for ( uint32_t i=0, is=info->localCount; i!=is; ++i ) {
-                        auto lv = info->locals[i];
-                        if ( !isLiveAt(lv, framePos) ) continue;
-                        char * addr = nullptr;
-                        if ( lv->cmres ) {
-                            addr = (char *)pp->cmres;
-                        } else {
-                            addr = SP + lv->stackTop;
-                        }
-                        if ( addr ) {
-                            walker.prepare();
-                            walker.walk(addr, lv);
-                        }
-                    }
-                }
-            }
-            handoff = info ? pp->line : nullptr;
-            sp += info ? info->stackSize : pp->stackSize;
-        }
+            forEachLiveLocal(frame, [&]( LocalVariableInfo * lv, char * addr ) {
+                walker.prepare();
+                walker.walk(addr, lv);
+            });
+        });
         while ( !walker.deferred.empty() ) {
             auto item = walker.deferred.back();
             walker.deferred.pop_back();

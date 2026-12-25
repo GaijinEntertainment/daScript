@@ -3488,32 +3488,14 @@ class public LlvmJitVisitor : AstVisitor {
 
     def isCompareOp2(name : das_string) => name == "==" || name == "!=" || name == "<" || name == "<=" || name == ">" || name == ">="
 
-    def get_bool_compare_op(e : ExpressionPtr; op : string) {
+    def get_int_compare_op(e : ExpressionPtr; op : string; signed : bool) {
         return LLVMIntPredicate.LLVMIntEQ   if (op == "==")
         return LLVMIntPredicate.LLVMIntNE   if (op == "!=")
-        failed_E(e, "unsupported bool compare operator {op}")
-        return LLVMIntPredicate.LLVMIntEQ
-    }
-
-    def get_int_compare_op(e : ExpressionPtr; op : string) {
-        return LLVMIntPredicate.LLVMIntEQ   if (op == "==")
-        return LLVMIntPredicate.LLVMIntNE   if (op == "!=")
-        return LLVMIntPredicate.LLVMIntSLT  if (op == "<")
-        return LLVMIntPredicate.LLVMIntSLE  if (op == "<=")
-        return LLVMIntPredicate.LLVMIntSGT  if (op == ">")
-        return LLVMIntPredicate.LLVMIntSGE  if (op == ">=")
+        return signed ? LLVMIntPredicate.LLVMIntSLT : LLVMIntPredicate.LLVMIntULT   if (op == "<")
+        return signed ? LLVMIntPredicate.LLVMIntSLE : LLVMIntPredicate.LLVMIntULE   if (op == "<=")
+        return signed ? LLVMIntPredicate.LLVMIntSGT : LLVMIntPredicate.LLVMIntUGT   if (op == ">")
+        return signed ? LLVMIntPredicate.LLVMIntSGE : LLVMIntPredicate.LLVMIntUGE   if (op == ">=")
         failed_E(e, "unsupported int compare operator {op}")
-        return LLVMIntPredicate.LLVMIntEQ
-    }
-
-    def get_uint_compare_op(e : ExpressionPtr; op : string) {
-        return LLVMIntPredicate.LLVMIntEQ   if (op == "==")
-        return LLVMIntPredicate.LLVMIntNE   if (op == "!=")
-        return LLVMIntPredicate.LLVMIntULT  if (op == "<")
-        return LLVMIntPredicate.LLVMIntULE  if (op == "<=")
-        return LLVMIntPredicate.LLVMIntUGT  if (op == ">")
-        return LLVMIntPredicate.LLVMIntUGE  if (op == ">=")
-        failed_E(e, "unsupported uint compare operator {op}")
         return LLVMIntPredicate.LLVMIntEQ
     }
 
@@ -3528,19 +3510,29 @@ class public LlvmJitVisitor : AstVisitor {
         return LLVMRealPredicate.LLVMRealOEQ
     }
 
-    def is_float_arith_op2(op : das_string) : bool {
-        return (op == "+" || op == "-" || op == "*" || op == "/"
-            || op == "+=" || op == "-=" || op == "*=" || op == "/=")
-    }
-
-    //! the float opcode of an arithmetic operator or its compound assignment
     def get_float_arith_op(e : ExpressionPtr; op : string) {
-        return LLVMOpcode.LLVMFAdd  if (op == "+" || op == "+=")
-        return LLVMOpcode.LLVMFSub  if (op == "-" || op == "-=")
-        return LLVMOpcode.LLVMFMul  if (op == "*" || op == "*=")
-        return LLVMOpcode.LLVMFDiv  if (op == "/" || op == "/=")
+        return LLVMOpcode.LLVMFAdd  if (op == "+")
+        return LLVMOpcode.LLVMFSub  if (op == "-")
+        return LLVMOpcode.LLVMFMul  if (op == "*")
+        return LLVMOpcode.LLVMFDiv  if (op == "/")
+        return LLVMOpcode.LLVMFRem  if (op == "%")
         failed_E(e, "unsupported float operator {op}")
         return LLVMOpcode.LLVMFAdd
+    }
+
+    def get_int_arith_op(e : ExpressionPtr; op : string; signed : bool) {
+        return LLVMOpcode.LLVMAdd   if (op == "+")
+        return LLVMOpcode.LLVMSub   if (op == "-")
+        return LLVMOpcode.LLVMMul   if (op == "*")
+        return signed ? LLVMOpcode.LLVMSDiv : LLVMOpcode.LLVMUDiv   if (op == "/")
+        return signed ? LLVMOpcode.LLVMSRem : LLVMOpcode.LLVMURem   if (op == "%")
+        return LLVMOpcode.LLVMShl   if (op == "<<")
+        return signed ? LLVMOpcode.LLVMAShr : LLVMOpcode.LLVMLShr   if (op == ">>")
+        return LLVMOpcode.LLVMAnd   if (op == "&")
+        return LLVMOpcode.LLVMOr    if (op == "|")
+        return LLVMOpcode.LLVMXor   if (op == "^" || op == "^^")
+        failed_E(e, "unsupported int operator {op}")
+        return LLVMOpcode.LLVMAdd
     }
 
     def check_divide_by_0(right : LLVMOpaqueValue?; at : LineInfo; opType : TypeDeclPtr, op : string) {
@@ -3556,7 +3548,7 @@ class public LlvmJitVisitor : AstVisitor {
         }
         LLVMBuildCondBr(g_builder, cond, check_true, check_end)
         LLVMPositionBuilderAtEnd(g_builder, check_true)
-        if (op == "%" || op == "%=") {
+        if (op == "%") {
             build_exception("division by zero in modulo", at)
         } else {
             build_exception("division by zero", at)
@@ -3667,9 +3659,6 @@ class public LlvmJitVisitor : AstVisitor {
         make_call(expr, false)
     }
 
-    def isNumeric(opType : TypeDeclPtr) =>
-        opType.isInteger || (opType.isVectorType && (opType.vectorBaseType == Type.tInt || opType.vectorBaseType == Type.tUInt))
-
     def isEnumeration(opType : TypeDeclPtr) {
         return (opType.baseType == Type.tEnumeration ||
                opType.baseType == Type.tEnumeration8 ||
@@ -3677,390 +3666,135 @@ class public LlvmJitVisitor : AstVisitor {
                opType.baseType == Type.tEnumeration64)
     }
 
-    // an integer-lattice vector (byteN/ubyteN/shortN/ushortN) — the small-vector bit surface
-    def isLatticeIntVec(opType : TypeDeclPtr) {
-        return opType.isVectorType && (opType.vectorBaseType == Type.tInt8 || opType.vectorBaseType == Type.tUInt8 ||
-            opType.vectorBaseType == Type.tInt16 || opType.vectorBaseType == Type.tUInt16)
+    def isFloat(opType : TypeDeclPtr) =>
+        (opType.isFloatOrDouble || is_f16_small_type(opType.baseType)
+            || lane_type(opType) == Type.tFloat)
+
+    def lane_type(opType : TypeDeclPtr) =>
+        opType.isVectorType ? opType.vectorBaseType : opType.baseType
+
+    def isSigned(opType : TypeDeclPtr) {
+        let lane = lane_type(opType)
+        return lane == Type.tInt || lane == Type.tInt8 || lane == Type.tInt16 || lane == Type.tInt64
     }
 
-    def isBinary(opType : TypeDeclPtr) =>
-        isNumeric(opType) || isEnumeration(opType) || isLatticeIntVec(opType)
+    def build_compare_op2(expr : ExprOp2?; op : string; left, right : LLVMOpaqueValue?) {
+        assume opType = expr.left._type
+        if (opType.isString) {
+            return LLVMBuildICmp(g_builder, get_int_compare_op(expr, op, true),
+                build_str_cmp(left, right), types.ConstI32(0), "")
+        }
+        if (isFloat(opType)) {
+            return LLVMBuildFCmp(g_builder, get_float_compare_op(expr, op), left, right, "")
+        }
+        let predicate = get_int_compare_op(expr, op, isSigned(opType))
+        return LLVMBuildICmp(g_builder, predicate, left, right, "")
+    }
+
+    def build_rotate(expr : ExprOp2?; op : string; value, count : LLVMOpaqueValue?) {
+        let laneT = LLVMTypeOf(value)
+        let name = "llvm.{op == ">>>" ? "fshr" : "fshl"}.i{LLVMGetIntTypeWidth(laneT)}"
+        let decl = LLVMGetIntrinsicDeclaration(g_mod, intrinsic_id(name), [laneT])
+        return LLVMBuildCall2(g_builder, LLVMFunctionType(laneT, [laneT, laneT, laneT]), decl,
+            [value, value, count], string(expr.op))
+    }
+
+    def build_int_op2(expr : ExprOp2?; op : string; opType : TypeDeclPtr;
+                      left, right : LLVMOpaqueValue?) : LLVMOpaqueValue? {
+        let signed = isSigned(opType)
+        var divisor = right
+        if (op == "/" || op == "%") {
+            if (!option_no_division_check) {
+                if (!isExprIntNZ(expr.right)) {
+                    check_divide_by_0(right, expr.at, opType, op)
+                }
+                if (signed && op == "%") {
+                    let overflow = division_overflow_cond(left, right, opType)
+                    let one = LLVMConstInt(type_to_llvm_type(opType), 1ul, 0)
+                    divisor = LLVMBuildSelect(g_builder, overflow, one, right, "mod_ovf_to_1")
+                } elif (signed) {
+                    check_division_overflow(left, right, expr.at, opType)
+                }
+            }
+            if (op == "%" && uses_fast_integer_mod(opType, expr.right)) {
+                return fast_integer_mod(left, divisor, signed)
+            }
+        }
+        return LLVMBuildBinOp(g_builder, get_int_arith_op(expr, op, signed), left, divisor, "")
+    }
+
+    def build_shift_count(valueType, countType : TypeDeclPtr; count : LLVMOpaqueValue?) {
+        let laneT = base_type_to_llvm_type(lane_type(valueType))
+        let countT = base_type_to_llvm_type(lane_type(countType))
+        let lane_mask = LLVMConstInt(countT, uint64(LLVMGetIntTypeWidth(laneT) - 1u), 0)
+        let mask = build_broadcast_vector(g_builder, countType, lane_mask)
+        let masked = LLVMBuildAnd(g_builder, count, mask, "")
+        return countType.isVectorType ? masked : build_broadcast_vector(g_builder, valueType,
+            LLVMBuildTrunc(g_builder, masked, laneT, ""))
+    }
+
+    def sim_function_of(expr : ExpressionPtr; value : LLVMOpaqueValue?) : LLVMOpaqueValue? {
+        return value if (expr is ExprConstPtr)
+        return LLVMBuildExtractValue(g_builder, value, uint(JIT_FUNCTION.SIM_FUNCTION),
+            "SIMFUNCTION")
+    }
 
     [arch(at = "../ARCHITECTURE_WIDE_VECTORS.md#wide-jit-builtins")]
     def visitExprOp2_NonMonade(var expr : ExprOp2?) {
-        var left = getE(expr.left)
-        var right = getE(expr.right)
-        assume shiftType = expr.left._type
+        assume leftType = expr.left._type
         assume rightType = expr.right._type
-        var r2v_left = isReadModifyWriteOp2(expr.op) ? LLVMBuildLoadData2Aligned(g_builder, type_to_llvm_type(expr.left._type),
-                                                            left, expr.left._type.alignOf, "") : null
-        // note: we need to handle vector vs scalar operations here
-        // the way we do it, is we expand scalar up to vector type
-        var use_left_type = false
-        if (expr.op == "*" || expr.op == "*=" || expr.op == "/" || expr.op == "/=") {
-            if (shiftType.baseType != rightType.baseType) {// vec * scalar || scalar * vec, and so on
-                if (rightType.isVectorType) {
-                    assert(expr.op == "*" || expr.op == "/")// scalar * vec || scalar / vec only
-                    left = expand_scalar(g_builder, left, rightType)
-                } else {
-                    right = expand_scalar(g_builder, right, shiftType)
-                    use_left_type = true
-                }
-            }
+        let rmw = isReadModifyWriteOp2(expr.op)
+        let op = rmw ? slice(string(expr.op), 0, -1) : string(expr.op)
+        let target = getE(expr.left)
+        var left = target
+        if (rmw) {
+            left = LLVMBuildLoadData2Aligned(g_builder, type_to_llvm_type(leftType), target,
+                leftType.alignOf, "")
         }
-        assume opType = use_left_type ? expr.left._type : expr.right._type
-        // note: we need to handle shift operations
-        // the way we do it, is we expand scalar up to vector type
-        if (expr.op == "<<" || expr.op == ">>" || expr.op == ">>>" || expr.op == "<<<" || expr.op == "<<=" || expr.op == ">>=" || expr.op == ">>>=" || expr.op == "<<<=") {
-            if (rightType.isVectorType) {
-                ir_at(g_builder, null, null) {
-                    let lane_mask = const_int(base_type_to_llvm_type(rightType.vectorBaseType), 31)
-                    right = (ir(right) & ir(build_broadcast_vector(g_builder, rightType,
-                        lane_mask.v))).v
-                }
-            } elif (isLatticeIntVec(shiftType)) {
-                // int-lattice: the count masks to the LANE width (7/15), truncated to the
-                // lane type before the splat — an i32 can't insert into <N x i8> lanes
-                let laneT = base_type_to_llvm_type(shiftType.vectorBaseType)
-                let laneBits = (shiftType.vectorBaseType == Type.tInt16 || shiftType.vectorBaseType == Type.tUInt16) ? 16 : 8
-                right = LLVMBuildAnd(g_builder, right, LLVMConstInt(type_to_llvm_type(opType), uint64(laneBits - 1), 0), "")
-                right = LLVMBuildTrunc(g_builder, right, laneT, "")
-                right = build_broadcast_vector(g_builder, shiftType, right)
-            } else {
-                // Create a mask value: (sizeof(element_type) * 8) - 1
-                verify(isNumeric(opType))
-                right = LLVMBuildAnd(g_builder, right, LLVMConstInt(type_to_llvm_type(opType), uint64((opType.sizeOf * 8) - 1), 0), "")   // nolint:LINT024 - sizeOf <= 8, the product cannot wrap; an emitter edit costs a codegen-version bump for nothing
-                right = build_broadcast_vector(g_builder, shiftType, right)
-            }
+        var right = getE(expr.right)
+        let opType = leftType.isVectorType ? leftType : rightType
+        if (op == "<<" || op == ">>" || op == "<<<" || op == ">>>") {
+            right = build_shift_count(leftType, rightType, right)
+        } elif (leftType.isVectorType != rightType.isVectorType) {
+            left = leftType.isVectorType ? left : expand_scalar(g_builder, left, opType)
+            right = rightType.isVectorType ? right : expand_scalar(g_builder, right, opType)
         }
-        if (is_f16_small_type(opType.baseType)) {
-            // nolint:STYLE014
-            // fp16 family (float16 scalar + halfN): the reference semantics ARE promote-to-
-            // f32 -> compute -> round-back (RNE), which is exactly fpext -> fop -> fptrunc.
-            // With native fullfp16 (arm64) the ops run directly on half — bit-identical for
-            // single ops, since f32 carries 2p+2 precision bits of f16 (the double-rounding
-            // safety bound for + - * /). Compares are exact either way.
-            let native = jit_target.features.fullfp16
-            let halfT = (opType.isVectorType
-                ? LLVMVectorType(types.t_half, uint(opType.vectorDim))
-                : types.t_half)
+        let promote = is_f16_small_type(opType.baseType) && !jit_target.features.fullfp16
+        if (promote) {
             let promoteT = (opType.isVectorType
                 ? LLVMVectorType(types.t_float, uint(opType.vectorDim))
                 : types.t_float)
-            let rmw = isReadModifyWriteOp2(expr.op)
-            var lf = rmw ? r2v_left : left
-            var rf = right
-            if (!native) {
-                lf = build_fp_convert(jit_target, g_builder, lf, promoteT, "")
-                rf = build_fp_convert(jit_target, g_builder, rf, promoteT, "")
+            left = build_fp_convert(jit_target, g_builder, left, promoteT, "")
+            right = build_fp_convert(jit_target, g_builder, right, promoteT, "")
+        }
+        if (isCompareOp2(expr.op)) {
+            if (leftType.baseType == Type.tFunction) {
+                left = sim_function_of(expr.left, left)
+                right = sim_function_of(expr.right, right)
             }
-            if (isCompareOp2(expr.op)) {
-                var opR = LLVMBuildFCmp(g_builder, get_float_compare_op(expr, string(expr.op)), lf, rf, "")
-                if (opType.isVectorType) {
-                    opR = reduce_bit_vector(opR, opType.vectorDim, string(expr.op))
-                }
-                setE(expr, opR)
-                return
-            }
-            var res = LLVMBuildBinOp(g_builder, get_float_arith_op(expr, string(expr.op)), lf, rf, "")
-            if (!native) {
-                res = build_fp_convert(jit_target, g_builder, res, halfT, "")
-            }
-            if (rmw) {
-                setE(expr, LLVMBuildStoreAligned(g_builder, res, left, uint(expr.left._type.alignOf)))
-            } else {
-                setE(expr, res)
-            }
+            let cmp = build_compare_op2(expr, op, left, right)
+            setE(expr, leftType.isVectorType ? reduce_bit_vector(cmp, leftType.vectorDim, op) : cmp)
             return
         }
-        if (opType.baseType == Type.tFloat2 && is_float_arith_op2(expr.op)) {
-            let rmw = isReadModifyWriteOp2(expr.op)
-            let lane_op = get_float_arith_op(expr, string(expr.op))
-            var lanes = LLVMBuildFloat2Op(g_builder, types, lane_op, rmw ? r2v_left : left,
-                right, "")
-            if (rmw) {
-                setE(expr, LLVMBuildStoreAligned(g_builder, lanes, left,
-                    uint(expr.left._type.alignOf)))
-            } else {
-                setE(expr, lanes)
-            }
-            return
-        }
-        if (expr.op == "+") {
-            if (isNumeric(opType) || isLatticeIntVec(opType)) {
-                setE(expr, LLVMBuildAdd(g_builder, left, right, ""))
-            } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
-                setE(expr, LLVMBuildFAdd(g_builder, left, right, ""))
-            } elif (opType.isString) {
-                setE(expr, build_str_cat(left, right, expr.at))
-            } else {
-                failed_E(expr, "unsupported + type {describe(opType)}")
-            }
-        } elif (expr.op == "+=") {
-            if (isNumeric(opType) || isLatticeIntVec(opType)) {
-                setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildAdd(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-            } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
-                setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildFAdd(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-            } elif (opType.isString) {
-                setE(expr, LLVMBuildStoreAligned(g_builder, build_str_cat(r2v_left, right, expr.at), left, uint(expr.left._type.alignOf)))
-            } else {
-                failed_E(expr, "unsupported += type {describe(opType)}")
-            }
-        } elif (expr.op == "-") {
-            if (isNumeric(opType) || isLatticeIntVec(opType)) {
-                setE(expr, LLVMBuildSub(g_builder, left, right, ""))
-            } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
-                setE(expr, LLVMBuildFSub(g_builder, left, right, ""))
-            } else {
-                failed_E(expr, "unsupported - type {describe(opType)}")
-            }
-        } elif (expr.op == "-=") {
-            if (isNumeric(opType) || isLatticeIntVec(opType)) {
-                setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildSub(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-            } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
-                setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildFSub(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-            } else {
-                failed_E(expr, "unsupported -= type {describe(opType)}")
-            }
-        } elif (expr.op == "*") {
-            if (isNumeric(opType) || isLatticeIntVec(opType)) {
-                setE(expr, LLVMBuildMul(g_builder, left, right, ""))
-            } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
-                setE(expr, LLVMBuildFMul(g_builder, left, right, ""))
-            } else {
-                failed_E(expr, "unsupported * type {describe(opType)}")
-            }
-        } elif (expr.op == "*=") {
-            if (isNumeric(opType) || isLatticeIntVec(opType)) {
-                setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildMul(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-            } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
-                setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildFMul(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-            } else {
-                failed_E(expr, "unsupported *= type {describe(opType)}")
-            }
-        } elif (expr.op == "/" || expr.op == "%" || expr.op == "/=" || expr.op == "%=") {
-            if (isNumeric(opType) && isNumeric(expr.left._type) && !option_no_division_check) {
-                if (!isExprIntNZ(expr.right)) {
-                    check_divide_by_0(right, expr.at, opType, string(expr.op))
-                }
-                if (opType.isSignedIntegerOrIntVec) {
-                    let lval = expr.op == "/" || expr.op == "%" ? left : r2v_left
-                    if (expr.op == "%" || expr.op == "%=") {
-                        right = LLVMBuildSelect(g_builder, division_overflow_cond(lval, right, opType),
-                            LLVMConstInt(type_to_llvm_type(opType), 1ul, 0), right, "mod_ovf_to_1")
-                    } else {
-                        check_division_overflow(lval, right, expr.at, opType)
-                    }
-                }
-            }
-            if (expr.op == "/") {
-                if (opType.isSignedInteger || (opType.isVectorType && opType.vectorBaseType == Type.tInt)) {
-                    setE(expr, LLVMBuildSDiv(g_builder, left, right, ""))
-                } elif (opType.isUnsignedInteger || (opType.isVectorType && opType.vectorBaseType == Type.tUInt)) {
-                    setE(expr, LLVMBuildUDiv(g_builder, left, right, ""))
-                } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
-                    setE(expr, LLVMBuildFDiv(g_builder, left, right, ""))
-                } else {
-                    failed_E(expr, "unsupported /= type {describe(opType)}")
-                }
-            } elif (expr.op == "/=") {
-                if (opType.isSignedInteger || (opType.isVectorType && opType.vectorBaseType == Type.tInt)) {
-                    setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildSDiv(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-                } elif (opType.isUnsignedInteger || (opType.isVectorType && opType.vectorBaseType == Type.tUInt)) {
-                    setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildUDiv(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-                } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
-                    setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildFDiv(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-                } else {
-                    failed_E(expr, "unsupported /= type {describe(opType)}")
-                }
-            } elif (expr.op == "%") {
-                if (uses_fast_integer_mod(opType, expr.right)) {
-                    setE(expr, fast_integer_mod(left, right, opType.baseType == Type.tInt))
-                } elif (opType.isSignedInteger
-                        || (opType.isVectorType && opType.vectorBaseType == Type.tInt)) {
-                    setE(expr, LLVMBuildSRem(g_builder, left, right, ""))
-                } elif (opType.isUnsignedInteger || (opType.isVectorType && opType.vectorBaseType == Type.tUInt)) {
-                    setE(expr, LLVMBuildURem(g_builder, left, right, ""))
-                } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
-                    setE(expr, LLVMBuildFRem(g_builder, left, right, ""))
-                } else {
-                    failed_E(expr, "unsupported % type {describe(opType)}")
-                }
-            } elif (expr.op == "%=") {
-                if (uses_fast_integer_mod(opType, expr.right)) {
-                    let rem = fast_integer_mod(r2v_left, right, opType.baseType == Type.tInt)
-                    let align = uint(expr.left._type.alignOf)
-                    setE(expr, LLVMBuildStoreAligned(g_builder, rem, left, align))
-                } elif (opType.isSignedInteger
-                        || (opType.isVectorType && opType.vectorBaseType == Type.tInt)) {
-                    setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildSRem(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-                } elif (opType.isUnsignedInteger || (opType.isVectorType && opType.vectorBaseType == Type.tUInt)) {
-                    setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildURem(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-                } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
-                    setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildFRem(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-                } else {
-                    failed_E(expr, "unsupported %= type {describe(opType)}")
-                }
-            } else {
-                failed_E(expr, "unsupported division type operator {expr.op}")
-            }
-        } elif (isCompareOp2(expr.op)) {
-            var opR : LLVMOpaqueValue?
-            if (expr.left._type.isSignedInteger || (expr.left._type.isVectorType && (expr.left._type.vectorBaseType == Type.tInt || expr.left._type.vectorBaseType == Type.tInt64 || expr.left._type.vectorBaseType == Type.tInt16 || expr.left._type.vectorBaseType == Type.tInt8)) || expr.left._type.isEnum) {
-                opR = LLVMBuildICmp(g_builder, get_int_compare_op(expr, string(expr.op)), left, right, "")
-                if (expr.left._type.isVectorType) {
-                    opR = reduce_bit_vector(opR, expr.left._type.vectorDim, string(expr.op))
-                }
-            } elif (expr.left._type.isUnsignedInteger || (expr.left._type.isVectorType && (expr.left._type.vectorBaseType == Type.tUInt || expr.left._type.vectorBaseType == Type.tUInt64 || expr.left._type.vectorBaseType == Type.tUInt16 || expr.left._type.vectorBaseType == Type.tUInt8))) {
-                opR = LLVMBuildICmp(g_builder, get_uint_compare_op(expr, string(expr.op)), left, right, "")
-                if (expr.left._type.isVectorType) {
-                    opR = reduce_bit_vector(opR, expr.left._type.vectorDim, string(expr.op))
-                }
-            } elif (expr.left._type.isFloatOrDouble || (expr.left._type.isVectorType && expr.left._type.vectorBaseType == Type.tFloat)) {
-                opR = LLVMBuildFCmp(g_builder, get_float_compare_op(expr, string(expr.op)), left, right, "")
-                if (expr.left._type.isVectorType) {
-                    opR = reduce_bit_vector(opR, expr.left._type.vectorDim, string(expr.op))
-                }
-            } elif (expr.left._type.baseType == Type.tBool) {
-                opR = LLVMBuildICmp(g_builder, get_bool_compare_op(expr, string(expr.op)), left, right, "")
-            } elif (expr.left._type.baseType == Type.tPointer || expr.left._type.baseType == Type.tLambda) {
-                var lptr = LLVMBuildPointerCast(g_builder, left, LLVMPointerType(types.t_int8, 0u), "")
-                var rptr = LLVMBuildPointerCast(g_builder, right, LLVMPointerType(types.t_int8, 0u), "")
-                opR = LLVMBuildICmp(g_builder, get_uint_compare_op(expr, string(expr.op)), lptr, rptr, "")
-            } elif (expr.left._type.baseType == Type.tString) {
-                var cmpR = build_str_cmp(left, right)
-                opR = LLVMBuildICmp(g_builder, get_int_compare_op(expr, string(expr.op)), cmpR,
-                    types.ConstI32(0), "")
-            } elif (expr.left._type.baseType == Type.tFunction) {
-                var lptr = (expr.left is ExprConstPtr) ? left : LLVMBuildExtractValue(g_builder, left, uint(JIT_FUNCTION.SIM_FUNCTION), "SIMFUNCTION")
-                var rptr = (expr.right is ExprConstPtr) ? right : LLVMBuildExtractValue(g_builder, right, uint(JIT_FUNCTION.SIM_FUNCTION), "SIMFUNCTION")
-                lptr = LLVMBuildPointerCast(g_builder, lptr, LLVMPointerType(types.t_int8, 0u), "")
-                rptr = LLVMBuildPointerCast(g_builder, rptr, LLVMPointerType(types.t_int8, 0u), "")
-                opR = LLVMBuildICmp(g_builder, get_uint_compare_op(expr, string(expr.op)), lptr, rptr, "")
-            }
-            if (opR == null) {
-                opR = LLVMGetUndef(types.t_int8)
-                failed_E(expr, "unsupported compare type {describe(expr.left._type)} {expr.op} {describe(expr.right._type)}")
-            }
-            setE(expr, opR)
-        } elif (expr.op == "<<") {
-            if (shiftType.isInteger || (shiftType.isVectorType && (shiftType.vectorBaseType == Type.tInt || shiftType.vectorBaseType == Type.tUInt)) || isLatticeIntVec(shiftType)) {
-                setE(expr, LLVMBuildShl(g_builder, left, right, ""))
-            } else {
-                failed_E(expr, "unsupported << type {describe(shiftType)}")
-            }
-        } elif (expr.op == "<<=") {
-            if (shiftType.isInteger || (shiftType.isVectorType && (shiftType.vectorBaseType == Type.tInt || shiftType.vectorBaseType == Type.tUInt)) || isLatticeIntVec(shiftType)) {
-                setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildShl(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-            } else {
-                failed_E(expr, "unsupported <<= type {describe(shiftType)}")
-            }
-        } elif (expr.op == ">>") {
-            if (shiftType.isSignedInteger || (shiftType.isVectorType && (shiftType.vectorBaseType == Type.tInt || shiftType.vectorBaseType == Type.tInt8 || shiftType.vectorBaseType == Type.tInt16))) {
-                setE(expr, LLVMBuildAShr(g_builder, left, right, ""))
-            } elif (shiftType.isUnsignedInteger || (shiftType.isVectorType && (shiftType.vectorBaseType == Type.tUInt || shiftType.vectorBaseType == Type.tUInt8 || shiftType.vectorBaseType == Type.tUInt16))) {
-                setE(expr, LLVMBuildLShr(g_builder, left, right, ""))
-            } else {
-                failed_E(expr, "unsupported >> type {describe(shiftType)}")
-            }
-        } elif (expr.op == ">>=") {
-            if (shiftType.isSignedInteger || (shiftType.isVectorType && (shiftType.vectorBaseType == Type.tInt || shiftType.vectorBaseType == Type.tInt8 || shiftType.vectorBaseType == Type.tInt16))) {
-                setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildAShr(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-            } elif (shiftType.isUnsignedInteger || (shiftType.isVectorType && (shiftType.vectorBaseType == Type.tUInt || shiftType.vectorBaseType == Type.tUInt8 || shiftType.vectorBaseType == Type.tUInt16))) {
-                setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildLShr(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-            } else {
-                failed_E(expr, "unsupported >>= type {describe(shiftType)}")
-            }
-        } elif (expr.op == ">>>" || expr.op == "<<<") {
-            if (shiftType.isInteger) {
-                var fshr_name = expr.op == ">>>" ? "llvm.fshr.i32" : "llvm.fshl.i32"
-                if (shiftType.baseType == Type.tInt64 || shiftType.baseType == Type.tUInt64) {
-                    fshr_name = expr.op == ">>>" ? "llvm.fshr.i64" : "llvm.fshl.i64"
-                }
-                var args <- [ left, left, right]
-                var argTypes <- [ base_type_to_llvm_type(shiftType.baseType)]
-                let id = intrinsic_id(fshr_name)
-                var decl = LLVMGetIntrinsicDeclaration(g_mod, id, argTypes)
-                if (decl == null) {
-                    failed_E(expr, "failed to get intrinsic {fshr_name}")
-                } else {
-                    var typ = LLVMFunctionType(argTypes[0], [ argTypes[0], argTypes[0], argTypes[0]])
-                    setE(expr, LLVMBuildCall2(g_builder, typ, decl, args, string(expr.op)))
-                }
-            } else {
-                failed_E(expr, "unsupported >>> type {opType}")
-            }
-        } elif (expr.op == ">>>=" || expr.op == "<<<=") {
-            if (shiftType.isInteger) {
-                var fshr_name = expr.op == ">>>=" ? "llvm.fshr.i32" : "llvm.fshl.i32"
-                if (shiftType.baseType == Type.tInt64 || shiftType.baseType == Type.tUInt64) {
-                    fshr_name = expr.op == ">>>=" ? "llvm.fshr.i64" : "llvm.fshl.i64"
-                }
-                var args <- [ r2v_left, r2v_left, right]
-                var argTypes <- [ base_type_to_llvm_type(shiftType.baseType)]
-                let id = intrinsic_id(fshr_name)
-                var decl = LLVMGetIntrinsicDeclaration(g_mod, id, argTypes)
-                if (decl == null) {
-                    failed_E(expr, "failed to get intrinsic {fshr_name}")
-                } else {
-                    var typ = LLVMFunctionType(argTypes[0], [ argTypes[0], argTypes[0], argTypes[0]])
-                    var cll = LLVMBuildCall2(g_builder, typ, decl, args, string(expr.op))
-                    setE(expr, LLVMBuildStoreAligned(g_builder, cll, left, uint(expr.left._type.alignOf)))
-                }
-            } else {
-                failed_E(expr, "unsupported >>> type {opType}")
-            }
-        } elif (expr.op == "&") {
-            if (isBinary(opType)) {
-                setE(expr, LLVMBuildAnd(g_builder, left, right, ""))
-            } else {
-                failed_E(expr, "unsupported & type {opType}")
-            }
-        } elif (expr.op == "&=") {
-            if (isBinary(opType)) {
-                setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildAnd(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-            } else {
-                failed_E(expr, "unsupported &= type {opType}")
-            }
-        } elif (expr.op == "|") {
-            if (isBinary(opType)) {
-                setE(expr, LLVMBuildOr(g_builder, left, right, ""))
-            } else {
-                failed_E(expr, "unsupported | type {opType}")
-            }
-        } elif (expr.op == "|=") {
-            if (isBinary(opType)) {
-                setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildOr(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-            } else {
-                failed_E(expr, "unsupported |= type {opType}")
-            }
-        } elif (expr.op == "^") {
-            if (isBinary(opType)) {
-                setE(expr, LLVMBuildXor(g_builder, left, right, ""))
-            } else {
-                failed_E(expr, "unsupported ^ type {opType}")
-            }
-        } elif (expr.op == "^=") {
-            if (isBinary(opType)) {
-                setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildXor(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-            } else {
-                failed_E(expr, "unsupported ^= type {opType}")
-            }
-        } elif (expr.op == "^^") {
-            if (opType.isBool) {
-                setE(expr, LLVMBuildXor(g_builder, left, right, ""))
-            } else {
-                failed_E(expr, "unsupported ^^ type {opType}")
-            }
-        } elif (expr.op == "^^=") {
-            if (opType.isBool) {
-                setE(expr, LLVMBuildStoreAligned(g_builder, LLVMBuildXor(g_builder, r2v_left, right, ""), left, uint(expr.left._type.alignOf)))
-            } else {
-                failed_E(expr, "unsupported ^^= type {opType}")
-            }
+        var res : LLVMOpaqueValue?
+        if (opType.isString) {
+            res = build_str_cat(left, right, expr.at)
+        } elif (opType.baseType == Type.tFloat2 && op != "%") {
+            res = LLVMBuildFloat2Op(g_builder, types, get_float_arith_op(expr, op), left, right, "")
+        } elif (isFloat(opType)) {
+            res = LLVMBuildBinOp(g_builder, get_float_arith_op(expr, op), left, right, "")
+        } elif (op == "<<<" || op == ">>>") {
+            res = build_rotate(expr, op, left, right)
         } else {
-            failed_E(expr, "unsupported binary operator {expr.op}")
+            res = build_int_op2(expr, op, opType, left, right)
         }
+        if (promote) {
+            res = build_fp_convert(jit_target, g_builder, res, type_to_llvm_type(opType), "")
+        }
+        if (rmw) {
+            res = LLVMBuildStoreAligned(g_builder, res, target, uint(leftType.alignOf))
+        }
+        setE(expr, res)
     }
 
     def override preVisitExprOp2Right(expr : ExprOp2?; right : ExpressionPtr) : void {
@@ -7036,70 +6770,29 @@ class public LlvmJitVisitor : AstVisitor {
         }
         var sexpr = getE(expr.subexpr)
         assume opType = expr.subexpr._type
-        if (expr.op == "+++" || expr.op == "++") {
-            var expr_t = base_type_to_llvm_type(opType.baseType)
-            var sexpr_v = LLVMBuildLoadData2Aligned(g_builder, type_to_llvm_type(expr.subexpr._type), sexpr, expr.subexpr._type.alignOf, "")
-            var res_v : LLVMOpaqueValue?
-            if (isNumeric(opType)) {
-                res_v = LLVMBuildAdd(g_builder, sexpr_v, LLVMConstInt(expr_t, 1ul, 0), "")
-            } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
-                res_v = LLVMBuildFAdd(g_builder, sexpr_v, LLVMConstReal(expr_t, 1.lf), "")
-            } else {
-                failed_E(expr, "unsupported ++ type {opType}")
-            }
-            LLVMBuildStoreAligned(g_builder, res_v, sexpr, uint(expr.subexpr._type.alignOf))
-            let is_prefix = expr.op == "++" ? true : false;
-            setE(expr, is_prefix ? res_v : sexpr_v)
-        } elif (expr.op == "---" || expr.op == "--") {
-            var expr_t = base_type_to_llvm_type(opType.baseType)
-            var sexpr_v = LLVMBuildLoadData2Aligned(g_builder, type_to_llvm_type(expr.subexpr._type), sexpr, expr.subexpr._type.alignOf, "")
-            var res_v : LLVMOpaqueValue?
-            if (isNumeric(opType)) {
-                res_v = LLVMBuildSub(g_builder, sexpr_v, LLVMConstInt(expr_t, 1ul, 0), "")
-            } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
-                res_v = LLVMBuildFSub(g_builder, sexpr_v, LLVMConstReal(expr_t, 1.lf), "")
-            } else {
-                failed_E(expr, "unsupported -- type {opType}")
-            }
-            LLVMBuildStoreAligned(g_builder, res_v, sexpr, uint(expr.subexpr._type.alignOf))
-            let is_prefix = expr.op == "--" ? true : false;
-            setE(expr, is_prefix ? res_v : sexpr_v)
-        } elif (expr.op == "~") {
-            if (isBinary(opType)) {
-                setE(expr, LLVMBuildNot(g_builder, sexpr, ""))
-            } else {
-                failed_E(expr, "unsupported ~ type {opType}")
-            }
-        } elif (expr.op == "!") {
-            if (opType.isBool) {
-                setE(expr, LLVMBuildNot(g_builder, sexpr, ""))
-            } else {
-                failed_E(expr, "unsupported ! type {opType}")
-            }
+        if (expr.op == "+++" || expr.op == "++" || expr.op == "---" || expr.op == "--") {
+            let old = LLVMBuildLoadData2Aligned(g_builder, type_to_llvm_type(opType), sexpr,
+                opType.alignOf, "")
+            let lane = base_type_to_llvm_type(opType.baseType)
+            let is_float = isFloat(opType)
+            let one = is_float ? LLVMConstReal(lane, 1.lf) : LLVMConstInt(lane, 1ul, 0)
+            let op = starts_with(string(expr.op), "+") ? "+" : "-"
+            let opcode = is_float ? get_float_arith_op(expr, op) : get_int_arith_op(expr, op, false)
+            let res = LLVMBuildBinOp(g_builder, opcode, old, one, "")
+            LLVMBuildStoreAligned(g_builder, res, sexpr, uint(opType.alignOf))
+            setE(expr, length(expr.op) == 2 ? res : old)
+        } elif (expr.op == "~" || expr.op == "!") {
+            setE(expr, LLVMBuildNot(g_builder, sexpr, ""))
         } elif (expr.op == "-") {
-            if (isNumeric(opType) || isLatticeIntVec(opType)) {
-                setE(expr, LLVMBuildNeg(g_builder, sexpr, ""))
-            } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)
-                    || is_f16_small_type(opType.baseType)) {
-                // fp16 negate = IEEE sign flip; identical to the reference promote-negate-
-                // narrow (both preserve payload bits), no rounding involved
-                if (opType.baseType == Type.tFloat2) {
-                    setE(expr, LLVMBuildFloat2Neg(g_builder, types, sexpr, ""))
-                } else {
-                    setE(expr, LLVMBuildFNeg(g_builder, sexpr, ""))
-                }
+            if (opType.baseType == Type.tFloat2) {
+                setE(expr, LLVMBuildFloat2Neg(g_builder, types, sexpr, ""))
+            } elif (isFloat(opType)) {
+                setE(expr, LLVMBuildFNeg(g_builder, sexpr, ""))
             } else {
-                failed_E(expr, "unsupported - type {opType}")
+                setE(expr, LLVMBuildNeg(g_builder, sexpr, ""))
             }
         } elif (expr.op == "+") {
-            if (isNumeric(opType)) {
-                setE(expr, sexpr)
-            } elif (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)
-                    || is_f16_small_type(opType.baseType)) {
-                setE(expr, sexpr)
-            } else {
-                failed_E(expr, "unsupported + type {opType}")
-            }
+            setE(expr, sexpr)
         } else {
             failed_E(expr, "unsupported unary operator {expr.op}")
         }
@@ -7921,85 +7614,39 @@ class public LlvmJitVisitor : AstVisitor {
         return LLVMBuildShuffleVector(g_builder, types, wide, wide, mask, "lattice_narrow")
     }
 
-    def cast_from_vec4f_workhorse(etype : TypeDeclPtr; expr : ExpressionPtr; v4f : LLVMOpaqueValue?) {
+    def is_128bit_vector(t : TypeDeclPtr) =>
+        t.vectorDim == 4 || t.baseType == Type.tRange64 || t.baseType == Type.tURange64
+
+    def cast_from_vec4f_workhorse(etype : TypeDeclPtr; v4f : LLVMOpaqueValue?) : LLVMOpaqueValue? {
         let bt = etype.baseType
-        if (bt == Type.tInt || bt == Type.tUInt || bt == Type.tBitfield || bt == Type.tEnumeration) {
-            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            return LLVMBuildBitCast(g_builder, tbit, types.t_int32, "vec4f_to_int")
-        } elif (bt == Type.tInt64 || bt == Type.tUInt64 || bt == Type.tEnumeration64 || bt == Type.tBitfield64) {
-            var tvec = LLVMBuildBitCast(g_builder, v4f, LLVMVectorType(types.t_int64, 2u), "")
-            let tbit = LLVMBuildExtractElement(g_builder, tvec, types.ConstI32(0), "")
-            return tbit
-        } elif (bt == Type.tInt8 || bt == Type.tUInt8 || bt == Type.tEnumeration8 || bt == Type.tBitfield8) {
-            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            var tres = LLVMBuildBitCast(g_builder, tbit, types.t_int32, "vec4f_to_int")
-            return LLVMBuildTruncOrBitCast(g_builder, tres, types.t_int8, "int_to_int8")
-        } elif (bt == Type.tInt16 || bt == Type.tUInt16 || bt == Type.tEnumeration16 || bt == Type.tBitfield16) {
-            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            var tres = LLVMBuildBitCast(g_builder, tbit, types.t_int32, "vec4f_to_int")
-            return LLVMBuildTruncOrBitCast(g_builder, tres, types.t_int16, "int_to_int16")
-        } elif (bt == Type.tFloat) {
-            return LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "vec4f_to_float")
-        } elif (bt == Type.tDouble) {
-            var tvec = LLVMBuildBitCast(g_builder, v4f, LLVMVectorType(types.t_double, 2u), "")
-            return LLVMBuildExtractElement(g_builder, tvec, types.ConstI32(0), "vec4f_to_double")
-        } elif (bt == Type.tFloat2) {
-            var vec = LLVMGetUndef(types.LLVMFloat2Type())
-            var x = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            var y = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(1), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, x, types.ConstI32(0), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, y, types.ConstI32(1), "vec4f_to_float2")
-            return vec
-        } elif (bt == Type.tFloat3) {
-            var vec = LLVMGetUndef(types.LLVMFloat3Type())
-            var x = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            var y = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(1), "")
-            var z = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(2), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, x, types.ConstI32(0), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, y, types.ConstI32(1), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, z, types.ConstI32(2), "vec4f_to_float3")
-            return vec
-        } elif (bt == Type.tFloat4 || bt == Type.anyArgument) {
+        if (bt == Type.anyArgument) {
             return v4f
-        } elif (bt == Type.tInt2 || bt == Type.tUInt2 || bt == Type.tRange || bt == Type.tURange) {
-            var vec = LLVMGetUndef(types.LLVMFloat2Type())
-            var x = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            var y = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(1), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, x, types.ConstI32(0), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, y, types.ConstI32(1), "")
-            return LLVMBuildBitCast(g_builder, vec, types.LLVMInt2Type(), "vec4f_to_int2")
-        } elif (bt == Type.tInt3 || bt == Type.tUInt3) {
-            var vec = LLVMGetUndef(types.LLVMFloat3Type())
-            var x = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            var y = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(1), "")
-            var z = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(2), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, x, types.ConstI32(0), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, y, types.ConstI32(1), "")
-            vec = LLVMBuildInsertElement(g_builder, vec, z, types.ConstI32(2), "vec4f_to_float3")
-            return LLVMBuildBitCast(g_builder, vec, types.LLVMInt3Type(), "vec4f_to_int2")
-        } elif (bt == Type.tInt4 || bt == Type.tUInt4) {
-            return LLVMBuildBitCast(g_builder, v4f, types.LLVMInt4Type(), "vec4f_to_int4")
-        } elif (bt == Type.tBool) {
-            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            var tres = LLVMBuildBitCast(g_builder, tbit, types.t_int32, "")
-            return LLVMBuildTruncOrBitCast(g_builder, tres, types.t_int1, "vec4f_to_bool")
-        } elif (bt == Type.tString || bt == Type.tPointer) {
-            var ptr_type = bt == Type.tString ? types.get_type_string() : type_to_llvm_type(etype)
-            return cast_from_vec4f_ptr(v4f, ptr_type)
-        } elif (bt == Type.tRange64 || bt == Type.tURange64) {
-            return LLVMBuildBitCast(g_builder, v4f, types.LLVMRange64Type(), "vec4f_to_range64")
-        } elif (bt == Type.tFloat16) {
-            // scalar convention: bits ride widened in lane 0, like int16 (cast<float16_t>)
-            var tbit = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
-            var tres = LLVMBuildBitCast(g_builder, tbit, types.t_int32, "vec4f_to_int")
-            var hbits = LLVMBuildTruncOrBitCast(g_builder, tres, types.t_int16, "int_to_half_bits")
-            return LLVMBuildBitCast(g_builder, hbits, types.t_half, "vec4f_to_half")
-        } elif (is_lattice_small_type(bt)) {
+        } elif (etype.isVectorType && is_lattice_small_type(bt)) {
             return vec4f_to_lattice_vec(etype, v4f)
-        } else {
-            failed_E(expr, "unsupported cast_from_vec4f cast {describe(etype)} workhorse")
         }
-        return null
+        let ty = type_to_llvm_type(etype)
+        if (bt == Type.tString || bt == Type.tPointer) {
+            return cast_from_vec4f_ptr(v4f, ty)
+        } elif (etype.isVectorType) {
+            var lanes = v4f
+            if (!is_128bit_vector(etype)) {
+                lanes = LLVMGetUndef(LLVMVectorType(types.t_float, uint(etype.vectorDim)))
+                for (i in range(etype.vectorDim)) {
+                    let lane = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(i), "")
+                    lanes = LLVMBuildInsertElement(g_builder, lanes, lane, types.ConstI32(i), "")
+                }
+            }
+            return LLVMBuildBitCast(g_builder, lanes, ty, "vec4f_to_vector")
+        } elif (etype.sizeOf == 8) {
+            let pair = LLVMBuildBitCast(g_builder, v4f, LLVMVectorType(ty, 2u), "")
+            return LLVMBuildExtractElement(g_builder, pair, types.ConstI32(0), "vec4f_to_64bit")
+        }
+        let lane = LLVMBuildExtractElement(g_builder, v4f, types.ConstI32(0), "")
+        return lane if (bt == Type.tFloat)
+        let bits = LLVMBuildBitCast(g_builder, lane, types.t_int32, "vec4f_to_int")
+        let small = bt == Type.tFloat16 ? types.t_int16 : ty
+        let narrow = LLVMBuildTruncOrBitCast(g_builder, bits, small, "")
+        return LLVMBuildBitCast(g_builder, narrow, ty, "")
     }
 
     def cast_from_vec4f(expr : ExpressionPtr; etype : TypeDeclPtr; v4f : LLVMOpaqueValue?) {
@@ -8014,7 +7661,7 @@ class public LlvmJitVisitor : AstVisitor {
             var ptr_type = LLVMPointerType(type_to_llvm_type(etype), 0u)
             tres = cast_from_vec4f_ptr(v4f, ptr_type)
         } elif (etype.isWorkhorseType) {
-            tres = cast_from_vec4f_workhorse(etype, expr, v4f)
+            tres = cast_from_vec4f_workhorse(etype, v4f)
         } elif (etype.isHandle) {
             var tp = get_underlying_value_type(etype)
             if (tp == null) {
@@ -8022,7 +7669,7 @@ class public LlvmJitVisitor : AstVisitor {
             } elif (!tp.isWorkhorseType && tp.baseType != Type.anyArgument) {
                 failed("internal error. expecting workhorse type from `get_underlying_value_type` for {describe(etype)} {describe(expr.at)}")
             }
-            tres = cast_from_vec4f_workhorse(tp, expr, v4f)
+            tres = cast_from_vec4f_workhorse(tp, v4f)
         } elif (etype.isPointer) {
             var ptr_type = type_to_llvm_type(etype)
             tres = cast_from_vec4f_ptr(v4f, ptr_type)
@@ -8073,58 +7720,34 @@ class public LlvmJitVisitor : AstVisitor {
             tres = cast_ptr_to_vec4f(wide_spill(etype, tsrc, "wide_any"))
         } elif (etype.isWorkhorseType) {
             let bt = etype.baseType
-            if (bt == Type.tInt || bt == Type.tUInt || bt == Type.tBitfield || bt == Type.tEnumeration) {
-                var tbit = LLVMBuildBitCast(g_builder, tsrc, types.t_float, "tbit")
-                tres = LLVMBuildInsertElement(g_builder, vres, tbit, types.ConstI32(0),
-                    "return_result")
-            } elif (bt == Type.tBool || bt == Type.tInt8 || bt == Type.tInt16 ||
-                                        bt == Type.tUInt8 || bt == Type.tUInt16 ||
-                                        bt == Type.tEnumeration8 || bt == Type.tEnumeration16 ||
-                                        bt == Type.tBitfield8 || bt == Type.tBitfield16) {
-                var tibit = LLVMBuildZExtOrBitCast(g_builder, tsrc, types.t_int32, "int_bit")
-                var tbit = LLVMBuildBitCast(g_builder, tibit, types.t_float, "tbit")
-                tres = LLVMBuildInsertElement(g_builder, vres, tbit, types.ConstI32(0),
-                    "return_result")
-            } elif (bt == Type.tInt64 || bt == Type.tUInt64 || bt == Type.tEnumeration64 || bt == Type.tBitfield64) {
-                var vvec = LLVMGetUndef(LLVMVectorType(types.t_int64, 2u))
-                var vsrc = LLVMBuildInsertElement(g_builder, vvec, tsrc, types.ConstI32(0),
-                    "int64_vec")
-                tres = LLVMBuildBitCast(g_builder, vsrc, types.LLVMFloat4Type(), "return_result")
-            } elif (bt == Type.tFloat) {
-                tres = LLVMBuildInsertElement(g_builder, vres, tsrc, types.ConstI32(0),
-                    "return_result")
-            } elif (bt == Type.tDouble) {
-                var vvec = LLVMGetUndef(LLVMVectorType(types.t_double, 2u))
-                var vsrc = LLVMBuildInsertElement(g_builder, vvec, tsrc, types.ConstI32(0),
-                    "double_vec")
-                tres = LLVMBuildBitCast(g_builder, vsrc, types.LLVMFloat4Type(), "return_result")
-            } elif (bt == Type.tInt2 || bt == Type.tUInt2 || bt == Type.tRange || bt == Type.tURange) {
-                var tbit = LLVMBuildShuffleVector(g_builder, types, tsrc, tsrc, [ 0, 1, -1, -1], "int2_vec")
-                tres = LLVMBuildBitCast(g_builder, tbit, types.LLVMFloat4Type(), "return_result")
-            } elif (bt == Type.tInt3 || bt == Type.tUInt3) {
-                var tbit = LLVMBuildShuffleVector(g_builder, types, tsrc, tsrc, [ 0, 1, 2, -1], "int3_vec")
-                tres = LLVMBuildBitCast(g_builder, tbit, types.LLVMFloat4Type(), "return_result")
-            } elif (bt == Type.tInt4 || bt == Type.tUInt4 || bt == Type.tRange64 || bt == Type.tURange64) {
-                tres = LLVMBuildBitCast(g_builder, tsrc, types.LLVMFloat4Type(), "return_result")
-            } elif (bt == Type.tFloat2) {
-                tres = LLVMBuildShuffleVector(g_builder, types, tsrc, tsrc, [ 0, 1, -1, -1], "return_result")
-            } elif (bt == Type.tFloat3) {
-                tres = LLVMBuildShuffleVector(g_builder, types, tsrc, tsrc, [ 0, 1, 2, -1], "return_result")
-            } elif (bt == Type.tFloat4) {
-                tres = tsrc
-            } elif (bt == Type.tFloat16) {
-                // scalar convention: bits ride widened in lane 0, like int16 (cast<float16_t>)
-                var hbits = LLVMBuildBitCast(g_builder, tsrc, types.t_int16, "half_bits")
-                var tibit = LLVMBuildZExt(g_builder, hbits, types.t_int32, "int_bit")
-                var tbit = LLVMBuildBitCast(g_builder, tibit, types.t_float, "tbit")
-                tres = LLVMBuildInsertElement(g_builder, vres, tbit, types.ConstI32(0),
-                    "return_result")
-            } elif (is_lattice_small_type(bt)) {
+            if (etype.isVectorType && is_lattice_small_type(bt)) {
                 tres = lattice_vec_to_vec4f(etype, tsrc)
             } elif (bt == Type.tString || bt == Type.tPointer) {
                 tres = cast_ptr_to_vec4f(tsrc)
+            } elif (etype.isVectorType) {
+                var lanes = tsrc
+                if (!is_128bit_vector(etype)) {
+                    let third = etype.vectorDim == 3 ? 2 : -1
+                    lanes = LLVMBuildShuffleVector(g_builder, types, tsrc, tsrc,
+                        [ 0, 1, third, -1], "vector_lanes")
+                }
+                tres = LLVMBuildBitCast(g_builder, lanes, types.LLVMFloat4Type(), "return_result")
+            } elif (etype.sizeOf == 8) {
+                let empty_pair = LLVMGetUndef(LLVMVectorType(type_to_llvm_type(etype), 2u))
+                let pair = LLVMBuildInsertElement(g_builder, empty_pair, tsrc, types.ConstI32(0),
+                    "low_64bit")
+                tres = LLVMBuildBitCast(g_builder, pair, types.LLVMFloat4Type(), "return_result")
             } else {
-                failed("unsupported workhorse cast_to_vec4f cast {describe(etype)} aka {etype.baseType}")
+                var lane = tsrc
+                if (bt == Type.tFloat16) {
+                    lane = LLVMBuildBitCast(g_builder, lane, types.t_int16, "half_bits")
+                }
+                if (bt != Type.tFloat) {
+                    lane = LLVMBuildZExtOrBitCast(g_builder, lane, types.t_int32, "int_bit")
+                    lane = LLVMBuildBitCast(g_builder, lane, types.t_float, "tbit")
+                }
+                tres = LLVMBuildInsertElement(g_builder, vres, lane, types.ConstI32(0),
+                    "return_result")
             }
         } elif (etype.baseType == Type.anyArgument) {
             tres = tsrc

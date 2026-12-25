@@ -13,9 +13,10 @@
 #include "daScript/ast/ast_expressions.h"
 #include "ast_gc_report.h"
 #include "ast_escape_analysis.h"
-#include "daScript/ast/ast_cfg.h"
+#include "ast_cfg.h"
 #include "ast_bound_check_elision.h"
 #include "ast_compile_modules.h"
+#include "ast_optimize.h"
 #include "ast_parse.h"
 #include "daScript/misc/job_que.h"
 #include "daScript/misc/das_common.h"
@@ -47,6 +48,25 @@ void das2_yybegin(const char * str, uint32_t len, yyscan_t yyscanner);
 int das2_yyparse(yyscan_t yyscanner);
 
 namespace das {
+
+    static daScriptCompilationCallback compilationCallback = nullptr;
+    static mutex compilationCallbackMutex;
+
+    void setCompilationCallback(daScriptCompilationCallback callback) {
+        lock_guard<mutex> lock(compilationCallbackMutex);
+        compilationCallback = callback;
+    }
+
+    void callCompilationCallback(const string & moduleName, const string & fileName, const string & status) {
+        daScriptCompilationCallback callback = nullptr;
+        {
+            lock_guard<mutex> lock(compilationCallbackMutex);
+            callback = compilationCallback;
+        }
+        if (callback) {
+            callback(moduleName, fileName, status);
+        }
+    }
 
     static recursive_mutex g_commentReadersMutex;
 
@@ -368,10 +388,6 @@ namespace das {
         }
     }
 
-    void getAllRequireReq ( FileInfo * fi, const FileAccessPtr & access, string& modName, vector<RequireRecord> & req, vector<FileInfo *> & chain, das_set<FileInfo *> & collected ) {
-        scanRequires(fi, access, modName, req, chain, collected, nullptr);
-    }
-
     vector<RequireRecord> getAllRequire ( FileInfo * fi, string &modName, vector<FileInfo *> & chain, const FileAccessPtr & access,
             bool * visibleEverywhere ) {
         das_set<FileInfo *> collected;
@@ -649,11 +665,22 @@ namespace das {
     static constexpr uint32_t SER_MAX_MACRO_DEPS = 4096u;
     static constexpr uint64_t FNV64A_SEED = 14695981039346656037ull;   // any nonzero constant serves: size (-1 absent vs 0 empty) already separates the states
 
+    bool isPlainIdentifier ( const string & name ) {
+        if ( name.empty() ) return false;
+        return isalpha(uint8_t(name[0])) || name[0]=='_';
+    }
+
     bool isBuiltinModulePresent ( const string & name ) {
         // allowPromoted: pairs with the `require ?guard` check, which also accepts shared das
         // modules compiled earlier in the process
         return Module::requireEx(name, true) != nullptr || guardModuleAvailable(name);
     }
+
+    // the shared capture/validate stat for Program::moduleCacheDependencies: size -1 + hash 0
+    // when the input is absent (file unreadable, variable unset, flag not given), else (byte
+    // size, hash_block64 of the content - the file's bytes, the variable's value, the flag's
+    // occurrences)
+    static void statAndHashFileDependency ( const string & path, int64_t & size, uint64_t & hash );
 
     void pinModuleCacheDependency ( Program * program, const string & path ) {
         int64_t size = -1;
@@ -688,7 +715,7 @@ namespace das {
 #endif
     }
 
-    void statAndHashFileDependency ( const string & path, int64_t & size, uint64_t & hash ) {
+    static void statAndHashFileDependency ( const string & path, int64_t & size, uint64_t & hash ) {
         size = -1;
         hash = 0;
         if ( path.compare(0, 4, "env:") == 0 ) {

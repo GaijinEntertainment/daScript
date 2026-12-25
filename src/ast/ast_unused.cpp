@@ -2,6 +2,7 @@
 
 #include "daScript/ast/ast.h"
 #include "daScript/ast/ast_visitor.h"
+#include "ast_folding.h"
 #include "daScript/ast/ast_generate.h"
 #include "ast_effects.h"
 
@@ -404,7 +405,7 @@ namespace das {
             if ( !vt || !vt->isPointer() || vt->ref ) return;
             if ( vv->init ) propagateWrite(vv->init);
         }
-        void propagateWrite ( Expression * expr ) {
+        void propagateWrite ( Expression * expr, bool viaCopyOrMove = false ) {
             if ( expr->rtti_isVar() ) {
                 auto var = (ExprVar *) expr;
                 var->write = true;
@@ -417,7 +418,7 @@ namespace das {
                 auto field = (ExprField *) expr;
                 //if ( !field->value->type->isPointer() ) {
                     field->write = true;
-                    propagateWrite(field->value);
+                    propagateWrite(field->value, viaCopyOrMove);
                 //} else {
                 //    propagateRead(field->value);
                 //}
@@ -425,104 +426,46 @@ namespace das {
             } else if ( expr->rtti_isSwizzle() ) {
                 auto swiz = (ExprSwizzle *) expr;
                 swiz->write = true;
-                propagateWrite(swiz->value);
+                propagateWrite(swiz->value, viaCopyOrMove);
             } else if ( expr->rtti_isAt() || expr->rtti_isSafeAt() ) {
                 auto at = (ExprAt *) expr;
                 at->write = true;
-                propagateWrite(at->subexpr);
+                propagateWrite(at->subexpr, viaCopyOrMove);
                 if ( func && at->subexpr->type && at->subexpr->type->isPointer() ) func->sideEffectFlags |= uint32_t(SideEffects::modifyExternal);
             } else if ( expr->rtti_isOp3() ) {
                 auto op3 = (ExprOp3 *) expr;
-                propagateWrite(op3->left);
-                propagateWrite(op3->right);
+                propagateWrite(op3->left, viaCopyOrMove);
+                propagateWrite(op3->right, viaCopyOrMove);
             } else if ( expr->rtti_isNullCoalescing() ) {
                 auto nc = (ExprNullCoalescing *) expr;
-                propagateWrite(nc->subexpr);
-                propagateWrite(nc->defaultValue);
+                propagateWrite(nc->subexpr, viaCopyOrMove);
+                propagateWrite(nc->defaultValue, viaCopyOrMove);
             } else if ( expr->rtti_isCast() ) {
                 auto ca = (ExprCast *) expr;
-                propagateWrite(ca->subexpr);
+                propagateWrite(ca->subexpr, viaCopyOrMove);
             } else if ( expr->rtti_isRef2Ptr() ) {
                 auto rr = (ExprRef2Ptr *)expr;
-                propagateWrite(rr->subexpr);
+                propagateWrite(rr->subexpr, viaCopyOrMove);
             } else if ( expr->rtti_isPtr2Ref() ) {
                 auto rr = (ExprPtr2Ref *)expr;
-                propagateWrite(rr->subexpr);
+                propagateWrite(rr->subexpr, viaCopyOrMove);
                 if ( func ) func->sideEffectFlags |= uint32_t(SideEffects::modifyExternal);
             } else if ( expr->rtti_isR2V() ) {
                 auto rr = (ExprRef2Value *)expr;
-                propagateWrite(rr->subexpr);
+                propagateWrite(rr->subexpr, viaCopyOrMove);
             } else if ( expr->rtti_isCallFunc() ) {
                 auto call = (ExprCallFunc *) expr;
+                if ( viaCopyOrMove ) call->write = true;
                 // firstArgReturnType (pointer arithmetic: i_das_ptr_add/sub/etc) returns a
                 // pointer aliasing arguments[0]'s pointee, so a write through the result is a
                 // write through arguments[0]. Without this the write is lost across an
                 // offset-pointer helper call and the caller is wrongly judged pure (issue #3321)
                 if ( call->func && (call->func->propertyFunction || call->func->isCustomProperty
                                     || call->func->firstArgReturnType) ) {
-                    propagateWrite(call->arguments[0]);
+                    propagateWrite(call->arguments[0], viaCopyOrMove);
                 }
             } else if ( expr->rtti_isUnsafe() ) {
-                propagateWrite(((ExprUnsafe *) expr)->body);
-            }
-        }
-        void propagateWriteViaCopyOrMove ( Expression * expr ) {
-            if ( expr->rtti_isVar() ) {
-                auto var = (ExprVar *) expr;
-                var->write = true;
-                if ( var->variable->loop_source ) {
-                    propagateWrite(var->variable->loop_source);    /// this went to variable, we done via copy or move
-                }
-                propagateWriteThroughPointerAlias(var);
-            } else if ( expr->rtti_isField() || expr->rtti_isSafeField()
-                       || expr->rtti_isAsVariant() || expr->rtti_isSafeAsVariant() ) {
-                auto field = (ExprField *) expr;
-                //if ( !field->value->type->isPointer() ) {
-                    field->write = true;
-                    propagateWriteViaCopyOrMove(field->value);
-                //} else {
-                //    propagateRead(field->value);
-                //}
-                if ( func && field->value->type->isPointer() ) func->sideEffectFlags |= uint32_t(SideEffects::modifyExternal);
-            } else if ( expr->rtti_isSwizzle() ) {
-                auto swiz = (ExprSwizzle *) expr;
-                swiz->write = true;
-                propagateWriteViaCopyOrMove(swiz->value);
-            } else if ( expr->rtti_isAt() || expr->rtti_isSafeAt() ) {
-                auto at = (ExprAt *) expr;
-                at->write = true;
-                propagateWriteViaCopyOrMove(at->subexpr);
-                if ( func && at->subexpr->type && at->subexpr->type->isPointer() ) func->sideEffectFlags |= uint32_t(SideEffects::modifyExternal);
-            } else if ( expr->rtti_isOp3() ) {
-                auto op3 = (ExprOp3 *) expr;
-                propagateWriteViaCopyOrMove(op3->left);
-                propagateWriteViaCopyOrMove(op3->right);
-            } else if ( expr->rtti_isNullCoalescing() ) {
-                auto nc = (ExprNullCoalescing *) expr;
-                propagateWriteViaCopyOrMove(nc->subexpr);
-                propagateWriteViaCopyOrMove(nc->defaultValue);
-            } else if ( expr->rtti_isCast() ) {
-                auto ca = (ExprCast *) expr;
-                propagateWriteViaCopyOrMove(ca->subexpr);
-            } else if ( expr->rtti_isRef2Ptr() ) {
-                auto rr = (ExprRef2Ptr *)expr;
-                propagateWriteViaCopyOrMove(rr->subexpr);
-            } else if ( expr->rtti_isPtr2Ref() ) {
-                auto rr = (ExprPtr2Ref *)expr;
-                propagateWriteViaCopyOrMove(rr->subexpr);
-                if ( func ) func->sideEffectFlags |= uint32_t(SideEffects::modifyExternal);
-            } else if ( expr->rtti_isR2V() ) {
-                auto rr = (ExprRef2Value *)expr;
-                propagateWriteViaCopyOrMove(rr->subexpr);
-            } else if ( expr->rtti_isCallFunc() ) {
-                auto call = (ExprCallFunc *) expr;
-                call->write = true;
-                if ( call->func && (call->func->propertyFunction || call->func->isCustomProperty
-                                    || call->func->firstArgReturnType) ) {
-                    propagateWriteViaCopyOrMove(call->arguments[0]);
-                }
-            } else if ( expr->rtti_isUnsafe() ) {
-                propagateWriteViaCopyOrMove(((ExprUnsafe *) expr)->body);
+                propagateWrite(((ExprUnsafe *) expr)->body, viaCopyOrMove);
             }
         }
         // informational: argument appeared in a mutable-ref slot. peels the same shapes as
@@ -819,13 +762,13 @@ namespace das {
     // ExprMove
         virtual void preVisit ( ExprMove * expr ) override {
             Visitor::preVisit(expr);
-            propagateWriteViaCopyOrMove(expr->left);
+            propagateWrite(expr->left, true);
             propagateWrite(expr->right);
         }
     // ExprCopy
         virtual void preVisit ( ExprCopy * expr ) override {
             Visitor::preVisit(expr);
-            propagateWriteViaCopyOrMove(expr->left);
+            propagateWrite(expr->left, true);
             propagateRead(expr->right);
             markPassMutablePointerSink(expr->left->type, expr->right);
         }

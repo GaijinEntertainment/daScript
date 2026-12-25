@@ -203,6 +203,18 @@ namespace das {
         return hb.getHash();
     }
 
+    static AnnotationList cloneAnnotationList ( const AnnotationList & list ) {
+        AnnotationList clist;
+        for ( auto & ann : list ) {
+            auto decl = new AnnotationDeclaration();
+            decl->annotation = ann->annotation;
+            decl->arguments = ann->arguments;
+            decl->at = ann->at;
+            clist.push_back(decl);
+        }
+        return clist;
+    }
+
     StructurePtr Structure::clone() const {
         auto cs = new Structure(name);
         cs->fields.reserve(fields.size());
@@ -713,18 +725,6 @@ namespace das {
     }
 
     // function
-
-    AnnotationList cloneAnnotationList ( const AnnotationList & list ) {
-        AnnotationList clist;
-        for ( auto & ann : list ) {
-            auto decl = new AnnotationDeclaration();
-            decl->annotation = ann->annotation;
-            decl->arguments = ann->arguments;
-            decl->at = ann->at;
-            clist.push_back(decl);
-        }
-        return clist;
-    }
 
     FunctionPtr Function::clone() const {
         auto cfun = new Function();

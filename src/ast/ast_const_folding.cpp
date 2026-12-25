@@ -2,6 +2,7 @@
 
 #include "daScript/ast/ast.h"
 #include "daScript/ast/ast_visitor.h"
+#include "ast_folding.h"
 #include "daScript/ast/ast_generate.h"
 #include "ast_generate_typed.h"
 #include "daScript/ast/ast_simulate.h"
@@ -1841,6 +1842,26 @@ namespace das {
             return Visitor::visit(expr);
         }
     };
+
+    // FoldingVisitor takes its program from preVisitProgram, which never runs on a visitor
+    // built to answer one question.
+    class DemandConstExpr : public FoldingVisitor {
+    public:
+        DemandConstExpr ( const ProgramPtr & prog ) : FoldingVisitor(prog) {
+            program = prog.get();
+            demandFoldConstInit = true;
+            recordConstAccess = false;
+        }
+        using FoldingVisitor::foldConstInit;
+    };
+
+    // The answer is the caller's own node: the fold can answer with one out of the tree
+    // it was handed.
+    ExpressionPtr demandConstExpr ( const ProgramPtr & prog, ExpressionPtr expr ) {
+        DemandConstExpr folder(prog);
+        auto cexpr = folder.foldConstInit(expr);
+        return cexpr ? cexpr->clone() : nullptr;
+    }
 
     // program
 
