@@ -26,6 +26,7 @@ struct ImageKind {
     home : string
     version : uint64
     slab : uint64 = ~0ul                //!< the most bytes of one buffer of a card's: planes are laid out for buffers of it
+    beside : string                     //!< the file whose planes the image has beside the source's, "" = none
 }
 
 struct ImageLayout {
@@ -42,11 +43,15 @@ def image_line(at : uint64) : uint64 => (at + IMAGE_LINE - 1ul) / IMAGE_LINE * I
 
 //! the image beside `source`. Its name does not start with the whole of `source`'s: the engine of dasLLAMA removes images of
 //! that shape it cannot read
-def image_path(source : string; kind : ImageKind) : string =>
-    "{source |> ends_with(".gguf") ? slice(source, 0, length(source) - 5) : source}.{kind.family}-{kind.home}.dlim"
+def image_path(source : string; kind : ImageKind) : string {
+    let beside = empty(kind.beside) ? "" : "-{trim_suffix(base_name(kind.beside), ".gguf")}"
+    return "{trim_suffix(source, ".gguf")}.{kind.family}-{kind.home}{beside}.dlim"
+}
 
-def private image_head(source : string; kind : ImageKind; lay : ImageLayout) : array<uint64> =>
-    <- [MAGIC, lay.version, kind.version, image_source_stamp(source), lay.bytes]
+def private image_head(source : string; kind : ImageKind; lay : ImageLayout) : array<uint64> {
+    let stamp = image_source_stamp(source)
+    return <- [MAGIC, lay.version, kind.version, empty(kind.beside) ? stamp : hash_combine64(stamp, image_source_stamp(kind.beside)), lay.bytes]
+}
 
 //! the image beside `source` was baked from it, whole, by this layout
 def layout_stands(lay : ImageLayout; source : string; kind : ImageKind) : bool {

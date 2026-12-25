@@ -9,6 +9,7 @@ require dasllama/dasllama_gguf
 require dasllama/dasllama_kqformat public
 require daslib/array_boost   // nolint:STYLE030 - temp_array, a generic the rule does not count
 require daslib/fio
+require daslib/rtti   // this_context
 require daslib/strings_boost
 
 //! A GGUF mapped, its tensors taken by name and shape: what a model family's file reader is made of. No device, no model:
@@ -162,12 +163,16 @@ def private starts_as_gguf(base : void?; bytes : uint64) : bool {
     }
 }
 
-//! the file at `path`, every shard of it, mapped into `f` and handed to `body`; "" = `body` refused nothing. A drafting head or a
-//! table that lies beside it in a file of its own is not a shard of it
-def read_gguf(var f : WeightFile; path : string; body : block<(var r : PlaneReader; head : array<uint8>) : void>) : string {
+//! The file at `path`, every shard of it, mapped into `f` and handed to `body`; "" = `body` refused nothing. A drafting head or a
+//! table that lies beside it in a file of its own is not a shard of it: `beside` names the one to read as the last of them, and a
+//! tensor both files have is the first's
+def read_gguf(var f : WeightFile; path, beside : string; body : block<(var r : PlaneReader; head : array<uint8>) : void>) : string {
     var inscope parts <- gguf_parts(path)
     if (!empty(parts.missing)) return "{base_name(path)} is one part of several, and {parts.missing} is missing"
-    let paths & = unsafe(parts.paths)
+    var paths & = unsafe(parts.paths)
+    if (!empty(beside)) {
+        paths |> push(beside)
+    }
     var inscope bases : array<void?>
     var inscope sizes : array<int64>
     f.shards |> reserve(length(paths))
@@ -182,9 +187,18 @@ def read_gguf(var f : WeightFile; path : string; body : block<(var r : PlaneRead
         bases |> push(base)
         sizes |> push(int64(bytes))
     }
-    var inscope r = PlaneReader(meta <- parse_gguf_meta_shards(bases, sizes))
-    unsafe {
-        invoke(body, r, temp_array(reinterpret<uint8?>(bases[0]), sizes[0], type<uint8>))
+    var inscope r = PlaneReader()
+    try {
+        r.meta <- parse_gguf_meta_shards(bases, sizes)
+        unsafe {
+            invoke(body, r, temp_array(reinterpret<uint8?>(bases[0]), sizes[0], type<uint8>))
+        }
+    } recover {
+        let files = empty(beside) ? base_name(path) : "{base_name(path)} with {base_name(beside)}"
+        r.why = "{files} cannot be read, cut short or damaged: {this_context().last_exception |> rtrim}"
     }
     return clone_string(r.why)
 }
+
+def read_gguf(var f : WeightFile; path : string; body : block<(var r : PlaneReader; head : array<uint8>) : void>) : string =>
+    read_gguf(f, path, "", body)

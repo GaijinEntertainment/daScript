@@ -1098,12 +1098,13 @@ def parse_gguf_meta_shards(bases : array<void?>; sizes : array<int64>) : GGUFMet
             m.tensors |> emplace(mk.tensors[i])
         }
         // a head shard carries the nextn count the trunk file dropped (a split conversion writes the
-        // trunk without the head, the head as its own file); shard-0 KVs otherwise rule, so promote it only when absent there
+        // trunk without the head, the head as its own file); shard-0 KVs otherwise rule, so promote it only when absent or 0 there
         unsafe {
             let shard_view = temp_array(reinterpret<uint8?>(bases[k]), sizes[k], type<uint8>)
             let arch = gguf_has(mk, "general.architecture") ? gguf_str(mk, shard_view, "general.architecture") : ""
             let key = "{arch}.nextn_predict_layers"
-            if (!empty(arch) && gguf_has(mk, key) && !gguf_has(m, key)) {
+            let trunk_view = temp_array(reinterpret<uint8?>(bases[0]), sizes[0], type<uint8>)
+            if (!empty(arch) && gguf_has(mk, key) && gguf_int_or(m, trunk_view, key, 0l) == 0l) {
                 m.nextn_sidecar = gguf_int(mk, shard_view, key)
             }
         }
