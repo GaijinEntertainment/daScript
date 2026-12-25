@@ -11,9 +11,8 @@
 # exception config must MATCH the target; host pointer width must match target
 # pointer width (wasm64 => 64-bit host).
 #
-# Authority for these flags is .github/workflows/pages.yml, step
-# "Configure the host", which also turns dasCrypto on for the docs build. Keep
-# the two in lockstep: if that step changes, change this script in the same commit.
+# The site deploy (pages.yml) and the per-PR gate (wasm_build.yml, wasm_cross)
+# both build their host with this script; the deploy adds dasCrypto for the docs.
 #
 # web/CMakeLists.txt only WARNS when the host compiler is not clang ("degraded
 # but builds"). This script refuses instead -- a silent degradation here is the
@@ -25,7 +24,7 @@
 # libc++ host with a libstdc++ one and the corruption returns with no signal.
 #
 # Usage:
-#   web/build_wasm_host.sh [build-dir]
+#   web/build_wasm_host.sh [build-dir [cmake-arg...]]
 #
 # Environment:
 #   HOST_CC / HOST_CXX   compiler to use (default: clang / clang++)
@@ -36,6 +35,7 @@
 set -eu
 
 BUILD_DIR="${1:-build-wasm-host}"
+if [ $# -gt 0 ]; then shift; fi
 HOST_CC="${HOST_CC:-clang}"
 HOST_CXX="${HOST_CXX:-clang++}"
 
@@ -90,6 +90,7 @@ cmake --no-warn-unused-cli -B"./$BUILD_DIR" \
   -DDAS_PUGIXML_DISABLED=OFF \
   -DDAS_LLVM_DISABLED=OFF \
   -DDAS_GLFW_DISABLED=OFF \
+  "$@" \
   -G Ninja
 
 # dasLLVM is what makes this a cross-compile host at all; dasGlfw/dasOpenGL are

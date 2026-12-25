@@ -401,6 +401,9 @@ class WorkflowShapes(unittest.TestCase):
         self.assertEqual(paths[0], paths[1])
         self.assertIn("key: ${{ steps.wasm-cache.outputs.cache-primary-key }}", steps[save[0]])
         self.assertIn("        key: wasm-${{ runner.os }}-${{ hashFiles(", steps[restore[0]])
+        # the scripts that carry the build's flags: unhashed, an edit to one deploys the old wasm
+        for script in ("web/build_wasm_host.sh", "web/build_site_wasm.cmake"):
+            self.assertIn(f"'{script}'", steps[restore[0]])
         self.assertRegex(steps[prune[0]], r"(?m)^        key: wasm-\$\{\{ runner\.os \}\}-$")
         self.assertIn("github.ref == 'refs/heads/master'", steps[prune[0]])
 
