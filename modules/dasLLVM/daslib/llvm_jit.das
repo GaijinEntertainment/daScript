@@ -3230,22 +3230,8 @@ class public LlvmJitVisitor : AstVisitor {
     }
 
     def build_array_index(var data, tidx : LLVMOpaqueValue?; elemType : TypeDeclPtr; name : string; inbounds : bool = true) {
-        var ptr_idx : LLVMOpaqueValue?
-        if (elemType.isVectorType && elemType.vectorDim == 3) {
-            var data_bytes = LLVMBuildPointerCast(g_builder, data, LLVMPointerType(types.t_int8, 0u), "")
-            // nolint:STYLE014
-            // Stride const must match tidx width — Array.size-derived `tail` is i64,
-            // dim-derived tail is i32; an i32 ConstI32 against i64 tidx is a verifier error.
-            // das packs 3-lane elements (12B float3/int3, 6B half3/short3, 3B byte3) while
-            // LLVM GEP on <3 x T> would advance by the padded alloc size — use the das stride.
-            var stride = LLVMConstInt(LLVMTypeOf(tidx), uint64(elemType.sizeOf), 0)
-            var data_idx = LLVMBuildMul(g_builder, tidx, stride, "")
-            ptr_idx = LLVMBuildGEP2(g_builder, types.t_int8, data_bytes, data_idx, "", inbounds)
-            ptr_idx = LLVMBuildPointerCast(g_builder, ptr_idx, LLVMPointerType(type_to_llvm_type(elemType), 0u), name)
-        } else {
-            ptr_idx = LLVMBuildGEP2(g_builder, type_to_llvm_type(elemType), data, tidx, name, inbounds)
-        }
-        return ptr_idx
+        let element = LLVMArrayType(types.t_int8, uint(elemType.sizeOf))
+        return LLVMBuildGEP2(g_builder, element, data, tidx, name, inbounds)
     }
 
     def build_vector_index(var data, tidx : LLVMOpaqueValue?; elemType : TypeDeclPtr; name : string) {
@@ -3310,7 +3296,7 @@ class public LlvmJitVisitor : AstVisitor {
             var at_tab = build_table_at(keyType, tab_ptr, tidx, subExprT.secondType.sizeOf, expr.at)
             var tab = LLVMBuildLoadData2Aligned(g_builder, type_to_llvm_type(expr.subexpr._type), tsrc, expr.subexpr._type.alignOf, "tab")
             var data = LLVMBuildExtractValue(g_builder, tab, uint(JIT_TABLE.DATA), "table.data")
-            var ptr_idx = LLVMBuildGEP2(g_builder, type_to_llvm_type(expr._type), data, at_tab, "table_at")
+            var ptr_idx = build_array_index(data, at_tab, subExprT.secondType, "table_at")
             if (expr.atFlags.r2v) {
                 var at_r2v = LLVMBuildLoadData2Aligned(g_builder, type_to_llvm_type(expr._type),
                     ptr_idx, expr._type.alignOf, "array_at_r2v")
@@ -3424,7 +3410,7 @@ class public LlvmJitVisitor : AstVisitor {
                     types.ConstI32(-1), "table_found")
                 var subRes = build_select(if_found, resType) {
                     var data = LLVMBuildExtractValue(g_builder, tab, uint(JIT_TABLE.DATA), "table.data")
-                    return LLVMBuildGEP2(g_builder, type_to_llvm_type(etype.secondType), data, at_tab, "table_at")
+                    return build_array_index(data, at_tab, etype.secondType, "table_at")
                 }
                 lpipe() {
                     return LLVMConstNull(resType)
@@ -6262,7 +6248,7 @@ class public LlvmJitVisitor : AstVisitor {
             var tab_ty = expr.arguments[0]._type.isPointer ? expr.arguments[0]._type.firstType : expr.arguments[0]._type
             var tab = LLVMBuildLoadData2Aligned(g_builder, type_to_llvm_type(tab_ty), tsrc, tab_ty.alignOf, "tab")
             var data = LLVMBuildExtractValue(g_builder, tab, uint(JIT_TABLE.DATA), "table.data")
-            return LLVMBuildGEP2(g_builder, type_to_llvm_type(subExprT.secondType), data, at_tab, "table_at")
+            return build_array_index(data, at_tab, subExprT.secondType, "table_at")
         }
         lpipe() {
             return LLVMConstPointerNull(resType)
