@@ -2965,9 +2965,10 @@ class public CppAot : AstVisitor {
     }
     def override visitExprConstFloat2(var c : ExprConstFloat2?) : ExpressionPtr {
         let val = c.getValue;
-        if (val.x == 0.0f && val.y == 0.0f) {
+        let bits = unsafe(reinterpret<uint2>(val));
+        if (bits.x == 0u && bits.y == 0u) {
             write(*ss, "v_zero()");
-        } elif (val.x == val.y) {
+        } elif (bits.x == bits.y) {
             write(*ss, "v_splats(");
             writeOutFloat(val.x);
             write(*ss, ")");
@@ -2982,9 +2983,10 @@ class public CppAot : AstVisitor {
     }
     def override visitExprConstFloat3(var c : ExprConstFloat3?) : ExpressionPtr {
         let val = c.getValue;
-        if (val.x == 0.0f && val.y == 0.0f && val.z == 0.0f) {
+        let bits = unsafe(reinterpret<uint3>(val));
+        if (bits.x == 0u && bits.y == 0u && bits.z == 0u) {
             write(*ss, "v_zero()");
-        } elif (val.x == val.y && val.x == val.z) {
+        } elif (bits.x == bits.y && bits.x == bits.z) {
             write(*ss, "v_splats(");
             writeOutFloat(val.x);
             write(*ss, ")");
@@ -3001,9 +3003,10 @@ class public CppAot : AstVisitor {
     }
     def override visitExprConstFloat4(var c : ExprConstFloat4?) : ExpressionPtr {
         let val = c.getValue;
-        if (val.x == 0.0f && val.y == 0.0f && val.z == 0.0f && val.w == 0.0f) {
+        let bits = unsafe(reinterpret<uint4>(val));
+        if (bits.x == 0u && bits.y == 0u && bits.z == 0u && bits.w == 0u) {
             write(*ss, "v_zero()");
-        } elif (val.x == val.y && val.x == val.z && val.x == val.w) {
+        } elif (bits.x == bits.y && bits.x == bits.z && bits.x == bits.w) {
             write(*ss, "v_splats(");
             writeOutFloat(val.x);
             write(*ss, ")");

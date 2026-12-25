@@ -442,6 +442,15 @@ def test_smallest_int_constant(t : T?) {
 }
 
 [never_inline, sideeffects]
+def scale_by_negative_zero(v : float2) : float2 => v * float2(-0.0, -0.0)
+
+[test(description = "A negative zero in a vector constant keeps its sign in the AOT C++")]
+def test_negative_zero_vector_constant(t : T?) {
+    let scaled = scale_by_negative_zero(float2(1.0, 1.0))
+    t |> success(1.0 / scaled.x < 0.0)
+}
+
+[never_inline, sideeffects]
 def hash_of_a_built_string(tail : string) : uint64 {
     var text = "abc"
     text += tail
