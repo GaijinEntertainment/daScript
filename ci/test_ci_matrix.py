@@ -310,18 +310,15 @@ class WorkflowShapes(unittest.TestCase):
         start = text.index("\n  build_windows_release_llvm_nightly:\n")
         return text[start:text.index("\n  ####", text.index("    steps:\n", start))]
 
-    def test_the_nightly_takes_the_windows_slot_for_both_llvm_jobs_and_never_for_a_fork(self):
+    def test_both_llvm_nightly_jobs_run_hosted_and_save_the_slot_a_release_restores(self):
         job = self.nightly_llvm_job()
-        self.assertIn("    runs-on: ${{ matrix.self_hosted_label && fromJSON(format('[\"self-hosted\",\"{0}\"]',"
-                      " matrix.self_hosted_label)) || 'windows-latest' }}\n", job)
-        rows = re.search(r"include: >-\n +\$\{\{ fromJSON\(\((.*)\)\n +&& '(.*)'\n +\|\| '(.*)'\) \}\}\n", job)
-        self.assertEqual(rows.group(1), "vars.DASCI_RUNNERS == 'on' && (github.event_name != 'pull_request'"
-                         " || github.event.pull_request.head.repo.full_name == github.repository)")
-        off = {"exceptions": "OFF", "slot": ""}
-        on = {"exceptions": "ON", "slot": "-eh"}
-        box = {"self_hosted_label": "dasci-win"}
-        self.assertEqual(json.loads(rows.group(2)), [dict(off, **box), dict(on, **box)])
-        self.assertEqual(json.loads(rows.group(3)), [off, on])
+        self.assertIn("    runs-on: windows-latest\n", job)
+        self.assertNotIn("self-hosted", job)
+        self.assertEqual(re.findall(r"- exceptions: '(\w+)'\n +slot: '([-\w]*)'\n", job),
+                         [("OFF", ""), ("ON", "-eh")])
+        self.assertIn('SCCACHE_SLOT=sccache-windows-64-Release-llvm"', self.read("release.yml"))
+        save = job.split('name: "Save sccache objects"', 1)[1].split("\n\n", 1)[0]
+        self.assertIn("        key: sccache-windows-64-Release-llvm${{ matrix.slot }}@", save)
 
     def test_the_nightly_seeds_the_linux_slot_exactly_when_its_linux_job_is_off_github(self):
         text = self.read("nightly.yml")
@@ -359,9 +356,7 @@ class WorkflowShapes(unittest.TestCase):
         # holds; a local-slot step on a hosted runner has no DASCI_CACHE to read or write
         routed = {n: self.read(n) for n in sorted(os.listdir(WORKFLOWS))
                   if n.endswith(".yml") and "matrix.self_hosted_label" in self.read(n)}
-        self.assertEqual(sorted(routed), ["build_matrix.yml", "extended_checks.yml", "nightly.yml"])
-        # the one routed job of nightly.yml; its other jobs are hosted and keep their cache steps
-        routed["nightly.yml"] = self.nightly_llvm_job()
+        self.assertEqual(sorted(routed), ["build_matrix.yml", "extended_checks.yml"])
         # bundle_smoke keeps its objects on the runner's disk itself, build_linux_gcc through the action
         bundle = self.read("build.yml").split("\n  bundle_smoke:\n", 1)[1].split("\n  build_linux_gcc:\n", 1)[0]
         with open(os.path.join(os.path.dirname(WORKFLOWS), "actions", "sccache-slot", "action.yml"),
@@ -379,13 +374,10 @@ class WorkflowShapes(unittest.TestCase):
                     self.assertIn("runner.environment != 'self-hosted'", step, (name, step))
                 if "ci/local_slot.sh" in step:
                     self.assertIn("runner.environment == 'self-hosted'", step, (name, step))
-            # the nightly job keeps no slot: its sccache sits in DASCI_CACHE directly
-            if name != "nightly.yml":
-                self.assertIn("ci/local_slot.sh save", text, name)
+            self.assertIn("ci/local_slot.sh save", text, name)
             # vcpkg on the box is the Windows image's own copy, never a slot
             self.assertNotRegex(text, r"local_slot\.sh \w+ vcpkg", name)
-        for name in ("build_matrix.yml", "nightly.yml"):
-            self.assertIn("runner.environment == 'self-hosted' && 'C:/vcpkg'", routed[name], name)
+        self.assertIn("runner.environment == 'self-hosted' && 'C:/vcpkg'", routed["build_matrix.yml"])
 
     def test_the_deploy_keeps_one_wasm_artifact_entry(self):
         steps = re.split(r"\n(?=    - )", self.read("pages.yml").split("\n  placeholders:\n", 1)[0])

@@ -337,18 +337,16 @@ jobs:
     # run still owns the full AOT suite, so do not duplicate that sweep here.
     needs: pre_job
     if: needs.pre_job.outputs.nightly == 'true'
-    runs-on: ${{ matrix.self_hosted_label && fromJSON(format('["self-hosted","{0}"]', matrix.self_hosted_label)) || 'windows-latest' }}
+    runs-on: windows-latest
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        # Both jobs take the box's Windows slots, a pull request's nightly included: a hosted runner
-        # restores a slot the scheduled nightly saved once a day, and every header change on master
-        # since then recompiles nearly the whole tree on its four cores. A fork's pull request stays hosted.
-        include: >-
-          ${{ fromJSON((vars.DASCI_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))
-          && '[{"exceptions":"OFF","slot":"","self_hosted_label":"dasci-win"},{"exceptions":"ON","slot":"-eh","self_hosted_label":"dasci-win"}]'
-          || '[{"exceptions":"OFF","slot":""},{"exceptions":"ON","slot":"-eh"}]') }}
+        include:
+          - exceptions: 'OFF'
+            slot: ''
+          - exceptions: 'ON'
+            slot: '-eh'
     name: build_windows_release_llvm_nightly (exceptions ${{ matrix.exceptions }})
     permissions:
       contents: read
@@ -386,22 +384,18 @@ jobs:
 
     # Restore-only: the PR matrix job above is the single seeder for this key.
     - name: "Restore vcpkg + openssl"
-      if: runner.environment != 'self-hosted'
       uses: actions/cache/restore@v4
       with:
         path: vcpkg
         key: vcpkg-x64-windows-v2
 
     - name: "Install openssl windows"
-      env:
-        # the self-hosted image carries vcpkg and its openssl
-        VCPKG_DIR: ${{ runner.environment == 'self-hosted' && 'C:/vcpkg' || 'vcpkg' }}
       run: |
-        if [ ! -x "$VCPKG_DIR/vcpkg.exe" ] && [ ! -x "$VCPKG_DIR/vcpkg" ]; then
-            git clone https://github.com/microsoft/vcpkg "$VCPKG_DIR" && "$VCPKG_DIR/bootstrap-vcpkg.sh"
+        if [ ! -x vcpkg/vcpkg.exe ] && [ ! -x vcpkg/vcpkg ]; then
+            git clone https://github.com/microsoft/vcpkg vcpkg && vcpkg/bootstrap-vcpkg.sh
         fi
-        "$VCPKG_DIR/vcpkg" install openssl:x64-windows --binarycaching
-        root=$(cd "$VCPKG_DIR" && pwd)
+        vcpkg/vcpkg install openssl:x64-windows --binarycaching
+        root=$(cd vcpkg && pwd)
         echo "VCPKG_ROOT=$root" >> $GITHUB_ENV
         # libhv's own sub-build finds vcpkg's openssl through it; only a hosted image has one to fall back on
         echo "CMAKE_TOOLCHAIN_FILE=$root/scripts/buildsystems/vcpkg.cmake" >> $GITHUB_ENV
@@ -415,15 +409,9 @@ jobs:
       run: |
         echo "SCCACHE_DIR=${{ runner.temp }}/sccache" >> $GITHUB_ENV
         echo "SCCACHE_CACHE_SIZE=2000M" >> $GITHUB_ENV
-        # DASCI_CACHE is the self-hosted runner's own disk; the repository's cache quota does not bound it.
-        if [ -n "${DASCI_CACHE:-}" ]; then
-          echo "SCCACHE_DIR=$DASCI_CACHE/sccache/windows-64-Release-llvm${{ matrix.slot }}" >> $GITHUB_ENV
-          echo "SCCACHE_CACHE_SIZE=50000M" >> $GITHUB_ENV
-        fi
 
     # Its own slot (the matrix's windows Release cell builds LLVM-free, so its objects differ).
     - name: "Restore sccache objects"
-      if: runner.environment != 'self-hosted'
       uses: actions/cache/restore@v4
       with:
         path: ${{ runner.temp }}/sccache
@@ -456,14 +444,14 @@ jobs:
       run: python3 ci/ninja_log_report.py build/.ninja_log
 
     - name: "Save sccache objects"
-      if: ${{ !cancelled() && github.ref == 'refs/heads/master' && runner.environment != 'self-hosted' }}
+      if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
       uses: actions/cache/save@v4
       with:
         path: ${{ runner.temp }}/sccache
         key: sccache-windows-64-Release-llvm${{ matrix.slot }}@${{ github.run_id }}
 
     - name: "Prune older sccache slots"
-      if: ${{ !cancelled() && github.ref == 'refs/heads/master' && runner.environment != 'self-hosted' }}
+      if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
       env:
         GH_TOKEN: ${{ github.token }}
         SCKEY: sccache-windows-64-Release-llvm${{ matrix.slot }}@

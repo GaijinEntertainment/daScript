@@ -99,11 +99,12 @@ saves the GitHub cache entries that forks, releases and the other hosted runs re
 there runs on the runner's Ubuntu 26.04, not on the 24.04 image `release.yml` uses; the master push
 covers 24.04.
 
-Four nightly jobs run on the box, on the cron, on a manual dispatch, and on a nightly that one of
-this repository's own pull requests armed: extended checks linux `all` on `dasci`, and on
-`dasci-win` the windows 64 Release cell and both `build_windows_release_llvm_nightly` jobs, whose
-label is in `nightly.yml`'s own matrix. The box has two `dasci-win` runners, so an armed pull
-request's four Windows jobs (its per-PR cell and these three) run two at a time.
+Two nightly jobs run on the box, on the cron, on a manual dispatch, and on a nightly that one of
+this repository's own pull requests armed: extended checks linux `all` on `dasci`, and the windows
+64 Release cell on `dasci-win`. The box has two `dasci-win` runners, one for each Windows job an
+armed pull request sends there (its per-PR cell and this one). Both
+`build_windows_release_llvm_nightly` jobs are hosted, and the cron saves the entries they and the
+Windows release cell restore.
 
 A job on the box saves no GitHub cache entry. Forks' pull requests restore the linux entry that the
 `all` job would save, so a nightly that no pull request armed also runs a hosted job that compiles,
@@ -239,15 +240,13 @@ the strict-warning compile of the default targets.
 Both configure Ninja in `build/`. `build_windows_relwithdebinfo_nightly` builds RelWithDebInfo
 and its `Test` step runs `run_build_sanitizers`; `build_windows_release_llvm_nightly` builds
 Release and its `Test` step runs `run_build`, retried as `run_build_isolated` when it fails. It is
-a matrix over `DAS_CPP_EXCEPTIONS` (`OFF`, `ON`), both jobs on the self-hosted runner (section
-`Self-hosted runners`); the `ON` job also runs `run_tests_jit_in_memory`
+a matrix over `DAS_CPP_EXCEPTIONS` (`OFF`, `ON`); the `ON` job also runs `run_tests_jit_in_memory`
 (step `Test: in-memory JIT`): JIT code stays in memory and a panic is a C++ throw that unwinds
 through it. That needs Windows to mirror; on Linux and mac the unwinder finds JIT frames on its own.
 
 | CI step | Local mirror | Notes |
 |---|---|---|
 | Test | `cmake --build build --config <type> --target <lane>` | the job's build type and lane target, named above |
-| Compile | `cmake --build build --config Release --target das_build_products tests-cpp-small test_aot_subset` | the `seed` row only |
 | Test: in-memory JIT | `cmake --build build --config Release --target run_tests_jit_in_memory` | exceptions `ON` job only |
 | Build time by target | `python3 ci/ninja_log_report.py build/.ninja_log` | red or green; what it prints is in the build matrix table |
 
