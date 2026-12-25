@@ -63,6 +63,56 @@ def test_queries(t : T?) {
 }
 
 
+[test(description = "a return inside a loop of a query or find_query body leaves that entity, not only the loop, and find_query stops on return true from a loop")]
+def test_return_from_loop_in_query(t : T?) {
+    restart()
+    for (i in range(3)) {
+        create_entity() @(eid, cmp) {
+            cmp |> set("slot", i)
+        }
+    }
+    commit()
+    t |> run("query") @(t : T?) {
+        var steps = 0
+        var ends = 0
+        query() $(var slot : int) {
+            for (step in range(4)) {
+                if (step == slot) {
+                    return
+                }
+                steps ++
+            }
+            ends ++
+        }
+        t |> equal(steps, 3)
+        t |> equal(ends, 0)
+    }
+    t |> run("find_query") @(t : T?) {
+        var visited = 0
+        let missing = find_query() $(slot : int) {
+            visited ++
+            for (step in range(4)) {
+                if (step == slot) {
+                    return false
+                }
+            }
+            return true
+        }
+        t |> success(!missing)
+        t |> equal(visited, 3)
+        visited = 0
+        let found = find_query() $(slot : int) {
+            visited ++
+            while (true) {
+                return slot == slot
+            }
+            return false
+        }
+        t |> success(found)
+        t |> equal(visited, 1)
+    }
+}
+
 [test(description = "a REQUIRE or REQUIRE_NOT contract filters the entities a query sees")]
 def test_contracts(t : T?) {
     restart()
