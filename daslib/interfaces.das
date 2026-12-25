@@ -165,6 +165,27 @@ def private emit_proxy_methods(var st : StructurePtr; var cls : StructurePtr; va
     return true
 }
 
+def private make_proxy_cache(var st, cls : StructurePtr; name : string) : StructurePtr {
+    var cache = new Structure(name := name, at = st.at, _module = st._module)
+    cache.flags.privateStructure = true
+    cache.flags.generated = true
+    cache |> add_structure_field("proxy", qmacro_type(type<$t(cls)?>), default<ExpressionPtr>)
+    cache |> add_structure_field("owner", qmacro_type(type<uint64>), default<ExpressionPtr>)
+    add_structure(st._module, cache)
+    var release = qmacro_function("finalize") $(var self : $t(cache)) {
+        unsafe {
+            if (self.owner == intptr(addr(self))) {
+                delete self.proxy
+            }
+        }
+        self.proxy = null
+        self.owner = 0ul
+    }
+    release.flags.privateFunction = true
+    add_function(st._module, release)
+    return cache
+}
+
 [structure_macro(name="implements")]
 class ImplementsMacro : AstStructureAnnotation {
     //! Generates interface bindings for a struct. Creates a proxy class that delegates interface method calls to the struct's own methods, and adds a ``get`InterfaceName`` method that lazily constructs the proxy. Applied via ``[implements(InterfaceName)]``.
@@ -194,21 +215,23 @@ class ImplementsMacro : AstStructureAnnotation {
             return false
         }
         var iface_ptr = qmacro_type(type<$t(parent)?>)
-        st |> add_structure_field(iface_var_name, clone_type(iface_ptr), default<ExpressionPtr>)
+        var cache <- make_proxy_cache(st, cls, "_cache_{st.name}_{iface_name}")
+        st |> add_structure_field(iface_var_name, qmacro_type(type<$t(cache)>),
+            default<ExpressionPtr>)
         var fn_get_i = qmacro_method(iface_get_name_func, st) $(var self : $t(st) ==const) : $t(iface_ptr) {
-            if (self.$f(iface_var_name) == null) {
-                self.$f(iface_var_name) = new <$t(cls)>(unsafe(addr(self)))
+            assume cached = self.$f(iface_var_name)
+            let owner = intptr(unsafe(addr(cached)))
+            if (cached.owner != owner) {
+                cached.proxy = new <$t(cls)>(unsafe(addr(self)))
+                cached.owner = owner
             }
-            return self.$f(iface_var_name)
+            return cached.proxy
         }
         add_function(st._module, fn_get_i)
         if (is_const_interface(parent)) {
             var fn_get_i_const = qmacro_method(iface_get_name_func, st) $(self : $t(st) ==const) : $t(iface_ptr) {
                 var pS = unsafe(addr<$t(st)? -const>(self))
-                if (pS.$f(iface_var_name) == null) {
-                    pS.$f(iface_var_name) = new <$t(cls)>(pS)
-                }
-                return pS.$f(iface_var_name)
+                return $c(iface_get_name_func)(*pS)
             }
             add_function(st._module, fn_get_i_const)
         }
