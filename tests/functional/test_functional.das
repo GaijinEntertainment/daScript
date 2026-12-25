@@ -1134,3 +1134,13 @@ def test_flatten(t : T?) {
         t |> equal(qc, 12)
     }
 }
+
+[test(description = "a cycle over nothing ends at once")]
+def test_cycle_of_an_empty_iterator(t : T?) {
+    var nothing : array<int>
+    var rounds = 0
+    for (_ in cycle(unsafe(each(nothing)))) {
+        rounds ++
+    }
+    t |> equal(rounds, 0)
+}
