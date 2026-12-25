@@ -9,6 +9,7 @@ require daslib/rtti   // this_context().last_exception: the meet re-raises a pan
 require dasllama/dasllama_boot_restore
 require dasllama/dasllama_lint public
 require dasllama/dasllama_common
+require dasllama/dasllama_cpu_ffn
 require dasllama/dasllama_moe   // moe_select_core/moe_ffn_core/moe_shexp_gate — the router the MoE blocks drive
 require dasllama/dasllama_attn_prefill   // prefill_attention — the head-threaded prefill the std/dense blocks call
 require dasllama/dasllama_qsa            // qsa_window_keys / qsa_window_attend - an indexer layer's picks
@@ -3683,11 +3684,32 @@ def ffn_dense_decode(t : Model; var s : Session; l : int64) {
     prof_add("act_resid", ts_resid1)
 }
 
-// Fused dense FFN block: ONE team rendezvous runs [w1+w3 rows + act + requant] -> [w2 rows +
-// residual add] as two stages, gate/up rows PAIRED per chunk (requant lands in xq2/xs2, not
-// xq/xs — other stage-0 chunks still read the input quants). Bit-identical to ffn_dense_decode.
 [arch(at="../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-site-scale")]
-def ffn_chain_decode(t : Model; var s : Session; l : int64) { // nolint:STYLE038 — ONE team rendezvous: the two stages and their paired gate/up chunking share hoisted scratch and must not be split across a barrier
+def private chain_plane(t : Model; fmt : KqFmt; woff, d, n : int64) : CpuPlane {
+    var p = CpuPlane(fmt = fmt, d = d, n = n, halves = t.wscale_f16, packed = t.kq_repacked, scale = site_scale(t, fmt, woff))
+    unsafe {
+        if (fmt != KqFmt.q8) {
+            p.quants = kq_plane_q(t, fmt, woff)
+            p.scales = kq_plane_s(t, fmt, woff)
+        } else {
+            p.quants = addr<uint8 const?>(t.qblob[woff])
+            p.scales = t.wscale_f16 ? addr<uint8 const?>(t.qscales16[woff / 32l]) : addr<uint8 const?>(t.qscales[woff / 32l])
+        }
+    }
+    return p
+}
+
+//! layer `l`'s feed-forward step can run in one fork; a post-norm or an output scale then follows in a serial tail
+def fused_ffn_ok(t : Model; l : int64) : bool {
+    return false if (!g_fused_decode || t.quant != QuantMode.q8)
+    let dim = t.config.dim
+    let hidden = layer_hidden(t, l)
+    return one_fork_ffn_ok(chain_plane(t, fmt_at(t.w1_fmt, l), t.w1_offs[l], hidden, dim), chain_plane(t, fmt_at(t.w3_fmt, l), t.w3_offs[l], hidden, dim),
+        chain_plane(t, fmt_at(t.w2_fmt, l), t.w2_offs[l], dim, hidden))
+}
+
+// The dense FFN layer in one fork (`one_fork_ffn_row`). Bit-identical to ffn_dense_decode.
+def ffn_chain_decode(t : Model; var s : Session; l : int64) {
     let c = t.config
     let dim = c.dim
     let hidden = layer_hidden(t, l)   // gemma-4 E2B varies FFN width per layer
@@ -3696,7 +3718,6 @@ def ffn_chain_decode(t : Model; var s : Session; l : int64) { // nolint:STYLE038
     let f2 = fmt_at(t.w2_fmt, l)
     let f3 = fmt_at(t.w3_fmt, l)
     let any_sb = kq_sb(f1) || kq_sb(f2) || kq_sb(f3)
-    let sb2 = kq_sb(f2)
     let ts_norm1 = prof_ticks()
     rms_at(s.xb, t, t.rms_ffn_off + l * dim, s.x, dim)
     // one input quantize per consumed form: q8 and per-32 gate/up read Q8_0, superblock kq gate/up read Q8_K (kq v2)
@@ -3709,146 +3730,22 @@ def ffn_chain_decode(t : Model; var s : Session; l : int64) { // nolint:STYLE038
     prof_add("norm", ts_norm1)
     let ts_chain = prof_ticks()
     trace_tag(TRACE_TAG_FFN_CHAIN)
-    let mmrows = mm_q8q8_rows_fn()
-    let is_gelu = c.ffn_act == FfnAct.gelu
-    let is_oai = c.ffn_act == FfnAct.swiglu_oai
-    let vec = g_act_vec
     // Gemma2/3 post-FFN norm is a whole-vector reduction, so the chain defers the residual add to a serial tail
     let post_norm = c.pre_post_norm
     let out_scale_here = c.layer_out_scale && !has_ple(c)
     let defer_add = post_norm || out_scale_here
-    // stage-0 grain: 32 rows for a q8 or per-32 down-proj; 256 for a superblock kq one (Q8_K quantizes whole superblocks)
-    let grain0 = sb2 ? KQ_SB_ELEMS : KQ_B32_ELEMS
-    let ngrp0 = int(hidden / grain0)
-    let ngrp1 = int(dim / 32l)
-    let n0 = chain_stage_chunks(ngrp0, int(hidden), 2l * dim * hidden)
-    let n1 = chain_stage_chunks(ngrp1, int(dim), hidden * dim)
-    s.chain_stages |> resize(2)
-    s.chain_stages[0] = int3(0, ngrp0, n0)
-    s.chain_stages[1] = int3(0, ngrp1, n1)
-    count_parallel_dispatch(min(n0, ngrp0) + min(n1, ngrp1))
     unsafe {
-        var xp = addr(s.x[0])
-        var xbp = addr(s.xb[0])
-        var gup = addr(s.ffn_gu[0])
-        var xqp = addr(s.xq[0])
-        var xsp = addr(s.xs[0])
-        var xq2p = addr(s.xq2[0])
-        var xs2p = addr(s.xs2[0])
-        let f16w = t.wscale_f16
-        let mmrows16 = mm_q8q8_rows16_fn()
-        // all-kq layers skip the q8 bases — qblob/qscales can be EMPTY on an all-K-quant file
-        let has_q8w = f1 == KqFmt.q8 || f2 == KqFmt.q8 || f3 == KqFmt.q8
-        let wqb = has_q8w ? addr < int8 const? >(t.qblob[0]) : null
-        let w1o = t.w1_offs[l]
-        let w3o = t.w3_offs[l]
-        let w2o = t.w2_offs[l]
-        var ws1 : float const? = null
-        var ws3 : float const? = null
-        var ws2 : float const? = null
-        var ws116 : uint16 const? = null
-        var ws316 : uint16 const? = null
-        var ws216 : uint16 const? = null
-        if (f16w && has_q8w) {
-            let wsb16 = addr < uint16 const? >(t.qscales16[0])
-            ws116 = wsb16 + w1o / 32l
-            ws316 = wsb16 + w3o / 32l
-            ws216 = wsb16 + w2o / 32l
-        } elif (has_q8w) {
-            let wsb = addr < float const? >(t.qscales[0])
-            ws1 = wsb + w1o / 32l
-            ws3 = wsb + w3o / 32l
-            ws2 = wsb + w2o / 32l
-        }
-        let wp1 = wqb + w1o
-        let wp3 = wqb + w3o
-        let wp2 = wqb + w2o
-        // kq-tagged weights: plane bases + rows cores + the Q8_K activation image (kq v2); q8 rows cores keep Q8_0
-        let kxqp : int8? = any_sb ? addr(s.kxq[0]) : null
-        let kxsp : float? = any_sb ? addr(s.kxs[0]) : null
-        let kxbsp : int? = any_sb ? addr(s.kxbs[0]) : null
-        let a1 = chain_acts(f1, kxqp, kxsp, kxbsp, xqp, xsp)
-        let a3 = chain_acts(f3, kxqp, kxsp, kxbsp, xqp, xsp)
-        var xbs2w : int? = sb2 ? addr(s.xbs2[0]) : null
-        let kqp1 = kq_plane_q(t, f1, w1o)
-        let ksp1 = kq_plane_s(t, f1, w1o)
-        let rows1 = kq_rows_for(f1)
-        let kqp3 = kq_plane_q(t, f3, w3o)
-        let ksp3 = kq_plane_s(t, f3, w3o)
-        let rows3 = kq_rows_for(f3)
-        let kqp2 = kq_plane_q(t, f2, w2o)
-        let ksp2 = kq_plane_s(t, f2, w2o)
-        let rows2 = kq_rows_for(f2)
-        let sc1 = site_scale(t, f1, w1o)
-        let sc3 = site_scale(t, f3, w3o)
-        let sc2 = site_scale(t, f2, w2o)
-        team_parallel_stages(s.chain_stages) <| @(stage : int; jb : int; je : int) {   // nolint:PERF026 — dispatch-API lambda capture, see attention_chain_decode
-            unsafe {
-                let grain = stage == 0 ? grain0 : 32l
-                let r0 = int64(jb) * grain
-                let r1 = int64(je) * grain
-                if (stage == 0) {
-                    // paired gate/up rows, then act + requant on exactly these rows
-                    if (f1 != KqFmt.q8) {
-                        invoke(rows1, gup, kqp1, ksp1, a1.xq, a1.xs, a1.xbs, dim, r0, r1)
-                        if (sc1 != 1.0) {
-                            scale_inplace(gup + r0, sc1, r1 - r0)
-                        }
-                    } elif (f16w) {
-                        invoke(mmrows16, gup, wp1, ws116, xqp, xsp, dim, r0, r1)
-                    } else {
-                        invoke(mmrows, gup, wp1, ws1, xqp, xsp, dim, r0, r1)
-                    }
-                    if (f3 != KqFmt.q8) {
-                        invoke(rows3, gup + hidden, kqp3, ksp3, a3.xq, a3.xs, a3.xbs, dim, r0, r1)
-                        if (sc3 != 1.0) {
-                            scale_inplace(gup + hidden + r0, sc3, r1 - r0)
-                        }
-                    } elif (f16w) {
-                        invoke(mmrows16, gup + hidden, wp3, ws316, xqp, xsp, dim, r0, r1)
-                    } else {
-                        invoke(mmrows, gup + hidden, wp3, ws3, xqp, xsp, dim, r0, r1)
-                    }
-                    if (vec) {
-                        if (is_gelu) {
-                            geglu4(gup + r0, gup + hidden + r0, r1 - r0)
-                        } elif (is_oai) {
-                            swiglu_oai4(gup + r0, gup + hidden + r0, r1 - r0)
-                        } else {
-                            swiglu4(gup + r0, gup + hidden + r0, r1 - r0)
-                        }
-                    } else {
-                        if (is_gelu) {
-                            geglu(gup + r0, gup + hidden + r0, r1 - r0)
-                        } elif (is_oai) {
-                            swiglu_oai(gup + r0, gup + hidden + r0, r1 - r0)
-                        } else {
-                            swiglu(gup + r0, gup + hidden + r0, r1 - r0)
-                        }
-                    }
-                    if (sb2) {   // superblock kq down-proj: Q8_K requant, whole superblocks (grain 256)
-                        quantize_q8_k_into_ptr(gup + r0, r1 - r0, xq2p, xs2p, xbs2w, r0, r0 / 256l, r0 / 16l)
-                    } else {
-                        quantize_q8_0_into_ptr(gup + r0, r1 - r0, xq2p, xs2p, r0, r0 / 32l)
-                    }
-                } else {
-                    // down-projection rows + residual add (post-norm/layer_out_scale arches defer the add)
-                    if (f2 != KqFmt.q8) {
-                        invoke(rows2, xbp, kqp2, ksp2, xq2p, xs2p, xbs2w, hidden, r0, r1)
-                        if (sc2 != 1.0) {
-                            scale_inplace(xbp + r0, sc2, r1 - r0)
-                        }
-                    } elif (f16w) {
-                        invoke(mmrows16, xbp, wp2, ws216, xq2p, xs2p, hidden, r0, r1)
-                    } else {
-                        invoke(mmrows, xbp, wp2, ws2, xq2p, xs2p, hidden, r0, r1)
-                    }
-                    if (!defer_add) {
-                        add_inplace(xp + r0, xbp + r0, r1 - r0)
-                    }
-                }
-            }
-        }
+        var f = GatedFfn(gate = chain_plane(t, f1, t.w1_offs[l], hidden, dim), up = chain_plane(t, f3, t.w3_offs[l], hidden, dim),
+            down = chain_plane(t, f2, t.w2_offs[l], dim, hidden), act = c.ffn_act, vec = g_act_vec,
+            gate_up = addr(s.ffn_gu[0]), quants = addr(s.xq2[0]), scales = addr(s.xs2[0]), sums = kq_sb(f2) ? addr(s.xbs2[0]) : null)
+        let kxqp : int8 const? = any_sb ? addr<int8 const?>(s.kxq[0]) : null
+        let kxsp : float const? = any_sb ? addr<float const?>(s.kxs[0]) : null
+        let kxbsp : int const? = any_sb ? addr<int const?>(s.kxbs[0]) : null
+        let xqp = addr<int8 const?>(s.xq[0])
+        let xsp = addr<float const?>(s.xs[0])
+        s.chain_stages |> resize(2)
+        one_fork_ffn_row(f, chain_acts(f1, kxqp, kxsp, kxbsp, xqp, xsp), chain_acts(f3, kxqp, kxsp, kxbsp, xqp, xsp),
+            addr(s.xb[0]), defer_add ? null : addr(s.x[0]), s.chain_stages)
     }
     prof_add("ffn_chain", ts_chain)
     if (defer_add) {  // same serial tail as the un-fused path (dim-sized, microseconds), bit-identical order
