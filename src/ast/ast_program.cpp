@@ -28,7 +28,8 @@ namespace das {
     }
 
     int Program::getContextStackSize() const {
-        return options.getIntOption("stack", policies.stack);
+        const int size = options.getIntOption("stack", policies.stack);
+        return size > 0 ? size : 16 * 1024;
     }
 
     vector<EnumerationPtr> Program::findEnum ( const string & name ) const {
