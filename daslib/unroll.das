@@ -12,6 +12,7 @@ module unroll shared private
 
 require daslib/ast
 require daslib/rtti
+require daslib/ast_block_to_loop
 require daslib/ast_boost
 require daslib/templates_boost
 
@@ -31,8 +32,8 @@ class UnrollMacro : AstFunctionAnnotation {
             if (blk.list |> length == 1 && blk.list[0] is ExprFor) return <- clone_expression(blk.list[0])
         }
         assert(call.arguments[0] is ExprMakeBlock)
-        let mblk = unsafe(reinterpret<ExprMakeBlock?>(call.arguments[0]))
-        let blk = unsafe(reinterpret<ExprBlock?>(mblk._block))
+        var mblk = unsafe(reinterpret<ExprMakeBlock?>(call.arguments[0]))
+        var blk = unsafe(reinterpret<ExprBlock?>(mblk._block))
         if (!empty(blk.finalList)) {
             errors := "not expecting finally section in the unroll"
             return null
@@ -41,13 +42,14 @@ class UnrollMacro : AstFunctionAnnotation {
             errors := "expecting unroll <| for ..."
             return null
         }
-        let efor = unsafe(reinterpret<ExprFor?>(blk.list[0]))
+        var efor = unsafe(reinterpret<ExprFor?>(blk.list[0]))
         if (!(efor.sources[0] is ExprConstRange)) {
             errors := "can only unroll for loop with range"
             return null
         }
         let euc = efor.sources[0] as ExprConstRange
         let van = "{efor.iterators[0]}"
+        convert_block_to_loop(efor.body, false, false, false)
         var nblk = new ExprBlock(at = call.at)
         for (i in euc.value) {
             {
