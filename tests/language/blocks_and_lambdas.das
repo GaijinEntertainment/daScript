@@ -711,3 +711,35 @@ def test_comprehension_reads_block_argument(t : T?) {
     t |> equal(comprehension_total(), 6)
     t |> equal(comprehension_default_length(), 3)
 }
+
+[test(description = "an argument of a lambda, a local function or a block hides an outer local, tuple name or assume with its name, and a local declared inside hides the argument")]
+def test_argument_hides_outer_name(t : T?) {
+    t |> run("constant local") @(t : T?) {
+        let x = 100
+        let fn = @@(x : int) : int => x + 1
+        let lam <- @(x : int) : int => x + 2
+        t |> equal(invoke(fn, 1), 2)
+        t |> equal(invoke(lam, 1), 3)
+        t |> equal(x, 100)
+    }
+    t |> run("tuple name and assume") @(t : T?) {
+        let pair = (100, 200)
+        let (first, second) = pair
+        assume third = pair._1
+        with_count() $(first) {
+            t |> equal(first, 3)
+        }
+        with_count() $(third) {
+            t |> equal(third, 3)
+        }
+        t |> equal(first + second + third, 500)
+    }
+    t |> run("names declared inside") @(t : T?) {
+        with_count() $(x) {
+            let y = x + 1
+            with_count() $(z) {
+                t |> equal(x + y + z, 10)
+            }
+        }
+    }
+}
