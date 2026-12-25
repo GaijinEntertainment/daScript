@@ -3288,7 +3288,7 @@ namespace das
             if ( forBody.total==0 && forBody.totalFinal==0 && forBody.totalLabels==0 ) {
                 bool pureSources = true;
                 for ( auto & src : expr->sources ) {
-                    if ( !src->noSideEffects ) { pureSources = false; break; }
+                    if ( !droppable(src) ) { pureSources = false; break; }
                 }
                 if ( pureSources ) {
                     setE(expr, nullptr);

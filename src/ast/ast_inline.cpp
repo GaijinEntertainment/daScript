@@ -156,6 +156,15 @@ namespace das {
             Variable *                      readFirst = nullptr;
         };
 
+        bool evaluationMayRaise ( const Expression * root ) {
+            bool raises = false;
+            lookupExpressions(root, [&]( const Expression * expr ) {
+                raises = raises || nodeRaises(const_cast<Expression *>(expr))
+                    || (expr->rtti_isCallFunc() && !callCompletes(static_cast<const ExprCallFunc *>(expr)->func));
+            });
+            return raises;
+        }
+
         class ParamReadScan : public ConstVisitor {
         public:
             ParamReadScan ( const vector<VariablePtr> & paramVars, ParamReadStats & into ) : stats(into) {
@@ -1456,6 +1465,17 @@ namespace das {
                 return sub;
             }
             return SitePosition::NotFound;
+        }
+
+        bool returnAlwaysReads ( ExprBlock * body, Variable * param ) {
+            auto ret = soleReturn(body);
+            if ( !ret || !ret->subexpr ) return false;
+            Expression * read = nullptr;
+            lookupExpressions(ret->subexpr, [&]( const Expression * expr ) {
+                if ( expr->rtti_isVar() && static_cast<const ExprVar *>(expr)->variable==param ) read = const_cast<Expression *>(expr);
+            });
+            PathScan scan;
+            return read && findPath(ret->subexpr, read, scan)==SitePosition::Eager;
         }
 
         bool readsWhatCallWrites ( Expression * e, Expression * call ) {
@@ -2824,7 +2844,9 @@ namespace das {
                     bool needsStorage = (stats.readAsRefArg.find(param)!=stats.readAsRefArg.end() && !(arg->type && arg->type->ref))
                         || (stats.readAsPlace.find(param)!=stats.readAsPlace.end() && !takesValue && !(arg->type && arg->type->isRef()));
                     bool movable = stats.readFirst==param || isReorderSafe(arg, quietBeforeRead && !effectsAfter[ai]);
-                    if ( reads<=1 && !underLoop && movable && !canCalleeInvalidate
+                    bool raiseSurvives = stats.readFirst==param || !evaluationMayRaise(arg)
+                        || (writeFree && !effectsAfter[ai] && returnAlwaysReads(in.body, param));
+                    if ( reads<=1 && !underLoop && movable && raiseSurvives && !canCalleeInvalidate
                             && !needScope && !needsStorage ) {
                         sub.substitute = arg;
                     } else {
