@@ -89,3 +89,31 @@ def test_real_fft(t : T?) {
         }
     }
 }
+
+[test(description = "a real transform refuses a length that is not a power of two and leaves the output empty")]
+def test_real_transform_of_a_bad_length(t : T?) {
+    for (count in [0, 3, 5, 6]) {
+        var inscope signal : array<float>
+        signal |> resize(count)
+        var inscope spectrum : array<float2>
+        fft_real_forward(signal, spectrum)
+        t |> equal(length(spectrum), 0, "forward, {count}")
+    }
+    for (count in [0, 1, 4, 6]) {
+        var inscope spectrum : array<float2>
+        spectrum |> resize(count)
+        var inscope signal : array<float>
+        fft_real_inverse(spectrum, signal)
+        t |> equal(length(signal), 0, "inverse, {count}")
+    }
+}
+
+[test(description = "a real inverse transform of two frequencies sizes its output")]
+def test_real_inverse_of_two_frequencies(t : T?) {
+    let signal <- [1.0, 2.0]
+    var spectrum : array<float2>
+    fft_real_forward(signal, spectrum)
+    var back : array<float>
+    fft_real_inverse(spectrum, back)
+    t |> equal(length(back), 2)
+}
