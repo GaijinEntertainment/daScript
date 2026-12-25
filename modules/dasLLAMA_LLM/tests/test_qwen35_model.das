@@ -6,8 +6,10 @@ require dastest/testing_boost public
 require dasllama/dasllama
 require dasllama/dasllama_sampler   // sel_served
 require dasllama_llm/dasllama_llm
+require dasllama_llm/dasllama_slots   // held
 require qwen35/qwen35
 require qwen35/qwen35_file
+require qwen35/qwen35_cpu
 require ?cuda dasllama/dasllama_cuda_common
 require ?cuda qwen35/qwen35_cuda
 require ?cuda qwen35/qwen35_card
@@ -20,8 +22,8 @@ require strings
 require daslib/jobque_boost
 require math
 
-// Qwen3.5 0.8B on this box's GPU, driven the way the scheduler drives it, on each of its homes this box has. Runs when this family's
-// folder changes; a box without the files or without a GPU the family serves skips it.
+// Qwen3.5 0.8B driven the way the scheduler drives it, on each of its homes this box has. Runs when this family's folder changes; a
+// box without the files skips it.
 
 let private MODELS = empty(get_env_variable("DASLLAMA_MODELS_DIR")) ? "/Users/borisbatkin/Work/llama.cpp/models" : get_env_variable("DASLLAMA_MODELS_DIR")
 let private FILES = ["Qwen3.5-0.8B-Q8_0.gguf", "Qwen3.5-0.8B-Q4_K_M.gguf"]
@@ -85,9 +87,10 @@ def private replies(var m : LlmModel?; prompts : array<array<int64>>; steps, win
 
 let private EIGHT = LlmSettings(ctx = 4096l, streams = 8l)
 
-//! the homes of this build that have a card here
+//! the homes of this build this box can serve: the CPU, and each that has a card here
 def private homes_here : array<string> {
     var all : array<string>
+    all |> push("cpu")
     static_if (typeinfo builtin_module_exists(das_metal)) {
         all |> push("metal")
     }
@@ -107,11 +110,11 @@ def private homes_here : array<string> {
 def private with_qwen35(t : T?; asked : LlmSettings; blk : block<(var m : LlmModel?) : void>) {
     var family = find_llm_family("qwen35")
     let paths <- [for (f in FILES); path_join(MODELS, f); where stat(path_join(MODELS, f)).is_valid]
-    let homes <- length(paths) < length(FILES) ? array<string>() : homes_here()
-    if (empty(homes)) {
-        t |> skip("needs a GPU the family serves, and {FILES} in {MODELS}")
+    if (length(paths) < length(FILES)) {
+        t |> skip("needs {FILES} in {MODELS}")
         return
     }
+    let homes <- homes_here()
     with_job_que() {
         setup_dasllama_jobque()
         for (home in homes) {
@@ -163,6 +166,47 @@ def test_qwen35_streams_and_windows(t : T?) {
         for (every, other, want, i in sampled, mixed, together, count()) {
             t |> equal(every, want, "stream {i}, all picked by the host")
             t |> equal(other, want, "stream {i}, every other one picked by the host")
+        }
+    }
+}
+
+[test(description = "a prompt read to its end beside another that is not says of its last row what it says alone", timeout = 60)]
+def test_qwen35_ends_beside_one_that_does_not(t : T?) {
+    let path = path_join(MODELS, FILES[0])
+    if (!stat(path).is_valid) {
+        t |> skip("needs {FILES[0]} in {MODELS}")
+        return
+    }
+    with_job_que() {
+        setup_dasllama_jobque()
+        if (!qwen35_cpu_image_ready(path)) {
+            t |> equal(bake_qwen35_cpu(path), "", "baked")
+        }
+        var why = ""
+        var m = load_qwen35_cpu(path, LlmSettings(home = "cpu", ctx = 1024l, streams = 2l), why)
+        t |> equal(why, "", "served")
+        return if (m == null)
+        let words & = unsafe(*(m->text()->words()))
+        let short_one <- encode(words, "The capital of France is")
+        let long_one <- encode(words, TALE)
+        let n = long_length(short_one)
+        t |> success(opens(m, 0l, short_one, true).state == BeginState.ok, "the first stream begins")
+        var inscope alone <- [PrefillAsk(id = 0l, rows = n)]
+        m->prefill(alone)
+        var inscope want := m.book.slots[held(m.book, 0l)].s.logits
+        m->end(0l, StreamEnd())
+        t |> success(opens(m, 1l, long_one, true).state == BeginState.ok && opens(m, 2l, short_one, true).state == BeginState.ok, "two more begin")
+        var inscope beside <- [PrefillAsk(id = 1l, rows = 9l), PrefillAsk(id = 2l, rows = n)]
+        m->prefill(beside)
+        var far, control = 0.0
+        for (x, y, i in m.book.slots[held(m.book, 2l)].s.logits, want, count()) {
+            far = max(far, abs(x - y))
+            control = max(control, abs(x - want[(i + 1) % length(want)]))
+        }
+        t |> success(control > 1.0, "the control: the logits beside are out by {control}")
+        t |> success(far < 0.05, "the logits are out by {far}")
+        unsafe {
+            delete m
         }
     }
 }
@@ -348,6 +392,11 @@ def private reply(var m : LlmModel?; id, rows : int64; n : int) : array<int64> {
 //! prefills `prompt` from row `from` on in stream `id`, a checkpoint after each of `marks`: the server ends a call at each
 def private feed(var m : LlmModel?; id, from : int64; prompt, marks : array<int64>) {
     var at = from
+    if (long_length(marks) <= m->info().keep_inside) {
+        var inscope whole <- [PrefillAsk(id = id, rows = long_length(prompt) - from, keep_at <- [for (x in marks); KeepAt(at = x, opening = x == marks[0]); where x > from])]
+        m->prefill(whole)
+        return
+    }
     for (to in [for (x in marks); x; where x > from]) {
         var inscope asks <- [PrefillAsk(id = id, rows = to - at, keep_at <- [KeepAt(at = to, opening = to == marks[0])])]
         m->prefill(asks)
@@ -482,7 +531,7 @@ def test_qwen35_many_checkpoints(t : T?) {
         let words & = unsafe(*(m->text()->words()))
         var inscope prompt <- told(encode(words, TALE), 0l, 2200l)
         var inscope marks <- [for (i in range64(125l)); 20l + i * 16l]
-        for (k in [3l, 111l, 112l, 124l]) {
+        for (k in m->info().home == "cpu" ? [3l, 124l] : [3l, 111l, 112l, 124l]) {      // memory is not cut into buffers
             var inscope cut <- [for (x, i in prompt, count()); x; where int64(i) < marks[k]]
             cut |> push_from(encode(words, ENDINGS[0], false))
             var inscope ahead <- [for (x in marks); x; where x <= marks[k]]
@@ -579,11 +628,7 @@ def test_qwen35_extra_cache(t : T?) {
 def test_qwen35_refusals(t : T?) {
     var family = find_llm_family("qwen35")
     let homes <- homes_here()
-    if (empty(homes)) {
-        t |> skip("needs a GPU the family serves")
-        return
-    }
-    t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "cpu")), "cpu") >= 0, "a home")
+    t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "abacus")), "abacus") >= 0, "a home")
     for (home in homes) {
         t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, mode = "hybrid")), "hybrid") >= 0, "{home}: a mode")
         t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, drafter = "d.gguf")), "drafter") >= 0, "{home}: a drafter")

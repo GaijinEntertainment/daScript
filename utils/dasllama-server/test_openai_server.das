@@ -2579,6 +2579,17 @@ def test_openai_server_stream_interval(t : T?) {
     delete replies
 }
 
+let TEST_PORT_FAMILY = 18196   // beside 18190-18195
+
+[test(description = "a server started on a model family with no GPU bakes the file, loads it before its own job threads are up, and answers a chat", timeout = 300)]
+def test_openai_server_family_on_cpu(t : T?) {
+    return if (model_missing(t, QWEN35_PATH))
+    with_spawned_server(t, "the family boot", TEST_PORT_FAMILY, ["--model", QWEN35_PATH, "--gpu", "off", "--family", "qwen35"], "streams = 2\n") $(base_url) {
+        let said = chat_usage(base_url, "\{\"messages\":[\{\"role\":\"user\",\"content\":\"What is the capital of France? One word.\"}],\"max_tokens\":12,\"chat_template_kwargs\":\{\"enable_thinking\":false}}")
+        t |> success(find(said.reply, "Paris") >= 0, "it says '{said.reply}'")
+    }
+}
+
 let TEST_PORT_GC = 18230
 let TEST_PORT_GC_STRESS = 18231
 let GC_SAFE_POINT_WAIT_MS = 1500u

@@ -10,6 +10,7 @@ require dasllama/dasllama_rope
 require dasllama/dasllama_tokenizer
 require dasllama/dasllama_weight_file public
 require dasllama_llm/dasllama_llm
+require dasllama_llm/dasllama_mem_plan
 require daslib/strings_boost
 require math
 
@@ -233,6 +234,31 @@ def open_qwen35(path : string; words : bool = true) : Qwen35File {
     }
     return <- f
 }
+
+//! the file at `path`, its deltanets' two gates apart
+def open_split(path : string; words : bool) : Qwen35File {
+    var f <- open_qwen35(path, words)
+    if (empty(f.why)) {
+        split_gates(f)
+    }
+    return <- f
+}
+
+//! the places a state stands in: the slots' own, their checkpoints, the extra cache's
+def state_places(p : MemPlan) : int64 => p.streams * (1l + p.checkpoints) + p.extra_checkpoints
+
+//! the place of a slot's checkpoint, or of its own state (-1); slot -1 is the extra cache: its states alone
+def state_place(p : MemPlan; slot, save : int64) : int64 {
+    return p.streams * (1l + p.checkpoints) + save if (slot < 0l)
+    return save < 0l ? slot : p.streams + slot * p.checkpoints + save
+}
+
+//! row `row` of a slot where every slot's rows stand one after another, `ctx` each, and the extra cache's, slot -1, past them
+def slot_row(p : MemPlan; slot, row : int64) : int64 => (slot < 0l ? p.streams : slot) * p.ctx + row
+
+//! the values of a deltanet's state, and of the rows its convolution reaches back to
+def state_floats(s : Qwen35Shape) : int64 => value_dim(s) * s.state
+def history_floats(s : Qwen35Shape) : int64 => conv_dim(s) * (s.taps - 1l)
 
 //! the rope's rows for positions 0 .. `ctx`: `rope / 2` cosines and sines each
 def rope_rows(f : Qwen35File; ctx : int64; var cosines, sines : array<float>) {

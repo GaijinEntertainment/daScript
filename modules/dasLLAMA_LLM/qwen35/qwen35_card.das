@@ -65,11 +65,11 @@ def part_floats(s : Qwen35Shape; tile_pieces : int64) : int64 => s.heads * max(D
 def row_bytes(s : Qwen35Shape) : uint64 => uint64(kv_dim(s)) * 2ul
 
 //! a deltanet's state in halves
-def layer_state_bytes(s : Qwen35Shape) : uint64 => uint64(value_dim(s)) * uint64(STATE) * 2ul
+def layer_state_bytes(s : Qwen35Shape) : uint64 => uint64(state_floats(s)) * 2ul
 
 //! ... every deltanet's of one place, and their two images of the rows a convolution reaches back to
 def state_bytes(s : Qwen35Shape; f : Qwen35File) : uint64 => uint64(layers_of(f, true)) * layer_state_bytes(s)
-def history_bytes(s : Qwen35Shape; f : Qwen35File) : uint64 => uint64(layers_of(f, true)) * 2ul * uint64(conv_dim(s) * (s.taps - 1l)) * 4ul
+def history_bytes(s : Qwen35Shape; f : Qwen35File) : uint64 => uint64(layers_of(f, true)) * 2ul * uint64(history_floats(s)) * 4ul
 
 let private MOST_VALUE_HEADS = 64l
 let DECAY_AT = 0u                                                       //!< a pass's decay gates, a row of them a row
@@ -96,16 +96,7 @@ def history_start(s : Qwen35Shape; f : Qwen35File) : int64 => round_up(NUMBERS_A
 
 //! the float image `which` of the rows deltanet `nth` of a place keeps for its next convolution starts at
 def history_float(s : Qwen35Shape; f : Qwen35File; place, nth, which : int64) : uint =>
-    uint(history_start(s, f) + ((place * layers_of(f, true) + nth) * 2l + which) * conv_dim(s) * (s.taps - 1l))
-
-//! the places a state stands in: the slots' own, their checkpoints, the extra cache's
-def state_places(p : MemPlan) : int64 => p.streams * (1l + p.checkpoints) + p.extra_checkpoints
-
-//! the place of a slot's checkpoint, or of its own state (-1); slot -1 is the extra cache: its states alone
-def state_place(p : MemPlan; slot, save : int64) : int64 {
-    return p.streams * (1l + p.checkpoints) + save if (slot < 0l)
-    return save < 0l ? slot : p.streams + slot * p.checkpoints + save
-}
+    uint(history_start(s, f) + ((place * layers_of(f, true) + nth) * 2l + which) * history_floats(s))
 
 //! how an attention's Q and K rows are normed and roped, `qrow` and `kvrow` floats from a row to the next
 def rope_args(s : Qwen35Shape; q_norm, k_norm : uint; kvrow, qrow : int64) : GkQknRopeArgs =>
@@ -134,8 +125,7 @@ def plan_card(f : Qwen35File; how : LlmSettings; free, fixed : uint64) : MemPlan
     let place = state_bytes(s, f) + history_bytes(s, f)
     var plan = plan_memory(
         MemCosts(max_ctx = s.max_ctx, token = 2ul * uint64(layers_of(f, false)) * row_bytes(s), stream = place, checkpoint = place, gpu_fixed = fixed),
-        MemAsk(ctx = how.ctx > 0l ? how.ctx : AUTO, streams = how.streams > 0l ? how.streams : AUTO, checkpoints = how.checkpoints,
-            extra_tokens = how.extra_tokens, extra_checkpoints = how.extra_checkpoints),
+        mem_ask(how),
         MemBox(gpu = free, host = free, spared = true))
     // a step's kernel counts the streams' states, and the rows ahead of them, in 32 bits
     let streams = uint64(plan.streams)
@@ -143,15 +133,6 @@ def plan_card(f : Qwen35File; how : LlmSettings; free, fixed : uint64) : MemPlan
         plan.why = "the states of {plan.streams} streams are more than a step's kernel reaches"
     }
     return plan
-}
-
-//! the file at `path`, its deltanets' two gates apart
-def open_split(path : string; words : bool) : Qwen35File {
-    var f <- open_qwen35(path, words)
-    if (empty(f.why)) {
-        split_gates(f)
-    }
-    return <- f
 }
 
 //! the rope's rows: a position's cosines, then its sines

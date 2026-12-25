@@ -296,8 +296,8 @@ def private slot_sizes(f : Qwen35File; ctx, checkpoints : int64) : SlotSizes {
     let s = f.shape
     let deltanets = uint64(layers_of(f, true))
     let plane = uint64(layers_of(f, false)) * uint64(ctx) * uint64(kv_dim(s)) * 2ul
-    let matrices = (deltanets * uint64(value_dim(s)) * uint64(s.state) * 2ul + 255ul) & ~255ul
-    let state = (matrices + deltanets * uint64(conv_dim(s)) * uint64(s.taps - 1l) * 4ul + 255ul) & ~255ul
+    let matrices = (deltanets * uint64(state_floats(s)) * 2ul + 255ul) & ~255ul
+    let state = (matrices + deltanets * uint64(history_floats(s)) * 4ul + 255ul) & ~255ul
     return SlotSizes(plane = plane, matrices = matrices, state = state, slot = 2ul * plane + uint64(2l + checkpoints) * state)
 }
 
@@ -612,7 +612,7 @@ class Qwen35Metal : LlmModel {
         let y & = unsafe(layers[l])
         return DnArgs(cd = uint(conv_dim(s)), dconv = uint(s.taps), npos = uint(rows), kd = uint(s.key_heads * s.state), ds = uint(s.state),
             nvh = uint(s.value_heads), nkh = uint(s.key_heads), di = uint(value_dim(s)), eps = s.eps, qscale = 1.0 / sqrt(float(s.state)),
-            split = split ? 1u : 0u, sslice = uint(y.nth * value_dim(s) * s.state), cslice = uint(y.nth * (s.taps - 1l) * conv_dim(s)),
+            split = split ? 1u : 0u, sslice = uint(y.nth * state_floats(s)), cslice = uint(y.nth * history_floats(s)),
             bstr = uint(gate_rows(s)))
     }
 
@@ -1382,9 +1382,8 @@ def private settle(var m : Qwen35Metal; how : LlmSettings) : string {
     let fixed = file_bytes(m.file.weights) + count.top
     m.plan = plan_memory(
         MemCosts(max_ctx = m.shape.max_ctx, token = 2ul * one.plane, stream = 2ul * one.state, checkpoint = one.state, gpu_fixed = fixed,
-            host_fixed = uint64(m.shape.max_ctx * m.shape.rope) * 4ul),
-        MemAsk(ctx = how.ctx > 0l ? how.ctx : AUTO, streams = how.streams > 0l ? how.streams : AUTO, checkpoints = how.checkpoints,
-            extra_tokens = how.extra_tokens, extra_checkpoints = how.extra_checkpoints),
+            host_token = uint64(m.shape.rope) * 4ul),
+        mem_ask(how),
         MemBox(gpu = min(room, metal_max_buffer_length(m.k.dev) + fixed), host = room, one_memory = true))
     if (!empty(m.plan.why)) return m.plan.why
     m.sizes = slot_sizes(m.file, m.plan.ctx, m.plan.checkpoints)

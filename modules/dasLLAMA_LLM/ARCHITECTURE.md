@@ -22,7 +22,7 @@ below know no family; they stand beside the families, not in the platform, while
 - **`llama/llama_file.das`** - a Llama file mapped and read: shape, weight planes, rope factors, words. No device. The mapping,
   the tensor checks and the image a family is served from are the platform's: `dasllama_weight_file`,
   `dasllama_metal_memory`, `dasllama_metal_weight_image`, `dasllama_cuda_weight_image`,
-  `dasllama_vulkan_weight_image`, each told of planes and never of a layer or a stream.
+  `dasllama_vulkan_weight_image`, `dasllama_cpu_weight_image`, each told of planes and never of a layer or a stream.
 - **`llama/llama_metal.das`** - Llama on Metal: weights read where they are mapped, one K and V buffer for every stream,
   prefill windows over several streams, one batched decode step. A step whose tokens the GPU finds by itself - the best one, or
   the host's own draw from the largest logits - is sent before the one ahead of it is waited for. A prompt starts from any row
@@ -43,6 +43,11 @@ below know no family; they stand beside the families, not in the platform, while
   memory a full window's command is one layer, short enough for its watchdog. A decode step is recorded once for each shape
   of step and sent again. A layer's keys, and its values, are a buffer of their own, so a buffer the card's kernels cannot
   reach whole refuses the plan.
+- **`qwen35/qwen35_cpu.das`** - Qwen3.5 on the CPU, all of it in host memory. A prompt's window, of several streams side by
+  side, and a decode step are one pass: some rows through every layer. A slot has one state, stepped where it lies, and a
+  window leaves up to four of a stream's checkpoints on its way. A last layer that is an attention stores every row's K and
+  V, and goes on with only the rows whose logits are wanted. The plan may use three quarters of the memory that is free at
+  the load.
 - **`qwen35/qwen35.das`** - the family the server finds by name: each call goes to the driver of the home the settings name.
 - **`tests/_fake_llm.das`** - an `LlmModel` whose every token hashes all the tokens its stream was fed, so a lost, repeated or
   crossed token changes the reply. The scheduler's tests and the server's `test_fake_server.das` run on it.
