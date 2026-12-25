@@ -725,7 +725,9 @@ namespace das {
             }
             bool typeFromRight = voidnessDiffers && expr->left->rtti_isNullPtr();
             TypeDecl::clone(expr->type, typeFromRight ? expr->right->type : expr->left->type);
-            expr->type->constant |= (typeFromRight ? expr->left : expr->right)->type->constant;
+            const auto &otherType = (typeFromRight ? expr->left : expr->right)->type;
+            expr->type->constant |= otherType->constant;
+            expr->type->temporary |= otherType->temporary;
             // lets try to fold it
             if (enableInferTimeFolding) {
                 auto ccc = foldedOperand(expr->subexpr);
