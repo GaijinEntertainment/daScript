@@ -3144,7 +3144,9 @@ namespace das {
                     return new ExprConstBool(expr->at, true);
                 }
             } else {
-                auto mtis = program->findTypeInfoMacro(expr->trait);
+                string scope;
+                auto mtis = program->library.findTypeInfoMacro(expr->trait, getSearchModule(scope));
+                if (mtis.empty()) mtis = program->findTypeInfoMacro(expr->trait);
                 if (mtis.size() > 1) {
                     error("typeinfo(" + expr->trait + " ...) too many macros match the trait", "", "",
                           expr->at, CompilationError::ambiguous_typeinfo_macro);

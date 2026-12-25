@@ -3,6 +3,7 @@ require UnitTest
 require math
 require dastest/testing_boost public
 require daslib/contracts
+require _typeinfo_macro_helper
 
 let allow_broken = false
 
@@ -524,4 +525,15 @@ def bound_by_next_argument(x : array<TT>; y : auto(TT)) => typeinfo sizeof(type<
 def test_alias_read_before_its_binding(t : T?) {
     t |> equal(bound_later((1l, 2l)), 8)
     t |> equal(bound_by_next_argument([1l], 2l), 8)
+}
+
+enum private ThreeValues {
+    one
+    two
+    three
+}
+
+[test(description = "a generic uses a typeinfo macro its own module requires when the caller does not require it")]
+def test_typeinfo_macro_of_the_generic_module(t : T?) {
+    t |> equal(count_of_values(ThreeValues.one), 3)
 }
