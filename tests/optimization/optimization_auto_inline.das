@@ -769,6 +769,34 @@ def test_call_chain_splice_stops_at_the_budget(t : T?) {
     t |> success(adds < 40, "{adds} additions spliced into f59: {body}")
 }
 
+def private collecting_source() : string {
+    return build_string() $(w) {
+        w |> write("options gen2\nstruct Named \{\n    name : string\n\}\n")
+        w |> write("[never_inline]\ndef named(n : int) => Named(name = \"named \{n\}\")\n")
+        w |> write("def operator +(a, b : Named) : int => length(a.name) + length(b.name)\n")
+        w |> write("def twice(a, _b : string) : int => length(a) + length(a)\n")
+        w |> write("[never_inline]\ndef sweep \{\n    unsafe(heap_collect(true, false))\n\}\n")
+        w |> write("[never_inline]\ndef late_name(n : int) : string \{\n    sweep()\n")
+        w |> write("    return \"name \{n\}\"\n\}\n")
+        w |> write("[export]\ndef by_call(n : int) : int \{\n")
+        w |> write("    return twice(\"day \{n\}\", late_name(n))\n\}\n")
+        w |> write("[export]\ndef by_invoke(n : int) : int \{\n    let namer = @@late_name\n")
+        w |> write("    sweep()\n    return twice(\"day \{n\}\", invoke(namer, n))\n\}\n")
+        w |> write("[export]\ndef by_operator(n : int) : int \{\n    sweep()\n")
+        w |> write("    return named(n) + named(n + 1)\n\}\n")
+    }
+}
+
+[test(description = "in a function that can collect the heap a call splices when one of its own arguments can collect, through a call or an invoke: the arguments before it need a local the collector sees; an operator whose operands cannot collect stays a call")]
+def test_argument_that_collects(t : T?) {
+    let by_call = compiled_body_of(t, "collecting", collecting_source(), "by_call")
+    t |> success(!has(by_call, "twice("), "an argument calls a collecting function: {by_call}")
+    let by_invoke = compiled_body_of(t, "collecting", collecting_source(), "by_invoke")
+    t |> success(!has(by_invoke, "twice("), "an argument is an invoke: {by_invoke}")
+    let by_operator = compiled_body_of(t, "collecting", collecting_source(), "by_operator")
+    t |> success(has(by_operator, "+ named("), "no operand collects: {by_operator}")
+}
+
 def private while_scope_source() : string {
     return build_string() $(w) {
         w |> write("options gen2\nstruct Box \{\n    v : int\n\}\n")

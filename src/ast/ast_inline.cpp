@@ -754,6 +754,7 @@ namespace das {
         struct AutoInlineCfg {
             bool blockLiterals = false;     // block-literal call sites + invoke-block sites
             bool functions = false;         // heuristic tier over plain calls (auto_inline_functions)
+            bool collectingCaller = false;
             int  budget = 64;               // heuristic node budget (auto_inline_cost)
             int  unrollBudget = 0;
             Module * thisModule = nullptr;  // heuristic tier is same-module-only
@@ -828,18 +829,6 @@ namespace das {
                 && call->arguments[0]->rtti_isMakeArray() ? call : nullptr;
         }
 
-        bool autoEligibleCall ( const ExprCall * call, const AutoInlineCfg & cfg ) {
-            if ( !call->func || call->func->mustInline || call->func->builtIn ) return false;
-            if ( !call->func->body || call->func->isTemplate ) return false;
-            if ( call->func->neverInline ) return false;    // explicit opt-out, both tiers
-            if ( cfg.blockLiterals ) {
-                for ( auto & a : call->arguments ) {
-                    if ( a->rtti_isMakeBlock() ) return fitsBlockLiteralBudget(call->func, cfg);   // we look for block variables in BlockBindingScan
-                }
-            }
-            return autoEligibleFn(call->func, cfg);
-        }
-
         // the func behind a call-like splice edge: a direct call or an ExprOp1/2/3 site.
         // rtti_isOp2 is true for copy/move/clone too - their func never passes the
         // eligibility gates, so the over-approximation is harmless
@@ -849,6 +838,35 @@ namespace das {
                 return static_cast<const ExprCallFunc *>(expr)->func;
             }
             return nullptr;
+        }
+
+        // src/ast/ARCHITECTURE_EFFECTS.md#collecting-caller
+        bool argumentMayCollect ( const Expression * callLike ) {
+            bool may = false;
+            lookupExpressions(callLike, [&](const Expression * e) {
+                if ( e==callLike ) return;
+                auto fn = callLikeFunc(e);
+                may |= fn ? fn->needCallerStackFrame : e->rtti_isInvoke();
+            });
+            return may;
+        }
+
+        bool autoEligibleCall ( const ExprCall * call, const AutoInlineCfg & cfg ) {
+            if ( !call->func || call->func->mustInline || call->func->builtIn ) return false;
+            if ( !call->func->body || call->func->isTemplate ) return false;
+            if ( call->func->neverInline ) return false;    // explicit opt-out, both tiers
+            if ( cfg.blockLiterals ) {
+                for ( auto & a : call->arguments ) {
+                    if ( a->rtti_isMakeBlock() ) return fitsBlockLiteralBudget(call->func, cfg);   // we look for block variables in BlockBindingScan
+                }
+            }
+            if ( cfg.collectingCaller && !argumentMayCollect(call) ) return false;
+            return autoEligibleFn(call->func, cfg);
+        }
+
+        bool autoEligibleOp ( const ExprCallFunc * op, const AutoInlineCfg & cfg ) {
+            if ( cfg.collectingCaller && !argumentMayCollect(op) ) return false;
+            return autoEligibleFn(op->func, cfg);
         }
 
         struct PlannedLoop {
@@ -1000,7 +1018,7 @@ namespace das {
             void planOp ( ExprCallFunc * expr ) {
                 if ( expr->func && expr->func->mustInline ) {
                     plan(expr, SiteKind::MustCall);
-                } else if ( autoEligibleFn(expr->func, cfg) ) {
+                } else if ( autoEligibleOp(expr, cfg) ) {
                     plan(expr, SiteKind::AutoCall);
                 } else {
                     logOverBudget(expr->func);
@@ -2358,6 +2376,8 @@ namespace das {
             bool foreignInstance = caller->fromGeneric && originOf(caller)->module
                 && originOf(caller)->module != program->thisModule.get();
             if ( hasMacroOwnedShape(caller) || foreignInstance ) callerCfg.unrollBudget = 0;
+            // src/ast/ARCHITECTURE_EFFECTS.md#collecting-caller
+            callerCfg.collectingCaller = caller->needCallerStackFrame;
             if ( isAnnotated(caller, why) || foreignInstance ) {    // like [template] or [some_fancy_macro]
                 callerCfg.functions = false;
             }
