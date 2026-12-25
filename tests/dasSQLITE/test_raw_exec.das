@@ -224,3 +224,11 @@ def test_query_sqlite_master_lists_user_tables(t : T?) {
         t |> equal(rows[0].name, "Cars", "Cars listed")
     }
 }
+
+[test(description = "a runner without a connection is in no transaction and changed no rows")]
+def test_transaction_state_without_a_connection(t : T?) {
+    let runner = SqlRunner()
+    t |> success(!in_transaction(runner))
+    t |> equal(changes(runner), 0)
+    t |> equal(last_insert_rowid(runner), 0l)
+}
