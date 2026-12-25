@@ -40,21 +40,23 @@ def public decode_wav(raw : array<uint8>; var samples : array<float>&; var sampl
     var data_size = 0
     while (cursor < length(raw) - 8) {
         let chunk_id = read_wav_tag(raw, cursor)
-        let chunk_size = read_wav_u32(raw, cursor)
+        let declared_size = read_wav_u32(raw, cursor)
+        let chunk_size = int(min(declared_size, uint(length(raw) - cursor)))
         if (chunk_id == "fmt ") {
+            return false if (chunk_size < 16)
             fmt_format = read_wav_u16(raw, cursor)
             fmt_channels = read_wav_u16(raw, cursor)
             fmt_rate = int(read_wav_u32(raw, cursor))
             cursor += 4
             cursor += 2
             fmt_bits = read_wav_u16(raw, cursor)
-            cursor += max(int(chunk_size) - 16, 0)   // never move the cursor backwards on a malformed (< 16) fmt chunk
+            cursor += chunk_size - 16
         } elif (chunk_id == "data") {
             data_offset = cursor
-            data_size = int(chunk_size)
+            data_size = chunk_size
             cursor += data_size
         } else {
-            cursor += int(chunk_size)
+            cursor += chunk_size
         }
         if (cursor % 2 != 0) {
             cursor ++
@@ -67,10 +69,6 @@ def public decode_wav(raw : array<uint8>; var samples : array<float>&; var sampl
     return false if (bytes_per != 2 && bytes_per != 3 && bytes_per != 4)   // 16 / 24 / 32-bit PCM
     sample_rate = fmt_rate
     channels = fmt_channels
-    let avail = length(raw) - data_offset
-    if (data_size > avail) {
-        data_size = avail   // a truncated / over-claimed data chunk must not read past the buffer
-    }
     let num_samples = data_size / bytes_per
     samples |> resize(num_samples)
     var c = data_offset
