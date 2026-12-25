@@ -2139,3 +2139,104 @@ def test_sort_inline_under_jit(t : T?) {
     t |> equal(a[0], 3)
     t |> equal(a[2], 1)
 }
+
+var g_snapshot_cells = fixed_array(1, 2, 3)
+
+[inline]
+def bump_first_cell(x : int) : int {
+    g_snapshot_cells[0] += 100
+    return x
+}
+
+[inline]
+def set_first(first : int; var cells : int[3]) : int {
+    cells[0] = 50
+    return first
+}
+
+[test(description = "a by-value argument that is a loop variable keeps the value it had at the call when the inlined callee writes the array it refers to, a global array or one passed by reference")]
+def test_loop_variable_argument_is_a_snapshot(t : T?) {
+    g_snapshot_cells = fixed_array(1, 2, 3)
+    var seen : array<int>
+    seen |> reserve(3)
+    for (cell in g_snapshot_cells) {
+        seen |> push(bump_first_cell(cell))
+    }
+    t |> equal(seen[0], 1)
+    t |> equal(seen[1], 2)
+    t |> equal(seen[2], 3)
+    var local_cells = fixed_array(7, 8, 9)
+    var total = 0
+    for (cell in local_cells) {
+        total = total * 10 + set_first(cell, local_cells)
+    }
+    t |> equal(total, 789)
+}
+
+var g_step = 1
+var g_arm_log : string = ""
+
+def arm_side(tag : string; v : int) : int {
+    g_arm_log += tag
+    return v
+}
+
+[inline]
+def next_step(tag : string) : int {
+    g_arm_log += tag
+    g_step ++
+    return g_step
+}
+
+[test(description = "a call inlined out of a ternary, && or || arm runs after everything written to its left in the statement, function calls and global reads alike")]
+def test_conditional_arm_keeps_statement_order(t : T?) {
+    let yes = arm_side("", 1) > 0
+    g_arm_log = ""
+    g_step = 1
+    let sum = arm_side("a", 10) + (yes ? next_step("b") : 0)
+    t |> equal(sum, 12)
+    t |> equal(g_arm_log, "ab")
+    g_step = 1
+    let scaled = g_step * 10 + (yes ? next_step("c") : 0)
+    t |> equal(scaled, 12)
+    g_step = 1
+    let same = (g_step > 1) == (yes && next_step("d") > 1)
+    t |> success(!same)
+    g_step = 1
+    let either = (g_step > 1) == (!yes || next_step("e") > 1)
+    t |> success(!either)
+    g_arm_log = ""
+    let nested = arm_side("f", 1) + (yes ? arm_side("g", 2) + (yes ? next_step("h") : 0) : 0)
+    t |> success(nested > 3)
+    t |> equal(g_arm_log, "fgh")
+}
+
+[inline]
+def advance_by_ten(var pos : int&) : int {
+    pos += 10
+    return pos
+}
+
+var private g_place = 1
+
+[inline]
+def advance_global() : int {
+    g_place += 10
+    return g_place
+}
+
+[test(description = "a statement reads a variable before an inlined call of the same statement writes it")]
+def test_read_before_an_inlined_write(t : T?) {
+    var a = 1
+    let sum = a + advance_by_ten(a)
+    t |> equal(sum, 12)
+    var b = 1
+    let scaled = b * 100 + advance_by_ten(b)
+    t |> equal(scaled, 111)
+    g_place = 1
+    let global = g_place * 100 + advance_global()
+    t |> equal(global, 111)
+    var c = 1
+    let less = c < advance_by_ten(c)
+    t |> success(less)
+}
