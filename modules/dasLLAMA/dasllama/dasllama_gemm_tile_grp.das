@@ -109,7 +109,7 @@ def private grp_fifth_bits(qh : auto(VU); j, half : int; _b : type<auto(VB)>) : 
     let low = ubyte16(1, 2, 4, 8, 1, 2, 4, 8, 1, 2, 4, 8, 1, 2, 4, 8)
     let high = ubyte16(16, 32, 64, 128, 16, 32, 64, 128, 16, 32, 64, 128, 16, 32, 64, 128)
     let bit = grp_lanes16(j % 2 == 0 ? low : high, type<VU>)
-    return cmp_eq(VU(shuffle(VB(qh), grp_lanes16(picks, type<VU>))) & bit, bit)
+    return cmp_ne(VU(shuffle(VB(qh), grp_lanes16(picks, type<VU>))) & bit, VU(0))
 }
 
 //! a five-bit weight off a nibble and its fifth bit `set`: Q5_1's code (the nibble, plus 16 where set); Q5_0's level,
