@@ -82,6 +82,10 @@
     #define YY_NO_UNISTD_H
     #include "lex2.yy.h"
 
+    #define yyalloc das2_yyalloc
+    #define yypcontext_t das2_yypcontext_t
+    #define yysymbol_kind_t das2_yysymbol_kind_t
+
     void das2_yyerror ( DAS2_YYLTYPE * lloc, yyscan_t scanner, const string & error );
     void das2_yyfatalerror ( DAS2_YYLTYPE * lloc, yyscan_t scanner, const string & error, CompilationError cerr );
     int yylex ( DAS2_YYSTYPE *lvalp, DAS2_YYLTYPE *llocp, yyscan_t scanner );
