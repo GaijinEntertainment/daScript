@@ -541,6 +541,56 @@ def test_math_waves_for_a_fused_runtime(t : T?) {
 }
 
 [export, sideeffects, no_jit]
+def sines_cosines(xs : array<float>) : array<float4> =>
+    <- [for (x in xs); float4(sin(float2(x, -x)), cos(float2(x, -x)))]
+
+//! one lane of the runtime's v_sincos where it takes q * pi/2 off in
+//! three steps, its `quarter` 0 for the sine and 1 for the cosine
+[no_jit]
+def private wave_in_three_steps(x : float; quarter : int) : float {
+    let whole = int(x * 0.636619772 + (x < 0.0 ? -0.5 : 0.5))
+    let q = float(whole)
+    let r = ((x - q * 1.5703125) - q * 0.00048375129) - q * 7.54978995489e-8
+    let r2 = r * r
+    let c = ((-0.0013602249 * r2 + 0.0416566950) * r2 - 0.4999990225) * r2 + 1.0
+    let s = ((-0.0001950727 * r2 + 0.0083320758) * r2 - 0.1666665247) * (r2 * r) + r
+    let n = (whole & 3) + quarter
+    let wave = (n & 1) == 0 ? s : c
+    return (n & 2) == 0 ? wave : -wave
+}
+
+[test(description = "for a runtime whose sin and cos of float vectors take the quadrant's part of pi/2 off in three steps, code built without FMA takes the same three: its lanes are those of the steps written out, and some of them are not what the two steps give")]
+def test_sincos_for_a_split_runtime(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let xs <- [for (i in range(400)); float(i - 200) * 7.3]
+    let split <- sines_cosines_built(t, xs, true)
+    let two_steps <- sines_cosines_built(t, xs, false)
+    var apart = 0
+    for (x, got, other in xs, split, two_steps) {
+        t |> equal(got, float4(wave_in_three_steps(x, 0), wave_in_three_steps(-x, 0),
+                               wave_in_three_steps(x, 1), wave_in_three_steps(-x, 1)), "of {x}")
+        apart += got == other ? 0 : 1
+    }
+    t |> success(apart > 0, "the third step changes {apart} of {length(xs)}")
+}
+
+//! `sines_cosines` of `xs` by code built for a runtime that does not
+//! fuse, and splits pi/2 in three or in two
+def private sines_cosines_built(t : T?; xs : array<float>; split : bool) : array<float4> {
+    var prog = JitProgram(features = CpuFeatures.sse4_2, vecmath_fma = false,
+                          vecmath_sincos_split = split)
+    jit_globals(prog, this_context())
+    jit_into(t, prog, ["sines_cosines"])
+    jit_install(prog, this_context())
+    var waves <- sines_cosines(xs)
+    unsafe(remove_jit(@@sines_cosines))
+    return <- waves
+}
+
+[export, sideeffects, no_jit]
 def hyperbolic_tangents(xs : array<float>) : array<float4> =>
     <- [for (x in xs); tanh(float4(x, -x, x * 0.01, x + 0.2))]
 
