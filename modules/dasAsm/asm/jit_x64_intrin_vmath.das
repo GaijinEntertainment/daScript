@@ -108,11 +108,11 @@ def exponent_logarithm(var f : JitFrame; expr : ExprCall const?) : bool {
 
 //! `sin` and `cos` of float vectors, as the runtime's v_sincos: the
 //! quadrant q of x * 2/pi rounded away from zero, x less q * pi/2 in
-//! two steps, a polynomial of its square for the sine and one for the
-//! cosine, and by q - one further for `cos` - which of the two it is
-//! and its sign. The whole part of the scaled x is cut the way the
-//! runtime's build cuts it, and each product and sum of its v_madd
-//! and v_nmsub is rounded once where that build fuses them
+//! the runtime's steps, a polynomial of its square for the sine and
+//! one for the cosine, and by q - one further for `cos` - which of
+//! the two it is and its sign. The whole part of the scaled x is cut
+//! the way the runtime's build cuts it, and each product and sum of
+//! its v_madd and v_nmsub is rounded once where that build fuses them
 def sine_cosine(var f : JitFrame; expr : ExprCall const?) : bool {
     assume a = f.prog.a
     let x = own(f, expr, f->take(expr.arguments[0]))
@@ -138,9 +138,13 @@ def sine_cosine(var f : JitFrame; expr : ExprCall const?) : bool {
             a |> fma(Fma.nmadd231ps, x, Reg.xmm0, Reg.xmm1)
         }
     } else {
-        a |> sse(Sse.movaps, h, Reg.xmm0)
-        by(f, Sse.mulps, h, 0x3fc90fdau)
-        a |> sse(Sse.subps, x, h)
+        let split = f.prog.vecmath_sincos_split
+        let parts = fixed_array(split ? 0x3fc90000u : 0x3fc90fdau, 0x39fda000u)
+        for (i in range(split ? 2 : 1)) {
+            a |> sse(Sse.movaps, h, Reg.xmm0)
+            by(f, Sse.mulps, h, parts[i])
+            a |> sse(Sse.subps, x, h)
+        }
         by(f, Sse.mulps, Reg.xmm0, 0x33a22169u)
         a |> sse(Sse.subps, x, Reg.xmm0)
     }

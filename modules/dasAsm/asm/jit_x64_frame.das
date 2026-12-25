@@ -387,6 +387,9 @@ struct JitProgram {
     //! one FMA instruction: its sin, cos and tan of vectors are sums of
     //! those, and code that gives their bits fuses the same ones
     vecmath_fma : bool = DAS_VECMATH_FMA
+    //! the runtime's sin and cos of vectors, where it does not fuse, take
+    //! q * pi/2 off in three steps, not two
+    vecmath_sincos_split : bool = DAS_VECMATH_SINCOS_SPLIT
     vec3_ldu : bool = false
                                         //! The default of every function; hint(vec3_ldu) on a
                                         //! function sets its own

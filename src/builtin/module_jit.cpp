@@ -661,6 +661,11 @@ namespace das {
 #else
             addConstant<bool>(*this, "DAS_VECMATH_FMA", false);
 #endif
+#if defined(_SINCOS_DP1)
+            addConstant<bool>(*this, "DAS_VECMATH_SINCOS_SPLIT", true);
+#else
+            addConstant<bool>(*this, "DAS_VECMATH_SINCOS_SPLIT", false);
+#endif
             addBuiltinDependency(lib, Module::require("rtti_core"));
             addBuiltinDependency(lib, Module::require("ast_core"));
             addExternInline<DAS_BIND_FUN(das_invoke_code)>(*this, lib, "invoke_code",
