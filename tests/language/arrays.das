@@ -1531,3 +1531,21 @@ def test_array_lock_count_overflow(t : T?) {
     t |> equal(count_left, 0u, "the refused lock leaves the count wrapped to zero")
     t |> equal(g_rounds_over_array, 0, "and the loop ran no round")
 }
+
+[test(description = "a push or emplace at a refused position leaves the array as it was")]
+def test_refused_push_at_position_keeps_the_array(t : T?) {
+    var words <- ["one"]
+    words |> reserve(4)
+    for (position in [5, -1]) {
+        var refused = false
+        try {
+            words |> push("two", position)
+        } recover {
+            refused = true
+        }
+        t |> success(refused, "position {position}")
+        t |> equal(length(words), 1, "position {position}")
+    }
+    words |> push("last", 1)
+    t |> equal(words[1], "last")
+}

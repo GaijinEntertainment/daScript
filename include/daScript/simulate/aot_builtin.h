@@ -289,16 +289,16 @@ namespace das {
 
     __forceinline int64_t builtin_array_push ( Array & pArray, int64_t index, int stride, Context * context, LineInfoArg * at ) {
         uint64_t idx = pArray.size;
+        if ( uint64_t(index) > idx ) context->throw_error_at(at, "insert index out of range, %lld of %llu", (long long)index, (unsigned long long)(idx+1));
         array_grow(*context, pArray, stride, at);
-        if ( uint64_t(index) >= pArray.size ) context->throw_error_at(at, "insert index out of range, %lld of %llu", (long long)index, (unsigned long long)pArray.size);
         memmove ( pArray.data+(index+1)*stride, pArray.data+index*stride, size_t(idx-uint64_t(index))*size_t(stride) );
         return index;
     }
 
     __forceinline int64_t builtin_array_push_zero ( Array & pArray, int64_t index, int stride, Context * context, LineInfoArg * at ) {
         uint64_t idx = pArray.size;
+        if ( uint64_t(index) > idx ) context->throw_error_at(at, "insert index out of range, %lld of %llu", (long long)index, (unsigned long long)(idx+1));
         array_grow(*context, pArray, stride, at);
-        if ( uint64_t(index) >= pArray.size ) context->throw_error_at(at, "insert index out of range, %lld of %llu", (long long)index, (unsigned long long)pArray.size);
         memmove ( pArray.data+(index+1)*stride, pArray.data+index*stride, size_t(idx-uint64_t(index))*size_t(stride) );
         memset ( pArray.data + index*stride, 0, stride );
         return index;
