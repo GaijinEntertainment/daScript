@@ -2,6 +2,7 @@ options gen2
 
 require dastest/testing_boost public
 require UnitTest
+require daslib/fio
 
 // Regression #3269 (bug F): an empty struct is 0 bytes standalone but occupies >=1 byte in C++
 // (no zero-size member). Embedding one by value used to make the AOT-emitted sizeof/offsetof
@@ -429,4 +430,77 @@ def test_variant_element_array(t : T?) {
 def test_variant_alias_aot(t : T?) {
     test_delete_handled_variant_alias(t)
     test_variant_element_array(t)
+}
+
+[never_inline, sideeffects]
+def add_smallest_int(a : int) : int => a + int(0x80000000)
+
+[test(description = "The smallest int is an int constant in the AOT C++, so a sum with it wraps in 32 bits")]
+def test_smallest_int_constant(t : T?) {
+    t |> success(add_smallest_int(-1) > 0)
+    t |> equal(add_smallest_int(-1), 2147483647)
+}
+
+[never_inline, sideeffects]
+def hash_of_a_built_string(tail : string) : uint64 {
+    var text = "abc"
+    text += tail
+    return hash(text)
+}
+
+[never_inline, sideeffects]
+def run_command_and_read(command : string) : int {
+    let code = unsafe(system(command))
+    return code + getchar()
+}
+
+[test(description = "hash of a string, system and getchar are declared for the AOT C++", timeout = 1200)]
+def test_builtins_are_declared(t : T?) {
+    t |> equal(hash_of_a_built_string("d"), hash("abcd"))
+    if (length(get_command_line_arguments()) < 0) {
+        t |> equal(run_command_and_read("exit"), 0)
+    }
+}
+
+enum Paint {
+    red
+    green
+}
+
+struct PaintedCar {
+    Paint : Paint
+    trim : Paint
+}
+
+[test(description = "A field with the name of its own type compiles in the AOT C++")]
+def test_field_named_like_its_type(t : T?) {
+    let car = PaintedCar(Paint = Paint.green)
+    t |> equal(car.Paint, Paint.green)
+    t |> equal(car.trim, Paint.red)
+}
+
+struct NamesOfMacros {
+    INT_MAX : int
+    M_PI : float
+    SEEK_SET : int
+    errno : int
+    NULL : int
+    offsetof : int
+    FLT_MAX : float
+}
+
+enum BUFSIZ {
+    EOF = 3
+    RAND_MAX
+}
+
+[test(description = "Fields, enumerations and values named like macros of the C++ headers compile in the AOT C++")]
+def test_names_of_macros(t : T?) {
+    var names = NamesOfMacros(INT_MAX = 1, M_PI = 3.402823466e+38, SEEK_SET = 3,
+        errno = 4, NULL = 5, offsetof = 6)
+    names.INT_MAX += names.SEEK_SET + names.errno + names.NULL + names.offsetof
+    names.FLT_MAX = names.M_PI
+    t |> equal(names.INT_MAX, 19)
+    t |> equal(names.FLT_MAX, 3.402823466e+38)
+    t |> equal(int(BUFSIZ.RAND_MAX), 4)
 }

@@ -45,15 +45,11 @@ MAKE_TYPE_FACTORY(clock, das::Time)// use MAKE_TYPE_FACTORY out of namespace. So
     #define MAP_PRIVATE 0x02        /* Changes are private.  */
     void* mmap(void* start, size_t length, int prot, int flags, int fd, off_t offset);
     int munmap(void* start, size_t length);
-    static int getchar_wrapper(void) { return getchar(); } // workaround for non-std callconv (fastcall, vectorcall...)
-
     #ifdef __clang__
         #define fileno _fileno
         #define getcwd _getcwd
         #define chdir _chdir
     #endif
-#else
-#define getchar_wrapper getchar
 #endif
 
 // The direct sequential writer (dwrite_*): strictly-ascending append for bulk producers that
@@ -3439,6 +3435,9 @@ MAKE_TYPE_FACTORY(SubProcess, das::DasSubProcess)
 MAKE_TYPE_FACTORY(DiskSpaceInfo, das::DiskSpaceInfo)
 
 namespace das {
+    int getchar_wrapper ( ) {
+        return getchar();
+    }
 
     struct FStatAnnotation : ManagedStructureAnnotation <FStat,true> {
         FStatAnnotation(ModuleLibrary & ml) : ManagedStructureAnnotation ("FStat", ml) {

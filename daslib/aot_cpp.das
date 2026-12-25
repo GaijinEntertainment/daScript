@@ -26,13 +26,26 @@ options unsafe_table_lookup = false
 options stack = 1_048_576
 options no_global_variables = false
 
+var private g_type_names : table<string>
+
+let private AOT_RUNTIME_MACROS <- {
+    "assert", "DBL_MAX", "DBL_MIN", "DECLARE_MODULE", "FLT_MAX", "FLT_MIN",
+    "INT32_MIN", "INT64_C", "INT64_MIN", "NULL", "offsetof", "UINT64_C"
+}
+
+def private is_reserved_cpp_name(name : string) : bool =>
+    is_cpp_keyword(name) || AOT_RUNTIME_MACROS |> key_exists(name)
+
 def aotFieldName(name : string) : string {
     var result = replace(name, "`", "__");
-    if (is_cpp_keyword(result) || result == "DELETE") {
+    if (is_reserved_cpp_name(result) || g_type_names |> key_exists(result)) {
         result = "_f_" + result;
     }
     return result;
 }
+
+def private aotFieldName(st : Structure?; name : string) : string =>
+    st.flags.cppLayout ? name : aotFieldName(name)
 
 var private g_aot_main_module_name = ""
 
@@ -244,7 +257,7 @@ def aotSuffixNameEx(funcName : das_string; suffix : string; force : bool = false
     aotSuffixNameEx(string(funcName), suffix, force)
 
 def aotSuffixNameEx(funcName : string; suffix : string; force : bool = false) {
-    var prefix = force || is_cpp_keyword(funcName);
+    var prefix = force || is_reserved_cpp_name(funcName);
 
     let name = build_string() $(var writer) {
         for (ch in funcName) {
@@ -296,7 +309,8 @@ let private AOT_RUNTIME_NAMES <- {
     "Bitfield16", "Bitfield64", "Bitfield8", "Block", "builtin_array_resize", "cast_aot_arg",
     "char16_t", "char32_t", "char8_t", "CodeOfPolicies", "Context", "DECLARE_MODULE", "EnumInfo",
     "EnumValueInfo", "float16_t", "Func", "FuncInfo", "FunctionInfo", "functions", "int16_t",
-    "int32_t", "INT64_C", "INT64_MIN", "int64_t", "int8_t", "intptr_t", "invoke", "invoke_cmres",
+    "int32_t", "INT32_MIN", "INT64_C", "INT64_MIN", "int64_t", "int8_t", "intptr_t",
+    "invoke", "invoke_cmres",
     "Lambda", "LineInfo", "LineInfoArg", "make_shared", "memcpy", "memset", "Module", "NameLookup",
     "NULL", "nullptr_t", "pair", "recursive_mutex", "registerAotFunctions", "resolveAnnotation",
     "resolveTypeInfoAnnotations", "safe_as", "safe_at", "safe_index", "Sequence", "shared_ptr",
@@ -342,19 +356,22 @@ def private isRuntimeName(name : string; boundNames : table<string>) : bool {
 
 def buildStructEnumCollisions(program : ProgramPtr) {
     g_struct_enum_collide |> clear();
+    g_type_names |> clear();
     var boundNames <- boundCppNames(program)
     program.get_ptr() |> for_each_module_no_order($(pm) {
         var enumNames : table<string>;
         let ns = aotModuleName(pm)
         pm |> for_each_enumeration($(penum) {
             enumNames |> insert(string(penum.name));
+            g_type_names |> insert(string(penum.name));
             if (penum.name == ns || isRuntimeName(string(penum.name), boundNames)) {
                 g_struct_enum_collide |> insert(structEnumNsKey(pm, string(penum.name)));
             }
         });
         pm |> for_each_structure($(ps) {
             let name = string(ps.name)
-            if (enumNames |> key_exists(name) || isRuntimeName(name, boundNames)) {
+            g_type_names |> insert(name);
+            if (name == ns || enumNames |> key_exists(name) || isRuntimeName(name, boundNames)) {
                 g_struct_enum_collide |> insert(structEnumNsKey(pm, name));
             }
         });
@@ -1549,7 +1566,9 @@ class public CppAot : AstVisitor {
         if (that.flags.cppLayout && from != unsafe(reinterpret<Structure const?>(that))) {
             write(*ss, "    /* skipping {decl.name}, from {from.name} */");
         } else {
-            write(*ss, "    {describeCppType(decl._type, DescribeConfig(cross_platform=cross_platform,skip_const = true))} {aotFieldName(string(decl.name))};");
+            let config = DescribeConfig(cross_platform = cross_platform, skip_const = true);
+            write(*ss, "    {describeCppType(decl._type, config)} ");
+            write(*ss, "{aotFieldName(that, string(decl.name))};");
             if (decl.flags.parentType) {
                 write(*ss, " /* from {from.name} */");
             }
@@ -1564,7 +1583,9 @@ class public CppAot : AstVisitor {
             let s_name = aotStructName(that)
             write(*ss, "static_assert(sizeof({s_name})=={that.sizeOf},\"structure size mismatch with DAS\");\n");
             for (tf in that.fields) {
-                write(*ss, "static_assert(offsetof({s_name},{aotFieldName(string(tf.name))})=={tf.offset},\"structure field offset mismatch with DAS\");\n");
+                let field_name = aotFieldName(that, string(tf.name));
+                write(*ss, "static_assert(offsetof({s_name},{field_name})=={tf.offset},"
+                    + "\"structure field offset mismatch with DAS\");\n");
             }
         }
         for (ann in that.annotations) {
@@ -2596,7 +2617,8 @@ class public CppAot : AstVisitor {
         } else {
             let ns = aotModuleName(vtype.structType._module);
             let mod_name = (ns |> empty() ? "" : "{ns}::");
-            write(*ss, ",&{mod_name}{aotStructName(vtype.structType)}::{aotFieldName(string(field.name))}>::get(");
+            let field_name = aotFieldName(vtype.structType, string(field.name));
+            write(*ss, ",&{mod_name}{aotStructName(vtype.structType)}::{field_name}>::get(");
         }
     }
     def override visitExprSafeField(var field : ExprSafeField?) : ExpressionPtr {
@@ -2700,10 +2722,11 @@ class public CppAot : AstVisitor {
             } elif (field.value._type.firstType.isVariant) {
                 write(*ss, ")");
             } else {
-                write(*ss, "->{aotFieldName(string(field.name))}");
+                let st = field.value._type.firstType.structType;
+                write(*ss, "->{aotFieldName(st, string(field.name))}");
             }
         } else {
-            write(*ss, ".{aotFieldName(string(field.name))}");
+            write(*ss, ".{aotFieldName(field.value._type.structType, string(field.name))}");
         }
         if (field._type.flags.aotAlias) {
             write(*ss, ")");
@@ -2800,7 +2823,7 @@ class public CppAot : AstVisitor {
         return c;
     }
     def override visitExprConstInt(var c : ExprConstInt?) : ExpressionPtr {
-        write(*ss, "{c.getValue}");
+        write(*ss, c.getValue == INT_MIN ? "INT32_MIN" : "{c.getValue}");
         return c;
     }
     def override visitExprConstInt8(var c : ExprConstInt8?) : ExpressionPtr {
@@ -3606,7 +3629,7 @@ class public CppAot : AstVisitor {
             aot_visit_get_field(mkType.annotation, ss, string(decl.name));
             write(*ss, " /*{decl.name}*/");
         } else {
-            write(*ss, ".{aotFieldName(string(decl.name))}");
+            write(*ss, ".{aotFieldName(mkType.structType, string(decl.name))}");
         }
         write(*ss, "),(");
     }
@@ -4371,6 +4394,36 @@ def private aotEmitStruct(ps : Structure?;
     program |> visit_structure(ps, adapter);
 }
 
+def private writeUndef(var writer : StringBuilderWriter; var written : table<string>;
+                       name : string) {
+    return if (empty(name) || is_reserved_cpp_name(name) || starts_with(name, "DAS_")
+        || starts_with(name, "das_") || written |> key_exists(name))
+    written |> insert(name)
+    write(writer, "#undef {name}\n")
+}
+
+def private writeUndefs(var writer : StringBuilderWriter; program : ProgramPtr;
+                        kept : table<Module?>; prune_to_used : bool) {
+    var written : table<string>
+    program.get_ptr() |> for_each_module_no_order($(pm) {
+        return if (pm.moduleFlags.fromExtraDependency
+            || (prune_to_used && pm.name != "" && !(kept |> key_exists(pm))))
+        writer |> writeUndef(written, aotModuleName(pm))
+        pm |> for_each_structure($(ps) {
+            writer |> writeUndef(written, aotStructName(ps))
+            for (fld in ps.fields) {
+                writer |> writeUndef(written, aotFieldName(ps, string(fld.name)))
+            }
+        })
+        pm |> for_each_enumeration($(penum) {
+            writer |> writeUndef(written, aotEnumName(penum))
+            for (value in penum.list) {
+                writer |> writeUndef(written, aotEnumValueName(value.name))
+            }
+        })
+    })
+}
+
 def public dumpDependencies(program : ProgramPtr; var aotVisitor : CppAot?; prune_to_used : bool = false) {
     //! Writes forward declarations and dependent type/function definitions for AOT output.
     aotVisitor.helper.emit_defaults = explicit_rtti(program.get_ptr())
@@ -4395,6 +4448,7 @@ def public dumpDependencies(program : ProgramPtr; var aotVisitor : CppAot?; prun
     })
     let remUS = program._options  |> find_arg("remove_unused_symbols") ?as tBool ?? true;
     let kept <- prune_to_used ? collectUsedModules(program) : table<Module?>()
+    writeUndefs(*aotVisitor.ss, program, kept, prune_to_used)
     program.get_ptr() |> for_each_module_no_order($(pm) {
         if (pm.moduleFlags.fromExtraDependency ||
             (prune_to_used && pm.name != "" && !(kept |> key_exists(pm)))) return ;
