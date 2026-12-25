@@ -631,7 +631,7 @@ def test_qwen35_refusals(t : T?) {
     t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "abacus")), "abacus") >= 0, "a home")
     for (home in homes) {
         t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, mode = "hybrid")), "hybrid") >= 0, "{home}: a mode")
-        t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, drafter = "d.gguf")), home == "metal" ? "d.gguf" : "metal alone") >= 0, "{home}: a drafter")
+        t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, drafter = "d.gguf")), home == "metal" || home == "vulkan" ? "d.gguf" : "not on {home}") >= 0, "{home}: a drafter")
         t |> success(find(family->refuses("no_such.gguf", LlmSettings(home = home)), "no_such.gguf") >= 0, "{home}: a file")
     }
 }
@@ -658,8 +658,8 @@ def private with_vulkan(t : T?; blk : block<(path : string) : void>) {
         if (stat(path).is_valid && vk_moe_init()) {
             with_job_que() {
                 setup_dasllama_jobque()
-                if (!qwen35_vulkan_image_ready(path)) {
-                    t |> equal(bake_qwen35_vulkan(path), "", "{path} is baked")
+                if (!qwen35_vulkan_image_ready(path, EIGHT)) {
+                    t |> equal(bake_qwen35_vulkan(path, EIGHT), "", "{path} is baked")
                 }
                 invoke(blk, path)
             }

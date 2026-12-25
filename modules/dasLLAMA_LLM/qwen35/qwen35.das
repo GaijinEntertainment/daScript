@@ -25,7 +25,7 @@ class Qwen35Family : LlmFamily {
             return refuses_qwen35_cuda(path) if (how.home == "cuda")
         }
         static_if (typeinfo builtin_module_exists(vulkan)) {
-            return refuses_qwen35_vulkan(path) if (how.home == "vulkan")
+            return refuses_qwen35_vulkan(path, how) if (how.home == "vulkan")
         }
         return why
     }
@@ -39,7 +39,7 @@ class Qwen35Family : LlmFamily {
             return qwen35_cuda_image(path) if (how.home == "cuda")
         }
         static_if (typeinfo builtin_module_exists(vulkan)) {
-            return qwen35_vulkan_image(path) if (how.home == "vulkan")
+            return qwen35_vulkan_image(path, how) if (how.home == "vulkan")
         }
         return ""
     }
@@ -53,7 +53,7 @@ class Qwen35Family : LlmFamily {
             return qwen35_cuda_image_ready(path) if (how.home == "cuda")
         }
         static_if (typeinfo builtin_module_exists(vulkan)) {
-            return qwen35_vulkan_image_ready(path) if (how.home == "vulkan")
+            return qwen35_vulkan_image_ready(path, how) if (how.home == "vulkan")
         }
         return false
     }
@@ -69,7 +69,7 @@ class Qwen35Family : LlmFamily {
             return bake_qwen35_cuda(path) if (how.home == "cuda")
         }
         static_if (typeinfo builtin_module_exists(vulkan)) {
-            return bake_qwen35_vulkan(path) if (how.home == "vulkan")
+            return bake_qwen35_vulkan(path, how) if (how.home == "vulkan")
         }
         return why
     }
@@ -110,7 +110,8 @@ def private refuse_settings(how : LlmSettings) : string {
     var inscope served <- homes()
     return "this build's qwen35 family is served on {served}, not on '{how.home}'" if (!has_value(served, how.home))
     return "the qwen35 family has no mode '{how.mode}'" if (!empty(how.mode))
-    return how.home != "metal" && (how.must_draft || !empty(how.drafter)) ? "the qwen35 family drafts on metal alone" : ""
+    let drafts = how.home == "metal" || how.home == "vulkan"
+    return !drafts && (how.must_draft || !empty(how.drafter)) ? "the qwen35 family drafts on metal and vulkan, not on {how.home}" : ""
 }
 
 [init]

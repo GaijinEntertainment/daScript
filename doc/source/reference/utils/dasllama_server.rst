@@ -368,11 +368,11 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--drafter``
      -
      - ---
-     - DFlash / DFlash2 block drafter for the default model --- its GGUF, or its checkpoint folder, ``config.json`` beside ``model.safetensors`` (``drafter = "<path>"`` on a ``[[models]]`` entry names that model's). Unset, a model loaded from a checkpoint folder takes the ``dflash2`` folder inside it; ``none`` turns that off. The model speculates through it --- the drafter proposes a block of tokens, the model's own verify accepts a run of them, so the reply is the model's own --- at any stream count on the Metal home; a tick of more streams than a joint round pays for decodes as one plain batched step. One block drafter serves a process: the first slot that names one keeps it. A file that is not there is dropped at boot and a drafter the model refuses leaves the slot decoding plain, each logged; a model loaded at run time (``/v1/models/load``) takes none. The drafter is its own ask: it attaches whatever ``mtp`` on the slot or ``--mtp`` says, and a slot that names one loads with no NextN head. A ``qwen35`` ``--family`` model on Metal takes an MTP head's GGUF here, in place of the one beside its file: one it cannot run fails the start unless ``--mtp=false``
+     - DFlash / DFlash2 block drafter for the default model --- its GGUF, or its checkpoint folder, ``config.json`` beside ``model.safetensors`` (``drafter = "<path>"`` on a ``[[models]]`` entry names that model's). Unset, a model loaded from a checkpoint folder takes the ``dflash2`` folder inside it; ``none`` turns that off. The model speculates through it --- the drafter proposes a block of tokens, the model's own verify accepts a run of them, so the reply is the model's own --- at any stream count on the Metal home; a tick of more streams than a joint round pays for decodes as one plain batched step. One block drafter serves a process: the first slot that names one keeps it. A file that is not there is dropped at boot and a drafter the model refuses leaves the slot decoding plain, each logged; a model loaded at run time (``/v1/models/load``) takes none. The drafter is its own ask: it attaches whatever ``mtp`` on the slot or ``--mtp`` says, and a slot that names one loads with no NextN head. A ``qwen35`` ``--family`` model on Metal or Vulkan takes an MTP head's GGUF here, in place of the one beside its file: one it cannot run fails the start unless ``--mtp=false``
    * - ``--family``
      -
      - ---
-     - The ``dasLLAMA_LLM`` family that serves the default model (``family = "<name>"`` on a ``[[models]]`` entry names that entry's; config key ``family``): ``llama``, on Metal, or ``qwen35`` (the dense Qwen3.5, text alone), on Metal, CUDA, Vulkan and the CPU - from a quantized file of any format, baked into a ``.dlim`` beside it on the first start (on Metal, all but Q8_0). On Metal a ``qwen35`` file with an MTP head, its own or ``mtp-<name>.gguf`` beside it, drafts for a chat that runs alone unless ``--mtp=false``. Unset, the dasLLAMA engine serves it. A model or a setting the family refuses fails the start with the reason.
+     - The ``dasLLAMA_LLM`` family that serves the default model (``family = "<name>"`` on a ``[[models]]`` entry names that entry's; config key ``family``): ``llama``, on Metal, or ``qwen35`` (the dense Qwen3.5, text alone), on Metal, CUDA, Vulkan and the CPU - from a quantized file of any format, baked into a ``.dlim`` beside it on the first start (on Metal, all but Q8_0). On Metal and Vulkan a ``qwen35`` file with an MTP head, its own or ``mtp-<name>.gguf`` beside it, drafts for a chat that runs alone unless ``--mtp=false``. Unset, the dasLLAMA engine serves it. A model or a setting the family refuses fails the start with the reason.
    * - ``--mtp``
      -
      - *off*
@@ -1034,8 +1034,8 @@ in :ref:`the dasLLAMA knob reference <dasllama_env>`)::
 - ``test_openai_server_mtp.das`` --- the self-speculation default: a
   NextN-headed slot whose file has no catalog ``serve_mtp`` row decodes plain at one
   stream on Metal, at four and on the CPU, an explicit ``mtp`` wins either way, a head-less model with no
-  drafter beside it serves plain; a ``--family`` slot drafts unasked on Metal; the Metal cells skip on
-  a box with no Metal backend; needs ``Qwen3.5-0.8B-MTP-Q8_0.gguf``, ``Qwen3.5-0.8B-Q8_0.gguf`` and the TinyLlama file.
+  drafter beside it serves plain; a ``--family`` slot drafts unasked on Metal or a Vulkan
+  device; the Metal cells skip on a box with no Metal backend; needs ``Qwen3.5-0.8B-MTP-Q8_0.gguf``, ``Qwen3.5-0.8B-Q8_0.gguf`` and the TinyLlama file.
 - ``test_exchange_client.das``, ``test_model_catalog.das``,
   ``test_setup_mode.das`` --- model-free: the sidecar exchange client against a
   fake exchange, the catalog-table invariants, a slotless setup-mode boot.
