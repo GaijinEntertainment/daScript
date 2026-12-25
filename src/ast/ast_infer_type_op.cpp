@@ -438,6 +438,26 @@ namespace das {
             }
         }
     }
+    ExpressionPtr InferTypes::bindCompoundOperands(ExprOp2 *expr, const vector<ExpressionPtr *> &operands) {
+        if (scopes.empty()) return nullptr;
+        auto isStatement = [&](const vector<ExpressionPtr> &list) { return find(list.begin(), list.end(), expr) != list.end(); };
+        if (!isStatement(scopes.back()->list) && !isStatement(scopes.back()->finalList)) return nullptr;
+        ExprBlock *bound = nullptr;
+        for (auto operand : operands) {
+            if (!evaluatesOnce(*operand)) continue;
+            if (!bound) {
+                bound = new ExprBlock();
+                bound->at = expr->at;
+                bound->isCollapseable = true;
+            }
+            *operand = bindToLocal(*operand, bound);
+        }
+        if (!bound) return nullptr;
+        scopes.back()->needCollapse = true;
+        bound->list.push_back(expr->clone());
+        reportAstChanged();
+        return bound;
+    }
     // src/ast/ARCHITECTURE_INFER.md#property-inc-dec
     template <typename TT>
     ExpressionPtr InferTypes::compoundThroughGetter(ExprOp2 *expr, TT *place, ExpressionPtr propGet, const string &opName) {
@@ -470,6 +490,7 @@ namespace das {
                     removeR2v(propSetOp);
                     return propSetOp;                                           // we need only set
                 } else if (auto propGet = promoteToProperty(efield, nullptr)) { // we need both get and set
+                    if (auto bound = bindCompoundOperands(expr, {&efield->value})) return bound;
                     efield->value = efield->value->clone();
                     return compoundThroughGetter(expr, efield, propGet, opName);
                 }
@@ -485,6 +506,7 @@ namespace das {
                     removeR2v(atComplex);
                     return atComplex;                                                                    // we need only set
                 } else if (auto atGet = inferGenericOperator("[]", eat->at, eat->subexpr, eat->index)) { // we need bot get and set
+                    if (auto bound = bindCompoundOperands(expr, {&eat->subexpr, &eat->index})) return bound;
                     atGet->alwaysSafe = eat->alwaysSafe | expr->alwaysSafe;
                     auto opRight = new ExprOp2(expr->at, opName, atGet, expr->right);
                     opRight->type = new TypeDecl(*expr->right->type);
