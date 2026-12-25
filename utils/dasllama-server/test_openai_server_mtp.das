@@ -20,7 +20,8 @@ require dasllama/dasllama_image                         // with_image_save: the 
 // plain decode on the CPU or when it serves several; an explicit setting wins; a model with no
 // NextN head serves plain either way. Read off /v1/stats's mtp_drafted counter after one greedy
 // chat per boot. Model-gated + JIT-only like the sibling tests; needs
-// Qwen3.5-0.8B-MTP-Q8_0.gguf (the NextN head) and tinyllama-1.1b-chat-v1.0.Q8_0.gguf (no head). The block drafter
+// Qwen3.5-0.8B-MTP-Q8_0.gguf (the NextN head) and tinyllama-1.1b-chat-v1.0.Q8_0.gguf (no head); the family cell
+// Qwen3.5-0.8B-Q8_0.gguf (no head) beside the first. The block drafter
 // cell needs gemma-4-E2B-it-Q8_0.gguf with its DFlash2 drafter and a GPU home the environment asks for.
 //! the Metal cells skip on a box with no Metal backend; the block drafter cell skips without DASLLAMA_GPU=1
 
@@ -28,6 +29,8 @@ let TEST_PORT = 18150   // 18150-18160: the eleven cells' boots; 18097-18147 bel
 let TEST_CTX = 1024l
 
 let MTP_PATH = path_join(models_dir(), "Qwen3.5-0.8B-MTP-Q8_0.gguf")
+let HEADLESS_PATH = path_join(models_dir(), "Qwen3.5-0.8B-Q8_0.gguf")
+let TEST_PORT_FAMILY = 18197   // beside test_openai_server.das's 18190-18196
 let PLAIN_PATH = path_join(models_dir(), "tinyllama-1.1b-chat-v1.0.Q8_0.gguf")
 let E2B_PATH = path_join(models_dir(), "gemma-4-E2B-it-Q8_0.gguf")
 let E2B_DRAFTER = path_join(models_dir(), "drafters/gemma-4-E2B-it-dflash2-GGUF/gemma-4-E2B-it-dflash2-Q8_0.gguf")
@@ -88,13 +91,13 @@ def private chat_then_drafted(t : T?; base_url : string; content : string) : tup
 
 def private drafted_after_chat(t : T?; base_url : string) : int64 => chat_then_drafted(t, base_url, COUNT_TURN).drafted
 
-//! the draft counts in the `timings` of a streamed greedy chat's usage chunk, -1 for a key the chunk does not carry
-def private streamed_draft_counts(t : T?; base_url : string) : tuple<drafted : int64; accepted : int64> {
+//! the draft counts in the `timings` of a streamed greedy chat's usage chunk, -1 for a key the chunk does not carry; `more` = keys for its body
+def private streamed_draft_counts(t : T?; base_url : string; more : string = "") : tuple<drafted : int64; accepted : int64> {
     var drafted = -1l
     var accepted = -1l
     POST("{base_url}/v1/chat/completions",
          "\{\"messages\":[\{\"role\":\"user\",\"content\":\"{COUNT_TURN}\"}],\"max_tokens\":24,\"temperature\":0," +
-         "\"stream\":true,\"stream_options\":\{\"include_usage\":true},\"cache_prompt\":false}") $(resp) {
+         "\"stream\":true,\"stream_options\":\{\"include_usage\":true},\"cache_prompt\":false{more}}") $(resp) {
         t |> equal(int(resp.status_code), int(http_status.OK))
         var inscope datas <- sse_datas(string(resp.body))
         t |> success(length(datas) >= 2, "a usage chunk ahead of [DONE] ({length(datas)} events)")
@@ -210,6 +213,32 @@ def test_mtp_default_on_cpu(t : T?) {
             t |> equal(before, after, "the constrained stream drafted nothing")
         }
     }
+}
+
+[test(description = "a model family with a drafting head drafts for a lone chat of a four-stream slot on Metal with nothing asked, not with mtp off, and a start with mtp on is refused for a file with no head", timeout = 1200)]
+def test_mtp_family(t : T?) {
+    if (model_missing(t, MTP_PATH) || model_missing(t, HEADLESS_PATH)) {
+        return
+    }
+    if (!metal_device_available()) {
+        t |> skip("no Metal device on this box")
+        return
+    }
+    let entry = "path = \"{MTP_PATH}\"\nfamily = \"qwen35\"\nstreams = 4\nctx = 4096\n"
+    let config = "[[models]]\nname = \"drafting\"\n{entry}\n[[models]]\nname = \"plain\"\n{entry}mtp = false\n"
+    with_spawned_server(t, "two slots of a family, one drafting", TEST_PORT_FAMILY, ["--gpu", "metal"], config) $(base_url) {
+        var inscope replies : array<string>
+        for (name in ["drafting", "plain"]) {
+            let counts = streamed_draft_counts(t, base_url, ",\"model\":\"{name}\"")
+            t |> success(name == "drafting" ? counts.accepted > 0l && counts.drafted >= counts.accepted : counts.drafted <= 0l, "{name}: {counts.accepted} of {counts.drafted} accepted")
+            replies |> push(chat_usage(base_url, "\{\"model\":\"{name}\",\"messages\":[\{\"role\":\"user\",\"content\":\"{COUNT_TURN}\"}],\"max_tokens\":40,\"temperature\":0,\"chat_template_kwargs\":\{\"enable_thinking\":false}}").reply)
+        }
+        t |> equal(replies[0], replies[1], "one reply, drafts or none")
+        t |> success(find(replies[0], "3") >= 0, "it counts: '{replies[0]}'")
+    }
+    var out = ""
+    let code = spawned_boot_exit(["--model", HEADLESS_PATH, "--gpu", "metal", "--family", "qwen35", "--mtp"], "streams = 1\n", out)
+    t |> success(code != 0 && find(out, "no drafting head") >= 0, "exit {code}")
 }
 
 [test(description = "a slot whose mtp is 0 loads its model with no NextN head - a head no home serves never fails a slot that does not speculate - and puts the ask back after the load; the slot's default load takes the head; a file with no head has none to leave out, so its slot's load makes no head-less ask and names no second image", timeout = 1200)]

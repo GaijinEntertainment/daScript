@@ -297,6 +297,12 @@ def private slot_family(s : ModelSlot) : LlmModel? {
     return of_family ? unsafe(reinterpret<LlmModel?>(served)) : null
 }
 
+//! whether the default model drafts, as the family that serves it says; `otherwise` with none
+def default_family_drafts(otherwise : bool) : bool {
+    let served = empty(g_slots) ? null : slot_family(g_slots[g_default_slot])
+    return served != null ? served->info().speculates : otherwise
+}
+
 //! the words a slot's prompts render and its replies are read off: the served model's own, else the slot's `Model`
 def private slot_text(s : ModelSlot) : ModelText const& {
     let served = s.served != null ? s.served : s.sched.model
