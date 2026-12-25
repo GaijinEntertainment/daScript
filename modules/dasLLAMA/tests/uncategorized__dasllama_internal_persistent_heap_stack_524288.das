@@ -36,6 +36,7 @@ require daslib/f16_cvt   // f16_to_f32, f32_to_f16: a Q8_0 block's half scale
 require _gguf_writer   // write_safetensors, half_bytes: the drafter's checkpoint folder
 require _scratch_dir   // scratch_path: the folder and its GGUF twin
 require _dflash_fixture   // synth_dflash_head, synth_dflash_file, synth_float, mint_lane, f32_bits: the drafter fixtures' header and whole file, a lane's mint, a plane's bits
+require dasllama/dasllama_plane   // PlaneF: a declined image's weights
 require _dflash_oracle   // df_book_row: a codebook row off the book planes
 require dasllama/dasllama_convert   // quantize_kq_plane: a float tensor's Q4_K planes encoded in the test
 require dasllama/dasllama_layout   // metal_kq_scale_form: the Metal form of a scale plane
@@ -441,15 +442,14 @@ def test_qwen3v_gpu_image_no_cpu_scratch(t : T?) {
     t |> success(empty(st.x) && empty(st.xn) && empty(st.qkv) && empty(st.hu) && empty(st.m0) && empty(st.ds_mid), "no CPU block or deepstack-tap scratch on the GPU image")
 }
 
-def private metal_chain_declines_cpu_image(t : T?; what : string; encode : block<() : void>) {
+//! the decline a CPU-home image's `encode` counts on the Metal chain; the CPU stem and tail behind it read the zeros it is handed as weights
+def private metal_chain_declines_cpu_image(t : T?; what : string; encode : block<(zeros : PlaneF) : void>) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         var inscope d0 <- gpu_tower_declines(TowerFamily.vision)
         let f0 = d0?["flavor"] ?? 0l
-        try {
-            invoke(encode)
-        } recover {
-            to_log(LOG_INFO, "{what}: the empty CPU image's encode stopped past the Metal chain's decline\n")
-        }
+        var inscope zeros : array<float>
+        zeros |> resize(1 << 18)
+        invoke(encode, PlaneF(p = unsafe(addr<float const?>(zeros[0])), n = long_length(zeros)))
         var inscope d1 <- gpu_tower_declines(TowerFamily.vision)
         t |> equal((d1?["flavor"] ?? 0l) - f0, 1l, "{what}: the Metal chain declined the CPU image on its home, not its quant")
     } else {
@@ -459,37 +459,40 @@ def private metal_chain_declines_cpu_image(t : T?; what : string; encode : block
 
 [test(description = "On a das_metal build a CPU-home gemma3v image that is not q8, encoded outside the CPU-home scope, is declined by the Metal block chain on its home - one flavor decline counted - whatever its quant")]
 def test_gemma3v_metal_chain_declines_cpu_image(t : T?) {
-    let tw = Gemma3vTower(image_px = 28l, patch = 14l, patch_dim = 588l, merge = 2l, n_embd = 64l, n_head = 1l, n_ff = 64l, ff_pad = 64l, proj_dim = 64l)
+    var inscope tw = Gemma3vTower(image_px = 28l, patch = 14l, patch_dim = 588l, merge = 2l, n_embd = 64l, n_head = 1l, n_ff = 64l, ff_pad = 64l, proj_dim = 64l)
     var inscope st = Gemma3vState()
     var inscope planes : array<float>
     planes |> resize(28l * 28l * 3l)
     var inscope out : array<float>
-    metal_chain_declines_cpu_image(t, "gemma3v") $ {
+    metal_chain_declines_cpu_image(t, "gemma3v") $(zeros) {
+        tw.blob = zeros
         gemma3v_encode(tw, st, planes, 28l, 28l, out)
     }
 }
 
 [test(description = "On a das_metal build a CPU-home gemma4v image of bf16 blocks, not q8, encoded outside the CPU-home scope, is declined by the Metal block chain on its home - one flavor decline counted - whatever its quant")]
 def test_gemma4v_metal_chain_declines_cpu_image(t : T?) {
-    let tw = Gemma4vTower(patch = 16l, patch_dim = 768l, merge = 3l, pos_entries = 3l, n_embd = 64l, n_head = 1l, n_ff = 64l,
+    var inscope tw = Gemma4vTower(patch = 16l, patch_dim = 768l, merge = 3l, pos_entries = 3l, n_embd = 64l, n_head = 1l, n_ff = 64l,
         proj_dim = 64l, blk_bf16 = true, layer_w = 8l, layer_w_stride = 8l)
     var inscope st = Gemma4vState()
     var inscope planes : array<float>
     planes |> resize(48l * 48l * 3l)
     var inscope out : array<float>
-    metal_chain_declines_cpu_image(t, "gemma4v") $ {
+    metal_chain_declines_cpu_image(t, "gemma4v") $(zeros) {
+        tw.blob = zeros
         gemma4v_encode(tw, st, planes, 48l, 48l, out)
     }
 }
 
 [test(description = "On a das_metal build a CPU-home qwen3v image that is not q8, encoded outside the CPU-home scope, is declined by the Metal block chain on its home - one flavor decline counted - whatever its quant")]
 def test_qwen3v_metal_chain_declines_cpu_image(t : T?) {
-    let tw = Qwen3vTower(patch = 16l, patch_dim = 768l, merge = 2l, pos_side = 2l, n_embd = 64l, n_head = 1l, n_ff = 64l, ff_pad = 64l, proj_dim = 64l)
+    var inscope tw = Qwen3vTower(patch = 16l, patch_dim = 768l, merge = 2l, pos_side = 2l, n_embd = 64l, n_head = 1l, n_ff = 64l, ff_pad = 64l, proj_dim = 64l)
     var inscope st = Qwen3vState()
     var inscope planes : array<float>
     planes |> resize(32l * 32l * 3l)
     var inscope out : array<float>
-    metal_chain_declines_cpu_image(t, "qwen3v") $ {
+    metal_chain_declines_cpu_image(t, "qwen3v") $(zeros) {
+        tw.blob = zeros
         qwen3v_encode(tw, st, planes, 32l, 32l, out)
     }
 }
