@@ -26,6 +26,7 @@ jobs:
     # Map a step output to a job output
     outputs:
       should_skip: ${{ steps.skip_check.outputs.should_skip }}
+      dasci_free: ${{ steps.box.outputs.dasci }}
     steps:
       - id: skip_check
         uses: fkirc/skip-duplicate-actions@v5
@@ -41,6 +42,15 @@ jobs:
           # Cache LLVM.dll, to make CI faster.
           path: build/_deps/das_llvm_shared_lib-src
           key: ${{ runner.os }}-${{ hashFiles('modules/dasLLVM/CMakeLists.txt') }}
+
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: ci
+      - id: box
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DASCI_RUNNERS: ${{ vars.DASCI_RUNNERS }}
+        run: python3 ci/box_free.py | tee -a "$GITHUB_OUTPUT"
 
   ###########################################################
   build:
@@ -66,10 +76,9 @@ jobs:
   ###########################################################
     needs: pre_job
     if: needs.pre_job.outputs.should_skip != 'true'
-    # the hosted image is the pinned one of release.yml's linux x86_64 cell, which reads this job's
-    # sccache slot: objects from another image's compiler never hit. Only a pull request leaves
-    # it for the self-hosted runner; a master push stays, and saves that slot.
-    runs-on: ${{ (github.event_name == 'pull_request' && vars.DASCI_RUNNERS == 'on' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","dasci"]') || 'ubuntu-24.04' }}
+    # the pinned image of release.yml's linux x86_64 cell, which reads this job's sccache slot:
+    # objects from another image's compiler never hit
+    runs-on: ubuntu-24.04
     # a cold sccache (the C++ base moved under the branch) builds the whole tree before
     # the smoke runs and finishes past 45 minutes; the budget holds that run with room
     timeout-minutes: 75
@@ -113,16 +122,10 @@ jobs:
         echo "SCCACHE_DIR=${{ runner.temp }}/sccache" >> $GITHUB_ENV
         echo "SCCACHE_GHA_ENABLED=false" >> $GITHUB_ENV
         echo "SCCACHE_CACHE_SIZE=1500M" >> $GITHUB_ENV
-        # DASCI_CACHE is the self-hosted runner's own disk; the repository's cache quota does not bound it.
-        if [ -n "${DASCI_CACHE:-}" ]; then
-          echo "SCCACHE_DIR=$DASCI_CACHE/sccache/bundle-linux-64-Release" >> $GITHUB_ENV
-          echo "SCCACHE_CACHE_SIZE=20000M" >> $GITHUB_ENV
-        fi
         echo "CMAKE_C_COMPILER_LAUNCHER=sccache" >> $GITHUB_ENV
         echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache" >> $GITHUB_ENV
     # PRs restore read-only; the cron saves (the seeder), a master push saves too.
     - name: "Restore sccache objects"
-      if: runner.environment != 'self-hosted'
       uses: actions/cache/restore@v4
       with:
         path: ${{ runner.temp }}/sccache
@@ -139,14 +142,14 @@ jobs:
         cmake --build ./build --config Release --parallel
 
     - name: "Save sccache objects"
-      if: github.ref == 'refs/heads/master' && runner.environment != 'self-hosted'
+      if: github.ref == 'refs/heads/master'
       uses: actions/cache/save@v4
       with:
         path: ${{ runner.temp }}/sccache
         key: sccache-bundle-linux-64-Release@${{ github.run_id }}
 
     - name: "Prune older sccache slots"
-      if: github.ref == 'refs/heads/master' && runner.environment != 'self-hosted'
+      if: github.ref == 'refs/heads/master'
       env:
         GH_TOKEN: ${{ github.token }}
         SCKEY: sccache-bundle-linux-64-Release@
@@ -180,8 +183,9 @@ jobs:
   ###########################################################
     needs: pre_job
     if: needs.pre_job.outputs.should_skip != 'true'
-    # a master push stays hosted: it saves the slot a fork's pull request restores
-    runs-on: ${{ (github.event_name == 'pull_request' && vars.DASCI_RUNNERS == 'on' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","dasci"]') || 'ubuntu-latest' }}
+    # a master push stays hosted: it saves the slot every hosted run of this job restores. The number
+    # is this job's claim in ci/ci_matrix.py PR_CLAIMS
+    runs-on: ${{ (github.event_name == 'pull_request' && vars.DASCI_RUNNERS == 'on' && github.event.pull_request.head.repo.full_name == github.repository && needs.pre_job.outputs.dasci_free >= 3) && fromJSON('["self-hosted","dasci"]') || 'ubuntu-latest' }}
     timeout-minutes: 90
     # actions: write needed for `gh cache delete` in the sccache refresh step.
     permissions:

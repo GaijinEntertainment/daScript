@@ -22,10 +22,15 @@ jobs:
         with:
           sparse-checkout: ci
       - id: matrix
-        # two statements: a substitution inside echo would hide the script's exit code
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DASCI_RUNNERS: ${{ vars.DASCI_RUNNERS }}
+        # one statement each: a substitution inside echo would hide the script's exit code
         run: |
           set -eu
-          matrix=$(python3 ci/ci_matrix.py '${{ inputs.lane }}')
+          free=$(python3 ci/box_free.py)
+          echo "$free"
+          matrix=$(python3 ci/ci_matrix.py '${{ inputs.lane }}' $free)
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   build:
