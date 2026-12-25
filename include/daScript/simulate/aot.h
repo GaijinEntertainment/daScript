@@ -570,7 +570,7 @@ namespace das {
         }
     };
 
-    __forceinline bool das_get_bitfield ( uint32_t value, uint32_t mask ) {
+    __forceinline bool das_get_bitfield ( uint64_t value, uint64_t mask ) {
         return (value & mask) == mask;
     }
 

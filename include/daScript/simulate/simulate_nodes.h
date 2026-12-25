@@ -4764,18 +4764,19 @@ SIM_NODE_AT_WIDE(Float, float)
         SimNode * r = nullptr;
     };
 
+    template <typename TT>
     struct SimNode_GetBitField : SimNode {
         DAS_BOOL_NODE;
-        SimNode_GetBitField ( const LineInfo & at, SimNode * s, uint32_t m )
+        SimNode_GetBitField ( const LineInfo & at, SimNode * s, TT m )
             : SimNode(at), x(s), mask(m) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         __forceinline bool compute ( Context & context ) {
             DAS_PROFILE_NODE
-            uint32_t bits = x->evalUInt(context);
+            TT bits = evalNode<TT>::eval(context,x);
             return (bits & mask)==mask;
         }
         SimNode * x = nullptr;
-        uint32_t mask = 0;
+        TT mask = 0;
     };
 
     struct Sim_BoolAnd : SimNode_Op2 {

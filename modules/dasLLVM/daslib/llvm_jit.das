@@ -6739,20 +6739,20 @@ class public LlvmJitVisitor : AstVisitor {
         var field_ptr : LLVMOpaqueValue?;
         assume value_t = expr.value._type
         if (value_t.isBitfield) {
-            let mask = 1u << uint(expr.fieldIndex)
+            let mask = 1ul << uint64(expr.fieldIndex)
             var llvm_mask : LLVMOpaqueValue? = null
             var llvm_zero : LLVMOpaqueValue? = null
             if (value_t.baseType == Type.tBitfield) {
-                llvm_mask = types.ConstU32(mask)
+                llvm_mask = types.ConstU32(uint(mask))
                 llvm_zero = types.ConstI32(0)
             } elif (value_t.baseType == Type.tBitfield8) {
-                llvm_mask = types.ConstI8(mask |> int8)
+                llvm_mask = types.ConstI8(int8(uint(mask)))
                 llvm_zero = types.ConstI8(0 |> int8)
             } elif (value_t.baseType == Type.tBitfield16) {
-                llvm_mask = types.ConstI16(mask |> int16)
+                llvm_mask = types.ConstI16(int16(uint(mask)))
                 llvm_zero = types.ConstI16(0 |> int16)
             } elif (value_t.baseType == Type.tBitfield64) {
-                llvm_mask = types.ConstI64(uint64(mask))
+                llvm_mask = types.ConstI64(mask)
                 llvm_zero = types.ConstI64(0ul)
             }
             let mand = LLVMBuildAnd(g_builder, getE(expr.value), llvm_mask, "")

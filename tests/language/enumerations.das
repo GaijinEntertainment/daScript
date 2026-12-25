@@ -283,6 +283,19 @@ bitfield BazAllFields64 : uint64 { // this is to test all 64 bits (if they compi
     bit56, bit57, bit58, bit59, bit60, bit61, bit62, bit63
 }
 
+[never_inline]
+def named_high_bits(b : BazAllFields64) : int4 =>
+    int4(b.bit31 ? 1 : 0, b.bit32 ? 1 : 0, b.bit40 ? 1 : 0, b.bit63 ? 1 : 0)
+
+[test(description = "a named flag of a uint64 bitfield reads its own bit when that bit is 32 or higher")]
+def test_bitfield_64_named_high_bits(t : T?) {
+    t |> equal(named_high_bits(BazAllFields64.bit31), int4(1, 0, 0, 0))
+    t |> equal(named_high_bits(BazAllFields64.bit32), int4(0, 1, 0, 0))
+    t |> equal(named_high_bits(BazAllFields64.bit40), int4(0, 0, 1, 0))
+    t |> equal(named_high_bits(BazAllFields64.bit63), int4(0, 0, 0, 1))
+    t |> equal(named_high_bits(BazAllFields64.bit0 | BazAllFields64.bit8), int4())
+}
+
 [test(description = "a uint64 bitfield is 8 bytes, supports ==, !=, |, &, ^, ~ and their compound forms, converts to and from uint64, and prints each of its 64 named bits")]
 def test_bitfield_64(t : T?) {
     t |> run("64-bit bitfield") @(t : T?) {
