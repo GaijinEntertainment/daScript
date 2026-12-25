@@ -87,6 +87,21 @@ def kit_add(var k : MetalKit; source, entry : string; fastmath : bool; tgmem : u
     k.kernels[entry] = MetalKernel(pso = pso, tgmem = tgmem)
 }
 
+//! the all-queries attention's two kernels; false = this GPU does not build them or fails their probe, and the caller keeps the
+//! tile form
+[arch(at="../ARCHITECTURE_GPU_BATCH.md#metal-attn-all")]
+def kit_add_all_queries(var k : MetalKit) : bool {
+    return false if (!empty(k.err))
+    race_stems(kit_add, k, metal_sq_attn_all_q_msl)
+    race_stems(kit_add, k, metal_sq_attn_all_msl)
+    let built = empty(k.err)
+    k.err = ""
+    return false if (!built)
+    var table_pso = k.kernels["metal_sq_attn_all_q"].pso
+    var sums_pso = k.kernels["metal_sq_attn_all"].pso
+    return attn_all_probe(k.dev, k.queue, table_pso, sums_pso)
+}
+
 //! bytes of a buffer from an offset
 struct MetalSpan {
     @do_not_delete buf : MetalBuffer?
