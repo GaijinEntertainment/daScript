@@ -599,7 +599,7 @@ def root_reciprocal(var f : JitFrame; expr : ExprCall const?) : bool {
 //! the runtime rounds with roundps; an SSE2 one converts to integers
 //! and back and steps by one where that went the wrong way, so a
 //! float out of the range of int comes back as the runtime's -2^31
-def private whole_lanes(var f : JitFrame; d : Reg; mode : int) {
+def whole_lanes(var f : JitFrame; d : Reg; mode : int) {
     assume a = f.prog.a
     if (f.prog.vecmath_sse >= 4) {
         a |> roundps(Reg.xmm0, d, 8 | mode)

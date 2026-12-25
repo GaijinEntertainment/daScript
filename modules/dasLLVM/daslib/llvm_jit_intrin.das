@@ -1792,19 +1792,20 @@ def intrinsic_math_tan(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array
 }
 
 // Vectorized exp2f as inline IR - vecmath v_exp2 (dag_vecMath_common.h): clamp to the
-// representable exponent window, split off the integer part by round-to-nearest-even, build 2^i
-// straight into the exponent field, and take a degree-5 minimax of 2^f on [-0.5, 0.5). The final
+// representable exponent window, split off the integer part with
+// floor, build 2^i straight into the exponent field, and take a
+// degree-5 minimax of 2^f on [0, 1). The final
 // select is vecmath's, not an optimization: it forces exp2(integer) to be exact.
 def private build_vector_exp2(ctx : JitCtx; opType : TypeDeclPtr; x0 : LLVMOpaqueValue?) : LLVMOpaqueValue? {
     let bld = ctx.builder
     let dim = opType.vectorDim
     let lt = type_to_llvm_type(opType)
     let it = LLVMVectorType(ctx.types.t_int32, uint(dim))
-    let hi = vmath_fminmax(ctx, true, x0, vmath_fsplat(ctx, opType, 129.0lf))
+    let hi = vmath_fminmax(ctx, true, x0, vmath_fsplat(ctx, opType, 128.5lf))
     let x = vmath_fminmax(ctx, false, hi, vmath_fsplat(ctx, opType, -126.99999lf))
-    let biased = LLVMBuildFSub(bld, x, vmath_fsplat(ctx, opType, 0.499996185302734375lf), "")  // 0.5f - 32*2^-23
-    let ipart = LLVMBuildFPToSI(bld, vmath_call1(ctx, opType, "roundeven", biased), it, "")
-    let fpart = LLVMBuildFSub(bld, x, LLVMBuildSIToFP(bld, ipart, lt, ""), "")
+    let whole = vmath_call1(ctx, opType, "floor", x)
+    let ipart = LLVMBuildFPToSI(bld, whole, it, "")
+    let fpart = LLVMBuildFSub(bld, x, whole, "")
     let expipart = LLVMBuildBitCast(bld, LLVMBuildShl(bld,
         LLVMBuildAdd(bld, ipart, vmath_isplat(ctx, dim, 127u), ""), vmath_isplat(ctx, dim,
             23u), ""), lt, "")
